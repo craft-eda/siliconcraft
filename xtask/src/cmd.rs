@@ -41,6 +41,21 @@ pub fn run_with(
     Ok(())
 }
 
+/// Like [`run`], with extra environment variables for the child.
+pub fn run_env(program: &str, args: &[&str], env: &[(&str, &str)]) -> Result<()> {
+    let shown = args.join(" ");
+    eprintln!("$ {program} {shown}");
+    let status = Command::new(program)
+        .args(args)
+        .envs(env.iter().copied())
+        .status()
+        .with_context(|| format!("cannot start `{program}`"))?;
+    if !status.success() {
+        bail!("`{program} {shown}` failed with {status}");
+    }
+    Ok(())
+}
+
 /// Runs `program args…` and returns its standard output.
 pub fn output(program: &str, args: &[&str]) -> Result<String> {
     let out = Command::new(program)

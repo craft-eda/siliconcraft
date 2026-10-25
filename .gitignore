@@ -2,3 +2,9 @@
 /result
 # Working specs and plans; not part of the repository.
 /.scratch/
+
+# Documentation site.
+/docs/site/node_modules/
+/docs/site/dist/
+/docs/site/.astro/
+/docs/site/src/content/docs/reference/

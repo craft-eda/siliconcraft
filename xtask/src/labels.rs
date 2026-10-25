@@ -8,10 +8,10 @@ use serde::Deserialize;
 use crate::cmd;
 
 #[derive(Debug, PartialEq)]
-struct Label {
-    name: String,
-    color: String,
-    description: String,
+pub struct Label {
+    pub name: String,
+    pub color: String,
+    pub description: String,
 }
 
 #[derive(Deserialize)]
@@ -54,7 +54,7 @@ pub fn sync(root: &Path, prune: bool) -> Result<()> {
     Ok(())
 }
 
-fn parse(text: &str) -> Result<Vec<Label>> {
+pub fn parse(text: &str) -> Result<Vec<Label>> {
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {
         if line.starts_with('#') || line.trim().is_empty() {
@@ -66,6 +66,12 @@ fn parse(text: &str) -> Result<Vec<Label>> {
         };
         if color.len() != 6 || !color.chars().all(|c| c.is_ascii_hexdigit()) {
             bail!("labels.tsv:{}: invalid colour `{color}`", i + 1);
+        }
+        if name.contains('`') || name.contains('|') {
+            bail!(
+                "labels.tsv:{}: label name `{name}` has a backtick or `|`",
+                i + 1
+            );
         }
         out.push(Label {
             name: name.to_owned(),
@@ -97,5 +103,7 @@ mod tests {
     fn rejects_bad_rows() {
         assert!(parse("A-db\tf7e101\n").is_err());
         assert!(parse("A-db\tnothex\tx\n").is_err());
+        assert!(parse("A`db\tf7e101\tx\n").is_err());
+        assert!(parse("A|db\tf7e101\tx\n").is_err());
     }
 }

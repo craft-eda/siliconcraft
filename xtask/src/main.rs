@@ -4,6 +4,7 @@
 mod cache;
 mod ci;
 mod cmd;
+mod docs;
 mod labels;
 mod layers;
 mod runner;
@@ -11,7 +12,7 @@ mod runner;
 use std::path::PathBuf;
 
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(about = "SiliconCraft repository helpers")]
@@ -22,7 +23,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run every CI check: format, lint, test, licences, layering.
+    /// Run every CI check: format, lint, test, licences, layering, docs build.
     Ci,
     /// Check crate dependencies against the layer table in `xtask/layers.toml`.
     Layers,
@@ -36,6 +37,11 @@ enum Command {
     Runner {
         #[command(subcommand)]
         action: runner::Action,
+    },
+    /// Generate, build or serve the documentation site in `docs/site`.
+    Docs {
+        #[command(subcommand)]
+        action: Option<docs::Action>,
     },
     /// Show build-cache statistics.
     Cache {
@@ -51,6 +57,11 @@ fn main() -> Result<()> {
         Command::Layers => layers::check(&workspace_root()),
         Command::Labels { prune } => labels::sync(&workspace_root(), prune),
         Command::Runner { action } => runner::run(&action),
+        Command::Docs { action } => docs::run(
+            &workspace_root(),
+            action.unwrap_or_default(),
+            &Cli::command(),
+        ),
         Command::Cache { clean_target } => {
             if clean_target {
                 cache::clean_target(&workspace_root())?;

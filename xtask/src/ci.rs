@@ -2,8 +2,9 @@
 //! checks exactly what CI checks.
 
 use anyhow::Result;
+use clap::CommandFactory;
 
-use crate::{cache, cmd, layers, workspace_root};
+use crate::{Cli, cache, cmd, docs, layers, workspace_root};
 
 pub fn run() -> Result<()> {
     cmd::run("cargo", &["fmt", "--all", "--check"])?;
@@ -30,6 +31,8 @@ pub fn run() -> Result<()> {
         ],
     )?;
     cmd::run("cargo", &["deny", "--locked", "check"])?;
-    layers::check(&workspace_root())?;
+    let root = workspace_root();
+    layers::check(&root)?;
+    docs::run(&root, docs::Action::Build, &Cli::command())?;
     cache::stats()
 }

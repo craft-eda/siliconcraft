@@ -209,6 +209,7 @@ Environment=LANG=C.UTF-8
 Environment=CARGO_HOME=%h/actions-runner-{NAME}/cargo-home
 Environment=CARGO_TARGET_DIR=%h/.cache/{NAME}-ci/target
 Environment=SCCACHE_DIR=%h/.cache/{NAME}-ci/sccache
+Environment=npm_config_store_dir=%h/.cache/{NAME}-ci/pnpm-store
 Environment=SCCACHE_CACHE_SIZE={SCCACHE_SIZE}
 # sccache runs one server per user; a separate port keeps this cache apart
 # from the other runners and interactive shells.

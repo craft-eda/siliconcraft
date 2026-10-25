@@ -1,0 +1,15 @@
+import starlight from "@astrojs/starlight";
+import { defineConfig } from "astro/config";
+
+export default defineConfig({
+  integrations: [
+    starlight({
+      title: "SiliconCraft",
+      sidebar: [
+        { label: "Overview", items: [{ autogenerate: { directory: "overview" } }] },
+        { label: "Reference", items: [{ autogenerate: { directory: "reference" } }] },
+        { label: "Contributing", items: [{ autogenerate: { directory: "contributing" } }] },
+      ],
+    }),
+  ],
+});
