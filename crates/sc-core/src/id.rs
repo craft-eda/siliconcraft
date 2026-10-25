@@ -81,6 +81,22 @@ define_id!(
     /// Identifies a placement row.
     RowId, "row"
 );
+define_id!(
+    /// Identifies a cell family in a compiled library.
+    FamilyId, "family"
+);
+define_id!(
+    /// Identifies a footprint class in a compiled library.
+    FootprintId, "footprint"
+);
+define_id!(
+    /// Identifies a layer in a compiled library.
+    LayerId, "layer"
+);
+define_id!(
+    /// Identifies a placement site in a compiled library.
+    SiteId, "site"
+);
 
 /// The version number of a published design. Every commit, undo and redo publishes a new,
 /// strictly higher epoch, so an epoch never names two different contents.

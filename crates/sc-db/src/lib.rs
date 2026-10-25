@@ -9,6 +9,7 @@ pub mod db;
 pub mod design;
 pub mod error;
 pub mod journal;
+pub mod library;
 pub mod tables;
 mod tag;
 #[cfg(test)]

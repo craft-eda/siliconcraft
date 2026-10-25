@@ -1,0 +1,935 @@
+//! The `.sclib` file format: header, metadata and body.
+//!
+//! See the module documentation of [`crate::library`] for the layout.
+
+use std::fs;
+use std::path::Path;
+
+use sc_api::diag::{Code, Diagnostic};
+use sc_core::id::FamilyId;
+use serde::{Deserialize, Serialize};
+
+use super::model::{
+    Aig, DelayKind, FnVar, Function, InputRole, Library, Master, Nldm, Sequential, Shape, Table,
+};
+
+/// The format version. Any change to lib-build output bytes bumps it.
+pub const FORMAT_VERSION: u32 = 1;
+
+/// The file magic.
+pub const MAGIC: [u8; 8] = *b"SCLIB\0\0\0";
+
+/// Domain tag of the input hash.
+const INPUT_TAG: &[u8] = b"sclib-input\0";
+
+/// Size of the fixed header in bytes.
+const HEADER_LEN: usize = 8 + 4 + 32 + 32 + 8 + 4;
+
+/// Header fields for the reference page: name, type, meaning.
+pub const HEADER_FIELDS: &[(&str, &str, &str)] = &[
+    ("magic", "[u8; 8]", "The bytes `SCLIB\\0\\0\\0`."),
+    ("version", "u32", "The format version."),
+    (
+        "input_hash",
+        "[u8; 32]",
+        "blake3 over the inputs, the lib-build knobs and the format version.",
+    ),
+    ("body_blake3", "[u8; 32]", "blake3 of the body bytes."),
+    ("body_len", "u64", "Length of the body in bytes."),
+    ("meta_len", "u32", "Length of the metadata block in bytes."),
+];
+
+/// The file does not start with the `.sclib` magic.
+pub const SCL0001: Code = Code::new("SCL0001");
+/// The file has an unsupported format version.
+pub const SCL0002: Code = Code::new("SCL0002");
+/// The file is shorter than its header says.
+pub const SCL0003: Code = Code::new("SCL0003");
+/// The body hash does not match the body.
+pub const SCL0004: Code = Code::new("SCL0004");
+/// The body or metadata could not be decoded.
+pub const SCL0005: Code = Code::new("SCL0005");
+/// The body is not the canonical encoding of the library it holds.
+pub const SCL0006: Code = Code::new("SCL0006");
+/// A number in the library is not finite.
+pub const SCL0007: Code = Code::new("SCL0007");
+/// The library breaks a structural rule.
+pub const SCL0008: Code = Code::new("SCL0008");
+
+/// File metadata. It sits outside the hash: it is not part of the build input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Meta {
+    /// Version of the tool that wrote the file.
+    pub tool_version: String,
+    /// Paths of the build inputs, as given on the command line.
+    pub input_paths: Vec<String>,
+}
+
+/// Errors of the `.sclib` reader and writer.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LibraryError {
+    /// The file does not start with the `.sclib` magic.
+    #[error("not a .sclib file (bad magic)")]
+    BadMagic,
+    /// The format version is not supported.
+    #[error("unsupported .sclib format version {found} (expected {FORMAT_VERSION})")]
+    Version {
+        /// The version in the file.
+        found: u32,
+    },
+    /// The file is shorter than its header says.
+    #[error("the .sclib file is truncated")]
+    Truncated,
+    /// The body hash does not match the body.
+    #[error("the .sclib body does not match its hash")]
+    BodyHash,
+    /// The body or metadata could not be decoded.
+    #[error("cannot decode the .sclib file: {0}")]
+    Decode(String),
+    /// The body is not the canonical encoding of the library it holds.
+    #[error("the .sclib body is not in canonical form")]
+    NotCanonical,
+    /// A number in the library is not finite.
+    #[error("{field} is not finite")]
+    NonFinite {
+        /// Where the number is.
+        field: String,
+    },
+    /// The library breaks a structural rule.
+    #[error("invalid library: {what}")]
+    Invalid {
+        /// The rule that failed.
+        what: String,
+    },
+}
+
+impl From<LibraryError> for Diagnostic {
+    fn from(e: LibraryError) -> Self {
+        let code = match e {
+            LibraryError::BadMagic => SCL0001,
+            LibraryError::Version { .. } => SCL0002,
+            LibraryError::Truncated => SCL0003,
+            LibraryError::BodyHash => SCL0004,
+            LibraryError::Decode(_) => SCL0005,
+            LibraryError::NotCanonical => SCL0006,
+            LibraryError::NonFinite { .. } => SCL0007,
+            LibraryError::Invalid { .. } => SCL0008,
+        };
+        Diagnostic::error(code, e.to_string())
+    }
+}
+
+fn invalid(what: impl Into<String>) -> LibraryError {
+    LibraryError::Invalid { what: what.into() }
+}
+
+/// Checks that a number is finite and not `-0.0`.
+fn num(v: f64, field: &str) -> Result<(), LibraryError> {
+    if !v.is_finite() {
+        return Err(LibraryError::NonFinite {
+            field: field.to_owned(),
+        });
+    }
+    if v == 0.0 && v.is_sign_negative() {
+        return Err(invalid(format!("{field} is -0.0")));
+    }
+    Ok(())
+}
+
+fn opt_num(v: Option<f64>, field: &str) -> Result<(), LibraryError> {
+    v.map_or(Ok(()), |v| num(v, field))
+}
+
+fn check_table(t: &Table, field: &str) -> Result<(), LibraryError> {
+    for (axis, name) in [(&t.index_1, "index_1"), (&t.index_2, "index_2")] {
+        for v in axis {
+            num(*v, &format!("{field}.{name}"))?;
+        }
+        if axis.windows(2).any(|w| w[0] >= w[1]) {
+            return Err(invalid(format!(
+                "{field}.{name} is not strictly increasing"
+            )));
+        }
+    }
+    for v in &t.values {
+        num(*v, &format!("{field}.values"))?;
+    }
+    if t.index_1.is_empty() {
+        return Err(invalid(format!("{field}.index_1 is empty")));
+    }
+    if t.var_2.is_some() == t.index_2.is_empty() {
+        return Err(invalid(format!("{field}: var_2 and index_2 disagree")));
+    }
+    let want = t.index_1.len().checked_mul(t.index_2.len().max(1));
+    if want != Some(t.values.len()) {
+        return Err(invalid(format!("{field}.values has the wrong length")));
+    }
+    Ok(())
+}
+
+fn check_nldm(n: &Nldm, field: &str) -> Result<(), LibraryError> {
+    let tables = [
+        (&n.cell_rise, "cell_rise"),
+        (&n.cell_fall, "cell_fall"),
+        (&n.rise_transition, "rise_transition"),
+        (&n.fall_transition, "fall_transition"),
+        (&n.rise_constraint, "rise_constraint"),
+        (&n.fall_constraint, "fall_constraint"),
+    ];
+    for (t, name) in tables {
+        if let Some(t) = t {
+            check_table(t, &format!("{field}.{name}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn check_var(v: FnVar, pins: usize, has_seq: bool, field: &str) -> Result<(), LibraryError> {
+    match v {
+        FnVar::Pin(p) if usize::from(p) >= pins => {
+            Err(invalid(format!("{field}: pin {p} out of range")))
+        }
+        FnVar::State(s) if s >= 2 || !has_seq => {
+            Err(invalid(format!("{field}: state variable {s} not allowed")))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn check_aig(a: &Aig, pins: usize, has_seq: bool, field: &str) -> Result<(), LibraryError> {
+    for v in &a.vars {
+        check_var(*v, pins, has_seq, field)?;
+    }
+    let first_and = a.vars.len() as u64 + 1;
+    let total = first_and + a.ands.len() as u64;
+    for (i, lits) in a.ands.iter().enumerate() {
+        let node = first_and + i as u64;
+        for lit in lits {
+            if u64::from(lit >> 1) >= node {
+                return Err(invalid(format!("{field}: literal refers to a later node")));
+            }
+        }
+    }
+    if u64::from(a.output >> 1) >= total {
+        return Err(invalid(format!("{field}: output literal out of range")));
+    }
+    Ok(())
+}
+
+fn check_function(
+    f: &Function,
+    pins: usize,
+    has_seq: bool,
+    field: &str,
+) -> Result<(), LibraryError> {
+    match f {
+        Function::TruthTable { vars, bits } => {
+            if vars.len() > 6 {
+                return Err(invalid(format!(
+                    "{field}: more than 6 truth table variables"
+                )));
+            }
+            for v in vars {
+                check_var(*v, pins, has_seq, field)?;
+            }
+            let rows = 1u32 << vars.len();
+            if rows < 64 && (bits >> rows) != 0 {
+                return Err(invalid(format!("{field}: truth table bits above 2^vars")));
+            }
+            Ok(())
+        }
+        Function::Aig(a) => check_aig(a, pins, has_seq, field),
+    }
+}
+
+fn check_opt_function(
+    f: Option<&Function>,
+    pins: usize,
+    has_seq: bool,
+    field: &str,
+) -> Result<(), LibraryError> {
+    f.map_or(Ok(()), |f| check_function(f, pins, has_seq, field))
+}
+
+fn check_seq(s: &Sequential, pins: usize, field: &str) -> Result<(), LibraryError> {
+    check_function(&s.clocked_on, pins, true, &format!("{field}.clocked_on"))?;
+    check_function(&s.next_state, pins, true, &format!("{field}.next_state"))?;
+    check_opt_function(s.clear.as_ref(), pins, true, &format!("{field}.clear"))?;
+    check_opt_function(s.preset.as_ref(), pins, true, &format!("{field}.preset"))
+}
+
+fn check_shapes(shapes: &[Shape], layers: usize, field: &str) -> Result<(), LibraryError> {
+    if shapes.iter().any(|s| s.layer.index() >= layers) {
+        return Err(invalid(format!("{field}: layer out of range")));
+    }
+    Ok(())
+}
+
+fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
+    let field = format!("master {}", m.name);
+    if m.site.is_some_and(|s| s.index() >= lib.sites.len()) {
+        return Err(invalid(format!("{field}: site out of range")));
+    }
+    opt_num(m.area_um2, &format!("{field}.area_um2"))?;
+    if m.pins.len() > usize::from(u16::MAX) + 1 {
+        return Err(invalid(format!("{field}: too many pins")));
+    }
+    if m.pins.windows(2).any(|w| w[0].name >= w[1].name) {
+        return Err(invalid(format!("{field}: pins are not sorted by name")));
+    }
+    let pins = m.pins.len();
+    let has_seq = m.seq.is_some();
+    for p in &m.pins {
+        let pf = format!("{field}.{}", p.name);
+        num(p.cap_ff, &format!("{pf}.cap_ff"))?;
+        opt_num(p.rise_cap_ff, &format!("{pf}.rise_cap_ff"))?;
+        opt_num(p.fall_cap_ff, &format!("{pf}.fall_cap_ff"))?;
+        opt_num(p.max_transition_ps, &format!("{pf}.max_transition_ps"))?;
+        opt_num(p.max_cap_ff, &format!("{pf}.max_cap_ff"))?;
+        check_opt_function(
+            p.function.as_ref(),
+            pins,
+            has_seq,
+            &format!("{pf}.function"),
+        )?;
+        check_opt_function(
+            p.three_state.as_ref(),
+            pins,
+            has_seq,
+            &format!("{pf}.three_state"),
+        )?;
+        check_shapes(&p.shapes, lib.layers.len(), &pf)?;
+    }
+    check_shapes(
+        &m.obstructions,
+        lib.layers.len(),
+        &format!("{field}.obstructions"),
+    )?;
+    if let Some(s) = &m.seq {
+        check_seq(s, pins, &format!("{field}.seq"))?;
+    }
+    for (i, a) in m.arcs.iter().enumerate() {
+        let af = format!("{field}.arcs[{i}]");
+        if usize::from(a.from) >= pins || usize::from(a.to) >= pins {
+            return Err(invalid(format!("{af}: pin index out of range")));
+        }
+        check_nldm(&a.tables, &format!("{af}.tables"))?;
+        if let Some(fit) = &a.fit {
+            for (f, e) in [(&fit.rise, "rise"), (&fit.fall, "fall")] {
+                num(f.a_ps, &format!("{af}.fit.{e}.a_ps"))?;
+                num(f.b_ps, &format!("{af}.fit.{e}.b_ps"))?;
+                num(f.rms_ps, &format!("{af}.fit.{e}.rms_ps"))?;
+            }
+        }
+    }
+    if m.family.is_some_and(|f| f.index() >= lib.families.len()) {
+        return Err(invalid(format!("{field}: family out of range")));
+    }
+    if m.footprint.index() >= lib.footprints.len() {
+        return Err(invalid(format!("{field}: footprint out of range")));
+    }
+    Ok(())
+}
+
+/// Checks a list of groups (families or footprints) against what the masters name.
+fn check_groups(
+    groups: &[&[sc_core::id::LibCellId]],
+    masters: &[Master],
+    class_of: impl Fn(&Master) -> Option<u32>,
+    what: &str,
+) -> Result<(), LibraryError> {
+    for (gi, members) in groups.iter().enumerate() {
+        if members.is_empty() {
+            return Err(invalid(format!("{what} {gi} has no members")));
+        }
+        if members.windows(2).any(|w| w[0] >= w[1]) {
+            return Err(invalid(format!("{what} {gi}: members are not ascending")));
+        }
+        for m in *members {
+            let Some(master) = masters.get(m.index()) else {
+                return Err(invalid(format!("{what} {gi}: member out of range")));
+            };
+            if class_of(master) != u32::try_from(gi).ok() {
+                return Err(invalid(format!(
+                    "{what} {gi}: member {} names another {what}",
+                    master.name
+                )));
+            }
+        }
+    }
+    if groups.windows(2).any(|w| w[0][0] >= w[1][0]) {
+        return Err(invalid(format!("{what}s are not sorted by first member")));
+    }
+    for (i, m) in masters.iter().enumerate() {
+        if let Some(g) = class_of(m) {
+            let listed = groups.get(g as usize).is_some_and(|members| {
+                u32::try_from(i).is_ok_and(|i| {
+                    members
+                        .binary_search(&sc_core::id::LibCellId::new(i))
+                        .is_ok()
+                })
+            });
+            if !listed {
+                return Err(invalid(format!(
+                    "master {} is not listed in its {what}",
+                    m.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+impl Library {
+    /// Checks every rule a well-formed library obeys.
+    ///
+    /// Both [`encode`] and [`decode`] call this, so the writer never writes bytes the
+    /// reader rejects. The first failure is returned.
+    ///
+    /// # Errors
+    /// [`LibraryError::NonFinite`] for a NaN or infinite number, and
+    /// [`LibraryError::Invalid`] for `-0.0` and for any broken structural rule: ranges
+    /// of indexes and IDs, sort order, function and table shape.
+    pub fn validate(&self) -> Result<(), LibraryError> {
+        if self.dbu_per_micron == 0 {
+            return Err(invalid("dbu_per_micron is zero"));
+        }
+        if let DelayKind::Unit { delay_ps } = self.delay {
+            num(delay_ps, "delay.delay_ps")?;
+        }
+        for l in &self.layers {
+            let f = format!("layer {}", l.name);
+            opt_num(l.r_kohm_per_um, &format!("{f}.r_kohm_per_um"))?;
+            opt_num(l.c_ff_per_um, &format!("{f}.c_ff_per_um"))?;
+            opt_num(l.via_r_kohm, &format!("{f}.via_r_kohm"))?;
+        }
+        if self.masters.windows(2).any(|w| w[0].name >= w[1].name) {
+            return Err(invalid(
+                "masters are not sorted by name or have a duplicate",
+            ));
+        }
+        for m in &self.masters {
+            check_master(m, self)?;
+        }
+        let families: Vec<&[_]> = self.families.iter().map(|f| f.members.as_slice()).collect();
+        check_groups(
+            &families,
+            &self.masters,
+            |m| m.family.map(FamilyId::raw),
+            "family",
+        )?;
+        let footprints: Vec<&[_]> = self
+            .footprints
+            .iter()
+            .map(|f| f.members.as_slice())
+            .collect();
+        check_groups(
+            &footprints,
+            &self.masters,
+            |m| Some(m.footprint.raw()),
+            "footprint",
+        )?;
+        Ok(())
+    }
+}
+
+/// Computes the input hash: blake3 over a domain tag, the format version, each input
+/// (role byte, length, bytes) in the given order, and the knob bytes (length, bytes).
+///
+/// Paths and the tool version are never hashed. This is an input hash, not a content
+/// hash.
+#[must_use]
+pub fn input_hash(inputs: &[(InputRole, &[u8])], knobs: &[u8]) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(INPUT_TAG);
+    h.update(&FORMAT_VERSION.to_le_bytes());
+    for (role, bytes) in inputs {
+        h.update(&[*role as u8]);
+        h.update(&(bytes.len() as u64).to_le_bytes());
+        h.update(bytes);
+    }
+    h.update(&(knobs.len() as u64).to_le_bytes());
+    h.update(knobs);
+    *h.finalize().as_bytes()
+}
+
+fn assemble(body: &[u8], input_hash: [u8; 32], meta_bytes: &[u8]) -> Result<Vec<u8>, LibraryError> {
+    let meta_len = u32::try_from(meta_bytes.len()).map_err(|_| invalid("metadata is too long"))?;
+    let mut out = Vec::with_capacity(HEADER_LEN + meta_bytes.len() + body.len());
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+    out.extend_from_slice(&input_hash);
+    out.extend_from_slice(blake3::hash(body).as_bytes());
+    out.extend_from_slice(&(body.len() as u64).to_le_bytes());
+    out.extend_from_slice(&meta_len.to_le_bytes());
+    out.extend_from_slice(meta_bytes);
+    out.extend_from_slice(body);
+    Ok(out)
+}
+
+/// Encodes a library into `.sclib` bytes.
+///
+/// The library is validated first, so the result always decodes.
+///
+/// # Errors
+/// Any error of [`Library::validate`], or [`LibraryError::Decode`] if encoding fails.
+pub fn encode(lib: &Library, input_hash: [u8; 32], meta: &Meta) -> Result<Vec<u8>, LibraryError> {
+    lib.validate()?;
+    let body = postcard::to_stdvec(lib).map_err(|e| LibraryError::Decode(e.to_string()))?;
+    let meta_bytes = postcard::to_stdvec(meta).map_err(|e| LibraryError::Decode(e.to_string()))?;
+    assemble(&body, input_hash, &meta_bytes)
+}
+
+fn le_u32(b: &[u8]) -> Result<u32, LibraryError> {
+    Ok(u32::from_le_bytes(
+        b.try_into().map_err(|_| LibraryError::Truncated)?,
+    ))
+}
+
+fn le_u64(b: &[u8]) -> Result<u64, LibraryError> {
+    Ok(u64::from_le_bytes(
+        b.try_into().map_err(|_| LibraryError::Truncated)?,
+    ))
+}
+
+/// Decodes `.sclib` bytes into the library, the input hash and the metadata.
+///
+/// Checks the magic, version, lengths and body hash, decodes and validates the body, and
+/// checks that encoding it again gives the same bytes.
+///
+/// # Errors
+/// [`LibraryError::BadMagic`], [`LibraryError::Version`], [`LibraryError::Truncated`],
+/// [`LibraryError::BodyHash`], [`LibraryError::Decode`], [`LibraryError::NotCanonical`],
+/// or any error of [`Library::validate`].
+pub fn decode(bytes: &[u8]) -> Result<(Library, [u8; 32], Meta), LibraryError> {
+    if bytes.len() < MAGIC.len() {
+        return Err(LibraryError::Truncated);
+    }
+    if bytes[..8] != MAGIC {
+        return Err(LibraryError::BadMagic);
+    }
+    if bytes.len() < HEADER_LEN {
+        return Err(LibraryError::Truncated);
+    }
+    let found = le_u32(&bytes[8..12])?;
+    if found != FORMAT_VERSION {
+        return Err(LibraryError::Version { found });
+    }
+    let mut input_hash = [0u8; 32];
+    input_hash.copy_from_slice(&bytes[12..44]);
+    let body_hash = &bytes[44..76];
+    let body_len = usize::try_from(le_u64(&bytes[76..84])?).map_err(|_| LibraryError::Truncated)?;
+    let meta_len = usize::try_from(le_u32(&bytes[84..88])?).map_err(|_| LibraryError::Truncated)?;
+    let rest = &bytes[HEADER_LEN..];
+    let total = meta_len
+        .checked_add(body_len)
+        .ok_or(LibraryError::Truncated)?;
+    if rest.len() < total {
+        return Err(LibraryError::Truncated);
+    }
+    if rest.len() > total {
+        return Err(LibraryError::NotCanonical);
+    }
+    let (meta_bytes, body) = rest.split_at(meta_len);
+    if blake3::hash(body).as_bytes() != body_hash {
+        return Err(LibraryError::BodyHash);
+    }
+    let meta: Meta =
+        postcard::from_bytes(meta_bytes).map_err(|e| LibraryError::Decode(e.to_string()))?;
+    let lib: Library =
+        postcard::from_bytes(body).map_err(|e| LibraryError::Decode(e.to_string()))?;
+    lib.validate()?;
+    let again = postcard::to_stdvec(&lib).map_err(|e| LibraryError::Decode(e.to_string()))?;
+    let meta_again = postcard::to_stdvec(&meta).map_err(|e| LibraryError::Decode(e.to_string()))?;
+    if again != body || meta_again != meta_bytes {
+        return Err(LibraryError::NotCanonical);
+    }
+    Ok((lib, input_hash, meta))
+}
+
+/// Writes `.sclib` bytes to `path` and makes the file read-only.
+///
+/// The bytes go to `<path>.tmp` first, then the file is renamed into place, so a reader
+/// never sees a partial file. A `.sclib` file is immutable.
+///
+/// # Errors
+/// Any I/O error from writing, changing permissions or renaming.
+pub fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    fs::write(&tmp, bytes)?;
+    let mut perms = fs::metadata(&tmp)?.permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&tmp, perms)?;
+    fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_core::geom::{Point, Rect};
+    use sc_core::id::{FamilyId, FootprintId, LayerId, LibCellId, SiteId};
+
+    use super::*;
+    use crate::library::model::*;
+
+    fn table() -> Table {
+        Table {
+            var_1: TableVar::InputSlewPs,
+            index_1: vec![10.0, 20.0],
+            var_2: Some(TableVar::LoadFf),
+            index_2: vec![1.0, 2.0],
+            values: vec![5.0, 6.0, 7.0, 8.0],
+        }
+    }
+
+    fn fit() -> Fit {
+        Fit {
+            a_ps: 3.0,
+            b_ps: 1.5,
+            rms_ps: 0.25,
+            points: 4,
+        }
+    }
+
+    fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
+        MasterPin {
+            name: name.into(),
+            direction: dir,
+            use_: PinUse::Signal,
+            cap_ff: if dir == PinDirection::Input { 1.5 } else { 0.0 },
+            rise_cap_ff: None,
+            fall_cap_ff: None,
+            max_transition_ps: None,
+            max_cap_ff: Some(100.0),
+            function,
+            three_state: None,
+            shapes: vec![Shape {
+                layer: LayerId::new(0),
+                rect: Rect::new(Point { x: 0, y: 0 }, Point { x: 10, y: 10 }),
+            }],
+        }
+    }
+
+    fn master(name: &str) -> Master {
+        Master {
+            name: name.into(),
+            class: MasterClass::Core,
+            size: Point { x: 460, y: 2720 },
+            site: Some(SiteId::new(0)),
+            symmetry: Symmetry {
+                x: true,
+                y: true,
+                r90: false,
+            },
+            area_um2: Some(3.75),
+            dont_use: false,
+            liberty_footprint: Some("inv".into()),
+            pins: vec![
+                pin("A", PinDirection::Input, None),
+                pin(
+                    "Y",
+                    PinDirection::Output,
+                    Some(Function::TruthTable {
+                        vars: vec![FnVar::Pin(0)],
+                        bits: 0b01,
+                    }),
+                ),
+            ],
+            obstructions: vec![],
+            seq: None,
+            arcs: vec![Arc {
+                from: 0,
+                to: 1,
+                kind: ArcKind::Combinational,
+                sense: Sense::Negative,
+                when: None,
+                tables: Nldm {
+                    cell_rise: Some(table()),
+                    ..Nldm::default()
+                },
+                fit: Some(FittedDelay {
+                    rise: fit(),
+                    fall: fit(),
+                }),
+            }],
+            family: Some(FamilyId::new(0)),
+            footprint: FootprintId::new(0),
+        }
+    }
+
+    fn lib() -> Library {
+        Library {
+            name: "test".into(),
+            dbu_per_micron: 1000,
+            manufacturing_grid: 5,
+            delay: DelayKind::Liberty,
+            inputs: vec![InputDigest {
+                role: InputRole::Liberty,
+                blake3: [1; 32],
+            }],
+            layers: vec![Layer {
+                name: "met1".into(),
+                kind: LayerKind::Routing,
+                direction: Some(Direction::Horizontal),
+                pitch: Point { x: 340, y: 340 },
+                offset: Point { x: 170, y: 170 },
+                width: 140,
+                r_kohm_per_um: Some(0.125),
+                c_ff_per_um: Some(0.25),
+                via_r_kohm: None,
+            }],
+            sites: vec![Site {
+                name: "unit".into(),
+                class: SiteClass::Core,
+                size: Point { x: 460, y: 2720 },
+                symmetry: Symmetry {
+                    x: true,
+                    y: false,
+                    r90: false,
+                },
+            }],
+            masters: vec![master("inv_1"), master("inv_2")],
+            families: vec![Family {
+                members: vec![LibCellId::new(0), LibCellId::new(1)],
+            }],
+            footprints: vec![Footprint {
+                members: vec![LibCellId::new(0), LibCellId::new(1)],
+            }],
+        }
+    }
+
+    fn meta() -> Meta {
+        Meta {
+            tool_version: "test".into(),
+            input_paths: vec!["a.lib".into()],
+        }
+    }
+
+    const HDR: usize = 88;
+
+    #[test]
+    fn roundtrip_is_byte_identical() {
+        let original = lib();
+        let first = encode(&original, [7; 32], &meta()).unwrap();
+        let second = encode(&original, [7; 32], &meta()).unwrap();
+        assert_eq!(first, second);
+        let (back, hash, got_meta) = decode(&first).unwrap();
+        assert_eq!(back, original);
+        assert_eq!(hash, [7; 32]);
+        assert_eq!(got_meta, meta());
+    }
+
+    #[test]
+    fn meta_is_outside_body() {
+        let l = lib();
+        let m2 = Meta {
+            tool_version: "other-version".into(),
+            ..meta()
+        };
+        let a = encode(&l, [7; 32], &meta()).unwrap();
+        let b = encode(&l, [7; 32], &m2).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(a[..84], b[..84]);
+        let body_a = &a[a.len() - body_len(&a)..];
+        let body_b = &b[b.len() - body_len(&b)..];
+        assert_eq!(body_a, body_b);
+    }
+
+    fn body_len(f: &[u8]) -> usize {
+        usize::try_from(u64::from_le_bytes(f[76..84].try_into().unwrap())).unwrap()
+    }
+
+    #[test]
+    fn corruption_is_detected() {
+        let good = encode(&lib(), [7; 32], &meta()).unwrap();
+        let mut f = good.clone();
+        let last = f.len() - 1;
+        f[last] ^= 1;
+        assert_eq!(decode(&f).unwrap_err(), LibraryError::BodyHash);
+        assert_eq!(
+            decode(&good[..good.len() - 1]).unwrap_err(),
+            LibraryError::Truncated
+        );
+        assert_eq!(decode(&good[..5]).unwrap_err(), LibraryError::Truncated);
+        assert_eq!(decode(&good[..HDR]).unwrap_err(), LibraryError::Truncated);
+        let mut f = good.clone();
+        f[..4].copy_from_slice(b"XXXX");
+        assert_eq!(decode(&f).unwrap_err(), LibraryError::BadMagic);
+        let mut f = good.clone();
+        f[8..12].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(decode(&f).unwrap_err(), LibraryError::Version { found: 2 });
+        let mut f = good;
+        f.push(0);
+        assert_eq!(decode(&f).unwrap_err(), LibraryError::NotCanonical);
+    }
+
+    #[test]
+    fn nan_is_rejected() {
+        let mut l = lib();
+        l.masters[0].pins[0].cap_ff = f64::NAN;
+        assert!(matches!(
+            encode(&l, [7; 32], &meta()).unwrap_err(),
+            LibraryError::NonFinite { .. }
+        ));
+        let mut l = lib();
+        l.delay = DelayKind::Unit {
+            delay_ps: f64::INFINITY,
+        };
+        assert!(matches!(
+            encode(&l, [7; 32], &meta()).unwrap_err(),
+            LibraryError::NonFinite { .. }
+        ));
+    }
+
+    /// Builds a file from the raw postcard encoding of `l`, skipping `validate`, with a
+    /// correct body hash.
+    fn raw_file(l: &Library) -> Vec<u8> {
+        let body = postcard::to_stdvec(l).unwrap();
+        let meta_bytes = postcard::to_stdvec(&meta()).unwrap();
+        let mut out = Vec::new();
+        out.extend_from_slice(&MAGIC);
+        out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+        out.extend_from_slice(&[7; 32]);
+        out.extend_from_slice(blake3::hash(&body).as_bytes());
+        out.extend_from_slice(&(body.len() as u64).to_le_bytes());
+        out.extend_from_slice(&u32::try_from(meta_bytes.len()).unwrap().to_le_bytes());
+        out.extend_from_slice(&meta_bytes);
+        out.extend_from_slice(&body);
+        out
+    }
+
+    #[test]
+    fn validate_rejects_crafted_bodies() {
+        type Mutation = (&'static str, fn(&mut Library));
+        let cases: Vec<Mutation> = vec![
+            ("neg zero", |l| {
+                l.masters[0].arcs[0]
+                    .tables
+                    .cell_rise
+                    .as_mut()
+                    .unwrap()
+                    .values[0] = -0.0;
+            }),
+            ("arc from", |l| l.masters[0].arcs[0].from = 2),
+            ("arc to", |l| l.masters[0].arcs[0].to = 2),
+            ("fn pin", |l| {
+                l.masters[0].pins[1].function = Some(Function::TruthTable {
+                    vars: vec![FnVar::Pin(99)],
+                    bits: 1,
+                });
+            }),
+            ("state without seq", |l| {
+                l.masters[0].pins[1].function = Some(Function::TruthTable {
+                    vars: vec![FnVar::State(0)],
+                    bits: 1,
+                });
+            }),
+            ("aig forward", |l| {
+                l.masters[0].pins[1].function = Some(Function::Aig(Aig {
+                    vars: vec![FnVar::Pin(0)],
+                    // node 2 is this and-node; literal 6 is node 3, a later node.
+                    ands: vec![[2, 6]],
+                    output: 4,
+                }));
+            }),
+            ("aig output", |l| {
+                l.masters[0].pins[1].function = Some(Function::Aig(Aig {
+                    vars: vec![FnVar::Pin(0)],
+                    ands: vec![[2, 3]],
+                    output: 6,
+                }));
+            }),
+            ("truth bits", |l| {
+                l.masters[0].pins[1].function = Some(Function::TruthTable {
+                    vars: vec![FnVar::Pin(0)],
+                    bits: 0b100,
+                });
+            }),
+            ("masters order", |l| l.masters.swap(0, 1)),
+            ("short table", |l| {
+                l.masters[0].arcs[0]
+                    .tables
+                    .cell_rise
+                    .as_mut()
+                    .unwrap()
+                    .values
+                    .pop();
+            }),
+            ("axis order", |l| {
+                l.masters[0].arcs[0]
+                    .tables
+                    .cell_rise
+                    .as_mut()
+                    .unwrap()
+                    .index_1 = vec![20.0, 10.0];
+            }),
+            ("family member", |l| {
+                l.families[0].members.push(LibCellId::new(7));
+            }),
+            ("footprint mismatch", |l| {
+                l.masters[1].footprint = FootprintId::new(1);
+            }),
+            ("layer range", |l| {
+                l.masters[0].pins[0].shapes[0].layer = LayerId::new(5);
+            }),
+            ("site range", |l| l.masters[0].site = Some(SiteId::new(3))),
+            ("zero dbu", |l| l.dbu_per_micron = 0),
+        ];
+        for (name, f) in cases {
+            let mut l = lib();
+            f(&mut l);
+            let enc = encode(&l, [7; 32], &meta());
+            let dec = decode(&raw_file(&l));
+            assert!(enc.is_err(), "{name}: encode accepted");
+            assert!(dec.is_err(), "{name}: decode accepted");
+            assert_eq!(enc.unwrap_err(), dec.unwrap_err(), "{name}");
+        }
+        // The specific kinds from the brief.
+        let mut l = lib();
+        l.masters[0].arcs[0]
+            .tables
+            .cell_rise
+            .as_mut()
+            .unwrap()
+            .values[0] = -0.0;
+        assert!(matches!(
+            decode(&raw_file(&l)).unwrap_err(),
+            LibraryError::Invalid { .. }
+        ));
+    }
+
+    #[test]
+    fn golden_bytes() {
+        let bytes = encode(&lib(), [7; 32], &meta()).unwrap();
+        let body = &bytes[bytes.len() - body_len(&bytes)..];
+        assert_eq!(
+            blake3::hash(body).to_hex().as_str(),
+            "b0d3769057b2dc1aead04ad71e89170a136d3a467e24710629c2ef1680d96a3c"
+        );
+        assert_eq!(
+            blake3::hash(&bytes).to_hex().as_str(),
+            "96eda182852c412a0b2b8107e14efc0099442bfb6e57e959bd1b81425c158714"
+        );
+    }
+
+    #[test]
+    fn input_hash_sensitivity() {
+        let base = input_hash(&[(InputRole::Liberty, b"abc")], b"k");
+        assert_eq!(base, input_hash(&[(InputRole::Liberty, b"abc")], b"k"));
+        assert_ne!(base, input_hash(&[(InputRole::Liberty, b"abd")], b"k"));
+        assert_ne!(base, input_hash(&[(InputRole::TechLef, b"abc")], b"k"));
+        assert_ne!(base, input_hash(&[(InputRole::Liberty, b"abc")], b"l"));
+    }
+
+    #[test]
+    fn schema_has_docs() {
+        let s = serde_json::to_value(schemars::schema_for!(Library)).unwrap();
+        let props = s["$defs"]["Master"]["properties"].as_object().unwrap();
+        assert!(props.len() >= 14);
+        for (name, p) in props {
+            let d = p["description"].as_str().unwrap_or("");
+            assert!(!d.is_empty(), "Master.{name} has no description");
+        }
+    }
+}
