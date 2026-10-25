@@ -134,6 +134,10 @@ pub enum Direction {
     Horizontal,
     /// Wires run along y.
     Vertical,
+    /// Wires run at 45 degrees.
+    Diag45,
+    /// Wires run at 135 degrees.
+    Diag135,
 }
 
 /// A placement site: the unit cell of a row.
@@ -221,6 +225,16 @@ pub enum MasterClass {
     Pad,
     /// A row end cap.
     Endcap,
+    /// A cell that ties a net to logic one.
+    CoreTieHigh,
+    /// A cell that ties a net to logic zero.
+    CoreTieLow,
+    /// A feed-through cell.
+    CoreFeedthru,
+    /// A cover macro.
+    Cover,
+    /// A ring macro.
+    Ring,
 }
 
 /// A pin of a cell master.
@@ -274,6 +288,8 @@ pub enum PinUse {
     Power,
     /// Ground.
     Ground,
+    /// An analog signal.
+    Analog,
 }
 
 /// A rectangle on a layer.

@@ -1,7 +1,9 @@
 //! Layers, sites and cell geometry from LEF.
 //!
-//! A missing value gives a diagnostic: `LB0018` when the value is required, `LB0019`
-//! (warning) when a value is assumed, `LB0020` (note) for the `USE` default.
+//! A missing value gives a diagnostic: `LB0018` when the value is required, `LB0020` (note)
+//! when the LEF/DEF 5.7 reference publishes a default, `LB0019` (warning) when the reference
+//! states none and a value is assumed. A valid value the compiled library has no exact form
+//! for is mapped to the closest one with an `LB0037` note.
 
 use std::collections::HashSet;
 
@@ -17,7 +19,7 @@ use sc_io::Span;
 use sc_io::lef::{Lef, Macro, Pin, Stmts};
 
 use crate::codes::{
-    LB0002, LB0005, LB0006, LB0007, LB0011, LB0013, LB0016, LB0018, LB0019, LB0020,
+    LB0002, LB0005, LB0006, LB0007, LB0011, LB0013, LB0016, LB0018, LB0019, LB0020, LB0037,
 };
 use crate::ctx::Ctx;
 
@@ -96,8 +98,8 @@ pub(crate) fn tech(
     let grid = if let Some(g) = &tech.manufacturing_grid {
         conv(dbu, g.value, file, g.span, "MANUFACTURINGGRID", ctx).max(1)
     } else {
-        // No default is assumed; LB0019 reports the value used.
-        // TODO(#45): verify against the LEF/DEF 5.8 reference
+        // LEF/DEF 5.7, p202: the statement is optional and the text states no default. A grid
+        // of one DBU is assumed; LB0019 reports it.
         ctx.fold(
             LB0019,
             "MANUFACTURINGGRID",
@@ -106,6 +108,28 @@ pub(crate) fn tech(
         );
         1
     };
+    // LEF/DEF 5.7, p15: the defaults of the two character statements.
+    for (present, kw, default) in [
+        (
+            tech.busbitchars.is_some(),
+            "BUSBITCHARS",
+            tech.bus_bit_chars(),
+        ),
+        (
+            tech.dividerchar.is_some(),
+            "DIVIDERCHAR",
+            tech.divider_char(),
+        ),
+    ] {
+        if !present {
+            ctx.fold(
+                LB0020,
+                kw,
+                &format!("no {kw}; using \"{default}\" (LEF/DEF 5.7, p15)"),
+                Some(Span { start: 0, end: 0 }.loc(file)),
+            );
+        }
+    }
     let sites = tech.sites.iter().map(|s| site(s, dbu, file, ctx)).collect();
     let layers = tech
         .layers
@@ -130,12 +154,10 @@ fn site(s: &sc_io::lef::Site, dbu: DbuPerMicron, file: &str, ctx: &mut Ctx) -> S
             SiteClass::Core
         }
         None => {
-            // No default is assumed; LB0019 reports the value used.
-            // TODO(#45): verify against the LEF/DEF 5.8 reference
-            ctx.fold(
-                LB0019,
-                "site CLASS",
-                "site without CLASS; using CORE",
+            // LEF/DEF 5.7, p209: `CLASS {PAD | CORE}` is not in brackets, so it is required.
+            ctx.emit(
+                LB0018,
+                format!("site {} has no CLASS", s.name),
                 Some(s.span.loc(file)),
             );
             SiteClass::Core
@@ -174,6 +196,8 @@ fn layer(l: &sc_io::lef::Layer, dbu: DbuPerMicron, file: &str, ctx: &mut Ctx) ->
     {
         Some("HORIZONTAL") => Some(Direction::Horizontal),
         Some("VERTICAL") => Some(Direction::Vertical),
+        Some("DIAG45") => Some(Direction::Diag45),
+        Some("DIAG135") => Some(Direction::Diag135),
         Some(other) => {
             ctx.emit(
                 LB0016,
@@ -216,17 +240,9 @@ fn layer(l: &sc_io::lef::Layer, dbu: DbuPerMicron, file: &str, ctx: &mut Ctx) ->
             &format!("{what} OFFSET"),
             ctx,
         )
+    } else if routing && l.pitch.is_some() {
+        default_offset(pitch, l.span.loc(file), ctx)
     } else {
-        if routing {
-            // No default is assumed; LB0019 reports the value used.
-            // TODO(#45): verify against the LEF/DEF 5.8 reference
-            ctx.fold(
-                LB0019,
-                "layer OFFSET",
-                "routing layer without OFFSET; using 0",
-                Some(l.span.loc(file)),
-            );
-        }
         Point::default()
     };
     let width = l.width.map_or(0, |w| {
@@ -250,6 +266,28 @@ fn layer(l: &sc_io::lef::Layer, dbu: DbuPerMicron, file: &str, ctx: &mut Ctx) ->
         r_kohm_per_um: res.map(clean),
         c_ff_per_um: cap.map(clean),
         via_r_kohm: via_res.map(clean),
+    }
+}
+
+/// The routing layer `OFFSET` when the LEF has none: half the pitch (LEF/DEF 5.7, p103).
+fn default_offset(pitch: Point, at: sc_api::diag::Location, ctx: &mut Ctx) -> Point {
+    ctx.fold(
+        LB0020,
+        "layer OFFSET",
+        "routing layer without OFFSET; using half the pitch (LEF/DEF 5.7, p103)",
+        Some(at.clone()),
+    );
+    if pitch.x % 2 != 0 || pitch.y % 2 != 0 {
+        ctx.fold(
+            LB0037,
+            "layer OFFSET odd pitch",
+            "half an odd pitch is rounded down by half a DBU",
+            Some(at),
+        );
+    }
+    Point {
+        x: pitch.x / 2,
+        y: pitch.y / 2,
     }
 }
 
@@ -300,34 +338,56 @@ fn unit_rc(
 
 fn class(m: &Macro, file: &str, ctx: &mut Ctx) -> MasterClass {
     let Some(words) = m.class.as_deref() else {
-        // No default is assumed; LB0019 reports the value used.
-        // TODO(#45): verify against the LEF/DEF 5.8 reference
+        // LEF/DEF 5.7, p173: a macro without CLASS is a CORE macro.
         ctx.fold(
-            LB0019,
+            LB0020,
             "macro CLASS",
-            "macro without CLASS; using CORE",
+            "macro without CLASS; using CORE (LEF/DEF 5.7, p173)",
             Some(m.span.loc(file)),
         );
         return MasterClass::Core;
     };
     let words = words.to_ascii_uppercase();
-    match words.as_str() {
-        "CORE" => MasterClass::Core,
-        "CORE SPACER" => MasterClass::CoreSpacer,
-        "CORE WELLTAP" => MasterClass::CoreWelltap,
-        "CORE ANTENNACELL" => MasterClass::CoreAntenna,
-        "BLOCK" => MasterClass::Block,
-        w if w.starts_with("PAD") => MasterClass::Pad,
-        w if w.starts_with("ENDCAP") => MasterClass::Endcap,
+    // The classes and subclasses of LEF/DEF 5.7, p172. Where the subclass does not matter
+    // downstream, it is dropped with an LB0037 note.
+    let (class, exact) = match words.as_str() {
+        "CORE" => (MasterClass::Core, true),
+        "CORE SPACER" => (MasterClass::CoreSpacer, true),
+        "CORE WELLTAP" => (MasterClass::CoreWelltap, true),
+        "CORE ANTENNACELL" => (MasterClass::CoreAntenna, true),
+        "CORE TIEHIGH" => (MasterClass::CoreTieHigh, true),
+        "CORE TIELOW" => (MasterClass::CoreTieLow, true),
+        "CORE FEEDTHRU" => (MasterClass::CoreFeedthru, true),
+        "BLOCK" => (MasterClass::Block, true),
+        "BLOCK BLACKBOX" | "BLOCK SOFT" => (MasterClass::Block, false),
+        "COVER" => (MasterClass::Cover, true),
+        "COVER BUMP" => (MasterClass::Cover, false),
+        "RING" => (MasterClass::Ring, true),
+        "PAD" => (MasterClass::Pad, true),
+        "PAD INPUT" | "PAD OUTPUT" | "PAD INOUT" | "PAD POWER" | "PAD SPACER" | "PAD AREAIO" => {
+            (MasterClass::Pad, false)
+        }
+        "ENDCAP" => (MasterClass::Endcap, true),
+        "ENDCAP PRE" | "ENDCAP POST" | "ENDCAP TOPLEFT" | "ENDCAP TOPRIGHT"
+        | "ENDCAP BOTTOMLEFT" | "ENDCAP BOTTOMRIGHT" => (MasterClass::Endcap, false),
         _ => {
             ctx.emit(
                 LB0016,
                 format!("macro {}: unknown CLASS `{words}`", m.name),
                 Some(at(file, &m.stmts, "CLASS", m.span)),
             );
-            MasterClass::Core
+            return MasterClass::Core;
         }
+    };
+    if !exact {
+        ctx.fold(
+            LB0037,
+            &format!("macro CLASS {words}"),
+            &format!("macro CLASS {words} is stored as {class:?}"),
+            Some(at(file, &m.stmts, "CLASS", m.span)),
+        );
     }
+    class
 }
 
 struct Geo<'a> {
@@ -371,20 +431,28 @@ impl Geo<'_> {
 
 fn pin_direction(p: &Pin, macro_name: &str, file: &str, ctx: &mut Ctx) -> PinDirection {
     let Some(d) = p.direction.as_deref() else {
-        // No default is assumed; LB0019 reports the value used.
-        // TODO(#45): verify against the LEF/DEF 5.8 reference
+        // LEF/DEF 5.7, p196: the default is INPUT.
         ctx.fold(
-            LB0019,
+            LB0020,
             "pin DIRECTION",
-            "pin without DIRECTION; using INOUT",
+            "pin without DIRECTION; using INPUT (LEF/DEF 5.7, p196)",
             Some(p.span.loc(file)),
         );
-        return PinDirection::Inout;
+        return PinDirection::Input;
     };
     match d.to_ascii_uppercase().as_str() {
         "INPUT" => PinDirection::Input,
         "OUTPUT" | "OUTPUT TRISTATE" => PinDirection::Output,
         "INOUT" => PinDirection::Inout,
+        "FEEDTHRU" => {
+            ctx.fold(
+                LB0037,
+                "pin DIRECTION FEEDTHRU",
+                "pin DIRECTION FEEDTHRU is stored as INOUT",
+                Some(at(file, &p.stmts, "DIRECTION", p.span)),
+            );
+            PinDirection::Inout
+        }
         other => {
             ctx.emit(
                 LB0016,
@@ -401,18 +469,18 @@ fn pin_direction(p: &Pin, macro_name: &str, file: &str, ctx: &mut Ctx) -> PinDir
 
 fn pin_use(p: &Pin, macro_name: &str, file: &str, ctx: &mut Ctx) -> PinUse {
     let Some(u) = p.use_.as_deref() else {
-        // SIGNAL is used when USE is missing; LB0020 reports it.
-        // TODO(#45): verify against the LEF/DEF 5.8 reference
+        // LEF/DEF 5.7, p202: the default is SIGNAL.
         ctx.fold(
             LB0020,
             "pin USE",
-            "pin USE missing; using SIGNAL",
+            "pin USE missing; using SIGNAL (LEF/DEF 5.7, p202)",
             Some(p.span.loc(file)),
         );
         return PinUse::Signal;
     };
     match u.to_ascii_uppercase().as_str() {
-        "SIGNAL" | "ANALOG" => PinUse::Signal,
+        "SIGNAL" => PinUse::Signal,
+        "ANALOG" => PinUse::Analog,
         "CLOCK" => PinUse::Clock,
         "POWER" => PinUse::Power,
         "GROUND" => PinUse::Ground,
@@ -563,10 +631,12 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::codes::{LB0002, LB0006};
-    use sc_db::library::PinUse::{Clock, Power, Signal};
+    use sc_db::library::PinUse::{Analog, Clock, Power, Signal};
 
-    pub(crate) const TECH: &str = r"
+    pub(crate) const TECH: &str = r#"
 VERSION 5.7 ;
+BUSBITCHARS "[]" ;
+DIVIDERCHAR "/" ;
 UNITS
   DATABASE MICRONS 1000 ;
 END UNITS
@@ -610,7 +680,7 @@ LAYER met2
   CAPACITANCE CPERSQDIST 25.7784E-6 ;
   EDGECAPACITANCE 40.567E-6 ;
 END met2
-";
+"#;
 
     pub(crate) fn lef(src: &str) -> Lef {
         sc_io::lef::read(src.as_bytes(), "t.lef").unwrap().0
@@ -733,6 +803,7 @@ END met2
         let src = "MACRO z\n CLASS CORE SPACER ;\n SIZE 1 BY 2 ;\nEND z\nMACRO a\n CLASS BLOCK ;\n SIZE 1 BY 2 ;\n PIN VPWR\n DIRECTION INOUT ;\n USE POWER ;\n END VPWR\n PIN CLK\n DIRECTION INPUT ;\n USE CLOCK ;\n END CLK\n PIN B\n DIRECTION OUTPUT TRISTATE ;\n USE ANALOG ;\n END B\n OBS\n LAYER met1 ;\n RECT 0 0 1 1 ;\n END\nEND a\nMACRO q\n CLASS WEIRD ;\n SIZE 1 BY 2 ;\nEND q\n";
         let (m, d) = build(src);
         assert_eq!(codes(&d), ["LB0016"]);
+        assert!(d[0].message.contains("WEIRD"));
         let names: Vec<_> = m.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(names, ["a", "q", "z"]);
         assert_eq!(m[0].class, sc_db::library::MasterClass::Block);
@@ -742,7 +813,7 @@ END met2
             .iter()
             .map(|p| (p.name.as_str(), p.use_))
             .collect();
-        assert_eq!(pins, [("B", Signal), ("CLK", Clock), ("VPWR", Power)]);
+        assert_eq!(pins, [("B", Analog), ("CLK", Clock), ("VPWR", Power)]);
         assert_eq!(m[0].pins[0].direction, sc_db::library::PinDirection::Output);
         assert_eq!(m[0].obstructions.len(), 1);
     }
@@ -776,11 +847,12 @@ END met2
     }
 
     #[test]
-    fn missing_class_is_warning() {
+    fn missing_class_is_a_note() {
         let src = "MACRO m\n SIZE 1 BY 2 ;\nEND m\n";
         let (m, d) = build(src);
-        assert_eq!(codes(&d), ["LB0019"]);
-        assert!(d[0].message.contains("CORE"));
+        assert_eq!(codes(&d), ["LB0020"]);
+        assert_eq!(d[0].severity, sc_api::diag::Severity::Note);
+        assert!(d[0].message.contains("CORE") && d[0].message.contains("p173"));
         assert_eq!(m[0].class, sc_db::library::MasterClass::Core);
     }
 
@@ -833,10 +905,31 @@ END met2
         let d = tech_diags(&src);
         assert_eq!(codes(&d), ["LB0018"]);
         assert!(span_text(&d[0], &src).starts_with("LAYER met1"));
+    }
+
+    #[test]
+    fn missing_offset_is_half_the_pitch() {
+        // met1 has PITCH 0.34 (one value, so both axes) and OFFSET 0.17.
         let src = TECH.replace("  OFFSET 0.17 ;\n", "");
-        let d = tech_diags(&src);
-        assert_eq!(codes(&d), ["LB0019"]);
-        assert!(d[0].message.contains("using 0"));
+        let mut ctx = Ctx::new();
+        let (_, _, layers, _) = tech(&lef(&src), "t.tlef", &mut ctx).unwrap();
+        let d = ctx.finish();
+        assert_eq!(codes(&d), ["LB0020"]);
+        assert!(d[0].message.contains("half the pitch") && d[0].message.contains("p103"));
+        assert_eq!(layers[2].offset, Point { x: 170, y: 170 });
+        // li1 has a two-value pitch, 0.46 0.34.
+        let src = TECH.replace("  OFFSET 0.23 0.17 ;\n", "");
+        let mut ctx = Ctx::new();
+        let (_, _, layers, _) = tech(&lef(&src), "t.tlef", &mut ctx).unwrap();
+        assert_eq!(layers[0].offset, Point { x: 230, y: 170 });
+        // An odd pitch is rounded down and says so.
+        let src = TECH
+            .replace("PITCH 0.34 ;", "PITCH 0.341 ;")
+            .replace("  OFFSET 0.17 ;\n", "");
+        let mut ctx = Ctx::new();
+        let (_, _, layers, _) = tech(&lef(&src), "t.tlef", &mut ctx).unwrap();
+        assert_eq!(codes(&ctx.finish()), ["LB0020", "LB0037"]);
+        assert_eq!(layers[2].offset, Point { x: 170, y: 170 });
     }
 
     #[test]
@@ -845,20 +938,142 @@ END met2
         let (_, d) = build(&pin("DIRECTION INPUT ;\n USE TIEOFF ;"));
         assert_eq!(codes(&d), ["LB0016"]);
         assert!(d[0].message.contains("TIEOFF"));
-        let (_, d) = build(&pin("DIRECTION FEEDTHRU ;\n USE SIGNAL ;"));
+        let (_, d) = build(&pin("DIRECTION SIDEWAYS ;\n USE SIGNAL ;"));
         assert_eq!(codes(&d), ["LB0016"]);
-        let (_, d) = build(&pin("USE SIGNAL ;"));
-        assert_eq!(codes(&d), ["LB0019"]);
-        let (_, d) = build(&pin("DIRECTION INPUT ;"));
-        assert_eq!(codes(&d), ["LB0020"]);
-        let d = tech_diags(&TECH.replace("DIRECTION HORIZONTAL", "DIRECTION DIAG45"));
+        let d = tech_diags(&TECH.replace("DIRECTION HORIZONTAL", "DIRECTION SIDEWAYS"));
         assert_eq!(codes(&d), ["LB0016"]);
         let d = tech_diags(&TECH.replace("CLASS CORE ;", "CLASS WEIRD ;"));
         assert_eq!(codes(&d), ["LB0016"]);
-        let d = tech_diags(&TECH.replace("  CLASS CORE ;\n", ""));
-        assert_eq!(codes(&d), ["LB0019"]);
+        let src = TECH.replace("  CLASS CORE ;\n", "");
+        let d = tech_diags(&src);
+        assert_eq!(codes(&d), ["LB0018"]);
+        assert!(span_text(&d[0], &src).starts_with("SITE unit"));
         let d = tech_diags(&TECH.replace("MANUFACTURINGGRID 0.005 ;", ""));
         assert_eq!(codes(&d), ["LB0019"]);
+    }
+
+    #[test]
+    fn published_pin_defaults_are_notes() {
+        let pin = |extra: &str| macro_lef(&format!(" PIN A\n {extra}\n END A"));
+        let (m, d) = build(&pin("USE SIGNAL ;"));
+        assert_eq!(codes(&d), ["LB0020"]);
+        assert_eq!(d[0].severity, sc_api::diag::Severity::Note);
+        assert!(d[0].message.contains("INPUT") && d[0].message.contains("p196"));
+        assert_eq!(m[0].pins[0].direction, sc_db::library::PinDirection::Input);
+        let (m, d) = build(&pin("DIRECTION INPUT ;"));
+        assert_eq!(codes(&d), ["LB0020"]);
+        assert!(d[0].message.contains("SIGNAL") && d[0].message.contains("p202"));
+        assert_eq!(m[0].pins[0].use_, Signal);
+    }
+
+    #[test]
+    fn pin_directions_and_uses_of_the_reference() {
+        use sc_db::library::PinDirection as D;
+        for (dir, want) in [
+            ("INPUT", D::Input),
+            ("OUTPUT", D::Output),
+            ("OUTPUT TRISTATE", D::Output),
+            ("INOUT", D::Inout),
+        ] {
+            let src = macro_lef(&format!(
+                " PIN A\n DIRECTION {dir} ;\n USE SIGNAL ;\n END A"
+            ));
+            let (m, d) = build(&src);
+            assert!(d.is_empty(), "{dir}: {d:?}");
+            assert_eq!(m[0].pins[0].direction, want);
+        }
+        let src = macro_lef(" PIN A\n DIRECTION FEEDTHRU ;\n USE SIGNAL ;\n END A");
+        let (m, d) = build(&src);
+        assert_eq!(codes(&d), ["LB0037"]);
+        assert_eq!(m[0].pins[0].direction, D::Inout);
+        for (u, want) in [
+            ("SIGNAL", Signal),
+            ("ANALOG", Analog),
+            ("CLOCK", Clock),
+            ("POWER", Power),
+            ("GROUND", sc_db::library::PinUse::Ground),
+        ] {
+            let src = macro_lef(&format!(" PIN A\n DIRECTION INPUT ;\n USE {u} ;\n END A"));
+            let (m, d) = build(&src);
+            assert!(d.is_empty(), "{u}: {d:?}");
+            assert_eq!(m[0].pins[0].use_, want);
+        }
+    }
+
+    #[test]
+    fn every_published_macro_class_is_accepted() {
+        use sc_db::library::MasterClass as C;
+        let exact = [
+            ("CORE", C::Core),
+            ("CORE SPACER", C::CoreSpacer),
+            ("CORE WELLTAP", C::CoreWelltap),
+            ("CORE ANTENNACELL", C::CoreAntenna),
+            ("CORE TIEHIGH", C::CoreTieHigh),
+            ("CORE TIELOW", C::CoreTieLow),
+            ("CORE FEEDTHRU", C::CoreFeedthru),
+            ("BLOCK", C::Block),
+            ("COVER", C::Cover),
+            ("RING", C::Ring),
+            ("PAD", C::Pad),
+            ("ENDCAP", C::Endcap),
+        ];
+        let mapped = [
+            ("BLOCK BLACKBOX", C::Block),
+            ("BLOCK SOFT", C::Block),
+            ("COVER BUMP", C::Cover),
+            ("PAD INPUT", C::Pad),
+            ("PAD OUTPUT", C::Pad),
+            ("PAD INOUT", C::Pad),
+            ("PAD POWER", C::Pad),
+            ("PAD SPACER", C::Pad),
+            ("PAD AREAIO", C::Pad),
+            ("ENDCAP PRE", C::Endcap),
+            ("ENDCAP POST", C::Endcap),
+            ("ENDCAP TOPLEFT", C::Endcap),
+            ("ENDCAP TOPRIGHT", C::Endcap),
+            ("ENDCAP BOTTOMLEFT", C::Endcap),
+            ("ENDCAP BOTTOMRIGHT", C::Endcap),
+        ];
+        let lef = |class: &str| format!("MACRO m\n CLASS {class} ;\n SIZE 1 BY 2 ;\nEND m\n");
+        for (class, want) in exact {
+            let (m, d) = build(&lef(class));
+            assert!(d.is_empty(), "{class}: {d:?}");
+            assert_eq!(m[0].class, want, "{class}");
+        }
+        for (class, want) in mapped {
+            let (m, d) = build(&lef(class));
+            assert_eq!(codes(&d), ["LB0037"], "{class}");
+            assert_eq!(d[0].severity, sc_api::diag::Severity::Note);
+            assert!(d[0].message.contains(class), "{}", d[0].message);
+            assert_eq!(m[0].class, want, "{class}");
+        }
+    }
+
+    #[test]
+    fn diagonal_layer_directions_are_kept() {
+        use sc_db::library::Direction as D;
+        let mut ctx = Ctx::new();
+        let src = TECH
+            .replace("DIRECTION HORIZONTAL", "DIRECTION DIAG45")
+            .replace(
+                "DIRECTION VERTICAL ;\n  PITCH 0.46 0.34",
+                "DIRECTION DIAG135 ;\n  PITCH 0.46 0.34",
+            );
+        let (_, _, layers, _) = tech(&lef(&src), "t.tlef", &mut ctx).unwrap();
+        assert_eq!(ctx.finish(), vec![]);
+        assert_eq!(layers[0].direction, Some(D::Diag135));
+        assert_eq!(layers[2].direction, Some(D::Diag45));
+    }
+
+    #[test]
+    fn missing_character_statements_use_the_published_defaults() {
+        let src = TECH.replace("BUSBITCHARS \"[]\" ;\nDIVIDERCHAR \"/\" ;\n", "");
+        let d = tech_diags(&src);
+        assert_eq!(codes(&d), ["LB0020", "LB0020"]);
+        assert!(d[0].message.contains("BUSBITCHARS") && d[0].message.contains("[]"));
+        assert!(d[1].message.contains("DIVIDERCHAR") && d[1].message.contains('/'));
+        assert!(d.iter().all(|x| x.message.contains("p15")));
+        assert_eq!(tech_diags(TECH), vec![]);
     }
 
     #[test]

@@ -43,7 +43,8 @@ pub const LB0017: Code = Code::new("LB0017");
 pub const LB0018: Code = Code::new("LB0018");
 /// A value is missing and an assumed value is used; the message names it.
 pub const LB0019: Code = Code::new("LB0019");
-/// A value is missing and a default is used; the message names it (note).
+/// A value is missing and the format reference publishes a default that is used; the message
+/// names the value and the reference page (note, folded per value).
 pub const LB0020: Code = Code::new("LB0020");
 /// A timing group has a valid Liberty `timing_type` that the compiled library does not
 /// store; the group is skipped (folded per type).
@@ -85,6 +86,17 @@ pub const LB0035: Code = Code::new("LB0035");
 /// A delay fit has no slew terms, or no log term, because its samples hold too few distinct
 /// slews; a table without a slew axis has one (note, folded).
 pub const LB0036: Code = Code::new("LB0036");
+/// A value is valid but has no exact counterpart in the compiled library, so the closest one
+/// is used; the message names both (note, folded per value). Examples are a LEF macro
+/// `CLASS BLOCK BLACKBOX` stored as a block and a pin `DIRECTION FEEDTHRU` stored as inout.
+pub const LB0037: Code = Code::new("LB0037");
+/// The LEF `DIRECTION` and the Liberty `direction` of a pin disagree; the message names both
+/// values. Liberty wins, because it drives timing (warning).
+pub const LB0038: Code = Code::new("LB0038");
+/// A value is missing and is derived from other values; the message names them (note, folded
+/// per value). Example: a Liberty pin `capacitance` taken as the larger of `rise_capacitance`
+/// and `fall_capacitance`.
+pub const LB0039: Code = Code::new("LB0039");
 
 /// The severity of a lib build code.
 ///
@@ -94,12 +106,10 @@ pub const LB0036: Code = Code::new("LB0036");
 #[must_use]
 pub fn severity(code: &Code) -> Severity {
     match code.as_str() {
-        "LB0008" | "LB0009" | "LB0010" | "LB0011" | "LB0019" | "LB0021" | "LB0031" | "LB0034" => {
-            Severity::Warning
-        }
-        "LB0012" | "LB0020" | "LB0027" | "LB0028" | "LB0033" | "LB0035" | "LB0036" => {
-            Severity::Note
-        }
+        "LB0008" | "LB0009" | "LB0010" | "LB0011" | "LB0019" | "LB0021" | "LB0031" | "LB0034"
+        | "LB0038" => Severity::Warning,
+        "LB0012" | "LB0020" | "LB0027" | "LB0028" | "LB0033" | "LB0035" | "LB0036" | "LB0037"
+        | "LB0039" => Severity::Note,
         "LB0001" | "LB0002" | "LB0003" | "LB0004" | "LB0005" | "LB0006" | "LB0007" | "LB0013"
         | "LB0014" | "LB0015" | "LB0016" | "LB0017" | "LB0018" | "LB0022" | "LB0023" | "LB0024"
         | "LB0025" | "LB0026" | "LB0029" | "LB0030" | "LB0032" => Severity::Error,

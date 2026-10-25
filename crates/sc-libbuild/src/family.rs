@@ -52,6 +52,7 @@ fn use_code(u: PinUse) -> u8 {
         PinUse::Clock => 1,
         PinUse::Power => 2,
         PinUse::Ground => 3,
+        PinUse::Analog => 4,
     }
 }
 
