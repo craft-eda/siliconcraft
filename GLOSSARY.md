@@ -18,12 +18,12 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Building block | A kernel function whose result does not depend on the thread count. Engines use only these for parallel work. | `kernel::try_map`, `kernel::tree_reduce` |
 | Cell family | Library cells with the same logic function and pin map that differ in drive strength or threshold voltage. Sizing moves a cell within its family. Cells that can swap in place without moving also share a footprint class. | `db::library::Family` |
 | Checkpoint | A canonical, hashed, versioned serialisation of the design database at one epoch. | `db::checkpoint` |
-| Checkpoint hash | The input hash of a checkpoint over its input checkpoint hash, the step's command and step path, the schema version and the step's resolved semantic knobs, but not the tool version. | `db::checkpoint::CheckpointHash` |
+| Checkpoint hash | The input hash of a checkpoint over its input checkpoint hash, the schema version, the step's command and step path, and the step key: the resolved semantic knobs in the namespaces the command declares, `run.seed`, `diag.*`, params, hooks and digests of declared input files. Not the tool version. | `db::checkpoint::CheckpointHash` |
 | Chunk | A fixed-size column block of 64 Ki rows, shared between snapshots behind `Arc`. Chunks are internal to columns. A checkpoint stores and hashes each chunk separately. | `db::Column` |
 | Command | A registered operation with typed parameters and output. It is either a query (read-only) or a mutation (one journal group). | `api::Command` |
 | Compiled library | The immutable binary library produced by `sc lib build` from Liberty and LEF. It has two hashes. The input hash is the build cache key: it covers the input files, the build knobs and the tool build id. The body digest is the identity of the library, used by designs and checkpoint hashes: it is the blake3 of the body, so identical output keeps its identity across tool builds. The format version is 1; the format is not yet stable. File extension `.sclib`. | `db::library` |
 | `config.local` | The non-semantic knob values of a run. Not hashed. | |
-| `config.lock` | The semantic knob values of a run, hashed and recorded in each checkpoint. | |
+| `config.lock` | The semantic knob values of a run, the per-step knobs, hashes and input digests, and the identity. Not stored in checkpoints; each step's checkpoint hash covers its own part. | |
 | Context | The state a command runs with: the database plus an environment of resolved knobs, job, step path, seed and event buffer. | `kernel::Ctx` |
 | Database unit (DBU) | The integer unit of length in the database. All stored coordinates are integer DBU. | `core::Dbu` |
 | Determinism opt-out | A semantic knob that lets one kernel give up the determinism guarantee. `--hermetic` rejects it. | `api::knob::KnobClass` |
@@ -35,7 +35,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Fitted delay model | A delay plane per arc and output edge, `d = a + b·h + c·s + e·ln(s)`, with `h` the electrical effort (load over input capacitance) and `s` the input slew, plus the output slew line `s_out = f + g·h`. Fitted at lib build to the table model and used for fast estimation. | `db::library::Fit` |
 | Fix-it | A machine-applicable suggestion attached to a diagnostic, expressed as a command with parameters. | `api::diag::FixIt` |
 | Fixed-point scale | The declared number of fractional bits used to turn floats into integers, so sums do not depend on order. | `kernel::FixedScale` |
-| Flow | A directed acyclic graph of steps. | `app::Flow` |
+| Flow | A tree of steps: each step reads one input, the previous step's output or the step named by `after`. | `app::Flow` |
 | Flow file | The TOML file that defines a flow. | |
 | Footprint class | Cells with the same footprint and pin positions, so one can replace another in place (Liberty `cell_footprint`). | `db::library::Footprint` |
 | Generation tag | A counter attached to IDs that leave the process (Python, RPC, events), so a stale ID fails instead of naming another object. | `core::GenId` |
