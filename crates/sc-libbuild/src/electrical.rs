@@ -579,7 +579,7 @@ fn table(env: &Env<'_>, t: &LibTable, ctx: &mut Ctx) -> Option<Table> {
     let index_1 = axes.next()?;
     let index_2 = axes.next().unwrap_or_default();
     Some(Table {
-        var_1: vars[0],
+        var_1: Some(vars[0]),
         index_1,
         var_2: vars.get(1).copied(),
         index_2,
@@ -693,7 +693,7 @@ mod tests {
         );
         assert!(d.is_empty(), "{d:?}");
         let t = m[0].arcs[0].tables.cell_rise.as_ref().unwrap();
-        assert_eq!(t.var_1, TableVar::InputSlewPs);
+        assert_eq!(t.var_1, Some(TableVar::InputSlewPs));
         assert_eq!(t.var_2, Some(TableVar::LoadFf));
         assert_eq!(t.index_1, [100.0, 200.0]);
         assert_eq!(t.index_2, [1.0, 2.0]);

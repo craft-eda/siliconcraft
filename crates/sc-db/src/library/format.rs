@@ -14,7 +14,7 @@ use super::model::{
 };
 
 /// The format version. Any change to lib-build output bytes bumps it.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 /// The file magic.
 pub const MAGIC: [u8; 8] = *b"SCLIB\0\0\0";
@@ -153,6 +153,18 @@ fn check_table(t: &Table, field: &str) -> Result<(), LibraryError> {
     }
     for v in &t.values {
         num(*v, &format!("{field}.values"))?;
+    }
+    if t.var_1.is_none() {
+        // A constant table: no axes and exactly one value.
+        if !t.index_1.is_empty() || t.var_2.is_some() || !t.index_2.is_empty() {
+            return Err(invalid(format!("{field}: a table without var_1 has axes")));
+        }
+        if t.values.len() != 1 {
+            return Err(invalid(format!(
+                "{field}: a constant table needs exactly one value"
+            )));
+        }
+        return Ok(());
     }
     if t.index_1.is_empty() {
         return Err(invalid(format!("{field}.index_1 is empty")));
@@ -596,7 +608,7 @@ mod tests {
 
     fn table() -> Table {
         Table {
-            var_1: TableVar::InputSlewPs,
+            var_1: Some(TableVar::InputSlewPs),
             index_1: vec![10.0, 20.0],
             var_2: Some(TableVar::LoadFf),
             index_2: vec![1.0, 2.0],
@@ -730,6 +742,22 @@ mod tests {
     const HDR: usize = 88;
 
     #[test]
+    fn constant_table_round_trips() {
+        let mut l = lib();
+        l.masters[0].arcs[0].tables.fall_transition = Some(Table {
+            var_1: None,
+            index_1: vec![],
+            var_2: None,
+            index_2: vec![],
+            values: vec![0.0],
+        });
+        let bytes = encode(&l, [7; 32], &meta()).unwrap();
+        let (back, _, _) = decode(&bytes).unwrap();
+        assert_eq!(back, l);
+        assert_eq!(encode(&back, [7; 32], &meta()).unwrap(), bytes);
+    }
+
+    #[test]
     fn roundtrip_is_byte_identical() {
         let original = lib();
         let first = encode(&original, [7; 32], &meta()).unwrap();
@@ -778,8 +806,8 @@ mod tests {
         f[..4].copy_from_slice(b"XXXX");
         assert_eq!(decode(&f).unwrap_err(), LibraryError::BadMagic);
         let mut f = good.clone();
-        f[8..12].copy_from_slice(&2u32.to_le_bytes());
-        assert_eq!(decode(&f).unwrap_err(), LibraryError::Version { found: 2 });
+        f[8..12].copy_from_slice(&3u32.to_le_bytes());
+        assert_eq!(decode(&f).unwrap_err(), LibraryError::Version { found: 3 });
         let mut f = good;
         f.push(0);
         assert_eq!(decode(&f).unwrap_err(), LibraryError::NotCanonical);
@@ -818,6 +846,63 @@ mod tests {
         out.extend_from_slice(&meta_bytes);
         out.extend_from_slice(&body);
         out
+    }
+
+    #[test]
+    fn validate_rejects_bad_constant_tables() {
+        type Mutation = (&'static str, fn(&mut Table));
+        let cases: Vec<Mutation> = vec![
+            ("empty axes with a var", |t| {
+                t.index_1.clear();
+                t.index_2.clear();
+                t.var_2 = None;
+                t.values = vec![1.0];
+            }),
+            ("constant with two values", |t| {
+                *t = Table {
+                    var_1: None,
+                    index_1: vec![],
+                    var_2: None,
+                    index_2: vec![],
+                    values: vec![1.0, 2.0],
+                };
+            }),
+            ("constant with an axis", |t| {
+                *t = Table {
+                    var_1: None,
+                    index_1: vec![1.0],
+                    var_2: None,
+                    index_2: vec![],
+                    values: vec![1.0],
+                };
+            }),
+            ("constant with a second var", |t| {
+                *t = Table {
+                    var_1: None,
+                    index_1: vec![],
+                    var_2: Some(TableVar::LoadFf),
+                    index_2: vec![],
+                    values: vec![1.0],
+                };
+            }),
+            ("constant with no value", |t| {
+                *t = Table {
+                    var_1: None,
+                    index_1: vec![],
+                    var_2: None,
+                    index_2: vec![],
+                    values: vec![],
+                };
+            }),
+        ];
+        for (name, f) in cases {
+            let mut l = lib();
+            f(l.masters[0].arcs[0].tables.cell_rise.as_mut().unwrap());
+            let enc = encode(&l, [7; 32], &meta());
+            let dec = decode(&raw_file(&l));
+            assert!(enc.is_err(), "{name}: encode accepted");
+            assert!(dec.is_err(), "{name}: decode accepted");
+        }
     }
 
     #[test]
@@ -926,11 +1011,11 @@ mod tests {
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "b0d3769057b2dc1aead04ad71e89170a136d3a467e24710629c2ef1680d96a3c"
+            "1a50dd3d7629aa7f4782b81416eb7550de028c99fa80cfad64948d21d79f7a75"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "96eda182852c412a0b2b8107e14efc0099442bfb6e57e959bd1b81425c158714"
+            "90b1059f61e1202350fd48a8a64a937b80ebec141a1638feed107486f31f06b3"
         );
     }
 

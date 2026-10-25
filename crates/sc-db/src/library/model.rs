@@ -408,18 +408,22 @@ pub struct Nldm {
     pub fall_constraint: Option<Table>,
 }
 
-/// A lookup table with one or two axes.
+/// A lookup table with one or two axes, or a constant table with no axes.
+///
+/// A constant table has `var_1 == None`, empty `index_1` and `index_2`, no `var_2` and
+/// exactly one value. Every other table has `var_1` and a non-empty `index_1`.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
 pub struct Table {
-    /// What the first axis is.
-    pub var_1: TableVar,
-    /// First axis points, strictly increasing.
+    /// What the first axis is. `None` for a constant table.
+    pub var_1: Option<TableVar>,
+    /// First axis points, strictly increasing. Empty for a constant table.
     pub index_1: Vec<f64>,
     /// What the second axis is. `None` for a one-axis table.
     pub var_2: Option<TableVar>,
     /// Second axis points, strictly increasing. Empty for a one-axis table.
     pub index_2: Vec<f64>,
-    /// Row-major values: `index_1.len() * max(1, index_2.len())` entries.
+    /// Row-major values: `index_1.len() * max(1, index_2.len())` entries; one value for a
+    /// constant table.
     pub values: Vec<f64>,
 }
 
