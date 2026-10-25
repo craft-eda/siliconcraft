@@ -93,13 +93,13 @@ pub struct HookDef {
 impl HookDef {
     /// Checks the shape of the hook: exactly one of `command` and `python`, and `params`
     /// only with `command`. `step` names the step in messages.
-    fn check(&self, step: &str) -> Result<Hook, Diagnostic> {
+    fn check(&self, step: &str, file: &str) -> Result<Hook, Diagnostic> {
         let bad = |why: &str| {
             Err(Diagnostic {
                 step: Some(step.to_owned()),
                 ..Diagnostic::error(
                     codes::FLOW_READ,
-                    format!("cannot read flow file: a hook of step `{step}` {why}"),
+                    format!("cannot read flow file {file}: a hook of step `{step}` {why}"),
                 )
             })
         };
@@ -112,7 +112,7 @@ impl HookDef {
             (Some(c), None, p) => Ok(Hook::Command {
                 command: c.clone(),
                 params: match p {
-                    Some(t) => table_to_json(t, step)?,
+                    Some(t) => table_to_json(t, step, file)?,
                     None => Map::new(),
                 },
             }),
@@ -234,14 +234,18 @@ fn step_error(code: sc_api::diag::Code, step: &str, message: String) -> Diagnost
 }
 
 /// Converts params to JSON. A date, a time or a non-finite float is an `APP0101` error.
-fn table_to_json(t: &toml::Table, step: &str) -> Result<Map<String, Value>, Diagnostic> {
-    fn conv(v: &toml::Value, key: &str, step: &str) -> Result<Value, Diagnostic> {
+fn table_to_json(
+    t: &toml::Table,
+    step: &str,
+    file: &str,
+) -> Result<Map<String, Value>, Diagnostic> {
+    fn conv(v: &toml::Value, key: &str, step: &str, file: &str) -> Result<Value, Diagnostic> {
         let bad = |what: &str| {
             Err(step_error(
                 codes::FLOW_READ,
                 step,
                 format!(
-                    "cannot read flow file: step `{step}` has {what} at param `{key}`; \
+                    "cannot read flow file {file}: step `{step}` has {what} at param `{key}`; \
                      params take no TOML dates, times or non-finite floats"
                 ),
             ))
@@ -257,18 +261,18 @@ fn table_to_json(t: &toml::Table, step: &str) -> Result<Map<String, Value>, Diag
             toml::Value::Datetime(_) => return bad("a date or time"),
             toml::Value::Array(a) => Value::Array(
                 a.iter()
-                    .map(|v| conv(v, key, step))
+                    .map(|v| conv(v, key, step, file))
                     .collect::<Result<_, _>>()?,
             ),
             toml::Value::Table(t) => Value::Object(
                 t.iter()
-                    .map(|(k, v)| Ok((k.clone(), conv(v, k, step)?)))
+                    .map(|(k, v)| Ok((k.clone(), conv(v, k, step, file)?)))
                     .collect::<Result<_, Diagnostic>>()?,
             ),
         })
     }
     t.iter()
-        .map(|(k, v)| Ok((k.clone(), conv(v, k, step)?)))
+        .map(|(k, v)| Ok((k.clone(), conv(v, k, step, file)?)))
         .collect()
 }
 
@@ -308,32 +312,35 @@ fn map_to_toml(m: &Map<String, Value>, step: &str) -> Result<toml::Table, Diagno
         .collect()
 }
 
-/// The path of the step a schema error at byte `at` falls in, if it can be found.
+/// The path of the step that holds byte `at`, only if that is certain.
+///
+/// `toml` reports the span of a `[[step]]` entry as its header only. So the region of a
+/// step runs from its header to the next step header (or the end). The region counts only
+/// if it parses alone as a document with nothing but that one step, which excludes a
+/// stray top-level table in it. Headers come from the parser, so a header written with
+/// spaces counts and `[[step]]` inside a string does not.
 fn step_at(text: &str, at: usize) -> Option<String> {
-    let mut n = 0usize;
-    let mut pos = 0usize;
-    let mut seen = false;
-    for line in text.split_inclusive('\n') {
-        if pos > at {
-            break;
-        }
-        if line.trim() == "[[step]]" {
-            n += 1;
-            seen = true;
-        }
-        pos += line.len();
+    #[derive(Deserialize)]
+    struct Probe {
+        #[serde(default, rename = "step")]
+        steps: Vec<toml::Spanned<toml::Value>>,
     }
-    if !seen {
+    let probe: Probe = toml::from_str(text).ok()?;
+    let starts: Vec<usize> = probe.steps.iter().map(|s| s.span().start).collect();
+    let k = starts.iter().rposition(|&st| st <= at)?;
+    let end = starts.get(k + 1).copied().unwrap_or(text.len());
+    if at >= end {
         return None;
     }
-    let table: toml::Table = text.parse().ok()?;
-    table
-        .get("step")?
-        .as_array()?
-        .get(n - 1)?
-        .get("path")?
-        .as_str()
-        .map(str::to_owned)
+    let region: toml::Table = text[starts[k]..end].parse().ok()?;
+    if region.len() != 1 {
+        return None;
+    }
+    let steps = region.get("step")?.as_array()?;
+    if steps.len() != 1 {
+        return None;
+    }
+    steps[0].get("path")?.as_str().map(str::to_owned)
 }
 
 impl Flow {
@@ -372,16 +379,16 @@ impl Flow {
                     format!("step path `{name}` is used twice"),
                 ));
             }
-            let params = Value::Object(table_to_json(&sd.params, name)?);
+            let params = Value::Object(table_to_json(&sd.params, name, file)?);
             let pre = sd
                 .pre
                 .iter()
-                .map(|h| h.check(name))
+                .map(|h| h.check(name, file))
                 .collect::<Result<Vec<_>, _>>()?;
             let post = sd
                 .post
                 .iter()
-                .map(|h| h.check(name))
+                .map(|h| h.check(name, file))
                 .collect::<Result<Vec<_>, _>>()?;
             for cmd in
                 std::iter::once(&sd.command).chain(pre.iter().chain(&post).filter_map(
@@ -668,10 +675,14 @@ enabled = false
             "python = \"x\"\nparams = { a = 1 }",
             "params = { a = 1 }",
         ] {
-            let d = Flow::parse(&hook(body), "f", &reg()).unwrap_err();
+            let d = Flow::parse(&hook(body), "my.toml", &reg()).unwrap_err();
             assert_eq!(d.code.as_str(), "APP0101", "{body}");
             assert_eq!(d.step.as_deref(), Some("a"), "{body}");
-            assert!(d.message.contains("step `a`"), "{}", d.message);
+            assert!(
+                d.message.contains("step `a`") && d.message.contains("my.toml"),
+                "{}",
+                d.message
+            );
         }
     }
 
@@ -684,6 +695,33 @@ enabled = false
         );
         let d = Flow::parse(&text, "f", &reg()).unwrap_err();
         assert_eq!(d.code.as_str(), "APP0101");
+        assert_eq!(d.step.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn schema_error_step_only_when_certain() {
+        let ab = format!("{}{}", step("a", ""), step("b", ""));
+        // A stray table after the steps names no step.
+        let d = Flow::parse(&format!("{ab}[bogus]\nx = 1\n"), "f", &reg()).unwrap_err();
+        assert_eq!(d.code.as_str(), "APP0101");
+        assert_eq!(d.step, None);
+        // A header with spaces still starts a step.
+        let spaced = "[[step]]\npath = \"a\"\ncommand = \"db.stats\"\n\n\
+                      [[ step ]]\npath = \"b\"\ncommand = \"db.stats\"\nbogus = 1\n";
+        let d = Flow::parse(spaced, "f", &reg()).unwrap_err();
+        assert_eq!(d.step.as_deref(), Some("b"));
+        // `[[step]]` inside a multi-line string is not a header.
+        let text = "[[step]]\npath = \"a\"\ncommand = \"db.stats\"\n\
+                    params = { s = \"\"\"\n[[step]]\n\"\"\" }\n\
+                    [[step]]\npath = \"b\"\ncommand = \"db.stats\"\nbogus = 1\n";
+        let d = Flow::parse(text, "f", &reg()).unwrap_err();
+        assert_eq!(d.step.as_deref(), Some("b"));
+        let text = "[[step]]\npath = \"a\"\ncommand = \"db.stats\"\nbogus = 1\n\
+                    params = { s = \"\"\"\n[[step]]\n\"\"\" }\n";
+        let d = Flow::parse(text, "f", &reg()).unwrap_err();
+        assert_eq!(d.step.as_deref(), Some("a"));
+        // An error in the second step names the second step.
+        let d = Flow::parse(&format!("{ab}bogus = 1\n"), "f", &reg()).unwrap_err();
         assert_eq!(d.step.as_deref(), Some("b"));
     }
 
