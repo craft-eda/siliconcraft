@@ -48,6 +48,10 @@ enum Command {
         /// Delete the cargo target directory. sccache refills it quickly.
         #[arg(long)]
         clean_target: bool,
+        /// Build the fetched libraries with out-links under
+        /// `~/.cache/siliconcraft/gcroots`, so nix garbage collection keeps them.
+        #[arg(long)]
+        gcroots: bool,
     },
 }
 
@@ -62,7 +66,13 @@ fn main() -> Result<()> {
             action.unwrap_or_default(),
             &Cli::command(),
         ),
-        Command::Cache { clean_target } => {
+        Command::Cache {
+            clean_target,
+            gcroots,
+        } => {
+            if gcroots {
+                return cache::gcroots();
+            }
             if clean_target {
                 cache::clean_target(&workspace_root())?;
             }
