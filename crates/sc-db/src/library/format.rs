@@ -646,6 +646,33 @@ fn le_u64(b: &[u8]) -> Result<u64, LibraryError> {
     ))
 }
 
+/// Reads the body digest from the header of a `.sclib` file without decoding the body.
+///
+/// The digest is the `body_blake3` header field, the identity of the library (see
+/// [`Library::digest`]). Only the magic, the version and the header length are checked, so
+/// the body is neither read nor verified; [`decode`] does that.
+///
+/// # Errors
+/// [`LibraryError::BadMagic`], [`LibraryError::Version`] or [`LibraryError::Truncated`].
+pub fn body_digest(bytes: &[u8]) -> Result<[u8; 32], LibraryError> {
+    if bytes.len() < MAGIC.len() {
+        return Err(LibraryError::Truncated);
+    }
+    if bytes[..8] != MAGIC {
+        return Err(LibraryError::BadMagic);
+    }
+    if bytes.len() < HEADER_LEN {
+        return Err(LibraryError::Truncated);
+    }
+    let found = le_u32(&bytes[8..12])?;
+    if found != FORMAT_VERSION {
+        return Err(LibraryError::Version { found });
+    }
+    let mut digest = [0u8; 32];
+    digest.copy_from_slice(&bytes[44..76]);
+    Ok(digest)
+}
+
 /// Decodes `.sclib` bytes into the library, the input hash and the metadata.
 ///
 /// Checks the magic, version, lengths and body hash, decodes and validates the body, and
@@ -992,6 +1019,29 @@ mod tests {
         let mut bad = lib();
         bad.dbu_per_micron = 0;
         assert!(bad.digest().is_err());
+    }
+
+    #[test]
+    fn body_digest_matches_library_digest() {
+        let l = lib();
+        let bytes = encode(&l, [7; 32], &meta()).unwrap();
+        assert_eq!(body_digest(&bytes).unwrap(), l.digest().unwrap());
+        // The body is not read: damage to it does not matter here.
+        let mut damaged = bytes.clone();
+        let last = damaged.len() - 1;
+        damaged[last] ^= 1;
+        assert_eq!(body_digest(&damaged).unwrap(), l.digest().unwrap());
+        assert_eq!(
+            body_digest(&bytes[..HEADER_LEN - 1]),
+            Err(LibraryError::Truncated)
+        );
+        assert_eq!(body_digest(&bytes[..4]), Err(LibraryError::Truncated));
+        let mut bad = bytes.clone();
+        bad[0] ^= 1;
+        assert_eq!(body_digest(&bad), Err(LibraryError::BadMagic));
+        let mut old = bytes;
+        old[8] = 9;
+        assert_eq!(body_digest(&old), Err(LibraryError::Version { found: 9 }));
     }
 
     #[test]

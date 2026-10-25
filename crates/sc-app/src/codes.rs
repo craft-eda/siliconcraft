@@ -58,6 +58,9 @@ pub(crate) const KNOB_RUN_SCOPED: Code = Code::new("APP0205");
 /// A step sets a semantic knob outside the namespaces of its commands.
 pub(crate) const KNOB_STEP_NAMESPACE: Code = Code::new("APP0206");
 
+/// The build id is unknown.
+pub(crate) const BUILD_ID_UNKNOWN: Code = Code::new("APP0302");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -189,6 +192,11 @@ pub const CODES: &[CodeInfo] = &[
         code: KNOB_STEP_NAMESPACE,
         summary: "step knob outside the step's namespaces",
         explanation: "A step's `knobs` table sets a semantic knob whose namespace is declared by neither the command of the step nor its hook commands, so the step could never read it. Remove the knob, or set it in the flow `[knobs]` if another step reads it. The `run.*` and `diag.*` knobs are always allowed. Severity: error.",
+    },
+    CodeInfo {
+        code: BUILD_ID_UNKNOWN,
+        summary: "build id unknown",
+        explanation: "The binary was built without `SC_GIT_COMMIT`, so its build id has no git commit and ends in `+unknown`. Results from it cannot be tied to a source version. Build with `cargo xtask`, which sets the variable, or set `SC_GIT_COMMIT` when building. Under `--hermetic` this is an error instead. Severity: note.",
     },
 ];
 

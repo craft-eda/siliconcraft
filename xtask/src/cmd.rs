@@ -4,6 +4,30 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
+/// The build id variables for `cargo` children: `SC_GIT_COMMIT` (`git rev-parse HEAD`) and
+/// `SC_GIT_DIRTY` (`1` when `git status --porcelain` lists anything, else `0`).
+///
+/// Only `sc_cli::build_id()` reads them. They are not set for xtask itself, so a new commit
+/// does not rebuild xtask.
+pub fn build_env() -> Result<Vec<(String, String)>> {
+    let commit = output("git", &["rev-parse", "HEAD"])?.trim().to_owned();
+    let dirty = !output("git", &["status", "--porcelain"])?.trim().is_empty();
+    Ok(vec![
+        ("SC_GIT_COMMIT".to_owned(), commit),
+        ("SC_GIT_DIRTY".to_owned(), u8::from(dirty).to_string()),
+    ])
+}
+
+/// A command for `program args…`, with the build id variables when it is `cargo`.
+fn command(program: &str, args: &[&str]) -> Result<Command> {
+    let mut c = Command::new(program);
+    c.args(args);
+    if program == "cargo" {
+        c.envs(build_env()?);
+    }
+    Ok(c)
+}
+
 /// Runs `program args…`, streaming its output, and fails on a non-zero exit.
 pub fn run(program: &str, args: &[&str]) -> Result<()> {
     run_redacted(program, args, None)
@@ -28,8 +52,7 @@ pub fn run_with(
         .collect::<Vec<_>>()
         .join(" ");
     eprintln!("$ {program} {shown}");
-    let status = Command::new(program)
-        .args(args)
+    let status = command(program, args)?
         .envs(env.iter().copied())
         .status()
         .with_context(|| format!("cannot start `{program}`"))?;
@@ -41,8 +64,7 @@ pub fn run_with(
 
 /// Runs `program args…` and returns its standard output.
 pub fn output(program: &str, args: &[&str]) -> Result<String> {
-    let out = Command::new(program)
-        .args(args)
+    let out = command(program, args)?
         .stderr(Stdio::inherit())
         .output()
         .with_context(|| format!("cannot start `{program}`"))?;
@@ -54,8 +76,7 @@ pub fn output(program: &str, args: &[&str]) -> Result<String> {
 
 /// Runs `program args…` and returns its standard output whatever the exit code.
 pub fn output_any(program: &str, args: &[&str]) -> Result<String> {
-    let out = Command::new(program)
-        .args(args)
+    let out = command(program, args)?
         .stderr(Stdio::inherit())
         .output()
         .with_context(|| format!("cannot start `{program}`"))?;
@@ -70,4 +91,19 @@ pub fn exists(program: &str) -> bool {
         .stderr(Stdio::null())
         .status()
         .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_env;
+
+    #[test]
+    fn build_env_has_commit() {
+        let env = build_env().unwrap();
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        let commit = get("SC_GIT_COMMIT").unwrap();
+        assert_eq!(commit.len(), 40);
+        assert!(commit.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(matches!(get("SC_GIT_DIRTY"), Some("0" | "1")));
+    }
 }
