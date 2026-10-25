@@ -9,6 +9,7 @@ use sc_mmap::OwnedWriter;
 use super::error::CheckpointError;
 use super::format::{HEADER_LEN, MAGIC, SCHEMA_VERSION};
 use super::reader::{Reader, io_error};
+use crate::db::Db;
 
 /// Turns the checkpoint at `from` into the next schema version at `to`.
 pub type Migration = fn(from: &Path, to: &Path) -> Result<(), CheckpointError>;
@@ -83,7 +84,7 @@ fn migrate_with(
     let result = run_chain(from, found, current, table, scratch, &mut made);
     let verified = result.and_then(|last| {
         let r = Reader::open_copy(&last, scratch)?;
-        verify_all(&r)?;
+        Db::from_checkpoint(&r)?;
         write_bytes(to, r.bytes())
     });
     for p in &made {
@@ -117,19 +118,6 @@ fn run_chain(
     Ok(at)
 }
 
-/// Verifies every chunk of every section; the reader checks chunks lazily.
-fn verify_all(r: &Reader) -> Result<(), CheckpointError> {
-    for s in &r.manifest().sections {
-        for i in 0..s.chunks.len() {
-            let i = u32::try_from(i).map_err(|_| CheckpointError::Malformed {
-                what: format!("section {} has too many chunks", s.name),
-            })?;
-            r.chunk(&s.name, i)?;
-        }
-    }
-    Ok(())
-}
-
 /// Writes `bytes` to a new file at `to` through `OwnedWriter`.
 fn write_bytes(to: &Path, bytes: &[u8]) -> Result<(), CheckpointError> {
     let name = to.to_string_lossy().into_owned();
@@ -141,7 +129,7 @@ fn write_bytes(to: &Path, bytes: &[u8]) -> Result<(), CheckpointError> {
 
 /// Brings the checkpoint at `from` to the current schema and writes it to `to`.
 /// Returns the version found in `from`. A current checkpoint is copied byte for byte
-/// after full verification.
+/// after full verification: every chunk is hashed and every value is checked.
 ///
 /// # Errors
 /// `NotACheckpoint` for a short file or wrong magic. `Malformed` for version 0 or a
@@ -159,7 +147,6 @@ mod tests {
     use crate::checkpoint::reader::read;
     use crate::checkpoint::writer::write;
     use crate::checkpoint::{CheckpointHash, Digest};
-    use crate::db::Db;
 
     fn sample(dir: &Path) -> PathBuf {
         let path = dir.join("a.sccp");
@@ -202,6 +189,31 @@ mod tests {
             migrate(&path, &out, tmp.path()).unwrap_err(),
             CheckpointError::Corrupt { .. }
         ));
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn valid_hashes_with_invalid_value_are_rejected_without_output() {
+        use crate::checkpoint::sections::design_sections;
+        use crate::checkpoint::writer::write_sections;
+        use crate::tables::MasterRef;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut db = Db::new();
+        let mut txn = db.begin();
+        let top = txn.add_module("top");
+        txn.add_inst("u", top, MasterRef::Module(top)).unwrap();
+        let _ = txn.commit("x");
+        let snap = db.snapshot();
+        let mut secs = design_sections(&snap.design, db.names_column()).unwrap();
+        let s = secs.iter_mut().find(|s| s.name == "insts.orient").unwrap();
+        s.chunk = Box::new(|_| vec![9]);
+        let path = tmp.path().join("bad.sccp");
+        let hash = CheckpointHash(Digest([0; 32]));
+        write_sections(&secs, hash, "t", db.high_water(), &path).unwrap();
+        let out = tmp.path().join("out.sccp");
+        let e = migrate(&path, &out, tmp.path()).unwrap_err();
+        assert!(matches!(e, CheckpointError::Malformed { .. }), "{e:?}");
         assert!(!out.exists());
     }
 
