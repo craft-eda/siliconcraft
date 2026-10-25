@@ -1,61 +1,66 @@
-//! Every keyword of the published references is classified by the construct tables.
+//! The inventories of the published references and the construct tables match both ways:
+//! every inventory entry has a row in the same context, and every row has an inventory entry.
+//! A row kept on purpose without a source is an entry with version `extra`.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_io::coverage::{Construct, lookup};
+use sc_io::coverage::{Construct, EXTRA, parse_inventory, report};
 
-fn keywords(text: &str) -> Vec<&str> {
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .collect()
-}
-
-/// The names in `list` that no row of `table` matches, in any context.
-fn unclassified<'a>(table: &[Construct], list: &'a [&'a str]) -> Vec<&'a str> {
-    let mut contexts: Vec<&str> = table.iter().map(|c| c.context).collect();
-    contexts.sort_unstable();
-    contexts.dedup();
-    list.iter()
-        .copied()
-        .filter(|name| !contexts.iter().any(|c| lookup(table, c, name).is_some()))
-        .collect()
-}
-
-#[test]
-fn every_lef_keyword_is_classified() {
-    let text = include_str!("data/lef-keywords.txt");
-    let list = keywords(text);
+fn check(name: &str, table: &[Construct], text: &str, min_entries: usize) {
+    let items = parse_inventory(text).unwrap();
     assert!(
-        list.len() > 200,
-        "keyword list is too short: {}",
-        list.len()
+        items.len() >= min_entries,
+        "{name} inventory is too short: {}",
+        items.len()
     );
-    assert_eq!(
-        unclassified(sc_io::lef::CONSTRUCTS, &list),
-        Vec::<&str>::new()
+    let r = report(table, &items);
+    assert_eq!(r.problems(), Vec::<String>::new(), "{name}");
+}
+
+#[test]
+fn lef_inventory_and_table_match() {
+    check("LEF", sc_io::lef::CONSTRUCTS, sc_io::lef::INVENTORY, 300);
+}
+
+#[test]
+fn liberty_inventory_and_table_match() {
+    check(
+        "Liberty",
+        sc_io::liberty::CONSTRUCTS,
+        sc_io::liberty::INVENTORY,
+        1000,
     );
 }
 
 #[test]
-fn every_liberty_keyword_is_classified() {
-    let text = include_str!("data/liberty-keywords.txt");
-    let list = keywords(text);
-    assert!(
-        list.len() > 500,
-        "keyword list is too short: {}",
-        list.len()
-    );
-    assert_eq!(
-        unclassified(sc_io::liberty::CONSTRUCTS, &list),
-        Vec::<&str>::new()
-    );
+fn an_entry_without_a_row_is_reported() {
+    let items =
+        parse_inventory("VERSION\ttop\t5.7\tp1\t\nNOT_A_KEYWORD\ttop\t5.7\tp2\t\n").unwrap();
+    let r = report(sc_io::lef::CONSTRUCTS, &items);
+    assert_eq!(r.unclassified, ["top: NOT_A_KEYWORD"]);
 }
 
 #[test]
-fn a_missing_keyword_is_reported() {
-    let list = ["VERSION", "NOT_A_LEF_KEYWORD"];
-    assert_eq!(
-        unclassified(sc_io::lef::CONSTRUCTS, &list),
-        ["NOT_A_LEF_KEYWORD"]
-    );
+fn a_keyword_in_the_wrong_context_is_reported() {
+    // `RECT` is a PORT clause, not a top level statement.
+    let items = parse_inventory("RECT\ttop\t5.7\tp1\t\n").unwrap();
+    let r = report(sc_io::lef::CONSTRUCTS, &items);
+    assert_eq!(r.unclassified, ["top: RECT"]);
+}
+
+#[test]
+fn a_row_without_an_entry_is_reported() {
+    let items = parse_inventory("VERSION\ttop\t5.7\tp1\t\n").unwrap();
+    let r = report(sc_io::lef::CONSTRUCTS, &items);
+    assert!(r.stray.contains(&"top: BUSBITCHARS".to_owned()));
+}
+
+#[test]
+fn extra_rows_carry_a_reason() {
+    for text in [sc_io::lef::INVENTORY, sc_io::liberty::INVENTORY] {
+        for item in parse_inventory(text).unwrap() {
+            if item.version == EXTRA {
+                assert!(item.reference.len() > 10, "{}", item.name);
+            }
+        }
+    }
 }

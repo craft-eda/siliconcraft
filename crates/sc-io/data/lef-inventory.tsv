@@ -1,0 +1,372 @@
+# LEF inventory: the constructs of the published LEF references, one per line, tab separated.
+# name: the first keyword of the statement, block or clause; a name ending in * is a prefix.
+# context: the enclosing block in the names of the construct table (sc_io::lef::CONSTRUCTS); `top` is the file level.
+# version: the document that lists it (5.7, 5.8 or 6.0), or `extra` for a row the table keeps on purpose.
+# reference: document, printed page and section. 5.7 is the Cadence LEF/DEF Language Reference 5.7 (November 2009). 5.8 and 6.0 name the What's New documents or the Si2 5.8 parser grammar (lef.y).
+# note: `parser only` = in the 5.8 parser but not in the 5.7 or 5.8 reference text.
+# END terminators and value keywords (such as NWELL or INPUT) are not listed.
+name	context	version	reference	note
+VERSION	top	5.7	LEF/DEF 5.7 p214, Version	
+BUSBITCHARS	top	5.7	LEF/DEF 5.7 p14, Bus Bit Characters	
+DIVIDERCHAR	top	5.7	LEF/DEF 5.7 p15, Divider Character	
+UNITS	top	5.7	LEF/DEF 5.7 p211, Units	
+MANUFACTURINGGRID	top	5.7	LEF/DEF 5.7 p202, Manufacturing Grid	
+USEMINSPACING	top	5.7	LEF/DEF 5.7 p214, Use Min Spacing	
+CLEARANCEMEASURE	top	5.7	LEF/DEF 5.7 p15, Clearance Measure	
+PROPERTYDEFINITIONS	top	5.7	LEF/DEF 5.7 p207, Property Definitions	
+LAYER	top	5.7	LEF/DEF 5.7 p16, Layer (Cut)/(Implant)/(Masterslice or Overlap)/(Routing)	
+MAXVIASTACK	top	5.7	LEF/DEF 5.7 p202, Maximum Via Stack	
+VIA	top	5.7	LEF/DEF 5.7 p215, Via	
+VIARULE	top	5.7	LEF/DEF 5.7 p220, Via Rule	
+NONDEFAULTRULE	top	5.7	LEF/DEF 5.7 p203, Nondefault Rule	
+SITE	top	5.7	LEF/DEF 5.7 p209, Site	
+MACRO	top	5.7	LEF/DEF 5.7 p172, Macro	
+BEGINEXT	top	5.7	LEF/DEF 5.7 p15, Extensions	
+&ALIAS	top	5.7	LEF/DEF 5.7 p227, ALIAS Statements (chapter 2)	
+&CREATEFILE	top	5.7	LEF/DEF 5.7 p233, Error Checking (chapter 3)	
+&OPENFILE	top	5.7	LEF/DEF 5.7 p233, Error Checking (chapter 3)	
+&CLOSEFILE	top	5.7	LEF/DEF 5.7 p233, Error Checking (chapter 3)	
+&MESSAGE	top	5.7	LEF/DEF 5.7 p233, Error Checking (chapter 3)	
+&WARNING	top	5.7	LEF/DEF 5.7 p233, Error Checking (chapter 3)	
+&ERROR	top	5.7	LEF/DEF 5.7 p233, Error Checking (chapter 3)	
+&FATALERROR	top	5.7	LEF/DEF 5.7 p233, Error Checking (chapter 3)	
+NAMESCASESENSITIVE	top	5.8	Si2 parser 5.8, lef.y rule case_sensitivity	parser only
+SPACING	top	5.8	Si2 parser 5.8, lef.y rule end_spacing, layer_arraySpacing_arraycut, layer_option, layer_sp_influence_width, layer_spacing, layer_spacingtable_opt, nd_layer_stmt, sp_options, start_spacing, viarule_layer_option	
+NOWIREEXTENSIONATPIN	top	5.8	Si2 parser 5.8, lef.y rule wireextension	parser only
+&DEFINE	top	5.8	Si2 parser 5.8, lef.y rule def_statement	parser only
+&DEFINEB	top	5.8	Si2 parser 5.8, lef.y rule def_statement	parser only
+&DEFINES	top	5.8	Si2 parser 5.8, lef.y rule def_statement	
+ARRAY	top	5.8	Si2 parser 5.8, lef.y rule start_array	
+IRDROP	top	5.8	Si2 parser 5.8, lef.y rule end_irdrop, start_irdrop	parser only
+NOISETABLE	top	5.8	Si2 parser 5.8, lef.y rule end_noisetable, noisetable	parser only
+CORRECTIONTABLE	top	5.8	Si2 parser 5.8, lef.y rule correctiontable, end_correctiontable	parser only
+MINFEATURE	top	5.8	Si2 parser 5.8, lef.y rule minfeature	parser only
+DIELECTRIC	top	5.8	Si2 parser 5.8, lef.y rule dielectric	parser only
+UNIVERSALNOISEMARGIN	top	5.8	Si2 parser 5.8, lef.y rule universalnoisemargin	parser only
+EDGERATETHRESHOLD1	top	5.8	Si2 parser 5.8, lef.y rule edgeratethreshold1	parser only
+EDGERATETHRESHOLD2	top	5.8	Si2 parser 5.8, lef.y rule edgeratethreshold2	parser only
+EDGERATESCALEFACTOR	top	5.8	Si2 parser 5.8, lef.y rule edgeratescalefactor	parser only
+INPUTPINANTENNASIZE	top	5.8	Si2 parser 5.8, lef.y rule input_antenna	parser only
+OUTPUTPINANTENNASIZE	top	5.8	Si2 parser 5.8, lef.y rule output_antenna	parser only
+INOUTPINANTENNASIZE	top	5.8	Si2 parser 5.8, lef.y rule inout_antenna	parser only
+ANTENNAINPUTGATEAREA	top	5.8	Si2 parser 5.8, lef.y rule antenna_input	parser only
+ANTENNAINOUTDIFFAREA	top	5.8	Si2 parser 5.8, lef.y rule antenna_inout	parser only
+ANTENNAOUTPUTDIFFAREA	top	5.8	Si2 parser 5.8, lef.y rule antenna_output	parser only
+FIXEDMASK	top	5.8	LEF/DEF 5.8 What's New, Fixed Masks for Layers and Macros	
+TIME	UNITS	5.7	LEF/DEF 5.7 p211, Units	
+CAPACITANCE	UNITS	5.7	LEF/DEF 5.7 p211, Units	
+RESISTANCE	UNITS	5.7	LEF/DEF 5.7 p211, Units	
+POWER	UNITS	5.7	LEF/DEF 5.7 p211, Units	
+CURRENT	UNITS	5.7	LEF/DEF 5.7 p211, Units	
+VOLTAGE	UNITS	5.7	LEF/DEF 5.7 p211, Units	
+DATABASE	UNITS	5.7	LEF/DEF 5.7 p211, Units	
+FREQUENCY	UNITS	5.7	LEF/DEF 5.7 p211, Units	
+CLASS	SITE	5.7	LEF/DEF 5.7 p209, Site	
+SYMMETRY	SITE	5.7	LEF/DEF 5.7 p209, Site	
+ROWPATTERN	SITE	5.7	LEF/DEF 5.7 p209, Site	
+SIZE	SITE	5.7	LEF/DEF 5.7 p209, Site	
+PROPERTY	SITE	6.0	LEF/DEF 6.0 What's New p11, New PROPERTY Statement in SITE	
+PROPERTY	LAYER	5.7	LEF/DEF 5.7 p17, Property Definitions / owning object	
+TYPE	LAYER	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
+SPACING	LAYER	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
+SPACINGTABLE	LAYER	5.7	LEF/DEF 5.7 p17, Layer (Cut)	
+ARRAYSPACING	LAYER	5.7	LEF/DEF 5.7 p17, Layer (Cut)	
+WIDTH	LAYER	5.7	LEF/DEF 5.7 p17, Layer (Cut)	
+ENCLOSURE	LAYER	5.7	LEF/DEF 5.7 p17, Layer (Cut)	
+PREFERENCLOSURE	LAYER	5.7	LEF/DEF 5.7 p17, Layer (Cut)	
+RESISTANCE	LAYER	5.7	LEF/DEF 5.7 p17, Layer (Cut)	
+ACCURRENTDENSITY	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
+DCCURRENTDENSITY	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
+ANTENNAMODEL	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
+ANTENNAAREARATIO	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
+ANTENNADIFFAREARATIO	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
+ANTENNACUMAREARATIO	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
+ANTENNACUMDIFFAREARATIO	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
+ANTENNAAREAFACTOR	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
+ANTENNACUMROUTINGPLUSCUT	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
+ANTENNAGATEPLUSDIFF	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
+ANTENNAAREAMINUSDIFF	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
+ANTENNAAREADIFFREDUCEPWL	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
+DIRECTION	LAYER	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
+PITCH	LAYER	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
+DIAGPITCH	LAYER	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
+DIAGWIDTH	LAYER	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
+DIAGSPACING	LAYER	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
+DIAGMINEDGELENGTH	LAYER	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
+OFFSET	LAYER	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
+AREA	LAYER	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
+MINSIZE	LAYER	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
+WIREEXTENSION	LAYER	5.7	LEF/DEF 5.7 p80, Layer (Routing)	
+MINIMUMCUT	LAYER	5.7	LEF/DEF 5.7 p80, Layer (Routing)	
+MAXWIDTH	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
+MINWIDTH	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
+MINSTEP	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
+MINENCLOSEDAREA	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
+PROTRUSIONWIDTH	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
+CAPACITANCE	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
+HEIGHT	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
+THICKNESS	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
+SHRINKAGE	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
+CAPMULTIPLIER	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
+EDGECAPACITANCE	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
+MINIMUMDENSITY	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
+MAXIMUMDENSITY	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
+DENSITYCHECKWINDOW	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
+DENSITYCHECKSTEP	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
+FILLACTIVESPACING	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
+ANTENNASIDEAREARATIO	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
+ANTENNADIFFSIDEAREARATIO	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
+ANTENNACUMSIDEAREARATIO	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
+ANTENNACUMDIFFSIDEAREARATIO	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
+ANTENNASIDEAREAFACTOR	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
+TABLEENTRIES	LAYER	5.8	Si2 parser 5.8, lef.y rule dc_layer_table, layer_frequency, timing_option	
+MAXADJACENTSLOTSPACING	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	parser only
+MAXCOAXIALSLOTSPACING	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	parser only
+MAXEDGESLOTSPACING	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	parser only
+SLOTLENGTH	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	parser only
+SLOTWIDTH	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	parser only
+SLOTWIREWIDTH	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	parser only
+SLOTWIRELENGTH	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	parser only
+SPLITWIREWIDTH	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	parser only
+MASK	LAYER	5.8	LEF/DEF 5.8 What's New, LEF Layers Support Masks	
+MANUFACTURINGGRID	LAYER	6.0	LEF/DEF 6.0 What's New p9, MANUFACTURINGGRID Added to All Layer Types	
+ANTENNALENGTHFACTOR	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	parser only
+CURRENTDEN	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	parser only
+CENTERTOCENTER	LAYER SPACING	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
+SAMENET	LAYER SPACING	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
+LAYER	LAYER SPACING	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
+STACK	LAYER SPACING	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
+ADJACENTCUTS	LAYER SPACING	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
+EXCEPTSAMEPGNET	LAYER SPACING	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
+PARALLELOVERLAP	LAYER SPACING	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
+AREA	LAYER SPACING	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
+RANGE	LAYER SPACING	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
+USELENGTHTHRESHOLD	LAYER SPACING	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
+INFLUENCE	LAYER SPACING	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
+LENGTHTHRESHOLD	LAYER SPACING	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
+ENDOFLINE	LAYER SPACING	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
+WITHIN	LAYER SPACING	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
+PARALLELEDGE	LAYER SPACING	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
+TWOEDGES	LAYER SPACING	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
+PGONLY	LAYER SPACING	5.7	LEF/DEF 5.7 p80, Layer (Routing)	
+NOTCHLENGTH	LAYER SPACING	5.7	LEF/DEF 5.7 p80, Layer (Routing)	
+ENDOFNOTCHWIDTH	LAYER SPACING	5.7	LEF/DEF 5.7 p80, Layer (Routing)	
+NOTCHSPACING	LAYER SPACING	5.7	LEF/DEF 5.7 p80, Layer (Routing)	
+PARALLELRUNLENGTH	LAYER SPACINGTABLE	5.7	LEF/DEF 5.7 p80, Layer (Routing)	
+INFLUENCE	LAYER SPACINGTABLE	5.7	LEF/DEF 5.7 p80, Layer (Routing)	
+TWOWIDTHS	LAYER SPACINGTABLE	5.7	LEF/DEF 5.7 p80, Layer (Routing)	
+PRL	LAYER SPACINGTABLE	5.7	LEF/DEF 5.7 p80, Layer (Routing)	
+LONGARRAY	LAYER ARRAYSPACING	5.7	LEF/DEF 5.7 p17, Layer (Cut)	
+WIDTH	LAYER ARRAYSPACING	5.7	LEF/DEF 5.7 p17, Layer (Cut)	
+CUTSPACING	LAYER ARRAYSPACING	5.7	LEF/DEF 5.7 p17, Layer (Cut)	
+ARRAYCUTS	LAYER ARRAYSPACING	5.7	LEF/DEF 5.7 p17, Layer (Cut)	
+PROPERTY	VIA	5.7	LEF/DEF 5.7 p215, Property Definitions / owning object	
+DEFAULT	VIA	5.7	LEF/DEF 5.7 p215, Via	
+VIARULE	VIA	5.7	LEF/DEF 5.7 p215, Via	
+CUTSIZE	VIA	5.7	LEF/DEF 5.7 p215, Via	
+LAYERS	VIA	5.7	LEF/DEF 5.7 p215, Via	
+CUTSPACING	VIA	5.7	LEF/DEF 5.7 p215, Via	
+ENCLOSURE	VIA	5.7	LEF/DEF 5.7 p215, Via	
+ROWCOL	VIA	5.7	LEF/DEF 5.7 p215, Via	
+ORIGIN	VIA	5.7	LEF/DEF 5.7 p215, Via	
+OFFSET	VIA	5.7	LEF/DEF 5.7 p215, Via	
+PATTERN	VIA	5.7	LEF/DEF 5.7 p215, Via	
+RESISTANCE	VIA	5.7	LEF/DEF 5.7 p215, Via	
+LAYER	VIA	5.7	LEF/DEF 5.7 p215, Via	
+RECT	VIA	5.7	LEF/DEF 5.7 p215, Via	
+POLYGON	VIA	5.7	LEF/DEF 5.7 p215, Via	
+PROPERTY	VIARULE	5.7	LEF/DEF 5.7 p220, Property Definitions / owning object	
+LAYER	VIARULE	5.7	LEF/DEF 5.7 p220, Via Rule	
+VIA	VIARULE	5.7	LEF/DEF 5.7 p220, Via Rule	
+DIRECTION	VIARULE LAYER	5.7	LEF/DEF 5.7 p220, Via Rule	
+WIDTH	VIARULE LAYER	5.7	LEF/DEF 5.7 p220, Via Rule	
+DEFAULT	VIARULE GENERATE	5.7	LEF/DEF 5.7 p221, Via Rule Generate	
+LAYER	VIARULE GENERATE	5.7	LEF/DEF 5.7 p221, Via Rule Generate	
+ENCLOSURE	VIARULE GENERATE	5.7	LEF/DEF 5.7 p221, Via Rule Generate	
+WIDTH	VIARULE GENERATE	5.7	LEF/DEF 5.7 p221, Via Rule Generate	
+RECT	VIARULE GENERATE	5.7	LEF/DEF 5.7 p221, Via Rule Generate	
+SPACING	VIARULE GENERATE	5.7	LEF/DEF 5.7 p221, Via Rule Generate	
+RESISTANCE	VIARULE GENERATE	5.7	LEF/DEF 5.7 p221, Via Rule Generate	
+PROPERTY	NONDEFAULTRULE	5.7	LEF/DEF 5.7 p203, Property Definitions / owning object	
+HARDSPACING	NONDEFAULTRULE	5.7	LEF/DEF 5.7 p203, Nondefault Rule	
+LAYER	NONDEFAULTRULE	5.7	LEF/DEF 5.7 p203, Nondefault Rule	
+VIA	NONDEFAULTRULE	5.7	LEF/DEF 5.7 p203, Nondefault Rule	
+USEVIA	NONDEFAULTRULE	5.7	LEF/DEF 5.7 p203, Nondefault Rule	
+USEVIARULE	NONDEFAULTRULE	5.7	LEF/DEF 5.7 p203, Nondefault Rule	
+MINCUTS	NONDEFAULTRULE	5.7	LEF/DEF 5.7 p203, Nondefault Rule	
+WIDTH	NONDEFAULTRULE LAYER	5.7	LEF/DEF 5.7 p203, Nondefault Rule	
+DIAGWIDTH	NONDEFAULTRULE LAYER	5.7	LEF/DEF 5.7 p203, Nondefault Rule	
+SPACING	NONDEFAULTRULE LAYER	5.7	LEF/DEF 5.7 p203, Nondefault Rule	
+WIREEXTENSION	NONDEFAULTRULE LAYER	5.7	LEF/DEF 5.7 p203, Nondefault Rule	
+PROPERTY	MACRO	5.7	LEF/DEF 5.7 p172, Property Definitions / owning object	
+CLASS	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
+FOREIGN	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
+ORIGIN	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
+EEQ	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
+SIZE	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
+SYMMETRY	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
+SITE	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
+PIN	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
+OBS	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
+DENSITY	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
+SOURCE	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_source	
+BUFFER	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_option	parser only
+INVERTER	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_option	parser only
+FUNCTION	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_option	parser only
+GENERATE	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_generate, macro_source, viarule_generate	
+GENERATOR	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_generator	parser only
+CLOCKTYPE	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_clocktype	parser only
+FIXEDMASK	MACRO	5.8	LEF/DEF 5.8 What's New, Fixed Masks for Layers and Macros	
+OBSSPACING	MACRO	6.0	LEF/DEF 6.0 What's New p10, New OBSSPACING Statement in MACRO	
+LEQ	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_leq, macro_pin_option	
+TIMING	MACRO	5.8	Si2 parser 5.8, lef.y rule end_timing, start_timing	
+SITE pattern	MACRO	extra	the pattern clause of MACRO SITE, kept as its own row	
+PROPERTY	PIN	5.7	LEF/DEF 5.7 p193, Property Definitions / owning object	
+TAPERRULE	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
+DIRECTION	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
+USE	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
+NETEXPR	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
+SUPPLYSENSITIVITY	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
+GROUNDSENSITIVITY	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
+MUSTJOIN	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
+SHAPE	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
+PORT	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
+ANTENNAPARTIALMETALAREA	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
+ANTENNAPARTIALMETALSIDEAREA	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
+ANTENNAPARTIALCUTAREA	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
+ANTENNADIFFAREA	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
+ANTENNAMODEL	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
+ANTENNAGATEAREA	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
+ANTENNAMAXAREACAR	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
+ANTENNAMAXSIDEAREACAR	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
+ANTENNAMAXCUTCAR	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
+CURRENTSOURCE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+IV_TABLES	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+LEAKAGE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+MAXDELAY	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+MAXLOAD	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+OUTPUTNOISEMARGIN	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+INPUTNOISEMARGIN	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+OUTPUTRESISTANCE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option, output_list, output_resistance_entry	parser only
+PULLDOWNRES	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+RESISTIVE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+RISESATCUR	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+FALLSATCUR	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+RISESLEWLIMIT	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+FALLSLEWLIMIT	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+RISETHRESH	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+FALLTHRESH	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+RISEVOLTAGETHRESHOLD	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+FALLVOLTAGETHRESHOLD	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+SCANUSE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+STRUCTURE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+TIEOFFR	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+VHI	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+VLO	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+LEQ	PIN	5.8	Si2 parser 5.8, lef.y rule macro_leq, macro_pin_option	
+ANTENNASIZE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+ANTENNAMETALAREA	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+ANTENNAMETALLENGTH	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+LAYER	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+WIDTH	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+PATH	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+PATH ITERATE	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+RECT	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+RECT ITERATE	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+POLYGON	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+POLYGON ITERATE	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+VIA	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+VIA ITERATE	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+CLASS	PORT	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
+RECT MASK	PORT	5.8	LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	
+EXCEPTPGNET	PORT LAYER	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+SPACING	PORT LAYER	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+DESIGNRULEWIDTH	PORT LAYER	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+PROPERTY	PORT LAYER	6.0	LEF/DEF 6.0 What's New p10, New PROPERTY Statement in Layer Geometries in MACRO	
+MASK	PORT LAYER	5.8	LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	
+LAYER	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+WIDTH	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+PATH	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+PATH ITERATE	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+RECT	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+RECT ITERATE	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+POLYGON	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+POLYGON ITERATE	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+VIA	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+VIA ITERATE	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+RECT MASK	OBS	5.8	LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	
+EXCEPTPGNET	OBS LAYER	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+SPACING	OBS LAYER	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+DESIGNRULEWIDTH	OBS LAYER	5.7	LEF/DEF 5.7 p187, Layer Geometries	
+PROPERTY	OBS LAYER	6.0	LEF/DEF 6.0 What's New p10, New PROPERTY Statement in Layer Geometries in MACRO	
+REAL	OBS LAYER	6.0	LEF/DEF 6.0 What's New p11, New Keywords in Layer Geometries in MACRO for OBS Shapes	
+ABSTRACT	OBS LAYER	6.0	LEF/DEF 6.0 What's New p11, New Keywords in Layer Geometries in MACRO for OBS Shapes	
+NOROUTE	OBS LAYER	6.0	LEF/DEF 6.0 What's New p11, New Keywords in Layer Geometries in MACRO for OBS Shapes	
+MASK	OBS LAYER	5.8	LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	
+LAYER	MACRO DENSITY	5.7	LEF/DEF 5.7 p178, Macro	
+RECT	MACRO DENSITY	5.7	LEF/DEF 5.7 p178, Macro	
+LEF58_TYPE	PROPERTY	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
+LEF58_BACKSIDE	PROPERTY	5.7	LEF/DEF 5.7 p16, Layer (Cut)	not in the 5.8 text
+LEF58_CUTCLASS	PROPERTY	5.7	LEF/DEF 5.7 p16, Layer (Cut)	not in the 5.8 text
+LEF58_SPACING	PROPERTY	5.7	LEF/DEF 5.7 p16, Layer (Cut)	not in the 5.8 text
+LEF58_SPACINGTABLE	PROPERTY	5.7	LEF/DEF 5.7 p17, Layer (Cut)	not in the 5.8 text
+LEF58_ARRAYSPACING	PROPERTY	5.7	LEF/DEF 5.7 p17, Layer (Cut)	not in the 5.8 text
+LEF58_ENCLOSURE	PROPERTY	5.7	LEF/DEF 5.7 p17, Layer (Cut)	not in the 5.8 text
+LEF58_ENCLOSUREEDGE	PROPERTY	5.7	LEF/DEF 5.7 p17, Layer (Cut)	not in the 5.8 text
+LEF58_WIDTH	PROPERTY	5.7	LEF/DEF 5.7 p76, Layer (Masterslice or Overlap)	
+LEF58_AREA	PROPERTY	5.7	LEF/DEF 5.7 p79, Layer (Routing)	not in the 5.8 text
+LEF58_FILLTOFILLSPACING	PROPERTY	5.7	LEF/DEF 5.7 p80, Layer (Routing)	not in the 5.8 text
+LEF58_OPPOSITEEOLSPACING	PROPERTY	5.7	LEF/DEF 5.7 p80, Layer (Routing)	not in the 5.8 text
+LEF58_MINIMUMCUT	PROPERTY	5.7	LEF/DEF 5.7 p81, Layer (Routing)	not in the 5.8 text
+LEF58_MINSTEP	PROPERTY	5.7	LEF/DEF 5.7 p81, Layer (Routing)	not in the 5.8 text
+LEF58_EOLEXTENSIONSPACING	PROPERTY	5.7	LEF/DEF 5.7 p81, Layer (Routing)	not in the 5.8 text
+LEF58_MAXFLOATINGAREA	PROPERTY	5.7	LEF/DEF 5.7 p148, Layer (Routing)	not in the 5.8 text
+LEF58_MAXVIASTACK	PROPERTY	5.7	LEF/DEF 5.7 p154, Layer (Routing)	not in the 5.8 text
+LEF_CDN_*	PROPERTY	6.0	LEF/DEF 6.0 What's New p9, Property Name Prefixes Changed to LEF_CDN_xxx	
+LEF58_CELLEDGESPACINGTABLE	PROPERTY	5.8	LEF/DEF 5.8 Language Reference, LEF58_CELLEDGESPACINGTABLE on LIBRARY	
+LEF58_LAYERMASKSHIFT	PROPERTY	5.8	LEF/DEF 5.8 Language Reference, LEF58_LAYERMASKSHIFT on LIBRARY / MACRO	
+LEF58_OALAYERMAP	PROPERTY	5.8	LEF/DEF 5.8 Language Reference, LEF58_OALAYERMAP on LIBRARY	
+LEF58_EDGETYPE	PROPERTY	5.8	LEF/DEF 5.8 Language Reference, LEF58_EDGETYPE on MACRO	
+LEF58_MUSTJOINALLPORTS	PROPERTY	5.8	LEF/DEF 5.8 Language Reference, LEF58_MUSTJOINALLPORTS on MACRO PIN	
+LEF58_VIAINPINONLY	PROPERTY	5.8	LEF/DEF 5.8 Language Reference, LEF58_VIAINPINONLY on MACRO PIN	
+LEF58_TRIMMEDMETAL	PROPERTY	5.8	LEF/DEF 5.8 Language Reference, LEF58_TRIMMEDMETAL on LAYER (trim metal)	
+LEF58_SPANLENGTHTABLE	PROPERTY	5.8	LEF/DEF 5.8 Language Reference, LEF58_SPANLENGTHTABLE on LAYER (ROUTING)	
+LEF58_WIDTHTABLE	PROPERTY	5.8	LEF/DEF 5.8 Language Reference, LEF58_WIDTHTABLE on LAYER (ROUTING)	
+LEF58_RECTONLY	PROPERTY	5.8	LEF/DEF 5.8 Language Reference, LEF58_RECTONLY on LAYER (ROUTING), used with SPANLENGTHTABLE example	
+ENDEXT	BEGINEXT	5.7	LEF/DEF 5.7 p15, Extensions	
+DO	OBS ITERATE	5.7	LEF/DEF 5.7 p188, Layer Geometries	
+DO	PORT ITERATE	5.7	LEF/DEF 5.7 p188, Layer Geometries	
+CANPLACE	ARRAY	5.8	Si2 parser 5.8, lef.y rule array_rule, floorplan_element	parser only
+CANNOTOCCUPY	ARRAY	5.8	Si2 parser 5.8, lef.y rule array_rule, floorplan_element	parser only
+TRACKS	ARRAY	5.8	Si2 parser 5.8, lef.y rule array_rule	
+GCELLGRID	ARRAY	5.8	Si2 parser 5.8, lef.y rule array_rule	
+FLOORPLAN	ARRAY	5.8	Si2 parser 5.8, lef.y rule floorplan_start	parser only
+DEFAULTCAP	ARRAY	5.8	Si2 parser 5.8, lef.y rule array_rule	parser only
+EXTENSION	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
+FALLCS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
+FALLRS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
+FALLSATT1	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
+FALLT0	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
+FROMPIN	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
+INTRINSIC	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
+RISECS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
+RISERS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
+RISESATT1	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
+RISET0	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
+SDFCOND	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
+SDFCONDEND	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
+SDFCONDSTART	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
+STABLE	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
+TABLEAXIS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
+TABLEDIMENSION	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
+TABLEENTRIES	TIMING	5.8	Si2 parser 5.8, lef.y rule dc_layer_table, layer_frequency, timing_option	
+TOPIN	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
+UNATENESS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
+VARIABLE	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
+SETUP	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option, two_pin_trigger	parser only
+HOLD	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option, two_pin_trigger	parser only
+RECOVERY	TIMING	5.8	Si2 parser 5.8, lef.y rule two_pin_trigger	parser only
+SKEW	TIMING	5.8	Si2 parser 5.8, lef.y rule two_pin_trigger	parser only
+PERIOD	TIMING	5.8	Si2 parser 5.8, lef.y rule one_pin_trigger	parser only
+MPWH	TIMING	5.8	Si2 parser 5.8, lef.y rule one_pin_trigger	parser only
+MPWL	TIMING	5.8	Si2 parser 5.8, lef.y rule one_pin_trigger	parser only

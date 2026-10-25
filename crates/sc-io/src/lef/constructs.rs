@@ -5,6 +5,14 @@
 //! the obsolete blocks the Si2 parser still reads). A context is the enclosing block; a context
 //! such as `PORT LAYER` names the clauses of a statement. Rows for blocks the reader skips as a
 //! whole (`VIA`, `ARRAY`, ...) document what is inside them.
+//!
+//! The inventory in `data/lef-inventory.tsv` lists the constructs of the references with their
+//! version and page; `tests/keywords.rs` checks it against this table both ways.
+//!
+//! The reader reports the declared `VERSION` but does not check constructs against it. Every
+//! construct that is newer than 5.7 (masks, `OBSSPACING`, the 6.0 `PROPERTY` statements) is an
+//! error or an ignored note already, so a version check would add a second message and never
+//! change what is read. The 5.7 reference gives no first version for its statements.
 
 use crate::coverage::{Construct, Support, construct_table};
 
@@ -96,7 +104,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("LAYER SPACING", "part of a layer rule lost"; "CENTERTOCENTER", "SAMENET", "LAYER",
         "STACK", "ADJACENTCUTS", "EXCEPTSAMEPGNET", "PARALLELOVERLAP", "AREA", "RANGE",
         "USELENGTHTHRESHOLD", "INFLUENCE", "LENGTHTHRESHOLD", "WITHIN", "PARALLELEDGE",
-        "TWOEDGES", "PGONLY", "NOTCHLENGTH", "NOTCHSPACING");
+        "TWOEDGES", "PGONLY", "NOTCHLENGTH", "NOTCHSPACING", "ENDOFLINE", "ENDOFNOTCHWIDTH");
     Ignored("LAYER ARRAYSPACING", "part of a layer rule lost"; "LONGARRAY", "WIDTH",
         "CUTSPACING", "ARRAYCUTS");
     Ignored("PROPERTY", "layout rule in a property lost"; "LEF58_*", "LEF_CDN_*");

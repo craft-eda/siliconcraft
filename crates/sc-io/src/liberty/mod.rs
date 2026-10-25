@@ -12,3 +12,6 @@ pub use crate::codes::{
 pub use constructs::CONSTRUCTS;
 pub use model::{Cell, Library, PgPin, Pin, Seq, SeqKind, Table, TableKind, Template, Timing};
 pub use read::read;
+
+/// The inventory of the Liberty references: one line per construct (see the file header).
+pub const INVENTORY: &str = include_str!("../../data/liberty-inventory.tsv");

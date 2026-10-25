@@ -11,3 +11,6 @@ pub use model::{
     DEFAULT_BUSBITCHARS, DEFAULT_DIVIDERCHAR, Layer, Lef, Macro, Pin, Shape, Site, Stmts,
 };
 pub use read::read;
+
+/// The inventory of the LEF references: one line per construct (see the file header).
+pub const INVENTORY: &str = include_str!("../../data/lef-inventory.tsv");
