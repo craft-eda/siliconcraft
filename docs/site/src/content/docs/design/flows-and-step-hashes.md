@@ -15,9 +15,13 @@ The hash of a step covers:
 
 The declared semantic knobs are those in the namespaces that the command and its hook commands list. The step key is hashed as canonical JSON (sorted keys), so the order of keys in a flow file does not matter.
 
-Input files are digested by content. A `.sclib` file is digested by its body digest, so a rebuild that gives the same library changes nothing. A file that an earlier enabled step declares as an output is not read. It enters the key as `step:<producer path>:<producer hash>`, because the hash of the producer already covers it. This holds whether or not the producer is selected, so a resumed run and the continuous run agree.
+Input files are digested by content. A `.sclib` file enters the key as its body digest (`blake3:<hex>`, read from the file header), so a rebuild that gives the same library changes nothing. Any other file enters as the blake3 of its bytes.
 
-Not hashed: non-semantic knobs, the tool version and the paths of unchanged libraries.
+A file that an enabled step on the input chain of the reader declares as an output is not read. It enters the key as `step:<producer path>:<producer hash>`, because the hash of the producer already covers it. The chain is the same whether or not the producer is selected, so a resumed run and the continuous run agree. If an enabled step on another branch declares the same output path, the flow is an error (`APP0303`): the file could hold either result.
+
+Inside one step the commands run in this order: pre hooks, the step command, post hooks. A file that an earlier command of the step writes and a later one reads is not read; it enters the key as `self:<writer>`, where the writer is `step`, `pre<i>` or `post<i>`.
+
+Not hashed: non-semantic knobs and the tool version. A file path is a param, so it is hashed: moving a library to another path changes the hash of the step, even when the content is the same.
 
 `run.work_budget` is non-semantic. A budget only decides whether a step finishes (`KRN0002`); it never changes what a finished step outputs. A failed step stores no checkpoint, so commands must fail on an exhausted budget and never return a partial result.
 
@@ -37,3 +41,4 @@ Not hashed: non-semantic knobs, the tool version and the paths of unchanged libr
 - Best-of-N selection needs a step that compares several candidate runs.
 - An engine should return its best result when the budget runs out.
 - A step reads a file that is not a declared input.
+- Overwriting a produced file outside the flow must be detected. Produced inputs are trusted by recipe (the hash of the producer), not checked by content, so such a change is not seen.

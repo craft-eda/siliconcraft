@@ -100,23 +100,28 @@ impl<'a> Part<'a> {
     }
 }
 
+fn hook_parts<'a>(name: &str, hooks: &'a [Hook], out: &mut Vec<Part<'a>>) {
+    for (k, h) in hooks.iter().enumerate() {
+        if let Hook::Command { command, params } = h {
+            out.push(Part {
+                place: format!("{name}{k}"),
+                command,
+                params: Some(params),
+            });
+        }
+    }
+}
+
+/// The commands of a step in run order: pre hooks, the step command, post hooks.
 fn parts(step: &Step) -> Vec<Part<'_>> {
-    let mut out = vec![Part {
+    let mut out = Vec::new();
+    hook_parts("pre", &step.pre, &mut out);
+    out.push(Part {
         place: "step".to_owned(),
         command: &step.command,
         params: step.params.as_object(),
-    }];
-    for (name, hooks) in [("pre", &step.pre), ("post", &step.post)] {
-        for (k, h) in hooks.iter().enumerate() {
-            if let Hook::Command { command, params } = h {
-                out.push(Part {
-                    place: format!("{name}{k}"),
-                    command,
-                    params: Some(params),
-                });
-            }
-        }
-    }
+    });
+    hook_parts("post", &step.post, &mut out);
     out
 }
 
@@ -129,31 +134,78 @@ fn paths(v: Option<&Value>) -> Vec<&str> {
     }
 }
 
-/// The paths of the declared output params of `step`.
-fn outputs<'a>(reg: &Registry, step: &'a Step) -> Vec<&'a str> {
+/// The paths of the declared output params of one command run.
+fn part_outputs<'a>(reg: &Registry, part: &Part<'a>) -> Vec<&'a str> {
     let mut out = Vec::new();
-    for p in parts(step) {
-        if let Some(cmd) = reg.command(p.command) {
-            for name in cmd.meta().outputs {
-                out.extend(paths(p.param(name)));
-            }
+    if let Some(cmd) = reg.command(part.command) {
+        for name in cmd.meta().outputs {
+            out.extend(paths(part.param(name)));
         }
     }
     out
 }
 
-/// The latest enabled step before `i` that declares `path` as an output.
-fn producer(reg: &Registry, flow: &Flow, i: usize, path: &str) -> Option<usize> {
-    (0..i)
-        .rev()
-        .find(|&j| flow.steps[j].enabled && outputs(reg, &flow.steps[j]).contains(&path))
+/// The paths of the declared output params of `step`.
+fn outputs<'a>(reg: &Registry, step: &'a Step) -> Vec<&'a str> {
+    parts(step)
+        .iter()
+        .flat_map(|p| part_outputs(reg, p))
+        .collect()
+}
+
+/// The steps on the input chain of step `i`, without `i`.
+fn ancestors(flow: &Flow, i: usize) -> Vec<usize> {
+    std::iter::successors(flow.steps[i].input, |&j| flow.steps[j].input).collect()
+}
+
+/// The latest enabled step on the input chain of step `i` that declares `path` as an
+/// output. Disabled steps on the chain are passed through and never produce.
+///
+/// # Errors
+/// `APP0303` if an enabled earlier step off the chain declares `path` too.
+fn producer(
+    reg: &Registry,
+    flow: &Flow,
+    i: usize,
+    path: &str,
+) -> Result<Option<usize>, Diagnostic> {
+    let chain = ancestors(flow, i);
+    let mut found = None;
+    for j in
+        (0..i).filter(|&j| flow.steps[j].enabled && outputs(reg, &flow.steps[j]).contains(&path))
+    {
+        if chain.contains(&j) {
+            found = Some(j);
+        } else {
+            return Err(Diagnostic {
+                step: Some(flow.steps[i].path.as_str().to_owned()),
+                ..Diagnostic::error(
+                    codes::INPUT_OTHER_BRANCH,
+                    format!(
+                        "step `{}` reads `{path}`, which step `{}` on another branch writes",
+                        flow.steps[i].path.as_str(),
+                        flow.steps[j].path.as_str()
+                    ),
+                )
+            });
+        }
+    }
+    Ok(found)
+}
+
+fn hex_text(hash: blake3::Hash) -> String {
+    format!("blake3:{}", hash.to_hex())
 }
 
 fn blake3_text(bytes: &[u8]) -> String {
-    format!("blake3:{}", blake3::hash(bytes).to_hex())
+    hex_text(blake3::hash(bytes))
 }
 
-/// The digest of one input file: the body digest of a `.sclib`, the blake3 of any other.
+/// The length of the `.sclib` header, which holds the body digest.
+const SCLIB_HEADER_LEN: u64 = 88;
+
+/// The digest of one input file: the body digest of a `.sclib` (read from its header
+/// only), the blake3 of the bytes of any other file.
 fn file_digest(path: &str, step: &str, param: &str) -> Result<String, Diagnostic> {
     let in_step = |d: Diagnostic| Diagnostic {
         step: Some(step.to_owned()),
@@ -173,73 +225,133 @@ fn file_digest(path: &str, step: &str, param: &str) -> Result<String, Diagnostic
         .extension()
         .is_some_and(|e| e == "sclib")
     {
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)
+        let mut head = Vec::new();
+        (&mut file)
+            .take(SCLIB_HEADER_LEN)
+            .read_to_end(&mut head)
             .map_err(|e| in_step(read_error(path, &e)))?;
-        let digest = sc_db::library::format::body_digest(&bytes)
-            .map_err(|e| in_step(Diagnostic::from(e)))?;
-        return Ok(blake3_text(&digest));
+        let digest =
+            sc_db::library::format::body_digest(&head).map_err(|e| in_step(Diagnostic::from(e)))?;
+        return Ok(hex_text(blake3::Hash::from_bytes(digest)));
     }
     let mut hasher = blake3::Hasher::new();
     hasher
         .update_reader(&mut file)
         .map_err(|e| in_step(read_error(path, &e)))?;
-    Ok(format!("blake3:{}", hasher.finalize().to_hex()))
+    Ok(hex_text(hasher.finalize()))
 }
 
 fn read_error(path: &str, e: &std::io::Error) -> Diagnostic {
     Diagnostic::error(sc_io::IO0002, format!("cannot read `{path}`: {e}"))
 }
 
+/// Where the content of an input path comes from.
+enum Source {
+    /// An earlier command of the same step (`step`, `pre<i>` or `post<i>`) writes it.
+    SameStep(String),
+    /// An enabled step on the input chain writes it.
+    Step(usize),
+    /// Nobody writes it: the file is read.
+    File,
+}
+
+/// One input param of one command run of a step.
+struct InputRef {
+    /// `<where>.<param>`.
+    key: String,
+    param: String,
+    /// True if the param is a list.
+    list: bool,
+    items: Vec<(String, Source)>,
+}
+
+/// The input params of step `i` with the source of each path, in run order.
+fn input_refs(reg: &Registry, flow: &Flow, i: usize) -> Result<Vec<InputRef>, Diagnostic> {
+    let step = &flow.steps[i];
+    let all = parts(step);
+    let mut refs = Vec::new();
+    for (k, part) in all.iter().enumerate() {
+        let Some(cmd) = reg.command(part.command) else {
+            continue;
+        };
+        for param in cmd.meta().inputs {
+            let value = part.param(param);
+            if !matches!(value, Some(Value::String(_) | Value::Array(_))) {
+                continue;
+            }
+            let mut items = Vec::new();
+            for path in paths(value) {
+                let writer = all[..k]
+                    .iter()
+                    .rev()
+                    .find(|w| part_outputs(reg, w).contains(&path));
+                let source = match writer {
+                    Some(w) => Source::SameStep(w.place.clone()),
+                    None => match producer(reg, flow, i, path)? {
+                        Some(j) => Source::Step(j),
+                        None => Source::File,
+                    },
+                };
+                items.push((path.to_owned(), source));
+            }
+            refs.push(InputRef {
+                key: format!("{}.{param}", part.place),
+                param: (*param).to_owned(),
+                list: matches!(value, Some(Value::Array(_))),
+                items,
+            });
+        }
+    }
+    Ok(refs)
+}
+
 /// The input digests of step `i`: a JSON object keyed `<where>.<param>`.
 ///
-/// A path that an earlier enabled step declares as an output is not read: its entry is
+/// A path that an earlier command of the same step writes (pre hooks, then the command,
+/// then post hooks) is not read: its entry is `self:<where>` of the writer. A path that an
+/// enabled step on the input chain declares as an output is not read either: its entry is
 /// `step:<producer path>:<producer hash>`, because the hash of the producer covers the
-/// file. `hashes` must hold the hash of every such producer; a step without a hash is not
-/// a producer. A `.sclib` file gives its body digest, any other file the blake3 of its
-/// bytes.
+/// file. `hashes` must hold the hash of every such producer. A `.sclib` file gives its
+/// body digest as `blake3:<hex>`, any other file the blake3 of its bytes.
 ///
 /// # Errors
-/// `APP0301` for a missing file, `IO0002` for another read error, an `SCL` code for a bad
-/// `.sclib` header.
+/// `APP0301` for a missing file, `APP0303` for a path that a step on another branch
+/// writes, `APP0304` for a producer without a hash, `IO0002` for another read error, an
+/// `SCL` code for a bad `.sclib` header.
 pub fn input_digests(
     reg: &Registry,
     flow: &Flow,
     i: usize,
     hashes: &[Option<CheckpointHash>],
 ) -> Result<Value, Diagnostic> {
-    let step = &flow.steps[i];
-    let name = step.path.as_str();
-    let entry = |param: &str, path: &str| -> Result<Value, Diagnostic> {
-        let made_by = producer(reg, flow, i, path)
-            .and_then(|j| hashes.get(j).copied().flatten().map(|h| (j, h)));
-        Ok(Value::String(match made_by {
-            Some((j, h)) => format!("step:{}:{h}", flow.steps[j].path.as_str()),
-            None => file_digest(path, name, param)?,
-        }))
-    };
+    let name = flow.steps[i].path.as_str();
     let mut out = Map::new();
-    for p in parts(step) {
-        let Some(cmd) = reg.command(p.command) else {
-            continue;
-        };
-        for param in cmd.meta().inputs {
-            let key = format!("{}.{param}", p.place);
-            match p.param(param) {
-                Some(Value::String(s)) => {
-                    out.insert(key, entry(param, s)?);
+    for r in input_refs(reg, flow, i)? {
+        let mut items = Vec::new();
+        for (path, source) in &r.items {
+            items.push(Value::String(match source {
+                Source::SameStep(place) => format!("self:{place}"),
+                Source::Step(j) => {
+                    let h = hashes.get(*j).copied().flatten().ok_or_else(|| {
+                        Diagnostic::error(
+                            codes::HASH_MISSING,
+                            format!(
+                                "step `{name}` reads a file made by step `{}`, which has no hash",
+                                flow.steps[*j].path.as_str()
+                            ),
+                        )
+                    })?;
+                    format!("step:{}:{h}", flow.steps[*j].path.as_str())
                 }
-                Some(Value::Array(a)) => {
-                    let items = a
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(|s| entry(param, s))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    out.insert(key, Value::Array(items));
-                }
-                _ => {}
-            }
+                Source::File => file_digest(path, name, &r.param)?,
+            }));
         }
+        let value = if r.list {
+            Value::Array(items)
+        } else {
+            items.pop().unwrap_or(Value::Null)
+        };
+        out.insert(r.key, value);
     }
     Ok(Value::Object(out))
 }
@@ -253,9 +365,16 @@ fn hook_json(h: &Hook) -> Value {
 
 /// The canonical bytes of the key of a step: its knobs, params, hooks and input digests.
 /// Params, hooks and input files change the outputs too, so they ride along with the knobs.
+///
+/// # Panics
+/// Never in practice: knob values always convert to JSON.
 #[must_use]
+#[allow(
+    clippy::expect_used,
+    reason = "a map of strings to knob values always converts to JSON"
+)]
 pub fn step_key_bytes(step: &Step, knobs: &BTreeMap<String, KnobValue>, inputs: &Value) -> Vec<u8> {
-    let knobs = serde_json::to_value(knobs).unwrap_or(Value::Null);
+    let knobs = serde_json::to_value(knobs).expect("knob values convert to JSON");
     let key = json!({
         "inputs": inputs,
         "knobs": knobs,
@@ -277,8 +396,8 @@ pub struct StepHashes {
     pub inputs: Vec<Option<Value>>,
 }
 
-/// The hashes of the `needed` steps, their input chains and the producers of their inputs,
-/// in file order. A disabled step keeps the hash of its input and its files are not read,
+/// The hashes of the `needed` steps and their input chains, in file order. A producer is
+/// always on the input chain of its reader. A disabled step keeps the hash of its input and its files are not read,
 /// so a child of a disabled step is hashed as if the disabled step were absent.
 ///
 /// # Errors
@@ -298,24 +417,8 @@ pub fn step_hashes(
         if !marked[i] {
             continue;
         }
-        let step = &flow.steps[i];
-        if let Some(p) = step.input {
+        if let Some(p) = flow.steps[i].input {
             marked[p] = true;
-        }
-        if !step.enabled {
-            continue;
-        }
-        for part in parts(step) {
-            let Some(cmd) = reg.command(part.command) else {
-                continue;
-            };
-            for param in cmd.meta().inputs {
-                for path in paths(part.param(param)) {
-                    if let Some(j) = producer(reg, flow, i, path) {
-                        marked[j] = true;
-                    }
-                }
-            }
         }
     }
     let mut out = StepHashes {
@@ -383,9 +486,17 @@ pub struct ConfigLocal {
     pub knobs: BTreeMap<String, KnobValue>,
 }
 
-/// Builds `config.lock` for the selected `steps`. Disabled steps and steps without a hash
-/// are left out.
-#[must_use]
+/// Builds `config.lock` for the selected `steps`. Disabled steps are left out.
+///
+/// # Errors
+/// `APP0304` if a selected enabled step has no hash in `hashes`.
+///
+/// # Panics
+/// Never in practice: the lock always converts to JSON.
+#[allow(
+    clippy::expect_used,
+    reason = "the lock holds only strings, numbers and maps, which always convert to JSON"
+)]
 pub fn config_lock(
     reg: &Registry,
     flow: &Flow,
@@ -393,7 +504,7 @@ pub fn config_lock(
     res: &Resolution,
     hashes: &StepHashes,
     identity: &Identity,
-) -> ConfigLock {
+) -> Result<ConfigLock, Diagnostic> {
     let mut lock = ConfigLock {
         format: 1,
         hash: String::new(),
@@ -404,9 +515,20 @@ pub fn config_lock(
     };
     for &i in steps {
         let step = &flow.steps[i];
-        let (Some(h), Some(inputs), true) = (hashes.hashes[i], &hashes.inputs[i], step.enabled)
-        else {
+        if !step.enabled {
             continue;
+        }
+        let (Some(h), Some(inputs)) = (hashes.hashes[i], &hashes.inputs[i]) else {
+            return Err(Diagnostic {
+                step: Some(step.path.as_str().to_owned()),
+                ..Diagnostic::error(
+                    codes::HASH_MISSING,
+                    format!(
+                        "step `{}` is selected but has no hash for the lock",
+                        step.path.as_str()
+                    ),
+                )
+            });
         };
         lock.steps.insert(
             step.path.as_str().to_owned(),
@@ -418,9 +540,9 @@ pub fn config_lock(
             },
         );
     }
-    let value = serde_json::to_value(&lock).unwrap_or(Value::Null);
+    let value = serde_json::to_value(&lock).expect("the lock converts to JSON");
     lock.hash = blake3_text(&canonical_bytes(&value));
-    lock
+    Ok(lock)
 }
 
 /// Builds `config.local`: the non-semantic knobs at run level.
@@ -522,6 +644,7 @@ mod tests {
         r.add(Box::new(Cmd("other.run", &[], &[])));
         r.add(Box::new(Cmd("t.read", &["path", "files"], &[])));
         r.add(Box::new(Cmd("t.write", &[], &["out"])));
+        r.add(Box::new(Cmd("t.rw", &["path"], &["out"])));
         r.finish().unwrap()
     }
 
@@ -561,7 +684,8 @@ mod tests {
                 &self.res,
                 &self.hashes(),
                 &id,
-            );
+            )
+            .unwrap();
             toml::to_string(&lock).unwrap()
         }
 
@@ -727,8 +851,8 @@ mod tests {
         assert_eq!(code(step_hashes(&r.reg, &r.flow, &r.res, &[0])), "IO0002");
     }
 
-    fn sclib(input_hash: u8, tool: &str) -> Vec<u8> {
-        let lib = Library {
+    fn test_lib() -> Library {
+        Library {
             name: "t".into(),
             dbu_per_micron: 1000,
             manufacturing_grid: 5,
@@ -740,7 +864,11 @@ mod tests {
             masters: Vec::new(),
             families: Vec::new(),
             footprints: Vec::new(),
-        };
+        }
+    }
+
+    fn sclib(input_hash: u8, tool: &str) -> Vec<u8> {
+        let lib = test_lib();
         let meta = Meta {
             tool_version: tool.into(),
             input_paths: Vec::new(),
@@ -758,6 +886,16 @@ mod tests {
         let da = file_digest(a.to_str().unwrap(), "s", "p").unwrap();
         let db = file_digest(b.to_str().unwrap(), "s", "p").unwrap();
         assert_eq!(da, db);
+        // The entry is the body digest itself, not a hash of it.
+        let hex = blake3::Hash::from_bytes(test_lib().digest().unwrap()).to_hex();
+        assert_eq!(da, format!("blake3:{hex}"));
+        // Only the header is read: a damaged body does not matter.
+        let mut damaged = sclib(1, "x");
+        let last = damaged.len() - 1;
+        damaged[last] ^= 1;
+        let dm = dir.path().join("damaged.sclib");
+        fs::write(&dm, damaged).unwrap();
+        assert_eq!(da, file_digest(dm.to_str().unwrap(), "s", "p").unwrap());
         // A plain file of the same bytes gets the blake3 of its content instead.
         let plain = dir.path().join("a.bin");
         fs::write(&plain, sclib(1, "x")).unwrap();
@@ -884,7 +1022,7 @@ mod tests {
     fn lock_holds_steps_and_schema() {
         let r = run_with(TWO, &[]);
         let id = Identity::new(&BuildId::from_parts("0.0.0", None, false));
-        let lock = config_lock(&r.reg, &r.flow, &[0, 1], &r.res, &r.hashes(), &id);
+        let lock = config_lock(&r.reg, &r.flow, &[0, 1], &r.res, &r.hashes(), &id).unwrap();
         assert_eq!(lock.schema, r.reg.schema_hash());
         assert_eq!(lock.steps.len(), 2);
         assert_eq!(lock.steps["a"].hash, r.hash(0).to_string());
@@ -892,5 +1030,124 @@ mod tests {
         assert!(lock.steps["a"].knobs.contains_key("demo.density"));
         assert!(!lock.steps["a"].knobs.contains_key("other.x"));
         assert!(lock.knobs.contains_key("other.x"));
+    }
+
+    fn branch_flow(p: &str, reader_after: &str) -> String {
+        format!(
+            "[[step]]\npath = \"a\"\ncommand = \"demo.run\"\n\
+             [[step]]\npath = \"w1\"\ncommand = \"t.write\"\nafter = \"a\"\nparams = {{ out = {p:?} }}\n\
+             [[step]]\npath = \"w2\"\ncommand = \"t.write\"\nafter = \"a\"\nparams = {{ out = {p:?} }}\n\
+             [[step]]\npath = \"r\"\ncommand = \"t.read\"\nafter = \"{reader_after}\"\nparams = {{ path = {p:?} }}\n"
+        )
+    }
+
+    #[test]
+    fn producer_on_another_branch_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("x").display().to_string();
+        let r = run_with(&branch_flow(&p, "w1"), &[]);
+        for needed in [vec![3], vec![0, 1, 2, 3]] {
+            let e = step_hashes(&r.reg, &r.flow, &r.res, &needed).unwrap_err();
+            assert_eq!(e.code.as_str(), "APP0303");
+            assert_eq!(e.step.as_deref(), Some("r"));
+            assert!(e.message.contains("w2"), "{}", e.message);
+        }
+    }
+
+    #[test]
+    fn branching_flow_hashes_agree_with_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let (x, y) = (
+            dir.path().join("x").display().to_string(),
+            dir.path().join("y").display().to_string(),
+        );
+        let text = format!(
+            "[[step]]\npath = \"a\"\ncommand = \"demo.run\"\n\
+             [[step]]\npath = \"w1\"\ncommand = \"t.write\"\nafter = \"a\"\nparams = {{ out = {x:?} }}\n\
+             [[step]]\npath = \"w2\"\ncommand = \"t.write\"\nafter = \"a\"\nparams = {{ out = {y:?} }}\n\
+             [[step]]\npath = \"r\"\ncommand = \"t.read\"\nafter = \"w1\"\nparams = {{ path = {x:?} }}\n\
+             [[step]]\npath = \"s\"\ncommand = \"t.read\"\nafter = \"w2\"\nparams = {{ path = {y:?} }}\n"
+        );
+        let r = run_with(&text, &[]);
+        let full = r.hashes();
+        let to = r.flow.select(None, Some("r")).unwrap();
+        let part = step_hashes(&r.reg, &r.flow, &r.res, &to).unwrap();
+        assert_eq!(part.hashes[3], full.hashes[3]);
+        assert_eq!(part.inputs[3], full.inputs[3]);
+        assert!(part.hashes[4].is_none());
+        let to_s = r.flow.select(None, Some("s")).unwrap();
+        let part = step_hashes(&r.reg, &r.flow, &r.res, &to_s).unwrap();
+        assert_eq!(part.hashes[4], full.hashes[4]);
+    }
+
+    #[test]
+    fn same_step_writes_are_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("never-made").display().to_string();
+        // The command writes, a post hook reads.
+        let post = format!(
+            "[[step]]\npath = \"s\"\ncommand = \"t.write\"\nparams = {{ out = {p:?} }}\n\
+             post = [{{ command = \"t.read\", params = {{ path = {p:?} }} }}]\n"
+        );
+        let r = run_with(&post, &[]);
+        let h = r.hashes();
+        assert_eq!(h.inputs[0].as_ref().unwrap()["post0.path"], "self:step");
+        // A pre hook writes, the command reads and a later post hook reads.
+        let pre = format!(
+            "[[step]]\npath = \"s\"\ncommand = \"t.rw\"\nparams = {{ path = {p:?} }}\n\
+             pre = [{{ command = \"t.write\", params = {{ out = {p:?} }} }}]\n\
+             post = [{{ command = \"t.read\", params = {{ path = {p:?} }} }}]\n"
+        );
+        let r = run_with(&pre, &[]);
+        let inputs = r.hashes().inputs[0].clone().unwrap();
+        assert_eq!(inputs["step.path"], "self:pre0");
+        assert_eq!(inputs["post0.path"], "self:pre0");
+        // A hook that reads before the writer runs reads the file.
+        let late = format!(
+            "[[step]]\npath = \"s\"\ncommand = \"t.write\"\nparams = {{ out = {p:?} }}\n\
+             pre = [{{ command = \"t.read\", params = {{ path = {p:?} }} }}]\n"
+        );
+        let r = run_with(&late, &[]);
+        assert_eq!(code(step_hashes(&r.reg, &r.flow, &r.res, &[0])), "APP0301");
+    }
+
+    #[test]
+    fn hook_params_change_the_hash() {
+        let t = |k: i32| {
+            format!(
+                "[[step]]\npath = \"a\"\ncommand = \"demo.run\"\n\
+                 pre = [{{ command = \"demo.run\", params = {{ k = {k} }} }}]\n"
+            )
+        };
+        assert_ne!(run_with(&t(1), &[]).hash(0), run_with(&t(2), &[]).hash(0));
+        assert_eq!(run_with(&t(1), &[]).hash(0), run_with(&t(1), &[]).hash(0));
+    }
+
+    #[test]
+    fn lock_hash_covers_the_lock() {
+        let r = run_with(TWO, &[]);
+        let id = Identity::new(&BuildId::from_parts("0.0.0", None, false));
+        let mut lock = config_lock(&r.reg, &r.flow, &[0, 1], &r.res, &r.hashes(), &id).unwrap();
+        let stored = std::mem::take(&mut lock.hash);
+        let value = serde_json::to_value(&lock).unwrap();
+        assert_eq!(stored, blake3_text(&canonical_bytes(&value)));
+    }
+
+    #[test]
+    fn lock_needs_every_selected_hash() {
+        let r = run_with(TWO, &[]);
+        let id = Identity::new(&BuildId::from_parts("0.0.0", None, false));
+        let only_first = step_hashes(&r.reg, &r.flow, &r.res, &[0]).unwrap();
+        let e = config_lock(&r.reg, &r.flow, &[0, 1], &r.res, &only_first, &id).unwrap_err();
+        assert_eq!(e.code.as_str(), "APP0304");
+        assert_eq!(e.step.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn producer_without_hash_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = run_with(&producer_flow(dir.path(), ""), &[]);
+        let e = input_digests(&r.reg, &r.flow, 1, &[None, None]).unwrap_err();
+        assert_eq!(e.code.as_str(), "APP0304");
     }
 }
