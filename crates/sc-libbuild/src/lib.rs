@@ -6,6 +6,8 @@ mod ctx;
 #[allow(dead_code, reason = "used by the build pipeline")]
 mod electrical;
 #[allow(dead_code, reason = "used by the build pipeline")]
+mod family;
+#[allow(dead_code, reason = "used by the build pipeline")]
 mod fit;
 #[allow(dead_code, reason = "used by the build pipeline")]
 mod function;
