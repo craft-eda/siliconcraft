@@ -153,6 +153,29 @@ pub struct FixIt {
     pub params: serde_json::Value,
 }
 
+/// Serialises a JSON value with object keys in sorted order, whatever order the map keeps.
+fn serialize_sorted<S: serde::Serializer>(
+    value: &serde_json::Value,
+    ser: S,
+) -> Result<S::Ok, S::Error> {
+    fn sorted(v: &serde_json::Value) -> serde_json::Value {
+        match v {
+            serde_json::Value::Object(m) => {
+                let mut keys: Vec<&String> = m.keys().collect();
+                keys.sort();
+                serde_json::Value::Object(
+                    keys.into_iter()
+                        .map(|k| (k.clone(), sorted(&m[k])))
+                        .collect(),
+                )
+            }
+            serde_json::Value::Array(a) => serde_json::Value::Array(a.iter().map(sorted).collect()),
+            other => other.clone(),
+        }
+    }
+    sorted(value).serialize(ser)
+}
+
 /// A typed event with a stable code, severity, step path, epoch, locations and payload.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
 pub struct Diagnostic {
@@ -169,6 +192,7 @@ pub struct Diagnostic {
     /// Where it applies.
     pub locations: Vec<Location>,
     /// Extra structured data.
+    #[serde(serialize_with = "serialize_sorted")]
     pub payload: serde_json::Value,
     /// Suggested fixes.
     pub fixits: Vec<FixIt>,

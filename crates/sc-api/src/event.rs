@@ -45,7 +45,7 @@ pub enum EventBody {
         /// The sequence number within the task key.
         seq: u32,
         /// The diagnostic.
-        diagnostic: Diagnostic,
+        diagnostic: Box<Diagnostic>,
     },
     /// A step ends.
     StepEnd {
@@ -193,7 +193,7 @@ mod tests {
             body: EventBody::Diagnostic {
                 task: Some(TaskKey(3)),
                 seq: 0,
-                diagnostic: d("x"),
+                diagnostic: Box::new(d("x")),
             },
         };
         let v = serde_json::to_value(&e).unwrap();
@@ -275,7 +275,7 @@ mod tests {
             body: EventBody::Diagnostic {
                 task: None,
                 seq: 0,
-                diagnostic: d("x").with_payload(serde_json::Value::Object(m)),
+                diagnostic: Box::new(d("x").with_payload(serde_json::Value::Object(m))),
             },
         };
         let s = serde_json::to_string(&e).unwrap();
