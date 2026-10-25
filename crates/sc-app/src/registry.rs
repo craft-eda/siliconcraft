@@ -15,6 +15,11 @@ use crate::knobs::{DiagKnobs, RunKnobs};
 /// The first segments of a command ID that the CLI uses for its own subcommands.
 const RESERVED: [&str; 3] = ["flow", "explain", "help"];
 
+/// The long options every CLI command takes. A parameter may not use one of these names.
+pub const RESERVED_OPTIONS: [&str; 7] = [
+    "run-dir", "hermetic", "set", "sarif", "color", "help", "version",
+];
+
 /// The commands, knobs and codes of the tool, each by name.
 ///
 /// Adding never fails. A problem is recorded and [`Registry::finish`] reports the first one.
@@ -93,6 +98,23 @@ impl Registry {
                         codes::IO_PARAM,
                         format!(
                             "command `{id}` declares `{name}` as an input or output, which is not a path parameter"
+                        ),
+                    ));
+                }
+            }
+        }
+        for (id, cmd) in &self.commands {
+            let schema = cmd.params_schema();
+            for name in schema["properties"]
+                .as_object()
+                .into_iter()
+                .flat_map(|p| p.keys())
+            {
+                if RESERVED_OPTIONS.contains(&name.replace('_', "-").as_str()) {
+                    return Some(err(
+                        codes::PARAM_RESERVED,
+                        format!(
+                            "command `{id}` has a parameter `{name}`, which is the name of a global option"
                         ),
                     ));
                 }

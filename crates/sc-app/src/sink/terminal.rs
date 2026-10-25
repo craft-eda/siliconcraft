@@ -53,6 +53,25 @@ fn status_text(s: StepStatus) -> &'static str {
     }
 }
 
+const RESET: &str = "\x1b[0m";
+const BOLD: &str = "\x1b[1m";
+
+fn severity_style(s: Severity) -> &'static str {
+    match s {
+        Severity::Error => "\x1b[1;31m",
+        Severity::Warning => "\x1b[1;33m",
+        Severity::Note => "\x1b[1;36m",
+    }
+}
+
+fn status_style(s: StepStatus) -> &'static str {
+    match s {
+        StepStatus::Ok => "\x1b[32m",
+        StepStatus::Failed => "\x1b[1;31m",
+        StepStatus::Disabled => "\x1b[2m",
+    }
+}
+
 fn severity_text(s: Severity) -> &'static str {
     match s {
         Severity::Error => "error",
@@ -131,13 +150,17 @@ impl TerminalSink {
 
     fn diagnostic(&mut self, d: &Diagnostic) -> std::io::Result<()> {
         let mut buf = Vec::new();
-        writeln!(
-            buf,
-            "{}[{}]: {}",
-            severity_text(d.severity),
-            d.code.as_str(),
-            d.message
-        )?;
+        let (sev, code) = (severity_text(d.severity), d.code.as_str());
+        if self.color {
+            let style = severity_style(d.severity);
+            writeln!(
+                buf,
+                "{style}{sev}{RESET}{BOLD}[{code}]{RESET}: {}",
+                d.message
+            )?;
+        } else {
+            writeln!(buf, "{sev}[{code}]: {}", d.message)?;
+        }
         for loc in &d.locations {
             self.location(loc, &mut buf)?;
         }
@@ -204,7 +227,17 @@ impl Sink for TerminalSink {
     fn events(&mut self, events: &[Event]) -> Result<(), Diagnostic> {
         for e in events {
             let r = match &e.body {
+                EventBody::StepBegin { .. } if self.color => {
+                    writeln!(self.out, "{BOLD}step {}{RESET}", e.step)
+                }
                 EventBody::StepBegin { .. } => writeln!(self.out, "step {}", e.step),
+                EventBody::StepEnd { status, .. } if self.color => writeln!(
+                    self.out,
+                    "{BOLD}step {}{RESET}: {}{}{RESET}",
+                    e.step,
+                    status_style(*status),
+                    status_text(*status)
+                ),
                 EventBody::StepEnd { status, .. } => {
                     writeln!(self.out, "step {}: {}", e.step, status_text(*status))
                 }
@@ -288,6 +321,33 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(b.text(), "warning[API0001]: w\nnote[API0001]: n\n");
+    }
+
+    #[test]
+    fn terminal_colour_headers() {
+        let b = Buf::default();
+        let mut s = TerminalSink::new(Box::new(b.clone()), true);
+        s.events(&[
+            diag_event(Diagnostic::error(Code::new("API0001"), "e")),
+            diag_event(Diagnostic::warning(Code::new("API0001"), "w")),
+            diag_event(Diagnostic::note(Code::new("API0001"), "n")),
+            Event {
+                step: "a".into(),
+                body: EventBody::StepEnd {
+                    status: StepStatus::Failed,
+                    backends: BTreeMap::new(),
+                },
+            },
+        ])
+        .unwrap();
+        let t = b.text();
+        assert!(
+            t.contains("\x1b[1;31merror\x1b[0m\x1b[1m[API0001]\x1b[0m: e\n"),
+            "{t:?}"
+        );
+        assert!(t.contains("\x1b[1;33mwarning"), "{t:?}");
+        assert!(t.contains("\x1b[1;36mnote"), "{t:?}");
+        assert!(t.contains("\x1b[1;31mfailed"), "{t:?}");
     }
 
     #[test]

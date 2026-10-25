@@ -32,6 +32,8 @@ pub(crate) const FACT_CONFLICT: Code = Code::new("APP0013");
 pub(crate) const FACT_QUERY: Code = Code::new("APP0014");
 /// A fact appears twice in one list of a command.
 pub(crate) const FACT_DUPLICATE: Code = Code::new("APP0015");
+/// A command parameter has the option name of a global CLI option.
+pub(crate) const PARAM_RESERVED: Code = Code::new("APP0016");
 
 /// A flow file cannot be read.
 pub(crate) const FLOW_READ: Code = Code::new("APP0101");
@@ -221,6 +223,11 @@ pub const CODES: &[CodeInfo] = &[
         code: FACT_DUPLICATE,
         summary: "a fact appears twice in one list of a command",
         explanation: "A command lists the same design fact twice in `requires`, `provides` or `invalidates`. Remove the repeat. Severity: error.",
+    },
+    CodeInfo {
+        code: PARAM_RESERVED,
+        summary: "command parameter has the name of a global option",
+        explanation: "A parameter name, with `_` written as `-`, equals a global option of the CLI: `run-dir`, `hermetic`, `set`, `sarif`, `color`, `help` or `version`. The CLI could not tell them apart. Rename the parameter. Severity: error.",
     },
     CodeInfo {
         code: FLOW_READ,
