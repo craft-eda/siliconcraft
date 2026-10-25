@@ -31,7 +31,7 @@ pub struct Round<P> {
 /// # Errors
 ///
 /// `KRN0006` when a proposal claims a resource `>= resources`. The first such proposal
-/// in key order is reported.
+/// in key order is reported. The proposals are consumed, so none is returned on this error.
 pub fn commit_round<P>(
     mut proposals: Vec<(CommitKey, P)>,
     resources: usize,
@@ -122,27 +122,72 @@ mod tests {
         assert_eq!(e.code.as_str(), "KRN0006");
     }
 
+    /// Proposals with many equal priorities and many equal keys, so that the tie-break
+    /// and the stability of the sort both matter. The payload `.0` is the input index.
+    fn build_proposals(seeds: &[(u64, u64, u64)]) -> Vec<(CommitKey, (u32, Vec<u32>))> {
+        seeds
+            .par_iter()
+            .enumerate()
+            .map(|(i, &(a, b, c))| {
+                let res = vec![(a % 500) as u32, (b % 500) as u32];
+                let priority = i64::try_from(c % 3).unwrap() - 1;
+                (
+                    key(priority, (c >> 8) % 4),
+                    (u32::try_from(i).unwrap(), res),
+                )
+            })
+            .collect()
+    }
+
+    /// Serial reference: stable sort by (key, input index), then the free-resource rule.
+    fn reference(props: &[(CommitKey, (u32, Vec<u32>))], resources: usize) -> (Vec<u32>, Vec<u32>) {
+        let mut order: Vec<usize> = (0..props.len()).collect();
+        order.sort_by_key(|&i| (props[i].0, i));
+        let mut taken = vec![false; resources];
+        let (mut won, mut lost) = (Vec::new(), Vec::new());
+        for i in order {
+            let res = &props[i].1.1;
+            if res.iter().all(|&r| !taken[r as usize]) {
+                for &r in res {
+                    taken[r as usize] = true;
+                }
+                won.push(props[i].1.0);
+            } else {
+                lost.push(props[i].1.0);
+            }
+        }
+        (won, lost)
+    }
+
     #[test]
     fn commit_is_thread_invariant() {
         let mut s = 99_u64;
         let seeds: Vec<(u64, u64, u64)> = (0..5_000)
             .map(|_| (splitmix64(&mut s), splitmix64(&mut s), splitmix64(&mut s)))
             .collect();
-        let won = determinism_check(|| {
-            let props: Vec<(CommitKey, (u32, Vec<u32>))> = seeds
-                .par_iter()
-                .enumerate()
-                .map(|(i, &(a, b, c))| {
-                    let res = vec![(a % 500) as u32, (b % 500) as u32];
-                    (
-                        key(i64::try_from(c % 4).unwrap(), (c >> 8) & 0xff),
-                        (u32::try_from(i).unwrap(), res),
-                    )
-                })
-                .collect();
-            let r = commit_round(props, 500, claims).unwrap();
-            r.won.iter().map(|p| p.0).collect::<Vec<_>>()
+        let (won, lost) = determinism_check(|| {
+            let r = commit_round(build_proposals(&seeds), 500, claims).unwrap();
+            (
+                r.won.iter().map(|p| p.0).collect::<Vec<_>>(),
+                r.lost.iter().map(|p| p.0).collect::<Vec<_>>(),
+            )
         });
-        assert!(won.len() > 100 && won.len() < 5_000);
+        assert!(won.len() > 100 && lost.len() > 100);
+        let (rw, rl) = reference(&build_proposals(&seeds), 500);
+        assert_eq!(won, rw);
+        assert_eq!(lost, rl);
+    }
+
+    #[test]
+    fn negative_priorities_win_first() {
+        let props = vec![
+            (key(3, 0), (0, vec![1])),
+            (key(-2, 5), (1, vec![1])),
+            (key(-7, 9), (2, vec![1])),
+            (key(-7, 2), (3, vec![2])),
+        ];
+        let r = commit_round(props, 4, claims).unwrap();
+        assert_eq!(r.won.iter().map(|p| p.0).collect::<Vec<_>>(), vec![3, 2]);
+        assert_eq!(r.lost.iter().map(|p| p.0).collect::<Vec<_>>(), vec![1, 0]);
     }
 }

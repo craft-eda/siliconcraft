@@ -18,7 +18,8 @@ const W1: u32 = 0xBB67_AE85;
 
 /// Philox4x32-10: ten rounds of the counter-based generator of Salmon et al.,
 /// "Parallel random numbers: as easy as 1, 2, 3", SC 2011. The tests check the known
-/// answers from the Random123 `kat_vectors` file.
+/// answers from `tests/kat_vectors` of Random123 release v1.14.0
+/// (<https://github.com/DEShawResearch/random123>).
 #[must_use]
 pub fn philox4x32_10(ctr: [u32; 4], key: [u32; 2]) -> [u32; 4] {
     let mut c = ctr;
@@ -137,7 +138,7 @@ mod tests {
 
     #[test]
     fn philox_known_answers() {
-        // Random123 `kat_vectors`, philox4x32 with 10 rounds.
+        // Random123 v1.14.0, `tests/kat_vectors`, lines `philox4x32 10`.
         assert_eq!(
             philox4x32_10([0; 4], [0; 2]),
             [0x6627_e8d5, 0xe169_c58d, 0xbc57_ac4c, 0x9b00_dbd8]
