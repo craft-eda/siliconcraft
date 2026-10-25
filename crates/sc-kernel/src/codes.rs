@@ -1,0 +1,74 @@
+//! The diagnostic codes of this crate.
+
+use sc_api::diag::{Code, CodeInfo};
+
+/// The requested backend is not available.
+pub(crate) const BACKEND: Code = Code::new("KRN0001");
+/// The work budget is exhausted.
+pub(crate) const BUDGET: Code = Code::new("KRN0002");
+/// The job was cancelled.
+pub(crate) const CANCELLED: Code = Code::new("KRN0003");
+/// A command panicked.
+pub(crate) const PANICKED: Code = Code::new("KRN0004");
+/// The thread pool could not be created.
+pub(crate) const POOL: Code = Code::new("KRN0005");
+
+/// The codes of this crate.
+pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: BACKEND,
+        summary: "requested backend not available",
+        explanation: "The knob or command asked for a backend that is not built in or has no \
+                      device on this machine. Choose another backend, or use `cpu`, which is \
+                      always available.",
+    },
+    CodeInfo {
+        code: BUDGET,
+        summary: "work budget exhausted",
+        explanation: "The job used more work units than its budget allows. Budgets count work \
+                      units, not time, so the same input fails at the same point on every \
+                      machine. Raise the budget knob or reduce the input.",
+    },
+    CodeInfo {
+        code: CANCELLED,
+        summary: "job cancelled",
+        explanation: "The job was cancelled before it finished. Its partial results were not \
+                      committed.",
+    },
+    CodeInfo {
+        code: PANICKED,
+        summary: "command panicked",
+        explanation: "A command panicked. The message carries the panic text. This is a bug \
+                      in the command; the database was not changed by the failed command.",
+    },
+    CodeInfo {
+        code: POOL,
+        summary: "thread pool could not be created",
+        explanation: "The operating system refused to start the worker threads. Lower the \
+                      thread count knob or raise the process thread limit.",
+    },
+    CodeInfo {
+        code: Code::new("KRN0006"),
+        summary: "invalid input to a building block",
+        explanation: "A kernel building block got input it cannot process, such as lengths \
+                      that do not match or a value outside its range. The message names the \
+                      argument. This is a bug in the caller.",
+    },
+];
+
+#[cfg(test)]
+mod tests {
+    use super::CODES;
+
+    #[test]
+    fn kernel_codes_are_valid() {
+        let mut seen = std::collections::BTreeSet::new();
+        for c in CODES {
+            assert!(c.code.is_valid(), "{}", c.code.as_str());
+            assert!(c.code.as_str().starts_with("KRN"));
+            assert!(seen.insert(c.code.as_str().to_owned()), "duplicate");
+            assert!(!c.summary.is_empty() && !c.explanation.is_empty());
+        }
+        assert_eq!(CODES.len(), 6);
+    }
+}

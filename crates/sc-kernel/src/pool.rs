@@ -1,0 +1,84 @@
+//! Thread pools and the determinism check.
+
+use std::fmt::Debug;
+
+use sc_api::diag::Diagnostic;
+
+use crate::codes;
+
+/// Builds a pool of `threads` workers. 0 means the available parallelism.
+///
+/// # Errors
+///
+/// `KRN0005` when the pool cannot be created.
+pub fn pool(threads: usize) -> Result<rayon::ThreadPool, Diagnostic> {
+    let n = if threads == 0 {
+        std::thread::available_parallelism().map_or(1, usize::from)
+    } else {
+        threads
+    };
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(n)
+        .build()
+        .map_err(|e| {
+            Diagnostic::error(
+                codes::POOL,
+                format!("thread pool could not be created: {e}"),
+            )
+        })
+}
+
+/// Runs `f` inside a pool of `threads` workers.
+///
+/// # Errors
+///
+/// `KRN0005` when the pool cannot be created.
+pub fn run_at<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> Result<R, Diagnostic> {
+    Ok(pool(threads)?.install(f))
+}
+
+/// Runs `f` at 1, 2 and 8 threads and twice at 8, and returns the result.
+///
+/// Engines use it in tests. Return `f64::to_bits` values for floats, because
+/// `PartialEq` on `f64` is not bit equality.
+///
+/// # Panics
+///
+/// When a pool cannot be created or any result differs from the 1-thread result.
+pub fn determinism_check<R: PartialEq + Debug + Send>(f: impl Fn() -> R + Send + Sync) -> R {
+    let run = |threads: usize| match run_at(threads, &f) {
+        Ok(r) => r,
+        Err(d) => panic!("determinism check: {}", d.message),
+    };
+    let first = run(1);
+    for threads in [2, 8, 8] {
+        let again = run(threads);
+        assert!(
+            again == first,
+            "determinism check failed at {threads} threads: {again:?} differs from {first:?} at 1 thread"
+        );
+    }
+    first
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pool_has_threads() {
+        assert_eq!(pool(3).unwrap().current_num_threads(), 3);
+        assert!(pool(0).unwrap().current_num_threads() >= 1);
+    }
+
+    #[test]
+    fn determinism_check_passes() {
+        assert_eq!(determinism_check(|| 42_u64), 42);
+    }
+
+    #[test]
+    #[should_panic(expected = "determinism")]
+    #[allow(clippy::disallowed_methods)]
+    fn determinism_check_catches_thread_dependence() {
+        determinism_check(rayon::current_num_threads);
+    }
+}

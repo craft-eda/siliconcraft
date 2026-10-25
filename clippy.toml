@@ -1,2 +1,31 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
+
+# Parallel results must not depend on the thread count. See the `sc_kernel` crate docs.
+# Collecting a parallel iterator into `Result` or `Option` is also banned by rule
+# (clippy cannot ban one impl); use `try_map`.
+disallowed-methods = [
+  { path = "rayon::iter::ParallelIterator::sum", reason = "not deterministic across thread counts; use sc_kernel building blocks", allow-invalid = true },
+  { path = "rayon::iter::ParallelIterator::product", reason = "not deterministic across thread counts; use sc_kernel building blocks", allow-invalid = true },
+  { path = "rayon::iter::ParallelIterator::reduce", reason = "not deterministic across thread counts; use sc_kernel building blocks", allow-invalid = true },
+  { path = "rayon::iter::ParallelIterator::reduce_with", reason = "not deterministic across thread counts; use sc_kernel building blocks", allow-invalid = true },
+  { path = "rayon::iter::ParallelIterator::fold", reason = "not deterministic across thread counts; use sc_kernel building blocks", allow-invalid = true },
+  { path = "rayon::iter::ParallelIterator::fold_with", reason = "not deterministic across thread counts; use sc_kernel building blocks", allow-invalid = true },
+  { path = "rayon::iter::ParallelIterator::try_fold", reason = "not deterministic across thread counts; use sc_kernel building blocks", allow-invalid = true },
+  { path = "rayon::iter::ParallelIterator::try_fold_with", reason = "not deterministic across thread counts; use sc_kernel building blocks", allow-invalid = true },
+  { path = "rayon::iter::ParallelIterator::try_reduce", reason = "not deterministic across thread counts; use sc_kernel building blocks", allow-invalid = true },
+  { path = "rayon::iter::ParallelIterator::try_reduce_with", reason = "not deterministic across thread counts; use sc_kernel building blocks", allow-invalid = true },
+  { path = "rayon::iter::ParallelIterator::find_any", reason = "not deterministic across thread counts; use sc_kernel building blocks", allow-invalid = true },
+  { path = "rayon::iter::ParallelIterator::find_map_any", reason = "not deterministic across thread counts; use sc_kernel building blocks", allow-invalid = true },
+  { path = "rayon::iter::ParallelIterator::try_for_each", reason = "not deterministic across thread counts; use sc_kernel building blocks", allow-invalid = true },
+  { path = "rayon::iter::ParallelIterator::try_for_each_with", reason = "not deterministic across thread counts; use sc_kernel building blocks", allow-invalid = true },
+  { path = "rayon::iter::ParallelIterator::try_for_each_init", reason = "not deterministic across thread counts; use sc_kernel building blocks", allow-invalid = true },
+  { path = "rayon::iter::ParallelIterator::while_some", reason = "not deterministic across thread counts; use sc_kernel building blocks", allow-invalid = true },
+  { path = "rayon::iter::IndexedParallelIterator::position_any", reason = "not deterministic across thread counts; use sc_kernel building blocks", allow-invalid = true },
+  { path = "rayon::iter::ParallelBridge::par_bridge", reason = "not deterministic across thread counts; use sc_kernel building blocks", allow-invalid = true },
+  { path = "rayon::slice::ParallelSliceMut::par_sort_unstable", reason = "not deterministic across thread counts; use sc_kernel building blocks", allow-invalid = true },
+  { path = "rayon::slice::ParallelSliceMut::par_sort_unstable_by", reason = "not deterministic across thread counts; use sc_kernel building blocks", allow-invalid = true },
+  { path = "rayon::slice::ParallelSliceMut::par_sort_unstable_by_key", reason = "not deterministic across thread counts; use sc_kernel building blocks", allow-invalid = true },
+  { path = "rayon::current_num_threads", reason = "work must not depend on the thread count; only sc_kernel::pool may query it", allow-invalid = true },
+  { path = "rayon::current_thread_index", reason = "work must not depend on the thread count; only sc_kernel::pool may query it", allow-invalid = true },
+]

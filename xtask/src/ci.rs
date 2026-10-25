@@ -1,10 +1,18 @@
 //! The CI entry point. The workflow runs only `cargo xtask ci`, so a local run
 //! checks exactly what CI checks.
+//!
+//! Property tests run with the fixed seed `PROPTEST_RNG_SEED=20261025`, so a CI
+//! failure repeats locally. To try another seed, run
+//! `PROPTEST_RNG_SEED=<number> cargo nextest run --workspace`. Open-ended
+//! exploration belongs in `cargo xtask fuzz`.
 
 use anyhow::Result;
 use clap::CommandFactory;
 
 use crate::{Cli, cache, cmd, docs, layers, workspace_root};
+
+/// The fixed seed of property tests in CI.
+const PROPTEST_SEED: &str = "20261025";
 
 pub fn run() -> Result<()> {
     let root = workspace_root();
@@ -37,7 +45,7 @@ pub fn run() -> Result<()> {
         &[("RUSTDOCFLAGS", "-D warnings")],
     )?;
     cmd::run("cargo-machete", &[])?;
-    cmd::run(
+    cmd::run_with(
         "cargo",
         &[
             "nextest",
@@ -46,6 +54,8 @@ pub fn run() -> Result<()> {
             "--locked",
             "--no-tests=pass",
         ],
+        None,
+        &[("PROPTEST_RNG_SEED", PROPTEST_SEED)],
     )?;
     cmd::run("cargo", &["deny", "--locked", "check"])?;
     layers::check(&root)?;

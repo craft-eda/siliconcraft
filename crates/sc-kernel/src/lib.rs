@@ -1,0 +1,23 @@
+//! Compute kernels and their runtime: jobs, budgets, cancellation and thread pools.
+//!
+//! # Determinism rules
+//!
+//! The same input, semantic knobs, seed and identity tuple must give bit-identical
+//! results at any thread count. Work is partitioned by data, never by thread count.
+//! Engines use only the building blocks of this crate for parallel work.
+//!
+//! - Do not call the `rayon` methods listed in `clippy.toml`. Clippy rejects them.
+//! - Do not collect a parallel iterator into `Result<_, _>` or `Option<_>`. The
+//!   collect returns whichever error or `None` a thread hit first, so it depends on
+//!   timing. Clippy cannot ban one `FromParallelIterator` impl by path, so reviewers
+//!   enforce this rule. Use `try_map` instead, which reports the lowest-index error.
+//! - Count work in work units with [`Job::charge`] at serial points, never in wall-clock
+//!   time.
+
+pub mod codes;
+pub mod job;
+pub mod pool;
+
+pub use codes::CODES;
+pub use job::{Job, Progress, guard};
+pub use pool::{determinism_check, pool, run_at};
