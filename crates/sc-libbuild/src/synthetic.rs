@@ -20,6 +20,7 @@ use crate::build::{Built, SourceFile};
 use crate::codes::{LB0002, LB0005, LB0007, LB0014, LB0029, LB0030, LB0041};
 use crate::ctx::Ctx;
 use crate::family;
+use crate::fit::FitSummary;
 
 /// A pin of a Bookshelf cell.
 #[derive(Debug, Clone, PartialEq)]
@@ -353,6 +354,7 @@ pub fn build_synthetic(
         input_hash,
         digest,
         bytes,
+        fit_summary: FitSummary::default(),
         diags: ctx.finish(),
     })
 }

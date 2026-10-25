@@ -106,7 +106,12 @@ is kept and reported (warning `LB0034`). An edge with no transition table gets n
 fit (note `LB0035`). Too few distinct sampled slews drop the slew terms or the log term (note
 `LB0036`). One load point gives `b = 0` (warning `LB0009`). `C_in <= 0` gives no fit
 (`LB0010`). A constant table, a table without a load axis or a missing `cell_rise` or
-`cell_fall` gives no fit (note `LB0027`).
+`cell_fall` gives no fit (note `LB0027`). A table value or axis point that is not finite (`LB0007`), above 1e9 in magnitude
+(`LB0030`) or a malformed table (`LB0015`) gives an error and no fit; no value is replaced by 0. A
+delay table that is all zero gives no fit (note `LB0027`). Arcs between the same pins with
+different conditions or senses are separate arcs and are all fitted. Every build ends with one
+note `LB0043` with the fit quality: the number of fitted edges, the median, 90th percentile and
+largest `rms_ps`, the share of edges with `max_ps <= 5` and the number of guard refits.
 
 Queries on `Fit`:
 

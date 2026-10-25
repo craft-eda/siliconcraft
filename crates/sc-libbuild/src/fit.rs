@@ -50,7 +50,13 @@
 //!   `cell_fall`: no fit and a folded `LB0027` note that names the reason.
 //! - Arc kinds other than `Combinational`, `RisingEdge`, `FallingEdge`, `ThreeStateEnable`,
 //!   `ThreeStateDisable`, `Clear` and `Preset` (checks, pulse width) are not fitted.
-//! - A fit with a non-finite value, or a malformed table, is `LB0007`.
+//! - A table with a value or axis point that is not finite is `LB0007`, one above 1e9 in
+//!   magnitude is `LB0030`, and a malformed table is `LB0015`. None of them gets a fit, and no
+//!   value is ever replaced by 0. A fit with a non-finite result is `LB0007`.
+//! - A delay table that is all zero: no fit and a folded `LB0027` note.
+//! - Arcs between the same pins with different `when` conditions are separate arcs, and each
+//!   is fitted.
+//! - The build ends with one `LB0043` note that summarises the fit quality ([`FitSummary`]).
 //! - A reference slew that is not finite and positive is `LB0032`.
 //! - An arc whose `from` pin index is out of range is `LB0025`.
 
@@ -61,10 +67,11 @@ use sc_db::library::{
 };
 
 use crate::codes::{
-    LB0007, LB0009, LB0010, LB0025, LB0027, LB0029, LB0030, LB0031, LB0032, LB0033, LB0034, LB0035,
-    LB0036,
+    LB0007, LB0009, LB0010, LB0015, LB0025, LB0027, LB0029, LB0030, LB0031, LB0032, LB0033, LB0034,
+    LB0035, LB0036, LB0043,
 };
 use crate::ctx::Ctx;
+use crate::units::MAX_TABLE_VALUE;
 
 /// The reference method name that goes into the knob bytes.
 const REFERENCE: &str = "fo4_smallest_inverter";
@@ -873,7 +880,7 @@ fn fit_edge(
     su: &Setup<'_>,
     name: &Name<'_>,
     ctx: &mut Ctx,
-) -> Option<(Fit, Option<SlewFit>)> {
+) -> Option<(Fit, Option<SlewFit>, bool)> {
     let fit = Grid::new(delay).map(|g| {
         let smp = sample(&g, c_in_ff, &su.slews, su.knobs);
         fit_plane(&g, &smp, su.knobs)
@@ -891,12 +898,21 @@ fn fit_edge(
             );
             return None;
         }
-        Some(Err(PlaneError::NotFinite)) | None => {
+        Some(Err(PlaneError::NotFinite)) => {
             ctx.fold(
                 LB0007,
                 "fit not finite",
+                &format!("no delay fit ({name}, first of its kind): a result is not finite"),
+                None,
+            );
+            return None;
+        }
+        None => {
+            ctx.fold(
+                LB0015,
+                "fit malformed table",
                 &format!(
-                    "no delay fit ({name}, first of its kind): a result is not finite or a table is malformed"
+                    "no delay fit ({name}, first of its kind): cell_{edge} is malformed (an axis is empty or the value count is wrong)"
                 ),
                 None,
             );
@@ -945,7 +961,7 @@ fn fit_edge(
             s
         }
     };
-    Some((ef.fit, slew))
+    Some((ef.fit, slew, ef.guard))
 }
 
 /// Fits one arc. `None` for the no-fit outcomes in the module comment; each reports why,
@@ -955,6 +971,7 @@ fn fit_arc(
     c_in_ff: f64,
     su: &Setup<'_>,
     name: &Name<'_>,
+    stats: &mut Stats,
     ctx: &mut Ctx,
 ) -> Option<FittedDelay> {
     if !is_fitted_kind(arc.kind) {
@@ -990,6 +1007,9 @@ fn fit_arc(
         );
         return None;
     }
+    if !tables_usable(arc, name, ctx) {
+        return None;
+    }
     if c_in_ff.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         ctx.fold(
             LB0010,
@@ -1001,7 +1021,7 @@ fn fit_arc(
         );
         return None;
     }
-    let (rise, rise_slew) = fit_edge(
+    let (rise, rise_slew, rise_guard) = fit_edge(
         "rise",
         rise_t,
         arc.tables.rise_transition.as_ref(),
@@ -1010,7 +1030,7 @@ fn fit_arc(
         name,
         ctx,
     )?;
-    let (fall, fall_slew) = fit_edge(
+    let (fall, fall_slew, fall_guard) = fit_edge(
         "fall",
         fall_t,
         arc.tables.fall_transition.as_ref(),
@@ -1019,6 +1039,8 @@ fn fit_arc(
         name,
         ctx,
     )?;
+    stats.add(&rise, rise_guard);
+    stats.add(&fall, fall_guard);
     Some(FittedDelay {
         rise,
         fall,
@@ -1027,13 +1049,173 @@ fn fit_arc(
     })
 }
 
+/// What is wrong with the numbers of a table, if anything.
+enum TableProblem {
+    /// An axis point or a value is NaN or infinite.
+    NotFinite,
+    /// An axis point or a value is above `MAX_TABLE_VALUE` in magnitude.
+    TooLarge,
+    /// Every value is exactly zero.
+    AllZero,
+}
+
+fn table_problem(t: &Table) -> Option<TableProblem> {
+    let nums = || t.index_1.iter().chain(&t.index_2).chain(&t.values);
+    if nums().any(|v| !v.is_finite()) {
+        Some(TableProblem::NotFinite)
+    } else if nums().any(|v| v.abs() > MAX_TABLE_VALUE) {
+        Some(TableProblem::TooLarge)
+    } else if !t.values.is_empty() && t.values.iter().all(|v| *v == 0.0) {
+        Some(TableProblem::AllZero)
+    } else {
+        None
+    }
+}
+
+/// Checks the numbers of the delay and transition tables of `arc`. Reports why and returns
+/// false when a fit must not be made: a value that is not finite (`LB0007`), a value out of
+/// range (`LB0030`) or a delay table that is all zero (`LB0027`).
+fn tables_usable(arc: &TimingArc, name: &Name<'_>, ctx: &mut Ctx) -> bool {
+    let t = &arc.tables;
+    let all = [
+        ("cell_rise", &t.cell_rise, true),
+        ("cell_fall", &t.cell_fall, true),
+        ("rise_transition", &t.rise_transition, false),
+        ("fall_transition", &t.fall_transition, false),
+    ];
+    for (which, table, is_delay) in all {
+        let Some(table) = table else { continue };
+        match table_problem(table) {
+            Some(TableProblem::NotFinite) => {
+                ctx.fold(
+                    LB0007,
+                    &format!("table not finite {which}"),
+                    &first(
+                        name,
+                        &format!("no delay fit: {which} has a value that is not finite"),
+                    ),
+                    None,
+                );
+                return false;
+            }
+            Some(TableProblem::TooLarge) => {
+                ctx.fold(
+                    LB0030,
+                    &format!("table too large {which}"),
+                    &first(
+                        name,
+                        &format!(
+                            "no delay fit: {which} has a value above {MAX_TABLE_VALUE:e} in magnitude"
+                        ),
+                    ),
+                    None,
+                );
+                return false;
+            }
+            Some(TableProblem::AllZero) if is_delay => {
+                no_fit(
+                    ctx,
+                    &format!("zero table {which}"),
+                    &format!("{which} is all zero"),
+                    name,
+                );
+                return false;
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+/// How well the delay fits of a build match their tables. One entry per fitted arc edge.
+///
+/// The fit error of an edge is the root mean square (`rms_ps`) and the largest (`max_ps`)
+/// residual over its samples, in ps.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FitSummary {
+    /// The number of fitted arc edges (two per fitted arc).
+    pub edges: usize,
+    /// The median of `rms_ps` over the edges, in ps. Zero when there is no edge.
+    pub rms_median_ps: f64,
+    /// The 90th percentile of `rms_ps` (nearest rank), in ps.
+    pub rms_p90_ps: f64,
+    /// The largest `rms_ps`, in ps.
+    pub rms_max_ps: f64,
+    /// The share of edges with `max_ps <= 5.0`, between 0 and 1.
+    pub share_max_within_5ps: f64,
+    /// The number of edges the guard refitted without the log term (`LB0033`).
+    pub guard_refits: usize,
+}
+
+/// The `max_ps` limit of [`FitSummary::share_max_within_5ps`].
+const MAX_WITHIN_PS: f64 = 5.0;
+
+/// Collects the quality of every fitted edge.
+#[derive(Default)]
+struct Stats {
+    rms: Vec<f64>,
+    within: usize,
+    guard: usize,
+}
+
+impl Stats {
+    fn add(&mut self, fit: &Fit, guard: bool) {
+        self.rms.push(fit.rms_ps);
+        self.within += usize::from(fit.max_ps <= MAX_WITHIN_PS);
+        self.guard += usize::from(guard);
+    }
+
+    fn summary(mut self) -> FitSummary {
+        let n = self.rms.len();
+        if n == 0 {
+            return FitSummary::default();
+        }
+        self.rms.sort_by(f64::total_cmp);
+        // Nearest rank: the smallest value with at least 90 % of the values at or below it.
+        let p90 = self.rms[(n * 9).div_ceil(10) - 1];
+        #[allow(clippy::cast_precision_loss, reason = "edge counts are far below 2^52")]
+        let share = self.within as f64 / n as f64;
+        FitSummary {
+            edges: n,
+            rms_median_ps: median(self.rms.clone()).unwrap_or(0.0),
+            rms_p90_ps: p90,
+            rms_max_ps: self.rms[n - 1],
+            share_max_within_5ps: share,
+            guard_refits: self.guard,
+        }
+    }
+}
+
+impl FitSummary {
+    /// The note of the summary (`LB0043`).
+    fn note(&self) -> Diagnostic {
+        let msg = format!(
+            "fit quality: {} edges; rms median {:.2} ps, p90 {:.2} ps, max {:.2} ps; {:.1} % of edges have a largest error of at most {MAX_WITHIN_PS} ps; {} guard refits",
+            self.edges,
+            self.rms_median_ps,
+            self.rms_p90_ps,
+            self.rms_max_ps,
+            100.0 * self.share_max_within_5ps,
+            self.guard_refits
+        );
+        Diagnostic::note(LB0043, msg).with_payload(serde_json::json!({
+            "edges": self.edges,
+            "rms_median_ps": self.rms_median_ps,
+            "rms_p90_ps": self.rms_p90_ps,
+            "rms_max_ps": self.rms_max_ps,
+            "share_max_within_5ps": self.share_max_within_5ps,
+            "guard_refits": self.guard_refits,
+        }))
+    }
+}
+
 /// Sets `lib.ref_slew` and `arc.fit` for every arc of `lib`. See the module comment for the
 /// outcomes.
 ///
 /// `C_in` is the `cap_ff` of the arc's `from` pin. An out-of-range `from` is `LB0025`. A
 /// library without any arc that has both delay tables needs no reference slew; its
 /// `ref_slew` is `None`.
-pub(crate) fn apply(lib: &mut Library, knobs: &FitKnobs, ctx: &mut Ctx) {
+pub(crate) fn apply(lib: &mut Library, knobs: &FitKnobs, ctx: &mut Ctx) -> FitSummary {
     let needs_ref = lib
         .masters
         .iter()
@@ -1059,7 +1241,7 @@ pub(crate) fn apply(lib: &mut Library, knobs: &FitKnobs, ctx: &mut Ctx) {
             }
             Err(d) => {
                 ctx.push(d);
-                return;
+                return FitSummary::default();
             }
         }
     } else {
@@ -1072,6 +1254,7 @@ pub(crate) fn apply(lib: &mut Library, knobs: &FitKnobs, ctx: &mut Ctx) {
         knobs,
         slews: knobs.slews(s_ref),
     };
+    let mut stats = Stats::default();
     for m in &mut lib.masters {
         let pins: Vec<(String, f64)> = m.pins.iter().map(|p| (p.name.clone(), p.cap_ff)).collect();
         for arc in &mut m.arcs {
@@ -1093,9 +1276,14 @@ pub(crate) fn apply(lib: &mut Library, knobs: &FitKnobs, ctx: &mut Ctx) {
                 arc.fit = None;
                 continue;
             };
-            arc.fit = fit_arc(arc, *c_in, &su, &name, ctx);
+            arc.fit = fit_arc(arc, *c_in, &su, &name, &mut stats, ctx);
         }
     }
+    let summary = stats.summary();
+    if summary.edges > 0 {
+        ctx.push(summary.note());
+    }
+    summary
 }
 
 #[cfg(test)]
@@ -1165,7 +1353,7 @@ mod tests {
             knobs,
             slews: knobs.slews(S_REF),
         };
-        let f = fit_arc(arc, c_in, &su, &name, &mut ctx);
+        let f = fit_arc(arc, c_in, &su, &name, &mut Stats::default(), &mut ctx);
         (f, ctx.finish())
     }
 
@@ -1399,7 +1587,7 @@ mod tests {
     }
 
     #[test]
-    fn malformed_table_gives_none_and_lb0007() {
+    fn malformed_table_gives_none_and_lb0015() {
         let bad = Table {
             var_1: Some(TableVar::InputSlewPs),
             index_1: vec![1.0],
@@ -1409,7 +1597,127 @@ mod tests {
         };
         let (f, d) = run(&arc_with(bad.clone(), bad), 2.0);
         assert!(f.is_none());
-        assert!(codes(&d).contains(&"LB0007"));
+        assert!(codes(&d).contains(&"LB0015"));
+        assert!(!codes(&d).contains(&"LB0007"));
+    }
+
+    /// A table of `on_samples` shape with one value replaced.
+    fn with_value(v: f64) -> Table {
+        let mut t = on_samples(2.0, plane);
+        t.values[5] = v;
+        t
+    }
+
+    #[test]
+    fn huge_table_values_give_a_diagnostic_and_no_fit() {
+        for v in [1e30, -1e30, 1e10] {
+            let good = on_samples(2.0, plane);
+            let (f, d) = run(&arc_with(with_value(v), good), 2.0);
+            assert!(f.is_none(), "{v}");
+            assert_eq!(codes(&d), ["LB0030"], "{v}");
+            assert_eq!(d[0].severity, Severity::Error);
+        }
+        // An axis point that is huge is rejected too, and so is a transition table.
+        let mut axis = on_samples(2.0, plane);
+        axis.index_1[0] = 1e30;
+        let (f, d) = run(&arc_with(axis, on_samples(2.0, plane)), 2.0);
+        assert!(f.is_none() && codes(&d) == ["LB0030"]);
+        let mut a = arc_with(on_samples(2.0, plane), on_samples(2.0, plane));
+        a.tables.rise_transition = Some(with_value(1e30));
+        let (f, d) = run(&a, 2.0);
+        assert!(f.is_none() && codes(&d) == ["LB0030"], "{d:?}");
+        // The largest allowed value still fits.
+        let (f, d) = run(&arc_with(with_value(1e9), on_samples(2.0, plane)), 2.0);
+        assert!(f.is_some(), "{d:?}");
+    }
+
+    #[test]
+    fn non_finite_table_values_give_a_diagnostic_and_no_fit() {
+        for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let (f, d) = run(&arc_with(with_value(v), on_samples(2.0, plane)), 2.0);
+            assert!(f.is_none(), "{v}");
+            assert_eq!(codes(&d), ["LB0007"], "{v}");
+            assert_eq!(d[0].severity, Severity::Error);
+        }
+        let mut a = arc_with(on_samples(2.0, plane), on_samples(2.0, plane));
+        a.tables.fall_transition = Some(with_value(f64::NAN));
+        let (f, d) = run(&a, 2.0);
+        assert!(f.is_none() && codes(&d) == ["LB0007"], "{d:?}");
+    }
+
+    #[test]
+    fn all_zero_delay_table_gives_a_note_and_no_fit() {
+        let zero = |t: &Table| Table {
+            values: vec![0.0; t.values.len()],
+            ..t.clone()
+        };
+        let good = on_samples(2.0, plane);
+        let (f, d) = run(&arc_with(zero(&good), good.clone()), 2.0);
+        assert!(f.is_none());
+        assert_eq!(codes(&d), ["LB0027"]);
+        assert_eq!(d[0].severity, Severity::Note);
+        assert!(d[0].message.contains("all zero"), "{}", d[0].message);
+        // Negative zero counts as zero.
+        let negzero = Table {
+            values: vec![-0.0; good.values.len()],
+            ..good.clone()
+        };
+        let (f, d) = run(&arc_with(good.clone(), negzero), 2.0);
+        assert!(f.is_none() && codes(&d) == ["LB0027"]);
+    }
+
+    #[test]
+    fn all_nan_delay_table_gives_no_fit_and_no_zero() {
+        let good = on_samples(2.0, plane);
+        let nan = Table {
+            values: vec![f64::NAN; good.values.len()],
+            ..good.clone()
+        };
+        let (f, d) = run(&arc_with(nan.clone(), nan), 2.0);
+        assert!(f.is_none());
+        assert_eq!(codes(&d), ["LB0007"]);
+    }
+
+    #[test]
+    fn summary_statistics() {
+        let mut s = Stats::default();
+        let fit_with = |rms: f64, max: f64| Fit {
+            a_ps: 0.0,
+            b_ps: 0.0,
+            c: 0.0,
+            e_ps: 0.0,
+            rms_ps: rms,
+            max_ps: max,
+            samples: 1,
+            clamped: 0,
+            slew_lo_ps: 0.0,
+            slew_hi_ps: 0.0,
+            gain_lo: 0.0,
+            gain_hi: 0.0,
+            log_term: false,
+        };
+        assert_eq!(Stats::default().summary(), FitSummary::default());
+        // rms 1..=10 ps, max_ps 4.0 for the first four and 6.0 for the rest.
+        for i in 1..=10 {
+            let max = if i <= 4 { 4.0 } else { 6.0 };
+            s.add(&fit_with(f64::from(i), max), i % 5 == 0);
+        }
+        let sum = s.summary();
+        assert_eq!(sum.edges, 10);
+        assert_eq!(sum.rms_median_ps, 5.5);
+        assert_eq!(sum.rms_p90_ps, 9.0);
+        assert_eq!(sum.rms_max_ps, 10.0);
+        assert_eq!(sum.share_max_within_5ps, 0.4);
+        assert_eq!(sum.guard_refits, 2);
+        // The boundary 5.0 counts as within.
+        let mut s = Stats::default();
+        s.add(&fit_with(1.0, 5.0), false);
+        assert_eq!(s.summary().share_max_within_5ps, 1.0);
+        let note = sum.note();
+        assert_eq!(note.code.as_str(), "LB0043");
+        assert_eq!(note.severity, Severity::Note);
+        assert_eq!(note.payload["edges"], 10);
+        assert!(note.message.contains("10 edges") && note.message.contains("2 guard refits"));
     }
 
     #[test]
@@ -1471,25 +1779,6 @@ mod tests {
         assert!(f.rise.log_term && f.rise.rms_ps < 1e-9, "{:?}", f.rise);
         assert!(!d.iter().any(|d| d.code.as_str() == "LB0033"), "{d:?}");
     }
-
-    #[test]
-    fn fit_bits_are_pinned() {
-        // Non-dyadic slews (reference 50 ps, 9 log points): the bits must not depend on the host.
-        let t = on_samples(2.0, plane);
-        let (f, _) = run(&arc_with(t.clone(), t), 2.0);
-        let f = f.unwrap().rise;
-        let bits = [f.a_ps, f.b_ps, f.c, f.e_ps, f.slew_lo_ps, f.slew_hi_ps].map(f64::to_bits);
-        assert_eq!(bits, PINNED_BITS, "{bits:x?}");
-    }
-
-    const PINNED_BITS: [u64; 6] = [
-        0x4024_0000_0000_0045,
-        0x4007_ffff_ffff_fff4,
-        0x3fc9_9999_9999_9997,
-        0x4013_ffff_ffff_fff6,
-        0x4029_0000_0000_0000,
-        0x4079_0000_0000_0000,
-    ];
 
     #[test]
     fn singular_least_squares_is_not_lb0007() {
@@ -1720,7 +2009,8 @@ mod tests {
         assert_eq!(count("LB0034"), 9);
     }
 
-    const EXPECTED_SKY130_CODES: [&str; 5] = ["LB0027", "LB0033", "LB0034", "LB0035", "LB0035"];
+    const EXPECTED_SKY130_CODES: [&str; 6] =
+        ["LB0027", "LB0033", "LB0034", "LB0035", "LB0035", "LB0043"];
 
     #[test]
     fn sky130_fit_quality() {

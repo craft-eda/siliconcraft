@@ -6,6 +6,11 @@ use sc_io::num::Num;
 use crate::codes::{LB0001, LB0020};
 use crate::ctx::Ctx;
 
+/// The largest magnitude a table axis point or value may have, in ps or fF. A value above it
+/// cannot come from a real library: the least squares fit on it would be meaningless, so it is
+/// `LB0030` and no fit is made.
+pub(crate) const MAX_TABLE_VALUE: f64 = 1e9;
+
 /// The decimal exponents that turn Liberty numbers into ps and fF. They are applied with
 /// [`Num::scaled`], so there is no multiplication rounding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

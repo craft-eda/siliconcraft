@@ -18,11 +18,11 @@ use sc_io::{Span, Spanned};
 
 use crate::codes::{
     LB0007, LB0008, LB0010, LB0015, LB0016, LB0017, LB0018, LB0019, LB0020, LB0021, LB0022, LB0023,
-    LB0024, LB0025, LB0026, LB0039, LB0040, LB0041,
+    LB0024, LB0025, LB0026, LB0030, LB0039, LB0040, LB0041,
 };
 use crate::ctx::Ctx;
 use crate::function::{self, Unate};
-use crate::units::LibertyUnits;
+use crate::units::{LibertyUnits, MAX_TABLE_VALUE};
 
 struct Env<'a> {
     lib: &'a Library,
@@ -68,6 +68,28 @@ fn scale(n: &Num, exp: i32, what: &str, env: &Env<'_>, span: Span, ctx: &mut Ctx
         );
         None
     }
+}
+
+/// Like [`scale`], for a table axis point or value: it must also be within
+/// `MAX_TABLE_VALUE`, else `LB0030`.
+fn table_number(
+    n: &Num,
+    exp: i32,
+    what: &str,
+    env: &Env<'_>,
+    span: Span,
+    ctx: &mut Ctx,
+) -> Option<f64> {
+    let v = scale(n, exp, what, env, span, ctx)?;
+    if v.abs() > MAX_TABLE_VALUE {
+        ctx.emit(
+            LB0030,
+            format!("{what} {v} is outside the range of +-{MAX_TABLE_VALUE:e}"),
+            Some(span.loc(env.file)),
+        );
+        return None;
+    }
+    Some(v)
 }
 
 fn cell_electrical(env: &Env<'_>, cell: &Cell, m: &mut Master, ctx: &mut Ctx) {
@@ -620,7 +642,7 @@ fn constant(env: &Env<'_>, t: &LibTable, ctx: &mut Ctx) -> Option<Table> {
         );
         return None;
     }
-    let value = scale(
+    let value = table_number(
         &t.values[0],
         env.units.time_exp10,
         "table value",
@@ -711,7 +733,7 @@ fn table(env: &Env<'_>, t: &LibTable, ctx: &mut Ctx) -> Option<Table> {
         };
         let mut pts = Vec::with_capacity(nums.len());
         for n in nums {
-            pts.push(scale(n, exp, "table index", env, t.span, ctx)?);
+            pts.push(table_number(n, exp, "table index", env, t.span, ctx)?);
         }
         if pts.windows(2).any(|w| w[0] >= w[1]) {
             ctx.emit(
@@ -738,7 +760,7 @@ fn table(env: &Env<'_>, t: &LibTable, ctx: &mut Ctx) -> Option<Table> {
     }
     let mut values = Vec::with_capacity(want);
     for n in &t.values {
-        values.push(scale(
+        values.push(table_number(
             n,
             env.units.time_exp10,
             "table value",

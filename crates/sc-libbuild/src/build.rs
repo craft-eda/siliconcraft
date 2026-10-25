@@ -9,7 +9,7 @@ use sc_db::library::model::{DelayKind, InputDigest, InputRole, Library};
 use sc_io::IO0002;
 
 use crate::ctx::Ctx;
-use crate::fit::FitKnobs;
+use crate::fit::{FitKnobs, FitSummary};
 use crate::{electrical, family, fit, merge, physical, units};
 
 /// One input file: its path as given (for diagnostics and metadata) and its bytes.
@@ -47,6 +47,8 @@ pub struct Built {
     pub digest: [u8; 32],
     /// The `.sclib` bytes.
     pub bytes: Vec<u8>,
+    /// How well the delay fits match their tables. It is also in the `LB0043` note.
+    pub fit_summary: FitSummary,
     /// Warnings and notes, in input-file order, then the build's own.
     pub diags: Vec<Diagnostic>,
 }
@@ -230,11 +232,11 @@ pub fn build_with(
         knobs,
         &mut ctx,
     )
-    .map(|mut library| {
+    .map(|(mut library, summary)| {
         library.inputs = digests(inputs);
-        library
+        (library, summary)
     });
-    let Some(library) = library else {
+    let Some((library, fit_summary)) = library else {
         return Err(ctx.finish());
     };
     if ctx.has_errors() {
@@ -267,6 +269,7 @@ pub fn build_with(
         input_hash,
         digest,
         bytes,
+        fit_summary,
         diags,
     })
 }
@@ -300,7 +303,7 @@ fn import(
     lefs: &[(&str, &sc_io::lef::Lef)],
     knobs: &FitKnobs,
     ctx: &mut Ctx,
-) -> Option<Library> {
+) -> Option<(Library, FitSummary)> {
     let (dbu, grid, layers, sites) = physical::tech(tech_lef, tech_path, ctx)?;
     let mut masters = physical::masters(lefs, dbu, &layers, &sites, ctx);
     merge::check((lib_path, liberty), lefs, ctx);
@@ -319,12 +322,12 @@ fn import(
         families: Vec::new(),
         footprints: Vec::new(),
     };
-    fit::apply(&mut library, knobs, ctx);
+    let fit_summary = fit::apply(&mut library, knobs, ctx);
     let (families, footprints, skipped) = family::assign(&mut library.masters);
     family::report(&library.masters, &skipped, ctx);
     library.families = families;
     library.footprints = footprints;
-    Some(library)
+    Some((library, fit_summary))
 }
 
 fn io_error(path: &Path, what: &str, e: &std::io::Error) -> Diagnostic {

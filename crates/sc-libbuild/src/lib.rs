@@ -13,7 +13,7 @@ mod synthetic;
 mod units;
 
 pub use build::{Built, LibInputs, SourceFile, build, build_files, build_with};
-pub use fit::FitKnobs;
+pub use fit::{FitKnobs, FitSummary};
 pub use sc_io::IO0002;
 pub use synthetic::{
     SyntheticKnobs, SyntheticMaster, SyntheticPin, SyntheticSource, build_synthetic,

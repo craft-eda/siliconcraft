@@ -87,6 +87,7 @@ fn sky130_diagnostics() {
         ("LB0033", Note, 1),
         ("LB0034", Warning, 1),
         ("LB0035", Note, 2),
+        ("LB0043", Note, 1),
         ("LEF0003", Note, 26),
         ("LIB0005", Note, 80),
     ]
@@ -240,4 +241,92 @@ fn build_files_unwritable_output() {
     assert_eq!(err[0].code, IO0002);
     assert!(err[0].message.contains("write"));
     assert!(!out.exists());
+}
+
+/// The body digest for the default knobs and the tool version `test`. It changes when the
+/// fits, the readers or the model change in any bit, including a different `ln` or `pow` on
+/// another host. Update it only after checking why the output changed.
+const SKY130_BODY_DIGEST: &str = "59294aa51bc2fead46589b6b425e9678161c84e2778252b9379d503b835ec3ab";
+
+#[test]
+fn sky130_body_digest_is_pinned() {
+    let b = built();
+    assert_eq!(
+        blake3::Hash::from(b.digest).to_hex().as_str(),
+        SKY130_BODY_DIGEST
+    );
+    let (_, _, _) = decode(&b.bytes).unwrap();
+    // The digest is the blake3 of the body bytes in the file, which follow the metadata.
+    assert_eq!(&b.bytes[44..76], b.digest.as_slice());
+}
+
+#[test]
+fn conditional_arcs_between_the_same_pins_are_all_kept_and_fitted() {
+    use std::collections::BTreeMap;
+    let lib = &built().library;
+    let (mut pairs, mut arcs) = (0, 0);
+    for m in &lib.masters {
+        let mut groups: BTreeMap<(u16, u16, String), Vec<usize>> = BTreeMap::new();
+        for (i, a) in m.arcs.iter().enumerate() {
+            groups
+                .entry((a.from, a.to, format!("{:?}", a.kind)))
+                .or_default()
+                .push(i);
+        }
+        for ids in groups.values().filter(|ids| ids.len() > 1) {
+            pairs += 1;
+            arcs += ids.len();
+            // The arcs differ in their condition or their sense (a non-unate pin gives one
+            // positive and one negative group), so none is a duplicate of another.
+            let mut keys: Vec<_> = ids
+                .iter()
+                .map(|&i| (m.arcs[i].when.clone(), format!("{:?}", m.arcs[i].sense)))
+                .collect();
+            keys.sort();
+            keys.dedup();
+            assert_eq!(keys.len(), ids.len(), "{}: repeated arc", m.name);
+            // Each one has its own fit.
+            for &i in ids {
+                assert!(m.arcs[i].fit.is_some(), "{}: arc {i} has no fit", m.name);
+            }
+        }
+    }
+    assert_eq!((pairs, arcs), (67, 134));
+}
+
+#[test]
+fn build_is_identical_with_1_and_8_threads() {
+    let on = |n: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .unwrap()
+            .install(|| build(&inputs(), "test").unwrap())
+    };
+    let (one, eight) = (on(1), on(8));
+    assert_eq!(one.bytes, eight.bytes);
+    assert_eq!(one.digest, eight.digest);
+    assert_eq!(one.fit_summary, eight.fit_summary);
+    assert_eq!(one.bytes, built().bytes);
+}
+
+#[test]
+fn fit_summary_of_sky130() {
+    let s = &built().fit_summary;
+    // 1321 fitted arcs, two edges each.
+    assert_eq!(s.edges, 2642);
+    assert!((s.rms_median_ps - 2.76).abs() < 0.005, "{s:?}");
+    assert!((s.rms_p90_ps - 5.91).abs() < 0.005, "{s:?}");
+    assert!((s.rms_max_ps - 11.82).abs() < 0.005, "{s:?}");
+    assert!((s.share_max_within_5ps - 0.292).abs() < 0.0005, "{s:?}");
+    assert_eq!(s.guard_refits, 93);
+    let notes: Vec<_> = built()
+        .diags
+        .iter()
+        .filter(|d| d.code.as_str() == "LB0043")
+        .collect();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].severity, Severity::Note);
+    assert_eq!(notes[0].payload["edges"], 2642);
+    assert_eq!(notes[0].payload["guard_refits"], 93);
 }
