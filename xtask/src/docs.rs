@@ -12,6 +12,7 @@ use sc_db::checkpoint::format::{
     SCHEMA_VERSION, SECTION_FIELDS,
 };
 use sc_db::checkpoint::sections::SECTIONS;
+use sc_io::coverage::{Construct, Support};
 
 use crate::{cmd, labels};
 
@@ -79,6 +80,23 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
         ("commands.md", commands_page(cli)),
         ("labels.md", labels_page(&read(".github/labels.tsv")?)?),
         ("checkpoint-format.md", checkpoint_page()),
+        (
+            "liberty.md",
+            coverage_page(
+                "Liberty coverage",
+                "sc_io::liberty::CONSTRUCTS",
+                sc_io::liberty::CONSTRUCTS,
+            ),
+        ),
+        (
+            "lef.md",
+            coverage_page(
+                "LEF coverage",
+                "sc_io::lef::CONSTRUCTS",
+                sc_io::lef::CONSTRUCTS,
+            ),
+        ),
+        ("sclib.md", sclib_page()),
     ];
     for (name, text) in pages {
         let path = out.join(name);
@@ -255,6 +273,168 @@ fn fields_table(out: &mut String, title: &str, fields: &[FieldDoc]) {
     out.push('\n');
 }
 
+/// A coverage page: one table per context, in table order.
+fn coverage_page(title: &str, source: &str, constructs: &[Construct]) -> String {
+    let mut out = header(title, source);
+    out.push_str("Each ignored or unknown construct gives one warning with a count.\n\n");
+    let mut contexts: Vec<&str> = Vec::new();
+    for c in constructs {
+        if !contexts.contains(&c.context) {
+            contexts.push(c.context);
+        }
+    }
+    for ctx in contexts {
+        let _ = writeln!(out, "## {ctx}\n");
+        out.push_str("| Construct | Support | Note |\n|---|---|---|\n");
+        for c in constructs.iter().filter(|c| c.context == ctx) {
+            let support = match c.support {
+                Support::Supported => "supported",
+                Support::Ignored => "ignored (warning)",
+                Support::Error => "error",
+            };
+            let _ = writeln!(out, "| `{}` | {support} | {} |", c.name, escape(c.note));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// The `.sclib` page: format prose, header table and the model types.
+fn sclib_page() -> String {
+    let prose = include_str!("../../crates/sc-db/src/library/format.md")
+        .replace("[`model`]", "`model`")
+        .replace("[`mod@format`]", "`format`")
+        .replace("\n# ", "\n## ");
+    let mut out = header(".sclib format", "crates/sc-db/src/library");
+    out.push_str(&prose);
+    out.push_str("\n## Header\n\n| Field | Type | Meaning |\n|---|---|---|\n");
+    for (name, ty, doc) in sc_db::library::format::HEADER_FIELDS {
+        let _ = writeln!(out, "| `{name}` | `{}` | {} |", escape(ty), escape(doc));
+    }
+    let _ = writeln!(
+        out,
+        "\nThe format version is {}.\n",
+        sc_db::library::format::FORMAT_VERSION
+    );
+    let schema = schemars::schema_for!(sc_db::library::Library);
+    let root = schema.as_value();
+    let mut types: Vec<(String, &serde_json::Value)> = Vec::new();
+    if let Some(defs) = root.get("$defs").and_then(|d| d.as_object()) {
+        for (k, v) in defs {
+            types.push((k.clone(), v));
+        }
+    }
+    types.sort_by(|a, b| a.0.cmp(&b.0));
+    types.insert(0, ("Library".to_owned(), root));
+    for (name, def) in types {
+        render_type(&mut out, &name, def);
+    }
+    out
+}
+
+fn render_type(out: &mut String, name: &str, def: &serde_json::Value) {
+    let _ = writeln!(out, "## {name}\n");
+    if let Some(d) = def.get("description").and_then(|d| d.as_str()) {
+        let _ = writeln!(out, "{}\n", d.trim());
+    }
+    if let Some(props) = def.get("properties").and_then(|p| p.as_object()) {
+        out.push_str("| Field | Type | Description |\n|---|---|---|\n");
+        for (field, p) in props {
+            let _ = writeln!(
+                out,
+                "| `{field}` | `{}` | {} |",
+                escape(&type_name(p)),
+                escape(&one_line(p.get("description")))
+            );
+        }
+        out.push('\n');
+    }
+    let variants = def
+        .get("oneOf")
+        .or_else(|| def.get("anyOf"))
+        .and_then(|v| v.as_array());
+    if let Some(vs) = variants {
+        out.push_str("| Variant | Description |\n|---|---|\n");
+        for v in vs {
+            let vname = v
+                .get("const")
+                .and_then(|c| c.as_str())
+                .map(str::to_owned)
+                .or_else(|| {
+                    v.get("enum")
+                        .and_then(|e| e.get(0))
+                        .and_then(|c| c.as_str())
+                        .map(str::to_owned)
+                })
+                .or_else(|| {
+                    v.get("properties")
+                        .and_then(|p| p.as_object())
+                        .and_then(|p| p.keys().next().cloned())
+                })
+                .unwrap_or_default();
+            let _ = writeln!(
+                out,
+                "| `{vname}` | {} |",
+                escape(&one_line(v.get("description")))
+            );
+        }
+        out.push('\n');
+    }
+}
+
+fn one_line(v: Option<&serde_json::Value>) -> String {
+    v.and_then(|d| d.as_str())
+        .map(|d| d.split_whitespace().collect::<Vec<_>>().join(" "))
+        .unwrap_or_default()
+}
+
+/// A short type name for a property schema.
+fn type_name(p: &serde_json::Value) -> String {
+    if let Some(r) = p.get("$ref").and_then(|r| r.as_str()) {
+        return r.rsplit('/').next().unwrap_or(r).to_owned();
+    }
+    if let Some(alts) = p
+        .get("anyOf")
+        .or_else(|| p.get("oneOf"))
+        .and_then(|a| a.as_array())
+    {
+        let names: Vec<String> = alts.iter().map(type_name).collect();
+        if names.len() == 2 && names[1] == "null" {
+            return format!("{}?", names[0]);
+        }
+        return names.join(" | ");
+    }
+    let ty = p.get("type");
+    if let Some(arr) = ty.and_then(|t| t.as_array()) {
+        let names: Vec<&str> = arr.iter().filter_map(|t| t.as_str()).collect();
+        let non_null: Vec<&str> = names.iter().copied().filter(|n| *n != "null").collect();
+        let base = if non_null.len() == 1 && names.len() == 2 {
+            let mut q = p.clone();
+            q["type"] = serde_json::Value::String(non_null[0].to_owned());
+            format!("{}?", type_name(&q))
+        } else {
+            names.join(" | ")
+        };
+        return base;
+    }
+    match ty.and_then(|t| t.as_str()) {
+        Some("array") => {
+            if let Some(items) = p.get("items") {
+                format!("[{}]", type_name(items))
+            } else if let Some(pre) = p.get("prefixItems").and_then(|i| i.as_array()) {
+                format!(
+                    "({})",
+                    pre.iter().map(type_name).collect::<Vec<_>>().join(", ")
+                )
+            } else {
+                "array".to_owned()
+            }
+        }
+        Some(t) => t.to_owned(),
+        None => "any".to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use clap::{CommandFactory, Parser};
@@ -354,5 +534,45 @@ mod tests {
         assert!(page.contains("| 1 | `u8` |"));
         assert!(page.contains("| 6 | `[i32; 2]` |"));
         assert!(page.contains("| `insts.master` | `[u32; 2]` | 8 |"));
+    }
+
+    #[test]
+    fn coverage_page_lists_constructs() {
+        let table = [
+            Construct {
+                context: "library",
+                name: "cell",
+                support: Support::Supported,
+                note: "a | b",
+            },
+            Construct {
+                context: "library",
+                name: "x",
+                support: Support::Ignored,
+                note: "",
+            },
+            Construct {
+                context: "cell",
+                name: "y",
+                support: Support::Error,
+                note: "",
+            },
+        ];
+        let page = coverage_page("Demo coverage", "src", &table);
+        assert!(page.starts_with("---\ntitle: Demo coverage\n---\n"));
+        assert!(page.contains("| `cell` | supported | a \\| b |"));
+        assert!(page.contains("| `x` | ignored (warning) |"));
+        assert!(page.contains("| `y` | error |"));
+        assert!(page.contains("one warning with a count"));
+    }
+
+    #[test]
+    fn sclib_page_has_fields() {
+        let page = sclib_page();
+        assert!(page.contains("title: .sclib format"));
+        assert!(page.contains("input_hash"));
+        assert!(page.contains("## Master\n"));
+        assert!(page.contains("The footprint class of this cell."));
+        assert!(!page.contains('\u{2014}'));
     }
 }
