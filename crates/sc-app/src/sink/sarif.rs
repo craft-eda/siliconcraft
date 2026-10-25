@@ -1,4 +1,7 @@
 //! The SARIF sink: diagnostics as a SARIF 2.1.0 log, deterministic.
+//!
+//! `artifactLocation.uri` is the file path exactly as the diagnostic gives it: a relative path
+//! stays relative. The die position (`at`) of an object location is not emitted.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -138,15 +141,8 @@ impl Sink for SarifSink {
 
     fn finish(&mut self) -> Result<(), Diagnostic> {
         let log = sarif(&self.events, &self.codes, &self.build);
-        let mut text = match serde_json::to_string_pretty(&log) {
-            Ok(t) => t,
-            Err(e) => {
-                return Err(Diagnostic::error(
-                    sc_io::IO0002,
-                    format!("cannot write `{}`: {e}", self.path.display()),
-                ));
-            }
-        };
+        let mut text = serde_json::to_string_pretty(&log)
+            .map_err(|e| io_error("write", &self.path, &std::io::Error::other(e)))?;
         text.push('\n');
         std::fs::write(&self.path, text).map_err(|e| io_error("write", &self.path, &e))
     }

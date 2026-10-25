@@ -4,11 +4,13 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, Float64Array, RecordBatch, StringArray, UInt32Array};
-use arrow_schema::{DataType, Field, Schema};
-use parquet::arrow::ArrowWriter;
 use parquet::basic::Compression;
+use parquet::data_type::{ByteArray, DoubleType, Int32Type};
+use parquet::errors::ParquetError;
 use parquet::file::properties::WriterProperties;
+use parquet::file::writer::SerializedFileWriter;
+use parquet::schema::parser::parse_message_type;
+use parquet::schema::types::TypePtr;
 use sc_api::diag::Diagnostic;
 use sc_api::event::Metric;
 
@@ -18,24 +20,41 @@ use super::{Sink, io_error};
 /// between builds.
 pub const CREATED_BY: &str = "siliconcraft";
 
+/// The columns of `metrics.parquet`: `step` (string), `seq` (u32), `iter` (u32, nullable),
+/// `name` (string), `value` (f64). All but `iter` are not null.
+const SCHEMA: &str = "message metrics {
+    REQUIRED BYTE_ARRAY step (UTF8);
+    REQUIRED INT32 seq (INTEGER(32, false));
+    OPTIONAL INT32 iter (INTEGER(32, false));
+    REQUIRED BYTE_ARRAY name (UTF8);
+    REQUIRED DOUBLE value;
+}";
+
 /// The schema of `metrics.parquet`.
+///
+/// # Panics
+///
+/// Never: the schema text is fixed and covered by a test.
 #[must_use]
-pub fn metrics_schema() -> Schema {
-    Schema::new(vec![
-        Field::new("step", DataType::Utf8, false),
-        Field::new("seq", DataType::UInt32, false),
-        Field::new("iter", DataType::UInt32, true),
-        Field::new("name", DataType::Utf8, false),
-        Field::new("value", DataType::Float64, false),
-    ])
+#[allow(
+    clippy::expect_used,
+    reason = "the schema text is a constant that the tests parse"
+)]
+pub fn metrics_schema() -> TypePtr {
+    Arc::new(parse_message_type(SCHEMA).expect("the metrics schema parses"))
 }
 
-/// Buffers metrics and writes one uncompressed Parquet file in `finish`. Rows keep the order
-/// they were given in.
+/// Buffers metrics and writes one uncompressed Parquet file with one row group in `finish`.
+/// Rows keep the order they were given in.
 #[derive(Debug)]
 pub struct ParquetSink {
     path: PathBuf,
     rows: Vec<Metric>,
+}
+
+/// Reinterprets a `u32` as the `i32` that Parquet stores for an unsigned 32-bit column.
+fn as_i32(v: u32) -> i32 {
+    i32::from_ne_bytes(v.to_ne_bytes())
 }
 
 impl ParquetSink {
@@ -52,35 +71,55 @@ impl ParquetSink {
         })
     }
 
-    fn batch(&self) -> Result<RecordBatch, arrow_schema::ArrowError> {
-        let step = StringArray::from_iter_values(self.rows.iter().map(|m| m.step.as_str()));
-        let seq = UInt32Array::from_iter_values(self.rows.iter().map(|m| m.seq));
-        let iter: UInt32Array = self.rows.iter().map(|m| m.iter).collect();
-        let name = StringArray::from_iter_values(self.rows.iter().map(|m| m.name.as_str()));
-        let value = Float64Array::from_iter_values(self.rows.iter().map(|m| m.value));
-        let cols: Vec<ArrayRef> = vec![
-            Arc::new(step),
-            Arc::new(seq),
-            Arc::new(iter),
-            Arc::new(name),
-            Arc::new(value),
-        ];
-        RecordBatch::try_new(Arc::new(metrics_schema()), cols)
-    }
-
-    fn write(&self) -> Result<(), String> {
-        let batch = self.batch().map_err(|e| e.to_string())?;
+    fn write(&self) -> Result<(), ParquetError> {
         let props = WriterProperties::builder()
             .set_compression(Compression::UNCOMPRESSED)
             .set_created_by(CREATED_BY.to_owned())
             .build();
-        let file = File::create(&self.path).map_err(|e| e.to_string())?;
-        let mut w =
-            ArrowWriter::try_new(file, batch.schema(), Some(props)).map_err(|e| e.to_string())?;
-        w.write(&batch).map_err(|e| e.to_string())?;
-        w.close().map_err(|e| e.to_string())?;
+        let file = File::create(&self.path)?;
+        let mut w = SerializedFileWriter::new(file, metrics_schema(), Arc::new(props))?;
+        let mut group = w.next_row_group()?;
+        let rows = &self.rows;
+
+        let steps: Vec<ByteArray> = rows
+            .iter()
+            .map(|m| ByteArray::from(m.step.as_str()))
+            .collect();
+        let seqs: Vec<i32> = rows.iter().map(|m| as_i32(m.seq)).collect();
+        let iters: Vec<i32> = rows.iter().filter_map(|m| m.iter.map(as_i32)).collect();
+        let iter_defs: Vec<i16> = rows.iter().map(|m| i16::from(m.iter.is_some())).collect();
+        let names: Vec<ByteArray> = rows
+            .iter()
+            .map(|m| ByteArray::from(m.name.as_str()))
+            .collect();
+        let values: Vec<f64> = rows.iter().map(|m| m.value).collect();
+
+        let mut c = group.next_column()?.ok_or_else(missing)?;
+        c.typed::<parquet::data_type::ByteArrayType>()
+            .write_batch(&steps, None, None)?;
+        c.close()?;
+        let mut c = group.next_column()?.ok_or_else(missing)?;
+        c.typed::<Int32Type>().write_batch(&seqs, None, None)?;
+        c.close()?;
+        let mut c = group.next_column()?.ok_or_else(missing)?;
+        c.typed::<Int32Type>()
+            .write_batch(&iters, Some(&iter_defs), None)?;
+        c.close()?;
+        let mut c = group.next_column()?.ok_or_else(missing)?;
+        c.typed::<parquet::data_type::ByteArrayType>()
+            .write_batch(&names, None, None)?;
+        c.close()?;
+        let mut c = group.next_column()?.ok_or_else(missing)?;
+        c.typed::<DoubleType>().write_batch(&values, None, None)?;
+        c.close()?;
+        group.close()?;
+        w.close()?;
         Ok(())
     }
+}
+
+fn missing() -> ParquetError {
+    ParquetError::General("the metrics schema has fewer columns than written".to_owned())
 }
 
 impl Sink for ParquetSink {
@@ -90,21 +129,16 @@ impl Sink for ParquetSink {
     }
 
     fn finish(&mut self) -> Result<(), Diagnostic> {
-        self.write().map_err(|e| {
-            Diagnostic::error(
-                sc_io::IO0002,
-                format!("cannot write `{}`: {e}", self.path.display()),
-            )
-        })
+        self.write()
+            .map_err(|e| io_error("write", &self.path, &std::io::Error::other(e.to_string())))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arrow_array::Array;
-    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use parquet::file::reader::{FileReader, SerializedFileReader};
+    use parquet::record::Field;
 
     fn rows() -> Vec<Metric> {
         let m = |step: &str, seq, iter, name: &str, value| Metric {
@@ -127,35 +161,54 @@ mod tests {
         s.finish().unwrap();
     }
 
+    fn read(path: &Path) -> Vec<Metric> {
+        let r = SerializedFileReader::new(File::open(path).unwrap()).unwrap();
+        r.get_row_iter(None)
+            .unwrap()
+            .map(|row| {
+                let f: Vec<Field> = row
+                    .unwrap()
+                    .get_column_iter()
+                    .map(|(_, f)| f.clone())
+                    .collect();
+                let (Field::Str(step), Field::UInt(seq), Field::Str(name), Field::Double(value)) =
+                    (&f[0], &f[1], &f[3], &f[4])
+                else {
+                    panic!("unexpected column types: {f:?}");
+                };
+                let iter = match &f[2] {
+                    Field::UInt(i) => Some(*i),
+                    Field::Null => None,
+                    other => panic!("unexpected iter: {other:?}"),
+                };
+                Metric {
+                    step: step.clone(),
+                    seq: *seq,
+                    iter,
+                    name: name.clone(),
+                    value: *value,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn schema_parses_with_expected_columns() {
+        let s = metrics_schema();
+        let names: Vec<&str> = s.get_fields().iter().map(|f| f.name()).collect();
+        assert_eq!(names, ["step", "seq", "iter", "name", "value"]);
+        let nullable: Vec<bool> = s.get_fields().iter().map(|f| f.is_optional()).collect();
+        assert_eq!(nullable, [false, false, true, false, false]);
+    }
+
     #[test]
     fn parquet_roundtrip() {
         let t = tempfile::tempdir().unwrap();
         let path = t.path().join("metrics.parquet");
         write(&path, &rows());
-        let r = ParquetRecordBatchReaderBuilder::try_new(File::open(&path).unwrap())
-            .unwrap()
-            .build()
-            .unwrap();
-        let batches: Vec<RecordBatch> = r.map(Result::unwrap).collect();
-        assert_eq!(batches.len(), 1);
-        let b = &batches[0];
-        assert_eq!(b.schema().as_ref(), &metrics_schema());
-        let step = b.column(0).as_any().downcast_ref::<StringArray>().unwrap();
-        let seq = b.column(1).as_any().downcast_ref::<UInt32Array>().unwrap();
-        let iter = b.column(2).as_any().downcast_ref::<UInt32Array>().unwrap();
-        let name = b.column(3).as_any().downcast_ref::<StringArray>().unwrap();
-        let value = b.column(4).as_any().downcast_ref::<Float64Array>().unwrap();
-        let back: Vec<Metric> = (0..b.num_rows())
-            .map(|i| Metric {
-                step: step.value(i).to_owned(),
-                seq: seq.value(i),
-                iter: (!iter.is_null(i)).then(|| iter.value(i)),
-                name: name.value(i).to_owned(),
-                value: value.value(i),
-            })
-            .collect();
-        assert_eq!(back, rows());
-        assert!(iter.is_null(2));
+        assert_eq!(read(&path), rows());
+        let r = SerializedFileReader::new(File::open(&path).unwrap()).unwrap();
+        assert_eq!(r.metadata().num_row_groups(), 1);
     }
 
     #[test]
@@ -171,6 +224,40 @@ mod tests {
             r.metadata().file_metadata().created_by(),
             Some("siliconcraft")
         );
+    }
+
+    #[test]
+    fn parquet_golden_bytes() {
+        let t = tempfile::tempdir().unwrap();
+        let a = t.path().join("a.parquet");
+        write(&a, &rows());
+        let bytes = std::fs::read(&a).unwrap();
+        assert_eq!(
+            blake3::hash(&bytes).to_hex().as_str(),
+            "a781e03a975a65f4910875df8739d16d79ce034db302179c50583f4a7c9a521d",
+            "len {}",
+            bytes.len()
+        );
+    }
+
+    #[test]
+    fn many_rows_are_stable_and_in_order() {
+        let many: Vec<Metric> = (0..200_000_u32)
+            .map(|i| Metric {
+                step: format!("s{}", i % 7),
+                seq: i,
+                iter: (i % 3 != 0).then_some(i),
+                name: format!("m{}", i % 11),
+                value: f64::from(i) * 0.5,
+            })
+            .collect();
+        let t = tempfile::tempdir().unwrap();
+        let a = t.path().join("a.parquet");
+        let b = t.path().join("b.parquet");
+        write(&a, &many);
+        write(&b, &many);
+        assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
+        assert_eq!(read(&a), many);
     }
 
     #[test]

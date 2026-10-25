@@ -8,12 +8,15 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["parquet"]
+# The `metrics.parquet` sink. Engine development can build without it.
+parquet = ["dep:parquet"]
+
 [dependencies]
 ariadne = "0.6.0"
-arrow-array = "60.0.0"
-arrow-schema = "60.0.0"
 blake3 = "1.8.7"
-parquet = { version = "60.0.0", default-features = false, features = ["arrow"] }
+parquet = { version = "60.0.0", default-features = false, optional = true }
 sc-api = { path = "../sc-api" }
 sc-db = { path = "../sc-db" }
 sc-io = { path = "../sc-io" }
