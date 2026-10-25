@@ -154,6 +154,17 @@ impl Registry {
         self.knobs.values()
     }
 
+    /// The hash of the knob schema: `blake3:<hex>` over the canonical JSON array of all
+    /// knob definitions in name order. A change to any knob definition changes it.
+    #[must_use]
+    pub fn schema_hash(&self) -> String {
+        let defs: Vec<&KnobDef> = self.knobs.values().collect();
+        // A KnobDef always serialises; the fallback only keeps this function total.
+        let value = serde_json::to_value(defs).unwrap_or(serde_json::Value::Null);
+        let bytes = sc_api::json::canonical_bytes(&value);
+        format!("blake3:{}", blake3::hash(&bytes).to_hex())
+    }
+
     /// The description of diagnostic code `code`, if registered.
     #[must_use]
     pub fn code(&self, code: &str) -> Option<&CodeInfo> {
@@ -357,6 +368,50 @@ mod tests {
         ] {
             assert!(reg.knob(k).is_some(), "{k}");
         }
+    }
+
+    fn demo_registry(extra: bool) -> Registry {
+        let mut reg = Registry::new();
+        reg.add_knobs(vec![KnobDef {
+            name: "demo.k".into(),
+            doc: "Demo.".into(),
+            ty: KnobType::Int { min: 0, max: 10 },
+            default: KnobValue::Int(5),
+            provenance: Provenance::Proposed,
+            stability: Stability::Stable,
+            class: KnobClass::Semantic,
+        }]);
+        if extra {
+            reg.add_knobs(vec![knob("demo.z", KnobValue::Int(1))]);
+        }
+        reg.finish().unwrap()
+    }
+
+    #[test]
+    fn schema_hash_golden() {
+        let reg = demo_registry(false);
+        let defs: Vec<&KnobDef> = reg.knobs().collect();
+        let bytes = sc_api::json::canonical_bytes(&serde_json::to_value(defs).unwrap());
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            r#"[{"class":"semantic","default":5,"doc":"Demo.","name":"demo.k","provenance":"proposed","stability":"stable","ty":{"int":{"max":10,"min":0}}}]"#
+        );
+        assert_eq!(
+            reg.schema_hash(),
+            "blake3:e347948d358cc459d1642777ee8fcc20e1e738953722f11bcded6b8921010d51"
+        );
+    }
+
+    #[test]
+    fn schema_hash_is_stable() {
+        assert_eq!(
+            demo_registry(false).schema_hash(),
+            demo_registry(false).schema_hash()
+        );
+        assert_ne!(
+            demo_registry(false).schema_hash(),
+            demo_registry(true).schema_hash()
+        );
     }
 
     #[test]

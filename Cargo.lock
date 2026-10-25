@@ -668,6 +668,7 @@ dependencies = [
 name = "sc-app"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "sc-api",
  "sc-db",
  "sc-io",

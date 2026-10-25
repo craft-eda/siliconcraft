@@ -119,7 +119,7 @@ fn flatten(
 }
 
 /// The knob namespaces declared by the command of `step` and its hook commands.
-fn namespaces<'a>(reg: &'a Registry, step: &'a crate::flow::Step) -> Vec<&'a str> {
+pub(crate) fn namespaces<'a>(reg: &'a Registry, step: &'a crate::flow::Step) -> Vec<&'a str> {
     let mut commands = vec![step.command.as_str()];
     for h in step.pre.iter().chain(&step.post) {
         if let Hook::Command { command, .. } = h {
@@ -134,7 +134,7 @@ fn namespaces<'a>(reg: &'a Registry, step: &'a crate::flow::Step) -> Vec<&'a str
 }
 
 /// True if semantic knob `name` is readable by a command with these namespaces.
-fn readable(name: &str, namespaces: &[&str]) -> bool {
+pub(crate) fn readable(name: &str, namespaces: &[&str]) -> bool {
     name.starts_with("run.")
         || name.starts_with("diag.")
         || namespaces

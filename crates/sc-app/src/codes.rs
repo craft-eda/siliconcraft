@@ -58,6 +58,8 @@ pub(crate) const KNOB_RUN_SCOPED: Code = Code::new("APP0205");
 /// A step sets a semantic knob outside the namespaces of its commands.
 pub(crate) const KNOB_STEP_NAMESPACE: Code = Code::new("APP0206");
 
+/// A declared input file does not exist.
+pub(crate) const INPUT_MISSING: Code = Code::new("APP0301");
 /// The build id is unknown.
 pub(crate) const BUILD_ID_UNKNOWN: Code = Code::new("APP0302");
 
@@ -192,6 +194,11 @@ pub const CODES: &[CodeInfo] = &[
         code: KNOB_STEP_NAMESPACE,
         summary: "step knob outside the step's namespaces",
         explanation: "A step's `knobs` table sets a semantic knob whose namespace is declared by neither the command of the step nor its hook commands, so the step could never read it. Remove the knob, or set it in the flow `[knobs]` if another step reads it. The `run.*` and `diag.*` knobs are always allowed. Severity: error.",
+    },
+    CodeInfo {
+        code: INPUT_MISSING,
+        summary: "a declared input file does not exist",
+        explanation: "A step or hook command declares a parameter as an input file, and the file named by the parameter does not exist. The step hash covers the content of its input files, so it cannot be computed. The message names the step, the parameter and the path. Check the path, or run the step that makes the file earlier in the flow. Severity: error.",
     },
     CodeInfo {
         code: BUILD_ID_UNKNOWN,
