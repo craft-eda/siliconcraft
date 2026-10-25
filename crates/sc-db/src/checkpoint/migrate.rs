@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use sc_mmap::OwnedWriter;
+use sc_mmap::{Mapped, OwnedWriter};
 
 use super::error::CheckpointError;
 use super::format::{HEADER_LEN, MAGIC, SCHEMA_VERSION};
@@ -67,7 +67,8 @@ fn found_version(from: &Path) -> Result<u32, CheckpointError> {
     Ok(u32::from_le_bytes([head[8], head[9], head[10], head[11]]))
 }
 
-/// Migrates with an explicit current version and table.
+/// Migrates with an explicit current version and table. The result is verified against
+/// `current`.
 fn migrate_with(
     from: &Path,
     to: &Path,
@@ -83,7 +84,9 @@ fn migrate_with(
     let mut made: Vec<PathBuf> = Vec::new();
     let result = run_chain(from, found, current, table, scratch, &mut made);
     let verified = result.and_then(|last| {
-        let r = Reader::open_copy(&last, scratch)?;
+        let name = last.to_string_lossy().into_owned();
+        let map = Mapped::copy_of(&last, scratch).map_err(|e| io_error(&name, &e))?;
+        let r = Reader::open_with(map, &name, current)?;
         Db::from_checkpoint(&r)?;
         write_bytes(to, r.bytes())
     });
@@ -311,6 +314,116 @@ mod tests {
         assert_eq!(d.fixits.len(), 1);
         assert_eq!(d.fixits[0].command, "db.migrate");
         assert_eq!(d.fixits[0].params, serde_json::json!({"path": "old.sccp"}));
+    }
+
+    /// Writes a copy of `from` with the schema version `to_version`, after checking that
+    /// `from` has `from_version`.
+    fn bump(from: &Path, to: &Path, from_version: u32, to_version: u32) {
+        let mut d = std::fs::read(from).unwrap();
+        let found = u32::from_le_bytes(d[8..12].try_into().unwrap());
+        assert_eq!(found, from_version, "migration ran on the wrong version");
+        d[8..12].copy_from_slice(&to_version.to_le_bytes());
+        std::fs::write(to, d).unwrap();
+    }
+
+    #[allow(clippy::unnecessary_wraps)] // the `Migration` signature
+    fn one_to_two(from: &Path, to: &Path) -> Result<(), CheckpointError> {
+        bump(from, to, 1, 2);
+        Ok(())
+    }
+
+    #[allow(clippy::unnecessary_wraps)] // the `Migration` signature
+    fn two_to_three(from: &Path, to: &Path) -> Result<(), CheckpointError> {
+        bump(from, to, 2, 3);
+        Ok(())
+    }
+
+    #[allow(clippy::unnecessary_wraps)] // the `Migration` signature
+    fn stuck(from: &Path, to: &Path) -> Result<(), CheckpointError> {
+        bump(from, to, 2, 2);
+        Ok(())
+    }
+
+    fn fails(_: &Path, _: &Path) -> Result<(), CheckpointError> {
+        Err(CheckpointError::Malformed {
+            what: "test failure".into(),
+        })
+    }
+
+    fn rich_db() -> Db {
+        use crate::tables::MasterRef;
+        let mut db = Db::new();
+        let mut txn = db.begin();
+        let top = txn.add_module("top");
+        txn.add_net("n", top).unwrap();
+        let inst = txn.add_inst("u", top, MasterRef::Module(top)).unwrap();
+        txn.add_pin(inst, "a").unwrap();
+        let _ = txn.commit("x");
+        db
+    }
+
+    #[test]
+    fn chain_of_two_migrations_reads_back_equal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = rich_db();
+        let src = tmp.path().join("v1.sccp");
+        write(&db, CheckpointHash(Digest([0; 32])), "t", &src).unwrap();
+        let out = tmp.path().join("v3.sccp");
+        let found = migrate_with(&src, &out, tmp.path(), 3, &[one_to_two, two_to_three]).unwrap();
+        assert_eq!(found, 1);
+        let map = Mapped::copy_of(&out, tmp.path()).unwrap();
+        let r = Reader::open_with(map, "v3", 3).unwrap();
+        assert_eq!(r.hash(), CheckpointHash(Digest([0; 32])));
+        let back = Db::from_checkpoint(&r).unwrap();
+        assert!(back.snapshot().design.content_eq(&db.snapshot().design));
+        // The output is at the current version, so the real reader refuses it as newer.
+        assert!(matches!(
+            read(&out, tmp.path()).err().unwrap(),
+            CheckpointError::NewerSchema { found: 3, .. }
+        ));
+        // Only the output is left behind.
+        let left: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().collect();
+        assert_eq!(left.len(), 2, "{left:?}");
+    }
+
+    #[test]
+    fn chain_starting_midway_skips_earlier_migrations() {
+        let tmp = tempfile::tempdir().unwrap();
+        let v1 = sample(tmp.path());
+        let v2 = patched(tmp.path(), &v1, 2);
+        let out = tmp.path().join("out.sccp");
+        // `one_to_two` would panic on a version 2 input.
+        assert_eq!(
+            migrate_with(&v2, &out, tmp.path(), 3, &[one_to_two, two_to_three]).unwrap(),
+            2
+        );
+        assert!(out.exists());
+    }
+
+    #[test]
+    fn failing_step_leaves_no_output_and_no_scratch_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = sample(tmp.path());
+        let out = tmp.path().join("out.sccp");
+        let e = migrate_with(&src, &out, tmp.path(), 3, &[one_to_two, fails]).unwrap_err();
+        assert!(matches!(e, CheckpointError::Malformed { .. }));
+        assert!(!out.exists());
+        let left: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().collect();
+        assert_eq!(left.len(), 1, "{left:?}");
+    }
+
+    #[test]
+    fn chain_that_ends_below_current_is_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = sample(tmp.path());
+        let out = tmp.path().join("out.sccp");
+        // Both steps run, but the last one leaves version 2, not 3.
+        let e = migrate_with(&src, &out, tmp.path(), 3, &[one_to_two, stuck]).unwrap_err();
+        assert!(
+            matches!(e, CheckpointError::OldSchema { found: 2, .. }),
+            "{e:?}"
+        );
+        assert!(!out.exists());
     }
 
     #[test]
