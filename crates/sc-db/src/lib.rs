@@ -1,6 +1,7 @@
 //! Design database: chunked copy-on-write columns, tables, transactions, snapshots and
 //! the undo journal.
 
+pub mod checkpoint;
 pub mod column;
 pub mod compact;
 pub mod csr;

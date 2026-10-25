@@ -1,0 +1,112 @@
+//! Checkpoint errors and their diagnostics.
+
+use sc_api::diag::{Code, Diagnostic};
+
+/// Why reading or writing a checkpoint failed.
+#[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
+pub enum CheckpointError {
+    /// An operating-system call failed.
+    #[error("cannot access checkpoint {path}: {message}")]
+    Io {
+        /// The path involved.
+        path: String,
+        /// The kind of failure.
+        kind: std::io::ErrorKind,
+        /// The system message.
+        message: String,
+    },
+    /// The file is not a checkpoint.
+    #[error("{path} is not a checkpoint")]
+    NotACheckpoint {
+        /// The path involved.
+        path: String,
+    },
+    /// The checkpoint has an older schema version than this tool.
+    #[error("checkpoint {path} has schema version {found}, this tool reads {current}")]
+    OldSchema {
+        /// The path involved.
+        path: String,
+        /// The version in the file.
+        found: u32,
+        /// The version this tool reads.
+        current: u32,
+    },
+    /// The checkpoint has a newer schema version than this tool.
+    #[error(
+        "checkpoint {path} has schema version {found}, newer than the {current} this tool reads"
+    )]
+    NewerSchema {
+        /// The path involved.
+        path: String,
+        /// The version in the file.
+        found: u32,
+        /// The version this tool reads.
+        current: u32,
+    },
+    /// A hash does not match its bytes.
+    #[error("checkpoint section {section} chunk {chunk} is corrupt")]
+    Corrupt {
+        /// The section name, or `manifest` for the manifest.
+        section: String,
+        /// The chunk index.
+        chunk: u32,
+    },
+    /// The bytes do not follow the format.
+    #[error("malformed checkpoint: {what}")]
+    Malformed {
+        /// What is wrong.
+        what: String,
+    },
+}
+
+impl From<CheckpointError> for Diagnostic {
+    fn from(e: CheckpointError) -> Self {
+        let code = match e {
+            CheckpointError::Io { .. } => "DB0101",
+            CheckpointError::NotACheckpoint { .. } => "DB0102",
+            CheckpointError::OldSchema { .. } => "DB0103",
+            CheckpointError::NewerSchema { .. } => "DB0104",
+            CheckpointError::Corrupt { .. } => "DB0105",
+            CheckpointError::Malformed { .. } => "DB0106",
+        };
+        Diagnostic::error(Code::new(code), e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_api::diag::Diagnostic;
+
+    #[test]
+    fn checkpoint_errors_become_diagnostics() {
+        let p = || "x.sccp".to_string();
+        let errs = [
+            CheckpointError::Io {
+                path: p(),
+                kind: std::io::ErrorKind::NotFound,
+                message: "m".into(),
+            },
+            CheckpointError::NotACheckpoint { path: p() },
+            CheckpointError::OldSchema {
+                path: p(),
+                found: 1,
+                current: 2,
+            },
+            CheckpointError::NewerSchema {
+                path: p(),
+                found: 3,
+                current: 2,
+            },
+            CheckpointError::Corrupt {
+                section: "manifest".into(),
+                chunk: 0,
+            },
+            CheckpointError::Malformed { what: "w".into() },
+        ];
+        for (i, e) in errs.into_iter().enumerate() {
+            let d: Diagnostic = e.into();
+            assert_eq!(d.code.as_str(), format!("DB010{}", i + 1));
+        }
+    }
+}
