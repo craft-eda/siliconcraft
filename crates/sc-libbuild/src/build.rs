@@ -29,7 +29,7 @@ pub struct LibInputs {
     pub liberty: SourceFile,
     /// The technology LEF.
     pub tech_lef: SourceFile,
-    /// The cell LEF files, in the order they are hashed.
+    /// The cell LEF files. Their order does not change the input hash or the library inputs.
     pub cell_lefs: Vec<SourceFile>,
 }
 
@@ -38,26 +38,42 @@ pub struct LibInputs {
 pub struct Built {
     /// The compiled library.
     pub library: Library,
-    /// The input hash, also stored in `bytes`.
+    /// The input hash, also stored in `bytes`. It is the build cache key and includes the tool
+    /// version. It is not the identity of the library.
     pub input_hash: [u8; 32],
+    /// The identity of the library: the blake3 of its body, the same value as
+    /// `library.digest()` and the `body_blake3` header field. It does not depend on the tool
+    /// version, so identical output keeps the same identity.
+    pub digest: [u8; 32],
     /// The `.sclib` bytes.
     pub bytes: Vec<u8>,
     /// Warnings and notes, in input-file order, then the build's own.
     pub diags: Vec<Diagnostic>,
 }
 
-/// Hashes the inputs in order: Liberty, technology LEF, cell LEFs as given, then the fit knob
-/// bytes and the tool build id.
+/// The cell LEF files in hash order: sorted by the blake3 of their bytes, so the order the
+/// files are given in does not matter.
+fn cell_lefs_by_digest(inputs: &LibInputs) -> Vec<(&SourceFile, [u8; 32])> {
+    let mut v: Vec<_> = inputs
+        .cell_lefs
+        .iter()
+        .map(|f| (f, *blake3::hash(&f.bytes).as_bytes()))
+        .collect();
+    v.sort_by_key(|(_, d)| *d);
+    v
+}
+
+/// Hashes the inputs in order: Liberty, technology LEF, cell LEFs sorted by digest, then the
+/// fit knob bytes and the tool build id. This is the build cache key.
 fn hash(inputs: &LibInputs, knobs: &FitKnobs, tool_version: &str) -> [u8; 32] {
     let mut list: Vec<(InputRole, &[u8])> = vec![
         (InputRole::Liberty, &inputs.liberty.bytes),
         (InputRole::TechLef, &inputs.tech_lef.bytes),
     ];
     list.extend(
-        inputs
-            .cell_lefs
-            .iter()
-            .map(|f| (InputRole::CellLef, f.bytes.as_slice())),
+        cell_lefs_by_digest(inputs)
+            .into_iter()
+            .map(|(f, _)| (InputRole::CellLef, f.bytes.as_slice())),
     );
     format::input_hash(&list, &knobs.canonical_bytes(), tool_version)
 }
@@ -148,10 +164,15 @@ pub fn build(inputs: &LibInputs, tool_version: &str) -> Result<Built, Vec<Diagno
 
 /// Builds a compiled library from Liberty and LEF input.
 ///
-/// The input hash covers the input bytes in the order Liberty, technology LEF, cell LEFs, then
-/// the fit knobs and `tool_version`. Until the format is declared stable there is no manual
-/// version bump, so callers pass a build id (crate version, git commit and whether the tree is
-/// dirty) and any code change gives a new hash. Paths only go to the metadata block.
+/// The input hash is the build cache key. It covers the input bytes in the order Liberty,
+/// technology LEF, cell LEFs sorted by digest, then the fit knobs and `tool_version`. The
+/// format version is 1 and the format is not yet stable, so there is no manual algorithm
+/// version: callers pass a build id (crate version, git commit and whether the tree is dirty)
+/// and any code change gives a new hash. Paths only go to the metadata block.
+///
+/// The identity of the library is [`Built::digest`], the hash of the body. Two builds with
+/// different `tool_version` and identical output have different input hashes and the same
+/// digest.
 ///
 /// # Errors
 ///
@@ -228,8 +249,10 @@ pub fn build_with(
             .map(|f| f.path.clone())
             .collect(),
     };
-    let bytes = match format::encode(&library, input_hash, &meta) {
-        Ok(b) => b,
+    let (bytes, digest) = match format::encode(&library, input_hash, &meta)
+        .and_then(|b| library.digest().map(|d| (b, d)))
+    {
+        Ok(r) => r,
         Err(e) => {
             ctx.push(e.into());
             return Err(ctx.finish());
@@ -242,6 +265,7 @@ pub fn build_with(
     Ok(Built {
         library,
         input_hash,
+        digest,
         bytes,
         diags,
     })
@@ -257,10 +281,12 @@ fn digests(inputs: &LibInputs) -> Vec<InputDigest> {
         one(InputRole::TechLef, &inputs.tech_lef.bytes),
     ];
     out.extend(
-        inputs
-            .cell_lefs
-            .iter()
-            .map(|f| one(InputRole::CellLef, &f.bytes)),
+        cell_lefs_by_digest(inputs)
+            .into_iter()
+            .map(|(_, blake3)| InputDigest {
+                role: InputRole::CellLef,
+                blake3,
+            }),
     );
     out
 }
@@ -392,6 +418,23 @@ mod tests {
         ] {
             assert_ne!(base, hash(&i, &k, "v"), "{k:?}");
         }
+    }
+
+    #[test]
+    fn cell_lef_order_does_not_change_the_hash() {
+        let mut i = dummy_inputs();
+        i.cell_lefs.push(SourceFile {
+            path: "y".into(),
+            bytes: b"cell two".to_vec(),
+        });
+        let base = hash(&i, &FitKnobs::default(), "v");
+        let mut swapped = i.clone();
+        swapped.cell_lefs.reverse();
+        assert_eq!(base, hash(&swapped, &FitKnobs::default(), "v"));
+        assert_eq!(digests(&i), digests(&swapped));
+        let mut other = i.clone();
+        other.cell_lefs[1].bytes = b"cell three".to_vec();
+        assert_ne!(base, hash(&other, &FitKnobs::default(), "v"));
     }
 
     #[test]

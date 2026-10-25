@@ -144,6 +144,9 @@ fn hash_ignores_paths_and_tracks_tool_version() {
     assert_eq!(same.input_hash, built().input_hash);
     let b = build(&other, "x").unwrap();
     assert_ne!(b.input_hash, built().input_hash);
+    // Identical output under another tool version: new cache key, same identity.
+    assert_eq!(b.digest, built().digest);
+    assert_eq!(b.digest, b.library.digest().unwrap());
     let (lib, _, meta) = decode(&b.bytes).unwrap();
     let (base_lib, _, base_meta) = decode(&built().bytes).unwrap();
     assert_eq!(lib, base_lib);
@@ -157,9 +160,17 @@ fn hash_tracks_inputs() {
     let mut spaced = inputs();
     spaced.tech_lef.bytes.push(b' ');
     assert_ne!(build(&spaced, "test").unwrap().input_hash, base);
+    // The order of the cell LEF files does not matter.
     let mut swapped = inputs();
     swapped.cell_lefs.swap(0, 1);
-    assert_ne!(build(&swapped, "test").unwrap().input_hash, base);
+    let s = build(&swapped, "test").unwrap();
+    assert_eq!(s.input_hash, base);
+    assert_eq!(s.digest, built().digest);
+    assert_eq!(s.library, built().library);
+    // A changed cell LEF does.
+    let mut changed = inputs();
+    changed.cell_lefs[0].bytes.push(b'\n');
+    assert_ne!(build(&changed, "test").unwrap().input_hash, base);
 }
 
 fn cell_paths() -> Vec<std::path::PathBuf> {

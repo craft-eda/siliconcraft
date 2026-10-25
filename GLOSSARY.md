@@ -20,7 +20,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Checkpoint hash | The input hash of a checkpoint over its input checkpoint hash, the step's command and step path, the schema version and the step's resolved semantic knobs, but not the tool version. | `db::checkpoint::CheckpointHash` |
 | Chunk | A fixed-size column block of 64 Ki rows, shared between snapshots behind `Arc`. Chunks are internal to columns. A checkpoint stores and hashes each chunk separately. | `db::Column` |
 | Command | A registered operation with typed parameters and output. It is either a query (read-only) or a mutation (one journal group). | `api::Command` |
-| Compiled library | The immutable binary library produced by `sc lib build` from Liberty and LEF, identified by an input hash. Until the format is declared stable the version is not bumped; the input hash includes the tool build id instead. File extension `.sclib`. | `db::library` |
+| Compiled library | The immutable binary library produced by `sc lib build` from Liberty and LEF. It has two hashes. The input hash is the build cache key: it covers the input files, the build knobs and the tool build id. The body digest is the identity of the library, used by designs and checkpoint hashes: it is the blake3 of the body, so identical output keeps its identity across tool builds. The format version is 1; the format is not yet stable. File extension `.sclib`. | `db::library` |
 | `config.local` | The non-semantic knob values of a run. Not hashed. | |
 | `config.lock` | The semantic knob values of a run, hashed and recorded in each checkpoint. | |
 | Context | The state a command runs with: the database plus an environment of resolved knobs, job, step path, seed and event buffer. | `kernel::Ctx` |
@@ -31,7 +31,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Dirty set | The database records (IDs) and die regions changed by a journal group. Incremental engines and the renderer consume it. | `db::Dirty` |
 | Epoch | The version number published by each commit. Snapshots are identified by epoch. | `db::Epoch` |
 | Event | A record in `events.jsonl`: a step start, a diagnostic or a step end, ordered by step, task key and sequence number. | `api::event::Event` |
-| Fitted delay model | A per-arc linear delay `d = a + b·h`, with `h` the electrical effort (load over input capacitance), fitted at lib build and used for fast estimation. | `db::library` |
+| Fitted delay model | A delay plane per arc and output edge, `d = a + b·h + c·s + e·ln(s)`, with `h` the electrical effort (load over input capacitance) and `s` the input slew, plus the output slew line `s_out = f + g·h`. Fitted at lib build to the table model and used for fast estimation. | `db::library::Fit` |
 | Fix-it | A machine-applicable suggestion attached to a diagnostic, expressed as a command with parameters. | `api::diag::FixIt` |
 | Fixed-point scale | The declared number of fractional bits used to turn floats into integers, so sums do not depend on order. | `kernel::FixedScale` |
 | Flow | A directed acyclic graph of steps. | `app::Flow` |

@@ -14,7 +14,7 @@ use super::model::{
     Table,
 };
 
-/// The format version. The format is new; it is not bumped until it is declared stable.
+/// The format version. The format is not yet stable and stays at 1.
 pub const FORMAT_VERSION: u32 = 1;
 
 /// The file magic.
@@ -33,9 +33,13 @@ pub const HEADER_FIELDS: &[(&str, &str, &str)] = &[
     (
         "input_hash",
         "[u8; 32]",
-        "blake3 over the inputs, the lib-build knobs and the format version.",
+        "The build cache key: blake3 over the format version, the input files with their roles, the lib-build knobs and the tool version.",
     ),
-    ("body_blake3", "[u8; 32]", "blake3 of the body bytes."),
+    (
+        "body_blake3",
+        "[u8; 32]",
+        "blake3 of the body bytes. This is the identity of the library, used by designs and checkpoint hashes.",
+    ),
     ("body_len", "u64", "Length of the body in bytes."),
     ("meta_len", "u32", "Length of the metadata block in bytes."),
 ];
@@ -450,6 +454,22 @@ fn check_groups(
 }
 
 impl Library {
+    /// The identity of the library: the blake3 of its body bytes, the `body_blake3` field of
+    /// the file header.
+    ///
+    /// Designs and checkpoint hashes name a library by this digest, not by the input hash. The
+    /// input hash includes the tool version, so a new tool build gives a new input hash even
+    /// when the output bytes are the same. The digest then stays the same and nothing
+    /// downstream is invalidated.
+    ///
+    /// # Errors
+    /// Any error of [`Library::validate`], or [`LibraryError::Decode`] if encoding fails.
+    pub fn digest(&self) -> Result<[u8; 32], LibraryError> {
+        self.validate()?;
+        let body = postcard::to_stdvec(self).map_err(|e| LibraryError::Decode(e.to_string()))?;
+        Ok(*blake3::hash(&body).as_bytes())
+    }
+
     /// Checks every rule a well-formed library obeys.
     ///
     /// Both [`encode`] and [`decode`] call this, so the writer never writes bytes the
@@ -512,8 +532,9 @@ impl Library {
 /// (role byte, length, bytes) in the given order, the knob bytes (length, bytes) and the
 /// tool build id (length, bytes).
 ///
-/// Paths are never hashed. It hashes the build inputs, not the output. The build id is hashed
-/// so that, while the format version is not bumped, any change to the tool gives a new hash.
+/// The input hash is the build cache key only. It hashes the build inputs, not the output, and
+/// it includes the tool build id, so any change to the tool gives a new hash. Paths are never
+/// hashed. The identity of a library is [`Library::digest`], the hash of its body.
 #[must_use]
 pub fn input_hash(inputs: &[(InputRole, &[u8])], knobs: &[u8], tool_version: &str) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
@@ -875,6 +896,30 @@ mod tests {
 
     fn body_len(f: &[u8]) -> usize {
         usize::try_from(u64::from_le_bytes(f[76..84].try_into().unwrap())).unwrap()
+    }
+
+    #[test]
+    fn digest_is_the_header_body_hash_and_ignores_the_cache_key() {
+        let l = lib();
+        let a = encode(&l, [7; 32], &meta()).unwrap();
+        let other_meta = Meta {
+            tool_version: "other".into(),
+            ..meta()
+        };
+        let b = encode(&l, [8; 32], &other_meta).unwrap();
+        // Different cache key and metadata, same identity.
+        assert_ne!(a[12..44], b[12..44]);
+        assert_eq!(a[44..76], b[44..76]);
+        assert_eq!(l.digest().unwrap(), a[44..76]);
+        let (back, _, _) = decode(&b).unwrap();
+        assert_eq!(back.digest().unwrap(), l.digest().unwrap());
+        // A different body gives a different identity.
+        let mut m = lib();
+        m.name = "changed".into();
+        assert_ne!(m.digest().unwrap(), l.digest().unwrap());
+        let mut bad = lib();
+        bad.dbu_per_micron = 0;
+        assert!(bad.digest().is_err());
     }
 
     #[test]

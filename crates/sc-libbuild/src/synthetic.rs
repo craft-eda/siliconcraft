@@ -339,8 +339,10 @@ pub fn build_synthetic(
         tool_version: tool_version.to_owned(),
         input_paths: files.iter().map(|f| f.path.clone()).collect(),
     };
-    let bytes = match format::encode(&library, input_hash, &meta) {
-        Ok(b) => b,
+    let (bytes, digest) = match format::encode(&library, input_hash, &meta)
+        .and_then(|b| library.digest().map(|d| (b, d)))
+    {
+        Ok(r) => r,
         Err(e) => {
             ctx.push(e.into());
             return Err(ctx.finish());
@@ -349,6 +351,7 @@ pub fn build_synthetic(
     Ok(Built {
         library,
         input_hash,
+        digest,
         bytes,
         diags: ctx.finish(),
     })

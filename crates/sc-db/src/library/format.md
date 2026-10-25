@@ -19,20 +19,32 @@ All integers are little-endian.
 | after | body (postcard of `Library`) | body length |
 
 The body is the postcard encoding of `Library`. The metadata block holds the tool
-version and the input paths. It is outside the hash, so the same inputs built by another
-tool version or from another path give the same body.
+version and the input paths. It is outside the body hash, so the same output built by another
+tool version or from another path has the same body digest.
 
-# Input hash
+# Hashes
 
-The input hash hashes the build inputs, not the output. It is the blake3 of the tag
-`sclib-input\0`, the format version, each input (role byte, length, bytes) in the given
-order, the lib-build knob bytes (length, bytes) and the tool build id (length, bytes). Paths
-are never hashed. The caller supplies the build id: the crate version, the git commit and a dirty flag.
-While the format version is not bumped, any change to the tool gives a new hash.
+A library has two hashes with different jobs.
+
+The input hash is the build cache key. It hashes the build inputs, not the output. It is the
+blake3 of the tag `sclib-input\0`, the format version, each input file (role byte, length,
+bytes), the lib-build knob bytes (length, bytes) and the tool build id (length, bytes). The
+inputs are the Liberty file, the technology LEF and the cell LEF files; the cell LEF files are
+sorted by their blake3 digest, so their order does not matter. Paths are never hashed. The
+caller supplies the build id: the crate version, the git commit and a dirty flag. The format
+version is 1 and the format is not yet stable, so there is no manual algorithm version; any
+change to the tool gives a new input hash.
+
+The identity of a library is its body digest: the blake3 of the body bytes, stored in the
+header as `body blake3` and returned by `Library::digest`. Designs and checkpoint hashes name a
+library by this digest. A new tool build changes the input hash, but if the output bytes do not
+change, the digest does not, so nothing downstream is invalidated. The design page "Library
+identity and caching" gives the reasons.
 
 # Format version
 
-The format is new. `FORMAT_VERSION` is not bumped until the format is declared stable.
+The format version is 1; the format is not yet stable. `FORMAT_VERSION` stays at 1 and a
+format change updates the golden files.
 
 # Reading
 
@@ -84,7 +96,9 @@ Fit knobs, hashed into the input hash. Provenance: measured.
 | `slew_hi` | 8.0 |
 | `slew_samples` | 9 |
 | `log_term` | true |
-| `reference` | `fo4_smallest_inverter` |
+
+The reference method `fo4_smallest_inverter` is a constant, not a knob. Its name is hashed with
+the knobs.
 
 Guard: if `c + e/s` is negative at either end of the table's slew axis, the edge is refitted
 without the log term (note `LB0033`). A final fit with `b < 0`, or `c < 0` without a log term,

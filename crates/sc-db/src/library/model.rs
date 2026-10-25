@@ -19,7 +19,8 @@ pub struct Library {
     /// The reference slew: the slew samples of the delay fits are multiples of it. `None` for
     /// a library without table delays and for one whose delay tables have no slew axis.
     pub ref_slew: Option<RefSlew>,
-    /// Digests of the inputs this library was built from, in build order.
+    /// Digests of the inputs this library was built from: Liberty, technology LEF, then the cell
+    /// LEF files sorted by digest.
     pub inputs: Vec<InputDigest>,
     /// Routing and other layers. A `LayerId` is an index into this list.
     pub layers: Vec<Layer>,
