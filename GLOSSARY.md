@@ -14,6 +14,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 |---|---|---|
 | Backend | An implementation of a kernel for one execution target: `cpu` (Rust reference), `cxx` (C/C++ via FFI), `gpu` or `tt` (Tenstorrent TT-Metalium). | `kernel::Backend` |
 | Bit IR | The bit-level generic logic representation: AIG/XAG logic plus generic sequential elements (flop, latch, clock gate). | `synth::bit` |
+| Building block | A kernel function whose result does not depend on the thread count. Engines use only these for parallel work. | `kernel::try_map`, `kernel::tree_reduce` |
 | Cell family | Library cells with the same logic function and pin map that differ in drive strength or threshold voltage. Sizing moves a cell within its family. Cells that can swap in place without moving also share a footprint class. | `db::lib::Family` |
 | Checkpoint | A canonical, hashed, versioned serialisation of the design database at one epoch. | `db::checkpoint` |
 | Checkpoint hash | The input hash of a checkpoint over its input checkpoint hash, the step's command and step path, the schema version and the step's resolved semantic knobs, but not the tool version. | `db::checkpoint::CheckpointHash` |
@@ -32,14 +33,16 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Event | A record in `events.jsonl`: a step start, a diagnostic or a step end, ordered by step, task key and sequence number. | `api::event::Event` |
 | Fitted delay model | A per-arc linear delay `d = a + b·h`, with `h` the electrical effort (load over input capacitance), fitted at lib build and used for fast estimation. | `db::lib` |
 | Fix-it | A machine-applicable suggestion attached to a diagnostic, expressed as a command with parameters. | `api::diag::FixIt` |
+| Fixed-point scale | The declared number of fractional bits used to turn floats into integers, so sums do not depend on order. | `kernel::FixedScale` |
 | Flow | A directed acyclic graph of steps. | `app::Flow` |
 | Flow file | The TOML file that defines a flow. | |
 | Footprint class | Cells with the same footprint and pin positions, so one can replace another in place (Liberty `cell_footprint`). | `db::lib::Footprint` |
 | Generation tag | A counter attached to IDs that leave the process (Python, RPC, events), so a stale ID fails instead of naming another object. | `core::GenId` |
-| Hermetic mode | `--hermetic`: a run that rejects determinism opt-outs and Python hooks. Used in CI and Bazel. | |
+| Grain | The default leaf size of a parallel reduction (4096 items), a data partition that does not depend on the thread count. | `kernel::GRAIN` |
+| Hermetic mode | `--hermetic`: a run that rejects determinism opt-outs and Python hooks, and where a backend fallback becomes the error `KRN0001`. Used in CI and Bazel. | |
 | High-water mark | The next free ID of a table, which only grows, so IDs are never reused. | `db::HighWater` |
 | Identity tuple | Tool version, backend, CPU ISA level, and GPU device model and driver. Together with inputs, semantic knobs and seed, it fixes a run's deterministic outputs. | |
-| Job | A long-running command with progress, cancellation and metrics. | `kernel::Job` |
+| Job | A long-running command with a work budget, progress and cancellation. | `kernel::Job` |
 | Journal | The ordered log of committed operations, grouped by command. Each group stores the forward operations plus the design before and after it. It provides undo/redo, replay and dirty sets. | `db::journal` |
 | Journal group | The operations of one committed transaction, undone and redone as a unit. | `db::Group` |
 | Kernel | A compute routine behind a trait, with a mandatory CPU reference implementation and optional accelerator backends. | `kernel::*` |
@@ -71,7 +74,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Transaction (Txn) | The writer's pending set of changes. Committing it publishes a new epoch and one journal group. | `db::Txn` |
 | View | An immutable struct-of-arrays export of a snapshot, cut to what one kernel needs. | `kernel::View` |
 | Word IR | The word-level generic representation: arithmetic, comparison, shift, mux and memory operators plus generic sequential elements. | `synth::word` |
-| Work unit | The counted amount of work used for budgets and cancellation instead of wall-clock time. | |
+| Work unit | The counted amount of work used for budgets and cancellation instead of wall-clock time. | `kernel::Job::charge` |
 
 ## Domain terms
 

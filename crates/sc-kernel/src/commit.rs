@@ -26,7 +26,7 @@ pub struct Round<P> {
 /// takes them. A proposal that names one resource twice does not conflict with itself.
 ///
 /// Engines loop: propose in parallel, call this, apply `won`, and retry `lost` in the
-/// next round (spec 7.4). The result does not depend on thread count.
+/// next round. The result does not depend on thread count.
 ///
 /// # Errors
 ///

@@ -1,4 +1,13 @@
-//! Compute kernels and their runtime: jobs, budgets, cancellation and thread pools.
+//! Compute kernels and their runtime.
+//!
+//! - Jobs and pools: [`Job`] carries the work budget, progress and cancellation; [`pool()`]
+//!   and [`run_at()`] build and use thread pools.
+//! - Deterministic building blocks: [`try_map`], [`tree_reduce`], [`exclusive_scan`],
+//!   [`sort_by`], [`csr_from_pairs`], [`fixed_add`] and [`FixedAccum`], [`commit_round`]
+//!   and the counter-based [`Rng`].
+//! - Views: [`View`] exports a snapshot as arrays cut to what one kernel needs.
+//! - Backends: [`Backend`] and [`select_backend`] choose the implementation per kernel.
+//! - Context: [`Ctx`] and [`Env`] hold the state a command runs with.
 //!
 //! # Determinism rules
 //!

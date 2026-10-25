@@ -56,6 +56,9 @@ pub struct Env {
 
 impl Env {
     /// The random stream of `task` in this step.
+    ///
+    /// The same task key gives the same stream on every call. An iterative engine must
+    /// put the iteration into the `TaskKey`, or every iteration draws the same numbers.
     #[must_use]
     pub fn rng(&self, task: TaskKey) -> Rng {
         Rng::new(self.seed, &self.step, task)
@@ -71,8 +74,9 @@ impl Env {
     ///
     /// # Errors
     ///
-    /// `API0003` when the knob is missing or not a string (the engine did not register
-    /// `backend_knob`). `KRN0001` as in [`select_backend`].
+    /// `API0003` when the knob is missing or not a string. Either the engine did not
+    /// register `backend_knob(kernel)`, or `kernel.backend.<kernel>` is not among the
+    /// knobs the command declares. `KRN0001` as in [`select_backend`].
     pub fn backend(&mut self, kernel: &str, available: &[Backend]) -> Result<Backend, Diagnostic> {
         let name = format!("kernel.backend.{kernel}");
         let Some(KnobValue::Str(requested)) = self.knobs.get(&name) else {
@@ -159,7 +163,7 @@ mod tests {
         let mut txn = ctx.db.begin();
         txn.add_module("top");
         ctx.env
-            .emit(Diagnostic::note(Code::new("KRN0006"), "holding a txn"));
+            .emit(Diagnostic::note(Code::new("TST0001"), "holding a txn"));
         let _ = ctx.env.rng(TaskKey(0)).next_u32();
         let _ = txn.commit("demo");
         let (diags, _) = ctx.env.events.take_sorted();

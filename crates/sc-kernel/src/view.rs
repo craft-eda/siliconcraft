@@ -5,7 +5,7 @@ use sc_db::{Column, Epoch, Snapshot};
 
 /// An immutable export of a snapshot, cut to what one kernel needs.
 pub trait View: Sized + Send + Sync {
-    /// Builds the view from a snapshot.
+    /// Builds the view from a snapshot. Views take no parameters yet.
     ///
     /// # Errors
     ///
