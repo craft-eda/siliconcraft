@@ -18,8 +18,9 @@ pub(crate) struct LibertyUnits {
 
 /// Reads `time_unit` and `capacitive_load_unit`.
 ///
-/// A missing `time_unit` means `1ns` (reported as `LB0020`). A missing or unsupported
-/// `capacitive_load_unit`, or an unsupported `time_unit`, is `LB0001` and gives `None`.
+/// A missing `time_unit` means `1ns` (Liberty RM 1-17, reported as `LB0020`). A missing or
+/// unsupported `capacitive_load_unit` (RM 1-20 states no default), or an unsupported
+/// `time_unit`, is `LB0001` and gives `None`.
 pub(crate) fn from_liberty(lib: &Library, file: &str, ctx: &mut Ctx) -> Option<LibertyUnits> {
     let time = time_exp(lib, file, ctx);
     let cap = cap_exp(lib, file, ctx);
@@ -34,7 +35,7 @@ fn time_exp(lib: &Library, file: &str, ctx: &mut Ctx) -> Option<i32> {
         ctx.fold(
             LB0020,
             "time_unit",
-            "no time_unit; using 1ns",
+            "no time_unit; using 1ns (Liberty RM 1-17)",
             Some(lib.span.loc(file)),
         );
         return Some(3);

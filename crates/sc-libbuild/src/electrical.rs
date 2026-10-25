@@ -18,7 +18,7 @@ use sc_io::{Span, Spanned};
 
 use crate::codes::{
     LB0001, LB0005, LB0007, LB0008, LB0010, LB0015, LB0016, LB0017, LB0018, LB0019, LB0020, LB0021,
-    LB0022, LB0023, LB0024, LB0025, LB0026,
+    LB0022, LB0023, LB0024, LB0025, LB0026, LB0039,
 };
 use crate::ctx::Ctx;
 use crate::function::{self, Unate};
@@ -71,12 +71,21 @@ fn scale(n: &Num, exp: i32, what: &str, env: &Env<'_>, span: Span, ctx: &mut Ctx
 }
 
 fn cell_electrical(env: &Env<'_>, cell: &Cell, m: &mut Master, ctx: &mut Ctx) {
-    m.area_um2 = cell.area.as_ref().map(|a| a.value);
-    if cell.area.is_some() {
+    if let Some(a) = &cell.area {
+        m.area_um2 = Some(a.value);
         ctx.fold(
             LB0019,
             "area",
             "Liberty area has no unit; assuming square microns",
+            Some(cell.span.loc(env.file)),
+        );
+    } else {
+        // Liberty RM 2-5: without an area statement the default is 0.
+        m.area_um2 = Some(0.0);
+        ctx.fold(
+            LB0020,
+            "cell area",
+            "cell without area; using 0 (Liberty RM 2-5)",
             Some(cell.span.loc(env.file)),
         );
     }
@@ -138,11 +147,14 @@ fn cell_electrical(env: &Env<'_>, cell: &Cell, m: &mut Master, ctx: &mut Ctx) {
 fn direction(env: &Env<'_>, cell: &Cell, p: &Pin, mp: &mut MasterPin, ctx: &mut Ctx) {
     let at = Some(p.span.loc(env.file));
     let Some(d) = p.direction.as_deref() else {
-        ctx.emit(
-            LB0018,
-            format!("cell {}: pin `{}` has no direction", cell.name, p.name),
+        // Liberty RM 3-12: the default direction is input.
+        ctx.fold(
+            LB0020,
+            "pin direction",
+            "pin without direction; using input (Liberty RM 3-12)",
             at,
         );
+        mp.direction = PinDirection::Input;
         return;
     };
     let known = [
@@ -181,12 +193,19 @@ fn pin_fields(env: &Env<'_>, cell: &Cell, p: &Pin, mp: &mut MasterPin, ctx: &mut
     mp.fall_cap_ff = get(&p.fall_capacitance, cap, "fall_capacitance");
     mp.max_transition_ps = get(&p.max_transition, time, "max_transition");
     mp.max_cap_ff = get(&p.max_capacitance, cap, "max_capacitance");
-    mp.cap_ff = c
-        .or_else(|| match (mp.rise_cap_ff, mp.fall_cap_ff) {
-            (Some(r), Some(f)) => Some(r.max(f)),
-            (r, f) => r.or(f),
-        })
-        .unwrap_or(0.0);
+    let derived = match (mp.rise_cap_ff, mp.fall_cap_ff) {
+        (Some(r), Some(f)) => Some(r.max(f)),
+        (r, f) => r.or(f),
+    };
+    if c.is_none() && derived.is_some() {
+        ctx.fold(
+            LB0039,
+            "pin capacitance",
+            "pin without capacitance; using the larger of rise_capacitance and fall_capacitance",
+            Some(p.span.loc(env.file)),
+        );
+    }
+    mp.cap_ff = c.or(derived).unwrap_or(0.0);
     if matches!(mp.direction, PinDirection::Input | PinDirection::Inout) && mp.cap_ff == 0.0 {
         ctx.fold(
             LB0010,
@@ -333,8 +352,49 @@ enum Kind {
     Bad,
 }
 
+/// The 35 values of `timing_type` (Liberty RM 3-103): combinational, sequential, non-sequential
+/// and no-change. A value outside this set is `LB0017`.
+#[cfg(test)]
+const TIMING_TYPES: [&str; 35] = [
+    "combinational",
+    "combinational_rise",
+    "combinational_fall",
+    "three_state_disable",
+    "three_state_disable_rise",
+    "three_state_disable_fall",
+    "three_state_enable",
+    "three_state_enable_rise",
+    "three_state_enable_fall",
+    "rising_edge",
+    "falling_edge",
+    "preset",
+    "clear",
+    "hold_rising",
+    "hold_falling",
+    "setup_rising",
+    "setup_falling",
+    "recovery_rising",
+    "recovery_falling",
+    "skew_rising",
+    "skew_falling",
+    "removal_rising",
+    "removal_falling",
+    "min_pulse_width",
+    "minimum_period",
+    "max_clock_tree_path",
+    "min_clock_tree_path",
+    "non_seq_setup_rising",
+    "non_seq_setup_falling",
+    "non_seq_hold_rising",
+    "non_seq_hold_falling",
+    "nochange_high_high",
+    "nochange_high_low",
+    "nochange_low_high",
+    "nochange_low_low",
+];
+
 /// Valid Liberty timing types that have no [`ArcKind`].
-const NOT_STORED: [&str; 17] = [
+const NOT_STORED: [&str; 15] = [
     "three_state_enable_rise",
     "three_state_enable_fall",
     "three_state_disable_rise",
@@ -347,8 +407,6 @@ const NOT_STORED: [&str; 17] = [
     "nochange_high_low",
     "nochange_low_high",
     "nochange_low_low",
-    "retaining_rise",
-    "retaining_fall",
     "min_clock_tree_path",
     "max_clock_tree_path",
     "minimum_period",
@@ -359,7 +417,7 @@ fn arc_kind(env: &Env<'_>, t: &Timing, ctx: &mut Ctx) -> Kind {
         ctx.fold(
             LB0020,
             "timing_type",
-            "timing group without timing_type; using combinational",
+            "timing group without timing_type; using combinational (Liberty RM 3-104)",
             Some(t.span.loc(env.file)),
         );
         return Kind::Store(ArcKind::Combinational);
@@ -475,6 +533,18 @@ fn arcs(
             format!("cell {}: timing group has no related_pin", cell.name),
             Some(t.span.loc(env.file)),
         );
+    }
+    if matches!(kind, Some(ArcKind::Clear | ArcKind::Preset)) && matches!(explicit, Ok(None)) {
+        // Liberty RM 3-103: clear and preset arcs require a timing_sense.
+        ctx.emit(
+            LB0018,
+            format!(
+                "cell {}: clear or preset timing group has no timing_sense (Liberty RM 3-103)",
+                cell.name
+            ),
+            Some(t.span.loc(env.file)),
+        );
+        return;
     }
     let function = m.pins[usize::from(to)].function.clone();
     for rel in &t.related_pin {
@@ -731,8 +801,21 @@ pub(crate) mod tests {
         run_with(header, body, lef_src, |_| {})
     }
 
-    /// Like `run`, with a change to the parsed library before the import.
+    /// Like `run`, with a change to the parsed library before the import. Most fixtures leave
+    /// out `area`; the note for that is dropped here and tested with [`run_all`].
     fn run_with(
+        header: &str,
+        body: &str,
+        lef_src: &str,
+        change: impl FnOnce(&mut sc_io::liberty::Library),
+    ) -> (Vec<Master>, Vec<Diagnostic>) {
+        let (masters, mut diags) = run_all(header, body, lef_src, change);
+        diags.retain(|d| !d.message.starts_with("cell without area"));
+        (masters, diags)
+    }
+
+    /// Like `run_with`, with every diagnostic kept.
+    fn run_all(
         header: &str,
         body: &str,
         lef_src: &str,
@@ -870,6 +953,68 @@ pub(crate) mod tests {
         assert!(d.iter().all(|d| d.severity == Severity::Note));
         assert_eq!(m[0].arcs[0].kind, ArcKind::Combinational);
         assert_eq!(m[0].arcs[0].sense, Sense::Non);
+    }
+
+    #[test]
+    fn all_35_timing_types_are_known() {
+        for ty in TIMING_TYPES {
+            let sense = "timing_sense : non_unate;";
+            let (_, d) = run(
+                NS_PF,
+                &one_timing(&format!("timing_type : {ty}; {sense}"), OK_TABLE),
+                INV_LEF,
+            );
+            assert!(
+                d.iter().all(|d| d.code != LB0017),
+                "{ty} is a published timing_type: {d:?}"
+            );
+        }
+        for ty in ["retaining_rise", "retaining_fall", "foo", "Combinational"] {
+            let (_, d) = run(
+                NS_PF,
+                &one_timing(
+                    &format!("timing_type : {ty}; timing_sense : non_unate;"),
+                    OK_TABLE,
+                ),
+                INV_LEF,
+            );
+            assert_eq!(codes(&d), ["LB0017"], "{ty}");
+        }
+    }
+
+    #[test]
+    fn clear_and_preset_need_a_timing_sense() {
+        for ty in ["clear", "preset"] {
+            let (m, d) = run(
+                NS_PF,
+                &one_timing(&format!("timing_type : {ty};"), OK_TABLE),
+                INV_LEF,
+            );
+            assert_eq!(codes(&d), ["LB0018"], "{ty}");
+            assert!(d[0].message.contains("RM 3-103"));
+            assert_eq!(m[0].arcs.len(), 0);
+            let (m, d) = run(
+                NS_PF,
+                &one_timing(
+                    &format!("timing_type : {ty}; timing_sense : positive_unate;"),
+                    OK_TABLE,
+                ),
+                INV_LEF,
+            );
+            assert!(d.is_empty(), "{d:?}");
+            assert_eq!(m[0].arcs.len(), 1);
+        }
+    }
+
+    #[test]
+    fn missing_type_note_cites_the_reference() {
+        let (_, d) = run(
+            NS_PF,
+            &one_timing("timing_sense : non_unate;", OK_TABLE),
+            INV_LEF,
+        );
+        assert_eq!(codes(&d), ["LB0020"]);
+        assert!(d[0].message.contains("RM 3-104"), "{}", d[0].message);
     }
 
     #[test]
@@ -1092,7 +1237,9 @@ pub(crate) mod tests {
         let lef_clk = "MACRO inv\n CLASS CORE ;\n SIZE 1 BY 2 ;\n PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n END A\n PIN Y\n DIRECTION INOUT ;\n USE SIGNAL ;\n END Y\nEND inv\n";
         let cell = "cell (inv) { dont_use : true; cell_footprint : \"fp\"; pin (A) { direction : input; clock : true; rise_capacitance : 0.003; fall_capacitance : 0.002; } pin (Y) { direction : output; } }";
         let (m, d) = run(NS_PF, cell, lef_clk);
-        assert!(d.is_empty(), "{d:?}");
+        // The larger of rise and fall capacitance stands in for `capacitance`.
+        assert_eq!(codes(&d), ["LB0039"]);
+        assert_eq!(d[0].severity, Severity::Note);
         let m = &m[0];
         assert!(m.dont_use);
         assert_eq!(m.liberty_footprint.as_deref(), Some("fp"));
@@ -1100,14 +1247,63 @@ pub(crate) mod tests {
         assert_eq!(m.pins[0].cap_ff.to_bits(), 3.0_f64.to_bits());
         assert_eq!(m.pins[0].rise_cap_ff.unwrap().to_bits(), 3.0_f64.to_bits());
         assert_eq!(m.pins[1].direction, PinDirection::Output);
-        assert_eq!(m.area_um2, None);
+        assert_eq!(m.area_um2, Some(0.0));
     }
 
     #[test]
-    fn missing_direction_and_zero_cap_are_reported() {
+    fn missing_direction_is_input_with_a_note() {
         let cell = "cell (inv) { pin (A) { direction : input; } pin (Y) { } }";
-        let (_, d) = run(NS_PF, cell, INV_LEF);
-        assert_eq!(codes(&d), ["LB0018", "LB0010"]);
+        let (m, d) = run(NS_PF, cell, INV_LEF);
+        assert_eq!(codes(&d), ["LB0010", "LB0020"]);
+        assert_eq!(d[1].severity, Severity::Note);
+        assert!(d[1].message.contains("RM 3-12"), "{}", d[1].message);
+        assert_eq!(m[0].pins[1].direction, PinDirection::Input);
+    }
+
+    #[test]
+    fn missing_area_is_zero_with_a_note() {
+        let cell = "cell (inv) { pin (A) { direction : input; capacitance : 1; } pin (Y) { direction : output; } }";
+        let (m, d) = run_all(NS_PF, cell, INV_LEF, |_| {});
+        assert_eq!(codes(&d), ["LB0020"]);
+        assert!(d[0].message.contains("RM 2-5"), "{}", d[0].message);
+        assert_eq!(m[0].area_um2, Some(0.0));
+        let cell = "cell (inv) { area : 2.5; pin (A) { direction : input; capacitance : 1; } pin (Y) { direction : output; } }";
+        let (m, d) = run_all(NS_PF, cell, INV_LEF, |_| {});
+        assert_eq!(codes(&d), ["LB0019"]);
+        assert_eq!(m[0].area_um2, Some(2.5));
+    }
+
+    #[test]
+    fn capacitance_is_derived_only_when_missing() {
+        let pin = |attrs: &str| {
+            format!(
+                "cell (inv) {{ pin (A) {{ direction : input; {attrs} }} pin (Y) {{ direction : output; }} }}"
+            )
+        };
+        // Explicit capacitance: no note, the edge values stay as they are.
+        let (m, d) = run(
+            NS_PF,
+            &pin("capacitance : 0.001; rise_capacitance : 0.003; fall_capacitance : 0.002;"),
+            INV_LEF,
+        );
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(m[0].pins[0].cap_ff.to_bits(), 1.0_f64.to_bits());
+        // Only the edge values: the larger one, with a note.
+        let (m, d) = run(
+            NS_PF,
+            &pin("rise_capacitance : 0.002; fall_capacitance : 0.003;"),
+            INV_LEF,
+        );
+        assert_eq!(codes(&d), ["LB0039"]);
+        assert_eq!(m[0].pins[0].cap_ff.to_bits(), 3.0_f64.to_bits());
+        // One edge value.
+        let (m, d) = run(NS_PF, &pin("fall_capacitance : 0.002;"), INV_LEF);
+        assert_eq!(codes(&d), ["LB0039"]);
+        assert_eq!(m[0].pins[0].cap_ff.to_bits(), 2.0_f64.to_bits());
+        // None at all: the existing diagnostic, no derived note.
+        let (m, d) = run(NS_PF, &pin(""), INV_LEF);
+        assert_eq!(codes(&d), ["LB0010"]);
+        assert_eq!(m[0].pins[0].cap_ff.to_bits(), 0.0_f64.to_bits());
     }
 
     #[test]
