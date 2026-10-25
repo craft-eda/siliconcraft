@@ -2,7 +2,90 @@
 //!
 //! IDs are `u32` indexes into append-only tables. They are never reused.
 
+/// Re-exports for the expansion of `define_id!`. Not part of the API.
+#[doc(hidden)]
+pub mod __private {
+    #[cfg(feature = "schemars")]
+    pub use schemars;
+    #[cfg(feature = "serde")]
+    pub use serde;
+}
+
+/// Adds the `serde` impls to an ID when sc-core has the `serde` feature.
+///
+/// The feature is tested here, in sc-core, and not at the call site, so an ID defined in
+/// another crate follows the features of sc-core.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(feature = "serde")]
+macro_rules! __define_id_serde {
+    ($name:ident) => {
+        impl $crate::id::__private::serde::Serialize for $name {
+            fn serialize<S>(&self, serializer: S) -> ::core::result::Result<S::Ok, S::Error>
+            where
+                S: $crate::id::__private::serde::Serializer,
+            {
+                $crate::id::__private::serde::Serialize::serialize(&self.0, serializer)
+            }
+        }
+
+        impl<'de> $crate::id::__private::serde::Deserialize<'de> for $name {
+            fn deserialize<D>(deserializer: D) -> ::core::result::Result<Self, D::Error>
+            where
+                D: $crate::id::__private::serde::Deserializer<'de>,
+            {
+                <u32 as $crate::id::__private::serde::Deserialize>::deserialize(deserializer)
+                    .map(Self)
+            }
+        }
+    };
+}
+
+/// No `serde` feature: nothing to add.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(not(feature = "serde"))]
+macro_rules! __define_id_serde {
+    ($name:ident) => {};
+}
+
+/// Adds the `JsonSchema` impl to an ID when sc-core has the `schemars` feature.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(feature = "schemars")]
+macro_rules! __define_id_schemars {
+    ($name:ident) => {
+        impl $crate::id::__private::schemars::JsonSchema for $name {
+            fn schema_name() -> ::std::borrow::Cow<'static, str> {
+                ::std::borrow::Cow::Borrowed(stringify!($name))
+            }
+
+            fn schema_id() -> ::std::borrow::Cow<'static, str> {
+                ::std::borrow::Cow::Borrowed(concat!(module_path!(), "::", stringify!($name)))
+            }
+
+            fn json_schema(
+                generator: &mut $crate::id::__private::schemars::SchemaGenerator,
+            ) -> $crate::id::__private::schemars::Schema {
+                <u32 as $crate::id::__private::schemars::JsonSchema>::json_schema(generator)
+            }
+        }
+    };
+}
+
+/// No `schemars` feature: nothing to add.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(not(feature = "schemars"))]
+macro_rules! __define_id_schemars {
+    ($name:ident) => {};
+}
+
 /// Defines a typed `u32` ID with a display prefix, such as `inst#3`.
+///
+/// With the `serde` feature of sc-core the ID is serialized as its `u32`. With the
+/// `schemars` feature it also has a `JsonSchema`. This holds in any crate that uses the
+/// macro, which needs no `serde` or `schemars` dependency of its own.
 ///
 /// ```
 /// sc_core::define_id!(
@@ -16,10 +99,11 @@ macro_rules! define_id {
     ($(#[$meta:meta])* $name:ident, $prefix:literal) => {
         $(#[$meta])*
         #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
-        #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-        #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
         #[repr(transparent)]
         pub struct $name(u32);
+
+        $crate::__define_id_serde!($name);
+        $crate::__define_id_schemars!($name);
 
         impl $name {
             /// Wraps a raw index.
