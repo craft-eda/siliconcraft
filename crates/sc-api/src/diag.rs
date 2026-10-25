@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use sc_core::geom::Point;
-use sc_core::id::{InstId, ModuleId, NetId, PinId};
+use sc_core::id::{Epoch, InstId, ModuleId, NetId, PinId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -61,6 +61,17 @@ pub enum ObjRef {
     Pin(PinId),
 }
 
+impl std::fmt::Display for ObjRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Module(id) => id.fmt(f),
+            Self::Inst(id) => id.fmt(f),
+            Self::Net(id) => id.fmt(f),
+            Self::Pin(id) => id.fmt(f),
+        }
+    }
+}
+
 /// Where a diagnostic applies.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
 pub enum Location {
@@ -103,7 +114,7 @@ pub struct Diagnostic {
     /// The step path that raised it, if known.
     pub step: Option<String>,
     /// The epoch it refers to, if any.
-    pub epoch: Option<u64>,
+    pub epoch: Option<Epoch>,
     /// Where it applies.
     pub locations: Vec<Location>,
     /// Extra structured data.
@@ -170,7 +181,7 @@ impl Diagnostic {
 mod tests {
     use super::*;
     use sc_core::geom::Point;
-    use sc_core::id::InstId;
+    use sc_core::id::{InstId, NetId};
 
     #[test]
     fn diagnostic_json_roundtrip() {
@@ -186,6 +197,16 @@ mod tests {
         let json = serde_json::to_string(&d).unwrap();
         let back: Diagnostic = serde_json::from_str(&json).unwrap();
         assert_eq!(d, back);
+    }
+
+    #[test]
+    fn epoch_roundtrip_and_obj_display() {
+        let mut d = Diagnostic::error(Code::new("DB0001"), "x");
+        d.epoch = Some(Epoch(7));
+        let back: Diagnostic = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+        assert_eq!(back.epoch, Some(Epoch(7)));
+        assert_eq!(ObjRef::Inst(InstId::new(1)).to_string(), "inst#1");
+        assert_eq!(ObjRef::Net(NetId::new(2)).to_string(), "net#2");
     }
 
     #[test]

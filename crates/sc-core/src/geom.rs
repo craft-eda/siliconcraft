@@ -54,6 +54,11 @@ impl Rect {
     }
 
     /// Area in square DBU.
+    ///
+    /// Width and height are each at most `2^32 - 1`, so the product can exceed `i64`
+    /// for rectangles wider and taller than about `3e9` DBU on both sides; such a rect
+    /// overflows (panics in debug builds, wraps in release). Real dies stay far below
+    /// this limit.
     #[must_use]
     pub fn area(&self) -> i64 {
         self.width() * self.height()

@@ -92,7 +92,8 @@ impl DbuPerMicron {
         }
     }
 
-    /// Converts microns to DBU. The value must be an exact multiple of one DBU.
+    /// Converts microns to DBU. The value must be an exact multiple of one DBU, up to a
+    /// tolerance of `1e-9 * dbu_per_micron` DBU that absorbs floating-point error.
     ///
     /// # Errors
     /// Returns [`UnitError::Overflow`] when the result does not fit in `i32`, and

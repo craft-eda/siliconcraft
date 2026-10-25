@@ -82,6 +82,13 @@ define_id!(
     RowId, "row"
 );
 
+/// The version number of a published design. Every commit, undo and redo publishes a new,
+/// strictly higher epoch, so an epoch never names two different contents.
+#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub struct Epoch(pub u64);
+
 /// An ID with a generation tag, for IDs that leave the process.
 ///
 /// A stale ID fails the generation check instead of naming another object.
