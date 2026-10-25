@@ -27,6 +27,23 @@ pub(crate) const CODE_DUPLICATE: Code = Code::new("APP0011");
 /// A command declares an input or output that is not a path parameter.
 pub(crate) const IO_PARAM: Code = Code::new("APP0012");
 
+/// A flow file cannot be read.
+pub(crate) const FLOW_READ: Code = Code::new("APP0101");
+/// A step path is not valid.
+pub(crate) const STEP_PATH: Code = Code::new("APP0102");
+/// A step path is used twice.
+pub(crate) const STEP_DUPLICATE: Code = Code::new("APP0103");
+/// A step or hook names an unknown command.
+pub(crate) const STEP_COMMAND: Code = Code::new("APP0104");
+/// A step's `after` names no earlier step.
+pub(crate) const STEP_AFTER: Code = Code::new("APP0105");
+/// A flow cannot be written as TOML.
+pub(crate) const FLOW_WRITE: Code = Code::new("APP0106");
+/// `--from` or `--to` names an unknown step.
+pub(crate) const SELECT_UNKNOWN: Code = Code::new("APP0107");
+/// `--from` and `--to` select no step.
+pub(crate) const SELECT_EMPTY: Code = Code::new("APP0108");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -88,6 +105,46 @@ pub const CODES: &[CodeInfo] = &[
         code: IO_PARAM,
         summary: "a command declares an input or output that is not a path parameter",
         explanation: "A command lists a name in its `inputs` or `outputs` that is no top-level parameter, or whose type is not a string, an optional string or a list of strings. Fix the list or the parameter type. Severity: error.",
+    },
+    CodeInfo {
+        code: FLOW_READ,
+        summary: "flow file cannot be read",
+        explanation: "The flow file has a TOML syntax error, does not match the flow schema (a missing or unknown field, or a value of the wrong type), or holds a TOML date or time in the params of a step or hook. Dates and times are only allowed in knobs. Fix the file at the reported place. Severity: error.",
+    },
+    CodeInfo {
+        code: STEP_PATH,
+        summary: "step path is not valid",
+        explanation: "A step path must be one or more dot-separated segments of lower-case letters, digits and underscores, each starting with a letter. The path names a directory in the run directory, so it cannot hold anything else. Rename the step. Severity: error.",
+    },
+    CodeInfo {
+        code: STEP_DUPLICATE,
+        summary: "step path used twice",
+        explanation: "Two steps of a flow have the same path. Each step needs its own path. Rename one of them. Severity: error.",
+    },
+    CodeInfo {
+        code: STEP_COMMAND,
+        summary: "a step or hook names an unknown command",
+        explanation: "The `command` of a step or of a command hook is not registered. Check the spelling, or list the commands with `sc help`. Severity: error.",
+    },
+    CodeInfo {
+        code: STEP_AFTER,
+        summary: "`after` names no earlier step",
+        explanation: "The `after` field of a step must name a step that comes earlier in the file. A flow is a tree, and file order is the run order. Fix the name or move the step. Severity: error.",
+    },
+    CodeInfo {
+        code: FLOW_WRITE,
+        summary: "flow cannot be written as TOML",
+        explanation: "A param of a step or hook holds `null`, or a number TOML cannot hold. TOML has no null. Omit the key instead. Severity: error.",
+    },
+    CodeInfo {
+        code: SELECT_UNKNOWN,
+        summary: "`--from` or `--to` names an unknown step",
+        explanation: "The step given to `--from` or `--to` is not a step of the flow. Check the step paths in the flow file. Severity: error.",
+    },
+    CodeInfo {
+        code: SELECT_EMPTY,
+        summary: "`--from` and `--to` select no step",
+        explanation: "No step lies on the input chain of `--to` and also at or below `--from`. Pick a `--from` that is on the chain of `--to`. Severity: error.",
     },
 ];
 
