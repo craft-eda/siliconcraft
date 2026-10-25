@@ -10,6 +10,7 @@ mod docs;
 mod fuzz;
 mod labels;
 mod layers;
+mod lints;
 mod runner;
 
 use std::path::PathBuf;
