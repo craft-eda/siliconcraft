@@ -715,10 +715,14 @@ mod tests {
         let name = m.find("| `name` |").unwrap_or(usize::MAX);
         let arcs = m.find("| `arcs` |").unwrap_or(0);
         assert!(name < arcs);
-        assert!(page.contains("`[u32; 2]`") || page.contains("[u32; 2]"));
+        assert!(
+            page.contains("| `ands` | `[[u32; 2]]` | The two input literals of each and-node. |")
+        );
         assert!(page.contains("| `bits` | `u64` |"));
         assert!(page.contains("Fields of `Function::TruthTable`"));
-        assert!(page.contains("| `Aig(Aig)` |") || page.contains("Aig(Aig)"));
-        assert!(page.contains("State(u8)"));
+        assert!(page.contains(
+            "| `Aig(Aig)` | An and-inverter graph, for functions with more than 6 variables. |"
+        ));
+        assert!(page.contains("| `State(u8)` | A state variable of a sequential cell."));
     }
 }

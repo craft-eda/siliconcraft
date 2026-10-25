@@ -57,7 +57,7 @@ enum Command {
     /// Show build-cache statistics.
     Cache {
         /// Delete the cargo target directory. sccache refills it quickly.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "gcroots")]
         clean_target: bool,
         /// Build the fetched libraries with out-links under
         /// `~/.cache/siliconcraft/gcroots`, so nix garbage collection keeps them.
@@ -98,4 +98,16 @@ fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .map_or_else(|| PathBuf::from("."), PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_modes_conflict() {
+        assert!(Cli::try_parse_from(["xtask", "cache", "--gcroots", "--clean-target"]).is_err());
+        assert!(Cli::try_parse_from(["xtask", "cache", "--gcroots"]).is_ok());
+        assert!(Cli::try_parse_from(["xtask", "cache", "--clean-target"]).is_ok());
+    }
 }
