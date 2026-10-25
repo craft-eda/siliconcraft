@@ -45,6 +45,7 @@ impl Csr {
     {
         let mut offsets = vec![0u32; rows + 1];
         for (r, _) in pairs() {
+            assert!(r < rows, "row {r} is out of range for {rows} rows");
             offsets[r + 1] += 1;
         }
         for i in 0..rows {
@@ -106,7 +107,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "index out of bounds")]
+    #[should_panic(expected = "row 2 is out of range for 2 rows")]
     fn row_out_of_range_panics() {
         let pairs = [(2, pin(0))];
         let _ = Csr::from_pairs(2, || pairs.iter().copied());

@@ -141,8 +141,9 @@ fn col_eq_live<T: Clone + PartialEq>(a: &Column<T>, b: &Column<T>, alive: &Colum
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tables::MasterRef;
-    use sc_core::id::LibCellId;
+    use crate::tables::{MasterRef, PlaceStatus};
+    use sc_core::geom::{Orient, Point};
+    use sc_core::id::{InstId, LibCellId, ModuleId, NetId, PinId};
 
     fn intern(d: &mut Design, s: &str) -> NameId {
         NameId::new(d.names.push(Arc::from(s)))
@@ -245,10 +246,6 @@ mod tests {
         dead_b.names.set(2, Arc::from("other"));
         assert!(dead_a.content_eq(&dead_b));
     }
-    use crate::tables::PlaceStatus;
-    use sc_core::geom::{Orient, Point};
-    use sc_core::id::{InstId, ModuleId, NetId, PinId};
-
     type Edit = Box<dyn Fn(&mut Design)>;
 
     /// The sample plus a placement row and a second module.
