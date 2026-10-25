@@ -22,6 +22,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Compiled library | The immutable binary library produced by `sc lib build` from Liberty and LEF, identified by an input hash. Any change to lib-build output bytes requires a format-version bump. File extension `.sclib`. | `db::lib` |
 | `config.local` | The non-semantic knob values of a run. Not hashed. | |
 | `config.lock` | The semantic knob values of a run, hashed and recorded in each checkpoint. | |
+| Context | The state a command runs with: the database plus an environment of resolved knobs, job, step path, seed and event buffer. | `kernel::Ctx` |
 | Database unit (DBU) | The integer unit of length in the database. All stored coordinates are integer DBU. | `core::Dbu` |
 | Determinism opt-out | A semantic knob that lets one kernel give up the determinism guarantee. `--hermetic` rejects it. | `api::knob::KnobClass` |
 | Deterministic sink | An output with no wall-clock time, progress or host data: `events.jsonl`, `metrics.parquet` and `report/`. | |

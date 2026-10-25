@@ -20,8 +20,11 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BACKEND,
         summary: "requested backend not available",
-        explanation: "Reported by backend selection when the requested backend is not built in \
-                      or has no device on this machine. Choose another backend, or use `cpu`.",
+        explanation: "Reported by backend selection when the backend named by the \
+                      `kernel.backend.<kernel>` knob is not built in or has no device on this \
+                      machine. A warning means the kernel fell back to `cpu`. An error means \
+                      `--hermetic` forbids the fallback, or the kernel has no `cpu` backend. \
+                      Choose another backend, or use `cpu`.",
     },
     CodeInfo {
         code: BUDGET,

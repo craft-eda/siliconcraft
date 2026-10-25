@@ -17,9 +17,11 @@
 //! - Count work in work units with [`Job::charge`] at serial points, never in wall-clock
 //!   time.
 
+pub mod backend;
 pub mod codes;
 pub mod commit;
 pub mod csr;
+pub mod ctx;
 pub mod fixed;
 pub mod job;
 pub mod map;
@@ -30,10 +32,13 @@ pub mod scan;
 pub mod sort;
 #[cfg(test)]
 mod testing;
+pub mod view;
 
+pub use backend::{Backend, backend_knob, opt_out_knob, select_backend};
 pub use codes::CODES;
 pub use commit::{CommitKey, Round, commit_round};
 pub use csr::{Csr, csr_from_pairs};
+pub use ctx::{Ctx, Env};
 pub use fixed::{FixedAccum, FixedScale, fixed_add, round_dbu};
 pub use job::{Job, Progress, guard};
 pub use map::try_map;
@@ -43,3 +48,4 @@ pub use rng::{Rng, philox4x32_10};
 pub use sc_api::event::TaskKey;
 pub use scan::exclusive_scan;
 pub use sort::{sort_by, sort_by_key};
+pub use view::{Chunked, View};
