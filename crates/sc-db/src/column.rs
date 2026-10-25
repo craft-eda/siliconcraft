@@ -75,8 +75,15 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
     }
 
     /// Appends a row and returns its row number.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the column already has `u32::MAX` rows.
     pub fn push(&mut self, v: T) -> u32 {
         let row = self.len;
+        let Some(new_len) = row.checked_add(1) else {
+            panic!("column is full: row numbers are limited to u32");
+        };
         let top = Arc::make_mut(&mut self.top);
         if (row as usize).is_multiple_of(CHUNK) {
             // The last chunk is full (or there is none): start a new one.
@@ -92,7 +99,7 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
         {
             Arc::make_mut(chunk).push(v);
         }
-        self.len += 1;
+        self.len = new_len;
         row
     }
 
@@ -248,6 +255,14 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "column is full")]
+    fn push_past_u32_max_panics() {
+        let mut c: Column<(), 65_536, 1_024> = Column::new();
+        c.len = u32::MAX;
+        c.push(());
+    }
+
+    #[test]
     fn replace_chunk_checks_length() {
         let mut c: Column<u32, 4, 2> = Column::new();
         for i in 0..6u32 {
@@ -297,9 +312,9 @@ mod tests {
 
     fn simple_op() -> impl Strategy<Value = Op> {
         prop_oneof![
-            any::<u32>().prop_map(Op::Push),
-            (any::<usize>(), any::<u32>()).prop_map(|(i, v)| Op::Set(i, v)),
-            any::<usize>().prop_map(Op::Truncate),
+            10 => any::<u32>().prop_map(Op::Push),
+            2 => (any::<usize>(), any::<u32>()).prop_map(|(i, v)| Op::Set(i, v)),
+            1 => any::<usize>().prop_map(Op::Truncate),
         ]
     }
 
@@ -327,7 +342,8 @@ mod tests {
                 }
             }
             Op::Truncate(n) => {
-                let n = n % (model.len() + 1);
+                // Remove only a few rows so columns stay long.
+                let n = model.len() - (n % 5).min(model.len());
                 col.truncate(u32::try_from(n).unwrap());
                 model.truncate(n);
             }
@@ -346,7 +362,10 @@ mod tests {
 
     proptest! {
         #[test]
-        fn small_column_matches_vec(ops in proptest::collection::vec(op(), 0..200)) {
+        fn small_column_matches_vec(rest in proptest::collection::vec(op(), 0..170)) {
+            // 30 leading pushes guarantee 8 chunks and 4 directory nodes (4 rows per
+            // chunk, 2 chunks per node), so chunk and directory boundaries are crossed.
+            let ops: Vec<Op> = (0..30).map(Op::Push).chain(rest).collect();
             let mut col = Col::new();
             let mut model: Vec<u32> = Vec::new();
             for o in &ops {
