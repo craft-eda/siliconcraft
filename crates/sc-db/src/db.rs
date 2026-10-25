@@ -204,6 +204,13 @@ impl Db {
         epoch
     }
 
+    /// Replaces the design with a compacted one, clears the history and publishes it.
+    pub(crate) fn install_compacted(&mut self, design: Design) -> Epoch {
+        self.history.clear();
+        self.applied = 0;
+        self.publish(design)
+    }
+
     fn next_epoch(&mut self) -> Epoch {
         self.last_epoch += 1;
         Epoch(self.last_epoch)

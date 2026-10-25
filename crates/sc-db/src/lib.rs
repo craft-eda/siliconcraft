@@ -2,10 +2,12 @@
 //! the undo journal.
 
 pub mod column;
+pub mod compact;
 pub mod csr;
 pub mod db;
 pub mod design;
 pub mod error;
+pub mod r#gen;
 pub mod journal;
 pub mod tables;
 pub mod txn;
