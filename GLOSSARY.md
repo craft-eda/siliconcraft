@@ -15,12 +15,12 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Backend | An implementation of a kernel for one execution target: `cpu` (Rust reference), `cxx` (C/C++ via FFI), `gpu` or `tt` (Tenstorrent TT-Metalium). | `kernel::Backend` |
 | Bit IR | The bit-level generic logic representation: AIG/XAG logic plus generic sequential elements (flop, latch, clock gate). | `synth::bit` |
 | Building block | A kernel function whose result does not depend on the thread count. Engines use only these for parallel work. | `kernel::try_map`, `kernel::tree_reduce` |
-| Cell family | Library cells with the same logic function and pin map that differ in drive strength or threshold voltage. Sizing moves a cell within its family. Cells that can swap in place without moving also share a footprint class. | `db::lib::Family` |
+| Cell family | Library cells with the same logic function and pin map that differ in drive strength or threshold voltage. Sizing moves a cell within its family. Cells that can swap in place without moving also share a footprint class. | `db::library::Family` |
 | Checkpoint | A canonical, hashed, versioned serialisation of the design database at one epoch. | `db::checkpoint` |
 | Checkpoint hash | The input hash of a checkpoint over its input checkpoint hash, the step's command and step path, the schema version and the step's resolved semantic knobs, but not the tool version. | `db::checkpoint::CheckpointHash` |
 | Chunk | A fixed-size column block of 64 Ki rows, shared between snapshots behind `Arc`. Chunks are internal to columns. A checkpoint stores and hashes each chunk separately. | `db::Column` |
 | Command | A registered operation with typed parameters and output. It is either a query (read-only) or a mutation (one journal group). | `api::Command` |
-| Compiled library | The immutable binary library produced by `sc lib build` from Liberty and LEF, identified by an input hash. Any change to lib-build output bytes requires a format-version bump. File extension `.sclib`. | `db::lib` |
+| Compiled library | The immutable binary library produced by `sc lib build` from Liberty and LEF, identified by an input hash. Any change to lib-build output bytes requires a format-version bump. File extension `.sclib`. | `db::library` |
 | `config.local` | The non-semantic knob values of a run. Not hashed. | |
 | `config.lock` | The semantic knob values of a run, hashed and recorded in each checkpoint. | |
 | Context | The state a command runs with: the database plus an environment of resolved knobs, job, step path, seed and event buffer. | `kernel::Ctx` |
@@ -31,12 +31,12 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Dirty set | The database records (IDs) and die regions changed by a journal group. Incremental engines and the renderer consume it. | `db::Dirty` |
 | Epoch | The version number published by each commit. Snapshots are identified by epoch. | `db::Epoch` |
 | Event | A record in `events.jsonl`: a step start, a diagnostic or a step end, ordered by step, task key and sequence number. | `api::event::Event` |
-| Fitted delay model | A per-arc linear delay `d = a + b·h`, with `h` the electrical effort (load over input capacitance), fitted at lib build and used for fast estimation. | `db::lib` |
+| Fitted delay model | A per-arc linear delay `d = a + b·h`, with `h` the electrical effort (load over input capacitance), fitted at lib build and used for fast estimation. | `db::library` |
 | Fix-it | A machine-applicable suggestion attached to a diagnostic, expressed as a command with parameters. | `api::diag::FixIt` |
 | Fixed-point scale | The declared number of fractional bits used to turn floats into integers, so sums do not depend on order. | `kernel::FixedScale` |
 | Flow | A directed acyclic graph of steps. | `app::Flow` |
 | Flow file | The TOML file that defines a flow. | |
-| Footprint class | Cells with the same footprint and pin positions, so one can replace another in place (Liberty `cell_footprint`). | `db::lib::Footprint` |
+| Footprint class | Cells with the same footprint and pin positions, so one can replace another in place (Liberty `cell_footprint`). | `db::library::Footprint` |
 | Generation tag | A counter attached to IDs that leave the process (Python, RPC, events), so a stale ID fails instead of naming another object. | `core::GenId` |
 | Grain | The default leaf size of a parallel reduction (4096 items), a data partition that does not depend on the thread count. | `kernel::GRAIN` |
 | Hermetic mode | `--hermetic`: a run that rejects determinism opt-outs and Python hooks, and where a backend fallback becomes the error `KRN0001`. Used in CI and Bazel. | |
@@ -68,7 +68,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Stability tier | Whether a knob or command is `stable` or `experimental`. | |
 | Step | A node in a flow: a command, knob overrides and an enable switch, with checkpoint inputs and outputs. | `app::Step` |
 | Step path | The dotted name of a step, such as `place.global.initial`. | |
-| Synthetic library | A library made from a Bookshelf input: geometry only, unit delays. | `db::lib` |
+| Synthetic library | A library made from a Bookshelf input: geometry only, unit delays. | `db::library` |
 | Task key | The stable key of a parallel work item, used for ordering and random streams. | `api::event::TaskKey` (re-exported as `kernel::TaskKey`) |
 | Tombstone | The marker left in a table row when an object is deleted. IDs are never reused. | |
 | Transaction (Txn) | The writer's pending set of changes. Committing it publishes a new epoch and one journal group. | `db::Txn` |
