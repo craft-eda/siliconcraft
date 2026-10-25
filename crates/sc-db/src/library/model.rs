@@ -450,6 +450,26 @@ pub struct FittedDelay {
 }
 
 /// One fit `d = a + b * h`.
+///
+/// The model is the linear form of logical effort, `d = p + g * h` (Sutherland, Sproull and
+/// Harris, "Logical Effort: Designing Fast CMOS Circuits", 1999), with the process time
+/// constant folded in: `d = a + b * h`, where `a` (ps) plays the role of `tau * p` and `b` (ps)
+/// of `tau * g`. `h = C_load / C_in`, with `C_in` the `cap_ff` of the arc's `from` pin. For each
+/// of `cell_rise` and `cell_fall` separately, every table point `(slew_i, load_j, d_ij)` gives
+/// one sample `(h_j, d_ij)`; the slew axis is not a regressor, so its spread shows up in
+/// `rms_ps`. Ordinary least squares over the `n` samples:
+///
+/// ```text
+/// h_mean = sum(h) / n,  d_mean = sum(d) / n
+/// b = sum((h - h_mean) * (d - d_mean)) / sum((h - h_mean)^2)
+/// a = d_mean - b * h_mean
+/// rms = sqrt(sum((d - a - b * h)^2) / n)
+/// ```
+///
+/// With one distinct load, `b = 0` and `a = d_mean` (lib build warning `LB0009`). With
+/// `C_in <= 0` there is no fit (`LB0010`). A constant table, a table without a load axis or a
+/// missing `cell_rise` or `cell_fall` also gives no fit, with note `LB0027`. Sums run in table
+/// order, so the result is deterministic.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
 pub struct Fit {
     /// Intercept in ps (parasitic delay).

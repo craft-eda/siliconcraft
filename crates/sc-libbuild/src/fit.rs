@@ -13,15 +13,15 @@
 //!   the arc reports a folded `LB0009` warning.
 //! - `C_in <= 0` (zero input capacitance): no fit, folded `LB0010` warning.
 //! - A constant table, a table without a `LoadFf` axis, or a missing `cell_rise` or
-//!   `cell_fall`: no fit (`fit == None`). The arc has no load dependence to fit, so this is
-//!   a documented outcome and not a diagnostic.
+//!   `cell_fall`: no fit (`fit == None`) and a folded `LB0027` note that names the reason.
 //! - Arc kinds other than `Combinational`, `RisingEdge`, `FallingEdge`, `ThreeStateEnable`,
 //!   `ThreeStateDisable`, `Clear` and `Preset` (checks, pulse width) are not fitted.
-//! - A fit with a non-finite value is `LB0007`.
+//! - A fit with a non-finite value, or a malformed table, is `LB0007`.
+//! - An arc whose `from` pin index is out of range is `LB0025`.
 
 use sc_db::library::{Arc, ArcKind, Fit, FittedDelay, Master, Table, TableVar};
 
-use crate::codes::{LB0007, LB0009, LB0010};
+use crate::codes::{LB0007, LB0009, LB0010, LB0025, LB0027};
 use crate::ctx::Ctx;
 
 /// The index of the `LoadFf` axis of `t` (1 or 2), if it has exactly one.
@@ -54,11 +54,12 @@ fn loads(t: &Table) -> Option<&[f64]> {
 /// rms = sqrt(sum((d - a - b * h)^2) / n)
 /// ```
 ///
-/// When `sum((h - h_mean)^2) == 0` (one load point), `b = 0` and `a = d_mean`. Sums run in
-/// table order, so the result is deterministic.
+/// With one distinct load (a load axis with one point; load axes are strictly increasing),
+/// `b = 0` and `a = d_mean`. Sums run in table order, so the result is deterministic.
 ///
 /// Returns `None` when `c_in_ff <= 0`, when `t` has no single `LoadFf` axis (including a
-/// constant table), when `t` is malformed, or when a result is not finite.
+/// constant table), when `t` is malformed (an axis is empty or `values` has the wrong
+/// length), or when a result is not finite.
 #[must_use]
 #[allow(
     clippy::many_single_char_names,
@@ -71,7 +72,12 @@ pub(crate) fn fit_table(t: &Table, c_in_ff: f64) -> Option<Fit> {
     let axis = load_axis(t)?;
     let n_1 = t.index_1.len();
     let n_2 = t.index_2.len().max(1);
-    if t.values.len() != n_1 * n_2 || t.values.is_empty() {
+    let axis_ok = if axis == 1 {
+        n_1 > 0
+    } else {
+        n_1 > 0 && !t.index_2.is_empty()
+    };
+    if !axis_ok || t.values.len() != n_1 * n_2 {
         return None;
     }
     // Sample h of value `k` in row-major order.
@@ -98,8 +104,11 @@ pub(crate) fn fit_table(t: &Table, c_in_ff: f64) -> Option<Fit> {
         sxx += dh * dh;
         sxy += dh * (d - dm);
     }
-    let b = if sxx == 0.0 { 0.0 } else { sxy / sxx };
-    let a = dm - b * hm;
+    // Structural test: load axes are strictly increasing, so one load point means one
+    // distinct load, and the slope is exactly 0.
+    let one_load = if axis == 1 { n_1 == 1 } else { n_2 == 1 };
+    let b = if one_load { 0.0 } else { sxy / sxx };
+    let a = if one_load { dm } else { dm - b * hm };
     let mut sr = 0.0;
     for (k, d) in t.values.iter().enumerate() {
         let r = d - a - b * h_of(k);
@@ -131,36 +140,95 @@ fn is_fitted_kind(k: ArcKind) -> bool {
     )
 }
 
-/// Fits one arc. `None` for the documented no-fit outcomes in the module comment.
-fn fit_arc(arc: &Arc, c_in_ff: f64, ctx: &mut Ctx) -> Option<FittedDelay> {
+/// Names an arc in a message.
+struct Name<'a> {
+    cell: &'a str,
+    from: &'a str,
+    to: &'a str,
+}
+
+impl std::fmt::Display for Name<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "cell {}, arc {} -> {}", self.cell, self.from, self.to)
+    }
+}
+
+/// Reports an arc without a fit (note `LB0027`, folded per reason).
+fn no_fit(ctx: &mut Ctx, key: &str, why: &str, name: &Name<'_>) {
+    ctx.fold(
+        LB0027,
+        key,
+        &format!("no delay fit ({name}, first of its kind): {why}"),
+        None,
+    );
+}
+
+/// Fits one arc. `None` for the no-fit outcomes in the module comment; each reports why,
+/// except an arc kind that is never fitted.
+fn fit_arc(arc: &Arc, c_in_ff: f64, name: &Name<'_>, ctx: &mut Ctx) -> Option<FittedDelay> {
     if !is_fitted_kind(arc.kind) {
         return None;
     }
-    let rise_t = arc.tables.cell_rise.as_ref()?;
-    let fall_t = arc.tables.cell_fall.as_ref()?;
-    let (rl, fl) = (loads(rise_t)?, loads(fall_t)?);
+    let (rise_t, fall_t) = match (&arc.tables.cell_rise, &arc.tables.cell_fall) {
+        (Some(r), Some(f)) => (r, f),
+        (None, None) => {
+            no_fit(
+                ctx,
+                "no tables",
+                "the arc has neither cell_rise nor cell_fall",
+                name,
+            );
+            return None;
+        }
+        _ => {
+            no_fit(
+                ctx,
+                "one table",
+                "the arc has only one of cell_rise and cell_fall",
+                name,
+            );
+            return None;
+        }
+    };
+    let (Some(rl), Some(fl)) = (loads(rise_t), loads(fall_t)) else {
+        no_fit(
+            ctx,
+            "no load axis",
+            "a delay table is constant or does not have exactly one load axis",
+            name,
+        );
+        return None;
+    };
     if c_in_ff.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         ctx.fold(
             LB0010,
             "fit input cap",
-            "no delay fit: the input pin of the arc has no capacitance or zero capacitance",
+            &format!(
+                "no delay fit ({name}, first of its kind): the input pin has no capacitance or zero capacitance"
+            ),
             None,
         );
         return None;
     }
-    if rl.len() < 2 || fl.len() < 2 {
-        ctx.fold(
-            LB0009,
-            "fit one load point",
-            "delay fit is degenerate: a table has one load point, so the slope is 0",
-            None,
-        );
+    for (edge, l) in [("cell_rise", rl), ("cell_fall", fl)] {
+        if l.len() == 1 {
+            ctx.fold(
+                LB0009,
+                &format!("fit one load point {edge}"),
+                &format!(
+                    "delay fit is degenerate ({name}, first of its kind): {edge} has one load point, so the slope is 0"
+                ),
+                None,
+            );
+        }
     }
     let (Some(rise), Some(fall)) = (fit_table(rise_t, c_in_ff), fit_table(fall_t, c_in_ff)) else {
         ctx.fold(
             LB0007,
             "fit not finite",
-            "delay fit is not finite or its table is malformed",
+            &format!(
+                "no delay fit ({name}, first of its kind): a result is not finite or a table is malformed"
+            ),
             None,
         );
         return None;
@@ -170,13 +238,30 @@ fn fit_arc(arc: &Arc, c_in_ff: f64, ctx: &mut Ctx) -> Option<FittedDelay> {
 
 /// Sets `arc.fit` for every arc of `masters`. See the module comment for the outcomes.
 ///
-/// `C_in` is the `cap_ff` of the arc's `from` pin.
+/// `C_in` is the `cap_ff` of the arc's `from` pin. An out-of-range `from` is `LB0025`.
 pub(crate) fn apply(masters: &mut [Master], ctx: &mut Ctx) {
     for m in masters {
-        let caps: Vec<f64> = m.pins.iter().map(|p| p.cap_ff).collect();
+        let pins: Vec<(String, f64)> = m.pins.iter().map(|p| (p.name.clone(), p.cap_ff)).collect();
         for arc in &mut m.arcs {
-            let c_in = caps.get(usize::from(arc.from)).copied().unwrap_or(0.0);
-            arc.fit = fit_arc(arc, c_in, ctx);
+            let name_of = |i: u16| pins.get(usize::from(i)).map_or("?", |p| p.0.as_str());
+            let name = Name {
+                cell: &m.name,
+                from: name_of(arc.from),
+                to: name_of(arc.to),
+            };
+            let Some((_, c_in)) = pins.get(usize::from(arc.from)) else {
+                ctx.emit(
+                    LB0025,
+                    format!(
+                        "{name}: the arc's source pin index {} is out of range",
+                        arc.from
+                    ),
+                    None,
+                );
+                arc.fit = None;
+                continue;
+            };
+            arc.fit = fit_arc(arc, *c_in, &name, ctx);
         }
     }
 }
@@ -203,6 +288,8 @@ mod tests {
             values,
         }
     }
+
+    const EXPECTED_SKY130_CODES: [&str; 1] = ["LB0027"];
 
     const SLEWS: [f64; 3] = [10.0, 20.0, 40.0];
     const LOADS: [f64; 4] = [1.0, 2.0, 4.0, 8.0];
@@ -288,8 +375,17 @@ mod tests {
 
     fn run(arc: &Arc, c_in: f64) -> (Option<FittedDelay>, Vec<Diagnostic>) {
         let mut ctx = Ctx::new();
-        let f = fit_arc(arc, c_in, &mut ctx);
+        let name = Name {
+            cell: "c",
+            from: "A",
+            to: "Y",
+        };
+        let f = fit_arc(arc, c_in, &name, &mut ctx);
         (f, ctx.finish())
+    }
+
+    fn codes(d: &[Diagnostic]) -> Vec<&str> {
+        d.iter().map(|d| d.code.as_str()).collect()
     }
 
     #[test]
@@ -302,8 +398,20 @@ mod tests {
         assert!(near(f.rise.b_ps, 0.0));
         assert!(near(f.rise.a_ps, 12.0));
         assert_eq!(f.rise.points, 3);
-        assert_eq!(d.len(), 1);
-        assert_eq!(d[0].code.as_str(), "LB0009");
+        assert_eq!(codes(&d), ["LB0009", "LB0009"]);
+        assert!(d[0].message.contains("cell_rise") && d[0].message.contains("cell c"));
+        assert!(d[1].message.contains("cell_fall"));
+    }
+
+    #[test]
+    fn single_load_point_inexact_sums_gives_zero_slope() {
+        // 0.0053 / 0.0017 is not exact, and its mean differs from it in the last bit.
+        let t = table(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], &[0.0053], |i, _| {
+            f64::from(u8::try_from(i).unwrap()) * 3.0
+        });
+        let f = fit_table(&t, 0.0017).unwrap();
+        assert_eq!(f.b_ps.to_bits(), 0.0_f64.to_bits());
+        assert!(near(f.a_ps, 9.0), "{f:?}");
     }
 
     #[test]
@@ -311,22 +419,49 @@ mod tests {
         let t = line(|_| 0.0);
         let (f, d) = run(&arc_with(t.clone(), t), 0.0);
         assert!(f.is_none());
-        assert_eq!(d.len(), 1);
-        assert_eq!(d[0].code.as_str(), "LB0010");
+        assert_eq!(codes(&d), ["LB0010"]);
     }
 
-    #[test]
-    fn constant_tables_give_no_fit_and_no_diagnostic() {
-        let c = Table {
+    fn constant() -> Table {
+        Table {
             var_1: None,
             index_1: vec![],
             var_2: None,
             index_2: vec![],
             values: vec![5.0],
-        };
-        let (f, d) = run(&arc_with(c.clone(), c), 2.0);
+        }
+    }
+
+    #[test]
+    fn constant_tables_give_no_fit_and_a_note() {
+        let (f, d) = run(&arc_with(constant(), constant()), 2.0);
         assert!(f.is_none());
-        assert_eq!(d.len(), 0);
+        assert_eq!(codes(&d), ["LB0027"]);
+        assert!(d[0].message.contains("arc A -> Y"));
+    }
+
+    #[test]
+    fn one_edge_table_gives_no_fit_and_a_note() {
+        let mut a = arc_with(line(|_| 0.0), line(|_| 0.0));
+        a.tables.cell_fall = None;
+        let (f, d) = run(&a, 2.0);
+        assert!(f.is_none());
+        assert_eq!(codes(&d), ["LB0027"]);
+    }
+
+    #[test]
+    fn malformed_table_gives_none_and_lb0007() {
+        let bad = Table {
+            var_1: Some(TableVar::InputSlewPs),
+            index_1: vec![1.0],
+            var_2: Some(TableVar::LoadFf),
+            index_2: vec![],
+            values: vec![],
+        };
+        assert!(fit_table(&bad, 2.0).is_none());
+        let (f, d) = run(&arc_with(bad.clone(), bad), 2.0);
+        assert!(f.is_none());
+        assert!(codes(&d).contains(&"LB0007"));
     }
 
     #[test]
@@ -335,7 +470,23 @@ mod tests {
         let mut a = arc_with(t.clone(), t);
         a.kind = ArcKind::SetupRising;
         let (f, d) = run(&a, 2.0);
-        assert!(f.is_none() && d.is_empty());
+        assert!(f.is_none());
+        assert_eq!(d.len(), 0);
+    }
+
+    #[test]
+    fn out_of_range_from_pin_is_an_error() {
+        let t = line(|_| 0.0);
+        let mut m = crate::electrical::tests::sky130().0[0].clone();
+        m.arcs.clear();
+        let mut a = arc_with(t.clone(), t);
+        a.from = 999;
+        m.arcs.push(a);
+        let mut ctx = Ctx::new();
+        apply(std::slice::from_mut(&mut m), &mut ctx);
+        let d = ctx.finish();
+        assert_eq!(codes(&d), ["LB0025"]);
+        assert!(m.arcs[0].fit.is_none());
     }
 
     #[test]
@@ -344,7 +495,6 @@ mod tests {
         let mut ms = ms.clone();
         let mut ctx = Ctx::new();
         apply(&mut ms, &mut ctx);
-        let (mut n, mut rms) = (0, Vec::new());
         for m in &ms {
             for a in m.arcs.iter().filter(|a| a.kind == ArcKind::Combinational) {
                 let f = a
@@ -355,17 +505,13 @@ mod tests {
                     assert!(e.a_ps.is_finite() && e.b_ps.is_finite(), "{}", m.name);
                     assert!(e.b_ps > 0.0, "{}: {e:?}", m.name);
                     assert_eq!(e.points, 49, "{}", m.name);
-                    rms.push(e.rms_ps);
                 }
-                n += 1;
             }
         }
-        rms.sort_by(f64::total_cmp);
-        eprintln!(
-            "fitted combinational arcs {n}, rms median {} max {}; diagnostics {:?}",
-            rms[rms.len() / 2],
-            rms[rms.len() - 1],
-            ctx.finish()
-        );
+        let d = ctx.finish();
+        assert_eq!(codes(&d), EXPECTED_SKY130_CODES, "{d:?}");
+        // The 42 asynchronous clear and preset arcs with one edge table.
+        assert_eq!(d[0].payload["count"], 42);
+        assert!(d[0].message.contains("only one of cell_rise and cell_fall"));
     }
 }
