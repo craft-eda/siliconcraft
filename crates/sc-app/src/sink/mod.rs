@@ -3,8 +3,18 @@
 pub mod jsonl;
 pub mod terminal;
 
+use std::path::Path;
+
 use sc_api::diag::Diagnostic;
 use sc_api::event::{Event, Metric};
+
+/// An `IO0002` error for a file that cannot be created, read or written.
+pub(crate) fn io_error(what: &str, path: &Path, e: &std::io::Error) -> Diagnostic {
+    Diagnostic::error(
+        sc_io::IO0002,
+        format!("cannot {what} `{}`: {e}", path.display()),
+    )
+}
 
 /// Receives the events and metrics of a run, in order.
 pub trait Sink {

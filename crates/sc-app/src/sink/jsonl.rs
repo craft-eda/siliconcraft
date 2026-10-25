@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use sc_api::diag::Diagnostic;
 use sc_api::event::Event;
 
-use super::Sink;
+use super::{Sink, io_error};
 
 /// Writes events as JSON lines. Events hold no wall-clock time or host data, so the file is
 /// the same for the same run.
@@ -15,13 +15,6 @@ use super::Sink;
 pub struct JsonlSink {
     file: File,
     path: PathBuf,
-}
-
-fn io_error(what: &str, path: &Path, e: &std::io::Error) -> Diagnostic {
-    Diagnostic::error(
-        sc_io::IO0002,
-        format!("cannot {what} `{}`: {e}", path.display()),
-    )
 }
 
 impl JsonlSink {
@@ -39,13 +32,20 @@ impl JsonlSink {
     }
 }
 
+/// One event as a JSON line.
+#[allow(
+    clippy::expect_used,
+    reason = "an event holds only strings, numbers and maps with string keys, so it always serialises"
+)]
+fn to_line(e: &Event) -> String {
+    serde_json::to_string(e).expect("an event serialises to JSON")
+}
+
 impl Sink for JsonlSink {
     fn events(&mut self, events: &[Event]) -> Result<(), Diagnostic> {
         let mut text = String::new();
         for e in events {
-            let line = serde_json::to_string(e).map_err(|err| {
-                Diagnostic::error(sc_io::IO0002, format!("cannot serialise an event: {err}"))
-            })?;
+            let line = to_line(e);
             text.push_str(&line);
             text.push('\n');
         }

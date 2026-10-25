@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use sc_api::diag::Diagnostic;
 
 use crate::codes::RUN_DIR_IN_USE;
+use crate::sink::io_error;
 
 /// The entries of a run directory: the name and a one-line purpose.
 pub const LAYOUT: &[(&str, &str)] = &[
@@ -32,18 +33,25 @@ pub struct RunDir {
     root: PathBuf,
 }
 
-fn io_error(what: &str, path: &Path, e: &std::io::Error) -> Diagnostic {
-    Diagnostic::error(
-        sc_io::IO0002,
-        format!("cannot {what} `{}`: {e}", path.display()),
-    )
-}
-
 fn in_use(path: &Path, why: &str) -> Diagnostic {
     Diagnostic::error(
         RUN_DIR_IN_USE,
         format!("run directory `{}` is in use: {why}", path.display()),
     )
+}
+
+/// Claims `root` by creating `checkpoints`, which only one caller can do, then creates `report`.
+fn claim(root: &Path) -> Result<(), Diagnostic> {
+    let checkpoints = root.join("checkpoints");
+    match std::fs::create_dir(&checkpoints) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            return Err(in_use(root, "another run claimed it"));
+        }
+        Err(e) => return Err(io_error("create", &checkpoints, &e)),
+    }
+    let report = root.join("report");
+    std::fs::create_dir(&report).map_err(|e| io_error("create", &report, &e))
 }
 
 impl RunDir {
@@ -52,6 +60,9 @@ impl RunDir {
     /// The parent is created if needed. An existing empty `root` is accepted, so a build
     /// system can create it first. The claim is the creation of `root/checkpoints`, which only
     /// one process can win.
+    ///
+    /// A failure after the claim (for example when `report` cannot be created) leaves the
+    /// directory claimed. Remove it or use another one.
     ///
     /// # Errors
     ///
@@ -72,20 +83,10 @@ impl RunDir {
             }
             Err(e) => return Err(io_error("create", root, &e)),
         }
-        let dir = Self {
+        claim(root)?;
+        Ok(Self {
             root: root.to_path_buf(),
-        };
-        let checkpoints = dir.checkpoints();
-        match std::fs::create_dir(&checkpoints) {
-            Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                return Err(in_use(root, "another run claimed it"));
-            }
-            Err(e) => return Err(io_error("create", &checkpoints, &e)),
-        }
-        let report = dir.report();
-        std::fs::create_dir(&report).map_err(|e| io_error("create", &report, &e))?;
-        Ok(dir)
+        })
     }
 
     /// The run directory.
@@ -179,6 +180,16 @@ mod tests {
             let name = p.file_name().unwrap().to_str().unwrap();
             assert!(LAYOUT.iter().any(|(n, _)| *n == name), "{name}");
         }
+    }
+
+    #[test]
+    fn claim_twice_and_with_existing_checkpoints() {
+        let t = tempfile::tempdir().unwrap();
+        claim(t.path()).unwrap();
+        assert_eq!(claim(t.path()).unwrap_err().code.as_str(), "APP0501");
+        let u = tempfile::tempdir().unwrap();
+        std::fs::create_dir(u.path().join("checkpoints")).unwrap();
+        assert_eq!(claim(u.path()).unwrap_err().code.as_str(), "APP0501");
     }
 
     #[test]

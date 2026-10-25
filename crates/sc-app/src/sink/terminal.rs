@@ -93,12 +93,7 @@ impl TerminalSink {
             })
     }
 
-    fn location(
-        &mut self,
-        severity: Severity,
-        loc: &Location,
-        buf: &mut Vec<u8>,
-    ) -> std::io::Result<()> {
+    fn location(&mut self, loc: &Location, buf: &mut Vec<u8>) -> std::io::Result<()> {
         match loc {
             Location::Object { obj, at } => {
                 write!(buf, "  --> {obj}")?;
@@ -122,8 +117,8 @@ impl TerminalSink {
                             && end <= text.len()
                             && text.is_char_boundary(start)
                             && text.is_char_boundary(end);
-                        if let (true, Some(range)) = (fits, widen(text, start, end)) {
-                            draw(buf, severity, color, file, range, src)
+                        if let Some(range) = fits.then(|| widen(text, start, end)).flatten() {
+                            draw(buf, color, file, range, src)
                         } else {
                             let (l, c) = line_col(text.as_bytes(), start);
                             writeln!(buf, "  --> {file}:{l}:{c}")
@@ -144,42 +139,44 @@ impl TerminalSink {
             d.message
         )?;
         for loc in &d.locations {
-            self.location(d.severity, loc, &mut buf)?;
+            self.location(loc, &mut buf)?;
         }
         self.out.write_all(&buf)
     }
 }
 
 /// Cuts a span to the line it starts on, and makes an empty span one character wide, so
-/// ariadne has something to underline. A span at the end of the text covers the last
-/// character. Empty text has nothing to draw.
+/// ariadne has something to underline. An empty span at the end of a line covers the last
+/// character of that line. Returns `None` if there is nothing to draw. The span must lie on
+/// character boundaries; any other span gives `None`.
 fn widen(text: &str, start: usize, end: usize) -> Option<Range<usize>> {
-    let line_end = text[start..].find('\n').map_or(text.len(), |i| start + i);
+    let rest = text.get(start..)?;
+    let line_end = rest.find('\n').map_or(text.len(), |i| start + i);
     let end = end.min(line_end);
     if start != end {
         return Some(start..end);
     }
-    if let Some(c) = text[start..].chars().next() {
-        return Some(start..start + c.len_utf8());
+    match rest.chars().next() {
+        Some(c) if c != '\n' => Some(start..start + c.len_utf8()),
+        _ => {
+            let c = text
+                .get(..start)?
+                .chars()
+                .next_back()
+                .filter(|c| *c != '\n')?;
+            Some(start - c.len_utf8()..start)
+        }
     }
-    let c = text[..start].chars().next_back()?;
-    Some(start - c.len_utf8()..start)
 }
 
 /// Draws one span with ariadne into `buf`.
 fn draw(
     buf: &mut Vec<u8>,
-    severity: Severity,
     color: bool,
     file: &str,
     range: Range<usize>,
     src: &Source<String>,
 ) -> std::io::Result<()> {
-    let kind = match severity {
-        Severity::Error => ReportKind::Error,
-        Severity::Warning => ReportKind::Warning,
-        Severity::Note => ReportKind::Advice,
-    };
     let mut config = Config::default()
         .with_index_type(IndexType::Byte)
         .with_color(color);
@@ -187,8 +184,7 @@ fn draw(
         config = config.with_char_set(ariadne::CharSet::Ascii);
     }
     let id = file.to_owned();
-    let report = Report::build(kind, (id.clone(), range.clone()))
-        .with_message("source location")
+    let report = Report::build(ReportKind::Error, (id.clone(), range.clone()))
         .with_config(config)
         .with_label(
             Label::new((id.clone(), range))
@@ -196,7 +192,12 @@ fn draw(
                 .with_color(Color::Primary),
         )
         .finish();
-    report.write((id, src), buf)
+    let mut full = Vec::new();
+    report.write((id, src), &mut full)?;
+    // The first line is ariadne's own header, which repeats our `error[CODE]: message` line.
+    let body = full.iter().position(|b| *b == b'\n').map_or(0, |i| i + 1);
+    buf.extend_from_slice(&full[body..]);
+    Ok(())
 }
 
 impl Sink for TerminalSink {
@@ -372,6 +373,52 @@ mod tests {
             out.contains(&format!("  --> {missing} bytes 10..14\n")),
             "{out}"
         );
+    }
+
+    #[test]
+    fn terminal_bad_spans_use_fallback() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("u.lib");
+        std::fs::write(&path, "ab\n\u{e9}cd\n").unwrap();
+        let f = path.to_str().unwrap();
+        // past the end
+        let (mut s, b) = sink();
+        s.events(&[span(f, 99, 100)]).unwrap();
+        assert!(
+            b.text().contains(&format!("  --> {f}:3:1\n")),
+            "{}",
+            b.text()
+        );
+        // inside the two-byte character that starts at byte 3
+        let (mut s, b) = sink();
+        s.events(&[span(f, 4, 5)]).unwrap();
+        assert!(
+            b.text().contains(&format!("  --> {f}:2:2\n")),
+            "{}",
+            b.text()
+        );
+    }
+
+    #[test]
+    fn terminal_point_span_is_marked() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("p.lib");
+        std::fs::write(&path, "abc\ndef\n").unwrap();
+        let f = path.to_str().unwrap();
+        // ariadne draws a one-character span as `|`, not `^`
+        for (start, header, line) in [
+            (5, "2:2", " 2 | def"),
+            (3, "1:3", " 1 | abc"),
+            (7, "2:3", " 2 | def"),
+        ] {
+            let (mut s, b) = sink();
+            s.events(&[span(f, start, start)]).unwrap();
+            let out = b.text();
+            assert!(out.contains(&format!(",-[ {f}:{header} ]")), "{out}");
+            assert!(out.contains(line), "{out}");
+            assert!(out.contains("`-- here"), "{out}");
+            assert!(!out.contains("Error"), "{out}");
+        }
     }
 
     #[test]
