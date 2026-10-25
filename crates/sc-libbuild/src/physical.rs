@@ -545,6 +545,7 @@ fn master(
         symmetry: symmetry(&m.symmetry),
         area_um2: None,
         dont_use: false,
+        has_liberty: false,
         liberty_footprint: None,
         pins,
         obstructions,

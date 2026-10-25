@@ -13,7 +13,7 @@ use sc_io::liberty::expr::Expr;
 pub(crate) const TT_MAX_VARS: usize = 6;
 
 /// The most variables [`simulate`] accepts.
-const SIM_MAX_VARS: usize = 16;
+pub(crate) const SIM_MAX_VARS: usize = 16;
 
 /// Truth table words of the first six variables: bit `i` of `MASKS[k]` is bit `k` of `i`.
 const MASKS: [u64; 6] = [

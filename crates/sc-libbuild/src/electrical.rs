@@ -81,6 +81,7 @@ fn cell_electrical(env: &Env<'_>, cell: &Cell, m: &mut Master, ctx: &mut Ctx) {
         );
     }
     m.dont_use = cell.dont_use;
+    m.has_liberty = true;
     m.liberty_footprint.clone_from(&cell.footprint);
 
     let mut names: HashSet<&str> = HashSet::new();

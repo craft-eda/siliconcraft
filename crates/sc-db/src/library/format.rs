@@ -14,7 +14,7 @@ use super::model::{
 };
 
 /// The format version. Any change to lib-build output bytes bumps it.
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 
 /// The file magic.
 pub const MAGIC: [u8; 8] = *b"SCLIB\0\0\0";
@@ -657,6 +657,7 @@ mod tests {
             },
             area_um2: Some(3.75),
             dont_use: false,
+            has_liberty: true,
             liberty_footprint: Some("inv".into()),
             pins: vec![
                 pin("A", PinDirection::Input, None),
@@ -806,8 +807,8 @@ mod tests {
         f[..4].copy_from_slice(b"XXXX");
         assert_eq!(decode(&f).unwrap_err(), LibraryError::BadMagic);
         let mut f = good.clone();
-        f[8..12].copy_from_slice(&3u32.to_le_bytes());
-        assert_eq!(decode(&f).unwrap_err(), LibraryError::Version { found: 3 });
+        f[8..12].copy_from_slice(&4u32.to_le_bytes());
+        assert_eq!(decode(&f).unwrap_err(), LibraryError::Version { found: 4 });
         let mut f = good;
         f.push(0);
         assert_eq!(decode(&f).unwrap_err(), LibraryError::NotCanonical);
@@ -1011,11 +1012,11 @@ mod tests {
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "1a50dd3d7629aa7f4782b81416eb7550de028c99fa80cfad64948d21d79f7a75"
+            "564558f05ce54cd3823c603e0bfcc4437c7c9aee4cb2d8c422bd99519969f072"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "90b1059f61e1202350fd48a8a64a937b80ebec141a1638feed107486f31f06b3"
+            "d5b86b5747ee6f1b5951d673cc990ff3f1ff9bdb86a6d51faf9b96cc3777f78e"
         );
     }
 

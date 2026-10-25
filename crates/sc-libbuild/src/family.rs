@@ -7,7 +7,9 @@ use sc_db::library::{
     Family, FnVar, Footprint, Function, Master, MasterPin, PinDirection, PinUse, SeqKind,
 };
 
-use crate::function::simulate;
+use crate::codes::LB0028;
+use crate::ctx::Ctx;
+use crate::function::{SIM_MAX_VARS, simulate};
 
 /// One simulated function: its truth table words, or `None` when the pin has no function.
 type Table = Option<Vec<u64>>;
@@ -57,30 +59,40 @@ fn is_signal(p: &MasterPin) -> bool {
     matches!(p.use_, PinUse::Signal | PinUse::Clock)
 }
 
-/// Whether the Liberty import wrote anything into `m`. A master made from LEF alone (fill and
-/// tap cells) has only its defaults.
-fn has_liberty_data(m: &Master) -> bool {
-    m.area_um2.is_some()
-        || m.liberty_footprint.is_some()
-        || m.seq.is_some()
-        || !m.arcs.is_empty()
-        || m.pins.iter().any(|p| {
-            p.function.is_some()
-                || p.three_state.is_some()
-                || p.cap_ff != 0.0
-                || p.rise_cap_ff.is_some()
-                || p.fall_cap_ff.is_some()
-                || p.max_transition_ps.is_some()
-                || p.max_cap_ff.is_some()
-        })
+/// Why a Liberty master has no cell family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoFamily {
+    /// A signal output has no function (for example a statetable cell).
+    NoFunction,
+    /// The signal inputs plus two state variables are more than 16 variables.
+    TooWide,
+    /// A function uses a variable that is not a signal input or a state variable.
+    OutsideVariable,
 }
 
-/// The family key of `m`. `None` when `m` has no family: no Liberty data, an output without a
-/// function (a statetable cell), or a function that cannot be simulated over the cell's
-/// signal pins and two state variables (more than 16 variables, or a variable outside them).
-fn family_key(m: &Master) -> Option<FamilyKey> {
-    if !has_liberty_data(m) {
-        return None;
+impl NoFamily {
+    fn key(self) -> &'static str {
+        match self {
+            Self::NoFunction => "no function",
+            Self::TooWide => "too wide",
+            Self::OutsideVariable => "outside variable",
+        }
+    }
+
+    fn text(self) -> &'static str {
+        match self {
+            Self::NoFunction => "a signal output has no function",
+            Self::TooWide => "more than 16 function variables",
+            Self::OutsideVariable => "a function uses a variable that is not a signal input",
+        }
+    }
+}
+
+/// The family key of `m`. `Ok(None)` when `m` has no Liberty data; `Err` with the reason when
+/// `m` has Liberty data but no family.
+fn family_key(m: &Master) -> Result<Option<FamilyKey>, NoFamily> {
+    if !m.has_liberty {
+        return Ok(None);
     }
     let mut pins: Vec<(String, u8, u8)> = m
         .pins
@@ -97,16 +109,20 @@ fn family_key(m: &Master) -> Option<FamilyKey> {
     let mut vars: Vec<FnVar> = Vec::new();
     for (i, p) in m.pins.iter().enumerate() {
         if is_signal(p) && matches!(p.direction, PinDirection::Input | PinDirection::Inout) {
-            vars.push(FnVar::Pin(u16::try_from(i).ok()?));
+            vars.push(FnVar::Pin(u16::try_from(i).map_err(|_| NoFamily::TooWide)?));
         }
     }
     vars.push(FnVar::State(0));
     vars.push(FnVar::State(1));
-    let table = |f: &Function| simulate(f, &vars);
+    if vars.len() > SIM_MAX_VARS {
+        return Err(NoFamily::TooWide);
+    }
+    let table = |f: &Function| simulate(f, &vars).ok_or(NoFamily::OutsideVariable);
     let mut outputs = Vec::new();
     for p in &m.pins {
         if is_signal(p) && matches!(p.direction, PinDirection::Output | PinDirection::Inout) {
-            let function = Some(table(p.function.as_ref()?)?);
+            let f = p.function.as_ref().ok_or(NoFamily::NoFunction)?;
+            let function = Some(table(f)?);
             let three_state = match &p.three_state {
                 Some(f) => Some(table(f)?),
                 None => None,
@@ -117,10 +133,10 @@ fn family_key(m: &Master) -> Option<FamilyKey> {
     outputs.sort_by(|a, b| a.0.cmp(&b.0));
     let seq = match &m.seq {
         Some(s) => {
-            let opt = |f: &Option<Function>| -> Option<Table> {
+            let opt = |f: &Option<Function>| -> Result<Table, NoFamily> {
                 match f {
-                    Some(f) => Some(Some(table(f)?)),
-                    None => Some(None),
+                    Some(f) => Ok(Some(table(f)?)),
+                    None => Ok(None),
                 }
             };
             let tables = vec![
@@ -137,7 +153,7 @@ fn family_key(m: &Master) -> Option<FamilyKey> {
         }
         None => None,
     };
-    Some(FamilyKey { pins, outputs, seq })
+    Ok(Some(FamilyKey { pins, outputs, seq }))
 }
 
 fn footprint_key(m: &Master) -> FootprintKey {
@@ -145,7 +161,7 @@ fn footprint_key(m: &Master) -> FootprintKey {
         .pins
         .iter()
         .map(|p| {
-            let shapes = p
+            let mut shapes = p
                 .shapes
                 .iter()
                 .map(|s| {
@@ -155,7 +171,8 @@ fn footprint_key(m: &Master) -> FootprintKey {
                         (s.rect.hi.x, s.rect.hi.y),
                     )
                 })
-                .collect();
+                .collect::<Vec<ShapeKey>>();
+            shapes.sort_unstable();
             (p.name.clone(), shapes)
         })
         .collect();
@@ -167,32 +184,54 @@ fn footprint_key(m: &Master) -> FootprintKey {
     }
 }
 
-/// Sets `family` and `footprint` of every master and returns the groups.
+/// The index of a master as a `LibCellId` value.
+fn cell_id(i: usize) -> u32 {
+    let Ok(i) = u32::try_from(i) else {
+        panic!("a compiled library holds fewer than 2^32 masters");
+    };
+    i
+}
+
+/// Sets `family` and `footprint` of every master and returns the groups, and the Liberty masters
+/// that have no family with the reason.
 ///
 /// Cell families group masters with the same logic function and pin map. Footprint classes
 /// group masters with the same size, site and pin shapes; every master, physical-only ones
 /// included, is in one. Both lists are numbered by the first member's `LibCellId`, and members
 /// ascend. `masters` must be sorted by name, so the `LibCellId` of a master is its index.
-/// Masters past index `u32::MAX` are not visited; a `LibCellId` cannot name them.
-pub(crate) fn assign(masters: &mut [Master]) -> (Vec<Family>, Vec<Footprint>) {
+///
+/// # Panics
+///
+/// Panics when there are 2^32 masters or more.
+pub(crate) fn assign(
+    masters: &mut [Master],
+) -> (Vec<Family>, Vec<Footprint>, Vec<(LibCellId, NoFamily)>) {
     let mut families: Vec<Family> = Vec::new();
     let mut footprints: Vec<Footprint> = Vec::new();
+    let mut skipped: Vec<(LibCellId, NoFamily)> = Vec::new();
     let mut fam_index: HashMap<FamilyKey, FamilyId> = HashMap::new();
     let mut fp_index: HashMap<FootprintKey, FootprintId> = HashMap::new();
-    for (i, m) in (0u32..).zip(masters.iter_mut()) {
-        let cell = LibCellId::new(i);
-        m.family = family_key(m).map(|key| {
-            let next = FamilyId::new(fam_index.len().try_into().unwrap_or(u32::MAX));
-            let f = *fam_index.entry(key).or_insert(next);
-            if f == next {
-                families.push(Family {
-                    members: Vec::new(),
-                });
+    for (i, m) in masters.iter_mut().enumerate() {
+        let cell = LibCellId::new(cell_id(i));
+        m.family = match family_key(m) {
+            Ok(Some(key)) => {
+                let next = FamilyId::new(cell_id(fam_index.len()));
+                let f = *fam_index.entry(key).or_insert(next);
+                if f == next {
+                    families.push(Family {
+                        members: Vec::new(),
+                    });
+                }
+                families[f.index()].members.push(cell);
+                Some(f)
             }
-            families[f.index()].members.push(cell);
-            f
-        });
-        let next = FootprintId::new(fp_index.len().try_into().unwrap_or(u32::MAX));
+            Ok(None) => None,
+            Err(reason) => {
+                skipped.push((cell, reason));
+                None
+            }
+        };
+        let next = FootprintId::new(cell_id(fp_index.len()));
         let f = *fp_index.entry(footprint_key(m)).or_insert(next);
         if f == next {
             footprints.push(Footprint {
@@ -202,7 +241,20 @@ pub(crate) fn assign(masters: &mut [Master]) -> (Vec<Family>, Vec<Footprint>) {
         footprints[f.index()].members.push(cell);
         m.footprint = f;
     }
-    (families, footprints)
+    (families, footprints, skipped)
+}
+
+/// Reports `LB0028`, folded per reason, naming the first master of each reason.
+pub(crate) fn report(masters: &[Master], skipped: &[(LibCellId, NoFamily)], ctx: &mut Ctx) {
+    for &(cell, reason) in skipped {
+        let name = masters.get(cell.index()).map_or("?", |m| m.name.as_str());
+        ctx.fold(
+            LB0028,
+            reason.key(),
+            &format!("cell `{name}` gets no family: {}", reason.text()),
+            None,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -267,6 +319,7 @@ mod tests {
             site: Some(SiteId::new(0)),
             symmetry: Symmetry::default(),
             area_um2: Some(1.0),
+            has_liberty: true,
             dont_use: false,
             liberty_footprint: None,
             pins,
@@ -295,7 +348,7 @@ mod tests {
             gate("inv_2", "A", 0b01, 200),
             nand2("nand2_1"),
         ];
-        let (fams, fps) = assign(&mut ms);
+        let (fams, fps, _) = assign(&mut ms);
         let ids = |i: usize| (ms[i].family, ms[i].footprint);
         assert_eq!(ids(0).0, ids(1).0);
         assert!(ids(0).0.is_some());
@@ -310,7 +363,7 @@ mod tests {
     #[test]
     fn same_geometry_shares_footprint() {
         let mut ms = vec![gate("inv_1", "A", 0b01, 100), gate("buf_1", "A", 0b10, 100)];
-        let (fams, fps) = assign(&mut ms);
+        let (fams, fps, _) = assign(&mut ms);
         assert_eq!(ms[0].footprint, ms[1].footprint);
         assert_ne!(ms[0].family, ms[1].family);
         assert_eq!(fams.len(), 2);
@@ -322,7 +375,7 @@ mod tests {
     #[test]
     fn pin_names_matter() {
         let mut ms = vec![gate("a", "A", 0b01, 100), gate("b", "B", 0b01, 100)];
-        let (fams, _) = assign(&mut ms);
+        let (fams, _, _) = assign(&mut ms);
         assert_ne!(ms[0].family, ms[1].family);
         assert_eq!(fams.len(), 2);
     }
@@ -335,13 +388,21 @@ mod tests {
         fill.pins[1].use_ = Power;
         fill.pins.iter_mut().for_each(|p| p.cap_ff = 0.0);
         fill.area_um2 = None;
+        fill.has_liberty = false;
         let mut fill2 = fill.clone();
         fill2.name = "fill_2".to_string();
         // An output with no function (statetable cell) has no family.
         let mut table = gate("st", "A", 0b01, 100);
         table.pins[1].function = None;
         let mut ms = vec![fill, fill2, table];
-        let (fams, fps) = assign(&mut ms);
+        let (fams, fps, skipped) = assign(&mut ms);
+        assert_eq!(skipped, [(LibCellId::new(2), NoFamily::NoFunction)]);
+        let mut ctx = Ctx::new();
+        report(&ms, &skipped, &mut ctx);
+        let d = ctx.finish();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].code.as_str(), "LB0028");
+        assert!(d[0].message.contains("`st`"));
         assert!(ms.iter().all(|m| m.family.is_none()));
         assert_eq!(fams.len(), 0);
         assert_eq!(fps.len(), 2);
@@ -358,7 +419,7 @@ mod tests {
             m.pins.push(vdd);
         }
         let mut ms = vec![a, b];
-        let (fams, _) = assign(&mut ms);
+        let (fams, _, _) = assign(&mut ms);
         assert_eq!(fams.len(), 1);
         assert!(ms[0].family.is_some());
     }
@@ -368,15 +429,14 @@ mod tests {
         let mut fill = gate("fill_1", "A", 0b01, 100);
         fill.pins.clear();
         fill.area_um2 = None;
+        fill.has_liberty = false;
         let mut ms = vec![gate("inv_1", "A", 0b01, 100), fill];
-        let (_, fps) = assign(&mut ms);
+        let (_, fps, _) = assign(&mut ms);
         assert!(ms.iter().all(|m| m.footprint != UNSET));
-        assert!(ms.iter().all(|m| {
-            fps[m.footprint.index()]
-                .members
-                .contains(&LibCellId::new(0))
-                || fps[m.footprint.index()].members.len() == 1
-        }));
+        for (i, m) in ms.iter().enumerate() {
+            let own = LibCellId::new(u32::try_from(i).unwrap());
+            assert!(fps[m.footprint.index()].members.contains(&own));
+        }
     }
 
     fn sky130() -> Vec<Master> {
@@ -395,7 +455,26 @@ mod tests {
     #[test]
     fn sky130_families() {
         let mut ms = sky130();
-        let (fams, _) = assign(&mut ms);
+        let (fams, _, skipped) = assign(&mut ms);
+        let mut none: Vec<String> = skipped
+            .iter()
+            .map(|&(c, r)| format!("{} {r:?}", ms[c.index()].name))
+            .collect();
+        none.sort();
+        // Clock gating cells: `GCLK` has no `function`, only a `clock_gating_integrated_cell`.
+        let expected: Vec<String> = [
+            "dlclkp_1",
+            "dlclkp_2",
+            "dlclkp_4",
+            "sdlclkp_1",
+            "sdlclkp_2",
+            "sdlclkp_4",
+        ]
+        .iter()
+        .map(|n| format!("sky130_fd_sc_hd__{n} NoFunction"))
+        .collect();
+        assert_eq!(none, expected);
+        assert_eq!(fams.len(), 137);
         let fam = |s: &str| ms[by_name(&ms, s)].family.unwrap();
         assert_eq!(fam("inv_1"), fam("inv_2"));
         assert_eq!(fam("inv_1"), fam("inv_4"));
@@ -411,13 +490,12 @@ mod tests {
         // Physical-only cells have no family.
         assert!(ms[by_name(&ms, "fill_1")].family.is_none());
         assert!(ms[by_name(&ms, "tap_1")].family.is_none());
-        println!("sky130 families: {}", fams.len());
     }
 
     #[test]
     fn sky130_footprints() {
         let mut ms = sky130();
-        let (_, fps) = assign(&mut ms);
+        let (_, fps, _) = assign(&mut ms);
         assert_eq!(ms.len(), 437);
         assert_eq!(fps.len(), 434);
         let fp = |s: &str| ms[by_name(&ms, s)].footprint;

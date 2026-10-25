@@ -162,6 +162,8 @@ pub struct Master {
     pub area_um2: Option<f64>,
     /// Whether the optimizer must not use this cell.
     pub dont_use: bool,
+    /// Whether the cell has a Liberty cell. `false` for cells made from LEF alone.
+    pub has_liberty: bool,
     /// The Liberty `cell_footprint` string, if given.
     pub liberty_footprint: Option<String>,
     /// Pins, sorted by name. A pin index is a `u16` position in this list.

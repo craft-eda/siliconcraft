@@ -60,6 +60,9 @@ pub const LB0025: Code = Code::new("LB0025");
 pub const LB0026: Code = Code::new("LB0026");
 /// An arc has no fitted delay model; the message names the reason (note, folded per reason).
 pub const LB0027: Code = Code::new("LB0027");
+/// A Liberty cell gets no cell family; the message names the reason and the first cell (note,
+/// folded per reason).
+pub const LB0028: Code = Code::new("LB0028");
 
 /// The severity of a lib build code.
 ///
@@ -70,7 +73,7 @@ pub const LB0027: Code = Code::new("LB0027");
 pub fn severity(code: &Code) -> Severity {
     match code.as_str() {
         "LB0008" | "LB0009" | "LB0010" | "LB0011" | "LB0019" | "LB0021" => Severity::Warning,
-        "LB0012" | "LB0020" | "LB0027" => Severity::Note,
+        "LB0012" | "LB0020" | "LB0027" | "LB0028" => Severity::Note,
         "LB0001" | "LB0002" | "LB0003" | "LB0004" | "LB0005" | "LB0006" | "LB0007" | "LB0013"
         | "LB0014" | "LB0015" | "LB0016" | "LB0017" | "LB0018" | "LB0022" | "LB0023" | "LB0024"
         | "LB0025" | "LB0026" => Severity::Error,
