@@ -10,6 +10,8 @@ Rust-first platform for physical-aware synthesis, growing into place-and-route.
 - Algorithms and defaults from published sources only. Nothing derived from reverse engineering of commercial tools. No vendor product names or proprietary terms; use `GLOSSARY.md`.
 - Docs describe the current state only: no history, no plans. Git is the history. Outstanding work and roadmap live in GitHub issues and milestones. Working specs and plans stay in `.scratch/` (ignored).
 - Generate docs from schemas and code where possible; write prose for the rest.
+- Readers classify every construct of their format's published reference (supported, ignored with a note, or error). No unknown constructs; coverage is generated and checked in CI.
+- CI is reproducible: property tests run with a fixed seed in `cargo xtask ci`; exploration belongs in `cargo xtask fuzz`.
 - Helpers are `cargo xtask` commands. No one-off shell or Python scripts.
 - Tools come from `nix develop`. CI runs `cargo xtask ci`.
 - Prefer agent-driven implementation. Give each job to the cheapest agent that can do it.
