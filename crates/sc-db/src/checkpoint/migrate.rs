@@ -83,6 +83,7 @@ fn migrate_with(
     let result = run_chain(from, found, current, table, scratch, &mut made);
     let verified = result.and_then(|last| {
         let r = Reader::open_copy(&last, scratch)?;
+        verify_all(&r)?;
         write_bytes(to, r.bytes())
     });
     for p in &made {
@@ -114,6 +115,19 @@ fn run_chain(
         at = next;
     }
     Ok(at)
+}
+
+/// Verifies every chunk of every section; the reader checks chunks lazily.
+fn verify_all(r: &Reader) -> Result<(), CheckpointError> {
+    for s in &r.manifest().sections {
+        for i in 0..s.chunks.len() {
+            let i = u32::try_from(i).map_err(|_| CheckpointError::Malformed {
+                what: format!("section {} has too many chunks", s.name),
+            })?;
+            r.chunk(&s.name, i)?;
+        }
+    }
+    Ok(())
 }
 
 /// Writes `bytes` to a new file at `to` through `OwnedWriter`.
@@ -159,6 +173,61 @@ mod tests {
         let p = dir.join(format!("v{v}.sccp"));
         std::fs::write(&p, d).unwrap();
         p
+    }
+
+    #[test]
+    fn flipped_data_byte_is_rejected_without_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("d.sccp");
+        let mut db = Db::new();
+        let mut txn = db.begin();
+        let top = txn.add_module("top");
+        txn.add_net("n", top).unwrap();
+        let _ = txn.commit("x");
+        write(&db, CheckpointHash(Digest([0; 32])), "t", &path).unwrap();
+        let r = Reader::open_copy(&path, tmp.path()).unwrap();
+        let at = r
+            .manifest()
+            .sections
+            .iter()
+            .find(|s| s.rows > 0)
+            .map(|s| usize::try_from(s.offset).unwrap())
+            .unwrap();
+        drop(r);
+        let mut d = std::fs::read(&path).unwrap();
+        d[at] ^= 0xff;
+        std::fs::write(&path, d).unwrap();
+        let out = tmp.path().join("out.sccp");
+        assert!(matches!(
+            migrate(&path, &out, tmp.path()).unwrap_err(),
+            CheckpointError::Corrupt { .. }
+        ));
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn reader_open_reports_old_schema_with_fixit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = sample(tmp.path());
+        let map = sc_mmap::Mapped::copy_of(&src, tmp.path()).unwrap();
+        let e = Reader::open_with(map, &src.to_string_lossy(), 2)
+            .err()
+            .unwrap();
+        assert!(matches!(
+            e,
+            CheckpointError::OldSchema {
+                found: 1,
+                current: 2,
+                ..
+            }
+        ));
+        let d: Diagnostic = e.into();
+        assert_eq!(d.fixits.len(), 1);
+        assert_eq!(d.fixits[0].command, "db.migrate");
+        assert_eq!(
+            d.fixits[0].params,
+            serde_json::json!({"path": src.to_string_lossy()})
+        );
     }
 
     #[test]

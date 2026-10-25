@@ -130,12 +130,21 @@ impl Reader {
     }
 
     fn open(map: Mapped, path: &str) -> Result<Reader, CheckpointError> {
+        Reader::open_with(map, path, SCHEMA_VERSION)
+    }
+
+    /// Opens with an explicit current schema version.
+    pub(super) fn open_with(
+        map: Mapped,
+        path: &str,
+        current: u32,
+    ) -> Result<Reader, CheckpointError> {
         let data = map.bytes();
         // The schema version comes before every other check, so an old or new file
         // always gets the version diagnostic.
         if data.len() >= HEADER_LEN && data[0..8] == MAGIC {
             let found = u32::from_le_bytes([data[8], data[9], data[10], data[11]]);
-            classify(Path::new(path), found, SCHEMA_VERSION)?;
+            classify(Path::new(path), found, current)?;
         }
         let header = Header::decode(data).map_err(|e| match e {
             CheckpointError::NotACheckpoint { .. } => CheckpointError::NotACheckpoint {
