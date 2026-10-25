@@ -87,6 +87,13 @@ pub(crate) const PYTHON_FRONT_END: Code = Code::new("APP0404");
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::new("APP0501");
 
+/// A step input has no stored checkpoint.
+pub(crate) const STORE_MISSING: Code = Code::new("APP0601");
+/// The stored checkpoint has another hash than the step expects.
+pub(crate) const STORE_HASH: Code = Code::new("APP0602");
+/// The input checkpoint was written by another build.
+pub(crate) const STORE_BUILD: Code = Code::new("APP0603");
+
 /// A step requires a fact that does not hold.
 pub(crate) const FACT_MISSING: Code = Code::new("APP0701");
 /// A disabled step would provide a fact that a later step requires.
@@ -102,6 +109,21 @@ pub const CODES: &[CodeInfo] = &[
         code: RUN_DIR_IN_USE,
         summary: "run directory is in use",
         explanation: "The run directory is not empty, or another run claimed it first. A run writes only into a new or empty directory. Use another directory or remove the old one. A directory or file that cannot be created or written is `IO0002`. Severity: error.",
+    },
+    CodeInfo {
+        code: STORE_MISSING,
+        summary: "no stored checkpoint for a step input",
+        explanation: "A step needs the checkpoint of its input, but the run has none: no input run was given, or the input run has no file for that step. Resume with `--from` and the directory of a finished run of the same flow. The message names the step and the file. Severity: error.",
+    },
+    CodeInfo {
+        code: STORE_HASH,
+        summary: "the stored checkpoint has another hash",
+        explanation: "The checkpoint found for a step was written for other inputs: a knob, a param, an input file or the step path changed since. Resuming from it would give other results. Run the earlier steps again, or undo the change. The message shows both hashes. Severity: error.",
+    },
+    CodeInfo {
+        code: STORE_BUILD,
+        summary: "the input checkpoint was written by another build",
+        explanation: "The checkpoint was written by a build with another tool version than the running one. Results may differ between builds. With `--hermetic` this is an error: run the earlier steps again with this build. Without it this is a note and the run goes on. Severity: note.",
     },
     CodeInfo {
         code: COMMAND_ID,

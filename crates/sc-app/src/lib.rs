@@ -13,6 +13,7 @@ pub mod registry;
 pub mod resolve;
 pub mod rundir;
 pub mod sink;
+pub mod store;
 
 pub use buildid::BuildId;
 pub use registry::Registry;

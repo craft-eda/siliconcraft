@@ -1,0 +1,391 @@
+//! The step store: where the runner keeps each step's output design.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use sc_api::diag::Diagnostic;
+use sc_api::fact::FactSet;
+use sc_db::Db;
+use sc_db::checkpoint::{self, CheckpointHash, OwnedCheckpoint, Reader};
+
+use crate::buildid::BuildId;
+use crate::codes::{STORE_BUILD, STORE_HASH, STORE_MISSING};
+use crate::flow::StepPath;
+use crate::rundir::RunDir;
+use crate::sink::io_error;
+
+/// A design loaded from a checkpoint.
+#[derive(Debug)]
+pub struct Loaded {
+    /// The design.
+    pub db: Db,
+    /// The design facts recorded in the checkpoint.
+    pub facts: FactSet,
+    /// Notes found while loading, such as `APP0603`.
+    pub notes: Vec<Diagnostic>,
+}
+
+/// Saves and loads the output design of each step.
+pub trait StepStore: Send {
+    /// Writes the output of `step`.
+    ///
+    /// # Errors
+    /// `IO0002` or a `DB01xx` code if the file cannot be written.
+    fn save(
+        &mut self,
+        step: &StepPath,
+        hash: CheckpointHash,
+        facts: FactSet,
+        db: &Db,
+    ) -> Result<(), Diagnostic>;
+
+    /// Loads the design a step starts from.
+    ///
+    /// # Errors
+    /// `APP0601` if there is none, `APP0602` if its hash is not `hash`, `APP0603` under
+    /// `--hermetic` if another build wrote it, or a `DB01xx` code if the file is bad.
+    fn load(&self, step: &StepPath, hash: CheckpointHash) -> Result<Loaded, Diagnostic>;
+}
+
+fn file_of(checkpoints: &Path, step: &StepPath) -> PathBuf {
+    checkpoints.join(format!("{}.sckpt", step.as_str()))
+}
+
+fn check_hash(r: &Reader, want: CheckpointHash, step: &StepPath) -> Result<(), Diagnostic> {
+    if r.hash() == want {
+        return Ok(());
+    }
+    let mut d = Diagnostic::error(
+        STORE_HASH,
+        format!(
+            "the stored checkpoint for step `{}` has hash {}, expected {want}: a knob, param, \
+             input file or the step path changed",
+            step.as_str(),
+            r.hash()
+        ),
+    );
+    d.step = Some(step.as_str().to_owned());
+    Err(d)
+}
+
+/// Loads a file this process did not write: copy it, map the copy, then check it.
+fn load_copy(
+    path: &Path,
+    step: &StepPath,
+    hash: CheckpointHash,
+    build: &BuildId,
+    hermetic: bool,
+) -> Result<Loaded, Diagnostic> {
+    let scratch =
+        tempfile::tempdir().map_err(|e| io_error("create a scratch folder for", path, &e))?;
+    let r = Reader::open_copy(path, scratch.path())?;
+    check_hash(&r, hash, step)?;
+    let mut notes = Vec::new();
+    if r.tool_version() != build.text {
+        let msg = format!(
+            "the checkpoint for step `{}` was written by build `{}`, this is build `{}`",
+            step.as_str(),
+            r.tool_version(),
+            build.text
+        );
+        let mut d = if hermetic {
+            Diagnostic::error(STORE_BUILD, msg)
+        } else {
+            Diagnostic::note(STORE_BUILD, msg)
+        };
+        d.step = Some(step.as_str().to_owned());
+        if hermetic {
+            return Err(d);
+        }
+        notes.push(d);
+    }
+    let db = Db::from_checkpoint(&r)?;
+    Ok(Loaded {
+        db,
+        facts: r.facts(),
+        notes,
+    })
+}
+
+fn missing(step: &StepPath, why: &str) -> Diagnostic {
+    let mut d = Diagnostic::error(
+        STORE_MISSING,
+        format!("no stored checkpoint for step `{}`: {why}", step.as_str()),
+    );
+    d.step = Some(step.as_str().to_owned());
+    d
+}
+
+/// Loads the input of a step from `<input_run>/checkpoints/<step>.sckpt`.
+///
+/// The file is copied into a scratch folder before it is mapped, so changes to the source
+/// later do not affect the design. It needs no run directory, so it can run before one
+/// exists.
+///
+/// # Errors
+/// `APP0601` without an input run or file, `APP0602` for another hash, `APP0603` under
+/// `hermetic` for another build, or a `DB01xx` code for a bad file.
+pub fn load_input(
+    input_run: Option<&Path>,
+    step: &StepPath,
+    hash: CheckpointHash,
+    build: &BuildId,
+    hermetic: bool,
+) -> Result<Loaded, Diagnostic> {
+    let run = input_run.ok_or_else(|| missing(step, "no input run was given"))?;
+    let path = file_of(&run.join("checkpoints"), step);
+    if !path.is_file() {
+        return Err(missing(
+            step,
+            &format!("`{}` does not exist", path.display()),
+        ));
+    }
+    load_copy(&path, step, hash, build, hermetic)
+}
+
+/// A [`StepStore`] that keeps checkpoints in a run directory.
+///
+/// Every constructor takes a [`RunDir`], so the files it owns can only be in a run
+/// directory (issue #31). Anything else is read by copy-then-map.
+#[derive(Debug)]
+pub struct CheckpointStore {
+    checkpoints: PathBuf,
+    input: Option<PathBuf>,
+    build: BuildId,
+    hermetic: bool,
+    owned: BTreeMap<String, OwnedCheckpoint>,
+    /// Keeps the folder of [`CheckpointStore::temp`] alive.
+    #[allow(
+        dead_code,
+        reason = "held only so that dropping the store removes the folder"
+    )]
+    held_temp: Option<tempfile::TempDir>,
+}
+
+impl CheckpointStore {
+    /// A store in `run`. `input` is the directory of another run to load inputs from.
+    #[must_use]
+    pub fn new(
+        run: &RunDir,
+        input: Option<PathBuf>,
+        build: &BuildId,
+        hermetic: bool,
+    ) -> CheckpointStore {
+        CheckpointStore {
+            checkpoints: run.checkpoints(),
+            input,
+            build: build.clone(),
+            hermetic,
+            owned: BTreeMap::new(),
+            held_temp: None,
+        }
+    }
+
+    /// A store in a new run directory inside a temporary folder, for sessions without a run
+    /// directory. The folder is removed when the store is dropped.
+    ///
+    /// # Errors
+    /// `IO0002` if the folder cannot be created.
+    pub fn temp(build: &BuildId) -> Result<CheckpointStore, Diagnostic> {
+        let dir = tempfile::tempdir()
+            .map_err(|e| io_error("create", Path::new("a temporary folder"), &e))?;
+        let run = RunDir::create(&dir.path().join("run"))?;
+        let mut store = CheckpointStore::new(&run, None, build, false);
+        store.held_temp = Some(dir);
+        Ok(store)
+    }
+}
+
+impl StepStore for CheckpointStore {
+    fn save(
+        &mut self,
+        step: &StepPath,
+        hash: CheckpointHash,
+        facts: FactSet,
+        db: &Db,
+    ) -> Result<(), Diagnostic> {
+        let path = file_of(&self.checkpoints, step);
+        let written = checkpoint::write(db, hash, &self.build.text, facts, &path)?;
+        self.owned.insert(step.as_str().to_owned(), written.file);
+        Ok(())
+    }
+
+    fn load(&self, step: &StepPath, hash: CheckpointHash) -> Result<Loaded, Diagnostic> {
+        if let Some(file) = self.owned.get(step.as_str()) {
+            let r = Reader::open_owned(file)?;
+            check_hash(&r, hash, step)?;
+            return Ok(Loaded {
+                db: Db::from_checkpoint(&r)?,
+                facts: r.facts(),
+                notes: Vec::new(),
+            });
+        }
+        let own = file_of(&self.checkpoints, step);
+        if own.is_file() {
+            return load_copy(&own, step, hash, &self.build, self.hermetic);
+        }
+        load_input(
+            self.input.as_deref(),
+            step,
+            hash,
+            &self.build,
+            self.hermetic,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_api::fact::Fact;
+    use sc_db::tables::MasterRef;
+
+    fn build() -> BuildId {
+        BuildId::from_parts("0.0.0", Some("abc"), false)
+    }
+
+    fn step() -> StepPath {
+        StepPath::parse("place.global").unwrap()
+    }
+
+    fn hash(s: &str) -> CheckpointHash {
+        CheckpointHash::root(s.as_bytes())
+    }
+
+    fn design() -> Db {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let m = t.add_module("top");
+        t.add_inst("u0", m, MasterRef::Module(m)).unwrap();
+        t.add_inst("u1", m, MasterRef::Module(m)).unwrap();
+        let _ = t.commit("test");
+        db
+    }
+
+    fn insts(db: &Db) -> u32 {
+        db.snapshot().design.insts.len()
+    }
+
+    fn facts() -> FactSet {
+        let mut f = FactSet::new();
+        f.insert(Fact::ALL[0]);
+        f
+    }
+
+    /// A finished run directory holding the step, written by `tool`.
+    fn finished(tool: &str) -> (tempfile::TempDir, PathBuf) {
+        let t = tempfile::tempdir().unwrap();
+        let run = RunDir::create(&t.path().join("run")).unwrap();
+        let path = run.checkpoints().join("place.global.sckpt");
+        checkpoint::write(&design(), hash("a"), tool, facts(), &path).unwrap();
+        let root = run.root().to_path_buf();
+        (t, root)
+    }
+
+    fn truncate(path: &Path) {
+        std::fs::File::create(path).unwrap();
+    }
+
+    #[test]
+    fn save_then_load() {
+        let t = tempfile::tempdir().unwrap();
+        let run = RunDir::create(&t.path().join("r")).unwrap();
+        let mut s = CheckpointStore::new(&run, None, &build(), false);
+        s.save(&step(), hash("a"), facts(), &design()).unwrap();
+        assert!(run.checkpoints().join("place.global.sckpt").is_file());
+        let l = s.load(&step(), hash("a")).unwrap();
+        assert_eq!(insts(&l.db), 2);
+        assert_eq!(l.facts, facts());
+        assert_eq!(l.notes.len(), 0);
+    }
+
+    #[test]
+    fn load_missing() {
+        let t = tempfile::tempdir().unwrap();
+        let run = RunDir::create(&t.path().join("r")).unwrap();
+        let s = CheckpointStore::new(&run, None, &build(), false);
+        assert_eq!(
+            s.load(&step(), hash("a")).unwrap_err().code.as_str(),
+            "APP0601"
+        );
+        let s = CheckpointStore::new(&run, Some(t.path().to_path_buf()), &build(), false);
+        assert_eq!(
+            s.load(&step(), hash("a")).unwrap_err().code.as_str(),
+            "APP0601"
+        );
+    }
+
+    #[test]
+    fn load_wrong_hash() {
+        let t = tempfile::tempdir().unwrap();
+        let run = RunDir::create(&t.path().join("r")).unwrap();
+        let mut s = CheckpointStore::new(&run, None, &build(), false);
+        s.save(&step(), hash("a"), facts(), &design()).unwrap();
+        assert_eq!(
+            s.load(&step(), hash("b")).unwrap_err().code.as_str(),
+            "APP0602"
+        );
+        let (_t, input) = finished(&build().text);
+        assert_eq!(
+            load_input(Some(&input), &step(), hash("b"), &build(), false)
+                .unwrap_err()
+                .code
+                .as_str(),
+            "APP0602"
+        );
+    }
+
+    #[test]
+    fn input_copy_survives_truncation() {
+        let (_t, input) = finished(&build().text);
+        let t = tempfile::tempdir().unwrap();
+        let run = RunDir::create(&t.path().join("r")).unwrap();
+        let s = CheckpointStore::new(&run, Some(input.clone()), &build(), false);
+        let l = s.load(&step(), hash("a")).unwrap();
+        truncate(&input.join("checkpoints/place.global.sckpt"));
+        assert_eq!(insts(&l.db), 2);
+        let e = s.load(&step(), hash("a")).unwrap_err();
+        assert!(e.code.as_str().starts_with("DB01"), "{}", e.code.as_str());
+    }
+
+    #[test]
+    fn stray_checkpoint_is_copied() {
+        let t = tempfile::tempdir().unwrap();
+        let run = RunDir::create(&t.path().join("r")).unwrap();
+        let path = run.checkpoints().join("place.global.sckpt");
+        checkpoint::write(&design(), hash("a"), &build().text, facts(), &path).unwrap();
+        let s = CheckpointStore::new(&run, None, &build(), false);
+        let l = s.load(&step(), hash("a")).unwrap();
+        truncate(&path);
+        assert_eq!(insts(&l.db), 2);
+    }
+
+    #[test]
+    fn load_input_needs_no_run_dir() {
+        let (_t, input) = finished(&build().text);
+        let l = load_input(Some(&input), &step(), hash("a"), &build(), true).unwrap();
+        assert_eq!(insts(&l.db), 2);
+        assert_eq!(l.facts, facts());
+        let e = load_input(None, &step(), hash("a"), &build(), false).unwrap_err();
+        assert_eq!(e.code.as_str(), "APP0601");
+    }
+
+    #[test]
+    fn other_build_notes() {
+        let (_t, input) = finished("other");
+        let l = load_input(Some(&input), &step(), hash("a"), &build(), false).unwrap();
+        assert_eq!(l.notes.len(), 1);
+        assert_eq!(l.notes[0].code.as_str(), "APP0603");
+        assert_eq!(l.notes[0].severity, sc_api::diag::Severity::Note);
+        let e = load_input(Some(&input), &step(), hash("a"), &build(), true).unwrap_err();
+        assert_eq!(e.code.as_str(), "APP0603");
+        assert_eq!(e.severity, sc_api::diag::Severity::Error);
+    }
+
+    #[test]
+    fn temp_store_round_trips() {
+        let mut s = CheckpointStore::temp(&build()).unwrap();
+        s.save(&step(), hash("a"), facts(), &design()).unwrap();
+        assert_eq!(insts(&s.load(&step(), hash("a")).unwrap().db), 2);
+    }
+}

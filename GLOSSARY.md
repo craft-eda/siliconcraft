@@ -72,6 +72,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Step | A node in a flow: a command, knob overrides and an enable switch, with checkpoint inputs and outputs. | `app::Step` |
 | Step contract | The design facts a command requires, provides and invalidates. `prepare` checks them across the flow before any step runs. | `api::command::CommandMeta` |
 | Step path | The dotted name of a step, such as `place.global.initial`. | |
+| Step store | Where the runner keeps each step's output design, so later steps and resumed runs can start from it. | `app::StepStore` |
 | Synthetic library | A library made from a Bookshelf input: geometry only, unit delays. | `db::library` |
 | Task key | The stable key of a parallel work item, used for ordering and random streams. | `api::event::TaskKey` (re-exported as `kernel::TaskKey`) |
 | Tombstone | The marker left in a table row when an object is deleted. IDs are never reused. | |
