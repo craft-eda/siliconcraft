@@ -46,14 +46,15 @@ impl<T> Csr<T> {
 ///
 /// # Errors
 ///
-/// `KRN0006` when a pair names a row `>= rows` or there are more than `u32::MAX` pairs.
+/// `KRN0006` when a pair names a row `>= rows`. `KRN0007` when there are more than
+/// `u32::MAX` pairs, so the offsets would overflow.
 pub fn csr_from_pairs<T: Copy + Send + Sync>(
     rows: usize,
     pairs: &[(u32, T)],
 ) -> Result<Csr<T>, Diagnostic> {
     if u32::try_from(pairs.len()).is_err() {
         return Err(Diagnostic::error(
-            codes::INVALID,
+            codes::LIMIT,
             format!("{} pairs do not fit the u32 offsets", pairs.len()),
         ));
     }
@@ -75,9 +76,8 @@ pub fn csr_from_pairs<T: Copy + Send + Sync>(
     for &(r, _) in &sorted {
         counts[r as usize] += 1;
     }
-    let offsets = exclusive_scan(&counts).ok_or_else(|| {
-        Diagnostic::error(codes::INVALID, "row counts do not fit the u32 offsets")
-    })?;
+    let offsets = exclusive_scan(&counts)
+        .ok_or_else(|| Diagnostic::error(codes::LIMIT, "row counts do not fit the u32 offsets"))?;
     let items = sorted.into_par_iter().map(|p| p.1).collect();
     Ok(Csr { offsets, items })
 }

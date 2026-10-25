@@ -14,6 +14,8 @@ pub(crate) const PANICKED: Code = Code::new("KRN0004");
 pub(crate) const POOL: Code = Code::new("KRN0005");
 /// A building block got invalid input.
 pub(crate) const INVALID: Code = Code::new("KRN0006");
+/// A size limit is exceeded.
+pub(crate) const LIMIT: Code = Code::new("KRN0007");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -59,6 +61,13 @@ pub const CODES: &[CodeInfo] = &[
                       such as lengths that do not match or a value outside its range. The \
                       message names the argument. This is a bug in the caller.",
     },
+    CodeInfo {
+        code: LIMIT,
+        summary: "a size limit is exceeded",
+        explanation: "Reported by a kernel building block when valid input is too large for \
+                      its data layout, such as more than `u32::MAX` items where offsets are \
+                      `u32`. The message names the limit. Split the input or reduce its size.",
+    },
 ];
 
 #[cfg(test)]
@@ -74,6 +83,6 @@ mod tests {
             assert!(seen.insert(c.code.as_str().to_owned()), "duplicate");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        assert_eq!(CODES.len(), 6);
+        assert_eq!(CODES.len(), 7);
     }
 }
