@@ -279,6 +279,8 @@ mod tests {
             .filter(|d| d.severity == sc_api::diag::Severity::Error)
             .collect();
         assert_eq!(errors.len(), 0, "{errors:?}");
+        let all: Vec<_> = d.iter().map(|d| d.code.as_str()).collect();
+        assert_eq!(all, ["LB0012"]);
         let note = d.iter().find(|d| d.code.as_str() == "LB0012").unwrap();
         assert_eq!(note.payload["count"], 9);
     }

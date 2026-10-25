@@ -2,6 +2,27 @@
 
 use crate::{Span, Spanned};
 
+/// The spans of the statements of one block, by keyword (`PITCH`, `SIZE`, ...).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stmts(Vec<(Box<str>, Span)>);
+
+impl Stmts {
+    /// Records a statement.
+    pub(crate) fn record(&mut self, kw: &str, span: Span) {
+        self.0.push((kw.into(), span));
+    }
+
+    /// The span of the last statement with this keyword.
+    #[must_use]
+    pub fn get(&self, kw: &str) -> Option<Span> {
+        self.0
+            .iter()
+            .rev()
+            .find(|(k, _)| &**k == kw)
+            .map(|(_, s)| *s)
+    }
+}
+
 /// A LEF file: the technology part, the cell part, or both.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Lef {
@@ -32,6 +53,8 @@ pub struct Site {
     pub size: (f64, f64),
     /// From the `SITE` keyword to the end of `END <name>`.
     pub span: Span,
+    /// The statements of the block, by keyword.
+    pub stmts: Stmts,
 }
 
 /// A layer.
@@ -59,6 +82,8 @@ pub struct Layer {
     pub cut_resistance: Option<f64>,
     /// From the `LAYER` keyword to the end of `END <name>`.
     pub span: Span,
+    /// The statements of the block, by keyword.
+    pub stmts: Stmts,
 }
 
 /// A cell master.
@@ -82,6 +107,8 @@ pub struct Macro {
     pub obs: Vec<Shape>,
     /// From the `MACRO` keyword to the end of `END <name>`.
     pub span: Span,
+    /// The statements of the block, by keyword.
+    pub stmts: Stmts,
 }
 
 /// A macro pin.
@@ -97,6 +124,8 @@ pub struct Pin {
     pub shapes: Vec<Shape>,
     /// From the `PIN` keyword to the end of `END <name>`.
     pub span: Span,
+    /// The statements of the block, by keyword.
+    pub stmts: Stmts,
 }
 
 /// A rectangle on a layer.

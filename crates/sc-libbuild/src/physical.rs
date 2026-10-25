@@ -1,4 +1,9 @@
 //! Layers, sites and cell geometry from LEF.
+//!
+//! Section names below refer to the LEF/DEF Language Reference 5.8. A missing value either
+//! takes a default the reference publishes (folded `LB0020` note), or gives a diagnostic:
+//! `LB0018` when the value is required, `LB0019` (warning, with the chosen value) when the
+//! reference gives no default.
 
 use std::collections::HashSet;
 
@@ -11,9 +16,11 @@ use sc_db::library::{
     SiteClass, Symmetry,
 };
 use sc_io::Span;
-use sc_io::lef::{Lef, Macro, Pin};
+use sc_io::lef::{Lef, Macro, Pin, Stmts};
 
-use crate::codes::{LB0002, LB0005, LB0006, LB0007, LB0011, LB0013, LB0016};
+use crate::codes::{
+    LB0002, LB0005, LB0006, LB0007, LB0011, LB0013, LB0016, LB0018, LB0019, LB0020,
+};
 use crate::ctx::Ctx;
 
 /// Replaces `-0.0` with `0.0`.
@@ -21,10 +28,15 @@ fn clean(v: f64) -> f64 {
     if v == 0.0 { 0.0 } else { v }
 }
 
+/// The span of the statement `kw` of a block, or the block when the statement is missing.
+fn at(file: &str, stmts: &Stmts, kw: &str, block: Span) -> sc_api::diag::Location {
+    stmts.get(kw).unwrap_or(block).loc(file)
+}
+
 /// Converts microns to DBU; an error is reported at `span` and gives `0`.
 fn conv(dbu: DbuPerMicron, v: f64, file: &str, span: Span, what: &str, ctx: &mut Ctx) -> Dbu {
     if !v.is_finite() {
-        ctx.error(
+        ctx.emit(
             LB0007,
             format!("{what} is not finite"),
             Some(span.loc(file)),
@@ -34,7 +46,7 @@ fn conv(dbu: DbuPerMicron, v: f64, file: &str, span: Span, what: &str, ctx: &mut
     match dbu.to_dbu(v) {
         Ok(d) => d,
         Err(e) => {
-            ctx.error(LB0002, format!("{what}: {e}"), Some(span.loc(file)));
+            ctx.emit(LB0002, format!("{what}: {e}"), Some(span.loc(file)));
             0
         }
     }
@@ -42,16 +54,15 @@ fn conv(dbu: DbuPerMicron, v: f64, file: &str, span: Span, what: &str, ctx: &mut
 
 fn pair(
     dbu: DbuPerMicron,
-    v: Option<(f64, f64)>,
+    v: (f64, f64),
     file: &str,
     span: Span,
     what: &str,
     ctx: &mut Ctx,
 ) -> Point {
-    let (x, y) = v.unwrap_or((0.0, 0.0));
     Point {
-        x: conv(dbu, x, file, span, what, ctx),
-        y: conv(dbu, y, file, span, what, ctx),
+        x: conv(dbu, v.0, file, span, what, ctx),
+        y: conv(dbu, v.1, file, span, what, ctx),
     }
 }
 
@@ -73,7 +84,7 @@ pub(crate) fn tech(
     ctx: &mut Ctx,
 ) -> Option<(DbuPerMicron, Dbu, Vec<Layer>, Vec<Site>)> {
     let Some(m) = &tech.dbu_per_micron else {
-        ctx.error(
+        ctx.emit(
             LB0006,
             "the technology LEF has no `DATABASE MICRONS`",
             Some(Span { start: 0, end: 0 }.loc(file)),
@@ -81,30 +92,22 @@ pub(crate) fn tech(
         return None;
     };
     let Ok(dbu) = DbuPerMicron::new(m.value) else {
-        ctx.error(LB0006, "`DATABASE MICRONS` is zero", Some(m.span.loc(file)));
+        ctx.emit(LB0006, "`DATABASE MICRONS` is zero", Some(m.span.loc(file)));
         return None;
     };
-    let grid = match &tech.manufacturing_grid {
-        Some(g) => conv(dbu, g.value, file, g.span, "MANUFACTURINGGRID", ctx).max(1),
-        None => 1,
+    let grid = if let Some(g) = &tech.manufacturing_grid {
+        conv(dbu, g.value, file, g.span, "MANUFACTURINGGRID", ctx).max(1)
+    } else {
+        // The reference (Manufacturing Grid) gives no default.
+        ctx.fold(
+            LB0019,
+            "MANUFACTURINGGRID",
+            "no MANUFACTURINGGRID; using 1 DBU",
+            Some(Span { start: 0, end: 0 }.loc(file)),
+        );
+        1
     };
-    let sites = tech
-        .sites
-        .iter()
-        .map(|s| {
-            let size = pair(dbu, Some(s.size), file, s.span, "site SIZE", ctx);
-            let class = match &s.class {
-                Some(c) if c.to_ascii_uppercase().starts_with("PAD") => SiteClass::Pad,
-                _ => SiteClass::Core,
-            };
-            Site {
-                name: s.name.clone(),
-                class,
-                size,
-                symmetry: symmetry(&s.symmetry),
-            }
-        })
-        .collect();
+    let sites = tech.sites.iter().map(|s| site(s, dbu, file, ctx)).collect();
     let layers = tech
         .layers
         .iter()
@@ -113,8 +116,41 @@ pub(crate) fn tech(
     Some((dbu, grid, layers, sites))
 }
 
+fn site(s: &sc_io::lef::Site, dbu: DbuPerMicron, file: &str, ctx: &mut Ctx) -> Site {
+    let size_span = s.stmts.get("SIZE").unwrap_or(s.span);
+    let size = pair(dbu, s.size, file, size_span, "site SIZE", ctx);
+    let class = match s.class.as_deref().map(str::to_ascii_uppercase).as_deref() {
+        Some("CORE") => SiteClass::Core,
+        Some("PAD") => SiteClass::Pad,
+        Some(other) => {
+            ctx.emit(
+                LB0016,
+                format!("site {}: unknown CLASS `{other}`", s.name),
+                Some(at(file, &s.stmts, "CLASS", s.span)),
+            );
+            SiteClass::Core
+        }
+        None => {
+            // The reference (Site) gives no default CLASS.
+            ctx.fold(
+                LB0019,
+                "site CLASS",
+                "site without CLASS; using CORE",
+                Some(s.span.loc(file)),
+            );
+            SiteClass::Core
+        }
+    };
+    Site {
+        name: s.name.clone(),
+        class,
+        size,
+        symmetry: symmetry(&s.symmetry),
+    }
+}
+
 fn layer(l: &sc_io::lef::Layer, dbu: DbuPerMicron, file: &str, ctx: &mut Ctx) -> Layer {
-    let at = Some(l.span.loc(file));
+    let what = format!("layer {}", l.name);
     let kind = match l.kind.to_ascii_uppercase().as_str() {
         "ROUTING" => LayerKind::Routing,
         "CUT" => LayerKind::Cut,
@@ -122,10 +158,10 @@ fn layer(l: &sc_io::lef::Layer, dbu: DbuPerMicron, file: &str, ctx: &mut Ctx) ->
         "OVERLAP" => LayerKind::Overlap,
         "IMPLANT" => LayerKind::Implant,
         _ => {
-            ctx.error(
+            ctx.emit(
                 LB0016,
-                format!("layer {}: unknown TYPE `{}`", l.name, l.kind),
-                at.clone(),
+                format!("{what}: unknown TYPE `{}`", l.kind),
+                Some(at(file, &l.stmts, "TYPE", l.span)),
             );
             LayerKind::Masterslice
         }
@@ -138,44 +174,71 @@ fn layer(l: &sc_io::lef::Layer, dbu: DbuPerMicron, file: &str, ctx: &mut Ctx) ->
     {
         Some("HORIZONTAL") => Some(Direction::Horizontal),
         Some("VERTICAL") => Some(Direction::Vertical),
-        _ => None,
+        Some(other) => {
+            ctx.emit(
+                LB0016,
+                format!("{what}: unknown DIRECTION `{other}`"),
+                Some(at(file, &l.stmts, "DIRECTION", l.span)),
+            );
+            None
+        }
+        None => None,
     };
-    let what = format!("layer {}", l.name);
-    let pitch = pair(dbu, l.pitch, file, l.span, &format!("{what} PITCH"), ctx);
-    let offset = pair(dbu, l.offset, file, l.span, &format!("{what} OFFSET"), ctx);
-    let width = l.width.map_or(0, |w| {
-        conv(dbu, w, file, l.span, &format!("{what} WIDTH"), ctx)
-    });
-    let (mut r, mut c, mut via_r) = (None, None, None);
-    if kind == LayerKind::Routing {
-        // Unit R = RPERSQ / WIDTH ohm/um, stored as kOhm/um.
-        r = l.rpersq.zip(l.width).map(|(rs, w)| rs / w / 1000.0);
-        // Unit C = CPERSQDIST * WIDTH + 2 * EDGECAPACITANCE pF/um, stored as fF/um.
-        c = l
-            .cpersqdist
-            .zip(l.width)
-            .map(|(cs, w)| (cs * w + 2.0 * l.edge_capacitance.unwrap_or(0.0)) * 1000.0);
-        if r.is_none() || c.is_none() {
-            ctx.fold(
-                LB0011,
-                "routing layer",
-                "routing layer without resistance or capacitance",
-                at.clone(),
+    let routing = kind == LayerKind::Routing;
+    let value_span = |kw: &str| l.stmts.get(kw).unwrap_or(l.span);
+    let required = |present: bool, kw: &str, ctx: &mut Ctx| {
+        if routing && !present {
+            ctx.emit(
+                LB0018,
+                format!("{what}: routing layer has no {kw}"),
+                Some(l.span.loc(file)),
             );
         }
-        for (v, n) in [(&mut r, "resistance"), (&mut c, "capacitance")] {
-            if v.is_some_and(|x| !x.is_finite()) {
-                ctx.error(LB0007, format!("{what}: {n} is not finite"), at.clone());
-                *v = None;
-            }
+    };
+    required(l.pitch.is_some(), "PITCH", ctx);
+    required(l.width.is_some(), "WIDTH", ctx);
+    let pitch = l.pitch.map_or(Point::default(), |p| {
+        pair(
+            dbu,
+            p,
+            file,
+            value_span("PITCH"),
+            &format!("{what} PITCH"),
+            ctx,
+        )
+    });
+    let offset = if let Some(o) = l.offset {
+        pair(
+            dbu,
+            o,
+            file,
+            value_span("OFFSET"),
+            &format!("{what} OFFSET"),
+            ctx,
+        )
+    } else {
+        if routing {
+            // The reference (Routing Layer) gives no default OFFSET.
+            ctx.fold(
+                LB0019,
+                "layer OFFSET",
+                "routing layer without OFFSET; using 0",
+                Some(l.span.loc(file)),
+            );
         }
-    } else if kind == LayerKind::Cut {
-        via_r = l.cut_resistance.map(|v| v / 1000.0);
-        if via_r.is_some_and(|x| !x.is_finite()) {
-            ctx.error(LB0007, format!("{what}: RESISTANCE is not finite"), at);
-            via_r = None;
-        }
-    }
+        Point::default()
+    };
+    let width = l.width.map_or(0, |w| {
+        conv(
+            dbu,
+            w,
+            file,
+            value_span("WIDTH"),
+            &format!("{what} WIDTH"),
+            ctx,
+        )
+    });
+    let (res, cap, via_res) = unit_rc(l, kind, file, ctx);
     Layer {
         name: l.name.clone(),
         kind,
@@ -183,14 +246,69 @@ fn layer(l: &sc_io::lef::Layer, dbu: DbuPerMicron, file: &str, ctx: &mut Ctx) ->
         pitch,
         offset,
         width,
-        r_kohm_per_um: r.map(clean),
-        c_ff_per_um: c.map(clean),
-        via_r_kohm: via_r.map(clean),
+        r_kohm_per_um: res.map(clean),
+        c_ff_per_um: cap.map(clean),
+        via_r_kohm: via_res.map(clean),
     }
 }
 
+/// Wire resistance, wire capacitance and via resistance of a layer.
+fn unit_rc(
+    lef: &sc_io::lef::Layer,
+    kind: LayerKind,
+    file: &str,
+    ctx: &mut Ctx,
+) -> (Option<f64>, Option<f64>, Option<f64>) {
+    let what = format!("layer {}", lef.name);
+    let (mut res, mut cap, mut via) = (None, None, None);
+    let loc = Some(lef.span.loc(file));
+    if kind == LayerKind::Routing {
+        // Unit R = RPERSQ / WIDTH ohm/um, stored as kOhm/um (Routing Layer, RESISTANCE).
+        res = lef
+            .rpersq
+            .zip(lef.width)
+            .map(|(rsq, wid)| rsq / wid / 1000.0);
+        // Unit C = CPERSQDIST * WIDTH + 2 * EDGECAPACITANCE pF/um, stored as fF/um.
+        cap = match (lef.cpersqdist, lef.edge_capacitance, lef.width) {
+            (Some(csq), Some(edge), Some(wid)) => Some((csq * wid + 2.0 * edge) * 1000.0),
+            _ => None,
+        };
+        if res.is_none() || cap.is_none() {
+            ctx.fold(
+                LB0011,
+                "routing layer",
+                "routing layer without resistance or capacitance values",
+                loc.clone(),
+            );
+        }
+        for (val, name) in [(&mut res, "resistance"), (&mut cap, "capacitance")] {
+            if val.is_some_and(|x| !x.is_finite()) {
+                ctx.emit(LB0007, format!("{what}: {name} is not finite"), loc.clone());
+                *val = None;
+            }
+        }
+    } else if kind == LayerKind::Cut {
+        via = lef.cut_resistance.map(|ohm| ohm / 1000.0);
+        if via.is_some_and(|x| !x.is_finite()) {
+            ctx.emit(LB0007, format!("{what}: RESISTANCE is not finite"), loc);
+            via = None;
+        }
+    }
+    (res, cap, via)
+}
+
 fn class(m: &Macro, file: &str, ctx: &mut Ctx) -> MasterClass {
-    let words = m.class.as_deref().unwrap_or("CORE").to_ascii_uppercase();
+    let Some(words) = m.class.as_deref() else {
+        // The reference (Macro) gives no default CLASS.
+        ctx.fold(
+            LB0019,
+            "macro CLASS",
+            "macro without CLASS; using CORE",
+            Some(m.span.loc(file)),
+        );
+        return MasterClass::Core;
+    };
+    let words = words.to_ascii_uppercase();
     match words.as_str() {
         "CORE" => MasterClass::Core,
         "CORE SPACER" => MasterClass::CoreSpacer,
@@ -200,10 +318,10 @@ fn class(m: &Macro, file: &str, ctx: &mut Ctx) -> MasterClass {
         w if w.starts_with("PAD") => MasterClass::Pad,
         w if w.starts_with("ENDCAP") => MasterClass::Endcap,
         _ => {
-            ctx.error(
+            ctx.emit(
                 LB0016,
                 format!("macro {}: unknown CLASS `{words}`", m.name),
-                Some(m.span.loc(file)),
+                Some(at(file, &m.stmts, "CLASS", m.span)),
             );
             MasterClass::Core
         }
@@ -224,7 +342,7 @@ impl Geo<'_> {
 
     fn shape(&self, shape: &sc_io::lef::Shape, ctx: &mut Ctx) -> Option<Shape> {
         let Some(idx) = self.layers.iter().position(|l| l.name == shape.layer) else {
-            ctx.error(
+            ctx.emit(
                 LB0013,
                 format!("unknown layer `{}`", shape.layer),
                 Some(shape.span.loc(self.file)),
@@ -249,23 +367,59 @@ impl Geo<'_> {
     }
 }
 
-fn pin_direction(p: &Pin) -> PinDirection {
-    let d = p.direction.as_deref().unwrap_or("").to_ascii_uppercase();
-    if d.starts_with("INPUT") {
-        PinDirection::Input
-    } else if d.starts_with("OUTPUT") {
-        PinDirection::Output
-    } else {
-        PinDirection::Inout
+fn pin_direction(p: &Pin, macro_name: &str, file: &str, ctx: &mut Ctx) -> PinDirection {
+    let Some(d) = p.direction.as_deref() else {
+        // The reference (Macro Pin) gives no default DIRECTION.
+        ctx.fold(
+            LB0019,
+            "pin DIRECTION",
+            "pin without DIRECTION; using INOUT",
+            Some(p.span.loc(file)),
+        );
+        return PinDirection::Inout;
+    };
+    match d.to_ascii_uppercase().as_str() {
+        "INPUT" => PinDirection::Input,
+        "OUTPUT" | "OUTPUT TRISTATE" => PinDirection::Output,
+        "INOUT" => PinDirection::Inout,
+        other => {
+            ctx.emit(
+                LB0016,
+                format!(
+                    "macro {macro_name} pin {}: unknown DIRECTION `{other}`",
+                    p.name
+                ),
+                Some(at(file, &p.stmts, "DIRECTION", p.span)),
+            );
+            PinDirection::Inout
+        }
     }
 }
 
-fn pin_use(p: &Pin) -> PinUse {
-    match p.use_.as_deref().map(str::to_ascii_uppercase).as_deref() {
-        Some("CLOCK") => PinUse::Clock,
-        Some("POWER") => PinUse::Power,
-        Some("GROUND") => PinUse::Ground,
-        _ => PinUse::Signal,
+fn pin_use(p: &Pin, macro_name: &str, file: &str, ctx: &mut Ctx) -> PinUse {
+    let Some(u) = p.use_.as_deref() else {
+        // The reference (Macro Pin, USE) gives SIGNAL as the default.
+        ctx.fold(
+            LB0020,
+            "pin USE",
+            "pin without USE; using the default SIGNAL (LEF/DEF 5.8, Macro Pin)",
+            Some(p.span.loc(file)),
+        );
+        return PinUse::Signal;
+    };
+    match u.to_ascii_uppercase().as_str() {
+        "SIGNAL" | "ANALOG" => PinUse::Signal,
+        "CLOCK" => PinUse::Clock,
+        "POWER" => PinUse::Power,
+        "GROUND" => PinUse::Ground,
+        other => {
+            ctx.emit(
+                LB0016,
+                format!("macro {macro_name} pin {}: unknown USE `{other}`", p.name),
+                Some(at(file, &p.stmts, "USE", p.span)),
+            );
+            PinUse::Signal
+        }
     }
 }
 
@@ -288,7 +442,7 @@ pub(crate) fn masters(
             .as_ref()
             .filter(|m| m.value == 0 || !dbu.get().is_multiple_of(m.value))
         {
-            ctx.error(
+            ctx.emit(
                 LB0006,
                 format!(
                     "`DATABASE MICRONS {}` does not divide the technology's {}",
@@ -328,21 +482,24 @@ fn master(
         origin: m.origin,
     };
     let class = class(m, file, ctx);
-    if m.size.is_none() {
-        ctx.error(
-            LB0002,
+    let size = if let Some(s) = m.size {
+        let span = m.stmts.get("SIZE").unwrap_or(m.span);
+        pair(dbu, s, file, span, "SIZE", ctx)
+    } else {
+        ctx.emit(
+            LB0018,
             format!("macro {} has no SIZE", m.name),
             Some(m.span.loc(file)),
         );
-    }
-    let size = pair(dbu, m.size, file, m.span, "SIZE", ctx);
+        Point::default()
+    };
     let site_id = m.site.as_ref().and_then(|n| {
         let found = sites.iter().position(|s| &s.name == n);
         if found.is_none() {
-            ctx.error(
+            ctx.emit(
                 LB0013,
                 format!("macro {}: unknown site `{n}`", m.name),
-                Some(m.span.loc(file)),
+                Some(at(file, &m.stmts, "SITE", m.span)),
             );
         }
         found.and_then(|i| u32::try_from(i).ok()).map(SiteId::new)
@@ -362,8 +519,8 @@ fn master(
         let shapes = p.shapes.iter().filter_map(|s| geo.shape(s, ctx)).collect();
         pins.push(MasterPin {
             name: p.name.clone(),
-            direction: pin_direction(p),
-            use_: pin_use(p),
+            direction: pin_direction(p, &m.name, file, ctx),
+            use_: pin_use(p, &m.name, file, ctx),
             cap_ff: 0.0,
             rise_cap_ff: None,
             fall_cap_ff: None,
@@ -396,7 +553,7 @@ fn master(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use sc_api::diag::{Code, Diagnostic, Location};
+    use sc_api::diag::{Diagnostic, Location};
     use sc_core::geom::Point;
 
     use super::*;
@@ -443,8 +600,10 @@ LAYER met2
   DIRECTION VERTICAL ;
   PITCH 0.46 ;
   WIDTH 0.14 ;
+  OFFSET 0.23 ;
   RESISTANCE RPERSQ 0.125 ;
   CAPACITANCE CPERSQDIST 25.7784E-6 ;
+  EDGECAPACITANCE 40.567E-6 ;
 END met2
 ";
 
@@ -502,7 +661,9 @@ END met2
     #[test]
     fn missing_rc_is_one_folded_warning() {
         let mut ctx = Ctx::new();
-        let src = format!("{TECH}LAYER met3\n TYPE ROUTING ;\n WIDTH 0.3 ;\nEND met3\n");
+        let src = format!(
+            "{TECH}LAYER met3\n TYPE ROUTING ;\n PITCH 0.68 ;\n OFFSET 0.34 ;\n WIDTH 0.3 ;\nEND met3\n"
+        );
         tech(&lef(&src), "t.tlef", &mut ctx).unwrap();
         let d = ctx.finish();
         assert_eq!(codes(&d), ["LB0011"]);
@@ -519,7 +680,7 @@ END met2
     #[test]
     fn off_grid_coordinate_is_error() {
         let src = macro_lef(
-            " PIN A\n DIRECTION INPUT ;\n PORT\n LAYER met1 ;\n RECT 0 0 0.0005 1 ;\n END\n END A",
+            " PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n PORT\n LAYER met1 ;\n RECT 0 0 0.0005 1 ;\n END\n END A",
         );
         let (_, d) = build(&src);
         assert_eq!(codes(&d), [LB0002.as_str()]);
@@ -591,9 +752,119 @@ END met2
 
     #[test]
     fn unknown_layer_and_site_are_errors() {
-        let src = "MACRO m\n CLASS CORE ;\n SIZE 1 BY 2 ;\n SITE nope ;\n PIN A\n DIRECTION INPUT ;\n PORT\n LAYER nolayer ;\n RECT 0 0 1 1 ;\n END\n END A\nEND m\n";
+        let src = "MACRO m\n CLASS CORE ;\n SIZE 1 BY 2 ;\n SITE nope ;\n PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n PORT\n LAYER nolayer ;\n RECT 0 0 1 1 ;\n END\n END A\nEND m\n";
         let (_, d) = build(src);
         assert_eq!(codes(&d), ["LB0013", "LB0013"]);
-        let _ = Code::new("LB0013");
+    }
+
+    fn span_text<'a>(d: &Diagnostic, src: &'a str) -> &'a str {
+        let Location::Span { start, end, .. } = &d.locations[0] else {
+            panic!("not a span");
+        };
+        &src[*start as usize..*end as usize]
+    }
+
+    fn tech_diags(src: &str) -> Vec<Diagnostic> {
+        let mut ctx = Ctx::new();
+        tech(&lef(src), "t.tlef", &mut ctx).unwrap();
+        ctx.finish()
+    }
+
+    #[test]
+    fn missing_class_is_warning() {
+        let src = "MACRO m\n SIZE 1 BY 2 ;\nEND m\n";
+        let (m, d) = build(src);
+        assert_eq!(codes(&d), ["LB0019"]);
+        assert!(d[0].message.contains("CORE"));
+        assert_eq!(m[0].class, sc_db::library::MasterClass::Core);
+    }
+
+    #[test]
+    fn missing_size_is_error() {
+        let src = "MACRO m\n CLASS CORE ;\nEND m\n";
+        let (_, d) = build(src);
+        assert_eq!(codes(&d), ["LB0018"]);
+        assert_eq!(span_text(&d[0], src), src.trim_end());
+    }
+
+    #[test]
+    fn duplicate_pin_is_error() {
+        let pin = " PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n END A\n";
+        let (m, d) = build(&macro_lef(&format!("{pin}{pin}")));
+        assert_eq!(codes(&d), ["LB0005"]);
+        assert_eq!(m[0].pins.len(), 1);
+    }
+
+    #[test]
+    fn non_finite_values_are_errors() {
+        let mut ctx = Ctx::new();
+        let mut t = lef(TECH);
+        t.layers[0].width = Some(0.0);
+        tech(&t, "t.tlef", &mut ctx).unwrap();
+        assert_eq!(codes(&ctx.finish()), ["LB0007"]);
+        let (dbu, layers, sites) = tech_parts();
+        let mut l = lef(&macro_lef(
+            " PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n PORT\n LAYER met1 ;\n RECT 0 0 1 1 ;\n END\n END A",
+        ));
+        l.macros[0].pins[0].shapes[0].rect[2] = f64::NAN;
+        let mut ctx = Ctx::new();
+        masters(&[("c.lef", &l)], dbu, &layers, &sites, &mut ctx);
+        assert_eq!(codes(&ctx.finish()), ["LB0007"]);
+    }
+
+    #[test]
+    fn missing_edge_capacitance_is_unknown() {
+        let src = TECH.replace("  EDGECAPACITANCE 40.567E-6 ;\nEND met1", "END met1");
+        let mut ctx = Ctx::new();
+        let (_, _, layers, _) = tech(&lef(&src), "t.tlef", &mut ctx).unwrap();
+        assert_eq!(codes(&ctx.finish()), ["LB0011"]);
+        assert!(layers[2].c_ff_per_um.is_none());
+        assert!(layers[2].r_kohm_per_um.is_some());
+    }
+
+    #[test]
+    fn routing_layer_without_pitch_is_error() {
+        let src = TECH.replace("  PITCH 0.34 ;\n", "");
+        let d = tech_diags(&src);
+        assert_eq!(codes(&d), ["LB0018"]);
+        assert!(span_text(&d[0], &src).starts_with("LAYER met1"));
+        let src = TECH.replace("  OFFSET 0.17 ;\n", "");
+        let d = tech_diags(&src);
+        assert_eq!(codes(&d), ["LB0019"]);
+        assert!(d[0].message.contains("using 0"));
+    }
+
+    #[test]
+    fn unknown_values_are_errors() {
+        let pin = |extra: &str| macro_lef(&format!(" PIN A\n {extra}\n END A"));
+        let (_, d) = build(&pin("DIRECTION INPUT ;\n USE TIEOFF ;"));
+        assert_eq!(codes(&d), ["LB0016"]);
+        assert!(d[0].message.contains("TIEOFF"));
+        let (_, d) = build(&pin("DIRECTION FEEDTHRU ;\n USE SIGNAL ;"));
+        assert_eq!(codes(&d), ["LB0016"]);
+        let (_, d) = build(&pin("USE SIGNAL ;"));
+        assert_eq!(codes(&d), ["LB0019"]);
+        let (_, d) = build(&pin("DIRECTION INPUT ;"));
+        assert_eq!(codes(&d), ["LB0020"]);
+        let d = tech_diags(&TECH.replace("DIRECTION HORIZONTAL", "DIRECTION DIAG45"));
+        assert_eq!(codes(&d), ["LB0016"]);
+        let d = tech_diags(&TECH.replace("CLASS CORE ;", "CLASS WEIRD ;"));
+        assert_eq!(codes(&d), ["LB0016"]);
+        let d = tech_diags(&TECH.replace("  CLASS CORE ;\n", ""));
+        assert_eq!(codes(&d), ["LB0019"]);
+        let d = tech_diags(&TECH.replace("MANUFACTURINGGRID 0.005 ;", ""));
+        assert_eq!(codes(&d), ["LB0019"]);
+    }
+
+    #[test]
+    fn value_spans_point_at_the_statement() {
+        let src = TECH.replace("PITCH 0.46 0.34", "PITCH 0.4600001 0.34");
+        let d = tech_diags(&src);
+        assert_eq!(codes(&d), ["LB0002"]);
+        assert_eq!(span_text(&d[0], &src), "PITCH 0.4600001 0.34 ;");
+        let src = macro_lef("").replace("SIZE 1 BY 2", "SIZE 1.0001 BY 2");
+        let (_, d) = build(&src);
+        assert_eq!(codes(&d), ["LB0002"]);
+        assert_eq!(span_text(&d[0], &src), "SIZE 1.0001 BY 2 ;");
     }
 }

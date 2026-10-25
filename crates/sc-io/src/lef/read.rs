@@ -8,7 +8,7 @@ use sc_api::diag::{Code, Diagnostic};
 
 use crate::coverage::{Support, Tally};
 use crate::lef::constructs;
-use crate::lef::model::{Layer, Lef, Macro, Pin, Shape, Site};
+use crate::lef::model::{Layer, Lef, Macro, Pin, Shape, Site, Stmts};
 use crate::lef::scan::{Kind, LEF0001, Scanner, Tok};
 use crate::{ReadResult, Span, Spanned, check_len, num};
 
@@ -362,6 +362,7 @@ impl<'a> Reader<'a> {
                         symmetry: Vec::new(),
                         size: (0.0, 0.0),
                         span,
+                        stmts: Stmts::default(),
                     },
                     has_size: false,
                 }
@@ -381,6 +382,7 @@ impl<'a> Reader<'a> {
                     edge_capacitance: None,
                     cut_resistance: None,
                     span,
+                    stmts: Stmts::default(),
                 })
             }
             "MACRO" => {
@@ -396,6 +398,7 @@ impl<'a> Reader<'a> {
                     pins: Vec::new(),
                     obs: Vec::new(),
                     span,
+                    stmts: Stmts::default(),
                 })
             }
             "PIN" => {
@@ -407,6 +410,7 @@ impl<'a> Reader<'a> {
                     use_: None,
                     shapes: Vec::new(),
                     span,
+                    stmts: Stmts::default(),
                 })
             }
             "PORT" => Frame::Port { layer: None, start },
@@ -677,6 +681,9 @@ impl<'a> Reader<'a> {
     }
 
     fn site_stmt(&mut self, kw: &str, args: &[Tok], span: Span) -> Result<(), Bad> {
+        if let Some(Frame::Site { site, .. }) = self.stack.last_mut() {
+            site.stmts.record(kw, span);
+        }
         match kw {
             "CLASS" => {
                 let v = self.words(args, span)?.join(" ");
@@ -712,6 +719,9 @@ impl<'a> Reader<'a> {
             Cpersqdist(f64),
             Edge(f64),
             Cut(f64),
+        }
+        if let Some(Frame::Layer(l)) = self.stack.last_mut() {
+            l.stmts.record(kw, span);
         }
         let is_cut = matches!(self.stack.last(), Some(Frame::Layer(l)) if l.kind == "CUT");
         let set = match kw {
@@ -750,6 +760,9 @@ impl<'a> Reader<'a> {
     }
 
     fn macro_stmt(&mut self, kw: &str, args: &[Tok], span: Span) -> Result<(), Bad> {
+        if let Some(Frame::Macro(m)) = self.stack.last_mut() {
+            m.stmts.record(kw, span);
+        }
         match kw {
             "CLASS" => {
                 let v = self.words(args, span)?.join(" ");
@@ -789,6 +802,9 @@ impl<'a> Reader<'a> {
     }
 
     fn pin_stmt(&mut self, kw: &str, args: &[Tok], span: Span) -> Result<(), Bad> {
+        if let Some(Frame::Pin(p)) = self.stack.last_mut() {
+            p.stmts.record(kw, span);
+        }
         if kw == "DIRECTION" {
             let v = self.words(args, span)?.join(" ");
             if let Some(Frame::Pin(p)) = self.stack.last_mut() {

@@ -6,6 +6,6 @@ pub mod read;
 pub mod scan;
 
 pub use constructs::CONSTRUCTS;
-pub use model::{Layer, Lef, Macro, Pin, Shape, Site};
+pub use model::{Layer, Lef, Macro, Pin, Shape, Site, Stmts};
 pub use read::{LEF0002, LEF0003, LEF0004, LEF0005, LEF0006, read};
 pub use scan::LEF0001;

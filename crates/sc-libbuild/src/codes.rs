@@ -36,6 +36,12 @@ pub const LB0015: Code = Code::new("LB0015");
 pub const LB0016: Code = Code::new("LB0016");
 /// A `timing_type` is unknown.
 pub const LB0017: Code = Code::new("LB0017");
+/// A required value is missing.
+pub const LB0018: Code = Code::new("LB0018");
+/// A value is missing and no published default exists; the chosen value is in the message.
+pub const LB0019: Code = Code::new("LB0019");
+/// A value is missing and the published default is used (note).
+pub const LB0020: Code = Code::new("LB0020");
 
 /// The severity of a lib build code.
 ///
@@ -45,10 +51,10 @@ pub const LB0017: Code = Code::new("LB0017");
 #[must_use]
 pub fn severity(code: &Code) -> Severity {
     match code.as_str() {
-        "LB0008" | "LB0009" | "LB0010" | "LB0011" => Severity::Warning,
-        "LB0012" => Severity::Note,
+        "LB0008" | "LB0009" | "LB0010" | "LB0011" | "LB0019" => Severity::Warning,
+        "LB0012" | "LB0020" => Severity::Note,
         "LB0001" | "LB0002" | "LB0003" | "LB0004" | "LB0005" | "LB0006" | "LB0007" | "LB0013"
-        | "LB0014" | "LB0015" | "LB0016" | "LB0017" => Severity::Error,
+        | "LB0014" | "LB0015" | "LB0016" | "LB0017" | "LB0018" => Severity::Error,
         other => panic!("{other} is not a lib build code"),
     }
 }

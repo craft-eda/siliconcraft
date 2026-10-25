@@ -12,6 +12,14 @@ struct Folded {
     count: u64,
 }
 
+fn diagnostic(code: Code, msg: String) -> Diagnostic {
+    match severity(&code) {
+        Severity::Error => Diagnostic::error(code, msg),
+        Severity::Warning => Diagnostic::warning(code, msg),
+        Severity::Note => Diagnostic::note(code, msg),
+    }
+}
+
 /// Collects diagnostics: pushed ones in order, repeated ones folded per `(code, key)`.
 #[derive(Default)]
 pub(crate) struct Ctx {
@@ -30,9 +38,10 @@ impl Ctx {
         self.diags.push(d);
     }
 
-    /// Adds an error with one optional location.
-    pub(crate) fn error(&mut self, code: Code, msg: impl Into<String>, at: Option<Location>) {
-        let mut d = Diagnostic::error(code, msg);
+    /// Adds a diagnostic whose severity comes from the code's table, with one optional
+    /// location.
+    pub(crate) fn emit(&mut self, code: Code, msg: impl Into<String>, at: Option<Location>) {
+        let mut d = diagnostic(code, msg.into());
         d.locations.extend(at);
         self.push(d);
     }
@@ -69,12 +78,12 @@ impl Ctx {
     pub(crate) fn finish(self) -> Vec<Diagnostic> {
         let mut out = self.diags;
         for f in self.folded {
-            let msg = format!("{} ({} times)", f.msg, f.count);
-            let mut d = match severity(&f.code) {
-                Severity::Error => Diagnostic::error(f.code, msg),
-                Severity::Warning => Diagnostic::warning(f.code, msg),
-                Severity::Note => Diagnostic::note(f.code, msg),
+            let msg = if f.count == 1 {
+                f.msg
+            } else {
+                format!("{} ({} occurrences)", f.msg, f.count)
             };
+            let mut d = diagnostic(f.code, msg);
             d.locations.extend(f.at);
             d.payload = serde_json::json!({ "count": f.count });
             out.push(d);
