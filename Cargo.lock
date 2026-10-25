@@ -650,6 +650,7 @@ dependencies = [
  "rayon",
  "sc-api",
  "sc-core",
+ "sc-db",
 ]
 
 [[package]]
