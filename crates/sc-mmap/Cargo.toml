@@ -25,6 +25,3 @@ multiple_unsafe_ops_per_block = "deny"
 [dependencies]
 memmap2 = "0.9.12"
 tempfile = "3.27.0"
-
-[dev-dependencies]
-tempfile = "3.27.0"

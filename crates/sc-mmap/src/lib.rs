@@ -9,11 +9,18 @@
 //! - [`Mapped::copy_of`] copies the file into an unlinked temporary file in a scratch
 //!   directory and maps the copy. No other process can reach the copy, so nothing can
 //!   truncate it. Use it for a path that someone else may touch.
-//! - [`Mapped::owned`] maps a file this process created through [`OwnedWriter`] and
-//!   still holds open. [`OwnedWriter`] writes a temporary file and renames it into
-//!   place, so the path is never opened for writing afterwards. A rename over the
-//!   path leaves the held file intact. The file lives in the session's run directory,
-//!   which no other process writes.
+//! - [`Mapped::owned`] maps a file this process created through [`OwnedWriter`].
+//!   [`OwnedWriter`] writes a temporary file and renames it into place, so this crate
+//!   never opens the path for writing afterwards. The mapping keeps a reference to
+//!   the inode, so it stays valid after the [`OwnedFile`] is dropped and after
+//!   another file is renamed over the path.
+//!
+//! # Caller contract for owned files
+//!
+//! The file must live in a directory that no other process writes, such as the
+//! session's run directory. Renaming over the path is safe. Truncating or rewriting
+//! the file in place from outside would fault the mapping. Callers outside this
+//! contract must use [`Mapped::copy_of`].
 //!
 //! [`OwnedFile`] has no public constructor other than [`OwnedWriter::finish`], so
 //! `Mapped::owned` cannot be pointed at a file we did not write.
@@ -43,6 +50,9 @@ pub struct OwnedWriter {
 
 impl OwnedWriter {
     /// Starts a new temporary file in the directory of `path`. Never opens `path`.
+    ///
+    /// The directory must be one that no other process writes (the session's run
+    /// directory) if the result will be mapped with [`Mapped::owned`].
     ///
     /// # Errors
     /// Fails when the temporary file cannot be created.
@@ -112,6 +122,10 @@ pub struct Mapped {
 impl Mapped {
     /// Maps a file written by this process. See the crate docs for why this is sound.
     ///
+    /// The file must live in a directory that no other process writes. Renaming over
+    /// the path is safe; truncating or rewriting the file in place from outside would
+    /// fault the mapping. Otherwise use [`Mapped::copy_of`].
+    ///
     /// # Errors
     /// Fails when the file cannot be inspected or mapped.
     pub fn owned(file: &OwnedFile) -> io::Result<Mapped> {
@@ -177,9 +191,9 @@ fn map(src: Source<'_>) -> io::Result<Option<Mmap>> {
     }
     // SAFETY: the only risk is another writer shrinking the file under the mapping.
     // `Private` is an unlinked copy that only this process can reach. `Owned` is a
-    // file this process created through `OwnedWriter` and still holds, in the
-    // session's run directory, which no other process writes; a rename over its path
-    // does not change the held file.
+    // file this process created through `OwnedWriter`, in a directory no other process
+    // writes (caller contract); a rename over its path does not change the inode, and
+    // the mapping itself keeps the inode referenced.
     let map = unsafe { Mmap::map(file) }?;
     Ok(Some(map))
 }
