@@ -276,7 +276,7 @@ fn fields_table(out: &mut String, title: &str, fields: &[FieldDoc]) {
 /// A coverage page: one table per context, in table order.
 fn coverage_page(title: &str, source: &str, constructs: &[Construct]) -> String {
     let mut out = header(title, source);
-    out.push_str("Each ignored or unknown construct gives one warning with a count.\n\n");
+    out.push_str("An ignored construct gives one note with a count. An unknown construct gives one warning with a count.\n\n");
     let mut contexts: Vec<&str> = Vec::new();
     for c in constructs {
         if !contexts.contains(&c.context) {
@@ -289,7 +289,7 @@ fn coverage_page(title: &str, source: &str, constructs: &[Construct]) -> String 
         for c in constructs.iter().filter(|c| c.context == ctx) {
             let support = match c.support {
                 Support::Supported => "supported",
-                Support::Ignored => "ignored (warning)",
+                Support::Ignored => "ignored (note)",
                 Support::Error => "error",
             };
             let _ = writeln!(out, "| `{}` | {support} | {} |", c.name, escape(c.note));
@@ -601,9 +601,9 @@ mod tests {
         let page = coverage_page("Demo coverage", "src", &table);
         assert!(page.starts_with("---\ntitle: Demo coverage\n---\n"));
         assert!(page.contains("| `cell` | supported | a \\| b |"));
-        assert!(page.contains("| `x` | ignored (warning) |"));
+        assert!(page.contains("| `x` | ignored (note) |"));
         assert!(page.contains("| `y` | error |"));
-        assert!(page.contains("one warning with a count"));
+        assert!(page.contains("An ignored construct gives one note with a count."));
     }
 
     #[test]
@@ -644,7 +644,7 @@ mod tests {
         assert!(z < a);
         let zeta = &page[z..a];
         assert!(zeta.contains("| `a` | error |"));
-        assert!(zeta.contains("| `c` | ignored (warning) |"));
+        assert!(zeta.contains("| `c` | ignored (note) |"));
         assert!(page[a..].contains("| `b` | supported |"));
     }
 

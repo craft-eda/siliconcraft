@@ -14,7 +14,7 @@ use crate::{ReadResult, Span, Spanned, check_len, num};
 
 /// A construct the reader rejects.
 pub const LEF0002: Code = Code::new("LEF0002");
-/// An ignored construct (folded warning).
+/// An ignored construct (folded note).
 pub const LEF0003: Code = Code::new("LEF0003");
 /// An unknown construct (folded warning).
 pub const LEF0004: Code = Code::new("LEF0004");
@@ -213,7 +213,7 @@ impl<'a> Reader<'a> {
             None
         };
         let Some(kw) = kw else {
-            self.tally.ignored(LEF0004, ctx, &short(raw), k.span());
+            self.tally.unknown(LEF0004, ctx, &short(raw), k.span());
             return self.skip_stmt(k, ctx).map(|_| ());
         };
         if kw == "END" {
@@ -231,7 +231,7 @@ impl<'a> Reader<'a> {
                 }
                 Support::Ignored => {
                     self.tally
-                        .ignored_with_note(LEF0003, ctx, kw, k.span(), row.note);
+                        .ignored(LEF0003, ctx, kw, k.span(), row.note);
                     self.skip_stmt(k, ctx).map(|_| ())
                 }
                 Support::Error => {
@@ -246,7 +246,7 @@ impl<'a> Reader<'a> {
             )),
             None => {
                 self.tally
-                    .ignored(LEF0004, ctx, &short(kw.as_bytes()), k.span());
+                    .unknown(LEF0004, ctx, &short(kw.as_bytes()), k.span());
                 self.skip_stmt(k, ctx).map(|_| ())
             }
         }
@@ -345,7 +345,7 @@ impl<'a> Reader<'a> {
     fn open(&mut self, ctx: &'static str, kw: &str, k: Tok) -> Flow {
         if let Some(row) = constructs::find(ctx, kw).filter(|c| c.support == Support::Ignored) {
             self.tally
-                .ignored_with_note(LEF0003, ctx, kw, k.span(), row.note);
+                .ignored(LEF0003, ctx, kw, k.span(), row.note);
             return self.skip_block(kw, k);
         }
         let start = k.start;
@@ -1128,7 +1128,7 @@ END met1
     }
 
     #[test]
-    fn ignored_warning_names_what_is_lost() {
+    fn ignored_note_names_what_is_lost() {
         let (_, diags) = read(b"MACRO m\n FOREIGN x ;\nEND m\n", "t.lef").unwrap();
         assert!(
             diags[0].message.contains("layout source"),
@@ -1209,7 +1209,7 @@ END m
         got.sort();
         assert_eq!(got.len(), 3, "{got:?}");
         assert!(got.iter().all(|(c, _)| *c == "LEF0003"));
-        assert!(diags.iter().all(|d| d.severity == Severity::Warning));
+        assert!(diags.iter().all(|d| d.severity == Severity::Note));
     }
 
     #[test]

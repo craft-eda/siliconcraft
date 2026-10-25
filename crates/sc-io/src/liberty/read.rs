@@ -13,7 +13,7 @@ use crate::{ReadResult, Span, Spanned};
 
 /// A construct the reader rejects.
 pub const LIB0004: Code = Code::new("LIB0004");
-/// An ignored construct (folded warning).
+/// An ignored construct (folded note).
 pub const LIB0005: Code = Code::new("LIB0005");
 /// An unknown construct (folded warning).
 pub const LIB0006: Code = Code::new("LIB0006");
@@ -474,11 +474,12 @@ impl<'f> Reader<'f> {
         let ctx = parent.context();
         match constructs::find(ctx, &name).map(|c| c.support) {
             None => {
-                self.tally.ignored(LIB0006, ctx, &name, span);
+                self.tally.unknown(LIB0006, ctx, &name, span);
                 self.skip = 1;
             }
             Some(Support::Ignored) => {
-                self.tally.ignored(LIB0005, ctx, &name, span);
+                let note = constructs::find(ctx, &name).map_or("", |c| c.note);
+                self.tally.ignored(LIB0005, ctx, &name, span, note);
                 if let (Some(Frame::Cell(c)), "statetable") = (self.stack.last_mut(), &*name) {
                     c.has_statetable = true;
                 }
@@ -566,8 +567,11 @@ impl<'f> Reader<'f> {
         };
         let ctx = top.context();
         match constructs::find(ctx, &name).map(|c| c.support) {
-            None => self.tally.ignored(LIB0006, ctx, &name, span),
-            Some(Support::Ignored) => self.tally.ignored(LIB0005, ctx, &name, span),
+            None => self.tally.unknown(LIB0006, ctx, &name, span),
+            Some(Support::Ignored) => {
+                let note = constructs::find(ctx, &name).map_or("", |c| c.note);
+                self.tally.ignored(LIB0005, ctx, &name, span, note);
+            }
             Some(Support::Error) => {
                 let note = constructs::find(ctx, &name).map_or("", |c| c.note);
                 self.error(LIB0004, format!("`{name}` is not supported: {note}"), span);

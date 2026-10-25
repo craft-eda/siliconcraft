@@ -1,8 +1,8 @@
-//! Construct tables and folded warnings for ignored or unknown constructs.
+//! Construct tables and folded diagnostics for ignored or unknown constructs.
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::{Code, Diagnostic};
+use sc_api::diag::{Code, Diagnostic, Severity};
 
 use crate::Span;
 
@@ -11,7 +11,7 @@ use crate::Span;
 pub enum Support {
     /// Read and used.
     Supported,
-    /// Skipped with a warning.
+    /// Skipped with a note.
     Ignored,
     /// Rejected with an error.
     Error,
@@ -43,9 +43,10 @@ struct Entry {
     first: Span,
     count: u64,
     note: &'static str,
+    severity: Severity,
 }
 
-/// Folds repeated ignored or unknown constructs into one warning per (context, name).
+/// Folds repeated ignored or unknown constructs into one diagnostic per (context, name).
 #[derive(Default)]
 pub struct Tally {
     entries: BTreeMap<(String, String), Entry>,
@@ -58,20 +59,25 @@ impl Tally {
         Self::default()
     }
 
-    /// Records one ignored or unknown construct.
-    pub fn ignored(&mut self, code: Code, context: &str, name: &str, span: Span) {
-        self.ignored_with_note(code, context, name, span, "");
+    /// Records one unknown construct (a warning).
+    pub fn unknown(&mut self, code: Code, context: &str, name: &str, span: Span) {
+        self.record(code, context, name, span, "", Severity::Warning);
     }
 
-    /// Like [`Tally::ignored`], with a note on what is lost. The first note of a pair is kept
-    /// and appended to the warning message.
-    pub fn ignored_with_note(
+    /// Records one ignored construct (a note). `note` says what is lost; the first note of a
+    /// pair is kept and appended to the message.
+    pub fn ignored(&mut self, code: Code, context: &str, name: &str, span: Span, note: &'static str) {
+        self.record(code, context, name, span, note, Severity::Note);
+    }
+
+    fn record(
         &mut self,
         code: Code,
         context: &str,
         name: &str,
         span: Span,
         note: &'static str,
+        severity: Severity,
     ) {
         self.entries
             .entry((context.to_owned(), name.to_owned()))
@@ -81,10 +87,12 @@ impl Tally {
                 first: span,
                 count: 1,
                 note,
+                severity,
             });
     }
 
-    /// One warning per recorded pair, sorted by first span. The payload is
+    /// One diagnostic per recorded pair, sorted by first span: a note for an ignored
+    /// construct, a warning for an unknown one. The payload is
     /// `{"count", "context", "construct", "note"}` and the location is the first span.
     #[must_use]
     pub fn finish(self, file: &str) -> Vec<Diagnostic> {
@@ -92,20 +100,23 @@ impl Tally {
         rows.sort_by_key(|(_, e)| (e.first.start, e.first.end));
         rows.into_iter()
             .map(|((context, name), e)| {
-                Diagnostic::warning(e.code, ignored_message(&name, &context, e.count, e.note))
-                    .at(e.first.loc(file))
-                    .with_payload(serde_json::json!({
-                        "count": e.count,
-                        "context": context,
-                        "construct": name,
-                        "note": e.note,
-                    }))
+                let msg = ignored_message(&name, &context, e.count, e.note);
+                let d = match e.severity {
+                    Severity::Warning => Diagnostic::warning(e.code, msg),
+                    _ => Diagnostic::note(e.code, msg),
+                };
+                d.at(e.first.loc(file)).with_payload(serde_json::json!({
+                    "count": e.count,
+                    "context": context,
+                    "construct": name,
+                    "note": e.note,
+                }))
             })
             .collect()
     }
 }
 
-/// The message of the warning for an ignored construct seen `count` times.
+/// The message of the diagnostic for an ignored construct seen `count` times.
 #[must_use]
 pub fn ignored_message(construct: &str, context: &str, count: u64, note: &str) -> String {
     let tail = if note.is_empty() {
@@ -127,30 +138,22 @@ mod tests {
     #[test]
     fn tally_folds_repeats() {
         let mut t = Tally::new();
-        t.ignored(
-            LIB0100,
-            "cell",
-            "leakage_power",
-            Span { start: 10, end: 20 },
-        );
-        t.ignored(
-            LIB0100,
-            "cell",
-            "leakage_power",
-            Span { start: 30, end: 40 },
-        );
-        t.ignored(
-            LIB0100,
-            "cell",
-            "leakage_power",
-            Span { start: 50, end: 60 },
-        );
-        t.ignored(LIB0100, "pin", "capacitance", Span { start: 1, end: 5 });
+        for (start, end) in [(10, 20), (30, 40), (50, 60)] {
+            t.ignored(
+                LIB0100,
+                "cell",
+                "leakage_power",
+                Span { start, end },
+                "power is lost",
+            );
+        }
+        t.unknown(LIB0100, "pin", "capacitance", Span { start: 1, end: 5 });
         let d = t.finish("a.lib");
         assert_eq!(d.len(), 2);
         assert_eq!(d[0].payload["count"], 1);
         assert_eq!(d[1].payload["count"], 3);
-        assert_eq!(d[1].severity, Severity::Warning);
+        assert_eq!(d[0].severity, Severity::Warning);
+        assert_eq!(d[1].severity, Severity::Note);
         assert_eq!(
             d[1].locations,
             vec![Location::Span {

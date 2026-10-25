@@ -73,7 +73,7 @@ fn take<T>(r: sc_io::ReadResult<T>, all: &mut Vec<Diagnostic>) -> Option<T> {
     v
 }
 
-/// The identity and count of a reader warning, from its payload. Every reader warning has
+/// The identity and count of a reader warning or note, from its payload. Every one has
 /// them (`sc_io::coverage::Tally` writes them).
 fn identity(d: &Diagnostic) -> Option<(String, String, String, u64)> {
     let text = |k: &str| d.payload.get(k)?.as_str().map(str::to_owned);
@@ -85,8 +85,9 @@ fn identity(d: &Diagnostic) -> Option<(String, String, String, u64)> {
     ))
 }
 
-/// Folds the reader warnings of all files: one warning per code, context and construct, with
-/// the counts added and the first span kept. Errors stay as they are, in order.
+/// Folds the reader warnings and notes of all files: one diagnostic per code, context and
+/// construct, with the counts added and the first span kept. Errors stay as they are, in
+/// order.
 fn fold_reader(diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
     struct Folded {
         at: usize,
@@ -98,12 +99,12 @@ fn fold_reader(diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
     let mut out: Vec<Diagnostic> = Vec::new();
     let mut folded: Vec<Folded> = Vec::new();
     for d in diags {
-        if d.severity != Severity::Warning {
+        if d.severity == Severity::Error {
             out.push(d);
             continue;
         }
         let Some((context, construct, note, count)) = identity(&d) else {
-            debug_assert!(false, "reader warning without payload identity: {d:?}");
+            debug_assert!(false, "reader diagnostic without payload identity: {d:?}");
             out.push(d);
             continue;
         };
@@ -356,7 +357,7 @@ mod tests {
     use super::*;
 
     fn warn(code: &'static str, count: u64) -> Diagnostic {
-        Diagnostic::warning(Code::new(code), "w").with_payload(serde_json::json!({
+        Diagnostic::note(Code::new(code), "w").with_payload(serde_json::json!({
             "count": count, "context": "c", "construct": "k", "note": ""
         }))
     }
@@ -411,6 +412,7 @@ mod tests {
             warn("LEF0003", 3),
         ]);
         assert_eq!(out.len(), 2);
+        assert_eq!(out[0].severity, Severity::Note);
         assert_eq!(out[0].payload["count"], 5);
         assert_eq!(out[0].message, "ignored `k` in `c` (5 times)");
         assert_eq!(out[1].payload["count"], 1);
@@ -419,7 +421,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "without payload identity")]
     fn warning_without_identity_is_a_bug() {
-        let d = Diagnostic::warning(Code::new("LEF0003"), "w");
+        let d = Diagnostic::note(Code::new("LEF0003"), "w");
         let _ = fold_reader(vec![d]);
     }
 }
