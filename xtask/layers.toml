@@ -3,7 +3,7 @@
 # Crates not listed here (such as xtask) are tooling and are not checked.
 
 [layers]
-# "sc-core" = 0
+"sc-core" = 0
 
 [same-layer]
 # "sc-io" = ["sc-db"]

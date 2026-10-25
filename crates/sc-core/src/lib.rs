@@ -1,0 +1,7 @@
+//! Core types shared by all crates: typed IDs and integer geometry.
+//!
+//! This crate has no runtime dependencies. The `serde` and `schemars` features add
+//! `Serialize`, `Deserialize` and `JsonSchema` impls.
+
+pub mod geom;
+pub mod id;
