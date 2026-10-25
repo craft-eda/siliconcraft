@@ -1,4 +1,6 @@
 //! Typed interface shared by the registry, the CLI, bindings and the GUI.
+//!
+//! Serialised enums use `snake_case` names.
 
 pub mod command;
 pub mod diag;

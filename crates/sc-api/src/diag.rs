@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 /// How serious a diagnostic is.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum Severity {
     /// The step cannot continue correctly.
     Error,
@@ -98,6 +99,7 @@ pub const CODES: &[CodeInfo] = &[
 
 /// A reference to a database object.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum ObjRef {
     /// A module.
     Module(ModuleId),
@@ -122,6 +124,7 @@ impl std::fmt::Display for ObjRef {
 
 /// Where a diagnostic applies.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum Location {
     /// A database object, optionally at a die position.
     Object {
@@ -230,6 +233,26 @@ mod tests {
     use super::*;
     use sc_core::geom::Point;
     use sc_core::id::{InstId, NetId};
+
+    #[test]
+    fn enums_serialise_in_snake_case() {
+        assert_eq!(
+            serde_json::to_string(&Severity::Warning).unwrap(),
+            "\"warning\""
+        );
+        let obj = serde_json::to_string(&ObjRef::Inst(InstId::new(3))).unwrap();
+        assert!(obj.starts_with("{\"inst\":"), "{obj}");
+        let span = Location::Span {
+            file: "a".into(),
+            start: 0,
+            end: 1,
+        };
+        assert!(
+            serde_json::to_string(&span)
+                .unwrap()
+                .starts_with("{\"span\":")
+        );
+    }
 
     #[test]
     fn diagnostic_json_roundtrip() {

@@ -39,6 +39,7 @@ impl From<f64> for KnobValue {
 
 /// The type of a knob, with its allowed values.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+#[serde(rename_all = "snake_case")]
 pub enum KnobType {
     /// A boolean.
     Bool,
@@ -127,6 +128,7 @@ impl JsonSchema for Provenance {
 
 /// How a knob affects results.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum KnobClass {
     /// Can change results. Recorded in `config.lock` and hashed.
     Semantic,
@@ -282,6 +284,19 @@ pub trait Knobs: Sized {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn class_and_type_serialise_in_snake_case() {
+        assert_eq!(
+            serde_json::to_string(&KnobClass::NonSemantic).unwrap(),
+            "\"non_semantic\""
+        );
+        assert_eq!(
+            serde_json::to_string(&KnobClass::OptOut).unwrap(),
+            "\"opt_out\""
+        );
+        assert_eq!(serde_json::to_string(&KnobType::Bool).unwrap(), "\"bool\"");
+    }
 
     fn def(ty: KnobType, default: KnobValue) -> KnobDef {
         KnobDef {
