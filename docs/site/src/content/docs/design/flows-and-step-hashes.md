@@ -4,7 +4,7 @@ title: Flows and step hashes
 
 ## Decision
 
-A flow is a tree. Each step reads one input: the previous step's output, or the step named by `after`. File order is a valid run order. A disabled step is skipped and its children take its input.
+A flow is a tree. Each step reads one input: the previous step's output, or the step named by `after`. File order is a valid run order. A disabled step is skipped and passes its input through. The step contracts reject a flow where that leaves a later step without a fact it requires (see Step contracts).
 
 The hash of a step covers:
 

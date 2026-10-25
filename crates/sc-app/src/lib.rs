@@ -4,6 +4,7 @@ pub mod buildid;
 pub(crate) mod builtin;
 pub mod codes;
 pub mod config;
+pub mod contract;
 pub mod flow;
 pub mod knobs;
 pub mod registry;

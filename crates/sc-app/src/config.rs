@@ -87,10 +87,10 @@ pub fn step_knobs(reg: &Registry, step: &Step, v: &KnobValues) -> BTreeMap<Strin
 }
 
 /// A command run by a step: the step command or a hook command, with its key prefix.
-struct Part<'a> {
+pub(crate) struct Part<'a> {
     /// `step`, `pre<i>` or `post<i>`.
-    place: String,
-    command: &'a str,
+    pub(crate) place: String,
+    pub(crate) command: &'a str,
     params: Option<&'a Map<String, Value>>,
 }
 
@@ -113,7 +113,7 @@ fn hook_parts<'a>(name: &str, hooks: &'a [Hook], out: &mut Vec<Part<'a>>) {
 }
 
 /// The commands of a step in run order: pre hooks, the step command, post hooks.
-fn parts(step: &Step) -> Vec<Part<'_>> {
+pub(crate) fn parts(step: &Step) -> Vec<Part<'_>> {
     let mut out = Vec::new();
     hook_parts("pre", &step.pre, &mut out);
     out.push(Part {
@@ -154,7 +154,7 @@ fn outputs<'a>(reg: &Registry, step: &'a Step) -> Vec<&'a str> {
 }
 
 /// The steps on the input chain of step `i`, without `i`.
-fn ancestors(flow: &Flow, i: usize) -> Vec<usize> {
+pub(crate) fn ancestors(flow: &Flow, i: usize) -> Vec<usize> {
     std::iter::successors(flow.steps[i].input, |&j| flow.steps[j].input).collect()
 }
 

@@ -75,6 +75,15 @@ pub(crate) const HASH_MISSING: Code = Code::new("APP0304");
 /// A step reads a file that it or a later step on its chain also writes.
 pub(crate) const INPUT_REWRITTEN: Code = Code::new("APP0305");
 
+/// A step requires a fact that does not hold.
+pub(crate) const FACT_MISSING: Code = Code::new("APP0701");
+/// A disabled step would provide a fact that a later step requires.
+pub(crate) const FACT_DISABLED: Code = Code::new("APP0702");
+/// The facts recorded for a step differ from its contract.
+pub(crate) const FACT_RECORDED: Code = Code::new("APP0703");
+/// The facts of a resume input differ from the facts derived from the flow.
+pub(crate) const FACT_RESUME: Code = Code::new("APP0704");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -246,6 +255,26 @@ pub const CODES: &[CodeInfo] = &[
         code: INPUT_REWRITTEN,
         summary: "a step reads a file that it or a later step on its chain also writes",
         explanation: "A declared input file of a step is not made by an earlier step, but the same step (a later hook or the command itself) or a later step on its input chain declares it as an output. The hash of the reader covers the content the file has before the flow runs, and the next run would read the new content and get another hash. Write to another path. The message names both steps. Severity: error.",
+    },
+    CodeInfo {
+        code: FACT_MISSING,
+        summary: "a step requires a design fact that does not hold",
+        explanation: "A command or hook of a step requires a design fact, such as `netlist` or `placed`, that no earlier step on its input chain has provided, or that a later step has invalidated. The facts are derived from the root of the flow, so the check does not depend on `--from`. The message names the step and the fact, and the nearest step on the input chain whose contract provides the fact, or says that a step on another branch provides it. Add a step that provides the fact or move the step. Severity: error.",
+    },
+    CodeInfo {
+        code: FACT_DISABLED,
+        summary: "a disabled step would provide a fact that a later step requires",
+        explanation: "A step is disabled, and a later step on its input chain requires a design fact that the disabled step or one of its hooks would provide. A disabled step passes its input through, so the fact does not hold. This code takes precedence over `APP0701`. Enable the disabled step or disable the later step. The message names both steps and the fact. Severity: error.",
+    },
+    CodeInfo {
+        code: FACT_RECORDED,
+        summary: "the facts recorded for a step differ from its contract",
+        explanation: "After a step ran, the facts the runner recorded in its checkpoint are not the facts derived from the contracts of the flow. This is a bug in the runner or the checkpoint store, not a problem of the flow. Report it with the run directory. Severity: error.",
+    },
+    CodeInfo {
+        code: FACT_RESUME,
+        summary: "the facts of a resume input differ from the facts derived from the flow",
+        explanation: "A run that starts at a later step resumes from a checkpoint of an earlier run. The facts recorded in that checkpoint differ from the facts the flow derives from its root, so the earlier run used another flow or other command contracts. Run the earlier steps again with this flow, or resume from a run of the same flow. Severity: error.",
     },
 ];
 
