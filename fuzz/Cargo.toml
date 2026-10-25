@@ -1,0 +1,36 @@
+[package]
+name = "sc-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "UNLICENSED"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4.9"
+sc-io = { path = "../crates/sc-io", features = ["testing"] }
+
+[[bin]]
+name = "liberty"
+path = "fuzz_targets/liberty.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lef"
+path = "fuzz_targets/lef.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "liberty_expr"
+path = "fuzz_targets/liberty_expr.rs"
+test = false
+doc = false
+bench = false

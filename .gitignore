@@ -10,3 +10,8 @@
 /docs/site/src/content/docs/reference/
 # Agent worktrees.
 /.claude/worktrees/
+# Optional cargo-fuzz crate: build output, corpus, crashes and lock file.
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/
+/fuzz/Cargo.lock

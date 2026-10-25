@@ -9,10 +9,13 @@ publish.workspace = true
 workspace = true
 
 [features]
-# Test helpers (`testdata`) for other crates' tests.
+# Test helpers (`testdata`, `fuzz`) for other crates' tests and the fuzz crate.
 testing = []
 
 [dependencies]
 sc-api = { path = "../sc-api" }
 serde_json = "1.0.154"
 winnow = "1.0.4"
+
+[dev-dependencies]
+proptest = "1.12.0"

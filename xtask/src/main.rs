@@ -5,6 +5,7 @@ mod cache;
 mod ci;
 mod cmd;
 mod docs;
+mod fuzz;
 mod labels;
 mod layers;
 mod runner;
@@ -33,6 +34,15 @@ enum Command {
         #[arg(long)]
         prune: bool,
     },
+    /// Fuzz a reader with cargo-fuzz (optional; not part of CI).
+    Fuzz {
+        /// The fuzz target.
+        #[arg(value_enum)]
+        target: fuzz::Target,
+        /// How long to run.
+        #[arg(long, default_value_t = 60)]
+        seconds: u32,
+    },
     /// Manage the self-hosted CI runner on this machine.
     Runner {
         #[command(subcommand)]
@@ -60,6 +70,7 @@ fn main() -> Result<()> {
         Command::Ci => ci::run(),
         Command::Layers => layers::check(&workspace_root()),
         Command::Labels { prune } => labels::sync(&workspace_root(), prune),
+        Command::Fuzz { target, seconds } => fuzz::run(target, seconds),
         Command::Runner { action } => runner::run(&action),
         Command::Docs { action } => docs::run(
             &workspace_root(),

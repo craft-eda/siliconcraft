@@ -646,6 +646,7 @@ dependencies = [
 name = "sc-io"
 version = "0.0.0"
 dependencies = [
+ "proptest",
  "sc-api",
  "serde_json",
  "winnow",

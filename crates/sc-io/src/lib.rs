@@ -1,6 +1,9 @@
 //! Readers for external formats: shared helpers, the Liberty reader and the LEF reader.
 
 pub mod coverage;
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub mod fuzz;
 pub mod lef;
 pub mod liberty;
 pub mod num;

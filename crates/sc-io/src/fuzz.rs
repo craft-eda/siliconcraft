@@ -1,0 +1,327 @@
+//! Fuzz entry points and seed snippets for the Liberty and LEF readers.
+//!
+//! Each entry point runs a reader and asserts that every diagnostic span is in bounds. The
+//! readers never panic otherwise. The `fuzz/` crate (cargo-fuzz) and the bounded proptest
+//! runs in this module both call these functions.
+
+use sc_api::diag::{Diagnostic, Location};
+
+use crate::Span;
+
+/// Small valid Liberty snippets that cover every supported construct.
+pub const SEEDS_LIBERTY: &[&str] = &[
+    r#"
+library (tiny) {
+  time_unit : "1ns";
+  capacitive_load_unit (1, pf);
+  delay_model : table_lookup;
+  lu_table_template (tmpl_2x2) {
+    variable_1 : input_net_transition;
+    variable_2 : total_output_net_capacitance;
+    index_1 ("0.01, 0.1");
+    index_2 ("0.001, 0.01");
+  }
+  cell (INV_X1) {
+    area : 3.75;
+    cell_footprint : "inv";
+    dont_use : false;
+    pg_pin (VDD) {
+      pg_type : primary_power;
+    }
+    pin (A) {
+      direction : input;
+      capacitance : 0.0023;
+      rise_capacitance : 0.0024;
+      fall_capacitance : 0.0022;
+      max_transition : 1.5;
+      clock : "false";
+    }
+    pin (Y) {
+      direction : output;
+      function : "!A";
+      three_state : "!A";
+      max_capacitance : 0.1;
+      timing () {
+        related_pin : "A";
+        timing_type : combinational;
+        timing_sense : negative_unate;
+        when : "B";
+        cell_rise (tmpl_2x2) {
+          index_1 ("0.01, 0.1");
+          index_2 ("0.001, 0.01");
+          values ("0.1, 0.2", \
+                  "0.3, 0.4");
+        }
+        cell_fall (tmpl_2x2) {
+          values ("0.1, 0.2", "0.3, 0.4");
+        }
+        rise_transition (tmpl_2x2) {
+          values ("0.1, 0.2", "0.3, 0.4");
+        }
+        fall_transition (tmpl_2x2) {
+          values ("0.1, 0.2", "0.3, 0.4");
+        }
+      }
+    }
+  }
+}
+"#,
+    r#"
+library (seq) {
+  time_unit : "1ps";
+  capacitive_load_unit (1, ff);
+  /* a comment */
+  cell (DFF) {
+    area : 20;
+    ff (IQ, IQN) {
+      clocked_on : "CLK";
+      next_state : "D";
+      clear : "!R";
+      preset : "!S";
+    }
+    pin (D) { direction : input; capacitance : 1; }
+    pin (CLK) { direction : input; clock : "true"; capacitance : 1; }
+    pin (Q) {
+      direction : output;
+      function : "IQ";
+      timing () {
+        related_pin : "CLK";
+        rise_constraint (t) { values ("1, 2"); }
+        fall_constraint (t) { values ("1, 2"); }
+      }
+    }
+  }
+  cell (LAT) {
+    area : 10;
+    latch (IQ, IQN) {
+      enable : "G";
+      data_in : "D";
+      clear : "!R";
+      preset : "!S";
+    }
+  }
+}
+"#,
+];
+
+/// Small valid LEF snippets that cover every supported construct.
+pub const SEEDS_LEF: &[&str] = &[
+    r#"
+VERSION 5.7 ;
+BUSBITCHARS "[]";
+DIVIDERCHAR "/" ;
+UNITS
+  TIME NANOSECONDS 1 ;
+  CAPACITANCE PICOFARADS 1 ;
+  RESISTANCE OHMS 1 ;
+  DATABASE MICRONS 1000 ;
+END UNITS
+MANUFACTURINGGRID 0.005 ;
+SITE unit
+  CLASS CORE ;
+  SYMMETRY Y ;
+  SIZE 0.46 BY 2.72 ;
+END unit
+LAYER met1
+  TYPE ROUTING ;
+  DIRECTION HORIZONTAL ;
+  PITCH 0.46 0.34 ;
+  OFFSET 0.17 ;
+  WIDTH 0.14 ;
+  RESISTANCE RPERSQ 0.125 ;
+  CAPACITANCE CPERSQDIST 25.7784E-6 ;
+  EDGECAPACITANCE 40.567E-6 ;
+END met1
+LAYER via
+  TYPE CUT ;
+  RESISTANCE 4.5 ;
+END via
+END LIBRARY
+"#,
+    r"
+VERSION 5.7 ;
+UNITS
+  DATABASE MICRONS 1000 ;
+END UNITS
+MACRO buf
+  CLASS CORE ;
+  ORIGIN 0.1 -0.2 ;
+  SIZE 1.38 BY 2.72 ;
+  SYMMETRY X Y R90 ;
+  SITE unit ;
+  PIN A
+    DIRECTION INPUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met1 ;
+        RECT 0.32 1.075 0.65 1.315 ;
+    END
+  END A
+  PIN Y
+    DIRECTION OUTPUT TRISTATE ;
+    USE SIGNAL ;
+    PORT
+      LAYER met1 ;
+        RECT 0.72 0.255 1.05 0.885 ;
+    END
+  END Y
+  OBS
+    LAYER met1 ;
+      RECT 0 0 0.1 0.1 ;
+  END
+END buf
+END LIBRARY
+",
+];
+
+/// Asserts that every location of every diagnostic is a span inside `0..=len`.
+fn check(diags: &[Diagnostic], len: usize) {
+    for d in diags {
+        for loc in &d.locations {
+            let Location::Span { start, end, .. } = loc else {
+                panic!("diagnostic {} has a non-span location", d.code.as_str());
+            };
+            assert!(
+                start <= end && *end as usize <= len,
+                "diagnostic {} span {start}..{end} is out of bounds for length {len}",
+                d.code.as_str()
+            );
+        }
+    }
+}
+
+/// Reads `data` as Liberty and checks every diagnostic span.
+///
+/// # Panics
+///
+/// Only when a diagnostic span is out of bounds.
+pub fn liberty(data: &[u8]) {
+    match crate::liberty::read(data, "fuzz.lib") {
+        Ok((_, diags)) | Err(diags) => check(&diags, data.len()),
+    }
+}
+
+/// Reads `data` as LEF and checks every diagnostic span.
+///
+/// # Panics
+///
+/// Only when a diagnostic span is out of bounds.
+pub fn lef(data: &[u8]) {
+    match crate::lef::read(data, "fuzz.lef") {
+        Ok((_, diags)) | Err(diags) => check(&diags, data.len()),
+    }
+}
+
+/// Parses `data` (lossy UTF-8) as a Liberty function expression and checks the error span.
+///
+/// # Panics
+///
+/// Only when the error span is out of bounds.
+pub fn liberty_expr(data: &[u8]) {
+    let text = String::from_utf8_lossy(data);
+    let span = Span::from_range(0, text.len());
+    if let Err(d) = crate::liberty::expr::parse(&text, span, "fuzz.lib") {
+        check(&[d], text.len());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::coverage::{Construct, Support};
+    use crate::{lef, liberty};
+
+    const INSERTS: &[&str] = &[
+        "{", "}", "(", ")", ";", ":", "\"", "/*", "\\\n", "END", "\n",
+    ];
+
+    /// A seed index and up to 8 edits.
+    fn mutated(seeds: &'static [&'static str]) -> impl Strategy<Value = Vec<u8>> {
+        let edit = (0..5_u8, any::<usize>(), any::<usize>(), any::<u8>());
+        (0..seeds.len(), prop::collection::vec(edit, 0..=8)).prop_map(move |(i, edits)| {
+            let mut b = seeds[i].as_bytes().to_vec();
+            for (kind, a, c, byte) in edits {
+                let pos = if b.is_empty() { 0 } else { a % b.len() };
+                match kind {
+                    0 if !b.is_empty() => b[pos] ^= byte | 1,
+                    1 if !b.is_empty() => {
+                        let end = (pos + c % 64).min(b.len());
+                        b.drain(pos..end);
+                    }
+                    2 => b.truncate(pos),
+                    _ => {
+                        let s = INSERTS[c % INSERTS.len()].as_bytes();
+                        b.splice(pos..pos, s.iter().copied());
+                    }
+                }
+            }
+            b
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 512, .. ProptestConfig::default() })]
+
+        #[test]
+        fn liberty_random_bytes(d in prop::collection::vec(any::<u8>(), 0..4096)) {
+            liberty(&d);
+        }
+
+        #[test]
+        fn lef_random_bytes(d in prop::collection::vec(any::<u8>(), 0..4096)) {
+            lef(&d);
+        }
+
+        #[test]
+        fn expr_random_bytes(d in prop::collection::vec(any::<u8>(), 0..4096)) {
+            liberty_expr(&d);
+        }
+
+        #[test]
+        fn liberty_mutated_seeds(d in mutated(SEEDS_LIBERTY)) {
+            liberty(&d);
+        }
+
+        #[test]
+        fn lef_mutated_seeds(d in mutated(SEEDS_LEF)) {
+            lef(&d);
+        }
+    }
+
+    #[test]
+    fn seeds_parse_clean() {
+        for s in SEEDS_LIBERTY {
+            let (_, diags) = liberty::read(s.as_bytes(), "s.lib").unwrap();
+            assert!(
+                diags.iter().all(|d| d.code != liberty::read::LIB0006),
+                "{diags:?}"
+            );
+        }
+        for s in SEEDS_LEF {
+            let (_, diags) = lef::read(s.as_bytes(), "s.lef").unwrap();
+            assert!(
+                diags.iter().all(|d| d.code != lef::read::LEF0004),
+                "{diags:?}"
+            );
+        }
+    }
+
+    fn assert_covered(table: &[Construct], seeds: &[&str]) {
+        for c in table.iter().filter(|c| c.support == Support::Supported) {
+            assert!(
+                seeds.iter().any(|s| s.contains(c.name)),
+                "no seed uses {} {}",
+                c.context,
+                c.name
+            );
+        }
+    }
+
+    #[test]
+    fn seeds_cover_supported_constructs() {
+        assert_covered(liberty::constructs::CONSTRUCTS, SEEDS_LIBERTY);
+        assert_covered(lef::constructs::CONSTRUCTS, SEEDS_LEF);
+    }
+}
