@@ -16,7 +16,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Bit IR | The bit-level generic logic representation: AIG/XAG logic plus generic sequential elements (flop, latch, clock gate). | `synth::bit` |
 | Cell family | Library cells with the same logic function and pin map that differ in drive strength or threshold voltage. Sizing moves a cell within its family. Cells that can swap in place without moving also share a footprint class. | `db::lib::Family` |
 | Checkpoint | A canonical, hashed, versioned serialisation of the design database at one epoch. | `db::Checkpoint` |
-| Chunk | A fixed-size column block of 64 Ki rows, shared between snapshots behind `Arc`. | `db::Chunk` |
+| Chunk | A fixed-size column block of 64 Ki rows, shared between snapshots behind `Arc`. Chunks are internal to columns. | `db::Column` |
 | Command | A registered operation with typed parameters and output. It is either a query (read-only) or a mutation (one journal group). | `api::Command` |
 | Compiled library | The immutable binary library produced by `sc lib build` from Liberty and LEF, identified by an input hash. Any change to lib-build output bytes requires a format-version bump. File extension `.sclib`. | `db::lib` |
 | `config.local` | The non-semantic knob values of a run. Not hashed. | |
@@ -35,7 +35,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Hermetic mode | `--hermetic`: a run that rejects determinism opt-outs and Python hooks. Used in CI and Bazel. | |
 | Identity tuple | Tool version, backend, CPU ISA level, and GPU device model and driver. Together with inputs, semantic knobs and seed, it fixes a run's deterministic outputs. | |
 | Job | A long-running command with progress, cancellation and metrics. | `kernel::Job` |
-| Journal | The ordered log of committed operations and their inverses, grouped by command. It provides undo/redo, replay and dirty sets. | `db::Journal` |
+| Journal | The ordered log of committed operations, grouped by command. Each group stores the forward operations plus the design before and after it. It provides undo/redo, replay and dirty sets. | `db::journal` |
 | Journal group | The operations of one committed transaction, undone and redone as a unit. | `db::Group` |
 | Kernel | A compute routine behind a trait, with a mandatory CPU reference implementation and optional accelerator backends. | `kernel::*` |
 | Knob | A typed, documented tuning parameter with range, default and stability tier. | `app::knob` |
