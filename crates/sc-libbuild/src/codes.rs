@@ -30,7 +30,8 @@ pub const LB0012: Code = Code::new("LB0012");
 pub const LB0013: Code = Code::new("LB0013");
 /// The Bookshelf scale is below 2.
 pub const LB0014: Code = Code::new("LB0014");
-/// A table has a `values` count that does not match its index lengths.
+/// A table is malformed: its `values` count does not match its index lengths, or an index is
+/// not strictly increasing.
 pub const LB0015: Code = Code::new("LB0015");
 /// A macro `CLASS` (or layer `TYPE`) is unknown.
 pub const LB0016: Code = Code::new("LB0016");
@@ -42,6 +43,8 @@ pub const LB0018: Code = Code::new("LB0018");
 pub const LB0019: Code = Code::new("LB0019");
 /// A value is missing and a default is used; the message names it (note).
 pub const LB0020: Code = Code::new("LB0020");
+/// A scalar table (no axes) is not stored.
+pub const LB0021: Code = Code::new("LB0021");
 
 /// The severity of a lib build code.
 ///
@@ -51,7 +54,7 @@ pub const LB0020: Code = Code::new("LB0020");
 #[must_use]
 pub fn severity(code: &Code) -> Severity {
     match code.as_str() {
-        "LB0008" | "LB0009" | "LB0010" | "LB0011" | "LB0019" => Severity::Warning,
+        "LB0008" | "LB0009" | "LB0010" | "LB0011" | "LB0019" | "LB0021" => Severity::Warning,
         "LB0012" | "LB0020" => Severity::Note,
         "LB0001" | "LB0002" | "LB0003" | "LB0004" | "LB0005" | "LB0006" | "LB0007" | "LB0013"
         | "LB0014" | "LB0015" | "LB0016" | "LB0017" | "LB0018" => Severity::Error,
