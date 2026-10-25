@@ -1,10 +1,11 @@
 //! Typed and type-erased commands.
 
 use schemars::JsonSchema;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
-use crate::diag::{Code, Diagnostic};
+use crate::diag::{Code, CodeInfo, Diagnostic};
+use crate::knob::KnobDef;
 
 /// Whether a command reads or changes the design.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,8 +16,9 @@ pub enum CommandKind {
     Mutation,
 }
 
-/// How settled a command is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How settled a command or knob is.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum Stability {
     /// Covered by compatibility promises.
     Stable,
@@ -39,6 +41,11 @@ pub struct CommandMeta {
     pub cancellable: bool,
     /// Stability level.
     pub stability: Stability,
+    /// The knob namespaces the command reads. A knob matches a namespace when
+    /// its name equals it or starts with it plus `.`, for example
+    /// `&["place.global", "kernel.backend.place_density"]`. Only these knobs,
+    /// plus `run.seed` and `diag`, go into the step's checkpoint hash.
+    pub knobs: &'static [&'static str],
 }
 
 /// A command with typed parameters and output. `C` is the context it runs in.
@@ -111,6 +118,12 @@ impl<C, T: Command<C>> ErasedCommand<C> for T {
 pub trait Registry<C> {
     /// Adds a command.
     fn add(&mut self, cmd: Box<dyn ErasedCommand<C>>);
+
+    /// Adds knob definitions.
+    fn add_knobs(&mut self, defs: Vec<KnobDef>);
+
+    /// Adds diagnostic code descriptions.
+    fn add_codes(&mut self, codes: &[CodeInfo]);
 }
 
 /// True if `id` matches `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`.
@@ -133,7 +146,8 @@ pub fn valid_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diag::Code;
+    use crate::diag::{CODES, Code, CodeInfo};
+    use crate::knob::KnobDef;
     use schemars::JsonSchema;
     use serde::Deserialize;
     use serde_json::json;
@@ -159,6 +173,7 @@ mod tests {
                 undoable: true,
                 cancellable: false,
                 stability: Stability::Experimental,
+                knobs: &[],
             }
         }
 
@@ -196,10 +211,19 @@ mod tests {
             fn add(&mut self, cmd: Box<dyn ErasedCommand<Counter>>) {
                 self.0.push(cmd.meta().id);
             }
+            fn add_knobs(&mut self, defs: Vec<KnobDef>) {
+                self.0.extend(defs.iter().map(|_| "knob"));
+            }
+            fn add_codes(&mut self, codes: &[CodeInfo]) {
+                self.0.extend(codes.iter().map(|_| "code"));
+            }
         }
         let mut names = Names(Vec::new());
         names.add(Box::new(Add));
-        assert_eq!(names.0, ["test.add"]);
+        names.add_knobs(Vec::new());
+        names.add_codes(CODES);
+        assert_eq!(names.0.len(), 1 + CODES.len());
+        assert_eq!(names.0[0], "test.add");
     }
 
     #[test]

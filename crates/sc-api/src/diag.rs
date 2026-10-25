@@ -48,6 +48,47 @@ impl Code {
     }
 }
 
+/// The description of a registered diagnostic code.
+#[derive(Serialize, Debug, Clone)]
+pub struct CodeInfo {
+    /// The code.
+    pub code: Code,
+    /// One-line summary.
+    pub summary: &'static str,
+    /// Longer explanation, with how to fix it.
+    pub explanation: &'static str,
+}
+
+/// The codes of this crate.
+pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: Code::new("API0001"),
+        summary: "parameters do not match the schema",
+        explanation: "The JSON parameters of a command could not be read into its parameter \
+                      type. Check them against the command's parameter schema.",
+    },
+    CodeInfo {
+        code: Code::new("API0002"),
+        summary: "output could not be serialised",
+        explanation: "The output of a command could not be turned into JSON. This is a bug in \
+                      the command.",
+    },
+    CodeInfo {
+        code: Code::new("API0003"),
+        summary: "a resolved knob value is missing or has the wrong type",
+        explanation: "A typed knob set was read from resolved values, and a value was missing \
+                      or had the wrong type. Knob resolution should have caught this, so it is \
+                      a bug in the knob schema or the resolver.",
+    },
+    CodeInfo {
+        code: Code::new("API0004"),
+        summary: "a knob value has the wrong type, is out of range or is not an allowed choice",
+        explanation: "A value set for a knob does not fit the knob's type. The message names \
+                      the knob and the allowed type, range or choices. Change the value in the \
+                      flow file, config or command line.",
+    },
+];
+
 /// A reference to a database object.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObjRef {
@@ -207,6 +248,17 @@ mod tests {
         assert_eq!(back.epoch, Some(Epoch(7)));
         assert_eq!(ObjRef::Inst(InstId::new(1)).to_string(), "inst#1");
         assert_eq!(ObjRef::Net(NetId::new(2)).to_string(), "net#2");
+    }
+
+    #[test]
+    fn api_codes_are_valid() {
+        let mut seen = std::collections::BTreeSet::new();
+        for c in CODES {
+            assert!(c.code.is_valid(), "{}", c.code.as_str());
+            assert!(seen.insert(c.code.as_str().to_owned()), "duplicate");
+            assert!(!c.summary.is_empty() && !c.explanation.is_empty());
+        }
+        assert_eq!(CODES.len(), 4);
     }
 
     #[test]
