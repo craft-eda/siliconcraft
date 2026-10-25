@@ -1,0 +1,261 @@
+//! The lib build entry points: hash the inputs, read them, import them and encode the
+//! compiled library.
+
+use std::path::{Path, PathBuf};
+
+use sc_api::diag::{Code, Diagnostic, Severity};
+use sc_db::library::format::{self, Meta};
+use sc_db::library::model::{DelayKind, InputDigest, InputRole, Library};
+
+use crate::ctx::Ctx;
+use crate::{electrical, family, fit, merge, physical, units};
+
+/// A file could not be read or written.
+pub const IO0002: Code = Code::new("IO0002");
+
+/// One input file: its path as given (for diagnostics and metadata) and its bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceFile {
+    /// The path as given. It is not hashed.
+    pub path: String,
+    /// The file contents.
+    pub bytes: Vec<u8>,
+}
+
+/// The inputs of a lib build from Liberty and LEF: one Liberty file (one corner), the
+/// technology LEF and the cell LEF files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibInputs {
+    /// The Liberty file.
+    pub liberty: SourceFile,
+    /// The technology LEF.
+    pub tech_lef: SourceFile,
+    /// The cell LEF files, in the order they are hashed.
+    pub cell_lefs: Vec<SourceFile>,
+}
+
+/// The result of a lib build.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Built {
+    /// The compiled library.
+    pub library: Library,
+    /// The input hash, also stored in `bytes`.
+    pub input_hash: [u8; 32],
+    /// The `.sclib` bytes.
+    pub bytes: Vec<u8>,
+    /// Warnings and notes, in input-file order, then the build's own.
+    pub diags: Vec<Diagnostic>,
+}
+
+/// Hashes the inputs in order: Liberty, technology LEF, cell LEFs as given. No lib build knob
+/// applies to Liberty or LEF input, so the knob bytes are empty.
+fn hash(inputs: &LibInputs) -> [u8; 32] {
+    let mut list: Vec<(InputRole, &[u8])> = vec![
+        (InputRole::Liberty, &inputs.liberty.bytes),
+        (InputRole::TechLef, &inputs.tech_lef.bytes),
+    ];
+    list.extend(
+        inputs
+            .cell_lefs
+            .iter()
+            .map(|f| (InputRole::CellLef, f.bytes.as_slice())),
+    );
+    format::input_hash(&list, &[])
+}
+
+/// Adds the diagnostics of a read to `ctx` and returns the value when the read succeeded.
+fn take<T>(r: sc_io::ReadResult<T>, ctx: &mut Ctx) -> Option<T> {
+    let (v, diags) = match r {
+        Ok((v, diags)) => (Some(v), diags),
+        Err(diags) => (None, diags),
+    };
+    for d in diags {
+        ctx.push(d);
+    }
+    v
+}
+
+/// Builds a compiled library from Liberty and LEF input.
+///
+/// The input hash covers the input bytes in the order Liberty, technology LEF, cell LEFs. It
+/// does not cover paths or `tool_version`, which only go to the metadata block.
+///
+/// # Errors
+///
+/// Returns every diagnostic when any of them is an error: a reader error, a lib build error
+/// or an `.sclib` encoding error.
+pub fn build(inputs: &LibInputs, tool_version: &str) -> Result<Built, Vec<Diagnostic>> {
+    let input_hash = hash(inputs);
+    let mut ctx = Ctx::new();
+
+    let liberty = sc_io::liberty::read(&inputs.liberty.bytes, &inputs.liberty.path);
+    let tech = sc_io::lef::read(&inputs.tech_lef.bytes, &inputs.tech_lef.path);
+    let cells: Vec<_> = inputs
+        .cell_lefs
+        .iter()
+        .map(|f| sc_io::lef::read(&f.bytes, &f.path))
+        .collect();
+
+    // Reader diagnostics, in input-file order. Any reader error ends the build here.
+    let liberty = take(liberty, &mut ctx);
+    let tech = take(tech, &mut ctx);
+    let cells: Vec<_> = cells.into_iter().map(|r| take(r, &mut ctx)).collect();
+    let (Some(liberty), Some(tech)) = (liberty, tech) else {
+        return Err(ctx.finish());
+    };
+    if cells.iter().any(Option::is_none) {
+        return Err(ctx.finish());
+    }
+    let cells: Vec<_> = cells.into_iter().flatten().collect();
+
+    let lib_path = inputs.liberty.path.as_str();
+    let lefs: Vec<(&str, &sc_io::lef::Lef)> = inputs
+        .cell_lefs
+        .iter()
+        .map(|f| f.path.as_str())
+        .zip(&cells)
+        .collect();
+
+    let library = import(
+        &liberty,
+        lib_path,
+        &tech,
+        &inputs.tech_lef.path,
+        &lefs,
+        &mut ctx,
+    )
+    .map(|mut library| {
+        library.inputs = digests(inputs);
+        library
+    });
+    let Some(library) = library else {
+        return Err(ctx.finish());
+    };
+    if ctx.has_errors() {
+        return Err(ctx.finish());
+    }
+
+    let meta = Meta {
+        tool_version: tool_version.to_owned(),
+        input_paths: std::iter::once(&inputs.liberty)
+            .chain(std::iter::once(&inputs.tech_lef))
+            .chain(&inputs.cell_lefs)
+            .map(|f| f.path.clone())
+            .collect(),
+    };
+    let bytes = match format::encode(&library, input_hash, &meta) {
+        Ok(b) => b,
+        Err(e) => {
+            ctx.push(e.into());
+            return Err(ctx.finish());
+        }
+    };
+    let diags = ctx.finish();
+    if diags.iter().any(|d| d.severity == Severity::Error) {
+        return Err(diags);
+    }
+    Ok(Built {
+        library,
+        input_hash,
+        bytes,
+        diags,
+    })
+}
+
+fn digests(inputs: &LibInputs) -> Vec<InputDigest> {
+    let one = |role, bytes: &[u8]| InputDigest {
+        role,
+        blake3: *blake3::hash(bytes).as_bytes(),
+    };
+    let mut out = vec![
+        one(InputRole::Liberty, &inputs.liberty.bytes),
+        one(InputRole::TechLef, &inputs.tech_lef.bytes),
+    ];
+    out.extend(
+        inputs
+            .cell_lefs
+            .iter()
+            .map(|f| one(InputRole::CellLef, &f.bytes)),
+    );
+    out
+}
+
+/// Runs the import steps on read files. `None` when a step cannot continue.
+fn import(
+    liberty: &sc_io::liberty::Library,
+    lib_path: &str,
+    tech_lef: &sc_io::lef::Lef,
+    tech_path: &str,
+    lefs: &[(&str, &sc_io::lef::Lef)],
+    ctx: &mut Ctx,
+) -> Option<Library> {
+    let (dbu, grid, layers, sites) = physical::tech(tech_lef, tech_path, ctx)?;
+    let mut masters = physical::masters(lefs, dbu, &layers, &sites, ctx);
+    merge::check((lib_path, liberty), lefs, ctx);
+    let u = units::from_liberty(liberty, lib_path, ctx)?;
+    electrical::apply(liberty, lib_path, u, &mut masters, ctx);
+    fit::apply(&mut masters, ctx);
+    let (families, footprints, skipped) = family::assign(&mut masters);
+    family::report(&masters, &skipped, ctx);
+    Some(Library {
+        name: liberty.name.clone(),
+        dbu_per_micron: dbu.get(),
+        manufacturing_grid: grid,
+        delay: DelayKind::Liberty,
+        inputs: Vec::new(),
+        layers,
+        sites,
+        masters,
+        families,
+        footprints,
+    })
+}
+
+fn io_error(path: &Path, what: &str, e: &std::io::Error) -> Diagnostic {
+    Diagnostic::error(IO0002, format!("cannot {what} {}: {e}", path.display()))
+}
+
+fn source(path: &Path) -> Result<SourceFile, Diagnostic> {
+    let bytes = std::fs::read(path).map_err(|e| io_error(path, "read", &e))?;
+    Ok(SourceFile {
+        path: path.display().to_string(),
+        bytes,
+    })
+}
+
+/// Reads the files, builds the compiled library and writes it to `out`.
+///
+/// # Errors
+///
+/// `IO0002` for a file that cannot be read or written (every unreadable input is reported),
+/// otherwise the diagnostics of [`build`].
+pub fn build_files(
+    liberty: &Path,
+    tech_lef: &Path,
+    cell_lefs: &[PathBuf],
+    out: &Path,
+    tool_version: &str,
+) -> Result<Built, Vec<Diagnostic>> {
+    let mut errors = Vec::new();
+    let mut read = |p: &Path| match source(p) {
+        Ok(s) => Some(s),
+        Err(d) => {
+            errors.push(d);
+            None
+        }
+    };
+    let liberty = read(liberty);
+    let tech_lef = read(tech_lef);
+    let cell_lefs: Vec<Option<SourceFile>> = cell_lefs.iter().map(|p| read(p)).collect();
+    let (Some(liberty), Some(tech_lef), true) = (liberty, tech_lef, errors.is_empty()) else {
+        return Err(errors);
+    };
+    let inputs = LibInputs {
+        liberty,
+        tech_lef,
+        cell_lefs: cell_lefs.into_iter().flatten().collect(),
+    };
+    let built = build(&inputs, tool_version)?;
+    format::write_file(out, &built.bytes).map_err(|e| vec![io_error(out, "write", &e)])?;
+    Ok(built)
+}
