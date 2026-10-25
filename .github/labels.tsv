@@ -1,0 +1,55 @@
+# name	color	description — apply with: grep -v "^#" .github/labels.tsv | while IFS=$(printf "\t") read n c d; do gh label create "$n" --color "$c" --description "$d" --force </dev/null; done
+A-db	f7e101	Area: design database, snapshots, journal, checkpoints
+A-libbuild	f7e101	Area: lib build (Liberty/LEF to compiled library)
+A-io	f7e101	Area: readers and writers (Verilog, DEF, LEF, Liberty, SDC, Bookshelf)
+A-kernel	f7e101	Area: kernels, views, backends, deterministic building blocks
+A-place	f7e101	Area: global placement, legalisation, detailed placement
+A-timing	f7e101	Area: static timing analysis and delay models
+A-metrics	f7e101	Area: metrics and reports
+A-app	f7e101	Area: command registry, flows, knobs, sessions
+A-diagnostics	f7e101	Area: diagnostics, events, sinks
+A-cli	f7e101	Area: command-line front-end
+A-python	f7e101	Area: Python bindings
+A-rpc	f7e101	Area: JSON-RPC and MCP control channel, live attach
+A-lsp	f7e101	Area: language server
+A-ui	f7e101	Area: workstation UI and panels
+A-render	f7e101	Area: layout renderer
+A-build	f7e101	Area: Cargo workspace, xtask, compile times
+A-ci	f7e101	Area: continuous integration
+A-docs	f7e101	Area: documentation, glossary, ADRs
+C-bug	f5f1fd	Category: something is wrong
+C-feature	f5f1fd	Category: new capability
+C-enhancement	f5f1fd	Category: improvement to an existing capability
+C-cleanup	f5f1fd	Category: refactoring or tidy-up without behaviour change
+C-design	f5f1fd	Category: needs a spec or ADR before work starts
+C-research	f5f1fd	Category: investigation with a written answer as output
+C-discussion	f5f1fd	Category: open question for discussion
+C-tracking-issue	f5f1fd	Category: epic; tracks sub-issues
+I-crash	e10c02	Issue: session crash or abort
+I-nondeterministic	e10c02	Issue: output differs between runs or thread counts
+I-slow	e10c02	Issue: runtime problem
+I-memory	e10c02	Issue: memory use problem
+I-qor	e10c02	Issue: quality of results or correlation problem
+I-unsound	e10c02	Issue: memory safety or soundness problem
+P-critical	eb6420	Priority: critical
+P-high	eb6420	Priority: high
+P-medium	eb6420	Priority: medium
+P-low	eb6420	Priority: low
+E-easy	02e10c	Effort: easy
+E-medium	02e10c	Effort: medium
+E-hard	02e10c	Effort: hard
+S-blocked	d3dddd	Status: blocked by another issue
+S-in-progress	d3dddd	Status: being worked on
+S-waiting-on-review	d3dddd	Status: waiting on review
+S-waiting-on-author	d3dddd	Status: pull request waiting on its author
+S-ready-for-agent	d3dddd	Status: fully specified, ready for an agent
+S-ready-for-human	d3dddd	Status: needs human implementation
+S-wontfix	d3dddd	Status: will not be actioned
+needs-triage	f28907	Needs evaluation by a maintainer
+needs-info	f28907	Waiting on the reporter for more information
+regression	e4008a	Result or performance got worse than before
+wayfinder:map	5319e7	Wayfinder: map issue
+wayfinder:research	5319e7	Wayfinder: research ticket
+wayfinder:prototype	5319e7	Wayfinder: prototype ticket
+wayfinder:grilling	5319e7	Wayfinder: grilling ticket
+wayfinder:task	5319e7	Wayfinder: task ticket
