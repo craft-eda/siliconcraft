@@ -28,6 +28,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Diagnostic | A typed event with a stable code, severity, step path, epoch, locations and payload. | `api::diag` |
 | Dirty set | The database records (IDs) and die regions changed by a journal group. Incremental engines and the renderer consume it. | `db::Dirty` |
 | Epoch | The version number published by each commit. Snapshots are identified by epoch. | `db::Epoch` |
+| Event | A record in `events.jsonl`: a step start, a diagnostic or a step end, ordered by step, task key and sequence number. | `api::event::Event` |
 | Fitted delay model | A per-arc linear delay `d = a + b·h`, with `h` the electrical effort (load over input capacitance), fitted at lib build and used for fast estimation. | `db::lib` |
 | Fix-it | A machine-applicable suggestion attached to a diagnostic, expressed as a command with parameters. | `api::diag::FixIt` |
 | Flow | A directed acyclic graph of steps. | `app::Flow` |
@@ -48,7 +49,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Live attach | Connecting a GUI to a running headless session to follow snapshots and event streams without blocking the engine. | `rpc` |
 | Machine class | A set of machines that run with the same identity tuple. | |
 | Manifest | The table at the end of a checkpoint that lists every section with one blake3 hash per chunk, and whose own hash in the header identifies the checkpoint content. | `db::checkpoint::Manifest` |
-| Metric | A named numeric value recorded per step or per iteration in `metrics.parquet`. | `app::metrics` |
+| Metric | A named numeric value recorded per step or per iteration in `metrics.parquet`. | `api::event::Metric` |
 | Non-semantic knob | A knob that cannot change results (threads, budgets, UI, tracing). Stored in `config.local`, never hashed. | |
 | Provenance | Where a knob default comes from: `literature:<citation>`, `measured:<benchmark>` or `proposed`. | `api::knob::Provenance` |
 | Registry | The single table of all commands (interface in `api`, the table in `app`), from which the CLI, Python bindings, RPC/MCP tools, GUI menus and docs are generated. | `app::Registry` |
@@ -63,7 +64,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Step | A node in a flow: a command, knob overrides and an enable switch, with checkpoint inputs and outputs. | `app::Step` |
 | Step path | The dotted name of a step, such as `place.global.initial`. | |
 | Synthetic library | A library made from a Bookshelf input: geometry only, unit delays. | `db::lib` |
-| Task key | The stable key of a parallel work item, used for ordering and random streams. | `kernel::TaskKey` |
+| Task key | The stable key of a parallel work item, used for ordering and random streams. | `api::event::TaskKey` (re-exported as `kernel::TaskKey`) |
 | Tombstone | The marker left in a table row when an object is deleted. IDs are never reused. | |
 | Transaction (Txn) | The writer's pending set of changes. Committing it publishes a new epoch and one journal group. | `db::Txn` |
 | View | An immutable struct-of-arrays export of a snapshot, cut to what one kernel needs. | `kernel::View` |
