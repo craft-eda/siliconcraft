@@ -35,18 +35,18 @@ fn built() -> &'static Built {
     B.get_or_init(|| build(&inputs(), "test").unwrap())
 }
 
-/// The codes with their counts, sorted by code.
-fn summary(diags: &[Diagnostic]) -> Vec<(String, usize)> {
-    let mut out: Vec<(String, usize)> = Vec::new();
+/// The codes with their severity and count, sorted by code.
+fn summary(diags: &[Diagnostic]) -> Vec<(String, Severity, usize)> {
+    let mut out: Vec<(String, Severity, usize)> = Vec::new();
     for d in diags {
         let c = d.code.as_str();
-        if let Some(e) = out.iter_mut().find(|e| e.0 == c) {
-            e.1 += 1;
+        if let Some(e) = out.iter_mut().find(|e| e.0 == c && e.1 == d.severity) {
+            e.2 += 1;
         } else {
-            out.push((c.to_owned(), 1));
+            out.push((c.to_owned(), d.severity, 1));
         }
     }
-    out.sort();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
     out
 }
 
@@ -76,23 +76,24 @@ fn sky130_builds() {
 
 #[test]
 fn sky130_diagnostics() {
-    let expected: Vec<(String, usize)> = [
-        ("LB0008", 1),
-        ("LB0012", 1),
-        ("LB0019", 1),
-        ("LB0020", 1),
-        ("LB0027", 1),
-        ("LB0028", 1),
-        ("LB0033", 1),
-        ("LB0034", 1),
-        ("LB0035", 2),
-        ("LEF0003", 26),
-        ("LIB0005", 80),
+    use Severity::{Note, Warning};
+    let expected: Vec<(String, Severity, usize)> = [
+        ("LB0008", Warning, 1),
+        ("LB0012", Note, 1),
+        ("LB0019", Warning, 1),
+        ("LB0020", Note, 1),
+        ("LB0027", Note, 1),
+        ("LB0028", Note, 1),
+        ("LB0033", Note, 1),
+        ("LB0034", Warning, 1),
+        ("LB0035", Note, 2),
+        ("LEF0003", Note, 26),
+        ("LIB0005", Note, 80),
     ]
-    .map(|(c, n)| (c.to_owned(), n))
+    .map(|(c, s, n)| (c.to_owned(), s, n))
     .to_vec();
     assert_eq!(summary(&built().diags), expected);
-    // Folding across files keeps the total: 3669 occurrences (2160 per-file warnings) in 26 warnings.
+    // Folding across files keeps the total: 3669 occurrences (2160 per-file notes) in 26 notes.
     let total: u64 = built()
         .diags
         .iter()

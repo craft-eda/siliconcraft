@@ -6,17 +6,32 @@ use sc_api::diag::Diagnostic;
 use sc_io::lef::{Lef, Macro};
 use sc_io::liberty::{Cell, Library};
 
-use crate::codes::{LB0003, LB0004, LB0005, LB0012};
+use crate::codes::{LB0003, LB0004, LB0005, LB0012, LB0038};
 use crate::ctx::Ctx;
 
 fn is_power(use_: Option<&str>) -> bool {
     use_.is_some_and(|u| u.eq_ignore_ascii_case("POWER") || u.eq_ignore_ascii_case("GROUND"))
 }
 
+/// The direction word of a LEF pin as a Liberty direction, with the LEF default INPUT
+/// (LEF/DEF 5.7, p196) for a pin without `DIRECTION`. `None` for an unknown value.
+fn lef_direction(p: &sc_io::lef::Pin) -> Option<&'static str> {
+    let Some(d) = p.direction.as_deref() else {
+        return Some("input");
+    };
+    match d.to_ascii_uppercase().as_str() {
+        "INPUT" => Some("input"),
+        "OUTPUT" | "OUTPUT TRISTATE" => Some("output"),
+        "INOUT" | "FEEDTHRU" => Some("inout"),
+        _ => None,
+    }
+}
+
 /// Matches Liberty cells and pins against LEF macros and pins.
 ///
 /// Reports `LB0003` (cell without macro), `LB0004` (signal pin on one side only), `LB0005`
-/// (duplicate Liberty cell) and `LB0012` (LEF-only macros, folded). Liberty pins with
+/// (duplicate Liberty cell), `LB0012` (LEF-only macros, folded) and `LB0038` (the LEF
+/// `DIRECTION` and the Liberty `direction` of a pin disagree). Liberty pins with
 /// `direction : internal` are left out.
 pub(crate) fn check(lib: (&str, &Library), lefs: &[(&str, &Lef)], ctx: &mut Ctx) {
     let (lib_file, lib) = lib;
@@ -83,6 +98,29 @@ fn pins(cell: &Cell, lib_file: &str, m: &Macro, lef_file: &str, ctx: &mut Ctx) {
             continue;
         }
         lib_signal.insert(p.name.as_str());
+        if let Some(lp) = m.pins.iter().find(|q| q.name == p.name) {
+            // A missing Liberty direction is input (Liberty RM 3-12).
+            let lib_dir = p.direction.as_deref().unwrap_or("input");
+            if let Some(lef_dir) = lef_direction(lp)
+                && !lib_dir.eq_ignore_ascii_case(lef_dir)
+            {
+                ctx.push(
+                    Diagnostic::warning(
+                        LB0038,
+                        format!(
+                            "pin `{}` of `{}`: LEF DIRECTION is {} but Liberty direction is {}; \
+                             Liberty is used for timing",
+                            p.name,
+                            cell.name,
+                            lp.direction.as_deref().unwrap_or("INPUT (default)"),
+                            lib_dir
+                        ),
+                    )
+                    .at(p.span.loc(lib_file))
+                    .at(lp.span.loc(lef_file)),
+                );
+            }
+        }
         if !lef_signal.contains(p.name.as_str()) {
             ctx.push(
                 Diagnostic::error(
@@ -173,6 +211,39 @@ mod tests {
             panic!("not a span");
         };
         assert_eq!(file, "t.lib");
+    }
+
+    #[test]
+    fn direction_mismatch_is_a_warning_naming_both() {
+        let d = run(
+            "cell (buf) { pg_pin (VPWR) { pg_type : primary_power; } pin (A) { direction : output; } pin (X) { direction : output; } }",
+            BUF_LEF,
+        );
+        assert_eq!(codes(&d), ["LB0038"]);
+        assert_eq!(d[0].severity, sc_api::diag::Severity::Warning);
+        let m = &d[0].message;
+        assert!(m.contains("INPUT") && m.contains("output"), "{m}");
+        assert!(m.contains("Liberty is used"), "{m}");
+        assert_eq!(d[0].locations.len(), 2);
+    }
+
+    #[test]
+    fn matching_and_defaulted_directions_agree() {
+        // LEF OUTPUT TRISTATE is output; LEF FEEDTHRU is inout; a missing direction is input on
+        // both sides.
+        let lef_src = "MACRO buf\n CLASS CORE ;\n SIZE 1 BY 2 ;\n PIN A\n USE SIGNAL ;\n END A\n PIN X\n DIRECTION OUTPUT TRISTATE ;\n USE SIGNAL ;\n END X\n PIN F\n DIRECTION FEEDTHRU ;\n USE SIGNAL ;\n END F\nEND buf\n";
+        let d = run(
+            "cell (buf) { pin (A) { } pin (X) { direction : output; } pin (F) { direction : inout; } }",
+            lef_src,
+        );
+        assert!(d.is_empty(), "{d:?}");
+        // A missing Liberty direction is input, so it disagrees with an output in LEF.
+        let d = run(
+            "cell (buf) { pin (A) { } pin (X) { } pin (F) { direction : inout; } }",
+            lef_src,
+        );
+        assert_eq!(codes(&d), ["LB0038"]);
+        assert!(d[0].message.contains("OUTPUT TRISTATE"), "{}", d[0].message);
     }
 
     #[test]
