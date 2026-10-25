@@ -137,6 +137,14 @@ fn params_of(schema: &Value) -> Vec<Param> {
         .collect()
 }
 
+fn parse_f64(s: &str) -> Result<f64, String> {
+    match s.parse::<f64>() {
+        Ok(v) if v.is_finite() => Ok(v),
+        Ok(_) => Err("nan and inf are not allowed".to_owned()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 fn parse_json(s: &str) -> Result<Value, String> {
     serde_json::from_str(s).map_err(|e| format!("not valid JSON: {e}"))
 }
@@ -146,22 +154,28 @@ fn scalar_parser(s: &Scalar) -> ValueParser {
         Scalar::Bool => BoolishValueParser::new().into(),
         Scalar::Int { unsigned: true } => value_parser!(u64).into(),
         Scalar::Int { unsigned: false } => value_parser!(i64).into(),
-        Scalar::Num => value_parser!(f64).into(),
+        Scalar::Num => ValueParser::new(parse_f64),
         Scalar::Str(values) if values.is_empty() => value_parser!(String),
         Scalar::Str(values) => PossibleValuesParser::new(values.clone()).into(),
     }
 }
 
+fn is_numeric(s: &Scalar) -> bool {
+    matches!(s, Scalar::Int { .. } | Scalar::Num)
+}
+
 fn param_arg(p: &Param, io: Option<&str>) -> Arg {
     let mut help = p.help.clone();
     if let Some(what) = io {
-        if !help.is_empty() {
-            help.push(' ');
-        }
-        help = format!("{help}({what} file)");
+        help = if help.is_empty() {
+            format!("({what} file)")
+        } else {
+            format!("{help} ({what} file)")
+        };
     }
     let mut arg = Arg::new(arg_id(&p.name))
         .long(p.name.replace('_', "-"))
+        .value_name(p.name.to_uppercase())
         .required(p.required);
     if !help.is_empty() {
         arg = arg.help(help);
@@ -177,12 +191,12 @@ fn param_arg(p: &Param, io: Option<&str>) -> Arg {
             .value_parser(BoolishValueParser::new()),
         Kind::One(s) => arg
             .action(ArgAction::Set)
-            .allow_negative_numbers(true)
+            .allow_negative_numbers(is_numeric(s))
             .value_parser(scalar_parser(s)),
         Kind::List(s) => arg
             .action(ArgAction::Append)
             .num_args(1..)
-            .allow_negative_numbers(true)
+            .allow_negative_numbers(is_numeric(s))
             .value_parser(scalar_parser(s)),
         Kind::Json => arg
             .action(ArgAction::Set)
@@ -245,6 +259,42 @@ fn node_command(name: &str, prefix: &str, node: &Node<'_>) -> Command {
     }
 }
 
+fn flow_command() -> Command {
+    Command::new("flow")
+        .about("Work with flows")
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .subcommand(
+            Command::new("run")
+                .about("Run a flow file")
+                .arg(
+                    Arg::new("file")
+                        .value_name("FILE")
+                        .value_hint(ValueHint::FilePath)
+                        .required(true),
+                )
+                .arg(
+                    Arg::new("from")
+                        .long("from")
+                        .value_name("STEP")
+                        .help("Start at this step"),
+                )
+                .arg(
+                    Arg::new("to")
+                        .long("to")
+                        .value_name("STEP")
+                        .help("Stop after this step"),
+                )
+                .arg(
+                    Arg::new("input_run")
+                        .long("input-run")
+                        .value_name("DIR")
+                        .value_hint(ValueHint::DirPath)
+                        .help("The run directory to resume from"),
+                ),
+        )
+}
+
 /// The `sc` command tree: the built-ins `flow run` and `explain`, and one subcommand per
 /// registry command.
 #[must_use]
@@ -287,6 +337,15 @@ pub fn command(reg: &Registry, build: &BuildId) -> Command {
                 .help("Set a knob (repeatable)"),
         )
         .arg(
+            Arg::new("color")
+                .long("color")
+                .value_name("WHEN")
+                .value_parser(PossibleValuesParser::new(["auto", "always", "never"]))
+                .default_value("auto")
+                .global(true)
+                .help("Colour the output: auto, always or never"),
+        )
+        .arg(
             Arg::new("sarif")
                 .long("sarif")
                 .value_name("FILE")
@@ -294,45 +353,16 @@ pub fn command(reg: &Registry, build: &BuildId) -> Command {
                 .global(true)
                 .help("Write the diagnostics as a SARIF log"),
         )
-        .subcommand(
-            Command::new("flow")
-                .about("Work with flows")
-                .subcommand_required(true)
-                .arg_required_else_help(true)
-                .subcommand(
-                    Command::new("run")
-                        .about("Run a flow file")
-                        .arg(
-                            Arg::new("file")
-                                .value_name("FILE")
-                                .value_hint(ValueHint::FilePath)
-                                .required(true),
-                        )
-                        .arg(
-                            Arg::new("from")
-                                .long("from")
-                                .value_name("STEP")
-                                .help("Start at this step"),
-                        )
-                        .arg(
-                            Arg::new("to")
-                                .long("to")
-                                .value_name("STEP")
-                                .help("Stop after this step"),
-                        )
-                        .arg(
-                            Arg::new("input_run")
-                                .long("input-run")
-                                .value_name("DIR")
-                                .value_hint(ValueHint::DirPath)
-                                .help("The run directory to resume from"),
-                        ),
-                ),
-        )
+        .subcommand(flow_command())
         .subcommand(
             Command::new("explain")
                 .about("Explain a diagnostic code")
-                .arg(Arg::new("code").value_name("CODE").required(true)),
+                .arg(
+                    Arg::new("code")
+                        .value_name("CODE")
+                        .help("The diagnostic code, such as DB0001")
+                        .required(true),
+                ),
         );
     for (n, node) in &tree {
         root = root.subcommand(node_command(n, n, node));

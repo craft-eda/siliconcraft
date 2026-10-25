@@ -6,8 +6,8 @@
 
 pub mod args;
 
-use std::ffi::OsString;
-use std::io::Write;
+use std::ffi::{OsStr, OsString};
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -56,77 +56,141 @@ impl Write for Shared {
     }
 }
 
-/// Prints a diagnostic to `err` the way the terminal sink does.
-fn print(err: &Shared, d: Diagnostic) {
-    let mut sink = TerminalSink::new(Box::new(err.clone()), false);
-    let event = Event {
-        step: String::new(),
-        body: EventBody::Diagnostic {
-            task: None,
-            seq: 0,
-            diagnostic: Box::new(d),
-        },
-    };
-    // If the error stream itself fails, there is nowhere left to report it.
-    let _ = sink.events(&[event]);
+/// The two output streams and whether the error stream uses colour.
+struct Io {
+    out: Box<dyn Write + Send>,
+    err: Shared,
+    color: bool,
+}
+
+impl Io {
+    /// Prints a diagnostic to the error stream the way the terminal sink does.
+    fn print(&self, d: Diagnostic) {
+        let mut sink = TerminalSink::new(Box::new(self.err.clone()), self.color);
+        let event = Event {
+            step: String::new(),
+            body: EventBody::Diagnostic {
+                task: None,
+                seq: 0,
+                diagnostic: Box::new(d),
+            },
+        };
+        // If the error stream itself fails, there is nowhere left to report it.
+        let _ = sink.events(&[event]);
+    }
+
+    /// Prints a diagnostic and gives exit code 1.
+    fn fail(&self, d: Diagnostic) -> i32 {
+        self.print(d);
+        1
+    }
+
+    /// Writes to standard output. A failure is an `IO0002` error and exit code 1.
+    fn write_out(&mut self, bytes: &[u8]) -> Result<(), i32> {
+        self.out
+            .write_all(bytes)
+            .and_then(|()| self.out.flush())
+            .map_err(|e| {
+                self.fail(Diagnostic::error(
+                    sc_io::IO0002,
+                    format!("cannot write to standard output: {e}"),
+                ))
+            })
+    }
 }
 
 fn text(m: &ArgMatches, id: &str) -> Option<String> {
     m.try_get_one::<String>(id).ok().flatten().cloned()
 }
 
+/// Whether `--color auto` uses colour: the error stream is a terminal and `NO_COLOR` is
+/// unset or empty.
+#[must_use]
+pub fn color_auto(stderr_is_terminal: bool, no_color: Option<&OsStr>) -> bool {
+    stderr_is_terminal && no_color.is_none_or(OsStr::is_empty)
+}
+
+/// Resolves a `--color` value (`auto`, `always` or `never`) to a flag.
+fn resolve_color(choice: Option<&str>, auto: bool) -> bool {
+    match choice {
+        Some("always") => true,
+        Some("never") => false,
+        _ => auto,
+    }
+}
+
+/// The value of `--color` in raw arguments, for output printed before parsing is done.
+fn color_in_args(args: &[OsString]) -> Option<String> {
+    let strs: Vec<&str> = args.iter().filter_map(|a| a.to_str()).collect();
+    strs.iter().enumerate().find_map(|(i, a)| {
+        a.strip_prefix("--color=")
+            .map(str::to_owned)
+            .or_else(|| (*a == "--color").then(|| strs.get(i + 1).map(|v| (*v).to_owned()))?)
+    })
+}
+
 /// Runs `sc` with `args` (the first is the program name) and returns the exit code: 0 for
 /// success, 1 for a failed step or an error diagnostic, 2 for a usage error.
+///
+/// `color_auto` is what `--color auto` means. Standard output never carries colour except
+/// for help and usage text, which follow `--color`.
 #[must_use]
 pub fn run(
     reg: Registry,
     build: BuildId,
+    color_auto: bool,
     args: Vec<OsString>,
-    mut out: Box<dyn Write + Send>,
+    out: Box<dyn Write + Send>,
     err: Box<dyn Write + Send>,
 ) -> i32 {
-    let err = Shared(Arc::new(Mutex::new(err)));
+    let mut io = Io {
+        out,
+        err: Shared(Arc::new(Mutex::new(err))),
+        color: resolve_color(color_in_args(&args).as_deref(), color_auto),
+    };
     let cmd = args::command(&reg, &build);
     let matches = match cmd.try_get_matches_from(args) {
         Ok(m) => m,
         Err(e) => {
-            let rendered = e.render().to_string();
-            let _ = if e.use_stderr() {
-                err.clone().write_all(rendered.as_bytes())
+            let rendered = if io.color {
+                e.render().ansi().to_string()
             } else {
-                out.write_all(rendered.as_bytes())
+                e.render().to_string()
             };
-            return e.exit_code();
+            let written = if e.use_stderr() {
+                io.err.write_all(rendered.as_bytes()).map_err(|_| 1)
+            } else {
+                io.write_out(rendered.as_bytes())
+            };
+            return written.err().unwrap_or_else(|| e.exit_code());
         }
     };
-    if !build.known {
-        print(
-            &err,
-            Diagnostic::note(
-                BUILD_ID_UNKNOWN,
-                format!(
-                    "build id unknown: this binary reports `{}` because it was built without \
-                     `SC_GIT_COMMIT`; `--hermetic` rejects it",
-                    build.text
-                ),
-            ),
-        );
-    }
     let mut leaf = &matches;
     let mut path = Vec::new();
     while let Some((name, sub)) = leaf.subcommand() {
         path.push(name);
         leaf = sub;
     }
+    io.color = resolve_color(text(leaf, "color").as_deref(), color_auto);
+    if !build.known {
+        io.print(Diagnostic::note(
+            BUILD_ID_UNKNOWN,
+            format!(
+                "build id unknown: this binary reports `{}` because it was built without \
+                 `SC_GIT_COMMIT`; `--hermetic` rejects it",
+                build.text
+            ),
+        ));
+    }
     if path == ["explain"] {
-        return explain(&reg, leaf, &mut out, &err);
+        return explain(&reg, leaf, &mut io);
     }
     let target = if path == ["flow", "run"] {
-        Target::File(text(leaf, "file").unwrap_or_default())
+        Target::File(required(leaf, "file"))
     } else {
         Target::Command(path.join("."))
     };
-    run_flow(reg, build, leaf, &target, &mut out, &err)
+    run_flow(reg, build, leaf, &target, &mut io)
 }
 
 /// What to run: a registry command as a one-step flow, or a flow file.
@@ -135,54 +199,51 @@ enum Target {
     File(String),
 }
 
-fn explain(reg: &Registry, m: &ArgMatches, out: &mut Box<dyn Write + Send>, err: &Shared) -> i32 {
-    let code = text(m, "code").unwrap_or_default();
+#[allow(
+    clippy::expect_used,
+    reason = "clap requires the argument, so it is always present"
+)]
+fn required(m: &ArgMatches, id: &str) -> String {
+    text(m, id).expect("clap requires this argument")
+}
+
+fn explain(reg: &Registry, m: &ArgMatches, io: &mut Io) -> i32 {
+    let code = required(m, "code");
     if let Some(info) = reg.code(&code) {
-        let r = writeln!(out, "{code}: {}\n\n{}", info.summary, info.explanation);
-        return i32::from(r.is_err());
+        let msg = format!("{code}: {}\n\n{}\n", info.summary, info.explanation);
+        return io.write_out(msg.as_bytes()).err().unwrap_or(0);
     }
-    print(
-        err,
-        Diagnostic::error(CODE_UNKNOWN, format!("unknown diagnostic code `{code}`")),
-    );
-    1
+    io.fail(Diagnostic::error(
+        CODE_UNKNOWN,
+        format!("unknown diagnostic code `{code}`"),
+    ))
 }
 
 /// Reads a flow file, or builds the one-step flow of a registry command, and runs it.
-fn run_flow(
-    reg: Registry,
-    build: BuildId,
-    m: &ArgMatches,
-    target: &Target,
-    out: &mut Box<dyn Write + Send>,
-    err: &Shared,
-) -> i32 {
-    let fail = |d: Diagnostic| {
-        print(err, d);
-        1
-    };
+#[allow(
+    clippy::expect_used,
+    reason = "the command tree is built from the registry, so a parsed command exists"
+)]
+fn run_flow(reg: Registry, build: BuildId, m: &ArgMatches, target: &Target, io: &mut Io) -> i32 {
     let mut set = Vec::new();
     for arg in m.get_many::<String>("set").into_iter().flatten() {
         match parse_set(arg) {
             Ok(kv) => set.push(kv),
-            Err(d) => return fail(d),
+            Err(d) => return io.fail(d),
         }
     }
     let flow = match target {
         Target::Command(id) => {
-            let Some(cmd) = reg.command(id) else {
-                return fail(Diagnostic::error(
-                    CODE_UNKNOWN,
-                    format!("unknown command `{id}`"),
-                ));
-            };
+            let cmd = reg
+                .command(id)
+                .expect("a parsed subcommand names a registry command");
             let params = match args::params_from_matches(&cmd.params_schema(), m) {
                 Ok(p) => p,
-                Err(d) => return fail(d),
+                Err(d) => return io.fail(d),
             };
             let path = match StepPath::parse(id) {
                 Ok(p) => p,
-                Err(d) => return fail(d),
+                Err(d) => return io.fail(d),
             };
             Flow {
                 knobs: toml::Table::new(),
@@ -202,7 +263,7 @@ fn run_flow(
             let text = match std::fs::read_to_string(file) {
                 Ok(t) => t,
                 Err(e) => {
-                    return fail(Diagnostic::error(
+                    return io.fail(Diagnostic::error(
                         sc_io::IO0002,
                         format!("cannot read flow file `{file}`: {e}"),
                     ));
@@ -210,7 +271,7 @@ fn run_flow(
             };
             match Flow::parse(&text, file, &reg) {
                 Ok(f) => f,
-                Err(d) => return fail(d),
+                Err(d) => return io.fail(d),
             }
         }
     };
@@ -227,23 +288,25 @@ fn run_flow(
         run_dir: text(m, "run_dir").map(PathBuf::from),
         input_run: text(m, "input_run").map(PathBuf::from),
         sarif: text(m, "sarif").map(PathBuf::from),
-        terminal: Some((Box::new(err.clone()), false)),
+        terminal: Some((Box::new(io.err.clone()), io.color)),
     };
     match execute(Arc::new(reg), inv) {
         Ok(report) => {
             if matches!(target, Target::Command(_))
                 && let Some((_, value)) = report.outputs.last()
                 && let Ok(pretty) = serde_json::to_string_pretty(value)
+                && let Err(code) = io.write_out(format!("{pretty}\n").as_bytes())
             {
-                let _ = writeln!(out, "{pretty}");
+                return code;
             }
             i32::from(!report.ok)
         }
-        Err(d) => fail(d),
+        Err(d) => io.fail(d),
     }
 }
 
-/// Runs `sc` with the registry and build id of this binary.
+/// Runs `sc` with the registry and build id of this binary. `--color auto` uses colour
+/// if standard error is a terminal and `NO_COLOR` is unset or empty.
 #[must_use]
 pub fn main_with(
     args: Vec<OsString>,
@@ -251,11 +314,19 @@ pub fn main_with(
     err: Box<dyn Write + Send>,
 ) -> i32 {
     let build = build_id();
+    let auto = color_auto(
+        std::io::stderr().is_terminal(),
+        std::env::var_os("NO_COLOR").as_deref(),
+    );
     match Registry::standard(&build) {
-        Ok(reg) => run(reg, build, args, out, err),
+        Ok(reg) => run(reg, build, auto, args, out, err),
         Err(d) => {
-            print(&Shared(Arc::new(Mutex::new(err))), d);
-            1
+            let io = Io {
+                out,
+                err: Shared(Arc::new(Mutex::new(err))),
+                color: auto,
+            };
+            io.fail(d)
         }
     }
 }

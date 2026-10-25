@@ -127,6 +127,47 @@ impl Command<Ctx> for JsonCmd {
     }
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+enum Mode {
+    /// Quick.
+    Fast,
+    /// Careful.
+    Slow,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Level {
+    Low,
+    High,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct MapParams {
+    mode: Mode,
+    level: Option<Level>,
+    neg: Option<i32>,
+    count: Option<u32>,
+    ratio: Option<f64>,
+    name_list: Option<Vec<String>>,
+}
+
+/// Echoes its parameters.
+struct MapCmd;
+
+impl Command<Ctx> for MapCmd {
+    type Params = MapParams;
+    type Output = MapParams;
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.map", &[])
+    }
+
+    fn run(&self, _: &mut Ctx, p: MapParams) -> Result<MapParams, Diagnostic> {
+        Ok(p)
+    }
+}
+
 fn known() -> BuildId {
     BuildId::from_parts("0.0.0", Some("0123456789ab"), false)
 }
@@ -137,11 +178,12 @@ fn registry(build: &BuildId) -> Registry {
     reg.add(Box::new(BackendCmd));
     reg.add(Box::new(FilesCmd));
     reg.add(Box::new(JsonCmd));
+    reg.add(Box::new(MapCmd));
     reg.finish().unwrap()
 }
 
 /// The exit code, stdout and stderr of `sc args`.
-fn go_with(build: BuildId, args: &[&str]) -> (i32, String, String) {
+fn go_color(build: BuildId, auto: bool, args: &[&str]) -> (i32, String, String) {
     let (out, err) = (Buf::default(), Buf::default());
     let full = std::iter::once("sc")
         .chain(args.iter().copied())
@@ -150,11 +192,16 @@ fn go_with(build: BuildId, args: &[&str]) -> (i32, String, String) {
     let code = sc_cli::run(
         registry(&build),
         build,
+        auto,
         full,
         Box::new(out.clone()),
         Box::new(err.clone()),
     );
     (code, out.text(), err.text())
+}
+
+fn go_with(build: BuildId, args: &[&str]) -> (i32, String, String) {
+    go_color(build, false, args)
 }
 
 fn go(args: &[&str]) -> (i32, String, String) {
@@ -286,15 +333,24 @@ fn hermetic_backend_fallback_is_error() {
 
 #[test]
 fn hermetic_rejects_opt_out_set() {
-    let (code, _, err) = go(&[
-        "--hermetic",
-        "--set",
-        "kernel.nondeterministic.demo=true",
-        "t",
-        "backend",
-    ]);
+    let d = tempfile::tempdir().unwrap();
+    let run = d.path().join("run");
+    let run = run.to_str().unwrap();
+    let set = ["--set", "kernel.nondeterministic.demo=true"];
+    // The same command without `--hermetic` is fine.
+    let (code, _, err) = go(&[&set[..], &["--run-dir", run, "t", "backend"]].concat());
+    assert_eq!(code, 0, "{err}");
+    std::fs::remove_dir_all(run).unwrap();
+    let args = [
+        &["--hermetic"][..],
+        &set,
+        &["--run-dir", run, "t", "backend"],
+    ]
+    .concat();
+    let (code, _, err) = go(&args);
     assert_eq!(code, 1);
     assert!(err.contains("APP0402"), "{err}");
+    assert!(!Path::new(run).exists());
 }
 
 #[test]
@@ -362,6 +418,31 @@ fn usage_error_exits_two() {
     assert_eq!(code, 2);
 }
 
+/// The steps that began in a run directory, in order.
+fn ran(run: &Path) -> Vec<String> {
+    std::fs::read_to_string(run.join("events.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .filter(|v| v["kind"] == "step_begin")
+        .map(|v| v["step"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+const THREE_STATS: &str = r#"
+[[step]]
+path = "a"
+command = "db.stats"
+
+[[step]]
+path = "b"
+command = "db.stats"
+
+[[step]]
+path = "c"
+command = "db.stats"
+"#;
+
 #[test]
 fn resume_from_input_run() {
     let d = tempfile::tempdir().unwrap();
@@ -369,6 +450,7 @@ fn resume_from_input_run() {
     let (a, b) = (d.path().join("a"), d.path().join("b"));
     let (code, _, err) = go(&["--run-dir", a.to_str().unwrap(), "flow", "run", &flow]);
     assert_eq!(code, 0, "{err}");
+    assert_eq!(ran(&a), ["a", "b"]);
     let (code, _, err) = go(&[
         "--run-dir",
         b.to_str().unwrap(),
@@ -381,15 +463,46 @@ fn resume_from_input_run() {
         a.to_str().unwrap(),
     ]);
     assert_eq!(code, 0, "{err}");
-    assert!(b.join("config.lock").exists());
+    assert_eq!(ran(&b), ["b"]);
+    assert!(b.join("checkpoints/b.sckpt").exists());
+    assert!(!b.join("checkpoints/a.sckpt").exists());
+}
+
+#[test]
+fn to_stops_after_step() {
+    let d = tempfile::tempdir().unwrap();
+    let flow = write(d.path(), "f.toml", THREE_STATS);
+    let run = d.path().join("run");
+    let (code, _, err) = go(&[
+        "--run-dir",
+        run.to_str().unwrap(),
+        "flow",
+        "run",
+        &flow,
+        "--to",
+        "b",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(ran(&run), ["a", "b"]);
+    assert!(!run.join("checkpoints/c.sckpt").exists());
 }
 
 #[test]
 fn from_root_without_input_run() {
     let d = tempfile::tempdir().unwrap();
-    let flow = write(d.path(), "f.toml", TWO_STATS);
-    let (code, _, err) = go(&["flow", "run", &flow, "--from", "a"]);
+    let flow = write(d.path(), "f.toml", THREE_STATS);
+    let run = d.path().join("run");
+    let (code, _, err) = go(&[
+        "--run-dir",
+        run.to_str().unwrap(),
+        "flow",
+        "run",
+        &flow,
+        "--from",
+        "a",
+    ]);
     assert_eq!(code, 0, "{err}");
+    assert_eq!(ran(&run), ["a", "b", "c"]);
 }
 
 #[test]
@@ -431,4 +544,262 @@ fn binary_prints_version() {
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.starts_with("sc 0.0.0+"), "{text}");
+}
+
+#[test]
+fn help_shows_value_names_and_file_hints() {
+    let (code, out, _) = go(&["db", "migrate", "--help"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("--path <PATH>"), "{out}");
+    assert!(out.contains("(input file)"), "{out}");
+    assert!(out.contains("--out <OUT>"), "{out}");
+    assert!(out.contains("(output file)"), "{out}");
+    assert!(!out.contains("param:"), "{out}");
+}
+
+#[test]
+fn explain_has_help_text() {
+    let (code, out, _) = go(&["explain", "--help"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("diagnostic code"), "{out}");
+}
+
+const ESC: &str = "\x1b[";
+
+#[test]
+fn color_never_has_no_escapes() {
+    let (code, out, err) = go_color(known(), true, &["--color", "never", "db", "stats"]);
+    assert_eq!(code, 0);
+    assert!(!err.contains(ESC), "{err:?}");
+    assert!(!out.contains(ESC));
+}
+
+#[test]
+fn color_always_colours_stderr_not_stdout() {
+    let (code, out, err) = go(&[
+        "--color",
+        "always",
+        "--set",
+        "kernel.backend.demo=gpu",
+        "t",
+        "backend",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("\x1b[1;33mwarning"), "{err:?}");
+    assert!(!out.contains(ESC));
+    let (_, out, _) = go(&["db", "stats", "--color", "always"]);
+    assert!(!out.contains(ESC), "{out:?}");
+    let (_, out, _) = go(&["--color", "always", "--help"]);
+    assert!(out.contains(ESC), "help follows --color");
+}
+
+#[test]
+fn color_auto_follows_the_caller() {
+    let (_, _, err) = go_color(known(), true, &["db", "stats"]);
+    assert!(err.contains(ESC), "{err:?}");
+    let (_, _, err) = go_color(known(), false, &["db", "stats"]);
+    assert!(!err.contains(ESC), "{err:?}");
+}
+
+#[test]
+fn no_color_turns_auto_off() {
+    use std::ffi::OsStr;
+    assert!(sc_cli::color_auto(true, None));
+    assert!(sc_cli::color_auto(true, Some(OsStr::new(""))));
+    assert!(!sc_cli::color_auto(true, Some(OsStr::new("1"))));
+    assert!(!sc_cli::color_auto(false, None));
+}
+
+#[test]
+fn bad_color_value_exits_two() {
+    let (code, _, _) = go(&["--color", "purple", "db", "stats"]);
+    assert_eq!(code, 2);
+}
+
+/// A writer that always fails.
+struct Broken;
+
+impl std::io::Write for Broken {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("closed"))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::Error::other("closed"))
+    }
+}
+
+fn go_broken_out(args: &[&str]) -> (i32, String) {
+    let err = Buf::default();
+    let build = known();
+    let full = std::iter::once("sc")
+        .chain(args.iter().copied())
+        .map(Into::into)
+        .collect();
+    let code = sc_cli::run(
+        registry(&build),
+        build,
+        false,
+        full,
+        Box::new(Broken),
+        Box::new(err.clone()),
+    );
+    (code, err.text())
+}
+
+#[test]
+fn stdout_write_errors_exit_one() {
+    for args in [&["db", "stats"][..], &["explain", "DB0001"], &["--help"]] {
+        let (code, err) = go_broken_out(args);
+        assert_eq!(code, 1, "{args:?}");
+        assert!(err.contains("IO0002"), "{args:?}: {err}");
+    }
+}
+
+fn map(args: &[&str]) -> (i32, String, String) {
+    go(&[&["t", "map"][..], args].concat())
+}
+
+#[test]
+fn enum_params_take_listed_values() {
+    let (code, out, err) = map(&["--mode", "Fast", "--level", "high"]);
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        (v["mode"].as_str(), v["level"].as_str()),
+        (Some("Fast"), Some("high"))
+    );
+    assert_eq!(map(&["--mode", "Fast", "--level", "mid"]).0, 2);
+    assert_eq!(map(&["--mode", "bogus"]).0, 2);
+    // An optional enum may be left out; the key is then null.
+    let (code, out, _) = map(&["--mode", "Slow"]);
+    assert_eq!(code, 0);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(v["level"].is_null());
+}
+
+#[test]
+fn enum_help_lists_values() {
+    let (_, out, _) = map(&["--help"]);
+    assert!(out.contains("--mode <MODE>"), "{out}");
+    assert!(out.contains("Fast") && out.contains("Slow"), "{out}");
+    assert!(out.contains("low") && out.contains("high"), "{out}");
+}
+
+#[test]
+fn required_param_is_required() {
+    let (code, _, err) = map(&[]);
+    assert_eq!(code, 2);
+    assert!(err.contains("--mode"), "{err}");
+}
+
+#[test]
+fn integer_params_check_sign() {
+    let (code, out, err) = map(&["--mode", "Fast", "--neg", "-5", "--count", "7"]);
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        (v["neg"].as_i64(), v["count"].as_u64()),
+        (Some(-5), Some(7))
+    );
+    assert_eq!(map(&["--mode", "Fast", "--count", "-1"]).0, 2);
+    assert_eq!(map(&["--mode", "Fast", "--neg", "1.5"]).0, 2);
+}
+
+#[test]
+fn float_params_are_finite() {
+    let (code, out, err) = map(&["--mode", "Fast", "--ratio", "-1.5"]);
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["ratio"], -1.5);
+    for bad in ["nan", "inf", "-inf", "x"] {
+        assert_eq!(map(&["--mode", "Fast", "--ratio", bad]).0, 2, "{bad}");
+    }
+}
+
+#[test]
+fn underscore_params_use_dashes() {
+    let (code, out, err) = map(&["--mode", "Fast", "--name-list", "a", "b"]);
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["name_list"], serde_json::json!(["a", "b"]));
+}
+
+#[test]
+fn command_prefix_is_a_registry_error() {
+    let mut reg = Registry::standard(&known()).unwrap();
+    reg.add(Box::new(FilesCmd));
+    reg.add(Box::new(PrefixCmd));
+    let e = reg.finish().err().unwrap();
+    assert_eq!(e.code.as_str(), "APP0004");
+}
+
+#[test]
+fn builtin_name_is_a_registry_error() {
+    let mut reg = Registry::standard(&known()).unwrap();
+    reg.add(Box::new(ReservedCmd));
+    let e = reg.finish().err().unwrap();
+    assert_eq!(e.code.as_str(), "APP0003");
+}
+
+#[test]
+fn global_option_name_is_a_registry_error() {
+    let mut reg = Registry::standard(&known()).unwrap();
+    reg.add(Box::new(ClashCmd));
+    let e = reg.finish().err().unwrap();
+    assert_eq!(e.code.as_str(), "APP0016");
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[allow(dead_code, reason = "only the schema matters")]
+struct ClashParams {
+    run_dir: String,
+}
+
+/// Has a parameter named like a global option.
+struct ClashCmd;
+
+impl Command<Ctx> for ClashCmd {
+    type Params = ClashParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.clash", &[])
+    }
+
+    fn run(&self, _: &mut Ctx, _: ClashParams) -> Result<(), Diagnostic> {
+        Ok(())
+    }
+}
+
+/// Its ID is a prefix of `t.files.more`.
+struct PrefixCmd;
+
+impl Command<Ctx> for PrefixCmd {
+    type Params = NoParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.files.more", &[])
+    }
+
+    fn run(&self, _: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+        Ok(())
+    }
+}
+
+/// Its ID starts with the built-in `flow`.
+struct ReservedCmd;
+
+impl Command<Ctx> for ReservedCmd {
+    type Params = NoParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        meta("flow.extra", &[])
+    }
+
+    fn run(&self, _: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+        Ok(())
+    }
 }
