@@ -2,8 +2,8 @@
 # name: the first keyword of the statement, block or clause; a name ending in * is a prefix.
 # context: the enclosing block in the names of the construct table (sc_io::lef::CONSTRUCTS); `top` is the file level.
 # version: the document that lists it (5.7, 5.8 or 6.0), or `extra` for a row the table keeps on purpose.
-# reference: document, printed page and section. 5.7, 5.8 and 6.0 are the LEF/DEF Language Reference 5.7 (Cadence, November 2009), 5.8 (Si2, March 2020) and 6.0 (Si2, April 2023). Removals of 6.0 cite the 6.0 What's New document, where the Language Reference has no text. A parser only entry cites the Si2 5.8 parser grammar (lef.y).
-# note: `parser only` = in the 5.8 parser but not in the 5.7, 5.8 or 6.0 reference text. A note that starts with `context` is counted as a context not shown in the reference: `context not in reference` = the reference does not show the construct in that context. `renamed from`, `new in` and `removed in` give the change of 6.0.
+# reference: document, printed page and section. 5.7, 5.8 and 6.0 are the LEF/DEF Language Reference 5.7 (Cadence, November 2009), 5.8 (Si2, March 2020) and 6.0 (Si2, April 2023). Removals of 6.0 cite the 6.0 What's New document, where the Language Reference has no text. A parser only entry cites the Si2 5.8 parser grammar (lef.y, Apache-2.0) by rule name, because the Language References do not describe it.
+# note: `parser only` = in the Si2 5.8 parser grammar but not in the 5.7, 5.8 or 6.0 reference text. A note that starts with `context` is counted as a context not shown in the reference: `context not in reference` = the reference does not show the construct in that context. `renamed from`, `new in` and `removed in` give the change of 6.0.
 # END terminators and value keywords (such as NWELL or INPUT) are not listed.
 name	context	version	reference	note
 VERSION	top	5.7	LEF/DEF 5.7 p214, Version	
@@ -30,28 +30,28 @@ BEGINEXT	top	5.7	LEF/DEF 5.7 p15, Extensions
 &WARNING	top	5.7	LEF/DEF 5.7 p233, Error Checking (chapter 3)	
 &ERROR	top	5.7	LEF/DEF 5.7 p233, Error Checking (chapter 3)	
 &FATALERROR	top	5.7	LEF/DEF 5.7 p233, Error Checking (chapter 3)	
-NAMESCASESENSITIVE	top	5.8	Si2 parser 5.8, lef.y rule case_sensitivity	context not in reference, parser only
-SPACING	top	5.8	Si2 parser 5.8, lef.y rule end_spacing, layer_arraySpacing_arraycut, layer_option, layer_sp_influence_width, layer_spacing, layer_spacingtable_opt, nd_layer_stmt, sp_options, start_spacing, viarule_layer_option	context not in reference, parser only
-NOWIREEXTENSIONATPIN	top	5.8	Si2 parser 5.8, lef.y rule wireextension	context not in reference, parser only
-&DEFINE	top	5.8	Si2 parser 5.8, lef.y rule def_statement	context not in reference, parser only
-&DEFINEB	top	5.8	Si2 parser 5.8, lef.y rule def_statement	context not in reference, parser only
-&DEFINES	top	5.8	Si2 parser 5.8, lef.y rule def_statement	context not in reference, parser only
-ARRAY	top	5.8	Si2 parser 5.8, lef.y rule start_array	context not in reference, parser only
-IRDROP	top	5.8	Si2 parser 5.8, lef.y rule end_irdrop, start_irdrop	context not in reference, parser only
-NOISETABLE	top	5.8	Si2 parser 5.8, lef.y rule end_noisetable, noisetable	context not in reference, parser only
-CORRECTIONTABLE	top	5.8	Si2 parser 5.8, lef.y rule correctiontable, end_correctiontable	context not in reference, parser only
-MINFEATURE	top	5.8	Si2 parser 5.8, lef.y rule minfeature	context not in reference, parser only
-DIELECTRIC	top	5.8	Si2 parser 5.8, lef.y rule dielectric	context not in reference, parser only
-UNIVERSALNOISEMARGIN	top	5.8	Si2 parser 5.8, lef.y rule universalnoisemargin	context not in reference, parser only
-EDGERATETHRESHOLD1	top	5.8	Si2 parser 5.8, lef.y rule edgeratethreshold1	context not in reference, parser only
-EDGERATETHRESHOLD2	top	5.8	Si2 parser 5.8, lef.y rule edgeratethreshold2	context not in reference, parser only
-EDGERATESCALEFACTOR	top	5.8	Si2 parser 5.8, lef.y rule edgeratescalefactor	context not in reference, parser only
-INPUTPINANTENNASIZE	top	5.8	Si2 parser 5.8, lef.y rule input_antenna	context not in reference, parser only
-OUTPUTPINANTENNASIZE	top	5.8	Si2 parser 5.8, lef.y rule output_antenna	context not in reference, parser only
-INOUTPINANTENNASIZE	top	5.8	Si2 parser 5.8, lef.y rule inout_antenna	context not in reference, parser only
-ANTENNAINPUTGATEAREA	top	5.8	Si2 parser 5.8, lef.y rule antenna_input	context not in reference, parser only
-ANTENNAINOUTDIFFAREA	top	5.8	Si2 parser 5.8, lef.y rule antenna_inout	context not in reference, parser only
-ANTENNAOUTPUTDIFFAREA	top	5.8	Si2 parser 5.8, lef.y rule antenna_output	context not in reference, parser only
+NAMESCASESENSITIVE	top	5.8	Si2 lef.y 5.8, rule case_sensitivity	parser only
+SPACING	top	5.8	Si2 lef.y 5.8, rule end_spacing, start_spacing	parser only
+NOWIREEXTENSIONATPIN	top	5.8	Si2 lef.y 5.8, rule wireextension	parser only
+&DEFINE	top	5.8	Si2 lef.y 5.8, rule def_statement	parser only
+&DEFINEB	top	5.8	Si2 lef.y 5.8, rule def_statement	parser only
+&DEFINES	top	5.8	Si2 lef.y 5.8, rule def_statement	parser only
+ARRAY	top	5.8	Si2 lef.y 5.8, rule start_array	parser only
+IRDROP	top	5.8	Si2 lef.y 5.8, rule end_irdrop, start_irdrop	parser only
+NOISETABLE	top	5.8	Si2 lef.y 5.8, rule end_noisetable, noisetable	parser only
+CORRECTIONTABLE	top	5.8	Si2 lef.y 5.8, rule correctiontable, end_correctiontable	parser only
+MINFEATURE	top	5.8	Si2 lef.y 5.8, rule minfeature	parser only
+DIELECTRIC	top	5.8	Si2 lef.y 5.8, rule dielectric	parser only
+UNIVERSALNOISEMARGIN	top	5.8	Si2 lef.y 5.8, rule universalnoisemargin	parser only
+EDGERATETHRESHOLD1	top	5.8	Si2 lef.y 5.8, rule edgeratethreshold1	parser only
+EDGERATETHRESHOLD2	top	5.8	Si2 lef.y 5.8, rule edgeratethreshold2	parser only
+EDGERATESCALEFACTOR	top	5.8	Si2 lef.y 5.8, rule edgeratescalefactor	parser only
+INPUTPINANTENNASIZE	top	5.8	Si2 lef.y 5.8, rule input_antenna	parser only
+OUTPUTPINANTENNASIZE	top	5.8	Si2 lef.y 5.8, rule output_antenna	parser only
+INOUTPINANTENNASIZE	top	5.8	Si2 lef.y 5.8, rule inout_antenna	parser only
+ANTENNAINPUTGATEAREA	top	5.8	Si2 lef.y 5.8, rule antenna_input	parser only
+ANTENNAINOUTDIFFAREA	top	5.8	Si2 lef.y 5.8, rule antenna_inout	parser only
+ANTENNAOUTPUTDIFFAREA	top	5.8	Si2 lef.y 5.8, rule antenna_output	parser only
 FIXEDMASK	top	5.8	LEF/DEF 5.8 p16, FIXEDMASK	
 TIME	UNITS	5.7	LEF/DEF 5.7 p211, Units	
 CAPACITANCE	UNITS	5.7	LEF/DEF 5.7 p211, Units	
@@ -120,18 +120,18 @@ ANTENNACUMSIDEAREARATIO	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)
 ANTENNACUMDIFFSIDEAREARATIO	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
 ANTENNASIDEAREAFACTOR	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
 TABLEENTRIES	LAYER	5.8	LEF/DEF 5.8 p100, Layer (Cut)	
-MAXADJACENTSLOTSPACING	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	context not in reference, parser only
-MAXCOAXIALSLOTSPACING	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	context not in reference, parser only
-MAXEDGESLOTSPACING	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	context not in reference, parser only
-SLOTLENGTH	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	context not in reference, parser only
-SLOTWIDTH	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	context not in reference, parser only
-SLOTWIREWIDTH	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	context not in reference, parser only
-SLOTWIRELENGTH	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	context not in reference, parser only
-SPLITWIREWIDTH	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	context not in reference, parser only
+MAXADJACENTSLOTSPACING	LAYER	5.8	Si2 lef.y 5.8, rule layer_option	parser only
+MAXCOAXIALSLOTSPACING	LAYER	5.8	Si2 lef.y 5.8, rule layer_option	parser only
+MAXEDGESLOTSPACING	LAYER	5.8	Si2 lef.y 5.8, rule layer_option	parser only
+SLOTLENGTH	LAYER	5.8	Si2 lef.y 5.8, rule layer_option	parser only
+SLOTWIDTH	LAYER	5.8	Si2 lef.y 5.8, rule layer_option	parser only
+SLOTWIREWIDTH	LAYER	5.8	Si2 lef.y 5.8, rule layer_option	parser only
+SLOTWIRELENGTH	LAYER	5.8	Si2 lef.y 5.8, rule layer_option	parser only
+SPLITWIREWIDTH	LAYER	5.8	Si2 lef.y 5.8, rule layer_option	parser only
 MASK	LAYER	5.8	LEF/DEF 5.8 p100, Layer (Cut)	
 MANUFACTURINGGRID	LAYER	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
-ANTENNALENGTHFACTOR	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	context not in reference, parser only
-CURRENTDEN	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	context not in reference, parser only
+ANTENNALENGTHFACTOR	LAYER	5.8	Si2 lef.y 5.8, rule layer_option	parser only
+CURRENTDEN	LAYER	5.8	Si2 lef.y 5.8, rule layer_option	parser only
 CENTERTOCENTER	LAYER SPACING	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
 SAMENET	LAYER SPACING	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
 LAYER	LAYER SPACING	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
@@ -209,17 +209,17 @@ SITE	MACRO	5.7	LEF/DEF 5.7 p172, Macro
 PIN	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
 OBS	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
 DENSITY	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
-SOURCE	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_source	context not in reference, parser only
-BUFFER	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_option	context not in reference, parser only
-INVERTER	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_option	context not in reference, parser only
-FUNCTION	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_option	context not in reference, parser only
-GENERATE	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_generate, macro_source, viarule_generate	context not in reference, parser only
-GENERATOR	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_generator	context not in reference, parser only
-CLOCKTYPE	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_clocktype	context not in reference, parser only
+SOURCE	MACRO	5.8	Si2 lef.y 5.8, rule macro_source	parser only
+BUFFER	MACRO	5.8	Si2 lef.y 5.8, rule macro_option	parser only
+INVERTER	MACRO	5.8	Si2 lef.y 5.8, rule macro_option	parser only
+FUNCTION	MACRO	5.8	Si2 lef.y 5.8, rule macro_option	parser only
+GENERATE	MACRO	5.8	Si2 lef.y 5.8, rule macro_generate, macro_source	parser only
+GENERATOR	MACRO	5.8	Si2 lef.y 5.8, rule macro_generator	parser only
+CLOCKTYPE	MACRO	5.8	Si2 lef.y 5.8, rule macro_clocktype	parser only
 FIXEDMASK	MACRO	5.8	LEF/DEF 5.8 p25, Macro	
 OBSSPACING	MACRO	6.0	LEF/DEF 6.0 p31, Macro	
-LEQ	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_leq, macro_pin_option	context not in reference, parser only
-TIMING	MACRO	5.8	Si2 parser 5.8, lef.y rule end_timing, start_timing	context not in reference, parser only
+LEQ	MACRO	5.8	Si2 lef.y 5.8, rule macro_leq	parser only
+TIMING	MACRO	5.8	Si2 lef.y 5.8, rule end_timing, start_timing	parser only
 SITE pattern	MACRO	extra	the pattern clause of MACRO SITE, kept as its own row	
 PROPERTY	PIN	5.7	LEF/DEF 5.7 p193, Property Definitions / owning object	
 TAPERRULE	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
@@ -240,33 +240,33 @@ ANTENNAGATEAREA	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement
 ANTENNAMAXAREACAR	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
 ANTENNAMAXSIDEAREACAR	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
 ANTENNAMAXCUTCAR	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
-CURRENTSOURCE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-IV_TABLES	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-LEAKAGE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-MAXDELAY	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-MAXLOAD	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-OUTPUTNOISEMARGIN	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-INPUTNOISEMARGIN	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-OUTPUTRESISTANCE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option, output_list, output_resistance_entry	context not in reference, parser only
-PULLDOWNRES	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-RESISTIVE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-RISESATCUR	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-FALLSATCUR	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-RISESLEWLIMIT	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-FALLSLEWLIMIT	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-RISETHRESH	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-FALLTHRESH	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-RISEVOLTAGETHRESHOLD	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-FALLVOLTAGETHRESHOLD	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-SCANUSE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-STRUCTURE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-TIEOFFR	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-VHI	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-VLO	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-LEQ	PIN	5.8	Si2 parser 5.8, lef.y rule macro_leq, macro_pin_option	context not in reference, parser only
-ANTENNASIZE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-ANTENNAMETALAREA	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
-ANTENNAMETALLENGTH	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context not in reference, parser only
+CURRENTSOURCE	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+IV_TABLES	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+LEAKAGE	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+MAXDELAY	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+MAXLOAD	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+OUTPUTNOISEMARGIN	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+INPUTNOISEMARGIN	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+OUTPUTRESISTANCE	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option, output_list, output_resistance_entry	parser only
+PULLDOWNRES	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+RESISTIVE	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+RISESATCUR	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+FALLSATCUR	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+RISESLEWLIMIT	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+FALLSLEWLIMIT	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+RISETHRESH	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+FALLTHRESH	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+RISEVOLTAGETHRESHOLD	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+FALLVOLTAGETHRESHOLD	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+SCANUSE	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+STRUCTURE	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+TIEOFFR	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+VHI	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+VLO	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+LEQ	PIN	5.8	Si2 lef.y 5.8, rule macro_leq, macro_pin_option	parser only
+ANTENNASIZE	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+ANTENNAMETALAREA	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
+ANTENNAMETALLENGTH	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
 LAYER	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
 WIDTH	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
 PATH	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
@@ -336,40 +336,40 @@ LEF58_RECTONLY	PROPERTY	5.8	LEF/DEF 5.8 p373, Layer (Routing)
 ENDEXT	BEGINEXT	5.7	LEF/DEF 5.7 p15, Extensions	
 DO	OBS ITERATE	5.7	LEF/DEF 5.7 p188, Layer Geometries	
 DO	PORT ITERATE	5.7	LEF/DEF 5.7 p188, Layer Geometries	
-CANPLACE	ARRAY	5.8	Si2 parser 5.8, lef.y rule array_rule, floorplan_element	context not in reference, parser only
-CANNOTOCCUPY	ARRAY	5.8	Si2 parser 5.8, lef.y rule array_rule, floorplan_element	context not in reference, parser only
-TRACKS	ARRAY	5.8	Si2 parser 5.8, lef.y rule array_rule	context not in reference, parser only
-GCELLGRID	ARRAY	5.8	Si2 parser 5.8, lef.y rule array_rule	context not in reference, parser only
-FLOORPLAN	ARRAY	5.8	Si2 parser 5.8, lef.y rule floorplan_start	context not in reference, parser only
-DEFAULTCAP	ARRAY	5.8	Si2 parser 5.8, lef.y rule array_rule	context not in reference, parser only
-EXTENSION	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context not in reference, parser only
-FALLCS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context not in reference, parser only
-FALLRS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context not in reference, parser only
-FALLSATT1	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context not in reference, parser only
-FALLT0	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context not in reference, parser only
-FROMPIN	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context not in reference, parser only
-INTRINSIC	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context not in reference, parser only
-RISECS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context not in reference, parser only
-RISERS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context not in reference, parser only
-RISESATT1	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context not in reference, parser only
-RISET0	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context not in reference, parser only
-SDFCOND	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context not in reference, parser only
-SDFCONDEND	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context not in reference, parser only
-SDFCONDSTART	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context not in reference, parser only
-STABLE	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context not in reference, parser only
-TABLEAXIS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context not in reference, parser only
-TABLEDIMENSION	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context not in reference, parser only
-TABLEENTRIES	TIMING	5.8	Si2 parser 5.8, lef.y rule dc_layer_table, layer_frequency, timing_option	context not in reference, parser only
-TOPIN	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context not in reference, parser only
-UNATENESS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context not in reference, parser only
-VARIABLE	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context not in reference, parser only
-SETUP	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option, two_pin_trigger	context not in reference, parser only
-HOLD	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option, two_pin_trigger	context not in reference, parser only
-RECOVERY	TIMING	5.8	Si2 parser 5.8, lef.y rule two_pin_trigger	context not in reference, parser only
-SKEW	TIMING	5.8	Si2 parser 5.8, lef.y rule two_pin_trigger	context not in reference, parser only
-PERIOD	TIMING	5.8	Si2 parser 5.8, lef.y rule one_pin_trigger	context not in reference, parser only
-MPWH	TIMING	5.8	Si2 parser 5.8, lef.y rule one_pin_trigger	context not in reference, parser only
-MPWL	TIMING	5.8	Si2 parser 5.8, lef.y rule one_pin_trigger	context not in reference, parser only
+CANPLACE	ARRAY	5.8	Si2 lef.y 5.8, rule array_rule, floorplan_element	parser only
+CANNOTOCCUPY	ARRAY	5.8	Si2 lef.y 5.8, rule array_rule, floorplan_element	parser only
+TRACKS	ARRAY	5.8	Si2 lef.y 5.8, rule array_rule	parser only
+GCELLGRID	ARRAY	5.8	Si2 lef.y 5.8, rule array_rule	parser only
+FLOORPLAN	ARRAY	5.8	Si2 lef.y 5.8, rule floorplan_start	parser only
+DEFAULTCAP	ARRAY	5.8	Si2 lef.y 5.8, rule array_rule	parser only
+EXTENSION	TIMING	5.8	Si2 lef.y 5.8, rule timing_option	parser only
+FALLCS	TIMING	5.8	Si2 lef.y 5.8, rule timing_option	parser only
+FALLRS	TIMING	5.8	Si2 lef.y 5.8, rule timing_option	parser only
+FALLSATT1	TIMING	5.8	Si2 lef.y 5.8, rule timing_option	parser only
+FALLT0	TIMING	5.8	Si2 lef.y 5.8, rule timing_option	parser only
+FROMPIN	TIMING	5.8	Si2 lef.y 5.8, rule timing_option	parser only
+INTRINSIC	TIMING	5.8	Si2 lef.y 5.8, rule timing_option	parser only
+RISECS	TIMING	5.8	Si2 lef.y 5.8, rule timing_option	parser only
+RISERS	TIMING	5.8	Si2 lef.y 5.8, rule timing_option	parser only
+RISESATT1	TIMING	5.8	Si2 lef.y 5.8, rule timing_option	parser only
+RISET0	TIMING	5.8	Si2 lef.y 5.8, rule timing_option	parser only
+SDFCOND	TIMING	5.8	Si2 lef.y 5.8, rule timing_option	parser only
+SDFCONDEND	TIMING	5.8	Si2 lef.y 5.8, rule timing_option	parser only
+SDFCONDSTART	TIMING	5.8	Si2 lef.y 5.8, rule timing_option	parser only
+STABLE	TIMING	5.8	Si2 lef.y 5.8, rule timing_option	parser only
+TABLEAXIS	TIMING	5.8	Si2 lef.y 5.8, rule timing_option	parser only
+TABLEDIMENSION	TIMING	5.8	Si2 lef.y 5.8, rule timing_option	parser only
+TABLEENTRIES	TIMING	5.8	Si2 lef.y 5.8, rule timing_option	parser only
+TOPIN	TIMING	5.8	Si2 lef.y 5.8, rule timing_option	parser only
+UNATENESS	TIMING	5.8	Si2 lef.y 5.8, rule timing_option	parser only
+VARIABLE	TIMING	5.8	Si2 lef.y 5.8, rule timing_option	parser only
+SETUP	TIMING	5.8	Si2 lef.y 5.8, rule timing_option, two_pin_trigger	parser only
+HOLD	TIMING	5.8	Si2 lef.y 5.8, rule timing_option, two_pin_trigger	parser only
+RECOVERY	TIMING	5.8	Si2 lef.y 5.8, rule two_pin_trigger	parser only
+SKEW	TIMING	5.8	Si2 lef.y 5.8, rule two_pin_trigger	parser only
+PERIOD	TIMING	5.8	Si2 lef.y 5.8, rule one_pin_trigger	parser only
+MPWH	TIMING	5.8	Si2 lef.y 5.8, rule one_pin_trigger	parser only
+MPWL	TIMING	5.8	Si2 lef.y 5.8, rule one_pin_trigger	parser only
 LEF_CDN_CELLEDGESPACINGTABLE	PROPERTY	6.0	LEF/DEF 6.0 p16, Library	renamed from LEF58_CELLEDGESPACINGTABLE in 6.0
 LEF_CDN_LAYERMASKSHIFT	PROPERTY	6.0	LEF/DEF 6.0 p16, Library	renamed from LEF58_LAYERMASKSHIFT in 6.0
 LEF_CDN_OALAYERMAP	PROPERTY	6.0	LEF/DEF 6.0 p16, Library	renamed from LEF58_OALAYERMAP in 6.0

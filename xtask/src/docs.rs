@@ -284,6 +284,9 @@ fn coverage_page(
 ) -> String {
     let mut out = header(title, source);
     out.push_str("An ignored construct gives one note with a count. An unknown construct gives one warning with a count.\n\n");
+    if items.iter().any(|i| i.note == "parser only") {
+        out.push_str("Entries marked parser only cite the Si2 parser grammar, because the Language References do not describe them.\n\n");
+    }
     out.push_str("## Numbers\n\n");
     out.push_str(&coverage::summary_markdown(
         items.len(),
@@ -674,6 +677,11 @@ mod tests {
         assert!(page.contains("| `y` | error |"));
         assert!(page.contains("### By context"));
         assert!(page.contains("An ignored construct gives one note with a count."));
+        assert!(!page.contains("parser only"));
+        let items =
+            sc_io::coverage::parse_inventory("x\tlibrary\t6.0\tlef.y, x\tparser only\n").unwrap();
+        let page = coverage_page("Demo coverage", "src", &table, &items);
+        assert!(page.contains("Entries marked parser only cite the Si2 parser grammar"));
     }
 
     #[test]
