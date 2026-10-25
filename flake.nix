@@ -14,6 +14,10 @@
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
+      packages = forAllSystems (pkgs: {
+        sky130-hd = pkgs.callPackage ./nix/sky130.nix { };
+      });
+
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           packages = with pkgs; [
@@ -24,6 +28,7 @@
             rust-analyzer
             cargo-nextest
             cargo-deny
+            cargo-fuzz
             cargo-machete
             sccache
             mold
@@ -34,6 +39,8 @@
           ];
           # Every build goes through sccache; the cache directory and size come
           # from the environment (CI sets them in the runner unit).
+          # The sky130_fd_sc_hd Liberty file, tech LEF and per-cell LEF files.
+          SC_SKY130_HD = pkgs.callPackage ./nix/sky130.nix { };
           RUSTC_WRAPPER = "sccache";
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
