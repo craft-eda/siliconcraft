@@ -124,6 +124,7 @@ fn bare<'a>(i: &mut In<'a>) -> PResult<&'a [u8]> {
                 matches!(b, b';' | b',' | b')' | b'{' | b'}' | b'\n' | b'\\' | b'/')
             })
             .void(),
+            continuation.void(),
             preceded(not(alt((continuation, "/*".void()))), one_of((b'\\', b'/'))).void(),
         )),
     )
@@ -356,7 +357,7 @@ impl<'a> Scanner<'a> {
                         let end = self.pos();
                         return Err(self.fail(LIB0002, "groups are nested too deeply", start, end));
                     }
-                    self.open.push(Span::from_range(start, start).start);
+                    self.open.push(u32::try_from(start).unwrap_or(u32::MAX));
                     return Ok(Some(Event::GroupStart {
                         name: nm,
                         args,
@@ -605,6 +606,47 @@ mod tests {
         let v: Vec<_> = Scanner::new(src, "t.lib").collect();
         assert_eq!(v.len(), 3);
         assert!(v.iter().all(Result::is_ok));
+    }
+
+    #[test]
+    fn continuation_inside_unquoted_value() {
+        let src = "x : a \\\n b ;";
+        let ev = ok(src);
+        let Event::Simple { value, span, .. } = &ev[0] else {
+            panic!()
+        };
+        assert!(matches!(value.kind, ValueKind::Word(b"a \\\n b")));
+        assert_eq!(*span, Span::from_range(0, src.len()));
+    }
+
+    #[test]
+    fn huge_tokens_scan_in_bounds() {
+        const MIB: usize = 1 << 20;
+        let big = "a".repeat(MIB);
+        let cases = [
+            format!("x : {big} ;"),
+            format!("x : \"{big}\" ;"),
+            format!("/*{big}*/ x : 1 ;"),
+            format!("{big} : 1 ;"),
+            format!("x ({big}, \"{big}\") ;"),
+        ];
+        for src in &cases {
+            let ev = ok(src);
+            assert_eq!(ev.len(), 1);
+        }
+        for src in [
+            format!("x : \"{big}"),
+            format!("/*{big}"),
+            format!("x : {big}"),
+        ] {
+            let v = scan(&src);
+            for r in &v {
+                if let Err(d) = r {
+                    let (a, b) = span_of(d);
+                    assert!(a <= b && b as usize <= src.len());
+                }
+            }
+        }
     }
 
     #[test]
