@@ -1,0 +1,202 @@
+//! Diagnostics: typed events with a stable code, severity and locations.
+
+use std::borrow::Cow;
+
+use sc_core::geom::Point;
+use sc_core::id::{InstId, ModuleId, NetId, PinId};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// How serious a diagnostic is.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    /// The step cannot continue correctly.
+    Error,
+    /// Suspicious, but the step can continue.
+    Warning,
+    /// Information only.
+    Note,
+}
+
+/// A stable diagnostic code such as `DB0001`.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
+pub struct Code(Cow<'static, str>);
+
+impl Code {
+    /// Wraps a static code string. Use [`Code::is_valid`] to check its form.
+    #[must_use]
+    pub const fn new(s: &'static str) -> Self {
+        Self(Cow::Borrowed(s))
+    }
+
+    /// The code text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// True for two to four upper-case ASCII letters followed by four digits.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        let b = self.0.as_bytes();
+        let Some(letters) = b.len().checked_sub(4) else {
+            return false;
+        };
+        (2..=4).contains(&letters)
+            && b[..letters].iter().all(u8::is_ascii_uppercase)
+            && b[letters..].iter().all(u8::is_ascii_digit)
+    }
+}
+
+/// A reference to a database object.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjRef {
+    /// A module.
+    Module(ModuleId),
+    /// An instance.
+    Inst(InstId),
+    /// A net.
+    Net(NetId),
+    /// A pin.
+    Pin(PinId),
+}
+
+/// Where a diagnostic applies.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
+pub enum Location {
+    /// A database object, optionally at a die position.
+    Object {
+        /// The object.
+        obj: ObjRef,
+        /// The position, if any.
+        at: Option<Point>,
+    },
+    /// A byte range in a source file.
+    Span {
+        /// The file path.
+        file: String,
+        /// Start offset in bytes (inclusive).
+        start: u32,
+        /// End offset in bytes (exclusive).
+        end: u32,
+    },
+}
+
+/// A machine-applicable suggestion: a command with parameters.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct FixIt {
+    /// The command name.
+    pub command: String,
+    /// The command parameters.
+    pub params: serde_json::Value,
+}
+
+/// A typed event with a stable code, severity, step path, epoch, locations and payload.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct Diagnostic {
+    /// The stable code.
+    pub code: Code,
+    /// The severity.
+    pub severity: Severity,
+    /// The human-readable message.
+    pub message: String,
+    /// The step path that raised it, if known.
+    pub step: Option<String>,
+    /// The epoch it refers to, if any.
+    pub epoch: Option<u64>,
+    /// Where it applies.
+    pub locations: Vec<Location>,
+    /// Extra structured data.
+    pub payload: serde_json::Value,
+    /// Suggested fixes.
+    pub fixits: Vec<FixIt>,
+}
+
+impl Diagnostic {
+    fn new(severity: Severity, code: Code, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            severity,
+            message: message.into(),
+            step: None,
+            epoch: None,
+            locations: Vec::new(),
+            payload: serde_json::Value::Null,
+            fixits: Vec::new(),
+        }
+    }
+
+    /// A new error diagnostic.
+    #[must_use]
+    pub fn error(code: Code, message: impl Into<String>) -> Self {
+        Self::new(Severity::Error, code, message)
+    }
+
+    /// A new warning diagnostic.
+    #[must_use]
+    pub fn warning(code: Code, message: impl Into<String>) -> Self {
+        Self::new(Severity::Warning, code, message)
+    }
+
+    /// A new note diagnostic.
+    #[must_use]
+    pub fn note(code: Code, message: impl Into<String>) -> Self {
+        Self::new(Severity::Note, code, message)
+    }
+
+    /// Adds a location.
+    #[must_use]
+    pub fn at(mut self, location: Location) -> Self {
+        self.locations.push(location);
+        self
+    }
+
+    /// Sets the payload.
+    #[must_use]
+    pub fn with_payload(mut self, payload: serde_json::Value) -> Self {
+        self.payload = payload;
+        self
+    }
+
+    /// Adds a fix-it.
+    #[must_use]
+    pub fn with_fixit(mut self, fixit: FixIt) -> Self {
+        self.fixits.push(fixit);
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_core::geom::Point;
+    use sc_core::id::InstId;
+
+    #[test]
+    fn diagnostic_json_roundtrip() {
+        let d = Diagnostic::error(Code::new("DB0001"), "bad net")
+            .at(Location::Object {
+                obj: ObjRef::Inst(InstId::new(3)),
+                at: Some(Point { x: 1, y: 2 }),
+            })
+            .with_fixit(FixIt {
+                command: "db.delete".into(),
+                params: serde_json::json!({"id": 3}),
+            });
+        let json = serde_json::to_string(&d).unwrap();
+        let back: Diagnostic = serde_json::from_str(&json).unwrap();
+        assert_eq!(d, back);
+    }
+
+    #[test]
+    fn code_validity() {
+        assert!(Code::new("DB0001").is_valid());
+        assert!(!Code::new("db1").is_valid());
+    }
+
+    #[test]
+    fn schema_exports() {
+        let s = serde_json::to_value(schemars::schema_for!(Diagnostic)).unwrap();
+        assert_eq!(s["title"], "Diagnostic");
+    }
+}

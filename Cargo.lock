@@ -266,6 +266,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-api"
+version = "0.0.0"
+dependencies = [
+ "sc-core",
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "sc-core"
 version = "0.0.0"
 dependencies = [
