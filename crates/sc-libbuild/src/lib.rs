@@ -9,7 +9,11 @@ mod fit;
 mod function;
 mod merge;
 mod physical;
+mod synthetic;
 mod units;
 
 pub use build::{Built, LibInputs, SourceFile, build, build_files};
 pub use sc_io::IO0002;
+pub use synthetic::{
+    SyntheticKnobs, SyntheticMaster, SyntheticPin, SyntheticSource, build_synthetic,
+};

@@ -1,0 +1,439 @@
+//! Synthetic libraries from Bookshelf geometry.
+//!
+//! A Bookshelf benchmark has cell sizes and pin offsets but no technology and no timing. The
+//! synthetic library gives it one routing layer without R or C, one core site and a unit delay
+//! on every input to output pair. One Bookshelf unit is treated as one micron.
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::{Dbu, Point, Rect};
+use sc_core::id::SiteId;
+use sc_core::id::{FootprintId, LayerId};
+use sc_core::units::DbuPerMicron;
+use sc_db::library::format::{self, Meta};
+use sc_db::library::model::{
+    Arc, ArcKind, DelayKind, Direction, Fit, FittedDelay, InputDigest, InputRole, Layer, LayerKind,
+    Library, Master, MasterClass, MasterPin, Nldm, PinDirection, PinUse, Sense, Shape, Site,
+    SiteClass, Symmetry,
+};
+
+use crate::build::{Built, SourceFile};
+use crate::codes::{LB0002, LB0005, LB0007, LB0014, LB0018};
+use crate::ctx::Ctx;
+use crate::family;
+
+/// A pin of a Bookshelf cell.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SyntheticPin {
+    /// The pin name.
+    pub name: String,
+    /// The pin position relative to the cell centre, in Bookshelf units.
+    pub offset: (f64, f64),
+    /// The signal direction.
+    pub direction: PinDirection,
+}
+
+/// A cell of a Bookshelf benchmark.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SyntheticMaster {
+    /// The cell name.
+    pub name: String,
+    /// Width and height in Bookshelf units.
+    pub size: (f64, f64),
+    /// Whether the cell is a terminal (a block or pad that does not move).
+    pub terminal: bool,
+    /// The pins of the cell.
+    pub pins: Vec<SyntheticPin>,
+}
+
+/// The cells of a Bookshelf benchmark, as the Bookshelf reader fills them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SyntheticSource {
+    /// The library name.
+    pub name: String,
+    /// Width and height of the placement site, in Bookshelf units.
+    pub site: (f64, f64),
+    /// The cells.
+    pub masters: Vec<SyntheticMaster>,
+}
+
+/// The semantic knobs of the synthetic path.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SyntheticKnobs {
+    /// Database units per Bookshelf unit. At least 2, so half units are exact.
+    pub scale: u32,
+    /// The delay of every arc, in ps.
+    pub unit_delay_ps: f64,
+}
+
+impl Default for SyntheticKnobs {
+    fn default() -> Self {
+        Self {
+            scale: 2,
+            unit_delay_ps: 1.0,
+        }
+    }
+}
+
+impl SyntheticKnobs {
+    /// The knob bytes that go into the input hash: `scale` as a little-endian `u32`, then the
+    /// bits of `unit_delay_ps` as a little-endian `u64`.
+    #[must_use]
+    pub fn canonical_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(12);
+        out.extend_from_slice(&self.scale.to_le_bytes());
+        out.extend_from_slice(&self.unit_delay_ps.to_bits().to_le_bytes());
+        out
+    }
+}
+
+/// Converts a length in Bookshelf units to DBU, reporting `LB0007` or `LB0002`.
+fn conv(dbu: DbuPerMicron, v: f64, what: &str, ctx: &mut Ctx) -> Dbu {
+    if !v.is_finite() {
+        ctx.emit(LB0007, format!("{what} is not finite"), None);
+        return 0;
+    }
+    match dbu.to_dbu(v) {
+        Ok(d) => d,
+        Err(e) => {
+            ctx.emit(LB0002, format!("{what}: {e}"), None);
+            0
+        }
+    }
+}
+
+fn master(m: &SyntheticMaster, dbu: DbuPerMicron, knobs: &SyntheticKnobs, ctx: &mut Ctx) -> Master {
+    let size = Point {
+        x: conv(dbu, m.size.0, &format!("cell {} width", m.name), ctx),
+        y: conv(dbu, m.size.1, &format!("cell {} height", m.name), ctx),
+    };
+    let mut pins: Vec<MasterPin> = Vec::new();
+    for p in &m.pins {
+        if pins.iter().any(|q| q.name == p.name) {
+            ctx.emit(
+                LB0005,
+                format!("cell {}: duplicate pin `{}`", m.name, p.name),
+                None,
+            );
+            continue;
+        }
+        let what = format!("cell {} pin {}", m.name, p.name);
+        let at = Point {
+            x: conv(dbu, m.size.0 / 2.0 + p.offset.0, &format!("{what} x"), ctx),
+            y: conv(dbu, m.size.1 / 2.0 + p.offset.1, &format!("{what} y"), ctx),
+        };
+        pins.push(MasterPin {
+            name: p.name.clone(),
+            direction: p.direction,
+            use_: PinUse::Signal,
+            cap_ff: 0.0,
+            rise_cap_ff: None,
+            fall_cap_ff: None,
+            max_transition_ps: None,
+            max_cap_ff: None,
+            function: None,
+            three_state: None,
+            shapes: vec![Shape {
+                layer: LayerId::new(0),
+                rect: Rect::new(at, at),
+            }],
+        });
+    }
+    pins.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut arcs = Vec::new();
+    if u16::try_from(pins.len()).is_err() {
+        ctx.emit(
+            LB0018,
+            format!("cell {} has more than 65535 pins", m.name),
+            None,
+        );
+        pins.clear();
+    }
+    for (i, from) in pins.iter().enumerate() {
+        if from.direction != PinDirection::Input {
+            continue;
+        }
+        for (j, to) in pins.iter().enumerate() {
+            if to.direction != PinDirection::Output {
+                continue;
+            }
+            let fit = Fit {
+                a_ps: knobs.unit_delay_ps,
+                b_ps: 0.0,
+                rms_ps: 0.0,
+                points: 0,
+            };
+            arcs.push(Arc {
+                from: u16::try_from(i).unwrap_or_default(),
+                to: u16::try_from(j).unwrap_or_default(),
+                kind: ArcKind::Combinational,
+                sense: Sense::Non,
+                when: None,
+                tables: Nldm::default(),
+                fit: Some(FittedDelay {
+                    rise: fit.clone(),
+                    fall: fit,
+                }),
+            });
+        }
+    }
+    Master {
+        name: m.name.clone(),
+        class: if m.terminal {
+            MasterClass::Block
+        } else {
+            MasterClass::Core
+        },
+        size,
+        site: (!m.terminal).then(|| SiteId::new(0)),
+        symmetry: Symmetry::default(),
+        area_um2: None,
+        dont_use: false,
+        has_liberty: false,
+        liberty_footprint: None,
+        pins,
+        obstructions: Vec::new(),
+        seq: None,
+        arcs,
+        family: None,
+        footprint: FootprintId::new(0),
+    }
+}
+
+/// Builds a synthetic library from Bookshelf cells.
+///
+/// `files` are the Bookshelf files `src` was read from; the caller guarantees that. They are
+/// hashed with role `Bookshelf` in the given order, followed by the knob bytes. Paths and
+/// `tool_version` go to the metadata only.
+///
+/// # Errors
+///
+/// Returns every diagnostic when any is an error: `LB0014` for a scale below 2, `LB0002` for a
+/// length that is not a whole number of DBU, `LB0007` for a length or delay that is not finite,
+/// `LB0005` for a repeated cell or pin name, `LB0018` for a cell with more than 65535 pins, or an `.sclib` encoding error.
+pub fn build_synthetic(
+    src: &SyntheticSource,
+    files: &[SourceFile],
+    knobs: &SyntheticKnobs,
+    tool_version: &str,
+) -> Result<Built, Vec<Diagnostic>> {
+    let mut ctx = Ctx::new();
+    if knobs.scale < 2 {
+        ctx.emit(
+            LB0014,
+            format!(
+                "the Bookshelf scale is {}, it must be at least 2",
+                knobs.scale
+            ),
+            None,
+        );
+        return Err(ctx.finish());
+    }
+    if !knobs.unit_delay_ps.is_finite() {
+        ctx.emit(LB0007, "the unit delay is not finite", None);
+        return Err(ctx.finish());
+    }
+    let Ok(dbu) = DbuPerMicron::new(knobs.scale) else {
+        ctx.emit(LB0014, "the Bookshelf scale is zero", None);
+        return Err(ctx.finish());
+    };
+    let roles: Vec<(InputRole, &[u8])> = files
+        .iter()
+        .map(|f| (InputRole::Bookshelf, f.bytes.as_slice()))
+        .collect();
+    let input_hash = format::input_hash(&roles, &knobs.canonical_bytes());
+
+    let site_size = Point {
+        x: conv(dbu, src.site.0, "site width", &mut ctx),
+        y: conv(dbu, src.site.1, "site height", &mut ctx),
+    };
+    let mut masters: Vec<Master> = src
+        .masters
+        .iter()
+        .map(|m| master(m, dbu, knobs, &mut ctx))
+        .collect();
+    masters.sort_by(|a, b| a.name.cmp(&b.name));
+    for w in masters.windows(2) {
+        if w[0].name == w[1].name {
+            ctx.emit(LB0005, format!("duplicate cell `{}`", w[0].name), None);
+        }
+    }
+    if ctx.has_errors() {
+        return Err(ctx.finish());
+    }
+    let (families, footprints, _skipped) = family::assign(&mut masters);
+    let library = Library {
+        name: src.name.clone(),
+        dbu_per_micron: knobs.scale,
+        manufacturing_grid: 1,
+        delay: DelayKind::Unit {
+            delay_ps: knobs.unit_delay_ps,
+        },
+        inputs: files
+            .iter()
+            .map(|f| InputDigest {
+                role: InputRole::Bookshelf,
+                blake3: *blake3::hash(&f.bytes).as_bytes(),
+            })
+            .collect(),
+        layers: vec![Layer {
+            name: "M1".to_owned(),
+            kind: LayerKind::Routing,
+            direction: Some(Direction::Horizontal),
+            pitch: Point::default(),
+            offset: Point::default(),
+            width: 0,
+            r_kohm_per_um: None,
+            c_ff_per_um: None,
+            via_r_kohm: None,
+        }],
+        sites: vec![Site {
+            name: "core".to_owned(),
+            class: SiteClass::Core,
+            size: site_size,
+            symmetry: Symmetry::default(),
+        }],
+        masters,
+        families,
+        footprints,
+    };
+    let meta = Meta {
+        tool_version: tool_version.to_owned(),
+        input_paths: files.iter().map(|f| f.path.clone()).collect(),
+    };
+    let bytes = match format::encode(&library, input_hash, &meta) {
+        Ok(b) => b,
+        Err(e) => {
+            ctx.push(e.into());
+            return Err(ctx.finish());
+        }
+    };
+    Ok(Built {
+        library,
+        input_hash,
+        bytes,
+        diags: ctx.finish(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pin(name: &str, offset: (f64, f64), direction: PinDirection) -> SyntheticPin {
+        SyntheticPin {
+            name: name.to_owned(),
+            offset,
+            direction,
+        }
+    }
+
+    fn source(masters: Vec<SyntheticMaster>) -> SyntheticSource {
+        SyntheticSource {
+            name: "bench".to_owned(),
+            site: (1.0, 1.0),
+            masters,
+        }
+    }
+
+    fn cell(size: (f64, f64), pins: Vec<SyntheticPin>) -> SyntheticMaster {
+        SyntheticMaster {
+            name: "c".to_owned(),
+            size,
+            terminal: false,
+            pins,
+        }
+    }
+
+    fn file(bytes: &[u8]) -> SourceFile {
+        SourceFile {
+            path: "b.nodes".to_owned(),
+            bytes: bytes.to_vec(),
+        }
+    }
+
+    fn codes(r: Result<Built, Vec<Diagnostic>>) -> Vec<String> {
+        r.expect_err("expected an error")
+            .iter()
+            .map(|d| d.code.as_str().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn half_unit_offsets_are_exact() {
+        let src = source(vec![cell(
+            (3.0, 1.0),
+            vec![pin("a", (-1.5, 0.5), PinDirection::Input)],
+        )]);
+        let b = build_synthetic(&src, &[file(b"x")], &SyntheticKnobs::default(), "t").unwrap();
+        let m = &b.library.masters[0];
+        assert_eq!(m.size, Point { x: 6, y: 2 });
+        let at = Point { x: 0, y: 2 };
+        assert_eq!(m.pins[0].shapes[0].rect, Rect::new(at, at));
+        assert_eq!(m.class, MasterClass::Core);
+        assert!(!m.has_liberty);
+        assert_eq!(b.library.dbu_per_micron, 2);
+    }
+
+    #[test]
+    fn scale_one_is_error() {
+        let src = source(vec![]);
+        let knobs = SyntheticKnobs {
+            scale: 1,
+            ..SyntheticKnobs::default()
+        };
+        assert_eq!(codes(build_synthetic(&src, &[], &knobs, "t")), ["LB0014"]);
+    }
+
+    #[test]
+    fn quarter_unit_is_error() {
+        let src = source(vec![cell(
+            (2.0, 2.0),
+            vec![pin("a", (0.25, 0.0), PinDirection::Input)],
+        )]);
+        let r = build_synthetic(&src, &[], &SyntheticKnobs::default(), "t");
+        assert_eq!(codes(r), ["LB0002"]);
+    }
+
+    #[test]
+    fn unit_delay_arcs() {
+        let src = source(vec![cell(
+            (2.0, 2.0),
+            vec![
+                pin("o", (0.0, 0.0), PinDirection::Output),
+                pin("a", (0.0, 0.0), PinDirection::Input),
+            ],
+        )]);
+        let b = build_synthetic(&src, &[file(b"x")], &SyntheticKnobs::default(), "t").unwrap();
+        assert_eq!(b.library.delay, DelayKind::Unit { delay_ps: 1.0 });
+        let m = &b.library.masters[0];
+        assert_eq!(m.arcs.len(), 1);
+        let arc = &m.arcs[0];
+        assert_eq!((arc.from, arc.to), (0, 1));
+        assert_eq!(arc.sense, Sense::Non);
+        assert_eq!(arc.tables, Nldm::default());
+        let fit = arc.fit.as_ref().unwrap();
+        assert_eq!(fit.rise.a_ps.to_bits(), 1.0f64.to_bits());
+        assert_eq!(fit.fall.b_ps.to_bits(), 0.0f64.to_bits());
+        let (lib, hash, _) = format::decode(&b.bytes).unwrap();
+        assert_eq!(lib, b.library);
+        assert_eq!(hash, b.input_hash);
+        assert!(m.family.is_none());
+    }
+
+    #[test]
+    fn synthetic_hash_tracks_files_and_knobs() {
+        let src = source(vec![cell((2.0, 2.0), vec![])]);
+        let k = SyntheticKnobs::default();
+        let h = |files: &[SourceFile], k: &SyntheticKnobs| {
+            build_synthetic(&src, files, k, "t").unwrap().input_hash
+        };
+        let base = h(&[file(b"abc")], &k);
+        assert_ne!(base, h(&[file(b"abd")], &k));
+        let slow = SyntheticKnobs {
+            unit_delay_ps: 2.0,
+            ..k
+        };
+        assert_ne!(base, h(&[file(b"abc")], &slow));
+        assert_eq!(base, h(&[file(b"abc")], &k));
+    }
+}
