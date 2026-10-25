@@ -15,18 +15,6 @@ pub enum Constraint {
     OneOf(Vec<String>),
 }
 
-impl From<i64> for KnobValue {
-    fn from(v: i64) -> Self {
-        Self::Int(v)
-    }
-}
-
-impl From<f64> for KnobValue {
-    fn from(v: f64) -> Self {
-        Self::Float(v)
-    }
-}
-
 /// A Rust type that can be a knob field.
 pub trait KnobField: Sized {
     /// The knob type for this field type under `c`. An unsupported pair gives
@@ -43,6 +31,12 @@ pub trait KnobField: Sized {
 
 fn unsupported() -> KnobType {
     KnobType::Choice { values: Vec::new() }
+}
+
+/// `n` as a float, if exact (`|n| <= 2^53`).
+fn exact_f64(n: i64) -> Option<f64> {
+    #[allow(clippy::cast_precision_loss)]
+    (n.unsigned_abs() <= 1 << 53).then_some(n as f64)
 }
 
 impl KnobField for bool {
@@ -101,6 +95,12 @@ impl KnobField for f64 {
             },
             Constraint::Range(KnobValue::Float(min), KnobValue::Float(max)) => {
                 KnobType::Float { min, max }
+            }
+            Constraint::Range(KnobValue::Int(min), KnobValue::Int(max)) => {
+                match (exact_f64(min), exact_f64(max)) {
+                    (Some(min), Some(max)) => KnobType::Float { min, max },
+                    _ => unsupported(),
+                }
             }
             _ => unsupported(),
         }

@@ -25,6 +25,18 @@ pub enum KnobValue {
     Map(BTreeMap<String, String>),
 }
 
+impl From<i64> for KnobValue {
+    fn from(v: i64) -> Self {
+        Self::Int(v)
+    }
+}
+
+impl From<f64> for KnobValue {
+    fn from(v: f64) -> Self {
+        Self::Float(v)
+    }
+}
+
 /// The type of a knob, with its allowed values.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
 pub enum KnobType {
@@ -206,6 +218,9 @@ impl KnobDef {
             KnobType::Bool => "a boolean".into(),
             KnobType::Int { min, max } => format!("an integer in {min}..={max}"),
             KnobType::Float { min, max } => format!("a number in {min}..={max}"),
+            KnobType::Choice { values } if values.is_empty() => {
+                "a type and constraint that match (the declared constraint does not fit the field type)".into()
+            }
             KnobType::Choice { values } => format!("one of [{}]", values.join(", ")),
             KnobType::Map { values } => {
                 format!("a table whose values are in [{}]", values.join(", "))

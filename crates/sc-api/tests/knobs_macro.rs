@@ -30,6 +30,8 @@ sc_api::knobs! {
         wide: f64 = 0.0, any, proposed, experimental, semantic;
         /// Per-code levels.
         levels: BTreeMap<String, String> = BTreeMap::new(), one_of("deny", "warn"), proposed, experimental, semantic;
+        /// Float with integer range.
+        ratio: f64 = 0.5, range(0, 1), proposed, experimental, semantic;
         /// Any int.
         count: i64 = -3, any, proposed, stable, non_semantic;
     }
@@ -170,7 +172,20 @@ fn unsupported_pair_default_fails_check() {
         .find(|d| d.name == "odd.flag")
         .unwrap();
     assert_eq!(d.ty, KnobType::Choice { values: vec![] });
-    assert_eq!(d.check(&d.default).unwrap_err().code, Code::new("API0004"));
+    let e = d.check(&d.default).unwrap_err();
+    assert_eq!(e.code, Code::new("API0004"));
+    assert!(e.message.contains("odd.flag"));
+    assert!(e.message.contains("does not fit"));
+}
+
+#[test]
+fn float_knob_accepts_exact_int_range() {
+    let d = OddKnobs::defs()
+        .into_iter()
+        .find(|d| d.name == "odd.ratio")
+        .unwrap();
+    assert_eq!(d.ty, KnobType::Float { min: 0.0, max: 1.0 });
+    assert!(d.check(&d.default).is_ok());
 }
 
 #[test]
