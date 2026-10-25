@@ -127,6 +127,10 @@ fn resume_after_compact() {
     ];
     let b = [Op::Inst(2), Op::Net(0), Op::Commit];
     let (c, r) = both(&a, &b);
+    // The compaction ran: the continuous run bumped the generation, the resumed one
+    // starts from a file that does not store it.
+    assert_eq!(c.db.snapshot().design.generation, 1);
+    assert_eq!(r.db.snapshot().design.generation, 0);
     assert_eq!(c.log, r.log);
     assert_eq!(c.bytes, r.bytes);
 }
