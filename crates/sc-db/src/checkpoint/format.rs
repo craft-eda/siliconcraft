@@ -106,6 +106,8 @@ impl Header {
 
     /// Reads a header. It does not check the schema version.
     ///
+    /// The `NotACheckpoint` error has an empty path. The caller must fill it in.
+    ///
     /// # Errors
     /// `NotACheckpoint` for short input or a wrong magic, `Malformed` for non-zero flags.
     pub fn decode(b: &[u8]) -> Result<Header, CheckpointError> {
@@ -163,9 +165,35 @@ pub struct Manifest {
 impl Manifest {
     /// The manifest bytes.
     ///
-    /// Names and the tool version must fit in 65 535 bytes, or the output does not decode.
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
+    /// # Errors
+    /// `Malformed` if the result would not decode: a name or the tool version longer than
+    /// 65 535 bytes, more than `u32::MAX` sections, names not strictly ascending, or a
+    /// section whose hash count is not `rows.div_ceil(CHUNK_ROWS)`.
+    pub fn encode(&self) -> Result<Vec<u8>, CheckpointError> {
+        self.validate()?;
+        Ok(self.encode_unchecked())
+    }
+
+    fn validate(&self) -> Result<(), CheckpointError> {
+        check_len("tool version", &self.tool_version)?;
+        u32::try_from(self.sections.len()).map_err(|_| malformed("too many sections"))?;
+        for (i, s) in self.sections.iter().enumerate() {
+            check_len("section name", &s.name)?;
+            if i > 0 && self.sections[i - 1].name >= s.name {
+                return Err(malformed(format!("section {} is out of order", s.name)));
+            }
+            let want = s.rows.div_ceil(u64::from(CHUNK_ROWS));
+            if s.chunks.len() as u64 != want {
+                return Err(malformed(format!(
+                    "section {} has the wrong hash count",
+                    s.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn encode_unchecked(&self) -> Vec<u8> {
         let mut o = Vec::new();
         o.extend_from_slice(&self.hash.0.0);
         put_str(&mut o, &self.tool_version);
@@ -283,6 +311,13 @@ fn check_section(
 
 fn to_usize(n: u64) -> Result<usize, CheckpointError> {
     usize::try_from(n).map_err(|_| malformed("count does not fit in memory"))
+}
+
+fn check_len(what: &str, s: &str) -> Result<(), CheckpointError> {
+    if u16::try_from(s.len()).is_err() {
+        return Err(malformed(format!("{what} is longer than 65535 bytes")));
+    }
+    Ok(())
 }
 
 fn put_str(o: &mut Vec<u8>, s: &str) {
@@ -538,26 +573,26 @@ mod tests {
     #[test]
     fn manifest_roundtrip() {
         let m = sample();
-        assert_eq!(Manifest::decode(&m.encode()).unwrap(), m);
+        assert_eq!(Manifest::decode(&m.encode().unwrap()).unwrap(), m);
     }
 
     #[test]
     fn manifest_rejects_unsorted() {
         let mut m = sample();
         m.sections.reverse();
-        malformed(&Manifest::decode(&m.encode()));
+        malformed(&Manifest::decode(&m.encode_unchecked()));
     }
 
     #[test]
     fn manifest_rejects_duplicate() {
         let mut m = sample();
         m.sections[1].name = m.sections[0].name.clone();
-        malformed(&Manifest::decode(&m.encode()));
+        malformed(&Manifest::decode(&m.encode_unchecked()));
     }
 
     #[test]
     fn manifest_rejects_unknown_kind() {
-        let mut b = sample().encode();
+        let mut b = sample().encode().unwrap();
         // First section: after prefix (32+2+5+16+4+4), name length 2 + 11 bytes.
         let at = 32 + 2 + 5 + 16 + 4 + 4 + 2 + 11;
         b[at] = 99;
@@ -566,10 +601,10 @@ mod tests {
 
     #[test]
     fn manifest_rejects_trailing_bytes() {
-        let mut b = sample().encode();
+        let mut b = sample().encode().unwrap();
         b.push(0);
         malformed(&Manifest::decode(&b));
-        let b = sample().encode();
+        let b = sample().encode().unwrap();
         malformed(&Manifest::decode(&b[..b.len() - 1]));
     }
 
@@ -577,12 +612,12 @@ mod tests {
     fn manifest_rejects_misaligned_offset() {
         let mut m = sample();
         m.sections[0].offset = 65;
-        malformed(&Manifest::decode(&m.encode()));
+        malformed(&Manifest::decode(&m.encode_unchecked()));
     }
 
     #[test]
     fn manifest_rejects_other_chunk_rows() {
-        let mut b = sample().encode();
+        let mut b = sample().encode().unwrap();
         let at = 32 + 2 + 5 + 16;
         b[at..at + 4].copy_from_slice(&1024u32.to_le_bytes());
         malformed(&Manifest::decode(&b));
@@ -601,7 +636,7 @@ mod tests {
         b.extend_from_slice(&64u64.to_le_bytes());
         malformed(&Manifest::decode(&b));
         // name length 65535 with 3 bytes left
-        let mut b = prefix(1);
+        let mut b = vec![0u8; 32];
         b.extend_from_slice(&u16::MAX.to_le_bytes());
         b.extend_from_slice(&[b'a'; 3]);
         malformed(&Manifest::decode(&b));
@@ -616,7 +651,22 @@ mod tests {
         m.sections[0].kind = ElemKind::U64;
         m.sections[0].chunks = vec![digest(1)];
         m.sections[0].offset = u64::MAX - 63;
-        malformed(&Manifest::decode(&m.encode()));
+        malformed(&Manifest::decode(&m.encode_unchecked()));
+    }
+
+    #[test]
+    fn encode_rejects_what_decode_rejects() {
+        let bad = |f: fn(&mut Manifest)| {
+            let mut m = sample();
+            f(&mut m);
+            assert!(matches!(m.encode(), Err(CheckpointError::Malformed { .. })));
+        };
+        bad(|m| m.tool_version = "v".repeat(65_536));
+        bad(|m| m.sections[0].name = "n".repeat(65_536));
+        bad(|m| m.sections.reverse());
+        bad(|m| m.sections[1].name = m.sections[0].name.clone());
+        bad(|m| m.sections[0].chunks.pop().map(drop).unwrap_or_default());
+        bad(|m| m.sections[1].chunks.push(Digest([0; 32])));
     }
 
     #[test]
