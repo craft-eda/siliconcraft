@@ -24,6 +24,7 @@
             rust-analyzer
             cargo-nextest
             cargo-deny
+            cargo-machete
             sccache
             mold
             gh

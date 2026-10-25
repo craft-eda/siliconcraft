@@ -1,0 +1,5 @@
+exclude = [".claude/**", "target/**", "**/node_modules/**", ".scratch/**"]
+
+[formatting]
+align_entries = false
+column_width = 100
