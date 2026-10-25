@@ -17,7 +17,7 @@ use sc_db::library::model::{
 };
 
 use crate::build::{Built, SourceFile};
-use crate::codes::{LB0002, LB0005, LB0007, LB0014, LB0018};
+use crate::codes::{LB0002, LB0005, LB0007, LB0014, LB0029, LB0030};
 use crate::ctx::Ctx;
 use crate::family;
 
@@ -142,17 +142,17 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, knobs: &SyntheticKnobs, ctx: &
     let mut arcs = Vec::new();
     if u16::try_from(pins.len()).is_err() {
         ctx.emit(
-            LB0018,
+            LB0029,
             format!("cell {} has more than 65535 pins", m.name),
             None,
         );
         pins.clear();
     }
-    for (i, from) in pins.iter().enumerate() {
+    for (i, from) in (0u16..).zip(&pins) {
         if from.direction != PinDirection::Input {
             continue;
         }
-        for (j, to) in pins.iter().enumerate() {
+        for (j, to) in (0u16..).zip(&pins) {
             if to.direction != PinDirection::Output {
                 continue;
             }
@@ -163,8 +163,8 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, knobs: &SyntheticKnobs, ctx: &
                 points: 0,
             };
             arcs.push(Arc {
-                from: u16::try_from(i).unwrap_or_default(),
-                to: u16::try_from(j).unwrap_or_default(),
+                from: i,
+                to: j,
                 kind: ArcKind::Combinational,
                 sense: Sense::Non,
                 when: None,
@@ -199,6 +199,40 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, knobs: &SyntheticKnobs, ctx: &
     }
 }
 
+/// Checks the knobs and returns the DBU scale, or `None` after reporting an error.
+fn check_knobs(knobs: &SyntheticKnobs, ctx: &mut Ctx) -> Option<DbuPerMicron> {
+    let dbu = match DbuPerMicron::new(knobs.scale) {
+        Ok(d) if knobs.scale >= 2 => d,
+        _ => {
+            ctx.emit(
+                LB0014,
+                format!(
+                    "the Bookshelf scale is {}, it must be at least 2",
+                    knobs.scale
+                ),
+                None,
+            );
+            return None;
+        }
+    };
+    if !knobs.unit_delay_ps.is_finite() {
+        ctx.emit(LB0007, "the unit delay is not finite", None);
+        return None;
+    }
+    if knobs.unit_delay_ps <= 0.0 {
+        ctx.emit(
+            LB0030,
+            format!(
+                "the unit delay is {} ps, it must be positive",
+                knobs.unit_delay_ps
+            ),
+            None,
+        );
+        return None;
+    }
+    Some(dbu)
+}
+
 /// Builds a synthetic library from Bookshelf cells.
 ///
 /// `files` are the Bookshelf files `src` was read from; the caller guarantees that. They are
@@ -209,7 +243,8 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, knobs: &SyntheticKnobs, ctx: &
 ///
 /// Returns every diagnostic when any is an error: `LB0014` for a scale below 2, `LB0002` for a
 /// length that is not a whole number of DBU, `LB0007` for a length or delay that is not finite,
-/// `LB0005` for a repeated cell or pin name, `LB0018` for a cell with more than 65535 pins, or an `.sclib` encoding error.
+/// `LB0005` for a repeated cell or pin name, `LB0029` for a cell with more than 65535 pins,
+/// `LB0030` for a unit delay that is zero or negative, or an `.sclib` encoding error.
 pub fn build_synthetic(
     src: &SyntheticSource,
     files: &[SourceFile],
@@ -217,23 +252,8 @@ pub fn build_synthetic(
     tool_version: &str,
 ) -> Result<Built, Vec<Diagnostic>> {
     let mut ctx = Ctx::new();
-    if knobs.scale < 2 {
-        ctx.emit(
-            LB0014,
-            format!(
-                "the Bookshelf scale is {}, it must be at least 2",
-                knobs.scale
-            ),
-            None,
-        );
-        return Err(ctx.finish());
-    }
-    if !knobs.unit_delay_ps.is_finite() {
-        ctx.emit(LB0007, "the unit delay is not finite", None);
-        return Err(ctx.finish());
-    }
-    let Ok(dbu) = DbuPerMicron::new(knobs.scale) else {
-        ctx.emit(LB0014, "the Bookshelf scale is zero", None);
+    let dbu = check_knobs(knobs, &mut ctx);
+    let Some(dbu) = dbu else {
         return Err(ctx.finish());
     };
     let roles: Vec<(InputRole, &[u8])> = files
@@ -435,5 +455,71 @@ mod tests {
         };
         assert_ne!(base, h(&[file(b"abc")], &slow));
         assert_eq!(base, h(&[file(b"abc")], &k));
+    }
+
+    fn input_pin(name: &str) -> SyntheticPin {
+        pin(name, (0.0, 0.0), PinDirection::Input)
+    }
+
+    #[test]
+    fn non_finite_values_are_errors() {
+        let k = SyntheticKnobs::default();
+        let bad = source(vec![cell((f64::NAN, 1.0), vec![])]);
+        assert_eq!(codes(build_synthetic(&bad, &[], &k, "t")), ["LB0007"]);
+        let ok = source(vec![]);
+        let k = SyntheticKnobs {
+            unit_delay_ps: f64::INFINITY,
+            ..k
+        };
+        assert_eq!(codes(build_synthetic(&ok, &[], &k, "t")), ["LB0007"]);
+    }
+
+    #[test]
+    fn non_positive_delay_is_error() {
+        for d in [-1.0, 0.0] {
+            let k = SyntheticKnobs {
+                unit_delay_ps: d,
+                ..SyntheticKnobs::default()
+            };
+            let r = build_synthetic(&source(vec![]), &[], &k, "t");
+            assert_eq!(codes(r), ["LB0030"]);
+        }
+    }
+
+    #[test]
+    fn duplicate_names_are_errors() {
+        let k = SyntheticKnobs::default();
+        let twice = source(vec![cell((2.0, 2.0), vec![]), cell((2.0, 2.0), vec![])]);
+        assert_eq!(codes(build_synthetic(&twice, &[], &k, "t")), ["LB0005"]);
+        let pins = source(vec![cell((2.0, 2.0), vec![input_pin("a"), input_pin("a")])]);
+        assert_eq!(codes(build_synthetic(&pins, &[], &k, "t")), ["LB0005"]);
+    }
+
+    #[test]
+    fn too_many_pins_is_error() {
+        let pins: Vec<SyntheticPin> = (0..=u32::from(u16::MAX))
+            .map(|i| input_pin(&format!("p{i}")))
+            .collect();
+        let src = source(vec![cell((2.0, 2.0), pins)]);
+        let r = build_synthetic(&src, &[], &SyntheticKnobs::default(), "t");
+        assert_eq!(codes(r), ["LB0029"]);
+    }
+
+    #[test]
+    fn terminal_is_a_block_without_site() {
+        let mut t = cell((2.0, 2.0), vec![]);
+        t.terminal = true;
+        let b = build_synthetic(&source(vec![t]), &[], &SyntheticKnobs::default(), "t").unwrap();
+        assert_eq!(b.library.masters[0].class, MasterClass::Block);
+        assert_eq!(b.library.masters[0].site, None);
+    }
+
+    #[test]
+    fn file_order_changes_the_hash() {
+        let src = source(vec![]);
+        let k = SyntheticKnobs::default();
+        let (a, b) = (file(b"one"), file(b"two"));
+        let h = |f: &[SourceFile]| build_synthetic(&src, f, &k, "t").unwrap().input_hash;
+        assert_ne!(h(&[a.clone(), b.clone()]), h(&[b, a]));
     }
 }

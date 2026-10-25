@@ -4,7 +4,7 @@ use sc_api::diag::{Code, Severity};
 
 /// A unit is missing or not supported.
 pub const LB0001: Code = Code::new("LB0001");
-/// A LEF coordinate is not a whole number of DBU.
+/// A length (a LEF or Bookshelf coordinate) is not a whole number of DBU.
 pub const LB0002: Code = Code::new("LB0002");
 /// A Liberty cell has no LEF macro.
 pub const LB0003: Code = Code::new("LB0003");
@@ -63,6 +63,10 @@ pub const LB0027: Code = Code::new("LB0027");
 /// A Liberty cell gets no cell family; the message names the reason and the first cell (note,
 /// folded per reason).
 pub const LB0028: Code = Code::new("LB0028");
+/// A count exceeds a format limit.
+pub const LB0029: Code = Code::new("LB0029");
+/// A value is outside its allowed range.
+pub const LB0030: Code = Code::new("LB0030");
 
 /// The severity of a lib build code.
 ///
@@ -76,7 +80,7 @@ pub fn severity(code: &Code) -> Severity {
         "LB0012" | "LB0020" | "LB0027" | "LB0028" => Severity::Note,
         "LB0001" | "LB0002" | "LB0003" | "LB0004" | "LB0005" | "LB0006" | "LB0007" | "LB0013"
         | "LB0014" | "LB0015" | "LB0016" | "LB0017" | "LB0018" | "LB0022" | "LB0023" | "LB0024"
-        | "LB0025" | "LB0026" => Severity::Error,
+        | "LB0025" | "LB0026" | "LB0029" | "LB0030" => Severity::Error,
         other => panic!("{other} is not a lib build code"),
     }
 }
