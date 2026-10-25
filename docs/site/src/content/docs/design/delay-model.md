@@ -72,9 +72,22 @@ Alternatives measured and rejected:
 
 ## Implementation check
 
-On sky130 the lib build reproduces the FO4 slew (68.04 ps with `inv_1`). The build fits all 1321 arcs that have delay tables, not only the 1178 combinational ones. The median fit residual (rms over the 144 samples) is 2.8 ps. The guard refits 93 arc edges (3.5 % of the fitted edges).
+On sky130 the lib build reproduces the FO4 slew (68.04 ps with `inv_1`). The build fits all 1321 arcs that have delay tables, not only the 1178 combinational ones. Every build ends with one note (`LB0043`) that summarises the fit quality. For sky130 it reads: 2642 fitted edges; rms residual over the 144 samples: median 2.76 ps, 90th percentile 5.91 ps, maximum 11.82 ps; 29.2 % of the edges have a largest residual of at most 5 ps; the guard refits 93 edges (3.5 %).
 
 A few three-state enable arcs keep a negative slew slope after the refit (warning `LB0034`): their Liberty tables themselves fall with input slew, and the fit follows the table.
+
+## Scope
+
+The per-arc fits are for sizing and timing, once a cell is chosen. Mapping before sizing needs a cost per function, not per cell, so it needs a model that does not depend on the size.
+
+We measured the cost of a sizeless family model on the same libraries:
+
+- Cells are grouped into families by function, pins and cell family stem. The family line `d = p + g*h` is fitted by least squares over all sizes at the FO4 slew.
+- The median error against the NLDM table is 7.9 / 2.8 / 4.0 / 2.4 ps on sky130 / ics55 RVT / HVT / LVT. The plane of each cell at the same slew has 2.1 / 1.6 / 3.1 / 1.2 ps.
+- The family error grows away from the FO4 slew. At 0.5x and 2x the FO4 slew the median error is 13.8 / 21.8 ps on sky130, 7.8 / 12.8 ps on RVT, 16.8 / 29.0 ps on HVT and 6.3 / 10.1 ps on LVT. The plane of each cell stays at 0.6 to 1.9 ps.
+- The gain slope `g` changes by about 10 % across drive strengths (relative standard deviation 9 to 14 %, median over families), so size independence holds only roughly.
+- One `(p, g)` per family cannot choose a size. It always predicts the largest valid size as best, which is right in 75 to 86 % of the cases, against 97 to 98 % for the cell planes.
+- Families must not mix stems. Grouping buf with clkbuf and dlygate gives errors up to 77 ps.
 
 ## Revisit when
 
