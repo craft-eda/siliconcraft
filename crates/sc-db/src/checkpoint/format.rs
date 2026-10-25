@@ -637,6 +637,10 @@ mod tests {
 
     #[test]
     fn manifest_rejects_huge_counts() {
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "test-only wall-clock guard against a slow decode"
+        )]
         let t = Instant::now();
         malformed(&Manifest::decode(&prefix(u32::MAX)));
         // rows = u64::MAX

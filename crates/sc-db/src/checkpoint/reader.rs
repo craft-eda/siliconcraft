@@ -658,6 +658,7 @@ mod tests {
         let tmp = dir();
         let written = write(&db, hash(), "t", &tmp.path().join("a.sccp")).unwrap();
         let r = Reader::open_owned(&written.file).unwrap();
+        #[allow(clippy::disallowed_methods, reason = "test checks concurrent reads")]
         std::thread::scope(|s| {
             for _ in 0..8 {
                 s.spawn(|| {

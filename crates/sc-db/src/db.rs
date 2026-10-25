@@ -510,6 +510,10 @@ mod tests {
         let src = db.source();
         let mut t = db.begin();
         t.add_module("other");
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "test reads a source from another thread"
+        )]
         let seen = std::thread::spawn(move || src.latest().epoch)
             .join()
             .unwrap();

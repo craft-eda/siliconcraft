@@ -14,6 +14,10 @@ use crate::codes;
 /// `KRN0005` when the pool cannot be created or the available parallelism is unknown.
 pub fn pool(threads: usize) -> Result<rayon::ThreadPool, Diagnostic> {
     let n = if threads == 0 {
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "pool sizing is the one place that may query the core count"
+        )]
         std::thread::available_parallelism()
             .map_err(|e| {
                 Diagnostic::error(
