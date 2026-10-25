@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use clap::{Arg, Command, Subcommand};
 use sc_db::checkpoint::format::{
-    ALIGN, CHUNK_ROWS, FieldDoc, HEADER_FIELDS, HEADER_LEN, MANIFEST_FIELDS, SCHEMA_VERSION,
-    SECTION_FIELDS,
+    ALIGN, CHUNK_ROWS, ElemKind, FieldDoc, HEADER_FIELDS, HEADER_LEN, MANIFEST_FIELDS,
+    SCHEMA_VERSION, SECTION_FIELDS,
 };
 use sc_db::checkpoint::sections::SECTIONS;
 
@@ -202,8 +202,9 @@ the input checkpoint hash, the command and step path, the schema version and the
 knobs, but not the tool version.\n\n\
 The reader checks the header and the manifest when it opens a file. It checks each chunk \
 against its hash the first time the chunk is read. A bad chunk gives an error that names the \
-section and the chunk. A bad manifest gives an error that names the manifest. Other bad bytes \
-in the header or padding give a malformed-file error.\n\n\
+section and the chunk. A bad manifest names the manifest. A wrong magic gives a \
+not-a-checkpoint error. Another schema version gives a version error that names both versions. \
+Any other bad header or padding byte gives a malformed-file error.\n\n\
 A file that this session did not write is copied first, and the copy is mapped. Later changes \
 to the original cannot change what the session reads.\n\n\
 A checkpoint keeps IDs exactly as they are, with no compaction. It stores the full names \
@@ -215,6 +216,11 @@ newer version is rejected.\n\n"
     fields_table(&mut out, "Header", HEADER_FIELDS);
     fields_table(&mut out, "Manifest", MANIFEST_FIELDS);
     fields_table(&mut out, "Section entry", SECTION_FIELDS);
+    out.push_str("## Element type codes\n\n| Code | Element type |\n|---|---|\n");
+    for k in ElemKind::ALL {
+        let _ = writeln!(out, "| {} | `{}` |", k as u8, escape(k.name()));
+    }
+    out.push('\n');
     out.push_str(
         "## Sections\n\nThe manifest lists these sections, sorted by name.\n\n\
 | Name | Element type | Size in bytes | Reason |\n|---|---|---|---|\n",
@@ -343,8 +349,10 @@ mod tests {
             assert!(page.contains(&format!("`{}`", f.name)), "{}", f.name);
         }
         assert!(page.contains(
-            "A bad chunk gives an error that names the section and the chunk. A bad manifest gives an error that names the manifest. Other bad bytes in the header or padding give a malformed-file error."
+            "A bad chunk gives an error that names the section and the chunk. A bad manifest names the manifest. A wrong magic gives a not-a-checkpoint error. Another schema version gives a version error that names both versions. Any other bad header or padding byte gives a malformed-file error."
         ));
+        assert!(page.contains("| 1 | `u8` |"));
+        assert!(page.contains("| 6 | `[i32; 2]` |"));
         assert!(page.contains("| `insts.master` | `[u32; 2]` | 8 |"));
     }
 }

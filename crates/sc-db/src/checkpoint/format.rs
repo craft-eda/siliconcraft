@@ -40,6 +40,16 @@ pub enum ElemKind {
 }
 
 impl ElemKind {
+    /// Every element type, in code order.
+    pub const ALL: [ElemKind; 6] = [
+        ElemKind::U8,
+        ElemKind::U32,
+        ElemKind::I32,
+        ElemKind::U64,
+        ElemKind::U32x2,
+        ElemKind::I32x2,
+    ];
+
     /// The element size in bytes.
     #[must_use]
     pub fn size(self) -> usize {
@@ -154,7 +164,7 @@ pub struct SectionEntry {
 pub struct Manifest {
     /// The checkpoint hash.
     pub hash: CheckpointHash,
-    /// The version of the tool that wrote the file.
+    /// The version of the tool that wrote the file. It is not part of the checkpoint hash.
     pub tool_version: String,
     /// The ID high-water marks.
     pub hwm: HighWater,
@@ -168,7 +178,8 @@ impl Manifest {
     /// # Errors
     /// `Malformed` if the result would not decode: a name or the tool version longer than
     /// 65 535 bytes, more than `u32::MAX` sections, names not strictly ascending, or a
-    /// section whose hash count is not `rows.div_ceil(CHUNK_ROWS)`.
+    /// section whose hash count is not `rows.div_ceil(CHUNK_ROWS)`, a misaligned offset
+    /// or a section that overflows the file.
     pub fn encode(&self) -> Result<Vec<u8>, CheckpointError> {
         self.validate()?;
         Ok(self.encode_unchecked())
@@ -182,6 +193,7 @@ impl Manifest {
             if i > 0 && self.sections[i - 1].name >= s.name {
                 return Err(malformed(format!("section {} is out of order", s.name)));
             }
+            check_section(&s.name, s.kind, s.rows, s.offset)?;
             let want = s.rows.div_ceil(u64::from(CHUNK_ROWS));
             if s.chunks.len() as u64 != want {
                 return Err(malformed(format!(
@@ -435,7 +447,7 @@ pub const MANIFEST_FIELDS: &[FieldDoc] = &[
     f(
         "tool_version",
         "u16 length, UTF-8",
-        "Records which tool wrote the file. It is not hashed.",
+        "Records which tool wrote the file. It is not part of the checkpoint hash.",
     ),
     f(
         "hwm_modules",
@@ -667,6 +679,16 @@ mod tests {
         bad(|m| m.sections[1].name = m.sections[0].name.clone());
         bad(|m| m.sections[0].chunks.pop().map(drop).unwrap_or_default());
         bad(|m| m.sections[1].chunks.push(Digest([0; 32])));
+    }
+
+    #[test]
+    fn encode_rejects_bad_offsets() {
+        let mut m = sample();
+        m.sections[0].offset = 3;
+        assert!(matches!(m.encode(), Err(CheckpointError::Malformed { .. })));
+        let mut m = sample();
+        m.sections[0].offset = u64::MAX - 63;
+        assert!(matches!(m.encode(), Err(CheckpointError::Malformed { .. })));
     }
 
     #[test]
