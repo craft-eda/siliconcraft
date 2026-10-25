@@ -14,6 +14,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 |---|---|---|
 | Backend | An implementation of a kernel for one execution target: `cpu` (Rust reference), `cxx` (C/C++ via FFI), `gpu` or `tt` (Tenstorrent TT-Metalium). | `kernel::Backend` |
 | Bit IR | The bit-level generic logic representation: AIG/XAG logic plus generic sequential elements (flop, latch, clock gate). | `synth::bit` |
+| Build id | The tool version: crate version, git commit and a dirty flag, or `+unknown`. Recorded in the identity tuple, checkpoints and SARIF. | `app::BuildId` |
 | Building block | A kernel function whose result does not depend on the thread count. Engines use only these for parallel work. | `kernel::try_map`, `kernel::tree_reduce` |
 | Cell family | Library cells with the same logic function and pin map that differ in drive strength or threshold voltage. Sizing moves a cell within its family. Cells that can swap in place without moving also share a footprint class. | `db::library::Family` |
 | Checkpoint | A canonical, hashed, versioned serialisation of the design database at one epoch. | `db::checkpoint` |
