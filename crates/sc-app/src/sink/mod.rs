@@ -1,6 +1,8 @@
 //! Sinks: where the events and metrics of a run go.
 
 pub mod jsonl;
+pub mod parquet;
+pub mod sarif;
 pub mod terminal;
 
 use std::path::Path;
