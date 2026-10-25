@@ -16,7 +16,8 @@ A-ui	f7e101	Area: workstation UI and panels
 A-render	f7e101	Area: layout renderer
 A-build	f7e101	Area: Cargo workspace, xtask, compile times
 A-ci	f7e101	Area: continuous integration
-A-docs	f7e101	Area: documentation, glossary, ADRs
+A-docs	f7e101	Area: documentation and glossary
+A-synth	f7e101	Area: logic synthesis, mapping and equivalence checking
 C-bug	f5f1fd	Category: something is wrong
 C-feature	f5f1fd	Category: new capability
 C-enhancement	f5f1fd	Category: improvement to an existing capability
