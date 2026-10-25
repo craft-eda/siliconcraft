@@ -1,0 +1,535 @@
+//! Sessions and the flow runner.
+//!
+//! A [`Session`] owns the command context and the step store. [`Session::run_prepared`] runs
+//! the selected steps of a checked flow one after the other and sends their events and metrics
+//! to the sinks.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use sc_api::diag::{Code, Diagnostic, Severity};
+use sc_api::event::{Event, EventBody, Metric, SeqDiag, StepStatus};
+use sc_api::fact::FactSet;
+use sc_api::knob::{KnobValue, KnobValues};
+use sc_db::Db;
+use sc_kernel::{Ctx, Env, Job, guard};
+use serde_json::Value;
+
+use crate::buildid::BuildId;
+use crate::codes;
+use crate::contract;
+use crate::flow::{Flow, Hook, Step};
+use crate::prepare::{Prepared, RunOptions, prepare};
+use crate::registry::Registry;
+use crate::sink::Sink;
+use crate::store::{CheckpointStore, Loaded, StepStore};
+
+/// What a run did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunReport {
+    /// The steps that started, with how each ended, in run order.
+    pub steps: Vec<(String, StepStatus)>,
+    /// The output of each step command that ran to the end, by step path.
+    pub outputs: Vec<(String, Value)>,
+    /// True if every step that started ended `Ok` or `Disabled`.
+    pub ok: bool,
+}
+
+/// A command context, a step store and the registry they work with.
+pub struct Session {
+    reg: Arc<Registry>,
+    ctx: Ctx,
+    store: Box<dyn StepStore>,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session").finish_non_exhaustive()
+    }
+}
+
+/// What one step produced.
+struct StepOut {
+    events: Vec<Event>,
+    metrics: Vec<Metric>,
+    status: StepStatus,
+    output: Option<Value>,
+}
+
+/// The settings of one run, read once from the global knobs.
+struct RunCx {
+    pool: rayon::ThreadPool,
+    seed: u64,
+    budget: Option<u64>,
+    hermetic: bool,
+}
+
+fn knob_error(name: &str, why: &str) -> Diagnostic {
+    Diagnostic::error(Code::new("API0003"), format!("knob `{name}` {why}"))
+}
+
+fn int_knob(v: &KnobValues, name: &str) -> Result<i64, Diagnostic> {
+    match v.get(name) {
+        Some(KnobValue::Int(n)) => Ok(*n),
+        _ => Err(knob_error(name, "is missing or not an integer")),
+    }
+}
+
+impl RunCx {
+    fn new(global: &KnobValues, hermetic: bool) -> Result<RunCx, Diagnostic> {
+        let threads = usize::try_from(int_knob(global, "run.threads")?).map_err(|_| {
+            Diagnostic::error(
+                Code::new("KRN0005"),
+                "knob `run.threads` does not fit the thread count",
+            )
+        })?;
+        let seed = u64::try_from(int_knob(global, "run.seed")?)
+            .map_err(|_| knob_error("run.seed", "is negative"))?;
+        let budget = u64::try_from(int_knob(global, "run.work_budget")?)
+            .map_err(|_| knob_error("run.work_budget", "is negative"))?;
+        Ok(RunCx {
+            pool: sc_kernel::pool(threads)?,
+            seed,
+            budget: (budget > 0).then_some(budget),
+            hermetic,
+        })
+    }
+}
+
+fn facts_text(f: FactSet) -> String {
+    let names: Vec<_> = f.iter().map(sc_api::fact::Fact::name).collect();
+    if names.is_empty() {
+        "none".to_owned()
+    } else {
+        names.join(", ")
+    }
+}
+
+/// The facts the contracts derive after step `j`.
+fn contract_of(p: &Prepared, flow: &Flow, j: usize) -> Result<FactSet, Diagnostic> {
+    p.contracts.out.get(j).copied().flatten().ok_or_else(|| {
+        Diagnostic::error(
+            codes::FACT_RECORDED,
+            format!(
+                "the contracts hold no facts for step `{}`",
+                flow.steps[j].path.as_str()
+            ),
+        )
+    })
+}
+
+fn hash_of(
+    p: &Prepared,
+    flow: &Flow,
+    j: usize,
+) -> Result<sc_db::checkpoint::CheckpointHash, Diagnostic> {
+    p.hashes.hashes.get(j).copied().flatten().ok_or_else(|| {
+        Diagnostic::error(
+            codes::HASH_MISSING,
+            format!(
+                "no checkpoint hash was computed for step `{}`",
+                flow.steps[j].path.as_str()
+            ),
+        )
+    })
+}
+
+fn run_command(
+    reg: &Registry,
+    ctx: &mut Ctx,
+    id: &str,
+    params: Value,
+) -> Result<Value, Diagnostic> {
+    let Some(cmd) = reg.command(id) else {
+        return Err(Diagnostic::error(
+            codes::STEP_COMMAND,
+            format!("command `{id}` is not registered"),
+        ));
+    };
+    guard(|| cmd.run_json(ctx, params))
+}
+
+fn run_hook(reg: &Registry, ctx: &mut Ctx, hook: &Hook) -> Result<(), Diagnostic> {
+    match hook {
+        Hook::Command { command, params } => {
+            run_command(reg, ctx, command, Value::Object(params.clone())).map(drop)
+        }
+        Hook::Python { .. } => Err(Diagnostic::error(
+            codes::PYTHON_FRONT_END,
+            "the flow runner cannot run Python hooks",
+        )),
+    }
+}
+
+/// Runs the pre hooks, the command and the post hooks of a step. The first error stops it.
+fn run_parts(reg: &Registry, ctx: &mut Ctx, step: &Step) -> Result<Value, Diagnostic> {
+    for h in &step.pre {
+        run_hook(reg, ctx, h)?;
+    }
+    let out = run_command(reg, ctx, &step.command, step.params.clone())?;
+    for h in &step.post {
+        run_hook(reg, ctx, h)?;
+    }
+    Ok(out)
+}
+
+/// Adds `d` after the diagnostics that belong to no task, which sort first.
+fn push_late(diags: &mut Vec<SeqDiag>, mut d: Diagnostic, path: &str) {
+    d.step = Some(path.to_owned());
+    let at = diags.iter().take_while(|x| x.0.is_none()).count();
+    let seq = u32::try_from(at).unwrap_or(u32::MAX);
+    diags.insert(at, (None, seq, d));
+}
+
+fn out_of(
+    step: &Step,
+    diags: Vec<SeqDiag>,
+    metrics: Vec<Metric>,
+    backends: BTreeMap<String, String>,
+    failed: bool,
+    output: Option<Value>,
+) -> StepOut {
+    let path = step.path.as_str();
+    let status = if failed {
+        StepStatus::Failed
+    } else if step.enabled {
+        StepStatus::Ok
+    } else {
+        StepStatus::Disabled
+    };
+    let mut events = vec![Event {
+        step: path.to_owned(),
+        body: EventBody::StepBegin {
+            command: step.command.clone(),
+        },
+    }];
+    events.extend(diags.into_iter().map(|(task, seq, d)| Event {
+        step: path.to_owned(),
+        body: EventBody::Diagnostic {
+            task,
+            seq,
+            diagnostic: Box::new(d),
+        },
+    }));
+    events.push(Event {
+        step: path.to_owned(),
+        body: EventBody::StepEnd { status, backends },
+    });
+    let metrics = metrics
+        .into_iter()
+        .map(|m| Metric {
+            step: path.to_owned(),
+            ..m
+        })
+        .collect();
+    StepOut {
+        events,
+        metrics,
+        status,
+        output,
+    }
+}
+
+impl Session {
+    /// A session with an empty database and a store in a temporary folder.
+    ///
+    /// # Errors
+    /// `IO0002` if the folder cannot be created.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "the build id is a value of the caller, like `RunOptions::build`"
+    )]
+    pub fn new(reg: Arc<Registry>, build: BuildId) -> Result<Session, Diagnostic> {
+        Ok(Session {
+            reg,
+            ctx: Ctx::new(Db::new()),
+            store: Box::new(CheckpointStore::temp(&build)?),
+        })
+    }
+
+    /// The same session with another step store.
+    #[must_use]
+    pub fn with_store(self, store: Box<dyn StepStore>) -> Session {
+        Session { store, ..self }
+    }
+
+    /// The database: the output of the last step that ran, or its input if it failed.
+    #[must_use]
+    pub fn db(&self) -> &Db {
+        &self.ctx.db
+    }
+
+    /// Checks the flow, loads the input of the first selected step once and runs the steps.
+    ///
+    /// # Errors
+    /// The errors of [`prepare`]; the load errors of [`StepStore::load`] for the input of
+    /// the first step; `APP0704` if that input records other facts than the flow derives;
+    /// and the errors of [`Session::run_prepared`]. A failing step is no error: it shows in
+    /// the report.
+    pub fn run_flow(
+        &mut self,
+        flow: &Flow,
+        opts: &RunOptions,
+        sinks: &mut [Box<dyn Sink>],
+    ) -> Result<RunReport, Diagnostic> {
+        let p = prepare(&self.reg, flow, opts)?;
+        let mut start = None;
+        if let Some(&first) = p.steps.first()
+            && let Some(j) = flow.steps[first].input
+        {
+            let path = &flow.steps[j].path;
+            let loaded = self.store.load(path, hash_of(&p, flow, j)?)?;
+            let want = contract_of(&p, flow, j)?;
+            if loaded.facts != want {
+                return Err(Diagnostic {
+                    step: Some(path.as_str().to_owned()),
+                    ..Diagnostic::error(
+                        codes::FACT_RESUME,
+                        format!(
+                            "the input checkpoint of step `{}` records the facts [{}], \
+                             but the flow derives [{}]",
+                            path.as_str(),
+                            facts_text(loaded.facts),
+                            facts_text(want)
+                        ),
+                    )
+                });
+            }
+            start = Some(loaded);
+        }
+        self.run_prepared(flow, &p, opts, start, sinks)
+    }
+
+    /// Runs the selected steps of a checked flow.
+    ///
+    /// `start` is the input of the first selected step, if it has one. Every sink gets
+    /// `finish`, also when a step fails or a sink fails.
+    ///
+    /// # Errors
+    /// `KRN0005` or `API0003` for a bad `run.*` knob, and the first error of a sink. A
+    /// failing step is no error: it stops the flow and shows in the report.
+    pub fn run_prepared(
+        &mut self,
+        flow: &Flow,
+        p: &Prepared,
+        opts: &RunOptions,
+        start: Option<Loaded>,
+        sinks: &mut [Box<dyn Sink>],
+    ) -> Result<RunReport, Diagnostic> {
+        let run = self.run_steps(flow, p, opts, start, sinks);
+        let mut finished = Ok(());
+        for s in sinks.iter_mut() {
+            if let Err(e) = s.finish()
+                && finished.is_ok()
+            {
+                finished = Err(e);
+            }
+        }
+        let report = run?;
+        finished.map(|()| report)
+    }
+
+    fn run_steps(
+        &mut self,
+        flow: &Flow,
+        p: &Prepared,
+        opts: &RunOptions,
+        mut start: Option<Loaded>,
+        sinks: &mut [Box<dyn Sink>],
+    ) -> Result<RunReport, Diagnostic> {
+        let cx = RunCx::new(p.res.global(), opts.hermetic)?;
+        let mut report = RunReport {
+            steps: Vec::new(),
+            outputs: Vec::new(),
+            ok: true,
+        };
+        let mut last = None;
+        for (k, &i) in p.steps.iter().enumerate() {
+            let out = self.run_step(&cx, flow, p, k, i, (k == 0).then_some(&mut start), last);
+            for s in sinks.iter_mut() {
+                s.events(&out.events)?;
+                s.metrics(&out.metrics)?;
+            }
+            let path = flow.steps[i].path.as_str().to_owned();
+            report.steps.push((path.clone(), out.status));
+            if let Some(v) = out.output {
+                report.outputs.push((path, v));
+            }
+            if out.status == StepStatus::Failed {
+                report.ok = false;
+                break;
+            }
+            last = Some(i);
+        }
+        Ok(report)
+    }
+
+    /// Puts the input of step `i` into the database and returns its facts and load notes.
+    fn acquire(
+        &mut self,
+        flow: &Flow,
+        p: &Prepared,
+        i: usize,
+        start: Option<&mut Option<Loaded>>,
+        last: Option<usize>,
+    ) -> Result<(FactSet, Vec<Diagnostic>), Diagnostic> {
+        let Some(j) = flow.steps[i].input else {
+            self.ctx.db = Db::new();
+            return Ok((FactSet::new(), Vec::new()));
+        };
+        let want = contract_of(p, flow, j)?;
+        let given = start.and_then(Option::take);
+        if given.is_none() && last == Some(j) {
+            return Ok((want, Vec::new()));
+        }
+        let input = &flow.steps[j].path;
+        let loaded = match given {
+            Some(l) => l,
+            None => self.store.load(input, hash_of(p, flow, j)?)?,
+        };
+        if loaded.facts != want {
+            return Err(Diagnostic::error(
+                codes::FACT_RECORDED,
+                format!(
+                    "the stored input `{}` of step `{}` records the facts [{}], but the \
+                     contracts derive [{}]",
+                    input.as_str(),
+                    flow.steps[i].path.as_str(),
+                    facts_text(loaded.facts),
+                    facts_text(want)
+                ),
+            ));
+        }
+        self.ctx.db = loaded.db;
+        Ok((loaded.facts, loaded.notes))
+    }
+
+    /// Runs the command of a step in the pool of the run.
+    fn exec(&mut self, cx: &RunCx, step: &Step) -> Result<Value, Diagnostic> {
+        let reg = Arc::clone(&self.reg);
+        let ctx = &mut self.ctx;
+        let span = tracing::info_span!("step", path = step.path.as_str());
+        cx.pool
+            .install(|| span.in_scope(|| run_parts(&reg, ctx, step)))
+    }
+
+    /// Records the facts of a step and saves its output.
+    fn save(
+        &mut self,
+        flow: &Flow,
+        p: &Prepared,
+        i: usize,
+        in_facts: FactSet,
+    ) -> Result<(), Diagnostic> {
+        let step = &flow.steps[i];
+        let facts = if step.enabled {
+            contract::apply(&self.reg, step, in_facts)?
+        } else {
+            in_facts
+        };
+        if facts != contract_of(p, flow, i)? {
+            return Err(Diagnostic::error(
+                codes::FACT_RECORDED,
+                format!(
+                    "step `{}` ended with the facts [{}], but the contracts derive [{}]",
+                    step.path.as_str(),
+                    facts_text(facts),
+                    facts_text(contract_of(p, flow, i)?)
+                ),
+            ));
+        }
+        self.store
+            .save(&step.path, hash_of(p, flow, i)?, facts, &self.ctx.db)
+    }
+
+    /// Puts the input of step `i` back into the database. A command may have committed
+    /// before it failed, and a dropped transaction still uses up names and IDs.
+    fn restore(&mut self, flow: &Flow, p: &Prepared, i: usize) -> Result<(), Diagnostic> {
+        match flow.steps[i].input {
+            None => self.ctx.db = Db::new(),
+            Some(j) => {
+                self.ctx.db = self
+                    .store
+                    .load(&flow.steps[j].path, hash_of(p, flow, j)?)?
+                    .db;
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the state of one step of the loop"
+    )]
+    fn run_step(
+        &mut self,
+        cx: &RunCx,
+        flow: &Flow,
+        p: &Prepared,
+        k: usize,
+        i: usize,
+        start: Option<&mut Option<Loaded>>,
+        last: Option<usize>,
+    ) -> StepOut {
+        let step = &flow.steps[i];
+        let path = step.path.as_str();
+        let (in_facts, notes) = match self.acquire(flow, p, i, start, last) {
+            Ok(x) => x,
+            Err(d) => {
+                let mut diags = Vec::new();
+                push_late(&mut diags, d, path);
+                return out_of(step, diags, Vec::new(), BTreeMap::new(), true, None);
+            }
+        };
+        self.ctx.db.start_step();
+        self.ctx.env = Env {
+            job: Job::new(cx.budget),
+            knobs: p.res.for_step(&self.reg, flow, i),
+            step: path.to_owned(),
+            seed: cx.seed,
+            hermetic: cx.hermetic,
+            ..Env::default()
+        };
+        for n in notes {
+            self.ctx.env.emit(n);
+        }
+        let mut output = None;
+        let mut failed = false;
+        if step.enabled {
+            match self.exec(cx, step) {
+                Ok(v) => output = Some(v),
+                Err(d) => {
+                    self.ctx.env.emit(d);
+                    failed = true;
+                }
+            }
+        }
+        let (diags, metrics) = self.ctx.env.events.take_sorted();
+        let backends = std::mem::take(&mut self.ctx.env.backends);
+        let mut diags: Vec<SeqDiag> = diags
+            .into_iter()
+            .filter_map(|(task, seq, d)| p.policies[k].apply(d).map(|d| (task, seq, d)))
+            .map(|(task, seq, d)| {
+                let epoch = d.epoch.and_then(|e| self.ctx.db.step_epoch(e));
+                let d = Diagnostic {
+                    step: Some(path.to_owned()),
+                    epoch,
+                    ..d
+                };
+                (task, seq, d)
+            })
+            .collect();
+        failed |= diags.iter().any(|x| x.2.severity == Severity::Error);
+        if !failed && let Err(d) = self.save(flow, p, i, in_facts) {
+            push_late(&mut diags, d, path);
+            failed = true;
+        }
+        if failed {
+            if let Err(d) = self.restore(flow, p, i) {
+                push_late(&mut diags, d, path);
+            }
+            output = None;
+        }
+        out_of(step, diags, metrics, backends, failed, output)
+    }
+}

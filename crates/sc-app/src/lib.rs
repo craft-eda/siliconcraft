@@ -12,6 +12,7 @@ pub mod prepare;
 pub mod registry;
 pub mod resolve;
 pub mod rundir;
+pub mod session;
 pub mod sink;
 pub mod store;
 
