@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use toml::{Table, Value};
 
 /// Lints that sc-mmap sets on top of the workspace table, because it holds the one
-/// audited `unsafe` block.
+/// audited `unsafe` block. All must be `deny`.
 const EXTRA: [(&str, &str); 3] = [
     ("rust", "unsafe_op_in_unsafe_fn"),
     ("clippy", "undocumented_unsafe_blocks"),
@@ -74,6 +74,11 @@ fn drift(workspace: &Table, krate: &Table) -> Vec<String> {
                 out.push(format!("{group}.{name} is only in sc-mmap"));
             }
         }
+        for (_, name) in EXTRA.iter().filter(|(g, _)| *g == group) {
+            if kr.get(*name) != Some(&deny) {
+                out.push(format!("{group}.{name} must be \"deny\" in sc-mmap"));
+            }
+        }
     }
     out
 }
@@ -101,12 +106,13 @@ mod tests {
         [clippy]
         unwrap_used = "deny"
         undocumented_unsafe_blocks = "deny"
+        multiple_unsafe_ops_per_block = "deny"
     "#;
 
     #[test]
     fn matching_tables_have_no_drift() {
         let d = drift(&parse(WS), &parse(GOOD));
-        assert_eq!(d.len(), 0, "{d:?}");
+        assert_eq!(d, Vec::<String>::new());
     }
 
     #[test]
@@ -114,12 +120,41 @@ mod tests {
         let bad = r#"
             [rust]
             unsafe_code = "forbid"
+            unsafe_op_in_unsafe_fn = "deny"
             unused = { level = "warn", priority = -1 }
             [clippy]
             todo = "deny"
+            undocumented_unsafe_blocks = "deny"
+            multiple_unsafe_ops_per_block = "deny"
         "#;
         let d = drift(&parse(WS), &parse(bad));
-        assert_eq!(d.len(), 4, "{d:?}");
+        assert_eq!(
+            d,
+            [
+                r#"rust.unsafe_code is "forbid" in sc-mmap, want "deny""#,
+                r#"rust.unused is { level = "warn", priority = -1 } in sc-mmap, want { level = "deny", priority = -1 }"#,
+                "clippy.unwrap_used is missing in sc-mmap",
+                "clippy.todo is only in sc-mmap",
+            ]
+        );
+    }
+
+    #[test]
+    fn unsafe_lints_are_required_and_must_deny() {
+        let missing = GOOD
+            .replace("unsafe_op_in_unsafe_fn = \"deny\"", "")
+            .replace(
+                "multiple_unsafe_ops_per_block = \"deny\"",
+                "multiple_unsafe_ops_per_block = \"warn\"",
+            );
+        let d = drift(&parse(WS), &parse(&missing));
+        assert_eq!(
+            d,
+            [
+                r#"rust.unsafe_op_in_unsafe_fn must be "deny" in sc-mmap"#,
+                r#"clippy.multiple_unsafe_ops_per_block must be "deny" in sc-mmap"#,
+            ]
+        );
     }
 
     #[test]
