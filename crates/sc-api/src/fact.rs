@@ -156,6 +156,29 @@ impl JsonSchema for FactSet {
 mod tests {
     use super::*;
 
+    /// The index of a fact in `ALL`. The `match` has no wildcard, so a new fact does not
+    /// compile until it is listed here, and the test then checks `ALL` and `bit` agree.
+    fn index(f: Fact) -> usize {
+        match f {
+            Fact::Library => 0,
+            Fact::Netlist => 1,
+            Fact::Constraints => 2,
+            Fact::Floorplan => 3,
+            Fact::Placed => 4,
+            Fact::Legal => 5,
+            Fact::Parasitics => 6,
+        }
+    }
+
+    #[test]
+    fn all_lists_every_fact_in_order() {
+        for (i, f) in Fact::ALL.into_iter().enumerate() {
+            assert_eq!(index(f), i, "{}", f.name());
+            assert_eq!(f.bit(), 1 << i);
+        }
+        assert_eq!(Fact::ALL.len(), 1 + index(Fact::Parasitics));
+    }
+
     #[test]
     fn fact_names_are_snake_case() {
         for f in Fact::ALL {

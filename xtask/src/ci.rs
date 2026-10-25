@@ -32,7 +32,21 @@ pub fn run() -> Result<()> {
             "warnings",
         ],
     )?;
-    // The optional features of sc-app must keep building on their own.
+    // The optional features of sc-app must keep building and passing on their own.
+    cmd::run(
+        "cargo",
+        &[
+            "clippy",
+            "-p",
+            "sc-app",
+            "--no-default-features",
+            "--all-targets",
+            "--locked",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    )?;
     cmd::run(
         "cargo",
         &["check", "-p", "sc-app", "--no-default-features", "--locked"],
@@ -69,6 +83,17 @@ pub fn run() -> Result<()> {
         ],
         None,
         &[("PROPTEST_RNG_SEED", PROPTEST_SEED)],
+    )?;
+    cmd::run(
+        "cargo",
+        &[
+            "nextest",
+            "run",
+            "-p",
+            "sc-app",
+            "--no-default-features",
+            "--locked",
+        ],
     )?;
     cmd::run("cargo", &["deny", "--locked", "check"])?;
     layers::check(&root)?;
