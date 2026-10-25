@@ -16,7 +16,7 @@ A resumed run (`--from`) loads its input once, before it claims its own director
 4. `config.lock` is built and `run.threads` is checked.
 5. Only then does the run claim its directory, write the lock files, create the sinks and start. If a sink cannot be created, the sinks already built are finished.
 
-A run without a run directory keeps its checkpoints in a temporary folder and still reads the input run. An input run that the run does not read is a note (`APP0502`).
+A run without a run directory keeps its checkpoints in a temporary folder and still reads the input run. An input run that the run does not read is a note (`APP0502`). Run-start notes (`APP0502`, `APP0503` and the unknown build id note `APP0302` of the CLI) go through `diag.policy`: `allow` drops one, `deny` refuses the run before the run directory exists.
 
 Every check that can fail before a step runs fails before the directory exists, so a refused resume leaves nothing on disk. A resumed run always writes a new run directory. It never writes the input run.
 

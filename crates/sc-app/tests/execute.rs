@@ -84,6 +84,7 @@ impl Case {
                 input_run: input.map(|i| self.dir(i)),
                 sarif: None,
                 terminal: None,
+                notes: Vec::new(),
             },
         )
     }
@@ -108,6 +109,7 @@ impl Case {
                 input_run: input.map(|i| self.dir(i)),
                 sarif: None,
                 terminal: Some((Box::new(buf.clone()), false)),
+                notes: Vec::new(),
             },
         );
         let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
@@ -427,6 +429,7 @@ fn run_dir_contents() {
             input_run: None,
             sarif: Some(sarif.clone()),
             terminal: Some((out, false)),
+            notes: Vec::new(),
         },
     )
     .unwrap();
@@ -543,4 +546,31 @@ fn missing_parquet_feature_is_a_note() {
             .unwrap()
             .contains("APP0503")
     );
+}
+
+#[test]
+fn start_notes_follow_the_policy() {
+    let c = Case::new();
+    let flow = main_flow("");
+    c.go("a", &flow, None, None).unwrap();
+    // The note is written by default.
+    c.go("n", &flow, None, Some("a")).unwrap();
+    assert!(
+        String::from_utf8(read(&c.dir("n"), "events.jsonl"))
+            .unwrap()
+            .contains("APP0502")
+    );
+    // `allow` drops it.
+    let allow = main_flow("diag.policy = { APP0502 = \"allow\" }");
+    c.go("q", &allow, None, Some("a")).unwrap();
+    assert!(
+        !String::from_utf8(read(&c.dir("q"), "events.jsonl"))
+            .unwrap()
+            .contains("APP0502")
+    );
+    // `deny` refuses the run before the run directory exists.
+    let deny = main_flow("diag.policy = { APP0502 = \"deny\" }");
+    let e = c.go("d", &deny, None, Some("a")).unwrap_err();
+    assert_eq!(e.code.as_str(), "APP0502");
+    assert!(!c.dir("d").exists());
 }

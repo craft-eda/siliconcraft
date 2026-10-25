@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
+use sc_api::diag::Severity;
 use sc_api::event::{Event, EventBody};
 use sc_api::json::canonical_bytes;
 use serde::Serialize;
@@ -15,6 +16,7 @@ use serde::Serialize;
 use crate::codes;
 use crate::config::{config_local, config_lock};
 use crate::flow::Flow;
+use crate::policy::Policy;
 use crate::prepare::Prepared;
 use crate::prepare::{RunOptions, prepare};
 use crate::registry::Registry;
@@ -46,6 +48,9 @@ pub struct Invocation {
     pub sarif: Option<PathBuf>,
     /// The terminal output and whether it uses colour, if the run prints.
     pub terminal: Option<(Box<dyn Write + Send>, bool)>,
+    /// Notes of the caller for the start of the run, such as an unknown build id. They are
+    /// handled like the notes of the run itself.
+    pub notes: Vec<Diagnostic>,
 }
 
 impl std::fmt::Debug for Invocation {
@@ -90,9 +95,18 @@ fn start_input(inv: &Invocation, p: &Prepared) -> Result<Option<Loaded>, Diagnos
     Ok(Some(loaded))
 }
 
-/// The notes of a run start. They belong to no step, so their step is empty.
-fn start_notes(inv: &Invocation, resumed: bool) -> Vec<Event> {
-    let mut notes = Vec::new();
+/// The notes of a run start: those of the caller, then those of the run itself. `diag.policy`
+/// applies to them like to any diagnostic. They belong to no step, so their step is empty.
+///
+/// # Errors
+/// The note as an error if the policy denies it. Nothing is created yet at that point.
+fn start_notes(
+    reg: &Registry,
+    inv: &Invocation,
+    p: &Prepared,
+    resumed: bool,
+) -> Result<Vec<Event>, Diagnostic> {
+    let mut notes = inv.notes.clone();
     if inv.input_run.is_some() && !resumed {
         notes.push(Diagnostic::note(
             codes::INPUT_RUN_UNUSED,
@@ -105,18 +119,22 @@ fn start_notes(inv: &Invocation, resumed: bool) -> Vec<Event> {
             "this build has no `parquet` feature, so `metrics.parquet` is not written",
         ));
     }
-    notes
-        .into_iter()
-        .zip(0..)
-        .map(|(d, seq)| Event {
+    let policy = Policy::from_knobs(p.res.global(), reg)?;
+    let mut events = Vec::new();
+    for d in notes.into_iter().filter_map(|d| policy.apply(d)) {
+        if d.severity == Severity::Error {
+            return Err(d);
+        }
+        events.push(Event {
             step: String::new(),
             body: EventBody::Diagnostic {
                 task: None,
-                seq,
+                seq: u32::try_from(events.len()).unwrap_or(u32::MAX),
                 diagnostic: Box::new(d),
             },
-        })
-        .collect()
+        });
+    }
+    Ok(events)
 }
 
 /// Creates the sinks of the run directory and the SARIF sink. If one cannot be created, the
@@ -155,7 +173,7 @@ fn file_sinks(
 /// that resumes always writes a new run directory and never writes the input run.
 ///
 /// # Errors
-/// The errors of [`prepare`]; `APP0601` if the input run or its checkpoint is missing,
+/// The errors of [`prepare`]; a run-start note that `diag.policy` denies; `APP0601` if the input run or its checkpoint is missing,
 /// `APP0602` if it was written for other knobs, params or input files, `APP0603` under
 /// `--hermetic` for another build, `APP0704` if it records other facts than the flow
 /// derives, and `KRN0005` for a bad `run.threads` (all of these before any file is
@@ -169,6 +187,7 @@ pub fn execute(reg: Arc<Registry>, mut inv: Invocation) -> Result<RunReport, Dia
     let p = prepare(&reg, &inv.flow, &inv.opts)?;
     let start = start_input(&inv, &p)?;
     check_run_settings(&p)?;
+    let notes = start_notes(&reg, &inv, &p, start.is_some())?;
     let lock = config_lock(&reg, &inv.flow, &p.steps, &p.res, &p.hashes, &p.identity)?;
     let store = match &inv.run_dir {
         Some(_) => None,
@@ -201,7 +220,6 @@ pub fn execute(reg: Arc<Registry>, mut inv: Invocation) -> Result<RunReport, Dia
         session = session.with_store(Box::new(store));
     }
     file_sinks(&reg, &inv, run.as_ref(), &mut sinks)?;
-    let notes = start_notes(&inv, start.is_some());
     if !notes.is_empty() {
         for s in &mut sinks {
             if let Err(e) = s.events(&notes) {

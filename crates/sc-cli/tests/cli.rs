@@ -359,10 +359,20 @@ fn unknown_build_prints_note() {
     let (code, _, err) = go_with(unknown(), &["db", "stats"]);
     assert_eq!(code, 0, "{err}");
     assert!(err.contains("note[APP0302]"), "{err}");
+    // `diag.policy` applies to the note.
+    let allow = r#"diag.policy={APP0302="allow"}"#;
+    let (code, _, err) = go_with(unknown(), &["--set", allow, "db", "stats"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!err.contains("APP0302"), "{err}");
+    let deny = r#"diag.policy={APP0302="deny"}"#;
+    let (code, _, err) = go_with(unknown(), &["--set", deny, "db", "stats"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("error[APP0302]"), "{err}");
+    // Under `--hermetic` the unknown build is an error and the note is not printed.
     let (code, _, err) = go_with(unknown(), &["--hermetic", "db", "stats"]);
     assert_eq!(code, 1);
-    assert!(err.contains("note[APP0302]"), "{err}");
     assert!(err.contains("error[APP0302]"), "{err}");
+    assert!(!err.contains("note[APP0302]"), "{err}");
 }
 
 #[test]

@@ -159,8 +159,9 @@ pub fn run(
         leaf = sub;
     }
     io.color = resolve_color(text(leaf, "color").as_deref(), color_auto);
+    let mut notes = Vec::new();
     if !build.known {
-        io.print(Diagnostic::note(
+        notes.push(Diagnostic::note(
             BUILD_ID_UNKNOWN,
             format!(
                 "build id unknown: this binary reports `{}` because it was built without \
@@ -170,6 +171,10 @@ pub fn run(
         ));
     }
     if path == ["explain"] {
+        // No run, so no `diag.policy`: the notes print as they are.
+        for n in notes {
+            io.print(n);
+        }
         return explain(&reg, leaf, &mut io);
     }
     let target = if path == ["flow", "run"] {
@@ -177,7 +182,7 @@ pub fn run(
     } else {
         Target::Command(path.join("."))
     };
-    run_flow(reg, build, leaf, &target, &mut io)
+    run_flow(reg, build, leaf, &target, notes, &mut io)
 }
 
 /// What to run: a registry command as a one-step flow, or a flow file.
@@ -211,7 +216,14 @@ fn explain(reg: &Registry, m: &ArgMatches, io: &mut Io) -> i32 {
     clippy::expect_used,
     reason = "the command tree is built from the registry, so a parsed command exists"
 )]
-fn run_flow(reg: Registry, build: BuildId, m: &ArgMatches, target: &Target, io: &mut Io) -> i32 {
+fn run_flow(
+    reg: Registry,
+    build: BuildId,
+    m: &ArgMatches,
+    target: &Target,
+    notes: Vec<Diagnostic>,
+    io: &mut Io,
+) -> i32 {
     let mut set = Vec::new();
     for arg in m.get_many::<String>("set").into_iter().flatten() {
         match parse_set(arg) {
@@ -276,6 +288,7 @@ fn run_flow(reg: Registry, build: BuildId, m: &ArgMatches, target: &Target, io: 
         input_run: text(m, "input_run").map(PathBuf::from),
         sarif: text(m, "sarif").map(PathBuf::from),
         terminal: Some((Box::new(io.err.clone()), io.color)),
+        notes,
     };
     match execute(Arc::new(reg), inv) {
         Ok(report) => {
