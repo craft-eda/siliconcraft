@@ -1,0 +1,307 @@
+//! Read-only memory-mapped file access, with the only `unsafe` in the workspace.
+//!
+//! # Audit
+//!
+//! Mapping a file is unsound if another writer shrinks it while the mapping is alive:
+//! a read of a page past the new end raises `SIGBUS` and kills the process. This
+//! crate has two constructors, and each rules that out.
+//!
+//! - [`Mapped::copy_of`] copies the file into an unlinked temporary file in a scratch
+//!   directory and maps the copy. No other process can reach the copy, so nothing can
+//!   truncate it. Use it for a path that someone else may touch.
+//! - [`Mapped::owned`] maps a file this process created through [`OwnedWriter`] and
+//!   still holds open. [`OwnedWriter`] writes a temporary file and renames it into
+//!   place, so the path is never opened for writing afterwards. A rename over the
+//!   path leaves the held file intact. The file lives in the session's run directory,
+//!   which no other process writes.
+//!
+//! [`OwnedFile`] has no public constructor other than [`OwnedWriter::finish`], so
+//! `Mapped::owned` cannot be pointed at a file we did not write.
+
+use std::fs::File;
+use std::io::{self, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use memmap2::Mmap;
+use tempfile::NamedTempFile;
+
+/// The directory that holds `path`, or `.` for a bare file name.
+fn parent_dir(path: &Path) -> &Path {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    }
+}
+
+/// Writes a new file next to its final path. Nothing appears at the path until
+/// [`OwnedWriter::finish`]; dropping the writer deletes the temporary file.
+#[derive(Debug)]
+pub struct OwnedWriter {
+    temp: NamedTempFile,
+    path: PathBuf,
+}
+
+impl OwnedWriter {
+    /// Starts a new temporary file in the directory of `path`. Never opens `path`.
+    ///
+    /// # Errors
+    /// Fails when the temporary file cannot be created.
+    pub fn create(path: &Path) -> io::Result<OwnedWriter> {
+        let temp = NamedTempFile::new_in(parent_dir(path))?;
+        Ok(OwnedWriter {
+            temp,
+            path: path.to_path_buf(),
+        })
+    }
+
+    /// Flushes the data to disk, moves the file to its path and syncs the directory.
+    ///
+    /// # Errors
+    /// Fails when the sync, the rename or the directory sync fails.
+    pub fn finish(self) -> io::Result<OwnedFile> {
+        self.temp.as_file().sync_all()?;
+        let file = self.temp.persist(&self.path).map_err(|e| e.error)?;
+        #[cfg(unix)]
+        File::open(parent_dir(&self.path))?.sync_all()?;
+        Ok(OwnedFile {
+            file,
+            path: self.path,
+        })
+    }
+}
+
+impl Write for OwnedWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.temp.as_file_mut().write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.temp.as_file_mut().flush()
+    }
+}
+
+impl Seek for OwnedWriter {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.temp.as_file_mut().seek(pos)
+    }
+}
+
+/// A file this process wrote with [`OwnedWriter`] and still holds open.
+#[derive(Debug)]
+pub struct OwnedFile {
+    file: File,
+    path: PathBuf,
+}
+
+impl OwnedFile {
+    /// The path the file was moved to.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// A read-only view of a file's bytes.
+#[derive(Debug)]
+pub struct Mapped {
+    map: Option<Mmap>,
+    /// Keeps the unlinked copy of a [`Mapped::copy_of`] mapping open.
+    _copy: Option<File>,
+}
+
+impl Mapped {
+    /// Maps a file written by this process. See the crate docs for why this is sound.
+    ///
+    /// # Errors
+    /// Fails when the file cannot be inspected or mapped.
+    pub fn owned(file: &OwnedFile) -> io::Result<Mapped> {
+        Ok(Mapped {
+            map: map(Source::Owned(file))?,
+            _copy: None,
+        })
+    }
+
+    /// Copies the file at `path` into an unlinked file in `scratch` and maps the copy,
+    /// so later changes to `path` cannot affect the mapping.
+    ///
+    /// # Errors
+    /// Fails when `path` cannot be read or the copy cannot be made or mapped.
+    pub fn copy_of(path: &Path, scratch: &Path) -> io::Result<Mapped> {
+        let mut src = File::open(path)?;
+        let mut copy = tempfile::tempfile_in(scratch)?;
+        io::copy(&mut src, &mut copy)?;
+        let map = map(Source::Private(&copy))?;
+        Ok(Mapped {
+            map,
+            _copy: Some(copy),
+        })
+    }
+
+    /// The file bytes. Non-empty data starts on a page boundary.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        self.map.as_deref().unwrap_or_default()
+    }
+
+    /// The number of bytes.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.bytes().len()
+    }
+
+    /// True when the file has no bytes.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.map.is_none()
+    }
+}
+
+/// What to map.
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    /// A file this process wrote and holds.
+    Owned(&'a OwnedFile),
+    /// An unlinked copy that only this process can reach.
+    Private(&'a File),
+}
+
+/// Maps the file read-only. An empty file is not mapped.
+#[expect(unsafe_code, reason = "the one audited memory map; see the crate docs")]
+fn map(src: Source<'_>) -> io::Result<Option<Mmap>> {
+    let file = match src {
+        Source::Owned(o) => &o.file,
+        Source::Private(f) => f,
+    };
+    if file.metadata()?.len() == 0 {
+        return Ok(None);
+    }
+    // SAFETY: the only risk is another writer shrinking the file under the mapping.
+    // `Private` is an unlinked copy that only this process can reach. `Owned` is a
+    // file this process created through `OwnedWriter` and still holds, in the
+    // session's run directory, which no other process writes; a rename over its path
+    // does not change the held file.
+    let map = unsafe { Mmap::map(file) }?;
+    Ok(Some(map))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::File;
+    use std::io::{ErrorKind, Write};
+    use std::path::Path;
+
+    fn write_owned(path: &Path, bytes: &[u8]) -> OwnedFile {
+        let mut w = OwnedWriter::create(path).unwrap();
+        w.write_all(bytes).unwrap();
+        w.finish().unwrap()
+    }
+
+    fn pattern() -> Vec<u8> {
+        (0..1_u32 << 20)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn owned_maps_file_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.ck");
+        let owned = write_owned(&path, b"hello");
+        let m = Mapped::owned(&owned).unwrap();
+        assert_eq!(m.bytes(), b"hello");
+        assert_eq!(m.len(), 5);
+        let entries: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(entries, vec![path.clone()]);
+        assert_eq!(std::fs::read(&path).unwrap(), b"hello");
+    }
+
+    #[test]
+    fn owned_survives_rename_over_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.ck");
+        let owned = write_owned(&path, b"original");
+        let other = dir.path().join("other");
+        std::fs::write(&other, b"replaced!!").unwrap();
+        std::fs::rename(&other, owned.path()).unwrap();
+        let m = Mapped::owned(&owned).unwrap();
+        assert_eq!(m.bytes(), b"original");
+    }
+
+    #[test]
+    fn unfinished_writer_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = OwnedWriter::create(&dir.path().join("a.ck")).unwrap();
+        w.write_all(b"partial").unwrap();
+        drop(w);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn empty_file_is_empty_slice() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let path = dir.path().join("e.ck");
+        let owned = write_owned(&path, b"");
+        let m = Mapped::owned(&owned).unwrap();
+        assert_eq!(m.len(), 0);
+        assert!(m.is_empty());
+        assert_eq!(m.bytes(), b"");
+        let c = Mapped::copy_of(&path, scratch.path()).unwrap();
+        assert_eq!(c.len(), 0);
+        assert_eq!(c.bytes(), b"");
+    }
+
+    #[test]
+    fn copy_survives_truncate_and_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.ck");
+        let data = pattern();
+        write_owned(&path, &data);
+        let m = Mapped::copy_of(&path, scratch.path()).unwrap();
+        let mut f = File::create(&path).unwrap();
+        f.write_all(b"x").unwrap();
+        drop(f);
+        assert_eq!(m.bytes(), data.as_slice());
+    }
+
+    #[test]
+    fn copy_leaves_no_file_in_scratch() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.ck");
+        write_owned(&path, b"data");
+        let m = Mapped::copy_of(&path, scratch.path()).unwrap();
+        assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
+        assert_eq!(m.bytes(), b"data");
+    }
+
+    #[test]
+    fn missing_file_is_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = Mapped::copy_of(&dir.path().join("nope"), dir.path()).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn mapped_is_send_and_sync() {
+        fn check<T: Send + Sync + std::fmt::Debug>() {}
+        check::<Mapped>();
+    }
+
+    #[test]
+    fn sections_are_64_byte_aligned() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.ck");
+        let owned = write_owned(&path, b"abc");
+        let m = Mapped::owned(&owned).unwrap();
+        assert_eq!(m.bytes().as_ptr() as usize % 64, 0);
+        let c = Mapped::copy_of(&path, scratch.path()).unwrap();
+        assert_eq!(c.bytes().as_ptr() as usize % 64, 0);
+    }
+}

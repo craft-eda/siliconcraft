@@ -6,6 +6,7 @@
 "sc-api" = 0
 "sc-core" = 0
 "sc-db" = 1
+"sc-mmap" = 1
 
 [same-layer]
 "sc-api" = ["sc-core"]
