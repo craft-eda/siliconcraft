@@ -664,19 +664,52 @@ fn check_header(bytes: &[u8]) -> Result<(), LibraryError> {
     Ok(())
 }
 
+/// Reads into `buf` until it is full or the reader ends. Returns the bytes read.
+fn fill(r: &mut impl std::io::Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match r.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
+}
+
 /// Reads the body digest from the header of a `.sclib` file without decoding the body.
 ///
 /// The digest is the `body_blake3` header field, the identity of the library (see
-/// [`Library::digest`]). Only the magic, the version and the header length are checked, so
-/// the body is neither read nor verified; [`decode`] does that.
+/// [`Library::digest`]). Only the header is read: the magic and the version first, so a
+/// longer header of a future version gives the version error, then the rest of the header.
+/// The body is neither read nor verified; [`decode`] does that.
 ///
 /// # Errors
-/// [`LibraryError::BadMagic`], [`LibraryError::Version`] or [`LibraryError::Truncated`].
-pub fn body_digest(bytes: &[u8]) -> Result<[u8; 32], LibraryError> {
-    check_header(bytes)?;
+/// The outer error is a read error of `r`. The inner one is [`LibraryError::BadMagic`],
+/// [`LibraryError::Version`] or [`LibraryError::Truncated`].
+pub fn body_digest(mut r: impl std::io::Read) -> std::io::Result<Result<[u8; 32], LibraryError>> {
+    let mut head = [0u8; HEADER_LEN];
+    let n = fill(&mut r, &mut head[..12])?;
+    if n < MAGIC.len() {
+        return Ok(Err(LibraryError::Truncated));
+    }
+    if head[..8] != MAGIC {
+        return Ok(Err(LibraryError::BadMagic));
+    }
+    if n < 12 {
+        return Ok(Err(LibraryError::Truncated));
+    }
+    let found = u32::from_le_bytes([head[8], head[9], head[10], head[11]]);
+    if found != FORMAT_VERSION {
+        return Ok(Err(LibraryError::Version { found }));
+    }
+    if fill(&mut r, &mut head[12..])? < HEADER_LEN - 12 {
+        return Ok(Err(LibraryError::Truncated));
+    }
     let mut digest = [0u8; 32];
-    digest.copy_from_slice(&bytes[44..76]);
-    Ok(digest)
+    digest.copy_from_slice(&head[44..76]);
+    Ok(Ok(digest))
 }
 
 /// Decodes `.sclib` bytes into the library, the input hash and the metadata.
@@ -1019,23 +1052,44 @@ mod tests {
     fn body_digest_matches_library_digest() {
         let l = lib();
         let bytes = encode(&l, [7; 32], &meta()).unwrap();
-        assert_eq!(body_digest(&bytes).unwrap(), l.digest().unwrap());
+        let digest = |b: &[u8]| body_digest(b).unwrap();
+        assert_eq!(digest(&bytes).unwrap(), l.digest().unwrap());
         // The body is not read: damage to it does not matter here.
         let mut damaged = bytes.clone();
         let last = damaged.len() - 1;
         damaged[last] ^= 1;
-        assert_eq!(body_digest(&damaged).unwrap(), l.digest().unwrap());
+        assert_eq!(digest(&damaged).unwrap(), l.digest().unwrap());
         assert_eq!(
-            body_digest(&bytes[..HEADER_LEN - 1]),
+            digest(&bytes[..HEADER_LEN - 1]),
             Err(LibraryError::Truncated)
         );
-        assert_eq!(body_digest(&bytes[..4]), Err(LibraryError::Truncated));
+        assert_eq!(digest(&bytes[..4]), Err(LibraryError::Truncated));
+        assert_eq!(digest(&bytes[..10]), Err(LibraryError::Truncated));
         let mut bad = bytes.clone();
         bad[0] ^= 1;
-        assert_eq!(body_digest(&bad), Err(LibraryError::BadMagic));
+        assert_eq!(digest(&bad), Err(LibraryError::BadMagic));
         let mut old = bytes;
         old[8] = 9;
-        assert_eq!(body_digest(&old), Err(LibraryError::Version { found: 9 }));
+        assert_eq!(digest(&old), Err(LibraryError::Version { found: 9 }));
+        // The version is checked before the header length.
+        assert_eq!(digest(&old[..12]), Err(LibraryError::Version { found: 9 }));
+    }
+
+    #[test]
+    fn body_digest_reads_only_the_header() {
+        struct Limited(Vec<u8>, usize);
+        impl std::io::Read for Limited {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = buf.len().min(self.0.len() - self.1);
+                buf[..n].copy_from_slice(&self.0[self.1..self.1 + n]);
+                self.1 += n;
+                Ok(n)
+            }
+        }
+        let bytes = encode(&lib(), [7; 32], &meta()).unwrap();
+        let mut r = Limited(bytes, 0);
+        assert!(body_digest(&mut r).unwrap().is_ok());
+        assert_eq!(r.1, HEADER_LEN);
     }
 
     #[test]

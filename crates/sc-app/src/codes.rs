@@ -60,12 +60,14 @@ pub(crate) const KNOB_STEP_NAMESPACE: Code = Code::new("APP0206");
 
 /// A declared input file does not exist.
 pub(crate) const INPUT_MISSING: Code = Code::new("APP0301");
+/// The build id is unknown.
+pub(crate) const BUILD_ID_UNKNOWN: Code = Code::new("APP0302");
 /// A step reads a file that a step on another branch writes.
 pub(crate) const INPUT_OTHER_BRANCH: Code = Code::new("APP0303");
 /// A step hash that is needed was not computed.
 pub(crate) const HASH_MISSING: Code = Code::new("APP0304");
-/// The build id is unknown.
-pub(crate) const BUILD_ID_UNKNOWN: Code = Code::new("APP0302");
+/// A step reads a file that it or a later step on its chain also writes.
+pub(crate) const INPUT_REWRITTEN: Code = Code::new("APP0305");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -205,6 +207,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A step or hook command declares a parameter as an input file, and the file named by the parameter does not exist. The step hash covers the content of its input files, so it cannot be computed. The message names the step, the parameter and the path. Check the path, or run the step that makes the file earlier in the flow. Severity: error.",
     },
     CodeInfo {
+        code: BUILD_ID_UNKNOWN,
+        summary: "build id unknown",
+        explanation: "The binary was built without `SC_GIT_COMMIT`, so its build id has no git commit and ends in `+unknown`. Results from it cannot be tied to a source version. Only the cargo commands that `cargo xtask` runs set `SC_GIT_COMMIT` and `SC_GIT_DIRTY`; a plain `cargo build` does not. Under `--hermetic` this is an error instead. Severity: note.",
+    },
+    CodeInfo {
         code: INPUT_OTHER_BRANCH,
         summary: "a step reads a file that a step on another branch writes",
         explanation: "A declared input file of a step is also declared as an output by an enabled step that is not on the input chain of the step. The two steps are on different branches of the flow, so the file may hold either result and the hash of the reader would not cover it. Give each branch its own output path, or move the reader onto the branch that writes the file. The message names both steps. Severity: error.",
@@ -215,9 +222,9 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A step hash or a producer hash is needed to build the input digests or `config.lock`, but the hashes passed in do not hold it. This is a bug in the caller: compute the hashes with every selected step as needed. Severity: error.",
     },
     CodeInfo {
-        code: BUILD_ID_UNKNOWN,
-        summary: "build id unknown",
-        explanation: "The binary was built without `SC_GIT_COMMIT`, so its build id has no git commit and ends in `+unknown`. Results from it cannot be tied to a source version. Only the cargo commands that `cargo xtask` runs set `SC_GIT_COMMIT` and `SC_GIT_DIRTY`; a plain `cargo build` does not. Under `--hermetic` this is an error instead. Severity: note.",
+        code: INPUT_REWRITTEN,
+        summary: "a step reads a file that it or a later step on its chain also writes",
+        explanation: "A declared input file of a step is not made by an earlier step, but the same step (a later hook or the command itself) or a later step on its input chain declares it as an output. The hash of the reader covers the content the file has before the flow runs, and the next run would read the new content and get another hash. Write to another path. The message names both steps. Severity: error.",
     },
 ];
 

@@ -19,6 +19,8 @@ Input files are digested by content. A `.sclib` file enters the key as its body 
 
 A file that an enabled step on the input chain of the reader declares as an output is not read. It enters the key as `step:<producer path>:<producer hash>`, because the hash of the producer already covers it. The chain is the same whether or not the producer is selected, so a resumed run and the continuous run agree. If an enabled step on another branch declares the same output path, the flow is an error (`APP0303`): the file could hold either result.
 
+A file that a step reads as a plain input must not be written by the same step (at or after the reader) or by a later step on its chain (`APP0305`): the next run would read other content and get another hash.
+
 Inside one step the commands run in this order: pre hooks, the step command, post hooks. A file that an earlier command of the step writes and a later one reads is not read; it enters the key as `self:<writer>`, where the writer is `step`, `pre<i>` or `post<i>`.
 
 Not hashed: non-semantic knobs and the tool version. A file path is a param, so it is hashed: moving a library to another path changes the hash of the step, even when the content is the same.

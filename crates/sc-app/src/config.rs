@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{ErrorKind, Read};
+use std::io::ErrorKind;
 
 use sc_api::diag::Diagnostic;
 use sc_api::json::canonical_bytes;
@@ -201,9 +201,6 @@ fn blake3_text(bytes: &[u8]) -> String {
     hex_text(blake3::hash(bytes))
 }
 
-/// The length of the `.sclib` header, which holds the body digest.
-const SCLIB_HEADER_LEN: u64 = 88;
-
 /// The digest of one input file: the body digest of a `.sclib` (read from its header
 /// only), the blake3 of the bytes of any other file.
 fn file_digest(path: &str, step: &str, param: &str) -> Result<String, Diagnostic> {
@@ -225,13 +222,9 @@ fn file_digest(path: &str, step: &str, param: &str) -> Result<String, Diagnostic
         .extension()
         .is_some_and(|e| e == "sclib")
     {
-        let mut head = Vec::new();
-        (&mut file)
-            .take(SCLIB_HEADER_LEN)
-            .read_to_end(&mut head)
-            .map_err(|e| in_step(read_error(path, &e)))?;
-        let digest =
-            sc_db::library::format::body_digest(&head).map_err(|e| in_step(Diagnostic::from(e)))?;
+        let digest = sc_db::library::format::body_digest(&mut file)
+            .map_err(|e| in_step(read_error(path, &e)))?
+            .map_err(|e| in_step(Diagnostic::from(e)))?;
         return Ok(hex_text(blake3::Hash::from_bytes(digest)));
     }
     let mut hasher = blake3::Hasher::new();
@@ -253,6 +246,42 @@ enum Source {
     Step(usize),
     /// Nobody writes it: the file is read.
     File,
+}
+
+/// A file that step `i` reads as a plain input must not be written by the same step (at or
+/// after the reader, given as `from`) or by a later step on its chain: the next run would
+/// read other content and get another hash.
+///
+/// # Errors
+/// `APP0305` if `path` is written there.
+fn check_not_rewritten(
+    reg: &Registry,
+    flow: &Flow,
+    i: usize,
+    from: &[Part<'_>],
+    path: &str,
+) -> Result<(), Diagnostic> {
+    let name = flow.steps[i].path.as_str();
+    let later = (i + 1..flow.steps.len()).find(|&j| {
+        flow.steps[j].enabled
+            && ancestors(flow, j).contains(&i)
+            && outputs(reg, &flow.steps[j]).contains(&path)
+    });
+    let writer = if from.iter().any(|p| part_outputs(reg, p).contains(&path)) {
+        Some(name)
+    } else {
+        later.map(|j| flow.steps[j].path.as_str())
+    };
+    match writer {
+        Some(w) => Err(Diagnostic {
+            step: Some(name.to_owned()),
+            ..Diagnostic::error(
+                codes::INPUT_REWRITTEN,
+                format!("step `{name}` reads `{path}`, which step `{w}` also writes"),
+            )
+        }),
+        None => Ok(()),
+    }
 }
 
 /// One input param of one command run of a step.
@@ -287,10 +316,14 @@ fn input_refs(reg: &Registry, flow: &Flow, i: usize) -> Result<Vec<InputRef>, Di
                     .find(|w| part_outputs(reg, w).contains(&path));
                 let source = match writer {
                     Some(w) => Source::SameStep(w.place.clone()),
-                    None => match producer(reg, flow, i, path)? {
-                        Some(j) => Source::Step(j),
-                        None => Source::File,
-                    },
+                    None => {
+                        if let Some(j) = producer(reg, flow, i, path)? {
+                            Source::Step(j)
+                        } else {
+                            check_not_rewritten(reg, flow, i, &all[k..], path)?;
+                            Source::File
+                        }
+                    }
                 };
                 items.push((path.to_owned(), source));
             }
@@ -333,13 +366,16 @@ pub fn input_digests(
                 Source::SameStep(place) => format!("self:{place}"),
                 Source::Step(j) => {
                     let h = hashes.get(*j).copied().flatten().ok_or_else(|| {
-                        Diagnostic::error(
-                            codes::HASH_MISSING,
-                            format!(
-                                "step `{name}` reads a file made by step `{}`, which has no hash",
-                                flow.steps[*j].path.as_str()
-                            ),
-                        )
+                        Diagnostic {
+                            step: Some(name.to_owned()),
+                            ..Diagnostic::error(
+                                codes::HASH_MISSING,
+                                format!(
+                                    "step `{name}` reads a file made by step `{}`, which has no hash",
+                                    flow.steps[*j].path.as_str()
+                                ),
+                            )
+                        }
                     })?;
                     format!("step:{}:{h}", flow.steps[*j].path.as_str())
                 }
@@ -365,16 +401,8 @@ fn hook_json(h: &Hook) -> Value {
 
 /// The canonical bytes of the key of a step: its knobs, params, hooks and input digests.
 /// Params, hooks and input files change the outputs too, so they ride along with the knobs.
-///
-/// # Panics
-/// Never in practice: knob values always convert to JSON.
 #[must_use]
-#[allow(
-    clippy::expect_used,
-    reason = "a map of strings to knob values always converts to JSON"
-)]
 pub fn step_key_bytes(step: &Step, knobs: &BTreeMap<String, KnobValue>, inputs: &Value) -> Vec<u8> {
-    let knobs = serde_json::to_value(knobs).expect("knob values convert to JSON");
     let key = json!({
         "inputs": inputs,
         "knobs": knobs,
@@ -397,8 +425,9 @@ pub struct StepHashes {
 }
 
 /// The hashes of the `needed` steps and their input chains, in file order. A producer is
-/// always on the input chain of its reader. A disabled step keeps the hash of its input and its files are not read,
-/// so a child of a disabled step is hashed as if the disabled step were absent.
+/// always on the input chain of its reader. A disabled step keeps the hash of its input
+/// and its files are not read, so a child of a disabled step is hashed as if the disabled
+/// step were absent.
 ///
 /// # Errors
 /// The errors of [`input_digests`].
@@ -489,14 +518,8 @@ pub struct ConfigLocal {
 /// Builds `config.lock` for the selected `steps`. Disabled steps are left out.
 ///
 /// # Errors
-/// `APP0304` if a selected enabled step has no hash in `hashes`.
-///
-/// # Panics
-/// Never in practice: the lock always converts to JSON.
-#[allow(
-    clippy::expect_used,
-    reason = "the lock holds only strings, numbers and maps, which always convert to JSON"
-)]
+/// `APP0304` if a selected enabled step has no hash in `hashes`, `API0002` if the lock
+/// cannot be turned into JSON (a bug).
 pub fn config_lock(
     reg: &Registry,
     flow: &Flow,
@@ -540,7 +563,12 @@ pub fn config_lock(
             },
         );
     }
-    let value = serde_json::to_value(&lock).expect("the lock converts to JSON");
+    let value = serde_json::to_value(&lock).map_err(|e| {
+        Diagnostic::error(
+            sc_api::diag::Code::new("API0002"),
+            format!("cannot serialise config.lock: {e}"),
+        )
+    })?;
     lock.hash = blake3_text(&canonical_bytes(&value));
     Ok(lock)
 }
@@ -1102,13 +1130,13 @@ mod tests {
         let inputs = r.hashes().inputs[0].clone().unwrap();
         assert_eq!(inputs["step.path"], "self:pre0");
         assert_eq!(inputs["post0.path"], "self:pre0");
-        // A hook that reads before the writer runs reads the file.
+        // A hook that reads before the writer runs reads a file the step then rewrites.
         let late = format!(
             "[[step]]\npath = \"s\"\ncommand = \"t.write\"\nparams = {{ out = {p:?} }}\n\
              pre = [{{ command = \"t.read\", params = {{ path = {p:?} }} }}]\n"
         );
         let r = run_with(&late, &[]);
-        assert_eq!(code(step_hashes(&r.reg, &r.flow, &r.res, &[0])), "APP0301");
+        assert_eq!(code(step_hashes(&r.reg, &r.flow, &r.res, &[0])), "APP0305");
     }
 
     #[test]
@@ -1149,5 +1177,36 @@ mod tests {
         let r = run_with(&producer_flow(dir.path(), ""), &[]);
         let e = input_digests(&r.reg, &r.flow, 1, &[None, None]).unwrap_err();
         assert_eq!(e.code.as_str(), "APP0304");
+        assert_eq!(e.step.as_deref(), Some("r"));
+    }
+
+    #[test]
+    fn rewritten_input_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("x").display().to_string();
+        // One command reads and writes the same file.
+        let same = format!(
+            "[[step]]\npath = \"s\"\ncommand = \"t.rw\"\nparams = {{ path = {p:?}, out = {p:?} }}\n"
+        );
+        let r = run_with(&same, &[]);
+        let e = step_hashes(&r.reg, &r.flow, &r.res, &[0]).unwrap_err();
+        assert_eq!(e.code.as_str(), "APP0305");
+        assert_eq!(e.step.as_deref(), Some("s"));
+        // A later step on the chain writes a file the first step reads.
+        let later = format!(
+            "[[step]]\npath = \"r\"\ncommand = \"t.read\"\nparams = {{ path = {p:?} }}\n\
+             [[step]]\npath = \"w\"\ncommand = \"t.write\"\nparams = {{ out = {p:?} }}\n"
+        );
+        let r = run_with(&later, &[]);
+        assert_eq!(code(step_hashes(&r.reg, &r.flow, &r.res, &[0])), "APP0305");
+        // A later step on another branch is not on the chain.
+        fs::write(&p, b"x").unwrap();
+        let branch = format!(
+            "[[step]]\npath = \"a\"\ncommand = \"demo.run\"\n\
+             [[step]]\npath = \"r\"\ncommand = \"t.read\"\nparams = {{ path = {p:?} }}\n\
+             [[step]]\npath = \"w\"\ncommand = \"t.write\"\nafter = \"a\"\nparams = {{ out = {p:?} }}\n"
+        );
+        let r = run_with(&branch, &[]);
+        assert!(step_hashes(&r.reg, &r.flow, &r.res, &[1]).is_ok());
     }
 }
