@@ -201,8 +201,9 @@ hash, stored first in the manifest, names the input of the step that made the fi
 the input checkpoint hash, the command and step path, the schema version and the semantic \
 knobs, but not the tool version.\n\n\
 The reader checks the header and the manifest when it opens a file. It checks each chunk \
-against its hash the first time the chunk is read. A bad byte gives an error that names the \
-section and the chunk.\n\n\
+against its hash the first time the chunk is read. A bad chunk gives an error that names the \
+section and the chunk. A bad manifest gives an error that names the manifest. Other bad bytes \
+in the header or padding give a malformed-file error.\n\n\
 A file that this session did not write is copied first, and the copy is mapped. Later changes \
 to the original cannot change what the session reads.\n\n\
 A checkpoint keeps IDs exactly as they are, with no compaction. It stores the full names \
@@ -341,6 +342,9 @@ mod tests {
         {
             assert!(page.contains(&format!("`{}`", f.name)), "{}", f.name);
         }
+        assert!(page.contains(
+            "A bad chunk gives an error that names the section and the chunk. A bad manifest gives an error that names the manifest. Other bad bytes in the header or padding give a malformed-file error."
+        ));
         assert!(page.contains("| `insts.master` | `[u32; 2]` | 8 |"));
     }
 }
