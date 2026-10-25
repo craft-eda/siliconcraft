@@ -6,7 +6,7 @@ use sc_api::diag::Diagnostic;
 use sc_io::lef::{Lef, Macro};
 use sc_io::liberty::{Cell, Library};
 
-use crate::codes::{LB0003, LB0004, LB0005, LB0012, LB0038};
+use crate::codes::{LB0003, LB0004, LB0005, LB0012, LB0038, LB0042};
 use crate::ctx::Ctx;
 
 fn is_power(use_: Option<&str>) -> bool {
@@ -30,9 +30,9 @@ fn lef_direction(p: &sc_io::lef::Pin) -> Option<&'static str> {
 /// Matches Liberty cells and pins against LEF macros and pins.
 ///
 /// Reports `LB0003` (cell without macro), `LB0004` (signal pin on one side only), `LB0005`
-/// (duplicate Liberty cell), `LB0012` (LEF-only macros, folded) and `LB0038` (the LEF
-/// `DIRECTION` and the Liberty `direction` of a pin disagree). Liberty pins with
-/// `direction : internal` are left out.
+/// (duplicate Liberty cell), `LB0012` (LEF-only macros, folded), `LB0038` (the LEF
+/// `DIRECTION` and the Liberty `direction` of a pin disagree) and `LB0042` (a `pg_pin` without
+/// a LEF `POWER` or `GROUND` pin). Liberty pins with `direction : internal` are left out.
 pub(crate) fn check(lib: (&str, &Library), lefs: &[(&str, &Lef)], ctx: &mut Ctx) {
     let (lib_file, lib) = lib;
     let mut macros: HashMap<&str, (&str, &Macro)> = HashMap::new();
@@ -154,7 +154,7 @@ fn pins(cell: &Cell, lib_file: &str, m: &Macro, lef_file: &str, ctx: &mut Ctx) {
         if !lef_power.contains(g.name.as_str()) {
             ctx.push(
                 Diagnostic::error(
-                    LB0004,
+                    LB0042,
                     format!(
                         "pg_pin `{}` of `{}` has no LEF POWER or GROUND pin",
                         g.name, cell.name
@@ -283,7 +283,7 @@ mod tests {
             "cell (buf) { pg_pin (VGND) { pg_type : primary_ground; } pin (A) { direction : input; } pin (X) { direction : output; } }",
             BUF_LEF,
         );
-        assert_eq!(codes(&d), ["LB0004"]);
+        assert_eq!(codes(&d), ["LB0042"]);
     }
 
     #[test]

@@ -295,14 +295,14 @@ mod tests {
         for s in SEEDS_LIBERTY {
             let (_, diags) = liberty::read(s.as_bytes(), "s.lib").unwrap();
             assert!(
-                diags.iter().all(|d| d.code != liberty::read::LIB0006),
+                diags.iter().all(|d| d.code != crate::codes::LIB0006),
                 "{diags:?}"
             );
         }
         for s in SEEDS_LEF {
             let (_, diags) = lef::read(s.as_bytes(), "s.lef").unwrap();
             assert!(
-                diags.iter().all(|d| d.code != lef::read::LEF0004),
+                diags.iter().all(|d| d.code != crate::codes::LEF0004),
                 "{diags:?}"
             );
         }

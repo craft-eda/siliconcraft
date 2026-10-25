@@ -17,8 +17,8 @@ use sc_io::num::Num;
 use sc_io::{Span, Spanned};
 
 use crate::codes::{
-    LB0001, LB0005, LB0007, LB0008, LB0010, LB0015, LB0016, LB0017, LB0018, LB0019, LB0020, LB0021,
-    LB0022, LB0023, LB0024, LB0025, LB0026, LB0039,
+    LB0007, LB0008, LB0010, LB0015, LB0016, LB0017, LB0018, LB0019, LB0020, LB0021, LB0022, LB0023,
+    LB0024, LB0025, LB0026, LB0039, LB0040, LB0041,
 };
 use crate::ctx::Ctx;
 use crate::function::{self, Unate};
@@ -36,7 +36,7 @@ struct Env<'a> {
 /// capacitances, limits and functions, `seq` and the timing arcs (one [`TimingArc`] per timing group
 /// and related pin). `masters` must be sorted by name. A Liberty cell without a master, or a
 /// repeated cell, is skipped: the merge step reports both. A pin repeated inside a cell is
-/// `LB0005`.
+/// `LB0041`.
 pub(crate) fn apply(
     lib: &Library,
     file: &str,
@@ -101,7 +101,7 @@ fn cell_electrical(env: &Env<'_>, cell: &Cell, m: &mut Master, ctx: &mut Ctx) {
         } else {
             ctx.push(
                 Diagnostic::error(
-                    LB0005,
+                    LB0041,
                     format!("cell {}: duplicate pin `{}`", cell.name, p.name),
                 )
                 .at(p.span.loc(env.file)),
@@ -698,7 +698,7 @@ fn table(env: &Env<'_>, t: &LibTable, ctx: &mut Ctx) -> Option<Table> {
     let mut axes: Vec<Vec<f64>> = Vec::new();
     for (i, name) in tpl.variables.iter().enumerate() {
         let Some((var, exp)) = table_var(name, env.units) else {
-            ctx.emit(LB0001, format!("unsupported table variable `{name}`"), at());
+            ctx.emit(LB0040, format!("unsupported table variable `{name}`"), at());
             return None;
         };
         let Some(nums) = axis(t, tpl, i) else {
@@ -923,7 +923,7 @@ pub(crate) mod tests {
         assert!(d.is_empty(), "{d:?}");
         let cell = "cell (inv) { pin (A) { direction : input; capacitance : 0.002; } pin (Y) { direction : output; timing () { related_pin : \"A\"; timing_type : combinational; timing_sense : negative_unate; cell_rise (driver_waveform_template) { values (\"1, 2\", \"3, 4\"); } } } }";
         let (m, d) = run(NS_PF, &format!("{WAVE}\n{cell}"), INV_LEF);
-        assert_eq!(codes(&d), ["LB0001"]);
+        assert_eq!(codes(&d), ["LB0040"]);
         assert_eq!(m[0].arcs.len(), 0);
     }
 
@@ -1227,7 +1227,7 @@ pub(crate) mod tests {
     fn duplicate_pin_in_cell_is_error() {
         let cell = "cell (inv) { pin (A) { direction : input; capacitance : 1; } pin (A) { direction : input; capacitance : 2; } pin (Y) { direction : output; } }";
         let (m, d) = run(NS_PF, cell, INV_LEF);
-        assert_eq!(codes(&d), ["LB0005"]);
+        assert_eq!(codes(&d), ["LB0041"]);
         // The first definition is kept.
         assert_eq!(m[0].pins[0].cap_ff.to_bits(), 1000.0_f64.to_bits());
     }

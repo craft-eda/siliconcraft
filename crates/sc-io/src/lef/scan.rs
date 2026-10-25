@@ -4,12 +4,10 @@
 //! line. A double-quoted string is one token. `;` is its own token, also when it is glued to
 //! the end of a word or a string.
 
-use sc_api::diag::{Code, Diagnostic};
+use sc_api::diag::Diagnostic;
 
 use crate::Span;
-
-/// Syntax error, including a block opener in the wrong context.
-pub const LEF0001: Code = Code::new("LEF0001");
+use crate::codes::LEF0001;
 
 /// The kind of a token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

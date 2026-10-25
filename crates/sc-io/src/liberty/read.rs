@@ -2,6 +2,7 @@
 
 use sc_api::diag::{Code, Diagnostic};
 
+use crate::codes::{LIB0001, LIB0004, LIB0005, LIB0006, LIB0007, LIB0009};
 use crate::coverage::{Support, Tally};
 use crate::liberty::constructs;
 use crate::liberty::model::{
@@ -10,17 +11,6 @@ use crate::liberty::model::{
 use crate::liberty::scan::{Event, Scanner, Value, ValueKind};
 use crate::num::Num;
 use crate::{ReadResult, Span, Spanned};
-
-/// A construct the reader rejects.
-pub const LIB0004: Code = Code::new("LIB0004");
-/// An ignored construct (folded note).
-pub const LIB0005: Code = Code::new("LIB0005");
-/// An unknown construct (folded warning).
-pub const LIB0006: Code = Code::new("LIB0006");
-/// A value of the wrong type or arity.
-pub const LIB0007: Code = Code::new("LIB0007");
-/// A table whose `values` count is not the product of its local index lengths.
-pub const LIB0009: Code = Code::new("LIB0009");
 
 /// The index product when it overflows `usize`; it never equals a value count.
 const NO_PRODUCT: usize = usize::MAX;
@@ -443,7 +433,7 @@ impl<'f> Reader<'f> {
         } else {
             "expected a `library` group"
         };
-        self.error(crate::liberty::scan::LIB0001, msg.to_owned(), span);
+        self.error(LIB0001, msg.to_owned(), span);
         self.halt = true;
     }
 
@@ -638,7 +628,7 @@ pub fn read(src: &[u8], file: &str) -> ReadResult<Library> {
     let lib = r.lib.take();
     if lib.is_none() && r.diags.is_empty() {
         r.error(
-            crate::liberty::scan::LIB0001,
+            LIB0001,
             "expected a `library` group".to_owned(),
             Span { start: 0, end: 0 },
         );

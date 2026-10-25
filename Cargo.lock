@@ -718,6 +718,7 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "libm",
+ "rayon",
  "sc-api",
  "sc-core",
  "sc-db",
@@ -1004,8 +1005,11 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "sc-api",
  "sc-db",
  "sc-io",
+ "sc-kernel",
+ "sc-libbuild",
  "schemars",
  "serde",
  "serde_json",

@@ -17,7 +17,7 @@ use sc_db::library::model::{
 };
 
 use crate::build::{Built, SourceFile};
-use crate::codes::{LB0002, LB0005, LB0007, LB0014, LB0029, LB0030};
+use crate::codes::{LB0002, LB0005, LB0007, LB0014, LB0029, LB0030, LB0041};
 use crate::ctx::Ctx;
 use crate::family;
 
@@ -111,7 +111,7 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, knobs: &SyntheticKnobs, ctx: &
     for p in &m.pins {
         if pins.iter().any(|q| q.name == p.name) {
             ctx.emit(
-                LB0005,
+                LB0041,
                 format!("cell {}: duplicate pin `{}`", m.name, p.name),
                 None,
             );
@@ -261,7 +261,7 @@ fn check_knobs(knobs: &SyntheticKnobs, ctx: &mut Ctx) -> Option<DbuPerMicron> {
 ///
 /// Returns every diagnostic when any is an error: `LB0014` for a scale below 2, `LB0002` for a
 /// length that is not a whole number of DBU, `LB0007` for a length or delay that is not finite,
-/// `LB0005` for a repeated cell or pin name, `LB0029` for a cell with more than 65535 pins,
+/// `LB0005` for a repeated cell name, `LB0041` for a repeated pin name, `LB0029` for a cell with more than 65535 pins,
 /// `LB0030` for a unit delay that is zero or negative, or an `.sclib` encoding error.
 pub fn build_synthetic(
     src: &SyntheticSource,
@@ -535,7 +535,7 @@ mod tests {
         let twice = source(vec![cell((2.0, 2.0), vec![]), cell((2.0, 2.0), vec![])]);
         assert_eq!(codes(build_synthetic(&twice, &[], &k, "t")), ["LB0005"]);
         let pins = source(vec![cell((2.0, 2.0), vec![input_pin("a"), input_pin("a")])]);
-        assert_eq!(codes(build_synthetic(&pins, &[], &k, "t")), ["LB0005"]);
+        assert_eq!(codes(build_synthetic(&pins, &[], &k, "t")), ["LB0041"]);
     }
 
     #[test]

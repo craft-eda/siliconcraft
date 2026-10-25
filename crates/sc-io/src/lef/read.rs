@@ -6,22 +6,12 @@
 
 use sc_api::diag::{Code, Diagnostic};
 
+use crate::codes::{LEF0001, LEF0002, LEF0003, LEF0004, LEF0005, LEF0006};
 use crate::coverage::{Support, Tally};
 use crate::lef::constructs;
 use crate::lef::model::{Layer, Lef, Macro, Pin, Shape, Site, Stmts};
-use crate::lef::scan::{Kind, LEF0001, Scanner, Tok};
+use crate::lef::scan::{Kind, Scanner, Tok};
 use crate::{ReadResult, Span, Spanned, check_len, num};
-
-/// A construct the reader rejects.
-pub const LEF0002: Code = Code::new("LEF0002");
-/// An ignored construct (folded note).
-pub const LEF0003: Code = Code::new("LEF0003");
-/// An unknown construct (folded warning).
-pub const LEF0004: Code = Code::new("LEF0004");
-/// A value of the wrong type or arity.
-pub const LEF0005: Code = Code::new("LEF0005");
-/// A `UNITS` factor other than 1.
-pub const LEF0006: Code = Code::new("LEF0006");
 
 /// The longest construct name kept in a folded warning.
 const MAX_NAME: usize = 64;
@@ -1032,7 +1022,7 @@ mod tests {
     use sc_api::diag::{Location, Severity};
 
     use super::*;
-    use crate::lef::scan::LEF0001;
+    use crate::codes::LEF0001;
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-12

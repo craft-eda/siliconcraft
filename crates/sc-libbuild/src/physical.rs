@@ -19,7 +19,7 @@ use sc_io::Span;
 use sc_io::lef::{Lef, Macro, Pin, Stmts};
 
 use crate::codes::{
-    LB0002, LB0005, LB0006, LB0007, LB0011, LB0013, LB0016, LB0018, LB0019, LB0020, LB0037,
+    LB0002, LB0005, LB0006, LB0007, LB0011, LB0013, LB0016, LB0018, LB0019, LB0020, LB0037, LB0041,
 };
 use crate::ctx::Ctx;
 
@@ -581,7 +581,7 @@ fn master(
         if pins.iter().any(|q| q.name == p.name) {
             ctx.push(
                 Diagnostic::error(
-                    LB0005,
+                    LB0041,
                     format!("macro {}: duplicate pin `{}`", m.name, p.name),
                 )
                 .at(p.span.loc(file)),
@@ -868,7 +868,7 @@ END met2
     fn duplicate_pin_is_error() {
         let pin = " PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n END A\n";
         let (m, d) = build(&macro_lef(&format!("{pin}{pin}")));
-        assert_eq!(codes(&d), ["LB0005"]);
+        assert_eq!(codes(&d), ["LB0041"]);
         assert_eq!(m[0].pins.len(), 1);
     }
 

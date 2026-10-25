@@ -4,6 +4,7 @@
 mod cache;
 mod ci;
 mod cmd;
+mod codes;
 mod docs;
 mod fuzz;
 mod labels;

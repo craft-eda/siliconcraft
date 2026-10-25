@@ -1,11 +1,9 @@
 //! Liberty function expressions.
 
-use sc_api::diag::{Code, Diagnostic};
+use sc_api::diag::Diagnostic;
 
 use crate::Span;
-
-/// A bad function expression.
-pub const LIB0008: Code = Code::new("LIB0008");
+use crate::codes::LIB0008;
 
 /// A Boolean expression.
 #[derive(Clone, Debug, PartialEq, Eq)]

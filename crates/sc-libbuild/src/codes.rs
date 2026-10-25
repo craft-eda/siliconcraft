@@ -1,102 +1,474 @@
 //! Diagnostic codes of the lib build.
 
-use sc_api::diag::{Code, Severity};
+use sc_api::diag::{Code, CodeInfo, Severity};
 
 /// A unit is missing or not supported.
 pub const LB0001: Code = Code::new("LB0001");
+
 /// A length (a LEF or Bookshelf coordinate) is not a whole number of DBU.
 pub const LB0002: Code = Code::new("LB0002");
+
 /// A Liberty cell has no LEF macro.
 pub const LB0003: Code = Code::new("LB0003");
+
 /// A signal pin is present in only one of Liberty and LEF.
 pub const LB0004: Code = Code::new("LB0004");
+
 /// A cell or macro name appears twice.
 pub const LB0005: Code = Code::new("LB0005");
+
 /// The tech LEF has no `DATABASE MICRONS`, or a cell LEF value does not divide it.
 pub const LB0006: Code = Code::new("LB0006");
+
 /// A value is not finite.
 pub const LB0007: Code = Code::new("LB0007");
+
 /// A cell has no logic function (statetable).
 pub const LB0008: Code = Code::new("LB0008");
+
 /// A delay fit is degenerate: one distinct sampled load (slope 0), or a singular least squares
 /// problem (no fit).
 pub const LB0009: Code = Code::new("LB0009");
+
 /// A pin has zero input capacitance.
 pub const LB0010: Code = Code::new("LB0010");
+
 /// A routing layer has no resistance or capacitance.
 pub const LB0011: Code = Code::new("LB0011");
+
 /// Macros exist in LEF only (fill and tap cells).
 pub const LB0012: Code = Code::new("LB0012");
+
 /// A layer or site name is unknown.
 pub const LB0013: Code = Code::new("LB0013");
+
 /// The Bookshelf scale is below 2.
 pub const LB0014: Code = Code::new("LB0014");
-/// A table is malformed: its `values` count does not match its index lengths, or an index is
-/// not strictly increasing.
+
+/// A table is malformed: its `values` count does not match its index lengths, or an index is not
+/// strictly increasing.
 pub const LB0015: Code = Code::new("LB0015");
+
 /// An enumerated value is unknown: a LEF `CLASS`, layer `TYPE`, `DIRECTION` or `USE`, or a
 /// Liberty pin `direction` or `timing_sense`.
 pub const LB0016: Code = Code::new("LB0016");
+
 /// A `timing_type` is not a Liberty timing type.
 pub const LB0017: Code = Code::new("LB0017");
+
 /// A required value is missing.
 pub const LB0018: Code = Code::new("LB0018");
+
 /// A value is missing and an assumed value is used; the message names it.
 pub const LB0019: Code = Code::new("LB0019");
+
 /// A value is missing and the format reference publishes a default that is used; the message
 /// names the value and the reference page (note, folded per value).
 pub const LB0020: Code = Code::new("LB0020");
-/// A timing group has a valid Liberty `timing_type` that the compiled library does not
-/// store; the group is skipped (folded per type).
+
+/// A timing group has a valid Liberty `timing_type` that the compiled library does not store; the
+/// group is skipped (folded per type).
 pub const LB0021: Code = Code::new("LB0021");
+
 /// A function uses a variable that is neither an input or inout pin nor a state name.
 pub const LB0022: Code = Code::new("LB0022");
+
 /// A table names a template that does not exist.
 pub const LB0023: Code = Code::new("LB0023");
+
 /// A table template has a number of variables that is not supported.
 pub const LB0024: Code = Code::new("LB0024");
-/// A timing arc names a pin (`related_pin` or the pin holding the group) that is not a pin of
-/// the macro.
+
+/// A timing arc names a pin (`related_pin` or the pin holding the group) that is not a pin of the
+/// macro.
 pub const LB0025: Code = Code::new("LB0025");
+
 /// A timing group repeats a table kind.
 pub const LB0026: Code = Code::new("LB0026");
+
 /// An arc has no fitted delay model; the message names the reason (note, folded per reason).
 pub const LB0027: Code = Code::new("LB0027");
+
 /// A Liberty cell gets no cell family; the message names the reason and the first cell (note,
 /// folded per reason).
 pub const LB0028: Code = Code::new("LB0028");
+
 /// A count exceeds a format limit.
 pub const LB0029: Code = Code::new("LB0029");
+
 /// A value is outside its allowed range.
 pub const LB0030: Code = Code::new("LB0030");
-/// The smallest inverter is missing or has no usable transition tables, so the reference slew
-/// is the median input-slew axis value (warning).
+
+/// The smallest inverter is missing or has no usable transition tables, so the reference slew is
+/// the median input-slew axis value (warning).
 pub const LB0031: Code = Code::new("LB0031");
-/// The reference slew cannot be found: the FO4 iteration does not converge, no delay table has
-/// a slew axis for the fallback, or the slew found is not a finite positive number.
+
+/// The reference slew cannot be found: the FO4 iteration does not converge, no delay table has a
+/// slew axis for the fallback, or the slew found is not a finite positive number.
 pub const LB0032: Code = Code::new("LB0032");
+
 /// A delay fit would fall with slew inside the table range, so the arc is refitted without the
 /// log term; the message names the first such arc (note, folded).
 pub const LB0033: Code = Code::new("LB0033");
-/// A final delay fit has a negative slope in gain, or in slew without a log term; the fit is
-/// kept and the message names the first such arc (warning, folded per kind).
+
+/// A final delay fit has a negative slope in gain, or in slew without a log term; the fit is kept
+/// and the message names the first such arc (warning, folded per kind).
 pub const LB0034: Code = Code::new("LB0034");
+
 /// An arc edge has no output slew fit; the message names the reason (note, folded per reason).
 pub const LB0035: Code = Code::new("LB0035");
+
 /// A delay fit has no slew terms, or no log term, because its samples hold too few distinct
 /// slews; a table without a slew axis has one (note, folded).
 pub const LB0036: Code = Code::new("LB0036");
-/// A value is valid but has no exact counterpart in the compiled library, so the closest one
-/// is used; the message names both (note, folded per value). Examples are a LEF macro
-/// `CLASS BLOCK BLACKBOX` stored as a block and a pin `DIRECTION FEEDTHRU` stored as inout.
+
+/// A value is valid but has no exact counterpart in the compiled library, so the closest one is
+/// used; the message names both (note, folded per value). Examples are a LEF macro `CLASS BLOCK
+/// BLACKBOX` stored as a block and a pin `DIRECTION FEEDTHRU` stored as inout.
 pub const LB0037: Code = Code::new("LB0037");
+
 /// The LEF `DIRECTION` and the Liberty `direction` of a pin disagree; the message names both
 /// values. Liberty wins, because it drives timing (warning).
 pub const LB0038: Code = Code::new("LB0038");
-/// A value is missing and is derived from other values; the message names them (note, folded
-/// per value). Example: a Liberty pin `capacitance` taken as the larger of `rise_capacitance`
-/// and `fall_capacitance`.
+
+/// A value is missing and is derived from other values; the message names them (note, folded per
+/// value). Example: a Liberty pin `capacitance` taken as the larger of `rise_capacitance` and
+/// `fall_capacitance`.
 pub const LB0039: Code = Code::new("LB0039");
+
+/// A table uses a variable that the compiled library does not support.
+pub const LB0040: Code = Code::new("LB0040");
+
+/// A pin name appears twice in a cell or macro.
+pub const LB0041: Code = Code::new("LB0041");
+
+/// A Liberty `pg_pin` has no LEF `POWER` or `GROUND` pin.
+pub const LB0042: Code = Code::new("LB0042");
+
+/// The fit quality summary of a build: the number of fitted edges, the median, 90th percentile
+/// and largest rms error of the delay fits, the share of edges with a largest error of at most 5
+/// ps, and the number of guard refits (note).
+pub const LB0043: Code = Code::new("LB0043");
+
+/// The codes of the lib build.
+pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: LB0001,
+        summary: "unit missing or not supported",
+        explanation: "The Liberty `time_unit` is not 1ps, 10ps, 100ps or 1ns, or the \
+                      `capacitive_load_unit` is missing, is not a power of ten, or is not \
+                      in ff or pf. The message names the unit. Change the unit in the \
+                      Liberty header. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0002,
+        summary: "length not a whole number of DBU",
+        explanation: "A coordinate or size converts to a fractional number of database \
+                      units. The message names the value. Use a finer `DATABASE MICRONS` \
+                      or change the value. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0003,
+        summary: "Liberty cell without a LEF macro",
+        explanation: "The Liberty file has a cell and none of the cell LEF files has a \
+                      macro of the same name. The library would have timing but no \
+                      geometry. Add the LEF file of the cell or remove the cell from the \
+                      Liberty file. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0004,
+        summary: "signal pin in only one of Liberty and LEF",
+        explanation: "A signal pin of a cell is in the Liberty file but not in the LEF \
+                      macro, or the other way round. Power and ground pins and Liberty \
+                      `internal` pins are not compared. Make the two files describe the \
+                      same pins. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0005,
+        summary: "duplicate cell or macro name",
+        explanation: "A cell name is used by two Liberty cells, or a macro name by two LEF \
+                      macros. The first definition is kept. Remove the duplicate. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: LB0006,
+        summary: "DATABASE MICRONS missing or not a divisor",
+        explanation: "The technology LEF has no `DATABASE MICRONS`, or it is zero, so \
+                      lengths cannot be converted. A cell LEF `DATABASE MICRONS` that is \
+                      zero or does not divide the technology's is also reported. Fix the \
+                      value. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0007,
+        summary: "value not finite",
+        explanation: "A number is NaN or infinite, or becomes so after unit conversion or \
+                      in a fit. The message names the value. Fix the input value. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: LB0008,
+        summary: "cell with a statetable has no function",
+        explanation: "A cell describes its behaviour with a Liberty `statetable`, which \
+                      the compiled library does not store as a function. The cell gets no \
+                      logic function. One warning, with the count. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0009,
+        summary: "delay fit degenerate",
+        explanation: "The delay table has fewer than two distinct loads in the sampled \
+                      range, so the slope in gain is 0, or the least squares problem is \
+                      singular and the arc gets no fit. One warning per kind, with the \
+                      first arc named. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0010,
+        summary: "input pin with zero capacitance",
+        explanation: "An input or inout pin has no capacitance or a capacitance of zero. \
+                      Arcs that start at the pin have an undefined gain `h` and get no \
+                      delay fit. One warning per kind, with the first pin named. Severity: \
+                      warning.",
+    },
+    CodeInfo {
+        code: LB0011,
+        summary: "routing layer without resistance or capacitance",
+        explanation: "A routing layer in the technology LEF has no resistance or no \
+                      capacitance values, so wire delay estimates for the layer are not \
+                      available. One warning with the count. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0012,
+        summary: "LEF-only macros",
+        explanation: "Some LEF macros have no Liberty cell, such as fill and tap cells. \
+                      They are kept as masters without timing. One note with the count. \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: LB0013,
+        summary: "unknown layer or site name",
+        explanation: "A LEF macro refers to a layer or site that the technology LEF does \
+                      not define. The message names it. Add the definition or fix the \
+                      name. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0014,
+        summary: "Bookshelf scale below 2",
+        explanation: "The scale (database units per micron) of a Bookshelf build is below \
+                      2. Raise the scale knob. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0015,
+        summary: "malformed table",
+        explanation: "A timing table has more indexes than its template has variables, a \
+                      `values` count that is not the product of its index lengths, or an \
+                      index that is not strictly increasing. The same code is used when \
+                      the delay fit meets a table it cannot read. Fix the table. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: LB0016,
+        summary: "unknown enumerated value",
+        explanation: "A keyword value is not one of the values the format reference \
+                      defines, such as a LEF `CLASS`, layer `TYPE`, `DIRECTION` or `USE`, \
+                      or a Liberty pin `direction` or `timing_sense`. The message names \
+                      the value. Fix the spelling. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0017,
+        summary: "unknown timing_type",
+        explanation: "A timing group has a `timing_type` that is not one of the 35 values \
+                      of the Liberty reference. Fix the spelling. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0018,
+        summary: "required value missing",
+        explanation: "A value the format requires and for which the reference gives no \
+                      default is missing, such as a site `CLASS`, a table index, a \
+                      `capacitive_load_unit` or a `timing_sense` on a clear or preset arc. \
+                      The message names it. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0019,
+        summary: "missing value, assumed value used",
+        explanation: "A value is missing and the format reference publishes no default, \
+                      but the build needs one. The message names the value that is used. \
+                      Set the value in the input. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0020,
+        summary: "missing value, published default used",
+        explanation: "A value is missing and the format reference publishes a default. The \
+                      default is used and the note names the value and the reference page. \
+                      One note per value, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0021,
+        summary: "timing type not stored",
+        explanation: "A timing group has a valid Liberty `timing_type` that the compiled \
+                      library has no arc kind for. The group is skipped. One warning per \
+                      type, with a count. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0022,
+        summary: "unknown variable in a function",
+        explanation: "A pin function, three-state condition or sequential expression names \
+                      something that is not an input or inout pin of the cell or a state \
+                      variable. The message names the variable. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0023,
+        summary: "unknown table template",
+        explanation: "A timing table refers to a `lu_table_template` that the Liberty file \
+                      does not define. Define the template or fix the name. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: LB0024,
+        summary: "unsupported number of table variables",
+        explanation: "A table template has zero or more than two variables. The compiled \
+                      library stores tables with one or two axes. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0025,
+        summary: "timing arc names an unknown pin",
+        explanation: "The `related_pin` of a timing group, or the pin that holds the \
+                      group, is not a pin of the cell. Fix the name. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0026,
+        summary: "table kind repeated in a timing group",
+        explanation: "A timing group has two tables of the same kind, such as two \
+                      `cell_rise` tables. Remove one. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0027,
+        summary: "arc without a fitted delay model",
+        explanation: "An arc has no delay fit. The reasons are a missing `cell_rise` or \
+                      `cell_fall`, a constant table, a table without a load axis, or a \
+                      delay table that is all zero. The arc keeps its tables. One note per \
+                      reason, with the first arc named. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0028,
+        summary: "cell without a cell family",
+        explanation: "A cell is not placed in a family of cells with the same function and \
+                      pin map, for example because it is sequential or has a statetable. \
+                      The cell is still a valid master. One note per reason. Severity: \
+                      note.",
+    },
+    CodeInfo {
+        code: LB0029,
+        summary: "count exceeds a format limit",
+        explanation: "A count does not fit its stored width, such as more than 65535 pins \
+                      in a cell or more than 65535 fit samples. The message names the \
+                      count. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0030,
+        summary: "value out of range",
+        explanation: "A knob or table value is outside the range the lib build accepts, \
+                      such as a non-positive unit delay, a fit knob below its minimum, or \
+                      a table value so large that a fit on it would be meaningless. The \
+                      message names the value and the range. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0031,
+        summary: "no usable inverter for the reference slew",
+        explanation: "The reference slew comes from the smallest inverter. The library has \
+                      none, or its transition tables are not usable, so the median input- \
+                      slew axis value of the delay tables is used. The message gives the \
+                      value. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0032,
+        summary: "reference slew not found",
+        explanation: "The FO4 fixed-point iteration of the smallest inverter does not \
+                      converge within 20 steps, or gives a slew that is not finite and \
+                      positive. Check the transition tables of the inverter. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: LB0033,
+        summary: "delay fit refitted without the log term",
+        explanation: "The fitted slew terms would make the delay fall with input slew \
+                      inside the table range. The arc edge is refitted without the `ln(s)` \
+                      term. One note with the count. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0034,
+        summary: "delay fit with a negative slope",
+        explanation: "The final fit has a negative slope in gain, or a negative slope in \
+                      slew without a log term. The fit follows the table and is kept. One \
+                      warning per kind, with the first arc named. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0035,
+        summary: "edge without an output slew fit",
+        explanation: "An arc edge has no usable transition table, or it is constant or has \
+                      no load axis, or the result is not finite. The edge keeps its delay \
+                      fit. One note per reason. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0036,
+        summary: "delay fit without slew terms",
+        explanation: "The delay table has too few distinct sampled slews, or no slew axis, \
+                      so the fit has no slew terms or no log term. One note with the \
+                      count. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0037,
+        summary: "value stored as the closest supported one",
+        explanation: "A value is valid in the format reference but the compiled library \
+                      has no exact counterpart, so the closest one is stored. The note \
+                      names both values. One note per value, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0038,
+        summary: "LEF and Liberty pin directions disagree",
+        explanation: "The LEF `DIRECTION` and the Liberty `direction` of a pin differ. The \
+                      message names both. The Liberty direction is stored because it \
+                      drives timing. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0039,
+        summary: "value derived from other values",
+        explanation: "A value is missing and the build derives it from other values, for \
+                      example a pin `capacitance` taken as the larger of \
+                      `rise_capacitance` and `fall_capacitance`. One note per value, with \
+                      a count. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0040,
+        summary: "unsupported table variable",
+        explanation: "A table template names a variable other than the input transition, \
+                      the total output capacitance, the related pin transition or the \
+                      constrained pin transition, such as a driver waveform. The message \
+                      names the variable. The table is skipped and its arc is lost. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: LB0041,
+        summary: "duplicate pin name",
+        explanation: "A Liberty cell, LEF macro or Bookshelf cell defines two pins with \
+                      the same name. The first definition is kept. Remove the duplicate. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: LB0042,
+        summary: "pg_pin without a LEF power or ground pin",
+        explanation: "The Liberty cell has a `pg_pin` and the LEF macro has no pin of that \
+                      name with `USE POWER` or `USE GROUND`. Add the pin to the LEF macro \
+                      or remove the `pg_pin`. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0043,
+        summary: "fit quality summary",
+        explanation: "One note per build that fits at least one arc edge. It reports the \
+                      number of fitted edges, the median, 90th percentile and largest rms \
+                      error in ps, the share of edges whose largest error is at most 5 ps, \
+                      and the number of edges refitted by the guard. The same numbers are \
+                      in the payload and in `Built::fit_summary`. Severity: note.",
+    },
+];
 
 /// The severity of a lib build code.
 ///
@@ -109,10 +481,50 @@ pub fn severity(code: &Code) -> Severity {
         "LB0008" | "LB0009" | "LB0010" | "LB0011" | "LB0019" | "LB0021" | "LB0031" | "LB0034"
         | "LB0038" => Severity::Warning,
         "LB0012" | "LB0020" | "LB0027" | "LB0028" | "LB0033" | "LB0035" | "LB0036" | "LB0037"
-        | "LB0039" => Severity::Note,
+        | "LB0039" | "LB0043" => Severity::Note,
         "LB0001" | "LB0002" | "LB0003" | "LB0004" | "LB0005" | "LB0006" | "LB0007" | "LB0013"
         | "LB0014" | "LB0015" | "LB0016" | "LB0017" | "LB0018" | "LB0022" | "LB0023" | "LB0024"
-        | "LB0025" | "LB0026" | "LB0029" | "LB0030" | "LB0032" => Severity::Error,
+        | "LB0025" | "LB0026" | "LB0029" | "LB0030" | "LB0032" | "LB0040" | "LB0041" | "LB0042" => {
+            Severity::Error
+        }
         other => panic!("{other} is not a lib build code"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The severity named in the explanation is the severity of the code.
+    #[test]
+    fn explanations_name_the_severity() {
+        for c in CODES {
+            let want = match severity(&c.code) {
+                Severity::Error => "error",
+                Severity::Warning => "warning",
+                Severity::Note => "note",
+            };
+            let tail = format!("Severity: {want}.");
+            assert!(c.explanation.ends_with(&tail), "{}", c.code.as_str());
+        }
+    }
+
+    #[test]
+    fn lb_codes_are_registered_once() {
+        let mut seen = std::collections::BTreeSet::new();
+        for c in CODES {
+            let s = c.code.as_str();
+            assert!(c.code.is_valid() && s.starts_with("LB"), "{s}");
+            assert!(seen.insert(s.to_owned()), "duplicate {s}");
+            assert!(!c.summary.is_empty() && !c.explanation.is_empty());
+        }
+        // LB0001 to LB0043 with no gap.
+        assert_eq!(CODES.len(), 43);
+        for n in 1..=43 {
+            assert!(
+                seen.contains(&format!("LB{n:04}")),
+                "LB{n:04} not registered"
+            );
+        }
     }
 }

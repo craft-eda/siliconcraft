@@ -7,14 +7,8 @@ use winnow::error::ContextError;
 use winnow::stream::{LocatingSlice, Location, Stream};
 use winnow::token::{any, one_of, take_till, take_until, take_while};
 
+use crate::codes::{LIB0001, LIB0002, LIB0003};
 use crate::{Span, num};
-
-/// Syntax error.
-pub const LIB0001: Code = Code::new("LIB0001");
-/// Groups nested deeper than [`crate::MAX_DEPTH`].
-pub const LIB0002: Code = Code::new("LIB0002");
-/// A number that is not finite.
-pub const LIB0003: Code = Code::new("LIB0003");
 
 /// A scanned value with its span.
 #[derive(Clone, Debug, PartialEq)]

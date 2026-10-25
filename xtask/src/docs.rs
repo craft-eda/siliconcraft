@@ -14,7 +14,7 @@ use sc_db::checkpoint::format::{
 use sc_db::checkpoint::sections::SECTIONS;
 use sc_io::coverage::{Construct, Support};
 
-use crate::{cmd, labels};
+use crate::{cmd, codes, labels};
 
 #[derive(Subcommand, Clone, Copy, Default)]
 pub enum Action {
@@ -97,6 +97,7 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
             ),
         ),
         ("sclib.md", sclib_page()),
+        ("codes.md", codes_page()),
     ];
     for (name, text) in pages {
         let path = out.join(name);
@@ -293,6 +294,36 @@ fn coverage_page(title: &str, source: &str, constructs: &[Construct]) -> String 
                 Support::Error => "error",
             };
             let _ = writeln!(out, "| `{}` | {support} | {} |", c.name, escape(c.note));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// The diagnostic code reference: one table per crate, from the registries.
+fn codes_page() -> String {
+    let mut out = header("Diagnostic codes", "the CODES tables of the crates");
+    out.push_str(
+        "Every diagnostic has a stable code: two to four capital letters and four digits. \
+The severity of a code is in its explanation. Where a code has more than one severity, the \
+explanation says when each applies.\n\n",
+    );
+    for krate in codes::registered() {
+        let _ = writeln!(out, "## `{}`\n\n{}\n", krate.krate, krate.about);
+        out.push_str("| Code | Summary | Explanation |\n|---|---|---|\n");
+        for c in krate.codes {
+            let _ = writeln!(
+                out,
+                "| `{}` | {} | {} |",
+                c.code.as_str(),
+                escape(c.summary),
+                escape(
+                    &c.explanation
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                )
+            );
         }
         out.push('\n');
     }
@@ -604,6 +635,29 @@ mod tests {
         assert!(page.contains("| `x` | ignored (note) |"));
         assert!(page.contains("| `y` | error |"));
         assert!(page.contains("An ignored construct gives one note with a count."));
+    }
+
+    #[test]
+    fn codes_page_lists_every_registered_code() {
+        let page = codes_page();
+        assert!(page.starts_with("---\ntitle: Diagnostic codes\n---\n"));
+        for krate in codes::registered() {
+            assert!(page.contains(&format!("## `{}`", krate.krate)));
+            for c in krate.codes {
+                assert!(
+                    page.contains(&format!("| `{}` | ", c.code.as_str())),
+                    "{}",
+                    c.code.as_str()
+                );
+            }
+        }
+        // One of each crate family, including the main codes.
+        for code in [
+            "API0001", "KRN0007", "IO0002", "LEF0001", "LIB0009", "SCL0008", "LB0043",
+        ] {
+            assert!(page.contains(&format!("| `{code}` |")), "{code}");
+        }
+        assert!(!page.contains('\u{2014}'));
     }
 
     #[test]

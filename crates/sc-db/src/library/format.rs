@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::Path;
 
-use sc_api::diag::{Code, Diagnostic};
+use sc_api::diag::{Code, CodeInfo, Diagnostic};
 use sc_core::id::FamilyId;
 use serde::{Deserialize, Serialize};
 
@@ -60,6 +60,61 @@ pub const SCL0006: Code = Code::new("SCL0006");
 pub const SCL0007: Code = Code::new("SCL0007");
 /// The library breaks a structural rule.
 pub const SCL0008: Code = Code::new("SCL0008");
+
+/// The codes of the `.sclib` reader and writer.
+pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: SCL0001,
+        summary: "not a .sclib file",
+        explanation: "The file does not start with the `.sclib` magic bytes. Severity: error. \
+                      Check that the path names a compiled library.",
+    },
+    CodeInfo {
+        code: SCL0002,
+        summary: "unsupported .sclib format version",
+        explanation: "The format version in the header is not the version this tool reads. \
+                      The message names both versions. Severity: error. Rebuild the library \
+                      with this tool.",
+    },
+    CodeInfo {
+        code: SCL0003,
+        summary: ".sclib file truncated",
+        explanation: "The file is shorter than its header says. Severity: error. The copy or \
+                      the download is probably incomplete.",
+    },
+    CodeInfo {
+        code: SCL0004,
+        summary: ".sclib body does not match its hash",
+        explanation: "The blake3 of the body bytes differs from the hash in the header. The \
+                      file is damaged. Severity: error. Rebuild or fetch the library again.",
+    },
+    CodeInfo {
+        code: SCL0005,
+        summary: ".sclib body or metadata cannot be decoded",
+        explanation: "The body or the metadata block is not valid postcard data for the \
+                      library types. The message gives the decoder error. Severity: error.",
+    },
+    CodeInfo {
+        code: SCL0006,
+        summary: ".sclib body not in canonical form",
+        explanation: "Encoding the decoded library gives other bytes than the file holds, or \
+                      the file has trailing bytes. Only the writer of this tool makes \
+                      canonical files. Severity: error.",
+    },
+    CodeInfo {
+        code: SCL0007,
+        summary: "number in the library not finite",
+        explanation: "A number in the library is NaN or infinite. The message names the field. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: SCL0008,
+        summary: "library breaks a structural rule",
+        explanation: "The library breaks a rule such as a sort order, an index range, a table \
+                      shape, a function shape, `-0.0` or a fit range. The message names the \
+                      rule. Severity: error. This is a bug in the writer or a damaged file.",
+    },
+];
 
 /// File metadata. It sits outside the hash: it is not part of the build input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -896,6 +951,23 @@ mod tests {
 
     fn body_len(f: &[u8]) -> usize {
         usize::try_from(u64::from_le_bytes(f[76..84].try_into().unwrap())).unwrap()
+    }
+
+    #[test]
+    fn scl_codes_are_valid() {
+        let mut seen = std::collections::BTreeSet::new();
+        for c in CODES {
+            assert!(c.code.is_valid() && c.code.as_str().starts_with("SCL"));
+            assert!(seen.insert(c.code.as_str()), "duplicate");
+            assert!(!c.summary.is_empty() && c.explanation.contains("Severity: error."));
+        }
+        assert_eq!(CODES.len(), 8);
+        let all = [
+            SCL0001, SCL0002, SCL0003, SCL0004, SCL0005, SCL0006, SCL0007, SCL0008,
+        ];
+        for code in all {
+            assert_eq!(CODES.iter().filter(|c| c.code == code).count(), 1);
+        }
     }
 
     #[test]
