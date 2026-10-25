@@ -120,6 +120,14 @@ impl Command<Ctx> for Grow {
                 Some(TaskKey(u64::from(i))),
                 Diagnostic::note(GREW, format!("added instance {i}")),
             );
+            if i < 16 {
+                b.metric_in(
+                    Some(TaskKey(u64::from(i))),
+                    None,
+                    "task_value",
+                    f64::from(i),
+                );
+            }
             bufs.lock().unwrap().push(b);
         });
         for b in bufs.into_inner().unwrap() {

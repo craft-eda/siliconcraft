@@ -87,45 +87,51 @@ pub type SeqDiag = (Option<TaskKey>, u32, Diagnostic);
 /// Collects diagnostics and metrics of one step.
 ///
 /// For parallel code, give each task key its own buffer. Then [`EventBuf::take_sorted`] gives
-/// the same output whatever order the buffers were appended in. Only when one task key is in
+/// the same output whatever order the buffers were appended in. This holds for diagnostics
+/// and for metrics (record them with [`EventBuf::metric_in`]). Only when one task key is in
 /// more than one buffer must the append order not depend on threads.
 #[derive(Default, Debug)]
 pub struct EventBuf {
     diags: Vec<SeqDiag>,
     next_seq: BTreeMap<Option<TaskKey>, u32>,
-    metrics: Vec<Metric>,
+    metrics: Vec<(Option<TaskKey>, u32, Metric)>,
+    next_metric_seq: BTreeMap<Option<TaskKey>, u32>,
+}
+
+fn bump(next: &mut BTreeMap<Option<TaskKey>, u32>, task: Option<TaskKey>, what: &str) -> u32 {
+    let n = next.entry(task).or_insert(0);
+    let seq = *n;
+    let Some(after) = n.checked_add(1) else {
+        panic!("{what} sequence number overflow");
+    };
+    *n = after;
+    seq
 }
 
 impl EventBuf {
-    fn next(&mut self, task: Option<TaskKey>) -> u32 {
-        let n = self.next_seq.entry(task).or_insert(0);
-        let seq = *n;
-        let Some(next) = n.checked_add(1) else {
-            panic!("diagnostic sequence number overflow");
-        };
-        *n = next;
-        seq
-    }
-
-    fn next_metric_seq(&self) -> u32 {
-        let Ok(seq) = u32::try_from(self.metrics.len()) else {
-            panic!("metric sequence number overflow");
-        };
-        seq
-    }
-
     /// Records a diagnostic and assigns the next sequence number of its task key.
     ///
     /// # Panics
     ///
     /// Panics if one task key gets more than `u32::MAX` diagnostics.
     pub fn diag(&mut self, task: Option<TaskKey>, d: Diagnostic) {
-        let seq = self.next(task);
+        let seq = bump(&mut self.next_seq, task, "diagnostic");
         self.diags.push((task, seq, d));
     }
 
-    /// Records a metric and assigns the next metric sequence number. The step is left empty
-    /// for the runner to fill. Call it from serial code only.
+    /// Records a metric from serial code, with no task key. See [`EventBuf::metric_in`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if there are more than `u32::MAX` metrics.
+    pub fn metric(&mut self, iter: Option<u32>, name: &str, value: f64) {
+        self.metric_in(None, iter, name, value);
+    }
+
+    /// Records a metric of a task and assigns the next metric sequence number of its task
+    /// key. The step is left empty for the runner to fill. [`EventBuf::take_sorted`] orders
+    /// metrics by task key and sequence number, so parallel tasks can record into their own
+    /// buffers.
     ///
     /// A negative zero is stored as zero. A value that is NaN or infinite is not recorded.
     /// Instead a warning `API0005` is recorded with the metric name in its payload, so the
@@ -133,22 +139,26 @@ impl EventBuf {
     ///
     /// # Panics
     ///
-    /// Panics if there are more than `u32::MAX` metrics.
-    pub fn metric(&mut self, iter: Option<u32>, name: &str, value: f64) {
+    /// Panics if one task key gets more than `u32::MAX` metrics.
+    pub fn metric_in(&mut self, task: Option<TaskKey>, iter: Option<u32>, name: &str, value: f64) {
         if !value.is_finite() {
             let d = Diagnostic::warning(Code::new("API0005"), "metric value not finite")
                 .with_payload(serde_json::json!({ "metric": name, "iter": iter }));
-            self.diag(None, d);
+            self.diag(task, d);
             return;
         }
-        let seq = self.next_metric_seq();
-        self.metrics.push(Metric {
-            step: String::new(),
+        let seq = bump(&mut self.next_metric_seq, task, "metric");
+        self.metrics.push((
+            task,
             seq,
-            iter,
-            name: name.to_owned(),
-            value: if value == 0.0 { 0.0 } else { value },
-        });
+            Metric {
+                step: String::new(),
+                seq: 0,
+                iter,
+                name: name.to_owned(),
+                value: if value == 0.0 { 0.0 } else { value },
+            },
+        ));
     }
 
     /// Adds the records of `other`. Keeps its per-task order and continues each task's
@@ -157,14 +167,15 @@ impl EventBuf {
         for (task, _, d) in other.diags {
             self.diag(task, d);
         }
-        for mut m in other.metrics {
-            m.seq = self.next_metric_seq();
-            self.metrics.push(m);
+        for (task, _, m) in other.metrics {
+            let seq = bump(&mut self.next_metric_seq, task, "metric");
+            self.metrics.push((task, seq, m));
         }
     }
 
-    /// Takes all records. Diagnostics are sorted by `(task, seq)` with `None` first, metrics
-    /// are in sequence order. The buffer is empty afterwards.
+    /// Takes all records. Diagnostics are sorted by `(task, seq)` with `None` first. Metrics
+    /// are sorted the same way and then numbered `0, 1, 2, ...` in that order. The buffer is
+    /// empty afterwards.
     ///
     /// The runner calls this once per step. Sequence numbering restarts after it.
     pub fn take_sorted(&mut self) -> (Vec<SeqDiag>, Vec<Metric>) {
@@ -172,7 +183,13 @@ impl EventBuf {
         diags.sort_by_key(|(t, s, _)| (*t, *s));
         self.next_seq.clear();
         let mut metrics = std::mem::take(&mut self.metrics);
-        metrics.sort_by_key(|m| m.seq);
+        metrics.sort_by_key(|(t, s, _)| (*t, *s));
+        self.next_metric_seq.clear();
+        let metrics = metrics
+            .into_iter()
+            .zip(0u32..)
+            .map(|((_, _, m), seq)| Metric { seq, ..m })
+            .collect();
         (diags, metrics)
     }
 }
@@ -295,6 +312,32 @@ mod tests {
         assert_eq!(m.iter().map(|x| x.seq).collect::<Vec<_>>(), [0, 1, 2]);
         assert!(m[0].value.is_sign_positive());
         assert_eq!(b.take_sorted().1.len(), 0);
+    }
+
+    #[test]
+    fn task_metrics_sorted_like_diagnostics() {
+        let bufs = |order: &[u64]| {
+            let mut all = EventBuf::default();
+            for &t in order {
+                let mut b = EventBuf::default();
+                b.metric_in(
+                    Some(TaskKey(t)),
+                    None,
+                    "a",
+                    f64::from(u32::try_from(t).unwrap()),
+                );
+                b.metric_in(Some(TaskKey(t)), Some(1), "b", 0.5);
+                all.append(b);
+            }
+            all.take_sorted().1
+        };
+        let fwd = bufs(&[0, 1, 2, 3]);
+        assert_eq!(fwd, bufs(&[3, 1, 0, 2]));
+        assert_eq!(
+            fwd.iter().map(|m| m.seq).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 4, 5, 6, 7]
+        );
+        assert_eq!(fwd[2].value.to_bits(), 1.0f64.to_bits());
     }
 
     #[test]
