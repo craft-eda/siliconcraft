@@ -387,7 +387,9 @@ explanation says when each applies.\n\n",
     for krate in sc_app::codes::registered() {
         let _ = writeln!(out, "## `{}`\n\n{}\n", krate.krate, krate.about);
         out.push_str("| Code | Summary | Explanation |\n|---|---|---|\n");
-        for c in krate.codes.iter().flat_map(|t| t.iter()) {
+        let mut codes: Vec<_> = krate.codes.iter().flat_map(|t| t.iter()).collect();
+        codes.sort_by_key(|c| c.code.as_str());
+        for c in codes {
             let _ = writeln!(
                 out,
                 "| `{}` | {} | {} |",
@@ -430,8 +432,8 @@ fn sc_page(sc: &Command) -> String {
 fn knob_type(ty: &KnobType) -> String {
     match ty {
         KnobType::Bool => "bool".to_owned(),
-        KnobType::Int { min, max } => format!("int, {min} to {max}"),
-        KnobType::Float { min, max } => format!("float, {min} to {max}"),
+        KnobType::Int { .. } => format!("int, {}", ty.range_text().unwrap_or_default()),
+        KnobType::Float { .. } => format!("float, {}", ty.range_text().unwrap_or_default()),
         KnobType::Choice { values } => format!("one of {}", values.join(", ")),
         KnobType::Map { values } => format!("table to one of {}", values.join(", ")),
     }
@@ -531,7 +533,12 @@ It has no wall-clock time, progress or host data. The `kind` field of each line 
 that names the variant: `step_begin`, `diagnostic` or `step_end`.\n\n\
 ## Order\n\n\
 Events are ordered by step index, task key and sequence number. The order does not depend on \
-the thread count.\n\n",
+the thread count.\n\n\
+## Run-start notes\n\n\
+A run can write notes before its first step. They belong to no step, so their `step` is the \
+empty string `\"\"`, and they are the first lines of the file. They are `APP0502` (an input run \
+was given but not read) and `APP0503` (the build has no `parquet` feature). The severity \
+policy (`diag.policy`) applies to them like to any other diagnostic.\n\n",
     );
     let schema = schemars::schema_for!(sc_api::event::Event);
     render_schema(&mut out, "Event", schema.as_value());
@@ -955,6 +962,32 @@ mod tests {
             assert!(page.contains(&format!("| `{code}` |")), "{code}");
         }
         assert!(!page.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn knobs_page_prints_any_range_short() {
+        let reg = Registry::standard(&docs_build_id()).unwrap();
+        let page = knobs_page(&reg);
+        assert!(page.contains("float, any"), "no `any` float knob");
+        assert!(
+            !page.contains("1797693134862315"),
+            "a float bound is printed in full"
+        );
+    }
+
+    #[test]
+    fn codes_page_is_sorted_by_code() {
+        let page = codes_page();
+        for section in page.split("\n## ").skip(1) {
+            let codes: Vec<&str> = section
+                .lines()
+                .filter_map(|l| l.strip_prefix("| `"))
+                .filter_map(|l| l.split('`').next())
+                .collect();
+            let mut sorted = codes.clone();
+            sorted.sort_unstable();
+            assert_eq!(codes, sorted);
+        }
     }
 
     #[test]
