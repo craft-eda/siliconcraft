@@ -14,7 +14,7 @@ The tool build id is part of the input hash and is not part of the body digest. 
 ## Evidence
 
 - Correctness of caching. The fit and the readers are code, so a change to them can change the output without any change to the input files. A key made from the input files alone could return a stale library. Putting the tool build id in the key makes a stale hit impossible while the algorithms change often.
-- No cascade of checkpoint hashes. A checkpoint hash covers the hash of its input. If that input were named by the input hash, every new tool build would change the hash of every downstream checkpoint, even when the library bytes did not change. With the body digest as the identity, a rebuild that gives the same bytes gives the same digest, and nothing downstream is invalidated.
+- No cascade of checkpoint hashes. A checkpoint hash covers the hash of its input. If that input were named by the input hash, every new tool build would change the hash of every downstream checkpoint, even when the library bytes did not change. With the body digest as the identity, a rebuild that gives the same bytes gives the same digest, and nothing downstream is invalidated. This holds for new tool builds. Any change to an input file, even whitespace, changes the input digests stored in the body and so the identity.
 - Tests on the sky130 library: two builds with different tool versions have different input hashes, the same body digest and the same library; permuting the cell LEF files gives the same input hash and the same digest; changing one cell LEF changes the input hash.
 
 ## Revisit when
