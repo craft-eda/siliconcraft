@@ -1,9 +1,7 @@
 //! Layers, sites and cell geometry from LEF.
 //!
-//! Section names below refer to the LEF/DEF Language Reference 5.8. A missing value either
-//! takes a default the reference publishes (folded `LB0020` note), or gives a diagnostic:
-//! `LB0018` when the value is required, `LB0019` (warning, with the chosen value) when the
-//! reference gives no default.
+//! A missing value gives a diagnostic: `LB0018` when the value is required, `LB0019`
+//! (warning) when a value is assumed, `LB0020` (note) for the `USE` default.
 
 use std::collections::HashSet;
 
@@ -98,7 +96,8 @@ pub(crate) fn tech(
     let grid = if let Some(g) = &tech.manufacturing_grid {
         conv(dbu, g.value, file, g.span, "MANUFACTURINGGRID", ctx).max(1)
     } else {
-        // The reference (Manufacturing Grid) gives no default.
+        // No default is assumed; LB0019 reports the value used.
+        // TODO(#45): verify against the LEF/DEF 5.8 reference
         ctx.fold(
             LB0019,
             "MANUFACTURINGGRID",
@@ -131,7 +130,8 @@ fn site(s: &sc_io::lef::Site, dbu: DbuPerMicron, file: &str, ctx: &mut Ctx) -> S
             SiteClass::Core
         }
         None => {
-            // The reference (Site) gives no default CLASS.
+            // No default is assumed; LB0019 reports the value used.
+            // TODO(#45): verify against the LEF/DEF 5.8 reference
             ctx.fold(
                 LB0019,
                 "site CLASS",
@@ -218,7 +218,8 @@ fn layer(l: &sc_io::lef::Layer, dbu: DbuPerMicron, file: &str, ctx: &mut Ctx) ->
         )
     } else {
         if routing {
-            // The reference (Routing Layer) gives no default OFFSET.
+            // No default is assumed; LB0019 reports the value used.
+            // TODO(#45): verify against the LEF/DEF 5.8 reference
             ctx.fold(
                 LB0019,
                 "layer OFFSET",
@@ -263,7 +264,7 @@ fn unit_rc(
     let (mut res, mut cap, mut via) = (None, None, None);
     let loc = Some(lef.span.loc(file));
     if kind == LayerKind::Routing {
-        // Unit R = RPERSQ / WIDTH ohm/um, stored as kOhm/um (Routing Layer, RESISTANCE).
+        // Unit R = RPERSQ / WIDTH ohm/um, stored as kOhm/um.
         res = lef
             .rpersq
             .zip(lef.width)
@@ -299,7 +300,8 @@ fn unit_rc(
 
 fn class(m: &Macro, file: &str, ctx: &mut Ctx) -> MasterClass {
     let Some(words) = m.class.as_deref() else {
-        // The reference (Macro) gives no default CLASS.
+        // No default is assumed; LB0019 reports the value used.
+        // TODO(#45): verify against the LEF/DEF 5.8 reference
         ctx.fold(
             LB0019,
             "macro CLASS",
@@ -369,7 +371,8 @@ impl Geo<'_> {
 
 fn pin_direction(p: &Pin, macro_name: &str, file: &str, ctx: &mut Ctx) -> PinDirection {
     let Some(d) = p.direction.as_deref() else {
-        // The reference (Macro Pin) gives no default DIRECTION.
+        // No default is assumed; LB0019 reports the value used.
+        // TODO(#45): verify against the LEF/DEF 5.8 reference
         ctx.fold(
             LB0019,
             "pin DIRECTION",
@@ -398,11 +401,12 @@ fn pin_direction(p: &Pin, macro_name: &str, file: &str, ctx: &mut Ctx) -> PinDir
 
 fn pin_use(p: &Pin, macro_name: &str, file: &str, ctx: &mut Ctx) -> PinUse {
     let Some(u) = p.use_.as_deref() else {
-        // The reference (Macro Pin, USE) gives SIGNAL as the default.
+        // SIGNAL is used when USE is missing; LB0020 reports it.
+        // TODO(#45): verify against the LEF/DEF 5.8 reference
         ctx.fold(
             LB0020,
             "pin USE",
-            "pin without USE; using the default SIGNAL (LEF/DEF 5.8, Macro Pin)",
+            "pin USE missing; using SIGNAL",
             Some(p.span.loc(file)),
         );
         return PinUse::Signal;

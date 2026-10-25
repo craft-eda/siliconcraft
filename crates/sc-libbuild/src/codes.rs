@@ -38,9 +38,9 @@ pub const LB0016: Code = Code::new("LB0016");
 pub const LB0017: Code = Code::new("LB0017");
 /// A required value is missing.
 pub const LB0018: Code = Code::new("LB0018");
-/// A value is missing and no published default exists; the chosen value is in the message.
+/// A value is missing and an assumed value is used; the message names it.
 pub const LB0019: Code = Code::new("LB0019");
-/// A value is missing and the published default is used (note).
+/// A value is missing and a default is used; the message names it (note).
 pub const LB0020: Code = Code::new("LB0020");
 
 /// The severity of a lib build code.
