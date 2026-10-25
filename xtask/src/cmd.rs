@@ -16,10 +16,14 @@ fn dirty_flag(porcelain: &str) -> &'static str {
 }
 
 /// Runs `git args…` in `dir` and returns its trimmed standard output, or `None` on any failure.
-fn git_in(dir: Option<&Path>, args: &[&str]) -> Option<String> {
+/// With `ceiling`, git does not look for a repository in that folder or above it.
+fn git_in(dir: Option<&Path>, ceiling: Option<&Path>, args: &[&str]) -> Option<String> {
     let mut c = Command::new("git");
     if let Some(d) = dir {
         c.arg("-C").arg(d);
+    }
+    if let Some(k) = ceiling {
+        c.env("GIT_CEILING_DIRECTORIES", k);
     }
     let out = c.args(args).stderr(Stdio::null()).output().ok()?;
     if !out.status.success() {
@@ -30,9 +34,13 @@ fn git_in(dir: Option<&Path>, args: &[&str]) -> Option<String> {
 
 /// The build id variables for the repository at `dir` (the current directory for `None`).
 /// If git fails, it prints one note and returns no variables, so the build id is unknown.
-fn compute_build_env(dir: Option<&Path>) -> Vec<(String, String)> {
-    let commit = git_in(dir, &["rev-parse", "HEAD"]);
-    let status = git_in(dir, &["--no-optional-locks", "status", "--porcelain"]);
+fn compute_build_env(dir: Option<&Path>, ceiling: Option<&Path>) -> Vec<(String, String)> {
+    let commit = git_in(dir, ceiling, &["rev-parse", "HEAD"]);
+    let status = git_in(
+        dir,
+        ceiling,
+        &["--no-optional-locks", "status", "--porcelain"],
+    );
     if let (Some(commit), Some(status)) = (commit, status) {
         vec![
             ("SC_GIT_COMMIT".to_owned(), commit),
@@ -52,7 +60,7 @@ fn compute_build_env(dir: Option<&Path>) -> Vec<(String, String)> {
 /// does not rebuild xtask.
 pub fn build_env() -> &'static [(String, String)] {
     static ENV: OnceLock<Vec<(String, String)>> = OnceLock::new();
-    ENV.get_or_init(|| compute_build_env(None))
+    ENV.get_or_init(|| compute_build_env(None, None))
 }
 
 /// A command for `program args…`, with the build id variables when it is `cargo`.
@@ -140,6 +148,10 @@ mod tests {
 
     #[test]
     fn build_env_has_commit() {
+        if git_in(None, None, &["rev-parse", "HEAD"]).is_none() {
+            eprintln!("skipped: git is unavailable or this is not a git repository");
+            return;
+        }
         let env = build_env();
         let commit = get(env, "SC_GIT_COMMIT").unwrap();
         assert_eq!(commit.len(), 40);
@@ -157,25 +169,10 @@ mod tests {
 
     #[test]
     fn no_repository_gives_no_variables() {
-        let dir = std::env::temp_dir().join(format!("sc-xtask-norepo-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        // Stop git from finding a repository above the temporary directory.
-        let ceiling = dir.parent().unwrap();
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(&dir)
-            .env("GIT_CEILING_DIRECTORIES", ceiling)
-            .args(["rev-parse", "HEAD"])
-            .stderr(Stdio::null())
-            .status()
-            .unwrap();
-        if out.success() {
-            // The temporary directory sits in a repository: the check cannot run here.
-            std::fs::remove_dir_all(&dir).unwrap();
-            return;
-        }
-        assert_eq!(compute_build_env(Some(&dir)).len(), 0);
-        std::fs::remove_dir_all(&dir).unwrap();
+        // A new folder, with git told not to look above it, is never in a repository.
+        let dir = tempfile::tempdir().unwrap();
+        let ceiling = dir.path().parent().unwrap();
+        assert_eq!(compute_build_env(Some(dir.path()), Some(ceiling)).len(), 0);
     }
 
     #[test]
