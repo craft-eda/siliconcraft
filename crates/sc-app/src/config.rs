@@ -318,13 +318,12 @@ fn input_refs(reg: &Registry, flow: &Flow, i: usize) -> Result<Vec<InputRef>, Di
                     .iter()
                     .rev()
                     .find(|w| part_outputs(reg, w).contains(&path));
-                let source = match writer {
-                    Some(w) => Source::SameStep(w.place.clone()),
-                    None => {
-                        let made_by = producer(reg, flow, i, path)?;
-                        check_not_rewritten(reg, flow, i, &all[k..], path)?;
-                        made_by.map_or(Source::File, Source::Step)
-                    }
+                let source = if let Some(w) = writer {
+                    Source::SameStep(w.place.clone())
+                } else {
+                    let made_by = producer(reg, flow, i, path)?;
+                    check_not_rewritten(reg, flow, i, &all[k..], path)?;
+                    made_by.map_or(Source::File, Source::Step)
                 };
                 items.push((path.to_owned(), source));
             }
