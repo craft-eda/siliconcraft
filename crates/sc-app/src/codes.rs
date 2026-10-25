@@ -102,6 +102,10 @@ pub(crate) const FACT_DISABLED: Code = Code::new("APP0702");
 pub(crate) const FACT_RECORDED: Code = Code::new("APP0703");
 /// The facts of a resume input differ from the facts derived from the flow.
 pub(crate) const FACT_RESUME: Code = Code::new("APP0704");
+/// The contracts hold no facts for a step the runner needs.
+pub(crate) const CONTRACT_MISSING: Code = Code::new("APP0705");
+/// A start input was given for a first step that has no input step.
+pub(crate) const START_ROOT: Code = Code::new("APP0706");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -328,12 +332,22 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: FACT_RECORDED,
         summary: "the facts recorded for a step differ from its contract",
-        explanation: "After a step ran, the facts the runner recorded in its checkpoint are not the facts derived from the contracts of the flow. This is a bug in the runner or the checkpoint store, not a problem of the flow. Report it with the run directory. Severity: error.",
+        explanation: "After a step ran, the facts the runner recorded in its checkpoint are not the facts derived from the contracts of the flow. The same code is used when the runner loads the input of a step in the middle of a run and the stored checkpoint records other facts than the contracts derive. This is a bug in the runner or the checkpoint store, not a problem of the flow. Report it with the run directory. Severity: error.",
     },
     CodeInfo {
         code: FACT_RESUME,
         summary: "the facts of a resume input differ from the facts derived from the flow",
         explanation: "A run that starts at a later step resumes from a checkpoint of an earlier run. The facts recorded in that checkpoint differ from the facts the flow derives from its root, so the earlier run used another flow or other command contracts. Run the earlier steps again with this flow, or resume from a run of the same flow. Severity: error.",
+    },
+    CodeInfo {
+        code: CONTRACT_MISSING,
+        summary: "the contracts hold no facts for a step",
+        explanation: "The runner needs the facts that the contracts derive for a step, but the prepared run holds none for it. The prepared run must come from `prepare` for the same flow. This is a bug in the caller. Severity: error.",
+    },
+    CodeInfo {
+        code: START_ROOT,
+        summary: "a start input was given for a step without an input",
+        explanation: "The runner got a loaded input to start from, but the first selected step is the root of the flow and works on an empty design. Pass no start input, or select a step that has an input step. Severity: error.",
     },
 ];
 

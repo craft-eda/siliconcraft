@@ -56,12 +56,16 @@ struct StepOut {
     output: Option<Value>,
 }
 
-/// The settings of one run, read once from the global knobs.
+/// The settings of one run: the pool is built once from the global knobs.
 struct RunCx {
     pool: rayon::ThreadPool,
+    hermetic: bool,
+}
+
+/// The `run.*` settings of one step, read from the knobs the step sees.
+struct StepCx {
     seed: u64,
     budget: Option<u64>,
-    hermetic: bool,
 }
 
 fn knob_error(name: &str, why: &str) -> Diagnostic {
@@ -83,17 +87,37 @@ impl RunCx {
                 "knob `run.threads` does not fit the thread count",
             )
         })?;
-        let seed = u64::try_from(int_knob(global, "run.seed")?)
-            .map_err(|_| knob_error("run.seed", "is negative"))?;
-        let budget = u64::try_from(int_knob(global, "run.work_budget")?)
-            .map_err(|_| knob_error("run.work_budget", "is negative"))?;
         Ok(RunCx {
             pool: sc_kernel::pool(threads)?,
-            seed,
-            budget: (budget > 0).then_some(budget),
             hermetic,
         })
     }
+}
+
+impl StepCx {
+    fn new(knobs: &KnobValues) -> Result<StepCx, Diagnostic> {
+        let seed = u64::try_from(int_knob(knobs, "run.seed")?)
+            .map_err(|_| knob_error("run.seed", "is negative"))?;
+        let budget = u64::try_from(int_knob(knobs, "run.work_budget")?)
+            .map_err(|_| knob_error("run.work_budget", "is negative"))?;
+        Ok(StepCx {
+            seed,
+            budget: (budget > 0).then_some(budget),
+        })
+    }
+}
+
+/// Calls `finish` on every sink and returns the first error.
+fn finish_all(sinks: &mut [Box<dyn Sink>]) -> Result<(), Diagnostic> {
+    let mut first = Ok(());
+    for s in sinks.iter_mut() {
+        if let Err(e) = s.finish()
+            && first.is_ok()
+        {
+            first = Err(e);
+        }
+    }
+    first
 }
 
 fn facts_text(f: FactSet) -> String {
@@ -109,7 +133,7 @@ fn facts_text(f: FactSet) -> String {
 fn contract_of(p: &Prepared, flow: &Flow, j: usize) -> Result<FactSet, Diagnostic> {
     p.contracts.out.get(j).copied().flatten().ok_or_else(|| {
         Diagnostic::error(
-            codes::FACT_RECORDED,
+            codes::CONTRACT_MISSING,
             format!(
                 "the contracts hold no facts for step `{}`",
                 flow.steps[j].path.as_str()
@@ -237,7 +261,7 @@ impl Session {
     /// `IO0002` if the folder cannot be created.
     #[allow(
         clippy::needless_pass_by_value,
-        reason = "the build id is a value of the caller, like `RunOptions::build`"
+        reason = "the signature takes `BuildId` by value as the plan fixes"
     )]
     pub fn new(reg: Arc<Registry>, build: BuildId) -> Result<Session, Diagnostic> {
         Ok(Session {
@@ -253,7 +277,18 @@ impl Session {
         Session { store, ..self }
     }
 
-    /// The database: the output of the last step that ran, or its input if it failed.
+    /// The database after the last run.
+    ///
+    /// - After a step that ran to the end: its output.
+    /// - After a step that failed in its command, its policy or its save: the input of
+    ///   that step, loaded again from the store (an empty database for a root step).
+    /// - After a step whose input could not be loaded, or whose loaded input records other
+    ///   facts (`APP0703`): the database as it was before that step, which is the output
+    ///   of the previous step that ran.
+    /// - If loading the input again after a failure fails too: what the failed step left,
+    ///   which can hold changes it committed before it failed.
+    ///
+    /// Before any run it is empty.
     #[must_use]
     pub fn db(&self) -> &Db {
         &self.ctx.db
@@ -261,42 +296,38 @@ impl Session {
 
     /// Checks the flow, loads the input of the first selected step once and runs the steps.
     ///
+    /// Every sink gets `finish` on every return path.
+    ///
     /// # Errors
     /// The errors of [`prepare`]; the load errors of [`StepStore::load`] for the input of
-    /// the first step; `APP0704` if that input records other facts than the flow derives;
-    /// and the errors of [`Session::run_prepared`]. A failing step is no error: it shows in
-    /// the report.
+    /// the first step; and the errors of [`Session::run_prepared`], which include `APP0704`
+    /// if that input records other facts than the flow derives. A failing step is no error:
+    /// it shows in the report.
     pub fn run_flow(
         &mut self,
         flow: &Flow,
         opts: &RunOptions,
         sinks: &mut [Box<dyn Sink>],
     ) -> Result<RunReport, Diagnostic> {
-        let p = prepare(&self.reg, flow, opts)?;
-        let mut start = None;
-        if let Some(&first) = p.steps.first()
-            && let Some(j) = flow.steps[first].input
-        {
-            let path = &flow.steps[j].path;
-            let loaded = self.store.load(path, hash_of(&p, flow, j)?)?;
-            let want = contract_of(&p, flow, j)?;
-            if loaded.facts != want {
-                return Err(Diagnostic {
-                    step: Some(path.as_str().to_owned()),
-                    ..Diagnostic::error(
-                        codes::FACT_RESUME,
-                        format!(
-                            "the input checkpoint of step `{}` records the facts [{}], \
-                             but the flow derives [{}]",
-                            path.as_str(),
-                            facts_text(loaded.facts),
-                            facts_text(want)
-                        ),
-                    )
-                });
+        let prepared = prepare(&self.reg, flow, opts).and_then(|p| {
+            let mut start = None;
+            if let Some(&first) = p.steps.first()
+                && let Some(j) = flow.steps[first].input
+            {
+                start = Some(
+                    self.store
+                        .load(&flow.steps[j].path, hash_of(&p, flow, j)?)?,
+                );
             }
-            start = Some(loaded);
-        }
+            Ok((p, start))
+        });
+        let (p, start) = match prepared {
+            Ok(x) => x,
+            Err(e) => {
+                let _ = finish_all(sinks);
+                return Err(e);
+            }
+        };
         self.run_prepared(flow, &p, opts, start, sinks)
     }
 
@@ -306,7 +337,9 @@ impl Session {
     /// `finish`, also when a step fails or a sink fails.
     ///
     /// # Errors
-    /// `KRN0005` or `API0003` for a bad `run.*` knob, and the first error of a sink. A
+    /// `APP0704` if `start` records other facts than the flow derives, `APP0706` if `start`
+    /// is given for a first step without an input, `KRN0005` for a bad `run.threads`, and
+    /// the first error of a sink. A
     /// failing step is no error: it stops the flow and shows in the report.
     pub fn run_prepared(
         &mut self,
@@ -317,14 +350,7 @@ impl Session {
         sinks: &mut [Box<dyn Sink>],
     ) -> Result<RunReport, Diagnostic> {
         let run = self.run_steps(flow, p, opts, start, sinks);
-        let mut finished = Ok(());
-        for s in sinks.iter_mut() {
-            if let Err(e) = s.finish()
-                && finished.is_ok()
-            {
-                finished = Err(e);
-            }
-        }
+        let finished = finish_all(sinks);
         let report = run?;
         finished.map(|()| report)
     }
@@ -337,6 +363,39 @@ impl Session {
         mut start: Option<Loaded>,
         sinks: &mut [Box<dyn Sink>],
     ) -> Result<RunReport, Diagnostic> {
+        if let Some(l) = &start
+            && let Some(&first) = p.steps.first()
+        {
+            let step = &flow.steps[first];
+            let Some(j) = step.input else {
+                return Err(Diagnostic {
+                    step: Some(step.path.as_str().to_owned()),
+                    ..Diagnostic::error(
+                        codes::START_ROOT,
+                        format!(
+                            "a start input was given, but step `{}` has no input step",
+                            step.path.as_str()
+                        ),
+                    )
+                });
+            };
+            let want = contract_of(p, flow, j)?;
+            if l.facts != want {
+                let input = flow.steps[j].path.as_str();
+                return Err(Diagnostic {
+                    step: Some(input.to_owned()),
+                    ..Diagnostic::error(
+                        codes::FACT_RESUME,
+                        format!(
+                            "the input checkpoint of step `{input}` records the facts [{}], \
+                             but the flow derives [{}]",
+                            facts_text(l.facts),
+                            facts_text(want)
+                        ),
+                    )
+                });
+            }
+        }
         let cx = RunCx::new(p.res.global(), opts.hermetic)?;
         let mut report = RunReport {
             steps: Vec::new(),
@@ -473,6 +532,15 @@ impl Session {
     ) -> StepOut {
         let step = &flow.steps[i];
         let path = step.path.as_str();
+        let knobs = p.res.for_step(&self.reg, flow, i);
+        let scx = match StepCx::new(&knobs) {
+            Ok(x) => x,
+            Err(d) => {
+                let mut diags = Vec::new();
+                push_late(&mut diags, d, path);
+                return out_of(step, diags, Vec::new(), BTreeMap::new(), true, None);
+            }
+        };
         let (in_facts, notes) = match self.acquire(flow, p, i, start, last) {
             Ok(x) => x,
             Err(d) => {
@@ -483,10 +551,10 @@ impl Session {
         };
         self.ctx.db.start_step();
         self.ctx.env = Env {
-            job: Job::new(cx.budget),
-            knobs: p.res.for_step(&self.reg, flow, i),
+            job: Job::new(scx.budget),
+            knobs,
             step: path.to_owned(),
-            seed: cx.seed,
+            seed: scx.seed,
             hermetic: cx.hermetic,
             ..Env::default()
         };

@@ -16,6 +16,7 @@ use sc_api::diag::{Diagnostic, Severity};
 use sc_api::event::{Event, EventBody, Metric, StepStatus};
 use sc_api::fact::{Fact, FactSet};
 use sc_app::flow::{Flow, StepPath};
+use sc_app::prepare::prepare;
 use sc_app::session::{RunReport, Session};
 use sc_app::sink::{MemorySink, Sink};
 use sc_app::store::{CheckpointStore, Loaded, StepStore};
@@ -24,7 +25,7 @@ use sc_db::checkpoint::CheckpointHash;
 
 /// A sink that shares its records, so the test can read them after the run.
 #[derive(Clone, Default)]
-struct Shared(Arc<Mutex<MemorySink>>);
+struct Shared(Arc<Mutex<MemorySink>>, Arc<AtomicUsize>);
 
 impl Sink for Shared {
     fn events(&mut self, e: &[Event]) -> Result<(), Diagnostic> {
@@ -34,11 +35,20 @@ impl Sink for Shared {
     fn metrics(&mut self, m: &[Metric]) -> Result<(), Diagnostic> {
         self.0.lock().unwrap().metrics(m)
     }
+
+    fn finish(&mut self) -> Result<(), Diagnostic> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
 }
 
 impl Shared {
     fn events(&self) -> Vec<Event> {
         self.0.lock().unwrap().events.clone()
+    }
+
+    fn finished(&self) -> usize {
+        self.1.load(Ordering::SeqCst)
     }
 
     fn metrics(&self) -> Vec<Metric> {
@@ -52,10 +62,14 @@ struct Spy {
     loads: Arc<AtomicUsize>,
     saved: Arc<Mutex<Vec<(String, FactSet)>>>,
     alter: Arc<AtomicBool>,
+    fail_load: Arc<AtomicBool>,
+    fail_save: Arc<Mutex<Option<String>>>,
 }
 
 #[derive(Clone)]
 struct Probe {
+    fail_load: Arc<AtomicBool>,
+    fail_save: Arc<Mutex<Option<String>>>,
     loads: Arc<AtomicUsize>,
     saved: Arc<Mutex<Vec<(String, FactSet)>>>,
     alter: Arc<AtomicBool>,
@@ -63,6 +77,8 @@ struct Probe {
 
 fn spy() -> (Box<dyn StepStore>, Probe) {
     let probe = Probe {
+        fail_load: Arc::default(),
+        fail_save: Arc::default(),
         loads: Arc::default(),
         saved: Arc::default(),
         alter: Arc::default(),
@@ -72,6 +88,8 @@ fn spy() -> (Box<dyn StepStore>, Probe) {
         loads: probe.loads.clone(),
         saved: probe.saved.clone(),
         alter: probe.alter.clone(),
+        fail_load: probe.fail_load.clone(),
+        fail_save: probe.fail_save.clone(),
     };
     (Box::new(store), probe)
 }
@@ -84,6 +102,9 @@ impl StepStore for Spy {
         facts: FactSet,
         db: &Db,
     ) -> Result<(), Diagnostic> {
+        if self.fail_save.lock().unwrap().as_deref() == Some(step.as_str()) {
+            return Err(Diagnostic::error(sc_io::IO0002, "disk full"));
+        }
         self.saved
             .lock()
             .unwrap()
@@ -93,6 +114,9 @@ impl StepStore for Spy {
 
     fn load(&self, step: &StepPath, hash: CheckpointHash) -> Result<Loaded, Diagnostic> {
         self.loads.fetch_add(1, Ordering::SeqCst);
+        if self.fail_load.load(Ordering::SeqCst) {
+            return Err(Diagnostic::error(sc_io::IO0002, "cannot read"));
+        }
         let mut l = self.inner.load(step, hash)?;
         if self.alter.load(Ordering::SeqCst) {
             l.facts = FactSet::new();
@@ -371,6 +395,180 @@ fn session_resume_checks_facts() {
         .unwrap_err();
     assert_eq!(e.code.as_str(), "APP0704");
     assert!(sink.events().is_empty());
+    assert_eq!(sink.finished(), 1);
+}
+
+#[test]
+fn finish_runs_on_every_return_path() {
+    let mut s = session();
+    let sink = Shared::default();
+    let bad_from = sc_app::prepare::RunOptions {
+        from: Some("nope".into()),
+        ..opts()
+    };
+    let f = flow(&main_flow(""));
+    let e = s
+        .run_flow(&f, &bad_from, &mut [Box::new(sink.clone())])
+        .unwrap_err();
+    assert_eq!(e.code.as_str(), "APP0107");
+    assert_eq!(sink.finished(), 1);
+    // The store has no input for `tail`.
+    let from_tail = sc_app::prepare::RunOptions {
+        from: Some("tail".into()),
+        ..opts()
+    };
+    let e = s
+        .run_flow(&f, &from_tail, &mut [Box::new(sink.clone())])
+        .unwrap_err();
+    assert_eq!(e.code.as_str(), "APP0601");
+    assert_eq!(sink.finished(), 2);
+    assert!(
+        s.run_flow(&f, &opts(), &mut [Box::new(sink.clone())])
+            .unwrap()
+            .ok
+    );
+    assert_eq!(sink.finished(), 3);
+}
+
+/// A loaded input for `run_prepared`.
+fn loaded(facts: FactSet) -> Loaded {
+    Loaded {
+        db: Db::new(),
+        facts,
+        notes: Vec::new(),
+    }
+}
+
+#[test]
+fn run_prepared_checks_start() {
+    let f = flow(&main_flow(""));
+    let from_tail = sc_app::prepare::RunOptions {
+        from: Some("tail".into()),
+        ..opts()
+    };
+    let p = prepare(&registry(), &f, &from_tail).unwrap();
+    let mut s = session();
+    let sink = Shared::default();
+    let e = s
+        .run_prepared(
+            &f,
+            &p,
+            &from_tail,
+            Some(loaded(FactSet::new())),
+            &mut [Box::new(sink.clone())],
+        )
+        .unwrap_err();
+    assert_eq!(e.code.as_str(), "APP0704");
+    assert!(sink.events().is_empty());
+    assert_eq!(sink.finished(), 1);
+    // The root step has no input, so a start input is a mistake.
+    let p = prepare(&registry(), &f, &opts()).unwrap();
+    let e = s
+        .run_prepared(&f, &p, &opts(), Some(loaded(FactSet::new())), &mut [])
+        .unwrap_err();
+    assert_eq!(e.code.as_str(), "APP0706");
+    assert_eq!(e.step.as_deref(), Some("grow"));
+}
+
+#[test]
+fn restore_failure_keeps_the_failed_state() {
+    let (store, probe) = spy();
+    let mut s = session().with_store(store);
+    probe.fail_load.store(true, Ordering::SeqCst);
+    let text = flow_of(&[("a", "t.grow", "params = { n = 3 }"), ("b", "t.panic", "")]);
+    let sink = Shared::default();
+    let r = s
+        .run_flow(&flow(&text), &opts(), &mut [Box::new(sink.clone())])
+        .unwrap();
+    assert!(!r.ok);
+    assert_eq!(
+        statuses(&r),
+        [("a", StepStatus::Ok), ("b", StepStatus::Failed)]
+    );
+    let events: Vec<_> = sink
+        .events()
+        .into_iter()
+        .filter(|e| e.step == "b")
+        .collect();
+    let codes: Vec<_> = diag_events(&events)
+        .iter()
+        .map(|d| d.code.as_str().to_owned())
+        .collect();
+    assert_eq!(codes, ["KRN0004", "IO0002"]);
+    // The input could not be loaded again, so the database holds what `b` committed.
+    assert_eq!(insts(&s), 4);
+}
+
+#[test]
+fn save_failure_fails_the_step_and_restores() {
+    let (store, probe) = spy();
+    let mut s = session().with_store(store);
+    *probe.fail_save.lock().unwrap() = Some("b".into());
+    let text = flow_of(&[
+        ("a", "t.grow", "params = { n = 3 }"),
+        ("b", "t.grow", "params = { n = 2 }"),
+    ]);
+    let sink = Shared::default();
+    let r = s
+        .run_flow(&flow(&text), &opts(), &mut [Box::new(sink.clone())])
+        .unwrap();
+    assert!(!r.ok);
+    assert_eq!(
+        statuses(&r),
+        [("a", StepStatus::Ok), ("b", StepStatus::Failed)]
+    );
+    let events = sink.events();
+    assert!(
+        diag_events(&events)
+            .iter()
+            .any(|d| d.message == "disk full")
+    );
+    assert_eq!(insts(&s), 3);
+    assert!(r.outputs.iter().all(|(p, _)| p != "b"));
+}
+
+#[test]
+fn step_level_run_knobs_apply() {
+    let base = |extra: &str| {
+        flow_of(&[
+            ("a", "t.grow", "params = { n = 3 }"),
+            (
+                "b",
+                "t.shuffle",
+                &format!("params = {{ iters = 1 }}\n{extra}"),
+            ),
+            ("c", "t.charge", ""),
+        ])
+    };
+    let spread = |text: &str| {
+        let (_, _, sink) = run(text);
+        sink.metrics()
+            .iter()
+            .find(|m| m.name == "spread")
+            .unwrap()
+            .value
+            .to_bits()
+    };
+    assert_ne!(
+        spread(&base("")),
+        spread(&base("knobs = { \"run.seed\" = 9 }"))
+    );
+    // A step-level budget limits that step only.
+    let text = flow_of(&[
+        ("a", "t.charge", "knobs = { \"run.work_budget\" = 5 }"),
+        ("b", "t.charge", ""),
+    ]);
+    let (_, r, _) = run(&text);
+    assert_eq!(statuses(&r), [("a", StepStatus::Failed)]);
+    let text = flow_of(&[
+        ("a", "t.charge", ""),
+        ("b", "t.charge", "knobs = { \"run.work_budget\" = 5 }"),
+    ]);
+    let (_, r, _) = run(&text);
+    assert_eq!(
+        statuses(&r),
+        [("a", StepStatus::Ok), ("b", StepStatus::Failed)]
+    );
 }
 
 #[test]
