@@ -12,6 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::buildid::BuildId;
+use crate::codes;
 use crate::registry::Registry;
 
 /// Adds the built-in commands to `reg`.
@@ -222,13 +223,11 @@ impl Command<Ctx> for LibBuildCmd {
             }
             Err(diags) => {
                 // The runner records the returned error once, so it is not also emitted.
-                let first = diags
-                    .iter()
-                    .position(|d| d.severity == Severity::Error)
-                    .unwrap_or(0);
+                // Without an error, everything is emitted and the failure is internal.
+                let first = diags.iter().position(|d| d.severity == Severity::Error);
                 let mut failure = None;
                 for (i, d) in diags.into_iter().enumerate() {
-                    if i == first {
+                    if Some(i) == first {
                         failure = Some(d);
                     } else {
                         ctx.env.emit(d);
@@ -236,8 +235,8 @@ impl Command<Ctx> for LibBuildCmd {
                 }
                 Err(failure.unwrap_or_else(|| {
                     Diagnostic::error(
-                        sc_io::IO0002,
-                        format!("building `{}` failed without a diagnostic", p.out),
+                        codes::LIB_BUILD_SILENT,
+                        format!("building `{}` failed without an error diagnostic", p.out),
                     )
                 }))
             }
@@ -292,8 +291,12 @@ mod tests {
         path.to_string_lossy().into_owned()
     }
 
+    fn build_id() -> BuildId {
+        BuildId::from_parts("0.0.0", None, false)
+    }
+
     fn standard() -> Registry {
-        Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
+        Registry::standard(&build_id()).unwrap()
     }
 
     fn run(
@@ -456,7 +459,7 @@ mod tests {
         reg.add_knobs(crate::knobs::RunKnobs::defs());
         reg.add_knobs(crate::knobs::DiagKnobs::defs());
         reg.add_knobs(LibFitKnobs::defs());
-        add_all(&mut reg, &BuildId::from_parts("0.0.0", None, false));
+        add_all(&mut reg, &build_id());
         reg.add(Box::new(ReadCmd));
         reg.finish().unwrap()
     }
@@ -522,7 +525,7 @@ mod tests {
                 .collect(),
             hermetic: false,
             python: false,
-            build: BuildId::from_parts("0.0.0", None, false),
+            build: build_id(),
         };
         crate::prepare::prepare(&reg, &flow, &opts).unwrap()
     }
@@ -549,7 +552,7 @@ mod tests {
             &[std::path::PathBuf::from(f.path("c.lef"))],
             Path::new(&f.path("o.sclib")),
             &sc_libbuild::FitKnobs::default(),
-            "0.0.0+unknown",
+            &build_id().text,
         )
         .unwrap_err();
         assert!(expected.len() > 1, "{expected:?}");
@@ -591,6 +594,11 @@ mod tests {
         // `x.sclib` does not exist, and `prepare` still succeeds.
         assert!(!Path::new(&f.path("x.sclib")).exists());
         let full = prepared(&text, &[], None);
+        // A stale file at the output path is never read: the hashes stay the same.
+        std::fs::write(f.path("x.sclib"), b"stale bytes").unwrap();
+        let stale = prepared(&text, &[], None);
+        assert_eq!(stale.hashes, full.hashes);
+        std::fs::remove_file(f.path("x.sclib")).unwrap();
         let producer = full.hashes.hashes[0].unwrap();
         let entry = full.hashes.inputs[1].as_ref().unwrap()["step.path"].clone();
         assert_eq!(entry, json!(format!("step:lib:{producer}")));

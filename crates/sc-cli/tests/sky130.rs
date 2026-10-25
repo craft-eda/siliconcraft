@@ -33,7 +33,7 @@ impl Buf {
 }
 
 /// Runs `sc lib build` on sky130 into `out` and returns the printed result.
-fn build(out: &Path) -> serde_json::Value {
+fn build(out: &Path, id: &BuildId) -> (serde_json::Value, String) {
     let dir = sc_io::testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(dir.join("cells"))
         .unwrap()
@@ -58,29 +58,38 @@ fn build(out: &Path) -> serde_json::Value {
     args.extend(["--out".into(), out.display().to_string()]);
     let (stdout, stderr) = (Buf::default(), Buf::default());
     let code = sc_cli::main_with(
-        BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false),
+        id.clone(),
         args.into_iter().map(Into::into).collect(),
         Box::new(stdout.clone()),
         Box::new(stderr.clone()),
     );
     assert_eq!(code, 0, "{}", stderr.text());
-    serde_json::from_str(&stdout.text()).unwrap()
+    (serde_json::from_str(&stdout.text()).unwrap(), stderr.text())
 }
 
 #[test]
 fn lib_build_sky130() {
+    let id = BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false);
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("hd.sclib");
-    let printed = build(&out);
+    let (printed, stderr) = build(&out, &id);
     assert_eq!(printed["out"], out.display().to_string());
-    let (lib, ..) = decode(&std::fs::read(&out).unwrap()).unwrap();
+    let (lib, _, meta) = decode(&std::fs::read(&out).unwrap()).unwrap();
     let digest = format!(
         "blake3:{}",
         blake3::Hash::from_bytes(lib.digest().unwrap()).to_hex()
     );
     assert_eq!(printed["digest"], digest);
+    assert_eq!(meta.tool_version, id.text);
+    // The diagnostics of a successful build reach the events: the fit summary note.
+    assert!(stderr.contains("LB0043"), "{stderr}");
     // The same inputs give the same file identity.
     let again = dir.path().join("again.sclib");
-    assert_eq!(build(&again)["digest"], printed["digest"]);
+    assert_eq!(build(&again, &id).0["digest"], printed["digest"]);
     assert!(std::fs::read(&again).unwrap() == std::fs::read(&out).unwrap());
+    // Another tool version gives another input hash and the same identity.
+    let other = BuildId::from_parts("0.0.0", Some("fedcba9876543210"), false);
+    let (second, _) = build(&dir.path().join("other.sclib"), &other);
+    assert_ne!(second["input_hash"], printed["input_hash"]);
+    assert_eq!(second["digest"], printed["digest"]);
 }

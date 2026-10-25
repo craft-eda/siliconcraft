@@ -42,13 +42,23 @@ impl LibFitKnobs {
 
 #[cfg(test)]
 mod tests {
-    use sc_api::knob::Knobs;
+    use sc_api::knob::{KnobValues, Knobs};
 
     use super::*;
 
     #[test]
     fn lib_fit_defaults_match() {
         assert_eq!(LibFitKnobs::default().fit_knobs(), FitKnobs::default());
+    }
+
+    #[test]
+    fn registry_defaults_match() {
+        let mut v = KnobValues::new();
+        for d in LibFitKnobs::defs() {
+            v.insert(d.name, d.default);
+        }
+        let k = LibFitKnobs::from_values(&v).unwrap();
+        assert_eq!(k.fit_knobs(), FitKnobs::default());
     }
 
     #[test]
