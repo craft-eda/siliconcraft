@@ -187,15 +187,27 @@ impl CheckpointStore {
     /// # Errors
     /// `IO0002` if the folder cannot be created.
     pub fn temp(build: &BuildId) -> Result<CheckpointStore, Diagnostic> {
+        CheckpointStore::temp_resuming(build, None, false)
+    }
+
+    /// Like [`CheckpointStore::temp`], but reads the inputs it did not write from the run
+    /// directory `input`, and treats a checkpoint of another build as an error if `hermetic`.
+    ///
+    /// # Errors
+    /// `IO0002` if the folder cannot be created.
+    pub fn temp_resuming(
+        build: &BuildId,
+        input: Option<PathBuf>,
+        hermetic: bool,
+    ) -> Result<CheckpointStore, Diagnostic> {
         let dir = tempfile::tempdir()
             .map_err(|e| io_error("create", Path::new("a temporary folder"), &e))?;
         let run = RunDir::create(&dir.path().join("run"))?;
-        let mut store = CheckpointStore::new(&run, None, build, false);
-        store = CheckpointStore {
+        let store = CheckpointStore::new(&run, input, build, hermetic);
+        Ok(CheckpointStore {
             _held_temp: Some(dir),
             ..store
-        };
-        Ok(store)
+        })
     }
 }
 

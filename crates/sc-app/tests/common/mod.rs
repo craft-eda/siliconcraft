@@ -47,8 +47,25 @@ const CODES: &[CodeInfo] = &[
     },
 ];
 
+sc_api::knobs! {
+    /// A semantic knob that only `t.level` declares.
+    pub struct TstKnobs in "tst" {
+        /// A level.
+        level: i64 = 1, range(0, 100), proposed, stable, semantic;
+    }
+}
+
+sc_api::knobs! {
+    /// A semantic knob that `t.grow` declares, so it is on the chain of the main flow.
+    pub struct ChnKnobs in "chn" {
+        /// A depth.
+        depth: i64 = 1, range(0, 100), proposed, stable, semantic;
+    }
+}
+
 fn meta(
     id: &'static str,
+    knobs: &'static [&'static str],
     requires: &'static [Fact],
     provides: &'static [Fact],
     inputs: &'static [&'static str],
@@ -60,7 +77,7 @@ fn meta(
         undoable: false,
         cancellable: false,
         stability: Stability::Experimental,
-        knobs: &[],
+        knobs,
         inputs,
         outputs: &[],
         requires,
@@ -83,7 +100,7 @@ impl Command<Ctx> for Grow {
     type Output = u32;
 
     fn meta(&self) -> CommandMeta {
-        meta("t.grow", &[], &[Fact::Netlist], &[])
+        meta("t.grow", &["chn"], &[], &[Fact::Netlist], &[])
     }
 
     fn run(&self, ctx: &mut Ctx, p: GrowParams) -> Result<u32, Diagnostic> {
@@ -126,7 +143,7 @@ impl Command<Ctx> for Shuffle {
     type Output = u32;
 
     fn meta(&self) -> CommandMeta {
-        meta("t.shuffle", &[Fact::Netlist], &[Fact::Placed], &[])
+        meta("t.shuffle", &[], &[Fact::Netlist], &[Fact::Placed], &[])
     }
 
     fn run(&self, ctx: &mut Ctx, p: ShuffleParams) -> Result<u32, Diagnostic> {
@@ -171,7 +188,7 @@ impl Command<Ctx> for Read {
     type Output = u64;
 
     fn meta(&self) -> CommandMeta {
-        meta("t.read", &[], &[], &["path"])
+        meta("t.read", &[], &[], &[], &["path"])
     }
 
     fn run(&self, _: &mut Ctx, p: ReadParams) -> Result<u64, Diagnostic> {
@@ -194,11 +211,27 @@ impl Command<Ctx> for Charge {
     type Output = ();
 
     fn meta(&self) -> CommandMeta {
-        meta("t.charge", &[], &[], &[])
+        meta("t.charge", &[], &[], &[], &[])
     }
 
     fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
         ctx.env.job.charge(10)
+    }
+}
+
+/// Declares the knob namespace `tst` and does nothing.
+struct Level;
+
+impl Command<Ctx> for Level {
+    type Params = NoParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.level", &["tst"], &[], &[], &[])
+    }
+
+    fn run(&self, _: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+        Ok(())
     }
 }
 
@@ -210,7 +243,7 @@ impl Command<Ctx> for Panic {
     type Output = ();
 
     fn meta(&self) -> CommandMeta {
-        meta("t.panic", &[], &[], &[])
+        meta("t.panic", &[], &[], &[], &[])
     }
 
     fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
@@ -230,7 +263,7 @@ impl Command<Ctx> for Warn {
     type Output = ();
 
     fn meta(&self) -> CommandMeta {
-        meta("t.warn", &[], &[], &[])
+        meta("t.warn", &[], &[], &[], &[])
     }
 
     fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
@@ -250,12 +283,15 @@ pub fn registry() -> Arc<Registry> {
     r.add_codes(CODES);
     r.add_knobs(RunKnobs::defs());
     r.add_knobs(DiagKnobs::defs());
+    r.add_knobs(TstKnobs::defs());
+    r.add_knobs(ChnKnobs::defs());
     r.add(Box::new(Grow));
     r.add(Box::new(Shuffle));
     r.add(Box::new(Read));
     r.add(Box::new(Charge));
     r.add(Box::new(Panic));
     r.add(Box::new(Warn));
+    r.add(Box::new(Level));
     Arc::new(r.finish().unwrap())
 }
 

@@ -8,15 +8,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
+use sc_api::event::{Event, EventBody};
 use sc_api::json::canonical_bytes;
 use serde::Serialize;
 
+use crate::codes;
 use crate::config::{config_local, config_lock};
 use crate::flow::Flow;
+use crate::prepare::Prepared;
 use crate::prepare::{RunOptions, prepare};
 use crate::registry::Registry;
 use crate::rundir::RunDir;
-use crate::session::{RunReport, Session, contract_of, facts_text, hash_of};
+use crate::session::{
+    RunReport, Session, check_resume_facts, check_run_settings, finish_all, hash_of,
+};
 use crate::sink::jsonl::JsonlSink;
 #[cfg(feature = "parquet")]
 use crate::sink::parquet::ParquetSink;
@@ -31,8 +36,9 @@ pub struct Invocation {
     pub flow: Flow,
     /// The options: `from`, `to`, `--set`, hermetic mode and the build id.
     pub opts: RunOptions,
-    /// The run directory to claim. With `None` the run writes no files: its checkpoints go
-    /// to a temporary folder that is removed afterwards.
+    /// The run directory to claim. With `None` the run writes no run directory: its
+    /// checkpoints go to a temporary folder that is removed afterwards. The SARIF file and
+    /// the terminal output are still written if set.
     pub run_dir: Option<PathBuf>,
     /// The run directory of an earlier run to resume from. It is only read.
     pub input_run: Option<PathBuf>,
@@ -52,13 +58,12 @@ impl std::fmt::Debug for Invocation {
     }
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "the values written here hold only strings, numbers and maps with string keys"
+)]
 fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Diagnostic> {
-    let v = serde_json::to_value(value).map_err(|e| {
-        Diagnostic::error(
-            sc_api::diag::Code::new("API0002"),
-            format!("cannot serialise `{}`: {e}", path.display()),
-        )
-    })?;
+    let v = serde_json::to_value(value).expect("a lock file serialises to JSON");
     let mut bytes = canonical_bytes(&v);
     bytes.push(b'\n');
     std::fs::write(path, bytes).map_err(|e| io_error("write", path, &e))
@@ -66,93 +71,144 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Diagnostic> {
 
 /// Loads the input of the first selected step, if it has one, and checks that it records the
 /// facts the flow derives for that input step.
-fn start_input(
-    flow: &Flow,
-    inv: &Invocation,
-    p: &crate::prepare::Prepared,
-) -> Result<Option<Loaded>, Diagnostic> {
+fn start_input(inv: &Invocation, p: &Prepared) -> Result<Option<Loaded>, Diagnostic> {
+    let flow = &inv.flow;
     let Some(&first) = p.steps.first() else {
         return Ok(None);
     };
     let Some(j) = flow.steps[first].input else {
         return Ok(None);
     };
-    let input = &flow.steps[j].path;
     let loaded = load_input(
         inv.input_run.as_deref(),
-        input,
+        &flow.steps[j].path,
         hash_of(p, flow, j)?,
         &inv.opts.build,
         inv.opts.hermetic,
     )?;
-    let want = contract_of(p, flow, j)?;
-    if loaded.facts != want {
-        return Err(Diagnostic {
-            step: Some(input.as_str().to_owned()),
-            ..Diagnostic::error(
-                crate::codes::FACT_RESUME,
-                format!(
-                    "the input checkpoint of step `{}` records the facts [{}], but the flow \
-                     derives [{}]",
-                    input.as_str(),
-                    facts_text(loaded.facts),
-                    facts_text(want)
-                ),
-            )
-        });
-    }
+    check_resume_facts(p, flow, j, loaded.facts)?;
     Ok(Some(loaded))
+}
+
+/// The notes of a run start. They belong to no step, so their step is empty.
+fn start_notes(inv: &Invocation, resumed: bool) -> Vec<Event> {
+    let mut notes = Vec::new();
+    if inv.input_run.is_some() && !resumed {
+        notes.push(Diagnostic::note(
+            codes::INPUT_RUN_UNUSED,
+            "an input run was given, but the first selected step has no input step, so it is not read",
+        ));
+    }
+    if cfg!(not(feature = "parquet")) {
+        notes.push(Diagnostic::note(
+            codes::PARQUET_OFF,
+            "this build has no `parquet` feature, so `metrics.parquet` is not written",
+        ));
+    }
+    notes
+        .into_iter()
+        .zip(0..)
+        .map(|(d, seq)| Event {
+            step: String::new(),
+            body: EventBody::Diagnostic {
+                task: None,
+                seq,
+                diagnostic: Box::new(d),
+            },
+        })
+        .collect()
+}
+
+/// Creates the sinks of the run directory and the SARIF sink. If one cannot be created, the
+/// sinks already built are finished.
+fn file_sinks(
+    reg: &Registry,
+    inv: &Invocation,
+    run: Option<&RunDir>,
+    sinks: &mut Vec<Box<dyn Sink>>,
+) -> Result<(), Diagnostic> {
+    let built = (|| {
+        if let Some(run) = run {
+            sinks.push(Box::new(JsonlSink::create(&run.events())?));
+            #[cfg(feature = "parquet")]
+            sinks.push(Box::new(ParquetSink::create(&run.metrics())?));
+        }
+        if let Some(path) = &inv.sarif {
+            sinks.push(Box::new(SarifSink::create(
+                path,
+                reg.codes().cloned().collect(),
+                inv.opts.build.clone(),
+            )?));
+        }
+        Ok(())
+    })();
+    if built.is_err() {
+        let _ = finish_all(sinks);
+    }
+    built
 }
 
 /// Runs a flow.
 ///
-/// The steps are checked and the resume input, if any, is loaded and checked before the run
-/// directory is claimed. A run that resumes always writes a new run directory and never
-/// writes the input run.
+/// Everything that can fail before a step runs is checked before the run directory is
+/// claimed: the flow, the resume input and its facts, `config.lock` and `run.threads`. A run
+/// that resumes always writes a new run directory and never writes the input run.
 ///
 /// # Errors
 /// The errors of [`prepare`]; `APP0601` if the input run or its checkpoint is missing,
 /// `APP0602` if it was written for other knobs, params or input files, `APP0603` under
-/// `--hermetic` for another build, and `APP0704` if it records other facts than the flow
-/// derives (all of these before any file is created); `APP0501` if the run directory is in
-/// use; `IO0002` if a file cannot be written. A failing step is no error: it shows in the
-/// report.
+/// `--hermetic` for another build, `APP0704` if it records other facts than the flow
+/// derives, and `KRN0005` for a bad `run.threads` (all of these before any file is
+/// created); `APP0501` if the run directory is in use; `IO0002` if a file cannot be
+/// written. A failing step is no error: it shows in the report.
 #[allow(
     clippy::needless_pass_by_value,
     reason = "the signature takes the registry by value as the plan fixes"
 )]
 pub fn execute(reg: Arc<Registry>, mut inv: Invocation) -> Result<RunReport, Diagnostic> {
     let p = prepare(&reg, &inv.flow, &inv.opts)?;
-    let start = start_input(&inv.flow, &inv, &p)?;
+    let start = start_input(&inv, &p)?;
+    check_run_settings(&p)?;
+    let lock = config_lock(&reg, &inv.flow, &p.steps, &p.res, &p.hashes, &p.identity)?;
+    let store = match &inv.run_dir {
+        Some(_) => None,
+        None => Some(CheckpointStore::temp_resuming(
+            &inv.opts.build,
+            inv.input_run.clone(),
+            inv.opts.hermetic,
+        )?),
+    };
     let mut session = Session::new(Arc::clone(&reg), inv.opts.build.clone())?;
     let mut sinks: Vec<Box<dyn Sink>> = Vec::new();
     if let Some((out, color)) = inv.terminal.take() {
         sinks.push(Box::new(TerminalSink::new(out, color)));
     }
-    if let Some(root) = &inv.run_dir {
-        let run = RunDir::create(root)?;
-        write_json(
-            &run.config_lock(),
-            &config_lock(&reg, &inv.flow, &p.steps, &p.res, &p.hashes, &p.identity)?,
-        )?;
+    let run = match &inv.run_dir {
+        Some(root) => Some(RunDir::create(root)?),
+        None => None,
+    };
+    if let Some(run) = &run {
+        write_json(&run.config_lock(), &lock)?;
         write_json(&run.config_local(), &config_local(&reg, &p.res))?;
-        sinks.push(Box::new(JsonlSink::create(&run.events())?));
-        #[cfg(feature = "parquet")]
-        sinks.push(Box::new(ParquetSink::create(&run.metrics())?));
         session = session.with_store(Box::new(CheckpointStore::new(
-            &run,
+            run,
             inv.input_run.clone(),
             &inv.opts.build,
             inv.opts.hermetic,
         )));
     }
-    if let Some(path) = &inv.sarif {
-        let codes = reg.codes().cloned().collect();
-        sinks.push(Box::new(SarifSink::create(
-            path,
-            codes,
-            inv.opts.build.clone(),
-        )?));
+    if let Some(store) = store {
+        session = session.with_store(Box::new(store));
+    }
+    file_sinks(&reg, &inv, run.as_ref(), &mut sinks)?;
+    let notes = start_notes(&inv, start.is_some());
+    if !notes.is_empty() {
+        for s in &mut sinks {
+            if let Err(e) = s.events(&notes) {
+                let _ = finish_all(&mut sinks);
+                return Err(e);
+            }
+        }
     }
     session.run_prepared(&inv.flow, &p, &inv.opts, start, &mut sinks)
 }

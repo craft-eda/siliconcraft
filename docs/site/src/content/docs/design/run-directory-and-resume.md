@@ -4,7 +4,7 @@ title: Run directory and resume
 
 ## Decision
 
-A run owns a fresh run directory. It claims the directory with `create_dir`, so two runs cannot share one (`APP0501`). The directory holds `config.lock`, `config.local`, `events.jsonl`, `metrics.parquet`, `checkpoints/` with one file per selected step, and `report/`.
+A run owns a fresh run directory. It claims the directory with `create_dir`, so two runs cannot share one (`APP0501`). The directory holds `config.lock`, `config.local`, `events.jsonl`, `metrics.parquet` (only in a build with the `parquet` feature, which is on by default; without it the run says so in a note, `APP0503`), `checkpoints/` with one file per selected step, and `report/`.
 
 The step store writes owned checkpoints only in the run directory and maps only files it wrote. Every other checkpoint is copied before it is mapped, so changing or truncating the source later cannot fault the loaded design.
 
@@ -13,7 +13,10 @@ A resumed run (`--from`) loads its input once, before it claims its own director
 1. `prepare` checks the flow and computes the step hashes and the facts.
 2. The input checkpoint of the first selected step is loaded from the input run. A missing run or file is `APP0601`. A checkpoint with another hash is `APP0602`: a knob, a param, an input file or the step path changed. A checkpoint from another build is a note, and an error under `--hermetic` (`APP0603`).
 3. The facts recorded in that checkpoint must equal the facts the flow derives from its root, otherwise `APP0704`.
-4. Only then does the run claim its directory, write the lock files, create the sinks and start.
+4. `config.lock` is built and `run.threads` is checked.
+5. Only then does the run claim its directory, write the lock files, create the sinks and start. If a sink cannot be created, the sinks already built are finished.
+
+A run without a run directory keeps its checkpoints in a temporary folder and still reads the input run. An input run that the run does not read is a note (`APP0502`).
 
 Every check that can fail before a step runs fails before the directory exists, so a refused resume leaves nothing on disk. A resumed run always writes a new run directory. It never writes the input run.
 

@@ -10,18 +10,33 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use common::{flow_of, main_flow, opts, registry};
 use sc_api::diag::Diagnostic;
 use sc_api::event::StepStatus;
 use sc_api::fact::FactSet;
+use sc_app::BuildId;
 use sc_app::flow::Flow;
+use sc_app::prepare::RunOptions;
 use sc_app::run::{Invocation, execute};
 use sc_app::session::RunReport;
 use sc_db::Db;
 use sc_db::checkpoint::{self, Reader};
 
 const STEPS: [&str; 5] = ["grow", "shuffle", "side", "off", "tail"];
+
+/// The steps `--from S` selects: `S` and every step whose input chain reaches it.
+fn selected(from: &str) -> &'static [&'static str] {
+    match from {
+        "grow" => &["grow", "shuffle", "side", "off", "tail"],
+        "shuffle" => &["shuffle"],
+        "side" => &["side", "off", "tail"],
+        "off" => &["off", "tail"],
+        "tail" => &["tail"],
+        other => panic!("unknown step {other}"),
+    }
+}
 
 struct Case {
     root: tempfile::TempDir,
@@ -46,9 +61,20 @@ impl Case {
         from: Option<&str>,
         input: Option<&str>,
     ) -> Result<RunReport, Diagnostic> {
+        self.go_with(name, flow, input, |o| o.from = from.map(str::to_owned))
+    }
+
+    /// Like [`Case::go`], with the options changed by `change`.
+    fn go_with(
+        &self,
+        name: &str,
+        flow: &str,
+        input: Option<&str>,
+        change: impl FnOnce(&mut RunOptions),
+    ) -> Result<RunReport, Diagnostic> {
         let reg = registry();
         let mut o = opts();
-        o.from = from.map(str::to_owned);
+        change(&mut o);
         execute(
             reg.clone(),
             Invocation {
@@ -60,6 +86,47 @@ impl Case {
                 terminal: None,
             },
         )
+    }
+
+    /// Runs `flow` without a run directory and returns the report and the terminal text.
+    fn go_temp(
+        &self,
+        flow: &str,
+        from: Option<&str>,
+        input: Option<&str>,
+    ) -> (Result<RunReport, Diagnostic>, String) {
+        let reg = registry();
+        let mut o = opts();
+        o.from = from.map(str::to_owned);
+        let buf = Buf::default();
+        let r = execute(
+            reg.clone(),
+            Invocation {
+                flow: Flow::parse(flow, "flow.toml", &reg).unwrap(),
+                opts: o,
+                run_dir: None,
+                input_run: input.map(|i| self.dir(i)),
+                sarif: None,
+                terminal: Some((Box::new(buf.clone()), false)),
+            },
+        );
+        let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        (r, text)
+    }
+}
+
+/// A writer that shares its bytes, so the test can read the terminal output.
+#[derive(Clone, Default)]
+struct Buf(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Buf {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -162,7 +229,8 @@ fn resume_from_every_step() {
         let input = (s != "grow").then_some("a");
         let r = c.go(&name, &flow, Some(s), input).unwrap();
         assert!(r.ok, "{s}: {r:?}");
-        assert_eq!(r.steps[0].0, s);
+        let got: Vec<_> = r.steps.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(got, selected(s), "{s}");
         let b = c.dir(&name);
         let (b_ckpt, b_ev) = (checkpoints(&b), events(&b));
         #[cfg(feature = "parquet")]
@@ -180,26 +248,67 @@ fn resume_from_every_step() {
     }
 }
 
+/// The main flow plus a step `lvl` on its own branch that declares the knob `tst.level`.
+fn level_flow(knobs: &str) -> String {
+    format!(
+        "{}\n[[step]]\npath = \"lvl\"\ncommand = \"t.level\"\nafter = \"grow\"\n",
+        main_flow(knobs)
+    )
+}
+
 #[test]
 fn resume_refuses_changed_knob() {
     let c = Case::new();
-    c.go("a", &main_flow(""), None, None).unwrap();
+    c.go("a", &level_flow(""), None, None).unwrap();
     let e = c
-        .go("b", &main_flow("run.seed = 7"), Some("shuffle"), Some("a"))
+        .go("b", &level_flow("run.seed = 7"), Some("shuffle"), Some("a"))
         .unwrap_err();
     assert_eq!(e.code.as_str(), "APP0602");
     assert!(!c.dir("b").exists());
-    // A knob that does not change results, and a later step, resume fine.
+    // A semantic knob on the chain, and the policy knobs, are part of the hash.
+    for (i, knobs) in ["chn.depth = 3", "diag.deny_warnings = true"]
+        .into_iter()
+        .enumerate()
+    {
+        let name = format!("r{i}");
+        let e = c
+            .go(&name, &level_flow(knobs), Some("shuffle"), Some("a"))
+            .unwrap_err();
+        assert_eq!(e.code.as_str(), "APP0602", "{knobs}");
+        assert!(!c.dir(&name).exists(), "{knobs}");
+    }
+    // A changed param upstream of the input refuses too.
+    let grown = level_flow("").replace("n = 70000", "n = 70001");
+    let e = c.go("p", &grown, Some("shuffle"), Some("a")).unwrap_err();
+    assert_eq!(e.code.as_str(), "APP0602");
+    assert!(!c.dir("p").exists());
+}
+
+#[test]
+fn resume_accepts_unrelated_changes() {
+    let c = Case::new();
+    c.go("a", &level_flow(""), None, None).unwrap();
+    // A semantic knob that only a command off the chain declares.
     let r = c
         .go(
-            "c",
-            &main_flow("run.threads = 4\nrun.work_budget = 1000000000"),
+            "lvl",
+            &level_flow("tst.level = 5"),
             Some("shuffle"),
             Some("a"),
         )
         .unwrap();
     assert!(r.ok);
-    let later = main_flow("").replace("iters = 1", "iters = 2");
+    // Knobs that do not change results, and a later step's param.
+    let r = c
+        .go(
+            "c",
+            &level_flow("run.threads = 4\nrun.work_budget = 1000000000"),
+            Some("shuffle"),
+            Some("a"),
+        )
+        .unwrap();
+    assert!(r.ok);
+    let later = level_flow("").replace("iters = 1", "iters = 2");
     assert!(c.go("d", &later, Some("tail"), Some("a")).unwrap().ok);
 }
 
@@ -337,4 +446,101 @@ fn run_dir_contents() {
     assert_eq!(names, want);
     let log: serde_json::Value = serde_json::from_slice(&std::fs::read(sarif).unwrap()).unwrap();
     assert_eq!(log["version"], "2.1.0");
+}
+
+#[test]
+fn pre_claim_errors_create_no_run_dir() {
+    let c = Case::new();
+    let flow = main_flow("");
+    c.go("a", &flow, None, None).unwrap();
+    let e = c.go("b", &flow, Some("nope"), Some("a")).unwrap_err();
+    assert_eq!(e.code.as_str(), "APP0107");
+    assert!(!c.dir("b").exists());
+    // `a` was written by another build, which `--hermetic` refuses.
+    let other = BuildId::from_parts("0.0.0", Some("fedcba9876543210"), false);
+    c.go_with("o", &flow, None, |o| o.build = other).unwrap();
+    let e = c
+        .go_with("h", &flow, Some("o"), |o| {
+            o.from = Some("shuffle".to_owned());
+            o.hermetic = true;
+        })
+        .unwrap_err();
+    assert_eq!(e.code.as_str(), "APP0603");
+    assert!(!c.dir("h").exists());
+    // Without `--hermetic` the same resume works and says so.
+    let r = c.go("n", &flow, Some("shuffle"), Some("o")).unwrap();
+    assert!(r.ok);
+    // A bad thread count is refused before the claim.
+    let e = c
+        .go("t", &main_flow("run.threads = 5000"), None, None)
+        .unwrap_err();
+    assert!(!c.dir("t").exists(), "{}", e.code.as_str());
+}
+
+#[test]
+fn run_without_run_dir() {
+    let c = Case::new();
+    let flow = main_flow("");
+    c.go("a", &flow, None, None).unwrap();
+    // A full run needs no input run.
+    let (r, _) = c.go_temp(&flow, None, None);
+    assert!(r.unwrap().ok);
+    // A resume reads the input run.
+    let (r, _) = c.go_temp(&flow, Some("shuffle"), Some("a"));
+    assert!(r.unwrap().ok);
+    let (r, _) = c.go_temp(&flow, Some("shuffle"), None);
+    assert_eq!(r.unwrap_err().code.as_str(), "APP0601");
+}
+
+#[test]
+fn failed_resumed_step_restores_its_input() {
+    let c = Case::new();
+    let flow = format!(
+        "{}\n[[step]]\npath = \"boom\"\ncommand = \"t.panic\"\nafter = \"shuffle\"\n",
+        main_flow("")
+    );
+    let a = c.go("a", &flow, None, None).unwrap();
+    assert!(!a.ok);
+    let (r, text) = c.go_temp(&flow, Some("boom"), Some("a"));
+    let r = r.unwrap();
+    assert!(!r.ok);
+    assert!(text.contains("KRN0004"), "{text}");
+    // The input of `boom` was loaded again from the input run, so no load error follows.
+    assert!(!text.contains("APP06"), "{text}");
+}
+
+#[test]
+fn unused_input_run_is_a_note() {
+    let c = Case::new();
+    let flow = main_flow("");
+    c.go("a", &flow, None, None).unwrap();
+    c.go("b", &flow, None, Some("a")).unwrap();
+    assert!(
+        String::from_utf8(read(&c.dir("b"), "events.jsonl"))
+            .unwrap()
+            .contains("APP0502")
+    );
+    c.go("c", &flow, Some("shuffle"), Some("a")).unwrap();
+    assert!(
+        !String::from_utf8(read(&c.dir("c"), "events.jsonl"))
+            .unwrap()
+            .contains("APP0502")
+    );
+    assert!(
+        !String::from_utf8(read(&c.dir("a"), "events.jsonl"))
+            .unwrap()
+            .contains("APP0502")
+    );
+}
+
+#[cfg(not(feature = "parquet"))]
+#[test]
+fn missing_parquet_feature_is_a_note() {
+    let c = Case::new();
+    c.go("a", &main_flow(""), None, None).unwrap();
+    assert!(
+        String::from_utf8(read(&c.dir("a"), "events.jsonl"))
+            .unwrap()
+            .contains("APP0503")
+    );
 }

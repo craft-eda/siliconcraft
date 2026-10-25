@@ -86,6 +86,14 @@ pub(crate) const PYTHON_FRONT_END: Code = Code::new("APP0404");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::new("APP0501");
+/// An input run was given but the run does not read it.
+pub(crate) const INPUT_RUN_UNUSED: Code = Code::new("APP0502");
+/// The run does not write `metrics.parquet` because the `parquet` feature is off.
+#[cfg_attr(
+    feature = "parquet",
+    allow(dead_code, reason = "used only without the `parquet` feature")
+)]
+pub(crate) const PARQUET_OFF: Code = Code::new("APP0503");
 
 /// A step input has no stored checkpoint.
 pub(crate) const STORE_MISSING: Code = Code::new("APP0601");
@@ -113,6 +121,16 @@ pub const CODES: &[CodeInfo] = &[
         code: RUN_DIR_IN_USE,
         summary: "run directory is in use",
         explanation: "The run directory is not empty, or another run claimed it first. A run writes only into a new or empty directory. Use another directory or remove the old one. A directory or file that cannot be created or written is `IO0002`. Severity: error.",
+    },
+    CodeInfo {
+        code: INPUT_RUN_UNUSED,
+        summary: "the input run is not used",
+        explanation: "An input run was given, but the run does not read it: no `--from` was given, or the first selected step is the root of the flow and works on an empty design. The input run is ignored and is not changed. Remove the input run or select a later first step. Severity: note.",
+    },
+    CodeInfo {
+        code: PARQUET_OFF,
+        summary: "metrics.parquet is not written",
+        explanation: "This build was made without the `parquet` feature, so the run directory has no `metrics.parquet`. Events, checkpoints and lock files are written as usual. Build with the default features to get the file. Severity: note.",
     },
     CodeInfo {
         code: STORE_MISSING,

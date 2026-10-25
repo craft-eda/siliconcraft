@@ -518,8 +518,10 @@ pub struct ConfigLocal {
 /// Builds `config.lock` for the selected `steps`. Disabled steps are left out.
 ///
 /// # Errors
-/// `APP0304` if a selected enabled step has no hash in `hashes`, `API0002` if the lock
-/// cannot be turned into JSON (a bug).
+/// `APP0304` if a selected enabled step has no hash in `hashes`.
+///
+/// # Panics
+/// Never: the lock holds only strings, numbers and maps with string keys.
 pub fn config_lock(
     reg: &Registry,
     flow: &Flow,
@@ -563,12 +565,11 @@ pub fn config_lock(
             },
         );
     }
-    let value = serde_json::to_value(&lock).map_err(|e| {
-        Diagnostic::error(
-            sc_api::diag::Code::new("API0002"),
-            format!("cannot serialise config.lock: {e}"),
-        )
-    })?;
+    #[allow(
+        clippy::expect_used,
+        reason = "the lock holds only strings, numbers and maps with string keys"
+    )]
+    let value = serde_json::to_value(&lock).expect("config.lock serialises to JSON");
     lock.hash = blake3_text(&canonical_bytes(&value));
     Ok(lock)
 }

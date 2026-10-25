@@ -108,7 +108,7 @@ impl StepCx {
 }
 
 /// Calls `finish` on every sink and returns the first error.
-fn finish_all(sinks: &mut [Box<dyn Sink>]) -> Result<(), Diagnostic> {
+pub(crate) fn finish_all(sinks: &mut [Box<dyn Sink>]) -> Result<(), Diagnostic> {
     let mut first = Ok(());
     for s in sinks.iter_mut() {
         if let Err(e) = s.finish()
@@ -120,7 +120,7 @@ fn finish_all(sinks: &mut [Box<dyn Sink>]) -> Result<(), Diagnostic> {
     first
 }
 
-pub(crate) fn facts_text(f: FactSet) -> String {
+fn facts_text(f: FactSet) -> String {
     let names: Vec<_> = f.iter().map(sc_api::fact::Fact::name).collect();
     if names.is_empty() {
         "none".to_owned()
@@ -130,7 +130,7 @@ pub(crate) fn facts_text(f: FactSet) -> String {
 }
 
 /// The facts the contracts derive after step `j`.
-pub(crate) fn contract_of(p: &Prepared, flow: &Flow, j: usize) -> Result<FactSet, Diagnostic> {
+fn contract_of(p: &Prepared, flow: &Flow, j: usize) -> Result<FactSet, Diagnostic> {
     p.contracts.out.get(j).copied().flatten().ok_or_else(|| {
         Diagnostic::error(
             codes::CONTRACT_MISSING,
@@ -156,6 +156,45 @@ pub(crate) fn hash_of(
             ),
         )
     })
+}
+
+/// Checks that the facts recorded in the resume input of input step `j` equal the facts the
+/// flow derives for it.
+///
+/// # Errors
+/// `APP0704` naming the input step and both fact sets.
+pub(crate) fn check_resume_facts(
+    p: &Prepared,
+    flow: &Flow,
+    j: usize,
+    recorded: FactSet,
+) -> Result<(), Diagnostic> {
+    let want = contract_of(p, flow, j)?;
+    if recorded == want {
+        return Ok(());
+    }
+    let input = flow.steps[j].path.as_str();
+    Err(Diagnostic {
+        step: Some(input.to_owned()),
+        ..Diagnostic::error(
+            codes::FACT_RESUME,
+            format!(
+                "the input checkpoint of step `{input}` records the facts [{}], \
+                 but the flow derives [{}]",
+                facts_text(recorded),
+                facts_text(want)
+            ),
+        )
+    })
+}
+
+/// Checks the run-scoped settings (`run.threads`) that `run_prepared` needs, so that a bad
+/// value fails before a run directory exists.
+///
+/// # Errors
+/// `KRN0005` for a bad `run.threads`.
+pub(crate) fn check_run_settings(p: &Prepared) -> Result<(), Diagnostic> {
+    RunCx::new(p.res.global(), false).map(drop)
 }
 
 fn run_command(
@@ -379,22 +418,7 @@ impl Session {
                     )
                 });
             };
-            let want = contract_of(p, flow, j)?;
-            if l.facts != want {
-                let input = flow.steps[j].path.as_str();
-                return Err(Diagnostic {
-                    step: Some(input.to_owned()),
-                    ..Diagnostic::error(
-                        codes::FACT_RESUME,
-                        format!(
-                            "the input checkpoint of step `{input}` records the facts [{}], \
-                             but the flow derives [{}]",
-                            facts_text(l.facts),
-                            facts_text(want)
-                        ),
-                    )
-                });
-            }
+            check_resume_facts(p, flow, j, l.facts)?;
         }
         let cx = RunCx::new(p.res.global(), opts.hermetic)?;
         let mut report = RunReport {
