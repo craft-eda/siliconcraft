@@ -15,8 +15,9 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Backend | An implementation of a kernel for one execution target: `cpu` (Rust reference), `cxx` (C/C++ via FFI), `gpu` or `tt` (Tenstorrent TT-Metalium). | `kernel::Backend` |
 | Bit IR | The bit-level generic logic representation: AIG/XAG logic plus generic sequential elements (flop, latch, clock gate). | `synth::bit` |
 | Cell family | Library cells with the same logic function and pin map that differ in drive strength or threshold voltage. Sizing moves a cell within its family. Cells that can swap in place without moving also share a footprint class. | `db::lib::Family` |
-| Checkpoint | A canonical, hashed, versioned serialisation of the design database at one epoch. | `db::Checkpoint` |
-| Chunk | A fixed-size column block of 64 Ki rows, shared between snapshots behind `Arc`. Chunks are internal to columns. | `db::Column` |
+| Checkpoint | A canonical, hashed, versioned serialisation of the design database at one epoch. | `db::checkpoint` |
+| Checkpoint hash | The input hash of a checkpoint over its input checkpoint hash, the step's command and step path, the schema version and the step's resolved semantic knobs, but not the tool version. | `db::checkpoint::CheckpointHash` |
+| Chunk | A fixed-size column block of 64 Ki rows, shared between snapshots behind `Arc`. Chunks are internal to columns. A checkpoint stores and hashes each chunk separately. | `db::Column` |
 | Command | A registered operation with typed parameters and output. It is either a query (read-only) or a mutation (one journal group). | `api::Command` |
 | Compiled library | The immutable binary library produced by `sc lib build` from Liberty and LEF, identified by an input hash. Any change to lib-build output bytes requires a format-version bump. File extension `.sclib`. | `db::lib` |
 | `config.local` | The non-semantic knob values of a run. Not hashed. | |
@@ -45,12 +46,14 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Library set | The compiled libraries a design uses, per corner: `{corner → [library hash]}`. | `db::LibSet` |
 | Live attach | Connecting a GUI to a running headless session to follow snapshots and event streams without blocking the engine. | `rpc` |
 | Machine class | A set of machines that run with the same identity tuple. | |
+| Manifest | The table at the end of a checkpoint that lists every section with one blake3 hash per chunk, and whose own hash in the header identifies the checkpoint content. | `db::checkpoint::Manifest` |
 | Metric | A named numeric value recorded per step or per iteration in `metrics.parquet`. | `app::metrics` |
 | Non-semantic knob | A knob that cannot change results (threads, budgets, UI, tracing). Stored in `config.local`, never hashed. | |
 | Registry | The single table of all commands (interface in `api`, the table in `app`), from which the CLI, Python bindings, RPC/MCP tools, GUI menus and docs are generated. | `app::Registry` |
 | Resident view | A view kept in device memory across iterations and updated from dirty sets. | `kernel::Resident` |
 | Retention budget | The memory limit shared by held epochs and undo history. It evicts only unpinned epochs and undo history; pinned epochs are never freed, and exceeding the limit because of pins gives a diagnostic. | |
 | Run directory | The output directory of one run: `config.lock`, `config.local`, `checkpoints/`, `events.jsonl`, `metrics.parquet`, `report/`. Profiling traces go next to it, not inside. | |
+| Section | One column stored in a checkpoint as an aligned little-endian plain array. | `db::checkpoint::SectionEntry` |
 | Semantic knob | A knob that can change results. Recorded in `config.lock` and in the checkpoint hash. | |
 | Session | An open design with its single writer, its snapshots and its job system. | `app::Session` |
 | Snapshot | An immutable, consistent read view of the database at one epoch. | `db::Snapshot` |
