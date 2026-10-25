@@ -221,6 +221,9 @@ impl<'a> Txn<'a> {
 
     /// Replaces the placement columns of all instances at once.
     ///
+    /// Values in rows of dead instances are ignored: they are neither checked nor
+    /// compared, and readers must not use them.
+    ///
     /// # Errors
     /// [`DbError::LengthMismatch`] when a column does not have one row per instance.
     pub fn replace_place_columns(

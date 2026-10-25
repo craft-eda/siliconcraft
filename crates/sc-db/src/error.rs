@@ -6,10 +6,10 @@ use sc_api::diag::{Code, Diagnostic, Location, ObjRef};
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
 pub enum DbError {
     /// The object was deleted.
-    #[error("{0:?} is deleted")]
+    #[error("{0} is deleted")]
     Dead(ObjRef),
     /// The object ID is past the end of its table.
-    #[error("{0:?} is out of range")]
+    #[error("{0} is out of range")]
     OutOfRange(ObjRef),
     /// A bulk column has the wrong number of rows.
     #[error("column has {got} rows, expected {expected}")]

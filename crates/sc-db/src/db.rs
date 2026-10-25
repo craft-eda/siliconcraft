@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, PoisonError, RwLock};
 
-use sc_core::id::NameId;
+use sc_core::id::{Epoch, NameId};
 use sc_core::names::NameInterner;
 
 use crate::column::Column;
@@ -10,11 +10,6 @@ use crate::design::Design;
 use crate::error::DbError;
 use crate::journal::{Dirty, Group};
 use crate::txn::Txn;
-
-/// The version number of a published design. Every commit, undo and redo publishes a new,
-/// strictly higher epoch, so an epoch never names two different contents.
-#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
-pub struct Epoch(pub u64);
 
 /// An immutable, consistent view of the design at one epoch. Holding it keeps its data alive.
 #[derive(Clone, Debug)]
@@ -258,7 +253,7 @@ mod tests {
     use proptest::prelude::*;
     use sc_api::diag::{Diagnostic, ObjRef};
     use sc_core::geom::{Orient, Point};
-    use sc_core::id::{InstId, ModuleId, NetId, PinId};
+    use sc_core::id::{GenId, InstId, ModuleId, NetId, PinId};
     use sc_core::names::NameLookup;
     use std::collections::HashSet;
 
@@ -284,7 +279,7 @@ mod tests {
     fn fingerprint(d: &Design) -> String {
         let v = |it: Vec<String>| it.join(",");
         format!(
-            "{} {} {} {} {} {} {} {} {} {}",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {}",
             v(d.insts.alive.iter().map(|a| format!("{a}")).collect()),
             v(d.insts.x.iter().map(|a| format!("{a}")).collect()),
             v(d.insts.y.iter().map(|a| format!("{a}")).collect()),
@@ -295,6 +290,10 @@ mod tests {
             v(d.pins.alive.iter().map(|a| format!("{a}")).collect()),
             v(d.modules.alive.iter().map(|a| format!("{a}")).collect()),
             v(d.insts.name.iter().map(|a| format!("{a:?}")).collect()),
+            v(d.insts.master.iter().map(|a| format!("{a:?}")).collect()),
+            v(d.pins.inst.iter().map(|a| format!("{a:?}")).collect()),
+            v(d.nets.parent.iter().map(|a| format!("{a:?}")).collect()),
+            v(d.names.iter().map(ToString::to_string).collect()),
         )
     }
 
@@ -598,6 +597,8 @@ mod tests {
         Delete(usize),
         Commit,
         Drop,
+        Undo,
+        Redo,
     }
 
     fn arb_r() -> impl Strategy<Value = R> {
@@ -612,7 +613,51 @@ mod tests {
             any::<usize>().prop_map(R::Delete),
             Just(R::Commit),
             Just(R::Drop),
+            Just(R::Undo),
+            Just(R::Redo),
         ]
+    }
+
+    /// A tag with what the object looked like when it was handed out.
+    #[derive(Clone, Debug)]
+    enum Tagged {
+        Module(GenId<ModuleId>, String),
+        Inst(GenId<InstId>, String, ModuleId),
+        Net(GenId<NetId>, String, ModuleId),
+        Pin(GenId<PinId>, String, InstId),
+    }
+
+    /// Each tag either resolves to the same object (same name and links) or errors.
+    fn check_tags(snap: &Snapshot, tags: &[Tagged]) -> Result<(), TestCaseError> {
+        let d = &snap.design;
+        for t in tags {
+            match t {
+                Tagged::Module(g, name) => {
+                    if let Ok(id) = snap.resolve_module(*g) {
+                        prop_assert_eq!(d.name(*d.modules.name.get(id.raw())), name);
+                    }
+                }
+                Tagged::Inst(g, name, parent) => {
+                    if let Ok(id) = snap.resolve_inst(*g) {
+                        prop_assert_eq!(d.name(*d.insts.name.get(id.raw())), name);
+                        prop_assert_eq!(*d.insts.parent.get(id.raw()), *parent);
+                    }
+                }
+                Tagged::Net(g, name, parent) => {
+                    if let Ok(id) = snap.resolve_net(*g) {
+                        prop_assert_eq!(d.name(*d.nets.name.get(id.raw())), name);
+                        prop_assert_eq!(*d.nets.parent.get(id.raw()), *parent);
+                    }
+                }
+                Tagged::Pin(g, port, inst) => {
+                    if let Ok(id) = snap.resolve_pin(*g) {
+                        prop_assert_eq!(d.name(*d.pins.port.get(id.raw())), port);
+                        prop_assert_eq!(*d.pins.inst.get(id.raw()), *inst);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     proptest! {
@@ -622,29 +667,49 @@ mod tests {
             let start = db.snapshot().design;
             let mut snaps: Vec<(Snapshot, String)> = Vec::new();
             let mut handed: HashSet<InstId> = HashSet::new();
+            let mut tags: Vec<Tagged> = Vec::new();
             let (mut mods, mut insts, mut nets, mut pins) = (vec![], vec![], vec![], vec![]);
             let mut pending: Vec<R> = Vec::new();
-            let mut groups = 0usize;
+            let mut serial = 0usize;
             for r in rs.iter().cloned().chain([R::Commit]) {
                 match r {
                     R::Commit | R::Drop => {
                         let commit = matches!(r, R::Commit);
+                        let generation = db.snapshot().design.generation;
                         let mut t = db.begin();
                         for p in pending.drain(..) {
+                            serial += 1;
                             match p {
-                                R::Module => mods.push(t.add_module("m")),
+                                R::Module => {
+                                    let name = format!("m{serial}");
+                                    let m = t.add_module(&name);
+                                    tags.push(Tagged::Module(GenId { id: m, generation }, name));
+                                    mods.push(m);
+                                }
                                 R::Inst(k) if !mods.is_empty() => {
                                     let m = mods[k % mods.len()];
-                                    if let Ok(i) = t.add_inst(&format!("i{k}"), m, M(m)) {
+                                    let name = format!("i{serial}");
+                                    if let Ok(i) = t.add_inst(&name, m, M(m)) {
                                         prop_assert!(handed.insert(i));
+                                        tags.push(Tagged::Inst(GenId { id: i, generation }, name, m));
                                         insts.push(i);
                                     }
                                 }
                                 R::Net(k) if !mods.is_empty() => {
-                                    if let Ok(n) = t.add_net("n", mods[k % mods.len()]) { nets.push(n); }
+                                    let m = mods[k % mods.len()];
+                                    let name = format!("n{serial}");
+                                    if let Ok(n) = t.add_net(&name, m) {
+                                        tags.push(Tagged::Net(GenId { id: n, generation }, name, m));
+                                        nets.push(n);
+                                    }
                                 }
                                 R::Pin(k) if !insts.is_empty() => {
-                                    if let Ok(p) = t.add_pin(insts[k % insts.len()], "p") { pins.push(p); }
+                                    let i = insts[k % insts.len()];
+                                    let name = format!("p{serial}");
+                                    if let Ok(p) = t.add_pin(i, &name) {
+                                        tags.push(Tagged::Pin(GenId { id: p, generation }, name, i));
+                                        pins.push(p);
+                                    }
                                 }
                                 R::Connect(a, b) if !pins.is_empty() => {
                                     let n = b.and_then(|b| (!nets.is_empty()).then(|| nets[b % nets.len()]));
@@ -661,29 +726,81 @@ mod tests {
                         }
                         if commit {
                             let _ = t.commit("g");
-                            groups += 1;
                             let s = db.snapshot();
                             let f = fingerprint(&s.design);
                             snaps.push((s, f));
                         }
                     }
+                    R::Undo => {
+                        let _ = db.undo();
+                    }
+                    R::Redo => {
+                        let _ = db.redo();
+                    }
                     other => pending.push(other),
                 }
+                check_tags(&db.snapshot(), &tags)?;
             }
             // Ids from a dropped Txn may name rows that never existed in a commit; the
             // lists above only guide random choices, errors are skipped.
             let end = db.snapshot().design;
-            for _ in 0..groups {
-                db.undo().unwrap();
+            let mut undone = 0;
+            while db.undo().is_ok() {
+                undone += 1;
+                check_tags(&db.snapshot(), &tags)?;
             }
             prop_assert!(db.snapshot().design.content_eq(&start));
-            for _ in 0..groups {
+            for _ in 0..undone {
                 db.redo().unwrap();
+                check_tags(&db.snapshot(), &tags)?;
             }
             prop_assert!(db.snapshot().design.content_eq(&end));
             for (s, f) in &snaps {
                 prop_assert_eq!(&fingerprint(&s.design), f);
             }
         }
+    }
+
+    #[test]
+    fn tags_after_compact_add_resolve() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let a = t.add_inst("a", top, M(top)).unwrap();
+        let b = t.add_inst("b", top, M(top)).unwrap();
+        let _ = t.commit("setup");
+        let snap = db.snapshot();
+        let (old_top, old_a, old_b) = (snap.tag(top), snap.tag(a), snap.tag(b));
+        let mut t = db.begin();
+        t.delete_inst(a).unwrap();
+        let _ = t.commit("delete");
+        let remap = db.compact().unwrap();
+        let mut t = db.begin();
+        let top2 = remap.modules[top.index()].unwrap();
+        let c = t.add_inst("c", top2, M(top2)).unwrap();
+        let _ = t.commit("add");
+        let snap = db.snapshot();
+        let stale = DbError::StaleId {
+            expected: 1,
+            got: 0,
+        };
+        assert_eq!(snap.resolve_module(old_top), Err(stale.clone()));
+        assert_eq!(snap.resolve_inst(old_a), Err(stale.clone()));
+        assert_eq!(snap.resolve_inst(old_b), Err(stale));
+        let new_b = remap.insts[b.index()].unwrap();
+        assert_eq!(snap.resolve_inst(snap.tag(new_b)), Ok(new_b));
+        assert_eq!(snap.resolve_inst(snap.tag(c)), Ok(c));
+        assert_eq!(snap.resolve_module(snap.tag(top2)), Ok(top2));
+        assert_ne!(c, new_b);
+    }
+
+    #[test]
+    fn errors_name_the_object() {
+        let e = DbError::Dead(ObjRef::Inst(InstId::new(1)));
+        assert_eq!(e.to_string(), "inst#1 is deleted");
+        let e = DbError::OutOfRange(ObjRef::Net(NetId::new(2)));
+        assert_eq!(e.to_string(), "net#2 is out of range");
+        assert_eq!(ObjRef::Module(ModuleId::new(0)).to_string(), "module#0");
+        assert_eq!(ObjRef::Pin(PinId::new(3)).to_string(), "pin#3");
     }
 }

@@ -1,7 +1,7 @@
 //! Generation-tagged IDs: tags that go stale when the design is compacted.
 
 use sc_api::diag::ObjRef;
-use sc_core::id::{GenId, InstId, NetId, PinId};
+use sc_core::id::{GenId, InstId, ModuleId, NetId, PinId};
 
 use crate::db::Snapshot;
 use crate::error::DbError;
@@ -25,6 +25,23 @@ impl Snapshot {
                 expected,
                 got: generation,
             })
+        }
+    }
+
+    /// The module a tag names.
+    ///
+    /// # Errors
+    /// [`DbError::StaleId`] when the generation differs, [`DbError::OutOfRange`] when the
+    /// row does not exist, [`DbError::Dead`] when it is a tombstone.
+    pub fn resolve_module(&self, g: GenId<ModuleId>) -> Result<ModuleId, DbError> {
+        self.check_gen(g.generation)?;
+        let t = &self.design.modules;
+        if g.id.raw() >= t.len() {
+            Err(DbError::OutOfRange(ObjRef::Module(g.id)))
+        } else if t.is_alive(g.id) {
+            Ok(g.id)
+        } else {
+            Err(DbError::Dead(ObjRef::Module(g.id)))
         }
     }
 

@@ -1,10 +1,9 @@
 //! The journal: operations of committed transactions, grouped for undo and redo.
 
 use sc_core::geom::{Dbu, Orient, Point};
-use sc_core::id::{InstId, ModuleId, NetId, PinId};
+use sc_core::id::{Epoch, InstId, ModuleId, NetId, PinId};
 
 use crate::column::Column;
-use crate::db::Epoch;
 use crate::design::Design;
 use crate::tables::{MasterRef, PlaceStatus};
 

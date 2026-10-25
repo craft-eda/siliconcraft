@@ -76,7 +76,8 @@ impl Design {
 
     /// Compares two designs by value.
     ///
-    /// Tables are compared column by column. Names are compared as text, and only for
+    /// Tables are compared column by column. Placement is compared for live instances
+    /// only. Names are compared as text, and only for
     /// rows that are live, so the name stores may differ in length and order.
     /// `generation` is not compared.
     #[must_use]
@@ -93,10 +94,10 @@ impl Design {
             && self.names_eq(other, &ai.name, &bi.name, |i| *ai.alive.get(i))
             && col_eq(&ai.parent, &bi.parent)
             && col_eq(&ai.master, &bi.master)
-            && col_eq(&ai.x, &bi.x)
-            && col_eq(&ai.y, &bi.y)
-            && col_eq(&ai.orient, &bi.orient)
-            && col_eq(&ai.status, &bi.status)
+            && col_eq_live(&ai.x, &bi.x, &ai.alive)
+            && col_eq_live(&ai.y, &bi.y, &ai.alive)
+            && col_eq_live(&ai.orient, &bi.orient, &ai.alive)
+            && col_eq_live(&ai.status, &bi.status, &ai.alive)
             && col_eq(&an.alive, &bn.alive)
             && self.names_eq(other, &an.name, &bn.name, |i| *an.alive.get(i))
             && col_eq(&an.parent, &bn.parent)
@@ -129,6 +130,12 @@ impl Design {
 /// True when both columns have the same length and equal values.
 fn col_eq<T: Clone + PartialEq>(a: &Column<T>, b: &Column<T>) -> bool {
     a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x == y)
+}
+
+/// Like [`col_eq`], but only rows where `alive` is true. The caller has already checked
+/// that the live flags of both sides are equal.
+fn col_eq_live<T: Clone + PartialEq>(a: &Column<T>, b: &Column<T>, alive: &Column<bool>) -> bool {
+    a.len() == b.len() && (0..a.len()).all(|i| !*alive.get(i) || a.get(i) == b.get(i))
 }
 
 #[cfg(test)]
@@ -208,6 +215,17 @@ mod tests {
         assert!(!d.content_eq(&c));
         c.insts.x.set(0, 0);
         assert!(d.content_eq(&c));
+    }
+
+    #[test]
+    fn content_eq_ignores_placement_of_dead_rows() {
+        let mut a = sample();
+        a.insts.kill(sc_core::id::InstId::new(1));
+        let mut b = a.clone();
+        b.insts.x.set(1, 99);
+        assert!(a.content_eq(&b));
+        b.insts.x.set(0, 99);
+        assert!(!a.content_eq(&b));
     }
 
     #[test]

@@ -56,21 +56,21 @@ impl ModuleTable {
     }
 
     /// Appends a live module.
-    pub fn push(&mut self, name: NameId) -> ModuleId {
+    pub(crate) fn push(&mut self, name: NameId) -> ModuleId {
         let id = ModuleId::new(self.name.push(name));
         self.alive.push(true);
         id
     }
 
     /// Appends a dead padding row.
-    pub fn push_tombstone(&mut self) -> ModuleId {
+    pub(crate) fn push_tombstone(&mut self) -> ModuleId {
         let id = self.push(PAD_NAME);
         self.kill(id);
         id
     }
 
     /// Marks a module dead.
-    pub fn kill(&mut self, id: ModuleId) {
+    pub(crate) fn kill(&mut self, id: ModuleId) {
         self.alive.set(id.raw(), false);
     }
 
@@ -116,7 +116,7 @@ impl InstTable {
     }
 
     /// Appends a live, unplaced instance at the origin with north orientation.
-    pub fn push(&mut self, name: NameId, parent: ModuleId, master: MasterRef) -> InstId {
+    pub(crate) fn push(&mut self, name: NameId, parent: ModuleId, master: MasterRef) -> InstId {
         let id = InstId::new(self.name.push(name));
         self.parent.push(parent);
         self.master.push(master);
@@ -129,7 +129,7 @@ impl InstTable {
     }
 
     /// Appends a dead padding row.
-    pub fn push_tombstone(&mut self) -> InstId {
+    pub(crate) fn push_tombstone(&mut self) -> InstId {
         let id = self.push(
             PAD_NAME,
             ModuleId::new(0),
@@ -140,7 +140,7 @@ impl InstTable {
     }
 
     /// Marks an instance dead.
-    pub fn kill(&mut self, id: InstId) {
+    pub(crate) fn kill(&mut self, id: InstId) {
         self.alive.set(id.raw(), false);
     }
 
@@ -151,7 +151,7 @@ impl InstTable {
     }
 
     /// Sets location, orientation and status.
-    pub fn place(&mut self, id: InstId, at: Point, orient: Orient, status: PlaceStatus) {
+    pub(crate) fn place(&mut self, id: InstId, at: Point, orient: Orient, status: PlaceStatus) {
         self.x.set(id.raw(), at.x);
         self.y.set(id.raw(), at.y);
         self.orient.set(id.raw(), orient);
@@ -184,7 +184,7 @@ impl NetTable {
     }
 
     /// Appends a live net.
-    pub fn push(&mut self, name: NameId, parent: ModuleId) -> NetId {
+    pub(crate) fn push(&mut self, name: NameId, parent: ModuleId) -> NetId {
         let id = NetId::new(self.name.push(name));
         self.parent.push(parent);
         self.alive.push(true);
@@ -192,14 +192,14 @@ impl NetTable {
     }
 
     /// Appends a dead padding row.
-    pub fn push_tombstone(&mut self) -> NetId {
+    pub(crate) fn push_tombstone(&mut self) -> NetId {
         let id = self.push(PAD_NAME, ModuleId::new(0));
         self.kill(id);
         id
     }
 
     /// Marks a net dead.
-    pub fn kill(&mut self, id: NetId) {
+    pub(crate) fn kill(&mut self, id: NetId) {
         self.alive.set(id.raw(), false);
     }
 
@@ -237,7 +237,7 @@ impl PinTable {
     }
 
     /// Appends a live pin.
-    pub fn push(&mut self, inst: InstId, port: NameId, net: Option<NetId>) -> PinId {
+    pub(crate) fn push(&mut self, inst: InstId, port: NameId, net: Option<NetId>) -> PinId {
         let id = PinId::new(self.inst.push(inst));
         self.port.push(port);
         self.net.push(net);
@@ -246,14 +246,14 @@ impl PinTable {
     }
 
     /// Appends a dead padding row.
-    pub fn push_tombstone(&mut self) -> PinId {
+    pub(crate) fn push_tombstone(&mut self) -> PinId {
         let id = self.push(InstId::new(0), PAD_NAME, None);
         self.kill(id);
         id
     }
 
     /// Marks a pin dead.
-    pub fn kill(&mut self, id: PinId) {
+    pub(crate) fn kill(&mut self, id: PinId) {
         self.alive.set(id.raw(), false);
     }
 

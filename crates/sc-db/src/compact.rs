@@ -11,6 +11,8 @@ use crate::tables::MasterRef;
 /// Where each row went. Indexed by old ID; `None` means the row was dropped.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Remap {
+    /// New ID of each old module.
+    pub modules: Vec<Option<ModuleId>>,
     /// New ID of each old instance.
     pub insts: Vec<Option<InstId>>,
     /// New ID of each old net.
@@ -122,6 +124,7 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
         );
     }
     let remap = Remap {
+        modules: mm.iter().map(|r| r.map(ModuleId::new)).collect(),
         insts: im.iter().map(|r| r.map(InstId::new)).collect(),
         nets: nm.iter().map(|r| r.map(NetId::new)).collect(),
         pins: pm.iter().map(|r| r.map(PinId::new)).collect(),
@@ -131,7 +134,8 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
 
 #[cfg(test)]
 mod tests {
-    use sc_core::id::{InstId, NetId, PinId};
+    use sc_api::diag::ObjRef;
+    use sc_core::id::{InstId, ModuleId, NetId, PinId};
     use sc_core::names::NameLookup;
 
     use crate::db::Db;
@@ -226,5 +230,39 @@ mod tests {
         let top = sc_core::id::ModuleId::new(0);
         let i = t.add_inst("d", top, MasterRef::Module(top)).unwrap();
         assert_eq!(i, InstId::new(2));
+    }
+
+    #[test]
+    fn modules_are_remapped_and_resolved() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let a = t.add_module("a");
+        let _ = t.commit("a");
+        db.undo().unwrap();
+        let mut t = db.begin();
+        let b = t.add_module("b");
+        let _ = t.commit("b");
+        assert_eq!(a, ModuleId::new(0));
+        assert_eq!(b, ModuleId::new(1));
+        let tag_a = db.snapshot().tag(a);
+        let tag_b = db.snapshot().tag(b);
+        let remap = db.compact().unwrap();
+        assert_eq!(remap.modules, vec![None, Some(ModuleId::new(0))]);
+        let snap = db.snapshot();
+        assert_eq!(
+            snap.resolve_module(tag_b),
+            Err(DbError::StaleId {
+                expected: 1,
+                got: 0
+            })
+        );
+        assert!(snap.resolve_module(tag_a).is_err());
+        let new_b = remap.modules[b.index()].unwrap();
+        assert_eq!(snap.resolve_module(snap.tag(new_b)), Ok(new_b));
+        assert_eq!(snap.design.name(*snap.design.modules.name.get(0)), "b");
+        assert_eq!(
+            snap.resolve_module(snap.tag(ModuleId::new(5))),
+            Err(DbError::OutOfRange(ObjRef::Module(ModuleId::new(5))))
+        );
     }
 }
