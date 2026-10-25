@@ -1,28 +1,197 @@
-//! Fitted delay model: `d = a + b * h` per timing arc and output edge.
+//! Fitted cell delay: `d = a + b*h + c*s + e*ln(s)` per timing arc and output edge.
 //!
-//! The model is the linear form of logical effort, `d = p + g * h` (Sutherland, Sproull and
-//! Harris, "Logical Effort: Designing Fast CMOS Circuits", 1999), with the process time
-//! constant folded in: `a` (ps) plays the role of `tau * p` and `b` (ps) of `tau * g`.
-//! `h = C_load / C_in`, with `C_in` the `cap_ff` of the arc's `from` pin.
+//! `h = C_load / C_in` is the gain, with `C_in` the `cap_ff` of the arc's `from` pin, and `s`
+//! is the input slew in ps. The model is the logical-effort line `d = p + g*h` (Sutherland,
+//! Sproull and Harris, "Logical Effort: Designing Fast CMOS Circuits", 1999) with `p` a
+//! function of the input slew. The output slew is the line `s_out = f + g*h`. The decision and
+//! its evidence are on the design page "Cell delay model".
 //!
-//! Outcomes, none of them silent:
+//! # Reference slew
+//!
+//! The slew samples are multiples of the reference slew `S_ref`. [`reference_slew_ps`] finds it
+//! as the fixed point of the smallest inverter driving 4 times its input capacitance (FO4):
+//! `s = mean(rise_transition(s, load), fall_transition(s, load))`. A library without an inverter
+//! that has both transition tables uses the median input-slew axis value of its delay tables,
+//! with warning `LB0031`. A fixed point that is not reached in 20 iterations is error `LB0032`.
+//!
+//! # Samples
+//!
+//! For each arc and edge, the gains `h_i = gain_min + gain_step*i` and the slews
+//! `s_j = S_ref * slew_lo * (slew_hi/slew_lo)^(j/(slew_samples-1))` give
+//! `gain_samples * slew_samples` points `(h_i*C_in, s_j)`. A point outside the table axes is
+//! clipped to them and counted in `clamped`. The delay at a point is the bilinear interpolation
+//! of the NLDM table.
+//!
+//! # Solver
+//!
+//! Least squares by Householder QR on unit-norm scaled columns, in f64. Samples run gain major
+//! and slew minor, and all sums run in that order, so the result is deterministic.
+//!
+//! # Guard
+//!
+//! If `c + e/s < 0` at either end of the table's slew axis, the arc edge is refitted without
+//! the log term (`LB0033`). A final fit with `b < 0`, or with `c < 0` and no log term, is kept
+//! and reported (`LB0034`). Slopes within `1e-9` of zero count as zero.
+//!
+//! # Outcomes, none of them silent
 //!
 //! - Both `cell_rise` and `cell_fall` have exactly one `LoadFf` axis and `C_in > 0`: the arc
 //!   gets a fit.
-//! - One load point only (`h` takes a single value): the fit is `b = 0`, `a = mean(d)`, and
-//!   the arc reports a folded `LB0009` warning.
-//! - `C_in <= 0` (zero input capacitance): no fit, folded `LB0010` warning.
+//! - Fewer than 2 distinct sampled loads: `b = 0` and a folded `LB0009` warning.
+//! - Fewer than 2 distinct sampled slews drop the slew terms, fewer than 3 the log term: folded
+//!   note `LB0036`.
+//! - A missing or unusable transition table: no output slew fit for that edge, folded note
+//!   `LB0035`.
+//! - `C_in <= 0`: no fit, folded `LB0010` warning.
 //! - A constant table, a table without a `LoadFf` axis, or a missing `cell_rise` or
-//!   `cell_fall`: no fit (`fit == None`) and a folded `LB0027` note that names the reason.
+//!   `cell_fall`: no fit and a folded `LB0027` note that names the reason.
 //! - Arc kinds other than `Combinational`, `RisingEdge`, `FallingEdge`, `ThreeStateEnable`,
 //!   `ThreeStateDisable`, `Clear` and `Preset` (checks, pulse width) are not fitted.
 //! - A fit with a non-finite value, or a malformed table, is `LB0007`.
 //! - An arc whose `from` pin index is out of range is `LB0025`.
 
-use sc_db::library::{Arc, ArcKind, Fit, FittedDelay, Master, Table, TableVar};
+use sc_api::diag::Diagnostic;
+use sc_db::library::{
+    Arc, ArcKind, Fit, FittedDelay, FnVar, Function, Library, Master, PinDirection, PinUse,
+    RefSlew, RefSlewSource, SlewFit, Table, TableVar,
+};
 
-use crate::codes::{LB0007, LB0009, LB0010, LB0025, LB0027};
+use crate::codes::{
+    LB0007, LB0009, LB0010, LB0025, LB0027, LB0029, LB0030, LB0031, LB0032, LB0033, LB0034, LB0035,
+    LB0036,
+};
 use crate::ctx::Ctx;
+
+/// The reference method name that goes into the knob bytes.
+const REFERENCE: &str = "fo4_smallest_inverter";
+
+/// Slopes above `-TOL` count as non-negative.
+const TOL: f64 = 1e-9;
+
+/// The knobs of the delay fit. All of them go into the input hash. Provenance: `measured`, see
+/// the design page "Cell delay model".
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FitKnobs {
+    /// The smallest sampled gain.
+    pub gain_min: f64,
+    /// The step between sampled gains.
+    pub gain_step: f64,
+    /// The number of sampled gains.
+    pub gain_samples: u32,
+    /// The smallest sampled slew, in multiples of the reference slew.
+    pub slew_lo: f64,
+    /// The largest sampled slew, in multiples of the reference slew.
+    pub slew_hi: f64,
+    /// The number of sampled slews, log spaced from `slew_lo` to `slew_hi`.
+    pub slew_samples: u32,
+    /// Whether the fit has the `ln(s)` term.
+    pub log_term: bool,
+}
+
+impl Default for FitKnobs {
+    fn default() -> Self {
+        Self {
+            gain_min: 0.5,
+            gain_step: 0.25,
+            gain_samples: 16,
+            slew_lo: 0.25,
+            slew_hi: 8.0,
+            slew_samples: 7,
+            log_term: true,
+        }
+    }
+}
+
+impl FitKnobs {
+    /// The knob bytes that go into the input hash: the bits of `gain_min` and `gain_step` as
+    /// little-endian `u64`, `gain_samples` as a little-endian `u32`, the bits of `slew_lo` and
+    /// `slew_hi`, `slew_samples`, `log_term` as one byte, then the reference method name with a
+    /// one-byte length.
+    #[must_use]
+    pub fn canonical_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(64);
+        out.extend_from_slice(&self.gain_min.to_bits().to_le_bytes());
+        out.extend_from_slice(&self.gain_step.to_bits().to_le_bytes());
+        out.extend_from_slice(&self.gain_samples.to_le_bytes());
+        out.extend_from_slice(&self.slew_lo.to_bits().to_le_bytes());
+        out.extend_from_slice(&self.slew_hi.to_bits().to_le_bytes());
+        out.extend_from_slice(&self.slew_samples.to_le_bytes());
+        out.push(u8::from(self.log_term));
+        out.push(u8::try_from(REFERENCE.len()).unwrap_or(0));
+        out.extend_from_slice(REFERENCE.as_bytes());
+        out
+    }
+
+    /// Checks the knobs. Reports `LB0007` for a value that is not finite, `LB0030` for a value
+    /// out of range and `LB0029` for more than 65535 samples. Returns whether they are usable.
+    pub(crate) fn check(&self, ctx: &mut Ctx) -> bool {
+        let floats = [
+            ("gain_min", self.gain_min),
+            ("gain_step", self.gain_step),
+            ("slew_lo", self.slew_lo),
+            ("slew_hi", self.slew_hi),
+        ];
+        let mut ok = true;
+        for (n, v) in floats {
+            if !v.is_finite() {
+                ctx.emit(LB0007, format!("fit knob {n} is not finite"), None);
+                ok = false;
+            }
+        }
+        if !ok {
+            return false;
+        }
+        let mut range = |bad: bool, what: &str| {
+            if bad {
+                ctx.emit(LB0030, format!("fit knob out of range: {what}"), None);
+                ok = false;
+            }
+        };
+        range(self.gain_min <= 0.0, "gain_min must be positive");
+        range(self.gain_step <= 0.0, "gain_step must be positive");
+        range(self.gain_samples == 0, "gain_samples must be at least 1");
+        range(self.slew_lo <= 0.0, "slew_lo must be positive");
+        range(
+            self.slew_hi < self.slew_lo,
+            "slew_hi must be at least slew_lo",
+        );
+        range(self.slew_samples == 0, "slew_samples must be at least 1");
+        if !ok {
+            return false;
+        }
+        if u64::from(self.gain_samples) * u64::from(self.slew_samples) > u64::from(u16::MAX) {
+            ctx.emit(
+                LB0029,
+                "fit knobs give more than 65535 samples per arc and edge",
+                None,
+            );
+            return false;
+        }
+        true
+    }
+
+    /// The gain of sample `i`.
+    #[allow(clippy::cast_precision_loss, reason = "i is far below 2^52")]
+    fn gain(&self, i: u32) -> f64 {
+        self.gain_min + self.gain_step * f64::from(i)
+    }
+
+    /// The sampled slews for reference slew `s_ref`, ascending.
+    #[must_use]
+    pub(crate) fn slews(&self, s_ref: f64) -> Vec<f64> {
+        let n = self.slew_samples;
+        (0..n)
+            .map(|j| {
+                let x = if n > 1 {
+                    f64::from(j) / f64::from(n - 1)
+                } else {
+                    0.0
+                };
+                s_ref * self.slew_lo * (self.slew_hi / self.slew_lo).powf(x)
+            })
+            .collect()
+    }
+}
 
 /// The index of the `LoadFf` axis of `t` (1 or 2), if it has exactly one.
 fn load_axis(t: &Table) -> Option<u8> {
@@ -41,90 +210,351 @@ fn loads(t: &Table) -> Option<&[f64]> {
     }
 }
 
-/// Fits `d = a + b * h` to every point of `t`.
-///
-/// Every table point `(slew_i, load_j, d_ij)` gives one sample `(h_j, d_ij)` with
-/// `h_j = load_j / c_in_ff`. The slew axis is not a regressor, so its spread shows up in
-/// `rms_ps`. Ordinary least squares over the `n` samples:
-///
-/// ```text
-/// h_mean = sum(h) / n,  d_mean = sum(d) / n
-/// b = sum((h - h_mean) * (d - d_mean)) / sum((h - h_mean)^2)
-/// a = d_mean - b * h_mean
-/// rms = sqrt(sum((d - a - b * h)^2) / n)
-/// ```
-///
-/// With one distinct load (a load axis with one point; load axes are strictly increasing),
-/// `b = 0` and `a = d_mean`. Sums run in table order, so the result is deterministic.
-///
-/// Returns `None` when `c_in_ff <= 0`, when `t` has no single `LoadFf` axis (including a
-/// constant table), when `t` is malformed (an axis is empty or `values` has the wrong
-/// length), or when a result is not finite.
-#[must_use]
+/// A table with one load axis and, optionally, one slew axis.
+struct Grid<'a> {
+    loads: &'a [f64],
+    slews: Option<&'a [f64]>,
+    values: &'a [f64],
+    /// Whether the load axis is `index_1`.
+    load_first: bool,
+}
+
+/// A table lookup: the value and the clipped coordinates.
+struct Point {
+    value: f64,
+    s: f64,
+    load: f64,
+    clipped: bool,
+}
+
+/// The clipped `x` and whether it was clipped.
+fn clip(axis: &[f64], x: f64) -> (f64, bool) {
+    let (lo, hi) = (axis[0], axis[axis.len() - 1]);
+    if x < lo {
+        (lo, true)
+    } else if x > hi {
+        (hi, true)
+    } else {
+        (x, false)
+    }
+}
+
+/// The lower index and the fraction of `x` (inside the axis) between it and the next point.
+fn bracket(axis: &[f64], x: f64) -> (usize, f64) {
+    if axis.len() < 2 {
+        return (0, 0.0);
+    }
+    let lo = axis
+        .partition_point(|a| *a <= x)
+        .saturating_sub(1)
+        .min(axis.len() - 2);
+    (lo, (x - axis[lo]) / (axis[lo + 1] - axis[lo]))
+}
+
+impl<'a> Grid<'a> {
+    /// The grid of `t`. `None` when `t` has no single load axis or is malformed (an axis is
+    /// empty or `values` has the wrong length).
+    fn new(t: &'a Table) -> Option<Self> {
+        let axis = load_axis(t)?;
+        let n_1 = t.index_1.len();
+        let n_2 = t.index_2.len().max(1);
+        let axis_ok = if axis == 1 {
+            n_1 > 0
+        } else {
+            n_1 > 0 && !t.index_2.is_empty()
+        };
+        if !axis_ok || t.values.len() != n_1 * n_2 {
+            return None;
+        }
+        let (loads, other) = if axis == 1 {
+            (&t.index_1, &t.index_2)
+        } else {
+            (&t.index_2, &t.index_1)
+        };
+        Some(Self {
+            loads,
+            slews: (!other.is_empty()).then_some(other.as_slice()),
+            values: &t.values,
+            load_first: axis == 1,
+        })
+    }
+
+    fn at(&self, si: usize, li: usize) -> f64 {
+        if self.load_first {
+            self.values[li * self.slews.map_or(1, <[f64]>::len) + si]
+        } else {
+            self.values[si * self.loads.len() + li]
+        }
+    }
+
+    /// Bilinear interpolation at `(s, load)`, clipped to the axes.
+    fn lookup(&self, s: f64, load: f64) -> Point {
+        let (s, s_clip) = self.slews.map_or((s, false), |a| clip(a, s));
+        let (load, l_clip) = clip(self.loads, load);
+        let (si, st) = self.slews.map_or((0, 0.0), |a| bracket(a, s));
+        let (li, lt) = bracket(self.loads, load);
+        let si1 = self.slews.map_or(0, |a| (si + 1).min(a.len() - 1));
+        let li1 = (li + 1).min(self.loads.len() - 1);
+        let row = |sj: usize| (1.0 - lt) * self.at(sj, li) + lt * self.at(sj, li1);
+        Point {
+            value: (1.0 - st) * row(si) + st * row(si1),
+            s,
+            load,
+            clipped: s_clip || l_clip,
+        }
+    }
+}
+
+/// The samples of one table: coordinates after clipping, values and the clipped count.
+struct Samples {
+    h: Vec<f64>,
+    s: Vec<f64>,
+    y: Vec<f64>,
+    clamped: usize,
+}
+
+fn sample(g: &Grid<'_>, c_in_ff: f64, slews: &[f64], knobs: &FitKnobs) -> Samples {
+    let n = slews.len() * knobs.gain_samples as usize;
+    let mut out = Samples {
+        h: Vec::with_capacity(n),
+        s: Vec::with_capacity(n),
+        y: Vec::with_capacity(n),
+        clamped: 0,
+    };
+    for i in 0..knobs.gain_samples {
+        let h = knobs.gain(i);
+        let load = h * c_in_ff;
+        for &s in slews {
+            let p = g.lookup(s, load);
+            out.h.push(if p.load.to_bits() == load.to_bits() {
+                h
+            } else {
+                p.load / c_in_ff
+            });
+            out.s.push(p.s);
+            out.y.push(p.value);
+            out.clamped += usize::from(p.clipped);
+        }
+    }
+    out
+}
+
+/// The number of distinct values.
+fn distinct(v: &[f64]) -> usize {
+    let mut s = v.to_vec();
+    s.sort_by(f64::total_cmp);
+    s.dedup();
+    s.len()
+}
+
+/// Least squares of `y` on `cols` by Householder QR with unit-norm column scaling. `None` when
+/// a column is zero or the columns are numerically dependent.
 #[allow(
     clippy::many_single_char_names,
-    reason = "a, b, d, h, n, r are the names of the formulas"
+    reason = "a, b, c, e, f, g, h, k, v, x, y are the names of the formulas"
 )]
-pub(crate) fn fit_table(t: &Table, c_in_ff: f64) -> Option<Fit> {
-    if c_in_ff.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
-        return None;
+fn lsq(cols: &[Vec<f64>], y: &[f64]) -> Option<Vec<f64>> {
+    let k = cols.len();
+    let mut a: Vec<Vec<f64>> = cols.to_vec();
+    let mut scale = vec![1.0; k];
+    for (c, sc) in a.iter_mut().zip(&mut scale) {
+        let n = c.iter().map(|x| x * x).sum::<f64>().sqrt();
+        if n.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) || !n.is_finite() {
+            return None;
+        }
+        for x in c.iter_mut() {
+            *x /= n;
+        }
+        *sc = n;
     }
-    let axis = load_axis(t)?;
-    let n_1 = t.index_1.len();
-    let n_2 = t.index_2.len().max(1);
-    let axis_ok = if axis == 1 {
-        n_1 > 0
+    let mut b = y.to_vec();
+    for j in 0..k {
+        let norm = a[j][j..].iter().map(|x| x * x).sum::<f64>().sqrt();
+        if norm < 1e-10 {
+            return None;
+        }
+        let alpha = if a[j][j] > 0.0 { -norm } else { norm };
+        let mut v = a[j][j..].to_vec();
+        v[0] -= alpha;
+        let vv = v.iter().map(|x| x * x).sum::<f64>();
+        for col in a[j..].iter_mut().chain(std::iter::once(&mut b)) {
+            let dot: f64 = v.iter().zip(&col[j..]).map(|(p, q)| p * q).sum();
+            let f = 2.0 * dot / vv;
+            for (q, p) in col[j..].iter_mut().zip(&v) {
+                *q -= f * p;
+            }
+        }
+    }
+    let mut x = vec![0.0; k];
+    for j in (0..k).rev() {
+        let tail: f64 = ((j + 1)..k).map(|l| a[l][j] * x[l]).sum();
+        x[j] = (b[j] - tail) / a[j][j];
+    }
+    Some(x.iter().zip(&scale).map(|(x, s)| x / s).collect())
+}
+
+/// Which terms a plane fit uses.
+#[derive(Clone, Copy)]
+struct Terms {
+    h: bool,
+    s: bool,
+    ln: bool,
+}
+
+/// Fits `a + b*h + c*s + e*ln(s)` with the terms of `t`. Returns `[a, b, c, e]`.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "a, b, c, e, f, g, h, k, v, x, y are the names of the formulas"
+)]
+fn solve(smp: &Samples, t: Terms) -> Option<[f64; 4]> {
+    let mut cols = vec![vec![1.0; smp.y.len()]];
+    if t.h {
+        cols.push(smp.h.clone());
+    }
+    if t.s {
+        cols.push(smp.s.clone());
+    }
+    if t.ln {
+        cols.push(smp.s.iter().map(|s| s.ln()).collect());
+    }
+    let x = lsq(&cols, &smp.y)?;
+    let mut it = x.into_iter();
+    let a = it.next()?;
+    let b = if t.h { it.next()? } else { 0.0 };
+    let c = if t.s { it.next()? } else { 0.0 };
+    let e = if t.ln { it.next()? } else { 0.0 };
+    Some([a, b, c, e])
+}
+
+/// The result of one edge fit and what it has to report.
+#[allow(clippy::struct_excessive_bools, reason = "one flag per diagnostic")]
+struct EdgeFit {
+    fit: Fit,
+    /// The guard refitted without the log term.
+    guard: bool,
+    /// Fewer than 2 distinct loads: no gain term.
+    one_load: bool,
+    /// Slew terms or the log term dropped for too few distinct slews.
+    few_slews: bool,
+    neg_b: bool,
+    neg_c: bool,
+}
+
+/// The extremes of `v`: `(min, max)`.
+fn extremes(v: &[f64]) -> (f64, f64) {
+    v.iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &x| {
+            (lo.min(x), hi.max(x))
+        })
+}
+
+/// Fits the delay plane to the samples of `g`. `None` for a non-finite result.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "a, b, c, d, e, h, s are the names of the formulas"
+)]
+fn fit_plane(g: &Grid<'_>, smp: &Samples, knobs: &FitKnobs) -> Option<EdgeFit> {
+    let n_h = distinct(&smp.h);
+    let n_s = if g.slews.is_some_and(|a| a.len() >= 2) {
+        distinct(&smp.s)
     } else {
-        n_1 > 0 && !t.index_2.is_empty()
+        1
     };
-    if !axis_ok || t.values.len() != n_1 * n_2 {
-        return None;
-    }
-    // Sample h of value `k` in row-major order.
-    let h_of = |k: usize| {
-        let load = if axis == 1 {
-            t.index_1[k / n_2]
-        } else {
-            t.index_2[k % n_2]
-        };
-        load / c_in_ff
+    let mut t = Terms {
+        h: n_h >= 2,
+        s: n_s >= 2,
+        ln: knobs.log_term && n_s >= 3,
     };
-    let n = t.values.len();
-    #[allow(clippy::cast_precision_loss, reason = "table sizes are far below 2^52")]
-    let nf = n as f64;
-    let (mut sh, mut sd) = (0.0, 0.0);
-    for (k, d) in t.values.iter().enumerate() {
-        sh += h_of(k);
-        sd += d;
+    let few_slews = n_s < 2 || (knobs.log_term && n_s < 3);
+    let mut sol = solve(smp, t)?;
+    let mut guard = false;
+    if t.ln {
+        let a = g.slews?;
+        let lo = a[0].max(f64::MIN_POSITIVE);
+        let hi = a[a.len() - 1];
+        let d = |s: f64| sol[2] + sol[3] / s;
+        if d(lo) < -TOL || d(hi) < -TOL {
+            guard = true;
+            t.ln = false;
+            sol = solve(smp, t)?;
+        }
     }
-    let (hm, dm) = (sh / nf, sd / nf);
-    let (mut sxx, mut sxy) = (0.0, 0.0);
-    for (k, d) in t.values.iter().enumerate() {
-        let dh = h_of(k) - hm;
-        sxx += dh * dh;
-        sxy += dh * (d - dm);
-    }
-    // Structural test: load axes are strictly increasing, so one load point means one
-    // distinct load, and the slope is exactly 0.
-    let one_load = if axis == 1 { n_1 == 1 } else { n_2 == 1 };
-    let b = if one_load { 0.0 } else { sxy / sxx };
-    let a = if one_load { dm } else { dm - b * hm };
-    let mut sr = 0.0;
-    for (k, d) in t.values.iter().enumerate() {
-        let r = d - a - b * h_of(k);
+    let [a, b, c, e] = sol;
+    let (mut sr, mut max) = (0.0, 0.0_f64);
+    for k in 0..smp.y.len() {
+        let ln = if t.ln { smp.s[k].ln() } else { 0.0 };
+        let r = smp.y[k] - (a + b * smp.h[k] + c * smp.s[k] + e * ln);
         sr += r * r;
+        max = max.max(r.abs());
     }
-    let rms = (sr / nf).sqrt();
-    if !(a.is_finite() && b.is_finite() && rms.is_finite()) {
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "sample counts are far below 2^52"
+    )]
+    let rms = (sr / smp.y.len() as f64).sqrt();
+    let (s_lo, s_hi) = extremes(&smp.s);
+    let (h_lo, h_hi) = extremes(&smp.h);
+    let vals = [a, b, c, e, rms, max, s_lo, s_hi, h_lo, h_hi];
+    if !vals.iter().all(|v| v.is_finite()) {
         return None;
     }
     // `+ 0.0` turns -0.0 into 0.0.
-    Some(Fit {
-        a_ps: a + 0.0,
-        b_ps: b + 0.0,
-        rms_ps: rms + 0.0,
-        points: u32::try_from(n).ok()?,
+    Some(EdgeFit {
+        fit: Fit {
+            a_ps: a + 0.0,
+            b_ps: b + 0.0,
+            c: c + 0.0,
+            e_ps: e + 0.0,
+            rms_ps: rms + 0.0,
+            max_ps: max + 0.0,
+            samples: u16::try_from(smp.y.len()).ok()?,
+            clamped: u16::try_from(smp.clamped).ok()?,
+            slew_lo_ps: s_lo + 0.0,
+            slew_hi_ps: s_hi + 0.0,
+            gain_lo: h_lo + 0.0,
+            gain_hi: h_hi + 0.0,
+            log_term: t.ln,
+        },
+        guard,
+        one_load: !t.h,
+        few_slews,
+        neg_b: b < -TOL,
+        neg_c: c < -TOL && !t.ln,
     })
+}
+
+/// Fits `s_out = f + g*h` to the transition samples. `None` for a non-finite result.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "a, b, c, e, f, g, h, k, v, x, y are the names of the formulas"
+)]
+fn fit_slew(smp: &Samples) -> Option<SlewFit> {
+    let h = distinct(&smp.h) >= 2;
+    let mut cols = vec![vec![1.0; smp.y.len()]];
+    if h {
+        cols.push(smp.h.clone());
+    }
+    let x = lsq(&cols, &smp.y)?;
+    let f = x[0];
+    let g = if h { x[1] } else { 0.0 };
+    let mut sr = 0.0;
+    for (hh, y) in smp.h.iter().zip(&smp.y) {
+        let r = y - (f + g * hh);
+        sr += r * r;
+    }
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "sample counts are far below 2^52"
+    )]
+    let rms = (sr / smp.y.len() as f64).sqrt();
+    [f, g, rms]
+        .iter()
+        .all(|v| v.is_finite())
+        .then_some(SlewFit {
+            f_ps: f + 0.0,
+            g_ps: g + 0.0,
+            rms_ps: rms + 0.0,
+        })
 }
 
 fn is_fitted_kind(k: ArcKind) -> bool {
@@ -138,6 +568,155 @@ fn is_fitted_kind(k: ArcKind) -> bool {
             | ArcKind::Clear
             | ArcKind::Preset
     )
+}
+
+/// Whether `arc` has the tables a delay fit needs.
+fn has_delay_tables(arc: &Arc) -> bool {
+    is_fitted_kind(arc.kind) && arc.tables.cell_rise.is_some() && arc.tables.cell_fall.is_some()
+}
+
+/// The median of `v`: the middle value, or the mean of the two middle values.
+fn median(mut v: Vec<f64>) -> Option<f64> {
+    v.sort_by(f64::total_cmp);
+    let n = v.len();
+    match n {
+        0 => None,
+        _ if n % 2 == 1 => Some(v[n / 2]),
+        _ => Some(f64::midpoint(v[n / 2 - 1], v[n / 2])),
+    }
+}
+
+/// The input pin and output pin indexes of a one-input inverter without a three-state pin.
+fn inverter_pins(m: &Master) -> Option<(usize, usize)> {
+    if m.seq.is_some() || m.pins.iter().any(|p| p.three_state.is_some()) {
+        return None;
+    }
+    let mut ins = Vec::new();
+    let mut outs = Vec::new();
+    for (i, p) in m.pins.iter().enumerate() {
+        if !matches!(p.use_, PinUse::Signal | PinUse::Clock) {
+            continue;
+        }
+        match p.direction {
+            PinDirection::Input => ins.push(i),
+            PinDirection::Output => outs.push(i),
+            PinDirection::Inout | PinDirection::Internal => return None,
+        }
+    }
+    let (&[i], &[o]) = (ins.as_slice(), outs.as_slice()) else {
+        return None;
+    };
+    match &m.pins[o].function {
+        Some(Function::TruthTable { vars, bits })
+            if vars.as_slice() == [FnVar::Pin(u16::try_from(i).ok()?)] && bits & 0b11 == 0b01 =>
+        {
+            Some((i, o))
+        }
+        _ => None,
+    }
+}
+
+/// The FO4 fixed point of `inv`, or `None` when it has no usable transition tables.
+/// `Some(Err)` when the iteration does not converge.
+fn fo4(inv: &Master, i: usize, o: usize) -> Option<Result<f64, f64>> {
+    let c_in = inv.pins[i].cap_ff;
+    let arc = inv.arcs.iter().find(|a| {
+        a.kind == ArcKind::Combinational
+            && usize::from(a.from) == i
+            && usize::from(a.to) == o
+            && a.tables.rise_transition.is_some()
+            && a.tables.fall_transition.is_some()
+    })?;
+    let rise = Grid::new(arc.tables.rise_transition.as_ref()?)?;
+    let fall = Grid::new(arc.tables.fall_transition.as_ref()?)?;
+    let mut s = median(rise.slews?.to_vec())?;
+    fall.slews?;
+    let load = 4.0 * c_in;
+    for _ in 0..20 {
+        let next = f64::midpoint(rise.lookup(s, load).value, fall.lookup(s, load).value);
+        let done = (next - s).abs() < 1e-6;
+        s = next;
+        if done {
+            return Some(Ok(s));
+        }
+    }
+    Some(Err(s))
+}
+
+/// Finds the reference slew of `lib`. See the module comment.
+///
+/// # Errors
+///
+/// `LB0032` when the FO4 iteration does not converge, or when no delay table has an input-slew
+/// axis for the median fallback.
+pub(crate) fn reference_slew_ps(lib: &Library) -> Result<RefSlew, Diagnostic> {
+    let smallest = lib
+        .masters
+        .iter()
+        .filter_map(|m| {
+            let (i, o) = inverter_pins(m)?;
+            (m.pins[i].cap_ff > 0.0).then_some((m, i, o))
+        })
+        .min_by(|(a, i, _), (b, j, _)| {
+            a.pins[*i]
+                .cap_ff
+                .total_cmp(&b.pins[*j].cap_ff)
+                .then(
+                    a.area_um2
+                        .unwrap_or(f64::INFINITY)
+                        .total_cmp(&b.area_um2.unwrap_or(f64::INFINITY)),
+                )
+                .then_with(|| a.name.cmp(&b.name))
+        });
+    if let Some((m, i, o)) = smallest {
+        match fo4(m, i, o) {
+            Some(Ok(ps)) => {
+                return Ok(RefSlew {
+                    ps,
+                    source: RefSlewSource::Fo4Inverter {
+                        master: m.name.clone(),
+                    },
+                });
+            }
+            Some(Err(last)) => {
+                return Err(Diagnostic::error(
+                    LB0032,
+                    format!(
+                        "the FO4 slew of {} does not converge in 20 iterations (last value {last} ps)",
+                        m.name
+                    ),
+                ));
+            }
+            None => {}
+        }
+    }
+    let mut all = Vec::new();
+    for a in lib
+        .masters
+        .iter()
+        .flat_map(|m| &m.arcs)
+        .filter(|a| is_fitted_kind(a.kind))
+    {
+        for t in [&a.tables.cell_rise, &a.tables.cell_fall]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(s) = Grid::new(t).and_then(|g| g.slews) {
+                all.extend_from_slice(s);
+            }
+        }
+    }
+    median(all)
+        .map(|ps| RefSlew {
+            ps,
+            source: RefSlewSource::MedianSlewRow,
+        })
+        .ok_or_else(|| {
+            Diagnostic::error(
+                LB0032,
+                "no delay table has an input-slew axis, so there is no reference slew",
+            )
+        })
 }
 
 /// Names an arc in a message.
@@ -163,9 +742,152 @@ fn no_fit(ctx: &mut Ctx, key: &str, why: &str, name: &Name<'_>) {
     );
 }
 
+/// The knobs and the reference slew a fit runs with.
+struct Setup<'a> {
+    knobs: &'a FitKnobs,
+    slews: Vec<f64>,
+}
+
+/// A message that names the first arc of its kind.
+fn first(name: &Name<'_>, what: &str) -> String {
+    format!("{what} ({name}, first of its kind)")
+}
+
+/// Reports what an edge fit did that is not the plain case.
+fn report_plane(ef: &EdgeFit, edge: &str, name: &Name<'_>, ctx: &mut Ctx) {
+    if ef.one_load {
+        ctx.fold(
+            LB0009,
+            &format!("fit one load point {edge}"),
+            &first(name, &format!(
+                "delay fit is degenerate: cell_{edge} has fewer than 2 distinct sampled loads, so the slope is 0"
+            )),
+            None,
+        );
+    }
+    if ef.few_slews {
+        ctx.fold(
+            LB0036,
+            "few slews",
+            &first(name, &format!(
+                "delay fit has no slew terms or no log term: cell_{edge} has too few distinct sampled slews"
+            )),
+            None,
+        );
+    }
+    if ef.guard {
+        ctx.fold(
+            LB0033,
+            "guard",
+            &first(name, &format!(
+                "delay of cell_{edge} falls with slew inside the table range: refitted without the log term"
+            )),
+            None,
+        );
+    }
+    if ef.neg_b {
+        ctx.fold(
+            LB0034,
+            "negative gain slope",
+            &first(
+                name,
+                &format!("delay fit of cell_{edge} has a negative slope in gain"),
+            ),
+            None,
+        );
+    }
+    if ef.neg_c {
+        ctx.fold(
+            LB0034,
+            "negative slew slope",
+            &first(
+                name,
+                &format!("delay fit of cell_{edge} has a negative slope in slew"),
+            ),
+            None,
+        );
+    }
+}
+
+/// Fits one output edge: the delay plane and, with a transition table, the output slew line.
+fn fit_edge(
+    edge: &str,
+    delay: &Table,
+    trans: Option<&Table>,
+    c_in_ff: f64,
+    su: &Setup<'_>,
+    name: &Name<'_>,
+    ctx: &mut Ctx,
+) -> Option<(Fit, Option<SlewFit>)> {
+    let fit = Grid::new(delay).and_then(|g| {
+        let smp = sample(&g, c_in_ff, &su.slews, su.knobs);
+        fit_plane(&g, &smp, su.knobs)
+    });
+    let Some(ef) = fit else {
+        ctx.fold(
+            LB0007,
+            "fit not finite",
+            &format!(
+                "no delay fit ({name}, first of its kind): a result is not finite or a table is malformed"
+            ),
+            None,
+        );
+        return None;
+    };
+    report_plane(&ef, edge, name, ctx);
+    let slew = match trans.map(Grid::new) {
+        None => {
+            ctx.fold(
+                LB0035,
+                &format!("no {edge}_transition"),
+                &first(
+                    name,
+                    &format!("no output slew fit: the arc has no {edge}_transition table"),
+                ),
+                None,
+            );
+            None
+        }
+        Some(None) => {
+            ctx.fold(
+                LB0035,
+                &format!("bad {edge}_transition"),
+                &first(
+                    name,
+                    &format!(
+                        "no output slew fit: {edge}_transition is constant or has no load axis"
+                    ),
+                ),
+                None,
+            );
+            None
+        }
+        Some(Some(g)) => {
+            let smp = sample(&g, c_in_ff, &su.slews, su.knobs);
+            let s = fit_slew(&smp);
+            if s.is_none() {
+                ctx.fold(
+                    LB0007,
+                    "slew fit not finite",
+                    &first(name, "no output slew fit: a result is not finite"),
+                    None,
+                );
+            }
+            s
+        }
+    };
+    Some((ef.fit, slew))
+}
+
 /// Fits one arc. `None` for the no-fit outcomes in the module comment; each reports why,
 /// except an arc kind that is never fitted.
-fn fit_arc(arc: &Arc, c_in_ff: f64, name: &Name<'_>, ctx: &mut Ctx) -> Option<FittedDelay> {
+fn fit_arc(
+    arc: &Arc,
+    c_in_ff: f64,
+    su: &Setup<'_>,
+    name: &Name<'_>,
+    ctx: &mut Ctx,
+) -> Option<FittedDelay> {
     if !is_fitted_kind(arc.kind) {
         return None;
     }
@@ -190,7 +912,7 @@ fn fit_arc(arc: &Arc, c_in_ff: f64, name: &Name<'_>, ctx: &mut Ctx) -> Option<Fi
             return None;
         }
     };
-    let (Some(rl), Some(fl)) = (loads(rise_t), loads(fall_t)) else {
+    if loads(rise_t).is_none() || loads(fall_t).is_none() {
         no_fit(
             ctx,
             "no load axis",
@@ -198,7 +920,7 @@ fn fit_arc(arc: &Arc, c_in_ff: f64, name: &Name<'_>, ctx: &mut Ctx) -> Option<Fi
             name,
         );
         return None;
-    };
+    }
     if c_in_ff.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         ctx.fold(
             LB0010,
@@ -210,37 +932,76 @@ fn fit_arc(arc: &Arc, c_in_ff: f64, name: &Name<'_>, ctx: &mut Ctx) -> Option<Fi
         );
         return None;
     }
-    for (edge, l) in [("cell_rise", rl), ("cell_fall", fl)] {
-        if l.len() == 1 {
-            ctx.fold(
-                LB0009,
-                &format!("fit one load point {edge}"),
-                &format!(
-                    "delay fit is degenerate ({name}, first of its kind): {edge} has one load point, so the slope is 0"
-                ),
-                None,
-            );
-        }
-    }
-    let (Some(rise), Some(fall)) = (fit_table(rise_t, c_in_ff), fit_table(fall_t, c_in_ff)) else {
-        ctx.fold(
-            LB0007,
-            "fit not finite",
-            &format!(
-                "no delay fit ({name}, first of its kind): a result is not finite or a table is malformed"
-            ),
-            None,
-        );
-        return None;
-    };
-    Some(FittedDelay { rise, fall })
+    let (rise, rise_slew) = fit_edge(
+        "rise",
+        rise_t,
+        arc.tables.rise_transition.as_ref(),
+        c_in_ff,
+        su,
+        name,
+        ctx,
+    )?;
+    let (fall, fall_slew) = fit_edge(
+        "fall",
+        fall_t,
+        arc.tables.fall_transition.as_ref(),
+        c_in_ff,
+        su,
+        name,
+        ctx,
+    )?;
+    Some(FittedDelay {
+        rise,
+        fall,
+        rise_slew,
+        fall_slew,
+    })
 }
 
-/// Sets `arc.fit` for every arc of `masters`. See the module comment for the outcomes.
+/// Sets `lib.ref_slew` and `arc.fit` for every arc of `lib`. See the module comment for the
+/// outcomes.
 ///
-/// `C_in` is the `cap_ff` of the arc's `from` pin. An out-of-range `from` is `LB0025`.
-pub(crate) fn apply(masters: &mut [Master], ctx: &mut Ctx) {
-    for m in masters {
+/// `C_in` is the `cap_ff` of the arc's `from` pin. An out-of-range `from` is `LB0025`. A
+/// library without any arc that has both delay tables needs no reference slew; its
+/// `ref_slew` is `None`.
+pub(crate) fn apply(lib: &mut Library, knobs: &FitKnobs, ctx: &mut Ctx) {
+    let needs_ref = lib
+        .masters
+        .iter()
+        .flat_map(|m| &m.arcs)
+        .any(has_delay_tables);
+    let s_ref = if needs_ref {
+        match reference_slew_ps(lib) {
+            Ok(r) => {
+                if r.source == RefSlewSource::MedianSlewRow {
+                    ctx.emit(
+                        LB0031,
+                        format!(
+                            "no inverter with transition tables: the reference slew is the median input-slew table value, {} ps",
+                            r.ps
+                        ),
+                        None,
+                    );
+                }
+                let ps = r.ps;
+                lib.ref_slew = Some(r);
+                ps
+            }
+            Err(d) => {
+                ctx.push(d);
+                return;
+            }
+        }
+    } else {
+        lib.ref_slew = None;
+        // No arc reaches the sampling, so this value is never used.
+        1.0
+    };
+    let su = Setup {
+        knobs,
+        slews: knobs.slews(s_ref),
+    };
+    for m in &mut lib.masters {
         let pins: Vec<(String, f64)> = m.pins.iter().map(|p| (p.name.clone(), p.cap_ff)).collect();
         for arc in &mut m.arcs {
             let name_of = |i: u16| pins.get(usize::from(i)).map_or("?", |p| p.0.as_str());
@@ -261,23 +1022,25 @@ pub(crate) fn apply(masters: &mut [Master], ctx: &mut Ctx) {
                 arc.fit = None;
                 continue;
             };
-            arc.fit = fit_arc(arc, *c_in, &name, ctx);
+            arc.fit = fit_arc(arc, *c_in, &su, &name, ctx);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use sc_api::diag::Diagnostic;
+    use sc_api::diag::{Diagnostic, Severity};
     use sc_db::library::{ArcKind, Nldm, Sense};
 
     use super::*;
 
-    fn table(slews: &[f64], loads: &[f64], f: impl Fn(usize, usize) -> f64) -> Table {
+    const S_REF: f64 = 50.0;
+
+    fn table(slews: &[f64], loads: &[f64], f: impl Fn(f64, f64) -> f64) -> Table {
         let mut values = Vec::new();
-        for i in 0..slews.len() {
-            for j in 0..loads.len() {
-                values.push(f(i, j));
+        for s in slews {
+            for l in loads {
+                values.push(f(*s, *l));
             }
         }
         Table {
@@ -289,72 +1052,15 @@ mod tests {
         }
     }
 
-    const EXPECTED_SKY130_CODES: [&str; 1] = ["LB0027"];
-
-    const SLEWS: [f64; 3] = [10.0, 20.0, 40.0];
-    const LOADS: [f64; 4] = [1.0, 2.0, 4.0, 8.0];
-
-    fn line(offset: impl Fn(usize) -> f64) -> Table {
-        table(&SLEWS, &LOADS, |i, j| {
-            12.5 + 3.25 * (LOADS[j] / 2.0) + offset(i)
-        })
+    /// A table whose axes are exactly the sample points, so interpolation is exact.
+    fn on_samples(c_in: f64, f: impl Fn(f64, f64) -> f64) -> Table {
+        let k = FitKnobs::default();
+        let loads: Vec<f64> = (0..k.gain_samples).map(|i| k.gain(i) * c_in).collect();
+        table(&k.slews(S_REF), &loads, |s, l| f(l / c_in, s))
     }
 
-    fn near(x: f64, y: f64) -> bool {
-        (x - y).abs() < 1e-9
-    }
-
-    #[test]
-    fn recovers_exact_line() {
-        let f = fit_table(&line(|_| 0.0), 2.0).unwrap();
-        assert!(near(f.a_ps, 12.5), "{f:?}");
-        assert!(near(f.b_ps, 3.25), "{f:?}");
-        assert!(near(f.rms_ps, 0.0), "{f:?}");
-        assert_eq!(f.points, 12);
-    }
-
-    #[test]
-    fn slew_spread_goes_to_rms() {
-        #[allow(clippy::cast_precision_loss, reason = "index 0..3")]
-        let f = fit_table(&line(|i| 10.0 * i as f64), 2.0).unwrap();
-        assert!(near(f.a_ps, 22.5), "{f:?}");
-        assert!(near(f.b_ps, 3.25), "{f:?}");
-        assert!(f.rms_ps > 1.0, "{f:?}");
-    }
-
-    #[test]
-    fn load_axis_first_gives_same_fit() {
-        let t = table(&LOADS, &SLEWS, |j, _| 12.5 + 3.25 * (LOADS[j] / 2.0));
-        let t = Table {
-            var_1: Some(TableVar::LoadFf),
-            var_2: Some(TableVar::InputSlewPs),
-            ..t
-        };
-        let f = fit_table(&t, 2.0).unwrap();
-        assert!(near(f.a_ps, 12.5) && near(f.b_ps, 3.25) && near(f.rms_ps, 0.0));
-        assert_eq!(f.points, 12);
-    }
-
-    #[test]
-    fn no_fit_without_a_single_load_axis_or_cap() {
-        let constant = Table {
-            var_1: None,
-            index_1: vec![],
-            var_2: None,
-            index_2: vec![],
-            values: vec![5.0],
-        };
-        assert!(fit_table(&constant, 2.0).is_none());
-        let slew_only = Table {
-            var_1: Some(TableVar::InputSlewPs),
-            index_1: vec![1.0, 2.0],
-            var_2: None,
-            index_2: vec![],
-            values: vec![1.0, 2.0],
-        };
-        assert!(fit_table(&slew_only, 2.0).is_none());
-        assert!(fit_table(&line(|_| 0.0), 0.0).is_none());
-        assert!(fit_table(&line(|_| 0.0), -1.0).is_none());
+    fn near_rel(x: f64, y: f64) -> bool {
+        (x - y).abs() <= 1e-9 * y.abs().max(1.0)
     }
 
     fn arc_with(rise: Table, fall: Table) -> Arc {
@@ -373,53 +1079,31 @@ mod tests {
         }
     }
 
-    fn run(arc: &Arc, c_in: f64) -> (Option<FittedDelay>, Vec<Diagnostic>) {
+    fn run_with(arc: &Arc, c_in: f64, knobs: &FitKnobs) -> (Option<FittedDelay>, Vec<Diagnostic>) {
         let mut ctx = Ctx::new();
         let name = Name {
             cell: "c",
             from: "A",
             to: "Y",
         };
-        let f = fit_arc(arc, c_in, &name, &mut ctx);
+        let su = Setup {
+            knobs,
+            slews: knobs.slews(S_REF),
+        };
+        let f = fit_arc(arc, c_in, &su, &name, &mut ctx);
         (f, ctx.finish())
+    }
+
+    fn run(arc: &Arc, c_in: f64) -> (Option<FittedDelay>, Vec<Diagnostic>) {
+        run_with(arc, c_in, &FitKnobs::default())
     }
 
     fn codes(d: &[Diagnostic]) -> Vec<&str> {
         d.iter().map(|d| d.code.as_str()).collect()
     }
 
-    #[test]
-    fn single_load_point() {
-        let t = table(&SLEWS, &[2.0], |i, _| {
-            10.0 + 2.0 * f64::from(u8::try_from(i).unwrap())
-        });
-        let (f, d) = run(&arc_with(t.clone(), t), 2.0);
-        let f = f.unwrap();
-        assert!(near(f.rise.b_ps, 0.0));
-        assert!(near(f.rise.a_ps, 12.0));
-        assert_eq!(f.rise.points, 3);
-        assert_eq!(codes(&d), ["LB0009", "LB0009"]);
-        assert!(d[0].message.contains("cell_rise") && d[0].message.contains("cell c"));
-        assert!(d[1].message.contains("cell_fall"));
-    }
-
-    #[test]
-    fn single_load_point_inexact_sums_gives_zero_slope() {
-        // 0.0053 / 0.0017 is not exact, and its mean differs from it in the last bit.
-        let t = table(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], &[0.0053], |i, _| {
-            f64::from(u8::try_from(i).unwrap()) * 3.0
-        });
-        let f = fit_table(&t, 0.0017).unwrap();
-        assert_eq!(f.b_ps.to_bits(), 0.0_f64.to_bits());
-        assert!(near(f.a_ps, 9.0), "{f:?}");
-    }
-
-    #[test]
-    fn zero_input_cap() {
-        let t = line(|_| 0.0);
-        let (f, d) = run(&arc_with(t.clone(), t), 0.0);
-        assert!(f.is_none());
-        assert_eq!(codes(&d), ["LB0010"]);
+    fn plane(h: f64, s: f64) -> f64 {
+        10.0 + 3.0 * h + 0.2 * s + 5.0 * s.ln()
     }
 
     fn constant() -> Table {
@@ -432,6 +1116,194 @@ mod tests {
         }
     }
 
+    fn lib_of(masters: Vec<Master>) -> Library {
+        Library {
+            name: "t".into(),
+            dbu_per_micron: 1000,
+            manufacturing_grid: 1,
+            delay: sc_db::library::DelayKind::Liberty,
+            ref_slew: None,
+            inputs: vec![],
+            layers: vec![],
+            sites: vec![],
+            masters,
+            families: vec![],
+            footprints: vec![],
+        }
+    }
+
+    fn sky130_lib() -> Library {
+        lib_of(crate::electrical::tests::sky130().0.clone())
+    }
+
+    #[test]
+    fn fo4_reference_sky130() {
+        let r = reference_slew_ps(&sky130_lib()).unwrap();
+        assert!((r.ps - 68.04).abs() < 0.05, "{r:?}");
+        assert_eq!(
+            r.source,
+            RefSlewSource::Fo4Inverter {
+                master: "sky130_fd_sc_hd__inv_1".into()
+            }
+        );
+    }
+
+    #[test]
+    fn no_inverter_falls_back_to_median_row() {
+        let mut lib = sky130_lib();
+        lib.masters.retain(|m| !m.name.contains("inv"));
+        let r = reference_slew_ps(&lib).unwrap();
+        assert_eq!(r.source, RefSlewSource::MedianSlewRow);
+        let mut ctx = Ctx::new();
+        apply(&mut lib, &FitKnobs::default(), &mut ctx);
+        let d = ctx.finish();
+        let fallback: Vec<_> = d.iter().filter(|d| d.code.as_str() == "LB0031").collect();
+        assert_eq!(fallback.len(), 1, "{d:?}");
+        assert_eq!(fallback[0].severity, Severity::Warning);
+        assert_eq!(
+            lib.ref_slew.as_ref().unwrap().source,
+            RefSlewSource::MedianSlewRow
+        );
+    }
+
+    #[test]
+    fn plane_recovers_exact_model() {
+        let t = on_samples(2.0, plane);
+        let (f, d) = run(&arc_with(t.clone(), t), 2.0);
+        let f = f.unwrap().rise;
+        assert!(near_rel(f.a_ps, 10.0), "{f:?}");
+        assert!(near_rel(f.b_ps, 3.0), "{f:?}");
+        assert!(near_rel(f.c, 0.2), "{f:?}");
+        assert!(near_rel(f.e_ps, 5.0), "{f:?}");
+        assert!(f.rms_ps < 1e-9 && f.max_ps < 1e-9, "{f:?}");
+        assert!(f.log_term);
+        assert_eq!((f.samples, f.clamped), (112, 0));
+        assert!(near_rel(f.slew_lo_ps, 12.5) && near_rel(f.slew_hi_ps, 400.0));
+        assert!(near_rel(f.gain_lo, 0.5) && near_rel(f.gain_hi, 4.25));
+        // Only the missing transition tables are reported.
+        assert_eq!(codes(&d), ["LB0035", "LB0035"]);
+    }
+
+    #[test]
+    fn monotonic_guard_refits() {
+        // The rise delay climbs with slew, then falls steeply above 100 ps.
+        let falling = on_samples(2.0, |h, s| {
+            10.0 + 3.0 * h
+                + if s < 100.0 {
+                    s
+                } else {
+                    100.0 - 0.5 * (s - 100.0)
+                }
+        });
+        let ok = on_samples(2.0, plane);
+        let (f, d) = run(&arc_with(falling, ok), 2.0);
+        let f = f.unwrap();
+        assert!(!f.rise.log_term && f.rise.e_ps.to_bits() == 0.0_f64.to_bits());
+        assert!(f.fall.log_term);
+        let notes: Vec<_> = d.iter().filter(|d| d.code.as_str() == "LB0033").collect();
+        assert_eq!(notes.len(), 1, "{d:?}");
+        assert_eq!(notes[0].severity, Severity::Note);
+        assert_eq!(notes[0].payload["count"], 1);
+        assert!(notes[0].message.contains("arc A -> Y"));
+    }
+
+    #[test]
+    fn negative_slopes_warn_and_keep_the_fit() {
+        // Delay falls with slew everywhere and with gain.
+        let t = on_samples(2.0, |h, s| 500.0 - 2.0 * h - 0.5 * s);
+        let (f, d) = run(&arc_with(t.clone(), t), 2.0);
+        let f = f.unwrap();
+        assert!(f.rise.b_ps < 0.0 && f.rise.c < 0.0 && !f.rise.log_term);
+        let warn: Vec<_> = d.iter().filter(|d| d.code.as_str() == "LB0034").collect();
+        assert_eq!(warn.len(), 2, "{d:?}");
+        assert!(warn.iter().all(|d| d.severity == Severity::Warning));
+    }
+
+    #[test]
+    #[allow(clippy::many_single_char_names, reason = "short test names")]
+    fn slew_fit_exact() {
+        let t = on_samples(2.0, plane);
+        let mut a = arc_with(t.clone(), t);
+        a.tables.rise_transition = Some(on_samples(2.0, |h, _| 5.0 + 2.0 * h));
+        a.tables.fall_transition = Some(on_samples(2.0, |h, _| 1.0 + 0.5 * h));
+        let (f, d) = run(&a, 2.0);
+        let f = f.unwrap();
+        let (r, l) = (f.rise_slew.unwrap(), f.fall_slew.unwrap());
+        assert!(
+            near_rel(r.f_ps, 5.0) && near_rel(r.g_ps, 2.0) && r.rms_ps < 1e-9,
+            "{r:?}"
+        );
+        assert!(near_rel(l.f_ps, 1.0) && near_rel(l.g_ps, 0.5), "{l:?}");
+        assert!((r.slew_ps(3.0) - 11.0).abs() < 1e-9);
+        assert!(d.is_empty(), "{d:?}");
+    }
+
+    #[test]
+    fn missing_transition_table_is_a_note() {
+        let t = on_samples(2.0, plane);
+        let mut a = arc_with(t.clone(), t);
+        a.tables.fall_transition = Some(on_samples(2.0, |h, _| h));
+        let (f, d) = run(&a, 2.0);
+        let f = f.unwrap();
+        assert!(f.rise_slew.is_none() && f.fall_slew.is_some());
+        assert_eq!(codes(&d), ["LB0035"]);
+        assert!(d[0].message.contains("rise_transition"));
+    }
+
+    #[test]
+    fn clamped_samples_counted() {
+        // Loads end at 4 fF, gain 2 for C_in = 2. Gains 2.25 to 4.25 (9 of 16) are clipped.
+        let t = table(&[10.0, 100.0, 1000.0], &[1.0, 2.0, 3.0, 4.0], |s, l| {
+            20.0 + 3.0 * l + 0.05 * s
+        });
+        let (f, _) = run(&arc_with(t.clone(), t), 2.0);
+        let f = f.unwrap().rise;
+        assert_eq!(f.samples, 112);
+        assert_eq!(f.clamped, 9 * 7);
+        assert!(near_rel(f.gain_hi, 2.0), "{f:?}");
+    }
+
+    #[test]
+    fn single_load_point() {
+        let t = table(&[10.0, 20.0, 40.0], &[2.0], |s, _| 10.0 + 0.1 * s);
+        let (f, d) = run(&arc_with(t.clone(), t), 2.0);
+        let f = f.unwrap();
+        assert!(near_rel(f.rise.b_ps, 0.0));
+        assert_eq!(f.rise.b_ps.to_bits(), 0.0_f64.to_bits());
+        assert!(f.rise.rms_ps < 1e-9);
+        let lb9: Vec<_> = d.iter().filter(|d| d.code.as_str() == "LB0009").collect();
+        assert_eq!(lb9.len(), 2);
+        assert!(lb9[0].message.contains("cell_rise") && lb9[0].message.contains("cell c"));
+        assert!(lb9[1].message.contains("cell_fall"));
+    }
+
+    #[test]
+    fn load_only_table_drops_slew_terms_with_a_note() {
+        let t = Table {
+            var_1: Some(TableVar::LoadFf),
+            index_1: vec![1.0, 2.0, 4.0, 8.0],
+            var_2: None,
+            index_2: vec![],
+            values: vec![10.0, 16.0, 28.0, 52.0],
+        };
+        let (f, d) = run(&arc_with(t.clone(), t), 2.0);
+        let f = f.unwrap().rise;
+        assert!(f.c == 0.0 && f.e_ps == 0.0 && !f.log_term);
+        assert!(
+            near_rel(f.b_ps, 6.0 * 2.0) && near_rel(f.a_ps, 4.0),
+            "{f:?}"
+        );
+        assert!(d.iter().any(|d| d.code.as_str() == "LB0036"), "{d:?}");
+    }
+
+    #[test]
+    fn zero_input_cap() {
+        let t = on_samples(2.0, plane);
+        let (f, d) = run(&arc_with(t.clone(), t), 0.0);
+        assert!(f.is_none());
+        assert_eq!(codes(&d), ["LB0010"]);
+    }
+
     #[test]
     fn constant_tables_give_no_fit_and_a_note() {
         let (f, d) = run(&arc_with(constant(), constant()), 2.0);
@@ -442,7 +1314,8 @@ mod tests {
 
     #[test]
     fn one_edge_table_gives_no_fit_and_a_note() {
-        let mut a = arc_with(line(|_| 0.0), line(|_| 0.0));
+        let t = on_samples(2.0, plane);
+        let mut a = arc_with(t.clone(), t);
         a.tables.cell_fall = None;
         let (f, d) = run(&a, 2.0);
         assert!(f.is_none());
@@ -458,7 +1331,6 @@ mod tests {
             index_2: vec![],
             values: vec![],
         };
-        assert!(fit_table(&bad, 2.0).is_none());
         let (f, d) = run(&arc_with(bad.clone(), bad), 2.0);
         assert!(f.is_none());
         assert!(codes(&d).contains(&"LB0007"));
@@ -466,7 +1338,7 @@ mod tests {
 
     #[test]
     fn check_arcs_are_not_fitted() {
-        let t = line(|_| 0.0);
+        let t = on_samples(2.0, plane);
         let mut a = arc_with(t.clone(), t);
         a.kind = ArcKind::SetupRising;
         let (f, d) = run(&a, 2.0);
@@ -476,42 +1348,169 @@ mod tests {
 
     #[test]
     fn out_of_range_from_pin_is_an_error() {
-        let t = line(|_| 0.0);
+        let t = on_samples(2.0, plane);
         let mut m = crate::electrical::tests::sky130().0[0].clone();
         m.arcs.clear();
         let mut a = arc_with(t.clone(), t);
         a.from = 999;
         m.arcs.push(a);
+        let mut lib = lib_of(vec![m]);
         let mut ctx = Ctx::new();
-        apply(std::slice::from_mut(&mut m), &mut ctx);
+        apply(&mut lib, &FitKnobs::default(), &mut ctx);
         let d = ctx.finish();
-        assert_eq!(codes(&d), ["LB0025"]);
-        assert!(m.arcs[0].fit.is_none());
+        assert!(codes(&d).contains(&"LB0025"), "{d:?}");
+        assert!(lib.masters[0].arcs[0].fit.is_none());
+    }
+
+    #[test]
+    fn library_without_delay_tables_has_no_reference() {
+        let mut m = crate::electrical::tests::sky130().0[0].clone();
+        m.arcs.clear();
+        let mut lib = lib_of(vec![m]);
+        let mut ctx = Ctx::new();
+        apply(&mut lib, &FitKnobs::default(), &mut ctx);
+        assert!(lib.ref_slew.is_none());
+        assert_eq!(ctx.finish(), []);
+    }
+
+    #[test]
+    fn knob_bytes_differ_per_knob() {
+        let base = FitKnobs::default().canonical_bytes();
+        for k in [
+            FitKnobs {
+                gain_min: 0.75,
+                ..FitKnobs::default()
+            },
+            FitKnobs {
+                gain_step: 0.5,
+                ..FitKnobs::default()
+            },
+            FitKnobs {
+                gain_samples: 8,
+                ..FitKnobs::default()
+            },
+            FitKnobs {
+                slew_lo: 0.5,
+                ..FitKnobs::default()
+            },
+            FitKnobs {
+                slew_hi: 9.0,
+                ..FitKnobs::default()
+            },
+            FitKnobs {
+                slew_samples: 9,
+                ..FitKnobs::default()
+            },
+            FitKnobs {
+                log_term: false,
+                ..FitKnobs::default()
+            },
+        ] {
+            assert_ne!(k.canonical_bytes(), base, "{k:?}");
+        }
+    }
+
+    #[test]
+    fn bad_knobs_are_reported() {
+        for (k, code) in [
+            (
+                FitKnobs {
+                    gain_min: f64::NAN,
+                    ..FitKnobs::default()
+                },
+                "LB0007",
+            ),
+            (
+                FitKnobs {
+                    slew_hi: 0.1,
+                    ..FitKnobs::default()
+                },
+                "LB0030",
+            ),
+            (
+                FitKnobs {
+                    gain_samples: 0,
+                    ..FitKnobs::default()
+                },
+                "LB0030",
+            ),
+            (
+                FitKnobs {
+                    gain_samples: 70_000,
+                    ..FitKnobs::default()
+                },
+                "LB0029",
+            ),
+        ] {
+            let mut ctx = Ctx::new();
+            assert!(!k.check(&mut ctx), "{k:?}");
+            assert_eq!(codes(&ctx.finish())[0], code, "{k:?}");
+        }
+        assert!(FitKnobs::default().check(&mut Ctx::new()));
     }
 
     #[test]
     fn sky130_fits_are_sane() {
-        let (ms, _) = crate::electrical::tests::sky130();
-        let mut ms = ms.clone();
+        let mut lib = sky130_lib();
         let mut ctx = Ctx::new();
-        apply(&mut ms, &mut ctx);
-        for m in &ms {
+        apply(&mut lib, &FitKnobs::default(), &mut ctx);
+        for m in &lib.masters {
             for a in m.arcs.iter().filter(|a| a.kind == ArcKind::Combinational) {
                 let f = a
                     .fit
                     .as_ref()
                     .unwrap_or_else(|| panic!("{} has an unfitted arc", m.name));
+                assert!(f.rise_slew.is_some() && f.fall_slew.is_some(), "{}", m.name);
                 for e in [&f.rise, &f.fall] {
-                    assert!(e.a_ps.is_finite() && e.b_ps.is_finite(), "{}", m.name);
                     assert!(e.b_ps > 0.0, "{}: {e:?}", m.name);
-                    assert_eq!(e.points, 49, "{}", m.name);
+                    assert_eq!(e.samples, 112, "{}", m.name);
+                    assert!(e.max_ps >= e.rms_ps);
                 }
             }
         }
         let d = ctx.finish();
-        assert_eq!(codes(&d), EXPECTED_SKY130_CODES, "{d:?}");
+        let mut got: Vec<&str> = codes(&d);
+        got.sort_unstable();
+        assert_eq!(got, EXPECTED_SKY130_CODES, "{d:?}");
+        let lb27 = d.iter().find(|d| d.code.as_str() == "LB0027").unwrap();
         // The 42 asynchronous clear and preset arcs with one edge table.
-        assert_eq!(d[0].payload["count"], 42);
-        assert!(d[0].message.contains("only one of cell_rise and cell_fall"));
+        assert_eq!(lb27.payload["count"], 42);
+        assert!(lb27.message.contains("only one of cell_rise and cell_fall"));
+        // Edges refitted by the guard, and the three-state enable arcs with constant
+        // transition tables.
+        let count = |c: &str| -> u64 {
+            d.iter()
+                .filter(|d| d.code.as_str() == c)
+                .map(|d| d.payload["count"].as_u64().unwrap())
+                .sum()
+        };
+        assert_eq!(count("LB0033"), 95);
+        assert_eq!(count("LB0035"), 26);
+        assert_eq!(count("LB0034"), 9);
+    }
+
+    const EXPECTED_SKY130_CODES: [&str; 5] = ["LB0027", "LB0033", "LB0034", "LB0035", "LB0035"];
+
+    #[test]
+    fn sky130_fit_quality() {
+        let mut lib = sky130_lib();
+        let mut ctx = Ctx::new();
+        apply(&mut lib, &FitKnobs::default(), &mut ctx);
+        let mut rms = Vec::new();
+        let (mut arcs, mut refitted, mut edges) = (0, 0, 0);
+        for a in lib.masters.iter().flat_map(|m| &m.arcs) {
+            let Some(f) = &a.fit else { continue };
+            arcs += 1;
+            rms.push(f.rise.rms_ps);
+            rms.push(f.fall.rms_ps);
+            let n = usize::from(!f.rise.log_term) + usize::from(!f.fall.log_term);
+            edges += n;
+            refitted += usize::from(n > 0);
+        }
+        let med = median(rms).unwrap();
+        eprintln!(
+            "sky130: {arcs} fitted arcs, median rms {med:.3} ps, guard refitted {refitted} arcs ({edges} edges)"
+        );
+        assert!(med < 5.0, "median rms {med}");
     }
 }

@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use sc_api::diag::{Diagnostic, Severity};
 use sc_core::geom::Point;
 use sc_db::library::format::decode;
-use sc_libbuild::{Built, IO0002, LibInputs, SourceFile, build, build_files};
+use sc_libbuild::{Built, FitKnobs, IO0002, LibInputs, SourceFile, build, build_files, build_with};
 
 fn file(path: &std::path::Path) -> SourceFile {
     SourceFile {
@@ -83,6 +83,9 @@ fn sky130_diagnostics() {
         ("LB0020", 1),
         ("LB0027", 1),
         ("LB0028", 1),
+        ("LB0033", 1),
+        ("LB0034", 1),
+        ("LB0035", 2),
         ("LEF0003", 26),
         ("LIB0005", 80),
     ]
@@ -97,6 +100,29 @@ fn sky130_diagnostics() {
         .map(|d| d.payload["count"].as_u64().unwrap())
         .sum();
     assert_eq!(total, 3669);
+}
+
+#[test]
+fn sky130_reference_slew_and_knobs() {
+    let r = built().library.ref_slew.as_ref().unwrap();
+    assert!((r.ps - 68.04).abs() < 0.05, "{r:?}");
+    let knobs = FitKnobs {
+        slew_hi: 6.0,
+        ..FitKnobs::default()
+    };
+    let other = build_with(&inputs(), &knobs, "test").unwrap();
+    assert_ne!(other.input_hash, built().input_hash);
+    assert_ne!(other.bytes, built().bytes);
+    let bad = FitKnobs {
+        slew_lo: 0.0,
+        ..FitKnobs::default()
+    };
+    assert_eq!(
+        build_with(&inputs(), &bad, "test").unwrap_err()[0]
+            .code
+            .as_str(),
+        "LB0030"
+    );
 }
 
 #[test]

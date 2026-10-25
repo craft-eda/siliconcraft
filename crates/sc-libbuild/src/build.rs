@@ -9,6 +9,7 @@ use sc_db::library::model::{DelayKind, InputDigest, InputRole, Library};
 use sc_io::IO0002;
 
 use crate::ctx::Ctx;
+use crate::fit::FitKnobs;
 use crate::{electrical, family, fit, merge, physical, units};
 
 /// One input file: its path as given (for diagnostics and metadata) and its bytes.
@@ -45,9 +46,9 @@ pub struct Built {
     pub diags: Vec<Diagnostic>,
 }
 
-/// Hashes the inputs in order: Liberty, technology LEF, cell LEFs as given. No lib build knob
-/// applies to Liberty or LEF input, so the knob bytes are empty.
-fn hash(inputs: &LibInputs) -> [u8; 32] {
+/// Hashes the inputs in order: Liberty, technology LEF, cell LEFs as given, then the fit knob
+/// bytes.
+fn hash(inputs: &LibInputs, knobs: &FitKnobs) -> [u8; 32] {
     let mut list: Vec<(InputRole, &[u8])> = vec![
         (InputRole::Liberty, &inputs.liberty.bytes),
         (InputRole::TechLef, &inputs.tech_lef.bytes),
@@ -58,7 +59,7 @@ fn hash(inputs: &LibInputs) -> [u8; 32] {
             .iter()
             .map(|f| (InputRole::CellLef, f.bytes.as_slice())),
     );
-    format::input_hash(&list, &[])
+    format::input_hash(&list, &knobs.canonical_bytes())
 }
 
 /// Collects the diagnostics of a read into `all` and returns the value when the read
@@ -135,18 +136,35 @@ fn fold_reader(diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
     out
 }
 
-/// Builds a compiled library from Liberty and LEF input.
-///
-/// The input hash covers the input bytes in the order Liberty, technology LEF, cell LEFs. It
-/// does not cover paths or `tool_version`, which only go to the metadata block.
+/// Builds a compiled library from Liberty and LEF input with the default fit knobs.
 ///
 /// # Errors
 ///
-/// Returns every diagnostic when any of them is an error: a reader error, a lib build error
-/// or an `.sclib` encoding error.
+/// See [`build_with`].
 pub fn build(inputs: &LibInputs, tool_version: &str) -> Result<Built, Vec<Diagnostic>> {
-    let input_hash = hash(inputs);
+    build_with(inputs, &FitKnobs::default(), tool_version)
+}
+
+/// Builds a compiled library from Liberty and LEF input.
+///
+/// The input hash covers the input bytes in the order Liberty, technology LEF, cell LEFs, then
+/// the fit knobs. It does not cover paths or `tool_version`, which only go to the metadata
+/// block.
+///
+/// # Errors
+///
+/// Returns every diagnostic when any of them is an error: a reader error, a fit knob out of
+/// range, a lib build error or an `.sclib` encoding error.
+pub fn build_with(
+    inputs: &LibInputs,
+    knobs: &FitKnobs,
+    tool_version: &str,
+) -> Result<Built, Vec<Diagnostic>> {
+    let input_hash = hash(inputs, knobs);
     let mut ctx = Ctx::new();
+    if !knobs.check(&mut ctx) {
+        return Err(ctx.finish());
+    }
 
     let liberty = sc_io::liberty::read(&inputs.liberty.bytes, &inputs.liberty.path);
     let tech = sc_io::lef::read(&inputs.tech_lef.bytes, &inputs.tech_lef.path);
@@ -186,6 +204,7 @@ pub fn build(inputs: &LibInputs, tool_version: &str) -> Result<Built, Vec<Diagno
         &tech,
         &inputs.tech_lef.path,
         &lefs,
+        knobs,
         &mut ctx,
     )
     .map(|mut library| {
@@ -251,6 +270,7 @@ fn import(
     tech_lef: &sc_io::lef::Lef,
     tech_path: &str,
     lefs: &[(&str, &sc_io::lef::Lef)],
+    knobs: &FitKnobs,
     ctx: &mut Ctx,
 ) -> Option<Library> {
     let (dbu, grid, layers, sites) = physical::tech(tech_lef, tech_path, ctx)?;
@@ -258,21 +278,25 @@ fn import(
     merge::check((lib_path, liberty), lefs, ctx);
     let u = units::from_liberty(liberty, lib_path, ctx)?;
     electrical::apply(liberty, lib_path, u, &mut masters, ctx);
-    fit::apply(&mut masters, ctx);
-    let (families, footprints, skipped) = family::assign(&mut masters);
-    family::report(&masters, &skipped, ctx);
-    Some(Library {
+    let mut library = Library {
         name: liberty.name.clone(),
         dbu_per_micron: dbu.get(),
         manufacturing_grid: grid,
         delay: DelayKind::Liberty,
+        ref_slew: None,
         inputs: Vec::new(),
         layers,
         sites,
         masters,
-        families,
-        footprints,
-    })
+        families: Vec::new(),
+        footprints: Vec::new(),
+    };
+    fit::apply(&mut library, knobs, ctx);
+    let (families, footprints, skipped) = family::assign(&mut library.masters);
+    family::report(&library.masters, &skipped, ctx);
+    library.families = families;
+    library.footprints = footprints;
+    Some(library)
 }
 
 fn io_error(path: &Path, what: &str, e: &std::io::Error) -> Diagnostic {
@@ -334,6 +358,47 @@ mod tests {
         Diagnostic::warning(Code::new(code), "w").with_payload(serde_json::json!({
             "count": count, "context": "c", "construct": "k", "note": ""
         }))
+    }
+
+    fn dummy_inputs() -> LibInputs {
+        let f = |b: &[u8]| SourceFile {
+            path: "x".into(),
+            bytes: b.to_vec(),
+        };
+        LibInputs {
+            liberty: f(b"lib"),
+            tech_lef: f(b"tech"),
+            cell_lefs: vec![f(b"cell")],
+        }
+    }
+
+    #[test]
+    fn knobs_change_input_hash() {
+        let i = dummy_inputs();
+        let base = hash(&i, &FitKnobs::default());
+        assert_eq!(base, hash(&i, &FitKnobs::default()));
+        for k in [
+            FitKnobs {
+                slew_hi: 9.0,
+                ..FitKnobs::default()
+            },
+            FitKnobs {
+                log_term: false,
+                ..FitKnobs::default()
+            },
+        ] {
+            assert_ne!(base, hash(&i, &k), "{k:?}");
+        }
+    }
+
+    #[test]
+    fn bad_knobs_stop_the_build() {
+        let k = FitKnobs {
+            slew_samples: 0,
+            ..FitKnobs::default()
+        };
+        let e = build_with(&dummy_inputs(), &k, "t").unwrap_err();
+        assert_eq!(e[0].code.as_str(), "LB0030");
     }
 
     #[test]

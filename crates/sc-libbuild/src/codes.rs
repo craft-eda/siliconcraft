@@ -67,6 +67,21 @@ pub const LB0028: Code = Code::new("LB0028");
 pub const LB0029: Code = Code::new("LB0029");
 /// A value is outside its allowed range.
 pub const LB0030: Code = Code::new("LB0030");
+/// The library has no usable inverter, so the reference slew is the median input-slew axis
+/// value (warning).
+pub const LB0031: Code = Code::new("LB0031");
+/// The reference slew cannot be found: the FO4 iteration does not converge.
+pub const LB0032: Code = Code::new("LB0032");
+/// A delay fit would fall with slew inside the table range, so the arc is refitted without the
+/// log term; the message names the first such arc (note, folded).
+pub const LB0033: Code = Code::new("LB0033");
+/// A final delay fit has a negative slope in gain, or in slew without a log term; the fit is
+/// kept and the message names the first such arc (warning, folded per kind).
+pub const LB0034: Code = Code::new("LB0034");
+/// An arc edge has no output slew fit; the message names the reason (note, folded per reason).
+pub const LB0035: Code = Code::new("LB0035");
+/// A delay fit has no slew terms because its samples hold too few distinct slews (note, folded).
+pub const LB0036: Code = Code::new("LB0036");
 
 /// The severity of a lib build code.
 ///
@@ -76,11 +91,15 @@ pub const LB0030: Code = Code::new("LB0030");
 #[must_use]
 pub fn severity(code: &Code) -> Severity {
     match code.as_str() {
-        "LB0008" | "LB0009" | "LB0010" | "LB0011" | "LB0019" | "LB0021" => Severity::Warning,
-        "LB0012" | "LB0020" | "LB0027" | "LB0028" => Severity::Note,
+        "LB0008" | "LB0009" | "LB0010" | "LB0011" | "LB0019" | "LB0021" | "LB0031" | "LB0034" => {
+            Severity::Warning
+        }
+        "LB0012" | "LB0020" | "LB0027" | "LB0028" | "LB0033" | "LB0035" | "LB0036" => {
+            Severity::Note
+        }
         "LB0001" | "LB0002" | "LB0003" | "LB0004" | "LB0005" | "LB0006" | "LB0007" | "LB0013"
         | "LB0014" | "LB0015" | "LB0016" | "LB0017" | "LB0018" | "LB0022" | "LB0023" | "LB0024"
-        | "LB0025" | "LB0026" | "LB0029" | "LB0030" => Severity::Error,
+        | "LB0025" | "LB0026" | "LB0029" | "LB0030" | "LB0032" => Severity::Error,
         other => panic!("{other} is not a lib build code"),
     }
 }

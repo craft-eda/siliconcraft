@@ -16,6 +16,9 @@ pub struct Library {
     pub manufacturing_grid: Dbu,
     /// How delays are computed for this library.
     pub delay: DelayKind,
+    /// The reference slew the delay fits are scaled by. `None` for libraries without
+    /// table delays.
+    pub ref_slew: Option<RefSlew>,
     /// Digests of the inputs this library was built from, in build order.
     pub inputs: Vec<InputDigest>,
     /// Routing and other layers. A `LayerId` is an index into this list.
@@ -40,6 +43,27 @@ pub enum DelayKind {
         /// The delay of every arc, in ps.
         delay_ps: f64,
     },
+}
+
+/// The reference slew of a library: the input slew the delay fits are scaled by.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct RefSlew {
+    /// The reference slew in ps.
+    pub ps: f64,
+    /// How the reference slew was found.
+    pub source: RefSlewSource,
+}
+
+/// How a reference slew was found.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub enum RefSlewSource {
+    /// The fixed point of the smallest inverter driving 4 times its input capacitance.
+    Fo4Inverter {
+        /// The name of that inverter.
+        master: String,
+    },
+    /// The median input-slew axis value over all delay tables (library without an inverter).
+    MedianSlewRow,
 }
 
 /// The digest of one build input.
@@ -442,26 +466,109 @@ pub enum TableVar {
     ConstrainedSlewPs,
 }
 
-/// A fitted linear delay model for both output edges.
+/// The fitted delay and output slew of an arc, for both output edges.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
 pub struct FittedDelay {
-    /// Fit for a rising output.
+    /// Delay fit for a rising output.
     pub rise: Fit,
-    /// Fit for a falling output.
+    /// Delay fit for a falling output.
     pub fall: Fit,
+    /// Output slew fit for a rising output. `None` without a `rise_transition` table.
+    pub rise_slew: Option<SlewFit>,
+    /// Output slew fit for a falling output. `None` without a `fall_transition` table.
+    pub fall_slew: Option<SlewFit>,
 }
 
-/// One linear fit `d = a + b * h`. See the fitted delay model section of the format notes.
+/// The delay plane `d = a + b*h + c*s + e*ln(s)` of one arc and output edge.
+///
+/// `h` is the gain (load over input pin capacitance), `s` the input slew in ps. See the fitted
+/// delay model section of the format notes.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
 pub struct Fit {
     /// Intercept in ps (parasitic delay).
     pub a_ps: f64,
-    /// Slope in ps per unit of electrical effort.
+    /// Slope in ps per unit of gain.
     pub b_ps: f64,
+    /// Slope in ps per ps of input slew.
+    pub c: f64,
+    /// Weight of `ln(s)` in ps, with `s` in ps. Zero without the log term.
+    pub e_ps: f64,
+    /// Root mean square of the residuals over the samples, in ps.
+    pub rms_ps: f64,
+    /// Largest absolute residual over the samples, in ps.
+    pub max_ps: f64,
+    /// Number of samples the fit used. Zero for a synthetic fit.
+    pub samples: u16,
+    /// Number of samples clipped to the table axes.
+    pub clamped: u16,
+    /// Smallest sampled input slew, after clipping, in ps.
+    pub slew_lo_ps: f64,
+    /// Largest sampled input slew, after clipping, in ps.
+    pub slew_hi_ps: f64,
+    /// Smallest sampled gain, after clipping.
+    pub gain_lo: f64,
+    /// Largest sampled gain, after clipping.
+    pub gain_hi: f64,
+    /// Whether the fit has the `ln(s)` term.
+    pub log_term: bool,
+}
+
+/// The logical-effort line `d = p + g*h` of a delay plane at one slew.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Line {
+    /// Parasitic delay in ps.
+    pub p_ps: f64,
+    /// Delay per unit of gain in ps.
+    pub g_ps: f64,
+}
+
+impl Fit {
+    /// The delay in ps at gain `h` and input slew `s_ps`. `s_ps` must be positive when the
+    /// fit has a log term.
+    #[must_use]
+    pub fn delay_ps(&self, h: f64, s_ps: f64) -> f64 {
+        let ln = if self.e_ps == 0.0 { 0.0 } else { s_ps.ln() };
+        self.a_ps + self.b_ps * h + self.c * s_ps + self.e_ps * ln
+    }
+
+    /// The line in gain at a fixed input slew: `p = a + c*s + e*ln(s)` and `g = b`.
+    #[must_use]
+    pub fn at_slew(&self, s_ps: f64) -> Line {
+        let ln = if self.e_ps == 0.0 { 0.0 } else { s_ps.ln() };
+        Line {
+            p_ps: self.a_ps + self.c * s_ps + self.e_ps * ln,
+            g_ps: self.b_ps,
+        }
+    }
+
+    /// Whether `(h, s_ps)` lies in the sampled range. Always false for a synthetic fit
+    /// (`samples == 0`), which has no sampled range.
+    #[must_use]
+    pub fn in_range(&self, h: f64, s_ps: f64) -> bool {
+        self.samples > 0
+            && (self.gain_lo..=self.gain_hi).contains(&h)
+            && (self.slew_lo_ps..=self.slew_hi_ps).contains(&s_ps)
+    }
+}
+
+/// The output slew line `s_out = f + g*h` of one arc and output edge, fitted to the
+/// transition table over the same samples as the delay.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct SlewFit {
+    /// Intercept in ps.
+    pub f_ps: f64,
+    /// Slope in ps per unit of gain.
+    pub g_ps: f64,
     /// Root mean square of the residuals in ps.
     pub rms_ps: f64,
-    /// Number of table points the fit used.
-    pub points: u32,
+}
+
+impl SlewFit {
+    /// The output slew in ps at gain `h`.
+    #[must_use]
+    pub fn slew_ps(&self, h: f64) -> f64 {
+        self.f_ps + self.g_ps * h
+    }
 }
 
 /// A cell family: cells with the same logic function and pin map.
@@ -476,4 +583,72 @@ pub struct Family {
 pub struct Footprint {
     /// Member cells, ascending by `LibCellId`.
     pub members: Vec<LibCellId>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fit() -> Fit {
+        Fit {
+            a_ps: 10.0,
+            b_ps: 3.0,
+            c: 0.2,
+            e_ps: 5.0,
+            rms_ps: 0.0,
+            max_ps: 0.0,
+            samples: 112,
+            clamped: 0,
+            slew_lo_ps: 20.0,
+            slew_hi_ps: 500.0,
+            gain_lo: 0.5,
+            gain_hi: 4.25,
+            log_term: true,
+        }
+    }
+
+    #[test]
+    fn at_slew_projection() {
+        let f = fit();
+        for s in [20.0, 68.0, 300.0, 500.0] {
+            for h in [0.5, 2.0, 4.25] {
+                let l = f.at_slew(s);
+                let d = f.delay_ps(h, s);
+                assert!(
+                    ((l.p_ps + l.g_ps * h) - d).abs() <= 1e-12 * d.abs(),
+                    "{s} {h}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn in_range_and_synthetic() {
+        let f = fit();
+        assert!(f.in_range(1.0, 100.0));
+        assert!(!f.in_range(0.4, 100.0) && !f.in_range(4.3, 100.0));
+        assert!(!f.in_range(1.0, 19.0) && !f.in_range(1.0, 501.0));
+        let synthetic = Fit {
+            samples: 0,
+            slew_lo_ps: 0.0,
+            slew_hi_ps: 0.0,
+            e_ps: 0.0,
+            c: 0.0,
+            log_term: false,
+            ..fit()
+        };
+        assert!(!synthetic.in_range(1.0, 0.0));
+        // No log term: slew 0 is fine.
+        assert!((synthetic.delay_ps(2.0, 0.0) - 16.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn slew_fit_line() {
+        let s = SlewFit {
+            f_ps: 4.0,
+            g_ps: 2.5,
+            rms_ps: 0.0,
+        };
+        assert!((s.slew_ps(2.0) - 9.0).abs() < 1e-12);
+    }
 }

@@ -30,8 +30,7 @@ order, and the lib-build knob bytes (length, bytes). Paths are never hashed.
 
 # Format version
 
-Any change to lib-build output bytes bumps `FORMAT_VERSION`. This covers a change to the
-model, to the encoding, and to what the lib build computes from the same inputs.
+The format is new. `FORMAT_VERSION` is not bumped until the format is declared stable.
 
 # Reading
 
@@ -48,27 +47,59 @@ finite and `-0.0` is stored as `0.0`.
 
 # Fitted delay model
 
-Each arc can carry a linear fit `d = a + b·h` per edge, with `h` the electrical effort
-(load capacitance over input capacitance). It follows the logical effort form
-`d = p + g·h`. `a_ps` is the intercept, `b_ps` the slope, `rms_ps` the root mean square
-of the residuals and `points` the number of table points used.
+Each arc can carry a fit per output edge. The decision and its evidence are on the design page
+"Cell delay model".
 
-The model is the linear form of logical effort, `d = p + g * h` (Sutherland, Sproull and
-Harris, "Logical Effort: Designing Fast CMOS Circuits", 1999), with the process time
-constant folded in: `d = a + b * h`, where `a` (ps) plays the role of `tau * p` and `b` (ps)
-of `tau * g`. `h = C_load / C_in`, with `C_in` the `cap_ff` of the arc's `from` pin. For each
-of `cell_rise` and `cell_fall` separately, every table point `(slew_i, load_j, d_ij)` gives
-one sample `(h_j, d_ij)`; the slew axis is not a regressor, so its spread shows up in
-`rms_ps`. Ordinary least squares over the `n` samples:
+Delay is the plane `d = a + b*h + c*s + e*ln(s)`. `h` is the gain, the load over the
+capacitance of the arc's `from` pin. `s` is the input slew in ps. The output slew is the line
+`s_out = f + g*h`.
 
-```text
-h_mean = sum(h) / n,  d_mean = sum(d) / n
-b = sum((h - h_mean) * (d - d_mean)) / sum((h - h_mean)^2)
-a = d_mean - b * h_mean
-rms = sqrt(sum((d - a - b * h)^2) / n)
-```
+Sampling, per arc and edge, from the NLDM tables:
 
-With one distinct load, `b = 0` and `a = d_mean` (lib build warning `LB0009`). With
-`C_in <= 0` there is no fit (`LB0010`). A constant table, a table without a load axis or a
-missing `cell_rise` or `cell_fall` also gives no fit, with note `LB0027`. Sums run in table
-order, so the result is deterministic.
+- Gains `h_i = gain_min + gain_step*i`, `i = 0..gain_samples`.
+- Slews `s_j = S_ref * slew_lo * (slew_hi/slew_lo)^(j/(slew_samples-1))`, log spaced.
+- A point outside the table axes is clipped to them. `clamped` counts these points.
+- Delay and transition values are bilinear interpolations of the tables.
+- The solver is Householder QR in f64, with sums in sample order (gain major).
+
+`S_ref` is the reference slew, stored in `Library.ref_slew`. It is the fixed point of the
+smallest inverter (smallest input capacitance, then smallest area, then name) driving 4 times
+its input capacitance: `s = mean(rise_transition(s, load), fall_transition(s, load))`. A
+library without an inverter that has both transition tables uses the median input-slew axis
+value of its delay tables (warning `LB0031`). A fixed point that is not reached in 20
+iterations is error `LB0032`.
+
+Fit knobs, hashed into the input hash. Provenance: measured.
+
+| Knob | Default |
+| --- | --- |
+| `gain_min` | 0.5 |
+| `gain_step` | 0.25 |
+| `gain_samples` | 16 |
+| `slew_lo` | 0.25 |
+| `slew_hi` | 8.0 |
+| `slew_samples` | 7 |
+| `log_term` | true |
+| `reference` | `fo4_smallest_inverter` |
+
+Guard: if `c + e/s` is negative at either end of the table's slew axis, the edge is refitted
+without the log term (note `LB0033`). A final fit with `b < 0`, or `c < 0` without a log term,
+is kept and reported (warning `LB0034`). An edge with no transition table gets no output slew
+fit (note `LB0035`). Too few distinct sampled slews drop the slew terms or the log term (note
+`LB0036`). One load point gives `b = 0` (warning `LB0009`). `C_in <= 0` gives no fit
+(`LB0010`). A constant table, a table without a load axis or a missing `cell_rise` or
+`cell_fall` gives no fit (note `LB0027`).
+
+Queries on `Fit`:
+
+- `delay_ps(h, s)` is the plane.
+- `at_slew(s)` is the line `p + g*h` with `p = a + c*s + e*ln(s)` and `g = b`, for sizing loops.
+- `in_range(h, s)` tells whether the point is inside the sampled gains and slews. It is
+  false for a synthetic arc, which has `samples = 0`.
+- `SlewFit::slew_ps(h)` is the output slew line.
+
+A synthetic library has unit-delay arcs with `c = 0`, `e = 0`, no log term, `samples = 0`, the
+slew range `[0, 0]` and the output slew `f = g = 0`. Its `ref_slew` is `None`.
+
+`validate` checks that every fit value is finite, `rms_ps >= 0`, `max_ps >= rms_ps`,
+`slew_lo_ps <= slew_hi_ps` and `gain_lo <= gain_hi`.

@@ -10,11 +10,12 @@ use sc_core::id::FamilyId;
 use serde::{Deserialize, Serialize};
 
 use super::model::{
-    Aig, DelayKind, FnVar, Function, InputRole, Library, Master, Nldm, Sequential, Shape, Table,
+    Aig, DelayKind, Fit, FnVar, Function, InputRole, Library, Master, Nldm, Sequential, Shape,
+    Table,
 };
 
-/// The format version. Any change to lib-build output bytes bumps it.
-pub const FORMAT_VERSION: u32 = 3;
+/// The format version. The format is new; it is not bumped until it is declared stable.
+pub const FORMAT_VERSION: u32 = 1;
 
 /// The file magic.
 pub const MAGIC: [u8; 8] = *b"SCLIB\0\0\0";
@@ -277,6 +278,36 @@ fn check_shapes(shapes: &[Shape], layers: usize, field: &str) -> Result<(), Libr
     Ok(())
 }
 
+fn check_fit(f: &Fit, field: &str) -> Result<(), LibraryError> {
+    for (v, n) in [
+        (f.a_ps, "a_ps"),
+        (f.b_ps, "b_ps"),
+        (f.c, "c"),
+        (f.e_ps, "e_ps"),
+        (f.rms_ps, "rms_ps"),
+        (f.max_ps, "max_ps"),
+        (f.slew_lo_ps, "slew_lo_ps"),
+        (f.slew_hi_ps, "slew_hi_ps"),
+        (f.gain_lo, "gain_lo"),
+        (f.gain_hi, "gain_hi"),
+    ] {
+        num(v, &format!("{field}.{n}"))?;
+    }
+    if f.rms_ps < 0.0 {
+        return Err(invalid(format!("{field}.rms_ps is negative")));
+    }
+    if f.max_ps < f.rms_ps {
+        return Err(invalid(format!("{field}.max_ps is below rms_ps")));
+    }
+    if f.slew_lo_ps > f.slew_hi_ps {
+        return Err(invalid(format!("{field}.slew_lo_ps is above slew_hi_ps")));
+    }
+    if f.gain_lo > f.gain_hi {
+        return Err(invalid(format!("{field}.gain_lo is above gain_hi")));
+    }
+    Ok(())
+}
+
 fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
     let field = format!("master {}", m.name);
     if m.site.is_some_and(|s| s.index() >= lib.sites.len()) {
@@ -327,10 +358,20 @@ fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
         }
         check_nldm(&a.tables, &format!("{af}.tables"))?;
         if let Some(fit) = &a.fit {
-            for (f, e) in [(&fit.rise, "rise"), (&fit.fall, "fall")] {
-                num(f.a_ps, &format!("{af}.fit.{e}.a_ps"))?;
-                num(f.b_ps, &format!("{af}.fit.{e}.b_ps"))?;
-                num(f.rms_ps, &format!("{af}.fit.{e}.rms_ps"))?;
+            for (f, e, sl) in [
+                (&fit.rise, "rise", &fit.rise_slew),
+                (&fit.fall, "fall", &fit.fall_slew),
+            ] {
+                check_fit(f, &format!("{af}.fit.{e}"))?;
+                if let Some(sl) = sl {
+                    let sf = format!("{af}.fit.{e}_slew");
+                    num(sl.f_ps, &format!("{sf}.f_ps"))?;
+                    num(sl.g_ps, &format!("{sf}.g_ps"))?;
+                    num(sl.rms_ps, &format!("{sf}.rms_ps"))?;
+                    if sl.rms_ps < 0.0 {
+                        return Err(invalid(format!("{sf}.rms_ps is negative")));
+                    }
+                }
             }
         }
     }
@@ -408,6 +449,12 @@ impl Library {
         }
         if let DelayKind::Unit { delay_ps } = self.delay {
             num(delay_ps, "delay.delay_ps")?;
+        }
+        if let Some(r) = &self.ref_slew {
+            num(r.ps, "ref_slew.ps")?;
+            if r.ps <= 0.0 {
+                return Err(invalid("ref_slew.ps is not positive"));
+            }
         }
         for l in &self.layers {
             let f = format!("layer {}", l.name);
@@ -620,8 +667,17 @@ mod tests {
         Fit {
             a_ps: 3.0,
             b_ps: 1.5,
+            c: 0.125,
+            e_ps: 0.5,
             rms_ps: 0.25,
-            points: 4,
+            max_ps: 0.75,
+            samples: 112,
+            clamped: 3,
+            slew_lo_ps: 10.0,
+            slew_hi_ps: 20.0,
+            gain_lo: 0.5,
+            gain_hi: 4.25,
+            log_term: true,
         }
     }
 
@@ -685,6 +741,12 @@ mod tests {
                 fit: Some(FittedDelay {
                     rise: fit(),
                     fall: fit(),
+                    rise_slew: Some(SlewFit {
+                        f_ps: 2.0,
+                        g_ps: 1.0,
+                        rms_ps: 0.5,
+                    }),
+                    fall_slew: None,
                 }),
             }],
             family: Some(FamilyId::new(0)),
@@ -698,6 +760,12 @@ mod tests {
             dbu_per_micron: 1000,
             manufacturing_grid: 5,
             delay: DelayKind::Liberty,
+            ref_slew: Some(RefSlew {
+                ps: 68.0,
+                source: RefSlewSource::Fo4Inverter {
+                    master: "inv".into(),
+                },
+            }),
             inputs: vec![InputDigest {
                 role: InputRole::Liberty,
                 blake3: [1; 32],
@@ -907,6 +975,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines, reason = "a table of cases")]
     fn validate_rejects_crafted_bodies() {
         type Mutation = (&'static str, fn(&mut Library));
         let cases: Vec<Mutation> = vec![
@@ -918,6 +987,29 @@ mod tests {
                     .unwrap()
                     .values[0] = -0.0;
             }),
+            ("fit rms negative", |l| {
+                l.masters[0].arcs[0].fit.as_mut().unwrap().rise.rms_ps = -1.0;
+            }),
+            ("fit max below rms", |l| {
+                l.masters[0].arcs[0].fit.as_mut().unwrap().rise.max_ps = 0.1;
+            }),
+            ("fit slew range", |l| {
+                l.masters[0].arcs[0].fit.as_mut().unwrap().fall.slew_lo_ps = 99.0;
+            }),
+            ("fit not finite", |l| {
+                l.masters[0].arcs[0].fit.as_mut().unwrap().fall.c = f64::NAN;
+            }),
+            ("slew fit rms", |l| {
+                l.masters[0].arcs[0]
+                    .fit
+                    .as_mut()
+                    .unwrap()
+                    .rise_slew
+                    .as_mut()
+                    .unwrap()
+                    .rms_ps = -1.0;
+            }),
+            ("ref slew", |l| l.ref_slew.as_mut().unwrap().ps = 0.0),
             ("arc from", |l| l.masters[0].arcs[0].from = 2),
             ("arc to", |l| l.masters[0].arcs[0].to = 2),
             ("fn pin", |l| {
@@ -1012,11 +1104,11 @@ mod tests {
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "564558f05ce54cd3823c603e0bfcc4437c7c9aee4cb2d8c422bd99519969f072"
+            "15f74d87ba9f743a44f182276dc4db9e1ba150fe40bbfe017b62afe85445cb1d"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "d5b86b5747ee6f1b5951d673cc990ff3f1ff9bdb86a6d51faf9b96cc3777f78e"
+            "a563a8f99a0ba214a32919194e8dae51069bb5c90dbd29d2eef44282cd4fe1dc"
         );
     }
 

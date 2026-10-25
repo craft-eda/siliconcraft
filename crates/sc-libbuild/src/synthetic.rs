@@ -13,7 +13,7 @@ use sc_db::library::format::{self, Meta};
 use sc_db::library::model::{
     Arc, ArcKind, DelayKind, Direction, Fit, FittedDelay, InputDigest, InputRole, Layer, LayerKind,
     Library, Master, MasterClass, MasterPin, Nldm, PinDirection, PinUse, Sense, Shape, Site,
-    SiteClass, Symmetry,
+    SiteClass, SlewFit, Symmetry,
 };
 
 use crate::build::{Built, SourceFile};
@@ -101,6 +101,7 @@ fn conv(dbu: DbuPerMicron, v: f64, what: &str, ctx: &mut Ctx) -> Dbu {
     }
 }
 
+#[allow(clippy::too_many_lines, reason = "one literal per master field")]
 fn master(m: &SyntheticMaster, dbu: DbuPerMicron, knobs: &SyntheticKnobs, ctx: &mut Ctx) -> Master {
     let size = Point {
         x: conv(dbu, m.size.0, &format!("cell {} width", m.name), ctx),
@@ -156,11 +157,26 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, knobs: &SyntheticKnobs, ctx: &
             if to.direction != PinDirection::Output {
                 continue;
             }
+            // No sampled range: `Fit::in_range` is false for a synthetic arc.
             let fit = Fit {
                 a_ps: knobs.unit_delay_ps,
                 b_ps: 0.0,
+                c: 0.0,
+                e_ps: 0.0,
                 rms_ps: 0.0,
-                points: 0,
+                max_ps: 0.0,
+                samples: 0,
+                clamped: 0,
+                slew_lo_ps: 0.0,
+                slew_hi_ps: 0.0,
+                gain_lo: 0.0,
+                gain_hi: 0.0,
+                log_term: false,
+            };
+            let slew = SlewFit {
+                f_ps: 0.0,
+                g_ps: 0.0,
+                rms_ps: 0.0,
             };
             arcs.push(Arc {
                 from: i,
@@ -172,6 +188,8 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, knobs: &SyntheticKnobs, ctx: &
                 fit: Some(FittedDelay {
                     rise: fit.clone(),
                     fall: fit,
+                    rise_slew: Some(slew.clone()),
+                    fall_slew: Some(slew),
                 }),
             });
         }
@@ -288,6 +306,7 @@ pub fn build_synthetic(
         delay: DelayKind::Unit {
             delay_ps: knobs.unit_delay_ps,
         },
+        ref_slew: None,
         inputs: files
             .iter()
             .map(|f| InputDigest {
@@ -434,6 +453,25 @@ mod tests {
         let fit = arc.fit.as_ref().unwrap();
         assert_eq!(fit.rise.a_ps.to_bits(), 1.0f64.to_bits());
         assert_eq!(fit.fall.b_ps.to_bits(), 0.0f64.to_bits());
+        for e in [&fit.rise, &fit.fall] {
+            assert_eq!((e.c.to_bits(), e.e_ps.to_bits()), (0, 0));
+            assert!(!e.log_term);
+            assert_eq!(e.samples, 0);
+            assert_eq!((e.slew_lo_ps.to_bits(), e.slew_hi_ps.to_bits()), (0, 0));
+            // A synthetic fit has no sampled range.
+            assert!(!e.in_range(1.0, 0.0));
+        }
+        let slew = fit.rise_slew.as_ref().unwrap();
+        assert_eq!(
+            (
+                slew.f_ps.to_bits(),
+                slew.g_ps.to_bits(),
+                slew.rms_ps.to_bits()
+            ),
+            (0, 0, 0)
+        );
+        assert_eq!(fit.fall_slew.as_ref(), Some(slew));
+        assert!(b.library.ref_slew.is_none());
         let (lib, hash, _) = format::decode(&b.bytes).unwrap();
         assert_eq!(lib, b.library);
         assert_eq!(hash, b.input_hash);

@@ -9,7 +9,7 @@ pub use format::{
 };
 pub use model::{
     Aig, Arc, ArcKind, DelayKind, Direction, Family, Fit, FittedDelay, FnVar, Footprint, Function,
-    InputDigest, InputRole, Layer, LayerKind, Library, Master, MasterClass, MasterPin, Nldm,
-    PinDirection, PinUse, Sense, SeqKind, Sequential, Shape, Site, SiteClass, Symmetry, Table,
-    TableVar,
+    InputDigest, InputRole, Layer, LayerKind, Library, Line, Master, MasterClass, MasterPin, Nldm,
+    PinDirection, PinUse, RefSlew, RefSlewSource, Sense, SeqKind, Sequential, Shape, Site,
+    SiteClass, SlewFit, Symmetry, Table, TableVar,
 };

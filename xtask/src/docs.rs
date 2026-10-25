@@ -656,7 +656,7 @@ mod tests {
         let master = page.find("\n## Master\n").unwrap_or(0);
         assert!(header < lib && lib < master);
         assert!(page.contains("| `body_blake3` | `[u8; 32]` |"));
-        assert!(page.contains("The format version is 3."));
+        assert!(page.contains("The format version is 1."));
         let m = &page[master..];
         let name = m.find("| `name` |").unwrap_or(usize::MAX);
         let arcs = m.find("| `arcs` |").unwrap_or(0);
