@@ -40,9 +40,14 @@ fn in_use(path: &Path, why: &str) -> Diagnostic {
     )
 }
 
+/// The `checkpoints` folder of the run directory at `root`.
+pub(crate) fn checkpoints_in(root: &Path) -> PathBuf {
+    root.join("checkpoints")
+}
+
 /// Claims `root` by creating `checkpoints`, which only one caller can do, then creates `report`.
 fn claim(root: &Path) -> Result<(), Diagnostic> {
-    let checkpoints = root.join("checkpoints");
+    let checkpoints = checkpoints_in(root);
     match std::fs::create_dir(&checkpoints) {
         Ok(()) => {}
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
@@ -122,7 +127,7 @@ impl RunDir {
     /// The folder of the checkpoints.
     #[must_use]
     pub fn checkpoints(&self) -> PathBuf {
-        self.root.join("checkpoints")
+        checkpoints_in(&self.root)
     }
 
     /// The folder of the reports.

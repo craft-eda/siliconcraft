@@ -91,7 +91,7 @@ pub(crate) const RUN_DIR_IN_USE: Code = Code::new("APP0501");
 pub(crate) const STORE_MISSING: Code = Code::new("APP0601");
 /// The stored checkpoint has another hash than the step expects.
 pub(crate) const STORE_HASH: Code = Code::new("APP0602");
-/// The input checkpoint was written by another build.
+/// The stored checkpoint was written by another build.
 pub(crate) const STORE_BUILD: Code = Code::new("APP0603");
 
 /// A step requires a fact that does not hold.
@@ -122,8 +122,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: STORE_BUILD,
-        summary: "the input checkpoint was written by another build",
-        explanation: "The checkpoint was written by a build with another tool version than the running one. Results may differ between builds. With `--hermetic` this is an error: run the earlier steps again with this build. Without it this is a note and the run goes on. Severity: note.",
+        summary: "the stored checkpoint was written by another build",
+        explanation: "The stored checkpoint, copied from a run directory, was written by a build with another tool version than the running one. Results may differ between builds. With `--hermetic` this is an error: run the earlier steps again with this build. Without it this is a note and the run goes on. Severity: note.",
     },
     CodeInfo {
         code: COMMAND_ID,

@@ -11,7 +11,7 @@ use sc_db::checkpoint::{self, CheckpointHash, OwnedCheckpoint, Reader};
 use crate::buildid::BuildId;
 use crate::codes::{STORE_BUILD, STORE_HASH, STORE_MISSING};
 use crate::flow::StepPath;
-use crate::rundir::RunDir;
+use crate::rundir::{RunDir, checkpoints_in};
 use crate::sink::io_error;
 
 /// A design loaded from a checkpoint.
@@ -133,7 +133,7 @@ pub fn load_input(
     hermetic: bool,
 ) -> Result<Loaded, Diagnostic> {
     let run = input_run.ok_or_else(|| missing(step, "no input run was given"))?;
-    let path = file_of(&run.join("checkpoints"), step);
+    let path = file_of(&checkpoints_in(run), step);
     if !path.is_file() {
         return Err(missing(
             step,
@@ -159,7 +159,7 @@ pub struct CheckpointStore {
         dead_code,
         reason = "held only so that dropping the store removes the folder"
     )]
-    held_temp: Option<tempfile::TempDir>,
+    _held_temp: Option<tempfile::TempDir>,
 }
 
 impl CheckpointStore {
@@ -177,7 +177,7 @@ impl CheckpointStore {
             build: build.clone(),
             hermetic,
             owned: BTreeMap::new(),
-            held_temp: None,
+            _held_temp: None,
         }
     }
 
@@ -191,7 +191,10 @@ impl CheckpointStore {
             .map_err(|e| io_error("create", Path::new("a temporary folder"), &e))?;
         let run = RunDir::create(&dir.path().join("run"))?;
         let mut store = CheckpointStore::new(&run, None, build, false);
-        store.held_temp = Some(dir);
+        store = CheckpointStore {
+            _held_temp: Some(dir),
+            ..store
+        };
         Ok(store)
     }
 }
@@ -387,5 +390,65 @@ mod tests {
         let mut s = CheckpointStore::temp(&build()).unwrap();
         s.save(&step(), hash("a"), facts(), &design()).unwrap();
         assert_eq!(insts(&s.load(&step(), hash("a")).unwrap().db), 2);
+    }
+
+    fn loading_store(
+        stray_tool: Option<(&str, &str)>,
+        input: Option<PathBuf>,
+        hermetic: bool,
+    ) -> (tempfile::TempDir, CheckpointStore) {
+        let t = tempfile::tempdir().unwrap();
+        let run = RunDir::create(&t.path().join("r")).unwrap();
+        if let Some((tool, h)) = stray_tool {
+            let path = run.checkpoints().join("place.global.sckpt");
+            checkpoint::write(&design(), hash(h), tool, facts(), &path).unwrap();
+        }
+        let s = CheckpointStore::new(&run, input, &build(), hermetic);
+        (t, s)
+    }
+
+    #[test]
+    fn load_notes_from_both_branches() {
+        let (_a, s) = loading_store(Some(("other", "a")), None, false);
+        let l = s.load(&step(), hash("a")).unwrap();
+        assert_eq!(l.notes[0].code.as_str(), "APP0603");
+        let (_b, input) = finished("other");
+        let (_c, s) = loading_store(None, Some(input), false);
+        let l = s.load(&step(), hash("a")).unwrap();
+        assert_eq!(l.notes[0].code.as_str(), "APP0603");
+    }
+
+    #[test]
+    fn load_passes_hermetic_on() {
+        let (_a, s) = loading_store(Some(("other", "a")), None, true);
+        assert_eq!(
+            s.load(&step(), hash("a")).unwrap_err().code.as_str(),
+            "APP0603"
+        );
+        let (_b, input) = finished("other");
+        let (_c, s) = loading_store(None, Some(input), true);
+        assert_eq!(
+            s.load(&step(), hash("a")).unwrap_err().code.as_str(),
+            "APP0603"
+        );
+    }
+
+    #[test]
+    fn stray_with_wrong_hash_errors_despite_good_input() {
+        let (_b, input) = finished(&build().text);
+        let (_a, s) = loading_store(Some((&build().text, "x")), Some(input), false);
+        assert_eq!(
+            s.load(&step(), hash("a")).unwrap_err().code.as_str(),
+            "APP0602"
+        );
+    }
+
+    #[test]
+    fn valid_stray_is_preferred_over_input() {
+        // The input run is from another build, so using it would add a note.
+        let (_b, input) = finished("other");
+        let (_a, s) = loading_store(Some((&build().text, "a")), Some(input), false);
+        let l = s.load(&step(), hash("a")).unwrap();
+        assert_eq!(l.notes.len(), 0);
     }
 }
