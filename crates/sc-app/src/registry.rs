@@ -11,6 +11,7 @@ use sc_kernel::Ctx;
 use crate::buildid::BuildId;
 use crate::codes::{self, registered};
 use crate::knobs::{DiagKnobs, RunKnobs};
+use sc_libbuild::LibFitKnobs;
 
 /// The first segments of a command ID that the CLI uses for its own subcommands.
 const RESERVED: [&str; 3] = ["flow", "explain", "help"];
@@ -49,11 +50,11 @@ impl Registry {
     }
 
     /// A registry with every code table, the app knobs and the built-in commands.
-    /// `_build` is the build id; no built-in command reads it yet.
+    /// `build` is the build id; `lib.build` records it as the tool version.
     ///
     /// # Errors
     /// The first problem of [`Registry::finish`].
-    pub fn standard(_build: &BuildId) -> Result<Registry, Diagnostic> {
+    pub fn standard(build: &BuildId) -> Result<Registry, Diagnostic> {
         let mut reg = Registry::new();
         for krate in registered() {
             for table in krate.codes {
@@ -62,7 +63,8 @@ impl Registry {
         }
         sc_api::command::Registry::add_knobs(&mut reg, RunKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, DiagKnobs::defs());
-        crate::builtin::add_all(&mut reg);
+        sc_api::command::Registry::add_knobs(&mut reg, LibFitKnobs::defs());
+        crate::builtin::add_all(&mut reg, build);
         reg.finish()
     }
 

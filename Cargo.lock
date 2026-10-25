@@ -1002,9 +1002,11 @@ dependencies = [
 name = "sc-cli"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "clap",
  "sc-api",
  "sc-app",
+ "sc-db",
  "sc-io",
  "sc-kernel",
  "schemars",

@@ -1,20 +1,26 @@
-//! The built-in commands: `db.stats` and `db.migrate`.
+//! The built-in commands: `db.stats`, `db.migrate` and `lib.build`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
-use sc_api::diag::Diagnostic;
+use sc_api::diag::{Diagnostic, Severity};
+use sc_api::knob::Knobs as _;
 use sc_db::checkpoint::{CheckpointError, migrate};
 use sc_kernel::Ctx;
+use sc_libbuild::{LibFitKnobs, build_files};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::buildid::BuildId;
 use crate::registry::Registry;
 
 /// Adds the built-in commands to `reg`.
-pub(crate) fn add_all(reg: &mut Registry) {
+pub(crate) fn add_all(reg: &mut Registry, build: &BuildId) {
     reg.add(Box::new(StatsCmd));
     reg.add(Box::new(MigrateCmd));
+    reg.add(Box::new(LibBuildCmd {
+        build: build.clone(),
+    }));
 }
 
 /// The parameters of `db.stats`: none.
@@ -136,6 +142,109 @@ impl Command<Ctx> for MigrateCmd {
     }
 }
 
+/// The parameters of `lib.build`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LibBuildParams {
+    /// The Liberty file.
+    pub liberty: String,
+    /// The technology LEF file.
+    pub tech_lef: String,
+    /// The cell LEF files.
+    pub cell_lefs: Vec<String>,
+    /// Where to write the `.sclib` file.
+    pub out: String,
+}
+
+/// The output of `lib.build`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LibBuilt {
+    /// The identity of the library, `blake3:<hex>`.
+    pub digest: String,
+    /// The input hash of the build, `blake3:<hex>`. It includes the tool version.
+    pub input_hash: String,
+    /// The `.sclib` file that was written.
+    pub out: String,
+}
+
+/// `lib.build` lives here and not in `sc-libbuild`, which cannot depend on the kernel context.
+struct LibBuildCmd {
+    /// The build id, the tool version of the library.
+    build: BuildId,
+}
+
+fn blake3_text(bytes: [u8; 32]) -> String {
+    format!("blake3:{}", blake3::Hash::from_bytes(bytes).to_hex())
+}
+
+impl Command<Ctx> for LibBuildCmd {
+    type Params = LibBuildParams;
+    type Output = LibBuilt;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta {
+            id: "lib.build",
+            doc: "Builds a compiled library (`.sclib`) from a Liberty file, a technology LEF file and cell LEF files. It writes a file and changes no design state.",
+            kind: CommandKind::Query,
+            undoable: false,
+            cancellable: false,
+            stability: Stability::Experimental,
+            knobs: &["lib.fit"],
+            inputs: &["liberty", "tech_lef", "cell_lefs"],
+            outputs: &["out"],
+            requires: &[],
+            provides: &[],
+            invalidates: &[],
+        }
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: LibBuildParams) -> Result<LibBuilt, Diagnostic> {
+        let knobs = LibFitKnobs::from_values(&ctx.env.knobs)?.fit_knobs();
+        let cells: Vec<PathBuf> = p.cell_lefs.iter().map(PathBuf::from).collect();
+        let built = build_files(
+            Path::new(&p.liberty),
+            Path::new(&p.tech_lef),
+            &cells,
+            Path::new(&p.out),
+            &knobs,
+            &self.build.text,
+        );
+        match built {
+            Ok(b) => {
+                for d in b.diags {
+                    ctx.env.emit(d);
+                }
+                Ok(LibBuilt {
+                    digest: blake3_text(b.digest),
+                    input_hash: blake3_text(b.input_hash),
+                    out: p.out,
+                })
+            }
+            Err(diags) => {
+                // The runner records the returned error once, so it is not also emitted.
+                let first = diags
+                    .iter()
+                    .position(|d| d.severity == Severity::Error)
+                    .unwrap_or(0);
+                let mut failure = None;
+                for (i, d) in diags.into_iter().enumerate() {
+                    if i == first {
+                        failure = Some(d);
+                    } else {
+                        ctx.env.emit(d);
+                    }
+                }
+                Err(failure.unwrap_or_else(|| {
+                    Diagnostic::error(
+                        sc_io::IO0002,
+                        format!("building `{}` failed without a diagnostic", p.out),
+                    )
+                }))
+            }
+        }
+    }
+}
+
 fn io_error(path: &str, e: &std::io::Error) -> CheckpointError {
     CheckpointError::Io {
         path: path.to_owned(),
@@ -148,6 +257,7 @@ fn io_error(path: &str, e: &std::io::Error) -> CheckpointError {
 mod tests {
     use sc_api::diag::Diagnostic;
     use sc_api::fact::FactSet;
+    use sc_api::knob::Knobs;
     use sc_db::Db;
     use sc_db::MasterRef;
     use sc_db::checkpoint::{CheckpointHash, Reader, SCHEMA_VERSION, write};
@@ -299,5 +409,196 @@ mod tests {
         assert_eq!(std::fs::read(&bad).unwrap(), before);
         assert_eq!(e.code.as_str(), "DB0102");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    /// The standard registry plus a `t.read` command that reads one input file.
+    #[derive(serde::Deserialize, schemars::JsonSchema)]
+    struct ReadParams {
+        path: String,
+    }
+
+    struct ReadCmd;
+
+    impl Command<Ctx> for ReadCmd {
+        type Params = ReadParams;
+        type Output = ();
+
+        fn meta(&self) -> CommandMeta {
+            CommandMeta {
+                id: "t.read",
+                doc: "A test command.",
+                kind: CommandKind::Query,
+                undoable: false,
+                cancellable: false,
+                stability: Stability::Experimental,
+                knobs: &[],
+                inputs: &["path"],
+                outputs: &[],
+                requires: &[],
+                provides: &[],
+                invalidates: &[],
+            }
+        }
+
+        fn run(&self, _: &mut Ctx, p: ReadParams) -> Result<(), Diagnostic> {
+            drop(p.path);
+            Ok(())
+        }
+    }
+
+    fn lib_reg() -> Registry {
+        let mut reg = Registry::new();
+        for krate in crate::codes::registered() {
+            for table in krate.codes {
+                reg.add_codes(table);
+            }
+        }
+        reg.add_knobs(crate::knobs::RunKnobs::defs());
+        reg.add_knobs(crate::knobs::DiagKnobs::defs());
+        reg.add_knobs(LibFitKnobs::defs());
+        add_all(&mut reg, &BuildId::from_parts("0.0.0", None, false));
+        reg.add(Box::new(ReadCmd));
+        reg.finish().unwrap()
+    }
+
+    fn lib_ctx() -> Ctx {
+        let mut ctx = Ctx::new(Db::new());
+        for d in LibFitKnobs::defs() {
+            ctx.env.knobs.insert(d.name, d.default);
+        }
+        ctx
+    }
+
+    /// Three input files with the given bytes, and the path of the output.
+    struct Files {
+        dir: tempfile::TempDir,
+    }
+
+    impl Files {
+        fn new(liberty: &[u8]) -> Files {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("a.lib"), liberty).unwrap();
+            std::fs::write(dir.path().join("t.tlef"), b"not a lef").unwrap();
+            std::fs::write(dir.path().join("c.lef"), b"also not a lef").unwrap();
+            Files { dir }
+        }
+
+        fn path(&self, name: &str) -> String {
+            self.dir.path().join(name).display().to_string()
+        }
+
+        fn params(&self, out: &str) -> serde_json::Value {
+            json!({
+                "liberty": self.path("a.lib"),
+                "tech_lef": self.path("t.tlef"),
+                "cell_lefs": [self.path("c.lef")],
+                "out": self.path(out),
+            })
+        }
+    }
+
+    fn lib_flow(f: &Files, out: &str) -> String {
+        format!(
+            "[[step]]\npath = \"lib\"\ncommand = \"lib.build\"\n\
+             params = {{ liberty = {:?}, tech_lef = {:?}, cell_lefs = [{:?}], out = {:?} }}\n\
+             [[step]]\npath = \"use\"\ncommand = \"t.read\"\nparams = {{ path = {:?} }}\n",
+            f.path("a.lib"),
+            f.path("t.tlef"),
+            f.path("c.lef"),
+            f.path(out),
+            f.path(out)
+        )
+    }
+
+    fn prepared(text: &str, set: &[&str], from: Option<&str>) -> crate::prepare::Prepared {
+        let reg = lib_reg();
+        let flow = crate::flow::Flow::parse(text, "f.toml", &reg).unwrap();
+        let opts = crate::prepare::RunOptions {
+            from: from.map(str::to_owned),
+            to: None,
+            set: set
+                .iter()
+                .map(|s| crate::resolve::parse_set(s).unwrap())
+                .collect(),
+            hermetic: false,
+            python: false,
+            build: BuildId::from_parts("0.0.0", None, false),
+        };
+        crate::prepare::prepare(&reg, &flow, &opts).unwrap()
+    }
+
+    #[test]
+    fn standard_has_lib_build() {
+        let reg = standard();
+        let m = reg.command("lib.build").unwrap().meta();
+        assert_eq!(m.knobs, ["lib.fit"]);
+        assert_eq!(m.inputs, ["liberty", "tech_lef", "cell_lefs"]);
+        assert_eq!(m.outputs, ["out"]);
+        assert!(m.requires.is_empty() && m.provides.is_empty() && m.invalidates.is_empty());
+        assert!(reg.knob("lib.fit.gain_min").is_some());
+    }
+
+    #[test]
+    fn lib_build_reports_every_diagnostic() {
+        let reg = standard();
+        let f = Files::new(b"library (x) { cell (");
+        let p = f.params("o.sclib");
+        let expected = sc_libbuild::build_files(
+            Path::new(&f.path("a.lib")),
+            Path::new(&f.path("t.tlef")),
+            &[std::path::PathBuf::from(f.path("c.lef"))],
+            Path::new(&f.path("o.sclib")),
+            &sc_libbuild::FitKnobs::default(),
+            "0.0.0+unknown",
+        )
+        .unwrap_err();
+        assert!(expected.len() > 1, "{expected:?}");
+        let mut ctx = lib_ctx();
+        let first = run(&reg, "lib.build", &mut ctx, p).unwrap_err();
+        let (events, _) = ctx.env.events.take_sorted();
+        let mut got: Vec<Diagnostic> = events.into_iter().map(|(_, _, d)| d).collect();
+        got.push(first.clone());
+        for d in &expected {
+            assert_eq!(got.iter().filter(|g| *g == d).count(), 1, "{d:?}");
+        }
+        assert_eq!(got.len(), expected.len());
+        // The returned error is the first error and is not also an event.
+        let first_error = expected
+            .iter()
+            .find(|d| d.severity == sc_api::diag::Severity::Error)
+            .unwrap();
+        assert_eq!(&first, first_error);
+        assert!(!std::path::Path::new(&f.path("o.sclib")).exists());
+    }
+
+    #[test]
+    fn lib_build_out_in_hash() {
+        let f = Files::new(b"one");
+        let base = prepared(&lib_flow(&f, "x.sclib"), &[], None);
+        let again = prepared(&lib_flow(&f, "x.sclib"), &[], None);
+        assert_eq!(base.hashes.hashes[0], again.hashes.hashes[0]);
+        let other_out = prepared(&lib_flow(&f, "y.sclib"), &[], None);
+        assert_ne!(base.hashes.hashes[0], other_out.hashes.hashes[0]);
+        std::fs::write(f.dir.path().join("a.lib"), b"two").unwrap();
+        let changed = prepared(&lib_flow(&f, "x.sclib"), &[], None);
+        assert_ne!(base.hashes.hashes[0], changed.hashes.hashes[0]);
+    }
+
+    #[test]
+    fn produced_input_uses_producer_hash() {
+        let f = Files::new(b"one");
+        let text = lib_flow(&f, "x.sclib");
+        // `x.sclib` does not exist, and `prepare` still succeeds.
+        assert!(!Path::new(&f.path("x.sclib")).exists());
+        let full = prepared(&text, &[], None);
+        let producer = full.hashes.hashes[0].unwrap();
+        let entry = full.hashes.inputs[1].as_ref().unwrap()["step.path"].clone();
+        assert_eq!(entry, json!(format!("step:lib:{producer}")));
+        // A `lib.fit` knob changes the producer hash and so the reader hash.
+        let knob = prepared(&text, &["lib.fit.gain_samples=17"], None);
+        assert_ne!(knob.hashes.hashes[1], full.hashes.hashes[1]);
+        // Resuming at the reader gives the reader the same hash.
+        let from = prepared(&text, &[], Some("use"));
+        assert_eq!(from.hashes.hashes[1], full.hashes.hashes[1]);
     }
 }
