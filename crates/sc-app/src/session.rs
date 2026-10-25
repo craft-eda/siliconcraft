@@ -240,7 +240,13 @@ fn run_parts(reg: &Registry, ctx: &mut Ctx, step: &Step) -> Result<Value, Diagno
 fn push_late(diags: &mut Vec<SeqDiag>, mut d: Diagnostic, path: &str) {
     d.step = Some(path.to_owned());
     let at = diags.iter().take_while(|x| x.0.is_none()).count();
-    let seq = u32::try_from(at).unwrap_or(u32::MAX);
+    // The policy can have dropped diagnostics, so the sequence numbers of the diagnostics
+    // without a task have gaps: take the largest, not the count.
+    let seq = diags[..at]
+        .iter()
+        .map(|x| x.1)
+        .max()
+        .map_or(0, |m| m.saturating_add(1));
     diags.insert(at, (None, seq, d));
 }
 
@@ -623,5 +629,33 @@ impl Session {
             output = None;
         }
         out_of(step, diags, metrics, backends, failed, output)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note(msg: &str) -> Diagnostic {
+        Diagnostic::note(Code::new("API0001"), msg)
+    }
+
+    #[test]
+    fn push_late_continues_after_the_largest_seq() {
+        // The diagnostics with seq 0 and 1 were dropped by the policy.
+        let mut diags: Vec<SeqDiag> = vec![
+            (None, 2, note("a")),
+            (None, 5, note("b")),
+            (Some(sc_api::event::TaskKey(0)), 0, note("c")),
+        ];
+        push_late(&mut diags, note("late"), "s");
+        assert_eq!(diags.len(), 4);
+        assert_eq!(diags[2].0, None);
+        assert_eq!(diags[2].1, 6);
+        assert_eq!(diags[2].2.step.as_deref(), Some("s"));
+        assert!(diags[3].0.is_some());
+        let mut none: Vec<SeqDiag> = Vec::new();
+        push_late(&mut none, note("only"), "s");
+        assert_eq!(none[0].1, 0);
     }
 }
