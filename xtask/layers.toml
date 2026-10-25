@@ -9,7 +9,9 @@
 "sc-mmap" = 1
 "sc-kernel" = 2
 "sc-io" = 2
+"sc-libbuild" = 2
 
 [same-layer]
 "sc-api" = ["sc-core"]
 "sc-db" = ["sc-mmap"]
+"sc-libbuild" = ["sc-io"]

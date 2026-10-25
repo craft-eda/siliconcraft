@@ -92,6 +92,12 @@ impl DbuPerMicron {
         }
     }
 
+    /// The count of DBU per micron.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+
     /// Converts microns to DBU. The value must be an exact multiple of one DBU, up to a
     /// tolerance of `1e-9 * dbu_per_micron` DBU that absorbs floating-point error.
     ///
