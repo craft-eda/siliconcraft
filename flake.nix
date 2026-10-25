@@ -28,6 +28,8 @@
             mold
             gh
             taplo
+            nodejs_24
+            pnpm
           ];
           # Every build goes through sccache; the cache directory and size come
           # from the environment (CI sets them in the runner unit).
