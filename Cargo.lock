@@ -665,6 +665,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-app"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-db",
+ "sc-io",
+ "sc-kernel",
+ "sc-libbuild",
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "sc-core"
 version = "0.0.0"
 dependencies = [
@@ -1005,11 +1019,9 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
- "sc-api",
+ "sc-app",
  "sc-db",
  "sc-io",
- "sc-kernel",
- "sc-libbuild",
  "schemars",
  "serde",
  "serde_json",

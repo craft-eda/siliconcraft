@@ -1,51 +1,13 @@
-//! The registry of diagnostic codes of all crates, and the check that it is complete.
-
-use sc_api::diag::CodeInfo;
-
-/// One crate's codes: the crate name, what the codes are for and the registered codes.
-pub struct CrateCodes {
-    pub krate: &'static str,
-    pub about: &'static str,
-    pub codes: &'static [CodeInfo],
-}
-
-/// The codes of every crate that has any, in a fixed order.
-pub fn registered() -> Vec<CrateCodes> {
-    vec![
-        CrateCodes {
-            krate: "sc-api",
-            about: "Commands, knobs and metrics (`API`).",
-            codes: sc_api::diag::CODES,
-        },
-        CrateCodes {
-            krate: "sc-kernel",
-            about: "Kernel building blocks, backends and budgets (`KRN`).",
-            codes: sc_kernel::CODES,
-        },
-        CrateCodes {
-            krate: "sc-io",
-            about: "File access (`IO`) and the LEF (`LEF`) and Liberty (`LIB`) readers.",
-            codes: sc_io::CODES,
-        },
-        CrateCodes {
-            krate: "sc-db",
-            about: "The `.sclib` reader and writer (`SCL`).",
-            codes: sc_db::library::format::CODES,
-        },
-        CrateCodes {
-            krate: "sc-libbuild",
-            about: "The lib build (`LB`).",
-            codes: sc_libbuild::codes::CODES,
-        },
-    ]
-}
+//! The check that the diagnostic code registry is complete.
+//!
+//! The registry itself is `sc_app::codes::registered()`.
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
-    use super::*;
+    use sc_app::codes::registered;
 
     /// The code strings of every `const NAME: Code = Code::new("...")` in the sources under
     /// `dir` that is `pub` or `pub(crate)`, with the file that defines it.
@@ -102,7 +64,7 @@ mod tests {
         // The registry lists each code once, and no two entries share a string.
         let mut registry: BTreeMap<&str, usize> = BTreeMap::new();
         for krate in registered() {
-            for c in krate.codes {
+            for c in krate.codes.iter().flat_map(|t| t.iter()) {
                 assert!(c.code.is_valid(), "{}", c.code.as_str());
                 assert!(
                     !c.summary.is_empty() && !c.explanation.is_empty(),
@@ -135,8 +97,9 @@ mod tests {
             ("sc-api", vec!["API"]),
             ("sc-kernel", vec!["KRN"]),
             ("sc-io", vec!["IO", "LEF", "LIB"]),
-            ("sc-db", vec!["SCL"]),
+            ("sc-db", vec!["SCL", "DB"]),
             ("sc-libbuild", vec!["LB"]),
+            ("sc-app", vec!["APP"]),
         ];
         for krate in registered() {
             let want = &prefixes
@@ -144,7 +107,7 @@ mod tests {
                 .find(|(n, _)| *n == krate.krate)
                 .expect("crate listed")
                 .1;
-            for c in krate.codes {
+            for c in krate.codes.iter().flat_map(|t| t.iter()) {
                 let letters: String = c
                     .code
                     .as_str()
@@ -152,6 +115,27 @@ mod tests {
                     .take_while(char::is_ascii_uppercase)
                     .collect();
                 assert!(want.contains(&letters.as_str()), "{}", c.code.as_str());
+            }
+        }
+    }
+
+    #[test]
+    fn app_and_db_explanations_end_with_severity() {
+        for krate in registered() {
+            for c in krate.codes.iter().flat_map(|t| t.iter()) {
+                let s = c.code.as_str();
+                if !(s.starts_with("APP") || s.starts_with("DB")) {
+                    continue;
+                }
+                let text = c
+                    .explanation
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let last = text
+                    .rsplit_once(". ")
+                    .map_or(text.as_str(), |(_, last)| last);
+                assert!(last.starts_with("Severity: "), "{s}: {last}");
             }
         }
     }

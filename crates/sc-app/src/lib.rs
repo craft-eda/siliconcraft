@@ -1,0 +1,9 @@
+//! The application layer: the concrete command registry, the app knobs and the code tables.
+
+pub mod buildid;
+pub mod codes;
+pub mod knobs;
+pub mod registry;
+
+pub use buildid::BuildId;
+pub use registry::Registry;

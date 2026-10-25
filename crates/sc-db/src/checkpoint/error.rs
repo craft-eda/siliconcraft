@@ -2,6 +2,19 @@
 
 use sc_api::diag::{Code, Diagnostic, FixIt};
 
+/// Code `DB0101`: cannot access checkpoint.
+pub const DB0101: Code = Code::new("DB0101");
+/// Code `DB0102`: not a checkpoint.
+pub const DB0102: Code = Code::new("DB0102");
+/// Code `DB0103`: checkpoint has an older schema version.
+pub const DB0103: Code = Code::new("DB0103");
+/// Code `DB0104`: checkpoint has a newer schema version.
+pub const DB0104: Code = Code::new("DB0104");
+/// Code `DB0105`: checkpoint chunk is corrupt.
+pub const DB0105: Code = Code::new("DB0105");
+/// Code `DB0106`: malformed checkpoint.
+pub const DB0106: Code = Code::new("DB0106");
+
 /// Why reading or writing a checkpoint failed.
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
 pub enum CheckpointError {
@@ -69,14 +82,14 @@ impl From<CheckpointError> for Diagnostic {
             _ => None,
         };
         let code = match e {
-            CheckpointError::Io { .. } => "DB0101",
-            CheckpointError::NotACheckpoint { .. } => "DB0102",
-            CheckpointError::OldSchema { .. } => "DB0103",
-            CheckpointError::NewerSchema { .. } => "DB0104",
-            CheckpointError::Corrupt { .. } => "DB0105",
-            CheckpointError::Malformed { .. } => "DB0106",
+            CheckpointError::Io { .. } => DB0101,
+            CheckpointError::NotACheckpoint { .. } => DB0102,
+            CheckpointError::OldSchema { .. } => DB0103,
+            CheckpointError::NewerSchema { .. } => DB0104,
+            CheckpointError::Corrupt { .. } => DB0105,
+            CheckpointError::Malformed { .. } => DB0106,
         };
-        let d = Diagnostic::error(Code::new(code), e.to_string());
+        let d = Diagnostic::error(code, e.to_string());
         match fixit {
             Some(f) => d.with_fixit(f),
             None => d,

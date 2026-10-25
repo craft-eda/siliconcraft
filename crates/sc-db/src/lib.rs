@@ -21,7 +21,7 @@ pub use compact::Remap;
 pub use csr::Csr;
 pub use db::{Change, Db, HighWater, Snapshot, SnapshotSource};
 pub use design::Design;
-pub use error::DbError;
+pub use error::{CODES, DbError};
 pub use journal::{Dirty, Group, Op};
 pub use sc_core::id::Epoch;
 pub use tables::{InstTable, MasterRef, ModuleTable, NetTable, PinTable, PlaceStatus, RowTable};

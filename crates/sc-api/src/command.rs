@@ -46,6 +46,12 @@ pub struct CommandMeta {
     /// `&["place.global", "kernel.backend.place_density"]`. Only these knobs,
     /// plus `run.seed` and `diag`, go into the step's checkpoint hash.
     pub knobs: &'static [&'static str],
+    /// The top-level params that are paths of files the command reads. Each names a
+    /// `string`, optional `string` or array-of-`string` property of the params schema.
+    pub inputs: &'static [&'static str],
+    /// The top-level params that are paths of files the command writes. Same forms as
+    /// `inputs`.
+    pub outputs: &'static [&'static str],
 }
 
 /// A command with typed parameters and output. `C` is the context it runs in.
@@ -174,6 +180,8 @@ mod tests {
                 cancellable: false,
                 stability: Stability::Experimental,
                 knobs: &[],
+                inputs: &[],
+                outputs: &[],
             }
         }
 

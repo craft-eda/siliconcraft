@@ -1,6 +1,21 @@
 //! Database errors and their diagnostics.
 
-use sc_api::diag::{Code, Diagnostic, Location, ObjRef};
+use sc_api::diag::{Code, CodeInfo, Diagnostic, Location, ObjRef};
+
+use crate::checkpoint::error::{DB0101, DB0102, DB0103, DB0104, DB0105, DB0106};
+
+/// Code `DB0001`: object is deleted.
+pub const DB0001: Code = Code::new("DB0001");
+/// Code `DB0002`: object ID out of range.
+pub const DB0002: Code = Code::new("DB0002");
+/// Code `DB0003`: column length mismatch.
+pub const DB0003: Code = Code::new("DB0003");
+/// Code `DB0004`: nothing to undo.
+pub const DB0004: Code = Code::new("DB0004");
+/// Code `DB0005`: nothing to redo.
+pub const DB0005: Code = Code::new("DB0005");
+/// Code `DB0006`: stale ID.
+pub const DB0006: Code = Code::new("DB0006");
 
 /// Why a database call failed. A failing call has no effect.
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
@@ -38,19 +53,138 @@ pub enum DbError {
 impl From<DbError> for Diagnostic {
     fn from(e: DbError) -> Self {
         let code = match e {
-            DbError::Dead(_) => "DB0001",
-            DbError::OutOfRange(_) => "DB0002",
-            DbError::LengthMismatch { .. } => "DB0003",
-            DbError::NothingToUndo => "DB0004",
-            DbError::NothingToRedo => "DB0005",
-            DbError::StaleId { .. } => "DB0006",
+            DbError::Dead(_) => DB0001,
+            DbError::OutOfRange(_) => DB0002,
+            DbError::LengthMismatch { .. } => DB0003,
+            DbError::NothingToUndo => DB0004,
+            DbError::NothingToRedo => DB0005,
+            DbError::StaleId { .. } => DB0006,
         };
-        let d = Diagnostic::error(Code::new(code), e.to_string());
+        let d = Diagnostic::error(code, e.to_string());
         match e {
             DbError::Dead(obj) | DbError::OutOfRange(obj) => {
                 d.at(Location::Object { obj, at: None })
             }
             _ => d,
         }
+    }
+}
+
+/// The codes of database and checkpoint errors.
+pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: DB0001,
+        summary: "object is deleted",
+        explanation: "A database call named an object that was deleted. The call had no effect. Use an object that is alive. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0002,
+        summary: "object ID out of range",
+        explanation: "A database call named an object whose ID is past the end of its table. The call had no effect. Use an ID the table has. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0003,
+        summary: "column length mismatch",
+        explanation: "A bulk column has a different number of rows than the table. The call had no effect. Give one value per row. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0004,
+        summary: "nothing to undo",
+        explanation: "An undo was asked for, and the undo history is empty. The call had no effect. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0005,
+        summary: "nothing to redo",
+        explanation: "A redo was asked for, and the redo history is empty. The call had no effect. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0006,
+        summary: "stale ID",
+        explanation: "An ID carries a generation that is not the current one, because the table was compacted or changed since. The call had no effect. Look the object up again. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0101,
+        summary: "cannot access checkpoint",
+        explanation: "An operating-system call on a checkpoint file failed. The message names the path and the system error. Check that the file exists and can be read or written. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0102,
+        summary: "not a checkpoint",
+        explanation: "The file is not a checkpoint: it does not start with the checkpoint magic bytes. Check the path. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0103,
+        summary: "checkpoint has an older schema version",
+        explanation: "The checkpoint was written with an older schema version than this tool reads. Run `db.migrate` on it to write a current copy. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0104,
+        summary: "checkpoint has a newer schema version",
+        explanation: "The checkpoint was written with a newer schema version than this tool reads. Use a newer tool. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0105,
+        summary: "checkpoint chunk is corrupt",
+        explanation: "The hash of a checkpoint chunk does not match its bytes. The file is damaged. Restore it from a copy or write it again. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0106,
+        summary: "malformed checkpoint",
+        explanation: "The bytes of a checkpoint do not follow the format. The message says what is wrong. The file is damaged or was not written by this tool. Severity: error.",
+    },
+];
+
+#[cfg(test)]
+mod tests {
+    use sc_core::id::InstId;
+
+    use super::*;
+    use crate::checkpoint::error::CheckpointError;
+
+    #[test]
+    fn db_codes_match_errors() {
+        let obj = ObjRef::Inst(InstId::new(0));
+        let db = [
+            DbError::Dead(obj),
+            DbError::OutOfRange(obj),
+            DbError::LengthMismatch {
+                expected: 1,
+                got: 2,
+            },
+            DbError::NothingToUndo,
+            DbError::NothingToRedo,
+            DbError::StaleId {
+                expected: 1,
+                got: 0,
+            },
+        ];
+        let p = || "x.sccp".to_string();
+        let cp = [
+            CheckpointError::Io {
+                path: p(),
+                kind: std::io::ErrorKind::NotFound,
+                message: "m".into(),
+            },
+            CheckpointError::NotACheckpoint { path: p() },
+            CheckpointError::OldSchema {
+                path: p(),
+                found: 1,
+                current: 2,
+            },
+            CheckpointError::NewerSchema {
+                path: p(),
+                found: 3,
+                current: 2,
+            },
+            CheckpointError::Corrupt {
+                section: "manifest".into(),
+                chunk: 0,
+            },
+            CheckpointError::Malformed { what: "w".into() },
+        ];
+        let mut got: Vec<Code> = db.into_iter().map(|e| Diagnostic::from(e).code).collect();
+        got.extend(cp.into_iter().map(|e| Diagnostic::from(e).code));
+        let want: Vec<Code> = CODES.iter().map(|c| c.code.clone()).collect();
+        assert_eq!(got, want);
     }
 }

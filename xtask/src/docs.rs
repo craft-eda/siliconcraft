@@ -14,7 +14,7 @@ use sc_db::checkpoint::format::{
 use sc_db::checkpoint::sections::SECTIONS;
 use sc_io::coverage::{Construct, Item, Support, report};
 
-use crate::{cmd, codes, coverage, labels};
+use crate::{cmd, coverage, labels};
 
 #[derive(Subcommand, Clone, Copy, Default)]
 pub enum Action {
@@ -338,10 +338,10 @@ fn codes_page() -> String {
 The severity of a code is in its explanation. Where a code has more than one severity, the \
 explanation says when each applies.\n\n",
     );
-    for krate in codes::registered() {
+    for krate in sc_app::codes::registered() {
         let _ = writeln!(out, "## `{}`\n\n{}\n", krate.krate, krate.about);
         out.push_str("| Code | Summary | Explanation |\n|---|---|---|\n");
-        for c in krate.codes {
+        for c in krate.codes.iter().flat_map(|t| t.iter()) {
             let _ = writeln!(
                 out,
                 "| `{}` | {} | {} |",
@@ -688,9 +688,9 @@ mod tests {
     fn codes_page_lists_every_registered_code() {
         let page = codes_page();
         assert!(page.starts_with("---\ntitle: Diagnostic codes\n---\n"));
-        for krate in codes::registered() {
+        for krate in sc_app::codes::registered() {
             assert!(page.contains(&format!("## `{}`", krate.krate)));
-            for c in krate.codes {
+            for c in krate.codes.iter().flat_map(|t| t.iter()) {
                 assert!(
                     page.contains(&format!("| `{}` | ", c.code.as_str())),
                     "{}",
