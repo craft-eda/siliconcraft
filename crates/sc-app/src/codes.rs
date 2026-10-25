@@ -91,10 +91,6 @@ pub(crate) const RUN_DIR_IN_USE: Code = Code::new("APP0501");
 /// An input run was given but the run does not read it.
 pub(crate) const INPUT_RUN_UNUSED: Code = Code::new("APP0502");
 /// The run does not write `metrics.parquet` because the `parquet` feature is off.
-#[cfg_attr(
-    feature = "parquet",
-    allow(dead_code, reason = "used only without the `parquet` feature")
-)]
 pub(crate) const PARQUET_OFF: Code = Code::new("APP0503");
 
 /// A step input has no stored checkpoint.
@@ -139,7 +135,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: STORE_MISSING,
         summary: "no stored checkpoint for a step input",
-        explanation: "A step needs the checkpoint of its input, but the run has none: no input run was given, or the input run has no file for that step. Resume with `--from` and the directory of a finished run of the same flow. The message names the step and the file. Severity: error.",
+        explanation: "A step needs the checkpoint of its input, but the run has none: no input run was given, or the input run has no file for that step. Resume with `--from` and `--input-run`, the directory of a finished run of the same flow. The message names the step and the file. Severity: error.",
     },
     CodeInfo {
         code: STORE_HASH,
@@ -274,7 +270,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: KNOB_UNKNOWN,
         summary: "unknown knob",
-        explanation: "A flow `[knobs]` table, a step `knobs` table or a `--set` argument names a knob that is not registered. The message names the knob. Check the spelling, or list the knobs with `sc help`. Severity: error.",
+        explanation: "A flow `[knobs]` table, a step `knobs` table or a `--set` argument names a knob that is not registered. The message names the knob. Check the spelling, or see the knobs reference page. Severity: error.",
     },
     CodeInfo {
         code: SET_FORM,
@@ -329,7 +325,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: CODE_UNKNOWN,
         summary: "diagnostic code is unknown",
-        explanation: "A key of `diag.policy`, or the code given to `sc explain`, is not a registered diagnostic code. This is usually a typo. List the codes with `sc explain`. Severity: error.",
+        explanation: "A key of `diag.policy`, or the code given to `sc explain`, is not a registered diagnostic code. This is usually a typo. The codes reference page lists every code. Severity: error.",
     },
     CodeInfo {
         code: HERMETIC_OPT_OUT,

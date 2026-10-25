@@ -69,6 +69,21 @@ pub enum KnobType {
     },
 }
 
+impl KnobType {
+    /// The allowed range of an integer or float knob as text: `any` for the whole range of
+    /// the type (declared with `any`), else `min to max`. `None` for other types.
+    #[must_use]
+    pub fn range_text(&self) -> Option<String> {
+        match self {
+            Self::Int { min, max } if (*min, *max) == (i64::MIN, i64::MAX) => Some("any".into()),
+            Self::Float { min, max } if (*min, *max) == (f64::MIN, f64::MAX) => Some("any".into()),
+            Self::Int { min, max } => Some(format!("{min} to {max}")),
+            Self::Float { min, max } => Some(format!("{min} to {max}")),
+            _ => None,
+        }
+    }
+}
+
 /// Where a knob default comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Provenance {
@@ -218,8 +233,14 @@ impl KnobDef {
     fn expected(&self) -> String {
         match &self.ty {
             KnobType::Bool => "a boolean".into(),
-            KnobType::Int { min, max } => format!("an integer in {min}..={max}"),
-            KnobType::Float { min, max } => format!("a number in {min}..={max}"),
+            KnobType::Int { min, max } => match self.ty.range_text().as_deref() {
+                Some("any") => "an integer".into(),
+                _ => format!("an integer in {min}..={max}"),
+            },
+            KnobType::Float { min, max } => match self.ty.range_text().as_deref() {
+                Some("any") => "a finite number".into(),
+                _ => format!("a number in {min}..={max}"),
+            },
             KnobType::Choice { values } if values.is_empty() => {
                 "a type and constraint that match (the declared constraint does not fit the field type)".into()
             }
@@ -396,6 +417,36 @@ mod tests {
             panic!("not a float")
         };
         assert!(z.is_sign_positive());
+    }
+
+    #[test]
+    fn any_range_prints_as_any() {
+        let f = def(
+            KnobType::Float {
+                min: f64::MIN,
+                max: f64::MAX,
+            },
+            KnobValue::Float(0.0),
+        );
+        assert_eq!(f.ty.range_text().as_deref(), Some("any"));
+        let msg = f.check(&KnobValue::Bool(true)).unwrap_err().message;
+        assert!(msg.contains("expects a finite number, got"), "{msg}");
+        assert!(msg.len() < 100, "{msg}");
+        let i = def(
+            KnobType::Int {
+                min: i64::MIN,
+                max: i64::MAX,
+            },
+            KnobValue::Int(0),
+        );
+        assert!(
+            i.check(&KnobValue::Bool(true))
+                .unwrap_err()
+                .message
+                .contains("expects an integer, got")
+        );
+        let r = def(KnobType::Int { min: 1, max: 4 }, KnobValue::Int(1));
+        assert_eq!(r.ty.range_text().as_deref(), Some("1 to 4"));
     }
 
     #[test]

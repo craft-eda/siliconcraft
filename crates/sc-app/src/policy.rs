@@ -70,7 +70,7 @@ impl Policy {
                     codes::CODE_UNKNOWN,
                     format!(
                         "`diag.policy` names `{code}`, which is not a diagnostic code; \
-                         list the codes with `sc explain`"
+                         see the codes reference page"
                     ),
                 ));
             }

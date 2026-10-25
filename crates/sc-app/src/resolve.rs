@@ -95,7 +95,7 @@ fn flatten(
         let unknown = || {
             Diagnostic::error(
                 codes::KNOB_UNKNOWN,
-                format!("unknown knob `{path}`; list the knobs with `sc help`"),
+                format!("unknown knob `{path}`; see the knobs reference page"),
             )
         };
         if let Some(def) = reg.knob(&path) {
@@ -221,7 +221,7 @@ pub fn resolve(
         let Some(def) = reg.knob(name) else {
             return Err(Diagnostic::error(
                 codes::KNOB_UNKNOWN,
-                format!("unknown knob `{name}` in `--set`; list the knobs with `sc help`"),
+                format!("unknown knob `{name}` in `--set`; see the knobs reference page"),
             ));
         };
         chosen.insert(name.clone(), def.check(v)?);
