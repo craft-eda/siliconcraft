@@ -332,6 +332,9 @@ mod tests {
                 knobs: self.1,
                 inputs: &[],
                 outputs: &[],
+                requires: &[],
+                provides: &[],
+                invalidates: &[],
             }
         }
 

@@ -5,6 +5,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::diag::{Code, CodeInfo, Diagnostic};
+use crate::fact::Fact;
 use crate::knob::KnobDef;
 
 /// Whether a command reads or changes the design.
@@ -53,6 +54,13 @@ pub struct CommandMeta {
     /// The top-level params that are paths of files the command writes. Same forms as
     /// `inputs`.
     pub outputs: &'static [&'static str],
+    /// The design facts that must hold before the command runs.
+    pub requires: &'static [Fact],
+    /// The design facts that hold after the command runs.
+    pub provides: &'static [Fact],
+    /// The design facts the command breaks. A fact it neither provides nor invalidates
+    /// is kept.
+    pub invalidates: &'static [Fact],
 }
 
 /// A command with typed parameters and output. `C` is the context it runs in.
@@ -183,6 +191,9 @@ mod tests {
                 knobs: &[],
                 inputs: &[],
                 outputs: &[],
+                requires: &[],
+                provides: &[],
+                invalidates: &[],
             }
         }
 

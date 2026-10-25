@@ -4,6 +4,7 @@ use std::path::Path;
 
 use proptest::prelude::*;
 
+use sc_api::fact::FactSet;
 use sc_core::geom::{Orient, Point};
 use sc_core::id::{InstId, ModuleId, NetId, PinId};
 
@@ -23,7 +24,7 @@ struct Outcome {
 }
 
 fn checkpoint(db: &Db, path: &Path) -> Vec<u8> {
-    write(db, hash(), "t", path).unwrap();
+    write(db, hash(), "t", FactSet::new(), path).unwrap();
     std::fs::read(path).unwrap()
 }
 

@@ -145,6 +145,7 @@ pub fn migrate(from: &Path, to: &Path, scratch: &Path) -> Result<u32, Checkpoint
 #[cfg(test)]
 mod tests {
     use sc_api::diag::Diagnostic;
+    use sc_api::fact::FactSet;
 
     use super::*;
     use crate::checkpoint::reader::read;
@@ -153,7 +154,14 @@ mod tests {
 
     fn sample(dir: &Path) -> PathBuf {
         let path = dir.join("a.sccp");
-        write(&Db::new(), CheckpointHash(Digest([0; 32])), "t", &path).unwrap();
+        write(
+            &Db::new(),
+            CheckpointHash(Digest([0; 32])),
+            "t",
+            FactSet::new(),
+            &path,
+        )
+        .unwrap();
         path
     }
 
@@ -174,7 +182,14 @@ mod tests {
         let top = txn.add_module("top");
         txn.add_net("n", top).unwrap();
         let _ = txn.commit("x");
-        write(&db, CheckpointHash(Digest([0; 32])), "t", &path).unwrap();
+        write(
+            &db,
+            CheckpointHash(Digest([0; 32])),
+            "t",
+            FactSet::new(),
+            &path,
+        )
+        .unwrap();
         let r = Reader::open_copy(&path, tmp.path()).unwrap();
         let at = r
             .manifest()
@@ -213,7 +228,7 @@ mod tests {
         s.chunk = Box::new(|_| vec![9]);
         let path = tmp.path().join("bad.sccp");
         let hash = CheckpointHash(Digest([0; 32]));
-        write_sections(&secs, hash, "t", db.high_water(), &path).unwrap();
+        write_sections(&secs, hash, "t", FactSet::new(), db.high_water(), &path).unwrap();
         let out = tmp.path().join("out.sccp");
         let e = migrate(&path, &out, tmp.path()).unwrap_err();
         assert!(matches!(e, CheckpointError::Malformed { .. }), "{e:?}");
@@ -367,7 +382,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let db = rich_db();
         let src = tmp.path().join("v1.sccp");
-        write(&db, CheckpointHash(Digest([0; 32])), "t", &src).unwrap();
+        write(
+            &db,
+            CheckpointHash(Digest([0; 32])),
+            "t",
+            FactSet::new(),
+            &src,
+        )
+        .unwrap();
         let out = tmp.path().join("v3.sccp");
         let found = migrate_with(&src, &out, tmp.path(), 3, &[one_to_two, two_to_three]).unwrap();
         assert_eq!(found, 1);

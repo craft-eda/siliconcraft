@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use bytemuck::Pod;
+use sc_api::fact::FactSet;
 use sc_mmap::Mapped;
 
 use super::error::CheckpointError;
@@ -202,6 +203,13 @@ impl Reader {
         &self.manifest.tool_version
     }
 
+    /// The design facts that held when the file was written.
+    #[must_use]
+    pub fn facts(&self) -> FactSet {
+        // The manifest decoder rejects an unknown bit, so this never falls back.
+        FactSet::from_bits(self.manifest.facts).unwrap_or_default()
+    }
+
     /// The blake3 hash of the manifest, which identifies the file content.
     #[must_use]
     pub fn manifest_hash(&self) -> Digest {
@@ -325,6 +333,8 @@ mod tests {
     use std::sync::Arc;
 
     use proptest::prelude::*;
+    use sc_api::diag::Diagnostic;
+    use sc_api::fact::{Fact, FactSet};
     use sc_core::geom::Point;
     use sc_core::id::{NameId, NetId};
 
@@ -441,10 +451,10 @@ mod tests {
             let db = Db::from_parts(design, names, db.high_water());
             let tmp = dir();
             let (a, b) = (tmp.path().join("a.sccp"), tmp.path().join("b.sccp"));
-            let written = write(&db, hash(), "t", &a).unwrap();
+            let written = write(&db, hash(), "t", FactSet::new(), &a).unwrap();
             let (loaded, h) = read_owned(&written.file).unwrap();
             prop_assert_eq!(h, hash());
-            write(&loaded, hash(), "t", &b).unwrap();
+            write(&loaded, hash(), "t", FactSet::new(), &b).unwrap();
             prop_assert_eq!(bytes(&a), bytes(&b));
             let (orig, got) = (db.snapshot().design, loaded.snapshot().design);
             prop_assert!(orig.content_eq(&got));
@@ -457,7 +467,7 @@ mod tests {
         fn any_flipped_byte_is_detected(at in any::<prop::sample::Index>(), mask in 1u8..=255) {
             let tmp = dir();
             let path = tmp.path().join("a.sccp");
-            write(&small_db(), hash(), "t", &path).unwrap();
+            write(&small_db(), hash(), "t", FactSet::new(), &path).unwrap();
             let mut data = bytes(&path);
             let i = at.index(data.len());
             data[i] ^= mask;
@@ -473,9 +483,9 @@ mod tests {
         let db = big_db(70_000, &texts);
         let tmp = dir();
         let (a, b) = (tmp.path().join("a.sccp"), tmp.path().join("b.sccp"));
-        let written = write(&db, hash(), "t", &a).unwrap();
+        let written = write(&db, hash(), "t", FactSet::new(), &a).unwrap();
         let (loaded, _) = read_owned(&written.file).unwrap();
-        write(&loaded, hash(), "t", &b).unwrap();
+        write(&loaded, hash(), "t", FactSet::new(), &b).unwrap();
         assert_eq!(bytes(&a), bytes(&b));
         for (i, t) in texts.iter().enumerate() {
             assert_eq!(loaded.name(NameId::new(u32::try_from(i).unwrap())), *t);
@@ -504,7 +514,7 @@ mod tests {
         let db = big_db(70_000, &["top"]);
         let tmp = dir();
         let path = tmp.path().join("a.sccp");
-        let written = write(&db, hash(), "t", &path).unwrap();
+        let written = write(&db, hash(), "t", FactSet::new(), &path).unwrap();
         let (start, _) = section_range(&Reader::open_owned(&written.file).unwrap(), "insts.x");
         let mut data = bytes(&path);
         data[start + 65_536 * 4 + 5] ^= 0x40;
@@ -528,7 +538,7 @@ mod tests {
     fn truncated_file_is_rejected() {
         let tmp = dir();
         let path = tmp.path().join("a.sccp");
-        write(&small_db(), hash(), "t", &path).unwrap();
+        write(&small_db(), hash(), "t", FactSet::new(), &path).unwrap();
         let data = bytes(&path);
         for len in [0, 10, 63, 64, data.len() - 1] {
             let cut = tmp.path().join(format!("cut{len}"));
@@ -550,7 +560,7 @@ mod tests {
     fn schema_versions_are_reported() {
         let tmp = dir();
         let path = tmp.path().join("a.sccp");
-        write(&small_db(), hash(), "t", &path).unwrap();
+        write(&small_db(), hash(), "t", FactSet::new(), &path).unwrap();
         let data = bytes(&path);
         for (v, old) in [(2u32, false), (u32::MAX, false)] {
             let mut d = data.clone();
@@ -573,7 +583,7 @@ mod tests {
     fn schema_is_checked_before_flags() {
         let tmp = dir();
         let path = tmp.path().join("a.sccp");
-        write(&small_db(), hash(), "t", &path).unwrap();
+        write(&small_db(), hash(), "t", FactSet::new(), &path).unwrap();
         let mut d = bytes(&path);
         d[8..12].copy_from_slice(&2u32.to_le_bytes());
         d[12] = 1;
@@ -600,10 +610,10 @@ mod tests {
         let tmp = dir();
         let path = tmp.path().join("a.sccp");
         let first = small_db();
-        write(&first, hash(), "t", &path).unwrap();
+        write(&first, hash(), "t", FactSet::new(), &path).unwrap();
         let r = Reader::open_copy(&path, tmp.path()).unwrap();
         let other = tmp.path().join("other.sccp");
-        write(&Db::new(), hash(), "t", &other).unwrap();
+        write(&Db::new(), hash(), "t", FactSet::new(), &other).unwrap();
         std::fs::write(&path, bytes(&other)).unwrap();
         let loaded = Db::from_checkpoint(&r).unwrap();
         assert!(
@@ -619,13 +629,13 @@ mod tests {
     fn owned_and_copied_reads_agree() {
         let tmp = dir();
         let path = tmp.path().join("a.sccp");
-        let written = write(&small_db(), hash(), "t", &path).unwrap();
+        let written = write(&small_db(), hash(), "t", FactSet::new(), &path).unwrap();
         let (a, ha) = read_owned(&written.file).unwrap();
         let (b, hb) = read(&path, tmp.path()).unwrap();
         assert_eq!(ha, hb);
         let (pa, pb) = (tmp.path().join("pa"), tmp.path().join("pb"));
-        write(&a, ha, "t", &pa).unwrap();
-        write(&b, hb, "t", &pb).unwrap();
+        write(&a, ha, "t", FactSet::new(), &pa).unwrap();
+        write(&b, hb, "t", FactSet::new(), &pb).unwrap();
         assert_eq!(bytes(&pa), bytes(&pb));
         assert_eq!(bytes(&pa), bytes(&path));
     }
@@ -634,7 +644,7 @@ mod tests {
     fn reader_accessors() {
         let tmp = dir();
         let path = tmp.path().join("a.sccp");
-        let written = write(&small_db(), hash(), "tool 1", &path).unwrap();
+        let written = write(&small_db(), hash(), "tool 1", FactSet::new(), &path).unwrap();
         let r = Reader::open_owned(&written.file).unwrap();
         assert_eq!(r.hash(), hash());
         assert_eq!(r.tool_version(), "tool 1");
@@ -651,12 +661,44 @@ mod tests {
     }
 
     #[test]
+    fn facts_recorded_in_checkpoint() {
+        let tmp = dir();
+        let facts: FactSet = [Fact::Netlist, Fact::Placed].into_iter().collect();
+        let (a, b) = (tmp.path().join("a.sccp"), tmp.path().join("b.sccp"));
+        let wa = write(&small_db(), hash(), "t", facts, &a).unwrap();
+        let wb = write(&small_db(), hash(), "t", FactSet::new(), &b).unwrap();
+        let ra = Reader::open_owned(&wa.file).unwrap();
+        let rb = Reader::open_owned(&wb.file).unwrap();
+        assert_eq!(ra.facts(), facts);
+        assert_eq!(rb.facts(), FactSet::new());
+        // The facts are in the manifest hash, not in the checkpoint hash.
+        assert_eq!(ra.hash(), rb.hash());
+        assert_ne!(wa.manifest_hash, wb.manifest_hash);
+        let loaded = Reader::open_copy(&a, tmp.path()).unwrap();
+        assert_eq!(loaded.facts(), facts);
+
+        // A manifest with an unknown fact bit is malformed, even with a valid hash.
+        let mut d = bytes(&a);
+        let hdr = Header::decode(&d).unwrap();
+        let off = usize::try_from(hdr.manifest_offset).unwrap();
+        let at = off + 32 + 2 + "t".len() + 16 + 4;
+        d[at..at + 8].copy_from_slice(&(1u64 << 63).to_le_bytes());
+        let hash = *blake3::hash(&d[off..]).as_bytes();
+        d[32..64].copy_from_slice(&hash);
+        let bad = tmp.path().join("bad.sccp");
+        std::fs::write(&bad, &d).unwrap();
+        let err = Reader::open_copy(&bad, tmp.path()).err().unwrap();
+        assert!(matches!(err, CheckpointError::Malformed { .. }), "{err:?}");
+        assert_eq!(Diagnostic::from(err).code.as_str(), "DB0106");
+    }
+
+    #[test]
     fn concurrent_first_touches_verify_once() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<Reader>();
         let db = big_db(70_000, &["top"]);
         let tmp = dir();
-        let written = write(&db, hash(), "t", &tmp.path().join("a.sccp")).unwrap();
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
         let r = Reader::open_owned(&written.file).unwrap();
         #[allow(clippy::disallowed_methods, reason = "test checks concurrent reads")]
         std::thread::scope(|s| {
@@ -785,7 +827,7 @@ mod tests {
         cases.push(("hwm", base(), HighWater { insts: 0, ..hwm }));
         for (what, secs, hwm) in cases {
             let path = tmp.path().join(format!("{}.sccp", what.replace(' ', "_")));
-            let written = write_sections(&secs, hash(), "t", hwm, &path);
+            let written = write_sections(&secs, hash(), "t", FactSet::new(), hwm, &path);
             let written = match written {
                 Ok(w) => w,
                 Err(e) => panic!("{what}: write failed {e:?}"),
@@ -812,7 +854,7 @@ mod tests {
         t.delete_inst(i).unwrap();
         let _ = t.commit("g");
         let tmp = dir();
-        let written = write(&db, hash(), "t", &tmp.path().join("a.sccp")).unwrap();
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
         let (loaded, _) = read_owned(&written.file).unwrap();
         assert!(columns_equal(
             &db.snapshot().design,

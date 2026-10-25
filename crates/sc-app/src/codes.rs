@@ -26,6 +26,12 @@ pub(crate) const CODE_INVALID: Code = Code::new("APP0010");
 pub(crate) const CODE_DUPLICATE: Code = Code::new("APP0011");
 /// A command declares an input or output that is not a path parameter.
 pub(crate) const IO_PARAM: Code = Code::new("APP0012");
+/// A command provides and invalidates the same fact.
+pub(crate) const FACT_CONFLICT: Code = Code::new("APP0013");
+/// A query command provides or invalidates a fact.
+pub(crate) const FACT_QUERY: Code = Code::new("APP0014");
+/// A fact appears twice in one list of a command.
+pub(crate) const FACT_DUPLICATE: Code = Code::new("APP0015");
 
 /// A flow file cannot be read.
 pub(crate) const FLOW_READ: Code = Code::new("APP0101");
@@ -130,6 +136,21 @@ pub const CODES: &[CodeInfo] = &[
         code: IO_PARAM,
         summary: "a command declares an input or output that is not a path parameter",
         explanation: "A command lists a name in its `inputs` or `outputs` that is no top-level parameter, or whose type is not a string, an optional string or a list of strings. Fix the list or the parameter type. Severity: error.",
+    },
+    CodeInfo {
+        code: FACT_CONFLICT,
+        summary: "a command provides and invalidates the same fact",
+        explanation: "A command lists a design fact in both `provides` and `invalidates`. A fact holds after the command or it does not. Remove it from one list. Severity: error.",
+    },
+    CodeInfo {
+        code: FACT_QUERY,
+        summary: "a query command provides or invalidates a fact",
+        explanation: "A command of kind query lists a design fact in `provides` or `invalidates`. A query does not change the design, so it cannot change which facts hold. Make the command a mutation or empty the lists. Severity: error.",
+    },
+    CodeInfo {
+        code: FACT_DUPLICATE,
+        summary: "a fact appears twice in one list of a command",
+        explanation: "A command lists the same design fact twice in `requires`, `provides` or `invalidates`. Remove the repeat. Severity: error.",
     },
     CodeInfo {
         code: FLOW_READ,

@@ -3,6 +3,7 @@
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 
+use sc_api::fact::FactSet;
 use sc_mmap::{OwnedFile, OwnedWriter};
 
 use super::error::CheckpointError;
@@ -47,7 +48,8 @@ pub struct Written {
 ///
 /// Tables come from the latest snapshot. Names and high-water marks come from the
 /// database itself, so IDs and names used by dropped transactions are kept. Nothing is
-/// compacted. `path` should be in the session's run directory.
+/// compacted. `facts` are the design facts that hold; they go into the manifest but not
+/// into `hash`. `path` should be in the session's run directory.
 ///
 /// # Errors
 /// `Io` when the file cannot be written, `Malformed` when the design does not fit the format.
@@ -55,11 +57,12 @@ pub fn write(
     db: &Db,
     hash: CheckpointHash,
     tool_version: &str,
+    facts: FactSet,
     path: &Path,
 ) -> Result<Written, CheckpointError> {
     let snap = db.snapshot();
     let sections = design_sections(&snap.design, db.names_column())?;
-    write_sections(&sections, hash, tool_version, db.high_water(), path)
+    write_sections(&sections, hash, tool_version, facts, db.high_water(), path)
 }
 
 fn malformed(what: &str) -> CheckpointError {
@@ -101,6 +104,7 @@ pub(crate) fn write_sections(
     sections: &[RawSection<'_>],
     hash: CheckpointHash,
     tool_version: &str,
+    facts: FactSet,
     hwm: HighWater,
     path: &Path,
 ) -> Result<Written, CheckpointError> {
@@ -148,6 +152,7 @@ pub(crate) fn write_sections(
         hash,
         tool_version: tool_version.to_owned(),
         hwm,
+        facts: facts.bits(),
         sections: entries,
     }
     .encode()?;
@@ -177,6 +182,7 @@ mod tests {
     use crate::db::{Db, HighWater};
     use crate::design::Design;
     use crate::tables::{MasterRef, PlaceStatus};
+    use sc_api::fact::Fact;
     use sc_core::geom::{Orient, Point};
     use sc_core::id::NameId;
     use std::path::PathBuf;
@@ -235,7 +241,7 @@ mod tests {
         }
         let tmp = dir();
         let path = tmp.path().join("a.sccp");
-        write(&db, hash(), "t", &path).unwrap();
+        write(&db, hash(), "t", FactSet::new(), &path).unwrap();
         let data = file_bytes(&path);
         let (_, man) = manifest_of(&data);
         assert_eq!(man.hwm.insts, 1);
@@ -249,8 +255,8 @@ mod tests {
         commit_x(&mut db);
         let tmp = dir();
         let (path, path2) = (tmp.path().join("a"), tmp.path().join("b"));
-        write(&db, hash(), "t", &path).unwrap();
-        write(&db, hash(), "t", &path2).unwrap();
+        write(&db, hash(), "t", FactSet::new(), &path).unwrap();
+        write(&db, hash(), "t", FactSet::new(), &path2).unwrap();
         assert_eq!(file_bytes(&path), file_bytes(&path2));
     }
 
@@ -282,7 +288,7 @@ mod tests {
         let mut all = Vec::new();
         for (i, db) in [&plain, &placed, &compacted].into_iter().enumerate() {
             let path = tmp.path().join(format!("{i}"));
-            write(db, hash(), "t", &path).unwrap();
+            write(db, hash(), "t", FactSet::new(), &path).unwrap();
             all.push(file_bytes(&path));
         }
         assert_eq!(all[0], all[1]);
@@ -321,7 +327,7 @@ mod tests {
         for db in [small, long_db()] {
             let tmp = dir();
             let path = tmp.path().join("c");
-            let written = write(&db, hash(), "t", &path).unwrap();
+            let written = write(&db, hash(), "t", FactSet::new(), &path).unwrap();
             let data = file_bytes(&path);
             let (hdr, man) = manifest_of(&data);
             assert_eq!(hdr.schema, SCHEMA_VERSION);
@@ -354,7 +360,7 @@ mod tests {
         let long = long_db();
         let tmp = dir();
         let path = tmp.path().join("c");
-        write(&long, hash(), "t", &path).unwrap();
+        write(&long, hash(), "t", FactSet::new(), &path).unwrap();
         let (_, man) = manifest_of(&file_bytes(&path));
         assert_eq!(section(&man, "nets.alive").chunks.len(), 2);
     }
@@ -363,7 +369,7 @@ mod tests {
     fn empty_design_writes() {
         let tmp = dir();
         let path = tmp.path().join("e");
-        write(&Db::new(), hash(), "t", &path).unwrap();
+        write(&Db::new(), hash(), "t", FactSet::new(), &path).unwrap();
         let (_, man) = manifest_of(&file_bytes(&path));
         assert_eq!(man.sections.len(), 24);
         for s in &man.sections {
@@ -383,9 +389,9 @@ mod tests {
         commit_x(&mut db);
         let tmp = dir();
         let path = tmp.path().join("r.sccp");
-        write(&Db::new(), hash(), "t", &path).unwrap();
+        write(&Db::new(), hash(), "t", FactSet::new(), &path).unwrap();
         let old = file_bytes(&path);
-        let written = write(&db, hash(), "t", &path).unwrap();
+        let written = write(&db, hash(), "t", FactSet::new(), &path).unwrap();
         let new = file_bytes(&path);
         assert_ne!(old, new);
         let (hdr, _) = manifest_of(&new);
@@ -425,7 +431,7 @@ mod tests {
         Db::from_parts(design, names, hwm)
     }
 
-    const GOLDEN: &str = "8b7a12f1ede16cf6331ed2415e61fc2d06a02042004846293ff247a43d8ad70c";
+    const GOLDEN: &str = "dd63be87ad0b1b6500359dbaae34921e9213c7e75987c96ea0e0e73e807fa1a3";
 
     #[test]
     fn golden_file_bytes() {
@@ -435,6 +441,7 @@ mod tests {
             &golden_db(),
             CheckpointHash::root(b"golden"),
             "golden",
+            [Fact::Netlist, Fact::Placed].into_iter().collect(),
             &path,
         )
         .unwrap();
@@ -450,7 +457,7 @@ mod tests {
         let mut out = Vec::new();
         for v in ["a", "b"] {
             let path = tmp.path().join(v);
-            let written = write(&db, hash(), v, &path).unwrap();
+            let written = write(&db, hash(), v, FactSet::new(), &path).unwrap();
             let (_, man) = manifest_of(&file_bytes(&path));
             assert_eq!(man.hash, hash());
             assert_eq!(man.tool_version, v);
@@ -469,7 +476,14 @@ mod tests {
             rows: 3,
             chunk: Box::new(|_| vec![0u8; 11]),
         };
-        let r = write_sections(&[bad], hash(), "t", HighWater::default(), &path);
+        let r = write_sections(
+            &[bad],
+            hash(),
+            "t",
+            FactSet::new(),
+            HighWater::default(),
+            &path,
+        );
         assert!(matches!(r, Err(CheckpointError::Malformed { .. })), "{r:?}");
         assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
     }
@@ -478,7 +492,7 @@ mod tests {
     fn write_to_missing_dir_is_io_error() {
         let tmp = dir();
         let want: PathBuf = tmp.path().join("missing").join("x.sccp");
-        match write(&Db::new(), hash(), "t", &want) {
+        match write(&Db::new(), hash(), "t", FactSet::new(), &want) {
             Err(CheckpointError::Io { path, .. }) => {
                 assert_eq!(path, want.to_string_lossy());
             }

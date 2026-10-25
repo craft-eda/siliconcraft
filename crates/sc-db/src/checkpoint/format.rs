@@ -3,6 +3,7 @@
 use super::error::CheckpointError;
 use super::hash::{CheckpointHash, Digest};
 use crate::db::HighWater;
+use sc_api::fact::FactSet;
 
 /// The first eight bytes of a checkpoint.
 pub const MAGIC: [u8; 8] = *b"SCCHKPT\0";
@@ -168,6 +169,9 @@ pub struct Manifest {
     pub tool_version: String,
     /// The ID high-water marks.
     pub hwm: HighWater,
+    /// The design facts that hold, as [`FactSet::bits`]. They are not part of the
+    /// checkpoint hash.
+    pub facts: u64,
     /// The sections, sorted by name.
     pub sections: Vec<SectionEntry>,
 }
@@ -218,6 +222,7 @@ impl Manifest {
             o.extend_from_slice(&v.to_le_bytes());
         }
         o.extend_from_slice(&CHUNK_ROWS.to_le_bytes());
+        o.extend_from_slice(&self.facts.to_le_bytes());
         let n = u32::try_from(self.sections.len()).unwrap_or(u32::MAX);
         o.extend_from_slice(&n.to_le_bytes());
         for s in &self.sections {
@@ -248,6 +253,10 @@ impl Manifest {
         };
         if r.u32()? != CHUNK_ROWS {
             return Err(malformed("unsupported chunk size"));
+        }
+        let facts = r.u64()?;
+        if FactSet::from_bits(facts).is_none() {
+            return Err(malformed("unknown design fact"));
         }
         let count = to_usize(u64::from(r.u32()?))?;
         if count
@@ -292,6 +301,7 @@ impl Manifest {
             hash,
             tool_version,
             hwm,
+            facts,
             sections,
         })
     }
@@ -462,6 +472,11 @@ pub const MANIFEST_FIELDS: &[FieldDoc] = &[
         "u32",
         "The chunk size. Readers reject any other value.",
     ),
+    f(
+        "facts",
+        "u64",
+        "The design facts that hold, one bit per fact. Readers reject an unknown bit. Not part of the checkpoint hash.",
+    ),
     f("section_count", "u32", "How many sections follow."),
 ];
 
@@ -509,6 +524,7 @@ mod tests {
                 nets: 3,
                 pins: 4,
             },
+            facts: 0b1_0010,
             sections: vec![
                 SectionEntry {
                     name: "inst.master".into(),
@@ -547,6 +563,7 @@ mod tests {
         b.extend_from_slice(&0u16.to_le_bytes());
         b.extend_from_slice(&[0u8; 16]);
         b.extend_from_slice(&CHUNK_ROWS.to_le_bytes());
+        b.extend_from_slice(&0u64.to_le_bytes());
         b.extend_from_slice(&count.to_le_bytes());
         b
     }
@@ -606,7 +623,7 @@ mod tests {
     fn manifest_rejects_unknown_kind() {
         let mut b = sample().encode().unwrap();
         // First section: after prefix (32+2+5+16+4+4), name length 2 + 11 bytes.
-        let at = 32 + 2 + 5 + 16 + 4 + 4 + 2 + 11;
+        let at = 32 + 2 + 5 + 16 + 4 + 8 + 4 + 2 + 11;
         b[at] = 99;
         malformed(&Manifest::decode(&b));
     }
@@ -625,6 +642,16 @@ mod tests {
         let mut m = sample();
         m.sections[0].offset = 65;
         malformed(&Manifest::decode(&m.encode_unchecked()));
+    }
+
+    #[test]
+    fn manifest_rejects_unknown_fact_bit() {
+        let mut b = sample().encode().unwrap();
+        let at = 32 + 2 + 5 + 16 + 4;
+        b[at..at + 8].copy_from_slice(&(1u64 << 40).to_le_bytes());
+        malformed(&Manifest::decode(&b));
+        b[at..at + 8].copy_from_slice(&1u64.to_le_bytes());
+        assert_eq!(Manifest::decode(&b).unwrap().facts, 1);
     }
 
     #[test]

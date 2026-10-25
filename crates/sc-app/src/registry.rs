@@ -2,8 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::command::{ErasedCommand, valid_id};
+use sc_api::command::{CommandKind, CommandMeta, ErasedCommand, valid_id};
 use sc_api::diag::{CodeInfo, Diagnostic};
+use sc_api::fact::FactSet;
 use sc_api::knob::{KnobDef, Knobs};
 use sc_kernel::Ctx;
 
@@ -95,6 +96,11 @@ impl Registry {
                         ),
                     ));
                 }
+            }
+        }
+        for (id, cmd) in &self.commands {
+            if let Some(d) = check_facts(id, &cmd.meta()) {
+                return Some(d);
             }
         }
         for name in self.knobs.keys() {
@@ -242,6 +248,40 @@ fn err(code: sc_api::diag::Code, message: String) -> Diagnostic {
     Diagnostic::error(code, message)
 }
 
+/// Checks the fact lists of one command.
+fn check_facts(id: &str, meta: &CommandMeta) -> Option<Diagnostic> {
+    for (list, facts) in [
+        ("requires", meta.requires),
+        ("provides", meta.provides),
+        ("invalidates", meta.invalidates),
+    ] {
+        let set: FactSet = facts.iter().copied().collect();
+        if set.iter().count() != facts.len() {
+            return Some(err(
+                codes::FACT_DUPLICATE,
+                format!("command `{id}` lists a fact twice in `{list}`"),
+            ));
+        }
+    }
+    if let Some(f) = meta.provides.iter().find(|f| meta.invalidates.contains(f)) {
+        return Some(err(
+            codes::FACT_CONFLICT,
+            format!(
+                "command `{id}` both provides and invalidates fact `{}`",
+                f.name()
+            ),
+        ));
+    }
+    if meta.kind == CommandKind::Query && !(meta.provides.is_empty() && meta.invalidates.is_empty())
+    {
+        return Some(err(
+            codes::FACT_QUERY,
+            format!("query command `{id}` provides or invalidates a fact"),
+        ));
+    }
+    None
+}
+
 /// A key of `map` that starts with `key` plus a dot.
 fn longer_key<'a, V>(map: &'a BTreeMap<String, V>, key: &str) -> Option<&'a str> {
     let prefix = format!("{key}.");
@@ -315,6 +355,9 @@ mod tests {
             knobs: &[],
             inputs: &[],
             outputs: &[],
+            requires: &[],
+            provides: &[],
+            invalidates: &[],
         }
     }
 
@@ -518,5 +561,57 @@ mod tests {
         let mut m = meta("a.b");
         m.outputs = &["file", "opt", "list"];
         assert!(with(vec![m]).is_ok());
+    }
+
+    use sc_api::fact::Fact;
+
+    fn mutation(f: impl FnOnce(&mut CommandMeta)) -> String {
+        let mut m = meta("a.b");
+        m.kind = CommandKind::Mutation;
+        f(&mut m);
+        code_of(with(vec![m]))
+    }
+
+    #[test]
+    fn provides_and_invalidates_same_fact() {
+        let c = mutation(|m| {
+            m.provides = &[Fact::Placed, Fact::Legal];
+            m.invalidates = &[Fact::Legal];
+        });
+        assert_eq!(c, "APP0013");
+        let ok = mutation(|m| {
+            m.requires = &[Fact::Placed];
+            m.provides = &[Fact::Placed];
+            m.invalidates = &[Fact::Legal];
+        });
+        assert_eq!(ok, "");
+    }
+
+    #[test]
+    fn query_cannot_change_facts() {
+        let query = |f: fn(&mut CommandMeta)| {
+            let mut m = meta("a.b");
+            f(&mut m);
+            code_of(with(vec![m]))
+        };
+        assert_eq!(query(|m| m.provides = &[Fact::Placed]), "APP0014");
+        assert_eq!(query(|m| m.invalidates = &[Fact::Placed]), "APP0014");
+        assert_eq!(query(|m| m.requires = &[Fact::Placed]), "");
+    }
+
+    #[test]
+    fn duplicate_fact_rejected() {
+        assert_eq!(
+            mutation(|m| m.requires = &[Fact::Placed, Fact::Placed]),
+            "APP0015"
+        );
+        assert_eq!(
+            mutation(|m| m.provides = &[Fact::Netlist, Fact::Netlist]),
+            "APP0015"
+        );
+        assert_eq!(
+            mutation(|m| m.invalidates = &[Fact::Legal, Fact::Legal]),
+            "APP0015"
+        );
     }
 }

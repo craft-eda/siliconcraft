@@ -653,6 +653,9 @@ mod tests {
                 },
                 inputs: self.1,
                 outputs: self.2,
+                requires: &[],
+                provides: &[],
+                invalidates: &[],
             }
         }
 

@@ -60,6 +60,9 @@ impl Command<Ctx> for StatsCmd {
             knobs: &[],
             inputs: &[],
             outputs: &[],
+            requires: &[],
+            provides: &[],
+            invalidates: &[],
         }
     }
 
@@ -113,6 +116,9 @@ impl Command<Ctx> for MigrateCmd {
             knobs: &[],
             inputs: &["path"],
             outputs: &["out"],
+            requires: &[],
+            provides: &[],
+            invalidates: &[],
         }
     }
 
@@ -141,6 +147,7 @@ fn io_error(path: &str, e: &std::io::Error) -> CheckpointError {
 #[cfg(test)]
 mod tests {
     use sc_api::diag::Diagnostic;
+    use sc_api::fact::FactSet;
     use sc_db::Db;
     use sc_db::MasterRef;
     use sc_db::checkpoint::{CheckpointHash, Reader, SCHEMA_VERSION, write};
@@ -164,7 +171,14 @@ mod tests {
     fn checkpoint(dir: &Path) -> String {
         let ctx = ctx_with_insts();
         let path = dir.join("in.sccp");
-        write(&ctx.db, CheckpointHash::root(b"t"), "test", &path).unwrap();
+        write(
+            &ctx.db,
+            CheckpointHash::root(b"t"),
+            "test",
+            FactSet::new(),
+            &path,
+        )
+        .unwrap();
         path.to_string_lossy().into_owned()
     }
 
