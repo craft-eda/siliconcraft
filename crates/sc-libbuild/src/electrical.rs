@@ -689,7 +689,7 @@ fn table(env: &Env<'_>, t: &LibTable, ctx: &mut Ctx) -> Option<Table> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::OnceLock;
 
     use sc_api::diag::{Diagnostic, Severity};
@@ -1167,7 +1167,7 @@ mod tests {
     }
 
     /// Masters and diagnostics of the whole sky130 build, computed once.
-    fn sky130() -> &'static (Vec<Master>, Vec<Diagnostic>) {
+    pub(crate) fn sky130() -> &'static (Vec<Master>, Vec<Diagnostic>) {
         static BUILT: OnceLock<(Vec<Master>, Vec<Diagnostic>)> = OnceLock::new();
         BUILT.get_or_init(|| {
             let dir = sc_io::testdata::sky130_hd();

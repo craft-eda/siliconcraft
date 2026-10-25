@@ -52,3 +52,10 @@ Each arc can carry a linear fit `d = a + b·h` per edge, with `h` the electrical
 (load capacitance over input capacitance). It follows the logical effort form
 `d = p + g·h`. `a_ps` is the intercept, `b_ps` the slope, `rms_ps` the root mean square
 of the residuals and `points` the number of table points used.
+
+The lib build computes the fit by ordinary least squares over every point of the arc's
+`cell_rise` or `cell_fall` table (the slew axis is not a regressor, so its spread shows
+up in `rms_ps`), with `h` the table load divided by the `cap_ff` of the arc's `from` pin.
+An arc has no fit (`fit` is `None`) when a table is constant or has no load axis, when
+`cell_rise` or `cell_fall` is missing, or when the input capacitance is zero (`LB0010`).
+A table with one load point gives `b_ps = 0` and `LB0009`.
