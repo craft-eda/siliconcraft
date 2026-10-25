@@ -24,7 +24,7 @@ tool version or from another path give the same body.
 
 # Input hash
 
-The input hash is an input hash, not a content hash. It is the blake3 of the tag
+The input hash hashes the build inputs, not the output. It is the blake3 of the tag
 `sclib-input\0`, the format version, each input (role byte, length, bytes) in the given
 order, and the lib-build knob bytes (length, bytes). Paths are never hashed.
 
@@ -50,6 +50,5 @@ finite and `-0.0` is stored as `0.0`.
 
 Each arc can carry a linear fit `d = a + b·h` per edge, with `h` the electrical effort
 (load capacitance over input capacitance). It follows the logical effort form
-`d = p + g·h`. The coefficients come from an ordinary least squares fit of the table
-values. `rms_ps` is the root mean square of the residuals and `points` is the number of
-samples.
+`d = p + g·h`. `a_ps` is the intercept, `b_ps` the slope, `rms_ps` the root mean square
+of the residuals and `points` the number of table points used.

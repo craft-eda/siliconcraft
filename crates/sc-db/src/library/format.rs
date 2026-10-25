@@ -436,8 +436,8 @@ impl Library {
 /// Computes the input hash: blake3 over a domain tag, the format version, each input
 /// (role byte, length, bytes) in the given order, and the knob bytes (length, bytes).
 ///
-/// Paths and the tool version are never hashed. This is an input hash, not a content
-/// hash.
+/// Paths and the tool version are never hashed. It hashes the build inputs, not the
+/// output.
 #[must_use]
 pub fn input_hash(inputs: &[(InputRole, &[u8])], knobs: &[u8]) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
@@ -549,20 +549,41 @@ pub fn decode(bytes: &[u8]) -> Result<(Library, [u8; 32], Meta), LibraryError> {
 
 /// Writes `.sclib` bytes to `path` and makes the file read-only.
 ///
-/// The bytes go to `<path>.tmp` first, then the file is renamed into place, so a reader
-/// never sees a partial file. A `.sclib` file is immutable.
+/// A stale `<path>.tmp` is removed first. The bytes go to `<path>.tmp`, which is synced
+/// to disk, set read-only and renamed over `path`; on Unix the parent directory is then
+/// synced too. A reader never sees a partial file at `path`. If the call returns `Ok`,
+/// the file is complete and read-only, and on Unix the rename has reached the disk.
 ///
 /// # Errors
-/// Any I/O error from writing, changing permissions or renaming.
+/// Any I/O error from removing, writing, syncing, changing permissions or renaming.
 pub fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = std::path::PathBuf::from(tmp);
-    fs::write(&tmp, bytes)?;
+    match fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut file = fs::File::create_new(&tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
     let mut perms = fs::metadata(&tmp)?.permissions();
     perms.set_readonly(true);
     fs::set_permissions(&tmp, perms)?;
-    fs::rename(&tmp, path)
+    fs::rename(&tmp, path)?;
+    #[cfg(unix)]
+    {
+        let dir = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -911,6 +932,30 @@ mod tests {
             blake3::hash(&bytes).to_hex().as_str(),
             "96eda182852c412a0b2b8107e14efc0099442bfb6e57e959bd1b81425c158714"
         );
+    }
+
+    #[test]
+    fn write_file_replaces_stale_tmp() {
+        let dir = std::env::temp_dir().join(format!("sclib-write-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("x.sclib");
+        let tmp = dir.join("x.sclib.tmp");
+        fs::write(&tmp, b"stale").unwrap();
+        let mut perms = fs::metadata(&tmp).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&tmp, perms).unwrap();
+        write_file(&path, b"fresh").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"fresh");
+        assert!(fs::metadata(&path).unwrap().permissions().readonly());
+        assert!(!tmp.exists());
+        // Writing again over the read-only file works.
+        write_file(&path, b"again").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"again");
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        fs::set_permissions(&path, perms).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
