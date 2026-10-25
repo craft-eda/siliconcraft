@@ -92,7 +92,7 @@ impl Command<Ctx> for StatsCmd {
 pub struct DbMigrateParams {
     /// The checkpoint to migrate.
     pub path: String,
-    /// Where to write the result. Without it, `path` is replaced.
+    /// Where to write the result. Without it, `path` is replaced, which a flow of more than one step refuses (`APP0306`).
     pub out: Option<String>,
 }
 

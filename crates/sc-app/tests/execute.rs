@@ -574,3 +574,49 @@ fn start_notes_follow_the_policy() {
     assert_eq!(e.code.as_str(), "APP0502");
     assert!(!c.dir("d").exists());
 }
+
+#[test]
+fn in_place_migrate_only_alone() {
+    let c = Case::new();
+    c.go("a", &main_flow(""), None, None).unwrap();
+    let file = c.dir("copy.sckpt");
+    std::fs::copy(c.dir("a").join("checkpoints/grow.sckpt"), &file).unwrap();
+    let path = file.to_str().unwrap();
+    let reg = Arc::new(sc_app::Registry::standard(&common::build()).unwrap());
+    let run = |name: &str, text: &str| {
+        execute(
+            reg.clone(),
+            Invocation {
+                flow: Flow::parse(text, "flow.toml", &reg).unwrap(),
+                opts: opts(),
+                run_dir: Some(c.dir(name)),
+                input_run: None,
+                sarif: None,
+                terminal: None,
+                notes: Vec::new(),
+            },
+        )
+    };
+    let step = |extra: &str| {
+        format!(
+            "[[step]]\npath = \"m\"\ncommand = \"db.migrate\"\nparams = {{ path = {path:?}{extra} }}\n"
+        )
+    };
+    // The only command of a run may replace its file.
+    assert!(run("one", &step("")).unwrap().ok);
+    // In a flow of more steps it is refused before the run directory exists.
+    let two = format!(
+        "{}[[step]]\npath = \"s\"\ncommand = \"db.stats\"\nparams = {{}}\n",
+        step("")
+    );
+    let e = run("two", &two).unwrap_err();
+    assert_eq!(e.code.as_str(), "APP0306");
+    assert!(!c.dir("two").exists());
+    // With `out` it is fine anywhere.
+    let out = c.dir("out.sckpt");
+    let with_out = format!(
+        "{}[[step]]\npath = \"s\"\ncommand = \"db.stats\"\nparams = {{}}\n",
+        step(&format!(", out = {:?}", out.to_str().unwrap()))
+    );
+    assert!(run("three", &with_out).unwrap().ok);
+}

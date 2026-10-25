@@ -90,6 +90,38 @@ pub fn check_hermetic(
     Ok(())
 }
 
+/// Rejects a `db.migrate` that replaces its input file (no `out`), unless it is the only
+/// command of the run: a replaced file breaks the input digests of a flow.
+fn check_in_place(reg: &Registry, flow: &Flow, steps: &[usize]) -> Result<(), Diagnostic> {
+    let alone =
+        flow.steps.len() == 1 && flow.steps[0].pre.is_empty() && flow.steps[0].post.is_empty();
+    if alone {
+        return Ok(());
+    }
+    for &i in steps {
+        let step = &flow.steps[i];
+        for part in crate::config::parts(step) {
+            let in_place = part.command == "db.migrate"
+                && reg.command(part.command).is_some()
+                && part.param("out").is_none_or(serde_json::Value::is_null);
+            if in_place {
+                let name = step.path.as_str();
+                return Err(Diagnostic {
+                    step: Some(name.to_owned()),
+                    ..Diagnostic::error(
+                        codes::MIGRATE_IN_PLACE,
+                        format!(
+                            "step `{name}` runs `db.migrate` without `out`, which replaces its \
+                             input file; set `out` to a new path"
+                        ),
+                    )
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Checks the Python hooks of the selected steps.
 fn check_python(flow: &Flow, steps: &[usize], opts: &RunOptions) -> Result<(), Diagnostic> {
     for &i in steps {
@@ -155,6 +187,7 @@ pub fn prepare(reg: &Registry, flow: &Flow, opts: &RunOptions) -> Result<Prepare
         policies.push(p);
     }
     check_python(flow, &steps, opts)?;
+    check_in_place(reg, flow, &steps)?;
     if opts.hermetic {
         check_hermetic(reg, flow, &steps, &res)?;
         if !opts.build.known {

@@ -76,6 +76,8 @@ pub(crate) const INPUT_OTHER_BRANCH: Code = Code::new("APP0303");
 pub(crate) const HASH_MISSING: Code = Code::new("APP0304");
 /// A step reads a file that it or a later step on its chain also writes.
 pub(crate) const INPUT_REWRITTEN: Code = Code::new("APP0305");
+/// `db.migrate` without `out` replaces its input file inside a flow of more than one step.
+pub(crate) const MIGRATE_IN_PLACE: Code = Code::new("APP0306");
 
 /// A diagnostic code is unknown.
 pub const CODE_UNKNOWN: Code = Code::new("APP0401");
@@ -321,6 +323,11 @@ pub const CODES: &[CodeInfo] = &[
         code: INPUT_REWRITTEN,
         summary: "a step reads a file that it or a later step on its chain also writes",
         explanation: "A declared input file of a step, made by an earlier step or not, is declared as an output again by the same step (a later hook or the command itself) or by a later step on its input chain. The hash of the reader covers the file as it was when the reader ran, and the next run would find the new content and get another hash. Write to another path. The message names both steps. Severity: error.",
+    },
+    CodeInfo {
+        code: MIGRATE_IN_PLACE,
+        summary: "db.migrate replaces its input file inside a flow",
+        explanation: "A `db.migrate` step or hook has no `out` param, so it replaces its input checkpoint. The hash of every step that reads that file covers its content before the run, so a replaced file would make a later resume refuse, and the flow could not tell that the step made the file. In-place migration is allowed only as the single command of a run, for example `sc db migrate --path <file>`. In a flow, set `out` to a new path. Severity: error.",
     },
     CodeInfo {
         code: CODE_UNKNOWN,

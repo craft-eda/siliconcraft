@@ -95,7 +95,7 @@ pub(crate) struct Part<'a> {
 }
 
 impl<'a> Part<'a> {
-    fn param(&self, name: &str) -> Option<&'a Value> {
+    pub(crate) fn param(&self, name: &str) -> Option<&'a Value> {
         self.params.and_then(|m| m.get(name))
     }
 }
