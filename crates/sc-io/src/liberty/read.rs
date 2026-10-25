@@ -827,11 +827,8 @@ library (tiny) {
             ));
             assert_ne!(d.len(), 0);
             for diag in d {
-                for loc in diag.locations {
-                    let sc_api::diag::Location::Span { start, end, .. } = loc else {
-                        panic!("not a span");
-                    };
-                    assert!(start <= end && end as usize <= src.len());
+                for loc in &diag.locations {
+                    crate::span::assert_location_in_bounds(loc, "t.lib", src.len());
                 }
             }
         }

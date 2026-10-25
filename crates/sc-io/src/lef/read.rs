@@ -1432,9 +1432,7 @@ END m
             };
             for d in diags {
                 for l in &d.locations {
-                    if let Location::Span { start, end, .. } = l {
-                        assert!(start <= end && *end as usize <= src.len());
-                    }
+                    crate::span::assert_location_in_bounds(l, "t.lef", src.len());
                 }
             }
         }

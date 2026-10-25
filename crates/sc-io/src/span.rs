@@ -33,6 +33,24 @@ impl Span {
     }
 }
 
+/// Checks one diagnostic location of a reader for a source of `len` bytes read as `file`.
+/// A reader points at source text only, so a database object is a failure too.
+#[cfg(test)]
+pub(crate) fn assert_location_in_bounds(loc: &Location, file: &str, len: usize) {
+    match loc {
+        Location::Span {
+            file: f,
+            start,
+            end,
+        } => {
+            assert_eq!(f, file, "wrong file in {loc:?}");
+            assert!(start <= end, "start after end in {loc:?}");
+            assert!(*end as usize <= len, "span past the end ({len}) in {loc:?}");
+        }
+        Location::Object { .. } => panic!("a reader must not point at a database object: {loc:?}"),
+    }
+}
+
 /// A value with the span it was read from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spanned<T> {
