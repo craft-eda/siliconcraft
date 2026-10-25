@@ -524,6 +524,7 @@ name = "sc-db"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "sc-core",
  "thiserror",
 ]
 

@@ -1,0 +1,230 @@
+//! The design: all tables and the name store.
+
+use std::sync::Arc;
+
+use sc_core::id::{InstId, NameId, PinId};
+use sc_core::names::NameLookup;
+
+use crate::column::Column;
+use crate::csr::Csr;
+use crate::tables::{InstTable, ModuleTable, NetTable, PinTable, RowTable};
+
+/// All design data. Cloning costs one `Arc` clone per column.
+///
+/// `Design` has no `PartialEq`: equal pointers and equal values are different
+/// questions. Use [`Design::content_eq`] to compare values.
+#[derive(Clone, Debug, Default)]
+pub struct Design {
+    /// Counts committed changes.
+    pub generation: u32,
+    /// Name text, indexed by [`NameId`].
+    pub names: Column<Arc<str>>,
+    /// Modules.
+    pub modules: ModuleTable,
+    /// Instances.
+    pub insts: InstTable,
+    /// Nets.
+    pub nets: NetTable,
+    /// Instance pins.
+    pub pins: PinTable,
+    /// Placement rows.
+    pub rows: RowTable,
+}
+
+impl NameLookup for Design {
+    fn name(&self, id: NameId) -> &str {
+        self.names.get(id.raw())
+    }
+}
+
+impl Design {
+    /// An empty design.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Pins per net: pin IDs of live pins on live instances, in pin-ID order.
+    ///
+    /// Row `i` belongs to net `i`. Pins without a net are left out.
+    #[must_use]
+    pub fn net_pins(&self) -> Csr {
+        Csr::from_pairs(self.nets.len() as usize, || {
+            self.live_pins()
+                .filter_map(|(p, _)| self.pins.net.get(p).map(|n| (n.index(), PinId::new(p))))
+        })
+    }
+
+    /// Pins per instance: pin IDs of live pins on live instances, in pin-ID order.
+    ///
+    /// Row `i` belongs to instance `i`.
+    #[must_use]
+    pub fn inst_pins(&self) -> Csr {
+        Csr::from_pairs(self.insts.len() as usize, || {
+            self.live_pins()
+                .map(|(p, inst)| (inst.index(), PinId::new(p)))
+        })
+    }
+
+    /// Live pins whose instance is live, as `(pin row, instance)` in pin-ID order.
+    fn live_pins(&self) -> impl Iterator<Item = (u32, InstId)> + '_ {
+        (0..self.pins.len()).filter_map(|p| {
+            let inst = *self.pins.inst.get(p);
+            (*self.pins.alive.get(p) && self.insts.is_alive(inst)).then_some((p, inst))
+        })
+    }
+
+    /// Compares two designs by value.
+    ///
+    /// Tables are compared column by column. Names are compared as text, and only for
+    /// rows that are live, so the name stores may differ in length and order.
+    /// `generation` is not compared.
+    #[must_use]
+    pub fn content_eq(&self, other: &Design) -> bool {
+        let (a, b) = (self, other);
+        let (am, bm) = (&a.modules, &b.modules);
+        let (ai, bi) = (&a.insts, &b.insts);
+        let (an, bn) = (&a.nets, &b.nets);
+        let (ap, bp) = (&a.pins, &b.pins);
+        let (ar, br) = (&a.rows, &b.rows);
+        col_eq(&am.alive, &bm.alive)
+            && self.names_eq(other, &am.name, &bm.name, |i| *am.alive.get(i))
+            && col_eq(&ai.alive, &bi.alive)
+            && self.names_eq(other, &ai.name, &bi.name, |i| *ai.alive.get(i))
+            && col_eq(&ai.parent, &bi.parent)
+            && col_eq(&ai.master, &bi.master)
+            && col_eq(&ai.x, &bi.x)
+            && col_eq(&ai.y, &bi.y)
+            && col_eq(&ai.orient, &bi.orient)
+            && col_eq(&ai.status, &bi.status)
+            && col_eq(&an.alive, &bn.alive)
+            && self.names_eq(other, &an.name, &bn.name, |i| *an.alive.get(i))
+            && col_eq(&an.parent, &bn.parent)
+            && col_eq(&ap.alive, &bp.alive)
+            && col_eq(&ap.inst, &bp.inst)
+            && col_eq(&ap.net, &bp.net)
+            && self.names_eq(other, &ap.port, &bp.port, |i| *ap.alive.get(i))
+            && self.names_eq(other, &ar.site, &br.site, |_| true)
+            && col_eq(&ar.origin, &br.origin)
+            && col_eq(&ar.orient, &br.orient)
+            && col_eq(&ar.count, &br.count)
+            && col_eq(&ar.step, &br.step)
+    }
+
+    /// Compares two name columns as text for rows where `live` is true.
+    ///
+    /// The caller has already checked that the live flags of both sides are equal.
+    fn names_eq(
+        &self,
+        other: &Design,
+        a: &Column<NameId>,
+        b: &Column<NameId>,
+        live: impl Fn(u32) -> bool,
+    ) -> bool {
+        a.len() == b.len()
+            && (0..a.len()).all(|i| !live(i) || self.name(*a.get(i)) == other.name(*b.get(i)))
+    }
+}
+
+/// True when both columns have the same length and equal values.
+fn col_eq<T: Clone + PartialEq>(a: &Column<T>, b: &Column<T>) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x == y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tables::MasterRef;
+    use sc_core::id::LibCellId;
+
+    fn intern(d: &mut Design, s: &str) -> NameId {
+        NameId::new(d.names.push(Arc::from(s)))
+    }
+
+    /// Two instances, two nets, pins: i0.a->n0, i0.b->n1, i1.a->n0, i1.b->n0, i0.c unconnected.
+    fn sample() -> Design {
+        let mut d = Design::new();
+        let top = intern(&mut d, "top");
+        let top_mod = d.modules.push(top);
+        let master = MasterRef::LibCell(LibCellId::new(0));
+        let u0 = intern(&mut d, "u0");
+        let u1 = intern(&mut d, "u1");
+        let i0 = d.insts.push(u0, top_mod, master);
+        let i1 = d.insts.push(u1, top_mod, master);
+        let (n0n, n1n) = (intern(&mut d, "n0"), intern(&mut d, "n1"));
+        let n0 = d.nets.push(n0n, top_mod);
+        let n1 = d.nets.push(n1n, top_mod);
+        let (pa, pb, pc) = (
+            intern(&mut d, "a"),
+            intern(&mut d, "b"),
+            intern(&mut d, "c"),
+        );
+        d.pins.push(i0, pa, Some(n0));
+        d.pins.push(i0, pb, Some(n1));
+        d.pins.push(i1, pa, Some(n0));
+        d.pins.push(i1, pb, Some(n0));
+        d.pins.push(i0, pc, None);
+        d
+    }
+
+    fn ids(v: &[u32]) -> Vec<sc_core::id::PinId> {
+        v.iter().map(|&r| sc_core::id::PinId::new(r)).collect()
+    }
+
+    #[test]
+    fn net_pins_csr() {
+        let mut d = sample();
+        let csr = d.net_pins();
+        assert_eq!(csr.rows(), 2);
+        assert_eq!(csr.row(0), ids(&[0, 2, 3]));
+        assert_eq!(csr.row(1), ids(&[1]));
+        d.insts.kill(sc_core::id::InstId::new(1));
+        let csr = d.net_pins();
+        assert_eq!(csr.row(0), ids(&[0]));
+        assert_eq!(csr.row(1), ids(&[1]));
+        d.pins.kill(sc_core::id::PinId::new(0));
+        assert_eq!(d.net_pins().row(0), ids(&[]));
+    }
+
+    #[test]
+    fn inst_pins_csr() {
+        let mut d = sample();
+        let csr = d.inst_pins();
+        assert_eq!(csr.rows(), 2);
+        assert_eq!(csr.row(0), ids(&[0, 1, 4]));
+        assert_eq!(csr.row(1), ids(&[2, 3]));
+        d.insts.kill(sc_core::id::InstId::new(0));
+        let csr = d.inst_pins();
+        assert_eq!(csr.row(0), ids(&[]));
+        assert_eq!(csr.row(1), ids(&[2, 3]));
+    }
+
+    #[test]
+    fn content_eq_ignores_sharing() {
+        let d = sample();
+        let mut c = d.clone();
+        assert!(d.content_eq(&c));
+        c.insts.x.set(0, 7);
+        assert!(!d.content_eq(&c));
+        c.insts.x.set(0, 0);
+        assert!(d.content_eq(&c));
+    }
+
+    #[test]
+    fn content_eq_compares_names_as_text() {
+        let d = sample();
+        let mut c = d.clone();
+        c.names.push(Arc::from("unused"));
+        assert!(d.content_eq(&c));
+        let mut renamed = d.clone();
+        renamed.names.set(1, Arc::from("renamed"));
+        assert!(!d.content_eq(&renamed));
+        // A dead row's name does not matter.
+        let mut dead_a = d.clone();
+        let mut dead_b = d.clone();
+        dead_a.insts.kill(sc_core::id::InstId::new(1));
+        dead_b.insts.kill(sc_core::id::InstId::new(1));
+        dead_b.names.set(2, Arc::from("other"));
+        assert!(dead_a.content_eq(&dead_b));
+    }
+}
