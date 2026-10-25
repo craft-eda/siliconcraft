@@ -3,56 +3,28 @@
 # context: the enclosing group in the names of the construct table (sc_io::liberty::CONSTRUCTS). The groups cell_rise, cell_fall, rise_transition, fall_transition, rise_constraint and fall_constraint share the context `table` for their index_N and values attributes.
 # version: 2017.06, or `extra` for a row the table keeps on purpose.
 # reference: RM = Reference Manual 2017.06, UG1 = User Guide Volume 1 2017.06, then printed page and section.
-# note: a note that starts with `context` means the context is not checked against a syntax list: `context unchecked` = from the heading order of the manual; `context added by hand, unchecked` = edited in by hand.
+# note: a note that starts with `context` is counted as an unchecked context. `context not in reference` means the reference does not show the construct in that group.
 name	context	version	reference	note
-bus_naming_style	library	2017.06	RM 1-6, bus_naming_style Simple Attribute	context unchecked
-comment	library	2017.06	RM 1-7, comment Simple Attribute	context unchecked
-current_unit	library	2017.06	RM 1-7, current_unit Simple Attribute	context unchecked
-date	library	2017.06	RM 1-7, date Simple Attribute	context unchecked
-default_fpga_isd	library	2017.06	RM 1-8, default_fpga_isd Simple Attribute	context unchecked
-default_threshold_voltage_group	library	2017.06	RM 1-8, default_threshold_voltage_group Simple Attribute	context unchecked
-delay_model	library	2017.06	RM 1-8, delay_model Simple Attribute	context unchecked
-distance_unit	library	2017.06	RM 1-9, distance_unit and dist_conversion_factor Attributes	context unchecked
-dist_conversion_factor	library	2017.06	RM 1-9, distance_unit and dist_conversion_factor Attributes	context unchecked
-critical_area_lut_template	library	2017.06	RM 1-9, critical_area_lut_template Group	context unchecked
-device_layer	library	2017.06	RM 1-10, device_layer, poly_layer, routing_layer, and cont_layer Groups	context unchecked
-poly_layer	library	2017.06	RM 1-10, device_layer, poly_layer, routing_layer, and cont_layer Groups	context unchecked
-routing_layer	library	2017.06	RM 1-10, device_layer, poly_layer, routing_layer, and cont_layer Groups	context unchecked
-cont_layer	library	2017.06	RM 1-10, device_layer, poly_layer, routing_layer, and cont_layer Groups	context unchecked
-em_temp_degradation_factor	critical_area_lut_template	2017.06	RM 1-10, em_temp_degradation_factor Simple Attribute	context unchecked
-input_threshold_pct_fall	critical_area_lut_template	2017.06	RM 1-11, input_threshold_pct_fall Simple Attribute	context unchecked
-input_threshold_pct_rise	critical_area_lut_template	2017.06	RM 1-11, input_threshold_pct_rise Simple Attribute	context unchecked
-is_soi	critical_area_lut_template	2017.06	RM 1-12, is_soi Simple Attribute	context unchecked
-leakage_power_unit	critical_area_lut_template	2017.06	RM 1-12, leakage_power_unit Simple Attribute	context unchecked
-nom_process	critical_area_lut_template	2017.06	RM 1-12, nom_process Simple Attribute	context unchecked
-nom_temperature	critical_area_lut_template	2017.06	RM 1-13, nom_temperature Simple Attribute	context unchecked
-nom_voltage	critical_area_lut_template	2017.06	RM 1-13, nom_voltage Simple Attribute	context unchecked
-output_threshold_pct_fall	critical_area_lut_template	2017.06	RM 1-13, output_threshold_pct_fall Simple Attribute	context unchecked
-output_threshold_pct_rise	critical_area_lut_template	2017.06	RM 1-14, output_threshold_pct_rise Simple Attribute	context unchecked
-power_model	critical_area_lut_template	2017.06	RM 1-14, power_model Simple Attribute	context unchecked
-pulling_resistance_unit	critical_area_lut_template	2017.06	RM 1-15, pulling_resistance_unit Simple Attribute	context unchecked
-revision	critical_area_lut_template	2017.06	RM 1-15, revision Simple Attribute	context unchecked
-slew_derate_from_library	critical_area_lut_template	2017.06	RM 1-15, slew_derate_from_library Simple Attribute	context unchecked
-slew_lower_threshold_pct_fall	critical_area_lut_template	2017.06	RM 1-16, slew_lower_threshold_pct_fall Simple Attribute	context unchecked
-slew_lower_threshold_pct_rise	critical_area_lut_template	2017.06	RM 1-16, slew_lower_threshold_pct_rise Simple Attribute	context unchecked
-slew_upper_threshold_pct_fall	critical_area_lut_template	2017.06	RM 1-16, slew_upper_threshold_pct_fall Simple Attribute	context unchecked
-slew_upper_threshold_pct_rise	critical_area_lut_template	2017.06	RM 1-17, slew_upper_threshold_pct_rise Simple Attribute	context unchecked
-time_unit	critical_area_lut_template	2017.06	RM 1-17, time_unit Simple Attribute	context unchecked
-voltage_unit	critical_area_lut_template	2017.06	RM 1-17, voltage_unit Simple Attribute	context unchecked
-capacitive_load_unit	critical_area_lut_template	2017.06	RM 1-19, capacitive_load_unit Complex Attribute	context unchecked
-default_part	critical_area_lut_template	2017.06	RM 1-20, default_part Complex Attribute	context unchecked
-define	critical_area_lut_template	2017.06	RM 1-20, define Complex Attribute	context unchecked
-define_cell_area	critical_area_lut_template	2017.06	RM 1-21, define_cell_area Complex Attribute	context unchecked
-define_group	critical_area_lut_template	2017.06	RM 1-22, define_group Complex Attribute	context unchecked
-receiver_capacitance_fall_threshold_pct	critical_area_lut_template	2017.06	RM 1-22, receiver_capacitance_fall_threshold_pct Complex Attribute	context unchecked
-receiver_capacitance_rise_threshold_pct	critical_area_lut_template	2017.06	RM 1-23, receiver_capacitance_rise_threshold_pct Complex Attribute	context unchecked
-technology	critical_area_lut_template	2017.06	RM 1-23, technology Complex Attribute	context unchecked
-voltage_map	critical_area_lut_template	2017.06	RM 1-24, voltage_map Complex Attribute	context unchecked
-base_curves	library	2017.06	RM 1-24, base_curves Group	context unchecked
+bus_naming_style	library	2017.06	RM 1-6, bus_naming_style Simple Attribute	
+comment	library	2017.06	RM 1-7, comment Simple Attribute	
+current_unit	library	2017.06	RM 1-7, current_unit Simple Attribute	
+date	library	2017.06	RM 1-7, date Simple Attribute	
+default_fpga_isd	library	2017.06	RM 1-8, default_fpga_isd Simple Attribute	
+default_threshold_voltage_group	library	2017.06	RM 1-8, default_threshold_voltage_group Simple Attribute	
+delay_model	library	2017.06	RM 1-8, delay_model Simple Attribute	
+distance_unit	library	2017.06	RM 1-9, distance_unit and dist_conversion_factor Attributes	
+dist_conversion_factor	library	2017.06	RM 1-9, distance_unit and dist_conversion_factor Attributes	
+critical_area_lut_template	library	2017.06	RM 1-9, critical_area_lut_template Group	
+device_layer	library	2017.06	RM 1-10, device_layer, poly_layer, routing_layer, and cont_layer Groups	
+poly_layer	library	2017.06	RM 1-10, device_layer, poly_layer, routing_layer, and cont_layer Groups	
+routing_layer	library	2017.06	RM 1-10, device_layer, poly_layer, routing_layer, and cont_layer Groups	
+cont_layer	library	2017.06	RM 1-10, device_layer, poly_layer, routing_layer, and cont_layer Groups	
+define_group	library	2017.06	RM 1-22, define_group Complex Attribute	
+base_curves	library	2017.06	RM 1-24, base_curves Group	
 base_curve_type	base_curves	2017.06	RM 1-25, Complex Attributes	
 curve_x	base_curves	2017.06	RM 1-25, Complex Attributes	
 curve_y	base_curves	2017.06	RM 1-25, Complex Attributes	
-compact_lut_template	library	2017.06	RM 1-26, compact_lut_template Group	context unchecked
+compact_lut_template	library	2017.06	RM 1-26, compact_lut_template Group	
 base_curves_group	compact_lut_template	2017.06	RM 1-26, Simple Attributes	
 variable_1	compact_lut_template	2017.06	RM 1-26, Simple Attributes	
 variable_2	compact_lut_template	2017.06	RM 1-26, Simple Attributes	
@@ -60,7 +32,7 @@ variable_3	compact_lut_template	2017.06	RM 1-26, Simple Attributes
 index_1	compact_lut_template	2017.06	RM 1-26, Complex Attributes	
 index_2	compact_lut_template	2017.06	RM 1-26, Complex Attributes	
 index_3	compact_lut_template	2017.06	RM 1-26, Complex Attributes	
-char_config	library	2017.06	RM 1-28, char_config Group	context unchecked
+char_config	library	2017.06	RM 1-28, char_config Group	
 internal_power_calculation	char_config	2017.06	RM 1-29, Simple Attributes	
 three_state_disable_measurement_method	char_config	2017.06	RM 1-29, Simple Attributes	
 three_state_disable_current_threshold_abs	char_config	2017.06	RM 1-29, Simple Attributes	
@@ -94,55 +66,55 @@ default_value_selection_method_fall	char_config	2017.06	RM 1-29, Complex Attribu
 merge_tolerance_abs	char_config	2017.06	RM 1-29, Complex Attributes	
 merge_tolerance_rel	char_config	2017.06	RM 1-29, Complex Attributes	
 merge_selection	char_config	2017.06	RM 1-29, Complex Attributes	
-dc_current_template	library	2017.06	RM 1-42, dc_current_template Group	context unchecked
+dc_current_template	library	2017.06	RM 1-42, dc_current_template Group	
 variable_1	dc_current_template	2017.06	RM 1-43, Simple Attributes	
 variable_2	dc_current_template	2017.06	RM 1-43, Simple Attributes	
 variable_3	dc_current_template	2017.06	RM 1-43, Simple Attributes	
 index_1	dc_current_template	2017.06	RM 1-43, Complex Attributes	
 index_2	dc_current_template	2017.06	RM 1-43, Complex Attributes	
 index_3	dc_current_template	2017.06	RM 1-43, Complex Attributes	
-em_lut_template	library	2017.06	RM 1-43, em_lut_template Group	context unchecked
-variable_1	em_lut_template	2017.06	RM 1-44, variable_1, variable_2, and variable_3 Simple Attributes	context unchecked
-variable_2	em_lut_template	2017.06	RM 1-44, variable_1, variable_2, and variable_3 Simple Attributes	context unchecked
-variable_3	em_lut_template	2017.06	RM 1-44, variable_1, variable_2, and variable_3 Simple Attributes	context unchecked
-index_1	em_lut_template	2017.06	RM 1-44, index_1 and index_2 Complex Attributes	context unchecked
-index_2	em_lut_template	2017.06	RM 1-44, index_1 and index_2 Complex Attributes	context unchecked
-fall_net_delay	library	2017.06	RM 1-45, fall_net_delay Group	context unchecked
+em_lut_template	library	2017.06	RM 1-43, em_lut_template Group	
+variable_1	em_lut_template	2017.06	RM 1-44, variable_1, variable_2, and variable_3 Simple Attributes	
+variable_2	em_lut_template	2017.06	RM 1-44, variable_1, variable_2, and variable_3 Simple Attributes	
+variable_3	em_lut_template	2017.06	RM 1-44, variable_1, variable_2, and variable_3 Simple Attributes	
+index_1	em_lut_template	2017.06	RM 1-44, index_1 and index_2 Complex Attributes	
+index_2	em_lut_template	2017.06	RM 1-44, index_1 and index_2 Complex Attributes	
+fall_net_delay	library	2017.06	RM 1-45, fall_net_delay Group	
 index_1	fall_net_delay	2017.06	RM 1-45, Complex Attributes	
 index_2	fall_net_delay	2017.06	RM 1-45, Complex Attributes	
 values	fall_net_delay	2017.06	RM 1-45, Complex Attributes	
-fall_transition_degradation	library	2017.06	RM 1-46, fall_transition_degradation Group	context unchecked
+fall_transition_degradation	library	2017.06	RM 1-46, fall_transition_degradation Group	
 index_1	fall_transition_degradation	2017.06	RM 1-46, Complex Attributes	
 index_2	fall_transition_degradation	2017.06	RM 1-46, Complex Attributes	
 values	fall_transition_degradation	2017.06	RM 1-46, Complex Attributes	
-input_voltage	library	2017.06	RM 1-47, input_voltage Group	context unchecked
-fpga_isd	library	2017.06	RM 1-48, fpga_isd Group	context unchecked
+input_voltage	library	2017.06	RM 1-47, input_voltage Group	
+fpga_isd	library	2017.06	RM 1-48, fpga_isd Group	
 drive	fpga_isd	2017.06	RM 1-49, Simple Attributes	
 io_type	fpga_isd	2017.06	RM 1-49, Simple Attributes	
 slew	fpga_isd	2017.06	RM 1-49, Simple Attributes	
-lu_table_template	library	2017.06	RM 1-50, lu_table_template Group	context unchecked
+lu_table_template	library	2017.06	RM 1-50, lu_table_template Group	
 variable_1	lu_table_template	2017.06	RM 1-50, Simple Attributes	
 variable_2	lu_table_template	2017.06	RM 1-50, Simple Attributes	
 variable_3	lu_table_template	2017.06	RM 1-50, Simple Attributes	
 index_1	lu_table_template	2017.06	RM 1-50, Complex Attributes	
 index_2	lu_table_template	2017.06	RM 1-50, Complex Attributes	
 index_3	lu_table_template	2017.06	RM 1-50, Complex Attributes	
-maxcap_lut_template	library	2017.06	RM 1-54, maxcap_lut_template Group	context unchecked
+maxcap_lut_template	library	2017.06	RM 1-54, maxcap_lut_template Group	
 variable_1	maxcap_lut_template	2017.06	RM 1-54, Simple Attributes	
 variable_2	maxcap_lut_template	2017.06	RM 1-54, Simple Attributes	
 index_1	maxcap_lut_template	2017.06	RM 1-54, Complex Attributes	
 index_2	maxcap_lut_template	2017.06	RM 1-54, Complex Attributes	
-maxtrans_lut_template	library	2017.06	RM 1-55, maxtrans_lut_template Group	context unchecked
+maxtrans_lut_template	library	2017.06	RM 1-55, maxtrans_lut_template Group	
 variable_1	maxtrans_lut_template	2017.06	RM 1-55, Simple Attributes	
 variable_2	maxtrans_lut_template	2017.06	RM 1-55, Simple Attributes	
 index_1	maxtrans_lut_template	2017.06	RM 1-55, Complex Attributes	
 index_2	maxtrans_lut_template	2017.06	RM 1-55, Complex Attributes	
-normalized_driver_waveform	library	2017.06	RM 1-56, normalized_driver_waveform Group	context unchecked
+normalized_driver_waveform	library	2017.06	RM 1-56, normalized_driver_waveform Group	
 driver_waveform_name	normalized_driver_waveform	2017.06	RM 1-56, Simple Attributes	
 index_1	normalized_driver_waveform	2017.06	RM 1-56, Complex Attributes	
 index_2	normalized_driver_waveform	2017.06	RM 1-56, Complex Attributes	
 values	normalized_driver_waveform	2017.06	RM 1-56, Complex Attributes	
-operating_conditions	library	2017.06	RM 1-57, operating_conditions Group	context unchecked
+operating_conditions	library	2017.06	RM 1-57, operating_conditions Group	
 calc_mode	operating_conditions	2017.06	RM 1-57, Simple Attributes	
 parameteri	operating_conditions	2017.06	RM 1-57, Simple Attributes	
 process	operating_conditions	2017.06	RM 1-57, Simple Attributes	
@@ -150,16 +122,16 @@ process_label	operating_conditions	2017.06	RM 1-57, Simple Attributes
 temperature	operating_conditions	2017.06	RM 1-57, Simple Attributes	
 tree_type	operating_conditions	2017.06	RM 1-57, Simple Attributes	
 voltage	operating_conditions	2017.06	RM 1-57, Simple Attributes	
-output_current_template	library	2017.06	RM 1-59, output_current_template Group	context unchecked
+output_current_template	library	2017.06	RM 1-59, output_current_template Group	
 variable_1	output_current_template	2017.06	RM 1-60, Simple Attributes	
 variable_2	output_current_template	2017.06	RM 1-60, Simple Attributes	
 variable_3	output_current_template	2017.06	RM 1-60, Simple Attributes	
 index_1	output_current_template	2017.06	RM 1-60, Complex Attributes	
 index_2	output_current_template	2017.06	RM 1-60, Complex Attributes	
 index_3	output_current_template	2017.06	RM 1-60, Complex Attributes	
-index3	output_current_template	2017.06	RM 1-60, index_1, index_2, and index3 Complex Attributes	context unchecked
-output_voltage	library	2017.06	RM 1-60, output_voltage Group	context unchecked
-part	library	2017.06	RM 1-62, part Group	context unchecked
+index3	output_current_template	2017.06	RM 1-60, index_1, index_2, and index3 Complex Attributes	
+output_voltage	library	2017.06	RM 1-60, output_voltage Group	
+part	library	2017.06	RM 1-62, part Group	
 default_step_level	part	2017.06	RM 1-62, Simple Attributes	
 fpga_isd	part	2017.06	RM 1-62, Simple Attributes	
 num_blockrams	part	2017.06	RM 1-62, Simple Attributes	
@@ -172,11 +144,10 @@ max_count	part	2017.06	RM 1-62, Complex Attributes
 valid_speed_grade	part	2017.06	RM 1-62, Complex Attributes	
 valid_step_level	part	2017.06	RM 1-62, Complex Attributes	
 speed_grade	part	2017.06	RM 1-62, Group	
-valid_step_levels	part	2017.06	RM 1-66, valid_step_levels Complex Attribute	context unchecked
-speed_grade	library	2017.06	RM 1-66, speed_grade Group	context unchecked
+valid_step_levels	part	2017.06	RM 1-66, valid_step_levels Complex Attribute	
 fpga_isd	speed_grade	2017.06	RM 1-66, Simple Attribute	
 step_level	speed_grade	2017.06	RM 1-67, Complex Attribute	
-pg_current_template	library	2017.06	RM 1-67, pg_current_template Group	context unchecked
+pg_current_template	library	2017.06	RM 1-67, pg_current_template Group	
 variable_1	pg_current_template	2017.06	RM 1-68, Simple Attributes	
 variable_2	pg_current_template	2017.06	RM 1-68, Simple Attributes	
 variable_3	pg_current_template	2017.06	RM 1-68, Simple Attributes	
@@ -185,7 +156,7 @@ index_1	pg_current_template	2017.06	RM 1-68, Complex Attributes
 index_2	pg_current_template	2017.06	RM 1-68, Complex Attributes	
 index_3	pg_current_template	2017.06	RM 1-68, Complex Attributes	
 index_4	pg_current_template	2017.06	RM 1-68, Complex Attributes	
-power_lut_template	library	2017.06	RM 1-69, power_lut_template Group	context unchecked
+power_lut_template	library	2017.06	RM 1-69, power_lut_template Group	
 variable_1	power_lut_template	2017.06	RM 1-69, Simple Attributes	
 variable_2	power_lut_template	2017.06	RM 1-69, Simple Attributes	
 variable_3	power_lut_template	2017.06	RM 1-69, Simple Attributes	
@@ -193,135 +164,135 @@ index_1	power_lut_template	2017.06	RM 1-69, Complex Attributes
 index_2	power_lut_template	2017.06	RM 1-69, Complex Attributes	
 index_3	power_lut_template	2017.06	RM 1-69, Complex Attributes	
 domain	power_lut_template	2017.06	RM 1-69, Group	
-rise_net_delay	library	2017.06	RM 1-71, rise_net_delay Group	context unchecked
+rise_net_delay	library	2017.06	RM 1-71, rise_net_delay Group	
 index_1	rise_net_delay	2017.06	RM 1-71, Complex Attributes	
-rise_transition_degradation	library	2017.06	RM 1-72, rise_transition_degradation Group	context unchecked
+rise_transition_degradation	library	2017.06	RM 1-72, rise_transition_degradation Group	
 index_1	rise_transition_degradation	2017.06	RM 1-72, Complex Attributes	
 index_2	rise_transition_degradation	2017.06	RM 1-72, Complex Attributes	
 values	rise_transition_degradation	2017.06	RM 1-72, Complex Attributes	
-sensitization	library	2017.06	RM 1-73, sensitization Group	context unchecked
+sensitization	library	2017.06	RM 1-73, sensitization Group	
 pin_names	sensitization	2017.06	RM 1-73, Complex Attributes	
 vector	sensitization	2017.06	RM 1-73, Complex Attributes	
-timing	pin	2017.06	RM 1-75, timing Group	context unchecked
-type	library	2017.06	RM 1-75, type Group	context unchecked
+timing	pin	2017.06	RM 1-75, timing Group	
+type	library	2017.06	RM 1-75, type Group	
 base_type	type	2017.06	RM 1-75, Simple Attributes	
 bit_from	type	2017.06	RM 1-75, Simple Attributes	
 bit_to	type	2017.06	RM 1-75, Simple Attributes	
 bit_width	type	2017.06	RM 1-75, Simple Attributes	
 data_type	type	2017.06	RM 1-75, Simple Attributes	
 downto	type	2017.06	RM 1-75, Simple Attributes	
-user_parameters	library	2017.06	RM 1-77, user_parameters Group	context unchecked
+user_parameters	library	2017.06	RM 1-77, user_parameters Group	
 parameteri	user_parameters	2017.06	RM 1-77, Simple Attributes	
-voltage_state_range_list	library	2017.06	RM 1-77, voltage_state_range_list Group	context unchecked
-voltage_state_range	voltage_state_range_list	2017.06	RM 1-78, voltage_state_range Attribute	context unchecked
-wire_load	library	2017.06	RM 1-78, wire_load Group	context unchecked
+voltage_state_range_list	library	2017.06	RM 1-77, voltage_state_range_list Group	
+voltage_state_range	voltage_state_range_list	2017.06	RM 1-78, voltage_state_range Attribute	
+wire_load	library	2017.06	RM 1-78, wire_load Group	
 area	wire_load	2017.06	RM 1-79, Simple Attributes	
 capacitance	wire_load	2017.06	RM 1-79, Simple Attributes	
 resistance	wire_load	2017.06	RM 1-79, Simple Attributes	
 slope	wire_load	2017.06	RM 1-79, Simple Attributes	
 fanout_length	wire_load	2017.06	RM 1-79, Complex Attribute	
-wire_load_selection	library	2017.06	RM 1-81, wire_load_selection Group	context unchecked
+wire_load_selection	library	2017.06	RM 1-81, wire_load_selection Group	
 wire_load_from_area	wire_load_selection	2017.06	RM 1-81, Complex Attribute	
-wire_load_table	library	2017.06	RM 1-81, wire_load_table Group	context unchecked
+wire_load_table	library	2017.06	RM 1-81, wire_load_table Group	
 fanout_area	wire_load_table	2017.06	RM 1-82, Complex Attributes	
 fanout_capacitance	wire_load_table	2017.06	RM 1-82, Complex Attributes	
 fanout_length	wire_load_table	2017.06	RM 1-82, Complex Attributes	
 fanout_resistance	wire_load_table	2017.06	RM 1-82, Complex Attributes	
 library	wire_load_table	2017.06	RM 1-82, Complex Attributes	
-always_on	cell	2017.06	RM 2-4, always_on Simple Attribute	context unchecked
-antenna_diode_type	cell	2017.06	RM 2-4, antenna_diode_type Simple Attribute	context unchecked
-area	cell	2017.06	RM 2-4, area Simple Attribute	context unchecked
-auxiliary_pad_cell	cell	2017.06	RM 2-5, auxiliary_pad_cell Simple Attribute	context unchecked
-base_name	cell	2017.06	RM 2-5, base_name Simple Attribute	context unchecked
-bus_naming_style	cell	2017.06	RM 2-5, bus_naming_style Simple Attribute	context unchecked
-cell_footprint	cell	2017.06	RM 2-5, cell_footprint Simple Attribute	context unchecked
-cell_leakage_power	cell	2017.06	RM 2-6, cell_leakage_power Simple Attribute	context unchecked
-clock_gating_integrated_cell	cell	2017.06	RM 2-6, clock_gating_integrated_cell Simple Attribute	context unchecked
-contention_condition	cell	2017.06	RM 2-9, contention_condition Simple Attribute	context unchecked
-dont_fault	cell	2017.06	RM 2-9, dont_fault Simple Attribute	context unchecked
-dont_touch	cell	2017.06	RM 2-10, dont_touch Simple Attribute	context unchecked
-dont_use	cell	2017.06	RM 2-10, dont_use Simple Attribute	context unchecked
-driver_type	cell	2017.06	RM 2-10, driver_type Simple Attribute	context unchecked
-driver_waveform	cell	2017.06	RM 2-11, driver_waveform Simple Attribute	context unchecked
-em_temp_degradation_factor	cell	2017.06	RM 2-13, em_temp_degradation_factor Simple Attribute	context unchecked
-fpga_cell_type	cell	2017.06	RM 2-13, fpga_cell_type Simple Attribute	context unchecked
-fpga_isd	cell	2017.06	RM 2-13, fpga_isd Simple Attribute	context unchecked
-interface_timing	cell	2017.06	RM 2-14, interface_timing Simple Attribute	context unchecked
-io_type	cell	2017.06	RM 2-14, io_type Simple Attribute	context unchecked
-is_pad	cell	2017.06	RM 2-14, is_pad Simple Attribute	context unchecked
-is_pll_cell	cell	2017.06	RM 2-15, is_pll_cell Simple Attribute	context unchecked
-is_clock_gating_cell	cell	2017.06	RM 2-16, is_clock_gating_cell Simple Attribute	context unchecked
-is_clock_isolation_cell	cell	2017.06	RM 2-17, is_clock_isolation_cell Simple Attribute	context unchecked
-is_isolation_cell	cell	2017.06	RM 2-17, is_isolation_cell Simple Attribute	context unchecked
-is_level_shifter	cell	2017.06	RM 2-17, is_level_shifter Simple Attribute	context unchecked
-is_macro_cell	cell	2017.06	RM 2-18, is_macro_cell Simple Attribute	context unchecked
-is_soi	cell	2017.06	RM 2-18, is_soi Simple Attribute	context unchecked
-level_shifter_type	cell	2017.06	RM 2-18, level_shifter_type Simple Attribute	context unchecked
-map_only	cell	2017.06	RM 2-19, map_only Simple Attribute	context unchecked
-pad_cell	cell	2017.06	RM 2-19, pad_cell Simple Attribute	context unchecked
-pad_type	cell	2017.06	RM 2-20, pad_type Simple Attribute	context unchecked
-power_cell_type	cell	2017.06	RM 2-20, power_cell_type Simple Attribute	context unchecked
-power_gating_cell	cell	2017.06	RM 2-20, power_gating_cell Simple Attribute	context unchecked
-preferred	cell	2017.06	RM 2-21, preferred Simple Attribute	context unchecked
-retention_cell	cell	2017.06	RM 2-21, retention_cell Simple Attribute	context unchecked
-sensitization_master	cell	2017.06	RM 2-22, sensitization_master Simple Attribute	context unchecked
-single_bit_degenerate	cell	2017.06	RM 2-22, single_bit_degenerate Simple Attribute	context unchecked
-slew_type	cell	2017.06	RM 2-23, slew_type Simple Attribute	context unchecked
-switch_cell_type	cell	2017.06	RM 2-23, switch_cell_type Simple Attribute	context unchecked
-threshold_voltage_group	cell	2017.06	RM 2-23, threshold_voltage_group Simple Attribute	context unchecked
-timing_model_type	cell	2017.06	RM 2-24, timing_model_type Simple Attribute	context unchecked
-use_for_size_only	cell	2017.06	RM 2-24, use_for_size_only Simple Attribute	context unchecked
-input_voltage_range	cell	2017.06	RM 2-25, input_voltage_range Attribute	context unchecked
-output_voltage_range	cell	2017.06	RM 2-26, output_voltage_range Attribute	context unchecked
-pin_equal	cell	2017.06	RM 2-26, pin_equal Complex Attribute	context unchecked
-pin_name_map	cell	2017.06	RM 2-27, pin_name_map Complex Attribute	context unchecked
-pin_opposite	cell	2017.06	RM 2-27, pin_opposite Complex Attribute	context unchecked
-resource_usage	cell	2017.06	RM 2-27, resource_usage Complex Attribute	context unchecked
-critical_area_table	cell	2017.06	RM 2-30, critical_area_table Group	context unchecked
-defect_type	critical_area_table	2017.06	RM 2-30, defect_type Attribute	context unchecked
-related_layer	critical_area_table	2017.06	RM 2-31, related_layer Attribute	context unchecked
-index_1	critical_area_table	2017.06	RM 2-31, index_1 Attribute	context unchecked
-values	critical_area_table	2017.06	RM 2-32, values Attribute	context unchecked
-bundle	cell	2017.06	RM 2-32, bundle Group	context unchecked
+always_on	cell	2017.06	RM 2-4, always_on Simple Attribute	
+antenna_diode_type	cell	2017.06	RM 2-4, antenna_diode_type Simple Attribute	
+area	cell	2017.06	RM 2-4, area Simple Attribute	
+auxiliary_pad_cell	cell	2017.06	RM 2-5, auxiliary_pad_cell Simple Attribute	
+base_name	cell	2017.06	RM 2-5, base_name Simple Attribute	
+bus_naming_style	cell	2017.06	RM 2-5, bus_naming_style Simple Attribute	
+cell_footprint	cell	2017.06	RM 2-5, cell_footprint Simple Attribute	
+cell_leakage_power	cell	2017.06	RM 2-6, cell_leakage_power Simple Attribute	
+clock_gating_integrated_cell	cell	2017.06	RM 2-6, clock_gating_integrated_cell Simple Attribute	
+contention_condition	cell	2017.06	RM 2-9, contention_condition Simple Attribute	
+dont_fault	cell	2017.06	RM 2-9, dont_fault Simple Attribute	
+dont_touch	cell	2017.06	RM 2-10, dont_touch Simple Attribute	
+dont_use	cell	2017.06	RM 2-10, dont_use Simple Attribute	
+driver_type	cell	2017.06	RM 2-10, driver_type Simple Attribute	
+driver_waveform	cell	2017.06	RM 2-11, driver_waveform Simple Attribute	
+em_temp_degradation_factor	cell	2017.06	RM 2-13, em_temp_degradation_factor Simple Attribute	
+fpga_cell_type	cell	2017.06	RM 2-13, fpga_cell_type Simple Attribute	
+fpga_isd	cell	2017.06	RM 2-13, fpga_isd Simple Attribute	
+interface_timing	cell	2017.06	RM 2-14, interface_timing Simple Attribute	
+io_type	cell	2017.06	RM 2-14, io_type Simple Attribute	
+is_pad	cell	2017.06	RM 2-14, is_pad Simple Attribute	
+is_pll_cell	cell	2017.06	RM 2-15, is_pll_cell Simple Attribute	
+is_clock_gating_cell	cell	2017.06	RM 2-16, is_clock_gating_cell Simple Attribute	
+is_clock_isolation_cell	cell	2017.06	RM 2-17, is_clock_isolation_cell Simple Attribute	
+is_isolation_cell	cell	2017.06	RM 2-17, is_isolation_cell Simple Attribute	
+is_level_shifter	cell	2017.06	RM 2-17, is_level_shifter Simple Attribute	
+is_macro_cell	cell	2017.06	RM 2-18, is_macro_cell Simple Attribute	
+is_soi	cell	2017.06	RM 2-18, is_soi Simple Attribute	
+level_shifter_type	cell	2017.06	RM 2-18, level_shifter_type Simple Attribute	
+map_only	cell	2017.06	RM 2-19, map_only Simple Attribute	
+pad_cell	cell	2017.06	RM 2-19, pad_cell Simple Attribute	
+pad_type	cell	2017.06	RM 2-20, pad_type Simple Attribute	
+power_cell_type	cell	2017.06	RM 2-20, power_cell_type Simple Attribute	
+power_gating_cell	cell	2017.06	RM 2-20, power_gating_cell Simple Attribute	
+preferred	cell	2017.06	RM 2-21, preferred Simple Attribute	
+retention_cell	cell	2017.06	RM 2-21, retention_cell Simple Attribute	
+sensitization_master	cell	2017.06	RM 2-22, sensitization_master Simple Attribute	
+single_bit_degenerate	cell	2017.06	RM 2-22, single_bit_degenerate Simple Attribute	
+slew_type	cell	2017.06	RM 2-23, slew_type Simple Attribute	
+switch_cell_type	cell	2017.06	RM 2-23, switch_cell_type Simple Attribute	
+threshold_voltage_group	cell	2017.06	RM 2-23, threshold_voltage_group Simple Attribute	
+timing_model_type	cell	2017.06	RM 2-24, timing_model_type Simple Attribute	
+use_for_size_only	cell	2017.06	RM 2-24, use_for_size_only Simple Attribute	
+input_voltage_range	cell	2017.06	RM 2-25, input_voltage_range Attribute	
+output_voltage_range	cell	2017.06	RM 2-26, output_voltage_range Attribute	
+pin_equal	cell	2017.06	RM 2-26, pin_equal Complex Attribute	
+pin_name_map	cell	2017.06	RM 2-27, pin_name_map Complex Attribute	
+pin_opposite	cell	2017.06	RM 2-27, pin_opposite Complex Attribute	
+resource_usage	cell	2017.06	RM 2-27, resource_usage Complex Attribute	
+critical_area_table	cell	2017.06	RM 2-30, critical_area_table Group	
+defect_type	critical_area_table	2017.06	RM 2-30, defect_type Attribute	
+related_layer	critical_area_table	2017.06	RM 2-31, related_layer Attribute	
+index_1	critical_area_table	2017.06	RM 2-31, index_1 Attribute	
+values	critical_area_table	2017.06	RM 2-32, values Attribute	
+bundle	cell	2017.06	RM 2-32, bundle Group	
 members	bundle	2017.06	RM 2-33, Complex Attribute	
-capacitance	bundle	2017.06	RM 2-34, capacitance Simple Attribute	context unchecked
-direction	bundle	2017.06	RM 2-34, direction Simple Attribute	context unchecked
-function	bundle	2017.06	RM 2-35, function Simple Attribute	context unchecked
-bus	cell	2017.06	RM 2-39, bus Group	context unchecked
+capacitance	bundle	2017.06	RM 2-34, capacitance Simple Attribute	
+direction	bundle	2017.06	RM 2-34, direction Simple Attribute	
+function	bundle	2017.06	RM 2-35, function Simple Attribute	
+bus	cell	2017.06	RM 2-39, bus Group	
 pin	bus	2017.06	RM 2-40, Group Statement	
-bus_type	bus	2017.06	RM 2-40, bus_type Simple Attribute	context unchecked
-scan_start_pin	bus	2017.06	RM 2-40, scan_start_pin Simple Attribute	context unchecked
-scan_pin_inverted	bus	2017.06	RM 2-41, scan_pin_inverted Attribute	context unchecked
-capacitance	bus	2017.06	RM 2-41, capacitance Simple Attribute	context unchecked
-direction	bus	2017.06	RM 2-42, direction Simple Attribute	context unchecked
-char_config	cell	2017.06	RM 2-45, char_config Group	context unchecked
-clear_condition	cell	2017.06	RM 2-46, clear_condition Group	context unchecked
+bus_type	bus	2017.06	RM 2-40, bus_type Simple Attribute	
+scan_start_pin	bus	2017.06	RM 2-40, scan_start_pin Simple Attribute	
+scan_pin_inverted	bus	2017.06	RM 2-41, scan_pin_inverted Attribute	
+capacitance	bus	2017.06	RM 2-41, capacitance Simple Attribute	
+direction	bus	2017.06	RM 2-42, direction Simple Attribute	
+char_config	cell	2017.06	RM 2-45, char_config Group	
+clear_condition	cell	2017.06	RM 2-46, clear_condition Group	
 input	clear_condition	2017.06	RM 2-46, Simple Attributes	
 required_condition	clear_condition	2017.06	RM 2-46, Simple Attributes	
-clock_condition	cell	2017.06	RM 2-47, clock_condition Group	context unchecked
+clock_condition	cell	2017.06	RM 2-47, clock_condition Group	
 clocked_on	clock_condition	2017.06	RM 2-47, Simple Attributes	
-clocked_on_also	clock_condition	2017.06	RM 2-48, clocked_on_also Attribute	context unchecked
-required_condition	clock_condition	2017.06	RM 2-48, required_condition Attribute	context unchecked
-required_condition_also	clock_condition	2017.06	RM 2-48, required_condition_also Attribute	context unchecked
-hold_state	clock_condition	2017.06	RM 2-49, hold_state Attribute	context unchecked
-hold_state_also	clock_condition	2017.06	RM 2-49, hold_state_also Attribute	context unchecked
-dynamic_current	cell	2017.06	RM 2-49, dynamic_current Group	context unchecked
+clocked_on_also	clock_condition	2017.06	RM 2-48, clocked_on_also Attribute	
+required_condition	clock_condition	2017.06	RM 2-48, required_condition Attribute	
+required_condition_also	clock_condition	2017.06	RM 2-48, required_condition_also Attribute	
+hold_state	clock_condition	2017.06	RM 2-49, hold_state Attribute	
+hold_state_also	clock_condition	2017.06	RM 2-49, hold_state_also Attribute	
+dynamic_current	cell	2017.06	RM 2-49, dynamic_current Group	
 related_inputs	dynamic_current	2017.06	RM 2-50, Simple Attributes	
 related_outputs	dynamic_current	2017.06	RM 2-50, Simple Attributes	
 typical_capacitances	dynamic_current	2017.06	RM 2-50, Simple Attributes	
 when	dynamic_current	2017.06	RM 2-50, Simple Attributes	
 switching_group	dynamic_current	2017.06	RM 2-50, Group Statement	
-ff	cell	2017.06	RM 2-50, ff, latch, ff_bank, and latch_bank Groups	context unchecked
-latch	cell	2017.06	RM 2-50, ff, latch, ff_bank, and latch_bank Groups	context unchecked
-ff_bank	cell	2017.06	RM 2-50, ff, latch, ff_bank, and latch_bank Groups	context unchecked
-latch_bank	cell	2017.06	RM 2-50, ff, latch, ff_bank, and latch_bank Groups	context unchecked
+ff	cell	2017.06	RM 2-50, ff, latch, ff_bank, and latch_bank Groups	
+latch	cell	2017.06	RM 2-50, ff, latch, ff_bank, and latch_bank Groups	
+ff_bank	cell	2017.06	RM 2-50, ff, latch, ff_bank, and latch_bank Groups	
+latch_bank	cell	2017.06	RM 2-50, ff, latch, ff_bank, and latch_bank Groups	
 input_switching_condition	switching_group	2017.06	RM 2-53, Simple Attributes	
 output_switching_condition	switching_group	2017.06	RM 2-53, Simple Attributes	
 min_input_switching_count	switching_group	2017.06	RM 2-53, Simple Attributes	
 max_input_switching_count	switching_group	2017.06	RM 2-53, Simple Attributes	
 pg_current	switching_group	2017.06	RM 2-53, Group	
 vector	pg_current	2017.06	RM 2-56, Group	
-compact_ccs_power	switching_group	2017.06	RM 2-56, compact_ccs_power Group	context unchecked
+compact_ccs_power	pg_current	2017.06	RM 2-56, compact_ccs_power Group	
 base_curves_group	compact_ccs_power	2017.06	RM 2-57, Complex Attributes	
 index_output	compact_ccs_power	2017.06	RM 2-57, Complex Attributes	
 index_1	compact_ccs_power	2017.06	RM 2-57, Complex Attributes	
@@ -350,11 +321,10 @@ preset	ff_bank	2017.06	RM 2-67, Simple Attributes
 clear_preset_var1	ff_bank	2017.06	RM 2-67, Simple Attributes	
 clear_preset_var2	ff_bank	2017.06	RM 2-67, Simple Attributes	
 clocked_on_also	ff_bank	2017.06	RM 2-67, Simple Attributes	
-fpga_condition	cell	2017.06	RM 2-73, fpga_condition Group	context unchecked
+fpga_condition	cell	2017.06	RM 2-73, fpga_condition Group	
 fpga_condition_value	fpga_condition	2017.06	RM 2-73, Group	
-fpga_condition_value	cell	2017.06	RM 2-74, fpga_condition_value Group	context unchecked
 fpga_arc_condition	fpga_condition_value	2017.06	RM 2-74, Simple Attribute	
-generated_clock	cell	2017.06	RM 2-75, generated_clock Group	context unchecked
+generated_clock	cell	2017.06	RM 2-75, generated_clock Group	
 clock_pin	generated_clock	2017.06	RM 2-75, Simple Attributes	
 master_pin	generated_clock	2017.06	RM 2-75, Simple Attributes	
 divided_by	generated_clock	2017.06	RM 2-75, Simple Attributes	
@@ -363,23 +333,20 @@ invert	generated_clock	2017.06	RM 2-75, Simple Attributes
 duty_cycle	generated_clock	2017.06	RM 2-75, Simple Attributes	
 edges	generated_clock	2017.06	RM 2-75, Complex Attributes	
 shifts	generated_clock	2017.06	RM 2-75, Complex Attributes	
-intrinsic_parasitic	cell	2017.06	RM 2-78, intrinsic_parasitic Group	context unchecked
+intrinsic_parasitic	cell	2017.06	RM 2-78, intrinsic_parasitic Group	
 when	intrinsic_parasitic	2017.06	RM 2-79, Simple Attributes	
 reference_pg_pin	intrinsic_parasitic	2017.06	RM 2-79, Simple Attributes	
 mode	intrinsic_parasitic	2017.06	RM 2-79, Complex Attribute	
 intrinsic_capacitance	intrinsic_parasitic	2017.06	RM 2-79, Groups	
 intrinsic_resistance	intrinsic_parasitic	2017.06	RM 2-79, Groups	
 total_capacitance	intrinsic_parasitic	2017.06	RM 2-79, Groups	
-intrinsic_capacitance	cell	2017.06	RM 2-80, intrinsic_capacitance Group	context unchecked
 value	intrinsic_capacitance	2017.06	RM 2-81, Simple Attributes	
 reference_pg_pin	intrinsic_capacitance	2017.06	RM 2-81, Simple Attributes	
 lut_values	intrinsic_capacitance	2017.06	RM 2-81, Group	
-lut_values	cell	2017.06	RM 2-81, lut_values Group	context unchecked
-intrinsic_resistance	cell	2017.06	RM 2-82, intrinsic_resistance Group	context unchecked
 related_output	intrinsic_resistance	2017.06	RM 2-82, Simple Attributes	
 lut_values	intrinsic_resistance	2017.06	RM 2-83, Group	
-value	intrinsic_resistance	2017.06	RM 2-83, value Simple Attribute	context unchecked
-reference_pg_pin	intrinsic_resistance	2017.06	RM 2-83, reference_pg_pin Simple Attribute	context unchecked
+value	intrinsic_resistance	2017.06	RM 2-83, value Simple Attribute	
+reference_pg_pin	intrinsic_resistance	2017.06	RM 2-83, reference_pg_pin Simple Attribute	
 clear	latch	2017.06	RM 2-85, Simple Attributes	
 clear_preset_var1	latch	2017.06	RM 2-85, Simple Attributes	
 clear_preset_var2	latch	2017.06	RM 2-85, Simple Attributes	
@@ -393,30 +360,30 @@ data_in	latch_bank	2017.06	RM 2-89, Simple Attributes
 clear	latch_bank	2017.06	RM 2-89, Simple Attributes	
 preset	latch_bank	2017.06	RM 2-89, Simple Attributes	
 clear_preset_var1	latch_bank	2017.06	RM 2-89, Simple Attributes	
-clear_preset_var2	latch_bank	2017.06	RM 2-90, clear_preset_var1 and clear_preset_var2 Simple Attributes	context unchecked
-leakage_current	cell	2017.06	RM 2-97, leakage_current Group	context unchecked
+clear_preset_var2	latch_bank	2017.06	RM 2-90, clear_preset_var1 and clear_preset_var2 Simple Attributes	
+leakage_current	cell	2017.06	RM 2-97, leakage_current Group	
 when	leakage_current	2017.06	RM 2-97, Simple Attributes	
 value	leakage_current	2017.06	RM 2-97, Simple Attributes	
 mode	leakage_current	2017.06	RM 2-97, Complex Attribute	
 pg_current	leakage_current	2017.06	RM 2-97, Group	
 value	pg_current	2017.06	RM 2-98, Simple Attribute	
-gate_leakage	leakage_current	2017.06	RM 2-99, gate_leakage Group	context unchecked
+gate_leakage	leakage_current	2017.06	RM 2-99, gate_leakage Group	
 input_low_value	gate_leakage	2017.06	RM 2-99, Simple Attributes	
 input_high_value	gate_leakage	2017.06	RM 2-99, Simple Attributes	
-leakage_power	cell	2017.06	RM 2-101, leakage_power Group	context unchecked
+leakage_power	cell	2017.06	RM 2-101, leakage_power Group	
 power_level	leakage_power	2017.06	RM 2-101, Simple Attributes	
 related_pg_pin	leakage_power	2017.06	RM 2-101, Simple Attributes	
 when	leakage_power	2017.06	RM 2-101, Simple Attributes	
 value	leakage_power	2017.06	RM 2-101, Simple Attributes	
 mode	leakage_power	2017.06	RM 2-101, Complex Attribute	
-lut	cell	2017.06	RM 2-104, lut Group	context unchecked
-input_pins	lut	2017.06	RM 2-104, input_pins Simple Attribute	context unchecked
-mode_definition	cell	2017.06	RM 2-104, mode_definition Group	context unchecked
+lut	cell	2017.06	RM 2-104, lut Group	
+input_pins	lut	2017.06	RM 2-104, input_pins Simple Attribute	
+mode_definition	cell	2017.06	RM 2-104, mode_definition Group	
 mode_value	mode_definition	2017.06	RM 2-105, Groups	
 when	mode_value	2017.06	RM 2-105, Simple Attributes	
 sdf_cond	mode_value	2017.06	RM 2-105, Simple Attributes	
 pg_setting	mode_value	2017.06	RM 2-105, Complex Attributes	
-pg_setting_definition	cell	2017.06	RM 2-106, pg_setting_definition Group	context unchecked
+pg_setting_definition	cell	2017.06	RM 2-106, pg_setting_definition Group	
 default_pg_setting	pg_setting_definition	2017.06	RM 2-107, Simple Attributes	
 illegal_transition_if_undefined	pg_setting_definition	2017.06	RM 2-107, Simple Attributes	
 pg_setting_value	pg_setting_definition	2017.06	RM 2-107, Groups	
@@ -429,145 +396,145 @@ pg_setting_active_state	pg_setting_value	2017.06	RM 2-108, Complex Attributes
 is_illegal	pg_setting_transition	2017.06	RM 2-110, Simple Attributes	
 start_setting	pg_setting_transition	2017.06	RM 2-110, Simple Attributes	
 end_setting	pg_setting_transition	2017.06	RM 2-110, Simple Attributes	
-pg_pin	cell	2017.06	RM 2-110, pg_pin Group	context unchecked
+pg_pin	cell	2017.06	RM 2-110, pg_pin Group	
 voltage_name	pg_pin	2017.06	RM 2-111, Simple Attributes	
 pg_type	pg_pin	2017.06	RM 2-111, Simple Attributes	
 user_pg_type	pg_pin	2017.06	RM 2-111, Simple Attributes	
 physical_connection	pg_pin	2017.06	RM 2-111, Simple Attributes	
 related_bias_pin	pg_pin	2017.06	RM 2-111, Simple Attributes	
-is_insulated	pg_pin	2017.06	RM 2-115, is_insulated Simple Attribute	context unchecked
-tied_to	pg_pin	2017.06	RM 2-116, tied_to Simple Attribute	context unchecked
-preset_condition	cell	2017.06	RM 2-116, preset_condition Group	context unchecked
+is_insulated	pg_pin	2017.06	RM 2-115, is_insulated Simple Attribute	
+tied_to	pg_pin	2017.06	RM 2-116, tied_to Simple Attribute	
+preset_condition	cell	2017.06	RM 2-116, preset_condition Group	
 input	preset_condition	2017.06	RM 2-116, Simple Attributes	
 required_condition	preset_condition	2017.06	RM 2-116, Simple Attributes	
-retention_condition	cell	2017.06	RM 2-117, retention_condition Group	context unchecked
+retention_condition	cell	2017.06	RM 2-117, retention_condition Group	
 power_down_function	retention_condition	2017.06	RM 2-117, Simple Attributes	
 required_condition	retention_condition	2017.06	RM 2-117, Simple Attributes	
-statetable	cell	2017.06	RM 2-118, statetable Group	context unchecked
-test_cell	cell	2017.06	RM 2-118, test_cell Group	context unchecked
+statetable	cell	2017.06	RM 2-118, statetable Group	
+test_cell	cell	2017.06	RM 2-118, test_cell Group	
 ff	test_cell	2017.06	RM 2-119, Groups	
 ff_bank	test_cell	2017.06	RM 2-119, Groups	
 latch	test_cell	2017.06	RM 2-119, Groups	
 latch_bank	test_cell	2017.06	RM 2-119, Groups	
 pin	test_cell	2017.06	RM 2-119, Groups	
 statetable	test_cell	2017.06	RM 2-119, Groups	
-pin	cell	2017.06	RM 2-119, pin Group	context unchecked
+pin	cell	2017.06	RM 2-119, pin Group	
 direction	pin	2017.06	RM 2-119, Simple Attributes	
 statetable	test_cell.pin	2017.06	RM 2-120, Group	
-function	pin	2017.06	RM 2-120, function Attribute	context unchecked
-signal_type	pin	2017.06	RM 2-120, signal_type Attribute	context unchecked
-test_output_only	pin	2017.06	RM 2-122, test_output_only Attribute	context unchecked
-type	cell	2017.06	RM 2-123, type Group	context unchecked
+function	pin	2017.06	RM 3-3, Simple Attributes in a pin Group	
+signal_type	pin	2017.06	RM 3-3, Simple Attributes in a pin Group	
+test_output_only	pin	2017.06	RM 3-3, Simple Attributes in a pin Group	
+type	cell	2017.06	RM 2-123, type Group	
 cell_name	model	2017.06	RM 2-126, Simple Attribute	
 short	model	2017.06	RM 2-126, Complex Attribute	
-alive_during_power_up	pin	2017.06	RM 3-4, alive_during_power_up Simple Attribute	context unchecked
-always_on	pin	2017.06	RM 3-4, always_on Simple Attribute	context unchecked
-antenna_diode_related_ground_pins	pin	2017.06	RM 3-5, antenna_diode_related_ground_pins Simple Attribute	context unchecked
-antenna_diode_related_power_pins	pin	2017.06	RM 3-5, antenna_diode_related_power_pins Simple Attribute	context unchecked
-antenna_diode_type	pin	2017.06	RM 3-5, antenna_diode_type Simple Attribute	context unchecked
-bit_width	pin	2017.06	RM 3-6, bit_width Simple Attribute	context unchecked
-capacitance	pin	2017.06	RM 3-6, capacitance Simple Attribute	context unchecked
-clamp_0_function	pin	2017.06	RM 3-6, clamp_0_function Simple Attribute	context unchecked
-clamp_1_function	pin	2017.06	RM 3-7, clamp_1_function Simple Attribute	context unchecked
-clamp_z_function	pin	2017.06	RM 3-7, clamp_z_function Simple Attribute	context unchecked
-clamp_latch_function	pin	2017.06	RM 3-7, clamp_latch_function Simple Attribute	context unchecked
-clock	pin	2017.06	RM 3-8, clock Simple Attribute	context unchecked
-clock_gate_clock_pin	pin	2017.06	RM 3-8, clock_gate_clock_pin Simple Attribute	context unchecked
-clock_gate_enable_pin	pin	2017.06	RM 3-8, clock_gate_enable_pin Simple Attribute	context unchecked
-clock_gate_test_pin	pin	2017.06	RM 3-9, clock_gate_test_pin Simple Attribute	context unchecked
-clock_gate_obs_pin	pin	2017.06	RM 3-9, clock_gate_obs_pin Simple Attribute	context unchecked
-clock_gate_out_pin	pin	2017.06	RM 3-9, clock_gate_out_pin Simple Attribute	context unchecked
-clock_isolation_cell_clock_pin	pin	2017.06	RM 3-10, clock_isolation_cell_clock_pin Simple Attribute	context unchecked
-complementary_pin	pin	2017.06	RM 3-10, complementary_pin Simple Attribute	context unchecked
-connection_class	pin	2017.06	RM 3-11, connection_class Simple Attribute	context unchecked
-data_in_type	pin	2017.06	RM 3-11, data_in_type Simple Attribute	context unchecked
-dont_fault	pin	2017.06	RM 3-12, dont_fault Simple Attribute	context unchecked
-drive_current	pin	2017.06	RM 3-13, drive_current Simple Attribute	context unchecked
-driver_type	pin	2017.06	RM 3-13, driver_type Simple Attribute	context unchecked
-driver_waveform	pin	2017.06	RM 3-19, driver_waveform Simple Attribute	context unchecked
-fall_capacitance	pin	2017.06	RM 3-19, fall_capacitance Simple Attribute	context unchecked
-fall_current_slope_after_threshold	pin	2017.06	RM 3-20, fall_current_slope_after_threshold Simple Attribute	context unchecked
-fall_current_slope_before_threshold	pin	2017.06	RM 3-21, fall_current_slope_before_threshold Simple Attribute	context unchecked
-fall_time_after_threshold	pin	2017.06	RM 3-21, fall_time_after_threshold Simple Attribute	context unchecked
-fall_time_before_threshold	pin	2017.06	RM 3-21, fall_time_before_threshold Simple Attribute	context unchecked
-fanout_load	pin	2017.06	RM 3-22, fanout_load Simple Attribute	context unchecked
-fault_model	pin	2017.06	RM 3-22, fault_model Simple Attribute	context unchecked
-has_builtin_pad	pin	2017.06	RM 3-25, has_builtin_pad Simple Attribute	context unchecked
-has_pass_gate	pin	2017.06	RM 3-25, has_pass_gate Simple Attribute	context unchecked
-hysteresis	pin	2017.06	RM 3-25, hysteresis Simple Attribute	context unchecked
-illegal_clamp_condition	pin	2017.06	RM 3-26, illegal_clamp_condition Simple Attribute	context unchecked
-input_map	pin	2017.06	RM 3-26, input_map Simple Attribute	context unchecked
-input_signal_level	pin	2017.06	RM 3-26, input_signal_level Simple Attribute	context unchecked
-input_threshold_pct_fall	pin	2017.06	RM 3-27, input_threshold_pct_fall Simple Attribute	context unchecked
-input_threshold_pct_rise	pin	2017.06	RM 3-27, input_threshold_pct_rise Simple Attribute	context unchecked
-input_voltage	pin	2017.06	RM 3-28, input_voltage Simple Attribute	context unchecked
-internal_node	pin	2017.06	RM 3-28, internal_node Simple Attribute	context unchecked
-inverted_output	pin	2017.06	RM 3-28, inverted_output Simple Attribute	context unchecked
-is_analog	pin	2017.06	RM 3-29, is_analog Attribute	context unchecked
-is_pad	pin	2017.06	RM 3-29, is_pad Simple Attribute	context unchecked
-is_pll_reference_pin	pin	2017.06	RM 3-30, is_pll_reference_pin Attribute	context unchecked
-is_pll_feedback_pin	pin	2017.06	RM 3-30, is_pll_feedback_pin Attribute	context unchecked
-is_pll_output_pin	pin	2017.06	RM 3-31, is_pll_output_pin Attribute	context unchecked
-is_unbuffered	pin	2017.06	RM 3-32, is_unbuffered Simple Attribute	context unchecked
-isolation_cell_enable_pin	pin	2017.06	RM 3-32, isolation_cell_enable_pin Simple Attribute	context unchecked
-isolation_cell_data_pin	pin	2017.06	RM 3-33, isolation_cell_data_pin Simple Attribute	context unchecked
-permit_power_down	pin	2017.06	RM 3-33, permit_power_down Simple Attribute	context unchecked
-alive_during_partial_power_down	pin	2017.06	RM 3-33, alive_during_partial_power_down Simple Attribute	context unchecked
-is_isolated	pin	2017.06	RM 3-34, is_isolated Simple Attribute	context unchecked
-isolation_enable_condition	pin	2017.06	RM 3-34, isolation_enable_condition Simple Attribute	context unchecked
-level_shifter_data_pin	pin	2017.06	RM 3-35, level_shifter_data_pin Simple Attribute	context unchecked
-level_shifter_enable_pin	pin	2017.06	RM 3-35, level_shifter_enable_pin Simple Attribute	context unchecked
-map_to_logic	pin	2017.06	RM 3-35, map_to_logic Simple Attribute	context unchecked
-max_capacitance	pin	2017.06	RM 3-36, max_capacitance Simple Attribute	context unchecked
-max_fanout	pin	2017.06	RM 3-36, max_fanout Simple Attribute	context unchecked
-max_transition	pin	2017.06	RM 3-37, max_transition Simple Attribute	context unchecked
-min_capacitance	pin	2017.06	RM 3-37, min_capacitance Simple Attribute	context unchecked
-min_fanout	pin	2017.06	RM 3-37, min_fanout Simple Attribute	context unchecked
-min_period	pin	2017.06	RM 3-38, min_period Simple Attribute	context unchecked
-min_pulse_width_high	pin	2017.06	RM 3-38, min_pulse_width_high Simple Attribute	context unchecked
-min_pulse_width_low	pin	2017.06	RM 3-39, min_pulse_width_low Simple Attribute	context unchecked
-multicell_pad_pin	pin	2017.06	RM 3-39, multicell_pad_pin Simple Attribute	context unchecked
-nextstate_type	pin	2017.06	RM 3-39, nextstate_type Simple Attribute	context unchecked
-output_signal_level	pin	2017.06	RM 3-40, output_signal_level Simple Attribute	context unchecked
-output_signal_level_high	pin	2017.06	RM 3-40, output_signal_level_high Simple Attribute	context unchecked
-output_signal_level_low	pin	2017.06	RM 3-40, output_signal_level_low Simple Attribute	context unchecked
-output_voltage	pin	2017.06	RM 3-40, output_voltage Simple Attribute	context unchecked
-pg_function	pin	2017.06	RM 3-40, pg_function Simple Attribute	context unchecked
-pin_func_type	pin	2017.06	RM 3-41, pin_func_type Simple Attribute	context unchecked
-power_down_function	pin	2017.06	RM 3-41, power_down_function Simple Attribute	context unchecked
-prefer_tied	pin	2017.06	RM 3-42, prefer_tied Simple Attribute	context unchecked
-primary_output	pin	2017.06	RM 3-42, primary_output Simple Attribute	context unchecked
-pulling_current	pin	2017.06	RM 3-42, pulling_current Simple Attribute	context unchecked
-pulling_resistance	pin	2017.06	RM 3-43, pulling_resistance Simple Attribute	context unchecked
-pulse_clock	pin	2017.06	RM 3-43, pulse_clock Simple Attribute	context unchecked
-related_ground_pin	pin	2017.06	RM 3-43, related_ground_pin Simple Attribute	context unchecked
-related_power_pin	pin	2017.06	RM 3-44, related_power_pin Simple Attribute	context unchecked
-restore_action	pin	2017.06	RM 3-44, restore_action Simple Attribute	context unchecked
-restore_condition	pin	2017.06	RM 3-45, restore_condition Simple Attribute	context unchecked
-restore_edge_type	pin	2017.06	RM 3-45, restore_edge_type Simple Attribute	context unchecked
-rise_capacitance	pin	2017.06	RM 3-45, rise_capacitance Simple Attribute	context unchecked
-rise_current_slope_after_threshold	pin	2017.06	RM 3-46, rise_current_slope_after_threshold Simple Attribute	context unchecked
-rise_current_slope_before_threshold	pin	2017.06	RM 3-46, rise_current_slope_before_threshold Simple Attribute	context unchecked
-rise_time_after_threshold	pin	2017.06	RM 3-47, rise_time_after_threshold Simple Attribute	context unchecked
-rise_time_before_threshold	pin	2017.06	RM 3-47, rise_time_before_threshold Simple Attribute	context unchecked
-save_action	pin	2017.06	RM 3-47, save_action Simple Attribute	context unchecked
-save_condition	pin	2017.06	RM 3-48, save_condition Simple Attribute	context unchecked
-slew_control	pin	2017.06	RM 3-50, slew_control Simple Attribute	context unchecked
-slew_lower_threshold_pct_fall	pin	2017.06	RM 3-50, slew_lower_threshold_pct_fall Simple Attribute	context unchecked
-slew_lower_threshold_pct_rise	pin	2017.06	RM 3-51, slew_lower_threshold_pct_rise Simple Attribute	context unchecked
-slew_upper_threshold_pct_fall	pin	2017.06	RM 3-51, slew_upper_threshold_pct_fall Simple Attribute	context unchecked
-slew_upper_threshold_pct_rise	pin	2017.06	RM 3-52, slew_upper_threshold_pct_rise Simple Attribute	context unchecked
-state_function	pin	2017.06	RM 3-52, state_function Simple Attribute	context unchecked
-std_cell_main_rail	pin	2017.06	RM 3-52, std_cell_main_rail Simple Attribute	context unchecked
-switch_function	pin	2017.06	RM 3-53, switch_function Simple Attribute	context unchecked
-switch_pin	pin	2017.06	RM 3-53, switch_pin Simple Attribute	context unchecked
-three_state	pin	2017.06	RM 3-54, three_state Simple Attribute	context unchecked
-x_function	pin	2017.06	RM 3-54, x_function Simple Attribute	context unchecked
-fall_capacitance_range	pin	2017.06	RM 3-54, fall_capacitance_range Complex Attribute	context unchecked
-power_gating_pin	pin	2017.06	RM 3-55, power_gating_pin Complex Attribute	context unchecked
-retention_pin	pin	2017.06	RM 3-55, retention_pin Complex Attribute	context unchecked
-rise_capacitance_range	pin	2017.06	RM 3-56, rise_capacitance_range Complex Attribute	context unchecked
-ccsn_first_stage	pin	2017.06	RM 3-57, ccsn_first_stage Group	context unchecked
+alive_during_power_up	pin	2017.06	RM 3-4, alive_during_power_up Simple Attribute	
+always_on	pin	2017.06	RM 3-4, always_on Simple Attribute	
+antenna_diode_related_ground_pins	pin	2017.06	RM 3-5, antenna_diode_related_ground_pins Simple Attribute	
+antenna_diode_related_power_pins	pin	2017.06	RM 3-5, antenna_diode_related_power_pins Simple Attribute	
+antenna_diode_type	pin	2017.06	RM 3-5, antenna_diode_type Simple Attribute	
+bit_width	pin	2017.06	RM 3-6, bit_width Simple Attribute	
+capacitance	pin	2017.06	RM 3-6, capacitance Simple Attribute	
+clamp_0_function	pin	2017.06	RM 3-6, clamp_0_function Simple Attribute	
+clamp_1_function	pin	2017.06	RM 3-7, clamp_1_function Simple Attribute	
+clamp_z_function	pin	2017.06	RM 3-7, clamp_z_function Simple Attribute	
+clamp_latch_function	pin	2017.06	RM 3-7, clamp_latch_function Simple Attribute	
+clock	pin	2017.06	RM 3-8, clock Simple Attribute	
+clock_gate_clock_pin	pin	2017.06	RM 3-8, clock_gate_clock_pin Simple Attribute	
+clock_gate_enable_pin	pin	2017.06	RM 3-8, clock_gate_enable_pin Simple Attribute	
+clock_gate_test_pin	pin	2017.06	RM 3-9, clock_gate_test_pin Simple Attribute	
+clock_gate_obs_pin	pin	2017.06	RM 3-9, clock_gate_obs_pin Simple Attribute	
+clock_gate_out_pin	pin	2017.06	RM 3-9, clock_gate_out_pin Simple Attribute	
+clock_isolation_cell_clock_pin	pin	2017.06	RM 3-10, clock_isolation_cell_clock_pin Simple Attribute	
+complementary_pin	pin	2017.06	RM 3-10, complementary_pin Simple Attribute	
+connection_class	pin	2017.06	RM 3-11, connection_class Simple Attribute	
+data_in_type	pin	2017.06	RM 3-11, data_in_type Simple Attribute	
+dont_fault	pin	2017.06	RM 3-12, dont_fault Simple Attribute	
+drive_current	pin	2017.06	RM 3-13, drive_current Simple Attribute	
+driver_type	pin	2017.06	RM 3-13, driver_type Simple Attribute	
+driver_waveform	pin	2017.06	RM 3-19, driver_waveform Simple Attribute	
+fall_capacitance	pin	2017.06	RM 3-19, fall_capacitance Simple Attribute	
+fall_current_slope_after_threshold	pin	2017.06	RM 3-20, fall_current_slope_after_threshold Simple Attribute	
+fall_current_slope_before_threshold	pin	2017.06	RM 3-21, fall_current_slope_before_threshold Simple Attribute	
+fall_time_after_threshold	pin	2017.06	RM 3-21, fall_time_after_threshold Simple Attribute	
+fall_time_before_threshold	pin	2017.06	RM 3-21, fall_time_before_threshold Simple Attribute	
+fanout_load	pin	2017.06	RM 3-22, fanout_load Simple Attribute	
+fault_model	pin	2017.06	RM 3-22, fault_model Simple Attribute	
+has_builtin_pad	pin	2017.06	RM 3-25, has_builtin_pad Simple Attribute	
+has_pass_gate	pin	2017.06	RM 3-25, has_pass_gate Simple Attribute	
+hysteresis	pin	2017.06	RM 3-25, hysteresis Simple Attribute	
+illegal_clamp_condition	pin	2017.06	RM 3-26, illegal_clamp_condition Simple Attribute	
+input_map	pin	2017.06	RM 3-26, input_map Simple Attribute	
+input_signal_level	pin	2017.06	RM 3-26, input_signal_level Simple Attribute	
+input_threshold_pct_fall	pin	2017.06	RM 3-27, input_threshold_pct_fall Simple Attribute	
+input_threshold_pct_rise	pin	2017.06	RM 3-27, input_threshold_pct_rise Simple Attribute	
+input_voltage	pin	2017.06	RM 3-28, input_voltage Simple Attribute	
+internal_node	pin	2017.06	RM 3-28, internal_node Simple Attribute	
+inverted_output	pin	2017.06	RM 3-28, inverted_output Simple Attribute	
+is_analog	pin	2017.06	RM 3-29, is_analog Attribute	
+is_pad	pin	2017.06	RM 3-29, is_pad Simple Attribute	
+is_pll_reference_pin	pin	2017.06	RM 3-30, is_pll_reference_pin Attribute	
+is_pll_feedback_pin	pin	2017.06	RM 3-30, is_pll_feedback_pin Attribute	
+is_pll_output_pin	pin	2017.06	RM 3-31, is_pll_output_pin Attribute	
+is_unbuffered	pin	2017.06	RM 3-32, is_unbuffered Simple Attribute	
+isolation_cell_enable_pin	pin	2017.06	RM 3-32, isolation_cell_enable_pin Simple Attribute	
+isolation_cell_data_pin	pin	2017.06	RM 3-33, isolation_cell_data_pin Simple Attribute	
+permit_power_down	pin	2017.06	RM 3-33, permit_power_down Simple Attribute	
+alive_during_partial_power_down	pin	2017.06	RM 3-33, alive_during_partial_power_down Simple Attribute	
+is_isolated	pin	2017.06	RM 3-34, is_isolated Simple Attribute	
+isolation_enable_condition	pin	2017.06	RM 3-34, isolation_enable_condition Simple Attribute	
+level_shifter_data_pin	pin	2017.06	RM 3-35, level_shifter_data_pin Simple Attribute	
+level_shifter_enable_pin	pin	2017.06	RM 3-35, level_shifter_enable_pin Simple Attribute	
+map_to_logic	pin	2017.06	RM 3-35, map_to_logic Simple Attribute	
+max_capacitance	pin	2017.06	RM 3-36, max_capacitance Simple Attribute	
+max_fanout	pin	2017.06	RM 3-36, max_fanout Simple Attribute	
+max_transition	pin	2017.06	RM 3-37, max_transition Simple Attribute	
+min_capacitance	pin	2017.06	RM 3-37, min_capacitance Simple Attribute	
+min_fanout	pin	2017.06	RM 3-37, min_fanout Simple Attribute	
+min_period	pin	2017.06	RM 3-38, min_period Simple Attribute	
+min_pulse_width_high	pin	2017.06	RM 3-38, min_pulse_width_high Simple Attribute	
+min_pulse_width_low	pin	2017.06	RM 3-39, min_pulse_width_low Simple Attribute	
+multicell_pad_pin	pin	2017.06	RM 3-39, multicell_pad_pin Simple Attribute	
+nextstate_type	pin	2017.06	RM 3-39, nextstate_type Simple Attribute	
+output_signal_level	pin	2017.06	RM 3-40, output_signal_level Simple Attribute	
+output_signal_level_high	pin	2017.06	RM 3-40, output_signal_level_high Simple Attribute	
+output_signal_level_low	pin	2017.06	RM 3-40, output_signal_level_low Simple Attribute	
+output_voltage	pin	2017.06	RM 3-40, output_voltage Simple Attribute	
+pg_function	pin	2017.06	RM 3-40, pg_function Simple Attribute	
+pin_func_type	pin	2017.06	RM 3-41, pin_func_type Simple Attribute	
+power_down_function	pin	2017.06	RM 3-41, power_down_function Simple Attribute	
+prefer_tied	pin	2017.06	RM 3-42, prefer_tied Simple Attribute	
+primary_output	pin	2017.06	RM 3-42, primary_output Simple Attribute	
+pulling_current	pin	2017.06	RM 3-42, pulling_current Simple Attribute	
+pulling_resistance	pin	2017.06	RM 3-43, pulling_resistance Simple Attribute	
+pulse_clock	pin	2017.06	RM 3-43, pulse_clock Simple Attribute	
+related_ground_pin	pin	2017.06	RM 3-43, related_ground_pin Simple Attribute	
+related_power_pin	pin	2017.06	RM 3-44, related_power_pin Simple Attribute	
+restore_action	pin	2017.06	RM 3-44, restore_action Simple Attribute	
+restore_condition	pin	2017.06	RM 3-45, restore_condition Simple Attribute	
+restore_edge_type	pin	2017.06	RM 3-45, restore_edge_type Simple Attribute	
+rise_capacitance	pin	2017.06	RM 3-45, rise_capacitance Simple Attribute	
+rise_current_slope_after_threshold	pin	2017.06	RM 3-46, rise_current_slope_after_threshold Simple Attribute	
+rise_current_slope_before_threshold	pin	2017.06	RM 3-46, rise_current_slope_before_threshold Simple Attribute	
+rise_time_after_threshold	pin	2017.06	RM 3-47, rise_time_after_threshold Simple Attribute	
+rise_time_before_threshold	pin	2017.06	RM 3-47, rise_time_before_threshold Simple Attribute	
+save_action	pin	2017.06	RM 3-47, save_action Simple Attribute	
+save_condition	pin	2017.06	RM 3-48, save_condition Simple Attribute	
+slew_control	pin	2017.06	RM 3-50, slew_control Simple Attribute	
+slew_lower_threshold_pct_fall	pin	2017.06	RM 3-50, slew_lower_threshold_pct_fall Simple Attribute	
+slew_lower_threshold_pct_rise	pin	2017.06	RM 3-51, slew_lower_threshold_pct_rise Simple Attribute	
+slew_upper_threshold_pct_fall	pin	2017.06	RM 3-51, slew_upper_threshold_pct_fall Simple Attribute	
+slew_upper_threshold_pct_rise	pin	2017.06	RM 3-52, slew_upper_threshold_pct_rise Simple Attribute	
+state_function	pin	2017.06	RM 3-52, state_function Simple Attribute	
+std_cell_main_rail	pin	2017.06	RM 3-52, std_cell_main_rail Simple Attribute	
+switch_function	pin	2017.06	RM 3-53, switch_function Simple Attribute	
+switch_pin	pin	2017.06	RM 3-53, switch_pin Simple Attribute	
+three_state	pin	2017.06	RM 3-54, three_state Simple Attribute	
+x_function	pin	2017.06	RM 3-54, x_function Simple Attribute	
+fall_capacitance_range	pin	2017.06	RM 3-54, fall_capacitance_range Complex Attribute	
+power_gating_pin	pin	2017.06	RM 3-55, power_gating_pin Complex Attribute	
+retention_pin	pin	2017.06	RM 3-55, retention_pin Complex Attribute	
+rise_capacitance_range	pin	2017.06	RM 3-56, rise_capacitance_range Complex Attribute	
+ccsn_first_stage	pin	2017.06	RM 3-57, ccsn_first_stage Group	
 is_inverting	ccsn_first_stage	2017.06	RM 3-59, Simple Attributes	
 is_needed	ccsn_first_stage	2017.06	RM 3-59, Simple Attributes	
 is_pass_gate	ccsn_first_stage	2017.06	RM 3-59, Simple Attributes	
@@ -583,16 +550,16 @@ propagated_noise_low	ccsn_first_stage	2017.06	RM 3-59, Group Statements
 propagated_noise_rise	ccsn_first_stage	2017.06	RM 3-59, Group Statements	
 index_1	output_voltage_fall	2017.06	RM 3-62, Complex Attributes	
 index_2	output_voltage_fall	2017.06	RM 3-62, Complex Attributes	
-propagated_noise_high	ccsn_first_stage	2017.06	RM 3-63, propagated_noise_high Group	context unchecked
+propagated_noise_high	ccsn_first_stage	2017.06	RM 3-63, propagated_noise_high Group	
 index_1	propagated_noise_high	2017.06	RM 3-63, Complex Attributes	
 index_2	propagated_noise_high	2017.06	RM 3-63, Complex Attributes	
 index_3	propagated_noise_high	2017.06	RM 3-63, Complex Attributes	
 index_4	propagated_noise_high	2017.06	RM 3-63, Complex Attributes	
 values	propagated_noise_high	2017.06	RM 3-63, Complex Attributes	
-ccsn_last_stage	pin	2017.06	RM 3-64, ccsn_last_stage Group	context unchecked
-char_config	pin	2017.06	RM 3-64, char_config Group	context unchecked
+ccsn_last_stage	pin	2017.06	RM 3-64, ccsn_last_stage Group	
+char_config	pin	2017.06	RM 3-64, char_config Group	
 pin	char_config	2017.06	RM 3-65, Complex Attributes	
-electromigration	pin	2017.06	RM 3-65, electromigration Group	context unchecked
+electromigration	pin	2017.06	RM 3-65, electromigration Group	
 related_pin	electromigration	2017.06	RM 3-65, Simple Attributes	
 related_bus_pins	electromigration	2017.06	RM 3-65, Simple Attributes	
 when	electromigration	2017.06	RM 3-65, Simple Attributes	
@@ -602,10 +569,10 @@ values	electromigration	2017.06	RM 3-66, Complex Attributes
 em_max_toggle_rate	electromigration	2017.06	RM 3-66, Group Statement	
 current_type	em_max_toggle_rate	2017.06	RM 3-68, Simple Attribute	
 index_1	em_max_toggle_rate	2017.06	RM 3-68, Complex Attributes	
-input_ccb	pin	2017.06	RM 3-69, input_ccb Group	context unchecked
+input_ccb	pin	2017.06	RM 3-69, input_ccb Group	
 related_ccb_node	input_ccb	2017.06	RM 3-69, Simple Attributes	
-output_ccb	pin	2017.06	RM 3-70, output_ccb Group	context unchecked
-internal_power	pin	2017.06	RM 3-70, internal_power Group	context unchecked
+output_ccb	pin	2017.06	RM 3-70, output_ccb Group	
+internal_power	pin	2017.06	RM 3-70, internal_power Group	
 equal_or_opposite_output	internal_power	2017.06	RM 3-70, Simple Attributes	
 falling_together_group	internal_power	2017.06	RM 3-70, Simple Attributes	
 power_level	internal_power	2017.06	RM 3-70, Simple Attributes	
@@ -623,41 +590,41 @@ index_2	fall_power	2017.06	RM 3-78, Complex Attributes
 index_3	fall_power	2017.06	RM 3-78, Complex Attributes	
 values	fall_power	2017.06	RM 3-78, Complex Attributes	
 float	fall_power	2017.06	RM 3-78, Complex Attributes	
-power	internal_power	2017.06	RM 3-79, power Group	context unchecked
+power	internal_power	2017.06	RM 3-79, power Group	
 index_1	power	2017.06	RM 3-79, Complex Attributes	
 index_2	power	2017.06	RM 3-79, Complex Attributes	
 index_3	power	2017.06	RM 3-79, Complex Attributes	
 values	power	2017.06	RM 3-79, Complex Attributes	
 float	power	2017.06	RM 3-79, Complex Attributes	
-rise_power	internal_power	2017.06	RM 3-80, rise_power Group	context unchecked
+rise_power	internal_power	2017.06	RM 3-80, rise_power Group	
 index_1	rise_power	2017.06	RM 3-80, Complex Attributes	
 index_2	rise_power	2017.06	RM 3-80, Complex Attributes	
 index_3	rise_power	2017.06	RM 3-80, Complex Attributes	
 values	rise_power	2017.06	RM 3-80, Complex Attributes	
 float	rise_power	2017.06	RM 3-80, Complex Attributes	
-max_cap	pin	2017.06	RM 3-82, max_cap Group	context unchecked
-max_trans	pin	2017.06	RM 3-83, max_trans Group	context unchecked
-min_pulse_width	pin	2017.06	RM 3-84, min_pulse_width Group	context unchecked
+max_cap	pin	2017.06	RM 3-82, max_cap Group	
+max_trans	pin	2017.06	RM 3-83, max_trans Group	
+min_pulse_width	pin	2017.06	RM 3-84, min_pulse_width Group	
 constraint_high	min_pulse_width	2017.06	RM 3-85, Simple Attributes	
 constraint_low	min_pulse_width	2017.06	RM 3-85, Simple Attributes	
 when	min_pulse_width	2017.06	RM 3-85, Simple Attributes	
 sdf_cond	min_pulse_width	2017.06	RM 3-85, Simple Attributes	
 mode	min_pulse_width	2017.06	RM 3-85, Complex Attributes	
-minimum_period	pin	2017.06	RM 3-87, minimum_period Group	context unchecked
+minimum_period	pin	2017.06	RM 3-87, minimum_period Group	
 constraint	minimum_period	2017.06	RM 3-87, Simple Attributes	
 when	minimum_period	2017.06	RM 3-87, Simple Attributes	
 sdf_cond	minimum_period	2017.06	RM 3-87, Simple Attributes	
 mode	minimum_period	2017.06	RM 3-87, Complex Attributes	
-receiver_capacitance	pin	2017.06	RM 3-89, receiver_capacitance Group	context unchecked
-receiver_capacitance1_fall	pin	2017.06	RM 3-89, receiver_capacitance1_fall Group	context unchecked
+receiver_capacitance	pin	2017.06	RM 3-89, receiver_capacitance Group	
+receiver_capacitance1_fall	receiver_capacitance	2017.06	RM 3-89, receiver_capacitance1_fall Group	
 values	receiver_capacitance1_fall	2017.06	RM 3-89, Complex Attribute	
-receiver_capacitance1_rise	pin	2017.06	RM 3-90, receiver_capacitance1_rise Group	context unchecked
-receiver_capacitance2_fall	pin	2017.06	RM 3-90, receiver_capacitance2_fall Group	context unchecked
-receiver_capacitance2_rise	pin	2017.06	RM 3-90, receiver_capacitance2_rise Group	context unchecked
-receiver_capacitance_fall	pin	2017.06	RM 3-90, receiver_capacitance_fall Group	context unchecked
+receiver_capacitance1_rise	receiver_capacitance	2017.06	RM 3-90, receiver_capacitance1_rise Group	
+receiver_capacitance2_fall	receiver_capacitance	2017.06	RM 3-90, receiver_capacitance2_fall Group	
+receiver_capacitance2_rise	receiver_capacitance	2017.06	RM 3-90, receiver_capacitance2_rise Group	
+receiver_capacitance_fall	receiver_capacitance	2017.06	RM 3-90, receiver_capacitance_fall Group	
 segment	receiver_capacitance_fall	2017.06	RM 3-90, Simple Attribute	
 values	receiver_capacitance_fall	2017.06	RM 3-91, Complex Attribute	
-receiver_capacitance_rise	pin	2017.06	RM 3-91, receiver_capacitance_rise Group	context unchecked
+receiver_capacitance_rise	receiver_capacitance	2017.06	RM 3-91, receiver_capacitance_rise Group	
 mode	receiver_capacitance_rise	2017.06	RM 3-91, Complex Attribute	
 when	receiver_capacitance_rise	2017.06	RM 3-91, Simple Attributes	
 char_when	receiver_capacitance_rise	2017.06	RM 3-91, Simple Attributes	
@@ -719,98 +686,76 @@ ocv_skewness_rise_transition	timing	2017.06	RM 3-94, Group Statements
 ocv_skewness_fall_transition	timing	2017.06	RM 3-94, Group Statements	
 ocv_skewness_rise_constraint	timing	2017.06	RM 3-94, Group Statements	
 ocv_skewness_fall_constraint	timing	2017.06	RM 3-94, Group Statements	
-sensitization_master	timing	2017.06	RM 3-101, sensitization_master Simple Attribute	context unchecked
-when	timing	2017.06	RM 3-110, when Simple Attribute	context unchecked
-when_end	timing	2017.06	RM 3-111, when_end Simple Attribute	context unchecked
-when_start	timing	2017.06	RM 3-111, when_start Simple Attribute	context unchecked
-ccs_retain_rise	pin	2017.06	RM 3-120, ccs_retain_rise and ccs_retain_fall Groups	context unchecked
-ccs_retain_fall	pin	2017.06	RM 3-120, ccs_retain_rise and ccs_retain_fall Groups	context unchecked
-cell_degradation	pin	2017.06	RM 3-120, cell_degradation Group	context unchecked
-cell_fall	pin	2017.06	RM 3-121, cell_fall Group	context unchecked
+sensitization_master	timing	2017.06	RM 3-101, sensitization_master Simple Attribute	
+when	timing	2017.06	RM 3-110, when Simple Attribute	
+when_end	timing	2017.06	RM 3-111, when_end Simple Attribute	
+when_start	timing	2017.06	RM 3-111, when_start Simple Attribute	
+ccs_retain_rise	timing	2017.06	RM 3-120, ccs_retain_rise and ccs_retain_fall Groups	
+ccs_retain_fall	timing	2017.06	RM 3-120, ccs_retain_rise and ccs_retain_fall Groups	
 index_1	table	2017.06	RM 3-121, Complex Attributes	
 index_2	table	2017.06	RM 3-121, Complex Attributes	
 index_3	table	2017.06	RM 3-121, Complex Attributes	
 values	table	2017.06	RM 3-121, Complex Attributes	
-cell_rise	pin	2017.06	RM 3-122, cell_rise Group	context unchecked
-compact_ccs_retain_rise	pin	2017.06	RM 3-125, compact_ccs_retain_rise and compact_ccs_retain_fall Groups	context unchecked
-compact_ccs_retain_fall	pin	2017.06	RM 3-125, compact_ccs_retain_rise and compact_ccs_retain_fall Groups	context unchecked
-compact_ccs_rise	pin	2017.06	RM 3-125, compact_ccs_rise and compact_ccs_fall Groups	context unchecked
-compact_ccs_fall	pin	2017.06	RM 3-125, compact_ccs_rise and compact_ccs_fall Groups	context unchecked
+compact_ccs_retain_rise	timing	2017.06	RM 3-125, compact_ccs_retain_rise and compact_ccs_retain_fall Groups	
+compact_ccs_retain_fall	timing	2017.06	RM 3-125, compact_ccs_retain_rise and compact_ccs_retain_fall Groups	
+compact_ccs_rise	timing	2017.06	RM 3-125, compact_ccs_rise and compact_ccs_fall Groups	
+compact_ccs_fall	timing	2017.06	RM 3-125, compact_ccs_rise and compact_ccs_fall Groups	
 base_curves_group	char_config	2017.06	RM 3-126, Simple Attribute	
 values	char_config	2017.06	RM 3-126, Complex Attribute	
-fall_constraint	pin	2017.06	RM 3-126, fall_constraint Group	context unchecked
-fall_propagation	pin	2017.06	RM 3-127, fall_propagation Group	context unchecked
 index_1	fall_propagation	2017.06	RM 3-128, Complex Attributes	
 index_2	fall_propagation	2017.06	RM 3-128, Complex Attributes	
 index_3	fall_propagation	2017.06	RM 3-128, Complex Attributes	
 values	fall_propagation	2017.06	RM 3-128, Complex Attributes	
-fall_transition	pin	2017.06	RM 3-128, fall_transition Group	context unchecked
 intermediate_values	table	2017.06	RM 3-128, Complex Attributes	
-ocv_sigma_cell_fall	pin	2017.06	RM 3-129, ocv_sigma_cell_fall Group	context unchecked
 sigma_type	ocv_sigma_cell_fall	2017.06	RM 3-129, Simple Attribute	
-ocv_sigma_cell_rise	pin	2017.06	RM 3-130, ocv_sigma_cell_rise Group	context unchecked
-ocv_sigma_fall_constraint	pin	2017.06	RM 3-130, ocv_sigma_fall_constraint Group	context unchecked
-ocv_sigma_fall_transition	pin	2017.06	RM 3-131, ocv_sigma_fall_transition Group	context unchecked
 sigma_type	ocv_sigma_fall_transition	2017.06	RM 3-132, Simple Attribute	
-ocv_sigma_rise_constraint	pin	2017.06	RM 3-132, ocv_sigma_rise_constraint Group	context unchecked
-ocv_sigma_rise_transition	pin	2017.06	RM 3-133, ocv_sigma_rise_transition Group	context unchecked
-ocv_sigma_retaining_fall	pin	2017.06	RM 3-133, ocv_sigma_retaining_fall Group	context unchecked
-ocv_sigma_retaining_rise	pin	2017.06	RM 3-134, ocv_sigma_retaining_rise Group	context unchecked
-ocv_sigma_retain_fall_slew	pin	2017.06	RM 3-134, ocv_sigma_retain_fall_slew Group	context unchecked
-ocv_sigma_retain_rise_slew	pin	2017.06	RM 3-135, ocv_sigma_retain_rise_slew Group	context unchecked
-output_current_fall	pin	2017.06	RM 3-136, output_current_fall Group	context unchecked
 vector	output_current_fall	2017.06	RM 3-137, Groups	
-output_current_rise	pin	2017.06	RM 3-138, output_current_rise Group	context unchecked
 timing	receiver_capacitance1_fall	2017.06	RM 3-138, Complex Attribute	
-retaining_fall	pin	2017.06	RM 3-139, retaining_fall Group	context unchecked
+retaining_fall	timing	2017.06	RM 3-139, retaining_fall Group	
 index_1	retaining_fall	2017.06	RM 3-139, Complex Attributes	
 index_2	retaining_fall	2017.06	RM 3-139, Complex Attributes	
 index_3	retaining_fall	2017.06	RM 3-139, Complex Attributes	
 values	retaining_fall	2017.06	RM 3-139, Complex Attributes	
-retaining_rise	pin	2017.06	RM 3-140, retaining_rise Group	context unchecked
+retaining_rise	timing	2017.06	RM 3-140, retaining_rise Group	
 index_1	retaining_rise	2017.06	RM 3-140, Complex Attributes	
 index_2	retaining_rise	2017.06	RM 3-140, Complex Attributes	
 index_3	retaining_rise	2017.06	RM 3-140, Complex Attributes	
 values	retaining_rise	2017.06	RM 3-140, Complex Attributes	
-retain_fall_slew	pin	2017.06	RM 3-141, retain_fall_slew Group	context unchecked
-retain_rise_slew	pin	2017.06	RM 3-141, retain_rise_slew Group	context unchecked
-rise_constraint	pin	2017.06	RM 3-142, rise_constraint Group	context unchecked
-rise_propagation	pin	2017.06	RM 3-144, rise_propagation Group	context unchecked
+retain_fall_slew	timing	2017.06	RM 3-141, retain_fall_slew Group	
+retain_rise_slew	timing	2017.06	RM 3-141, retain_rise_slew Group	
+rise_propagation	timing	2017.06	RM 3-144, rise_propagation Group	
 index_1	rise_propagation	2017.06	RM 3-144, Complex Attributes	
 index_2	rise_propagation	2017.06	RM 3-144, Complex Attributes	
 index_3	rise_propagation	2017.06	RM 3-144, Complex Attributes	
 values	rise_propagation	2017.06	RM 3-144, Complex Attributes	
 fall_propagation	rise_propagation	2017.06	RM 3-144, Complex Attributes	
-rise_transition	pin	2017.06	RM 3-144, rise_transition Group	context unchecked
-tlatch	pin	2017.06	RM 3-145, tlatch Group	context unchecked
+tlatch	pin	2017.06	RM 3-145, tlatch Group	
 edge_type	tlatch	2017.06	RM 3-146, Simple Attributes	
 tdisable	tlatch	2017.06	RM 3-146, Simple Attributes	
-sdf	mode_value	2017.06	UG1 4-10, Simple Attributes	context unchecked
-steady_state_resistance	pin	2017.06	UG1 4-25, steady_state_resistance Attributes	context unchecked
-min_transition	max_trans	2017.06	UG1 4-30, min_transition Attribute	context unchecked
-input_signal_level_low	pg_pin	2017.06	UG1 9-15, input_signal_level_low and input_signal_level_high Attributes	context unchecked
-input_signal_level_high	pg_pin	2017.06	UG1 9-15, input_signal_level_low and input_signal_level_high Attributes	context unchecked
-ground_input_voltage_range	pg_setting_transition	2017.06	UG1 9-56, ground_input_voltage_range Attribute	context unchecked
-ground_output_voltage_range	pg_setting_transition	2017.06	UG1 9-56, ground_output_voltage_range Attribute	context unchecked
-is_differential_level_shifter	pg_setting_transition	2017.06	UG1 9-59, is_differential_level_shifter Attribute	context unchecked
-related_switch_pin	dc_current	2017.06	UG1 9-101, related_switch_pin Attribute	context unchecked
-related_internal_pg_pin	dc_current	2017.06	UG1 9-101, related_internal_pg_pin Attribute	context unchecked
-timing_based_variation	compact_lut_template	2017.06	UG1 11-10, timing_based_variation Group	context unchecked
-va_parameters	timing_based_variation	2017.06	UG1 11-10, va_parameters Attribute	context unchecked
-nominal_va_values	timing_based_variation	2017.06	UG1 11-11, nominal_va_values Attribute	context unchecked
-va_compact_ccs_rise	timing_based_variation	2017.06	UG1 11-11, va_compact_ccs_rise and va_compact_ccs_fall Groups	context unchecked
-va_compact_ccs_fall	timing_based_variation	2017.06	UG1 11-11, va_compact_ccs_rise and va_compact_ccs_fall Groups	context unchecked
-va_values	timing_based_variation	2017.06	UG1 11-12, va_values Attribute	context unchecked
-pin_based_variation	timing_based_variation	2017.06	UG1 11-12, timing_based_variation and pin_based_variation Groups	context unchecked
-va_rise_constraint	timing_based_variation	2017.06	UG1 11-18, va_rise_constraint and va_fall_constraint Groups	context unchecked
-va_fall_constraint	timing_based_variation	2017.06	UG1 11-18, va_rise_constraint and va_fall_constraint Groups	context unchecked
-iv_lut_template	timing_based_variation	2017.06	UG1 12-10, iv_lut_template Group	context unchecked
-poly_template	iv_lut_template	2017.06	UG1 12-12, poly_template Group	context unchecked
-noise_lut_template	poly_template	2017.06	UG1 12-17, noise_lut_template Group	context unchecked
-poly_template	noise_lut_template	2017.06	UG1 12-20, poly_template Group	context unchecked
-propagation_lut_template	poly_template	2017.06	UG1 12-25, propagation_lut_template Group	context unchecked
-poly_template	propagation_lut_template	2017.06	UG1 12-29, poly_template Group	context unchecked
-ocv_derate_factors	ocv_derate	2017.06	UG1 15-4, ocv_derate_factors Group	context unchecked
+sdf	mode_value	2017.06	UG1 4-10, Simple Attributes	
+steady_state_resistance	pin	2017.06	UG1 4-25, steady_state_resistance Attributes	
+min_transition	pin	2017.06	UG1 4-26, Describing Design Rule Checks (pin group attribute); UG1 4-30, min_transition Attribute	
+input_signal_level_low	pin	2017.06	UG1 9-15, input_signal_level_low and input_signal_level_high Attributes (pin level)	
+input_signal_level_high	pin	2017.06	UG1 9-15, input_signal_level_low and input_signal_level_high Attributes (pin level)	
+ground_input_voltage_range	cell	2017.06	UG1 9-56, ground_input_voltage_range Attribute (cell level)	
+ground_output_voltage_range	cell	2017.06	UG1 9-56, ground_output_voltage_range Attribute (cell level)	
+is_differential_level_shifter	cell	2017.06	UG1 9-59, is_differential_level_shifter Attribute (cell level)	
+related_switch_pin	dc_current	2017.06	UG1 9-101, related_switch_pin Attribute	
+related_internal_pg_pin	dc_current	2017.06	UG1 9-101, related_internal_pg_pin Attribute	
+timing_based_variation	timing	2017.06	UG1 11-12, timing_based_variation and pin_based_variation Groups (timing group only)	
+va_parameters	timing_based_variation	2017.06	UG1 11-10, va_parameters Attribute	
+nominal_va_values	timing_based_variation	2017.06	UG1 11-11, nominal_va_values Attribute	
+va_compact_ccs_rise	timing_based_variation	2017.06	UG1 11-11, va_compact_ccs_rise and va_compact_ccs_fall Groups	
+va_compact_ccs_fall	timing_based_variation	2017.06	UG1 11-11, va_compact_ccs_rise and va_compact_ccs_fall Groups	
+va_values	va_compact_ccs_rise	2017.06	UG1 11-12, va_values Attribute	
+pin_based_variation	pin	2017.06	UG1 11-12, timing_based_variation and pin_based_variation Groups (pin group only)	
+va_rise_constraint	timing_based_variation	2017.06	UG1 11-18, va_rise_constraint and va_fall_constraint Groups	
+va_fall_constraint	timing_based_variation	2017.06	UG1 11-18, va_rise_constraint and va_fall_constraint Groups	
+iv_lut_template	library	2017.06	UG1 12-10, iv_lut_template Group	
+poly_template	library	2017.06	UG1 12-12, poly_template Group	
+noise_lut_template	library	2017.06	UG1 12-17, noise_lut_template Group	
+propagation_lut_template	library	2017.06	UG1 12-25, propagation_lut_template Group	
+ocv_derate_factors	ocv_derate	2017.06	UG1 15-4, ocv_derate_factors Group	
 em_temp_degradation_factor	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
 input_threshold_pct_fall	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
 input_threshold_pct_rise	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
@@ -908,120 +853,120 @@ sigma_type	ocv_sigma_retaining_rise	2017.06	UG1 15-22, LVF Retain Arc Models
 sigma_type	ocv_sigma_retaining_fall	2017.06	UG1 15-22, LVF Retain Arc Models	
 sigma_type	ocv_sigma_retain_rise_slew	2017.06	UG1 15-22, LVF Retain Arc Models	
 sigma_type	ocv_sigma_retain_fall_slew	2017.06	UG1 15-22, LVF Retain Arc Models	
-index_1	cell_degradation	2017.06	RM 3-94, table group cell_degradation (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	cell_degradation	2017.06	RM 3-94, table group cell_degradation (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	cell_degradation	2017.06	RM 3-94, table group cell_degradation (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	cell_degradation	2017.06	RM 3-94, table group cell_degradation (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_sigma_cell_fall	2017.06	RM 3-94, table group ocv_sigma_cell_fall (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_sigma_cell_fall	2017.06	RM 3-94, table group ocv_sigma_cell_fall (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_sigma_cell_fall	2017.06	RM 3-94, table group ocv_sigma_cell_fall (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_sigma_cell_fall	2017.06	RM 3-94, table group ocv_sigma_cell_fall (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_sigma_cell_rise	2017.06	RM 3-94, table group ocv_sigma_cell_rise (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_sigma_cell_rise	2017.06	RM 3-94, table group ocv_sigma_cell_rise (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_sigma_cell_rise	2017.06	RM 3-94, table group ocv_sigma_cell_rise (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_sigma_cell_rise	2017.06	RM 3-94, table group ocv_sigma_cell_rise (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_sigma_fall_constraint	2017.06	RM 3-94, table group ocv_sigma_fall_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_sigma_fall_constraint	2017.06	RM 3-94, table group ocv_sigma_fall_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_sigma_fall_constraint	2017.06	RM 3-94, table group ocv_sigma_fall_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_sigma_fall_constraint	2017.06	RM 3-94, table group ocv_sigma_fall_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_sigma_fall_transition	2017.06	RM 3-94, table group ocv_sigma_fall_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_sigma_fall_transition	2017.06	RM 3-94, table group ocv_sigma_fall_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_sigma_fall_transition	2017.06	RM 3-94, table group ocv_sigma_fall_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_sigma_fall_transition	2017.06	RM 3-94, table group ocv_sigma_fall_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_sigma_rise_constraint	2017.06	RM 3-94, table group ocv_sigma_rise_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_sigma_rise_constraint	2017.06	RM 3-94, table group ocv_sigma_rise_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_sigma_rise_constraint	2017.06	RM 3-94, table group ocv_sigma_rise_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_sigma_rise_constraint	2017.06	RM 3-94, table group ocv_sigma_rise_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_sigma_rise_transition	2017.06	RM 3-94, table group ocv_sigma_rise_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_sigma_rise_transition	2017.06	RM 3-94, table group ocv_sigma_rise_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_sigma_rise_transition	2017.06	RM 3-94, table group ocv_sigma_rise_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_sigma_rise_transition	2017.06	RM 3-94, table group ocv_sigma_rise_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_sigma_retaining_fall	2017.06	RM 3-94, table group ocv_sigma_retaining_fall (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_sigma_retaining_fall	2017.06	RM 3-94, table group ocv_sigma_retaining_fall (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_sigma_retaining_fall	2017.06	RM 3-94, table group ocv_sigma_retaining_fall (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_sigma_retaining_fall	2017.06	RM 3-94, table group ocv_sigma_retaining_fall (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_sigma_retaining_rise	2017.06	RM 3-94, table group ocv_sigma_retaining_rise (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_sigma_retaining_rise	2017.06	RM 3-94, table group ocv_sigma_retaining_rise (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_sigma_retaining_rise	2017.06	RM 3-94, table group ocv_sigma_retaining_rise (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_sigma_retaining_rise	2017.06	RM 3-94, table group ocv_sigma_retaining_rise (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_sigma_retain_fall_slew	2017.06	RM 3-94, table group ocv_sigma_retain_fall_slew (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_sigma_retain_fall_slew	2017.06	RM 3-94, table group ocv_sigma_retain_fall_slew (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_sigma_retain_fall_slew	2017.06	RM 3-94, table group ocv_sigma_retain_fall_slew (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_sigma_retain_fall_slew	2017.06	RM 3-94, table group ocv_sigma_retain_fall_slew (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_sigma_retain_rise_slew	2017.06	RM 3-94, table group ocv_sigma_retain_rise_slew (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_sigma_retain_rise_slew	2017.06	RM 3-94, table group ocv_sigma_retain_rise_slew (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_sigma_retain_rise_slew	2017.06	RM 3-94, table group ocv_sigma_retain_rise_slew (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_sigma_retain_rise_slew	2017.06	RM 3-94, table group ocv_sigma_retain_rise_slew (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_mean_shift_cell_rise	2017.06	RM 3-94, table group ocv_mean_shift_cell_rise (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_mean_shift_cell_rise	2017.06	RM 3-94, table group ocv_mean_shift_cell_rise (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_mean_shift_cell_rise	2017.06	RM 3-94, table group ocv_mean_shift_cell_rise (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_mean_shift_cell_rise	2017.06	RM 3-94, table group ocv_mean_shift_cell_rise (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_mean_shift_cell_fall	2017.06	RM 3-94, table group ocv_mean_shift_cell_fall (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_mean_shift_cell_fall	2017.06	RM 3-94, table group ocv_mean_shift_cell_fall (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_mean_shift_cell_fall	2017.06	RM 3-94, table group ocv_mean_shift_cell_fall (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_mean_shift_cell_fall	2017.06	RM 3-94, table group ocv_mean_shift_cell_fall (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_mean_shift_rise_transition	2017.06	RM 3-94, table group ocv_mean_shift_rise_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_mean_shift_rise_transition	2017.06	RM 3-94, table group ocv_mean_shift_rise_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_mean_shift_rise_transition	2017.06	RM 3-94, table group ocv_mean_shift_rise_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_mean_shift_rise_transition	2017.06	RM 3-94, table group ocv_mean_shift_rise_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_mean_shift_fall_transition	2017.06	RM 3-94, table group ocv_mean_shift_fall_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_mean_shift_fall_transition	2017.06	RM 3-94, table group ocv_mean_shift_fall_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_mean_shift_fall_transition	2017.06	RM 3-94, table group ocv_mean_shift_fall_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_mean_shift_fall_transition	2017.06	RM 3-94, table group ocv_mean_shift_fall_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_mean_shift_rise_constraint	2017.06	RM 3-94, table group ocv_mean_shift_rise_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_mean_shift_rise_constraint	2017.06	RM 3-94, table group ocv_mean_shift_rise_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_mean_shift_rise_constraint	2017.06	RM 3-94, table group ocv_mean_shift_rise_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_mean_shift_rise_constraint	2017.06	RM 3-94, table group ocv_mean_shift_rise_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_mean_shift_fall_constraint	2017.06	RM 3-94, table group ocv_mean_shift_fall_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_mean_shift_fall_constraint	2017.06	RM 3-94, table group ocv_mean_shift_fall_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_mean_shift_fall_constraint	2017.06	RM 3-94, table group ocv_mean_shift_fall_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_mean_shift_fall_constraint	2017.06	RM 3-94, table group ocv_mean_shift_fall_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_mean_shift_retaining_rise	2017.06	RM 3-94, table group ocv_mean_shift_retaining_rise (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_mean_shift_retaining_rise	2017.06	RM 3-94, table group ocv_mean_shift_retaining_rise (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_mean_shift_retaining_rise	2017.06	RM 3-94, table group ocv_mean_shift_retaining_rise (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_mean_shift_retaining_rise	2017.06	RM 3-94, table group ocv_mean_shift_retaining_rise (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_mean_shift_retaining_fall	2017.06	RM 3-94, table group ocv_mean_shift_retaining_fall (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_mean_shift_retaining_fall	2017.06	RM 3-94, table group ocv_mean_shift_retaining_fall (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_mean_shift_retaining_fall	2017.06	RM 3-94, table group ocv_mean_shift_retaining_fall (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_mean_shift_retaining_fall	2017.06	RM 3-94, table group ocv_mean_shift_retaining_fall (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_mean_shift_retain_rise_slew	2017.06	RM 3-94, table group ocv_mean_shift_retain_rise_slew (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_mean_shift_retain_rise_slew	2017.06	RM 3-94, table group ocv_mean_shift_retain_rise_slew (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_mean_shift_retain_rise_slew	2017.06	RM 3-94, table group ocv_mean_shift_retain_rise_slew (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_mean_shift_retain_rise_slew	2017.06	RM 3-94, table group ocv_mean_shift_retain_rise_slew (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_mean_shift_retain_fall_slew	2017.06	RM 3-94, table group ocv_mean_shift_retain_fall_slew (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_mean_shift_retain_fall_slew	2017.06	RM 3-94, table group ocv_mean_shift_retain_fall_slew (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_mean_shift_retain_fall_slew	2017.06	RM 3-94, table group ocv_mean_shift_retain_fall_slew (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_mean_shift_retain_fall_slew	2017.06	RM 3-94, table group ocv_mean_shift_retain_fall_slew (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_skewness_cell_rise	2017.06	RM 3-94, table group ocv_skewness_cell_rise (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_skewness_cell_rise	2017.06	RM 3-94, table group ocv_skewness_cell_rise (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_skewness_cell_rise	2017.06	RM 3-94, table group ocv_skewness_cell_rise (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_skewness_cell_rise	2017.06	RM 3-94, table group ocv_skewness_cell_rise (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_skewness_cell_fall	2017.06	RM 3-94, table group ocv_skewness_cell_fall (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_skewness_cell_fall	2017.06	RM 3-94, table group ocv_skewness_cell_fall (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_skewness_cell_fall	2017.06	RM 3-94, table group ocv_skewness_cell_fall (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_skewness_cell_fall	2017.06	RM 3-94, table group ocv_skewness_cell_fall (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_skewness_rise_transition	2017.06	RM 3-94, table group ocv_skewness_rise_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_skewness_rise_transition	2017.06	RM 3-94, table group ocv_skewness_rise_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_skewness_rise_transition	2017.06	RM 3-94, table group ocv_skewness_rise_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_skewness_rise_transition	2017.06	RM 3-94, table group ocv_skewness_rise_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_skewness_fall_transition	2017.06	RM 3-94, table group ocv_skewness_fall_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_skewness_fall_transition	2017.06	RM 3-94, table group ocv_skewness_fall_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_skewness_fall_transition	2017.06	RM 3-94, table group ocv_skewness_fall_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_skewness_fall_transition	2017.06	RM 3-94, table group ocv_skewness_fall_transition (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_skewness_rise_constraint	2017.06	RM 3-94, table group ocv_skewness_rise_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_skewness_rise_constraint	2017.06	RM 3-94, table group ocv_skewness_rise_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_skewness_rise_constraint	2017.06	RM 3-94, table group ocv_skewness_rise_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_skewness_rise_constraint	2017.06	RM 3-94, table group ocv_skewness_rise_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_1	ocv_skewness_fall_constraint	2017.06	RM 3-94, table group ocv_skewness_fall_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_2	ocv_skewness_fall_constraint	2017.06	RM 3-94, table group ocv_skewness_fall_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-index_3	ocv_skewness_fall_constraint	2017.06	RM 3-94, table group ocv_skewness_fall_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-values	ocv_skewness_fall_constraint	2017.06	RM 3-94, table group ocv_skewness_fall_constraint (attribute list inferred from sibling table groups cell_rise/cell_fall)	context unchecked
-rise_transition	timing	2017.06	RM 3-144, rise_transition Group	context added by hand, unchecked
-rise_constraint	timing	2017.06	RM 3-142, rise_constraint Group	context added by hand, unchecked
-output_current_rise	timing	2017.06	RM 3-138, output_current_rise Group	context added by hand, unchecked
-output_current_fall	timing	2017.06	RM 3-136, output_current_fall Group	context added by hand, unchecked
-receiver_capacitance	timing	2017.06	RM 3-89, receiver_capacitance Group	context added by hand, unchecked
-voltage_map	library	2017.06	RM 1-24, voltage_map Complex Attribute	context added by hand, unchecked
+index_1	cell_degradation	2017.06	RM 3-120, cell_degradation Group	
+index_2	cell_degradation	2017.06	RM 3-94, table group cell_degradation (attribute list inferred from sibling table groups cell_rise/cell_fall)	context not in reference
+index_3	cell_degradation	2017.06	RM 3-94, table group cell_degradation (attribute list inferred from sibling table groups cell_rise/cell_fall)	context not in reference
+values	cell_degradation	2017.06	RM 3-120, cell_degradation Group	
+index_1	ocv_sigma_cell_fall	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+index_2	ocv_sigma_cell_fall	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+index_3	ocv_sigma_cell_fall	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+values	ocv_sigma_cell_fall	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+index_1	ocv_sigma_cell_rise	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+index_2	ocv_sigma_cell_rise	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+index_3	ocv_sigma_cell_rise	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+values	ocv_sigma_cell_rise	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+index_1	ocv_sigma_fall_constraint	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+index_2	ocv_sigma_fall_constraint	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+index_3	ocv_sigma_fall_constraint	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+values	ocv_sigma_fall_constraint	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+index_1	ocv_sigma_fall_transition	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+index_2	ocv_sigma_fall_transition	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+index_3	ocv_sigma_fall_transition	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+values	ocv_sigma_fall_transition	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+index_1	ocv_sigma_rise_constraint	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+index_2	ocv_sigma_rise_constraint	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+index_3	ocv_sigma_rise_constraint	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+values	ocv_sigma_rise_constraint	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+index_1	ocv_sigma_rise_transition	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+index_2	ocv_sigma_rise_transition	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+index_3	ocv_sigma_rise_transition	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+values	ocv_sigma_rise_transition	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
+index_1	ocv_sigma_retaining_fall	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
+index_2	ocv_sigma_retaining_fall	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
+index_3	ocv_sigma_retaining_fall	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
+values	ocv_sigma_retaining_fall	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
+index_1	ocv_sigma_retaining_rise	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
+index_2	ocv_sigma_retaining_rise	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
+index_3	ocv_sigma_retaining_rise	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
+values	ocv_sigma_retaining_rise	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
+index_1	ocv_sigma_retain_fall_slew	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
+index_2	ocv_sigma_retain_fall_slew	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
+index_3	ocv_sigma_retain_fall_slew	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
+values	ocv_sigma_retain_fall_slew	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
+index_1	ocv_sigma_retain_rise_slew	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
+index_2	ocv_sigma_retain_rise_slew	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
+index_3	ocv_sigma_retain_rise_slew	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
+values	ocv_sigma_retain_rise_slew	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
+index_1	ocv_mean_shift_cell_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_mean_shift_cell_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_mean_shift_cell_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_mean_shift_cell_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_mean_shift_cell_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_mean_shift_cell_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_mean_shift_cell_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_mean_shift_cell_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_mean_shift_rise_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_mean_shift_rise_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_mean_shift_rise_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_mean_shift_rise_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_mean_shift_fall_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_mean_shift_fall_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_mean_shift_fall_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_mean_shift_fall_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_mean_shift_rise_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_mean_shift_rise_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_mean_shift_rise_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_mean_shift_rise_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_mean_shift_fall_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_mean_shift_fall_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_mean_shift_fall_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_mean_shift_fall_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_mean_shift_retaining_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_mean_shift_retaining_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_mean_shift_retaining_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_mean_shift_retaining_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_mean_shift_retaining_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_mean_shift_retaining_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_mean_shift_retaining_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_mean_shift_retaining_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_mean_shift_retain_rise_slew	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_mean_shift_retain_rise_slew	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_mean_shift_retain_rise_slew	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_mean_shift_retain_rise_slew	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_mean_shift_retain_fall_slew	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_mean_shift_retain_fall_slew	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_mean_shift_retain_fall_slew	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_mean_shift_retain_fall_slew	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_skewness_cell_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_skewness_cell_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_skewness_cell_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_skewness_cell_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_skewness_cell_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_skewness_cell_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_skewness_cell_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_skewness_cell_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_skewness_rise_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_skewness_rise_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_skewness_rise_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_skewness_rise_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_skewness_fall_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_skewness_fall_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_skewness_fall_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_skewness_fall_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_skewness_rise_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_skewness_rise_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_skewness_rise_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_skewness_rise_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_skewness_fall_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_skewness_fall_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_skewness_fall_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_skewness_fall_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+rise_transition	timing	2017.06	RM 3-144, rise_transition Group	
+rise_constraint	timing	2017.06	RM 3-142, rise_constraint Group	
+output_current_rise	timing	2017.06	RM 3-138, output_current_rise Group	
+output_current_fall	timing	2017.06	RM 3-136, output_current_fall Group	
+receiver_capacitance	timing	2017.06	RM 3-89, receiver_capacitance Group	context not in reference
+voltage_map	library	2017.06	RM 1-24, voltage_map Complex Attribute	
 include_file	library	extra	not on the inventoried pages; classified so that the reader does not report it as unknown	
 driver_model	library	extra	not on the inventoried pages; classified so that the reader does not report it as unknown	
 min_pulse_width_mode	library	extra	not on the inventoried pages; classified so that the reader does not report it as unknown	
@@ -1034,3 +979,16 @@ direction	pg_pin	extra	not on the inventoried pages; classified so that the read
 related_bias_pin	pin	extra	not on the inventoried pages; classified so that the reader does not report it as unknown	
 sim_opt	timing	extra	not on the inventoried pages; classified so that the reader does not report it as unknown	
 violation_delay_degrade_pct	timing	extra	not on the inventoried pages; classified so that the reader does not report it as unknown	
+receiver_capacitance_fall	timing	2017.06	RM 3-138, receiver_capacitance_fall Group (timing level)	
+receiver_capacitance_rise	timing	2017.06	RM 3-138, receiver_capacitance_rise Group (timing level)	
+receiver_capacitance1_fall	timing	2017.06	RM 3-138, receiver_capacitance1_fall Group (timing level)	
+receiver_capacitance1_rise	timing	2017.06	RM 3-139, receiver_capacitance1_rise Group (timing level)	
+receiver_capacitance2_fall	timing	2017.06	RM 3-139, receiver_capacitance2_fall Group (timing level)	
+receiver_capacitance2_rise	timing	2017.06	RM 3-139, receiver_capacitance2_rise Group (timing level)	
+va_values	va_compact_ccs_fall	2017.06	UG1 11-12, va_values Attribute	
+va_parameters	library	2017.06	UG1 11-11, va_parameters Attribute (library level)	
+function	test_cell.pin	2017.06	RM 2-120, function Attribute	
+signal_type	test_cell.pin	2017.06	RM 2-120, signal_type Attribute	
+test_output_only	test_cell.pin	2017.06	RM 2-120, test_output_only Attribute	
+variable_1	critical_area_lut_template	2017.06	RM 1-9, critical_area_lut_template Group	
+index_1	critical_area_lut_template	2017.06	RM 1-9, critical_area_lut_template Group	

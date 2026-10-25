@@ -25,19 +25,18 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("library", "include files are not supported"; "include_file");
     Error("cell", "bus and bundle pins are not supported"; "bus", "bundle");
     Error("table", "three-dimensional tables are not supported"; "index_3");
-    Ignored("library", "library setting lost"; "technology", "define",
-        "pulling_resistance_unit", "driver_model", "min_pulse_width_mode", "revision",
-        "normalized_driver_waveform", "library_features", "in_place_swap_mode", "simulation",
-        "bus_naming_style", "default_*", "comment", "date", "distance_unit",
-        "dist_conversion_factor", "critical_area_lut_template", "base_curves",
-        "compact_lut_template", "fall_net_delay", "fall_transition_degradation", "fpga_isd",
-        "maxcap_lut_template", "maxtrans_lut_template", "part", "speed_grade", "rise_net_delay",
+    Ignored("library", "library setting lost"; "technology", "define", "pulling_resistance_unit",
+        "driver_model", "min_pulse_width_mode", "revision", "normalized_driver_waveform",
+        "library_features", "in_place_swap_mode", "simulation", "bus_naming_style", "default_*",
+        "comment", "date", "distance_unit", "dist_conversion_factor", "critical_area_lut_template",
+        "base_curves", "compact_lut_template", "fall_net_delay", "fall_transition_degradation",
+        "fpga_isd", "maxcap_lut_template", "maxtrans_lut_template", "part", "rise_net_delay",
         "rise_transition_degradation", "sensitization", "type", "user_parameters", "is_soi",
-        "k_temp_cell_rise", "k_temp_cell_fall", "k_temp_fall_propagation",
-        "k_temp_fall_transition", "k_temp_pin_cap", "k_temp_rise_propagation",
-        "k_temp_rise_transition", "k_volt_cell_fall", "k_volt_cell_rise",
-        "k_volt_fall_propagation", "k_volt_fall_transition", "k_volt_pin_cap",
-        "k_volt_rise_propagation", "k_volt_rise_transition", "define_cell_area", "timing");
+        "k_temp_cell_rise", "k_temp_cell_fall", "k_temp_fall_propagation", "k_temp_fall_transition",
+        "k_temp_pin_cap", "k_temp_rise_propagation", "k_temp_rise_transition", "k_volt_cell_fall",
+        "k_volt_cell_rise", "k_volt_fall_propagation", "k_volt_fall_transition", "k_volt_pin_cap",
+        "k_volt_rise_propagation", "k_volt_rise_transition", "define_cell_area", "timing",
+        "define_group");
     Ignored("library", "operating point data lost"; "voltage_unit", "operating_conditions",
         "default_operating_conditions", "nom_process", "nom_temperature", "nom_voltage",
         "voltage_map", "input_voltage", "output_voltage", "voltage_state_range_list",
@@ -55,25 +54,24 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "slew_lower_threshold_pct_rise", "slew_lower_threshold_pct_fall",
         "slew_upper_threshold_pct_rise", "slew_upper_threshold_pct_fall");
     Ignored("library", "variation data lost"; "slew_derate_from_library", "ocv_table_template",
-        "ocv_derate", "ocv_arc_depth");
-    Ignored("cell", "cell attribute lost"; "statetable", "is_level_shifter",
-        "level_shifter_type", "is_isolation_cell", "always_on", "switch_cell_type",
-        "dont_touch", "clock_gating_integrated_cell", "driver_waveform_rise",
-        "driver_waveform_fall", "antenna_diode_type", "auxiliary_pad_cell", "base_name",
-        "bus_naming_style", "contention_condition", "dont_fault", "driver_type",
-        "driver_waveform", "fpga_cell_type", "fpga_isd", "interface_timing", "io_type",
-        "is_pad", "is_pll_cell", "is_clock_gating_cell", "is_clock_isolation_cell", "is_soi",
-        "map_only", "pad_cell", "pad_type", "preferred", "retention_cell",
-        "sensitization_master", "single_bit_degenerate", "timing_model_type",
-        "use_for_size_only", "pin_equal", "pin_name_map", "critical_area_table",
-        "clear_condition", "clock_condition", "ff_bank", "latch_bank", "fpga_condition",
-        "fpga_condition_value", "generated_clock", "intrinsic_parasitic",
-        "intrinsic_capacitance", "lut_values", "intrinsic_resistance", "lut", "mode_definition",
-        "preset_condition", "retention_condition", "type");
+        "ocv_derate", "ocv_arc_depth", "va_parameters");
+    Ignored("cell", "cell attribute lost"; "statetable", "is_level_shifter", "level_shifter_type",
+        "is_isolation_cell", "always_on", "switch_cell_type", "dont_touch",
+        "clock_gating_integrated_cell", "driver_waveform_rise", "driver_waveform_fall",
+        "antenna_diode_type", "auxiliary_pad_cell", "base_name", "bus_naming_style",
+        "contention_condition", "dont_fault", "driver_type", "driver_waveform", "fpga_cell_type",
+        "fpga_isd", "interface_timing", "io_type", "is_pad", "is_pll_cell", "is_clock_gating_cell",
+        "is_clock_isolation_cell", "is_soi", "map_only", "pad_cell", "pad_type", "preferred",
+        "retention_cell", "sensitization_master", "single_bit_degenerate", "timing_model_type",
+        "use_for_size_only", "pin_equal", "pin_name_map", "critical_area_table", "clear_condition",
+        "clock_condition", "ff_bank", "latch_bank", "fpga_condition", "generated_clock",
+        "intrinsic_parasitic", "lut", "mode_definition", "preset_condition", "retention_condition",
+        "type");
     Ignored("cell", "test data lost"; "test_cell");
     Ignored("cell", "power data lost"; "leakage_power", "cell_leakage_power", "power_cell_type",
         "power_gating_cell", "dynamic_current", "leakage_current", "pg_setting_definition");
-    Ignored("cell", "operating point data lost"; "input_voltage_range", "output_voltage_range");
+    Ignored("cell", "operating point data lost"; "input_voltage_range", "output_voltage_range",
+        "ground_input_voltage_range", "ground_output_voltage_range");
     Ignored("pg_pin", "power and ground connections lost"; "voltage_name",
         "physical_connection", "direction", "related_bias_pin");
     Ignored("ff", "state when clear and preset are both active lost"; "clear_preset_var1",
@@ -82,29 +80,26 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "power_down_function", "alive_during_power_up", "antenna_diode_related_power_pins",
         "permit_power_down", "alive_during_partial_power_down", "pg_function",
         "power_gating_pin");
-    Ignored("pin", "pin attribute lost"; "related_ground_pin", "related_bias_pin",
-        "signal_type", "nextstate_type", "input_signal_level", "isolation_cell_data_pin",
+    Ignored("pin", "pin attribute lost"; "related_ground_pin", "related_bias_pin", "signal_type",
+        "nextstate_type", "input_signal_level", "isolation_cell_data_pin",
         "isolation_cell_enable_pin", "level_shifter_data_pin", "fanout_load", "max_fanout",
-        "min_capacitance", "always_on", "internal_node", "state_function",
-        "clock_gate_clock_pin", "clock_gate_enable_pin", "clock_gate_out_pin",
-        "antenna_diode_related_ground_pins", "antenna_diode_type", "bit_width",
-        "clamp_0_function", "clamp_1_function", "clamp_z_function", "clamp_latch_function",
-        "clock_gate_obs_pin", "clock_isolation_cell_clock_pin", "complementary_pin",
-        "connection_class", "data_in_type", "dont_fault", "driver_type", "driver_waveform",
-        "fault_model", "has_builtin_pad", "has_pass_gate", "hysteresis",
-        "illegal_clamp_condition", "input_map", "inverted_output", "is_analog", "is_pad",
-        "is_pll_reference_pin", "is_pll_feedback_pin", "is_pll_output_pin", "is_unbuffered",
-        "is_isolated", "isolation_enable_condition", "level_shifter_enable_pin", "map_to_logic",
-        "min_fanout", "min_period", "min_pulse_width_high", "min_pulse_width_low",
+        "min_capacitance", "always_on", "internal_node", "state_function", "clock_gate_clock_pin",
+        "clock_gate_enable_pin", "clock_gate_out_pin", "antenna_diode_related_ground_pins",
+        "antenna_diode_type", "bit_width", "clamp_0_function", "clamp_1_function",
+        "clamp_z_function", "clamp_latch_function", "clock_gate_obs_pin",
+        "clock_isolation_cell_clock_pin", "complementary_pin", "connection_class", "data_in_type",
+        "dont_fault", "driver_type", "driver_waveform", "fault_model", "has_builtin_pad",
+        "has_pass_gate", "hysteresis", "illegal_clamp_condition", "input_map", "inverted_output",
+        "is_analog", "is_pad", "is_pll_reference_pin", "is_pll_feedback_pin", "is_pll_output_pin",
+        "is_unbuffered", "is_isolated", "isolation_enable_condition", "level_shifter_enable_pin",
+        "map_to_logic", "min_fanout", "min_period", "min_pulse_width_high", "min_pulse_width_low",
         "multicell_pad_pin", "output_signal_level", "output_signal_level_high",
         "output_signal_level_low", "pin_func_type", "prefer_tied", "primary_output",
         "pulling_resistance", "pulse_clock", "restore_action", "restore_condition",
         "restore_edge_type", "save_action", "save_condition", "std_cell_main_rail",
-        "switch_function", "switch_pin", "x_function", "fall_capacitance_range",
-        "retention_pin", "rise_capacitance_range", "input_ccb", "output_ccb", "max_cap",
-        "max_trans", "min_pulse_width", "minimum_period", "cell_degradation", "cell_fall",
-        "cell_rise", "fall_constraint", "fall_propagation", "fall_transition", "retaining_fall",
-        "retaining_rise", "rise_constraint", "rise_propagation", "rise_transition", "tlatch");
+        "switch_function", "switch_pin", "x_function", "fall_capacitance_range", "retention_pin",
+        "rise_capacitance_range", "input_ccb", "output_ccb", "max_cap", "max_trans",
+        "min_pulse_width", "minimum_period", "tlatch");
     Ignored("pin", "test data lost"; "clock_gate_test_pin", "test_output_only");
     Ignored("timing", "timing attribute lost"; "sdf_cond", "sim_opt",
         "violation_delay_degrade_pct", "related_output_pin", "clock_gating_flag",
@@ -114,26 +109,15 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "pin_name_map", "propagating_ccb", "reference_input", "wave_rise", "wave_fall",
         "wave_rise_time_interval", "wave_fall_time_interval", "cell_degradation",
         "fall_propagation", "sensitization_master", "when_end", "when_start");
-    Ignored("timing", "current model lost"; "output_current_rise", "output_current_fall");
-    Ignored("timing", "noise model lost"; "receiver_capacitance");
+    Ignored("timing", "current model lost"; "output_current_rise", "output_current_fall",
+        "ccs_retain_rise", "ccs_retain_fall", "compact_ccs_retain_rise", "compact_ccs_retain_fall",
+        "compact_ccs_rise", "compact_ccs_fall");
+    Ignored("timing", "noise model lost"; "receiver_capacitance", "receiver_capacitance_fall",
+        "receiver_capacitance_rise", "receiver_capacitance1_fall", "receiver_capacitance1_rise",
+        "receiver_capacitance2_fall", "receiver_capacitance2_rise");
     Ignored("library", "physical data lost"; "device_layer", "poly_layer", "routing_layer",
         "cont_layer");
-    Ignored("critical_area_lut_template", "electromigration data lost";
-        "em_temp_degradation_factor");
-    Ignored("critical_area_lut_template", "threshold setting lost"; "input_threshold_pct_fall",
-        "input_threshold_pct_rise", "output_threshold_pct_fall", "output_threshold_pct_rise",
-        "slew_lower_threshold_pct_fall", "slew_lower_threshold_pct_rise",
-        "slew_upper_threshold_pct_fall", "slew_upper_threshold_pct_rise");
-    Ignored("critical_area_lut_template", "data of a dropped group lost"; "is_soi",
-        "pulling_resistance_unit", "revision", "time_unit", "capacitive_load_unit",
-        "default_part", "define", "define_cell_area", "define_group", "technology");
-    Ignored("critical_area_lut_template", "power data lost"; "leakage_power_unit",
-        "power_model");
-    Ignored("critical_area_lut_template", "operating point data lost"; "nom_process",
-        "nom_temperature", "nom_voltage", "voltage_unit", "voltage_map");
-    Ignored("critical_area_lut_template", "variation data lost"; "slew_derate_from_library");
-    Ignored("critical_area_lut_template", "noise model lost";
-        "receiver_capacitance_fall_threshold_pct", "receiver_capacitance_rise_threshold_pct");
+    Ignored("critical_area_lut_template", "data of a dropped group lost"; "variable_1", "index_1");
     Ignored("base_curves", "data of a dropped group lost"; "base_curve_type", "curve_x",
         "curve_y");
     Ignored("compact_lut_template", "data of a dropped group lost"; "base_curves_group",
@@ -166,11 +150,14 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "capacitance_voltage_upper_threshold_pct_rise",
         "capacitance_voltage_upper_threshold_pct_fall");
     Ignored("library", "noise model lost"; "dc_current_template",
-        "receiver_capacitance_rise_threshold_pct", "receiver_capacitance_fall_threshold_pct");
+        "receiver_capacitance_rise_threshold_pct", "receiver_capacitance_fall_threshold_pct",
+        "noise_lut_template");
     Ignored("dc_current_template", "data of a dropped group lost"; "variable_1", "variable_2",
         "variable_3", "index_1", "index_2", "index_3");
     Ignored("library", "electromigration data lost"; "em_lut_template",
         "em_temp_degradation_factor");
+    Ignored("library", "data of a dropped group lost"; "iv_lut_template", "poly_template",
+        "propagation_lut_template");
     Ignored("em_lut_template", "data of a dropped group lost"; "variable_1", "variable_2",
         "variable_3", "index_1", "index_2");
     Ignored("fall_net_delay", "data of a dropped group lost"; "index_1", "index_2", "values");
@@ -232,8 +219,9 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("dynamic_current", "power data lost"; "switching_group");
     Ignored("switching_group", "power data lost"; "input_switching_condition",
         "output_switching_condition", "min_input_switching_count", "max_input_switching_count",
-        "pg_current", "compact_ccs_power");
+        "pg_current");
     Ignored("pg_current", "data of a dropped group lost"; "vector", "value");
+    Ignored("pg_current", "power data lost"; "compact_ccs_power");
     Ignored("compact_ccs_power", "data of a dropped group lost"; "base_curves_group",
         "index_output", "index_1", "index_2", "index_3", "index_4", "values");
     Ignored("vector", "data of a dropped group lost"; "index_1", "index_2", "index_3",
@@ -273,35 +261,29 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "illegal_transition_if_undefined", "mode_definition");
     Ignored("pg_setting_value", "power data lost"; "pg_pin_condition", "pg_setting_condition",
         "pg_pin_active_state", "pg_setting_active_state");
-    Ignored("pg_setting_transition", "data of a dropped group lost"; "is_illegal",
-        "start_setting", "end_setting", "is_differential_level_shifter");
+    Ignored("pg_setting_transition", "data of a dropped group lost"; "is_illegal", "start_setting",
+        "end_setting");
     Ignored("pg_pin", "power data lost"; "user_pg_type");
-    Ignored("pg_pin", "power pin attribute lost"; "is_insulated", "tied_to",
-        "input_signal_level_low", "input_signal_level_high");
+    Ignored("pg_pin", "power pin attribute lost"; "is_insulated", "tied_to");
     Ignored("preset_condition", "data of a dropped group lost"; "input", "required_condition");
     Ignored("retention_condition", "power data lost"; "power_down_function");
     Ignored("retention_condition", "data of a dropped group lost"; "required_condition");
     Ignored("test_cell", "data of a dropped group lost"; "ff", "ff_bank", "latch", "latch_bank",
         "pin", "statetable");
-    Ignored("test_cell.pin", "data of a dropped group lost"; "statetable");
+    Ignored("test_cell.pin", "data of a dropped group lost"; "statetable", "function",
+        "signal_type", "test_output_only");
     Ignored("model", "data of a dropped group lost"; "cell_name", "short");
     Ignored("pin", "current model lost"; "drive_current", "fall_current_slope_after_threshold",
         "fall_current_slope_before_threshold", "pulling_current",
-        "rise_current_slope_after_threshold", "rise_current_slope_before_threshold",
-        "ccs_retain_rise", "ccs_retain_fall", "compact_ccs_retain_rise",
-        "compact_ccs_retain_fall", "compact_ccs_rise", "compact_ccs_fall",
-        "output_current_fall", "output_current_rise");
+        "rise_current_slope_after_threshold", "rise_current_slope_before_threshold");
     Ignored("pin", "threshold setting lost"; "fall_time_after_threshold",
         "fall_time_before_threshold", "input_threshold_pct_fall", "input_threshold_pct_rise",
         "rise_time_after_threshold", "rise_time_before_threshold", "slew_control",
         "slew_lower_threshold_pct_fall", "slew_lower_threshold_pct_rise",
-        "slew_upper_threshold_pct_fall", "slew_upper_threshold_pct_rise", "retain_fall_slew",
-        "retain_rise_slew");
+        "slew_upper_threshold_pct_fall", "slew_upper_threshold_pct_rise");
     Ignored("pin", "operating point data lost"; "input_voltage", "output_voltage");
     Ignored("pin", "noise model lost"; "ccsn_first_stage", "ccsn_last_stage",
-        "receiver_capacitance", "receiver_capacitance1_fall", "receiver_capacitance1_rise",
-        "receiver_capacitance2_fall", "receiver_capacitance2_rise", "receiver_capacitance_fall",
-        "receiver_capacitance_rise", "steady_state_resistance");
+        "receiver_capacitance", "steady_state_resistance");
     Ignored("ccsn_first_stage", "data of a dropped group lost"; "is_inverting", "is_needed",
         "is_pass_gate", "stage_type", "when", "mode");
     Ignored("ccsn_first_stage", "noise model lost"; "miller_cap_fall", "miller_cap_rise",
@@ -349,14 +331,15 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "ocv_mean_shift_retaining_fall", "ocv_mean_shift_retain_rise_slew",
         "ocv_mean_shift_retain_fall_slew", "ocv_skewness_cell_rise", "ocv_skewness_cell_fall",
         "ocv_skewness_rise_transition", "ocv_skewness_fall_transition",
-        "ocv_skewness_rise_constraint", "ocv_skewness_fall_constraint");
+        "ocv_skewness_rise_constraint", "ocv_skewness_fall_constraint", "timing_based_variation");
+    Ignored("timing", "pin attribute lost"; "retaining_fall", "retaining_rise", "rise_propagation");
+    Ignored("timing", "threshold setting lost"; "retain_fall_slew", "retain_rise_slew");
     Ignored("fall_propagation", "data of a dropped group lost"; "index_1", "index_2", "index_3",
         "values");
     Ignored("table", "table attribute lost"; "intermediate_values");
-    Ignored("pin", "variation data lost"; "ocv_sigma_cell_fall", "ocv_sigma_cell_rise",
-        "ocv_sigma_fall_constraint", "ocv_sigma_fall_transition", "ocv_sigma_rise_constraint",
-        "ocv_sigma_rise_transition", "ocv_sigma_retaining_fall", "ocv_sigma_retaining_rise",
-        "ocv_sigma_retain_fall_slew", "ocv_sigma_retain_rise_slew");
+    Ignored("pin", "variation data lost"; "pin_based_variation");
+    Ignored("pin", "data of a dropped group lost"; "min_transition");
+    Ignored("pin", "power pin attribute lost"; "input_signal_level_low", "input_signal_level_high");
     Ignored("ocv_sigma_cell_fall", "variation data lost"; "sigma_type");
     Ignored("ocv_sigma_fall_transition", "variation data lost"; "sigma_type");
     Ignored("output_current_fall", "data of a dropped group lost"; "vector");
@@ -367,29 +350,19 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("rise_propagation", "data of a dropped group lost"; "index_1", "index_2", "index_3",
         "values", "fall_propagation");
     Ignored("tlatch", "data of a dropped group lost"; "edge_type", "tdisable");
-    Ignored("max_trans", "data of a dropped group lost"; "min_transition");
-    Ignored("pg_setting_transition", "operating point data lost"; "ground_input_voltage_range",
-        "ground_output_voltage_range");
     Ignored("dc_current", "data of a dropped group lost"; "related_switch_pin");
     Ignored("dc_current", "power data lost"; "related_internal_pg_pin");
-    Ignored("compact_lut_template", "variation data lost"; "timing_based_variation");
     Ignored("timing_based_variation", "data of a dropped group lost"; "va_parameters",
-        "nominal_va_values", "va_values", "va_rise_constraint", "va_fall_constraint",
-        "iv_lut_template");
+        "nominal_va_values", "va_rise_constraint", "va_fall_constraint");
     Ignored("timing_based_variation", "current model lost"; "va_compact_ccs_rise",
         "va_compact_ccs_fall");
-    Ignored("timing_based_variation", "variation data lost"; "pin_based_variation");
-    Ignored("iv_lut_template", "data of a dropped group lost"; "poly_template");
-    Ignored("poly_template", "noise model lost"; "noise_lut_template");
-    Ignored("noise_lut_template", "data of a dropped group lost"; "poly_template");
-    Ignored("poly_template", "data of a dropped group lost"; "propagation_lut_template");
-    Ignored("propagation_lut_template", "data of a dropped group lost"; "poly_template");
     Ignored("ocv_derate", "variation data lost"; "ocv_derate_factors");
     Ignored("statetable", "data of a dropped group lost"; "table");
     Ignored("ocv_table_template", "data of a dropped group lost"; "variable_1", "variable_2",
         "index_1", "index_2");
     Ignored("cell", "variation data lost"; "ocv_derate", "ocv_arc_depth", "ocv_derate_group",
         "ocv_derate_distance_group");
+    Ignored("cell", "data of a dropped group lost"; "is_differential_level_shifter");
     Ignored("ocv_derate_factors", "data of a dropped group lost"; "rf_type", "path_type",
         "index_1", "index_2", "values");
     Ignored("ocv_derate_factors", "variation data lost"; "derate_type");
@@ -453,6 +426,11 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "index_2", "index_3", "values");
     Ignored("ocv_skewness_fall_constraint", "data of a dropped group lost"; "index_1",
         "index_2", "index_3", "values");
+    Ignored("receiver_capacitance", "noise model lost"; "receiver_capacitance1_fall",
+        "receiver_capacitance1_rise", "receiver_capacitance2_fall", "receiver_capacitance2_rise",
+        "receiver_capacitance_fall", "receiver_capacitance_rise");
+    Ignored("va_compact_ccs_rise", "data of a dropped group lost"; "va_values");
+    Ignored("va_compact_ccs_fall", "data of a dropped group lost"; "va_values");
 };
 
 /// Finds the row for `name` inside `context`, honouring `prefix*` rows.
