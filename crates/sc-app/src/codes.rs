@@ -357,7 +357,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: FACT_DISABLED,
         summary: "a disabled step would provide a fact that a later step requires",
-        explanation: "A step is disabled, and a later step on its input chain requires a design fact that the disabled step or one of its hooks would provide. A disabled step passes its input through, so the fact does not hold. This code takes precedence over `APP0701`. Enable the disabled step or disable the later step. The message names both steps and the fact. Severity: error.",
+        explanation: "A step is disabled, and a later step on its input chain requires a design fact that the disabled step or one of its hooks would provide. A disabled step passes its input through, so the fact does not hold. The code is used only if the fact would hold at the later step once the disabled step is enabled; if an enabled step in between invalidates it, `APP0701` applies. This code takes precedence over `APP0701`. Enable the disabled step or disable the later step. The message names both steps and the fact. Severity: error.",
     },
     CodeInfo {
         code: FACT_RECORDED,

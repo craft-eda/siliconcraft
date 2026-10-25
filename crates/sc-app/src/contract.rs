@@ -78,6 +78,23 @@ pub fn provides(reg: &Registry, step: &Step) -> FactSet {
         .collect()
 }
 
+/// Whether `fact`, provided before the steps `between` (nearest to the requiring step
+/// first), still holds after them. A disabled step changes nothing.
+fn survives(reg: &Registry, flow: &Flow, between: &[usize], fact: Fact) -> bool {
+    let mut holds = true;
+    for &k in between.iter().rev().filter(|&&k| flow.steps[k].enabled) {
+        for (_, meta) in metas(reg, &flow.steps[k]) {
+            if meta.provides.contains(&fact) {
+                holds = true;
+            }
+            if meta.invalidates.contains(&fact) {
+                holds = false;
+            }
+        }
+    }
+    holds
+}
+
 /// The `APP0702` or `APP0701` error for step `i`, which failed with `d` from [`apply`].
 fn explain(reg: &Registry, flow: &Flow, i: usize, d: &Diagnostic) -> Diagnostic {
     let step = &flow.steps[i];
@@ -86,11 +103,13 @@ fn explain(reg: &Registry, flow: &Flow, i: usize, d: &Diagnostic) -> Diagnostic 
         return d.clone();
     };
     let chain = ancestors(flow, i);
-    // A disabled provider on the chain takes precedence: enabling it is the fix.
-    if let Some(&j) = chain
-        .iter()
-        .find(|&&j| !flow.steps[j].enabled && provides(reg, &flow.steps[j]).contains(fact))
-    {
+    // A disabled provider on the chain takes precedence: enabling it is the fix. Only a
+    // provider whose fact would still hold at step `i` is blamed: an enabled step between
+    // them that invalidates the fact (and does not provide it again) would remove it.
+    if let Some(&j) = chain.iter().enumerate().find_map(|(pos, j)| {
+        let provider = !flow.steps[*j].enabled && provides(reg, &flow.steps[*j]).contains(fact);
+        (provider && survives(reg, flow, &chain[..pos], fact)).then_some(j)
+    }) {
         let off = flow.steps[j].path.as_str();
         return Diagnostic {
             step: Some(name.to_owned()),
@@ -112,12 +131,13 @@ fn explain(reg: &Registry, flow: &Flow, i: usize, d: &Diagnostic) -> Diagnostic 
             "; the nearest step on its input chain that provides it is `{}`, but it does not hold here",
             flow.steps[j].path.as_str()
         )
-    } else if flow
-        .steps
-        .iter()
-        .enumerate()
-        .any(|(j, s)| j != i && s.enabled && !chain.contains(&j) && provides(reg, s).contains(fact))
-    {
+    } else if flow.steps.iter().enumerate().any(|(j, s)| {
+        j != i
+            && s.enabled
+            && !chain.contains(&j)
+            && !ancestors(flow, j).contains(&i)
+            && provides(reg, s).contains(fact)
+    }) {
         "; provided by a step on another branch".to_owned()
     } else {
         String::new()
@@ -222,6 +242,7 @@ mod tests {
         r.add(c("t.place", &[Netlist], &[Placed], &[]));
         r.add(c("t.legal", &[Placed], &[Legal], &[]));
         r.add(c("t.size", &[Netlist], &[], &[Legal]));
+        r.add(c("t.drop", &[], &[], &[Netlist]));
         r.add(c("t.report", &[], &[], &[]));
         r.add(c("t.write", &[Legal], &[], &[]));
         r.finish().unwrap()
@@ -301,6 +322,41 @@ mod tests {
         for part in ["`load`", "`place`", "netlist"] {
             assert!(d.message.contains(part), "{part}: {}", d.message);
         }
+    }
+
+    #[test]
+    fn disabled_provider_is_blamed_only_if_its_fact_would_survive() {
+        // `drop` removes the netlist that disabled `load` would have provided, so enabling
+        // `load` would not help: the plain missing-fact error applies.
+        let t = [
+            step("load", "t.load", "enabled = false"),
+            step("drop", "t.drop", ""),
+            step("place", "t.place", ""),
+        ]
+        .concat();
+        let d = err(&t);
+        assert_eq!(d.code.as_str(), "APP0701");
+        assert_eq!(d.step.as_deref(), Some("place"));
+        // An enabled step that provides the fact again after `drop` makes the disabled
+        // provider irrelevant too, but a disabled provider after `drop` is blamed.
+        let t = [
+            step("drop", "t.drop", ""),
+            step("load", "t.load", "enabled = false"),
+            step("place", "t.place", ""),
+        ]
+        .concat();
+        let d = err(&t);
+        assert_eq!(d.code.as_str(), "APP0702");
+        assert!(d.message.contains("`load`"), "{}", d.message);
+    }
+
+    #[test]
+    fn another_branch_hint_excludes_descendants() {
+        // `load` provides the netlist, but it runs after `place` and builds on it.
+        let t = [step("place", "t.place", ""), step("load", "t.load", "")].concat();
+        let d = err(&t);
+        assert_eq!(d.code.as_str(), "APP0701");
+        assert!(!d.message.contains("another branch"), "{}", d.message);
     }
 
     #[test]
