@@ -6,16 +6,23 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use sc_core::geom::Dbu;
 
 /// A declared fixed-point scale of `frac_bits` fractional bits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FixedScale {
     frac_bits: u32,
+    /// `2^frac_bits`, exact in `f64` up to `2^62`.
+    scale: f64,
 }
 
 impl FixedScale {
     /// The scale `2^frac_bits`. `None` above 62 bits.
     #[must_use]
     pub fn new(frac_bits: u32) -> Option<FixedScale> {
-        (frac_bits <= 62).then_some(FixedScale { frac_bits })
+        if frac_bits > 62 {
+            return None;
+        }
+        #[allow(clippy::cast_precision_loss, reason = "a power of two is exact in f64")]
+        let scale = (1_u64 << frac_bits) as f64;
+        Some(FixedScale { frac_bits, scale })
     }
 
     /// Number of fractional bits.
@@ -28,7 +35,7 @@ impl FixedScale {
     /// value outside the `i64` range.
     #[must_use]
     pub fn to_fixed(self, x: f64) -> Option<i64> {
-        let scaled = (x * 2.0_f64.powi(i32::try_from(self.frac_bits).ok()?)).round_ties_even();
+        let scaled = (x * self.scale).round_ties_even();
         // -2^63 is exact in f64; 2^63 is the first value above the i64 range.
         if scaled.is_finite()
             && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&scaled)
@@ -48,7 +55,7 @@ impl FixedScale {
             reason = "fixed point to float is lossy by design"
         )]
         let f = v as f64;
-        f / 2.0_f64.powi(i32::try_from(self.frac_bits).unwrap_or(62))
+        f / self.scale
     }
 }
 
@@ -111,6 +118,13 @@ mod tests {
 
     fn sc(n: u32) -> FixedScale {
         FixedScale::new(n).unwrap()
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "fixed-point overflow")]
+    fn fixed_add_overflow_asserts_in_debug() {
+        let _ = fixed_add(i64::MAX, 1);
     }
 
     #[test]
