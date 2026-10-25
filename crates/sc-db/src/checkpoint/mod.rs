@@ -13,6 +13,9 @@ pub mod reader;
 pub mod sections;
 pub mod writer;
 
+#[cfg(test)]
+mod resume_tests;
+
 pub use error::CheckpointError;
 pub use format::{
     ALIGN, CHUNK_ROWS, ElemKind, FieldDoc, HEADER_FIELDS, HEADER_LEN, Header, MAGIC,
@@ -20,3 +23,4 @@ pub use format::{
 };
 pub use hash::{CheckpointHash, Digest, StepKey};
 pub use reader::{Reader, read, read_owned};
+pub use writer::write;
