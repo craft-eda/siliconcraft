@@ -3,3 +3,4 @@
 pub mod command;
 pub mod diag;
 pub mod knob;
+pub mod knob_macro;

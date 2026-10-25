@@ -1,0 +1,207 @@
+//! Tests for the `knobs!` macro.
+#![allow(clippy::unwrap_used)]
+
+use std::collections::BTreeMap;
+
+use sc_api::command::{Stability, valid_id};
+use sc_api::diag::Code;
+use sc_api::knob::{KnobClass, KnobType, KnobValue, KnobValues, Knobs, Provenance};
+
+sc_api::knobs! {
+    /// Demo knobs.
+    pub struct DemoKnobs in "demo" {
+        /// Target density.
+        density: f64 = 0.7, range(0.0, 1.0), literature("Lu et al., TODAES 2015"), stable, semantic;
+        /// Worker threads.
+        threads: i64 = 0, range(0, 64), proposed, experimental, non_semantic;
+        /// Mode.
+        mode: String = "fast", one_of("fast", "exact"), measured("ispd2005"), stable, semantic;
+        /// Faster, not deterministic.
+        racy: bool = false, any, proposed, experimental, opt_out;
+    }
+}
+
+sc_api::knobs! {
+    /// Odd knobs.
+    pub struct OddKnobs in "odd" {
+        /// A bool with a range, which is unsupported.
+        flag: bool = false, range(0, 1), proposed, experimental, semantic;
+        /// Any float.
+        wide: f64 = 0.0, any, proposed, experimental, semantic;
+        /// Per-code levels.
+        levels: BTreeMap<String, String> = BTreeMap::new(), one_of("deny", "warn"), proposed, experimental, semantic;
+        /// Any int.
+        count: i64 = -3, any, proposed, stable, non_semantic;
+    }
+}
+
+fn def(name: &str) -> sc_api::knob::KnobDef {
+    DemoKnobs::defs()
+        .into_iter()
+        .find(|d| d.name == name)
+        .unwrap()
+}
+
+#[test]
+fn defs_in_order() {
+    let names: Vec<String> = DemoKnobs::defs().into_iter().map(|d| d.name).collect();
+    assert_eq!(
+        names,
+        ["demo.density", "demo.threads", "demo.mode", "demo.racy"]
+    );
+    assert!(names.iter().all(|n| valid_id(n)));
+}
+
+#[test]
+fn density_def() {
+    let d = def("demo.density");
+    assert_eq!(d.ty, KnobType::Float { min: 0.0, max: 1.0 });
+    assert_eq!(d.default, KnobValue::Float(0.7));
+    assert_eq!(d.class, KnobClass::Semantic);
+    assert_eq!(d.doc, "Target density.");
+    assert_eq!(
+        d.provenance,
+        Provenance::Literature("Lu et al., TODAES 2015".into())
+    );
+    assert_eq!(d.stability, Stability::Stable);
+}
+
+#[test]
+fn threads_def() {
+    let d = def("demo.threads");
+    assert_eq!(d.ty, KnobType::Int { min: 0, max: 64 });
+    assert_eq!(d.default, KnobValue::Int(0));
+    assert_eq!(d.class, KnobClass::NonSemantic);
+    assert_eq!(d.provenance, Provenance::Proposed);
+    assert_eq!(d.stability, Stability::Experimental);
+}
+
+#[test]
+fn mode_is_choice() {
+    let d = def("demo.mode");
+    assert_eq!(
+        d.ty,
+        KnobType::Choice {
+            values: vec!["fast".into(), "exact".into()]
+        }
+    );
+    assert_eq!(d.default, KnobValue::Str("fast".into()));
+    assert_eq!(d.provenance, Provenance::Measured("ispd2005".into()));
+}
+
+#[test]
+fn racy_is_opt_out() {
+    let d = def("demo.racy");
+    assert_eq!(d.class, KnobClass::OptOut);
+    assert_eq!(d.ty, KnobType::Bool);
+    assert_eq!(d.default, KnobValue::Bool(false));
+}
+
+#[test]
+fn map_knob_is_map() {
+    let d = OddKnobs::defs()
+        .into_iter()
+        .find(|d| d.name == "odd.levels")
+        .unwrap();
+    assert_eq!(
+        d.ty,
+        KnobType::Map {
+            values: vec!["deny".into(), "warn".into()]
+        }
+    );
+    assert!(d.check(&d.default).is_ok());
+    let k = OddKnobs::default();
+    assert!(k.levels.is_empty());
+}
+
+#[test]
+fn default_struct() {
+    let k = DemoKnobs::default();
+    assert!((k.density - 0.7).abs() < f64::EPSILON);
+    assert_eq!(k.threads, 0);
+    assert_eq!(k.mode, "fast");
+    assert!(!k.racy);
+}
+
+#[test]
+fn from_values_reads() {
+    let mut v = KnobValues::new();
+    for d in DemoKnobs::defs() {
+        v.insert(d.name, d.default);
+    }
+    v.insert("demo.density".into(), KnobValue::Float(0.5));
+    let k = DemoKnobs::from_values(&v).unwrap();
+    assert!((k.density - 0.5).abs() < f64::EPSILON);
+    assert_eq!(k.mode, "fast");
+}
+
+#[test]
+fn from_values_missing() {
+    let e = DemoKnobs::from_values(&KnobValues::new()).unwrap_err();
+    assert_eq!(e.code, Code::new("API0003"));
+}
+
+#[test]
+fn from_values_wrong_type() {
+    let mut v = KnobValues::new();
+    for d in DemoKnobs::defs() {
+        v.insert(d.name, d.default);
+    }
+    v.insert("demo.threads".into(), KnobValue::Str("x".into()));
+    let e = DemoKnobs::from_values(&v).unwrap_err();
+    assert_eq!(e.code, Code::new("API0003"));
+    assert!(e.message.contains("demo.threads"));
+}
+
+#[test]
+fn defaults_pass_check() {
+    for d in DemoKnobs::defs().into_iter().chain(OddKnobs::defs()) {
+        if d.name == "odd.flag" {
+            continue;
+        }
+        assert!(d.check(&d.default).is_ok(), "{}", d.name);
+    }
+}
+
+#[test]
+fn unsupported_pair_default_fails_check() {
+    let d = OddKnobs::defs()
+        .into_iter()
+        .find(|d| d.name == "odd.flag")
+        .unwrap();
+    assert_eq!(d.ty, KnobType::Choice { values: vec![] });
+    assert_eq!(d.check(&d.default).unwrap_err().code, Code::new("API0004"));
+}
+
+#[test]
+fn any_float_is_finite() {
+    let d = OddKnobs::defs()
+        .into_iter()
+        .find(|d| d.name == "odd.wide")
+        .unwrap();
+    assert_eq!(
+        d.ty,
+        KnobType::Float {
+            min: f64::MIN,
+            max: f64::MAX
+        }
+    );
+    let json = serde_json::to_string(&d).unwrap();
+    assert!(!json.contains("null"), "{json}");
+}
+
+#[test]
+fn any_int_spans_i64() {
+    let d = OddKnobs::defs()
+        .into_iter()
+        .find(|d| d.name == "odd.count")
+        .unwrap();
+    assert_eq!(
+        d.ty,
+        KnobType::Int {
+            min: i64::MIN,
+            max: i64::MAX
+        }
+    );
+    assert_eq!(d.default, KnobValue::Int(-3));
+}

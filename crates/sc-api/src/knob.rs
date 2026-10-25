@@ -252,7 +252,7 @@ impl KnobValues {
     }
 }
 
-/// A typed set of knobs.
+/// A typed set of knobs. The `knobs!` macro declares one.
 pub trait Knobs: Sized {
     /// The definitions of all knobs of this set.
     fn defs() -> Vec<KnobDef>;
