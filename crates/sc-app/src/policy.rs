@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::{Diagnostic, Severity};
+use sc_api::diag::{Code, Diagnostic, Severity};
 use sc_api::knob::{KnobValue, KnobValues};
 
 use crate::codes;
@@ -41,7 +41,7 @@ pub struct Policy {
 /// always hold all `diag.*` knobs, checked against their definitions, so this is a bug.
 fn malformed(name: &str, why: &str) -> Diagnostic {
     Diagnostic::error(
-        codes::KNOB_VALUE,
+        Code::new("API0003"),
         format!("knob `{name}` {why}; this is a bug in the resolved knobs"),
     )
 }
@@ -50,7 +50,7 @@ impl Policy {
     /// Reads the policy from `diag.policy` and `diag.deny_warnings` in `v`.
     ///
     /// # Errors
-    /// `APP0401` if a key of `diag.policy` is not a registered diagnostic code. `APP0203`
+    /// `APP0401` if a key of `diag.policy` is not a registered diagnostic code. `API0003`
     /// if `diag.policy` or `diag.deny_warnings` is missing or has the wrong form, which
     /// is a bug: resolved knobs hold both, checked.
     pub fn from_knobs(v: &KnobValues, reg: &Registry) -> Result<Policy, Diagnostic> {
@@ -182,19 +182,19 @@ mod tests {
     fn policy_malformed_knobs() {
         let reg = reg();
         let d = Policy::from_knobs(&KnobValues::new(), &reg).unwrap_err();
-        assert_eq!(d.code.as_str(), "APP0203");
+        assert_eq!(d.code.as_str(), "API0003");
         let mut v = KnobValues::new();
         v.insert("diag.policy".into(), KnobValue::Bool(true));
         v.insert("diag.deny_warnings".into(), KnobValue::Bool(false));
         assert_eq!(
             Policy::from_knobs(&v, &reg).unwrap_err().code.as_str(),
-            "APP0203"
+            "API0003"
         );
         v.insert("diag.policy".into(), KnobValue::Map(BTreeMap::new()));
         v.insert("diag.deny_warnings".into(), KnobValue::Int(1));
         assert_eq!(
             Policy::from_knobs(&v, &reg).unwrap_err().code.as_str(),
-            "APP0203"
+            "API0003"
         );
     }
 
