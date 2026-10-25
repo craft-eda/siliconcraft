@@ -30,12 +30,31 @@ pub struct Construct {
     pub note: &'static str,
 }
 
-/// Finds the row for `name` inside `context`.
+/// Builds a construct table. Each line is `Kind("context", "note"; "name", ...);` where `Kind`
+/// is a [`Support`] variant; all names on the line share the context and the note.
+macro_rules! construct_table {
+    ($($kind:ident($ctx:expr, $note:expr; $($name:expr),+ $(,)?));+ $(;)?) => {
+        &[$($(Construct {
+            context: $ctx,
+            name: $name,
+            support: Support::$kind,
+            note: $note,
+        }),+),+]
+    };
+}
+pub(crate) use construct_table;
+
+/// Finds the row for `name` inside `context`. A row name that ends in `*` matches every name
+/// with that prefix.
 #[must_use]
 pub fn lookup<'t>(table: &'t [Construct], context: &str, name: &str) -> Option<&'t Construct> {
-    table
-        .iter()
-        .find(|c| c.context == context && c.name == name)
+    table.iter().find(|c| {
+        c.context == context
+            && match c.name.strip_suffix('*') {
+                Some(prefix) => name.starts_with(prefix),
+                None => c.name == name,
+            }
+    })
 }
 
 struct Entry {
@@ -66,7 +85,14 @@ impl Tally {
 
     /// Records one ignored construct (a note). `note` says what is lost; the first note of a
     /// pair is kept and appended to the message.
-    pub fn ignored(&mut self, code: Code, context: &str, name: &str, span: Span, note: &'static str) {
+    pub fn ignored(
+        &mut self,
+        code: Code,
+        context: &str,
+        name: &str,
+        span: Span,
+        note: &'static str,
+    ) {
         self.record(code, context, name, span, note, Severity::Note);
     }
 

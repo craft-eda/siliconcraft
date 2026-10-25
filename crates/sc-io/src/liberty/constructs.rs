@@ -1,616 +1,462 @@
 //! The Liberty construct table: what the reader uses, drops and rejects.
+//!
+//! The table covers the Liberty User Guides and Reference Manual Suite 2017.06. A context is
+//! the enclosing group. Rows for groups the reader skips as a whole document what is inside
+//! them.
 
-use crate::coverage::{Construct, Support};
-
-const fn row(
-    context: &'static str,
-    name: &'static str,
-    support: Support,
-    note: &'static str,
-) -> Construct {
-    Construct {
-        context,
-        name,
-        support,
-        note,
-    }
-}
+use crate::coverage::{Construct, Support, construct_table};
 
 /// Every construct the reader knows, by (context, name). A name ending in `*` matches any
 /// name with that prefix. Anything not listed is unknown (`LIB0006`).
-pub const CONSTRUCTS: &[Construct] = &[
-    row("library", "time_unit", Support::Supported, ""),
-    row("library", "capacitive_load_unit", Support::Supported, ""),
-    row(
-        "library",
-        "delay_model",
-        Support::Supported,
-        "only `table_lookup` is supported",
-    ),
-    row("library", "lu_table_template", Support::Supported, ""),
-    row("library", "cell", Support::Supported, ""),
-    row("lu_table_template", "variable_1", Support::Supported, ""),
-    row("lu_table_template", "variable_2", Support::Supported, ""),
-    row("lu_table_template", "index_1", Support::Supported, ""),
-    row("lu_table_template", "index_2", Support::Supported, ""),
-    row("cell", "area", Support::Supported, ""),
-    row("cell", "cell_footprint", Support::Supported, ""),
-    row("cell", "dont_use", Support::Supported, ""),
-    row("cell", "pin", Support::Supported, ""),
-    row("cell", "pg_pin", Support::Supported, ""),
-    row("cell", "ff", Support::Supported, ""),
-    row("cell", "latch", Support::Supported, ""),
-    row("pg_pin", "pg_type", Support::Supported, ""),
-    row("ff", "clocked_on", Support::Supported, ""),
-    row("ff", "next_state", Support::Supported, ""),
-    row("ff", "clear", Support::Supported, ""),
-    row("ff", "preset", Support::Supported, ""),
-    row("latch", "enable", Support::Supported, ""),
-    row("latch", "data_in", Support::Supported, ""),
-    row("latch", "clear", Support::Supported, ""),
-    row("latch", "preset", Support::Supported, ""),
-    row("pin", "direction", Support::Supported, ""),
-    row("pin", "capacitance", Support::Supported, ""),
-    row("pin", "rise_capacitance", Support::Supported, ""),
-    row("pin", "fall_capacitance", Support::Supported, ""),
-    row("pin", "max_transition", Support::Supported, ""),
-    row("pin", "max_capacitance", Support::Supported, ""),
-    row("pin", "clock", Support::Supported, ""),
-    row("pin", "function", Support::Supported, ""),
-    row("pin", "three_state", Support::Supported, ""),
-    row("pin", "timing", Support::Supported, ""),
-    row("timing", "related_pin", Support::Supported, ""),
-    row("timing", "timing_type", Support::Supported, ""),
-    row("timing", "timing_sense", Support::Supported, ""),
-    row("timing", "when", Support::Supported, ""),
-    row("timing", "cell_rise", Support::Supported, ""),
-    row("timing", "cell_fall", Support::Supported, ""),
-    row("timing", "rise_transition", Support::Supported, ""),
-    row("timing", "fall_transition", Support::Supported, ""),
-    row("timing", "rise_constraint", Support::Supported, ""),
-    row("timing", "fall_constraint", Support::Supported, ""),
-    row("table", "values", Support::Supported, ""),
-    row("table", "index_1", Support::Supported, ""),
-    row("table", "index_2", Support::Supported, ""),
-    row("library", "include_file", Support::Error, "not supported"),
-    row(
-        "cell",
-        "bus",
-        Support::Error,
-        "bus and bundle pins are not supported",
-    ),
-    row(
-        "cell",
-        "bundle",
-        Support::Error,
-        "bus and bundle pins are not supported",
-    ),
-    row(
-        "table",
-        "index_3",
-        Support::Error,
-        "three-dimensional tables are not supported",
-    ),
-    row(
-        "library",
-        "technology",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "define",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "voltage_unit",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "current_unit",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "leakage_power_unit",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "pulling_resistance_unit",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "driver_model",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "min_pulse_width_mode",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "switching_power_split_model",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "revision",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "operating_conditions",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "default_operating_conditions",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "wire_load",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "wire_load_selection",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "default_wire_load",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "default_wire_load_mode",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "power_lut_template",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "normalized_driver_waveform",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "library_features",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "in_place_swap_mode",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "nom_process",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "nom_temperature",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "nom_voltage",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "voltage_map",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "input_threshold_pct_rise",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "input_threshold_pct_fall",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "output_threshold_pct_rise",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "output_threshold_pct_fall",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "slew_lower_threshold_pct_rise",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "slew_lower_threshold_pct_fall",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "slew_upper_threshold_pct_rise",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "slew_upper_threshold_pct_fall",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "slew_derate_from_library",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "simulation",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "bus_naming_style",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "library",
-        "default_*",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "cell",
-        "statetable",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "cell",
-        "test_cell",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "cell",
-        "leakage_power",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "cell",
-        "cell_leakage_power",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "cell",
-        "is_level_shifter",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "cell",
-        "level_shifter_type",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "cell",
-        "is_isolation_cell",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "cell",
-        "always_on",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "cell",
-        "switch_cell_type",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "cell",
-        "dont_touch",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "cell",
-        "clock_gating_integrated_cell",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "cell",
-        "driver_waveform_rise",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "cell",
-        "driver_waveform_fall",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "cell",
-        "input_voltage_range",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "cell",
-        "output_voltage_range",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "pg_pin",
-        "voltage_name",
-        Support::Ignored,
-        "dropped; power and ground connections are not modelled",
-    ),
-    row(
-        "pg_pin",
-        "physical_connection",
-        Support::Ignored,
-        "dropped; power and ground connections are not modelled",
-    ),
-    row(
-        "pg_pin",
-        "direction",
-        Support::Ignored,
-        "dropped; power and ground connections are not modelled",
-    ),
-    row(
-        "pg_pin",
-        "related_bias_pin",
-        Support::Ignored,
-        "dropped; power and ground connections are not modelled",
-    ),
-    row(
-        "ff",
-        "clear_preset_var1",
-        Support::Ignored,
-        "dropped; the state when clear and preset are both active is not modelled",
-    ),
-    row(
-        "ff",
-        "clear_preset_var2",
-        Support::Ignored,
-        "dropped; the state when clear and preset are both active is not modelled",
-    ),
-    row(
-        "pin",
-        "internal_power",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "pin",
-        "related_power_pin",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "pin",
-        "related_ground_pin",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "pin",
-        "related_bias_pin",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "pin",
-        "power_down_function",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "pin",
-        "signal_type",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "pin",
-        "nextstate_type",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "pin",
-        "input_signal_level",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "pin",
-        "isolation_cell_data_pin",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "pin",
-        "isolation_cell_enable_pin",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "pin",
-        "level_shifter_data_pin",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "pin",
-        "fanout_load",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "pin",
-        "max_fanout",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "pin",
-        "min_capacitance",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "pin",
-        "always_on",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "pin",
-        "internal_node",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "pin",
-        "state_function",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "pin",
-        "clock_gate_clock_pin",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "pin",
-        "clock_gate_enable_pin",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "pin",
-        "clock_gate_out_pin",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "pin",
-        "clock_gate_test_pin",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "timing",
-        "sdf_cond",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "timing",
-        "sim_opt",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "timing",
-        "violation_delay_degrade_pct",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "timing",
-        "related_output_pin",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "timing",
-        "output_current_rise",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "timing",
-        "output_current_fall",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-    row(
-        "timing",
-        "receiver_capacitance",
-        Support::Ignored,
-        "dropped; the compiled library does not use it",
-    ),
-];
+pub const CONSTRUCTS: &[Construct] = construct_table! {
+    Supported("library", ""; "time_unit", "capacitive_load_unit", "lu_table_template", "cell");
+    Supported("library", "only `table_lookup` is supported"; "delay_model");
+    Supported("lu_table_template", ""; "variable_1", "variable_2", "index_1", "index_2");
+    Supported("cell", ""; "area", "cell_footprint", "dont_use", "pin", "pg_pin", "ff", "latch");
+    Supported("pg_pin", ""; "pg_type");
+    Supported("ff", ""; "clocked_on", "next_state", "clear", "preset");
+    Supported("latch", ""; "enable", "data_in", "clear", "preset");
+    Supported("pin", ""; "direction", "capacitance", "rise_capacitance", "fall_capacitance",
+        "max_transition", "max_capacitance", "clock", "function", "three_state", "timing");
+    Supported("timing", ""; "related_pin", "timing_type", "timing_sense", "when", "cell_rise",
+        "cell_fall", "rise_transition", "fall_transition", "rise_constraint",
+        "fall_constraint");
+    Supported("table", ""; "values", "index_1", "index_2");
+    Error("library", "include files are not supported"; "include_file");
+    Error("cell", "bus and bundle pins are not supported"; "bus", "bundle");
+    Error("table", "three-dimensional tables are not supported"; "index_3");
+    Ignored("library", "library setting lost"; "technology", "define",
+        "pulling_resistance_unit", "driver_model", "min_pulse_width_mode", "revision",
+        "normalized_driver_waveform", "library_features", "in_place_swap_mode", "simulation",
+        "bus_naming_style", "default_*", "comment", "date", "distance_unit",
+        "dist_conversion_factor", "critical_area_lut_template", "base_curves",
+        "compact_lut_template", "fall_net_delay", "fall_transition_degradation", "fpga_isd",
+        "maxcap_lut_template", "maxtrans_lut_template", "part", "speed_grade", "rise_net_delay",
+        "rise_transition_degradation", "sensitization", "type", "user_parameters", "is_soi",
+        "k_temp_cell_rise", "k_temp_cell_fall", "k_temp_fall_propagation",
+        "k_temp_fall_transition", "k_temp_pin_cap", "k_temp_rise_propagation",
+        "k_temp_rise_transition", "k_volt_cell_fall", "k_volt_cell_rise",
+        "k_volt_fall_propagation", "k_volt_fall_transition", "k_volt_pin_cap",
+        "k_volt_rise_propagation", "k_volt_rise_transition", "define_cell_area", "timing");
+    Ignored("library", "operating point data lost"; "voltage_unit", "operating_conditions",
+        "default_operating_conditions", "nom_process", "nom_temperature", "nom_voltage",
+        "voltage_map", "input_voltage", "output_voltage", "voltage_state_range_list",
+        "k_process_cell_fall", "k_process_cell_rise", "k_process_fall_propagation",
+        "k_process_fall_transition", "k_process_pin_cap", "k_process_rise_propagation",
+        "k_process_rise_transition");
+    Ignored("library", "current model lost"; "current_unit", "output_current_template");
+    Ignored("library", "power data lost"; "leakage_power_unit", "switching_power_split_model",
+        "power_lut_template", "pg_current_template", "power_model");
+    Ignored("library", "wire load data lost"; "wire_load", "wire_load_selection",
+        "default_wire_load", "default_wire_load_mode", "wire_load_table", "k_process_wire_cap",
+        "k_temp_rise_wire_resistance", "k_temp_wire_cap", "k_volt_wire_cap");
+    Ignored("library", "threshold setting lost"; "input_threshold_pct_rise",
+        "input_threshold_pct_fall", "output_threshold_pct_rise", "output_threshold_pct_fall",
+        "slew_lower_threshold_pct_rise", "slew_lower_threshold_pct_fall",
+        "slew_upper_threshold_pct_rise", "slew_upper_threshold_pct_fall");
+    Ignored("library", "variation data lost"; "slew_derate_from_library", "ocv_table_template",
+        "ocv_derate", "ocv_arc_depth");
+    Ignored("cell", "cell attribute lost"; "statetable", "is_level_shifter",
+        "level_shifter_type", "is_isolation_cell", "always_on", "switch_cell_type",
+        "dont_touch", "clock_gating_integrated_cell", "driver_waveform_rise",
+        "driver_waveform_fall", "antenna_diode_type", "auxiliary_pad_cell", "base_name",
+        "bus_naming_style", "contention_condition", "dont_fault", "driver_type",
+        "driver_waveform", "fpga_cell_type", "fpga_isd", "interface_timing", "io_type",
+        "is_pad", "is_pll_cell", "is_clock_gating_cell", "is_clock_isolation_cell", "is_soi",
+        "map_only", "pad_cell", "pad_type", "preferred", "retention_cell",
+        "sensitization_master", "single_bit_degenerate", "timing_model_type",
+        "use_for_size_only", "pin_equal", "pin_name_map", "critical_area_table",
+        "clear_condition", "clock_condition", "ff_bank", "latch_bank", "fpga_condition",
+        "fpga_condition_value", "generated_clock", "intrinsic_parasitic",
+        "intrinsic_capacitance", "lut_values", "intrinsic_resistance", "lut", "mode_definition",
+        "preset_condition", "retention_condition", "type");
+    Ignored("cell", "test data lost"; "test_cell");
+    Ignored("cell", "power data lost"; "leakage_power", "cell_leakage_power", "power_cell_type",
+        "power_gating_cell", "dynamic_current", "leakage_current", "pg_setting_definition");
+    Ignored("cell", "operating point data lost"; "input_voltage_range", "output_voltage_range");
+    Ignored("pg_pin", "power and ground connections lost"; "voltage_name",
+        "physical_connection", "direction", "related_bias_pin");
+    Ignored("ff", "state when clear and preset are both active lost"; "clear_preset_var1",
+        "clear_preset_var2");
+    Ignored("pin", "power data lost"; "internal_power", "related_power_pin",
+        "power_down_function", "alive_during_power_up", "antenna_diode_related_power_pins",
+        "permit_power_down", "alive_during_partial_power_down", "pg_function",
+        "power_gating_pin");
+    Ignored("pin", "pin attribute lost"; "related_ground_pin", "related_bias_pin",
+        "signal_type", "nextstate_type", "input_signal_level", "isolation_cell_data_pin",
+        "isolation_cell_enable_pin", "level_shifter_data_pin", "fanout_load", "max_fanout",
+        "min_capacitance", "always_on", "internal_node", "state_function",
+        "clock_gate_clock_pin", "clock_gate_enable_pin", "clock_gate_out_pin",
+        "antenna_diode_related_ground_pins", "antenna_diode_type", "bit_width",
+        "clamp_0_function", "clamp_1_function", "clamp_z_function", "clamp_latch_function",
+        "clock_gate_obs_pin", "clock_isolation_cell_clock_pin", "complementary_pin",
+        "connection_class", "data_in_type", "dont_fault", "driver_type", "driver_waveform",
+        "fault_model", "has_builtin_pad", "has_pass_gate", "hysteresis",
+        "illegal_clamp_condition", "input_map", "inverted_output", "is_analog", "is_pad",
+        "is_pll_reference_pin", "is_pll_feedback_pin", "is_pll_output_pin", "is_unbuffered",
+        "is_isolated", "isolation_enable_condition", "level_shifter_enable_pin", "map_to_logic",
+        "min_fanout", "min_period", "min_pulse_width_high", "min_pulse_width_low",
+        "multicell_pad_pin", "output_signal_level", "output_signal_level_high",
+        "output_signal_level_low", "pin_func_type", "prefer_tied", "primary_output",
+        "pulling_resistance", "pulse_clock", "restore_action", "restore_condition",
+        "restore_edge_type", "save_action", "save_condition", "std_cell_main_rail",
+        "switch_function", "switch_pin", "x_function", "fall_capacitance_range",
+        "retention_pin", "rise_capacitance_range", "input_ccb", "output_ccb", "max_cap",
+        "max_trans", "min_pulse_width", "minimum_period", "cell_degradation", "cell_fall",
+        "cell_rise", "fall_constraint", "fall_propagation", "fall_transition", "retaining_fall",
+        "retaining_rise", "rise_constraint", "rise_propagation", "rise_transition", "tlatch");
+    Ignored("pin", "test data lost"; "clock_gate_test_pin", "test_output_only");
+    Ignored("timing", "timing attribute lost"; "sdf_cond", "sim_opt",
+        "violation_delay_degrade_pct", "related_output_pin", "clock_gating_flag",
+        "default_timing", "fpga_arc_condition", "interdependence_id",
+        "output_signal_level_high", "output_signal_level_low", "sdf_cond_end", "sdf_cond_start",
+        "sdf_edges", "active_input_ccb", "active_output_ccb", "function", "mode",
+        "pin_name_map", "propagating_ccb", "reference_input", "wave_rise", "wave_fall",
+        "wave_rise_time_interval", "wave_fall_time_interval", "cell_degradation",
+        "fall_propagation", "sensitization_master", "when_end", "when_start");
+    Ignored("timing", "current model lost"; "output_current_rise", "output_current_fall");
+    Ignored("timing", "noise model lost"; "receiver_capacitance");
+    Ignored("library", "physical data lost"; "device_layer", "poly_layer", "routing_layer",
+        "cont_layer");
+    Ignored("critical_area_lut_template", "electromigration data lost";
+        "em_temp_degradation_factor");
+    Ignored("critical_area_lut_template", "threshold setting lost"; "input_threshold_pct_fall",
+        "input_threshold_pct_rise", "output_threshold_pct_fall", "output_threshold_pct_rise",
+        "slew_lower_threshold_pct_fall", "slew_lower_threshold_pct_rise",
+        "slew_upper_threshold_pct_fall", "slew_upper_threshold_pct_rise");
+    Ignored("critical_area_lut_template", "data of a dropped group lost"; "is_soi",
+        "pulling_resistance_unit", "revision", "time_unit", "capacitive_load_unit",
+        "default_part", "define", "define_cell_area", "define_group", "technology");
+    Ignored("critical_area_lut_template", "power data lost"; "leakage_power_unit",
+        "power_model");
+    Ignored("critical_area_lut_template", "operating point data lost"; "nom_process",
+        "nom_temperature", "nom_voltage", "voltage_unit", "voltage_map");
+    Ignored("critical_area_lut_template", "variation data lost"; "slew_derate_from_library");
+    Ignored("critical_area_lut_template", "noise model lost";
+        "receiver_capacitance_fall_threshold_pct", "receiver_capacitance_rise_threshold_pct");
+    Ignored("base_curves", "data of a dropped group lost"; "base_curve_type", "curve_x",
+        "curve_y");
+    Ignored("compact_lut_template", "data of a dropped group lost"; "base_curves_group",
+        "variable_1", "variable_2", "variable_3", "index_1", "index_2", "index_3");
+    Ignored("library", "characterization setting lost"; "char_config");
+    Ignored("char_config", "power data lost"; "internal_power_calculation");
+    Ignored("char_config", "data of a dropped group lost";
+        "three_state_disable_measurement_method", "three_state_disable_monitor_node",
+        "three_state_cap_add_to_load_index", "driver_waveform", "driver_waveform_rise",
+        "driver_waveform_fall", "input_stimulus_transition", "input_stimulus_interval",
+        "unrelated_output_net_capacitance", "default_value_selection_method",
+        "default_value_selection_method_rise", "default_value_selection_method_fall",
+        "merge_tolerance_abs", "merge_tolerance_rel", "merge_selection", "pin",
+        "base_curves_group", "values");
+    Ignored("char_config", "current model lost"; "three_state_disable_current_threshold_abs",
+        "three_state_disable_current_threshold_rel", "ccs_timing_segment_voltage_tolerance_rel",
+        "ccs_timing_delay_tolerance_rel", "ccs_timing_voltage_margin_tolerance_rel");
+    Ignored("char_config", "noise model lost";
+        "receiver_capacitance1_voltage_lower_threshold_pct_rise",
+        "receiver_capacitance1_voltage_upper_threshold_pct_rise",
+        "receiver_capacitance1_voltage_lower_threshold_pct_fall",
+        "receiver_capacitance1_voltage_upper_threshold_pct_fall",
+        "receiver_capacitance2_voltage_lower_threshold_pct_rise",
+        "receiver_capacitance2_voltage_upper_threshold_pct_rise",
+        "receiver_capacitance2_voltage_lower_threshold_pct_fall",
+        "receiver_capacitance2_voltage_upper_threshold_pct_fall");
+    Ignored("char_config", "threshold setting lost";
+        "capacitance_voltage_lower_threshold_pct_rise",
+        "capacitance_voltage_lower_threshold_pct_fall",
+        "capacitance_voltage_upper_threshold_pct_rise",
+        "capacitance_voltage_upper_threshold_pct_fall");
+    Ignored("library", "noise model lost"; "dc_current_template",
+        "receiver_capacitance_rise_threshold_pct", "receiver_capacitance_fall_threshold_pct");
+    Ignored("dc_current_template", "data of a dropped group lost"; "variable_1", "variable_2",
+        "variable_3", "index_1", "index_2", "index_3");
+    Ignored("library", "electromigration data lost"; "em_lut_template",
+        "em_temp_degradation_factor");
+    Ignored("em_lut_template", "data of a dropped group lost"; "variable_1", "variable_2",
+        "variable_3", "index_1", "index_2");
+    Ignored("fall_net_delay", "data of a dropped group lost"; "index_1", "index_2", "values");
+    Ignored("fall_transition_degradation", "data of a dropped group lost"; "index_1", "index_2",
+        "values");
+    Ignored("fpga_isd", "data of a dropped group lost"; "drive", "io_type");
+    Ignored("fpga_isd", "threshold setting lost"; "slew");
+    Ignored("lu_table_template", "template attribute lost"; "variable_3", "index_3");
+    Ignored("maxcap_lut_template", "data of a dropped group lost"; "variable_1", "variable_2",
+        "index_1", "index_2");
+    Ignored("maxtrans_lut_template", "data of a dropped group lost"; "variable_1", "variable_2",
+        "index_1", "index_2");
+    Ignored("normalized_driver_waveform", "data of a dropped group lost";
+        "driver_waveform_name", "index_1", "index_2", "values");
+    Ignored("operating_conditions", "data of a dropped group lost"; "calc_mode", "parameteri",
+        "tree_type");
+    Ignored("operating_conditions", "operating point data lost"; "process", "process_label",
+        "temperature", "voltage");
+    Ignored("output_current_template", "data of a dropped group lost"; "variable_1",
+        "variable_2", "variable_3", "index_1", "index_2", "index_3", "index3");
+    Ignored("part", "data of a dropped group lost"; "default_step_level", "fpga_isd",
+        "num_blockrams", "num_cols", "num_ffs", "num_luts", "num_rows", "pin_count",
+        "max_count", "valid_speed_grade", "valid_step_level", "speed_grade",
+        "valid_step_levels");
+    Ignored("speed_grade", "data of a dropped group lost"; "fpga_isd", "step_level");
+    Ignored("pg_current_template", "data of a dropped group lost"; "variable_1", "variable_2",
+        "variable_3", "variable_4", "index_1", "index_2", "index_3", "index_4");
+    Ignored("power_lut_template", "data of a dropped group lost"; "variable_1", "variable_2",
+        "variable_3", "index_1", "index_2", "index_3", "domain");
+    Ignored("rise_net_delay", "data of a dropped group lost"; "index_1");
+    Ignored("rise_transition_degradation", "data of a dropped group lost"; "index_1", "index_2",
+        "values");
+    Ignored("sensitization", "data of a dropped group lost"; "pin_names", "vector");
+    Ignored("type", "data of a dropped group lost"; "base_type", "bit_from", "bit_to",
+        "bit_width", "data_type", "downto");
+    Ignored("user_parameters", "data of a dropped group lost"; "parameteri");
+    Ignored("voltage_state_range_list", "operating point data lost"; "voltage_state_range");
+    Ignored("wire_load", "data of a dropped group lost"; "area", "capacitance", "resistance",
+        "slope", "fanout_length");
+    Ignored("wire_load_selection", "wire load data lost"; "wire_load_from_area");
+    Ignored("wire_load_table", "data of a dropped group lost"; "fanout_area",
+        "fanout_capacitance", "fanout_length", "fanout_resistance", "library");
+    Ignored("cell", "electromigration data lost"; "em_temp_degradation_factor");
+    Ignored("cell", "physical data lost"; "is_macro_cell", "pin_opposite", "resource_usage");
+    Ignored("cell", "threshold setting lost"; "slew_type", "threshold_voltage_group");
+    Ignored("critical_area_table", "data of a dropped group lost"; "defect_type", "index_1",
+        "values");
+    Ignored("critical_area_table", "physical data lost"; "related_layer");
+    Error("bundle", "bus and bundle pins are not supported"; "members", "capacitance",
+        "direction", "function");
+    Error("bus", "bus and bundle pins are not supported"; "pin", "bus_type", "scan_start_pin",
+        "scan_pin_inverted", "capacitance", "direction");
+    Ignored("cell", "characterization setting lost"; "char_config");
+    Ignored("clear_condition", "data of a dropped group lost"; "input", "required_condition");
+    Ignored("clock_condition", "data of a dropped group lost"; "clocked_on", "clocked_on_also",
+        "required_condition", "required_condition_also", "hold_state", "hold_state_also");
+    Ignored("dynamic_current", "data of a dropped group lost"; "related_inputs",
+        "related_outputs", "typical_capacitances", "when");
+    Ignored("dynamic_current", "power data lost"; "switching_group");
+    Ignored("switching_group", "power data lost"; "input_switching_condition",
+        "output_switching_condition", "min_input_switching_count", "max_input_switching_count",
+        "pg_current", "compact_ccs_power");
+    Ignored("pg_current", "data of a dropped group lost"; "vector", "value");
+    Ignored("compact_ccs_power", "data of a dropped group lost"; "base_curves_group",
+        "index_output", "index_1", "index_2", "index_3", "index_4", "values");
+    Ignored("vector", "data of a dropped group lost"; "index_1", "index_2", "index_3",
+        "index_4", "index_output", "reference_time", "values");
+    Ignored("ff", "flip-flop attribute lost"; "clocked_on_also");
+    Ignored("ff_bank", "data of a dropped group lost"; "clocked_on", "next_state", "clear",
+        "preset", "clear_preset_var1", "clear_preset_var2", "clocked_on_also");
+    Ignored("fpga_condition", "data of a dropped group lost"; "fpga_condition_value");
+    Ignored("fpga_condition_value", "data of a dropped group lost"; "fpga_arc_condition");
+    Ignored("generated_clock", "data of a dropped group lost"; "clock_pin", "master_pin",
+        "divided_by", "multiplied_by", "invert", "duty_cycle", "edges", "shifts");
+    Ignored("intrinsic_parasitic", "data of a dropped group lost"; "when", "mode",
+        "intrinsic_capacitance", "intrinsic_resistance", "total_capacitance");
+    Ignored("intrinsic_parasitic", "power data lost"; "reference_pg_pin");
+    Ignored("intrinsic_capacitance", "data of a dropped group lost"; "value", "lut_values");
+    Ignored("intrinsic_capacitance", "power data lost"; "reference_pg_pin");
+    Ignored("intrinsic_resistance", "data of a dropped group lost"; "related_output",
+        "lut_values", "value");
+    Ignored("intrinsic_resistance", "power data lost"; "reference_pg_pin");
+    Ignored("latch", "latch attribute lost"; "clear_preset_var1", "clear_preset_var2",
+        "enable_also");
+    Ignored("latch_bank", "data of a dropped group lost"; "enable", "enable_also", "data_in",
+        "clear", "preset", "clear_preset_var1", "clear_preset_var2");
+    Ignored("leakage_current", "data of a dropped group lost"; "when", "value", "mode");
+    Ignored("leakage_current", "power data lost"; "pg_current", "gate_leakage");
+    Ignored("gate_leakage", "data of a dropped group lost"; "input_low_value",
+        "input_high_value");
+    Ignored("leakage_power", "power data lost"; "power_level", "related_pg_pin");
+    Ignored("leakage_power", "data of a dropped group lost"; "when", "value", "mode");
+    Ignored("lut", "data of a dropped group lost"; "input_pins");
+    Ignored("mode_definition", "data of a dropped group lost"; "mode_value");
+    Ignored("mode_value", "data of a dropped group lost"; "when", "sdf_cond", "sdf");
+    Ignored("mode_value", "power data lost"; "pg_setting");
+    Ignored("pg_setting_definition", "power data lost"; "default_pg_setting",
+        "pg_setting_value", "pg_setting_transition");
+    Ignored("pg_setting_definition", "data of a dropped group lost";
+        "illegal_transition_if_undefined", "mode_definition");
+    Ignored("pg_setting_value", "power data lost"; "pg_pin_condition", "pg_setting_condition",
+        "pg_pin_active_state", "pg_setting_active_state");
+    Ignored("pg_setting_transition", "data of a dropped group lost"; "is_illegal",
+        "start_setting", "end_setting", "is_differential_level_shifter");
+    Ignored("pg_pin", "power data lost"; "user_pg_type");
+    Ignored("pg_pin", "power pin attribute lost"; "is_insulated", "tied_to",
+        "input_signal_level_low", "input_signal_level_high");
+    Ignored("preset_condition", "data of a dropped group lost"; "input", "required_condition");
+    Ignored("retention_condition", "power data lost"; "power_down_function");
+    Ignored("retention_condition", "data of a dropped group lost"; "required_condition");
+    Ignored("test_cell", "data of a dropped group lost"; "ff", "ff_bank", "latch", "latch_bank",
+        "pin", "statetable");
+    Ignored("test_cell.pin", "data of a dropped group lost"; "statetable");
+    Ignored("model", "data of a dropped group lost"; "cell_name", "short");
+    Ignored("pin", "current model lost"; "drive_current", "fall_current_slope_after_threshold",
+        "fall_current_slope_before_threshold", "pulling_current",
+        "rise_current_slope_after_threshold", "rise_current_slope_before_threshold",
+        "ccs_retain_rise", "ccs_retain_fall", "compact_ccs_retain_rise",
+        "compact_ccs_retain_fall", "compact_ccs_rise", "compact_ccs_fall",
+        "output_current_fall", "output_current_rise");
+    Ignored("pin", "threshold setting lost"; "fall_time_after_threshold",
+        "fall_time_before_threshold", "input_threshold_pct_fall", "input_threshold_pct_rise",
+        "rise_time_after_threshold", "rise_time_before_threshold", "slew_control",
+        "slew_lower_threshold_pct_fall", "slew_lower_threshold_pct_rise",
+        "slew_upper_threshold_pct_fall", "slew_upper_threshold_pct_rise", "retain_fall_slew",
+        "retain_rise_slew");
+    Ignored("pin", "operating point data lost"; "input_voltage", "output_voltage");
+    Ignored("pin", "noise model lost"; "ccsn_first_stage", "ccsn_last_stage",
+        "receiver_capacitance", "receiver_capacitance1_fall", "receiver_capacitance1_rise",
+        "receiver_capacitance2_fall", "receiver_capacitance2_rise", "receiver_capacitance_fall",
+        "receiver_capacitance_rise", "steady_state_resistance");
+    Ignored("ccsn_first_stage", "data of a dropped group lost"; "is_inverting", "is_needed",
+        "is_pass_gate", "stage_type", "when", "mode");
+    Ignored("ccsn_first_stage", "noise model lost"; "miller_cap_fall", "miller_cap_rise",
+        "dc_current", "propagated_noise_low", "propagated_noise_rise", "propagated_noise_high");
+    Ignored("ccsn_first_stage", "operating point data lost"; "output_voltage_fall",
+        "output_voltage_rise");
+    Ignored("output_voltage_fall", "data of a dropped group lost"; "index_1", "index_2");
+    Ignored("propagated_noise_high", "data of a dropped group lost"; "index_1", "index_2",
+        "index_3", "index_4", "values");
+    Ignored("pin", "characterization setting lost"; "char_config");
+    Ignored("pin", "electromigration data lost"; "electromigration");
+    Ignored("electromigration", "data of a dropped group lost"; "related_pin",
+        "related_bus_pins", "when", "index_1", "index_2", "values");
+    Ignored("electromigration", "electromigration data lost"; "em_max_toggle_rate");
+    Ignored("em_max_toggle_rate", "current model lost"; "current_type");
+    Ignored("em_max_toggle_rate", "data of a dropped group lost"; "index_1");
+    Ignored("input_ccb", "data of a dropped group lost"; "related_ccb_node");
+    Ignored("internal_power", "physical data lost"; "equal_or_opposite_output");
+    Ignored("internal_power", "data of a dropped group lost"; "falling_together_group",
+        "related_pin", "rising_together_group", "when", "mode", "domain");
+    Ignored("internal_power", "power data lost"; "power_level", "related_pg_pin",
+        "switching_interval", "switching_together_group", "fall_power", "power", "rise_power");
+    Ignored("fall_power", "data of a dropped group lost"; "index_1", "index_2", "index_3",
+        "values", "float");
+    Ignored("power", "data of a dropped group lost"; "index_1", "index_2", "index_3", "values",
+        "float");
+    Ignored("rise_power", "data of a dropped group lost"; "index_1", "index_2", "index_3",
+        "values", "float");
+    Ignored("min_pulse_width", "data of a dropped group lost"; "constraint_high",
+        "constraint_low", "when", "sdf_cond", "mode");
+    Ignored("minimum_period", "data of a dropped group lost"; "constraint", "when", "sdf_cond",
+        "mode");
+    Ignored("receiver_capacitance1_fall", "data of a dropped group lost"; "values", "timing");
+    Ignored("receiver_capacitance_fall", "data of a dropped group lost"; "segment", "values");
+    Ignored("receiver_capacitance_rise", "data of a dropped group lost"; "mode", "when");
+    Ignored("receiver_capacitance_rise", "characterization setting lost"; "char_when");
+    Ignored("timing", "characterization setting lost"; "char_config");
+    Ignored("timing", "variation data lost"; "ocv_sigma_cell_fall", "ocv_sigma_cell_rise",
+        "ocv_sigma_fall_constraint", "ocv_sigma_fall_transition", "ocv_sigma_rise_constraint",
+        "ocv_sigma_rise_transition", "ocv_sigma_retaining_fall", "ocv_sigma_retaining_rise",
+        "ocv_sigma_retain_fall_slew", "ocv_sigma_retain_rise_slew", "ocv_mean_shift_cell_rise",
+        "ocv_mean_shift_cell_fall", "ocv_mean_shift_rise_transition",
+        "ocv_mean_shift_fall_transition", "ocv_mean_shift_rise_constraint",
+        "ocv_mean_shift_fall_constraint", "ocv_mean_shift_retaining_rise",
+        "ocv_mean_shift_retaining_fall", "ocv_mean_shift_retain_rise_slew",
+        "ocv_mean_shift_retain_fall_slew", "ocv_skewness_cell_rise", "ocv_skewness_cell_fall",
+        "ocv_skewness_rise_transition", "ocv_skewness_fall_transition",
+        "ocv_skewness_rise_constraint", "ocv_skewness_fall_constraint");
+    Ignored("fall_propagation", "data of a dropped group lost"; "index_1", "index_2", "index_3",
+        "values");
+    Ignored("table", "table attribute lost"; "intermediate_values");
+    Ignored("pin", "variation data lost"; "ocv_sigma_cell_fall", "ocv_sigma_cell_rise",
+        "ocv_sigma_fall_constraint", "ocv_sigma_fall_transition", "ocv_sigma_rise_constraint",
+        "ocv_sigma_rise_transition", "ocv_sigma_retaining_fall", "ocv_sigma_retaining_rise",
+        "ocv_sigma_retain_fall_slew", "ocv_sigma_retain_rise_slew");
+    Ignored("ocv_sigma_cell_fall", "variation data lost"; "sigma_type");
+    Ignored("ocv_sigma_fall_transition", "variation data lost"; "sigma_type");
+    Ignored("output_current_fall", "data of a dropped group lost"; "vector");
+    Ignored("retaining_fall", "data of a dropped group lost"; "index_1", "index_2", "index_3",
+        "values");
+    Ignored("retaining_rise", "data of a dropped group lost"; "index_1", "index_2", "index_3",
+        "values");
+    Ignored("rise_propagation", "data of a dropped group lost"; "index_1", "index_2", "index_3",
+        "values", "fall_propagation");
+    Ignored("tlatch", "data of a dropped group lost"; "edge_type", "tdisable");
+    Ignored("max_trans", "data of a dropped group lost"; "min_transition");
+    Ignored("pg_setting_transition", "operating point data lost"; "ground_input_voltage_range",
+        "ground_output_voltage_range");
+    Ignored("dc_current", "data of a dropped group lost"; "related_switch_pin");
+    Ignored("dc_current", "power data lost"; "related_internal_pg_pin");
+    Ignored("compact_lut_template", "variation data lost"; "timing_based_variation");
+    Ignored("timing_based_variation", "data of a dropped group lost"; "va_parameters",
+        "nominal_va_values", "va_values", "va_rise_constraint", "va_fall_constraint",
+        "iv_lut_template");
+    Ignored("timing_based_variation", "current model lost"; "va_compact_ccs_rise",
+        "va_compact_ccs_fall");
+    Ignored("timing_based_variation", "variation data lost"; "pin_based_variation");
+    Ignored("iv_lut_template", "data of a dropped group lost"; "poly_template");
+    Ignored("poly_template", "noise model lost"; "noise_lut_template");
+    Ignored("noise_lut_template", "data of a dropped group lost"; "poly_template");
+    Ignored("poly_template", "data of a dropped group lost"; "propagation_lut_template");
+    Ignored("propagation_lut_template", "data of a dropped group lost"; "poly_template");
+    Ignored("ocv_derate", "variation data lost"; "ocv_derate_factors");
+    Ignored("statetable", "data of a dropped group lost"; "table");
+    Ignored("ocv_table_template", "data of a dropped group lost"; "variable_1", "variable_2",
+        "index_1", "index_2");
+    Ignored("cell", "variation data lost"; "ocv_derate", "ocv_arc_depth", "ocv_derate_group",
+        "ocv_derate_distance_group");
+    Ignored("ocv_derate_factors", "data of a dropped group lost"; "rf_type", "path_type",
+        "index_1", "index_2", "values");
+    Ignored("ocv_derate_factors", "variation data lost"; "derate_type");
+    Ignored("ocv_sigma_cell_rise", "variation data lost"; "sigma_type");
+    Ignored("ocv_sigma_rise_transition", "variation data lost"; "sigma_type");
+    Ignored("ocv_sigma_retaining_rise", "variation data lost"; "sigma_type");
+    Ignored("ocv_sigma_retaining_fall", "variation data lost"; "sigma_type");
+    Ignored("ocv_sigma_retain_rise_slew", "variation data lost"; "sigma_type");
+    Ignored("ocv_sigma_retain_fall_slew", "variation data lost"; "sigma_type");
+    Ignored("cell_degradation", "data of a dropped group lost"; "index_1", "index_2", "index_3",
+        "values");
+    Ignored("ocv_sigma_cell_fall", "data of a dropped group lost"; "index_1", "index_2",
+        "index_3", "values");
+    Ignored("ocv_sigma_cell_rise", "data of a dropped group lost"; "index_1", "index_2",
+        "index_3", "values");
+    Ignored("ocv_sigma_fall_constraint", "data of a dropped group lost"; "index_1", "index_2",
+        "index_3", "values");
+    Ignored("ocv_sigma_fall_transition", "data of a dropped group lost"; "index_1", "index_2",
+        "index_3", "values");
+    Ignored("ocv_sigma_rise_constraint", "data of a dropped group lost"; "index_1", "index_2",
+        "index_3", "values");
+    Ignored("ocv_sigma_rise_transition", "data of a dropped group lost"; "index_1", "index_2",
+        "index_3", "values");
+    Ignored("ocv_sigma_retaining_fall", "data of a dropped group lost"; "index_1", "index_2",
+        "index_3", "values");
+    Ignored("ocv_sigma_retaining_rise", "data of a dropped group lost"; "index_1", "index_2",
+        "index_3", "values");
+    Ignored("ocv_sigma_retain_fall_slew", "data of a dropped group lost"; "index_1", "index_2",
+        "index_3", "values");
+    Ignored("ocv_sigma_retain_rise_slew", "data of a dropped group lost"; "index_1", "index_2",
+        "index_3", "values");
+    Ignored("ocv_mean_shift_cell_rise", "data of a dropped group lost"; "index_1", "index_2",
+        "index_3", "values");
+    Ignored("ocv_mean_shift_cell_fall", "data of a dropped group lost"; "index_1", "index_2",
+        "index_3", "values");
+    Ignored("ocv_mean_shift_rise_transition", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_mean_shift_fall_transition", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_mean_shift_rise_constraint", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_mean_shift_fall_constraint", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_mean_shift_retaining_rise", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_mean_shift_retaining_fall", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_mean_shift_retain_rise_slew", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_mean_shift_retain_fall_slew", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_skewness_cell_rise", "data of a dropped group lost"; "index_1", "index_2",
+        "index_3", "values");
+    Ignored("ocv_skewness_cell_fall", "data of a dropped group lost"; "index_1", "index_2",
+        "index_3", "values");
+    Ignored("ocv_skewness_rise_transition", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_skewness_fall_transition", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_skewness_rise_constraint", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_skewness_fall_constraint", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+};
 
 /// Finds the row for `name` inside `context`, honouring `prefix*` rows.
 #[must_use]
 pub fn find(context: &str, name: &str) -> Option<&'static Construct> {
-    CONSTRUCTS.iter().find(|c| {
-        c.context == context
-            && match c.name.strip_suffix('*') {
-                Some(prefix) => name.starts_with(prefix),
-                None => c.name == name,
-            }
-    })
+    crate::coverage::lookup(CONSTRUCTS, context, name)
 }

@@ -32,12 +32,42 @@ pub struct Lef {
     pub dbu_per_micron: Option<Spanned<u32>>,
     /// `MANUFACTURINGGRID`, in microns.
     pub manufacturing_grid: Option<Spanned<f64>>,
+    /// `BUSBITCHARS`: the two bus bit delimiters, as written. Use [`Lef::bus_bit_chars`] for
+    /// the value with the published default.
+    pub busbitchars: Option<Spanned<String>>,
+    /// `DIVIDERCHAR`: the hierarchy divider, as written. Use [`Lef::divider_char`] for the
+    /// value with the published default.
+    pub dividerchar: Option<Spanned<String>>,
     /// Placement sites.
     pub sites: Vec<Site>,
     /// Layers, in file order.
     pub layers: Vec<Layer>,
     /// Cell masters.
     pub macros: Vec<Macro>,
+}
+
+/// The `BUSBITCHARS` value when the statement is absent (LEF/DEF 5.7, p15).
+pub const DEFAULT_BUSBITCHARS: &str = "[]";
+
+/// The `DIVIDERCHAR` value when the statement is absent (LEF/DEF 5.7, p15).
+pub const DEFAULT_DIVIDERCHAR: &str = "/";
+
+impl Lef {
+    /// The bus bit delimiters: `BUSBITCHARS`, or `"[]"` when the file has none.
+    #[must_use]
+    pub fn bus_bit_chars(&self) -> &str {
+        self.busbitchars
+            .as_ref()
+            .map_or(DEFAULT_BUSBITCHARS, |s| s.value.as_str())
+    }
+
+    /// The hierarchy divider: `DIVIDERCHAR`, or `"/"` when the file has none.
+    #[must_use]
+    pub fn divider_char(&self) -> &str {
+        self.dividerchar
+            .as_ref()
+            .map_or(DEFAULT_DIVIDERCHAR, |s| s.value.as_str())
+    }
 }
 
 /// A placement site.

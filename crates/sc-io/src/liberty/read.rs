@@ -818,6 +818,12 @@ library (tiny) {
             b"library (l) { cell (c) {".to_vec(),
             b"library (l) { time_unit : \"1n".to_vec(),
             b"library (l) { /* ".to_vec(),
+            b"library (l) { cell (c) { pin (a) { direction :".to_vec(),
+            b"library (l) { cell (c) { pin (a) { timing () { values (".to_vec(),
+            b"library (l) { lu_table_template (t) { index_1 (\"1, 2\"".to_vec(),
+            b"library (l) { capacitive_load_unit (1".to_vec(),
+            b"library (l".to_vec(),
+            b"library".to_vec(),
             b"".to_vec(),
             b"cell (c) { }".to_vec(),
             b"library (l) { } extra : 1;".to_vec(),
@@ -825,9 +831,10 @@ library (tiny) {
             b"library (l) { cell (\xff) { } }".to_vec(),
         ];
         for src in cases {
-            let Err(d) = read(&src, "t.lib") else {
-                continue;
-            };
+            let d = read(&src, "t.lib").expect_err(&format!(
+                "{:?}",
+                String::from_utf8_lossy(&src[..src.len().min(60)])
+            ));
             assert_ne!(d.len(), 0);
             for diag in d {
                 for loc in diag.locations {

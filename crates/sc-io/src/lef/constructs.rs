@@ -1,227 +1,160 @@
 //! The LEF construct table: what the reader uses, drops and rejects.
+//!
+//! The table covers LEF 5.7 (the Cadence LEF/DEF Language Reference 5.7, chapters 1 to 3) and
+//! the 5.8 and 6.0 additions (multi-patterning masks, `PROPERTY` and `OBSSPACING` in macros,
+//! the obsolete blocks the Si2 parser still reads). A context is the enclosing block; a context
+//! such as `PORT LAYER` names the clauses of a statement. Rows for blocks the reader skips as a
+//! whole (`VIA`, `ARRAY`, ...) document what is inside them.
 
-use crate::coverage::{Construct, Support};
-
-const fn sup(context: &'static str, name: &'static str) -> Construct {
-    Construct {
-        context,
-        name,
-        support: Support::Supported,
-        note: "",
-    }
-}
-
-const fn ign(context: &'static str, name: &'static str, note: &'static str) -> Construct {
-    Construct {
-        context,
-        name,
-        support: Support::Ignored,
-        note,
-    }
-}
-
-const fn err(context: &'static str, name: &'static str, note: &'static str) -> Construct {
-    Construct {
-        context,
-        name,
-        support: Support::Error,
-        note,
-    }
-}
-
-const LAYER_LOST: &str = "rules dropped; the compiled library does not use them";
-const ANTENNA_LOST: &str = "antenna rules dropped; antenna checks cannot use them";
-const MACRO_LOST: &str = "dropped; the compiled library does not use it";
+use crate::coverage::{Construct, Support, construct_table};
 
 /// Every construct the reader knows, by (context, name). The context `top` is the file level.
-/// The name is the first keyword of the statement or block. Anything not listed is unknown
-/// (`LEF0004`).
-pub const CONSTRUCTS: &[Construct] = &[
-    sup("top", "VERSION"),
-    sup("top", "BUSBITCHARS"),
-    sup("top", "DIVIDERCHAR"),
-    sup("top", "UNITS"),
-    sup("top", "MANUFACTURINGGRID"),
-    sup("top", "SITE"),
-    sup("top", "LAYER"),
-    sup("top", "MACRO"),
-    sup("UNITS", "DATABASE"),
-    sup("UNITS", "TIME"),
-    sup("UNITS", "CAPACITANCE"),
-    sup("UNITS", "RESISTANCE"),
-    sup("SITE", "CLASS"),
-    sup("SITE", "SYMMETRY"),
-    sup("SITE", "SIZE"),
-    sup("LAYER", "TYPE"),
-    sup("LAYER", "DIRECTION"),
-    sup("LAYER", "PITCH"),
-    sup("LAYER", "OFFSET"),
-    sup("LAYER", "WIDTH"),
-    sup("LAYER", "RESISTANCE"),
-    sup("LAYER", "CAPACITANCE"),
-    sup("LAYER", "EDGECAPACITANCE"),
-    sup("MACRO", "CLASS"),
-    sup("MACRO", "ORIGIN"),
-    sup("MACRO", "SIZE"),
-    sup("MACRO", "SYMMETRY"),
-    sup("MACRO", "SITE"),
-    sup("MACRO", "PIN"),
-    sup("MACRO", "OBS"),
-    sup("PIN", "DIRECTION"),
-    sup("PIN", "USE"),
-    sup("PIN", "PORT"),
-    sup("PORT", "LAYER"),
-    sup("PORT", "RECT"),
-    sup("OBS", "LAYER"),
-    sup("OBS", "RECT"),
-    err("PORT", "POLYGON", "polygon shapes are not supported"),
-    err("OBS", "POLYGON", "polygon shapes are not supported"),
-    err(
-        "PORT",
-        "RECT MASK",
-        "multi-patterning masks are not supported",
-    ),
-    err(
-        "OBS",
-        "RECT MASK",
-        "multi-patterning masks are not supported",
-    ),
-    ign(
-        "top",
-        "NAMESCASESENSITIVE",
-        "dropped; names are always case sensitive",
-    ),
-    ign(
-        "top",
-        "USEMINSPACING",
-        "dropped; the compiled library has no spacing rules",
-    ),
-    ign(
-        "top",
-        "CLEARANCEMEASURE",
-        "dropped; the compiled library has no spacing rules",
-    ),
-    ign(
-        "top",
-        "PROPERTYDEFINITIONS",
-        "block dropped; custom properties are lost",
-    ),
-    ign("top", "VIA", "block dropped; via shapes are lost"),
-    ign(
-        "top",
-        "VIARULE",
-        "block dropped; via generation rules are lost",
-    ),
-    ign(
-        "top",
-        "NONDEFAULTRULE",
-        "block dropped; non-default routing rules are lost",
-    ),
-    ign(
-        "top",
-        "SPACING",
-        "block dropped; same-net spacing rules are lost",
-    ),
-    ign(
-        "top",
-        "BEGINEXT",
-        "block dropped; vendor extensions are lost",
-    ),
-    ign(
-        "top",
-        "NOWIREEXTENSIONATPIN",
-        "dropped; wire extension at pins is not modelled",
-    ),
-    ign("UNITS", "POWER", "dropped; power units are not used"),
-    ign("UNITS", "CURRENT", "dropped; current units are not used"),
-    ign("UNITS", "VOLTAGE", "dropped; voltage units are not used"),
-    ign(
-        "UNITS",
-        "FREQUENCY",
-        "dropped; frequency units are not used",
-    ),
-    ign("LAYER", "SPACING", LAYER_LOST),
-    ign("LAYER", "SPACINGTABLE", LAYER_LOST),
-    ign("LAYER", "AREA", LAYER_LOST),
-    ign("LAYER", "THICKNESS", "dropped; layer thickness is lost"),
-    ign("LAYER", "HEIGHT", "dropped; layer height is lost"),
-    ign("LAYER", "MINWIDTH", LAYER_LOST),
-    ign("LAYER", "MAXWIDTH", LAYER_LOST),
-    ign("LAYER", "MINENCLOSEDAREA", LAYER_LOST),
-    ign("LAYER", "ENCLOSURE", LAYER_LOST),
-    ign("LAYER", "PROPERTY", "dropped; custom properties are lost"),
-    ign("LAYER", "ANTENNAMODEL", ANTENNA_LOST),
-    ign("LAYER", "ANTENNAAREARATIO", ANTENNA_LOST),
-    ign("LAYER", "ANTENNADIFFAREARATIO", ANTENNA_LOST),
-    ign("LAYER", "ANTENNASIDEAREARATIO", ANTENNA_LOST),
-    ign("LAYER", "ANTENNADIFFSIDEAREARATIO", ANTENNA_LOST),
-    ign("LAYER", "ANTENNACUMAREARATIO", ANTENNA_LOST),
-    ign("LAYER", "ANTENNACUMDIFFAREARATIO", ANTENNA_LOST),
-    ign(
-        "LAYER",
-        "DCCURRENTDENSITY",
-        "dropped; current density limits are lost",
-    ),
-    ign(
-        "LAYER",
-        "ACCURRENTDENSITY",
-        "dropped; current density limits are lost",
-    ),
-    ign("LAYER", "TABLEENTRIES", LAYER_LOST),
-    ign(
-        "LAYER",
-        "MAXIMUMDENSITY",
-        "dropped; metal density rules are lost",
-    ),
-    ign(
-        "LAYER",
-        "DENSITYCHECKWINDOW",
-        "dropped; metal density rules are lost",
-    ),
-    ign(
-        "LAYER",
-        "DENSITYCHECKSTEP",
-        "dropped; metal density rules are lost",
-    ),
-    ign(
-        "LAYER",
-        "MINIMUMDENSITY",
-        "dropped; metal density rules are lost",
-    ),
-    ign("LAYER", "WIREEXTENSION", LAYER_LOST),
-    ign(
-        "MACRO",
-        "FOREIGN",
-        "dropped; the link to the layout source is lost",
-    ),
-    ign("MACRO", "SOURCE", MACRO_LOST),
-    ign("MACRO", "EEQ", "dropped; equivalent macros are lost"),
-    ign("MACRO", "LEQ", "dropped; equivalent macros are lost"),
-    ign("MACRO", "PROPERTY", "dropped; custom properties are lost"),
-    ign("MACRO", "DENSITY", "dropped; macro density is lost"),
-    ign("PIN", "SHAPE", "dropped; the pin shape type is lost"),
-    ign("PIN", "ANTENNAGATEAREA", ANTENNA_LOST),
-    ign("PIN", "ANTENNADIFFAREA", ANTENNA_LOST),
-    ign("PIN", "ANTENNAPARTIALMETALAREA", ANTENNA_LOST),
-    ign("PIN", "ANTENNAPARTIALMETALSIDEAREA", ANTENNA_LOST),
-    ign("PIN", "ANTENNAPARTIALCUTAREA", ANTENNA_LOST),
-    ign("PIN", "ANTENNAMODEL", ANTENNA_LOST),
-    ign(
-        "PIN",
-        "MUSTJOIN",
-        "dropped; pin connectivity hints are lost",
-    ),
-    ign("PIN", "TAPERRULE", "dropped; the taper rule is lost"),
-    ign("PORT", "CLASS", "dropped; the port class is lost"),
-    ign("PORT", "VIA", "dropped; via shapes in the port are lost"),
-    ign("PORT", "WIDTH", "dropped; the path width is lost"),
-    ign(
-        "OBS",
-        "VIA",
-        "dropped; via shapes in the obstruction are lost",
-    ),
-    ign("OBS", "WIDTH", "dropped; the path width is lost"),
-];
+/// The name is the first keyword of the statement or block. A name ending in `*` matches any
+/// name with that prefix. Anything not listed is unknown (`LEF0004`).
+pub const CONSTRUCTS: &[Construct] = construct_table! {
+    Supported("top", ""; "VERSION", "BUSBITCHARS", "DIVIDERCHAR", "UNITS", "MANUFACTURINGGRID",
+        "SITE", "LAYER", "MACRO");
+    Supported("UNITS", ""; "DATABASE", "TIME", "CAPACITANCE", "RESISTANCE");
+    Supported("SITE", ""; "CLASS", "SYMMETRY", "SIZE");
+    Supported("LAYER", ""; "TYPE", "DIRECTION", "PITCH", "OFFSET", "WIDTH", "RESISTANCE",
+        "CAPACITANCE", "EDGECAPACITANCE");
+    Supported("MACRO", ""; "CLASS", "ORIGIN", "SIZE", "SYMMETRY", "SITE", "PIN", "OBS");
+    Supported("PIN", ""; "DIRECTION", "USE", "PORT");
+    Supported("PORT", ""; "LAYER", "RECT");
+    Supported("OBS", ""; "LAYER", "RECT");
+    Error("PORT", "polygon shapes are not supported"; "POLYGON");
+    Error("OBS", "polygon shapes are not supported"; "POLYGON");
+    Error("PORT", "multi-patterning masks are not supported"; "RECT MASK");
+    Error("OBS", "multi-patterning masks are not supported"; "RECT MASK");
+    Ignored("top", "names are always case sensitive"; "NAMESCASESENSITIVE");
+    Ignored("top", "the compiled library has no spacing rules"; "USEMINSPACING",
+        "CLEARANCEMEASURE");
+    Ignored("top", "custom properties are lost"; "PROPERTYDEFINITIONS");
+    Ignored("top", "via shapes are lost"; "VIA");
+    Ignored("top", "via generation rules are lost"; "VIARULE");
+    Ignored("top", "non-default routing rules are lost"; "NONDEFAULTRULE");
+    Ignored("top", "same-net spacing rules are lost"; "SPACING");
+    Ignored("top", "vendor extensions are lost"; "BEGINEXT");
+    Ignored("BEGINEXT", "vendor extension lost"; "ENDEXT");
+    Ignored("top", "wire extension at pins is not modelled"; "NOWIREEXTENSIONATPIN");
+    Ignored("UNITS", "power units are not used"; "POWER");
+    Ignored("UNITS", "current units are not used"; "CURRENT");
+    Ignored("UNITS", "voltage units are not used"; "VOLTAGE");
+    Ignored("UNITS", "frequency units are not used"; "FREQUENCY");
+    Ignored("LAYER", "layer rule lost"; "SPACING", "SPACINGTABLE", "AREA", "MINWIDTH",
+        "MAXWIDTH", "MINENCLOSEDAREA", "ENCLOSURE", "TABLEENTRIES", "WIREEXTENSION",
+        "ARRAYSPACING", "PREFERENCLOSURE", "DIAGPITCH", "DIAGWIDTH", "DIAGSPACING",
+        "DIAGMINEDGELENGTH", "MINSIZE", "MINIMUMCUT", "MINSTEP", "PROTRUSIONWIDTH", "SHRINKAGE",
+        "CAPMULTIPLIER", "FILLACTIVESPACING", "MAXADJACENTSLOTSPACING", "MAXCOAXIALSLOTSPACING",
+        "MAXEDGESLOTSPACING", "SLOTLENGTH", "SLOTWIDTH", "SLOTWIREWIDTH", "SLOTWIRELENGTH",
+        "SPLITWIREWIDTH", "MASK", "MANUFACTURINGGRID");
+    Ignored("LAYER", "layer thickness is lost"; "THICKNESS");
+    Ignored("LAYER", "layer height is lost"; "HEIGHT");
+    Ignored("LAYER", "custom properties are lost"; "PROPERTY");
+    Ignored("LAYER", "antenna rule lost"; "ANTENNAMODEL", "ANTENNAAREARATIO",
+        "ANTENNADIFFAREARATIO", "ANTENNASIDEAREARATIO", "ANTENNADIFFSIDEAREARATIO",
+        "ANTENNACUMAREARATIO", "ANTENNACUMDIFFAREARATIO", "ANTENNAAREAFACTOR",
+        "ANTENNACUMROUTINGPLUSCUT", "ANTENNAGATEPLUSDIFF", "ANTENNAAREAMINUSDIFF",
+        "ANTENNAAREADIFFREDUCEPWL", "ANTENNACUMSIDEAREARATIO", "ANTENNACUMDIFFSIDEAREARATIO",
+        "ANTENNASIDEAREAFACTOR", "ANTENNALENGTHFACTOR");
+    Ignored("LAYER", "current density limits are lost"; "DCCURRENTDENSITY", "ACCURRENTDENSITY");
+    Ignored("LAYER", "metal density rules are lost"; "MAXIMUMDENSITY", "DENSITYCHECKWINDOW",
+        "DENSITYCHECKSTEP", "MINIMUMDENSITY");
+    Ignored("MACRO", "the link to the layout source is lost"; "FOREIGN");
+    Ignored("MACRO", "macro data lost"; "SOURCE", "BUFFER", "INVERTER", "FUNCTION", "GENERATE",
+        "GENERATOR", "CLOCKTYPE", "FIXEDMASK", "OBSSPACING");
+    Ignored("MACRO", "equivalent macros are lost"; "EEQ", "LEQ");
+    Ignored("MACRO", "custom properties are lost"; "PROPERTY");
+    Ignored("MACRO", "macro density is lost"; "DENSITY");
+    Ignored("PIN", "the pin shape type is lost"; "SHAPE");
+    Ignored("PIN", "antenna rule lost"; "ANTENNAGATEAREA", "ANTENNADIFFAREA",
+        "ANTENNAPARTIALMETALAREA", "ANTENNAPARTIALMETALSIDEAREA", "ANTENNAPARTIALCUTAREA",
+        "ANTENNAMODEL");
+    Ignored("PIN", "pin connectivity hints are lost"; "MUSTJOIN");
+    Ignored("PIN", "the taper rule is lost"; "TAPERRULE");
+    Ignored("PORT", "the port class is lost"; "CLASS");
+    Ignored("PORT", "via shapes in the port are lost"; "VIA");
+    Ignored("PORT", "the path width is lost"; "WIDTH");
+    Ignored("OBS", "via shapes in the obstruction are lost"; "VIA");
+    Ignored("OBS", "the path width is lost"; "WIDTH");
+    Ignored("top", "top-level setting lost"; "MAXVIASTACK");
+    Error("top", "aliases and scripts are not supported"; "&ALIAS", "&CREATEFILE", "&OPENFILE",
+        "&CLOSEFILE", "&MESSAGE", "&WARNING", "&ERROR", "&FATALERROR", "&DEFINE", "&DEFINEB",
+        "&DEFINES");
+    Ignored("PIN", "pin data lost"; "PROPERTY", "NETEXPR", "SUPPLYSENSITIVITY",
+        "GROUNDSENSITIVITY", "CURRENTSOURCE", "IV_TABLES", "LEAKAGE", "MAXDELAY", "MAXLOAD",
+        "OUTPUTNOISEMARGIN", "INPUTNOISEMARGIN", "OUTPUTRESISTANCE", "PULLDOWNRES", "RESISTIVE",
+        "RISESATCUR", "FALLSATCUR", "RISESLEWLIMIT", "FALLSLEWLIMIT", "RISETHRESH",
+        "FALLTHRESH", "RISEVOLTAGETHRESHOLD", "FALLVOLTAGETHRESHOLD", "SCANUSE", "STRUCTURE",
+        "TIEOFFR", "VHI", "VLO", "LEQ");
+    Ignored("NONDEFAULTRULE", "non-default rule lost"; "PROPERTY", "HARDSPACING", "LAYER",
+        "VIA", "USEVIA", "USEVIARULE", "MINCUTS");
+    Ignored("VIA", "via data lost"; "PROPERTY", "DEFAULT", "VIARULE", "CUTSIZE", "LAYERS",
+        "CUTSPACING", "ENCLOSURE", "ROWCOL", "ORIGIN", "OFFSET", "PATTERN", "RESISTANCE",
+        "LAYER", "RECT", "POLYGON");
+    Ignored("VIARULE", "via rule lost"; "PROPERTY", "LAYER", "VIA");
+    Ignored("LAYER SPACING", "part of a layer rule lost"; "CENTERTOCENTER", "SAMENET", "LAYER",
+        "STACK", "ADJACENTCUTS", "EXCEPTSAMEPGNET", "PARALLELOVERLAP", "AREA", "RANGE",
+        "USELENGTHTHRESHOLD", "INFLUENCE", "LENGTHTHRESHOLD", "WITHIN", "PARALLELEDGE",
+        "TWOEDGES", "PGONLY", "NOTCHLENGTH", "NOTCHSPACING");
+    Ignored("LAYER ARRAYSPACING", "part of a layer rule lost"; "LONGARRAY", "WIDTH",
+        "CUTSPACING", "ARRAYCUTS");
+    Ignored("PROPERTY", "layout rule in a property lost"; "LEF58_*", "LEF_CDN_*");
+    Ignored("LAYER SPACINGTABLE", "part of a layer rule lost"; "PARALLELRUNLENGTH", "INFLUENCE",
+        "TWOWIDTHS", "PRL");
+    Ignored("MACRO DENSITY", "macro density lost"; "LAYER", "RECT");
+    Ignored("OBS LAYER", "power net exception lost"; "EXCEPTPGNET");
+    Error("OBS LAYER", "LAYER SPACING in a port or obstruction is not supported"; "SPACING");
+    Error("OBS LAYER", "LAYER DESIGNRULEWIDTH in a port or obstruction is not supported";
+        "DESIGNRULEWIDTH");
+    Error("OBS", "path shapes are not supported"; "PATH");
+    Error("OBS ITERATE", "iterated shapes are not supported"; "DO");
+    Ignored("PORT LAYER", "power net exception lost"; "EXCEPTPGNET");
+    Error("PORT LAYER", "LAYER SPACING in a port or obstruction is not supported"; "SPACING");
+    Error("PORT LAYER", "LAYER DESIGNRULEWIDTH in a port or obstruction is not supported";
+        "DESIGNRULEWIDTH");
+    Error("PORT", "path shapes are not supported"; "PATH");
+    Error("PORT ITERATE", "iterated shapes are not supported"; "DO");
+    Ignored("PIN", "antenna data lost"; "ANTENNAMAXAREACAR", "ANTENNAMAXSIDEAREACAR",
+        "ANTENNAMAXCUTCAR", "ANTENNASIZE", "ANTENNAMETALAREA", "ANTENNAMETALLENGTH");
+    Ignored("SITE", "site data lost"; "ROWPATTERN");
+    Ignored("NONDEFAULTRULE LAYER", "non-default rule lost"; "WIDTH", "DIAGWIDTH", "SPACING",
+        "WIREEXTENSION");
+    Ignored("VIARULE LAYER", "via rule lost"; "DIRECTION", "WIDTH");
+    Ignored("VIARULE GENERATE", "via rule lost"; "DEFAULT", "LAYER", "ENCLOSURE", "WIDTH",
+        "RECT", "SPACING", "RESISTANCE");
+    Ignored("top", "array floorplan lost"; "ARRAY");
+    Ignored("top", "IR drop table lost"; "IRDROP");
+    Ignored("top", "noise table lost"; "NOISETABLE");
+    Ignored("top", "noise correction table lost"; "CORRECTIONTABLE");
+    Ignored("top", "technology setting lost"; "MINFEATURE", "DIELECTRIC");
+    Ignored("top", "noise setting lost"; "UNIVERSALNOISEMARGIN", "EDGERATETHRESHOLD1",
+        "EDGERATETHRESHOLD2", "EDGERATESCALEFACTOR");
+    Ignored("top", "antenna setting lost"; "INPUTPINANTENNASIZE", "OUTPUTPINANTENNASIZE",
+        "INOUTPINANTENNASIZE", "ANTENNAINPUTGATEAREA", "ANTENNAINOUTDIFFAREA",
+        "ANTENNAOUTPUTDIFFAREA");
+    Ignored("top", "mask assignment lost"; "FIXEDMASK");
+    Ignored("ARRAY", "array floorplan lost"; "CANPLACE", "CANNOTOCCUPY", "TRACKS", "GCELLGRID",
+        "FLOORPLAN", "DEFAULTCAP");
+    Ignored("LAYER", "current density limit lost"; "CURRENTDEN");
+    Ignored("MACRO", "macro timing data lost"; "TIMING");
+    Ignored("TIMING", "macro timing data lost"; "EXTENSION", "FALLCS", "FALLRS", "FALLSATT1",
+        "FALLT0", "FROMPIN", "INTRINSIC", "RISECS", "RISERS", "RISESATT1", "RISET0", "SDFCOND",
+        "SDFCONDEND", "SDFCONDSTART", "STABLE", "TABLEAXIS", "TABLEDIMENSION", "TABLEENTRIES",
+        "TOPIN", "UNATENESS", "VARIABLE", "SETUP", "HOLD", "RECOVERY", "SKEW", "PERIOD", "MPWH",
+        "MPWL");
+    Ignored("SITE", "custom property lost"; "PROPERTY");
+    Ignored("PORT LAYER", "custom property lost"; "PROPERTY");
+    Ignored("OBS LAYER", "custom property lost"; "PROPERTY");
+    Ignored("OBS LAYER", "obstruction type lost"; "REAL", "ABSTRACT", "NOROUTE");
+    Error("PORT LAYER", "multi-patterning masks are not supported"; "MASK");
+    Error("OBS LAYER", "multi-patterning masks are not supported"; "MASK");
+    Error("PORT", "iterated shapes are not supported"; "PATH ITERATE", "RECT ITERATE",
+        "POLYGON ITERATE", "VIA ITERATE");
+    Error("OBS", "iterated shapes are not supported"; "PATH ITERATE", "RECT ITERATE",
+        "POLYGON ITERATE", "VIA ITERATE");
+    Ignored("MACRO", "site pattern lost"; "SITE pattern");
+};
 
 /// Finds the row for `name` inside `context`.
 #[must_use]

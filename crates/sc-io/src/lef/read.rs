@@ -38,6 +38,12 @@ const OPENERS: &[&str] = &[
     "SPACING",
     "MACRO",
     "BEGINEXT",
+    "ARRAY",
+    "IRDROP",
+    "NOISETABLE",
+    "CORRECTIONTABLE",
+    "DENSITY",
+    "TIMING",
     "PIN",
     "OBS",
     "PORT",
@@ -58,8 +64,12 @@ fn opens(ctx: &str, kw: &str) -> bool {
                 | "SPACING"
                 | "MACRO"
                 | "BEGINEXT"
+                | "ARRAY"
+                | "IRDROP"
+                | "NOISETABLE"
+                | "CORRECTIONTABLE"
         ),
-        "MACRO" => matches!(kw, "PIN" | "OBS"),
+        "MACRO" => matches!(kw, "PIN" | "OBS" | "DENSITY" | "TIMING"),
         "PIN" => kw == "PORT",
         _ => false,
     }
@@ -133,6 +143,8 @@ struct Reader<'a> {
     diags: Vec<Diagnostic>,
     tally: Tally,
     args: Vec<Tok>,
+    /// Set by `skip_stmt` when the skipped statement has an `ITERATE` word.
+    saw_iterate: bool,
     done: bool,
 }
 
@@ -146,6 +158,7 @@ impl<'a> Reader<'a> {
             diags: Vec::new(),
             tally: Tally::new(),
             args: Vec::new(),
+            saw_iterate: false,
             done: false,
         }
     }
@@ -230,13 +243,18 @@ impl<'a> Reader<'a> {
                     Ok(())
                 }
                 Support::Ignored => {
-                    self.tally
-                        .ignored(LEF0003, ctx, kw, k.span(), row.note);
-                    self.skip_stmt(k, ctx).map(|_| ())
+                    let semi = self.skip_stmt(k, ctx)?;
+                    if let Some(name) = self.iterated(ctx, kw) {
+                        self.not_supported(ctx, name, Span::from_range(k.start, semi.end));
+                    } else {
+                        self.tally.ignored(LEF0003, ctx, kw, k.span(), row.note);
+                    }
+                    Ok(())
                 }
                 Support::Error => {
                     let semi = self.skip_stmt(k, ctx)?;
-                    self.not_supported(ctx, kw, Span::from_range(k.start, semi.end));
+                    let name = self.iterated(ctx, kw).unwrap_or(kw);
+                    self.not_supported(ctx, name, Span::from_range(k.start, semi.end));
                     Ok(())
                 }
             },
@@ -250,6 +268,21 @@ impl<'a> Reader<'a> {
                 self.skip_stmt(k, ctx).map(|_| ())
             }
         }
+    }
+
+    /// The name of the iterated form (`PATH ITERATE`) of the shape statement `kw` that
+    /// `skip_stmt` just skipped, when it has one in the table.
+    fn iterated(&self, ctx: &str, kw: &str) -> Option<&'static str> {
+        if !self.saw_iterate {
+            return None;
+        }
+        let row = match (kw, ctx) {
+            ("PATH", "PORT" | "OBS") => constructs::find(ctx, "PATH ITERATE"),
+            ("POLYGON", "PORT" | "OBS") => constructs::find(ctx, "POLYGON ITERATE"),
+            ("VIA", "PORT" | "OBS") => constructs::find(ctx, "VIA ITERATE"),
+            _ => None,
+        };
+        row.filter(|r| r.support == Support::Error).map(|r| r.name)
     }
 
     fn not_supported(&mut self, ctx: &str, name: &str, span: Span) {
@@ -304,11 +337,16 @@ impl<'a> Reader<'a> {
 
     /// Skips the tokens of a statement up to `;`; returns the `;`.
     fn skip_stmt(&mut self, k: Tok, ctx: &str) -> Result<Tok, Halt> {
+        self.saw_iterate = false;
         loop {
             match self.next()? {
                 Some(t) if t.kind == Kind::Semi => return Ok(t),
                 Some(t) if self.starts_item(ctx, false, t) => return Err(self.missing_semi(k, t)),
-                Some(_) => {}
+                Some(t) => {
+                    if t.kind == Kind::Word && self.sc.bytes(t) == b"ITERATE" {
+                        self.saw_iterate = true;
+                    }
+                }
                 None => return Err(self.unclosed(k)),
             }
         }
@@ -344,8 +382,7 @@ impl<'a> Reader<'a> {
 
     fn open(&mut self, ctx: &'static str, kw: &str, k: Tok) -> Flow {
         if let Some(row) = constructs::find(ctx, kw).filter(|c| c.support == Support::Ignored) {
-            self.tally
-                .ignored(LEF0003, ctx, kw, k.span(), row.note);
+            self.tally.ignored(LEF0003, ctx, kw, k.span(), row.note);
             return self.skip_block(kw, k);
         }
         let start = k.start;
@@ -422,16 +459,27 @@ impl<'a> Reader<'a> {
 
     /// Skips an ignored block to its matching end.
     fn skip_block(&mut self, kw: &str, k: Tok) -> Flow {
-        // `BEGINEXT` ends at `ENDEXT`; the others at `END <name>`.
-        let end_name: Option<&'a [u8]> = match kw {
-            "BEGINEXT" => None,
-            "PROPERTYDEFINITIONS" | "SPACING" => Some(match kw {
-                "SPACING" => b"SPACING",
-                _ => b"PROPERTYDEFINITIONS",
-            }),
+        /// How the block ends.
+        enum End<'b> {
+            /// `ENDEXT`.
+            Ext,
+            /// A bare `END`.
+            Plain,
+            /// `END <name>`.
+            Named(&'b [u8]),
+        }
+        let end = match kw {
+            "BEGINEXT" => End::Ext,
+            "DENSITY" => End::Plain,
+            "PROPERTYDEFINITIONS"
+            | "SPACING"
+            | "IRDROP"
+            | "NOISETABLE"
+            | "CORRECTIONTABLE"
+            | "TIMING" => End::Named(kw.as_bytes()),
             _ => {
                 let t = self.header_name(k)?;
-                Some(self.sc.bytes(t))
+                End::Named(self.sc.bytes(t))
             }
         };
         let mut cur = self.next()?;
@@ -444,14 +492,20 @@ impl<'a> Reader<'a> {
             };
             let word = t.kind == Kind::Word;
             let b = self.sc.bytes(t);
-            match end_name {
-                None => {
+            match end {
+                End::Ext => {
                     if word && b == b"ENDEXT" {
                         return Ok(());
                     }
                     cur = self.next()?;
                 }
-                Some(name) => {
+                End::Plain => {
+                    if word && b == b"END" {
+                        return Ok(());
+                    }
+                    cur = self.next()?;
+                }
+                End::Named(name) => {
                     if word && b == b"END" {
                         let nx = self.next()?;
                         match nx {
@@ -634,7 +688,26 @@ impl<'a> Reader<'a> {
                 self.lef.version = Some(self.text(t)?.to_owned());
             }
             ("top", "BUSBITCHARS" | "DIVIDERCHAR") => {
-                Self::one(args, span)?;
+                let t = *Self::one(args, span)?;
+                let value = self.text(t)?.to_owned();
+                let (want, field) = if kw == "BUSBITCHARS" {
+                    (2, &mut self.lef.busbitchars)
+                } else {
+                    (1, &mut self.lef.dividerchar)
+                };
+                if value.chars().count() != want {
+                    return Err(bad(
+                        format!(
+                            "`{kw}` needs exactly {want} character(s), got `{}`",
+                            clip(&value)
+                        ),
+                        t.span(),
+                    ));
+                }
+                *field = Some(Spanned {
+                    value,
+                    span: t.span(),
+                });
             }
             ("top", "MANUFACTURINGGRID") => {
                 let t = *Self::one(args, span)?;
@@ -796,6 +869,11 @@ impl<'a> Reader<'a> {
                 if let Some(Frame::Macro(m)) = self.stack.last_mut() {
                     m.site = Some(v);
                 }
+                if args.len() > 1 {
+                    let note = constructs::find("MACRO", "SITE pattern").map_or("", |c| c.note);
+                    self.tally
+                        .ignored(LEF0003, "MACRO", "SITE pattern", span, note);
+                }
             }
         }
         Ok(())
@@ -827,21 +905,22 @@ impl<'a> Reader<'a> {
         span: Span,
     ) -> Result<(), Bad> {
         if kw == "LAYER" {
-            let first = *args
-                .first()
-                .ok_or_else(|| bad("expected a layer name", span))?;
-            let v = self.text(first)?.to_owned();
-            if let Some(Frame::Port { layer, .. } | Frame::Obs { layer, .. }) =
-                self.stack.last_mut()
-            {
-                *layer = Some(v);
-            }
-            return Ok(());
+            return self.layer_shape(ctx, args, span);
         }
         // `RECT`.
-        if args.first().is_some_and(|t| self.sc.bytes(*t) == b"MASK") {
-            self.not_supported(ctx, "RECT MASK", span);
-            return Ok(());
+        if let Some(first) = args.first() {
+            let word = self.sc.bytes(*first);
+            let iterated = word == b"ITERATE"
+                || (word == b"MASK"
+                    && args.get(2).is_some_and(|t| self.sc.bytes(*t) == b"ITERATE"));
+            if iterated {
+                self.not_supported(ctx, "RECT ITERATE", span);
+                return Ok(());
+            }
+            if word == b"MASK" {
+                self.not_supported(ctx, "RECT MASK", span);
+                return Ok(());
+            }
         }
         let [x1, y1, x2, y2] = args else {
             return Err(bad("expected four numbers", span));
@@ -866,6 +945,54 @@ impl<'a> Reader<'a> {
                 Frame::Pin(p) => p.shapes.push(shape),
                 Frame::Macro(m) => m.obs.push(shape),
                 _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Reader<'_> {
+    /// `LAYER name [clauses] ;` inside `PORT` or `OBS`. A clause that changes the geometry is
+    /// an error, the others are ignored with a note, and anything else is a bad value.
+    fn layer_shape(&mut self, ctx: &'static str, args: &[Tok], span: Span) -> Result<(), Bad> {
+        let first = *args
+            .first()
+            .ok_or_else(|| bad("expected a layer name", span))?;
+        let v = self.text(first)?.to_owned();
+        if let Some(Frame::Port { layer, .. } | Frame::Obs { layer, .. }) = self.stack.last_mut() {
+            *layer = Some(v);
+        }
+        let clause_ctx = if ctx == "PORT" {
+            "PORT LAYER"
+        } else {
+            "OBS LAYER"
+        };
+        let mut rest = args[1..].iter().peekable();
+        while let Some(&t) = rest.next() {
+            let word = self.text(t)?;
+            let Some(row) = constructs::find(clause_ctx, word) else {
+                return Err(bad(
+                    format!("unexpected `{}` in `LAYER`", clip(word)),
+                    t.span(),
+                ));
+            };
+            if row.support == Support::Error {
+                self.not_supported(clause_ctx, row.name, span);
+                return Ok(());
+            }
+            self.tally
+                .ignored(LEF0003, clause_ctx, row.name, t.span(), row.note);
+            if word == "PROPERTY" {
+                // `PROPERTY {name value} ...` runs to the next clause keyword.
+                while let Some(&n) = rest.peek() {
+                    let known = self
+                        .text(*n)
+                        .is_ok_and(|w| constructs::find(clause_ctx, w).is_some());
+                    if known {
+                        break;
+                    }
+                    rest.next();
+                }
             }
         }
         Ok(())
@@ -1281,19 +1408,35 @@ END m
     #[test]
     fn hostile_input_stays_in_bounds() {
         let big = format!("MACRO {}", "x".repeat(1 << 20));
-        let cases: Vec<Vec<u8>> = vec![
-            b"".to_vec(),
-            b"\"abc".to_vec(),
-            b"# comment".to_vec(),
-            b";".to_vec(),
-            b"END".to_vec(),
-            b"END LIBRARY junk \"".to_vec(),
-            b"MACRO \xff\xfe\nEND \xff\xfe\n".to_vec(),
-            b"UNITS\nDATABASE MICRONS 1000".to_vec(),
-            big.into_bytes(),
+        // (input, whether the read must fail)
+        let cases: Vec<(Vec<u8>, bool)> = vec![
+            (b"".to_vec(), false),
+            (b"\"abc".to_vec(), true),
+            (b"# comment".to_vec(), false),
+            (b";".to_vec(), true),
+            (b"END".to_vec(), true),
+            (b"END LIBRARY junk \"".to_vec(), false),
+            (b"MACRO \xff\xfe\nEND \xff\xfe\n".to_vec(), true),
+            (b"UNITS\nDATABASE MICRONS 1000".to_vec(), true),
+            (
+                b"MACRO m\nPIN a\nPORT\nLAYER l ;\nRECT 0 0 1".to_vec(),
+                true,
+            ),
+            (b"LAYER l\nTYPE ROUTING ;\nPITCH".to_vec(), true),
+            (b"SITE s\nSIZE 1 BY".to_vec(), true),
+            (b"ARRAY a\nCANPLACE x ;".to_vec(), true),
+            (b"MACRO m\nDENSITY\nLAYER l ;".to_vec(), true),
+            (b"PROPERTYDEFINITIONS\nLAYER x STRING ;".to_vec(), true),
+            (big.into_bytes(), true),
         ];
-        for src in cases {
+        for (src, must_fail) in cases {
             let res = read(&src, "t.lef");
+            assert_eq!(
+                res.is_err(),
+                must_fail,
+                "{:?}",
+                String::from_utf8_lossy(&src[..src.len().min(80)])
+            );
             let diags = match res {
                 Ok((_, d)) | Err(d) => d,
             };
@@ -1305,6 +1448,186 @@ END m
                 }
             }
         }
+    }
+
+    fn one_error(src: &str) -> Vec<Diagnostic> {
+        read(src.as_bytes(), "t.lef").unwrap_err()
+    }
+
+    fn geometry(inner: &str) -> [String; 2] {
+        [
+            format!("MACRO m\n PIN a\n  PORT\n   LAYER met1 ;\n   {inner}\n  END\n END a\nEND m\n"),
+            format!("MACRO m\n OBS\n   LAYER met1 ;\n   {inner}\n END\nEND m\n"),
+        ]
+    }
+
+    #[test]
+    fn unsupported_geometry_is_an_error() {
+        for inner in [
+            "PATH 0 0 1 1 ;",
+            "PATH MASK 1 0 0 1 1 ;",
+            "PATH ITERATE 0 0 1 1 DO 2 BY 2 STEP 1 1 ;",
+            "RECT ITERATE 0 0 1 1 DO 2 BY 2 STEP 1 1 ;",
+            "RECT MASK 1 ITERATE 0 0 1 1 DO 2 BY 2 STEP 1 1 ;",
+            "RECT MASK 1 0 0 1 1 ;",
+            "POLYGON 0 0 1 0 1 1 ;",
+            "POLYGON ITERATE 0 0 1 0 1 1 DO 2 BY 2 STEP 1 1 ;",
+            "VIA ITERATE 0 0 v1 DO 2 BY 2 STEP 1 1 ;",
+            "VIA MASK 1 ITERATE 0 0 v1 DO 2 BY 2 STEP 1 1 ;",
+        ] {
+            for src in geometry(inner) {
+                let err = one_error(&src);
+                assert_eq!(codes(&err), vec!["LEF0002"], "{src}: {err:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn iterated_shape_error_names_the_iterated_form() {
+        let src = &geometry("PATH ITERATE 0 0 1 1 DO 2 BY 2 STEP 1 1 ;")[0];
+        let err = one_error(src);
+        assert!(
+            err[0].message.contains("PATH ITERATE"),
+            "{}",
+            err[0].message
+        );
+        let src = &geometry("RECT ITERATE 0 0 1 1 DO 2 BY 2 STEP 1 1 ;")[1];
+        let err = one_error(src);
+        assert!(
+            err[0].message.contains("RECT ITERATE"),
+            "{}",
+            err[0].message
+        );
+    }
+
+    #[test]
+    fn plain_via_stays_an_ignored_note() {
+        for src in geometry("VIA 0 0 v1 ;") {
+            let (_, d) = read(src.as_bytes(), "t.lef").unwrap();
+            assert_eq!(codes(&d), vec!["LEF0003"]);
+            assert_eq!(d[0].severity, Severity::Note);
+        }
+    }
+
+    #[test]
+    fn layer_clauses_change_geometry_or_are_ignored() {
+        let layer = |clause: &str| {
+            format!("MACRO m\n OBS\n  LAYER met1 {clause} ;\n  RECT 0 0 1 1 ;\n END\nEND m\n")
+        };
+        for clause in [
+            "SPACING 0.2",
+            "DESIGNRULEWIDTH 0.3",
+            "MASK 1",
+            "EXCEPTPGNET SPACING 0.2",
+        ] {
+            let err = one_error(&layer(clause));
+            let errors: Vec<_> = err
+                .iter()
+                .filter(|d| d.severity == Severity::Error)
+                .collect();
+            assert!(
+                errors.len() == 1 && errors[0].code == LEF0002,
+                "{clause}: {err:?}"
+            );
+        }
+        for clause in [
+            "EXCEPTPGNET",
+            "PROPERTY p 1 q 2",
+            "REAL",
+            "ABSTRACT",
+            "NOROUTE",
+            "PROPERTY p 1 EXCEPTPGNET ABSTRACT",
+        ] {
+            let (lef, d) = read(layer(clause).as_bytes(), "t.lef").unwrap();
+            assert_eq!(lef.macros[0].obs.len(), 1, "{clause}");
+            assert!(
+                d.iter()
+                    .all(|d| d.code == LEF0003 && d.severity == Severity::Note)
+            );
+            assert!(!d.is_empty(), "{clause}");
+        }
+        let err = one_error(&layer("BOGUS"));
+        assert_eq!(codes(&err), vec!["LEF0005"]);
+    }
+
+    #[test]
+    fn busbitchars_and_dividerchar_are_stored_with_defaults() {
+        let (lef, d) = read(b"BUSBITCHARS \"<>\" ;\nDIVIDERCHAR \".\" ;\n", "t.lef").unwrap();
+        assert_eq!(d, vec![]);
+        assert_eq!(lef.bus_bit_chars(), "<>");
+        assert_eq!(lef.divider_char(), ".");
+        let (lef, _) = read(b"VERSION 5.7 ;", "t.lef").unwrap();
+        assert!(lef.busbitchars.is_none() && lef.dividerchar.is_none());
+        assert_eq!(lef.bus_bit_chars(), "[]");
+        assert_eq!(lef.divider_char(), "/");
+        for src in [
+            "BUSBITCHARS \"[\" ;",
+            "BUSBITCHARS \"[]x\" ;",
+            "DIVIDERCHAR \"//\" ;",
+            "DIVIDERCHAR \"\" ;",
+            "BUSBITCHARS ;",
+        ] {
+            assert_eq!(codes(&one_error(src)), vec!["LEF0005"], "{src}");
+        }
+    }
+
+    #[test]
+    fn obsolete_blocks_are_skipped_with_notes() {
+        let src = "\
+ARRAY core
+  SITE unit 0 0 N DO 2 BY 2 STEP 1 1 ;
+  CANPLACE unit 0 0 N ;
+  FLOORPLAN fp
+    CANPLACE unit 0 0 N ;
+  END fp
+END core
+IRDROP
+  TABLE t 1 1 ;
+END IRDROP
+NOISETABLE 1 ;
+  EDGERATE 1 ;
+END NOISETABLE
+CORRECTIONTABLE 1 ;
+  EDGERATE 1 ;
+END CORRECTIONTABLE
+MACRO m
+  DENSITY
+    LAYER met1 ;
+      RECT 0 0 1 1 50 ;
+  END
+  TIMING
+    FROMPIN a ;
+  END TIMING
+  CLASS CORE ;
+  SIZE 1 BY 2 ;
+END m
+";
+        let (lef, d) = read(src.as_bytes(), "t.lef").unwrap();
+        assert_eq!(lef.macros.len(), 1);
+        assert_eq!(lef.macros[0].class.as_deref(), Some("CORE"));
+        assert_eq!(codes(&d), vec!["LEF0003"; 6]);
+        assert!(d.iter().all(|d| d.severity == Severity::Note));
+    }
+
+    #[test]
+    fn site_pattern_in_a_macro_is_noted() {
+        let src = "MACRO m\n SITE unit 0 0 N DO 2 BY 1 STEP 1 1 ;\nEND m\n";
+        let (lef, d) = read(src.as_bytes(), "t.lef").unwrap();
+        assert_eq!(lef.macros[0].site.as_deref(), Some("unit"));
+        assert_eq!(codes(&d), vec!["LEF0003"]);
+        assert!(d[0].message.contains("SITE pattern"));
+    }
+
+    #[test]
+    fn aliases_are_an_error() {
+        assert_eq!(codes(&one_error("&ALIAS &&x = 1 ;")), vec!["LEF0002"]);
+    }
+
+    #[test]
+    fn lef58_and_cdn_properties_match_by_prefix() {
+        let src = "LAYER l\n TYPE ROUTING ;\n PROPERTY LEF58_SPACING \"x\" ;\n PROPERTY LEF_CDN_X \"y\" ;\nEND l\n";
+        let (_, d) = read(src.as_bytes(), "t.lef").unwrap();
+        assert_eq!(codes(&d), vec!["LEF0003"]);
     }
 
     #[test]
