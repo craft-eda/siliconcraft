@@ -26,7 +26,7 @@
 //! `Mapped::owned` cannot be pointed at a file we did not write.
 
 use std::fs::File;
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use memmap2::Mmap;
@@ -138,12 +138,23 @@ impl Mapped {
     /// Copies the file at `path` into an unlinked file in `scratch` and maps the copy,
     /// so later changes to `path` cannot affect the mapping.
     ///
+    /// `path` must be a regular file. At most the length found when the file was opened
+    /// is copied, so a file that grows during the copy cannot make it unbounded.
+    ///
     /// # Errors
-    /// Fails when `path` cannot be read or the copy cannot be made or mapped.
+    /// Fails with `InvalidInput` when `path` is not a regular file, and otherwise when
+    /// `path` cannot be read or the copy cannot be made or mapped.
     pub fn copy_of(path: &Path, scratch: &Path) -> io::Result<Mapped> {
-        let mut src = File::open(path)?;
+        let src = File::open(path)?;
+        let meta = src.metadata()?;
+        if !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} is not a regular file", path.display()),
+            ));
+        }
         let mut copy = tempfile::tempfile_in(scratch)?;
-        io::copy(&mut src, &mut copy)?;
+        io::copy(&mut src.take(meta.len()), &mut copy)?;
         let map = map(Source::Private(&copy))?;
         Ok(Mapped {
             map,
@@ -299,6 +310,41 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let err = Mapped::copy_of(&dir.path().join("nope"), dir.path()).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn copy_of_directory_is_invalid_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = Mapped::copy_of(dir.path(), dir.path()).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_of_device_is_invalid_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = Mapped::copy_of(Path::new("/dev/zero"), dir.path()).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_of_fifo_is_invalid_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("pipe");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        // Opening a FIFO for reading blocks until a writer appears, so hold one open.
+        let _writer = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&fifo)
+            .unwrap();
+        let err = Mapped::copy_of(&fifo, dir.path()).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
     }
 
     #[test]
