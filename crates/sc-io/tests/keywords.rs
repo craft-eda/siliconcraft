@@ -56,11 +56,27 @@ fn a_row_without_an_entry_is_reported() {
 
 #[test]
 fn extra_rows_carry_a_reason() {
-    for text in [sc_io::lef::INVENTORY, sc_io::liberty::INVENTORY] {
-        for item in parse_inventory(text).unwrap() {
-            if item.version == EXTRA {
-                assert!(item.reference.len() > 10, "{}", item.name);
+    let formats = [
+        (sc_io::lef::INVENTORY, ["5.7", "5.8", "6.0"].as_slice()),
+        (sc_io::liberty::INVENTORY, ["2017.06"].as_slice()),
+    ];
+    for (text, versions) in formats {
+        let items = parse_inventory(text).unwrap();
+        let mut extras = 0;
+        for item in items {
+            if item.version != EXTRA {
+                assert!(versions.contains(&item.version), "{item:?}");
+                continue;
             }
+            extras += 1;
+            let reason = item.reference.trim();
+            assert!(
+                reason.split_whitespace().count() >= 3
+                    && !reason.contains(item.name)
+                    && !reason.eq_ignore_ascii_case(item.context),
+                "extra row needs a reason: {item:?}"
+            );
         }
+        assert!(extras > 0);
     }
 }

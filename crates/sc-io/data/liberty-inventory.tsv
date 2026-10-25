@@ -3,7 +3,7 @@
 # context: the enclosing group in the names of the construct table (sc_io::liberty::CONSTRUCTS). The groups cell_rise, cell_fall, rise_transition, fall_transition, rise_constraint and fall_constraint share the context `table` for their index_N and values attributes.
 # version: 2017.06, or `extra` for a row the table keeps on purpose.
 # reference: RM = Reference Manual 2017.06, UG1 = User Guide Volume 1 2017.06, then printed page and section.
-# note: `context unchecked` = the context comes from the heading order of the manual, not from a syntax list.
+# note: a note that starts with `context` means the context is not checked against a syntax list: `context unchecked` = from the heading order of the manual; `context added by hand, unchecked` = edited in by hand.
 name	context	version	reference	note
 bus_naming_style	library	2017.06	RM 1-6, bus_naming_style Simple Attribute	context unchecked
 comment	library	2017.06	RM 1-7, comment Simple Attribute	context unchecked

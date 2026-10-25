@@ -3,7 +3,7 @@
 # context: the enclosing block in the names of the construct table (sc_io::lef::CONSTRUCTS); `top` is the file level.
 # version: the document that lists it (5.7, 5.8 or 6.0), or `extra` for a row the table keeps on purpose.
 # reference: document, printed page and section. 5.7 is the Cadence LEF/DEF Language Reference 5.7 (November 2009). 5.8 and 6.0 name the What's New documents or the Si2 5.8 parser grammar (lef.y).
-# note: `parser only` = in the 5.8 parser but not in the 5.7 or 5.8 reference text.
+# note: `parser only` = in the 5.8 parser but not in the 5.7 or 5.8 reference text. A note that starts with `context` means the context is not checked against a syntax list: `context from row` = taken from the construct table row.
 # END terminators and value keywords (such as NWELL or INPUT) are not listed.
 name	context	version	reference	note
 VERSION	top	5.7	LEF/DEF 5.7 p214, Version	
@@ -30,29 +30,29 @@ BEGINEXT	top	5.7	LEF/DEF 5.7 p15, Extensions
 &WARNING	top	5.7	LEF/DEF 5.7 p233, Error Checking (chapter 3)	
 &ERROR	top	5.7	LEF/DEF 5.7 p233, Error Checking (chapter 3)	
 &FATALERROR	top	5.7	LEF/DEF 5.7 p233, Error Checking (chapter 3)	
-NAMESCASESENSITIVE	top	5.8	Si2 parser 5.8, lef.y rule case_sensitivity	parser only
-SPACING	top	5.8	Si2 parser 5.8, lef.y rule end_spacing, layer_arraySpacing_arraycut, layer_option, layer_sp_influence_width, layer_spacing, layer_spacingtable_opt, nd_layer_stmt, sp_options, start_spacing, viarule_layer_option	
-NOWIREEXTENSIONATPIN	top	5.8	Si2 parser 5.8, lef.y rule wireextension	parser only
-&DEFINE	top	5.8	Si2 parser 5.8, lef.y rule def_statement	parser only
-&DEFINEB	top	5.8	Si2 parser 5.8, lef.y rule def_statement	parser only
-&DEFINES	top	5.8	Si2 parser 5.8, lef.y rule def_statement	
-ARRAY	top	5.8	Si2 parser 5.8, lef.y rule start_array	
-IRDROP	top	5.8	Si2 parser 5.8, lef.y rule end_irdrop, start_irdrop	parser only
-NOISETABLE	top	5.8	Si2 parser 5.8, lef.y rule end_noisetable, noisetable	parser only
-CORRECTIONTABLE	top	5.8	Si2 parser 5.8, lef.y rule correctiontable, end_correctiontable	parser only
-MINFEATURE	top	5.8	Si2 parser 5.8, lef.y rule minfeature	parser only
-DIELECTRIC	top	5.8	Si2 parser 5.8, lef.y rule dielectric	parser only
-UNIVERSALNOISEMARGIN	top	5.8	Si2 parser 5.8, lef.y rule universalnoisemargin	parser only
-EDGERATETHRESHOLD1	top	5.8	Si2 parser 5.8, lef.y rule edgeratethreshold1	parser only
-EDGERATETHRESHOLD2	top	5.8	Si2 parser 5.8, lef.y rule edgeratethreshold2	parser only
-EDGERATESCALEFACTOR	top	5.8	Si2 parser 5.8, lef.y rule edgeratescalefactor	parser only
-INPUTPINANTENNASIZE	top	5.8	Si2 parser 5.8, lef.y rule input_antenna	parser only
-OUTPUTPINANTENNASIZE	top	5.8	Si2 parser 5.8, lef.y rule output_antenna	parser only
-INOUTPINANTENNASIZE	top	5.8	Si2 parser 5.8, lef.y rule inout_antenna	parser only
-ANTENNAINPUTGATEAREA	top	5.8	Si2 parser 5.8, lef.y rule antenna_input	parser only
-ANTENNAINOUTDIFFAREA	top	5.8	Si2 parser 5.8, lef.y rule antenna_inout	parser only
-ANTENNAOUTPUTDIFFAREA	top	5.8	Si2 parser 5.8, lef.y rule antenna_output	parser only
-FIXEDMASK	top	5.8	LEF/DEF 5.8 What's New, Fixed Masks for Layers and Macros	
+NAMESCASESENSITIVE	top	5.8	Si2 parser 5.8, lef.y rule case_sensitivity	context from row, parser only
+SPACING	top	5.8	Si2 parser 5.8, lef.y rule end_spacing, layer_arraySpacing_arraycut, layer_option, layer_sp_influence_width, layer_spacing, layer_spacingtable_opt, nd_layer_stmt, sp_options, start_spacing, viarule_layer_option	context from row
+NOWIREEXTENSIONATPIN	top	5.8	Si2 parser 5.8, lef.y rule wireextension	context from row, parser only
+&DEFINE	top	5.8	Si2 parser 5.8, lef.y rule def_statement	context from row, parser only
+&DEFINEB	top	5.8	Si2 parser 5.8, lef.y rule def_statement	context from row, parser only
+&DEFINES	top	5.8	Si2 parser 5.8, lef.y rule def_statement	context from row
+ARRAY	top	5.8	Si2 parser 5.8, lef.y rule start_array	context from row
+IRDROP	top	5.8	Si2 parser 5.8, lef.y rule end_irdrop, start_irdrop	context from row, parser only
+NOISETABLE	top	5.8	Si2 parser 5.8, lef.y rule end_noisetable, noisetable	context from row, parser only
+CORRECTIONTABLE	top	5.8	Si2 parser 5.8, lef.y rule correctiontable, end_correctiontable	context from row, parser only
+MINFEATURE	top	5.8	Si2 parser 5.8, lef.y rule minfeature	context from row, parser only
+DIELECTRIC	top	5.8	Si2 parser 5.8, lef.y rule dielectric	context from row, parser only
+UNIVERSALNOISEMARGIN	top	5.8	Si2 parser 5.8, lef.y rule universalnoisemargin	context from row, parser only
+EDGERATETHRESHOLD1	top	5.8	Si2 parser 5.8, lef.y rule edgeratethreshold1	context from row, parser only
+EDGERATETHRESHOLD2	top	5.8	Si2 parser 5.8, lef.y rule edgeratethreshold2	context from row, parser only
+EDGERATESCALEFACTOR	top	5.8	Si2 parser 5.8, lef.y rule edgeratescalefactor	context from row, parser only
+INPUTPINANTENNASIZE	top	5.8	Si2 parser 5.8, lef.y rule input_antenna	context from row, parser only
+OUTPUTPINANTENNASIZE	top	5.8	Si2 parser 5.8, lef.y rule output_antenna	context from row, parser only
+INOUTPINANTENNASIZE	top	5.8	Si2 parser 5.8, lef.y rule inout_antenna	context from row, parser only
+ANTENNAINPUTGATEAREA	top	5.8	Si2 parser 5.8, lef.y rule antenna_input	context from row, parser only
+ANTENNAINOUTDIFFAREA	top	5.8	Si2 parser 5.8, lef.y rule antenna_inout	context from row, parser only
+ANTENNAOUTPUTDIFFAREA	top	5.8	Si2 parser 5.8, lef.y rule antenna_output	context from row, parser only
+FIXEDMASK	top	5.8	LEF/DEF 5.8 What's New, Fixed Masks for Layers and Macros	context from row
 TIME	UNITS	5.7	LEF/DEF 5.7 p211, Units	
 CAPACITANCE	UNITS	5.7	LEF/DEF 5.7 p211, Units	
 RESISTANCE	UNITS	5.7	LEF/DEF 5.7 p211, Units	
@@ -65,7 +65,7 @@ CLASS	SITE	5.7	LEF/DEF 5.7 p209, Site
 SYMMETRY	SITE	5.7	LEF/DEF 5.7 p209, Site	
 ROWPATTERN	SITE	5.7	LEF/DEF 5.7 p209, Site	
 SIZE	SITE	5.7	LEF/DEF 5.7 p209, Site	
-PROPERTY	SITE	6.0	LEF/DEF 6.0 What's New p11, New PROPERTY Statement in SITE	
+PROPERTY	SITE	6.0	LEF/DEF 6.0 What's New p11, New PROPERTY Statement in SITE	context from row
 PROPERTY	LAYER	5.7	LEF/DEF 5.7 p17, Property Definitions / owning object	
 TYPE	LAYER	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
 SPACING	LAYER	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
@@ -119,19 +119,19 @@ ANTENNADIFFSIDEAREARATIO	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)
 ANTENNACUMSIDEAREARATIO	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
 ANTENNACUMDIFFSIDEAREARATIO	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
 ANTENNASIDEAREAFACTOR	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
-TABLEENTRIES	LAYER	5.8	Si2 parser 5.8, lef.y rule dc_layer_table, layer_frequency, timing_option	
-MAXADJACENTSLOTSPACING	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	parser only
-MAXCOAXIALSLOTSPACING	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	parser only
-MAXEDGESLOTSPACING	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	parser only
-SLOTLENGTH	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	parser only
-SLOTWIDTH	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	parser only
-SLOTWIREWIDTH	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	parser only
-SLOTWIRELENGTH	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	parser only
-SPLITWIREWIDTH	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	parser only
-MASK	LAYER	5.8	LEF/DEF 5.8 What's New, LEF Layers Support Masks	
-MANUFACTURINGGRID	LAYER	6.0	LEF/DEF 6.0 What's New p9, MANUFACTURINGGRID Added to All Layer Types	
-ANTENNALENGTHFACTOR	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	parser only
-CURRENTDEN	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	parser only
+TABLEENTRIES	LAYER	5.8	Si2 parser 5.8, lef.y rule dc_layer_table, layer_frequency, timing_option	context from row
+MAXADJACENTSLOTSPACING	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	context from row, parser only
+MAXCOAXIALSLOTSPACING	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	context from row, parser only
+MAXEDGESLOTSPACING	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	context from row, parser only
+SLOTLENGTH	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	context from row, parser only
+SLOTWIDTH	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	context from row, parser only
+SLOTWIREWIDTH	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	context from row, parser only
+SLOTWIRELENGTH	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	context from row, parser only
+SPLITWIREWIDTH	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	context from row, parser only
+MASK	LAYER	5.8	LEF/DEF 5.8 What's New, LEF Layers Support Masks	context from row
+MANUFACTURINGGRID	LAYER	6.0	LEF/DEF 6.0 What's New p9, MANUFACTURINGGRID Added to All Layer Types	context from row
+ANTENNALENGTHFACTOR	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	context from row, parser only
+CURRENTDEN	LAYER	5.8	Si2 parser 5.8, lef.y rule layer_option	context from row, parser only
 CENTERTOCENTER	LAYER SPACING	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
 SAMENET	LAYER SPACING	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
 LAYER	LAYER SPACING	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
@@ -209,17 +209,17 @@ SITE	MACRO	5.7	LEF/DEF 5.7 p172, Macro
 PIN	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
 OBS	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
 DENSITY	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
-SOURCE	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_source	
-BUFFER	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_option	parser only
-INVERTER	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_option	parser only
-FUNCTION	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_option	parser only
-GENERATE	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_generate, macro_source, viarule_generate	
-GENERATOR	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_generator	parser only
-CLOCKTYPE	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_clocktype	parser only
-FIXEDMASK	MACRO	5.8	LEF/DEF 5.8 What's New, Fixed Masks for Layers and Macros	
-OBSSPACING	MACRO	6.0	LEF/DEF 6.0 What's New p10, New OBSSPACING Statement in MACRO	
-LEQ	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_leq, macro_pin_option	
-TIMING	MACRO	5.8	Si2 parser 5.8, lef.y rule end_timing, start_timing	
+SOURCE	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_source	context from row
+BUFFER	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_option	context from row, parser only
+INVERTER	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_option	context from row, parser only
+FUNCTION	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_option	context from row, parser only
+GENERATE	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_generate, macro_source, viarule_generate	context from row
+GENERATOR	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_generator	context from row, parser only
+CLOCKTYPE	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_clocktype	context from row, parser only
+FIXEDMASK	MACRO	5.8	LEF/DEF 5.8 What's New, Fixed Masks for Layers and Macros	context from row
+OBSSPACING	MACRO	6.0	LEF/DEF 6.0 What's New p10, New OBSSPACING Statement in MACRO	context from row
+LEQ	MACRO	5.8	Si2 parser 5.8, lef.y rule macro_leq, macro_pin_option	context from row
+TIMING	MACRO	5.8	Si2 parser 5.8, lef.y rule end_timing, start_timing	context from row
 SITE pattern	MACRO	extra	the pattern clause of MACRO SITE, kept as its own row	
 PROPERTY	PIN	5.7	LEF/DEF 5.7 p193, Property Definitions / owning object	
 TAPERRULE	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
@@ -240,33 +240,33 @@ ANTENNAGATEAREA	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement
 ANTENNAMAXAREACAR	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
 ANTENNAMAXSIDEAREACAR	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
 ANTENNAMAXCUTCAR	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
-CURRENTSOURCE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-IV_TABLES	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-LEAKAGE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-MAXDELAY	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-MAXLOAD	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-OUTPUTNOISEMARGIN	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-INPUTNOISEMARGIN	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-OUTPUTRESISTANCE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option, output_list, output_resistance_entry	parser only
-PULLDOWNRES	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-RESISTIVE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-RISESATCUR	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-FALLSATCUR	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-RISESLEWLIMIT	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-FALLSLEWLIMIT	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-RISETHRESH	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-FALLTHRESH	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-RISEVOLTAGETHRESHOLD	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-FALLVOLTAGETHRESHOLD	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-SCANUSE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-STRUCTURE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-TIEOFFR	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-VHI	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-VLO	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-LEQ	PIN	5.8	Si2 parser 5.8, lef.y rule macro_leq, macro_pin_option	
-ANTENNASIZE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-ANTENNAMETALAREA	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
-ANTENNAMETALLENGTH	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	parser only
+CURRENTSOURCE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+IV_TABLES	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+LEAKAGE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+MAXDELAY	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+MAXLOAD	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+OUTPUTNOISEMARGIN	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+INPUTNOISEMARGIN	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+OUTPUTRESISTANCE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option, output_list, output_resistance_entry	context from row, parser only
+PULLDOWNRES	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+RESISTIVE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+RISESATCUR	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+FALLSATCUR	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+RISESLEWLIMIT	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+FALLSLEWLIMIT	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+RISETHRESH	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+FALLTHRESH	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+RISEVOLTAGETHRESHOLD	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+FALLVOLTAGETHRESHOLD	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+SCANUSE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+STRUCTURE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+TIEOFFR	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+VHI	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+VLO	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+LEQ	PIN	5.8	Si2 parser 5.8, lef.y rule macro_leq, macro_pin_option	context from row
+ANTENNASIZE	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+ANTENNAMETALAREA	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
+ANTENNAMETALLENGTH	PIN	5.8	Si2 parser 5.8, lef.y rule macro_pin_option	context from row, parser only
 LAYER	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
 WIDTH	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
 PATH	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
@@ -278,12 +278,12 @@ POLYGON ITERATE	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries
 VIA	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
 VIA ITERATE	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
 CLASS	PORT	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
-RECT MASK	PORT	5.8	LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	
+RECT MASK	PORT	5.8	LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	context from row
 EXCEPTPGNET	PORT LAYER	5.7	LEF/DEF 5.7 p187, Layer Geometries	
 SPACING	PORT LAYER	5.7	LEF/DEF 5.7 p187, Layer Geometries	
 DESIGNRULEWIDTH	PORT LAYER	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-PROPERTY	PORT LAYER	6.0	LEF/DEF 6.0 What's New p10, New PROPERTY Statement in Layer Geometries in MACRO	
-MASK	PORT LAYER	5.8	LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	
+PROPERTY	PORT LAYER	6.0	LEF/DEF 6.0 What's New p10, New PROPERTY Statement in Layer Geometries in MACRO	context from row
+MASK	PORT LAYER	5.8	LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	context from row
 LAYER	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
 WIDTH	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
 PATH	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
@@ -294,15 +294,15 @@ POLYGON	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries
 POLYGON ITERATE	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
 VIA	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
 VIA ITERATE	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-RECT MASK	OBS	5.8	LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	
+RECT MASK	OBS	5.8	LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	context from row
 EXCEPTPGNET	OBS LAYER	5.7	LEF/DEF 5.7 p187, Layer Geometries	
 SPACING	OBS LAYER	5.7	LEF/DEF 5.7 p187, Layer Geometries	
 DESIGNRULEWIDTH	OBS LAYER	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-PROPERTY	OBS LAYER	6.0	LEF/DEF 6.0 What's New p10, New PROPERTY Statement in Layer Geometries in MACRO	
-REAL	OBS LAYER	6.0	LEF/DEF 6.0 What's New p11, New Keywords in Layer Geometries in MACRO for OBS Shapes	
-ABSTRACT	OBS LAYER	6.0	LEF/DEF 6.0 What's New p11, New Keywords in Layer Geometries in MACRO for OBS Shapes	
-NOROUTE	OBS LAYER	6.0	LEF/DEF 6.0 What's New p11, New Keywords in Layer Geometries in MACRO for OBS Shapes	
-MASK	OBS LAYER	5.8	LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	
+PROPERTY	OBS LAYER	6.0	LEF/DEF 6.0 What's New p10, New PROPERTY Statement in Layer Geometries in MACRO	context from row
+REAL	OBS LAYER	6.0	LEF/DEF 6.0 What's New p11, New Keywords in Layer Geometries in MACRO for OBS Shapes	context from row
+ABSTRACT	OBS LAYER	6.0	LEF/DEF 6.0 What's New p11, New Keywords in Layer Geometries in MACRO for OBS Shapes	context from row
+NOROUTE	OBS LAYER	6.0	LEF/DEF 6.0 What's New p11, New Keywords in Layer Geometries in MACRO for OBS Shapes	context from row
+MASK	OBS LAYER	5.8	LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	context from row
 LAYER	MACRO DENSITY	5.7	LEF/DEF 5.7 p178, Macro	
 RECT	MACRO DENSITY	5.7	LEF/DEF 5.7 p178, Macro	
 LEF58_TYPE	PROPERTY	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
@@ -322,7 +322,7 @@ LEF58_MINSTEP	PROPERTY	5.7	LEF/DEF 5.7 p81, Layer (Routing)	not in the 5.8 text
 LEF58_EOLEXTENSIONSPACING	PROPERTY	5.7	LEF/DEF 5.7 p81, Layer (Routing)	not in the 5.8 text
 LEF58_MAXFLOATINGAREA	PROPERTY	5.7	LEF/DEF 5.7 p148, Layer (Routing)	not in the 5.8 text
 LEF58_MAXVIASTACK	PROPERTY	5.7	LEF/DEF 5.7 p154, Layer (Routing)	not in the 5.8 text
-LEF_CDN_*	PROPERTY	6.0	LEF/DEF 6.0 What's New p9, Property Name Prefixes Changed to LEF_CDN_xxx	
+LEF_CDN_*	PROPERTY	6.0	LEF/DEF 6.0 What's New p9, Property Name Prefixes Changed to LEF_CDN_xxx	context from row
 LEF58_CELLEDGESPACINGTABLE	PROPERTY	5.8	LEF/DEF 5.8 Language Reference, LEF58_CELLEDGESPACINGTABLE on LIBRARY	
 LEF58_LAYERMASKSHIFT	PROPERTY	5.8	LEF/DEF 5.8 Language Reference, LEF58_LAYERMASKSHIFT on LIBRARY / MACRO	
 LEF58_OALAYERMAP	PROPERTY	5.8	LEF/DEF 5.8 Language Reference, LEF58_OALAYERMAP on LIBRARY	
@@ -336,37 +336,37 @@ LEF58_RECTONLY	PROPERTY	5.8	LEF/DEF 5.8 Language Reference, LEF58_RECTONLY on LA
 ENDEXT	BEGINEXT	5.7	LEF/DEF 5.7 p15, Extensions	
 DO	OBS ITERATE	5.7	LEF/DEF 5.7 p188, Layer Geometries	
 DO	PORT ITERATE	5.7	LEF/DEF 5.7 p188, Layer Geometries	
-CANPLACE	ARRAY	5.8	Si2 parser 5.8, lef.y rule array_rule, floorplan_element	parser only
-CANNOTOCCUPY	ARRAY	5.8	Si2 parser 5.8, lef.y rule array_rule, floorplan_element	parser only
-TRACKS	ARRAY	5.8	Si2 parser 5.8, lef.y rule array_rule	
-GCELLGRID	ARRAY	5.8	Si2 parser 5.8, lef.y rule array_rule	
-FLOORPLAN	ARRAY	5.8	Si2 parser 5.8, lef.y rule floorplan_start	parser only
-DEFAULTCAP	ARRAY	5.8	Si2 parser 5.8, lef.y rule array_rule	parser only
-EXTENSION	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
-FALLCS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
-FALLRS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
-FALLSATT1	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
-FALLT0	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
-FROMPIN	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
-INTRINSIC	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
-RISECS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
-RISERS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
-RISESATT1	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
-RISET0	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
-SDFCOND	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
-SDFCONDEND	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
-SDFCONDSTART	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
-STABLE	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
-TABLEAXIS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
-TABLEDIMENSION	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
-TABLEENTRIES	TIMING	5.8	Si2 parser 5.8, lef.y rule dc_layer_table, layer_frequency, timing_option	
-TOPIN	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
-UNATENESS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
-VARIABLE	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	parser only
-SETUP	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option, two_pin_trigger	parser only
-HOLD	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option, two_pin_trigger	parser only
-RECOVERY	TIMING	5.8	Si2 parser 5.8, lef.y rule two_pin_trigger	parser only
-SKEW	TIMING	5.8	Si2 parser 5.8, lef.y rule two_pin_trigger	parser only
-PERIOD	TIMING	5.8	Si2 parser 5.8, lef.y rule one_pin_trigger	parser only
-MPWH	TIMING	5.8	Si2 parser 5.8, lef.y rule one_pin_trigger	parser only
-MPWL	TIMING	5.8	Si2 parser 5.8, lef.y rule one_pin_trigger	parser only
+CANPLACE	ARRAY	5.8	Si2 parser 5.8, lef.y rule array_rule, floorplan_element	context from row, parser only
+CANNOTOCCUPY	ARRAY	5.8	Si2 parser 5.8, lef.y rule array_rule, floorplan_element	context from row, parser only
+TRACKS	ARRAY	5.8	Si2 parser 5.8, lef.y rule array_rule	context from row
+GCELLGRID	ARRAY	5.8	Si2 parser 5.8, lef.y rule array_rule	context from row
+FLOORPLAN	ARRAY	5.8	Si2 parser 5.8, lef.y rule floorplan_start	context from row, parser only
+DEFAULTCAP	ARRAY	5.8	Si2 parser 5.8, lef.y rule array_rule	context from row, parser only
+EXTENSION	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context from row, parser only
+FALLCS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context from row, parser only
+FALLRS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context from row, parser only
+FALLSATT1	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context from row, parser only
+FALLT0	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context from row, parser only
+FROMPIN	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context from row, parser only
+INTRINSIC	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context from row, parser only
+RISECS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context from row, parser only
+RISERS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context from row, parser only
+RISESATT1	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context from row, parser only
+RISET0	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context from row, parser only
+SDFCOND	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context from row, parser only
+SDFCONDEND	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context from row, parser only
+SDFCONDSTART	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context from row, parser only
+STABLE	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context from row, parser only
+TABLEAXIS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context from row, parser only
+TABLEDIMENSION	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context from row, parser only
+TABLEENTRIES	TIMING	5.8	Si2 parser 5.8, lef.y rule dc_layer_table, layer_frequency, timing_option	context from row
+TOPIN	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context from row, parser only
+UNATENESS	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context from row, parser only
+VARIABLE	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option	context from row, parser only
+SETUP	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option, two_pin_trigger	context from row, parser only
+HOLD	TIMING	5.8	Si2 parser 5.8, lef.y rule timing_option, two_pin_trigger	context from row, parser only
+RECOVERY	TIMING	5.8	Si2 parser 5.8, lef.y rule two_pin_trigger	context from row, parser only
+SKEW	TIMING	5.8	Si2 parser 5.8, lef.y rule two_pin_trigger	context from row, parser only
+PERIOD	TIMING	5.8	Si2 parser 5.8, lef.y rule one_pin_trigger	context from row, parser only
+MPWH	TIMING	5.8	Si2 parser 5.8, lef.y rule one_pin_trigger	context from row, parser only
+MPWL	TIMING	5.8	Si2 parser 5.8, lef.y rule one_pin_trigger	context from row, parser only

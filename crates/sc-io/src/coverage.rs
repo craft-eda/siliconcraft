@@ -76,18 +76,29 @@ pub struct Item<'a> {
     pub note: &'a str,
 }
 
+/// The header line of an inventory file.
+const HEADER: &str = "name\tcontext\tversion\treference\tnote";
+
 /// Parses an inventory: tab separated lines `name, context, version, reference, note`. Lines
-/// that start with `#` and the header line are skipped.
+/// that start with `#` and the first line that is the header are skipped.
 ///
 /// # Errors
 ///
-/// Returns a message with the line number when a line has too few fields or an empty
-/// name, context, version or reference.
+/// Returns a message with the line number when a line has too few fields, an empty
+/// name, context, version or reference, or the same (context, name) as an earlier line.
 pub fn parse_inventory(text: &str) -> Result<Vec<Item<'_>>, String> {
-    let mut items = Vec::new();
+    let mut items: Vec<Item<'_>> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut header_done = false;
     for (i, line) in text.lines().enumerate() {
-        if line.is_empty() || line.starts_with('#') || line.starts_with("name\t") {
+        if line.is_empty() || line.starts_with('#') {
             continue;
+        }
+        if !header_done {
+            header_done = true;
+            if line == HEADER {
+                continue;
+            }
         }
         let f: Vec<&str> = line.split('\t').collect();
         let [name, context, version, reference, note] = f[..] else {
@@ -95,6 +106,9 @@ pub fn parse_inventory(text: &str) -> Result<Vec<Item<'_>>, String> {
         };
         if [name, context, version, reference].contains(&"") {
             return Err(format!("line {}: empty field", i + 1));
+        }
+        if !seen.insert((context, name)) {
+            return Err(format!("line {}: duplicate {context}: {name}", i + 1));
         }
         items.push(Item {
             name,
@@ -141,6 +155,9 @@ pub struct Report {
     pub total: Counts,
     /// The entries with version [`EXTRA`], by class.
     pub extra: Counts,
+    /// The entries whose note starts with `context`: the context is not checked against a
+    /// syntax list of the reference.
+    pub unchecked: usize,
     /// Entries by class, per context, in the order of the table.
     pub by_context: Vec<(String, Counts)>,
     /// Entries by class, per version, sorted by version.
@@ -193,6 +210,9 @@ pub fn report(table: &[Construct], items: &[Item<'_>]) -> Report {
             used[i] = true;
         }
         r.total.add(row.support);
+        if item.note.starts_with("context") {
+            r.unchecked += 1;
+        }
         if item.version == EXTRA {
             r.extra.add(row.support);
         }
@@ -414,6 +434,55 @@ mod tests {
         assert!(r.is_clean());
         assert_eq!(r.extra.supported, 1);
         assert_eq!(r.total.total(), 3);
+    }
+
+    #[test]
+    fn inventory_rejects_duplicates() {
+        let e = parse_inventory("a\tcell\t1\tp\t\na\tcell\t2\tq\t\n").unwrap_err();
+        assert!(e.contains("line 2") && e.contains("duplicate"), "{e}");
+        assert!(parse_inventory("a\tcell\t1\tp\t\na\tpin\t1\tp\t\n").is_ok());
+    }
+
+    #[test]
+    fn an_entry_named_name_is_not_the_header() {
+        let text = "name\tcontext\tversion\treference\tnote\nname\tcell\t1\tp\t\n";
+        let items = parse_inventory(text).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].name, "name");
+        // Without a header line the same row is an entry.
+        assert_eq!(parse_inventory("name\tcell\t1\tp\t\n").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn report_counts_unchecked_contexts() {
+        let text = "area\tcell\t1\tp\tcontext unchecked\nold\tcell\t1\tp\t\n";
+        let r = report(&TABLE, &parse_inventory(text).unwrap());
+        assert_eq!(r.unchecked, 1);
+    }
+
+    #[test]
+    fn lookup_prefers_the_exact_name_over_a_prefix() {
+        // The prefix row comes first; the exact row still wins.
+        let table = [
+            Construct {
+                context: "c",
+                name: "default_*",
+                support: Support::Ignored,
+                note: "prefix",
+            },
+            Construct {
+                context: "c",
+                name: "default_wire_load",
+                support: Support::Error,
+                note: "exact",
+            },
+        ];
+        assert_eq!(
+            lookup(&table, "c", "default_wire_load").unwrap().note,
+            "exact"
+        );
+        assert_eq!(lookup(&table, "c", "default_other").unwrap().note, "prefix");
+        assert!(lookup(&table, "d", "default_other").is_none());
     }
 
     #[test]

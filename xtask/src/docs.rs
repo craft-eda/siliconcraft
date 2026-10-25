@@ -656,7 +656,18 @@ mod tests {
                 note: "",
             },
         ];
-        let page = coverage_page("Demo coverage", "src", &table, &[]);
+        let items = sc_io::coverage::parse_inventory(
+            "cell\tlibrary\t5.7\tp1, Cell\t\ncell\tlibrary\t5.7\tdup\t\n",
+        );
+        assert!(items.is_err());
+        let items = sc_io::coverage::parse_inventory(
+            "cell\tlibrary\t5.7\tp1, Cell\tcontext unchecked\nx\tlibrary\t6.0\tp2, X\t\n",
+        )
+        .unwrap();
+        let page = coverage_page("Demo coverage", "src", &table, &items);
+        assert!(page.contains("| `cell` | supported | a \\| b | 5.7 | p1, Cell |"));
+        assert!(page.contains("| `x` | ignored (note) |  | 6.0 | p2, X |"));
+        assert!(page.contains("1 entries have a context that is not checked"));
         assert!(page.starts_with("---\ntitle: Demo coverage\n---\n"));
         assert!(page.contains("| `cell` | supported | a \\| b |"));
         assert!(page.contains("| `x` | ignored (note) |"));
