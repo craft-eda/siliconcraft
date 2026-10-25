@@ -72,52 +72,65 @@ fn take<T>(r: sc_io::ReadResult<T>, all: &mut Vec<Diagnostic>) -> Option<T> {
     v
 }
 
-/// Splits a reader's folded message `ignored `x` in `y` (N times)tail` into the text before
-/// the count, the text after it and the count.
-fn split_count(msg: &str) -> Option<(String, String, u64)> {
-    let end = msg.find(" times)")?;
-    let start = msg[..end].rfind(" (")?;
-    let n = msg[start + 2..end].parse().ok()?;
-    Some((msg[..start].to_owned(), msg[end + 7..].to_owned(), n))
+/// The identity and count of a reader warning, from its payload. Every reader warning has
+/// them (`sc_io::coverage::Tally` writes them).
+fn identity(d: &Diagnostic) -> Option<(String, String, String, u64)> {
+    let text = |k: &str| d.payload.get(k)?.as_str().map(str::to_owned);
+    Some((
+        text("context")?,
+        text("construct")?,
+        text("note")?,
+        d.payload.get("count")?.as_u64()?,
+    ))
 }
 
 /// Folds the reader warnings of all files: one warning per code, context and construct, with
-/// the counts added and the first span kept. Other diagnostics stay as they are, in order.
+/// the counts added and the first span kept. Errors stay as they are, in order.
 fn fold_reader(diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
     struct Folded {
         at: usize,
-        head: String,
-        tail: String,
+        context: String,
+        construct: String,
+        note: String,
         count: u64,
     }
     let mut out: Vec<Diagnostic> = Vec::new();
     let mut folded: Vec<Folded> = Vec::new();
     for d in diags {
-        let parsed = (d.severity == Severity::Warning)
-            .then(|| split_count(&d.message))
-            .flatten();
-        let Some((head, tail, count)) = parsed else {
+        if d.severity != Severity::Warning {
+            out.push(d);
+            continue;
+        }
+        let Some((context, construct, note, count)) = identity(&d) else {
+            debug_assert!(false, "reader warning without payload identity: {d:?}");
             out.push(d);
             continue;
         };
         let hit = folded
             .iter_mut()
-            .find(|f| f.head == head && f.tail == tail && out[f.at].code == d.code);
+            .find(|f| f.context == context && f.construct == construct && out[f.at].code == d.code);
         if let Some(f) = hit {
             f.count += count;
         } else {
             folded.push(Folded {
                 at: out.len(),
-                head,
-                tail,
+                context,
+                construct,
+                note,
                 count,
             });
             out.push(d);
         }
     }
     for f in folded {
-        out[f.at].message = format!("{} ({} times){}", f.head, f.count, f.tail);
-        out[f.at].payload = serde_json::json!({ "count": f.count });
+        out[f.at].message =
+            sc_io::coverage::ignored_message(&f.construct, &f.context, f.count, &f.note);
+        out[f.at].payload = serde_json::json!({
+            "count": f.count,
+            "context": f.context,
+            "construct": f.construct,
+            "note": f.note,
+        });
     }
     out
 }
@@ -309,4 +322,37 @@ pub fn build_files(
     let built = build(&inputs, tool_version)?;
     format::write_file(out, &built.bytes).map_err(|e| vec![io_error(out, "write", &e)])?;
     Ok(built)
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_api::diag::Code;
+
+    use super::*;
+
+    fn warn(code: &'static str, count: u64) -> Diagnostic {
+        Diagnostic::warning(Code::new(code), "w").with_payload(serde_json::json!({
+            "count": count, "context": "c", "construct": "k", "note": ""
+        }))
+    }
+
+    #[test]
+    fn fold_sums_by_payload() {
+        let out = fold_reader(vec![
+            warn("LEF0003", 2),
+            warn("LIB0005", 1),
+            warn("LEF0003", 3),
+        ]);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].payload["count"], 5);
+        assert_eq!(out[0].message, "ignored `k` in `c` (5 times)");
+        assert_eq!(out[1].payload["count"], 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "without payload identity")]
+    fn warning_without_identity_is_a_bug() {
+        let d = Diagnostic::warning(Code::new("LEF0003"), "w");
+        let _ = fold_reader(vec![d]);
+    }
 }

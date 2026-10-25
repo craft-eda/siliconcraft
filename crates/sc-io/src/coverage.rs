@@ -85,27 +85,35 @@ impl Tally {
     }
 
     /// One warning per recorded pair, sorted by first span. The payload is
-    /// `{"count": n}` and the location is the first span.
+    /// `{"count", "context", "construct", "note"}` and the location is the first span.
     #[must_use]
     pub fn finish(self, file: &str) -> Vec<Diagnostic> {
         let mut rows: Vec<_> = self.entries.into_iter().collect();
         rows.sort_by_key(|(_, e)| (e.first.start, e.first.end));
         rows.into_iter()
             .map(|((context, name), e)| {
-                let tail = if e.note.is_empty() {
-                    String::new()
-                } else {
-                    format!(": {}", e.note)
-                };
-                Diagnostic::warning(
-                    e.code,
-                    format!("ignored `{name}` in `{context}` ({} times){tail}", e.count),
-                )
-                .at(e.first.loc(file))
-                .with_payload(serde_json::json!({ "count": e.count }))
+                Diagnostic::warning(e.code, ignored_message(&name, &context, e.count, e.note))
+                    .at(e.first.loc(file))
+                    .with_payload(serde_json::json!({
+                        "count": e.count,
+                        "context": context,
+                        "construct": name,
+                        "note": e.note,
+                    }))
             })
             .collect()
     }
+}
+
+/// The message of the warning for an ignored construct seen `count` times.
+#[must_use]
+pub fn ignored_message(construct: &str, context: &str, count: u64, note: &str) -> String {
+    let tail = if note.is_empty() {
+        String::new()
+    } else {
+        format!(": {note}")
+    };
+    format!("ignored `{construct}` in `{context}` ({count} times){tail}")
 }
 
 #[cfg(test)]
