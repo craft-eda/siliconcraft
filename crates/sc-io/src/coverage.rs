@@ -155,8 +155,8 @@ pub struct Report {
     pub total: Counts,
     /// The entries with version [`EXTRA`], by class.
     pub extra: Counts,
-    /// The entries whose note starts with `context`: the context is not checked against a
-    /// syntax list of the reference.
+    /// The entries whose note starts with `context`: the reference does not show the
+    /// construct in that context.
     pub unchecked: usize,
     /// Entries by class, per context, in the order of the table.
     pub by_context: Vec<(String, Counts)>,
@@ -455,7 +455,7 @@ mod tests {
 
     #[test]
     fn report_counts_unchecked_contexts() {
-        let text = "area\tcell\t1\tp\tcontext unchecked\nold\tcell\t1\tp\t\n";
+        let text = "area\tcell\t1\tp\tcontext not in reference\nold\tcell\t1\tp\t\n";
         let r = report(&TABLE, &parse_inventory(text).unwrap());
         assert_eq!(r.unchecked, 1);
     }

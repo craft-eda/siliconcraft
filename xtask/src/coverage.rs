@@ -111,9 +111,8 @@ pub fn summary_markdown(entries: usize, r: &Report) -> String {
         "The inventory lists {entries} constructs of the published references; {} of them are \
 extra rows that the table keeps on purpose. Every inventory entry has a row in the same context \
 and every row has an inventory entry; CI checks both. That shows the table and the inventory \
-agree, not that the contexts match the reference: {} entries have a context that is not checked \
-against a syntax list of the reference (it comes from the heading order of the manual, from a \
-hand edit, or from the construct row), and their note column says so.\n",
+agree. Every context was checked against the syntax lists of the reference. {} entries have a \
+context that the reference does not show, and their note column says so.\n",
         r.extra.total(),
         r.unchecked
     );
