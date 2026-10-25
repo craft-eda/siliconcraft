@@ -643,6 +643,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-io"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "serde_json",
+ "winnow",
+]
+
+[[package]]
 name = "sc-kernel"
 version = "0.0.0"
 dependencies = [

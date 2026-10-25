@@ -8,6 +8,7 @@
 "sc-db" = 1
 "sc-mmap" = 1
 "sc-kernel" = 2
+"sc-io" = 2
 
 [same-layer]
 "sc-api" = ["sc-core"]
