@@ -803,3 +803,23 @@ impl Command<Ctx> for ReservedCmd {
         Ok(())
     }
 }
+
+#[test]
+fn reserved_options_match_the_global_arguments() {
+    let build = BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false);
+    let reg = Registry::standard(&build).unwrap();
+    let mut root = sc_cli::args::command(&reg, &build);
+    root.build();
+    let mut globals: Vec<String> = root
+        .get_arguments()
+        .filter(|a| a.is_global_set() || matches!(a.get_id().as_str(), "help" | "version"))
+        .filter_map(|a| a.get_long().map(str::to_owned))
+        .collect();
+    globals.sort();
+    let mut reserved: Vec<String> = sc_app::registry::RESERVED_OPTIONS
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    reserved.sort();
+    assert_eq!(globals, reserved);
+}
