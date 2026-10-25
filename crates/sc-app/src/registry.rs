@@ -43,7 +43,7 @@ impl Registry {
     }
 
     /// A registry with every code table, the app knobs and the built-in commands.
-    /// `_build` is kept for the commands added later.
+    /// `_build` is the build id; no built-in command reads it yet.
     ///
     /// # Errors
     /// The first problem of [`Registry::finish`].

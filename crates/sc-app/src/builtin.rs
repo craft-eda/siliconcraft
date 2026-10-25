@@ -95,7 +95,7 @@ pub struct DbMigrated {
     pub current: u32,
 }
 
-/// The migration list is empty, so no older-schema upgrade is tested yet (issue #52).
+// The migration list is empty, so no older-schema upgrade is tested yet.
 struct MigrateCmd;
 
 impl Command<Ctx> for MigrateCmd {
@@ -121,31 +121,13 @@ impl Command<Ctx> for MigrateCmd {
         let from = Path::new(&p.path);
         let found = match &p.out {
             Some(out) => migrate(from, Path::new(out), scratch.path())?,
-            None => migrate_in_place(from, scratch.path())?,
+            None => migrate(from, from, scratch.path())?,
         };
         Ok(DbMigrated {
             found,
             current: sc_db::checkpoint::SCHEMA_VERSION,
         })
     }
-}
-
-/// Migrates `path` into a temporary file in its directory, then renames it over `path`.
-/// The rename is atomic on one file system. The temporary directory is removed on every exit.
-fn migrate_in_place(path: &Path, scratch: &Path) -> Result<u32, CheckpointError> {
-    let name = path.to_string_lossy();
-    let dir = match path.parent() {
-        Some(d) if !d.as_os_str().is_empty() => d,
-        _ => Path::new("."),
-    };
-    let tmp = tempfile::Builder::new()
-        .prefix(".db-migrate-")
-        .tempdir_in(dir)
-        .map_err(|e| io_error(&name, &e))?;
-    let target = tmp.path().join("migrated.sccp");
-    let found = migrate(path, &target, scratch)?;
-    std::fs::rename(&target, path).map_err(|e| io_error(&name, &e))?;
-    Ok(found)
 }
 
 fn io_error(path: &str, e: &std::io::Error) -> CheckpointError {
@@ -252,6 +234,7 @@ mod tests {
         Reader::open_copy(&out, dir.path()).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn db_migrate_in_place() {
         let reg = standard();
@@ -296,8 +279,10 @@ mod tests {
             b"not a checkpoint at all, but long enough to hold a header ........",
         )
         .unwrap();
+        let before = std::fs::read(&bad).unwrap();
         let mut ctx = Ctx::new(Db::new());
         let e = run(&reg, "db.migrate", &mut ctx, json!({"path": bad})).unwrap_err();
+        assert_eq!(std::fs::read(&bad).unwrap(), before);
         assert_eq!(e.code.as_str(), "DB0102");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
