@@ -67,7 +67,7 @@ pub(crate) const KNOB_STEP_NAMESPACE: Code = Code::new("APP0206");
 /// A declared input file does not exist.
 pub(crate) const INPUT_MISSING: Code = Code::new("APP0301");
 /// The build id is unknown.
-pub(crate) const BUILD_ID_UNKNOWN: Code = Code::new("APP0302");
+pub const BUILD_ID_UNKNOWN: Code = Code::new("APP0302");
 /// A step reads a file that a step on another branch writes.
 pub(crate) const INPUT_OTHER_BRANCH: Code = Code::new("APP0303");
 /// A step hash that is needed was not computed.
@@ -76,7 +76,7 @@ pub(crate) const HASH_MISSING: Code = Code::new("APP0304");
 pub(crate) const INPUT_REWRITTEN: Code = Code::new("APP0305");
 
 /// A diagnostic code is unknown.
-pub(crate) const CODE_UNKNOWN: Code = Code::new("APP0401");
+pub const CODE_UNKNOWN: Code = Code::new("APP0401");
 /// `--hermetic` rejects an enabled determinism opt-out.
 pub(crate) const HERMETIC_OPT_OUT: Code = Code::new("APP0402");
 /// `--hermetic` rejects a Python hook.

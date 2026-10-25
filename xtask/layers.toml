@@ -11,6 +11,7 @@
 "sc-io" = 2
 "sc-libbuild" = 2
 "sc-app" = 4
+"sc-cli" = 5
 
 [same-layer]
 "sc-api" = ["sc-core"]

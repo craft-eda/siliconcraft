@@ -41,6 +41,10 @@ pub fn run() -> Result<()> {
         "cargo",
         &["check", "-p", "sc-app", "--features", "tracy", "--locked"],
     )?;
+    cmd::run(
+        "cargo",
+        &["check", "-p", "sc-cli", "--features", "tracy", "--locked"],
+    )?;
     cmd::run_with(
         "cargo",
         &[
