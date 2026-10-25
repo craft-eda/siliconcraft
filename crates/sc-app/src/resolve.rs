@@ -1,0 +1,567 @@
+//! Knob resolution: defaults, flow `[knobs]`, step `knobs`, then `--set`.
+//!
+//! A higher level replaces the value of a lower one whole. A `Map` knob such as
+//! `diag.policy` is replaced, never merged. The same rule holds for every knob type.
+
+use std::collections::BTreeMap;
+
+use sc_api::diag::Diagnostic;
+use sc_api::knob::{KnobValue, KnobValues};
+
+use crate::codes;
+use crate::flow::{Flow, Hook};
+use crate::registry::Registry;
+
+/// Knobs that are set once for a whole run. A step's `knobs` may not set them.
+pub const RUN_SCOPED: &[&str] = &["run.threads"];
+
+/// Parses a `--set name=value` argument.
+///
+/// The value is read as a TOML value. A bare word that is no TOML value is a string.
+/// A table of strings is a `Map` knob value. The name is not checked here.
+///
+/// # Errors
+/// `APP0202` if the argument has no `=`. `APP0203` if the value is a date, a time, an
+/// array, a non-finite float or a table with values that are not strings.
+pub fn parse_set(arg: &str) -> Result<(String, KnobValue), Diagnostic> {
+    let Some((name, text)) = arg.split_once('=') else {
+        return Err(Diagnostic::error(
+            codes::SET_FORM,
+            format!("`--set {arg}` has no `=`; write `--set name=value`"),
+        ));
+    };
+    let name = name.trim();
+    let value = match toml::from_str::<toml::Table>(&format!("v = {text}")) {
+        Ok(mut t) if t.len() == 1 => t.remove("v").unwrap_or_else(|| text.into()),
+        _ => toml::Value::String(text.trim().to_owned()),
+    };
+    Ok((name.to_owned(), knob_value(name, &value)?))
+}
+
+/// Converts a TOML value to a knob value. The name is for messages.
+///
+/// # Errors
+/// `APP0203` for a date, a time, an array, a non-finite float or a table with values
+/// that are not strings.
+pub fn knob_value(name: &str, v: &toml::Value) -> Result<KnobValue, Diagnostic> {
+    let bad = |what: &str| {
+        Err(Diagnostic::error(
+            codes::KNOB_VALUE,
+            format!("knob `{name}` has {what}, which is not a knob value"),
+        ))
+    };
+    match v {
+        toml::Value::Boolean(b) => Ok(KnobValue::Bool(*b)),
+        toml::Value::Integer(i) => Ok(KnobValue::Int(*i)),
+        toml::Value::Float(f) if f.is_finite() => Ok(KnobValue::Float(*f)),
+        toml::Value::Float(_) => bad("a non-finite float"),
+        toml::Value::String(s) => Ok(KnobValue::Str(s.clone())),
+        toml::Value::Datetime(_) => bad("a date or time"),
+        toml::Value::Array(_) => bad("an array"),
+        toml::Value::Table(t) => {
+            let mut m = BTreeMap::new();
+            for (k, x) in t {
+                let Some(s) = x.as_str() else {
+                    return bad(&format!(
+                        "a table with a value that is not a string (`{k}`)"
+                    ));
+                };
+                m.insert(k.clone(), s.to_owned());
+            }
+            Ok(KnobValue::Map(m))
+        }
+    }
+}
+
+/// Walks a knob table into `knob name -> checked value`.
+fn flatten(
+    reg: &Registry,
+    prefix: &str,
+    t: &toml::Table,
+    out: &mut BTreeMap<String, KnobValue>,
+) -> Result<(), Diagnostic> {
+    for (k, v) in t {
+        let path = if prefix.is_empty() {
+            k.clone()
+        } else {
+            format!("{prefix}.{k}")
+        };
+        let unknown = || {
+            Diagnostic::error(
+                codes::KNOB_UNKNOWN,
+                format!("unknown knob `{path}`; list the knobs with `sc help`"),
+            )
+        };
+        if let Some(def) = reg.knob(&path) {
+            let value = def.check(&knob_value(&path, v)?)?;
+            if out.insert(path.clone(), value).is_some() {
+                return Err(Diagnostic::error(
+                    codes::KNOB_TWICE,
+                    format!("knob `{path}` is set twice in one table"),
+                ));
+            }
+        } else if let toml::Value::Table(sub) = v {
+            if sub.is_empty() {
+                return Err(unknown());
+            }
+            flatten(reg, &path, sub, out)?;
+        } else {
+            return Err(unknown());
+        }
+    }
+    Ok(())
+}
+
+fn in_step(d: Diagnostic, step: &str) -> Diagnostic {
+    Diagnostic {
+        step: Some(step.to_owned()),
+        ..d
+    }
+}
+
+/// The resolved knobs of a flow.
+#[derive(Debug)]
+pub struct Resolution {
+    /// Defaults, then the flow table.
+    base: KnobValues,
+    /// The knobs of each step's table.
+    steps: Vec<BTreeMap<String, KnobValue>>,
+    /// The `--set` values.
+    set: BTreeMap<String, KnobValue>,
+    /// `base` with `set` applied.
+    global: KnobValues,
+}
+
+/// Resolves the knobs of a flow with the `--set` values. Two `--set` values for one
+/// knob: the later one wins.
+///
+/// # Errors
+/// `APP0201` to `APP0205`, and `API0004` if a value does not fit its knob. An error in
+/// a step's table names the step.
+pub fn resolve(
+    reg: &Registry,
+    flow: &Flow,
+    set: &[(String, KnobValue)],
+) -> Result<Resolution, Diagnostic> {
+    let mut base = KnobValues::new();
+    for def in reg.knobs() {
+        base.insert(def.name.clone(), def.default.clone());
+    }
+    let mut table = BTreeMap::new();
+    flatten(reg, "", &flow.knobs, &mut table)?;
+    for (k, v) in table {
+        base.insert(k, v);
+    }
+    let mut steps = Vec::new();
+    for st in &flow.steps {
+        let step = st.path.as_str();
+        let mut table = BTreeMap::new();
+        flatten(reg, "", &st.knobs, &mut table).map_err(|d| in_step(d, step))?;
+        if let Some(name) = RUN_SCOPED.iter().find(|n| table.contains_key(**n)) {
+            return Err(in_step(
+                Diagnostic::error(
+                    codes::KNOB_RUN_SCOPED,
+                    format!(
+                        "knob `{name}` applies to the whole run and cannot be set in step `{step}`; \
+                         set it in the flow `[knobs]` or with `--set`"
+                    ),
+                ),
+                step,
+            ));
+        }
+        steps.push(table);
+    }
+    let mut chosen = BTreeMap::new();
+    for (name, v) in set {
+        let Some(def) = reg.knob(name) else {
+            return Err(Diagnostic::error(
+                codes::KNOB_UNKNOWN,
+                format!("unknown knob `{name}` in `--set`; list the knobs with `sc help`"),
+            ));
+        };
+        chosen.insert(name.clone(), def.check(v)?);
+    }
+    let mut global = base.clone();
+    for (k, v) in &chosen {
+        global.insert(k.clone(), v.clone());
+    }
+    Ok(Resolution {
+        base,
+        steps,
+        set: chosen,
+        global,
+    })
+}
+
+impl Resolution {
+    /// All knobs with their final run-level values: defaults, flow table and `--set`.
+    #[must_use]
+    pub fn global(&self) -> &KnobValues {
+        &self.global
+    }
+
+    /// The knobs step `i` of `flow` can read: the global values plus the step's own
+    /// table, with `--set` applied last. Semantic knobs are cut to the namespaces
+    /// declared by the commands of the step and its hooks. All `run.*`, `diag.*` and
+    /// non-semantic knobs stay.
+    ///
+    /// # Panics
+    /// If `i` is not a step of `flow`.
+    #[must_use]
+    pub fn for_step(&self, reg: &Registry, flow: &Flow, i: usize) -> KnobValues {
+        let mut v = self.base.clone();
+        for (k, x) in &self.steps[i] {
+            v.insert(k.clone(), x.clone());
+        }
+        for (k, x) in &self.set {
+            v.insert(k.clone(), x.clone());
+        }
+        let step = &flow.steps[i];
+        let mut commands = vec![step.command.as_str()];
+        for h in step.pre.iter().chain(&step.post) {
+            if let Hook::Command { command, .. } = h {
+                commands.push(command);
+            }
+        }
+        let namespaces: Vec<&str> = commands
+            .iter()
+            .filter_map(|c| reg.command(c))
+            .flat_map(|c| c.meta().knobs.iter().copied())
+            .collect();
+        let mut out = KnobValues::new();
+        for (name, x) in v.iter() {
+            let keep = match reg.knob(name) {
+                Some(def) if def.class.is_semantic() => {
+                    name.starts_with("run.")
+                        || name.starts_with("diag.")
+                        || namespaces
+                            .iter()
+                            .any(|ns| name == ns || name.starts_with(&format!("{ns}.")))
+                }
+                _ => true,
+            };
+            if keep {
+                out.insert(name.clone(), x.clone());
+            }
+        }
+        out
+    }
+
+    /// The semantic knobs (class `semantic` or `opt_out`) of `v`.
+    #[must_use]
+    pub fn semantic(&self, reg: &Registry, v: &KnobValues) -> BTreeMap<String, KnobValue> {
+        v.iter()
+            .filter(|(n, _)| reg.knob(n).is_some_and(|d| d.class.is_semantic()))
+            .map(|(n, x)| (n.clone(), x.clone()))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+    use sc_api::knob::Knobs;
+    use sc_kernel::Ctx;
+
+    use super::*;
+    use crate::knobs::{DiagKnobs, RunKnobs};
+
+    sc_api::knobs! {
+        /// Demo knobs.
+        pub struct DemoKnobs in "demo" {
+            /// Density.
+            density: f64 = 0.7, range(0.0, 1.0), proposed, experimental, semantic;
+            /// Threads.
+            threads: i64 = 1, range(0, 64), proposed, experimental, non_semantic;
+            /// Count.
+            count: i64 = 1, range(0, 64), proposed, experimental, semantic;
+        }
+    }
+
+    sc_api::knobs! {
+        /// Other knobs.
+        pub struct OtherKnobs in "other" {
+            /// X.
+            x: i64 = 1, range(0, 9), proposed, experimental, semantic;
+        }
+    }
+
+    struct Cmd(&'static str, &'static [&'static str]);
+
+    impl Command<Ctx> for Cmd {
+        type Params = ();
+        type Output = ();
+
+        fn meta(&self) -> CommandMeta {
+            CommandMeta {
+                id: self.0,
+                doc: "A test command.",
+                kind: CommandKind::Query,
+                undoable: false,
+                cancellable: false,
+                stability: Stability::Experimental,
+                knobs: self.1,
+                inputs: &[],
+                outputs: &[],
+            }
+        }
+
+        fn run(&self, _: &mut Ctx, (): ()) -> Result<(), Diagnostic> {
+            Ok(())
+        }
+    }
+
+    fn reg() -> Registry {
+        let mut r = Registry::new();
+        r.add_knobs(RunKnobs::defs());
+        r.add_knobs(DiagKnobs::defs());
+        r.add_knobs(DemoKnobs::defs());
+        r.add_knobs(OtherKnobs::defs());
+        r.add(Box::new(Cmd("demo.run", &["demo"])));
+        r.add(Box::new(Cmd("other.run", &["other"])));
+        r.finish().unwrap()
+    }
+
+    fn flow(reg: &Registry, text: &str) -> Flow {
+        Flow::parse(text, "f.toml", reg).unwrap()
+    }
+
+    fn step(path: &str, extra: &str) -> String {
+        format!("[[step]]\npath = \"{path}\"\ncommand = \"demo.run\"\n{extra}\n")
+    }
+
+    fn code<T>(r: Result<T, Diagnostic>) -> String {
+        r.err().unwrap().code.as_str().to_owned()
+    }
+
+    fn global(text: &str, set: &[&str]) -> KnobValues {
+        let r = reg();
+        let f = flow(&r, text);
+        let set: Vec<_> = set.iter().map(|s| parse_set(s).unwrap()).collect();
+        resolve(&r, &f, &set).unwrap().global().clone()
+    }
+
+    fn density(v: &KnobValues) -> Option<&KnobValue> {
+        v.get("demo.density")
+    }
+
+    fn map(pairs: &[(&str, &str)]) -> KnobValue {
+        KnobValue::Map(
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn nested_and_quoted_keys_agree() {
+        let a = global("[knobs]\ndemo.density = 0.5\n", &[]);
+        let b = global("[knobs]\n\"demo.density\" = 0.5\n", &[]);
+        let c = global("[knobs.demo]\ndensity = 0.5\n", &[]);
+        assert_eq!(a, b);
+        assert_eq!(a, c);
+        assert_eq!(density(&a), Some(&KnobValue::Float(0.5)));
+    }
+
+    #[test]
+    fn map_knob_takes_table() {
+        let g = global("[knobs]\ndiag.policy = { DB0001 = \"deny\" }\n", &[]);
+        assert_eq!(g.get("diag.policy"), Some(&map(&[("DB0001", "deny")])));
+    }
+
+    #[test]
+    fn map_set_replaces() {
+        let text = format!(
+            "[knobs]\ndiag.policy = {{ DB0001 = \"deny\" }}\n{}",
+            step("a", "knobs = { \"diag.policy\" = { DB0003 = \"warn\" } }")
+        );
+        let r = reg();
+        let f = flow(&r, &text);
+        let res = resolve(&r, &f, &[]).unwrap();
+        assert_eq!(
+            res.global().get("diag.policy"),
+            Some(&map(&[("DB0001", "deny")]))
+        );
+        assert_eq!(
+            res.for_step(&r, &f, 0).get("diag.policy"),
+            Some(&map(&[("DB0003", "warn")]))
+        );
+        let set = [parse_set("diag.policy={DB0002=\"allow\"}").unwrap()];
+        let res = resolve(&r, &f, &set).unwrap();
+        assert_eq!(
+            res.global().get("diag.policy"),
+            Some(&map(&[("DB0002", "allow")]))
+        );
+        assert_eq!(
+            res.for_step(&r, &f, 0).get("diag.policy"),
+            Some(&map(&[("DB0002", "allow")]))
+        );
+    }
+
+    #[test]
+    fn unknown_knob_is_an_error() {
+        let r = reg();
+        let f = flow(&r, "[knobs]\ndemo.densty = 0.5\n");
+        let d = resolve(&r, &f, &[]).unwrap_err();
+        assert_eq!(d.code.as_str(), "APP0201");
+        assert!(d.message.contains("demo.densty"), "{}", d.message);
+        let set = [parse_set("demo.densty=0.5").unwrap()];
+        let f = flow(&r, "");
+        assert_eq!(code(resolve(&r, &f, &set)), "APP0201");
+        let f = flow(&r, "[knobs]\nnope = []\n");
+        assert_eq!(code(resolve(&r, &f, &[])), "APP0201");
+        let f = flow(&r, "[knobs]\nnope = {}\n");
+        assert_eq!(code(resolve(&r, &f, &[])), "APP0201");
+    }
+
+    #[test]
+    fn int_for_float_ok_float_for_int_rejected() {
+        let g = global("[knobs]\ndemo.density = 1\n", &[]);
+        assert_eq!(density(&g), Some(&KnobValue::Float(1.0)));
+        let r = reg();
+        let f = flow(&r, "[knobs]\ndemo.count = 2.0\n");
+        assert_eq!(code(resolve(&r, &f, &[])), "API0004");
+        let f = flow(&r, "[knobs]\ndemo.density = 2\n");
+        assert_eq!(code(resolve(&r, &f, &[])), "API0004");
+    }
+
+    #[test]
+    fn same_knob_twice() {
+        let r = reg();
+        let f = flow(&r, "[knobs]\ndemo.density = 0.5\n\"demo.density\" = 0.6\n");
+        assert_eq!(code(resolve(&r, &f, &[])), "APP0204");
+        let f = flow(
+            &r,
+            "[knobs]\n\"demo.density\" = 0.6\n[knobs.demo]\ndensity = 0.5\n",
+        );
+        assert_eq!(code(resolve(&r, &f, &[])), "APP0204");
+        let f = flow(
+            &r,
+            &step(
+                "a",
+                "knobs = { demo.density = 0.5, \"demo.density\" = 0.6 }",
+            ),
+        );
+        let d = resolve(&r, &f, &[]).unwrap_err();
+        assert_eq!(d.code.as_str(), "APP0204");
+        assert_eq!(d.step.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn precedence() {
+        let text = format!(
+            "[knobs]\ndemo.density = 0.6\n{}",
+            step("a", "knobs = { \"demo.density\" = 0.4 }")
+        );
+        let r = reg();
+        let f = flow(&r, &text);
+        let res = resolve(&r, &f, &[]).unwrap();
+        assert_eq!(density(res.global()), Some(&KnobValue::Float(0.6)));
+        assert_eq!(
+            density(&res.for_step(&r, &f, 0)),
+            Some(&KnobValue::Float(0.4))
+        );
+        let set = [parse_set("demo.density=0.5").unwrap()];
+        let res = resolve(&r, &f, &set).unwrap();
+        assert_eq!(density(res.global()), Some(&KnobValue::Float(0.5)));
+        assert_eq!(
+            density(&res.for_step(&r, &f, 0)),
+            Some(&KnobValue::Float(0.5))
+        );
+        let res = resolve(&r, &flow(&r, &step("a", "")), &[]).unwrap();
+        assert_eq!(density(res.global()), Some(&KnobValue::Float(0.7)));
+    }
+
+    #[test]
+    fn parse_set_forms() {
+        assert_eq!(
+            parse_set("demo.density=0.5").unwrap(),
+            ("demo.density".to_owned(), KnobValue::Float(0.5))
+        );
+        assert_eq!(
+            parse_set("kernel.backend.demo=gpu").unwrap(),
+            (
+                "kernel.backend.demo".to_owned(),
+                KnobValue::Str("gpu".into())
+            )
+        );
+        assert_eq!(
+            parse_set("diag.policy={DB0001=\"deny\"}").unwrap(),
+            ("diag.policy".to_owned(), map(&[("DB0001", "deny")]))
+        );
+        assert_eq!(
+            parse_set("diag.deny_warnings=true").unwrap().1,
+            KnobValue::Bool(true)
+        );
+        assert_eq!(code(parse_set("nope")), "APP0202");
+        let d = parse_set("x={a=1}").unwrap_err();
+        assert_eq!(d.code.as_str(), "APP0203");
+        assert!(d.message.contains('x'), "{}", d.message);
+        assert_eq!(code(parse_set("x=nan")), "APP0203");
+        assert_eq!(code(parse_set("x=[1]")), "APP0203");
+    }
+
+    #[test]
+    fn datetime_knob_rejected() {
+        let r = reg();
+        let f = flow(&r, "[knobs]\n\"run.seed\" = 1979-05-27\n");
+        let d = resolve(&r, &f, &[]).unwrap_err();
+        assert_eq!(d.code.as_str(), "APP0203");
+        assert!(d.message.contains("run.seed"), "{}", d.message);
+        let d = parse_set("run.seed=1979-05-27").unwrap_err();
+        assert_eq!(d.code.as_str(), "APP0203");
+        assert!(d.message.contains("run.seed"), "{}", d.message);
+    }
+
+    #[test]
+    fn run_threads_is_run_scoped() {
+        let r = reg();
+        let f = flow(&r, &step("a", "knobs = { \"run.threads\" = 4 }"));
+        let d = resolve(&r, &f, &[]).unwrap_err();
+        assert_eq!(d.code.as_str(), "APP0205");
+        assert_eq!(d.step.as_deref(), Some("a"));
+        let f = flow(&r, &step("a", "knobs = { run.threads = 4 }"));
+        assert_eq!(code(resolve(&r, &f, &[])), "APP0205");
+        let f = flow(&r, &format!("[knobs]\nrun.threads = 4\n{}", step("a", "")));
+        let res = resolve(&r, &f, &[]).unwrap();
+        assert_eq!(res.global().get("run.threads"), Some(&KnobValue::Int(4)));
+        let set = [parse_set("run.threads=2").unwrap()];
+        let res = resolve(&r, &flow(&r, &step("a", "")), &set).unwrap();
+        assert_eq!(res.global().get("run.threads"), Some(&KnobValue::Int(2)));
+    }
+
+    #[test]
+    fn undeclared_knob_unreadable() {
+        let r = reg();
+        let f = flow(&r, &step("a", ""));
+        let res = resolve(&r, &f, &[]).unwrap();
+        assert!(res.global().get("other.x").is_some());
+        let v = res.for_step(&r, &f, 0);
+        assert!(v.get("demo.density").is_some());
+        assert!(v.get("demo.threads").is_some());
+        assert!(v.get("run.seed").is_some());
+        assert!(v.get("diag.policy").is_some());
+        assert!(v.get("other.x").is_none());
+        assert_eq!(code(OtherKnobs::from_values(&v)), "API0003");
+        assert!(DemoKnobs::from_values(&v).is_ok());
+    }
+
+    #[test]
+    fn hook_command_namespaces_are_readable() {
+        let r = reg();
+        let f = flow(&r, &step("a", "\n[[step.pre]]\ncommand = \"other.run\"\n"));
+        let v = resolve(&r, &f, &[]).unwrap().for_step(&r, &f, 0);
+        assert!(OtherKnobs::from_values(&v).is_ok());
+    }
+
+    #[test]
+    fn semantic_lists_semantic_knobs_only() {
+        let r = reg();
+        let f = flow(&r, &step("a", ""));
+        let res = resolve(&r, &f, &[]).unwrap();
+        let s = res.semantic(&r, res.global());
+        assert!(s.contains_key("demo.density") && s.contains_key("run.seed"));
+        assert!(!s.contains_key("demo.threads") && !s.contains_key("run.threads"));
+    }
+}

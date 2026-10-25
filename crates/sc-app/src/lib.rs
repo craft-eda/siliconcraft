@@ -6,6 +6,7 @@ pub mod codes;
 pub mod flow;
 pub mod knobs;
 pub mod registry;
+pub mod resolve;
 
 pub use buildid::BuildId;
 pub use registry::Registry;

@@ -44,6 +44,17 @@ pub(crate) const SELECT_UNKNOWN: Code = Code::new("APP0107");
 /// `--from` and `--to` select no step.
 pub(crate) const SELECT_EMPTY: Code = Code::new("APP0108");
 
+/// A knob name is unknown.
+pub(crate) const KNOB_UNKNOWN: Code = Code::new("APP0201");
+/// A `--set` argument has no `=`.
+pub(crate) const SET_FORM: Code = Code::new("APP0202");
+/// A knob value cannot be parsed.
+pub(crate) const KNOB_VALUE: Code = Code::new("APP0203");
+/// One knob is set twice in one table.
+pub(crate) const KNOB_TWICE: Code = Code::new("APP0204");
+/// A run-scoped knob is set in a step.
+pub(crate) const KNOB_RUN_SCOPED: Code = Code::new("APP0205");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -145,6 +156,31 @@ pub const CODES: &[CodeInfo] = &[
         code: SELECT_EMPTY,
         summary: "`--from` and `--to` select no step",
         explanation: "No step lies on the input chain of `--to` and also at or below `--from`. Pick a `--from` that is on the chain of `--to`. Severity: error.",
+    },
+    CodeInfo {
+        code: KNOB_UNKNOWN,
+        summary: "unknown knob",
+        explanation: "A flow `[knobs]` table, a step `knobs` table or a `--set` argument names a knob that is not registered. The message names the knob. Check the spelling, or list the knobs with `sc help`. Severity: error.",
+    },
+    CodeInfo {
+        code: SET_FORM,
+        summary: "`--set` argument has no `=`",
+        explanation: "A `--set` argument must have the form `name=value`. Add the `=` and the value. Severity: error.",
+    },
+    CodeInfo {
+        code: KNOB_VALUE,
+        summary: "knob value cannot be parsed",
+        explanation: "The value of a knob is a TOML date or time, an array, a non-finite float (nan, inf), or a table with values that are not strings. Knob values are booleans, integers, finite floats, strings, or a table of strings for a map knob. The message names the knob. Severity: error.",
+    },
+    CodeInfo {
+        code: KNOB_TWICE,
+        summary: "one knob set twice in one table",
+        explanation: "A knob table sets the same knob twice, for example as `demo.density` and as a nested `[demo]` table with `density`. Both forms name the same knob. Keep one of them. Severity: error.",
+    },
+    CodeInfo {
+        code: KNOB_RUN_SCOPED,
+        summary: "a run-scoped knob is set in a step",
+        explanation: "A run-scoped knob such as `run.threads` applies to the whole run, because a run has one thread pool. A step's `knobs` cannot set it. Set it in the flow `[knobs]` or with `--set`. Severity: error.",
     },
 ];
 
