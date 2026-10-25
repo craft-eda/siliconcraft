@@ -87,6 +87,13 @@ pub const CODES: &[CodeInfo] = &[
                       the knob and the allowed type, range or choices. Change the value in the \
                       flow file, config or command line.",
     },
+    CodeInfo {
+        code: Code::new("API0005"),
+        summary: "metric value not finite",
+        explanation: "A step tried to record a metric whose value is NaN or infinite. The \
+                      value was not recorded. The payload names the metric. The step is the \
+                      step of the event.",
+    },
 ];
 
 /// A reference to a database object.
@@ -258,7 +265,7 @@ mod tests {
             assert!(seen.insert(c.code.as_str().to_owned()), "duplicate");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        assert_eq!(CODES.len(), 4);
+        assert_eq!(CODES.len(), 5);
     }
 
     #[test]

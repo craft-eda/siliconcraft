@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::diag::Diagnostic;
+use crate::diag::{Code, Diagnostic};
 
 /// The stable key of a parallel work item, used for ordering and random streams.
 #[derive(
@@ -100,11 +100,25 @@ impl EventBuf {
     fn next(&mut self, task: Option<TaskKey>) -> u32 {
         let n = self.next_seq.entry(task).or_insert(0);
         let seq = *n;
-        *n += 1;
+        let Some(next) = n.checked_add(1) else {
+            panic!("diagnostic sequence number overflow");
+        };
+        *n = next;
+        seq
+    }
+
+    fn next_metric_seq(&self) -> u32 {
+        let Ok(seq) = u32::try_from(self.metrics.len()) else {
+            panic!("metric sequence number overflow");
+        };
         seq
     }
 
     /// Records a diagnostic and assigns the next sequence number of its task key.
+    ///
+    /// # Panics
+    ///
+    /// Panics if one task key gets more than `u32::MAX` diagnostics.
     pub fn diag(&mut self, task: Option<TaskKey>, d: Diagnostic) {
         let seq = self.next(task);
         self.diags.push((task, seq, d));
@@ -113,14 +127,21 @@ impl EventBuf {
     /// Records a metric and assigns the next metric sequence number. The step is left empty
     /// for the runner to fill. Call it from serial code only.
     ///
-    /// A value that is NaN or infinite is not recorded and gives `false`. A negative zero is
-    /// stored as zero.
-    #[must_use = "false means the value was not finite and was not recorded"]
-    pub fn metric(&mut self, iter: Option<u32>, name: &str, value: f64) -> bool {
+    /// A negative zero is stored as zero. A value that is NaN or infinite is not recorded.
+    /// Instead a warning `API0005` is recorded with the metric name in its payload, so the
+    /// loss shows in the events.
+    ///
+    /// # Panics
+    ///
+    /// Panics if there are more than `u32::MAX` metrics.
+    pub fn metric(&mut self, iter: Option<u32>, name: &str, value: f64) {
         if !value.is_finite() {
-            return false;
+            let d = Diagnostic::warning(Code::new("API0005"), "metric value not finite")
+                .with_payload(serde_json::json!({ "metric": name, "iter": iter }));
+            self.diag(None, d);
+            return;
         }
-        let seq = u32::try_from(self.metrics.len()).unwrap_or(u32::MAX);
+        let seq = self.next_metric_seq();
         self.metrics.push(Metric {
             step: String::new(),
             seq,
@@ -128,7 +149,6 @@ impl EventBuf {
             name: name.to_owned(),
             value: if value == 0.0 { 0.0 } else { value },
         });
-        true
     }
 
     /// Adds the records of `other`. Keeps its per-task order and continues each task's
@@ -138,13 +158,15 @@ impl EventBuf {
             self.diag(task, d);
         }
         for mut m in other.metrics {
-            m.seq = u32::try_from(self.metrics.len()).unwrap_or(u32::MAX);
+            m.seq = self.next_metric_seq();
             self.metrics.push(m);
         }
     }
 
     /// Takes all records. Diagnostics are sorted by `(task, seq)` with `None` first, metrics
     /// are in sequence order. The buffer is empty afterwards.
+    ///
+    /// The runner calls this once per step. Sequence numbering restarts after it.
     pub fn take_sorted(&mut self) -> (Vec<SeqDiag>, Vec<Metric>) {
         let mut diags = std::mem::take(&mut self.diags);
         diags.sort_by_key(|(t, s, _)| (*t, *s));
@@ -261,18 +283,79 @@ mod tests {
     }
 
     #[test]
-    fn metrics_finite_and_sequenced() {
+    fn metrics_sequenced_and_zero_normalised() {
         let mut b = EventBuf::default();
-        assert!(!b.metric(None, "x", f64::NAN));
-        assert!(!b.metric(None, "x", f64::INFINITY));
-        assert!(b.metric(Some(1), "hpwl", -0.0));
-        assert!(b.metric(None, "n", 2.0));
+        b.metric(Some(1), "hpwl", -0.0);
+        b.metric(None, "n", 2.0);
         let mut c = EventBuf::default();
-        assert!(c.metric(None, "m", 1.0));
+        c.metric(None, "m", 1.0);
         b.append(c);
-        let (_, m) = b.take_sorted();
+        let (diags, m) = b.take_sorted();
+        assert_eq!(diags.len(), 0);
         assert_eq!(m.iter().map(|x| x.seq).collect::<Vec<_>>(), [0, 1, 2]);
         assert!(m[0].value.is_sign_positive());
         assert_eq!(b.take_sorted().1.len(), 0);
+    }
+
+    #[test]
+    fn non_finite_metric_gives_diagnostic() {
+        let mut b = EventBuf::default();
+        b.metric(Some(2), "a", f64::NAN);
+        b.metric(None, "b", f64::INFINITY);
+        b.metric(None, "c", f64::NEG_INFINITY);
+        let (diags, m) = b.take_sorted();
+        assert_eq!(m.len(), 0);
+        assert_eq!(diags.len(), 3);
+        for (i, (task, seq, dg)) in diags.iter().enumerate() {
+            assert_eq!(*task, None);
+            assert_eq!(*seq as usize, i);
+            assert_eq!(dg.code.as_str(), "API0005");
+            assert_eq!(dg.severity, crate::diag::Severity::Warning);
+        }
+        assert_eq!(diags[0].2.payload["metric"], "a");
+        assert_eq!(diags[0].2.payload["iter"], 2);
+    }
+
+    #[test]
+    fn seq_restarts_after_take() {
+        let mut b = task_buf(Some(TaskKey(1)), 2);
+        let _ = b.take_sorted();
+        b.diag(Some(TaskKey(1)), d("again"));
+        let (out, _) = b.take_sorted();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].1, 0);
+    }
+
+    #[test]
+    fn step_begin_json() {
+        let e = Event {
+            step: "a".into(),
+            body: EventBody::StepBegin {
+                command: "place.run".into(),
+            },
+        };
+        let s = serde_json::to_string(&e).unwrap();
+        assert_eq!(
+            s,
+            r#"{"step":"a","kind":"step_begin","command":"place.run"}"#
+        );
+        assert_eq!(serde_json::from_str::<Event>(&s).unwrap(), e);
+    }
+
+    #[test]
+    fn metric_json() {
+        let m = Metric {
+            step: "a".into(),
+            seq: 1,
+            iter: Some(4),
+            name: "hpwl".into(),
+            value: 1.5,
+        };
+        let s = serde_json::to_string(&m).unwrap();
+        assert_eq!(
+            s,
+            r#"{"step":"a","seq":1,"iter":4,"name":"hpwl","value":1.5}"#
+        );
+        assert_eq!(serde_json::from_str::<Metric>(&s).unwrap(), m);
     }
 }
