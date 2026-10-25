@@ -196,6 +196,7 @@ fn build_files_round_trip() {
         &dir.join("sky130_fd_sc_hd__nom.tlef"),
         &cells,
         &out,
+        &FitKnobs::default(),
         "test",
     )
     .unwrap();
@@ -203,6 +204,25 @@ fn build_files_round_trip() {
     assert_eq!(on_disk, b.bytes);
     assert_eq!(decode(&on_disk).unwrap().0, b.library);
     assert!(!out_dir.join("sky130.sclib.tmp").exists());
+    // The knobs reach the build.
+    let knobs = FitKnobs {
+        slew_hi: 6.0,
+        ..FitKnobs::default()
+    };
+    let other = build_files(
+        &dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
+        &dir.join("sky130_fd_sc_hd__nom.tlef"),
+        &cells,
+        &out_dir.join("other.sclib"),
+        &knobs,
+        "test",
+    )
+    .unwrap();
+    assert_eq!(
+        other.input_hash,
+        build_with(&inputs(), &knobs, "test").unwrap().input_hash
+    );
+    assert_ne!(other.input_hash, b.input_hash);
     std::fs::remove_dir_all(&out_dir).ok();
 }
 
@@ -215,6 +235,7 @@ fn build_files_missing_input() {
         &dir.join("sky130_fd_sc_hd__nom.tlef"),
         std::slice::from_ref(&missing),
         &std::env::temp_dir().join("sc-libbuild-unused.sclib"),
+        &FitKnobs::default(),
         "test",
     )
     .unwrap_err();
@@ -234,6 +255,7 @@ fn build_files_unwritable_output() {
         &dir.join("sky130_fd_sc_hd__nom.tlef"),
         &cell_paths(),
         &out,
+        &FitKnobs::default(),
         "test",
     )
     .unwrap_err();

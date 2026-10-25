@@ -342,7 +342,7 @@ fn source(path: &Path) -> Result<SourceFile, Diagnostic> {
     })
 }
 
-/// Reads the files, builds the compiled library and writes it to `out`.
+/// Reads the files, builds the compiled library with `knobs` and writes it to `out`.
 ///
 /// # Errors
 ///
@@ -353,6 +353,7 @@ pub fn build_files(
     tech_lef: &Path,
     cell_lefs: &[PathBuf],
     out: &Path,
+    knobs: &FitKnobs,
     tool_version: &str,
 ) -> Result<Built, Vec<Diagnostic>> {
     let mut errors = Vec::new();
@@ -374,7 +375,7 @@ pub fn build_files(
         tech_lef,
         cell_lefs: cell_lefs.into_iter().flatten().collect(),
     };
-    let built = build(&inputs, tool_version)?;
+    let built = build_with(&inputs, knobs, tool_version)?;
     format::write_file(out, &built.bytes).map_err(|e| vec![io_error(out, "write", &e)])?;
     Ok(built)
 }
