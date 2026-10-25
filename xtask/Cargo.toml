@@ -11,9 +11,12 @@ workspace = true
 [dependencies]
 anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive"] }
+sc-api = { path = "../crates/sc-api" }
 sc-app = { path = "../crates/sc-app" }
+sc-cli = { path = "../crates/sc-cli" }
 sc-db = { path = "../crates/sc-db" }
 sc-io = { path = "../crates/sc-io" }
+parquet = { version = "60.0.0", default-features = false }
 schemars = { version = "1.2.3", features = ["preserve_order"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }

@@ -5,8 +5,10 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use clap::{Arg, Command, Subcommand};
+use sc_api::knob::KnobType;
+use sc_app::{BuildId, Registry};
 use sc_db::checkpoint::format::{
     ALIGN, CHUNK_ROWS, ElemKind, FieldDoc, HEADER_FIELDS, HEADER_LEN, MANIFEST_FIELDS,
     SCHEMA_VERSION, SECTION_FIELDS,
@@ -75,9 +77,21 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
     let read = |rel: &str| {
         std::fs::read_to_string(root.join(rel)).with_context(|| format!("cannot read {rel}"))
     };
+    let build = docs_build_id();
+    let reg =
+        Registry::standard(&build).map_err(|d| anyhow!("{}: {}", d.code.as_str(), d.message))?;
+    let sc = sc_cli::args::command(&reg, &build);
     let pages = [
         ("glossary.md", glossary_page(&read("GLOSSARY.md")?)),
-        ("commands.md", commands_page(cli)),
+        ("xtask.md", commands_page(cli)),
+        ("sc.md", sc_page(&sc)),
+        ("knobs.md", knobs_page(&reg)),
+        ("flow-file.md", flow_page()),
+        ("config-files.md", config_page()),
+        ("events.md", events_page()),
+        ("metrics.md", metrics_page()),
+        ("sarif.md", sarif_page()),
+        ("run-directory.md", run_dir_page()),
         ("labels.md", labels_page(&read(".github/labels.tsv")?)?),
         ("checkpoint-format.md", checkpoint_page()),
         (
@@ -125,7 +139,7 @@ fn glossary_page(text: &str) -> String {
 
 /// The command reference, rendered from the clap command tree.
 fn commands_page(cli: &Command) -> String {
-    let mut out = header("Command reference", "xtask/src");
+    let mut out = header("Repository helpers", "xtask/src");
     if let Some(about) = cli.get_about() {
         let _ = writeln!(out, "{about}\n");
     }
@@ -143,21 +157,27 @@ fn render_command(out: &mut String, cmd: &Command, prefix: &str, depth: usize) {
     if let Some(about) = cmd.get_about() {
         let _ = writeln!(out, "{about}\n");
     }
+    render_args(out, cmd, "Arguments");
+    for sub in cmd.get_subcommands().filter(|s| s.get_name() != "help") {
+        render_command(out, sub, &path, depth + 1);
+    }
+}
+
+/// The argument list of `cmd` under `title`, without help and version.
+fn render_args(out: &mut String, cmd: &Command, title: &str) {
     let args: Vec<&Arg> = cmd
         .get_arguments()
         .filter(|a| !matches!(a.get_id().as_str(), "help" | "version"))
         .collect();
-    if !args.is_empty() {
-        out.push_str("Arguments:\n\n");
-        for arg in args {
-            let help = arg.get_help().map(ToString::to_string).unwrap_or_default();
-            let _ = writeln!(out, "- `{}`: {help}", arg_label(arg));
-        }
-        out.push('\n');
+    if args.is_empty() {
+        return;
     }
-    for sub in cmd.get_subcommands().filter(|s| s.get_name() != "help") {
-        render_command(out, sub, &path, depth + 1);
+    let _ = writeln!(out, "{title}:\n");
+    for arg in args {
+        let help = arg.get_help().map(ToString::to_string).unwrap_or_default();
+        let _ = writeln!(out, "- `{}`: {help}", arg_label(arg));
     }
+    out.push('\n');
 }
 
 fn arg_label(arg: &Arg) -> String {
@@ -360,6 +380,197 @@ explanation says when each applies.\n\n",
     out
 }
 
+/// The build id that the reference pages use. It has no commit, so generating the pages
+/// does not depend on the environment and sc-cli does not rebuild.
+fn docs_build_id() -> BuildId {
+    BuildId::from_parts(env!("CARGO_PKG_VERSION"), None, false)
+}
+
+/// The `sc` command reference: the global options, then every command.
+fn sc_page(sc: &Command) -> String {
+    let mut out = header("Command reference", "sc_cli::args::command");
+    if let Some(about) = sc.get_about() {
+        let _ = writeln!(out, "{about}\n");
+    }
+    out.push_str("Run every command as `sc <command>`.\n\n");
+    render_args(&mut out, sc, "Global options");
+    for sub in sc.get_subcommands().filter(|s| s.get_name() != "help") {
+        render_command(&mut out, sub, "sc", 2);
+    }
+    out
+}
+
+/// The type and allowed values of a knob.
+fn knob_type(ty: &KnobType) -> String {
+    match ty {
+        KnobType::Bool => "bool".to_owned(),
+        KnobType::Int { min, max } => format!("int, {min} to {max}"),
+        KnobType::Float { min, max } => format!("float, {min} to {max}"),
+        KnobType::Choice { values } => format!("one of {}", values.join(", ")),
+        KnobType::Map { values } => format!("table to one of {}", values.join(", ")),
+    }
+}
+
+/// The serialised (`snake_case`) name of a value, such as `non_semantic`.
+fn serial<T: serde::Serialize>(v: &T) -> String {
+    match serde_json::to_value(v) {
+        Ok(serde_json::Value::String(s)) => s,
+        Ok(other) => other.to_string(),
+        Err(_) => String::new(),
+    }
+}
+
+/// The knob reference: one row per knob.
+fn knobs_page(reg: &Registry) -> String {
+    let mut out = header("Knob reference", "sc_app::Registry");
+    out.push_str(
+        "A knob is a named setting with a type, a default, a class and a stability tier. \
+Class and stability are shown as they are written in `config.lock`.\n\n\
+## Precedence\n\n\
+A knob value comes from the default, then the flow `[knobs]` table, then the `knobs` of a step, \
+then `--set`. A value at a higher level replaces the lower one as a whole. A table knob is \
+replaced, never merged. `run.threads` applies to the whole run, so a step may not set it.\n\n\
+## Knobs\n\n\
+| Name | Type | Default | Class | Stability | Provenance | Description |\n\
+|---|---|---|---|---|---|---|\n",
+    );
+    for k in reg.knobs() {
+        let _ = writeln!(
+            out,
+            "| `{}` | {} | `{}` | {} | {} | {} | {} |",
+            k.name,
+            escape(&knob_type(&k.ty)),
+            escape(&serde_json::to_string(&k.default).unwrap_or_default()),
+            serial(&k.class),
+            serial(&k.stability),
+            escape(&k.provenance.to_string()),
+            escape(&one_line(Some(&serde_json::Value::String(k.doc.clone()))))
+        );
+    }
+    let _ = write!(out, "\nKnob schema hash: `{}`\n", reg.schema_hash());
+    out
+}
+
+/// The flow file reference.
+fn flow_page() -> String {
+    let mut out = header("Flow file", "sc_app::flow::FlowFile");
+    out.push_str(
+        "A flow is a TOML file. It has an optional `[knobs]` table and a list of `[[step]]` \
+tables in run order. Each step takes the output of the previous step, or of the step named by \
+`after`. A disabled step is skipped, and its children take its input.\n\n\
+Knob values follow the precedence rule in the knob reference.\n\n",
+    );
+    let schema = schemars::schema_for!(sc_app::flow::FlowFile);
+    render_schema(&mut out, "FlowFile", schema.as_value());
+    out
+}
+
+/// The `config.lock` and `config.local` reference.
+fn config_page() -> String {
+    let mut out = header("Config files", "sc_app::config");
+    out.push_str(
+        "`config.lock` holds what fixes the deterministic outputs of a run: the identity of \
+the tool, the semantic knobs, the step hashes and the digests of the input files. It is the same \
+at any thread count. `config.local` holds the knobs that do not change results, such as the \
+thread count.\n\n\
+Knob values follow the precedence rule in the knob reference.\n\n",
+    );
+    let lock = schemars::schema_for!(sc_app::config::ConfigLock);
+    let local = schemars::schema_for!(sc_app::config::ConfigLocal);
+    let mut seen = std::collections::BTreeSet::new();
+    for (name, schema) in [("ConfigLock", &lock), ("ConfigLocal", &local)] {
+        let root = schema.as_value();
+        render_type(&mut out, name, root);
+        let mut defs: Vec<_> = root
+            .get("$defs")
+            .and_then(|d| d.as_object())
+            .map(|d| d.iter().collect())
+            .unwrap_or_default();
+        defs.sort_by(|a, b| a.0.cmp(b.0));
+        for (n, def) in defs {
+            if seen.insert(n.clone()) {
+                render_type(&mut out, n, def);
+            }
+        }
+    }
+    out
+}
+
+/// The `events.jsonl` reference.
+fn events_page() -> String {
+    let mut out = header("Events", "sc_api::event::Event");
+    out.push_str(
+        "`events.jsonl` has one JSON object per line: a step start, a diagnostic or a step end. \
+It has no wall-clock time, progress or host data.\n\n\
+## Order\n\n\
+Events are ordered by step index, task key and sequence number. The order does not depend on \
+the thread count.\n\n",
+    );
+    let schema = schemars::schema_for!(sc_api::event::Event);
+    render_schema(&mut out, "Event", schema.as_value());
+    out
+}
+
+/// The Arrow-style name of a Parquet column type.
+fn column_type(t: &parquet::schema::types::Type) -> String {
+    use parquet::basic::{ConvertedType, Type as Physical};
+    match (t.get_physical_type(), t.get_basic_info().converted_type()) {
+        (Physical::BYTE_ARRAY, ConvertedType::UTF8) => "string".to_owned(),
+        (Physical::INT32, ConvertedType::UINT_32) => "u32".to_owned(),
+        (Physical::DOUBLE, _) => "f64".to_owned(),
+        (p, _) => p.to_string().to_lowercase(),
+    }
+}
+
+/// The `metrics.parquet` reference: one row per column.
+fn metrics_page() -> String {
+    use parquet::basic::Repetition;
+    let mut out = header("Metrics", "sc_app::sink::parquet::metrics_schema");
+    out.push_str(
+        "`metrics.parquet` has one row per metric, in the order the steps recorded them. It is \
+a Parquet file with one row group and no compression.\n\n\
+| Column | Type | Nullable |\n|---|---|---|\n",
+    );
+    let schema = sc_app::sink::parquet::metrics_schema();
+    for c in schema.get_fields() {
+        let nullable = c.get_basic_info().repetition() == Repetition::OPTIONAL;
+        let _ = writeln!(
+            out,
+            "| `{}` | `{}` | {} |",
+            c.name(),
+            column_type(c),
+            if nullable { "yes" } else { "no" }
+        );
+    }
+    out
+}
+
+/// The SARIF mapping reference.
+fn sarif_page() -> String {
+    let mut out = header("SARIF output", "sc_app::sink::sarif::SARIF_MAPPING");
+    out.push_str(
+        "`--sarif` writes the diagnostics of a run as a SARIF log. Each diagnostic field maps \
+to one SARIF field.\n\n| Diagnostic field | SARIF field |\n|---|---|\n",
+    );
+    for (ours, theirs) in sc_app::sink::sarif::SARIF_MAPPING {
+        let _ = writeln!(out, "| {} | `{}` |", escape(ours), theirs);
+    }
+    out
+}
+
+/// The run directory reference.
+fn run_dir_page() -> String {
+    let mut out = header("Run directory", "sc_app::rundir::LAYOUT");
+    out.push_str(
+        "A run writes all its files into one run directory.\n\n| Entry | Purpose |\n|---|---|\n",
+    );
+    for (name, purpose) in sc_app::rundir::LAYOUT {
+        let _ = writeln!(out, "| `{name}` | {} |", escape(purpose));
+    }
+    out.push_str("\nProfiling traces are not written to the run directory.\n");
+    out
+}
+
 /// The `.sclib` page: format prose, header table and the model types.
 fn sclib_page() -> String {
     let prose = include_str!("../../crates/sc-db/src/library/format.md")
@@ -378,19 +589,21 @@ fn sclib_page() -> String {
         sc_db::library::format::FORMAT_VERSION
     );
     let schema = schemars::schema_for!(sc_db::library::Library);
-    let root = schema.as_value();
-    let mut types: Vec<(String, &serde_json::Value)> = Vec::new();
-    if let Some(defs) = root.get("$defs").and_then(|d| d.as_object()) {
-        for (k, v) in defs {
-            types.push((k.clone(), v));
-        }
-    }
-    types.sort_by(|a, b| a.0.cmp(&b.0));
-    types.insert(0, ("Library".to_owned(), root));
-    for (name, def) in types {
-        render_type(&mut out, &name, def);
-    }
+    render_schema(&mut out, "Library", schema.as_value());
     out
+}
+
+/// The root type `name` of a schema, then its `$defs` in name order.
+fn render_schema(out: &mut String, name: &str, root: &serde_json::Value) {
+    let mut types: Vec<(&String, &serde_json::Value)> = Vec::new();
+    if let Some(defs) = root.get("$defs").and_then(|d| d.as_object()) {
+        types.extend(defs.iter());
+    }
+    types.sort_by(|a, b| a.0.cmp(b.0));
+    render_type(out, name, root);
+    for (n, def) in types {
+        render_type(out, n, def);
+    }
 }
 
 fn render_type(out: &mut String, name: &str, def: &serde_json::Value) {
@@ -417,6 +630,17 @@ fn render_type(out: &mut String, name: &str, def: &serde_json::Value) {
         }
         out.push('\n');
         for v in vs {
+            if let Some(kind) = kind_tag(v) {
+                if let Some(props) = v.get("properties").and_then(|p| p.as_object()) {
+                    let mut rest = props.clone();
+                    rest.shift_remove("kind");
+                    if !rest.is_empty() {
+                        let _ = writeln!(out, "Fields of `{name}` with `kind` = `{kind}`:\n");
+                        field_table(out, &rest);
+                    }
+                }
+                continue;
+            }
             let Some((vname, inner)) = tagged(v) else {
                 continue;
             };
@@ -438,8 +662,16 @@ fn tagged(v: &serde_json::Value) -> Option<(&String, &serde_json::Value)> {
     }
 }
 
+/// The `kind` of a variant of an internally tagged enum.
+fn kind_tag(v: &serde_json::Value) -> Option<&str> {
+    v.get("properties")?.get("kind")?.get("const")?.as_str()
+}
+
 /// The variant name, with the payload type for tuple variants.
 fn variant_label(v: &serde_json::Value) -> String {
+    if let Some(k) = kind_tag(v) {
+        return k.to_owned();
+    }
     if let Some(c) = v.get("const").and_then(|c| c.as_str()) {
         return c.to_owned();
     }
@@ -587,7 +819,7 @@ mod tests {
     #[test]
     fn commands_cover_subcommands_and_arguments() {
         let page = commands_page(&Demo::command());
-        assert!(page.starts_with("---\ntitle: Command reference\n---\n"));
+        assert!(page.starts_with("---\ntitle: Repository helpers\n---\n"));
         assert!(page.contains("Demo tool"));
         assert!(page.contains("## `cargo xtask sync`"));
         assert!(page.contains("Sync things"));
@@ -747,6 +979,128 @@ mod tests {
         assert!(zeta.contains("| `a` | error |"));
         assert!(zeta.contains("| `c` | ignored (note) |"));
         assert!(page[a..].contains("| `b` | supported |"));
+    }
+
+    fn standard() -> (Registry, BuildId) {
+        let build = docs_build_id();
+        let reg = Registry::standard(&build).unwrap();
+        (reg, build)
+    }
+
+    #[test]
+    fn sc_page_has_hermetic() {
+        let (reg, build) = standard();
+        let page = sc_page(&sc_cli::args::command(&reg, &build));
+        assert!(page.starts_with("---\ntitle: Command reference\n---\n"));
+        assert!(page.contains("`--hermetic`"));
+        assert!(page.contains("`--color"));
+        assert!(page.contains("`sc db stats`"));
+        assert!(page.contains("`sc flow run`"));
+        assert!(page.find("`--hermetic`") < page.find("`sc db stats`"));
+        assert!(!page.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn knobs_page_has_run_seed() {
+        let (reg, _) = standard();
+        let page = knobs_page(&reg);
+        assert!(page.starts_with("---\ntitle: Knob reference\n---\n"));
+        let row = |name: &str| {
+            page.lines()
+                .find(|l| l.starts_with(&format!("| `{name}` |")))
+                .unwrap_or_else(|| panic!("no row for {name}"))
+                .to_owned()
+        };
+        let seed = row("run.seed");
+        assert!(
+            seed.contains("semantic") && seed.contains("proposed"),
+            "{seed}"
+        );
+        assert!(!seed.contains("Semantic"));
+        assert!(row("run.threads").contains("non_semantic"));
+        assert!(!page.contains("NonSemantic") && !page.contains("OptOut"));
+        assert!(page.contains(&reg.schema_hash()));
+        assert!(page.contains("`--set`"));
+    }
+
+    #[test]
+    fn codes_page_lists_app_and_db() {
+        let page = codes_page();
+        for code in ["APP0001", "DB0001", "DB0106"] {
+            assert!(page.contains(&format!("| `{code}` |")), "{code}");
+        }
+        assert_eq!(page.matches("title:").count(), 1);
+    }
+
+    #[test]
+    fn flow_page_has_fields() {
+        let page = flow_page();
+        assert!(page.starts_with("---\ntitle: Flow file\n---\n"));
+        for f in ["path", "after", "enabled"] {
+            assert!(page.contains(&format!("`{f}`")), "{f}");
+        }
+    }
+
+    #[test]
+    fn config_page_has_both_files() {
+        let page = config_page();
+        assert!(page.contains("config.lock") && page.contains("config.local"));
+        assert!(page.contains("## ConfigLock") && page.contains("## ConfigLocal"));
+        assert!(page.contains("`schema`"));
+    }
+
+    #[test]
+    fn events_page_has_kind() {
+        let page = events_page();
+        assert!(
+            page.contains("`kind`") || page.contains("StepStart"),
+            "{page}"
+        );
+        assert!(page.contains("## Event"));
+        assert!(page.contains("step index, task key and sequence number"));
+    }
+
+    #[test]
+    fn metrics_page_has_columns() {
+        let page = metrics_page();
+        for c in ["step", "seq", "iter", "name", "value"] {
+            assert!(page.contains(&format!("| `{c}` |")), "{c}");
+        }
+        assert!(page.contains("| `iter` | `u32` | yes |"));
+        assert!(page.contains("| `value` | `f64` | no |"));
+        assert!(page.contains("| `step` | `string` | no |"));
+    }
+
+    #[test]
+    fn sarif_page_has_mapping() {
+        let page = sarif_page();
+        assert!(page.contains("`result.ruleId`") || page.contains("result.ruleId"));
+    }
+
+    #[test]
+    fn run_dir_page_has_layout() {
+        let page = run_dir_page();
+        for (name, _) in sc_app::rundir::LAYOUT {
+            assert!(page.contains(&format!("| `{name}` |")), "{name}");
+        }
+        assert!(page.contains("Profiling traces are not written to the run directory."));
+    }
+
+    #[test]
+    fn reference_pages_have_no_em_dash() {
+        let (reg, build) = standard();
+        for page in [
+            sc_page(&sc_cli::args::command(&reg, &build)),
+            knobs_page(&reg),
+            flow_page(),
+            config_page(),
+            events_page(),
+            metrics_page(),
+            sarif_page(),
+            run_dir_page(),
+        ] {
+            assert!(!page.contains('\u{2014}'));
+        }
     }
 
     #[test]
