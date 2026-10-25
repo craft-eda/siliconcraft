@@ -1,0 +1,31 @@
+---
+title: Run directory and resume
+---
+
+## Decision
+
+A run owns a fresh run directory. It claims the directory with `create_dir`, so two runs cannot share one (`APP0501`). The directory holds `config.lock`, `config.local`, `events.jsonl`, `metrics.parquet`, `checkpoints/` with one file per selected step, and `report/`.
+
+The step store writes owned checkpoints only in the run directory and maps only files it wrote. Every other checkpoint is copied before it is mapped, so changing or truncating the source later cannot fault the loaded design.
+
+A resumed run (`--from`) loads its input once, before it claims its own directory:
+
+1. `prepare` checks the flow and computes the step hashes and the facts.
+2. The input checkpoint of the first selected step is loaded from the input run. A missing run or file is `APP0601`. A checkpoint with another hash is `APP0602`: a knob, a param, an input file or the step path changed. A checkpoint from another build is a note, and an error under `--hermetic` (`APP0603`).
+3. The facts recorded in that checkpoint must equal the facts the flow derives from its root, otherwise `APP0704`.
+4. Only then does the run claim its directory, write the lock files, create the sinks and start.
+
+Every check that can fail before a step runs fails before the directory exists, so a refused resume leaves nothing on disk. A resumed run always writes a new run directory. It never writes the input run.
+
+`run.threads` is run-scoped and does not change results. It is written to `config.local`, not to `config.lock`, and is not part of any step hash. The deterministic outputs (every checkpoint, `events.jsonl`, `metrics.parquet`, `config.lock`) are the same at any thread count, and a resumed run writes the same bytes for its steps as the continuous run.
+
+## Evidence
+
+- Issue #31 and the caller contract of `sc-mmap`: truncating a mapped file in place faults the reader. Tests: `input_copy_survives_truncation` and `stray_checkpoint_is_copied` (store).
+- Spec M1a done-when 2: the same inputs give bit-identical outputs at any thread count, and a run resumed from a checkpoint equals the continuous run.
+- Tests in `sc-app` (`tests/execute.rs`): `flow_is_thread_invariant` (1, 8, 16 and 16 threads, a branch, a disabled step, more than 65 536 rows), `resume_from_every_step`, `from_disabled_step`, `resume_refuses_changed_knob`, `resume_refuses_changed_input_file`, `from_uses_checkpoint_facts` (no run directory is created), `missing_input_is_an_error` and `run_dir_contents`.
+
+## Revisit when
+
+- Resumed runs should write back into their input run.
+- Checkpoints must be shared between machines without copying.

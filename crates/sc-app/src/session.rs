@@ -120,7 +120,7 @@ fn finish_all(sinks: &mut [Box<dyn Sink>]) -> Result<(), Diagnostic> {
     first
 }
 
-fn facts_text(f: FactSet) -> String {
+pub(crate) fn facts_text(f: FactSet) -> String {
     let names: Vec<_> = f.iter().map(sc_api::fact::Fact::name).collect();
     if names.is_empty() {
         "none".to_owned()
@@ -130,7 +130,7 @@ fn facts_text(f: FactSet) -> String {
 }
 
 /// The facts the contracts derive after step `j`.
-fn contract_of(p: &Prepared, flow: &Flow, j: usize) -> Result<FactSet, Diagnostic> {
+pub(crate) fn contract_of(p: &Prepared, flow: &Flow, j: usize) -> Result<FactSet, Diagnostic> {
     p.contracts.out.get(j).copied().flatten().ok_or_else(|| {
         Diagnostic::error(
             codes::CONTRACT_MISSING,
@@ -142,7 +142,7 @@ fn contract_of(p: &Prepared, flow: &Flow, j: usize) -> Result<FactSet, Diagnosti
     })
 }
 
-fn hash_of(
+pub(crate) fn hash_of(
     p: &Prepared,
     flow: &Flow,
     j: usize,
