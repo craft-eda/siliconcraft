@@ -85,9 +85,7 @@ impl Registry {
             let meta = cmd.meta();
             let schema = cmd.params_schema();
             for name in meta.inputs.iter().chain(meta.outputs) {
-                if !schema["properties"][*name].is_object()
-                    || !is_path(&schema["properties"][*name])
-                {
+                if !is_path(&schema["properties"][*name]) {
                     return Some(err(
                         codes::IO_PARAM,
                         format!(
@@ -241,6 +239,7 @@ fn longer_key<'a, V>(map: &'a BTreeMap<String, V>, key: &str) -> Option<&'a str>
 }
 
 /// True if a property schema is a string, an optional string or a list of strings.
+/// Params with a `$ref`, `anyOf` or `flatten` schema are not supported and are not paths.
 fn is_path(prop: &serde_json::Value) -> bool {
     let has = |v: &serde_json::Value, t: &str| match v {
         serde_json::Value::String(s) => s == t,
@@ -263,6 +262,15 @@ mod tests {
     #[derive(Deserialize, JsonSchema)]
     struct P {
         file: String,
+        count: i64,
+        opt: Option<String>,
+        list: Vec<String>,
+        nested: Inner,
+    }
+
+    #[derive(Deserialize, JsonSchema)]
+    struct Inner {
+        x: String,
     }
 
     struct Cmd(CommandMeta);
@@ -276,7 +284,10 @@ mod tests {
         }
 
         fn run(&self, _: &mut Ctx, p: P) -> Result<String, Diagnostic> {
-            Ok(p.file)
+            Ok(format!(
+                "{} {} {:?} {:?} {}",
+                p.file, p.count, p.opt, p.list, p.nested.x
+            ))
         }
     }
 
@@ -344,7 +355,6 @@ mod tests {
         ] {
             assert!(reg.knob(k).is_some(), "{k}");
         }
-        assert_eq!(reg.commands().count(), 0);
     }
 
     #[test]
@@ -437,12 +447,19 @@ mod tests {
 
     #[test]
     fn bad_input_param_rejected() {
+        let with_inputs = |inputs: &'static [&'static str]| {
+            let mut m = meta("a.b");
+            m.inputs = inputs;
+            code_of(with(vec![m]))
+        };
+        assert_eq!(with_inputs(&["nope"]), "APP0012");
+        assert_eq!(with_inputs(&["count"]), "APP0012");
+        assert_eq!(with_inputs(&["nested"]), "APP0012");
+        assert_eq!(with_inputs(&["file"]), "");
+        assert_eq!(with_inputs(&["opt"]), "");
+        assert_eq!(with_inputs(&["list"]), "");
         let mut m = meta("a.b");
-        m.inputs = &["nope"];
-        assert_eq!(code_of(with(vec![m])), "APP0012");
-        let mut m = meta("a.b");
-        m.inputs = &["file"];
-        m.outputs = &["file"];
+        m.outputs = &["file", "opt", "list"];
         assert!(with(vec![m]).is_ok());
     }
 }

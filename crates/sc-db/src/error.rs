@@ -110,7 +110,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DB0102,
         summary: "not a checkpoint",
-        explanation: "The file is not a checkpoint: it does not start with the checkpoint magic bytes. Check the path. Severity: error.",
+        explanation: "The file is not a checkpoint: it is shorter than the checkpoint header or does not start with the checkpoint magic bytes. Check the path. Severity: error.",
     },
     CodeInfo {
         code: DB0103,
@@ -125,7 +125,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DB0105,
         summary: "checkpoint chunk is corrupt",
-        explanation: "The hash of a checkpoint chunk does not match its bytes. The file is damaged. Restore it from a copy or write it again. Severity: error.",
+        explanation: "The hash of a checkpoint chunk or of the manifest does not match its bytes. The file is damaged. Restore it from a copy or write it again. Severity: error.",
     },
     CodeInfo {
         code: DB0106,

@@ -48,6 +48,7 @@ pub struct CommandMeta {
     pub knobs: &'static [&'static str],
     /// The top-level params that are paths of files the command reads. Each names a
     /// `string`, optional `string` or array-of-`string` property of the params schema.
+    /// Other types, and params with a `$ref`, `anyOf` or `flatten` schema, are not supported.
     pub inputs: &'static [&'static str],
     /// The top-level params that are paths of files the command writes. Same forms as
     /// `inputs`.

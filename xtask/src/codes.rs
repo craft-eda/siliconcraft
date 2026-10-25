@@ -135,7 +135,13 @@ mod tests {
                 let last = text
                     .rsplit_once(". ")
                     .map_or(text.as_str(), |(_, last)| last);
-                assert!(last.starts_with("Severity: "), "{s}: {last}");
+                let sev = last
+                    .strip_prefix("Severity: ")
+                    .and_then(|r| r.strip_suffix('.'));
+                assert!(
+                    matches!(sev, Some("error" | "warning" | "note")),
+                    "{s}: {last}"
+                );
             }
         }
     }
