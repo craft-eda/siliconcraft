@@ -10,8 +10,8 @@ Issues for this repo live in the private GitHub repo `zarubaf/siliconcraft`. Use
   - **Goal**: one or two sentences.
   - **Scope**: bullets of what is in, plus what is explicitly out if it is unclear.
   - **Done when**: a checklist that can be verified.
-  - **Links**: spec section, ADRs, related issues.
-- Labels: exactly one `C-`, at least one `A-`, one `P-` once triaged, and `E-` when known. The label set is defined in `.github/labels.tsv`, including the `wayfinder:` labels. To change labels, edit that file and re-run the loop in its header comment.
+  - **Links**: docs section, related issues.
+- Labels: exactly one `C-`, at least one `A-`, one `P-` once triaged, and `E-` when known. The label set is defined in `.github/labels.tsv`, including the `wayfinder:` labels. To change labels, edit that file and run `cargo xtask labels`.
 - Commits use [Conventional Commits](https://www.conventionalcommits.org/) with the area as scope, and reference the issue: `feat(place): add Nesterov solver (#12)`.
 
 ## Planning
