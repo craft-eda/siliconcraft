@@ -585,6 +585,7 @@ dependencies = [
  "sc-api",
  "sc-core",
  "sc-mmap",
+ "serde_json",
  "tempfile",
  "thiserror",
 ]

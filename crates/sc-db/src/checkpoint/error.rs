@@ -1,6 +1,6 @@
 //! Checkpoint errors and their diagnostics.
 
-use sc_api::diag::{Code, Diagnostic};
+use sc_api::diag::{Code, Diagnostic, FixIt};
 
 /// Why reading or writing a checkpoint failed.
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
@@ -61,6 +61,13 @@ pub enum CheckpointError {
 
 impl From<CheckpointError> for Diagnostic {
     fn from(e: CheckpointError) -> Self {
+        let fixit = match &e {
+            CheckpointError::OldSchema { path, .. } => Some(FixIt {
+                command: "db.migrate".into(),
+                params: serde_json::json!({ "path": path }),
+            }),
+            _ => None,
+        };
         let code = match e {
             CheckpointError::Io { .. } => "DB0101",
             CheckpointError::NotACheckpoint { .. } => "DB0102",
@@ -69,7 +76,11 @@ impl From<CheckpointError> for Diagnostic {
             CheckpointError::Corrupt { .. } => "DB0105",
             CheckpointError::Malformed { .. } => "DB0106",
         };
-        Diagnostic::error(Code::new(code), e.to_string())
+        let d = Diagnostic::error(Code::new(code), e.to_string());
+        match fixit {
+            Some(f) => d.with_fixit(f),
+            None => d,
+        }
     }
 }
 

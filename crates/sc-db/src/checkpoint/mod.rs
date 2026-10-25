@@ -8,6 +8,7 @@ const _: () = assert!(
 pub mod error;
 pub mod format;
 pub mod hash;
+pub mod migrate;
 pub mod reader;
 pub mod sections;
 pub mod writer;

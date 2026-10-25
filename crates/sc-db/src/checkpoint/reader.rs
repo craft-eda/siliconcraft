@@ -13,6 +13,7 @@ use super::format::{
     ALIGN, CHUNK_ROWS, HEADER_LEN, Header, MAGIC, Manifest, SCHEMA_VERSION, SectionEntry,
 };
 use super::hash::{CheckpointHash, Digest};
+use super::migrate::classify;
 use super::writer::OwnedCheckpoint;
 use crate::db::Db;
 
@@ -43,7 +44,7 @@ pub struct Reader {
     hashed: std::sync::atomic::AtomicUsize,
 }
 
-fn io_error(path: &str, e: &std::io::Error) -> CheckpointError {
+pub(super) fn io_error(path: &str, e: &std::io::Error) -> CheckpointError {
     CheckpointError::Io {
         path: path.to_owned(),
         kind: e.kind(),
@@ -134,20 +135,7 @@ impl Reader {
         // always gets the version diagnostic.
         if data.len() >= HEADER_LEN && data[0..8] == MAGIC {
             let found = u32::from_le_bytes([data[8], data[9], data[10], data[11]]);
-            if found < SCHEMA_VERSION {
-                return Err(CheckpointError::OldSchema {
-                    path: path.to_owned(),
-                    found,
-                    current: SCHEMA_VERSION,
-                });
-            }
-            if found > SCHEMA_VERSION {
-                return Err(CheckpointError::NewerSchema {
-                    path: path.to_owned(),
-                    found,
-                    current: SCHEMA_VERSION,
-                });
-            }
+            classify(Path::new(path), found, SCHEMA_VERSION)?;
         }
         let header = Header::decode(data).map_err(|e| match e {
             CheckpointError::NotACheckpoint { .. } => CheckpointError::NotACheckpoint {
@@ -186,6 +174,11 @@ impl Reader {
             #[cfg(test)]
             hashed: std::sync::atomic::AtomicUsize::new(0),
         })
+    }
+
+    /// The bytes of the verified file.
+    pub(super) fn bytes(&self) -> &[u8] {
+        self.map.bytes()
     }
 
     /// The checkpoint hash.
@@ -550,7 +543,7 @@ mod tests {
         let path = tmp.path().join("a.sccp");
         write(&small_db(), hash(), "t", &path).unwrap();
         let data = bytes(&path);
-        for (v, old) in [(0u32, true), (2, false), (u32::MAX, false)] {
+        for (v, old) in [(2u32, false), (u32::MAX, false)] {
             let mut d = data.clone();
             d[8..12].copy_from_slice(&v.to_le_bytes());
             let p = tmp.path().join(format!("v{v}"));
@@ -589,11 +582,7 @@ mod tests {
         std::fs::write(&p, &d).unwrap();
         assert!(matches!(
             Reader::open_copy(&p, tmp.path()),
-            Err(CheckpointError::OldSchema {
-                found: 0,
-                current: 1,
-                ..
-            })
+            Err(CheckpointError::Malformed { .. })
         ));
     }
 
