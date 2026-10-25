@@ -1,0 +1,158 @@
+//! Physical units and micron to DBU conversion.
+
+use crate::geom::Dbu;
+use core::fmt;
+use core::ops::{Add, Sub};
+
+macro_rules! quantity {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Copy, Clone, PartialEq, PartialOrd, Debug)]
+        pub struct $name(pub f64);
+
+        impl Add for $name {
+            type Output = $name;
+            fn add(self, rhs: $name) -> $name {
+                $name(self.0 + rhs.0)
+            }
+        }
+
+        impl Sub for $name {
+            type Output = $name;
+            fn sub(self, rhs: $name) -> $name {
+                $name(self.0 - rhs.0)
+            }
+        }
+    };
+}
+
+quantity!(
+    /// Time in picoseconds.
+    Ps
+);
+quantity!(
+    /// Capacitance in femtofarads.
+    Ff
+);
+quantity!(
+    /// Resistance in kilo-ohms.
+    Kohm
+);
+
+/// A failed unit conversion.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub enum UnitError {
+    /// DBU per micron was zero.
+    Zero,
+    /// The micron value is not an exact multiple of 1 / DBU-per-micron.
+    NotExact {
+        /// The offending value in microns.
+        microns: f64,
+    },
+    /// The result does not fit in a DBU coordinate.
+    Overflow {
+        /// The offending value in microns.
+        microns: f64,
+    },
+}
+
+impl fmt::Display for UnitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            UnitError::Zero => write!(f, "database units per micron must not be zero"),
+            UnitError::NotExact { microns } => {
+                write!(
+                    f,
+                    "{microns} um is not an exact multiple of the database unit"
+                )
+            }
+            UnitError::Overflow { microns } => {
+                write!(f, "{microns} um does not fit in a 32-bit coordinate")
+            }
+        }
+    }
+}
+
+impl std::error::Error for UnitError {}
+
+/// The number of database units per micron. Never zero.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+pub struct DbuPerMicron(u32);
+
+impl DbuPerMicron {
+    /// Wraps a non-zero count.
+    ///
+    /// # Errors
+    /// Returns [`UnitError::Zero`] when `dbu` is 0.
+    pub fn new(dbu: u32) -> Result<Self, UnitError> {
+        if dbu == 0 {
+            Err(UnitError::Zero)
+        } else {
+            Ok(Self(dbu))
+        }
+    }
+
+    /// Converts microns to DBU. The value must be an exact multiple of one DBU.
+    ///
+    /// # Errors
+    /// Returns [`UnitError::Overflow`] when the result does not fit in `i32`, and
+    /// [`UnitError::NotExact`] when the value is not a whole number of DBU.
+    #[allow(clippy::cast_possible_truncation)] // range is checked just before the cast
+    pub fn to_dbu(self, microns: f64) -> Result<Dbu, UnitError> {
+        let scale = f64::from(self.0);
+        let product = microns * scale;
+        let rounded = product.round_ties_even();
+        if !(rounded >= f64::from(Dbu::MIN) && rounded <= f64::from(Dbu::MAX)) {
+            return Err(UnitError::Overflow { microns });
+        }
+        if (product - rounded).abs() > 1e-9 * scale {
+            return Err(UnitError::NotExact { microns });
+        }
+        Ok(rounded as Dbu)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn to_dbu_exact() {
+        let u = DbuPerMicron::new(2000).unwrap();
+        assert_eq!(u.to_dbu(0.1), Ok(200));
+    }
+
+    #[test]
+    fn to_dbu_not_exact() {
+        let u = DbuPerMicron::new(2000).unwrap();
+        assert!(matches!(u.to_dbu(0.00001), Err(UnitError::NotExact { .. })));
+    }
+
+    #[test]
+    fn to_dbu_overflow() {
+        let u = DbuPerMicron::new(2000).unwrap();
+        assert!(matches!(u.to_dbu(2.0e6), Err(UnitError::Overflow { .. })));
+    }
+
+    #[test]
+    fn zero_is_an_error() {
+        assert_eq!(DbuPerMicron::new(0), Err(UnitError::Zero));
+    }
+
+    #[test]
+    fn quantities_add_and_sub() {
+        assert_eq!(Ps(1.5) + Ps(2.0), Ps(3.5));
+        assert_eq!(Ff(3.0) - Ff(1.0), Ff(2.0));
+        assert_eq!(Kohm(1.0) + Kohm(1.0), Kohm(2.0));
+    }
+
+    #[test]
+    fn errors_display() {
+        assert!(UnitError::Zero.to_string().contains("zero"));
+        assert!(
+            UnitError::NotExact { microns: 0.5 }
+                .to_string()
+                .contains("0.5")
+        );
+    }
+}
