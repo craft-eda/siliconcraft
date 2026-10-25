@@ -646,15 +646,8 @@ fn le_u64(b: &[u8]) -> Result<u64, LibraryError> {
     ))
 }
 
-/// Reads the body digest from the header of a `.sclib` file without decoding the body.
-///
-/// The digest is the `body_blake3` header field, the identity of the library (see
-/// [`Library::digest`]). Only the magic, the version and the header length are checked, so
-/// the body is neither read nor verified; [`decode`] does that.
-///
-/// # Errors
-/// [`LibraryError::BadMagic`], [`LibraryError::Version`] or [`LibraryError::Truncated`].
-pub fn body_digest(bytes: &[u8]) -> Result<[u8; 32], LibraryError> {
+/// Checks the magic, the header length and the version, in that order.
+fn check_header(bytes: &[u8]) -> Result<(), LibraryError> {
     if bytes.len() < MAGIC.len() {
         return Err(LibraryError::Truncated);
     }
@@ -668,6 +661,19 @@ pub fn body_digest(bytes: &[u8]) -> Result<[u8; 32], LibraryError> {
     if found != FORMAT_VERSION {
         return Err(LibraryError::Version { found });
     }
+    Ok(())
+}
+
+/// Reads the body digest from the header of a `.sclib` file without decoding the body.
+///
+/// The digest is the `body_blake3` header field, the identity of the library (see
+/// [`Library::digest`]). Only the magic, the version and the header length are checked, so
+/// the body is neither read nor verified; [`decode`] does that.
+///
+/// # Errors
+/// [`LibraryError::BadMagic`], [`LibraryError::Version`] or [`LibraryError::Truncated`].
+pub fn body_digest(bytes: &[u8]) -> Result<[u8; 32], LibraryError> {
+    check_header(bytes)?;
     let mut digest = [0u8; 32];
     digest.copy_from_slice(&bytes[44..76]);
     Ok(digest)
@@ -683,19 +689,7 @@ pub fn body_digest(bytes: &[u8]) -> Result<[u8; 32], LibraryError> {
 /// [`LibraryError::BodyHash`], [`LibraryError::Decode`], [`LibraryError::NotCanonical`],
 /// or any error of [`Library::validate`].
 pub fn decode(bytes: &[u8]) -> Result<(Library, [u8; 32], Meta), LibraryError> {
-    if bytes.len() < MAGIC.len() {
-        return Err(LibraryError::Truncated);
-    }
-    if bytes[..8] != MAGIC {
-        return Err(LibraryError::BadMagic);
-    }
-    if bytes.len() < HEADER_LEN {
-        return Err(LibraryError::Truncated);
-    }
-    let found = le_u32(&bytes[8..12])?;
-    if found != FORMAT_VERSION {
-        return Err(LibraryError::Version { found });
-    }
+    check_header(bytes)?;
     let mut input_hash = [0u8; 32];
     input_hash.copy_from_slice(&bytes[12..44]);
     let body_hash = &bytes[44..76];

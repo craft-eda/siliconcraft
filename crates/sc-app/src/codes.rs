@@ -196,7 +196,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BUILD_ID_UNKNOWN,
         summary: "build id unknown",
-        explanation: "The binary was built without `SC_GIT_COMMIT`, so its build id has no git commit and ends in `+unknown`. Results from it cannot be tied to a source version. Build with `cargo xtask`, which sets the variable, or set `SC_GIT_COMMIT` when building. Under `--hermetic` this is an error instead. Severity: note.",
+        explanation: "The binary was built without `SC_GIT_COMMIT`, so its build id has no git commit and ends in `+unknown`. Results from it cannot be tied to a source version. Only the cargo commands that `cargo xtask` runs set `SC_GIT_COMMIT` and `SC_GIT_DIRTY`; a plain `cargo build` does not. Under `--hermetic` this is an error instead. Severity: note.",
     },
 ];
 
