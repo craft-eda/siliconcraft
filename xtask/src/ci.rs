@@ -49,10 +49,6 @@ pub fn run() -> Result<()> {
     )?;
     cmd::run(
         "cargo",
-        &["check", "-p", "sc-app", "--no-default-features", "--locked"],
-    )?;
-    cmd::run(
-        "cargo",
         &["check", "-p", "sc-app", "--features", "tracy", "--locked"],
     )?;
     cmd::run(
@@ -84,7 +80,7 @@ pub fn run() -> Result<()> {
         None,
         &[("PROPTEST_RNG_SEED", PROPTEST_SEED)],
     )?;
-    cmd::run(
+    cmd::run_with(
         "cargo",
         &[
             "nextest",
@@ -94,6 +90,8 @@ pub fn run() -> Result<()> {
             "--no-default-features",
             "--locked",
         ],
+        None,
+        &[("PROPTEST_RNG_SEED", PROPTEST_SEED)],
     )?;
     cmd::run("cargo", &["deny", "--locked", "check"])?;
     layers::check(&root)?;

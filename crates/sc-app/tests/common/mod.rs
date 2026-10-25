@@ -120,7 +120,7 @@ impl Command<Ctx> for Grow {
                 Some(TaskKey(u64::from(i))),
                 Diagnostic::note(GREW, format!("added instance {i}")),
             );
-            if i < 16 {
+            if i % 4096 == 0 {
                 b.metric_in(
                     Some(TaskKey(u64::from(i))),
                     None,
