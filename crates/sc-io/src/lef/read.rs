@@ -214,7 +214,7 @@ impl<'a> Reader<'a> {
         };
         let Some(kw) = kw else {
             self.tally.ignored(LEF0004, ctx, &short(raw), k.span());
-            return self.skip_stmt(k, ctx, "").map(|_| ());
+            return self.skip_stmt(k, ctx).map(|_| ());
         };
         if kw == "END" {
             return self.end(k);
@@ -225,17 +225,17 @@ impl<'a> Reader<'a> {
         match constructs::find(ctx, kw) {
             Some(row) => match row.support {
                 Support::Supported => {
-                    let semi = self.collect(k, ctx, kw)?;
+                    let semi = self.collect(k, ctx)?;
                     self.stmt(ctx, kw, Span::from_range(k.start, semi.end));
                     Ok(())
                 }
                 Support::Ignored => {
                     self.tally
                         .ignored_with_note(LEF0003, ctx, kw, k.span(), row.note);
-                    self.skip_stmt(k, ctx, kw).map(|_| ())
+                    self.skip_stmt(k, ctx).map(|_| ())
                 }
                 Support::Error => {
-                    let semi = self.skip_stmt(k, ctx, kw)?;
+                    let semi = self.skip_stmt(k, ctx)?;
                     self.not_supported(ctx, kw, Span::from_range(k.start, semi.end));
                     Ok(())
                 }
@@ -247,7 +247,7 @@ impl<'a> Reader<'a> {
             None => {
                 self.tally
                     .ignored(LEF0004, ctx, &short(kw.as_bytes()), k.span());
-                self.skip_stmt(k, ctx, kw).map(|_| ())
+                self.skip_stmt(k, ctx).map(|_| ())
             }
         }
     }
@@ -261,9 +261,10 @@ impl<'a> Reader<'a> {
     }
 
     /// True when `t` starts a statement or block in `ctx`, so the statement before it is
-    /// missing its `;`. `kw` is the statement being read; tokens that are part of its own
-    /// grammar are exempt.
-    fn starts_item(&self, ctx: &str, kw: &str, t: Tok) -> bool {
+    /// missing its `;`. `strict` is set for a statement with known grammar; the grammar of an
+    /// ignored or unknown statement may contain table words, so only `END` and block openers
+    /// break it.
+    fn starts_item(&self, ctx: &str, strict: bool, t: Tok) -> bool {
         if t.kind != Kind::Word {
             return false;
         }
@@ -277,11 +278,7 @@ impl<'a> Reader<'a> {
         if w == "END" {
             return true;
         }
-        // `SPACINGTABLE ... WIDTH ...` uses `WIDTH` inside the statement.
-        if kw == "SPACINGTABLE" && w == "WIDTH" {
-            return false;
-        }
-        opens(ctx, w) || constructs::find(ctx, w).is_some()
+        opens(ctx, w) || (strict && constructs::find(ctx, w).is_some())
     }
 
     fn missing_semi(&mut self, k: Tok, t: Tok) -> Halt {
@@ -293,12 +290,12 @@ impl<'a> Reader<'a> {
     }
 
     /// Reads the tokens of a statement up to `;` into `self.args`; returns the `;`.
-    fn collect(&mut self, k: Tok, ctx: &str, kw: &str) -> Result<Tok, Halt> {
+    fn collect(&mut self, k: Tok, ctx: &str) -> Result<Tok, Halt> {
         self.args.clear();
         loop {
             match self.next()? {
                 Some(t) if t.kind == Kind::Semi => return Ok(t),
-                Some(t) if self.starts_item(ctx, kw, t) => return Err(self.missing_semi(k, t)),
+                Some(t) if self.starts_item(ctx, true, t) => return Err(self.missing_semi(k, t)),
                 Some(t) => self.args.push(t),
                 None => return Err(self.unclosed(k)),
             }
@@ -306,11 +303,11 @@ impl<'a> Reader<'a> {
     }
 
     /// Skips the tokens of a statement up to `;`; returns the `;`.
-    fn skip_stmt(&mut self, k: Tok, ctx: &str, kw: &str) -> Result<Tok, Halt> {
+    fn skip_stmt(&mut self, k: Tok, ctx: &str) -> Result<Tok, Halt> {
         loop {
             match self.next()? {
                 Some(t) if t.kind == Kind::Semi => return Ok(t),
-                Some(t) if self.starts_item(ctx, kw, t) => return Err(self.missing_semi(k, t)),
+                Some(t) if self.starts_item(ctx, false, t) => return Err(self.missing_semi(k, t)),
                 Some(_) => {}
                 None => return Err(self.unclosed(k)),
             }
@@ -1045,6 +1042,7 @@ END LIBRARY
             "MACRO m\n PIN a\n PORT\n LAYER l ;\n POLYGON 0 0 1 0 1 1 ;\n END\n END a\nEND m\n";
         let err = read(src.as_bytes(), "t.lef").unwrap_err();
         assert_eq!(codes(&err), vec!["LEF0002"]);
+        assert!(err[0].message.contains("POLYGON"), "{}", err[0].message);
         let src =
             "MACRO m\n PIN a\n PORT\n LAYER l ;\n RECT MASK 1 0 0 1 1 ;\n END\n END a\nEND m\n";
         let err = read(src.as_bytes(), "t.lef").unwrap_err();
@@ -1053,6 +1051,11 @@ END LIBRARY
         let src = "MACRO m\n OBS\n LAYER l ;\n POLYGON 0 0 1 0 1 1 ;\n END\nEND m\n";
         let err = read(src.as_bytes(), "t.lef").unwrap_err();
         assert_eq!(codes(&err), vec!["LEF0002"]);
+        assert!(err[0].message.contains("POLYGON"), "{}", err[0].message);
+        let src = "MACRO m\n OBS\n LAYER l ;\n RECT MASK 1 0 0 1 1 ;\n END\nEND m\n";
+        let err = read(src.as_bytes(), "t.lef").unwrap_err();
+        assert_eq!(codes(&err), vec!["LEF0002"]);
+        assert!(err[0].message.contains("RECT MASK"), "{}", err[0].message);
     }
 
     #[test]
@@ -1064,8 +1067,9 @@ END LIBRARY
                 "USE",
             ),
             ("MACRO m\n SITE unithd\n SIZE 1 BY 2 ;\nEND m\n", "SIZE"),
-            ("MACRO m\n FOREIGN x\n SIZE 1 BY 2 ;\nEND m\n", "SIZE"),
-            ("MACRO m\n FOO x\n SIZE 1 BY 2 ;\nEND m\n", "SIZE"),
+            ("MACRO m\n FOREIGN x\n PIN a\n END a\nEND m\n", "PIN"),
+            ("MACRO m\n FOO x\n PIN a\n END a\nEND m\n", "PIN"),
+            ("MACRO m\n FOREIGN x\nEND m\n", "END"),
             ("MACRO m\n CLASS CORE\nEND m\n", "END"),
         ] {
             let err = read(src.as_bytes(), "t.lef").unwrap_err();
@@ -1074,6 +1078,37 @@ END LIBRARY
             let (s, e) = span_of(syn[0]);
             assert_eq!(&src[s as usize..e as usize], at, "{src}");
         }
+    }
+
+    #[test]
+    fn ignored_statements_may_contain_table_words() {
+        let src = "\
+LAYER met1
+  TYPE ROUTING ;
+  ENCLOSURE BELOW WIDTH 0.1 0.2 ;
+  ACCURRENTDENSITY RMS
+    FREQUENCY 1 2
+    WIDTH 0.1 0.2
+    TABLEENTRIES 1 2 3 4 ;
+  DCCURRENTDENSITY AVERAGE TABLEENTRIES 1 2 ;
+  SPACINGTABLE
+    PARALLELRUNLENGTH 0
+    WIDTH 0 0.14
+    WIDTH 3 0.28 ;
+END met1
+";
+        let (lef, diags) = read(src.as_bytes(), "t.lef").unwrap();
+        assert_eq!(lef.layers.len(), 1);
+        assert!(diags.iter().all(|d| d.code == LEF0003), "{diags:?}");
+    }
+
+    #[test]
+    fn long_unknown_keyword_is_clipped() {
+        let src = format!("{} 1 ;\n", "X".repeat(5000));
+        let (_, diags) = read(src.as_bytes(), "t.lef").unwrap();
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code, LEF0004);
+        assert!(diags[0].message.len() < 200, "{}", diags[0].message.len());
     }
 
     #[test]
