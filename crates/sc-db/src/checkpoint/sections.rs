@@ -146,7 +146,7 @@ pub const SECTIONS: &[SectionDoc] = &[
 
 /// The code of an orientation. An explicit table, so enum order can change safely.
 #[must_use]
-pub fn orient_code(o: Orient) -> u8 {
+pub(crate) fn orient_code(o: Orient) -> u8 {
     match o {
         Orient::N => 0,
         Orient::S => 1,
@@ -161,7 +161,7 @@ pub fn orient_code(o: Orient) -> u8 {
 
 /// The orientation with this code, if any.
 #[must_use]
-pub fn orient_from_code(c: u8) -> Option<Orient> {
+pub(crate) fn orient_from_code(c: u8) -> Option<Orient> {
     Some(match c {
         0 => Orient::N,
         1 => Orient::S,
@@ -177,7 +177,7 @@ pub fn orient_from_code(c: u8) -> Option<Orient> {
 
 /// The code of a placement status.
 #[must_use]
-pub fn status_code(s: PlaceStatus) -> u8 {
+pub(crate) fn status_code(s: PlaceStatus) -> u8 {
     match s {
         PlaceStatus::Unplaced => 0,
         PlaceStatus::Placed => 1,
@@ -187,7 +187,7 @@ pub fn status_code(s: PlaceStatus) -> u8 {
 
 /// The placement status with this code, if any.
 #[must_use]
-pub fn status_from_code(c: u8) -> Option<PlaceStatus> {
+pub(crate) fn status_from_code(c: u8) -> Option<PlaceStatus> {
     Some(match c {
         0 => PlaceStatus::Unplaced,
         1 => PlaceStatus::Placed,

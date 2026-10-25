@@ -22,5 +22,7 @@ pub use format::{
     MANIFEST_FIELDS, Manifest, SCHEMA_VERSION, SECTION_FIELDS, SectionEntry,
 };
 pub use hash::{CheckpointHash, Digest, StepKey};
+pub use migrate::{Migration, migrate};
 pub use reader::{Reader, read, read_owned};
-pub use writer::write;
+pub use sections::{SECTIONS, SectionDoc};
+pub use writer::{OwnedCheckpoint, Written, write};
