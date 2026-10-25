@@ -8,6 +8,7 @@ const _: () = assert!(
 pub mod error;
 pub mod format;
 pub mod hash;
+pub mod reader;
 pub mod sections;
 pub mod writer;
 
@@ -17,3 +18,4 @@ pub use format::{
     MANIFEST_FIELDS, Manifest, SCHEMA_VERSION, SECTION_FIELDS, SectionEntry,
 };
 pub use hash::{CheckpointHash, Digest, StepKey};
+pub use reader::{Reader, read, read_owned};

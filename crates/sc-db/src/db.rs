@@ -5,6 +5,9 @@ use std::sync::{Arc, PoisonError, RwLock};
 use sc_core::id::{Epoch, NameId};
 use sc_core::names::NameInterner;
 
+use crate::checkpoint::CheckpointError;
+use crate::checkpoint::reader::Reader;
+use crate::checkpoint::sections::to_design;
 use crate::column::Column;
 use crate::design::Design;
 use crate::error::DbError;
@@ -159,6 +162,33 @@ impl Db {
             epoch: Epoch(0),
         });
         db
+    }
+
+    /// Loads the database a checkpoint holds.
+    ///
+    /// The tables, the full name store and the high-water marks come from the file. The
+    /// epoch is 0, the step base is 0 and the history is empty.
+    ///
+    /// # Errors
+    /// `Corrupt` when a chunk does not match its hash, `Malformed` when a value or a
+    /// reference is not allowed or a name appears twice.
+    pub fn from_checkpoint(r: &Reader) -> Result<Db, CheckpointError> {
+        let design = to_design(r)?;
+        let mut db = Db::new();
+        for (i, n) in design.names.iter().enumerate() {
+            if db.interner.intern(n).index() != i {
+                return Err(CheckpointError::Malformed {
+                    what: format!("name {i} appears twice"),
+                });
+            }
+        }
+        db.names = design.names.clone();
+        db.hwm = r.manifest().hwm;
+        db.source.publish(Snapshot {
+            design,
+            epoch: Epoch(0),
+        });
+        Ok(db)
     }
 
     /// Marks the current snapshot as a step input.

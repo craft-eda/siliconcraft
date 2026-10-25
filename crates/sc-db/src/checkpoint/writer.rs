@@ -28,6 +28,10 @@ impl OwnedCheckpoint {
     pub fn path(&self) -> &Path {
         self.file.path()
     }
+
+    pub(crate) fn file(&self) -> &OwnedFile {
+        &self.file
+    }
 }
 
 /// The result of a write.

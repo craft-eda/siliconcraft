@@ -103,6 +103,51 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
         row
     }
 
+    /// Builds a column from whole chunks.
+    ///
+    /// # Errors
+    ///
+    /// [`ColumnError::ChunkLength`] when a chunk but the last does not have `CHUNK` rows,
+    /// when the last has no rows or more than `CHUNK`, or when there are more than
+    /// `u32::MAX` rows in all.
+    pub fn from_chunks(chunks: Vec<Vec<T>>) -> Result<Self, ColumnError> {
+        let n = chunks.len();
+        let mut total: usize = 0;
+        for (i, c) in chunks.iter().enumerate() {
+            let ok = if i + 1 == n {
+                (1..=CHUNK).contains(&c.len())
+            } else {
+                c.len() == CHUNK
+            };
+            if !ok {
+                return Err(ColumnError::ChunkLength {
+                    expected: CHUNK,
+                    got: c.len(),
+                });
+            }
+            total += c.len();
+        }
+        let len = u32::try_from(total).map_err(|_| ColumnError::ChunkLength {
+            expected: u32::MAX as usize,
+            got: total,
+        })?;
+        let mut top: Vec<Node<T>> = Vec::with_capacity(n.div_ceil(FANOUT));
+        let mut node: Vec<Chunk<T>> = Vec::new();
+        for c in chunks {
+            if node.len() == FANOUT {
+                top.push(Arc::new(std::mem::take(&mut node)));
+            }
+            node.push(Arc::new(c));
+        }
+        if !node.is_empty() {
+            top.push(Arc::new(node));
+        }
+        Ok(Self {
+            top: Arc::new(top),
+            len,
+        })
+    }
+
     /// Returns the value at `row`.
     ///
     /// # Panics
@@ -282,6 +327,34 @@ mod tests {
             c.replace_chunk(5, Arc::new(vec![])),
             Err(ColumnError::ChunkOutOfRange { index: 5 })
         );
+    }
+
+    #[test]
+    fn from_chunks_checks_lengths() {
+        let ok: Column<u32, 4, 2> =
+            Column::from_chunks(vec![vec![0, 1, 2, 3], vec![4, 5, 6, 7], vec![8]]).unwrap();
+        let mut pushed: Column<u32, 4, 2> = Column::new();
+        for i in 0..9 {
+            pushed.push(i);
+        }
+        assert_eq!(ok.len(), 9);
+        assert_eq!(ok.chunk_count(), 3);
+        assert!(ok.iter().eq(pushed.iter()));
+        assert_eq!(*ok.get(8), 8);
+        let empty: Column<u32, 4, 2> = Column::from_chunks(vec![]).unwrap();
+        assert!(empty.is_empty());
+        let full: Column<u32, 4, 2> = Column::from_chunks(vec![vec![0; 4]]).unwrap();
+        assert_eq!(full.len(), 4);
+        let bad = |chunks: Vec<Vec<u32>>, got: usize| {
+            assert_eq!(
+                Column::<u32, 4, 2>::from_chunks(chunks).err(),
+                Some(ColumnError::ChunkLength { expected: 4, got })
+            );
+        };
+        bad(vec![vec![0; 4], vec![0; 1], vec![0; 1]], 1);
+        bad(vec![vec![0; 4], vec![]], 0);
+        bad(vec![vec![0; 5]], 5);
+        bad(vec![vec![]], 0);
     }
 
     #[test]

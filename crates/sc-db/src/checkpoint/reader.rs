@@ -1,0 +1,762 @@
+//! Reads a checkpoint lazily: the header and manifest are checked at open, each chunk is
+//! verified against its blake3 hash the first time it is touched.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
+
+use bytemuck::Pod;
+use sc_mmap::Mapped;
+
+use super::error::CheckpointError;
+use super::format::{
+    ALIGN, CHUNK_ROWS, HEADER_LEN, Header, Manifest, SCHEMA_VERSION, SectionEntry,
+};
+use super::hash::{CheckpointHash, Digest};
+use super::writer::OwnedCheckpoint;
+use crate::db::Db;
+
+fn malformed(what: impl Into<String>) -> CheckpointError {
+    CheckpointError::Malformed { what: what.into() }
+}
+
+/// Whether a chunk has been verified. The gate makes concurrent first touches hash once.
+#[derive(Debug, Default)]
+struct ChunkState {
+    ok: AtomicBool,
+    gate: Mutex<()>,
+}
+
+/// An open checkpoint. It can be shared between threads.
+///
+/// Opening checks the header, the manifest and the layout. The data hashes are checked
+/// per chunk, on first access through [`Reader::chunk`].
+#[derive(Debug)]
+pub struct Reader {
+    map: Mapped,
+    manifest: Manifest,
+    manifest_hash: Digest,
+    /// One state per chunk, in manifest order.
+    state: Vec<Vec<ChunkState>>,
+}
+
+fn io_error(path: &str, e: &std::io::Error) -> CheckpointError {
+    CheckpointError::Io {
+        path: path.to_owned(),
+        kind: e.kind(),
+        message: e.to_string(),
+    }
+}
+
+fn align_up(n: u64) -> Result<u64, CheckpointError> {
+    n.checked_add(ALIGN - 1)
+        .map(|v| v & !(ALIGN - 1))
+        .ok_or_else(|| malformed("file is too large"))
+}
+
+fn index(n: u64) -> Result<usize, CheckpointError> {
+    usize::try_from(n).map_err(|_| malformed("offset does not fit in memory"))
+}
+
+/// Checks that bytes `from..to` are all zero.
+fn check_zero(data: &[u8], from: u64, to: u64, what: &str) -> Result<(), CheckpointError> {
+    let pad = data
+        .get(index(from)?..index(to)?)
+        .ok_or_else(|| malformed(format!("{what} is outside the file")))?;
+    if pad.iter().any(|&b| b != 0) {
+        return Err(malformed(format!("{what} is not zero")));
+    }
+    Ok(())
+}
+
+/// Checks that sections follow each other in canonical order and that all padding is zero.
+fn check_layout(data: &[u8], m: &Manifest, manifest_offset: u64) -> Result<(), CheckpointError> {
+    let mut pos = HEADER_LEN as u64;
+    for s in &m.sections {
+        let at = align_up(pos)?;
+        if s.offset != at {
+            return Err(malformed(format!(
+                "section {} is not at its canonical offset",
+                s.name
+            )));
+        }
+        check_zero(data, pos, at, "padding")?;
+        let size = s
+            .rows
+            .checked_mul(s.kind.size() as u64)
+            .and_then(|n| n.checked_add(at))
+            .ok_or_else(|| malformed(format!("section {} overflows the file", s.name)))?;
+        if size > manifest_offset {
+            return Err(malformed(format!(
+                "section {} overlaps the manifest",
+                s.name
+            )));
+        }
+        pos = size;
+    }
+    if align_up(pos)? != manifest_offset {
+        return Err(malformed("manifest is not at its canonical offset"));
+    }
+    check_zero(data, pos, manifest_offset, "padding")
+}
+
+impl Reader {
+    /// Opens a checkpoint this process wrote, mapping it directly.
+    ///
+    /// # Errors
+    /// `Io` when the file cannot be mapped, otherwise as [`Reader::open_copy`].
+    pub fn open_owned(file: &OwnedCheckpoint) -> Result<Reader, CheckpointError> {
+        let path = file.path().to_string_lossy().into_owned();
+        let map = Mapped::owned(file.file()).map_err(|e| io_error(&path, &e))?;
+        Reader::open(map, &path)
+    }
+
+    /// Copies the file at `path` into `scratch`, maps the copy and opens it. Later changes
+    /// to `path` do not affect the reader. This is the only way to open a path.
+    ///
+    /// # Errors
+    /// `Io` when the file cannot be read or copied. `NotACheckpoint` for short input or a
+    /// wrong magic. `OldSchema` or `NewerSchema` for another schema version. `Malformed`
+    /// when the header, manifest or layout does not follow the format. `Corrupt` with
+    /// section `manifest` when the manifest hash does not match.
+    pub fn open_copy(path: &Path, scratch: &Path) -> Result<Reader, CheckpointError> {
+        let name = path.to_string_lossy().into_owned();
+        let map = Mapped::copy_of(path, scratch).map_err(|e| io_error(&name, &e))?;
+        Reader::open(map, &name)
+    }
+
+    fn open(map: Mapped, path: &str) -> Result<Reader, CheckpointError> {
+        let data = map.bytes();
+        let header = Header::decode(data).map_err(|e| match e {
+            CheckpointError::NotACheckpoint { .. } => CheckpointError::NotACheckpoint {
+                path: path.to_owned(),
+            },
+            other => other,
+        })?;
+        if header.schema < SCHEMA_VERSION {
+            return Err(CheckpointError::OldSchema {
+                path: path.to_owned(),
+                found: header.schema,
+                current: SCHEMA_VERSION,
+            });
+        }
+        if header.schema > SCHEMA_VERSION {
+            return Err(CheckpointError::NewerSchema {
+                path: path.to_owned(),
+                found: header.schema,
+                current: SCHEMA_VERSION,
+            });
+        }
+        let (start, len) = (header.manifest_offset, header.manifest_len);
+        if start < HEADER_LEN as u64
+            || !start.is_multiple_of(ALIGN)
+            || start.checked_add(len) != Some(data.len() as u64)
+        {
+            return Err(malformed("manifest range does not match the file"));
+        }
+        let bytes = data
+            .get(index(start)?..)
+            .ok_or_else(|| malformed("manifest is outside the file"))?;
+        if blake3::hash(bytes).as_bytes() != &header.manifest_hash.0 {
+            return Err(CheckpointError::Corrupt {
+                section: "manifest".into(),
+                chunk: 0,
+            });
+        }
+        let manifest = Manifest::decode(bytes)?;
+        check_layout(data, &manifest, start)?;
+        let state = manifest
+            .sections
+            .iter()
+            .map(|s| s.chunks.iter().map(|_| ChunkState::default()).collect())
+            .collect();
+        Ok(Reader {
+            map,
+            manifest,
+            manifest_hash: header.manifest_hash,
+            state,
+        })
+    }
+
+    /// The checkpoint hash.
+    #[must_use]
+    pub fn hash(&self) -> CheckpointHash {
+        self.manifest.hash
+    }
+
+    /// The version of the tool that wrote the file.
+    #[must_use]
+    pub fn tool_version(&self) -> &str {
+        &self.manifest.tool_version
+    }
+
+    /// The blake3 hash of the manifest, which identifies the file content.
+    #[must_use]
+    pub fn manifest_hash(&self) -> Digest {
+        self.manifest_hash
+    }
+
+    /// The manifest.
+    #[must_use]
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    /// The number of chunks verified so far.
+    #[must_use]
+    pub fn verified_chunks(&self) -> usize {
+        self.state
+            .iter()
+            .flatten()
+            .filter(|c| c.ok.load(Ordering::Acquire))
+            .count()
+    }
+
+    fn find(&self, section: &str) -> Result<(usize, &SectionEntry), CheckpointError> {
+        let at = self
+            .manifest
+            .sections
+            .binary_search_by(|s| s.name.as_str().cmp(section))
+            .map_err(|_| malformed(format!("section {section} is missing")))?;
+        Ok((at, &self.manifest.sections[at]))
+    }
+
+    /// The number of chunks in a section.
+    pub(super) fn chunk_count(&self, section: &str) -> Result<usize, CheckpointError> {
+        Ok(self.find(section)?.1.chunks.len())
+    }
+
+    /// Chunk `i` of `section` as bytes, verified against its hash.
+    ///
+    /// The first successful call for a chunk hashes it, even when several threads ask at
+    /// once. Later calls only read a flag. A mismatch is not recorded, so it is reported
+    /// again.
+    ///
+    /// # Errors
+    /// `Malformed` when the section or chunk does not exist, `Corrupt` when the hash does
+    /// not match.
+    pub fn chunk(&self, section: &str, i: u32) -> Result<&[u8], CheckpointError> {
+        let (at, s) = self.find(section)?;
+        let i = i as usize;
+        let state = self.state[at]
+            .get(i)
+            .ok_or_else(|| malformed(format!("section {section} has no chunk {i}")))?;
+        let size = s.kind.size() as u64;
+        let first = (i as u64) * u64::from(CHUNK_ROWS);
+        let rows = s.rows.saturating_sub(first).min(u64::from(CHUNK_ROWS));
+        let start = first
+            .checked_mul(size)
+            .and_then(|n| n.checked_add(s.offset))
+            .ok_or_else(|| malformed("chunk offset overflows"))?;
+        let end = rows
+            .checked_mul(size)
+            .and_then(|n| n.checked_add(start))
+            .ok_or_else(|| malformed("chunk offset overflows"))?;
+        let bytes = self
+            .map
+            .bytes()
+            .get(index(start)?..index(end)?)
+            .ok_or_else(|| malformed(format!("section {section} chunk {i} is outside the file")))?;
+        if !state.ok.load(Ordering::Acquire) {
+            let _gate = state.gate.lock().unwrap_or_else(PoisonError::into_inner);
+            if !state.ok.load(Ordering::Acquire) {
+                if blake3::hash(bytes).as_bytes() != &s.chunks[i].0 {
+                    return Err(CheckpointError::Corrupt {
+                        section: s.name.clone(),
+                        chunk: u32::try_from(i).unwrap_or(u32::MAX),
+                    });
+                }
+                state.ok.store(true, Ordering::Release);
+            }
+        }
+        Ok(bytes)
+    }
+
+    /// Chunk `i` of `section` as values of type `T`, verified.
+    pub(super) fn chunk_as<T: Pod>(&self, section: &str, i: u32) -> Result<&[T], CheckpointError> {
+        let (_, s) = self.find(section)?;
+        if size_of::<T>() != s.kind.size() {
+            return Err(malformed(format!(
+                "section {section} holds {}, not elements of {} bytes",
+                s.kind.name(),
+                size_of::<T>()
+            )));
+        }
+        bytemuck::try_cast_slice(self.chunk(section, i)?)
+            .map_err(|_| malformed(format!("section {section} is misaligned")))
+    }
+}
+
+/// Loads a checkpoint this process wrote.
+///
+/// # Errors
+/// As [`Reader::open_owned`], plus `Corrupt` or `Malformed` for bad contents.
+pub fn read_owned(file: &OwnedCheckpoint) -> Result<(Db, CheckpointHash), CheckpointError> {
+    let r = Reader::open_owned(file)?;
+    Ok((Db::from_checkpoint(&r)?, r.hash()))
+}
+
+/// Copies the file at `path` into `scratch` and loads the copy.
+///
+/// # Errors
+/// As [`Reader::open_copy`], plus `Corrupt` or `Malformed` for bad contents.
+pub fn read(path: &Path, scratch: &Path) -> Result<(Db, CheckpointHash), CheckpointError> {
+    let r = Reader::open_copy(path, scratch)?;
+    Ok((Db::from_checkpoint(&r)?, r.hash()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use proptest::prelude::*;
+    use sc_core::geom::Point;
+    use sc_core::id::{NameId, NetId};
+
+    use super::*;
+    use crate::Column;
+    use crate::checkpoint::sections::{RawSection, design_sections, orient_from_code};
+    use crate::checkpoint::writer::{write, write_sections};
+    use crate::checkpoint::{CheckpointHash, ElemKind};
+    use crate::db::{Db, HighWater};
+    use crate::design::Design;
+    use crate::tables::MasterRef;
+    use crate::test_ops::{arb_ops, run};
+
+    fn hash() -> CheckpointHash {
+        CheckpointHash::root(b"reader")
+    }
+
+    fn dir() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    fn bytes(path: &Path) -> Vec<u8> {
+        std::fs::read(path).unwrap()
+    }
+
+    /// Module `top`, instance `u0`, net `n`, pin `a` on `n`.
+    fn small_db() -> Db {
+        let mut db = Db::new();
+        let mut txn = db.begin();
+        let top = txn.add_module("top");
+        let u0 = txn.add_inst("u0", top, MasterRef::Module(top)).unwrap();
+        let n = txn.add_net("n", top).unwrap();
+        let pin = txn.add_pin(u0, "a").unwrap();
+        txn.connect(pin, Some(n)).unwrap();
+        let _ = txn.commit("x");
+        db
+    }
+
+    /// A design with `count` instances and the given names.
+    fn big_db(count: u32, names: &[&str]) -> Db {
+        let mut design = Design::new();
+        let mut col = Column::new();
+        for n in names {
+            col.push(Arc::<str>::from(*n));
+        }
+        let top = design.modules.push(NameId::new(0));
+        for i in 0..count {
+            let name = NameId::new(i % u32::try_from(names.len()).unwrap());
+            design.insts.push(name, top, MasterRef::Module(top));
+        }
+        let hwm = HighWater {
+            modules: 1,
+            insts: count,
+            nets: 0,
+            pins: 0,
+        };
+        Db::from_parts(design, col, hwm)
+    }
+
+    fn columns_equal(a: &Design, b: &Design) -> bool {
+        fn eq<T: Clone + PartialEq>(x: &Column<T>, y: &Column<T>) -> bool {
+            x.len() == y.len() && x.iter().eq(y.iter())
+        }
+        eq(&a.names, &b.names)
+            && eq(&a.modules.name, &b.modules.name)
+            && eq(&a.modules.alive, &b.modules.alive)
+            && eq(&a.insts.name, &b.insts.name)
+            && eq(&a.insts.parent, &b.insts.parent)
+            && eq(&a.insts.master, &b.insts.master)
+            && eq(&a.insts.alive, &b.insts.alive)
+            && eq(&a.insts.x, &b.insts.x)
+            && eq(&a.insts.y, &b.insts.y)
+            && eq(&a.insts.orient, &b.insts.orient)
+            && eq(&a.insts.status, &b.insts.status)
+            && eq(&a.nets.name, &b.nets.name)
+            && eq(&a.nets.parent, &b.nets.parent)
+            && eq(&a.nets.alive, &b.nets.alive)
+            && eq(&a.pins.inst, &b.pins.inst)
+            && eq(&a.pins.port, &b.pins.port)
+            && eq(&a.pins.net, &b.pins.net)
+            && eq(&a.pins.alive, &b.pins.alive)
+            && eq(&a.rows.site, &b.rows.site)
+            && eq(&a.rows.origin, &b.rows.origin)
+            && eq(&a.rows.orient, &b.rows.orient)
+            && eq(&a.rows.count, &b.rows.count)
+            && eq(&a.rows.step, &b.rows.step)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+
+        #[test]
+        fn roundtrip_is_byte_identical(
+            ops in arb_ops(60),
+            rows in proptest::collection::vec(
+                (0u8..8, any::<u32>(), -9i32..9, -9i32..9), 0..=3),
+        ) {
+            let mut db = Db::new();
+            run(&mut db, &ops);
+            let mut design = db.snapshot().design;
+            let mut names = db.names_column().clone();
+            if !rows.is_empty() {
+                let site = NameId::new(names.push(Arc::from("site")));
+                for (o, count, x, y) in rows {
+                    design.rows.push(
+                        site,
+                        Point { x, y },
+                        orient_from_code(o).unwrap(),
+                        count,
+                        Point { x: y, y: x },
+                    );
+                }
+            }
+            let db = Db::from_parts(design, names, db.high_water());
+            let tmp = dir();
+            let (a, b) = (tmp.path().join("a.sccp"), tmp.path().join("b.sccp"));
+            let written = write(&db, hash(), "t", &a).unwrap();
+            let (loaded, h) = read_owned(&written.file).unwrap();
+            prop_assert_eq!(h, hash());
+            write(&loaded, hash(), "t", &b).unwrap();
+            prop_assert_eq!(bytes(&a), bytes(&b));
+            let (orig, got) = (db.snapshot().design, loaded.snapshot().design);
+            prop_assert!(orig.content_eq(&got));
+            prop_assert!(columns_equal(&orig, &got));
+            prop_assert_eq!(loaded.high_water(), db.high_water());
+            prop_assert!(loaded.names_column().iter().eq(db.names_column().iter()));
+        }
+
+        #[test]
+        fn any_flipped_byte_is_detected(at in any::<prop::sample::Index>(), mask in 1u8..=255) {
+            let tmp = dir();
+            let path = tmp.path().join("a.sccp");
+            write(&small_db(), hash(), "t", &path).unwrap();
+            let mut data = bytes(&path);
+            let i = at.index(data.len());
+            data[i] ^= mask;
+            let bad = tmp.path().join("bad.sccp");
+            std::fs::write(&bad, &data).unwrap();
+            prop_assert!(read(&bad, tmp.path()).is_err());
+        }
+    }
+
+    #[test]
+    fn names_and_large_tables_roundtrip() {
+        let texts = ["", "\\bus[3] ", "a[0]", "größe", "日本"];
+        let db = big_db(70_000, &texts);
+        let tmp = dir();
+        let (a, b) = (tmp.path().join("a.sccp"), tmp.path().join("b.sccp"));
+        let written = write(&db, hash(), "t", &a).unwrap();
+        let (loaded, _) = read_owned(&written.file).unwrap();
+        write(&loaded, hash(), "t", &b).unwrap();
+        assert_eq!(bytes(&a), bytes(&b));
+        for (i, t) in texts.iter().enumerate() {
+            assert_eq!(loaded.name(NameId::new(u32::try_from(i).unwrap())), *t);
+        }
+        let d = loaded.snapshot().design;
+        assert_eq!(d.insts.len(), 70_000);
+        assert_eq!(d.insts.name.chunk_count(), 2);
+        assert!(columns_equal(&db.snapshot().design, &d));
+    }
+
+    fn section_range(r: &Reader, name: &str) -> (usize, usize) {
+        let s = r
+            .manifest()
+            .sections
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap();
+        (
+            usize::try_from(s.offset).unwrap(),
+            usize::try_from(s.rows).unwrap() * s.kind.size(),
+        )
+    }
+
+    #[test]
+    fn lazy_reads_verify_only_touched_chunks() {
+        let db = big_db(70_000, &["top"]);
+        let tmp = dir();
+        let path = tmp.path().join("a.sccp");
+        let written = write(&db, hash(), "t", &path).unwrap();
+        let (start, _) = section_range(&Reader::open_owned(&written.file).unwrap(), "insts.x");
+        let mut data = bytes(&path);
+        data[start + 65_536 * 4 + 5] ^= 0x40;
+        std::fs::write(&path, &data).unwrap();
+        let r = Reader::open_copy(&path, tmp.path()).unwrap();
+        assert_eq!(r.verified_chunks(), 0);
+        assert!(r.chunk("insts.x", 0).is_ok());
+        assert_eq!(r.verified_chunks(), 1);
+        assert!(r.chunk("insts.x", 0).is_ok());
+        assert_eq!(r.verified_chunks(), 1);
+        let want = CheckpointError::Corrupt {
+            section: "insts.x".into(),
+            chunk: 1,
+        };
+        assert_eq!(r.chunk("insts.x", 1), Err(want.clone()));
+        assert_eq!(r.verified_chunks(), 1);
+        assert_eq!(read(&path, tmp.path()).err(), Some(want));
+    }
+
+    #[test]
+    fn truncated_file_is_rejected() {
+        let tmp = dir();
+        let path = tmp.path().join("a.sccp");
+        write(&small_db(), hash(), "t", &path).unwrap();
+        let data = bytes(&path);
+        for len in [0, 10, 63, 64, data.len() - 1] {
+            let cut = tmp.path().join(format!("cut{len}"));
+            std::fs::write(&cut, &data[..len]).unwrap();
+            let r = Reader::open_copy(&cut, tmp.path());
+            if len < 64 {
+                assert!(
+                    matches!(&r, Err(CheckpointError::NotACheckpoint { path }) if path == &cut.to_string_lossy()),
+                    "{len}: {:?}",
+                    r.err()
+                );
+            } else {
+                assert!(r.is_err(), "{len}");
+            }
+        }
+    }
+
+    #[test]
+    fn schema_versions_are_reported() {
+        let tmp = dir();
+        let path = tmp.path().join("a.sccp");
+        write(&small_db(), hash(), "t", &path).unwrap();
+        let data = bytes(&path);
+        for (v, old) in [(0u32, true), (2, false), (u32::MAX, false)] {
+            let mut d = data.clone();
+            d[8..12].copy_from_slice(&v.to_le_bytes());
+            let p = tmp.path().join(format!("v{v}"));
+            std::fs::write(&p, &d).unwrap();
+            match Reader::open_copy(&p, tmp.path()) {
+                Err(CheckpointError::OldSchema { found, current, .. }) if old => {
+                    assert_eq!((found, current), (v, 1));
+                }
+                Err(CheckpointError::NewerSchema { found, current, .. }) if !old => {
+                    assert_eq!((found, current), (v, 1));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn copied_checkpoint_survives_overwrite() {
+        let tmp = dir();
+        let path = tmp.path().join("a.sccp");
+        let first = small_db();
+        write(&first, hash(), "t", &path).unwrap();
+        let r = Reader::open_copy(&path, tmp.path()).unwrap();
+        let other = tmp.path().join("other.sccp");
+        write(&Db::new(), hash(), "t", &other).unwrap();
+        std::fs::write(&path, bytes(&other)).unwrap();
+        let loaded = Db::from_checkpoint(&r).unwrap();
+        assert!(
+            loaded
+                .snapshot()
+                .design
+                .content_eq(&first.snapshot().design)
+        );
+        assert_eq!(loaded.snapshot().design.insts.len(), 1);
+    }
+
+    #[test]
+    fn owned_and_copied_reads_agree() {
+        let tmp = dir();
+        let path = tmp.path().join("a.sccp");
+        let written = write(&small_db(), hash(), "t", &path).unwrap();
+        let (a, ha) = read_owned(&written.file).unwrap();
+        let (b, hb) = read(&path, tmp.path()).unwrap();
+        assert_eq!(ha, hb);
+        let (pa, pb) = (tmp.path().join("pa"), tmp.path().join("pb"));
+        write(&a, ha, "t", &pa).unwrap();
+        write(&b, hb, "t", &pb).unwrap();
+        assert_eq!(bytes(&pa), bytes(&pb));
+        assert_eq!(bytes(&pa), bytes(&path));
+    }
+
+    #[test]
+    fn reader_accessors() {
+        let tmp = dir();
+        let path = tmp.path().join("a.sccp");
+        let written = write(&small_db(), hash(), "tool 1", &path).unwrap();
+        let r = Reader::open_owned(&written.file).unwrap();
+        assert_eq!(r.hash(), hash());
+        assert_eq!(r.tool_version(), "tool 1");
+        assert_eq!(r.manifest_hash(), written.manifest_hash);
+        assert_eq!(r.manifest().hwm.insts, 1);
+        assert!(matches!(
+            r.chunk("nope", 0),
+            Err(CheckpointError::Malformed { .. })
+        ));
+        assert!(matches!(
+            r.chunk("insts.x", 7),
+            Err(CheckpointError::Malformed { .. })
+        ));
+    }
+
+    #[test]
+    fn concurrent_first_touches_verify_once() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Reader>();
+        let db = big_db(70_000, &["top"]);
+        let tmp = dir();
+        let written = write(&db, hash(), "t", &tmp.path().join("a.sccp")).unwrap();
+        let r = Reader::open_owned(&written.file).unwrap();
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for i in 0..2 {
+                        assert!(r.chunk("insts.x", i).is_ok());
+                        assert!(r.chunk("insts.name", i).is_ok());
+                    }
+                });
+            }
+        });
+        assert_eq!(r.verified_chunks(), 4);
+    }
+
+    type Mutate = Box<dyn Fn(Vec<u8>) -> Vec<u8>>;
+
+    fn mutated<'a>(mut secs: Vec<RawSection<'a>>, name: &str, f: Mutate) -> Vec<RawSection<'a>> {
+        let s = secs.iter_mut().find(|s| s.name == name).unwrap();
+        let old = std::mem::replace(&mut s.chunk, Box::new(|_| Vec::new()));
+        s.chunk = Box::new(move |i| f(old(i)));
+        secs
+    }
+
+    #[test]
+    fn malformed_values_are_rejected() {
+        let db = small_db();
+        let snap = db.snapshot();
+        let tmp = dir();
+        let base = || design_sections(&snap.design, db.names_column()).unwrap();
+        let hwm = db.high_water();
+        let set = |i: usize, v: Vec<u8>| -> Mutate {
+            Box::new(move |mut b: Vec<u8>| {
+                b[i..i + v.len()].copy_from_slice(&v);
+                b
+            })
+        };
+        let mut cases: Vec<(&str, Vec<RawSection<'_>>, HighWater)> = vec![
+            (
+                "alive",
+                mutated(base(), "insts.alive", set(0, vec![2])),
+                hwm,
+            ),
+            (
+                "orient",
+                mutated(base(), "insts.orient", set(0, vec![8])),
+                hwm,
+            ),
+            (
+                "pins.inst",
+                mutated(base(), "pins.inst", set(0, 5u32.to_le_bytes().to_vec())),
+                hwm,
+            ),
+            (
+                "pins.net",
+                mutated(base(), "pins.net", set(0, 5u32.to_le_bytes().to_vec())),
+                hwm,
+            ),
+            (
+                "name id",
+                mutated(base(), "nets.name", set(0, 99u32.to_le_bytes().to_vec())),
+                hwm,
+            ),
+            (
+                "master tag",
+                mutated(base(), "insts.master", set(0, 2u32.to_le_bytes().to_vec())),
+                hwm,
+            ),
+            (
+                "offsets start",
+                mutated(base(), "names.offsets", set(0, 1u64.to_le_bytes().to_vec())),
+                hwm,
+            ),
+            (
+                "offsets end",
+                mutated(
+                    base(),
+                    "names.offsets",
+                    set(32, 99u64.to_le_bytes().to_vec()),
+                ),
+                hwm,
+            ),
+            (
+                "offsets decrease",
+                mutated(
+                    base(),
+                    "names.offsets",
+                    set(16, 0u64.to_le_bytes().to_vec()),
+                ),
+                hwm,
+            ),
+            (
+                "utf8",
+                mutated(base(), "names.bytes", set(0, vec![0xff])),
+                hwm,
+            ),
+        ];
+        let mut missing = base();
+        missing.retain(|s| s.name != "rows.step");
+        cases.push(("missing", missing, hwm));
+        let mut extra = base();
+        extra.push(RawSection {
+            name: "zzz",
+            kind: ElemKind::U8,
+            rows: 0,
+            chunk: Box::new(|_| Vec::new()),
+        });
+        cases.push(("extra", extra, hwm));
+        cases.push(("hwm", base(), HighWater { insts: 0, ..hwm }));
+        for (what, secs, hwm) in cases {
+            let path = tmp.path().join(format!("{}.sccp", what.replace(' ', "_")));
+            let written = write_sections(&secs, hash(), "t", hwm, &path);
+            let written = match written {
+                Ok(w) => w,
+                Err(e) => panic!("{what}: write failed {e:?}"),
+            };
+            let r = read_owned(&written.file);
+            assert!(
+                matches!(&r, Err(CheckpointError::Malformed { .. })),
+                "{what}: {:?}",
+                r.err()
+            );
+        }
+    }
+
+    #[test]
+    fn dead_rows_and_none_nets_load() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let i = t.add_inst("u", top, MasterRef::Module(top)).unwrap();
+        let p = t.add_pin(i, "a").unwrap();
+        t.connect(p, None::<NetId>).unwrap();
+        t.delete_inst(i).unwrap();
+        let _ = t.commit("g");
+        let tmp = dir();
+        let written = write(&db, hash(), "t", &tmp.path().join("a.sccp")).unwrap();
+        let (loaded, _) = read_owned(&written.file).unwrap();
+        assert!(columns_equal(
+            &db.snapshot().design,
+            &loaded.snapshot().design
+        ));
+    }
+}

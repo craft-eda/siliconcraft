@@ -4,13 +4,14 @@ use std::sync::Arc;
 
 use bytemuck::Pod;
 use sc_core::geom::{Orient, Point};
-use sc_core::id::{NameId, NetId};
+use sc_core::id::{InstId, LibCellId, ModuleId, NameId, NetId};
 
 use super::error::CheckpointError;
 use super::format::{CHUNK_ROWS, ElemKind};
+use super::reader::Reader;
 use crate::column::Column;
 use crate::design::Design;
-use crate::tables::{MasterRef, PlaceStatus};
+use crate::tables::{InstTable, MasterRef, ModuleTable, NetTable, PinTable, PlaceStatus, RowTable};
 
 /// One section of the format, for the generated documentation.
 #[derive(Copy, Clone, Debug)]
@@ -366,6 +367,226 @@ fn name_sections(
         }),
     };
     Ok((offsets, bytes))
+}
+
+fn bad(section: &str, what: &str) -> CheckpointError {
+    CheckpointError::Malformed {
+        what: format!("section {section} {what}"),
+    }
+}
+
+/// The manifest must hold exactly the sections of [`SECTIONS`], with their kinds.
+fn check_sections(r: &Reader) -> Result<(), CheckpointError> {
+    let have = &r.manifest().sections;
+    for s in SECTIONS {
+        match have.binary_search_by(|h| h.name.as_str().cmp(s.name)) {
+            Err(_) => return Err(bad(s.name, "is missing")),
+            Ok(i) if have[i].kind != s.kind => return Err(bad(s.name, "has the wrong kind")),
+            Ok(_) => {}
+        }
+    }
+    match have
+        .iter()
+        .find(|h| SECTIONS.iter().all(|s| s.name != h.name))
+    {
+        Some(extra) => Err(bad(&extra.name, "is not part of the format")),
+        None => Ok(()),
+    }
+}
+
+/// Reads a whole column of `P` elements, converting each one. `None` from `f` means the
+/// value is not allowed.
+fn load<P: Pod, T: Clone>(
+    r: &Reader,
+    section: &str,
+    f: impl Fn(P) -> Option<T>,
+) -> Result<Column<T>, CheckpointError> {
+    let n = u32::try_from(r.chunk_count(section)?).map_err(|_| bad(section, "is too long"))?;
+    let mut chunks = Vec::new();
+    for i in 0..n {
+        let raw = r.chunk_as::<P>(section, i)?;
+        let mut out = Vec::with_capacity(raw.len());
+        for &p in raw {
+            out.push(f(p).ok_or_else(|| bad(section, "has a value that is not allowed"))?);
+        }
+        chunks.push(out);
+    }
+    Column::from_chunks(chunks).map_err(|_| bad(section, "has chunks of the wrong length"))
+}
+
+fn flag(v: u8) -> Option<bool> {
+    match v {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+/// The common length of the named columns, which must all agree.
+fn table_len(cols: &[(&str, u32)]) -> Result<u32, CheckpointError> {
+    let (first, len) = cols[0];
+    for &(name, l) in &cols[1..] {
+        if l != len {
+            return Err(bad(name, &format!("has {l} rows, {first} has {len}")));
+        }
+    }
+    Ok(len)
+}
+
+fn below(v: u32, limit: u32) -> Option<u32> {
+    (v < limit).then_some(v)
+}
+
+/// Reads `names.offsets` and `names.bytes`.
+fn load_names(r: &Reader) -> Result<Column<Arc<str>>, CheckpointError> {
+    let count = u32::try_from(r.chunk_count("names.offsets")?)
+        .map_err(|_| bad("names.offsets", "is too long"))?;
+    let mut offsets: Vec<u64> = Vec::new();
+    for i in 0..count {
+        offsets.extend_from_slice(r.chunk_as::<u64>("names.offsets", i)?);
+    }
+    let count = u32::try_from(r.chunk_count("names.bytes")?)
+        .map_err(|_| bad("names.bytes", "is too long"))?;
+    let mut text: Vec<u8> = Vec::new();
+    for i in 0..count {
+        text.extend_from_slice(r.chunk("names.bytes", i)?);
+    }
+    if offsets.first() != Some(&0) {
+        return Err(bad("names.offsets", "does not start at 0"));
+    }
+    if offsets.last() != Some(&(text.len() as u64)) {
+        return Err(bad("names.offsets", "does not end at the byte count"));
+    }
+    if offsets.windows(2).any(|w| w[0] > w[1]) {
+        return Err(bad("names.offsets", "decreases"));
+    }
+    let to_usize = |n: u64| usize::try_from(n).map_err(|_| bad("names.offsets", "is too large"));
+    let mut chunks: Vec<Vec<Arc<str>>> = Vec::new();
+    for w in offsets.windows(2) {
+        if chunks.last().is_none_or(|c| c.len() == CHUNK) {
+            chunks.push(Vec::with_capacity(CHUNK.min(offsets.len())));
+        }
+        let raw = text
+            .get(to_usize(w[0])?..to_usize(w[1])?)
+            .ok_or_else(|| bad("names.offsets", "points outside names.bytes"))?;
+        let s = std::str::from_utf8(raw).map_err(|_| bad("names.bytes", "is not UTF-8"))?;
+        if let Some(c) = chunks.last_mut() {
+            c.push(Arc::from(s));
+        }
+    }
+    Column::from_chunks(chunks).map_err(|_| bad("names.offsets", "is too long"))
+}
+
+/// Builds the design from a checkpoint, checking every value and every reference.
+///
+/// `generation` is 0.
+pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
+    check_sections(r)?;
+    let names = load_names(r)?;
+    let nn = names.len();
+    let id = |section: &str| load(r, section, |v: u32| below(v, nn).map(NameId::new));
+    let alive = |section: &str| load(r, section, flag);
+    let hwm = r.manifest().hwm;
+
+    let modules = ModuleTable {
+        name: id("modules.name")?,
+        alive: alive("modules.alive")?,
+    };
+    let ml = table_len(&[
+        ("modules.name", modules.name.len()),
+        ("modules.alive", modules.alive.len()),
+    ])?;
+    let module = |section: &str| load(r, section, |v: u32| below(v, ml).map(ModuleId::new));
+
+    let insts = InstTable {
+        name: id("insts.name")?,
+        parent: module("insts.parent")?,
+        master: load(r, "insts.master", |v: [u32; 2]| match v {
+            [0, c] => Some(MasterRef::LibCell(LibCellId::new(c))),
+            [1, m] => below(m, ml).map(|m| MasterRef::Module(ModuleId::new(m))),
+            _ => None,
+        })?,
+        alive: alive("insts.alive")?,
+        x: load(r, "insts.x", Some::<i32>)?,
+        y: load(r, "insts.y", Some::<i32>)?,
+        orient: load(r, "insts.orient", orient_from_code)?,
+        status: load(r, "insts.status", status_from_code)?,
+    };
+    let il = table_len(&[
+        ("insts.name", insts.name.len()),
+        ("insts.parent", insts.parent.len()),
+        ("insts.master", insts.master.len()),
+        ("insts.alive", insts.alive.len()),
+        ("insts.x", insts.x.len()),
+        ("insts.y", insts.y.len()),
+        ("insts.orient", insts.orient.len()),
+        ("insts.status", insts.status.len()),
+    ])?;
+
+    let nets = NetTable {
+        name: id("nets.name")?,
+        parent: module("nets.parent")?,
+        alive: alive("nets.alive")?,
+    };
+    let nl = table_len(&[
+        ("nets.name", nets.name.len()),
+        ("nets.parent", nets.parent.len()),
+        ("nets.alive", nets.alive.len()),
+    ])?;
+
+    let pins = PinTable {
+        inst: load(r, "pins.inst", |v: u32| below(v, il).map(InstId::new))?,
+        port: id("pins.port")?,
+        net: load(r, "pins.net", |v: u32| match v {
+            u32::MAX => Some(None),
+            v => below(v, nl).map(|n| Some(NetId::new(n))),
+        })?,
+        alive: alive("pins.alive")?,
+    };
+    let pl = table_len(&[
+        ("pins.inst", pins.inst.len()),
+        ("pins.port", pins.port.len()),
+        ("pins.net", pins.net.len()),
+        ("pins.alive", pins.alive.len()),
+    ])?;
+
+    let point = |v: [i32; 2]| Some(Point { x: v[0], y: v[1] });
+    let rows = RowTable {
+        site: id("rows.site")?,
+        origin: load(r, "rows.origin", point)?,
+        orient: load(r, "rows.orient", orient_from_code)?,
+        count: load(r, "rows.count", Some::<u32>)?,
+        step: load(r, "rows.step", point)?,
+    };
+    table_len(&[
+        ("rows.site", rows.site.len()),
+        ("rows.origin", rows.origin.len()),
+        ("rows.orient", rows.orient.len()),
+        ("rows.count", rows.count.len()),
+        ("rows.step", rows.step.len()),
+    ])?;
+
+    for (section, rows, high) in [
+        ("hwm.modules", ml, hwm.modules),
+        ("hwm.insts", il, hwm.insts),
+        ("hwm.nets", nl, hwm.nets),
+        ("hwm.pins", pl, hwm.pins),
+    ] {
+        if high < rows {
+            return Err(CheckpointError::Malformed {
+                what: format!("{section} is {high}, below the row count {rows}"),
+            });
+        }
+    }
+    Ok(Design {
+        generation: 0,
+        names,
+        modules,
+        insts,
+        nets,
+        pins,
+        rows,
+    })
 }
 
 #[cfg(test)]

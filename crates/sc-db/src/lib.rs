@@ -11,6 +11,8 @@ pub mod error;
 pub mod journal;
 pub mod tables;
 mod tag;
+#[cfg(test)]
+mod test_ops;
 pub mod txn;
 
 pub use column::{Column, ColumnError};
