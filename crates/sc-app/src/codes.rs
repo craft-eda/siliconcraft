@@ -55,6 +55,9 @@ pub(crate) const KNOB_TWICE: Code = Code::new("APP0204");
 /// A run-scoped knob is set in a step.
 pub(crate) const KNOB_RUN_SCOPED: Code = Code::new("APP0205");
 
+/// A step sets a semantic knob outside the namespaces of its commands.
+pub(crate) const KNOB_STEP_NAMESPACE: Code = Code::new("APP0206");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -164,8 +167,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SET_FORM,
-        summary: "`--set` argument has no `=`",
-        explanation: "A `--set` argument must have the form `name=value`. Add the `=` and the value. Severity: error.",
+        summary: "`--set` argument is malformed",
+        explanation: "A `--set` argument must have the form `name=value`. It has no `=`, or the name before the `=` is empty. Fix the argument. Severity: error.",
     },
     CodeInfo {
         code: KNOB_VALUE,
@@ -181,6 +184,11 @@ pub const CODES: &[CodeInfo] = &[
         code: KNOB_RUN_SCOPED,
         summary: "a run-scoped knob is set in a step",
         explanation: "A run-scoped knob such as `run.threads` applies to the whole run, because a run has one thread pool. A step's `knobs` cannot set it. Set it in the flow `[knobs]` or with `--set`. Severity: error.",
+    },
+    CodeInfo {
+        code: KNOB_STEP_NAMESPACE,
+        summary: "step knob outside the step's namespaces",
+        explanation: "A step's `knobs` table sets a semantic knob whose namespace is declared by neither the command of the step nor its hook commands, so the step could never read it. Remove the knob, or set it in the flow `[knobs]` if another step reads it. The `run.*` and `diag.*` knobs are always allowed. Severity: error.",
     },
 ];
 

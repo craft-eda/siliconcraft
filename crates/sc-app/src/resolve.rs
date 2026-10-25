@@ -31,6 +31,12 @@ pub fn parse_set(arg: &str) -> Result<(String, KnobValue), Diagnostic> {
         ));
     };
     let name = name.trim();
+    if name.is_empty() {
+        return Err(Diagnostic::error(
+            codes::SET_FORM,
+            format!("`--set {arg}` has an empty knob name; write `--set name=value`"),
+        ));
+    }
     let value = match toml::from_str::<toml::Table>(&format!("v = {text}")) {
         Ok(mut t) if t.len() == 1 => t.remove("v").unwrap_or_else(|| text.into()),
         _ => toml::Value::String(text.trim().to_owned()),
@@ -112,6 +118,30 @@ fn flatten(
     Ok(())
 }
 
+/// The knob namespaces declared by the command of `step` and its hook commands.
+fn namespaces<'a>(reg: &'a Registry, step: &'a crate::flow::Step) -> Vec<&'a str> {
+    let mut commands = vec![step.command.as_str()];
+    for h in step.pre.iter().chain(&step.post) {
+        if let Hook::Command { command, .. } = h {
+            commands.push(command);
+        }
+    }
+    commands
+        .iter()
+        .filter_map(|c| reg.command(c))
+        .flat_map(|c| c.meta().knobs.iter().copied())
+        .collect()
+}
+
+/// True if semantic knob `name` is readable by a command with these namespaces.
+fn readable(name: &str, namespaces: &[&str]) -> bool {
+    name.starts_with("run.")
+        || name.starts_with("diag.")
+        || namespaces
+            .iter()
+            .any(|ns| name == *ns || name.starts_with(&format!("{ns}.")))
+}
+
 fn in_step(d: Diagnostic, step: &str) -> Diagnostic {
     Diagnostic {
         step: Some(step.to_owned()),
@@ -169,6 +199,21 @@ pub fn resolve(
                 step,
             ));
         }
+        let ns = namespaces(reg, st);
+        for name in table.keys() {
+            if reg.knob(name).is_some_and(|d| d.class.is_semantic()) && !readable(name, &ns) {
+                return Err(in_step(
+                    Diagnostic::error(
+                        codes::KNOB_STEP_NAMESPACE,
+                        format!(
+                            "knob `{name}` is outside the knob namespaces of step `{step}` \
+                             and its hooks, so the step cannot read it"
+                        ),
+                    ),
+                    step,
+                ));
+            }
+        }
         steps.push(table);
     }
     let mut chosen = BTreeMap::new();
@@ -217,27 +262,11 @@ impl Resolution {
             v.insert(k.clone(), x.clone());
         }
         let step = &flow.steps[i];
-        let mut commands = vec![step.command.as_str()];
-        for h in step.pre.iter().chain(&step.post) {
-            if let Hook::Command { command, .. } = h {
-                commands.push(command);
-            }
-        }
-        let namespaces: Vec<&str> = commands
-            .iter()
-            .filter_map(|c| reg.command(c))
-            .flat_map(|c| c.meta().knobs.iter().copied())
-            .collect();
+        let namespaces = namespaces(reg, step);
         let mut out = KnobValues::new();
         for (name, x) in v.iter() {
             let keep = match reg.knob(name) {
-                Some(def) if def.class.is_semantic() => {
-                    name.starts_with("run.")
-                        || name.starts_with("diag.")
-                        || namespaces
-                            .iter()
-                            .any(|ns| name == ns || name.starts_with(&format!("{ns}.")))
-                }
+                Some(def) if def.class.is_semantic() => readable(name, &namespaces),
                 _ => true,
             };
             if keep {
@@ -545,6 +574,71 @@ mod tests {
         assert!(v.get("other.x").is_none());
         assert_eq!(code(OtherKnobs::from_values(&v)), "API0003");
         assert!(DemoKnobs::from_values(&v).is_ok());
+    }
+
+    #[test]
+    fn step_knob_outside_namespaces() {
+        let r = reg();
+        let f = flow(&r, &step("a", "knobs = { \"other.x\" = 3 }"));
+        let d = resolve(&r, &f, &[]).unwrap_err();
+        assert_eq!(d.code.as_str(), "APP0206");
+        assert_eq!(d.step.as_deref(), Some("a"));
+        // Non-semantic, run.* and declared knobs are fine; so are flow and --set.
+        let ok = step(
+            "a",
+            "knobs = { \"demo.threads\" = 2, \"run.seed\" = 3, \"demo.count\" = 2 }",
+        );
+        assert!(resolve(&r, &flow(&r, &ok), &[]).is_ok());
+        let f = flow(&r, &format!("[knobs]\nother.x = 3\n{}", step("a", "")));
+        let set = [parse_set("other.x=4").unwrap()];
+        assert!(resolve(&r, &f, &set).is_ok());
+        let hook = step(
+            "a",
+            "knobs = { \"other.x\" = 3 }\n[[step.pre]]\ncommand = \"other.run\"\n",
+        );
+        assert!(resolve(&r, &flow(&r, &hook), &[]).is_ok());
+    }
+
+    #[test]
+    fn empty_set_name_is_malformed() {
+        assert_eq!(code(parse_set("=5")), "APP0202");
+        assert_eq!(code(parse_set("  =5")), "APP0202");
+    }
+
+    #[test]
+    fn later_set_wins() {
+        let r = reg();
+        let f = flow(&r, &step("a", ""));
+        let set = [
+            parse_set("demo.density=0.2").unwrap(),
+            parse_set("demo.density=0.3").unwrap(),
+        ];
+        let res = resolve(&r, &f, &set).unwrap();
+        assert_eq!(density(res.global()), Some(&KnobValue::Float(0.3)));
+        assert_eq!(
+            density(&res.for_step(&r, &f, 0)),
+            Some(&KnobValue::Float(0.3))
+        );
+    }
+
+    #[test]
+    fn nan_in_flow_table_rejected() {
+        let r = reg();
+        let f = flow(&r, "[knobs]\ndemo.density = nan\n");
+        let d = resolve(&r, &f, &[]).unwrap_err();
+        assert_eq!(d.code.as_str(), "APP0203");
+        assert!(d.message.contains("demo.density"), "{}", d.message);
+    }
+
+    #[test]
+    fn step_table_errors_name_the_step() {
+        let r = reg();
+        let f = flow(&r, &step("a", "knobs = { \"demo.densty\" = 0.5 }"));
+        let d = resolve(&r, &f, &[]).unwrap_err();
+        assert_eq!((d.code.as_str(), d.step.as_deref()), ("APP0201", Some("a")));
+        let f = flow(&r, &step("a", "knobs = { \"demo.density\" = 5.0 }"));
+        let d = resolve(&r, &f, &[]).unwrap_err();
+        assert_eq!((d.code.as_str(), d.step.as_deref()), ("API0004", Some("a")));
     }
 
     #[test]
