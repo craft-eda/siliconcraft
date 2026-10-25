@@ -26,6 +26,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | `config.lock` | The semantic knob values of a run, the per-step knobs, hashes and input digests, and the identity. Not stored in checkpoints; each step's checkpoint hash covers its own part. | |
 | Context | The state a command runs with: the database plus an environment of resolved knobs, job, step path, seed and event buffer. | `kernel::Ctx` |
 | Database unit (DBU) | The integer unit of length in the database. All stored coordinates are integer DBU. | `core::Dbu` |
+| Design fact | A named property of a design that a step can rely on, such as `netlist`, `placed` or `legal`. Recorded in each checkpoint. | `api::Fact` |
 | Determinism opt-out | A semantic knob that lets one kernel give up the determinism guarantee. `--hermetic` rejects it. | `api::knob::KnobClass` |
 | Deterministic sink | An output with no wall-clock time, progress or host data: `events.jsonl`, `metrics.parquet` and `report/`. | |
 | Diagnostic | A typed event with a stable code, severity, step path, epoch, locations and payload. | `api::diag` |
@@ -68,6 +69,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Snapshot | An immutable, consistent read view of the database at one epoch. | `db::Snapshot` |
 | Stability tier | Whether a knob or command is `stable` or `experimental`. | |
 | Step | A node in a flow: a command, knob overrides and an enable switch, with checkpoint inputs and outputs. | `app::Step` |
+| Step contract | The design facts a command requires, provides and invalidates. `prepare` checks them across the flow before any step runs. | `api::command::CommandMeta` |
 | Step path | The dotted name of a step, such as `place.global.initial`. | |
 | Synthetic library | A library made from a Bookshelf input: geometry only, unit delays. | `db::library` |
 | Task key | The stable key of a parallel work item, used for ordering and random streams. | `api::event::TaskKey` (re-exported as `kernel::TaskKey`) |
