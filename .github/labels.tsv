@@ -18,6 +18,13 @@ A-build	f7e101	Area: Cargo workspace, xtask, compile times
 A-ci	f7e101	Area: continuous integration
 A-docs	f7e101	Area: documentation and glossary
 A-synth	f7e101	Area: logic synthesis, mapping and equivalence checking
+A-frontend	f7e101	Area: RTL frontend and Word IR
+A-estimate	f7e101	Area: fast estimation flow, correlation and calibration
+A-floorplan	f7e101	Area: floorplanning and macro placement
+A-opt	f7e101	Area: timing optimisation (sizing, buffering, skew)
+A-cts	f7e101	Area: clock tree synthesis
+A-route	f7e101	Area: global and detailed routing, design rules, extraction
+A-release	f7e101	Area: packaging, release and format stability
 C-bug	f5f1fd	Category: something is wrong
 C-feature	f5f1fd	Category: new capability
 C-enhancement	f5f1fd	Category: improvement to an existing capability
