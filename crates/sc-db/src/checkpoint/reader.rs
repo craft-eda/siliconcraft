@@ -10,7 +10,7 @@ use sc_mmap::Mapped;
 
 use super::error::CheckpointError;
 use super::format::{
-    ALIGN, CHUNK_ROWS, HEADER_LEN, Header, Manifest, SCHEMA_VERSION, SectionEntry,
+    ALIGN, CHUNK_ROWS, HEADER_LEN, Header, MAGIC, Manifest, SCHEMA_VERSION, SectionEntry,
 };
 use super::hash::{CheckpointHash, Digest};
 use super::writer::OwnedCheckpoint;
@@ -38,6 +38,9 @@ pub struct Reader {
     manifest_hash: Digest,
     /// One state per chunk, in manifest order.
     state: Vec<Vec<ChunkState>>,
+    /// How many chunk hashes were computed, for tests.
+    #[cfg(test)]
+    hashed: std::sync::atomic::AtomicUsize,
 }
 
 fn io_error(path: &str, e: &std::io::Error) -> CheckpointError {
@@ -127,26 +130,31 @@ impl Reader {
 
     fn open(map: Mapped, path: &str) -> Result<Reader, CheckpointError> {
         let data = map.bytes();
+        // The schema version comes before every other check, so an old or new file
+        // always gets the version diagnostic.
+        if data.len() >= HEADER_LEN && data[0..8] == MAGIC {
+            let found = u32::from_le_bytes([data[8], data[9], data[10], data[11]]);
+            if found < SCHEMA_VERSION {
+                return Err(CheckpointError::OldSchema {
+                    path: path.to_owned(),
+                    found,
+                    current: SCHEMA_VERSION,
+                });
+            }
+            if found > SCHEMA_VERSION {
+                return Err(CheckpointError::NewerSchema {
+                    path: path.to_owned(),
+                    found,
+                    current: SCHEMA_VERSION,
+                });
+            }
+        }
         let header = Header::decode(data).map_err(|e| match e {
             CheckpointError::NotACheckpoint { .. } => CheckpointError::NotACheckpoint {
                 path: path.to_owned(),
             },
             other => other,
         })?;
-        if header.schema < SCHEMA_VERSION {
-            return Err(CheckpointError::OldSchema {
-                path: path.to_owned(),
-                found: header.schema,
-                current: SCHEMA_VERSION,
-            });
-        }
-        if header.schema > SCHEMA_VERSION {
-            return Err(CheckpointError::NewerSchema {
-                path: path.to_owned(),
-                found: header.schema,
-                current: SCHEMA_VERSION,
-            });
-        }
         let (start, len) = (header.manifest_offset, header.manifest_len);
         if start < HEADER_LEN as u64
             || !start.is_multiple_of(ALIGN)
@@ -175,6 +183,8 @@ impl Reader {
             manifest,
             manifest_hash: header.manifest_hash,
             state,
+            #[cfg(test)]
+            hashed: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -260,6 +270,8 @@ impl Reader {
         if !state.ok.load(Ordering::Acquire) {
             let _gate = state.gate.lock().unwrap_or_else(PoisonError::into_inner);
             if !state.ok.load(Ordering::Acquire) {
+                #[cfg(test)]
+                self.hashed.fetch_add(1, Ordering::Relaxed);
                 if blake3::hash(bytes).as_bytes() != &s.chunks[i].0 {
                     return Err(CheckpointError::Corrupt {
                         section: s.name.clone(),
@@ -556,6 +568,36 @@ mod tests {
     }
 
     #[test]
+    fn schema_is_checked_before_flags() {
+        let tmp = dir();
+        let path = tmp.path().join("a.sccp");
+        write(&small_db(), hash(), "t", &path).unwrap();
+        let mut d = bytes(&path);
+        d[8..12].copy_from_slice(&2u32.to_le_bytes());
+        d[12] = 1;
+        let p = tmp.path().join("flags");
+        std::fs::write(&p, &d).unwrap();
+        assert!(matches!(
+            Reader::open_copy(&p, tmp.path()),
+            Err(CheckpointError::NewerSchema {
+                found: 2,
+                current: 1,
+                ..
+            })
+        ));
+        d[8..12].copy_from_slice(&0u32.to_le_bytes());
+        std::fs::write(&p, &d).unwrap();
+        assert!(matches!(
+            Reader::open_copy(&p, tmp.path()),
+            Err(CheckpointError::OldSchema {
+                found: 0,
+                current: 1,
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn copied_checkpoint_survives_overwrite() {
         let tmp = dir();
         let path = tmp.path().join("a.sccp");
@@ -629,6 +671,7 @@ mod tests {
             }
         });
         assert_eq!(r.verified_chunks(), 4);
+        assert_eq!(r.hashed.load(Ordering::Relaxed), 4);
     }
 
     type Mutate = Box<dyn Fn(Vec<u8>) -> Vec<u8>>;
@@ -638,6 +681,22 @@ mod tests {
         let old = std::mem::replace(&mut s.chunk, Box::new(|_| Vec::new()));
         s.chunk = Box::new(move |i| f(old(i)));
         secs
+    }
+
+    /// The section a malformed case must name in its error.
+    fn expected_section(what: &str) -> &str {
+        match what {
+            "alive" => "insts.alive",
+            "orient" => "insts.orient",
+            "name id" => "nets.name",
+            "master tag" => "insts.master",
+            "offsets start" | "offsets end" | "offsets decrease" => "names.offsets",
+            "utf8" => "names.bytes",
+            "missing" => "rows.step",
+            "extra" => "zzz",
+            "hwm" => "hwm.insts",
+            other => other,
+        }
     }
 
     #[test]
@@ -732,12 +791,14 @@ mod tests {
                 Ok(w) => w,
                 Err(e) => panic!("{what}: write failed {e:?}"),
             };
+            let want = expected_section(what);
             let r = read_owned(&written.file);
-            assert!(
-                matches!(&r, Err(CheckpointError::Malformed { .. })),
-                "{what}: {:?}",
-                r.err()
-            );
+            match &r {
+                Err(CheckpointError::Malformed { what: msg }) => {
+                    assert!(msg.contains(want), "{what}: {msg}");
+                }
+                other => panic!("{what}: {other:?}"),
+            }
         }
     }
 

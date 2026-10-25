@@ -21,6 +21,12 @@ pub enum ColumnError {
         /// Length of the supplied data.
         got: usize,
     },
+    /// The chunks hold more than `u32::MAX` rows in all.
+    #[error("column would have {rows} rows, more than u32::MAX")]
+    TooManyRows {
+        /// The total row count.
+        rows: usize,
+    },
 }
 
 type Chunk<T> = Arc<Vec<T>>;
@@ -108,8 +114,8 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
     /// # Errors
     ///
     /// [`ColumnError::ChunkLength`] when a chunk but the last does not have `CHUNK` rows,
-    /// when the last has no rows or more than `CHUNK`, or when there are more than
-    /// `u32::MAX` rows in all.
+    /// when the last has no rows or more than `CHUNK`. [`ColumnError::TooManyRows`] when
+    /// there are more than `u32::MAX` rows in all.
     pub fn from_chunks(chunks: Vec<Vec<T>>) -> Result<Self, ColumnError> {
         let n = chunks.len();
         let mut total: usize = 0;
@@ -127,10 +133,7 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
             }
             total += c.len();
         }
-        let len = u32::try_from(total).map_err(|_| ColumnError::ChunkLength {
-            expected: u32::MAX as usize,
-            got: total,
-        })?;
+        let len = u32::try_from(total).map_err(|_| ColumnError::TooManyRows { rows: total })?;
         let mut top: Vec<Node<T>> = Vec::with_capacity(n.div_ceil(FANOUT));
         let mut node: Vec<Chunk<T>> = Vec::new();
         for c in chunks {
@@ -355,6 +358,15 @@ mod tests {
         bad(vec![vec![0; 4], vec![]], 0);
         bad(vec![vec![0; 5]], 5);
         bad(vec![vec![]], 0);
+    }
+
+    #[test]
+    fn from_chunks_rejects_too_many_rows() {
+        let chunks: Vec<Vec<()>> = (0..65_536).map(|_| vec![(); 65_536]).collect();
+        assert_eq!(
+            Column::<()>::from_chunks(chunks).err(),
+            Some(ColumnError::TooManyRows { rows: 1 << 32 })
+        );
     }
 
     #[test]
