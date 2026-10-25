@@ -8,3 +8,5 @@
 /docs/site/dist/
 /docs/site/.astro/
 /docs/site/src/content/docs/reference/
+# Agent worktrees.
+/.claude/worktrees/
