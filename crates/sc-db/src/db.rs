@@ -56,11 +56,15 @@ pub struct Change {
 }
 
 /// The next free ID of each table. It only grows, so an ID is never reused.
-#[derive(Copy, Clone, Debug, Default)]
-pub(crate) struct HighWater {
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct HighWater {
+    /// The next free module ID.
     pub modules: u32,
+    /// The next free instance ID.
     pub insts: u32,
+    /// The next free net ID.
     pub nets: u32,
+    /// The next free pin ID.
     pub pins: u32,
 }
 
@@ -72,6 +76,8 @@ pub struct Db {
     names: Column<Arc<str>>,
     pub(crate) hwm: HighWater,
     last_epoch: u64,
+    /// The epoch at the last step boundary.
+    epoch_base: u64,
     history: Vec<Group>,
     /// Number of groups in `history` that are applied; the rest is the redo tail.
     applied: usize,
@@ -100,6 +106,7 @@ impl Db {
             names: Column::new(),
             hwm: HighWater::default(),
             last_epoch: 0,
+            epoch_base: 0,
             history: Vec::new(),
             applied: 0,
             undo_limit: usize::MAX,
@@ -123,6 +130,30 @@ impl Db {
     pub fn begin(&mut self) -> Txn<'_> {
         let design = self.snapshot().design;
         Txn::new(self, design)
+    }
+
+    /// The next free ID of each table.
+    #[must_use]
+    pub fn high_water(&self) -> HighWater {
+        self.hwm
+    }
+
+    /// Marks the current snapshot as a step input.
+    ///
+    /// Clears the undo and redo history and sets the epoch base to the current epoch.
+    /// Undo and redo do not cross a step boundary, because a step boundary is a flow commit
+    /// point and history panels show history within a step. Nothing is released: high-water
+    /// marks and names stay as they are.
+    pub fn start_step(&mut self) {
+        self.history.clear();
+        self.applied = 0;
+        self.epoch_base = self.last_epoch;
+    }
+
+    /// `e` counted from the last step boundary, or `None` when `e` is older than it.
+    #[must_use]
+    pub fn step_epoch(&self, e: Epoch) -> Option<Epoch> {
+        e.0.checked_sub(self.epoch_base).map(Epoch)
     }
 
     /// The applied groups, oldest first. Groups that undo took back are not listed.
@@ -295,6 +326,105 @@ mod tests {
             v(d.nets.parent.iter().map(|a| format!("{a:?}")).collect()),
             v(d.names.iter().map(ToString::to_string).collect()),
         )
+    }
+
+    #[test]
+    fn high_water_counts_dropped_txns() {
+        let mut db = Db::new();
+        {
+            let mut t = db.begin();
+            let top = t.add_module("top");
+            t.add_inst("inst#0", top, M(top)).unwrap();
+        }
+        let mut t = db.begin();
+        t.add_module("other");
+        let _ = t.commit("m");
+        assert_eq!(
+            db.high_water(),
+            HighWater {
+                modules: 2,
+                insts: 1,
+                nets: 0,
+                pins: 0
+            }
+        );
+    }
+
+    #[test]
+    fn undo_keeps_high_water() {
+        let mut db = Db::new();
+        with_inst(&mut db);
+        db.undo().unwrap();
+        assert_eq!(db.high_water().insts, 1);
+    }
+
+    #[test]
+    fn start_step_keeps_ids_and_names() {
+        let mut db = Db::new();
+        let (top, _) = with_inst(&mut db);
+        let mut t = db.begin();
+        t.add_inst("tmp", top, M(top)).unwrap();
+        drop(t);
+        let tmp_name = db.intern("tmp");
+        db.start_step();
+        let mut t = db.begin();
+        let b = t.add_inst("b", top, M(top)).unwrap();
+        let _ = t.commit("b");
+        assert_eq!(b, InstId::new(2));
+        assert_eq!(db.intern("tmp"), tmp_name);
+    }
+
+    #[test]
+    fn start_step_clears_history() {
+        let mut db = Db::new();
+        with_inst(&mut db);
+        let mut t = db.begin();
+        t.add_module("x");
+        let _ = t.commit("x");
+        db.undo().unwrap();
+        db.start_step();
+        assert_eq!(db.redo().unwrap_err(), DbError::NothingToRedo);
+        assert_eq!(db.undo().unwrap_err(), DbError::NothingToUndo);
+        assert!(db.history().is_empty());
+    }
+
+    #[test]
+    fn step_epoch_restarts_at_zero() {
+        let mut db = Db::new();
+        with_inst(&mut db);
+        let mut t = db.begin();
+        t.add_module("x");
+        let _ = t.commit("x");
+        db.start_step();
+        assert_eq!(db.step_epoch(db.snapshot().epoch), Some(Epoch(0)));
+        let mut t = db.begin();
+        t.add_module("y");
+        let ch = t.commit("y");
+        assert_eq!(db.step_epoch(ch.epoch), Some(Epoch(1)));
+        assert_eq!(db.step_epoch(Epoch(0)), None);
+    }
+
+    #[test]
+    fn compact_resets_high_water() {
+        let mut db = Db::new();
+        with_inst(&mut db);
+        let mut t = db.begin();
+        let m = t.add_module("gone");
+        t.add_inst("g", m, M(m)).unwrap();
+        let _ = t.commit("g");
+        db.undo().unwrap();
+        db.compact().unwrap();
+        let d = db.snapshot().design;
+        assert_eq!(
+            db.high_water(),
+            HighWater {
+                modules: d.modules.len(),
+                insts: d.insts.len(),
+                nets: d.nets.len(),
+                pins: d.pins.len()
+            }
+        );
+        assert_eq!(db.high_water().insts, 1);
     }
 
     #[test]

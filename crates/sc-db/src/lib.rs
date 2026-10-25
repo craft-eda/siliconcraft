@@ -15,7 +15,7 @@ pub mod txn;
 pub use column::{Column, ColumnError};
 pub use compact::Remap;
 pub use csr::Csr;
-pub use db::{Change, Db, Snapshot, SnapshotSource};
+pub use db::{Change, Db, HighWater, Snapshot, SnapshotSource};
 pub use design::Design;
 pub use error::DbError;
 pub use journal::{Dirty, Group, Op};
