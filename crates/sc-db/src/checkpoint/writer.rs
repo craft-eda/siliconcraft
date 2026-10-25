@@ -54,7 +54,7 @@ pub fn write(
     path: &Path,
 ) -> Result<Written, CheckpointError> {
     let snap = db.snapshot();
-    let sections = design_sections(&snap.design, db.names_column());
+    let sections = design_sections(&snap.design, db.names_column())?;
     write_sections(&sections, hash, tool_version, db.high_water(), path)
 }
 
@@ -68,11 +68,26 @@ fn align_up(n: u64) -> Result<u64, CheckpointError> {
         .ok_or_else(|| malformed("file is too large"))
 }
 
+/// The byte length chunk `i` of `s` must have.
+fn expected_len(s: &RawSection<'_>, i: usize) -> Result<u64, CheckpointError> {
+    let rows = u64::from(CHUNK_ROWS);
+    let before = (i as u64)
+        .checked_mul(rows)
+        .ok_or_else(|| malformed("section is too large"))?;
+    s.rows
+        .saturating_sub(before)
+        .min(rows)
+        .checked_mul(s.kind.size() as u64)
+        .ok_or_else(|| malformed("section is too large"))
+}
+
 fn pad(w: &mut impl Write, mut n: u64) -> std::io::Result<()> {
-    let zeros = [0u8; HEADER_LEN];
+    const ZEROS: [u8; 64] = [0; 64];
+    const _: () = assert!(ALIGN == 64);
     while n > 0 {
-        let k = n.min(HEADER_LEN as u64);
-        w.write_all(&zeros[..usize::try_from(k).unwrap_or(0)])?;
+        let k = n.min(ALIGN);
+        let len = usize::try_from(k).map_err(std::io::Error::other)?;
+        w.write_all(&ZEROS[..len])?;
         n -= k;
     }
     Ok(())
@@ -103,6 +118,12 @@ pub(crate) fn write_sections(
         let mut chunks = Vec::new();
         for i in 0..count {
             let bytes = (s.chunk)(i);
+            if bytes.len() as u64 != expected_len(s, i)? {
+                return Err(malformed(&format!(
+                    "section {} chunk {i} has the wrong length",
+                    s.name
+                )));
+            }
             chunks.push(Digest(*blake3::hash(&bytes).as_bytes()));
             w.write_all(&bytes).map_err(io)?;
             pos = pos
@@ -432,6 +453,21 @@ mod tests {
             out.push(written.manifest_hash);
         }
         assert_ne!(out[0], out[1]);
+    }
+
+    #[test]
+    fn wrong_chunk_length_is_rejected_and_leaves_no_file() {
+        let tmp = dir();
+        let path = tmp.path().join("bad.sccp");
+        let bad = RawSection {
+            name: "x",
+            kind: crate::checkpoint::ElemKind::U32,
+            rows: 3,
+            chunk: Box::new(|_| vec![0u8; 11]),
+        };
+        let r = write_sections(&[bad], hash(), "t", HighWater::default(), &path);
+        assert!(matches!(r, Err(CheckpointError::Malformed { .. })), "{r:?}");
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
     }
 
     #[test]

@@ -6,6 +6,7 @@ use bytemuck::Pod;
 use sc_core::geom::{Orient, Point};
 use sc_core::id::{NameId, NetId};
 
+use super::error::CheckpointError;
 use super::format::{CHUNK_ROWS, ElemKind};
 use crate::column::Column;
 use crate::design::Design;
@@ -247,14 +248,14 @@ fn master(m: MasterRef) -> [u32; 2] {
 pub(crate) fn design_sections<'a>(
     d: &'a Design,
     names: &'a Column<Arc<str>>,
-) -> Vec<RawSection<'a>> {
+) -> Result<Vec<RawSection<'a>>, CheckpointError> {
     use ElemKind::{I32, I32x2, U8, U32, U32x2};
     let id = |c: &[NameId]| mapped(c, |n| n.raw());
     let alive = |c: &[bool]| mapped(c, |b| u8::from(*b));
     let (modules, insts, nets, pins, rows) = (&d.modules, &d.insts, &d.nets, &d.pins, &d.rows);
     let pt = |c: &[Point]| mapped(c, |q| [q.x, q.y]);
-    let (offsets, bytes) = name_sections(names);
-    vec![
+    let (offsets, bytes) = name_sections(names)?;
+    Ok(vec![
         col("insts.alive", U8, &insts.alive, alive),
         col("insts.master", U32x2, &insts.master, |c| {
             mapped(c, |m| master(*m))
@@ -291,12 +292,17 @@ pub(crate) fn design_sections<'a>(
         col("rows.origin", I32x2, &rows.origin, pt),
         col("rows.site", U32, &rows.site, id),
         col("rows.step", I32x2, &rows.step, pt),
-    ]
+    ])
 }
 
 /// `names.offsets` and `names.bytes`. One pass finds where each chunk starts, so a chunk
 /// is made without scanning the names before it.
-fn name_sections(names: &Column<Arc<str>>) -> (RawSection<'_>, RawSection<'_>) {
+fn name_sections(
+    names: &Column<Arc<str>>,
+) -> Result<(RawSection<'_>, RawSection<'_>), CheckpointError> {
+    let too_big = || CheckpointError::Malformed {
+        what: "names are too large".into(),
+    };
     let len = names.len();
     // Offset value at the first element of each offsets chunk.
     let mut off_starts: Vec<u64> = Vec::new();
@@ -309,11 +315,12 @@ fn name_sections(names: &Column<Arc<str>>) -> (RawSection<'_>, RawSection<'_>) {
         }
         if k < len {
             let l = names.get(k).len() as u64;
-            while (byte_starts.len() as u64) * (CHUNK as u64) < total + l {
+            let end = total.checked_add(l).ok_or_else(too_big)?;
+            while (byte_starts.len() as u64) * (CHUNK as u64) < end {
                 let at = (byte_starts.len() as u64) * (CHUNK as u64) - total;
-                byte_starts.push((k, usize::try_from(at).unwrap_or(0)));
+                byte_starts.push((k, usize::try_from(at).map_err(|_| too_big())?));
             }
-            total += l;
+            total = end;
         }
     }
     let offsets = RawSection {
@@ -358,7 +365,7 @@ fn name_sections(names: &Column<Arc<str>>) -> (RawSection<'_>, RawSection<'_>) {
             out
         }),
     };
-    (offsets, bytes)
+    Ok((offsets, bytes))
 }
 
 #[cfg(test)]
@@ -379,7 +386,7 @@ mod tests {
     #[test]
     fn design_sections_match_table() {
         let d = Design::new();
-        let secs = design_sections(&d, &d.names);
+        let secs = design_sections(&d, &d.names).unwrap();
         let got: Vec<_> = secs.iter().map(|s| (s.name, s.kind)).collect();
         let want: Vec<_> = SECTIONS.iter().map(|s| (s.name, s.kind)).collect();
         assert_eq!(got, want);
@@ -438,7 +445,7 @@ mod tests {
             .place(i, Point { x: -1, y: 2 }, Orient::FW, PlaceStatus::Fixed);
         d.pins.push(i, NameId::new(1), None);
         d.pins.push(i, NameId::new(1), Some(NetId::new(3)));
-        let secs = design_sections(&d, &d.names);
+        let secs = design_sections(&d, &d.names).unwrap();
         let le = |v: &[u32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
         assert_eq!(bytes(&secs, "insts.master"), vec![le(&[0, 5, 1, 2])]);
         assert_eq!(
@@ -465,7 +472,7 @@ mod tests {
             let len = if s.is_empty() { 0 } else { 40_000 };
             d.names.push(Arc::from(s.repeat(len).as_str()));
         }
-        let secs = design_sections(&d, &d.names);
+        let secs = design_sections(&d, &d.names).unwrap();
         let joined: Vec<u8> = bytes(&secs, "names.bytes").concat();
         let want: Vec<u8> = d.names.iter().flat_map(|n| n.as_bytes().to_vec()).collect();
         assert_eq!(joined, want);
