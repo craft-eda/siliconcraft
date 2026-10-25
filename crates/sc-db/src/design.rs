@@ -15,7 +15,7 @@ use crate::tables::{InstTable, ModuleTable, NetTable, PinTable, RowTable};
 /// questions. Use [`Design::content_eq`] to compare values.
 #[derive(Clone, Debug, Default)]
 pub struct Design {
-    /// Counts committed changes.
+    /// Counts compactions; changes only in `Db::compact`.
     pub generation: u32,
     /// Name text, indexed by [`NameId`].
     pub names: Column<Arc<str>>,

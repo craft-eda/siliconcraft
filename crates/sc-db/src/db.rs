@@ -44,7 +44,10 @@ impl SnapshotSource {
     }
 
     fn publish(&self, snap: Snapshot) {
-        *self.current.write().unwrap_or_else(PoisonError::into_inner) = snap;
+        let mut guard = self.current.write().unwrap_or_else(PoisonError::into_inner);
+        let old = std::mem::replace(&mut *guard, snap);
+        drop(guard);
+        drop(old);
     }
 }
 
@@ -214,7 +217,6 @@ impl Db {
         mut design: Design,
     ) -> Change {
         let before = self.snapshot().design;
-        design.generation = before.generation.wrapping_add(1);
         design.names = self.names.clone();
         let epoch = self.next_epoch();
         let group = Group {
@@ -254,6 +256,7 @@ mod tests {
     use std::collections::HashSet;
 
     use crate::error::DbError;
+    use crate::journal::Op;
 
     const M: fn(ModuleId) -> MasterRef = MasterRef::Module;
 
@@ -434,7 +437,25 @@ mod tests {
         t.add_module("later");
         let _ = t.commit("c");
         let ops = &db.history().last().unwrap().ops;
-        assert_eq!(ops.len(), 2);
+        assert!(matches!(
+            ops.as_slice(),
+            [Op::DeleteInst { inst, .. }, Op::AddModule { name, .. }] if *inst == i && name == "later"
+        ));
+    }
+
+    #[test]
+    fn commit_keeps_generation() {
+        let mut db = Db::new();
+        for k in 0..3 {
+            let mut t = db.begin();
+            t.add_module(&format!("m{k}"));
+            let _ = t.commit("c");
+            assert_eq!(db.snapshot().design.generation, 0);
+        }
+        db.undo().unwrap();
+        assert_eq!(db.snapshot().design.generation, 0);
+        db.redo().unwrap();
+        assert_eq!(db.snapshot().design.generation, 0);
     }
 
     #[test]
