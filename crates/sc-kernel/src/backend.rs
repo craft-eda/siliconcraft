@@ -127,6 +127,8 @@ mod tests {
     fn select_no_cpu_errors() {
         let e = select_backend("k", "gpu", &[], false).unwrap_err();
         assert_eq!(e.code, BACKEND);
+        assert_eq!(e.severity, Severity::Error);
+        assert!(e.message.contains("cpu"));
     }
 
     #[test]

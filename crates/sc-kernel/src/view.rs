@@ -93,10 +93,13 @@ mod tests {
         for i in [0, 1, 65_535, 65_536, 199_999] {
             assert_eq!(view.get(i), col.get(i));
         }
+        assert!(view.col.shares_chunk_with(&col, 1));
         let before = *view.get(70_000);
         let mut other = col.clone();
         other.set(70_000, before + 1);
         col.set(5, 99);
+        assert!(!view.col.shares_chunk_with(&col, 0));
+        assert!(view.col.shares_chunk_with(&col, 1));
         assert_eq!(*view.get(70_000), before);
         assert_eq!(*view.get(5), 35);
         assert_eq!(view.to_vec().len(), 200_000);
@@ -123,10 +126,19 @@ mod tests {
 
     #[test]
     fn view_trait_builds() {
-        let db = Db::new();
+        use sc_core::geom::{Orient, Point};
+        use sc_db::{MasterRef, PlaceStatus};
+        let mut db = Db::new();
+        let mut txn = db.begin();
+        let m = txn.add_module("top");
+        let i = txn.add_inst("u0", m, MasterRef::Module(m)).unwrap();
+        let at = Point { x: 1234, y: 5 };
+        txn.place(i, at, Orient::N, PlaceStatus::Placed).unwrap();
+        let _ = txn.commit("place");
         let snap = db.snapshot();
         let v = XView::build(&snap).unwrap();
         assert_eq!(v.epoch(), snap.epoch);
-        assert!(v.x.is_empty());
+        assert_ne!(v.epoch(), Epoch(0));
+        assert_eq!(*v.x.get(0), 1234);
     }
 }
