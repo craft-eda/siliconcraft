@@ -33,6 +33,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Footprint class | Cells with the same footprint and pin positions, so one can replace another in place (Liberty `cell_footprint`). | `db::lib::Footprint` |
 | Generation tag | A counter attached to IDs that leave the process (Python, RPC, events), so a stale ID fails instead of naming another object. | `core::GenId` |
 | Hermetic mode | `--hermetic`: a run that rejects determinism opt-outs and Python hooks. Used in CI and Bazel. | |
+| High-water mark | The next free ID of a table, which only grows, so IDs are never reused. | `db::HighWater` |
 | Identity tuple | Tool version, backend, CPU ISA level, and GPU device model and driver. Together with inputs, semantic knobs and seed, it fixes a run's deterministic outputs. | |
 | Job | A long-running command with progress, cancellation and metrics. | `kernel::Job` |
 | Journal | The ordered log of committed operations, grouped by command. Each group stores the forward operations plus the design before and after it. It provides undo/redo, replay and dirty sets. | `db::journal` |
