@@ -138,6 +138,29 @@ impl Db {
         self.hwm
     }
 
+    /// The name store, indexed by [`NameId`]. It includes names added by dropped transactions.
+    pub(crate) fn names_column(&self) -> &Column<Arc<str>> {
+        &self.names
+    }
+
+    /// A database holding `design`, with the given name store and high-water marks, at
+    /// epoch 0 with no history. Tests use it to build designs that no `Txn` call can make.
+    #[cfg(test)]
+    pub(crate) fn from_parts(mut design: Design, names: Column<Arc<str>>, hwm: HighWater) -> Db {
+        let mut db = Db::new();
+        for n in names.iter() {
+            db.interner.intern(n);
+        }
+        design.names = names.clone();
+        db.names = names;
+        db.hwm = hwm;
+        db.source.publish(Snapshot {
+            design,
+            epoch: Epoch(0),
+        });
+        db
+    }
+
     /// Marks the current snapshot as a step input.
     ///
     /// Clears the undo and redo history and sets the epoch base to the current epoch.

@@ -10,3 +10,4 @@
 
 [same-layer]
 "sc-api" = ["sc-core"]
+"sc-db" = ["sc-mmap"]

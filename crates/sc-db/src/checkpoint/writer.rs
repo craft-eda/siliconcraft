@@ -1,0 +1,448 @@
+//! Writes a checkpoint file.
+
+use std::io::{BufWriter, Seek, SeekFrom, Write};
+use std::path::Path;
+
+use sc_mmap::{OwnedFile, OwnedWriter};
+
+use super::error::CheckpointError;
+use super::format::{
+    ALIGN, CHUNK_ROWS, HEADER_LEN, Header, Manifest, SCHEMA_VERSION, SectionEntry,
+};
+use super::hash::{CheckpointHash, Digest};
+use super::sections::{RawSection, design_sections};
+use crate::db::{Db, HighWater};
+
+/// A checkpoint file this process wrote and still holds open.
+///
+/// It is not `Clone`. Keep it in the session's private run directory: nothing else may
+/// write there.
+#[derive(Debug)]
+pub struct OwnedCheckpoint {
+    file: OwnedFile,
+}
+
+impl OwnedCheckpoint {
+    /// Where the file is.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        self.file.path()
+    }
+}
+
+/// The result of a write.
+#[derive(Debug)]
+pub struct Written {
+    /// The blake3 hash of the manifest, which identifies the content.
+    pub manifest_hash: Digest,
+    /// The file.
+    pub file: OwnedCheckpoint,
+}
+
+/// Writes `db` to `path` and replaces any file there in one step.
+///
+/// Tables come from the latest snapshot. Names and high-water marks come from the
+/// database itself, so IDs and names used by dropped transactions are kept. Nothing is
+/// compacted. `path` should be in the session's run directory.
+///
+/// # Errors
+/// `Io` when the file cannot be written, `Malformed` when the design does not fit the format.
+pub fn write(
+    db: &Db,
+    hash: CheckpointHash,
+    tool_version: &str,
+    path: &Path,
+) -> Result<Written, CheckpointError> {
+    let snap = db.snapshot();
+    let sections = design_sections(&snap.design, db.names_column());
+    write_sections(&sections, hash, tool_version, db.high_water(), path)
+}
+
+fn malformed(what: &str) -> CheckpointError {
+    CheckpointError::Malformed { what: what.into() }
+}
+
+fn align_up(n: u64) -> Result<u64, CheckpointError> {
+    n.checked_add(ALIGN - 1)
+        .map(|v| v & !(ALIGN - 1))
+        .ok_or_else(|| malformed("file is too large"))
+}
+
+fn pad(w: &mut impl Write, mut n: u64) -> std::io::Result<()> {
+    let zeros = [0u8; HEADER_LEN];
+    while n > 0 {
+        let k = n.min(HEADER_LEN as u64);
+        w.write_all(&zeros[..usize::try_from(k).unwrap_or(0)])?;
+        n -= k;
+    }
+    Ok(())
+}
+
+pub(crate) fn write_sections(
+    sections: &[RawSection<'_>],
+    hash: CheckpointHash,
+    tool_version: &str,
+    hwm: HighWater,
+    path: &Path,
+) -> Result<Written, CheckpointError> {
+    let io = |e: std::io::Error| CheckpointError::Io {
+        path: path.to_string_lossy().into_owned(),
+        kind: e.kind(),
+        message: e.to_string(),
+    };
+    let mut w = BufWriter::new(OwnedWriter::create(path).map_err(io)?);
+    pad(&mut w, HEADER_LEN as u64).map_err(io)?;
+    let mut pos = HEADER_LEN as u64;
+    let mut entries = Vec::with_capacity(sections.len());
+    for s in sections {
+        let offset = align_up(pos)?;
+        pad(&mut w, offset - pos).map_err(io)?;
+        pos = offset;
+        let count = usize::try_from(s.rows.div_ceil(u64::from(CHUNK_ROWS)))
+            .map_err(|_| malformed("section is too large"))?;
+        let mut chunks = Vec::new();
+        for i in 0..count {
+            let bytes = (s.chunk)(i);
+            chunks.push(Digest(*blake3::hash(&bytes).as_bytes()));
+            w.write_all(&bytes).map_err(io)?;
+            pos = pos
+                .checked_add(bytes.len() as u64)
+                .ok_or_else(|| malformed("file is too large"))?;
+        }
+        entries.push(SectionEntry {
+            name: s.name.to_owned(),
+            kind: s.kind,
+            rows: s.rows,
+            offset,
+            chunks,
+        });
+    }
+    let manifest_offset = align_up(pos)?;
+    pad(&mut w, manifest_offset - pos).map_err(io)?;
+    let manifest = Manifest {
+        hash,
+        tool_version: tool_version.to_owned(),
+        hwm,
+        sections: entries,
+    }
+    .encode()?;
+    w.write_all(&manifest).map_err(io)?;
+    let manifest_hash = Digest(*blake3::hash(&manifest).as_bytes());
+    let header = Header {
+        schema: SCHEMA_VERSION,
+        manifest_offset,
+        manifest_len: manifest.len() as u64,
+        manifest_hash,
+    };
+    w.seek(SeekFrom::Start(0)).map_err(io)?;
+    w.write_all(&header.encode()).map_err(io)?;
+    let writer = w.into_inner().map_err(|e| io(e.into_error()))?;
+    let file = writer.finish().map_err(io)?;
+    Ok(Written {
+        manifest_hash,
+        file: OwnedCheckpoint { file },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Column;
+    use crate::checkpoint::{CHUNK_ROWS, HEADER_LEN, Header, Manifest, SCHEMA_VERSION};
+    use crate::db::{Db, HighWater};
+    use crate::design::Design;
+    use crate::tables::{MasterRef, PlaceStatus};
+    use sc_core::geom::{Orient, Point};
+    use sc_core::id::NameId;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    fn hash() -> CheckpointHash {
+        CheckpointHash::root(b"test")
+    }
+
+    fn dir() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    fn file_bytes(path: &Path) -> Vec<u8> {
+        std::fs::read(path).unwrap()
+    }
+
+    /// Module `top`, instance `u0`, net `n`, pin `a` on `n`.
+    fn commit_x(db: &mut Db) {
+        let mut txn = db.begin();
+        let top = txn.add_module("top");
+        let u0 = txn.add_inst("u0", top, MasterRef::Module(top)).unwrap();
+        let n = txn.add_net("n", top).unwrap();
+        let pin = txn.add_pin(u0, "a").unwrap();
+        txn.connect(pin, Some(n)).unwrap();
+        let _ = txn.commit("x");
+    }
+
+    fn manifest_of(bytes: &[u8]) -> (Header, Manifest) {
+        let hdr = Header::decode(bytes).unwrap();
+        let off = usize::try_from(hdr.manifest_offset).unwrap();
+        let len = usize::try_from(hdr.manifest_len).unwrap();
+        (hdr, Manifest::decode(&bytes[off..off + len]).unwrap())
+    }
+
+    fn section<'man>(man: &'man Manifest, name: &str) -> &'man crate::checkpoint::SectionEntry {
+        man.sections.iter().find(|s| s.name == name).unwrap()
+    }
+
+    fn section_bytes<'data>(data: &'data [u8], man: &Manifest, name: &str) -> &'data [u8] {
+        let s = section(man, name);
+        let start = usize::try_from(s.offset).unwrap();
+        let len = usize::try_from(s.rows).unwrap() * s.kind.size();
+        &data[start..start + len]
+    }
+
+    #[test]
+    fn dropped_txn_names_and_ids_are_written() {
+        let mut db = Db::new();
+        let mut txn = db.begin();
+        let top = txn.add_module("top");
+        let _ = txn.commit("top");
+        {
+            let mut txn = db.begin();
+            txn.add_inst("tmp", top, MasterRef::Module(top)).unwrap();
+        }
+        let tmp = dir();
+        let path = tmp.path().join("a.sccp");
+        write(&db, hash(), "t", &path).unwrap();
+        let data = file_bytes(&path);
+        let (_, man) = manifest_of(&data);
+        assert_eq!(man.hwm.insts, 1);
+        let names = section_bytes(&data, &man, "names.bytes");
+        assert!(names.windows(3).any(|written| written == b"tmp"));
+    }
+
+    #[test]
+    fn same_design_same_bytes() {
+        let mut db = Db::new();
+        commit_x(&mut db);
+        let tmp = dir();
+        let (path, path2) = (tmp.path().join("a"), tmp.path().join("b"));
+        write(&db, hash(), "t", &path).unwrap();
+        write(&db, hash(), "t", &path2).unwrap();
+        assert_eq!(file_bytes(&path), file_bytes(&path2));
+    }
+
+    #[test]
+    fn bytes_ignore_epoch_and_generation() {
+        let mut plain = Db::new();
+        commit_x(&mut plain);
+        let mut placed = Db::new();
+        commit_x(&mut placed);
+        let mut txn = placed.begin();
+        txn.place(
+            sc_core::id::InstId::new(0),
+            Point { x: 1, y: 2 },
+            Orient::S,
+            PlaceStatus::Placed,
+        )
+        .unwrap();
+        let _ = txn.commit("place");
+        placed.undo().unwrap();
+        let mut compacted = Db::new();
+        commit_x(&mut compacted);
+        compacted.compact().unwrap();
+        assert_ne!(plain.snapshot().epoch, placed.snapshot().epoch);
+        assert_ne!(
+            plain.snapshot().design.generation,
+            compacted.snapshot().design.generation
+        );
+        let tmp = dir();
+        let mut all = Vec::new();
+        for (i, db) in [&plain, &placed, &compacted].into_iter().enumerate() {
+            let path = tmp.path().join(format!("{i}"));
+            write(db, hash(), "t", &path).unwrap();
+            all.push(file_bytes(&path));
+        }
+        assert_eq!(all[0], all[1]);
+        assert_eq!(all[0], all[2]);
+    }
+
+    fn align(n: usize) -> usize {
+        n.next_multiple_of(64)
+    }
+
+    /// A design with a table longer than one chunk.
+    fn long_db() -> Db {
+        let mut design = Design::new();
+        let mut names = Column::new();
+        names.push(Arc::<str>::from("top"));
+        let top = design.modules.push(NameId::new(0));
+        for _ in 0..70_000 {
+            design.nets.push(NameId::new(0), top);
+        }
+        Db::from_parts(
+            design,
+            names,
+            HighWater {
+                modules: 1,
+                insts: 0,
+                nets: 70_000,
+                pins: 0,
+            },
+        )
+    }
+
+    #[test]
+    fn layout_is_canonical() {
+        let mut small = Db::new();
+        commit_x(&mut small);
+        for db in [small, long_db()] {
+            let tmp = dir();
+            let path = tmp.path().join("c");
+            let written = write(&db, hash(), "t", &path).unwrap();
+            let data = file_bytes(&path);
+            let (hdr, man) = manifest_of(&data);
+            assert_eq!(hdr.schema, SCHEMA_VERSION);
+            assert_eq!(man.hash, hash());
+            let mut pos = HEADER_LEN;
+            for s in &man.sections {
+                let off = usize::try_from(s.offset).unwrap();
+                assert_eq!(off, align(pos), "{}", s.name);
+                assert!(data[pos..off].iter().all(|&x| x == 0));
+                let size = s.kind.size();
+                let len = usize::try_from(s.rows).unwrap() * size;
+                let per = CHUNK_ROWS as usize * size;
+                for (k, want) in s.chunks.iter().enumerate() {
+                    let lo = off + k * per;
+                    let hi = (lo + per).min(off + len);
+                    assert_eq!(want.0, *blake3::hash(&data[lo..hi]).as_bytes());
+                }
+                pos = off + len;
+            }
+            let mo = usize::try_from(hdr.manifest_offset).unwrap();
+            assert_eq!(mo, align(pos));
+            assert!(data[pos..mo].iter().all(|&x| x == 0));
+            let ml = usize::try_from(hdr.manifest_len).unwrap();
+            assert_eq!(data.len(), mo + ml);
+            let mh = *blake3::hash(&data[mo..]).as_bytes();
+            assert_eq!(hdr.manifest_hash.0, mh);
+            assert_eq!(written.manifest_hash.0, mh);
+            assert_eq!(written.file.path(), path);
+        }
+        let long = long_db();
+        let tmp = dir();
+        let path = tmp.path().join("c");
+        write(&long, hash(), "t", &path).unwrap();
+        let (_, man) = manifest_of(&file_bytes(&path));
+        assert_eq!(section(&man, "nets.alive").chunks.len(), 2);
+    }
+
+    #[test]
+    fn empty_design_writes() {
+        let tmp = dir();
+        let path = tmp.path().join("e");
+        write(&Db::new(), hash(), "t", &path).unwrap();
+        let (_, man) = manifest_of(&file_bytes(&path));
+        assert_eq!(man.sections.len(), 24);
+        for s in &man.sections {
+            if s.name == "names.offsets" {
+                assert_eq!(s.rows, 1);
+                assert_eq!(s.chunks.len(), 1);
+            } else {
+                assert_eq!(s.rows, 0, "{}", s.name);
+                assert_eq!(s.chunks.len(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn write_replaces_atomically() {
+        let mut db = Db::new();
+        commit_x(&mut db);
+        let tmp = dir();
+        let path = tmp.path().join("r.sccp");
+        write(&Db::new(), hash(), "t", &path).unwrap();
+        let old = file_bytes(&path);
+        let written = write(&db, hash(), "t", &path).unwrap();
+        let new = file_bytes(&path);
+        assert_ne!(old, new);
+        let (hdr, _) = manifest_of(&new);
+        assert_eq!(hdr.manifest_hash, written.manifest_hash);
+        let n = std::fs::read_dir(tmp.path()).unwrap().count();
+        assert_eq!(n, 1);
+    }
+
+    fn golden_db() -> Db {
+        let mut design = Design::new();
+        let mut names = Column::new();
+        for n in ["top", "u0", "n", "a", "core"] {
+            names.push(Arc::<str>::from(n));
+        }
+        let top = design.modules.push(NameId::new(0));
+        let u0 = design
+            .insts
+            .push(NameId::new(1), top, MasterRef::Module(top));
+        design
+            .insts
+            .place(u0, Point { x: 10, y: 20 }, Orient::N, PlaceStatus::Placed);
+        let n = design.nets.push(NameId::new(2), top);
+        design.pins.push(u0, NameId::new(3), Some(n));
+        design.rows.push(
+            NameId::new(4),
+            Point { x: 0, y: 0 },
+            Orient::N,
+            4,
+            Point { x: 1, y: 0 },
+        );
+        let hwm = HighWater {
+            modules: 1,
+            insts: 1,
+            nets: 1,
+            pins: 1,
+        };
+        Db::from_parts(design, names, hwm)
+    }
+
+    const GOLDEN: &str = "8b7a12f1ede16cf6331ed2415e61fc2d06a02042004846293ff247a43d8ad70c";
+
+    #[test]
+    fn golden_file_bytes() {
+        let tmp = dir();
+        let path = tmp.path().join("g");
+        write(
+            &golden_db(),
+            CheckpointHash::root(b"golden"),
+            "golden",
+            &path,
+        )
+        .unwrap();
+        let got = Digest(*blake3::hash(&file_bytes(&path)).as_bytes()).to_string();
+        assert_eq!(got, GOLDEN);
+    }
+
+    #[test]
+    fn tool_version_changes_metadata_not_hash() {
+        let mut db = Db::new();
+        commit_x(&mut db);
+        let tmp = dir();
+        let mut out = Vec::new();
+        for v in ["a", "b"] {
+            let path = tmp.path().join(v);
+            let written = write(&db, hash(), v, &path).unwrap();
+            let (_, man) = manifest_of(&file_bytes(&path));
+            assert_eq!(man.hash, hash());
+            assert_eq!(man.tool_version, v);
+            out.push(written.manifest_hash);
+        }
+        assert_ne!(out[0], out[1]);
+    }
+
+    #[test]
+    fn write_to_missing_dir_is_io_error() {
+        let tmp = dir();
+        let want: PathBuf = tmp.path().join("missing").join("x.sccp");
+        match write(&Db::new(), hash(), "t", &want) {
+            Err(CheckpointError::Io { path, .. }) => {
+                assert_eq!(path, want.to_string_lossy());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}

@@ -8,6 +8,8 @@ const _: () = assert!(
 pub mod error;
 pub mod format;
 pub mod hash;
+pub mod sections;
+pub mod writer;
 
 pub use error::CheckpointError;
 pub use format::{
