@@ -16,6 +16,7 @@ pub mod rundir;
 pub mod session;
 pub mod sink;
 pub mod store;
+pub mod trace;
 
 pub use buildid::BuildId;
 pub use registry::Registry;

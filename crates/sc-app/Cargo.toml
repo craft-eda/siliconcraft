@@ -12,6 +12,8 @@ workspace = true
 default = ["parquet"]
 # The `metrics.parquet` sink. Engine development can build without it.
 parquet = ["dep:parquet"]
+# Tracy profiling of the step spans. Off by default: it builds the Tracy C++ client.
+tracy = ["dep:tracing-subscriber", "dep:tracing-tracy"]
 
 [dependencies]
 ariadne = "0.6.0"
@@ -29,6 +31,12 @@ serde_json = { workspace = true }
 tempfile = "3.27.0"
 toml = "1.1.7"
 tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = [
+  "registry",
+], optional = true }
+tracing-tracy = { version = "0.12.0", default-features = false, features = [
+  "enable",
+], optional = true }
 
 [dev-dependencies]
 sc-core = { path = "../sc-core" }

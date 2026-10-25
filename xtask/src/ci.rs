@@ -32,6 +32,15 @@ pub fn run() -> Result<()> {
             "warnings",
         ],
     )?;
+    // The optional features of sc-app must keep building on their own.
+    cmd::run(
+        "cargo",
+        &["check", "-p", "sc-app", "--no-default-features", "--locked"],
+    )?;
+    cmd::run(
+        "cargo",
+        &["check", "-p", "sc-app", "--features", "tracy", "--locked"],
+    )?;
     cmd::run_with(
         "cargo",
         &[
