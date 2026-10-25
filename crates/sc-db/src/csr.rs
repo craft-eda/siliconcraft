@@ -60,3 +60,55 @@ impl Csr {
         Self { offsets, items }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pin(r: u32) -> PinId {
+        PinId::new(r)
+    }
+
+    #[test]
+    fn zero_rows_no_pairs() {
+        let csr = Csr::from_pairs(0, std::iter::empty);
+        assert_eq!(csr.rows(), 0);
+        assert_eq!(csr.offsets, vec![0]);
+        assert_eq!(csr.items.len(), 0);
+    }
+
+    #[test]
+    fn default_has_zero_rows() {
+        assert_eq!(Csr::default().rows(), 0);
+    }
+
+    #[test]
+    fn rows_without_pairs_are_all_empty() {
+        let csr = Csr::from_pairs(3, std::iter::empty);
+        assert_eq!(csr.rows(), 3);
+        assert_eq!(csr.offsets, vec![0, 0, 0, 0]);
+        for i in 0..3 {
+            assert_eq!(csr.row(i).len(), 0);
+        }
+    }
+
+    #[test]
+    fn empty_rows_between_filled_rows() {
+        let pairs = [(3, pin(9)), (0, pin(1)), (3, pin(2)), (0, pin(5))];
+        let csr = Csr::from_pairs(5, || pairs.iter().copied());
+        assert_eq!(csr.rows(), 5);
+        assert_eq!(csr.row(0), [pin(1), pin(5)]);
+        assert_eq!(csr.row(1).len(), 0);
+        assert_eq!(csr.row(2).len(), 0);
+        assert_eq!(csr.row(3), [pin(9), pin(2)]);
+        assert_eq!(csr.row(4).len(), 0);
+        assert_eq!(csr.offsets, vec![0, 2, 2, 2, 4, 4]);
+    }
+
+    #[test]
+    #[should_panic(expected = "index out of bounds")]
+    fn row_out_of_range_panics() {
+        let pairs = [(2, pin(0))];
+        let _ = Csr::from_pairs(2, || pairs.iter().copied());
+    }
+}

@@ -245,4 +245,144 @@ mod tests {
         dead_b.names.set(2, Arc::from("other"));
         assert!(dead_a.content_eq(&dead_b));
     }
+    use crate::tables::PlaceStatus;
+    use sc_core::geom::{Orient, Point};
+    use sc_core::id::{InstId, ModuleId, NetId, PinId};
+
+    type Edit = Box<dyn Fn(&mut Design)>;
+
+    /// The sample plus a placement row and a second module.
+    fn full_sample() -> Design {
+        let mut d = sample();
+        let m = intern(&mut d, "sub");
+        d.modules.push(m);
+        let site = intern(&mut d, "core");
+        d.rows.push(
+            site,
+            Point { x: 1, y: 2 },
+            Orient::N,
+            10,
+            Point { x: 3, y: 0 },
+        );
+        d
+    }
+
+    /// Every edit changes one column of one table, so `content_eq` must see it.
+    #[test]
+    fn content_eq_sees_every_column() {
+        let edits: Vec<(&str, Edit)> = vec![
+            (
+                "modules.alive",
+                Box::new(|d| d.modules.kill(ModuleId::new(1))),
+            ),
+            ("modules.name", Box::new(|d| d.names.set(0, Arc::from("x")))),
+            ("insts.alive", Box::new(|d| d.insts.kill(InstId::new(1)))),
+            ("insts.name", Box::new(|d| d.names.set(1, Arc::from("x")))),
+            (
+                "insts.parent",
+                Box::new(|d| d.insts.parent.set(0, ModuleId::new(1))),
+            ),
+            (
+                "insts.master",
+                Box::new(|d| d.insts.master.set(0, MasterRef::Module(ModuleId::new(1)))),
+            ),
+            ("insts.x", Box::new(|d| d.insts.x.set(0, 5))),
+            ("insts.y", Box::new(|d| d.insts.y.set(0, 5))),
+            (
+                "insts.orient",
+                Box::new(|d| d.insts.orient.set(0, Orient::S)),
+            ),
+            (
+                "insts.status",
+                Box::new(|d| d.insts.status.set(0, PlaceStatus::Fixed)),
+            ),
+            ("nets.alive", Box::new(|d| d.nets.kill(NetId::new(1)))),
+            ("nets.name", Box::new(|d| d.names.set(3, Arc::from("x")))),
+            (
+                "nets.parent",
+                Box::new(|d| d.nets.parent.set(0, ModuleId::new(1))),
+            ),
+            ("pins.alive", Box::new(|d| d.pins.kill(PinId::new(1)))),
+            (
+                "pins.inst",
+                Box::new(|d| d.pins.inst.set(0, InstId::new(1))),
+            ),
+            (
+                "pins.net",
+                Box::new(|d| d.pins.net.set(0, Some(NetId::new(1)))),
+            ),
+            ("pins.net none", Box::new(|d| d.pins.net.set(0, None))),
+            ("pins.port", Box::new(|d| d.names.set(5, Arc::from("x")))),
+            ("rows.site", Box::new(|d| d.names.set(9, Arc::from("x")))),
+            (
+                "rows.origin",
+                Box::new(|d| d.rows.origin.set(0, Point { x: 9, y: 2 })),
+            ),
+            (
+                "rows.orient",
+                Box::new(|d| d.rows.orient.set(0, Orient::FS)),
+            ),
+            ("rows.count", Box::new(|d| d.rows.count.set(0, 11))),
+            (
+                "rows.step",
+                Box::new(|d| d.rows.step.set(0, Point { x: 4, y: 0 })),
+            ),
+            (
+                "rows.len",
+                Box::new(|d| {
+                    d.rows.push(
+                        NameId::new(0),
+                        Point { x: 0, y: 0 },
+                        Orient::N,
+                        1,
+                        Point { x: 1, y: 0 },
+                    );
+                }),
+            ),
+        ];
+        let base = full_sample();
+        assert!(base.content_eq(&base.clone()));
+        for (what, edit) in &edits {
+            let mut d = base.clone();
+            edit(&mut d);
+            assert!(!base.content_eq(&d), "{what} change not seen");
+            assert!(!d.content_eq(&base), "{what} change not seen (reversed)");
+        }
+    }
+
+    #[test]
+    fn content_eq_ignores_names_of_dead_rows_in_every_table() {
+        let mut base = full_sample();
+        base.modules.kill(ModuleId::new(1));
+        base.nets.kill(NetId::new(1));
+        base.pins.kill(PinId::new(4));
+        let mut other = base.clone();
+        // Point each dead row at a fresh name.
+        let module_name = intern(&mut other, "m");
+        let net_name = intern(&mut other, "n");
+        let port_name = intern(&mut other, "p");
+        other.modules.name.set(1, module_name);
+        other.nets.name.set(1, net_name);
+        other.pins.port.set(4, port_name);
+        assert!(base.content_eq(&other));
+        // The same edit on a live row is seen.
+        let mut live_edit = base.clone();
+        let live = intern(&mut live_edit, "live");
+        live_edit.nets.name.set(0, live);
+        assert!(!base.content_eq(&live_edit));
+    }
+
+    #[test]
+    fn content_eq_equal_text_in_different_name_rows() {
+        let base = full_sample();
+        let mut dup_inst = base.clone();
+        let dup = intern(&mut dup_inst, "u0");
+        dup_inst.insts.name.set(0, dup);
+        assert_ne!(base.insts.name.get(0), dup_inst.insts.name.get(0));
+        assert!(base.content_eq(&dup_inst));
+        let mut dup_net = base.clone();
+        let dup = intern(&mut dup_net, "n0");
+        dup_net.nets.name.set(0, dup);
+        assert!(base.content_eq(&dup_net));
+    }
 }

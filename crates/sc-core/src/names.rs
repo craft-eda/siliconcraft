@@ -151,6 +151,14 @@ mod tests {
     }
 
     #[test]
+    fn path_render_root_only() {
+        let mut n = NameInterner::new();
+        let mut p = PathInterner::new();
+        let top = p.intern(None, n.intern("top"));
+        assert_eq!(p.render(top, &n, '/'), "top");
+    }
+
+    #[test]
     fn path_intern_is_idempotent() {
         let mut n = NameInterner::new();
         let mut p = PathInterner::new();

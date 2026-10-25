@@ -142,6 +142,30 @@ mod tests {
     }
 
     #[test]
+    fn to_dbu_negative() {
+        let u = DbuPerMicron::new(2000).unwrap();
+        assert_eq!(u.to_dbu(-0.1), Ok(-200));
+        // -1.1 * 100 is -110.00000000000001, which must round to -110, not floor to -111.
+        let c = DbuPerMicron::new(100).unwrap();
+        assert_eq!(c.to_dbu(-1.1), Ok(-110));
+        assert!(matches!(
+            u.to_dbu(-0.00001),
+            Err(UnitError::NotExact { .. })
+        ));
+        assert!(matches!(u.to_dbu(-2.0e6), Err(UnitError::Overflow { .. })));
+    }
+
+    #[test]
+    fn to_dbu_negative_range_edge() {
+        let u = DbuPerMicron::new(1).unwrap();
+        assert_eq!(u.to_dbu(-2_147_483_648.0), Ok(Dbu::MIN));
+        assert!(matches!(
+            u.to_dbu(-2_147_483_649.0),
+            Err(UnitError::Overflow { .. })
+        ));
+    }
+
+    #[test]
     fn zero_is_an_error() {
         assert_eq!(DbuPerMicron::new(0), Err(UnitError::Zero));
     }
