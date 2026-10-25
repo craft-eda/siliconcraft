@@ -7,6 +7,7 @@ export default defineConfig({
       title: "SiliconCraft",
       sidebar: [
         { label: "Overview", items: [{ autogenerate: { directory: "overview" } }] },
+        { label: "Design", items: [{ autogenerate: { directory: "design" } }] },
         { label: "Reference", items: [{ autogenerate: { directory: "reference" } }] },
         { label: "Contributing", items: [{ autogenerate: { directory: "contributing" } }] },
       ],
