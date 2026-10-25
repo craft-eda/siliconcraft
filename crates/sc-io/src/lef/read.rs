@@ -214,7 +214,7 @@ impl<'a> Reader<'a> {
         };
         let Some(kw) = kw else {
             self.tally.ignored(LEF0004, ctx, &short(raw), k.span());
-            return self.skip_stmt(k).map(|_| ());
+            return self.skip_stmt(k, ctx, "").map(|_| ());
         };
         if kw == "END" {
             return self.end(k);
@@ -225,16 +225,17 @@ impl<'a> Reader<'a> {
         match constructs::find(ctx, kw) {
             Some(row) => match row.support {
                 Support::Supported => {
-                    let semi = self.collect(k)?;
+                    let semi = self.collect(k, ctx, kw)?;
                     self.stmt(ctx, kw, Span::from_range(k.start, semi.end));
                     Ok(())
                 }
                 Support::Ignored => {
-                    self.tally.ignored(LEF0003, ctx, kw, k.span());
-                    self.skip_stmt(k).map(|_| ())
+                    self.tally
+                        .ignored_with_note(LEF0003, ctx, kw, k.span(), row.note);
+                    self.skip_stmt(k, ctx, kw).map(|_| ())
                 }
                 Support::Error => {
-                    let semi = self.skip_stmt(k)?;
+                    let semi = self.skip_stmt(k, ctx, kw)?;
                     self.not_supported(ctx, kw, Span::from_range(k.start, semi.end));
                     Ok(())
                 }
@@ -244,8 +245,9 @@ impl<'a> Reader<'a> {
                 k.span(),
             )),
             None => {
-                self.tally.ignored(LEF0004, ctx, kw, k.span());
-                self.skip_stmt(k).map(|_| ())
+                self.tally
+                    .ignored(LEF0004, ctx, &short(kw.as_bytes()), k.span());
+                self.skip_stmt(k, ctx, kw).map(|_| ())
             }
         }
     }
@@ -258,12 +260,45 @@ impl<'a> Reader<'a> {
         );
     }
 
+    /// True when `t` starts a statement or block in `ctx`, so the statement before it is
+    /// missing its `;`. `kw` is the statement being read; tokens that are part of its own
+    /// grammar are exempt.
+    fn starts_item(&self, ctx: &str, kw: &str, t: Tok) -> bool {
+        if t.kind != Kind::Word {
+            return false;
+        }
+        let b = self.sc.bytes(t);
+        if !b.first().is_some_and(u8::is_ascii_uppercase) {
+            return false;
+        }
+        let Ok(w) = std::str::from_utf8(b) else {
+            return false;
+        };
+        if w == "END" {
+            return true;
+        }
+        // `SPACINGTABLE ... WIDTH ...` uses `WIDTH` inside the statement.
+        if kw == "SPACINGTABLE" && w == "WIDTH" {
+            return false;
+        }
+        opens(ctx, w) || constructs::find(ctx, w).is_some()
+    }
+
+    fn missing_semi(&mut self, k: Tok, t: Tok) -> Halt {
+        let w = short(self.sc.bytes(k));
+        self.syntax(
+            format!("`{w}` is missing its `;` before this token"),
+            t.span(),
+        )
+    }
+
     /// Reads the tokens of a statement up to `;` into `self.args`; returns the `;`.
-    fn collect(&mut self, k: Tok) -> Result<Tok, Halt> {
+    fn collect(&mut self, k: Tok, ctx: &str, kw: &str) -> Result<Tok, Halt> {
         self.args.clear();
         loop {
             match self.next()? {
                 Some(t) if t.kind == Kind::Semi => return Ok(t),
+                Some(t) if self.starts_item(ctx, kw, t) => return Err(self.missing_semi(k, t)),
                 Some(t) => self.args.push(t),
                 None => return Err(self.unclosed(k)),
             }
@@ -271,10 +306,11 @@ impl<'a> Reader<'a> {
     }
 
     /// Skips the tokens of a statement up to `;`; returns the `;`.
-    fn skip_stmt(&mut self, k: Tok) -> Result<Tok, Halt> {
+    fn skip_stmt(&mut self, k: Tok, ctx: &str, kw: &str) -> Result<Tok, Halt> {
         loop {
             match self.next()? {
                 Some(t) if t.kind == Kind::Semi => return Ok(t),
+                Some(t) if self.starts_item(ctx, kw, t) => return Err(self.missing_semi(k, t)),
                 Some(_) => {}
                 None => return Err(self.unclosed(k)),
             }
@@ -310,9 +346,9 @@ impl<'a> Reader<'a> {
     }
 
     fn open(&mut self, ctx: &'static str, kw: &str, k: Tok) -> Flow {
-        let ignored = constructs::find(ctx, kw).is_some_and(|c| c.support == Support::Ignored);
-        if ignored {
-            self.tally.ignored(LEF0003, ctx, kw, k.span());
+        if let Some(row) = constructs::find(ctx, kw).filter(|c| c.support == Support::Ignored) {
+            self.tally
+                .ignored_with_note(LEF0003, ctx, kw, k.span(), row.note);
             return self.skip_block(kw, k);
         }
         let start = k.start;
@@ -1013,9 +1049,41 @@ END LIBRARY
             "MACRO m\n PIN a\n PORT\n LAYER l ;\n RECT MASK 1 0 0 1 1 ;\n END\n END a\nEND m\n";
         let err = read(src.as_bytes(), "t.lef").unwrap_err();
         assert_eq!(codes(&err), vec!["LEF0002"]);
+        assert!(err[0].message.contains("RECT MASK"), "{}", err[0].message);
         let src = "MACRO m\n OBS\n LAYER l ;\n POLYGON 0 0 1 0 1 1 ;\n END\nEND m\n";
         let err = read(src.as_bytes(), "t.lef").unwrap_err();
         assert_eq!(codes(&err), vec!["LEF0002"]);
+    }
+
+    #[test]
+    fn missing_semicolon_is_syntax_error() {
+        for (src, at) in [
+            ("MACRO m\n CLASS CORE\n ORIGIN 0 0 ;\nEND m\n", "ORIGIN"),
+            (
+                "MACRO m\n PIN a\n DIRECTION INPUT\n USE SIGNAL ;\n END a\nEND m\n",
+                "USE",
+            ),
+            ("MACRO m\n SITE unithd\n SIZE 1 BY 2 ;\nEND m\n", "SIZE"),
+            ("MACRO m\n FOREIGN x\n SIZE 1 BY 2 ;\nEND m\n", "SIZE"),
+            ("MACRO m\n FOO x\n SIZE 1 BY 2 ;\nEND m\n", "SIZE"),
+            ("MACRO m\n CLASS CORE\nEND m\n", "END"),
+        ] {
+            let err = read(src.as_bytes(), "t.lef").unwrap_err();
+            let syn: Vec<_> = err.iter().filter(|d| d.code == LEF0001).collect();
+            assert_eq!(syn.len(), 1, "{src}");
+            let (s, e) = span_of(syn[0]);
+            assert_eq!(&src[s as usize..e as usize], at, "{src}");
+        }
+    }
+
+    #[test]
+    fn ignored_warning_names_what_is_lost() {
+        let (_, diags) = read(b"MACRO m\n FOREIGN x ;\nEND m\n", "t.lef").unwrap();
+        assert!(
+            diags[0].message.contains("layout source"),
+            "{}",
+            diags[0].message
+        );
     }
 
     #[test]

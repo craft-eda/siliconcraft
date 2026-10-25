@@ -42,6 +42,7 @@ struct Entry {
     code: Code,
     first: Span,
     count: u64,
+    note: &'static str,
 }
 
 /// Folds repeated ignored or unknown constructs into one warning per (context, name).
@@ -59,6 +60,19 @@ impl Tally {
 
     /// Records one ignored or unknown construct.
     pub fn ignored(&mut self, code: Code, context: &str, name: &str, span: Span) {
+        self.ignored_with_note(code, context, name, span, "");
+    }
+
+    /// Like [`Tally::ignored`], with a note on what is lost. The first note of a pair is kept
+    /// and appended to the warning message.
+    pub fn ignored_with_note(
+        &mut self,
+        code: Code,
+        context: &str,
+        name: &str,
+        span: Span,
+        note: &'static str,
+    ) {
         self.entries
             .entry((context.to_owned(), name.to_owned()))
             .and_modify(|e| e.count += 1)
@@ -66,6 +80,7 @@ impl Tally {
                 code,
                 first: span,
                 count: 1,
+                note,
             });
     }
 
@@ -77,9 +92,14 @@ impl Tally {
         rows.sort_by_key(|(_, e)| (e.first.start, e.first.end));
         rows.into_iter()
             .map(|((context, name), e)| {
+                let tail = if e.note.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", e.note)
+                };
                 Diagnostic::warning(
                     e.code,
-                    format!("ignored `{name}` in `{context}` ({} times)", e.count),
+                    format!("ignored `{name}` in `{context}` ({} times){tail}", e.count),
                 )
                 .at(e.first.loc(file))
                 .with_payload(serde_json::json!({ "count": e.count }))
