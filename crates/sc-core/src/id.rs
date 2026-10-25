@@ -9,6 +9,19 @@ pub mod __private {
     pub use schemars;
     #[cfg(feature = "serde")]
     pub use serde;
+
+    /// Joins doc comment lines the way the schema derive does.
+    #[cfg(feature = "schemars")]
+    #[must_use]
+    pub fn doc_description(lines: &[&str]) -> String {
+        let mut out = String::new();
+        for line in lines {
+            let line = line.strip_prefix(' ').unwrap_or(line);
+            out.push_str(line.trim_end());
+            out.push('\n');
+        }
+        out.trim().to_owned()
+    }
 }
 
 /// Adds the `serde` impls to an ID when sc-core has the `serde` feature.
@@ -25,7 +38,12 @@ macro_rules! __define_id_serde {
             where
                 S: $crate::id::__private::serde::Serializer,
             {
-                $crate::id::__private::serde::Serialize::serialize(&self.0, serializer)
+                // Same call as the derive for a newtype struct.
+                $crate::id::__private::serde::Serializer::serialize_newtype_struct(
+                    serializer,
+                    stringify!($name),
+                    &self.0,
+                )
             }
         }
 
@@ -34,8 +52,45 @@ macro_rules! __define_id_serde {
             where
                 D: $crate::id::__private::serde::Deserializer<'de>,
             {
-                <u32 as $crate::id::__private::serde::Deserialize>::deserialize(deserializer)
-                    .map(Self)
+                use $crate::id::__private::serde::de::{Error, SeqAccess, Visitor};
+
+                struct IdVisitor;
+
+                impl<'de> Visitor<'de> for IdVisitor {
+                    type Value = $name;
+
+                    fn expecting(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                        f.write_str(concat!("tuple struct ", stringify!($name)))
+                    }
+
+                    fn visit_newtype_struct<D2>(
+                        self,
+                        deserializer: D2,
+                    ) -> ::core::result::Result<$name, D2::Error>
+                    where
+                        D2: $crate::id::__private::serde::Deserializer<'de>,
+                    {
+                        <u32 as $crate::id::__private::serde::Deserialize>::deserialize(
+                            deserializer,
+                        )
+                        .map($name)
+                    }
+
+                    fn visit_seq<A>(self, mut seq: A) -> ::core::result::Result<$name, A::Error>
+                    where
+                        A: SeqAccess<'de>,
+                    {
+                        match seq.next_element::<u32>()? {
+                            Some(v) => Ok($name(v)),
+                            None => Err(Error::invalid_length(
+                                0,
+                                &concat!("tuple struct ", stringify!($name), " with 1 element"),
+                            )),
+                        }
+                    }
+                }
+
+                deserializer.deserialize_newtype_struct(stringify!($name), IdVisitor)
             }
         }
     };
@@ -54,7 +109,7 @@ macro_rules! __define_id_serde {
 #[macro_export]
 #[cfg(feature = "schemars")]
 macro_rules! __define_id_schemars {
-    ($name:ident) => {
+    ($name:ident, [$(#[doc = $doc:literal])*]) => {
         impl $crate::id::__private::schemars::JsonSchema for $name {
             fn schema_name() -> ::std::borrow::Cow<'static, str> {
                 ::std::borrow::Cow::Borrowed(stringify!($name))
@@ -67,7 +122,14 @@ macro_rules! __define_id_schemars {
             fn json_schema(
                 generator: &mut $crate::id::__private::schemars::SchemaGenerator,
             ) -> $crate::id::__private::schemars::Schema {
-                <u32 as $crate::id::__private::schemars::JsonSchema>::json_schema(generator)
+                // Same output as the derive: the `u32` schema plus the doc comment.
+                let mut schema =
+                    <u32 as $crate::id::__private::schemars::JsonSchema>::json_schema(generator);
+                let doc = $crate::id::__private::doc_description(&[$($doc),*]);
+                if !doc.is_empty() {
+                    schema.insert("description".into(), doc.into());
+                }
+                schema
             }
         }
     };
@@ -78,10 +140,12 @@ macro_rules! __define_id_schemars {
 #[macro_export]
 #[cfg(not(feature = "schemars"))]
 macro_rules! __define_id_schemars {
-    ($name:ident) => {};
+    ($name:ident, [$(#[doc = $doc:literal])*]) => {};
 }
 
 /// Defines a typed `u32` ID with a display prefix, such as `inst#3`.
+///
+/// Attributes on the ID must be doc comments, which become the schema description.
 ///
 /// With the `serde` feature of sc-core the ID is serialized as its `u32`. With the
 /// `schemars` feature it also has a `JsonSchema`. This holds in any crate that uses the
@@ -96,14 +160,14 @@ macro_rules! __define_id_schemars {
 /// ```
 #[macro_export]
 macro_rules! define_id {
-    ($(#[$meta:meta])* $name:ident, $prefix:literal) => {
-        $(#[$meta])*
+    ($(#[doc = $doc:literal])* $name:ident, $prefix:literal) => {
+        $(#[doc = $doc])*
         #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
         #[repr(transparent)]
         pub struct $name(u32);
 
         $crate::__define_id_serde!($name);
-        $crate::__define_id_schemars!($name);
+        $crate::__define_id_schemars!($name, [$(#[doc = $doc])*]);
 
         impl $name {
             /// Wraps a raw index.

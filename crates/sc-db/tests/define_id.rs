@@ -1,10 +1,21 @@
 //! `define_id!` used outside sc-core. sc-db has no `serde` or `schemars` feature of its
-//! own, so the derives must come from the features of sc-core.
+//! own, so the impls must come from the features of sc-core.
+
+use serde_json::json;
 
 sc_core::define_id!(
     /// An ID defined outside sc-core.
+    ///
+    /// It has two doc lines.
     OutsideId, "outside"
 );
+
+#[derive(schemars::JsonSchema)]
+#[allow(dead_code)]
+struct Holder {
+    outside: OutsideId,
+    inside: sc_core::id::InstId,
+}
 
 #[test]
 fn id_round_trips_through_json() {
@@ -17,10 +28,64 @@ fn id_round_trips_through_json() {
 }
 
 #[test]
-fn id_has_a_schema() {
-    let schema = schemars::schema_for!(OutsideId);
-    let value = serde_json::to_value(&schema).unwrap();
-    assert_eq!(value["type"], "integer");
+fn sc_core_id_schema_is_golden() {
+    let schema = serde_json::to_value(schemars::schema_for!(sc_core::id::InstId)).unwrap();
+    assert_eq!(
+        schema,
+        json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "InstId",
+            "description": "Identifies an instance.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+        })
+    );
+}
+
+#[test]
+fn outside_id_schema_has_its_description() {
+    let schema = serde_json::to_value(schemars::schema_for!(OutsideId)).unwrap();
+    assert_eq!(
+        schema,
+        json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "OutsideId",
+            "description": "An ID defined outside sc-core.\n\nIt has two doc lines.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+        })
+    );
+}
+
+#[test]
+fn ids_in_a_containing_schema_keep_descriptions() {
+    let schema = serde_json::to_value(schemars::schema_for!(Holder)).unwrap();
+    assert_eq!(
+        schema["properties"],
+        json!({
+            "outside": { "$ref": "#/$defs/OutsideId" },
+            "inside": { "$ref": "#/$defs/InstId" }
+        })
+    );
+    assert_eq!(
+        schema["$defs"],
+        json!({
+            "OutsideId": {
+                "description": "An ID defined outside sc-core.\n\nIt has two doc lines.",
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+            },
+            "InstId": {
+                "description": "Identifies an instance.",
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+            }
+        })
+    );
 }
 
 #[test]
@@ -28,8 +93,4 @@ fn id_matches_an_sc_core_id() {
     let outside = serde_json::to_value(OutsideId::new(7)).unwrap();
     let inside = serde_json::to_value(sc_core::id::InstId::new(7)).unwrap();
     assert_eq!(outside, inside);
-    assert_eq!(
-        serde_json::to_value(schemars::schema_for!(OutsideId)).unwrap()["type"],
-        serde_json::to_value(schemars::schema_for!(sc_core::id::InstId)).unwrap()["type"],
-    );
 }
