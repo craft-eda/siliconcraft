@@ -308,6 +308,19 @@ fn check_fit(f: &Fit, field: &str) -> Result<(), LibraryError> {
     if f.gain_lo > f.gain_hi {
         return Err(invalid(format!("{field}.gain_lo is above gain_hi")));
     }
+    if f.slew_lo_ps < 0.0 {
+        return Err(invalid(format!("{field}.slew_lo_ps is negative")));
+    }
+    if f.log_term && f.slew_lo_ps <= 0.0 {
+        return Err(invalid(format!(
+            "{field}: a log term needs slew_lo_ps above 0"
+        )));
+    }
+    if f.slew_hi_ps <= 0.0 && (f.c != 0.0 || f.e_ps != 0.0) {
+        return Err(invalid(format!(
+            "{field}: a fit without a slew axis has slew terms"
+        )));
+    }
     Ok(())
 }
 
@@ -734,7 +747,7 @@ mod tests {
             ],
             obstructions: vec![],
             seq: None,
-            arcs: vec![Arc {
+            arcs: vec![TimingArc {
                 from: 0,
                 to: 1,
                 kind: ArcKind::Combinational,
@@ -1001,6 +1014,23 @@ mod tests {
             }),
             ("fit slew range", |l| {
                 l.masters[0].arcs[0].fit.as_mut().unwrap().fall.slew_lo_ps = 99.0;
+            }),
+            ("log term with slew_lo 0", |l| {
+                let f = &mut l.masters[0].arcs[0].fit.as_mut().unwrap().rise;
+                f.slew_lo_ps = 0.0;
+            }),
+            ("slew terms without a slew axis", |l| {
+                let f = &mut l.masters[0].arcs[0].fit.as_mut().unwrap().rise;
+                f.log_term = false;
+                f.e_ps = 0.0;
+                f.slew_lo_ps = 0.0;
+                f.slew_hi_ps = 0.0;
+            }),
+            ("negative slew_lo", |l| {
+                let f = &mut l.masters[0].arcs[0].fit.as_mut().unwrap().rise;
+                f.log_term = false;
+                f.e_ps = 0.0;
+                f.slew_lo_ps = -1.0;
             }),
             ("e without log term", |l| {
                 let f = &mut l.masters[0].arcs[0].fit.as_mut().unwrap().rise;

@@ -56,8 +56,8 @@
 
 use sc_api::diag::Diagnostic;
 use sc_db::library::{
-    Arc, ArcKind, Fit, FittedDelay, FnVar, Function, Library, Master, PinDirection, PinUse,
-    RefSlew, RefSlewSource, SlewFit, Table, TableVar,
+    ArcKind, Fit, FittedDelay, FnVar, Function, Library, Master, PinDirection, PinUse, RefSlew,
+    RefSlewSource, SlewFit, Table, TableVar, TimingArc,
 };
 
 use crate::codes::{
@@ -593,7 +593,7 @@ fn is_fitted_kind(k: ArcKind) -> bool {
 }
 
 /// Whether `arc` has the tables a delay fit needs.
-fn has_delay_tables(arc: &Arc) -> bool {
+fn has_delay_tables(arc: &TimingArc) -> bool {
     is_fitted_kind(arc.kind) && arc.tables.cell_rise.is_some() && arc.tables.cell_fall.is_some()
 }
 
@@ -951,7 +951,7 @@ fn fit_edge(
 /// Fits one arc. `None` for the no-fit outcomes in the module comment; each reports why,
 /// except an arc kind that is never fitted.
 fn fit_arc(
-    arc: &Arc,
+    arc: &TimingArc,
     c_in_ff: f64,
     su: &Setup<'_>,
     name: &Name<'_>,
@@ -1134,8 +1134,8 @@ mod tests {
         (x - y).abs() <= 1e-9 * y.abs().max(1.0)
     }
 
-    fn arc_with(rise: Table, fall: Table) -> Arc {
-        Arc {
+    fn arc_with(rise: Table, fall: Table) -> TimingArc {
+        TimingArc {
             from: 0,
             to: 1,
             kind: ArcKind::Combinational,
@@ -1150,7 +1150,11 @@ mod tests {
         }
     }
 
-    fn run_with(arc: &Arc, c_in: f64, knobs: &FitKnobs) -> (Option<FittedDelay>, Vec<Diagnostic>) {
+    fn run_with(
+        arc: &TimingArc,
+        c_in: f64,
+        knobs: &FitKnobs,
+    ) -> (Option<FittedDelay>, Vec<Diagnostic>) {
         let mut ctx = Ctx::new();
         let name = Name {
             cell: "c",
@@ -1165,7 +1169,7 @@ mod tests {
         (f, ctx.finish())
     }
 
-    fn run(arc: &Arc, c_in: f64) -> (Option<FittedDelay>, Vec<Diagnostic>) {
+    fn run(arc: &TimingArc, c_in: f64) -> (Option<FittedDelay>, Vec<Diagnostic>) {
         run_with(arc, c_in, &FitKnobs::default())
     }
 

@@ -201,7 +201,7 @@ pub struct Master {
     /// Sequential behaviour. `None` for combinational and physical cells.
     pub seq: Option<Sequential>,
     /// Timing arcs between pins.
-    pub arcs: Vec<Arc>,
+    pub arcs: Vec<TimingArc>,
     /// The family this cell belongs to. `None` if it has no logic function family.
     pub family: Option<FamilyId>,
     /// The footprint class of this cell.
@@ -364,7 +364,7 @@ pub enum SeqKind {
 
 /// A timing arc between two pins of a master.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
-pub struct Arc {
+pub struct TimingArc {
     /// Index of the related (source) pin.
     pub from: u16,
     /// Index of the constrained (destination) pin.
@@ -543,40 +543,61 @@ pub struct Line {
 }
 
 impl Fit {
-    /// The delay in ps at gain `h` and input slew `s_ps`. `s_ps` must be positive when
-    /// `log_term` is set. The logarithm is `libm::log`, the same function the fit uses.
+    /// The delay in ps at gain `h` and input slew `s_ps`.
+    ///
+    /// `s_ps` is the slew of the input transition that causes this output edge. For a
+    /// negative-unate arc the rising output (`rise`) is caused by a falling input, so its
+    /// slew is the input fall slew.
+    ///
+    /// The slew is clipped to `[slew_lo_ps, slew_hi_ps]`, the same clipping the fit samples
+    /// use, so the result is always finite for finite `h`, whatever `s_ps` is. The gain is
+    /// not clipped. A caller that must report out-of-range queries calls [`Fit::in_range`]
+    /// first. The logarithm is `libm::log`, the same function the fit uses.
     #[must_use]
     pub fn delay_ps(&self, h: f64, s_ps: f64) -> f64 {
-        self.a_ps + self.b_ps * h + self.c * s_ps + self.e_ps * self.ln_term(s_ps)
+        self.a_ps + self.b_ps * h + self.plane_in_slew(s_ps)
     }
 
     /// The line in gain at a fixed input slew: `p = a + c*s + e*ln(s)` and `g = b`.
+    ///
+    /// `s_ps` means what it means in [`Fit::delay_ps`] and is clipped the same way.
     #[must_use]
     pub fn at_slew(&self, s_ps: f64) -> Line {
         Line {
-            p_ps: self.a_ps + self.c * s_ps + self.e_ps * self.ln_term(s_ps),
+            p_ps: self.a_ps + self.plane_in_slew(s_ps),
             g_ps: self.b_ps,
         }
     }
 
-    fn ln_term(&self, s_ps: f64) -> f64 {
-        if self.log_term {
-            debug_assert!(s_ps > 0.0, "ln of a slew that is not positive");
-            libm::log(s_ps)
+    /// `c*s + e*ln(s)` at the clipped slew.
+    fn plane_in_slew(&self, s_ps: f64) -> f64 {
+        // `max` and `min` return the bound for a NaN input, so the slew is always a number.
+        let s = s_ps.max(self.slew_lo_ps).min(self.slew_hi_ps);
+        let ln = if self.log_term {
+            // `Library::validate` rejects a log term with `slew_lo_ps <= 0`.
+            debug_assert!(s > 0.0, "ln of a slew that is not positive");
+            libm::log(s)
         } else {
             0.0
-        }
+        };
+        self.c * s + self.e_ps * ln
     }
 
-    /// Whether `(h, s_ps)` lies in the sampled range. A fit with `c = 0` and `e_ps = 0` does
-    /// not depend on the slew, so only the gain is checked. Always false for a synthetic fit
-    /// (`samples == 0`), which has no sampled range.
+    /// Whether the fit has a slew axis: the arc's delay table had one, so `[slew_lo_ps,
+    /// slew_hi_ps]` is not the stored `[0, 0]`.
+    #[must_use]
+    pub fn has_slew_axis(&self) -> bool {
+        self.slew_hi_ps > 0.0
+    }
+
+    /// Whether `(h, s_ps)` lies in the sampled range. The slew is checked whenever the fit
+    /// has a slew axis, even if all samples clipped to one slew or the fitted slew terms are
+    /// zero. Always false for a synthetic fit (`samples == 0`), which has no sampled range.
     #[must_use]
     pub fn in_range(&self, h: f64, s_ps: f64) -> bool {
         self.samples > 0
             && (self.gain_lo..=self.gain_hi).contains(&h)
-            && ((self.c == 0.0 && self.e_ps == 0.0)
-                || (self.slew_lo_ps..=self.slew_hi_ps).contains(&s_ps))
+            && (!self.has_slew_axis() || (self.slew_lo_ps..=self.slew_hi_ps).contains(&s_ps))
     }
 }
 
@@ -667,16 +688,60 @@ mod tests {
             ..fit()
         };
         assert!(!synthetic.in_range(1.0, 0.0));
-        // A slew-independent fit with samples checks the gain only.
+        // No slew axis (stored range [0, 0]): the gain is checked, the slew is not.
         let flat = Fit {
             samples: 16,
-            gain_lo: 0.5,
-            gain_hi: 4.25,
             ..synthetic.clone()
         };
+        assert!(!flat.has_slew_axis());
         assert!(flat.in_range(1.0, 12345.0) && !flat.in_range(5.0, 1.0));
         // No log term: slew 0 is fine.
         assert!((synthetic.delay_ps(2.0, 0.0) - 16.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn in_range_checks_the_slew_when_all_samples_clip_to_one_slew() {
+        // Every sample clipped to 50 ps, so the slew terms are zero but the axis exists.
+        let one = Fit {
+            c: 0.0,
+            e_ps: 0.0,
+            log_term: false,
+            slew_lo_ps: 50.0,
+            slew_hi_ps: 50.0,
+            ..fit()
+        };
+        assert!(one.has_slew_axis());
+        assert!(one.in_range(1.0, 50.0));
+        assert!(!one.in_range(1.0, 49.0) && !one.in_range(1.0, 51.0));
+    }
+
+    #[test]
+    fn delay_at_zero_slew_is_finite() {
+        let f = fit();
+        let d = f.delay_ps(2.0, 0.0);
+        assert!(d.is_finite());
+        assert_eq!(d.to_bits(), f.delay_ps(2.0, 20.0).to_bits());
+        assert!(f.at_slew(0.0).p_ps.is_finite());
+        assert!(f.delay_ps(2.0, f64::NAN).is_finite());
+        assert!(f.delay_ps(2.0, f64::NEG_INFINITY).is_finite());
+    }
+
+    #[test]
+    fn slew_is_clipped_to_the_sampled_range() {
+        let f = fit();
+        for h in [0.5, 2.0] {
+            assert_eq!(f.delay_ps(h, 1.0).to_bits(), f.delay_ps(h, 20.0).to_bits());
+            assert_eq!(
+                f.delay_ps(h, 9000.0).to_bits(),
+                f.delay_ps(h, 500.0).to_bits()
+            );
+        }
+        let (lo, hi) = (f.at_slew(0.5), f.at_slew(20.0));
+        assert_eq!(lo.p_ps.to_bits(), hi.p_ps.to_bits());
+        assert_eq!(
+            f.at_slew(1e9).p_ps.to_bits(),
+            f.at_slew(500.0).p_ps.to_bits()
+        );
     }
 
     #[test]

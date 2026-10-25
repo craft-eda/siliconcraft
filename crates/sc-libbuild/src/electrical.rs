@@ -8,8 +8,8 @@ use std::collections::{HashMap, HashSet};
 
 use sc_api::diag::Diagnostic;
 use sc_db::library::{
-    Arc, ArcKind, FnVar, Function, Master, MasterPin, Nldm, PinDirection, PinUse, Sense, SeqKind,
-    Sequential, Table, TableVar,
+    ArcKind, FnVar, Function, Master, MasterPin, Nldm, PinDirection, PinUse, Sense, SeqKind,
+    Sequential, Table, TableVar, TimingArc,
 };
 use sc_io::liberty::{Cell, Library, Pin, SeqKind as LibSeqKind, TableKind, Timing};
 use sc_io::liberty::{Table as LibTable, Template, expr};
@@ -33,7 +33,7 @@ struct Env<'a> {
 /// Fills the electrical fields of `masters` from the cells of `lib`.
 ///
 /// Sets, per master: `area_um2`, `dont_use`, `liberty_footprint`, pin direction, use,
-/// capacitances, limits and functions, `seq` and the timing arcs (one [`Arc`] per timing group
+/// capacitances, limits and functions, `seq` and the timing arcs (one [`TimingArc`] per timing group
 /// and related pin). `masters` must be sorted by name. A Liberty cell without a master, or a
 /// repeated cell, is skipped: the merge step reports both. A pin repeated inside a cell is
 /// `LB0005`.
@@ -564,7 +564,7 @@ fn arcs(
         };
         let sense =
             explicit.unwrap_or_else(|| derived_sense(env, t, kind, function.as_ref(), from, ctx));
-        m.arcs.push(Arc {
+        m.arcs.push(TimingArc {
             from,
             to,
             kind,

@@ -8,8 +8,8 @@ pub use format::{
     write_file,
 };
 pub use model::{
-    Aig, Arc, ArcKind, DelayKind, Direction, Family, Fit, FittedDelay, FnVar, Footprint, Function,
+    Aig, ArcKind, DelayKind, Direction, Family, Fit, FittedDelay, FnVar, Footprint, Function,
     InputDigest, InputRole, Layer, LayerKind, Library, Line, Master, MasterClass, MasterPin, Nldm,
     PinDirection, PinUse, RefSlew, RefSlewSource, Sense, SeqKind, Sequential, Shape, Site,
-    SiteClass, SlewFit, Symmetry, Table, TableVar,
+    SiteClass, SlewFit, Symmetry, Table, TableVar, TimingArc,
 };

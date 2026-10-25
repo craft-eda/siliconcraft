@@ -96,10 +96,16 @@ fit (note `LB0035`). Too few distinct sampled slews drop the slew terms or the l
 
 Queries on `Fit`:
 
-- `delay_ps(h, s)` is the plane.
-- `at_slew(s)` is the line `p + g*h` with `p = a + c*s + e*ln(s)` and `g = b`, for sizing loops.
-- `in_range(h, s)` tells whether the point is inside the sampled gains and slews. It is
-  false for a synthetic arc, which has `samples = 0`.
+- `delay_ps(h, s)` is the plane. `s` is clipped to `[slew_lo_ps, slew_hi_ps]`, the same
+  clipping the samples use, so the result is finite for any `s`, including 0. The gain is not
+  clipped. `s` is the slew of the input transition that causes this output edge: for a
+  negative-unate arc, `rise` is indexed by the input fall slew.
+- `at_slew(s)` is the line `p + g*h` with `p = a + c*s + e*ln(s)` and `g = b`, for sizing
+  loops. It clips `s` the same way.
+- `in_range(h, s)` tells whether the point is inside the sampled gains and slews. Callers use
+  it to report queries that the fit extrapolates (clipped slew or gain outside the samples).
+  The slew is checked whenever the fit has a slew axis (`slew_hi_ps > 0`), even when all
+  samples clipped to one slew. It is false for a synthetic arc, which has `samples = 0`.
 - `SlewFit::slew_ps(h)` is the output slew line.
 
 A library whose delay tables all lack a slew axis has no reference slew (`ref_slew` is
@@ -110,4 +116,5 @@ A synthetic library has unit-delay arcs with `c = 0`, `e = 0`, no log term, `sam
 slew range `[0, 0]` and the output slew `f = g = 0`. Its `ref_slew` is `None`.
 
 `validate` checks that every fit value is finite, `rms_ps >= 0`, `max_ps >= rms_ps`,
-`slew_lo_ps <= slew_hi_ps`, `gain_lo <= gain_hi` and `e_ps == 0` without a log term.
+`0 <= slew_lo_ps <= slew_hi_ps`, `gain_lo <= gain_hi`, `e_ps == 0` without a log term, that a
+log term has `slew_lo_ps > 0`, and that a fit with the slew range `[0, 0]` has `c = e = 0`.

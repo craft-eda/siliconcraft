@@ -11,9 +11,9 @@ use sc_core::id::{FootprintId, LayerId};
 use sc_core::units::DbuPerMicron;
 use sc_db::library::format::{self, Meta};
 use sc_db::library::model::{
-    Arc, ArcKind, DelayKind, Direction, Fit, FittedDelay, InputDigest, InputRole, Layer, LayerKind,
+    ArcKind, DelayKind, Direction, Fit, FittedDelay, InputDigest, InputRole, Layer, LayerKind,
     Library, Master, MasterClass, MasterPin, Nldm, PinDirection, PinUse, Sense, Shape, Site,
-    SiteClass, SlewFit, Symmetry,
+    SiteClass, SlewFit, Symmetry, TimingArc,
 };
 
 use crate::build::{Built, SourceFile};
@@ -178,7 +178,7 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, knobs: &SyntheticKnobs, ctx: &
                 g_ps: 0.0,
                 rms_ps: 0.0,
             };
-            arcs.push(Arc {
+            arcs.push(TimingArc {
                 from: i,
                 to: j,
                 kind: ArcKind::Combinational,
