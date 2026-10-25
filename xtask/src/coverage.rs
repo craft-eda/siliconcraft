@@ -77,9 +77,9 @@ fn text(name: &str, entries: usize, r: &Report) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{name}: {entries} inventory entries, {} of them extra rows, {} with an unchecked context",
+        "{name}: {entries} inventory entries, {} of them extra rows, {} with a context not shown in the reference",
         r.extra.total(),
-        r.unchecked
+        r.not_shown
     );
     let line = |out: &mut String, label: &str, c: &Counts| {
         let _ = writeln!(
@@ -114,7 +114,7 @@ and every row has an inventory entry; CI checks both. That shows the table and t
 agree. Every context was checked against the syntax lists of the reference. {} entries have a \
 context that the reference does not show, and their note column says so.\n",
         r.extra.total(),
-        r.unchecked
+        r.not_shown
     );
     out.push_str("| | Supported | Ignored (note) | Error | Total |\n|---|---|---|---|---|\n");
     let _ = writeln!(out, "| All | {} |", counts_cells(&r.total));

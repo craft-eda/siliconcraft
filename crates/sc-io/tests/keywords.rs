@@ -27,7 +27,7 @@ fn liberty_inventory_and_table_match() {
         "Liberty",
         sc_io::liberty::CONSTRUCTS,
         sc_io::liberty::INVENTORY,
-        950,
+        980,
     );
 }
 

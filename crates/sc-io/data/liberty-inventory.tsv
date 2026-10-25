@@ -3,7 +3,7 @@
 # context: the enclosing group in the names of the construct table (sc_io::liberty::CONSTRUCTS). The groups cell_rise, cell_fall, rise_transition, fall_transition, rise_constraint and fall_constraint share the context `table` for their index_N and values attributes.
 # version: 2017.06, or `extra` for a row the table keeps on purpose.
 # reference: RM = Reference Manual 2017.06, UG1 = User Guide Volume 1 2017.06, then printed page and section.
-# note: a note that starts with `context` is counted as an unchecked context. `context not in reference` means the reference does not show the construct in that group.
+# note: a note that starts with `context` is counted as a context not shown in the reference. `context not in reference` means the reference does not show the construct in that group.
 name	context	version	reference	note
 bus_naming_style	library	2017.06	RM 1-6, bus_naming_style Simple Attribute	
 comment	library	2017.06	RM 1-7, comment Simple Attribute	
@@ -992,3 +992,11 @@ signal_type	test_cell.pin	2017.06	RM 2-120, signal_type Attribute
 test_output_only	test_cell.pin	2017.06	RM 2-120, test_output_only Attribute	
 variable_1	critical_area_lut_template	2017.06	RM 1-9, critical_area_lut_template Group	
 index_1	critical_area_lut_template	2017.06	RM 1-9, critical_area_lut_template Group	
+ground_input_voltage_range	pin	2017.06	UG1 9-57, ground_input_voltage_range Attribute (pin level)	
+ground_output_voltage_range	pin	2017.06	UG1 9-57, ground_output_voltage_range Attribute (pin level)	
+va_values	va_rise_constraint	2017.06	UG1 11-18, va_values Attribute	
+va_values	va_fall_constraint	2017.06	UG1 11-18, va_values Attribute	
+va_values	va_receiver_capacitance1_rise	2017.06	UG1 11-13, va_values Attribute	
+va_values	va_receiver_capacitance1_fall	2017.06	UG1 11-13, va_values Attribute	
+va_values	va_receiver_capacitance2_rise	2017.06	UG1 11-13, va_values Attribute	
+va_values	va_receiver_capacitance2_fall	2017.06	UG1 11-13, va_values Attribute	

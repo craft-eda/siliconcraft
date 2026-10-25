@@ -332,13 +332,14 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "ocv_mean_shift_retain_fall_slew", "ocv_skewness_cell_rise", "ocv_skewness_cell_fall",
         "ocv_skewness_rise_transition", "ocv_skewness_fall_transition",
         "ocv_skewness_rise_constraint", "ocv_skewness_fall_constraint", "timing_based_variation");
-    Ignored("timing", "pin attribute lost"; "retaining_fall", "retaining_rise", "rise_propagation");
+    Ignored("timing", "timing table lost"; "retaining_fall", "retaining_rise", "rise_propagation");
     Ignored("timing", "threshold setting lost"; "retain_fall_slew", "retain_rise_slew");
     Ignored("fall_propagation", "data of a dropped group lost"; "index_1", "index_2", "index_3",
         "values");
     Ignored("table", "table attribute lost"; "intermediate_values");
     Ignored("pin", "variation data lost"; "pin_based_variation");
-    Ignored("pin", "data of a dropped group lost"; "min_transition");
+    Ignored("pin", "pin attribute lost"; "min_transition", "ground_input_voltage_range",
+        "ground_output_voltage_range");
     Ignored("pin", "power pin attribute lost"; "input_signal_level_low", "input_signal_level_high");
     Ignored("ocv_sigma_cell_fall", "variation data lost"; "sigma_type");
     Ignored("ocv_sigma_fall_transition", "variation data lost"; "sigma_type");
@@ -362,7 +363,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "index_1", "index_2");
     Ignored("cell", "variation data lost"; "ocv_derate", "ocv_arc_depth", "ocv_derate_group",
         "ocv_derate_distance_group");
-    Ignored("cell", "data of a dropped group lost"; "is_differential_level_shifter");
+    Ignored("cell", "cell attribute lost"; "is_differential_level_shifter");
     Ignored("ocv_derate_factors", "data of a dropped group lost"; "rf_type", "path_type",
         "index_1", "index_2", "values");
     Ignored("ocv_derate_factors", "variation data lost"; "derate_type");
@@ -431,6 +432,12 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "receiver_capacitance_fall", "receiver_capacitance_rise");
     Ignored("va_compact_ccs_rise", "data of a dropped group lost"; "va_values");
     Ignored("va_compact_ccs_fall", "data of a dropped group lost"; "va_values");
+    Ignored("va_rise_constraint", "data of a dropped group lost"; "va_values");
+    Ignored("va_fall_constraint", "data of a dropped group lost"; "va_values");
+    Ignored("va_receiver_capacitance1_rise", "data of a dropped group lost"; "va_values");
+    Ignored("va_receiver_capacitance1_fall", "data of a dropped group lost"; "va_values");
+    Ignored("va_receiver_capacitance2_rise", "data of a dropped group lost"; "va_values");
+    Ignored("va_receiver_capacitance2_fall", "data of a dropped group lost"; "va_values");
 };
 
 /// Finds the row for `name` inside `context`, honouring `prefix*` rows.

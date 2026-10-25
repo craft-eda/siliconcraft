@@ -3,7 +3,7 @@
 # context: the enclosing block in the names of the construct table (sc_io::lef::CONSTRUCTS); `top` is the file level.
 # version: the document that lists it (5.7, 5.8 or 6.0), or `extra` for a row the table keeps on purpose.
 # reference: document, printed page and section. 5.7, 5.8 and 6.0 are the LEF/DEF Language Reference 5.7 (Cadence, November 2009), 5.8 (Si2, March 2020) and 6.0 (Si2, April 2023). Removals of 6.0 cite the 6.0 What's New document, where the Language Reference has no text. A parser only entry cites the Si2 5.8 parser grammar (lef.y).
-# note: `parser only` = in the 5.8 parser but not in the 5.7, 5.8 or 6.0 reference text. A note that starts with `context` is counted as an unchecked context: `context not in reference` = the reference does not show the construct in that context. `renamed from`, `new in` and `removed in` give the change of 6.0.
+# note: `parser only` = in the 5.8 parser but not in the 5.7, 5.8 or 6.0 reference text. A note that starts with `context` is counted as a context not shown in the reference: `context not in reference` = the reference does not show the construct in that context. `renamed from`, `new in` and `removed in` give the change of 6.0.
 # END terminators and value keywords (such as NWELL or INPUT) are not listed.
 name	context	version	reference	note
 VERSION	top	5.7	LEF/DEF 5.7 p214, Version	
@@ -35,7 +35,7 @@ SPACING	top	5.8	Si2 parser 5.8, lef.y rule end_spacing, layer_arraySpacing_array
 NOWIREEXTENSIONATPIN	top	5.8	Si2 parser 5.8, lef.y rule wireextension	context not in reference, parser only
 &DEFINE	top	5.8	Si2 parser 5.8, lef.y rule def_statement	context not in reference, parser only
 &DEFINEB	top	5.8	Si2 parser 5.8, lef.y rule def_statement	context not in reference, parser only
-&DEFINES	top	5.7	LEF/DEF 5.7 p233, Error Checking (chapter 3)	
+&DEFINES	top	5.8	Si2 parser 5.8, lef.y rule def_statement	context not in reference, parser only
 ARRAY	top	5.8	Si2 parser 5.8, lef.y rule start_array	context not in reference, parser only
 IRDROP	top	5.8	Si2 parser 5.8, lef.y rule end_irdrop, start_irdrop	context not in reference, parser only
 NOISETABLE	top	5.8	Si2 parser 5.8, lef.y rule end_noisetable, noisetable	context not in reference, parser only

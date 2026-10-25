@@ -157,7 +157,7 @@ pub struct Report {
     pub extra: Counts,
     /// The entries whose note starts with `context`: the reference does not show the
     /// construct in that context.
-    pub unchecked: usize,
+    pub not_shown: usize,
     /// Entries by class, per context, in the order of the table.
     pub by_context: Vec<(String, Counts)>,
     /// Entries by class, per version, sorted by version.
@@ -211,7 +211,7 @@ pub fn report(table: &[Construct], items: &[Item<'_>]) -> Report {
         }
         r.total.add(row.support);
         if item.note.starts_with("context") {
-            r.unchecked += 1;
+            r.not_shown += 1;
         }
         if item.version == EXTRA {
             r.extra.add(row.support);
@@ -454,10 +454,10 @@ mod tests {
     }
 
     #[test]
-    fn report_counts_unchecked_contexts() {
+    fn report_counts_contexts_not_shown() {
         let text = "area\tcell\t1\tp\tcontext not in reference\nold\tcell\t1\tp\t\n";
         let r = report(&TABLE, &parse_inventory(text).unwrap());
-        assert_eq!(r.unchecked, 1);
+        assert_eq!(r.not_shown, 1);
     }
 
     #[test]
