@@ -154,7 +154,8 @@ pub struct KnobDef {
 
 impl KnobDef {
     /// Checks `v` against the knob type and returns it coerced to that type
-    /// (an `Int` becomes a `Float` for a float knob, nothing else converts).
+    /// (an `Int` becomes a `Float` for a float knob if exact, `-0.0` becomes
+    /// `0.0`, nothing else converts). Non-finite floats are always rejected.
     ///
     /// # Errors
     /// Returns `API0004` naming the knob, the expected type and the range or
@@ -165,12 +166,14 @@ impl KnobDef {
             (KnobType::Int { min, max }, KnobValue::Int(i)) if (min..=max).contains(&i) => {
                 Some(v.clone())
             }
-            (KnobType::Float { min, max }, KnobValue::Float(f)) if (min..=max).contains(&f) => {
-                Some(v.clone())
+            (KnobType::Float { min, max }, KnobValue::Float(f))
+                if f.is_finite() && (min..=max).contains(&f) =>
+            {
+                // `-0.0` and `0.0` hash differently, so store one form.
+                Some(KnobValue::Float(if *f == 0.0 { 0.0 } else { *f }))
             }
-            (KnobType::Float { min, max }, KnobValue::Int(i)) => {
-                // Exact for |i| < 2^53; larger values round, and the range
-                // check still bounds the result.
+            (KnobType::Float { min, max }, KnobValue::Int(i)) if i.unsigned_abs() <= 1 << 53 => {
+                // Exact for |i| <= 2^53.
                 #[allow(clippy::cast_precision_loss)]
                 let f = *i as f64;
                 (*min..=*max).contains(&f).then_some(KnobValue::Float(f))
@@ -249,7 +252,7 @@ impl KnobValues {
     }
 }
 
-/// A typed set of knobs, usually made by the `knobs!` macro.
+/// A typed set of knobs.
 pub trait Knobs: Sized {
     /// The definitions of all knobs of this set.
     fn defs() -> Vec<KnobDef>;
@@ -302,6 +305,39 @@ mod tests {
         );
         assert_eq!(code(d.check(&KnobValue::Float(1.5))), Code::new("API0004"));
         assert_eq!(code(d.check(&KnobValue::Int(2))), Code::new("API0004"));
+    }
+
+    #[test]
+    fn float_check_exact_and_finite() {
+        let d = def(
+            KnobType::Float {
+                min: f64::MIN,
+                max: f64::MAX,
+            },
+            KnobValue::Float(0.0),
+        );
+        let big = (1_i64 << 53) + 1;
+        assert_eq!(code(d.check(&KnobValue::Int(big))), Code::new("API0004"));
+        assert!(d.check(&KnobValue::Int(1 << 53)).is_ok());
+        let inf = def(
+            KnobType::Float {
+                min: f64::NEG_INFINITY,
+                max: f64::INFINITY,
+            },
+            KnobValue::Float(0.0),
+        );
+        assert_eq!(
+            code(inf.check(&KnobValue::Float(f64::INFINITY))),
+            Code::new("API0004")
+        );
+        assert_eq!(
+            code(inf.check(&KnobValue::Float(f64::NAN))),
+            Code::new("API0004")
+        );
+        let KnobValue::Float(z) = inf.check(&KnobValue::Float(-0.0)).unwrap() else {
+            panic!("not a float")
+        };
+        assert!(z.is_sign_positive());
     }
 
     #[test]
