@@ -119,7 +119,7 @@ fn install(p: &Paths) -> Result<()> {
                 "--replace",
             ],
             Some(&token),
-            Some(HOST_PATH),
+            &[("PATH", HOST_PATH)],
         )?;
     }
     if let Some(parent) = p.unit.parent() {
@@ -185,7 +185,7 @@ fn uninstall(p: &Paths) -> Result<()> {
             &format!("{}/config.sh", path_str(&p.dir)?),
             &["remove", "--token", &token],
             Some(&token),
-            Some(HOST_PATH),
+            &[("PATH", HOST_PATH)],
         )?;
     }
     if p.unit.exists() {
