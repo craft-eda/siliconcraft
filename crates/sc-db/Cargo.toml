@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 thiserror = "2.0.21"
 sc-core = { path = "../sc-core" }
+sc-api = { path = "../sc-api" }
 
 [dev-dependencies]
 proptest = "1.12.0"
