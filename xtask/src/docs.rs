@@ -7,6 +7,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Arg, Command, Subcommand};
+use sc_db::checkpoint::format::{
+    ALIGN, CHUNK_ROWS, FieldDoc, HEADER_FIELDS, HEADER_LEN, MANIFEST_FIELDS, SCHEMA_VERSION,
+    SECTION_FIELDS,
+};
+use sc_db::checkpoint::sections::SECTIONS;
 
 use crate::{cmd, labels};
 
@@ -73,6 +78,7 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
         ("glossary.md", glossary_page(&read("GLOSSARY.md")?)),
         ("commands.md", commands_page(cli)),
         ("labels.md", labels_page(&read(".github/labels.tsv")?)?),
+        ("checkpoint-format.md", checkpoint_page()),
     ];
     for (name, text) in pages {
         let path = out.join(name);
@@ -179,6 +185,69 @@ fn labels_page(text: &str) -> Result<String> {
     Ok(out)
 }
 
+/// The checkpoint format reference, rendered from the format tables in `sc-db`.
+fn checkpoint_page() -> String {
+    let mut out = header("Checkpoint format", "crates/sc-db/src/checkpoint");
+    let _ = write!(
+        out,
+        "Schema version: {SCHEMA_VERSION}\n\n\
+A checkpoint is one file: a {HEADER_LEN}-byte header, the section data, then the manifest. \
+All numbers are little-endian. Each section starts at a multiple of {ALIGN} bytes, so it can \
+be mapped and read in place. A section is split into chunks of {CHUNK_ROWS} elements, and \
+every chunk has its own blake3 hash.\n\n\
+Three hashes protect a file. The chunk hash covers the bytes of one chunk. The manifest hash, \
+stored in the header, covers the whole manifest, so it covers every chunk hash. The checkpoint \
+hash, stored first in the manifest, names the input of the step that made the file. It covers \
+the input checkpoint hash, the command and step path, the schema version and the semantic \
+knobs, but not the tool version.\n\n\
+The reader checks the header and the manifest when it opens a file. It checks each chunk \
+against its hash the first time the chunk is read. A bad byte gives an error that names the \
+section and the chunk.\n\n\
+A file that this session did not write is copied first, and the copy is mapped. Later changes \
+to the original cannot change what the session reads.\n\n\
+A checkpoint keeps IDs exactly as they are, with no compaction. It stores the full names \
+column and the high-water marks. It does not store absolute epochs, generation counters, undo \
+history or library tables.\n\n\
+A file with an older schema version is rejected with a hint to run `db.migrate`. A file with a \
+newer version is rejected.\n\n"
+    );
+    fields_table(&mut out, "Header", HEADER_FIELDS);
+    fields_table(&mut out, "Manifest", MANIFEST_FIELDS);
+    fields_table(&mut out, "Section entry", SECTION_FIELDS);
+    out.push_str(
+        "## Sections\n\nThe manifest lists these sections, sorted by name.\n\n\
+| Name | Element type | Size in bytes | Reason |\n|---|---|---|---|\n",
+    );
+    for s in SECTIONS {
+        let _ = writeln!(
+            out,
+            "| `{}` | `{}` | {} | {} |",
+            s.name,
+            escape(s.kind.name()),
+            s.kind.size(),
+            escape(s.doc)
+        );
+    }
+    out
+}
+
+fn fields_table(out: &mut String, title: &str, fields: &[FieldDoc]) {
+    let _ = write!(
+        out,
+        "## {title}\n\n| Name | Type | Description |\n|---|---|---|\n"
+    );
+    for f in fields {
+        let _ = writeln!(
+            out,
+            "| `{}` | `{}` | {} |",
+            f.name,
+            escape(f.ty),
+            escape(f.doc)
+        );
+    }
+    out.push('\n');
+}
+
 #[cfg(test)]
 mod tests {
     use clap::{CommandFactory, Parser};
@@ -255,5 +324,23 @@ mod tests {
     #[test]
     fn labels_page_rejects_bad_input() {
         assert!(labels_page("A-db\tzzz\tx\n").is_err());
+    }
+
+    #[test]
+    fn checkpoint_page_lists_every_section_and_field() {
+        let page = checkpoint_page();
+        assert!(page.starts_with("---\ntitle: Checkpoint format\n---\n"));
+        assert!(page.contains("Schema version: 1"));
+        for s in SECTIONS {
+            assert!(page.contains(&format!("`{}`", s.name)), "{}", s.name);
+        }
+        for f in HEADER_FIELDS
+            .iter()
+            .chain(MANIFEST_FIELDS)
+            .chain(SECTION_FIELDS)
+        {
+            assert!(page.contains(&format!("`{}`", f.name)), "{}", f.name);
+        }
+        assert!(page.contains("| `insts.master` | `[u32; 2]` | 8 |"));
     }
 }

@@ -867,6 +867,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "sc-db",
  "serde",
  "serde_json",
  "sha2",
