@@ -5,6 +5,7 @@ mod cache;
 mod ci;
 mod cmd;
 mod codes;
+mod coverage;
 mod docs;
 mod fuzz;
 mod labels;
@@ -27,6 +28,9 @@ struct Cli {
 enum Command {
     /// Run every CI check: format, lint, test, licences, layering, docs build.
     Ci,
+    /// Print the parser coverage per format. Fails if an inventory entry has no construct row
+    /// or a construct row has no inventory entry.
+    Coverage,
     /// Check crate dependencies against the layer table in `xtask/layers.toml`.
     Layers,
     /// Sync GitHub labels with `.github/labels.tsv`.
@@ -69,6 +73,7 @@ enum Command {
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Ci => ci::run(),
+        Command::Coverage => coverage::run(),
         Command::Layers => layers::check(&workspace_root()),
         Command::Labels { prune } => labels::sync(&workspace_root(), prune),
         Command::Fuzz { target, seconds } => fuzz::run(target, seconds),

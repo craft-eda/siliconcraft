@@ -12,9 +12,9 @@ use sc_db::checkpoint::format::{
     SCHEMA_VERSION, SECTION_FIELDS,
 };
 use sc_db::checkpoint::sections::SECTIONS;
-use sc_io::coverage::{Construct, Support};
+use sc_io::coverage::{Construct, Item, Support, report};
 
-use crate::{cmd, codes, labels};
+use crate::{cmd, codes, coverage, labels};
 
 #[derive(Subcommand, Clone, Copy, Default)]
 pub enum Action {
@@ -82,19 +82,19 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
         ("checkpoint-format.md", checkpoint_page()),
         (
             "liberty.md",
-            coverage_page(
+            format_page(
                 "Liberty coverage",
                 "sc_io::liberty::CONSTRUCTS",
-                sc_io::liberty::CONSTRUCTS,
-            ),
+                &coverage::FORMATS[0],
+            )?,
         ),
         (
             "lef.md",
-            coverage_page(
+            format_page(
                 "LEF coverage",
                 "sc_io::lef::CONSTRUCTS",
-                sc_io::lef::CONSTRUCTS,
-            ),
+                &coverage::FORMATS[1],
+            )?,
         ),
         ("sclib.md", sclib_page()),
         ("codes.md", codes_page()),
@@ -274,10 +274,22 @@ fn fields_table(out: &mut String, title: &str, fields: &[FieldDoc]) {
     out.push('\n');
 }
 
-/// A coverage page: one table per context, in table order.
-fn coverage_page(title: &str, source: &str, constructs: &[Construct]) -> String {
+/// A coverage page: the numbers, then one table per context in table order with the version and
+/// reference of the inventory entries.
+fn coverage_page(
+    title: &str,
+    source: &str,
+    constructs: &[Construct],
+    items: &[Item<'_>],
+) -> String {
     let mut out = header(title, source);
     out.push_str("An ignored construct gives one note with a count. An unknown construct gives one warning with a count.\n\n");
+    out.push_str("## Numbers\n\n");
+    out.push_str(&coverage::summary_markdown(
+        items.len(),
+        &report(constructs, items),
+    ));
+    out.push_str("## Constructs\n\n");
     let mut contexts: Vec<&str> = Vec::new();
     for c in constructs {
         if !contexts.contains(&c.context) {
@@ -285,19 +297,34 @@ fn coverage_page(title: &str, source: &str, constructs: &[Construct]) -> String 
         }
     }
     for ctx in contexts {
-        let _ = writeln!(out, "## {ctx}\n");
-        out.push_str("| Construct | Support | Note |\n|---|---|---|\n");
+        let _ = writeln!(out, "### {ctx}\n");
+        out.push_str(
+            "| Construct | Support | Note | Version | Reference |\n|---|---|---|---|---|\n",
+        );
         for c in constructs.iter().filter(|c| c.context == ctx) {
             let support = match c.support {
                 Support::Supported => "supported",
                 Support::Ignored => "ignored (note)",
                 Support::Error => "error",
             };
-            let _ = writeln!(out, "| `{}` | {support} | {} |", c.name, escape(c.note));
+            let (version, reference) = coverage::sources(constructs, items, c);
+            let _ = writeln!(
+                out,
+                "| `{}` | {support} | {} | {} | {} |",
+                c.name,
+                escape(c.note),
+                escape(&version),
+                escape(&reference)
+            );
         }
         out.push('\n');
     }
     out
+}
+
+/// The coverage page of a format.
+fn format_page(title: &str, source: &str, f: &coverage::Format) -> Result<String> {
+    Ok(coverage_page(title, source, f.table, &f.items()?))
 }
 
 /// The diagnostic code reference: one table per crate, from the registries.
@@ -629,11 +656,12 @@ mod tests {
                 note: "",
             },
         ];
-        let page = coverage_page("Demo coverage", "src", &table);
+        let page = coverage_page("Demo coverage", "src", &table, &[]);
         assert!(page.starts_with("---\ntitle: Demo coverage\n---\n"));
         assert!(page.contains("| `cell` | supported | a \\| b |"));
         assert!(page.contains("| `x` | ignored (note) |"));
         assert!(page.contains("| `y` | error |"));
+        assert!(page.contains("### By context"));
         assert!(page.contains("An ignored construct gives one note with a count."));
     }
 
@@ -692,9 +720,9 @@ mod tests {
                 note: "",
             },
         ];
-        let page = coverage_page("T", "src", &table);
-        let z = page.find("## zeta").unwrap_or(usize::MAX);
-        let a = page.find("## alpha").unwrap_or(0);
+        let page = coverage_page("T", "src", &table, &[]);
+        let z = page.find("### zeta").unwrap_or(usize::MAX);
+        let a = page.find("### alpha").unwrap_or(0);
         assert!(z < a);
         let zeta = &page[z..a];
         assert!(zeta.contains("| `a` | error |"));
