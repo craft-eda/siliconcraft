@@ -17,8 +17,8 @@ use sc_io::num::Num;
 use sc_io::{Span, Spanned};
 
 use crate::codes::{
-    LB0001, LB0005, LB0007, LB0008, LB0010, LB0015, LB0016, LB0017, LB0018, LB0020, LB0021, LB0022,
-    LB0023, LB0024, LB0025, LB0026,
+    LB0001, LB0005, LB0007, LB0008, LB0010, LB0015, LB0016, LB0017, LB0018, LB0019, LB0020, LB0021,
+    LB0022, LB0023, LB0024, LB0025, LB0026,
 };
 use crate::ctx::Ctx;
 use crate::function::{self, Unate};
@@ -74,9 +74,9 @@ fn cell_electrical(env: &Env<'_>, cell: &Cell, m: &mut Master, ctx: &mut Ctx) {
     m.area_um2 = cell.area.as_ref().map(|a| a.value);
     if cell.area.is_some() {
         ctx.fold(
-            LB0020,
+            LB0019,
             "area",
-            "Liberty area is taken as square microns",
+            "Liberty area has no unit; assuming square microns",
             Some(cell.span.loc(env.file)),
         );
     }
@@ -969,7 +969,7 @@ mod tests {
     fn area_is_reported_as_square_microns() {
         let cell = "cell (inv) { area : 1.5; pin (A) { direction : input; capacitance : 1; } pin (Y) { direction : output; } }";
         let (m, d) = run(NS_PF, cell, INV_LEF);
-        assert_eq!(codes(&d), ["LB0020"]);
+        assert_eq!(codes(&d), ["LB0019"]);
         assert!(d[0].message.contains("square microns"));
         assert_eq!(m[0].area_um2.unwrap().to_bits(), 1.5_f64.to_bits());
     }
