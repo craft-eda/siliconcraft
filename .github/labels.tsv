@@ -1,4 +1,4 @@
-# name	color	description — apply with: grep -v "^#" .github/labels.tsv | while IFS=$(printf "\t") read n c d; do gh label create "$n" --color "$c" --description "$d" --force </dev/null; done
+# name	color	description. Apply with: cargo xtask labels
 A-db	f7e101	Area: design database, snapshots, journal, checkpoints
 A-libbuild	f7e101	Area: lib build (Liberty/LEF to compiled library)
 A-io	f7e101	Area: readers and writers (Verilog, DEF, LEF, Liberty, SDC, Bookshelf)

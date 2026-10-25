@@ -1,0 +1,9 @@
+# Layer of every workspace crate (see AGENTS.md and docs). A crate may depend on crates
+# in lower layers, or on crates in its own layer listed under `same-layer`.
+# Crates not listed here (such as xtask) are tooling and are not checked.
+
+[layers]
+# "sc-core" = 0
+
+[same-layer]
+# "sc-io" = ["sc-db"]
