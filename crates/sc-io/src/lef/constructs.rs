@@ -108,6 +108,9 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("LAYER ARRAYSPACING", "part of a layer rule lost"; "LONGARRAY", "WIDTH",
         "CUTSPACING", "ARRAYCUTS");
     Ignored("PROPERTY", "layout rule in a property lost"; "LEF58_*", "LEF_CDN_*");
+    Ignored("PROPERTY", "removed in 6.0 (MACRO OBSSPACING); rule lost"; "LEF58_OBSSPACING");
+    Ignored("PROPERTY", "removed in 6.0 (LAYER MANUFACTURINGGRID); rule lost";
+        "LEF58_MANUFACTURINGGRID");
     Ignored("LAYER SPACINGTABLE", "part of a layer rule lost"; "PARALLELRUNLENGTH", "INFLUENCE",
         "TWOWIDTHS", "PRL");
     Ignored("MACRO DENSITY", "macro density lost"; "LAYER", "RECT");

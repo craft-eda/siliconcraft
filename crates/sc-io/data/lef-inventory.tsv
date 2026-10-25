@@ -225,7 +225,7 @@ PROPERTY	PIN	5.7	LEF/DEF 5.7 p193, Property Definitions / owning object
 TAPERRULE	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
 DIRECTION	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
 USE	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
-NETEXPR	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
+NETEXPR	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	removed in 6.0
 SUPPLYSENSITIVITY	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
 GROUNDSENSITIVITY	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
 MUSTJOIN	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
@@ -370,3 +370,20 @@ SKEW	TIMING	5.8	Si2 parser 5.8, lef.y rule two_pin_trigger	context not in refere
 PERIOD	TIMING	5.8	Si2 parser 5.8, lef.y rule one_pin_trigger	context not in reference, parser only
 MPWH	TIMING	5.8	Si2 parser 5.8, lef.y rule one_pin_trigger	context not in reference, parser only
 MPWL	TIMING	5.8	Si2 parser 5.8, lef.y rule one_pin_trigger	context not in reference, parser only
+LEF_CDN_CELLEDGESPACINGTABLE	PROPERTY	6.0	LEF/DEF 6.0 p16, Library	renamed from LEF58_CELLEDGESPACINGTABLE in 6.0
+LEF_CDN_LAYERMASKSHIFT	PROPERTY	6.0	LEF/DEF 6.0 p16, Library	renamed from LEF58_LAYERMASKSHIFT in 6.0
+LEF_CDN_OALAYERMAP	PROPERTY	6.0	LEF/DEF 6.0 p16, Library	renamed from LEF58_OALAYERMAP in 6.0
+LEF_CDN_EDGETYPE	PROPERTY	6.0	LEF/DEF 6.0 p19, Library	renamed from LEF58_EDGETYPE in 6.0
+LEF_CDN_MUSTJOINALLPORTS	PROPERTY	6.0	LEF/DEF 6.0 p64, Macro Pin Statement	renamed from LEF58_MUSTJOINALLPORTS in 6.0
+LEF_CDN_VIAINPINONLY	PROPERTY	6.0	LEF/DEF 6.0 p65, Macro Pin Statement	renamed from LEF58_VIAINPINONLY in 6.0
+LEF_CDN_TRIMMEDMETAL	PROPERTY	6.0	LEF/DEF 6.0 p320, Layer (Masterslice or Overlap)	renamed from LEF58_TRIMMEDMETAL in 6.0
+LEF_CDN_SPANLENGTHTABLE	PROPERTY	6.0	LEF/DEF 6.0 p333, Layer (Routing)	renamed from LEF58_SPANLENGTHTABLE in 6.0
+LEF_CDN_WIDTHTABLE	PROPERTY	6.0	LEF/DEF 6.0 p334, Layer (Routing)	renamed from LEF58_WIDTHTABLE in 6.0
+LEF_CDN_RECTONLY	PROPERTY	6.0	LEF/DEF 6.0 p386, Layer (Routing)	renamed from LEF58_RECTONLY in 6.0
+LEF_CDN_TYPE	PROPERTY	6.0	LEF/DEF 6.0 p109, Layer (Cut)	renamed from LEF58_TYPE in 6.0
+LEF_CDN_WIDTH	PROPERTY	6.0	LEF/DEF 6.0 p314, Layer (Implant)	renamed from LEF58_WIDTH in 6.0
+LEF_CDN_CLASS	PROPERTY	6.0	LEF/DEF 6.0 p36, Macro	new in 6.0
+LEF_CDN_REQ	PROPERTY	6.0	LEF/DEF 6.0 p23, Macro	new in 6.0
+LEF58_SHORTEDPINGROUP	PROPERTY	6.0	LEF/DEF 6.0 p64, Macro Pin Statement	new in 6.0, keeps the LEF58 prefix
+LEF58_OBSSPACING	PROPERTY	6.0	LEF/DEF 6.0 What's New p13, LEF58_OBSSPACING Property Removed; replaced by MACRO OBSSPACING (LEF/DEF 6.0 p31, Macro)	removed in 6.0
+LEF58_MANUFACTURINGGRID	PROPERTY	6.0	LEF/DEF 6.0 What's New p13, LEF58_MANUFACTURINGGRID Property Removed; replaced by LAYER MANUFACTURINGGRID (LEF/DEF 6.0 p108, Layer (Cut))	removed in 6.0
