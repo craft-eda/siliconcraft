@@ -338,16 +338,7 @@ fn render_type(out: &mut String, name: &str, def: &serde_json::Value) {
         let _ = writeln!(out, "{}\n", d.trim());
     }
     if let Some(props) = def.get("properties").and_then(|p| p.as_object()) {
-        out.push_str("| Field | Type | Description |\n|---|---|---|\n");
-        for (field, p) in props {
-            let _ = writeln!(
-                out,
-                "| `{field}` | `{}` | {} |",
-                escape(&type_name(p)),
-                escape(&one_line(p.get("description")))
-            );
-        }
-        out.push('\n');
+        field_table(out, props);
     }
     let variants = def
         .get("oneOf")
@@ -356,30 +347,66 @@ fn render_type(out: &mut String, name: &str, def: &serde_json::Value) {
     if let Some(vs) = variants {
         out.push_str("| Variant | Description |\n|---|---|\n");
         for v in vs {
-            let vname = v
-                .get("const")
-                .and_then(|c| c.as_str())
-                .map(str::to_owned)
-                .or_else(|| {
-                    v.get("enum")
-                        .and_then(|e| e.get(0))
-                        .and_then(|c| c.as_str())
-                        .map(str::to_owned)
-                })
-                .or_else(|| {
-                    v.get("properties")
-                        .and_then(|p| p.as_object())
-                        .and_then(|p| p.keys().next().cloned())
-                })
-                .unwrap_or_default();
             let _ = writeln!(
                 out,
-                "| `{vname}` | {} |",
+                "| `{}` | {} |",
+                variant_label(v),
                 escape(&one_line(v.get("description")))
             );
         }
         out.push('\n');
+        for v in vs {
+            let Some((vname, inner)) = tagged(v) else {
+                continue;
+            };
+            if let Some(props) = inner.get("properties").and_then(|p| p.as_object()) {
+                let _ = writeln!(out, "Fields of `{name}::{vname}`:\n");
+                field_table(out, props);
+            }
+        }
     }
+}
+
+/// The single key and value of a data-carrying enum variant.
+fn tagged(v: &serde_json::Value) -> Option<(&String, &serde_json::Value)> {
+    let props = v.get("properties")?.as_object()?;
+    if props.len() == 1 {
+        props.iter().next()
+    } else {
+        None
+    }
+}
+
+/// The variant name, with the payload type for tuple variants.
+fn variant_label(v: &serde_json::Value) -> String {
+    if let Some(c) = v.get("const").and_then(|c| c.as_str()) {
+        return c.to_owned();
+    }
+    if let Some(c) = v
+        .get("enum")
+        .and_then(|e| e.get(0))
+        .and_then(|c| c.as_str())
+    {
+        return c.to_owned();
+    }
+    match tagged(v) {
+        Some((n, inner)) if inner.get("properties").is_some() => format!("{n} {{ .. }}"),
+        Some((n, inner)) => format!("{n}({})", escape(&type_name(inner))),
+        None => String::new(),
+    }
+}
+
+fn field_table(out: &mut String, props: &serde_json::Map<String, serde_json::Value>) {
+    out.push_str("| Field | Type | Description |\n|---|---|---|\n");
+    for (field, p) in props {
+        let _ = writeln!(
+            out,
+            "| `{field}` | `{}` | {} |",
+            escape(&type_name(p)),
+            escape(&one_line(p.get("description")))
+        );
+    }
+    out.push('\n');
 }
 
 fn one_line(v: Option<&serde_json::Value>) -> String {
@@ -420,7 +447,12 @@ fn type_name(p: &serde_json::Value) -> String {
     match ty.and_then(|t| t.as_str()) {
         Some("array") => {
             if let Some(items) = p.get("items") {
-                format!("[{}]", type_name(items))
+                let min = p.get("minItems").and_then(serde_json::Value::as_u64);
+                if min.is_some() && min == p.get("maxItems").and_then(serde_json::Value::as_u64) {
+                    format!("[{}; {}]", type_name(items), min.unwrap_or(0))
+                } else {
+                    format!("[{}]", type_name(items))
+                }
             } else if let Some(pre) = p.get("prefixItems").and_then(|i| i.as_array()) {
                 format!(
                     "({})",
@@ -430,6 +462,14 @@ fn type_name(p: &serde_json::Value) -> String {
                 "array".to_owned()
             }
         }
+        Some("integer") => match p.get("format").and_then(|f| f.as_str()) {
+            Some(f) => f.replace("uint", "u").replace("int", "i"),
+            None => "integer".to_owned(),
+        },
+        Some("number") => match p.get("format").and_then(|f| f.as_str()) {
+            Some("float") => "f32".to_owned(),
+            _ => "f64".to_owned(),
+        },
         Some(t) => t.to_owned(),
         None => "any".to_owned(),
     }
@@ -574,5 +614,57 @@ mod tests {
         assert!(page.contains("## Master\n"));
         assert!(page.contains("The footprint class of this cell."));
         assert!(!page.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn coverage_contexts_follow_table_order() {
+        let table = [
+            Construct {
+                context: "zeta",
+                name: "a",
+                support: Support::Error,
+                note: "",
+            },
+            Construct {
+                context: "alpha",
+                name: "b",
+                support: Support::Supported,
+                note: "",
+            },
+            Construct {
+                context: "zeta",
+                name: "c",
+                support: Support::Ignored,
+                note: "",
+            },
+        ];
+        let page = coverage_page("T", "src", &table);
+        let z = page.find("## zeta").unwrap_or(usize::MAX);
+        let a = page.find("## alpha").unwrap_or(0);
+        assert!(z < a);
+        let zeta = &page[z..a];
+        assert!(zeta.contains("| `a` | error |"));
+        assert!(zeta.contains("| `c` | ignored (warning) |"));
+        assert!(page[a..].contains("| `b` | supported |"));
+    }
+
+    #[test]
+    fn sclib_page_layout_and_types() {
+        let page = sclib_page();
+        let lib = page.find("\n## Library\n").unwrap_or(usize::MAX);
+        let header = page.find("## Header").unwrap_or(usize::MAX);
+        let master = page.find("\n## Master\n").unwrap_or(0);
+        assert!(header < lib && lib < master);
+        assert!(page.contains("| `body_blake3` | `[u8; 32]` |"));
+        assert!(page.contains("The format version is 3."));
+        let m = &page[master..];
+        let name = m.find("| `name` |").unwrap_or(usize::MAX);
+        let arcs = m.find("| `arcs` |").unwrap_or(0);
+        assert!(name < arcs);
+        assert!(page.contains("`[u32; 2]`") || page.contains("[u32; 2]"));
+        assert!(page.contains("| `bits` | `u64` |"));
+        assert!(page.contains("Fields of `Function::TruthTable`"));
+        assert!(page.contains("| `Aig(Aig)` |") || page.contains("Aig(Aig)"));
+        assert!(page.contains("State(u8)"));
     }
 }
