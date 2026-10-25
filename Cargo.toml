@@ -17,6 +17,8 @@ unwrap_used = "deny"
 expect_used = "deny"
 todo = "deny"
 dbg_macro = "deny"
+# Errors are a cold path; Diagnostic is the shared error type.
+result_large_err = "allow"
 
 # Our code builds at opt-level 1 so tests run fast; dependencies are rebuilt
 # rarely and run hot, so they get opt-level 2.
