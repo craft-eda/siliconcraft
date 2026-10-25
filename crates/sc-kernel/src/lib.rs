@@ -18,23 +18,28 @@
 //!   time.
 
 pub mod codes;
+pub mod commit;
 pub mod csr;
 pub mod fixed;
 pub mod job;
 pub mod map;
 pub mod pool;
 pub mod reduce;
+pub mod rng;
 pub mod scan;
 pub mod sort;
 #[cfg(test)]
 mod testing;
 
 pub use codes::CODES;
+pub use commit::{CommitKey, Round, commit_round};
 pub use csr::{Csr, csr_from_pairs};
 pub use fixed::{FixedAccum, FixedScale, fixed_add, round_dbu};
 pub use job::{Job, Progress, guard};
 pub use map::try_map;
 pub use pool::{determinism_check, pool, run_at};
 pub use reduce::{GRAIN, tree_reduce};
+pub use rng::{Rng, philox4x32_10};
+pub use sc_api::event::TaskKey;
 pub use scan::exclusive_scan;
 pub use sort::{sort_by, sort_by_key};
