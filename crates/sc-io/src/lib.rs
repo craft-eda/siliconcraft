@@ -1,6 +1,7 @@
-//! Readers for external formats: shared helpers and the Liberty statement scanner.
+//! Readers for external formats: shared helpers, the Liberty reader and the LEF reader.
 
 pub mod coverage;
+pub mod lef;
 pub mod liberty;
 pub mod num;
 pub mod span;

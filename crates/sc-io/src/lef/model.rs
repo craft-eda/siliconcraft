@@ -1,0 +1,111 @@
+//! The LEF model. Lengths are microns, as written in the file.
+
+use crate::{Span, Spanned};
+
+/// A LEF file: the technology part, the cell part, or both.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lef {
+    /// The `VERSION` text.
+    pub version: Option<String>,
+    /// `UNITS DATABASE MICRONS`.
+    pub dbu_per_micron: Option<Spanned<u32>>,
+    /// `MANUFACTURINGGRID`, in microns.
+    pub manufacturing_grid: Option<Spanned<f64>>,
+    /// Placement sites.
+    pub sites: Vec<Site>,
+    /// Layers, in file order.
+    pub layers: Vec<Layer>,
+    /// Cell masters.
+    pub macros: Vec<Macro>,
+}
+
+/// A placement site.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Site {
+    /// The site name.
+    pub name: String,
+    /// The `CLASS` words, joined by single spaces.
+    pub class: Option<String>,
+    /// The `SYMMETRY` words.
+    pub symmetry: Vec<String>,
+    /// Width and height.
+    pub size: (f64, f64),
+    /// From the `SITE` keyword to the end of `END <name>`.
+    pub span: Span,
+}
+
+/// A layer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layer {
+    /// The layer name.
+    pub name: String,
+    /// The `TYPE` word, such as `ROUTING` or `CUT`.
+    pub kind: String,
+    /// `DIRECTION`.
+    pub direction: Option<String>,
+    /// `PITCH`; a single value is stored as `(v, v)`.
+    pub pitch: Option<(f64, f64)>,
+    /// `OFFSET`; a single value is stored as `(v, v)`.
+    pub offset: Option<(f64, f64)>,
+    /// `WIDTH`.
+    pub width: Option<f64>,
+    /// `RESISTANCE RPERSQ`.
+    pub rpersq: Option<f64>,
+    /// `CAPACITANCE CPERSQDIST`.
+    pub cpersqdist: Option<f64>,
+    /// `EDGECAPACITANCE`.
+    pub edge_capacitance: Option<f64>,
+    /// Plain `RESISTANCE` on a `CUT` layer.
+    pub cut_resistance: Option<f64>,
+    /// From the `LAYER` keyword to the end of `END <name>`.
+    pub span: Span,
+}
+
+/// A cell master.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Macro {
+    /// The macro name.
+    pub name: String,
+    /// The `CLASS` words, joined by single spaces.
+    pub class: Option<String>,
+    /// `ORIGIN`; `(0, 0)` when absent.
+    pub origin: (f64, f64),
+    /// `SIZE`: width and height.
+    pub size: Option<(f64, f64)>,
+    /// The `SYMMETRY` words.
+    pub symmetry: Vec<String>,
+    /// The `SITE` name.
+    pub site: Option<String>,
+    /// Pins, in file order.
+    pub pins: Vec<Pin>,
+    /// Obstruction rectangles.
+    pub obs: Vec<Shape>,
+    /// From the `MACRO` keyword to the end of `END <name>`.
+    pub span: Span,
+}
+
+/// A macro pin.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pin {
+    /// The pin name.
+    pub name: String,
+    /// The `DIRECTION` words, joined by single spaces.
+    pub direction: Option<String>,
+    /// The `USE` word.
+    pub use_: Option<String>,
+    /// The rectangles of all `PORT` blocks, in file order.
+    pub shapes: Vec<Shape>,
+    /// From the `PIN` keyword to the end of `END <name>`.
+    pub span: Span,
+}
+
+/// A rectangle on a layer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shape {
+    /// The layer name.
+    pub layer: String,
+    /// `[x1, y1, x2, y2]` as written.
+    pub rect: [f64; 4],
+    /// The `RECT` statement.
+    pub span: Span,
+}
