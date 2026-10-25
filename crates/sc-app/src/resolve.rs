@@ -276,6 +276,15 @@ impl Resolution {
         out
     }
 
+    /// True if the table of step `i` sets knob `name` and `--set` does not override it.
+    ///
+    /// # Panics
+    /// If `i` is not a step of the flow.
+    #[must_use]
+    pub fn step_owns(&self, i: usize, name: &str) -> bool {
+        self.steps[i].contains_key(name) && !self.set.contains_key(name)
+    }
+
     /// The semantic knobs (class `semantic` or `opt_out`) of `v`.
     #[must_use]
     pub fn semantic(&self, reg: &Registry, v: &KnobValues) -> BTreeMap<String, KnobValue> {

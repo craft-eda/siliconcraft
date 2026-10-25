@@ -37,50 +37,54 @@ pub struct Policy {
     deny_warnings: bool,
 }
 
-/// The value of knob `name`: from `v`, else the default the registry publishes.
-fn value<'a>(v: &'a KnobValues, reg: &'a Registry, name: &str) -> Option<&'a KnobValue> {
-    v.get(name).or_else(|| reg.knob(name).map(|d| &d.default))
+/// The error for a `diag.*` knob that is missing or has the wrong form. The resolved knobs
+/// always hold all `diag.*` knobs, checked against their definitions, so this is a bug.
+fn malformed(name: &str, why: &str) -> Diagnostic {
+    Diagnostic::error(
+        codes::KNOB_VALUE,
+        format!("knob `{name}` {why}; this is a bug in the resolved knobs"),
+    )
 }
 
 impl Policy {
-    /// Reads the policy from `diag.policy` and `diag.deny_warnings` in `v`. A knob that
-    /// `v` lacks has the default of the registry.
+    /// Reads the policy from `diag.policy` and `diag.deny_warnings` in `v`.
     ///
     /// # Errors
     /// `APP0401` if a key of `diag.policy` is not a registered diagnostic code. `APP0203`
-    /// if a level is not `allow`, `warn` or `deny`.
+    /// if `diag.policy` or `diag.deny_warnings` is missing or has the wrong form, which
+    /// is a bug: resolved knobs hold both, checked.
     pub fn from_knobs(v: &KnobValues, reg: &Registry) -> Result<Policy, Diagnostic> {
+        let Some(KnobValue::Map(map)) = v.get("diag.policy") else {
+            return Err(malformed("diag.policy", "is missing or is not a table"));
+        };
+        let Some(KnobValue::Bool(deny_warnings)) = v.get("diag.deny_warnings") else {
+            return Err(malformed(
+                "diag.deny_warnings",
+                "is missing or is not a bool",
+            ));
+        };
         let mut levels = BTreeMap::new();
-        if let Some(KnobValue::Map(m)) = value(v, reg, "diag.policy") {
-            for (code, level) in m {
-                if reg.code(code).is_none() {
-                    return Err(Diagnostic::error(
-                        codes::CODE_UNKNOWN,
-                        format!(
-                            "`diag.policy` names `{code}`, which is not a diagnostic code; \
-                             list the codes with `sc explain`"
-                        ),
-                    ));
-                }
-                let Some(l) = Level::parse(level) else {
-                    return Err(Diagnostic::error(
-                        codes::KNOB_VALUE,
-                        format!(
-                            "`diag.policy` sets `{code}` to `{level}`; \
-                             the levels are `allow`, `warn` and `deny`"
-                        ),
-                    ));
-                };
-                levels.insert(code.clone(), l);
+        for (code, level) in map {
+            if reg.code(code).is_none() {
+                return Err(Diagnostic::error(
+                    codes::CODE_UNKNOWN,
+                    format!(
+                        "`diag.policy` names `{code}`, which is not a diagnostic code; \
+                         list the codes with `sc explain`"
+                    ),
+                ));
             }
+            let Some(l) = Level::parse(level) else {
+                return Err(malformed(
+                    "diag.policy",
+                    &format!("sets `{code}` to `{level}`, not `allow`, `warn` or `deny`"),
+                ));
+            };
+            levels.insert(code.clone(), l);
         }
-        let deny_warnings = matches!(
-            value(v, reg, "diag.deny_warnings"),
-            Some(KnobValue::Bool(true))
-        );
         Ok(Policy {
             levels,
-            deny_warnings,
+            deny_warnings: *deny_warnings,
         })
     }
 
@@ -167,6 +171,34 @@ mod tests {
     }
 
     #[test]
+    fn policy_note_and_warn_levels() {
+        let note = || Diagnostic::note(CODE, "n");
+        assert_eq!(policy(&[("API0001", "allow")], false).apply(note()), None);
+        let d = policy(&[("API0001", "warn")], true).apply(note()).unwrap();
+        assert_eq!(d.severity, Severity::Warning);
+    }
+
+    #[test]
+    fn policy_malformed_knobs() {
+        let reg = reg();
+        let d = Policy::from_knobs(&KnobValues::new(), &reg).unwrap_err();
+        assert_eq!(d.code.as_str(), "APP0203");
+        let mut v = KnobValues::new();
+        v.insert("diag.policy".into(), KnobValue::Bool(true));
+        v.insert("diag.deny_warnings".into(), KnobValue::Bool(false));
+        assert_eq!(
+            Policy::from_knobs(&v, &reg).unwrap_err().code.as_str(),
+            "APP0203"
+        );
+        v.insert("diag.policy".into(), KnobValue::Map(BTreeMap::new()));
+        v.insert("diag.deny_warnings".into(), KnobValue::Int(1));
+        assert_eq!(
+            Policy::from_knobs(&v, &reg).unwrap_err().code.as_str(),
+            "APP0203"
+        );
+    }
+
+    #[test]
     fn policy_unknown_code() {
         let reg = reg();
         let mut v = KnobValues::new();
@@ -174,6 +206,7 @@ mod tests {
             "diag.policy".into(),
             KnobValue::Map([("ZZ9999".to_owned(), "deny".to_owned())].into()),
         );
+        v.insert("diag.deny_warnings".into(), KnobValue::Bool(false));
         let d = Policy::from_knobs(&v, &reg).unwrap_err();
         assert_eq!(d.code.as_str(), "APP0401");
         assert!(d.message.contains("ZZ9999"));

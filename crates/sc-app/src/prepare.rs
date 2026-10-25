@@ -126,6 +126,9 @@ fn check_python(flow: &Flow, steps: &[usize], opts: &RunOptions) -> Result<(), D
 
 /// Runs every check that does not need a step to run.
 ///
+/// A Python hook in a selected step is checked whether the step is enabled or not, so a
+/// disabled step with a Python hook is rejected like an enabled one.
+///
 /// # Errors
 /// The errors of [`Flow::select`], [`resolve`], [`Policy::from_knobs`] (for every selected
 /// step), `APP0403` and `APP0404` for Python hooks, [`check_hermetic`] and `APP0302` for an
@@ -137,9 +140,17 @@ pub fn prepare(reg: &Registry, flow: &Flow, opts: &RunOptions) -> Result<Prepare
     let mut policies = Vec::new();
     for &i in &steps {
         let v = res.for_step(reg, flow, i);
-        let p = Policy::from_knobs(&v, reg).map_err(|d| Diagnostic {
-            step: Some(flow.steps[i].path.as_str().to_owned()),
-            ..d
+        // A step's own `diag.policy` replaces the map whole, so a bad key comes from the
+        // step only if the step sets it and `--set` does not override it.
+        let p = Policy::from_knobs(&v, reg).map_err(|d| {
+            if res.step_owns(i, "diag.policy") {
+                Diagnostic {
+                    step: Some(flow.steps[i].path.as_str().to_owned()),
+                    ..d
+                }
+            } else {
+                d
+            }
         })?;
         policies.push(p);
     }
@@ -202,6 +213,16 @@ mod tests {
 
     struct Cmd(&'static str, &'static [Fact], &'static [Fact]);
 
+    impl Cmd {
+        fn namespaces(&self) -> &'static [&'static str] {
+            if self.0 == "demo.only" {
+                &["demo"]
+            } else {
+                &["demo", "kernel.nondeterministic"]
+            }
+        }
+    }
+
     impl Command<Ctx> for Cmd {
         type Params = NoParams;
         type Output = ();
@@ -214,7 +235,7 @@ mod tests {
                 undoable: false,
                 cancellable: false,
                 stability: Stability::Experimental,
-                knobs: &["demo", "kernel.nondeterministic"],
+                knobs: self.namespaces(),
                 inputs: &[],
                 outputs: &[],
                 requires: self.1,
@@ -236,6 +257,7 @@ mod tests {
         r.add_knobs(DemoKnobs::defs());
         r.add_knobs(KernelKnobs::defs());
         r.add(Box::new(Cmd("demo.run", &[], &[])));
+        r.add(Box::new(Cmd("demo.only", &[], &[])));
         r.add(Box::new(Cmd("demo.load", &[], &[Fact::Netlist])));
         r.add(Box::new(Cmd(
             "demo.place",
@@ -386,5 +408,59 @@ mod tests {
         assert_eq!(code(go(&t, &from_b)), "APP0701");
         let ok = [step("a", "demo.load", ""), step("b", "demo.place", "")].concat();
         assert!(go(&ok, &from_b).is_ok());
+    }
+
+    #[test]
+    fn hermetic_global_opt_out_outside_step_namespaces() {
+        let hermetic = RunOptions {
+            hermetic: true,
+            set: vec![parse_set("kernel.nondeterministic.demo=true").unwrap()],
+            ..opts()
+        };
+        let t = [step("a", "demo.only", ""), step("b", "demo.only", "")].concat();
+        let d = go(&t, &hermetic).err().unwrap();
+        assert_eq!(d.code.as_str(), "APP0402");
+        assert_eq!(d.step, None);
+        let flow = ["[knobs]\n\"kernel.nondeterministic.demo\" = true\n", &t].concat();
+        let h = RunOptions {
+            hermetic: true,
+            ..opts()
+        };
+        let d = go(&flow, &h).err().unwrap();
+        assert_eq!(d.code.as_str(), "APP0402");
+        assert_eq!(d.step, None);
+    }
+
+    #[test]
+    fn policy_error_names_step_only_for_step_knobs() {
+        let d = go(&two(BAD_POLICY), &opts()).err().unwrap();
+        assert_eq!(d.step.as_deref(), Some("b"));
+        let flow = ["[knobs]\ndiag.policy = { ZZ9999 = \"deny\" }\n", &two("")].concat();
+        let d = go(&flow, &opts()).err().unwrap();
+        assert_eq!(d.code.as_str(), "APP0401");
+        assert_eq!(d.step, None);
+        let by_set = RunOptions {
+            set: vec![parse_set("diag.policy={ ZZ9999 = \"deny\" }").unwrap()],
+            ..opts()
+        };
+        let d = go(&two(""), &by_set).err().unwrap();
+        assert_eq!(d.code.as_str(), "APP0401");
+        assert_eq!(d.step, None);
+    }
+
+    #[test]
+    fn python_hook_in_disabled_step_rejected() {
+        let t = two(&format!("enabled = false\n{PY}"));
+        assert_eq!(code(go(&t, &opts())), "APP0404");
+    }
+
+    #[test]
+    fn hermetic_without_python_front_end_is_app0403() {
+        let h = RunOptions {
+            hermetic: true,
+            python: false,
+            ..opts()
+        };
+        assert_eq!(code(go(&two(PY), &h)), "APP0403");
     }
 }
