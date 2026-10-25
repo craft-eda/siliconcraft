@@ -246,6 +246,43 @@ fn sim_aig(
     Some(res)
 }
 
+/// How a function moves when one of its variables rises.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unate {
+    /// The output never falls when the variable rises.
+    Positive,
+    /// The output never rises when the variable rises.
+    Negative,
+    /// The output rises for some assignments and falls for others.
+    Non,
+}
+
+/// The unateness of `f` in `var`, from its truth table over its own variables. `None` when `f`
+/// does not depend on `var`, or has more than 16 variables.
+pub(crate) fn unateness(f: &Function, var: FnVar) -> Option<Unate> {
+    let vars = match f {
+        Function::TruthTable { vars, .. } => vars.clone(),
+        Function::Aig(a) => a.vars.clone(),
+    };
+    let k = vars.iter().position(|v| *v == var)?;
+    let words = simulate(f, &vars)?;
+    let bit = |row: usize| -> Option<bool> { Some((words.get(row / 64)? >> (row % 64)) & 1 == 1) };
+    let (mut rises, mut falls) = (false, false);
+    for row in 0..(1usize << vars.len()) {
+        if (row >> k) & 1 == 0 {
+            let (low, high) = (bit(row)?, bit(row | (1 << k))?);
+            rises |= !low && high;
+            falls |= low && !high;
+        }
+    }
+    match (rises, falls) {
+        (true, false) => Some(Unate::Positive),
+        (false, true) => Some(Unate::Negative),
+        (true, true) => Some(Unate::Non),
+        (false, false) => None,
+    }
+}
+
 /// The truth table of `f` over the variable order `vars`: row `i` has variable `k` equal to
 /// bit `k` of `i`, and bit `i % 64` of word `i / 64` is the output. `None` for more than 16
 /// variables, or when `f` uses a variable that is not in `vars`.
@@ -404,6 +441,19 @@ mod tests {
             assert_eq!(got, want, "row {row}");
         }
         assert_eq!(lower(&ex, &names).unwrap(), f);
+    }
+
+    #[test]
+    fn unateness_of_gates() {
+        let f = |text: &str| lower(&expr(text), &resolver(&["A", "B"])).unwrap();
+        let a = FnVar::Pin(0);
+        assert_eq!(unateness(&f("A & B"), a), Some(Unate::Positive));
+        assert_eq!(unateness(&f("!(A & B)"), a), Some(Unate::Negative));
+        assert_eq!(unateness(&f("A ^ B"), a), Some(Unate::Non));
+        assert_eq!(unateness(&f("B"), a), None);
+        assert_eq!(unateness(&f("A | !A"), a), None);
+        let wide = lower(&expr(WIDE), &resolver(&WIDE_VARS)).unwrap();
+        assert_eq!(unateness(&wide, FnVar::Pin(0)), Some(Unate::Positive));
     }
 
     #[test]

@@ -33,9 +33,10 @@ pub const LB0014: Code = Code::new("LB0014");
 /// A table is malformed: its `values` count does not match its index lengths, or an index is
 /// not strictly increasing.
 pub const LB0015: Code = Code::new("LB0015");
-/// A macro `CLASS` (or layer `TYPE`) is unknown.
+/// An enumerated value is unknown: a LEF `CLASS`, layer `TYPE`, `DIRECTION` or `USE`, or a
+/// Liberty pin `direction` or `timing_sense`.
 pub const LB0016: Code = Code::new("LB0016");
-/// A `timing_type` is unknown.
+/// A `timing_type` is not a Liberty timing type.
 pub const LB0017: Code = Code::new("LB0017");
 /// A required value is missing.
 pub const LB0018: Code = Code::new("LB0018");
@@ -43,8 +44,20 @@ pub const LB0018: Code = Code::new("LB0018");
 pub const LB0019: Code = Code::new("LB0019");
 /// A value is missing and a default is used; the message names it (note).
 pub const LB0020: Code = Code::new("LB0020");
-/// A scalar table (no axes) is not stored.
+/// A timing group has a valid Liberty `timing_type` that the compiled library does not
+/// store; the group is skipped (folded per type).
 pub const LB0021: Code = Code::new("LB0021");
+/// A function uses a variable that is neither an input or inout pin nor a state name.
+pub const LB0022: Code = Code::new("LB0022");
+/// A table names a template that does not exist.
+pub const LB0023: Code = Code::new("LB0023");
+/// A table template has a number of variables that is not supported.
+pub const LB0024: Code = Code::new("LB0024");
+/// A timing arc names a pin (`related_pin` or the pin holding the group) that is not a pin of
+/// the macro.
+pub const LB0025: Code = Code::new("LB0025");
+/// A timing group repeats a table kind.
+pub const LB0026: Code = Code::new("LB0026");
 
 /// The severity of a lib build code.
 ///
@@ -57,7 +70,8 @@ pub fn severity(code: &Code) -> Severity {
         "LB0008" | "LB0009" | "LB0010" | "LB0011" | "LB0019" | "LB0021" => Severity::Warning,
         "LB0012" | "LB0020" => Severity::Note,
         "LB0001" | "LB0002" | "LB0003" | "LB0004" | "LB0005" | "LB0006" | "LB0007" | "LB0013"
-        | "LB0014" | "LB0015" | "LB0016" | "LB0017" | "LB0018" => Severity::Error,
+        | "LB0014" | "LB0015" | "LB0016" | "LB0017" | "LB0018" | "LB0022" | "LB0023" | "LB0024"
+        | "LB0025" | "LB0026" => Severity::Error,
         other => panic!("{other} is not a lib build code"),
     }
 }

@@ -17,11 +17,11 @@ use sc_io::num::Num;
 use sc_io::{Span, Spanned};
 
 use crate::codes::{
-    LB0001, LB0004, LB0005, LB0007, LB0008, LB0010, LB0013, LB0015, LB0016, LB0017, LB0018, LB0020,
-    LB0021,
+    LB0001, LB0005, LB0007, LB0008, LB0010, LB0015, LB0016, LB0017, LB0018, LB0020, LB0021, LB0022,
+    LB0023, LB0024, LB0025, LB0026,
 };
 use crate::ctx::Ctx;
-use crate::function;
+use crate::function::{self, Unate};
 use crate::units::LibertyUnits;
 
 struct Env<'a> {
@@ -72,6 +72,14 @@ fn scale(n: &Num, exp: i32, what: &str, env: &Env<'_>, span: Span, ctx: &mut Ctx
 
 fn cell_electrical(env: &Env<'_>, cell: &Cell, m: &mut Master, ctx: &mut Ctx) {
     m.area_um2 = cell.area.as_ref().map(|a| a.value);
+    if cell.area.is_some() {
+        ctx.fold(
+            LB0020,
+            "area",
+            "Liberty area is taken as square microns",
+            Some(cell.span.loc(env.file)),
+        );
+    }
     m.dont_use = cell.dont_use;
     m.liberty_footprint.clone_from(&cell.footprint);
 
@@ -113,7 +121,7 @@ fn cell_electrical(env: &Env<'_>, cell: &Cell, m: &mut Master, ctx: &mut Ctx) {
             None => {
                 if let Some(t) = p.timing.first() {
                     ctx.emit(
-                        LB0004,
+                        LB0025,
                         format!(
                             "cell {}: pin `{}` has timing but is not a pin of the macro",
                             cell.name, p.name
@@ -206,7 +214,7 @@ fn lower_text(
         Ok(f) => Some(f),
         Err(msg) => {
             ctx.emit(
-                LB0013,
+                LB0022,
                 format!("function `{}`: {msg}", text.value),
                 Some(text.span.loc(env.file)),
             );
@@ -314,7 +322,38 @@ fn sequential(
     })
 }
 
-fn arc_kind(env: &Env<'_>, t: &Timing, ctx: &mut Ctx) -> Option<ArcKind> {
+/// What to do with a timing group, by its `timing_type`.
+enum Kind {
+    /// Store arcs of this kind.
+    Store(ArcKind),
+    /// A valid Liberty timing type that is not stored; reported, the group is skipped.
+    Skip,
+    /// Not a Liberty timing type; reported as an error.
+    Bad,
+}
+
+/// Valid Liberty timing types that have no [`ArcKind`].
+const NOT_STORED: [&str; 17] = [
+    "three_state_enable_rise",
+    "three_state_enable_fall",
+    "three_state_disable_rise",
+    "three_state_disable_fall",
+    "non_seq_setup_falling",
+    "non_seq_hold_falling",
+    "skew_rising",
+    "skew_falling",
+    "nochange_high_high",
+    "nochange_high_low",
+    "nochange_low_high",
+    "nochange_low_low",
+    "retaining_rise",
+    "retaining_fall",
+    "min_clock_tree_path",
+    "max_clock_tree_path",
+    "minimum_period",
+];
+
+fn arc_kind(env: &Env<'_>, t: &Timing, ctx: &mut Ctx) -> Kind {
     let Some(name) = t.timing_type.as_deref() else {
         ctx.fold(
             LB0020,
@@ -322,10 +361,11 @@ fn arc_kind(env: &Env<'_>, t: &Timing, ctx: &mut Ctx) -> Option<ArcKind> {
             "timing group without timing_type; using combinational",
             Some(t.span.loc(env.file)),
         );
-        return Some(ArcKind::Combinational);
+        return Kind::Store(ArcKind::Combinational);
     };
     let kind = match name {
-        "combinational" => ArcKind::Combinational,
+        // The rise and fall forms keep the tables the group has.
+        "combinational" | "combinational_rise" | "combinational_fall" => ArcKind::Combinational,
         "rising_edge" => ArcKind::RisingEdge,
         "falling_edge" => ArcKind::FallingEdge,
         "setup_rising" => ArcKind::SetupRising,
@@ -343,39 +383,71 @@ fn arc_kind(env: &Env<'_>, t: &Timing, ctx: &mut Ctx) -> Option<ArcKind> {
         "preset" => ArcKind::Preset,
         "three_state_enable" => ArcKind::ThreeStateEnable,
         "three_state_disable" => ArcKind::ThreeStateDisable,
+        other if NOT_STORED.contains(&other) => {
+            ctx.fold(
+                LB0021,
+                other,
+                &format!("timing_type `{other}`: arc kind not stored; the group is skipped"),
+                Some(t.span.loc(env.file)),
+            );
+            return Kind::Skip;
+        }
         other => {
             ctx.emit(
                 LB0017,
                 format!("unknown timing_type `{other}`"),
                 Some(t.span.loc(env.file)),
             );
-            return None;
+            return Kind::Bad;
         }
     };
-    Some(kind)
+    Kind::Store(kind)
 }
 
-fn arc_sense(env: &Env<'_>, t: &Timing, ctx: &mut Ctx) -> Option<Sense> {
-    let Some(name) = t.timing_sense.as_deref() else {
-        ctx.fold(
-            LB0020,
-            "timing_sense",
-            "timing group without timing_sense; using non_unate",
-            Some(t.span.loc(env.file)),
-        );
-        return Some(Sense::Non);
-    };
-    match name {
-        "positive_unate" => Some(Sense::Positive),
-        "negative_unate" => Some(Sense::Negative),
-        "non_unate" => Some(Sense::Non),
-        other => {
+/// The `timing_sense` of a group: `Ok(None)` when missing, `Err` (reported) when unknown.
+fn explicit_sense(env: &Env<'_>, t: &Timing, ctx: &mut Ctx) -> Result<Option<Sense>, ()> {
+    match t.timing_sense.as_deref() {
+        None => Ok(None),
+        Some("positive_unate") => Ok(Some(Sense::Positive)),
+        Some("negative_unate") => Ok(Some(Sense::Negative)),
+        Some("non_unate") => Ok(Some(Sense::Non)),
+        Some(other) => {
             ctx.emit(
                 LB0016,
                 format!("unknown timing_sense `{other}`"),
                 Some(t.span.loc(env.file)),
             );
-            None
+            Err(())
+        }
+    }
+}
+
+/// The sense of one arc. A missing `timing_sense` of a combinational arc is derived from the
+/// output function in the related pin. When it cannot be derived (no function, the function
+/// does not use the related pin, or a sequential arc) the sense is `Non`, reported as a note.
+fn derived_sense(
+    env: &Env<'_>,
+    t: &Timing,
+    kind: ArcKind,
+    function: Option<&Function>,
+    from: u16,
+    ctx: &mut Ctx,
+) -> Sense {
+    let derived = function
+        .filter(|_| kind == ArcKind::Combinational)
+        .and_then(|f| function::unateness(f, FnVar::Pin(from)));
+    match derived {
+        Some(Unate::Positive) => Sense::Positive,
+        Some(Unate::Negative) => Sense::Negative,
+        Some(Unate::Non) => Sense::Non,
+        None => {
+            ctx.fold(
+                LB0020,
+                "timing_sense",
+                "timing_sense missing and not derivable from a function; using non_unate",
+                Some(t.span.loc(env.file)),
+            );
+            Sense::Non
         }
     }
 }
@@ -389,8 +461,12 @@ fn arcs(
     m: &mut Master,
     ctx: &mut Ctx,
 ) {
-    let kind = arc_kind(env, t, ctx);
-    let sense = arc_sense(env, t, ctx);
+    let kind = match arc_kind(env, t, ctx) {
+        Kind::Store(k) => Some(k),
+        Kind::Skip => return,
+        Kind::Bad => None,
+    };
+    let explicit = explicit_sense(env, t, ctx);
     let tables = nldm(env, t, ctx);
     if t.related_pin.is_empty() {
         ctx.emit(
@@ -399,10 +475,11 @@ fn arcs(
             Some(t.span.loc(env.file)),
         );
     }
+    let function = m.pins[usize::from(to)].function.clone();
     for rel in &t.related_pin {
         let Some(&from) = index.get(rel) else {
             ctx.emit(
-                LB0004,
+                LB0025,
                 format!(
                     "cell {}: related_pin `{rel}` is not a pin of the macro",
                     cell.name
@@ -411,17 +488,20 @@ fn arcs(
             );
             continue;
         };
-        if let (Some(kind), Some(sense), Some(tables)) = (kind, sense, &tables) {
-            m.arcs.push(Arc {
-                from,
-                to,
-                kind,
-                sense,
-                when: t.when.clone(),
-                tables: tables.clone(),
-                fit: None,
-            });
-        }
+        let (Some(kind), Ok(explicit), Some(tables)) = (kind, explicit, &tables) else {
+            continue;
+        };
+        let sense =
+            explicit.unwrap_or_else(|| derived_sense(env, t, kind, function.as_ref(), from, ctx));
+        m.arcs.push(Arc {
+            from,
+            to,
+            kind,
+            sense,
+            when: t.when.clone(),
+            tables: tables.clone(),
+            fit: None,
+        });
     }
 }
 
@@ -429,15 +509,6 @@ fn nldm(env: &Env<'_>, t: &Timing, ctx: &mut Ctx) -> Option<Nldm> {
     let mut out = Nldm::default();
     let mut ok = true;
     for (kind, lt) in &t.tables {
-        if is_scalar(env, lt) {
-            ctx.fold(
-                LB0021,
-                "scalar",
-                "scalar tables (no axes) are not stored",
-                Some(lt.span.loc(env.file)),
-            );
-            continue;
-        }
         let slot = match kind {
             TableKind::CellRise => &mut out.cell_rise,
             TableKind::CellFall => &mut out.cell_fall,
@@ -448,7 +519,7 @@ fn nldm(env: &Env<'_>, t: &Timing, ctx: &mut Ctx) -> Option<Nldm> {
         };
         if slot.is_some() {
             ctx.emit(
-                LB0005,
+                LB0026,
                 format!("timing group has the table {kind:?} twice"),
                 Some(lt.span.loc(env.file)),
             );
@@ -466,6 +537,33 @@ fn nldm(env: &Env<'_>, t: &Timing, ctx: &mut Ctx) -> Option<Nldm> {
 /// A table of the built-in `scalar` template: one value, no axes.
 fn is_scalar(env: &Env<'_>, t: &LibTable) -> bool {
     t.template == "scalar" && !env.lib.templates.iter().any(|x| x.name == "scalar")
+}
+
+/// A constant table: the one value of a `scalar` table.
+fn constant(env: &Env<'_>, t: &LibTable, ctx: &mut Ctx) -> Option<Table> {
+    if !t.index.is_empty() || t.values.len() != 1 {
+        ctx.emit(
+            LB0015,
+            "a scalar table needs exactly one value and no index",
+            Some(t.span.loc(env.file)),
+        );
+        return None;
+    }
+    let value = scale(
+        &t.values[0],
+        env.units.time_exp10,
+        "table value",
+        env,
+        t.span,
+        ctx,
+    )?;
+    Some(Table {
+        var_1: None,
+        index_1: Vec::new(),
+        var_2: None,
+        index_2: Vec::new(),
+        values: vec![value],
+    })
 }
 
 fn table_var(name: &str, units: LibertyUnits) -> Option<(TableVar, i32)> {
@@ -491,9 +589,12 @@ fn axis<'a>(t: &'a LibTable, tpl: &'a Template, i: usize) -> Option<&'a [Num]> {
 /// reported at the table and gives `None`.
 fn table(env: &Env<'_>, t: &LibTable, ctx: &mut Ctx) -> Option<Table> {
     let at = || Some(t.span.loc(env.file));
+    if is_scalar(env, t) {
+        return constant(env, t, ctx);
+    }
     let Some(tpl) = env.lib.templates.iter().find(|x| x.name == t.template) else {
         ctx.emit(
-            LB0013,
+            LB0023,
             format!("unknown table template `{}`", t.template),
             at(),
         );
@@ -502,7 +603,7 @@ fn table(env: &Env<'_>, t: &LibTable, ctx: &mut Ctx) -> Option<Table> {
     let n_axes = tpl.variables.len();
     if !(1..=2).contains(&n_axes) {
         ctx.emit(
-            LB0016,
+            LB0024,
             format!(
                 "table template `{}` has {n_axes} variables; 1 or 2 are supported",
                 tpl.name
@@ -609,7 +710,7 @@ mod tests {
     /// The `inv` cell with its numbers filled in.
     fn inv(cap: &str, max_tr: &str, max_cap: &str, vals: [&str; 4]) -> String {
         format!(
-            "cell (inv) {{ area : 1.5; pin (A) {{ direction : input; capacitance : {cap}; max_transition : {max_tr}; }} pin (Y) {{ direction : output; function : \"!A\"; max_capacitance : {max_cap}; timing () {{ related_pin : \"A\"; timing_type : combinational; timing_sense : negative_unate; cell_rise (del) {{ values (\"{}, {}\", \"{}, {}\"); }} }} }} }}",
+            "cell (inv) {{ pin (A) {{ direction : input; capacitance : {cap}; max_transition : {max_tr}; }} pin (Y) {{ direction : output; function : \"!A\"; max_capacitance : {max_cap}; timing () {{ related_pin : \"A\"; timing_type : combinational; timing_sense : negative_unate; cell_rise (del) {{ values (\"{}, {}\", \"{}, {}\"); }} }} }} }}",
             vals[0], vals[1], vals[2], vals[3]
         )
     }
@@ -626,8 +727,19 @@ mod tests {
 
     /// Reads `body` as a Liberty library with `header` and runs units and the electrical import.
     fn run(header: &str, body: &str, lef_src: &str) -> (Vec<Master>, Vec<Diagnostic>) {
+        run_with(header, body, lef_src, |_| {})
+    }
+
+    /// Like `run`, with a change to the parsed library before the import.
+    fn run_with(
+        header: &str,
+        body: &str,
+        lef_src: &str,
+        change: impl FnOnce(&mut sc_io::liberty::Library),
+    ) -> (Vec<Master>, Vec<Diagnostic>) {
         let src = format!("library (t) {{\n{header}\n{body}\n}}\n");
-        let lib = sc_io::liberty::read(src.as_bytes(), "t.lib").unwrap().0;
+        let mut lib = sc_io::liberty::read(src.as_bytes(), "t.lib").unwrap().0;
+        change(&mut lib);
         let mut masters = masters_of(lef_src);
         let mut ctx = Ctx::new();
         if let Some(u) = units::from_liberty(&lib, "t.lib", &mut ctx) {
@@ -773,17 +885,148 @@ mod tests {
     }
 
     #[test]
-    fn scalar_table_is_dropped_with_a_warning() {
-        let t = "cell_rise (scalar) { values (\"1\"); }";
+    fn scalar_table_is_a_constant_table() {
+        let t = "cell_rise (scalar) { values (\"0.001\"); }";
         let (m, d) = run(
             NS_PF,
             &one_timing("timing_type : combinational; timing_sense : non_unate;", t),
             INV_LEF,
         );
+        assert!(d.is_empty(), "{d:?}");
+        let tab = m[0].arcs[0].tables.cell_rise.as_ref().unwrap();
+        assert_eq!(tab.var_1, None);
+        assert_eq!(tab.var_2, None);
+        assert_eq!(tab.index_1.len() + tab.index_2.len(), 0);
+        assert_eq!(
+            tab.values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            [1.0_f64.to_bits()]
+        );
+    }
+
+    #[test]
+    fn scalar_table_with_two_values_is_error() {
+        let t = "cell_rise (scalar) { values (\"1, 2\"); }";
+        let (m, d) = run(
+            NS_PF,
+            &one_timing("timing_type : combinational; timing_sense : non_unate;", t),
+            INV_LEF,
+        );
+        assert_eq!(codes(&d), ["LB0015"]);
+        assert_eq!(m[0].arcs.len(), 0);
+    }
+
+    #[test]
+    fn three_variable_template_is_error() {
+        let (_, d) = run_with(
+            NS_PF,
+            &one_timing(
+                "timing_type : combinational; timing_sense : non_unate;",
+                OK_TABLE,
+            ),
+            INV_LEF,
+            |lib| {
+                lib.templates[0]
+                    .variables
+                    .push("input_net_transition".into());
+            },
+        );
+        assert_eq!(codes(&d), ["LB0024"]);
+    }
+
+    #[test]
+    fn combinational_rise_keeps_the_tables_present() {
+        let t = "cell_rise (del) { values (\"1, 2\", \"3, 4\"); }";
+        let (m, d) = run(
+            NS_PF,
+            &one_timing(
+                "timing_type : combinational_rise; timing_sense : non_unate;",
+                t,
+            ),
+            INV_LEF,
+        );
+        assert!(d.is_empty(), "{d:?}");
+        let arc = &m[0].arcs[0];
+        assert_eq!(arc.kind, ArcKind::Combinational);
+        assert!(arc.tables.cell_rise.is_some() && arc.tables.cell_fall.is_none());
+    }
+
+    #[test]
+    fn valid_but_unstored_timing_types_are_folded_warnings() {
+        let attrs = "timing_type : skew_rising; timing_sense : non_unate;";
+        let group = format!("timing () {{ related_pin : \"A\"; {attrs} {OK_TABLE} }}");
+        let cell = format!(
+            "{TPL}\ncell (inv) {{ pin (A) {{ direction : input; capacitance : 0.002; }} pin (Y) {{ direction : output; {group} {group} }} }}"
+        );
+        let (m, d) = run(NS_PF, &cell, INV_LEF);
         assert_eq!(codes(&d), ["LB0021"]);
         assert_eq!(d[0].severity, Severity::Warning);
+        assert_eq!(d[0].payload["count"], 2);
+        assert!(d[0].message.contains("skew_rising"));
+        assert_eq!(m[0].arcs.len(), 0);
+    }
+
+    #[test]
+    fn area_is_reported_as_square_microns() {
+        let cell = "cell (inv) { area : 1.5; pin (A) { direction : input; capacitance : 1; } pin (Y) { direction : output; } }";
+        let (m, d) = run(NS_PF, cell, INV_LEF);
+        assert_eq!(codes(&d), ["LB0020"]);
+        assert!(d[0].message.contains("square microns"));
+        assert_eq!(m[0].area_um2.unwrap().to_bits(), 1.5_f64.to_bits());
+    }
+
+    /// One arc A -> Y whose group has no `timing_sense`; the cell has `function` on Y.
+    fn sense_of(function: &str, timing_type: &str) -> (Sense, Vec<String>) {
+        let lef2 = "MACRO inv\n CLASS CORE ;\n SIZE 1 BY 2 ;\n PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n END A\n PIN B\n DIRECTION INPUT ;\n USE SIGNAL ;\n END B\n PIN Y\n DIRECTION OUTPUT ;\n USE SIGNAL ;\n END Y\nEND inv\n";
+        let f = if function.is_empty() {
+            String::new()
+        } else {
+            format!("function : \"{function}\";")
+        };
+        let cell = format!(
+            "{TPL}\ncell (inv) {{ pin (A) {{ direction : input; capacitance : 1; }} pin (B) {{ direction : input; capacitance : 1; }} pin (Y) {{ direction : output; {f} timing () {{ related_pin : \"A\"; timing_type : {timing_type}; {OK_TABLE} }} }} }}"
+        );
+        let (m, d) = run(NS_PF, &cell, lef2);
         assert_eq!(m[0].arcs.len(), 1);
-        assert!(m[0].arcs[0].tables.cell_rise.is_none());
+        (
+            m[0].arcs[0].sense,
+            d.iter().map(|d| d.code.as_str().to_owned()).collect(),
+        )
+    }
+
+    #[test]
+    fn missing_sense_is_derived_from_the_function() {
+        assert_eq!(
+            sense_of("A & B", "combinational"),
+            (Sense::Positive, vec![])
+        );
+        assert_eq!(
+            sense_of("!(A & B)", "combinational"),
+            (Sense::Negative, vec![])
+        );
+        assert_eq!(sense_of("A ^ B", "combinational"), (Sense::Non, vec![]));
+    }
+
+    #[test]
+    fn underivable_sense_is_non_with_a_note() {
+        let note = (Sense::Non, vec!["LB0020".to_owned()]);
+        // No function on the output.
+        assert_eq!(sense_of("", "combinational"), note);
+        // The function does not use the related pin.
+        assert_eq!(sense_of("B", "combinational"), note);
+        // A sequential arc.
+        assert_eq!(sense_of("A & B", "rising_edge"), note);
+    }
+
+    #[test]
+    fn explicit_sense_wins_over_the_function() {
+        let t = "timing_type : combinational; timing_sense : negative_unate;";
+        let cell = one_timing(t, OK_TABLE).replace(
+            "direction : output;",
+            "direction : output; function : \"A\";",
+        );
+        let (m, d) = run(NS_PF, &cell, INV_LEF);
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(m[0].arcs[0].sense, Sense::Negative);
     }
 
     #[test]
@@ -794,7 +1037,7 @@ mod tests {
             &one_timing("timing_type : combinational; timing_sense : non_unate;", t),
             INV_LEF,
         );
-        assert_eq!(codes(&d), ["LB0013"]);
+        assert_eq!(codes(&d), ["LB0023"]);
     }
 
     #[test]
@@ -827,7 +1070,7 @@ mod tests {
             "{TPL}\ncell (inv) {{ pin (A) {{ direction : input; capacitance : 0.002; }} pin (B) {{ direction : input; capacitance : 0.002; }} pin (Y) {{ direction : output; timing () {{ related_pin : \"A B\"; timing_type : combinational; timing_sense : non_unate; when : \"C\"; {OK_TABLE} }} timing () {{ related_pin : \"Z\"; timing_type : combinational; timing_sense : non_unate; {OK_TABLE} }} }} }}"
         );
         let (m, d) = run(NS_PF, &cell, lef2);
-        assert_eq!(codes(&d), ["LB0004"]);
+        assert_eq!(codes(&d), ["LB0025"]);
         let arcs = &m[0].arcs;
         assert_eq!(arcs.len(), 2);
         assert_eq!((arcs[0].from, arcs[1].from, arcs[0].to), (0, 1, 2));
@@ -870,7 +1113,7 @@ mod tests {
     fn unknown_function_variable_is_error() {
         let cell = "cell (inv) { pin (A) { direction : input; capacitance : 1; } pin (Y) { direction : output; function : \"!Q\"; } }";
         let (m, d) = run(NS_PF, cell, INV_LEF);
-        assert_eq!(codes(&d), ["LB0013"]);
+        assert_eq!(codes(&d), ["LB0022"]);
         assert!(m[0].pins[1].function.is_none());
     }
 
@@ -966,17 +1209,6 @@ mod tests {
     #[test]
     fn sky130_has_no_errors() {
         let (_, d) = sky130();
-        let mut counts: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
-        for x in d {
-            let n = x.payload["count"].as_u64().unwrap_or(1);
-            let key = format!(
-                "{} {}",
-                x.code.as_str(),
-                x.message.split(" (").next().unwrap_or("")
-            );
-            *counts.entry(key).or_default() += n;
-        }
-        eprintln!("sky130 diagnostics: {counts:?}");
         let errors: Vec<_> = d.iter().filter(|d| d.severity == Severity::Error).collect();
         assert!(errors.is_empty(), "{errors:?}");
     }
