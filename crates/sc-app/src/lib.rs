@@ -1,4 +1,10 @@
-//! The application layer: the concrete command registry, the app knobs and the code tables.
+//! The application layer.
+//!
+//! It owns the concrete command registry and the app knobs, flows (parsing, knob resolution,
+//! step hashes and contracts, `config.lock` and `config.local`), the session and flow runner,
+//! the checkpoint step store and the run directory, the diagnostic sinks (terminal, JSONL,
+//! Parquet, SARIF), the severity policy, the build id and the code tables.
+//! [`run::execute`] runs a flow from the check to the run directory.
 
 pub mod buildid;
 pub(crate) mod builtin;

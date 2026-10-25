@@ -204,10 +204,16 @@ impl Reader {
     }
 
     /// The design facts that held when the file was written.
+    ///
+    /// # Panics
+    /// Never: the manifest decoder rejects an unknown fact bit.
     #[must_use]
+    #[allow(
+        clippy::expect_used,
+        reason = "the manifest decoder rejects an unknown fact bit"
+    )]
     pub fn facts(&self) -> FactSet {
-        // The manifest decoder rejects an unknown bit, so this never falls back.
-        FactSet::from_bits(self.manifest.facts).unwrap_or_default()
+        FactSet::from_bits(self.manifest.facts).expect("the manifest holds only known fact bits")
     }
 
     /// The blake3 hash of the manifest, which identifies the file content.
