@@ -16,8 +16,8 @@ pub struct Library {
     pub manufacturing_grid: Dbu,
     /// How delays are computed for this library.
     pub delay: DelayKind,
-    /// The reference slew the delay fits are scaled by. `None` for libraries without
-    /// table delays.
+    /// The reference slew: the slew samples of the delay fits are multiples of it. `None` for
+    /// a library without table delays and for one whose delay tables have no slew axis.
     pub ref_slew: Option<RefSlew>,
     /// Digests of the inputs this library was built from, in build order.
     pub inputs: Vec<InputDigest>,
@@ -473,9 +473,11 @@ pub struct FittedDelay {
     pub rise: Fit,
     /// Delay fit for a falling output.
     pub fall: Fit,
-    /// Output slew fit for a rising output. `None` without a `rise_transition` table.
+    /// Output slew fit for a rising output. `None` when the arc has no usable
+    /// `rise_transition` table.
     pub rise_slew: Option<SlewFit>,
-    /// Output slew fit for a falling output. `None` without a `fall_transition` table.
+    /// Output slew fit for a falling output. `None` when the arc has no usable
+    /// `fall_transition` table.
     pub fall_slew: Option<SlewFit>,
 }
 
@@ -491,7 +493,7 @@ pub struct Fit {
     pub b_ps: f64,
     /// Slope in ps per ps of input slew.
     pub c: f64,
-    /// Weight of `ln(s)` in ps, with `s` in ps. Zero without the log term.
+    /// Weight of `ln(s)` in ps, with `s` in ps. Zero when `log_term` is false.
     pub e_ps: f64,
     /// Root mean square of the residuals over the samples, in ps.
     pub rms_ps: f64,
@@ -501,9 +503,11 @@ pub struct Fit {
     pub samples: u16,
     /// Number of samples clipped to the table axes.
     pub clamped: u16,
-    /// Smallest sampled input slew, after clipping, in ps.
+    /// Smallest sampled input slew, after clipping, in ps. Zero when the table has no slew
+    /// axis.
     pub slew_lo_ps: f64,
-    /// Largest sampled input slew, after clipping, in ps.
+    /// Largest sampled input slew, after clipping, in ps. Zero when the table has no slew
+    /// axis.
     pub slew_hi_ps: f64,
     /// Smallest sampled gain, after clipping.
     pub gain_lo: f64,
@@ -523,31 +527,40 @@ pub struct Line {
 }
 
 impl Fit {
-    /// The delay in ps at gain `h` and input slew `s_ps`. `s_ps` must be positive when the
-    /// fit has a log term.
+    /// The delay in ps at gain `h` and input slew `s_ps`. `s_ps` must be positive when
+    /// `log_term` is set. The logarithm is `libm::log`, the same function the fit uses.
     #[must_use]
     pub fn delay_ps(&self, h: f64, s_ps: f64) -> f64 {
-        let ln = if self.e_ps == 0.0 { 0.0 } else { s_ps.ln() };
-        self.a_ps + self.b_ps * h + self.c * s_ps + self.e_ps * ln
+        self.a_ps + self.b_ps * h + self.c * s_ps + self.e_ps * self.ln_term(s_ps)
     }
 
     /// The line in gain at a fixed input slew: `p = a + c*s + e*ln(s)` and `g = b`.
     #[must_use]
     pub fn at_slew(&self, s_ps: f64) -> Line {
-        let ln = if self.e_ps == 0.0 { 0.0 } else { s_ps.ln() };
         Line {
-            p_ps: self.a_ps + self.c * s_ps + self.e_ps * ln,
+            p_ps: self.a_ps + self.c * s_ps + self.e_ps * self.ln_term(s_ps),
             g_ps: self.b_ps,
         }
     }
 
-    /// Whether `(h, s_ps)` lies in the sampled range. Always false for a synthetic fit
+    fn ln_term(&self, s_ps: f64) -> f64 {
+        if self.log_term {
+            debug_assert!(s_ps > 0.0, "ln of a slew that is not positive");
+            libm::log(s_ps)
+        } else {
+            0.0
+        }
+    }
+
+    /// Whether `(h, s_ps)` lies in the sampled range. A fit with `c = 0` and `e_ps = 0` does
+    /// not depend on the slew, so only the gain is checked. Always false for a synthetic fit
     /// (`samples == 0`), which has no sampled range.
     #[must_use]
     pub fn in_range(&self, h: f64, s_ps: f64) -> bool {
         self.samples > 0
             && (self.gain_lo..=self.gain_hi).contains(&h)
-            && (self.slew_lo_ps..=self.slew_hi_ps).contains(&s_ps)
+            && ((self.c == 0.0 && self.e_ps == 0.0)
+                || (self.slew_lo_ps..=self.slew_hi_ps).contains(&s_ps))
     }
 }
 
@@ -638,6 +651,14 @@ mod tests {
             ..fit()
         };
         assert!(!synthetic.in_range(1.0, 0.0));
+        // A slew-independent fit with samples checks the gain only.
+        let flat = Fit {
+            samples: 16,
+            gain_lo: 0.5,
+            gain_hi: 4.25,
+            ..synthetic.clone()
+        };
+        assert!(flat.in_range(1.0, 12345.0) && !flat.in_range(5.0, 1.0));
         // No log term: slew 0 is fine.
         assert!((synthetic.delay_ps(2.0, 0.0) - 16.0).abs() < 1e-12);
     }

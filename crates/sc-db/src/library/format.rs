@@ -296,6 +296,9 @@ fn check_fit(f: &Fit, field: &str) -> Result<(), LibraryError> {
     if f.rms_ps < 0.0 {
         return Err(invalid(format!("{field}.rms_ps is negative")));
     }
+    if !f.log_term && f.e_ps != 0.0 {
+        return Err(invalid(format!("{field}.e_ps is not 0 without a log term")));
+    }
     if f.max_ps < f.rms_ps {
         return Err(invalid(format!("{field}.max_ps is below rms_ps")));
     }
@@ -493,12 +496,13 @@ impl Library {
 }
 
 /// Computes the input hash: blake3 over a domain tag, the format version, each input
-/// (role byte, length, bytes) in the given order, and the knob bytes (length, bytes).
+/// (role byte, length, bytes) in the given order, the knob bytes (length, bytes) and the
+/// tool build id (length, bytes).
 ///
-/// Paths and the tool version are never hashed. It hashes the build inputs, not the
-/// output.
+/// Paths are never hashed. It hashes the build inputs, not the output. The build id is hashed
+/// so that, while the format version is not bumped, any change to the tool gives a new hash.
 #[must_use]
-pub fn input_hash(inputs: &[(InputRole, &[u8])], knobs: &[u8]) -> [u8; 32] {
+pub fn input_hash(inputs: &[(InputRole, &[u8])], knobs: &[u8], tool_version: &str) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
     h.update(INPUT_TAG);
     h.update(&FORMAT_VERSION.to_le_bytes());
@@ -509,6 +513,8 @@ pub fn input_hash(inputs: &[(InputRole, &[u8])], knobs: &[u8]) -> [u8; 32] {
     }
     h.update(&(knobs.len() as u64).to_le_bytes());
     h.update(knobs);
+    h.update(&(tool_version.len() as u64).to_le_bytes());
+    h.update(tool_version.as_bytes());
     *h.finalize().as_bytes()
 }
 
@@ -996,6 +1002,10 @@ mod tests {
             ("fit slew range", |l| {
                 l.masters[0].arcs[0].fit.as_mut().unwrap().fall.slew_lo_ps = 99.0;
             }),
+            ("e without log term", |l| {
+                let f = &mut l.masters[0].arcs[0].fit.as_mut().unwrap().rise;
+                f.log_term = false;
+            }),
             ("fit not finite", |l| {
                 l.masters[0].arcs[0].fit.as_mut().unwrap().fall.c = f64::NAN;
             }),
@@ -1138,11 +1148,14 @@ mod tests {
 
     #[test]
     fn input_hash_sensitivity() {
-        let base = input_hash(&[(InputRole::Liberty, b"abc")], b"k");
-        assert_eq!(base, input_hash(&[(InputRole::Liberty, b"abc")], b"k"));
-        assert_ne!(base, input_hash(&[(InputRole::Liberty, b"abd")], b"k"));
-        assert_ne!(base, input_hash(&[(InputRole::TechLef, b"abc")], b"k"));
-        assert_ne!(base, input_hash(&[(InputRole::Liberty, b"abc")], b"l"));
+        let h =
+            |role, bytes: &'static [u8], knobs: &[u8], v| input_hash(&[(role, bytes)], knobs, v);
+        let base = h(InputRole::Liberty, b"abc", b"k", "v1");
+        assert_eq!(base, h(InputRole::Liberty, b"abc", b"k", "v1"));
+        assert_ne!(base, h(InputRole::Liberty, b"abd", b"k", "v1"));
+        assert_ne!(base, h(InputRole::TechLef, b"abc", b"k", "v1"));
+        assert_ne!(base, h(InputRole::Liberty, b"abc", b"l", "v1"));
+        assert_ne!(base, h(InputRole::Liberty, b"abc", b"k", "v2"));
     }
 
     #[test]

@@ -11,7 +11,7 @@
 //! The slew samples are multiples of the reference slew `S_ref`. [`reference_slew_ps`] finds it
 //! as the fixed point of the smallest inverter driving 4 times its input capacitance (FO4):
 //! `s = mean(rise_transition(s, load), fall_transition(s, load))`. A library without an inverter
-//! that has both transition tables uses the median input-slew axis value of its delay tables,
+//! that has both transition tables (only the smallest inverter is checked) uses the median input-slew axis value of its delay tables,
 //! with warning `LB0031`. A fixed point that is not reached in 20 iterations is error `LB0032`.
 //!
 //! # Samples
@@ -38,6 +38,9 @@
 //! - Both `cell_rise` and `cell_fall` have exactly one `LoadFf` axis and `C_in > 0`: the arc
 //!   gets a fit.
 //! - Fewer than 2 distinct sampled loads: `b = 0` and a folded `LB0009` warning.
+//! - A library whose delay tables all lack a slew axis has no reference slew (`ref_slew` is
+//!   `None`); its arcs get `a + b*h` and the slew range `[0, 0]`.
+//! - A singular least squares problem: no fit and a folded `LB0009` warning.
 //! - Fewer than 2 distinct sampled slews drop the slew terms, fewer than 3 the log term: folded
 //!   note `LB0036`.
 //! - A missing or unusable transition table: no output slew fit for that edge, folded note
@@ -48,6 +51,7 @@
 //! - Arc kinds other than `Combinational`, `RisingEdge`, `FallingEdge`, `ThreeStateEnable`,
 //!   `ThreeStateDisable`, `Clear` and `Preset` (checks, pulse width) are not fitted.
 //! - A fit with a non-finite value, or a malformed table, is `LB0007`.
+//! - A reference slew that is not finite and positive is `LB0032`.
 //! - An arc whose `from` pin index is out of range is `LB0025`.
 
 use sc_api::diag::Diagnostic;
@@ -96,7 +100,7 @@ impl Default for FitKnobs {
             gain_samples: 16,
             slew_lo: 0.25,
             slew_hi: 8.0,
-            slew_samples: 7,
+            slew_samples: 9,
             log_term: true,
         }
     }
@@ -187,7 +191,7 @@ impl FitKnobs {
                 } else {
                     0.0
                 };
-                s_ref * self.slew_lo * (self.slew_hi / self.slew_lo).powf(x)
+                s_ref * self.slew_lo * libm::pow(self.slew_hi / self.slew_lo, x)
             })
             .collect()
     }
@@ -415,7 +419,7 @@ fn solve(smp: &Samples, t: Terms) -> Option<[f64; 4]> {
         cols.push(smp.s.clone());
     }
     if t.ln {
-        cols.push(smp.s.iter().map(|s| s.ln()).collect());
+        cols.push(smp.s.iter().map(|s| libm::log(*s)).collect());
     }
     let x = lsq(&cols, &smp.y)?;
     let mut it = x.into_iter();
@@ -440,6 +444,14 @@ struct EdgeFit {
     neg_c: bool,
 }
 
+/// Why a plane fit failed.
+enum PlaneError {
+    /// The least squares problem is singular.
+    Singular,
+    /// A result is not finite.
+    NotFinite,
+}
+
 /// The extremes of `v`: `(min, max)`.
 fn extremes(v: &[f64]) -> (f64, f64) {
     v.iter()
@@ -448,12 +460,12 @@ fn extremes(v: &[f64]) -> (f64, f64) {
         })
 }
 
-/// Fits the delay plane to the samples of `g`. `None` for a non-finite result.
+/// Fits the delay plane to the samples of `g`.
 #[allow(
     clippy::many_single_char_names,
     reason = "a, b, c, d, e, h, s are the names of the formulas"
 )]
-fn fit_plane(g: &Grid<'_>, smp: &Samples, knobs: &FitKnobs) -> Option<EdgeFit> {
+fn fit_plane(g: &Grid<'_>, smp: &Samples, knobs: &FitKnobs) -> Result<EdgeFit, PlaneError> {
     let n_h = distinct(&smp.h);
     let n_s = if g.slews.is_some_and(|a| a.len() >= 2) {
         distinct(&smp.s)
@@ -466,23 +478,23 @@ fn fit_plane(g: &Grid<'_>, smp: &Samples, knobs: &FitKnobs) -> Option<EdgeFit> {
         ln: knobs.log_term && n_s >= 3,
     };
     let few_slews = n_s < 2 || (knobs.log_term && n_s < 3);
-    let mut sol = solve(smp, t)?;
+    let mut sol = solve(smp, t).ok_or(PlaneError::Singular)?;
     let mut guard = false;
     if t.ln {
-        let a = g.slews?;
+        let a = g.slews.ok_or(PlaneError::Singular)?;
         let lo = a[0].max(f64::MIN_POSITIVE);
         let hi = a[a.len() - 1];
         let d = |s: f64| sol[2] + sol[3] / s;
         if d(lo) < -TOL || d(hi) < -TOL {
             guard = true;
             t.ln = false;
-            sol = solve(smp, t)?;
+            sol = solve(smp, t).ok_or(PlaneError::Singular)?;
         }
     }
     let [a, b, c, e] = sol;
     let (mut sr, mut max) = (0.0, 0.0_f64);
     for k in 0..smp.y.len() {
-        let ln = if t.ln { smp.s[k].ln() } else { 0.0 };
+        let ln = if t.ln { libm::log(smp.s[k]) } else { 0.0 };
         let r = smp.y[k] - (a + b * smp.h[k] + c * smp.s[k] + e * ln);
         sr += r * r;
         max = max.max(r.abs());
@@ -492,14 +504,22 @@ fn fit_plane(g: &Grid<'_>, smp: &Samples, knobs: &FitKnobs) -> Option<EdgeFit> {
         reason = "sample counts are far below 2^52"
     )]
     let rms = (sr / smp.y.len() as f64).sqrt();
-    let (s_lo, s_hi) = extremes(&smp.s);
+    // The sampled slews mean nothing for a table without a slew axis.
+    let (s_lo, s_hi) = if g.slews.is_some() {
+        extremes(&smp.s)
+    } else {
+        (0.0, 0.0)
+    };
     let (h_lo, h_hi) = extremes(&smp.h);
+    // Rounding can leave `max` just below `rms` when all residuals are equal.
+    let max = max.max(rms);
     let vals = [a, b, c, e, rms, max, s_lo, s_hi, h_lo, h_hi];
     if !vals.iter().all(|v| v.is_finite()) {
-        return None;
+        return Err(PlaneError::NotFinite);
     }
+    let count = |n: usize| u16::try_from(n).map_err(|_| PlaneError::NotFinite);
     // `+ 0.0` turns -0.0 into 0.0.
-    Some(EdgeFit {
+    Ok(EdgeFit {
         fit: Fit {
             a_ps: a + 0.0,
             b_ps: b + 0.0,
@@ -507,8 +527,8 @@ fn fit_plane(g: &Grid<'_>, smp: &Samples, knobs: &FitKnobs) -> Option<EdgeFit> {
             e_ps: e + 0.0,
             rms_ps: rms + 0.0,
             max_ps: max + 0.0,
-            samples: u16::try_from(smp.y.len()).ok()?,
-            clamped: u16::try_from(smp.clamped).ok()?,
+            samples: count(smp.y.len())?,
+            clamped: count(smp.clamped)?,
             slew_lo_ps: s_lo + 0.0,
             slew_hi_ps: s_hi + 0.0,
             gain_lo: h_lo + 0.0,
@@ -519,6 +539,8 @@ fn fit_plane(g: &Grid<'_>, smp: &Samples, knobs: &FitKnobs) -> Option<EdgeFit> {
         one_load: !t.h,
         few_slews,
         neg_b: b < -TOL,
+        // A few three-state enable arcs have tables that fall with slew. The fit keeps that
+        // shape and reports it here.
         neg_c: c < -TOL && !t.ln,
     })
 }
@@ -629,8 +651,11 @@ fn fo4(inv: &Master, i: usize, o: usize) -> Option<Result<f64, f64>> {
     })?;
     let rise = Grid::new(arc.tables.rise_transition.as_ref()?)?;
     let fall = Grid::new(arc.tables.fall_transition.as_ref()?)?;
-    let mut s = median(rise.slews?.to_vec())?;
-    fall.slews?;
+    // Both transition tables need a slew axis.
+    let (Some(rise_slews), Some(_)) = (rise.slews, fall.slews) else {
+        return None;
+    };
+    let mut s = median(rise_slews.to_vec())?;
     let load = 4.0 * c_in;
     for _ in 0..20 {
         let next = f64::midpoint(rise.lookup(s, load).value, fall.lookup(s, load).value);
@@ -643,13 +668,43 @@ fn fo4(inv: &Master, i: usize, o: usize) -> Option<Result<f64, f64>> {
     Some(Err(s))
 }
 
+/// Whether any delay table of `lib` has an input-slew axis.
+fn has_slew_axis(lib: &Library) -> bool {
+    lib.masters
+        .iter()
+        .flat_map(|m| &m.arcs)
+        .filter(|a| is_fitted_kind(a.kind))
+        .flat_map(|a| [&a.tables.cell_rise, &a.tables.cell_fall])
+        .flatten()
+        .any(|t| Grid::new(t).is_some_and(|g| g.slews.is_some()))
+}
+
 /// Finds the reference slew of `lib`. See the module comment.
 ///
 /// # Errors
 ///
-/// `LB0032` when the FO4 iteration does not converge, or when no delay table has an input-slew
-/// axis for the median fallback.
+/// `LB0032` when the FO4 iteration does not converge, when no delay table has an input-slew
+/// axis for the median fallback, or when the slew found is not a finite positive number.
 pub(crate) fn reference_slew_ps(lib: &Library) -> Result<RefSlew, Diagnostic> {
+    let r = find_reference(lib)?;
+    if r.ps.is_finite() && r.ps > 0.0 {
+        Ok(r)
+    } else {
+        Err(Diagnostic::error(
+            LB0032,
+            format!(
+                "the reference slew is {} ps, it must be finite and positive ({})",
+                r.ps,
+                match &r.source {
+                    RefSlewSource::Fo4Inverter { master } => format!("FO4 slew of {master}"),
+                    RefSlewSource::MedianSlewRow => "median input-slew table value".to_owned(),
+                }
+            ),
+        ))
+    }
+}
+
+fn find_reference(lib: &Library) -> Result<RefSlew, Diagnostic> {
     let smallest = lib
         .masters
         .iter()
@@ -742,7 +797,7 @@ fn no_fit(ctx: &mut Ctx, key: &str, why: &str, name: &Name<'_>) {
     );
 }
 
-/// The knobs and the reference slew a fit runs with.
+/// The knobs and the sampled slews (multiples of the reference slew) a fit runs with.
 struct Setup<'a> {
     knobs: &'a FitKnobs,
     slews: Vec<f64>,
@@ -819,20 +874,34 @@ fn fit_edge(
     name: &Name<'_>,
     ctx: &mut Ctx,
 ) -> Option<(Fit, Option<SlewFit>)> {
-    let fit = Grid::new(delay).and_then(|g| {
+    let fit = Grid::new(delay).map(|g| {
         let smp = sample(&g, c_in_ff, &su.slews, su.knobs);
         fit_plane(&g, &smp, su.knobs)
     });
-    let Some(ef) = fit else {
-        ctx.fold(
-            LB0007,
-            "fit not finite",
-            &format!(
-                "no delay fit ({name}, first of its kind): a result is not finite or a table is malformed"
-            ),
-            None,
-        );
-        return None;
+    let ef = match fit {
+        Some(Ok(ef)) => ef,
+        Some(Err(PlaneError::Singular)) => {
+            ctx.fold(
+                LB0009,
+                "fit singular",
+                &format!(
+                    "no delay fit ({name}, first of its kind): the least squares problem is singular"
+                ),
+                None,
+            );
+            return None;
+        }
+        Some(Err(PlaneError::NotFinite)) | None => {
+            ctx.fold(
+                LB0007,
+                "fit not finite",
+                &format!(
+                    "no delay fit ({name}, first of its kind): a result is not finite or a table is malformed"
+                ),
+                None,
+            );
+            return None;
+        }
     };
     report_plane(&ef, edge, name, ctx);
     let slew = match trans.map(Grid::new) {
@@ -969,7 +1038,8 @@ pub(crate) fn apply(lib: &mut Library, knobs: &FitKnobs, ctx: &mut Ctx) {
         .masters
         .iter()
         .flat_map(|m| &m.arcs)
-        .any(has_delay_tables);
+        .any(has_delay_tables)
+        && has_slew_axis(lib);
     let s_ref = if needs_ref {
         match reference_slew_ps(lib) {
             Ok(r) => {
@@ -977,7 +1047,7 @@ pub(crate) fn apply(lib: &mut Library, knobs: &FitKnobs, ctx: &mut Ctx) {
                     ctx.emit(
                         LB0031,
                         format!(
-                            "no inverter with transition tables: the reference slew is the median input-slew table value, {} ps",
+                            "the smallest inverter is missing or has no usable transition tables: the reference slew is the median input-slew table value, {} ps",
                             r.ps
                         ),
                         None,
@@ -994,7 +1064,8 @@ pub(crate) fn apply(lib: &mut Library, knobs: &FitKnobs, ctx: &mut Ctx) {
         }
     } else {
         lib.ref_slew = None;
-        // No arc reaches the sampling, so this value is never used.
+        // No delay table has a slew axis (or no arc has delay tables), so the slew samples do
+        // not change any value.
         1.0
     };
     let su = Setup {
@@ -1103,7 +1174,7 @@ mod tests {
     }
 
     fn plane(h: f64, s: f64) -> f64 {
-        10.0 + 3.0 * h + 0.2 * s + 5.0 * s.ln()
+        10.0 + 3.0 * h + 0.2 * s + 5.0 * libm::log(s)
     }
 
     fn constant() -> Table {
@@ -1177,7 +1248,7 @@ mod tests {
         assert!(near_rel(f.e_ps, 5.0), "{f:?}");
         assert!(f.rms_ps < 1e-9 && f.max_ps < 1e-9, "{f:?}");
         assert!(f.log_term);
-        assert_eq!((f.samples, f.clamped), (112, 0));
+        assert_eq!((f.samples, f.clamped), (144, 0));
         assert!(near_rel(f.slew_lo_ps, 12.5) && near_rel(f.slew_hi_ps, 400.0));
         assert!(near_rel(f.gain_lo, 0.5) && near_rel(f.gain_hi, 4.25));
         // Only the missing transition tables are reported.
@@ -1253,13 +1324,14 @@ mod tests {
     #[test]
     fn clamped_samples_counted() {
         // Loads end at 4 fF, gain 2 for C_in = 2. Gains 2.25 to 4.25 (9 of 16) are clipped.
+        // The slews 10 to 1000 ps hold all nine sampled slews.
         let t = table(&[10.0, 100.0, 1000.0], &[1.0, 2.0, 3.0, 4.0], |s, l| {
             20.0 + 3.0 * l + 0.05 * s
         });
         let (f, _) = run(&arc_with(t.clone(), t), 2.0);
         let f = f.unwrap().rise;
-        assert_eq!(f.samples, 112);
-        assert_eq!(f.clamped, 9 * 7);
+        assert_eq!(f.samples, 144);
+        assert_eq!(f.clamped, 9 * 9);
         assert!(near_rel(f.gain_hi, 2.0), "{f:?}");
     }
 
@@ -1374,6 +1446,161 @@ mod tests {
     }
 
     #[test]
+    fn guard_at_low_end_and_axis_from_zero() {
+        // c + e/s is negative only at the low end of the axis (e < 0).
+        let low = on_samples(2.0, |h, s| 20.0 + 3.0 * h + 0.1 * s - 30.0 * libm::log(s));
+        let ok = on_samples(2.0, plane);
+        let (f, d) = run(&arc_with(low, ok), 2.0);
+        let f = f.unwrap();
+        assert!(!f.rise.log_term && f.fall.log_term);
+        assert_eq!(d.iter().filter(|d| d.code.as_str() == "LB0033").count(), 1);
+        // An axis that starts at 0 must not break the guard: e > 0 stays, no refit.
+        let k = FitKnobs::default();
+        let mut slews = vec![0.0];
+        slews.extend(k.slews(S_REF));
+        let loads: Vec<f64> = (0..k.gain_samples).map(|i| k.gain(i) * 2.0).collect();
+        let zero = table(&slews, &loads, |s, l| {
+            if s == 0.0 { 0.0 } else { plane(l / 2.0, s) }
+        });
+        let (f, d) = run(&arc_with(zero.clone(), zero), 2.0);
+        let f = f.unwrap();
+        assert!(f.rise.log_term && f.rise.rms_ps < 1e-9, "{:?}", f.rise);
+        assert!(!d.iter().any(|d| d.code.as_str() == "LB0033"), "{d:?}");
+    }
+
+    #[test]
+    fn fit_bits_are_pinned() {
+        // Non-dyadic slews (reference 50 ps, 9 log points): the bits must not depend on the host.
+        let t = on_samples(2.0, plane);
+        let (f, _) = run(&arc_with(t.clone(), t), 2.0);
+        let f = f.unwrap().rise;
+        let bits = [f.a_ps, f.b_ps, f.c, f.e_ps, f.slew_lo_ps, f.slew_hi_ps].map(f64::to_bits);
+        assert_eq!(bits, PINNED_BITS, "{bits:x?}");
+    }
+
+    const PINNED_BITS: [u64; 6] = [
+        0x4024_0000_0000_0045,
+        0x4007_ffff_ffff_fff4,
+        0x3fc9_9999_9999_9997,
+        0x4013_ffff_ffff_fff6,
+        0x4029_0000_0000_0000,
+        0x4079_0000_0000_0000,
+    ];
+
+    #[test]
+    fn singular_least_squares_is_not_lb0007() {
+        assert!(lsq(&[vec![1.0; 4], vec![1.0; 4]], &[1.0, 2.0, 3.0, 4.0]).is_none());
+        // Gain and slew samples that are the same vector.
+        let t = on_samples(2.0, plane);
+        let g = Grid::new(&t).unwrap();
+        let v: Vec<f64> = (0..30).map(|i| f64::from(1 + i % 3)).collect();
+        let smp = Samples {
+            h: v.clone(),
+            s: v.clone(),
+            y: v,
+            clamped: 0,
+        };
+        let r = fit_plane(&g, &smp, &FitKnobs::default());
+        assert!(matches!(r, Err(PlaneError::Singular)));
+    }
+
+    fn inverter() -> Master {
+        sky130_lib()
+            .masters
+            .into_iter()
+            .find(|m| m.name == "sky130_fd_sc_hd__inv_1")
+            .unwrap()
+    }
+
+    fn load_only(values: [f64; 4]) -> Table {
+        Table {
+            var_1: Some(TableVar::LoadFf),
+            index_1: vec![1.0, 2.0, 4.0, 8.0],
+            var_2: None,
+            index_2: vec![],
+            values: values.to_vec(),
+        }
+    }
+
+    #[test]
+    #[allow(clippy::many_single_char_names, reason = "short test names")]
+    fn library_with_load_only_tables_is_fitted() {
+        let mut m = inverter();
+        let t = load_only([10.0, 16.0, 28.0, 52.0]);
+        let tr = load_only([5.0, 8.0, 14.0, 26.0]);
+        m.arcs[0].tables = Nldm {
+            cell_rise: Some(t.clone()),
+            cell_fall: Some(t),
+            rise_transition: Some(tr.clone()),
+            fall_transition: Some(tr),
+            ..Nldm::default()
+        };
+        let mut lib = lib_of(vec![m]);
+        let mut ctx = Ctx::new();
+        apply(&mut lib, &FitKnobs::default(), &mut ctx);
+        let d = ctx.finish();
+        assert!(lib.ref_slew.is_none());
+        assert!(d.iter().all(|d| d.severity != Severity::Error), "{d:?}");
+        assert!(d.iter().any(|d| d.code.as_str() == "LB0036"), "{d:?}");
+        let f = lib.masters[0].arcs[0].fit.as_ref().unwrap();
+        assert!(f.rise.b_ps > 0.0 && f.rise.c == 0.0 && f.rise.e_ps == 0.0);
+        assert!(!f.rise.log_term && f.rise.rms_ps < 1e-9);
+        assert_eq!((f.rise.slew_lo_ps, f.rise.slew_hi_ps), (0.0, 0.0));
+        let g = f.rise_slew.as_ref().unwrap();
+        assert!(g.g_ps > 0.0);
+        assert!(f.rise.in_range(1.0, 1e6));
+    }
+
+    #[test]
+    fn fo4_without_convergence_is_lb0032() {
+        let mut m = inverter();
+        // A transition that falls with slew with slope almost -1: the iteration crawls.
+        let tr = table(&[10.0, 200.0], &[1.0, 100.0], |s, _| 200.0 - s);
+        m.arcs[0].tables.rise_transition = Some(tr.clone());
+        m.arcs[0].tables.fall_transition = Some(tr);
+        let lib = lib_of(vec![m]);
+        let e = reference_slew_ps(&lib).unwrap_err();
+        assert_eq!(e.code.as_str(), "LB0032");
+        assert!(
+            e.message.contains("inv_1") && e.message.contains("converge"),
+            "{e:?}"
+        );
+        let mut lib = lib;
+        let mut ctx = Ctx::new();
+        apply(&mut lib, &FitKnobs::default(), &mut ctx);
+        assert!(ctx.has_errors());
+    }
+
+    #[test]
+    fn unusable_reference_is_lb0032() {
+        // No inverter, and the delay tables' slew axis has a negative median.
+        let mut m = inverter();
+        for p in &mut m.pins {
+            p.function = None;
+        }
+        let t = table(&[-3.0, -2.0, -1.0], &[1.0, 2.0], |s, l| 10.0 + s + l);
+        m.arcs[0].tables.cell_rise = Some(t.clone());
+        m.arcs[0].tables.cell_fall = Some(t);
+        let lib = lib_of(vec![m]);
+        let e = reference_slew_ps(&lib).unwrap_err();
+        assert_eq!(e.code.as_str(), "LB0032");
+        assert!(e.message.contains("finite and positive"), "{e:?}");
+        // No slew axis anywhere and no fallback to take.
+        let mut m = inverter();
+        for p in &mut m.pins {
+            p.function = None;
+        }
+        let t = load_only([1.0, 2.0, 3.0, 4.0]);
+        m.arcs[0].tables.cell_rise = Some(t.clone());
+        m.arcs[0].tables.cell_fall = Some(t);
+        let e = reference_slew_ps(&lib_of(vec![m])).unwrap_err();
+        assert!(
+            e.message.contains("no delay table has an input-slew axis"),
+            "{e:?}"
+        );
+    }
+
+    #[test]
     fn knob_bytes_differ_per_knob() {
         let base = FitKnobs::default().canonical_bytes();
         for k in [
@@ -1398,7 +1625,7 @@ mod tests {
                 ..FitKnobs::default()
             },
             FitKnobs {
-                slew_samples: 9,
+                slew_samples: 8,
                 ..FitKnobs::default()
             },
             FitKnobs {
@@ -1463,7 +1690,7 @@ mod tests {
                 assert!(f.rise_slew.is_some() && f.fall_slew.is_some(), "{}", m.name);
                 for e in [&f.rise, &f.fall] {
                     assert!(e.b_ps > 0.0, "{}: {e:?}", m.name);
-                    assert_eq!(e.samples, 112, "{}", m.name);
+                    assert_eq!(e.samples, 144, "{}", m.name);
                     assert!(e.max_ps >= e.rms_ps);
                 }
             }
@@ -1484,7 +1711,7 @@ mod tests {
                 .map(|d| d.payload["count"].as_u64().unwrap())
                 .sum()
         };
-        assert_eq!(count("LB0033"), 95);
+        assert_eq!(count("LB0033"), 93);
         assert_eq!(count("LB0035"), 26);
         assert_eq!(count("LB0034"), 9);
     }

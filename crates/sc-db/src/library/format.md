@@ -26,7 +26,9 @@ tool version or from another path give the same body.
 
 The input hash hashes the build inputs, not the output. It is the blake3 of the tag
 `sclib-input\0`, the format version, each input (role byte, length, bytes) in the given
-order, and the lib-build knob bytes (length, bytes). Paths are never hashed.
+order, the lib-build knob bytes (length, bytes) and the tool build id (length, bytes). Paths
+are never hashed. The caller supplies the build id: the crate version, the git commit and a dirty flag.
+While the format version is not bumped, any change to the tool gives a new hash.
 
 # Format version
 
@@ -60,12 +62,14 @@ Sampling, per arc and edge, from the NLDM tables:
 - Slews `s_j = S_ref * slew_lo * (slew_hi/slew_lo)^(j/(slew_samples-1))`, log spaced.
 - A point outside the table axes is clipped to them. `clamped` counts these points.
 - Delay and transition values are bilinear interpolations of the tables.
-- The solver is Householder QR in f64, with sums in sample order (gain major).
+- The solver is Householder QR in f64, with sums in sample order (gain major). The
+  logarithm and power are `libm`, so the fit is bit-reproducible across hosts.
 
 `S_ref` is the reference slew, stored in `Library.ref_slew`. It is the fixed point of the
 smallest inverter (smallest input capacitance, then smallest area, then name) driving 4 times
 its input capacitance: `s = mean(rise_transition(s, load), fall_transition(s, load))`. A
-library without an inverter that has both transition tables uses the median input-slew axis
+library whose smallest inverter is missing or has no usable transition tables (only that
+inverter is checked) uses the median input-slew axis
 value of its delay tables (warning `LB0031`). A fixed point that is not reached in 20
 iterations is error `LB0032`.
 
@@ -78,7 +82,7 @@ Fit knobs, hashed into the input hash. Provenance: measured.
 | `gain_samples` | 16 |
 | `slew_lo` | 0.25 |
 | `slew_hi` | 8.0 |
-| `slew_samples` | 7 |
+| `slew_samples` | 9 |
 | `log_term` | true |
 | `reference` | `fo4_smallest_inverter` |
 
@@ -98,8 +102,12 @@ Queries on `Fit`:
   false for a synthetic arc, which has `samples = 0`.
 - `SlewFit::slew_ps(h)` is the output slew line.
 
+A library whose delay tables all lack a slew axis has no reference slew (`ref_slew` is
+`None`). Its arcs get `a + b*h`, the slew range `[0, 0]` and note `LB0036`. `in_range` then
+checks the gain only.
+
 A synthetic library has unit-delay arcs with `c = 0`, `e = 0`, no log term, `samples = 0`, the
 slew range `[0, 0]` and the output slew `f = g = 0`. Its `ref_slew` is `None`.
 
 `validate` checks that every fit value is finite, `rms_ps >= 0`, `max_ps >= rms_ps`,
-`slew_lo_ps <= slew_hi_ps` and `gain_lo <= gain_hi`.
+`slew_lo_ps <= slew_hi_ps`, `gain_lo <= gain_hi` and `e_ps == 0` without a log term.

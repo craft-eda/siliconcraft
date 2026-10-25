@@ -47,8 +47,8 @@ pub struct Built {
 }
 
 /// Hashes the inputs in order: Liberty, technology LEF, cell LEFs as given, then the fit knob
-/// bytes.
-fn hash(inputs: &LibInputs, knobs: &FitKnobs) -> [u8; 32] {
+/// bytes and the tool build id.
+fn hash(inputs: &LibInputs, knobs: &FitKnobs, tool_version: &str) -> [u8; 32] {
     let mut list: Vec<(InputRole, &[u8])> = vec![
         (InputRole::Liberty, &inputs.liberty.bytes),
         (InputRole::TechLef, &inputs.tech_lef.bytes),
@@ -59,7 +59,7 @@ fn hash(inputs: &LibInputs, knobs: &FitKnobs) -> [u8; 32] {
             .iter()
             .map(|f| (InputRole::CellLef, f.bytes.as_slice())),
     );
-    format::input_hash(&list, &knobs.canonical_bytes())
+    format::input_hash(&list, &knobs.canonical_bytes(), tool_version)
 }
 
 /// Collects the diagnostics of a read into `all` and returns the value when the read
@@ -148,8 +148,9 @@ pub fn build(inputs: &LibInputs, tool_version: &str) -> Result<Built, Vec<Diagno
 /// Builds a compiled library from Liberty and LEF input.
 ///
 /// The input hash covers the input bytes in the order Liberty, technology LEF, cell LEFs, then
-/// the fit knobs. It does not cover paths or `tool_version`, which only go to the metadata
-/// block.
+/// the fit knobs and `tool_version`. Until the format is declared stable there is no manual
+/// version bump, so callers pass a build id (crate version, git commit and whether the tree is
+/// dirty) and any code change gives a new hash. Paths only go to the metadata block.
 ///
 /// # Errors
 ///
@@ -160,7 +161,7 @@ pub fn build_with(
     knobs: &FitKnobs,
     tool_version: &str,
 ) -> Result<Built, Vec<Diagnostic>> {
-    let input_hash = hash(inputs, knobs);
+    let input_hash = hash(inputs, knobs, tool_version);
     let mut ctx = Ctx::new();
     if !knobs.check(&mut ctx) {
         return Err(ctx.finish());
@@ -375,8 +376,9 @@ mod tests {
     #[test]
     fn knobs_change_input_hash() {
         let i = dummy_inputs();
-        let base = hash(&i, &FitKnobs::default());
-        assert_eq!(base, hash(&i, &FitKnobs::default()));
+        let base = hash(&i, &FitKnobs::default(), "v");
+        assert_eq!(base, hash(&i, &FitKnobs::default(), "v"));
+        assert_ne!(base, hash(&i, &FitKnobs::default(), "w"));
         for k in [
             FitKnobs {
                 slew_hi: 9.0,
@@ -387,7 +389,7 @@ mod tests {
                 ..FitKnobs::default()
             },
         ] {
-            assert_ne!(base, hash(&i, &k), "{k:?}");
+            assert_ne!(base, hash(&i, &k, "v"), "{k:?}");
         }
     }
 

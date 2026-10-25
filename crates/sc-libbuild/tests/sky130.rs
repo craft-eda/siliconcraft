@@ -132,18 +132,20 @@ fn build_is_deterministic() {
 }
 
 #[test]
-fn hash_ignores_paths_and_tool_version() {
+fn hash_ignores_paths_and_tracks_tool_version() {
     let mut other = inputs();
     other.liberty.path = "/elsewhere/a.lib".into();
     other.tech_lef.path = "b.tlef".into();
     for (i, f) in other.cell_lefs.iter_mut().enumerate() {
         f.path = format!("c{i}.lef");
     }
+    let same = build(&other, "test").unwrap();
+    assert_eq!(same.input_hash, built().input_hash);
     let b = build(&other, "x").unwrap();
-    assert_eq!(b.input_hash, built().input_hash);
-    let (lib, hash, meta) = decode(&b.bytes).unwrap();
-    let (base_lib, base_hash, base_meta) = decode(&built().bytes).unwrap();
-    assert_eq!((&lib, hash), (&base_lib, base_hash));
+    assert_ne!(b.input_hash, built().input_hash);
+    let (lib, _, meta) = decode(&b.bytes).unwrap();
+    let (base_lib, _, base_meta) = decode(&built().bytes).unwrap();
+    assert_eq!(lib, base_lib);
     assert_ne!(meta, base_meta);
     assert_eq!(meta.tool_version, "x");
 }

@@ -18,7 +18,8 @@ pub const LB0006: Code = Code::new("LB0006");
 pub const LB0007: Code = Code::new("LB0007");
 /// A cell has no logic function (statetable).
 pub const LB0008: Code = Code::new("LB0008");
-/// A delay fit is degenerate.
+/// A delay fit is degenerate: one distinct sampled load (slope 0), or a singular least squares
+/// problem (no fit).
 pub const LB0009: Code = Code::new("LB0009");
 /// A pin has zero input capacitance.
 pub const LB0010: Code = Code::new("LB0010");
@@ -67,10 +68,11 @@ pub const LB0028: Code = Code::new("LB0028");
 pub const LB0029: Code = Code::new("LB0029");
 /// A value is outside its allowed range.
 pub const LB0030: Code = Code::new("LB0030");
-/// The library has no usable inverter, so the reference slew is the median input-slew axis
-/// value (warning).
+/// The smallest inverter is missing or has no usable transition tables, so the reference slew
+/// is the median input-slew axis value (warning).
 pub const LB0031: Code = Code::new("LB0031");
-/// The reference slew cannot be found: the FO4 iteration does not converge.
+/// The reference slew cannot be found: the FO4 iteration does not converge, no delay table has
+/// a slew axis for the fallback, or the slew found is not a finite positive number.
 pub const LB0032: Code = Code::new("LB0032");
 /// A delay fit would fall with slew inside the table range, so the arc is refitted without the
 /// log term; the message names the first such arc (note, folded).
@@ -80,7 +82,8 @@ pub const LB0033: Code = Code::new("LB0033");
 pub const LB0034: Code = Code::new("LB0034");
 /// An arc edge has no output slew fit; the message names the reason (note, folded per reason).
 pub const LB0035: Code = Code::new("LB0035");
-/// A delay fit has no slew terms because its samples hold too few distinct slews (note, folded).
+/// A delay fit has no slew terms, or no log term, because its samples hold too few distinct
+/// slews; a table without a slew axis has one (note, folded).
 pub const LB0036: Code = Code::new("LB0036");
 
 /// The severity of a lib build code.

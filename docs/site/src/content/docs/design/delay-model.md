@@ -15,7 +15,7 @@ d = a + b*h + c*s + e*ln(s)
 
 The output slew is stored as the line `s_out = f + g*h`.
 
-The fit is least squares on 16 gains (0.5 to 4.25, step 0.25) times 7 log-spaced slews (0.25x to 8x the reference slew). The values come from bilinear interpolation of the NLDM tables. Points outside a table are clipped to it and counted.
+The fit is least squares on 16 gains (0.5 to 4.25, step 0.25) times 9 log-spaced slews (0.25x to 8x the reference slew). The values come from bilinear interpolation of the NLDM tables. Points outside a table are clipped to it and counted.
 
 The reference slew is the fixed point of the smallest inverter driving 4x its input capacitance (FO4).
 
@@ -32,10 +32,12 @@ The knobs are hashed into the `.sclib` input hash. Their provenance is `measured
 
 ## Evidence: measurements
 
+Method: the error is the absolute difference between the fitted delay and the bilinear interpolation of the NLDM table, on 16 gains from 0.5 to 4.25. Slew regions are multiples of each library's own FO4 slew. The measurements use the combinational arcs; the lib build fits all arc kinds with delay tables.
+
 Libraries:
 
-- sky130 `sky130_fd_sc_hd`, corner `tt_025C_1v80` (1178 arcs; FO4 slew 68.0 ps).
-- icsprout55 `ics55_LLSC_H7CR`, `H7CH` and `H7CL`, corner `typ_tt_1p2_25`, release v1.10.103 (about 6600 arcs each; FO4 slew 53.6, 86.5 and 49.5 ps).
+- sky130 `sky130_fd_sc_hd`, corner `tt_025C_1v80` (1178 combinational arcs; FO4 slew 68.0 ps).
+- icsprout55 `ics55_LLSC_H7CR`, `H7CH` and `H7CL`, corner `typ_tt_1p2_25`, release v1.10.103 (about 6600 combinational arcs each; FO4 slew 53.6, 86.5 and 49.5 ps).
 
 Error: the absolute delay error against the NLDM table over gain 0.5 to 4.25, as a median in ps.
 
@@ -64,16 +66,18 @@ Alternatives measured and rejected:
 - One line for rise and fall averaged: 1.5x to 3.5x worse than separate edges.
 - Several arcs between the same pins merged by taking the per-sample maximum: the maximum error rises 2.6x to 5.7x.
 - One parameter set per function averaged over drive strengths: 7 % to 34 % worse.
-- Output slew as a constant per arc: 13x to 42x worse than a line in gain. A slew term in the output-slew fit gains nothing.
-- The log term makes delay fall with slew in 3.4 % of sky130 arcs and 2.1 % of ics55 LVT arcs (none in RVT and HVT). Hence the guard.
+- Output slew as a constant per arc: 13x to 42x worse than a line in gain. A slew term in the output-slew fit gains little.
+- The log term makes delay fall with slew in 3.4 % of sky130 arc edges and 2.1 % of ics55 LVT arc edges (none in RVT and HVT). Hence the guard.
 - No fit in any variant had a negative gain slope.
 
 ## Implementation check
 
-On sky130 the lib build reproduces the FO4 slew (68.04 ps with `inv_1`). The median fit residual (rms over the 112 samples) is 3.1 ps. The guard refits 95 arc edges (3.6 % of the fitted edges).
+On sky130 the lib build reproduces the FO4 slew (68.04 ps with `inv_1`). The build fits all 1321 arcs that have delay tables, not only the 1178 combinational ones. The median fit residual (rms over the 144 samples) is 2.8 ps. The guard refits 93 arc edges (3.5 % of the fitted edges).
+
+A few three-state enable arcs keep a negative slew slope after the refit (warning `LB0034`): their Liberty tables themselves fall with input slew, and the fit follows the table.
 
 ## Revisit when
 
 - placed-design slew distributions show most slews above 8x FO4;
 - correlation against a signoff timer shows errors above the table numbers;
-- a library has LVF/POCV data (sigma is not fitted yet).
+- a library has statistical variation (sigma) tables; sigma is not fitted yet.

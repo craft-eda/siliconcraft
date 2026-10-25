@@ -254,8 +254,8 @@ fn check_knobs(knobs: &SyntheticKnobs, ctx: &mut Ctx) -> Option<DbuPerMicron> {
 /// Builds a synthetic library from Bookshelf cells.
 ///
 /// `files` are the Bookshelf files `src` was read from; the caller guarantees that. They are
-/// hashed with role `Bookshelf` in the given order, followed by the knob bytes. Paths and
-/// `tool_version` go to the metadata only.
+/// hashed with role `Bookshelf` in the given order, followed by the knob bytes and
+/// `tool_version`. Paths go to the metadata only.
 ///
 /// # Errors
 ///
@@ -278,7 +278,7 @@ pub fn build_synthetic(
         .iter()
         .map(|f| (InputRole::Bookshelf, f.bytes.as_slice()))
         .collect();
-    let input_hash = format::input_hash(&roles, &knobs.canonical_bytes());
+    let input_hash = format::input_hash(&roles, &knobs.canonical_bytes(), tool_version);
 
     let site_size = Point {
         x: conv(dbu, src.site.0, "site width", &mut ctx),
@@ -493,6 +493,8 @@ mod tests {
         };
         assert_ne!(base, h(&[file(b"abc")], &slow));
         assert_eq!(base, h(&[file(b"abc")], &k));
+        let other = build_synthetic(&src, &[file(b"abc")], &k, "t2").unwrap();
+        assert_ne!(base, other.input_hash);
     }
 
     fn input_pin(name: &str) -> SyntheticPin {

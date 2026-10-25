@@ -20,7 +20,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Checkpoint hash | The input hash of a checkpoint over its input checkpoint hash, the step's command and step path, the schema version and the step's resolved semantic knobs, but not the tool version. | `db::checkpoint::CheckpointHash` |
 | Chunk | A fixed-size column block of 64 Ki rows, shared between snapshots behind `Arc`. Chunks are internal to columns. A checkpoint stores and hashes each chunk separately. | `db::Column` |
 | Command | A registered operation with typed parameters and output. It is either a query (read-only) or a mutation (one journal group). | `api::Command` |
-| Compiled library | The immutable binary library produced by `sc lib build` from Liberty and LEF, identified by an input hash. Any change to lib-build output bytes requires a format-version bump. File extension `.sclib`. | `db::library` |
+| Compiled library | The immutable binary library produced by `sc lib build` from Liberty and LEF, identified by an input hash. Until the format is declared stable the version is not bumped; the input hash includes the tool build id instead. File extension `.sclib`. | `db::library` |
 | `config.local` | The non-semantic knob values of a run. Not hashed. | |
 | `config.lock` | The semantic knob values of a run, hashed and recorded in each checkpoint. | |
 | Context | The state a command runs with: the database plus an environment of resolved knobs, job, step path, seed and event buffer. | `kernel::Ctx` |
