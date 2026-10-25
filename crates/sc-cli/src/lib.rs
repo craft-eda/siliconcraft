@@ -23,19 +23,6 @@ use sc_app::sink::Sink;
 use sc_app::sink::terminal::TerminalSink;
 use sc_app::{BuildId, Registry};
 
-/// The build id of this binary: the package version with the source commit.
-///
-/// This is the only place that reads `SC_GIT_COMMIT` and `SC_GIT_DIRTY`. Without them the id
-/// is `<version>+unknown`.
-#[must_use]
-pub fn build_id() -> BuildId {
-    BuildId::from_parts(
-        env!("CARGO_PKG_VERSION"),
-        option_env!("SC_GIT_COMMIT"),
-        option_env!("SC_GIT_DIRTY") == Some("1"),
-    )
-}
-
 /// The error stream, shared by the terminal sink and the code that prints diagnostics.
 #[derive(Clone)]
 struct Shared(Arc<Mutex<Box<dyn Write + Send>>>);
@@ -305,15 +292,15 @@ fn run_flow(reg: Registry, build: BuildId, m: &ArgMatches, target: &Target, io: 
     }
 }
 
-/// Runs `sc` with the registry and build id of this binary. `--color auto` uses colour
+/// Runs `sc` with the standard registry and the given build id. `--color auto` uses colour
 /// if standard error is a terminal and `NO_COLOR` is unset or empty.
 #[must_use]
 pub fn main_with(
+    build: BuildId,
     args: Vec<OsString>,
     out: Box<dyn Write + Send>,
     err: Box<dyn Write + Send>,
 ) -> i32 {
-    let build = build_id();
     let auto = color_auto(
         std::io::stderr().is_terminal(),
         std::env::var_os("NO_COLOR").as_deref(),

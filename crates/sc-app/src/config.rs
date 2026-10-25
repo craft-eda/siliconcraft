@@ -487,7 +487,8 @@ pub struct StepLock {
     pub hash: String,
     /// The resolved semantic knobs of the step.
     pub knobs: BTreeMap<String, KnobValue>,
-    /// The digests of the input files.
+    /// The digests of the input files: a JSON object keyed `<where>.<param>`. Each value is a
+    /// digest string, or a list of them for a list parameter.
     pub inputs: Value,
 }
 

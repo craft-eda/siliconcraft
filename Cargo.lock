@@ -1718,7 +1718,6 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
- "parquet",
  "sc-api",
  "sc-app",
  "sc-cli",
@@ -1728,6 +1727,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "toml",
 ]
 

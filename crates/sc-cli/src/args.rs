@@ -271,7 +271,8 @@ fn flow_command() -> Command {
                     Arg::new("file")
                         .value_name("FILE")
                         .value_hint(ValueHint::FilePath)
-                        .required(true),
+                        .required(true)
+                        .help("The flow file (TOML)"),
                 )
                 .arg(
                     Arg::new("from")

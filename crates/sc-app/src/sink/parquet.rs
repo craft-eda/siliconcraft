@@ -30,6 +30,15 @@ const SCHEMA: &str = "message metrics {
     REQUIRED DOUBLE value;
 }";
 
+/// The columns of `metrics.parquet` as (name, type, nullable). Used by the reference pages.
+pub const METRICS_COLUMNS: &[(&str, &str, bool)] = &[
+    ("step", "string", false),
+    ("seq", "u32", false),
+    ("iter", "u32", true),
+    ("name", "string", false),
+    ("value", "f64", false),
+];
+
 /// The schema of `metrics.parquet`.
 ///
 /// # Panics
@@ -199,6 +208,24 @@ mod tests {
         assert_eq!(names, ["step", "seq", "iter", "name", "value"]);
         let nullable: Vec<bool> = s.get_fields().iter().map(|f| f.is_optional()).collect();
         assert_eq!(nullable, [false, false, true, false, false]);
+    }
+
+    #[test]
+    fn columns_table_matches_schema() {
+        use parquet::basic::{ConvertedType, Type as Physical};
+        let s = metrics_schema();
+        assert_eq!(s.get_fields().len(), METRICS_COLUMNS.len());
+        for (f, (name, ty, nullable)) in s.get_fields().iter().zip(METRICS_COLUMNS) {
+            assert_eq!(f.name(), *name);
+            assert_eq!(f.is_optional(), *nullable);
+            let want = match (f.get_physical_type(), f.get_basic_info().converted_type()) {
+                (Physical::BYTE_ARRAY, ConvertedType::UTF8) => "string",
+                (Physical::INT32, ConvertedType::UINT_32) => "u32",
+                (Physical::DOUBLE, ConvertedType::NONE) => "f64",
+                other => panic!("unmapped column type {other:?}"),
+            };
+            assert_eq!(want, *ty, "{name}");
+        }
     }
 
     #[test]

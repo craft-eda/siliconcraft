@@ -48,7 +48,7 @@ fn compute_build_env(dir: Option<&Path>) -> Vec<(String, String)> {
 /// `SC_GIT_DIRTY` (`1` when `git status --porcelain` lists anything, else `0`).
 ///
 /// They are computed once per xtask run. If git fails, there are none. Only
-/// `sc_cli::build_id()` reads them. They are not set for xtask itself, so a new commit
+/// the `sc` binary (`crates/sc-cli/src/main.rs`) reads them. They are not set for xtask itself, so a new commit
 /// does not rebuild xtask.
 pub fn build_env() -> &'static [(String, String)] {
     static ENV: OnceLock<Vec<(String, String)>> = OnceLock::new();
