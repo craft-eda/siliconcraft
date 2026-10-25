@@ -11,6 +11,8 @@ pub mod policy;
 pub mod prepare;
 pub mod registry;
 pub mod resolve;
+pub mod rundir;
+pub mod sink;
 
 pub use buildid::BuildId;
 pub use registry::Registry;

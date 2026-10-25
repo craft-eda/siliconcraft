@@ -84,6 +84,9 @@ pub(crate) const HERMETIC_PYTHON: Code = Code::new("APP0403");
 /// A Python hook needs the Python front-end.
 pub(crate) const PYTHON_FRONT_END: Code = Code::new("APP0404");
 
+/// The run directory is in use.
+pub(crate) const RUN_DIR_IN_USE: Code = Code::new("APP0501");
+
 /// A step requires a fact that does not hold.
 pub(crate) const FACT_MISSING: Code = Code::new("APP0701");
 /// A disabled step would provide a fact that a later step requires.
@@ -95,6 +98,11 @@ pub(crate) const FACT_RESUME: Code = Code::new("APP0704");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: RUN_DIR_IN_USE,
+        summary: "run directory is in use",
+        explanation: "The run directory is not empty, or another run claimed it first. A run writes only into a new or empty directory. Use another directory or remove the old one. A directory or file that cannot be created or written is `IO0002`. Severity: error.",
+    },
     CodeInfo {
         code: COMMAND_ID,
         summary: "command ID is not valid",
