@@ -29,6 +29,11 @@ mod tests {
 
     #[allow(clippy::trivially_copy_pass_by_ref)]
     fn fail_at(i: usize, x: &usize) -> Result<usize, Diagnostic> {
+        if *x == 4_000 {
+            // Slow, so an implementation that returns the first error to arrive reports
+            // item 7000 whenever two or more threads run.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         if *x == 4_000 || *x == 7_000 {
             Err(Diagnostic::error(codes::INVALID, format!("item {i}")))
         } else {
@@ -39,8 +44,11 @@ mod tests {
     #[test]
     fn try_map_lowest_error() {
         let items: Vec<usize> = (0..10_000).collect();
-        let msg = determinism_check(|| try_map(&items, fail_at).unwrap_err().message);
-        assert_eq!(msg, "item 4000");
+        let err = determinism_check(|| {
+            let e = try_map(&items, fail_at).unwrap_err();
+            (e.code.as_str().to_owned(), e.message)
+        });
+        assert_eq!(err, ("KRN0006".to_owned(), "item 4000".to_owned()));
     }
 
     #[test]
