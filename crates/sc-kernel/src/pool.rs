@@ -6,14 +6,22 @@ use sc_api::diag::Diagnostic;
 
 use crate::codes;
 
-/// Builds a pool of `threads` workers. 0 means the available parallelism.
+/// Builds a pool of `threads` workers. 0 means the available parallelism; when the
+/// system cannot report it, this is an error and not a guess.
 ///
 /// # Errors
 ///
-/// `KRN0005` when the pool cannot be created.
+/// `KRN0005` when the pool cannot be created or the available parallelism is unknown.
 pub fn pool(threads: usize) -> Result<rayon::ThreadPool, Diagnostic> {
     let n = if threads == 0 {
-        std::thread::available_parallelism().map_or(1, usize::from)
+        std::thread::available_parallelism()
+            .map_err(|e| {
+                Diagnostic::error(
+                    codes::POOL,
+                    format!("available parallelism is unknown, set the thread count: {e}"),
+                )
+            })?
+            .get()
     } else {
         threads
     };
@@ -65,6 +73,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn pool_has_threads() {
         assert_eq!(pool(3).unwrap().current_num_threads(), 3);
         assert!(pool(0).unwrap().current_num_threads() >= 1);

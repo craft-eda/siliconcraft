@@ -11,6 +11,9 @@
 //!   collect returns whichever error or `None` a thread hit first, so it depends on
 //!   timing. Clippy cannot ban one `FromParallelIterator` impl by path, so reviewers
 //!   enforce this rule. Use `try_map` instead, which reports the lowest-index error.
+//! - Do not use `rayon::spawn`, `spawn_fifo`, `scope`, `scope_fifo`, `broadcast` or
+//!   `spawn_broadcast` in engines. Tasks they start finish in no fixed order, so
+//!   results must be placed by task key, never by completion order.
 //! - Count work in work units with [`Job::charge`] at serial points, never in wall-clock
 //!   time.
 

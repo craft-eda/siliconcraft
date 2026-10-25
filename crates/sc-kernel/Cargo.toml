@@ -9,11 +9,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-sc-core = { path = "../sc-core" }
 sc-api = { path = "../sc-api" }
-sc-db = { path = "../sc-db" }
 rayon = "1.12.0"
-
-# Declared for the layer check; the kernel building blocks of later tasks use them.
-[package.metadata.cargo-machete]
-ignored = ["sc-core", "sc-db"]

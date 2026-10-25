@@ -12,15 +12,16 @@ pub(crate) const CANCELLED: Code = Code::new("KRN0003");
 pub(crate) const PANICKED: Code = Code::new("KRN0004");
 /// The thread pool could not be created.
 pub(crate) const POOL: Code = Code::new("KRN0005");
+/// A building block got invalid input.
+pub(crate) const INVALID: Code = Code::new("KRN0006");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BACKEND,
         summary: "requested backend not available",
-        explanation: "The knob or command asked for a backend that is not built in or has no \
-                      device on this machine. Choose another backend, or use `cpu`, which is \
-                      always available.",
+        explanation: "Reported by backend selection when the requested backend is not built in \
+                      or has no device on this machine. Choose another backend, or use `cpu`.",
     },
     CodeInfo {
         code: BUDGET,
@@ -32,14 +33,15 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: CANCELLED,
         summary: "job cancelled",
-        explanation: "The job was cancelled before it finished. Its partial results were not \
-                      committed.",
+        explanation: "The job was cancelled, and a step that checks the job stopped with \
+                      this code. Run it again if the result is still needed.",
     },
     CodeInfo {
         code: PANICKED,
         summary: "command panicked",
-        explanation: "A command panicked. The message carries the panic text. This is a bug \
-                      in the command; the database was not changed by the failed command.",
+        explanation: "A command panicked, and the guard around it turned the panic into this \
+                      diagnostic. The message carries the panic text. This is a bug in the \
+                      command.",
     },
     CodeInfo {
         code: POOL,
@@ -48,11 +50,11 @@ pub const CODES: &[CodeInfo] = &[
                       thread count knob or raise the process thread limit.",
     },
     CodeInfo {
-        code: Code::new("KRN0006"),
+        code: INVALID,
         summary: "invalid input to a building block",
-        explanation: "A kernel building block got input it cannot process, such as lengths \
-                      that do not match or a value outside its range. The message names the \
-                      argument. This is a bug in the caller.",
+        explanation: "Reported by a kernel building block that got input it cannot process, \
+                      such as lengths that do not match or a value outside its range. The \
+                      message names the argument. This is a bug in the caller.",
     },
 ];
 
