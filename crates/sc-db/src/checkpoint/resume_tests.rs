@@ -4,8 +4,12 @@ use std::path::Path;
 
 use proptest::prelude::*;
 
-use super::{CheckpointHash, read, write};
+use sc_core::geom::{Orient, Point};
+use sc_core::id::{InstId, ModuleId, NetId, PinId};
+
+use super::{CHUNK_ROWS, CheckpointHash, Reader, read, write};
 use crate::db::Db;
+use crate::tables::{MasterRef, PlaceStatus};
 use crate::test_ops::{Op, arb_ops, run};
 
 fn hash() -> CheckpointHash {
@@ -133,4 +137,106 @@ fn resume_after_compact() {
     assert_eq!(r.db.snapshot().design.generation, 0);
     assert_eq!(c.log, r.log);
     assert_eq!(c.bytes, r.bytes);
+}
+
+/// More rows than one chunk in every table, so a chunk boundary bug in write or read
+/// shows up.
+const MANY: u32 = CHUNK_ROWS + 1_000;
+
+fn build_many(db: &mut Db) {
+    let mut txn = db.begin();
+    let top = txn.add_module("top");
+    let mut nets = Vec::new();
+    for i in 0..MANY {
+        nets.push(txn.add_net(&format!("net{i}"), top).unwrap());
+    }
+    for i in 0..MANY {
+        let inst = txn
+            .add_inst(&format!("inst{i}"), top, MasterRef::Module(top))
+            .unwrap();
+        let pin = txn.add_pin(inst, "a").unwrap();
+        txn.connect(pin, Some(nets[(i as usize * 7) % nets.len()]))
+            .unwrap();
+        // Distinct positions, so a swapped or repeated chunk changes the bytes.
+        let at = Point {
+            x: i32::try_from(i).unwrap(),
+            y: -i32::try_from(i % 977).unwrap(),
+        };
+        txn.place(inst, at, Orient::FN, PlaceStatus::Placed)
+            .unwrap();
+    }
+    let _ = txn.commit("fill");
+    // Rows deleted on both sides of the chunk boundary.
+    let mut txn = db.begin();
+    for i in [3, CHUNK_ROWS - 1, CHUNK_ROWS, CHUNK_ROWS + 1, MANY - 1] {
+        txn.delete_inst(InstId::new(i)).unwrap();
+    }
+    let _ = txn.commit("delete");
+}
+
+/// Work that touches rows in the first and the last chunk.
+fn continue_many(db: &mut Db) -> Vec<String> {
+    let mut log = Vec::new();
+    let mut txn = db.begin();
+    let top = ModuleId::new(0);
+    for i in [0, CHUNK_ROWS - 2, CHUNK_ROWS + 2, MANY - 2] {
+        let at = Point {
+            x: -1,
+            y: i32::try_from(i).unwrap(),
+        };
+        txn.place(InstId::new(i), at, Orient::S, PlaceStatus::Fixed)
+            .unwrap();
+        txn.connect(PinId::new(i), Some(NetId::new(MANY - 1 - i)))
+            .unwrap();
+    }
+    log.push(txn.add_net("late", top).unwrap().to_string());
+    log.push(
+        txn.add_inst("late", top, MasterRef::Module(top))
+            .unwrap()
+            .to_string(),
+    );
+    let change = txn.commit("late");
+    log.push(format!("{:?}", db.step_epoch(change.epoch)));
+    log
+}
+
+#[test]
+fn resume_equals_continuous_across_chunks() {
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+
+    let mut cont = Db::new();
+    build_many(&mut cont);
+    cont.start_step();
+    let first = checkpoint(&cont, &dir.path().join("c1"));
+
+    // The sections are longer than one chunk and end in a partial chunk.
+    let path = dir.path().join("c1");
+    let reader = Reader::open_copy(&path, &scratch).unwrap();
+    let sections = &reader.manifest().sections;
+    for name in ["insts.x", "nets.name", "pins.net", "names.offsets"] {
+        let s = sections.iter().find(|s| s.name == name).unwrap();
+        assert!(s.chunks.len() >= 2, "{name} has one chunk");
+        assert_ne!(
+            s.rows % u64::from(CHUNK_ROWS),
+            0,
+            "{name} ends on a boundary"
+        );
+    }
+    drop(reader);
+
+    let (mut res, _) = read(&path, &scratch).unwrap();
+    // The loaded database equals the original and writes the same bytes.
+    assert!(res.snapshot().design.content_eq(&cont.snapshot().design));
+    assert_eq!(checkpoint(&res, &dir.path().join("r1")), first);
+
+    let c_log = continue_many(&mut cont);
+    let r_log = continue_many(&mut res);
+    assert_eq!(c_log, r_log);
+    assert!(res.snapshot().design.content_eq(&cont.snapshot().design));
+    assert_eq!(
+        checkpoint(&cont, &dir.path().join("c2")),
+        checkpoint(&res, &dir.path().join("r2"))
+    );
 }
