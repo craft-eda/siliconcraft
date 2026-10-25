@@ -1,0 +1,175 @@
+//! The Liberty model. Values are in the file's own units; nothing is converted.
+
+use crate::num::Num;
+use crate::{Span, Spanned};
+
+/// A Liberty library.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Library {
+    /// The library name.
+    pub name: String,
+    /// `time_unit`, such as `1ns`.
+    pub time_unit: Option<Spanned<String>>,
+    /// `capacitive_load_unit (value, unit)`.
+    pub capacitive_load_unit: Option<Spanned<(Num, String)>>,
+    /// `delay_model`.
+    pub delay_model: Option<Spanned<String>>,
+    /// The `lu_table_template` groups.
+    pub templates: Vec<Template>,
+    /// The cells.
+    pub cells: Vec<Cell>,
+    /// The `library` group.
+    pub span: Span,
+}
+
+/// A `lu_table_template` group.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Template {
+    /// The template name.
+    pub name: String,
+    /// `variable_1`, `variable_2`, in order.
+    pub variables: Vec<String>,
+    /// `index_1`, `index_2`, in order.
+    pub index: Vec<Vec<Num>>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A cell.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cell {
+    /// The cell name.
+    pub name: String,
+    /// `area`.
+    pub area: Option<Num>,
+    /// `cell_footprint`.
+    pub footprint: Option<String>,
+    /// `dont_use`.
+    pub dont_use: bool,
+    /// The pins.
+    pub pins: Vec<Pin>,
+    /// The power and ground pins.
+    pub pg_pins: Vec<PgPin>,
+    /// The `ff` or `latch` group.
+    pub seq: Option<Seq>,
+    /// The cell has a `statetable` group (ignored, but recorded).
+    pub has_statetable: bool,
+    /// The cell group.
+    pub span: Span,
+}
+
+/// A `pg_pin` group.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PgPin {
+    /// The pin name.
+    pub name: String,
+    /// `pg_type`.
+    pub pg_type: String,
+    /// The group.
+    pub span: Span,
+}
+
+/// Whether a [`Seq`] is a flip-flop or a latch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeqKind {
+    /// An `ff` group.
+    Ff,
+    /// A `latch` group.
+    Latch,
+}
+
+/// An `ff` or `latch` group. For a latch, `enable` fills `clocked_on` and `data_in` fills
+/// `next_state`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seq {
+    /// Flip-flop or latch.
+    pub kind: SeqKind,
+    /// The two state variable names.
+    pub state: (String, String),
+    /// `clocked_on` or `enable`.
+    pub clocked_on: Option<Spanned<String>>,
+    /// `next_state` or `data_in`.
+    pub next_state: Option<Spanned<String>>,
+    /// `clear`.
+    pub clear: Option<Spanned<String>>,
+    /// `preset`.
+    pub preset: Option<Spanned<String>>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A pin.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pin {
+    /// The pin name.
+    pub name: String,
+    /// `direction`.
+    pub direction: Option<String>,
+    /// `capacitance`.
+    pub capacitance: Option<Num>,
+    /// `rise_capacitance`.
+    pub rise_capacitance: Option<Num>,
+    /// `fall_capacitance`.
+    pub fall_capacitance: Option<Num>,
+    /// `max_transition`.
+    pub max_transition: Option<Num>,
+    /// `max_capacitance`.
+    pub max_capacitance: Option<Num>,
+    /// `clock`.
+    pub clock: bool,
+    /// `function`.
+    pub function: Option<Spanned<String>>,
+    /// `three_state`.
+    pub three_state: Option<Spanned<String>>,
+    /// The timing groups.
+    pub timing: Vec<Timing>,
+    /// The pin group.
+    pub span: Span,
+}
+
+/// Which table a timing group holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableKind {
+    /// `cell_rise`.
+    CellRise,
+    /// `cell_fall`.
+    CellFall,
+    /// `rise_transition`.
+    RiseTransition,
+    /// `fall_transition`.
+    FallTransition,
+    /// `rise_constraint`.
+    RiseConstraint,
+    /// `fall_constraint`.
+    FallConstraint,
+}
+
+/// A timing group.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Timing {
+    /// `related_pin`, split at white space.
+    pub related_pin: Vec<String>,
+    /// `timing_type`.
+    pub timing_type: Option<String>,
+    /// `timing_sense`.
+    pub timing_sense: Option<String>,
+    /// `when`.
+    pub when: Option<String>,
+    /// The tables, in file order.
+    pub tables: Vec<(TableKind, Table)>,
+    /// The timing group.
+    pub span: Span,
+}
+
+/// A lookup table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Table {
+    /// The template name (the group argument).
+    pub template: String,
+    /// The local `index_1`, `index_2`; empty when the table uses its template's indices.
+    pub index: Vec<Vec<Num>>,
+    /// `values`, row-major.
+    pub values: Vec<Num>,
+    /// The table group.
+    pub span: Span,
+}

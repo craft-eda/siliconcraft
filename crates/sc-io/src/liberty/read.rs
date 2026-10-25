@@ -1,0 +1,862 @@
+//! The typed Liberty reader.
+
+use sc_api::diag::{Code, Diagnostic};
+
+use crate::coverage::{Support, Tally};
+use crate::liberty::constructs;
+use crate::liberty::model::{
+    Cell, Library, PgPin, Pin, Seq, SeqKind, Table, TableKind, Template, Timing,
+};
+use crate::liberty::scan::{Event, Scanner, Value, ValueKind};
+use crate::num::Num;
+use crate::{ReadResult, Span, Spanned};
+
+/// A construct the reader rejects.
+pub const LIB0004: Code = Code::new("LIB0004");
+/// An ignored construct (folded warning).
+pub const LIB0005: Code = Code::new("LIB0005");
+/// An unknown construct (folded warning).
+pub const LIB0006: Code = Code::new("LIB0006");
+/// A value of the wrong type or arity.
+pub const LIB0007: Code = Code::new("LIB0007");
+/// A table whose `values` count is not the product of its local index lengths.
+pub const LIB0009: Code = Code::new("LIB0009");
+
+/// The index product when it overflows `usize`; it never equals a value count.
+const NO_PRODUCT: usize = usize::MAX;
+
+/// A group under construction.
+enum Frame {
+    Library(Library),
+    Template(Template),
+    Cell(Cell),
+    Pin(Pin),
+    PgPin(PgPin),
+    Seq(Seq),
+    Timing(Timing),
+    Table(TableKind, Table),
+}
+
+impl Frame {
+    /// The context name used in the construct table.
+    fn context(&self) -> &'static str {
+        match self {
+            Frame::Library(_) => "library",
+            Frame::Template(_) => "lu_table_template",
+            Frame::Cell(_) => "cell",
+            Frame::Pin(_) => "pin",
+            Frame::PgPin(_) => "pg_pin",
+            Frame::Seq(s) => match s.kind {
+                SeqKind::Ff => "ff",
+                SeqKind::Latch => "latch",
+            },
+            Frame::Timing(_) => "timing",
+            Frame::Table(..) => "table",
+        }
+    }
+
+    fn set_end(&mut self, end: u32) {
+        let span = match self {
+            Frame::Library(x) => &mut x.span,
+            Frame::Template(x) => &mut x.span,
+            Frame::Cell(x) => &mut x.span,
+            Frame::Pin(x) => &mut x.span,
+            Frame::PgPin(x) => &mut x.span,
+            Frame::Seq(x) => &mut x.span,
+            Frame::Timing(x) => &mut x.span,
+            Frame::Table(_, x) => &mut x.span,
+        };
+        span.end = end;
+    }
+}
+
+/// An attribute statement.
+enum Stmt<'v, 'a> {
+    /// `name : value ;`
+    Simple(&'v Value<'a>),
+    /// `name ( args ) ;`
+    Complex(&'v [Value<'a>]),
+}
+
+/// A problem with one statement.
+struct Problem {
+    code: Code,
+    why: String,
+}
+
+impl Problem {
+    fn bad(why: impl Into<String>) -> Self {
+        Problem {
+            code: LIB0007,
+            why: why.into(),
+        }
+    }
+}
+
+type Res<T> = Result<T, Problem>;
+
+fn text(v: &Value<'_>) -> Res<String> {
+    match v.kind {
+        ValueKind::Str(b) => {
+            let mut out = Vec::with_capacity(b.len());
+            let mut i = 0;
+            while i < b.len() {
+                // Drop backslash-newline continuations inside the string.
+                if b[i] == b'\\' {
+                    let rest = &b[i + 1..];
+                    if rest.starts_with(b"\n") {
+                        i += 2;
+                        continue;
+                    }
+                    if rest.starts_with(b"\r\n") {
+                        i += 3;
+                        continue;
+                    }
+                }
+                out.push(b[i]);
+                i += 1;
+            }
+            String::from_utf8(out).map_err(|_| Problem::bad("text is not valid UTF-8"))
+        }
+        ValueKind::Word(b) | ValueKind::Num { text: b, .. } => std::str::from_utf8(b)
+            .map(str::to_owned)
+            .map_err(|_| Problem::bad("text is not valid UTF-8")),
+    }
+}
+
+fn num(v: &Value<'_>) -> Res<Num> {
+    let t = text(v)?;
+    Num::parse(t.trim()).ok_or_else(|| Problem::bad(format!("`{t}` is not a number")))
+}
+
+fn boolean(v: &Value<'_>) -> Res<bool> {
+    let t = text(v)?;
+    match t.trim().to_ascii_lowercase().as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(Problem::bad(format!("`{t}` is not `true` or `false`"))),
+    }
+}
+
+fn spanned(v: &Value<'_>) -> Res<Spanned<String>> {
+    Ok(Spanned {
+        value: text(v)?,
+        span: v.span,
+    })
+}
+
+/// Numbers in the arguments; each argument is a number or a string of numbers separated by
+/// commas and white space.
+fn nums(args: &[Value<'_>]) -> Res<Vec<Num>> {
+    let mut out = Vec::new();
+    for a in args {
+        let t = text(a)?;
+        for piece in t.split(|c: char| c == ',' || c.is_whitespace()) {
+            if piece.is_empty() {
+                continue;
+            }
+            out.push(
+                Num::parse(piece)
+                    .ok_or_else(|| Problem::bad(format!("`{piece}` is not a number")))?,
+            );
+        }
+    }
+    Ok(out)
+}
+
+fn simple<'v, 'a>(stmt: &Stmt<'v, 'a>) -> Res<&'v Value<'a>> {
+    match stmt {
+        Stmt::Simple(v) => Ok(v),
+        Stmt::Complex(_) => Err(Problem::bad("expected `name : value ;`")),
+    }
+}
+
+fn complex<'v, 'a>(stmt: &Stmt<'v, 'a>) -> Res<&'v [Value<'a>]> {
+    match stmt {
+        Stmt::Complex(a) => Ok(a),
+        Stmt::Simple(_) => Err(Problem::bad("expected `name ( values ) ;`")),
+    }
+}
+
+/// The only argument of a group.
+fn one_arg(args: &[Value<'_>]) -> Res<String> {
+    match args {
+        [a] => text(a),
+        _ => Err(Problem::bad("expected exactly one argument")),
+    }
+}
+
+fn library_attr(l: &mut Library, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
+    match name {
+        "time_unit" => l.time_unit = Some(spanned(simple(stmt)?)?),
+        "capacitive_load_unit" => {
+            let [n, u] = complex(stmt)? else {
+                return Err(Problem::bad("expected `(value, unit)`"));
+            };
+            l.capacitive_load_unit = Some(Spanned {
+                value: (num(n)?, text(u)?),
+                span,
+            });
+        }
+        "delay_model" => {
+            let m = spanned(simple(stmt)?)?;
+            let ok = m.value == "table_lookup";
+            l.delay_model = Some(m);
+            if !ok {
+                return Err(Problem {
+                    code: LIB0004,
+                    why: "only `delay_model : table_lookup` is supported".to_owned(),
+                });
+            }
+        }
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn template_attr(t: &mut Template, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    match name {
+        "variable_1" | "variable_2" => t.variables.push(text(simple(stmt)?)?),
+        "index_1" | "index_2" => t.index.push(nums(complex(stmt)?)?),
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn cell_attr(c: &mut Cell, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    match name {
+        "area" => c.area = Some(num(simple(stmt)?)?),
+        "cell_footprint" => c.footprint = Some(text(simple(stmt)?)?),
+        "dont_use" => c.dont_use = boolean(simple(stmt)?)?,
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn seq_attr(s: &mut Seq, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    let v = spanned(simple(stmt)?)?;
+    match name {
+        "clocked_on" | "enable" => s.clocked_on = Some(v),
+        "next_state" | "data_in" => s.next_state = Some(v),
+        "clear" => s.clear = Some(v),
+        "preset" => s.preset = Some(v),
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn pin_attr(p: &mut Pin, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    let v = simple(stmt)?;
+    match name {
+        "direction" => p.direction = Some(text(v)?),
+        "capacitance" => p.capacitance = Some(num(v)?),
+        "rise_capacitance" => p.rise_capacitance = Some(num(v)?),
+        "fall_capacitance" => p.fall_capacitance = Some(num(v)?),
+        "max_transition" => p.max_transition = Some(num(v)?),
+        "max_capacitance" => p.max_capacitance = Some(num(v)?),
+        "clock" => p.clock = boolean(v)?,
+        "function" => p.function = Some(spanned(v)?),
+        "three_state" => p.three_state = Some(spanned(v)?),
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn timing_attr(t: &mut Timing, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    let v = simple(stmt)?;
+    match name {
+        "related_pin" => t
+            .related_pin
+            .extend(text(v)?.split_whitespace().map(str::to_owned)),
+        "timing_type" => t.timing_type = Some(text(v)?),
+        "timing_sense" => t.timing_sense = Some(text(v)?),
+        "when" => t.when = Some(text(v)?),
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn table_attr(t: &mut Table, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    let args = complex(stmt)?;
+    match name {
+        "values" => t.values.extend(nums(args)?),
+        "index_1" | "index_2" => t.index.push(nums(args)?),
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn attr(f: &mut Frame, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
+    match f {
+        Frame::Library(x) => library_attr(x, name, stmt, span),
+        Frame::Template(x) => template_attr(x, name, stmt),
+        Frame::Cell(x) => cell_attr(x, name, stmt),
+        Frame::Pin(x) => pin_attr(x, name, stmt),
+        Frame::Seq(x) => seq_attr(x, name, stmt),
+        Frame::Timing(x) => timing_attr(x, name, stmt),
+        Frame::Table(_, x) => table_attr(x, name, stmt),
+        Frame::PgPin(x) => match name {
+            "pg_type" => {
+                x.pg_type = text(simple(stmt)?)?;
+                Ok(())
+            }
+            _ => Err(Problem::bad("unexpected statement shape")),
+        },
+    }
+}
+
+fn table_kind(name: &str) -> Option<TableKind> {
+    Some(match name {
+        "cell_rise" => TableKind::CellRise,
+        "cell_fall" => TableKind::CellFall,
+        "rise_transition" => TableKind::RiseTransition,
+        "fall_transition" => TableKind::FallTransition,
+        "rise_constraint" => TableKind::RiseConstraint,
+        "fall_constraint" => TableKind::FallConstraint,
+        _ => return None,
+    })
+}
+
+/// Opens a supported group inside `context`.
+fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame> {
+    let empty_pin = |name: String| Pin {
+        name,
+        direction: None,
+        capacitance: None,
+        rise_capacitance: None,
+        fall_capacitance: None,
+        max_transition: None,
+        max_capacitance: None,
+        clock: false,
+        function: None,
+        three_state: None,
+        timing: Vec::new(),
+        span,
+    };
+    Ok(match (context, name) {
+        ("library", "lu_table_template") => Frame::Template(Template {
+            name: one_arg(args)?,
+            variables: Vec::new(),
+            index: Vec::new(),
+            span,
+        }),
+        ("library", "cell") => Frame::Cell(Cell {
+            name: one_arg(args)?,
+            area: None,
+            footprint: None,
+            dont_use: false,
+            pins: Vec::new(),
+            pg_pins: Vec::new(),
+            seq: None,
+            has_statetable: false,
+            span,
+        }),
+        ("cell", "pin") => Frame::Pin(empty_pin(one_arg(args)?)),
+        ("cell", "pg_pin") => Frame::PgPin(PgPin {
+            name: one_arg(args)?,
+            pg_type: String::new(),
+            span,
+        }),
+        ("cell", "ff" | "latch") => {
+            let [a, b] = args else {
+                return Err(Problem::bad("expected two state variable names"));
+            };
+            Frame::Seq(Seq {
+                kind: if name == "ff" {
+                    SeqKind::Ff
+                } else {
+                    SeqKind::Latch
+                },
+                state: (text(a)?, text(b)?),
+                clocked_on: None,
+                next_state: None,
+                clear: None,
+                preset: None,
+                span,
+            })
+        }
+        ("pin", "timing") => Frame::Timing(Timing {
+            related_pin: Vec::new(),
+            timing_type: None,
+            timing_sense: None,
+            when: None,
+            tables: Vec::new(),
+            span,
+        }),
+        ("timing", _) => {
+            let kind = table_kind(name).ok_or_else(|| Problem::bad("not a table group"))?;
+            Frame::Table(
+                kind,
+                Table {
+                    template: one_arg(args)?,
+                    index: Vec::new(),
+                    values: Vec::new(),
+                    span,
+                },
+            )
+        }
+        _ => {
+            return Err(Problem::bad(format!(
+                "`{name}` is an attribute, not a group"
+            )));
+        }
+    })
+}
+
+struct Reader<'f> {
+    file: &'f str,
+    diags: Vec<Diagnostic>,
+    tally: Tally,
+    stack: Vec<Frame>,
+    /// Groups left open inside a skipped group.
+    skip: usize,
+    lib: Option<Library>,
+    /// A top-level error stops the read.
+    halt: bool,
+}
+
+impl<'f> Reader<'f> {
+    fn new(file: &'f str) -> Self {
+        Reader {
+            file,
+            diags: Vec::new(),
+            tally: Tally::new(),
+            stack: Vec::new(),
+            skip: 0,
+            lib: None,
+            halt: false,
+        }
+    }
+
+    fn error(&mut self, code: Code, msg: String, span: Span) {
+        self.diags
+            .push(Diagnostic::error(code, msg).at(span.loc(self.file)));
+    }
+
+    fn problem(&mut self, name: &str, p: Problem, span: Span) {
+        self.error(p.code, format!("`{name}`: {}", p.why), span);
+    }
+
+    fn top_level(&mut self, span: Span) {
+        let msg = if self.lib.is_some() {
+            "unexpected statement after the `library` group"
+        } else {
+            "expected a `library` group"
+        };
+        self.error(crate::liberty::scan::LIB0001, msg.to_owned(), span);
+        self.halt = true;
+    }
+
+    fn start(&mut self, name: &[u8], args: &[Value<'_>], span: Span) {
+        let name = String::from_utf8_lossy(name);
+        let Some(parent) = self.stack.last() else {
+            if self.lib.is_none() && name == "library" {
+                match one_arg(args) {
+                    Ok(n) => self.stack.push(Frame::Library(Library {
+                        name: n,
+                        time_unit: None,
+                        capacitive_load_unit: None,
+                        delay_model: None,
+                        templates: Vec::new(),
+                        cells: Vec::new(),
+                        span,
+                    })),
+                    Err(p) => {
+                        self.problem("library", p, span);
+                        self.halt = true;
+                    }
+                }
+            } else {
+                self.top_level(span);
+            }
+            return;
+        };
+        let ctx = parent.context();
+        match constructs::find(ctx, &name).map(|c| c.support) {
+            None => {
+                self.tally.ignored(LIB0006, ctx, &name, span);
+                self.skip = 1;
+            }
+            Some(Support::Ignored) => {
+                self.tally.ignored(LIB0005, ctx, &name, span);
+                if let (Some(Frame::Cell(c)), "statetable") = (self.stack.last_mut(), &*name) {
+                    c.has_statetable = true;
+                }
+                self.skip = 1;
+            }
+            Some(Support::Error) => {
+                let note = constructs::find(ctx, &name).map_or("", |c| c.note);
+                self.error(LIB0004, format!("`{name}` is not supported: {note}"), span);
+                self.skip = 1;
+            }
+            Some(Support::Supported) => match open(ctx, &name, args, span) {
+                Ok(f) => self.stack.push(f),
+                Err(p) => {
+                    self.problem(&name, p, span);
+                    self.skip = 1;
+                }
+            },
+        }
+    }
+
+    fn end(&mut self, span: Span) {
+        let Some(mut frame) = self.stack.pop() else {
+            return;
+        };
+        frame.set_end(span.end);
+        if let Frame::Table(_, t) = &frame {
+            self.check_table(t);
+        }
+        let Some(parent) = self.stack.last_mut() else {
+            if let Frame::Library(l) = frame {
+                self.lib = Some(l);
+            }
+            return;
+        };
+        match (parent, frame) {
+            (Frame::Library(l), Frame::Template(t)) => l.templates.push(t),
+            (Frame::Library(l), Frame::Cell(c)) => l.cells.push(c),
+            (Frame::Cell(c), Frame::Pin(p)) => c.pins.push(p),
+            (Frame::Cell(c), Frame::PgPin(p)) => c.pg_pins.push(p),
+            (Frame::Cell(c), Frame::Seq(s)) => {
+                if c.seq.is_some() {
+                    let at = s.span;
+                    self.error(
+                        LIB0007,
+                        "a cell can have only one `ff` or `latch` group".to_owned(),
+                        at,
+                    );
+                } else {
+                    c.seq = Some(s);
+                }
+            }
+            (Frame::Pin(p), Frame::Timing(t)) => p.timing.push(t),
+            (Frame::Timing(t), Frame::Table(k, tb)) => t.tables.push((k, tb)),
+            _ => {}
+        }
+    }
+
+    fn check_table(&mut self, t: &Table) {
+        if t.index.is_empty() {
+            return;
+        }
+        let product = t
+            .index
+            .iter()
+            .try_fold(1_usize, |acc, i| acc.checked_mul(i.len()))
+            .unwrap_or(NO_PRODUCT);
+        if product != t.values.len() {
+            self.error(
+                LIB0009,
+                format!(
+                    "table has {} values but its indices need {}",
+                    t.values.len(),
+                    product
+                ),
+                t.span,
+            );
+        }
+    }
+
+    fn statement(&mut self, name: &[u8], stmt: &Stmt<'_, '_>, span: Span) {
+        let name = String::from_utf8_lossy(name);
+        let Some(top) = self.stack.last_mut() else {
+            self.top_level(span);
+            return;
+        };
+        let ctx = top.context();
+        match constructs::find(ctx, &name).map(|c| c.support) {
+            None => self.tally.ignored(LIB0006, ctx, &name, span),
+            Some(Support::Ignored) => self.tally.ignored(LIB0005, ctx, &name, span),
+            Some(Support::Error) => {
+                let note = constructs::find(ctx, &name).map_or("", |c| c.note);
+                self.error(LIB0004, format!("`{name}` is not supported: {note}"), span);
+            }
+            Some(Support::Supported) => {
+                if let Err(p) = attr(top, &name, stmt, span) {
+                    self.problem(&name, p, span);
+                }
+            }
+        }
+    }
+
+    fn event(&mut self, e: Event<'_>) {
+        match e {
+            Event::GroupStart { name, args, span } => {
+                if self.skip > 0 {
+                    self.skip += 1;
+                } else {
+                    self.start(name, &args, span);
+                }
+            }
+            Event::GroupEnd { span } => {
+                if self.skip > 0 {
+                    self.skip -= 1;
+                } else {
+                    self.end(span);
+                }
+            }
+            Event::Simple { name, value, span } => {
+                if self.skip == 0 {
+                    self.statement(name, &Stmt::Simple(&value), span);
+                }
+            }
+            Event::Complex { name, args, span } => {
+                if self.skip == 0 {
+                    self.statement(name, &Stmt::Complex(&args), span);
+                }
+            }
+        }
+    }
+}
+
+/// Reads a Liberty file.
+///
+/// # Errors
+///
+/// Returns the error diagnostics (and any warnings) when the file cannot be read: a syntax
+/// error, a rejected construct (`LIB0004`), a bad value (`LIB0007`) or a bad table
+/// (`LIB0009`).
+pub fn read(src: &[u8], file: &str) -> ReadResult<Library> {
+    let mut r = Reader::new(file);
+    for ev in Scanner::new(src, file) {
+        match ev {
+            Ok(e) => r.event(e),
+            Err(d) => {
+                r.diags.push(d);
+                r.halt = true;
+            }
+        }
+        if r.halt {
+            break;
+        }
+    }
+    let lib = r.lib.take();
+    if lib.is_none() && r.diags.is_empty() {
+        r.error(
+            crate::liberty::scan::LIB0001,
+            "expected a `library` group".to_owned(),
+            Span { start: 0, end: 0 },
+        );
+    }
+    let mut diags = r.diags;
+    diags.extend(r.tally.finish(file));
+    match lib {
+        Some(l)
+            if !diags
+                .iter()
+                .any(|d| d.severity == sc_api::diag::Severity::Error) =>
+        {
+            Ok((l, diags))
+        }
+        _ => Err(diags),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_api::diag::Severity;
+
+    use super::*;
+    use crate::liberty::model::TableKind;
+
+    const MINIMAL: &str = r#"
+library (tiny) {
+  time_unit : "1ns";
+  capacitive_load_unit (1, pf);
+  delay_model : table_lookup;
+  lu_table_template (tmpl_2x2) {
+    variable_1 : input_net_transition;
+    variable_2 : total_output_net_capacitance;
+    index_1 ("0.01, 0.1");
+    index_2 ("0.001, 0.01");
+  }
+  cell (INV_X1) {
+    area : 3.75;
+    cell_footprint : "inv";
+    dont_use : false;
+    pin (A) {
+      direction : input;
+      capacitance : 0.0023;
+      clock : "false";
+    }
+    pin (Y) {
+      direction : output;
+      function : "!A";
+      max_capacitance : 0.1;
+      timing () {
+        related_pin : "A";
+        timing_sense : negative_unate;
+        cell_rise (tmpl_2x2) {
+          values ("0.1, 0.2", \
+                  "0.3, 0.4");
+        }
+      }
+    }
+  }
+}
+"#;
+
+    #[test]
+    fn reads_minimal_cell() {
+        let (lib, diags) = read(MINIMAL.as_bytes(), "t.lib").unwrap();
+        assert!(diags.is_empty(), "{diags:?}");
+        assert_eq!(lib.name, "tiny");
+        assert_eq!(lib.time_unit.as_ref().unwrap().value, "1ns");
+        let (cap, unit) = &lib.capacitive_load_unit.as_ref().unwrap().value;
+        assert_eq!((&*cap.text, unit.as_str()), ("1", "pf"));
+        assert_eq!(lib.delay_model.as_ref().unwrap().value, "table_lookup");
+        assert_eq!(lib.templates.len(), 1);
+        let tmpl = &lib.templates[0];
+        assert_eq!(tmpl.name, "tmpl_2x2");
+        assert_eq!(
+            tmpl.variables,
+            ["input_net_transition", "total_output_net_capacitance"]
+        );
+        assert_eq!(tmpl.index.len(), 2);
+        assert_eq!(&*tmpl.index[1][1].text, "0.01");
+        let cell = &lib.cells[0];
+        assert_eq!(cell.name, "INV_X1");
+        assert_eq!(&*cell.area.as_ref().unwrap().text, "3.75");
+        assert_eq!(cell.footprint.as_deref(), Some("inv"));
+        assert!(!cell.dont_use);
+        assert_eq!(cell.pins.len(), 2);
+        assert_eq!(cell.pins[0].direction.as_deref(), Some("input"));
+        assert!(!cell.pins[0].clock);
+        let out = &cell.pins[1];
+        assert_eq!(out.function.as_ref().unwrap().value, "!A");
+        let tm = &out.timing[0];
+        assert_eq!(tm.related_pin, ["A"]);
+        assert_eq!(tm.timing_sense.as_deref(), Some("negative_unate"));
+        assert_eq!(tm.tables[0].0, TableKind::CellRise);
+        let table = &tm.tables[0].1;
+        assert_eq!(table.template, "tmpl_2x2");
+        assert_eq!(table.index.len(), 0);
+        let vals: Vec<&str> = table.values.iter().map(|n| &*n.text).collect();
+        assert_eq!(vals, ["0.1", "0.2", "0.3", "0.4"]);
+    }
+
+    #[test]
+    fn error_construct_fails() {
+        let src = "library (l) { cell (c) { bus (x) { } } }";
+        let d = read(src.as_bytes(), "t.lib").err().unwrap();
+        assert!(d.iter().any(|d| d.code == LIB0004), "{d:?}");
+    }
+
+    #[test]
+    fn unknown_construct_warns_once() {
+        let src = "library (l) { foo : 1 ; foo : 2 ; }";
+        let (_, d) = read(src.as_bytes(), "t.lib").unwrap();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].code, LIB0006);
+        assert_eq!(d[0].severity, Severity::Warning);
+        assert_eq!(d[0].payload["count"], 2);
+    }
+
+    #[test]
+    fn ignored_group_is_skipped_and_statetable_recorded() {
+        let src = "library (l) { default_foo : 1; cell (c) { statetable (\"a\", \"b\") { table : \"x\"; } leakage_power () { value : 1; } } }";
+        let (lib, d) = read(src.as_bytes(), "t.lib").unwrap();
+        assert!(lib.cells[0].has_statetable);
+        assert!(d.iter().all(|d| d.code == LIB0005), "{d:?}");
+        assert_eq!(d.len(), 3);
+    }
+
+    #[test]
+    fn non_table_lookup_delay_model_is_an_error() {
+        let src = "library (l) { delay_model : generic_cmos; }";
+        let d = read(src.as_bytes(), "t.lib").err().unwrap();
+        assert!(d.iter().any(|d| d.code == LIB0004));
+    }
+
+    #[test]
+    fn bad_values_are_reported() {
+        let cases = [
+            "library (l) { cell (c) { area : abc; } }",
+            "library (l) { cell (c) { dont_use : maybe; } }",
+            "library (l) { capacitive_load_unit (1); }",
+            "library (l) { cell (c) { ff (a) { } } }",
+            "library (l) { time_unit (1, 2); }",
+        ];
+        for s in cases {
+            let d = read(s.as_bytes(), "t.lib").err().unwrap();
+            assert!(d.iter().any(|d| d.code == LIB0007), "{s}: {d:?}");
+        }
+    }
+
+    #[test]
+    fn table_value_count_is_checked_against_local_index() {
+        let src = "library (l) { cell (c) { pin (p) { timing () { cell_rise (t) { index_1 (\"1,2\"); index_2 (\"1,2,3\"); values (\"1,2,3\", \"4,5,6\", \"7\"); } } } } }";
+        let d = read(src.as_bytes(), "t.lib").err().unwrap();
+        assert!(d.iter().any(|d| d.code == LIB0009), "{d:?}");
+    }
+
+    #[test]
+    fn ff_and_latch_are_read() {
+        let src = "library (l) { cell (c) { ff (IQ, IQN) { clocked_on : \"CLK\"; next_state : \"D\"; clear : \"!R\"; clear_preset_var1 : L; } cell_leakage_power : 1; } cell (d) { latch (IQ, IQN) { enable : \"G\"; data_in : \"D\"; } } }";
+        let (lib, _) = read(src.as_bytes(), "t.lib").unwrap();
+        let s = lib.cells[0].seq.as_ref().unwrap();
+        assert_eq!(s.kind, crate::liberty::SeqKind::Ff);
+        assert_eq!(s.state, ("IQ".to_owned(), "IQN".to_owned()));
+        assert_eq!(s.clocked_on.as_ref().unwrap().value, "CLK");
+        assert_eq!(s.clear.as_ref().unwrap().value, "!R");
+        let l = lib.cells[1].seq.as_ref().unwrap();
+        assert_eq!(l.kind, crate::liberty::SeqKind::Latch);
+        assert_eq!(l.clocked_on.as_ref().unwrap().value, "G");
+        assert_eq!(l.next_state.as_ref().unwrap().value, "D");
+    }
+
+    #[test]
+    fn hostile_input_gives_errors_with_in_bounds_spans() {
+        let deep = format!("library (l) {{ {} }}", "g () {".repeat(100_000));
+        let cases: Vec<Vec<u8>> = vec![
+            deep.into_bytes(),
+            b"library (l) { cell (c) {".to_vec(),
+            b"library (l) { time_unit : \"1n".to_vec(),
+            b"library (l) { /* ".to_vec(),
+            b"".to_vec(),
+            b"cell (c) { }".to_vec(),
+            b"library (l) { } extra : 1;".to_vec(),
+            b"library (\xff) { }".to_vec(),
+            b"library (l) { cell (\xff) { } }".to_vec(),
+        ];
+        for src in cases {
+            let Err(d) = read(&src, "t.lib") else {
+                continue;
+            };
+            assert_ne!(d.len(), 0);
+            for diag in d {
+                for loc in diag.locations {
+                    let sc_api::diag::Location::Span { start, end, .. } = loc else {
+                        panic!("not a span");
+                    };
+                    assert!(start <= end && end as usize <= src.len());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sky130_reads_clean() {
+        let path = crate::testdata::sky130_hd().join("sky130_fd_sc_hd__tt_025C_1v80.lib");
+        let src = std::fs::read(path).unwrap();
+        let (lib, diags) = read(&src, "sky130.lib").unwrap();
+        assert_eq!(lib.cells.len(), 428);
+        assert!(
+            diags.iter().all(|d| d.code != LIB0006),
+            "{:?}",
+            diags
+                .iter()
+                .filter(|d| d.code == LIB0006)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(lib.cells.iter().filter(|c| c.has_statetable).count(), 6);
+        let inv = lib
+            .cells
+            .iter()
+            .find(|c| c.name == "sky130_fd_sc_hd__inv_1")
+            .unwrap();
+        let a = inv.pins.iter().find(|p| p.name == "A").unwrap();
+        assert_eq!(&*a.capacitance.as_ref().unwrap().text, "0.0023020000");
+    }
+}
