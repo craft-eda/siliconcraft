@@ -109,7 +109,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: FLOW_READ,
         summary: "flow file cannot be read",
-        explanation: "The flow file has a TOML syntax error, does not match the flow schema (a missing or unknown field, or a value of the wrong type), or holds a TOML date or time in the params of a step or hook. Dates and times are only allowed in knobs. Fix the file at the reported place. Severity: error.",
+        explanation: "The flow file has a TOML syntax error, does not match the flow schema (a missing or unknown field, or a value of the wrong type), or a hook has both or neither of `command` and `python`, or the params of a step or hook hold a TOML date, a time or a non-finite float (nan, inf). Dates and times are only allowed in knobs. Fix the file at the reported place. Severity: error.",
     },
     CodeInfo {
         code: STEP_PATH,
@@ -134,7 +134,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: FLOW_WRITE,
         summary: "flow cannot be written as TOML",
-        explanation: "A param of a step or hook holds `null`, or a number TOML cannot hold. TOML has no null. Omit the key instead. Severity: error.",
+        explanation: "A param of a step or hook holds `null` or an integer TOML cannot hold, or the step inputs are not a tree in file order. TOML has no null: omit the key instead. Severity: error.",
     },
     CodeInfo {
         code: SELECT_UNKNOWN,

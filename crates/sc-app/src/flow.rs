@@ -2,6 +2,9 @@
 //!
 //! A flow is a tree. Each step works on the output of one earlier step: the previous one,
 //! or the one named by `after`. File order is therefore a valid run order.
+//!
+//! A disabled step is skipped, and its children take the input of the disabled step
+//! (pass-through). [`Flow::select`] still includes disabled steps.
 
 use std::collections::BTreeMap;
 
@@ -39,6 +42,9 @@ pub struct FlowFile {
 }
 
 /// One step as written.
+///
+/// A disabled step (`enabled = false`) is skipped, and its children take the input of the
+/// disabled step (pass-through).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StepDef {
@@ -46,14 +52,15 @@ pub struct StepDef {
     pub path: String,
     /// The command to run.
     pub command: String,
-    /// Parameters of the command.
-    #[serde(default, skip_serializing_if = "Map::is_empty")]
-    pub params: Map<String, Value>,
+    /// Parameters of the command. TOML dates, times and non-finite floats are not allowed.
+    #[serde(default, skip_serializing_if = "toml::Table::is_empty")]
+    #[schemars(with = "serde_json::Map<String, serde_json::Value>")]
+    pub params: toml::Table,
     /// Knob values for this step.
     #[serde(default, skip_serializing_if = "toml::Table::is_empty")]
     #[schemars(with = "serde_json::Map<String, serde_json::Value>")]
     pub knobs: toml::Table,
-    /// False skips the step but keeps it in the tree.
+    /// False skips the step but keeps it in the tree. Its children take its input.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub enabled: bool,
     /// The earlier step whose output this step works on. Default: the previous step.
@@ -61,22 +68,86 @@ pub struct StepDef {
     pub after: Option<String>,
     /// Hooks that run before the step.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pre: Vec<Hook>,
+    pub pre: Vec<HookDef>,
     /// Hooks that run after the step.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub post: Vec<Hook>,
+    pub post: Vec<HookDef>,
 }
 
-/// A hook: a command or a Python snippet.
+/// A hook as written: either `command` (with optional `params`) or `python`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged, from = "HookRaw")]
+#[serde(deny_unknown_fields)]
+pub struct HookDef {
+    /// The command to run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Parameters of the command. Only with `command`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<serde_json::Map<String, serde_json::Value>>")]
+    pub params: Option<toml::Table>,
+    /// Python code. Not with `command`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub python: Option<String>,
+}
+
+impl HookDef {
+    /// Checks the shape of the hook: exactly one of `command` and `python`, and `params`
+    /// only with `command`. `step` names the step in messages.
+    fn check(&self, step: &str) -> Result<Hook, Diagnostic> {
+        let bad = |why: &str| {
+            Err(Diagnostic {
+                step: Some(step.to_owned()),
+                ..Diagnostic::error(
+                    codes::FLOW_READ,
+                    format!("cannot read flow file: a hook of step `{step}` {why}"),
+                )
+            })
+        };
+        match (&self.command, &self.python, &self.params) {
+            (Some(_), Some(_), _) => bad("sets both `command` and `python`; set one"),
+            (None, None, _) => bad("sets neither `command` nor `python`; set one"),
+            (None, Some(_), Some(_)) => {
+                bad("sets `params` with `python`; `params` needs `command`")
+            }
+            (Some(c), None, p) => Ok(Hook::Command {
+                command: c.clone(),
+                params: match p {
+                    Some(t) => table_to_json(t, step)?,
+                    None => Map::new(),
+                },
+            }),
+            (None, Some(py), None) => Ok(Hook::Python { python: py.clone() }),
+        }
+    }
+
+    fn from_hook(h: &Hook, step: &str) -> Result<HookDef, Diagnostic> {
+        Ok(match h {
+            Hook::Command { command, params } => HookDef {
+                command: Some(command.clone()),
+                params: if params.is_empty() {
+                    None
+                } else {
+                    Some(map_to_toml(params, step)?)
+                },
+                python: None,
+            },
+            Hook::Python { python } => HookDef {
+                command: None,
+                params: None,
+                python: Some(python.clone()),
+            },
+        })
+    }
+}
+
+/// A checked hook.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Hook {
     /// Runs a registered command.
     Command {
         /// The command to run.
         command: String,
         /// Parameters of the command.
-        #[serde(default, skip_serializing_if = "Map::is_empty")]
         params: Map<String, Value>,
     },
     /// Runs Python code.
@@ -84,41 +155,6 @@ pub enum Hook {
         /// The code.
         python: String,
     },
-}
-
-/// The hook as read. A variant cannot carry `deny_unknown_fields`, so each form is a
-/// struct that does.
-#[derive(Deserialize, JsonSchema)]
-#[serde(untagged)]
-enum HookRaw {
-    Command(CommandHook),
-    Python(PythonHook),
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct CommandHook {
-    command: String,
-    #[serde(default)]
-    params: Map<String, Value>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct PythonHook {
-    python: String,
-}
-
-impl From<HookRaw> for Hook {
-    fn from(raw: HookRaw) -> Hook {
-        match raw {
-            HookRaw::Command(h) => Hook::Command {
-                command: h.command,
-                params: h.params,
-            },
-            HookRaw::Python(h) => Hook::Python { python: h.python },
-        }
-    }
 }
 
 /// A checked step path.
@@ -140,13 +176,16 @@ impl StepPath {
         if ok {
             Ok(StepPath(s.to_owned()))
         } else {
-            Err(Diagnostic::error(
-                codes::STEP_PATH,
-                format!(
-                    "step path `{s}` is not valid: use dot-separated segments of lower-case \
-                     letters, digits and underscores, each starting with a letter"
-                ),
-            ))
+            Err(Diagnostic {
+                step: Some(s.to_owned()),
+                ..Diagnostic::error(
+                    codes::STEP_PATH,
+                    format!(
+                        "step path `{s}` is not valid: use dot-separated segments of lower-case \
+                         letters, digits and underscores, each starting with a letter"
+                    ),
+                )
+            })
         }
     }
 
@@ -168,7 +207,7 @@ pub struct Step {
     pub params: Value,
     /// Knob values for this step.
     pub knobs: toml::Table,
-    /// False if the step is skipped.
+    /// False if the step is skipped. Its children take its input.
     pub enabled: bool,
     /// The index of the step whose output this step works on.
     pub input: Option<usize>,
@@ -187,6 +226,116 @@ pub struct Flow {
     pub steps: Vec<Step>,
 }
 
+fn step_error(code: sc_api::diag::Code, step: &str, message: String) -> Diagnostic {
+    Diagnostic {
+        step: Some(step.to_owned()),
+        ..Diagnostic::error(code, message)
+    }
+}
+
+/// Converts params to JSON. A date, a time or a non-finite float is an `APP0101` error.
+fn table_to_json(t: &toml::Table, step: &str) -> Result<Map<String, Value>, Diagnostic> {
+    fn conv(v: &toml::Value, key: &str, step: &str) -> Result<Value, Diagnostic> {
+        let bad = |what: &str| {
+            Err(step_error(
+                codes::FLOW_READ,
+                step,
+                format!(
+                    "cannot read flow file: step `{step}` has {what} at param `{key}`; \
+                     params take no TOML dates, times or non-finite floats"
+                ),
+            ))
+        };
+        Ok(match v {
+            toml::Value::String(s) => Value::String(s.clone()),
+            toml::Value::Integer(i) => Value::from(*i),
+            toml::Value::Float(f) => match serde_json::Number::from_f64(*f) {
+                Some(n) => Value::Number(n),
+                None => return bad("a non-finite float"),
+            },
+            toml::Value::Boolean(b) => Value::Bool(*b),
+            toml::Value::Datetime(_) => return bad("a date or time"),
+            toml::Value::Array(a) => Value::Array(
+                a.iter()
+                    .map(|v| conv(v, key, step))
+                    .collect::<Result<_, _>>()?,
+            ),
+            toml::Value::Table(t) => Value::Object(
+                t.iter()
+                    .map(|(k, v)| Ok((k.clone(), conv(v, k, step)?)))
+                    .collect::<Result<_, Diagnostic>>()?,
+            ),
+        })
+    }
+    t.iter()
+        .map(|(k, v)| Ok((k.clone(), conv(v, k, step)?)))
+        .collect()
+}
+
+/// Converts params to TOML. `null` and integers beyond `i64` are `APP0106` errors.
+fn map_to_toml(m: &Map<String, Value>, step: &str) -> Result<toml::Table, Diagnostic> {
+    fn conv(v: &Value, key: &str, step: &str) -> Result<toml::Value, Diagnostic> {
+        let bad = |why: &str| {
+            Err(step_error(
+                codes::FLOW_WRITE,
+                step,
+                format!("cannot write step `{step}` as TOML: param `{key}` {why}"),
+            ))
+        };
+        Ok(match v {
+            Value::Null => return bad("is null, and TOML has no null; omit the key instead"),
+            Value::Bool(b) => toml::Value::Boolean(*b),
+            Value::Number(n) => match (n.as_i64(), n.as_f64()) {
+                (Some(i), _) => toml::Value::Integer(i),
+                (None, Some(f)) if !n.is_u64() => toml::Value::Float(f),
+                _ => return bad("is an integer TOML cannot hold"),
+            },
+            Value::String(s) => toml::Value::String(s.clone()),
+            Value::Array(a) => toml::Value::Array(
+                a.iter()
+                    .map(|v| conv(v, key, step))
+                    .collect::<Result<_, _>>()?,
+            ),
+            Value::Object(m) => toml::Value::Table(
+                m.iter()
+                    .map(|(k, v)| Ok((k.clone(), conv(v, k, step)?)))
+                    .collect::<Result<_, Diagnostic>>()?,
+            ),
+        })
+    }
+    m.iter()
+        .map(|(k, v)| Ok((k.clone(), conv(v, k, step)?)))
+        .collect()
+}
+
+/// The path of the step a schema error at byte `at` falls in, if it can be found.
+fn step_at(text: &str, at: usize) -> Option<String> {
+    let mut n = 0usize;
+    let mut pos = 0usize;
+    let mut seen = false;
+    for line in text.split_inclusive('\n') {
+        if pos > at {
+            break;
+        }
+        if line.trim() == "[[step]]" {
+            n += 1;
+            seen = true;
+        }
+        pos += line.len();
+    }
+    if !seen {
+        return None;
+    }
+    let table: toml::Table = text.parse().ok()?;
+    table
+        .get("step")?
+        .as_array()?
+        .get(n - 1)?
+        .get("path")?
+        .as_str()
+        .map(str::to_owned)
+}
+
 impl Flow {
     /// Reads and checks a flow file. `file` names the file in diagnostics.
     ///
@@ -194,66 +343,73 @@ impl Flow {
     /// `APP0101` to `APP0105`.
     pub fn parse(text: &str, file: &str, reg: &Registry) -> Result<Flow, Diagnostic> {
         let def: FlowFile = toml::from_str(text).map_err(|e| {
-            let d = Diagnostic::error(
+            let mut d = Diagnostic::error(
                 codes::FLOW_READ,
                 format!("cannot read flow file {file}: {}", e.message()),
             );
-            match e.span() {
-                Some(r) => d.at(Location::Span {
+            if let Some(r) = e.span() {
+                d.step = step_at(text, r.start);
+                if let Some(step) = &d.step {
+                    d.message = format!("{} (in step `{step}`)", d.message);
+                }
+                d = d.at(Location::Span {
                     file: file.to_owned(),
                     start: u32::try_from(r.start).unwrap_or(u32::MAX),
                     end: u32::try_from(r.end).unwrap_or(u32::MAX),
-                }),
-                None => d,
+                });
             }
+            d
         })?;
         let mut steps: Vec<Step> = Vec::with_capacity(def.steps.len());
         let mut index: BTreeMap<String, usize> = BTreeMap::new();
         for (i, sd) in def.steps.into_iter().enumerate() {
             let path = StepPath::parse(&sd.path)?;
-            let named = |d: Diagnostic| Diagnostic {
-                step: Some(sd.path.clone()),
-                ..d
-            };
-            if index.contains_key(&sd.path) {
-                return Err(named(Diagnostic::error(
+            let name = sd.path.as_str();
+            if index.contains_key(name) {
+                return Err(step_error(
                     codes::STEP_DUPLICATE,
-                    format!("step path `{}` is used twice", sd.path),
-                )));
+                    name,
+                    format!("step path `{name}` is used twice"),
+                ));
             }
-            if let Some(key) = date_in_params(&sd.params)
-                .or_else(|| sd.pre.iter().chain(&sd.post).find_map(hook_date))
-            {
-                return Err(named(Diagnostic::error(
-                    codes::FLOW_READ,
-                    format!(
-                        "cannot read flow file {file}: step `{}` has a date or time in its \
-                         params or hooks (`{key}`); params take no TOML dates or times",
-                        sd.path
-                    ),
-                )));
-            }
-            for cmd in std::iter::once(&sd.command)
-                .chain(sd.pre.iter().chain(&sd.post).filter_map(hook_command))
+            let params = Value::Object(table_to_json(&sd.params, name)?);
+            let pre = sd
+                .pre
+                .iter()
+                .map(|h| h.check(name))
+                .collect::<Result<Vec<_>, _>>()?;
+            let post = sd
+                .post
+                .iter()
+                .map(|h| h.check(name))
+                .collect::<Result<Vec<_>, _>>()?;
+            for cmd in
+                std::iter::once(&sd.command).chain(pre.iter().chain(&post).filter_map(
+                    |h| match h {
+                        Hook::Command { command, .. } => Some(command),
+                        Hook::Python { .. } => None,
+                    },
+                ))
             {
                 if reg.command(cmd).is_none() {
-                    return Err(named(Diagnostic::error(
+                    return Err(step_error(
                         codes::STEP_COMMAND,
-                        format!("step `{}` names the unknown command `{cmd}`", sd.path),
-                    )));
+                        name,
+                        format!("step `{name}` names the unknown command `{cmd}`"),
+                    ));
                 }
             }
             let input = match &sd.after {
-                Some(name) => match index.get(name) {
+                Some(after) => match index.get(after) {
                     Some(&j) => Some(j),
                     None => {
-                        return Err(named(Diagnostic::error(
+                        return Err(step_error(
                             codes::STEP_AFTER,
+                            name,
                             format!(
-                                "step `{}` has `after = \"{name}\"`, which is not an earlier step",
-                                sd.path
+                                "step `{name}` has `after = \"{after}\"`, which is not an earlier step"
                             ),
-                        )));
+                        ));
                     }
                 },
                 None => i.checked_sub(1),
@@ -262,12 +418,12 @@ impl Flow {
             steps.push(Step {
                 path,
                 command: sd.command,
-                params: Value::Object(sd.params),
+                params,
                 knobs: sd.knobs,
                 enabled: sd.enabled,
                 input,
-                pre: sd.pre,
-                post: sd.post,
+                pre,
+                post,
             });
         }
         Ok(Flow {
@@ -279,33 +435,38 @@ impl Flow {
     /// Writes the flow as TOML.
     ///
     /// # Errors
-    /// `APP0106` if a param holds `null`.
+    /// `APP0106` if a param holds `null` or an integer TOML cannot hold, or if the step
+    /// inputs are not a tree in file order (an input must come earlier, and only the
+    /// first step may have none).
     pub fn to_toml(&self) -> Result<String, Diagnostic> {
         let mut steps = Vec::with_capacity(self.steps.len());
         for (i, st) in self.steps.iter().enumerate() {
-            let fail = |why: String| Diagnostic {
-                step: Some(st.path.as_str().to_owned()),
-                ..Diagnostic::error(
+            let name = st.path.as_str();
+            let fail = |why: String| {
+                step_error(
                     codes::FLOW_WRITE,
-                    format!("cannot write step `{}` as TOML: {why}", st.path.as_str()),
+                    name,
+                    format!("cannot write step `{name}` as TOML: {why}"),
                 )
             };
+            match st.input {
+                Some(j) if j >= i => {
+                    return Err(fail(format!("its input is step {j}, which is not earlier")));
+                }
+                None if i > 0 => {
+                    return Err(fail("only the first step may have no input".to_owned()));
+                }
+                _ => {}
+            }
             let params = match &st.params {
-                Value::Object(m) => m.clone(),
+                Value::Object(m) => map_to_toml(m, name)?,
                 other => return Err(fail(format!("params are not an object: {other}"))),
             };
-            let hooks = st.pre.iter().chain(&st.post);
-            let null = null_in_map(&params).or_else(|| {
-                hooks.into_iter().find_map(|h| match h {
-                    Hook::Command { params, .. } => null_in_map(params),
-                    Hook::Python { .. } => None,
-                })
-            });
-            if let Some(key) = null {
-                return Err(fail(format!(
-                    "param `{key}` is null, and TOML has no null; omit the key instead"
-                )));
-            }
+            let hooks = |hs: &[Hook]| {
+                hs.iter()
+                    .map(|h| HookDef::from_hook(h, name))
+                    .collect::<Result<Vec<_>, _>>()
+            };
             let after = match st.input {
                 Some(j) if Some(j) != i.checked_sub(1) => {
                     Some(self.steps[j].path.as_str().to_owned())
@@ -313,14 +474,14 @@ impl Flow {
                 _ => None,
             };
             steps.push(StepDef {
-                path: st.path.as_str().to_owned(),
+                path: name.to_owned(),
                 command: st.command.clone(),
                 params,
                 knobs: st.knobs.clone(),
                 enabled: st.enabled,
                 after,
-                pre: st.pre.clone(),
-                post: st.post.clone(),
+                pre: hooks(&st.pre)?,
+                post: hooks(&st.post)?,
             });
         }
         let file = FlowFile {
@@ -339,6 +500,8 @@ impl Flow {
     ///
     /// With `from = S`, a step is kept if it is `S` or its input chain reaches `S`.
     /// With `to = T`, a step is kept if it is `T` or on the input chain of `T`.
+    /// Disabled steps are kept like any other. The runner skips them and gives their
+    /// children the input of the disabled step (pass-through).
     ///
     /// # Errors
     /// `APP0107` for an unknown step, `APP0108` if no step is selected.
@@ -354,21 +517,25 @@ impl Flow {
                     )
                 })
         };
-        let from = from.map(|n| find("--from", n)).transpose()?;
-        let to = to.map(|n| find("--to", n)).transpose()?;
-        let mut on_chain = vec![to.is_none(); self.steps.len()];
-        let mut cur = to;
+        let from_i = from.map(|n| find("--from", n)).transpose()?;
+        let to_i = to.map(|n| find("--to", n)).transpose()?;
+        let mut on_chain = vec![to_i.is_none(); self.steps.len()];
+        let mut cur = to_i;
         while let Some(i) = cur {
             on_chain[i] = true;
             cur = self.steps[i].input;
         }
         let kept: Vec<usize> = (0..self.steps.len())
-            .filter(|&i| on_chain[i] && from.is_none_or(|s| self.chain(i).any(|j| j == s)))
+            .filter(|&i| on_chain[i] && from_i.is_none_or(|s| self.chain(i).any(|j| j == s)))
             .collect();
         if kept.is_empty() {
             return Err(Diagnostic::error(
                 codes::SELECT_EMPTY,
-                "`--from` and `--to` select no step: the `--to` step does not depend on the `--from` step",
+                format!(
+                    "`--from {}` and `--to {}` select no step: the `--to` step does not depend on the `--from` step",
+                    from.unwrap_or(""),
+                    to.unwrap_or("")
+                ),
             ));
         }
         Ok(kept)
@@ -378,50 +545,6 @@ impl Flow {
     fn chain(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
         std::iter::successors(Some(i), |&j| self.steps[j].input)
     }
-}
-
-fn hook_command(h: &Hook) -> Option<&String> {
-    match h {
-        Hook::Command { command, .. } => Some(command),
-        Hook::Python { .. } => None,
-    }
-}
-
-fn hook_date(h: &Hook) -> Option<String> {
-    match h {
-        Hook::Command { params, .. } => date_in_params(params),
-        Hook::Python { .. } => None,
-    }
-}
-
-/// The key of the first TOML date or time in `params`. A date read into a JSON value
-/// becomes an object with this private key.
-fn date_in_params(params: &Map<String, Value>) -> Option<String> {
-    fn find(key: &str, v: &Value) -> Option<String> {
-        match v {
-            Value::Object(m) if m.contains_key(DATE_KEY) => Some(key.to_owned()),
-            Value::Object(m) => m.iter().find_map(|(k, v)| find(k, v)),
-            Value::Array(a) => a.iter().find_map(|v| find(key, v)),
-            _ => None,
-        }
-    }
-    params.iter().find_map(|(k, v)| find(k, v))
-}
-
-/// The key `toml` gives a date or time when it is read as a generic value.
-const DATE_KEY: &str = "$__toml_private_datetime";
-
-/// The key of the first `null` in `params`.
-fn null_in_map(params: &Map<String, Value>) -> Option<String> {
-    fn find(key: &str, v: &Value) -> Option<String> {
-        match v {
-            Value::Null => Some(key.to_owned()),
-            Value::Object(m) => m.iter().find_map(|(k, v)| find(k, v)),
-            Value::Array(a) => a.iter().find_map(|v| find(key, v)),
-            _ => None,
-        }
-    }
-    params.iter().find_map(|(k, v)| find(k, v))
 }
 
 #[cfg(test)]
@@ -500,11 +623,83 @@ enabled = false
         let text = "[[step]]\npath = \"a\"\ncommand = \"db.stats\"\nparams = { at = 1979-05-27 }\n";
         let d = Flow::parse(text, "f", &reg()).unwrap_err();
         assert_eq!(d.code.as_str(), "APP0101");
-        assert!(d.message.contains('a'), "{}", d.message);
+        assert!(
+            d.message.contains("step `a`") && d.message.contains("`at`"),
+            "{}",
+            d.message
+        );
         assert_eq!(d.step.as_deref(), Some("a"));
         let hook = "[[step]]\npath = \"a\"\ncommand = \"db.stats\"\n\
                     [[step.pre]]\ncommand = \"db.stats\"\nparams = { at = 12:30:00 }\n";
         assert_eq!(code(Flow::parse(hook, "f", &reg())), "APP0101");
+    }
+
+    #[test]
+    fn nonfinite_param_rejected() {
+        for v in ["nan", "inf", "-inf"] {
+            let text = format!(
+                "[[step]]\npath = \"a\"\ncommand = \"db.stats\"\nparams = {{ x = [{{ y = {v} }}] }}\n"
+            );
+            let d = Flow::parse(&text, "f", &reg()).unwrap_err();
+            assert_eq!(d.code.as_str(), "APP0101", "{v}");
+            assert_eq!(d.step.as_deref(), Some("a"));
+            assert!(d.message.contains("`y`"), "{}", d.message);
+        }
+    }
+
+    #[test]
+    fn unknown_hook_field_rejected() {
+        let text = "[[step]]\npath = \"a\"\ncommand = \"db.stats\"\n\
+                    [[step.pre]]\ncommand = \"db.stats\"\nbogus = 1\n";
+        let d = Flow::parse(text, "f", &reg()).unwrap_err();
+        assert_eq!(d.code.as_str(), "APP0101");
+        assert_eq!(d.step.as_deref(), Some("a"));
+        assert!(d.message.contains("bogus"), "{}", d.message);
+    }
+
+    #[test]
+    fn hook_shape_rules() {
+        let hook = |body: &str| {
+            format!("[[step]]\npath = \"a\"\ncommand = \"db.stats\"\n[[step.post]]\n{body}\n")
+        };
+        for body in [
+            "command = \"db.stats\"\npython = \"x\"",
+            "",
+            "python = \"x\"\nparams = { a = 1 }",
+            "params = { a = 1 }",
+        ] {
+            let d = Flow::parse(&hook(body), "f", &reg()).unwrap_err();
+            assert_eq!(d.code.as_str(), "APP0101", "{body}");
+            assert_eq!(d.step.as_deref(), Some("a"), "{body}");
+            assert!(d.message.contains("step `a`"), "{}", d.message);
+        }
+    }
+
+    #[test]
+    fn schema_error_names_step() {
+        let text = format!(
+            "{}{}",
+            step("a", ""),
+            "[[step]]\npath = \"b\"\ncommand = \"db.stats\"\nbogus = 1\n"
+        );
+        let d = Flow::parse(&text, "f", &reg()).unwrap_err();
+        assert_eq!(d.code.as_str(), "APP0101");
+        assert_eq!(d.step.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn to_toml_rejects_bad_inputs() {
+        let text = format!("{}{}", step("a", ""), step("b", ""));
+        let mut flow = Flow::parse(&text, "f", &reg()).unwrap();
+        flow.steps[1].input = Some(1);
+        assert_eq!(flow.to_toml().unwrap_err().code.as_str(), "APP0106");
+        flow.steps[1].input = Some(5);
+        assert_eq!(flow.to_toml().unwrap_err().code.as_str(), "APP0106");
+        flow.steps[1].input = None;
+        assert_eq!(flow.to_toml().unwrap_err().code.as_str(), "APP0106");
+        flow.steps[1].input = Some(0);
+        flow.steps[0].input = Some(0);
+        assert_eq!(flow.to_toml().unwrap_err().code.as_str(), "APP0106");
     }
 
     #[test]
@@ -517,6 +712,7 @@ enabled = false
     fn bad_step_path() {
         let d = Flow::parse(&step("../x", ""), "f", &reg()).unwrap_err();
         assert_eq!(d.code.as_str(), "APP0102");
+        assert_eq!(d.step.as_deref(), Some("../x"));
         assert!(d.message.contains("../x"));
     }
 
@@ -606,10 +802,9 @@ enabled = false
         assert_eq!(f.select(None, Some("c")).unwrap(), [0, 1, 2]);
         assert_eq!(f.select(None, Some("d")).unwrap(), [0, 3]);
         assert_eq!(f.select(Some("b"), Some("c")).unwrap(), [1, 2]);
-        assert_eq!(
-            f.select(Some("b"), Some("d")).unwrap_err().code.as_str(),
-            "APP0108"
-        );
+        let e = f.select(Some("b"), Some("d")).unwrap_err();
+        assert_eq!(e.code.as_str(), "APP0108");
+        assert!(e.message.contains("--from b") && e.message.contains("--to d"));
         assert_eq!(
             f.select(Some("x"), None).unwrap_err().code.as_str(),
             "APP0107"
