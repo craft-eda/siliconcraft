@@ -11,4 +11,5 @@ mod merge;
 mod physical;
 mod units;
 
-pub use build::{Built, IO0002, LibInputs, SourceFile, build, build_files};
+pub use build::{Built, LibInputs, SourceFile, build, build_files};
+pub use sc_io::IO0002;

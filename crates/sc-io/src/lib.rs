@@ -25,6 +25,9 @@ pub const MAX_DEPTH: usize = 64;
 /// The input is longer than `u32::MAX` bytes, so spans cannot address it.
 pub const IO0001: Code = Code::new("IO0001");
 
+/// A file could not be read or written.
+pub const IO0002: Code = Code::new("IO0002");
+
 /// Checks that every byte offset of `src` fits a [`Span`].
 ///
 /// # Errors

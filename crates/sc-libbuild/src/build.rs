@@ -3,15 +3,13 @@
 
 use std::path::{Path, PathBuf};
 
-use sc_api::diag::{Code, Diagnostic, Severity};
+use sc_api::diag::{Diagnostic, Severity};
 use sc_db::library::format::{self, Meta};
 use sc_db::library::model::{DelayKind, InputDigest, InputRole, Library};
+use sc_io::IO0002;
 
 use crate::ctx::Ctx;
 use crate::{electrical, family, fit, merge, physical, units};
-
-/// A file could not be read or written.
-pub const IO0002: Code = Code::new("IO0002");
 
 /// One input file: its path as given (for diagnostics and metadata) and its bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,16 +61,65 @@ fn hash(inputs: &LibInputs) -> [u8; 32] {
     format::input_hash(&list, &[])
 }
 
-/// Adds the diagnostics of a read to `ctx` and returns the value when the read succeeded.
-fn take<T>(r: sc_io::ReadResult<T>, ctx: &mut Ctx) -> Option<T> {
+/// Collects the diagnostics of a read into `all` and returns the value when the read
+/// succeeded.
+fn take<T>(r: sc_io::ReadResult<T>, all: &mut Vec<Diagnostic>) -> Option<T> {
     let (v, diags) = match r {
         Ok((v, diags)) => (Some(v), diags),
         Err(diags) => (None, diags),
     };
-    for d in diags {
-        ctx.push(d);
-    }
+    all.extend(diags);
     v
+}
+
+/// Splits a reader's folded message `ignored `x` in `y` (N times)tail` into the text before
+/// the count, the text after it and the count.
+fn split_count(msg: &str) -> Option<(String, String, u64)> {
+    let end = msg.find(" times)")?;
+    let start = msg[..end].rfind(" (")?;
+    let n = msg[start + 2..end].parse().ok()?;
+    Some((msg[..start].to_owned(), msg[end + 7..].to_owned(), n))
+}
+
+/// Folds the reader warnings of all files: one warning per code, context and construct, with
+/// the counts added and the first span kept. Other diagnostics stay as they are, in order.
+fn fold_reader(diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    struct Folded {
+        at: usize,
+        head: String,
+        tail: String,
+        count: u64,
+    }
+    let mut out: Vec<Diagnostic> = Vec::new();
+    let mut folded: Vec<Folded> = Vec::new();
+    for d in diags {
+        let parsed = (d.severity == Severity::Warning)
+            .then(|| split_count(&d.message))
+            .flatten();
+        let Some((head, tail, count)) = parsed else {
+            out.push(d);
+            continue;
+        };
+        let hit = folded
+            .iter_mut()
+            .find(|f| f.head == head && f.tail == tail && out[f.at].code == d.code);
+        if let Some(f) = hit {
+            f.count += count;
+        } else {
+            folded.push(Folded {
+                at: out.len(),
+                head,
+                tail,
+                count,
+            });
+            out.push(d);
+        }
+    }
+    for f in folded {
+        out[f.at].message = format!("{} ({} times){}", f.head, f.count, f.tail);
+        out[f.at].payload = serde_json::json!({ "count": f.count });
+    }
+    out
 }
 
 /// Builds a compiled library from Liberty and LEF input.
@@ -97,9 +144,13 @@ pub fn build(inputs: &LibInputs, tool_version: &str) -> Result<Built, Vec<Diagno
         .collect();
 
     // Reader diagnostics, in input-file order. Any reader error ends the build here.
-    let liberty = take(liberty, &mut ctx);
-    let tech = take(tech, &mut ctx);
-    let cells: Vec<_> = cells.into_iter().map(|r| take(r, &mut ctx)).collect();
+    let mut reader = Vec::new();
+    let liberty = take(liberty, &mut reader);
+    let tech = take(tech, &mut reader);
+    let cells: Vec<_> = cells.into_iter().map(|r| take(r, &mut reader)).collect();
+    for d in fold_reader(reader) {
+        ctx.push(d);
+    }
     let (Some(liberty), Some(tech)) = (liberty, tech) else {
         return Err(ctx.finish());
     };
