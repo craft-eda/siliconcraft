@@ -314,7 +314,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: INPUT_OTHER_BRANCH,
         summary: "a step reads a file that a step on another branch writes",
-        explanation: "A declared input file of a step is also declared as an output by an enabled step that is not on the input chain of the step. The two steps are on different branches of the flow, so the file may hold either result and the hash of the reader would not cover it. Give each branch its own output path, or move the reader onto the branch that writes the file. The message names both steps. Severity: error.",
+        explanation: "A declared input file of a step is also declared as an output by an enabled step, earlier or later in the file, that is neither on the input chain of the step nor built on it. The two steps are on different branches of the flow, so the file may hold either result and the hash of the reader would not cover it. Give each branch its own output path, or move the reader onto the branch that writes the file. The message names both steps. Severity: error.",
     },
     CodeInfo {
         code: HASH_MISSING,
@@ -324,7 +324,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: INPUT_REWRITTEN,
         summary: "a step reads a file that it or a later step on its chain also writes",
-        explanation: "A declared input file of a step is not made by an earlier step, but the same step (a later hook or the command itself) or a later step on its input chain declares it as an output. The hash of the reader covers the content the file has before the flow runs, and the next run would read the new content and get another hash. Write to another path. The message names both steps. Severity: error.",
+        explanation: "A declared input file of a step, made by an earlier step or not, is declared as an output again by the same step (a later hook or the command itself) or by a later step on its input chain. The hash of the reader covers the file as it was when the reader ran, and the next run would find the new content and get another hash. Write to another path. The message names both steps. Severity: error.",
     },
     CodeInfo {
         code: CODE_UNKNOWN,

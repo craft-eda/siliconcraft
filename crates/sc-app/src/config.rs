@@ -161,8 +161,12 @@ pub(crate) fn ancestors(flow: &Flow, i: usize) -> Vec<usize> {
 /// The latest enabled step on the input chain of step `i` that declares `path` as an
 /// output. Disabled steps on the chain are passed through and never produce.
 ///
+/// Every other enabled step that declares `path`, earlier or later in the file, is an
+/// error, unless it is a descendant of `i` (that is `APP0305`, see
+/// [`check_not_rewritten`]).
+///
 /// # Errors
-/// `APP0303` if an enabled earlier step off the chain declares `path` too.
+/// `APP0303` if an enabled step off the chain declares `path` too.
 fn producer(
     reg: &Registry,
     flow: &Flow,
@@ -171,12 +175,12 @@ fn producer(
 ) -> Result<Option<usize>, Diagnostic> {
     let chain = ancestors(flow, i);
     let mut found = None;
-    for j in
-        (0..i).filter(|&j| flow.steps[j].enabled && outputs(reg, &flow.steps[j]).contains(&path))
-    {
+    for j in (0..flow.steps.len()).filter(|&j| {
+        j != i && flow.steps[j].enabled && outputs(reg, &flow.steps[j]).contains(&path)
+    }) {
         if chain.contains(&j) {
             found = Some(j);
-        } else {
+        } else if !ancestors(flow, j).contains(&i) {
             return Err(Diagnostic {
                 step: Some(flow.steps[i].path.as_str().to_owned()),
                 ..Diagnostic::error(
@@ -248,7 +252,7 @@ enum Source {
     File,
 }
 
-/// A file that step `i` reads as a plain input must not be written by the same step (at or
+/// A file that step `i` reads (a plain input or one made by an earlier step) must not be written by the same step (at or
 /// after the reader, given as `from`) or by a later step on its chain: the next run would
 /// read other content and get another hash.
 ///
@@ -317,12 +321,9 @@ fn input_refs(reg: &Registry, flow: &Flow, i: usize) -> Result<Vec<InputRef>, Di
                 let source = match writer {
                     Some(w) => Source::SameStep(w.place.clone()),
                     None => {
-                        if let Some(j) = producer(reg, flow, i, path)? {
-                            Source::Step(j)
-                        } else {
-                            check_not_rewritten(reg, flow, i, &all[k..], path)?;
-                            Source::File
-                        }
+                        let made_by = producer(reg, flow, i, path)?;
+                        check_not_rewritten(reg, flow, i, &all[k..], path)?;
+                        made_by.map_or(Source::File, Source::Step)
                     }
                 };
                 items.push((path.to_owned(), source));
@@ -348,8 +349,9 @@ fn input_refs(reg: &Registry, flow: &Flow, i: usize) -> Result<Vec<InputRef>, Di
 /// body digest as `blake3:<hex>`, any other file the blake3 of its bytes.
 ///
 /// # Errors
-/// `APP0301` for a missing file, `APP0303` for a path that a step on another branch
-/// writes, `APP0304` for a producer without a hash, `IO0002` for another read error, an
+/// `APP0301` for a missing file, `APP0303` for a path that a step off the chain
+/// writes (earlier or later), `APP0305` for a path that the step or a later step on its chain
+/// writes again, `APP0304` for a producer without a hash, `IO0002` for another read error, an
 /// `SCL` code for a bad `.sclib` header.
 pub fn input_digests(
     reg: &Registry,
@@ -1204,14 +1206,52 @@ mod tests {
         );
         let r = run_with(&later, &[]);
         assert_eq!(code(step_hashes(&r.reg, &r.flow, &r.res, &[0])), "APP0305");
-        // A later step on another branch is not on the chain.
+        // A later step on another branch may write the file before or after the reader runs,
+        // so the content the reader sees is not fixed.
         fs::write(&p, b"x").unwrap();
         let branch = format!(
             "[[step]]\npath = \"a\"\ncommand = \"demo.run\"\n\
-             [[step]]\npath = \"r\"\ncommand = \"t.read\"\nparams = {{ path = {p:?} }}\n\
+             [[step]]\npath = \"r\"\ncommand = \"t.read\"\nafter = \"a\"\nparams = {{ path = {p:?} }}\n\
              [[step]]\npath = \"w\"\ncommand = \"t.write\"\nafter = \"a\"\nparams = {{ out = {p:?} }}\n"
         );
         let r = run_with(&branch, &[]);
-        assert!(step_hashes(&r.reg, &r.flow, &r.res, &[1]).is_ok());
+        for needed in [vec![1], vec![0, 1, 2]] {
+            let e = step_hashes(&r.reg, &r.flow, &r.res, &needed).unwrap_err();
+            assert_eq!(e.code.as_str(), "APP0303");
+            assert_eq!(e.step.as_deref(), Some("r"));
+        }
+    }
+
+    #[test]
+    fn produced_input_rewritten_later_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("x").display().to_string();
+        // `p` writes x, `r` reads it, a later `w` on the same chain writes it again.
+        let chain = format!(
+            "[[step]]\npath = \"p\"\ncommand = \"t.write\"\nparams = {{ out = {p:?} }}\n\
+             [[step]]\npath = \"r\"\ncommand = \"t.read\"\nparams = {{ path = {p:?} }}\n\
+             [[step]]\npath = \"w\"\ncommand = \"t.write\"\nparams = {{ out = {p:?} }}\n"
+        );
+        let r = run_with(&chain, &[]);
+        let e = step_hashes(&r.reg, &r.flow, &r.res, &[0, 1, 2]).unwrap_err();
+        assert_eq!(e.code.as_str(), "APP0305");
+        assert_eq!(e.step.as_deref(), Some("r"));
+        // The same on a branch of `p`.
+        let branch = format!(
+            "[[step]]\npath = \"p\"\ncommand = \"t.write\"\nparams = {{ out = {p:?} }}\n\
+             [[step]]\npath = \"r\"\ncommand = \"t.read\"\nparams = {{ path = {p:?} }}\n\
+             [[step]]\npath = \"w\"\ncommand = \"t.write\"\nafter = \"p\"\nparams = {{ out = {p:?} }}\n"
+        );
+        let r = run_with(&branch, &[]);
+        let e = step_hashes(&r.reg, &r.flow, &r.res, &[0, 1, 2]).unwrap_err();
+        assert_eq!(e.code.as_str(), "APP0303");
+        assert_eq!(e.step.as_deref(), Some("r"));
+        // Without the second writer the produced input is fine.
+        let ok = chain.replace(
+            "[[step]]\npath = \"w\"",
+            "[[step]]\nenabled = false\npath = \"w\"",
+        );
+        let r = run_with(&ok, &[]);
+        assert!(step_hashes(&r.reg, &r.flow, &r.res, &[0, 1, 2]).is_ok());
     }
 }
