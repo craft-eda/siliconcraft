@@ -14,7 +14,7 @@ testing = []
 
 [dependencies]
 sc-api = { path = "../sc-api" }
-serde_json = "1.0.154"
+serde_json = { workspace = true }
 winnow = "1.0.4"
 
 [dev-dependencies]

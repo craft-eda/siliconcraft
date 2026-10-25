@@ -70,10 +70,10 @@ pub trait ErasedCommand<C>: Send + Sync {
     /// Static facts about the command.
     fn meta(&self) -> CommandMeta;
 
-    /// JSON schema of the parameters.
+    /// JSON schema of the parameters, with sorted keys.
     fn params_schema(&self) -> serde_json::Value;
 
-    /// JSON schema of the output.
+    /// JSON schema of the output, with sorted keys.
     fn output_schema(&self) -> serde_json::Value;
 
     /// Runs the command on JSON parameters.
@@ -94,11 +94,11 @@ impl<C, T: Command<C>> ErasedCommand<C> for T {
     }
 
     fn params_schema(&self) -> serde_json::Value {
-        schemars::schema_for!(T::Params).to_value()
+        crate::json::sorted(&schemars::schema_for!(T::Params).to_value())
     }
 
     fn output_schema(&self) -> serde_json::Value {
-        schemars::schema_for!(T::Output).to_value()
+        crate::json::sorted(&schemars::schema_for!(T::Output).to_value())
     }
 
     fn run_json(
@@ -197,6 +197,16 @@ mod tests {
         let err = Add.run_json(&mut ctx, json!({"by": "x"})).unwrap_err();
         assert_eq!(err.code, Code::new("API0001"));
         assert_eq!(ctx.0, 0);
+    }
+
+    #[test]
+    fn schemas_have_sorted_keys() {
+        for v in [Add.params_schema(), Add.output_schema()] {
+            assert_eq!(
+                serde_json::to_vec(&v).unwrap(),
+                crate::json::canonical_bytes(&v)
+            );
+        }
     }
 
     #[test]

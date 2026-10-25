@@ -2,6 +2,12 @@
 resolver = "3"
 members = ["xtask", "crates/*"]
 
+[workspace.dependencies]
+# One feature set for every crate, so test and release builds hash the same bytes.
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+# Pure-Rust ln and pow at an exact version, so fits give the same bits on every host.
+libm = { version = "=0.2.16", default-features = false }
+
 [workspace.package]
 edition = "2024"
 license = "UNLICENSED"

@@ -150,6 +150,7 @@ pub struct FixIt {
     /// The command name.
     pub command: String,
     /// The command parameters.
+    #[serde(serialize_with = "serialize_sorted")]
     pub params: serde_json::Value,
 }
 
@@ -158,22 +159,7 @@ fn serialize_sorted<S: serde::Serializer>(
     value: &serde_json::Value,
     ser: S,
 ) -> Result<S::Ok, S::Error> {
-    fn sorted(v: &serde_json::Value) -> serde_json::Value {
-        match v {
-            serde_json::Value::Object(m) => {
-                let mut keys: Vec<&String> = m.keys().collect();
-                keys.sort();
-                serde_json::Value::Object(
-                    keys.into_iter()
-                        .map(|k| (k.clone(), sorted(&m[k])))
-                        .collect(),
-                )
-            }
-            serde_json::Value::Array(a) => serde_json::Value::Array(a.iter().map(sorted).collect()),
-            other => other.clone(),
-        }
-    }
-    sorted(value).serialize(ser)
+    crate::json::sorted(value).serialize(ser)
 }
 
 /// A typed event with a stable code, severity, step path, epoch, locations and payload.
@@ -319,6 +305,19 @@ mod tests {
     fn code_validity() {
         assert!(Code::new("DB0001").is_valid());
         assert!(!Code::new("db1").is_valid());
+    }
+
+    #[test]
+    fn fixit_params_keys_sorted() {
+        let mut m = serde_json::Map::new();
+        m.insert("b".into(), 1.into());
+        m.insert("a".into(), 2.into());
+        let f = FixIt {
+            command: "c".into(),
+            params: serde_json::Value::Object(m),
+        };
+        let s = serde_json::to_string(&f).unwrap();
+        assert_eq!(s, r#"{"command":"c","params":{"a":2,"b":1}}"#);
     }
 
     #[test]

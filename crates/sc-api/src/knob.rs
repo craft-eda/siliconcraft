@@ -298,6 +298,34 @@ mod tests {
         assert_eq!(serde_json::to_string(&KnobType::Bool).unwrap(), "\"bool\"");
     }
 
+    #[test]
+    fn knob_def_json_bytes_do_not_depend_on_key_order() {
+        let d = def(KnobType::Bool, KnobValue::Bool(true));
+        let v = serde_json::to_value(&d).unwrap();
+        let serde_json::Value::Object(m) = &v else {
+            panic!("not an object");
+        };
+        let reversed: serde_json::Map<_, _> = m
+            .iter()
+            .rev()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let reversed = serde_json::Value::Object(reversed);
+        assert_ne!(
+            serde_json::to_vec(&v).unwrap(),
+            serde_json::to_vec(&reversed).unwrap()
+        );
+        assert_eq!(
+            crate::json::canonical_bytes(&v),
+            crate::json::canonical_bytes(&reversed)
+        );
+        let schema = serde_json::to_value(schemars::schema_for!(KnobDef)).unwrap();
+        assert_eq!(
+            crate::json::canonical_bytes(&schema),
+            crate::json::canonical_bytes(&crate::json::sorted(&schema))
+        );
+    }
+
     fn def(ty: KnobType, default: KnobValue) -> KnobDef {
         KnobDef {
             name: "test.knob".into(),
