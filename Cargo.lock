@@ -646,8 +646,10 @@ dependencies = [
 name = "sc-kernel"
 version = "0.0.0"
 dependencies = [
+ "proptest",
  "rayon",
  "sc-api",
+ "sc-core",
 ]
 
 [[package]]
