@@ -66,6 +66,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Section | One column stored in a checkpoint as an aligned little-endian plain array. | `db::checkpoint::SectionEntry` |
 | Semantic knob | A knob that can change results. Recorded in `config.lock` and in the checkpoint hash. | |
 | Session | An open design with its single writer, its snapshots and its job system. | `app::Session` |
+| Severity policy | The per-code setting `allow`, `warn` or `deny` that drops or changes warnings and notes; errors stay errors. | `app::Policy` |
 | Snapshot | An immutable, consistent read view of the database at one epoch. | `db::Snapshot` |
 | Stability tier | Whether a knob or command is `stable` or `experimental`. | |
 | Step | A node in a flow: a command, knob overrides and an enable switch, with checkpoint inputs and outputs. | `app::Step` |

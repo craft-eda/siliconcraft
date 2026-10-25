@@ -7,6 +7,8 @@ pub mod config;
 pub mod contract;
 pub mod flow;
 pub mod knobs;
+pub mod policy;
+pub mod prepare;
 pub mod registry;
 pub mod resolve;
 

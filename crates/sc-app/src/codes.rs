@@ -75,6 +75,15 @@ pub(crate) const HASH_MISSING: Code = Code::new("APP0304");
 /// A step reads a file that it or a later step on its chain also writes.
 pub(crate) const INPUT_REWRITTEN: Code = Code::new("APP0305");
 
+/// A diagnostic code is unknown.
+pub(crate) const CODE_UNKNOWN: Code = Code::new("APP0401");
+/// `--hermetic` rejects an enabled determinism opt-out.
+pub(crate) const HERMETIC_OPT_OUT: Code = Code::new("APP0402");
+/// `--hermetic` rejects a Python hook.
+pub(crate) const HERMETIC_PYTHON: Code = Code::new("APP0403");
+/// A Python hook needs the Python front-end.
+pub(crate) const PYTHON_FRONT_END: Code = Code::new("APP0404");
+
 /// A step requires a fact that does not hold.
 pub(crate) const FACT_MISSING: Code = Code::new("APP0701");
 /// A disabled step would provide a fact that a later step requires.
@@ -255,6 +264,26 @@ pub const CODES: &[CodeInfo] = &[
         code: INPUT_REWRITTEN,
         summary: "a step reads a file that it or a later step on its chain also writes",
         explanation: "A declared input file of a step is not made by an earlier step, but the same step (a later hook or the command itself) or a later step on its input chain declares it as an output. The hash of the reader covers the content the file has before the flow runs, and the next run would read the new content and get another hash. Write to another path. The message names both steps. Severity: error.",
+    },
+    CodeInfo {
+        code: CODE_UNKNOWN,
+        summary: "diagnostic code is unknown",
+        explanation: "A key of `diag.policy`, or the code given to `sc explain`, is not a registered diagnostic code. This is usually a typo. List the codes with `sc explain`. Severity: error.",
+    },
+    CodeInfo {
+        code: HERMETIC_OPT_OUT,
+        summary: "--hermetic rejects an enabled determinism opt-out",
+        explanation: "A knob of the class `opt_out` is set to true, in the flow, in a step or with `--set`, and the run is hermetic. An opt-out trades determinism for speed, so a hermetic run does not allow it. Set the knob to false or run without `--hermetic`. The message names the knob. Severity: error.",
+    },
+    CodeInfo {
+        code: HERMETIC_PYTHON,
+        summary: "--hermetic rejects a Python hook",
+        explanation: "A selected step has a hook that runs Python code, and the run is hermetic. Python code can read anything, so the step hash does not cover it. Replace the hook with a command hook or run without `--hermetic`. The message names the step. Severity: error.",
+    },
+    CodeInfo {
+        code: PYTHON_FRONT_END,
+        summary: "a Python hook needs the Python front-end",
+        explanation: "A selected step has a hook that runs Python code, and this front-end cannot run Python. Run the flow from the Python front-end or replace the hook with a command hook. The message names the step. Severity: error.",
     },
     CodeInfo {
         code: FACT_MISSING,

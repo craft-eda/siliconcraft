@@ -1,0 +1,390 @@
+//! `prepare`: every check that can run before a step runs.
+//!
+//! It selects the steps, resolves the knobs, checks the severity policy of every selected
+//! step, the Python hooks, the hermetic rules, the step hashes and the step contracts. It
+//! runs before any step runs and before a run directory is claimed.
+
+use sc_api::diag::Diagnostic;
+use sc_api::knob::{KnobClass, KnobValue};
+
+use crate::buildid::BuildId;
+use crate::codes;
+use crate::config::{Identity, StepHashes, step_hashes};
+use crate::contract::{Contracts, check_contracts};
+use crate::flow::{Flow, Hook};
+use crate::policy::Policy;
+use crate::registry::Registry;
+use crate::resolve::{Resolution, resolve};
+
+/// The options of one run.
+#[derive(Debug, Clone)]
+pub struct RunOptions {
+    /// Start at this step.
+    pub from: Option<String>,
+    /// Stop after this step.
+    pub to: Option<String>,
+    /// The `--set` values, in order.
+    pub set: Vec<(String, KnobValue)>,
+    /// Reject determinism opt-outs, Python hooks and an unknown build id.
+    pub hermetic: bool,
+    /// True for a front-end that can run Python hooks. The CLI passes false.
+    pub python: bool,
+    /// The build id of the tool.
+    pub build: BuildId,
+}
+
+/// A checked run, ready to start.
+#[derive(Debug)]
+pub struct Prepared {
+    /// The selected steps, in file order.
+    pub steps: Vec<usize>,
+    /// The resolved knobs.
+    pub res: Resolution,
+    /// The step hashes.
+    pub hashes: StepHashes,
+    /// The severity policy of each selected step, aligned with `steps`.
+    pub policies: Vec<Policy>,
+    /// The identity tuple of the run.
+    pub identity: Identity,
+    /// The design facts after each step.
+    pub contracts: Contracts,
+}
+
+/// Rejects every determinism opt-out that is `true` globally or in a selected step.
+///
+/// # Errors
+/// `APP0402`, naming the knob and, for a step, the step.
+pub fn check_hermetic(
+    reg: &Registry,
+    flow: &Flow,
+    steps: &[usize],
+    res: &Resolution,
+) -> Result<(), Diagnostic> {
+    let opt_outs = reg
+        .knobs()
+        .filter(|d| d.class == KnobClass::OptOut)
+        .map(|d| d.name.as_str());
+    for name in opt_outs {
+        let reject = |step: Option<&str>| {
+            let place = step.map_or_else(String::new, |s| format!(" in step `{s}`"));
+            Diagnostic {
+                step: step.map(str::to_owned),
+                ..Diagnostic::error(
+                    codes::HERMETIC_OPT_OUT,
+                    format!(
+                        "`--hermetic` does not allow the determinism opt-out `{name}`{place}; \
+                         set it to false or run without `--hermetic`"
+                    ),
+                )
+            }
+        };
+        if res.global().get(name) == Some(&KnobValue::Bool(true)) {
+            return Err(reject(None));
+        }
+        for &i in steps {
+            if res.for_step(reg, flow, i).get(name) == Some(&KnobValue::Bool(true)) {
+                return Err(reject(Some(flow.steps[i].path.as_str())));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks the Python hooks of the selected steps.
+fn check_python(flow: &Flow, steps: &[usize], opts: &RunOptions) -> Result<(), Diagnostic> {
+    for &i in steps {
+        let step = &flow.steps[i];
+        let name = step.path.as_str();
+        if !step
+            .pre
+            .iter()
+            .chain(&step.post)
+            .any(|h| matches!(h, Hook::Python { .. }))
+        {
+            continue;
+        }
+        let (code, why) = if opts.hermetic {
+            (
+                codes::HERMETIC_PYTHON,
+                "`--hermetic` does not allow Python hooks",
+            )
+        } else if !opts.python {
+            (
+                codes::PYTHON_FRONT_END,
+                "this front-end cannot run Python hooks",
+            )
+        } else {
+            continue;
+        };
+        return Err(Diagnostic {
+            step: Some(name.to_owned()),
+            ..Diagnostic::error(code, format!("step `{name}` has a Python hook, but {why}"))
+        });
+    }
+    Ok(())
+}
+
+/// Runs every check that does not need a step to run.
+///
+/// # Errors
+/// The errors of [`Flow::select`], [`resolve`], [`Policy::from_knobs`] (for every selected
+/// step), `APP0403` and `APP0404` for Python hooks, [`check_hermetic`] and `APP0302` for an
+/// unknown build id when hermetic, [`step_hashes`] and [`check_contracts`]. The contracts
+/// are derived from the root of the flow, also with `from`.
+pub fn prepare(reg: &Registry, flow: &Flow, opts: &RunOptions) -> Result<Prepared, Diagnostic> {
+    let steps = flow.select(opts.from.as_deref(), opts.to.as_deref())?;
+    let res = resolve(reg, flow, &opts.set)?;
+    let mut policies = Vec::new();
+    for &i in &steps {
+        let v = res.for_step(reg, flow, i);
+        let p = Policy::from_knobs(&v, reg).map_err(|d| Diagnostic {
+            step: Some(flow.steps[i].path.as_str().to_owned()),
+            ..d
+        })?;
+        policies.push(p);
+    }
+    check_python(flow, &steps, opts)?;
+    if opts.hermetic {
+        check_hermetic(reg, flow, &steps, &res)?;
+        if !opts.build.known {
+            return Err(Diagnostic::error(
+                codes::BUILD_ID_UNKNOWN,
+                format!(
+                    "`--hermetic` needs a known build id, but the build id is `{}`; \
+                     build with `cargo xtask`, which sets `SC_GIT_COMMIT`",
+                    opts.build.text
+                ),
+            ));
+        }
+    }
+    let hashes = step_hashes(reg, flow, &res, &steps)?;
+    let contracts = check_contracts(reg, flow, &steps)?;
+    Ok(Prepared {
+        steps,
+        res,
+        hashes,
+        policies,
+        identity: Identity::new(&opts.build),
+        contracts,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+    use sc_api::fact::Fact;
+    use sc_api::knob::Knobs;
+    use sc_kernel::Ctx;
+    use serde::Deserialize;
+
+    use super::*;
+    use crate::knobs::{DiagKnobs, RunKnobs};
+    use crate::resolve::parse_set;
+
+    sc_api::knobs! {
+        /// Demo knobs.
+        pub struct DemoKnobs in "demo" {
+            /// Density.
+            density: f64 = 0.7, range(0.0, 1.0), proposed, experimental, semantic;
+        }
+    }
+
+    sc_api::knobs! {
+        /// Opt-out knobs.
+        pub struct KernelKnobs in "kernel.nondeterministic" {
+            /// Demo opt-out.
+            demo: bool = false, any, proposed, experimental, opt_out;
+        }
+    }
+
+    #[derive(Deserialize, schemars::JsonSchema)]
+    struct NoParams {}
+
+    struct Cmd(&'static str, &'static [Fact], &'static [Fact]);
+
+    impl Command<Ctx> for Cmd {
+        type Params = NoParams;
+        type Output = ();
+
+        fn meta(&self) -> CommandMeta {
+            CommandMeta {
+                id: self.0,
+                doc: "A test command.",
+                kind: CommandKind::Mutation,
+                undoable: false,
+                cancellable: false,
+                stability: Stability::Experimental,
+                knobs: &["demo", "kernel.nondeterministic"],
+                inputs: &[],
+                outputs: &[],
+                requires: self.1,
+                provides: self.2,
+                invalidates: &[],
+            }
+        }
+
+        fn run(&self, _: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+            Ok(())
+        }
+    }
+
+    fn reg() -> Registry {
+        let mut r = Registry::new();
+        r.add_codes(sc_api::diag::CODES);
+        r.add_knobs(RunKnobs::defs());
+        r.add_knobs(DiagKnobs::defs());
+        r.add_knobs(DemoKnobs::defs());
+        r.add_knobs(KernelKnobs::defs());
+        r.add(Box::new(Cmd("demo.run", &[], &[])));
+        r.add(Box::new(Cmd("demo.load", &[], &[Fact::Netlist])));
+        r.add(Box::new(Cmd(
+            "demo.place",
+            &[Fact::Netlist],
+            &[Fact::Placed],
+        )));
+        r.finish().unwrap()
+    }
+
+    fn known() -> BuildId {
+        BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false)
+    }
+
+    fn opts() -> RunOptions {
+        RunOptions {
+            from: None,
+            to: None,
+            set: Vec::new(),
+            hermetic: false,
+            python: false,
+            build: known(),
+        }
+    }
+
+    fn go(text: &str, opts: &RunOptions) -> Result<Prepared, Diagnostic> {
+        let reg = reg();
+        let flow = Flow::parse(text, "f.toml", &reg).unwrap();
+        prepare(&reg, &flow, opts)
+    }
+
+    fn code(r: Result<Prepared, Diagnostic>) -> String {
+        r.err().unwrap().code.as_str().to_owned()
+    }
+
+    fn step(path: &str, cmd: &str, extra: &str) -> String {
+        format!("[[step]]\npath = \"{path}\"\ncommand = \"{cmd}\"\n{extra}\n")
+    }
+
+    const PY: &str = "pre = [{ python = \"print(1)\" }]";
+    const BAD_POLICY: &str = "knobs = { diag.policy = { ZZ9999 = \"deny\" } }";
+
+    fn two(extra_b: &str) -> String {
+        [step("a", "demo.run", ""), step("b", "demo.run", extra_b)].concat()
+    }
+
+    #[test]
+    fn prepare_checks_every_policy() {
+        let p = go(&two(BAD_POLICY), &opts()).err().unwrap();
+        assert_eq!(p.code.as_str(), "APP0401");
+        assert_eq!(p.step.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn hermetic_rejects_opt_out() {
+        let hermetic = RunOptions {
+            hermetic: true,
+            ..opts()
+        };
+        let flow = [
+            "[knobs]\n\"kernel.nondeterministic.demo\" = true\n",
+            &two(""),
+        ]
+        .concat();
+        assert_eq!(code(go(&flow, &hermetic)), "APP0402");
+        assert!(go(&flow, &opts()).is_ok());
+        let by_set = RunOptions {
+            set: vec![parse_set("kernel.nondeterministic.demo=true").unwrap()],
+            ..hermetic.clone()
+        };
+        assert_eq!(code(go(&two(""), &by_set)), "APP0402");
+        let in_step = two("knobs = { kernel.nondeterministic.demo = true }");
+        let d = go(&in_step, &hermetic).err().unwrap();
+        assert_eq!(d.code.as_str(), "APP0402");
+        assert_eq!(d.step.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn hermetic_rejects_python_hook() {
+        let hermetic = RunOptions {
+            hermetic: true,
+            python: true,
+            ..opts()
+        };
+        assert_eq!(code(go(&two(PY), &hermetic)), "APP0403");
+    }
+
+    #[test]
+    fn prepare_rejects_python_without_front_end() {
+        assert_eq!(code(go(&two(PY), &opts())), "APP0404");
+        let py = RunOptions {
+            python: true,
+            ..opts()
+        };
+        assert!(go(&two(PY), &py).is_ok());
+    }
+
+    #[test]
+    fn hermetic_accepts_default_flow() {
+        let hermetic = RunOptions {
+            hermetic: true,
+            ..opts()
+        };
+        let p = go(&two(""), &hermetic).unwrap();
+        assert_eq!(p.steps, vec![0, 1]);
+        assert_eq!(p.policies.len(), 2);
+        assert_eq!(p.identity.tool, "0.0.0+0123456789ab");
+    }
+
+    #[test]
+    fn hermetic_needs_known_build() {
+        let unknown = BuildId::from_parts("0.0.0", None, false);
+        let hermetic = RunOptions {
+            hermetic: true,
+            build: unknown.clone(),
+            ..opts()
+        };
+        let d = go(&two(""), &hermetic).err().unwrap();
+        assert_eq!(d.code.as_str(), "APP0302");
+        assert_eq!(d.severity, sc_api::diag::Severity::Error);
+        let soft = RunOptions {
+            build: unknown,
+            ..opts()
+        };
+        assert!(go(&two(""), &soft).is_ok());
+    }
+
+    #[test]
+    fn unselected_steps_not_checked() {
+        let to_a = RunOptions {
+            to: Some("a".into()),
+            ..opts()
+        };
+        assert!(go(&two(PY), &to_a).is_ok());
+        assert!(go(&two(BAD_POLICY), &to_a).is_ok());
+        let unmet = [step("a", "demo.run", ""), step("b", "demo.place", "")].concat();
+        assert!(go(&unmet, &to_a).is_ok());
+        assert_eq!(code(go(&unmet, &opts())), "APP0701");
+    }
+
+    #[test]
+    fn prepare_checks_contracts() {
+        let t = [step("a", "demo.run", ""), step("b", "demo.place", "")].concat();
+        assert_eq!(code(go(&t, &opts())), "APP0701");
+        let from_b = RunOptions {
+            from: Some("b".into()),
+            ..opts()
+        };
+        assert_eq!(code(go(&t, &from_b)), "APP0701");
+        let ok = [step("a", "demo.load", ""), step("b", "demo.place", "")].concat();
+        assert!(go(&ok, &from_b).is_ok());
+    }
+}
