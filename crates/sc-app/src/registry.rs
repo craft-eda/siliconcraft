@@ -42,7 +42,8 @@ impl Registry {
         }
     }
 
-    /// A registry with every code table and the app knobs. `_build` is kept for the commands added later.
+    /// A registry with every code table, the app knobs and the built-in commands.
+    /// `_build` is kept for the commands added later.
     ///
     /// # Errors
     /// The first problem of [`Registry::finish`].
@@ -55,6 +56,7 @@ impl Registry {
         }
         sc_api::command::Registry::add_knobs(&mut reg, RunKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, DiagKnobs::defs());
+        crate::builtin::add_all(&mut reg);
         reg.finish()
     }
 

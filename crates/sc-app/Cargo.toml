@@ -14,8 +14,7 @@ sc-db = { path = "../sc-db" }
 sc-io = { path = "../sc-io" }
 sc-kernel = { path = "../sc-kernel" }
 sc-libbuild = { path = "../sc-libbuild" }
-serde_json = { workspace = true }
-
-[dev-dependencies]
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { workspace = true }
+tempfile = "3.27.0"

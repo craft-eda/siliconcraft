@@ -1,6 +1,7 @@
 //! The application layer: the concrete command registry, the app knobs and the code tables.
 
 pub mod buildid;
+pub(crate) mod builtin;
 pub mod codes;
 pub mod knobs;
 pub mod registry;
