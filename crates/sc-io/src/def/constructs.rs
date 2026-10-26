@@ -168,7 +168,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "TIEOFF");
     Supported("PINS USE", ""; "ANALOG", "CLOCK", "GROUND", "POWER", "RESET", "SCAN", "SIGNAL",
         "TIEOFF");
-    Supported("PINS DIRECTION", ""; "INPUT", "OUTPUT", "INOUT", "FEEDTHRU");
+    Supported("PINS DIRECTION", ""; "INPUT", "OUTPUT", "INOUT");
+    Supported("PINS DIRECTION", "FEEDTHRU is stored as INOUT"; "FEEDTHRU");
     Supported("ORIENT", ""; "N", "S", "E", "W", "FN", "FS", "FE", "FW");
     Ignored("COMPONENTS SOURCE", "the component source is lost"; "NETLIST", "DIST", "USER",
         "TIMING");

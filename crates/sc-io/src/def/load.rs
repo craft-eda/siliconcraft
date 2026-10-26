@@ -16,9 +16,9 @@ use sc_db::{
 
 use crate::Span;
 use crate::codes::{
-    DEF0002, DEF0003, DEF0005, DEF0006, DEF0010, DEF0101, DEF0105, DEF0106, DEF0107, DEF0108,
-    DEF0109, DEF0110, DEF0111, DEF0112, DEF0113, DEF0114, DEF0119, DEF0120, DEF0121, DEF0124,
-    DEF0125, DEF0126,
+    DEF0002, DEF0005, DEF0006, DEF0010, DEF0101, DEF0105, DEF0106, DEF0107, DEF0108, DEF0109,
+    DEF0110, DEF0111, DEF0112, DEF0113, DEF0114, DEF0119, DEF0120, DEF0121, DEF0124, DEF0125,
+    DEF0126, DEF0127,
 };
 use crate::def::model::{
     Def, DefBlockageKind, DefDir, DefOrient, DefRegionKind, DefTrackDir, NameBit, NetConn, NetUse,
@@ -31,8 +31,6 @@ use crate::def::read::Folds;
 pub struct LoadOptions {
     /// Every instance of the top module must be placed after the load (`DEF0111`).
     pub require_placed: bool,
-    /// The file name used in the locations of diagnostics.
-    pub file: String,
 }
 
 /// What a load did.
@@ -223,21 +221,19 @@ impl Loader<'_> {
         })
     }
 
-    /// A rectangle from its two corners in the order the file gives them.
+    /// A rectangle from any two opposite corners (LEF/DEF 5.8 p552).
     fn rect(&mut self, a: Pt, b: Pt, span: Span) -> Step<Rect> {
-        if a.x > b.x || a.y > b.y {
-            return self.fail(
-                DEF0005,
-                span,
-                format!(
-                    "rectangle ( {} {} ) ( {} {} ) has its lower left corner above or right of its upper right corner",
-                    a.x, a.y, b.x, b.y
-                ),
-            );
-        }
+        let lo = Pt {
+            x: a.x.min(b.x),
+            y: a.y.min(b.y),
+        };
+        let hi = Pt {
+            x: a.x.max(b.x),
+            y: a.y.max(b.y),
+        };
         Ok(Rect {
-            lo: self.pt(a, span)?,
-            hi: self.pt(b, span)?,
+            lo: self.pt(lo, span)?,
+            hi: self.pt(hi, span)?,
         })
     }
 
@@ -253,14 +249,14 @@ impl Loader<'_> {
     }
 
     /// The placement of a component or pin in library units.
-    fn at(&mut self, p: Placement, ctx: &str, span: Span) -> Step<At> {
+    fn at(&mut self, p: Placement, ctx: &str, span: Span, note: bool) -> Step<At> {
         let (pt, o, status, cover) = match p {
             Placement::Unplaced => (Pt::default(), DefOrient::N, PlaceStatus::Unplaced, false),
             Placement::Placed(pt, o) => (pt, o, PlaceStatus::Placed, false),
             Placement::Fixed(pt, o) => (pt, o, PlaceStatus::Fixed, false),
             Placement::Cover(pt, o) => (pt, o, PlaceStatus::Fixed, true),
         };
-        if cover {
+        if cover && note {
             self.note(
                 DEF0120,
                 ctx,
@@ -320,8 +316,12 @@ impl Loader<'_> {
                 keep!(self.layer(&l.value, l.span));
             }
             if let Some(l) = t.layers.first() {
-                keep!(self.scale(t.start, l.span));
-                keep!(self.scale(t.step, l.span));
+                let (start, step) = (self.scale(t.start, l.span), self.scale(t.step, l.span));
+                if let (Ok(start), Ok(step)) = (start, step) {
+                    keep!(self.extent(start, t.count, step, l.span));
+                } else {
+                    bad = true;
+                }
             }
         }
         // Components.
@@ -335,10 +335,12 @@ impl Loader<'_> {
                     format!("component `{}` is declared twice", c.name.value),
                 );
                 bad = true;
+                // Keep `comps` in step with the components; the first of the name is used.
+                plan.comps.push((LibCellId::new(0), npins));
                 continue;
             }
             comp_ix.insert(&c.name.value, i);
-            keep!(self.at(c.place, "COMPONENTS", c.name.span));
+            keep!(self.at(c.place, "COMPONENTS", c.name.span, false));
             if matches!(c.place, Placement::Unplaced) {
                 plan.unplaced.push(i);
             }
@@ -381,7 +383,7 @@ impl Loader<'_> {
                 keep!(self.layer(&l.value, l.span));
                 keep!(self.rect(*a, *b, l.span));
             }
-            keep!(self.at(p.place, "PINS", p.name.span));
+            keep!(self.at(p.place, "PINS", p.name.span, false));
             plan.touch_net(&p.net.value);
         }
         let mut seen_nets: HashMap<NetKey, Span> = HashMap::new();
@@ -406,8 +408,7 @@ impl Loader<'_> {
                 keep!(self.layer(&l.value, l.span));
             }
             for (a, c) in &b.rects {
-                let span = b.layer.as_ref().map_or(def.design.span, |l| l.span);
-                keep!(self.rect(*a, *c, span));
+                keep!(self.rect(*a, *c, b.span));
             }
         }
         let mut region_names: HashMap<&str, Span> = HashMap::new();
@@ -476,9 +477,11 @@ impl Loader<'_> {
         }
         let vertical = a == 1 && b > 1;
         let n = a.max(b);
-        self.pt(row.origin, span)?;
+        let origin = self.pt(row.origin, span)?;
         let size = self.libs.sites()[site_ix].size;
+        // A row of one site is horizontal, whatever STEP says (LEF/DEF 5.8 p604).
         let step = match row.step {
+            _ if n == 1 => Point { x: size.x, y: 0 },
             Some(given) => self.pt(given, span)?,
             None if vertical => Point { x: 0, y: size.y },
             None => Point { x: size.x, y: 0 },
@@ -491,16 +494,31 @@ impl Loader<'_> {
             };
             if along == 0 || across != 0 {
                 return self.fail(
-                    DEF0005,
+                    DEF0002,
                     span,
                     format!(
-                        "a {} row with {n} sites needs a STEP along the row and none across it",
+                        "the database stores a {} row as a count and a step along the row, so a row of {n} sites needs a STEP along the row and none across it",
                         if vertical { "vertical" } else { "horizontal" }
                     ),
                 );
             }
         }
+        self.extent(origin.x, n, step.x, span)?;
+        self.extent(origin.y, n, step.y, span)?;
         Ok((n, step))
+    }
+
+    /// Checks that `start + count * step` fits 32 bits.
+    fn extent(&mut self, start: i32, count: u32, step: i32, span: Span) -> Step<()> {
+        let end = i128::from(start) + i128::from(count) * i128::from(step);
+        if i32::try_from(end).is_err() {
+            return self.fail(
+                DEF0005,
+                span,
+                format!("{count} steps of {step} from {start} do not fit 32 bits"),
+            );
+        }
+        Ok(())
     }
 
     fn check_conn(
@@ -582,11 +600,8 @@ impl Loader<'_> {
         regions: &HashMap<&str, Span>,
     ) -> Step<()> {
         let def = self.def;
-        let names: Vec<Vec<char>> = def
-            .components
-            .iter()
-            .map(|c| c.name.value.chars().collect())
-            .collect();
+        // The component names as characters, built when the first wildcard needs them.
+        let mut names: Option<Vec<Vec<char>>> = None;
         plan.group_of = vec![None; def.components.len()];
         let mut bad = false;
         let mut group_names: HashMap<&str, Span> = HashMap::new();
@@ -614,27 +629,45 @@ impl Loader<'_> {
             }
             for m in &g.members {
                 let pat = compile(&m.value);
-                let hits: Vec<usize> = if pat.iter().all(|p| matches!(p, Pat::Lit(_))) {
+                let literal = pat.iter().all(|p| matches!(p, Pat::Lit(_)));
+                let hits: Vec<usize> = if literal {
                     let lit: String = pat
                         .iter()
                         .map(|p| if let Pat::Lit(c) = p { *c } else { ' ' })
                         .collect();
                     comp_ix.get(lit.as_str()).copied().into_iter().collect()
                 } else {
+                    let names = names.get_or_insert_with(|| {
+                        def.components
+                            .iter()
+                            .map(|c| c.name.value.chars().collect())
+                            .collect()
+                    });
                     (0..names.len())
                         .filter(|&i| glob(&pat, &names[i]))
                         .collect()
                 };
-                if hits.is_empty() {
+                if hits.is_empty() && literal {
                     self.err(
-                        DEF0119,
+                        DEF0125,
                         m.span,
                         format!(
-                            "group `{}`: `{}` matches no component",
+                            "group `{}` names component `{}`, which COMPONENTS does not declare",
                             g.name.value, m.value
                         ),
                     );
                     bad = true;
+                } else if hits.is_empty() {
+                    self.diags.push(
+                        Diagnostic::warning(
+                            DEF0119,
+                            format!(
+                                "group `{}`: `{}` matches no component",
+                                g.name.value, m.value
+                            ),
+                        )
+                        .at(m.span.loc(self.file)),
+                    );
                 }
                 for i in hits {
                     match plan.group_of[i] {
@@ -677,8 +710,10 @@ impl Plan {
 ///
 /// # Errors
 ///
-/// The diagnostics of every check that failed, in file order within each check. The
-/// transaction is untouched when a check fails.
+/// The diagnostics of every check that failed, in file order within each check. A check
+/// failure leaves the transaction untouched. A database error during the build (a bug in the
+/// checks, mapped to a diagnostic with the span of the item) may leave a half-built
+/// transaction, so the caller must drop the transaction on any error.
 #[allow(
     clippy::needless_pass_by_value,
     reason = "the options are part of the loader interface"
@@ -690,7 +725,7 @@ pub fn load(
 ) -> Result<(DefSummary, Vec<Diagnostic>), Vec<Diagnostic>> {
     let span = def.design.span;
     let fail =
-        |code: Code, msg: &str| Err(vec![Diagnostic::error(code, msg).at(span.loc(&opts.file))]);
+        |code: Code, msg: &str| Err(vec![Diagnostic::error(code, msg).at(span.loc(&def.file))]);
     let Some(libs) = txn.design().libs.clone() else {
         return fail(DEF0113, "the design has no library set");
     };
@@ -723,14 +758,14 @@ pub fn load(
                     dbu.value
                 ),
             )
-            .at(dbu.span.loc(&opts.file)),
+            .at(dbu.span.loc(&def.file)),
         ]);
     };
     let mut l = Loader {
         def,
         libs,
         factor,
-        file: &opts.file,
+        file: &def.file,
         diags: Vec::new(),
         folds: Folds::default(),
     };
@@ -741,7 +776,7 @@ pub fn load(
     match l.build(&plan, txn) {
         Ok(summary) => {
             let mut diags = l.diags;
-            diags.extend(l.folds.finish(&opts.file));
+            diags.extend(l.folds.finish(&def.file));
             Ok((summary, diags))
         }
         Err(Bail) => Err(l.diags),
@@ -775,11 +810,11 @@ impl Loader<'_> {
                 Some(DefDir::Inout) => PortDir::Inout,
                 Some(DefDir::Feedthru) => {
                     self.note(
-                        DEF0003,
+                        DEF0127,
                         "PINS",
                         "FEEDTHRU",
                         p.name.span,
-                        "DIRECTION FEEDTHRU is read as INOUT",
+                        "DIRECTION FEEDTHRU is stored as INOUT",
                     );
                     PortDir::Inout
                 }
@@ -805,7 +840,7 @@ impl Loader<'_> {
                     self.db(r, c.name.span)?;
                 }
             }
-            let at = self.at(c.place, "COMPONENTS", c.name.span)?;
+            let at = self.at(c.place, "COMPONENTS", c.name.span, true)?;
             if at.status != PlaceStatus::Unplaced {
                 let r = txn.place(inst, at.point, at.orient, at.status);
                 self.db(r, c.name.span)?;
@@ -904,7 +939,7 @@ impl Loader<'_> {
                 let r = txn.set_io_pin_shape(pin, Some(layer), rect);
                 self.db(r, l.span)?;
             }
-            let at = self.at(p.place, "PINS", p.name.span)?;
+            let at = self.at(p.place, "PINS", p.name.span, true)?;
             if at.status != PlaceStatus::Unplaced {
                 let r = txn.place_io_pin(pin, at.point, at.orient, at.status);
                 self.db(r, p.name.span)?;
@@ -916,19 +951,26 @@ impl Loader<'_> {
     fn blockages(&mut self, txn: &mut Txn<'_>) -> Step<()> {
         let def = self.def;
         for b in &def.blockages {
-            let span = b.layer.as_ref().map_or(def.design.span, |l| l.span);
+            let span = b.span;
             let layer = match &b.layer {
                 Some(l) => Some(self.layer(&l.value, l.span)?),
                 None => None,
             };
-            // A soft blockage with a density (DEF 6.0) is stored as a partial one.
             let (kind, density) = match b.kind {
                 DefBlockageKind::Layer => (BlockageKind::Routing, 0.0),
                 DefBlockageKind::Placement => (BlockageKind::Placement, 0.0),
-                DefBlockageKind::Soft if b.max_density > 0.0 => {
-                    (BlockageKind::PlacementPartial, b.max_density)
+                DefBlockageKind::Soft => {
+                    if b.max_density > 0.0 {
+                        self.note(
+                            DEF0127,
+                            "BLOCKAGES",
+                            "SOFT",
+                            span,
+                            "the maxDensity of SOFT, a density for a later phase, is dropped (LEF/DEF 6.0 p549)",
+                        );
+                    }
+                    (BlockageKind::PlacementSoft, 0.0)
                 }
-                DefBlockageKind::Soft => (BlockageKind::PlacementSoft, 0.0),
                 DefBlockageKind::Partial => (BlockageKind::PlacementPartial, b.max_density),
             };
             for (a, c) in &b.rects {
@@ -946,7 +988,8 @@ impl Loader<'_> {
         for reg in &def.regions {
             let kind = match reg.kind {
                 DefRegionKind::Fence => RegionKind::Fence,
-                DefRegionKind::Guide | DefRegionKind::Untyped => RegionKind::Guide,
+                DefRegionKind::Guide => RegionKind::Guide,
+                DefRegionKind::Untyped => RegionKind::Inclusive,
             };
             let id = txn.add_region(&reg.name.value, kind);
             for (a, c) in &reg.rects {
@@ -995,7 +1038,7 @@ mod tests {
         DelayKind, Direction, Footprint, Layer, LayerKind, Library, Master, MasterClass, MasterPin,
         PinDirection, PinUse, Site, SiteClass, Symmetry,
     };
-    use sc_db::{Db, Design, LoadedLib};
+    use sc_db::{Db, LoadedLib};
 
     use super::*;
     use crate::def::read;
@@ -1106,7 +1149,6 @@ mod tests {
     fn opts() -> LoadOptions {
         LoadOptions {
             require_placed: false,
-            file: "t.def".to_owned(),
         }
     }
 
@@ -1146,11 +1188,6 @@ mod tests {
         d.iter().filter(|x| x.code == *code).count()
     }
 
-    fn name(db: &Db, d: &Design, id: sc_core::id::NameId) -> String {
-        let _ = d;
-        db.name(id).to_owned()
-    }
-
     const NETLIST: &str = "COMPONENTS 2 ;\n - u1 BUF + PLACED ( 1000 2000 ) FS ;\n - u2 INV + UNPLACED ;\nEND COMPONENTS\nPINS 2 ;\n - a + NET n1 + DIRECTION INPUT + LAYER M2 ( -50 0 ) ( 50 100 ) + PLACED ( 500 0 ) N ;\n - y + NET n2 + DIRECTION OUTPUT ;\nEND PINS\nNETS 3 ;\n - n1 ( PIN a ) ( u1 A ) ;\n - n2 ( u1 Y ) ( u2 A ) ( PIN y ) ;\n - n3 ( u2 Y ) ;\nEND NETS\n";
 
     #[test]
@@ -1173,9 +1210,11 @@ mod tests {
         let ports: Vec<_> = (0..d.ports.len())
             .map(|i| {
                 (
-                    name(&db, &d, *d.ports.name.get(i)),
+                    db.name(*d.ports.name.get(i)).to_owned(),
                     *d.ports.dir.get(i),
-                    d.nets.name.get(d.ports.net.get(i).to_owned()).to_owned(),
+                    d.ports
+                        .net_of(PortId::new(i))
+                        .map(|n| db.name(*d.nets.name.get(n.raw())).to_owned()),
                 )
             })
             .collect();
@@ -1183,6 +1222,8 @@ mod tests {
         assert_eq!(ports[0].1, PortDir::Input);
         assert_eq!(ports[1].0, "y");
         assert_eq!(ports[1].1, PortDir::Output);
+        assert_eq!(ports[0].2.as_deref(), Some("n1"));
+        assert_eq!(ports[1].2.as_deref(), Some("n2"));
         let nets: Vec<_> = (0..d.nets.len())
             .map(|i| db.name(*d.nets.name.get(i)).to_owned())
             .collect();
@@ -1286,7 +1327,7 @@ mod tests {
         assert_eq!(codes(&e), ["DEF0005"]);
         assert!(e[0].message.contains("p604"));
         let e = load_err(&src("ROW a core 0 0 N DO 3 BY 1 STEP 0 0 ;\n"));
-        assert_eq!(codes(&e), ["DEF0005"]);
+        assert_eq!(codes(&e), ["DEF0002"]);
     }
 
     #[test]
@@ -1378,15 +1419,13 @@ mod tests {
         let d = db.snapshot().design;
         assert_eq!(d.regions.len(), 2);
         assert_eq!(*d.regions.kind.get(0), RegionKind::Fence);
+        assert_eq!(*d.regions.kind.get(1), RegionKind::Inclusive);
         assert_eq!(d.region_rects.len(), 3);
         assert_eq!(d.groups.len(), 1);
         let g = sc_core::id::GroupId::new(0);
         assert_eq!(d.groups.region_of(g).map(RegionId::raw), Some(0));
         let members: Vec<_> = (0..3).map(|i| d.insts.group_of(InstId::new(i))).collect();
         assert_eq!(members, [Some(g), Some(g), None]);
-        let rest = rest.replace("u* +", "u? w* +");
-        let e = load_err(&body(&rest));
-        assert_eq!(codes(&e), ["DEF0119"]);
         let rest2 = "COMPONENTS 1 ;\n - u1 BUF ;\nEND COMPONENTS\nGROUPS 2 ;\n - g1 u1 ;\n - g2 u* ;\nEND GROUPS\n";
         assert_eq!(codes(&load_err(&body(rest2))), ["DEF0126"]);
         let rest3 = "COMPONENTS 1 ;\n - u1 BUF ;\nEND COMPONENTS\nGROUPS 1 ;\n - g1 u1 + REGION nowhere ;\nEND GROUPS\n";
@@ -1448,11 +1487,35 @@ mod tests {
     }
 
     #[test]
-    fn inverted_rect_is_a_diagnostic_with_a_span() {
-        let src = body("BLOCKAGES 1 ;\n - PLACEMENT RECT ( 10 10 ) ( 0 0 ) ;\nEND BLOCKAGES\n");
+    fn rectangles_take_any_two_corners() {
+        let src = format!(
+            "{HEAD}DIEAREA ( 20000 10000 ) ( 0 0 ) ;\nROW r0 core 0 0 N ;\nBLOCKAGES 1 ;\n - PLACEMENT RECT ( 10 10 ) ( 0 0 ) ;\nEND BLOCKAGES\nREGIONS 1 ;\n - r ( 9 9 ) ( 1 1 ) ;\nEND REGIONS\nPINS 1 ;\n - p + NET n + DIRECTION INPUT + LAYER M1 ( 50 100 ) ( -50 0 ) + PLACED ( 0 0 ) N ;\nEND PINS\nEND DESIGN\n"
+        );
+        let (db, _, _) = load_ok(&src);
+        let d = db.snapshot().design;
+        let r = |lx, ly, hx, hy| Rect {
+            lo: Point { x: lx, y: ly },
+            hi: Point { x: hx, y: hy },
+        };
+        assert_eq!(d.die, Some(r(0, 0, 40000, 20000)));
+        assert_eq!(*d.blockages.rect.get(0), r(0, 0, 20, 20));
+        assert_eq!(*d.region_rects.rect.get(0), r(2, 2, 18, 18));
+        assert_eq!(*d.io_pins.shape.get(0), r(-100, 0, 100, 200));
+    }
+
+    #[test]
+    fn bad_rect_has_the_span_of_its_blockage() {
+        let rest = "BLOCKAGES 1 ;\n - PLACEMENT RECT ( 0 0 ) ( 2000000000 5 ) ;\nEND BLOCKAGES\n";
+        let src = body(rest);
         let e = load_err(&src);
         assert_eq!(codes(&e), ["DEF0005"]);
-        assert_eq!(e[0].locations.len(), 1);
+        let sc_api::diag::Location::Span { start, end, .. } = &e[0].locations[0] else {
+            panic!("not a span")
+        };
+        assert_eq!(
+            &src[*start as usize..*end as usize],
+            "- PLACEMENT RECT ( 0 0 ) ( 2000000000 5 ) ;"
+        );
     }
 
     #[test]
@@ -1509,6 +1572,14 @@ mod tests {
             PlaceStatus::Fixed
         );
         assert_eq!(has(&diags, &DEF0120), 1);
+        let n = diags.iter().find(|x| x.code == DEF0120).unwrap();
+        assert_eq!(n.payload["count"], 1);
+        // A COVER pin and a COVER component are two uses of the same note.
+        let rest = "COMPONENTS 1 ;\n - u1 BUF + COVER ( 0 0 ) N ;\nEND COMPONENTS\nPINS 1 ;\n - p + NET n + DIRECTION INPUT + COVER ( 0 0 ) N ;\nEND PINS\n";
+        let (_, _, diags) = load_ok(&body(rest));
+        let n: Vec<_> = diags.iter().filter(|x| x.code == DEF0120).collect();
+        assert_eq!(n.len(), 2, "one note per context: {n:#?}");
+        assert!(n.iter().all(|x| x.payload["count"] == 1));
     }
 
     #[test]
@@ -1537,6 +1608,7 @@ mod tests {
         let notes = l.folds.finish("t.def");
         assert_eq!(codes(&notes), ["DEF0112"]);
         assert_eq!(notes[0].severity, Severity::Note);
+        assert_eq!(notes[0].payload["count"], 1);
     }
 
     #[test]
@@ -1546,7 +1618,6 @@ mod tests {
         let mut txn = db.begin();
         let o = LoadOptions {
             require_placed: true,
-            ..opts()
         };
         let e = load(&parse(&body(rest)), o, &mut txn).err().unwrap();
         assert_eq!(codes(&e), ["DEF0111"]);
@@ -1575,6 +1646,84 @@ mod tests {
     fn coordinate_overflow_is_a_diagnostic() {
         let rest = "COMPONENTS 1 ;\n - u1 BUF + PLACED ( 2000000000 0 ) N ;\nEND COMPONENTS\n";
         assert_eq!(codes(&load_err(&body(rest))), ["DEF0005"]);
+    }
+
+    #[test]
+    fn soft_density_of_6_0_is_dropped_with_a_note() {
+        let src = "VERSION 6.0 ;\nDESIGN top ;\nUNITS DISTANCE MICRONS 1000 ;\nDIEAREA ( 0 0 ) ( 10 10 ) ;\nROW r core 0 0 N ;\nBLOCKAGES 1 ;\n - PLACEMENT + NAME b + SOFT 40 RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\nEND DESIGN\n";
+        let (db, _, diags) = load_ok(src);
+        let d = db.snapshot().design;
+        assert_eq!(*d.blockages.kind.get(0), BlockageKind::PlacementSoft);
+        assert_eq!(*d.blockages.max_density.get(0), 0.0);
+        let n: Vec<_> = diags.iter().filter(|x| x.code == DEF0127).collect();
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0].payload["count"], 1);
+        assert!(n[0].message.contains("6.0 p549"));
+    }
+
+    #[test]
+    fn feedthru_is_inout_with_a_note() {
+        let rest = "PINS 1 ;\n - p + NET n + DIRECTION FEEDTHRU ;\nEND PINS\n";
+        let (db, _, diags) = load_ok(&body(rest));
+        assert_eq!(*db.snapshot().design.ports.dir.get(0), PortDir::Inout);
+        assert!(diags.iter().all(|x| x.code != crate::codes::DEF0003));
+        let n: Vec<_> = diags.iter().filter(|x| x.code == DEF0127).collect();
+        assert_eq!((n.len(), n[0].payload["count"].clone()), (1, 1.into()));
+    }
+
+    #[test]
+    fn duplicate_components_do_not_panic() {
+        let rest = "COMPONENTS 3 ;\n - a BUF ;\n - a BUF ;\n - b INV ;\nEND COMPONENTS\nNETS 1 ;\n - n ( b A ) ;\nEND NETS\n";
+        let e = load_err(&body(rest));
+        assert_eq!(codes(&e), ["DEF0114"]);
+    }
+
+    #[test]
+    fn row_limits_and_extents() {
+        let src =
+            |rows: &str| format!("{HEAD}DIEAREA ( 0 0 ) ( 20000 10000 ) ;\n{rows}END DESIGN\n");
+        // A database limit, not a DEF error.
+        let e = load_err(&src("ROW a core 0 0 N DO 3 BY 1 STEP 0 0 ;\n"));
+        assert_eq!(codes(&e), ["DEF0002"]);
+        assert!(e[0].message.contains("database"));
+        // A row of one site is horizontal, whatever STEP says.
+        let (db, _, _) = load_ok(&src("ROW a core 0 0 N DO 1 BY 1 STEP 0 5 ;\n"));
+        assert_eq!(
+            *db.snapshot().design.rows.step.get(0),
+            Point { x: 460, y: 0 }
+        );
+        let e = load_err(&src("ROW a core 0 0 N DO 4294967295 BY 1 STEP 1000 0 ;\n"));
+        assert_eq!(codes(&e), ["DEF0005"]);
+        let e = load_err(&body("TRACKS X 0 DO 4294967295 STEP 1000000 LAYER M1 ;\n"));
+        assert_eq!(codes(&e), ["DEF0005"]);
+    }
+
+    #[test]
+    fn group_members_that_match_nothing() {
+        let comps = "COMPONENTS 1 ;\n - u1 BUF ;\nEND COMPONENTS\n";
+        // An empty wildcard match is a warning: an empty group is allowed.
+        let (db, _, diags) = load_ok(&body(&format!(
+            "{comps}GROUPS 1 ;\n - g w* ;\nEND GROUPS\n"
+        )));
+        let w: Vec<_> = diags.iter().filter(|x| x.code == DEF0119).collect();
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].severity, Severity::Warning);
+        assert_eq!(db.snapshot().design.groups.len(), 1);
+        // A literal name that is not a component is an error.
+        let e = load_err(&body(&format!(
+            "{comps}GROUPS 1 ;\n - g nope ;\nEND GROUPS\n"
+        )));
+        assert_eq!(codes(&e), ["DEF0125"]);
+    }
+
+    #[test]
+    fn annotate_is_not_supported_yet() {
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        let top = txn.add_module("top");
+        txn.set_top(Some(top)).unwrap();
+        let e = load(&parse(&body("")), opts(), &mut txn).err().unwrap();
+        assert_eq!(codes(&e), ["DEF0002"]);
     }
 
     #[test]

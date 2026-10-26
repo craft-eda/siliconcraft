@@ -1,8 +1,8 @@
 //! The DEF model. Coordinates are in DEF database units, as written in the file; the loader
 //! scales them. Names are unescaped. The model uses format-local types only.
 
-use crate::Spanned;
 use crate::def::Version;
+use crate::{Span, Spanned};
 
 /// The `DIVIDERCHAR` when the statement is absent (LEF/DEF 5.8 p535).
 pub const DEFAULT_DIVIDERCHAR: char = '/';
@@ -227,8 +227,10 @@ pub struct Blockage {
     /// The share of the blockage area, in percent, that cells may use: the value of `PARTIAL`
     /// (or of `SOFT` in DEF 6.0), else 0.
     pub max_density: f64,
-    /// The rectangles, as two corners each.
+    /// The rectangles, as two corners each, in the order the file gives them.
     pub rects: Vec<(Pt, Pt)>,
+    /// The whole entry, up to its `;`.
+    pub span: Span,
 }
 
 /// A region in `REGIONS`.
@@ -257,6 +259,8 @@ pub struct Group {
 /// A DEF file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Def {
+    /// The file name the model was read from, for the locations of loader diagnostics.
+    pub file: String,
     /// The declared `VERSION`, if it is one of the checked versions.
     pub version: Option<Spanned<Version>>,
     /// `DIVIDERCHAR`, or the published default.
@@ -288,8 +292,9 @@ pub struct Def {
 }
 
 impl Def {
-    pub(crate) fn new(design: Spanned<String>) -> Self {
+    pub(crate) fn new(design: Spanned<String>, file: &str) -> Self {
         Self {
+            file: file.to_owned(),
             version: None,
             divider: DEFAULT_DIVIDERCHAR,
             busbits: DEFAULT_BUSBITCHARS,

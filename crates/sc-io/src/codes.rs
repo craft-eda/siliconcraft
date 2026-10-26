@@ -278,6 +278,9 @@ pub const DEF0125: Code = Code::new("DEF0125");
 /// Two assignments that conflict: a pin on two nets or a component in two groups.
 pub const DEF0126: Code = Code::new("DEF0126");
 
+/// A DEF construct that is stored in the nearest database form (note, folded).
+pub const DEF0127: Code = Code::new("DEF0127");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1200,7 +1203,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0119,
         summary: "DEF group pattern matches nothing",
-        explanation: "A group member, a component name or a pattern with `*` and `?`, matches no component of the file. Severity: error.",
+        explanation: "A group member that is a pattern with `*` or `?` matches no component of the file. The group stays, empty or with its other members (LEF/DEF 5.8 p560). Severity: warning.",
     },
     CodeInfo {
         code: DEF0120,
@@ -1220,12 +1223,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0125,
         summary: "DEF names an undeclared object",
-        explanation: "A net connection names a component that `COMPONENTS` does not declare, a `PIN` that `PINS` does not declare, or a group names a region that `REGIONS` does not declare. Severity: error.",
+        explanation: "A net connection names a component that `COMPONENTS` does not declare, a `PIN` that `PINS` does not declare, a group names a region that `REGIONS` does not declare, or a group lists a component name that `COMPONENTS` does not declare. Severity: error.",
     },
     CodeInfo {
         code: DEF0126,
         summary: "DEF assignments conflict",
         explanation: "A pin is connected to two different nets, a `PIN` connection disagrees with the net of its `PINS` entry, or a component is a member of two groups. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0127,
+        summary: "DEF construct stored in the nearest database form",
+        explanation: "A DEF construct is supported, and the database has a form that is close but not equal, such as a `FEEDTHRU` pin direction stored as `INOUT`, or a 6.0 `SOFT` density of a later phase that is dropped. The note says what changed. One note per construct, with a count. Severity: note.",
     },
 ];
 
@@ -1252,6 +1260,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 47);
+        assert_eq!(CODES.len(), 48);
     }
 }

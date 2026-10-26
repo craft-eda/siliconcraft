@@ -146,7 +146,7 @@ pub(crate) struct Folds {
     rows: BTreeMap<(String, String, String), Fold>,
 }
 
-pub(crate) struct Fold {
+struct Fold {
     code: Code,
     severity: Severity,
     first: Span,
@@ -1760,6 +1760,7 @@ impl<'a> Reader<'a> {
                 layer,
                 max_density: parts.density,
                 rects: parts.rects,
+                span,
             });
         }
         Ok(())
@@ -2101,7 +2102,7 @@ impl Reader<'_> {
                     .to_owned(),
             );
         }
-        let mut def = Def::new(design);
+        let mut def = Def::new(design, self.file);
         def.version.clone_from(&self.checked);
         def.divider = self
             .divider
