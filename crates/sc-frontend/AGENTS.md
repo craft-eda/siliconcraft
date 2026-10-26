@@ -4,8 +4,9 @@
 
 Layer 2, see `xtask/layers.toml`; may use `sc-kernel` and `sc-worker`, its same-layer exceptions. Owns the RTL frontend: the `rtl` checkpoint extension, the slang exchange, the construct table and the lowering to the Word IR.
 
-- Depends on `sc-api`, `sc-db` (the library set that library cells come from), `sc-word` (the Word IR) and `sc-worker` (the exchange trait). The `testing` feature exposes the exchange builder (`exchange::build`) and the fuzz entry point (`fuzz`) to other crates' tests and to `fuzz/`.
+- Depends on `sc-api`, `sc-core`, `sc-db` (the library set that library cells come from, and the extension trait), `sc-word` (the Word IR, `NONE`) and `sc-worker` (the exchange trait). The `testing` feature exposes the exchange builder (`exchange::build`) and the fuzz entry point (`fuzz`) to other crates' tests and to `fuzz/`.
 - Codes use the prefix `RTL`, in `CODES` (`src/codes.rs`).
+- The `rtl` checkpoint extension (`rtl.rs`) holds the RTL source texts. `slang::elaborate` runs the worker on them. `sc-fake-slang` (`src/bin`) is the worker for CI: a header `sc-fake/exchange.json` is its answer, `sc-fake/mode` is `crash` or `exit3`.
 - Test: `nix develop -c cargo nextest run -p sc-frontend`.
 
 ## Invariants

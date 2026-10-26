@@ -1,0 +1,174 @@
+//! Tests of the slang process driver, with the `sc-fake-slang` worker.
+
+#![allow(clippy::unwrap_used)]
+
+use std::path::Path;
+use std::time::Duration;
+
+use sc_api::diag::Diagnostic;
+use sc_frontend::exchange::build::ExBuilder;
+use sc_frontend::exchange::bundle::CompilationUnit;
+use sc_frontend::exchange::model::{DiagSeverity, Exchange, SlangDiag};
+use sc_frontend::exchange::{read, write};
+use sc_frontend::rtl::{Rtl, RtlInput};
+use sc_frontend::slang::{Elaborated, elaborate};
+use sc_kernel::Job;
+use sc_worker::{Limits, WorkerEnv, Workers};
+
+const BIN: &str = env!("CARGO_BIN_EXE_sc-fake-slang");
+
+fn workers(dir: &Path) -> Workers {
+    let digest = blake3::hash(&std::fs::read(BIN).unwrap())
+        .to_hex()
+        .to_string();
+    let manifest = dir.join("workers.json");
+    let text = serde_json::json!({
+        "format": 1,
+        "workers": {"slang": {"path": BIN, "version": "fake", "blake3": digest}}
+    })
+    .to_string();
+    std::fs::write(&manifest, text).unwrap();
+    Workers::from_manifest(&manifest).unwrap()
+}
+
+fn rtl_with(header: Option<(&str, Vec<u8>)>) -> Rtl {
+    let headers = header
+        .map(|(p, t)| (p.to_owned(), String::from_utf8(t).unwrap()))
+        .into_iter()
+        .collect();
+    Rtl::new(RtlInput {
+        sources: vec![("a.sv".to_owned(), "module m; endmodule\n".to_owned())],
+        headers,
+        include_dirs: Vec::new(),
+        defines: Vec::new(),
+        unit: CompilationUnit::Single,
+    })
+    .unwrap()
+}
+
+fn run(rtl: &Rtl, keep: &mut Option<tempfile::TempDir>) -> Result<Elaborated, Vec<Diagnostic>> {
+    let dir = tempfile::tempdir().unwrap();
+    let w = workers(dir.path());
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    let job = Job::default();
+    let env = WorkerEnv {
+        workers: &w,
+        job: &job,
+        scratch: &scratch,
+        limits: Limits {
+            hang_guard: Duration::from_secs(20),
+        },
+    };
+    let r = elaborate(&env, rtl, &["top".to_owned()], &[]);
+    *keep = Some(dir);
+    r
+}
+
+fn good_exchange() -> Exchange {
+    let mut b = ExBuilder::new();
+    let t = b.bits(1, false, false);
+    let mut m = b.module("m");
+    m.input("a", t);
+    m.output("y", t);
+    m.done();
+    b.finish(&[0])
+}
+
+fn with_exchange(bytes: Vec<u8>) -> Rtl {
+    rtl_with(Some(("sc-fake/exchange.json", bytes)))
+}
+
+#[test]
+fn fake_round_trips_exchange() {
+    let ex = good_exchange();
+    let mut keep = None;
+    let got = run(&with_exchange(write(&ex)), &mut keep).unwrap();
+    assert_eq!(got.exchange, ex);
+    assert_eq!(got.diags.len(), 0);
+    // Success removes the job directory.
+    let scratch = keep.as_ref().unwrap().path().join("scratch");
+    assert_eq!(std::fs::read_dir(scratch).unwrap().count(), 0);
+}
+
+#[test]
+fn fake_crash_is_wrk0102() {
+    let mut keep = None;
+    let e = run(
+        &rtl_with(Some(("sc-fake/mode", b"crash".to_vec()))),
+        &mut keep,
+    )
+    .unwrap_err();
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0].code.as_str(), "WRK0102");
+    let all = format!("{} {}", e[0].message, e[0].payload);
+    assert!(
+        !all.contains(keep.as_ref().unwrap().path().to_str().unwrap()),
+        "{all}"
+    );
+}
+
+#[test]
+fn fake_exit3_is_rtl0110() {
+    let mut keep = None;
+    let e = run(
+        &rtl_with(Some(("sc-fake/mode", b"exit3".to_vec()))),
+        &mut keep,
+    )
+    .unwrap_err();
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0].code.as_str(), "RTL0110");
+    assert_eq!(e[0].payload["exit"], 3);
+    assert!(e[0].message.contains("exit code 3"), "{}", e[0].message);
+    // The failed job directory is kept and named relative to the scratch folder.
+    assert_eq!(e[0].payload["job_dir"], "slang-elaborate");
+    let scratch = keep
+        .as_ref()
+        .unwrap()
+        .path()
+        .join("scratch/slang-elaborate");
+    assert!(scratch.is_dir());
+}
+
+#[test]
+fn missing_exchange_is_wrk0104() {
+    let mut keep = None;
+    let e = run(&rtl_with(None), &mut keep).unwrap_err();
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0].code.as_str(), "WRK0104");
+    assert!(e[0].message.contains("exchange.json"), "{}", e[0].message);
+}
+
+#[test]
+fn non_canonical_exchange_is_rtl0103() {
+    let mut bytes = write(&good_exchange());
+    bytes.insert(1, b' ');
+    assert!(read(&bytes).is_err());
+    let mut keep = None;
+    let e = run(&with_exchange(bytes), &mut keep).unwrap_err();
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0].code.as_str(), "RTL0103");
+}
+
+#[test]
+fn elaborate_errors_return_err() {
+    let mut ex = good_exchange();
+    ex.diags.push(SlangDiag {
+        severity: DiagSeverity::Warning,
+        name: "unused-def".to_owned(),
+        msg: "module is unused".to_owned(),
+        span: None,
+    });
+    ex.diags.push(SlangDiag {
+        severity: DiagSeverity::Error,
+        name: "UnknownModule".to_owned(),
+        msg: "unknown module 'q'".to_owned(),
+        span: None,
+    });
+    let mut keep = None;
+    let e = run(&with_exchange(write(&ex)), &mut keep).unwrap_err();
+    let codes: Vec<_> = e.iter().map(|d| d.code.as_str()).collect();
+    assert_eq!(codes, ["RTL0402", "RTL0401"]);
+    assert_eq!(e[1].message, "unknown module 'q'");
+    assert_eq!(e[1].payload["slang"], "UnknownModule");
+}

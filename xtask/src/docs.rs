@@ -1028,6 +1028,7 @@ mod tests {
         let mut at = core;
         for (name, about) in [
             ("bit", "The Bit IR"),
+            ("rtl", "The RTL sources"),
             ("word", "The Word IR: word-level modules, ops and values."),
             ("word.golden", "frozen copy"),
         ] {
@@ -1037,7 +1038,7 @@ mod tests {
             assert!(page[i..].contains(about), "{name}: {about}");
             at = i;
         }
-        assert_eq!(page.matches("### Extension `").count(), 3);
+        assert_eq!(page.matches("### Extension `").count(), 4);
     }
 
     #[test]

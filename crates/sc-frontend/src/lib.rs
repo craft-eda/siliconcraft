@@ -27,6 +27,7 @@ pub(crate) mod fold;
 #[doc(hidden)]
 pub mod fuzz;
 pub mod lower;
+pub mod rtl;
 pub mod slang;
 
 pub use codes::CODES;

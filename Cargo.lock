@@ -1110,15 +1110,19 @@ dependencies = [
 name = "sc-frontend"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "proptest",
  "sc-api",
  "sc-core",
  "sc-db",
+ "sc-frontend",
+ "sc-kernel",
  "sc-word",
  "sc-worker",
  "schemars",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

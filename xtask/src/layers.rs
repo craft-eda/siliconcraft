@@ -75,6 +75,11 @@ fn violations(table: &Table, meta: &Metadata) -> Vec<String> {
             continue;
         };
         for dep in &pkg.dependencies {
+            // A crate may name itself as a dev-dependency to turn on its own features in its
+            // integration tests.
+            if dep.name == pkg.name {
+                continue;
+            }
             let Some(&dep_layer) = table.layers.get(&dep.name) else {
                 continue;
             };
@@ -134,6 +139,13 @@ mod tests {
         assert_eq!(violations(&t, &m).len(), 1);
         let t =
             table("[layers]\nsc-io = 2\nsc-kernel = 2\n[same-layer]\nsc-io = [\"sc-kernel\"]\n");
+        assert_eq!(violations(&t, &m), Vec::<String>::new());
+    }
+
+    #[test]
+    fn self_dev_dependency_is_not_a_violation() {
+        let t = table("[layers]\nsc-io = 2\n");
+        let m = meta(&[("sc-io", &["sc-io"])]);
         assert_eq!(violations(&t, &m), Vec::<String>::new());
     }
 

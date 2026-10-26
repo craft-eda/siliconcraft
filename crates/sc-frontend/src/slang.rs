@@ -2,12 +2,14 @@
 //! is the slang exchange. Pure: no process is started here.
 
 use sc_api::diag::{Diagnostic, Location};
-use sc_worker::{Budgets, Outcome, Request, Response};
+use sc_worker::{Budgets, Outcome, Request, Response, WorkerEnv};
 use serde_json::json;
 
 use crate::codes::{SLANG_ERROR, SLANG_FAILED, SLANG_NOTE, SLANG_WARNING};
+use crate::exchange::bundle::{BundleInput, SLANG_LIMITS, bundle};
 use crate::exchange::model::{DiagSeverity, Exchange};
 use crate::exchange::read::read;
+use crate::rtl::{FileKind, Rtl};
 
 /// The name of the request file in the job directory.
 const BUNDLE_FILE: &str = "bundle.json";
@@ -19,7 +21,7 @@ const STDERR_TAIL: usize = 2048;
 /// The input of an elaboration: the canonical bytes of the request bundle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SlangInput {
-    /// The bytes of [`bundle`](crate::exchange::bundle::bundle).
+    /// The canonical bytes of the request bundle.
     pub bundle: Vec<u8>,
 }
 
@@ -100,6 +102,68 @@ impl sc_worker::Exchange for SlangExchange {
             })
             .collect();
         Ok(Outcome::Done(Elaborated { exchange, diags }))
+    }
+}
+
+/// Elaborates `rtl` with the slang worker.
+///
+/// The request is the bundle of `rtl` with the fixed limits of
+/// [`SLANG_LIMITS`], `top` and the parameter
+/// overrides `params` as (name, value text). The job runs under the task name `elaborate`.
+///
+/// # Errors
+///
+/// Every diagnostic of the job when one is an error: the codes of the runner, `RTL0110` and
+/// the `RTL01xx` codes of the exchange as one diagnostic, or the slang diagnostics (`RTL0401`
+/// to `RTL0403`) when slang reported an error.
+pub fn elaborate(
+    env: &WorkerEnv<'_>,
+    rtl: &Rtl,
+    top: &[String],
+    params: &[(String, String)],
+) -> Result<Elaborated, Vec<Diagnostic>> {
+    let files = rtl.files();
+    let of_kind = |kind| -> Vec<(&str, &str)> {
+        files
+            .iter()
+            .filter(|(k, _, _)| *k == kind)
+            .map(|(_, path, text)| (*path, *text))
+            .collect()
+    };
+    let sources = of_kind(FileKind::Source);
+    let headers = of_kind(FileKind::Header);
+    let include_dirs = rtl.include_dirs();
+    let defines = rtl.defines();
+    let bytes = bundle(&BundleInput {
+        sources: &sources,
+        headers: &headers,
+        include_dirs: &include_dirs,
+        defines: &defines,
+        unit: rtl.unit(),
+        top,
+        params,
+        limits: &SLANG_LIMITS,
+    });
+    let input = SlangInput { bundle: bytes };
+    let budgets = Budgets { conflicts: 0 };
+    match sc_worker::run(env, &SlangExchange, &input, budgets, "elaborate") {
+        Err(d) => Err(vec![d]),
+        Ok(Outcome::Done(done)) => {
+            if done
+                .diags
+                .iter()
+                .any(|d| d.severity == sc_api::diag::Severity::Error)
+            {
+                Err(done.diags)
+            } else {
+                Ok(done)
+            }
+        }
+        // `SlangExchange` has no budget, so this does not happen.
+        Ok(Outcome::Exhausted(_)) => Err(vec![Diagnostic::error(
+            SLANG_FAILED,
+            "slang worker reported an exhausted budget, which it does not have",
+        )]),
     }
 }
 

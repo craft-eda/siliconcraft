@@ -5,6 +5,16 @@
 
 use sc_api::diag::{Code, CodeInfo};
 
+/// A source file is not UTF-8.
+pub const SOURCE_NOT_UTF8: Code = Code::new("RTL0001");
+/// A logical path is given twice.
+pub const PATH_TWICE: Code = Code::new("RTL0002");
+/// The RTL was already read into the design.
+pub const RTL_ALREADY_READ: Code = Code::new("RTL0003");
+/// A define name is not valid.
+pub const DEFINE_NAME: Code = Code::new("RTL0004");
+/// A file is outside every root and its path is not relative.
+pub const PATH_OUTSIDE_ROOTS: Code = Code::new("RTL0005");
 /// The exchange is not valid JSON of the schema.
 pub const EXCHANGE_INVALID: Code = Code::new("RTL0101");
 /// The exchange format or version is not supported.
@@ -109,6 +119,40 @@ pub const SLANG_NOTE: Code = Code::new("RTL0403");
 /// Every code of this crate, each with a summary and an explanation that ends with its
 /// severity.
 pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: SOURCE_NOT_UTF8,
+        summary: "source file is not UTF-8",
+        explanation: "A source or header file that was read as RTL is not valid UTF-8 text. \
+                      The message names the file and the byte offset of the first invalid \
+                      byte. Convert the file to UTF-8. Severity: error.",
+    },
+    CodeInfo {
+        code: PATH_TWICE,
+        summary: "logical path given twice",
+        explanation: "Two RTL files, sources or headers, have the same logical path. The \
+                      message names the path. The worker finds a file by its logical path, so \
+                      each path must name one file. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL_ALREADY_READ,
+        summary: "RTL already read",
+        explanation: "The design already holds RTL sources. Reading RTL replaces nothing: \
+                      start from a design without them. Severity: error.",
+    },
+    CodeInfo {
+        code: DEFINE_NAME,
+        summary: "define name not valid",
+        explanation: "A macro definition has a name that is not an identifier: it must match \
+                      `[A-Za-z_][A-Za-z0-9_$]*`. The message names it. Severity: error.",
+    },
+    CodeInfo {
+        code: PATH_OUTSIDE_ROOTS,
+        summary: "file outside every root",
+        explanation: "An RTL file is not under any named root and its path is not relative, so \
+                      it has no logical path that is free of the host's directories. The \
+                      message names the file as given. Name a root that holds it, or give a \
+                      relative path. Severity: error.",
+    },
     CodeInfo {
         code: EXCHANGE_INVALID,
         summary: "exchange is not valid JSON of the schema",
@@ -460,6 +504,11 @@ mod tests {
     #[test]
     fn exchange_codes_are_registered_with_their_severity() {
         let want = [
+            (SOURCE_NOT_UTF8, "error"),
+            (PATH_TWICE, "error"),
+            (RTL_ALREADY_READ, "error"),
+            (DEFINE_NAME, "error"),
+            (PATH_OUTSIDE_ROOTS, "error"),
             (EXCHANGE_INVALID, "error"),
             (EXCHANGE_VERSION, "error"),
             (EXCHANGE_NOT_CANONICAL, "error"),
