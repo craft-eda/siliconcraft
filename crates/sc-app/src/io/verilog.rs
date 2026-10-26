@@ -375,33 +375,33 @@ mod tests {
     fn write_verilog_round_trip_keeps_the_top_only_with_top() {
         let reg = standard();
         let dir = tempfile::tempdir().unwrap();
-        let mut a = session(&reg, dir.path());
+        let mut first = session(&reg, dir.path());
         run(
             &reg,
             "io.read_verilog",
-            &mut a,
+            &mut first,
             json!({"files": [netlist_path(dir.path())], "top": "stage"}),
         )
         .unwrap();
         let out = dir.path().join("out.v").display().to_string();
-        let w = run(&reg, "io.write_verilog", &mut a, json!({"out": out})).unwrap();
-        assert_eq!(w["top"], "stage");
+        let written = run(&reg, "io.write_verilog", &mut first, json!({"out": out})).unwrap();
+        assert_eq!(written["top"], "stage");
         let read_back = |top: Option<&str>| {
             let dir2 = tempfile::tempdir().unwrap();
-            let mut b = session(&reg, dir2.path());
-            let mut p = json!({"files": [out.clone()]});
+            let mut other = session(&reg, dir2.path());
+            let mut params = json!({"files": [out.clone()]});
             if let Some(t) = top {
-                p["top"] = json!(t);
+                params["top"] = json!(t);
             }
-            run(&reg, "io.read_verilog", &mut b, p).unwrap();
-            let d = b.db.snapshot().design;
+            run(&reg, "io.read_verilog", &mut other, params).unwrap();
+            let design = other.db.snapshot().design;
             drop(dir2);
-            d
+            design
         };
         let same = read_back(Some("stage"));
-        assert!(a.db.snapshot().design.content_eq(&same));
+        assert!(first.db.snapshot().design.content_eq(&same));
         let other = read_back(None);
-        assert!(!a.db.snapshot().design.content_eq(&other));
+        assert!(!first.db.snapshot().design.content_eq(&other));
     }
 
     #[test]
