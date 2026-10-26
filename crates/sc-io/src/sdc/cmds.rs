@@ -453,7 +453,7 @@ fn create_clock(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
     let waveform = match a.val("-waveform") {
         Some(w) => {
             let e = cx.numbers(w, "the waveform")?;
-            // The bounds follow common practice; check them against the reference (#135).
+            // SDC 2.2 (p17) names the edge list but gives no bounds; these follow common practice.
             let first = e.first().copied().unwrap_or(0.0);
             let bad = e.len() < 2
                 || e.len() % 2 != 0
@@ -945,7 +945,7 @@ fn unit(cx: &mut Cx<'_>, a: &Args<'_>, opt: &str, base: &str) -> Res<Option<Unit
             s.span,
         );
     }
-    // The prefix list and the spelling of `Ohm` follow common practice (#135).
+    // SDC 2.2 (p15) names the units but not their spelling; the prefix list and `Ohm` follow common practice.
     let ok = name
         .strip_suffix(base)
         .is_some_and(|p| ["", "f", "p", "n", "u", "m", "k", "M", "G"].contains(&p));

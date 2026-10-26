@@ -1,5 +1,5 @@
 # Every supported command and option of the SDC reader.
-set sdc_version 2.1
+set sdc_version 2.2
 set period 10
 set in_ports [get_ports {din[*]}]
 

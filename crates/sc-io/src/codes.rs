@@ -1110,8 +1110,9 @@ pub const CODES: &[CodeInfo] = &[
         summary: "SDC command or option ignored",
         explanation: "The SDC file uses a command or option the reader accepts and skips \
                       because it cannot make timing results optimistic: it does not change timing \
-                      (`-quiet`, `-comment`), or its gap only makes results pessimistic or \
-                      leaves a check undone. The note says which. A skipped command that can \
+                      (`-quiet`, `-comment`), its gap only makes results pessimistic, or it is a \
+                      limit that is not a timing check, such as a design rule, area or power \
+                      limit. The note says which. A skipped command that can \
                       make results optimistic is `SDC0015`. One note per command or option, at \
                       its first use, with the number of uses in the message and in the payload \
                       `count`. Severity: note.",
@@ -1183,8 +1184,8 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SDC0012,
         summary: "unknown SDC version",
-        explanation: "`set sdc_version` names a version outside 1.1 to 2.1. The reader goes \
-                      on as if the version were 2.1. Severity: warning.",
+        explanation: "`set sdc_version` names a version outside 1.1 to 2.2. The reader goes \
+                      on as if the version were 2.2. Severity: warning.",
     },
     CodeInfo {
         code: SDC0013,

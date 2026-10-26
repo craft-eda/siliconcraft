@@ -612,7 +612,7 @@ impl Eval<'_> {
             && !known_version(&v.value)
         {
             let msg = format!(
-                "unknown sdc_version `{}`; known versions are 1.1 to 2.1",
+                "unknown sdc_version `{}`; known versions are 1.1 to 2.2",
                 v.value
             );
             self.diags
@@ -792,6 +792,14 @@ impl Eval<'_> {
         let name = self.text(first.start, first.end).to_owned();
         let literal = first.kind == Kind::Bare && !name.contains(['$', '[', '\\']);
         let query = QUERIES.iter().find(|(n, _)| *n == name).map(|q| q.1);
+        if literal
+            && (name.starts_with("get_") || name.starts_with("all_"))
+            && let Some(row) = find("top", &name)
+            && row.support == Support::Error
+        {
+            let msg = format!("`{name}` is not supported: {}", row.note);
+            return Err(self.err(SDC0002, msg, open, end));
+        }
         if !literal || (name != "expr" && name != "list" && query.is_none()) {
             let msg = format!(
                 "`{name}` is not allowed in brackets; only object queries, `list` and `expr` are"
@@ -1173,11 +1181,11 @@ fn number_text(v: f64) -> String {
     if exp.len() < plain.len() { exp } else { plain }
 }
 
-/// Versions 1.1 to 2.1 as `m.n` with one minor digit.
+/// Versions 1.1 to 2.2 as `m.n` with one minor digit.
 fn known_version(v: &str) -> bool {
     matches!(
         v.as_bytes(),
-        [b'1', b'.', b'1'..=b'9'] | [b'2', b'.', b'0' | b'1']
+        [b'1', b'.', b'1'..=b'9'] | [b'2', b'.', b'0' | b'1' | b'2']
     )
 }
 
@@ -1879,12 +1887,12 @@ mod tests {
 
     #[test]
     fn sdc_version() {
-        for v in ["1.1", "1.2", "1.9", "2.0", "2.1"] {
+        for v in ["1.1", "1.2", "1.9", "2.0", "2.1", "2.2"] {
             let (c, d) = run(&format!("set sdc_version {v}"));
             assert!(c.is_empty() && d.is_empty(), "{v}: {c:?} {d:?}");
         }
         for v in [
-            "1.0", "2.2", "3.0", "x", "1.10", "01.1", "1.", "2.1.0", "-1.1", " 1.1",
+            "1.0", "2.3", "3.0", "x", "1.10", "01.1", "1.", "2.1.0", "-1.1", " 1.1",
         ] {
             let src = format!("set sdc_version {{{v}}}");
             let (c, d) = run(&src);

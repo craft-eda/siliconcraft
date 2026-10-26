@@ -13,3 +13,10 @@ mod scan;
 pub mod scope;
 pub use constructs::{CONSTRUCTS, EVALUATED, PARSED};
 pub use read::read;
+
+/// The inventory of the SDC 2.2 application note: one line per command and argument (see the
+/// file header).
+pub const INVENTORY: &str = include_str!("../../data/sdc-inventory.tsv");
+
+/// The versions of the published reference that inventory entries cite.
+pub const VERSIONS: &[&str] = &["2.2"];

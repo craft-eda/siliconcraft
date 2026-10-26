@@ -1000,7 +1000,7 @@ mod tests {
             ("set_units -time Ens", "Ens"),
             ("set_units -time xs", "xs"),
             ("set_units -resistance kohm", "kohm"),
-            // The reference may accept this spelling (#135).
+            // SDC 2.2 gives no spelling, so this one is refused rather than guessed.
             ("set_units -resistance ohm", "ohm"),
         ] {
             let d = errs(src);
@@ -1349,5 +1349,14 @@ mod tests {
         assert_eq!(codes(&d), ["SDC0016"]);
         assert_eq!(text(src, &d[0]), "current_design");
         let _ = one("current_instance u1\ncurrent_instance\ncurrent_design top");
+    }
+
+    #[test]
+    fn disable_timing_is_refused() {
+        let src = "set_disable_timing -from A [get_cells m]";
+        let d = errs(src);
+        assert_eq!(codes(&d), ["SDC0002"]);
+        assert_eq!(text(src, &d[0]), "set_disable_timing");
+        assert!(d[0].message.contains("loop"), "{}", d[0].message);
     }
 }

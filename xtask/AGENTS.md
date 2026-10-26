@@ -20,5 +20,5 @@ Repository tooling, run as `cargo xtask <command>`. It is not a platform crate, 
 ## Recurring mistakes
 
 - A new crate with codes needs its prefix in the table in `src/codes.rs` and an entry in `sc_app::codes::registered()`.
-- A new reader with an inventory needs `Format` entries in both `xtask/src/coverage.rs` and `crates/sc-io/tests/keywords.rs`. A reader without an inventory gets a `TABLE_ONLY` entry in `xtask/src/coverage.rs` instead, with its reference and tracking issue.
+- A new reader needs `Format` entries in both `xtask/src/coverage.rs` and `crates/sc-io/tests/keywords.rs`. Every reader has an inventory; one that cannot get one must not be added.
 - Do not weaken a check to make a change pass. Fix the change, or record the decision.

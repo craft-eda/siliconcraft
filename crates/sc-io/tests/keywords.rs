@@ -51,6 +51,13 @@ const FORMATS: &[Format] = &[
         min_entries: 350,
         versions: sc_io::def::VERSIONS,
     },
+    Format {
+        name: "SDC",
+        table: sc_io::sdc::CONSTRUCTS,
+        inventory: sc_io::sdc::INVENTORY,
+        min_entries: 450,
+        versions: sc_io::sdc::VERSIONS,
+    },
 ];
 
 #[test]

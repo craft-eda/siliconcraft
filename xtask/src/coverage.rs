@@ -88,6 +88,17 @@ pub const FORMATS: &[Format] = &[
         reference: "IEEE Std 1800-2023. Clauses are cited as cl. with the printed page p. Every reserved keyword of Annex B, Table B.1 and every compiler directive of clause 22 has a row.",
     },
     Format {
+        name: "SDC",
+        table: sc_io::sdc::CONSTRUCTS,
+        inventory: sc_io::sdc::INVENTORY,
+        page: "sdc.md",
+        title: "SDC coverage",
+        source: "sc_io::sdc::CONSTRUCTS",
+        versions: sc_io::sdc::VERSIONS,
+        writes: &[],
+        reference: "SDC 2.2 application note (June 2024). Pages are the printed page numbers. Every command of Tables 1 to 3 and of the SDC Syntax appendix has a row, with every argument the appendix lists for it.",
+    },
+    Format {
         name: "AIGER",
         table: sc_bit::aiger::CONSTRUCTS,
         inventory: sc_bit::aiger::INVENTORY,
@@ -99,89 +110,6 @@ pub const FORMATS: &[Format] = &[
         reference: "",
     },
 ];
-
-/// A reader with a construct table but no inventory of a published reference. Its coverage page
-/// says so and has no version or reference columns.
-pub struct TableOnly {
-    /// The name shown in output.
-    pub name: &'static str,
-    /// The construct table of the reader.
-    pub table: &'static [Construct],
-    /// The file name of the generated reference page.
-    pub page: &'static str,
-    /// The title of the generated page.
-    pub title: &'static str,
-    /// The Rust path of the construct table, named on the page.
-    pub source: &'static str,
-    /// The published reference that has no inventory yet, named on the page.
-    pub reference: &'static str,
-    /// The issue that tracks the missing inventory.
-    pub issue: u32,
-    /// The `(context, name)` of the Supported rows that the writer of the format emits.
-    pub writes: &'static [(&'static str, &'static str)],
-}
-
-/// The readers without an inventory, in output order.
-pub const TABLE_ONLY: &[TableOnly] = &[TableOnly {
-    name: "SDC",
-    table: sc_io::sdc::CONSTRUCTS,
-    page: "sdc.md",
-    title: "SDC coverage",
-    source: "sc_io::sdc::CONSTRUCTS",
-    reference: "SDC 2.1",
-    issue: 135,
-    writes: &[],
-}];
-
-/// Rows per class: all, and per context in table order.
-pub fn table_counts(table: &[Construct]) -> (Counts, Vec<(&'static str, Counts)>) {
-    let mut all = Counts::default();
-    let mut ctxs: Vec<(&'static str, Counts)> = Vec::new();
-    for c in table {
-        let i = ctxs
-            .iter()
-            .position(|(n, _)| *n == c.context)
-            .unwrap_or_else(|| {
-                ctxs.push((c.context, Counts::default()));
-                ctxs.len() - 1
-            });
-        for counts in [&mut all, &mut ctxs[i].1] {
-            match c.support {
-                sc_io::coverage::Support::Supported => counts.supported += 1,
-                sc_io::coverage::Support::Ignored => counts.ignored += 1,
-                sc_io::coverage::Support::Warned => counts.warned += 1,
-                sc_io::coverage::Support::Error => counts.error += 1,
-            }
-        }
-    }
-    (all, ctxs)
-}
-
-/// The numbers of a table-only reader as plain text.
-fn table_text(t: &TableOnly) -> String {
-    let (all, ctxs) = table_counts(t.table);
-    let mut out = format!(
-        "{}: {} table rows, not checked against a reference\n",
-        t.name,
-        all.total()
-    );
-    let mut line = |label: &str, c: &Counts| {
-        let _ = writeln!(
-            out,
-            "  {label:<28} supported {:>4}  ignored {:>4}  warned {:>4}  error {:>4}  total {:>4}",
-            c.supported,
-            c.ignored,
-            c.warned,
-            c.error,
-            c.total()
-        );
-    };
-    line("all", &all);
-    for (ctx, c) in &ctxs {
-        line(&format!("  {ctx}"), c);
-    }
-    out
-}
 
 impl Format {
     /// The parsed inventory.
@@ -195,43 +123,7 @@ impl Format {
 /// Prints the numbers of every format. Fails if an inventory entry has no row or a row has
 /// no inventory entry.
 pub fn run() -> Result<()> {
-    check(FORMATS)?;
-    let mut problems = Vec::new();
-    for t in TABLE_ONLY {
-        print!("{}", table_text(t));
-        problems.extend(table_only_problems(t));
-    }
-    if problems.is_empty() {
-        return Ok(());
-    }
-    for p in &problems {
-        eprintln!("{p}");
-    }
-    bail!("{} coverage problems", problems.len())
-}
-
-/// The problems of a table-only format: a repeated row, and a written construct that is not a
-/// Supported row.
-fn table_only_problems(t: &TableOnly) -> Vec<String> {
-    let mut problems = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for r in t.table {
-        if !seen.insert((r.context, r.name)) {
-            problems.push(format!(
-                "{}: {} {} is a repeated row",
-                t.name, r.context, r.name
-            ));
-        }
-    }
-    for (ctx, name) in t.writes {
-        let supported = t.table.iter().any(|r| {
-            r.context == *ctx && r.name == *name && r.support == sc_io::coverage::Support::Supported
-        });
-        if !supported {
-            problems.push(format!("{}: {ctx} {name} is not a Supported row", t.name));
-        }
-    }
-    problems
+    check(FORMATS)
 }
 
 fn check(formats: &[Format]) -> Result<()> {
@@ -420,90 +312,40 @@ mod tests {
         );
     }
 
-    static WARNED_TABLE: [Construct; 2] = [
-        Construct {
-            context: "top",
-            name: "a",
-            support: sc_io::coverage::Support::Supported,
-            note: "",
-        },
-        Construct {
-            context: "top",
-            name: "w",
-            support: sc_io::coverage::Support::Warned,
-            note: "gap (#1)",
-        },
-    ];
-
     #[test]
     fn warned_rows_have_their_own_column() {
-        let (all, ctxs) = table_counts(&WARNED_TABLE);
-        assert_eq!(
-            (all.supported, all.ignored, all.warned, all.error),
-            (1, 0, 1, 0)
-        );
-        assert_eq!(ctxs[0].1.warned, 1);
-        assert_eq!(counts_cells(&all), "1 | 0 | 1 | 0 | 2");
-        let page = crate::docs::table_only_page("T coverage", "t", &WARNED_TABLE, &[], "R", 1);
-        assert!(
-            page.contains("| `w` | warned (optimistic) | gap (#1) |"),
-            "{page}"
-        );
-        assert!(page.contains("| Supported | Ignored (note) | Warned | Error | Total |"));
-        assert!(page.contains("| All | 1 | 0 | 1 | 0 | 2 |"), "{page}");
-    }
-
-    #[test]
-    fn table_only_text_counts_rows() {
-        let t = table_text(&TABLE_ONLY[0]);
-        assert!(t.starts_with("SDC: "));
-        assert!(t.contains("  set_false_path"));
-        let (all, ctxs) = table_counts(TABLE_ONLY[0].table);
-        assert_eq!(all.total(), TABLE_ONLY[0].table.len());
-        assert_eq!(
-            ctxs.iter().map(|(_, c)| c.total()).sum::<usize>(),
-            all.total()
-        );
-    }
-
-    static TABLE: [Construct; 3] = [
-        Construct {
-            context: "c",
-            name: "a",
-            support: sc_io::coverage::Support::Supported,
-            note: "",
-        },
-        Construct {
-            context: "c",
-            name: "a",
-            support: sc_io::coverage::Support::Supported,
-            note: "",
-        },
-        Construct {
-            context: "c",
-            name: "b",
-            support: sc_io::coverage::Support::Error,
-            note: "n",
-        },
-    ];
-
-    #[test]
-    fn table_only_problems_find_repeats_and_unsupported_writes() {
-        assert_eq!(table_only_problems(&TABLE_ONLY[0]), Vec::<String>::new());
-        let t = TableOnly {
-            name: "T",
-            table: &TABLE,
-            page: "t.md",
-            title: "T coverage",
-            source: "t",
-            reference: "R",
-            issue: 1,
-            writes: &[("c", "b"), ("c", "a")],
+        let c = Counts {
+            supported: 1,
+            ignored: 0,
+            warned: 1,
+            error: 0,
         };
-        assert_eq!(
-            table_only_problems(&t),
-            ["T: c a is a repeated row", "T: c b is not a Supported row"]
-        );
+        assert_eq!(counts_cells(&c), "1 | 0 | 1 | 0 | 2");
+    }
+
+    #[test]
+    fn the_sdc_inventory_matches_its_table_and_cites_only_2_2() {
+        let f = FORMATS.iter().find(|f| f.name == "SDC").unwrap();
+        let items = f.items().unwrap();
+        assert_eq!(report(f.table, &items).problems(), Vec::<String>::new());
+        assert_eq!(version_problems(f, &items), Vec::<String>::new());
+        assert_eq!(f.versions, ["2.2"]);
+        // The commands named by Table 3 are all there, at the page the note prints them on.
+        for cmd in [
+            "current_instance",
+            "expr",
+            "list",
+            "set",
+            "set_hierarchy_separator",
+            "set_units",
+        ] {
+            let item = items
+                .iter()
+                .find(|i| i.context == "top" && i.name == cmd)
+                .unwrap_or_else(|| panic!("{cmd}"));
+            assert_eq!(item.version, "2.2", "{cmd}");
+            assert!(item.reference.starts_with("p15 Table 3"), "{cmd}");
+        }
     }
 
     #[test]

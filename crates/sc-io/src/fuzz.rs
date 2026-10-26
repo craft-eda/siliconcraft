@@ -218,7 +218,7 @@ endmodule
 /// Small valid SDC snippets that cover every supported construct.
 pub const SEEDS_SDC: &[&str] = &[
     r"
-set sdc_version 2.1
+set sdc_version 2.2
 current_design top
 set_units -time ns -capacitance pF -resistance kOhm -voltage V -current mA -power mW
 set per 2.5
@@ -878,10 +878,11 @@ mod tests {
         }
     }
 
-    /// The part of `line` that belongs to `ctx`: for a query, its bracket; for a command, the
-    /// line without its brackets.
+    /// The part of `line` that belongs to `ctx`: for a query, `expr` or `list`, its bracket; for
+    /// a command, the line without its brackets.
     fn segments(line: &str, ctx: &str) -> Vec<String> {
-        let query = ctx.starts_with("get_") || ctx.starts_with("all_");
+        let query =
+            ctx.starts_with("get_") || ctx.starts_with("all_") || ["expr", "list"].contains(&ctx);
         if query {
             let mut out = Vec::new();
             let mut rest = line;

@@ -377,38 +377,7 @@ pub(crate) fn coverage_page(
         &report(constructs, items),
     ));
     out.push_str("## Constructs\n\n");
-    construct_tables(&mut out, constructs, items, writes, true);
-    out
-}
-
-/// The page of a reader without an inventory: the same tables without the version and
-/// reference columns, under a banner that says the table is unchecked.
-pub(crate) fn table_only_page(
-    title: &str,
-    source: &str,
-    constructs: &[Construct],
-    writes: &[(&str, &str)],
-    reference: &str,
-    issue: u32,
-) -> String {
-    let mut out = header(title, source);
-    let _ = writeln!(
-        out,
-        "Not checked against a reference. These rows come from the reader's construct table alone \
-and may be incomplete. {reference} was not available for an inventory (#{issue}).\n"
-    );
-    out.push_str("An ignored construct gives one note with a count. A warned construct gives one warning with a count: the reader skips it, and skipping it can make timing optimistic.\n\n");
-    out.push_str("## Numbers\n\n");
-    let (all, ctxs) = coverage::table_counts(constructs);
-    out.push_str(
-        "| | Supported | Ignored (note) | Warned | Error | Total |\n|---|---|---|---|---|---|\n",
-    );
-    let _ = writeln!(out, "| All | {} |", coverage::counts_cells(&all));
-    for (ctx, c) in &ctxs {
-        let _ = writeln!(out, "| {ctx} | {} |", coverage::counts_cells(c));
-    }
-    out.push_str("\n## Constructs\n\n");
-    construct_tables(&mut out, constructs, &[], writes, false);
+    construct_tables(&mut out, constructs, items, writes);
     out
 }
 
@@ -418,7 +387,6 @@ fn construct_tables(
     constructs: &[Construct],
     items: &[Item<'_>],
     writes: &[(&str, &str)],
-    sourced: bool,
 ) {
     let written = !writes.is_empty();
     let mut contexts: Vec<&str> = Vec::new();
@@ -430,10 +398,8 @@ fn construct_tables(
     for ctx in contexts {
         let _ = writeln!(out, "### {ctx}\n");
         out.push_str("| Construct | Support | Note |");
-        if sourced {
-            out.push_str(" Version | Reference |");
-        }
-        let cols = 3 + if sourced { 2 } else { 0 } + usize::from(written);
+        out.push_str(" Version | Reference |");
+        let cols = 5 + usize::from(written);
         if written {
             out.push_str(" Written |");
         }
@@ -448,10 +414,8 @@ fn construct_tables(
                 Support::Error => "error",
             };
             let _ = write!(out, "| `{}` | {support} | {} |", c.name, escape(c.note));
-            if sourced {
-                let (version, reference) = coverage::sources(constructs, items, c);
-                let _ = write!(out, " {} | {} |", escape(&version), escape(&reference));
-            }
+            let (version, reference) = coverage::sources(constructs, items, c);
+            let _ = write!(out, " {} | {} |", escape(&version), escape(&reference));
             if written {
                 let mark = if writes.contains(&(ctx, c.name)) {
                     "yes"
@@ -466,10 +430,9 @@ fn construct_tables(
     }
 }
 
-/// One coverage page per format, as `(file name, text)`: the formats with an inventory, then
-/// the table-only ones.
+/// One coverage page per format, as `(file name, text)`.
 fn format_pages() -> Result<Vec<(&'static str, String)>> {
-    let mut pages = coverage::FORMATS
+    coverage::FORMATS
         .iter()
         .map(|f| {
             let text = coverage_page(
@@ -482,12 +445,7 @@ fn format_pages() -> Result<Vec<(&'static str, String)>> {
             );
             Ok((f.page, text))
         })
-        .collect::<Result<Vec<_>>>()?;
-    pages.extend(coverage::TABLE_ONLY.iter().map(|t| {
-        let text = table_only_page(t.title, t.source, t.table, t.writes, t.reference, t.issue);
-        (t.page, text)
-    }));
-    Ok(pages)
+        .collect()
 }
 
 /// The diagnostic code reference: one table per crate, from the registries.
@@ -1389,11 +1347,7 @@ mod tests {
     fn format_pages_follow_formats() {
         let pages = format_pages().unwrap();
         let names: Vec<&str> = pages.iter().map(|(n, _)| *n).collect();
-        let want: Vec<&str> = coverage::FORMATS
-            .iter()
-            .map(|f| f.page)
-            .chain(coverage::TABLE_ONLY.iter().map(|t| t.page))
-            .collect();
+        let want: Vec<&str> = coverage::FORMATS.iter().map(|f| f.page).collect();
         assert_eq!(names, want);
         check_unique(&pages).unwrap();
         for ((_, text), f) in pages.iter().zip(coverage::FORMATS) {
@@ -1421,18 +1375,20 @@ mod tests {
     }
 
     #[test]
-    fn table_only_page_has_the_banner_and_no_reference_column() {
+    fn the_sdc_page_cites_the_application_note_by_page() {
         let pages = format_pages().unwrap();
         let (_, text) = pages.iter().find(|(n, _)| *n == "sdc.md").unwrap();
         assert!(text.starts_with("---\ntitle: SDC coverage\n---\n"));
-        let t = &coverage::TABLE_ONLY[0];
-        assert!(text.contains(&format!(
-            "Not checked against a reference. These rows come from the reader's construct table alone and may be incomplete. {} was not available for an inventory (#{}).",
-            t.reference, t.issue
-        )));
-        assert!(!text.contains("Reference |"));
-        assert!(!text.contains("| Version |"));
-        assert!(text.contains("### set_false_path"));
+        assert!(text.contains("Reference: SDC 2.2 application note (June 2024)."));
+        assert!(!text.contains("Not checked against a reference"));
+        assert!(text.contains("| Construct | Support | Note | Version | Reference |"));
+        assert!(
+            text.contains(
+                "| `list` | supported | run by the evaluator, not stored | 2.2 | p15 Table 3, General-Purpose Commands |"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("SDC 2.1"));
     }
 
     #[test]

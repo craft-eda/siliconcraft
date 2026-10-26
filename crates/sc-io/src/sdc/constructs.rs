@@ -2,15 +2,16 @@
 //!
 //! The context `top` holds the commands. The options of a command are in the context named
 //! after it, written as in the file (`-period`). Positional arguments are in the context
-//! `<command> argument`. The table lists what the constraint model and the evaluator know,
-//! and the commands and options the timing spec names. It is not an inventory of a published
-//! reference, so a name that is not listed is unknown (`SDC0004` for a command, `SDC0006` for
-//! an option), and the reader rejects it.
+//! `<command> argument`. The table has a row for every command and argument of the SDC 2.2
+//! application note (`data/sdc-inventory.tsv`, checked both ways), and a few rows the note does
+//! not list, which the inventory marks `extra`. A name that is not listed is unknown (`SDC0004`
+//! for a command, `SDC0006` for an option), and the reader rejects it.
 //!
-//! A gap that can only make results pessimistic, or leaves a check undone, is ignored with a
-//! note. A command that the timing spec accepts but the reader cannot apply yet, so results can
-//! be optimistic, is skipped with a warning (`Warned`, `SDC0015`) that names the issue. Any
-//! other gap that can make results optimistic is an error.
+//! A gap that can make results optimistic or let a timing violation go unreported is an error.
+//! One that the timing spec accepts and an issue tracks is skipped with a warning (`Warned`,
+//! `SDC0015`) that names the issue. A gap that changes no timing result, only adds pessimism or
+//! concerns a limit that is not a timing check is ignored with a note (`SDC0003`). The options
+//! of a command that is skipped or refused carry the class and note of the command.
 
 use crate::coverage::{Construct, construct_table};
 
@@ -61,192 +62,420 @@ pub const EVALUATED: &[&str] = &[
     "all_registers",
 ];
 
-/// The option rows whose spelling comes from the constraint model and common SDC practice, not
-/// from the timing spec, the plan or the evaluator. The SDC 2.1 reference is not available
-/// (#135), so these are unchecked; they are kept so that real files can be read. Each has the
-/// note `UNSOURCED_NOTE` in the table, and a test keeps this list and the table equal.
-/// Check every entry against the reference when it arrives (#135).
-///
-/// - `create_clock`: `-waveform`
-/// - `set_clock_latency`: `-source`, `-rise`, `-fall`, `-min`, `-max`, `-early`, `-late`, `-clock`
-/// - `set_clock_uncertainty`: `-setup`, `-hold`, `-from`, `-to`, `-rise_from`, `-fall_from`, `-rise_to`, `-fall_to`
-/// - `set_clock_groups`: `-name`, `-logically_exclusive`, `-physically_exclusive`, `-asynchronous`, `-group`, `-allow_paths`
-/// - `set_input_delay`: `-clock`, `-rise`, `-fall`
-/// - `set_output_delay`: `-clock`, `-rise`, `-fall`
-/// - `set_load`: `-min`, `-max`, `-pin_load`, `-wire_load`
-/// - `set_driving_cell`: `-lib_cell`, `-library`, `-pin`, `-from_pin`, `-rise`, `-fall`, `-min`, `-max`, `-input_transition_rise`, `-input_transition_fall`
-/// - `set_input_transition`: `-rise`, `-fall`, `-min`, `-max`
-/// - `set_false_path`: `-setup`, `-hold`, `-rise_to`, `-fall_to`
-/// - `set_multicycle_path`: `-setup`, `-hold`, `-rise_to`, `-fall_to`, `-start`, `-end`
-/// - `set_max_delay`: `-rise_to`, `-fall_to`
-/// - `set_units`: `-time`, `-capacitance`, `-resistance`, `-voltage`, `-current`, `-power`
-pub const UNSOURCED: &[(&str, &str)] = &[
-    ("create_clock", "-waveform"),
-    ("set_clock_latency", "-source"),
-    ("set_clock_latency", "-rise"),
-    ("set_clock_latency", "-fall"),
-    ("set_clock_latency", "-min"),
-    ("set_clock_latency", "-max"),
-    ("set_clock_latency", "-early"),
-    ("set_clock_latency", "-late"),
-    ("set_clock_latency", "-clock"),
-    ("set_clock_uncertainty", "-setup"),
-    ("set_clock_uncertainty", "-hold"),
-    ("set_clock_uncertainty", "-from"),
-    ("set_clock_uncertainty", "-to"),
-    ("set_clock_uncertainty", "-rise_from"),
-    ("set_clock_uncertainty", "-fall_from"),
-    ("set_clock_uncertainty", "-rise_to"),
-    ("set_clock_uncertainty", "-fall_to"),
-    ("set_clock_groups", "-name"),
-    ("set_clock_groups", "-logically_exclusive"),
-    ("set_clock_groups", "-physically_exclusive"),
-    ("set_clock_groups", "-asynchronous"),
-    ("set_clock_groups", "-group"),
-    ("set_clock_groups", "-allow_paths"),
-    ("set_input_delay", "-clock"),
-    ("set_input_delay", "-rise"),
-    ("set_input_delay", "-fall"),
-    ("set_output_delay", "-clock"),
-    ("set_output_delay", "-rise"),
-    ("set_output_delay", "-fall"),
-    ("set_load", "-min"),
-    ("set_load", "-max"),
-    ("set_load", "-pin_load"),
-    ("set_load", "-wire_load"),
-    ("set_driving_cell", "-lib_cell"),
-    ("set_driving_cell", "-library"),
-    ("set_driving_cell", "-pin"),
-    ("set_driving_cell", "-from_pin"),
-    ("set_driving_cell", "-rise"),
-    ("set_driving_cell", "-fall"),
-    ("set_driving_cell", "-min"),
-    ("set_driving_cell", "-max"),
-    ("set_driving_cell", "-input_transition_rise"),
-    ("set_driving_cell", "-input_transition_fall"),
-    ("set_input_transition", "-rise"),
-    ("set_input_transition", "-fall"),
-    ("set_input_transition", "-min"),
-    ("set_input_transition", "-max"),
-    ("set_false_path", "-setup"),
-    ("set_false_path", "-hold"),
-    ("set_false_path", "-rise_to"),
-    ("set_false_path", "-fall_to"),
-    ("set_multicycle_path", "-setup"),
-    ("set_multicycle_path", "-hold"),
-    ("set_multicycle_path", "-rise_to"),
-    ("set_multicycle_path", "-fall_to"),
-    ("set_multicycle_path", "-start"),
-    ("set_multicycle_path", "-end"),
-    ("set_max_delay", "-rise_to"),
-    ("set_max_delay", "-fall_to"),
-    ("set_units", "-time"),
-    ("set_units", "-capacitance"),
-    ("set_units", "-resistance"),
-    ("set_units", "-voltage"),
-    ("set_units", "-current"),
-    ("set_units", "-power"),
-];
-
-/// The note of an option row that has no source.
-const UNSOURCED_NOTE: &str = "unsourced, spelling from the model (#135)";
-
 /// Every construct the reader knows, by (context, name). Anything not listed is unknown.
 pub const CONSTRUCTS: &[Construct] = construct_table! {
-    Supported("top", "stored as a constraint"; "create_clock", "create_generated_clock",
-        "set_clock_latency", "set_clock_uncertainty", "set_clock_groups", "set_input_delay",
-        "set_output_delay", "set_load", "set_driving_cell", "set_input_transition",
-        "set_false_path", "set_multicycle_path", "set_max_delay", "set_units",
-        "current_design");
-    Supported("top", "run by the evaluator, not stored"; "set", "expr", "list", "current_instance", "set_hierarchy_separator", "get_ports", "get_pins",
-        "get_cells", "get_nets", "get_clocks", "all_inputs", "all_outputs", "all_registers");
+    Supported("top", "stored as a constraint";
+        "set_driving_cell", "set_input_transition", "set_load", "create_clock",
+        "create_generated_clock", "set_clock_groups", "set_clock_latency", "set_clock_uncertainty",
+        "set_input_delay", "set_output_delay", "set_false_path", "set_max_delay",
+        "set_multicycle_path", "current_design", "set_units");
+    Supported("top", "run by the evaluator, not stored";
+        "get_clocks", "get_ports", "all_inputs", "all_outputs", "get_cells", "get_pins", "get_nets",
+        "all_registers", "current_instance", "expr", "list", "set", "set_hierarchy_separator");
     Warned("top", "the clock transition is not applied (#150)"; "set_clock_transition");
+    Warned("top", "the check is not done (#124)"; "set_data_check", "set_min_pulse_width");
+    Warned("top", "ideal network settings are not applied (#130)";
+        "set_ideal_latency", "set_ideal_network", "set_ideal_transition");
     Warned("top", "clocks stay ideal until propagation is supported (#121)";
         "set_propagated_clock");
-    Warned("top", "the check is not done (#124)"; "set_min_pulse_width", "set_data_check");
+    Ignored("top", "a design rule limit is not checked";
+        "set_max_capacitance", "set_min_capacitance", "set_max_fanout", "set_max_transition");
     Ignored("top", "path groups are not used (#126)"; "group_path");
+    Error("top", "disabled arcs are not applied, so a loop could be broken elsewhere and a path lost"; "set_disable_timing");
+    Ignored("top", "the area limit is not checked"; "set_max_area");
+    Ignored("top", "power intent does not change timing and is not used";
+        "create_voltage_area", "set_level_shifter_strategy", "set_level_shifter_threshold");
+    Ignored("top", "power limits are not checked";
+        "set_max_dynamic_power", "set_max_leakage_power");
     Ignored("top", "case analysis is not applied, so more paths are timed (#127)";
-        "set_case_analysis", "set_logic_zero", "set_logic_one", "set_logic_dc");
-    Warned("top", "ideal network settings are not applied (#130)"; "set_ideal_network",
-        "set_ideal_latency", "set_ideal_transition");
-    Ignored("top", "a design rule limit is not checked"; "set_max_fanout");
-    Error("top", "time borrowing limits are not supported, borrowing would be unlimited and \
-        results optimistic"; "set_max_time_borrow");
+        "set_case_analysis", "set_logic_dc", "set_logic_one", "set_logic_zero");
+    Error("top", "operating conditions are not applied, so delays could be too low";
+        "set_operating_conditions");
+    Error("top", "wire load models are not applied, so wire delay could be too low";
+        "set_wire_load_min_block_size", "set_wire_load_mode", "set_wire_load_model",
+        "set_wire_load_selection_group");
+    Error("top", "port drive resistance is not applied, so delays could be too low"; "set_drive");
+    Error("top", "fanout loads are not applied, so delays could be too low";
+        "set_fanout_load", "set_port_fanout_number");
+    Error("top", "gating checks are not done, so violations could be missed";
+        "set_clock_gating_check");
+    Error("top", "jitter is not applied, so timing could be optimistic"; "set_clock_jitter");
+    Error("top", "time borrowing limits are not supported, borrowing would be unlimited and results optimistic";
+        "set_max_time_borrow");
+    Error("top", "net resistance is not applied, so wire delay could be too low"; "set_resistance");
     Error("top", "derating is not supported, results would be optimistic (#122)";
         "set_timing_derate");
-    Error("top", "Tcl control flow and file inclusion are not supported (#141)"; "foreach",
-        "proc", "source");
+    Error("top", "sense settings are not applied, so clock and data paths could be timed wrongly";
+        "set_sense");
+    Error("top", "minimum delay constraints are not checked, so violations could be missed";
+        "set_min_delay");
+    Error("top", "voltages are not applied, so delays could be too low"; "set_voltage");
+    Error("top", "the query is not supported; name the clocks with `get_clocks`"; "all_clocks");
+    Error("top", "library objects are not supported"; "get_libs", "get_lib_cells", "get_lib_pins");
+    Error("top", "Tcl control flow and file inclusion are not supported (#141)";
+        "foreach", "proc", "source");
 
-    Supported("create_clock", ""; "-name", "-period", "-add");
-    Supported("create_clock", UNSOURCED_NOTE; "-waveform");
-    Supported("create_clock argument", ""; "objects");
-    Ignored("create_clock", "comments are dropped"; "-comment");
-    Supported("create_generated_clock", ""; "-name", "-source", "-master_clock", "-divide_by", "-multiply_by", "-edges", "-invert", "-add");
-    Supported("create_generated_clock argument", ""; "objects");
-    Ignored("create_generated_clock", "comments are dropped"; "-comment");
-    Supported("set_clock_latency", UNSOURCED_NOTE; "-source", "-rise", "-fall", "-min", "-max", "-early", "-late", "-clock");
-    Supported("set_clock_latency argument", ""; "value", "objects");
-    Ignored("set_clock_latency", "comments are dropped"; "-comment");
-    Supported("set_clock_uncertainty", UNSOURCED_NOTE; "-setup", "-hold", "-from", "-to", "-rise_from", "-fall_from", "-rise_to", "-fall_to");
-    Supported("set_clock_uncertainty argument", ""; "value", "objects");
-    Ignored("set_clock_uncertainty", "comments are dropped"; "-comment");
-    Supported("set_clock_groups", UNSOURCED_NOTE; "-name", "-logically_exclusive", "-physically_exclusive", "-asynchronous", "-group", "-allow_paths");
-    Ignored("set_clock_groups", "comments are dropped"; "-comment");
-    Supported("set_input_delay", ""; "-clock_fall", "-add_delay", "-min", "-max");
-    Supported("set_input_delay", UNSOURCED_NOTE; "-clock", "-rise", "-fall");
-    Supported("set_input_delay argument", ""; "value", "objects");
-    Ignored("set_input_delay", "comments are dropped"; "-comment");
-    Supported("set_output_delay", ""; "-clock_fall", "-add_delay", "-min", "-max");
-    Supported("set_output_delay", UNSOURCED_NOTE; "-clock", "-rise", "-fall");
-    Supported("set_output_delay argument", ""; "value", "objects");
-    Ignored("set_output_delay", "comments are dropped"; "-comment");
-    Supported("set_load", UNSOURCED_NOTE; "-min", "-max", "-pin_load", "-wire_load");
-    Supported("set_load argument", ""; "value", "objects");
-    Ignored("set_load", "comments are dropped"; "-comment");
-    Supported("set_driving_cell", UNSOURCED_NOTE; "-lib_cell", "-library", "-pin", "-from_pin", "-rise", "-fall", "-min", "-max", "-input_transition_rise", "-input_transition_fall");
-    Supported("set_driving_cell argument", ""; "objects");
+    Error("set_operating_conditions", "operating conditions are not applied, so delays could be too low";
+        "-library", "-analysis_type", "-max", "-min", "-max_library", "-min_library",
+        "-object_list");
+
+    Error("set_operating_conditions argument", "operating conditions are not applied, so delays could be too low";
+        "condition");
+
+    Error("set_wire_load_min_block_size argument", "wire load models are not applied, so wire delay could be too low";
+        "size");
+
+    Error("set_wire_load_mode argument", "wire load models are not applied, so wire delay could be too low";
+        "mode_name");
+
+    Error("set_wire_load_model", "wire load models are not applied, so wire delay could be too low";
+        "-name", "-library", "-min", "-max");
+
+    Error("set_wire_load_model argument", "wire load models are not applied, so wire delay could be too low";
+        "object_list");
+
+    Error("set_wire_load_selection_group", "wire load models are not applied, so wire delay could be too low";
+        "-library", "-min", "-max");
+
+    Error("set_wire_load_selection_group argument", "wire load models are not applied, so wire delay could be too low";
+        "group_name", "object_list");
+
+    Error("set_drive", "port drive resistance is not applied, so delays could be too low";
+        "-rise", "-fall", "-min", "-max");
+
+    Error("set_drive argument", "port drive resistance is not applied, so delays could be too low";
+        "resistance", "port_list");
+
+    Supported("set_driving_cell", "";
+        "-lib_cell", "-rise", "-fall", "-min", "-max", "-library", "-pin", "-from_pin",
+        "-input_transition_rise", "-input_transition_fall");
+    Error("set_driving_cell", "disabling scaling is not supported"; "-dont_scale");
+    Ignored("set_driving_cell", "design rule checks are not done"; "-no_design_rule");
+    Error("set_driving_cell", "a clock for the driving cell is not supported";
+        "-clock", "-clock_fall");
     Ignored("set_driving_cell", "comments are dropped"; "-comment");
-    Supported("set_input_transition", UNSOURCED_NOTE; "-rise", "-fall", "-min", "-max");
-    Supported("set_input_transition argument", ""; "value", "objects");
+
+    Supported("set_driving_cell argument", ""; "objects");
+
+    Error("set_fanout_load argument", "fanout loads are not applied, so delays could be too low";
+        "value", "port_list");
+
+    Supported("set_input_transition", ""; "-rise", "-fall", "-min", "-max");
+    Error("set_input_transition", "a clock for the transition is not supported";
+        "-clock", "-clock_fall");
     Ignored("set_input_transition", "comments are dropped"; "-comment");
-    Supported("set_false_path", ""; "-from", "-through", "-to");
-    Supported("set_false_path", UNSOURCED_NOTE; "-setup", "-hold", "-rise_to", "-fall_to");
-    Ignored("set_false_path", "comments are dropped"; "-comment");
-    Supported("set_multicycle_path", ""; "-from", "-through", "-to");
-    Supported("set_multicycle_path", UNSOURCED_NOTE; "-setup", "-hold", "-rise_to", "-fall_to", "-start", "-end");
-    Supported("set_multicycle_path argument", ""; "value");
-    Ignored("set_multicycle_path", "comments are dropped"; "-comment");
-    Supported("set_max_delay", ""; "-from", "-through", "-to");
-    Supported("set_max_delay", UNSOURCED_NOTE; "-rise_to", "-fall_to");
-    Supported("set_max_delay argument", ""; "value");
-    Ignored("set_max_delay", "comments are dropped"; "-comment");
-    Supported("set_units", UNSOURCED_NOTE; "-time", "-capacitance", "-resistance", "-voltage", "-current", "-power");
-    Supported("current_design argument", ""; "name");
-    Error("create_generated_clock", "edge shifts are not supported"; "-edge_shift");
+
+    Supported("set_input_transition argument", ""; "value", "objects");
+
+    Supported("set_load", ""; "-min", "-max", "-pin_load", "-wire_load");
+    Error("set_load", "subtracting the pin load is not supported"; "-subtract_pin_load");
+    Error("set_load", "a load per transition is not supported"; "-rise", "-fall");
+    Ignored("set_load", "comments are dropped"; "-comment");
+
+    Supported("set_load argument", ""; "value", "objects");
+
+    Error("set_port_fanout_number argument", "fanout loads are not applied, so delays could be too low";
+        "value", "port_list");
+
+    Ignored("set_max_capacitance", "a design rule limit is not checked";
+        "-clock_path", "-data_path");
+
+    Ignored("set_max_capacitance argument", "a design rule limit is not checked";
+        "value", "object_list");
+
+    Ignored("set_min_capacitance argument", "a design rule limit is not checked";
+        "value", "object_list");
+
+    Ignored("set_max_fanout argument", "a design rule limit is not checked";
+        "value", "object_list");
+
+    Ignored("set_max_transition", "a design rule limit is not checked";
+        "-clock_path", "-data_path", "-rise", "-fall");
+
+    Ignored("set_max_transition argument", "a design rule limit is not checked";
+        "value", "object_list");
+
+    Supported("create_clock", ""; "-period", "-name", "-waveform", "-add");
+    Ignored("create_clock", "comments are dropped"; "-comment");
+
+    Supported("create_clock argument", ""; "objects");
+
+    Supported("create_generated_clock", "";
+        "-name", "-source", "-edges", "-divide_by", "-multiply_by", "-invert", "-add",
+        "-master_clock");
     Error("create_generated_clock", "duty cycles are not supported"; "-duty_cycle");
+    Error("create_generated_clock", "pre-inversion is not supported"; "-preinvert");
+    Error("create_generated_clock", "edge shifts are not supported"; "-edge_shift");
     Error("create_generated_clock", "combinational generated clocks are not supported";
         "-combinational");
+    Ignored("create_generated_clock", "comments are dropped"; "-comment");
+
+    Supported("create_generated_clock argument", ""; "objects");
+
+    Ignored("group_path", "path groups are not used (#126)";
+        "-name", "-default", "-weight", "-from", "-rise_from", "-fall_from", "-to", "-rise_to",
+        "-fall_to", "-through", "-rise_through", "-fall_through", "-comment");
+
+    Error("set_clock_gating_check", "gating checks are not done, so violations could be missed";
+        "-setup", "-hold", "-rise", "-fall", "-high", "-low");
+
+    Error("set_clock_gating_check argument", "gating checks are not done, so violations could be missed";
+        "object_list");
+
+    Supported("set_clock_groups", "";
+        "-group", "-logically_exclusive", "-physically_exclusive", "-asynchronous", "-allow_paths",
+        "-name");
+    Ignored("set_clock_groups", "comments are dropped"; "-comment");
+
+    Error("set_clock_jitter", "jitter is not applied, so timing could be optimistic";
+        "-clock", "-cycle", "-duty_cycle");
+
+    Supported("set_clock_latency", "";
+        "-rise", "-fall", "-min", "-max", "-source", "-late", "-early", "-clock");
+    Error("set_clock_latency", "dynamic latency is not supported"; "-dynamic");
+    Ignored("set_clock_latency", "comments are dropped"; "-comment");
+
+    Supported("set_clock_latency argument", ""; "value", "objects");
+
+    Warned("set_clock_transition", "the clock transition is not applied (#150)";
+        "-rise", "-fall", "-min", "-max");
+
+    Warned("set_clock_transition argument", "the clock transition is not applied (#150)";
+        "transition", "clock_list");
+
+    Supported("set_clock_uncertainty", "";
+        "-from", "-rise_from", "-fall_from", "-to", "-rise_to", "-fall_to", "-setup", "-hold");
+    Error("set_clock_uncertainty", "uncertainty per transition is not supported"; "-rise", "-fall");
+    Ignored("set_clock_uncertainty", "comments are dropped"; "-comment");
+
+    Supported("set_clock_uncertainty argument", ""; "value", "objects");
+
+    Warned("set_data_check", "the check is not done (#124)";
+        "-from", "-to", "-rise_from", "-fall_from", "-rise_to", "-fall_to", "-setup", "-hold",
+        "-clock");
+
+    Warned("set_data_check argument", "the check is not done (#124)"; "value");
+
+    Error("set_disable_timing", "disabled arcs are not applied, so a loop could be broken elsewhere and a path lost";
+        "-from", "-to");
+
+    Error("set_disable_timing argument", "disabled arcs are not applied, so a loop could be broken elsewhere and a path lost";
+        "cell_pin_list");
+
+    Warned("set_ideal_latency", "ideal network settings are not applied (#130)";
+        "-rise", "-fall", "-min", "-max");
+
+    Warned("set_ideal_latency argument", "ideal network settings are not applied (#130)";
+        "delay", "object_list");
+
+    Warned("set_ideal_network", "ideal network settings are not applied (#130)"; "-no_propagate");
+
+    Warned("set_ideal_network argument", "ideal network settings are not applied (#130)";
+        "object_list");
+
+    Warned("set_ideal_transition", "ideal network settings are not applied (#130)";
+        "-rise", "-fall", "-min", "-max");
+
+    Warned("set_ideal_transition argument", "ideal network settings are not applied (#130)";
+        "transition_time", "object_list");
+
+    Supported("set_input_delay", "";
+        "-clock", "-clock_fall", "-rise", "-fall", "-max", "-min", "-add_delay");
+    Error("set_input_delay", "delays from a reference pin are not supported"; "-reference_pin");
+    Error("set_input_delay", "level sensitive clocking is not supported"; "-level_sensitive");
+    Error("set_input_delay", "latency inclusion flags are not supported, delays could be wrong";
+        "-network_latency_included", "-source_latency_included");
+    Ignored("set_input_delay", "comments are dropped"; "-comment");
+
+    Supported("set_input_delay argument", ""; "value", "objects");
+
+    Error("set_max_time_borrow argument", "time borrowing limits are not supported, borrowing would be unlimited and results optimistic";
+        "delay_value", "object_list");
+
+    Warned("set_min_pulse_width", "the check is not done (#124)"; "-low", "-high");
+
+    Warned("set_min_pulse_width argument", "the check is not done (#124)"; "value", "object_list");
+
+    Supported("set_output_delay", "";
+        "-clock", "-clock_fall", "-rise", "-fall", "-max", "-min", "-add_delay");
+    Error("set_output_delay", "delays from a reference pin are not supported"; "-reference_pin");
+    Error("set_output_delay", "level sensitive clocking is not supported"; "-level_sensitive");
+    Error("set_output_delay", "latency inclusion flags are not supported, delays could be wrong";
+        "-network_latency_included", "-source_latency_included");
+    Ignored("set_output_delay", "comments are dropped"; "-comment");
+
+    Supported("set_output_delay argument", ""; "value", "objects");
+
+    Warned("set_propagated_clock argument", "clocks stay ideal until propagation is supported (#121)";
+        "object_list");
+
+    Error("set_resistance", "net resistance is not applied, so wire delay could be too low";
+        "-min", "-max");
+
+    Error("set_resistance argument", "net resistance is not applied, so wire delay could be too low";
+        "value", "net_list");
+
+    Error("set_timing_derate", "derating is not supported, results would be optimistic (#122)";
+        "-cell_delay", "-cell_check", "-net_delay", "-data", "-clock", "-early", "-late", "-rise",
+        "-fall", "-static", "-dynamic", "-increment", "-aocvm_guardband", "-pocvm_guardband",
+        "-pocvm_subtract_sigma_factor_from_nominal", "-pocvm_coefficient_scale_factor",
+        "-min_period", "-min_pulse_width");
+
+    Error("set_timing_derate argument", "derating is not supported, results would be optimistic (#122)";
+        "derate_value", "object_list");
+
+    Error("set_sense", "sense settings are not applied, so clock and data paths could be timed wrongly";
+        "-type", "-non_unate", "-positive", "-negative", "-clock_leaf", "-stop_propagation",
+        "-pulse", "-clocks");
+
+    Error("set_sense argument", "sense settings are not applied, so clock and data paths could be timed wrongly";
+        "pin_list");
+
+    Supported("set_false_path", "";
+        "-setup", "-hold", "-from", "-to", "-through", "-rise_to", "-fall_to");
+    Error("set_false_path", "`-rise` and `-fall` are not supported"; "-rise", "-fall");
+    Error("set_false_path", "a transition at the start is not supported";
+        "-rise_from", "-fall_from");
+    Error("set_false_path", "a transition at a through point is not supported";
+        "-rise_through", "-fall_through");
+    Ignored("set_false_path", "comments are dropped"; "-comment");
+
+    Error("set_max_delay", "`-rise` and `-fall` are not supported"; "-rise", "-fall");
+    Supported("set_max_delay", ""; "-from", "-to", "-through", "-rise_to", "-fall_to");
+    Error("set_max_delay", "a transition at the start is not supported";
+        "-rise_from", "-fall_from");
+    Error("set_max_delay", "a transition at a through point is not supported";
+        "-rise_through", "-fall_through");
+    Error("set_max_delay", "ignoring clock latency is not supported"; "-ignore_clock_latency");
+    Ignored("set_max_delay", "comments are dropped"; "-comment");
+    Error("set_max_delay", "probe constraints are not supported"; "-probe");
+
+    Supported("set_max_delay argument", ""; "value");
+
+    Error("set_min_delay", "minimum delay constraints are not checked, so violations could be missed";
+        "-rise", "-fall", "-from", "-to", "-through", "-rise_from", "-rise_to", "-rise_through",
+        "-fall_from", "-fall_to", "-fall_through", "-ignore_clock_latency", "-comment", "-probe");
+
+    Error("set_min_delay argument", "minimum delay constraints are not checked, so violations could be missed";
+        "delay_value");
+
+    Supported("set_multicycle_path", "";
+        "-setup", "-hold", "-start", "-end", "-from", "-to", "-through", "-rise_to", "-fall_to");
+    Error("set_multicycle_path", "`-rise` and `-fall` are not supported"; "-rise", "-fall");
+    Error("set_multicycle_path", "a transition at the start is not supported";
+        "-rise_from", "-fall_from");
+    Error("set_multicycle_path", "a transition at a through point is not supported";
+        "-rise_through", "-fall_through");
+    Ignored("set_multicycle_path", "comments are dropped"; "-comment");
+
+    Supported("set_multicycle_path argument", ""; "value");
+
+    Ignored("set_max_area argument", "the area limit is not checked"; "area_value");
+
+    Ignored("create_voltage_area", "power intent does not change timing and is not used";
+        "-name", "-coordinate", "-guard_band_x", "-guard_band_y");
+
+    Ignored("create_voltage_area argument", "power intent does not change timing and is not used";
+        "cell_list");
+
+    Ignored("set_level_shifter_strategy", "power intent does not change timing and is not used";
+        "-rule");
+
+    Ignored("set_level_shifter_threshold", "power intent does not change timing and is not used";
+        "-voltage", "-percent");
+
+    Ignored("set_max_dynamic_power argument", "power limits are not checked"; "power", "unit");
+
+    Ignored("set_max_leakage_power argument", "power limits are not checked"; "power", "unit");
+
+    Ignored("set_case_analysis argument", "case analysis is not applied, so more paths are timed (#127)";
+        "value", "port_or_pin_list");
+
+    Ignored("set_logic_dc argument", "case analysis is not applied, so more paths are timed (#127)";
+        "port_list");
+
+    Ignored("set_logic_one argument", "case analysis is not applied, so more paths are timed (#127)";
+        "port_list");
+
+    Ignored("set_logic_zero argument", "case analysis is not applied, so more paths are timed (#127)";
+        "port_list");
+
+    Error("set_voltage", "voltages are not applied, so delays could be too low";
+        "-min", "-object_list");
+
+    Error("set_voltage argument", "voltages are not applied, so delays could be too low";
+        "max_case_voltage");
+
+    Supported("current_design argument", ""; "name");
+
+    Supported("get_clocks", ""; "-regexp", "-nocase", "-hierarchical");
+    Ignored("get_clocks", "queries never print"; "-quiet");
+
+    Supported("get_clocks argument", ""; "patterns");
 
     Supported("get_ports", ""; "-regexp", "-nocase", "-hierarchical");
-    Supported("get_pins", ""; "-regexp", "-nocase", "-hierarchical");
-    Supported("get_cells", ""; "-regexp", "-nocase", "-hierarchical");
-    Supported("get_nets", ""; "-regexp", "-nocase", "-hierarchical");
-    Supported("get_clocks", ""; "-regexp", "-nocase", "-hierarchical");
-    Supported("get_ports argument", ""; "patterns");
-    Supported("get_pins argument", ""; "patterns");
-    Supported("get_cells argument", ""; "patterns");
-    Supported("get_nets argument", ""; "patterns");
-    Supported("get_clocks argument", ""; "patterns");
     Ignored("get_ports", "queries never print"; "-quiet");
-    Ignored("get_pins", "queries never print"; "-quiet");
+
+    Supported("get_ports argument", ""; "patterns");
+
+    Error("all_inputs", "filtering by clock or trigger is not supported";
+        "-level_sensitive", "-edge_triggered", "-clock");
+
+    Error("all_outputs", "filtering by clock or trigger is not supported";
+        "-level_sensitive", "-edge_triggered", "-clock");
+
+    Supported("get_cells", ""; "-hierarchical", "-regexp", "-nocase");
+    Error("get_cells", "the objects of other objects are not resolved"; "-of_objects");
     Ignored("get_cells", "queries never print"; "-quiet");
+
+    Supported("get_cells argument", ""; "patterns");
+
+    Supported("get_pins", ""; "-hierarchical", "-hsc", "-regexp", "-nocase");
+    Error("get_pins", "the objects of other objects are not resolved"; "-of_objects");
+    Ignored("get_pins", "queries never print"; "-quiet");
+
+    Supported("get_pins argument", ""; "patterns");
+
+    Supported("get_nets", ""; "-hierarchical", "-hsc", "-regexp", "-nocase");
+    Error("get_nets", "the objects of other objects are not resolved"; "-of_objects");
     Ignored("get_nets", "queries never print"; "-quiet");
-    Ignored("get_clocks", "queries never print"; "-quiet");
-    Supported("get_pins", ""; "-hsc");
-    Supported("get_nets", ""; "-hsc");
-    Supported("all_registers", ""; "-hsc", "-clock", "-cells", "-data_pins", "-clock_pins",
-        "-output_pins");
+
+    Supported("get_nets argument", ""; "patterns");
+
+    Error("get_libs", "library objects are not supported"; "-regexp", "-nocase");
+
+    Error("get_libs argument", "library objects are not supported"; "patterns");
+
+    Error("get_lib_cells", "library objects are not supported"; "-regexp", "-hsc", "-nocase");
+
+    Error("get_lib_cells argument", "library objects are not supported"; "patterns");
+
+    Error("get_lib_pins", "library objects are not supported"; "-regexp", "-nocase");
+
+    Error("get_lib_pins argument", "library objects are not supported"; "patterns");
+
+    Error("all_registers", "searching one level only is not supported"; "-no_hierarchy");
+    Supported("all_registers", "";
+        "-hsc", "-clock", "-cells", "-data_pins", "-clock_pins", "-output_pins");
+    Error("all_registers", "clock edges of registers are not supported";
+        "-rise_clock", "-fall_clock");
+    Error("all_registers", "this register pin set is not supported";
+        "-slave_clock_pins", "-async_pins");
+    Error("all_registers", "filtering registers by trigger is not supported";
+        "-level_sensitive", "-edge_triggered", "-master_slave");
+
+    Supported("current_instance argument", ""; "instance");
+
+    Supported("expr argument", ""; "args");
+
+    Supported("list argument", ""; "args");
+
     Supported("set argument", ""; "name", "value");
+
+    Supported("set_hierarchy_separator argument", ""; "separator");
+
+    Supported("set_units", "";
+        "-capacitance", "-resistance", "-time", "-voltage", "-current", "-power");
 };
 
 /// Finds the row for `name` inside `context`.
@@ -287,7 +516,11 @@ mod tests {
 
     #[test]
     fn option_contexts_name_known_commands() {
-        let known: BTreeSet<&str> = PARSED.iter().chain(EVALUATED).copied().collect();
+        let known: BTreeSet<&str> = CONSTRUCTS
+            .iter()
+            .filter(|c| c.context == "top")
+            .map(|c| c.name)
+            .collect();
         for c in CONSTRUCTS.iter().filter(|c| c.context != "top") {
             let cmd = c.context.strip_suffix(" argument").unwrap_or(c.context);
             assert!(known.contains(cmd), "context {}", c.context);
@@ -813,7 +1046,7 @@ mod tests {
         for q in &queries {
             let in_table: BTreeSet<&str> = CONSTRUCTS
                 .iter()
-                .filter(|c| c.context == *q)
+                .filter(|c| c.context == *q && c.support != Support::Error)
                 .map(|c| c.name)
                 .collect();
             let accepted: BTreeSet<&str> = candidates
@@ -822,7 +1055,8 @@ mod tests {
                 .filter(|opt| {
                     let src = format!("x [{q} {opt} v]");
                     let (_, d) = crate::sdc::eval::eval(src.as_bytes(), "t.sdc");
-                    !d.iter().any(|d| d.code.as_str() == "SDC0006")
+                    !d.iter()
+                        .any(|d| matches!(d.code.as_str(), "SDC0006" | "SDC0002"))
                 })
                 .collect();
             assert_eq!(accepted, in_table, "{q}");
@@ -830,18 +1064,91 @@ mod tests {
     }
 
     #[test]
-    fn unsourced_rows_are_exactly_the_list() {
-        let marked: BTreeSet<(&str, &str)> = CONSTRUCTS
+    fn query_error_rows_are_refused_with_their_note() {
+        let queries: Vec<&str> = EVALUATED
             .iter()
-            .filter(|c| c.note.starts_with("unsourced"))
-            .map(|c| (c.context, c.name))
+            .copied()
+            .filter(|n| !GENERAL.contains(n))
             .collect();
-        let listed: BTreeSet<(&str, &str)> = UNSOURCED.iter().copied().collect();
-        assert_eq!(marked, listed);
-        assert_eq!(listed.len(), UNSOURCED.len(), "a row is listed twice");
-        // Every row of the list is a supported option: it has no other source than the model.
-        for (ctx, name) in UNSOURCED {
-            assert_eq!(find(ctx, name).unwrap().support, Support::Supported);
+        let mut seen = 0;
+        for c in CONSTRUCTS
+            .iter()
+            .filter(|c| c.support == Support::Error && queries.contains(&c.context))
+        {
+            let src = format!("x [{} {} v]", c.context, c.name);
+            let (_, d) = crate::sdc::eval::eval(src.as_bytes(), "t.sdc");
+            let got: Vec<(&str, &str)> = d
+                .iter()
+                .map(|d| (d.code.as_str(), d.message.as_str()))
+                .collect();
+            // The stray `v` of a query that takes no patterns may add a second diagnostic.
+            assert!(!got.is_empty(), "{src}");
+            assert_eq!(got[0].0, "SDC0002", "{src}: {got:?}");
+            assert!(got[0].1.contains(c.note), "{src}: {}", got[0].1);
+            seen += 1;
         }
+        assert!(seen >= 10, "{seen}");
+    }
+
+    #[test]
+    fn command_option_rows_decide_the_diagnostic() {
+        // Each option of a command that is stored: an error row gives SDC0002, a supported or
+        // ignored row is never reported as unknown.
+        for cmd in PARSED {
+            for c in CONSTRUCTS
+                .iter()
+                .filter(|c| c.context == *cmd && c.name.starts_with('-'))
+            {
+                let src = format!("{cmd} {} 1 x", c.name);
+                let codes: Vec<String> = match crate::sdc::read(src.as_bytes(), "t.sdc") {
+                    Ok((_, d)) | Err(d) => d.iter().map(|d| d.code.as_str().to_owned()).collect(),
+                };
+                assert!(!codes.iter().any(|c| c == "SDC0006"), "{src}: {codes:?}");
+                if c.support == Support::Error {
+                    assert!(codes.iter().any(|c| c == "SDC0002"), "{src}: {codes:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn classes_follow_the_rule_of_the_design_page() {
+        for c in CONSTRUCTS {
+            match c.support {
+                // A warning names the issue that tracks the gap.
+                Support::Warned => assert!(c.note.contains("(#"), "{} {}", c.context, c.name),
+                // A note is for what changes no result, adds pessimism or is not a timing check.
+                Support::Ignored => assert!(
+                    !["optimistic", "missed", "too low"]
+                        .iter()
+                        .any(|w| c.note.contains(w)),
+                    "{} {}: {}",
+                    c.context,
+                    c.name,
+                    c.note
+                ),
+                Support::Supported | Support::Error => {}
+            }
+        }
+    }
+
+    #[test]
+    fn unsupported_commands_are_classified_not_unknown() {
+        for (name, support) in [
+            ("set_min_delay", Support::Error),
+            ("set_wire_load_model", Support::Error),
+            ("all_clocks", Support::Error),
+            ("get_libs", Support::Error),
+            ("set_disable_timing", Support::Error),
+            ("set_max_area", Support::Ignored),
+            ("set_clock_gating_check", Support::Error),
+        ] {
+            assert_eq!(find("top", name).unwrap().support, support, "{name}");
+        }
+        // A query the reader does not have is an unsupported command, not a bracket error.
+        let (_, d) = crate::sdc::eval::eval(b"x [get_libs a]", "t.sdc");
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].code.as_str(), "SDC0002");
+        assert!(d[0].message.contains("library objects"), "{}", d[0].message);
     }
 }

@@ -1,0 +1,491 @@
+# SDC inventory: the commands and arguments of the SDC 2.2 application note, one per line, tab separated.
+# name: a command, an option, or the name the construct table gives a positional argument.
+# context: `top` for a command, the command for its options, `<command> argument` for its positional arguments (sc_io::sdc::CONSTRUCTS).
+# version: 2.2, or `extra` for a row the table keeps on purpose.
+# reference: SDC 2.2 application note (June 2024), printed page, table and command. A command cites Table 1 (commands), Table 2 (objects) or Table 3 (general-purpose); an option cites the table of the SDC Syntax appendix that lists it (Tables 4 to 7). A positional argument cites the name the note gives it. For an extra row, the reason.
+# Every command of Tables 1 to 3 and of the SDC Syntax appendix has a row, and so does every argument the appendix lists for it.
+name	context	version	reference	note
+set_operating_conditions	top	2.2	p9 Table 1, Operating conditions	
+-library	set_operating_conditions	2.2	p26 Table 6, set_operating_conditions -library	
+-analysis_type	set_operating_conditions	2.2	p26 Table 6, set_operating_conditions -analysis_type	
+-max	set_operating_conditions	2.2	p26 Table 6, set_operating_conditions -max	
+-min	set_operating_conditions	2.2	p26 Table 6, set_operating_conditions -min	
+-max_library	set_operating_conditions	2.2	p26 Table 6, set_operating_conditions -max_library	
+-min_library	set_operating_conditions	2.2	p26 Table 6, set_operating_conditions -min_library	
+-object_list	set_operating_conditions	2.2	p26 Table 6, set_operating_conditions -object_list	
+condition	set_operating_conditions argument	2.2	p26 Table 6, set_operating_conditions condition	
+set_wire_load_min_block_size	top	2.2	p9 Table 1, Wire load models	
+size	set_wire_load_min_block_size argument	2.2	p27 Table 6, set_wire_load_min_block_size size	
+set_wire_load_mode	top	2.2	p9 Table 1, Wire load models	
+mode_name	set_wire_load_mode argument	2.2	p27 Table 6, set_wire_load_mode mode_name	
+set_wire_load_model	top	2.2	p9 Table 1, Wire load models	
+-name	set_wire_load_model	2.2	p27 Table 6, set_wire_load_model -name	
+-library	set_wire_load_model	2.2	p27 Table 6, set_wire_load_model -library	
+-min	set_wire_load_model	2.2	p27 Table 6, set_wire_load_model -min	
+-max	set_wire_load_model	2.2	p27 Table 6, set_wire_load_model -max	
+object_list	set_wire_load_model argument	2.2	p27 Table 6, set_wire_load_model object_list	
+set_wire_load_selection_group	top	2.2	p9 Table 1, Wire load models	
+-library	set_wire_load_selection_group	2.2	p27 Table 6, set_wire_load_selection_group -library	
+-min	set_wire_load_selection_group	2.2	p27 Table 6, set_wire_load_selection_group -min	
+-max	set_wire_load_selection_group	2.2	p27 Table 6, set_wire_load_selection_group -max	
+group_name	set_wire_load_selection_group argument	2.2	p27 Table 6, set_wire_load_selection_group group_name	
+object_list	set_wire_load_selection_group argument	2.2	p27 Table 6, set_wire_load_selection_group object_list	
+set_drive	top	2.2	p9 Table 1, System interface	
+-rise	set_drive	2.2	p24 Table 6, set_drive -rise	
+-fall	set_drive	2.2	p24 Table 6, set_drive -fall	
+-min	set_drive	2.2	p24 Table 6, set_drive -min	
+-max	set_drive	2.2	p24 Table 6, set_drive -max	
+resistance	set_drive argument	2.2	p24 Table 6, set_drive resistance	
+port_list	set_drive argument	2.2	p24 Table 6, set_drive port_list	
+set_driving_cell	top	2.2	p9 Table 1, System interface	
+-lib_cell	set_driving_cell	2.2	p25 Table 6, set_driving_cell -lib_cell	
+-rise	set_driving_cell	2.2	p25 Table 6, set_driving_cell -rise	
+-fall	set_driving_cell	2.2	p25 Table 6, set_driving_cell -fall	
+-min	set_driving_cell	2.2	p25 Table 6, set_driving_cell -min	
+-max	set_driving_cell	2.2	p25 Table 6, set_driving_cell -max	
+-library	set_driving_cell	2.2	p25 Table 6, set_driving_cell -library	
+-pin	set_driving_cell	2.2	p25 Table 6, set_driving_cell -pin	
+-from_pin	set_driving_cell	2.2	p25 Table 6, set_driving_cell -from_pin	
+-dont_scale	set_driving_cell	2.2	p25 Table 6, set_driving_cell -dont_scale	
+-no_design_rule	set_driving_cell	2.2	p25 Table 6, set_driving_cell -no_design_rule	
+-clock	set_driving_cell	2.2	p25 Table 6, set_driving_cell -clock	
+-clock_fall	set_driving_cell	2.2	p25 Table 6, set_driving_cell -clock_fall	
+-input_transition_rise	set_driving_cell	2.2	p25 Table 6, set_driving_cell -input_transition_rise	
+-input_transition_fall	set_driving_cell	2.2	p25 Table 6, set_driving_cell -input_transition_fall	
+objects	set_driving_cell argument	2.2	p25 Table 6, set_driving_cell port_list	
+set_fanout_load	top	2.2	p9 Table 1, System interface	
+value	set_fanout_load argument	2.2	p25 Table 6, set_fanout_load value	
+port_list	set_fanout_load argument	2.2	p25 Table 6, set_fanout_load port_list	
+set_input_transition	top	2.2	p9 Table 1, System interface	
+-rise	set_input_transition	2.2	p25 Table 6, set_input_transition -rise	
+-fall	set_input_transition	2.2	p25 Table 6, set_input_transition -fall	
+-min	set_input_transition	2.2	p25 Table 6, set_input_transition -min	
+-max	set_input_transition	2.2	p25 Table 6, set_input_transition -max	
+-clock	set_input_transition	2.2	p25 Table 6, set_input_transition -clock	
+-clock_fall	set_input_transition	2.2	p25 Table 6, set_input_transition -clock_fall	
+value	set_input_transition argument	2.2	p25 Table 6, set_input_transition transition	
+objects	set_input_transition argument	2.2	p25 Table 6, set_input_transition port_list	
+set_load	top	2.2	p9 Table 1, System interface	
+-min	set_load	2.2	p25 Table 6, set_load -min	
+-max	set_load	2.2	p25 Table 6, set_load -max	
+-subtract_pin_load	set_load	2.2	p25 Table 6, set_load -subtract_pin_load	
+-pin_load	set_load	2.2	p25 Table 6, set_load -pin_load	
+-wire_load	set_load	2.2	p25 Table 6, set_load -wire_load	
+-rise	set_load	2.2	p25 Table 6, set_load -rise	
+-fall	set_load	2.2	p25 Table 6, set_load -fall	
+value	set_load argument	2.2	p25 Table 6, set_load value	
+objects	set_load argument	2.2	p25 Table 6, set_load objects	
+set_port_fanout_number	top	2.2	p9 Table 1, System interface	
+value	set_port_fanout_number argument	2.2	p26 Table 6, set_port_fanout_number value	
+port_list	set_port_fanout_number argument	2.2	p26 Table 6, set_port_fanout_number port_list	
+set_max_capacitance	top	2.2	p9 Table 1, Design rule constraints	
+-clock_path	set_max_capacitance	2.2	p26 Table 6, set_max_capacitance -clock_path	
+-data_path	set_max_capacitance	2.2	p26 Table 6, set_max_capacitance -data_path	
+value	set_max_capacitance argument	2.2	p26 Table 6, set_max_capacitance value	
+object_list	set_max_capacitance argument	2.2	p26 Table 6, set_max_capacitance object_list	
+set_min_capacitance	top	2.2	p9 Table 1, Design rule constraints	
+value	set_min_capacitance argument	2.2	p26 Table 6, set_min_capacitance value	
+object_list	set_min_capacitance argument	2.2	p26 Table 6, set_min_capacitance object_list	
+set_max_fanout	top	2.2	p9 Table 1, Design rule constraints	
+value	set_max_fanout argument	2.2	p26 Table 6, set_max_fanout value	
+object_list	set_max_fanout argument	2.2	p26 Table 6, set_max_fanout object_list	
+set_max_transition	top	2.2	p9 Table 1, Design rule constraints	
+-clock_path	set_max_transition	2.2	p26 Table 6, set_max_transition -clock_path	
+-data_path	set_max_transition	2.2	p26 Table 6, set_max_transition -data_path	
+-rise	set_max_transition	2.2	p26 Table 6, set_max_transition -rise	
+-fall	set_max_transition	2.2	p26 Table 6, set_max_transition -fall	
+value	set_max_transition argument	2.2	p26 Table 6, set_max_transition value	
+object_list	set_max_transition argument	2.2	p26 Table 6, set_max_transition object_list	
+create_clock	top	2.2	p10 Table 1, Timing constraints	
+-period	create_clock	2.2	p17 Table 5, create_clock -period	
+-name	create_clock	2.2	p17 Table 5, create_clock -name	
+-waveform	create_clock	2.2	p17 Table 5, create_clock -waveform	
+-add	create_clock	2.2	p17 Table 5, create_clock -add	
+-comment	create_clock	2.2	p17 Table 5, create_clock -comment	
+objects	create_clock argument	2.2	p17 Table 5, create_clock source_objects	
+create_generated_clock	top	2.2	p10 Table 1, Timing constraints	
+-name	create_generated_clock	2.2	p18 Table 5, create_generated_clock -name	
+-source	create_generated_clock	2.2	p18 Table 5, create_generated_clock -source	
+-edges	create_generated_clock	2.2	p18 Table 5, create_generated_clock -edges	
+-divide_by	create_generated_clock	2.2	p18 Table 5, create_generated_clock -divide_by	
+-multiply_by	create_generated_clock	2.2	p18 Table 5, create_generated_clock -multiply_by	
+-duty_cycle	create_generated_clock	2.2	p18 Table 5, create_generated_clock -duty_cycle	
+-invert	create_generated_clock	2.2	p18 Table 5, create_generated_clock -invert	
+-preinvert	create_generated_clock	2.2	p18 Table 5, create_generated_clock -preinvert	
+-edge_shift	create_generated_clock	2.2	p18 Table 5, create_generated_clock -edge_shift	
+-add	create_generated_clock	2.2	p18 Table 5, create_generated_clock -add	
+-master_clock	create_generated_clock	2.2	p18 Table 5, create_generated_clock -master_clock	
+-combinational	create_generated_clock	2.2	p18 Table 5, create_generated_clock -combinational	
+-comment	create_generated_clock	2.2	p18 Table 5, create_generated_clock -comment	
+objects	create_generated_clock argument	2.2	p18 Table 5, create_generated_clock source_objects	
+group_path	top	2.2	p10 Table 1, Timing constraints	
+-name	group_path	2.2	p18 Table 5, group_path -name	
+-default	group_path	2.2	p18 Table 5, group_path -default	
+-weight	group_path	2.2	p18 Table 5, group_path -weight	
+-from	group_path	2.2	p18 Table 5, group_path -from	
+-rise_from	group_path	2.2	p18 Table 5, group_path -rise_from	
+-fall_from	group_path	2.2	p18 Table 5, group_path -fall_from	
+-to	group_path	2.2	p18 Table 5, group_path -to	
+-rise_to	group_path	2.2	p18 Table 5, group_path -rise_to	
+-fall_to	group_path	2.2	p18 Table 5, group_path -fall_to	
+-through	group_path	2.2	p18 Table 5, group_path -through	
+-rise_through	group_path	2.2	p18 Table 5, group_path -rise_through	
+-fall_through	group_path	2.2	p18 Table 5, group_path -fall_through	
+-comment	group_path	2.2	p18 Table 5, group_path -comment	
+set_clock_gating_check	top	2.2	p10 Table 1, Timing constraints	
+-setup	set_clock_gating_check	2.2	p18 Table 5, set_clock_gating_check -setup	
+-hold	set_clock_gating_check	2.2	p18 Table 5, set_clock_gating_check -hold	
+-rise	set_clock_gating_check	2.2	p18 Table 5, set_clock_gating_check -rise	
+-fall	set_clock_gating_check	2.2	p18 Table 5, set_clock_gating_check -fall	
+-high	set_clock_gating_check	2.2	p18 Table 5, set_clock_gating_check -high	
+-low	set_clock_gating_check	2.2	p18 Table 5, set_clock_gating_check -low	
+object_list	set_clock_gating_check argument	2.2	p18 Table 5, set_clock_gating_check object_list	
+set_clock_groups	top	2.2	p10 Table 1, Timing constraints	
+-group	set_clock_groups	2.2	p19 Table 5, set_clock_groups -group	
+-logically_exclusive	set_clock_groups	2.2	p19 Table 5, set_clock_groups -logically_exclusive	
+-physically_exclusive	set_clock_groups	2.2	p19 Table 5, set_clock_groups -physically_exclusive	
+-asynchronous	set_clock_groups	2.2	p19 Table 5, set_clock_groups -asynchronous	
+-allow_paths	set_clock_groups	2.2	p19 Table 5, set_clock_groups -allow_paths	
+-name	set_clock_groups	2.2	p19 Table 5, set_clock_groups -name	
+-comment	set_clock_groups	2.2	p19 Table 5, set_clock_groups -comment	
+set_clock_jitter	top	2.2	p10 Table 1, Timing constraints	
+-clock	set_clock_jitter	2.2	p19 Table 5, set_clock_jitter -clock	
+-cycle	set_clock_jitter	2.2	p19 Table 5, set_clock_jitter -cycle	
+-duty_cycle	set_clock_jitter	2.2	p19 Table 5, set_clock_jitter -duty_cycle	
+set_clock_latency	top	2.2	p10 Table 1, Timing constraints	
+-rise	set_clock_latency	2.2	p19 Table 5, set_clock_latency -rise	
+-fall	set_clock_latency	2.2	p19 Table 5, set_clock_latency -fall	
+-min	set_clock_latency	2.2	p19 Table 5, set_clock_latency -min	
+-max	set_clock_latency	2.2	p19 Table 5, set_clock_latency -max	
+-source	set_clock_latency	2.2	p19 Table 5, set_clock_latency -source	
+-dynamic	set_clock_latency	2.2	p19 Table 5, set_clock_latency -dynamic	
+-late	set_clock_latency	2.2	p19 Table 5, set_clock_latency -late	
+-early	set_clock_latency	2.2	p19 Table 5, set_clock_latency -early	
+-clock	set_clock_latency	2.2	p19 Table 5, set_clock_latency -clock	
+value	set_clock_latency argument	2.2	p19 Table 5, set_clock_latency delay	
+objects	set_clock_latency argument	2.2	p19 Table 5, set_clock_latency object_list	
+set_clock_transition	top	2.2	p10 Table 1, Timing constraints	
+-rise	set_clock_transition	2.2	p19 Table 5, set_clock_transition -rise	
+-fall	set_clock_transition	2.2	p19 Table 5, set_clock_transition -fall	
+-min	set_clock_transition	2.2	p19 Table 5, set_clock_transition -min	
+-max	set_clock_transition	2.2	p19 Table 5, set_clock_transition -max	
+transition	set_clock_transition argument	2.2	p19 Table 5, set_clock_transition transition	
+clock_list	set_clock_transition argument	2.2	p19 Table 5, set_clock_transition clock_list	
+set_clock_uncertainty	top	2.2	p10 Table 1, Timing constraints	
+-from	set_clock_uncertainty	2.2	p20 Table 5, set_clock_uncertainty -from	
+-rise_from	set_clock_uncertainty	2.2	p20 Table 5, set_clock_uncertainty -rise_from	
+-fall_from	set_clock_uncertainty	2.2	p20 Table 5, set_clock_uncertainty -fall_from	
+-to	set_clock_uncertainty	2.2	p20 Table 5, set_clock_uncertainty -to	
+-rise_to	set_clock_uncertainty	2.2	p20 Table 5, set_clock_uncertainty -rise_to	
+-fall_to	set_clock_uncertainty	2.2	p20 Table 5, set_clock_uncertainty -fall_to	
+-rise	set_clock_uncertainty	2.2	p20 Table 5, set_clock_uncertainty -rise	
+-fall	set_clock_uncertainty	2.2	p20 Table 5, set_clock_uncertainty -fall	
+-setup	set_clock_uncertainty	2.2	p20 Table 5, set_clock_uncertainty -setup	
+-hold	set_clock_uncertainty	2.2	p20 Table 5, set_clock_uncertainty -hold	
+value	set_clock_uncertainty argument	2.2	p20 Table 5, set_clock_uncertainty uncertainty	
+objects	set_clock_uncertainty argument	2.2	p20 Table 5, set_clock_uncertainty object_list	
+set_data_check	top	2.2	p10 Table 1, Timing constraints	
+-from	set_data_check	2.2	p20 Table 5, set_data_check -from	
+-to	set_data_check	2.2	p20 Table 5, set_data_check -to	
+-rise_from	set_data_check	2.2	p20 Table 5, set_data_check -rise_from	
+-fall_from	set_data_check	2.2	p20 Table 5, set_data_check -fall_from	
+-rise_to	set_data_check	2.2	p20 Table 5, set_data_check -rise_to	
+-fall_to	set_data_check	2.2	p20 Table 5, set_data_check -fall_to	
+-setup	set_data_check	2.2	p20 Table 5, set_data_check -setup	
+-hold	set_data_check	2.2	p20 Table 5, set_data_check -hold	
+-clock	set_data_check	2.2	p20 Table 5, set_data_check -clock	
+value	set_data_check argument	2.2	p20 Table 5, set_data_check value	
+set_disable_timing	top	2.2	p10 Table 1, Timing constraints	
+-from	set_disable_timing	2.2	p20 Table 5, set_disable_timing -from	
+-to	set_disable_timing	2.2	p20 Table 5, set_disable_timing -to	
+cell_pin_list	set_disable_timing argument	2.2	p20 Table 5, set_disable_timing cell_pin_list	
+set_ideal_latency	top	2.2	p10 Table 1, Timing constraints	
+-rise	set_ideal_latency	2.2	p21 Table 5, set_ideal_latency -rise	
+-fall	set_ideal_latency	2.2	p21 Table 5, set_ideal_latency -fall	
+-min	set_ideal_latency	2.2	p21 Table 5, set_ideal_latency -min	
+-max	set_ideal_latency	2.2	p21 Table 5, set_ideal_latency -max	
+delay	set_ideal_latency argument	2.2	p21 Table 5, set_ideal_latency delay	
+object_list	set_ideal_latency argument	2.2	p21 Table 5, set_ideal_latency object_list	
+set_ideal_network	top	2.2	p10 Table 1, Timing constraints	
+-no_propagate	set_ideal_network	2.2	p21 Table 5, set_ideal_network -no_propagate	
+object_list	set_ideal_network argument	2.2	p21 Table 5, set_ideal_network object_list	
+set_ideal_transition	top	2.2	p10 Table 1, Timing constraints	
+-rise	set_ideal_transition	2.2	p21 Table 5, set_ideal_transition -rise	
+-fall	set_ideal_transition	2.2	p21 Table 5, set_ideal_transition -fall	
+-min	set_ideal_transition	2.2	p21 Table 5, set_ideal_transition -min	
+-max	set_ideal_transition	2.2	p21 Table 5, set_ideal_transition -max	
+transition_time	set_ideal_transition argument	2.2	p21 Table 5, set_ideal_transition transition_time	
+object_list	set_ideal_transition argument	2.2	p21 Table 5, set_ideal_transition object_list	
+set_input_delay	top	2.2	p10 Table 1, Timing constraints	
+-clock	set_input_delay	2.2	p21 Table 5, set_input_delay -clock	
+-reference_pin	set_input_delay	2.2	p21 Table 5, set_input_delay -reference_pin	
+-clock_fall	set_input_delay	2.2	p21 Table 5, set_input_delay -clock_fall	
+-level_sensitive	set_input_delay	2.2	p21 Table 5, set_input_delay -level_sensitive	
+-rise	set_input_delay	2.2	p21 Table 5, set_input_delay -rise	
+-fall	set_input_delay	2.2	p21 Table 5, set_input_delay -fall	
+-max	set_input_delay	2.2	p21 Table 5, set_input_delay -max	
+-min	set_input_delay	2.2	p21 Table 5, set_input_delay -min	
+-add_delay	set_input_delay	2.2	p21 Table 5, set_input_delay -add_delay	
+-network_latency_included	set_input_delay	2.2	p21 Table 5, set_input_delay -network_latency_included	
+-source_latency_included	set_input_delay	2.2	p21 Table 5, set_input_delay -source_latency_included	
+value	set_input_delay argument	2.2	p21 Table 5, set_input_delay delay_value	
+objects	set_input_delay argument	2.2	p21 Table 5, set_input_delay port_pin_list	
+set_max_time_borrow	top	2.2	p10 Table 1, Timing constraints	
+delay_value	set_max_time_borrow argument	2.2	p22 Table 5, set_max_time_borrow delay_value	
+object_list	set_max_time_borrow argument	2.2	p22 Table 5, set_max_time_borrow object_list	
+set_min_pulse_width	top	2.2	p10 Table 1, Timing constraints	
+-low	set_min_pulse_width	2.2	p22 Table 5, set_min_pulse_width -low	
+-high	set_min_pulse_width	2.2	p22 Table 5, set_min_pulse_width -high	
+value	set_min_pulse_width argument	2.2	p22 Table 5, set_min_pulse_width value	
+object_list	set_min_pulse_width argument	2.2	p22 Table 5, set_min_pulse_width object_list	
+set_output_delay	top	2.2	p10 Table 1, Timing constraints	
+-clock	set_output_delay	2.2	p23 Table 5, set_output_delay -clock	
+-reference_pin	set_output_delay	2.2	p23 Table 5, set_output_delay -reference_pin	
+-clock_fall	set_output_delay	2.2	p23 Table 5, set_output_delay -clock_fall	
+-level_sensitive	set_output_delay	2.2	p23 Table 5, set_output_delay -level_sensitive	
+-rise	set_output_delay	2.2	p23 Table 5, set_output_delay -rise	
+-fall	set_output_delay	2.2	p23 Table 5, set_output_delay -fall	
+-max	set_output_delay	2.2	p23 Table 5, set_output_delay -max	
+-min	set_output_delay	2.2	p23 Table 5, set_output_delay -min	
+-add_delay	set_output_delay	2.2	p23 Table 5, set_output_delay -add_delay	
+-network_latency_included	set_output_delay	2.2	p23 Table 5, set_output_delay -network_latency_included	
+-source_latency_included	set_output_delay	2.2	p23 Table 5, set_output_delay -source_latency_included	
+value	set_output_delay argument	2.2	p23 Table 5, set_output_delay delay_value	
+objects	set_output_delay argument	2.2	p23 Table 5, set_output_delay port_pin_list	
+set_propagated_clock	top	2.2	p10 Table 1, Timing constraints	
+object_list	set_propagated_clock argument	2.2	p23 Table 5, set_propagated_clock object_list	
+set_resistance	top	2.2	p10 Table 1, Timing constraints	
+-min	set_resistance	2.2	p26 Table 6, set_resistance -min	
+-max	set_resistance	2.2	p26 Table 6, set_resistance -max	
+value	set_resistance argument	2.2	p26 Table 6, set_resistance value	
+net_list	set_resistance argument	2.2	p26 Table 6, set_resistance net_list	
+set_timing_derate	top	2.2	p10 Table 1, Timing constraints	
+-cell_delay	set_timing_derate	2.2	p27 Table 6, set_timing_derate -cell_delay	
+-cell_check	set_timing_derate	2.2	p27 Table 6, set_timing_derate -cell_check	
+-net_delay	set_timing_derate	2.2	p27 Table 6, set_timing_derate -net_delay	
+-data	set_timing_derate	2.2	p27 Table 6, set_timing_derate -data	
+-clock	set_timing_derate	2.2	p27 Table 6, set_timing_derate -clock	
+-early	set_timing_derate	2.2	p27 Table 6, set_timing_derate -early	
+-late	set_timing_derate	2.2	p27 Table 6, set_timing_derate -late	
+-rise	set_timing_derate	2.2	p27 Table 6, set_timing_derate -rise	
+-fall	set_timing_derate	2.2	p27 Table 6, set_timing_derate -fall	
+-static	set_timing_derate	2.2	p27 Table 6, set_timing_derate -static	
+-dynamic	set_timing_derate	2.2	p27 Table 6, set_timing_derate -dynamic	
+-increment	set_timing_derate	2.2	p27 Table 6, set_timing_derate -increment	
+-aocvm_guardband	set_timing_derate	2.2	p27 Table 6, set_timing_derate -aocvm_guardband	
+-pocvm_guardband	set_timing_derate	2.2	p27 Table 6, set_timing_derate -pocvm_guardband	
+-pocvm_subtract_sigma_factor_from_nominal	set_timing_derate	2.2	p27 Table 6, set_timing_derate -pocvm_subtract_sigma_factor_from_nominal	
+-pocvm_coefficient_scale_factor	set_timing_derate	2.2	p27 Table 6, set_timing_derate -pocvm_coefficient_scale_factor	
+-min_period	set_timing_derate	2.2	p27 Table 6, set_timing_derate -min_period	
+-min_pulse_width	set_timing_derate	2.2	p27 Table 6, set_timing_derate -min_pulse_width	
+derate_value	set_timing_derate argument	2.2	p27 Table 6, set_timing_derate derate_value	
+object_list	set_timing_derate argument	2.2	p27 Table 6, set_timing_derate object_list	
+set_sense	top	2.2	p10 Table 1, Timing constraints	
+-type	set_sense	2.2	p24 Table 5, set_sense -type	
+-non_unate	set_sense	2.2	p24 Table 5, set_sense -non_unate	
+-positive	set_sense	2.2	p24 Table 5, set_sense -positive	
+-negative	set_sense	2.2	p24 Table 5, set_sense -negative	
+-clock_leaf	set_sense	2.2	p24 Table 5, set_sense -clock_leaf	
+-stop_propagation	set_sense	2.2	p24 Table 5, set_sense -stop_propagation	
+-pulse	set_sense	2.2	p24 Table 5, set_sense -pulse	
+-clocks	set_sense	2.2	p24 Table 5, set_sense -clocks	
+pin_list	set_sense argument	2.2	p24 Table 5, set_sense pin_list	
+set_false_path	top	2.2	p10 Table 1, Timing exceptions	
+-setup	set_false_path	2.2	p20 Table 5, set_false_path -setup	
+-hold	set_false_path	2.2	p20 Table 5, set_false_path -hold	
+-rise	set_false_path	2.2	p20 Table 5, set_false_path -rise	
+-fall	set_false_path	2.2	p20 Table 5, set_false_path -fall	
+-from	set_false_path	2.2	p20 Table 5, set_false_path -from	
+-to	set_false_path	2.2	p20 Table 5, set_false_path -to	
+-through	set_false_path	2.2	p20 Table 5, set_false_path -through	
+-rise_from	set_false_path	2.2	p20 Table 5, set_false_path -rise_from	
+-rise_to	set_false_path	2.2	p20 Table 5, set_false_path -rise_to	
+-rise_through	set_false_path	2.2	p20 Table 5, set_false_path -rise_through	
+-fall_from	set_false_path	2.2	p20 Table 5, set_false_path -fall_from	
+-fall_to	set_false_path	2.2	p20 Table 5, set_false_path -fall_to	
+-fall_through	set_false_path	2.2	p20 Table 5, set_false_path -fall_through	
+-comment	set_false_path	2.2	p20 Table 5, set_false_path -comment	
+set_max_delay	top	2.2	p10 Table 1, Timing exceptions	
+-rise	set_max_delay	2.2	p22 Table 5, set_max_delay -rise	
+-fall	set_max_delay	2.2	p22 Table 5, set_max_delay -fall	
+-from	set_max_delay	2.2	p22 Table 5, set_max_delay -from	
+-to	set_max_delay	2.2	p22 Table 5, set_max_delay -to	
+-through	set_max_delay	2.2	p22 Table 5, set_max_delay -through	
+-rise_from	set_max_delay	2.2	p22 Table 5, set_max_delay -rise_from	
+-rise_to	set_max_delay	2.2	p22 Table 5, set_max_delay -rise_to	
+-rise_through	set_max_delay	2.2	p22 Table 5, set_max_delay -rise_through	
+-fall_from	set_max_delay	2.2	p22 Table 5, set_max_delay -fall_from	
+-fall_to	set_max_delay	2.2	p22 Table 5, set_max_delay -fall_to	
+-fall_through	set_max_delay	2.2	p22 Table 5, set_max_delay -fall_through	
+-ignore_clock_latency	set_max_delay	2.2	p22 Table 5, set_max_delay -ignore_clock_latency	
+-comment	set_max_delay	2.2	p22 Table 5, set_max_delay -comment	
+-probe	set_max_delay	2.2	p22 Table 5, set_max_delay -probe	
+value	set_max_delay argument	2.2	p22 Table 5, set_max_delay delay_value	
+set_min_delay	top	2.2	p10 Table 1, Timing exceptions	
+-rise	set_min_delay	2.2	p22 Table 5, set_min_delay -rise	
+-fall	set_min_delay	2.2	p22 Table 5, set_min_delay -fall	
+-from	set_min_delay	2.2	p22 Table 5, set_min_delay -from	
+-to	set_min_delay	2.2	p22 Table 5, set_min_delay -to	
+-through	set_min_delay	2.2	p22 Table 5, set_min_delay -through	
+-rise_from	set_min_delay	2.2	p22 Table 5, set_min_delay -rise_from	
+-rise_to	set_min_delay	2.2	p22 Table 5, set_min_delay -rise_to	
+-rise_through	set_min_delay	2.2	p22 Table 5, set_min_delay -rise_through	
+-fall_from	set_min_delay	2.2	p22 Table 5, set_min_delay -fall_from	
+-fall_to	set_min_delay	2.2	p22 Table 5, set_min_delay -fall_to	
+-fall_through	set_min_delay	2.2	p22 Table 5, set_min_delay -fall_through	
+-ignore_clock_latency	set_min_delay	2.2	p22 Table 5, set_min_delay -ignore_clock_latency	
+-comment	set_min_delay	2.2	p22 Table 5, set_min_delay -comment	
+-probe	set_min_delay	2.2	p22 Table 5, set_min_delay -probe	
+delay_value	set_min_delay argument	2.2	p22 Table 5, set_min_delay delay_value	
+set_multicycle_path	top	2.2	p10 Table 1, Timing exceptions	
+-setup	set_multicycle_path	2.2	p23 Table 5, set_multicycle_path -setup	
+-hold	set_multicycle_path	2.2	p23 Table 5, set_multicycle_path -hold	
+-rise	set_multicycle_path	2.2	p23 Table 5, set_multicycle_path -rise	
+-fall	set_multicycle_path	2.2	p23 Table 5, set_multicycle_path -fall	
+-start	set_multicycle_path	2.2	p23 Table 5, set_multicycle_path -start	
+-end	set_multicycle_path	2.2	p23 Table 5, set_multicycle_path -end	
+-from	set_multicycle_path	2.2	p23 Table 5, set_multicycle_path -from	
+-to	set_multicycle_path	2.2	p23 Table 5, set_multicycle_path -to	
+-through	set_multicycle_path	2.2	p23 Table 5, set_multicycle_path -through	
+-rise_from	set_multicycle_path	2.2	p23 Table 5, set_multicycle_path -rise_from	
+-rise_to	set_multicycle_path	2.2	p23 Table 5, set_multicycle_path -rise_to	
+-rise_through	set_multicycle_path	2.2	p23 Table 5, set_multicycle_path -rise_through	
+-fall_from	set_multicycle_path	2.2	p23 Table 5, set_multicycle_path -fall_from	
+-fall_to	set_multicycle_path	2.2	p23 Table 5, set_multicycle_path -fall_to	
+-fall_through	set_multicycle_path	2.2	p23 Table 5, set_multicycle_path -fall_through	
+-comment	set_multicycle_path	2.2	p23 Table 5, set_multicycle_path -comment	
+value	set_multicycle_path argument	2.2	p23 Table 5, set_multicycle_path path_multiplier	
+set_max_area	top	2.2	p10 Table 1, Area constraints	
+area_value	set_max_area argument	2.2	p26 Table 6, set_max_area area_value	
+create_voltage_area	top	2.2	p10 Table 1, Multivoltage and power optimization constraints	
+-name	create_voltage_area	2.2	p28 Table 7, create_voltage_area -name	
+-coordinate	create_voltage_area	2.2	p28 Table 7, create_voltage_area -coordinate	
+-guard_band_x	create_voltage_area	2.2	p28 Table 7, create_voltage_area -guard_band_x	
+-guard_band_y	create_voltage_area	2.2	p28 Table 7, create_voltage_area -guard_band_y	
+cell_list	create_voltage_area argument	2.2	p28 Table 7, create_voltage_area cell_list	
+set_level_shifter_strategy	top	2.2	p10 Table 1, Multivoltage and power optimization constraints	
+-rule	set_level_shifter_strategy	2.2	p28 Table 7, set_level_shifter_strategy -rule	
+set_level_shifter_threshold	top	2.2	p10 Table 1, Multivoltage and power optimization constraints	
+-voltage	set_level_shifter_threshold	2.2	p28 Table 7, set_level_shifter_threshold -voltage	
+-percent	set_level_shifter_threshold	2.2	p28 Table 7, set_level_shifter_threshold -percent	
+set_max_dynamic_power	top	2.2	p10 Table 1, Multivoltage and power optimization constraints	
+power	set_max_dynamic_power argument	2.2	p28 Table 7, set_max_dynamic_power power	
+unit	set_max_dynamic_power argument	2.2	p28 Table 7, set_max_dynamic_power unit	
+set_max_leakage_power	top	2.2	p10 Table 1, Multivoltage and power optimization constraints	
+power	set_max_leakage_power argument	2.2	p28 Table 7, set_max_leakage_power power	
+unit	set_max_leakage_power argument	2.2	p28 Table 7, set_max_leakage_power unit	
+set_case_analysis	top	2.2	p10 Table 1, Logic assignments	
+value	set_case_analysis argument	2.2	p24 Table 6, set_case_analysis value	
+port_or_pin_list	set_case_analysis argument	2.2	p24 Table 6, set_case_analysis port_or_pin_list	
+set_logic_dc	top	2.2	p10 Table 1, Logic assignments	
+port_list	set_logic_dc argument	2.2	p25 Table 6, set_logic_dc port_list	
+set_logic_one	top	2.2	p10 Table 1, Logic assignments	
+port_list	set_logic_one argument	2.2	p25 Table 6, set_logic_one port_list	
+set_logic_zero	top	2.2	p10 Table 1, Logic assignments	
+port_list	set_logic_zero argument	2.2	p25 Table 6, set_logic_zero port_list	
+set_voltage	top	2.2	p27 Table 6, Environment Commands	
+-min	set_voltage	2.2	p27 Table 6, set_voltage -min	
+-object_list	set_voltage	2.2	p27 Table 6, set_voltage -object_list	
+max_case_voltage	set_voltage argument	2.2	p27 Table 6, set_voltage max_case_voltage	
+current_design	top	2.2	p11 Table 2, SDC Design Objects	
+name	current_design argument	extra	SDC 2.2 gives this command no argument; the reader accepts the design called by the file	
+get_clocks	top	2.2	p11 Table 2, SDC Design Objects	
+-regexp	get_clocks	2.2	p16 Table 4, get_clocks -regexp	
+-nocase	get_clocks	2.2	p16 Table 4, get_clocks -nocase	
+-hierarchical	get_clocks	extra	not listed for this query in SDC 2.2; kept so that files that write it still read	
+-quiet	get_clocks	extra	not in SDC 2.2; ignored because queries never print	
+patterns	get_clocks argument	2.2	p16 Table 4, get_clocks patterns	
+all_clocks	top	2.2	p11 Table 2, SDC Design Objects	
+get_ports	top	2.2	p11 Table 2, SDC Design Objects	
+-regexp	get_ports	2.2	p17 Table 4, get_ports -regexp	
+-nocase	get_ports	2.2	p17 Table 4, get_ports -nocase	
+-hierarchical	get_ports	extra	not listed for this query in SDC 2.2; kept so that files that write it still read	
+-quiet	get_ports	extra	not in SDC 2.2; ignored because queries never print	
+patterns	get_ports argument	2.2	p17 Table 4, get_ports patterns	
+all_inputs	top	2.2	p11 Table 2, SDC Design Objects	
+-level_sensitive	all_inputs	2.2	p16 Table 4, all_inputs -level_sensitive	
+-edge_triggered	all_inputs	2.2	p16 Table 4, all_inputs -edge_triggered	
+-clock	all_inputs	2.2	p16 Table 4, all_inputs -clock	
+all_outputs	top	2.2	p11 Table 2, SDC Design Objects	
+-level_sensitive	all_outputs	2.2	p16 Table 4, all_outputs -level_sensitive	
+-edge_triggered	all_outputs	2.2	p16 Table 4, all_outputs -edge_triggered	
+-clock	all_outputs	2.2	p16 Table 4, all_outputs -clock	
+get_cells	top	2.2	p11 Table 2, SDC Design Objects	
+-hierarchical	get_cells	2.2	p16 Table 4, get_cells -hierarchical	
+-regexp	get_cells	2.2	p16 Table 4, get_cells -regexp	
+-nocase	get_cells	2.2	p16 Table 4, get_cells -nocase	
+-of_objects	get_cells	2.2	p16 Table 4, get_cells -of_objects	
+-quiet	get_cells	extra	not in SDC 2.2; ignored because queries never print	
+patterns	get_cells argument	2.2	p16 Table 4, get_cells patterns	
+get_pins	top	2.2	p11 Table 2, SDC Design Objects	
+-hierarchical	get_pins	2.2	p17 Table 4, get_pins -hierarchical	
+-hsc	get_pins	2.2	p17 Table 4, get_pins -hsc	
+-regexp	get_pins	2.2	p17 Table 4, get_pins -regexp	
+-nocase	get_pins	2.2	p17 Table 4, get_pins -nocase	
+-of_objects	get_pins	2.2	p17 Table 4, get_pins -of_objects	
+-quiet	get_pins	extra	not in SDC 2.2; ignored because queries never print	
+patterns	get_pins argument	2.2	p17 Table 4, get_pins patterns	
+get_nets	top	2.2	p11 Table 2, SDC Design Objects	
+-hierarchical	get_nets	2.2	p17 Table 4, get_nets -hierarchical	
+-hsc	get_nets	2.2	p17 Table 4, get_nets -hsc	
+-regexp	get_nets	2.2	p17 Table 4, get_nets -regexp	
+-nocase	get_nets	2.2	p17 Table 4, get_nets -nocase	
+-of_objects	get_nets	2.2	p17 Table 4, get_nets -of_objects	
+-quiet	get_nets	extra	not in SDC 2.2; ignored because queries never print	
+patterns	get_nets argument	2.2	p17 Table 4, get_nets patterns	
+get_libs	top	2.2	p11 Table 2, SDC Design Objects	
+-regexp	get_libs	2.2	p17 Table 4, get_libs -regexp	
+-nocase	get_libs	2.2	p17 Table 4, get_libs -nocase	
+patterns	get_libs argument	2.2	p17 Table 4, get_libs patterns	
+get_lib_cells	top	2.2	p11 Table 2, SDC Design Objects	
+-regexp	get_lib_cells	2.2	p16 Table 4, get_lib_cells -regexp	
+-hsc	get_lib_cells	2.2	p16 Table 4, get_lib_cells -hsc	
+-nocase	get_lib_cells	2.2	p16 Table 4, get_lib_cells -nocase	
+patterns	get_lib_cells argument	2.2	p16 Table 4, get_lib_cells patterns	
+get_lib_pins	top	2.2	p11 Table 2, SDC Design Objects	
+-regexp	get_lib_pins	2.2	p17 Table 4, get_lib_pins -regexp	
+-nocase	get_lib_pins	2.2	p17 Table 4, get_lib_pins -nocase	
+patterns	get_lib_pins argument	2.2	p17 Table 4, get_lib_pins patterns	
+all_registers	top	2.2	p12 Table 2, SDC Design Objects (Continued)	
+-no_hierarchy	all_registers	2.2	p16 Table 4, all_registers -no_hierarchy	
+-hsc	all_registers	2.2	p16 Table 4, all_registers -hsc	
+-clock	all_registers	2.2	p16 Table 4, all_registers -clock	
+-rise_clock	all_registers	2.2	p16 Table 4, all_registers -rise_clock	
+-fall_clock	all_registers	2.2	p16 Table 4, all_registers -fall_clock	
+-cells	all_registers	2.2	p16 Table 4, all_registers -cells	
+-data_pins	all_registers	2.2	p16 Table 4, all_registers -data_pins	
+-clock_pins	all_registers	2.2	p16 Table 4, all_registers -clock_pins	
+-slave_clock_pins	all_registers	2.2	p16 Table 4, all_registers -slave_clock_pins	
+-async_pins	all_registers	2.2	p16 Table 4, all_registers -async_pins	
+-output_pins	all_registers	2.2	p16 Table 4, all_registers -output_pins	
+-level_sensitive	all_registers	2.2	p16 Table 4, all_registers -level_sensitive	
+-edge_triggered	all_registers	2.2	p16 Table 4, all_registers -edge_triggered	
+-master_slave	all_registers	2.2	p16 Table 4, all_registers -master_slave	
+current_instance	top	2.2	p15 Table 3, General-Purpose Commands	
+instance	current_instance argument	2.2	p15 Table 3, current_instance instance	
+expr	top	2.2	p15 Table 3, General-Purpose Commands	
+args	expr argument	2.2	p15 Table 3, expr arg1 arg2 ... argn	
+list	top	2.2	p15 Table 3, General-Purpose Commands	
+args	list argument	2.2	p15 Table 3, list arg1 arg2 ... argn	
+set	top	2.2	p15 Table 3, General-Purpose Commands	
+name	set argument	2.2	p15 Table 3, set variable_name	
+value	set argument	2.2	p15 Table 3, set value	
+set_hierarchy_separator	top	2.2	p15 Table 3, General-Purpose Commands	
+separator	set_hierarchy_separator argument	2.2	p15 Table 3, set_hierarchy_separator separator	
+set_units	top	2.2	p15 Table 3, General-Purpose Commands	
+-capacitance	set_units	2.2	p15 Table 3, set_units -capacitance	
+-resistance	set_units	2.2	p15 Table 3, set_units -resistance	
+-time	set_units	2.2	p15 Table 3, set_units -time	
+-voltage	set_units	2.2	p15 Table 3, set_units -voltage	
+-current	set_units	2.2	p15 Table 3, set_units -current	
+-power	set_units	2.2	p15 Table 3, set_units -power	
+-comment	set_clock_latency	extra	not listed for this command in SDC 2.2; ignored like the commands that list it	
+-comment	set_clock_uncertainty	extra	not listed for this command in SDC 2.2; ignored like the commands that list it	
+-comment	set_input_delay	extra	not listed for this command in SDC 2.2; ignored like the commands that list it	
+-comment	set_output_delay	extra	not listed for this command in SDC 2.2; ignored like the commands that list it	
+-comment	set_load	extra	not listed for this command in SDC 2.2; ignored like the commands that list it	
+-comment	set_driving_cell	extra	not listed for this command in SDC 2.2; ignored like the commands that list it	
+-comment	set_input_transition	extra	not listed for this command in SDC 2.2; ignored like the commands that list it	
+foreach	top	extra	Tcl control flow is not part of SDC 2.2 and is refused so that it is never read as something else	
+proc	top	extra	Tcl routines are not part of SDC 2.2 and are refused so that they are never read as something else	
+source	top	extra	Tcl file inclusion is not part of SDC 2.2 and is refused so that it is never read as something else	
