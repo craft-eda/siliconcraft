@@ -1125,7 +1125,7 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(codes(&e), ["DEF0111"]);
-        assert!(e[0].message.contains("1 instances") && e[0].message.contains("`u2`"));
+        assert!(e[0].message.contains("1 instance is") && e[0].message.contains("`u2`"));
         // An unplaced component is the other half.
         let rest = "COMPONENTS 2 ;\n - u1 BUF + PLACED ( 0 0 ) N ;\n - u2 INV ;\nEND COMPONENTS\n";
         let e = annotate_with(&mut db, &body(rest), placed.clone())

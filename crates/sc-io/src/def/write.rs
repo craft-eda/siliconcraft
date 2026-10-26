@@ -5,22 +5,59 @@
 //! integer in the library database units, and names are escaped as the reference describes
 //! (LEF/DEF 5.8 p536 and p537).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 
-use sc_api::diag::Diagnostic;
+use sc_api::diag::{Code, Diagnostic};
 use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{GroupId, InstId, IoPinId, ModuleId, NetId, PortId, RegionId};
+use sc_core::id::{GroupId, InstId, IoPinId, LibCellId, ModuleId, NetId, PortId, RegionId};
 use sc_core::names::NameLookup;
 use sc_db::{BlockageKind, Design, LibSet, MasterRef, PlaceStatus, PortDir, RegionKind, TrackDir};
 
-use crate::codes::{DEF0201, DEF0202, DEF0203, DEF0204, DEF0205, DEF0206};
-use crate::def::Version;
+use crate::codes::{
+    DEF0201, DEF0202, DEF0203, DEF0204, DEF0205, DEF0206, DEF0207, DEF0208, DEF0209, DEF0210,
+    DEF0211, DEF0212, DEF0213, DEF0214, DEF0215, DEF0216, DEF0217,
+};
+use crate::def::{Version, constructs};
 
 type R<T> = Result<T, Diagnostic>;
 
-fn fail<T>(code: sc_api::diag::Code, msg: impl Into<String>) -> R<T> {
+fn fail<T>(code: Code, msg: impl Into<String>) -> R<T> {
     Err(Diagnostic::error(code, msg))
+}
+
+/// DEF text and the notes about what it leaves out.
+#[derive(Clone, Debug)]
+pub struct Written {
+    /// The DEF text.
+    pub text: String,
+    /// One folded note per code for what the text does not carry, in code order.
+    pub notes: Vec<Diagnostic>,
+}
+
+/// Folded notes: one per code, with a count.
+#[derive(Default)]
+struct Notes(BTreeMap<String, (Code, u64, &'static str)>);
+
+impl Notes {
+    fn add(&mut self, code: Code, count: u64, msg: &'static str) {
+        if count > 0 {
+            self.0
+                .entry(code.as_str().to_owned())
+                .and_modify(|e| e.1 += count)
+                .or_insert((code, count, msg));
+        }
+    }
+
+    fn finish(self) -> Vec<Diagnostic> {
+        self.0
+            .into_values()
+            .map(|(code, count, msg)| {
+                Diagnostic::note(code, format!("{msg} ({count} times)"))
+                    .with_payload(serde_json::json!({ "count": count }))
+            })
+            .collect()
+    }
 }
 
 /// The orientation as DEF writes it.
@@ -64,27 +101,55 @@ fn rotate(r: Rect, o: Orient) -> Option<Rect> {
     Some(Rect::new(pt(a.0, a.1)?, pt(b.0, b.1)?))
 }
 
-/// Escapes a name. `pattern` also escapes the group wildcards `?` and `%`.
-fn escape(name: &str, what: &str, pattern: bool) -> R<String> {
-    if name.is_empty()
-        || name
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || c == ';')
-    {
+/// Where a name is written. The position decides which words the reader takes for a keyword.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pos {
+    /// Anywhere that no keyword can stand.
+    Plain,
+    /// The name of a net, where `MUSTJOIN` starts a rejected entry.
+    Net,
+    /// The name of a component, where `PIN` starts a pin connection.
+    Comp,
+    /// A member of a group: `*` and `%` are wildcards.
+    Member,
+    /// A layer in `TRACKS`, where the track keywords end the list.
+    TrackLayer,
+    /// A layer of a blockage, where `RECT` and `POLYGON` start a shape.
+    BlockLayer,
+}
+
+impl Pos {
+    fn is_keyword(self, name: &str) -> bool {
+        match self {
+            Pos::Net => name == "MUSTJOIN",
+            Pos::Comp => name == "PIN",
+            Pos::TrackLayer => constructs::find("TRACKS", name).is_some(),
+            Pos::BlockLayer => matches!(name, "RECT" | "POLYGON"),
+            Pos::Plain | Pos::Member => false,
+        }
+    }
+}
+
+/// Escapes a name. A name that has a character other than a printable ASCII character, or
+/// `;`, cannot be written. `/` is never escaped: a database name with `/` is a hierarchy path
+/// (design page "Names and buses"). A word that is a keyword at the position gets a backslash.
+fn escape(name: &str, what: &str, pos: Pos) -> R<String> {
+    if name.is_empty() || name.chars().any(|c| !c.is_ascii_graphic() || c == ';') {
         return fail(
             DEF0203,
             format!(
-                "{what} name `{}` is empty or has white space or `;`",
+                "{what} name `{}` is empty or has a character other than printable ASCII, or `;`",
                 name.escape_debug()
             ),
         );
     }
     let mut out = String::with_capacity(name.len() + 2);
-    if matches!(name, "-" | "+" | "(" | ")") || name.starts_with(['#', '"']) {
+    if matches!(name, "-" | "+" | "(" | ")") || name.starts_with(['#', '"']) || pos.is_keyword(name)
+    {
         out.push('\\');
     }
     for c in name.chars() {
-        if matches!(c, '\\' | '[' | ']' | '*') || (pattern && matches!(c, '?' | '%')) {
+        if matches!(c, '\\' | '[' | ']' | '*') || (pos == Pos::Member && c == '%') {
             out.push('\\');
         }
         out.push(c);
@@ -93,8 +158,8 @@ fn escape(name: &str, what: &str, pattern: bool) -> R<String> {
 }
 
 /// A name with an optional bus bit: `name[bit]`.
-fn bit_name(name: &str, bit: Option<i32>, what: &str) -> R<String> {
-    let mut s = escape(name, what, false)?;
+fn bit_name(name: &str, bit: Option<i32>, what: &str, pos: Pos) -> R<String> {
+    let mut s = escape(name, what, pos)?;
     if let Some(b) = bit {
         if b < 0 {
             return fail(
@@ -128,38 +193,46 @@ impl Once {
             Ok(())
         } else {
             fail(
-                DEF0206,
+                DEF0208,
                 format!("two {what}s are named `{key}`, which the DEF reader rejects"),
             )
         }
     }
 }
 
+const HOME: (Point, Orient) = (Point { x: 0, y: 0 }, Orient::N);
+
 struct Writer<'a> {
     d: &'a Design,
     libs: &'a LibSet,
     six: bool,
     top: ModuleId,
+    notes: Notes,
 }
 
 /// Writes `d` as DEF text.
 ///
 /// The design must be flat: one live module (the top) whose instances are library cells. The
 /// output has `VERSION`, `DIVIDERCHAR "/"`, `BUSBITCHARS "[]"`, `DESIGN`, `UNITS`, `DIEAREA`,
-/// the live rows in ID order, one `TRACKS` per track row, then `COMPONENTS`, `PINS`, `NETS`
-/// (in net ID order), `BLOCKAGES`, `REGIONS` and `GROUPS`. Coordinates are in the library
-/// database units. A section with no entries is left out. A region with no `TYPE` is the
-/// inclusive region.
+/// then in the order of the reference (p540) the live rows in ID order, one `TRACKS` per
+/// track row, `REGIONS`, `COMPONENTS`, `PINS`, `BLOCKAGES`, `NETS` (in net ID order) and
+/// `GROUPS`. Coordinates are in the library database units. A section with no entries is left
+/// out. A region with no `TYPE` is the inclusive region.
 ///
 /// The round trip is: for a design that the loader built in build mode, writing it as 5.8,
 /// reading the text and loading it in build mode gives a design that is `content_eq` to the
 /// original. This holds for 6.0 too when every placed I/O pin has orientation `N` and a shape
-/// that starts at (0, 0); DEF 6.0 gives a placed pin by its absolute shape and has no point or
-/// orientation, so the reader places such a pin at the lower left corner of its shape with
-/// orientation `N`, and the other pins keep their absolute shape but not the split into point,
-/// orientation and relative shape. Not written, because DEF cannot say it: the placement
-/// data of an unplaced instance or pin, a one-site row whose step is not the site width, the
-/// bus declarations of the design, a constant net without connections.
+/// that starts at (0, 0), and every unplaced I/O pin has no shape. DEF 6.0 gives a pin by its
+/// absolute shape and has no point or orientation, so the reader places a pin at the lower
+/// left corner of its shape with orientation `N`; another pin keeps its absolute shape but not
+/// the split into point, orientation and relative shape.
+///
+/// What the text does not carry is reported as folded notes in [`Written::notes`], each code
+/// with a count: a constant net without connections (`DEF0211`), bus declarations
+/// (`DEF0212`), the location of an unplaced instance (`DEF0213`) or I/O pin (`DEF0214`) when it
+/// is not (0, 0) with orientation `N`, the split of a 6.0 pin (`DEF0215`), the shape of an
+/// unplaced pin in 6.0 (`DEF0216`) and the step of a one-site row when it is not the site
+/// width (`DEF0217`).
 ///
 /// What DEF 6.0 changes for the statements written here (6.0 What's New, "DEF Syntax
 /// Changes" and "Obsolete DEF Syntax"): a pin's `LAYER` shape is absolute and its status
@@ -174,9 +247,11 @@ struct Writer<'a> {
 ///
 /// The first problem found, as a diagnostic: `DEF0204` for DEF 5.7, `DEF0201` for a design
 /// that is not flat, `DEF0202` for a design without a die area, `DEF0203` for a name that
-/// cannot be written, `DEF0205` for a pin or port on a constant net and `DEF0206` for content
-/// DEF cannot express.
-pub fn write(d: &Design, version: Version) -> Result<String, Diagnostic> {
+/// cannot be written, `DEF0205` for a pin or port on a constant net, `DEF0206` for content
+/// DEF cannot express, `DEF0207` for a design without a top module or library set, `DEF0208`
+/// for two objects of one kind with one name, `DEF0209` for route segments or several I/O pins
+/// on a port and `DEF0210` for tables that disagree.
+pub fn write(d: &Design, version: Version) -> Result<Written, Diagnostic> {
     if version == Version::V5_7 {
         return fail(
             DEF0204,
@@ -184,31 +259,46 @@ pub fn write(d: &Design, version: Version) -> Result<String, Diagnostic> {
         );
     }
     let Some(top) = d.top else {
-        return fail(DEF0206, "the design has no top module");
+        return fail(DEF0207, "the design has no top module");
     };
-    check_flat(d, top)?;
+    let cells = check_flat(d, top)?;
     let Some(libs) = d.libs.as_deref() else {
-        return fail(DEF0206, "the design has no library set");
+        return fail(DEF0207, "the design has no library set");
     };
+    let dbu = libs.dbu_per_micron();
+    if dbu == 0 {
+        return fail(
+            DEF0207,
+            "the library set has 0 database units per micron, so there is no unit to write",
+        );
+    }
     let Some(die) = d.die else {
         return fail(DEF0202, "the design has no die area");
     };
     let segs = (0..d.segs.len()).filter(|&i| *d.segs.alive.get(i)).count();
     if segs > 0 {
         return fail(
-            DEF0206,
+            DEF0209,
             format!("the design has {segs} route segments, which the DEF writer does not write"),
         );
     }
-    let w = Writer {
+    let mut w = Writer {
         d,
         libs,
         six: version == Version::V6_0,
         top,
+        notes: Notes::default(),
     };
+    let buses = (0..d.buses.len())
+        .filter(|&i| *d.buses.alive.get(i))
+        .count();
+    w.notes.add(
+        DEF0212,
+        buses as u64,
+        "bus declarations are not written, the bits are written as `name[bit]`",
+    );
     let mut out = String::new();
-    let dbu = libs.dbu_per_micron();
-    let design = escape(d.name(*d.modules.name.get(top.raw())), "design", false)?;
+    let design = escape(d.name(*d.modules.name.get(top.raw())), "design", Pos::Plain)?;
     let _ = write!(
         out,
         "VERSION {} ;\nDIVIDERCHAR \"/\" ;\nBUSBITCHARS \"[]\" ;\nDESIGN {design} ;\nUNITS DISTANCE MICRONS {dbu} ;\n\nDIEAREA {} ;\n",
@@ -218,11 +308,11 @@ pub fn write(d: &Design, version: Version) -> Result<String, Diagnostic> {
     let sections = [
         w.rows()?,
         w.tracks()?,
-        Writer::section("COMPONENTS", w.components()?),
-        Writer::section("PINS", w.pins()?),
-        Writer::section("NETS", w.nets()?),
-        Writer::section("BLOCKAGES", w.blockages()?),
         Writer::section("REGIONS", w.regions()?),
+        Writer::section("COMPONENTS", w.components(&cells)?),
+        Writer::section("PINS", w.pins()?),
+        Writer::section("BLOCKAGES", w.blockages()?),
+        Writer::section("NETS", w.nets()?),
         Writer::section("GROUPS", w.groups()?),
     ];
     for s in sections.iter().filter(|s| !s.is_empty()) {
@@ -230,10 +320,14 @@ pub fn write(d: &Design, version: Version) -> Result<String, Diagnostic> {
         out.push_str(s);
     }
     out.push_str("\nEND DESIGN\n");
-    Ok(out)
+    Ok(Written {
+        text: out,
+        notes: w.notes.finish(),
+    })
 }
 
-fn check_flat(d: &Design, top: ModuleId) -> R<()> {
+/// Checks that the design is flat; returns the live instances with their cells, in ID order.
+fn check_flat(d: &Design, top: ModuleId) -> R<Vec<(u32, LibCellId)>> {
     for i in 0..d.modules.len() {
         if *d.modules.alive.get(i) && i != top.raw() {
             return fail(
@@ -245,22 +339,24 @@ fn check_flat(d: &Design, top: ModuleId) -> R<()> {
             );
         }
     }
+    let mut cells = Vec::new();
     for i in (0..d.insts.len()).filter(|&i| *d.insts.alive.get(i)) {
         let name = d.name(*d.insts.name.get(i));
-        if matches!(d.insts.master.get(i), MasterRef::Module(_)) {
+        let MasterRef::LibCell(cell) = *d.insts.master.get(i) else {
             return fail(
                 DEF0201,
                 format!("instance `{name}` is an instance of a module"),
             );
-        }
+        };
         if *d.insts.parent.get(i) != top {
             return fail(
                 DEF0201,
                 format!("instance `{name}` is not in the top module"),
             );
         }
+        cells.push((i, cell));
     }
-    Ok(())
+    Ok(cells)
 }
 
 impl Writer<'_> {
@@ -278,44 +374,47 @@ impl Writer<'_> {
         s
     }
 
-    fn layer_name(&self, raw: u32, what: &str) -> R<String> {
+    fn layer_name(&self, raw: u32, what: &str, pos: Pos) -> R<String> {
         match self.libs.layers().get(raw as usize) {
-            Some(l) => escape(&l.name, "layer", false),
+            Some(l) => escape(&l.name, "layer", pos),
             None => fail(
-                DEF0206,
+                DEF0210,
                 format!("{what} is on layer {raw}, which the library set lacks"),
             ),
         }
     }
 
-    fn rows(&self) -> R<String> {
-        let t = &self.d.rows;
+    fn rows(&mut self) -> R<String> {
+        let d = self.d;
+        let t = &d.rows;
         let mut names = Once::new();
         let mut out = String::new();
         for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
-            let raw = self.d.name(*t.name.get(i));
+            let raw = d.name(*t.name.get(i));
             names.add("row", raw)?;
-            let name = escape(raw, "row", false)?;
-            let site_raw = self.d.name(*t.site.get(i));
-            let site = escape(site_raw, "site", false)?;
+            let name = escape(raw, "row", Pos::Plain)?;
+            let site_raw = d.name(*t.site.get(i));
+            let site = escape(site_raw, "site", Pos::Plain)?;
+            let Some(site_id) = self.libs.site(site_raw) else {
+                return fail(
+                    DEF0210,
+                    format!("row `{raw}` has the site `{site_raw}`, which the library set lacks"),
+                );
+            };
             let (n, step) = (*t.count.get(i), *t.step.get(i));
             let tail = if n == 0 {
-                return fail(DEF0206, format!("row `{raw}` has no sites"));
+                return fail(DEF0210, format!("row `{raw}` has no sites"));
             } else if n == 1 {
-                // The loader gives a one-site row the site width as its step.
-                if let Some(s) = self.libs.site(site_raw)
-                    && step
-                        != (Point {
-                            x: self.libs.sites()[s.index()].size.x,
-                            y: 0,
-                        })
-                {
-                    return fail(
-                        DEF0206,
-                        format!("row `{raw}` has one site and a step other than the site width"),
+                // The reader gives a one-site row the site width as its step.
+                let width = self.libs.sites()[site_id.index()].size.x;
+                if step != (Point { x: width, y: 0 }) {
+                    self.notes.add(
+                        DEF0217,
+                        1,
+                        "the step of a one-site row is replaced by the site width",
                     );
                 }
-                format!("DO 1 BY 1 STEP {} {}", step.x, step.y)
+                format!("DO 1 BY 1 STEP {width} 0")
             } else if step.y == 0 && step.x != 0 {
                 format!("DO {n} BY 1 STEP {} 0", step.x)
             } else if step.x == 0 && step.y != 0 {
@@ -344,13 +443,13 @@ impl Writer<'_> {
         for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
             let n = *t.count.get(i);
             if n == 0 {
-                return fail(DEF0206, "a track row has no tracks");
+                return fail(DEF0210, "a track row has no tracks");
             }
             let dir = match t.dir.get(i) {
                 TrackDir::X => "X",
                 TrackDir::Y => "Y",
             };
-            let layer = self.layer_name(t.layer.get(i).raw(), "a track row")?;
+            let layer = self.layer_name(t.layer.get(i).raw(), "a track row", Pos::TrackLayer)?;
             let _ = writeln!(
                 out,
                 "TRACKS {dir} {} DO {n} STEP {} LAYER {layer} ;",
@@ -361,34 +460,37 @@ impl Writer<'_> {
         Ok(out)
     }
 
-    fn placement(status: PlaceStatus, at: Point, o: Orient) -> String {
-        match status {
-            PlaceStatus::Unplaced => "+ UNPLACED".to_owned(),
-            PlaceStatus::Placed => format!("+ PLACED {} {}", corner(at), orient(o)),
-            PlaceStatus::Fixed => format!("+ FIXED {} {}", corner(at), orient(o)),
-        }
-    }
-
     fn inst_name(&self, i: u32) -> &str {
         self.d.name(*self.d.insts.name.get(i))
     }
 
-    fn components(&self) -> R<Vec<String>> {
+    fn components(&mut self, cells: &[(u32, LibCellId)]) -> R<Vec<String>> {
         let t = &self.d.insts;
         let mut names = Once::new();
         let mut out = Vec::new();
-        for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
+        for &(i, cell) in cells {
             names.add("component", self.inst_name(i))?;
-            let name = escape(self.inst_name(i), "component", false)?;
-            let MasterRef::LibCell(cell) = t.master.get(i) else {
-                return fail(DEF0201, "an instance is not a library cell");
-            };
-            let master = escape(&self.libs.master(*cell).name, "master", false)?;
+            let name = escape(self.inst_name(i), "component", Pos::Comp)?;
+            let master = escape(&self.libs.master(cell).name, "master", Pos::Plain)?;
             let at = Point {
                 x: *t.x.get(i),
                 y: *t.y.get(i),
             };
-            let place = Self::placement(*t.status.get(i), at, *t.orient.get(i));
+            let o = *t.orient.get(i);
+            let place = match *t.status.get(i) {
+                PlaceStatus::Unplaced => {
+                    if (at, o) != HOME {
+                        self.notes.add(
+                            DEF0213,
+                            1,
+                            "the location and orientation of an unplaced instance are not written",
+                        );
+                    }
+                    "+ UNPLACED".to_owned()
+                }
+                PlaceStatus::Placed => format!("+ PLACED {} {}", corner(at), orient(o)),
+                PlaceStatus::Fixed => format!("+ FIXED {} {}", corner(at), orient(o)),
+            };
             out.push(format!(" - {name} {master} {place} ;"));
         }
         Ok(out)
@@ -405,22 +507,38 @@ impl Writer<'_> {
 
     fn net_name(&self, n: NetId) -> R<String> {
         let t = &self.d.nets;
-        bit_name(self.d.name(*t.name.get(n.raw())), t.bit_of(n), "net")
+        bit_name(
+            self.d.name(*t.name.get(n.raw())),
+            t.bit_of(n),
+            "net",
+            Pos::Net,
+        )
     }
 
-    fn pins(&self) -> R<Vec<String>> {
+    fn pins(&mut self) -> R<Vec<String>> {
         let mut names = Once::new();
         let mut out = Vec::new();
         for port in self.top_ports() {
             let t = &self.d.ports;
-            let pname = bit_name(self.d.name(*t.name.get(port.raw())), t.bit_of(port), "port")?;
+            let pname = bit_name(
+                self.d.name(*t.name.get(port.raw())),
+                t.bit_of(port),
+                "port",
+                Pos::Plain,
+            )?;
             names.add("port", &pname)?;
-            let Some(net) = t.net_of(port).filter(|n| self.d.nets.is_alive(*n)) else {
+            let Some(net) = t.net_of(port) else {
                 return fail(
                     DEF0206,
                     format!("port `{pname}` has no net, which DEF needs"),
                 );
             };
+            if !self.d.nets.is_alive(net) {
+                return fail(
+                    DEF0210,
+                    format!("port `{pname}` is on a net that is not live"),
+                );
+            }
             if self.d.nets.constant_of(net).is_some() {
                 return fail(
                     DEF0205,
@@ -436,7 +554,7 @@ impl Writer<'_> {
             let ios = self.d.io_pins_of(port);
             if ios.len() > 1 {
                 return fail(
-                    DEF0206,
+                    DEF0209,
                     format!("port `{pname}` has {} I/O pins, DEF has one", ios.len()),
                 );
             }
@@ -450,7 +568,7 @@ impl Writer<'_> {
     }
 
     /// The `LAYER` and status of an I/O pin.
-    fn io_pin(&self, io: IoPinId, pname: &str) -> R<String> {
+    fn io_pin(&mut self, io: IoPinId, pname: &str) -> R<String> {
         let table = &self.d.io_pins;
         let row = io.raw();
         let (status, at, orientation, shape) = (
@@ -461,18 +579,24 @@ impl Writer<'_> {
         );
         let layer = table.layer_of(io);
         let mut out = String::new();
-        if !self.six || status == PlaceStatus::Unplaced {
-            if let Some(l) = layer {
-                let name = self.layer_name(l.raw(), "an I/O pin")?;
-                let _ = write!(out, " + LAYER {name} {}", rect_text(shape));
+        if status == PlaceStatus::Unplaced {
+            if (at, orientation) != HOME {
+                self.notes.add(
+                    DEF0214,
+                    1,
+                    "the location and orientation of an unplaced I/O pin are not written",
+                );
             }
-            match status {
-                PlaceStatus::Unplaced => {}
-                PlaceStatus::Placed => {
-                    let _ = write!(out, " + PLACED {} {}", corner(at), orient(orientation));
-                }
-                PlaceStatus::Fixed => {
-                    let _ = write!(out, " + FIXED {} {}", corner(at), orient(orientation));
+            if let Some(l) = layer {
+                if self.six {
+                    self.notes.add(
+                        DEF0216,
+                        1,
+                        "the shape of an unplaced I/O pin is not written in DEF 6.0",
+                    );
+                } else {
+                    let name = self.layer_name(l.raw(), "an I/O pin", Pos::Plain)?;
+                    let _ = write!(out, " + LAYER {name} {}", rect_text(shape));
                 }
             }
             return Ok(out);
@@ -481,10 +605,33 @@ impl Writer<'_> {
             return fail(
                 DEF0206,
                 format!(
-                    "pin `{pname}` is placed and has no layer shape; DEF 6.0 places a pin by its shape"
+                    "pin `{pname}` is placed and has no layer shape; DEF gives the location of a pin with its shape (LEF/DEF 5.8 p591)"
                 ),
             );
         };
+        let name = self.layer_name(l.raw(), "an I/O pin", Pos::Plain)?;
+        let word = if status == PlaceStatus::Fixed {
+            "FIXED"
+        } else {
+            "PLACED"
+        };
+        if !self.six {
+            let _ = write!(
+                out,
+                " + LAYER {name} {} + {word} {} {}",
+                rect_text(shape),
+                corner(at),
+                orient(orientation)
+            );
+            return Ok(out);
+        }
+        if orientation != Orient::N || shape.lo != HOME.0 {
+            self.notes.add(
+                DEF0215,
+                1,
+                "a DEF 6.0 pin keeps the absolute shape only, not the point, the orientation and the relative shape",
+            );
+        }
         let abs = rotate(shape, orientation).and_then(|r| {
             let add = |lhs: i32, rhs: i32| lhs.checked_add(rhs);
             Some(Rect {
@@ -504,17 +651,11 @@ impl Writer<'_> {
                 format!("the shape of pin `{pname}` does not fit 32 bits"),
             );
         };
-        let name = self.layer_name(l.raw(), "an I/O pin")?;
-        let word = if status == PlaceStatus::Fixed {
-            "FIXED"
-        } else {
-            "PLACED"
-        };
         let _ = write!(out, " + LAYER {name} {} + {word}", rect_text(abs));
         Ok(out)
     }
 
-    fn nets(&self) -> R<Vec<String>> {
+    fn nets(&mut self) -> R<Vec<String>> {
         let d = self.d;
         let pins = d.net_pins();
         let mut ports: Vec<Vec<PortId>> = vec![Vec::new(); d.nets.len() as usize];
@@ -530,6 +671,11 @@ impl Writer<'_> {
             let conns = pins.row(n as usize);
             if d.nets.constant_of(id).is_some() {
                 if conns.is_empty() && ports[n as usize].is_empty() {
+                    self.notes.add(
+                        DEF0211,
+                        1,
+                        "a constant net without connections is not written",
+                    );
                     continue;
                 }
                 return fail(
@@ -545,8 +691,8 @@ impl Writer<'_> {
             let mut line = format!(" - {name}");
             for p in conns {
                 let inst = d.pins.inst.get(p.raw()).raw();
-                let comp = escape(self.inst_name(inst), "component", false)?;
-                let pin = escape(d.name(*d.pins.port.get(p.raw())), "pin", false)?;
+                let comp = escape(self.inst_name(inst), "component", Pos::Comp)?;
+                let pin = escape(d.name(*d.pins.port.get(p.raw())), "pin", Pos::Plain)?;
                 let _ = write!(line, " ( {comp} {pin} )");
             }
             for p in &ports[n as usize] {
@@ -554,6 +700,7 @@ impl Writer<'_> {
                     d.name(*d.ports.name.get(p.raw())),
                     d.ports.bit_of(*p),
                     "port",
+                    Pos::Plain,
                 )?;
                 let _ = write!(line, " ( PIN {pn} )");
             }
@@ -573,13 +720,16 @@ impl Writer<'_> {
             let layer = t.layer_of(id);
             let head = match (kind, layer) {
                 (BlockageKind::Routing, Some(l)) => {
-                    format!("LAYER {}", self.layer_name(l.raw(), "a blockage")?)
+                    format!(
+                        "LAYER {}",
+                        self.layer_name(l.raw(), "a blockage", Pos::BlockLayer)?
+                    )
                 }
                 (BlockageKind::Routing, None) => {
-                    return fail(DEF0206, "a routing blockage has no layer");
+                    return fail(DEF0210, "a routing blockage has no layer");
                 }
                 (_, Some(_)) => {
-                    return fail(DEF0206, "a placement blockage has a layer");
+                    return fail(DEF0210, "a placement blockage has a layer");
                 }
                 (BlockageKind::Placement, None) => "PLACEMENT".to_owned(),
                 (BlockageKind::PlacementSoft, None) if self.six => {
@@ -589,7 +739,7 @@ impl Writer<'_> {
                 (BlockageKind::PlacementPartial, None) => {
                     if !(0.0..=100.0).contains(&density) {
                         return fail(
-                            DEF0206,
+                            DEF0210,
                             format!(
                                 "a partial blockage has the density {density}, not in 0 to 100"
                             ),
@@ -599,7 +749,7 @@ impl Writer<'_> {
                 }
             };
             if kind != BlockageKind::PlacementPartial && density != 0.0 {
-                return fail(DEF0206, "a blockage that is not partial has a density");
+                return fail(DEF0210, "a blockage that is not partial has a density");
             }
             out.push(format!(" - {head} RECT {} ;", rect_text(*t.rect.get(i))));
         }
@@ -620,7 +770,7 @@ impl Writer<'_> {
         for i in (0..d.regions.len()).filter(|&i| d.regions.is_alive(RegionId::new(i))) {
             let raw = d.name(*d.regions.name.get(i));
             names.add("region", raw)?;
-            let name = escape(raw, "region", false)?;
+            let name = escape(raw, "region", Pos::Plain)?;
             let kind = match d.regions.kind.get(i) {
                 RegionKind::Fence => " + TYPE FENCE",
                 RegionKind::Guide => " + TYPE GUIDE",
@@ -651,9 +801,9 @@ impl Writer<'_> {
             if let Some(g) = d.insts.group_of(inst) {
                 if g.index() >= members.len() || !*d.groups.alive.get(g.raw()) {
                     return fail(
-                        DEF0206,
+                        DEF0210,
                         format!(
-                            "instance `{}` is in a group that does not exist",
+                            "instance `{}` is in a group that is not live",
                             self.inst_name(i)
                         ),
                     );
@@ -666,10 +816,10 @@ impl Writer<'_> {
         for i in (0..d.groups.len()).filter(|&i| *d.groups.alive.get(i)) {
             let raw = d.name(*d.groups.name.get(i));
             names.add("group", raw)?;
-            let name = escape(raw, "group", false)?;
+            let name = escape(raw, "group", Pos::Plain)?;
             let mut list = Vec::new();
             for m in &members[i as usize] {
-                list.push(escape(self.inst_name(m.raw()), "component", true)?);
+                list.push(escape(self.inst_name(m.raw()), "component", Pos::Member)?);
             }
             let mut line = format!(" - {name}");
             if !list.is_empty() {
@@ -682,11 +832,11 @@ impl Writer<'_> {
             if let Some(r) = d.groups.region_of(GroupId::new(i)) {
                 if !d.regions.is_alive(r) {
                     return fail(
-                        DEF0206,
-                        format!("group `{raw}` names a region that does not exist"),
+                        DEF0210,
+                        format!("group `{raw}` names a region that is not live"),
                     );
                 }
-                let rn = escape(d.name(*d.regions.name.get(r.raw())), "region", false)?;
+                let rn = escape(d.name(*d.regions.name.get(r.raw())), "region", Pos::Plain)?;
                 let _ = write!(line, " + REGION {rn}");
             }
             line.push_str(" ;");
@@ -701,12 +851,11 @@ mod tests {
     use std::collections::BTreeSet;
 
     use proptest::prelude::*;
-    use sc_api::diag::{Code, Diagnostic};
-    use sc_core::geom::{Orient, Point, Rect};
-    use sc_db::{BlockageKind, Db, Design, MasterRef, PlaceStatus, PortDir, RegionKind};
+    use sc_core::id::{InstId, IoPinId, NetId, PortId};
+    use sc_db::{BusKind, Db, PlaceStatus, RegionKind};
 
     use super::*;
-    use crate::codes::{DEF0008, DEF0201, DEF0202, DEF0203, DEF0204, DEF0205, DEF0206};
+    use crate::codes::{DEF0008, DEF0013};
     use crate::def::load::tests::{HEAD, db_with_libs, opts, parse};
     use crate::def::{WRITTEN, load, read};
 
@@ -776,6 +925,21 @@ END GROUPS
 END DESIGN
 ";
 
+    /// `RICH` with pins that DEF 6.0 keeps exactly: placed pins are upright with a shape that
+    /// starts at the origin, and unplaced pins have no shape.
+    fn upright() -> String {
+        let a = RICH.find("PINS 5 ;").unwrap();
+        let b = RICH.find("END PINS\n").unwrap();
+        let pins = "PINS 5 ;
+ - a + NET n1 + DIRECTION INPUT + LAYER M2 ( 0 0 ) ( 50 100 ) + PLACED ( 500 0 ) N ;
+ - y + NET n2 + DIRECTION OUTPUT + LAYER M2 ( 0 0 ) ( 100 100 ) + FIXED ( 900 9900 ) N ;
+ - b[0] + NET d[0] + DIRECTION INOUT + LAYER M1 ( 0 0 ) ( 60 60 ) + FIXED ( 100 100 ) N ;
+ - c + NET n3 + DIRECTION INPUT ;
+ - e + NET n4 + DIRECTION INOUT ;
+";
+        format!("{}{pins}{}", &RICH[..a], &RICH[b..])
+    }
+
     fn build(src: &str) -> Db {
         let mut db = db_with_libs();
         let mut txn = db.begin();
@@ -788,27 +952,43 @@ END DESIGN
         db.snapshot().design
     }
 
-    fn written(db: &Db, v: Version) -> String {
+    fn output(db: &Db, v: Version) -> Written {
         write(&design(db), v).unwrap_or_else(|d| panic!("{d:#?}"))
+    }
+
+    fn written(db: &Db, v: Version) -> String {
+        output(db, v).text
     }
 
     fn error(db: &Db, v: Version) -> Diagnostic {
         write(&design(db), v).expect_err("expected an error")
     }
 
-    /// Writes, reads and loads; returns the text and the new database.
+    fn note_codes(db: &Db, v: Version) -> Vec<String> {
+        output(db, v)
+            .notes
+            .iter()
+            .map(|n| n.code.as_str().to_owned())
+            .collect()
+    }
+
+    /// Writes, reads and loads; returns the text and the new database. The read and the load
+    /// give no note but the one for a region without `TYPE`.
     fn round(db: &Db, v: Version) -> (String, Db) {
         let text = written(db, v);
-        let (def, diags) =
+        let (def, mut diags) =
             read::read(text.as_bytes(), "w.def").unwrap_or_else(|d| panic!("{d:#?}\n{text}"));
+        let mut db2 = db_with_libs();
+        let mut txn = db2.begin();
+        let (_, more) = load(&def, opts(), &mut txn).unwrap_or_else(|d| panic!("{d:#?}\n{text}"));
+        let _ = txn.commit("def");
+        diags.extend(more);
         assert!(
             diags.iter().all(|d| d.code != DEF0008),
             "{diags:#?}\n{text}"
         );
-        let mut db2 = db_with_libs();
-        let mut txn = db2.begin();
-        load(&def, opts(), &mut txn).unwrap_or_else(|d| panic!("{d:#?}\n{text}"));
-        let _ = txn.commit("def");
+        let unexpected: Vec<_> = diags.iter().filter(|d| d.code != DEF0013).collect();
+        assert!(unexpected.is_empty(), "{unexpected:#?}\n{text}");
         (text, db2)
     }
 
@@ -827,6 +1007,25 @@ END DESIGN
     }
 
     #[test]
+    fn sections_follow_the_reference_order() {
+        let text = written(&build(RICH), Version::V5_8);
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s}\n{text}"));
+        let order = [
+            "DIEAREA",
+            "ROW ",
+            "TRACKS",
+            "REGIONS",
+            "COMPONENTS",
+            "PINS",
+            "BLOCKAGES",
+            "NETS",
+            "GROUPS",
+        ];
+        let places: Vec<usize> = order.iter().map(|s| at(s)).collect();
+        assert!(places.windows(2).all(|w| w[0] < w[1]), "{places:?}");
+    }
+
+    #[test]
     fn round_trip_physical() {
         let db = build(RICH);
         let (text, db2) = round(&db, Version::V5_8);
@@ -839,6 +1038,7 @@ END DESIGN
         assert_eq!(d.regions.len(), 3);
         assert_eq!(d.groups.len(), 4);
         assert_eq!(d.io_pins.len(), 5);
+        assert_eq!(output(&db, Version::V5_8).notes.len(), 0);
     }
 
     #[test]
@@ -852,9 +1052,8 @@ END DESIGN
         let d = design(&db2);
         let names: BTreeSet<String> = (0..d.nets.len())
             .map(|i| {
-                let id = sc_core::id::NetId::new(i);
                 let n = db2.name(*d.nets.name.get(i)).to_owned();
-                match d.nets.bit_of(id) {
+                match d.nets.bit_of(NetId::new(i)) {
                     Some(b) => format!("{n}[{b}]"),
                     None => n,
                 }
@@ -871,16 +1070,69 @@ END DESIGN
         let mut db = build(RICH);
         let top = design(&db).top.unwrap();
         let mut txn = db.begin();
-        for n in ["#hash", "-", "a*b", "back\\slash", "\"q"] {
+        for n in [
+            "#hash",
+            "-",
+            "+",
+            "(",
+            "a*b",
+            "back\\slash",
+            "\"q",
+            "MUSTJOIN",
+            "PIN",
+            "p%c",
+        ] {
             txn.add_net(n, top).unwrap();
         }
+        // A component named like the keyword of a connection.
+        let buf = txn.design().libs.as_ref().unwrap().cell("BUF").unwrap();
+        let inst = txn.add_inst("PIN", top, MasterRef::LibCell(buf)).unwrap();
+        let net = txn.add_net("on_pin", top).unwrap();
+        let a = txn.add_pin(inst, "A").unwrap();
+        txn.add_pin(inst, "Y").unwrap();
+        txn.connect(a, Some(net)).unwrap();
+        let g = txn.add_group("gp", None).unwrap();
+        txn.set_inst_group(inst, Some(g)).unwrap();
+        let star = txn.add_inst("s%r", top, MasterRef::LibCell(buf)).unwrap();
+        txn.add_pin(star, "A").unwrap();
+        txn.add_pin(star, "Y").unwrap();
+        txn.set_inst_group(star, Some(g)).unwrap();
         let _ = txn.commit("names");
-        let (text, db2) = round(&db, Version::V5_8);
-        assert!(text.contains("\\#hash"), "{text}");
-        assert!(text.contains("- \\- ;"), "{text}");
-        assert!(text.contains("a\\*b"), "{text}");
-        assert!(text.contains("back\\\\slash"), "{text}");
-        assert_same(&db, &db2, &text);
+        for v in [Version::V5_8, Version::V6_0] {
+            let (text, db2) = round(&db, v);
+            assert!(text.contains("\\#hash"), "{text}");
+            assert!(text.contains("- \\- ;"), "{text}");
+            assert!(text.contains("- \\+ ;"), "{text}");
+            assert!(text.contains("- \\( ;"), "{text}");
+            assert!(text.contains("a\\*b"), "{text}");
+            assert!(text.contains("back\\\\slash"), "{text}");
+            assert!(text.contains("- \\MUSTJOIN ;"), "{text}");
+            assert!(text.contains("( \\PIN A )"), "{text}");
+            assert!(text.contains(" PIN s\\%r ;"), "{text}");
+            if v == Version::V5_8 {
+                assert_same(&db, &db2, &text);
+            }
+        }
+    }
+
+    #[test]
+    fn keywords_in_layer_lists_are_escaped() {
+        assert_eq!(escape("DO", "layer", Pos::TrackLayer).unwrap(), "\\DO");
+        assert_eq!(escape("DO", "layer", Pos::BlockLayer).unwrap(), "DO");
+        assert_eq!(escape("RECT", "layer", Pos::BlockLayer).unwrap(), "\\RECT");
+        assert_eq!(escape("a/b", "net", Pos::Net).unwrap(), "a/b");
+        // The reader takes the escaped words as names.
+        let src = format!(
+            "{HEAD}TRACKS X 0 DO 5 STEP 10 LAYER \\DO M2 ;\nBLOCKAGES 1 ;\n - LAYER \\RECT RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\nEND DESIGN\n"
+        );
+        let (def, _) = read::read(src.as_bytes(), "t.def").unwrap();
+        let layers: Vec<_> = def.tracks[0]
+            .layers
+            .iter()
+            .map(|l| l.value.as_str())
+            .collect();
+        assert_eq!(layers, ["DO", "M2"]);
+        assert_eq!(def.blockages[0].layer.as_ref().unwrap().value, "RECT");
     }
 
     #[test]
@@ -895,10 +1147,13 @@ END DESIGN
         );
         assert!(text.contains("+ COMPONENTS u1 u2"), "{text}");
         assert!(text.contains("+ SOFT 100"), "{text}");
+        // The unplaced pin `e` has no shape in the text (6.0 shapes are absolute).
+        assert!(text.contains(" - e + NET n4 + DIRECTION INOUT ;"), "{text}");
+        assert_eq!(note_codes(&db, Version::V6_0), ["DEF0215", "DEF0216"]);
         // The absolute shape of every placed pin is kept.
         let (a, b) = (design(&db), design(&db2));
         for i in 0..a.io_pins.len() {
-            let id = sc_core::id::IoPinId::new(i);
+            let id = IoPinId::new(i);
             if *a.io_pins.status.get(i) == PlaceStatus::Unplaced {
                 continue;
             }
@@ -916,15 +1171,11 @@ END DESIGN
     }
 
     #[test]
-    fn six_oh_pin_round_trip_is_exact_for_upright_shapes() {
-        // A pin whose shape starts at the origin and has orientation N keeps its
-        // placement point and its shape in DEF 6.0.
-        let src = format!(
-            "{HEAD}DIEAREA ( 0 0 ) ( 20000 10000 ) ;\nROW r0 core 0 0 N DO 10 BY 1 STEP 230 0 ;\nPINS 2 ;\n - a + NET n + DIRECTION INPUT + LAYER M2 ( 0 0 ) ( 50 100 ) + FIXED ( 500 40 ) N ;\n - b + NET n + DIRECTION INPUT + LAYER M2 ( 0 0 ) ( 50 100 ) ;\nEND PINS\nEND DESIGN\n"
-        );
-        let db = build(&src);
+    fn six_oh_round_trip_is_exact_for_upright_pins() {
+        let db = build(&upright());
         let (text, db2) = round(&db, Version::V6_0);
         assert_same(&db, &db2, &text);
+        assert_eq!(output(&db, Version::V6_0).notes.len(), 0);
     }
 
     #[test]
@@ -950,42 +1201,43 @@ END DESIGN
     #[test]
     fn rejects_hierarchy() {
         let mut db = build(RICH);
-        let top = design(&db).top.unwrap();
         let mut txn = db.begin();
-        let sub = txn.add_module("sub");
+        txn.add_module("sub");
         let _ = txn.commit("sub");
-        let e = error(&db, Version::V5_8);
-        assert_eq!(e.code, DEF0201, "{e:?}");
+        assert_eq!(error(&db, Version::V5_8).code, DEF0201);
         // An instance of a module is not flat either, even when the module is the top.
         let mut db = build(RICH);
+        let top = design(&db).top.unwrap();
         let mut txn = db.begin();
         txn.add_inst("h", top, MasterRef::Module(top)).unwrap();
         let _ = txn.commit("h");
         assert_eq!(error(&db, Version::V5_8).code, DEF0201);
-        let _ = sub;
+    }
+
+    fn net_named(db: &Db, name: &str) -> NetId {
+        let d = design(db);
+        (0..d.nets.len())
+            .find(|&i| db.name(*d.nets.name.get(i)) == name)
+            .map(NetId::new)
+            .unwrap()
     }
 
     #[test]
     fn constant_net_pins_rejected() {
         let mut db = build(RICH);
-        let d = design(&db);
-        let n3 = (0..d.nets.len())
-            .find(|&i| db.name(*d.nets.name.get(i)) == "n3")
-            .map(sc_core::id::NetId::new)
-            .unwrap();
+        let n3 = net_named(&db, "n3");
         let mut txn = db.begin();
         txn.set_net_constant(n3, Some(true)).unwrap();
         let _ = txn.commit("const");
         // A port is on the net.
-        let e = error(&db, Version::V5_8);
-        assert_eq!(e.code, DEF0205, "{e:?}");
+        assert_eq!(error(&db, Version::V5_8).code, DEF0205);
         // A live instance pin on a constant net.
         let mut db = build(RICH);
         let d = design(&db);
         let top = d.top.unwrap();
         let u4 = (0..d.insts.len())
             .find(|&i| db.name(*d.insts.name.get(i)) == "u4")
-            .map(sc_core::id::InstId::new)
+            .map(InstId::new)
             .unwrap();
         let mut txn = db.begin();
         let c0 = txn.add_const_net(top, false).unwrap();
@@ -996,109 +1248,169 @@ END DESIGN
     }
 
     #[test]
-    fn constant_net_without_connections_is_not_written() {
+    fn notes_report_what_is_not_written() {
         let mut db = build(RICH);
-        let top = design(&db).top.unwrap();
-        let mut txn = db.begin();
-        txn.add_const_net(top, false).unwrap();
-        let _ = txn.commit("const");
-        let text = written(&db, Version::V5_8);
-        assert!(!text.contains("<const0>"), "{text}");
-    }
-
-    #[test]
-    fn other_errors() {
-        let db = build(RICH);
-        assert_eq!(error(&db, Version::V5_7).code, DEF0204);
-        let top = design(&db).top.unwrap();
-        // No die area.
-        let mut d1 = build(RICH);
-        let mut txn = d1.begin();
-        txn.set_die(None).unwrap();
-        let _ = txn.commit("die");
-        assert_eq!(error(&d1, Version::V5_8).code, DEF0202);
-        // A name with white space.
-        let mut d2 = build(RICH);
-        let mut txn = d2.begin();
-        txn.add_net("a b", top).unwrap();
-        let _ = txn.commit("name");
-        assert_eq!(error(&d2, Version::V5_8).code, DEF0203);
-        let mut d3 = build(RICH);
-        let mut txn = d3.begin();
-        txn.add_net("a;b", top).unwrap();
-        let _ = txn.commit("name");
-        assert_eq!(error(&d3, Version::V5_8).code, DEF0203);
-        // A region with no rule has no DEF form.
-        let mut d4 = build(RICH);
-        let mut txn = d4.begin();
-        let r = txn.add_region("plain", RegionKind::Plain);
-        txn.add_region_rect(
-            r,
-            Rect {
-                lo: Point { x: 0, y: 0 },
-                hi: Point { x: 10, y: 10 },
-            },
-        )
-        .unwrap();
-        let _ = txn.commit("region");
-        assert_eq!(error(&d4, Version::V5_8).code, DEF0206);
-        // A second I/O pin on a port.
-        let mut d5 = build(RICH);
-        let mut txn = d5.begin();
-        txn.add_io_pin(sc_core::id::PortId::new(0)).unwrap();
-        let _ = txn.commit("io");
-        assert_eq!(error(&d5, Version::V5_8).code, DEF0206);
-        // A placed pin without a shape has no DEF 6.0 form.
-        let mut d6 = build(RICH);
-        let mut txn = d6.begin();
-        let io = sc_core::id::IoPinId::new(3);
-        txn.place_io_pin(io, Point { x: 10, y: 10 }, Orient::N, PlaceStatus::Placed)
+        let d = design(&db);
+        let top = d.top.unwrap();
+        let u4 = (0..d.insts.len())
+            .find(|&i| db.name(*d.insts.name.get(i)) == "u4")
+            .map(InstId::new)
             .unwrap();
-        let _ = txn.commit("place");
-        assert_eq!(error(&d6, Version::V6_0).code, DEF0206);
-        let _ = written(&d6, Version::V5_8);
-        // A route segment is not written.
-        let mut d7 = build(RICH);
-        let mut txn = d7.begin();
-        let m1 = d7_layer(&txn);
-        txn.add_seg(
-            sc_core::id::NetId::new(0),
-            m1,
-            Point { x: 0, y: 0 },
-            Point { x: 100, y: 0 },
-            10,
+        let mut txn = db.begin();
+        // A constant net without connections.
+        txn.add_const_net(top, false).unwrap();
+        // A bus declaration.
+        txn.add_bus(top, "d", 1, 0, BusKind::Net).unwrap();
+        // The location of an unplaced instance and of an unplaced pin.
+        txn.place(u4, Point { x: 5, y: 5 }, Orient::S, PlaceStatus::Unplaced)
+            .unwrap();
+        txn.place_io_pin(
+            IoPinId::new(3),
+            Point { x: 7, y: 7 },
+            Orient::E,
+            PlaceStatus::Unplaced,
         )
         .unwrap();
-        let _ = txn.commit("seg");
-        assert_eq!(error(&d7, Version::V5_8).code, DEF0206);
-        // A row whose step is not along the row.
-        let mut d8 = build(RICH);
-        let mut txn = d8.begin();
+        // A one-site row with a step other than the site width.
         txn.add_row(
-            "bad",
+            "one",
             "core",
             Point { x: 0, y: 0 },
             Orient::N,
-            3,
-            Point { x: 10, y: 10 },
+            1,
+            Point { x: 5, y: 0 },
         );
-        let _ = txn.commit("row");
-        assert_eq!(error(&d8, Version::V5_8).code, DEF0206);
+        let _ = txn.commit("notes");
+        let out = output(&db, Version::V5_8);
+        assert!(!out.text.contains("<const0>"), "{}", out.text);
+        assert!(
+            out.text
+                .contains("ROW one core 0 0 N DO 1 BY 1 STEP 460 0 ;")
+        );
+        let codes: Vec<_> = out.notes.iter().map(|n| n.code.as_str()).collect();
+        assert_eq!(
+            codes,
+            ["DEF0211", "DEF0212", "DEF0213", "DEF0214", "DEF0217"]
+        );
+        assert!(out.notes.iter().all(|n| n.payload["count"] == 1));
+        let (text, _) = round(&db, Version::V5_8);
+        assert!(text.contains("ROW one core"));
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one case per error code")]
+    fn errors() {
+        let db = build(RICH);
+        assert_eq!(error(&db, Version::V5_7).code, DEF0204);
+        let top = design(&db).top.unwrap();
+        let edit = |f: &dyn Fn(&mut sc_db::Txn<'_>)| {
+            let mut db = build(RICH);
+            let mut txn = db.begin();
+            f(&mut txn);
+            let _ = txn.commit("edit");
+            db
+        };
+        let code = |db: &Db, v| error(db, v).code;
+        // No top module, no die area.
+        assert_eq!(
+            write(&Design::new(), Version::V5_8).unwrap_err().code,
+            DEF0207
+        );
+        let d = edit(&|t| t.set_die(None).unwrap());
+        assert_eq!(code(&d, Version::V5_8), DEF0202);
+        // Names that cannot be written.
+        for bad in ["a b", "a;b", "a\tb", "caf\u{e9}", ""] {
+            let d = edit(&|t| {
+                t.add_net(bad, top).unwrap();
+            });
+            assert_eq!(code(&d, Version::V5_8), DEF0203, "{bad:?}");
+        }
+        // A region with no rule has no DEF form; a region without a rectangle neither.
+        let d = edit(&|t| {
+            let r = t.add_region("plain", RegionKind::Plain);
+            t.add_region_rect(
+                r,
+                Rect {
+                    lo: Point { x: 0, y: 0 },
+                    hi: Point { x: 10, y: 10 },
+                },
+            )
+            .unwrap();
+        });
+        assert_eq!(code(&d, Version::V5_8), DEF0206);
+        let d = edit(&|t| {
+            t.add_region("empty", RegionKind::Fence);
+        });
+        assert_eq!(code(&d, Version::V5_8), DEF0206);
+        // A second I/O pin on a port.
+        let d = edit(&|t| {
+            t.add_io_pin(PortId::new(0)).unwrap();
+        });
+        assert_eq!(code(&d, Version::V5_8), DEF0209);
+        // A placed pin without a shape has no DEF form, in either version.
+        let d = edit(&|t| {
+            t.place_io_pin(
+                IoPinId::new(3),
+                Point { x: 10, y: 10 },
+                Orient::N,
+                PlaceStatus::Placed,
+            )
+            .unwrap();
+        });
+        assert_eq!(code(&d, Version::V5_8), DEF0206);
+        assert_eq!(code(&d, Version::V6_0), DEF0206);
+        // A route segment is not written.
+        let d = edit(&|t| {
+            let m1 = t.design().libs.as_ref().unwrap().layer("M1").unwrap();
+            t.add_seg(
+                NetId::new(0),
+                m1,
+                Point { x: 0, y: 0 },
+                Point { x: 100, y: 0 },
+                10,
+            )
+            .unwrap();
+        });
+        assert_eq!(code(&d, Version::V5_8), DEF0209);
+        // Rows: a step that is not along the row; a site the library lacks; no sites.
+        let row = |name: &'static str, site: &'static str, n: u32, step: Point| {
+            edit(&move |t| {
+                t.add_row(name, site, Point { x: 0, y: 0 }, Orient::N, n, step);
+            })
+        };
+        assert_eq!(
+            code(
+                &row("bad", "core", 3, Point { x: 10, y: 10 }),
+                Version::V5_8
+            ),
+            DEF0206
+        );
+        assert_eq!(
+            code(
+                &row("bad", "nosite", 3, Point { x: 10, y: 0 }),
+                Version::V5_8
+            ),
+            DEF0210
+        );
+        assert_eq!(
+            code(&row("bad", "core", 0, Point { x: 10, y: 0 }), Version::V5_8),
+            DEF0210
+        );
+        assert_eq!(
+            code(&row("r0", "core", 3, Point { x: 10, y: 0 }), Version::V5_8),
+            DEF0208
+        );
         // Two components of one name.
-        let mut d9 = build(RICH);
-        let mut txn = d9.begin();
-        let lib = d9_cell(&txn);
-        txn.add_inst("u1", top, MasterRef::LibCell(lib)).unwrap();
-        let _ = txn.commit("dup");
-        assert_eq!(error(&d9, Version::V5_8).code, DEF0206);
-    }
-
-    fn d7_layer(txn: &sc_db::Txn<'_>) -> sc_core::id::LayerId {
-        txn.design().libs.as_ref().unwrap().layer("M1").unwrap()
-    }
-
-    fn d9_cell(txn: &sc_db::Txn<'_>) -> sc_core::id::LibCellId {
-        txn.design().libs.as_ref().unwrap().cell("BUF").unwrap()
+        let d = edit(&|t| {
+            let cell = t.design().libs.as_ref().unwrap().cell("BUF").unwrap();
+            t.add_inst("u1", top, MasterRef::LibCell(cell)).unwrap();
+        });
+        assert_eq!(code(&d, Version::V5_8), DEF0208);
+        // A port without a net.
+        let d = edit(&|t| {
+            t.connect_port(PortId::new(0), None).unwrap();
+        });
+        assert_eq!(code(&d, Version::V5_8), DEF0206);
     }
 
     #[test]
@@ -1127,6 +1439,8 @@ END DESIGN
 
     #[derive(Clone, Debug)]
     struct Plan {
+        /// Pins keep their shape and point exactly in DEF 6.0.
+        upright: bool,
         rows: Vec<(u8, u32, i32, i32, u8)>,
         tracks: Vec<(bool, i32, u32, i32, u8)>,
         comps: Vec<(u8, u8, i32, i32, u8, Option<u8>)>,
@@ -1140,10 +1454,56 @@ END DESIGN
 
     const ORIENTS: [&str; 8] = ["N", "S", "E", "W", "FN", "FS", "FE", "FW"];
 
+    /// The DEF text of component `i`, with a `/` or escaped brackets for some.
+    fn comp_text(i: usize) -> String {
+        match i % 3 {
+            0 => format!("u{i}"),
+            1 => format!("top/u{i}"),
+            _ => format!("u\\[{i}\\]"),
+        }
+    }
+
+    /// The DEF text of net `j`: a scalar, a bus bit or a scalar with escaped brackets.
+    fn net_text(j: usize) -> String {
+        match j % 3 {
+            0 => format!("n{j}"),
+            1 => format!("b[{j}]"),
+            _ => format!("s\\[{j}\\]"),
+        }
+    }
+
+    /// The DEF text of port `i`: a scalar or a bus bit.
+    fn port_text(i: usize) -> String {
+        if i.is_multiple_of(2) {
+            format!("p{i}")
+        } else {
+            format!("q[{i}]")
+        }
+    }
+
     fn plan() -> impl Strategy<Value = Plan> {
         let coord = -5000..5000_i32;
         let rect = [coord.clone(), coord.clone(), coord.clone(), coord.clone()];
+        let ports = prop::collection::vec(
+            (
+                0..3_u8,
+                0..5_u8,
+                prop::option::of((
+                    0..2_u8,
+                    coord.clone(),
+                    coord.clone(),
+                    1..300_i32,
+                    1..300_i32,
+                )),
+                0..4_u8,
+                coord.clone(),
+                coord.clone(),
+                0..8_u8,
+            ),
+            0..5,
+        );
         (
+            any::<bool>(),
             prop::collection::vec((0..3_u8, 2..8_u32, 0..9000_i32, 0..9000_i32, 0..8_u8), 1..4),
             prop::collection::vec(
                 (any::<bool>(), 0..500_i32, 1..30_u32, 1..400_i32, 0..3_u8),
@@ -1162,30 +1522,25 @@ END DESIGN
             ),
             1..5_u8,
             prop::collection::vec((prop::option::of(0..5_u8), prop::option::of(0..5_u8)), 7),
-            prop::collection::vec(
-                (
-                    0..3_u8,
-                    0..5_u8,
-                    prop::option::of((
-                        0..2_u8,
-                        coord.clone(),
-                        coord.clone(),
-                        1..300_i32,
-                        1..300_i32,
-                    )),
-                    0..4_u8,
-                    coord.clone(),
-                    coord.clone(),
-                    0..8_u8,
-                ),
-                0..5,
-            ),
+            ports,
             prop::collection::vec((0..4_u8, 0..2_u8, rect.clone(), 0..4_u8), 0..5),
             prop::collection::vec((0..3_u8, prop::collection::vec(rect, 1..4)), 0..3),
             prop::collection::vec(prop::option::of(0..4_u8), 7),
         )
             .prop_map(
-                |(rows, tracks, comps, nets, pin_nets, ports, blockages, regions, groups)| Plan {
+                |(
+                    upright,
+                    rows,
+                    tracks,
+                    comps,
+                    nets,
+                    pin_nets,
+                    ports,
+                    blockages,
+                    regions,
+                    groups,
+                )| Plan {
+                    upright,
                     rows,
                     tracks,
                     comps,
@@ -1234,7 +1589,13 @@ END DESIGN
                     2 => format!("+ COVER ( {x} {y} ) {o}"),
                     _ => "+ UNPLACED".to_owned(),
                 };
-                writeln!(s, " - u{i} {} {place} ;", masters[usize::from(*m)]).unwrap();
+                writeln!(
+                    s,
+                    " - {} {} {place} ;",
+                    comp_text(i),
+                    masters[usize::from(*m)]
+                )
+                .unwrap();
             }
             s.push_str("END COMPONENTS\n");
         }
@@ -1243,13 +1604,23 @@ END DESIGN
             writeln!(s, "PINS {} ;", p.ports.len()).unwrap();
             for (i, (dir, net, shape, st, x, y, o)) in p.ports.iter().enumerate() {
                 let dir = ["INPUT", "OUTPUT", "INOUT"][usize::from(*dir)];
-                let net = *net % p.nets;
+                let net = usize::from(*net % p.nets);
+                // An upright pin: shape from the origin, orientation N, no shape when unplaced.
+                let shape = match (p.upright, shape, st) {
+                    (true, _, 3) => None,
+                    (true, Some((lay, _, _, wid, hei)), _) => Some((*lay, 0, 0, *wid, *hei)),
+                    (_, shape, _) => *shape,
+                };
                 let shape_s = shape
                     .map(|(l, a, b, w, h)| {
                         format!(" + LAYER {} ( {a} {b} ) ( {} {} )", layer(l), a + w, b + h)
                     })
                     .unwrap_or_default();
-                let o = ORIENTS[usize::from(*o)];
+                let o = if p.upright {
+                    "N"
+                } else {
+                    ORIENTS[usize::from(*o)]
+                };
                 let place = match st {
                     0 => format!(" + PLACED ( {x} {y} ) {o}"),
                     1 => format!(" + FIXED ( {x} {y} ) {o}"),
@@ -1261,7 +1632,9 @@ END DESIGN
                 }
                 writeln!(
                     s,
-                    " - p{i} + NET n{net} + DIRECTION {dir}{shape_s}{place} ;"
+                    " - {} + NET {} + DIRECTION {dir}{shape_s}{place} ;",
+                    port_text(i),
+                    net_text(net)
                 )
                 .unwrap();
             }
@@ -1275,18 +1648,18 @@ END DESIGN
             }
             let (a, y) = p.pin_nets.get(i).copied().unwrap_or((None, None));
             if let Some(n) = a {
-                on_net[usize::from(n % p.nets)].push(format!("( u{i} A )"));
+                on_net[usize::from(n % p.nets)].push(format!("( {} A )", comp_text(i)));
             }
             if let Some(n) = y {
-                on_net[usize::from(n % p.nets)].push(format!("( u{i} Y )"));
+                on_net[usize::from(n % p.nets)].push(format!("( {} Y )", comp_text(i)));
             }
         }
         for (i, (_, net, ..)) in p.ports.iter().enumerate() {
-            on_net[usize::from(*net % p.nets)].push(format!("( PIN p{i} )"));
+            on_net[usize::from(*net % p.nets)].push(format!("( PIN {} )", port_text(i)));
         }
         writeln!(s, "NETS {} ;", p.nets).unwrap();
         for (n, conns) in on_net.iter().enumerate() {
-            writeln!(s, " - n{n} {} ;", conns.join(" ")).unwrap();
+            writeln!(s, " - {} {} ;", net_text(n), conns.join(" ")).unwrap();
         }
         s.push_str("END NETS\n");
         if !p.blockages.is_empty() {
@@ -1325,7 +1698,7 @@ END DESIGN
         let mut members: Vec<Vec<String>> = vec![Vec::new(); ngroups];
         for (i, g) in p.groups.iter().enumerate().take(p.comps.len()) {
             if let Some(g) = g {
-                members[usize::from(*g)].push(format!("u{i}"));
+                members[usize::from(*g)].push(comp_text(i));
             }
         }
         if !p.comps.is_empty() {
@@ -1355,24 +1728,22 @@ END DESIGN
             let loaded = load(&parse(&src), opts(), &mut txn);
             prop_assert!(loaded.is_ok(), "{:?}\n{}", loaded.err(), src);
             let _ = txn.commit("def");
+            if missing_shape {
+                // A placed pin without a shape has no DEF form in either version.
+                for v in [Version::V5_8, Version::V6_0] {
+                    let e = write(&design(&db), v).unwrap_err();
+                    prop_assert_eq!(e.code, DEF0206);
+                }
+                return Ok(());
+            }
             let (text, db2) = round(&db, Version::V5_8);
             prop_assert!(design(&db).content_eq(&design(&db2)), "{}\n{}", src, text);
             prop_assert_eq!(&text, &written(&db2, Version::V5_8));
-            match write(&design(&db), Version::V6_0) {
-                Ok(six) => {
-                    prop_assert!(!missing_shape);
-                    let (_, db3) = round(&db, Version::V6_0);
-                    prop_assert_eq!(&six, &written(&db3, Version::V6_0));
-                }
-                Err(e) => {
-                    prop_assert!(missing_shape, "{e:?}");
-                    prop_assert_eq!(e.code, DEF0206);
-                }
+            let (six, db3) = round(&db, Version::V6_0);
+            prop_assert_eq!(&six, &written(&db3, Version::V6_0));
+            if p.upright {
+                prop_assert!(design(&db).content_eq(&design(&db3)), "{}\n{}", src, six);
             }
         }
-    }
-
-    fn _unused(_: Code, _: BlockageKind, _: PortDir, _: Diagnostic) {
-        let _ = (DEF0202, DEF0203);
     }
 }

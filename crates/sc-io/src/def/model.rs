@@ -225,7 +225,7 @@ pub struct Blockage {
     /// The layer of a layer blockage.
     pub layer: Option<Spanned<String>>,
     /// The share of the blockage area, in percent, that cells may use: the value of `PARTIAL`
-    /// (or of `SOFT` in DEF 6.0), else 0.
+    /// (or of `SOFT` in DEF 6.0; 100 for a `SOFT` without a density, as in DEF 5.8), else 0.
     pub max_density: f64,
     /// The rectangles, as two corners each, in the order the file gives them.
     pub rects: Vec<(Pt, Pt)>,

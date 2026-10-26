@@ -19,7 +19,7 @@ use crate::Span;
 use crate::codes::{
     DEF0002, DEF0005, DEF0006, DEF0010, DEF0101, DEF0105, DEF0106, DEF0107, DEF0108, DEF0109,
     DEF0110, DEF0111, DEF0112, DEF0113, DEF0114, DEF0119, DEF0120, DEF0121, DEF0124, DEF0125,
-    DEF0126, DEF0127,
+    DEF0126, DEF0127, DEF0132, DEF0133,
 };
 use crate::def::annotate::Annotation;
 use crate::def::model::{
@@ -27,6 +27,13 @@ use crate::def::model::{
     Placement, Pt,
 };
 use crate::def::read::Folds;
+
+/// The most glob steps the wildcard group members of one file may take in all. A step is one
+/// pass of the matching loop, a backtrack included, and one is a few nanoseconds, so the limit is
+/// seconds at worst. A pattern such as `u_core/*` costs about the length of the name per
+/// component; 10^6 components of 20 characters and 100 such patterns take about 2 * 10^9 steps.
+/// A crafted pattern such as `*a*a*...b` against long names costs far more per name.
+pub(super) const MAX_GROUP_WORK: u64 = 1 << 32;
 
 /// How a load treats the file.
 #[derive(Clone, Debug, Default)]
@@ -93,7 +100,8 @@ enum Pat {
     Any,
 }
 
-/// Compiles a group member as written: `*` and `?` are wildcards and a backslash escapes.
+/// Compiles a group member as written: `*` matches any run and `%` any one character
+/// (LEF/DEF 5.8 p536); a backslash escapes.
 fn compile(raw: &str) -> Vec<Pat> {
     let mut out = Vec::new();
     let mut it = raw.chars();
@@ -101,18 +109,26 @@ fn compile(raw: &str) -> Vec<Pat> {
         out.push(match c {
             '\\' => Pat::Lit(it.next().unwrap_or('\\')),
             '*' => Pat::Any,
-            '?' => Pat::One,
+            '%' => Pat::One,
             c => Pat::Lit(c),
         });
     }
     out
 }
 
-/// Matches `s` against a compiled pattern, with backtracking over the last `*` only.
-fn glob(pat: &[Pat], s: &[char]) -> bool {
+/// Matches `s` against a compiled pattern, with backtracking over the last `*` only. Every pass
+/// of the loop, a backtrack included, takes one step from `steps`, as does the call and the
+/// check of the rest of the pattern; `None` means the steps ran out.
+fn glob(pat: &[Pat], s: &[char], steps: &mut u64) -> Option<bool> {
+    let mut charge = |n: usize| {
+        *steps = steps.checked_sub(n as u64)?;
+        Some(())
+    };
+    charge(1)?;
     let (mut p, mut i) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
     while i < s.len() {
+        charge(1)?;
         match pat.get(p) {
             Some(Pat::Any) => {
                 star = Some((p, i));
@@ -132,11 +148,12 @@ fn glob(pat: &[Pat], s: &[char]) -> bool {
                     i = si + 1;
                     star = Some((sp, si + 1));
                 }
-                None => return false,
+                None => return Some(false),
             },
         }
     }
-    pat[p..].iter().all(|x| matches!(x, Pat::Any))
+    charge(pat.len() - p)?;
+    Some(pat[p..].iter().all(|x| matches!(x, Pat::Any)))
 }
 
 pub(super) type NetKey = (String, Option<i32>);
@@ -171,6 +188,8 @@ pub(super) struct Loader<'a> {
     pub(super) file: &'a str,
     pub(super) diags: Vec<Diagnostic>,
     pub(super) folds: Folds,
+    /// The glob steps left for the group patterns.
+    pub(super) group_steps: u64,
 }
 
 impl Loader<'_> {
@@ -225,7 +244,7 @@ impl Loader<'_> {
         })
     }
 
-    /// A rectangle from any two opposite corners (LEF/DEF 5.8 p552).
+    /// A rectangle from any two opposite corners (LEF/DEF 5.8 p552, Die Area).
     pub(super) fn rect(&mut self, a: Pt, b: Pt, span: Span) -> Step<Rect> {
         let lo = Pt {
             x: a.x.min(b.x),
@@ -460,8 +479,12 @@ impl Loader<'_> {
                 DEF0111,
                 span,
                 format!(
-                    "{} instances are not placed, the first is `{name}`",
-                    unplaced.len()
+                    "{} not placed, the first is `{name}`",
+                    if unplaced.len() == 1 {
+                        "1 instance is".to_owned()
+                    } else {
+                        format!("{} instances are", unplaced.len())
+                    }
                 ),
             );
             bad = true;
@@ -507,14 +530,14 @@ impl Loader<'_> {
             return self.fail(
                 DEF0005,
                 span,
-                format!("ROW DO {a} BY {b}: one of the values must be 1 (LEF/DEF 5.8 p604)"),
+                format!("ROW DO {a} BY {b}: one of the values must be 1 (LEF/DEF 5.8 p605)"),
             );
         }
         let vertical = a == 1 && b > 1;
         let n = a.max(b);
         let origin = self.pt(row.origin, span)?;
         let size = self.libs.sites()[site_ix].size;
-        // A row of one site is horizontal, whatever STEP says (LEF/DEF 5.8 p604).
+        // A row of one site is horizontal, whatever STEP says (LEF/DEF 5.8 p605).
         let step = match row.step {
             _ if n == 1 => Point { x: size.x, y: 0 },
             Some(given) => self.pt(given, span)?,
@@ -628,6 +651,28 @@ impl Loader<'_> {
         }
     }
 
+    /// The components whose names match `pat`. Every step of the matching comes out of the
+    /// shared budget; when it runs out the load fails with `DEF0133`.
+    fn wildcard_hits(&mut self, pat: &[Pat], names: &[Vec<char>], span: Span) -> Step<Vec<usize>> {
+        let mut hits = Vec::new();
+        for (i, name) in names.iter().enumerate() {
+            match glob(pat, name, &mut self.group_steps) {
+                Some(true) => hits.push(i),
+                Some(false) => {}
+                None => {
+                    return self.fail(
+                        DEF0133,
+                        span,
+                        format!(
+                            "the group patterns took more than {MAX_GROUP_WORK} matching steps"
+                        ),
+                    );
+                }
+            }
+        }
+        Ok(hits)
+    }
+
     fn check_groups(
         &mut self,
         plan: &mut Plan,
@@ -678,9 +723,7 @@ impl Loader<'_> {
                             .map(|c| c.name.value.chars().collect())
                             .collect()
                     });
-                    (0..names.len())
-                        .filter(|&i| glob(&pat, &names[i]))
-                        .collect()
+                    self.wildcard_hits(&pat, names, m.span)?
                 };
                 if hits.is_empty() && literal {
                     self.err(
@@ -761,6 +804,16 @@ pub fn load(
     opts: LoadOptions,
     txn: &mut Txn<'_>,
 ) -> Result<(DefSummary, Vec<Diagnostic>), Vec<Diagnostic>> {
+    load_with(def, &opts, txn, MAX_GROUP_WORK)
+}
+
+/// [`load`] with a budget of `group_steps` glob steps for the group patterns.
+fn load_with(
+    def: &Def,
+    opts: &LoadOptions,
+    txn: &mut Txn<'_>,
+    group_steps: u64,
+) -> Result<(DefSummary, Vec<Diagnostic>), Vec<Diagnostic>> {
     let span = def.design.span;
     let fail =
         |code: Code, msg: &str| Err(vec![Diagnostic::error(code, msg).at(span.loc(&def.file))]);
@@ -800,13 +853,17 @@ pub fn load(
         file: &def.file,
         diags: Vec::new(),
         folds: Folds::default(),
+        group_steps,
     };
     let annotating = txn.design().top.is_some();
     let netlist = annotating.then(|| txn.design());
-    let plan = match l.check(&opts, netlist) {
+    let plan = match l.check(opts, netlist) {
         Ok(p) => p,
         Err(Bail) => return Err(l.diags),
     };
+    if !annotating {
+        l.divider_notes();
+    }
     let built = if annotating {
         l.annotate(&plan, txn)
     } else {
@@ -987,6 +1044,40 @@ impl Loader<'_> {
         Ok(())
     }
 
+    /// Notes every name that has a divider other than `/`: a build stores it as written.
+    fn divider_notes(&mut self) {
+        let def = self.def;
+        let d = def.divider;
+        if d == '/' {
+            return;
+        }
+        let msg = format!(
+            "a name has the divider `{d}` of the file and is stored as written, the writer declares `/`"
+        );
+        let mut seen: Vec<(&str, Span)> = Vec::new();
+        seen.extend(
+            def.components
+                .iter()
+                .map(|c| (c.name.value.as_str(), c.name.span)),
+        );
+        seen.extend(
+            def.pins
+                .iter()
+                .map(|p| (p.name.value.name.as_str(), p.name.span)),
+        );
+        seen.extend(
+            def.nets
+                .iter()
+                .flatten()
+                .map(|n| (n.name.value.name.as_str(), n.name.span)),
+        );
+        for (name, span) in seen {
+            if name.contains(d) {
+                self.note(DEF0132, "top", "DIVIDERCHAR", span, &msg);
+            }
+        }
+    }
+
     pub(super) fn blockages(&mut self, txn: &mut Txn<'_>) -> Step<()> {
         let def = self.def;
         for b in &def.blockages {
@@ -999,7 +1090,7 @@ impl Loader<'_> {
                 DefBlockageKind::Layer => (BlockageKind::Routing, 0.0),
                 DefBlockageKind::Placement => (BlockageKind::Placement, 0.0),
                 DefBlockageKind::Soft => {
-                    if b.max_density > 0.0 {
+                    if b.max_density < 100.0 {
                         self.note(
                             DEF0127,
                             "BLOCKAGES",
@@ -1078,6 +1169,8 @@ pub(in crate::def) mod tests {
         PinDirection, PinUse, Site, SiteClass, Symmetry,
     };
     use sc_db::{Db, LoadedLib};
+
+    use std::fmt::Write as _;
 
     use super::*;
     use crate::def::read;
@@ -1412,7 +1505,7 @@ pub(in crate::def) mod tests {
         );
         let e = load_err(&src("ROW a core 0 0 N DO 2 BY 2 ;\n"));
         assert_eq!(codes(&e), ["DEF0005"]);
-        assert!(e[0].message.contains("p604"));
+        assert!(e[0].message.contains("p605"));
         let e = load_err(&src("ROW a core 0 0 N DO 3 BY 1 STEP 0 0 ;\n"));
         assert_eq!(codes(&e), ["DEF0002"]);
     }
@@ -1619,6 +1712,7 @@ pub(in crate::def) mod tests {
             file: "t.def",
             diags: Vec::new(),
             folds: Folds::default(),
+            group_steps: MAX_GROUP_WORK,
         };
         let span = Span { start: 3, end: 9 };
         let bad = Rect {
@@ -1687,6 +1781,7 @@ pub(in crate::def) mod tests {
             file: "t.def",
             diags: Vec::new(),
             folds: Folds::default(),
+            group_steps: MAX_GROUP_WORK,
         };
         let pin_ix: HashMap<NetKey, usize> = [(("a".to_owned(), None), 0)].into_iter().collect();
         let ports = [(a, ("a".to_owned(), None)), (z, ("z".to_owned(), None))];
@@ -1714,6 +1809,123 @@ pub(in crate::def) mod tests {
     }
 
     #[test]
+    fn build_notes_a_divider_other_than_slash() {
+        let rest = "COMPONENTS 2 ;\n - h|u1 BUF + PLACED ( 0 0 ) N ;\n - u2 INV + PLACED ( 460 0 ) N ;\nEND COMPONENTS\nPINS 1 ;\n - p|q + NET m|n + DIRECTION INPUT ;\nEND PINS\nNETS 1 ;\n - m|n ( PIN p|q ) ( h|u1 A ) ;\nEND NETS\n";
+        let src = body(rest).replace("DIVIDERCHAR \"/\"", "DIVIDERCHAR \"|\"");
+        let (db, _, diags) = load_ok(&src);
+        let n: Vec<_> = diags.iter().filter(|x| x.code == DEF0132).collect();
+        assert_eq!(n.len(), 1, "{diags:#?}");
+        assert_eq!(n[0].severity, sc_api::diag::Severity::Note);
+        // The component, the pin and the net: three names with the divider.
+        assert_eq!(n[0].payload["count"], 3);
+        assert!(n[0].message.contains('|') && n[0].message.contains('/'));
+        // Names are stored as written.
+        let d = db.snapshot().design;
+        assert_eq!(db.name(*d.insts.name.get(0)), "h|u1");
+        // The divider `/` gives no note, and neither does a file without the character.
+        let (_, _, diags) = load_ok(&body(rest.replace('|', "_").as_str()));
+        assert_eq!(has(&diags, &DEF0132), 0);
+        let src = body(NETLIST).replace("DIVIDERCHAR \"/\"", "DIVIDERCHAR \"|\"");
+        assert_eq!(has(&load_ok(&src).2, &DEF0132), 0);
+    }
+
+    /// A file of `n` components named `prefix` and a number, and one group with `members`.
+    fn named(n: usize, prefix: &str, members: &str) -> String {
+        let mut comps = format!("COMPONENTS {n} ;\n");
+        for i in 0..n {
+            let _ = writeln!(comps, " - {prefix}{i:0>6} BUF ;");
+        }
+        comps.push_str("END COMPONENTS\n");
+        body(&format!(
+            "{comps}GROUPS 1 ;\n - g {members} ;\nEND GROUPS\n"
+        ))
+    }
+
+    /// The glob steps `pat` takes against `name`, or `None` when `budget` is too small.
+    fn steps(pat: &str, name: &str, budget: u64) -> Option<(bool, u64)> {
+        let mut left = budget;
+        let hit = glob(&compile(pat), &name.chars().collect::<Vec<_>>(), &mut left)?;
+        Some((hit, budget - left))
+    }
+
+    #[test]
+    fn glob_steps_count_every_pass_and_backtrack() {
+        // One call step, one step per pass of the loop, and the rest of the pattern.
+        assert_eq!(steps("abc", "abc", 1000), Some((true, 4)));
+        assert_eq!(steps("a*", "abc", 1000), Some((true, 5)));
+        // `*ab` against `aaaa`: the star, then each start position matches `a`, fails on `b`
+        // and backtracks, so the backtrack passes are in the count.
+        let (hit, n) = steps("*ab", "aaaa", 1000).unwrap();
+        assert!(!hit);
+        assert_eq!(n, 10);
+        // The hostile shape against a long name takes far more than the name length.
+        let name = "a".repeat(200);
+        let pat = format!("*{}b", "a".repeat(50));
+        let (hit, n) = steps(&pat, &name, u64::MAX).unwrap();
+        assert!(!hit && n > 150 * 50, "{n}");
+        // The exact budget is enough and one less is not.
+        assert_eq!(steps(&pat, &name, n).map(|r| r.1), Some(n));
+        assert_eq!(steps(&pat, &name, n - 1), None);
+    }
+
+    #[test]
+    fn group_patterns_have_a_step_limit() {
+        // 200 names of 300 characters, 294 of them `a`, and the shape `*aaaa...b`: about
+        // 200 * 100 steps per name against a budget of 10^5. The load stops at the first
+        // name that runs out.
+        let pat = format!("*{}b", "a".repeat(100));
+        let src = named(200, &"a".repeat(294), &pat);
+        let def = parse(&src);
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        let e = load_with(&def, &opts(), &mut txn, 100_000).err().unwrap();
+        assert_eq!(codes(&e), ["DEF0133"]);
+        assert!(e[0].message.contains("4294967296"), "{}", e[0].message);
+        drop(txn);
+        // The budget is exact: a file with one such name fails with one step less than the
+        // glob takes, and loads with exactly that many. Uncharged backtrack passes would
+        // lower the count, and the first load would then pass.
+        let name = format!("{}000000", "a".repeat(294));
+        let (_, taken) = steps(&pat, &name, u64::MAX).unwrap();
+        // About 100 matches and one backtrack for each start of the run of `a`; pinned so
+        // that dropping the backtrack charge is seen.
+        assert_eq!(taken, 24_853);
+        let one = named(1, &"a".repeat(294), &pat);
+        for (budget, fails) in [(taken - 1, true), (taken, false)] {
+            let def = parse(&one);
+            let mut db = db_with_libs();
+            let mut txn = db.begin();
+            let r = load_with(&def, &opts(), &mut txn, budget);
+            assert_eq!(r.is_err(), fails, "budget {budget}, taken {taken}");
+        }
+        // The same file is within the real limit (about 4 * 10^6 steps).
+        let (_, _, diags) = load_ok(&src);
+        assert_eq!(has(&diags, &DEF0133), 0);
+    }
+
+    #[test]
+    fn many_normal_patterns_stay_under_the_limit() {
+        // 5000 components of 20 characters and 100 patterns such as `u_core/*`: about
+        // 5000 * 100 * 12 steps, far below 2^32.
+        let mut comps = String::from("COMPONENTS 5000 ;\n");
+        for i in 0..5000 {
+            let _ = writeln!(comps, " - u_core{}/cell{i:0>8} BUF ;", i % 100);
+        }
+        comps.push_str("END COMPONENTS\n");
+        let members: Vec<String> = (0..100).map(|k| format!("u_core{k}/*")).collect();
+        let src = body(&format!(
+            "{comps}GROUPS 1 ;\n - g {} ;\nEND GROUPS\n",
+            members.join(" ")
+        ));
+        let def = parse(&src);
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        let (_, diags) = load_with(&def, &opts(), &mut txn, 100 * 5000 * 20)
+            .unwrap_or_else(|e| panic!("{e:#?}"));
+        assert_eq!(has(&diags, &DEF0133), 0);
+    }
+
+    #[test]
     fn component_and_connection_errors() {
         let rest = "COMPONENTS 3 ;\n - u1 NOPE ;\n - u2 BUF ;\n - u2 BUF ;\nEND COMPONENTS\nNETS 1 ;\n - n ( u2 Q ) ( u9 A ) ( PIN x ) ;\nEND NETS\n";
         let e = load_err(&body(rest));
@@ -1733,6 +1945,23 @@ pub(in crate::def) mod tests {
     fn coordinate_overflow_is_a_diagnostic() {
         let rest = "COMPONENTS 1 ;\n - u1 BUF + PLACED ( 2000000000 0 ) N ;\nEND COMPONENTS\n";
         assert_eq!(codes(&load_err(&body(rest))), ["DEF0005"]);
+    }
+
+    #[test]
+    fn soft_density_note_only_when_below_100() {
+        let src = |soft: &str| {
+            format!(
+                "VERSION 6.0 ;\nDESIGN top ;\nUNITS DISTANCE MICRONS 1000 ;\nDIEAREA ( 0 0 ) ( 10 10 ) ;\nROW r core 0 0 N ;\nBLOCKAGES 1 ;\n - PLACEMENT + SOFT{soft} RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\nEND DESIGN\n"
+            )
+        };
+        for (soft, notes) in [(" 100", 0), (" 40", 1), (" 0", 1)] {
+            let (_, _, diags) = load_ok(&src(soft));
+            assert_eq!(has(&diags, &DEF0127), notes, "{soft}");
+        }
+        // DEF 5.8 `SOFT` has no density, so nothing is dropped.
+        let rest = "BLOCKAGES 1 ;\n - PLACEMENT + SOFT RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\n";
+        let (_, _, diags) = load_ok(&body(rest));
+        assert_eq!(has(&diags, &DEF0127), 0);
     }
 
     #[test]
@@ -1805,9 +2034,14 @@ pub(in crate::def) mod tests {
 
     #[test]
     fn glob_matches() {
-        let m = |p: &str, s: &str| glob(&compile(p), &s.chars().collect::<Vec<_>>());
-        assert!(m("u*", "u1/x") && m("*", "") && m("a*b*c", "aXbYc") && m("u?", "u1"));
-        assert!(!m("u?", "u") && !m("a*b", "ac") && !m("u", "uu"));
+        let m = |p: &str, s: &str| {
+            let mut left = u64::MAX;
+            glob(&compile(p), &s.chars().collect::<Vec<_>>(), &mut left).unwrap()
+        };
+        assert!(m("u*", "u1/x") && m("*", "") && m("a*b*c", "aXbYc") && m("u%", "u1"));
+        assert!(!m("u%", "u") && !m("a*b", "ac") && !m("u", "uu"));
+        // `%` is the one-character wildcard and `?` is a plain character (LEF/DEF 5.8 p536).
+        assert!(m("u?", "u?") && !m("u?", "u1") && m("u\\%", "u%") && !m("u\\%", "u1"));
         assert!(m("u\\*", "u*") && !m("u\\*", "ux"));
     }
 }

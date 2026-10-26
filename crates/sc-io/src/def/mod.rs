@@ -19,7 +19,7 @@ pub use model::{
     Pt, Region, Row, Tracks,
 };
 pub use read::read;
-pub use write::write;
+pub use write::{Written, write};
 
 /// The inventory of the DEF references: one line per construct (see the file header).
 pub const INVENTORY: &str = include_str!("../../data/def-inventory.tsv");

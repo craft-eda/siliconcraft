@@ -21,3 +21,4 @@ All readers and writers store names the same way.
 ## Revisit when
 
 A format needs two names that differ only in their escaping, or a format can declare a vector with holes.
+- The DEF writer never escapes `/`. A database name that contains `/` is a hierarchy path of a flattened design, and DEF with `DIVIDERCHAR "/"` reads it as the same flat name. It escapes `\`, `[`, `]` and `*`, a leading `#` or `"`, the words `-`, `+`, `(` and `)`, and a word that is a keyword at its position (`PIN` as a component, `MUSTJOIN` as a net, a track keyword or `RECT` as a layer). A name with white space, `;` or a non-ASCII character cannot be written.

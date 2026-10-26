@@ -242,6 +242,8 @@ pub const DEF0011: Code = Code::new("DEF0011");
 pub const DEF0012: Code = Code::new("DEF0012");
 /// A published default that the reader uses for a missing DEF statement (note, folded).
 pub const DEF0013: Code = Code::new("DEF0013");
+/// An unplaced DEF 6.0 pin keeps only the size of its absolute shape (note, folded).
+pub const DEF0014: Code = Code::new("DEF0014");
 
 /// A DEF component whose master is not a cell of the library set.
 pub const DEF0101: Code = Code::new("DEF0101");
@@ -306,6 +308,10 @@ pub const DEF0129: Code = Code::new("DEF0129");
 pub const DEF0130: Code = Code::new("DEF0130");
 /// A netlist with two nets of the same name (error).
 pub const DEF0131: Code = Code::new("DEF0131");
+/// A name that contains a divider other than `/`, which a build keeps as written (note, folded).
+pub const DEF0132: Code = Code::new("DEF0132");
+/// The group patterns of a file need more matching work than the limit (error).
+pub const DEF0133: Code = Code::new("DEF0133");
 
 /// A design that is not flat cannot be written as DEF (error).
 pub const DEF0201: Code = Code::new("DEF0201");
@@ -319,6 +325,28 @@ pub const DEF0204: Code = Code::new("DEF0204");
 pub const DEF0205: Code = Code::new("DEF0205");
 /// Database content that DEF cannot express (error).
 pub const DEF0206: Code = Code::new("DEF0206");
+/// A design that lacks a part DEF needs: the top module or the library set (error).
+pub const DEF0207: Code = Code::new("DEF0207");
+/// Two objects of one kind that share a name (error).
+pub const DEF0208: Code = Code::new("DEF0208");
+/// Content that this writer does not write (error).
+pub const DEF0209: Code = Code::new("DEF0209");
+/// A design whose tables disagree with each other (error).
+pub const DEF0210: Code = Code::new("DEF0210");
+/// A constant net without connections is not written (note, folded).
+pub const DEF0211: Code = Code::new("DEF0211");
+/// Bus declarations are not written (note, folded).
+pub const DEF0212: Code = Code::new("DEF0212");
+/// The location and orientation of an unplaced instance are not written (note, folded).
+pub const DEF0213: Code = Code::new("DEF0213");
+/// The location and orientation of an unplaced I/O pin are not written (note, folded).
+pub const DEF0214: Code = Code::new("DEF0214");
+/// A DEF 6.0 pin does not keep its point, orientation and relative shape (note, folded).
+pub const DEF0215: Code = Code::new("DEF0215");
+/// The shape of an unplaced I/O pin is not written in DEF 6.0 (note, folded).
+pub const DEF0216: Code = Code::new("DEF0216");
+/// The step of a one-site row is replaced by the site width (note, folded).
+pub const DEF0217: Code = Code::new("DEF0217");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1185,6 +1213,11 @@ pub const CODES: &[CodeInfo] = &[
                       with a count. Severity: note.",
     },
     CodeInfo {
+        code: DEF0014,
+        summary: "unplaced DEF 6.0 pin keeps only the size of its shape",
+        explanation: "In DEF 6.0 the shape of a pin is absolute. A pin with no placement status has no location, so the reader stores the shape moved to the origin and keeps only its size. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
         code: DEF0101,
         summary: "DEF component master not in the library set",
         explanation: "A `COMPONENTS` entry names a master that is not a cell of the design's library set, so the instance cannot be made. The message names the component and the master. Severity: error. Load the library that has the cell.",
@@ -1277,7 +1310,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0119,
         summary: "DEF group pattern matches nothing",
-        explanation: "A group member that is a pattern with `*` or `?` matches no component of the file. The group stays, empty or with its other members (LEF/DEF 5.8 p560). Severity: warning.",
+        explanation: "A group member that is a pattern with `*` or `%` matches no component of the file. `*` matches any run of characters, `%` matches one character, and `?` is a plain character. The group stays, empty or with its other members (LEF/DEF 5.8 p560). Severity: warning.",
     },
     CodeInfo {
         code: DEF0120,
@@ -1340,6 +1373,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "In annotate mode, with `NETS` in the file, the top module of the netlist has two live nets with the same name and bit, so the nets cannot be matched by name. The message names the net. Severity: error.",
     },
     CodeInfo {
+        code: DEF0132,
+        summary: "DEF name keeps a divider other than `/`",
+        explanation: "The file declares a `DIVIDERCHAR` other than `/`, and a component, pin or net name contains it. When the file builds the design, names are stored as written, so the stored name has the divider of the file, while the DEF writer always declares `/`. A file written from this design would read those names as flat names, or would split them at a different character. One note per construct, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0133,
+        summary: "DEF group patterns need too much matching",
+        explanation: "Matching the wildcard members (`*` or `%`) of the `GROUPS` section against the component names took more than 2^32 glob steps. A step is one pass of the matching loop, a backtrack included. The load stops at the member that ran out. Severity: error. Name the components, or use fewer or simpler patterns.",
+    },
+    CodeInfo {
         code: DEF0201,
         summary: "design is not flat, cannot write DEF",
         explanation: "The DEF writer writes one flat top module whose instances are all library cells. The design has another live module or an instance of a module. The message names it. Severity: error. Flatten the design first.",
@@ -1352,7 +1395,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0203,
         summary: "name cannot be written to DEF",
-        explanation: "A name that the writer must write is empty or contains white space, a control character or `;`, which no escape makes safe in DEF. The message names the kind of object and the name. Severity: error. Rename the object.",
+        explanation: "A name that the writer must write is empty or has a character other than a printable ASCII character (white space, a control character and non-ASCII text are not), or contains `;`. No escape makes these safe in DEF. The message names the kind of object and the name. Severity: error. Rename the object.",
     },
     CodeInfo {
         code: DEF0204,
@@ -1362,12 +1405,67 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0205,
         summary: "pin or port on a constant net needs a tie cell",
-        explanation: "A live instance pin or a top port is connected to a net that is tied to a logic constant. DEF has no logic constants, and the writer does not make tie cells, so the connection cannot be written. The message names the net. Severity: error. Insert a tie cell for the constant first. A constant net without connections is not written.",
+        explanation: "A live instance pin or a top port is connected to a net that is tied to a logic constant. DEF has no logic constants, and the writer does not make tie cells, so the connection cannot be written. The message names the net. Severity: error. Insert a tie cell for the constant first. A constant net without connections is not an error, see DEF0211.",
     },
     CodeInfo {
         code: DEF0206,
         summary: "database content that DEF cannot express",
-        explanation: "The design holds something that the requested DEF version cannot say exactly, such as a region with no placement rule, a row whose step is not along the row, an I/O pin without a layer shape in DEF 6.0 (whose placed pins are given by their shapes), a port without a net, a route segment, a name used twice, or a library set that is missing. The writer stops instead of changing it. The message names the object and what is wrong. Severity: error.",
+        explanation: "The design holds something that DEF cannot say exactly: a region with no placement rule, a placed I/O pin without a layer shape, a row of several sites whose step is not along the row, a port without a net, a negative bus bit or a region without a rectangle. The writer stops instead of changing it. The message names the object. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0207,
+        summary: "design lacks a part DEF needs",
+        explanation: "The design has no top module or no library set, or its library set has zero database units per micron, so there is nothing to write or no unit to write it in. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0208,
+        summary: "two objects share a name",
+        explanation: "Two objects of one kind (rows, components, ports, nets, regions or groups) have the same name, so the DEF reader would reject the text. The message names the kind and the name. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0209,
+        summary: "content this writer does not write",
+        explanation: "The design has route segments, or a port with more than one I/O pin. The DEF writer writes neither. The message says which. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0210,
+        summary: "database tables disagree",
+        explanation: "The design is inconsistent: a layer or a site that the library set lacks, an instance in a group that is not live, a group that names a region that is not live, a row or track row with a count of 0, a routing blockage without a layer, a placement blockage with a layer, a blockage that is not partial and has a density, or a partial density outside 0 to 100. The message names the object. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0211,
+        summary: "constant net without connections not written",
+        explanation: "A net tied to a logic constant has no live pin and no port, so nothing connects to it and the writer leaves it out. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0212,
+        summary: "bus declarations not written",
+        explanation: "The design declares bus ranges. DEF has no bus declaration, so the writer writes the bits only, as `name[bit]`. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0213,
+        summary: "location of an unplaced instance not written",
+        explanation: "An unplaced instance has a location or orientation other than (0, 0) and N. DEF says `UNPLACED` and nothing else, so the writer drops them. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0214,
+        summary: "location of an unplaced I/O pin not written",
+        explanation: "An unplaced I/O pin has a location or orientation other than (0, 0) and N. DEF gives a pin location only with a status, so the writer drops them. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0215,
+        summary: "DEF 6.0 pin keeps the absolute shape only",
+        explanation: "In DEF 6.0 a placed pin is given by its absolute shape, with no point and no orientation. The pin has an orientation other than N or a shape that does not start at (0, 0), so the reader will split it differently: the absolute shape is kept, the point, the orientation and the relative shape are not. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0216,
+        summary: "shape of an unplaced I/O pin not written in DEF 6.0",
+        explanation: "In DEF 6.0 the shape of a pin is absolute, and an unplaced pin has no location, so the writer leaves its layer shape out. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0217,
+        summary: "step of a one-site row replaced",
+        explanation: "A row of one site has a stored step other than the site width. The writer writes the site width, which is what the reader gives such a row. One note, with a count. Severity: note.",
     },
 ];
 
@@ -1394,6 +1492,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 67);
+        assert_eq!(CODES.len(), 168);
     }
 }

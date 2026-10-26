@@ -12,7 +12,7 @@ use sc_api::diag::{Code, Diagnostic, Severity};
 
 use crate::codes::{
     DEF0001, DEF0002, DEF0003, DEF0004, DEF0005, DEF0007, DEF0008, DEF0009, DEF0010, DEF0011,
-    DEF0012, DEF0013,
+    DEF0012, DEF0013, DEF0014,
 };
 use crate::coverage::{Support, Tally};
 use crate::def::constructs::{self, Version, introduced};
@@ -1408,7 +1408,22 @@ impl<'a> Reader<'a> {
         if let (false, Some(name)) = (failed, name) {
             let mut layer = parts.layer;
             let mut place = parts.place.unwrap_or(Placement::Unplaced);
-            let moved = if parts.pointless {
+            // In DEF 6.0 every pin shape is absolute, also that of a pin with no status.
+            let six_unplaced = !parts.pointless
+                && layer.is_some()
+                && matches!(place, Placement::Unplaced)
+                && self
+                    .checked
+                    .as_ref()
+                    .is_some_and(|v| v.value >= Version::V6_0);
+            if six_unplaced {
+                self.folds
+                    .add(DEF0014, Severity::Note, "PINS PORT", "LAYER", span, || {
+                        "the shape of an unplaced DEF 6.0 pin is absolute, and the pin has no location, so only its size is kept"
+                            .to_owned()
+                    });
+            }
+            let moved = if parts.pointless || six_unplaced {
                 Self::localize_pin(&mut layer, &mut place, span)
             } else {
                 Ok(())
@@ -1863,6 +1878,9 @@ impl<'a> Reader<'a> {
             }
         } else if kw == "PARTIAL" {
             return Err(bad("PARTIAL needs a density", gspan));
+        } else {
+            // DEF 5.8 `SOFT` has no density: later phases may use all of the area.
+            parts.density = 100.0;
         }
         // DEF 6.0: `PARTIAL density [NOFLOPS]`.
         if let Some(t) = gc.next() {
@@ -2395,7 +2413,7 @@ END GROUPS
             blocks,
             [
                 (DefBlockageKind::Layer, Some("met1".to_owned()), 0.0, 1),
-                (DefBlockageKind::Soft, None, 0.0, 2),
+                (DefBlockageKind::Soft, None, 100.0, 2),
                 (DefBlockageKind::Partial, None, 60.0, 1),
                 (DefBlockageKind::Placement, None, 0.0, 1),
             ]
@@ -2850,6 +2868,27 @@ END NETS
         let d = with_code(&e, &DEF0005);
         assert_eq!(d.len(), 1, "{e:#?}");
         assert!(text(src, d[0]).starts_with("- p"));
+    }
+
+    #[test]
+    fn unplaced_6_0_pin_shape_is_absolute() {
+        let src = "VERSION 6.0 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nPINS 1 ;\n - a + NET n + DIRECTION INPUT + LAYER M1 ( 100 200 ) ( 150 260 ) ;\nEND PINS\nEND DESIGN\n";
+        let (d, diags) = ok(src);
+        let (_, a, b) = d.pins[0].layer.clone().unwrap();
+        // The absolute points are not kept as points relative to a location.
+        assert_eq!(((a.x, a.y), (b.x, b.y)), ((0, 0), (50, 60)));
+        assert_eq!(d.pins[0].place, Placement::Unplaced);
+        assert_eq!(
+            diags
+                .iter()
+                .filter(|x| x.code.as_str() == "DEF0014")
+                .count(),
+            1
+        );
+        // DEF 5.8: the points are relative and stay as written.
+        let (d, _) = ok(&src.replace("6.0", "5.8"));
+        let (_, a, _) = d.pins[0].layer.clone().unwrap();
+        assert_eq!((a.x, a.y), (100, 200));
     }
 
     #[test]
