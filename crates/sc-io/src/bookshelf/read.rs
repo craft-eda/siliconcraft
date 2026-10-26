@@ -1027,6 +1027,17 @@ mod tests {
     }
 
     #[test]
+    fn num_terminals_counts_terminal_ni() {
+        // Limbo forwards NumTerminals to the user database and checks nothing. The reader
+        // counts `terminal` and `terminal_NI` alike, so a count that leaves out the
+        // terminal_NI nodes is reported.
+        let src = "UCLA nodes 1.0\nNumNodes : 3\nNumTerminals : 1\na 4 4\nt 1 1 terminal\nio 1 1 terminal_NI\n";
+        let (_, d) = read_nodes(src.as_bytes(), "a.nodes").unwrap();
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].code.as_str(), "BKS0006");
+    }
+
+    #[test]
     fn reads_terminal_ni_forms() {
         let src = "UCLA nodes 1.0\nNumNodes : 2\nNumTerminals : 1\na 4 4\nio 1 1 terminal_NI\n";
         let (n, d) = read_nodes(src.as_bytes(), "a.nodes").unwrap();

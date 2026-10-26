@@ -16,12 +16,34 @@ pub const BKS0005: Code = Code::new("BKS0005");
 pub const BKS0006: Code = Code::new("BKS0006");
 /// A Bookshelf file kind given twice in the `.aux` file.
 pub const BKS0007: Code = Code::new("BKS0007");
+/// A node in a Bookshelf `.nets` or `.pl` file that `.nodes` does not list.
+pub const BKS0101: Code = Code::new("BKS0101");
+/// A Bookshelf node without a `.pl` line.
+pub const BKS0102: Code = Code::new("BKS0102");
+/// A Bookshelf node or net name used twice.
+pub const BKS0103: Code = Code::new("BKS0103");
+/// A Bookshelf `.pl` file that gives a node twice.
+pub const BKS0104: Code = Code::new("BKS0104");
+/// Bookshelf rows that differ in height or site width.
+pub const BKS0105: Code = Code::new("BKS0105");
+/// A Bookshelf load into a design that has a netlist or a library set.
+pub const BKS0106: Code = Code::new("BKS0106");
+/// Bookshelf rows read as orientation `N` (warning, once).
+pub const BKS0107: Code = Code::new("BKS0107");
+/// A Bookshelf pin without an offset, placed at the node centre (note, folded).
+pub const BKS0108: Code = Code::new("BKS0108");
+/// A Bookshelf length that is not a whole number of DBU.
+pub const BKS0109: Code = Code::new("BKS0109");
 /// A Bookshelf node with more than 65535 net pins.
 pub const BKS0110: Code = Code::new("BKS0110");
 /// A node name listed twice in a Bookshelf `.nodes` file.
 pub const BKS0111: Code = Code::new("BKS0111");
 /// A Bookshelf design with more masters than a `u32` numbers.
 pub const BKS0112: Code = Code::new("BKS0112");
+/// Bookshelf fixed nodes that lie outside the die (note, folded).
+pub const BKS0113: Code = Code::new("BKS0113");
+/// The masters or the library set do not match the Bookshelf design.
+pub const BKS0114: Code = Code::new("BKS0114");
 
 /// The input is longer than `u32::MAX` bytes, so spans cannot address it.
 pub const IO0001: Code = Code::new("IO0001");
@@ -218,6 +240,51 @@ pub const CODES: &[CodeInfo] = &[
                       files. Severity: error. Keep one.",
     },
     CodeInfo {
+        code: BKS0101,
+        summary: "Bookshelf node not in .nodes",
+        explanation: "A `.nets` or `.pl` line names a node that `.nodes` does not list. The message names the net or the file and the node. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0102,
+        summary: "Bookshelf node without a position",
+        explanation: "A node of `.nodes` has no line in `.pl`, so it has no position. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0103,
+        summary: "Bookshelf name used twice",
+        explanation: "Two nodes or two nets have the same name. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0104,
+        summary: "Bookshelf node placed twice",
+        explanation: "The `.pl` file gives the same node twice. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0105,
+        summary: "Bookshelf rows differ",
+        explanation: "The rows of the `.scl` file do not all have the same height and site width, so one placement site cannot describe them. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0106,
+        summary: "design already has a netlist or a library set",
+        explanation: "The Bookshelf loader needs an empty design: no modules, instances or top module, and no library set. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0107,
+        summary: "Bookshelf rows read as orientation N",
+        explanation: "The reader ignores `Siteorient`, so every row is stored with orientation `N`. Severity: warning, once per load.",
+    },
+    CodeInfo {
+        code: BKS0108,
+        summary: "Bookshelf pin without offset",
+        explanation: "A net pin has no offset and sits at the node centre. One note per load, with the count. Severity: note.",
+    },
+    CodeInfo {
+        code: BKS0109,
+        summary: "Bookshelf length is not a whole number of DBU",
+        explanation: "A position, row coordinate or row size is not a whole number of database units at the library scale. The message names the value and the scale. Raise the Bookshelf scale of the library build. Severity: error.",
+    },
+    CodeInfo {
         code: BKS0110,
         summary: "Bookshelf node with too many pins",
         explanation: "A node has more than 65535 pins on the nets, which is more than a \
@@ -234,6 +301,16 @@ pub const CODES: &[CodeInfo] = &[
         summary: "too many Bookshelf masters",
         explanation: "The design has more than 4294967295 distinct masters, which is more \
                       than a `u32` numbers. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0113,
+        summary: "Bookshelf fixed nodes outside the die",
+        explanation: "The die is the bounding box of the rows. Fixed nodes that do not lie inside it are counted in one note; the die does not grow to hold them. Severity: note.",
+    },
+    CodeInfo {
+        code: BKS0114,
+        summary: "Bookshelf masters and library set do not match",
+        explanation: "The masters or the library set do not belong to the design: a master has no library cell `m<k>`, a cell has other pins than the master, the library has no site `core`, or the counts of `Masters` differ from the design. Severity: error.",
     },
     CodeInfo {
         code: IO0001,
@@ -765,6 +842,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 77);
+        assert_eq!(CODES.len(), 88);
     }
 }

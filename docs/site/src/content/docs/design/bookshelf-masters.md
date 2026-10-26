@@ -32,6 +32,10 @@ A library set built from this source lives in memory only: it has no `.sclib` fi
 | bigblue3 | 1096812 | 19526 | 56.17 | 613806 |
 | bigblue4 | 2177353 | 50244 | 43.34 | 1224892 |
 
+## Loading
+
+The loader (`sc_io::bookshelf::load`) stores one instance per node, in `.nodes` order, under one module with no ports. A net pin finds its library pin by the name `p<i>`, because the library sorts pins by name. The die is the bounding box of the rows; fixed nodes that do not lie inside it are counted in one note (`BKS0113`) and the die does not grow. The library set lives in memory only, so a checkpoint of the loaded design cannot be resumed yet (#143).
+
 ## Revisit when
 
 - A placer needs per-node pin names or per-instance offsets: masters then lose the grouping or the loader keeps a side table.
