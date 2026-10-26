@@ -34,3 +34,5 @@ cargo xtask docs serve
 ```
 
 `cargo xtask docs build` builds the static site into `docs/site/dist`.
+
+The published site is [siliconcraft.doc.zaruba.email](https://siliconcraft.doc.zaruba.email), accessible on the home LAN or through Tailscale. Successful CI runs on `main` publish the generated files to the private `docs-site` branch. A signed webhook requests deployment to the private web server; an hourly sync also checks for updates. Pull requests do not publish, and GitHub Pages is disabled.
