@@ -194,6 +194,21 @@ fn dbu_not_decimal() {
 }
 
 #[test]
+fn flatness_is_checked_before_the_decimal() {
+    let b = tiny();
+    let m = masters(&b).unwrap();
+    let l = libs(&b, &m, 3);
+    let mut db = Db::new();
+    let mut t = db.begin();
+    load(&b, &m, l, "top", &mut t).unwrap();
+    let _ = t.commit("load");
+    let mut t = db.begin();
+    t.add_module("sub");
+    let _ = t.commit("sub");
+    fails(&db.snapshot().design, "BKS0204", "2 modules");
+}
+
+#[test]
 fn constant_net_pins_rejected() {
     let b = tiny();
     let m = masters(&b).unwrap();
@@ -289,8 +304,12 @@ fn unwritable_rows() {
         })
     };
     fails(&row("core", Point { x: 0, y: 1 }), "BKS0209", "vertical");
-    fails(&row("core", Point { x: 1, y: 1 }), "BKS0209", "step");
-    fails(&row("core", Point { x: -1, y: 0 }), "BKS0209", "step");
+    fails(&row("core", Point { x: 1, y: 1 }), "BKS0209", "step (1, 1)");
+    fails(
+        &row("core", Point { x: -1, y: 0 }),
+        "BKS0209",
+        "step (-1, 0)",
+    );
     fails(&row("nosuch", Point { x: 1, y: 0 }), "BKS0209", "nosuch");
 }
 
@@ -302,7 +321,7 @@ fn pin_not_on_master() {
         let p = t.add_pin(u, "zz").unwrap();
         t.connect(p, Some(n)).unwrap();
     });
-    fails(&d, "BKS0210", "zz");
+    fails(&d, "BKS0210", "connects pin name `zz` on instance `a0`");
 }
 
 #[test]
@@ -313,11 +332,11 @@ fn names_that_cannot_be_written() {
             t.add_inst(name, top, MasterRef::LibCell(set.cell("m0").unwrap()))
                 .unwrap();
         });
-        fails(&d, "BKS0211", "name");
+        fails(&d, "BKS0211", &format!("instance name `{name}`"));
         let d = edited(|t, top, _| {
             t.add_net(name, top).unwrap();
         });
-        fails(&d, "BKS0211", "name");
+        fails(&d, "BKS0211", &format!("net name `{name}`"));
     }
 }
 
@@ -340,6 +359,18 @@ fn unplaced_instances_give_one_note() {
     assert_eq!(w.notes[0].severity, sc_api::diag::Severity::Note);
     assert!(w.notes[0].message.contains('2'), "{}", w.notes[0].message);
     assert!(w.pl.contains("a0\t1\t2 : N\n"));
+    // One instance reads in the singular.
+    let d = edited(|t, _, _| {
+        t.place(
+            sc_core::id::InstId::new(0),
+            Point { x: 1, y: 2 },
+            Orient::N,
+            PlaceStatus::Unplaced,
+        )
+        .unwrap();
+    });
+    let w = write(&d, &files()).unwrap();
+    assert!(w.notes[0].message.starts_with("1 instance written"));
     // A placed design gives no note.
     let w = write(&loaded(&tiny(), 1), &files()).unwrap();
     assert_eq!(w.notes, Vec::new());
@@ -353,6 +384,10 @@ fn fixed_kinds_need_fixed_status() {
         (3, PlaceStatus::Placed),
         (2, PlaceStatus::Unplaced),
     ] {
+        let want = format!(
+            "`{}` is a terminal but its status is {status:?}",
+            ["", "", "p0", "p1"][i as usize]
+        );
         let d = edited(|t, _, _| {
             t.place(
                 sc_core::id::InstId::new(i),
@@ -362,7 +397,7 @@ fn fixed_kinds_need_fixed_status() {
             )
             .unwrap();
         });
-        fails(&d, "BKS0207", if i == 2 { "p0" } else { "p1" });
+        fails(&d, "BKS0207", &want);
     }
 }
 
@@ -544,6 +579,8 @@ fn writer_emits_written_rows() {
     assert_eq!(met, written);
     // The writer also emits Siteorient and Sitesymmetry, which the reader ignores with a note.
     assert!(w.scl.contains("Siteorient") && w.scl.contains("Sitesymmetry"));
+    // It never emits `.wts` or `/PLACED`.
+    assert!(!w.aux.contains(".wts") && !w.pl.contains("/PLACED"));
     // Every row listed is Supported in the table.
     for (ctx, name) in WRITTEN {
         let c = sc_io::coverage::lookup(CONSTRUCTS, ctx, name).unwrap();

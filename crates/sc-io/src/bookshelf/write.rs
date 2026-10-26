@@ -242,17 +242,6 @@ struct Node {
 )]
 fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
     let (libs, top) = check_libs(d)?;
-    let dec = Decimal::new(libs.dbu_per_micron()).ok_or_else(|| {
-        Diagnostic::error(
-            BKS0201,
-            format!(
-                "{} database units per micron is not exact in decimal: it has a prime factor \
-                 other than 2 and 5",
-                libs.dbu_per_micron()
-            ),
-        )
-    })?;
-
     let mut nodes: Vec<Node> = Vec::new();
     let mut node_of: Vec<usize> = vec![usize::MAX; d.insts.len() as usize];
     for i in 0..d.insts.len() {
@@ -277,6 +266,17 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
         nodes.push(Node { inst, cell });
     }
     check_modules(d, top)?;
+    let dec = Decimal::new(libs.dbu_per_micron()).ok_or_else(|| {
+        Diagnostic::error(
+            BKS0201,
+            format!(
+                "{} database units per micron is not exact in decimal: it has a prime factor \
+                 other than 2 and 5",
+                libs.dbu_per_micron()
+            ),
+        )
+    })?;
+
     let kind = |n: &Node| match libs.master(n.cell).class {
         MasterClass::Block => 1,
         MasterClass::Cover => 2,
@@ -290,7 +290,7 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
             return Err(Diagnostic::error(
                 BKS0207,
                 format!(
-                    "instance `{}` is a terminal but its status is not fixed",
+                    "instance `{}` is a terminal but its status is {status:?}, not Fixed",
                     name(d, *d.insts.name.get(n.inst.raw()))
                 ),
             ));
@@ -379,7 +379,7 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
                 return Err(Diagnostic::error(
                     BKS0210,
                     format!(
-                        "pin `{port}` of instance `{inst_name}` is not a pin of its master `{}`",
+                        "net `{net_name}` connects pin name `{port}` on instance `{inst_name}`, which is not a pin of its library master `{}`",
                         m.name
                     ),
                 ));
@@ -461,7 +461,14 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
     if unplaced > 0 {
         out_notes.push(Diagnostic::note(
             BKS0206,
-            format!("{unplaced} instances written as placed: the file has no unplaced status"),
+            format!(
+                "{unplaced} {} written as placed: the file has no unplaced status",
+                if unplaced == 1 {
+                    "instance"
+                } else {
+                    "instances"
+                }
+            ),
         ));
     }
     Ok(Written {

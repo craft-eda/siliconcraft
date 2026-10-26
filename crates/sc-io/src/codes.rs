@@ -413,8 +413,9 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BKS0210,
         summary: "pin is not on its master",
-        explanation: "An instance has a pin on a net whose name is not a pin of its \
-                      library master, so it has no direction or offset. Severity: error.",
+        explanation: "A net connects a pin name that is not a pin of the instance's \
+                      library master, so the pin has no direction or offset. \
+                      Severity: error.",
     },
     CodeInfo {
         code: BKS0211,
