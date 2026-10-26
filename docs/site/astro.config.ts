@@ -3,6 +3,7 @@ import { defineConfig } from "astro/config";
 
 export default defineConfig({
   site: "https://siliconcraft.doc.zaruba.email",
+  redirects: { "/": "/overview/" },
   integrations: [
     starlight({
       title: "SiliconCraft",
