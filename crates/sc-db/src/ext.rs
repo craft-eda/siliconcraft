@@ -47,16 +47,12 @@ pub trait Extension: Any + Send + Sync + std::fmt::Debug {
 
     /// The raw IDs of the modules of this value that have a live row tagged `region`, sorted
     /// and without repeats. A value without modules, or a frozen copy whose tags a merge does
-    /// not change, returns none.
-    fn dp_region_modules(&self, _region: DpRegionId) -> Vec<u32> {
-        Vec::new()
-    }
+    /// not change, returns none. Every extension states this itself.
+    fn dp_region_modules(&self, region: DpRegionId) -> Vec<u32>;
 
     /// One past the largest datapath region tag of any row, live or dead, or 0 when no row has
     /// a tag. The database refuses a value whose tags reach past its region table.
-    fn dp_region_tag_end(&self) -> u32 {
-        0
-    }
+    fn dp_region_tag_end(&self) -> u32;
 }
 
 impl dyn Extension {
@@ -439,6 +435,16 @@ mod tests {
                 offsets,
                 RawSection::dp_region_tags(s[3].name, &self.tag),
             ])
+        }
+
+        fn dp_region_modules(&self, _: DpRegionId) -> Vec<u32> {
+            Vec::new()
+        }
+
+        /// Always 0, on purpose: the tests write files with a bad tag through this type, so it
+        /// must get past the range check of `Txn::set_extension`.
+        fn dp_region_tag_end(&self) -> u32 {
+            0
         }
 
         fn content_eq(&self, other: &dyn Extension) -> bool {

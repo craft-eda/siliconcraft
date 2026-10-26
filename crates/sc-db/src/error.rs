@@ -148,10 +148,15 @@ pub enum DbError {
     /// A datapath region cannot be merged into itself.
     #[error("{0} cannot be merged into itself")]
     SameDpRegion(DpRegionId),
-    /// Two datapath regions have tagged instances in different modules, so they cannot be
+    /// Two datapath regions have rows in different modules at one level, so they cannot be
     /// merged. A region belongs to one module.
-    #[error("{from} cannot be merged into {into}: their instances lie in different modules")]
+    #[error(
+        "{from} cannot be merged into {into}: their rows in the {level} lie in different modules"
+    )]
     DpRegionsInDifferentModules {
+        /// The level that spans two modules: `netlist`, or the name of an extension such as
+        /// `word` or `bit`.
+        level: &'static str,
         /// The region that would absorb the other.
         into: DpRegionId,
         /// The region that would be absorbed.
@@ -362,7 +367,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DB0019,
         summary: "datapath regions lie in different modules",
-        explanation: "A database call merged two datapath regions whose tagged instances lie in different modules. A datapath region belongs to one module, so the merge is refused and the call had no effect. Merge regions of one module, or leave them apart. Severity: error.",
+        explanation: "A database call merged two datapath regions whose tagged rows lie in different modules at one level: the netlist, the Word IR or the Bit IR. The message names the level. A datapath region belongs to one module at every level, so the merge is refused and the call had no effect. Merge regions of one module, or leave them apart. Severity: error.",
     },
     CodeInfo {
         code: DB0020,
@@ -537,6 +542,7 @@ mod tests {
             },
             DbError::SameDpRegion(DpRegionId::new(0)),
             DbError::DpRegionsInDifferentModules {
+                level: "netlist",
                 into: DpRegionId::new(0),
                 from: DpRegionId::new(1),
             },

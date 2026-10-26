@@ -802,6 +802,14 @@ impl Extension for Crafted {
         false
     }
 
+    fn dp_region_modules(&self, region: DpRegionId) -> Vec<u32> {
+        self.inner.dp_region_modules(region)
+    }
+
+    fn dp_region_tag_end(&self) -> u32 {
+        self.inner.dp_region_tag_end()
+    }
+
     fn retag(&self, _from: DpRegionId, _to: Option<DpRegionId>) -> Option<Arc<dyn Extension>> {
         None
     }
@@ -919,6 +927,16 @@ impl Extension for Unchecked {
 
     fn content_eq(&self, other: &dyn Extension) -> bool {
         Extension::content_eq(&self.0, other)
+    }
+
+    fn dp_region_modules(&self, _: DpRegionId) -> Vec<u32> {
+        Vec::new()
+    }
+
+    /// Always 0, on purpose: this wrapper exists to write a file with a bad tag for the loader
+    /// test, so it must get past the range check of `Txn::set_extension`.
+    fn dp_region_tag_end(&self) -> u32 {
+        0
     }
 
     fn retag(&self, _: DpRegionId, _: Option<DpRegionId>) -> Option<Arc<dyn Extension>> {
@@ -1249,7 +1267,7 @@ fn merge_refuses_regions_in_different_word_modules() {
     assert_eq!(diag.code.as_str(), "DB0019");
     assert_eq!(
         diag.message,
-        "dp_region#1 cannot be merged into dp_region#0: their instances lie in different modules"
+        "dp_region#1 cannot be merged into dp_region#0: their rows in the word lie in different modules"
     );
     assert!(
         before.content_eq(t.design()),

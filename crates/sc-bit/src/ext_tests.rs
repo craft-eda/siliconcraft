@@ -199,6 +199,16 @@ impl Extension for Tamper {
         false
     }
 
+    fn dp_region_modules(&self, _: DpRegionId) -> Vec<u32> {
+        Vec::new()
+    }
+
+    /// Always 0, on purpose: this wrapper writes files that a builder cannot make, including
+    /// a bad tag for the loader test, so it must get past `Txn::set_extension`.
+    fn dp_region_tag_end(&self) -> u32 {
+        0
+    }
+
     fn retag(&self, _: DpRegionId, _: Option<DpRegionId>) -> Option<Arc<dyn Extension>> {
         None
     }
@@ -555,7 +565,7 @@ fn merge_refuses_regions_in_different_bit_modules() {
     assert_eq!(diag.code.as_str(), "DB0019");
     assert_eq!(
         diag.message,
-        "dp_region#1 cannot be merged into dp_region#0: their instances lie in different modules"
+        "dp_region#1 cannot be merged into dp_region#0: their rows in the bit lie in different modules"
     );
     assert!(
         before.content_eq(t.design()),

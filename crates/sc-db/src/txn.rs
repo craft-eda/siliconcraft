@@ -1136,17 +1136,20 @@ impl<'a> Txn<'a> {
             .map(|i| *parent.get(i.raw()));
         let mut split = modules
             .next()
-            .is_some_and(|first| modules.any(|m| m != first));
+            .is_some_and(|first| modules.any(|m| m != first))
+            .then_some("netlist");
         // Each extension has its own module IDs, so each is checked on its own.
         for e in self.design.extensions.values() {
             let mut ms = e.dp_region_modules(into);
             ms.extend(e.dp_region_modules(from));
             ms.sort_unstable();
             ms.dedup();
-            split |= ms.len() > 1;
+            if ms.len() > 1 {
+                split = split.or(Some(e.def().name));
+            }
         }
-        if split {
-            return Err(DbError::DpRegionsInDifferentModules { into, from });
+        if let Some(level) = split {
+            return Err(DbError::DpRegionsInDifferentModules { level, into, from });
         }
         for i in &insts {
             self.design.insts.dp_region.set(i.raw(), Some(into));
@@ -2719,7 +2722,7 @@ mod tests {
                 assert_eq!(diag.code, Code::new("DB0019"));
                 assert_eq!(diag.severity, Severity::Error);
                 let want = format!(
-                    "{from} cannot be merged into {into}: their instances lie in different modules"
+                    "{from} cannot be merged into {into}: their rows in the netlist lie in different modules"
                 );
                 assert_eq!(diag.message, want);
             }
