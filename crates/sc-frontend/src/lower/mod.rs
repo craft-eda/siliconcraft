@@ -20,7 +20,10 @@ use crate::fold::Fold;
 mod eval;
 #[cfg_attr(
     not(test),
-    allow(dead_code, reason = "used by module lowering (plan Task 8)")
+    allow(
+        dead_code,
+        reason = "called only by tests; no module lowering calls it yet"
+    )
 )]
 pub(crate) mod expr;
 
@@ -45,7 +48,10 @@ pub struct Lowered {
 }
 
 /// What lowering of one module works on.
-#[allow(dead_code, reason = "used by module lowering (plan Task 8)")]
+#[allow(
+    dead_code,
+    reason = "called only by tests; no module lowering calls it yet"
+)]
 pub(crate) struct Cx<'a> {
     /// The exchange.
     pub ex: &'a Exchange,
@@ -64,7 +70,10 @@ pub(crate) struct Cx<'a> {
 }
 
 /// How the lowering of an expression reads a variable.
-#[allow(dead_code, reason = "used by module lowering (plan Task 8)")]
+#[allow(
+    dead_code,
+    reason = "called only by tests; no module lowering calls it yet"
+)]
 pub(crate) trait Reads {
     /// The value of bits `lo` to `lo + width` of variable `var`.
     ///

@@ -200,7 +200,7 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: CALL_ARGS,
-        summary: "exchange call does not match its subroutine",
+        summary: "exchange call or system function has wrong arguments",
         explanation: "A `call` expression of the slang exchange has a different number of \
                       arguments than the subroutine has, or an argument whose packed width \
                       differs from the formal; or a `sys` expression does not have exactly \

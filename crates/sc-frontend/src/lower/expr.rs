@@ -336,7 +336,10 @@ fn span_of_value(cx: &Cx<'_>, v: ValueId) -> Option<(String, u32, u32)> {
 /// diagnostics and `v` is returned.
 #[cfg_attr(
     not(test),
-    allow(dead_code, reason = "used by module lowering (plan Task 8)")
+    allow(
+        dead_code,
+        reason = "called only by tests; no module lowering calls it yet"
+    )
 )]
 pub(crate) fn resize(cx: &mut Cx<'_>, v: ValueId, width: u32, signed: bool) -> ValueId {
     let owned = span_of_value(cx, v);
@@ -358,7 +361,10 @@ pub(crate) fn resize(cx: &mut Cx<'_>, v: ValueId, width: u32, signed: bool) -> V
 /// the span of the op that made `v`; an error is handled as in [`resize`].
 #[cfg_attr(
     not(test),
-    allow(dead_code, reason = "used by module lowering (plan Task 8)")
+    allow(
+        dead_code,
+        reason = "called only by tests; no module lowering calls it yet"
+    )
 )]
 pub(crate) fn truth(cx: &mut Cx<'_>, v: ValueId) -> ValueId {
     if width(cx, v) == 1 {
