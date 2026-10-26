@@ -1,0 +1,1004 @@
+//! The Word IR model: modules of ops over values, stored in columns.
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::sync::Arc;
+
+use sc_api::diag::Diagnostic;
+use sc_core::id::DpRegionId;
+use sc_db::Column;
+
+use crate::bits::Bits;
+use crate::codes::{WRD0001, WRD0002, WRD0101, WRD0102, WRD0103, WRD0106, WRD0109};
+use crate::ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
+use crate::op::{OpKind, OpSpec, ResetKind, SrcSpan};
+
+/// Whether a value is the one a design is edited in, or a frozen copy of it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// The design under optimisation.
+    Working,
+    /// A frozen copy, kept to check later results against. Datapath region tags do not
+    /// change in it.
+    Golden,
+}
+
+/// Register flag: the register has an enable.
+const REG_ENABLE: u32 = 1;
+/// Register flag: the register has a reset.
+const REG_RESET: u32 = 2;
+/// Register flag: the reset is asynchronous. Needs [`REG_RESET`].
+const REG_ASYNC: u32 = 4;
+
+/// The Word IR of a design.
+///
+/// IDs are row indexes: modules, ops and values are numbered in creation order, and a killed
+/// object keeps its row. Every table is a copy-on-write [`Column`], so an edit that touches
+/// few rows shares the other chunks with the old value.
+#[derive(Clone, Debug)]
+pub struct WordIr {
+    pub(crate) role: Role,
+    /// The operand pool: `ValueId`s, `ops_args` gives each op a range of it.
+    pub(crate) args_value: Column<u32>,
+    /// The constant pool: little-endian words, `ops_attr` gives each constant a range.
+    pub(crate) consts_words: Column<u32>,
+    pub(crate) modules_alive: Column<bool>,
+    pub(crate) modules_name: Column<u32>,
+    pub(crate) ops_alive: Column<bool>,
+    pub(crate) ops_args: Column<[u32; 2]>,
+    pub(crate) ops_attr: Column<[u32; 2]>,
+    pub(crate) ops_kind: Column<OpKind>,
+    pub(crate) ops_module: Column<u32>,
+    pub(crate) ops_dp_region: Column<Option<DpRegionId>>,
+    pub(crate) ops_results: Column<[u32; 2]>,
+    pub(crate) ops_span: Column<[u32; 2]>,
+    pub(crate) ops_span_file: Column<u32>,
+    pub(crate) strings: Column<Arc<str>>,
+    pub(crate) values_op: Column<u32>,
+    pub(crate) values_width: Column<u32>,
+    /// Derived from `strings`: the first row of each string.
+    pub(crate) intern: BTreeMap<Arc<str>, u32>,
+    /// Derived: the port ops (inputs and outputs) of each module in creation order.
+    pub(crate) ports: Vec<Vec<u32>>,
+}
+
+impl Default for WordIr {
+    fn default() -> Self {
+        WordIr::new()
+    }
+}
+
+/// The attribute of an op as built, before names are interned.
+enum Attr<'a> {
+    Plain([u32; 2]),
+    Port(&'a str),
+    Const(&'a Bits),
+    Inst(WModuleId, &'a str),
+}
+
+/// An op that passed the local rules.
+struct Shape<'a> {
+    kind: OpKind,
+    args: Vec<ValueId>,
+    attr: Attr<'a>,
+    results: Vec<u32>,
+}
+
+impl Shape<'_> {
+    fn plain(kind: OpKind, args: Vec<ValueId>, attr: [u32; 2], result: u32) -> Self {
+        Shape {
+            kind,
+            args,
+            attr: Attr::Plain(attr),
+            results: vec![result],
+        }
+    }
+}
+
+fn err(code: sc_api::diag::Code, msg: impl Into<String>) -> Diagnostic {
+    Diagnostic::error(code, msg)
+}
+
+/// Checks the flags of a register op.
+///
+/// # Errors
+/// `WRD0109` for a bit above bit 2, or bit 2 (asynchronous reset) without bit 1 (reset).
+pub(crate) fn check_reg_flags(flags: u32) -> Result<(), Diagnostic> {
+    if flags & !(REG_ENABLE | REG_RESET | REG_ASYNC) != 0 {
+        return Err(err(
+            WRD0109,
+            format!("register flags {flags:#b} set a bit above bit 2"),
+        ));
+    }
+    if flags & REG_ASYNC != 0 && flags & REG_RESET == 0 {
+        return Err(err(
+            WRD0109,
+            format!("register flags {flags:#b} name an asynchronous reset without a reset"),
+        ));
+    }
+    Ok(())
+}
+
+/// A result width: 1 to `MAX_WIDTH`.
+fn result_width(rule: &str, w: u64) -> Result<u32, Diagnostic> {
+    match u32::try_from(w) {
+        Ok(w) if (1..=MAX_WIDTH).contains(&w) => Ok(w),
+        _ => Err(err(
+            WRD0101,
+            format!("{rule}: width {w} is not between 1 and {MAX_WIDTH}"),
+        )),
+    }
+}
+
+impl WordIr {
+    /// An empty working value.
+    #[must_use]
+    pub fn new() -> WordIr {
+        WordIr {
+            role: Role::Working,
+            args_value: Column::new(),
+            consts_words: Column::new(),
+            modules_alive: Column::new(),
+            modules_name: Column::new(),
+            ops_alive: Column::new(),
+            ops_args: Column::new(),
+            ops_attr: Column::new(),
+            ops_kind: Column::new(),
+            ops_module: Column::new(),
+            ops_dp_region: Column::new(),
+            ops_results: Column::new(),
+            ops_span: Column::new(),
+            ops_span_file: Column::new(),
+            strings: Column::new(),
+            values_op: Column::new(),
+            values_width: Column::new(),
+            intern: BTreeMap::new(),
+            ports: Vec::new(),
+        }
+    }
+
+    /// A copy with the role `Golden`.
+    #[must_use]
+    pub fn golden(&self) -> WordIr {
+        let mut g = self.clone();
+        g.role = Role::Golden;
+        g
+    }
+
+    /// Whether this is the working value or a frozen copy.
+    #[must_use]
+    pub fn role(&self) -> Role {
+        self.role
+    }
+
+    fn intern(&mut self, s: &str) -> u32 {
+        if let Some(i) = self.intern.get(s) {
+            return *i;
+        }
+        let a: Arc<str> = Arc::from(s);
+        let i = self.strings.push(Arc::clone(&a));
+        self.intern.insert(a, i);
+        i
+    }
+
+    // ----- modules -----
+
+    /// Adds a module.
+    pub fn add_module(&mut self, name: &str) -> WModuleId {
+        let n = self.intern(name);
+        let id = self.modules_name.push(n);
+        self.modules_alive.push(true);
+        self.ports.push(Vec::new());
+        WModuleId::new(id)
+    }
+
+    /// The live modules in ID order.
+    #[must_use]
+    pub fn modules(&self) -> Vec<WModuleId> {
+        (0..self.modules_alive.len())
+            .filter(|i| *self.modules_alive.get(*i))
+            .map(WModuleId::new)
+            .collect()
+    }
+
+    /// The name of a module.
+    ///
+    /// # Panics
+    /// Panics when `m` is not a module of this value.
+    #[must_use]
+    pub fn module_name(&self, m: WModuleId) -> &str {
+        self.str(StrId::new(*self.modules_name.get(m.raw())))
+    }
+
+    fn check_module(&self, m: WModuleId) -> Result<(), Diagnostic> {
+        if m.raw() < self.modules_alive.len() && *self.modules_alive.get(m.raw()) {
+            Ok(())
+        } else {
+            Err(err(WRD0103, format!("{m} does not exist")))
+        }
+    }
+
+    // ----- queries -----
+
+    /// The text of an interned string.
+    ///
+    /// # Panics
+    /// Panics when `s` is not a string of this value.
+    #[must_use]
+    pub fn str(&self, s: StrId) -> &str {
+        self.strings.get(s.raw())
+    }
+
+    /// The number of ops, live and killed.
+    #[must_use]
+    pub fn op_count(&self) -> u32 {
+        self.ops_alive.len()
+    }
+
+    /// The number of values, live and killed.
+    #[must_use]
+    pub fn value_count(&self) -> u32 {
+        self.values_op.len()
+    }
+
+    /// The kind of an op.
+    ///
+    /// # Panics
+    /// Panics when `op` is not an op of this value (also for the other queries of an op).
+    #[must_use]
+    pub fn op_kind(&self, op: OpId) -> OpKind {
+        *self.ops_kind.get(op.raw())
+    }
+
+    /// The module of an op.
+    #[must_use]
+    pub fn op_module(&self, op: OpId) -> WModuleId {
+        WModuleId::new(*self.ops_module.get(op.raw()))
+    }
+
+    /// The operands of an op, in order.
+    #[must_use]
+    pub fn op_args(&self, op: OpId) -> Vec<ValueId> {
+        let [start, count] = *self.ops_args.get(op.raw());
+        (start..start + count)
+            .map(|i| ValueId::new(*self.args_value.get(i)))
+            .collect()
+    }
+
+    /// The IDs of the values the op makes, as raw `ValueId`s.
+    #[must_use]
+    pub fn op_results(&self, op: OpId) -> Range<u32> {
+        let [first, count] = *self.ops_results.get(op.raw());
+        first..first + count
+    }
+
+    /// The attribute of an op: two words whose meaning depends on the kind.
+    #[must_use]
+    pub fn op_attr(&self, op: OpId) -> [u32; 2] {
+        *self.ops_attr.get(op.raw())
+    }
+
+    /// The datapath region tag of an op.
+    #[must_use]
+    pub fn op_dp_region(&self, op: OpId) -> Option<DpRegionId> {
+        *self.ops_dp_region.get(op.raw())
+    }
+
+    /// The source location of an op, if it has one.
+    #[must_use]
+    pub fn op_span(&self, op: OpId) -> Option<SrcSpan<'_>> {
+        let file = *self.ops_span_file.get(op.raw());
+        if file == NONE {
+            return None;
+        }
+        let [start, end] = *self.ops_span.get(op.raw());
+        Some(SrcSpan {
+            file: self.str(StrId::new(file)),
+            start,
+            end,
+        })
+    }
+
+    /// Whether the op was not killed.
+    #[must_use]
+    pub fn is_alive(&self, op: OpId) -> bool {
+        *self.ops_alive.get(op.raw())
+    }
+
+    /// The width of a value in bits.
+    #[must_use]
+    pub fn value_width(&self, v: ValueId) -> u32 {
+        *self.values_width.get(v.raw())
+    }
+
+    /// The op that makes a value.
+    #[must_use]
+    pub fn value_op(&self, v: ValueId) -> OpId {
+        OpId::new(*self.values_op.get(v.raw()))
+    }
+
+    /// The value of a `word.const` op.
+    ///
+    /// # Panics
+    /// Panics when `op` is not a constant op of this value.
+    #[must_use]
+    pub fn const_bits(&self, op: OpId) -> Bits {
+        let [start, count] = self.op_attr(op);
+        let words = (start..start + count)
+            .map(|i| *self.consts_words.get(i))
+            .collect();
+        let width = self.value_width(ValueId::new(self.op_results(op).start));
+        Bits::from_raw(width, words)
+    }
+
+    /// The live ops of a module in ID order.
+    #[must_use]
+    pub fn ops_of(&self, m: WModuleId) -> Vec<OpId> {
+        (0..self.ops_alive.len())
+            .filter(|i| *self.ops_alive.get(*i) && *self.ops_module.get(*i) == m.raw())
+            .map(OpId::new)
+            .collect()
+    }
+
+    /// The width of a value that exists and whose op is alive.
+    fn live_value(&self, v: ValueId) -> Result<u32, Diagnostic> {
+        if v.raw() >= self.values_op.len() {
+            return Err(err(WRD0103, format!("{v} does not exist")));
+        }
+        let op = *self.values_op.get(v.raw());
+        if !*self.ops_alive.get(op) {
+            return Err(err(
+                WRD0103,
+                format!("{v} belongs to the killed op wop#{op}"),
+            ));
+        }
+        Ok(*self.values_width.get(v.raw()))
+    }
+
+    fn is_const_value(&self, v: ValueId) -> bool {
+        self.op_kind(self.value_op(v)) == OpKind::Const
+    }
+
+    /// Whether operand `i` of `op` is the reset value of an asynchronous register.
+    fn is_async_reset_value(&self, op: OpId, i: u32) -> bool {
+        let [_, count] = *self.ops_args.get(op.raw());
+        self.op_kind(op) == OpKind::Reg && self.op_attr(op)[0] & REG_ASYNC != 0 && i + 1 == count
+    }
+
+    // ----- building -----
+
+    /// Adds an op to a module after checking the local rules of its kind.
+    ///
+    /// The result values get the next `ValueId`s in order. An input or output gets the next
+    /// port index of its module (one index space for both). The region tag is stored as given.
+    ///
+    /// # Errors
+    /// `WRD0103` for a missing or dead module, operand or callee, `WRD0002` when the kind does
+    /// not fit the form of the spec, `WRD0102` for the wrong operand count, `WRD0101` for a
+    /// width rule, `WRD0109` for an attribute, `WRD0106` when an instance does not match its
+    /// callee. A failing call changes nothing.
+    pub fn add_op(
+        &mut self,
+        m: WModuleId,
+        spec: OpSpec<'_>,
+        dp_region: Option<DpRegionId>,
+        span: Option<SrcSpan<'_>>,
+    ) -> Result<OpId, Diagnostic> {
+        self.check_module(m)?;
+        let shape = self.plan(&spec)?;
+        let attr = match shape.attr {
+            Attr::Plain(a) => a,
+            Attr::Port(name) => {
+                let index = u32::try_from(self.ports[m.index()].len()).unwrap_or(NONE);
+                [self.intern(name), index]
+            }
+            Attr::Const(bits) => {
+                let start = self.consts_words.len();
+                for w in bits.words() {
+                    self.consts_words.push(*w);
+                }
+                [start, self.consts_words.len() - start]
+            }
+            Attr::Inst(callee, name) => [callee.raw(), self.intern(name)],
+        };
+        Ok(self.add_op_unchecked(
+            m,
+            shape.kind,
+            &shape.args,
+            attr,
+            &shape.results,
+            dp_region,
+            span,
+        ))
+    }
+
+    /// Adds an op without checking its operands: the building block of `add_op` and of the
+    /// text parser. `attr` is stored as given, so names and constants are already in the
+    /// pools. `results` holds the width of each result value. A port op joins the ports of
+    /// its module.
+    ///
+    /// # Panics
+    /// Panics when `m` is not a module of this value.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per column of an op"
+    )]
+    pub(crate) fn add_op_unchecked(
+        &mut self,
+        m: WModuleId,
+        kind: OpKind,
+        args: &[ValueId],
+        attr: [u32; 2],
+        results: &[u32],
+        dp_region: Option<DpRegionId>,
+        span: Option<SrcSpan<'_>>,
+    ) -> OpId {
+        let start = self.args_value.len();
+        for a in args {
+            self.args_value.push(a.raw());
+        }
+        let first = self.values_op.len();
+        let id = self.ops_alive.len();
+        for w in results {
+            self.values_op.push(id);
+            self.values_width.push(*w);
+        }
+        self.ops_args.push([start, self.args_value.len() - start]);
+        self.ops_results.push([first, self.values_op.len() - first]);
+        self.ops_attr.push(attr);
+        self.ops_kind.push(kind);
+        self.ops_module.push(m.raw());
+        self.ops_dp_region.push(dp_region);
+        if let Some(s) = span {
+            let file = self.intern(s.file);
+            self.ops_span.push([s.start, s.end]);
+            self.ops_span_file.push(file);
+        } else {
+            self.ops_span.push([0, 0]);
+            self.ops_span_file.push(NONE);
+        }
+        self.ops_alive.push(true);
+        if matches!(kind, OpKind::Input | OpKind::Output) {
+            self.ports[m.index()].push(id);
+        }
+        OpId::new(id)
+    }
+
+    /// The live port ops of a module of the given kind, in port order.
+    fn port_ops(&self, m: WModuleId, kind: OpKind) -> Vec<OpId> {
+        self.ports[m.index()]
+            .iter()
+            .copied()
+            .map(OpId::new)
+            .filter(|p| self.is_alive(*p) && self.op_kind(*p) == kind)
+            .collect()
+    }
+
+    /// Applies the local rules of an op spec.
+    #[allow(clippy::too_many_lines, reason = "one arm per op form")]
+    fn plan<'s>(&self, spec: &OpSpec<'s>) -> Result<Shape<'s>, Diagnostic> {
+        match *spec {
+            OpSpec::Input { name, width } => {
+                let w = result_width("word.input", u64::from(width))?;
+                Ok(Shape {
+                    kind: OpKind::Input,
+                    args: vec![],
+                    attr: Attr::Port(name),
+                    results: vec![w],
+                })
+            }
+            OpSpec::Output { name, value } => {
+                self.live_value(value)?;
+                Ok(Shape {
+                    kind: OpKind::Output,
+                    args: vec![value],
+                    attr: Attr::Port(name),
+                    results: vec![],
+                })
+            }
+            OpSpec::Const(bits) => {
+                let w = result_width("word.const", u64::from(bits.width()))?;
+                Ok(Shape {
+                    kind: OpKind::Const,
+                    args: vec![],
+                    attr: Attr::Const(bits),
+                    results: vec![w],
+                })
+            }
+            OpSpec::DontCare { width } => {
+                let w = result_width("word.dontcare", u64::from(width))?;
+                Ok(Shape::plain(OpKind::DontCare, vec![], [0, 0], w))
+            }
+            OpSpec::Nary { kind, args } => self.plan_nary(kind, args),
+            OpSpec::Icmp { pred, a, b } => {
+                let (wa, wb) = (self.live_value(a)?, self.live_value(b)?);
+                if wa != wb {
+                    return Err(err(
+                        WRD0101,
+                        format!("word.icmp: operands have widths {wa} and {wb}"),
+                    ));
+                }
+                Ok(Shape::plain(
+                    OpKind::Icmp,
+                    vec![a, b],
+                    [u32::from(pred.code()), 0],
+                    1,
+                ))
+            }
+            OpSpec::Slice { a, low, width } => {
+                let wa = self.live_value(a)?;
+                let w = result_width("word.slice", u64::from(width))?;
+                if u64::from(low) + u64::from(w) > u64::from(wa) {
+                    return Err(err(
+                        WRD0109,
+                        format!("word.slice: bits {low}+{w} are outside the {wa}-bit operand"),
+                    ));
+                }
+                Ok(Shape::plain(OpKind::Slice, vec![a], [low, 0], w))
+            }
+            OpSpec::Replicate { a, count } => {
+                let wa = self.live_value(a)?;
+                if count == 0 {
+                    return Err(err(WRD0109, "word.replicate: the count must be at least 1"));
+                }
+                let w = result_width("word.replicate", u64::from(wa) * u64::from(count))?;
+                Ok(Shape::plain(OpKind::Replicate, vec![a], [count, 0], w))
+            }
+            OpSpec::Ext { kind, a, width } => {
+                if !matches!(kind, OpKind::Zext | OpKind::Sext) {
+                    return Err(err(WRD0002, format!("{} is not an extension", kind.name())));
+                }
+                let wa = self.live_value(a)?;
+                let w = result_width(kind.name(), u64::from(width))?;
+                if w <= wa {
+                    return Err(err(
+                        WRD0101,
+                        format!(
+                            "{}: result width {w} must exceed the operand width {wa}",
+                            kind.name()
+                        ),
+                    ));
+                }
+                Ok(Shape::plain(kind, vec![a], [0, 0], w))
+            }
+            OpSpec::Mux { sel, t, f } => {
+                let (ws, wt, wf) = (
+                    self.live_value(sel)?,
+                    self.live_value(t)?,
+                    self.live_value(f)?,
+                );
+                if ws != 1 {
+                    return Err(err(WRD0101, format!("word.mux: the select has width {ws}")));
+                }
+                if wt != wf {
+                    return Err(err(
+                        WRD0101,
+                        format!("word.mux: data have widths {wt} and {wf}"),
+                    ));
+                }
+                Ok(Shape::plain(OpKind::Mux, vec![sel, t, f], [0, 0], wt))
+            }
+            OpSpec::OnehotMux { sel, data } => {
+                let ws = self.live_value(sel)?;
+                let widths = data
+                    .iter()
+                    .map(|d| self.live_value(*d))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if widths.len() < 2 {
+                    return Err(err(
+                        WRD0102,
+                        format!(
+                            "word.onehot_mux takes at least 2 data values, got {}",
+                            widths.len()
+                        ),
+                    ));
+                }
+                if u64::from(ws) != widths.len() as u64 {
+                    return Err(err(
+                        WRD0101,
+                        format!(
+                            "word.onehot_mux: the select has width {ws} but there are {} data values",
+                            widths.len()
+                        ),
+                    ));
+                }
+                if widths.iter().any(|w| *w != widths[0]) {
+                    return Err(err(WRD0101, "word.onehot_mux: data widths differ"));
+                }
+                let mut args = vec![sel];
+                args.extend_from_slice(data);
+                Ok(Shape::plain(OpKind::OnehotMux, args, [0, 0], widths[0]))
+            }
+            OpSpec::Tristate { en, data } => {
+                let (we, wd) = (self.live_value(en)?, self.live_value(data)?);
+                if we != 1 {
+                    return Err(err(
+                        WRD0101,
+                        format!("word.tristate: the enable has width {we}"),
+                    ));
+                }
+                Ok(Shape::plain(OpKind::Tristate, vec![en, data], [0, 0], wd))
+            }
+            OpSpec::Reg { clk, d, en, reset } => self.plan_reg(clk, d, en, reset),
+            OpSpec::Latch { en, d } => {
+                let (we, wd) = (self.live_value(en)?, self.live_value(d)?);
+                if we != 1 {
+                    return Err(err(
+                        WRD0101,
+                        format!("word.latch: the enable has width {we}"),
+                    ));
+                }
+                Ok(Shape::plain(OpKind::Latch, vec![en, d], [0, 0], wd))
+            }
+            OpSpec::ClockGate { clk, en, te } => {
+                for (n, v) in [("clk", clk), ("en", en), ("te", te)] {
+                    let w = self.live_value(v)?;
+                    if w != 1 {
+                        return Err(err(WRD0101, format!("word.clock_gate: {n} has width {w}")));
+                    }
+                }
+                Ok(Shape::plain(
+                    OpKind::ClockGate,
+                    vec![clk, en, te],
+                    [0, 0],
+                    1,
+                ))
+            }
+            OpSpec::Inst { callee, name, args } => self.plan_inst(callee, name, args),
+        }
+    }
+
+    fn plan_nary<'s>(&self, kind: OpKind, args: &[ValueId]) -> Result<Shape<'s>, Diagnostic> {
+        let (min, max) = match kind {
+            OpKind::Add | OpKind::And | OpKind::Or | OpKind::Xor | OpKind::Concat => {
+                (2, usize::MAX)
+            }
+            OpKind::Sub
+            | OpKind::Mul
+            | OpKind::DivU
+            | OpKind::DivS
+            | OpKind::ModU
+            | OpKind::ModS
+            | OpKind::Shl
+            | OpKind::ShrU
+            | OpKind::ShrS => (2, 2),
+            OpKind::Neg | OpKind::Not | OpKind::AndR | OpKind::OrR | OpKind::XorR => (1, 1),
+            _ => {
+                return Err(err(
+                    WRD0002,
+                    format!("{} has no operand-list form", kind.name()),
+                ));
+            }
+        };
+        let widths = args
+            .iter()
+            .map(|a| self.live_value(*a))
+            .collect::<Result<Vec<_>, _>>()?;
+        if widths.len() < min || widths.len() > max {
+            let want = if min == max {
+                format!("exactly {min}")
+            } else {
+                format!("at least {min}")
+            };
+            return Err(err(
+                WRD0102,
+                format!(
+                    "{} takes {want} operands, got {}",
+                    kind.name(),
+                    widths.len()
+                ),
+            ));
+        }
+        let result = match kind {
+            OpKind::Concat => result_width(
+                kind.name(),
+                widths.iter().map(|w| u64::from(*w)).sum::<u64>(),
+            )?,
+            OpKind::AndR | OpKind::OrR | OpKind::XorR => 1,
+            _ => {
+                if widths.iter().any(|w| *w != widths[0]) {
+                    return Err(err(
+                        WRD0101,
+                        format!("{}: operand widths differ: {widths:?}", kind.name()),
+                    ));
+                }
+                widths[0]
+            }
+        };
+        Ok(Shape::plain(kind, args.to_vec(), [0, 0], result))
+    }
+
+    fn plan_reg<'s>(
+        &self,
+        clk: ValueId,
+        d: ValueId,
+        en: Option<ValueId>,
+        reset: Option<crate::op::Reset>,
+    ) -> Result<Shape<'s>, Diagnostic> {
+        let (wc, wd) = (self.live_value(clk)?, self.live_value(d)?);
+        let mut args = vec![clk, d];
+        let mut flags = 0;
+        let one_bit = |what: &str, v: ValueId| -> Result<(), Diagnostic> {
+            let w = self.live_value(v)?;
+            if w == 1 {
+                Ok(())
+            } else {
+                Err(err(WRD0101, format!("word.reg: {what} has width {w}")))
+            }
+        };
+        if wc != 1 {
+            return Err(err(WRD0101, format!("word.reg: clk has width {wc}")));
+        }
+        if let Some(en) = en {
+            one_bit("en", en)?;
+            args.push(en);
+            flags |= REG_ENABLE;
+        }
+        if let Some(r) = reset {
+            one_bit("rst", r.signal)?;
+            let wv = self.live_value(r.value)?;
+            if wv != wd {
+                return Err(err(
+                    WRD0101,
+                    format!("word.reg: reset value has width {wv}, data has width {wd}"),
+                ));
+            }
+            if r.kind == ResetKind::Async && !self.is_const_value(r.value) {
+                return Err(err(
+                    WRD0109,
+                    "word.reg: an asynchronous reset value must be the result of a word.const op",
+                ));
+            }
+            args.push(r.signal);
+            args.push(r.value);
+            flags |= REG_RESET;
+            if r.kind == ResetKind::Async {
+                flags |= REG_ASYNC;
+            }
+        }
+        check_reg_flags(flags)?;
+        Ok(Shape::plain(OpKind::Reg, args, [flags, 0], wd))
+    }
+
+    fn plan_inst<'s>(
+        &self,
+        callee: WModuleId,
+        name: &'s str,
+        args: &[ValueId],
+    ) -> Result<Shape<'s>, Diagnostic> {
+        self.check_module(callee)?;
+        let widths = args
+            .iter()
+            .map(|a| self.live_value(*a))
+            .collect::<Result<Vec<_>, _>>()?;
+        let inputs = self.port_ops(callee, OpKind::Input);
+        if inputs.len() != widths.len() {
+            return Err(err(
+                WRD0106,
+                format!(
+                    "instance {name:?} has {} arguments, {} ({callee}) has {} inputs",
+                    widths.len(),
+                    self.module_name(callee),
+                    inputs.len()
+                ),
+            ));
+        }
+        for (i, (input, w)) in inputs.iter().zip(&widths).enumerate() {
+            let want = self.value_width(ValueId::new(self.op_results(*input).start));
+            if want != *w {
+                return Err(err(
+                    WRD0106,
+                    format!(
+                        "instance {name:?}: argument {i} has width {w}, the input has width {want}"
+                    ),
+                ));
+            }
+        }
+        let results = self
+            .port_ops(callee, OpKind::Output)
+            .iter()
+            .map(|o| self.value_width(self.op_args(*o)[0]))
+            .collect();
+        Ok(Shape {
+            kind: OpKind::Inst,
+            args: args.to_vec(),
+            attr: Attr::Inst(callee, name),
+            results,
+        })
+    }
+
+    // ----- edits -----
+
+    /// Replaces operand `i` of `op` by `v`, which must have the same width.
+    ///
+    /// # Errors
+    /// `WRD0103` when the op or `v` is missing or dead, or the op has no operand `i`;
+    /// `WRD0101` when the width differs; `WRD0109` when the operand is the reset value of an
+    /// asynchronous register and `v` is not the result of a `word.const` op.
+    pub fn set_arg(&mut self, op: OpId, i: u32, v: ValueId) -> Result<(), Diagnostic> {
+        if op.raw() >= self.ops_alive.len() || !self.is_alive(op) {
+            return Err(err(WRD0103, format!("{op} does not exist or was killed")));
+        }
+        let [start, count] = *self.ops_args.get(op.raw());
+        if i >= count {
+            return Err(err(
+                WRD0103,
+                format!("{op} has {count} operands, so it has no operand {i}"),
+            ));
+        }
+        let new = self.live_value(v)?;
+        let old = self.value_width(ValueId::new(*self.args_value.get(start + i)));
+        if new != old {
+            return Err(err(
+                WRD0101,
+                format!("operand {i} of {op} has width {old}, {v} has width {new}"),
+            ));
+        }
+        if self.is_async_reset_value(op, i) && !self.is_const_value(v) {
+            return Err(err(
+                WRD0109,
+                format!(
+                    "{v} is not the result of a word.const op, as the reset value of {op} must be"
+                ),
+            ));
+        }
+        self.args_value.set(start + i, v.raw());
+        Ok(())
+    }
+
+    /// Makes every live op that reads `old` read `new`. Returns the number of operands
+    /// changed. Nothing changes when the call fails.
+    ///
+    /// # Errors
+    /// `WRD0103` when a value is missing or dead, `WRD0101` when the widths differ, `WRD0109`
+    /// when `new` would become the asynchronous reset value of a register and is not the
+    /// result of a `word.const` op.
+    pub fn replace_uses(&mut self, old: ValueId, new: ValueId) -> Result<u32, Diagnostic> {
+        let (wo, wn) = (self.live_value(old)?, self.live_value(new)?);
+        if wo != wn {
+            return Err(err(
+                WRD0101,
+                format!("{old} has width {wo}, {new} has width {wn}"),
+            ));
+        }
+        if old == new {
+            return Ok(0);
+        }
+        let new_is_const = self.is_const_value(new);
+        let mut slots = Vec::new();
+        for o in 0..self.ops_alive.len() {
+            if !*self.ops_alive.get(o) {
+                continue;
+            }
+            let op = OpId::new(o);
+            let [start, count] = *self.ops_args.get(o);
+            for j in 0..count {
+                if *self.args_value.get(start + j) != old.raw() {
+                    continue;
+                }
+                if !new_is_const && self.is_async_reset_value(op, j) {
+                    return Err(err(
+                        WRD0109,
+                        format!(
+                            "{new} is not the result of a word.const op, as the reset value of {op} must be"
+                        ),
+                    ));
+                }
+                slots.push(start + j);
+            }
+        }
+        for s in &slots {
+            self.args_value.set(*s, new.raw());
+        }
+        Ok(u32::try_from(slots.len()).unwrap_or(u32::MAX))
+    }
+
+    /// Kills an op. Its row and its values stay, and their IDs are not reused.
+    ///
+    /// # Errors
+    /// `WRD0103` when the op is missing or dead, `WRD0001` when a live op other than itself
+    /// still reads one of its results.
+    pub fn kill_op(&mut self, op: OpId) -> Result<(), Diagnostic> {
+        if op.raw() >= self.ops_alive.len() || !self.is_alive(op) {
+            return Err(err(WRD0103, format!("{op} does not exist or was killed")));
+        }
+        let results = self.op_results(op);
+        for o in 0..self.ops_alive.len() {
+            if o == op.raw() || !*self.ops_alive.get(o) {
+                continue;
+            }
+            let [start, count] = *self.ops_args.get(o);
+            for j in 0..count {
+                let a = *self.args_value.get(start + j);
+                if results.contains(&a) {
+                    return Err(err(
+                        WRD0001,
+                        format!("{op} still has a user: wop#{o} reads wval#{a}"),
+                    ));
+                }
+            }
+        }
+        self.ops_alive.set(op.raw(), false);
+        Ok(())
+    }
+
+    /// Removes the tag `r` from every op that has it. Returns the number of ops changed.
+    pub fn clear_dp_region(&mut self, r: DpRegionId) -> u32 {
+        self.retag_ops(r, None)
+    }
+
+    /// Gives every op tagged `from` the tag `into`. Returns the number of ops changed.
+    pub fn merge_dp_region(&mut self, into: DpRegionId, from: DpRegionId) -> u32 {
+        if into == from {
+            return 0;
+        }
+        self.retag_ops(from, Some(into))
+    }
+
+    fn retag_ops(&mut self, from: DpRegionId, to: Option<DpRegionId>) -> u32 {
+        let mut n = 0;
+        for i in 0..self.ops_dp_region.len() {
+            if *self.ops_dp_region.get(i) == Some(from) {
+                self.ops_dp_region.set(i, to);
+                n += 1;
+            }
+        }
+        n
+    }
+
+    // ----- comparison -----
+
+    /// Whether `other` holds the same content: the same role, the same row counts, and on
+    /// every live row the same values, with names and constants compared by content.
+    #[must_use]
+    pub fn content_eq(&self, other: &WordIr) -> bool {
+        if self.role != other.role
+            || self.modules_alive.len() != other.modules_alive.len()
+            || self.ops_alive.len() != other.ops_alive.len()
+            || self.values_op.len() != other.values_op.len()
+        {
+            return false;
+        }
+        let modules = (0..self.modules_alive.len()).all(|i| {
+            let alive = *self.modules_alive.get(i);
+            alive == *other.modules_alive.get(i)
+                && (!alive
+                    || self.module_name(WModuleId::new(i)) == other.module_name(WModuleId::new(i)))
+        });
+        let values = (0..self.values_op.len()).all(|i| {
+            self.values_op.get(i) == other.values_op.get(i)
+                && self.values_width.get(i) == other.values_width.get(i)
+        });
+        modules && values && (0..self.ops_alive.len()).all(|i| self.op_eq(other, OpId::new(i)))
+    }
+
+    fn op_eq(&self, o: &WordIr, op: OpId) -> bool {
+        let alive = self.is_alive(op);
+        if alive != o.is_alive(op) {
+            return false;
+        }
+        if !alive {
+            return true;
+        }
+        let kind = self.op_kind(op);
+        let attr_eq = match kind {
+            OpKind::Input | OpKind::Output => {
+                let (a, b) = (self.op_attr(op), o.op_attr(op));
+                a[1] == b[1] && self.str(StrId::new(a[0])) == o.str(StrId::new(b[0]))
+            }
+            OpKind::Const => self.const_bits(op) == o.const_bits(op),
+            OpKind::Inst => {
+                let (a, b) = (self.op_attr(op), o.op_attr(op));
+                a[0] == b[0] && self.str(StrId::new(a[1])) == o.str(StrId::new(b[1]))
+            }
+            _ => self.op_attr(op) == o.op_attr(op),
+        };
+        kind == o.op_kind(op)
+            && attr_eq
+            && self.op_module(op) == o.op_module(op)
+            && self.op_dp_region(op) == o.op_dp_region(op)
+            && self.op_results(op) == o.op_results(op)
+            && self.op_args(op) == o.op_args(op)
+            && self.op_span(op) == o.op_span(op)
+    }
+}

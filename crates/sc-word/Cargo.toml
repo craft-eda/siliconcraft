@@ -9,4 +9,14 @@ publish.workspace = true
 workspace = true
 
 [features]
+# Test helpers (`fuzz`) for other crates' tests and the fuzz crate.
 testing = []
+
+[dependencies]
+sc-api = { path = "../sc-api" }
+sc-core = { path = "../sc-core" }
+sc-db = { path = "../sc-db" }
+
+[dev-dependencies]
+proptest = "1.12.0"
+tempfile = "3.27.0"

@@ -6,6 +6,7 @@ Published sources that the code cites as a reference. No source text is copied i
 |---|---|---|
 | Si2 LEF/DEF parser (`lef.y`, `def.y`), published by Si2 | Apache-2.0 | Cited as a reference for LEF and DEF statements that the Language References do not describe. |
 | Limbo (`limbo/parsers/bookshelf`, pinned in `nix/limbo-src.nix`) | MIT | Source of the Bookshelf reader's inventory (`crates/sc-io/data/bookshelf-inventory.tsv`) and, built inside `cargo xtask` only, the oracle that checks the reader. Never linked into or shipped with the tool. |
+| CIRCT (`comb` and `seq` dialects, commit `59b984a55383732e1b15eb5924c66b306574b21c`) | Apache-2.0 WITH LLVM-exception | Model for the semantics of the Word IR ops. Op names are our own. No code is copied. |
 
 ## Limbo notice
 

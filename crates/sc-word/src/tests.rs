@@ -1,0 +1,1034 @@
+//! Tests of the model and of the checkpoint sections.
+
+#![allow(
+    clippy::many_single_char_names,
+    reason = "operands are named a, b, d, m"
+)]
+
+use std::sync::Arc;
+
+use proptest::prelude::*;
+use sc_api::diag::Diagnostic;
+use sc_api::fact::FactSet;
+use sc_core::id::DpRegionId;
+use sc_db::checkpoint::{CheckpointHash, ElemKind, read_owned, write};
+use sc_db::{Db, Extension, SectionRegistry};
+
+use crate::{
+    Bits, MAX_WIDTH, OpId, OpKind, OpSpec, Pred, Reset, ResetKind, Role, SrcSpan, ValueId,
+    WModuleId, WORD, WORD_GOLDEN, WordIr,
+};
+
+fn bits(width: u32, v: u64) -> Bits {
+    Bits::from_u64(width, v).unwrap()
+}
+
+/// The first result of `op`.
+fn val(ir: &WordIr, op: OpId) -> ValueId {
+    ValueId::new(ir.op_results(op).start)
+}
+
+fn input(ir: &mut WordIr, m: WModuleId, name: &str, width: u32) -> ValueId {
+    let op = ir
+        .add_op(m, OpSpec::Input { name, width }, None, None)
+        .unwrap();
+    val(ir, op)
+}
+
+fn konst(ir: &mut WordIr, m: WModuleId, width: u32, v: u64) -> ValueId {
+    let b = bits(width, v);
+    let op = ir.add_op(m, OpSpec::Const(&b), None, None).unwrap();
+    val(ir, op)
+}
+
+fn nary(ir: &mut WordIr, m: WModuleId, kind: OpKind, args: &[ValueId]) -> Result<OpId, Diagnostic> {
+    ir.add_op(m, OpSpec::Nary { kind, args }, None, None)
+}
+
+fn code<T: std::fmt::Debug>(r: Result<T, Diagnostic>) -> String {
+    r.unwrap_err().code.as_str().to_owned()
+}
+
+#[test]
+fn add_op_checks_local_rules() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top");
+    let a8 = input(&mut ir, m, "a", 8);
+    let b8 = input(&mut ir, m, "b", 8);
+    let c4 = input(&mut ir, m, "c", 4);
+    let s1 = input(&mut ir, m, "s", 1);
+    let s2 = input(&mut ir, m, "s2", 2);
+
+    assert_eq!(code(nary(&mut ir, m, OpKind::Add, &[a8, c4])), "WRD0101");
+    assert_eq!(
+        code(nary(&mut ir, m, OpKind::Sub, &[a8, b8, a8])),
+        "WRD0102"
+    );
+    assert_eq!(
+        code(nary(&mut ir, m, OpKind::Mul, &[a8, b8, a8])),
+        "WRD0102"
+    );
+    assert_eq!(code(nary(&mut ir, m, OpKind::And, &[a8])), "WRD0102");
+    assert_eq!(code(nary(&mut ir, m, OpKind::Not, &[a8, b8])), "WRD0102");
+    assert_eq!(code(nary(&mut ir, m, OpKind::Concat, &[a8])), "WRD0102");
+    assert!(nary(&mut ir, m, OpKind::Add, &[a8, b8, a8]).is_ok());
+    assert!(nary(&mut ir, m, OpKind::Mul, &[a8, b8]).is_ok());
+    assert!(nary(&mut ir, m, OpKind::Concat, &[a8, c4]).is_ok());
+    // A kind that has no n-ary form.
+    assert_eq!(
+        code(nary(&mut ir, m, OpKind::Mux, &[s1, a8, b8])),
+        "WRD0002"
+    );
+
+    let slice =
+        |ir: &mut WordIr, a, low, width| ir.add_op(m, OpSpec::Slice { a, low, width }, None, None);
+    assert_eq!(code(slice(&mut ir, a8, 6, 4)), "WRD0109");
+    assert_eq!(code(slice(&mut ir, a8, u32::MAX, 4)), "WRD0109");
+    assert_eq!(code(slice(&mut ir, a8, 0, 0)), "WRD0101");
+    let ok = slice(&mut ir, a8, 4, 4).unwrap();
+    assert_eq!(ir.value_width(val(&ir, ok)), 4);
+
+    let ext =
+        |ir: &mut WordIr, kind, a, width| ir.add_op(m, OpSpec::Ext { kind, a, width }, None, None);
+    assert_eq!(code(ext(&mut ir, OpKind::Zext, a8, 8)), "WRD0101");
+    assert_eq!(code(ext(&mut ir, OpKind::Sext, a8, 4)), "WRD0101");
+    assert_eq!(
+        code(ext(&mut ir, OpKind::Sext, a8, MAX_WIDTH + 1)),
+        "WRD0101"
+    );
+    assert_eq!(code(ext(&mut ir, OpKind::Add, a8, 16)), "WRD0002");
+    let z = ext(&mut ir, OpKind::Zext, a8, 12).unwrap();
+    assert_eq!(ir.value_width(val(&ir, z)), 12);
+
+    let rep = |ir: &mut WordIr, a, count| ir.add_op(m, OpSpec::Replicate { a, count }, None, None);
+    assert_eq!(code(rep(&mut ir, a8, 0)), "WRD0109");
+    assert_eq!(code(rep(&mut ir, a8, MAX_WIDTH)), "WRD0101");
+    let r = rep(&mut ir, c4, 3).unwrap();
+    assert_eq!(ir.value_width(val(&ir, r)), 12);
+    assert_eq!(ir.op_attr(r), [3, 0]);
+
+    let mux = |ir: &mut WordIr, sel, t, f| ir.add_op(m, OpSpec::Mux { sel, t, f }, None, None);
+    assert_eq!(code(mux(&mut ir, s2, a8, b8)), "WRD0101");
+    assert_eq!(code(mux(&mut ir, s1, a8, c4)), "WRD0101");
+    assert!(mux(&mut ir, s1, a8, b8).is_ok());
+
+    let oh = |ir: &mut WordIr, sel, data: &[ValueId]| {
+        ir.add_op(m, OpSpec::OnehotMux { sel, data }, None, None)
+    };
+    assert_eq!(code(oh(&mut ir, s2, &[a8, b8, a8])), "WRD0101");
+    assert_eq!(code(oh(&mut ir, s2, &[a8, c4])), "WRD0101");
+    assert_eq!(code(oh(&mut ir, s1, &[a8])), "WRD0102");
+    assert!(oh(&mut ir, s2, &[a8, b8]).is_ok());
+
+    let icmp = |ir: &mut WordIr, a, b| {
+        ir.add_op(
+            m,
+            OpSpec::Icmp {
+                pred: Pred::Slt,
+                a,
+                b,
+            },
+            None,
+            None,
+        )
+    };
+    assert_eq!(code(icmp(&mut ir, a8, c4)), "WRD0101");
+    let ic = icmp(&mut ir, a8, b8).unwrap();
+    assert_eq!(ir.value_width(val(&ir, ic)), 1);
+    assert_eq!(ir.op_attr(ic), [6, 0]);
+
+    let tri = |ir: &mut WordIr, en, data| ir.add_op(m, OpSpec::Tristate { en, data }, None, None);
+    assert_eq!(code(tri(&mut ir, s2, a8)), "WRD0101");
+    assert!(tri(&mut ir, s1, a8).is_ok());
+
+    // Width 0 and too wide.
+    for width in [0, MAX_WIDTH + 1] {
+        let r = ir.add_op(m, OpSpec::Input { name: "w", width }, None, None);
+        assert_eq!(code(r), "WRD0101");
+        let r = ir.add_op(m, OpSpec::DontCare { width }, None, None);
+        assert_eq!(code(r), "WRD0101");
+    }
+    let r = ir.add_op(
+        m,
+        OpSpec::Input {
+            name: "w",
+            width: MAX_WIDTH,
+        },
+        None,
+        None,
+    );
+    assert!(r.is_ok());
+    // Failed calls changed nothing: the next value ID follows the last good op.
+    assert_eq!(
+        ir.value_count(),
+        ir.op_results(OpId::new(ir.op_count() - 1)).end
+    );
+}
+
+#[test]
+fn reg_checks() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top");
+    let clk = input(&mut ir, m, "clk", 1);
+    let en = input(&mut ir, m, "en", 1);
+    let rst = input(&mut ir, m, "rst", 1);
+    let d = input(&mut ir, m, "d", 8);
+    let wide_zero = konst(&mut ir, m, 4, 0);
+    let zero = konst(&mut ir, m, 8, 0);
+    let dyn_value = input(&mut ir, m, "v", 8);
+    let reg = |ir: &mut WordIr, clk, d, en, reset| {
+        ir.add_op(m, OpSpec::Reg { clk, d, en, reset }, None, None)
+    };
+    let rs = |kind, signal, value| {
+        Some(Reset {
+            kind,
+            signal,
+            value,
+        })
+    };
+
+    let r = reg(&mut ir, clk, d, Some(en), rs(ResetKind::Async, rst, zero)).unwrap();
+    assert_eq!(ir.op_attr(r), [0b111, 0]);
+    assert_eq!(ir.op_args(r), [clk, d, en, rst, zero]);
+    assert_eq!(ir.value_width(val(&ir, r)), 8);
+    let r = reg(&mut ir, clk, d, None, rs(ResetKind::Sync, rst, dyn_value)).unwrap();
+    assert_eq!(ir.op_attr(r), [0b010, 0]);
+    assert_eq!(ir.op_args(r), [clk, d, rst, dyn_value]);
+    let r = reg(&mut ir, clk, d, None, None).unwrap();
+    assert_eq!(ir.op_attr(r), [0, 0]);
+    assert_eq!(ir.op_args(r), [clk, d]);
+    let r = reg(&mut ir, clk, d, Some(en), None).unwrap();
+    assert_eq!(ir.op_attr(r), [1, 0]);
+
+    // Widths.
+    assert_eq!(code(reg(&mut ir, d, d, None, None)), "WRD0101");
+    assert_eq!(code(reg(&mut ir, clk, d, Some(d), None)), "WRD0101");
+    let e = reg(&mut ir, clk, d, None, rs(ResetKind::Async, rst, wide_zero));
+    assert_eq!(code(e), "WRD0101");
+    let e = reg(&mut ir, clk, d, None, rs(ResetKind::Sync, d, zero));
+    assert_eq!(code(e), "WRD0101");
+}
+
+#[test]
+fn async_reset_value_not_const_is_wrd0109() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top");
+    let clk = input(&mut ir, m, "clk", 1);
+    let rst = input(&mut ir, m, "rst", 1);
+    let d = input(&mut ir, m, "d", 8);
+    let zero = konst(&mut ir, m, 8, 0);
+    let not_const = nary(&mut ir, m, OpKind::Not, &[zero]).unwrap();
+    let not_const = val(&ir, not_const);
+    let reset = |value| {
+        Some(Reset {
+            kind: ResetKind::Async,
+            signal: rst,
+            value,
+        })
+    };
+    for bad in [d, not_const] {
+        let r = ir.add_op(
+            m,
+            OpSpec::Reg {
+                clk,
+                d,
+                en: None,
+                reset: reset(bad),
+            },
+            None,
+            None,
+        );
+        assert_eq!(code(r), "WRD0109");
+    }
+    let good = ir.add_op(
+        m,
+        OpSpec::Reg {
+            clk,
+            d,
+            en: None,
+            reset: reset(zero),
+        },
+        None,
+        None,
+    );
+    let good = good.unwrap();
+
+    // The edits keep the rule: the value stays a const result.
+    let other = konst(&mut ir, m, 8, 5);
+    assert!(ir.set_arg(good, 3, other).is_ok());
+    assert_eq!(code(ir.set_arg(good, 3, d)), "WRD0109");
+    assert_eq!(code(ir.replace_uses(other, d)), "WRD0109");
+    assert_eq!(ir.op_args(good)[3], other);
+    assert_eq!(ir.replace_uses(other, zero).unwrap(), 1);
+    // Data operands are not restricted.
+    assert!(ir.set_arg(good, 1, zero).is_ok());
+}
+
+#[test]
+fn reset_flag_bits_not_valid_is_wrd0109() {
+    use crate::ir::check_reg_flags;
+    for flags in [0b000, 0b001, 0b010, 0b011, 0b110, 0b111] {
+        assert!(check_reg_flags(flags).is_ok(), "{flags:#b}");
+    }
+    for flags in [0b100, 0b101, 0b1000, 0b1010, 0b1_0111, u32::MAX] {
+        assert_eq!(code(check_reg_flags(flags)), "WRD0109", "{flags:#b}");
+    }
+}
+
+#[test]
+fn inst_checks_shape_and_references() {
+    let mut ir = WordIr::new();
+    let leaf = ir.add_module("leaf");
+    input(&mut ir, leaf, "a", 8);
+    input(&mut ir, leaf, "b", 4);
+    let y = input(&mut ir, leaf, "y_src", 1);
+    ir.add_op(
+        leaf,
+        OpSpec::Output {
+            name: "y",
+            value: y,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let top = ir.add_module("top");
+    let a8 = input(&mut ir, top, "a", 8);
+    let b4 = input(&mut ir, top, "b", 4);
+
+    let inst = |ir: &mut WordIr, callee, args: &[ValueId]| {
+        ir.add_op(
+            top,
+            OpSpec::Inst {
+                callee,
+                name: "u",
+                args,
+            },
+            None,
+            None,
+        )
+    };
+    // The ports of `leaf` are a, b, y_src (inputs) and y (output).
+    assert_eq!(code(inst(&mut ir, leaf, &[a8])), "WRD0106");
+    assert_eq!(code(inst(&mut ir, leaf, &[a8, b4])), "WRD0106");
+    assert_eq!(code(inst(&mut ir, leaf, &[b4, a8, a8])), "WRD0106");
+    assert_eq!(code(inst(&mut ir, WModuleId::new(9), &[a8])), "WRD0103");
+    let s1 = input(&mut ir, top, "s", 1);
+    let u = inst(&mut ir, leaf, &[a8, b4, s1]).unwrap();
+    assert_eq!(ir.op_kind(u), OpKind::Inst);
+    assert_eq!(ir.op_attr(u)[0], leaf.raw());
+    assert_eq!(ir.str(crate::StrId::new(ir.op_attr(u)[1])), "u");
+    assert_eq!(ir.op_results(u).len(), 1);
+    assert_eq!(ir.value_width(val(&ir, u)), 1);
+}
+
+#[test]
+fn killed_and_missing_operands_are_wrd0103() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top");
+    let a = input(&mut ir, m, "a", 8);
+    let n = nary(&mut ir, m, OpKind::Not, &[a]).unwrap();
+    let nv = val(&ir, n);
+    ir.kill_op(n).unwrap();
+    assert_eq!(code(nary(&mut ir, m, OpKind::Not, &[nv])), "WRD0103");
+    assert_eq!(
+        code(nary(&mut ir, m, OpKind::Not, &[ValueId::new(99)])),
+        "WRD0103"
+    );
+    let r = ir.add_op(
+        m,
+        OpSpec::Input {
+            name: "x",
+            width: 1,
+        },
+        None,
+        None,
+    );
+    assert!(r.is_ok());
+    let r = ir.add_op(WModuleId::new(5), OpSpec::DontCare { width: 1 }, None, None);
+    assert_eq!(code(r), "WRD0103");
+    assert_eq!(code(ir.kill_op(n)), "WRD0103");
+    assert_eq!(code(ir.kill_op(OpId::new(99))), "WRD0103");
+    assert_eq!(code(ir.set_arg(OpId::new(99), 0, a)), "WRD0103");
+    assert_eq!(code(ir.replace_uses(nv, a)), "WRD0103");
+    assert_eq!(ir.ops_of(m).len(), ir.op_count() as usize - 1);
+    assert!(!ir.is_alive(n));
+}
+
+#[test]
+fn results_follow_op_order() {
+    let mut ir = WordIr::new();
+    let callee = ir.add_module("callee");
+    let i0 = input(&mut ir, callee, "i0", 3);
+    let o = |ir: &mut WordIr, name, v| {
+        ir.add_op(callee, OpSpec::Output { name, value: v }, None, None)
+            .unwrap()
+    };
+    let o0 = o(&mut ir, "o0", i0);
+    let o1 = o(&mut ir, "o1", i0);
+    let k = konst(&mut ir, callee, 5, 1);
+    let o2 = o(&mut ir, "o2", k);
+    // Ports share one index space in creation order.
+    let ports: Vec<u32> = [OpId::new(0), o0, o1, o2]
+        .iter()
+        .map(|p| ir.op_attr(*p)[1])
+        .collect();
+    assert_eq!(ports, [0, 1, 2, 3]);
+    assert_eq!(ir.op_results(o0).len(), 0);
+
+    let top = ir.add_module("top");
+    let a = input(&mut ir, top, "a", 3);
+    let before = ir.value_count();
+    let inst = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee,
+                name: "u0",
+                args: &[a],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let r = ir.op_results(inst);
+    assert_eq!((r.start, r.end), (before, before + 3));
+    assert!(r.start > a.raw());
+    let widths: Vec<u32> = r.map(|v| ir.value_width(ValueId::new(v))).collect();
+    assert_eq!(widths, [3, 3, 5]);
+    for v in ir.op_results(inst) {
+        assert_eq!(ir.value_op(ValueId::new(v)), inst);
+    }
+    let next = nary(&mut ir, top, OpKind::Not, &[a]).unwrap();
+    assert_eq!(ir.op_results(next).start, before + 3);
+    assert_eq!(ir.modules(), [callee, top]);
+    assert_eq!(ir.module_name(top), "top");
+    assert_eq!(ir.str(crate::StrId::new(ir.op_attr(OpId::new(0))[0])), "i0");
+}
+
+#[test]
+fn const_and_span_queries() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top");
+    let wide = Bits::from_words(70, &[1, 2, 3]).unwrap();
+    let c = ir
+        .add_op(
+            m,
+            OpSpec::Const(&wide),
+            Some(DpRegionId::new(2)),
+            Some(SrcSpan {
+                file: "a.v",
+                start: 4,
+                end: 9,
+            }),
+        )
+        .unwrap();
+    assert_eq!(ir.const_bits(c), wide);
+    assert_eq!(ir.op_dp_region(c), Some(DpRegionId::new(2)));
+    let s = ir.op_span(c).unwrap();
+    assert_eq!((s.file, s.start, s.end), ("a.v", 4, 9));
+    let d = ir
+        .add_op(m, OpSpec::DontCare { width: 3 }, None, None)
+        .unwrap();
+    assert!(ir.op_span(d).is_none());
+    assert_eq!(ir.op_dp_region(d), None);
+    assert_eq!(ir.op_attr(d), [0, 0]);
+    assert_eq!(ir.ops_of(m), [c, d]);
+}
+
+#[test]
+fn kill_used_op_is_wrd0001() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top");
+    let a = input(&mut ir, m, "a", 8);
+    let n = nary(&mut ir, m, OpKind::Not, &[a]).unwrap();
+    let nv = val(&ir, n);
+    let user = nary(&mut ir, m, OpKind::Neg, &[nv]).unwrap();
+    let a_op = ir.value_op(a);
+    assert_eq!(code(ir.kill_op(a_op)), "WRD0001");
+    assert_eq!(code(ir.kill_op(n)), "WRD0001");
+    ir.kill_op(user).unwrap();
+    ir.kill_op(n).unwrap();
+    ir.kill_op(a_op).unwrap();
+    assert_eq!(ir.ops_of(m).len(), 0);
+
+    // A register that only feeds itself can be killed.
+    let clk = input(&mut ir, m, "clk", 1);
+    let d = input(&mut ir, m, "d", 8);
+    let reg = ir
+        .add_op(
+            m,
+            OpSpec::Reg {
+                clk,
+                d,
+                en: None,
+                reset: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    ir.set_arg(reg, 1, val(&ir, reg)).unwrap();
+    ir.kill_op(reg).unwrap();
+}
+
+#[test]
+fn replace_uses_counts() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top");
+    let a = input(&mut ir, m, "a", 8);
+    let b = input(&mut ir, m, "b", 8);
+    let c4 = input(&mut ir, m, "c", 4);
+    let u1 = nary(&mut ir, m, OpKind::Not, &[a]).unwrap();
+    let u2 = nary(&mut ir, m, OpKind::Neg, &[a]).unwrap();
+    assert_eq!(code(ir.replace_uses(a, c4)), "WRD0101");
+    assert_eq!(ir.op_args(u1), [a]);
+    assert_eq!(ir.replace_uses(a, b).unwrap(), 2);
+    assert_eq!(ir.op_args(u1), [b]);
+    assert_eq!(ir.op_args(u2), [b]);
+    assert_eq!(ir.replace_uses(a, b).unwrap(), 0);
+    // Two operand slots of one op count twice.
+    let add = nary(&mut ir, m, OpKind::Add, &[b, b]).unwrap();
+    assert_eq!(ir.replace_uses(b, a).unwrap(), 4);
+    assert_eq!(ir.op_args(add), [a, a]);
+    // A killed user is not edited.
+    ir.kill_op(u2).unwrap();
+    assert_eq!(ir.replace_uses(a, b).unwrap(), 3);
+    assert_eq!(ir.op_args(u2), [a]);
+    // set_arg checks the width and the index.
+    assert_eq!(code(ir.set_arg(u1, 0, c4)), "WRD0101");
+    assert_eq!(code(ir.set_arg(u1, 1, a)), "WRD0103");
+    assert_eq!(code(ir.set_arg(u1, 0, ValueId::new(500))), "WRD0103");
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Add(Option<u32>, usize),
+    SetArg(usize, usize),
+    Replace(usize, usize),
+    Kill(usize),
+    Clear(u32),
+    Merge(u32, u32),
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    let region = 0u32..4;
+    prop_oneof![
+        3 => (proptest::option::of(region.clone()), 0usize..64).prop_map(|(r, a)| Step::Add(r, a)),
+        2 => (0usize..64, 0usize..64).prop_map(|(o, v)| Step::SetArg(o, v)),
+        1 => (0usize..64, 0usize..64).prop_map(|(a, b)| Step::Replace(a, b)),
+        1 => (0usize..64).prop_map(Step::Kill),
+        1 => region.clone().prop_map(Step::Clear),
+        1 => (region.clone(), region).prop_map(|(a, b)| Step::Merge(a, b)),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn dp_region_tags_change_only_by_clear_or_merge(
+        steps in proptest::collection::vec(step(), 0..60)
+    ) {
+        let mut ir = WordIr::new();
+        let m = ir.add_module("top");
+        let first = input(&mut ir, m, "a", 8);
+        let mut values = vec![first];
+        // The model: a tag for every op, in op order.
+        let mut model: Vec<Option<DpRegionId>> = vec![None];
+        let region = |r: u32| DpRegionId::new(r);
+        for s in steps {
+            match s {
+                Step::Add(r, a) => {
+                    let args = [values[a % values.len()]];
+                    if !ir.is_alive(ir.value_op(args[0])) {
+                        continue;
+                    }
+                    let spec = OpSpec::Nary { kind: OpKind::Not, args: &args };
+                    let op = ir.add_op(m, spec, r.map(region), None).unwrap();
+                    values.push(val(&ir, op));
+                    model.push(r.map(region));
+                }
+                Step::SetArg(o, v) => {
+                    let op = OpId::new(u32::try_from(o % model.len()).unwrap());
+                    let v = values[v % values.len()];
+                    if ir.is_alive(op) && !ir.op_args(op).is_empty() && ir.is_alive(ir.value_op(v)) {
+                        ir.set_arg(op, 0, v).unwrap();
+                    }
+                }
+                Step::Replace(a, b) => {
+                    let (a, b) = (values[a % values.len()], values[b % values.len()]);
+                    if ir.is_alive(ir.value_op(a)) && ir.is_alive(ir.value_op(b)) {
+                        ir.replace_uses(a, b).unwrap();
+                    }
+                }
+                Step::Kill(o) => {
+                    let op = OpId::new(u32::try_from(o % model.len()).unwrap());
+                    if ir.is_alive(op) {
+                        let _ = ir.kill_op(op);
+                    }
+                }
+                Step::Clear(r) => {
+                    let n = model.iter().filter(|t| **t == Some(region(r))).count();
+                    prop_assert_eq!(ir.clear_dp_region(region(r)) as usize, n);
+                    for t in &mut model {
+                        if *t == Some(region(r)) {
+                            *t = None;
+                        }
+                    }
+                }
+                Step::Merge(into, from) => {
+                    let n = model
+                        .iter()
+                        .filter(|t| **t == Some(region(from)) && from != into)
+                        .count();
+                    prop_assert_eq!(ir.merge_dp_region(region(into), region(from)) as usize, n);
+                    for t in &mut model {
+                        if *t == Some(region(from)) {
+                            *t = Some(region(into));
+                        }
+                    }
+                }
+            }
+            for (i, want) in model.iter().enumerate() {
+                let op = OpId::new(u32::try_from(i).unwrap());
+                if ir.is_alive(op) {
+                    prop_assert_eq!(ir.op_dp_region(op), *want);
+                }
+            }
+        }
+    }
+}
+
+/// A design that uses every kind of column: two modules, an instance, a register with an
+/// asynchronous reset and an enable, a 70-bit constant, spans and two regions.
+fn sample() -> WordIr {
+    let mut ir = WordIr::new();
+    let leaf = ir.add_module("leaf");
+    let a = input(&mut ir, leaf, "a", 8);
+    let b = input(&mut ir, leaf, "b", 8);
+    let sum = nary(&mut ir, leaf, OpKind::Add, &[a, b]).unwrap();
+    let sum = val(&ir, sum);
+    ir.add_op(
+        leaf,
+        OpSpec::Output {
+            name: "y",
+            value: sum,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+
+    let top = ir.add_module("top");
+    let (r0, r1) = (DpRegionId::new(0), DpRegionId::new(1));
+    let span = |start| {
+        Some(SrcSpan {
+            file: "top.v",
+            start,
+            end: start + 3,
+        })
+    };
+    let clk = input(&mut ir, top, "clk", 1);
+    let en = input(&mut ir, top, "en", 1);
+    let rst = input(&mut ir, top, "rst", 1);
+    let d = input(&mut ir, top, "d", 8);
+    let zero = konst(&mut ir, top, 8, 0);
+    let wide = Bits::from_words(70, &[0xdead_beef, 7, 0x3f]).unwrap();
+    ir.add_op(top, OpSpec::Const(&wide), Some(r1), span(40))
+        .unwrap();
+    ir.add_op(top, OpSpec::DontCare { width: 4 }, None, None)
+        .unwrap();
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: leaf,
+                name: "u0",
+                args: &[d, d],
+            },
+            Some(r0),
+            span(0),
+        )
+        .unwrap();
+    let y = val(&ir, u);
+    let reg = OpSpec::Reg {
+        clk,
+        d: y,
+        en: Some(en),
+        reset: Some(Reset {
+            kind: ResetKind::Async,
+            signal: rst,
+            value: zero,
+        }),
+    };
+    let q = ir.add_op(top, reg, Some(r0), span(10)).unwrap();
+    let q = val(&ir, q);
+    let s = ir
+        .add_op(
+            top,
+            OpSpec::Slice {
+                a: q,
+                low: 2,
+                width: 3,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let _ = s;
+    ir.add_op(
+        top,
+        OpSpec::Output {
+            name: "q",
+            value: q,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    ir
+}
+
+fn registry() -> SectionRegistry {
+    let mut r = SectionRegistry::core();
+    r.register(&WORD).unwrap();
+    r.register(&WORD_GOLDEN).unwrap();
+    r
+}
+
+fn db_with(values: Vec<Arc<dyn Extension>>, regions: u32) -> Db {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    for i in 0..regions {
+        t.add_dp_region(&format!("r{i}"));
+    }
+    for v in values {
+        t.set_extension(v);
+    }
+    let _ = t.commit("word");
+    db
+}
+
+fn write_db(db: &Db, path: &std::path::Path) -> sc_db::checkpoint::Written {
+    write(db, CheckpointHash::root(b"word"), "t", FactSet::new(), path).unwrap()
+}
+
+#[test]
+fn word_checkpoint_round_trip() {
+    let ir = sample();
+    let golden = ir.golden();
+    assert_eq!(golden.role(), Role::Golden);
+    assert_eq!(ir.role(), Role::Working);
+    let db = db_with(vec![Arc::new(ir.clone()), Arc::new(golden.clone())], 2);
+    let dir = tempfile::tempdir().unwrap();
+    let w = write_db(&db, &dir.path().join("a"));
+    let (loaded, _) = read_owned(&w.file, &registry()).unwrap();
+    let snap = loaded.snapshot();
+    let got = snap.design.ext::<WordIr>(&WORD).unwrap();
+    let got_golden = snap.design.ext::<WordIr>(&WORD_GOLDEN).unwrap();
+    assert!(got.content_eq(&ir));
+    assert!(got_golden.content_eq(&golden));
+    assert!(!got.content_eq(&golden));
+    assert_eq!(got_golden.role(), Role::Golden);
+    assert_eq!(
+        got.const_bits(OpId::new(9)),
+        Bits::from_words(70, &[0xdead_beef, 7, 0x3f]).unwrap()
+    );
+    assert_eq!(got.modules().len(), 2);
+    assert_eq!(
+        got.op_span(OpId::new(11)).map(|s| (s.file, s.start)),
+        Some(("top.v", 0))
+    );
+
+    let w2 = write_db(&loaded, &dir.path().join("b"));
+    assert_eq!(w.manifest_hash, w2.manifest_hash);
+    assert_eq!(
+        std::fs::read(dir.path().join("a")).unwrap(),
+        std::fs::read(dir.path().join("b")).unwrap()
+    );
+}
+
+#[test]
+fn word_edit_shares_unchanged_chunks() {
+    let mut old = WordIr::new();
+    let m = old.add_module("top");
+    let a = input(&mut old, m, "a", 8);
+    for _ in 0..70_000 {
+        nary(&mut old, m, OpKind::Not, &[a]).unwrap();
+    }
+    let mut new = old.clone();
+    new.set_arg(OpId::new(69_999), 0, val(&new, OpId::new(1)))
+        .unwrap();
+    assert!(new.ops_kind.shares_chunk_with(&old.ops_kind, 0));
+    assert!(new.ops_kind.shares_chunk_with(&old.ops_kind, 1));
+    assert!(new.args_value.shares_chunk_with(&old.args_value, 0));
+    assert!(!new.args_value.shares_chunk_with(&old.args_value, 1));
+    assert_eq!(new.op_args(OpId::new(69_999)), [val(&new, OpId::new(1))]);
+    assert_eq!(old.op_args(OpId::new(69_999)), [a]);
+}
+
+/// A working value whose sections are replaced by hand, to write files that a builder
+/// cannot make.
+#[derive(Debug)]
+struct Crafted {
+    inner: WordIr,
+    section: &'static str,
+    kind: ElemKind,
+    bytes: Vec<u8>,
+}
+
+impl Extension for Crafted {
+    fn def(&self) -> &'static sc_db::ExtensionDef {
+        self.inner.def()
+    }
+
+    fn sections(
+        &self,
+    ) -> Result<Vec<sc_db::checkpoint::RawSection<'_>>, sc_db::checkpoint::CheckpointError> {
+        let mut secs = self.inner.sections()?;
+        for s in &mut secs {
+            if s.name == self.section {
+                assert_eq!(s.kind, self.kind);
+                s.rows = (self.bytes.len() / self.kind.size()) as u64;
+                let bytes = self.bytes.clone();
+                s.chunk = Box::new(move |i| if i == 0 { bytes.clone() } else { Vec::new() });
+            }
+        }
+        Ok(secs)
+    }
+
+    fn content_eq(&self, _other: &dyn Extension) -> bool {
+        false
+    }
+
+    fn retag(&self, _from: DpRegionId, _to: Option<DpRegionId>) -> Option<Arc<dyn Extension>> {
+        None
+    }
+}
+
+fn u32s(v: &[u32]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+fn load_error(ir: WordIr, section: &'static str, kind: ElemKind, bytes: Vec<u8>) -> Diagnostic {
+    let c = Crafted {
+        inner: ir,
+        section,
+        kind,
+        bytes,
+    };
+    let db = db_with(vec![Arc::new(c)], 1);
+    let dir = tempfile::tempdir().unwrap();
+    let w = write_db(&db, &dir.path().join("a"));
+    Diagnostic::from(read_owned(&w.file, &registry()).unwrap_err())
+}
+
+fn small() -> WordIr {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top");
+    let a = input(&mut ir, m, "a", 8);
+    nary(&mut ir, m, OpKind::Not, &[a]).unwrap();
+    nary(&mut ir, m, OpKind::Neg, &[a]).unwrap();
+    ir
+}
+
+#[test]
+fn word_load_rejects_bad_codes() {
+    let ir = small();
+    assert_eq!(ir.op_count(), 3);
+    let cases: [(&'static str, ElemKind, Vec<u8>); 12] = [
+        ("word.ops.kind", ElemKind::U8, vec![1, 0, 23]),
+        ("word.ops.kind", ElemKind::U8, vec![1, 5, 23]),
+        (
+            "word.ops.args",
+            ElemKind::U32x2,
+            u32s(&[0, 0, 0, 1, 1, 999]),
+        ),
+        (
+            "word.ops.args",
+            ElemKind::U32x2,
+            u32s(&[0, 0, u32::MAX, 2, 1, 1]),
+        ),
+        ("word.values.op", ElemKind::U32, u32s(&[0, 1, 999])),
+        ("word.args.value", ElemKind::U32, u32s(&[0, 77])),
+        ("word.ops.module", ElemKind::U32, u32s(&[0, 0, 4])),
+        (
+            "word.ops.results",
+            ElemKind::U32x2,
+            u32s(&[0, 1, 1, 1, 2, 5]),
+        ),
+        ("word.ops.alive", ElemKind::U8, vec![1, 1, 2]),
+        ("word.values.width", ElemKind::U32, u32s(&[8, 8, 0])),
+        ("word.modules.name", ElemKind::U32, u32s(&[77])),
+        (
+            "word.ops.span_file",
+            ElemKind::U32,
+            u32s(&[u32::MAX, u32::MAX, 55]),
+        ),
+    ];
+    for (section, kind, bytes) in cases {
+        let d = load_error(ir.clone(), section, kind, bytes);
+        assert_eq!(d.code.as_str(), "DB0106", "{section}");
+        assert!(d.message.contains(section), "{section}: {}", d.message);
+    }
+    // A column of another length than its table.
+    let d = load_error(ir.clone(), "word.ops.attr", ElemKind::U32x2, u32s(&[0, 0]));
+    assert_eq!(d.code.as_str(), "DB0106");
+}
+
+#[test]
+fn word_load_rejects_bad_constants() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top");
+    konst(&mut ir, m, 8, 3);
+    // The pool range of the constant is past the pool, or its word count is wrong, or a
+    // bit above the width is set.
+    for (attr, pool) in [
+        (u32s(&[5, 1]), u32s(&[3])),
+        (u32s(&[0, 2]), u32s(&[3])),
+        (u32s(&[0, 1]), u32s(&[0x100])),
+    ] {
+        let mut crafted = ir.clone();
+        crafted.consts_words = {
+            let mut c = sc_db::Column::new();
+            for w in pool.chunks(4) {
+                c.push(u32::from_le_bytes([w[0], w[1], w[2], w[3]]));
+            }
+            c
+        };
+        let d = load_error(crafted, "word.ops.attr", ElemKind::U32x2, attr);
+        assert_eq!(d.code.as_str(), "DB0106");
+    }
+}
+
+#[test]
+fn word_load_rejects_dp_region_out_of_range() {
+    for golden in [false, true] {
+        let mut ir = WordIr::new();
+        let m = ir.add_module("top");
+        ir.add_op(
+            m,
+            OpSpec::DontCare { width: 1 },
+            Some(DpRegionId::new(9)),
+            None,
+        )
+        .unwrap();
+        let (value, section): (Arc<dyn Extension>, _) = if golden {
+            (Arc::new(ir.golden()), "word.golden.ops.dp_region")
+        } else {
+            (Arc::new(ir), "word.ops.dp_region")
+        };
+        let db = db_with(vec![value], 1);
+        let dir = tempfile::tempdir().unwrap();
+        let w = write_db(&db, &dir.path().join("a"));
+        let d = Diagnostic::from(read_owned(&w.file, &registry()).unwrap_err());
+        assert_eq!(d.code.as_str(), "DB0106");
+        assert!(d.message.contains(section), "{}", d.message);
+    }
+    // A tag below the row count loads.
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top");
+    ir.add_op(
+        m,
+        OpSpec::DontCare { width: 1 },
+        Some(DpRegionId::new(0)),
+        None,
+    )
+    .unwrap();
+    let db = db_with(vec![Arc::new(ir)], 1);
+    let dir = tempfile::tempdir().unwrap();
+    let w = write_db(&db, &dir.path().join("a"));
+    assert!(read_owned(&w.file, &registry()).is_ok());
+}
+
+#[test]
+fn retag_changes_working_not_golden() {
+    let (r0, r1) = (DpRegionId::new(0), DpRegionId::new(1));
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top");
+    let a = ir
+        .add_op(m, OpSpec::DontCare { width: 1 }, Some(r0), None)
+        .unwrap();
+    let b = ir
+        .add_op(m, OpSpec::DontCare { width: 1 }, Some(r1), None)
+        .unwrap();
+    let c = ir
+        .add_op(m, OpSpec::DontCare { width: 1 }, None, None)
+        .unwrap();
+    let golden = ir.golden();
+
+    let cleared = ir.retag(r0, None).unwrap();
+    let cleared = cleared.downcast_ref::<WordIr>().unwrap();
+    assert_eq!(cleared.op_dp_region(a), None);
+    assert_eq!(cleared.op_dp_region(b), Some(r1));
+    // The old value is unchanged.
+    assert_eq!(ir.op_dp_region(a), Some(r0));
+
+    let merged = ir.retag(r0, Some(r1)).unwrap();
+    let merged = merged.downcast_ref::<WordIr>().unwrap();
+    assert_eq!(merged.op_dp_region(a), Some(r1));
+    assert_eq!(merged.op_dp_region(b), Some(r1));
+    assert_eq!(merged.op_dp_region(c), None);
+    assert_eq!(merged.role(), Role::Working);
+
+    assert!(golden.retag(r0, None).is_none());
+    assert!(golden.retag(r0, Some(r1)).is_none());
+    assert_eq!(golden.op_dp_region(a), Some(r0));
+    assert!(ir.retag(DpRegionId::new(5), None).is_none());
+    assert!(ir.retag(DpRegionId::new(5), Some(r0)).is_none());
+}
+
+#[test]
+fn word_sections_match_def() {
+    let ir = sample();
+    for (value, def) in [(ir.clone(), &WORD), (ir.golden(), &WORD_GOLDEN)] {
+        assert_eq!(value.def().name, def.name);
+        let secs = value.sections().unwrap();
+        assert_eq!(secs.len(), def.sections.len());
+        for (s, d) in secs.iter().zip(def.sections) {
+            assert_eq!((s.name, s.kind), (d.name, d.kind));
+        }
+        let names: Vec<&str> = def.sections.iter().map(|s| s.name).collect();
+        assert!(names.is_sorted());
+    }
+    assert_eq!(WORD.name, "word");
+    assert_eq!(WORD_GOLDEN.name, "word.golden");
+    assert_eq!(WORD.sections.len(), 17);
+    for s in WORD_GOLDEN.sections {
+        assert!(s.name.starts_with("word.golden."), "{}", s.name);
+    }
+    for s in WORD.sections {
+        assert!(s.name.starts_with("word."), "{}", s.name);
+        assert!(!s.name.starts_with("word.golden."), "{}", s.name);
+    }
+    // The golden definition lists the same sections under its own prefix.
+    let tail = |name: &str, prefix: &str| name.strip_prefix(prefix).unwrap().to_owned();
+    let a: Vec<_> = WORD
+        .sections
+        .iter()
+        .map(|s| (tail(s.name, "word."), s.kind))
+        .collect();
+    let b: Vec<_> = WORD_GOLDEN
+        .sections
+        .iter()
+        .map(|s| (tail(s.name, "word.golden."), s.kind))
+        .collect();
+    assert_eq!(a, b);
+    // Both register, and a pool is a pair.
+    let _ = registry();
+}
+
+#[test]
+fn content_eq_compares_content() {
+    let a = sample();
+    let b = sample();
+    assert!(a.content_eq(&b));
+    let mut c = sample();
+    c.add_module("extra");
+    assert!(!a.content_eq(&c));
+    let mut d = sample();
+    d.clear_dp_region(DpRegionId::new(0));
+    assert!(!a.content_eq(&d));
+    assert!(!a.content_eq(&a.golden()));
+}

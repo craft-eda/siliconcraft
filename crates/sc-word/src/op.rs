@@ -1,0 +1,463 @@
+//! Op kinds and the specs that build ops.
+
+use crate::bits::Bits;
+use crate::ids::{ValueId, WModuleId};
+
+/// What an op does. The codes are stored in checkpoints and never change.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum OpKind {
+    /// A module input.
+    Input = 1,
+    /// A module output.
+    Output = 2,
+    /// A constant.
+    Const = 3,
+    /// A value that optimisation may pick freely.
+    DontCare = 4,
+    /// Sum of two or more values.
+    Add = 10,
+    /// Difference.
+    Sub = 11,
+    /// Product of two values.
+    Mul = 12,
+    /// Unsigned quotient.
+    DivU = 13,
+    /// Signed quotient.
+    DivS = 14,
+    /// Unsigned remainder.
+    ModU = 15,
+    /// Signed remainder.
+    ModS = 16,
+    /// Two's complement negation.
+    Neg = 17,
+    /// Bitwise and of two or more values.
+    And = 20,
+    /// Bitwise or of two or more values.
+    Or = 21,
+    /// Bitwise xor of two or more values.
+    Xor = 22,
+    /// Bitwise not.
+    Not = 23,
+    /// And of all bits.
+    AndR = 24,
+    /// Or of all bits.
+    OrR = 25,
+    /// Xor of all bits.
+    XorR = 26,
+    /// Integer comparison.
+    Icmp = 30,
+    /// Shift left.
+    Shl = 40,
+    /// Logical shift right.
+    ShrU = 41,
+    /// Arithmetic shift right.
+    ShrS = 42,
+    /// A range of bits.
+    Slice = 50,
+    /// Concatenation, first operand most significant.
+    Concat = 51,
+    /// Repetition of a value.
+    Replicate = 52,
+    /// Zero extension.
+    Zext = 53,
+    /// Sign extension.
+    Sext = 54,
+    /// Two-way select.
+    Mux = 60,
+    /// Select by a one-hot select value.
+    OnehotMux = 61,
+    /// Tri-state driver.
+    Tristate = 70,
+    /// Edge-triggered register.
+    Reg = 80,
+    /// Level-sensitive latch.
+    Latch = 81,
+    /// Clock gate.
+    ClockGate = 82,
+    /// Instance of another module.
+    Inst = 90,
+}
+
+impl OpKind {
+    /// Every kind, in code order.
+    pub const ALL: [OpKind; 35] = [
+        OpKind::Input,
+        OpKind::Output,
+        OpKind::Const,
+        OpKind::DontCare,
+        OpKind::Add,
+        OpKind::Sub,
+        OpKind::Mul,
+        OpKind::DivU,
+        OpKind::DivS,
+        OpKind::ModU,
+        OpKind::ModS,
+        OpKind::Neg,
+        OpKind::And,
+        OpKind::Or,
+        OpKind::Xor,
+        OpKind::Not,
+        OpKind::AndR,
+        OpKind::OrR,
+        OpKind::XorR,
+        OpKind::Icmp,
+        OpKind::Shl,
+        OpKind::ShrU,
+        OpKind::ShrS,
+        OpKind::Slice,
+        OpKind::Concat,
+        OpKind::Replicate,
+        OpKind::Zext,
+        OpKind::Sext,
+        OpKind::Mux,
+        OpKind::OnehotMux,
+        OpKind::Tristate,
+        OpKind::Reg,
+        OpKind::Latch,
+        OpKind::ClockGate,
+        OpKind::Inst,
+    ];
+
+    /// The pinned code.
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    /// The kind with `code`, or `None`.
+    #[must_use]
+    pub fn from_code(code: u8) -> Option<OpKind> {
+        OpKind::ALL.iter().copied().find(|k| k.code() == code)
+    }
+
+    /// The text name, such as `word.add`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            OpKind::Input => "word.input",
+            OpKind::Output => "word.output",
+            OpKind::Const => "word.const",
+            OpKind::DontCare => "word.dontcare",
+            OpKind::Add => "word.add",
+            OpKind::Sub => "word.sub",
+            OpKind::Mul => "word.mul",
+            OpKind::DivU => "word.divu",
+            OpKind::DivS => "word.divs",
+            OpKind::ModU => "word.modu",
+            OpKind::ModS => "word.mods",
+            OpKind::Neg => "word.neg",
+            OpKind::And => "word.and",
+            OpKind::Or => "word.or",
+            OpKind::Xor => "word.xor",
+            OpKind::Not => "word.not",
+            OpKind::AndR => "word.and_r",
+            OpKind::OrR => "word.or_r",
+            OpKind::XorR => "word.xor_r",
+            OpKind::Icmp => "word.icmp",
+            OpKind::Shl => "word.shl",
+            OpKind::ShrU => "word.shru",
+            OpKind::ShrS => "word.shrs",
+            OpKind::Slice => "word.slice",
+            OpKind::Concat => "word.concat",
+            OpKind::Replicate => "word.replicate",
+            OpKind::Zext => "word.zext",
+            OpKind::Sext => "word.sext",
+            OpKind::Mux => "word.mux",
+            OpKind::OnehotMux => "word.onehot_mux",
+            OpKind::Tristate => "word.tristate",
+            OpKind::Reg => "word.reg",
+            OpKind::Latch => "word.latch",
+            OpKind::ClockGate => "word.clock_gate",
+            OpKind::Inst => "word.inst",
+        }
+    }
+}
+
+/// The predicate of a `word.icmp`. The codes are stored in attributes.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Pred {
+    /// Equal.
+    Eq = 0,
+    /// Not equal.
+    Ne = 1,
+    /// Unsigned less than.
+    Ult = 2,
+    /// Unsigned less or equal.
+    Ule = 3,
+    /// Unsigned greater than.
+    Ugt = 4,
+    /// Unsigned greater or equal.
+    Uge = 5,
+    /// Signed less than.
+    Slt = 6,
+    /// Signed less or equal.
+    Sle = 7,
+    /// Signed greater than.
+    Sgt = 8,
+    /// Signed greater or equal.
+    Sge = 9,
+}
+
+impl Pred {
+    /// The pinned code.
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    /// The predicate with `code`, or `None`.
+    #[must_use]
+    pub fn from_code(code: u32) -> Option<Pred> {
+        [
+            Pred::Eq,
+            Pred::Ne,
+            Pred::Ult,
+            Pred::Ule,
+            Pred::Ugt,
+            Pred::Uge,
+            Pred::Slt,
+            Pred::Sle,
+            Pred::Sgt,
+            Pred::Sge,
+        ]
+        .into_iter()
+        .find(|p| u32::from(p.code()) == code)
+    }
+}
+
+/// How a register resets.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ResetKind {
+    /// At the next clock edge.
+    Sync,
+    /// At once. The reset value must be the result of a `word.const` op.
+    Async,
+}
+
+/// The reset of a register.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Reset {
+    /// Sync or async.
+    pub kind: ResetKind,
+    /// The reset signal, one bit, active high.
+    pub signal: ValueId,
+    /// The value the register takes.
+    pub value: ValueId,
+}
+
+/// A source location: a byte range of a file.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct SrcSpan<'a> {
+    /// The file name.
+    pub file: &'a str,
+    /// The first byte.
+    pub start: u32,
+    /// One past the last byte.
+    pub end: u32,
+}
+
+/// What to build. `WordIr::add_op` checks it and makes the op.
+#[derive(Copy, Clone, Debug)]
+pub enum OpSpec<'a> {
+    /// A module input.
+    Input {
+        /// The port name.
+        name: &'a str,
+        /// The width in bits.
+        width: u32,
+    },
+    /// A module output.
+    Output {
+        /// The port name.
+        name: &'a str,
+        /// The driving value.
+        value: ValueId,
+    },
+    /// A constant.
+    Const(&'a Bits),
+    /// A value that may be anything.
+    DontCare {
+        /// The width in bits.
+        width: u32,
+    },
+    /// An op whose operands are a plain list: `add` to `xor_r`, `shl` to `shrs`, `concat`.
+    Nary {
+        /// The kind.
+        kind: OpKind,
+        /// The operands.
+        args: &'a [ValueId],
+    },
+    /// An integer comparison.
+    Icmp {
+        /// The predicate.
+        pred: Pred,
+        /// The left operand.
+        a: ValueId,
+        /// The right operand.
+        b: ValueId,
+    },
+    /// A range of bits.
+    Slice {
+        /// The operand.
+        a: ValueId,
+        /// The lowest bit taken.
+        low: u32,
+        /// The number of bits.
+        width: u32,
+    },
+    /// A repetition.
+    Replicate {
+        /// The operand.
+        a: ValueId,
+        /// How often, at least 1.
+        count: u32,
+    },
+    /// A zero or sign extension.
+    Ext {
+        /// `Zext` or `Sext`.
+        kind: OpKind,
+        /// The operand.
+        a: ValueId,
+        /// The result width, above the operand width.
+        width: u32,
+    },
+    /// A two-way select.
+    Mux {
+        /// The select, one bit.
+        sel: ValueId,
+        /// The value when `sel` is 1.
+        t: ValueId,
+        /// The value when `sel` is 0.
+        f: ValueId,
+    },
+    /// A select by a one-hot select value.
+    OnehotMux {
+        /// The select, one bit per data value.
+        sel: ValueId,
+        /// The data values, at least two.
+        data: &'a [ValueId],
+    },
+    /// A tri-state driver.
+    Tristate {
+        /// The enable, one bit.
+        en: ValueId,
+        /// The driven value.
+        data: ValueId,
+    },
+    /// A rising-edge register.
+    Reg {
+        /// The clock, one bit.
+        clk: ValueId,
+        /// The data input.
+        d: ValueId,
+        /// The enable, one bit.
+        en: Option<ValueId>,
+        /// The reset.
+        reset: Option<Reset>,
+    },
+    /// A latch.
+    Latch {
+        /// The enable, one bit.
+        en: ValueId,
+        /// The data input.
+        d: ValueId,
+    },
+    /// A clock gate.
+    ClockGate {
+        /// The clock.
+        clk: ValueId,
+        /// The enable.
+        en: ValueId,
+        /// The test enable.
+        te: ValueId,
+    },
+    /// An instance of another module.
+    Inst {
+        /// The module.
+        callee: WModuleId,
+        /// The instance name.
+        name: &'a str,
+        /// One value per input of the callee, in port order.
+        args: &'a [ValueId],
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{OpKind, Pred};
+
+    #[test]
+    fn op_codes_are_pinned() {
+        use OpKind::*;
+        let table = [
+            (1, Input, "word.input"),
+            (2, Output, "word.output"),
+            (3, Const, "word.const"),
+            (4, DontCare, "word.dontcare"),
+            (10, Add, "word.add"),
+            (11, Sub, "word.sub"),
+            (12, Mul, "word.mul"),
+            (13, DivU, "word.divu"),
+            (14, DivS, "word.divs"),
+            (15, ModU, "word.modu"),
+            (16, ModS, "word.mods"),
+            (17, Neg, "word.neg"),
+            (20, And, "word.and"),
+            (21, Or, "word.or"),
+            (22, Xor, "word.xor"),
+            (23, Not, "word.not"),
+            (24, AndR, "word.and_r"),
+            (25, OrR, "word.or_r"),
+            (26, XorR, "word.xor_r"),
+            (30, Icmp, "word.icmp"),
+            (40, Shl, "word.shl"),
+            (41, ShrU, "word.shru"),
+            (42, ShrS, "word.shrs"),
+            (50, Slice, "word.slice"),
+            (51, Concat, "word.concat"),
+            (52, Replicate, "word.replicate"),
+            (53, Zext, "word.zext"),
+            (54, Sext, "word.sext"),
+            (60, Mux, "word.mux"),
+            (61, OnehotMux, "word.onehot_mux"),
+            (70, Tristate, "word.tristate"),
+            (80, Reg, "word.reg"),
+            (81, Latch, "word.latch"),
+            (82, ClockGate, "word.clock_gate"),
+            (90, Inst, "word.inst"),
+        ];
+        assert_eq!(OpKind::ALL.len(), table.len());
+        for (i, (code, kind, name)) in table.iter().enumerate() {
+            assert_eq!(kind.code(), *code);
+            assert_eq!(OpKind::from_code(*code), Some(*kind));
+            assert_eq!(kind.name(), *name);
+            assert_eq!(OpKind::ALL[i], *kind);
+        }
+        for code in [0, 5, 18, 27, 255] {
+            assert_eq!(OpKind::from_code(code), None, "{code}");
+        }
+        for code in 0..=u8::MAX {
+            let known = table.iter().any(|t| t.0 == code);
+            assert_eq!(OpKind::from_code(code).is_some(), known, "{code}");
+        }
+        let preds = [
+            Pred::Eq,
+            Pred::Ne,
+            Pred::Ult,
+            Pred::Ule,
+            Pred::Ugt,
+            Pred::Uge,
+            Pred::Slt,
+            Pred::Sle,
+            Pred::Sgt,
+            Pred::Sge,
+        ];
+        for (i, p) in preds.iter().enumerate() {
+            assert_eq!(u32::from(p.code()), u32::try_from(i).unwrap());
+            assert_eq!(Pred::from_code(u32::try_from(i).unwrap()), Some(*p));
+        }
+        assert_eq!(Pred::from_code(10), None);
+    }
+}

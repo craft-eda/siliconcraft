@@ -39,6 +39,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Diagnostic | A typed event with a stable code, severity, step path, epoch, locations and payload. | `api::diag` |
 | Die area | The rectangle that bounds the design, in DBU. Optional: a design may have none. | `db::Design::die` |
 | Dirty set | The database records (IDs) and die regions changed by a journal group. Incremental engines and the renderer consume it. | `db::Dirty` |
+| Don't-care value | The result of `word.dontcare`: optimisation may pick any value, lowering picks the lowest-cost one, ties to 0. | `sc_word::OpKind::DontCare` |
 | Epoch | The version number published by each commit. Snapshots are identified by epoch. | `db::Epoch` |
 | Event | A record in `events.jsonl`: a step start, a diagnostic or a step end, ordered by step, task key and sequence number. | `api::event::Event` |
 | Extension section | A checkpoint section owned by a crate other than `sc-db`, such as `word.*` or `bit.*`. Its owner is an extension definition that lists the section names and loads the value. | `db::ext::Extension` |
@@ -99,7 +100,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Transaction (Txn) | The writer's pending set of changes. Committing it publishes a new epoch and one journal group. | `db::Txn` |
 | Uniquify | Copying shared modules so that every module reached from the top has exactly one instance. The instance with the lowest ID keeps the original. | `db::uniquify` |
 | View | An immutable struct-of-arrays export of a snapshot, cut to what one kernel needs. | `kernel::View` |
-| Word IR | The word-level generic representation: arithmetic, comparison, shift, mux and memory operators plus generic sequential elements. | `synth::word` |
+| Word IR | The word-level representation: ops after CIRCT semantics with signedness on the ops, `dontcare`, `tristate`, registers, latches and clock gates, with hierarchy kept. It has no memory op and no 4-state values. | `sc_word::WordIr` |
 | Work unit | The counted amount of work used for budgets and cancellation instead of wall-clock time. | `kernel::Job::charge` |
 | Worker | An external binary that runs one job per process, such as slang, ABC, mockturtle or CaDiCaL. | `sc_worker` |
 | Worker pin | A worker's path, version and blake3 digest from the worker manifest. Part of the identity. | `sc_worker::WorkerPin` |

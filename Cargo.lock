@@ -1135,6 +1135,13 @@ dependencies = [
 [[package]]
 name = "sc-word"
 version = "0.0.0"
+dependencies = [
+ "proptest",
+ "sc-api",
+ "sc-core",
+ "sc-db",
+ "tempfile",
+]
 
 [[package]]
 name = "sc-worker"

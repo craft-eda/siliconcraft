@@ -1,0 +1,372 @@
+//! The checkpoint sections of the Word IR.
+//!
+//! A [`WordIr`] is an extension of the design, stored under the name `word`. Its frozen
+//! copy is stored under `word.golden`. Both write the same sections under their own prefix.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use sc_core::id::DpRegionId;
+use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
+use sc_db::{ExtReader, Extension, ExtensionDef};
+
+use crate::bits::Bits;
+use crate::ids::{MAX_WIDTH, NONE};
+use crate::ir::{Role, WordIr};
+use crate::op::OpKind;
+
+/// The sections of one extension, for the prefix `$p`. Sorted by name.
+macro_rules! sections {
+    ($p:literal) => {
+        &[
+            SectionDoc {
+                name: concat!($p, ".args.value"),
+                kind: ElemKind::U32,
+                doc: "Operand pool: the ValueId of each operand of each op.",
+            },
+            SectionDoc {
+                name: concat!($p, ".consts.words"),
+                kind: ElemKind::U32,
+                doc: "Constant pool: little-endian 32-bit words of every constant.",
+            },
+            SectionDoc {
+                name: concat!($p, ".modules.alive"),
+                kind: ElemKind::U8,
+                doc: "Per module: 1 when live, 0 when dead.",
+            },
+            SectionDoc {
+                name: concat!($p, ".modules.name"),
+                kind: ElemKind::U32,
+                doc: "Per module: the StrId of its name.",
+            },
+            SectionDoc {
+                name: concat!($p, ".ops.alive"),
+                kind: ElemKind::U8,
+                doc: "Per op: 1 when live, 0 when killed.",
+            },
+            SectionDoc {
+                name: concat!($p, ".ops.args"),
+                kind: ElemKind::U32x2,
+                doc: "Per op: [start, count] of its operands in the operand pool.",
+            },
+            SectionDoc {
+                name: concat!($p, ".ops.attr"),
+                kind: ElemKind::U32x2,
+                doc: "Per op: two attribute words, whose meaning depends on the kind.",
+            },
+            SectionDoc {
+                name: concat!($p, ".ops.dp_region"),
+                kind: ElemKind::U32,
+                doc: "Per op: the datapath region ID, or u32::MAX for none.",
+            },
+            SectionDoc {
+                name: concat!($p, ".ops.kind"),
+                kind: ElemKind::U8,
+                doc: "Per op: the pinned code of its kind.",
+            },
+            SectionDoc {
+                name: concat!($p, ".ops.module"),
+                kind: ElemKind::U32,
+                doc: "Per op: the WModuleId of its module.",
+            },
+            SectionDoc {
+                name: concat!($p, ".ops.results"),
+                kind: ElemKind::U32x2,
+                doc: "Per op: [first ValueId, count] of its results.",
+            },
+            SectionDoc {
+                name: concat!($p, ".ops.span"),
+                kind: ElemKind::U32x2,
+                doc: "Per op: [start, end] byte offsets of its source location.",
+            },
+            SectionDoc {
+                name: concat!($p, ".ops.span_file"),
+                kind: ElemKind::U32,
+                doc: "Per op: the StrId of its source file, or u32::MAX for none.",
+            },
+            SectionDoc {
+                name: concat!($p, ".strings.bytes"),
+                kind: ElemKind::U8,
+                doc: "Text of the string pool.",
+            },
+            SectionDoc {
+                name: concat!($p, ".strings.offsets"),
+                kind: ElemKind::U64,
+                doc: "Running byte offsets of the strings in the string pool.",
+            },
+            SectionDoc {
+                name: concat!($p, ".values.op"),
+                kind: ElemKind::U32,
+                doc: "Per value: the OpId of the op that makes it.",
+            },
+            SectionDoc {
+                name: concat!($p, ".values.width"),
+                kind: ElemKind::U32,
+                doc: "Per value: its width in bits.",
+            },
+        ]
+    };
+}
+
+/// The working Word IR of a design.
+pub static WORD: ExtensionDef = ExtensionDef {
+    name: "word",
+    about: "The Word IR: word-level modules, ops and values.",
+    sections: sections!("word"),
+    load: load_working,
+};
+
+/// The frozen copy of the Word IR, kept to check later results against.
+pub static WORD_GOLDEN: ExtensionDef = ExtensionDef {
+    name: "word.golden",
+    about: "The frozen copy of the Word IR.",
+    sections: sections!("word.golden"),
+    load: load_golden,
+};
+
+// Indexes into the sections of a definition.
+const ARGS_VALUE: usize = 0;
+const CONSTS_WORDS: usize = 1;
+const MODULES_ALIVE: usize = 2;
+const MODULES_NAME: usize = 3;
+const OPS_ALIVE: usize = 4;
+const OPS_ARGS: usize = 5;
+const OPS_ATTR: usize = 6;
+const OPS_DP_REGION: usize = 7;
+const OPS_KIND: usize = 8;
+const OPS_MODULE: usize = 9;
+const OPS_RESULTS: usize = 10;
+const OPS_SPAN: usize = 11;
+const OPS_SPAN_FILE: usize = 12;
+const STRINGS_BYTES: usize = 13;
+const STRINGS_OFFSETS: usize = 14;
+const VALUES_OP: usize = 15;
+const VALUES_WIDTH: usize = 16;
+
+fn load_working(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
+    load(r, &WORD, Role::Working)
+}
+
+fn load_golden(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
+    load(r, &WORD_GOLDEN, Role::Golden)
+}
+
+fn flag(v: u8) -> Option<bool> {
+    match v {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+/// Reads and checks codes, ranges and references. The semantic rules are the verifier's.
+#[allow(clippy::too_many_lines, reason = "one check per column")]
+fn load(
+    r: &ExtReader<'_>,
+    def: &'static ExtensionDef,
+    role: Role,
+) -> Result<Arc<dyn Extension>, CheckpointError> {
+    let n = |i: usize| def.sections[i].name;
+    let args_value = r.column(n(ARGS_VALUE), Some::<u32>)?;
+    let consts_words = r.column(n(CONSTS_WORDS), Some::<u32>)?;
+    let modules_alive = r.column(n(MODULES_ALIVE), flag)?;
+    let modules_name = r.column(n(MODULES_NAME), Some::<u32>)?;
+    let ops_alive = r.column(n(OPS_ALIVE), flag)?;
+    let ops_args = r.column(n(OPS_ARGS), Some::<[u32; 2]>)?;
+    let ops_attr = r.column(n(OPS_ATTR), Some::<[u32; 2]>)?;
+    let ops_dp_region = r.dp_region_tags(n(OPS_DP_REGION))?;
+    let ops_kind = r.column(n(OPS_KIND), OpKind::from_code)?;
+    let ops_module = r.column(n(OPS_MODULE), Some::<u32>)?;
+    let ops_results = r.column(n(OPS_RESULTS), Some::<[u32; 2]>)?;
+    let ops_span = r.column(n(OPS_SPAN), Some::<[u32; 2]>)?;
+    let ops_span_file = r.column(n(OPS_SPAN_FILE), Some::<u32>)?;
+    let strings = r.strings(n(STRINGS_OFFSETS), n(STRINGS_BYTES))?;
+    let values_op = r.column(n(VALUES_OP), Some::<u32>)?;
+    let values_width = r.column(n(VALUES_WIDTH), Some::<u32>)?;
+
+    let n_mod = r.same_len(&[
+        (n(MODULES_ALIVE), modules_alive.len()),
+        (n(MODULES_NAME), modules_name.len()),
+    ])?;
+    let n_ops = r.same_len(&[
+        (n(OPS_ALIVE), ops_alive.len()),
+        (n(OPS_ARGS), ops_args.len()),
+        (n(OPS_ATTR), ops_attr.len()),
+        (n(OPS_DP_REGION), ops_dp_region.len()),
+        (n(OPS_KIND), ops_kind.len()),
+        (n(OPS_MODULE), ops_module.len()),
+        (n(OPS_RESULTS), ops_results.len()),
+        (n(OPS_SPAN), ops_span.len()),
+        (n(OPS_SPAN_FILE), ops_span_file.len()),
+    ])?;
+    let n_val = r.same_len(&[
+        (n(VALUES_OP), values_op.len()),
+        (n(VALUES_WIDTH), values_width.len()),
+    ])?;
+    let n_pool = args_value.len();
+    let n_consts = consts_words.len();
+    let n_str = strings.len();
+
+    for name in modules_name.iter() {
+        if *name >= n_str {
+            return Err(r.malformed(n(MODULES_NAME), "a name is not a string of the pool"));
+        }
+    }
+    for (op, w) in values_op.iter().zip(values_width.iter()) {
+        if *op >= n_ops {
+            return Err(r.malformed(n(VALUES_OP), "an op is out of range"));
+        }
+        if !(1..=MAX_WIDTH).contains(w) {
+            return Err(r.malformed(n(VALUES_WIDTH), "a width is not between 1 and the maximum"));
+        }
+    }
+    for v in args_value.iter() {
+        if *v >= n_val {
+            return Err(r.malformed(n(ARGS_VALUE), "an operand is not a value"));
+        }
+    }
+    for i in 0..n_ops {
+        let [start, count] = *ops_args.get(i);
+        if u64::from(start) + u64::from(count) > u64::from(n_pool) {
+            return Err(r.malformed(n(OPS_ARGS), "an operand range is past the operand pool"));
+        }
+        let [first, count] = *ops_results.get(i);
+        if u64::from(first) + u64::from(count) > u64::from(n_val) {
+            return Err(r.malformed(n(OPS_RESULTS), "a result range is past the values"));
+        }
+        if *ops_module.get(i) >= n_mod {
+            return Err(r.malformed(n(OPS_MODULE), "a module is out of range"));
+        }
+        let file = *ops_span_file.get(i);
+        if file != NONE && file >= n_str {
+            return Err(r.malformed(n(OPS_SPAN_FILE), "a file is not a string of the pool"));
+        }
+        let [a0, a1] = *ops_attr.get(i);
+        match *ops_kind.get(i) {
+            OpKind::Input | OpKind::Output if a0 >= n_str => {
+                return Err(r.malformed(n(OPS_ATTR), "a port name is not a string of the pool"));
+            }
+            OpKind::Inst if a0 >= n_mod || a1 >= n_str => {
+                return Err(r.malformed(
+                    n(OPS_ATTR),
+                    "an instance names a module or string out of range",
+                ));
+            }
+            OpKind::Const => {
+                let [first, count] = *ops_results.get(i);
+                if count != 1 {
+                    return Err(r.malformed(n(OPS_RESULTS), "a constant does not have one result"));
+                }
+                let width = *values_width.get(first);
+                let words = u64::from(width).div_ceil(32);
+                if u64::from(a1) != words || u64::from(a0) + words > u64::from(n_consts) {
+                    return Err(r.malformed(
+                        n(OPS_ATTR),
+                        "a constant range does not fit the pool or its width",
+                    ));
+                }
+                let pool: Vec<u32> = (a0..a0 + a1).map(|j| *consts_words.get(j)).collect();
+                if Bits::from_words(width, &pool).is_err() {
+                    return Err(
+                        r.malformed(n(OPS_ATTR), "a constant has a bit set above its width")
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut ports = vec![Vec::new(); n_mod as usize];
+    for i in 0..n_ops {
+        if matches!(*ops_kind.get(i), OpKind::Input | OpKind::Output) {
+            ports[*ops_module.get(i) as usize].push(i);
+        }
+    }
+    let mut intern = BTreeMap::new();
+    for (i, s) in strings.iter().enumerate() {
+        intern
+            .entry(Arc::clone(s))
+            .or_insert(u32::try_from(i).unwrap_or(NONE));
+    }
+    Ok(Arc::new(WordIr {
+        role,
+        args_value,
+        consts_words,
+        modules_alive,
+        modules_name,
+        ops_alive,
+        ops_args,
+        ops_attr,
+        ops_kind,
+        ops_module,
+        ops_dp_region,
+        ops_results,
+        ops_span,
+        ops_span_file,
+        strings,
+        values_op,
+        values_width,
+        intern,
+        ports,
+    }))
+}
+
+impl Extension for WordIr {
+    fn def(&self) -> &'static ExtensionDef {
+        match self.role {
+            Role::Working => &WORD,
+            Role::Golden => &WORD_GOLDEN,
+        }
+    }
+
+    fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
+        let s = self.def().sections;
+        let n = |i: usize| s[i].name;
+        let (offsets, bytes) =
+            RawSection::strings(n(STRINGS_OFFSETS), n(STRINGS_BYTES), &self.strings)?;
+        Ok(vec![
+            RawSection::pod(n(ARGS_VALUE), ElemKind::U32, &self.args_value),
+            RawSection::pod(n(CONSTS_WORDS), ElemKind::U32, &self.consts_words),
+            RawSection::mapped(n(MODULES_ALIVE), ElemKind::U8, &self.modules_alive, |b| {
+                u8::from(*b)
+            }),
+            RawSection::pod(n(MODULES_NAME), ElemKind::U32, &self.modules_name),
+            RawSection::mapped(n(OPS_ALIVE), ElemKind::U8, &self.ops_alive, |b| {
+                u8::from(*b)
+            }),
+            RawSection::pod(n(OPS_ARGS), ElemKind::U32x2, &self.ops_args),
+            RawSection::pod(n(OPS_ATTR), ElemKind::U32x2, &self.ops_attr),
+            RawSection::dp_region_tags(n(OPS_DP_REGION), &self.ops_dp_region),
+            RawSection::mapped(n(OPS_KIND), ElemKind::U8, &self.ops_kind, |k| k.code()),
+            RawSection::pod(n(OPS_MODULE), ElemKind::U32, &self.ops_module),
+            RawSection::pod(n(OPS_RESULTS), ElemKind::U32x2, &self.ops_results),
+            RawSection::pod(n(OPS_SPAN), ElemKind::U32x2, &self.ops_span),
+            RawSection::pod(n(OPS_SPAN_FILE), ElemKind::U32, &self.ops_span_file),
+            bytes,
+            offsets,
+            RawSection::pod(n(VALUES_OP), ElemKind::U32, &self.values_op),
+            RawSection::pod(n(VALUES_WIDTH), ElemKind::U32, &self.values_width),
+        ])
+    }
+
+    fn content_eq(&self, other: &dyn Extension) -> bool {
+        other
+            .downcast_ref::<WordIr>()
+            .is_some_and(|o| WordIr::content_eq(self, o))
+    }
+
+    fn retag(&self, from: DpRegionId, to: Option<DpRegionId>) -> Option<Arc<dyn Extension>> {
+        if self.role == Role::Golden
+            || to == Some(from)
+            || !self.ops_dp_region.iter().any(|t| *t == Some(from))
+        {
+            return None;
+        }
+        let mut out = self.clone();
+        match to {
+            None => out.clear_dp_region(from),
+            Some(into) => out.merge_dp_region(into, from),
+        };
+        Some(Arc::new(out))
+    }
+}
