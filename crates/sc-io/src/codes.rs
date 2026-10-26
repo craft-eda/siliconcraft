@@ -291,12 +291,10 @@ pub const CODES: &[CodeInfo] = &[
         summary: "identifier or port not declared",
         explanation: "An identifier is not declared in the module: under `default_nettype \
                       none` a connection uses an undeclared name; elsewhere an undeclared \
-                      name is used where only a declared net is allowed, such as a select or \
-                      the right side of an `assign`. A select outside the declared range, \
-                      against its direction, or on a scalar is also reported here, and so is \
-                      a port without a direction declaration or a direction declaration of a \
-                      name that is not a port. Severity: error. Declare the name or fix the \
-                      select.",
+                      name is used where only a declared net is allowed, such as the right \
+                      side of an `assign`. A port without a direction declaration, or a \
+                      direction declaration of a name that is not a port, is also reported \
+                      here. Severity: error. Declare the name.",
     },
     CodeInfo {
         code: VLG0104,
