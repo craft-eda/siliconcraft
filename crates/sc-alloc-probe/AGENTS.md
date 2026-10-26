@@ -11,3 +11,4 @@ a reader test can assert that a hostile header does not allocate by its counts.
 - Use: in an integration test, `#[global_allocator] static A: Counting = Counting::new();`,
   then `A.reset()`, run the code, and read `A.largest()`. Measure in one `#[test]` function:
   the counter is global to the process, so another thread's allocation would count.
+- Test: `nix develop -c cargo nextest run -p sc-alloc-probe`.

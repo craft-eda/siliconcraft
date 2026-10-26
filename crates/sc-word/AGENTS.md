@@ -1,0 +1,25 @@
+# sc-word
+
+## Purpose
+
+Layer 1, see `xtask/layers.toml`; may use `sc-db`, its same-layer exception. Owns the Word IR, the word-level circuit of synthesis: the model (`ir.rs`, `op.rs`, `ids.rs`, `bits.rs`), the checkpoint extension (`ext.rs`, values `WORD` and `WORD_GOLDEN`), the verifier (`verify/`), the text form (`text/`) and the knobs (`knobs.rs`).
+
+- Depends on `sc-api`, `sc-core`, `sc-db` and `serde_json`. The `testing` feature exposes `fuzz` to other crates' tests.
+- Codes use the prefix `WRD`, in `CODES` (`src/codes.rs`).
+- Design page: `word-ir.md`; the extension mechanism is in `extension-sections.md`.
+- Test: `nix develop -c cargo nextest run -p sc-word`.
+
+## Invariants
+
+- IDs are row indexes, never reused. A killed op keeps its row and its values.
+- Op codes are pinned, not taken from enum order. A new op gets the next code.
+- Only `clear_dp_region` and `merge_dp_region` change a region tag. `Extension::retag` calls them for a working value and leaves a golden value alone.
+- The checkpoint sections are `word.<table>.<column>` and `word.golden.<table>.<column>`, and `word_sections_match_def` pins them. A change updates the extension doc and the golden bytes in the same commit.
+- The verifier returns diagnostics sorted by code, then by object. The text printer is canonical: only the canonical form parses back.
+- The text parser and the checkpoint loader take hostile input. Text size and constant width have limits (`WRD0205`).
+
+## Recurring mistakes
+
+- A new op or section needs a row in the `word-ir.md` tables and a case in the generated-IR round-trip test.
+- A parse that fails creates no regions in the database.
+- Do not write a checkpoint value that the verifier rejects.
