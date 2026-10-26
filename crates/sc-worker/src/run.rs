@@ -108,26 +108,35 @@ fn rel_dir(dir: &Path) -> PathBuf {
     PathBuf::from(dir.file_name().unwrap_or_default())
 }
 
-fn tail_text(stderr: &[u8]) -> String {
-    let from = stderr.len().saturating_sub(STDERR_TAIL);
-    String::from_utf8_lossy(&stderr[from..]).into_owned()
+/// The last [`STDERR_TAIL`] bytes of the file, with the paths under `scratch` made relative.
+/// The scrub runs before the cut, so a path that straddles the cut is still scrubbed: the
+/// read takes extra bytes for that.
+fn stderr_tail(path: &Path, scratch: &Path) -> String {
+    let margin = scratch.as_os_str().len() * 2 + 2;
+    let text = String::from_utf8_lossy(&read_tail(path, STDERR_TAIL + margin)).into_owned();
+    let text = scrub(&text, scratch);
+    let mut from = text.len().saturating_sub(STDERR_TAIL);
+    while !text.is_char_boundary(from) {
+        from += 1;
+    }
+    text[from..].to_owned()
 }
 
-/// The last [`STDERR_TAIL`] bytes of a file, or nothing when it cannot be read.
-fn read_tail(path: &Path) -> Vec<u8> {
+/// The last `n` bytes of a file, or nothing when it cannot be read.
+fn read_tail(path: &Path, n: usize) -> Vec<u8> {
     let Ok(mut f) = File::open(path) else {
         return Vec::new();
     };
     let Ok(len) = f.metadata().map(|m| m.len()) else {
         return Vec::new();
     };
-    if f.seek(SeekFrom::Start(len.saturating_sub(STDERR_TAIL as u64)))
+    if f.seek(SeekFrom::Start(len.saturating_sub(n as u64)))
         .is_err()
     {
         return Vec::new();
     }
     let mut buf = Vec::new();
-    let _ = f.take(STDERR_TAIL as u64).read_to_end(&mut buf);
+    let _ = f.take(n as u64).read_to_end(&mut buf);
     buf
 }
 
@@ -146,15 +155,12 @@ fn scrub(text: &str, scratch: &Path) -> String {
 /// to `scratch`, and so are the paths under `scratch` in the tail, so no absolute path of the
 /// run reaches a run output.
 fn with_context(d: Diagnostic, dir: &Path, scratch: &Path) -> Diagnostic {
-    let stderr = read_tail(&dir.join("stderr"));
+    let tail = stderr_tail(&dir.join("stderr"), scratch);
     let mut payload = match d.payload.clone() {
         serde_json::Value::Object(m) => m,
         _ => serde_json::Map::new(),
     };
-    payload.insert(
-        "stderr_tail".into(),
-        scrub(&tail_text(&stderr), scratch).into(),
-    );
+    payload.insert("stderr_tail".into(), tail.into());
     let rel = dir.strip_prefix(scratch).unwrap_or(dir);
     payload.insert("job_dir".into(), rel.display().to_string().into());
     d.with_payload(serde_json::Value::Object(payload))
@@ -363,4 +369,29 @@ fn run_in<E: Exchange>(
     }
     let resp = collect(dir, status, &req.outputs)?;
     ex.response(input, resp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scratch_path_at_the_cut_is_scrubbed() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = dir.path().join("scratch");
+        std::fs::create_dir(&scratch).unwrap();
+        let file = dir.path().join("stderr");
+        // The cut falls 4 bytes before the end of `<scratch>/`.
+        let text = format!(
+            "{}{}/{}",
+            "z".repeat(50),
+            scratch.display(),
+            "a".repeat(STDERR_TAIL - 4)
+        );
+        std::fs::write(&file, text).unwrap();
+        assert_eq!(
+            stderr_tail(&file, &scratch),
+            format!("zzzz{}", "a".repeat(STDERR_TAIL - 4))
+        );
+    }
 }
