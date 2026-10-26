@@ -291,14 +291,28 @@ fn plan_ports(
     Ok((plan, unnamed))
 }
 
-/// Every variable that a literal of the AIG uses is 0 or defined by an input or an AND.
+/// The AIG defines each variable once, by an even non-zero literal, and every variable that a
+/// literal uses is 0 or defined by an input or an AND.
 fn check_defined(aig: &Aig) -> Result<(), Diagnostic> {
-    let defined: HashSet<u32> = aig
+    let mut defined: HashSet<u32> = HashSet::new();
+    let defs = aig
         .inputs
         .iter()
-        .map(|&x| x >> 1)
-        .chain(aig.ands.iter().map(|g| g.lhs >> 1))
-        .collect();
+        .map(|&x| ("input", x))
+        .chain(aig.ands.iter().map(|g| ("AND", g.lhs)));
+    for (what, x) in defs {
+        if x & 1 == 1 || x == 0 {
+            return Err(not_convertible(format!(
+                "{what} literal {x} is not even and non-zero"
+            )));
+        }
+        if !defined.insert(x >> 1) {
+            return Err(not_convertible(format!(
+                "variable {} is defined twice (by {what} literal {x} and another definition)",
+                x >> 1
+            )));
+        }
+    }
     let uses = aig
         .outputs
         .iter()
@@ -327,8 +341,8 @@ fn check_defined(aig: &Aig) -> Result<(), Diagnostic> {
 ///
 /// # Errors
 /// `BIT0302` for an AIG with a latch or a property, with two inputs or two outputs of one name
-/// and bit, with a literal whose variable no input or AND defines, or with a cycle among the
-/// ANDs. Nothing is added to `ir` for any of these. The builder's own errors, such as the
+/// and bit, with a literal whose variable no input or AND defines, with a variable defined twice or by
+/// an odd or zero literal, or with a cycle among the ANDs. Nothing is added to `ir` for any of these. The builder's own errors, such as the
 /// node limit, pass through.
 pub fn aig_to_module(
     aig: &Aig,
@@ -366,22 +380,20 @@ pub fn aig_to_module(
         &reordered
     };
     let mut lits = vec![Lit::FALSE; 1 + a.inputs.len() + a.ands.len()];
-    let resolve = |lits: &[Lit], x: u32| -> Result<Lit, Diagnostic> {
-        lits.get((x >> 1) as usize)
-            .map(|l| Lit::from_raw(l.raw() ^ (x & 1)))
-            .ok_or_else(|| not_convertible(format!("literal {x} has no definition")))
-    };
+    // `check_defined` and the binary-order test above make every variable of a used literal 0,
+    // an input (`1..=I`) or an AND (`I+1..=I+A`), so the index is inside `lits`.
+    let resolve = |lits: &[Lit], x: u32| Lit::from_raw(lits[(x >> 1) as usize].raw() ^ (x & 1));
     let m = ir.add_module(name);
     for (n, bit, pos) in &ins {
         lits[pos + 1] = ir.add_input(m, n, *bit)?;
     }
     let first = a.inputs.len() + 1;
     for (k, g) in a.ands.iter().enumerate() {
-        let (x, y) = (resolve(&lits, g.rhs0)?, resolve(&lits, g.rhs1)?);
+        let (x, y) = (resolve(&lits, g.rhs0), resolve(&lits, g.rhs1));
         lits[first + k] = ir.and(m, x, y, None)?;
     }
     for (n, bit, pos) in &outs {
-        let driver = resolve(&lits, a.outputs[*pos])?;
+        let driver = resolve(&lits, a.outputs[*pos]);
         ir.add_output(m, n, *bit, driver)?;
     }
     let mut notes = Vec::new();

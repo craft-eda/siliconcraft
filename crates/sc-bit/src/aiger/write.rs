@@ -7,7 +7,7 @@
 use sc_api::diag::Diagnostic;
 
 use super::model::{Aig, Format, Reset, SymKind, Symbol};
-use crate::codes::{BIT0301, BIT0304};
+use crate::codes::{BIT0301, BIT0304, BIT0305};
 
 /// The symbols in `(kind, pos)` order, after checking that each can be written.
 fn checked_symbols(aig: &Aig) -> Result<Vec<&Symbol>, Diagnostic> {
@@ -97,6 +97,16 @@ pub fn write(aig: &Aig, format: Format) -> Result<Vec<u8>, Diagnostic> {
         ));
     }
     let symbols = checked_symbols(aig)?;
+    if aig
+        .comment
+        .as_ref()
+        .is_some_and(|c| c.last().is_some_and(|&b| b != b'\n'))
+    {
+        return Err(Diagnostic::error(
+            BIT0305,
+            "the comment does not end with a line feed, and the reader requires one",
+        ));
+    }
     let n = |len: usize| u32::try_from(len).unwrap_or(u32::MAX);
     let mut out = Vec::new();
     out.extend_from_slice(if binary { b"aig" } else { b"aag" });

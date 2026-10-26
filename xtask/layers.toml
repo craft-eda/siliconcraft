@@ -5,6 +5,7 @@
 [layers]
 "sc-api" = 0
 "sc-core" = 0
+"sc-alloc-probe" = 0
 "sc-db" = 1
 "sc-mmap" = 1
 "sc-word" = 1

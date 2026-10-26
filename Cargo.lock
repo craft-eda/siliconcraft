@@ -1002,6 +1002,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-alloc-probe"
+version = "0.0.0"
+
+[[package]]
 name = "sc-api"
 version = "0.0.0"
 dependencies = [
@@ -1041,6 +1045,7 @@ name = "sc-bit"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "sc-alloc-probe",
  "sc-api",
  "sc-core",
  "sc-db",

@@ -986,3 +986,148 @@ fn unused_input_ports_survive_a_round_trip() {
     assert_eq!(back.inputs.len(), 2);
     assert!(back.symbols.iter().any(|s| s.name == "unused[0]"));
 }
+
+#[test]
+fn write_refuses_a_comment_the_reader_would_refuse() {
+    let mut a = ok(AND_GATE);
+    a.comment = Some(b"no line feed".to_vec());
+    let d = write(&a, Format::Ascii).unwrap_err();
+    assert_eq!(d.code.as_str(), "BIT0305");
+    assert!(d.message.contains("line feed"), "{}", d.message);
+    a.comment = Some(b"fine\n".to_vec());
+    assert!(write(&a, Format::Ascii).is_ok());
+    a.comment = Some(Vec::new());
+    assert!(write(&a, Format::Ascii).is_ok());
+}
+
+#[test]
+fn duplicate_definitions_are_refused_before_anything_is_built() {
+    let and = |lhs, rhs0, rhs1| AigAnd { lhs, rhs0, rhs1 };
+    let cases = [
+        (
+            "repeated input",
+            Aig {
+                max_var: 1,
+                inputs: vec![2, 2],
+                outputs: vec![2],
+                ..Aig::default()
+            },
+        ),
+        (
+            "an input and an AND of one variable",
+            Aig {
+                max_var: 1,
+                inputs: vec![2],
+                outputs: vec![2],
+                ands: vec![and(2, 2, 2)],
+                ..Aig::default()
+            },
+        ),
+        (
+            "two ANDs of one variable",
+            Aig {
+                max_var: 2,
+                inputs: vec![2],
+                outputs: vec![4],
+                ands: vec![and(4, 2, 2), and(4, 2, 3)],
+                ..Aig::default()
+            },
+        ),
+        (
+            "an odd input",
+            Aig {
+                max_var: 1,
+                inputs: vec![3],
+                outputs: vec![2],
+                ..Aig::default()
+            },
+        ),
+    ];
+    for (what, a) in &cases {
+        refused_without_a_trace(a, what);
+    }
+}
+
+#[test]
+fn every_written_row_shows_in_the_output() {
+    let and = |lhs, rhs0, rhs1| AigAnd { lhs, rhs0, rhs1 };
+    let sym = |kind, pos, name: &str| Symbol {
+        kind,
+        pos,
+        name: name.to_owned(),
+    };
+    let aig = Aig {
+        max_var: 5,
+        inputs: vec![2],
+        latches: vec![AigLatch {
+            lit: 4,
+            next: 10,
+            reset: Reset::Uninit,
+        }],
+        outputs: vec![6],
+        bad: vec![4],
+        constraints: vec![3],
+        justice: vec![vec![2], vec![4]],
+        fairness: vec![2],
+        ands: vec![and(6, 4, 2), and(8, 6, 2), and(10, 8, 4)],
+        symbols: vec![
+            sym(SymKind::Input, 0, "a"),
+            sym(SymKind::Latch, 0, "q"),
+            sym(SymKind::Output, 0, "y"),
+            sym(SymKind::Bad, 0, "p"),
+            sym(SymKind::Constraint, 0, "k"),
+            sym(SymKind::Justice, 0, "j0n"),
+            sym(SymKind::Justice, 1, "j1n"),
+            sym(SymKind::Fairness, 0, "f"),
+        ],
+        comment: Some(b"note\n".to_vec()),
+    };
+    assert!(aig.is_binary_order());
+    let ascii = write(&aig, Format::Ascii).unwrap();
+    let binary = write(&aig, Format::Binary).unwrap();
+    assert_eq!(read(&ascii, "t").unwrap(), aig);
+    assert_eq!(read(&binary, "t").unwrap(), aig);
+    let text = String::from_utf8(ascii.clone()).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let fields: Vec<&str> = lines[0].split(' ').collect();
+    let header = [5, 1, 1, 1, 3, 1, 1, 2, 1];
+    let contains = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
+    for &(ctx, name) in WRITES {
+        let shown = match name {
+            "aag" => ascii.starts_with(b"aag "),
+            "aig" => binary.starts_with(b"aig "),
+            "M" | "I" | "L" | "O" | "A" | "B" | "C" | "J" | "F" => {
+                let k = "MILOABCJF".find(name).unwrap();
+                let bin: Vec<&[u8]> = binary.split(|&b| b == b' ').collect();
+                fields[k + 1] == header[k].to_string()
+                    && bin[k + 1].starts_with(header[k].to_string().as_bytes())
+            }
+            "input line" => lines[1] == "2",
+            "latch line" | "latch reset" => lines[2] == "4 10 4" && contains(&binary, b"\n10 4\n"),
+            "output" => lines[3] == "6",
+            "bad" => lines[4] == "4",
+            "constraint" => lines[5] == "3",
+            "justice size" => lines[6] == "1" && lines[7] == "1",
+            "justice literal" => lines[8] == "2" && lines[9] == "4",
+            "fairness" => lines[10] == "2",
+            "ASCII AND" => lines[11..14] == ["6 4 2", "8 6 2", "10 8 4"],
+            "binary AND delta" => contains(&binary, b"\x02\x02\x02\x04\x02\x04"),
+            "i" | "l" | "o" | "b" | "c" | "j" | "f" => {
+                let sym = ["a", "q", "y", "p", "k", "j0n", "f"]["ilobcjf".find(name).unwrap()];
+                let needle = format!("{name}0 {sym}\n");
+                contains(&ascii, needle.as_bytes()) && contains(&binary, needle.as_bytes())
+            }
+            "comment section" => {
+                ascii.ends_with(b"\nc\nnote\n") && binary.ends_with(b"\nc\nnote\n")
+            }
+            other => panic!("no check for the written row {ctx}: {other}"),
+        };
+        assert!(shown, "{ctx}: {name} does not show in the output");
+        assert!(
+            CONSTRUCTS
+                .iter()
+                .any(|c| c.context == ctx && c.name == name),
+            "{ctx}: {name} is not a row"
+        );
+    }
+}

@@ -1,5 +1,5 @@
 //! Lint table check: the lint tables of the crates with an unsafe exception (sc-mmap, and
-//! sc-bit for a test allocator) equal the workspace table, except for that exception.
+//! sc-alloc-probe for the counting allocator of reader tests) equal the workspace table, except for that exception.
 
 use std::path::Path;
 
@@ -15,7 +15,7 @@ const EXTRA: [(&str, &str); 3] = [
 ];
 
 /// The crates with the unsafe exception.
-const CRATES: [&str; 2] = ["sc-mmap", "sc-bit"];
+const CRATES: [&str; 2] = ["sc-mmap", "sc-alloc-probe"];
 
 pub fn check(root: &Path) -> Result<()> {
     let workspace = read(&root.join("Cargo.toml"))?;
@@ -52,7 +52,7 @@ fn read(path: &Path) -> Result<Table> {
 }
 
 /// Lists every difference between the two lint tables.
-fn drift(name_of_crate: &str, workspace: &Table, krate: &Table) -> Vec<String> {
+fn drift(crate_name: &str, workspace: &Table, krate: &Table) -> Vec<String> {
     let mut out = Vec::new();
     let empty = Table::new();
     let deny = Value::String("deny".into());
@@ -69,10 +69,10 @@ fn drift(name_of_crate: &str, workspace: &Table, krate: &Table) -> Vec<String> {
                 want
             };
             match kr.get(name) {
-                None => out.push(format!("{group}.{name} is missing in {name_of_crate}")),
+                None => out.push(format!("{group}.{name} is missing in {crate_name}")),
                 Some(got) if got != want => {
                     out.push(format!(
-                        "{group}.{name} is {got} in {name_of_crate}, want {want}"
+                        "{group}.{name} is {got} in {crate_name}, want {want}"
                     ));
                 }
                 Some(_) => {}
@@ -80,14 +80,12 @@ fn drift(name_of_crate: &str, workspace: &Table, krate: &Table) -> Vec<String> {
         }
         for name in kr.keys() {
             if !ws.contains_key(name) && !EXTRA.contains(&(group, name.as_str())) {
-                out.push(format!("{group}.{name} is only in {name_of_crate}"));
+                out.push(format!("{group}.{name} is only in {crate_name}"));
             }
         }
         for (_, name) in EXTRA.iter().filter(|(g, _)| *g == group) {
             if kr.get(*name) != Some(&deny) {
-                out.push(format!(
-                    "{group}.{name} must be \"deny\" in {name_of_crate}"
-                ));
+                out.push(format!("{group}.{name} must be \"deny\" in {crate_name}"));
             }
         }
     }

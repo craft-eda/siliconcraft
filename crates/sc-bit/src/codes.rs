@@ -71,6 +71,8 @@ pub const BIT0302: Code = Code::new("BIT0302");
 pub const BIT0303: Code = Code::new("BIT0303");
 /// A symbol cannot be written.
 pub const BIT0304: Code = Code::new("BIT0304");
+/// The comment cannot be written.
+pub const BIT0305: Code = Code::new("BIT0305");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -251,7 +253,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BIT0304,
         summary: "symbol cannot be written",
-        explanation: "A symbol name is empty or has a line feed or a carriage return, a position is not below the count of its kind, or two symbols have the same kind and position, so the file cannot hold them. Severity: error.",
+        explanation: "A symbol cannot be written when its name is empty or has a line feed or a carriage return, when its position is not below the count of its kind, or when another symbol has the same kind and position, because the file cannot hold it. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0305,
+        summary: "comment cannot be written",
+        explanation: "A non-empty comment section must end with a line feed, as the reader requires, so the writer refuses a comment that does not and never writes a file the reader would reject. Severity: error.",
     },
 ];
 

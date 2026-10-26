@@ -1,0 +1,76 @@
+//! A counting global allocator for tests.
+//!
+//! [`Counting`] forwards every call to the system allocator and records the largest size that
+//! was requested at once. The `unsafe` of the [`GlobalAlloc`] impl is the only `unsafe` in this
+//! crate, and users need none.
+#![allow(
+    unsafe_code,
+    reason = "the one audited GlobalAlloc impl; it only forwards to the system allocator"
+)]
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// A global allocator that records the largest single allocation.
+///
+/// ```ignore
+/// #[global_allocator]
+/// static A: sc_alloc_probe::Counting = sc_alloc_probe::Counting::new();
+/// ```
+#[derive(Debug, Default)]
+pub struct Counting {
+    largest: AtomicUsize,
+}
+
+impl Counting {
+    /// A counter that has seen no allocation.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            largest: AtomicUsize::new(0),
+        }
+    }
+
+    /// Forgets the sizes seen so far.
+    pub fn reset(&self) {
+        self.largest.store(0, Ordering::Relaxed);
+    }
+
+    /// The largest size, in bytes, of one allocation or reallocation since the last
+    /// [`reset`](Self::reset).
+    #[must_use]
+    pub fn largest(&self) -> usize {
+        self.largest.load(Ordering::Relaxed)
+    }
+
+    fn note(&self, size: usize) {
+        self.largest.fetch_max(size, Ordering::Relaxed);
+    }
+}
+
+// SAFETY: every method forwards its arguments unchanged to `System`, which upholds the
+// `GlobalAlloc` contract; the counter only reads sizes.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        self.note(layout.size());
+        // SAFETY: the caller's layout, unchanged.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: `ptr` and `layout` come from a matching call on `System`.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        self.note(new_size);
+        // SAFETY: `ptr` and `layout` come from a matching call on `System`.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        self.note(layout.size());
+        // SAFETY: the caller's layout, unchanged.
+        unsafe { System.alloc_zeroed(layout) }
+    }
+}
