@@ -11,7 +11,7 @@ use sc_kernel::Ctx;
 use crate::buildid::BuildId;
 use crate::codes::{self, registered};
 use crate::knobs::{DiagKnobs, RunKnobs};
-use sc_libbuild::LibFitKnobs;
+use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
 
 /// The first segments of a command ID that the CLI uses for its own subcommands.
 const RESERVED: [&str; 3] = ["flow", "explain", "help"];
@@ -64,6 +64,7 @@ impl Registry {
         sc_api::command::Registry::add_knobs(&mut reg, RunKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, DiagKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, LibFitKnobs::defs());
+        sc_api::command::Registry::add_knobs(&mut reg, LibSyntheticKnobs::defs());
         crate::builtin::add_all(&mut reg, build);
         crate::io::add_all(&mut reg);
         reg.finish()

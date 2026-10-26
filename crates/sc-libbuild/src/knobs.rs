@@ -1,6 +1,7 @@
 //! The `lib.fit` knobs: the delay fit knobs as registry knobs.
 
 use crate::fit::FitKnobs;
+use crate::synthetic::SyntheticKnobs;
 
 sc_api::knobs! {
     /// The knobs of the delay fit, as the registry declares them. [`LibFitKnobs::fit_knobs`]
@@ -36,6 +37,29 @@ impl LibFitKnobs {
             slew_hi: self.slew_hi,
             slew_samples: u32::try_from(self.slew_samples).unwrap_or(0),
             log_term: self.log_term,
+        }
+    }
+}
+
+sc_api::knobs! {
+    /// The knobs of the synthetic library, as the registry declares them.
+    /// [`LibSyntheticKnobs::synthetic_knobs`] converts them to [`SyntheticKnobs`].
+    pub struct LibSyntheticKnobs in "lib.synthetic" {
+        /// Database units per Bookshelf unit. At least 2, so half units are exact.
+        scale: i64 = 2, range(2, 1_000_000), proposed, experimental, semantic;
+        /// The delay of every arc, in ps.
+        unit_delay_ps: f64 = 1.0, any, proposed, experimental, semantic;
+    }
+}
+
+impl LibSyntheticKnobs {
+    /// The synthetic knobs. A scale that does not fit `u32` becomes 0, which the build reports
+    /// as `LB0014`.
+    #[must_use]
+    pub fn synthetic_knobs(&self) -> SyntheticKnobs {
+        SyntheticKnobs {
+            scale: u32::try_from(self.scale).unwrap_or(0),
+            unit_delay_ps: self.unit_delay_ps,
         }
     }
 }
@@ -87,5 +111,19 @@ mod tests {
         };
         let f = k.fit_knobs();
         assert_eq!((f.gain_samples, f.slew_samples), (0, 0));
+    }
+
+    #[test]
+    fn synthetic_knobs_defaults_match() {
+        assert_eq!(
+            LibSyntheticKnobs::default().synthetic_knobs(),
+            SyntheticKnobs::default()
+        );
+        let mut v = KnobValues::new();
+        for d in LibSyntheticKnobs::defs() {
+            v.insert(d.name, d.default);
+        }
+        let k = LibSyntheticKnobs::from_values(&v).unwrap();
+        assert_eq!(k.synthetic_knobs(), SyntheticKnobs::default());
     }
 }

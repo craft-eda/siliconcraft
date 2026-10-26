@@ -33,6 +33,17 @@ pub struct SyntheticPin {
     pub direction: PinDirection,
 }
 
+/// How a Bookshelf cell is placed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyntheticKind {
+    /// A movable cell: class `Core`, on the core site.
+    Movable,
+    /// A fixed terminal that blocks placement: class `Block`, no site.
+    Terminal,
+    /// A fixed terminal that does not block placement (`terminal_NI`): class `Cover`, no site.
+    TerminalNi,
+}
+
 /// A cell of a Bookshelf benchmark.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SyntheticMaster {
@@ -40,8 +51,8 @@ pub struct SyntheticMaster {
     pub name: String,
     /// Width and height in Bookshelf units.
     pub size: (f64, f64),
-    /// Whether the cell is a terminal (a block or pad that does not move).
-    pub terminal: bool,
+    /// How the cell is placed.
+    pub kind: SyntheticKind,
     /// The pins of the cell.
     pub pins: Vec<SyntheticPin>,
 }
@@ -197,13 +208,13 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, knobs: &SyntheticKnobs, ctx: &
     }
     Master {
         name: m.name.clone(),
-        class: if m.terminal {
-            MasterClass::Block
-        } else {
-            MasterClass::Core
+        class: match m.kind {
+            SyntheticKind::Movable => MasterClass::Core,
+            SyntheticKind::Terminal => MasterClass::Block,
+            SyntheticKind::TerminalNi => MasterClass::Cover,
         },
         size,
-        site: (!m.terminal).then(|| SiteId::new(0)),
+        site: (m.kind == SyntheticKind::Movable).then(|| SiteId::new(0)),
         symmetry: Symmetry::default(),
         area_um2: None,
         dont_use: false,
@@ -383,7 +394,7 @@ mod tests {
         SyntheticMaster {
             name: "c".to_owned(),
             size,
-            terminal: false,
+            kind: SyntheticKind::Movable,
             pins,
         }
     }
@@ -553,7 +564,7 @@ mod tests {
     #[test]
     fn terminal_is_a_block_without_site() {
         let mut t = cell((2.0, 2.0), vec![]);
-        t.terminal = true;
+        t.kind = SyntheticKind::Terminal;
         let b = build_synthetic(&source(vec![t]), &[], &SyntheticKnobs::default(), "t").unwrap();
         assert_eq!(b.library.masters[0].class, MasterClass::Block);
         assert_eq!(b.library.masters[0].site, None);

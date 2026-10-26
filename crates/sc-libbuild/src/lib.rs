@@ -1,5 +1,6 @@
 //! Lib build: turns Liberty and LEF files into a compiled library.
 
+mod bookshelf;
 mod build;
 pub mod codes;
 mod ctx;
@@ -13,10 +14,11 @@ mod physical;
 mod synthetic;
 mod units;
 
+pub use bookshelf::source;
 pub use build::{Built, LibInputs, SourceFile, build, build_files, build_with};
 pub use fit::{FitKnobs, FitSummary};
-pub use knobs::LibFitKnobs;
+pub use knobs::{LibFitKnobs, LibSyntheticKnobs};
 pub use sc_io::IO0002;
 pub use synthetic::{
-    SyntheticKnobs, SyntheticMaster, SyntheticPin, SyntheticSource, build_synthetic,
+    SyntheticKind, SyntheticKnobs, SyntheticMaster, SyntheticPin, SyntheticSource, build_synthetic,
 };
