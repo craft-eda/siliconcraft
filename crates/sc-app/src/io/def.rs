@@ -1,0 +1,646 @@
+//! `io.read_def`, `io.read_placed_def` and `io.write_def`: DEF floorplans and placements.
+
+use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::diag::Diagnostic;
+use sc_api::fact::Fact;
+use sc_io::IO0002;
+use sc_io::def::{self, LoadOptions, Mode, Version};
+use sc_kernel::Ctx;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::builtin::fail;
+use crate::registry::Registry;
+
+pub(super) fn add(reg: &mut Registry) {
+    reg.add(Box::new(ReadDefCmd { placed: false }));
+    reg.add(Box::new(ReadDefCmd { placed: true }));
+    reg.add(Box::new(WriteDefCmd));
+}
+
+/// The parameters of `io.read_def` and `io.read_placed_def`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadDefParams {
+    /// The DEF file.
+    pub def: String,
+}
+
+/// The output of `io.read_def` and `io.read_placed_def`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DefRead {
+    /// `build` when the file made the netlist, `annotate` when the design had a netlist and
+    /// the file added the floorplan and the placement.
+    pub mode: String,
+    /// The number of components read.
+    pub components: u32,
+    /// The number of nets made.
+    pub nets: u32,
+    /// The number of instances of the top module that are not placed.
+    pub unplaced: u32,
+}
+
+/// `io.read_def` (`placed` is false) and `io.read_placed_def`. Contracts are static, so the
+/// fact `placed` needs a command of its own: it also fails when an instance stays unplaced.
+struct ReadDefCmd {
+    placed: bool,
+}
+
+impl Command<Ctx> for ReadDefCmd {
+    type Params = ReadDefParams;
+    type Output = DefRead;
+
+    fn meta(&self) -> CommandMeta {
+        if self.placed {
+            CommandMeta {
+                id: "io.read_placed_def",
+                doc: "Reads a DEF file like `io.read_def` and fails with `DEF0111` when an instance of the top module is not placed after the read. A failed read leaves the design as it was.",
+                kind: CommandKind::Mutation,
+                undoable: true,
+                cancellable: false,
+                stability: Stability::Experimental,
+                knobs: &[],
+                inputs: &["def"],
+                outputs: &[],
+                requires: &[Fact::Library],
+                provides: &[Fact::Netlist, Fact::Floorplan, Fact::Placed],
+                invalidates: &[Fact::Legal, Fact::Parasitics],
+            }
+        } else {
+            CommandMeta {
+                id: "io.read_def",
+                doc: "Reads a DEF file into the design, using the loaded libraries for the cells. Without a netlist the file builds the netlist, the die, rows, tracks, I/O pins, blockages, regions, groups and the placement (build mode). With a flat netlist the file is checked against it and adds the same physical data (annotate mode). Routing is not read. A failed read leaves the design as it was.",
+                kind: CommandKind::Mutation,
+                undoable: true,
+                cancellable: false,
+                stability: Stability::Experimental,
+                knobs: &[],
+                inputs: &["def"],
+                outputs: &[],
+                requires: &[Fact::Library],
+                provides: &[Fact::Netlist, Fact::Floorplan],
+                invalidates: &[Fact::Placed, Fact::Legal, Fact::Parasitics],
+            }
+        }
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: ReadDefParams) -> Result<DefRead, Diagnostic> {
+        let id = Command::meta(self).id;
+        let bytes = std::fs::read(&p.def)
+            .map_err(|e| Diagnostic::error(IO0002, format!("cannot read {}: {e}", p.def)))?;
+        let (model, mut diags) = match def::read(&bytes, &p.def) {
+            Ok(r) => r,
+            Err(d) => return Err(fail(ctx, d, "reading DEF")),
+        };
+        let opts = LoadOptions {
+            require_placed: self.placed,
+        };
+        let mut t = ctx.db.begin();
+        match def::load(&model, opts, &mut t) {
+            Ok((s, d)) => {
+                diags.extend(d);
+                let _ = t.commit(id);
+                for d in diags {
+                    ctx.env.emit(d);
+                }
+                Ok(DefRead {
+                    mode: match s.mode {
+                        Mode::Build => "build",
+                        Mode::Annotate => "annotate",
+                    }
+                    .to_owned(),
+                    components: s.components,
+                    nets: s.nets,
+                    unplaced: s.unplaced,
+                })
+            }
+            Err(d) => {
+                // The loader may leave the transaction part-filled on an internal error, so
+                // it is dropped, never committed.
+                drop(t);
+                diags.extend(d);
+                Err(fail(ctx, diags, "reading DEF"))
+            }
+        }
+    }
+}
+
+/// The DEF version `io.write_def` writes.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+pub enum DefVersionParam {
+    /// DEF 5.8.
+    #[serde(rename = "5.8")]
+    V58,
+    /// DEF 6.0.
+    #[serde(rename = "6.0")]
+    V60,
+}
+
+/// The parameters of `io.write_def`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WriteDefParams {
+    /// The DEF file to write.
+    pub out: String,
+    /// The DEF version of the text. There is no default.
+    pub def_version: DefVersionParam,
+}
+
+/// The output of `io.write_def`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DefWritten {
+    /// The file written.
+    pub out: String,
+}
+
+struct WriteDefCmd;
+
+impl Command<Ctx> for WriteDefCmd {
+    type Params = WriteDefParams;
+    type Output = DefWritten;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta {
+            id: "io.write_def",
+            doc: "Writes the flat design as DEF 5.8 or 6.0: die, rows, tracks, components with their placement, I/O pins, nets, blockages, regions and groups. Reading the file with the same libraries gives an equal design. What the text does not carry is reported as notes. Routing is not written.",
+            kind: CommandKind::Query,
+            undoable: false,
+            cancellable: false,
+            stability: Stability::Experimental,
+            knobs: &[],
+            inputs: &[],
+            outputs: &["out"],
+            requires: &[Fact::Netlist, Fact::Floorplan],
+            provides: &[],
+            invalidates: &[],
+        }
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: WriteDefParams) -> Result<DefWritten, Diagnostic> {
+        let version = match p.def_version {
+            DefVersionParam::V58 => Version::V5_8,
+            DefVersionParam::V60 => Version::V6_0,
+        };
+        let snap = ctx.db.snapshot();
+        let written = def::write(&snap.design, version)?;
+        std::fs::write(&p.out, &written.text)
+            .map_err(|e| Diagnostic::error(IO0002, format!("cannot write {}: {e}", p.out)))?;
+        for note in written.notes {
+            ctx.env.emit(note);
+        }
+        Ok(DefWritten { out: p.out })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_api::command::CommandKind;
+    use sc_api::diag::{Diagnostic, Severity};
+    use sc_api::fact::{Fact, FactSet};
+    use sc_api::knob::Knobs;
+    use sc_db::Db;
+    use sc_kernel::Ctx;
+    use sc_libbuild::LibFitKnobs;
+    use serde_json::json;
+
+    use crate::contract::check_contracts;
+    use crate::flow::Flow;
+    use crate::{BuildId, Registry};
+
+    fn standard() -> Registry {
+        Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
+    }
+
+    fn ctx() -> Ctx {
+        let mut ctx = Ctx::new(Db::new());
+        for d in LibFitKnobs::defs() {
+            ctx.env.knobs.insert(d.name, d.default);
+        }
+        ctx
+    }
+
+    fn run(
+        reg: &Registry,
+        id: &str,
+        ctx: &mut Ctx,
+        p: serde_json::Value,
+    ) -> Result<serde_json::Value, Diagnostic> {
+        reg.command(id).unwrap().run_json(ctx, p)
+    }
+
+    /// The sclib of sky130 in `dir`, built once per call.
+    fn sclib(reg: &Registry, dir: &std::path::Path) -> String {
+        let hd = sc_io::testdata::sky130_hd();
+        let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+            .map(|p| p.display().to_string())
+            .collect();
+        cells.sort();
+        let out = dir.join("hd.sclib").display().to_string();
+        let p = json!({
+            "liberty": hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
+            "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
+            "cell_lefs": cells,
+            "out": out,
+        });
+        run(reg, "lib.build", &mut ctx(), p).unwrap();
+        out
+    }
+
+    /// A session with the sky130 library loaded.
+    fn session(reg: &Registry, dir: &std::path::Path) -> Ctx {
+        let lib = sclib(reg, dir);
+        let mut ctx = ctx();
+        run(
+            reg,
+            "lib.load",
+            &mut ctx,
+            json!({"corner": "tt", "sclib": [lib]}),
+        )
+        .unwrap();
+        let _ = ctx.env.events.take_sorted();
+        ctx
+    }
+
+    fn events(ctx: &mut Ctx) -> Vec<Diagnostic> {
+        let (events, _) = ctx.env.events.take_sorted();
+        events.into_iter().map(|(_, _, d)| d).collect()
+    }
+
+    fn write_file(dir: &std::path::Path, name: &str, text: &str) -> String {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path.display().to_string()
+    }
+
+    /// A flat netlist for annotate mode: `u3` has a pin on the constant net, `u4` and `u5`
+    /// have no connections.
+    const FLAT_V: &str = "module top (a, y);\n  input a;\n  output y;\n  wire n;\n  \
+        sky130_fd_sc_hd__inv_1 u1 (.A(a), .Y(n));\n  \
+        sky130_fd_sc_hd__buf_1 u2 (.A(n), .X(y));\n  \
+        sky130_fd_sc_hd__nand2_1 u3 (.A(n), .B(1'b1), .Y());\n  \
+        sky130_fd_sc_hd__buf_1 u4 (.A(), .X());\n  \
+        sky130_fd_sc_hd__buf_1 u5 (.A(), .X());\nendmodule\n";
+
+    /// The DEF of [`FLAT_V`] with `comps` as the components.
+    fn flat_def(comps: &str, count: u32) -> String {
+        format!(
+            "VERSION 5.8 ;\nDIVIDERCHAR \"/\" ;\nBUSBITCHARS \"[]\" ;\nDESIGN top ;\n\
+             UNITS DISTANCE MICRONS 1000 ;\nDIEAREA ( 0 0 ) ( 9200 5440 ) ;\n\
+             ROW r0 unithd 0 0 N DO 20 BY 1 STEP 460 0 ;\n\
+             COMPONENTS {count} ;\n{comps}END COMPONENTS\n\
+             PINS 2 ;\n - a + NET a + DIRECTION INPUT ;\n - y + NET y + DIRECTION OUTPUT ;\nEND PINS\n\
+             NETS 4 ;\n - a ( PIN a ) ( u1 A ) ;\n - n ( u1 Y ) ( u2 A ) ( u3 A ) ;\n \
+             - y ( u2 X ) ( PIN y ) ;\n - tie1 ( u3 B ) ;\nEND NETS\nEND DESIGN\n"
+        )
+    }
+
+    const FLAT_COMPS: &str = " - u1 sky130_fd_sc_hd__inv_1 + PLACED ( 0 0 ) N ;\n \
+        - u2 sky130_fd_sc_hd__buf_1 + PLACED ( 1380 0 ) N ;\n \
+        - u3 sky130_fd_sc_hd__nand2_1 + PLACED ( 2760 0 ) N ;\n \
+        - u4 sky130_fd_sc_hd__buf_1 + PLACED ( 4140 0 ) N ;\n \
+        - u5 sky130_fd_sc_hd__buf_1 + PLACED ( 5520 0 ) N ;\n";
+
+    /// A session with the flat netlist read.
+    fn flat_session(reg: &Registry, dir: &std::path::Path) -> Ctx {
+        let mut ctx = session(reg, dir);
+        let v = write_file(dir, "flat.v", FLAT_V);
+        run(reg, "io.read_verilog", &mut ctx, json!({"files": [v]})).unwrap();
+        let _ = events(&mut ctx);
+        ctx
+    }
+
+    #[test]
+    fn def_contracts() {
+        let reg = standard();
+        let m = reg.command("io.read_def").unwrap().meta();
+        assert_eq!(m.inputs, ["def"]);
+        assert!(m.outputs.is_empty() && m.knobs.is_empty());
+        assert_eq!(m.requires, [Fact::Library]);
+        assert_eq!(m.provides, [Fact::Netlist, Fact::Floorplan]);
+        assert_eq!(m.invalidates, [Fact::Placed, Fact::Legal, Fact::Parasitics]);
+        assert!(m.undoable);
+        assert_eq!(m.kind, CommandKind::Mutation);
+        let m = reg.command("io.read_placed_def").unwrap().meta();
+        assert_eq!(m.inputs, ["def"]);
+        assert!(m.outputs.is_empty() && m.knobs.is_empty());
+        assert_eq!(m.requires, [Fact::Library]);
+        assert_eq!(m.provides, [Fact::Netlist, Fact::Floorplan, Fact::Placed]);
+        assert_eq!(m.invalidates, [Fact::Legal, Fact::Parasitics]);
+        assert!(m.undoable);
+        assert_eq!(m.kind, CommandKind::Mutation);
+        let m = reg.command("io.write_def").unwrap().meta();
+        assert!(m.inputs.is_empty() && m.knobs.is_empty());
+        assert_eq!(m.outputs, ["out"]);
+        assert_eq!(m.requires, [Fact::Netlist, Fact::Floorplan]);
+        assert!(m.provides.is_empty() && m.invalidates.is_empty());
+        assert_eq!(m.kind, CommandKind::Query);
+        assert!(!m.undoable);
+    }
+
+    #[test]
+    fn facts_after_the_read_steps() {
+        let reg = standard();
+        let step = |path: &str, cmd: &str, params: &str| {
+            format!("[[step]]\npath = \"{path}\"\ncommand = \"{cmd}\"\nparams = {params}\n")
+        };
+        let facts = |cmd: &str| {
+            let text = [
+                step("lib", "lib.load", "{ corner = \"tt\", sclib = [\"x\"] }"),
+                step("def", cmd, "{ def = \"x.def\" }"),
+            ]
+            .concat();
+            let flow = Flow::parse(&text, "f.toml", &reg).unwrap();
+            check_contracts(&reg, &flow, &[1]).unwrap().out[1].unwrap()
+        };
+        let set = |fs: &[Fact]| fs.iter().copied().collect::<FactSet>();
+        assert_eq!(
+            facts("io.read_def"),
+            set(&[Fact::Library, Fact::Netlist, Fact::Floorplan])
+        );
+        assert_eq!(
+            facts("io.read_placed_def"),
+            set(&[Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Placed])
+        );
+    }
+
+    #[test]
+    fn read_def_sky130_build() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = session(&reg, dir.path());
+        let def = write_file(dir.path(), "s.def", sc_io::testdata::SKY130_SMALL_DEF);
+        let r = run(&reg, "io.read_def", &mut ctx, json!({"def": def})).unwrap();
+        assert_eq!(r["mode"], "build");
+        assert_eq!(r["components"], 20);
+        assert_eq!(r["nets"], 20);
+        assert_eq!(r["unplaced"], 0);
+        let stats = run(&reg, "db.stats", &mut ctx, json!({})).unwrap();
+        assert_eq!(stats["insts"], 20);
+        assert_eq!(stats["nets"], 20);
+        let d = ctx.db.snapshot().design;
+        assert!(d.top.is_some());
+        assert_eq!(d.io_pins.len(), 7);
+        // The folded notes reach the step.
+        assert!(
+            events(&mut ctx)
+                .iter()
+                .all(|e| e.severity != Severity::Error)
+        );
+        // Undo takes the whole read back.
+        ctx.db.undo().unwrap();
+        assert!(ctx.db.snapshot().design.top.is_none());
+        assert!(ctx.db.snapshot().design.libs.is_some());
+    }
+
+    #[test]
+    fn read_placed_def_sky130_build() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = session(&reg, dir.path());
+        let def = write_file(dir.path(), "s.def", sc_io::testdata::SKY130_SMALL_DEF);
+        let r = run(&reg, "io.read_placed_def", &mut ctx, json!({"def": def})).unwrap();
+        assert_eq!(r["mode"], "build");
+        assert_eq!(r["components"], 20);
+        assert_eq!(r["unplaced"], 0);
+    }
+
+    #[test]
+    fn placed_def_rejects_unplaced() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = flat_session(&reg, dir.path());
+        // `u4` is missing from COMPONENTS and `u5` is UNPLACED.
+        let comps = FLAT_COMPS
+            .replace(" - u4 sky130_fd_sc_hd__buf_1 + PLACED ( 4140 0 ) N ;\n", "")
+            .replace(
+                "u5 sky130_fd_sc_hd__buf_1 + PLACED ( 5520 0 ) N",
+                "u5 sky130_fd_sc_hd__buf_1 + UNPLACED",
+            );
+        let def = write_file(dir.path(), "f.def", &flat_def(&comps, 4));
+        let before = ctx.db.snapshot().design;
+        let epoch = ctx.db.snapshot().epoch;
+        let e = run(&reg, "io.read_placed_def", &mut ctx, json!({"def": def})).unwrap_err();
+        assert_eq!(e.code.as_str(), "DEF0111");
+        assert!(e.message.contains("2 instances"), "{}", e.message);
+        assert!(e.message.contains("`u4`") || e.message.contains("`u5`"));
+        assert!(before.content_eq(&ctx.db.snapshot().design));
+        assert_eq!(ctx.db.snapshot().epoch, epoch);
+        // The newest group is still the Verilog read: undo reverts it.
+        ctx.db.undo().unwrap();
+        assert!(ctx.db.snapshot().design.top.is_none());
+        ctx.db.redo().unwrap();
+        assert!(ctx.db.snapshot().design.top.is_some());
+        let _ = events(&mut ctx);
+        let r = run(&reg, "io.read_def", &mut ctx, json!({"def": def})).unwrap();
+        assert_eq!(r["mode"], "annotate");
+        assert_eq!(r["unplaced"], 2);
+        assert_eq!(r["components"], 4);
+    }
+
+    #[test]
+    fn annotate_with_constant_nets_and_notes() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = flat_session(&reg, dir.path());
+        let netlist = ctx.db.snapshot().design;
+        let nets_before = netlist.nets.len();
+        let def = write_file(dir.path(), "f.def", &flat_def(FLAT_COMPS, 5));
+        let r = run(&reg, "io.read_placed_def", &mut ctx, json!({"def": def})).unwrap();
+        assert_eq!(r["mode"], "annotate");
+        assert_eq!(r["components"], 5);
+        assert_eq!(r["unplaced"], 0);
+        let d = ctx.db.snapshot().design;
+        assert_eq!(d.nets.len(), nets_before);
+        assert_eq!(d.io_pins.len(), 2);
+        // The tie net of the file is skipped with a note that reaches the step.
+        let ev = events(&mut ctx);
+        assert!(ev.iter().any(|e| e.code.as_str() == "DEF0123"), "{ev:#?}");
+        assert!(ev.iter().all(|e| e.severity != Severity::Error));
+    }
+
+    #[test]
+    fn failed_read_commits_nothing() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = flat_session(&reg, dir.path());
+        let before = ctx.db.snapshot().design;
+        let epoch = ctx.db.snapshot().epoch;
+        let mut fails = |name: &str, text: &str, code: &str| {
+            let def = write_file(dir.path(), name, text);
+            for cmd in ["io.read_def", "io.read_placed_def"] {
+                let e = run(&reg, cmd, &mut ctx, json!({"def": def})).unwrap_err();
+                assert_eq!(e.severity, Severity::Error);
+                assert_eq!(e.code.as_str(), code, "{e:?}");
+                assert!(before.content_eq(&ctx.db.snapshot().design));
+                assert_eq!(ctx.db.snapshot().epoch, epoch);
+            }
+        };
+        fails("syntax.def", "VERSION 5.8 ;\nDESIGN top\n", "DEF0001");
+        // A wrong design name stops annotate mode.
+        let wrong = flat_def(FLAT_COMPS, 5).replace("DESIGN top", "DESIGN other");
+        fails("wrong.def", &wrong, "DEF0115");
+        // A missing file is IO0002.
+        let e = run(
+            &reg,
+            "io.read_def",
+            &mut ctx,
+            json!({"def": dir.path().join("none.def").display().to_string()}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code.as_str(), "IO0002");
+        assert!(before.content_eq(&ctx.db.snapshot().design));
+        assert_eq!(ctx.db.snapshot().epoch, epoch);
+        // Nothing was committed: the newest group is the Verilog read.
+        ctx.db.undo().unwrap();
+        assert!(ctx.db.snapshot().design.top.is_none());
+    }
+
+    #[test]
+    fn failed_build_read_leaves_the_library_only_design() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = session(&reg, dir.path());
+        let before = ctx.db.snapshot().design;
+        let epoch = ctx.db.snapshot().epoch;
+        let bad = sc_io::testdata::SKY130_SMALL_DEF.replace("buf_1 + PLACED", "nope_1 + PLACED");
+        let def = write_file(dir.path(), "bad.def", &bad);
+        let e = run(&reg, "io.read_def", &mut ctx, json!({"def": def})).unwrap_err();
+        assert_eq!(e.severity, Severity::Error);
+        assert!(before.content_eq(&ctx.db.snapshot().design));
+        assert_eq!(ctx.db.snapshot().epoch, epoch);
+        ctx.db.undo().unwrap();
+        assert!(ctx.db.snapshot().design.libs.is_none());
+        ctx.db.redo().unwrap();
+        // The design is still empty, so a good read works.
+        let good = write_file(dir.path(), "s.def", sc_io::testdata::SKY130_SMALL_DEF);
+        run(&reg, "io.read_def", &mut ctx, json!({"def": good})).unwrap();
+    }
+
+    #[test]
+    fn second_read_is_def0121() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = session(&reg, dir.path());
+        let def = write_file(dir.path(), "s.def", sc_io::testdata::SKY130_SMALL_DEF);
+        run(&reg, "io.read_def", &mut ctx, json!({"def": def})).unwrap();
+        let before = ctx.db.snapshot().design;
+        let epoch = ctx.db.snapshot().epoch;
+        let e = run(&reg, "io.read_def", &mut ctx, json!({"def": def})).unwrap_err();
+        assert_eq!(e.code.as_str(), "DEF0121");
+        assert!(before.content_eq(&ctx.db.snapshot().design));
+        assert_eq!(ctx.db.snapshot().epoch, epoch);
+    }
+
+    #[test]
+    fn write_def_round_trip_sky130() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = session(&reg, dir.path());
+        let def = write_file(dir.path(), "s.def", sc_io::testdata::SKY130_SMALL_DEF);
+        run(&reg, "io.read_def", &mut a, json!({"def": def})).unwrap();
+        let _ = events(&mut a);
+        let out = dir.path().join("out.def").display().to_string();
+        let w = run(
+            &reg,
+            "io.write_def",
+            &mut a,
+            json!({"out": out, "def_version": "5.8"}),
+        )
+        .unwrap();
+        assert_eq!(w["out"], json!(out));
+        // DEF 5.8 carries everything of this design, so there are no notes.
+        let ev = events(&mut a);
+        assert_eq!(ev.len(), 0, "{ev:#?}");
+        let dir2 = tempfile::tempdir().unwrap();
+        let mut b = session(&reg, dir2.path());
+        run(&reg, "io.read_placed_def", &mut b, json!({"def": out})).unwrap();
+        assert!(a.db.snapshot().design.content_eq(&b.db.snapshot().design));
+        // The same bytes every time, and from either session.
+        let again = dir.path().join("again.def").display().to_string();
+        let args = |o: &str| json!({"out": o, "def_version": "5.8"});
+        run(&reg, "io.write_def", &mut a, args(&again)).unwrap();
+        let out_b = dir2.path().join("out.def").display().to_string();
+        run(&reg, "io.write_def", &mut b, args(&out_b)).unwrap();
+        let bytes = std::fs::read(&out).unwrap();
+        assert_eq!(bytes, std::fs::read(&again).unwrap());
+        assert_eq!(bytes, std::fs::read(&out_b).unwrap());
+        // The writer is a query: nothing was committed.
+        assert!(b.db.snapshot().design.content_eq(&a.db.snapshot().design));
+    }
+
+    #[test]
+    fn write_def_6_0_reads_back() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = session(&reg, dir.path());
+        let def = write_file(dir.path(), "s.def", sc_io::testdata::SKY130_SMALL_DEF);
+        run(&reg, "io.read_def", &mut a, json!({"def": def})).unwrap();
+        let _ = events(&mut a);
+        let out = dir.path().join("out60.def").display().to_string();
+        run(
+            &reg,
+            "io.write_def",
+            &mut a,
+            json!({"out": out, "def_version": "6.0"}),
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&out).unwrap();
+        assert!(text.starts_with("VERSION 6.0 ;"), "{text}");
+        // The pin shapes of the file do not start at (0, 0), so 6.0 reports the split of
+        // every pin. The note reaches the step with its count.
+        let ev = events(&mut a);
+        assert_eq!(ev.len(), 1, "{ev:#?}");
+        assert_eq!(ev[0].code.as_str(), "DEF0215");
+        assert_eq!(ev[0].severity, Severity::Note);
+        assert_eq!(ev[0].payload["count"], 7);
+        let dir2 = tempfile::tempdir().unwrap();
+        let mut b = session(&reg, dir2.path());
+        let r = run(&reg, "io.read_def", &mut b, json!({"def": out})).unwrap();
+        assert_eq!(r["components"], 20);
+        assert_eq!(r["nets"], 20);
+        assert_eq!(b.db.snapshot().design.io_pins.len(), 7);
+    }
+
+    #[test]
+    fn write_def_params_and_errors() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = session(&reg, dir.path());
+        let def = write_file(dir.path(), "s.def", sc_io::testdata::SKY130_SMALL_DEF);
+        run(&reg, "io.read_def", &mut ctx, json!({"def": def})).unwrap();
+        let out = dir.path().join("o.def").display().to_string();
+        // The version is required and only 5.8 and 6.0 exist.
+        for p in [
+            json!({"out": out}),
+            json!({"out": out, "def_version": "5.7"}),
+            json!({"out": out, "def_version": 5.8}),
+            json!({"out": out, "def_version": "5.8", "extra": 1}),
+        ] {
+            let e = run(&reg, "io.write_def", &mut ctx, p).unwrap_err();
+            assert_eq!(e.code.as_str(), "API0001", "{e:?}");
+        }
+        assert!(!std::path::Path::new(&out).exists());
+        // An unwritable path is IO0002.
+        let e = run(
+            &reg,
+            "io.write_def",
+            &mut ctx,
+            json!({"out": dir.path().join("no/dir/o.def").display().to_string(), "def_version": "5.8"}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code.as_str(), "IO0002");
+        // A design without a netlist is a writer error.
+        let mut empty = session(&reg, dir.path());
+        let e = run(
+            &reg,
+            "io.write_def",
+            &mut empty,
+            json!({"out": out, "def_version": "5.8"}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code.as_str(), "DEF0207");
+    }
+}

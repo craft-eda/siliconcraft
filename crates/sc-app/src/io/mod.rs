@@ -4,6 +4,7 @@ use crate::BuildId;
 use crate::registry::Registry;
 
 mod bookshelf;
+mod def;
 mod lib;
 mod sdc;
 mod verilog;
@@ -11,6 +12,7 @@ mod verilog;
 /// Adds the commands of every format to `reg`.
 pub(crate) fn add_all(reg: &mut Registry, build: &BuildId) {
     bookshelf::add(reg, build);
+    def::add(reg);
     lib::add(reg);
     sdc::add(reg);
     verilog::add(reg);

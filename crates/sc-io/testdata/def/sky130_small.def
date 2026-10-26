@@ -1,0 +1,75 @@
+VERSION 5.8 ;
+DIVIDERCHAR "/" ;
+BUSBITCHARS "[]" ;
+DESIGN top ;
+UNITS DISTANCE MICRONS 1000 ;
+DIEAREA ( 0 0 ) ( 29900 10880 ) ;
+ROW row0 unithd 0 0 N DO 65 BY 1 STEP 460 0 ;
+ROW row1 unithd 0 2720 FS DO 65 BY 1 STEP 460 0 ;
+ROW row2 unithd 0 5440 N DO 65 BY 1 STEP 460 0 ;
+ROW row3 unithd 0 8160 FS DO 65 BY 1 STEP 460 0 ;
+TRACKS X 230 DO 65 STEP 460 LAYER met2 ;
+TRACKS Y 170 DO 32 STEP 340 LAYER met1 ;
+COMPONENTS 20 ;
+ - tap0 sky130_fd_sc_hd__tapvpwrvgnd_1 + FIXED ( 0 0 ) N ;
+ - b0 sky130_fd_sc_hd__buf_1 + PLACED ( 460 0 ) N ;
+ - b1 sky130_fd_sc_hd__buf_1 + PLACED ( 2300 0 ) N ;
+ - b2 sky130_fd_sc_hd__buf_1 + PLACED ( 4140 0 ) N ;
+ - b3 sky130_fd_sc_hd__buf_1 + PLACED ( 5980 0 ) N ;
+ - tap1 sky130_fd_sc_hd__tapvpwrvgnd_1 + FIXED ( 0 2720 ) FS ;
+ - f0 sky130_fd_sc_hd__dfxtp_1 + PLACED ( 460 2720 ) FS ;
+ - f1 sky130_fd_sc_hd__dfxtp_1 + PLACED ( 8280 2720 ) FS ;
+ - tap2 sky130_fd_sc_hd__tapvpwrvgnd_1 + FIXED ( 0 5440 ) N ;
+ - f2 sky130_fd_sc_hd__dfxtp_1 + PLACED ( 460 5440 ) N ;
+ - f3 sky130_fd_sc_hd__dfxtp_1 + PLACED ( 8280 5440 ) N ;
+ - tap3 sky130_fd_sc_hd__tapvpwrvgnd_1 + FIXED ( 0 8160 ) FS ;
+ - u_nor sky130_fd_sc_hd__nor2_1 + PLACED ( 460 8160 ) FS ;
+ - u_and sky130_fd_sc_hd__and2_1 + PLACED ( 2300 8160 ) FS ;
+ - u_nand sky130_fd_sc_hd__nand2_1 + PLACED ( 5060 8160 ) FS ;
+ - i0 sky130_fd_sc_hd__inv_1 + PLACED ( 6900 8160 ) FS ;
+ - i1 sky130_fd_sc_hd__inv_1 + PLACED ( 8740 8160 ) FS ;
+ - i2 sky130_fd_sc_hd__inv_1 + PLACED ( 10580 8160 ) FS ;
+ - i3 sky130_fd_sc_hd__inv_1 + PLACED ( 12420 8160 ) FS ;
+ - fill0 sky130_fd_sc_hd__fill_1 + PLACED ( 14260 8160 ) FS ;
+END COMPONENTS
+PINS 7 ;
+ - clk + NET clk + DIRECTION INPUT + USE SIGNAL + LAYER met2 ( -70 0 ) ( 70 140 ) + PLACED ( 230 0 ) N ;
+ - d[0] + NET d[0] + DIRECTION INPUT + USE SIGNAL + LAYER met2 ( -70 0 ) ( 70 140 ) + PLACED ( 690 0 ) N ;
+ - d[1] + NET d[1] + DIRECTION INPUT + USE SIGNAL + LAYER met2 ( -70 0 ) ( 70 140 ) + PLACED ( 1150 0 ) N ;
+ - d[2] + NET d[2] + DIRECTION INPUT + USE SIGNAL + LAYER met2 ( -70 0 ) ( 70 140 ) + PLACED ( 1610 0 ) N ;
+ - d[3] + NET d[3] + DIRECTION INPUT + USE SIGNAL + LAYER met2 ( -70 0 ) ( 70 140 ) + PLACED ( 2070 0 ) N ;
+ - q[0] + NET q0 + DIRECTION OUTPUT + USE SIGNAL + LAYER met2 ( -70 0 ) ( 70 140 ) + PLACED ( 2530 0 ) N ;
+ - y + NET y + DIRECTION OUTPUT + USE SIGNAL + LAYER met2 ( -70 0 ) ( 70 140 ) + PLACED ( 2990 0 ) N ;
+END PINS
+NETS 20 ;
+ - clk ( PIN clk ) ( f0 CLK ) ( f1 CLK ) ( f2 CLK ) ( f3 CLK ) ;
+ - d[0] ( PIN d[0] ) ( b0 A ) ;
+ - d[1] ( PIN d[1] ) ( b1 A ) ;
+ - d[2] ( PIN d[2] ) ( b2 A ) ;
+ - d[3] ( PIN d[3] ) ( b3 A ) ;
+ - r0 ( b0 X ) ( f0 D ) ( u_nor A ) ;
+ - r1 ( b1 X ) ( f1 D ) ( u_nor B ) ;
+ - r2 ( b2 X ) ( f2 D ) ( u_and A ) ;
+ - r3 ( b3 X ) ( f3 D ) ( u_and B ) ;
+ - q0 ( f0 Q ) ( PIN q[0] ) ;
+ - q1 ( f1 Q ) ( i0 A ) ;
+ - q2 ( f2 Q ) ( i1 A ) ;
+ - q3 ( f3 Q ) ( i2 A ) ;
+ - m0 ( u_nor Y ) ( u_nand A ) ;
+ - m1 ( u_and X ) ( u_nand B ) ;
+ - y ( u_nand Y ) ( i3 A ) ( PIN y ) ;
+ - e0 ( i0 Y ) ;
+ - e1 ( i1 Y ) ;
+ - e2 ( i2 Y ) ;
+ - z ( i3 Y ) ;
+END NETS
+BLOCKAGES 1 ;
+ - LAYER met1 RECT ( 20000 0 ) ( 22000 2000 ) ;
+END BLOCKAGES
+REGIONS 1 ;
+ - r0 ( 0 5440 ) ( 16000 10880 ) + TYPE FENCE ;
+END REGIONS
+GROUPS 1 ;
+ - g0 f2 f3 + REGION r0 ;
+END GROUPS
+END DESIGN

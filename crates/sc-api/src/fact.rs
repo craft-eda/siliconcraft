@@ -27,7 +27,7 @@ pub enum Fact {
     /// legalisation, wirelength metrics and STA wire models.
     Placed,
     /// Positions sit on rows and sites without overlap (legalisation; kept by detailed
-    /// placement). Needed by detailed placement and DEF out. Broken by any move or
+    /// placement). Needed by detailed placement. Broken by any move or
     /// resize; for example sizing invalidates `legal`.
     Legal,
     /// Estimated wire parasitics exist. Needed by SPEF out. Broken by any move.

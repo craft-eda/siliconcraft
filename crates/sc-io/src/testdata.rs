@@ -25,3 +25,7 @@ pub const SKY130_SMALL_V: &str = include_str!("../testdata/verilog/sky130_small.
 pub fn bookshelf_tiny() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/bookshelf/tiny")
 }
+
+/// A small placed design of sky130 high-density cells: four rows, 20 components, 7 I/O pins,
+/// 20 nets, tracks on `met1` and `met2`, a blockage, a region and a group.
+pub const SKY130_SMALL_DEF: &str = include_str!("../testdata/def/sky130_small.def");
