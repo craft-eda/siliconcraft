@@ -39,4 +39,5 @@ tracing-tracy = { version = "0.12.0", default-features = false, features = [
 ], optional = true }
 
 [dev-dependencies]
+sc-io = { path = "../sc-io", features = ["testing"] }
 sc-core = { path = "../sc-core" }

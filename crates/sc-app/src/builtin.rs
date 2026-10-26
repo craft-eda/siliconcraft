@@ -174,7 +174,7 @@ struct LibBuildCmd {
     build: BuildId,
 }
 
-fn blake3_text(bytes: [u8; 32]) -> String {
+pub(crate) fn blake3_text(bytes: [u8; 32]) -> String {
     format!("blake3:{}", blake3::Hash::from_bytes(bytes).to_hex())
 }
 

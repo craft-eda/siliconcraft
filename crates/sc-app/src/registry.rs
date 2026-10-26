@@ -65,6 +65,7 @@ impl Registry {
         sc_api::command::Registry::add_knobs(&mut reg, DiagKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, LibFitKnobs::defs());
         crate::builtin::add_all(&mut reg, build);
+        crate::io::add_all(&mut reg);
         reg.finish()
     }
 
