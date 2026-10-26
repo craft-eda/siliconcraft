@@ -12,6 +12,7 @@ mod fuzz;
 mod labels;
 mod layers;
 mod lints;
+mod oracle;
 mod runner;
 
 use std::path::PathBuf;
@@ -60,6 +61,11 @@ enum Command {
         #[command(subcommand)]
         action: Option<docs::Action>,
     },
+    /// Compare a reader with the reference parser of its format.
+    Oracle {
+        #[command(subcommand)]
+        format: oracle::Format,
+    },
     /// Show build-cache statistics.
     Cache {
         /// Delete the cargo target directory. sccache refills it quickly.
@@ -85,6 +91,7 @@ fn main() -> Result<()> {
             action.unwrap_or_default(),
             &Cli::command(),
         ),
+        Command::Oracle { format } => oracle::run(&workspace_root(), &format),
         Command::Cache {
             clean_target,
             gcroots,

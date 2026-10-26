@@ -17,6 +17,9 @@
       packages = forAllSystems (pkgs: {
         sky130-hd = pkgs.callPackage ./nix/sky130.nix { };
         limbo-src = pkgs.callPackage ./nix/limbo-src.nix { };
+        limbo-bookshelf-dump = pkgs.callPackage ./nix/limbo-bookshelf-dump {
+          limbo-src = self.packages.${pkgs.stdenv.hostPlatform.system}.limbo-src;
+        };
         ispd2005 = pkgs.callPackage ./nix/ispd2005.nix { };
       });
 

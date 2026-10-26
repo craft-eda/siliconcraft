@@ -1,0 +1,396 @@
+//! Differential oracles: compare our readers with the reference parsers.
+
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+use clap::Subcommand;
+use sc_io::bookshelf::{self, Bookshelf, BsOrient, Fixed, NodeKind, PinDir};
+
+use crate::cmd;
+
+/// The ISPD 2005 benchmarks.
+const BENCHMARKS: [&str; 8] = [
+    "adaptec1", "adaptec2", "adaptec3", "adaptec4", "bigblue1", "bigblue2", "bigblue3", "bigblue4",
+];
+
+/// How many differences are printed per benchmark.
+const SHOWN: usize = 10;
+
+#[derive(Subcommand)]
+pub enum Format {
+    /// Compare the Bookshelf reader with the Limbo parser on the ISPD 2005 benchmarks.
+    /// Needs `SC_ISPD2005` (run inside `nix develop .#bench`).
+    Bookshelf {
+        /// Only this benchmark, for example `adaptec1`.
+        #[arg(long)]
+        bench: Option<String>,
+    },
+}
+
+/// One node as printed by the dumper or derived from our model.
+#[derive(Debug, Clone, PartialEq)]
+struct DumpNode {
+    name: String,
+    size: (f64, f64),
+    kind: String,
+}
+
+/// One `.pl` entry.
+#[derive(Debug, Clone, PartialEq)]
+struct DumpPl {
+    name: String,
+    at: (f64, f64),
+    orient: String,
+    fixed: String,
+}
+
+/// One net with its degree.
+#[derive(Debug, Clone, PartialEq)]
+struct DumpNet {
+    name: String,
+    degree: usize,
+}
+
+/// One pin of a net.
+#[derive(Debug, Clone, PartialEq)]
+struct DumpPin {
+    net: String,
+    node: String,
+    dir: char,
+    offset: (f64, f64),
+}
+
+/// One row: y, height, site width, site spacing, x, number of sites.
+#[derive(Debug, Clone, PartialEq)]
+struct DumpRow {
+    values: [f64; 6],
+}
+
+/// What a parser reports for a design, in file order.
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Dump {
+    nodes: Vec<DumpNode>,
+    places: Vec<DumpPl>,
+    nets: Vec<DumpNet>,
+    pins: Vec<DumpPin>,
+    rows: Vec<DumpRow>,
+}
+
+fn num(field: &str, line: &str) -> Result<f64> {
+    field
+        .parse()
+        .with_context(|| format!("bad number `{field}` in dump line `{line}`"))
+}
+
+fn parse_dump(text: &str) -> Result<Dump> {
+    let mut d = Dump::default();
+    for line in text.lines().filter(|l| !l.is_empty()) {
+        let f: Vec<&str> = line.split('\t').collect();
+        match f.as_slice() {
+            ["node", name, width, height, kind] => d.nodes.push(DumpNode {
+                name: (*name).to_owned(),
+                size: (num(width, line)?, num(height, line)?),
+                kind: (*kind).to_owned(),
+            }),
+            ["pl", name, px, py, orient, fixed] => d.places.push(DumpPl {
+                name: (*name).to_owned(),
+                at: (num(px, line)?, num(py, line)?),
+                orient: (*orient).to_owned(),
+                fixed: (*fixed).to_owned(),
+            }),
+            ["net", name, degree] => d.nets.push(DumpNet {
+                name: (*name).to_owned(),
+                degree: degree
+                    .parse()
+                    .with_context(|| format!("bad degree in dump line `{line}`"))?,
+            }),
+            ["pin", net, node, dir, ox, oy] => d.pins.push(DumpPin {
+                net: (*net).to_owned(),
+                node: (*node).to_owned(),
+                dir: {
+                    let mut chars = dir.chars();
+                    match (chars.next(), chars.next()) {
+                        (Some(c), None) => c,
+                        _ => bail!("bad direction in dump line `{line}`"),
+                    }
+                },
+                offset: (num(ox, line)?, num(oy, line)?),
+            }),
+            ["row", row_y, height, width_of_site, pitch, row_x, sites] => d.rows.push(DumpRow {
+                values: [
+                    num(row_y, line)?,
+                    num(height, line)?,
+                    num(width_of_site, line)?,
+                    num(pitch, line)?,
+                    num(row_x, line)?,
+                    num(sites, line)?,
+                ],
+            }),
+            _ => bail!("unknown dump line `{line}`"),
+        }
+    }
+    Ok(d)
+}
+
+fn orient_name(o: BsOrient) -> &'static str {
+    match o {
+        BsOrient::N => "N",
+        BsOrient::S => "S",
+        BsOrient::E => "E",
+        BsOrient::W => "W",
+        BsOrient::FN => "FN",
+        BsOrient::FS => "FS",
+        BsOrient::FE => "FE",
+        BsOrient::FW => "FW",
+    }
+}
+
+/// Our model in the dumper's terms. A pin line without an offset is at the node centre.
+fn from_model(design: &Bookshelf) -> Dump {
+    let mut d = Dump::default();
+    for n in &design.nodes {
+        d.nodes.push(DumpNode {
+            name: n.name.value.clone(),
+            size: n.size,
+            kind: match n.kind {
+                NodeKind::Movable => "movable",
+                NodeKind::Terminal => "terminal",
+                NodeKind::TerminalNi => "terminal_NI",
+            }
+            .to_owned(),
+        });
+    }
+    for p in &design.places {
+        d.places.push(DumpPl {
+            name: p.node.value.clone(),
+            at: p.at,
+            orient: orient_name(p.orient).to_owned(),
+            fixed: match p.fixed {
+                Fixed::No => "",
+                Fixed::Fixed => "FIXED",
+                Fixed::FixedNi => "FIXED_NI",
+            }
+            .to_owned(),
+        });
+    }
+    for n in &design.nets {
+        d.nets.push(DumpNet {
+            name: n.name.value.clone(),
+            degree: n.pins.len(),
+        });
+        for p in &n.pins {
+            d.pins.push(DumpPin {
+                net: n.name.value.clone(),
+                node: p.node.value.clone(),
+                dir: match p.dir {
+                    PinDir::In => 'I',
+                    PinDir::Out => 'O',
+                    PinDir::Both => 'B',
+                },
+                offset: p.offset.unwrap_or((0.0, 0.0)),
+            });
+        }
+    }
+    for r in &design.rows {
+        d.rows.push(DumpRow {
+            values: [
+                r.y,
+                r.height,
+                r.site_width,
+                r.site_spacing,
+                r.x,
+                f64::from(r.sites),
+            ],
+        });
+    }
+    d
+}
+
+/// Compares two lists by position and reports a count mismatch and each differing item.
+fn compare_list<T: PartialEq + std::fmt::Debug>(
+    what: &str,
+    ours: &[T],
+    theirs: &[T],
+    label: impl Fn(&T) -> String,
+    out: &mut Vec<String>,
+) {
+    if ours.len() != theirs.len() {
+        out.push(format!(
+            "{what} count: ours {}, limbo {}",
+            ours.len(),
+            theirs.len()
+        ));
+    }
+    for (i, (a, b)) in ours.iter().zip(theirs).enumerate() {
+        if a != b {
+            out.push(format!("{what} #{i} {}: ours {a:?}, limbo {b:?}", label(a)));
+        }
+    }
+}
+
+/// Every difference between `ours` and the reference `theirs`, in a stable order.
+fn compare(ours: &Dump, theirs: &Dump) -> Vec<String> {
+    let mut out = Vec::new();
+    compare_list(
+        "node",
+        &ours.nodes,
+        &theirs.nodes,
+        |n| n.name.clone(),
+        &mut out,
+    );
+    compare_list(
+        "pl",
+        &ours.places,
+        &theirs.places,
+        |p| p.name.clone(),
+        &mut out,
+    );
+    compare_list(
+        "net",
+        &ours.nets,
+        &theirs.nets,
+        |n| n.name.clone(),
+        &mut out,
+    );
+    compare_list(
+        "pin",
+        &ours.pins,
+        &theirs.pins,
+        |p| format!("{}/{}", p.net, p.node),
+        &mut out,
+    );
+    compare_list("row", &ours.rows, &theirs.rows, |_| String::new(), &mut out);
+    out
+}
+
+pub fn run(root: &Path, format: &Format) -> Result<()> {
+    let Format::Bookshelf { bench } = format;
+    run_bookshelf(root, bench.as_deref())
+}
+
+/// Our model of the benchmark `name` in `dir`.
+fn read_ours(dir: &Path, name: &str) -> Result<Bookshelf> {
+    let load = |ext: &str| -> Result<(Vec<u8>, String)> {
+        let path = dir.join(format!("{name}.{ext}"));
+        let bytes =
+            std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+        Ok((bytes, path.display().to_string()))
+    };
+    let (nodes, nodes_name) = load("nodes")?;
+    let (nets, nets_name) = load("nets")?;
+    let (pl, pl_name) = load("pl")?;
+    let (scl, scl_name) = load("scl")?;
+    let (wts, wts_name) = load("wts")?;
+    let result = bookshelf::read(bookshelf::Files {
+        nodes: (&nodes, &nodes_name),
+        nets: (&nets, &nets_name),
+        pl: (&pl, &pl_name),
+        scl: (&scl, &scl_name),
+        wts: Some((&wts, &wts_name)),
+    });
+    match result {
+        Ok((design, _notes)) => Ok(design),
+        Err(diags) => {
+            let first = diags
+                .first()
+                .map_or("unknown error", |d| d.message.as_str());
+            bail!(
+                "{name}: our reader failed ({} diagnostics): {first}",
+                diags.len()
+            )
+        }
+    }
+}
+
+fn run_bookshelf(root: &Path, bench: Option<&str>) -> Result<()> {
+    let names: Vec<&str> = match bench {
+        Some(b) if BENCHMARKS.contains(&b) => vec![b],
+        Some(b) => bail!(
+            "unknown benchmark `{b}`; expected one of {}",
+            BENCHMARKS.join(", ")
+        ),
+        None => BENCHMARKS.to_vec(),
+    };
+    let data = std::env::var_os("SC_ISPD2005")
+        .context("SC_ISPD2005 is not set (run inside `nix develop .#bench`)")?;
+    let data = Path::new(&data);
+    let flake = format!("{}#limbo-bookshelf-dump", root.display());
+    let built = cmd::output("nix", &["build", &flake, "--no-link", "--print-out-paths"])?;
+    let dumper = Path::new(built.trim()).join("bin/limbo-bookshelf-dump");
+    let dumper = dumper.to_string_lossy().into_owned();
+
+    let mut failed = Vec::new();
+    for name in names {
+        let dir = data.join(name);
+        let aux = dir
+            .join(format!("{name}.aux"))
+            .to_string_lossy()
+            .into_owned();
+        let theirs = parse_dump(&cmd::output(&dumper, &[&aux])?)
+            .with_context(|| format!("{name}: cannot read the dumper output"))?;
+        let ours = from_model(&read_ours(&dir, name)?);
+        let diffs = compare(&ours, &theirs);
+        println!(
+            "{name}: nodes {} nets {} pins {} rows {}: {} differences",
+            theirs.nodes.len(),
+            theirs.nets.len(),
+            theirs.pins.len(),
+            theirs.rows.len(),
+            diffs.len()
+        );
+        for d in diffs.iter().take(SHOWN) {
+            println!("  {d}");
+        }
+        if !diffs.is_empty() {
+            failed.push(name);
+        }
+    }
+    if !failed.is_empty() {
+        bail!("differences in {}", failed.join(", "));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DUMP: &str = "node\ta\t4\t12\tmovable\n\
+node\tp\t1\t1\tterminal_NI\n\
+pl\ta\t0\t0\tN\t\n\
+pl\tp\t5\t7.5\tE\tFIXED_NI\n\
+net\tn0\t2\n\
+pin\tn0\ta\tI\t-0.5\t-6\n\
+pin\tn0\tp\tO\t0\t0\n\
+row\t459\t12\t1\t1\t459\t10692\n";
+
+    #[test]
+    fn parses_dump_lines() {
+        let d = parse_dump(DUMP).unwrap();
+        assert_eq!(d.nodes.len(), 2);
+        assert_eq!(d.nodes[1].kind, "terminal_NI");
+        assert_eq!(d.places[1].at, (5.0, 7.5));
+        assert_eq!(d.places[1].fixed, "FIXED_NI");
+        assert_eq!(d.places[0].fixed, "");
+        assert_eq!(d.nets[0].degree, 2);
+        assert_eq!(d.pins[0].offset, (-0.5, -6.0));
+        assert_eq!(d.pins[1].dir, 'O');
+        assert_eq!(d.rows[0].values, [459.0, 12.0, 1.0, 1.0, 459.0, 10692.0]);
+        assert!(parse_dump("bogus\tx\n").is_err());
+        assert!(parse_dump("node\ta\t1\n").is_err());
+    }
+
+    #[test]
+    fn compare_reports_differences() {
+        let theirs = parse_dump(DUMP).unwrap();
+        assert_eq!(compare(&theirs, &theirs), Vec::<String>::new());
+        let mut ours = theirs.clone();
+        ours.places[1].at = (5.0, 8.0);
+        let diffs = compare(&ours, &theirs);
+        assert_eq!(diffs.len(), 1);
+        assert!(diffs[0].contains('p'), "{diffs:?}");
+        let mut ours = theirs.clone();
+        ours.pins.pop();
+        assert_ne!(compare(&ours, &theirs), Vec::<String>::new());
+    }
+}
