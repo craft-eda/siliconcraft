@@ -23,7 +23,6 @@ Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.
 
 - Command `meta` and contracts (`knobs`, `inputs`, `outputs`, `requires`, `provides`, `invalidates`) match what the command does. Declare input and output files and semantic knobs, so the step hash covers them. `input_file_changes_hash` in `config.rs` shows the proof.
 - Diagnostics from a command reach the step with codes and spans. Notes are folded.
-- `APP0801` (`LIB_BUILD_SILENT`) is only for a command that failed without an error diagnostic.
+- `APP0801` (`SILENT_FAILURE`) is only for a command that failed without an error diagnostic.
 - A failed command leaves the design untouched. Checks run before the first `Txn` call; on `Err` drop the transaction, never commit. Tests assert the epoch and undo, not only `content_eq`.
 - On `Txn::design()`, looking up a name interned in the open transaction can panic (#140). Use `Db::name`.
-- Use `BTreeMap` or sorted keys for any output.

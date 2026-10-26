@@ -4,7 +4,7 @@
 
 Layer 2, see `xtask/layers.toml`. Owns the readers for external formats: the Liberty reader (`liberty/`), the LEF reader (`lef/`), spans (`span.rs`), number parsing (`num.rs`), the construct tables and coverage report (`coverage.rs`) and the codes (`codes.rs`).
 
-- Depends on `sc-api` and `winnow` only.
+- Depends on `sc-api`, `serde_json` and `winnow`.
 - Codes use the prefixes `IO`, `LEF` and `LIB`, in `CODES`.
 - The `testing` feature exposes `testdata` and `fuzz` to other crates' tests.
 

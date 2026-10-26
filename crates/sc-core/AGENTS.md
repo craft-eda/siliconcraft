@@ -5,7 +5,6 @@
 Layer 0, see `xtask/layers.toml`. Owns the types every crate shares: typed IDs (`id.rs`), integer geometry (`geom.rs`), physical units and micron to DBU conversion (`units.rs`), and interned names and paths (`names.rs`).
 
 - No runtime dependencies. `serde` and `schemars` are optional features that add `Serialize`, `Deserialize` and `JsonSchema`.
-- Design page: `names-and-buses.md`.
 
 ## Invariants
 

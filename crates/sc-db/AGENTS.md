@@ -11,7 +11,7 @@ Layer 1, see `xtask/layers.toml`; may use `sc-mmap`, its same-layer exception. O
 
 - Only `Txn` changes a design. A commit publishes one epoch and one journal group.
 - IDs are not reused until compaction. Compaction renumbers rows, resets `HighWater` and bumps `generation`.
-- `SCHEMA_VERSION` is 1 (`checkpoint/format.rs`). While the format is unstable, a new section changes the golden bytes and `SCHEMA_VERSION` stays 1 (owner's decision); `migrate.rs` documents how a later bump works. A test asserts `MIGRATIONS.len() == SCHEMA_VERSION - 1`.
+- `SCHEMA_VERSION` is 1 (`checkpoint/format.rs`). While the format is unstable, a new section changes the golden bytes and `SCHEMA_VERSION` stays 1; `migrate.rs` documents how a later bump works. A test asserts `MIGRATIONS.len() == SCHEMA_VERSION - 1`.
 - Checkpoint bytes are canonical. The `GOLDEN` hashes in `checkpoint/writer.rs` and `checkpoint/hash.rs` pin them.
 - `Design::content_eq` sees every column. `content_eq_sees_every_column` in `design.rs` has one edit per column.
 - Compaction (`compact.rs`) carries and remaps every table. The `compact_remaps_*` tests cover them.
