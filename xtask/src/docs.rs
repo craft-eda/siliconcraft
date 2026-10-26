@@ -107,7 +107,7 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
         ("labels.md", labels_page(&read(".github/labels.tsv")?)?),
         (
             "checkpoint-format.md",
-            checkpoint_page(&SectionRegistry::core()),
+            checkpoint_page(&sc_app::sections::section_registry()),
         ),
         ("sclib.md", sclib_page()),
         ("codes.md", codes_page()),
@@ -999,6 +999,34 @@ mod tests {
 
     #[test]
     fn checkpoint_page_lists_extension_sections() {
+        let page = checkpoint_page(&sc_app::sections::section_registry());
+        for name in [
+            "word.ops.kind",
+            "word.golden.ops.kind",
+            "bit.nodes.kind",
+            "insts.dp_region",
+        ] {
+            assert!(page.contains(&format!("`{name}`")), "{name}");
+        }
+        // One table per registered extension, after the core sections, with its `about` line.
+        let core = page.find("| `insts.dp_region` |").unwrap();
+        let mut at = core;
+        for (name, about) in [
+            ("bit", "The Bit IR"),
+            ("word", "The Word IR: word-level modules, ops and values."),
+            ("word.golden", "frozen copy"),
+        ] {
+            let head = format!("### Extension `{name}`\n\n");
+            let i = page.find(&head).unwrap_or_else(|| panic!("{head}"));
+            assert!(i > at, "{name} comes after the previous table");
+            assert!(page[i..].contains(about), "{name}: {about}");
+            at = i;
+        }
+        assert_eq!(page.matches("### Extension `").count(), 3);
+    }
+
+    #[test]
+    fn checkpoint_page_renders_a_registered_extension() {
         use sc_db::ExtensionDef;
         use sc_db::checkpoint::{CheckpointError, ElemKind, SectionDoc};
         static DEF: ExtensionDef = ExtensionDef {

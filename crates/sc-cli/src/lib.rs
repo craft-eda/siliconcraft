@@ -22,6 +22,7 @@ use sc_app::run::{Invocation, execute};
 use sc_app::sink::Sink;
 use sc_app::sink::terminal::TerminalSink;
 use sc_app::{BuildId, Registry};
+use sc_worker::Workers;
 
 /// The error stream, shared by the terminal sink and the code that prints diagnostics.
 #[derive(Clone)]
@@ -119,12 +120,17 @@ fn color_in_args(args: &[OsString]) -> Option<String> {
 /// Runs `sc` with `args` (the first is the program name) and returns the exit code: 0 for
 /// success, 1 for a failed step or an error diagnostic, 2 for a usage error.
 ///
+/// `workers` is the result of loading the worker manifest (`Workers::from_env`, which only
+/// the binary calls). An error is printed and fails the run, like an error of `prepare`; it
+/// does not affect help or `sc explain`.
+///
 /// `color_auto` is what `--color auto` means. Standard output never carries colour except
 /// for help and usage text, which follow `--color`.
 #[must_use]
 pub fn run(
     reg: Registry,
     build: BuildId,
+    workers: Result<Workers, Diagnostic>,
     color_auto: bool,
     args: Vec<OsString>,
     out: Box<dyn Write + Send>,
@@ -182,7 +188,7 @@ pub fn run(
     } else {
         Target::Command(path.join("."))
     };
-    run_flow(reg, build, leaf, &target, notes, &mut io)
+    run_flow(reg, build, workers, leaf, &target, notes, &mut io)
 }
 
 /// What to run: a registry command as a one-step flow, or a flow file.
@@ -219,11 +225,16 @@ fn explain(reg: &Registry, m: &ArgMatches, io: &mut Io) -> i32 {
 fn run_flow(
     reg: Registry,
     build: BuildId,
+    workers: Result<Workers, Diagnostic>,
     m: &ArgMatches,
     target: &Target,
     notes: Vec<Diagnostic>,
     io: &mut Io,
 ) -> i32 {
+    let workers = match workers {
+        Ok(w) => w,
+        Err(d) => return io.fail(d),
+    };
     let mut set = Vec::new();
     for arg in m.get_many::<String>("set").into_iter().flatten() {
         match parse_set(arg) {
@@ -283,6 +294,7 @@ fn run_flow(
             hermetic: m.get_flag("hermetic"),
             python: false,
             build,
+            workers,
         },
         run_dir: text(m, "run_dir").map(PathBuf::from),
         input_run: text(m, "input_run").map(PathBuf::from),
@@ -310,6 +322,7 @@ fn run_flow(
 #[must_use]
 pub fn main_with(
     build: BuildId,
+    workers: Result<Workers, Diagnostic>,
     args: Vec<OsString>,
     out: Box<dyn Write + Send>,
     err: Box<dyn Write + Send>,
@@ -319,7 +332,7 @@ pub fn main_with(
         std::env::var_os("NO_COLOR").as_deref(),
     );
     match Registry::standard(&build) {
-        Ok(reg) => run(reg, build, auto, args, out, err),
+        Ok(reg) => run(reg, build, workers, auto, args, out, err),
         Err(d) => {
             let io = Io {
                 out,

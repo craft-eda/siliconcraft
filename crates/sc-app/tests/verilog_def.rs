@@ -61,6 +61,7 @@ fn run(reg: &Arc<Registry>, build: &BuildId, text: &str) -> Session {
         hermetic: false,
         python: false,
         build: build.clone(),
+        workers: sc_worker::Workers::default(),
     };
     let sink = Memory::default();
     let r = s

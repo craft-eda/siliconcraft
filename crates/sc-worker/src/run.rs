@@ -125,15 +125,17 @@ fn read_tail(path: &Path) -> Vec<u8> {
     buf
 }
 
-/// Adds the stderr tail and the job directory to a failure.
-fn with_context(d: Diagnostic, dir: &Path) -> Diagnostic {
+/// Adds the stderr tail and the job directory to a failure. The directory is given relative
+/// to `scratch`, so no absolute path reaches a run output.
+fn with_context(d: Diagnostic, dir: &Path, scratch: &Path) -> Diagnostic {
     let stderr = read_tail(&dir.join("stderr"));
     let mut payload = match d.payload.clone() {
         serde_json::Value::Object(m) => m,
         _ => serde_json::Map::new(),
     };
     payload.insert("stderr_tail".into(), tail_text(&stderr).into());
-    payload.insert("job_dir".into(), dir.display().to_string().into());
+    let rel = dir.strip_prefix(scratch).unwrap_or(dir);
+    payload.insert("job_dir".into(), rel.display().to_string().into());
     d.with_payload(serde_json::Value::Object(payload))
 }
 
@@ -275,7 +277,8 @@ fn collect(dir: &Path, status: ExitStatus, outputs: &[String]) -> Result<Respons
 /// standard input, start the worker there with a cleared environment (only `LC_ALL=C` and
 /// `TZ=UTC`), wait while checking cancellation and the hang guard, then read the
 /// outputs. Failures after the directory exists keep it and carry the last 4096 bytes of
-/// standard error and the directory in the payload (`stderr_tail`, `job_dir`). Success
+/// standard error and the directory name, relative to the scratch directory, in the payload
+/// (`stderr_tail`, `job_dir`). Success
 /// removes it.
 ///
 /// # Errors
@@ -305,7 +308,7 @@ pub fn run<E: Exchange>(
                 .map_err(|e| dir_error("cannot remove job directory", &dir, &e))?;
             Ok(outcome)
         }
-        Err(d) => Err(with_context(d, &dir)),
+        Err(d) => Err(with_context(d, &dir, env.scratch)),
     }
 }
 

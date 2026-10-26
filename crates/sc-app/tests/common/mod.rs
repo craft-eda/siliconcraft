@@ -317,6 +317,7 @@ pub fn opts() -> RunOptions {
         hermetic: false,
         python: false,
         build: build(),
+        workers: sc_worker::Workers::default(),
     }
 }
 

@@ -426,6 +426,21 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_libbuild::codes::CODES],
         },
         CrateCodes {
+            krate: "sc-word",
+            about: "The Word IR (`WRD`).",
+            codes: &[sc_word::CODES],
+        },
+        CrateCodes {
+            krate: "sc-bit",
+            about: "The Bit IR and AIGER (`BIT`).",
+            codes: &[sc_bit::CODES],
+        },
+        CrateCodes {
+            krate: "sc-worker",
+            about: "Worker processes (`WRK`).",
+            codes: &[sc_worker::CODES],
+        },
+        CrateCodes {
             krate: "sc-app",
             about: "The registry and the application (`APP`).",
             codes: &[CODES],

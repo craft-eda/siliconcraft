@@ -12,6 +12,8 @@ use crate::buildid::BuildId;
 use crate::codes::{self, registered};
 use crate::knobs::{DiagKnobs, RunKnobs};
 use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
+use sc_word::WordKnobs;
+use sc_worker::WorkerKnobs;
 
 /// The first segments of a command ID that the CLI uses for its own subcommands.
 const RESERVED: [&str; 3] = ["flow", "explain", "help"];
@@ -65,6 +67,8 @@ impl Registry {
         sc_api::command::Registry::add_knobs(&mut reg, DiagKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, LibFitKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, LibSyntheticKnobs::defs());
+        sc_api::command::Registry::add_knobs(&mut reg, WordKnobs::defs());
+        sc_api::command::Registry::add_knobs(&mut reg, WorkerKnobs::defs());
         crate::builtin::add_all(&mut reg, build);
         crate::io::add_all(&mut reg, build);
         reg.finish()
@@ -424,7 +428,8 @@ mod tests {
             }
         }
         for c in [
-            "API0001", "DB0001", "DB0106", "SCL0001", "LB0030", "KRN0001", "APP0001",
+            "API0001", "DB0001", "DB0106", "SCL0001", "LB0030", "KRN0001", "APP0001", "WRD0101",
+            "BIT0201", "WRK0103",
         ] {
             assert!(reg.codes().any(|i| i.code.as_str() == c), "{c}");
         }
@@ -434,6 +439,8 @@ mod tests {
             "run.work_budget",
             "diag.policy",
             "diag.deny_warnings",
+            "word.onehot_conflicts",
+            "worker.hang_guard",
         ] {
             assert!(reg.knob(k).is_some(), "{k}");
         }

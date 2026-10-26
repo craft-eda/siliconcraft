@@ -10,7 +10,7 @@ Layer 5, see `xtask/layers.toml`. Owns the `sc` command line: the clap command t
 ## Invariants
 
 - Each registry command becomes a nested subcommand (`db.stats` is `sc db stats`). Options come from the top-level `properties` of the params schema, so no command has a hand-written option.
-- `run` takes the registry, the build id, `color_auto`, the arguments and the two output streams, so tests inject all of them. `main_with` and `main.rs` read the terminal, `NO_COLOR` and the real streams.
+- `run` takes the registry, the build id, the loaded worker manifest (`Workers::from_env()` in `main.rs`; an error fails a run with its code, not help or `sc explain`), `color_auto`, the arguments and the two output streams, so tests inject all of them. `main_with` and `main.rs` read the terminal, `NO_COLOR` and the real streams.
 - An unknown code given to `sc explain` is an error (`explain_unknown`).
 - `--hermetic` rejects Python hooks (`hermetic_rejects_python_hook` in `tests/cli.rs`).
 - `tests/sky130.rs` needs `SC_SKY130_HD`, which `nix develop` sets.

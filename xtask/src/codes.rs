@@ -102,6 +102,9 @@ mod tests {
             ),
             ("sc-db", vec!["SCL", "DB"]),
             ("sc-libbuild", vec!["LB"]),
+            ("sc-word", vec!["WRD"]),
+            ("sc-bit", vec!["BIT"]),
+            ("sc-worker", vec!["WRK"]),
             ("sc-app", vec!["APP"]),
         ];
         for krate in registered() {
@@ -123,11 +126,14 @@ mod tests {
     }
 
     #[test]
-    fn app_and_db_explanations_end_with_severity() {
+    fn explanations_end_with_severity() {
         for krate in registered() {
             for c in krate.codes.iter().flat_map(|t| t.iter()) {
                 let s = c.code.as_str();
-                if !(s.starts_with("APP") || s.starts_with("DB")) {
+                if !["APP", "DB", "WRD", "BIT", "WRK"]
+                    .iter()
+                    .any(|p| s.starts_with(p))
+                {
                     continue;
                 }
                 let text = c

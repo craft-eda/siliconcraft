@@ -22,6 +22,7 @@ use crate::flow::{Flow, Hook, Step};
 use crate::registry::Registry;
 use crate::resolve::{Resolution, namespaces, readable};
 use sc_db::checkpoint::{CheckpointHash, StepKey};
+use sc_worker::Workers;
 
 /// The tuple that, with the inputs, knobs and seed, fixes the deterministic outputs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -32,16 +33,19 @@ pub struct Identity {
     pub arch: String,
     /// The instruction set level the tool was built for.
     pub isa: String,
+    /// The pinned workers: name to `<version> blake3:<hex>`.
+    pub workers: BTreeMap<String, String>,
 }
 
 impl Identity {
-    /// The identity of this binary.
+    /// The identity of this binary with the worker pins of the run.
     #[must_use]
-    pub fn new(build: &BuildId) -> Identity {
+    pub fn new(build: &BuildId, workers: &Workers) -> Identity {
         Identity {
             tool: build.text.clone(),
             arch: std::env::consts::ARCH.to_owned(),
             isa: isa().to_owned(),
+            workers: workers.identity(),
         }
     }
 }
@@ -710,7 +714,10 @@ mod tests {
         }
 
         fn lock(&self) -> String {
-            let id = Identity::new(&BuildId::from_parts("0.0.0", None, false));
+            let id = Identity::new(
+                &BuildId::from_parts("0.0.0", None, false),
+                &Workers::default(),
+            );
             let lock = config_lock(
                 &self.reg,
                 &self.flow,
@@ -737,11 +744,10 @@ mod tests {
 
     #[test]
     fn identity_matches_the_build() {
-        let id = Identity::new(&BuildId::from_parts(
-            "1.2.3",
-            Some("0123456789abcdef"),
-            false,
-        ));
+        let id = Identity::new(
+            &BuildId::from_parts("1.2.3", Some("0123456789abcdef"), false),
+            &Workers::default(),
+        );
         assert_eq!(id.tool, "1.2.3+0123456789ab");
         assert_eq!(id.arch, std::env::consts::ARCH);
         assert_ne!(id.isa, "");
@@ -750,6 +756,40 @@ mod tests {
         } else {
             assert_eq!(id.isa, id.arch);
         }
+    }
+
+    fn pinned(dir: &std::path::Path, version: &str) -> Workers {
+        let manifest = dir.join("workers.json");
+        let text = json!({
+            "format": 1,
+            "workers": {"sat": {"path": "/opt/sat", "version": version, "blake3": "ab".repeat(32)}}
+        });
+        std::fs::write(&manifest, text.to_string()).unwrap();
+        Workers::from_manifest(&manifest).unwrap()
+    }
+
+    #[test]
+    fn identity_lists_workers() {
+        let r = run_with(TWO, &[]);
+        let build = BuildId::from_parts("0.0.0", None, false);
+        let lock_json = |w: &Workers| {
+            let id = Identity::new(&build, w);
+            let lock = config_lock(&r.reg, &r.flow, &[0, 1], &r.res, &r.hashes(), &id).unwrap();
+            serde_json::to_value(&lock).unwrap()
+        };
+        let none = lock_json(&Workers::default());
+        assert_eq!(none["identity"]["workers"], json!({}));
+        let dir = tempfile::tempdir().unwrap();
+        let w = pinned(dir.path(), "1.2");
+        let with = lock_json(&w);
+        assert_eq!(
+            with["identity"]["workers"],
+            json!({"sat": format!("1.2 blake3:{}", "ab".repeat(32))})
+        );
+        assert_eq!(with["identity"]["workers"], json!(w.identity()));
+        assert_ne!(with["hash"], none["hash"]);
+        let other = lock_json(&pinned(dir.path(), "1.3"));
+        assert_ne!(with["hash"], other["hash"]);
     }
 
     #[test]
@@ -1055,7 +1095,10 @@ mod tests {
     #[test]
     fn lock_holds_steps_and_schema() {
         let r = run_with(TWO, &[]);
-        let id = Identity::new(&BuildId::from_parts("0.0.0", None, false));
+        let id = Identity::new(
+            &BuildId::from_parts("0.0.0", None, false),
+            &Workers::default(),
+        );
         let lock = config_lock(&r.reg, &r.flow, &[0, 1], &r.res, &r.hashes(), &id).unwrap();
         assert_eq!(lock.schema, r.reg.schema_hash());
         assert_eq!(lock.steps.len(), 2);
@@ -1160,7 +1203,10 @@ mod tests {
     #[test]
     fn lock_hash_covers_the_lock() {
         let r = run_with(TWO, &[]);
-        let id = Identity::new(&BuildId::from_parts("0.0.0", None, false));
+        let id = Identity::new(
+            &BuildId::from_parts("0.0.0", None, false),
+            &Workers::default(),
+        );
         let mut lock = config_lock(&r.reg, &r.flow, &[0, 1], &r.res, &r.hashes(), &id).unwrap();
         let stored = std::mem::take(&mut lock.hash);
         let value = serde_json::to_value(&lock).unwrap();
@@ -1170,7 +1216,10 @@ mod tests {
     #[test]
     fn lock_needs_every_selected_hash() {
         let r = run_with(TWO, &[]);
-        let id = Identity::new(&BuildId::from_parts("0.0.0", None, false));
+        let id = Identity::new(
+            &BuildId::from_parts("0.0.0", None, false),
+            &Workers::default(),
+        );
         let only_first = step_hashes(&r.reg, &r.flow, &r.res, &[0]).unwrap();
         let e = config_lock(&r.reg, &r.flow, &[0, 1], &r.res, &only_first, &id).unwrap_err();
         assert_eq!(e.code.as_str(), "APP0304");

@@ -20,6 +20,7 @@ pub mod registry;
 pub mod resolve;
 pub mod run;
 pub mod rundir;
+pub mod sections;
 pub mod session;
 pub mod sink;
 pub mod store;

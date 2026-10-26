@@ -30,7 +30,7 @@ use crate::sink::parquet::ParquetSink;
 use crate::sink::sarif::SarifSink;
 use crate::sink::terminal::TerminalSink;
 use crate::sink::{Sink, io_error};
-use crate::store::{CheckpointStore, Loaded, load_input};
+use crate::store::{CheckpointStore, Loaded, load_input, tool_version};
 
 /// Everything one run needs.
 pub struct Invocation {
@@ -88,7 +88,7 @@ fn start_input(inv: &Invocation, p: &Prepared) -> Result<Option<Loaded>, Diagnos
         inv.input_run.as_deref(),
         &flow.steps[j].path,
         hash_of(p, flow, j)?,
-        &inv.opts.build,
+        &tool_version(&inv.opts.build, &inv.opts.workers),
         inv.opts.hermetic,
     )?;
     check_resume_facts(p, flow, j, loaded.facts)?;
@@ -191,11 +191,14 @@ pub fn execute(reg: Arc<Registry>, mut inv: Invocation) -> Result<RunReport, Dia
     let lock = config_lock(&reg, &inv.flow, &p.steps, &p.res, &p.hashes, &p.identity)?;
     let store = match &inv.run_dir {
         Some(_) => None,
-        None => Some(CheckpointStore::temp_resuming(
-            &inv.opts.build,
-            inv.input_run.clone(),
-            inv.opts.hermetic,
-        )?),
+        None => Some(
+            CheckpointStore::temp_resuming(
+                &inv.opts.build,
+                inv.input_run.clone(),
+                inv.opts.hermetic,
+            )?
+            .with_workers(&inv.opts.workers),
+        ),
     };
     let mut session = Session::new(Arc::clone(&reg), inv.opts.build.clone())?;
     let mut sinks: Vec<Box<dyn Sink>> = Vec::new();
@@ -209,12 +212,15 @@ pub fn execute(reg: Arc<Registry>, mut inv: Invocation) -> Result<RunReport, Dia
     if let Some(run) = &run {
         write_json(&run.config_lock(), &lock)?;
         write_json(&run.config_local(), &config_local(&reg, &p.res))?;
-        session = session.with_store(Box::new(CheckpointStore::new(
-            run,
-            inv.input_run.clone(),
-            &inv.opts.build,
-            inv.opts.hermetic,
-        )));
+        session = session.with_store(Box::new(
+            CheckpointStore::new(
+                run,
+                inv.input_run.clone(),
+                &inv.opts.build,
+                inv.opts.hermetic,
+            )
+            .with_workers(&inv.opts.workers),
+        ));
     }
     if let Some(store) = store {
         session = session.with_store(Box::new(store));

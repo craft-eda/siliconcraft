@@ -1,0 +1,116 @@
+//! The checkpoint sections of the extensions this build reads.
+
+use sc_db::SectionRegistry;
+
+/// The registry of every checkpoint section this build reads: the core sections and the
+/// extensions `bit`, `word` and `word.golden`.
+///
+/// Every checkpoint read and `db.migrate` use it, so a checkpoint with Word or Bit IR
+/// sections loads, and one with a section no build here knows is `DB0108`.
+///
+/// # Panics
+/// Never: the definitions are static and the registry test registers all of them.
+#[must_use]
+#[allow(
+    clippy::expect_used,
+    reason = "the definitions are static and the registry test registers all of them"
+)]
+pub fn section_registry() -> SectionRegistry {
+    let mut reg = SectionRegistry::core();
+    for def in [&sc_bit::BIT, &sc_word::WORD, &sc_word::WORD_GOLDEN] {
+        reg.register(def)
+            .expect("the extension definitions of this build are valid");
+    }
+    reg
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use sc_bit::BitIr;
+    use sc_db::Db;
+    use sc_db::tables::MasterRef;
+    use sc_word::{OpSpec, WordIr};
+
+    use super::*;
+
+    #[test]
+    fn section_registry_has_word_and_bit() {
+        let reg = section_registry();
+        let names: Vec<_> = reg.extensions().iter().map(|d| d.name).collect();
+        assert_eq!(names, ["bit", "word", "word.golden"]);
+    }
+
+    #[test]
+    fn dissolve_retags_word_and_bit() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let u0 = t.add_inst("u0", top, MasterRef::Module(top)).unwrap();
+        let u1 = t.add_inst("u1", top, MasterRef::Module(top)).unwrap();
+        let r0 = t.add_dp_region("r0");
+        t.set_inst_dp_region(u0, Some(r0)).unwrap();
+        t.set_inst_dp_region(u1, Some(r0)).unwrap();
+        let mut word = WordIr::new();
+        let wm = word.add_module("top").unwrap();
+        let op = word
+            .add_op(wm, OpSpec::DontCare { width: 1 }, Some(r0), None)
+            .unwrap();
+        let golden = word.golden();
+        let mut bit = BitIr::new();
+        let bm = bit.add_module("top");
+        let a = bit.add_input(bm, "a", 0).unwrap();
+        let b = bit.add_input(bm, "b", 0).unwrap();
+        let and = bit.and(bm, a, b, Some(r0)).unwrap();
+        t.set_extension(Arc::new(word));
+        t.set_extension(Arc::new(golden));
+        t.set_extension(Arc::new(bit));
+        let _ = t.commit("setup");
+        let before = db.snapshot();
+
+        let mut t = db.begin();
+        let note = t.dissolve_dp_region(r0).unwrap();
+        let change = t.commit("dissolve");
+        assert_eq!(note.code.as_str(), "DB0016");
+        assert!(
+            note.message
+                .ends_with("dissolved in the netlist, bit and word"),
+            "{}",
+            note.message
+        );
+        assert_eq!(change.dirty.extensions, ["bit", "word"]);
+        let snap = db.snapshot();
+        let d = &snap.design;
+        assert_eq!(d.insts.dp_region_of(u0), None);
+        assert_eq!(d.insts.dp_region_of(u1), None);
+        assert_eq!(
+            d.ext::<WordIr>(&sc_word::WORD).unwrap().op_dp_region(op),
+            None
+        );
+        assert_eq!(
+            d.ext::<WordIr>(&sc_word::WORD_GOLDEN)
+                .unwrap()
+                .op_dp_region(op),
+            Some(r0)
+        );
+        assert_eq!(
+            d.ext::<BitIr>(&sc_bit::BIT)
+                .unwrap()
+                .node_dp_region(and.node()),
+            None
+        );
+
+        db.undo().unwrap();
+        let back = db.snapshot();
+        assert!(back.design.content_eq(&before.design));
+        assert_eq!(back.design.insts.dp_region_of(u0), Some(r0));
+        assert_eq!(
+            back.design
+                .ext::<BitIr>(&sc_bit::BIT)
+                .unwrap()
+                .node_dp_region(and.node()),
+            Some(r0)
+        );
+    }
+}

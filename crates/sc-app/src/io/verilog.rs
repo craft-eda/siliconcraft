@@ -311,6 +311,7 @@ mod tests {
             hermetic: false,
             python: false,
             build: build(),
+            workers: sc_worker::Workers::default(),
         };
         let e = prepare(&reg, &flow, &opts).err().unwrap();
         assert_eq!(e.code.as_str(), "APP0701");

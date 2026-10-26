@@ -59,6 +59,7 @@ fn build(out: &Path, id: &BuildId) -> (serde_json::Value, String) {
     let (stdout, stderr) = (Buf::default(), Buf::default());
     let code = sc_cli::main_with(
         id.clone(),
+        Ok(sc_worker::Workers::default()),
         args.into_iter().map(Into::into).collect(),
         Box::new(stdout.clone()),
         Box::new(stderr.clone()),

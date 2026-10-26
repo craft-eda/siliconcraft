@@ -451,6 +451,62 @@ fn run_dir_contents() {
     assert_eq!(log["version"], "2.1.0");
 }
 
+/// A worker set with one pinned worker `sat` of the given version.
+fn pins(dir: &Path, version: &str) -> sc_worker::Workers {
+    let manifest = dir.join(format!("workers-{version}.json"));
+    let text = serde_json::json!({
+        "format": 1,
+        "workers": {"sat": {"path": "/opt/sat", "version": version, "blake3": "12".repeat(32)}}
+    });
+    std::fs::write(&manifest, text.to_string()).unwrap();
+    sc_worker::Workers::from_manifest(&manifest).unwrap()
+}
+
+#[test]
+fn resume_with_other_worker_pins_is_app0603() {
+    let c = Case::new();
+    let flow = main_flow("");
+    let one = pins(c.root.path(), "1.0");
+    let two = pins(c.root.path(), "2.0");
+    c.go_with("a", &flow, None, |o| o.workers = one.clone())
+        .unwrap();
+    // The same pins resume, also under `--hermetic`.
+    let same = c
+        .go_with("same", &flow, Some("a"), |o| {
+            o.from = Some("shuffle".to_owned());
+            o.hermetic = true;
+            o.workers = one.clone();
+        })
+        .unwrap();
+    assert!(same.ok);
+    // Other pins: a note, then an error under `--hermetic`, as for another build.
+    let note = c
+        .go_with("note", &flow, Some("a"), |o| {
+            o.from = Some("shuffle".to_owned());
+            o.workers = two.clone();
+        })
+        .unwrap();
+    assert!(note.ok);
+    let e = c
+        .go_with("h", &flow, Some("a"), |o| {
+            o.from = Some("shuffle".to_owned());
+            o.hermetic = true;
+            o.workers = two.clone();
+        })
+        .unwrap_err();
+    assert_eq!(e.code.as_str(), "APP0603");
+    assert!(e.message.contains("workers:"), "{}", e.message);
+    assert!(!c.dir("h").exists());
+    // No pins at all is also another set.
+    let e = c
+        .go_with("h2", &flow, Some("a"), |o| {
+            o.from = Some("shuffle".to_owned());
+            o.hermetic = true;
+        })
+        .unwrap_err();
+    assert_eq!(e.code.as_str(), "APP0603");
+}
+
 #[test]
 fn pre_claim_errors_create_no_run_dir() {
     let c = Case::new();

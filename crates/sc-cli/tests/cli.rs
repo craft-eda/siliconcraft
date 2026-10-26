@@ -192,6 +192,7 @@ fn go_color(build: BuildId, auto: bool, args: &[&str]) -> (i32, String, String) 
     let code = sc_cli::run(
         registry(&build),
         build,
+        Ok(sc_worker::Workers::default()),
         auto,
         full,
         Box::new(out.clone()),
@@ -272,6 +273,73 @@ fn flow_run_writes_run_dir() {
     ] {
         assert!(run.join(f).exists(), "{f} missing");
     }
+}
+
+/// Like `go`, with the result of loading the worker manifest.
+fn go_workers(workers: Result<sc_worker::Workers, Diagnostic>, args: &[&str]) -> (i32, String) {
+    let err = Buf::default();
+    let build = known();
+    let full = std::iter::once("sc")
+        .chain(args.iter().copied())
+        .map(Into::into)
+        .collect();
+    let code = sc_cli::run(
+        registry(&build),
+        build,
+        workers,
+        false,
+        full,
+        Box::new(Buf::default()),
+        Box::new(err.clone()),
+    );
+    (code, err.text())
+}
+
+#[test]
+fn bad_worker_manifest_fails_the_run_with_wrk0002() {
+    let d = tempfile::tempdir().unwrap();
+    let manifest = write(d.path(), "workers.json", "not json");
+    let workers = sc_worker::Workers::from_manifest(std::path::Path::new(&manifest));
+    let flow = write(d.path(), "f.toml", TWO_STATS);
+    let run = d.path().join("run");
+    let (code, err) = go_workers(
+        workers.clone(),
+        &["--run-dir", run.to_str().unwrap(), "flow", "run", &flow],
+    );
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("WRK0002"), "{err}");
+    assert!(err.contains("workers.json"), "{err}");
+    assert!(!run.exists());
+    // Help and explain do not read the manifest.
+    let (code, err) = go_workers(workers, &["explain", "WRK0002"]);
+    assert_eq!(code, 0, "{err}");
+}
+
+#[test]
+fn worker_pins_reach_config_lock() {
+    let d = tempfile::tempdir().unwrap();
+    let digest = "ef".repeat(32);
+    let manifest = write(
+        d.path(),
+        "workers.json",
+        &format!(
+            "{{\"format\": 1, \"workers\": {{\"sat\": {{\"path\": \"/opt/sat\", \"version\": \"9.1\", \"blake3\": \"{digest}\"}}}}}}"
+        ),
+    );
+    let workers = sc_worker::Workers::from_manifest(std::path::Path::new(&manifest));
+    let flow = write(d.path(), "f.toml", TWO_STATS);
+    let run = d.path().join("run");
+    let (code, err) = go_workers(
+        workers,
+        &["--run-dir", run.to_str().unwrap(), "flow", "run", &flow],
+    );
+    assert_eq!(code, 0, "{err}");
+    let lock: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(run.join("config.lock")).unwrap()).unwrap();
+    assert_eq!(
+        lock["identity"]["workers"],
+        serde_json::json!({"sat": format!("9.1 blake3:{digest}")})
+    );
 }
 
 #[test]
@@ -649,6 +717,7 @@ fn go_broken_out(args: &[&str]) -> (i32, String) {
     let code = sc_cli::run(
         registry(&build),
         build,
+        Ok(sc_worker::Workers::default()),
         false,
         full,
         Box::new(Broken),

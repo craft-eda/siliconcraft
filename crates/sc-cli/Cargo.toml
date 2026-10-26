@@ -26,6 +26,7 @@ sc-api = { path = "../sc-api" }
 sc-app = { path = "../sc-app" }
 sc-io = { path = "../sc-io" }
 sc-kernel = { path = "../sc-kernel" }
+sc-worker = { path = "../sc-worker" }
 serde_json = { workspace = true }
 toml = "1.1.7"
 

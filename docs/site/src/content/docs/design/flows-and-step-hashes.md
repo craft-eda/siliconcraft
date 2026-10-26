@@ -29,7 +29,7 @@ Not hashed: non-semantic knobs and the tool version. A file path is a param, so 
 
 `run.threads` is run-scoped, because a run has one thread pool. A step-level value is `APP0205`.
 
-`config.lock` records the semantic knobs of the run, the identity (tool, architecture, instruction set level), the schema hash and, for each enabled step, its hash, knobs and input digests. `config.local` records the non-semantic knobs. The hash of the knob schema is the blake3 of the canonical JSON of all knob definitions in name order.
+`config.lock` records the semantic knobs of the run, the identity (tool, architecture, instruction set level and worker pins: name to `<version> blake3:<hex>`, empty without a manifest), the schema hash and, for each enabled step, its hash, knobs and input digests. `config.local` records the non-semantic knobs. The hash of the knob schema is the blake3 of the canonical JSON of all knob definitions in name order.
 
 ## Evidence
 

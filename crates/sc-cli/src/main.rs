@@ -3,6 +3,7 @@
 use std::process::ExitCode;
 
 use sc_app::BuildId;
+use sc_worker::Workers;
 
 /// The build id of this binary: the package version with the source commit.
 ///
@@ -21,6 +22,7 @@ fn main() -> ExitCode {
     sc_app::trace::init_tracy();
     let code = sc_cli::main_with(
         build_id(),
+        Workers::from_env(),
         std::env::args_os().collect(),
         Box::new(std::io::stdout()),
         Box::new(std::io::stderr()),

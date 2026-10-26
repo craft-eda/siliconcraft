@@ -247,6 +247,18 @@ fn crash_is_wrk0102() {
 }
 
 #[test]
+fn failure_payload_has_no_absolute_path() {
+    let d = tempfile::tempdir().unwrap();
+    let w = good_workers(d.path());
+    let err = go(&w, &Job::default(), d.path(), 10_000, req(&["crash"]), "t1").unwrap_err();
+    assert_eq!(err.code.as_str(), "WRK0102");
+    assert_eq!(err.payload["job_dir"], "test-t1");
+    let all = serde_json::to_string(&err).unwrap();
+    let root = d.path().display().to_string();
+    assert!(!all.contains(&root), "{all}");
+}
+
+#[test]
 fn exit_code_reaches_exchange() {
     let d = tempfile::tempdir().unwrap();
     let w = good_workers(d.path());

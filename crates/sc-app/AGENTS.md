@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.rs`, `builtin.rs`, `io/`, with `io.read_bookshelf`, `io.write_bookshelf` and the Verilog commands), the app knobs, flows with their step hashes and contracts (`flow.rs`, `config.rs`, `contract.rs`, `prepare.rs`, `resolve.rs`), the session and flow runner (`session.rs`, `run.rs`), the step store and run directory (`store.rs`, `rundir.rs`), the diagnostic sinks (`sink/`), the severity policy, the build id and the code tables (`codes.rs`).
+Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.rs`, `builtin.rs`, `io/`, with `io.read_bookshelf`, `io.write_bookshelf` and the Verilog commands), the app knobs, flows with their step hashes and contracts (`flow.rs`, `config.rs`, `contract.rs`, `prepare.rs`, `resolve.rs`), the session and flow runner (`session.rs`, `run.rs`), the step store and run directory (`store.rs`, `rundir.rs`), the diagnostic sinks (`sink/`), the severity policy, the build id, the code tables (`codes.rs`) and the section registry of the IR extensions (`sections.rs`: `bit`, `word`, `word.golden`).
 
 - Nothing here reads the command line; `sc-cli` does.
 - Codes use the prefix `APP`. `codes::registered()` lists the codes of every crate that has codes.
@@ -14,7 +14,9 @@ Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.
 - The registry is the single table of commands. The CLI and the docs are generated from it. A bad registration gives `APP0001` to `APP0016` and is not registered.
 - A step's checkpoint hash covers the knobs of the namespaces its command declares, `run.seed`, `diag.*`, params, hooks and digests of the declared input files. Not the tool version.
 - `prepare` checks the facts of the whole flow before any step runs (`APP0701`, `APP0702`). Tests are in `contract.rs`.
-- Resume checks the stored hash, build and facts (`APP0602`, `APP0603`, `APP0704`). Under `--hermetic`, an unknown build id is `APP0302`.
+- Resume checks the stored hash, build, worker pins and facts (`APP0602`, `APP0603`, `APP0704`). The checkpoint `tool_version` is `store::tool_version(build, workers)`; `sc-cli` is the only reader of `SC_WORKERS`. Under `--hermetic`, an unknown build id is `APP0302`.
+- Every checkpoint read and `db.migrate` use `sections::section_registry()`, never `SectionRegistry::core()`.
+- `Identity.workers` and the checkpoint tool version carry the worker pins. Absolute paths never reach `events.jsonl` or other run outputs.
 - Deterministic sinks (`events.jsonl`, `metrics.parquet`, `report/`) carry no wall-clock time, progress or host data.
 - The severity policy changes warnings and notes only; errors stay errors.
 - `xtask/src/codes.rs` checks that every code constant is registered once, the prefixes and the severity line.

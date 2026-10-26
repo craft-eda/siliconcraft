@@ -6,6 +6,7 @@
 
 use sc_api::diag::Diagnostic;
 use sc_api::knob::{KnobClass, KnobValue};
+use sc_worker::Workers;
 
 use crate::buildid::BuildId;
 use crate::codes;
@@ -31,6 +32,9 @@ pub struct RunOptions {
     pub python: bool,
     /// The build id of the tool.
     pub build: BuildId,
+    /// The pinned workers. The pins go to the identity and to the tool version of every
+    /// checkpoint.
+    pub workers: Workers,
 }
 
 /// A checked run, ready to start.
@@ -208,7 +212,7 @@ pub fn prepare(reg: &Registry, flow: &Flow, opts: &RunOptions) -> Result<Prepare
         res,
         hashes,
         policies,
-        identity: Identity::new(&opts.build),
+        identity: Identity::new(&opts.build, &opts.workers),
         contracts,
     })
 }
@@ -312,6 +316,7 @@ mod tests {
             hermetic: false,
             python: false,
             build: known(),
+            workers: Workers::default(),
         }
     }
 
@@ -405,6 +410,7 @@ mod tests {
         let hermetic = RunOptions {
             hermetic: true,
             build: unknown.clone(),
+            workers: Workers::default(),
             ..opts()
         };
         let d = go(&two(""), &hermetic).err().unwrap();
@@ -412,6 +418,7 @@ mod tests {
         assert_eq!(d.severity, sc_api::diag::Severity::Error);
         let soft = RunOptions {
             build: unknown,
+            workers: Workers::default(),
             ..opts()
         };
         assert!(go(&two(""), &soft).is_ok());
