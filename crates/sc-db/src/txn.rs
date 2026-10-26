@@ -5,16 +5,18 @@ use std::collections::HashMap;
 use sc_api::diag::ObjRef;
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{
-    BusId, InstId, IoPinId, LayerId, ModuleId, NetId, PinId, PortId, RowId, TrackId,
+    BlockageId, BusId, GroupId, InstId, IoPinId, LayerId, ModuleId, NetId, PinId, PortId, RegionId,
+    RowId, SegId, TrackId,
 };
 
 use crate::column::Column;
 use crate::db::{Change, Db};
 use crate::design::Design;
-use crate::error::DbError;
+use crate::error::{DbError, ShapeRule};
 use crate::journal::Op;
 use crate::tables::{
-    BusKind, MasterRef, NO_BIT, NO_LAYER, PlaceStatus, PortDir, TrackDir, is_normalised,
+    BlockageKind, BusKind, MasterRef, NO_BIT, NO_GROUP, NO_LAYER, PlaceStatus, PortDir, RegionKind,
+    TrackDir, is_normalised,
 };
 
 /// A pending set of changes. It works on a copy of the design, so readers never see it.
@@ -53,6 +55,15 @@ fn check_bit(bit: Option<i32>) -> Result<(), DbError> {
         Err(DbError::BitRange)
     } else {
         Ok(())
+    }
+}
+
+/// Rejects a rectangle whose lower-left corner is above or right of its upper-right corner.
+fn check_rect(r: Rect) -> Result<(), DbError> {
+    if is_normalised(&r) {
+        Ok(())
+    } else {
+        Err(DbError::BadShape(ShapeRule::InvertedRect(r)))
     }
 }
 
@@ -114,6 +125,26 @@ impl<'a> Txn<'a> {
     fn check_io_pin(&self, id: IoPinId) -> Result<(), DbError> {
         let t = &self.design.io_pins;
         check(t.len(), || t.is_alive(id), id.raw(), ObjRef::IoPin(id))
+    }
+
+    fn check_blockage(&self, id: BlockageId) -> Result<(), DbError> {
+        let t = &self.design.blockages;
+        check(t.len(), || t.is_alive(id), id.raw(), ObjRef::Blockage(id))
+    }
+
+    fn check_region(&self, id: RegionId) -> Result<(), DbError> {
+        let t = &self.design.regions;
+        check(t.len(), || t.is_alive(id), id.raw(), ObjRef::Region(id))
+    }
+
+    fn check_group(&self, id: GroupId) -> Result<(), DbError> {
+        let t = &self.design.groups;
+        check(t.len(), || t.is_alive(id), id.raw(), ObjRef::Group(id))
+    }
+
+    fn check_seg(&self, id: SegId) -> Result<(), DbError> {
+        let t = &self.design.segs;
+        check(t.len(), || t.is_alive(id), id.raw(), ObjRef::Seg(id))
     }
 
     fn check_bus(&self, id: BusId) -> Result<(), DbError> {
@@ -515,10 +546,10 @@ impl<'a> Txn<'a> {
     /// Sets the die area, or clears it with `None`.
     ///
     /// # Errors
-    /// [`DbError::BadRect`] when the corners of `die` are not in order.
+    /// [`DbError::BadShape`] when the corners of `die` are not in order.
     pub fn set_die(&mut self, die: Option<Rect>) -> Result<(), DbError> {
-        if let Some(r) = die.filter(|r| !is_normalised(r)) {
-            return Err(DbError::BadRect(r));
+        if let Some(r) = die {
+            check_rect(r)?;
         }
         let prev = self.design.die;
         self.design.die = die;
@@ -634,7 +665,7 @@ impl<'a> Txn<'a> {
     ///
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `pin` is not live.
-    /// [`DbError::BadRect`] when the corners of `shape` are not in order.
+    /// [`DbError::BadShape`] when the corners of `shape` are not in order.
     pub fn set_io_pin_shape(
         &mut self,
         pin: IoPinId,
@@ -642,9 +673,7 @@ impl<'a> Txn<'a> {
         shape: Rect,
     ) -> Result<(), DbError> {
         self.check_io_pin(pin)?;
-        if !is_normalised(&shape) {
-            return Err(DbError::BadRect(shape));
-        }
+        check_rect(shape)?;
         let t = &mut self.design.io_pins;
         t.layer.set(pin.raw(), layer.map_or(NO_LAYER, LayerId::raw));
         t.shape.set(pin.raw(), shape);
@@ -685,6 +714,235 @@ impl<'a> Txn<'a> {
         self.check_io_pin(pin)?;
         self.design.io_pins.kill(pin);
         self.ops.push(Op::DeleteIoPin { pin });
+        Ok(())
+    }
+
+    /// Adds a blockage over `rect`. `max_density` is the most that instances may cover, in
+    /// percent, and counts for [`BlockageKind::PlacementPartial`] only: the other kinds
+    /// store 0.0. A routing blockage names its `layer`; a placement blockage has none.
+    ///
+    /// # Errors
+    /// [`DbError::BadShape`] when `rect` is not normalised, `max_density` of a partial
+    /// blockage is not a number from 0 to 100, a routing blockage has no layer or a
+    /// placement blockage has one.
+    pub fn add_blockage(
+        &mut self,
+        kind: BlockageKind,
+        rect: Rect,
+        max_density: f64,
+        layer: Option<LayerId>,
+    ) -> Result<BlockageId, DbError> {
+        check_rect(rect)?;
+        let shape = |r| Err(DbError::BadShape(r));
+        if kind == BlockageKind::PlacementPartial {
+            if !max_density.is_finite() {
+                return shape(ShapeRule::DensityNotFinite);
+            }
+            if !(0.0..=100.0).contains(&max_density) {
+                return shape(ShapeRule::DensityRange);
+            }
+        }
+        match (kind, layer) {
+            (BlockageKind::Routing, None) => return shape(ShapeRule::RoutingNeedsLayer),
+            (BlockageKind::Routing, Some(_)) | (_, None) => {}
+            (_, Some(_)) => return shape(ShapeRule::PlacementHasLayer),
+        }
+        let max_density = if kind == BlockageKind::PlacementPartial {
+            max_density
+        } else {
+            0.0
+        };
+        while self.design.blockages.len() < self.db.hwm.blockages {
+            self.design.blockages.push_tombstone();
+        }
+        let id = self.design.blockages.push(kind, rect, max_density, layer);
+        self.db.hwm.blockages = id.raw() + 1;
+        self.ops.push(Op::AddBlockage {
+            kind,
+            rect,
+            max_density,
+            layer,
+            id,
+        });
+        Ok(id)
+    }
+
+    /// Deletes a blockage.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `blockage` is not live.
+    pub fn delete_blockage(&mut self, blockage: BlockageId) -> Result<(), DbError> {
+        self.check_blockage(blockage)?;
+        self.design.blockages.kill(blockage);
+        self.ops.push(Op::DeleteBlockage { blockage });
+        Ok(())
+    }
+
+    /// Adds a region with no rectangles. See [`Txn::add_region_rect`].
+    pub fn add_region(&mut self, name: &str, kind: RegionKind) -> RegionId {
+        let n = self.db.intern(name);
+        while self.design.regions.len() < self.db.hwm.regions {
+            self.design.regions.push_tombstone();
+        }
+        let id = self.design.regions.push(n, kind);
+        self.db.hwm.regions = id.raw() + 1;
+        self.ops.push(Op::AddRegion {
+            name: name.to_owned(),
+            kind,
+            id,
+        });
+        id
+    }
+
+    /// Adds a rectangle to a region.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `region` is not live.
+    /// [`DbError::BadShape`] when `rect` is not normalised.
+    pub fn add_region_rect(&mut self, region: RegionId, rect: Rect) -> Result<(), DbError> {
+        self.check_region(region)?;
+        check_rect(rect)?;
+        while self.design.region_rects.len() < self.db.hwm.region_rects {
+            self.design.region_rects.push_tombstone();
+        }
+        let row = self.design.region_rects.push(region, rect);
+        self.db.hwm.region_rects = row + 1;
+        self.ops.push(Op::AddRegionRect { region, rect });
+        Ok(())
+    }
+
+    /// Deletes a region and its rectangles.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `region` is not live.
+    /// [`DbError::RegionInUse`] when a live group is bound to the region.
+    pub fn delete_region(&mut self, region: RegionId) -> Result<(), DbError> {
+        self.check_region(region)?;
+        let g = &self.design.groups;
+        if let Some(group) = (0..g.len())
+            .find(|&i| *g.alive.get(i) && *g.region.get(i) == region.raw())
+            .map(GroupId::new)
+        {
+            return Err(DbError::RegionInUse { region, group });
+        }
+        let rects = &mut self.design.region_rects;
+        for i in 0..rects.len() {
+            if *rects.alive.get(i) && *rects.region.get(i) == region {
+                rects.alive.set(i, false);
+            }
+        }
+        self.design.regions.kill(region);
+        self.ops.push(Op::DeleteRegion { region });
+        Ok(())
+    }
+
+    /// Adds a group with no members, bound to `region` if given.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `region` is given and not live.
+    pub fn add_group(&mut self, name: &str, region: Option<RegionId>) -> Result<GroupId, DbError> {
+        if let Some(r) = region {
+            self.check_region(r)?;
+        }
+        let n = self.db.intern(name);
+        while self.design.groups.len() < self.db.hwm.groups {
+            self.design.groups.push_tombstone();
+        }
+        let id = self.design.groups.push(n, region);
+        self.db.hwm.groups = id.raw() + 1;
+        self.ops.push(Op::AddGroup {
+            name: name.to_owned(),
+            region,
+            id,
+        });
+        Ok(id)
+    }
+
+    /// Puts an instance in a group, or takes it out of its group with `None`.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `inst`, or `group` if given, is
+    /// not live.
+    pub fn set_inst_group(&mut self, inst: InstId, group: Option<GroupId>) -> Result<(), DbError> {
+        self.check_inst(inst)?;
+        if let Some(g) = group {
+            self.check_group(g)?;
+        }
+        let prev = self.design.insts.group_of(inst);
+        self.design
+            .insts
+            .group
+            .set(inst.raw(), group.map_or(NO_GROUP, GroupId::raw));
+        self.ops.push(Op::SetInstGroup { inst, group, prev });
+        Ok(())
+    }
+
+    /// Deletes a group and takes its members out of it.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `group` is not live.
+    pub fn delete_group(&mut self, group: GroupId) -> Result<(), DbError> {
+        self.check_group(group)?;
+        let t = &mut self.design.insts;
+        let members: Vec<InstId> = (0..t.len())
+            .filter(|&i| *t.alive.get(i) && *t.group.get(i) == group.raw())
+            .map(InstId::new)
+            .collect();
+        for m in &members {
+            t.group.set(m.raw(), NO_GROUP);
+        }
+        self.design.groups.kill(group);
+        self.ops.push(Op::DeleteGroup { group, members });
+        Ok(())
+    }
+
+    /// Adds a route segment of `net` on `layer` from `a` to `b`, `width` wide. Any layer
+    /// is accepted.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `net` is not live.
+    /// [`DbError::BadShape`] when the segment is neither horizontal nor vertical (`a` and
+    /// `b` share neither an X nor a Y), or `width` is below 1.
+    pub fn add_seg(
+        &mut self,
+        net: NetId,
+        layer: LayerId,
+        a: Point,
+        b: Point,
+        width: Dbu,
+    ) -> Result<SegId, DbError> {
+        self.check_net(net)?;
+        if a.x != b.x && a.y != b.y {
+            return Err(DbError::BadShape(ShapeRule::DiagonalSeg));
+        }
+        if width < 1 {
+            return Err(DbError::BadShape(ShapeRule::WidthBelowOne));
+        }
+        while self.design.segs.len() < self.db.hwm.segs {
+            self.design.segs.push_tombstone();
+        }
+        let id = self.design.segs.push(net, layer, a, b, width);
+        self.db.hwm.segs = id.raw() + 1;
+        self.ops.push(Op::AddSeg {
+            net,
+            layer,
+            a,
+            b,
+            width,
+            id,
+        });
+        Ok(id)
+    }
+
+    /// Deletes a route segment.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `seg` is not live.
+    pub fn delete_seg(&mut self, seg: SegId) -> Result<(), DbError> {
+        self.check_seg(seg)?;
+        let net = *self.design.segs.net.get(seg.raw());
+        self.design.segs.kill(seg);
+        self.ops.push(Op::DeleteSeg { seg, net });
         Ok(())
     }
 
@@ -1363,6 +1621,425 @@ mod tests {
             t.delete_io_pin(p).unwrap();
             t.set_top(Some(sub)).unwrap();
             assert_eq!(t.design().top, Some(sub));
+        }
+    }
+
+    mod physical {
+        use super::*;
+        use crate::tables::{BlockageKind, PlaceStatus, RegionKind, TrackDir};
+        use sc_core::geom::{Orient, Point, Rect};
+        use sc_core::id::{BlockageId, GroupId, LayerId, RegionId, SegId};
+
+        const DB0011: Code = Code::new("DB0011");
+        const DB0012: Code = Code::new("DB0012");
+
+        fn pt(x: i32, y: i32) -> Point {
+            Point { x, y }
+        }
+
+        fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
+            Rect::new(pt(x0, y0), pt(x1, y1))
+        }
+
+        /// Module `top` (the top module) with nets `n0` and `n1`, instances `u0` and `u1`
+        /// and a port `a`.
+        fn with_nets(db: &mut Db) -> ([NetId; 2], [InstId; 2]) {
+            let mut t = db.begin();
+            let top = t.add_module("top");
+            let n0 = t.add_net("n0", top).unwrap();
+            let n1 = t.add_net("n1", top).unwrap();
+            let u0 = t.add_inst("u0", top, M(top)).unwrap();
+            let u1 = t.add_inst("u1", top, M(top)).unwrap();
+            t.add_port(top, "a", None, PortDir::Input).unwrap();
+            t.set_top(Some(top)).unwrap();
+            let _ = t.commit("setup");
+            ([n0, n1], [u0, u1])
+        }
+
+        #[test]
+        #[allow(clippy::many_single_char_names, reason = "short names in a test")]
+        fn bad_shapes_rejected() {
+            let mut db = Db::new();
+            let ([n0, _], _) = with_nets(&mut db);
+            let mut t = db.begin();
+            let l = Some(LayerId::new(1));
+            let r = rect(0, 0, 10, 10);
+            let place = BlockageKind::Placement;
+            let partial = BlockageKind::PlacementPartial;
+            let cases: Vec<(&str, Result<(), DbError>)> = vec![
+                (
+                    "route segment is not horizontal or vertical",
+                    t.add_seg(n0, LayerId::new(1), pt(0, 0), pt(5, 3), 2)
+                        .map(|_| ()),
+                ),
+                (
+                    "route segment width is below 1",
+                    t.add_seg(n0, LayerId::new(1), pt(0, 0), pt(5, 0), 0)
+                        .map(|_| ()),
+                ),
+                (
+                    "route segment width is below 1",
+                    t.add_seg(n0, LayerId::new(1), pt(0, 0), pt(5, 0), -4)
+                        .map(|_| ()),
+                ),
+                (
+                    "blockage density is outside 0 to 100 percent",
+                    t.add_blockage(partial, r, 150.0, None).map(|_| ()),
+                ),
+                (
+                    "blockage density is outside 0 to 100 percent",
+                    t.add_blockage(partial, r, -0.5, None).map(|_| ()),
+                ),
+                (
+                    "blockage density is not a finite number",
+                    t.add_blockage(partial, r, f64::NAN, None).map(|_| ()),
+                ),
+                (
+                    "blockage density is not a finite number",
+                    t.add_blockage(partial, r, f64::INFINITY, None).map(|_| ()),
+                ),
+                (
+                    "routing blockage has no layer",
+                    t.add_blockage(BlockageKind::Routing, r, 0.0, None)
+                        .map(|_| ()),
+                ),
+                (
+                    "placement blockage has a layer",
+                    t.add_blockage(place, r, 0.0, l).map(|_| ()),
+                ),
+                (
+                    "placement blockage has a layer",
+                    t.add_blockage(partial, r, 50.0, l).map(|_| ()),
+                ),
+                (
+                    "rectangle (10, 0) to (0, 10) is not normalised",
+                    t.add_blockage(
+                        place,
+                        Rect {
+                            lo: pt(10, 0),
+                            hi: pt(0, 10),
+                        },
+                        0.0,
+                        None,
+                    )
+                    .map(|_| ()),
+                ),
+            ];
+            for (k, (msg, got)) in cases.into_iter().enumerate() {
+                let e = got.unwrap_err();
+                assert_eq!(e.to_string(), msg, "{k}");
+                assert_eq!(code(e), DB0011, "{k}");
+            }
+            let region = t.add_region("fence", RegionKind::Fence);
+            let e = t
+                .add_region_rect(
+                    region,
+                    Rect {
+                        lo: pt(0, 5),
+                        hi: pt(5, 0),
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(code(e), DB0011);
+            // None of the failed calls changed a table.
+            let d = t.design();
+            assert_eq!((d.segs.len(), d.blockages.len()), (0, 0));
+            assert_eq!(d.region_rects.len(), 0);
+            // The edges of each rule are allowed: density 0 and 100, a point segment, width 1.
+            t.add_blockage(partial, r, 0.0, None).unwrap();
+            t.add_blockage(partial, r, 100.0, None).unwrap();
+            t.add_blockage(BlockageKind::Routing, r, 0.0, l).unwrap();
+            t.add_blockage(place, rect(3, 3, 3, 3), 0.0, None).unwrap();
+            t.add_seg(n0, LayerId::new(1), pt(2, 2), pt(2, 2), 1)
+                .unwrap();
+            t.add_seg(n0, LayerId::new(1), pt(2, 7), pt(2, 2), 1)
+                .unwrap();
+            t.add_region_rect(region, rect(1, 1, 1, 1)).unwrap();
+        }
+
+        #[test]
+        #[allow(clippy::many_single_char_names, reason = "short names in a test")]
+        fn blockage_density_is_zero_unless_partial() {
+            let mut db = Db::new();
+            let mut t = db.begin();
+            let r = rect(0, 0, 4, 4);
+            let a = t
+                .add_blockage(BlockageKind::Placement, r, 40.0, None)
+                .unwrap();
+            let b = t
+                .add_blockage(BlockageKind::PlacementPartial, r, 40.0, None)
+                .unwrap();
+            let c = t
+                .add_blockage(BlockageKind::Routing, r, 0.0, Some(LayerId::new(2)))
+                .unwrap();
+            let d = t.design();
+            assert_eq!(*d.blockages.max_density.get(a.raw()), 0.0);
+            assert_eq!(*d.blockages.max_density.get(b.raw()), 40.0);
+            assert_eq!(d.blockages.layer_of(a), None);
+            assert_eq!(d.blockages.layer_of(c), Some(LayerId::new(2)));
+            assert_eq!(*d.blockages.kind.get(c.raw()), BlockageKind::Routing);
+        }
+
+        #[test]
+        fn region_in_use() {
+            let mut db = Db::new();
+            let mut t = db.begin();
+            let region = t.add_region("fence", RegionKind::Fence);
+            t.add_region_rect(region, rect(0, 0, 5, 5)).unwrap();
+            t.add_region_rect(region, rect(5, 0, 9, 5)).unwrap();
+            let group = t.add_group("g", Some(region)).unwrap();
+            let e = t.delete_region(region).unwrap_err();
+            assert_eq!(e.to_string(), "region#0 is still used by group#0");
+            assert_eq!(code(e), DB0012);
+            // The failed call killed nothing.
+            let d = t.design();
+            assert!(d.regions.is_alive(region));
+            assert!(d.region_rects.alive.iter().all(|a| *a));
+            assert_eq!(t.ops.len(), 4);
+            // A group that is gone no longer holds the region.
+            t.delete_group(group).unwrap();
+            t.delete_region(region).unwrap();
+            let d = t.design();
+            assert!(!d.regions.is_alive(region));
+            assert!(d.region_rects.alive.iter().all(|a| !*a));
+            assert_eq!(d.region_rects.len(), 2);
+            let dead = DbError::Dead(ObjRef::Region(region));
+            assert_eq!(t.delete_region(region), Err(dead.clone()));
+            assert_eq!(
+                t.add_region_rect(region, rect(0, 0, 1, 1)),
+                Err(dead.clone())
+            );
+            assert_eq!(t.add_group("h", Some(region)), Err(dead));
+        }
+
+        #[test]
+        fn calls_check_their_arguments() {
+            let mut db = Db::new();
+            let ([n0, _], [u0, _]) = with_nets(&mut db);
+            let mut t = db.begin();
+            let r = rect(0, 0, 1, 1);
+            let b = t
+                .add_blockage(BlockageKind::Placement, r, 0.0, None)
+                .unwrap();
+            let group = t.add_group("g", None).unwrap();
+            let seg = t
+                .add_seg(n0, LayerId::new(0), pt(0, 0), pt(0, 9), 3)
+                .unwrap();
+            t.delete_blockage(b).unwrap();
+            t.delete_group(group).unwrap();
+            t.delete_seg(seg).unwrap();
+            assert_eq!(
+                t.delete_blockage(b),
+                Err(DbError::Dead(ObjRef::Blockage(b)))
+            );
+            assert_eq!(
+                t.delete_group(group),
+                Err(DbError::Dead(ObjRef::Group(group)))
+            );
+            assert_eq!(t.delete_seg(seg), Err(DbError::Dead(ObjRef::Seg(seg))));
+            assert_eq!(
+                t.set_inst_group(u0, Some(group)),
+                Err(DbError::Dead(ObjRef::Group(group)))
+            );
+            let (far_g, far_r, far_n, far_i) = (
+                GroupId::new(9),
+                RegionId::new(9),
+                NetId::new(9),
+                InstId::new(9),
+            );
+            assert_eq!(
+                t.delete_group(far_g),
+                Err(DbError::OutOfRange(ObjRef::Group(far_g)))
+            );
+            assert_eq!(
+                t.delete_region(far_r),
+                Err(DbError::OutOfRange(ObjRef::Region(far_r)))
+            );
+            assert_eq!(
+                t.add_group("x", Some(far_r)),
+                Err(DbError::OutOfRange(ObjRef::Region(far_r)))
+            );
+            assert_eq!(
+                t.add_seg(far_n, LayerId::new(0), pt(0, 0), pt(1, 0), 1),
+                Err(DbError::OutOfRange(ObjRef::Net(far_n)))
+            );
+            assert_eq!(
+                t.set_inst_group(far_i, None),
+                Err(DbError::OutOfRange(ObjRef::Inst(far_i)))
+            );
+            assert_eq!(
+                t.delete_blockage(BlockageId::new(9)),
+                Err(DbError::OutOfRange(ObjRef::Blockage(BlockageId::new(9))))
+            );
+            assert_eq!(
+                t.delete_seg(SegId::new(9)),
+                Err(DbError::OutOfRange(ObjRef::Seg(SegId::new(9))))
+            );
+        }
+
+        #[test]
+        fn delete_group_clears_members() {
+            let mut db = Db::new();
+            let (_, [u0, u1]) = with_nets(&mut db);
+            let mut t = db.begin();
+            let g = t.add_group("g", None).unwrap();
+            let h = t.add_group("h", None).unwrap();
+            t.set_inst_group(u0, Some(g)).unwrap();
+            t.set_inst_group(u1, Some(h)).unwrap();
+            assert_eq!(t.design().insts.group_of(u0), Some(g));
+            let _ = t.commit("groups");
+            let before = db.snapshot().design;
+            let mut t = db.begin();
+            t.delete_group(g).unwrap();
+            assert!(matches!(
+                t.ops.last(),
+                Some(Op::DeleteGroup { members, .. }) if *members == vec![u0]
+            ));
+            assert_eq!(t.design().insts.group_of(u0), None);
+            assert_eq!(t.design().insts.group_of(u1), Some(h));
+            t.set_inst_group(u1, None).unwrap();
+            assert_eq!(t.design().insts.group_of(u1), None);
+            let ch = t.commit("delete");
+            assert_eq!(ch.dirty.insts, vec![u0, u1]);
+            db.undo().unwrap();
+            assert!(before.content_eq(&db.snapshot().design));
+            assert_eq!(db.snapshot().design.insts.group_of(u0), Some(g));
+        }
+
+        #[test]
+        fn segs_by_layer_groups_and_orders() {
+            let mut db = Db::new();
+            let ([n0, n1], _) = with_nets(&mut db);
+            let mut t = db.begin();
+            let (l1, l3) = (LayerId::new(1), LayerId::new(3));
+            let s0 = t.add_seg(n0, l3, pt(0, 0), pt(0, 9), 2).unwrap();
+            let s1 = t.add_seg(n1, l1, pt(0, 0), pt(9, 0), 2).unwrap();
+            let s2 = t.add_seg(n0, l3, pt(1, 0), pt(1, 9), 2).unwrap();
+            let s3 = t.add_seg(n1, l1, pt(0, 1), pt(9, 1), 2).unwrap();
+            let s4 = t.add_seg(n1, l1, pt(0, 2), pt(9, 2), 2).unwrap();
+            t.delete_seg(s3).unwrap();
+            let _ = t.commit("segs");
+            let d = db.snapshot().design;
+            let by = d.segs_by_layer();
+            // Rows 0 to 3: layers without a live segment have empty rows.
+            assert_eq!(by.rows(), 4);
+            assert_eq!(by.row(0), []);
+            assert_eq!(by.row(1), [s1, s4]);
+            assert_eq!(by.row(2), []);
+            assert_eq!(by.row(3), [s0, s2]);
+            assert_eq!(*d.segs.layer.get(s4.raw()), l1);
+            assert_eq!(Design::new().segs_by_layer().rows(), 0);
+        }
+
+        #[test]
+        fn tombstone_ids_and_dirty_flags() {
+            let mut db = Db::new();
+            let ([n0, n1], [u0, _]) = with_nets(&mut db);
+            let r = rect(0, 0, 1, 1);
+            let flag = |db: &mut Db, f: &dyn Fn(&mut crate::txn::Txn<'_>)| {
+                let mut t = db.begin();
+                f(&mut t);
+                t.commit("g").dirty
+            };
+            let l = LayerId::new(0);
+            let d = flag(&mut db, &|t| {
+                t.add_blockage(BlockageKind::Placement, r, 0.0, None)
+                    .unwrap();
+            });
+            assert!(d.floorplan);
+            let d = flag(&mut db, &|t| t.delete_blockage(BlockageId::new(0)).unwrap());
+            assert!(d.floorplan);
+            let d = flag(&mut db, &|t| {
+                t.add_region("f", RegionKind::Fence);
+            });
+            assert!(d.floorplan);
+            let d = flag(&mut db, &|t| {
+                t.add_region_rect(RegionId::new(0), r).unwrap();
+            });
+            assert!(d.floorplan);
+            // Groups are not floorplan; membership changes mark the instance.
+            let d = flag(&mut db, &|t| {
+                t.add_group("g", Some(RegionId::new(0))).unwrap();
+            });
+            assert!(!d.floorplan && d.insts.is_empty() && d.nets.is_empty());
+            let d = flag(&mut db, &|t| {
+                t.set_inst_group(u0, Some(GroupId::new(0))).unwrap();
+            });
+            assert_eq!((d.insts.clone(), d.floorplan), (vec![u0], false));
+            let d = flag(&mut db, &|t| t.delete_group(GroupId::new(0)).unwrap());
+            assert_eq!(d.insts, vec![u0]);
+            let d = flag(&mut db, &|t| t.delete_region(RegionId::new(0)).unwrap());
+            assert!(d.floorplan);
+            // Segments mark their net.
+            let d = flag(&mut db, &|t| {
+                t.add_seg(n1, l, pt(0, 0), pt(1, 0), 1).unwrap();
+            });
+            assert_eq!((d.nets, d.floorplan), (vec![n1], false));
+            let d = flag(&mut db, &|t| t.delete_seg(SegId::new(0)).unwrap());
+            assert_eq!(d.nets, vec![n1]);
+            assert!(!d.insts.contains(&u0) && n0 != n1);
+            // IDs of deleted rows are not reused.
+            let mut t = db.begin();
+            assert_eq!(
+                t.add_seg(n0, l, pt(0, 0), pt(1, 0), 1).unwrap(),
+                SegId::new(1)
+            );
+            assert_eq!(t.add_region("g", RegionKind::Plain), RegionId::new(1));
+            assert_eq!(t.add_group("h", None).unwrap(), GroupId::new(1));
+            assert_eq!(
+                t.add_blockage(BlockageKind::Placement, r, 0.0, None)
+                    .unwrap(),
+                BlockageId::new(1)
+            );
+            assert_eq!(t.design().blockages.len(), 2);
+        }
+
+        #[test]
+        fn undo_restores_every_table() {
+            let mut db = Db::new();
+            let ([n0, _], [u0, _]) = with_nets(&mut db);
+            let before = db.snapshot().design;
+            let mut t = db.begin();
+            // Task 2: logic.
+            let sub = t.add_module("sub");
+            let top = ModuleId::new(0);
+            let n2 = t.add_net_bit("bus", Some(0), top).unwrap();
+            let pin = t.add_pin(u0, "a").unwrap();
+            t.connect(pin, Some(n2)).unwrap();
+            let port = t.add_port(top, "y", Some(0), PortDir::Output).unwrap();
+            t.connect_port(port, Some(n2)).unwrap();
+            t.add_bus(top, "bus", 0, 0, BusKind::Net).unwrap();
+            let c = t.add_const_net(sub, true).unwrap();
+            t.set_net_constant(n0, Some(false)).unwrap();
+            // Task 3a: floorplan.
+            t.set_die(Some(rect(0, 0, 100, 100))).unwrap();
+            t.add_row("r", "core", pt(0, 0), Orient::N, 5, pt(10, 0));
+            t.add_track(LayerId::new(2), TrackDir::Y, 3, 4, 5).unwrap();
+            let io = t.add_io_pin(port).unwrap();
+            t.place_io_pin(io, pt(0, 50), Orient::W, PlaceStatus::Fixed)
+                .unwrap();
+            // Task 3b: physical.
+            t.add_blockage(BlockageKind::PlacementPartial, rect(0, 0, 9, 9), 60.0, None)
+                .unwrap();
+            let region = t.add_region("fence", RegionKind::Fence);
+            t.add_region_rect(region, rect(0, 0, 50, 50)).unwrap();
+            let group = t.add_group("g", Some(region)).unwrap();
+            t.set_inst_group(u0, Some(group)).unwrap();
+            t.add_seg(n0, LayerId::new(1), pt(0, 0), pt(0, 30), 4)
+                .unwrap();
+            let _ = c;
+            let _ = t.commit("everything");
+            let after = db.snapshot().design;
+            assert!(!before.content_eq(&after));
+            db.undo().unwrap();
+            let undone = db.snapshot().design;
+            assert!(before.content_eq(&undone));
+            assert!(undone.blockages.is_empty() && undone.segs.is_empty());
+            assert!(undone.regions.is_empty() && undone.groups.is_empty());
+            assert!(undone.region_rects.is_empty());
+            assert_eq!(undone.insts.group_of(u0), None);
+            db.redo().unwrap();
+            assert!(after.content_eq(&db.snapshot().design));
         }
     }
 

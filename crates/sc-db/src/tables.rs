@@ -6,8 +6,8 @@
 
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{
-    BusId, InstId, IoPinId, LayerId, LibCellId, ModuleId, NameId, NetId, PinId, PortId, RowId,
-    TrackId,
+    BlockageId, BusId, GroupId, InstId, IoPinId, LayerId, LibCellId, ModuleId, NameId, NetId,
+    PinId, PortId, RegionId, RowId, SegId, TrackId,
 };
 
 use crate::column::Column;
@@ -61,6 +61,36 @@ pub(crate) const NO_NET: u32 = u32::MAX;
 
 /// The in-memory value of "no layer" in a column of layer IDs.
 pub(crate) const NO_LAYER: u32 = u32::MAX;
+
+/// The in-memory value of "no group" in a column of group IDs.
+pub(crate) const NO_GROUP: u32 = u32::MAX;
+
+/// The in-memory value of "no region" in a column of region IDs.
+pub(crate) const NO_REGION: u32 = u32::MAX;
+
+/// What a blockage keeps out of its rectangle.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+pub enum BlockageKind {
+    /// No instance may be placed in the rectangle.
+    Placement,
+    /// A placer should avoid the rectangle, but may use it.
+    PlacementSoft,
+    /// Instances may cover at most `max_density` percent of the rectangle.
+    PlacementPartial,
+    /// No routing on one layer in the rectangle.
+    Routing,
+}
+
+/// What a region is for.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+pub enum RegionKind {
+    /// Its groups must be inside, and other instances outside.
+    Fence,
+    /// Its groups should be inside, and other instances may be too.
+    Guide,
+    /// A named set of rectangles with no placement rule.
+    Plain,
+}
 
 /// True when `r.lo` is not above or right of `r.hi`. Rectangles in the database are
 /// normalised.
@@ -159,6 +189,9 @@ pub struct InstTable {
     /// Newest pin ever added to the instance, or `u32::MAX` for none. Derived: the head
     /// of the instance's pin list, see `PinTable::prev_in_inst`.
     pub last_pin: Column<u32>,
+    /// The group the instance belongs to, or `u32::MAX` for none. See
+    /// [`InstTable::group_of`].
+    pub group: Column<u32>,
 }
 
 impl InstTable {
@@ -185,7 +218,15 @@ impl InstTable {
         self.orient.push(Orient::N);
         self.status.push(PlaceStatus::Unplaced);
         self.last_pin.push(NO_PIN);
+        self.group.push(NO_GROUP);
         id
+    }
+
+    /// The group of the instance, if it has one.
+    #[must_use]
+    pub fn group_of(&self, id: InstId) -> Option<GroupId> {
+        let raw = *self.group.get(id.raw());
+        (raw != NO_GROUP).then(|| GroupId::new(raw))
     }
 
     /// Appends a dead padding row.
@@ -735,6 +776,315 @@ impl BusTable {
     /// True when the bus is live.
     #[must_use]
     pub fn is_alive(&self, id: BusId) -> bool {
+        *self.alive.get(id.raw())
+    }
+}
+
+/// Placement and routing blockages.
+#[derive(Clone, Debug, Default)]
+pub struct BlockageTable {
+    /// What the blockage keeps out.
+    pub kind: Column<BlockageKind>,
+    /// The blocked rectangle.
+    pub rect: Column<Rect>,
+    /// For [`BlockageKind::PlacementPartial`]: the most that instances may cover, in
+    /// percent. 0.0 for the other kinds.
+    pub max_density: Column<f64>,
+    /// The layer of a routing blockage, or `u32::MAX` for none. See
+    /// [`BlockageTable::layer_of`].
+    pub layer: Column<u32>,
+    /// False for deleted rows.
+    pub alive: Column<bool>,
+}
+
+impl BlockageTable {
+    /// The number of rows, including dead ones.
+    #[must_use]
+    pub fn len(&self) -> u32 {
+        self.kind.len()
+    }
+
+    /// True when there are no rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.kind.is_empty()
+    }
+
+    /// Appends a live blockage.
+    pub(crate) fn push(
+        &mut self,
+        kind: BlockageKind,
+        rect: Rect,
+        max_density: f64,
+        layer: Option<LayerId>,
+    ) -> BlockageId {
+        let id = BlockageId::new(self.kind.push(kind));
+        self.rect.push(rect);
+        self.max_density.push(max_density);
+        self.layer.push(layer.map_or(NO_LAYER, LayerId::raw));
+        self.alive.push(true);
+        id
+    }
+
+    /// Appends a dead padding row.
+    pub(crate) fn push_tombstone(&mut self) -> BlockageId {
+        let id = self.push(
+            BlockageKind::Placement,
+            Rect {
+                lo: Point::default(),
+                hi: Point::default(),
+            },
+            0.0,
+            None,
+        );
+        self.kill(id);
+        id
+    }
+
+    /// Marks a blockage dead.
+    pub(crate) fn kill(&mut self, id: BlockageId) {
+        self.alive.set(id.raw(), false);
+    }
+
+    /// True when the blockage is live.
+    #[must_use]
+    pub fn is_alive(&self, id: BlockageId) -> bool {
+        *self.alive.get(id.raw())
+    }
+
+    /// The layer of the blockage, if it has one.
+    #[must_use]
+    pub fn layer_of(&self, id: BlockageId) -> Option<LayerId> {
+        let raw = *self.layer.get(id.raw());
+        (raw != NO_LAYER).then(|| LayerId::new(raw))
+    }
+}
+
+/// Regions: named sets of rectangles. The rectangles are in [`RegionRectTable`].
+#[derive(Clone, Debug, Default)]
+pub struct RegionTable {
+    /// Region name.
+    pub name: Column<NameId>,
+    /// What the region is for.
+    pub kind: Column<RegionKind>,
+    /// False for deleted rows.
+    pub alive: Column<bool>,
+}
+
+impl RegionTable {
+    /// The number of rows, including dead ones.
+    #[must_use]
+    pub fn len(&self) -> u32 {
+        self.name.len()
+    }
+
+    /// True when there are no rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.name.is_empty()
+    }
+
+    /// Appends a live region.
+    pub(crate) fn push(&mut self, name: NameId, kind: RegionKind) -> RegionId {
+        let id = RegionId::new(self.name.push(name));
+        self.kind.push(kind);
+        self.alive.push(true);
+        id
+    }
+
+    /// Appends a dead padding row.
+    pub(crate) fn push_tombstone(&mut self) -> RegionId {
+        let id = self.push(PAD_NAME, RegionKind::Plain);
+        self.kill(id);
+        id
+    }
+
+    /// Marks a region dead.
+    pub(crate) fn kill(&mut self, id: RegionId) {
+        self.alive.set(id.raw(), false);
+    }
+
+    /// True when the region is live.
+    #[must_use]
+    pub fn is_alive(&self, id: RegionId) -> bool {
+        *self.alive.get(id.raw())
+    }
+}
+
+/// The rectangles of regions. A region has any number of them.
+#[derive(Clone, Debug, Default)]
+pub struct RegionRectTable {
+    /// The region the rectangle belongs to.
+    pub region: Column<RegionId>,
+    /// The rectangle.
+    pub rect: Column<Rect>,
+    /// False for deleted rows.
+    pub alive: Column<bool>,
+}
+
+impl RegionRectTable {
+    /// The number of rows, including dead ones.
+    #[must_use]
+    pub fn len(&self) -> u32 {
+        self.region.len()
+    }
+
+    /// True when there are no rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.region.is_empty()
+    }
+
+    /// Appends a live rectangle. Returns its row.
+    pub(crate) fn push(&mut self, region: RegionId, rect: Rect) -> u32 {
+        let row = self.region.push(region);
+        self.rect.push(rect);
+        self.alive.push(true);
+        row
+    }
+
+    /// Appends a dead padding row.
+    pub(crate) fn push_tombstone(&mut self) -> u32 {
+        let row = self.push(
+            RegionId::new(0),
+            Rect {
+                lo: Point::default(),
+                hi: Point::default(),
+            },
+        );
+        self.alive.set(row, false);
+        row
+    }
+}
+
+/// Groups of instances. An instance is in at most one group (`InstTable.group`).
+#[derive(Clone, Debug, Default)]
+pub struct GroupTable {
+    /// Group name.
+    pub name: Column<NameId>,
+    /// The region the group is bound to, or `u32::MAX` for none. See
+    /// [`GroupTable::region_of`].
+    pub region: Column<u32>,
+    /// False for deleted rows.
+    pub alive: Column<bool>,
+}
+
+impl GroupTable {
+    /// The number of rows, including dead ones.
+    #[must_use]
+    pub fn len(&self) -> u32 {
+        self.name.len()
+    }
+
+    /// True when there are no rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.name.is_empty()
+    }
+
+    /// Appends a live group.
+    pub(crate) fn push(&mut self, name: NameId, region: Option<RegionId>) -> GroupId {
+        let id = GroupId::new(self.name.push(name));
+        self.region.push(region.map_or(NO_REGION, RegionId::raw));
+        self.alive.push(true);
+        id
+    }
+
+    /// Appends a dead padding row.
+    pub(crate) fn push_tombstone(&mut self) -> GroupId {
+        let id = self.push(PAD_NAME, None);
+        self.kill(id);
+        id
+    }
+
+    /// Marks a group dead.
+    pub(crate) fn kill(&mut self, id: GroupId) {
+        self.alive.set(id.raw(), false);
+    }
+
+    /// True when the group is live.
+    #[must_use]
+    pub fn is_alive(&self, id: GroupId) -> bool {
+        *self.alive.get(id.raw())
+    }
+
+    /// The region the group is bound to, if any.
+    #[must_use]
+    pub fn region_of(&self, id: GroupId) -> Option<RegionId> {
+        let raw = *self.region.get(id.raw());
+        (raw != NO_REGION).then(|| RegionId::new(raw))
+    }
+}
+
+/// Route segments: a straight wire piece of one net on one layer, from `a` to `b`.
+#[derive(Clone, Debug, Default)]
+pub struct SegTable {
+    /// The net the segment belongs to.
+    pub net: Column<NetId>,
+    /// The layer.
+    pub layer: Column<LayerId>,
+    /// One end.
+    pub a: Column<Point>,
+    /// The other end. The segment is horizontal or vertical: `a` and `b` share an X or a Y.
+    pub b: Column<Point>,
+    /// The wire width, at least 1.
+    pub width: Column<Dbu>,
+    /// False for deleted rows.
+    pub alive: Column<bool>,
+}
+
+impl SegTable {
+    /// The number of rows, including dead ones.
+    #[must_use]
+    pub fn len(&self) -> u32 {
+        self.net.len()
+    }
+
+    /// True when there are no rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.net.is_empty()
+    }
+
+    /// Appends a live segment.
+    pub(crate) fn push(
+        &mut self,
+        net: NetId,
+        layer: LayerId,
+        a: Point,
+        b: Point,
+        width: Dbu,
+    ) -> SegId {
+        let id = SegId::new(self.net.push(net));
+        self.layer.push(layer);
+        self.a.push(a);
+        self.b.push(b);
+        self.width.push(width);
+        self.alive.push(true);
+        id
+    }
+
+    /// Appends a dead padding row.
+    pub(crate) fn push_tombstone(&mut self) -> SegId {
+        let id = self.push(
+            NetId::new(0),
+            LayerId::new(0),
+            Point::default(),
+            Point::default(),
+            1,
+        );
+        self.kill(id);
+        id
+    }
+
+    /// Marks a segment dead.
+    pub(crate) fn kill(&mut self, id: SegId) {
+        self.alive.set(id.raw(), false);
+    }
+
+    /// True when the segment is live.
+    #[must_use]
+    pub fn is_alive(&self, id: SegId) -> bool {
         *self.alive.get(id.raw())
     }
 }

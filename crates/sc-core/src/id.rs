@@ -246,6 +246,22 @@ define_id!(
     IoPinId, "iopin"
 );
 define_id!(
+    /// Identifies a placement or routing blockage.
+    BlockageId, "blockage"
+);
+define_id!(
+    /// Identifies a region: a set of rectangles that groups can be bound to.
+    RegionId, "region"
+);
+define_id!(
+    /// Identifies a group of instances.
+    GroupId, "group"
+);
+define_id!(
+    /// Identifies a route segment.
+    SegId, "seg"
+);
+define_id!(
     /// Identifies a cell family in a compiled library.
     FamilyId, "family"
 );
@@ -292,6 +308,10 @@ mod tests {
         assert_eq!(RowId::new(0).to_string(), "row#0");
         assert_eq!(TrackId::new(1).to_string(), "track#1");
         assert_eq!(IoPinId::new(2).to_string(), "iopin#2");
+        assert_eq!(BlockageId::new(0).to_string(), "blockage#0");
+        assert_eq!(RegionId::new(1).to_string(), "region#1");
+        assert_eq!(GroupId::new(2).to_string(), "group#2");
+        assert_eq!(SegId::new(3).to_string(), "seg#3");
     }
 
     #[test]

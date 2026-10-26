@@ -181,7 +181,9 @@ mod tests {
     use crate::checkpoint::{CHUNK_ROWS, HEADER_LEN, Header, Manifest, SCHEMA_VERSION};
     use crate::db::{Db, HighWater};
     use crate::design::Design;
-    use crate::tables::{BusKind, MasterRef, PlaceStatus, PortDir, TrackDir};
+    use crate::tables::{
+        BlockageKind, BusKind, MasterRef, PlaceStatus, PortDir, RegionKind, TrackDir,
+    };
     use sc_api::fact::Fact;
     use sc_core::geom::{Orient, Point, Rect};
     use sc_core::id::{LayerId, NameId, PortId};
@@ -321,6 +323,11 @@ mod tests {
                 rows: 0,
                 tracks: 0,
                 iopins: 0,
+                blockages: 0,
+                regions: 0,
+                region_rects: 0,
+                groups: 0,
+                segs: 0,
             },
         )
     }
@@ -376,7 +383,7 @@ mod tests {
         let path = tmp.path().join("e");
         write(&Db::new(), hash(), "t", FactSet::new(), &path).unwrap();
         let (_, man) = manifest_of(&file_bytes(&path));
-        assert_eq!(man.sections.len(), 57);
+        assert_eq!(man.sections.len(), 80);
         for s in &man.sections {
             if s.name == "names.offsets" || s.name == "design.top" {
                 assert_eq!(s.rows, 1);
@@ -445,6 +452,24 @@ mod tests {
         design.io_pins.at.set(pin.raw(), Point { x: 5, y: 6 });
         design.io_pins.orient.set(pin.raw(), Orient::W);
         design.io_pins.status.set(pin.raw(), PlaceStatus::Fixed);
+        let r = Rect::new(Point { x: 1, y: 2 }, Point { x: 8, y: 9 });
+        design
+            .blockages
+            .push(BlockageKind::PlacementPartial, r, 12.5, None);
+        design
+            .blockages
+            .push(BlockageKind::Routing, r, 0.0, Some(LayerId::new(2)));
+        let region = design.regions.push(NameId::new(0), RegionKind::Fence);
+        design.region_rects.push(region, r);
+        let group = design.groups.push(NameId::new(1), Some(region));
+        design.insts.group.set(u0.raw(), group.raw());
+        design.segs.push(
+            n,
+            LayerId::new(1),
+            Point { x: 3, y: 4 },
+            Point { x: 3, y: 12 },
+            2,
+        );
         let hwm = HighWater {
             modules: 1,
             insts: 1,
@@ -455,11 +480,16 @@ mod tests {
             rows: 1,
             tracks: 1,
             iopins: 1,
+            blockages: 2,
+            regions: 1,
+            region_rects: 1,
+            groups: 1,
+            segs: 1,
         };
         Db::from_parts(design, names, hwm)
     }
 
-    const GOLDEN: &str = "c8a506072edcdfbaaca04e490b2b325736dbe5ccf27035c76d4c67e00d561557";
+    const GOLDEN: &str = "5e849c24748623edcba6fbcdc7cef2ca32c6022f2dc2b3e11b1ebc94ffd1bace";
 
     #[test]
     fn golden_file_bytes() {

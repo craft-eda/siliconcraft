@@ -2,7 +2,7 @@
 
 use sc_api::diag::{Code, CodeInfo, Diagnostic, Location, ObjRef};
 use sc_core::geom::Rect;
-use sc_core::id::{IoPinId, ModuleId, PortId};
+use sc_core::id::{GroupId, IoPinId, ModuleId, PortId, RegionId};
 
 use crate::checkpoint::error::{DB0101, DB0102, DB0103, DB0104, DB0105, DB0106};
 
@@ -26,8 +26,10 @@ pub const DB0008: Code = Code::new("DB0008");
 pub const DB0009: Code = Code::new("DB0009");
 /// Code `DB0010`: layer not in the library set.
 pub const DB0010: Code = Code::new("DB0010");
-/// Code `DB0011`: rectangle is not normalised.
+/// Code `DB0011`: shape value not allowed.
 pub const DB0011: Code = Code::new("DB0011");
+/// Code `DB0012`: region still used by a group.
+pub const DB0012: Code = Code::new("DB0012");
 
 /// Why a database call failed. A failing call has no effect.
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
@@ -80,9 +82,43 @@ pub enum DbError {
     /// A layer is not in the library set.
     #[error("{0} is not a layer of the library set")]
     UnknownLayer(sc_core::id::LayerId),
+    /// A shape value breaks a rule of its table.
+    #[error("{0}")]
+    BadShape(ShapeRule),
+    /// A region cannot be deleted while a live group is bound to it.
+    #[error("{region} is still used by {group}")]
+    RegionInUse {
+        /// The region.
+        region: RegionId,
+        /// A live group bound to the region.
+        group: GroupId,
+    },
+}
+
+/// The rule a shape value broke. The message names the rule.
+#[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
+pub enum ShapeRule {
     /// A rectangle has its lower-left corner above or right of its upper-right corner.
     #[error("rectangle ({}, {}) to ({}, {}) is not normalised", .0.lo.x, .0.lo.y, .0.hi.x, .0.hi.y)]
-    BadRect(Rect),
+    InvertedRect(Rect),
+    /// A blockage density is NaN or infinite.
+    #[error("blockage density is not a finite number")]
+    DensityNotFinite,
+    /// A blockage density is below 0 or above 100 percent.
+    #[error("blockage density is outside 0 to 100 percent")]
+    DensityRange,
+    /// A routing blockage has no layer.
+    #[error("routing blockage has no layer")]
+    RoutingNeedsLayer,
+    /// A placement blockage has a layer.
+    #[error("placement blockage has a layer")]
+    PlacementHasLayer,
+    /// A route segment is neither horizontal nor vertical.
+    #[error("route segment is not horizontal or vertical")]
+    DiagonalSeg,
+    /// A route segment is narrower than 1 DBU.
+    #[error("route segment width is below 1")]
+    WidthBelowOne,
 }
 
 impl From<DbError> for Diagnostic {
@@ -98,13 +134,18 @@ impl From<DbError> for Diagnostic {
             DbError::BitRange => DB0008,
             DbError::IoPinNotOnTop(_) | DbError::TopHasIoPins(_) => DB0009,
             DbError::UnknownLayer(_) => DB0010,
-            DbError::BadRect(_) => DB0011,
+            DbError::BadShape(_) => DB0011,
+            DbError::RegionInUse { .. } => DB0012,
         };
         let d = Diagnostic::error(code, e.to_string());
         match e {
             DbError::Dead(obj) | DbError::OutOfRange(obj) | DbError::WrongModule { obj, .. } => {
                 d.at(Location::Object { obj, at: None })
             }
+            DbError::RegionInUse { region, .. } => d.at(Location::Object {
+                obj: ObjRef::Region(region),
+                at: None,
+            }),
             DbError::IoPinNotOnTop(port) => d.at(Location::Object {
                 obj: ObjRef::Port(port),
                 at: None,
@@ -172,8 +213,13 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: DB0011,
-        summary: "rectangle is not normalised",
-        explanation: "A database call gave a rectangle whose lower-left corner is above or to the right of its upper-right corner, or a checkpoint holds such a rectangle. The call had no effect. Give the lower-left corner first. Severity: error.",
+        summary: "shape value not allowed",
+        explanation: "A database call gave a shape value that breaks a rule, or a checkpoint holds such a value. The message names the rule: a rectangle whose lower-left corner is above or to the right of its upper-right corner, a blockage density that is not a number from 0 to 100, a routing blockage without a layer, a placement blockage with a layer, a route segment that is not horizontal or vertical, or a route segment narrower than 1. The call had no effect. Change the value to follow the rule. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0012,
+        summary: "region still used by a group",
+        explanation: "A database call deleted a region while a live group is bound to it. The call had no effect. Delete the groups first, or bind them to another region. Severity: error.",
     },
     CodeInfo {
         code: DB0101,
@@ -258,10 +304,14 @@ mod tests {
             DbError::BitRange,
             DbError::IoPinNotOnTop(sc_core::id::PortId::new(0)),
             DbError::UnknownLayer(sc_core::id::LayerId::new(0)),
-            DbError::BadRect(Rect {
+            DbError::BadShape(ShapeRule::InvertedRect(Rect {
                 lo: sc_core::geom::Point { x: 1, y: 0 },
                 hi: sc_core::geom::Point { x: 0, y: 0 },
-            }),
+            })),
+            DbError::RegionInUse {
+                region: RegionId::new(0),
+                group: GroupId::new(0),
+            },
         ];
         let p = || "x.sccp".to_string();
         let cp = [

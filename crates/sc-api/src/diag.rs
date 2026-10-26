@@ -3,7 +3,10 @@
 use std::borrow::Cow;
 
 use sc_core::geom::Point;
-use sc_core::id::{BusId, Epoch, InstId, IoPinId, ModuleId, NetId, PinId, PortId, RowId, TrackId};
+use sc_core::id::{
+    BlockageId, BusId, Epoch, GroupId, InstId, IoPinId, ModuleId, NetId, PinId, PortId, RegionId,
+    RowId, SegId, TrackId,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -119,6 +122,14 @@ pub enum ObjRef {
     Track(TrackId),
     /// An I/O pin.
     IoPin(IoPinId),
+    /// A placement or routing blockage.
+    Blockage(BlockageId),
+    /// A region.
+    Region(RegionId),
+    /// A group of instances.
+    Group(GroupId),
+    /// A route segment.
+    Seg(SegId),
 }
 
 impl std::fmt::Display for ObjRef {
@@ -133,6 +144,10 @@ impl std::fmt::Display for ObjRef {
             Self::Row(id) => id.fmt(f),
             Self::Track(id) => id.fmt(f),
             Self::IoPin(id) => id.fmt(f),
+            Self::Blockage(id) => id.fmt(f),
+            Self::Region(id) => id.fmt(f),
+            Self::Group(id) => id.fmt(f),
+            Self::Seg(id) => id.fmt(f),
         }
     }
 }

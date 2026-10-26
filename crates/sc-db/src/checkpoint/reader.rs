@@ -401,6 +401,11 @@ mod tests {
             rows: 0,
             tracks: 0,
             iopins: 0,
+            blockages: 0,
+            regions: 0,
+            region_rects: 0,
+            groups: 0,
+            segs: 0,
         };
         Db::from_parts(design, col, hwm)
     }
@@ -697,7 +702,7 @@ mod tests {
         let mut d = bytes(&a);
         let hdr = Header::decode(&d).unwrap();
         let off = usize::try_from(hdr.manifest_offset).unwrap();
-        let at = off + 32 + 2 + "t".len() + 36 + 4;
+        let at = off + 32 + 2 + "t".len() + 56 + 4;
         d[at..at + 8].copy_from_slice(&(1u64 << 63).to_le_bytes());
         let hash = *blake3::hash(&d[off..]).as_bytes();
         d[32..64].copy_from_slice(&hash);
@@ -1155,6 +1160,383 @@ mod tests {
             assert!(what.contains(want) && what.contains(why), "{k}: {what}");
             assert_eq!(Diagnostic::from(err).code.as_str(), "DB0106", "{k} {want}");
         }
+    }
+
+    /// Module `top` with nets `n0`, `n1` and instances `u0` to `u2`; one blockage of each
+    /// kind; a fence region with two rects and groups `g0` (in the fence, with `u0` and
+    /// `u1`), `g1` (in the rect-less guide region, with `u2`); a plain region with one
+    /// rect and no group; three segments on two layers.
+    fn physical_db() -> Db {
+        use crate::tables::{BlockageKind, RegionKind};
+        use sc_core::geom::{Point, Rect};
+        use sc_core::id::LayerId;
+        let pt = |x, y| Point { x, y };
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let n0 = t.add_net("n0", top).unwrap();
+        let n1 = t.add_net("n1", top).unwrap();
+        let u0 = t.add_inst("u0", top, MasterRef::Module(top)).unwrap();
+        let u1 = t.add_inst("u1", top, MasterRef::Module(top)).unwrap();
+        let u2 = t.add_inst("u2", top, MasterRef::Module(top)).unwrap();
+        let r = Rect::new(pt(0, 0), pt(40, 30));
+        t.add_blockage(BlockageKind::Placement, r, 0.0, None)
+            .unwrap();
+        t.add_blockage(BlockageKind::PlacementSoft, r, 0.0, None)
+            .unwrap();
+        t.add_blockage(BlockageKind::PlacementPartial, r, 25.0, None)
+            .unwrap();
+        t.add_blockage(BlockageKind::Routing, r, 0.0, Some(LayerId::new(2)))
+            .unwrap();
+        let fence = t.add_region("fence", RegionKind::Fence);
+        t.add_region_rect(fence, Rect::new(pt(0, 0), pt(10, 10)))
+            .unwrap();
+        t.add_region_rect(fence, Rect::new(pt(10, 0), pt(20, 10)))
+            .unwrap();
+        let guide = t.add_region("guide", RegionKind::Guide);
+        let plain = t.add_region("plain", RegionKind::Plain);
+        t.add_region_rect(plain, r).unwrap();
+        let g0 = t.add_group("g0", Some(fence)).unwrap();
+        let g1 = t.add_group("g1", Some(guide)).unwrap();
+        t.add_group("g2", None).unwrap();
+        t.set_inst_group(u0, Some(g0)).unwrap();
+        t.set_inst_group(u1, Some(g0)).unwrap();
+        t.set_inst_group(u2, Some(g1)).unwrap();
+        t.add_seg(n0, LayerId::new(1), pt(0, 0), pt(0, 8), 2)
+            .unwrap();
+        t.add_seg(n1, LayerId::new(2), pt(3, 4), pt(9, 4), 5)
+            .unwrap();
+        t.add_seg(n0, LayerId::new(1), pt(1, 0), pt(1, 8), 2)
+            .unwrap();
+        let _ = t.commit("physical");
+        db
+    }
+
+    #[test]
+    fn physical_round_trip_checkpoint() {
+        use crate::tables::{BlockageKind, RegionKind};
+        use sc_core::geom::Point;
+        use sc_core::id::{BlockageId, GroupId, InstId, LayerId, RegionId};
+        let db = physical_db();
+        let tmp = dir();
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
+        let (loaded, _) = read_owned(&written.file).unwrap();
+        let (a, b) = (db.snapshot().design, loaded.snapshot().design);
+        assert!(a.content_eq(&b));
+        assert_eq!(b.blockages.len(), 4);
+        assert_eq!(*b.blockages.kind.get(1), BlockageKind::PlacementSoft);
+        assert_eq!(*b.blockages.max_density.get(2), 25.0);
+        assert_eq!(
+            b.blockages.layer_of(BlockageId::new(3)),
+            Some(LayerId::new(2))
+        );
+        assert_eq!(b.blockages.layer_of(BlockageId::new(0)), None);
+        assert_eq!(b.regions.len(), 3);
+        assert_eq!(*b.regions.kind.get(1), RegionKind::Guide);
+        assert_eq!(b.region_rects.len(), 3);
+        assert_eq!(*b.region_rects.region.get(2), RegionId::new(2));
+        assert_eq!(b.groups.len(), 3);
+        assert_eq!(b.groups.region_of(GroupId::new(1)), Some(RegionId::new(1)));
+        assert_eq!(b.groups.region_of(GroupId::new(2)), None);
+        assert_eq!(b.insts.group_of(InstId::new(2)), Some(GroupId::new(1)));
+        assert_eq!(b.segs.len(), 3);
+        assert_eq!(*b.segs.b.get(1), Point { x: 9, y: 4 });
+        assert_eq!(*b.segs.width.get(1), 5);
+        assert_eq!(b.segs_by_layer().row(1).len(), 2);
+        assert_eq!(loaded.high_water(), db.high_water());
+        let h = db.high_water();
+        assert_eq!(
+            (h.blockages, h.regions, h.region_rects, h.groups, h.segs),
+            (4, 3, 3, 3, 3)
+        );
+        // Written again, the loaded database gives the same bytes.
+        let again = write(
+            &loaded,
+            hash(),
+            "t",
+            FactSet::new(),
+            &tmp.path().join("b.sccp"),
+        )
+        .unwrap();
+        assert_eq!(bytes(written.file.path()), bytes(again.file.path()));
+    }
+
+    /// Writes the sections with the database's marks and checks the error: DB0106, a message
+    /// that names `want` and says `why`.
+    fn expect_physical_error(
+        db: &Db,
+        cases: Vec<(&str, &str, Vec<RawSection<'_>>)>,
+        hwm_of: impl Fn(usize) -> HighWater,
+    ) {
+        let tmp = dir();
+        for (k, (want, why, secs)) in cases.into_iter().enumerate() {
+            let path = tmp.path().join(format!("c{k}.sccp"));
+            let written =
+                write_sections(&secs, hash(), "t", FactSet::new(), hwm_of(k), &path).unwrap();
+            let err = read_owned(&written.file)
+                .err()
+                .unwrap_or_else(|| panic!("{k} loaded"));
+            let CheckpointError::Malformed { what } = &err else {
+                panic!("{k}: {err:?}");
+            };
+            assert!(what.contains(want) && what.contains(why), "{k}: {what}");
+            assert_eq!(Diagnostic::from(err).code.as_str(), "DB0106", "{k} {want}");
+        }
+        let _ = db;
+    }
+
+    fn word_at(i: usize, v: u32) -> Mutate {
+        Box::new(move |mut b: Vec<u8>| {
+            b[i..i + 4].copy_from_slice(&v.to_le_bytes());
+            b
+        })
+    }
+
+    fn bytes_at(i: usize, v: Vec<u8>) -> Mutate {
+        Box::new(move |mut b: Vec<u8>| {
+            b[i..i + v.len()].copy_from_slice(&v);
+            b
+        })
+    }
+
+    #[test]
+    fn crafted_seg_net_rejected() {
+        let db = physical_db();
+        let snap = db.snapshot();
+        let base = || design_sections(&snap.design, db.names_column()).unwrap();
+        let cases: Vec<(&str, &str, Vec<RawSection<'_>>)> = vec![
+            // Out of range.
+            (
+                "segs.net",
+                "is out of range",
+                mutated(base(), "segs.net", word_at(0, 99)),
+            ),
+            // In range but dead: net 0 is the net of segment 0.
+            (
+                "segs.net",
+                "names a deleted net",
+                mutated(base(), "nets.alive", bytes_at(0, vec![0])),
+            ),
+            (
+                "segs.b",
+                "is not horizontal or vertical",
+                mutated(base(), "segs.b", word_at(0, 5)),
+            ),
+            (
+                "segs.width",
+                "is below 1",
+                mutated(base(), "segs.width", word_at(0, 0)),
+            ),
+            (
+                "segs.width",
+                "is below 1",
+                mutated(
+                    base(),
+                    "segs.width",
+                    word_at(4, u32::from_le_bytes((-3i32).to_le_bytes())),
+                ),
+            ),
+            ("segs.b", "has 1 rows", resized(base(), "segs.b", 1)),
+        ];
+        expect_physical_error(&db, cases, |_| db.high_water());
+    }
+
+    #[test]
+    fn crafted_group_region_rejected() {
+        let db = physical_db();
+        let snap = db.snapshot();
+        let base = || design_sections(&snap.design, db.names_column()).unwrap();
+        let cases: Vec<(&str, &str, Vec<RawSection<'_>>)> = vec![
+            // Out of range.
+            (
+                "groups.region",
+                "is out of range",
+                mutated(base(), "groups.region", word_at(0, 99)),
+            ),
+            // In range but dead: region 1 (the guide) is the region of group 1 only.
+            (
+                "groups.region",
+                "names a deleted region",
+                mutated(base(), "regions.alive", bytes_at(1, vec![0])),
+            ),
+            // A rect of a dead region: region 2 has one rect and no group.
+            (
+                "region_rects.region",
+                "names a deleted region",
+                mutated(base(), "regions.alive", bytes_at(2, vec![0])),
+            ),
+            (
+                "region_rects.region",
+                "is out of range",
+                mutated(base(), "region_rects.region", word_at(0, 99)),
+            ),
+            (
+                "region_rects.rect",
+                "is not a normalised rectangle",
+                mutated(base(), "region_rects.rect_lo", word_at(0, 500)),
+            ),
+            (
+                "region_rects.rect_hi",
+                "has a different row count",
+                resized(base(), "region_rects.rect_hi", 1),
+            ),
+            (
+                "regions.kind",
+                "not allowed",
+                mutated(base(), "regions.kind", bytes_at(0, vec![3])),
+            ),
+        ];
+        expect_physical_error(&db, cases, |_| db.high_water());
+    }
+
+    #[test]
+    fn crafted_inst_group_rejected() {
+        let db = physical_db();
+        let snap = db.snapshot();
+        let base = || design_sections(&snap.design, db.names_column()).unwrap();
+        let cases: Vec<(&str, &str, Vec<RawSection<'_>>)> = vec![
+            (
+                "insts.group",
+                "is out of range",
+                mutated(base(), "insts.group", word_at(0, 99)),
+            ),
+            // Group 1 holds instance 2.
+            (
+                "insts.group",
+                "names a deleted group",
+                mutated(base(), "groups.alive", bytes_at(1, vec![0])),
+            ),
+            (
+                "groups.name",
+                "not allowed",
+                mutated(base(), "groups.name", word_at(0, 99)),
+            ),
+        ];
+        expect_physical_error(&db, cases, |_| db.high_water());
+    }
+
+    #[test]
+    fn dead_physical_rows_keep_any_reference() {
+        let db = physical_db();
+        let snap = db.snapshot();
+        let tmp = dir();
+        let secs = design_sections(&snap.design, db.names_column()).unwrap();
+        // Instance 0, group 2, segment 0, region rect 2 and blockage 3 are dead; each holds
+        // a reference to a row that does not exist, or a value the live rows may not have.
+        let secs = mutated(secs, "insts.alive", bytes_at(0, vec![0]));
+        let secs = mutated(secs, "insts.group", word_at(0, 99));
+        let secs = mutated(secs, "groups.alive", bytes_at(2, vec![0]));
+        let secs = mutated(secs, "groups.region", word_at(8, 99));
+        let secs = mutated(secs, "segs.alive", bytes_at(0, vec![0]));
+        let secs = mutated(secs, "segs.net", word_at(0, 99));
+        let secs = mutated(secs, "segs.width", word_at(0, 0));
+        let secs = mutated(secs, "region_rects.alive", bytes_at(2, vec![0]));
+        let secs = mutated(secs, "region_rects.region", word_at(8, 99));
+        let secs = mutated(secs, "blockages.alive", bytes_at(3, vec![0]));
+        let secs = mutated(secs, "blockages.layer", word_at(12, u32::MAX));
+        let path = tmp.path().join("dead.sccp");
+        let written =
+            write_sections(&secs, hash(), "t", FactSet::new(), db.high_water(), &path).unwrap();
+        let (loaded, _) = read_owned(&written.file).unwrap();
+        let d = loaded.snapshot().design;
+        assert_eq!((d.segs.len(), d.groups.len()), (3, 3));
+        assert!(!d.segs.is_alive(sc_core::id::SegId::new(0)));
+    }
+
+    #[test]
+    fn crafted_blockage_rejected() {
+        let db = physical_db();
+        let snap = db.snapshot();
+        let base = || design_sections(&snap.design, db.names_column()).unwrap();
+        let cases: Vec<(&str, &str, Vec<RawSection<'_>>)> = vec![
+            (
+                "blockages.rect",
+                "is not a normalised rectangle",
+                mutated(base(), "blockages.rect_lo", word_at(0, 500)),
+            ),
+            (
+                "blockages.kind",
+                "not allowed",
+                mutated(base(), "blockages.kind", bytes_at(0, vec![4])),
+            ),
+            // Blockage 2 is partial with density 25.
+            (
+                "blockages.max_density",
+                "is outside 0 to 100",
+                mutated(
+                    base(),
+                    "blockages.max_density",
+                    bytes_at(16, 150.0f64.to_bits().to_le_bytes().to_vec()),
+                ),
+            ),
+            (
+                "blockages.max_density",
+                "is not a finite number",
+                mutated(
+                    base(),
+                    "blockages.max_density",
+                    bytes_at(16, f64::NAN.to_bits().to_le_bytes().to_vec()),
+                ),
+            ),
+            (
+                "blockages.max_density",
+                "is not 0 for a kind that has no density",
+                mutated(
+                    base(),
+                    "blockages.max_density",
+                    bytes_at(0, 5.0f64.to_bits().to_le_bytes().to_vec()),
+                ),
+            ),
+            // Blockage 3 is the routing blockage.
+            (
+                "blockages.layer",
+                "is missing for a routing blockage",
+                mutated(base(), "blockages.layer", word_at(12, u32::MAX)),
+            ),
+            (
+                "blockages.layer",
+                "is set for a placement blockage",
+                mutated(base(), "blockages.layer", word_at(0, 7)),
+            ),
+            (
+                "blockages.rect_hi",
+                "has a different row count",
+                resized(base(), "blockages.rect_hi", 1),
+            ),
+        ];
+        expect_physical_error(&db, cases, |_| db.high_water());
+    }
+
+    #[test]
+    fn crafted_physical_hwm_rejected() {
+        let db = physical_db();
+        let snap = db.snapshot();
+        let base = || design_sections(&snap.design, db.names_column()).unwrap();
+        let hwm = db.high_water();
+        let marks = [
+            (
+                "hwm.blockages",
+                HighWater {
+                    blockages: 3,
+                    ..hwm
+                },
+            ),
+            ("hwm.regions", HighWater { regions: 2, ..hwm }),
+            (
+                "hwm.region_rects",
+                HighWater {
+                    region_rects: 2,
+                    ..hwm
+                },
+            ),
+            ("hwm.groups", HighWater { groups: 2, ..hwm }),
+            ("hwm.segs", HighWater { segs: 2, ..hwm }),
+        ];
+        let cases: Vec<(&str, &str, Vec<RawSection<'_>>)> = marks
+            .iter()
+            .map(|(name, _)| (*name, "below the row count", base()))
+            .collect();
+        expect_physical_error(&db, cases, |k| marks[k].1);
     }
 
     #[test]

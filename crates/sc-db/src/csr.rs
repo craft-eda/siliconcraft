@@ -2,25 +2,34 @@
 
 use sc_core::id::PinId;
 
-/// Rows of pin IDs in one flat array.
+/// Rows of IDs in one flat array. The IDs are pins unless `T` says otherwise.
 ///
 /// Row `i` is `items[offsets[i]..offsets[i + 1]]`. `offsets` has one more entry than
 /// there are rows.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Csr {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Csr<T = PinId> {
     /// Start of each row in `items`, plus the end of the last row.
     pub offsets: Vec<u32>,
-    /// All pins, grouped by row.
-    pub items: Vec<PinId>,
+    /// All items, grouped by row.
+    pub items: Vec<T>,
 }
 
-impl Csr {
-    /// The pins of row `i`.
+impl<T> Default for Csr<T> {
+    fn default() -> Self {
+        Self {
+            offsets: Vec::new(),
+            items: Vec::new(),
+        }
+    }
+}
+
+impl<T: Copy> Csr<T> {
+    /// The items of row `i`.
     ///
     /// # Panics
     /// Panics when `i` is not a row of this table.
     #[must_use]
-    pub fn row(&self, i: usize) -> &[PinId] {
+    pub fn row(&self, i: usize) -> &[T] {
         let start = self.offsets[i] as usize;
         let end = self.offsets[i + 1] as usize;
         &self.items[start..end]
@@ -32,16 +41,16 @@ impl Csr {
         self.offsets.len().saturating_sub(1)
     }
 
-    /// Builds a table of `rows` rows by counting sort over `(row, pin)` pairs.
+    /// Builds a table of `rows` rows by counting sort over `(row, item)` pairs.
     ///
-    /// `pairs` is visited twice and must yield the same sequence both times. Pins keep
+    /// `pairs` is visited twice and must yield the same sequence both times. Items keep
     /// the order in which they are yielded within a row.
     ///
     /// # Panics
     /// Panics when a pair names a row `>= rows` or there are more than `u32::MAX` pairs.
     pub fn from_pairs<I>(rows: usize, pairs: impl Fn() -> I) -> Self
     where
-        I: Iterator<Item = (usize, PinId)>,
+        I: Iterator<Item = (usize, T)>,
     {
         let mut offsets = vec![0u32; rows + 1];
         for (r, _) in pairs() {
@@ -52,9 +61,19 @@ impl Csr {
             offsets[i + 1] += offsets[i];
         }
         let total = offsets[rows] as usize;
-        let mut items = vec![PinId::new(0); total];
         let mut next: Vec<u32> = offsets[..rows].to_vec();
-        for (r, p) in pairs() {
+        let mut pairs = pairs();
+        let Some((r0, first)) = pairs.next() else {
+            return Self {
+                offsets,
+                items: Vec::new(),
+            };
+        };
+        // The first item fills the array; every slot is overwritten below.
+        let mut items = vec![first; total];
+        items[next[r0] as usize] = first;
+        next[r0] += 1;
+        for (r, p) in pairs {
             items[next[r] as usize] = p;
             next[r] += 1;
         }
@@ -72,7 +91,7 @@ mod tests {
 
     #[test]
     fn zero_rows_no_pairs() {
-        let csr = Csr::from_pairs(0, std::iter::empty);
+        let csr = Csr::<PinId>::from_pairs(0, std::iter::empty);
         assert_eq!(csr.rows(), 0);
         assert_eq!(csr.offsets, vec![0]);
         assert_eq!(csr.items.len(), 0);
@@ -80,12 +99,12 @@ mod tests {
 
     #[test]
     fn default_has_zero_rows() {
-        assert_eq!(Csr::default().rows(), 0);
+        assert_eq!(Csr::<PinId>::default().rows(), 0);
     }
 
     #[test]
     fn rows_without_pairs_are_all_empty() {
-        let csr = Csr::from_pairs(3, std::iter::empty);
+        let csr = Csr::<PinId>::from_pairs(3, std::iter::empty);
         assert_eq!(csr.rows(), 3);
         assert_eq!(csr.offsets, vec![0, 0, 0, 0]);
         for i in 0..3 {

@@ -3,14 +3,14 @@
 use std::sync::Arc;
 
 use sc_core::geom::Rect;
-use sc_core::id::{InstId, IoPinId, ModuleId, NameId, PinId, PortId};
+use sc_core::id::{InstId, IoPinId, ModuleId, NameId, PinId, PortId, SegId};
 use sc_core::names::NameLookup;
 
 use crate::column::Column;
 use crate::csr::Csr;
 use crate::tables::{
-    BusTable, InstTable, IoPinTable, ModuleTable, NO_PIN, NetTable, PinTable, PortTable, RowTable,
-    TrackTable,
+    BlockageTable, BusTable, GroupTable, InstTable, IoPinTable, ModuleTable, NO_PIN, NetTable,
+    PinTable, PortTable, RegionRectTable, RegionTable, RowTable, SegTable, TrackTable,
 };
 
 /// All design data. Cloning costs one `Arc` clone per column.
@@ -45,6 +45,16 @@ pub struct Design {
     pub tracks: TrackTable,
     /// I/O pins.
     pub io_pins: IoPinTable,
+    /// Placement and routing blockages.
+    pub blockages: BlockageTable,
+    /// Regions.
+    pub regions: RegionTable,
+    /// The rectangles of regions.
+    pub region_rects: RegionRectTable,
+    /// Groups of instances.
+    pub groups: GroupTable,
+    /// Route segments.
+    pub segs: SegTable,
 }
 
 impl NameLookup for Design {
@@ -117,6 +127,24 @@ impl Design {
             .collect()
     }
 
+    /// Live route segments per layer: segment IDs in ID order.
+    ///
+    /// Row `i` belongs to layer `i`. There is a row for every layer up to the highest
+    /// layer a live segment is on; the library set, which knows the layer count, is not
+    /// needed. Derived on every call.
+    #[must_use]
+    pub fn segs_by_layer(&self) -> Csr<SegId> {
+        let t = &self.segs;
+        let live = || (0..t.len()).filter(|&i| *t.alive.get(i));
+        let rows = live()
+            .map(|i| t.layer.get(i).index() + 1)
+            .max()
+            .unwrap_or(0);
+        Csr::from_pairs(rows, || {
+            live().map(|i| (t.layer.get(i).index(), SegId::new(i)))
+        })
+    }
+
     /// Recomputes `last_pin` and `prev_in_inst` from `pins.inst`, in pin-ID order.
     ///
     /// Only live pins are linked: a dead pin carries instance 0 as padding and must not
@@ -169,6 +197,11 @@ impl Design {
         let (au, bu) = (&a.buses, &b.buses);
         let (at, bt) = (&a.tracks, &b.tracks);
         let (ac, bc) = (&a.io_pins, &b.io_pins);
+        let (ak, bk) = (&a.blockages, &b.blockages);
+        let (ag, bg) = (&a.regions, &b.regions);
+        let (ax, bx) = (&a.region_rects, &b.region_rects);
+        let (aq, bq) = (&a.groups, &b.groups);
+        let (asg, bsg) = (&a.segs, &b.segs);
         col_eq(&am.alive, &bm.alive)
             && self.names_eq(other, &am.name, &bm.name, |i| *am.alive.get(i))
             && col_eq(&ai.alive, &bi.alive)
@@ -179,6 +212,7 @@ impl Design {
             && col_eq_live(&ai.y, &bi.y, &ai.alive)
             && col_eq_live(&ai.orient, &bi.orient, &ai.alive)
             && col_eq_live(&ai.status, &bi.status, &ai.alive)
+            && col_eq_live(&ai.group, &bi.group, &ai.alive)
             && col_eq(&an.alive, &bn.alive)
             && self.names_eq(other, &an.name, &bn.name, |i| *an.alive.get(i))
             && col_eq(&an.parent, &bn.parent)
@@ -209,6 +243,26 @@ impl Design {
             && col_eq_live(&ac.at, &bc.at, &ac.alive)
             && col_eq_live(&ac.orient, &bc.orient, &ac.alive)
             && col_eq_live(&ac.status, &bc.status, &ac.alive)
+            && col_eq(&ak.alive, &bk.alive)
+            && col_eq_live(&ak.kind, &bk.kind, &ak.alive)
+            && col_eq_live(&ak.rect, &bk.rect, &ak.alive)
+            && col_eq_live(&ak.max_density, &bk.max_density, &ak.alive)
+            && col_eq_live(&ak.layer, &bk.layer, &ak.alive)
+            && col_eq(&ag.alive, &bg.alive)
+            && self.names_eq(other, &ag.name, &bg.name, |i| *ag.alive.get(i))
+            && col_eq_live(&ag.kind, &bg.kind, &ag.alive)
+            && col_eq(&ax.alive, &bx.alive)
+            && col_eq_live(&ax.region, &bx.region, &ax.alive)
+            && col_eq_live(&ax.rect, &bx.rect, &ax.alive)
+            && col_eq(&aq.alive, &bq.alive)
+            && self.names_eq(other, &aq.name, &bq.name, |i| *aq.alive.get(i))
+            && col_eq_live(&aq.region, &bq.region, &aq.alive)
+            && col_eq(&asg.alive, &bsg.alive)
+            && col_eq_live(&asg.net, &bsg.net, &asg.alive)
+            && col_eq_live(&asg.layer, &bsg.layer, &asg.alive)
+            && col_eq_live(&asg.a, &bsg.a, &asg.alive)
+            && col_eq_live(&asg.b, &bsg.b, &asg.alive)
+            && col_eq_live(&asg.width, &bsg.width, &asg.alive)
             && a.die == b.die
             && col_eq(&ao.alive, &bo.alive)
             && col_eq_live(&ao.module, &bo.module, &ao.alive)
@@ -255,10 +309,11 @@ fn col_eq_live<T: Clone + PartialEq>(a: &Column<T>, b: &Column<T>, alive: &Colum
 mod tests {
     use super::*;
     use crate::tables::TrackDir;
-    use crate::tables::{BusKind, MasterRef, PlaceStatus, PortDir};
+    use crate::tables::{BlockageKind, BusKind, MasterRef, PlaceStatus, PortDir, RegionKind};
     use sc_core::geom::{Orient, Point, Rect};
     use sc_core::id::{
-        BusId, InstId, IoPinId, LayerId, LibCellId, ModuleId, NetId, PinId, PortId, RowId, TrackId,
+        BlockageId, BusId, GroupId, InstId, IoPinId, LayerId, LibCellId, ModuleId, NetId, PinId,
+        PortId, RegionId, RowId, SegId, TrackId,
     };
 
     fn intern(d: &mut Design, s: &str) -> NameId {
@@ -398,6 +453,21 @@ mod tests {
         d.io_pins.at.set(pin.raw(), Point { x: 3, y: 4 });
         d.io_pins.orient.set(pin.raw(), Orient::E);
         d.io_pins.status.set(pin.raw(), PlaceStatus::Placed);
+        let (region_name, group_name) = (intern(&mut d, "fence"), intern(&mut d, "grp"));
+        let box0 = Rect::new(Point { x: 0, y: 0 }, Point { x: 8, y: 9 });
+        d.blockages
+            .push(BlockageKind::Routing, box0, 0.0, Some(LayerId::new(2)));
+        let region = d.regions.push(region_name, RegionKind::Fence);
+        d.region_rects.push(region, box0);
+        let group = d.groups.push(group_name, Some(region));
+        d.insts.group.set(0, group.raw());
+        d.segs.push(
+            NetId::new(0),
+            LayerId::new(1),
+            Point { x: 1, y: 2 },
+            Point { x: 1, y: 9 },
+            3,
+        );
         d
     }
 
@@ -579,6 +649,131 @@ mod tests {
                 "iopins.len",
                 Box::new(|d| {
                     d.io_pins.push(PortId::new(0));
+                }),
+            ),
+            ("insts.group", Box::new(|d| d.insts.group.set(0, 1))),
+            (
+                "insts.group none",
+                Box::new(|d| d.insts.group.set(0, u32::MAX)),
+            ),
+            ("insts.group set", Box::new(|d| d.insts.group.set(1, 0))),
+            (
+                "blockages.alive",
+                Box::new(|d| d.blockages.kill(BlockageId::new(0))),
+            ),
+            (
+                "blockages.kind",
+                Box::new(|d| d.blockages.kind.set(0, BlockageKind::Placement)),
+            ),
+            (
+                "blockages.rect",
+                Box::new(|d| {
+                    d.blockages
+                        .rect
+                        .set(0, Rect::new(Point { x: 0, y: 0 }, Point { x: 8, y: 10 }));
+                }),
+            ),
+            (
+                "blockages.max_density",
+                Box::new(|d| d.blockages.max_density.set(0, 12.5)),
+            ),
+            ("blockages.layer", Box::new(|d| d.blockages.layer.set(0, 3))),
+            (
+                "blockages.layer none",
+                Box::new(|d| d.blockages.layer.set(0, u32::MAX)),
+            ),
+            (
+                "blockages.len",
+                Box::new(|d| {
+                    d.blockages.push(
+                        BlockageKind::Placement,
+                        Rect::new(Point { x: 0, y: 0 }, Point { x: 1, y: 1 }),
+                        0.0,
+                        None,
+                    );
+                }),
+            ),
+            (
+                "regions.alive",
+                Box::new(|d| d.regions.kill(RegionId::new(0))),
+            ),
+            (
+                "regions.name",
+                Box::new(|d| d.names.set(13, Arc::from("x"))),
+            ),
+            (
+                "regions.kind",
+                Box::new(|d| d.regions.kind.set(0, RegionKind::Guide)),
+            ),
+            (
+                "regions.len",
+                Box::new(|d| {
+                    d.regions.push(NameId::new(0), RegionKind::Plain);
+                }),
+            ),
+            (
+                "region_rects.alive",
+                Box::new(|d| d.region_rects.alive.set(0, false)),
+            ),
+            (
+                "region_rects.region",
+                Box::new(|d| d.region_rects.region.set(0, RegionId::new(1))),
+            ),
+            (
+                "region_rects.rect",
+                Box::new(|d| {
+                    d.region_rects
+                        .rect
+                        .set(0, Rect::new(Point { x: 1, y: 0 }, Point { x: 8, y: 9 }));
+                }),
+            ),
+            (
+                "region_rects.len",
+                Box::new(|d| {
+                    d.region_rects.push(
+                        RegionId::new(0),
+                        Rect::new(Point { x: 0, y: 0 }, Point { x: 1, y: 1 }),
+                    );
+                }),
+            ),
+            ("groups.alive", Box::new(|d| d.groups.kill(GroupId::new(0)))),
+            ("groups.name", Box::new(|d| d.names.set(14, Arc::from("x")))),
+            ("groups.region", Box::new(|d| d.groups.region.set(0, 1))),
+            (
+                "groups.region none",
+                Box::new(|d| d.groups.region.set(0, u32::MAX)),
+            ),
+            (
+                "groups.len",
+                Box::new(|d| {
+                    d.groups.push(NameId::new(0), None);
+                }),
+            ),
+            ("segs.alive", Box::new(|d| d.segs.kill(SegId::new(0)))),
+            ("segs.net", Box::new(|d| d.segs.net.set(0, NetId::new(1)))),
+            (
+                "segs.layer",
+                Box::new(|d| d.segs.layer.set(0, LayerId::new(2))),
+            ),
+            (
+                "segs.a",
+                Box::new(|d| d.segs.a.set(0, Point { x: 2, y: 2 })),
+            ),
+            (
+                "segs.b",
+                Box::new(|d| d.segs.b.set(0, Point { x: 1, y: 8 })),
+            ),
+            ("segs.width", Box::new(|d| d.segs.width.set(0, 4))),
+            (
+                "segs.len",
+                Box::new(|d| {
+                    d.segs.push(
+                        NetId::new(0),
+                        LayerId::new(0),
+                        Point { x: 0, y: 0 },
+                        Point { x: 1, y: 0 },
+                        1,
+                    );
                 }),
             ),
         ];

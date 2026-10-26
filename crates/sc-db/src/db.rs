@@ -79,6 +79,16 @@ pub struct HighWater {
     pub tracks: u32,
     /// The next free I/O pin ID.
     pub iopins: u32,
+    /// The next free blockage ID.
+    pub blockages: u32,
+    /// The next free region ID.
+    pub regions: u32,
+    /// The next free region rectangle row.
+    pub region_rects: u32,
+    /// The next free group ID.
+    pub groups: u32,
+    /// The next free route segment ID.
+    pub segs: u32,
 }
 
 /// The database: the current design, the name store and the journal. One writer.
@@ -414,6 +424,11 @@ mod tests {
                 rows: 0,
                 tracks: 0,
                 iopins: 0,
+                blockages: 0,
+                regions: 0,
+                region_rects: 0,
+                groups: 0,
+                segs: 0,
             }
         );
     }
@@ -495,6 +510,11 @@ mod tests {
                 rows: d.rows.len(),
                 tracks: d.tracks.len(),
                 iopins: d.io_pins.len(),
+                blockages: d.blockages.len(),
+                regions: d.regions.len(),
+                region_rects: d.region_rects.len(),
+                groups: d.groups.len(),
+                segs: d.segs.len(),
             }
         );
         assert_eq!(db.high_water().insts, 1);

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use bytemuck::Pod;
 use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{InstId, LayerId, LibCellId, ModuleId, NameId, NetId, PortId};
+use sc_core::id::{GroupId, InstId, LayerId, LibCellId, ModuleId, NameId, NetId, PortId, RegionId};
 
 use super::error::CheckpointError;
 use super::format::{CHUNK_ROWS, ElemKind};
@@ -12,8 +12,9 @@ use super::reader::Reader;
 use crate::column::Column;
 use crate::design::Design;
 use crate::tables::{
-    BusKind, BusTable, InstTable, IoPinTable, MasterRef, ModuleTable, NetTable, PinTable,
-    PlaceStatus, PortDir, PortTable, RowTable, TrackDir, TrackTable, is_normalised,
+    BlockageKind, BlockageTable, BusKind, BusTable, GroupTable, InstTable, IoPinTable, MasterRef,
+    ModuleTable, NO_LAYER, NetTable, PinTable, PlaceStatus, PortDir, PortTable, RegionKind,
+    RegionRectTable, RegionTable, RowTable, SegTable, TrackDir, TrackTable, is_normalised,
 };
 
 /// One section of the format, for the generated documentation.
@@ -33,6 +34,36 @@ const fn sd(name: &'static str, kind: ElemKind, doc: &'static str) -> SectionDoc
 
 /// Every section, sorted by name.
 pub const SECTIONS: &[SectionDoc] = &[
+    sd(
+        "blockages.alive",
+        ElemKind::U8,
+        "Tells live blockages from deleted rows.",
+    ),
+    sd(
+        "blockages.kind",
+        ElemKind::U8,
+        "What each blockage keeps out: 0 placement, 1 soft placement, 2 partial placement, 3 routing.",
+    ),
+    sd(
+        "blockages.layer",
+        ElemKind::U32,
+        "The layer of each routing blockage, or 4294967295 for none.",
+    ),
+    sd(
+        "blockages.max_density",
+        ElemKind::U64,
+        "The density limit of each partial placement blockage in percent, as the bits of an IEEE 754 double. 0.0 for the other kinds.",
+    ),
+    sd(
+        "blockages.rect_hi",
+        ElemKind::I32x2,
+        "The upper-right corner of the rectangle of each blockage.",
+    ),
+    sd(
+        "blockages.rect_lo",
+        ElemKind::I32x2,
+        "The lower-left corner of the rectangle of each blockage.",
+    ),
     sd(
         "buses.alive",
         ElemKind::U8,
@@ -74,9 +105,29 @@ pub const SECTIONS: &[SectionDoc] = &[
         "One row: the top module of the netlist, or 4294967295 for none.",
     ),
     sd(
+        "groups.alive",
+        ElemKind::U8,
+        "Tells live groups from deleted rows.",
+    ),
+    sd(
+        "groups.name",
+        ElemKind::U32,
+        "The name of each group, as a name ID.",
+    ),
+    sd(
+        "groups.region",
+        ElemKind::U32,
+        "The region each group is bound to, or 4294967295 for none.",
+    ),
+    sd(
         "insts.alive",
         ElemKind::U8,
         "Tells live instances from deleted rows, so IDs stay stable.",
+    ),
+    sd(
+        "insts.group",
+        ElemKind::U32,
+        "The group each instance belongs to, or 4294967295 for none.",
     ),
     sd(
         "insts.master",
@@ -254,6 +305,41 @@ pub const SECTIONS: &[SectionDoc] = &[
         "The net inside the module that each port connects to, or 4294967295 for none.",
     ),
     sd(
+        "region_rects.alive",
+        ElemKind::U8,
+        "Tells live region rectangles from deleted rows.",
+    ),
+    sd(
+        "region_rects.rect_hi",
+        ElemKind::I32x2,
+        "The upper-right corner of each region rectangle.",
+    ),
+    sd(
+        "region_rects.rect_lo",
+        ElemKind::I32x2,
+        "The lower-left corner of each region rectangle.",
+    ),
+    sd(
+        "region_rects.region",
+        ElemKind::U32,
+        "The region each rectangle belongs to.",
+    ),
+    sd(
+        "regions.alive",
+        ElemKind::U8,
+        "Tells live regions from deleted rows.",
+    ),
+    sd(
+        "regions.kind",
+        ElemKind::U8,
+        "What each region is for: 0 fence, 1 guide, 2 plain.",
+    ),
+    sd(
+        "regions.name",
+        ElemKind::U32,
+        "The name of each region, as a name ID.",
+    ),
+    sd(
         "rows.alive",
         ElemKind::U8,
         "Tells live placement rows from deleted rows.",
@@ -287,6 +373,32 @@ pub const SECTIONS: &[SectionDoc] = &[
         "rows.step",
         ElemKind::I32x2,
         "The distance between sites in each row. A vertical row has an X of 0.",
+    ),
+    sd("segs.a", ElemKind::I32x2, "One end of each route segment."),
+    sd(
+        "segs.alive",
+        ElemKind::U8,
+        "Tells live route segments from deleted rows.",
+    ),
+    sd(
+        "segs.b",
+        ElemKind::I32x2,
+        "The other end of each route segment. The segment is horizontal or vertical.",
+    ),
+    sd(
+        "segs.layer",
+        ElemKind::U32,
+        "The layer of each route segment.",
+    ),
+    sd(
+        "segs.net",
+        ElemKind::U32,
+        "The net each route segment belongs to.",
+    ),
+    sd(
+        "segs.width",
+        ElemKind::I32,
+        "The wire width of each route segment, at least 1.",
     ),
     sd(
         "tracks.alive",
@@ -431,6 +543,50 @@ pub(crate) fn track_dir_from_code(c: u8) -> Option<TrackDir> {
     })
 }
 
+/// The code of a blockage kind.
+#[must_use]
+pub(crate) fn blockage_kind_code(k: BlockageKind) -> u8 {
+    match k {
+        BlockageKind::Placement => 0,
+        BlockageKind::PlacementSoft => 1,
+        BlockageKind::PlacementPartial => 2,
+        BlockageKind::Routing => 3,
+    }
+}
+
+/// The blockage kind with this code, if any.
+#[must_use]
+pub(crate) fn blockage_kind_from_code(c: u8) -> Option<BlockageKind> {
+    Some(match c {
+        0 => BlockageKind::Placement,
+        1 => BlockageKind::PlacementSoft,
+        2 => BlockageKind::PlacementPartial,
+        3 => BlockageKind::Routing,
+        _ => return None,
+    })
+}
+
+/// The code of a region kind.
+#[must_use]
+pub(crate) fn region_kind_code(k: RegionKind) -> u8 {
+    match k {
+        RegionKind::Fence => 0,
+        RegionKind::Guide => 1,
+        RegionKind::Plain => 2,
+    }
+}
+
+/// The region kind with this code, if any.
+#[must_use]
+pub(crate) fn region_kind_from_code(c: u8) -> Option<RegionKind> {
+    Some(match c {
+        0 => RegionKind::Fence,
+        1 => RegionKind::Guide,
+        2 => RegionKind::Plain,
+        _ => return None,
+    })
+}
+
 /// The code of a constant net value: 0 none, 1 zero, 2 one.
 #[must_use]
 pub(crate) fn constant_code(c: Option<bool>) -> u8 {
@@ -496,12 +652,14 @@ pub(crate) fn design_sections<'a>(
     d: &'a Design,
     names: &'a Column<Arc<str>>,
 ) -> Result<Vec<RawSection<'a>>, CheckpointError> {
-    use ElemKind::{I32, I32x2, U8, U32, U32x2};
+    use ElemKind::{I32, I32x2, U8, U32, U32x2, U64};
     let id = |c: &[NameId]| mapped(c, |n| n.raw());
     let alive = |c: &[bool]| mapped(c, |b| u8::from(*b));
     let (modules, insts, nets, pins, rows) = (&d.modules, &d.insts, &d.nets, &d.pins, &d.rows);
     let (ports, buses) = (&d.ports, &d.buses);
     let (tracks, io_pins) = (&d.tracks, &d.io_pins);
+    let (blockages, regions, region_rects) = (&d.blockages, &d.regions, &d.region_rects);
+    let (groups, segs) = (&d.groups, &d.segs);
     let die = d.die;
     let die = RawSection {
         name: "design.die",
@@ -522,6 +680,20 @@ pub(crate) fn design_sections<'a>(
     let pt = |c: &[Point]| mapped(c, |q| [q.x, q.y]);
     let (offsets, bytes) = name_sections(names)?;
     Ok(vec![
+        col("blockages.alive", U8, &blockages.alive, alive),
+        col("blockages.kind", U8, &blockages.kind, |c| {
+            mapped(c, |k| blockage_kind_code(*k))
+        }),
+        col("blockages.layer", U32, &blockages.layer, le),
+        col("blockages.max_density", U64, &blockages.max_density, |c| {
+            mapped(c, |x| x.to_bits())
+        }),
+        col("blockages.rect_hi", I32x2, &blockages.rect, |c| {
+            mapped(c, |r| [r.hi.x, r.hi.y])
+        }),
+        col("blockages.rect_lo", I32x2, &blockages.rect, |c| {
+            mapped(c, |r| [r.lo.x, r.lo.y])
+        }),
         col("buses.alive", U8, &buses.alive, alive),
         col("buses.kind", U8, &buses.kind, |c| {
             mapped(c, |k| bus_kind_code(*k))
@@ -534,7 +706,11 @@ pub(crate) fn design_sections<'a>(
         col("buses.name", U32, &buses.name, id),
         die,
         top,
+        col("groups.alive", U8, &groups.alive, alive),
+        col("groups.name", U32, &groups.name, id),
+        col("groups.region", U32, &groups.region, le),
         col("insts.alive", U8, &insts.alive, alive),
+        col("insts.group", U32, &insts.group, le),
         col("insts.master", U32x2, &insts.master, |c| {
             mapped(c, |m| master(*m))
         }),
@@ -594,6 +770,21 @@ pub(crate) fn design_sections<'a>(
         }),
         col("ports.name", U32, &ports.name, id),
         col("ports.net", U32, &ports.net, le),
+        col("region_rects.alive", U8, &region_rects.alive, alive),
+        col("region_rects.rect_hi", I32x2, &region_rects.rect, |c| {
+            mapped(c, |r| [r.hi.x, r.hi.y])
+        }),
+        col("region_rects.rect_lo", I32x2, &region_rects.rect, |c| {
+            mapped(c, |r| [r.lo.x, r.lo.y])
+        }),
+        col("region_rects.region", U32, &region_rects.region, |c| {
+            mapped(c, |x| x.raw())
+        }),
+        col("regions.alive", U8, &regions.alive, alive),
+        col("regions.kind", U8, &regions.kind, |c| {
+            mapped(c, |k| region_kind_code(*k))
+        }),
+        col("regions.name", U32, &regions.name, id),
         col("rows.alive", U8, &rows.alive, alive),
         col("rows.count", U32, &rows.count, le),
         col("rows.name", U32, &rows.name, id),
@@ -603,6 +794,12 @@ pub(crate) fn design_sections<'a>(
         col("rows.origin", I32x2, &rows.origin, pt),
         col("rows.site", U32, &rows.site, id),
         col("rows.step", I32x2, &rows.step, pt),
+        col("segs.a", I32x2, &segs.a, pt),
+        col("segs.alive", U8, &segs.alive, alive),
+        col("segs.b", I32x2, &segs.b, pt),
+        col("segs.layer", U32, &segs.layer, |c| mapped(c, |x| x.raw())),
+        col("segs.net", U32, &segs.net, |c| mapped(c, |x| x.raw())),
+        col("segs.width", I32, &segs.width, le),
         col("tracks.alive", U8, &tracks.alive, alive),
         col("tracks.count", U32, &tracks.count, le),
         col("tracks.dir", U8, &tracks.dir, |c| {
@@ -909,6 +1106,7 @@ fn load_insts(r: &Reader, size: Sizes) -> Result<(InstTable, u32), CheckpointErr
         orient: load(r, "insts.orient", orient_from_code)?,
         status: load(r, "insts.status", status_from_code)?,
         last_pin: Column::new(),
+        group: load(r, "insts.group", Some::<u32>)?,
     };
     let len = table_len(&[
         ("insts.name", insts.name.len()),
@@ -919,6 +1117,7 @@ fn load_insts(r: &Reader, size: Sizes) -> Result<(InstTable, u32), CheckpointErr
         ("insts.y", insts.y.len()),
         ("insts.orient", insts.orient.len()),
         ("insts.status", insts.status.len()),
+        ("insts.group", insts.group.len()),
     ])?;
     Ok((insts, len))
 }
@@ -992,6 +1191,22 @@ fn point(v: [i32; 2]) -> Option<Point> {
     Some(Point { x: v[0], y: v[1] })
 }
 
+/// Reads a column of rectangles stored as two point sections: lower-left, then upper-right.
+fn load_rects(r: &Reader, lo: &str, hi: &str) -> Result<Column<Rect>, CheckpointError> {
+    let (los, his) = (load(r, lo, point)?, load(r, hi, point)?);
+    if los.len() != his.len() {
+        return Err(bad(hi, "has a different row count"));
+    }
+    let mut out = Column::new();
+    for i in 0..los.len() {
+        out.push(Rect {
+            lo: *los.get(i),
+            hi: *his.get(i),
+        });
+    }
+    Ok(out)
+}
+
 /// The die area, track patterns and I/O pins of a checkpoint.
 struct Floorplan {
     die: Option<Rect>,
@@ -1034,22 +1249,10 @@ fn load_floorplan(r: &Reader) -> Result<Floorplan, CheckpointError> {
         ("tracks.step", tracks.step.len()),
         ("tracks.alive", tracks.alive.len()),
     ])?;
-    let lo = load(r, "iopins.shape_lo", point)?;
-    let hi = load(r, "iopins.shape_hi", point)?;
-    let shape = lo.len().eq(&hi.len()).then(|| {
-        let mut out = Column::new();
-        for i in 0..lo.len() {
-            out.push(Rect {
-                lo: *lo.get(i),
-                hi: *hi.get(i),
-            });
-        }
-        out
-    });
     let io_pins = IoPinTable {
         port: load(r, "iopins.port", |v: u32| Some(PortId::new(v)))?,
         layer: load(r, "iopins.layer", Some::<u32>)?,
-        shape: shape.ok_or_else(|| bad("iopins.shape_hi", "has a different row count"))?,
+        shape: load_rects(r, "iopins.shape_lo", "iopins.shape_hi")?,
         at: load(r, "iopins.at", point)?,
         orient: load(r, "iopins.orient", orient_from_code)?,
         status: load(r, "iopins.status", status_from_code)?,
@@ -1058,7 +1261,7 @@ fn load_floorplan(r: &Reader) -> Result<Floorplan, CheckpointError> {
     table_len(&[
         ("iopins.port", io_pins.port.len()),
         ("iopins.layer", io_pins.layer.len()),
-        ("iopins.shape_lo", lo.len()),
+        ("iopins.shape_lo", io_pins.shape.len()),
         ("iopins.at", io_pins.at.len()),
         ("iopins.orient", io_pins.orient.len()),
         ("iopins.status", io_pins.status.len()),
@@ -1069,6 +1272,176 @@ fn load_floorplan(r: &Reader) -> Result<Floorplan, CheckpointError> {
         tracks,
         io_pins,
     })
+}
+
+/// The blockages, regions, groups and route segments of a checkpoint.
+struct Physical {
+    blockages: BlockageTable,
+    regions: RegionTable,
+    region_rects: RegionRectTable,
+    groups: GroupTable,
+    segs: SegTable,
+}
+
+/// Reads the blockage, region, group and segment sections. References to other tables are
+/// checked later, by [`check_physical_refs`], because dead rows may hold any reference.
+fn load_physical(r: &Reader, names: u32) -> Result<Physical, CheckpointError> {
+    let id = |section: &str| load(r, section, |v: u32| below(v, names).map(NameId::new));
+    let alive = |section: &str| load(r, section, flag);
+    let blockages = BlockageTable {
+        kind: load(r, "blockages.kind", blockage_kind_from_code)?,
+        rect: load_rects(r, "blockages.rect_lo", "blockages.rect_hi")?,
+        max_density: load(r, "blockages.max_density", |v: u64| Some(f64::from_bits(v)))?,
+        layer: load(r, "blockages.layer", Some::<u32>)?,
+        alive: alive("blockages.alive")?,
+    };
+    table_len(&[
+        ("blockages.kind", blockages.kind.len()),
+        ("blockages.rect_lo", blockages.rect.len()),
+        ("blockages.max_density", blockages.max_density.len()),
+        ("blockages.layer", blockages.layer.len()),
+        ("blockages.alive", blockages.alive.len()),
+    ])?;
+    let regions = RegionTable {
+        name: id("regions.name")?,
+        kind: load(r, "regions.kind", region_kind_from_code)?,
+        alive: alive("regions.alive")?,
+    };
+    table_len(&[
+        ("regions.name", regions.name.len()),
+        ("regions.kind", regions.kind.len()),
+        ("regions.alive", regions.alive.len()),
+    ])?;
+    let region_rects = RegionRectTable {
+        region: load(r, "region_rects.region", |v: u32| Some(RegionId::new(v)))?,
+        rect: load_rects(r, "region_rects.rect_lo", "region_rects.rect_hi")?,
+        alive: alive("region_rects.alive")?,
+    };
+    table_len(&[
+        ("region_rects.region", region_rects.region.len()),
+        ("region_rects.rect_lo", region_rects.rect.len()),
+        ("region_rects.alive", region_rects.alive.len()),
+    ])?;
+    let groups = GroupTable {
+        name: id("groups.name")?,
+        region: load(r, "groups.region", Some::<u32>)?,
+        alive: alive("groups.alive")?,
+    };
+    table_len(&[
+        ("groups.name", groups.name.len()),
+        ("groups.region", groups.region.len()),
+        ("groups.alive", groups.alive.len()),
+    ])?;
+    let segs = SegTable {
+        net: load(r, "segs.net", |v: u32| Some(NetId::new(v)))?,
+        layer: load(r, "segs.layer", |v: u32| Some(LayerId::new(v)))?,
+        a: load(r, "segs.a", point)?,
+        b: load(r, "segs.b", point)?,
+        width: load(r, "segs.width", Some::<i32>)?,
+        alive: alive("segs.alive")?,
+    };
+    table_len(&[
+        ("segs.net", segs.net.len()),
+        ("segs.layer", segs.layer.len()),
+        ("segs.a", segs.a.len()),
+        ("segs.b", segs.b.len()),
+        ("segs.width", segs.width.len()),
+        ("segs.alive", segs.alive.len()),
+    ])?;
+    Ok(Physical {
+        blockages,
+        regions,
+        region_rects,
+        groups,
+        segs,
+    })
+}
+
+/// Live rows must follow the rules the `Txn` calls enforce, and must refer to live rows.
+/// Dead rows are not checked.
+fn check_physical_refs(d: &Design) -> Result<(), CheckpointError> {
+    let t = &d.blockages;
+    for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
+        if !is_normalised(t.rect.get(i)) {
+            return Err(bad("blockages.rect", "is not a normalised rectangle"));
+        }
+        let density = *t.max_density.get(i);
+        let routing = *t.kind.get(i) == BlockageKind::Routing;
+        if *t.kind.get(i) == BlockageKind::PlacementPartial {
+            if !density.is_finite() {
+                return Err(bad("blockages.max_density", "is not a finite number"));
+            }
+            if !(0.0..=100.0).contains(&density) {
+                return Err(bad("blockages.max_density", "is outside 0 to 100"));
+            }
+        } else if density != 0.0 {
+            return Err(bad(
+                "blockages.max_density",
+                "is not 0 for a kind that has no density",
+            ));
+        }
+        match (routing, *t.layer.get(i) != NO_LAYER) {
+            (true, false) => {
+                return Err(bad("blockages.layer", "is missing for a routing blockage"));
+            }
+            (false, true) => {
+                return Err(bad("blockages.layer", "is set for a placement blockage"));
+            }
+            _ => {}
+        }
+    }
+    let t = &d.groups;
+    for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
+        if let Some(region) = t.region_of(GroupId::new(i)) {
+            check_region_ref(d, "groups.region", region)?;
+        }
+    }
+    let t = &d.region_rects;
+    for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
+        if !is_normalised(t.rect.get(i)) {
+            return Err(bad("region_rects.rect", "is not a normalised rectangle"));
+        }
+        check_region_ref(d, "region_rects.region", *t.region.get(i))?;
+    }
+    let t = &d.insts;
+    for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
+        if let Some(group) = t.group_of(InstId::new(i)) {
+            if group.raw() >= d.groups.len() {
+                return Err(bad("insts.group", "is out of range"));
+            }
+            if !d.groups.is_alive(group) {
+                return Err(bad("insts.group", "names a deleted group"));
+            }
+        }
+    }
+    let t = &d.segs;
+    for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
+        let net = *t.net.get(i);
+        if net.raw() >= d.nets.len() {
+            return Err(bad("segs.net", "is out of range"));
+        }
+        if !d.nets.is_alive(net) {
+            return Err(bad("segs.net", "names a deleted net"));
+        }
+        let (a, b) = (t.a.get(i), t.b.get(i));
+        if a.x != b.x && a.y != b.y {
+            return Err(bad("segs.b", "is not horizontal or vertical"));
+        }
+        if *t.width.get(i) < 1 {
+            return Err(bad("segs.width", "is below 1"));
+        }
+    }
+    Ok(())
+}
+
+fn check_region_ref(d: &Design, section: &str, region: RegionId) -> Result<(), CheckpointError> {
+    if region.raw() >= d.regions.len() {
+        return Err(bad(section, "is out of range"));
+    }
+    if !d.regions.is_alive(region) {
+        return Err(bad(section, "names a deleted region"));
+    }
+    Ok(())
 }
 
 /// A live I/O pin must sit on a live port of the top module. Dead rows are not checked.
@@ -1144,6 +1517,7 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
         ("rows.alive", rows.alive.len()),
     ])?;
     let floorplan = load_floorplan(r)?;
+    let physical = load_physical(r, nn)?;
 
     check_high_water(&[
         ("hwm.modules", ml, hwm.modules),
@@ -1155,6 +1529,15 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
         ("hwm.rows", rl, hwm.rows),
         ("hwm.tracks", floorplan.tracks.len(), hwm.tracks),
         ("hwm.iopins", floorplan.io_pins.len(), hwm.iopins),
+        ("hwm.blockages", physical.blockages.len(), hwm.blockages),
+        ("hwm.regions", physical.regions.len(), hwm.regions),
+        (
+            "hwm.region_rects",
+            physical.region_rects.len(),
+            hwm.region_rects,
+        ),
+        ("hwm.groups", physical.groups.len(), hwm.groups),
+        ("hwm.segs", physical.segs.len(), hwm.segs),
     ])?;
     let mut design = Design {
         generation: 0,
@@ -1170,9 +1553,15 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
         die: floorplan.die,
         tracks: floorplan.tracks,
         io_pins: floorplan.io_pins,
+        blockages: physical.blockages,
+        regions: physical.regions,
+        region_rects: physical.region_rects,
+        groups: physical.groups,
+        segs: physical.segs,
     };
     check_logic_refs(&design)?;
     check_io_pin_refs(&design)?;
+    check_physical_refs(&design)?;
     design.rebuild_pin_links();
     Ok(design)
 }
@@ -1219,7 +1608,7 @@ mod tests {
     #[test]
     fn sections_table_is_sorted() {
         assert!(SECTIONS.windows(2).all(|w| w[0].name < w[1].name));
-        assert_eq!(SECTIONS.len(), 57);
+        assert_eq!(SECTIONS.len(), 80);
     }
 
     #[test]

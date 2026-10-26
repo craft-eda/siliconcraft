@@ -2,12 +2,13 @@
 
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{
-    BusId, Epoch, InstId, IoPinId, LayerId, ModuleId, NetId, PinId, PortId, RowId, TrackId,
+    BlockageId, BusId, Epoch, GroupId, InstId, IoPinId, LayerId, ModuleId, NetId, PinId, PortId,
+    RegionId, RowId, SegId, TrackId,
 };
 
 use crate::column::Column;
 use crate::design::Design;
-use crate::tables::{BusKind, MasterRef, PlaceStatus, PortDir, TrackDir};
+use crate::tables::{BlockageKind, BusKind, MasterRef, PlaceStatus, PortDir, RegionKind, TrackDir};
 
 /// One successful [`Txn`](crate::Txn) call with its arguments and results.
 #[derive(Clone, Debug)]
@@ -230,6 +231,92 @@ pub enum Op {
         /// The I/O pin.
         pin: IoPinId,
     },
+    /// `add_blockage`.
+    AddBlockage {
+        /// What the blockage keeps out.
+        kind: BlockageKind,
+        /// The blocked rectangle.
+        rect: Rect,
+        /// The density limit in percent, 0.0 unless the kind is partial.
+        max_density: f64,
+        /// The layer of a routing blockage.
+        layer: Option<LayerId>,
+        /// The new blockage.
+        id: BlockageId,
+    },
+    /// `delete_blockage`.
+    DeleteBlockage {
+        /// The blockage.
+        blockage: BlockageId,
+    },
+    /// `add_region`.
+    AddRegion {
+        /// The name text.
+        name: String,
+        /// What the region is for.
+        kind: RegionKind,
+        /// The new region.
+        id: RegionId,
+    },
+    /// `add_region_rect`.
+    AddRegionRect {
+        /// The region.
+        region: RegionId,
+        /// The rectangle.
+        rect: Rect,
+    },
+    /// `delete_region`.
+    DeleteRegion {
+        /// The region. The call deleted its rectangles too.
+        region: RegionId,
+    },
+    /// `add_group`.
+    AddGroup {
+        /// The name text.
+        name: String,
+        /// The region the group is bound to.
+        region: Option<RegionId>,
+        /// The new group.
+        id: GroupId,
+    },
+    /// `set_inst_group`.
+    SetInstGroup {
+        /// The instance.
+        inst: InstId,
+        /// The group it is in now.
+        group: Option<GroupId>,
+        /// The group it was in before.
+        prev: Option<GroupId>,
+    },
+    /// `delete_group`.
+    DeleteGroup {
+        /// The group.
+        group: GroupId,
+        /// The instances that were in the group, which the call took out of it.
+        members: Vec<InstId>,
+    },
+    /// `add_seg`.
+    AddSeg {
+        /// The net.
+        net: NetId,
+        /// The layer.
+        layer: LayerId,
+        /// One end.
+        a: Point,
+        /// The other end.
+        b: Point,
+        /// The wire width.
+        width: Dbu,
+        /// The new segment.
+        id: SegId,
+    },
+    /// `delete_seg`.
+    DeleteSeg {
+        /// The segment.
+        seg: SegId,
+        /// The net it belonged to.
+        net: NetId,
+    },
     /// `replace_place_columns`.
     ReplacePlaceColumns {
         /// New x column.
@@ -252,7 +339,8 @@ pub struct Dirty {
     pub nets: Vec<NetId>,
     /// True when a bulk operation changed placement of any number of instances.
     pub all_placement: bool,
-    /// True when the die area, a row, a track pattern or an I/O pin changed.
+    /// True when the die area, a row, a track pattern, an I/O pin, a blockage or a region
+    /// changed.
     pub floorplan: bool,
 }
 
@@ -282,8 +370,11 @@ impl Group {
                 | Op::AddPort { .. }
                 | Op::AddBus { .. }
                 | Op::DeleteBus { .. }
-                | Op::SetTop { .. } => {}
-                Op::SetNetConstant { net, .. } => d.nets.push(*net),
+                | Op::SetTop { .. }
+                | Op::AddGroup { .. } => {}
+                Op::SetNetConstant { net, .. }
+                | Op::AddSeg { net, .. }
+                | Op::DeleteSeg { net, .. } => d.nets.push(*net),
                 Op::ConnectPort { net, prev, .. } => d.nets.extend(net.iter().chain(prev.iter())),
                 Op::DeletePort { net, io_pins, .. } => {
                     d.nets.extend(net);
@@ -297,10 +388,18 @@ impl Group {
                 | Op::AddIoPin { .. }
                 | Op::SetIoPinShape { .. }
                 | Op::PlaceIoPin { .. }
-                | Op::DeleteIoPin { .. } => d.floorplan = true,
+                | Op::DeleteIoPin { .. }
+                | Op::AddBlockage { .. }
+                | Op::DeleteBlockage { .. }
+                | Op::AddRegion { .. }
+                | Op::AddRegionRect { .. }
+                | Op::DeleteRegion { .. } => d.floorplan = true,
+                Op::DeleteGroup { members, .. } => d.insts.extend(members),
                 Op::AddInst { id, .. } => d.insts.push(*id),
                 Op::AddNet { id, .. } => d.nets.push(*id),
-                Op::AddPin { inst, .. } | Op::Place { inst, .. } => d.insts.push(*inst),
+                Op::AddPin { inst, .. }
+                | Op::Place { inst, .. }
+                | Op::SetInstGroup { inst, .. } => d.insts.push(*inst),
                 Op::Connect {
                     inst, net, prev, ..
                 } => {

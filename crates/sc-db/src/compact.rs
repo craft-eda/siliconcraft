@@ -1,7 +1,10 @@
 //! Compaction: drop tombstones and renumber the live rows.
 
 use sc_api::diag::ObjRef;
-use sc_core::id::{BusId, InstId, IoPinId, ModuleId, NetId, PinId, PortId, RowId, TrackId};
+use sc_core::id::{
+    BlockageId, BusId, GroupId, InstId, IoPinId, ModuleId, NetId, PinId, PortId, RegionId, RowId,
+    SegId, TrackId,
+};
 
 use crate::db::{Db, HighWater};
 use crate::design::Design;
@@ -29,6 +32,14 @@ pub struct Remap {
     pub tracks: Vec<Option<TrackId>>,
     /// New ID of each old I/O pin.
     pub io_pins: Vec<Option<IoPinId>>,
+    /// New ID of each old blockage.
+    pub blockages: Vec<Option<BlockageId>>,
+    /// New ID of each old region.
+    pub regions: Vec<Option<RegionId>>,
+    /// New ID of each old group.
+    pub groups: Vec<Option<GroupId>>,
+    /// New ID of each old route segment.
+    pub segs: Vec<Option<SegId>>,
 }
 
 /// Maps each live row to its rank among live rows.
@@ -80,6 +91,11 @@ impl Db {
             rows: new.rows.len(),
             tracks: new.tracks.len(),
             iopins: new.io_pins.len(),
+            blockages: new.blockages.len(),
+            regions: new.regions.len(),
+            region_rects: new.region_rects.len(),
+            groups: new.groups.len(),
+            segs: new.segs.len(),
         };
         self.install_compacted(new);
         Ok(remap)
@@ -132,6 +148,62 @@ fn compact_floorplan(
     Ok(())
 }
 
+/// Copies the live blockages, regions, region rectangles, groups and route segments of
+/// `old` to `new`. `gm` holds the ranks of groups and `nm` those of nets. The group of each
+/// instance is set while the instances are copied. Returns the ranks of blockages, regions
+/// and segments.
+fn compact_physical(
+    old: &Design,
+    new: &mut Design,
+    gm: &[Option<u32>],
+    nm: &[Option<u32>],
+) -> Result<[Vec<Option<u32>>; 3], DbError> {
+    let km = ranks(old.blockages.len(), |i| *old.blockages.alive.get(i));
+    let em = ranks(old.regions.len(), |i| *old.regions.alive.get(i));
+    let qm = ranks(old.region_rects.len(), |i| *old.region_rects.alive.get(i));
+    let sm = ranks(old.segs.len(), |i| *old.segs.alive.get(i));
+    for i in (0..old.blockages.len()).filter(|&i| km[i as usize].is_some()) {
+        let t = &old.blockages;
+        new.blockages.push(
+            *t.kind.get(i),
+            *t.rect.get(i),
+            *t.max_density.get(i),
+            t.layer_of(BlockageId::new(i)),
+        );
+    }
+    for i in (0..old.regions.len()).filter(|&i| em[i as usize].is_some()) {
+        new.regions
+            .push(*old.regions.name.get(i), *old.regions.kind.get(i));
+    }
+    for i in (0..old.region_rects.len()).filter(|&i| qm[i as usize].is_some()) {
+        let t = &old.region_rects;
+        let region = *t.region.get(i);
+        let region = live(&em, region.raw(), RegionId::new, ObjRef::Region(region))?;
+        new.region_rects.push(region, *t.rect.get(i));
+    }
+    for i in (0..old.groups.len()).filter(|&i| gm[i as usize].is_some()) {
+        let t = &old.groups;
+        let region = match t.region_of(GroupId::new(i)) {
+            Some(r) => Some(live(&em, r.raw(), RegionId::new, ObjRef::Region(r))?),
+            None => None,
+        };
+        new.groups.push(*t.name.get(i), region);
+    }
+    for i in (0..old.segs.len()).filter(|&i| sm[i as usize].is_some()) {
+        let t = &old.segs;
+        let net = *t.net.get(i);
+        new.segs.push(
+            live(nm, net.raw(), NetId::new, ObjRef::Net(net))?,
+            *t.layer.get(i),
+            *t.a.get(i),
+            *t.b.get(i),
+            *t.width.get(i),
+        );
+    }
+    Ok([km, em, sm])
+}
+
+#[allow(clippy::too_many_lines, reason = "one loop per table")]
 fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
     let mm = ranks(old.modules.len(), |i| *old.modules.alive.get(i));
     let im = ranks(old.insts.len(), |i| *old.insts.alive.get(i));
@@ -142,6 +214,7 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
     let rm = ranks(old.rows.len(), |i| *old.rows.alive.get(i));
     let tm = ranks(old.tracks.len(), |i| *old.tracks.alive.get(i));
     let xm = ranks(old.io_pins.len(), |i| *old.io_pins.alive.get(i));
+    let gm = ranks(old.groups.len(), |i| *old.groups.alive.get(i));
     let module = |old_id: ModuleId| live(&mm, old_id.raw(), ModuleId::new, ObjRef::Module(old_id));
 
     let mut new = Design {
@@ -171,6 +244,10 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
             *t.orient.get(i),
             *t.status.get(i),
         );
+        if let Some(g) = t.group_of(InstId::new(i)) {
+            let g = live(&gm, g.raw(), GroupId::new, ObjRef::Group(g))?;
+            new.insts.group.set(id.raw(), g.raw());
+        }
     }
     for i in (0..old.nets.len()).filter(|&i| nm[i as usize].is_some()) {
         let t = &old.nets;
@@ -220,6 +297,7 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
         );
     }
     compact_floorplan(old, &mut new, [&rm, &tm, &xm], &om)?;
+    let [km, em, sm] = compact_physical(old, &mut new, &gm, &nm)?;
     new.top = old.top.map(module).transpose()?;
     new.rebuild_pin_links();
     let remap = Remap {
@@ -232,6 +310,10 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
         rows: rm.iter().map(|r| r.map(RowId::new)).collect(),
         tracks: tm.iter().map(|r| r.map(TrackId::new)).collect(),
         io_pins: xm.iter().map(|r| r.map(IoPinId::new)).collect(),
+        blockages: km.iter().map(|r| r.map(BlockageId::new)).collect(),
+        regions: em.iter().map(|r| r.map(RegionId::new)).collect(),
+        groups: gm.iter().map(|r| r.map(GroupId::new)).collect(),
+        segs: sm.iter().map(|r| r.map(SegId::new)).collect(),
     };
     Ok((new, remap))
 }
@@ -457,6 +539,132 @@ mod tests {
         assert_eq!(d.io_pins_of(new_port), vec![pin]);
         let hwm = db.high_water();
         assert_eq!((hwm.rows, hwm.tracks, hwm.iopins), (1, 1, 1));
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one assertion per column")]
+    fn compact_remaps_physical_tables() {
+        use crate::tables::{BlockageKind, RegionKind};
+        use sc_core::geom::{Point, Rect};
+        use sc_core::id::{BlockageId, GroupId, LayerId, RegionId, SegId};
+        let pt = |x, y| Point { x, y };
+        let mut db = Db::new();
+        {
+            // A dropped transaction leaves a dead module and a dead net behind, so the
+            // module and net IDs shift.
+            let mut t = db.begin();
+            let m = t.add_module("junk");
+            t.add_net("j", m).unwrap();
+        }
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let n0 = t.add_net("n0", top).unwrap();
+        let n1 = t.add_net("n1", top).unwrap();
+        let ua = t.add_inst("ua", top, MasterRef::Module(top)).unwrap();
+        let ub = t.add_inst("ub", top, MasterRef::Module(top)).unwrap();
+        let uc = t.add_inst("uc", top, MasterRef::Module(top)).unwrap();
+        let box_a = Rect::new(pt(0, 0), pt(4, 5));
+        let box_b = Rect::new(pt(10, 10), pt(30, 20));
+        let b0 = t
+            .add_blockage(BlockageKind::Placement, box_a, 0.0, None)
+            .unwrap();
+        let b1 = t
+            .add_blockage(BlockageKind::PlacementPartial, box_b, 37.5, None)
+            .unwrap();
+        let b2 = t
+            .add_blockage(BlockageKind::Routing, box_a, 0.0, Some(LayerId::new(3)))
+            .unwrap();
+        t.delete_blockage(b0).unwrap();
+        // Region 0 and group 0 go away; region 1 with two rects and group 1 stay.
+        let r0 = t.add_region("gone", RegionKind::Guide);
+        t.add_region_rect(r0, box_a).unwrap();
+        let g0 = t.add_group("g_gone", Some(r0)).unwrap();
+        let r1 = t.add_region("fence", RegionKind::Fence);
+        t.add_region_rect(r1, box_a).unwrap();
+        t.add_region_rect(r1, box_b).unwrap();
+        let g1 = t.add_group("g_keep", Some(r1)).unwrap();
+        let g2 = t.add_group("g_plain", None).unwrap();
+        t.set_inst_group(ua, Some(g0)).unwrap();
+        t.set_inst_group(ub, Some(g1)).unwrap();
+        t.set_inst_group(uc, Some(g2)).unwrap();
+        t.delete_group(g0).unwrap();
+        t.delete_region(r0).unwrap();
+        let s0 = t
+            .add_seg(n0, LayerId::new(1), pt(0, 0), pt(0, 8), 2)
+            .unwrap();
+        let s1 = t
+            .add_seg(n1, LayerId::new(2), pt(3, 4), pt(9, 4), 5)
+            .unwrap();
+        t.delete_seg(s0).unwrap();
+        t.delete_inst(ua).unwrap();
+        let _ = t.commit("physical");
+        assert_eq!((b1.raw(), b2.raw(), r1.raw(), g1.raw()), (1, 2, 1, 1));
+        assert_eq!((s1.raw(), ub.raw(), n1.raw()), (1, 1, 2));
+        let remap = db.compact().unwrap();
+        assert_eq!(
+            remap.blockages,
+            vec![None, Some(BlockageId::new(0)), Some(BlockageId::new(1))]
+        );
+        assert_eq!(remap.regions, vec![None, Some(RegionId::new(0))]);
+        assert_eq!(
+            remap.groups,
+            vec![None, Some(GroupId::new(0)), Some(GroupId::new(1))]
+        );
+        assert_eq!(remap.segs, vec![None, Some(SegId::new(0))]);
+        let d = db.snapshot().design;
+        // Blockages.
+        assert_eq!(d.blockages.len(), 2);
+        assert_eq!(*d.blockages.kind.get(0), BlockageKind::PlacementPartial);
+        assert_eq!(*d.blockages.rect.get(0), box_b);
+        assert_eq!(*d.blockages.max_density.get(0), 37.5);
+        assert_eq!(d.blockages.layer_of(BlockageId::new(0)), None);
+        assert_eq!(*d.blockages.kind.get(1), BlockageKind::Routing);
+        assert_eq!(*d.blockages.rect.get(1), box_a);
+        assert_eq!(*d.blockages.max_density.get(1), 0.0);
+        assert_eq!(
+            d.blockages.layer_of(BlockageId::new(1)),
+            Some(LayerId::new(3))
+        );
+        assert!(d.blockages.alive.iter().all(|a| *a));
+        // Regions and their rects.
+        assert_eq!(d.regions.len(), 1);
+        assert_eq!(d.name(*d.regions.name.get(0)), "fence");
+        assert_eq!(*d.regions.kind.get(0), RegionKind::Fence);
+        assert_eq!(d.region_rects.len(), 2);
+        assert_eq!(*d.region_rects.region.get(0), RegionId::new(0));
+        assert_eq!(*d.region_rects.region.get(1), RegionId::new(0));
+        assert_eq!(*d.region_rects.rect.get(0), box_a);
+        assert_eq!(*d.region_rects.rect.get(1), box_b);
+        // Groups: the region reference is remapped, a plain group keeps none.
+        assert_eq!(d.groups.len(), 2);
+        assert_eq!(d.name(*d.groups.name.get(0)), "g_keep");
+        assert_eq!(d.groups.region_of(GroupId::new(0)), Some(RegionId::new(0)));
+        assert_eq!(d.name(*d.groups.name.get(1)), "g_plain");
+        assert_eq!(d.groups.region_of(GroupId::new(1)), None);
+        // Instances: ua is gone; ub and uc moved down by one.
+        assert_eq!(d.insts.len(), 2);
+        assert_eq!(d.insts.group_of(InstId::new(0)), Some(GroupId::new(0)));
+        assert_eq!(d.insts.group_of(InstId::new(1)), Some(GroupId::new(1)));
+        // Segments: the net reference is remapped.
+        assert_eq!(d.segs.len(), 1);
+        let new_net = remap.nets[n1.index()].unwrap();
+        assert_eq!(*d.segs.net.get(0), new_net);
+        assert_eq!(*d.segs.layer.get(0), LayerId::new(2));
+        assert_eq!(*d.segs.a.get(0), pt(3, 4));
+        assert_eq!(*d.segs.b.get(0), pt(9, 4));
+        assert_eq!(*d.segs.width.get(0), 5);
+        assert!(d.segs.alive.iter().all(|a| *a));
+        let hwm = db.high_water();
+        assert_eq!(
+            (
+                hwm.blockages,
+                hwm.regions,
+                hwm.region_rects,
+                hwm.groups,
+                hwm.segs
+            ),
+            (2, 1, 2, 2, 1)
+        );
     }
 
     #[test]
