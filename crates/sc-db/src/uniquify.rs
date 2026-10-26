@@ -16,7 +16,7 @@ use crate::txn::Txn;
 /// Instances of the modules reached from the top are taken in ascending ID order; the
 /// instances of a copy get higher IDs, so they come after those that exist. The first
 /// instance seen for a module keeps the original; every later instance gets a copy named
-/// `<name>_<k>`, with `k` the smallest integer from 1 that no live module uses. A copy has
+/// `<name>_<k>`, with `k` the smallest integer from 1 that no live module and no library cell uses. A copy has
 /// the ports, buses, nets, instances and pins of the original, with equal names. The
 /// result depends on nothing but the design.
 ///
