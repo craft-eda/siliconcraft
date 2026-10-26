@@ -8,6 +8,10 @@ The SDC reader has no Tcl interpreter. A scanner finds the commands, words and b
 
 A query is kept as one unresolved `Query`, also when a variable holds it: each use of the variable copies that one query, never the objects it names. `expr` reads numbers, `$name` numbers, unary and binary `+ - * /` and parentheses. Every intermediate and final value must be finite; `-0` is written `0`. The result is the shortest text that reads back as the same `f64`, with an exponent when that is shorter.
 
+Tcl that looks like the subset must not give a different value from Tcl. `/` on two integer words (digits only, no `.` and no exponent) whose quotient is not whole is `SDC0008`, because Tcl would truncate and a float result would be silent; `10.0/4` is the way to write it. A variable with a namespace (`$::x`, `$ns::x`, `${::x}`) is `SDC0002` (#141). The escapes `\x`, `\u`, `\U` and octal digits are `SDC0001`; `\n`, `\t`, `\r` and a backslash before another character are read.
+
+Unsupported commands follow one rule. A command whose skipping cannot make timing optimistic is ignored with a note (`SDC0003`): it does not change timing, or its gap only adds pessimism or leaves a check undone. A command the timing spec accepts and the reader cannot apply yet, where skipping can make results optimistic, is skipped with a warning (`SDC0015`) that names the tracking issue: `set_clock_transition` (#150), `set_propagated_clock` (#121), `set_ideal_network`, `set_ideal_latency` and `set_ideal_transition` (#130), `set_min_pulse_width` and `set_data_check` (#124). Any other gap that can make results optimistic is an error (`set_timing_derate`, `set_max_time_borrow`, Tcl control flow). In the construct table the warning rows are `Support::Warned`, and the coverage page counts them in their own column.
+
 Limits:
 
 - Brackets, braces, parentheses and unary signs nest at most 64 deep (`MAX_DEPTH`).
@@ -23,5 +27,6 @@ Limits:
 
 ## Revisit when
 
+- A command with a `Warned` row gets support: its row becomes `Supported`.
 - Issue #141 widens the grammar (`foreach`, `if`, filters, environment access, `source`): the budget and nesting limits then need a limit on loop work too.
 - Real constraint files need more than 64 MiB of variable text.

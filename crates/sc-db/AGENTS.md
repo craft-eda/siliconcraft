@@ -2,10 +2,10 @@
 
 ## Purpose
 
-Layer 1, see `xtask/layers.toml`; may use `sc-mmap`, its same-layer exception. Owns the design database: chunked copy-on-write columns, tables, transactions (`Txn`), snapshots, the undo journal, compaction, the checkpoint format (`checkpoint/`) and the compiled library model and `.sclib` format (`library/`).
+Layer 1, see `xtask/layers.toml`; may use `sc-mmap`, its same-layer exception. Owns the design database: chunked copy-on-write columns, tables, transactions (`Txn`), snapshots, the undo journal, compaction, the checkpoint format (`checkpoint/`) and the compiled library model and `.sclib` format (`library/`) and the constraint model (`constraints.rs`).
 
-- Codes use the prefixes `DB` and `SCL`, in `CODES` and `library::format::CODES`.
-- Design pages: `names-and-buses.md`, `instance-pin-lists.md`, `route-segments.md`, `library-sets.md`.
+- Codes use the prefixes `DB` and `SCL`, in `CODES` and `library::format::CODES`. `DB0014` is a constraint that breaks a rule (`DbError::BadConstraint`).
+- Design pages: `names-and-buses.md`, `instance-pin-lists.md`, `route-segments.md`, `library-sets.md`, `constraint-model.md`.
 
 ## Invariants
 
@@ -17,6 +17,8 @@ Layer 1, see `xtask/layers.toml`; may use `sc-mmap`, its same-layer exception. O
 - Compaction (`compact.rs`) carries and remaps every table. The `compact_remaps_*` tests cover them.
 - Table columns do not hold `Option<Id>`. An optional reference is a sentinel (`u32::MAX`, such as `NO_NET`, `NO_LAYER`).
 - Malformed checkpoint values are `DB0106`, naming the section.
+- `Txn::add_constraints` checks every command before it changes anything, sets `Constraint::file` itself, and stores `-0.0` as `0.0`. Constraint numbers are finite and spans do not end before they start, in the call and in the checkpoint reader.
+- The checkpoint section `constraints.bytes` starts with the `FORMAT` byte (`constraints.rs`), then postcard bytes that must be canonical. A change of the layout of an existing field or variant bumps `FORMAT`.
 
 ## Recurring mistakes
 
@@ -26,4 +28,5 @@ Layer 1, see `xtask/layers.toml`; may use `sc-mmap`, its same-layer exception. O
 - Loaders check range before liveness. Add a `crafted_*_rejected` test with a value that fails.
 - A failed load or command leaves the design untouched. Checks run before the first `Txn` call; on `Err` drop the transaction, never commit. Tests assert the epoch and undo, not only `content_eq`.
 - On `Txn::design()`, looking up a name interned in the open transaction can panic (#140). Use `Db::name`.
+- A new `Cmd` variant goes last, gets a row in `every_variant_golden_bytes` and updates the goldens in the same commit.
 - Fits and queries use `libm`, so they give the same bits on every host.
