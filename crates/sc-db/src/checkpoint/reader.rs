@@ -396,6 +396,8 @@ mod tests {
             insts: count,
             nets: 0,
             pins: 0,
+            ports: 0,
+            buses: 0,
         };
         Db::from_parts(design, col, hwm)
     }
@@ -687,7 +689,7 @@ mod tests {
         let mut d = bytes(&a);
         let hdr = Header::decode(&d).unwrap();
         let off = usize::try_from(hdr.manifest_offset).unwrap();
-        let at = off + 32 + 2 + "t".len() + 16 + 4;
+        let at = off + 32 + 2 + "t".len() + 24 + 4;
         d[at..at + 8].copy_from_slice(&(1u64 << 63).to_le_bytes());
         let hash = *blake3::hash(&d[off..]).as_bytes();
         d[32..64].copy_from_slice(&hash);
@@ -846,6 +848,115 @@ mod tests {
                 }
                 other => panic!("{what}: {other:?}"),
             }
+        }
+    }
+
+    /// Module `top` with nets `a[1]`, `a[0]`, `y`, ports on them, a bus, a constant net
+    /// and the top module set.
+    fn ports_db() -> Db {
+        use crate::tables::{BusKind, PortDir};
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let a1 = t.add_net_bit("a", Some(1), top).unwrap();
+        let a0 = t.add_net_bit("a", Some(0), top).unwrap();
+        let y = t.add_net("y", top).unwrap();
+        let p1 = t.add_port(top, "a", Some(1), PortDir::Input).unwrap();
+        let p0 = t.add_port(top, "a", Some(0), PortDir::Input).unwrap();
+        let py = t.add_port(top, "y", None, PortDir::Output).unwrap();
+        t.add_port(top, "z", None, PortDir::Inout).unwrap();
+        t.connect_port(p1, Some(a1)).unwrap();
+        t.connect_port(p0, Some(a0)).unwrap();
+        t.connect_port(py, Some(y)).unwrap();
+        t.add_bus(top, "a", 1, 0, BusKind::Port).unwrap();
+        t.add_bus(top, "w", 0, 3, BusKind::Net).unwrap();
+        let u = t.add_inst("u", top, MasterRef::Module(top)).unwrap();
+        t.add_pin_bit(u, "a", Some(1)).unwrap();
+        t.add_const_net(top, true).unwrap();
+        t.set_net_constant(y, Some(false)).unwrap();
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("logic");
+        db
+    }
+
+    #[test]
+    fn ports_round_trip_checkpoint() {
+        let db = ports_db();
+        let tmp = dir();
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
+        let (loaded, _) = read_owned(&written.file).unwrap();
+        let (a, b) = (db.snapshot().design, loaded.snapshot().design);
+        assert!(a.content_eq(&b));
+        assert_eq!(b.top, Some(sc_core::id::ModuleId::new(0)));
+        assert_eq!(b.ports.len(), 4);
+        assert_eq!(b.buses.len(), 2);
+        let bits: Vec<_> = (0..b.ports.len())
+            .map(|i| b.ports.bit_of(sc_core::id::PortId::new(i)))
+            .collect();
+        assert_eq!(bits, [Some(1), Some(0), None, None]);
+        assert_eq!(b.nets.bit_of(NetId::new(0)), Some(1));
+        assert_eq!(b.nets.constant_of(NetId::new(2)), Some(false));
+        assert_eq!(b.pins.bit_of(sc_core::id::PinId::new(0)), Some(1));
+        assert_eq!(loaded.high_water(), db.high_water());
+        assert_eq!(db.high_water().ports, 4);
+        assert_eq!(db.high_water().buses, 2);
+    }
+
+    #[test]
+    fn crafted_port_net_rejected() {
+        let db = ports_db();
+        let snap = db.snapshot();
+        let tmp = dir();
+        let base = || design_sections(&snap.design, db.names_column()).unwrap();
+        let set = |i: usize, v: Vec<u8>| -> Mutate {
+            Box::new(move |mut b: Vec<u8>| {
+                b[i..i + v.len()].copy_from_slice(&v);
+                b
+            })
+        };
+        let cases: Vec<(&str, Vec<RawSection<'_>>)> = vec![
+            // Out of range.
+            (
+                "ports.net",
+                mutated(base(), "ports.net", set(0, 99u32.to_le_bytes().to_vec())),
+            ),
+            // In range but dead.
+            ("ports.net", mutated(base(), "nets.alive", set(0, vec![0]))),
+            (
+                "ports.module",
+                mutated(base(), "ports.module", set(0, 7u32.to_le_bytes().to_vec())),
+            ),
+            ("ports.dir", mutated(base(), "ports.dir", set(0, vec![3]))),
+            (
+                "buses.module",
+                mutated(base(), "buses.module", set(0, 7u32.to_le_bytes().to_vec())),
+            ),
+            ("buses.kind", mutated(base(), "buses.kind", set(0, vec![2]))),
+            (
+                "nets.constant",
+                mutated(base(), "nets.constant", set(0, vec![3])),
+            ),
+            (
+                "design.top",
+                mutated(base(), "design.top", set(0, 9u32.to_le_bytes().to_vec())),
+            ),
+            (
+                "design.top",
+                mutated(base(), "modules.alive", set(0, vec![0])),
+            ),
+        ];
+        for (k, (want, secs)) in cases.into_iter().enumerate() {
+            let path = tmp.path().join(format!("c{k}.sccp"));
+            let written =
+                write_sections(&secs, hash(), "t", FactSet::new(), db.high_water(), &path).unwrap();
+            let err = read_owned(&written.file)
+                .err()
+                .unwrap_or_else(|| panic!("{k} loaded"));
+            assert!(
+                matches!(err, CheckpointError::Malformed { .. }),
+                "{k}: {err:?}"
+            );
+            assert_eq!(Diagnostic::from(err).code.as_str(), "DB0106", "{k} {want}");
         }
     }
 

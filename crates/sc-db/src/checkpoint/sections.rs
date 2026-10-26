@@ -4,14 +4,17 @@ use std::sync::Arc;
 
 use bytemuck::Pod;
 use sc_core::geom::{Orient, Point};
-use sc_core::id::{InstId, LibCellId, ModuleId, NameId, NetId};
+use sc_core::id::{InstId, LibCellId, ModuleId, NameId, NetId, PortId};
 
 use super::error::CheckpointError;
 use super::format::{CHUNK_ROWS, ElemKind};
 use super::reader::Reader;
 use crate::column::Column;
 use crate::design::Design;
-use crate::tables::{InstTable, MasterRef, ModuleTable, NetTable, PinTable, PlaceStatus, RowTable};
+use crate::tables::{
+    BusKind, BusTable, InstTable, MasterRef, ModuleTable, NetTable, PinTable, PlaceStatus, PortDir,
+    PortTable, RowTable,
+};
 
 /// One section of the format, for the generated documentation.
 #[derive(Copy, Clone, Debug)]
@@ -30,6 +33,41 @@ const fn sd(name: &'static str, kind: ElemKind, doc: &'static str) -> SectionDoc
 
 /// Every section, sorted by name.
 pub const SECTIONS: &[SectionDoc] = &[
+    sd(
+        "buses.alive",
+        ElemKind::U8,
+        "Tells live bus declarations from deleted rows.",
+    ),
+    sd(
+        "buses.kind",
+        ElemKind::U8,
+        "What the vector is: 0 port, 1 net.",
+    ),
+    sd(
+        "buses.lsb",
+        ElemKind::I32,
+        "The index of the vector that is written last, so a writer repeats [3:0] versus [0:3].",
+    ),
+    sd(
+        "buses.module",
+        ElemKind::U32,
+        "The module that declares each vector.",
+    ),
+    sd(
+        "buses.msb",
+        ElemKind::I32,
+        "The index of the vector that is written first.",
+    ),
+    sd(
+        "buses.name",
+        ElemKind::U32,
+        "The name of each vector, as a name ID.",
+    ),
+    sd(
+        "design.top",
+        ElemKind::U32,
+        "One row: the top module of the netlist, or 4294967295 for none.",
+    ),
     sd(
         "insts.alive",
         ElemKind::U8,
@@ -88,6 +126,16 @@ pub const SECTIONS: &[SectionDoc] = &[
         "Tells live nets from deleted rows.",
     ),
     sd(
+        "nets.bit",
+        ElemKind::I32,
+        "The bit index of a net that is one bit of a bus, or -2147483648 for a scalar net.",
+    ),
+    sd(
+        "nets.constant",
+        ElemKind::U8,
+        "The logic value a net is tied to: 0 none, 1 zero, 2 one.",
+    ),
+    sd(
         "nets.name",
         ElemKind::U32,
         "The name of each net, as a name ID.",
@@ -103,6 +151,11 @@ pub const SECTIONS: &[SectionDoc] = &[
         "Tells live pins from deleted rows.",
     ),
     sd(
+        "pins.bit",
+        ElemKind::I32,
+        "The bit of the vector port of a module master that a pin is on, or -2147483648 for none.",
+    ),
+    sd(
         "pins.inst",
         ElemKind::U32,
         "The instance that owns each pin.",
@@ -116,6 +169,36 @@ pub const SECTIONS: &[SectionDoc] = &[
         "pins.port",
         ElemKind::U32,
         "The port name of each pin, as a name ID.",
+    ),
+    sd(
+        "ports.alive",
+        ElemKind::U8,
+        "Tells live ports from deleted rows.",
+    ),
+    sd(
+        "ports.bit",
+        ElemKind::I32,
+        "The bit of a port that is one bit of a vector, or -2147483648 for a scalar port.",
+    ),
+    sd(
+        "ports.dir",
+        ElemKind::U8,
+        "The direction of each port: 0 input, 1 output, 2 inout.",
+    ),
+    sd(
+        "ports.module",
+        ElemKind::U32,
+        "The module that owns each port. Ports of one module in row order are the positional connection order.",
+    ),
+    sd(
+        "ports.name",
+        ElemKind::U32,
+        "The name of each port, as a name ID.",
+    ),
+    sd(
+        "ports.net",
+        ElemKind::U32,
+        "The net inside the module that each port connects to, or 4294967295 for none.",
     ),
     sd(
         "rows.count",
@@ -196,6 +279,56 @@ pub(crate) fn status_from_code(c: u8) -> Option<PlaceStatus> {
     })
 }
 
+/// The code of a port direction.
+#[must_use]
+pub(crate) fn dir_code(d: PortDir) -> u8 {
+    match d {
+        PortDir::Input => 0,
+        PortDir::Output => 1,
+        PortDir::Inout => 2,
+    }
+}
+
+/// The port direction with this code, if any.
+#[must_use]
+pub(crate) fn dir_from_code(c: u8) -> Option<PortDir> {
+    Some(match c {
+        0 => PortDir::Input,
+        1 => PortDir::Output,
+        2 => PortDir::Inout,
+        _ => return None,
+    })
+}
+
+/// The code of a bus kind.
+#[must_use]
+pub(crate) fn bus_kind_code(k: BusKind) -> u8 {
+    match k {
+        BusKind::Port => 0,
+        BusKind::Net => 1,
+    }
+}
+
+/// The bus kind with this code, if any.
+#[must_use]
+pub(crate) fn bus_kind_from_code(c: u8) -> Option<BusKind> {
+    Some(match c {
+        0 => BusKind::Port,
+        1 => BusKind::Net,
+        _ => return None,
+    })
+}
+
+/// The code of a constant net value: 0 none, 1 zero, 2 one.
+#[must_use]
+pub(crate) fn constant_code(c: Option<bool>) -> u8 {
+    match c {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    }
+}
+
 /// A section as the writer sees it: chunks of little-endian bytes made on demand.
 pub(crate) struct RawSection<'a> {
     pub name: &'static str,
@@ -254,9 +387,28 @@ pub(crate) fn design_sections<'a>(
     let id = |c: &[NameId]| mapped(c, |n| n.raw());
     let alive = |c: &[bool]| mapped(c, |b| u8::from(*b));
     let (modules, insts, nets, pins, rows) = (&d.modules, &d.insts, &d.nets, &d.pins, &d.rows);
+    let (ports, buses) = (&d.ports, &d.buses);
+    let top = d.top.map_or(u32::MAX, ModuleId::raw);
+    let top = RawSection {
+        name: "design.top",
+        kind: U32,
+        rows: 1,
+        chunk: Box::new(move |i| if i == 0 { le(&[top]) } else { Vec::new() }),
+    };
     let pt = |c: &[Point]| mapped(c, |q| [q.x, q.y]);
     let (offsets, bytes) = name_sections(names)?;
     Ok(vec![
+        col("buses.alive", U8, &buses.alive, alive),
+        col("buses.kind", U8, &buses.kind, |c| {
+            mapped(c, |k| bus_kind_code(*k))
+        }),
+        col("buses.lsb", I32, &buses.lsb, le),
+        col("buses.module", U32, &buses.module, |c| {
+            mapped(c, |x| x.raw())
+        }),
+        col("buses.msb", I32, &buses.msb, le),
+        col("buses.name", U32, &buses.name, id),
+        top,
         col("insts.alive", U8, &insts.alive, alive),
         col("insts.master", U32x2, &insts.master, |c| {
             mapped(c, |m| master(*m))
@@ -278,14 +430,27 @@ pub(crate) fn design_sections<'a>(
         bytes,
         offsets,
         col("nets.alive", U8, &nets.alive, alive),
+        col("nets.bit", I32, &nets.bit, le),
+        col("nets.constant", U8, &nets.constant, |c| {
+            mapped(c, |v| constant_code(*v))
+        }),
         col("nets.name", U32, &nets.name, id),
         col("nets.parent", U32, &nets.parent, |c| mapped(c, |x| x.raw())),
         col("pins.alive", U8, &pins.alive, alive),
+        col("pins.bit", I32, &pins.bit, le),
         col("pins.inst", U32, &pins.inst, |c| mapped(c, |x| x.raw())),
         col("pins.net", U32, &pins.net, |c| {
             mapped(c, |x| x.map_or(u32::MAX, NetId::raw))
         }),
         col("pins.port", U32, &pins.port, id),
+        col("ports.alive", U8, &ports.alive, alive),
+        col("ports.bit", I32, &ports.bit, le),
+        col("ports.dir", U8, &ports.dir, |c| mapped(c, |d| dir_code(*d))),
+        col("ports.module", U32, &ports.module, |c| {
+            mapped(c, |x| x.raw())
+        }),
+        col("ports.name", U32, &ports.name, id),
+        col("ports.net", U32, &ports.net, le),
         col("rows.count", U32, &rows.count, le),
         col("rows.orient", U8, &rows.orient, |c| {
             mapped(c, |o| orient_code(*o))
@@ -489,9 +654,84 @@ fn check_high_water(marks: &[(&str, u32, u32)]) -> Result<(), CheckpointError> {
     Ok(())
 }
 
+/// Row counts used to range-check references.
+#[derive(Copy, Clone)]
+struct Sizes {
+    names: u32,
+    modules: u32,
+    nets: u32,
+}
+
+/// The ports, buses and top module of a checkpoint.
+struct Logic {
+    ports: PortTable,
+    buses: BusTable,
+    top: Option<ModuleId>,
+}
+
+/// Reads the port, bus and top sections.
+fn load_logic(r: &Reader, size: Sizes) -> Result<Logic, CheckpointError> {
+    let Sizes {
+        names: nn,
+        modules: ml,
+        nets: nl,
+    } = size;
+    let id = |section: &str| load(r, section, |v: u32| below(v, nn).map(NameId::new));
+    let alive = |section: &str| load(r, section, flag);
+    let module = |section: &str| load(r, section, |v: u32| below(v, ml).map(ModuleId::new));
+    let ports = PortTable {
+        module: module("ports.module")?,
+        name: id("ports.name")?,
+        bit: load(r, "ports.bit", Some::<i32>)?,
+        dir: load(r, "ports.dir", dir_from_code)?,
+        net: load(r, "ports.net", |v: u32| match v {
+            u32::MAX => Some(v),
+            v => below(v, nl),
+        })?,
+        alive: alive("ports.alive")?,
+    };
+    table_len(&[
+        ("ports.module", ports.module.len()),
+        ("ports.name", ports.name.len()),
+        ("ports.bit", ports.bit.len()),
+        ("ports.dir", ports.dir.len()),
+        ("ports.net", ports.net.len()),
+        ("ports.alive", ports.alive.len()),
+    ])?;
+    let buses = BusTable {
+        module: module("buses.module")?,
+        name: id("buses.name")?,
+        msb: load(r, "buses.msb", Some::<i32>)?,
+        lsb: load(r, "buses.lsb", Some::<i32>)?,
+        kind: load(r, "buses.kind", bus_kind_from_code)?,
+        alive: alive("buses.alive")?,
+    };
+    table_len(&[
+        ("buses.module", buses.module.len()),
+        ("buses.name", buses.name.len()),
+        ("buses.msb", buses.msb.len()),
+        ("buses.lsb", buses.lsb.len()),
+        ("buses.kind", buses.kind.len()),
+        ("buses.alive", buses.alive.len()),
+    ])?;
+    let top = load(r, "design.top", |v: u32| match v {
+        u32::MAX => Some(None),
+        v => below(v, ml).map(|m| Some(ModuleId::new(m))),
+    })?;
+    if top.len() != 1 {
+        return Err(bad("design.top", "does not have exactly one row"));
+    }
+    Ok(Logic {
+        ports,
+        buses,
+        top: *top.get(0),
+    })
+}
+
 /// Builds the design from a checkpoint, checking every value and every reference.
 ///
 /// `generation` is 0. The derived pin-list columns are rebuilt.
+#[allow(clippy::too_many_lines, reason = "one block per table")]
 pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
     check_sections(r)?;
     let names = load_names(r)?;
@@ -540,11 +780,20 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
         name: id("nets.name")?,
         parent: module("nets.parent")?,
         alive: alive("nets.alive")?,
+        bit: load(r, "nets.bit", Some::<i32>)?,
+        constant: load(r, "nets.constant", |v: u8| match v {
+            0 => Some(None),
+            1 => Some(Some(false)),
+            2 => Some(Some(true)),
+            _ => None,
+        })?,
     };
     let nl = table_len(&[
         ("nets.name", nets.name.len()),
         ("nets.parent", nets.parent.len()),
         ("nets.alive", nets.alive.len()),
+        ("nets.bit", nets.bit.len()),
+        ("nets.constant", nets.constant.len()),
     ])?;
 
     let pins = PinTable {
@@ -556,13 +805,24 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
         })?,
         alive: alive("pins.alive")?,
         prev_in_inst: Column::new(),
+        bit: load(r, "pins.bit", Some::<i32>)?,
     };
     let pl = table_len(&[
         ("pins.inst", pins.inst.len()),
         ("pins.port", pins.port.len()),
         ("pins.net", pins.net.len()),
         ("pins.alive", pins.alive.len()),
+        ("pins.bit", pins.bit.len()),
     ])?;
+
+    let logic = load_logic(
+        r,
+        Sizes {
+            names: nn,
+            modules: ml,
+            nets: nl,
+        },
+    )?;
 
     let point = |v: [i32; 2]| Some(Point { x: v[0], y: v[1] });
     let rows = RowTable {
@@ -585,6 +845,8 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
         ("hwm.insts", il, hwm.insts),
         ("hwm.nets", nl, hwm.nets),
         ("hwm.pins", pl, hwm.pins),
+        ("hwm.ports", logic.ports.len(), hwm.ports),
+        ("hwm.buses", logic.buses.len(), hwm.buses),
     ])?;
     let mut design = Design {
         generation: 0,
@@ -594,9 +856,43 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
         nets,
         pins,
         rows,
+        ports: logic.ports,
+        buses: logic.buses,
+        top: logic.top,
     };
+    check_logic_refs(&design)?;
     design.rebuild_pin_links();
     Ok(design)
+}
+
+/// A live port or bus must belong to a live module, and a live port must connect to a live
+/// net of its own module. The top module must be live. Range checks are done while loading.
+fn check_logic_refs(d: &Design) -> Result<(), CheckpointError> {
+    for i in (0..d.ports.len()).filter(|&i| *d.ports.alive.get(i)) {
+        let module = *d.ports.module.get(i);
+        if !d.modules.is_alive(module) {
+            return Err(bad("ports.module", "names a deleted module"));
+        }
+        if let Some(net) = d.ports.net_of(PortId::new(i)) {
+            if !d.nets.is_alive(net) {
+                return Err(bad("ports.net", "names a deleted net"));
+            }
+            if *d.nets.parent.get(net.raw()) != module {
+                return Err(bad("ports.net", "names a net of another module"));
+            }
+        }
+    }
+    for i in (0..d.buses.len()).filter(|&i| *d.buses.alive.get(i)) {
+        if !d.modules.is_alive(*d.buses.module.get(i)) {
+            return Err(bad("buses.module", "names a deleted module"));
+        }
+    }
+    if let Some(top) = d.top
+        && !d.modules.is_alive(top)
+    {
+        return Err(bad("design.top", "names a deleted module"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -611,7 +907,7 @@ mod tests {
     #[test]
     fn sections_table_is_sorted() {
         assert!(SECTIONS.windows(2).all(|w| w[0].name < w[1].name));
-        assert_eq!(SECTIONS.len(), 24);
+        assert_eq!(SECTIONS.len(), 40);
     }
 
     #[test]

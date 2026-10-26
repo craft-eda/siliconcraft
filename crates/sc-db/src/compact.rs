@@ -1,7 +1,7 @@
 //! Compaction: drop tombstones and renumber the live rows.
 
 use sc_api::diag::ObjRef;
-use sc_core::id::{InstId, ModuleId, NetId, PinId};
+use sc_core::id::{BusId, InstId, ModuleId, NetId, PinId, PortId};
 
 use crate::db::{Db, HighWater};
 use crate::design::Design;
@@ -19,6 +19,10 @@ pub struct Remap {
     pub nets: Vec<Option<NetId>>,
     /// New ID of each old pin.
     pub pins: Vec<Option<PinId>>,
+    /// New ID of each old port.
+    pub ports: Vec<Option<PortId>>,
+    /// New ID of each old bus.
+    pub buses: Vec<Option<BusId>>,
 }
 
 /// Maps each live row to its rank among live rows.
@@ -65,6 +69,8 @@ impl Db {
             insts: new.insts.len(),
             nets: new.nets.len(),
             pins: new.pins.len(),
+            ports: new.ports.len(),
+            buses: new.buses.len(),
         };
         self.install_compacted(new);
         Ok(remap)
@@ -76,6 +82,8 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
     let im = ranks(old.insts.len(), |i| *old.insts.alive.get(i));
     let nm = ranks(old.nets.len(), |i| *old.nets.alive.get(i));
     let pm = ranks(old.pins.len(), |i| *old.pins.alive.get(i));
+    let om = ranks(old.ports.len(), |i| *old.ports.alive.get(i));
+    let bm = ranks(old.buses.len(), |i| *old.buses.alive.get(i));
     let module = |old_id: ModuleId| live(&mm, old_id.raw(), ModuleId::new, ObjRef::Module(old_id));
 
     let mut new = Design {
@@ -107,8 +115,13 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
         );
     }
     for i in (0..old.nets.len()).filter(|&i| nm[i as usize].is_some()) {
-        new.nets
-            .push(*old.nets.name.get(i), module(*old.nets.parent.get(i))?);
+        let t = &old.nets;
+        let id = new.nets.push_bit(
+            *t.name.get(i),
+            t.bit_of(NetId::new(i)),
+            module(*t.parent.get(i))?,
+        );
+        new.nets.constant.set(id.raw(), *t.constant.get(i));
     }
     for i in (0..old.pins.len()).filter(|&i| pm[i as usize].is_some()) {
         let t = &old.pins;
@@ -117,18 +130,46 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
             Some(n) => Some(live(&nm, n.raw(), NetId::new, ObjRef::Net(n))?),
             None => None,
         };
-        new.pins.push(
+        new.pins.push_bit(
             live(&im, inst.raw(), InstId::new, ObjRef::Inst(inst))?,
             *t.port.get(i),
+            t.bit_of(PinId::new(i)),
             net,
         );
     }
+    for i in (0..old.ports.len()).filter(|&i| om[i as usize].is_some()) {
+        let t = &old.ports;
+        let net = match t.net_of(PortId::new(i)) {
+            Some(n) => Some(live(&nm, n.raw(), NetId::new, ObjRef::Net(n))?),
+            None => None,
+        };
+        new.ports.push(
+            module(*t.module.get(i))?,
+            *t.name.get(i),
+            t.bit_of(PortId::new(i)),
+            *t.dir.get(i),
+            net,
+        );
+    }
+    for i in (0..old.buses.len()).filter(|&i| bm[i as usize].is_some()) {
+        let t = &old.buses;
+        new.buses.push(
+            module(*t.module.get(i))?,
+            *t.name.get(i),
+            *t.msb.get(i),
+            *t.lsb.get(i),
+            *t.kind.get(i),
+        );
+    }
+    new.top = old.top.map(module).transpose()?;
     new.rebuild_pin_links();
     let remap = Remap {
         modules: mm.iter().map(|r| r.map(ModuleId::new)).collect(),
         insts: im.iter().map(|r| r.map(InstId::new)).collect(),
         nets: nm.iter().map(|r| r.map(NetId::new)).collect(),
         pins: pm.iter().map(|r| r.map(PinId::new)).collect(),
+        ports: om.iter().map(|r| r.map(PortId::new)).collect(),
+        buses: bm.iter().map(|r| r.map(BusId::new)).collect(),
     };
     Ok((new, remap))
 }
@@ -136,7 +177,7 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
 #[cfg(test)]
 mod tests {
     use sc_api::diag::ObjRef;
-    use sc_core::id::{InstId, ModuleId, NetId, PinId};
+    use sc_core::id::{BusId, InstId, ModuleId, NetId, PinId, PortId};
     use sc_core::names::NameLookup;
 
     use crate::db::Db;
@@ -231,6 +272,59 @@ mod tests {
         let top = sc_core::id::ModuleId::new(0);
         let i = t.add_inst("d", top, MasterRef::Module(top)).unwrap();
         assert_eq!(i, InstId::new(2));
+    }
+
+    #[test]
+    fn compact_remaps_ports() {
+        use crate::tables::{BusKind, PortDir};
+        let mut db = Db::new();
+        {
+            // A dropped transaction leaves a dead module and a dead net behind.
+            let mut t = db.begin();
+            let m = t.add_module("junk");
+            t.add_net("j", m).unwrap();
+        }
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let _ = t.add_net("a", top).unwrap();
+        let n1 = t.add_net("b", top).unwrap();
+        let pa = t.add_port(top, "a", None, PortDir::Input).unwrap();
+        let pb = t.add_port(top, "b", Some(0), PortDir::Output).unwrap();
+        t.connect_port(pb, Some(n1)).unwrap();
+        t.delete_port(pa).unwrap();
+        let bus = t.add_bus(top, "b", 0, 0, BusKind::Port).unwrap();
+        t.add_const_net(top, false).unwrap();
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("logic");
+        assert_eq!(
+            (top, n1, pb),
+            (ModuleId::new(1), NetId::new(2), PortId::new(1))
+        );
+        let remap = db.compact().unwrap();
+        let d = db.snapshot().design;
+        let new_top = remap.modules[top.index()].unwrap();
+        let new_net = remap.nets[n1.index()].unwrap();
+        assert_eq!(new_top, ModuleId::new(0));
+        assert_eq!(remap.ports, vec![None, Some(PortId::new(0))]);
+        assert_eq!(remap.buses, vec![Some(BusId::new(0))]);
+        assert_eq!(bus, BusId::new(0));
+        assert_eq!(d.ports.len(), 1);
+        assert_eq!(*d.ports.module.get(0), new_top);
+        assert_eq!(d.ports.net_of(PortId::new(0)), Some(new_net));
+        assert_eq!(d.ports.bit_of(PortId::new(0)), Some(0));
+        assert_eq!(*d.buses.module.get(0), new_top);
+        assert_eq!(d.top, Some(new_top));
+        // The constant net moved and kept its value.
+        let zero = d
+            .nets
+            .constant
+            .iter()
+            .position(|c| *c == Some(false))
+            .unwrap();
+        let zero = u32::try_from(zero).unwrap();
+        assert_eq!(d.name(*d.nets.name.get(zero)), "<const0>");
+        let hwm = db.high_water();
+        assert_eq!((hwm.ports, hwm.buses), (1, 1));
     }
 
     #[test]

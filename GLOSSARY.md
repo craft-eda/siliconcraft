@@ -16,12 +16,14 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Bit IR | The bit-level generic logic representation: AIG/XAG logic plus generic sequential elements (flop, latch, clock gate). | `synth::bit` |
 | Build id | The tool version: the crate version plus the git commit and a dirty flag, or `+unknown` when the commit is not known. `cargo xtask` passes the commit and flag to the cargo builds it runs. | `app::BuildId` |
 | Building block | A kernel function whose result does not depend on the thread count. Engines use only these for parallel work. | `kernel::try_map`, `kernel::tree_reduce` |
+| Bus | A vector of nets or ports with a declared range such as `[3:0]`. Each bit is a separate net or port with a bit index. The range is a `BusTable` row, so a writer repeats `[3:0]` versus `[0:3]`. | `db::BusTable` |
 | Cell family | Library cells with the same logic function and pin map that differ in drive strength or threshold voltage. Sizing moves a cell within its family. Cells that can swap in place without moving also share a footprint class. | `db::library::Family` |
 | Checkpoint | A canonical, hashed, versioned serialisation of the design database at one epoch. | `db::checkpoint` |
 | Checkpoint hash | The input hash of a checkpoint over its input checkpoint hash, the schema version, the step's command and step path, and the step key: the resolved semantic knobs in the namespaces the command declares, `run.seed`, `diag.*`, params, hooks and digests of declared input files. Not the tool version. | `db::checkpoint::CheckpointHash` |
 | Chunk | A fixed-size column block of 64 Ki rows, shared between snapshots behind `Arc`. Chunks are internal to columns. A checkpoint stores and hashes each chunk separately. | `db::Column` |
 | Command | A registered operation with typed parameters and output. It is either a query (read-only) or a mutation (one journal group). | `api::Command` |
 | Compiled library | The immutable binary library produced by `sc lib build` from Liberty and LEF. It has two hashes. The input hash is the build cache key: it covers the input files, the build knobs and the tool build id. The body digest is the identity of the library, used by designs and checkpoint hashes: it is the blake3 of the body, so identical output keeps its identity across tool builds. The format version is 1; the format is not yet stable. File extension `.sclib`. | `db::library` |
+| Constant net | A net tied to logic 0 or 1, either the shared net `<const0>` or `<const1>` of a module or a named net that an assignment ties. | `db::NetTable::constant` |
 | `config.local` | The non-semantic knob values of a run. Not hashed. | |
 | `config.lock` | The semantic knob values of a run, the per-step knobs, hashes and input digests, and the identity. Not stored in checkpoints; each step's checkpoint hash covers its own part. | |
 | Context | The state a command runs with: the database plus an environment of resolved knobs, job, step path, seed and event buffer. | `kernel::Ctx` |
@@ -58,6 +60,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Metric | A named numeric value recorded per step or per iteration in `metrics.parquet`. | `api::event::Metric` |
 | Non-semantic knob | A knob that cannot change results (threads, budgets, UI, tracing). Stored in `config.local`, never hashed. | |
 | Ordered commit | Proposals made in parallel and applied in (priority, ID) order; on conflict the lowest key wins and the losers retry in the next round. | `kernel::commit_round` |
+| Port | A connection point of a module, with a name, an optional bit index, a direction and the net inside the module. Ports of a module in ascending ID order are the positional connection order. | `db::PortTable` |
 | Provenance | Where a knob default comes from: `literature:<citation>`, `measured:<benchmark>` or `proposed`. | `api::knob::Provenance` |
 | Registry | The single table of all commands (interface in `api`, the table in `app`), from which the CLI, Python bindings, RPC/MCP tools, GUI menus and docs are generated. | `app::Registry` |
 | Resident view | A view kept in device memory across iterations and updated from dirty sets. | `kernel::Resident` |
@@ -76,6 +79,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Synthetic library | A library made from a Bookshelf input: geometry only, unit delays. | `db::library` |
 | Task key | The stable key of a parallel work item, used for ordering and random streams. | `api::event::TaskKey` (re-exported as `kernel::TaskKey`) |
 | Tombstone | The marker left in a table row when an object is deleted. IDs are never reused. | |
+| Top module | The module a netlist is rooted at, set once per design. | `db::Design::top` |
 | Transaction (Txn) | The writer's pending set of changes. Committing it publishes a new epoch and one journal group. | `db::Txn` |
 | View | An immutable struct-of-arrays export of a snapshot, cut to what one kernel needs. | `kernel::View` |
 | Word IR | The word-level generic representation: arithmetic, comparison, shift, mux and memory operators plus generic sequential elements. | `synth::word` |

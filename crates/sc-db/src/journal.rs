@@ -1,11 +1,11 @@
 //! The journal: operations of committed transactions, grouped for undo and redo.
 
 use sc_core::geom::{Dbu, Orient, Point};
-use sc_core::id::{Epoch, InstId, ModuleId, NetId, PinId};
+use sc_core::id::{BusId, Epoch, InstId, ModuleId, NetId, PinId, PortId};
 
 use crate::column::Column;
 use crate::design::Design;
-use crate::tables::{MasterRef, PlaceStatus};
+use crate::tables::{BusKind, MasterRef, PlaceStatus, PortDir};
 
 /// One successful [`Txn`](crate::Txn) call with its arguments and results.
 #[derive(Clone, Debug)]
@@ -28,21 +28,26 @@ pub enum Op {
         /// The new instance.
         id: InstId,
     },
-    /// `add_net`.
+    /// `add_net` and `add_net_bit`. `add_const_net` logs it, then `SetNetConstant`, when it
+    /// makes the net.
     AddNet {
         /// The name text.
         name: String,
+        /// The bit index, or `None` for a scalar.
+        bit: Option<i32>,
         /// The parent module.
         parent: ModuleId,
         /// The new net.
         id: NetId,
     },
-    /// `add_pin`.
+    /// `add_pin` and `add_pin_bit`.
     AddPin {
         /// The instance.
         inst: InstId,
         /// The port name text.
         port: String,
+        /// The bit of the vector port, or `None`.
+        bit: Option<i32>,
         /// The new pin.
         id: PinId,
     },
@@ -74,6 +79,71 @@ pub enum Op {
         inst: InstId,
         /// The nets its pins were connected to, sorted and deduplicated.
         nets: Vec<NetId>,
+    },
+    /// `set_net_constant`.
+    SetNetConstant {
+        /// The net.
+        net: NetId,
+        /// The value it is tied to now.
+        value: Option<bool>,
+        /// The value it was tied to before.
+        prev: Option<bool>,
+    },
+    /// `add_port`.
+    AddPort {
+        /// The module.
+        module: ModuleId,
+        /// The name text.
+        name: String,
+        /// The bit of a vector port, or `None`.
+        bit: Option<i32>,
+        /// The direction.
+        dir: PortDir,
+        /// The new port.
+        id: PortId,
+    },
+    /// `connect_port`.
+    ConnectPort {
+        /// The port.
+        port: PortId,
+        /// The net the port joined, or `None` when it was disconnected.
+        net: Option<NetId>,
+        /// The net the port had before.
+        prev: Option<NetId>,
+    },
+    /// `delete_port`.
+    DeletePort {
+        /// The port.
+        port: PortId,
+        /// The net the port was connected to.
+        net: Option<NetId>,
+    },
+    /// `add_bus`.
+    AddBus {
+        /// The module.
+        module: ModuleId,
+        /// The name text.
+        name: String,
+        /// The index written first.
+        msb: i32,
+        /// The index written last.
+        lsb: i32,
+        /// Whether the vector is a port or a net.
+        kind: BusKind,
+        /// The new bus.
+        id: BusId,
+    },
+    /// `delete_bus`.
+    DeleteBus {
+        /// The bus.
+        bus: BusId,
+    },
+    /// `set_top`.
+    SetTop {
+        /// The top module now.
+        top: Option<ModuleId>,
+        /// The top module before.
+        prev: Option<ModuleId>,
     },
     /// `replace_place_columns`.
     ReplacePlaceColumns {
@@ -121,7 +191,14 @@ impl Group {
         let mut d = Dirty::default();
         for op in &self.ops {
             match op {
-                Op::AddModule { .. } => {}
+                Op::AddModule { .. }
+                | Op::AddPort { .. }
+                | Op::AddBus { .. }
+                | Op::DeleteBus { .. }
+                | Op::SetTop { .. } => {}
+                Op::SetNetConstant { net, .. } => d.nets.push(*net),
+                Op::ConnectPort { net, prev, .. } => d.nets.extend(net.iter().chain(prev.iter())),
+                Op::DeletePort { net, .. } => d.nets.extend(net),
                 Op::AddInst { id, .. } => d.insts.push(*id),
                 Op::AddNet { id, .. } => d.nets.push(*id),
                 Op::AddPin { inst, .. } | Op::Place { inst, .. } => d.insts.push(*inst),

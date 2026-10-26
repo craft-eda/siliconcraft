@@ -1,15 +1,17 @@
 //! Transactions: the writer's pending set of changes.
 
+use std::collections::HashMap;
+
 use sc_api::diag::ObjRef;
 use sc_core::geom::{Dbu, Orient, Point};
-use sc_core::id::{InstId, ModuleId, NetId, PinId};
+use sc_core::id::{BusId, InstId, ModuleId, NetId, PinId, PortId};
 
 use crate::column::Column;
 use crate::db::{Change, Db};
 use crate::design::Design;
 use crate::error::DbError;
 use crate::journal::Op;
-use crate::tables::{MasterRef, PlaceStatus};
+use crate::tables::{BusKind, MasterRef, NO_BIT, PlaceStatus, PortDir};
 
 /// A pending set of changes. It works on a copy of the design, so readers never see it.
 ///
@@ -21,6 +23,8 @@ pub struct Txn<'a> {
     db: &'a mut Db,
     design: Design,
     ops: Vec<Op>,
+    /// The constant nets `add_const_net` found or made in this transaction.
+    const_nets: HashMap<(ModuleId, bool), NetId>,
 }
 
 fn check(len: u32, alive: impl FnOnce() -> bool, raw: u32, obj: ObjRef) -> Result<(), DbError> {
@@ -33,12 +37,22 @@ fn check(len: u32, alive: impl FnOnce() -> bool, raw: u32, obj: ObjRef) -> Resul
     }
 }
 
+/// Rejects `i32::MIN`, which the columns use for "no bit".
+fn check_bit(bit: Option<i32>) -> Result<(), DbError> {
+    if bit == Some(NO_BIT) {
+        Err(DbError::BitRange)
+    } else {
+        Ok(())
+    }
+}
+
 impl<'a> Txn<'a> {
     pub(crate) fn new(db: &'a mut Db, design: Design) -> Self {
         Self {
             db,
             design,
             ops: Vec::new(),
+            const_nets: HashMap::new(),
         }
     }
 
@@ -67,6 +81,16 @@ impl<'a> Txn<'a> {
     fn check_pin(&self, id: PinId) -> Result<(), DbError> {
         let t = &self.design.pins;
         check(t.len(), || t.is_alive(id), id.raw(), ObjRef::Pin(id))
+    }
+
+    fn check_port(&self, id: PortId) -> Result<(), DbError> {
+        let t = &self.design.ports;
+        check(t.len(), || t.is_alive(id), id.raw(), ObjRef::Port(id))
+    }
+
+    fn check_bus(&self, id: BusId) -> Result<(), DbError> {
+        let t = &self.design.buses;
+        check(t.len(), || t.is_alive(id), id.raw(), ObjRef::Bus(id))
     }
 
     /// Adds a module.
@@ -114,24 +138,90 @@ impl<'a> Txn<'a> {
         Ok(id)
     }
 
-    /// Adds a net.
+    /// Adds a scalar net.
     ///
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `parent` is not a live module.
     pub fn add_net(&mut self, name: &str, parent: ModuleId) -> Result<NetId, DbError> {
+        self.add_net_bit(name, None, parent)
+    }
+
+    /// Adds a net that is bit `bit` of a bus, or a scalar net when `bit` is `None`.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `parent` is not a live module.
+    /// [`DbError::BitRange`] when `bit` is `i32::MIN`.
+    pub fn add_net_bit(
+        &mut self,
+        name: &str,
+        bit: Option<i32>,
+        parent: ModuleId,
+    ) -> Result<NetId, DbError> {
         self.check_module(parent)?;
+        check_bit(bit)?;
         let n = self.db.intern(name);
         while self.design.nets.len() < self.db.hwm.nets {
             self.design.nets.push_tombstone();
         }
-        let id = self.design.nets.push(n, parent);
+        let id = self.design.nets.push_bit(n, bit, parent);
         self.db.hwm.nets = id.raw() + 1;
         self.ops.push(Op::AddNet {
             name: name.to_owned(),
+            bit,
             parent,
             id,
         });
         Ok(id)
+    }
+
+    /// Returns the net of `parent` that is tied to logic `value`, making it when the module
+    /// has none.
+    ///
+    /// The net is named `<const0>` or `<const1>`. A second call for the same module and
+    /// value returns the same net.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `parent` is not a live module.
+    pub fn add_const_net(&mut self, parent: ModuleId, value: bool) -> Result<NetId, DbError> {
+        self.check_module(parent)?;
+        let text = if value { "<const1>" } else { "<const0>" };
+        let nets = &self.design.nets;
+        let still_valid = |n: NetId| nets.is_alive(n) && nets.constant_of(n) == Some(value);
+        if let Some(&n) = self.const_nets.get(&(parent, value))
+            && still_valid(n)
+        {
+            return Ok(n);
+        }
+        let name = self.db.intern(text);
+        let found = (0..nets.len()).find(|&i| {
+            *nets.alive.get(i)
+                && *nets.name.get(i) == name
+                && *nets.parent.get(i) == parent
+                && nets.constant_of(NetId::new(i)) == Some(value)
+        });
+        let net = if let Some(i) = found {
+            NetId::new(i)
+        } else {
+            let n = self.add_net(text, parent)?;
+            self.set_net_constant(n, Some(value))?;
+            n
+        };
+        self.const_nets.insert((parent, value), net);
+        Ok(net)
+    }
+
+    /// Marks a net as tied to a logic value, or clears the mark with `None`.
+    ///
+    /// This is what a Verilog `assign n = 1'b0;` does to the named net.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `net` is not live.
+    pub fn set_net_constant(&mut self, net: NetId, value: Option<bool>) -> Result<(), DbError> {
+        self.check_net(net)?;
+        let prev = self.design.nets.constant_of(net);
+        self.design.nets.constant.set(net.raw(), value);
+        self.ops.push(Op::SetNetConstant { net, value, prev });
+        Ok(())
     }
 
     /// Adds a pin without a net to an instance.
@@ -139,12 +229,28 @@ impl<'a> Txn<'a> {
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `inst` is not a live instance.
     pub fn add_pin(&mut self, inst: InstId, port: &str) -> Result<PinId, DbError> {
+        self.add_pin_bit(inst, port, None)
+    }
+
+    /// Adds a pin without a net to an instance. `bit` is the bit of a vector port of a
+    /// module master, `None` for a scalar port or a library cell pin.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `inst` is not a live instance.
+    /// [`DbError::BitRange`] when `bit` is `i32::MIN`.
+    pub fn add_pin_bit(
+        &mut self,
+        inst: InstId,
+        port: &str,
+        bit: Option<i32>,
+    ) -> Result<PinId, DbError> {
         self.check_inst(inst)?;
+        check_bit(bit)?;
         let n = self.db.intern(port);
         while self.design.pins.len() < self.db.hwm.pins {
             self.design.pins.push_tombstone();
         }
-        let id = self.design.pins.push(inst, n, None);
+        let id = self.design.pins.push_bit(inst, n, bit, None);
         let head = *self.design.insts.last_pin.get(inst.raw());
         self.design.pins.prev_in_inst.set(id.raw(), head);
         self.design.insts.last_pin.set(inst.raw(), id.raw());
@@ -152,6 +258,7 @@ impl<'a> Txn<'a> {
         self.ops.push(Op::AddPin {
             inst,
             port: port.to_owned(),
+            bit,
             id,
         });
         Ok(id)
@@ -220,6 +327,132 @@ impl<'a> Txn<'a> {
         Ok(())
     }
 
+    /// Adds a port to a module. Ports of a module keep the order they are added in.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `module` is not a live module.
+    /// [`DbError::BitRange`] when `bit` is `i32::MIN`.
+    pub fn add_port(
+        &mut self,
+        module: ModuleId,
+        name: &str,
+        bit: Option<i32>,
+        dir: PortDir,
+    ) -> Result<PortId, DbError> {
+        self.check_module(module)?;
+        check_bit(bit)?;
+        let n = self.db.intern(name);
+        while self.design.ports.len() < self.db.hwm.ports {
+            self.design.ports.push_tombstone();
+        }
+        let id = self.design.ports.push(module, n, bit, dir, None);
+        self.db.hwm.ports = id.raw() + 1;
+        self.ops.push(Op::AddPort {
+            module,
+            name: name.to_owned(),
+            bit,
+            dir,
+            id,
+        });
+        Ok(id)
+    }
+
+    /// Connects a port to a net inside its module, or disconnects it with `None`.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `port`, or `net` if given, is not
+    /// live. [`DbError::WrongModule`] when `net` is in another module than the port.
+    pub fn connect_port(&mut self, port: PortId, net: Option<NetId>) -> Result<(), DbError> {
+        self.check_port(port)?;
+        if let Some(n) = net {
+            self.check_net(n)?;
+            let module = *self.design.ports.module.get(port.raw());
+            if *self.design.nets.parent.get(n.raw()) != module {
+                return Err(DbError::WrongModule {
+                    obj: ObjRef::Net(n),
+                    module,
+                });
+            }
+        }
+        let prev = self.design.ports.net_of(port);
+        self.design
+            .ports
+            .net
+            .set(port.raw(), net.map_or(u32::MAX, NetId::raw));
+        self.ops.push(Op::ConnectPort { port, net, prev });
+        Ok(())
+    }
+
+    /// Deletes a port.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `port` is not live.
+    pub fn delete_port(&mut self, port: PortId) -> Result<(), DbError> {
+        self.check_port(port)?;
+        let net = self.design.ports.net_of(port);
+        self.design.ports.kill(port);
+        self.ops.push(Op::DeletePort { port, net });
+        Ok(())
+    }
+
+    /// Declares the range of a vector port or net of a module.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `module` is not a live module.
+    /// [`DbError::BitRange`] when `msb` or `lsb` is `i32::MIN`.
+    pub fn add_bus(
+        &mut self,
+        module: ModuleId,
+        name: &str,
+        msb: i32,
+        lsb: i32,
+        kind: BusKind,
+    ) -> Result<BusId, DbError> {
+        self.check_module(module)?;
+        check_bit(Some(msb))?;
+        check_bit(Some(lsb))?;
+        let n = self.db.intern(name);
+        while self.design.buses.len() < self.db.hwm.buses {
+            self.design.buses.push_tombstone();
+        }
+        let id = self.design.buses.push(module, n, msb, lsb, kind);
+        self.db.hwm.buses = id.raw() + 1;
+        self.ops.push(Op::AddBus {
+            module,
+            name: name.to_owned(),
+            msb,
+            lsb,
+            kind,
+            id,
+        });
+        Ok(id)
+    }
+
+    /// Deletes a bus declaration.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `bus` is not live.
+    pub fn delete_bus(&mut self, bus: BusId) -> Result<(), DbError> {
+        self.check_bus(bus)?;
+        self.design.buses.kill(bus);
+        self.ops.push(Op::DeleteBus { bus });
+        Ok(())
+    }
+
+    /// Sets the top module of the netlist, or clears it with `None`.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `top` is not a live module.
+    pub fn set_top(&mut self, top: Option<ModuleId>) -> Result<(), DbError> {
+        if let Some(m) = top {
+            self.check_module(m)?;
+        }
+        let prev = self.design.top;
+        self.design.top = top;
+        self.ops.push(Op::SetTop { top, prev });
+        Ok(())
+    }
+
     /// Replaces the placement columns of all instances at once.
     ///
     /// Values in rows of dead instances are ignored: they are neither checked nor
@@ -263,12 +496,15 @@ impl<'a> Txn<'a> {
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
-    use sc_core::id::{InstId, ModuleId, PinId};
+    use sc_api::diag::{Code, Diagnostic, ObjRef};
+    use sc_core::id::{InstId, ModuleId, NetId, PinId, PortId};
+    use sc_core::names::NameLookup;
 
     use crate::db::Db;
     use crate::design::Design;
+    use crate::error::{DB0001, DB0002, DB0007, DB0008, DbError};
     use crate::journal::Op;
-    use crate::tables::MasterRef;
+    use crate::tables::{BusKind, MasterRef, PortDir};
     use crate::test_ops::{Op as TestOp, arb_ops, run};
 
     const M: fn(ModuleId) -> MasterRef = MasterRef::Module;
@@ -357,6 +593,199 @@ mod tests {
         let d = db.snapshot().design;
         assert_eq!(d.pins_of(new).last(), Some(&p));
         assert_eq!(d.pins_of(new), scan(&d, new));
+    }
+
+    /// A module `top` with two nets, in one committed transaction.
+    fn logic(db: &mut Db) -> (ModuleId, NetId, NetId) {
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let n0 = t.add_net("n0", top).unwrap();
+        let n1 = t.add_net_bit("n", Some(1), top).unwrap();
+        let _ = t.commit("logic");
+        (top, n0, n1)
+    }
+
+    fn code<E: Into<Diagnostic>>(e: E) -> Code {
+        e.into().code
+    }
+
+    #[test]
+    fn add_const_net_is_shared() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let m = t.add_module("m");
+        let other = t.add_module("other");
+        let zero = t.add_const_net(m, false).unwrap();
+        let one = t.add_const_net(m, true).unwrap();
+        assert_eq!(t.add_const_net(m, false).unwrap(), zero);
+        assert_ne!(zero, one);
+        assert_ne!(t.add_const_net(other, false).unwrap(), zero);
+        let _ = t.commit("c");
+        let mut t = db.begin();
+        assert_eq!(t.add_const_net(m, true).unwrap(), one);
+        let _ = t.commit("again");
+        let d = db.snapshot().design;
+        assert_eq!(d.nets.constant_of(zero), Some(false));
+        assert_eq!(d.nets.constant_of(one), Some(true));
+        assert_eq!(d.name(*d.nets.name.get(zero.raw())), "<const0>");
+        assert_eq!(d.name(*d.nets.name.get(one.raw())), "<const1>");
+    }
+
+    #[test]
+    fn set_net_constant_marks_and_clears() {
+        let mut db = Db::new();
+        let (_, n0, _) = logic(&mut db);
+        let mut t = db.begin();
+        t.set_net_constant(n0, Some(true)).unwrap();
+        let _ = t.commit("tie");
+        assert_eq!(db.snapshot().design.nets.constant_of(n0), Some(true));
+        let mut t = db.begin();
+        t.set_net_constant(n0, None).unwrap();
+        assert!(matches!(
+            t.ops.last(),
+            Some(Op::SetNetConstant {
+                prev: Some(true),
+                value: None,
+                ..
+            })
+        ));
+        let _ = t.commit("untie");
+        assert_eq!(db.snapshot().design.nets.constant_of(n0), None);
+    }
+
+    #[test]
+    fn bit_min_rejected() {
+        let mut db = Db::new();
+        let (top, _, _) = logic(&mut db);
+        let mut t = db.begin();
+        let u = t.add_inst("u", top, M(top)).unwrap();
+        let e = t.add_net_bit("n", Some(i32::MIN), top).unwrap_err();
+        assert_eq!(e, DbError::BitRange);
+        assert_eq!(code(e), DB0008);
+        assert_eq!(
+            t.add_pin_bit(u, "a", Some(i32::MIN)),
+            Err(DbError::BitRange)
+        );
+        assert_eq!(
+            t.add_port(top, "p", Some(i32::MIN), PortDir::Input),
+            Err(DbError::BitRange)
+        );
+        assert!(t.ops.iter().all(|o| !matches!(o, Op::AddPort { .. })));
+        assert!(t.add_net_bit("n", Some(i32::MAX), top).is_ok());
+        assert!(t.add_net_bit("n", Some(-3), top).is_ok());
+    }
+
+    #[test]
+    fn bits_are_stored() {
+        let mut db = Db::new();
+        let (top, n0, n1) = logic(&mut db);
+        let mut txn = db.begin();
+        let unit = txn.add_inst("u", top, M(top)).unwrap();
+        let pin_a = txn.add_pin_bit(unit, "a", Some(2)).unwrap();
+        let pin_b = txn.add_pin(unit, "b").unwrap();
+        let _ = txn.commit("pins");
+        let d = db.snapshot().design;
+        assert_eq!(d.nets.bit_of(n0), None);
+        assert_eq!(d.nets.bit_of(n1), Some(1));
+        assert_eq!(d.pins.bit_of(pin_a), Some(2));
+        assert_eq!(d.pins.bit_of(pin_b), None);
+    }
+
+    #[test]
+    fn port_to_dead_net_rejected() {
+        let mut db = Db::new();
+        let (top, n0, _) = logic(&mut db);
+        let mut t = db.begin();
+        let other = t.add_module("other");
+        let foreign = t.add_net("f", other).unwrap();
+        let p = t.add_port(top, "a", None, PortDir::Input).unwrap();
+        t.design.nets.kill(n0);
+        let e = t.connect_port(p, Some(n0)).unwrap_err();
+        assert_eq!(e, DbError::Dead(ObjRef::Net(n0)));
+        assert_eq!(code(e), DB0001);
+        let e = t.connect_port(p, Some(foreign)).unwrap_err();
+        assert!(matches!(e, DbError::WrongModule { .. }));
+        assert_eq!(code(e), DB0007);
+        let e = t.connect_port(p, Some(NetId::new(99))).unwrap_err();
+        assert_eq!(code(e), DB0002);
+        // Nothing was logged for the failed calls.
+        assert!(t.ops.iter().all(|o| !matches!(o, Op::ConnectPort { .. })));
+        assert_eq!(*t.design.ports.net.get(p.raw()), u32::MAX);
+    }
+
+    #[test]
+    fn port_calls_check_their_arguments() {
+        let mut db = Db::new();
+        let (top, n0, _) = logic(&mut db);
+        let mut t = db.begin();
+        let p = t.add_port(top, "a", Some(0), PortDir::Inout).unwrap();
+        t.connect_port(p, Some(n0)).unwrap();
+        t.delete_port(p).unwrap();
+        assert_eq!(t.delete_port(p), Err(DbError::Dead(ObjRef::Port(p))));
+        assert_eq!(t.connect_port(p, None), Err(DbError::Dead(ObjRef::Port(p))));
+        assert!(matches!(
+            t.delete_port(PortId::new(9)),
+            Err(DbError::OutOfRange(ObjRef::Port(_)))
+        ));
+        assert!(
+            t.add_port(ModuleId::new(9), "x", None, PortDir::Input)
+                .is_err()
+        );
+        let b = t.add_bus(top, "a", 3, 0, BusKind::Port).unwrap();
+        t.delete_bus(b).unwrap();
+        assert_eq!(t.delete_bus(b), Err(DbError::Dead(ObjRef::Bus(b))));
+        assert!(
+            t.add_bus(ModuleId::new(9), "a", 1, 0, BusKind::Net)
+                .is_err()
+        );
+        assert!(t.set_top(Some(ModuleId::new(9))).is_err());
+        t.set_top(Some(top)).unwrap();
+        t.set_top(None).unwrap();
+    }
+
+    #[test]
+    fn undo_restores_ports() {
+        let mut db = Db::new();
+        let (top, n0, _) = logic(&mut db);
+        let before = db.snapshot().design;
+        let mut t = db.begin();
+        let p = t.add_port(top, "a", Some(1), PortDir::Output).unwrap();
+        t.connect_port(p, Some(n0)).unwrap();
+        t.add_bus(top, "a", 1, 0, BusKind::Port).unwrap();
+        t.add_const_net(top, true).unwrap();
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("ports");
+        let after = db.snapshot().design;
+        assert!(!before.content_eq(&after));
+        assert_eq!(after.top, Some(top));
+        db.undo().unwrap();
+        let undone = db.snapshot().design;
+        assert!(before.content_eq(&undone));
+        assert_eq!(undone.top, None);
+        assert!(undone.ports.is_empty() && undone.buses.is_empty());
+        db.redo().unwrap();
+        assert!(after.content_eq(&db.snapshot().design));
+    }
+
+    #[test]
+    fn dirty_has_port_nets() {
+        let mut db = Db::new();
+        let (top, n0, n1) = logic(&mut db);
+        let mut t = db.begin();
+        let p = t.add_port(top, "a", None, PortDir::Input).unwrap();
+        let _ = t.commit("add");
+        let mut t = db.begin();
+        t.connect_port(p, Some(n0)).unwrap();
+        let ch = t.commit("connect");
+        assert_eq!(ch.dirty.nets, vec![n0]);
+        let mut t = db.begin();
+        t.connect_port(p, Some(n1)).unwrap();
+        let ch = t.commit("move");
+        assert_eq!(ch.dirty.nets, vec![n0, n1]);
+        let mut t = db.begin();
+        t.delete_port(p).unwrap();
+        let ch = t.commit("delete");
+        assert_eq!(ch.dirty.nets, vec![n1]);
     }
 
     proptest! {

@@ -5,7 +5,7 @@
 //! padding row and `kill` to mark a row dead.
 
 use sc_core::geom::{Dbu, Orient, Point};
-use sc_core::id::{InstId, LibCellId, ModuleId, NameId, NetId, PinId};
+use sc_core::id::{BusId, InstId, LibCellId, ModuleId, NameId, NetId, PinId, PortId};
 
 use crate::column::Column;
 
@@ -28,6 +28,36 @@ pub enum PlaceStatus {
     Placed,
     /// Placed and must not move.
     Fixed,
+}
+
+/// The direction of a module port.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+pub enum PortDir {
+    /// Driven from outside the module.
+    Input,
+    /// Driven by the module.
+    Output,
+    /// Driven from both sides.
+    Inout,
+}
+
+/// What a declared bus range belongs to.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+pub enum BusKind {
+    /// A vector port.
+    Port,
+    /// A vector net.
+    Net,
+}
+
+/// The in-memory value of "no bit index" in a bit column. It is not a valid bit.
+pub(crate) const NO_BIT: i32 = i32::MIN;
+
+/// The in-memory value of "no net" in a column of net IDs.
+pub(crate) const NO_NET: u32 = u32::MAX;
+
+fn bit_opt(raw: i32) -> Option<i32> {
+    (raw != NO_BIT).then_some(raw)
 }
 
 /// The value used for fields of padding rows.
@@ -175,6 +205,10 @@ pub struct NetTable {
     pub parent: Column<ModuleId>,
     /// False for deleted rows.
     pub alive: Column<bool>,
+    /// The bit index of a bus bit, or `i32::MIN` for a scalar. See [`NetTable::bit_of`].
+    pub bit: Column<i32>,
+    /// `Some(v)` for a net tied to logic value `v`.
+    pub constant: Column<Option<bool>>,
 }
 
 impl NetTable {
@@ -190,12 +224,31 @@ impl NetTable {
         self.name.is_empty()
     }
 
-    /// Appends a live net.
+    /// Appends a live scalar net that is not tied to a value.
     pub(crate) fn push(&mut self, name: NameId, parent: ModuleId) -> NetId {
+        self.push_bit(name, None, parent)
+    }
+
+    /// Appends a live net with an optional bit index, not tied to a value.
+    pub(crate) fn push_bit(&mut self, name: NameId, bit: Option<i32>, parent: ModuleId) -> NetId {
         let id = NetId::new(self.name.push(name));
         self.parent.push(parent);
         self.alive.push(true);
+        self.bit.push(bit.unwrap_or(NO_BIT));
+        self.constant.push(None);
         id
+    }
+
+    /// The bit index of the net, or `None` for a scalar.
+    #[must_use]
+    pub fn bit_of(&self, id: NetId) -> Option<i32> {
+        bit_opt(*self.bit.get(id.raw()))
+    }
+
+    /// The logic value the net is tied to, if any.
+    #[must_use]
+    pub fn constant_of(&self, id: NetId) -> Option<bool> {
+        *self.constant.get(id.raw())
     }
 
     /// Appends a dead padding row.
@@ -231,6 +284,9 @@ pub struct PinTable {
     /// The pin added to the same instance just before this one, or `u32::MAX` for none.
     /// Derived: dead pins are not linked after a rebuild.
     pub prev_in_inst: Column<u32>,
+    /// The bit of a vector port of a module master, or `i32::MIN` for none. Library cell
+    /// pins have none. See [`PinTable::bit_of`].
+    pub bit: Column<i32>,
 }
 
 impl PinTable {
@@ -248,12 +304,30 @@ impl PinTable {
 
     /// Appends a live pin.
     pub(crate) fn push(&mut self, inst: InstId, port: NameId, net: Option<NetId>) -> PinId {
+        self.push_bit(inst, port, None, net)
+    }
+
+    /// Appends a live pin on bit `bit` of a vector port.
+    pub(crate) fn push_bit(
+        &mut self,
+        inst: InstId,
+        port: NameId,
+        bit: Option<i32>,
+        net: Option<NetId>,
+    ) -> PinId {
         let id = PinId::new(self.inst.push(inst));
         self.port.push(port);
         self.net.push(net);
         self.alive.push(true);
         self.prev_in_inst.push(NO_PIN);
+        self.bit.push(bit.unwrap_or(NO_BIT));
         id
+    }
+
+    /// The bit of the vector port the pin is on, or `None`.
+    #[must_use]
+    pub fn bit_of(&self, id: PinId) -> Option<i32> {
+        bit_opt(*self.bit.get(id.raw()))
     }
 
     /// Appends a dead padding row.
@@ -318,5 +392,154 @@ impl RowTable {
         self.count.push(count);
         self.step.push(step);
         i
+    }
+}
+
+/// Module ports. Port order within a module is ascending [`PortId`]; it is the positional
+/// connection order.
+#[derive(Clone, Debug, Default)]
+pub struct PortTable {
+    /// Module that owns the port.
+    pub module: Column<ModuleId>,
+    /// Port name.
+    pub name: Column<NameId>,
+    /// The bit of a vector port, or `i32::MIN` for a scalar. See [`PortTable::bit_of`].
+    pub bit: Column<i32>,
+    /// Direction.
+    pub dir: Column<PortDir>,
+    /// Net inside the module the port is connected to, or `u32::MAX` for none. See
+    /// [`PortTable::net_of`].
+    pub net: Column<u32>,
+    /// False for deleted rows.
+    pub alive: Column<bool>,
+}
+
+impl PortTable {
+    /// The number of rows, including dead ones.
+    #[must_use]
+    pub fn len(&self) -> u32 {
+        self.module.len()
+    }
+
+    /// True when there are no rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.module.is_empty()
+    }
+
+    /// Appends a live port.
+    pub(crate) fn push(
+        &mut self,
+        module: ModuleId,
+        name: NameId,
+        bit: Option<i32>,
+        dir: PortDir,
+        net: Option<NetId>,
+    ) -> PortId {
+        let id = PortId::new(self.module.push(module));
+        self.name.push(name);
+        self.bit.push(bit.unwrap_or(NO_BIT));
+        self.dir.push(dir);
+        self.net.push(net.map_or(NO_NET, NetId::raw));
+        self.alive.push(true);
+        id
+    }
+
+    /// Appends a dead padding row.
+    pub(crate) fn push_tombstone(&mut self) -> PortId {
+        let id = self.push(ModuleId::new(0), PAD_NAME, None, PortDir::Input, None);
+        self.kill(id);
+        id
+    }
+
+    /// Marks a port dead.
+    pub(crate) fn kill(&mut self, id: PortId) {
+        self.alive.set(id.raw(), false);
+    }
+
+    /// True when the port is live.
+    #[must_use]
+    pub fn is_alive(&self, id: PortId) -> bool {
+        *self.alive.get(id.raw())
+    }
+
+    /// The bit of the port, or `None` for a scalar.
+    #[must_use]
+    pub fn bit_of(&self, id: PortId) -> Option<i32> {
+        bit_opt(*self.bit.get(id.raw()))
+    }
+
+    /// The net the port is connected to, if any.
+    #[must_use]
+    pub fn net_of(&self, id: PortId) -> Option<NetId> {
+        let raw = *self.net.get(id.raw());
+        (raw != NO_NET).then(|| NetId::new(raw))
+    }
+}
+
+/// Declared ranges of vector ports and nets, so a writer repeats `[3:0]` versus `[0:3]`.
+#[derive(Clone, Debug, Default)]
+pub struct BusTable {
+    /// Module that declares the vector.
+    pub module: Column<ModuleId>,
+    /// Vector name.
+    pub name: Column<NameId>,
+    /// The index written first.
+    pub msb: Column<i32>,
+    /// The index written last.
+    pub lsb: Column<i32>,
+    /// Whether the vector is a port or a net.
+    pub kind: Column<BusKind>,
+    /// False for deleted rows.
+    pub alive: Column<bool>,
+}
+
+impl BusTable {
+    /// The number of rows, including dead ones.
+    #[must_use]
+    pub fn len(&self) -> u32 {
+        self.module.len()
+    }
+
+    /// True when there are no rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.module.is_empty()
+    }
+
+    /// Appends a live bus.
+    pub(crate) fn push(
+        &mut self,
+        module: ModuleId,
+        name: NameId,
+        msb: i32,
+        lsb: i32,
+        kind: BusKind,
+    ) -> BusId {
+        let id = BusId::new(self.module.push(module));
+        self.name.push(name);
+        self.msb.push(msb);
+        self.lsb.push(lsb);
+        self.kind.push(kind);
+        self.alive.push(true);
+        id
+    }
+
+    /// Appends a dead padding row.
+    pub(crate) fn push_tombstone(&mut self) -> BusId {
+        let id = self.push(ModuleId::new(0), PAD_NAME, 0, 0, BusKind::Port);
+        self.kill(id);
+        id
+    }
+
+    /// Marks a bus dead.
+    pub(crate) fn kill(&mut self, id: BusId) {
+        self.alive.set(id.raw(), false);
+    }
+
+    /// True when the bus is live.
+    #[must_use]
+    pub fn is_alive(&self, id: BusId) -> bool {
+        *self.alive.get(id.raw())
     }
 }

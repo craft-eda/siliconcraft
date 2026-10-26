@@ -2,12 +2,14 @@
 
 use std::sync::Arc;
 
-use sc_core::id::{InstId, NameId, PinId};
+use sc_core::id::{InstId, ModuleId, NameId, PinId};
 use sc_core::names::NameLookup;
 
 use crate::column::Column;
 use crate::csr::Csr;
-use crate::tables::{InstTable, ModuleTable, NO_PIN, NetTable, PinTable, RowTable};
+use crate::tables::{
+    BusTable, InstTable, ModuleTable, NO_PIN, NetTable, PinTable, PortTable, RowTable,
+};
 
 /// All design data. Cloning costs one `Arc` clone per column.
 ///
@@ -29,6 +31,12 @@ pub struct Design {
     pub pins: PinTable,
     /// Placement rows.
     pub rows: RowTable,
+    /// Module ports.
+    pub ports: PortTable,
+    /// Declared bus ranges.
+    pub buses: BusTable,
+    /// The top module of the netlist, if one is set.
+    pub top: Option<ModuleId>,
 }
 
 impl NameLookup for Design {
@@ -139,6 +147,8 @@ impl Design {
         let (an, bn) = (&a.nets, &b.nets);
         let (ap, bp) = (&a.pins, &b.pins);
         let (ar, br) = (&a.rows, &b.rows);
+        let (ao, bo) = (&a.ports, &b.ports);
+        let (au, bu) = (&a.buses, &b.buses);
         col_eq(&am.alive, &bm.alive)
             && self.names_eq(other, &am.name, &bm.name, |i| *am.alive.get(i))
             && col_eq(&ai.alive, &bi.alive)
@@ -152,7 +162,10 @@ impl Design {
             && col_eq(&an.alive, &bn.alive)
             && self.names_eq(other, &an.name, &bn.name, |i| *an.alive.get(i))
             && col_eq(&an.parent, &bn.parent)
+            && col_eq_live(&an.bit, &bn.bit, &an.alive)
+            && col_eq_live(&an.constant, &bn.constant, &an.alive)
             && col_eq(&ap.alive, &bp.alive)
+            && col_eq_live(&ap.bit, &bp.bit, &ap.alive)
             && col_eq(&ap.inst, &bp.inst)
             && col_eq(&ap.net, &bp.net)
             && self.names_eq(other, &ap.port, &bp.port, |i| *ap.alive.get(i))
@@ -161,6 +174,19 @@ impl Design {
             && col_eq(&ar.orient, &br.orient)
             && col_eq(&ar.count, &br.count)
             && col_eq(&ar.step, &br.step)
+            && col_eq(&ao.alive, &bo.alive)
+            && col_eq_live(&ao.module, &bo.module, &ao.alive)
+            && self.names_eq(other, &ao.name, &bo.name, |i| *ao.alive.get(i))
+            && col_eq_live(&ao.bit, &bo.bit, &ao.alive)
+            && col_eq_live(&ao.dir, &bo.dir, &ao.alive)
+            && col_eq_live(&ao.net, &bo.net, &ao.alive)
+            && col_eq(&au.alive, &bu.alive)
+            && col_eq_live(&au.module, &bu.module, &au.alive)
+            && self.names_eq(other, &au.name, &bu.name, |i| *au.alive.get(i))
+            && col_eq_live(&au.msb, &bu.msb, &au.alive)
+            && col_eq_live(&au.lsb, &bu.lsb, &au.alive)
+            && col_eq_live(&au.kind, &bu.kind, &au.alive)
+            && a.top == b.top
     }
 
     /// Compares two name columns as text for rows where `live` is true.
@@ -192,9 +218,9 @@ fn col_eq_live<T: Clone + PartialEq>(a: &Column<T>, b: &Column<T>, alive: &Colum
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tables::{MasterRef, PlaceStatus};
+    use crate::tables::{BusKind, MasterRef, PlaceStatus, PortDir};
     use sc_core::geom::{Orient, Point};
-    use sc_core::id::{InstId, LibCellId, ModuleId, NetId, PinId};
+    use sc_core::id::{BusId, InstId, LibCellId, ModuleId, NetId, PinId, PortId};
 
     fn intern(d: &mut Design, s: &str) -> NameId {
         NameId::new(d.names.push(Arc::from(s)))
@@ -313,11 +339,19 @@ mod tests {
             10,
             Point { x: 3, y: 0 },
         );
+        let (port_name, bus_name) = (intern(&mut d, "pa"), intern(&mut d, "bw"));
+        let top = ModuleId::new(0);
+        d.ports
+            .push(top, port_name, Some(0), PortDir::Input, Some(NetId::new(0)));
+        d.ports.push(top, port_name, None, PortDir::Output, None);
+        d.buses.push(top, bus_name, 3, 0, BusKind::Port);
+        d.top = Some(top);
         d
     }
 
     /// Every edit changes one column of one table, so `content_eq` must see it.
     #[test]
+    #[allow(clippy::too_many_lines, reason = "a table of cases")]
     fn content_eq_sees_every_column() {
         let edits: Vec<(&str, Edit)> = vec![
             (
@@ -362,6 +396,51 @@ mod tests {
             ),
             ("pins.net none", Box::new(|d| d.pins.net.set(0, None))),
             ("pins.port", Box::new(|d| d.names.set(5, Arc::from("x")))),
+            ("pins.bit", Box::new(|d| d.pins.bit.set(0, 2))),
+            ("nets.bit", Box::new(|d| d.nets.bit.set(0, 3))),
+            (
+                "nets.constant",
+                Box::new(|d| d.nets.constant.set(0, Some(true))),
+            ),
+            (
+                "nets.constant false",
+                Box::new(|d| d.nets.constant.set(0, Some(false))),
+            ),
+            ("ports.alive", Box::new(|d| d.ports.kill(PortId::new(1)))),
+            (
+                "ports.module",
+                Box::new(|d| d.ports.module.set(0, ModuleId::new(1))),
+            ),
+            ("ports.name", Box::new(|d| d.names.set(10, Arc::from("x")))),
+            ("ports.bit", Box::new(|d| d.ports.bit.set(0, 4))),
+            ("ports.bit none", Box::new(|d| d.ports.bit.set(0, i32::MIN))),
+            (
+                "ports.dir",
+                Box::new(|d| d.ports.dir.set(0, PortDir::Inout)),
+            ),
+            ("ports.net", Box::new(|d| d.ports.net.set(0, 1))),
+            ("ports.net none", Box::new(|d| d.ports.net.set(0, u32::MAX))),
+            (
+                "ports.len",
+                Box::new(|d| {
+                    d.ports
+                        .push(ModuleId::new(0), NameId::new(0), None, PortDir::Input, None);
+                }),
+            ),
+            ("buses.alive", Box::new(|d| d.buses.kill(BusId::new(0)))),
+            (
+                "buses.module",
+                Box::new(|d| d.buses.module.set(0, ModuleId::new(1))),
+            ),
+            ("buses.name", Box::new(|d| d.names.set(11, Arc::from("x")))),
+            ("buses.msb", Box::new(|d| d.buses.msb.set(0, 7))),
+            ("buses.lsb", Box::new(|d| d.buses.lsb.set(0, 1))),
+            (
+                "buses.kind",
+                Box::new(|d| d.buses.kind.set(0, BusKind::Net)),
+            ),
+            ("design.top", Box::new(|d| d.top = Some(ModuleId::new(1)))),
+            ("design.top none", Box::new(|d| d.top = None)),
             ("rows.site", Box::new(|d| d.names.set(9, Arc::from("x")))),
             (
                 "rows.origin",

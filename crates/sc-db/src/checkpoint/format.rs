@@ -218,6 +218,8 @@ impl Manifest {
             self.hwm.insts,
             self.hwm.nets,
             self.hwm.pins,
+            self.hwm.ports,
+            self.hwm.buses,
         ] {
             o.extend_from_slice(&v.to_le_bytes());
         }
@@ -250,6 +252,8 @@ impl Manifest {
             insts: r.u32()?,
             nets: r.u32()?,
             pins: r.u32()?,
+            ports: r.u32()?,
+            buses: r.u32()?,
         };
         if r.u32()? != CHUNK_ROWS {
             return Err(malformed("unsupported chunk size"));
@@ -467,6 +471,8 @@ pub const MANIFEST_FIELDS: &[FieldDoc] = &[
     f("hwm_insts", "u32", "The next free instance ID."),
     f("hwm_nets", "u32", "The next free net ID."),
     f("hwm_pins", "u32", "The next free pin ID."),
+    f("hwm_ports", "u32", "The next free port ID."),
+    f("hwm_buses", "u32", "The next free bus ID."),
     f(
         "chunk_rows",
         "u32",
@@ -523,6 +529,8 @@ mod tests {
                 insts: 2,
                 nets: 3,
                 pins: 4,
+                ports: 5,
+                buses: 6,
             },
             facts: 0b1_0010,
             sections: vec![
@@ -623,7 +631,7 @@ mod tests {
     fn manifest_rejects_unknown_kind() {
         let mut b = sample().encode().unwrap();
         // First section: after prefix (32+2+5+16+4+4), name length 2 + 11 bytes.
-        let at = 32 + 2 + 5 + 16 + 4 + 8 + 4 + 2 + 11;
+        let at = 32 + 2 + 5 + 24 + 4 + 8 + 4 + 2 + 11;
         b[at] = 99;
         malformed(&Manifest::decode(&b));
     }
@@ -647,7 +655,7 @@ mod tests {
     #[test]
     fn manifest_rejects_unknown_fact_bit() {
         let mut b = sample().encode().unwrap();
-        let at = 32 + 2 + 5 + 16 + 4;
+        let at = 32 + 2 + 5 + 24 + 4;
         b[at..at + 8].copy_from_slice(&(1u64 << 40).to_le_bytes());
         malformed(&Manifest::decode(&b));
         b[at..at + 8].copy_from_slice(&1u64.to_le_bytes());
@@ -657,7 +665,7 @@ mod tests {
     #[test]
     fn manifest_rejects_other_chunk_rows() {
         let mut b = sample().encode().unwrap();
-        let at = 32 + 2 + 5 + 16;
+        let at = 32 + 2 + 5 + 24;
         b[at..at + 4].copy_from_slice(&1024u32.to_le_bytes());
         malformed(&Manifest::decode(&b));
     }

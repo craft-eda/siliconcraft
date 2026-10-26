@@ -181,7 +181,7 @@ mod tests {
     use crate::checkpoint::{CHUNK_ROWS, HEADER_LEN, Header, Manifest, SCHEMA_VERSION};
     use crate::db::{Db, HighWater};
     use crate::design::Design;
-    use crate::tables::{MasterRef, PlaceStatus};
+    use crate::tables::{BusKind, MasterRef, PlaceStatus, PortDir};
     use sc_api::fact::Fact;
     use sc_core::geom::{Orient, Point};
     use sc_core::id::NameId;
@@ -316,6 +316,8 @@ mod tests {
                 insts: 0,
                 nets: 70_000,
                 pins: 0,
+                ports: 0,
+                buses: 0,
             },
         )
     }
@@ -371,9 +373,9 @@ mod tests {
         let path = tmp.path().join("e");
         write(&Db::new(), hash(), "t", FactSet::new(), &path).unwrap();
         let (_, man) = manifest_of(&file_bytes(&path));
-        assert_eq!(man.sections.len(), 24);
+        assert_eq!(man.sections.len(), 40);
         for s in &man.sections {
-            if s.name == "names.offsets" {
+            if s.name == "names.offsets" || s.name == "design.top" {
                 assert_eq!(s.rows, 1);
                 assert_eq!(s.chunks.len(), 1);
             } else {
@@ -413,8 +415,14 @@ mod tests {
         design
             .insts
             .place(u0, Point { x: 10, y: 20 }, Orient::N, PlaceStatus::Placed);
-        let n = design.nets.push(NameId::new(2), top);
-        design.pins.push(u0, NameId::new(3), Some(n));
+        let n = design.nets.push_bit(NameId::new(2), Some(1), top);
+        design.nets.constant.set(n.raw(), Some(true));
+        design.pins.push_bit(u0, NameId::new(3), Some(1), Some(n));
+        design
+            .ports
+            .push(top, NameId::new(3), Some(1), PortDir::Output, Some(n));
+        design.buses.push(top, NameId::new(3), 1, 0, BusKind::Port);
+        design.top = Some(top);
         design.rows.push(
             NameId::new(4),
             Point { x: 0, y: 0 },
@@ -427,11 +435,13 @@ mod tests {
             insts: 1,
             nets: 1,
             pins: 1,
+            ports: 1,
+            buses: 1,
         };
         Db::from_parts(design, names, hwm)
     }
 
-    const GOLDEN: &str = "dd63be87ad0b1b6500359dbaae34921e9213c7e75987c96ea0e0e73e807fa1a3";
+    const GOLDEN: &str = "348f79fefa12a446f0f412682f76a4c180c0c4a311ea8e8f148a79223a85c4b4";
 
     #[test]
     fn golden_file_bytes() {

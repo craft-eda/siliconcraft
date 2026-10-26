@@ -1,6 +1,7 @@
 //! Database errors and their diagnostics.
 
 use sc_api::diag::{Code, CodeInfo, Diagnostic, Location, ObjRef};
+use sc_core::id::ModuleId;
 
 use crate::checkpoint::error::{DB0101, DB0102, DB0103, DB0104, DB0105, DB0106};
 
@@ -16,6 +17,10 @@ pub const DB0004: Code = Code::new("DB0004");
 pub const DB0005: Code = Code::new("DB0005");
 /// Code `DB0006`: stale ID.
 pub const DB0006: Code = Code::new("DB0006");
+/// Code `DB0007`: net or port in another module.
+pub const DB0007: Code = Code::new("DB0007");
+/// Code `DB0008`: bit index is `i32::MIN`.
+pub const DB0008: Code = Code::new("DB0008");
 
 /// Why a database call failed. A failing call has no effect.
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
@@ -48,6 +53,17 @@ pub enum DbError {
         /// The generation on the ID.
         got: u32,
     },
+    /// An object belongs to another module than the one it was used with.
+    #[error("{obj} is not in {module}")]
+    WrongModule {
+        /// The object.
+        obj: ObjRef,
+        /// The module it was expected in.
+        module: ModuleId,
+    },
+    /// The bit index `i32::MIN` stands for "no bit" and cannot name a bit.
+    #[error("bit index {} is reserved for \"no bit\"", i32::MIN)]
+    BitRange,
 }
 
 impl From<DbError> for Diagnostic {
@@ -59,10 +75,12 @@ impl From<DbError> for Diagnostic {
             DbError::NothingToUndo => DB0004,
             DbError::NothingToRedo => DB0005,
             DbError::StaleId { .. } => DB0006,
+            DbError::WrongModule { .. } => DB0007,
+            DbError::BitRange => DB0008,
         };
         let d = Diagnostic::error(code, e.to_string());
         match e {
-            DbError::Dead(obj) | DbError::OutOfRange(obj) => {
+            DbError::Dead(obj) | DbError::OutOfRange(obj) | DbError::WrongModule { obj, .. } => {
                 d.at(Location::Object { obj, at: None })
             }
             _ => d,
@@ -101,6 +119,16 @@ pub const CODES: &[CodeInfo] = &[
         code: DB0006,
         summary: "stale ID",
         explanation: "An ID carries a generation that is not the current one, because the table was compacted or changed since. The call had no effect. Look the object up again. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0007,
+        summary: "net or port in another module",
+        explanation: "A database call joined two objects that belong to different modules, such as a port and a net. The call had no effect. Use a net of the module that owns the port. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0008,
+        summary: "bit index is reserved",
+        explanation: "A database call gave the bit index -2147483648 (the smallest 32-bit integer). The database uses that value for \"no bit\", so it cannot name a bit. The call had no effect. Use another index. Severity: error.",
     },
     CodeInfo {
         code: DB0101,
@@ -157,6 +185,11 @@ mod tests {
                 expected: 1,
                 got: 0,
             },
+            DbError::WrongModule {
+                obj: ObjRef::Net(sc_core::id::NetId::new(0)),
+                module: sc_core::id::ModuleId::new(0),
+            },
+            DbError::BitRange,
         ];
         let p = || "x.sccp".to_string();
         let cp = [

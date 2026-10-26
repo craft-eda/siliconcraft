@@ -214,6 +214,14 @@ define_id!(
     PinId, "pin"
 );
 define_id!(
+    /// Identifies a port of a module.
+    PortId, "port"
+);
+define_id!(
+    /// Identifies a declared bus of a module.
+    BusId, "bus"
+);
+define_id!(
     /// Identifies a library cell.
     LibCellId, "libcell"
 );

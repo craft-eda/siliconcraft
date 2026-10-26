@@ -24,5 +24,8 @@ pub use design::Design;
 pub use error::{CODES, DbError};
 pub use journal::{Dirty, Group, Op};
 pub use sc_core::id::Epoch;
-pub use tables::{InstTable, MasterRef, ModuleTable, NetTable, PinTable, PlaceStatus, RowTable};
+pub use tables::{
+    BusKind, BusTable, InstTable, MasterRef, ModuleTable, NetTable, PinTable, PlaceStatus, PortDir,
+    PortTable, RowTable,
+};
 pub use txn::Txn;
