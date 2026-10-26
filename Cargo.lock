@@ -1037,6 +1037,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-bit"
+version = "0.0.0"
+
+[[package]]
 name = "sc-cli"
 version = "0.0.0"
 dependencies = [
@@ -1127,6 +1131,14 @@ dependencies = [
  "memmap2",
  "tempfile",
 ]
+
+[[package]]
+name = "sc-word"
+version = "0.0.0"
+
+[[package]]
+name = "sc-worker"
+version = "0.0.0"
 
 [[package]]
 name = "schemars"

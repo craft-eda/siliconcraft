@@ -7,8 +7,11 @@
 "sc-core" = 0
 "sc-db" = 1
 "sc-mmap" = 1
+"sc-word" = 1
+"sc-bit" = 1
 "sc-kernel" = 2
 "sc-io" = 2
+"sc-worker" = 2
 "sc-libbuild" = 2
 "sc-app" = 4
 "sc-cli" = 5
@@ -16,4 +19,7 @@
 [same-layer]
 "sc-api" = ["sc-core"]
 "sc-db" = ["sc-mmap"]
+"sc-word" = ["sc-db"]
+"sc-bit" = ["sc-db"]
+"sc-worker" = ["sc-kernel"]
 "sc-libbuild" = ["sc-io"]

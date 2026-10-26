@@ -21,9 +21,27 @@ pub enum Target {
     Bookshelf,
     /// The DEF reader.
     Def,
+    /// The Word IR text reader.
+    WordText,
+    /// The AIGER reader.
+    Aiger,
 }
 
 impl Target {
+    /// Every target.
+    #[cfg(test)]
+    const ALL: [Target; 9] = [
+        Target::Liberty,
+        Target::Lef,
+        Target::LibertyExpr,
+        Target::Verilog,
+        Target::Sdc,
+        Target::Bookshelf,
+        Target::Def,
+        Target::WordText,
+        Target::Aiger,
+    ];
+
     fn name(self) -> &'static str {
         match self {
             Target::Liberty => "liberty",
@@ -33,6 +51,8 @@ impl Target {
             Target::Sdc => "sdc",
             Target::Bookshelf => "bookshelf",
             Target::Def => "def",
+            Target::WordText => "word_text",
+            Target::Aiger => "aiger",
         }
     }
 }
@@ -58,4 +78,19 @@ pub fn run(target: Target, seconds: u32) -> Result<()> {
         None,
         &[("RUSTC_BOOTSTRAP", "1")],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn targets_are_listed() {
+        let names: Vec<&str> = Target::ALL.iter().map(|t| t.name()).collect();
+        assert!(names.contains(&"word_text") && names.contains(&"aiger"));
+        for t in Target::ALL {
+            let file = workspace_root().join(format!("fuzz/fuzz_targets/{}.rs", t.name()));
+            assert!(file.is_file(), "{}", file.display());
+        }
+    }
 }

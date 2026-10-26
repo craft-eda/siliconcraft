@@ -12,7 +12,9 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4.9"
+sc-bit = { path = "../crates/sc-bit", features = ["testing"] }
 sc-io = { path = "../crates/sc-io", features = ["testing"] }
+sc-word = { path = "../crates/sc-word", features = ["testing"] }
 
 [[bin]]
 name = "liberty"
@@ -59,6 +61,20 @@ bench = false
 [[bin]]
 name = "def"
 path = "fuzz_targets/def.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "word_text"
+path = "fuzz_targets/word_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "aiger"
+path = "fuzz_targets/aiger.rs"
 test = false
 doc = false
 bench = false
