@@ -1485,7 +1485,10 @@ fn check_physical_refs(d: &Design) -> Result<(), CheckpointError> {
     let t = &d.blockages;
     for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
         if !is_normalised(t.rect.get(i)) {
-            return Err(bad("blockages.rect", "is not a normalised rectangle"));
+            return Err(bad(
+                "blockages.rect_lo/rect_hi",
+                "is not a normalised rectangle",
+            ));
         }
         let density = *t.max_density.get(i);
         let routing = *t.kind.get(i) == BlockageKind::Routing;
@@ -1524,7 +1527,10 @@ fn check_physical_refs(d: &Design) -> Result<(), CheckpointError> {
     let t = &d.region_rects;
     for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
         if !is_normalised(t.rect.get(i)) {
-            return Err(bad("region_rects.rect", "is not a normalised rectangle"));
+            return Err(bad(
+                "region_rects.rect_lo/rect_hi",
+                "is not a normalised rectangle",
+            ));
         }
         check_region_ref(d, "region_rects.region", *t.region.get(i))?;
     }
@@ -1627,7 +1633,10 @@ fn check_io_pin_refs(d: &Design) -> Result<(), CheckpointError> {
     for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
         let port = *t.port.get(i);
         if !is_normalised(t.shape.get(i)) {
-            return Err(bad("iopins.shape", "is not a normalised rectangle"));
+            return Err(bad(
+                "iopins.shape_lo/shape_hi",
+                "is not a normalised rectangle",
+            ));
         }
         if port.raw() >= d.ports.len() {
             return Err(bad("iopins.port", "is out of range"));

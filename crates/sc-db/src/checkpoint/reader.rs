@@ -1106,7 +1106,7 @@ mod tests {
                 mutated(base(), "design.die", set(0, 5000i32.to_le_bytes().to_vec())),
             ),
             (
-                "iopins.shape",
+                "iopins.shape_lo/shape_hi",
                 "is not a normalised rectangle",
                 // Live pin 0: shape_lo.x above shape_hi.x.
                 mutated(
@@ -1373,7 +1373,7 @@ mod tests {
                 mutated(base(), "region_rects.region", word_at(0, 99)),
             ),
             (
-                "region_rects.rect",
+                "region_rects.rect_lo/rect_hi",
                 "is not a normalised rectangle",
                 mutated(base(), "region_rects.rect_lo", word_at(0, 500)),
             ),
@@ -1452,7 +1452,7 @@ mod tests {
         let base = || design_sections(&snap.design, db.names_column()).unwrap();
         let cases: Vec<(&str, &str, Vec<RawSection<'_>>)> = vec![
             (
-                "blockages.rect",
+                "blockages.rect_lo/rect_hi",
                 "is not a normalised rectangle",
                 mutated(base(), "blockages.rect_lo", word_at(0, 500)),
             ),
@@ -1526,6 +1526,18 @@ mod tests {
             ),
         ];
         expect_physical_error(cases, |_| db.high_water());
+    }
+
+    #[test]
+    fn live_seg_on_the_reserved_layer_rejected() {
+        let db = physical_db();
+        let snap = db.snapshot();
+        let secs = mutated(
+            design_sections(&snap.design, db.names_column()).unwrap(),
+            "segs.layer",
+            word_at(0, u32::MAX),
+        );
+        expect_physical_error(vec![("segs.layer", "reserved", secs)], |_| db.high_water());
     }
 
     #[test]
@@ -1624,6 +1636,24 @@ mod tests {
         t.add_inst("u0", top, MasterRef::LibCell(LibCellId::new(1)))
             .unwrap();
         t.add_track(LayerId::new(1), TrackDir::X, 0, 1, 1).unwrap();
+        let pt = |x, y| sc_core::geom::Point { x, y };
+        let r = sc_core::geom::Rect::new(pt(0, 0), pt(1, 1));
+        let net = t.add_net("n", top).unwrap();
+        let port = t
+            .add_port(top, "p", None, crate::tables::PortDir::Input)
+            .unwrap();
+        t.set_top(Some(top)).unwrap();
+        let pin = t.add_io_pin(port).unwrap();
+        t.set_io_pin_shape(pin, Some(LayerId::new(1)), r).unwrap();
+        t.add_blockage(
+            crate::tables::BlockageKind::Routing,
+            r,
+            0.0,
+            Some(LayerId::new(1)),
+        )
+        .unwrap();
+        t.add_seg(net, LayerId::new(1), pt(0, 0), pt(0, 5), 1)
+            .unwrap();
         let _ = t.commit("libs");
         (db, a)
     }
@@ -1822,6 +1852,21 @@ mod tests {
                 "tracks.layer",
                 "outside the library set",
                 mutated(base(), "tracks.layer", word_at(0, 2)),
+            ),
+            (
+                "iopins.layer",
+                "outside the library set",
+                mutated(base(), "iopins.layer", word_at(0, 2)),
+            ),
+            (
+                "blockages.layer",
+                "outside the library set",
+                mutated(base(), "blockages.layer", word_at(0, 2)),
+            ),
+            (
+                "segs.layer",
+                "outside the library set",
+                mutated(base(), "segs.layer", word_at(0, 2)),
             ),
             (
                 "libset.corner",
