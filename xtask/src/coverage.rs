@@ -377,29 +377,30 @@ mod tests {
         );
     }
 
+    static TABLE: [Construct; 3] = [
+        Construct {
+            context: "c",
+            name: "a",
+            support: sc_io::coverage::Support::Supported,
+            note: "",
+        },
+        Construct {
+            context: "c",
+            name: "a",
+            support: sc_io::coverage::Support::Supported,
+            note: "",
+        },
+        Construct {
+            context: "c",
+            name: "b",
+            support: sc_io::coverage::Support::Error,
+            note: "n",
+        },
+    ];
+
     #[test]
     fn table_only_problems_find_repeats_and_unsupported_writes() {
-        assert!(table_only_problems(&TABLE_ONLY[0]).is_empty());
-        static TABLE: [Construct; 3] = [
-            Construct {
-                context: "c",
-                name: "a",
-                support: sc_io::coverage::Support::Supported,
-                note: "",
-            },
-            Construct {
-                context: "c",
-                name: "a",
-                support: sc_io::coverage::Support::Supported,
-                note: "",
-            },
-            Construct {
-                context: "c",
-                name: "b",
-                support: sc_io::coverage::Support::Error,
-                note: "n",
-            },
-        ];
+        assert_eq!(table_only_problems(&TABLE_ONLY[0]), Vec::<String>::new());
         let t = TableOnly {
             name: "T",
             table: &TABLE,
