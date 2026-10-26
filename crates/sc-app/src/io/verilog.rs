@@ -139,6 +139,9 @@ pub struct VerilogWritten {
     pub out: String,
     /// The number of modules written.
     pub modules: u32,
+    /// The top module of the design. Pass it as `top` to `io.read_verilog` to get the same top
+    /// back.
+    pub top: String,
 }
 
 struct WriteVerilogCmd;
@@ -150,7 +153,7 @@ impl Command<Ctx> for WriteVerilogCmd {
     fn meta(&self) -> CommandMeta {
         CommandMeta {
             id: "io.write_verilog",
-            doc: "Writes the netlist of the design as structural Verilog. Reading the file with the same libraries gives an equal design.",
+            doc: "Writes the netlist of the design as structural Verilog. Reading the file with the same libraries and the same `top` gives an equal design. Nets with partial buses reach a fixed point after one round.",
             kind: CommandKind::Query,
             undoable: false,
             cancellable: false,
@@ -169,9 +172,15 @@ impl Command<Ctx> for WriteVerilogCmd {
         let (text, modules) = verilog::write_counted(&snap.design)?;
         std::fs::write(&p.out, &text)
             .map_err(|e| Diagnostic::error(IO0002, format!("cannot write {}: {e}", p.out)))?;
+        let top = snap.design.top.map_or_else(String::new, |m| {
+            ctx.db
+                .name(*snap.design.modules.name.get(m.raw()))
+                .to_owned()
+        });
         Ok(VerilogWritten {
             out: p.out,
             modules,
+            top,
         })
     }
 }
@@ -360,6 +369,39 @@ mod tests {
         let bytes = std::fs::read(&out).unwrap();
         assert_eq!(bytes, std::fs::read(&again).unwrap());
         assert_eq!(bytes, std::fs::read(&out_b).unwrap());
+    }
+
+    #[test]
+    fn write_verilog_round_trip_keeps_the_top_only_with_top() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = session(&reg, dir.path());
+        run(
+            &reg,
+            "io.read_verilog",
+            &mut a,
+            json!({"files": [netlist_path(dir.path())], "top": "stage"}),
+        )
+        .unwrap();
+        let out = dir.path().join("out.v").display().to_string();
+        let w = run(&reg, "io.write_verilog", &mut a, json!({"out": out})).unwrap();
+        assert_eq!(w["top"], "stage");
+        let read_back = |top: Option<&str>| {
+            let dir2 = tempfile::tempdir().unwrap();
+            let mut b = session(&reg, dir2.path());
+            let mut p = json!({"files": [out.clone()]});
+            if let Some(t) = top {
+                p["top"] = json!(t);
+            }
+            run(&reg, "io.read_verilog", &mut b, p).unwrap();
+            let d = b.db.snapshot().design;
+            drop(dir2);
+            d
+        };
+        let same = read_back(Some("stage"));
+        assert!(a.db.snapshot().design.content_eq(&same));
+        let other = read_back(None);
+        assert!(!a.db.snapshot().design.content_eq(&other));
     }
 
     #[test]

@@ -491,9 +491,9 @@ fn lib_cell_name(d: &Design, c: LibCellId) -> Res<String> {
 
 /// Writes `d` as structural Verilog.
 ///
-/// The output is deterministic. Loading it with `load` and the library set of `d` gives a
-/// design equal to `d` by [`Design::content_eq`], when every net with bits has a bus row or
-/// all the bits of its range, and every net has the name that the loader would give it.
+/// The output is deterministic. Reading it with `load`, the library set of `d` and the same
+/// `top` gives a design equal to `d` by [`Design::content_eq`]. Nets with partial buses reach a
+/// fixed point after one round.
 ///
 /// # Errors
 ///
