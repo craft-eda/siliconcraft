@@ -25,6 +25,10 @@ pub const LAYOUT: &[(&str, &str)] = &[
     ("metrics.parquet", "The metrics of the run."),
     ("checkpoints", "One checkpoint file per step."),
     ("report", "Reports of the run."),
+    (
+        "work",
+        "Scratch folders of the steps that run workers; a failed step's folder is kept.",
+    ),
 ];
 
 /// A run directory that this process has claimed.
@@ -131,7 +135,7 @@ impl RunDir {
     }
 
     /// The folder of the scratch folders of the steps (`work`). It holds worker job
-    /// directories and no run output; it is created when the first step needs it.
+    /// directories and no run output; a step's folder is created when the step starts, and removed when it succeeds.
     #[must_use]
     pub fn work(&self) -> PathBuf {
         self.root.join("work")
@@ -188,6 +192,7 @@ mod tests {
             d.metrics(),
             d.checkpoints(),
             d.report(),
+            d.work(),
         ] {
             let name = p.file_name().unwrap().to_str().unwrap();
             assert!(LAYOUT.iter().any(|(n, _)| *n == name), "{name}");

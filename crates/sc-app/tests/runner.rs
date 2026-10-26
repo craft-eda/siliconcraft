@@ -632,7 +632,9 @@ fn step_env_has_workers_and_scratch() {
     // The stale marker of `b` was removed before the step ran.
     assert_eq!(first["stale"], false);
     assert_eq!(second["stale"], false);
-    assert!(work.join("a/marker").is_file());
+    // A step that succeeded has its folder removed.
+    assert!(!work.join("a").exists());
+    assert!(!work.join("b").exists());
     // A second run in the same session starts from empty folders again.
     let r2 = sess.run_flow(&flow(&text), &opts(), &mut []).unwrap();
     assert_eq!(seen(&r2, 0)["stale"], false);
@@ -648,9 +650,10 @@ fn default_scratch_is_a_session_temp_folder() {
     let dir = std::path::PathBuf::from(r.outputs[0].1["scratch"].as_str().unwrap());
     assert!(dir.is_absolute());
     assert!(dir.ends_with("a"));
-    assert!(dir.is_dir());
-    drop(s);
+    // The folder of a step that succeeded is removed, and so is the temporary root.
     assert!(!dir.exists());
+    drop(s);
+    assert!(!dir.parent().unwrap().exists());
 }
 
 #[test]
@@ -680,4 +683,24 @@ fn scratch_failure_fails_the_step() {
         "{}",
         d.message
     );
+}
+
+#[test]
+fn failed_step_keeps_its_scratch_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join("work");
+    let text = flow_of(&[("a", "t.env", ""), ("b", "t.env", ""), ("c", "t.panic", "")]);
+    let mut sess = session().with_work_dir(work.clone());
+    let rep = sess.run_flow(&flow(&text), &opts(), &mut []).unwrap();
+    assert_eq!(
+        statuses(&rep),
+        [
+            ("a", StepStatus::Ok),
+            ("b", StepStatus::Ok),
+            ("c", StepStatus::Failed)
+        ]
+    );
+    assert!(!work.join("a").exists());
+    assert!(!work.join("b").exists());
+    assert!(work.join("c").is_dir());
 }

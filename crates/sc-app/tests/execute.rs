@@ -710,9 +710,9 @@ fn scratch_not_in_outputs() {
     let r = c.go("run", &flow, None, None).unwrap();
     assert!(r.ok);
     let run = c.dir("run");
-    // The worker folders live under `<run>/work`, one per step.
-    assert!(run.join("work/a/marker").is_file());
-    assert!(run.join("work/b/marker").is_file());
+    // Both steps succeeded, so `<run>/work` exists and holds no step folder.
+    assert!(run.join("work").is_dir());
+    assert_eq!(std::fs::read_dir(run.join("work")).unwrap().count(), 0);
     // No run output names the work folder or the run directory.
     let root = run.display().to_string();
     let mut texts = vec![(

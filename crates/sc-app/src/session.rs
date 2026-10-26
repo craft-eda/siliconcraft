@@ -634,7 +634,7 @@ impl Session {
                 return out_of(step, diags, Vec::new(), BTreeMap::new(), true, None);
             }
         };
-        let scratch = match self.step_scratch(path) {
+        let scratch_dir = match self.step_scratch(path) {
             Ok(x) => x,
             Err(d) => {
                 let mut diags = Vec::new();
@@ -658,7 +658,7 @@ impl Session {
             seed: scx.seed,
             hermetic: cx.hermetic,
             workers: Some(Arc::clone(&self.workers) as Arc<dyn Any + Send + Sync>),
-            scratch: Some(scratch),
+            scratch: Some(scratch_dir.clone()),
             ..Env::default()
         };
         for n in notes {
@@ -700,6 +700,11 @@ impl Session {
                 push_late(&mut diags, d, path);
             }
             output = None;
+        }
+        if !failed {
+            // The folder is only scratch; a failed step keeps it for debugging. A folder that
+            // cannot be removed is left, and the next run of the step removes it.
+            let _ = std::fs::remove_dir_all(&scratch_dir);
         }
         out_of(step, diags, metrics, backends, failed, output)
     }

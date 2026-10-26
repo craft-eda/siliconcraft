@@ -4,7 +4,7 @@ title: Run directory and resume
 
 ## Decision
 
-A run owns a fresh run directory. It claims the directory with `create_dir`, so two runs cannot share one (`APP0501`). The directory holds `config.lock`, `config.local`, `events.jsonl`, `metrics.parquet` (only in a build with the `parquet` feature, which is on by default; without it the run says so in a note, `APP0503`), `checkpoints/` with one file per selected step, and `report/`.
+A run owns a fresh run directory. It claims the directory with `create_dir`, so two runs cannot share one (`APP0501`). The directory holds `config.lock`, `config.local`, `events.jsonl`, `metrics.parquet` (only in a build with the `parquet` feature, which is on by default; without it the run says so in a note, `APP0503`), `checkpoints/` with one file per selected step, `report/`, and `work/`. `work/` is created when the first step starts and holds one scratch folder per step (`<step path with '/' replaced by '.'>`) for worker job directories. A step that succeeds has its folder removed; a step that fails keeps it, so the job directories can be debugged. Nothing in `work/` reaches `events.jsonl`, the checkpoints or `report/`.
 
 The step store writes owned checkpoints only in the run directory and maps only files it wrote. Every other checkpoint is copied before it is mapped, so changing or truncating the source later cannot fault the loaded design.
 
