@@ -32,6 +32,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Determinism opt-out | A semantic knob that lets one kernel give up the determinism guarantee. `--hermetic` rejects it. | `api::knob::KnobClass` |
 | Deterministic sink | An output with no wall-clock time, progress or host data: `events.jsonl`, `metrics.parquet` and `report/`. | |
 | Diagnostic | A typed event with a stable code, severity, step path, epoch, locations and payload. | `api::diag` |
+| Die area | The rectangle that bounds the design, in DBU. Optional: a design may have none. | `db::Design::die` |
 | Dirty set | The database records (IDs) and die regions changed by a journal group. Incremental engines and the renderer consume it. | `db::Dirty` |
 | Epoch | The version number published by each commit. Snapshots are identified by epoch. | `db::Epoch` |
 | Event | A record in `events.jsonl`: a step start, a diagnostic or a step end, ordered by step, task key and sequence number. | `api::event::Event` |
@@ -45,6 +46,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Grain | The default leaf size of a parallel reduction (4096 items), a data partition that does not depend on the thread count. | `kernel::GRAIN` |
 | Hermetic mode | `--hermetic`: a run that rejects determinism opt-outs and Python hooks, and where a backend fallback becomes the error `KRN0001`, an unknown build id the error `APP0302` and a resume checkpoint from another build the error `APP0603`. Used in CI and Bazel. | |
 | High-water mark | The next free ID of a table, which only grows, so IDs are never reused. | `db::HighWater` |
+| I/O pin | The physical pin of a top-module port: a layer, a shape relative to its location, the location, an orientation and a placement status. A port can have several. | `db::IoPinTable` |
 | Identity tuple | The tool version (the build id), the CPU architecture and the instruction set level. Together with inputs, semantic knobs and seed, it fixes a run's deterministic outputs. | `app::config::Identity` |
 | Job | A long-running command with a work budget, progress and cancellation. | `kernel::Job` |
 | Journal | The ordered log of committed operations, grouped by command. Each group stores the forward operations plus the design before and after it. It provides undo/redo, replay and dirty sets. | `db::journal` |
@@ -65,6 +67,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Registry | The single table of all commands (interface in `api`, the table in `app`), from which the CLI, Python bindings, RPC/MCP tools, GUI menus and docs are generated. | `app::Registry` |
 | Resident view | A view kept in device memory across iterations and updated from dirty sets. | `kernel::Resident` |
 | Retention budget | The memory limit shared by held epochs and undo history. It evicts only unpinned epochs and undo history; pinned epochs are never freed, and exceeding the limit because of pins gives a diagnostic. | |
+| Row | A line of placement sites with a name, a site name, an origin, an orientation, a site count and a step. A vertical row has a step with X equal to 0. | `db::RowTable` |
 | Run directory | The output directory of one run: `config.lock`, `config.local`, `checkpoints/`, `events.jsonl`, `metrics.parquet`, `report/`. Profiling traces go next to it, not inside. | |
 | Section | One column stored in a checkpoint as an aligned little-endian plain array. | `db::checkpoint::SectionEntry` |
 | Semantic knob | A knob that can change results. Recorded in `config.lock` and in the checkpoint hash. | |
@@ -80,6 +83,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Task key | The stable key of a parallel work item, used for ordering and random streams. | `api::event::TaskKey` (re-exported as `kernel::TaskKey`) |
 | Tombstone | The marker left in a table row when an object is deleted. IDs are never reused. | |
 | Top module | The module a netlist is rooted at; at most one per design. | `db::Design::top` |
+| Track | A pattern of parallel routing lines on one layer: a direction, a start, a count and a step. | `db::TrackTable` |
 | Transaction (Txn) | The writer's pending set of changes. Committing it publishes a new epoch and one journal group. | `db::Txn` |
 | View | An immutable struct-of-arrays export of a snapshot, cut to what one kernel needs. | `kernel::View` |
 | Word IR | The word-level generic representation: arithmetic, comparison, shift, mux and memory operators plus generic sequential elements. | `synth::word` |

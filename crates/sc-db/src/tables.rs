@@ -4,8 +4,11 @@
 //! `alive == false`. Each table offers `push` for a full row, `push_tombstone` for a
 //! padding row and `kill` to mark a row dead.
 
-use sc_core::geom::{Dbu, Orient, Point};
-use sc_core::id::{BusId, InstId, LibCellId, ModuleId, NameId, NetId, PinId, PortId};
+use sc_core::geom::{Dbu, Orient, Point, Rect};
+use sc_core::id::{
+    BusId, InstId, IoPinId, LayerId, LibCellId, ModuleId, NameId, NetId, PinId, PortId, RowId,
+    TrackId,
+};
 
 use crate::column::Column;
 
@@ -55,6 +58,18 @@ pub(crate) const NO_BIT: i32 = i32::MIN;
 
 /// The in-memory value of "no net" in a column of net IDs.
 pub(crate) const NO_NET: u32 = u32::MAX;
+
+/// The in-memory value of "no layer" in a column of layer IDs.
+pub(crate) const NO_LAYER: u32 = u32::MAX;
+
+/// The direction along which a track pattern runs.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+pub enum TrackDir {
+    /// Tracks are vertical lines at X positions.
+    X,
+    /// Tracks are horizontal lines at Y positions.
+    Y,
+}
 
 fn bit_opt(raw: i32) -> Option<i32> {
     (raw != NO_BIT).then_some(raw)
@@ -125,9 +140,11 @@ pub struct InstTable {
     pub master: Column<MasterRef>,
     /// False for deleted rows.
     pub alive: Column<bool>,
-    /// X of the origin.
+    /// X of the lower-left corner of the instance's bounding box after orientation, as DEF
+    /// `PLACED` gives it.
     pub x: Column<Dbu>,
-    /// Y of the origin.
+    /// Y of the lower-left corner of the instance's bounding box after orientation, as DEF
+    /// `PLACED` gives it.
     pub y: Column<Dbu>,
     /// Orientation.
     pub orient: Column<Orient>,
@@ -352,6 +369,8 @@ impl PinTable {
 /// Placement rows.
 #[derive(Clone, Debug, Default)]
 pub struct RowTable {
+    /// Row name.
+    pub name: Column<NameId>,
     /// Site name.
     pub site: Column<NameId>,
     /// Origin of the first site.
@@ -360,12 +379,14 @@ pub struct RowTable {
     pub orient: Column<Orient>,
     /// Number of sites.
     pub count: Column<u32>,
-    /// Distance between sites.
+    /// Distance between sites. A vertical row has `step.x == 0`.
     pub step: Column<Point>,
+    /// False for deleted rows.
+    pub alive: Column<bool>,
 }
 
 impl RowTable {
-    /// The number of rows.
+    /// The number of rows, including dead ones.
     #[must_use]
     pub fn len(&self) -> u32 {
         self.site.len()
@@ -377,21 +398,189 @@ impl RowTable {
         self.site.is_empty()
     }
 
-    /// Appends a row and returns its index.
-    pub fn push(
+    /// Appends a live row.
+    pub(crate) fn push(
         &mut self,
+        name: NameId,
         site: NameId,
         origin: Point,
         orient: Orient,
         count: u32,
         step: Point,
-    ) -> u32 {
-        let i = self.site.push(site);
+    ) -> RowId {
+        let id = RowId::new(self.site.push(site));
+        self.name.push(name);
         self.origin.push(origin);
         self.orient.push(orient);
         self.count.push(count);
         self.step.push(step);
-        i
+        self.alive.push(true);
+        id
+    }
+
+    /// Appends a dead padding row.
+    pub(crate) fn push_tombstone(&mut self) -> RowId {
+        let id = self.push(
+            PAD_NAME,
+            PAD_NAME,
+            Point::default(),
+            Orient::N,
+            0,
+            Point::default(),
+        );
+        self.kill(id);
+        id
+    }
+
+    /// Marks a row dead.
+    pub(crate) fn kill(&mut self, id: RowId) {
+        self.alive.set(id.raw(), false);
+    }
+
+    /// True when the row is live.
+    #[must_use]
+    pub fn is_alive(&self, id: RowId) -> bool {
+        *self.alive.get(id.raw())
+    }
+}
+
+/// Track patterns: `count` parallel routing tracks on a layer, `step` apart from `start`.
+#[derive(Clone, Debug, Default)]
+pub struct TrackTable {
+    /// The layer the tracks are on.
+    pub layer: Column<LayerId>,
+    /// The direction of the pattern.
+    pub dir: Column<TrackDir>,
+    /// The position of the first track along the other axis.
+    pub start: Column<Dbu>,
+    /// The number of tracks.
+    pub count: Column<u32>,
+    /// The distance between tracks.
+    pub step: Column<Dbu>,
+    /// False for deleted rows.
+    pub alive: Column<bool>,
+}
+
+impl TrackTable {
+    /// The number of rows, including dead ones.
+    #[must_use]
+    pub fn len(&self) -> u32 {
+        self.layer.len()
+    }
+
+    /// True when there are no rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.layer.is_empty()
+    }
+
+    /// Appends a live track pattern.
+    pub(crate) fn push(
+        &mut self,
+        layer: LayerId,
+        dir: TrackDir,
+        start: Dbu,
+        count: u32,
+        step: Dbu,
+    ) -> TrackId {
+        let id = TrackId::new(self.layer.push(layer));
+        self.dir.push(dir);
+        self.start.push(start);
+        self.count.push(count);
+        self.step.push(step);
+        self.alive.push(true);
+        id
+    }
+
+    /// Appends a dead padding row.
+    pub(crate) fn push_tombstone(&mut self) -> TrackId {
+        let id = self.push(LayerId::new(0), TrackDir::X, 0, 0, 0);
+        self.kill(id);
+        id
+    }
+
+    /// Marks a track pattern dead.
+    pub(crate) fn kill(&mut self, id: TrackId) {
+        self.alive.set(id.raw(), false);
+    }
+
+    /// True when the track pattern is live.
+    #[must_use]
+    pub fn is_alive(&self, id: TrackId) -> bool {
+        *self.alive.get(id.raw())
+    }
+}
+
+/// I/O pins: the physical pin of a top-module port. A port can have several.
+#[derive(Clone, Debug, Default)]
+pub struct IoPinTable {
+    /// The top-module port the pin belongs to.
+    pub port: Column<PortId>,
+    /// The layer of the pin shape, or `u32::MAX` for none. See [`IoPinTable::layer_of`].
+    pub layer: Column<u32>,
+    /// The pin shape, relative to `at`.
+    pub shape: Column<Rect>,
+    /// The location of the pin.
+    pub at: Column<Point>,
+    /// The orientation.
+    pub orient: Column<Orient>,
+    /// Placement status.
+    pub status: Column<PlaceStatus>,
+    /// False for deleted rows.
+    pub alive: Column<bool>,
+}
+
+impl IoPinTable {
+    /// The number of rows, including dead ones.
+    #[must_use]
+    pub fn len(&self) -> u32 {
+        self.port.len()
+    }
+
+    /// True when there are no rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.port.is_empty()
+    }
+
+    /// Appends a live, unplaced I/O pin with no layer and an empty shape.
+    pub(crate) fn push(&mut self, port: PortId) -> IoPinId {
+        let id = IoPinId::new(self.port.push(port));
+        self.layer.push(NO_LAYER);
+        self.shape.push(Rect {
+            lo: Point::default(),
+            hi: Point::default(),
+        });
+        self.at.push(Point::default());
+        self.orient.push(Orient::N);
+        self.status.push(PlaceStatus::Unplaced);
+        self.alive.push(true);
+        id
+    }
+
+    /// Appends a dead padding row.
+    pub(crate) fn push_tombstone(&mut self) -> IoPinId {
+        let id = self.push(PortId::new(0));
+        self.kill(id);
+        id
+    }
+
+    /// Marks an I/O pin dead.
+    pub(crate) fn kill(&mut self, id: IoPinId) {
+        self.alive.set(id.raw(), false);
+    }
+
+    /// True when the I/O pin is live.
+    #[must_use]
+    pub fn is_alive(&self, id: IoPinId) -> bool {
+        *self.alive.get(id.raw())
+    }
+
+    /// The layer of the pin shape, if it has one.
+    #[must_use]
+    pub fn layer_of(&self, id: IoPinId) -> Option<LayerId> {
+        let raw = *self.layer.get(id.raw());
+        (raw != NO_LAYER).then(|| LayerId::new(raw))
     }
 }
 

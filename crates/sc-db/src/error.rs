@@ -1,7 +1,7 @@
 //! Database errors and their diagnostics.
 
 use sc_api::diag::{Code, CodeInfo, Diagnostic, Location, ObjRef};
-use sc_core::id::ModuleId;
+use sc_core::id::{IoPinId, ModuleId, PortId};
 
 use crate::checkpoint::error::{DB0101, DB0102, DB0103, DB0104, DB0105, DB0106};
 
@@ -21,6 +21,10 @@ pub const DB0006: Code = Code::new("DB0006");
 pub const DB0007: Code = Code::new("DB0007");
 /// Code `DB0008`: bit index is `i32::MIN`.
 pub const DB0008: Code = Code::new("DB0008");
+/// Code `DB0009`: I/O pin and top module disagree.
+pub const DB0009: Code = Code::new("DB0009");
+/// Code `DB0010`: layer not in the library set.
+pub const DB0010: Code = Code::new("DB0010");
 
 /// Why a database call failed. A failing call has no effect.
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
@@ -64,6 +68,15 @@ pub enum DbError {
     /// The bit index `i32::MIN` stands for "no bit" and cannot name a bit.
     #[error("bit index {} is reserved for \"no bit\"", i32::MIN)]
     BitRange,
+    /// An I/O pin was asked for on a port that is not a port of the top module.
+    #[error("{0} is not a port of the top module")]
+    IoPinNotOnTop(PortId),
+    /// A new top module would leave an I/O pin on a port of another module.
+    #[error("{0} sits on a port of another module")]
+    TopHasIoPins(IoPinId),
+    /// A layer is not in the library set.
+    #[error("{0} is not a layer of the library set")]
+    UnknownLayer(sc_core::id::LayerId),
 }
 
 impl From<DbError> for Diagnostic {
@@ -77,6 +90,8 @@ impl From<DbError> for Diagnostic {
             DbError::StaleId { .. } => DB0006,
             DbError::WrongModule { .. } => DB0007,
             DbError::BitRange => DB0008,
+            DbError::IoPinNotOnTop(_) | DbError::TopHasIoPins(_) => DB0009,
+            DbError::UnknownLayer(_) => DB0010,
         };
         let d = Diagnostic::error(code, e.to_string());
         match e {
@@ -129,6 +144,16 @@ pub const CODES: &[CodeInfo] = &[
         code: DB0008,
         summary: "bit index is reserved",
         explanation: "A database call gave the bit index -2147483648 (the smallest 32-bit integer). The database uses that value for \"no bit\", so it cannot name a bit. The call had no effect. Use another index. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0009,
+        summary: "I/O pin and top module disagree",
+        explanation: "An I/O pin was asked for on a port that is not a port of the top module, or a new top module would leave I/O pins on the ports of another module. The call had no effect. Use a port of the top module, or delete the I/O pins first. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0010,
+        summary: "layer not in the library set",
+        explanation: "A database call named a layer that the library set does not have. The call had no effect. Use a layer of the library set. Severity: error.",
     },
     CodeInfo {
         code: DB0101,
@@ -190,6 +215,8 @@ mod tests {
                 module: sc_core::id::ModuleId::new(0),
             },
             DbError::BitRange,
+            DbError::IoPinNotOnTop(sc_core::id::PortId::new(0)),
+            DbError::UnknownLayer(sc_core::id::LayerId::new(0)),
         ];
         let p = || "x.sccp".to_string();
         let cp = [

@@ -2,13 +2,15 @@
 
 use std::sync::Arc;
 
-use sc_core::id::{InstId, ModuleId, NameId, PinId};
+use sc_core::geom::Rect;
+use sc_core::id::{InstId, IoPinId, ModuleId, NameId, PinId, PortId};
 use sc_core::names::NameLookup;
 
 use crate::column::Column;
 use crate::csr::Csr;
 use crate::tables::{
-    BusTable, InstTable, ModuleTable, NO_PIN, NetTable, PinTable, PortTable, RowTable,
+    BusTable, InstTable, IoPinTable, ModuleTable, NO_PIN, NetTable, PinTable, PortTable, RowTable,
+    TrackTable,
 };
 
 /// All design data. Cloning costs one `Arc` clone per column.
@@ -37,6 +39,12 @@ pub struct Design {
     pub buses: BusTable,
     /// The top module of the netlist, if one is set.
     pub top: Option<ModuleId>,
+    /// The die area, if one is set.
+    pub die: Option<Rect>,
+    /// Track patterns.
+    pub tracks: TrackTable,
+    /// I/O pins.
+    pub io_pins: IoPinTable,
 }
 
 impl NameLookup for Design {
@@ -99,6 +107,16 @@ impl Design {
         out
     }
 
+    /// The live I/O pins of `port` in ascending ID order.
+    #[must_use]
+    pub fn io_pins_of(&self, port: PortId) -> Vec<IoPinId> {
+        let t = &self.io_pins;
+        (0..t.len())
+            .filter(|&i| *t.alive.get(i) && *t.port.get(i) == port)
+            .map(IoPinId::new)
+            .collect()
+    }
+
     /// Recomputes `last_pin` and `prev_in_inst` from `pins.inst`, in pin-ID order.
     ///
     /// Only live pins are linked: a dead pin carries instance 0 as padding and must not
@@ -149,6 +167,8 @@ impl Design {
         let (ar, br) = (&a.rows, &b.rows);
         let (ao, bo) = (&a.ports, &b.ports);
         let (au, bu) = (&a.buses, &b.buses);
+        let (at, bt) = (&a.tracks, &b.tracks);
+        let (ac, bc) = (&a.io_pins, &b.io_pins);
         col_eq(&am.alive, &bm.alive)
             && self.names_eq(other, &am.name, &bm.name, |i| *am.alive.get(i))
             && col_eq(&ai.alive, &bi.alive)
@@ -169,11 +189,27 @@ impl Design {
             && col_eq(&ap.inst, &bp.inst)
             && col_eq(&ap.net, &bp.net)
             && self.names_eq(other, &ap.port, &bp.port, |i| *ap.alive.get(i))
-            && self.names_eq(other, &ar.site, &br.site, |_| true)
-            && col_eq(&ar.origin, &br.origin)
-            && col_eq(&ar.orient, &br.orient)
-            && col_eq(&ar.count, &br.count)
-            && col_eq(&ar.step, &br.step)
+            && col_eq(&ar.alive, &br.alive)
+            && self.names_eq(other, &ar.name, &br.name, |i| *ar.alive.get(i))
+            && self.names_eq(other, &ar.site, &br.site, |i| *ar.alive.get(i))
+            && col_eq_live(&ar.origin, &br.origin, &ar.alive)
+            && col_eq_live(&ar.orient, &br.orient, &ar.alive)
+            && col_eq_live(&ar.count, &br.count, &ar.alive)
+            && col_eq_live(&ar.step, &br.step, &ar.alive)
+            && col_eq(&at.alive, &bt.alive)
+            && col_eq_live(&at.layer, &bt.layer, &at.alive)
+            && col_eq_live(&at.dir, &bt.dir, &at.alive)
+            && col_eq_live(&at.start, &bt.start, &at.alive)
+            && col_eq_live(&at.count, &bt.count, &at.alive)
+            && col_eq_live(&at.step, &bt.step, &at.alive)
+            && col_eq(&ac.alive, &bc.alive)
+            && col_eq_live(&ac.port, &bc.port, &ac.alive)
+            && col_eq_live(&ac.layer, &bc.layer, &ac.alive)
+            && col_eq_live(&ac.shape, &bc.shape, &ac.alive)
+            && col_eq_live(&ac.at, &bc.at, &ac.alive)
+            && col_eq_live(&ac.orient, &bc.orient, &ac.alive)
+            && col_eq_live(&ac.status, &bc.status, &ac.alive)
+            && a.die == b.die
             && col_eq(&ao.alive, &bo.alive)
             && col_eq_live(&ao.module, &bo.module, &ao.alive)
             && self.names_eq(other, &ao.name, &bo.name, |i| *ao.alive.get(i))
@@ -218,9 +254,12 @@ fn col_eq_live<T: Clone + PartialEq>(a: &Column<T>, b: &Column<T>, alive: &Colum
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tables::TrackDir;
     use crate::tables::{BusKind, MasterRef, PlaceStatus, PortDir};
-    use sc_core::geom::{Orient, Point};
-    use sc_core::id::{BusId, InstId, LibCellId, ModuleId, NetId, PinId, PortId};
+    use sc_core::geom::{Orient, Point, Rect};
+    use sc_core::id::{
+        BusId, InstId, IoPinId, LayerId, LibCellId, ModuleId, NetId, PinId, PortId, RowId, TrackId,
+    };
 
     fn intern(d: &mut Design, s: &str) -> NameId {
         NameId::new(d.names.push(Arc::from(s)))
@@ -332,20 +371,33 @@ mod tests {
         let m = intern(&mut d, "sub");
         d.modules.push(m);
         let site = intern(&mut d, "core");
+        let (port_name, bus_name) = (intern(&mut d, "pa"), intern(&mut d, "bw"));
+        let row_name = intern(&mut d, "r0");
         d.rows.push(
+            row_name,
             site,
             Point { x: 1, y: 2 },
             Orient::N,
             10,
             Point { x: 3, y: 0 },
         );
-        let (port_name, bus_name) = (intern(&mut d, "pa"), intern(&mut d, "bw"));
         let top = ModuleId::new(0);
         d.ports
             .push(top, port_name, Some(0), PortDir::Input, Some(NetId::new(0)));
         d.ports.push(top, port_name, None, PortDir::Output, None);
         d.buses.push(top, bus_name, 3, 0, BusKind::Port);
         d.top = Some(top);
+        d.die = Some(Rect::new(Point { x: 0, y: 0 }, Point { x: 50, y: 60 }));
+        d.tracks.push(LayerId::new(1), TrackDir::X, 5, 6, 7);
+        let pin = d.io_pins.push(PortId::new(0));
+        d.io_pins.layer.set(pin.raw(), 2);
+        d.io_pins.shape.set(
+            pin.raw(),
+            Rect::new(Point { x: -1, y: -1 }, Point { x: 1, y: 1 }),
+        );
+        d.io_pins.at.set(pin.raw(), Point { x: 3, y: 4 });
+        d.io_pins.orient.set(pin.raw(), Orient::E);
+        d.io_pins.status.set(pin.raw(), PlaceStatus::Placed);
         d
     }
 
@@ -442,6 +494,8 @@ mod tests {
             ("design.top", Box::new(|d| d.top = Some(ModuleId::new(1)))),
             ("design.top none", Box::new(|d| d.top = None)),
             ("rows.site", Box::new(|d| d.names.set(9, Arc::from("x")))),
+            ("rows.name", Box::new(|d| d.names.set(12, Arc::from("x")))),
+            ("rows.alive", Box::new(|d| d.rows.kill(RowId::new(0)))),
             (
                 "rows.origin",
                 Box::new(|d| d.rows.origin.set(0, Point { x: 9, y: 2 })),
@@ -460,11 +514,71 @@ mod tests {
                 Box::new(|d| {
                     d.rows.push(
                         NameId::new(0),
+                        NameId::new(0),
                         Point { x: 0, y: 0 },
                         Orient::N,
                         1,
                         Point { x: 1, y: 0 },
                     );
+                }),
+            ),
+            (
+                "design.die",
+                Box::new(|d| d.die = Some(Rect::new(Point { x: 0, y: 0 }, Point { x: 50, y: 61 }))),
+            ),
+            ("design.die none", Box::new(|d| d.die = None)),
+            ("tracks.alive", Box::new(|d| d.tracks.kill(TrackId::new(0)))),
+            (
+                "tracks.layer",
+                Box::new(|d| d.tracks.layer.set(0, LayerId::new(2))),
+            ),
+            ("tracks.dir", Box::new(|d| d.tracks.dir.set(0, TrackDir::Y))),
+            ("tracks.start", Box::new(|d| d.tracks.start.set(0, 6))),
+            ("tracks.count", Box::new(|d| d.tracks.count.set(0, 7))),
+            ("tracks.step", Box::new(|d| d.tracks.step.set(0, 8))),
+            (
+                "tracks.len",
+                Box::new(|d| {
+                    d.tracks.push(LayerId::new(0), TrackDir::X, 0, 1, 1);
+                }),
+            ),
+            (
+                "iopins.alive",
+                Box::new(|d| d.io_pins.kill(IoPinId::new(0))),
+            ),
+            (
+                "iopins.port",
+                Box::new(|d| d.io_pins.port.set(0, PortId::new(1))),
+            ),
+            ("iopins.layer", Box::new(|d| d.io_pins.layer.set(0, 3))),
+            (
+                "iopins.layer none",
+                Box::new(|d| d.io_pins.layer.set(0, u32::MAX)),
+            ),
+            (
+                "iopins.shape",
+                Box::new(|d| {
+                    d.io_pins
+                        .shape
+                        .set(0, Rect::new(Point { x: -1, y: -1 }, Point { x: 2, y: 1 }));
+                }),
+            ),
+            (
+                "iopins.at",
+                Box::new(|d| d.io_pins.at.set(0, Point { x: 3, y: 5 })),
+            ),
+            (
+                "iopins.orient",
+                Box::new(|d| d.io_pins.orient.set(0, Orient::W)),
+            ),
+            (
+                "iopins.status",
+                Box::new(|d| d.io_pins.status.set(0, PlaceStatus::Fixed)),
+            ),
+            (
+                "iopins.len",
+                Box::new(|d| {
+                    d.io_pins.push(PortId::new(0));
                 }),
             ),
         ];

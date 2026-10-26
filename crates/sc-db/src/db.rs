@@ -73,6 +73,12 @@ pub struct HighWater {
     pub ports: u32,
     /// The next free bus ID.
     pub buses: u32,
+    /// The next free placement row ID.
+    pub rows: u32,
+    /// The next free track pattern ID.
+    pub tracks: u32,
+    /// The next free I/O pin ID.
+    pub iopins: u32,
 }
 
 /// The database: the current design, the name store and the journal. One writer.
@@ -405,6 +411,9 @@ mod tests {
                 pins: 0,
                 ports: 0,
                 buses: 0,
+                rows: 0,
+                tracks: 0,
+                iopins: 0,
             }
         );
     }
@@ -483,6 +492,9 @@ mod tests {
                 pins: d.pins.len(),
                 ports: d.ports.len(),
                 buses: d.buses.len(),
+                rows: d.rows.len(),
+                tracks: d.tracks.len(),
+                iopins: d.io_pins.len(),
             }
         );
         assert_eq!(db.high_water().insts, 1);

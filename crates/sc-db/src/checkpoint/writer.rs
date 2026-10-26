@@ -181,10 +181,10 @@ mod tests {
     use crate::checkpoint::{CHUNK_ROWS, HEADER_LEN, Header, Manifest, SCHEMA_VERSION};
     use crate::db::{Db, HighWater};
     use crate::design::Design;
-    use crate::tables::{BusKind, MasterRef, PlaceStatus, PortDir};
+    use crate::tables::{BusKind, MasterRef, PlaceStatus, PortDir, TrackDir};
     use sc_api::fact::Fact;
-    use sc_core::geom::{Orient, Point};
-    use sc_core::id::NameId;
+    use sc_core::geom::{Orient, Point, Rect};
+    use sc_core::id::{LayerId, NameId, PortId};
     use std::path::PathBuf;
     use std::sync::Arc;
 
@@ -318,6 +318,9 @@ mod tests {
                 pins: 0,
                 ports: 0,
                 buses: 0,
+                rows: 0,
+                tracks: 0,
+                iopins: 0,
             },
         )
     }
@@ -373,7 +376,7 @@ mod tests {
         let path = tmp.path().join("e");
         write(&Db::new(), hash(), "t", FactSet::new(), &path).unwrap();
         let (_, man) = manifest_of(&file_bytes(&path));
-        assert_eq!(man.sections.len(), 40);
+        assert_eq!(man.sections.len(), 57);
         for s in &man.sections {
             if s.name == "names.offsets" || s.name == "design.top" {
                 assert_eq!(s.rows, 1);
@@ -424,12 +427,24 @@ mod tests {
         design.buses.push(top, NameId::new(3), 1, 0, BusKind::Port);
         design.top = Some(top);
         design.rows.push(
+            NameId::new(0),
             NameId::new(4),
             Point { x: 0, y: 0 },
             Orient::N,
             4,
             Point { x: 1, y: 0 },
         );
+        design.die = Some(Rect::new(Point { x: 0, y: 0 }, Point { x: 40, y: 30 }));
+        design.tracks.push(LayerId::new(1), TrackDir::Y, 2, 3, 4);
+        let pin = design.io_pins.push(PortId::new(0));
+        design.io_pins.layer.set(pin.raw(), 2);
+        design.io_pins.shape.set(
+            pin.raw(),
+            Rect::new(Point { x: -1, y: -1 }, Point { x: 1, y: 1 }),
+        );
+        design.io_pins.at.set(pin.raw(), Point { x: 5, y: 6 });
+        design.io_pins.orient.set(pin.raw(), Orient::W);
+        design.io_pins.status.set(pin.raw(), PlaceStatus::Fixed);
         let hwm = HighWater {
             modules: 1,
             insts: 1,
@@ -437,11 +452,14 @@ mod tests {
             pins: 1,
             ports: 1,
             buses: 1,
+            rows: 1,
+            tracks: 1,
+            iopins: 1,
         };
         Db::from_parts(design, names, hwm)
     }
 
-    const GOLDEN: &str = "348f79fefa12a446f0f412682f76a4c180c0c4a311ea8e8f148a79223a85c4b4";
+    const GOLDEN: &str = "c8a506072edcdfbaaca04e490b2b325736dbe5ccf27035c76d4c67e00d561557";
 
     #[test]
     fn golden_file_bytes() {

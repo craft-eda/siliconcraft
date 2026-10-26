@@ -3,15 +3,17 @@
 use std::collections::HashMap;
 
 use sc_api::diag::ObjRef;
-use sc_core::geom::{Dbu, Orient, Point};
-use sc_core::id::{BusId, InstId, ModuleId, NetId, PinId, PortId};
+use sc_core::geom::{Dbu, Orient, Point, Rect};
+use sc_core::id::{
+    BusId, InstId, IoPinId, LayerId, ModuleId, NetId, PinId, PortId, RowId, TrackId,
+};
 
 use crate::column::Column;
 use crate::db::{Change, Db};
 use crate::design::Design;
 use crate::error::DbError;
 use crate::journal::Op;
-use crate::tables::{BusKind, MasterRef, NO_BIT, PlaceStatus, PortDir};
+use crate::tables::{BusKind, MasterRef, NO_BIT, NO_LAYER, PlaceStatus, PortDir, TrackDir};
 
 /// A pending set of changes. It works on a copy of the design, so readers never see it.
 ///
@@ -95,6 +97,21 @@ impl<'a> Txn<'a> {
     fn check_port(&self, id: PortId) -> Result<(), DbError> {
         let t = &self.design.ports;
         check(t.len(), || t.is_alive(id), id.raw(), ObjRef::Port(id))
+    }
+
+    fn check_row(&self, id: RowId) -> Result<(), DbError> {
+        let t = &self.design.rows;
+        check(t.len(), || t.is_alive(id), id.raw(), ObjRef::Row(id))
+    }
+
+    fn check_track(&self, id: TrackId) -> Result<(), DbError> {
+        let t = &self.design.tracks;
+        check(t.len(), || t.is_alive(id), id.raw(), ObjRef::Track(id))
+    }
+
+    fn check_io_pin(&self, id: IoPinId) -> Result<(), DbError> {
+        let t = &self.design.io_pins;
+        check(t.len(), || t.is_alive(id), id.raw(), ObjRef::IoPin(id))
     }
 
     fn check_bus(&self, id: BusId) -> Result<(), DbError> {
@@ -411,15 +428,19 @@ impl<'a> Txn<'a> {
         Ok(())
     }
 
-    /// Deletes a port.
+    /// Deletes a port and its I/O pins.
     ///
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `port` is not live.
     pub fn delete_port(&mut self, port: PortId) -> Result<(), DbError> {
         self.check_port(port)?;
         let net = self.design.ports.net_of(port);
+        let io_pins = self.design.io_pins_of(port);
+        for &pin in &io_pins {
+            self.design.io_pins.kill(pin);
+        }
         self.design.ports.kill(port);
-        self.ops.push(Op::DeletePort { port, net });
+        self.ops.push(Op::DeletePort { port, net, io_pins });
         Ok(())
     }
 
@@ -471,13 +492,186 @@ impl<'a> Txn<'a> {
     ///
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `top` is not a live module.
+    /// [`DbError::TopHasIoPins`] when a live I/O pin sits on a port of another module.
     pub fn set_top(&mut self, top: Option<ModuleId>) -> Result<(), DbError> {
         if let Some(m) = top {
             self.check_module(m)?;
         }
+        let pins = &self.design.io_pins;
+        let ports = &self.design.ports;
+        if let Some(pin) = (0..pins.len())
+            .find(|&i| *pins.alive.get(i) && Some(*ports.module.get(pins.port.get(i).raw())) != top)
+        {
+            return Err(DbError::TopHasIoPins(IoPinId::new(pin)));
+        }
         let prev = self.design.top;
         self.design.top = top;
         self.ops.push(Op::SetTop { top, prev });
+        Ok(())
+    }
+
+    /// Sets the die area, or clears it with `None`.
+    pub fn set_die(&mut self, die: Option<Rect>) {
+        let prev = self.design.die;
+        self.design.die = die;
+        self.ops.push(Op::SetDie { die, prev });
+    }
+
+    /// Adds a placement row named `name` with `count` sites of `site`, the first at `origin`
+    /// and each `step` after the one before. A vertical row has `step.x == 0`.
+    pub fn add_row(
+        &mut self,
+        name: &str,
+        site: &str,
+        origin: Point,
+        orient: Orient,
+        count: u32,
+        step: Point,
+    ) -> RowId {
+        let (n, s) = (self.db.intern(name), self.db.intern(site));
+        while self.design.rows.len() < self.db.hwm.rows {
+            self.design.rows.push_tombstone();
+        }
+        let id = self.design.rows.push(n, s, origin, orient, count, step);
+        self.db.hwm.rows = id.raw() + 1;
+        self.ops.push(Op::AddRow {
+            name: name.to_owned(),
+            site: site.to_owned(),
+            origin,
+            orient,
+            count,
+            step,
+            id,
+        });
+        id
+    }
+
+    /// Deletes a placement row.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `row` is not live.
+    pub fn delete_row(&mut self, row: RowId) -> Result<(), DbError> {
+        self.check_row(row)?;
+        self.design.rows.kill(row);
+        self.ops.push(Op::DeleteRow { row });
+        Ok(())
+    }
+
+    /// Adds `count` tracks on `layer`, the first at `start` and each `step` after the one
+    /// before.
+    ///
+    /// # Errors
+    /// None for now: the library set does not know its layers yet, so any layer is accepted.
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "a layer check against the library set will make it fail"
+    )]
+    pub fn add_track(
+        &mut self,
+        layer: LayerId,
+        dir: TrackDir,
+        start: Dbu,
+        count: u32,
+        step: Dbu,
+    ) -> Result<TrackId, DbError> {
+        while self.design.tracks.len() < self.db.hwm.tracks {
+            self.design.tracks.push_tombstone();
+        }
+        let id = self.design.tracks.push(layer, dir, start, count, step);
+        self.db.hwm.tracks = id.raw() + 1;
+        self.ops.push(Op::AddTrack {
+            layer,
+            dir,
+            start,
+            count,
+            step,
+            id,
+        });
+        Ok(id)
+    }
+
+    /// Deletes a track pattern.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `track` is not live.
+    pub fn delete_track(&mut self, track: TrackId) -> Result<(), DbError> {
+        self.check_track(track)?;
+        self.design.tracks.kill(track);
+        self.ops.push(Op::DeleteTrack { track });
+        Ok(())
+    }
+
+    /// Adds an I/O pin to a port of the top module. It starts unplaced, with no layer and
+    /// an empty shape.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `port` is not live.
+    /// [`DbError::IoPinNotOnTop`] when `port` is not a port of the top module.
+    pub fn add_io_pin(&mut self, port: PortId) -> Result<IoPinId, DbError> {
+        self.check_port(port)?;
+        if Some(*self.design.ports.module.get(port.raw())) != self.design.top {
+            return Err(DbError::IoPinNotOnTop(port));
+        }
+        while self.design.io_pins.len() < self.db.hwm.iopins {
+            self.design.io_pins.push_tombstone();
+        }
+        let id = self.design.io_pins.push(port);
+        self.db.hwm.iopins = id.raw() + 1;
+        self.ops.push(Op::AddIoPin { port, id });
+        Ok(id)
+    }
+
+    /// Sets the layer and the shape of an I/O pin. The shape is relative to the pin location.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `pin` is not live.
+    pub fn set_io_pin_shape(
+        &mut self,
+        pin: IoPinId,
+        layer: Option<LayerId>,
+        shape: Rect,
+    ) -> Result<(), DbError> {
+        self.check_io_pin(pin)?;
+        let t = &mut self.design.io_pins;
+        t.layer.set(pin.raw(), layer.map_or(NO_LAYER, LayerId::raw));
+        t.shape.set(pin.raw(), shape);
+        self.ops.push(Op::SetIoPinShape { pin, layer, shape });
+        Ok(())
+    }
+
+    /// Sets the location, orientation and status of an I/O pin.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `pin` is not live.
+    pub fn place_io_pin(
+        &mut self,
+        pin: IoPinId,
+        at: Point,
+        orient: Orient,
+        status: PlaceStatus,
+    ) -> Result<(), DbError> {
+        self.check_io_pin(pin)?;
+        let t = &mut self.design.io_pins;
+        t.at.set(pin.raw(), at);
+        t.orient.set(pin.raw(), orient);
+        t.status.set(pin.raw(), status);
+        self.ops.push(Op::PlaceIoPin {
+            pin,
+            at,
+            orient,
+            status,
+        });
+        Ok(())
+    }
+
+    /// Deletes an I/O pin.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `pin` is not live.
+    pub fn delete_io_pin(&mut self, pin: IoPinId) -> Result<(), DbError> {
+        self.check_io_pin(pin)?;
+        self.design.io_pins.kill(pin);
+        self.ops.push(Op::DeleteIoPin { pin });
         Ok(())
     }
 
@@ -876,6 +1070,259 @@ mod tests {
         t.delete_port(p).unwrap();
         let ch = t.commit("delete");
         assert_eq!(ch.dirty.nets, vec![n1]);
+    }
+
+    mod floorplan {
+        use super::*;
+        use crate::tables::{PlaceStatus, TrackDir};
+        use sc_core::geom::{Orient, Point, Rect};
+        use sc_core::id::{IoPinId, LayerId, RowId, TrackId};
+
+        const DB0009: Code = Code::new("DB0009");
+
+        fn pt(x: i32, y: i32) -> Point {
+            Point { x, y }
+        }
+
+        /// Module `top` (the top module) with ports `a` and `y`, and module `sub` with port `s`.
+        fn with_ports(db: &mut Db) -> (ModuleId, [PortId; 3]) {
+            let mut t = db.begin();
+            let top = t.add_module("top");
+            let sub = t.add_module("sub");
+            let a = t.add_port(top, "a", None, PortDir::Input).unwrap();
+            let y = t.add_port(top, "y", None, PortDir::Output).unwrap();
+            let s = t.add_port(sub, "s", None, PortDir::Input).unwrap();
+            t.set_top(Some(top)).unwrap();
+            let _ = t.commit("ports");
+            (top, [a, y, s])
+        }
+
+        #[test]
+        fn io_pin_needs_top_port() {
+            let mut no_top = Db::new();
+            let mut t = no_top.begin();
+            let top = t.add_module("top");
+            let p = t.add_port(top, "a", None, PortDir::Input).unwrap();
+            // No top module yet.
+            let e = t.add_io_pin(p).unwrap_err();
+            assert_eq!(e.to_string(), "port#0 is not a port of the top module");
+            assert_eq!(code(e), DB0009);
+            drop(t);
+            let mut db = Db::new();
+            let (_, ports) = with_ports(&mut db);
+            let mut t = db.begin();
+            let e = t.add_io_pin(ports[2]).unwrap_err();
+            assert_eq!(e.to_string(), "port#2 is not a port of the top module");
+            assert_eq!(code(e), DB0009);
+            assert_eq!(t.design().io_pins_of(ports[2]), Vec::<IoPinId>::new());
+            let id = t.add_io_pin(ports[0]).unwrap();
+            assert_eq!(t.design().io_pins_of(ports[0]), vec![id]);
+            assert_eq!(
+                t.add_io_pin(PortId::new(9)),
+                Err(DbError::OutOfRange(ObjRef::Port(PortId::new(9))))
+            );
+            t.delete_port(ports[1]).unwrap();
+            assert_eq!(
+                t.add_io_pin(ports[1]),
+                Err(DbError::Dead(ObjRef::Port(ports[1])))
+            );
+        }
+
+        #[test]
+        fn io_pin_calls_check_their_arguments() {
+            let mut db = Db::new();
+            let (_, [port, ..]) = with_ports(&mut db);
+            let mut t = db.begin();
+            let pin = t.add_io_pin(port).unwrap();
+            let rect = Rect::new(pt(0, 0), pt(2, 2));
+            t.set_io_pin_shape(pin, Some(LayerId::new(4)), rect)
+                .unwrap();
+            t.place_io_pin(pin, pt(7, 8), Orient::E, PlaceStatus::Placed)
+                .unwrap();
+            let d = t.design();
+            assert_eq!(d.io_pins.layer_of(pin), Some(LayerId::new(4)));
+            assert_eq!(*d.io_pins.shape.get(pin.raw()), rect);
+            assert_eq!(*d.io_pins.at.get(pin.raw()), pt(7, 8));
+            t.set_io_pin_shape(pin, None, rect).unwrap();
+            assert_eq!(t.design().io_pins.layer_of(pin), None);
+            t.delete_io_pin(pin).unwrap();
+            let dead = DbError::Dead(ObjRef::IoPin(pin));
+            assert_eq!(t.delete_io_pin(pin), Err(dead.clone()));
+            assert_eq!(t.set_io_pin_shape(pin, None, rect), Err(dead.clone()));
+            assert_eq!(
+                t.place_io_pin(pin, pt(0, 0), Orient::N, PlaceStatus::Fixed),
+                Err(dead)
+            );
+            assert_eq!(t.design().io_pins_of(port), Vec::<IoPinId>::new());
+            let far = IoPinId::new(9);
+            assert_eq!(
+                t.delete_io_pin(far),
+                Err(DbError::OutOfRange(ObjRef::IoPin(far)))
+            );
+        }
+
+        #[test]
+        fn delete_row_tombstones() {
+            let mut db = Db::new();
+            let mut t = db.begin();
+            let r0 = t.add_row("r0", "core", pt(0, 0), Orient::N, 10, pt(100, 0));
+            let r1 = t.add_row("r1", "core", pt(0, 100), Orient::FS, 10, pt(100, 0));
+            let col = t.add_row("c0", "core", pt(5, 0), Orient::N, 4, pt(0, 100));
+            let k = t
+                .add_track(LayerId::new(1), TrackDir::X, 50, 20, 100)
+                .unwrap();
+            let _ = t.commit("rows");
+            let mut t = db.begin();
+            t.delete_row(r0).unwrap();
+            t.delete_track(k).unwrap();
+            assert_eq!(t.delete_row(r0), Err(DbError::Dead(ObjRef::Row(r0))));
+            assert_eq!(t.delete_track(k), Err(DbError::Dead(ObjRef::Track(k))));
+            let far = RowId::new(9);
+            assert_eq!(
+                t.delete_row(far),
+                Err(DbError::OutOfRange(ObjRef::Row(far)))
+            );
+            let _ = t.commit("delete");
+            let d = db.snapshot().design;
+            assert_eq!((r0.raw(), r1.raw(), col.raw()), (0, 1, 2));
+            assert_eq!(d.rows.len(), 3);
+            assert!(!d.rows.is_alive(r0) && d.rows.is_alive(r1) && d.rows.is_alive(col));
+            assert_eq!(d.rows.step.get(col.raw()).x, 0);
+            assert_eq!(d.tracks.len(), 1);
+            assert!(!d.tracks.is_alive(k));
+            // The next row gets a new ID.
+            let mut t = db.begin();
+            assert_eq!(
+                t.add_row("r2", "core", pt(0, 0), Orient::N, 1, pt(1, 0)),
+                RowId::new(3)
+            );
+            assert_eq!(
+                t.add_track(LayerId::new(1), TrackDir::Y, 0, 1, 1).unwrap(),
+                TrackId::new(1)
+            );
+        }
+
+        #[test]
+        fn dirty_floorplan_flag() {
+            let mut db = Db::new();
+            let (_, [a, ..]) = with_ports(&mut db);
+            let r = Rect::new(pt(0, 0), pt(1, 1));
+            let flag = |db: &mut Db, f: &dyn Fn(&mut crate::txn::Txn<'_>)| {
+                let mut t = db.begin();
+                f(&mut t);
+                t.commit("g").dirty.floorplan
+            };
+            assert!(!flag(&mut db, &|t| {
+                t.add_module("m");
+            }));
+            assert!(flag(&mut db, &|t| t.set_die(Some(r))));
+            assert!(flag(&mut db, &|t| {
+                t.add_row("r", "core", pt(0, 0), Orient::N, 1, pt(1, 0));
+            }));
+            assert!(flag(&mut db, &|t| t.delete_row(RowId::new(0)).unwrap()));
+            assert!(flag(&mut db, &|t| {
+                t.add_track(LayerId::new(0), TrackDir::X, 0, 1, 1).unwrap();
+            }));
+            assert!(flag(&mut db, &|t| t.delete_track(TrackId::new(0)).unwrap()));
+            assert!(flag(&mut db, &|t| {
+                t.add_io_pin(a).unwrap();
+            }));
+            assert!(flag(&mut db, &|t| t
+                .set_io_pin_shape(IoPinId::new(0), None, r)
+                .unwrap()));
+            assert!(flag(&mut db, &|t| t
+                .place_io_pin(IoPinId::new(0), pt(1, 1), Orient::N, PlaceStatus::Placed)
+                .unwrap()));
+            assert!(flag(&mut db, &|t| t
+                .delete_io_pin(IoPinId::new(0))
+                .unwrap()));
+            // A port without I/O pins is not a floorplan change.
+            assert!(!flag(&mut db, &|t| t.delete_port(a).unwrap()));
+            // A port with one is.
+            let (mut db2, a2) = {
+                let mut d = Db::new();
+                let (_, [a2, ..]) = with_ports(&mut d);
+                (d, a2)
+            };
+            assert!(flag(&mut db2, &|t| {
+                t.add_io_pin(a2).unwrap();
+            }));
+            assert!(flag(&mut db2, &|t| t.delete_port(a2).unwrap()));
+        }
+
+        #[test]
+        fn undo_restores_floorplan() {
+            let mut db = Db::new();
+            let (_, [a, ..]) = with_ports(&mut db);
+            let before = db.snapshot().design;
+            let mut t = db.begin();
+            t.set_die(Some(Rect::new(pt(0, 0), pt(100, 100))));
+            t.add_row("r", "core", pt(0, 0), Orient::N, 5, pt(10, 0));
+            t.add_track(LayerId::new(2), TrackDir::Y, 3, 4, 5).unwrap();
+            let p = t.add_io_pin(a).unwrap();
+            t.place_io_pin(p, pt(0, 50), Orient::W, PlaceStatus::Fixed)
+                .unwrap();
+            let _ = t.commit("floorplan");
+            let after = db.snapshot().design;
+            assert!(!before.content_eq(&after));
+            db.undo().unwrap();
+            let undone = db.snapshot().design;
+            assert!(before.content_eq(&undone));
+            assert_eq!(undone.die, None);
+            assert!(
+                undone.rows.is_empty() && undone.tracks.is_empty() && undone.io_pins.is_empty()
+            );
+            db.redo().unwrap();
+            assert!(after.content_eq(&db.snapshot().design));
+        }
+
+        #[test]
+        fn delete_port_kills_io_pins() {
+            let mut db = Db::new();
+            let (_, [a, y, _]) = with_ports(&mut db);
+            let mut t = db.begin();
+            let pa = t.add_io_pin(a).unwrap();
+            let pa2 = t.add_io_pin(a).unwrap();
+            let py = t.add_io_pin(y).unwrap();
+            let _ = t.commit("pins");
+            let before = db.snapshot().design;
+            let mut t = db.begin();
+            t.delete_port(a).unwrap();
+            assert!(matches!(
+                t.ops.last(),
+                Some(Op::DeletePort { io_pins, .. }) if *io_pins == vec![pa, pa2]
+            ));
+            let _ = t.commit("delete");
+            let d = db.snapshot().design;
+            assert!(!d.io_pins.is_alive(pa) && !d.io_pins.is_alive(pa2));
+            assert!(d.io_pins.is_alive(py));
+            assert_eq!(d.io_pins_of(a), Vec::<IoPinId>::new());
+            assert_eq!(d.io_pins_of(y), vec![py]);
+            db.undo().unwrap();
+            let undone = db.snapshot().design;
+            assert!(before.content_eq(&undone));
+            assert_eq!(undone.io_pins_of(a), vec![pa, pa2]);
+        }
+
+        #[test]
+        fn set_top_blocked_by_io_pins() {
+            let mut db = Db::new();
+            let (top, [a, ..]) = with_ports(&mut db);
+            let sub = ModuleId::new(1);
+            let mut t = db.begin();
+            let p = t.add_io_pin(a).unwrap();
+            let e = t.set_top(Some(sub)).unwrap_err();
+            assert_eq!(e.to_string(), "iopin#0 sits on a port of another module");
+            assert_eq!(code(e), DB0009);
+            let e = t.set_top(None).unwrap_err();
+            assert_eq!(code(e), DB0009);
+            // The failed calls changed nothing.
+            assert_eq!(t.design().top, Some(top));
+            t.set_top(Some(top)).unwrap();
+            t.delete_io_pin(p).unwrap();
+            t.set_top(Some(sub)).unwrap();
+            assert_eq!(t.design().top, Some(sub));
+        }
     }
 
     proptest! {

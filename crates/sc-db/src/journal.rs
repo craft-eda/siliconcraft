@@ -1,11 +1,13 @@
 //! The journal: operations of committed transactions, grouped for undo and redo.
 
-use sc_core::geom::{Dbu, Orient, Point};
-use sc_core::id::{BusId, Epoch, InstId, ModuleId, NetId, PinId, PortId};
+use sc_core::geom::{Dbu, Orient, Point, Rect};
+use sc_core::id::{
+    BusId, Epoch, InstId, IoPinId, LayerId, ModuleId, NetId, PinId, PortId, RowId, TrackId,
+};
 
 use crate::column::Column;
 use crate::design::Design;
-use crate::tables::{BusKind, MasterRef, PlaceStatus, PortDir};
+use crate::tables::{BusKind, MasterRef, PlaceStatus, PortDir, TrackDir};
 
 /// One successful [`Txn`](crate::Txn) call with its arguments and results.
 #[derive(Clone, Debug)]
@@ -117,6 +119,8 @@ pub enum Op {
         port: PortId,
         /// The net the port was connected to.
         net: Option<NetId>,
+        /// The live I/O pins of the port, which the call deleted too.
+        io_pins: Vec<IoPinId>,
     },
     /// `add_bus`.
     AddBus {
@@ -145,6 +149,87 @@ pub enum Op {
         /// The top module before.
         prev: Option<ModuleId>,
     },
+    /// `set_die`.
+    SetDie {
+        /// The die area now.
+        die: Option<Rect>,
+        /// The die area before.
+        prev: Option<Rect>,
+    },
+    /// `add_row`.
+    AddRow {
+        /// The row name text.
+        name: String,
+        /// The site name text.
+        site: String,
+        /// The origin of the first site.
+        origin: Point,
+        /// The orientation.
+        orient: Orient,
+        /// The number of sites.
+        count: u32,
+        /// The distance between sites.
+        step: Point,
+        /// The new row.
+        id: RowId,
+    },
+    /// `delete_row`.
+    DeleteRow {
+        /// The row.
+        row: RowId,
+    },
+    /// `add_track`.
+    AddTrack {
+        /// The layer.
+        layer: LayerId,
+        /// The direction of the pattern.
+        dir: TrackDir,
+        /// The position of the first track.
+        start: Dbu,
+        /// The number of tracks.
+        count: u32,
+        /// The distance between tracks.
+        step: Dbu,
+        /// The new track pattern.
+        id: TrackId,
+    },
+    /// `delete_track`.
+    DeleteTrack {
+        /// The track pattern.
+        track: TrackId,
+    },
+    /// `add_io_pin`.
+    AddIoPin {
+        /// The port.
+        port: PortId,
+        /// The new I/O pin.
+        id: IoPinId,
+    },
+    /// `set_io_pin_shape`.
+    SetIoPinShape {
+        /// The I/O pin.
+        pin: IoPinId,
+        /// The layer of the shape, if any.
+        layer: Option<LayerId>,
+        /// The shape, relative to the location.
+        shape: Rect,
+    },
+    /// `place_io_pin`.
+    PlaceIoPin {
+        /// The I/O pin.
+        pin: IoPinId,
+        /// The location.
+        at: Point,
+        /// The orientation.
+        orient: Orient,
+        /// The status.
+        status: PlaceStatus,
+    },
+    /// `delete_io_pin`.
+    DeleteIoPin {
+        /// The I/O pin.
+        pin: IoPinId,
+    },
     /// `replace_place_columns`.
     ReplacePlaceColumns {
         /// New x column.
@@ -167,6 +252,8 @@ pub struct Dirty {
     pub nets: Vec<NetId>,
     /// True when a bulk operation changed placement of any number of instances.
     pub all_placement: bool,
+    /// True when the die area, a row, a track pattern or an I/O pin changed.
+    pub floorplan: bool,
 }
 
 /// The operations of one committed transaction. Undo and redo apply it as a unit.
@@ -198,7 +285,19 @@ impl Group {
                 | Op::SetTop { .. } => {}
                 Op::SetNetConstant { net, .. } => d.nets.push(*net),
                 Op::ConnectPort { net, prev, .. } => d.nets.extend(net.iter().chain(prev.iter())),
-                Op::DeletePort { net, .. } => d.nets.extend(net),
+                Op::DeletePort { net, io_pins, .. } => {
+                    d.nets.extend(net);
+                    d.floorplan |= !io_pins.is_empty();
+                }
+                Op::SetDie { .. }
+                | Op::AddRow { .. }
+                | Op::DeleteRow { .. }
+                | Op::AddTrack { .. }
+                | Op::DeleteTrack { .. }
+                | Op::AddIoPin { .. }
+                | Op::SetIoPinShape { .. }
+                | Op::PlaceIoPin { .. }
+                | Op::DeleteIoPin { .. } => d.floorplan = true,
                 Op::AddInst { id, .. } => d.insts.push(*id),
                 Op::AddNet { id, .. } => d.nets.push(*id),
                 Op::AddPin { inst, .. } | Op::Place { inst, .. } => d.insts.push(*inst),

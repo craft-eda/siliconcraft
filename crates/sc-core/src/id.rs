@@ -238,6 +238,14 @@ define_id!(
     RowId, "row"
 );
 define_id!(
+    /// Identifies a routing track pattern.
+    TrackId, "track"
+);
+define_id!(
+    /// Identifies an I/O pin.
+    IoPinId, "iopin"
+);
+define_id!(
     /// Identifies a cell family in a compiled library.
     FamilyId, "family"
 );
@@ -282,6 +290,8 @@ mod tests {
     fn id_display() {
         assert_eq!(InstId::new(3).to_string(), "inst#3");
         assert_eq!(RowId::new(0).to_string(), "row#0");
+        assert_eq!(TrackId::new(1).to_string(), "track#1");
+        assert_eq!(IoPinId::new(2).to_string(), "iopin#2");
     }
 
     #[test]

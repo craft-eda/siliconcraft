@@ -398,6 +398,9 @@ mod tests {
             pins: 0,
             ports: 0,
             buses: 0,
+            rows: 0,
+            tracks: 0,
+            iopins: 0,
         };
         Db::from_parts(design, col, hwm)
     }
@@ -449,6 +452,7 @@ mod tests {
                 for (o, count, x, y) in rows {
                     design.rows.push(
                         site,
+                        site,
                         Point { x, y },
                         orient_from_code(o).unwrap(),
                         count,
@@ -456,7 +460,11 @@ mod tests {
                     );
                 }
             }
-            let db = Db::from_parts(design, names, db.high_water());
+            let hwm = HighWater {
+                rows: design.rows.len(),
+                ..db.high_water()
+            };
+            let db = Db::from_parts(design, names, hwm);
             let tmp = dir();
             let (a, b) = (tmp.path().join("a.sccp"), tmp.path().join("b.sccp"));
             let written = write(&db, hash(), "t", FactSet::new(), &a).unwrap();
@@ -689,7 +697,7 @@ mod tests {
         let mut d = bytes(&a);
         let hdr = Header::decode(&d).unwrap();
         let off = usize::try_from(hdr.manifest_offset).unwrap();
-        let at = off + 32 + 2 + "t".len() + 24 + 4;
+        let at = off + 32 + 2 + "t".len() + 36 + 4;
         d[at..at + 8].copy_from_slice(&(1u64 << 63).to_le_bytes());
         let hash = *blake3::hash(&d[off..]).as_bytes();
         d[32..64].copy_from_slice(&hash);
@@ -962,6 +970,145 @@ mod tests {
                 panic!("{k}: {err:?}");
             };
             assert!(what.contains(want), "{k}: {what}");
+            assert_eq!(Diagnostic::from(err).code.as_str(), "DB0106", "{k} {want}");
+        }
+    }
+
+    /// Top module with ports `a` and `y`, module `sub` with port `s`, a die, two named
+    /// rows, a vertical row, two tracks and two I/O pins, one shaped and placed.
+    fn floorplan_db() -> Db {
+        use crate::tables::{PortDir, TrackDir};
+        use sc_core::geom::{Orient, Point, Rect};
+        use sc_core::id::LayerId;
+        let pt = |x, y| Point { x, y };
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let sub = t.add_module("sub");
+        let a = t.add_port(top, "a", None, PortDir::Input).unwrap();
+        let y = t.add_port(top, "y", None, PortDir::Output).unwrap();
+        t.add_port(sub, "s", None, PortDir::Input).unwrap();
+        t.set_top(Some(top)).unwrap();
+        t.set_die(Some(Rect::new(pt(0, 0), pt(1000, 800))));
+        t.add_row("row0", "core", pt(0, 0), Orient::N, 10, pt(100, 0));
+        t.add_row("row1", "core", pt(0, 100), Orient::FS, 10, pt(100, 0));
+        t.add_row("col0", "core", pt(5, 0), Orient::N, 4, pt(0, 100));
+        t.add_track(LayerId::new(1), TrackDir::X, 50, 20, 100)
+            .unwrap();
+        t.add_track(LayerId::new(2), TrackDir::Y, 40, 16, 100)
+            .unwrap();
+        let p = t.add_io_pin(a).unwrap();
+        t.set_io_pin_shape(p, Some(LayerId::new(3)), Rect::new(pt(-5, -5), pt(5, 5)))
+            .unwrap();
+        t.place_io_pin(p, pt(0, 400), Orient::W, crate::tables::PlaceStatus::Fixed)
+            .unwrap();
+        t.add_io_pin(y).unwrap();
+        let _ = t.commit("floorplan");
+        db
+    }
+
+    #[test]
+    fn floorplan_round_trip_checkpoint() {
+        use sc_core::geom::{Orient, Point, Rect};
+        use sc_core::id::{IoPinId, LayerId, RowId, TrackId};
+        use sc_core::names::NameLookup;
+        let db = floorplan_db();
+        let tmp = dir();
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
+        let (loaded, _) = read_owned(&written.file).unwrap();
+        let (a, b) = (db.snapshot().design, loaded.snapshot().design);
+        assert!(a.content_eq(&b));
+        let pt = |x, y| Point { x, y };
+        assert_eq!(b.die, Some(Rect::new(pt(0, 0), pt(1000, 800))));
+        assert_eq!(b.rows.len(), 3);
+        assert_eq!(b.name(*b.rows.name.get(1)), "row1");
+        assert_eq!(*b.rows.orient.get(1), Orient::FS);
+        assert_eq!(*b.rows.step.get(RowId::new(2).raw()), pt(0, 100));
+        assert_eq!(b.tracks.len(), 2);
+        assert_eq!(*b.tracks.step.get(TrackId::new(1).raw()), 100);
+        let p = IoPinId::new(0);
+        assert_eq!(b.io_pins.layer_of(p), Some(LayerId::new(3)));
+        assert_eq!(*b.io_pins.at.get(p.raw()), pt(0, 400));
+        assert_eq!(b.io_pins.layer_of(IoPinId::new(1)), None);
+        assert_eq!(loaded.high_water(), db.high_water());
+        let hwm = db.high_water();
+        assert_eq!((hwm.rows, hwm.tracks, hwm.iopins), (3, 2, 2));
+        // No die is written as no rows and loads as none.
+        let empty = write(
+            &Db::new(),
+            hash(),
+            "t",
+            FactSet::new(),
+            &tmp.path().join("b.sccp"),
+        )
+        .unwrap();
+        let (none, _) = read_owned(&empty.file).unwrap();
+        assert_eq!(none.snapshot().design.die, None);
+    }
+
+    #[test]
+    fn crafted_iopin_port_rejected() {
+        let db = floorplan_db();
+        let snap = db.snapshot();
+        let tmp = dir();
+        let base = || design_sections(&snap.design, db.names_column()).unwrap();
+        let set = |i: usize, v: Vec<u8>| -> Mutate {
+            Box::new(move |mut b: Vec<u8>| {
+                b[i..i + v.len()].copy_from_slice(&v);
+                b
+            })
+        };
+        let cases: Vec<(&str, &str, Vec<RawSection<'_>>)> = vec![
+            // Out of range.
+            (
+                "iopins.port",
+                "is out of range",
+                mutated(base(), "iopins.port", set(0, 99u32.to_le_bytes().to_vec())),
+            ),
+            // In range but dead.
+            (
+                "iopins.port",
+                "names a deleted port",
+                mutated(base(), "ports.alive", set(0, vec![0])),
+            ),
+            // Alive, but a port of another module than the top module.
+            (
+                "iopins.port",
+                "outside the top module",
+                mutated(base(), "iopins.port", set(0, 2u32.to_le_bytes().to_vec())),
+            ),
+            (
+                "iopins.status",
+                "not allowed",
+                mutated(base(), "iopins.status", set(0, vec![3])),
+            ),
+            (
+                "iopins.orient",
+                "not allowed",
+                mutated(base(), "iopins.orient", set(0, vec![8])),
+            ),
+            (
+                "tracks.dir",
+                "not allowed",
+                mutated(base(), "tracks.dir", set(0, vec![2])),
+            ),
+            (
+                "rows.orient",
+                "not allowed",
+                mutated(base(), "rows.orient", set(0, vec![8])),
+            ),
+        ];
+        for (k, (want, why, secs)) in cases.into_iter().enumerate() {
+            let path = tmp.path().join(format!("c{k}.sccp"));
+            let written =
+                write_sections(&secs, hash(), "t", FactSet::new(), db.high_water(), &path).unwrap();
+            let err = read_owned(&written.file)
+                .err()
+                .unwrap_or_else(|| panic!("{k} loaded"));
+            let CheckpointError::Malformed { what } = &err else {
+                panic!("{k}: {err:?}");
+            };
+            assert!(what.contains(want) && what.contains(why), "{k}: {what}");
             assert_eq!(Diagnostic::from(err).code.as_str(), "DB0106", "{k} {want}");
         }
     }

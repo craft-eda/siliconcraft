@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use bytemuck::Pod;
-use sc_core::geom::{Orient, Point};
-use sc_core::id::{InstId, LibCellId, ModuleId, NameId, NetId, PortId};
+use sc_core::geom::{Orient, Point, Rect};
+use sc_core::id::{InstId, LayerId, LibCellId, ModuleId, NameId, NetId, PortId};
 
 use super::error::CheckpointError;
 use super::format::{CHUNK_ROWS, ElemKind};
@@ -12,8 +12,8 @@ use super::reader::Reader;
 use crate::column::Column;
 use crate::design::Design;
 use crate::tables::{
-    BusKind, BusTable, InstTable, MasterRef, ModuleTable, NetTable, PinTable, PlaceStatus, PortDir,
-    PortTable, RowTable,
+    BusKind, BusTable, InstTable, IoPinTable, MasterRef, ModuleTable, NetTable, PinTable,
+    PlaceStatus, PortDir, PortTable, RowTable, TrackDir, TrackTable,
 };
 
 /// One section of the format, for the generated documentation.
@@ -64,6 +64,11 @@ pub const SECTIONS: &[SectionDoc] = &[
         "The name of each vector, as a name ID.",
     ),
     sd(
+        "design.die",
+        ElemKind::I32x2,
+        "The die area as two rows: the lower-left corner, then the upper-right corner. No rows when the design has no die area.",
+    ),
+    sd(
         "design.top",
         ElemKind::U32,
         "One row: the top module of the netlist, or 4294967295 for none.",
@@ -100,6 +105,46 @@ pub const SECTIONS: &[SectionDoc] = &[
     ),
     sd("insts.x", ElemKind::I32, "The X of each instance origin."),
     sd("insts.y", ElemKind::I32, "The Y of each instance origin."),
+    sd(
+        "iopins.alive",
+        ElemKind::U8,
+        "Tells live I/O pins from deleted rows.",
+    ),
+    sd(
+        "iopins.at",
+        ElemKind::I32x2,
+        "The location of each I/O pin. The shape is relative to it.",
+    ),
+    sd(
+        "iopins.layer",
+        ElemKind::U32,
+        "The layer of the shape of each I/O pin, or 4294967295 for none.",
+    ),
+    sd(
+        "iopins.orient",
+        ElemKind::U8,
+        "The orientation of each I/O pin, coded as insts.orient.",
+    ),
+    sd(
+        "iopins.port",
+        ElemKind::U32,
+        "The port of the top module that each I/O pin belongs to.",
+    ),
+    sd(
+        "iopins.shape_hi",
+        ElemKind::I32x2,
+        "The upper-right corner of the shape of each I/O pin, relative to its location.",
+    ),
+    sd(
+        "iopins.shape_lo",
+        ElemKind::I32x2,
+        "The lower-left corner of the shape of each I/O pin, relative to its location.",
+    ),
+    sd(
+        "iopins.status",
+        ElemKind::U8,
+        "How firmly each I/O pin is placed, coded as insts.status.",
+    ),
     sd(
         "modules.alive",
         ElemKind::U8,
@@ -201,9 +246,19 @@ pub const SECTIONS: &[SectionDoc] = &[
         "The net inside the module that each port connects to, or 4294967295 for none.",
     ),
     sd(
+        "rows.alive",
+        ElemKind::U8,
+        "Tells live placement rows from deleted rows.",
+    ),
+    sd(
         "rows.count",
         ElemKind::U32,
         "The number of sites in each placement row.",
+    ),
+    sd(
+        "rows.name",
+        ElemKind::U32,
+        "The name of each placement row, as a name ID.",
     ),
     sd(
         "rows.orient",
@@ -223,7 +278,37 @@ pub const SECTIONS: &[SectionDoc] = &[
     sd(
         "rows.step",
         ElemKind::I32x2,
-        "The distance between sites in each row.",
+        "The distance between sites in each row. A vertical row has an X of 0.",
+    ),
+    sd(
+        "tracks.alive",
+        ElemKind::U8,
+        "Tells live track patterns from deleted rows.",
+    ),
+    sd(
+        "tracks.count",
+        ElemKind::U32,
+        "The number of tracks in each pattern.",
+    ),
+    sd(
+        "tracks.dir",
+        ElemKind::U8,
+        "The direction of each pattern: 0 tracks at X positions, 1 tracks at Y positions.",
+    ),
+    sd(
+        "tracks.layer",
+        ElemKind::U32,
+        "The layer of each track pattern.",
+    ),
+    sd(
+        "tracks.start",
+        ElemKind::I32,
+        "The position of the first track of each pattern.",
+    ),
+    sd(
+        "tracks.step",
+        ElemKind::I32,
+        "The distance between tracks in each pattern.",
     ),
 ];
 
@@ -319,6 +404,25 @@ pub(crate) fn bus_kind_from_code(c: u8) -> Option<BusKind> {
     })
 }
 
+/// The code of a track direction.
+#[must_use]
+pub(crate) fn track_dir_code(d: TrackDir) -> u8 {
+    match d {
+        TrackDir::X => 0,
+        TrackDir::Y => 1,
+    }
+}
+
+/// The track direction with this code, if any.
+#[must_use]
+pub(crate) fn track_dir_from_code(c: u8) -> Option<TrackDir> {
+    Some(match c {
+        0 => TrackDir::X,
+        1 => TrackDir::Y,
+        _ => return None,
+    })
+}
+
 /// The code of a constant net value: 0 none, 1 zero, 2 one.
 #[must_use]
 pub(crate) fn constant_code(c: Option<bool>) -> u8 {
@@ -379,6 +483,7 @@ fn master(m: MasterRef) -> [u32; 2] {
 /// The sections of a design, in [`SECTIONS`] order.
 ///
 /// `names` is the full name store, which can hold more names than `d.names`.
+#[allow(clippy::too_many_lines, reason = "one line per section")]
 pub(crate) fn design_sections<'a>(
     d: &'a Design,
     names: &'a Column<Arc<str>>,
@@ -388,6 +493,17 @@ pub(crate) fn design_sections<'a>(
     let alive = |c: &[bool]| mapped(c, |b| u8::from(*b));
     let (modules, insts, nets, pins, rows) = (&d.modules, &d.insts, &d.nets, &d.pins, &d.rows);
     let (ports, buses) = (&d.ports, &d.buses);
+    let (tracks, io_pins) = (&d.tracks, &d.io_pins);
+    let die = d.die;
+    let die = RawSection {
+        name: "design.die",
+        kind: I32x2,
+        rows: if die.is_some() { 2 } else { 0 },
+        chunk: Box::new(move |i| match die {
+            Some(r) if i == 0 => le(&[[r.lo.x, r.lo.y], [r.hi.x, r.hi.y]]),
+            _ => Vec::new(),
+        }),
+    };
     let top = d.top.map_or(u32::MAX, ModuleId::raw);
     let top = RawSection {
         name: "design.top",
@@ -408,6 +524,7 @@ pub(crate) fn design_sections<'a>(
         }),
         col("buses.msb", I32, &buses.msb, le),
         col("buses.name", U32, &buses.name, id),
+        die,
         top,
         col("insts.alive", U8, &insts.alive, alive),
         col("insts.master", U32x2, &insts.master, |c| {
@@ -425,6 +542,24 @@ pub(crate) fn design_sections<'a>(
         }),
         col("insts.x", I32, &insts.x, le),
         col("insts.y", I32, &insts.y, le),
+        col("iopins.alive", U8, &io_pins.alive, alive),
+        col("iopins.at", I32x2, &io_pins.at, pt),
+        col("iopins.layer", U32, &io_pins.layer, le),
+        col("iopins.orient", U8, &io_pins.orient, |c| {
+            mapped(c, |o| orient_code(*o))
+        }),
+        col("iopins.port", U32, &io_pins.port, |c| {
+            mapped(c, |x| x.raw())
+        }),
+        col("iopins.shape_hi", I32x2, &io_pins.shape, |c| {
+            mapped(c, |r| [r.hi.x, r.hi.y])
+        }),
+        col("iopins.shape_lo", I32x2, &io_pins.shape, |c| {
+            mapped(c, |r| [r.lo.x, r.lo.y])
+        }),
+        col("iopins.status", U8, &io_pins.status, |c| {
+            mapped(c, |s| status_code(*s))
+        }),
         col("modules.alive", U8, &modules.alive, alive),
         col("modules.name", U32, &modules.name, id),
         bytes,
@@ -451,13 +586,25 @@ pub(crate) fn design_sections<'a>(
         }),
         col("ports.name", U32, &ports.name, id),
         col("ports.net", U32, &ports.net, le),
+        col("rows.alive", U8, &rows.alive, alive),
         col("rows.count", U32, &rows.count, le),
+        col("rows.name", U32, &rows.name, id),
         col("rows.orient", U8, &rows.orient, |c| {
             mapped(c, |o| orient_code(*o))
         }),
         col("rows.origin", I32x2, &rows.origin, pt),
         col("rows.site", U32, &rows.site, id),
         col("rows.step", I32x2, &rows.step, pt),
+        col("tracks.alive", U8, &tracks.alive, alive),
+        col("tracks.count", U32, &tracks.count, le),
+        col("tracks.dir", U8, &tracks.dir, |c| {
+            mapped(c, |d| track_dir_code(*d))
+        }),
+        col("tracks.layer", U32, &tracks.layer, |c| {
+            mapped(c, |x| x.raw())
+        }),
+        col("tracks.start", I32, &tracks.start, le),
+        col("tracks.step", I32, &tracks.step, le),
     ])
 }
 
@@ -831,6 +978,98 @@ fn load_pins(r: &Reader, size: Sizes) -> Result<(PinTable, u32), CheckpointError
     Ok((pins, len))
 }
 
+/// The die area, track patterns and I/O pins of a checkpoint.
+struct Floorplan {
+    die: Option<Rect>,
+    tracks: TrackTable,
+    io_pins: IoPinTable,
+}
+
+/// Reads the die, track and I/O pin sections. The ports of the I/O pins are checked later,
+/// by [`check_io_pin_refs`], because dead rows may hold any port.
+fn load_floorplan(r: &Reader) -> Result<Floorplan, CheckpointError> {
+    let point = |v: [i32; 2]| Some(Point { x: v[0], y: v[1] });
+    let alive = |section: &str| load(r, section, flag);
+    let corners = load(r, "design.die", point)?;
+    let die = match corners.len() {
+        0 => None,
+        2 => Some(Rect {
+            lo: *corners.get(0),
+            hi: *corners.get(1),
+        }),
+        _ => return Err(bad("design.die", "does not have 0 or 2 rows")),
+    };
+    let tracks = TrackTable {
+        layer: load(r, "tracks.layer", |v: u32| Some(LayerId::new(v)))?,
+        dir: load(r, "tracks.dir", track_dir_from_code)?,
+        start: load(r, "tracks.start", Some::<i32>)?,
+        count: load(r, "tracks.count", Some::<u32>)?,
+        step: load(r, "tracks.step", Some::<i32>)?,
+        alive: alive("tracks.alive")?,
+    };
+    table_len(&[
+        ("tracks.layer", tracks.layer.len()),
+        ("tracks.dir", tracks.dir.len()),
+        ("tracks.start", tracks.start.len()),
+        ("tracks.count", tracks.count.len()),
+        ("tracks.step", tracks.step.len()),
+        ("tracks.alive", tracks.alive.len()),
+    ])?;
+    let lo = load(r, "iopins.shape_lo", point)?;
+    let hi = load(r, "iopins.shape_hi", point)?;
+    let shape = lo.len().eq(&hi.len()).then(|| {
+        let mut out = Column::new();
+        for i in 0..lo.len() {
+            out.push(Rect {
+                lo: *lo.get(i),
+                hi: *hi.get(i),
+            });
+        }
+        out
+    });
+    let io_pins = IoPinTable {
+        port: load(r, "iopins.port", |v: u32| Some(PortId::new(v)))?,
+        layer: load(r, "iopins.layer", Some::<u32>)?,
+        shape: shape.ok_or_else(|| bad("iopins.shape_hi", "has a different row count"))?,
+        at: load(r, "iopins.at", point)?,
+        orient: load(r, "iopins.orient", orient_from_code)?,
+        status: load(r, "iopins.status", status_from_code)?,
+        alive: alive("iopins.alive")?,
+    };
+    table_len(&[
+        ("iopins.port", io_pins.port.len()),
+        ("iopins.layer", io_pins.layer.len()),
+        ("iopins.shape_lo", lo.len()),
+        ("iopins.at", io_pins.at.len()),
+        ("iopins.orient", io_pins.orient.len()),
+        ("iopins.status", io_pins.status.len()),
+        ("iopins.alive", io_pins.alive.len()),
+    ])?;
+    Ok(Floorplan {
+        die,
+        tracks,
+        io_pins,
+    })
+}
+
+/// A live I/O pin must sit on a live port of the top module. Dead rows are not checked.
+fn check_io_pin_refs(d: &Design) -> Result<(), CheckpointError> {
+    let t = &d.io_pins;
+    for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
+        let port = *t.port.get(i);
+        if port.raw() >= d.ports.len() {
+            return Err(bad("iopins.port", "is out of range"));
+        }
+        if !d.ports.is_alive(port) {
+            return Err(bad("iopins.port", "names a deleted port"));
+        }
+        if Some(*d.ports.module.get(port.raw())) != d.top {
+            return Err(bad("iopins.port", "names a port outside the top module"));
+        }
+    }
+    Ok(())
+}
+
 /// Builds the design from a checkpoint, checking every value and every reference.
 ///
 /// `generation` is 0. The derived pin-list columns are rebuilt.
@@ -866,19 +1105,24 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
 
     let point = |v: [i32; 2]| Some(Point { x: v[0], y: v[1] });
     let rows = RowTable {
+        name: id("rows.name")?,
         site: id("rows.site")?,
         origin: load(r, "rows.origin", point)?,
         orient: load(r, "rows.orient", orient_from_code)?,
         count: load(r, "rows.count", Some::<u32>)?,
         step: load(r, "rows.step", point)?,
+        alive: alive("rows.alive")?,
     };
-    table_len(&[
+    let rl = table_len(&[
+        ("rows.name", rows.name.len()),
         ("rows.site", rows.site.len()),
         ("rows.origin", rows.origin.len()),
         ("rows.orient", rows.orient.len()),
         ("rows.count", rows.count.len()),
         ("rows.step", rows.step.len()),
+        ("rows.alive", rows.alive.len()),
     ])?;
+    let floorplan = load_floorplan(r)?;
 
     check_high_water(&[
         ("hwm.modules", ml, hwm.modules),
@@ -887,6 +1131,9 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
         ("hwm.pins", pl, hwm.pins),
         ("hwm.ports", logic.ports.len(), hwm.ports),
         ("hwm.buses", logic.buses.len(), hwm.buses),
+        ("hwm.rows", rl, hwm.rows),
+        ("hwm.tracks", floorplan.tracks.len(), hwm.tracks),
+        ("hwm.iopins", floorplan.io_pins.len(), hwm.iopins),
     ])?;
     let mut design = Design {
         generation: 0,
@@ -899,8 +1146,12 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
         ports: logic.ports,
         buses: logic.buses,
         top: logic.top,
+        die: floorplan.die,
+        tracks: floorplan.tracks,
+        io_pins: floorplan.io_pins,
     };
     check_logic_refs(&design)?;
+    check_io_pin_refs(&design)?;
     design.rebuild_pin_links();
     Ok(design)
 }
@@ -947,7 +1198,7 @@ mod tests {
     #[test]
     fn sections_table_is_sorted() {
         assert!(SECTIONS.windows(2).all(|w| w[0].name < w[1].name));
-        assert_eq!(SECTIONS.len(), 40);
+        assert_eq!(SECTIONS.len(), 57);
     }
 
     #[test]

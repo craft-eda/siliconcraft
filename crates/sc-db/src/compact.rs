@@ -1,7 +1,7 @@
 //! Compaction: drop tombstones and renumber the live rows.
 
 use sc_api::diag::ObjRef;
-use sc_core::id::{BusId, InstId, ModuleId, NetId, PinId, PortId};
+use sc_core::id::{BusId, InstId, IoPinId, ModuleId, NetId, PinId, PortId, RowId, TrackId};
 
 use crate::db::{Db, HighWater};
 use crate::design::Design;
@@ -23,6 +23,12 @@ pub struct Remap {
     pub ports: Vec<Option<PortId>>,
     /// New ID of each old bus.
     pub buses: Vec<Option<BusId>>,
+    /// New ID of each old placement row.
+    pub rows: Vec<Option<RowId>>,
+    /// New ID of each old track pattern.
+    pub tracks: Vec<Option<TrackId>>,
+    /// New ID of each old I/O pin.
+    pub io_pins: Vec<Option<IoPinId>>,
 }
 
 /// Maps each live row to its rank among live rows.
@@ -71,10 +77,59 @@ impl Db {
             pins: new.pins.len(),
             ports: new.ports.len(),
             buses: new.buses.len(),
+            rows: new.rows.len(),
+            tracks: new.tracks.len(),
+            iopins: new.io_pins.len(),
         };
         self.install_compacted(new);
         Ok(remap)
     }
+}
+
+/// Copies the live rows, track patterns and I/O pins of `old` to `new`. `ranks` holds the
+/// ranks of rows, tracks and I/O pins and `om` those of ports.
+fn compact_floorplan(
+    old: &Design,
+    new: &mut Design,
+    ranks: [&[Option<u32>]; 3],
+    om: &[Option<u32>],
+) -> Result<(), DbError> {
+    let [rm, tm, xm] = ranks;
+    for i in (0..old.rows.len()).filter(|&i| rm[i as usize].is_some()) {
+        let t = &old.rows;
+        new.rows.push(
+            *t.name.get(i),
+            *t.site.get(i),
+            *t.origin.get(i),
+            *t.orient.get(i),
+            *t.count.get(i),
+            *t.step.get(i),
+        );
+    }
+    for i in (0..old.tracks.len()).filter(|&i| tm[i as usize].is_some()) {
+        let t = &old.tracks;
+        new.tracks.push(
+            *t.layer.get(i),
+            *t.dir.get(i),
+            *t.start.get(i),
+            *t.count.get(i),
+            *t.step.get(i),
+        );
+    }
+    for i in (0..old.io_pins.len()).filter(|&i| xm[i as usize].is_some()) {
+        let t = &old.io_pins;
+        let port = *t.port.get(i);
+        let id = new
+            .io_pins
+            .push(live(om, port.raw(), PortId::new, ObjRef::Port(port))?);
+        let at = id.raw();
+        new.io_pins.layer.set(at, *t.layer.get(i));
+        new.io_pins.shape.set(at, *t.shape.get(i));
+        new.io_pins.at.set(at, *t.at.get(i));
+        new.io_pins.orient.set(at, *t.orient.get(i));
+        new.io_pins.status.set(at, *t.status.get(i));
+    }
+    Ok(())
 }
 
 fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
@@ -84,12 +139,15 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
     let pm = ranks(old.pins.len(), |i| *old.pins.alive.get(i));
     let om = ranks(old.ports.len(), |i| *old.ports.alive.get(i));
     let bm = ranks(old.buses.len(), |i| *old.buses.alive.get(i));
+    let rm = ranks(old.rows.len(), |i| *old.rows.alive.get(i));
+    let tm = ranks(old.tracks.len(), |i| *old.tracks.alive.get(i));
+    let xm = ranks(old.io_pins.len(), |i| *old.io_pins.alive.get(i));
     let module = |old_id: ModuleId| live(&mm, old_id.raw(), ModuleId::new, ObjRef::Module(old_id));
 
     let mut new = Design {
         generation: old.generation + 1,
         names: old.names.clone(),
-        rows: old.rows.clone(),
+        die: old.die,
         ..Design::default()
     };
     for i in (0..old.modules.len()).filter(|&i| mm[i as usize].is_some()) {
@@ -161,6 +219,7 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
             *t.kind.get(i),
         );
     }
+    compact_floorplan(old, &mut new, [&rm, &tm, &xm], &om)?;
     new.top = old.top.map(module).transpose()?;
     new.rebuild_pin_links();
     let remap = Remap {
@@ -170,6 +229,9 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
         pins: pm.iter().map(|r| r.map(PinId::new)).collect(),
         ports: om.iter().map(|r| r.map(PortId::new)).collect(),
         buses: bm.iter().map(|r| r.map(BusId::new)).collect(),
+        rows: rm.iter().map(|r| r.map(RowId::new)).collect(),
+        tracks: tm.iter().map(|r| r.map(TrackId::new)).collect(),
+        io_pins: xm.iter().map(|r| r.map(IoPinId::new)).collect(),
     };
     Ok((new, remap))
 }
@@ -325,6 +387,66 @@ mod tests {
         assert_eq!(d.name(*d.nets.name.get(zero)), "<const0>");
         let hwm = db.high_water();
         assert_eq!((hwm.ports, hwm.buses), (1, 1));
+    }
+
+    #[test]
+    fn compact_remaps_floorplan() {
+        use crate::tables::{PortDir, TrackDir};
+        use sc_core::geom::{Orient, Point, Rect};
+        use sc_core::id::{IoPinId, LayerId, RowId, TrackId};
+        let pt = |x, y| Point { x, y };
+        let mut db = Db::new();
+        {
+            // A dropped transaction leaves a dead module behind, so the port IDs shift.
+            let mut t = db.begin();
+            t.add_module("junk");
+        }
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let pa = t.add_port(top, "a", None, PortDir::Input).unwrap();
+        let pb = t.add_port(top, "b", None, PortDir::Output).unwrap();
+        t.set_top(Some(top)).unwrap();
+        let die = Rect::new(pt(0, 0), pt(10, 10));
+        t.set_die(Some(die));
+        let r0 = t.add_row("r0", "core", pt(0, 0), Orient::N, 1, pt(1, 0));
+        let r1 = t.add_row("r1", "core", pt(0, 1), Orient::FS, 2, pt(1, 0));
+        t.delete_row(r0).unwrap();
+        let k0 = t.add_track(LayerId::new(1), TrackDir::X, 0, 1, 1).unwrap();
+        let k1 = t.add_track(LayerId::new(2), TrackDir::Y, 3, 4, 5).unwrap();
+        t.delete_track(k0).unwrap();
+        let x0 = t.add_io_pin(pa).unwrap();
+        let x1 = t.add_io_pin(pb).unwrap();
+        t.set_io_pin_shape(x1, Some(LayerId::new(3)), die).unwrap();
+        t.place_io_pin(x1, pt(2, 3), Orient::E, crate::tables::PlaceStatus::Fixed)
+            .unwrap();
+        t.delete_port(pa).unwrap();
+        let _ = t.commit("floorplan");
+        assert_eq!(
+            (x0, x1, pb),
+            (IoPinId::new(0), IoPinId::new(1), PortId::new(1))
+        );
+        let remap = db.compact().unwrap();
+        assert_eq!(remap.rows, vec![None, Some(RowId::new(0))]);
+        assert_eq!(remap.tracks, vec![None, Some(TrackId::new(0))]);
+        assert_eq!(remap.io_pins, vec![None, Some(IoPinId::new(0))]);
+        assert_eq!((r1.raw(), k1.raw()), (1, 1));
+        let d = db.snapshot().design;
+        assert_eq!(d.die, Some(die));
+        assert_eq!(d.rows.len(), 1);
+        assert_eq!(d.name(*d.rows.name.get(0)), "r1");
+        assert_eq!(*d.rows.orient.get(0), Orient::FS);
+        assert_eq!(d.tracks.len(), 1);
+        assert_eq!(*d.tracks.start.get(0), 3);
+        assert_eq!(d.io_pins.len(), 1);
+        let new_port = remap.ports[pb.index()].unwrap();
+        assert_eq!(*d.io_pins.port.get(0), new_port);
+        let pin = IoPinId::new(0);
+        assert_eq!(d.io_pins.layer_of(pin), Some(LayerId::new(3)));
+        assert_eq!(*d.io_pins.shape.get(0), die);
+        assert_eq!(*d.io_pins.at.get(0), pt(2, 3));
+        assert_eq!(d.io_pins_of(new_port), vec![pin]);
+        let hwm = db.high_water();
+        assert_eq!((hwm.rows, hwm.tracks, hwm.iopins), (1, 1, 1));
     }
 
     #[test]

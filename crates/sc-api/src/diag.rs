@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use sc_core::geom::Point;
-use sc_core::id::{BusId, Epoch, InstId, ModuleId, NetId, PinId, PortId};
+use sc_core::id::{BusId, Epoch, InstId, IoPinId, ModuleId, NetId, PinId, PortId, RowId, TrackId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -113,6 +113,12 @@ pub enum ObjRef {
     Port(PortId),
     /// A declared bus of a module.
     Bus(BusId),
+    /// A placement row.
+    Row(RowId),
+    /// A routing track pattern.
+    Track(TrackId),
+    /// An I/O pin.
+    IoPin(IoPinId),
 }
 
 impl std::fmt::Display for ObjRef {
@@ -124,6 +130,9 @@ impl std::fmt::Display for ObjRef {
             Self::Pin(id) => id.fmt(f),
             Self::Port(id) => id.fmt(f),
             Self::Bus(id) => id.fmt(f),
+            Self::Row(id) => id.fmt(f),
+            Self::Track(id) => id.fmt(f),
+            Self::IoPin(id) => id.fmt(f),
         }
     }
 }
