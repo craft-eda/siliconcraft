@@ -15,9 +15,9 @@ The Verilog reader, loader and writer handle structural gate-level netlists. The
 
 ## Evidence
 
-- IEEE 1800-2023 extends or truncates assignments to the width of the left side (section numbers are added once the standard is on hand, #136). The loader does not do this, because a netlist from a synthesis tool has equal widths on both sides, and a mismatch there is almost always a lost bit. An error shows the mistake; silent padding hides it.
-- In IEEE 1800-2023 a net declaration assignment is a continuous assignment. The loader therefore treats it as an `assign`.
-- IEEE 1800-2023 does not say which name a net keeps when two nets are joined, so the join name is our choice. Taking a port first keeps the interface names of a module stable. Taking the left side next is deterministic and needs no other context.
+- The loader does not extend or truncate an assignment to the width of its left side, because a netlist from a synthesis tool has equal widths on both sides, and a mismatch there is almost always a lost bit. An error shows the mistake; silent padding hides it.
+- A net declaration assignment connects the two sides like an `assign`, so the loader treats it as one.
+- The join name is our choice. Taking a port first keeps the interface names of a module stable. Taking the left side next is deterministic and needs no other context.
 - A stub module is the usual way a netlist declares a library cell for tools that do not read the library. Using the cell of the loaded library keeps one master per name.
 - `MAX_NET_BITS` is a bound chosen from the size of the row tables, not a measurement. It is far above the netlists in the test suite and keeps one load within the memory of a development machine.
 - Uniquify takes IDs in ascending order so the result depends on the design alone. Skipping the names of library cells keeps a copy from being read as a library cell when the design is written and read again.
