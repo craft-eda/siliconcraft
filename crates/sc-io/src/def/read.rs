@@ -2694,4 +2694,48 @@ END NETS
         }
         assert_eq!(with_code(&e, &DEF0001).len(), 0);
     }
+    #[test]
+    fn hostile_def_inputs() {
+        // A huge declared count is a warning and no allocation.
+        let (d, diags) = ok(&def(
+            "COMPONENTS 4000000000 ;\n - u BUF ;\nEND COMPONENTS\n",
+        ));
+        assert_eq!(d.components.len(), 1);
+        assert!(d.components.capacity() < 16, "{}", d.components.capacity());
+        assert_eq!(with_code(&diags, &DEF0007).len(), 1);
+        // A count that does not fit 64 bits is not a count.
+        let e = err(&def(
+            "COMPONENTS 99999999999999999999999 ;\nEND COMPONENTS\n",
+        ));
+        assert_eq!(with_code(&e, &DEF0005).len(), 1);
+        // A coordinate that does not fit 32 bits.
+        let src = def("DIEAREA ( 0 0 ) ( 99999999999 5 ) ;\n");
+        let e = err(&src);
+        let hit = with_code(&e, &DEF0005);
+        assert_eq!(hit.len(), 1);
+        assert_eq!(text(&src, hit[0]), "99999999999");
+        // An unterminated string is a syntax error at its start.
+        let src = def("PROPERTYDEFINITIONS\n COMPONENT p STRING \"abc ;\n");
+        let e = err(&src);
+        let hit = with_code(&e, &DEF0001);
+        assert_eq!(hit.len(), 1);
+        assert!(text(&src, hit[0]).starts_with("\"abc ;"));
+        assert_eq!(span_of(hit[0]).0, src.find("\"abc").unwrap_or(usize::MAX));
+        // A hundred thousand properties fold into one note.
+        let mut body = String::from("COMPONENTS 1 ;\n - u BUF");
+        for _ in 0..100_000 {
+            body.push_str(" + PROPERTY p 1");
+        }
+        body.push_str(" ;\nEND COMPONENTS\n");
+        let (d, diags) = ok(&def(&body));
+        assert_eq!(d.components.len(), 1);
+        assert_eq!(folded(&diags, &DEF0003, "PROPERTY"), 100_000);
+        // Many entries and deeply repeated tokens stay linear.
+        let mut body = String::from("NETS 0 ;\n");
+        body.extend((0..20_000).map(|i| format!(" - n{i} ( u A ) ( u B ) ;\n")));
+        body.push_str("END NETS\n");
+        let (d, diags) = ok(&def(&body));
+        assert_eq!(d.nets.map(|n| n.len()), Some(20_000));
+        assert_eq!(with_code(&diags, &DEF0007).len(), 1);
+    }
 }

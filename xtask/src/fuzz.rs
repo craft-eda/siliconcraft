@@ -19,6 +19,8 @@ pub enum Target {
     Sdc,
     /// The Bookshelf readers.
     Bookshelf,
+    /// The DEF reader.
+    Def,
 }
 
 impl Target {
@@ -30,6 +32,7 @@ impl Target {
             Target::Verilog => "verilog",
             Target::Sdc => "sdc",
             Target::Bookshelf => "bookshelf",
+            Target::Def => "def",
         }
     }
 }

@@ -1,4 +1,4 @@
-//! Fuzz entry points and seed snippets for the Liberty, LEF, Verilog, SDC and Bookshelf readers.
+//! Fuzz entry points and seed snippets for the Liberty, LEF, Verilog, SDC, Bookshelf and DEF readers.
 //!
 //! Each entry point runs a reader and asserts that every diagnostic span is in bounds. The
 //! readers never panic otherwise. The `fuzz/` crate (cargo-fuzz) and the bounded proptest
@@ -310,6 +310,81 @@ pub const SEEDS_BOOKSHELF: &[(&str, &str)] = &[
     ),
 ];
 
+/// Small valid DEF snippets that cover every supported construct.
+pub const SEEDS_DEF: &[&str] = &[
+    r#"
+VERSION 5.8 ;
+DIVIDERCHAR "/" ;
+BUSBITCHARS "[]" ;
+DESIGN top ;
+UNITS DISTANCE MICRONS 1000 ;
+DIEAREA ( 0 0 ) ( 20000 10000 ) ;
+HISTORY a note ;
+BEGINEXT "tag"
+ free text
+ENDEXT
+ROW row0 unit 0 0 N DO 10 BY 1 STEP 460 0 ;
+ROW row1 unit 0 2720 FS DO 10 BY 1 ;
+TRACKS X 230 DO 40 STEP 460 LAYER met1 met2 ;
+TRACKS Y 170 DO 30 STEP 340 LAYER met1 ;
+COMPONENTS 5 ;
+ - u5 BUF + PLACED ( 0 0 ) FW ;
+ - u1 BUF + PLACED ( 1000 2000 ) N ;
+ - u2 BUF + FIXED ( 3000 2000 ) FS ;
+ - u3 BUF + COVER ( 0 0 ) E ;
+ - u4 BUF + UNPLACED ;
+END COMPONENTS
+PINS 5 ;
+ - a[0] + NET n1 + DIRECTION INPUT + USE SIGNAL
+   + LAYER met2 ( 0 0 ) ( 100 100 ) + PLACED ( 500 0 ) W ;
+ - y + NET n2 + DIRECTION OUTPUT + USE CLOCK
+   + PORT + LAYER met2 ( 0 0 ) ( 100 100 ) + FIXED ( 900 0 ) FN ;
+ - t + NET n3 + DIRECTION FEEDTHRU + USE ANALOG + COVER ( 0 0 ) FE ;
+ - vdd + NET vdd + SPECIAL + DIRECTION INOUT + USE POWER + FIXED ( 0 0 ) N ;
+ - vss + NET vss + SPECIAL + USE GROUND + FIXED ( 0 0 ) N ;
+END PINS
+NETS 5 ;
+ - n1 ( PIN a[0] ) ( u1 A ) + USE SIGNAL ;
+ - n2 ( u1 Y ) ( u2 A ) ( u3 A ) + USE RESET
+   + ROUTED met1 ( 0 0 ) ( 100 0 ) NEW met2 ( 100 0 ) ( 100 100 ) ;
+ - n3 ( u2 Y ) + USE SCAN ;
+ - n4 ( u3 Y ) + USE TIEOFF ;
+ - n5 ( u4 Y ) + SOURCE NETLIST + PROPERTY p 1 ;
+END NETS
+END DESIGN
+"#,
+    r#"
+VERSION 6.0 ;
+BUSBITCHARS "<>" ;
+DESIGN other ;
+UNITS DISTANCE MICRONS 2000 ;
+PROPERTYDEFINITIONS
+ COMPONENT p STRING ;
+END PROPERTYDEFINITIONS
+PINS 1 ;
+ - p<1> + NET n + LAYER met2 ( 1000 1000 ) ( 1030 1135 ) + FIXED ;
+END PINS
+SPECIALNETS 1 ;
+ - VDD ( * VDD ) + USE POWER + ROUTED met1 200 ( 0 0 ) ( 1000 0 ) ;
+END SPECIALNETS
+BLOCKAGES 4 ;
+ - LAYER met1 RECT ( 0 0 ) ( 10 10 ) ;
+ - PLACEMENT + SOFT 40 RECT ( 0 0 ) ( 10 10 ) RECT ( 20 20 ) ( 30 30 ) ;
+ - PLACEMENT + PARTIAL 60 RECT ( 0 0 ) ( 5 5 ) ;
+ - PLACEMENT RECT ( 1 1 ) ( 2 2 ) ;
+END BLOCKAGES
+REGIONS 2 ;
+ - r1 ( 0 0 ) ( 100 100 ) + TYPE FENCE ;
+ - r2 ( 0 0 ) ( 100 100 ) ( 200 200 ) ( 300 300 ) + TYPE GUIDE ;
+END REGIONS
+GROUPS 2 ;
+ - g1 u1 u2* + REGION r1 ;
+ - g2 + COMPONENTS u3 u4 + REGION r2 ;
+END GROUPS
+END DESIGN
+"#,
+];
+
 /// Asserts that every location of every diagnostic is a span inside `0..=len`.
 fn check(diags: &[Diagnostic], len: usize) {
     for d in diags {
@@ -410,6 +485,17 @@ fn check_netlist(n: &Netlist, len: usize) {
     }
 }
 
+/// Reads `data` as DEF and checks every diagnostic span.
+///
+/// # Panics
+///
+/// Only when a diagnostic span is out of bounds.
+pub fn def(data: &[u8]) {
+    match crate::def::read(data, "fuzz.def") {
+        Ok((_, diags)) | Err(diags) => check(&diags, data.len()),
+    }
+}
+
 /// Reads `data` as SDC and checks every diagnostic span, and that every number in the result is
 /// finite.
 ///
@@ -503,10 +589,14 @@ mod tests {
 
     use super::*;
     use crate::coverage::{Construct, Support};
-    use crate::{lef, liberty, sdc, verilog};
+    use crate::{def as def_reader, lef, liberty, sdc, verilog};
 
     const INSERTS: &[&str] = &[
         "{", "}", "(", ")", ";", ":", "\"", "/*", "\\\n", "END", "\n",
+    ];
+
+    const INSERTS_DEF: &[&str] = &[
+        "{", "}", "(", ")", ";", ":", "\"", "/*", "\\\n", "END", "\n", "+", "-",
     ];
 
     const INSERTS_VERILOG: &[&str] = &[
@@ -645,6 +735,11 @@ mod tests {
         }
 
         #[test]
+        fn def_random_bytes(d in prop::collection::vec(any::<u8>(), 0..4096)) {
+            def(&d);
+        }
+
+        #[test]
         fn expr_random_bytes(d in prop::collection::vec(any::<u8>(), 0..4096)) {
             liberty_expr(&d);
         }
@@ -672,6 +767,11 @@ mod tests {
         #[test]
         fn verilog_mutated_seeds(d in mutated(SEEDS_VERILOG, INSERTS_VERILOG)) {
             verilog(&d);
+        }
+
+        #[test]
+        fn def_mutated_seeds(d in mutated(SEEDS_DEF, INSERTS_DEF)) {
+            def(&d);
         }
 
         #[test]
@@ -714,6 +814,19 @@ mod tests {
                     .iter()
                     .all(|d| d.severity == sc_api::diag::Severity::Note
                         || d.code == crate::codes::SDC0015),
+                "{diags:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn def_seeds_parse_clean() {
+        for s in SEEDS_DEF {
+            let (_, diags) = def_reader::read(s.as_bytes(), "s.def").unwrap();
+            assert!(
+                diags.iter().all(|d| d.code != crate::codes::DEF0004
+                    && d.code != crate::codes::DEF0008
+                    && d.code != crate::codes::DEF0009),
                 "{diags:?}"
             );
         }
@@ -808,6 +921,7 @@ mod tests {
             );
         }
         assert_sdc_covered();
+        assert_covered(def_reader::constructs::CONSTRUCTS, SEEDS_DEF);
     }
 
     /// `text` without `//` and `/* */` comments.
