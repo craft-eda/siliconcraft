@@ -1,0 +1,28 @@
+name: nightly
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: true
+
+jobs:
+  frontend-check:
+    # The real slang worker: builds it in `.#synth` and compares its output with the fixtures.
+    # The runner needs Landlock (Linux 5.13 or later, with landlock in the active LSM list,
+    # see /sys/kernel/security/lsm): the worker denies itself file access and exits with 4
+    # without it.
+    runs-on: [self-hosted, siliconcraft-nix]
+    timeout-minutes: 60
+    env:
+      # sccache cannot cache incremental builds.
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - run: nix develop .#synth -c cargo xtask frontend check
