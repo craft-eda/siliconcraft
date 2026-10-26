@@ -1,0 +1,32 @@
+# Reference HPWL after detailed placement, transcribed from the cited table.
+# The pinned column is the DREAMPlace HPWL column, not the RePlAce column.
+[source]
+citation = "Y. Lin, S. Dhar, W. Li, H. Ren, B. Khailany, D. Z. Pan, DREAMPlace: Deep Learning Toolkit-Enabled GPU Acceleration for Modern VLSI Placement, Proc. DAC 2019"
+doi = "10.1145/3316781.3317803"
+table = "Table 2: Experimental results on ISPD 2005 benchmarks [22]."
+metric = "HPWL after detailed placement (DREAMPlace column)"
+unit = "not printed in the table; the paper gives the bare numbers under the HPWL header"
+
+[benchmark.adaptec1]
+hpwl = 73.30
+
+[benchmark.adaptec2]
+hpwl = 82.19
+
+[benchmark.adaptec3]
+hpwl = 194.12
+
+[benchmark.adaptec4]
+hpwl = 174.43
+
+[benchmark.bigblue1]
+hpwl = 89.43
+
+[benchmark.bigblue2]
+hpwl = 136.69
+
+[benchmark.bigblue3]
+hpwl = 303.99
+
+[benchmark.bigblue4]
+hpwl = 743.75
