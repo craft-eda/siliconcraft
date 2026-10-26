@@ -103,11 +103,6 @@ fn dir_error(what: &str, path: &Path, e: &std::io::Error) -> Diagnostic {
     Diagnostic::error(codes::JOB_DIR, format!("{what} {}: {e}", path.display()))
 }
 
-/// `file` in the job directory `dir`, named relative to the scratch directory.
-fn rel_in(dir: &Path, file: &str) -> PathBuf {
-    PathBuf::from(dir.file_name().unwrap_or_default()).join(file)
-}
-
 /// The job directory `dir`, named relative to the scratch directory.
 fn rel_dir(dir: &Path) -> PathBuf {
     PathBuf::from(dir.file_name().unwrap_or_default())
@@ -136,15 +131,30 @@ fn read_tail(path: &Path) -> Vec<u8> {
     buf
 }
 
+/// `text` with the scratch directory and a trailing separator removed, so paths under it
+/// become relative. Paths outside the scratch directory are the tool's own text and stay.
+fn scrub(text: &str, scratch: &Path) -> String {
+    let mut out = text.to_owned();
+    let canon = std::fs::canonicalize(scratch).ok();
+    for root in std::iter::once(scratch.to_path_buf()).chain(canon) {
+        out = out.replace(&format!("{}/", root.display()), "");
+    }
+    out
+}
+
 /// Adds the stderr tail and the job directory to a failure. The directory is given relative
-/// to `scratch`, so no absolute path reaches a run output.
+/// to `scratch`, and so are the paths under `scratch` in the tail, so no absolute path of the
+/// run reaches a run output.
 fn with_context(d: Diagnostic, dir: &Path, scratch: &Path) -> Diagnostic {
     let stderr = read_tail(&dir.join("stderr"));
     let mut payload = match d.payload.clone() {
         serde_json::Value::Object(m) => m,
         _ => serde_json::Map::new(),
     };
-    payload.insert("stderr_tail".into(), tail_text(&stderr).into());
+    payload.insert(
+        "stderr_tail".into(),
+        scrub(&tail_text(&stderr), scratch).into(),
+    );
     let rel = dir.strip_prefix(scratch).unwrap_or(dir);
     payload.insert("job_dir".into(), rel.display().to_string().into());
     d.with_payload(serde_json::Value::Object(payload))
@@ -221,7 +231,7 @@ impl Drop for Running {
 }
 
 fn spawn(pin_path: &Path, name: &str, args: &[String], dir: &Path) -> Result<Running, Diagnostic> {
-    let open = |e: std::io::Error, f: &str| dir_error("job file", &rel_in(dir, f), &e);
+    let open = |e: std::io::Error, f: &str| dir_error("job file", &rel_dir(dir).join(f), &e);
     let stdin = File::open(dir.join("stdin")).map_err(|e| open(e, "stdin"))?;
     let stdout = File::create(dir.join("stdout")).map_err(|e| open(e, "stdout"))?;
     let stderr = File::create(dir.join("stderr")).map_err(|e| open(e, "stderr"))?;
@@ -254,7 +264,8 @@ fn spawn(pin_path: &Path, name: &str, args: &[String], dir: &Path) -> Result<Run
 /// Reads the files of a finished job into a response.
 fn collect(dir: &Path, status: ExitStatus, outputs: &[String]) -> Result<Response, Diagnostic> {
     let read = |name: &str| std::fs::read(dir.join(name));
-    let job_file = |name: &str, e: &std::io::Error| dir_error("cannot read", &rel_in(dir, name), e);
+    let job_file =
+        |name: &str, e: &std::io::Error| dir_error("cannot read", &rel_dir(dir).join(name), e);
     let stdout = read("stdout").map_err(|e| job_file("stdout", &e))?;
     let stderr = read("stderr").map_err(|e| job_file("stderr", &e))?;
     let mut files = BTreeMap::new();
@@ -335,7 +346,7 @@ fn run_in<E: Exchange>(
 ) -> Result<Outcome<E::Output>, Diagnostic> {
     let put = |file: &str, bytes: &[u8]| {
         std::fs::write(dir.join(file), bytes)
-            .map_err(|e| dir_error("cannot write", &rel_in(dir, file), &e))
+            .map_err(|e| dir_error("cannot write", &rel_dir(dir).join(file), &e))
     };
     for (file, bytes) in &req.files {
         put(file, bytes)?;

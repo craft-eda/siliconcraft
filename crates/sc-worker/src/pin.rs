@@ -37,7 +37,6 @@ struct ManifestEntry {
     blake3: String,
 }
 
-/// True for a non-empty name of `A-Z a-z 0-9 . _ -` that is not `.` or `..`.
 /// The file name of `p`: diagnostics name files this way, never by absolute path, so run
 /// outputs do not depend on the machine.
 pub(crate) fn base(p: &Path) -> String {
@@ -45,6 +44,7 @@ pub(crate) fn base(p: &Path) -> String {
         .map_or_else(|| "?".to_owned(), |n| n.to_string_lossy().into_owned())
 }
 
+/// True for a non-empty name of `A-Z a-z 0-9 . _ -` that is not `.` or `..`.
 pub(crate) fn valid_name(s: &str) -> bool {
     !s.is_empty()
         && s != "."

@@ -274,6 +274,14 @@ fn diagnostics_have_no_absolute_path() {
     assert_eq!(err.payload["job_dir"], "test-t1");
     assert_relative(&err, &prefixes, "WRK0102");
 
+    // The stderr tail names paths under the scratch directory relative to it.
+    let err = go1(&w, 10_000, req(&["paths-crash"]), "t9");
+    assert_eq!(err.code.as_str(), "WRK0102");
+    let tail = err.payload["stderr_tail"].as_str().unwrap();
+    assert!(tail.contains("cwd test-t9\n"), "{tail}");
+    assert!(tail.contains("file test-t9/data.txt\n"), "{tail}");
+    assert_relative(&err, &prefixes, "WRK0102 tail");
+
     // WRK0103: the hang guard.
     let err = go1(&w, 300, req(&["hang"]), "t2");
     assert_eq!(err.code.as_str(), "WRK0103");

@@ -53,6 +53,14 @@ fn main() -> ExitCode {
             eprintln!("worker is about to crash");
             std::process::abort();
         }
+        Some("paths-crash") => {
+            // Prints the working directory and an absolute file path under it, then crashes.
+            if let Ok(cwd) = std::env::current_dir() {
+                eprintln!("cwd {}", cwd.display());
+                eprintln!("file {}", cwd.join("data.txt").display());
+            }
+            std::process::abort();
+        }
         Some("exit") => {
             let code = args.get(1).and_then(|s| s.parse::<u8>().ok()).unwrap_or(1);
             ExitCode::from(code)
