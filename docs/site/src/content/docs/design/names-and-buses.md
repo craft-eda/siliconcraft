@@ -11,6 +11,8 @@ All readers and writers store names the same way.
 - The declared range of a vector is a `BusTable` row. A writer that finds bits with no bus row declares one range over the bits present: the first bit in net ID order is the msb side, and the range ends at the farthest bit in the direction of the second bit. So bits 3 and 1 give `[3:1]` and bits 1 and 3 give `[1:3]`. Writing and loading again is a fixed point after one round: the load makes the missing bits and a bus row, and the next write and load change nothing. A design with such a net is therefore equal to its reload only after that one round.
 - An instance name never has a bit. A flattened hierarchical instance name such as `u1/u2/x` is plain text with the divider in it.
 - A constant net is named `<const0>` or `<const1>`. A writer never prints that name as an identifier.
+- The DEF writer never escapes `/`. A database name that contains `/` is a hierarchy path of a flattened design, and DEF with `DIVIDERCHAR "/"` reads it as the same flat name.
+- The DEF writer escapes `\`, `[`, `]` and `*`, a leading `#` or `"`, and the words `-`, `+`, `(` and `)`. In a group member list it also escapes `%`, the one-character wildcard. It escapes a word that is a keyword at its position: `PIN` as a component, `MUSTJOIN` as a net, a track keyword as a track layer, `RECT` or `POLYGON` as a blockage layer. A name with white space, `;` or a non-ASCII character cannot be written.
 
 ## Evidence
 
@@ -21,4 +23,3 @@ All readers and writers store names the same way.
 ## Revisit when
 
 A format needs two names that differ only in their escaping, or a format can declare a vector with holes.
-- The DEF writer never escapes `/`. A database name that contains `/` is a hierarchy path of a flattened design, and DEF with `DIVIDERCHAR "/"` reads it as the same flat name. It escapes `\`, `[`, `]` and `*`, a leading `#` or `"`, the words `-`, `+`, `(` and `)`, and a word that is a keyword at its position (`PIN` as a component, `MUSTJOIN` as a net, a track keyword or `RECT` as a layer). A name with white space, `;` or a non-ASCII character cannot be written.

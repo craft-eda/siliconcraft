@@ -53,7 +53,7 @@ impl Notes {
         self.0
             .into_values()
             .map(|(code, count, msg)| {
-                Diagnostic::note(code, format!("{msg} ({count} times)"))
+                Diagnostic::note(code, format!("{msg} ({})", crate::coverage::times(count)))
                     .with_payload(serde_json::json!({ "count": count }))
             })
             .collect()
@@ -248,7 +248,8 @@ struct Writer<'a> {
 /// The first problem found, as a diagnostic: `DEF0204` for DEF 5.7, `DEF0201` for a design
 /// that is not flat, `DEF0202` for a design without a die area, `DEF0203` for a name that
 /// cannot be written, `DEF0205` for a pin or port on a constant net, `DEF0206` for content
-/// DEF cannot express, `DEF0207` for a design without a top module or library set, `DEF0208`
+/// DEF cannot express, `DEF0207` for a design without a top module or library set (an empty library set has 0
+/// database units per micron), `DEF0208`
 /// for two objects of one kind with one name, `DEF0209` for route segments or several I/O pins
 /// on a port and `DEF0210` for tables that disagree.
 pub fn write(d: &Design, version: Version) -> Result<Written, Diagnostic> {
@@ -1293,6 +1294,7 @@ END DESIGN
             ["DEF0211", "DEF0212", "DEF0213", "DEF0214", "DEF0217"]
         );
         assert!(out.notes.iter().all(|n| n.payload["count"] == 1));
+        assert!(out.notes.iter().all(|n| n.message.ends_with("(1 time)")));
         let (text, _) = round(&db, Version::V5_8);
         assert!(text.contains("ROW one core"));
     }
@@ -1488,13 +1490,16 @@ END DESIGN
             (
                 0..3_u8,
                 0..5_u8,
-                prop::option::of((
-                    0..2_u8,
-                    coord.clone(),
-                    coord.clone(),
-                    1..300_i32,
-                    1..300_i32,
-                )),
+                prop::option::weighted(
+                    0.9,
+                    (
+                        0..2_u8,
+                        coord.clone(),
+                        coord.clone(),
+                        1..300_i32,
+                        1..300_i32,
+                    ),
+                ),
                 0..4_u8,
                 coord.clone(),
                 coord.clone(),

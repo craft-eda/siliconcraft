@@ -1410,12 +1410,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0206,
         summary: "database content that DEF cannot express",
-        explanation: "The design holds something that DEF cannot say exactly: a region with no placement rule, a placed I/O pin without a layer shape, a row of several sites whose step is not along the row, a port without a net, a negative bus bit or a region without a rectangle. The writer stops instead of changing it. The message names the object. Severity: error.",
+        explanation: "The design holds something that DEF cannot say exactly: a region with no placement rule, a placed I/O pin without a layer shape, a row of several sites whose step is not along the row, a port without a net, a negative bus bit, a region without a rectangle or a pin shape that does not fit 32 bits. The writer stops instead of changing it. The message names the object. Severity: error.",
     },
     CodeInfo {
         code: DEF0207,
         summary: "design lacks a part DEF needs",
-        explanation: "The design has no top module or no library set, or its library set has zero database units per micron, so there is nothing to write or no unit to write it in. Severity: error.",
+        explanation: "The design has no top module, or no library set (an empty library set has zero database units per micron), so there is nothing to write or no unit to write it in. Severity: error.",
     },
     CodeInfo {
         code: DEF0208,
@@ -1430,7 +1430,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0210,
         summary: "database tables disagree",
-        explanation: "The design is inconsistent: a layer or a site that the library set lacks, an instance in a group that is not live, a group that names a region that is not live, a row or track row with a count of 0, a routing blockage without a layer, a placement blockage with a layer, a blockage that is not partial and has a density, or a partial density outside 0 to 100. The message names the object. Severity: error.",
+        explanation: "The design is inconsistent: a layer or a site that the library set lacks, an instance in a group that is not live, a group that names a region that is not live, a row or track row with a count of 0, a port on a net that is not live, a routing blockage without a layer, a placement blockage with a layer, a blockage that is not partial and has a density, or a partial density outside 0 to 100. The message names the object. Severity: error.",
     },
     CodeInfo {
         code: DEF0211,

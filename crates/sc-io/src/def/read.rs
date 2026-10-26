@@ -186,7 +186,7 @@ impl Folds {
         rows.sort_by_key(|(_, f)| (f.first.start, f.first.end));
         rows.into_iter()
             .map(|((_, context, name), f)| {
-                let msg = format!("{} ({} times)", f.msg, f.count);
+                let msg = format!("{} ({})", f.msg, crate::coverage::times(f.count));
                 let d = match f.severity {
                     Severity::Warning => Diagnostic::warning(f.code, msg),
                     _ => Diagnostic::note(f.code, msg),
@@ -1878,6 +1878,12 @@ impl<'a> Reader<'a> {
             }
         } else if kw == "PARTIAL" {
             return Err(bad("PARTIAL needs a density", gspan));
+        } else if self
+            .checked
+            .as_ref()
+            .is_some_and(|v| v.value >= Version::V6_0)
+        {
+            return Err(bad("SOFT needs a density in DEF 6.0", gspan));
         } else {
             // DEF 5.8 `SOFT` has no density: later phases may use all of the area.
             parts.density = 100.0;
@@ -2903,6 +2909,16 @@ END NETS
             (d.blockages[1].kind, d.blockages[1].max_density),
             (DefBlockageKind::Partial, 25.0)
         );
+        // A bare `SOFT` is DEF 5.8 only.
+        let bare = "BLOCKAGES 1 ;\n - PLACEMENT + SOFT RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\nEND DESIGN\n";
+        let head = "DESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\n";
+        let (d, _) = ok(&format!("VERSION 5.8 ;\n{head}{bare}"));
+        assert_eq!(d.blockages[0].max_density, 100.0);
+        let e = err(&format!("VERSION 6.0 ;\n{head}{bare}"));
+        let hit = with_code(&e, &DEF0005);
+        assert_eq!(hit.len(), 1, "{e:#?}");
+        assert!(hit[0].message.contains("SOFT needs a density"));
+        assert_eq!(hit[0].locations.len(), 1);
         let e = err(&def(
             "BLOCKAGES 1 ;\n - LAYER m + SOFT RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\n",
         ));
