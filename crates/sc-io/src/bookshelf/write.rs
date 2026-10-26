@@ -187,7 +187,9 @@ fn name(d: &Design, id: sc_core::id::NameId) -> &str {
 }
 
 fn bad_name(n: &str) -> bool {
-    n.is_empty() || n.starts_with('#') || n.chars().any(char::is_whitespace)
+    n.is_empty()
+        || n.chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '#' || c == ':')
 }
 
 fn check_name(kind: &str, n: &str) -> Result<(), Diagnostic> {
@@ -195,8 +197,8 @@ fn check_name(kind: &str, n: &str) -> Result<(), Diagnostic> {
         return Err(Diagnostic::error(
             BKS0211,
             format!(
-                "{kind} name `{}` is empty, has white space or starts with `#`, so a Bookshelf \
-                 file cannot hold it",
+                "{kind} name `{}` is empty or has white space, a control character, `#` or `:`, so a \
+                 Bookshelf file cannot hold it",
                 n.chars().take(64).collect::<String>()
             ),
         ));

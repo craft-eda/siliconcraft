@@ -326,7 +326,7 @@ fn pin_not_on_master() {
 
 #[test]
 fn names_that_cannot_be_written() {
-    let bad = ["", "a b", "a\tb", "#x"];
+    let bad = ["", "a b", "a\tb", "#x", "a#b", "a:b", "a\u{1}b", "a\u{7f}b"];
     for name in bad {
         let d = edited(|t, top, set| {
             t.add_inst(name, top, MasterRef::LibCell(set.cell("m0").unwrap()))

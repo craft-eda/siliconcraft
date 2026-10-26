@@ -430,8 +430,8 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BKS0211,
         summary: "name cannot be written in Bookshelf",
-        explanation: "An instance or net name is empty, has white space or starts with \
-                      `#`, so a Bookshelf file cannot hold it. Severity: error.",
+        explanation: "An instance or net name is empty or has white space, a control \
+                      character, `#` or `:`, so a Bookshelf file cannot hold it. Severity: error.",
     },
     CodeInfo {
         code: IO0001,
