@@ -197,8 +197,9 @@ pub const CODES: &[CodeInfo] = &[
         summary: "Bookshelf value of the wrong type or range",
         explanation: "A Bookshelf value is not a finite number where a number is required, a \
                       count or size is negative or not an integer, or a pin direction or \
-                      orientation is not one the format knows. The message names the field. \
-                      Severity: error.",
+                      orientation is not one the format knows. A node name listed twice in the \
+                      `.nodes` file is also this error, when the masters are built. The message \
+                      names the field. Severity: error.",
     },
     CodeInfo {
         code: BKS0006,

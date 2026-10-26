@@ -117,4 +117,36 @@ mod tests {
         assert_eq!(&names[..4], ["p0", "p1", "p10", "p11"]);
         assert_eq!(names[4], "p2");
     }
+
+    #[test]
+    fn source_maps_pin_directions_and_offsets() {
+        let m = Masters {
+            masters: vec![NodeMaster {
+                size: (4.0, 2.0),
+                kind: NodeKind::Movable,
+                pins: vec![
+                    (PinDir::In, (-1.5, 0.5)),
+                    (PinDir::Out, (1.0, -0.5)),
+                    (PinDir::Both, (0.0, 0.0)),
+                ],
+            }],
+            of_node: Vec::new(),
+            pin_of: Vec::new(),
+        };
+        let s = source("b", &m, (1.0, 2.0));
+        assert_eq!(s.site, (1.0, 2.0));
+        let got: Vec<_> = s.masters[0]
+            .pins
+            .iter()
+            .map(|p| (p.name.as_str(), p.direction, p.offset))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("p0", PinDirection::Input, (-1.5, 0.5)),
+                ("p1", PinDirection::Output, (1.0, -0.5)),
+                ("p2", PinDirection::Inout, (0.0, 0.0)),
+            ]
+        );
+    }
 }

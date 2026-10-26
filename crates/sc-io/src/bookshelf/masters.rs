@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use sc_api::diag::Diagnostic;
 
 use crate::bookshelf::model::{Bookshelf, NodeKind, PinDir};
-use crate::codes::BKS0110;
+use crate::codes::{BKS0005, BKS0110};
 
 /// A master: the geometry that nodes share.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +44,11 @@ impl Masters {
 
 type Key = (u64, u64, u8, Vec<(u8, u64, u64)>);
 
+/// The bits of a length for the grouping key. Adding 0.0 turns -0.0 into 0.0.
+fn bits(v: f64) -> u64 {
+    (v + 0.0).to_bits()
+}
+
 fn kind_tag(k: NodeKind) -> u8 {
     match k {
         NodeKind::Movable => 0,
@@ -67,14 +72,25 @@ fn dir_tag(d: PinDir) -> u8 {
 ///
 /// # Errors
 ///
-/// `BKS0110` for each node with more than 65535 pins.
+/// `BKS0005` for a node name that `.nodes` lists twice, `BKS0110` for each node with more than
+/// 65535 pins.
 pub fn masters(b: &Bookshelf) -> Result<Masters, Vec<Diagnostic>> {
-    let index: HashMap<&str, usize> = b
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(i, n)| (n.name.value.as_str(), i))
-        .collect();
+    let mut index: HashMap<&str, usize> = HashMap::with_capacity(b.nodes.len());
+    let mut dups = Vec::new();
+    for (i, n) in b.nodes.iter().enumerate() {
+        if index.insert(n.name.value.as_str(), i).is_some() {
+            dups.push(Diagnostic::error(
+                BKS0005,
+                format!(
+                    "node name `{}` is listed twice",
+                    n.name.value.chars().take(64).collect::<String>()
+                ),
+            ));
+        }
+    }
+    if !dups.is_empty() {
+        return Err(dups);
+    }
     let mut pins: Vec<Vec<(PinDir, (f64, f64))>> = vec![Vec::new(); b.nodes.len()];
     let mut pin_of: Vec<Vec<u16>> = Vec::with_capacity(b.nets.len());
     let mut over = vec![false; b.nodes.len()];
@@ -121,14 +137,19 @@ pub fn masters(b: &Bookshelf) -> Result<Masters, Vec<Diagnostic>> {
     let mut of_node = Vec::with_capacity(b.nodes.len());
     for (n, list) in b.nodes.iter().zip(pins) {
         let key: Key = (
-            n.size.0.to_bits(),
-            n.size.1.to_bits(),
+            bits(n.size.0),
+            bits(n.size.1),
             kind_tag(n.kind),
             list.iter()
-                .map(|(d, o)| (dir_tag(*d), o.0.to_bits(), o.1.to_bits()))
+                .map(|(d, o)| (dir_tag(*d), bits(o.0), bits(o.1)))
                 .collect(),
         );
-        let next = u32::try_from(out.len()).unwrap_or(u32::MAX);
+        let Ok(next) = u32::try_from(out.len()) else {
+            return Err(vec![Diagnostic::error(
+                BKS0005,
+                "the design has more than 4294967295 masters",
+            )]);
+        };
         let id = *seen.entry(key).or_insert_with(|| {
             out.push(NodeMaster {
                 size: n.size,
@@ -305,5 +326,60 @@ mod tests {
         let m = masters(&b).unwrap();
         assert_eq!((b.nodes.len(), m.masters.len()), (4, 4));
         assert_eq!(m.pin_of, [vec![0, 0, 0], vec![1, 0]]);
+    }
+
+    #[test]
+    fn sharing_need_not_be_adjacent() {
+        let b = design(
+            vec![
+                node("a", (2.0, 2.0), NodeKind::Movable),
+                node("b", (3.0, 2.0), NodeKind::Movable),
+                node("c", (2.0, 2.0), NodeKind::Movable),
+            ],
+            Vec::new(),
+        );
+        assert_eq!(masters(&b).unwrap().of_node, [0, 1, 0]);
+    }
+
+    #[test]
+    fn size_alone_separates_masters() {
+        let b = design(
+            vec![
+                node("a", (2.0, 2.0), NodeKind::Movable),
+                node("b", (2.0, 4.0), NodeKind::Movable),
+            ],
+            Vec::new(),
+        );
+        let m = masters(&b).unwrap();
+        assert_eq!((m.masters.len(), m.of_node.clone()), (2, vec![0, 1]));
+    }
+
+    #[test]
+    fn negative_zero_offset_shares_a_master() {
+        let b = design(
+            vec![
+                node("a", (2.0, 2.0), NodeKind::Movable),
+                node("b", (2.0, 2.0), NodeKind::Movable),
+            ],
+            vec![
+                net("n0", vec![np("a", PinDir::In, Some((-0.0, 0.0)))]),
+                net("n1", vec![np("b", PinDir::In, Some((0.0, -0.0)))]),
+            ],
+        );
+        assert_eq!(masters(&b).unwrap().of_node, [0, 0]);
+    }
+
+    #[test]
+    fn duplicate_node_name_is_an_error() {
+        let b = design(
+            vec![
+                node("a", (2.0, 2.0), NodeKind::Movable),
+                node("a", (3.0, 2.0), NodeKind::Movable),
+            ],
+            Vec::new(),
+        );
+        let e = masters(&b).unwrap_err();
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].code.as_str(), "BKS0005");
     }
 }

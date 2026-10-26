@@ -45,8 +45,9 @@ sc_api::knobs! {
     /// The knobs of the synthetic library, as the registry declares them.
     /// [`LibSyntheticKnobs::synthetic_knobs`] converts them to [`SyntheticKnobs`].
     pub struct LibSyntheticKnobs in "lib.synthetic" {
-        /// Database units per Bookshelf unit. At least 2, so half units are exact.
-        scale: i64 = 2, range(2, 1_000_000), proposed, experimental, semantic;
+        /// Database units per Bookshelf unit, from 2 to 1,000,000. At least 2, so half units
+        /// are exact.
+        scale: i64 = 2, range(2, 1_000_000), measured("ispd2005"), experimental, semantic;
         /// The delay of every arc, in ps.
         unit_delay_ps: f64 = 1.0, any, proposed, experimental, semantic;
     }
