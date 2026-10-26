@@ -1,0 +1,1378 @@
+//! The structural Verilog reader.
+//!
+//! A recursive-descent reader over the tokens of [`crate::verilog::scan`]. Recursion is bounded
+//! by [`crate::MAX_DEPTH`] for concatenations and parentheses, and no declared count is used
+//! to preallocate. The first error ends the read.
+
+use std::collections::HashMap;
+
+use sc_api::diag::Diagnostic;
+
+use crate::codes::{VLG0001, VLG0002, VLG0003, VLG0004, VLG0005, VLG0006};
+use crate::coverage::{Support, Tally, lookup};
+use crate::verilog::constructs::CONSTRUCTS;
+use crate::verilog::model::{
+    Assign, Bit, Conns, Decl, DeclKind, Expr, Instance, Module, Netlist, Sel,
+};
+use crate::verilog::scan::{Kind, Tok, scan};
+use crate::{MAX_DEPTH, ReadResult, Span, Spanned, check_len};
+
+/// The most bits one declaration, one expression or one replication may have.
+pub const MAX_BITS: u64 = 1 << 20;
+
+type R<T> = Result<T, Diagnostic>;
+
+/// Operator bytes: an expression that continues with one of them is not a plain connection.
+const OPERATORS: &[u8] = b"~!-+*/%&|^<>?@";
+
+/// Reads structural Verilog from `src`. `file` names the input in diagnostics and in
+/// [`Module::file`].
+///
+/// # Errors
+///
+/// One error: `VLG0001` for a syntax error, `VLG0002` for a construct outside the structural
+/// subset, `VLG0004` for a backtick name that is no known directive, `VLG0005` for a number or
+/// range that is not valid and `VLG0006` when a limit is exceeded.
+pub fn read(src: &[u8], file: &str) -> ReadResult<Netlist> {
+    check_len(src, file).map_err(|d| vec![d])?;
+    let scanned = scan(src, file).map_err(|d| vec![d])?;
+    let mut p = Parser {
+        src,
+        file,
+        toks: scanned.toks,
+        pos: 0,
+        tally: Tally::new(),
+        depth: 0,
+        nettype_none: false,
+        params: HashMap::new(),
+        widths: HashMap::new(),
+    };
+    for span in scanned.attributes {
+        p.ignore("syntax", "attribute_instance", span);
+    }
+    let netlist = p.netlist().map_err(|d| vec![d])?;
+    Ok((netlist, p.tally.finish(file)))
+}
+
+struct Parser<'a> {
+    src: &'a [u8],
+    file: &'a str,
+    toks: Vec<Tok>,
+    pos: usize,
+    tally: Tally,
+    depth: usize,
+    nettype_none: bool,
+    params: HashMap<String, i64>,
+    widths: HashMap<String, u64>,
+}
+
+fn row(ctx: &str, name: &str) -> Option<Support> {
+    lookup(CONSTRUCTS, ctx, name).map(|c| c.support)
+}
+
+fn is_reserved(name: &str) -> bool {
+    lookup(CONSTRUCTS, "keyword", name).is_some()
+}
+
+impl<'a> Parser<'a> {
+    // Token access.
+
+    fn peek(&self) -> Option<Tok> {
+        self.toks.get(self.pos).copied()
+    }
+
+    fn peek_at(&self, n: usize) -> Option<Tok> {
+        self.toks.get(self.pos + n).copied()
+    }
+
+    fn bump(&mut self) -> Option<Tok> {
+        let t = self.peek();
+        if t.is_some() {
+            self.pos += 1;
+        }
+        t
+    }
+
+    fn text(&self, t: Tok) -> &'a [u8] {
+        &self.src[t.start..t.end]
+    }
+
+    fn word(&self, t: Tok) -> &'a str {
+        std::str::from_utf8(self.text(t)).unwrap_or("")
+    }
+
+    fn is_kw(&self, t: Option<Tok>, kw: &str) -> bool {
+        t.is_some_and(|t| t.kind == Kind::Ident && self.text(t) == kw.as_bytes())
+    }
+
+    fn is_punct(t: Option<Tok>, c: u8) -> bool {
+        t.is_some_and(|t| t.kind == Kind::Punct(c))
+    }
+
+    fn eat_punct(&mut self, c: u8) -> bool {
+        if Self::is_punct(self.peek(), c) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn eat_kw(&mut self, kw: &str) -> bool {
+        if self.is_kw(self.peek(), kw) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    // Diagnostics.
+
+    fn syntax(&self, span: Span, msg: impl Into<String>) -> Diagnostic {
+        Diagnostic::error(VLG0001, msg).at(span.loc(self.file))
+    }
+
+    fn here(&self) -> Span {
+        self.peek().map_or_else(
+            || Span::from_range(self.src.len(), self.src.len()),
+            Tok::span,
+        )
+    }
+
+    fn expected(&self, what: &str) -> Diagnostic {
+        let found = self.peek().map_or_else(
+            || "the end of the file".to_owned(),
+            |t| format!("`{}`", String::from_utf8_lossy(self.text(t))),
+        );
+        self.syntax(self.here(), format!("expected {what}, found {found}"))
+    }
+
+    fn expect_punct(&mut self, c: u8) -> R<Tok> {
+        match self.peek() {
+            Some(t) if t.kind == Kind::Punct(c) => {
+                self.pos += 1;
+                Ok(t)
+            }
+            _ => Err(self.expected(&format!("`{}`", c as char))),
+        }
+    }
+
+    fn unsupported(&self, ctx: &str, name: &str, span: Span) -> Diagnostic {
+        let note = lookup(CONSTRUCTS, ctx, name).map_or("", |c| c.note);
+        let label = if ctx == "syntax" {
+            name.replace('_', " ")
+        } else {
+            format!("`{name}`")
+        };
+        Diagnostic::error(VLG0002, format!("{label} is not supported: {note}"))
+            .at(span.loc(self.file))
+    }
+
+    fn ignore(&mut self, ctx: &str, name: &str, span: Span) {
+        let note = lookup(CONSTRUCTS, ctx, name).map_or("", |c| c.note);
+        self.tally.ignored(VLG0003, ctx, name, span, note);
+    }
+
+    fn limit(&self, span: Span, what: &str) -> Diagnostic {
+        Diagnostic::error(VLG0006, what.to_owned()).at(span.loc(self.file))
+    }
+
+    fn value_err(&self, span: Span, msg: impl Into<String>) -> Diagnostic {
+        Diagnostic::error(VLG0005, msg).at(span.loc(self.file))
+    }
+
+    fn enter(&mut self, span: Span) -> R<()> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return Err(self.limit(span, &format!("nesting is deeper than {MAX_DEPTH}")));
+        }
+        Ok(())
+    }
+
+    fn leave(&mut self) {
+        self.depth -= 1;
+    }
+
+    // File and module level.
+
+    fn netlist(&mut self) -> R<Netlist> {
+        let mut modules = Vec::new();
+        while let Some(t) = self.peek() {
+            match t.kind {
+                Kind::Directive => self.directive()?,
+                Kind::Ident
+                    if self.is_kw(Some(t), "module") || self.is_kw(Some(t), "macromodule") =>
+                {
+                    modules.push(self.module()?);
+                }
+                Kind::Ident if row("keyword", self.word(t)) == Some(Support::Error) => {
+                    return Err(self.unsupported("keyword", self.word(t), t.span()));
+                }
+                _ => return Err(self.expected("`module`")),
+            }
+        }
+        Ok(Netlist { modules })
+    }
+
+    /// A directive at the current token: `default_nettype` and the ignored ones are handled,
+    /// the others are errors.
+    fn directive(&mut self) -> R<()> {
+        let Some(t) = self.bump() else {
+            return Err(self.expected("a directive"));
+        };
+        let full = self.word(t);
+        let end = full[1..]
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+            .map_or(full.len(), |i| i + 1);
+        let name = &full[..end];
+        match row("directive", name) {
+            Some(Support::Supported) => {
+                let arg = self.bump();
+                match arg {
+                    Some(a) if self.is_kw(Some(a), "wire") => self.nettype_none = false,
+                    Some(a) if self.is_kw(Some(a), "none") => self.nettype_none = true,
+                    Some(a) => {
+                        return Err(Diagnostic::error(
+                            VLG0002,
+                            "only `wire` and `none` are supported as the default net type",
+                        )
+                        .at(Span::from_range(t.start, a.end).loc(self.file)));
+                    }
+                    None => return Err(self.expected("a net type")),
+                }
+                Ok(())
+            }
+            Some(Support::Ignored) => {
+                if name == "`resetall" {
+                    self.nettype_none = false;
+                }
+                self.ignore("directive", name, t.span());
+                Ok(())
+            }
+            Some(Support::Error) => Err(self.unsupported("directive", name, t.span())),
+            None => Err(self.bad_directive(t)),
+        }
+    }
+
+    fn bad_directive(&self, t: Tok) -> Diagnostic {
+        let full = self.word(t);
+        match row("directive", full.split_whitespace().next().unwrap_or(full)) {
+            Some(_) => self.unsupported(
+                "directive",
+                full.split_whitespace().next().unwrap_or(full),
+                t.span(),
+            ),
+            None => Diagnostic::error(
+                VLG0004,
+                format!(
+                    "`{}` is an undefined macro or an unknown directive; nothing is preprocessed",
+                    &full[1..]
+                ),
+            )
+            .at(t.span().loc(self.file)),
+        }
+    }
+
+    /// A simple or escaped identifier that is not a reserved word.
+    fn name(&mut self) -> R<Spanned<String>> {
+        let Some(t) = self.peek() else {
+            return Err(self.expected("a name"));
+        };
+        let value = match t.kind {
+            Kind::Ident => {
+                let w = self.word(t);
+                if is_reserved(w) {
+                    return Err(if row("keyword", w) == Some(Support::Error) {
+                        self.unsupported("keyword", w, t.span())
+                    } else {
+                        self.expected("a name")
+                    });
+                }
+                w.to_owned()
+            }
+            Kind::Escaped => String::from_utf8_lossy(&self.src[t.start + 1..t.end]).into_owned(),
+            _ => return Err(self.expected("a name")),
+        };
+        self.pos += 1;
+        Ok(Spanned {
+            value,
+            span: t.span(),
+        })
+    }
+
+    fn module(&mut self) -> R<Module> {
+        self.bump();
+        let name = self.name()?;
+        let nettype_none = self.nettype_none;
+        self.params.clear();
+        self.widths.clear();
+        if let Some(h) = self.peek().filter(|t| t.kind == Kind::Punct(b'#')) {
+            return Err(self.unsupported("syntax", "parameter_value_assignment", h.span()));
+        }
+        let mut m = Module {
+            name,
+            ports: Vec::new(),
+            decls: Vec::new(),
+            insts: Vec::new(),
+            assigns: Vec::new(),
+            nettype_none,
+            file: self.file.to_owned(),
+        };
+        if self.eat_punct(b'(') && !self.eat_punct(b')') {
+            let first = self.peek();
+            if ["input", "output", "inout"]
+                .iter()
+                .any(|d| self.is_kw(first, d))
+            {
+                self.ansi_ports(&mut m)?;
+            } else {
+                loop {
+                    m.ports.push(self.name()?);
+                    if !self.eat_punct(b',') {
+                        break;
+                    }
+                }
+            }
+            self.expect_punct(b')')?;
+        }
+        self.expect_punct(b';')?;
+        loop {
+            let Some(t) = self.peek() else {
+                return Err(self.syntax(
+                    m.name.span,
+                    format!("module `{}` is not closed by `endmodule`", m.name.value),
+                ));
+            };
+            if self.eat_kw("endmodule") {
+                return Ok(m);
+            }
+            self.item(&mut m, t)?;
+        }
+    }
+
+    fn direction(&self, t: Option<Tok>) -> Option<DeclKind> {
+        let t = t.filter(|t| t.kind == Kind::Ident)?;
+        match self.word(t) {
+            "input" => Some(DeclKind::Input),
+            "output" => Some(DeclKind::Output),
+            "inout" => Some(DeclKind::Inout),
+            _ => None,
+        }
+    }
+
+    /// The `[wire|tri] [signed|unsigned] [range]` after a direction or net keyword.
+    fn decl_head(&mut self, skip_net: bool) -> R<Option<(i32, i32)>> {
+        if skip_net && !self.eat_kw("wire") {
+            self.eat_kw("tri");
+        }
+        self.sign();
+        self.opt_range()
+    }
+
+    fn sign(&mut self) {
+        for kw in ["signed", "unsigned"] {
+            if let Some(t) = self.peek().filter(|t| self.is_kw(Some(*t), kw)) {
+                self.pos += 1;
+                self.ignore("keyword", kw, t.span());
+            }
+        }
+    }
+
+    fn opt_range(&mut self) -> R<Option<(i32, i32)>> {
+        let Some(open) = self.peek().filter(|t| t.kind == Kind::Punct(b'[')) else {
+            return Ok(None);
+        };
+        self.pos += 1;
+        let msb = self.const_i32()?;
+        self.expect_punct(b':')?;
+        let lsb = self.const_i32()?;
+        let close = self.expect_punct(b']')?;
+        let width = (i64::from(msb) - i64::from(lsb)).unsigned_abs() + 1;
+        if width > MAX_BITS {
+            return Err(self.limit(
+                Span::from_range(open.start, close.end),
+                &format!("a range may have at most {MAX_BITS} bits, this has {width}"),
+            ));
+        }
+        Ok(Some((msb, lsb)))
+    }
+
+    fn declare(
+        &mut self,
+        m: &mut Module,
+        kind: DeclKind,
+        range: Option<(i32, i32)>,
+        names: Vec<Spanned<String>>,
+    ) {
+        let width = range.map_or(1, |(a, b)| (i64::from(a) - i64::from(b)).unsigned_abs() + 1);
+        for n in &names {
+            self.widths.insert(n.value.clone(), width);
+        }
+        m.decls.push(Decl { kind, range, names });
+    }
+
+    fn ansi_ports(&mut self, m: &mut Module) -> R<()> {
+        let mut cur: Option<(DeclKind, Option<(i32, i32)>)> = None;
+        let mut names: Vec<Spanned<String>> = Vec::new();
+        loop {
+            if let Some(kind) = self.direction(self.peek()) {
+                if let Some((k, r)) = cur.take() {
+                    self.declare(m, k, r, std::mem::take(&mut names));
+                }
+                self.pos += 1;
+                let range = self.decl_head(true)?;
+                cur = Some((kind, range));
+            } else if cur.is_none() {
+                return Err(self.expected("`input`, `output` or `inout`"));
+            }
+            let n = self.name()?;
+            m.ports.push(n.clone());
+            names.push(n);
+            if !self.eat_punct(b',') {
+                break;
+            }
+        }
+        if let Some((k, r)) = cur {
+            self.declare(m, k, r, names);
+        }
+        Ok(())
+    }
+
+    fn item(&mut self, m: &mut Module, t: Tok) -> R<()> {
+        match t.kind {
+            Kind::Directive => return self.directive(),
+            Kind::Punct(b';') => {
+                self.pos += 1;
+                return Ok(());
+            }
+            Kind::Ident | Kind::Escaped => {}
+            _ => return Err(self.expected("a module item")),
+        }
+        let w = if t.kind == Kind::Ident {
+            self.word(t)
+        } else {
+            ""
+        };
+        match w {
+            "input" | "output" | "inout" => {
+                let kind = self.direction(Some(t)).unwrap_or(DeclKind::Input);
+                self.pos += 1;
+                let range = self.decl_head(true)?;
+                let names = self.name_list()?;
+                self.expect_punct(b';')?;
+                self.declare(m, kind, range, names);
+            }
+            "wire" | "tri" | "supply0" | "supply1" => self.net_decl(m, w)?,
+            "parameter" | "localparam" => self.param_decl()?,
+            "assign" => self.assign(m)?,
+            "specify" => self.specify(t)?,
+            _ => {
+                if t.kind == Kind::Ident && is_reserved(w) {
+                    return Err(if row("keyword", w) == Some(Support::Error) {
+                        self.unsupported("keyword", w, t.span())
+                    } else {
+                        self.expected("a module item")
+                    });
+                }
+                self.instances(m)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn net_decl(&mut self, m: &mut Module, w: &str) -> R<()> {
+        let kind = match w {
+            "supply0" => DeclKind::Supply0,
+            "supply1" => DeclKind::Supply1,
+            _ => DeclKind::Wire,
+        };
+        self.pos += 1;
+        let range = self.decl_head(false)?;
+        let mut names = Vec::new();
+        let mut assigns = Vec::new();
+        loop {
+            let n = self.name()?;
+            if self.eat_punct(b'=') {
+                let (rhs, _) = self.expr()?;
+                assigns.push(Assign {
+                    lhs: Expr::Ref {
+                        name: n.clone(),
+                        sel: None,
+                    },
+                    rhs,
+                });
+            }
+            names.push(n);
+            if !self.eat_punct(b',') {
+                break;
+            }
+        }
+        self.expect_punct(b';')?;
+        self.declare(m, kind, range, names);
+        m.assigns.extend(assigns);
+        Ok(())
+    }
+
+    fn param_decl(&mut self) -> R<()> {
+        self.pos += 1;
+        self.sign();
+        self.opt_range()?;
+        loop {
+            let n = self.name()?;
+            self.expect_punct(b'=')?;
+            let v = self.const_expr()?;
+            self.params.insert(n.value, v);
+            if !self.eat_punct(b',') {
+                break;
+            }
+        }
+        self.expect_punct(b';')?;
+        Ok(())
+    }
+
+    fn assign(&mut self, m: &mut Module) -> R<()> {
+        self.pos += 1;
+        self.delay()?;
+        loop {
+            let (lhs, _) = self.expr()?;
+            self.expect_punct(b'=')?;
+            let (rhs, _) = self.expr()?;
+            m.assigns.push(Assign { lhs, rhs });
+            if !self.eat_punct(b',') {
+                break;
+            }
+        }
+        self.expect_punct(b';')?;
+        Ok(())
+    }
+
+    fn specify(&mut self, t: Tok) -> R<()> {
+        self.pos += 1;
+        while let Some(x) = self.bump() {
+            if self.is_kw(Some(x), "endspecify") {
+                self.ignore("keyword", "specify", Span::from_range(t.start, x.end));
+                return Ok(());
+            }
+        }
+        Err(self.syntax(
+            Span::from_range(t.start, self.src.len()),
+            "`specify` is not closed by `endspecify`",
+        ))
+    }
+
+    fn name_list(&mut self) -> R<Vec<Spanned<String>>> {
+        let mut names = vec![self.name()?];
+        while self.eat_punct(b',') {
+            names.push(self.name()?);
+        }
+        Ok(names)
+    }
+
+    /// An optional `#delay` after `assign`.
+    fn delay(&mut self) -> R<()> {
+        let Some(h) = self.peek().filter(|t| t.kind == Kind::Punct(b'#')) else {
+            return Ok(());
+        };
+        self.pos += 1;
+        let end = match self.bump() {
+            Some(t) if matches!(t.kind, Kind::Number | Kind::Real | Kind::Ident) => t.end,
+            Some(t) if t.kind == Kind::Punct(b'(') => {
+                let mut open = 1_usize;
+                let mut last = t.end;
+                while open > 0 {
+                    let Some(x) = self.bump() else {
+                        return Err(self.syntax(h.span(), "delay is not closed by `)`"));
+                    };
+                    match x.kind {
+                        Kind::Punct(b'(') => open += 1,
+                        Kind::Punct(b')') => open -= 1,
+                        _ => {}
+                    }
+                    last = x.end;
+                }
+                last
+            }
+            _ => return Err(self.expected("a delay value")),
+        };
+        self.ignore("syntax", "delay_control", Span::from_range(h.start, end));
+        Ok(())
+    }
+
+    // Instances.
+
+    fn instances(&mut self, m: &mut Module) -> R<()> {
+        let master = self.name()?;
+        if let Some(h) = self.peek().filter(|t| t.kind == Kind::Punct(b'#')) {
+            return Err(self.unsupported("syntax", "parameter_value_assignment", h.span()));
+        }
+        loop {
+            let name = self.name()?;
+            if let Some(open) = self.peek().filter(|t| t.kind == Kind::Punct(b'[')) {
+                let end = self.toks[self.pos..]
+                    .iter()
+                    .find(|t| t.kind == Kind::Punct(b']'))
+                    .map_or(open.end, |t| t.end);
+                return Err(self.unsupported(
+                    "syntax",
+                    "instance_array",
+                    Span::from_range(open.start, end),
+                ));
+            }
+            self.expect_punct(b'(')?;
+            let conns = self.conns()?;
+            self.expect_punct(b')')?;
+            m.insts.push(Instance {
+                master: master.clone(),
+                name,
+                conns,
+            });
+            if !self.eat_punct(b',') {
+                break;
+            }
+        }
+        self.expect_punct(b';')?;
+        Ok(())
+    }
+
+    fn conns(&mut self) -> R<Conns> {
+        if Self::is_punct(self.peek(), b')') {
+            return Ok(Conns::Named(Vec::new()));
+        }
+        if Self::is_punct(self.peek(), b'.') {
+            let mut out = Vec::new();
+            loop {
+                let dot = self.expect_punct(b'.')?;
+                if let Some(star) = self.peek().filter(|t| t.kind == Kind::Punct(b'*')) {
+                    return Err(self.unsupported(
+                        "syntax",
+                        "wildcard_connection",
+                        Span::from_range(dot.start, star.end),
+                    ));
+                }
+                let pin = self.name()?;
+                if !Self::is_punct(self.peek(), b'(') {
+                    return Err(self.unsupported(
+                        "syntax",
+                        "implicit_named_connection",
+                        Span::from_range(dot.start, pin.span.end as usize),
+                    ));
+                }
+                self.pos += 1;
+                let e = if Self::is_punct(self.peek(), b')') {
+                    None
+                } else {
+                    Some(self.expr()?.0)
+                };
+                self.expect_punct(b')')?;
+                out.push((pin, e));
+                if !self.eat_punct(b',') {
+                    return Ok(Conns::Named(out));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        loop {
+            if matches!(self.peek(), Some(t) if t.kind == Kind::Punct(b',') || t.kind == Kind::Punct(b')'))
+            {
+                out.push(None);
+            } else {
+                out.push(Some(self.expr()?.0));
+            }
+            if !self.eat_punct(b',') {
+                return Ok(Conns::Ordered(out));
+            }
+        }
+    }
+
+    // Expressions.
+
+    /// A net reference, a sized constant, a concatenation or a replication, and its width in
+    /// bits (1 for a net whose declaration the reader has not seen).
+    fn expr(&mut self) -> R<(Expr, u64)> {
+        let Some(t) = self.peek() else {
+            return Err(self.expected("an expression"));
+        };
+        let (e, w) = match t.kind {
+            Kind::Ident | Kind::Escaped => self.net_ref()?,
+            Kind::Number => {
+                let Some(b) = self.peek_at(1).filter(|b| b.kind == Kind::Based) else {
+                    return Err(self.unsupported(
+                        "syntax",
+                        "unsized_literal_in_connection",
+                        t.span(),
+                    ));
+                };
+                self.pos += 2;
+                let c = self.sized(t, b)?;
+                let w = c.value.len() as u64;
+                (Expr::Const(c), w)
+            }
+            Kind::Based => {
+                return Err(self.unsupported("syntax", "unsized_literal_in_connection", t.span()));
+            }
+            Kind::Unbased => {
+                return Err(self.unsupported("syntax", "unbased_unsized_literal", t.span()));
+            }
+            Kind::Real => return Err(self.unsupported("syntax", "real_literal", t.span())),
+            Kind::Str => return Err(self.unsupported("syntax", "string_literal", t.span())),
+            Kind::Directive => return Err(self.bad_directive(t)),
+            Kind::Punct(b'{') => self.concat()?,
+            Kind::Punct(c) if OPERATORS.contains(&c) || c == b'(' => {
+                return Err(self.unsupported("syntax", "operator", t.span()));
+            }
+            Kind::Punct(_) => return Err(self.expected("an expression")),
+        };
+        if let Some(op) = self
+            .peek()
+            .filter(|o| matches!(o.kind, Kind::Punct(c) if OPERATORS.contains(&c)))
+        {
+            return Err(self.unsupported("syntax", "operator", op.span()));
+        }
+        Ok((e, w))
+    }
+
+    fn net_ref(&mut self) -> R<(Expr, u64)> {
+        let name = self.name()?;
+        if let Some(dot) = self.peek().filter(|t| t.kind == Kind::Punct(b'.')) {
+            let end = self.peek_at(1).map_or(dot.end, |t| t.end);
+            return Err(self.unsupported(
+                "syntax",
+                "hierarchical_reference",
+                Span::from_range(dot.start, end),
+            ));
+        }
+        let mut width = self.widths.get(&name.value).copied().unwrap_or(1);
+        let mut sel = None;
+        if self.eat_punct(b'[') {
+            let a = self.const_i32()?;
+            if self.eat_punct(b':') {
+                let b = self.const_i32()?;
+                width = (i64::from(a) - i64::from(b)).unsigned_abs() + 1;
+                sel = Some(Sel::Part(a, b));
+            } else if let (Some(op), Some(colon)) = (self.peek(), self.peek_at(1))
+                && matches!(op.kind, Kind::Punct(b'+' | b'-'))
+                && colon.kind == Kind::Punct(b':')
+            {
+                return Err(self.unsupported(
+                    "syntax",
+                    "indexed_part_select",
+                    Span::from_range(op.start, colon.end),
+                ));
+            } else {
+                width = 1;
+                sel = Some(Sel::Bit(a));
+            }
+            self.expect_punct(b']')?;
+        }
+        if width > MAX_BITS {
+            return Err(self.limit(
+                name.span,
+                &format!("a select may have at most {MAX_BITS} bits"),
+            ));
+        }
+        Ok((Expr::Ref { name, sel }, width))
+    }
+
+    fn concat(&mut self) -> R<(Expr, u64)> {
+        let open = self.expect_punct(b'{')?;
+        self.enter(open.span())?;
+        let count = self.try_count()?;
+        let mut parts = Vec::new();
+        let mut width: u64 = 0;
+        loop {
+            let (e, w) = self.expr()?;
+            width = width.saturating_add(w);
+            if width > MAX_BITS {
+                return Err(self.limit(
+                    open.span(),
+                    &format!("an expression may have at most {MAX_BITS} bits"),
+                ));
+            }
+            parts.push(e);
+            if !self.eat_punct(b',') {
+                break;
+            }
+        }
+        self.expect_punct(b'}')?;
+        let out = if let Some(n) = count {
+            let close = self.expect_punct(b'}')?;
+            let total = width.saturating_mul(u64::from(n));
+            if total > MAX_BITS {
+                return Err(self.limit(
+                    Span::from_range(open.start, close.end),
+                    &format!("a replication may have at most {MAX_BITS} bits, this has {total}"),
+                ));
+            }
+            (Expr::Repl(n, parts), total)
+        } else {
+            (Expr::Concat(parts), width)
+        };
+        self.leave();
+        Ok(out)
+    }
+
+    /// After `{`: a replication count followed by `{` (consumed), or nothing consumed.
+    fn try_count(&mut self) -> R<Option<u32>> {
+        let Some(t) = self.peek() else {
+            return Ok(None);
+        };
+        let strict = self.peek_at(1).is_some_and(|n| n.kind == Kind::Punct(b'{'))
+            && matches!(t.kind, Kind::Number | Kind::Ident);
+        let maybe = matches!(
+            t.kind,
+            Kind::Number | Kind::Ident | Kind::Punct(b'(' | b'-' | b'+')
+        );
+        if !strict && !maybe {
+            return Ok(None);
+        }
+        let save = self.pos;
+        let saved_depth = self.depth;
+        let v = match self.const_expr() {
+            Ok(v) => v,
+            Err(e) if strict => return Err(e),
+            Err(_) => {
+                self.pos = save;
+                self.depth = saved_depth;
+                return Ok(None);
+            }
+        };
+        let Some(open) = self.peek().filter(|n| n.kind == Kind::Punct(b'{')) else {
+            self.pos = save;
+            self.depth = saved_depth;
+            return Ok(None);
+        };
+        let span = Span::from_range(t.start, open.start);
+        if v < 1 {
+            return Err(self.value_err(span, "a replication count must be at least 1"));
+        }
+        let n = u32::try_from(v)
+            .ok()
+            .filter(|n| u64::from(*n) <= MAX_BITS)
+            .ok_or_else(|| {
+                self.limit(
+                    span,
+                    &format!("a replication may have at most {MAX_BITS} bits"),
+                )
+            })?;
+        self.pos += 1;
+        Ok(Some(n))
+    }
+
+    /// `size 'base digits` as bits, most significant first.
+    fn sized(&self, size_tok: Tok, based: Tok) -> R<Spanned<Vec<Bit>>> {
+        let span = Span::from_range(size_tok.start, based.end);
+        let size_text: String = self.word(size_tok).chars().filter(|&c| c != '_').collect();
+        let size = size_text
+            .parse::<u64>()
+            .map_err(|_| self.value_err(size_tok.span(), "the size of a constant is too large"))?;
+        if size == 0 {
+            return Err(
+                self.value_err(size_tok.span(), "the size of a constant must be at least 1")
+            );
+        }
+        if size > MAX_BITS {
+            return Err(self.limit(
+                size_tok.span(),
+                &format!("a constant may have at most {MAX_BITS} bits"),
+            ));
+        }
+        let size = usize::try_from(size).unwrap_or(0);
+        let text = self.text(based);
+        let mut i = 1;
+        if matches!(text.get(i), Some(b's' | b'S')) {
+            i += 1;
+        }
+        let base = text[i].to_ascii_lowercase();
+        let digits: Vec<u8> = text[i + 1..]
+            .iter()
+            .copied()
+            .filter(|c| !c.is_ascii_whitespace() && *c != b'_')
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        let bad = |c: u8| {
+            self.value_err(
+                based.span(),
+                format!("`{}` is not a digit of base {}", c as char, base as char),
+            )
+        };
+        if digits.is_empty() {
+            return Err(self.value_err(based.span(), "a based number needs a digit"));
+        }
+        let mut bits: Vec<Bit> = Vec::new();
+        if base == b'd' {
+            if let [c @ (b'x' | b'z' | b'?')] = digits[..] {
+                let b = if c == b'x' { Bit::X } else { Bit::Z };
+                bits = vec![b; size];
+            } else {
+                let mut v: u128 = 0;
+                for &c in &digits {
+                    if !c.is_ascii_digit() {
+                        return Err(bad(c));
+                    }
+                    v = v
+                        .checked_mul(10)
+                        .and_then(|v| v.checked_add(u128::from(c - b'0')))
+                        .ok_or_else(|| {
+                            self.value_err(based.span(), "the decimal value is too large")
+                        })?;
+                }
+                for k in (0..size).rev() {
+                    let one = k < 128 && (v >> k) & 1 == 1;
+                    bits.push(if one { Bit::One } else { Bit::Zero });
+                }
+            }
+        } else {
+            let per = match base {
+                b'b' => 1,
+                b'o' => 3,
+                _ => 4,
+            };
+            for &c in &digits {
+                match c {
+                    b'x' => bits.extend(std::iter::repeat_n(Bit::X, per)),
+                    b'z' | b'?' => bits.extend(std::iter::repeat_n(Bit::Z, per)),
+                    _ => {
+                        let v = (c as char).to_digit(16).ok_or_else(|| bad(c))?;
+                        if v >> per != 0 {
+                            return Err(bad(c));
+                        }
+                        for k in (0..per).rev() {
+                            bits.push(if (v >> k) & 1 == 1 {
+                                Bit::One
+                            } else {
+                                Bit::Zero
+                            });
+                        }
+                    }
+                }
+            }
+            if bits.len() > size {
+                bits.drain(..bits.len() - size);
+            } else if bits.len() < size {
+                let pad = match bits.first() {
+                    Some(b @ (Bit::X | Bit::Z)) => *b,
+                    _ => Bit::Zero,
+                };
+                let mut v = vec![pad; size - bits.len()];
+                v.append(&mut bits);
+                bits = v;
+            }
+        }
+        Ok(Spanned { value: bits, span })
+    }
+
+    // Constant expressions.
+
+    fn const_i32(&mut self) -> R<i32> {
+        let first = self.pos;
+        let v = self.const_expr()?;
+        let span = match (
+            self.toks.get(first),
+            self.toks.get(self.pos.wrapping_sub(1)),
+        ) {
+            (Some(a), Some(b)) => Span::from_range(a.start, b.end),
+            _ => self.here(),
+        };
+        i32::try_from(v).map_err(|_| {
+            self.value_err(
+                span,
+                format!("{v} is outside the range of a 32-bit integer"),
+            )
+        })
+    }
+
+    fn const_expr(&mut self) -> R<i64> {
+        let mut v = self.term()?;
+        while let Some(op) = self
+            .peek()
+            .filter(|t| matches!(t.kind, Kind::Punct(b'+' | b'-')))
+            .filter(|_| !Self::is_punct(self.peek_at(1), b':'))
+        {
+            self.pos += 1;
+            let r = self.term()?;
+            v = if op.kind == Kind::Punct(b'+') {
+                v.checked_add(r)
+            } else {
+                v.checked_sub(r)
+            }
+            .ok_or_else(|| self.value_err(op.span(), "the value overflows"))?;
+        }
+        if let Some(op) = self.peek().filter(|t| {
+            matches!(
+                t.kind,
+                Kind::Punct(b'%' | b'&' | b'|' | b'^' | b'~' | b'!' | b'<' | b'>' | b'?')
+            )
+        }) {
+            return Err(Diagnostic::error(
+                VLG0002,
+                "only `+ - * /` are supported in a parameter or range expression",
+            )
+            .at(op.span().loc(self.file)));
+        }
+        Ok(v)
+    }
+
+    fn term(&mut self) -> R<i64> {
+        let mut v = self.unary()?;
+        while let Some(op) = self
+            .peek()
+            .filter(|t| matches!(t.kind, Kind::Punct(b'*' | b'/')))
+        {
+            self.pos += 1;
+            let r = self.unary()?;
+            v = if op.kind == Kind::Punct(b'*') {
+                v.checked_mul(r)
+            } else if r == 0 {
+                return Err(self.value_err(op.span(), "division by zero"));
+            } else {
+                v.checked_div(r)
+            }
+            .ok_or_else(|| self.value_err(op.span(), "the value overflows"))?;
+        }
+        Ok(v)
+    }
+
+    fn unary(&mut self) -> R<i64> {
+        let Some(t) = self.peek() else {
+            return Err(self.expected("a number or a parameter"));
+        };
+        match t.kind {
+            Kind::Punct(b'-') => {
+                self.pos += 1;
+                self.enter(t.span())?;
+                let v = self.unary();
+                self.leave();
+                v?.checked_neg()
+                    .ok_or_else(|| self.value_err(t.span(), "the value overflows"))
+            }
+            Kind::Punct(b'+') => {
+                self.pos += 1;
+                self.enter(t.span())?;
+                let v = self.unary();
+                self.leave();
+                v
+            }
+            Kind::Punct(b'(') => {
+                self.pos += 1;
+                self.enter(t.span())?;
+                let v = self.const_expr();
+                self.leave();
+                let v = v?;
+                self.expect_punct(b')')?;
+                Ok(v)
+            }
+            Kind::Number => {
+                self.pos += 1;
+                if self.peek().is_some_and(|b| b.kind == Kind::Based) {
+                    return Err(Diagnostic::error(
+                        VLG0002,
+                        "only decimal integers are supported in a parameter or range expression",
+                    )
+                    .at(t.span().loc(self.file)));
+                }
+                let s: String = self.word(t).chars().filter(|&c| c != '_').collect();
+                s.parse::<i64>()
+                    .map_err(|_| self.value_err(t.span(), "the number is too large"))
+            }
+            Kind::Ident | Kind::Escaped => {
+                let n = self.name()?;
+                self.params.get(&n.value).copied().ok_or_else(|| {
+                    self.value_err(n.span, format!("`{}` is not a parameter defined above", n.value))
+                })
+            }
+            Kind::Based | Kind::Unbased | Kind::Real | Kind::Str => Err(Diagnostic::error(
+                VLG0002,
+                "only decimal integers are supported in a parameter or range expression",
+            )
+            .at(t.span().loc(self.file))),
+            Kind::Directive => Err(self.bad_directive(t)),
+            Kind::Punct(b')' | b']' | b'}' | b',' | b';' | b':') => {
+                Err(self.expected("a number or a parameter"))
+            }
+            Kind::Punct(_) => Err(Diagnostic::error(
+                VLG0002,
+                "only `+ - * /`, numbers and parameters are supported in a parameter or range expression",
+            )
+            .at(t.span().loc(self.file))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_api::diag::{Code, Diagnostic, Severity};
+
+    use super::*;
+    use crate::codes::{VLG0001, VLG0002, VLG0003, VLG0004, VLG0005};
+    use crate::verilog::model::{Bit, Conns, DeclKind, Expr, Module, Sel};
+    use Bit::{One, X, Z, Zero};
+
+    fn ok(src: &str) -> (Netlist, Vec<Diagnostic>) {
+        read(src.as_bytes(), "t.v").unwrap_or_else(|d| panic!("{d:?}"))
+    }
+
+    fn module(src: &str) -> Module {
+        ok(src).0.modules.remove(0)
+    }
+
+    fn fail(src: &str) -> Diagnostic {
+        let mut d = read(src.as_bytes(), "t.v").expect_err("must fail");
+        assert_eq!(d.len(), 1, "{d:?}");
+        let d = d.remove(0);
+        for loc in &d.locations {
+            crate::span::assert_location_in_bounds(loc, "t.v", src.len());
+        }
+        d
+    }
+
+    fn fail_code(src: &str) -> Code {
+        fail(src).code
+    }
+
+    fn text<'a>(src: &'a str, d: &Diagnostic) -> &'a str {
+        match &d.locations[0] {
+            sc_api::diag::Location::Span { start, end, .. } => &src[*start as usize..*end as usize],
+            sc_api::diag::Location::Object { .. } => panic!("object location"),
+        }
+    }
+
+    /// Clears every span so two netlists can be compared by content.
+    fn strip(s: &str) -> String {
+        let re = |c: char| c.is_ascii_digit();
+        let mut out = String::new();
+        let mut rest = s;
+        while let Some(i) = rest.find("start: ") {
+            out.push_str(&rest[..i]);
+            rest = &rest[i + 7..];
+            rest = rest.trim_start_matches(re);
+            let j = rest.find("end: ").unwrap();
+            rest = &rest[j + 5..];
+            rest = rest.trim_start_matches(re);
+        }
+        out.push_str(rest);
+        out
+    }
+
+    #[test]
+    fn reads_non_ansi_and_ansi() {
+        let a = "module m (a, b, y);\n input [3:0] a;\n input b;\n output y;\n wire [3:0] n;\n \
+                 buf_cell u1 (.A(a[0]), .Y(n[0]));\n assign y = b;\nendmodule\n";
+        let b = "module m (input [3:0] a, input b, output y);\n wire [3:0] n;\n \
+                 buf_cell u1 (.A(a[0]), .Y(n[0]));\n assign y = b;\nendmodule\n";
+        let (ma, mb) = (module(a), module(b));
+        assert_eq!(ma.ports.len(), 3);
+        assert_eq!(
+            ma.ports
+                .iter()
+                .map(|p| p.value.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b", "y"]
+        );
+        // Non-ANSI splits the ports into three declarations, ANSI gives the same ones.
+        assert_eq!(ma.decls.len(), 4);
+        assert_eq!(mb.decls.len(), 4);
+        assert_eq!(
+            strip(&format!("{:?}", ma.decls[..3].to_vec())),
+            strip(&format!("{:?}", mb.decls[..3].to_vec()))
+        );
+        assert_eq!(
+            strip(&format!("{:?}", ma.insts)),
+            strip(&format!("{:?}", mb.insts))
+        );
+        assert_eq!(
+            strip(&format!("{:?}", ma.assigns)),
+            strip(&format!("{:?}", mb.assigns))
+        );
+        assert_eq!(ma.decls[0].kind, DeclKind::Input);
+        assert_eq!(ma.decls[0].range, Some((3, 0)));
+        assert_eq!(ma.decls[2].kind, DeclKind::Output);
+    }
+
+    #[test]
+    fn ansi_direction_carries_over() {
+        let m = module("module m (input a, b, output [1:0] y, z); endmodule");
+        assert_eq!(m.decls.len(), 2);
+        assert_eq!(m.decls[0].names.len(), 2);
+        assert_eq!(m.decls[1].kind, DeclKind::Output);
+        assert_eq!(m.decls[1].names.len(), 2);
+        assert_eq!(m.decls[1].range, Some((1, 0)));
+    }
+
+    #[test]
+    fn escaped_identifier_is_unescaped() {
+        let m = module("module m (\\a[0] , \\cpu3 ); input \\a[0] ; output \\cpu3 ; endmodule");
+        assert_eq!(m.ports[0].value, "a[0]");
+        assert_eq!(m.ports[1].value, "cpu3");
+        let m = module("module m; c u (.A(\\a[0] ), .B(\\cpu3 [2])); endmodule");
+        let Conns::Named(c) = &m.insts[0].conns else {
+            panic!()
+        };
+        let Some(Expr::Ref { name, sel }) = &c[0].1 else {
+            panic!()
+        };
+        assert_eq!((name.value.as_str(), *sel), ("a[0]", None));
+        let Some(Expr::Ref { name, sel }) = &c[1].1 else {
+            panic!()
+        };
+        assert_eq!((name.value.as_str(), *sel), ("cpu3", Some(Sel::Bit(2))));
+    }
+
+    #[test]
+    fn sized_constants() {
+        let m = module(
+            "module m; c u (.A(4'b10xz), .B(8'hA_5), .C(2'd3), .D(6'o7), .E(3'bz), .F(4'b1)); \
+             endmodule",
+        );
+        let Conns::Named(c) = &m.insts[0].conns else {
+            panic!()
+        };
+        let bits = |i: usize| match &c[i].1 {
+            Some(Expr::Const(b)) => b.value.clone(),
+            e => panic!("{e:?}"),
+        };
+        assert_eq!(bits(0), [One, Zero, X, Z]);
+        assert_eq!(bits(1), [One, Zero, One, Zero, Zero, One, Zero, One]);
+        assert_eq!(bits(2), [One, One]);
+        assert_eq!(bits(3), [Zero, Zero, Zero, One, One, One]);
+        assert_eq!(bits(4), [Z, Z, Z]);
+        assert_eq!(bits(5), [Zero, Zero, Zero, One]);
+        let src = "module m; c u (.A(1'b2)); endmodule";
+        let d = fail(src);
+        assert_eq!(d.code, VLG0005);
+        assert_eq!(text(src, &d), "'b2");
+        assert_eq!(fail_code("module m; c u (.A(0'b1)); endmodule"), VLG0005);
+    }
+
+    #[test]
+    fn parameter_in_range() {
+        let m = module("module m; parameter W = 4; input [W-1:0] a; endmodule");
+        assert_eq!(m.decls[0].range, Some((3, 0)));
+        let m = module("module m; localparam A = 2 * (3 + 1), B = -A / 2; wire [A:B] x; endmodule");
+        assert_eq!(m.decls[0].range, Some((8, -4)));
+    }
+
+    #[test]
+    fn ignored_constructs_fold() {
+        let src = "`timescale 1ns/1ps\n`timescale 1ns/1ns\n(* keep *) module m (a);\n \
+                   input a;\n specify (a => a) = 1; endspecify\n wire signed w;\n \
+                   assign #1 w = a;\nendmodule";
+        let (_, diags) = ok(src);
+        assert!(
+            diags
+                .iter()
+                .all(|d| d.code == VLG0003 && d.severity == Severity::Note)
+        );
+        let by = |name: &str| {
+            diags
+                .iter()
+                .find(|d| d.payload["construct"] == name)
+                .unwrap_or_else(|| panic!("no note for {name}: {diags:?}"))
+        };
+        assert_eq!(by("`timescale").payload["count"], 2);
+        assert_eq!(by("attribute_instance").payload["count"], 1);
+        assert_eq!(by("specify").payload["count"], 1);
+        assert_eq!(by("signed").payload["count"], 1);
+        assert_eq!(by("delay_control").payload["count"], 1);
+    }
+
+    #[test]
+    fn errors_have_spans() {
+        for (src, want) in [
+            ("module m; always @(a) b = a; endmodule", "always"),
+            ("`include \"x.v\"\nmodule m; endmodule", "`include"),
+            ("module m; c #(.W(2)) u (); endmodule", "#"),
+            ("module m; c u (.*); endmodule", ".*"),
+            ("module m; c u (.a); endmodule", ".a"),
+            ("module m; reg r; endmodule", "reg"),
+            ("module m; and g (y, a, b); endmodule", "and"),
+            ("module m; c u (.A(a[1+:2])); endmodule", "+:"),
+            ("module m; c u (.A(x.y)); endmodule", ".y"),
+            ("module m; c u (.A(5)); endmodule", "5"),
+            ("module m; c u (.A('0)); endmodule", "'0"),
+            ("module m; c u (.A(1.5)); endmodule", "1.5"),
+            ("module m; c u (.A(\"s\")); endmodule", "\"s\""),
+            ("module m; c u[1:0] (); endmodule", "[1:0]"),
+            ("module m; wand w; endmodule", "wand"),
+            ("module m; assign y = ~a; endmodule", "~"),
+        ] {
+            let d = fail(src);
+            assert_eq!(d.code, VLG0002, "{src}: {d:?}");
+            assert_eq!(text(src, &d), want, "{src}");
+        }
+        let src = "module m; assign y = `FOO; endmodule";
+        let d = fail(src);
+        assert_eq!(d.code, VLG0004);
+        assert_eq!(text(src, &d), "`FOO");
+    }
+
+    #[test]
+    fn default_nettype_none_recorded() {
+        let n = ok(
+            "module a; endmodule\n`default_nettype none\nmodule b; endmodule\n\
+                    `default_nettype wire\nmodule c; endmodule\n`default_nettype none\n\
+                    `resetall\nmodule d; endmodule",
+        )
+        .0;
+        let flags: Vec<_> = n.modules.iter().map(|m| m.nettype_none).collect();
+        assert_eq!(flags, [false, true, false, false]);
+        assert_eq!(
+            fail_code("`default_nettype tri\nmodule m; endmodule"),
+            VLG0002
+        );
+    }
+
+    #[test]
+    fn expressions() {
+        let m = module(
+            "module m (input [7:0] a); wire [3:0] n; \
+             c u (.A({a[3:0], 2'b01, n}), .B({4{1'b0}}), .C(), .D(a[7])); \
+             d v (a, , n); \
+             assign {n[0], n[1]} = {a[1], a[0]}; endmodule",
+        );
+        let Conns::Named(c) = &m.insts[0].conns else {
+            panic!()
+        };
+        assert_eq!(c[2].1, None);
+        let Some(Expr::Concat(parts)) = &c[0].1 else {
+            panic!()
+        };
+        assert_eq!(parts.len(), 3);
+        assert!(matches!(
+            &parts[0],
+            Expr::Ref {
+                sel: Some(Sel::Part(3, 0)),
+                ..
+            }
+        ));
+        assert!(matches!(&c[1].1, Some(Expr::Repl(4, p)) if p.len() == 1));
+        let Conns::Ordered(o) = &m.insts[1].conns else {
+            panic!()
+        };
+        assert_eq!(o.len(), 3);
+        assert!(o[1].is_none());
+        assert_eq!(m.assigns.len(), 1);
+    }
+
+    #[test]
+    fn net_declaration_assignment_is_an_assign() {
+        let m = module("module m (input a); wire w = a, x; endmodule");
+        assert_eq!(m.decls[1].names.len(), 2);
+        assert_eq!(m.assigns.len(), 1);
+        assert!(matches!(&m.assigns[0].lhs, Expr::Ref { name, .. } if name.value == "w"));
+    }
+
+    #[test]
+    fn syntax_errors() {
+        for src in [
+            "module m;",
+            "module m (a; endmodule",
+            "module m; wire ; endmodule",
+            "module m; /* endmodule",
+            "wire x;",
+            "module m; c u (.A(a) endmodule",
+        ] {
+            assert_eq!(fail_code(src), VLG0001, "{src}");
+        }
+    }
+}
