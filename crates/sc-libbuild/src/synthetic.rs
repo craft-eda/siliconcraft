@@ -461,7 +461,7 @@ mod tests {
     fn no_scale_up_to_the_maximum_is_said_once() {
         let src = source(vec![cell(
             (2.0, 2.0),
-            vec![pin("a", (0.3333333, 0.0), PinDirection::Input)],
+            vec![pin("a", (0.333_333_3, 0.0), PinDirection::Input)],
         )]);
         let e = build_synthetic(&src, &[], &SyntheticKnobs::default(), "t").unwrap_err();
         assert_eq!(e.len(), 1);

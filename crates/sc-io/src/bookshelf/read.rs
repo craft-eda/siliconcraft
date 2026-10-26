@@ -1325,7 +1325,7 @@ mod tests {
         assert!(diags.len() <= 101, "{}", diags.len());
         let last = diags.last().unwrap();
         assert_eq!(last.code.as_str(), "BKS0118");
-        assert!(last.locations.is_empty());
+        assert_eq!(last.locations, vec![]);
         assert!(
             last.message.contains("more than 100 errors"),
             "{}",
