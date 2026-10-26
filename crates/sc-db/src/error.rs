@@ -4,7 +4,7 @@ use sc_api::diag::{Code, CodeInfo, Diagnostic, Location, ObjRef};
 use sc_core::geom::Rect;
 use sc_core::id::{DpRegionId, GroupId, InstId, IoPinId, ModuleId, PortId, RegionId};
 
-use crate::checkpoint::error::{DB0101, DB0102, DB0103, DB0104, DB0105, DB0106, DB0107};
+use crate::checkpoint::error::{DB0101, DB0102, DB0103, DB0104, DB0105, DB0106, DB0107, DB0108};
 use crate::constraints::ConstraintRule;
 
 /// Code `DB0001`: object is deleted.
@@ -57,6 +57,9 @@ pub const DB0204: Code = Code::new("DB0204");
 pub const DB0205: Code = Code::new("DB0205");
 /// Code `DB0206`: library file cannot be read.
 pub const DB0206: Code = Code::new("DB0206");
+
+/// Code `DB0301`: invalid extension definition.
+pub const DB0301: Code = Code::new("DB0301");
 
 /// Why a database call failed. A failing call has no effect.
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
@@ -361,6 +364,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A checkpoint records the path and the body digest of each library file of its library set, and reopens the files when it loads. A file is missing, cannot be read, or has another digest. The message gives the path and both digests as blake3:<hex>. Paths are stored as given, so a relative path is read from the current directory: resume from the directory the run started in, or restore the library file. Severity: error.",
     },
     CodeInfo {
+        code: DB0108,
+        summary: "checkpoint section has no registered owner",
+        explanation: "The checkpoint holds a section that is neither a core section nor a section of an extension this build registers, for example a section written by a build with more extensions. The message names the section. Read the file with the build that wrote it. Severity: error.",
+    },
+    CodeInfo {
         code: DB0201,
         summary: "cell defined in two libraries",
         explanation: "Two libraries of one library set define a cell of the same name. The message names the cell and both files. Remove one of the libraries, or build them without the duplicate. Severity: error.",
@@ -389,6 +397,11 @@ pub const CODES: &[CodeInfo] = &[
         code: DB0206,
         summary: "library file cannot be read",
         explanation: "An operating-system call on a library file failed. The message names the path and the system error. Check that the file exists and can be read. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0301,
+        summary: "invalid extension definition",
+        explanation: "A crate registered an extension definition that breaks a rule of the section registry. The message names the rule: a name that is not lower-case segments joined by '.', a name that is already registered or is a core table prefix, a section that does not start with the extension name, sections that are unsorted or repeated, a section that a core table or another extension already owns, or no sections at all. The registry is unchanged. This is a bug in the crate that defines the extension. Severity: error.",
     },
 ];
 
@@ -487,6 +500,19 @@ mod tests {
             crate::dp_region::dissolved_note(&[], DpRegionId::new(0), "r"),
             crate::dp_region::merged_note(&[], DpRegionId::new(0), "r", DpRegionId::new(1), "s"),
         ];
+        let bad_def = crate::ext::ExtensionDef {
+            name: "Bad",
+            about: "",
+            sections: &[],
+            load: |_| {
+                Err(CheckpointError::Malformed {
+                    what: "unused".into(),
+                })
+            },
+        };
+        let reg = [crate::ext::SectionRegistry::core()
+            .register(Box::leak(Box::new(bad_def)))
+            .unwrap_err()];
         let p = || "x.sccp".to_string();
         let cp = [
             CheckpointError::Io {
@@ -515,6 +541,9 @@ mod tests {
                 expected: [1; 32],
                 found: None,
             },
+            CheckpointError::UnknownSection {
+                section: "x.a".into(),
+            },
         ];
         let lib = [
             LibSetError::DuplicateCell {
@@ -542,6 +571,7 @@ mod tests {
         got.extend(notes.into_iter().map(|d| d.code));
         got.extend(cp.into_iter().map(|e| Diagnostic::from(e).code));
         got.extend(lib.into_iter().map(|e| Diagnostic::from(e).code));
+        got.extend(reg.into_iter().map(|d| d.code));
         // DB0205 (`LibsLoaded`) is in the first list, so compare as sets.
         let mut want: Vec<Code> = CODES.iter().map(|c| c.code.clone()).collect();
         let key = |c: &Code| c.as_str().to_owned();

@@ -927,7 +927,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let hash = CheckpointHash::root(b"constraints");
         let written = write(&db, hash, "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
-        let (loaded, _) = read_owned(&written.file).unwrap();
+        let (loaded, _) = read_owned(&written.file, &crate::ext::SectionRegistry::core()).unwrap();
         let want = db.snapshot().design;
         let got = loaded.snapshot().design;
         assert_eq!(want.constraints.cmds.len(), 14);

@@ -10,6 +10,7 @@ use super::error::CheckpointError;
 use super::format::{HEADER_LEN, MAGIC, SCHEMA_VERSION};
 use super::reader::{Reader, io_error};
 use crate::db::Db;
+use crate::ext::SectionRegistry;
 
 /// Turns the checkpoint at `from` into the next schema version at `to`.
 pub type Migration = fn(from: &Path, to: &Path) -> Result<(), CheckpointError>;
@@ -75,6 +76,7 @@ fn migrate_with(
     scratch: &Path,
     current: u32,
     table: &[Migration],
+    reg: &SectionRegistry,
 ) -> Result<u32, CheckpointError> {
     let found = found_version(from)?;
     match classify(from, found, current) {
@@ -87,7 +89,7 @@ fn migrate_with(
         let name = last.to_string_lossy().into_owned();
         let map = Mapped::copy_of(&last, scratch).map_err(|e| io_error(&name, &e))?;
         let r = Reader::open_with(map, &name, current)?;
-        Db::from_checkpoint(&r)?;
+        Db::from_checkpoint(&r, reg)?;
         write_bytes(to, r.bytes())
     });
     for p in &made {
@@ -138,8 +140,13 @@ fn write_bytes(to: &Path, bytes: &[u8]) -> Result<(), CheckpointError> {
 /// `NotACheckpoint` for a short file or wrong magic. `Malformed` for version 0 or a
 /// missing migration. `NewerSchema` for a newer file. Any error from a migration or
 /// from verifying the result. `Io` when `to` cannot be written.
-pub fn migrate(from: &Path, to: &Path, scratch: &Path) -> Result<u32, CheckpointError> {
-    migrate_with(from, to, scratch, SCHEMA_VERSION, MIGRATIONS)
+pub fn migrate(
+    from: &Path,
+    to: &Path,
+    scratch: &Path,
+    reg: &SectionRegistry,
+) -> Result<u32, CheckpointError> {
+    migrate_with(from, to, scratch, SCHEMA_VERSION, MIGRATIONS, reg)
 }
 
 #[cfg(test)]
@@ -204,7 +211,7 @@ mod tests {
         std::fs::write(&path, d).unwrap();
         let out = tmp.path().join("out.sccp");
         assert!(matches!(
-            migrate(&path, &out, tmp.path()).unwrap_err(),
+            migrate(&path, &out, tmp.path(), &SectionRegistry::core()).unwrap_err(),
             CheckpointError::Corrupt { .. }
         ));
         assert!(!out.exists());
@@ -230,7 +237,7 @@ mod tests {
         let hash = CheckpointHash(Digest([0; 32]));
         write_sections(&secs, hash, "t", FactSet::new(), db.high_water(), &path).unwrap();
         let out = tmp.path().join("out.sccp");
-        let e = migrate(&path, &out, tmp.path()).unwrap_err();
+        let e = migrate(&path, &out, tmp.path(), &SectionRegistry::core()).unwrap_err();
         assert!(matches!(e, CheckpointError::Malformed { .. }), "{e:?}");
         assert!(!out.exists());
     }
@@ -270,7 +277,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let src = sample(tmp.path());
         let out = tmp.path().join("out.sccp");
-        assert_eq!(migrate(&src, &out, tmp.path()).unwrap(), 1);
+        assert_eq!(
+            migrate(&src, &out, tmp.path(), &SectionRegistry::core()).unwrap(),
+            1
+        );
         assert_eq!(std::fs::read(&src).unwrap(), std::fs::read(&out).unwrap());
     }
 
@@ -280,8 +290,10 @@ mod tests {
         let p = patched(tmp.path(), &sample(tmp.path()), 2);
         let out = tmp.path().join("out.sccp");
         for e in [
-            read(&p, tmp.path()).err().unwrap(),
-            migrate(&p, &out, tmp.path()).unwrap_err(),
+            read(&p, tmp.path(), &SectionRegistry::core())
+                .err()
+                .unwrap(),
+            migrate(&p, &out, tmp.path(), &SectionRegistry::core()).unwrap_err(),
         ] {
             assert!(matches!(
                 e,
@@ -303,11 +315,13 @@ mod tests {
         let p = patched(tmp.path(), &sample(tmp.path()), 0);
         let out = tmp.path().join("out.sccp");
         assert!(matches!(
-            read(&p, tmp.path()).err().unwrap(),
+            read(&p, tmp.path(), &SectionRegistry::core())
+                .err()
+                .unwrap(),
             CheckpointError::Malformed { .. }
         ));
         assert!(matches!(
-            migrate(&p, &out, tmp.path()).unwrap_err(),
+            migrate(&p, &out, tmp.path(), &SectionRegistry::core()).unwrap_err(),
             CheckpointError::Malformed { .. }
         ));
     }
@@ -391,16 +405,26 @@ mod tests {
         )
         .unwrap();
         let out = tmp.path().join("v3.sccp");
-        let found = migrate_with(&src, &out, tmp.path(), 3, &[one_to_two, two_to_three]).unwrap();
+        let found = migrate_with(
+            &src,
+            &out,
+            tmp.path(),
+            3,
+            &[one_to_two, two_to_three],
+            &SectionRegistry::core(),
+        )
+        .unwrap();
         assert_eq!(found, 1);
         let map = Mapped::copy_of(&out, tmp.path()).unwrap();
         let r = Reader::open_with(map, "v3", 3).unwrap();
         assert_eq!(r.hash(), CheckpointHash(Digest([0; 32])));
-        let back = Db::from_checkpoint(&r).unwrap();
+        let back = Db::from_checkpoint(&r, &SectionRegistry::core()).unwrap();
         assert!(back.snapshot().design.content_eq(&db.snapshot().design));
         // The output is at the current version, so the real reader refuses it as newer.
         assert!(matches!(
-            read(&out, tmp.path()).err().unwrap(),
+            read(&out, tmp.path(), &SectionRegistry::core())
+                .err()
+                .unwrap(),
             CheckpointError::NewerSchema { found: 3, .. }
         ));
         // Only the output is left behind.
@@ -416,7 +440,15 @@ mod tests {
         let out = tmp.path().join("out.sccp");
         // `one_to_two` would panic on a version 2 input.
         assert_eq!(
-            migrate_with(&v2, &out, tmp.path(), 3, &[one_to_two, two_to_three]).unwrap(),
+            migrate_with(
+                &v2,
+                &out,
+                tmp.path(),
+                3,
+                &[one_to_two, two_to_three],
+                &SectionRegistry::core()
+            )
+            .unwrap(),
             2
         );
         assert!(out.exists());
@@ -427,7 +459,15 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let src = sample(tmp.path());
         let out = tmp.path().join("out.sccp");
-        let e = migrate_with(&src, &out, tmp.path(), 3, &[one_to_two, fails]).unwrap_err();
+        let e = migrate_with(
+            &src,
+            &out,
+            tmp.path(),
+            3,
+            &[one_to_two, fails],
+            &SectionRegistry::core(),
+        )
+        .unwrap_err();
         assert!(matches!(e, CheckpointError::Malformed { .. }));
         assert!(!out.exists());
         let left: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().collect();
@@ -440,7 +480,15 @@ mod tests {
         let src = sample(tmp.path());
         let out = tmp.path().join("out.sccp");
         // Both steps run, but the last one leaves version 2, not 3.
-        let e = migrate_with(&src, &out, tmp.path(), 3, &[one_to_two, stuck]).unwrap_err();
+        let e = migrate_with(
+            &src,
+            &out,
+            tmp.path(),
+            3,
+            &[one_to_two, stuck],
+            &SectionRegistry::core(),
+        )
+        .unwrap_err();
         assert!(
             matches!(e, CheckpointError::OldSchema { found: 2, .. }),
             "{e:?}"
@@ -453,7 +501,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let src = sample(tmp.path());
         let out = tmp.path().join("out.sccp");
-        let e = migrate_with(&src, &out, tmp.path(), 2, &[]).unwrap_err();
+        let e = migrate_with(&src, &out, tmp.path(), 2, &[], &SectionRegistry::core()).unwrap_err();
         assert!(matches!(e, CheckpointError::Malformed { .. }));
         assert!(!out.exists());
     }
@@ -465,7 +513,7 @@ mod tests {
         std::fs::write(&p, b"short").unwrap();
         let out = tmp.path().join("out.sccp");
         assert!(matches!(
-            migrate(&p, &out, tmp.path()).unwrap_err(),
+            migrate(&p, &out, tmp.path(), &SectionRegistry::core()).unwrap_err(),
             CheckpointError::NotACheckpoint { .. }
         ));
     }

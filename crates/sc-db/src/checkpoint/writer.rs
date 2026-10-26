@@ -11,7 +11,7 @@ use super::format::{
     ALIGN, CHUNK_ROWS, HEADER_LEN, Header, Manifest, SCHEMA_VERSION, SectionEntry,
 };
 use super::hash::{CheckpointHash, Digest};
-use super::sections::{RawSection, design_sections};
+use super::sections::{RawSection, all_sections};
 use crate::db::{Db, HighWater};
 
 /// A checkpoint file this process wrote and still holds open.
@@ -48,7 +48,7 @@ pub struct Written {
 ///
 /// Tables come from the latest snapshot. Names and high-water marks come from the
 /// database itself, so IDs and names used by dropped transactions are kept. Nothing is
-/// compacted. `facts` are the design facts that hold; they go into the manifest but not
+/// compacted. The file holds every extension of the design, sections sorted by name. `facts` are the design facts that hold; they go into the manifest but not
 /// into `hash`. `path` should be in the session's run directory.
 ///
 /// # Errors
@@ -61,7 +61,7 @@ pub fn write(
     path: &Path,
 ) -> Result<Written, CheckpointError> {
     let snap = db.snapshot();
-    let sections = design_sections(&snap.design, db.names_column())?;
+    let sections = all_sections(&snap.design, db.names_column())?;
     write_sections(&sections, hash, tool_version, facts, db.high_water(), path)
 }
 

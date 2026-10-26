@@ -24,5 +24,5 @@ pub use format::{
 pub use hash::{CheckpointHash, Digest, StepKey};
 pub use migrate::{Migration, migrate};
 pub use reader::{Reader, read, read_owned};
-pub use sections::{SECTIONS, SectionDoc};
+pub use sections::{RawSection, SECTIONS, SectionDoc};
 pub use writer::{OwnedCheckpoint, Written, write};

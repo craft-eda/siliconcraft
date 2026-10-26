@@ -6,6 +6,7 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stabilit
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
+use sc_db::SectionRegistry;
 use sc_db::checkpoint::{CheckpointError, migrate};
 use sc_kernel::Ctx;
 use sc_libbuild::{LibFitKnobs, build_files};
@@ -179,9 +180,10 @@ impl Command<Ctx> for MigrateCmd {
     fn run(&self, _: &mut Ctx, p: DbMigrateParams) -> Result<DbMigrated, Diagnostic> {
         let scratch = tempfile::tempdir().map_err(|e| io_error(&p.path, &e))?;
         let from = Path::new(&p.path);
+        let reg = SectionRegistry::core();
         let found = match &p.out {
-            Some(out) => migrate(from, Path::new(out), scratch.path())?,
-            None => migrate(from, from, scratch.path())?,
+            Some(out) => migrate(from, Path::new(out), scratch.path(), &reg)?,
+            None => migrate(from, from, scratch.path(), &reg)?,
         };
         Ok(DbMigrated {
             found,

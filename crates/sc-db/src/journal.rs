@@ -10,6 +10,7 @@ use sc_core::id::{
 
 use crate::column::Column;
 use crate::design::Design;
+use crate::ext::Extension;
 use crate::libset::LibSet;
 use crate::tables::{BlockageKind, BusKind, MasterRef, PlaceStatus, PortDir, RegionKind, TrackDir};
 
@@ -373,6 +374,23 @@ pub enum Op {
         /// The library set now loaded.
         libs: Arc<LibSet>,
     },
+    /// `set_extension`, and the retagging that `dissolve_dp_region` and `merge_dp_regions`
+    /// do on each extension that has the region.
+    SetExtension {
+        /// The extension name.
+        name: &'static str,
+        /// The value now.
+        value: Arc<dyn Extension>,
+        /// The value before, or `None` when the design had none.
+        prev: Option<Arc<dyn Extension>>,
+    },
+    /// `remove_extension`.
+    RemoveExtension {
+        /// The extension name.
+        name: &'static str,
+        /// The value that was removed.
+        prev: Arc<dyn Extension>,
+    },
     /// `replace_place_columns`.
     ReplacePlaceColumns {
         /// New x column.
@@ -395,6 +413,8 @@ pub struct Dirty {
     pub nets: Vec<NetId>,
     /// Changed datapath regions: added, dissolved or merged ones.
     pub dp_regions: Vec<DpRegionId>,
+    /// The names of the extensions that were set, retagged or removed, sorted.
+    pub extensions: Vec<&'static str>,
     /// True when a bulk operation changed placement of any number of instances.
     pub all_placement: bool,
     /// True when the die area, a row, a track pattern, an I/O pin, a blockage or a region
@@ -483,6 +503,9 @@ impl Group {
                     d.insts.push(*inst);
                     d.nets.extend(nets);
                 }
+                Op::SetExtension { name, .. } | Op::RemoveExtension { name, .. } => {
+                    d.extensions.push(*name);
+                }
                 Op::ReplacePlaceColumns { .. } => d.all_placement = true,
             }
         }
@@ -492,6 +515,8 @@ impl Group {
         d.nets.dedup();
         d.dp_regions.sort_unstable();
         d.dp_regions.dedup();
+        d.extensions.sort_unstable();
+        d.extensions.dedup();
         d
     }
 }

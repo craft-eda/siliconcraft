@@ -17,6 +17,8 @@ pub const DB0106: Code = Code::new("DB0106");
 
 /// Code `DB0107`: checkpoint library missing or changed.
 pub const DB0107: Code = Code::new("DB0107");
+/// Code `DB0108`: checkpoint section has no registered owner.
+pub const DB0108: Code = Code::new("DB0108");
 
 /// Why reading or writing a checkpoint failed.
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
@@ -83,6 +85,13 @@ pub enum CheckpointError {
         /// The body digest of the file now, or `None` when it cannot be read or decoded.
         found: Option<[u8; 32]>,
     },
+    /// The file holds a section that is neither a core section nor one of a registered
+    /// extension.
+    #[error("checkpoint section {section} has no registered owner")]
+    UnknownSection {
+        /// The section name.
+        section: String,
+    },
 }
 
 fn blake3_text(d: &[u8; 32]) -> String {
@@ -120,6 +129,7 @@ impl From<CheckpointError> for Diagnostic {
             CheckpointError::Corrupt { .. } => DB0105,
             CheckpointError::Malformed { .. } => DB0106,
             CheckpointError::Library { .. } => DB0107,
+            CheckpointError::UnknownSection { .. } => DB0108,
         };
         let d = Diagnostic::error(code, e.to_string());
         match fixit {
@@ -163,6 +173,9 @@ mod tests {
                 path: p(),
                 expected: [1; 32],
                 found: None,
+            },
+            CheckpointError::UnknownSection {
+                section: "x.a".into(),
             },
         ];
         for (i, e) in errs.into_iter().enumerate() {

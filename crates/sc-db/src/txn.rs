@@ -16,6 +16,7 @@ use crate::db::{Change, Db};
 use crate::design::Design;
 use crate::dp_region::{dissolved_note, merged_note};
 use crate::error::{DbError, ShapeRule};
+use crate::ext::{Extension, ExtensionDef};
 use crate::journal::Op;
 use crate::libset::LibSet;
 use crate::tables::{
@@ -1031,8 +1032,44 @@ impl<'a> Txn<'a> {
         self.db.names_column().get(name.raw())
     }
 
+    /// Sets the value of an extension, replacing the one the design has.
+    ///
+    /// The key is `value.def().name`. The journal keeps the replaced value.
+    pub fn set_extension(&mut self, value: Arc<dyn Extension>) {
+        let name = value.def().name;
+        let prev = self.design.extensions.insert(name, Arc::clone(&value));
+        self.ops.push(Op::SetExtension { name, value, prev });
+    }
+
+    /// Removes the value of an extension. Does nothing when the design has none.
+    pub fn remove_extension(&mut self, def: &'static ExtensionDef) {
+        if let Some(prev) = self.design.extensions.remove(def.name) {
+            self.ops.push(Op::RemoveExtension {
+                name: def.name,
+                prev,
+            });
+        }
+    }
+
+    /// Sets every datapath region tag `from` to `to` in each extension, with
+    /// [`Extension::retag`]. Returns the names of the extensions that changed.
+    fn retag_extensions(&mut self, from: DpRegionId, to: Option<DpRegionId>) -> Vec<&'static str> {
+        let changed: Vec<Arc<dyn Extension>> = self
+            .design
+            .extensions
+            .values()
+            .filter_map(|e| e.retag(from, to))
+            .collect();
+        let names = changed.iter().map(|e| e.def().name).collect();
+        for e in changed {
+            self.set_extension(e);
+        }
+        names
+    }
+
     /// Dissolves a datapath region: its instances lose their tag and the region is dead.
-    /// Returns the note `DB0016`, which names the netlist.
+    /// Every extension with the region drops its tags too, in the same transaction.
+    /// Returns the note `DB0016`, which names the netlist and each extension that changed.
     ///
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `dp_region` is not live.
@@ -1043,13 +1080,18 @@ impl<'a> Txn<'a> {
             self.design.insts.dp_region.set(i.raw(), None);
         }
         self.design.dp_regions.kill(dp_region);
-        let note = dissolved_note(&[], dp_region, self.dp_region_name(dp_region));
         self.ops.push(Op::DissolveDpRegion { dp_region, insts });
-        Ok(note)
+        let levels = self.retag_extensions(dp_region, None);
+        Ok(dissolved_note(
+            &levels,
+            dp_region,
+            self.dp_region_name(dp_region),
+        ))
     }
 
     /// Merges `from` into `into`: the instances of `from` carry `into` and `from` is dead.
-    /// Returns the note `DB0017`, which names the netlist.
+    /// Every extension with `from` retags it to `into` in the same transaction. Returns the
+    /// note `DB0017`, which names the netlist and each extension that changed.
     ///
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when either region is not live.
@@ -1069,15 +1111,15 @@ impl<'a> Txn<'a> {
             self.design.insts.dp_region.set(i.raw(), Some(into));
         }
         self.design.dp_regions.kill(from);
-        let note = merged_note(
-            &[],
+        self.ops.push(Op::MergeDpRegions { into, from, insts });
+        let levels = self.retag_extensions(from, Some(into));
+        Ok(merged_note(
+            &levels,
             into,
             self.dp_region_name(into),
             from,
             self.dp_region_name(from),
-        );
-        self.ops.push(Op::MergeDpRegions { into, from, insts });
-        Ok(note)
+        ))
     }
 
     /// Adds a route segment of `net` on `layer` from `a` to `b`, `width` wide. With no

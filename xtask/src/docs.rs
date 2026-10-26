@@ -9,6 +9,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Arg, Command, Subcommand};
 use sc_api::knob::KnobType;
 use sc_app::{BuildId, Registry};
+use sc_db::SectionRegistry;
 use sc_db::checkpoint::format::{
     ALIGN, CHUNK_ROWS, ElemKind, FieldDoc, HEADER_FIELDS, HEADER_LEN, MANIFEST_FIELDS,
     SCHEMA_VERSION, SECTION_FIELDS,
@@ -104,7 +105,10 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
         ("sarif.md", sarif_page()),
         ("run-directory.md", run_dir_page()),
         ("labels.md", labels_page(&read(".github/labels.tsv")?)?),
-        ("checkpoint-format.md", checkpoint_page()),
+        (
+            "checkpoint-format.md",
+            checkpoint_page(&SectionRegistry::core()),
+        ),
         ("sclib.md", sclib_page()),
         ("codes.md", codes_page()),
     ];
@@ -247,8 +251,9 @@ fn labels_page(text: &str) -> Result<String> {
     Ok(out)
 }
 
-/// The checkpoint format reference, rendered from the format tables in `sc-db`.
-fn checkpoint_page() -> String {
+/// The checkpoint format reference, rendered from the format tables in `sc-db` and the
+/// extensions of `reg`.
+fn checkpoint_page(reg: &SectionRegistry) -> String {
     let mut out = header("Checkpoint format", "crates/sc-db/src/checkpoint");
     let _ = write!(
         out,
@@ -275,7 +280,16 @@ history or library tables. For a design with a library set it records the corner
 library file, the path as given and the body digest. The reader opens the files again and \
 compares the digests; a file that is missing or has another digest gives a library error.\n\n\
 A file with an older schema version is rejected with a hint to run `db.migrate`. A file with a \
-newer version is rejected.\n\n"
+newer version is rejected.\n\n\
+Crates above the database store their data in extension sections, such as `word.*` or `bit.*`. \
+Each extension has a name and lists its sections; every section is named `<name>.<rest>`. The \
+reader is given the list of extensions it knows. A section that is neither a core section nor \
+listed by a known extension is an error. An extension is present when any of its sections is, and \
+then all of them must be; an extension with no section in the file is absent. Extension string \
+pools are named `<name>.strings.offsets` and `<name>.strings.bytes`, and a section whose name ends \
+in `.bytes` or `.offsets` may be as long as the core name pool. A reference from an extension \
+into a core table must be below the row count of that table. Extension sections are listed after \
+the core sections.\n\n"
     );
     fields_table(&mut out, "Header", HEADER_FIELDS);
     fields_table(&mut out, "Manifest", MANIFEST_FIELDS);
@@ -298,6 +312,25 @@ newer version is rejected.\n\n"
             s.kind.size(),
             escape(s.doc)
         );
+    }
+    for def in reg.extensions() {
+        let _ = write!(
+            out,
+            "\n### Extension `{}`\n\n{}\n\n\
+| Name | Element type | Size in bytes | Reason |\n|---|---|---|---|\n",
+            def.name,
+            escape(def.about)
+        );
+        for s in def.sections {
+            let _ = writeln!(
+                out,
+                "| `{}` | `{}` | {} | {} |",
+                s.name,
+                escape(s.kind.name()),
+                s.kind.size(),
+                escape(s.doc)
+            );
+        }
     }
     out
 }
@@ -942,7 +975,7 @@ mod tests {
 
     #[test]
     fn checkpoint_page_lists_every_section_and_field() {
-        let page = checkpoint_page();
+        let page = checkpoint_page(&SectionRegistry::core());
         assert!(page.starts_with("---\ntitle: Checkpoint format\n---\n"));
         assert!(page.contains("Schema version: 1"));
         for s in SECTIONS {
@@ -961,6 +994,33 @@ mod tests {
         assert!(page.contains("| 1 | `u8` |"));
         assert!(page.contains("| 6 | `[i32; 2]` |"));
         assert!(page.contains("| `insts.master` | `[u32; 2]` | 8 |"));
+    }
+
+    #[test]
+    fn checkpoint_page_lists_extension_sections() {
+        use sc_db::ExtensionDef;
+        use sc_db::checkpoint::{CheckpointError, ElemKind, SectionDoc};
+        static DEF: ExtensionDef = ExtensionDef {
+            name: "demo",
+            about: "A demo | extension.",
+            sections: &[SectionDoc {
+                name: "demo.rows",
+                kind: ElemKind::U32,
+                doc: "Rows.",
+            }],
+            load: |_| {
+                Err(CheckpointError::Malformed {
+                    what: "unused".into(),
+                })
+            },
+        };
+        let mut reg = SectionRegistry::core();
+        reg.register(&DEF).unwrap();
+        let page = checkpoint_page(&reg);
+        assert!(page.contains("### Extension `demo`"));
+        assert!(page.contains("A demo \\| extension."));
+        assert!(page.contains("| `demo.rows` | `u32` | 4 | Rows. |"));
+        assert!(!checkpoint_page(&SectionRegistry::core()).contains("### Extension"));
     }
 
     #[test]

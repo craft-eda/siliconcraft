@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use sc_api::diag::Diagnostic;
 use sc_api::fact::FactSet;
-use sc_db::Db;
 use sc_db::checkpoint::{self, CheckpointHash, OwnedCheckpoint, Reader};
+use sc_db::{Db, SectionRegistry};
 
 use crate::buildid::BuildId;
 use crate::codes::{STORE_BUILD, STORE_HASH, STORE_MISSING};
@@ -99,7 +99,7 @@ fn load_copy(
         }
         notes.push(d);
     }
-    let db = Db::from_checkpoint(&r)?;
+    let db = Db::from_checkpoint(&r, &SectionRegistry::core())?;
     Ok(Loaded {
         db,
         facts: r.facts(),
@@ -230,7 +230,7 @@ impl StepStore for CheckpointStore {
             let r = Reader::open_owned(file)?;
             check_hash(&r, hash, step)?;
             return Ok(Loaded {
-                db: Db::from_checkpoint(&r)?,
+                db: Db::from_checkpoint(&r, &SectionRegistry::core())?,
                 facts: r.facts(),
                 notes: Vec::new(),
             });

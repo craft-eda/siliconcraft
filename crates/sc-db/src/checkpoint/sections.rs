@@ -1,5 +1,6 @@
 //! The checkpoint sections: one per column, plus the name store.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bytemuck::Pod;
@@ -14,6 +15,7 @@ use super::reader::Reader;
 use crate::column::Column;
 use crate::constraints::Constraints;
 use crate::design::Design;
+use crate::ext::{ExtReader, Extension, ExtensionDef, SectionRegistry};
 use crate::libset::{LibSet, finish_lib, open_lib};
 use crate::tables::{
     BlockageKind, BlockageTable, BusKind, BusTable, DpRegionTable, GroupTable, InstTable,
@@ -640,12 +642,54 @@ pub(crate) fn constant_code(c: Option<bool>) -> u8 {
 }
 
 /// A section as the writer sees it: chunks of little-endian bytes made on demand.
-pub(crate) struct RawSection<'a> {
+///
+/// The writer checks that chunk `i` holds the bytes of `rows` clipped to the chunk, so a
+/// section that disagrees with its own row count fails the write.
+pub struct RawSection<'a> {
+    /// The section name.
     pub name: &'static str,
+    /// The element type.
     pub kind: ElemKind,
+    /// The number of elements.
     pub rows: u64,
     /// Chunk `i` as little-endian bytes.
     pub chunk: Box<dyn Fn(usize) -> Vec<u8> + 'a>,
+}
+
+impl<'a> RawSection<'a> {
+    /// A section that holds the values of `c` as they are. `T` must be `kind.size()` bytes.
+    #[must_use]
+    pub fn pod<T: Pod>(name: &'static str, kind: ElemKind, c: &'a Column<T>) -> RawSection<'a> {
+        col(name, kind, c, le)
+    }
+
+    /// A section that holds `f` applied to each value of `c`. `U` must be `kind.size()` bytes.
+    #[must_use]
+    pub fn mapped<T: Clone, U: Pod>(
+        name: &'static str,
+        kind: ElemKind,
+        c: &'a Column<T>,
+        f: impl Fn(&T) -> U + 'a,
+    ) -> RawSection<'a> {
+        col(name, kind, c, move |chunk| mapped(chunk, &f))
+    }
+
+    /// The pair `(offsets, bytes)` that holds the strings of `c`. `offsets` is a `U64`
+    /// section of `len + 1` running byte offsets and `bytes` is a `U8` section with the
+    /// text. One pass finds where each chunk starts, so a chunk is made without scanning the
+    /// strings before it.
+    ///
+    /// # Errors
+    /// `Malformed` when `offsets` does not end in `.offsets`, `bytes` does not end in
+    /// `.bytes` (the reader sets the row limit of a section from its suffix), or the text
+    /// is larger than `u64::MAX` bytes.
+    pub fn strings(
+        offsets: &'static str,
+        bytes: &'static str,
+        c: &'a Column<Arc<str>>,
+    ) -> Result<(RawSection<'a>, RawSection<'a>), CheckpointError> {
+        string_sections(offsets, bytes, c)
+    }
 }
 
 const CHUNK: usize = CHUNK_ROWS as usize;
@@ -748,6 +792,43 @@ fn libset_sections(
         owned("libset.digest", ElemKind::U8, digest),
         owned("libset.path", ElemKind::U32, le(&path)),
     ])
+}
+
+/// The core sections and the sections of every extension in `d`, sorted by name.
+///
+/// # Errors
+/// `Malformed` when an extension is stored under another name than its definition, does not
+/// write exactly the sections of its definition, or names a section that another one has.
+pub(crate) fn all_sections<'a>(
+    d: &'a Design,
+    names: &'a Column<Arc<str>>,
+) -> Result<Vec<RawSection<'a>>, CheckpointError> {
+    let mut out = design_sections(d, names)?;
+    for (key, ext) in &d.extensions {
+        let def = ext.def();
+        if def.name != *key {
+            return Err(CheckpointError::Malformed {
+                what: format!("extension {key} is stored under the name of {}", def.name),
+            });
+        }
+        let secs = ext.sections()?;
+        let same = secs.len() == def.sections.len()
+            && secs
+                .iter()
+                .zip(def.sections)
+                .all(|(s, doc)| s.name == doc.name && s.kind == doc.kind);
+        if !same {
+            return Err(CheckpointError::Malformed {
+                what: format!("extension {key} does not write the sections of its definition"),
+            });
+        }
+        out.extend(secs);
+    }
+    out.sort_by(|a, b| a.name.cmp(b.name));
+    if let Some(w) = out.windows(2).find(|w| w[0].name == w[1].name) {
+        return Err(bad(w[0].name, "is written twice"));
+    }
+    Ok(out)
 }
 
 /// The sections of a design, in [`SECTIONS`] order.
@@ -938,11 +1019,20 @@ pub(crate) fn design_sections<'a>(
     ])
 }
 
-/// `names.offsets` and `names.bytes`. One pass finds where each chunk starts, so a chunk
-/// is made without scanning the names before it.
+/// `names.offsets` and `names.bytes`.
 fn name_sections(
     names: &Column<Arc<str>>,
 ) -> Result<(RawSection<'_>, RawSection<'_>), CheckpointError> {
+    string_sections("names.offsets", "names.bytes", names)
+}
+
+/// The offsets and bytes sections of a string pool. See [`RawSection::strings`].
+fn string_sections<'a>(
+    offsets_name: &'static str,
+    bytes_name: &'static str,
+    names: &'a Column<Arc<str>>,
+) -> Result<(RawSection<'a>, RawSection<'a>), CheckpointError> {
+    check_pool_names(offsets_name, bytes_name)?;
     let too_big = || CheckpointError::Malformed {
         what: "names are too large".into(),
     };
@@ -967,7 +1057,7 @@ fn name_sections(
         }
     }
     let offsets = RawSection {
-        name: "names.offsets",
+        name: offsets_name,
         kind: ElemKind::U64,
         rows: u64::from(len) + 1,
         chunk: Box::new(move |i| {
@@ -990,7 +1080,7 @@ fn name_sections(
         }),
     };
     let bytes = RawSection {
-        name: "names.bytes",
+        name: bytes_name,
         kind: ElemKind::U8,
         rows: total,
         chunk: Box::new(move |i| {
@@ -1011,34 +1101,76 @@ fn name_sections(
     Ok((offsets, bytes))
 }
 
-fn bad(section: &str, what: &str) -> CheckpointError {
+/// A string pool must be named so that the row limit by suffix applies to it.
+pub(crate) fn check_pool_names(offsets: &str, bytes: &str) -> Result<(), CheckpointError> {
+    if offsets
+        .rsplit_once('.')
+        .is_none_or(|(_, ext)| ext != "offsets")
+    {
+        return Err(bad(
+            offsets,
+            "is a string offsets section and must end in .offsets",
+        ));
+    }
+    if bytes.rsplit_once('.').is_none_or(|(_, ext)| ext != "bytes") {
+        return Err(bad(
+            bytes,
+            "is a string bytes section and must end in .bytes",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn bad(section: &str, what: &str) -> CheckpointError {
     CheckpointError::Malformed {
         what: format!("section {section} {what}"),
     }
 }
 
-/// The manifest must hold exactly the sections of [`SECTIONS`], with their kinds.
-fn check_sections(r: &Reader) -> Result<(), CheckpointError> {
+/// The manifest must hold every section of [`SECTIONS`] with its kind. Every other section
+/// must belong to an extension of `reg`, and an extension with any section in the file must
+/// have all of them. Returns the extensions that are present.
+fn check_sections(
+    r: &Reader,
+    reg: &SectionRegistry,
+) -> Result<Vec<&'static ExtensionDef>, CheckpointError> {
     let have = &r.manifest().sections;
+    let find = |name: &str| have.binary_search_by(|h| h.name.as_str().cmp(name));
     for s in SECTIONS {
-        match have.binary_search_by(|h| h.name.as_str().cmp(s.name)) {
+        match find(s.name) {
             Err(_) => return Err(bad(s.name, "is missing")),
             Ok(i) if have[i].kind != s.kind => return Err(bad(s.name, "has the wrong kind")),
             Ok(_) => {}
         }
     }
-    match have
-        .iter()
-        .find(|h| SECTIONS.iter().all(|s| s.name != h.name))
-    {
-        Some(extra) => Err(bad(&extra.name, "is not part of the format")),
-        None => Ok(()),
+    let core = |name: &str| SECTIONS.binary_search_by(|s| s.name.cmp(name)).is_ok();
+    for h in have {
+        if !core(&h.name) && reg.owner(&h.name).is_none() {
+            return Err(CheckpointError::UnknownSection {
+                section: h.name.clone(),
+            });
+        }
     }
+    let mut present = Vec::new();
+    for def in reg.extensions() {
+        if def.sections.iter().all(|s| find(s.name).is_err()) {
+            continue;
+        }
+        for s in def.sections {
+            match find(s.name) {
+                Err(_) => return Err(bad(s.name, "is missing")),
+                Ok(i) if have[i].kind != s.kind => return Err(bad(s.name, "has the wrong kind")),
+                Ok(_) => {}
+            }
+        }
+        present.push(*def);
+    }
+    Ok(present)
 }
 
 /// Reads a whole column of `P` elements, converting each one. `None` from `f` means the
 /// value is not allowed.
-fn load<P: Pod, T: Clone>(
+pub(crate) fn load<P: Pod, T: Clone>(
     r: &Reader,
     section: &str,
     f: impl Fn(P) -> Option<T>,
@@ -1065,7 +1197,7 @@ fn flag(v: u8) -> Option<bool> {
 }
 
 /// The common length of the named columns, which must all agree.
-fn table_len(cols: &[(&str, u32)]) -> Result<u32, CheckpointError> {
+pub(crate) fn table_len(cols: &[(&str, u32)]) -> Result<u32, CheckpointError> {
     let (first, len) = cols[0];
     for &(name, l) in &cols[1..] {
         if l != len {
@@ -1081,28 +1213,38 @@ fn below(v: u32, limit: u32) -> Option<u32> {
 
 /// Reads `names.offsets` and `names.bytes`.
 fn load_names(r: &Reader) -> Result<Column<Arc<str>>, CheckpointError> {
-    let count = u32::try_from(r.chunk_count("names.offsets")?)
-        .map_err(|_| bad("names.offsets", "is too long"))?;
+    load_strings(r, "names.offsets", "names.bytes")
+}
+
+/// Reads a string pool: an offsets section and a bytes section.
+pub(crate) fn load_strings(
+    r: &Reader,
+    offsets_name: &str,
+    bytes_name: &str,
+) -> Result<Column<Arc<str>>, CheckpointError> {
+    check_pool_names(offsets_name, bytes_name)?;
+    let count = u32::try_from(r.chunk_count(offsets_name)?)
+        .map_err(|_| bad(offsets_name, "is too long"))?;
     let mut offsets: Vec<u64> = Vec::new();
     for i in 0..count {
-        offsets.extend_from_slice(r.chunk_as::<u64>("names.offsets", i)?);
+        offsets.extend_from_slice(r.chunk_as::<u64>(offsets_name, i)?);
     }
-    let count = u32::try_from(r.chunk_count("names.bytes")?)
-        .map_err(|_| bad("names.bytes", "is too long"))?;
+    let count =
+        u32::try_from(r.chunk_count(bytes_name)?).map_err(|_| bad(bytes_name, "is too long"))?;
     let mut text: Vec<u8> = Vec::new();
     for i in 0..count {
-        text.extend_from_slice(r.chunk("names.bytes", i)?);
+        text.extend_from_slice(r.chunk(bytes_name, i)?);
     }
     if offsets.first() != Some(&0) {
-        return Err(bad("names.offsets", "does not start at 0"));
+        return Err(bad(offsets_name, "does not start at 0"));
     }
     if offsets.last() != Some(&(text.len() as u64)) {
-        return Err(bad("names.offsets", "does not end at the byte count"));
+        return Err(bad(offsets_name, "does not end at the byte count"));
     }
     if offsets.windows(2).any(|w| w[0] > w[1]) {
-        return Err(bad("names.offsets", "decreases"));
+        return Err(bad(offsets_name, "decreases"));
     }
-    let to_usize = |n: u64| usize::try_from(n).map_err(|_| bad("names.offsets", "is too large"));
+    let to_usize = |n: u64| usize::try_from(n).map_err(|_| bad(offsets_name, "is too large"));
     let mut chunks: Vec<Vec<Arc<str>>> = Vec::new();
     for w in offsets.windows(2) {
         if chunks.last().is_none_or(|c| c.len() == CHUNK) {
@@ -1110,13 +1252,13 @@ fn load_names(r: &Reader) -> Result<Column<Arc<str>>, CheckpointError> {
         }
         let raw = text
             .get(to_usize(w[0])?..to_usize(w[1])?)
-            .ok_or_else(|| bad("names.offsets", "points outside names.bytes"))?;
-        let s = std::str::from_utf8(raw).map_err(|_| bad("names.bytes", "is not UTF-8"))?;
+            .ok_or_else(|| bad(offsets_name, &format!("points outside {bytes_name}")))?;
+        let s = std::str::from_utf8(raw).map_err(|_| bad(bytes_name, "is not UTF-8"))?;
         if let Some(c) = chunks.last_mut() {
             c.push(Arc::from(s));
         }
     }
-    Column::from_chunks(chunks).map_err(|_| bad("names.offsets", "is too long"))
+    Column::from_chunks(chunks).map_err(|_| bad(offsets_name, "is too long"))
 }
 
 /// Each high-water mark must reach the row count of its table.
@@ -1745,8 +1887,8 @@ fn check_io_pin_refs(d: &Design) -> Result<(), CheckpointError> {
 /// Builds the design from a checkpoint, checking every value and every reference.
 ///
 /// `generation` is 0. The derived pin-list columns are rebuilt.
-pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
-    check_sections(r)?;
+pub(crate) fn to_design(r: &Reader, reg: &SectionRegistry) -> Result<Design, CheckpointError> {
+    let present = check_sections(r, reg)?;
     let names = load_names(r)?;
     let nn = names.len();
     let id = |section: &str| load(r, section, |v: u32| below(v, nn).map(NameId::new));
@@ -1819,6 +1961,7 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
     ])?;
     let libs = load_libs(r, &names)?;
     let constraints = load_constraints(r)?;
+    let extensions = load_extensions(r, present, physical.dp_regions.len())?;
     let mut design = Design {
         generation: 0,
         names,
@@ -1841,6 +1984,7 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
         segs: physical.segs,
         libs,
         constraints,
+        extensions,
     };
     check_logic_refs(&design)?;
     check_io_pin_refs(&design)?;
@@ -1848,6 +1992,26 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
     check_lib_refs(&design)?;
     design.rebuild_pin_links();
     Ok(design)
+}
+
+/// Loads the values of the extensions that are present in the file.
+fn load_extensions(
+    r: &Reader,
+    present: Vec<&'static ExtensionDef>,
+    dp_regions: u32,
+) -> Result<BTreeMap<&'static str, Arc<dyn Extension>>, CheckpointError> {
+    let mut extensions = BTreeMap::new();
+    for def in present {
+        let value = (def.load)(&ExtReader::new(r, def, dp_regions))?;
+        if value.def().name != def.name {
+            return Err(bad(
+                def.name,
+                &format!("was loaded as extension {}", value.def().name),
+            ));
+        }
+        extensions.insert(def.name, value);
+    }
+    Ok(extensions)
 }
 
 /// A live port or bus must belong to a live module, and a live port must connect to a live

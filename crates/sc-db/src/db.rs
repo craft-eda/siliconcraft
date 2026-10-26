@@ -11,6 +11,7 @@ use crate::checkpoint::sections::to_design;
 use crate::column::Column;
 use crate::design::Design;
 use crate::error::DbError;
+use crate::ext::SectionRegistry;
 use crate::journal::{Dirty, Group};
 use crate::txn::Txn;
 
@@ -193,10 +194,11 @@ impl Db {
     ///
     /// # Errors
     /// `Corrupt` when a chunk does not match its hash, `Malformed` when a value or a
-    /// reference is not allowed or a name appears twice. `Library` (DB0107) when a library
+    /// reference is not allowed or a name appears twice, `UnknownSection` (DB0108) when a
+    /// section belongs to no extension of `reg`. `Library` (DB0107) when a library
     /// file of the recorded library set cannot be read or has another digest.
-    pub fn from_checkpoint(r: &Reader) -> Result<Db, CheckpointError> {
-        let design = to_design(r)?;
+    pub fn from_checkpoint(r: &Reader, reg: &SectionRegistry) -> Result<Db, CheckpointError> {
+        let design = to_design(r, reg)?;
         let mut db = Db::new();
         for (i, n) in design.names.iter().enumerate() {
             if db.interner.intern(n).index() != i {

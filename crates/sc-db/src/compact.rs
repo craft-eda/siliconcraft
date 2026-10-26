@@ -232,6 +232,8 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
         die: old.die,
         libs: old.libs.clone(),
         constraints: Arc::clone(&old.constraints),
+        // Extensions are copied as they are, like the datapath region table.
+        extensions: old.extensions.clone(),
         ..Design::default()
     };
     for i in (0..old.modules.len()).filter(|&i| mm[i as usize].is_some()) {

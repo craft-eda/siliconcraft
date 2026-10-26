@@ -335,9 +335,10 @@ fn check_section(
     rows: u64,
     offset: u64,
 ) -> Result<(), CheckpointError> {
-    let max_rows = match name {
-        "names.bytes" => u64::MAX,
-        "names.offsets" => u64::from(u32::MAX) + 1,
+    // The suffix sets the limit: text pools are long, so extensions name theirs the same way.
+    let max_rows = match name.rsplit_once('.') {
+        Some((_, "bytes")) => u64::MAX,
+        Some((_, "offsets")) => u64::from(u32::MAX) + 1,
         _ => u64::from(u32::MAX),
     };
     if rows > max_rows {
@@ -785,6 +786,23 @@ mod tests {
         let mut m = sample();
         m.sections[0].offset = u64::MAX - 63;
         assert!(matches!(m.encode(), Err(CheckpointError::Malformed { .. })));
+    }
+
+    #[test]
+    fn long_sections_by_suffix() {
+        let long = u64::from(u32::MAX) + 5;
+        assert!(check_section("x.bytes", ElemKind::U8, long, 0).is_ok());
+        assert!(check_section("names.bytes", ElemKind::U8, long, 0).is_ok());
+        assert!(check_section("x.offsets", ElemKind::U64, u64::from(u32::MAX) + 1, 0).is_ok());
+        assert!(matches!(
+            check_section("x.offsets", ElemKind::U64, long, 0),
+            Err(CheckpointError::Malformed { .. })
+        ));
+        assert!(matches!(
+            check_section("x.a", ElemKind::U8, long, 0),
+            Err(CheckpointError::Malformed { .. })
+        ));
+        assert!(check_section("x.a", ElemKind::U8, u64::from(u32::MAX), 0).is_ok());
     }
 
     #[test]

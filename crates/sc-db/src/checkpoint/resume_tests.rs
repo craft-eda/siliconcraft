@@ -10,6 +10,7 @@ use sc_core::id::{InstId, ModuleId, NetId, PinId};
 
 use super::{CHUNK_ROWS, CheckpointHash, Reader, read, write};
 use crate::db::Db;
+use crate::ext::SectionRegistry;
 use crate::tables::{MasterRef, PlaceStatus};
 use crate::test_ops::{Op, arb_ops, run};
 
@@ -47,7 +48,7 @@ fn resumed(dir: &Path, a: &[Op], b: &[Op]) -> Outcome {
     checkpoint(&db, &dir.join("r1"));
     let scratch = dir.join("scratch");
     std::fs::create_dir_all(&scratch).unwrap();
-    let (mut db, _) = read(&dir.join("r1"), &scratch).unwrap();
+    let (mut db, _) = read(&dir.join("r1"), &scratch, &SectionRegistry::core()).unwrap();
     let log = run(&mut db, b);
     let bytes = checkpoint(&db, &dir.join("r2"));
     Outcome { log, bytes, db }
@@ -227,7 +228,7 @@ fn resume_equals_continuous_across_chunks() {
     }
     drop(reader);
 
-    let (mut res, _) = read(&path, &scratch).unwrap();
+    let (mut res, _) = read(&path, &scratch, &SectionRegistry::core()).unwrap();
     // The loaded database equals the original and writes the same bytes.
     assert!(res.snapshot().design.content_eq(&cont.snapshot().design));
     assert_eq!(checkpoint(&res, &dir.path().join("r1")), first);
@@ -279,7 +280,7 @@ fn pin_links_survive_checkpoint() {
     checkpoint(&db, &dir.path().join("c"));
     let scratch = dir.path().join("scratch");
     std::fs::create_dir_all(&scratch).unwrap();
-    let (loaded, _) = read(&dir.path().join("c"), &scratch).unwrap();
+    let (loaded, _) = read(&dir.path().join("c"), &scratch, &SectionRegistry::core()).unwrap();
     let (a, b) = (db.snapshot().design, loaded.snapshot().design);
     assert_eq!(all_pins_of(&a), all_pins_of(&b));
     assert_eq!(b.pins_of(InstId::new(0)).len(), 2);
@@ -304,7 +305,7 @@ fn tombstone_pins_not_linked() {
     checkpoint(&db, &dir.path().join("c"));
     let scratch = dir.path().join("scratch");
     std::fs::create_dir_all(&scratch).unwrap();
-    let (loaded, _) = read(&dir.path().join("c"), &scratch).unwrap();
+    let (loaded, _) = read(&dir.path().join("c"), &scratch, &SectionRegistry::core()).unwrap();
     let d = loaded.snapshot().design;
     assert!(!d.pins.is_alive(PinId::new(0)));
     assert_eq!(d.pins_of(u0), [PinId::new(1)]);

@@ -1,5 +1,6 @@
 //! The design: all tables and the name store.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use sc_core::geom::Rect;
@@ -9,6 +10,7 @@ use sc_core::names::NameLookup;
 use crate::column::Column;
 use crate::constraints::Constraints;
 use crate::csr::Csr;
+use crate::ext::{Extension, ExtensionDef};
 use crate::libset::LibSet;
 use crate::tables::{
     BlockageTable, BusTable, DpRegionTable, GroupTable, InstTable, IoPinTable, ModuleTable, NO_PIN,
@@ -86,6 +88,9 @@ pub struct Design {
     pub libs: Option<Arc<LibSet>>,
     /// The timing constraints, as typed commands. See [`Constraints`].
     pub constraints: Arc<Constraints>,
+    /// The values of extension sections, keyed by [`ExtensionDef::name`]. See
+    /// [`Extension`].
+    pub extensions: BTreeMap<&'static str, Arc<dyn Extension>>,
 }
 
 impl NameLookup for Design {
@@ -99,6 +104,12 @@ impl Design {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The value of the extension `def`, if the design has one and it is a `T`.
+    #[must_use]
+    pub fn ext<T: Extension>(&self, def: &ExtensionDef) -> Option<&T> {
+        self.extensions.get(def.name)?.downcast_ref::<T>()
     }
 
     /// Pins per net: pin IDs of live pins on live instances, in pin-ID order.
@@ -216,7 +227,9 @@ impl Design {
     /// Compares two designs by value.
     ///
     /// Tables are compared column by column. Library sets are equal when they have the
-    /// same corner and the same digests; the paths do not count. Placement is compared for live instances
+    /// same corner and the same digests; the paths do not count. Extensions are equal when
+    /// both designs have the same ones and each pair is equal by [`Extension::content_eq`].
+    /// Placement is compared for live instances
     /// only. Names are compared as text, and only for
     /// rows that are live, so the name stores may differ in length and order.
     /// `generation` is not compared.
@@ -238,7 +251,8 @@ impl Design {
         let (aq, bq) = (&a.groups, &b.groups);
         let (ad, bd) = (&a.dp_regions, &b.dp_regions);
         let (asg, bsg) = (&a.segs, &b.segs);
-        col_eq(&am.alive, &bm.alive)
+        self.extensions_eq(other)
+            && col_eq(&am.alive, &bm.alive)
             && self.names_eq(other, &am.name, &bm.name, |i| *am.alive.get(i))
             && col_eq(&ai.alive, &bi.alive)
             && self.names_eq(other, &ai.name, &bi.name, |i| *ai.alive.get(i))
@@ -318,6 +332,15 @@ impl Design {
             && a.top == b.top
             && a.libs == b.libs
             && a.constraints == b.constraints
+    }
+
+    fn extensions_eq(&self, other: &Design) -> bool {
+        self.extensions.len() == other.extensions.len()
+            && self
+                .extensions
+                .iter()
+                .zip(&other.extensions)
+                .all(|((ka, va), (kb, vb))| ka == kb && va.content_eq(&**vb))
     }
 
     /// Compares two name columns as text for rows where `live` is true.

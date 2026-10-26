@@ -17,6 +17,7 @@ use super::hash::{CheckpointHash, Digest};
 use super::migrate::classify;
 use super::writer::OwnedCheckpoint;
 use crate::db::Db;
+use crate::ext::SectionRegistry;
 
 fn malformed(what: impl Into<String>) -> CheckpointError {
     CheckpointError::Malformed { what: what.into() }
@@ -320,10 +321,13 @@ impl Reader {
 /// # Errors
 /// As [`Reader::open_owned`], plus `Corrupt` or `Malformed` for bad contents, and `Library`
 /// (DB0107) when a library file of the recorded library set cannot be read or has another
-/// digest.
-pub fn read_owned(file: &OwnedCheckpoint) -> Result<(Db, CheckpointHash), CheckpointError> {
+/// digest, and `UnknownSection` (DB0108) when a section belongs to no extension of `reg`.
+pub fn read_owned(
+    file: &OwnedCheckpoint,
+    reg: &SectionRegistry,
+) -> Result<(Db, CheckpointHash), CheckpointError> {
     let r = Reader::open_owned(file)?;
-    Ok((Db::from_checkpoint(&r)?, r.hash()))
+    Ok((Db::from_checkpoint(&r, reg)?, r.hash()))
 }
 
 /// Copies the file at `path` into `scratch` and loads the copy.
@@ -331,10 +335,14 @@ pub fn read_owned(file: &OwnedCheckpoint) -> Result<(Db, CheckpointHash), Checkp
 /// # Errors
 /// As [`Reader::open_copy`], plus `Corrupt` or `Malformed` for bad contents, and `Library`
 /// (DB0107) when a library file of the recorded library set cannot be read or has another
-/// digest.
-pub fn read(path: &Path, scratch: &Path) -> Result<(Db, CheckpointHash), CheckpointError> {
+/// digest, and `UnknownSection` (DB0108) when a section belongs to no extension of `reg`.
+pub fn read(
+    path: &Path,
+    scratch: &Path,
+    reg: &SectionRegistry,
+) -> Result<(Db, CheckpointHash), CheckpointError> {
     let r = Reader::open_copy(path, scratch)?;
-    Ok((Db::from_checkpoint(&r)?, r.hash()))
+    Ok((Db::from_checkpoint(&r, reg)?, r.hash()))
 }
 
 #[cfg(test)]
@@ -478,7 +486,7 @@ mod tests {
             let tmp = dir();
             let (a, b) = (tmp.path().join("a.sccp"), tmp.path().join("b.sccp"));
             let written = write(&db, hash(), "t", FactSet::new(), &a).unwrap();
-            let (loaded, h) = read_owned(&written.file).unwrap();
+            let (loaded, h) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
             prop_assert_eq!(h, hash());
             write(&loaded, hash(), "t", FactSet::new(), &b).unwrap();
             prop_assert_eq!(bytes(&a), bytes(&b));
@@ -499,7 +507,7 @@ mod tests {
             data[i] ^= mask;
             let bad = tmp.path().join("bad.sccp");
             std::fs::write(&bad, &data).unwrap();
-            prop_assert!(read(&bad, tmp.path()).is_err());
+            prop_assert!(read(&bad, tmp.path(), &SectionRegistry::core()).is_err());
         }
     }
 
@@ -510,7 +518,7 @@ mod tests {
         let tmp = dir();
         let (a, b) = (tmp.path().join("a.sccp"), tmp.path().join("b.sccp"));
         let written = write(&db, hash(), "t", FactSet::new(), &a).unwrap();
-        let (loaded, _) = read_owned(&written.file).unwrap();
+        let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
         write(&loaded, hash(), "t", FactSet::new(), &b).unwrap();
         assert_eq!(bytes(&a), bytes(&b));
         for (i, t) in texts.iter().enumerate() {
@@ -557,7 +565,10 @@ mod tests {
         };
         assert_eq!(r.chunk("insts.x", 1), Err(want.clone()));
         assert_eq!(r.verified_chunks(), 1);
-        assert_eq!(read(&path, tmp.path()).err(), Some(want));
+        assert_eq!(
+            read(&path, tmp.path(), &SectionRegistry::core()).err(),
+            Some(want)
+        );
     }
 
     #[test]
@@ -641,7 +652,7 @@ mod tests {
         let other = tmp.path().join("other.sccp");
         write(&Db::new(), hash(), "t", FactSet::new(), &other).unwrap();
         std::fs::write(&path, bytes(&other)).unwrap();
-        let loaded = Db::from_checkpoint(&r).unwrap();
+        let loaded = Db::from_checkpoint(&r, &SectionRegistry::core()).unwrap();
         assert!(
             loaded
                 .snapshot()
@@ -656,8 +667,8 @@ mod tests {
         let tmp = dir();
         let path = tmp.path().join("a.sccp");
         let written = write(&small_db(), hash(), "t", FactSet::new(), &path).unwrap();
-        let (a, ha) = read_owned(&written.file).unwrap();
-        let (b, hb) = read(&path, tmp.path()).unwrap();
+        let (a, ha) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
+        let (b, hb) = read(&path, tmp.path(), &SectionRegistry::core()).unwrap();
         assert_eq!(ha, hb);
         let (pa, pb) = (tmp.path().join("pa"), tmp.path().join("pb"));
         write(&a, ha, "t", FactSet::new(), &pa).unwrap();
@@ -781,6 +792,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines, reason = "one case per rule")]
     fn malformed_values_are_rejected() {
         let db = small_db();
         let snap = db.snapshot();
@@ -873,10 +885,13 @@ mod tests {
                 Err(e) => panic!("{what}: write failed {e:?}"),
             };
             let want = expected_section(what);
-            let r = read_owned(&written.file);
+            let r = read_owned(&written.file, &SectionRegistry::core());
             match &r {
                 Err(CheckpointError::Malformed { what: msg }) => {
                     assert!(msg.contains(want), "{what}: {msg}");
+                }
+                Err(CheckpointError::UnknownSection { section }) if what == "extra" => {
+                    assert_eq!(section, want);
                 }
                 other => panic!("{what}: {other:?}"),
             }
@@ -919,7 +934,7 @@ mod tests {
         let db = ports_db();
         let tmp = dir();
         let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
-        let (loaded, _) = read_owned(&written.file).unwrap();
+        let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
         let (a, b) = (db.snapshot().design, loaded.snapshot().design);
         assert!(a.content_eq(&b));
         assert_eq!(b.top, Some(sc_core::id::ModuleId::new(0)));
@@ -987,7 +1002,7 @@ mod tests {
             let path = tmp.path().join(format!("c{k}.sccp"));
             let written =
                 write_sections(&secs, hash(), "t", FactSet::new(), db.high_water(), &path).unwrap();
-            let err = read_owned(&written.file)
+            let err = read_owned(&written.file, &SectionRegistry::core())
                 .err()
                 .unwrap_or_else(|| panic!("{k} loaded"));
             let CheckpointError::Malformed { what } = &err else {
@@ -1039,7 +1054,7 @@ mod tests {
         let db = floorplan_db();
         let tmp = dir();
         let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
-        let (loaded, _) = read_owned(&written.file).unwrap();
+        let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
         let (a, b) = (db.snapshot().design, loaded.snapshot().design);
         assert!(a.content_eq(&b));
         let pt = |x, y| Point { x, y };
@@ -1066,7 +1081,7 @@ mod tests {
             &tmp.path().join("b.sccp"),
         )
         .unwrap();
-        let (none, _) = read_owned(&empty.file).unwrap();
+        let (none, _) = read_owned(&empty.file, &SectionRegistry::core()).unwrap();
         assert_eq!(none.snapshot().design.die, None);
     }
 
@@ -1156,7 +1171,7 @@ mod tests {
             let path = tmp.path().join(format!("c{k}.sccp"));
             let written =
                 write_sections(&secs, hash(), "t", FactSet::new(), db.high_water(), &path).unwrap();
-            let err = read_owned(&written.file)
+            let err = read_owned(&written.file, &SectionRegistry::core())
                 .err()
                 .unwrap_or_else(|| panic!("{k} loaded"));
             let CheckpointError::Malformed { what } = &err else {
@@ -1225,7 +1240,7 @@ mod tests {
         let db = physical_db();
         let tmp = dir();
         let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
-        let (loaded, _) = read_owned(&written.file).unwrap();
+        let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
         let (a, b) = (db.snapshot().design, loaded.snapshot().design);
         assert!(a.content_eq(&b));
         assert_eq!(b.blockages.len(), 4);
@@ -1277,7 +1292,7 @@ mod tests {
             let path = tmp.path().join(format!("c{k}.sccp"));
             let written =
                 write_sections(&secs, hash(), "t", FactSet::new(), hwm_of(k), &path).unwrap();
-            let err = read_owned(&written.file)
+            let err = read_owned(&written.file, &SectionRegistry::core())
                 .err()
                 .unwrap_or_else(|| panic!("{k} loaded"));
             let CheckpointError::Malformed { what } = &err else {
@@ -1440,7 +1455,7 @@ mod tests {
         let path = tmp.path().join("dead.sccp");
         let written =
             write_sections(&secs, hash(), "t", FactSet::new(), db.high_water(), &path).unwrap();
-        let (loaded, _) = read_owned(&written.file).unwrap();
+        let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
         let d = loaded.snapshot().design;
         assert_eq!((d.segs.len(), d.groups.len()), (3, 3));
         assert!(!d.segs.is_alive(sc_core::id::SegId::new(0)));
@@ -1552,7 +1567,7 @@ mod tests {
         let path = tmp.path().join("big.sccp");
         let written =
             write_sections(&secs, hash(), "t", FactSet::new(), db.high_water(), &path).unwrap();
-        let (loaded, _) = read_owned(&written.file).unwrap();
+        let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
         let by = loaded.snapshot().design.segs_by_layer();
         let big = sc_core::id::LayerId::new(high);
         assert_eq!(
@@ -1596,7 +1611,7 @@ mod tests {
         assert_eq!(chunk("dp_regions.alive"), [1, 0]);
         let tmp = dir();
         let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
-        let (loaded, _) = read_owned(&written.file).unwrap();
+        let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
         assert!(snap.design.content_eq(&loaded.snapshot().design));
         assert_eq!(loaded.high_water().dp_regions, 2);
         assert_eq!(loaded.high_water(), db.high_water());
@@ -1792,7 +1807,7 @@ mod tests {
         let _ = t.commit("g");
         let tmp = dir();
         let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
-        let (loaded, _) = read_owned(&written.file).unwrap();
+        let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
         assert!(columns_equal(
             &db.snapshot().design,
             &loaded.snapshot().design
@@ -1846,7 +1861,7 @@ mod tests {
         let tmp = dir();
         let (db, a) = libs_db(tmp.path());
         let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
-        let (loaded, _) = read_owned(&written.file).unwrap();
+        let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
         let (want, got) = (db.snapshot().design, loaded.snapshot().design);
         let (want_set, got_set) = (want.libs.clone().unwrap(), got.libs.clone().unwrap());
         assert_eq!(got_set.corner, "tt");
@@ -1878,7 +1893,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            read_owned(&plain.file)
+            read_owned(&plain.file, &SectionRegistry::core())
                 .unwrap()
                 .0
                 .snapshot()
@@ -1900,7 +1915,9 @@ mod tests {
         write_lib(tmp.path(), "a.sclib", &other);
         let found = other.digest().unwrap();
         assert_ne!(found, digest);
-        let err = read_owned(&written.file).err().unwrap();
+        let err = read_owned(&written.file, &SectionRegistry::core())
+            .err()
+            .unwrap();
         assert_eq!(
             err,
             CheckpointError::Library {
@@ -1924,7 +1941,9 @@ mod tests {
         let digest = db.snapshot().design.libs.as_ref().unwrap().libs[0].digest;
         let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
         std::fs::remove_file(&a).unwrap();
-        let err = read_owned(&written.file).err().unwrap();
+        let err = read_owned(&written.file, &SectionRegistry::core())
+            .err()
+            .unwrap();
         assert_eq!(
             err,
             CheckpointError::Library {
@@ -1948,7 +1967,9 @@ mod tests {
         head.truncate(88);
         head[44..76].copy_from_slice(&[7u8; 32]);
         std::fs::write(&a, head).unwrap();
-        let err = read_owned(&written.file).err().unwrap();
+        let err = read_owned(&written.file, &SectionRegistry::core())
+            .err()
+            .unwrap();
         assert_eq!(
             err,
             CheckpointError::Library {
@@ -1973,14 +1994,18 @@ mod tests {
         // A directory under the recorded path.
         std::fs::remove_file(&a).unwrap();
         std::fs::create_dir(&a).unwrap();
-        let err = read_owned(&written.file).err().unwrap();
+        let err = read_owned(&written.file, &SectionRegistry::core())
+            .err()
+            .unwrap();
         assert_eq!(err, expect);
         assert_eq!(Diagnostic::from(err).code.as_str(), "DB0107");
         // A pipe with no writer: opening it for reading would block.
         std::fs::remove_dir(&a).unwrap();
         let made = std::process::Command::new("mkfifo").arg(&a).status();
         assert!(made.unwrap().success());
-        let err = read_owned(&written.file).err().unwrap();
+        let err = read_owned(&written.file, &SectionRegistry::core())
+            .err()
+            .unwrap();
         assert_eq!(err, expect);
     }
 
@@ -2011,7 +2036,9 @@ mod tests {
             .unwrap()
             .to_owned();
         assert!(names.contains("lib/a.sclib") && !names.contains(&*tmp.path().to_string_lossy()));
-        let err = read_owned(&written.file).err().unwrap();
+        let err = read_owned(&written.file, &SectionRegistry::core())
+            .err()
+            .unwrap();
         assert!(
             matches!(&err, CheckpointError::Library { path, found: None, .. } if path == "lib/a.sclib"),
             "{err:?}"
@@ -2120,6 +2147,6 @@ mod tests {
         let path = tmp.path().join("dead.sccp");
         let written =
             write_sections(&secs, hash(), "t", FactSet::new(), db.high_water(), &path).unwrap();
-        assert!(read_owned(&written.file).is_ok());
+        assert!(read_owned(&written.file, &SectionRegistry::core()).is_ok());
     }
 }

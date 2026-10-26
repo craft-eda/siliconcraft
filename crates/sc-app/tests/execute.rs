@@ -21,8 +21,8 @@ use sc_app::flow::Flow;
 use sc_app::prepare::RunOptions;
 use sc_app::run::{Invocation, execute};
 use sc_app::session::RunReport;
-use sc_db::Db;
 use sc_db::checkpoint::{self, Reader};
+use sc_db::{Db, SectionRegistry};
 
 const STEPS: [&str; 5] = ["grow", "shuffle", "side", "off", "tail"];
 
@@ -347,7 +347,7 @@ fn rewrite_facts(run: &Path, step: &str, facts: FactSet) {
     let (db, hash, tool) = {
         let r = Reader::open_copy(&path, scratch.path()).unwrap();
         (
-            Db::from_checkpoint(&r).unwrap(),
+            Db::from_checkpoint(&r, &SectionRegistry::core()).unwrap(),
             r.hash(),
             r.tool_version().to_owned(),
         )

@@ -41,6 +41,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Dirty set | The database records (IDs) and die regions changed by a journal group. Incremental engines and the renderer consume it. | `db::Dirty` |
 | Epoch | The version number published by each commit. Snapshots are identified by epoch. | `db::Epoch` |
 | Event | A record in `events.jsonl`: a step start, a diagnostic or a step end, ordered by step, task key and sequence number. | `api::event::Event` |
+| Extension section | A checkpoint section owned by a crate other than `sc-db`, such as `word.*` or `bit.*`. Its owner is an extension definition that lists the section names and loads the value. | `db::ext::Extension` |
 | Fitted delay model | A delay plane per arc and output edge, `d = a + b·h + c·s + e·ln(s)`, with `h` the electrical effort (load over input capacitance) and `s` the input slew, plus the output slew line `s_out = f + g·h`. Fitted at lib build to the table model and used for fast estimation. | `db::library::Fit` |
 | Fix-it | A machine-applicable suggestion attached to a diagnostic, expressed as a command with parameters. | `api::diag::FixIt` |
 | Fixed-point scale | The declared number of fractional bits used to turn floats into integers, so sums do not depend on order. | `kernel::FixedScale` |
@@ -80,6 +81,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Row | A line of placement sites with a name, a site name, an origin, an orientation, a site count and a step. A vertical row has a step with X equal to 0. | `db::RowTable` |
 | Run directory | The output directory of one run: `config.lock`, `config.local`, `checkpoints/`, `events.jsonl`, `metrics.parquet`, `report/`. Profiling traces go next to it, not inside. | |
 | Section | One column stored in a checkpoint as an aligned little-endian plain array. | `db::checkpoint::SectionEntry` |
+| Section registry | The list of extension definitions a build reads. A checkpoint section that is neither a core section nor listed by a registered extension is an error. | `db::ext::SectionRegistry` |
 | Semantic knob | A knob that can change results. Recorded in `config.lock` and in the checkpoint hash. | |
 | Session | An open design with its single writer, its snapshots and its job system. | `app::Session` |
 | Severity policy | The per-code setting `allow`, `warn` or `deny` that drops or changes warnings and notes; errors stay errors. | `app::Policy` |
