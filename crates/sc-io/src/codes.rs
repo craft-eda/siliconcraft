@@ -304,6 +304,8 @@ pub const DEF0128: Code = Code::new("DEF0128");
 pub const DEF0129: Code = Code::new("DEF0129");
 /// A component that unplaces an instance the netlist had placed (note, folded).
 pub const DEF0130: Code = Code::new("DEF0130");
+/// A netlist with two nets of the same name (error).
+pub const DEF0131: Code = Code::new("DEF0131");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1237,7 +1239,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0114,
         summary: "DEF name used twice",
-        explanation: "A name appears twice in one section, such as two components, nets, pins, regions, groups or rows of the same name, or two nets of the netlist with the same name when the file has `NETS`. Severity: error.",
+        explanation: "A name appears twice in one section, such as two components, nets, pins, regions, groups or rows of the same name. Severity: error.",
     },
     CodeInfo {
         code: DEF0115,
@@ -1319,6 +1321,11 @@ pub const CODES: &[CodeInfo] = &[
         summary: "DEF unplaces a placed instance",
         explanation: "In annotate mode a component has no placement status or `UNPLACED` and the netlist instance is placed. The file wins and the instance is unplaced. One note, with a count. Severity: note.",
     },
+    CodeInfo {
+        code: DEF0131,
+        summary: "netlist has two nets with the same name",
+        explanation: "In annotate mode, with `NETS` in the file, the top module of the netlist has two live nets with the same name and bit, so the nets cannot be matched by name. The message names the net. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -1344,6 +1351,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 60);
+        assert_eq!(CODES.len(), 61);
     }
 }

@@ -15,8 +15,8 @@ use sc_db::{Design, MasterRef, PlaceStatus, PortDir};
 
 use crate::Span;
 use crate::codes::{
-    DEF0102, DEF0103, DEF0104, DEF0114, DEF0115, DEF0116, DEF0117, DEF0118, DEF0122, DEF0123,
-    DEF0128, DEF0129, DEF0130,
+    DEF0102, DEF0103, DEF0104, DEF0115, DEF0116, DEF0117, DEF0118, DEF0122, DEF0123, DEF0128,
+    DEF0129, DEF0130, DEF0131,
 };
 use crate::def::load::{Bail, DefSummary, Loader, Mode, NetKey, Plan, Step, count, key};
 use crate::def::model::{DefDir, NameBit, NetConn, NetUse, Placement};
@@ -452,7 +452,7 @@ impl Loader<'_> {
             if let std::collections::hash_map::Entry::Vacant(e) = by_key.entry(k) {
                 e.insert(id);
             } else {
-                self.err(DEF0114, def.design.span, msg);
+                self.err(DEF0131, def.design.span, msg);
                 bad = true;
             }
         }
@@ -1056,7 +1056,7 @@ mod tests {
         let e = annotate_with(&mut db, &body(NETLIST), opts())
             .err()
             .unwrap();
-        assert_eq!(codes(&e), ["DEF0114"]);
+        assert_eq!(codes(&e), ["DEF0131"]);
         assert!(e[0].message.contains("`n1`"));
     }
 
