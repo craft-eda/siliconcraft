@@ -32,9 +32,14 @@ fn pin(name: &str, dir: PinDirection) -> MasterPin {
     }
 }
 
-/// A library with `INV(A, Y)`, `NAND2(A, B, Y)` and `TIEH(Y)`.
-fn libset() -> LibSet {
-    let cells: [(&str, &[&str]); 3] = [("INV", &["A", "Y"]), ("NAND2", &["A", "B", "Y"]), ("TIEH", &["Y"])];
+/// A library with `BUS2(D[0], D[1], Q)`, `INV(A, Y)`, `NAND2(A, B, Y)` and `TIEH(Y)`.
+pub(crate) fn libset() -> LibSet {
+    let cells: [(&str, &[&str]); 4] = [
+        ("BUS2", &["D[0]", "D[1]", "Q"]),
+        ("INV", &["A", "Y"]),
+        ("NAND2", &["A", "B", "Y"]),
+        ("TIEH", &["Y"]),
+    ];
     let masters: Vec<Master> = cells
         .iter()
         .map(|(n, pins)| Master {
@@ -49,7 +54,7 @@ fn libset() -> LibSet {
             liberty_footprint: None,
             pins: pins
                 .iter()
-                .map(|p| pin(p, if *p == "Y" { PinDirection::Output } else { PinDirection::Input }))
+                .map(|p| pin(p, if *p == "Y" || *p == "Q" { PinDirection::Output } else { PinDirection::Input }))
                 .collect(),
             obstructions: vec![],
             seq: None,
@@ -75,7 +80,7 @@ fn libset() -> LibSet {
         masters,
         families: vec![],
         footprints: vec![Footprint {
-            members: (0..3).map(LibCellId::new).collect(),
+            members: (0..4).map(LibCellId::new).collect(),
         }],
     };
     LibSet::from_libraries(
@@ -89,7 +94,7 @@ fn libset() -> LibSet {
     .unwrap()
 }
 
-fn db_with_libs() -> Db {
+pub(crate) fn db_with_libs() -> Db {
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(libset()).unwrap();
@@ -97,7 +102,7 @@ fn db_with_libs() -> Db {
     db
 }
 
-fn netlists(files: &[&str]) -> Vec<crate::verilog::Netlist> {
+pub(crate) fn netlists(files: &[&str]) -> Vec<crate::verilog::Netlist> {
     files
         .iter()
         .enumerate()
@@ -466,7 +471,8 @@ module top (input a, output y); INV u (.A(a), .Y(y)); endmodule";
     assert_eq!(s.modules, 1);
     assert_eq!(codes(&notes), ["VLG0116"]);
     assert!(notes[0].message.contains("INV"));
-    assert_eq!(*d.insts.master.get(0), MasterRef::LibCell(LibCellId::new(0)));
+    let inv = d.libs.as_ref().unwrap().cell("INV").unwrap();
+    assert_eq!(*d.insts.master.get(0), MasterRef::LibCell(inv));
 }
 
 #[test]

@@ -95,6 +95,12 @@ pub const VLG0119: Code = Code::new("VLG0119");
 pub const VLG0120: Code = Code::new("VLG0120");
 /// An internal error of the Verilog loader (a bug).
 pub const VLG0121: Code = Code::new("VLG0121");
+/// A design that the Verilog writer cannot write: no top module.
+pub const VLG0201: Code = Code::new("VLG0201");
+/// A name with white space, which no Verilog identifier can hold.
+pub const VLG0202: Code = Code::new("VLG0202");
+/// The rows of a port do not form one vector.
+pub const VLG0203: Code = Code::new("VLG0203");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -423,6 +429,30 @@ pub const CODES: &[CodeInfo] = &[
                       This is a bug of the tool, not of the netlist. Severity: error. Report \
                       it with the netlist.",
     },
+    CodeInfo {
+        code: VLG0201,
+        summary: "design has no top module",
+        explanation: "The Verilog writer writes the modules the top module reaches first, \
+                      so it needs a top module. The design has none, or an instance names a \
+                      library cell while the design has no library set. Severity: error. \
+                      Set the top module.",
+    },
+    CodeInfo {
+        code: VLG0202,
+        summary: "name has white space",
+        explanation: "A module, port, net, instance or pin name has white space or is \
+                      empty. An escaped identifier ends at white space, so the name cannot \
+                      be written. Severity: error. Rename the object.",
+    },
+    CodeInfo {
+        code: VLG0203,
+        summary: "port bits are not one vector",
+        explanation: "The rows of one port name do not make a vector that Verilog can \
+                      declare: the bits do not step by one in port order, a scalar and a \
+                      bit share the name, the name repeats after another port, the \
+                      directions differ, or the bits disagree with the bus row. Severity: \
+                      error. Add the ports in order of the declared range.",
+    },
 ];
 
 #[cfg(test)]
@@ -445,6 +475,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 44);
+        assert_eq!(CODES.len(), 47);
     }
 }

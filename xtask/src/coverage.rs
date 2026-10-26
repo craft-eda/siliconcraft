@@ -75,7 +75,7 @@ pub const TABLE_ONLY: &[TableOnly] = &[TableOnly {
     page: "verilog.md",
     title: "Verilog coverage",
     source: "sc_io::verilog::CONSTRUCTS",
-    writes: &[],
+    writes: sc_io::verilog::WRITTEN,
 }];
 
 /// Rows per class: all, and per context in table order.

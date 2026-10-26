@@ -1425,6 +1425,6 @@ impl ModPlan<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     include!("load_tests.rs");
 }
