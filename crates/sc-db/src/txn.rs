@@ -233,6 +233,9 @@ impl<'a> Txn<'a> {
 
     /// Changes the master of an instance.
     ///
+    /// Like [`Txn::add_inst`], it checks neither that a library cell exists nor that the
+    /// new master avoids a cycle of instances.
+    ///
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `inst`, or `master` that is a
     /// module, is not live.
@@ -1442,6 +1445,62 @@ mod tests {
         assert!(undone.ports.is_empty() && undone.buses.is_empty());
         db.redo().unwrap();
         assert!(after.content_eq(&db.snapshot().design));
+    }
+
+    #[test]
+    fn set_master_changes_master_and_logs_prev() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let a = t.add_module("a");
+        let b = t.add_module("b");
+        let u = t.add_inst("u", a, M(a)).unwrap();
+        let _ = t.commit("setup");
+        let mut t = db.begin();
+        t.set_master(u, M(b)).unwrap();
+        assert!(matches!(
+            t.ops.last(),
+            Some(Op::SetMaster { inst, master, prev })
+                if *inst == u && *master == M(b) && *prev == M(a)
+        ));
+        let ch = t.commit("set");
+        assert_eq!(ch.dirty.insts, vec![u]);
+        assert_eq!(*db.snapshot().design.insts.master.get(u.raw()), M(b));
+        db.undo().unwrap();
+        assert_eq!(*db.snapshot().design.insts.master.get(u.raw()), M(a));
+    }
+
+    #[test]
+    fn set_master_rejects_bad_targets() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let a = t.add_module("a");
+        let u = t.add_inst("u", a, M(a)).unwrap();
+        let v = t.add_inst("v", a, M(a)).unwrap();
+        t.delete_inst(v).unwrap();
+        let _ = t.commit("setup");
+        // A module added and undone leaves a dead row once another module is added.
+        let mut t = db.begin();
+        let gone = t.add_module("gone");
+        let _ = t.commit("gone");
+        db.undo().unwrap();
+        let mut t = db.begin();
+        t.add_module("later");
+        assert_eq!(
+            t.set_master(u, M(gone)),
+            Err(DbError::Dead(ObjRef::Module(gone)))
+        );
+        assert_eq!(t.set_master(v, M(a)), Err(DbError::Dead(ObjRef::Inst(v))));
+        let far = InstId::new(99);
+        assert_eq!(
+            t.set_master(far, M(a)),
+            Err(DbError::OutOfRange(ObjRef::Inst(far)))
+        );
+        let far = ModuleId::new(99);
+        assert_eq!(
+            t.set_master(u, M(far)),
+            Err(DbError::OutOfRange(ObjRef::Module(far)))
+        );
+        assert!(!matches!(t.ops.last(), Some(Op::SetMaster { .. })));
     }
 
     #[test]

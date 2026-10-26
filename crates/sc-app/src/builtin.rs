@@ -126,7 +126,9 @@ impl Command<Ctx> for UniquifyCmd {
     fn run(&self, ctx: &mut Ctx, _: DesignUniquifyParams) -> Result<DesignUniquified, Diagnostic> {
         let mut t = ctx.db.begin();
         let copies = sc_db::uniquify(&mut t).map_err(Diagnostic::from)?;
-        let _ = t.commit("design.uniquify");
+        if copies > 0 {
+            let _ = t.commit("design.uniquify");
+        }
         Ok(DesignUniquified { copies })
     }
 }
@@ -396,6 +398,22 @@ mod tests {
         ctx.db.undo().unwrap();
         let out = run(&reg, "db.stats", &mut ctx, json!({})).unwrap();
         assert_eq!(out["modules"], 2);
+    }
+
+    #[test]
+    fn design_uniquify_without_copies_commits_nothing() {
+        let reg = standard();
+        let mut ctx = Ctx::new(Db::new());
+        let mut t = ctx.db.begin();
+        let top = t.add_module("top");
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("setup");
+        let out = run(&reg, "design.uniquify", &mut ctx, json!({})).unwrap();
+        assert_eq!(out["copies"], 0);
+        // The newest group is the setup, not an empty uniquify group.
+        ctx.db.undo().unwrap();
+        let out = run(&reg, "db.stats", &mut ctx, json!({})).unwrap();
+        assert_eq!(out["modules"], 0);
     }
 
     #[test]
