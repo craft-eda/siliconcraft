@@ -7,7 +7,7 @@ use sc_core::names::NameLookup;
 
 use crate::column::Column;
 use crate::csr::Csr;
-use crate::tables::{InstTable, ModuleTable, NetTable, PinTable, RowTable};
+use crate::tables::{InstTable, ModuleTable, NO_PIN, NetTable, PinTable, RowTable};
 
 /// All design data. Cloning costs one `Arc` clone per column.
 ///
@@ -64,6 +64,50 @@ impl Design {
             self.live_pins()
                 .map(|(p, inst)| (inst.index(), PinId::new(p)))
         })
+    }
+
+    /// The live pins of `inst` in ascending ID order.
+    ///
+    /// Walks the instance's pin list, so it costs time in the number of pins ever added
+    /// to `inst`, not in the size of the pin table.
+    #[must_use]
+    pub fn pins_of(&self, inst: InstId) -> Vec<PinId> {
+        let mut out = Vec::new();
+        let mut p = *self.insts.last_pin.get(inst.raw());
+        while p != NO_PIN {
+            if *self.pins.alive.get(p) {
+                out.push(PinId::new(p));
+            }
+            p = *self.pins.prev_in_inst.get(p);
+        }
+        out.reverse();
+        out
+    }
+
+    /// Recomputes `last_pin` and `prev_in_inst` from `pins.inst`, in pin-ID order.
+    ///
+    /// Only live pins are linked: a dead pin carries instance 0 as padding and must not
+    /// enter the list of instance 0.
+    pub(crate) fn rebuild_pin_links(&mut self) {
+        let mut last = vec![NO_PIN; self.insts.len() as usize];
+        let mut prev = Vec::with_capacity(self.pins.len() as usize);
+        for p in 0..self.pins.len() {
+            if *self.pins.alive.get(p) {
+                let slot = &mut last[self.pins.inst.get(p).index()];
+                prev.push(*slot);
+                *slot = p;
+            } else {
+                prev.push(NO_PIN);
+            }
+        }
+        self.insts.last_pin = Column::new();
+        for l in last {
+            self.insts.last_pin.push(l);
+        }
+        self.pins.prev_in_inst = Column::new();
+        for v in prev {
+            self.pins.prev_in_inst.push(v);
+        }
     }
 
     /// Live pins whose instance is live, as `(pin row, instance)` in pin-ID order.

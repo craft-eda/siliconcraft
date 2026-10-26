@@ -145,6 +145,9 @@ impl<'a> Txn<'a> {
             self.design.pins.push_tombstone();
         }
         let id = self.design.pins.push(inst, n, None);
+        let head = *self.design.insts.last_pin.get(inst.raw());
+        self.design.pins.prev_in_inst.set(id.raw(), head);
+        self.design.insts.last_pin.set(inst.raw(), id.raw());
         self.db.hwm.pins = id.raw() + 1;
         self.ops.push(Op::AddPin {
             inst,
@@ -204,13 +207,11 @@ impl<'a> Txn<'a> {
     pub fn delete_inst(&mut self, inst: InstId) -> Result<(), DbError> {
         self.check_inst(inst)?;
         let mut nets = Vec::new();
-        for p in 0..self.design.pins.len() {
-            if *self.design.pins.alive.get(p) && *self.design.pins.inst.get(p) == inst {
-                if let Some(n) = *self.design.pins.net.get(p) {
-                    nets.push(n);
-                }
-                self.design.pins.kill(PinId::new(p));
+        for pin in self.design.pins_of(inst) {
+            if let Some(n) = *self.design.pins.net.get(pin.raw()) {
+                nets.push(n);
             }
+            self.design.pins.kill(pin);
         }
         nets.sort_unstable();
         nets.dedup();
@@ -256,5 +257,123 @@ impl<'a> Txn<'a> {
     #[must_use]
     pub fn commit(self, label: &str) -> Change {
         self.db.commit_group(label, self.ops, self.design)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+    use sc_core::id::{InstId, ModuleId, PinId};
+
+    use crate::db::Db;
+    use crate::design::Design;
+    use crate::journal::Op;
+    use crate::tables::MasterRef;
+    use crate::test_ops::{arb_ops, run};
+
+    const M: fn(ModuleId) -> MasterRef = MasterRef::Module;
+
+    /// The full-scan definition of the live pins of `inst`.
+    pub(crate) fn scan(d: &Design, inst: InstId) -> Vec<PinId> {
+        (0..d.pins.len())
+            .filter(|&p| *d.pins.alive.get(p) && *d.pins.inst.get(p) == inst)
+            .map(PinId::new)
+            .collect()
+    }
+
+    /// Pins 0 and 1 are added in one transaction, pins 2 and 3 in a later one. Pins 0, 2
+    /// and 3 belong to `u0`, pin 1 to `u1`.
+    fn build(db: &mut Db) -> (InstId, InstId, [PinId; 4]) {
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let u0 = t.add_inst("u0", top, M(top)).unwrap();
+        let u1 = t.add_inst("u1", top, M(top)).unwrap();
+        let p0 = t.add_pin(u0, "a").unwrap();
+        let p1 = t.add_pin(u1, "a").unwrap();
+        let _ = t.commit("one");
+        let mut t = db.begin();
+        let p2 = t.add_pin(u0, "b").unwrap();
+        let p3 = t.add_pin(u0, "c").unwrap();
+        let _ = t.commit("two");
+        (u0, u1, [p0, p1, p2, p3])
+    }
+
+    #[test]
+    fn pins_of_lists_live_pins_in_id_order() {
+        let mut db = Db::new();
+        let (u0, u1, [p0, p1, p2, p3]) = build(&mut db);
+        let d = db.snapshot().design;
+        assert_eq!(d.pins_of(u0), [p0, p2, p3]);
+        assert_eq!(d.pins_of(u1), [p1]);
+        let mut d = d;
+        d.pins.kill(p2);
+        assert_eq!(d.pins_of(u0), [p0, p3]);
+    }
+
+    #[test]
+    fn delete_inst_kills_only_its_pins() {
+        let mut db = Db::new();
+        let (u0, u1, [p0, p1, p2, p3]) = build(&mut db);
+        let mut t = db.begin();
+        let net = t.add_net("n", ModuleId::new(0)).unwrap();
+        t.connect(p2, Some(net)).unwrap();
+        t.connect(p3, Some(net)).unwrap();
+        t.connect(p0, None).unwrap();
+        t.delete_inst(u0).unwrap();
+        assert!(matches!(
+            t.ops.last(),
+            Some(Op::DeleteInst { nets, .. }) if nets == &[net]
+        ));
+        let _ = t.commit("del");
+        let d = db.snapshot().design;
+        assert_eq!(d.pins_of(u0), Vec::<PinId>::new());
+        assert_eq!(d.pins_of(u1), [p1]);
+        assert!(!d.pins.is_alive(p0) && !d.pins.is_alive(p2) && !d.pins.is_alive(p3));
+        assert!(d.pins.is_alive(p1));
+    }
+
+    #[test]
+    fn pin_links_survive_compact() {
+        let mut db = Db::new();
+        let (u0, u1, _) = build(&mut db);
+        let mut t = db.begin();
+        let u2 = t
+            .add_inst("u2", ModuleId::new(0), M(ModuleId::new(0)))
+            .unwrap();
+        t.add_pin(u2, "z").unwrap();
+        t.delete_inst(u0).unwrap();
+        let _ = t.commit("x");
+        let remap = db.compact().unwrap();
+        let d = db.snapshot().design;
+        for old in [u1, u2] {
+            let new = remap.insts[old.index()].unwrap();
+            assert_eq!(d.pins_of(new), scan(&d, new));
+            assert_eq!(d.pins_of(new).len(), 1);
+        }
+        // A pin added after compaction joins the list.
+        let new = remap.insts[u1.index()].unwrap();
+        let mut t = db.begin();
+        let p = t.add_pin(new, "q").unwrap();
+        let _ = t.commit("y");
+        let d = db.snapshot().design;
+        assert_eq!(d.pins_of(new).last(), Some(&p));
+        assert_eq!(d.pins_of(new), scan(&d, new));
+    }
+
+    proptest! {
+        #[test]
+        fn pins_of_matches_scan(ops in arb_ops(40)) {
+            for k in 1..=ops.len() {
+                let mut db = Db::new();
+                run(&mut db, &ops[..k]);
+                let d = db.snapshot().design;
+                for i in 0..d.insts.len() {
+                    let id = InstId::new(i);
+                    if d.insts.is_alive(id) {
+                        prop_assert_eq!(d.pins_of(id), scan(&d, id));
+                    }
+                }
+            }
+        }
     }
 }

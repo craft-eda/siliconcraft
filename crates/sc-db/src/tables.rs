@@ -33,6 +33,9 @@ pub enum PlaceStatus {
 /// The value used for fields of padding rows.
 const PAD_NAME: NameId = NameId::new(0);
 
+/// The link value for "no pin" in the derived pin-list columns.
+pub(crate) const NO_PIN: u32 = u32::MAX;
+
 /// Modules.
 #[derive(Clone, Debug, Default)]
 pub struct ModuleTable {
@@ -100,6 +103,9 @@ pub struct InstTable {
     pub orient: Column<Orient>,
     /// Placement status.
     pub status: Column<PlaceStatus>,
+    /// Newest pin ever added to the instance, or `u32::MAX` for none. Derived: the head
+    /// of the instance's pin list, see `PinTable::prev_in_inst`.
+    pub last_pin: Column<u32>,
 }
 
 impl InstTable {
@@ -125,6 +131,7 @@ impl InstTable {
         self.y.push(0);
         self.orient.push(Orient::N);
         self.status.push(PlaceStatus::Unplaced);
+        self.last_pin.push(NO_PIN);
         id
     }
 
@@ -221,6 +228,9 @@ pub struct PinTable {
     pub net: Column<Option<NetId>>,
     /// False for deleted rows.
     pub alive: Column<bool>,
+    /// The pin added to the same instance just before this one, or `u32::MAX` for none.
+    /// Derived: dead pins are not linked after a rebuild.
+    pub prev_in_inst: Column<u32>,
 }
 
 impl PinTable {
@@ -242,6 +252,7 @@ impl PinTable {
         self.port.push(port);
         self.net.push(net);
         self.alive.push(true);
+        self.prev_in_inst.push(NO_PIN);
         id
     }
 

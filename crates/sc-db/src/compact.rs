@@ -123,6 +123,7 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
             net,
         );
     }
+    new.rebuild_pin_links();
     let remap = Remap {
         modules: mm.iter().map(|r| r.map(ModuleId::new)).collect(),
         insts: im.iter().map(|r| r.map(InstId::new)).collect(),

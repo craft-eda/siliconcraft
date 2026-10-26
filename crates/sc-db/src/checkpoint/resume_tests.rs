@@ -241,3 +241,67 @@ fn resume_equals_continuous_across_chunks() {
         checkpoint(&res, &dir.path().join("r2"))
     );
 }
+
+/// Two instances with pins added in separate commits, one deleted instance, so dead
+/// pins exist (some of them padding rows of instance 0).
+fn pin_db() -> Db {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    let top = t.add_module("top");
+    let u0 = t.add_inst("u0", top, MasterRef::Module(top)).unwrap();
+    let u1 = t.add_inst("u1", top, MasterRef::Module(top)).unwrap();
+    t.add_pin(u0, "a").unwrap();
+    t.add_pin(u1, "a").unwrap();
+    let _ = t.commit("one");
+    let mut t = db.begin();
+    t.add_pin(u0, "b").unwrap();
+    t.add_pin(u1, "b").unwrap();
+    t.delete_inst(u1).unwrap();
+    let _ = t.commit("two");
+    db
+}
+
+fn all_pins_of(d: &crate::design::Design) -> Vec<Vec<PinId>> {
+    (0..d.insts.len())
+        .map(|i| d.pins_of(InstId::new(i)))
+        .collect()
+}
+
+#[test]
+fn pin_links_survive_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = pin_db();
+    checkpoint(&db, &dir.path().join("c"));
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (loaded, _) = read(&dir.path().join("c"), &scratch).unwrap();
+    let (a, b) = (db.snapshot().design, loaded.snapshot().design);
+    assert_eq!(all_pins_of(&a), all_pins_of(&b));
+    assert_eq!(b.pins_of(InstId::new(0)).len(), 2);
+}
+
+#[test]
+fn tombstone_pins_not_linked() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Db::new();
+    let mut t = db.begin();
+    let top = t.add_module("top");
+    let u0 = t.add_inst("u0", top, MasterRef::Module(top)).unwrap();
+    let _ = t.commit("setup");
+    // A dropped transaction burns pin ID 0, so the next pin is ID 1 and row 0 is a
+    // padding tombstone that carries instance 0.
+    let mut t = db.begin();
+    t.add_pin(u0, "x").unwrap();
+    drop(t);
+    let mut t = db.begin();
+    t.add_pin(u0, "b").unwrap();
+    let _ = t.commit("two");
+    checkpoint(&db, &dir.path().join("c"));
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (loaded, _) = read(&dir.path().join("c"), &scratch).unwrap();
+    let d = loaded.snapshot().design;
+    assert!(!d.pins.is_alive(PinId::new(0)));
+    assert_eq!(d.pins_of(u0), [PinId::new(1)]);
+    assert_eq!(*d.pins.prev_in_inst.get(1), u32::MAX);
+}

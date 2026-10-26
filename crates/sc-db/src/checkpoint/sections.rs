@@ -477,9 +477,21 @@ fn load_names(r: &Reader) -> Result<Column<Arc<str>>, CheckpointError> {
     Column::from_chunks(chunks).map_err(|_| bad("names.offsets", "is too long"))
 }
 
+/// Each high-water mark must reach the row count of its table.
+fn check_high_water(marks: &[(&str, u32, u32)]) -> Result<(), CheckpointError> {
+    for &(section, rows, high) in marks {
+        if high < rows {
+            return Err(CheckpointError::Malformed {
+                what: format!("{section} is {high}, below the row count {rows}"),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Builds the design from a checkpoint, checking every value and every reference.
 ///
-/// `generation` is 0.
+/// `generation` is 0. The derived pin-list columns are rebuilt.
 pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
     check_sections(r)?;
     let names = load_names(r)?;
@@ -511,6 +523,7 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
         y: load(r, "insts.y", Some::<i32>)?,
         orient: load(r, "insts.orient", orient_from_code)?,
         status: load(r, "insts.status", status_from_code)?,
+        last_pin: Column::new(),
     };
     let il = table_len(&[
         ("insts.name", insts.name.len()),
@@ -542,6 +555,7 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
             v => below(v, nl).map(|n| Some(NetId::new(n))),
         })?,
         alive: alive("pins.alive")?,
+        prev_in_inst: Column::new(),
     };
     let pl = table_len(&[
         ("pins.inst", pins.inst.len()),
@@ -566,19 +580,13 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
         ("rows.step", rows.step.len()),
     ])?;
 
-    for (section, rows, high) in [
+    check_high_water(&[
         ("hwm.modules", ml, hwm.modules),
         ("hwm.insts", il, hwm.insts),
         ("hwm.nets", nl, hwm.nets),
         ("hwm.pins", pl, hwm.pins),
-    ] {
-        if high < rows {
-            return Err(CheckpointError::Malformed {
-                what: format!("{section} is {high}, below the row count {rows}"),
-            });
-        }
-    }
-    Ok(Design {
+    ])?;
+    let mut design = Design {
         generation: 0,
         names,
         modules,
@@ -586,7 +594,9 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
         nets,
         pins,
         rows,
-    })
+    };
+    design.rebuild_pin_links();
+    Ok(design)
 }
 
 #[cfg(test)]
