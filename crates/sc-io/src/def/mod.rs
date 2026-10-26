@@ -19,5 +19,6 @@ pub use read::read;
 /// The inventory of the DEF references: one line per construct (see the file header).
 pub const INVENTORY: &str = include_str!("../../data/def-inventory.tsv");
 
-/// The versions of the published reference that inventory entries cite.
+/// The versions that inventory entries may cite and that a file may declare. No entry cites
+/// 5.7 yet; the reader accepts `VERSION 5.7`.
 pub const VERSIONS: &[&str] = &["5.7", "5.8", "6.0"];

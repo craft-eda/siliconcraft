@@ -327,7 +327,8 @@ ROW row0 unit 0 0 N DO 10 BY 1 STEP 460 0 ;
 ROW row1 unit 0 2720 FS DO 10 BY 1 ;
 TRACKS X 230 DO 40 STEP 460 LAYER met1 met2 ;
 TRACKS Y 170 DO 30 STEP 340 LAYER met1 ;
-COMPONENTS 5 ;
+COMPONENTS 6 ;
+ - u6 BUF + PLACED ( 0 0 ) S ;
  - u5 BUF + PLACED ( 0 0 ) FW ;
  - u1 BUF + PLACED ( 1000 2000 ) N ;
  - u2 BUF + FIXED ( 3000 2000 ) FS ;
@@ -351,6 +352,9 @@ NETS 5 ;
  - n4 ( u3 Y ) + USE TIEOFF ;
  - n5 ( u4 Y ) + SOURCE NETLIST + PROPERTY p 1 ;
 END NETS
+GROUPS 1 ;
+ - g0 u1 u2* ;
+END GROUPS
 END DESIGN
 "#,
     r#"
@@ -378,7 +382,7 @@ REGIONS 2 ;
  - r2 ( 0 0 ) ( 100 100 ) ( 200 200 ) ( 300 300 ) + TYPE GUIDE ;
 END REGIONS
 GROUPS 2 ;
- - g1 u1 u2* + REGION r1 ;
+ - g1 + COMPONENTS u1 u2 + REGION r1 ;
  - g2 + COMPONENTS u3 u4 + REGION r2 ;
 END GROUPS
 END DESIGN
@@ -843,6 +847,26 @@ mod tests {
         }
     }
 
+    /// Checks that some DEF seed has every Supported keyword row as a whole token. A row
+    /// whose name starts with a lowercase letter names a grammar slot, not a keyword, and is
+    /// skipped.
+    fn assert_def_covered(table: &[Construct], seeds: &[&str]) {
+        let tokens: std::collections::HashSet<&str> = seeds
+            .iter()
+            .flat_map(|s| s.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '&')))
+            .collect();
+        for c in table.iter().filter(|c| {
+            c.support == Support::Supported && !c.name.starts_with(|n: char| n.is_lowercase())
+        }) {
+            assert!(
+                tokens.contains(c.name),
+                "no seed uses {} {}",
+                c.context,
+                c.name
+            );
+        }
+    }
+
     /// The part of `line` that belongs to `ctx`: for a query, its bracket; for a command, the
     /// line without its brackets.
     fn segments(line: &str, ctx: &str) -> Vec<String> {
@@ -921,7 +945,7 @@ mod tests {
             );
         }
         assert_sdc_covered();
-        assert_covered(def_reader::constructs::CONSTRUCTS, SEEDS_DEF);
+        assert_def_covered(def_reader::constructs::CONSTRUCTS, SEEDS_DEF);
     }
 
     /// `text` without `//` and `/* */` comments.

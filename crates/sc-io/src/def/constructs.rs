@@ -2,7 +2,8 @@
 //!
 //! The table covers DEF 5.8 (the Si2 LEF/DEF Language Reference 5.8, chapter "DEF Syntax"), the
 //! 6.0 additions and removals (the 6.0 Language Reference and its What's New) and the sections
-//! that only the Si2 5.8 parser grammar reads. A file at DEF 5.7 is read with the 5.8 rules. A
+//! that only the Si2 5.8 parser grammar reads. A file that declares VERSION 5.7 is read with the
+//! 5.8 rules and checked against them without the additions that the 5.8 What's New lists. A
 //! context is the enclosing statement or section; a context such as `PINS PORT` names the
 //! clauses of a statement. Rows for sections the reader skips as a whole (`VIAS`, `SPECIALNETS`,
 //! ...) document what is inside them.
@@ -88,7 +89,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "ANTENNAPINPARTIALMETALSIDEAREA", "ANTENNAPINPARTIALCUTAREA", "ANTENNAPINDIFFAREA",
         "ANTENNAMODEL", "ANTENNAPINGATEAREA", "ANTENNAPINMAXAREACAR", "ANTENNAPINMAXSIDEAREACAR",
         "ANTENNAPINMAXCUTCAR");
-    Supported("PINS PORT", ""; "LAYER", "PLACED", "FIXED", "COVER");
+    Supported("PINS PORT", "a pin has one LAYER shape"; "LAYER");
+    Supported("PINS PORT", ""; "PLACED", "FIXED", "COVER");
     Error("PINS PORT", "a pin with more than one port is not supported"; "PORT");
     Error("PINS PORT", "polygon pin shapes are not supported"; "POLYGON");
     Error("PINS PORT", "via pin shapes are not supported"; "VIA");
@@ -116,15 +118,15 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("BLOCKAGES", ""; "LAYER", "PLACEMENT", "SOFT", "PARTIAL", "RECT");
     Error("BLOCKAGES", "polygon blockages are not supported"; "POLYGON");
     Error("BLOCKAGES", "a blockage that moves with a component is not supported"; "COMPONENT");
-    Error("BLOCKAGES", "a blockage for power and ground nets only is not supported"; "ONLYPGNET");
     Error("BLOCKAGES", "a placement blockage for blocks only is not supported"; "ONLYBLOCKS");
     Error("BLOCKAGES", "a partial blockage without flops is not supported"; "NOFLOPS");
-    Ignored("BLOCKAGES", "blockage data is lost"; "FILLS", "SLOTS", "PUSHDOWN", "EXCEPTPGNET",
+    Ignored("BLOCKAGES", "blockage data is lost"; "FILLS", "SLOTS", "PUSHDOWN", "EXCEPTPGNET", "ONLYPGNET",
         "SPACING", "DESIGNRULEWIDTH", "MASK", "NAME", "PROPERTY");
     Supported("REGIONS", ""; "TYPE");
     Ignored("REGIONS", "region properties are lost"; "PROPERTY");
     Supported("REGIONS TYPE", ""; "FENCE", "GUIDE");
-    Supported("GROUPS", ""; "REGION", "COMPONENTS");
+    Supported("GROUPS", ""; "REGION", "COMPONENTS", "compNamePattern");
+    Ignored("BLOCKAGES LAYER", "a density limit on a layer blockage is lost"; "PARTIAL");
     Ignored("GROUPS", "group data is lost"; "SOFT", "PROPERTY", "POWERDOMAIN");
     Error("GROUPS", "hierarchical groups are not supported"; "GROUPS", "HINSTS");
     Error("GROUPS", "a region given as a rectangle is not supported; define it in REGIONS";
@@ -215,6 +217,15 @@ const INTRODUCED: &[(&str, &str, Version, Option<Version>)] = &[
     ("SCANCHAINS", "NAME", Version::V6_0, None),
     ("VIAS", "PROPERTY", Version::V6_0, None),
     ("TRACKS", "PROPERTY", Version::V6_0, None),
+    (
+        "GROUPS",
+        "compNamePattern",
+        Version::V5_7,
+        Some(Version::V6_0),
+    ),
+    ("BLOCKAGES LAYER", "PARTIAL", Version::V6_0, None),
+    ("TRACKS", "WIDTH", Version::V6_0, None),
+    ("TRACKS", "NDR", Version::V6_0, None),
     ("GROUPS", "POWERDOMAIN", Version::V6_0, None),
     ("GROUPS", "GROUPS", Version::V6_0, None),
     ("GROUPS", "HINSTS", Version::V6_0, None),

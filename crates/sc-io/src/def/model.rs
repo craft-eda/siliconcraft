@@ -82,7 +82,7 @@ pub enum DefRegionKind {
     Fence,
     /// `TYPE GUIDE`: a preference for its instances.
     Guide,
-    /// No `TYPE`: the published default (LEF/DEF 5.8 p603), where the assigned instances are
+    /// No `TYPE`: the published default (LEF/DEF 5.8 p604), where the assigned instances are
     /// placed inside the region and other cells may be inside too.
     Untyped,
 }
@@ -182,9 +182,9 @@ pub struct Pin {
     pub use_: Option<NetUse>,
     /// `+ SPECIAL`.
     pub special: bool,
-    /// The one `LAYER` shape: layer and the two corners, relative to the placement of the pin.
-    /// A DEF 6.0 pin writes absolute shapes and no point; the reader gives such a pin the
-    /// placement point `(0, 0)` with orientation `N`, which is the same shape.
+    /// The one `LAYER` shape: layer and the two corners, relative to the placement point of the
+    /// pin. A DEF 6.0 pin writes an absolute shape and no point; the reader places such a pin
+    /// at the lower left corner of its shape with orientation `N` and makes the shape relative.
     pub layer: Option<(Spanned<String>, Pt, Pt)>,
     /// `PLACED`, `FIXED` or `COVER`.
     pub place: Placement,
@@ -213,7 +213,7 @@ pub struct Net {
     pub conns: Vec<NetConn>,
     /// `USE`.
     pub use_: Option<NetUse>,
-    /// True when `SPECIALNETS` also declares a net of this name.
+    /// True when `SPECIALNETS` also declares a net with this name and bit.
     pub special: bool,
 }
 
@@ -247,8 +247,8 @@ pub struct Region {
 pub struct Group {
     /// The group name.
     pub name: Spanned<String>,
-    /// The members as written: patterns with `*` and `%`, escapes kept, so that `\*` is a
-    /// literal star.
+    /// The members as written: component names or patterns with `*` (LEF/DEF 5.8 p560),
+    /// escapes kept, so that `\*` is a literal star.
     pub members: Vec<Spanned<String>>,
     /// `+ REGION`.
     pub region: Option<Spanned<String>>,

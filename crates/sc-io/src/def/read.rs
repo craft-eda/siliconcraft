@@ -11,7 +11,8 @@ use std::ops::Range;
 use sc_api::diag::{Code, Diagnostic, Severity};
 
 use crate::codes::{
-    DEF0001, DEF0002, DEF0003, DEF0004, DEF0005, DEF0007, DEF0008, DEF0009, DEF0010,
+    DEF0001, DEF0002, DEF0003, DEF0004, DEF0005, DEF0007, DEF0008, DEF0009, DEF0010, DEF0011,
+    DEF0012, DEF0013,
 };
 use crate::coverage::{Support, Tally};
 use crate::def::constructs::{self, Version, introduced};
@@ -63,6 +64,14 @@ struct Bad {
 fn bad(why: impl Into<String>, span: Span) -> Bad {
     Bad {
         code: DEF0005,
+        why: why.into(),
+        span,
+    }
+}
+
+fn dup(why: impl Into<String>, span: Span) -> Bad {
+    Bad {
+        code: DEF0012,
         why: why.into(),
         span,
     }
@@ -418,7 +427,7 @@ struct Reader<'a> {
     blockages: Vec<Blockage>,
     regions: Vec<Region>,
     groups: Vec<Group>,
-    special: HashSet<String>,
+    special: HashSet<(String, Option<i32>)>,
     sections: HashSet<&'static str>,
     done: bool,
 }
@@ -432,6 +441,8 @@ struct PinParts {
     special: bool,
     layer: Option<(Spanned<String>, Pt, Pt)>,
     place: Option<Placement>,
+    /// The placement status had no point (DEF 6.0): the shape is absolute.
+    pointless: bool,
 }
 
 /// The parts of a blockage while its option groups are read.
@@ -585,7 +596,7 @@ impl<'a> Reader<'a> {
 
     fn default_note(&mut self, name: &'static str, span: Span, msg: String) {
         self.folds
-            .add(DEF0003, Severity::Note, "top", name, span, || msg);
+            .add(DEF0013, Severity::Note, "top", name, span, || msg);
     }
 
     // ----- statements -----
@@ -633,7 +644,11 @@ impl<'a> Reader<'a> {
             .filter(|_| k.kind == Kind::Word);
         let Some(kw) = word.map(str::to_owned) else {
             self.tally.unknown(DEF0004, "top", &short(raw), k.span());
-            return self.skip_stmt(k).map(|_| ());
+            // A stray `;` or string is not a statement: the next one must still be read.
+            if k.kind == Kind::Word {
+                return self.skip_stmt(k).map(|_| ());
+            }
+            return Ok(());
         };
         if kw == "END" {
             return self.end_design(k);
@@ -746,7 +761,12 @@ impl<'a> Reader<'a> {
                 return Ok(());
             }
             if after_dash && name == "SPECIALNETS" && t.kind == Kind::Word {
-                self.special.insert(unescape(self.sc.bytes(t)));
+                let bits = self
+                    .busbits
+                    .unwrap_or(crate::def::model::DEFAULT_BUSBITCHARS);
+                if let Ok(n) = name_bit(self.sc.bytes(t), bits) {
+                    self.special.insert((n.name, n.bit));
+                }
             }
             after_dash = false;
             if at_start && self.word_is(t, "-") {
@@ -826,7 +846,7 @@ impl<'a> Reader<'a> {
                         t.span(),
                     ));
                 } else if self.version_seen {
-                    self.report(bad("VERSION is given twice", span));
+                    self.report(dup("VERSION is given twice", span));
                 } else {
                     self.version_seen = true;
                     match text.as_str() {
@@ -836,7 +856,7 @@ impl<'a> Reader<'a> {
                         _ => {
                             self.diags.push(
                                 Diagnostic::warning(
-                                    DEF0008,
+                                    DEF0011,
                                     format!(
                                         "VERSION {text} is not one of the checked versions (5.7, 5.8, 6.0); constructs are not checked against it"
                                     ),
@@ -914,7 +934,7 @@ impl<'a> Reader<'a> {
                     span,
                 });
             }
-            Ok(_) => self.report(bad("DESIGN is given twice", span)),
+            Ok(_) => self.report(dup("DESIGN is given twice", span)),
             Err(b) => self.report(b),
         }
         Ok(())
@@ -948,7 +968,7 @@ impl<'a> Reader<'a> {
             Ok::<_, Bad>(value)
         })();
         match r {
-            Ok(_) if self.dbu.is_some() => self.report(bad("UNITS is given twice", span)),
+            Ok(_) if self.dbu.is_some() => self.report(dup("UNITS is given twice", span)),
             Ok(value) => self.dbu = Some(Spanned { value, span }),
             Err(b) => self.report(b),
         }
@@ -971,7 +991,7 @@ impl<'a> Reader<'a> {
             Ok::<_, Bad>((a, b))
         })();
         match r {
-            Ok(_) if self.die.is_some() => self.report(bad("DIEAREA is given twice", span)),
+            Ok(_) if self.die.is_some() => self.report(dup("DIEAREA is given twice", span)),
             Ok(value) => self.die = Some(Spanned { value, span }),
             Err(b) => self.report(b),
         }
@@ -1024,7 +1044,7 @@ impl<'a> Reader<'a> {
             }
         } else {
             self.folds
-                .add(DEF0003, Severity::Note, "ROW", "DO", span, || {
+                .add(DEF0013, Severity::Note, "ROW", "DO", span, || {
                     "ROW without DO uses the published default of one site (LEF/DEF 5.8 p605)"
                         .to_owned()
                 });
@@ -1067,6 +1087,12 @@ impl<'a> Reader<'a> {
         let start = c.int("a coordinate")?;
         c.expect("DO")?;
         let count = c.uint("the track count")?;
+        if count == 0 {
+            return Err(bad(
+                "the track count of DO must be at least 1 (LEF/DEF 5.8 p642)",
+                span,
+            ));
+        }
         c.expect("STEP")?;
         let step = c.int("the track step")?;
         let mut layers = Vec::new();
@@ -1085,7 +1111,7 @@ impl<'a> Reader<'a> {
                         layers.push(c.name("a layer name")?);
                     }
                 }
-                Class::Ignored | Class::Unknown => {
+                Class::Ignored | Class::Unknown | Class::Error => {
                     while let Some(n) = c.peek() {
                         let w = String::from_utf8_lossy(c.text(n)).into_owned();
                         if constructs::find("TRACKS", &w).is_some() {
@@ -1093,9 +1119,6 @@ impl<'a> Reader<'a> {
                         }
                         c.next();
                     }
-                }
-                Class::Error => {
-                    return Err(bad("unsupported option", t.span()));
                 }
             }
         }
@@ -1128,7 +1151,7 @@ impl<'a> Reader<'a> {
             r
         };
         if !self.sections.insert(name) {
-            self.report(bad(format!("`{name}` is given twice"), header));
+            self.report(dup(format!("`{name}` is given twice"), header));
         }
         if name == "NETS" && self.nets.is_none() {
             self.nets = Some(Vec::new());
@@ -1177,25 +1200,27 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn placement(kw: &str, c: &mut Cur<'_>) -> Result<Placement, Bad> {
+    /// A placement status. Returns the placement and whether the text had a point. Only a
+    /// pin may leave out the point and orientation (DEF 6.0); the shapes of such a pin are
+    /// absolute and `pin` sets the location later.
+    fn placement(kw: &str, c: &mut Cur<'_>, pin: bool) -> Result<(Placement, bool), Bad> {
         if kw == "UNPLACED" {
             c.finish()?;
-            return Ok(Placement::Unplaced);
+            return Ok((Placement::Unplaced, true));
         }
-        let (pt, orient) = if c.peek().is_some() {
-            let pt = c.point()?;
-            (pt, c.orient()?)
+        let (pt, orient, has_point) = if c.peek().is_none() && pin {
+            (Pt::default(), DefOrient::N, false)
         } else {
-            // DEF 6.0 writes the status without a point; the shapes are absolute, which is the
-            // origin with orientation N.
-            (Pt::default(), DefOrient::N)
+            let pt = c.point()?;
+            (pt, c.orient()?, true)
         };
         c.finish()?;
-        Ok(match kw {
+        let p = match kw {
             "PLACED" => Placement::Placed(pt, orient),
             "FIXED" => Placement::Fixed(pt, orient),
             _ => Placement::Cover(pt, orient),
-        })
+        };
+        Ok((p, has_point))
     }
 
     fn component(&mut self, dash: Tok) -> Flow {
@@ -1227,26 +1252,13 @@ impl<'a> Reader<'a> {
             match self.classify("COMPONENTS", &kw, gspan) {
                 Class::Supported => {
                     let mut c = Cur::new(src, &rest[g.range()], gspan);
-                    let r = Self::placement(&kw, &mut c);
+                    let r = Self::placement(&kw, &mut c, false);
                     match self.entry(r) {
                         Some(_) if place.is_some() => {
-                            self.report(bad("a component has one placement status", gspan));
+                            self.report(dup("a component has one placement status", gspan));
                             failed = true;
                         }
-                        Some(p) => {
-                            if kw == "COVER" {
-                                self.folds.add(
-                                    DEF0003,
-                                    Severity::Note,
-                                    "COMPONENTS",
-                                    "COVER",
-                                    gspan,
-                                    || {
-                                        "`COVER` placement in `COMPONENTS` is read as fixed"
-                                            .to_owned()
-                                    },
-                                );
-                            }
+                        Some((p, _)) => {
                             place = Some(p);
                         }
                         None => failed = true,
@@ -1365,17 +1377,86 @@ impl<'a> Reader<'a> {
             return Ok(());
         };
         if let (false, Some(name)) = (failed, name) {
+            let mut layer = parts.layer;
+            let mut place = parts.place.unwrap_or(Placement::Unplaced);
+            let moved = if parts.pointless {
+                Self::localize_pin(&mut layer, &mut place, span)
+            } else {
+                Ok(())
+            };
+            if let Err(b) = moved {
+                self.report(b);
+                return Ok(());
+            }
             self.pins.push(Pin {
                 name,
                 net,
                 dir: parts.dir,
                 use_: parts.use_,
                 special: parts.special,
-                layer: parts.layer,
-                place: parts.place.unwrap_or(Placement::Unplaced),
+                layer,
+                place,
             });
         }
         Ok(())
+    }
+
+    /// Gives a DEF 6.0 pin (absolute shape, status without a point) a location: the lower left
+    /// corner of its shape, with the shape made relative to it.
+    fn localize_pin(
+        layer: &mut Option<(Spanned<String>, Pt, Pt)>,
+        place: &mut Placement,
+        span: Span,
+    ) -> Result<(), Bad> {
+        let Some((_, first, second)) = layer.as_mut() else {
+            return Ok(());
+        };
+        let origin = Pt {
+            x: first.x.min(second.x),
+            y: first.y.min(second.y),
+        };
+        let rel = |p: Pt| -> Result<Pt, Bad> {
+            Ok(Pt {
+                x: p.x
+                    .checked_sub(origin.x)
+                    .ok_or_else(|| bad("the pin shape is too large for 32 bits", span))?,
+                y: p.y
+                    .checked_sub(origin.y)
+                    .ok_or_else(|| bad("the pin shape is too large for 32 bits", span))?,
+            })
+        };
+        let (a, b) = (rel(*first)?, rel(*second)?);
+        (*first, *second) = (a, b);
+        *place = match *place {
+            Placement::Placed(_, o) => Placement::Placed(origin, o),
+            Placement::Fixed(_, o) => Placement::Fixed(origin, o),
+            Placement::Cover(_, o) => Placement::Cover(origin, o),
+            Placement::Unplaced => Placement::Unplaced,
+        };
+        Ok(())
+    }
+
+    /// Warns when the form of a pin's status does not match the declared version: the form
+    /// without a point is DEF 6.0, the form with a point is DEF 5.8 and older.
+    fn pin_form(&mut self, kw: &str, has_point: bool, span: Span) {
+        let Some(declared) = self.checked.as_ref().map(|v| v.value) else {
+            return;
+        };
+        let six = declared >= Version::V6_0;
+        if has_point == six {
+            let (form, want) = if has_point {
+                ("the DEF 5.8 form with a point", "5.8 and older")
+            } else {
+                ("the DEF 6.0 form without a point", "6.0")
+            };
+            self.folds
+                .add(DEF0008, Severity::Warning, "PINS PORT", kw, span, || {
+                    format!(
+                        "`{kw}` in `PINS PORT` has {form}, which is for DEF {want}, but the file declares VERSION {}",
+                        declared.as_str()
+                    )
+                });
+        }
     }
 
     /// One supported option group of a pin.
@@ -1389,7 +1470,7 @@ impl<'a> Reader<'a> {
         match kw {
             "NET" => {
                 if parts.net.is_some() {
-                    return Err(bad("a pin has one NET", gspan));
+                    return Err(dup("a pin has one NET", gspan));
                 }
                 parts.net = Some(self.bit_name(gc, "a net name")?);
                 gc.finish()?;
@@ -1427,9 +1508,12 @@ impl<'a> Reader<'a> {
             }
             _ => {
                 if parts.place.is_some() {
-                    return Err(bad("a pin has one placement status", gspan));
+                    return Err(dup("a pin has one placement status", gspan));
                 }
-                parts.place = Some(Self::placement(kw, gc)?);
+                let (p, has_point) = Self::placement(kw, gc, true)?;
+                self.pin_form(kw, has_point, gspan);
+                parts.place = Some(p);
+                parts.pointless = !has_point;
             }
         }
         Ok(())
@@ -1504,7 +1588,7 @@ impl<'a> Reader<'a> {
                     match self.entry(r) {
                         Some(u) if use_.is_none() => use_ = Some(u),
                         Some(_) => {
-                            self.report(bad("a net has one USE", gspan));
+                            self.report(dup("a net has one USE", gspan));
                             failed = true;
                         }
                         None => failed = true,
@@ -1518,16 +1602,13 @@ impl<'a> Reader<'a> {
                 _ => {}
             }
         }
-        if let (false, Some(name)) = (failed, name) {
-            let special = self.special.contains(&name.value.name);
-            if let Some(nets) = self.nets.as_mut() {
-                nets.push(Net {
-                    name,
-                    conns,
-                    use_,
-                    special,
-                });
-            }
+        if let (false, Some(name), Some(nets)) = (failed, name, self.nets.as_mut()) {
+            nets.push(Net {
+                name,
+                conns,
+                use_,
+                special: false,
+            });
         }
         Ok(())
     }
@@ -1550,23 +1631,43 @@ impl<'a> Reader<'a> {
     }
 
     /// `( comp pin [+ SYNTHESIZED] )`, `( PIN pin )`. `Ok(None)` for a rejected connection.
+    /// Skips the rest of a connection after an error.
+    fn skip_to_close(c: &mut Cur<'_>) {
+        while let Some(t) = c.next() {
+            if c.is(t, ")") {
+                break;
+            }
+        }
+    }
+
     fn net_conn(&mut self, c: &mut Cur<'_>) -> Result<Option<NetConn>, Bad> {
         let open = c.expect("(")?;
         let first = c.word("a component name")?;
         let second = c.word("a pin name")?;
         let mut synthesized = None;
-        let mut close = None;
-        while let Some(t) = c.next() {
-            if c.is(t, ")") {
-                close = Some(t);
-                break;
+        let close = loop {
+            match c.next() {
+                Some(t) if c.is(t, ")") => break t,
+                Some(t) if c.is(t, "+") && synthesized.is_none() => {
+                    synthesized = Some(t);
+                    let w = c.word("`SYNTHESIZED`")?;
+                    if !c.is(w, "SYNTHESIZED") {
+                        Self::skip_to_close(c);
+                        return Err(bad(
+                            format!("expected `SYNTHESIZED`, found `{}`", short(c.text(w))),
+                            w.span(),
+                        ));
+                    }
+                }
+                Some(t) => {
+                    Self::skip_to_close(c);
+                    return Err(bad(
+                        format!("unexpected `{}` in a connection", short(c.text(t))),
+                        t.span(),
+                    ));
+                }
+                None => return Err(bad("a connection is missing its `)`", open.span())),
             }
-            if c.is(t, "+") {
-                synthesized = Some(t);
-            }
-        }
-        let Some(close) = close else {
-            return Err(bad("a connection is missing its `)`", open.span()));
         };
         let span = Span::from_range(open.start, close.end);
         if let Some(s) = synthesized {
@@ -1625,7 +1726,12 @@ impl<'a> Reader<'a> {
         for g in &groups {
             let kw = self.kw(toks[g.start]);
             let gspan = group_span(&toks, g);
-            match self.classify("BLOCKAGES", &kw, gspan) {
+            let ctx = if kw == "PARTIAL" && parts.kind == DefBlockageKind::Layer {
+                "BLOCKAGES LAYER"
+            } else {
+                "BLOCKAGES"
+            };
+            match self.classify(ctx, &kw, gspan) {
                 Class::Error => failed = true,
                 Class::Supported => {
                     let mut gc = Cur::new(src, &toks[g.range()], gspan);
@@ -1689,14 +1795,13 @@ impl<'a> Reader<'a> {
         }
         // `SOFT` and `PARTIAL`; the table has no other supported option.
         if parts.kind == DefBlockageKind::Layer {
-            return Err(if kw == "PARTIAL" {
-                unsupported("`PARTIAL` on a layer blockage is not supported", gspan)
-            } else {
-                bad("`SOFT` is only defined for a `PLACEMENT` blockage", gspan)
-            });
+            return Err(bad(
+                "`SOFT` is only defined for a `PLACEMENT` blockage",
+                gspan,
+            ));
         }
         if parts.shaped {
-            return Err(bad("a blockage has one of SOFT and PARTIAL", gspan));
+            return Err(dup("a blockage has one of SOFT and PARTIAL", gspan));
         }
         parts.shaped = true;
         parts.kind = if kw == "SOFT" {
@@ -1782,8 +1887,8 @@ impl<'a> Reader<'a> {
         };
         if kind.is_none() {
             self.folds
-                .add(DEF0003, Severity::Note, "REGIONS", "TYPE", span, || {
-                    "region without TYPE uses the published default (LEF/DEF 5.8 p603)".to_owned()
+                .add(DEF0013, Severity::Note, "REGIONS", "TYPE", span, || {
+                    "region without TYPE uses the published default (LEF/DEF 5.8 p604)".to_owned()
                 });
         }
         if !failed {
@@ -1819,6 +1924,9 @@ impl<'a> Reader<'a> {
         let Some((name, mut members)) = self.entry(r) else {
             return Ok(());
         };
+        if let Some(first) = members.first() {
+            self.version_check("GROUPS", "compNamePattern", first.span);
+        }
         let mut region = None;
         let mut failed = false;
         for g in &groups {
@@ -2001,6 +2109,11 @@ impl Reader<'_> {
         def.components = std::mem::take(&mut self.components);
         def.pins = std::mem::take(&mut self.pins);
         def.nets = self.nets.take();
+        for net in def.nets.iter_mut().flatten() {
+            net.special = self
+                .special
+                .contains(&(net.name.value.name.clone(), net.name.value.bit));
+        }
         def.blockages = std::mem::take(&mut self.blockages);
         def.regions = std::mem::take(&mut self.regions);
         def.groups = std::mem::take(&mut self.groups);
@@ -2013,7 +2126,9 @@ mod tests {
     use sc_api::diag::{Location, Severity};
 
     use super::*;
-    use crate::codes::{DEF0001, DEF0002, DEF0003, DEF0004, DEF0005, DEF0007, DEF0008};
+    use crate::codes::{
+        DEF0001, DEF0002, DEF0003, DEF0004, DEF0005, DEF0007, DEF0008, DEF0011, DEF0012, DEF0013,
+    };
     use crate::def::constructs::CONSTRUCTS;
 
     const HEAD: &str = "VERSION 5.8 ;\nDIVIDERCHAR \"/\" ;\nBUSBITCHARS \"[]\" ;\nDESIGN top ;\nUNITS DISTANCE MICRONS 1000 ;\n";
@@ -2157,7 +2272,6 @@ END GROUPS
         assert!(d.pins[1].special);
         assert_eq!(d.pins[1].use_, Some(NetUse::Power));
         assert_eq!(d.pins[1].layer, None);
-        assert_eq!(folded(&diags, &DEF0003, "COVER"), 1);
         assert!(
             diags.iter().all(|x| x.severity != Severity::Error),
             "{diags:#?}"
@@ -2275,8 +2389,8 @@ END GROUPS
         let src = "VERSION 5.8 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nEND DESIGN\n";
         let (d, diags) = ok(src);
         assert_eq!((d.divider, d.busbits), ('/', ('[', ']')));
-        assert_eq!(folded(&diags, &DEF0003, "DIVIDERCHAR"), 1);
-        assert_eq!(folded(&diags, &DEF0003, "BUSBITCHARS"), 1);
+        assert_eq!(folded(&diags, &DEF0013, "DIVIDERCHAR"), 1);
+        assert_eq!(folded(&diags, &DEF0013, "BUSBITCHARS"), 1);
         let n = diags
             .iter()
             .find(|x| x.payload["construct"] == "DIVIDERCHAR")
@@ -2301,8 +2415,8 @@ END GROUPS
         ));
         assert_eq!((d.rows[0].do_x, d.rows[0].do_y), (1, 1));
         assert_eq!(d.regions[0].kind, DefRegionKind::Untyped);
-        assert_eq!(folded(&diags, &DEF0003, "DO"), 1);
-        assert_eq!(folded(&diags, &DEF0003, "TYPE"), 1);
+        assert_eq!(folded(&diags, &DEF0013, "DO"), 1);
+        assert_eq!(folded(&diags, &DEF0013, "TYPE"), 1);
     }
 
     #[test]
@@ -2358,7 +2472,106 @@ END GROUPS
         let src = "VERSION 5.6 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nEND DESIGN\n";
         let (d, diags) = ok(src);
         assert!(d.version.is_none());
-        assert_eq!(with_code(&diags, &DEF0008).len(), 1);
+        assert_eq!(with_code(&diags, &DEF0011).len(), 1);
+        assert_eq!(with_code(&diags, &DEF0008).len(), 0);
+    }
+
+    #[test]
+    fn version_checks_of_later_changes() {
+        let at = |v: &str, body: &str| {
+            let src = format!(
+                "VERSION {v} ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\n{body}END DESIGN\n"
+            );
+            ok(&src).1
+        };
+        // TRACKS WIDTH and NDR are 6.0.
+        let tracks = "TRACKS Y 0 DO 2 STEP 10 WIDTH 5 NDR r ;\n";
+        assert_eq!(with_code(&at("5.8", tracks), &DEF0008).len(), 2);
+        assert_eq!(with_code(&at("6.0", tracks), &DEF0008).len(), 0);
+        // A bare member pattern in GROUPS is removed in 6.0.
+        let groups = "GROUPS 1 ;\n - g u1 u2* ;\nEND GROUPS\n";
+        assert_eq!(with_code(&at("5.8", groups), &DEF0008).len(), 0);
+        assert_eq!(with_code(&at("6.0", groups), &DEF0008).len(), 1);
+        // PARTIAL on a layer blockage is 6.0 and is ignored with a note.
+        let part = "BLOCKAGES 1 ;\n - LAYER m + PARTIAL 50 RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\n";
+        let d = at("6.0", part);
+        assert_eq!(folded(&d, &DEF0003, "PARTIAL"), 1);
+        assert_eq!(with_code(&at("5.8", part), &DEF0008).len(), 1);
+        // ONLYPGNET is ignored like EXCEPTPGNET.
+        let only = "BLOCKAGES 1 ;\n - LAYER m + ONLYPGNET RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\n";
+        assert_eq!(folded(&at("6.0", only), &DEF0003, "ONLYPGNET"), 1);
+    }
+
+    #[test]
+    fn pin_forms_follow_the_version() {
+        let pin = |v: &str, status: &str| {
+            let src = format!(
+                "VERSION {v} ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nPINS 1 ;\n - p + NET n + LAYER m ( 10 20 ) ( 40 90 ) {status} ;\nEND PINS\nEND DESIGN\n"
+            );
+            ok(&src)
+        };
+        let (_, d) = pin("5.8", "+ FIXED");
+        assert_eq!(with_code(&d, &DEF0008).len(), 1);
+        let (_, d) = pin("6.0", "+ FIXED ( 0 0 ) N");
+        assert_eq!(with_code(&d, &DEF0008).len(), 1);
+        let (_, d) = pin("6.0", "+ FIXED");
+        assert_eq!(with_code(&d, &DEF0008).len(), 0);
+        let (_, d) = pin("5.8", "+ FIXED ( 0 0 ) N");
+        assert_eq!(with_code(&d, &DEF0008).len(), 0);
+        // The point-less form gets the lower left corner as its location.
+        let (parsed, _) = pin("6.0", "+ COVER");
+        assert_eq!(
+            parsed.pins[0].place,
+            Placement::Cover(Pt { x: 10, y: 20 }, DefOrient::N)
+        );
+        let (_, p, q) = parsed.pins[0].layer.clone().unwrap();
+        assert_eq!((p, q), (Pt { x: 0, y: 0 }, Pt { x: 30, y: 70 }));
+        // A component needs its point and orientation.
+        let e = err(&def(
+            "COMPONENTS 1 ;\n - u BUF + PLACED ;\nEND COMPONENTS\n",
+        ));
+        assert_eq!(with_code(&e, &DEF0005).len(), 1);
+    }
+
+    #[test]
+    fn special_nets_match_by_name_and_bit() {
+        let nets = "NETS 3 ;\n - d[0] ;\n - d ;\n - e ;\nEND NETS\n";
+        let specials = "SPECIALNETS 2 ;\n - d[0] ( * VDD ) ;\n - f ;\nEND SPECIALNETS\n";
+        for body in [format!("{specials}{nets}"), format!("{nets}{specials}")] {
+            let n = ok(&def(&body)).0.nets.unwrap();
+            let flags: Vec<_> = n.iter().map(|x| x.special).collect();
+            assert_eq!(flags, [true, false, false], "{body}");
+        }
+        // A bare `d` in SPECIALNETS does not match `d[0]`.
+        let body = "SPECIALNETS 1 ;\n - d ;\nEND SPECIALNETS\nNETS 1 ;\n - d[0] ;\nEND NETS\n";
+        assert!(!ok(&def(body)).0.nets.unwrap()[0].special);
+    }
+
+    #[test]
+    fn stray_tokens_do_not_swallow_the_next_statement() {
+        for stray in [";", "\"text\""] {
+            let (d, diags) = ok(&format!(
+                "VERSION 5.8 ;\nDESIGN t ;\n{stray}\nUNITS DISTANCE MICRONS 1000 ;\nEND DESIGN\n"
+            ));
+            assert_eq!(d.dbu.map(|v| v.value), Some(1000), "{stray}");
+            assert_eq!(with_code(&diags, &DEF0004).len(), 1);
+        }
+    }
+
+    #[test]
+    fn connections_reject_extra_words() {
+        let e = err(&def("NETS 1 ;\n - n ( u A extra ) ;\nEND NETS\n"));
+        assert_eq!(with_code(&e, &DEF0005).len(), 1);
+        let e = err(&def("NETS 1 ;\n - n ( u A + OTHER ) ;\nEND NETS\n"));
+        assert_eq!(with_code(&e, &DEF0005).len(), 1);
+        let (d, _) = ok(&def("NETS 1 ;\n - n ( u A + SYNTHESIZED ) ;\nEND NETS\n"));
+        assert_eq!(d.nets.unwrap()[0].conns.len(), 1);
+    }
+
+    #[test]
+    fn track_count_zero_is_an_error() {
+        let e = err(&def("TRACKS X 0 DO 0 STEP 10 ;\n"));
+        assert_eq!(with_code(&e, &DEF0005).len(), 1);
     }
 
     #[test]
@@ -2458,10 +2671,6 @@ END NETS
                 "BLOCKAGES 1 ;\n - LAYER m + COMPONENT u RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\n",
                 "COMPONENT u",
             ),
-            ("BLOCKAGES", "ONLYPGNET") => (
-                "BLOCKAGES 1 ;\n - LAYER m + ONLYPGNET RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\n",
-                "ONLYPGNET",
-            ),
             ("BLOCKAGES", "ONLYBLOCKS") => (
                 "BLOCKAGES 1 ;\n - PLACEMENT + ONLYBLOCKS RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\n",
                 "ONLYBLOCKS",
@@ -2528,14 +2737,14 @@ END NETS
         let (d, _) = ok(src);
         assert_eq!(
             d.pins[0].place,
-            Placement::Fixed(Pt::default(), DefOrient::N)
+            Placement::Fixed(Pt { x: 1000, y: 1000 }, DefOrient::N)
         );
         assert_eq!(
             d.pins[1].place,
             Placement::Cover(Pt::default(), DefOrient::N)
         );
         let (_, p, q) = d.pins[0].layer.clone().unwrap();
-        assert_eq!((p, q), (Pt { x: 1000, y: 1000 }, Pt { x: 1030, y: 1135 }));
+        assert_eq!((p, q), (Pt { x: 0, y: 0 }, Pt { x: 30, y: 135 }));
     }
 
     #[test]
@@ -2586,7 +2795,7 @@ END NETS
             ("ROW r unit 0 0 Q ;\n", "Q"),
             (
                 "COMPONENTS 1 ;\n - u BUF + PLACED ( 1 2 ) ;\nEND COMPONENTS\n",
-                "PLACED ( 1 2 ) ;",
+                ")",
             ),
             ("NETS 1 ;\n - n + USE FOO ;\nEND NETS\n", "FOO"),
             ("TRACKS Z 0 DO 1 STEP 1 ;\n", "Z"),
@@ -2596,7 +2805,7 @@ END NETS
             let hit = with_code(&e, &DEF0005);
             assert_eq!(hit.len(), 1, "{body}: {e:#?}");
             let t = text(&src, hit[0]);
-            assert!(want.contains(t) || t.contains(want), "{body}: {t}");
+            assert_eq!(t, want, "{body}");
         }
     }
 
@@ -2671,7 +2880,7 @@ END NETS
             "VERSION 5.8 ;\n",
         ] {
             let e = err(&def(body));
-            assert_eq!(with_code(&e, &DEF0005).len(), 1, "{body}: {e:#?}");
+            assert_eq!(with_code(&e, &DEF0012).len(), 1, "{body}: {e:#?}");
         }
     }
 

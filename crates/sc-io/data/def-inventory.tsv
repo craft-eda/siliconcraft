@@ -1,7 +1,7 @@
 # DEF inventory: the constructs of the published DEF references, one per line, tab separated.
 # name: the keyword of the statement, section or clause; a name ending in * is a prefix. `(* pin)` is the wildcard component of a net connection.
 # context: the enclosing statement or section in the names of the construct table (sc_io::def::CONSTRUCTS); `top` is the file level. A context such as `PINS PORT` names the clauses of a statement.
-# version: the first document that lists it (5.8 or 6.0), or `extra` for a row the table keeps on purpose. A construct that the 5.8 What's New does not list as new is also in 5.7. No entry cites the 5.7 reference itself because its DEF pages are not available to the project; the reader accepts `VERSION 5.7` and checks it against the 5.8 rules. 5.7, 5.8 and 6.0 are the LEF/DEF Language Reference 5.7 (November 2009), 5.8 (Si2, March 2020) and 6.0 (Si2, April 2023).
+# version: the first document that lists it (5.8 or 6.0), or `extra` for a row the table keeps on purpose. A construct that the 5.8 What's New does not list as new is also in 5.7. No entry cites a 5.7 document; the reader accepts `VERSION 5.7`. 5.8 and 6.0 are the LEF/DEF Language Reference 5.8 (Si2, March 2020) and 6.0 (Si2, April 2023).
 # reference: document, printed page and section. Changes of 5.8 and of 6.0 that the Language Reference does not mark cite the What's New documents of 5.8 and 6.0. A parser only entry cites the Si2 5.8 parser grammar (def.y, Apache-2.0) by rule name, because the Language References do not describe it.
 # note: `parser only` = in the Si2 5.8 parser grammar but not in the 5.8 or 6.0 reference text. `new in 5.8` and `new in 6.0` name the version that adds the construct; `removed in 6.0` marks a construct that 6.0 removes (6.0 What's New, DEF Syntax Changes, Obsolete DEF Syntax). The construct table uses these notes to warn about a construct that the declared VERSION does not define.
 # END terminators and the reserved token SITE (no grammar rule) are not listed. Every other keyword of the Si2 5.8 keyword table (defrSettings.cpp) is an entry in at least one context.
@@ -61,8 +61,8 @@ LAYER	TRACKS	5.8	LEF/DEF 5.8 p641, Tracks
 MASK	TRACKS	5.8	LEF/DEF 5.8 p641, Tracks	new in 5.8
 SAMEMASK	TRACKS	5.8	LEF/DEF 5.8 p641, Tracks	new in 5.8
 PROPERTY	TRACKS	6.0	LEF/DEF 6.0 p630, Tracks	new in 6.0
-WIDTH	TRACKS	5.8	LEF/DEF 5.8 p643, Tracks	
-NDR	TRACKS	5.8	LEF/DEF 5.8 p643, Tracks	
+WIDTH	TRACKS	6.0	LEF/DEF 6.0 p630, Tracks	new in 6.0
+NDR	TRACKS	6.0	LEF/DEF 6.0 p630, Tracks	new in 6.0
 X	GCELLGRID	5.8	LEF/DEF 5.8 p558, GCell Grid	
 Y	GCELLGRID	5.8	LEF/DEF 5.8 p558, GCell Grid	
 DO	GCELLGRID	5.8	LEF/DEF 5.8 p558, GCell Grid	
@@ -211,6 +211,8 @@ FENCE	REGIONS TYPE	5.8	LEF/DEF 5.8 p603, Regions
 GUIDE	REGIONS TYPE	5.8	LEF/DEF 5.8 p603, Regions	
 REGION	GROUPS	5.8	LEF/DEF 5.8 p560, Groups	
 REGION rect	GROUPS	5.8	Si2 def.y 5.8, rule group_region	parser only
+compNamePattern	GROUPS	5.8	LEF/DEF 5.8 p560, Groups	removed in 6.0
+PARTIAL	BLOCKAGES LAYER	6.0	LEF/DEF 6.0 p544, Blockages	new in 6.0
 COMPONENTS	GROUPS	6.0	LEF/DEF 6.0 p566, Groups	new in 6.0
 SOFT	GROUPS	5.8	Si2 def.y 5.8, rule group_option, halo_soft, placement_comp_rule	parser only
 PROPERTY	GROUPS	5.8	LEF/DEF 5.8 p560, Groups	

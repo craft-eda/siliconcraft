@@ -220,7 +220,7 @@ pub const VLG0208: Code = Code::new("VLG0208");
 pub const DEF0001: Code = Code::new("DEF0001");
 /// A DEF construct the reader rejects (error).
 pub const DEF0002: Code = Code::new("DEF0002");
-/// A DEF construct the reader ignores, or a published default the reader uses (note, folded).
+/// A DEF construct the reader ignores (note, folded per construct).
 pub const DEF0003: Code = Code::new("DEF0003");
 /// A DEF construct that is not in the published references (warning, folded per construct).
 pub const DEF0004: Code = Code::new("DEF0004");
@@ -236,6 +236,12 @@ pub const DEF0008: Code = Code::new("DEF0008");
 pub const DEF0009: Code = Code::new("DEF0009");
 /// A DEF file without a `UNITS DISTANCE MICRONS` statement (error).
 pub const DEF0010: Code = Code::new("DEF0010");
+/// A `VERSION` that is not one of the checked versions (warning).
+pub const DEF0011: Code = Code::new("DEF0011");
+/// A DEF statement, section or option given twice (error).
+pub const DEF0012: Code = Code::new("DEF0012");
+/// A published default that the reader uses for a missing DEF statement (note, folded).
+pub const DEF0013: Code = Code::new("DEF0013");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1018,13 +1024,12 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: DEF0003,
-        summary: "DEF construct ignored or default used",
+        summary: "DEF construct ignored",
         explanation: "The DEF file uses a construct of the published references that the \
                       reader skips because the design database does not store it, such as \
-                      routes, or the file leaves out a statement that has a published \
-                      default and the reader uses the default. The note says what is lost \
-                      or which default is used. One note per construct and context, with a \
-                      count. Severity: note. The reader coverage page lists every construct.",
+                      routes. The note says what is lost. One note per construct and \
+                      context, with a count. Severity: note. The reader coverage page lists \
+                      every construct.",
     },
     CodeInfo {
         code: DEF0004,
@@ -1079,6 +1084,29 @@ pub const CODES: &[CodeInfo] = &[
                       reference gives no default, so the reader cannot scale coordinates. \
                       Severity: error. Add the statement.",
     },
+    CodeInfo {
+        code: DEF0011,
+        summary: "DEF version not checked",
+        explanation: "The `VERSION` statement names a version other than 5.7, 5.8 and 6.0. \
+                      The reader reads the file and makes no version checks. Severity: \
+                      warning.",
+    },
+    CodeInfo {
+        code: DEF0012,
+        summary: "DEF statement given twice",
+        explanation: "A statement, a section or an option that may appear once, such as \
+                      `UNITS`, `DIEAREA`, `COMPONENTS` or a pin's `NET`, appears a second \
+                      time. The message names it. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0013,
+        summary: "DEF published default used",
+        explanation: "The DEF file leaves out a statement or option that has a published \
+                      default, such as `DIVIDERCHAR`, `BUSBITCHARS`, the `DO` of a `ROW` or \
+                      the `TYPE` of a region, and the reader uses the default. The note \
+                      names the default and the page that gives it. One note per construct, \
+                      with a count. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -1104,7 +1132,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 52);
-        assert_eq!(CODES.len(), 27);
+        assert_eq!(CODES.len(), 64);
     }
 }
