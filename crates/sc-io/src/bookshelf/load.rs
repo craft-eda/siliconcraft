@@ -152,7 +152,7 @@ pub fn scale_advice(dbu: DbuPerMicron, v: f64, e: &UnitError) -> String {
 
 /// How many values get the search for an exact scale. It is a search over up to
 /// [`MAX_SCALE`] candidates, so it runs for the first values only, which are the ones shown.
-const ADVICE_SEARCHES: usize = 20;
+pub const ADVICE_SEARCHES: usize = 20;
 
 /// The scale advice of a call: a value is searched once, and at most [`ADVICE_SEARCHES`]
 /// values are searched. A later value gets the short form that names the knob.
