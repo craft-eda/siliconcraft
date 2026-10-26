@@ -36,6 +36,10 @@ A library set built from this source lives in memory only: it has no `.sclib` fi
 
 The loader (`sc_io::bookshelf::load`) stores one instance per node, in `.nodes` order, under one module with no ports. A net pin finds its library pin by the name `p<i>`, because the library sorts pins by name. The die is the bounding box of the rows; fixed nodes that do not lie inside it are counted in one note (`BKS0113`) and the die does not grow. The library set lives in memory only, so a checkpoint of the loaded design cannot be resumed yet (#143).
 
+## Writing
+
+The writer (`sc_io::bookshelf::write`) takes a flat design and gives the `.aux`, `.nodes`, `.nets`, `.pl` and `.scl` text; there is no `.wts`. Lengths are exact decimals in microns, which needs a DBU per micron of the form 2^a 5^b (`BKS0201`). A node is a `terminal` for a `Block` master, a `terminal_NI` for a `Cover` master and movable otherwise. A pin offset is the centre of the bounding box of the master pin's shapes, relative to the cell centre. The pins of one node are written in the numeric order of their `p<i>` names, so reading the output back gives the same masters and the same library digest. A pin on a constant net is an error (`BKS0205`): the net needs a tie cell. Writing a loaded design, reading it, grouping masters, building the library and loading gives a design that is `content_eq` to the first.
+
 ## Revisit when
 
 - A placer needs per-node pin names or per-instance offsets: masters then lose the grouping or the loader keeps a side table.

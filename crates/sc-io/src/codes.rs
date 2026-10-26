@@ -44,6 +44,16 @@ pub const BKS0112: Code = Code::new("BKS0112");
 pub const BKS0113: Code = Code::new("BKS0113");
 /// The masters or the library set do not match the Bookshelf design.
 pub const BKS0114: Code = Code::new("BKS0114");
+/// The database units per micron are not exact in decimal.
+pub const BKS0201: Code = Code::new("BKS0201");
+/// A connected master pin has no shapes, so it has no offset.
+pub const BKS0202: Code = Code::new("BKS0202");
+/// An output file is in another directory than the `.aux` file.
+pub const BKS0203: Code = Code::new("BKS0203");
+/// The design cannot be written as Bookshelf files: it is not flat.
+pub const BKS0204: Code = Code::new("BKS0204");
+/// A live pin sits on a net tied to a constant.
+pub const BKS0205: Code = Code::new("BKS0205");
 
 /// The input is longer than `u32::MAX` bytes, so spans cannot address it.
 pub const IO0001: Code = Code::new("IO0001");
@@ -329,6 +339,38 @@ pub const CODES: &[CodeInfo] = &[
                       another size than the master, the library site is not `core` or \
                       differs from the rows, the design repeats a node name, or the \
                       counts of `Masters` differ from the design. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0201,
+        summary: "database units per micron not exact in decimal",
+        explanation: "The writer prints every length as an exact decimal in microns. That \
+                      needs a number of database units per micron with no prime factor \
+                      other than 2 and 5. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0202,
+        summary: "master pin without shapes",
+        explanation: "A pin on a net has no shapes in its library master, so the writer \
+                      cannot give it an offset from the cell centre. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0203,
+        summary: "output path in another directory than the .aux file",
+        explanation: "The `.aux` file lists base names, so the `.nodes`, `.nets`, `.pl` and \
+                      `.scl` files must sit in its directory. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0204,
+        summary: "design is not flat",
+        explanation: "The writer needs one module, with instances of library cells only, \
+                      no ports, horizontal rows of sites that the library set has, and \
+                      pins that the masters have. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0205,
+        summary: "pin on a constant net needs a tie cell",
+        explanation: "A net tied to a constant has live pins. Bookshelf has no logic \
+                      constants, so the net needs a tie cell first. Severity: error.",
     },
     CodeInfo {
         code: IO0001,
@@ -860,6 +902,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 88);
+        assert_eq!(CODES.len(), 93);
     }
 }

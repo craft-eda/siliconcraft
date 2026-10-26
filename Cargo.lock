@@ -1111,6 +1111,7 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "libm",
+ "proptest",
  "rayon",
  "sc-api",
  "sc-core",

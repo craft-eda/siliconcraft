@@ -21,3 +21,4 @@ serde_json = { workspace = true }
 [dev-dependencies]
 sc-io = { path = "../sc-io", features = ["testing"] }
 rayon = "1.12.0"
+proptest = "1.12.0"

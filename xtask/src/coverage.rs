@@ -57,7 +57,7 @@ pub const FORMATS: &[Format] = &[
         title: "Bookshelf coverage",
         source: "sc_io::bookshelf::CONSTRUCTS",
         versions: sc_io::bookshelf::VERSIONS,
-        writes: &[],
+        writes: sc_io::bookshelf::WRITTEN,
     },
 ];
 
