@@ -2,10 +2,15 @@
 //!
 //! A [`BitIr`] holds modules of AND and XOR nodes, sequential cells (`bit.dff`, `bit.latch`,
 //! `bit.clock_gate`), multi-output cell nodes, instances and ports. It is stored in a design
-//! as the extension [`BIT`] and is strictly 2-state.
+//! as the extension [`BIT`] and is strictly 2-state. The [`aiger`] module reads and writes the
+//! AIGER exchange format and converts combinational AIGs to and from modules.
 
+pub mod aiger;
 pub mod codes;
 pub mod ext;
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub mod fuzz;
 pub mod ids;
 pub mod ir;
 pub mod kind;
@@ -21,7 +26,9 @@ mod verify_tests;
 
 pub use codes::{
     BIT0001, BIT0002, BIT0003, BIT0101, BIT0102, BIT0103, BIT0104, BIT0105, BIT0106, BIT0107,
-    BIT0108, BIT0109, BIT0110, BIT0111, BIT0112, BIT0113, CODES,
+    BIT0108, BIT0109, BIT0110, BIT0111, BIT0112, BIT0113, BIT0201, BIT0202, BIT0203, BIT0204,
+    BIT0205, BIT0206, BIT0207, BIT0208, BIT0209, BIT0210, BIT0211, BIT0212, BIT0301, BIT0302,
+    BIT0303, BIT0304, CODES,
 };
 pub use ext::BIT;
 pub use ids::{BInstId, BModuleId, BPortId, BStrId, CellId, MAX_NODES, NONE, NodeId, SeqId, TriId};

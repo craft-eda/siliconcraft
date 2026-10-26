@@ -4,7 +4,7 @@
 //! the enclosing group. Rows for groups the reader skips as a whole document what is inside
 //! them.
 
-use crate::coverage::{Construct, Support, construct_table};
+use crate::coverage::{Construct, construct_table};
 
 /// Every construct the reader knows, by (context, name). A name ending in `*` matches any
 /// name with that prefix. Anything not listed is unknown (`LIB0006`).

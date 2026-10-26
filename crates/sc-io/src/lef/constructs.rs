@@ -14,7 +14,7 @@
 //! error or an ignored note already, so a version check would add a second message and never
 //! change what is read. The 5.7 reference gives no first version for its statements.
 
-use crate::coverage::{Construct, Support, construct_table};
+use crate::coverage::{Construct, construct_table};
 
 /// Every construct the reader knows, by (context, name). The context `top` is the file level.
 /// The name is the first keyword of the statement or block. A name ending in `*` matches any

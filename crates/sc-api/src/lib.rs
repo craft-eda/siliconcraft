@@ -3,6 +3,7 @@
 //! Serialised enums use `snake_case` names.
 
 pub mod command;
+pub mod coverage;
 pub mod diag;
 pub mod event;
 pub mod fact;

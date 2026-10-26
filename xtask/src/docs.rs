@@ -1364,6 +1364,17 @@ mod tests {
     }
 
     #[test]
+    fn aiger_page_lists_the_constructs() {
+        let pages = format_pages().unwrap();
+        let (_, text) = pages.iter().find(|(n, _)| *n == "aiger.md").unwrap();
+        assert!(text.starts_with("---\ntitle: AIGER coverage\n---\n"));
+        assert!(text.contains("| `aag` | supported |"), "{text}");
+        assert!(text.contains("| `binary AND delta` | supported |"));
+        assert!(text.contains("| `j` | supported |"));
+        assert!(text.contains("sc_bit::aiger::CONSTRUCTS"));
+    }
+
+    #[test]
     fn duplicate_page_names_are_refused() {
         let page = |n| (n, String::new());
         assert!(check_unique(&[page("a.md"), page("b.md")]).is_ok());

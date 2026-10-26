@@ -6,46 +6,8 @@ use sc_api::diag::{Code, Diagnostic, Severity};
 
 use crate::Span;
 
-/// How a reader treats a construct.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Support {
-    /// Read and used.
-    Supported,
-    /// Skipped with a note.
-    Ignored,
-    /// Skipped with a warning, because skipping it can make results optimistic. Only the SDC
-    /// reader has such rows; the other readers treat them as ignored.
-    Warned,
-    /// Rejected with an error.
-    Error,
-}
-
-/// One row of a construct table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Construct {
-    /// The enclosing construct, such as a group name.
-    pub context: &'static str,
-    /// The construct name.
-    pub name: &'static str,
-    /// How it is treated.
-    pub support: Support,
-    /// A short note for the coverage page.
-    pub note: &'static str,
-}
-
-/// Builds a construct table. Each line is `Kind("context", "note"; "name", ...);` where `Kind`
-/// is a [`Support`] variant; all names on the line share the context and the note.
-macro_rules! construct_table {
-    ($($kind:ident($ctx:expr, $note:expr; $($name:expr),+ $(,)?));+ $(;)?) => {
-        &[$($(Construct {
-            context: $ctx,
-            name: $name,
-            support: Support::$kind,
-            note: $note,
-        }),+),+]
-    };
-}
-pub(crate) use construct_table;
+pub(crate) use sc_api::construct_table;
+pub use sc_api::coverage::{Construct, Support};
 
 /// Finds the row for `name` inside `context`. A row name that ends in `*` matches every name
 /// with that prefix; a row with the exact name wins over a prefix row.

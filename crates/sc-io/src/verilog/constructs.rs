@@ -10,7 +10,7 @@
 //! The table is not checked against an inventory of the reference, so it may be incomplete;
 //! the coverage page says so.
 
-use crate::coverage::{Construct, Support, construct_table};
+use crate::coverage::{Construct, construct_table};
 
 /// Every construct the reader knows, by (context, name). Anything not listed is not a
 /// reserved word the reader recognises; it reads as a module name or a syntax error.
@@ -103,6 +103,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::coverage::Support;
     use crate::coverage::lookup;
 
     fn support(ctx: &str, name: &str) -> Support {

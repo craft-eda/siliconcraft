@@ -15,7 +15,7 @@
 //! between which a file may use them. The reader warns (`DEF0008`) about a construct outside
 //! that range, and still reads or skips it as the table says.
 
-use crate::coverage::{Construct, Support, construct_table};
+use crate::coverage::{Construct, construct_table};
 
 /// A published DEF version the reader checks constructs against.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

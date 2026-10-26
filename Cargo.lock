@@ -1044,6 +1044,7 @@ dependencies = [
  "sc-api",
  "sc-core",
  "sc-db",
+ "serde_json",
  "tempfile",
 ]
 
@@ -1810,6 +1811,7 @@ dependencies = [
  "clap",
  "sc-api",
  "sc-app",
+ "sc-bit",
  "sc-cli",
  "sc-db",
  "sc-io",

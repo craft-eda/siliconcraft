@@ -35,6 +35,39 @@ pub const BIT0112: Code = Code::new("BIT0112");
 /// The node table is not valid.
 pub const BIT0113: Code = Code::new("BIT0113");
 
+/// The AIGER header is not valid.
+pub const BIT0201: Code = Code::new("BIT0201");
+/// A count exceeds the input.
+pub const BIT0202: Code = Code::new("BIT0202");
+/// A literal is not valid.
+pub const BIT0203: Code = Code::new("BIT0203");
+/// A variable is defined twice.
+pub const BIT0204: Code = Code::new("BIT0204");
+/// A literal is used but not defined.
+pub const BIT0205: Code = Code::new("BIT0205");
+/// A combinational cycle among ANDs.
+pub const BIT0206: Code = Code::new("BIT0206");
+/// A latch reset is not valid.
+pub const BIT0207: Code = Code::new("BIT0207");
+/// A binary AND encoding is not valid.
+pub const BIT0208: Code = Code::new("BIT0208");
+/// A symbol is not valid.
+pub const BIT0209: Code = Code::new("BIT0209");
+/// The input ends early.
+pub const BIT0210: Code = Code::new("BIT0210");
+/// A name is not UTF-8.
+pub const BIT0211: Code = Code::new("BIT0211");
+/// A line is not in the required form.
+pub const BIT0212: Code = Code::new("BIT0212");
+/// The AIG is not in binary order.
+pub const BIT0301: Code = Code::new("BIT0301");
+/// The circuit cannot be converted.
+pub const BIT0302: Code = Code::new("BIT0302");
+/// Ports are named by position.
+pub const BIT0303: Code = Code::new("BIT0303");
+/// A symbol name cannot be written.
+pub const BIT0304: Code = Code::new("BIT0304");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -126,6 +159,86 @@ pub const CODES: &[CodeInfo] = &[
         summary: "node table not valid",
         explanation: "Node 0 is the live constant 0 with fanin 0, no tag and no module. No other node is a constant. Every other live node is in a live module. Severity: error.",
     },
+    CodeInfo {
+        code: BIT0201,
+        summary: "header not valid",
+        explanation: "The first line is not `aag` or `aig` followed by 5 to 9 numbers in decimal form, single spaces and a line feed, or `M` is above (2^32 - 2) / 2 so that the literal `2M + 1` would not fit 32 bits, or the file has the binary form and `M` is not `I + L + A`, or the input is longer than 2^32 - 1 bytes so that a span cannot address it. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0202,
+        summary: "count exceeds the input",
+        explanation: "The header declares more inputs, latches, outputs, properties or gates than the bytes after it can hold, so the reader stops before it allocates by the count. A binary file may also not declare more implicit inputs than eight per byte of input plus 1024. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0203,
+        summary: "literal not valid",
+        explanation: "A literal is above 2M + 1, or an input, latch or AND definition is odd or 0. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0204,
+        summary: "variable defined twice",
+        explanation: "An input, a latch output and an AND output each define one variable, and no variable is defined by two of them. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0205,
+        summary: "literal used but not defined",
+        explanation: "An output, next state, property, fairness or AND operand literal names a variable that no input, latch or AND defines. The constants 0 and 1 need no definition. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0206,
+        summary: "combinational cycle",
+        explanation: "An AND depends on its own output through other ANDs. The check follows ANDs only, and a latch cuts the dependency. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0207,
+        summary: "latch reset not valid",
+        explanation: "The optional third field of an ASCII latch line, or the second field of a binary one, is `0`, `1` or the literal of the latch itself, which means uninitialised. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0208,
+        summary: "binary AND encoding not valid",
+        explanation: "A delta is not a canonical 7-bit varint of at most 5 bytes that fits 32 bits, `delta0` is 0, or a delta takes an operand below 0. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0209,
+        summary: "symbol not valid",
+        explanation: "A symbol line is not `[ilobcjf]<pos> <name>` with a position below the number of items of that kind, an empty name, or a second symbol for the same kind and position. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0210,
+        summary: "input ends early",
+        explanation: "The input ends inside a line, a section or a binary delta. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0211,
+        summary: "name is not UTF-8",
+        explanation: "The name of a symbol holds bytes that are not UTF-8. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0212,
+        summary: "line form not valid",
+        explanation: "A line holds a carriage return at its end, an empty or repeated space, a leading zero, a character that is not a digit, or the wrong number of fields for its section. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0301,
+        summary: "AIG not in binary order",
+        explanation: "The binary form lists no input and no latch literals and no left side of an AND, so the numbering must be inputs, then latches, then ANDs in order, with `lhs > rhs0 >= rhs1`. Call `reencode` first. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0302,
+        summary: "circuit not convertible",
+        explanation: "The conversion to an AIG takes a module of inputs, outputs, `and` and `xor` nodes. The conversion to a module takes an AIG with no latch, bad state, constraint, justice or fairness item and no two inputs or two outputs with the same name and bit. A port name must be a symbol name. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0303,
+        summary: "ports named by position",
+        explanation: "An input or output without a symbol is named `i<k>` or `o<k>` with its position `k`. The note counts them. Severity: note.",
+    },
+    CodeInfo {
+        code: BIT0304,
+        summary: "symbol name cannot be written",
+        explanation: "A symbol name is empty or has a line feed, so the file cannot hold it. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -141,7 +254,9 @@ mod tests {
             assert!(seen.insert(c.code.as_str().to_owned()));
             assert_ne!(c.summary, "");
             assert!(c.explanation.contains("Severity: "));
-            assert!(c.explanation.trim_end().ends_with("Severity: error."));
+            assert!(
+                c.explanation.trim_end().ends_with("Severity: error.") || c.code == super::BIT0303
+            );
         }
     }
 }

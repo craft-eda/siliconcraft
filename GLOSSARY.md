@@ -144,6 +144,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 
 | Term | Definition |
 |---|---|
+| AIGER | The And-Inverter Graph exchange format, in an ASCII form (`aag`) and a binary form (`aig`), version 1.9; the worker exchange format. |
 | Apache Arrow / Parquet | Columnar in-memory and on-disk data formats, used for queries, reports and metrics. |
 | JSON Schema | The schema language (draft 2020-12) used for command parameters and the knob schema. |
 | JSON-RPC | The request/response protocol of the control channel. |

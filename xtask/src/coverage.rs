@@ -69,6 +69,16 @@ pub const FORMATS: &[Format] = &[
         versions: sc_io::def::VERSIONS,
         writes: sc_io::def::WRITTEN,
     },
+    Format {
+        name: "AIGER",
+        table: sc_bit::aiger::CONSTRUCTS,
+        inventory: sc_bit::aiger::INVENTORY,
+        page: "aiger.md",
+        title: "AIGER coverage",
+        source: "sc_bit::aiger::CONSTRUCTS",
+        versions: &["1.9"],
+        writes: &[],
+    },
 ];
 
 /// A reader with a construct table but no inventory of a published reference. Its coverage page

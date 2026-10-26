@@ -12,7 +12,7 @@
 //! be optimistic, is skipped with a warning (`Warned`, `SDC0015`) that names the issue. Any
 //! other gap that can make results optimistic is an error.
 
-use crate::coverage::{Construct, Support, construct_table};
+use crate::coverage::{Construct, construct_table};
 
 /// The commands the reader turns into a constraint, one per `Cmd` variant of the model
 /// (`set_input_delay` and `set_output_delay` share one).
@@ -243,6 +243,7 @@ pub fn find(context: &str, name: &str) -> Option<&'static Construct> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::coverage::Support;
     use std::collections::BTreeSet;
 
     #[test]

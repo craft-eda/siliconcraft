@@ -1,0 +1,37 @@
+# AIGER inventory: the constructs of the published AIGER references, one per line, tab separated.
+# name: the construct, as in the construct table (sc_bit::aiger::CONSTRUCTS).
+# context: the part of the file: header, body (the sections between the header and the symbol table), symbols or comment.
+# version: 1.9, the series that the two references define together.
+# reference: document and section. `FORMAT 2007` is A. Biere, "The AIGER And-Inverter Graph (AIG) Format, Version 20071012", FMV Technical Report 07/1, JKU Linz, 2007; it has no page numbers, so a section heading is cited. `TR 11/2` is A. Biere, K. Heljanko and S. Wieringa, "AIGER 1.9 and Beyond", FMV Technical Report 11/2, JKU Linz, 2011 (6 pages); a page and a section number are cited.
+# note: empty; no construct is shown in a context other than its own.
+name	context	version	reference	note
+aag	header	1.9	FORMAT 2007, Header and ASCII Format	
+aig	header	1.9	FORMAT 2007, Header and Binary Format Definition	
+M	header	1.9	FORMAT 2007, Header	
+I	header	1.9	FORMAT 2007, Header	
+L	header	1.9	FORMAT 2007, Header	
+O	header	1.9	FORMAT 2007, Header	
+A	header	1.9	FORMAT 2007, Header	
+B	header	1.9	TR 11/2 p2, section 2 Multiple Properties	
+C	header	1.9	TR 11/2 p2, section 2 Multiple Properties	
+J	header	1.9	TR 11/2 p2, section 2 Multiple Properties	
+F	header	1.9	TR 11/2 p2, section 2 Multiple Properties	
+input line	body	1.9	FORMAT 2007, ASCII Format and Binary Format Definition	
+latch line	body	1.9	FORMAT 2007, ASCII Format and Binary Format Definition	
+latch reset	body	1.9	TR 11/2 p1-2, section 1 Reset Logic	
+output	body	1.9	FORMAT 2007, ASCII Format	
+bad	body	1.9	TR 11/2 p2, section 2 Multiple Properties	
+constraint	body	1.9	TR 11/2 p3, section 3 Invariant Constraints	
+justice size	body	1.9	TR 11/2 p4, section 4 Liveness Properties and Fairness Constraints	
+justice literal	body	1.9	TR 11/2 p4, section 4 Liveness Properties and Fairness Constraints	
+fairness	body	1.9	TR 11/2 p4, section 4 Liveness Properties and Fairness Constraints	
+ASCII AND	body	1.9	FORMAT 2007, ASCII Format	
+binary AND delta	body	1.9	FORMAT 2007, Binary Format Definition and Binary Encoding of Deltas	
+i	symbols	1.9	FORMAT 2007, Symbols	
+l	symbols	1.9	FORMAT 2007, Symbols	
+o	symbols	1.9	FORMAT 2007, Symbols	
+b	symbols	1.9	TR 11/2 p5, section 6 Witness Format	
+c	symbols	1.9	TR 11/2 p5, section 6 Witness Format	
+j	symbols	1.9	TR 11/2 p5, section 6 Witness Format	
+f	symbols	1.9	TR 11/2 p5, section 6 Witness Format	
+comment section	comment	1.9	FORMAT 2007, Comments	

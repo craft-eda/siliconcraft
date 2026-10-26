@@ -9,7 +9,7 @@
 //! The inventory in `data/bookshelf-inventory.tsv` lists the constructs of the Limbo grammar;
 //! `tests/keywords.rs` checks it against this table both ways.
 
-use crate::coverage::{Construct, Support, construct_table};
+use crate::coverage::{Construct, construct_table};
 
 /// Every construct the reader knows, by (context, name). Anything else in a position where a
 /// keyword is expected is unknown (`BKS0004`).
