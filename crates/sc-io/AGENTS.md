@@ -13,7 +13,7 @@ Layer 2, see `xtask/layers.toml`. Owns the readers and writers for external form
 - A reader returns `ReadResult`: warnings and notes on success, at least one error on failure.
 - Every construct of the published reference is in the construct table (`bookshelf/constructs.rs`, `lef/constructs.rs`, `liberty/constructs.rs`, `verilog/constructs.rs`) as supported, ignored with a note, or error. Inventories are `data/bookshelf-inventory.tsv`, `data/lef-inventory.tsv` and `data/liberty-inventory.tsv`. Verilog and SDC have no inventory, because their references are not available locally (#136, #135); their tables are listed in xtask's `TABLE_ONLY`. SDC option rows without a source are in `sdc::UNSOURCED`, and a test keeps that list equal to the table.
 - `tests/keywords.rs` and `cargo xtask coverage` check that inventory entries and construct rows match in both directions.
-- Ignored and unknown constructs give folded diagnostics, one per construct with a count (`LEF0003`, `LEF0004`, `LIB0005`, `LIB0006`).
+- Ignored and unknown constructs give folded diagnostics, one per construct with a count (`BKS0003`, `BKS0004`, `LEF0003`, `LEF0004`, `LIB0005`, `LIB0006`).
 - SDC: a skipped construct that cannot make timing optimistic is a folded note (`SDC0003`). One that can is a folded warning that names its issue (`SDC0015`, `Support::Warned`). Any other construct that can make timing optimistic is an error, and so is Tcl beyond the subset (#141): never evaluate it to a nearby value. Limits on nesting, lists and variable expansion give `SDC0009`.
 - Input over `u32::MAX` bytes gives `IO0001`. Spans are `u32` offsets.
 - Nesting is capped at `MAX_DEPTH`; deeper input gives `LIB0002`.

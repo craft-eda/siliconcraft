@@ -85,6 +85,10 @@ enum Command {
         /// `~/.cache/siliconcraft/gcroots`, so nix garbage collection keeps them.
         #[arg(long)]
         gcroots: bool,
+        /// With `--gcroots`, also root the ISPD 2005 benchmarks and Limbo, which only
+        /// `nix develop .#bench` needs. CI does not use it.
+        #[arg(long, requires = "gcroots")]
+        bench: bool,
     },
 }
 
@@ -107,9 +111,10 @@ fn main() -> Result<()> {
         Command::Cache {
             clean_target,
             gcroots,
+            bench,
         } => {
             if gcroots {
-                return cache::gcroots();
+                return cache::gcroots(bench);
             }
             if clean_target {
                 cache::clean_target(&workspace_root())?;
@@ -134,6 +139,8 @@ mod tests {
     fn cache_modes_conflict() {
         assert!(Cli::try_parse_from(["xtask", "cache", "--gcroots", "--clean-target"]).is_err());
         assert!(Cli::try_parse_from(["xtask", "cache", "--gcroots"]).is_ok());
+        assert!(Cli::try_parse_from(["xtask", "cache", "--gcroots", "--bench"]).is_ok());
+        assert!(Cli::try_parse_from(["xtask", "cache", "--bench"]).is_err());
         assert!(Cli::try_parse_from(["xtask", "cache", "--clean-target"]).is_ok());
     }
 }
