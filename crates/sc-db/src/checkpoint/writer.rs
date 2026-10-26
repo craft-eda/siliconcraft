@@ -391,8 +391,8 @@ mod tests {
                 assert_eq!(s.rows, 1);
                 assert_eq!(s.chunks.len(), 1);
             } else if s.name == "constraints.bytes" {
-                // No files and no commands: two zero lengths.
-                assert_eq!(s.rows, 2);
+                // The format byte and two zero lengths.
+                assert_eq!(s.rows, 3);
                 assert_eq!(s.chunks.len(), 1);
             } else {
                 assert_eq!(s.rows, 0, "{}", s.name);
@@ -525,7 +525,7 @@ mod tests {
         }
     }
 
-    const GOLDEN: &str = "c629585b8000aab18a87b356841d70ffa0c04fd824cef31609a02727d9914717";
+    const GOLDEN: &str = "146334a9dc7c6037056c42da3e880f4d0dbe154f07da852d604930b6de7b28e2";
 
     #[test]
     fn golden_file_bytes() {

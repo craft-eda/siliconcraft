@@ -5,6 +5,7 @@ use sc_core::geom::Rect;
 use sc_core::id::{GroupId, IoPinId, ModuleId, PortId, RegionId};
 
 use crate::checkpoint::error::{DB0101, DB0102, DB0103, DB0104, DB0105, DB0106, DB0107};
+use crate::constraints::ConstraintRule;
 
 /// Code `DB0001`: object is deleted.
 pub const DB0001: Code = Code::new("DB0001");
@@ -32,7 +33,7 @@ pub const DB0011: Code = Code::new("DB0011");
 pub const DB0012: Code = Code::new("DB0012");
 /// Code `DB0013`: the design has no top module.
 pub const DB0013: Code = Code::new("DB0013");
-/// Code `DB0014`: constraint number not finite.
+/// Code `DB0014`: constraint not allowed.
 pub const DB0014: Code = Code::new("DB0014");
 
 /// Code `DB0201`: cell defined in two libraries.
@@ -116,9 +117,9 @@ pub enum DbError {
     /// The design has no top module.
     #[error("the design has no top module")]
     NoTop,
-    /// A constraint command holds a number that is NaN or infinite.
-    #[error("a constraint command holds a number that is not finite")]
-    NotFinite,
+    /// A constraint command breaks a rule.
+    #[error("{0}")]
+    BadConstraint(ConstraintRule),
 }
 
 /// The rule a shape value broke. The message names the rule.
@@ -168,7 +169,7 @@ impl From<DbError> for Diagnostic {
             DbError::UnknownLayer(_) => DB0010,
             DbError::BadShape(_) => DB0011,
             DbError::RegionInUse { .. } => DB0012,
-            DbError::NotFinite => DB0014,
+            DbError::BadConstraint(_) => DB0014,
             DbError::LibsLoaded => DB0205,
             DbError::NoTop => DB0013,
         };
@@ -188,6 +189,13 @@ impl From<DbError> for Diagnostic {
             DbError::TopHasIoPins(pin) => d.at(Location::Object {
                 obj: ObjRef::IoPin(pin),
                 at: None,
+            }),
+            DbError::BadConstraint(
+                ConstraintRule::NotFinite { file, at } | ConstraintRule::BadSpan { file, at },
+            ) => d.at(Location::Span {
+                file,
+                start: at.start,
+                end: at.end,
             }),
             _ => d,
         }
@@ -263,8 +271,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: DB0014,
-        summary: "constraint number not finite",
-        explanation: "A constraint command given to the database holds a number that is NaN or infinite, such as a clock period or a delay. The call had no effect. Constraint values are finite numbers in the units of the constraint file. Severity: error.",
+        summary: "constraint not allowed",
+        explanation: "A constraint command given to the database breaks a rule. The message names the rule: a number that is NaN or infinite, such as a clock period or a delay; a source span that ends before it starts; or more constraint files or commands than a 32-bit index can count. The call had no effect. Constraint values are finite numbers in the units of the constraint file. Severity: error.",
     },
     CodeInfo {
         code: DB0101,
@@ -395,7 +403,7 @@ mod tests {
             },
             DbError::LibsLoaded,
             DbError::NoTop,
-            DbError::NotFinite,
+            DbError::BadConstraint(ConstraintRule::TooMany),
         ];
         let p = || "x.sccp".to_string();
         let cp = [

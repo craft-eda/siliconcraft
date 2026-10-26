@@ -11,7 +11,7 @@ use sc_core::id::{
 };
 
 use crate::column::Column;
-use crate::constraints::Constraint;
+use crate::constraints::{Constraint, ConstraintRule};
 use crate::db::{Change, Db};
 use crate::design::Design;
 use crate::error::{DbError, ShapeRule};
@@ -1078,41 +1078,38 @@ impl<'a> Txn<'a> {
     /// Adds the commands of one constraint file after the ones already there.
     ///
     /// Sets the `file` of each command to the index of the new file and returns it.
-    /// Undo removes the file and its commands.
+    /// Negative zero becomes positive zero. Undo removes the file and its commands.
     ///
     /// # Errors
-    /// [`DbError::NotFinite`] when a command holds a number that is NaN or infinite.
-    /// [`DbError::LengthMismatch`] when the files or the commands would outnumber what a
-    /// 32-bit index can count.
+    /// [`DbError::BadConstraint`] when a command holds a number that is NaN or infinite
+    /// or a span that ends before it starts, or when the files or commands outnumber what
+    /// a 32-bit index can count.
     pub fn add_constraints(
         &mut self,
         file: &str,
         mut cmds: Vec<Constraint>,
     ) -> Result<u32, DbError> {
-        if !cmds.iter().all(|c| c.cmd.is_finite()) {
-            return Err(DbError::NotFinite);
+        for c in &cmds {
+            if let Some(b) = c.cmd.broken_rule(c.at) {
+                return Err(DbError::BadConstraint(b.rule(file.to_owned(), c.at)));
+            }
         }
-        let too_many = |got: usize| DbError::LengthMismatch {
-            expected: u32::MAX,
-            got: u32::try_from(got).unwrap_or(u32::MAX),
-        };
-        let files = self.design.constraints.files.len();
-        let index = u32::try_from(files).map_err(|_| too_many(files))?;
-        let count = u32::try_from(cmds.len()).map_err(|_| too_many(cmds.len()))?;
-        let total = self
-            .design
-            .constraints
-            .cmds
-            .len()
-            .saturating_add(cmds.len());
-        u32::try_from(total).map_err(|_| too_many(total))?;
+        let too_many = |_| DbError::BadConstraint(ConstraintRule::TooMany);
+        let old = &self.design.constraints;
+        let index = u32::try_from(old.files.len()).map_err(too_many)?;
+        let before = u32::try_from(old.cmds.len()).map_err(too_many)?;
+        let after = u32::try_from(old.cmds.len().saturating_add(cmds.len())).map_err(too_many)?;
         for c in &mut cmds {
             c.file = index;
+            c.cmd.normalise_zero();
         }
         let set = Arc::make_mut(&mut self.design.constraints);
         set.files.push(file.to_owned());
         set.cmds.extend(cmds);
-        self.ops.push(Op::AddConstraints { file: index, count });
+        self.ops.push(Op::AddConstraints {
+            file: index,
+            count: after - before,
+        });
         Ok(index)
     }
 

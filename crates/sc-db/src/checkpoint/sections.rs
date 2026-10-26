@@ -99,7 +99,7 @@ pub const SECTIONS: &[SectionDoc] = &[
     sd(
         "constraints.bytes",
         ElemKind::U8,
-        "The constraints of the design: the postcard encoding of the constraint files and commands, in order. The reader checks that the bytes decode to exactly one value and that every number is finite.",
+        "The constraints of the design: a format byte (1), then the postcard encoding of the constraint files and commands, in order. The reader checks the format byte, that encoding the decoded value gives the same bytes (canonical form), that every number is finite and not negative zero, that every span ends after it starts, and that every file index names a listed file.",
     ),
     sd(
         "design.die",

@@ -1607,7 +1607,30 @@ mod tests {
             cmds: vec![clock(1.0, 1)],
             ..ok.clone()
         };
+        let neg_zero = Constraints {
+            cmds: vec![clock(-0.0, 0)],
+            ..ok.clone()
+        };
+        let mut backwards = ok.clone();
+        backwards.cmds[0].at = SrcSpan { start: 4, end: 3 };
+        let mut unknown = good.clone();
+        unknown[0] = 2;
         let cases: Vec<(&str, &str, Vec<RawSection<'_>>)> = vec![
+            (
+                "constraints.bytes",
+                "unknown constraints format",
+                with_bytes(unknown),
+            ),
+            (
+                "constraints.bytes",
+                "negative zero",
+                with_bytes(neg_zero.to_bytes().unwrap()),
+            ),
+            (
+                "constraints.bytes",
+                "ends before it starts",
+                with_bytes(backwards.to_bytes().unwrap()),
+            ),
             (
                 "constraints.bytes",
                 "does not decode",
@@ -1618,11 +1641,7 @@ mod tests {
                 "does not decode",
                 with_bytes(good[..good.len() - 1].to_vec()),
             ),
-            (
-                "constraints.bytes",
-                "after the constraints",
-                with_bytes(trailing),
-            ),
+            ("constraints.bytes", "canonical form", with_bytes(trailing)),
             (
                 "constraints.bytes",
                 "not finite",

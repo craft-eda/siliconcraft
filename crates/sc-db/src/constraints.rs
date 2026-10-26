@@ -261,8 +261,8 @@ pub enum Cmd {
         name: Option<String>,
         /// The source pin of the master clock.
         source: Vec<ObjSpec>,
-        /// The master clock name.
-        master: Option<String>,
+        /// The master clock: a clock query or a clock name.
+        master: Option<ObjSpec>,
         /// The division factor.
         divide_by: Option<u32>,
         /// The multiplication factor.
@@ -392,8 +392,8 @@ pub enum Cmd {
     SetMulticyclePath {
         /// The number of cycles.
         multiplier: u32,
-        /// The check.
-        sh: SetupHold,
+        /// The check: `None` when neither `-setup` nor `-hold` was given.
+        sh: Option<SetupHold>,
         /// The transition at the end point.
         rf: RiseFall,
         /// The clock edge the cycles count from, or none for the default of the check.
@@ -412,20 +412,49 @@ pub enum Cmd {
     },
 }
 
-fn unit_finite(u: Option<&Unit>) -> bool {
-    u.is_none_or(|u| u.multiplier.is_finite())
+/// A number or a source span found in a command.
+#[derive(Copy, Clone, Debug)]
+enum Item {
+    Num(f64),
+    Span(SrcSpan),
+}
+
+fn objs(list: &[ObjSpec], f: &mut dyn FnMut(Item)) {
+    for o in list {
+        match o {
+            ObjSpec::Query(q) => f(Item::Span(q.at)),
+            ObjSpec::Name { at, .. } => f(Item::Span(*at)),
+        }
+    }
+}
+
+fn path_items(p: &PathSpec, f: &mut dyn FnMut(Item)) {
+    objs(&p.from, f);
+    objs(&p.to, f);
+    for t in &p.through {
+        objs(t, f);
+    }
+}
+
+fn unit_items(u: Option<&Unit>, f: &mut dyn FnMut(Item)) {
+    if let Some(u) = u {
+        f(Item::Num(u.multiplier));
+    }
+}
+
+fn sel_items(s: Option<&ClockSel>, f: &mut dyn FnMut(Item)) {
+    if let Some(s) = s {
+        objs(&s.clocks, f);
+    }
 }
 
 impl Cmd {
-    /// True when every number of the command is finite.
-    #[must_use]
-    pub fn is_finite(&self) -> bool {
+    /// Calls `f` for every number and every source span of the command, nested ones
+    /// included.
+    #[allow(clippy::too_many_lines, reason = "one arm per command")]
+    fn walk(&self, f: &mut dyn FnMut(Item)) {
         match self {
-            Cmd::CurrentDesign { .. }
-            | Cmd::CreateGeneratedClock { .. }
-            | Cmd::SetClockGroups { .. }
-            | Cmd::SetFalsePath { .. }
-            | Cmd::SetMulticyclePath { .. } => true,
+            Cmd::CurrentDesign { .. } => {}
             Cmd::SetUnits {
                 time,
                 capacitance,
@@ -433,70 +462,283 @@ impl Cmd {
                 voltage,
                 current,
                 power,
-            } => [time, capacitance, resistance, voltage, current, power]
-                .into_iter()
-                .all(|u| unit_finite(u.as_ref())),
+            } => {
+                for u in [time, capacitance, resistance, voltage, current, power] {
+                    unit_items(u.as_ref(), f);
+                }
+            }
+            Cmd::CreateClock {
+                period,
+                waveform,
+                sources,
+                ..
+            } => {
+                f(Item::Num(*period));
+                for x in waveform.iter().flatten() {
+                    f(Item::Num(*x));
+                }
+                objs(sources, f);
+            }
+            Cmd::CreateGeneratedClock {
+                source,
+                master,
+                targets,
+                ..
+            } => {
+                objs(source, f);
+                objs(master.as_slice(), f);
+                objs(targets, f);
+            }
+            Cmd::SetClockLatency {
+                value,
+                clocks,
+                objects,
+                ..
+            } => {
+                f(Item::Num(*value));
+                objs(clocks, f);
+                objs(objects, f);
+            }
+            Cmd::SetClockUncertainty {
+                value,
+                from,
+                to,
+                objects,
+                ..
+            } => {
+                f(Item::Num(*value));
+                sel_items(from.as_ref(), f);
+                sel_items(to.as_ref(), f);
+                objs(objects, f);
+            }
+            Cmd::SetClockGroups { groups, .. } => {
+                for g in groups {
+                    objs(g, f);
+                }
+            }
+            Cmd::SetIoDelay {
+                value,
+                clock,
+                ports,
+                ..
+            } => {
+                f(Item::Num(*value));
+                objs(clock.as_slice(), f);
+                objs(ports, f);
+            }
+            Cmd::SetLoad { value, objects, .. } => {
+                f(Item::Num(*value));
+                objs(objects, f);
+            }
+            Cmd::SetDrivingCell {
+                input_transition_rise,
+                input_transition_fall,
+                ports,
+                ..
+            } => {
+                for x in [input_transition_rise, input_transition_fall]
+                    .into_iter()
+                    .flatten()
+                {
+                    f(Item::Num(*x));
+                }
+                objs(ports, f);
+            }
+            Cmd::SetInputTransition { value, ports, .. } => {
+                f(Item::Num(*value));
+                objs(ports, f);
+            }
+            Cmd::SetFalsePath { path, .. } | Cmd::SetMulticyclePath { path, .. } => {
+                path_items(path, f);
+            }
+            Cmd::SetMaxDelay { value, path, .. } => {
+                f(Item::Num(*value));
+                path_items(path, f);
+            }
+        }
+    }
+
+    /// Calls `f` for every number of the command.
+    fn numbers_mut(&mut self, f: &mut dyn FnMut(&mut f64)) {
+        match self {
+            Cmd::CurrentDesign { .. }
+            | Cmd::CreateGeneratedClock { .. }
+            | Cmd::SetClockGroups { .. }
+            | Cmd::SetFalsePath { .. }
+            | Cmd::SetMulticyclePath { .. } => {}
+            Cmd::SetUnits {
+                time,
+                capacitance,
+                resistance,
+                voltage,
+                current,
+                power,
+            } => {
+                for u in [time, capacitance, resistance, voltage, current, power]
+                    .into_iter()
+                    .flatten()
+                {
+                    f(&mut u.multiplier);
+                }
+            }
             Cmd::CreateClock {
                 period, waveform, ..
             } => {
-                period.is_finite()
-                    && waveform
-                        .as_ref()
-                        .is_none_or(|w| w.iter().all(|x| x.is_finite()))
+                f(period);
+                for x in waveform.iter_mut().flatten() {
+                    f(x);
+                }
             }
             Cmd::SetClockLatency { value, .. }
             | Cmd::SetClockUncertainty { value, .. }
             | Cmd::SetIoDelay { value, .. }
             | Cmd::SetLoad { value, .. }
             | Cmd::SetInputTransition { value, .. }
-            | Cmd::SetMaxDelay { value, .. } => value.is_finite(),
+            | Cmd::SetMaxDelay { value, .. } => f(value),
             Cmd::SetDrivingCell {
                 input_transition_rise,
                 input_transition_fall,
                 ..
-            } => [input_transition_rise, input_transition_fall]
-                .into_iter()
-                .all(|x| x.is_none_or(f64::is_finite)),
+            } => {
+                for x in [input_transition_rise, input_transition_fall]
+                    .into_iter()
+                    .flatten()
+                {
+                    f(x);
+                }
+            }
         }
+    }
+
+    /// The first rule the command breaks, if any: a number that is not finite, or a
+    /// source span that ends before it starts. `at` is the span of the command itself.
+    pub(crate) fn broken_rule(&self, at: SrcSpan) -> Option<Break> {
+        let mut found = (at.start > at.end).then_some(Break::Span);
+        self.walk(&mut |item| {
+            let hit = match item {
+                Item::Num(x) => (!x.is_finite()).then_some(Break::NotFinite),
+                Item::Span(s) => (s.start > s.end).then_some(Break::Span),
+            };
+            found = found.or(hit);
+        });
+        found
+    }
+
+    /// True when a number of the command is negative zero.
+    fn has_negative_zero(&self) -> bool {
+        let mut found = false;
+        self.walk(&mut |item| {
+            if let Item::Num(x) = item {
+                found |= x == 0.0 && x.is_sign_negative();
+            }
+        });
+        found
+    }
+
+    /// Turns every negative zero of the command into positive zero.
+    pub(crate) fn normalise_zero(&mut self) {
+        self.numbers_mut(&mut |x| *x += 0.0);
     }
 }
 
-impl Constraints {
-    /// True when every number of every command is finite.
-    #[must_use]
-    pub fn is_finite(&self) -> bool {
-        self.cmds.iter().all(|c| c.cmd.is_finite())
-    }
+/// Which rule a command broke.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Break {
+    NotFinite,
+    Span,
+}
 
-    /// The bytes of the checkpoint section `constraints.bytes`: the postcard encoding.
+/// The first byte of `constraints.bytes`: the layout of the bytes that follow.
+pub const FORMAT: u8 = 1;
+
+impl Constraints {
+    /// The bytes of the checkpoint section `constraints.bytes`: the format byte
+    /// ([`FORMAT`]) and the postcard encoding.
     ///
     /// # Errors
     /// The postcard error, which cannot happen for these types.
     pub fn to_bytes(&self) -> Result<Vec<u8>, postcard::Error> {
-        postcard::to_stdvec(self)
+        let mut out = vec![FORMAT];
+        out.extend(postcard::to_stdvec(self)?);
+        Ok(out)
     }
 
-    /// Decodes [`Constraints::to_bytes`] output. The bytes must hold exactly one value
-    /// with finite numbers.
+    /// Decodes [`Constraints::to_bytes`] output. The bytes must be the canonical encoding
+    /// of one value: the format byte, then postcard bytes that encode the decoded value
+    /// again to the same bytes. Numbers must be finite and not negative zero, spans must
+    /// not end before they start, and file indices must name a listed file.
+    ///
+    /// Memory use is bounded by the input: a count read from the bytes does not size an
+    /// allocation. Decoded values can take about 24 times the input when it holds many
+    /// empty lists.
     ///
     /// # Errors
     /// A message saying what is wrong with the bytes.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
-        let (c, rest) = postcard::take_from_bytes::<Self>(bytes)
-            .map_err(|e| format!("does not decode: {e}"))?;
-        if !rest.is_empty() {
-            return Err("has bytes after the constraints".to_owned());
+        let Some((&format, body)) = bytes.split_first() else {
+            return Err("does not decode: it is empty".to_owned());
+        };
+        if format != FORMAT {
+            return Err(format!("has an unknown constraints format {format}"));
         }
-        if !c.is_finite() {
-            return Err("has a number that is not finite".to_owned());
+        let (c, _) =
+            postcard::take_from_bytes::<Self>(body).map_err(|e| format!("does not decode: {e}"))?;
+        let again = postcard::to_stdvec(&c).map_err(|e| format!("does not encode: {e}"))?;
+        if again != body {
+            return Err("is not in canonical form".to_owned());
         }
         let files = c.files.len();
         for (i, k) in c.cmds.iter().enumerate() {
             if usize::try_from(k.file).map_or(true, |f| f >= files) {
                 return Err(format!("command {i} names a file that does not exist"));
             }
+            if k.cmd.has_negative_zero() {
+                return Err(format!("command {i} has a negative zero"));
+            }
+            match k.cmd.broken_rule(k.at) {
+                Some(Break::NotFinite) => {
+                    return Err(format!("command {i} has a number that is not finite"));
+                }
+                Some(Break::Span) => {
+                    return Err(format!("command {i} has a span that ends before it starts"));
+                }
+                None => {}
+            }
         }
         Ok(c)
+    }
+}
+
+/// A rule a constraint command can break. The message names the rule.
+#[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
+pub enum ConstraintRule {
+    /// A number is NaN or infinite.
+    #[error("a number in {file} at bytes {} to {} is not finite", .at.start, .at.end)]
+    NotFinite {
+        /// The constraint file.
+        file: String,
+        /// The command.
+        at: SrcSpan,
+    },
+    /// A source span ends before it starts.
+    #[error("a span in {file} at bytes {} to {} ends before it starts", .at.start, .at.end)]
+    BadSpan {
+        /// The constraint file.
+        file: String,
+        /// The command.
+        at: SrcSpan,
+    },
+    /// The files or the commands outnumber what a 32-bit index can count.
+    #[error("there are more constraint files or commands than a 32-bit index can count")]
+    TooMany,
+}
+
+impl Break {
+    pub(crate) fn rule(self, file: String, at: SrcSpan) -> ConstraintRule {
+        match self {
+            Break::NotFinite => ConstraintRule::NotFinite { file, at },
+            Break::Span => ConstraintRule::BadSpan { file, at },
+        }
     }
 }
 
@@ -508,6 +750,7 @@ mod tests {
     use crate::checkpoint::{CheckpointHash, read_owned, write};
     use crate::db::Db;
     use crate::error::DbError;
+    use sc_api::diag::{Diagnostic, Location};
 
     fn at(start: u32, end: u32) -> SrcSpan {
         SrcSpan { start, end }
@@ -571,7 +814,7 @@ mod tests {
             Cmd::CreateGeneratedClock {
                 name: Some("div".into()),
                 source: vec![name("u/CK")],
-                master: Some("clk".into()),
+                master: Some(name("clk")),
                 divide_by: Some(2),
                 multiply_by: Some(3),
                 edges: Some(vec![1, 3, 5]),
@@ -647,7 +890,7 @@ mod tests {
             },
             Cmd::SetMulticyclePath {
                 multiplier: 3,
-                sh: SetupHold::Both,
+                sh: Some(SetupHold::Both),
                 rf: RiseFall::Rise,
                 reference: Some(StartEnd::Start),
                 path: path(),
@@ -747,7 +990,7 @@ mod tests {
             .collect()
     }
 
-    const GOLDEN_HEX: &str = "0105612e7364630200001e020103636c6b000000000000244000010103636c6b010200001f3c0b00020001010171010200";
+    const GOLDEN_HEX: &str = "010105612e7364630200001e020103636c6b000000000000244000010103636c6b010200001f3c0b00020001010171010200";
 
     #[test]
     fn constraints_append_files() {
@@ -794,6 +1037,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines, reason = "one command per number")]
     fn not_finite_rejected() {
         let nan = f64::NAN;
         let inf = f64::INFINITY;
@@ -887,8 +1131,21 @@ mod tests {
             let mut list = cmds(good);
             list.extend(cmds(vec![cmd.clone()]));
             let err = t.add_constraints("a.sdc", list).unwrap_err();
-            assert_eq!(err, DbError::NotFinite, "{cmd:?}");
-            assert_eq!(sc_api::diag::Diagnostic::from(err).code.as_str(), "DB0014");
+            let rule = ConstraintRule::NotFinite {
+                file: "a.sdc".to_owned(),
+                at: at(0, 5),
+            };
+            assert_eq!(err, DbError::BadConstraint(rule), "{cmd:?}");
+            let diag = Diagnostic::from(err);
+            assert_eq!(diag.code.as_str(), "DB0014");
+            assert_eq!(
+                diag.locations,
+                vec![Location::Span {
+                    file: "a.sdc".to_owned(),
+                    start: 0,
+                    end: 5
+                }]
+            );
             let _ = t.commit("none");
             assert_eq!(db.snapshot().design.constraints.files.len(), 0);
             assert_eq!(db.snapshot().design.constraints.cmds.len(), 0);
@@ -907,7 +1164,7 @@ mod tests {
         assert!(
             Constraints::from_bytes(&extra)
                 .unwrap_err()
-                .contains("after")
+                .contains("canonical form")
         );
         let mut c = good.clone();
         c.cmds[0].file = 1;
@@ -919,5 +1176,119 @@ mod tests {
         }
         let e = Constraints::from_bytes(&c.to_bytes().unwrap()).unwrap_err();
         assert!(e.contains("finite"), "{e}");
+    }
+
+    /// The `every_cmd` sample under one file.
+    fn every_sample() -> Constraints {
+        Constraints {
+            files: vec!["a.sdc".to_owned()],
+            cmds: every_cmd()
+                .into_iter()
+                .map(|cmd| Constraint {
+                    file: 0,
+                    at: at(0, 1),
+                    cmd,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn every_variant_golden_bytes() {
+        let bytes = every_sample().to_bytes().unwrap();
+        let hex = bytes.iter().fold(String::new(), |mut out, b| {
+            use std::fmt::Write;
+            let _ = write!(out, "{b:02x}");
+            out
+        });
+        assert_eq!(hex, EVERY_HEX);
+        assert_eq!(Constraints::from_bytes(&bytes).unwrap(), every_sample());
+    }
+
+    const EVERY_HEX: &str = "010105612e7364630e0000010003746f700000010101000000000000f03f026e73019a9999999999b93f02704601000000000000f03f046b4f686d01000000000000f03f015601000000000000f03f026d4101000000000000f03f026d57000001020103636c6b00000000000024400102000000000000000000000000000014400100000103636c6b0101010103636c6b0102030901000001030103646976010104752f434b0102010103636c6b01020102010301030103050101010103752f51010200000104000000000000d03f01010202010103636c6b01020100010104752f434b0101010103636c6b01020309000001059a9999999999b93f02010201010161010201010100040101620101010103636c6b010203090101017001020000010601016702020101016101020201016201020101630102010000010701000000000000f83f010103636c6b010201010201010006000101010103636c6b01020309000001087b14ae47e17a943f000201000301016e0101010103636c6b0102030900000109064255465f58310102747401015a0101410102019a9999999999b93f019a9999999999c93f010005000101010103636c6b010203090000010a333333333333d33f0001010102696e01020000010b0102010007000101010103636c6b010203090100010104752a2f440101010103636c6b01020309020101026e31010201000301026e320101010103636c6b010203090000010c030100010100010007000101010103636c6b010203090100010104752a2f440101010103636c6b01020309020101026e31010201000301026e320101010103636c6b010203090000010d0000000000001e4000010007000101010103636c6b010203090100010104752a2f440101010103636c6b01020309020101026e31010201000301026e320101010103636c6b01020309";
+
+    #[test]
+    fn non_canonical_bytes_rejected() {
+        // The file count 1 written as the two-byte varint 81 00.
+        let mut bytes = golden_sample().to_bytes().unwrap();
+        assert_eq!(bytes[1], 1);
+        bytes.splice(1..2, [0x81, 0x00]);
+        let e = Constraints::from_bytes(&bytes).unwrap_err();
+        assert!(e.contains("canonical form"), "{e}");
+    }
+
+    #[test]
+    fn unknown_format_rejected() {
+        let mut bytes = golden_sample().to_bytes().unwrap();
+        bytes[0] = 2;
+        let e = Constraints::from_bytes(&bytes).unwrap_err();
+        assert!(e.contains("unknown constraints format"), "{e}");
+    }
+
+    fn load_cmd(value: f64) -> Constraint {
+        Constraint {
+            file: 0,
+            at: at(0, 4),
+            cmd: Cmd::SetLoad {
+                value,
+                mm: MinMax::Both,
+                kind: LoadKind::Total,
+                objects: vec![],
+            },
+        }
+    }
+
+    #[test]
+    fn negative_zero_normalised_and_rejected() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        t.add_constraints("a.sdc", vec![load_cmd(-0.0)]).unwrap();
+        let _ = t.commit("z");
+        let c = db.snapshot().design.constraints.clone();
+        let Cmd::SetLoad { value, .. } = &c.cmds[0].cmd else {
+            panic!("{c:?}");
+        };
+        assert!(value.is_sign_positive() && *value == 0.0);
+        let mut bad = (*c).clone();
+        if let Cmd::SetLoad { value, .. } = &mut bad.cmds[0].cmd {
+            *value = -0.0;
+        }
+        let e = Constraints::from_bytes(&bad.to_bytes().unwrap()).unwrap_err();
+        assert!(e.contains("negative zero"), "{e}");
+    }
+
+    #[test]
+    fn spans_must_not_end_before_they_start() {
+        let backwards = at(5, 4);
+        let nested = Constraint {
+            file: 0,
+            at: at(0, 9),
+            cmd: Cmd::SetInputTransition {
+                value: 1.0,
+                rf: RiseFall::Both,
+                mm: MinMax::Both,
+                ports: vec![ObjSpec::Name {
+                    text: "p".into(),
+                    at: backwards,
+                }],
+            },
+        };
+        let mut outer = load_cmd(1.0);
+        outer.at = backwards;
+        for (c, name) in [(nested, "nested"), (outer, "outer")] {
+            let mut db = Db::new();
+            let mut t = db.begin();
+            let e = t.add_constraints("a.sdc", vec![c.clone()]).unwrap_err();
+            let DbError::BadConstraint(ConstraintRule::BadSpan { .. }) = &e else {
+                panic!("{name}: {e:?}");
+            };
+            assert_eq!(Diagnostic::from(e).code.as_str(), "DB0014");
+            let set = Constraints {
+                files: vec!["a.sdc".into()],
+                cmds: vec![c],
+            };
+            let e = Constraints::from_bytes(&set.to_bytes().unwrap()).unwrap_err();
+            assert!(e.contains("ends before it starts"), "{name}: {e}");
+        }
     }
 }
