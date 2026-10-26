@@ -733,6 +733,16 @@ impl<'a> Verifier<'a> {
     }
 
     fn hierarchy(&mut self) {
+        let (order, is_callee) = self.hierarchy_order();
+        let mut loops = Loops::new(self);
+        for m in order {
+            loops.module(self, m, is_callee[m as usize]);
+        }
+        self.found.extend(loops.found);
+    }
+
+    /// The hierarchy checks. Returns the modules, callees first, and which are instantiated.
+    fn hierarchy_order(&mut self) -> (Vec<u32>, Vec<bool>) {
         let ir = self.ir;
         let mods = ir.modules.alive.len() as usize;
         let mut edges: Vec<Vec<u32>> = vec![Vec::new(); mods];
@@ -790,11 +800,7 @@ impl<'a> Verifier<'a> {
                 }
             }
         }
-        let mut loops = Loops::new(self);
-        for m in order {
-            loops.module(self, m, is_callee[m as usize]);
-        }
-        self.found.append(&mut loops.found);
+        (order, is_callee)
     }
 }
 
@@ -812,8 +818,15 @@ struct Loops {
     summaries: Vec<Option<Summary>>,
     nodes_of: Vec<Vec<u32>>,
     color: Vec<u8>,
-    stamp: Vec<u32>,
-    generation: u32,
+    /// Per node: the visit number and the lowest reachable visit number of the summary pass,
+    /// and its component (`u32::MAX` while open). A node belongs to one module, so one
+    /// summary pass per module never needs a reset.
+    tindex: Vec<u32>,
+    tlow: Vec<u32>,
+    comp: Vec<u32>,
+    counter: u32,
+    /// Per node: the number of edges that read it in the summary pass.
+    readers: Vec<u32>,
     found: Vec<(Obj, u32, Diagnostic)>,
 }
 
@@ -831,8 +844,11 @@ impl Loops {
             summaries: vec![None; mods],
             nodes_of,
             color: vec![0; v.node_count() as usize],
-            stamp: vec![0; v.node_count() as usize],
-            generation: 0,
+            tindex: vec![0; v.node_count() as usize],
+            tlow: vec![0; v.node_count() as usize],
+            comp: vec![u32::MAX; v.node_count() as usize],
+            counter: 0,
+            readers: vec![0; v.node_count() as usize],
             found: Vec::new(),
         }
     }
@@ -944,29 +960,167 @@ impl Loops {
     }
 
     /// What each output port of `m` reads combinationally, as input port indices.
+    ///
+    /// Every node gets the set of input ports that it reads, as a bitset, and a node takes
+    /// the union of the sets of its dependencies. This is the standard dataflow equation of
+    /// a union problem; on an acyclic graph one visit in reverse topological order solves it
+    /// (Aho, Lam, Sethi and Ullman, "Compilers: Principles, Techniques, and Tools", 2nd ed.,
+    /// Pearson, 2006, chapter 9). A module with a loop through logic is not acyclic and is
+    /// still summarised, so the nodes are grouped into strongly connected components first
+    /// (R. Tarjan, "Depth-First Search and Linear Graph Algorithms", SIAM J. Comput. 1(2),
+    /// 1972). Tarjan's algorithm finishes a component after every component it reads, so
+    /// that order is the reverse topological order of the condensation, and all nodes of one
+    /// component share one set.
+    ///
+    /// Two passes. The first finds the components and counts, per node, the edges that read
+    /// it. The second takes the components in order, forms each set from the sets it reads
+    /// and drops a set after its last reading edge, so only the sets that are still to be
+    /// read are alive. The cost is a visit per node and edge plus a union of `ins / 64`
+    /// words per edge between components.
     fn summarize(&mut self, v: &Verifier<'_>, m: u32) {
-        let ir = v.ir;
-        let mut summary: Summary = Vec::new();
-        let mut todo = Vec::new();
+        let words = (v.ins[m as usize] as usize).div_ceil(64);
+        let mut roots: Vec<Option<u32>> = Vec::new();
         for &p in &v.outs[m as usize] {
-            self.generation += 1;
-            let mut reads = BTreeSet::new();
-            Self::dep(v, m, *ir.ports.driver.get(p), &mut todo);
-            while let Some(n) = todo.pop() {
-                if self.stamp[n as usize] == self.generation {
-                    continue;
-                }
-                self.stamp[n as usize] = self.generation;
-                if *ir.nodes.kind.get(n) == NodeKind::Input {
-                    let port = ir.nodes.fanin.get(n)[0];
-                    if port < ir.ports.dir.len() && *ir.ports.dir.get(port) == BitPortDir::In {
-                        reads.insert(v.in_index[port as usize]);
+            let mut d = Vec::new();
+            Self::dep(v, m, *v.ir.ports.driver.get(p), &mut d);
+            roots.push(d.first().copied());
+        }
+        // The nodes grouped by component, in component order, and where each group starts.
+        let mut grouped: Vec<u32> = Vec::new();
+        let mut starts: Vec<usize> = Vec::new();
+        for &root in roots.iter().flatten() {
+            self.readers[root as usize] += 1;
+            self.components(v, root, &mut grouped, &mut starts);
+        }
+        starts.push(grouped.len());
+        // Per component: the edges that still read its set, and its set while it is needed.
+        let mut left = vec![0u32; starts.len() - 1];
+        let mut sets: Vec<Vec<u64>> = vec![Vec::new(); starts.len() - 1];
+        let mut pool: Vec<Vec<u64>> = Vec::new();
+        let mut reads = Vec::new();
+        for c in 0..left.len() {
+            let members = &grouped[starts[c]..starts[c + 1]];
+            left[c] = members.iter().map(|&x| self.readers[x as usize]).sum();
+            let mut set = pool.pop().unwrap_or_default();
+            set.clear();
+            set.resize(words, 0);
+            for &x in members {
+                if *v.ir.nodes.kind.get(x) == NodeKind::Input {
+                    let port = v.ir.nodes.fanin.get(x)[0];
+                    if port < v.ir.ports.dir.len() && *v.ir.ports.dir.get(port) == BitPortDir::In {
+                        let i = v.in_index[port as usize] as usize;
+                        set[i / 64] |= 1 << (i % 64);
                     }
                 }
-                self.deps(v, n, &mut todo);
+                reads.clear();
+                self.deps(v, x, &mut reads);
+                for &d in &reads {
+                    let from = self.comp[d as usize] as usize;
+                    if from != c {
+                        for (w, &bits) in set.iter_mut().zip(&sets[from]) {
+                            *w |= bits;
+                        }
+                    }
+                    left[from] -= 1;
+                    if left[from] == 0 && from != c {
+                        pool.push(std::mem::take(&mut sets[from]));
+                    }
+                }
             }
-            summary.push(reads.into_iter().collect());
+            sets[c] = set;
+        }
+        let mut summary = Vec::new();
+        for root in &roots {
+            let mut ports = Vec::new();
+            if let Some(n) = root {
+                let c = self.comp[*n as usize] as usize;
+                for (w, &bits) in (0u32..).zip(&sets[c]) {
+                    let mut bits = bits;
+                    while bits != 0 {
+                        ports.push(w * 64 + bits.trailing_zeros());
+                        bits &= bits - 1;
+                    }
+                }
+                left[c] -= 1;
+                if left[c] == 0 {
+                    sets[c] = Vec::new();
+                }
+            }
+            summary.push(ports);
         }
         self.summaries[m as usize] = Some(summary);
     }
+
+    /// The strongly connected components reachable from `root` that are not yet numbered, by Tarjan's
+    /// algorithm with an explicit stack. Appends their nodes to `grouped` and the start of
+    /// each component to `starts`, and counts the reading edges in `readers`.
+    fn components(
+        &mut self,
+        v: &Verifier<'_>,
+        root: u32,
+        grouped: &mut Vec<u32>,
+        starts: &mut Vec<usize>,
+    ) {
+        if self.tindex[root as usize] != 0 {
+            return;
+        }
+        let mut counter = self.counter;
+        // The nodes that are not yet in a component, in visiting order.
+        let mut open: Vec<u32> = Vec::new();
+        let mut arena: Vec<u32> = Vec::new();
+        counter += 1;
+        self.tindex[root as usize] = counter;
+        self.tlow[root as usize] = counter;
+        open.push(root);
+        self.deps(v, root, &mut arena);
+        // A frame: the node, the start and end of its slice, and the next to visit.
+        let mut stack = vec![(root, 0usize, arena.len(), 0usize)];
+        while let Some(top) = stack.last_mut() {
+            let at = top.1 + top.3;
+            if at < top.2 {
+                top.3 += 1;
+                let (n, d) = (top.0, arena[at]);
+                self.readers[d as usize] += 1;
+                if self.tindex[d as usize] == 0 {
+                    counter += 1;
+                    self.tindex[d as usize] = counter;
+                    self.tlow[d as usize] = counter;
+                    open.push(d);
+                    let lo = arena.len();
+                    self.deps(v, d, &mut arena);
+                    stack.push((d, lo, arena.len(), 0));
+                } else if self.comp[d as usize] == u32::MAX {
+                    // On the open stack: part of the component of `n` or below it.
+                    let low = self.tlow[n as usize].min(self.tindex[d as usize]);
+                    self.tlow[n as usize] = low;
+                }
+                continue;
+            }
+            let (n, lo) = (top.0, top.1);
+            arena.truncate(lo);
+            stack.pop();
+            if let Some(parent) = stack.last() {
+                let low = self.tlow[parent.0 as usize].min(self.tlow[n as usize]);
+                self.tlow[parent.0 as usize] = low;
+            }
+            if self.tlow[n as usize] != self.tindex[n as usize] {
+                continue;
+            }
+            // `n` closes a component. Everything it reads is in a finished component.
+            let id = u32::try_from(starts.len()).unwrap_or(u32::MAX);
+            starts.push(grouped.len());
+            while let Some(x) = open.pop() {
+                self.comp[x as usize] = id;
+                grouped.push(x);
+                if x == n {
+                    break;
+                }
+            }
+        }
+        self.counter = counter;
+    }
 }
+
+#[cfg(test)]
+#[path = "verify_summary_tests.rs"]
+mod summary_tests;
