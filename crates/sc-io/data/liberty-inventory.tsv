@@ -1,8 +1,8 @@
-# Liberty inventory: the constructs of the Liberty User Guides and Reference Manual Suite 2020.09, one per line, tab separated.
+# Liberty inventory: the constructs of the Liberty User Guides and Reference Manual Suite 2020.09 and of the CCS characterization guides, one per line, tab separated.
 # name: group, attribute or define name; a name ending in * is a prefix.
 # context: the enclosing group in the names of the construct table (sc_io::liberty::CONSTRUCTS). The groups cell_rise, cell_fall, rise_transition, fall_transition, rise_constraint and fall_constraint share the context `table` for their index_N and values attributes.
-# version: 2020.09, or `extra` for a row the table keeps on purpose.
-# reference: RM = Reference Manual R-2020.09, UG1 = User Guide Volume 1 R-2020.09, then `p` and the printed page number (from the page footer), and the section heading.
+# version: 2020.09 (the suite: Reference Manual and User Guide Volume 1), CCST-3.4, CCSN-1.4 or CCSP-5.0 (the CCS guides), or `extra` for a row the table keeps on purpose.
+# reference: RM = Reference Manual R-2020.09, UG1 = User Guide Volume 1 R-2020.09, CCST = CCS Timing Library Characterization Guidelines 3.4, CCSN = CCS noise Characterization Guideline 1.4, CCSP = CCS Power Library Characterization Guideline 5.0; then `p` and the printed page number (from the page footer), and the section heading. A row can cite several places, separated by `; `.
 # note: a note that starts with `context` is counted as a context not shown in the reference. `context not in reference` means the reference does not show the construct in that group.
 name	context	version	reference	note
 bus_naming_style	library	2020.09	RM p21, bus_naming_style Simple Attribute	
@@ -734,12 +734,12 @@ edge_type	tlatch	2020.09	RM p373, Simple Attributes
 tdisable	tlatch	2020.09	RM p373, Simple Attributes	
 sdf	mode_value	2020.09	UG1 p69, mode_value Group	
 steady_state_resistance	pin	2020.09	UG1 p84, steady_state_resistance Attributes	
-min_transition	pin	2020.09	UG1 p85, Describing Design Rule Checks (pin group attribute); UG1 p90, min_transition Attribute	
-input_signal_level_low	pin	2020.09	UG1 p373, input_signal_level_low and input_signal_level_high Attributes (pin level)	
-input_signal_level_high	pin	2020.09	UG1 p373, input_signal_level_low and input_signal_level_high Attributes (pin level)	
-ground_input_voltage_range	cell	2020.09	UG1 p418, ground_input_voltage_range Attribute (cell level)	
-ground_output_voltage_range	cell	2020.09	UG1 p418, ground_output_voltage_range Attribute (cell level)	
-is_differential_level_shifter	cell	2020.09	UG1 p422, is_differential_level_shifter Attribute (cell level)	
+min_transition	pin	2020.09	UG1 p85, Describing Design Rule Checks; UG1 p90, min_transition Attribute	
+input_signal_level_low	pin	2020.09	UG1 p373, input_signal_level_low and input_signal_level_high Attributes	
+input_signal_level_high	pin	2020.09	UG1 p373, input_signal_level_low and input_signal_level_high Attributes	
+ground_input_voltage_range	cell	2020.09	UG1 p418, ground_input_voltage_range Attribute	
+ground_output_voltage_range	cell	2020.09	UG1 p418, ground_output_voltage_range Attribute	
+is_differential_level_shifter	cell	2020.09	UG1 p422, is_differential_level_shifter Attribute	
 related_switch_pin	dc_current	2020.09	UG1 p471, related_switch_pin Attribute	
 related_internal_pg_pin	dc_current	2020.09	UG1 p471, related_internal_pg_pin Attribute	
 timing_based_variation	timing	2020.09	UG1 p569, timing_based_variation Group	
@@ -748,7 +748,7 @@ nominal_va_values	timing_based_variation	2020.09	UG1 p570, nominal_va_values Att
 va_compact_ccs_rise	timing_based_variation	2020.09	UG1 p570, va_compact_ccs_rise and va_compact_ccs_fall Groups	
 va_compact_ccs_fall	timing_based_variation	2020.09	UG1 p570, va_compact_ccs_rise and va_compact_ccs_fall Groups	
 va_values	va_compact_ccs_rise	2020.09	UG1 p570, va_values Attribute	
-pin_based_variation	pin	2020.09	UG1 p571, timing_based_variation and pin_based_variation Groups (pin group only)	
+pin_based_variation	pin	2020.09	UG1 p571, timing_based_variation and pin_based_variation Groups	
 va_rise_constraint	timing_based_variation	2020.09	UG1 p576, va_rise_constraint and va_fall_constraint Groups	
 va_fall_constraint	timing_based_variation	2020.09	UG1 p576, va_rise_constraint and va_fall_constraint Groups	
 iv_lut_template	library	2020.09	UG1 p607, iv_lut_template Group	
@@ -831,8 +831,8 @@ table	statetable	2020.09	RM p217, statetable Group
 ocv_table_template	library	2020.09	UG1 p697, ocv_table_template Group	
 variable_1	ocv_table_template	2020.09	UG1 p697, ocv_table_template Group	
 variable_2	ocv_table_template	2020.09	UG1 p697, ocv_table_template Group	
-index_1	ocv_table_template	2020.09	UG1 p697, ocv_table_template Group	
-index_2	ocv_table_template	2020.09	UG1 p697, ocv_table_template Group	
+index_1	ocv_table_template	2020.09	UG1 p696, Advanced OCV Modeling	
+index_2	ocv_table_template	2020.09	UG1 p696, Advanced OCV Modeling	
 ocv_derate	library	2020.09	UG1 p697, ocv_derate Group	
 ocv_derate	cell	2020.09	UG1 p699, ocv_derate_group Attribute	
 rf_type	ocv_derate_factors	2020.09	UG1 p695, Advanced OCV Modeling	
@@ -857,110 +857,110 @@ index_1	cell_degradation	2020.09	RM p347, cell_degradation Group
 index_2	cell_degradation	2020.09	RM p349, cell_rise Group (attribute list inferred from sibling table groups cell_rise/cell_fall)	context not in reference
 index_3	cell_degradation	2020.09	RM p349, cell_rise Group (attribute list inferred from sibling table groups cell_rise/cell_fall)	context not in reference
 values	cell_degradation	2020.09	RM p347, cell_degradation Group	
-index_1	ocv_sigma_cell_fall	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-index_2	ocv_sigma_cell_fall	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-index_3	ocv_sigma_cell_fall	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-values	ocv_sigma_cell_fall	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-index_1	ocv_sigma_cell_rise	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-index_2	ocv_sigma_cell_rise	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-index_3	ocv_sigma_cell_rise	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-values	ocv_sigma_cell_rise	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-index_1	ocv_sigma_fall_constraint	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-index_2	ocv_sigma_fall_constraint	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-index_3	ocv_sigma_fall_constraint	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-values	ocv_sigma_fall_constraint	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-index_1	ocv_sigma_fall_transition	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-index_2	ocv_sigma_fall_transition	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-index_3	ocv_sigma_fall_transition	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-values	ocv_sigma_fall_transition	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-index_1	ocv_sigma_rise_constraint	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-index_2	ocv_sigma_rise_constraint	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-index_3	ocv_sigma_rise_constraint	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-values	ocv_sigma_rise_constraint	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-index_1	ocv_sigma_rise_transition	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-index_2	ocv_sigma_rise_transition	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-index_3	ocv_sigma_rise_transition	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-values	ocv_sigma_rise_transition	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
-index_1	ocv_sigma_retaining_fall	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_sigma_retaining_fall	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_sigma_retaining_fall	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_sigma_retaining_fall	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_sigma_retaining_rise	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_sigma_retaining_rise	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_sigma_retaining_rise	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_sigma_retaining_rise	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_sigma_retain_fall_slew	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_sigma_retain_fall_slew	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_sigma_retain_fall_slew	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_sigma_retain_fall_slew	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_sigma_retain_rise_slew	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_sigma_retain_rise_slew	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_sigma_retain_rise_slew	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_sigma_retain_rise_slew	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_mean_shift_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_mean_shift_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_mean_shift_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_mean_shift_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_mean_shift_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_mean_shift_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_mean_shift_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_mean_shift_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_mean_shift_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_mean_shift_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_mean_shift_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_mean_shift_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_mean_shift_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_mean_shift_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_mean_shift_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_mean_shift_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_mean_shift_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_mean_shift_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_mean_shift_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_mean_shift_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_mean_shift_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_mean_shift_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_mean_shift_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_mean_shift_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_mean_shift_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_mean_shift_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_mean_shift_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_mean_shift_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_mean_shift_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_mean_shift_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_mean_shift_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_mean_shift_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_mean_shift_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_mean_shift_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_mean_shift_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_mean_shift_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_mean_shift_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_mean_shift_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_mean_shift_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_mean_shift_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_skewness_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_skewness_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_skewness_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_skewness_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_skewness_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_skewness_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_skewness_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_skewness_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_skewness_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_skewness_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_skewness_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_skewness_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_skewness_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_skewness_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_skewness_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_skewness_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_skewness_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_skewness_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_skewness_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_skewness_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_skewness_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_skewness_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_skewness_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_skewness_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_sigma_cell_fall	2020.09	UG1 p705, LVF Models For Cell Delay, Transition, and Constraint	
+index_2	ocv_sigma_cell_fall	2020.09	UG1 p705, LVF Models For Cell Delay, Transition, and Constraint	
+index_3	ocv_sigma_cell_fall	2020.09	UG1 p705, LVF Models For Cell Delay, Transition, and Constraint	
+values	ocv_sigma_cell_fall	2020.09	UG1 p707, LVF Models For Cell Delay, Transition, and Constraint	
+index_1	ocv_sigma_cell_rise	2020.09	UG1 p705, LVF Models For Cell Delay, Transition, and Constraint	
+index_2	ocv_sigma_cell_rise	2020.09	UG1 p705, LVF Models For Cell Delay, Transition, and Constraint	
+index_3	ocv_sigma_cell_rise	2020.09	UG1 p705, LVF Models For Cell Delay, Transition, and Constraint	
+values	ocv_sigma_cell_rise	2020.09	UG1 p707, LVF Models For Cell Delay, Transition, and Constraint	
+index_1	ocv_sigma_fall_constraint	2020.09	UG1 p705, LVF Models For Cell Delay, Transition, and Constraint	
+index_2	ocv_sigma_fall_constraint	2020.09	UG1 p705, LVF Models For Cell Delay, Transition, and Constraint	
+index_3	ocv_sigma_fall_constraint	2020.09	UG1 p705, LVF Models For Cell Delay, Transition, and Constraint	
+values	ocv_sigma_fall_constraint	2020.09	UG1 p707, LVF Models For Cell Delay, Transition, and Constraint	
+index_1	ocv_sigma_fall_transition	2020.09	UG1 p705, LVF Models For Cell Delay, Transition, and Constraint	
+index_2	ocv_sigma_fall_transition	2020.09	UG1 p705, LVF Models For Cell Delay, Transition, and Constraint	
+index_3	ocv_sigma_fall_transition	2020.09	UG1 p705, LVF Models For Cell Delay, Transition, and Constraint	
+values	ocv_sigma_fall_transition	2020.09	UG1 p707, LVF Models For Cell Delay, Transition, and Constraint	
+index_1	ocv_sigma_rise_constraint	2020.09	UG1 p705, LVF Models For Cell Delay, Transition, and Constraint	
+index_2	ocv_sigma_rise_constraint	2020.09	UG1 p705, LVF Models For Cell Delay, Transition, and Constraint	
+index_3	ocv_sigma_rise_constraint	2020.09	UG1 p705, LVF Models For Cell Delay, Transition, and Constraint	
+values	ocv_sigma_rise_constraint	2020.09	UG1 p707, LVF Models For Cell Delay, Transition, and Constraint	
+index_1	ocv_sigma_rise_transition	2020.09	UG1 p705, LVF Models For Cell Delay, Transition, and Constraint	
+index_2	ocv_sigma_rise_transition	2020.09	UG1 p705, LVF Models For Cell Delay, Transition, and Constraint	
+index_3	ocv_sigma_rise_transition	2020.09	UG1 p705, LVF Models For Cell Delay, Transition, and Constraint	
+values	ocv_sigma_rise_transition	2020.09	UG1 p707, LVF Models For Cell Delay, Transition, and Constraint	
+index_1	ocv_sigma_retaining_fall	2020.09	UG1 p715, lu_table_template Group	
+index_2	ocv_sigma_retaining_fall	2020.09	UG1 p715, lu_table_template Group	
+index_3	ocv_sigma_retaining_fall	2020.09	UG1 p715, lu_table_template Group	
+values	ocv_sigma_retaining_fall	2020.09	UG1 p715, lu_table_template Group	
+index_1	ocv_sigma_retaining_rise	2020.09	UG1 p715, lu_table_template Group	
+index_2	ocv_sigma_retaining_rise	2020.09	UG1 p715, lu_table_template Group	
+index_3	ocv_sigma_retaining_rise	2020.09	UG1 p715, lu_table_template Group	
+values	ocv_sigma_retaining_rise	2020.09	UG1 p715, lu_table_template Group	
+index_1	ocv_sigma_retain_fall_slew	2020.09	UG1 p715, lu_table_template Group	
+index_2	ocv_sigma_retain_fall_slew	2020.09	UG1 p715, lu_table_template Group	
+index_3	ocv_sigma_retain_fall_slew	2020.09	UG1 p715, lu_table_template Group	
+values	ocv_sigma_retain_fall_slew	2020.09	UG1 p715, lu_table_template Group	
+index_1	ocv_sigma_retain_rise_slew	2020.09	UG1 p715, lu_table_template Group	
+index_2	ocv_sigma_retain_rise_slew	2020.09	UG1 p715, lu_table_template Group	
+index_3	ocv_sigma_retain_rise_slew	2020.09	UG1 p715, lu_table_template Group	
+values	ocv_sigma_retain_rise_slew	2020.09	UG1 p715, lu_table_template Group	
+index_1	ocv_mean_shift_cell_rise	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_mean_shift_cell_rise	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_mean_shift_cell_rise	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_mean_shift_cell_rise	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_mean_shift_cell_fall	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_mean_shift_cell_fall	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_mean_shift_cell_fall	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_mean_shift_cell_fall	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_mean_shift_rise_transition	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_mean_shift_rise_transition	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_mean_shift_rise_transition	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_mean_shift_rise_transition	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_mean_shift_fall_transition	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_mean_shift_fall_transition	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_mean_shift_fall_transition	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_mean_shift_fall_transition	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_mean_shift_rise_constraint	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_mean_shift_rise_constraint	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_mean_shift_rise_constraint	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_mean_shift_rise_constraint	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_mean_shift_fall_constraint	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_mean_shift_fall_constraint	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_mean_shift_fall_constraint	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_mean_shift_fall_constraint	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_mean_shift_retaining_rise	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_mean_shift_retaining_rise	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_mean_shift_retaining_rise	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_mean_shift_retaining_rise	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_mean_shift_retaining_fall	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_mean_shift_retaining_fall	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_mean_shift_retaining_fall	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_mean_shift_retaining_fall	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_mean_shift_retain_rise_slew	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_mean_shift_retain_rise_slew	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_mean_shift_retain_rise_slew	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_mean_shift_retain_rise_slew	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_mean_shift_retain_fall_slew	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_mean_shift_retain_fall_slew	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_mean_shift_retain_fall_slew	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_mean_shift_retain_fall_slew	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_skewness_cell_rise	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_skewness_cell_rise	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_skewness_cell_rise	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_skewness_cell_rise	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_skewness_cell_fall	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_skewness_cell_fall	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_skewness_cell_fall	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_skewness_cell_fall	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_skewness_rise_transition	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_skewness_rise_transition	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_skewness_rise_transition	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_skewness_rise_transition	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_skewness_fall_transition	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_skewness_fall_transition	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_skewness_fall_transition	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_skewness_fall_transition	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_skewness_rise_constraint	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_skewness_rise_constraint	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_skewness_rise_constraint	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_skewness_rise_constraint	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_skewness_fall_constraint	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_skewness_fall_constraint	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_skewness_fall_constraint	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_skewness_fall_constraint	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
 rise_transition	timing	2020.09	RM p371, rise_transition Group	
 rise_constraint	timing	2020.09	RM p369, rise_constraint Group	
 output_current_rise	timing	2020.09	RM p365, output_current_rise Group	
@@ -986,14 +986,14 @@ receiver_capacitance1_rise	timing	2020.09	RM p366, receiver_capacitance1_rise Gr
 receiver_capacitance2_fall	timing	2020.09	RM p366, receiver_capacitance2_fall Group (timing level)	
 receiver_capacitance2_rise	timing	2020.09	RM p366, receiver_capacitance2_rise Group (timing level)	
 va_values	va_compact_ccs_fall	2020.09	UG1 p570, va_values Attribute	
-va_parameters	library	2020.09	UG1 p569, va_parameters Attribute (library level)	
+va_parameters	library	2020.09	UG1 p569, timing_based_variation Group	
 function	test_cell.pin	2020.09	RM p220, function Attribute	
 signal_type	test_cell.pin	2020.09	RM p220, signal_type Attribute	
 test_output_only	test_cell.pin	2020.09	RM p222, test_output_only Attribute	
 variable_1	critical_area_lut_template	2020.09	RM p25, critical_area_lut_template Group	
 index_1	critical_area_lut_template	2020.09	RM p25, critical_area_lut_template Group	
-ground_input_voltage_range	pin	2020.09	UG1 p419, ground_input_voltage_range Attribute (pin level)	
-ground_output_voltage_range	pin	2020.09	UG1 p419, ground_output_voltage_range Attribute (pin level)	
+ground_input_voltage_range	pin	2020.09	UG1 p419, ground_input_voltage_range Attribute	
+ground_output_voltage_range	pin	2020.09	UG1 p419, ground_output_voltage_range Attribute	
 va_values	va_rise_constraint	2020.09	UG1 p577, va_values Attribute	
 va_values	va_fall_constraint	2020.09	UG1 p577, va_values Attribute	
 va_values	va_receiver_capacitance1_rise	2020.09	UG1 p572, va_values Attribute	
@@ -1054,62 +1054,62 @@ ocv_skewness_retaining_rise	timing	2020.09	RM p363, ocv_skewness_* Groups
 ocv_skewness_retaining_fall	timing	2020.09	RM p363, ocv_skewness_* Groups	
 ocv_skewness_retain_rise_slew	timing	2020.09	RM p363, ocv_skewness_* Groups	
 ocv_skewness_retain_fall_slew	timing	2020.09	RM p363, ocv_skewness_* Groups	
-index_1	ocv_std_dev_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_std_dev_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_std_dev_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_std_dev_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_std_dev_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_std_dev_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_std_dev_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_std_dev_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_std_dev_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_std_dev_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_std_dev_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_std_dev_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_std_dev_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_std_dev_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_std_dev_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_std_dev_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_std_dev_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_std_dev_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_std_dev_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_std_dev_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_std_dev_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_std_dev_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_std_dev_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_std_dev_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_std_dev_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_std_dev_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_std_dev_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_std_dev_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_std_dev_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_std_dev_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_std_dev_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_std_dev_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_std_dev_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_std_dev_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_std_dev_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_std_dev_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_std_dev_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_std_dev_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_std_dev_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_std_dev_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_skewness_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_skewness_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_skewness_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_skewness_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_skewness_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_skewness_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_skewness_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_skewness_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_skewness_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_skewness_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_skewness_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_skewness_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_skewness_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_skewness_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_skewness_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_skewness_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_std_dev_cell_rise	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_std_dev_cell_rise	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_std_dev_cell_rise	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_std_dev_cell_rise	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_std_dev_cell_fall	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_std_dev_cell_fall	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_std_dev_cell_fall	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_std_dev_cell_fall	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_std_dev_rise_transition	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_std_dev_rise_transition	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_std_dev_rise_transition	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_std_dev_rise_transition	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_std_dev_fall_transition	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_std_dev_fall_transition	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_std_dev_fall_transition	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_std_dev_fall_transition	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_std_dev_rise_constraint	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_std_dev_rise_constraint	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_std_dev_rise_constraint	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_std_dev_rise_constraint	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_std_dev_fall_constraint	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_std_dev_fall_constraint	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_std_dev_fall_constraint	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_std_dev_fall_constraint	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_std_dev_retaining_rise	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_std_dev_retaining_rise	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_std_dev_retaining_rise	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_std_dev_retaining_rise	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_std_dev_retaining_fall	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_std_dev_retaining_fall	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_std_dev_retaining_fall	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_std_dev_retaining_fall	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_std_dev_retain_rise_slew	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_std_dev_retain_rise_slew	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_std_dev_retain_rise_slew	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_std_dev_retain_rise_slew	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_std_dev_retain_fall_slew	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_std_dev_retain_fall_slew	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_std_dev_retain_fall_slew	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_std_dev_retain_fall_slew	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_skewness_retaining_rise	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_skewness_retaining_rise	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_skewness_retaining_rise	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_skewness_retaining_rise	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_skewness_retaining_fall	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_skewness_retaining_fall	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_skewness_retaining_fall	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_skewness_retaining_fall	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_skewness_retain_rise_slew	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_skewness_retain_rise_slew	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_skewness_retain_rise_slew	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_skewness_retain_rise_slew	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_1	ocv_skewness_retain_fall_slew	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_2	ocv_skewness_retain_fall_slew	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+index_3	ocv_skewness_retain_fall_slew	2020.09	UG1 p722, LVF Moment-Based Models For Ultra-Low Voltage Designs	
+values	ocv_skewness_retain_fall_slew	2020.09	UG1 p723, LVF Moment-Based Models For Ultra-Low Voltage Designs	
 base_curves_group	compact_ccs_rise	2020.09	RM p353, base_curves_group Simple Attribute	
 values	compact_ccs_rise	2020.09	RM p353, values Complex Attribute	
 base_curves_group	compact_ccs_fall	2020.09	RM p353, base_curves_group Simple Attribute	
@@ -1142,16 +1142,394 @@ variables	poly_template	2020.09	UG1 p609, poly_template Group
 variable_*	poly_template	2020.09	UG1 p609, poly_template Group	
 mapping	poly_template	2020.09	UG1 p609, poly_template Group	
 domain	poly_template	2020.09	UG1 p609, poly_template Group	
-variable_1	noise_lut_template	2020.09	UG1 p613, noise_lut_template Group	
-variable_2	noise_lut_template	2020.09	UG1 p613, noise_lut_template Group	
+variable_1	noise_lut_template	2020.09	UG1 p614, Representing Noise Immunity Information	
+variable_2	noise_lut_template	2020.09	UG1 p614, Representing Noise Immunity Information	
 index_1	noise_lut_template	2020.09	UG1 p613, noise_lut_template Group	
-index_2	noise_lut_template	2020.09	UG1 p613, noise_lut_template Group	
-variable_1	propagation_lut_template	2020.09	UG1 p621, propagation_lut_template Group	
-variable_2	propagation_lut_template	2020.09	UG1 p621, propagation_lut_template Group	
-variable_3	propagation_lut_template	2020.09	UG1 p621, propagation_lut_template Group	
-index_1	propagation_lut_template	2020.09	UG1 p621, propagation_lut_template Group	
-index_2	propagation_lut_template	2020.09	UG1 p621, propagation_lut_template Group	
-index_3	propagation_lut_template	2020.09	UG1 p621, propagation_lut_template Group	
-char_when	timing	2020.09	UG1 p247, Describing State-Dependent Delays	
-char_when_rise	timing	2020.09	UG1 p247, Describing State-Dependent Delays	
-char_when_fall	timing	2020.09	UG1 p247, Describing State-Dependent Delays	
+index_2	noise_lut_template	2020.09	UG1 p614, Representing Noise Immunity Information	
+variable_1	propagation_lut_template	2020.09	UG1 p622, Representing Propagated Noise Information	
+variable_2	propagation_lut_template	2020.09	UG1 p622, Representing Propagated Noise Information	
+variable_3	propagation_lut_template	2020.09	UG1 p622, Representing Propagated Noise Information	
+index_1	propagation_lut_template	2020.09	UG1 p622, Representing Propagated Noise Information	
+index_2	propagation_lut_template	2020.09	UG1 p622, Representing Propagated Noise Information	
+index_3	propagation_lut_template	2020.09	UG1 p622, Representing Propagated Noise Information	
+char_when	timing	2020.09	UG1 p248, Describing State-Dependent Delays	
+char_when_rise	timing	2020.09	UG1 p248, Describing State-Dependent Delays	
+char_when_fall	timing	2020.09	UG1 p248, Describing State-Dependent Delays	
+routing_layers	library	2020.09	UG1 p27, General Syntax	
+piece_type	library	2020.09	UG1 p27, General Syntax	
+piece_define	library	2020.09	UG1 p27, General Syntax	
+timing_range	library	2020.09	UG1 p28, Statements	
+power_supply	library	2020.09	UG1 p51, Defining Power Supply Cells	
+default_power_rail	power_supply	2020.09	UG1 p52, power_supply group	
+power_rail	power_supply	2020.09	UG1 p52, power_supply group	
+power_rail	operating_conditions	2020.09	UG1 p361, Power and Ground (PG) Pins	
+k_process_nochange_rise	library	2020.09	UG1 p264, Setting No-Change Timing Constraints	
+k_process_nochange_fall	library	2020.09	UG1 p264, Setting No-Change Timing Constraints	
+k_volt_nochange_rise	library	2020.09	UG1 p264, Setting No-Change Timing Constraints	
+k_volt_nochange_fall	library	2020.09	UG1 p264, Setting No-Change Timing Constraints	
+k_temp_nochange_rise	library	2020.09	UG1 p264, Setting No-Change Timing Constraints	
+k_temp_nochange_fall	library	2020.09	UG1 p264, Setting No-Change Timing Constraints	
+scaled_cell	library	2020.09	UG1 p28, Statements	
+include_file	cell	2020.09	UG1 p31, Reducing Library File Size	
+interconnect_delay	wire_load	2020.09	UG1 p53, Defining Wire Load Groups	
+values	interconnect_delay	2020.09	UG1 p52, wire_load Group	
+vhdl_name	cell	2020.09	UG1 p82, Defining pin Groups	
+is_decap_cell	cell	2020.09	UG1 p112, Defining Decoupling Capacitor Cells, Filler Cells, and Tap Cells	
+is_filler_cell	cell	2020.09	UG1 p112, Defining Decoupling Capacitor Cells, Filler Cells, and Tap Cells	
+is_tap_cell	cell	2020.09	UG1 p112, Defining Decoupling Capacitor Cells, Filler Cells, and Tap Cells	
+short	cell	2020.09	UG1 p407, Feedthrough Signal Pin Modeling	
+bond_pads	cell	2020.09	UG1 p743, Input Pads	
+driver_sites	cell	2020.09	UG1 p743, Input Pads	
+rail_connection	cell	2020.09	UG1 p361, Power and Ground (PG) Pins	
+dc_current	cell	2020.09	UG1 p475, Switch Cell Modeling	
+related_pg_pin	dc_current	2020.09	UG1 p469, Switch Cell Modeling	
+values	dc_current	2020.09	UG1 p469, Switch Cell Modeling	
+power_down_function	ff	2020.09	UG1 p487, Retention Cell Modeling	
+power_down_function	latch	2020.09	UG1 p487, Retention Cell Modeling	
+power_down_function	ff_bank	2020.09	UG1 p487, Retention Cell Modeling	
+power_down_function	latch_bank	2020.09	UG1 p487, Retention Cell Modeling	
+power_down_function	statetable	2020.09	UG1 p487, Retention Cell Modeling	
+std_cell_main_rail	pg_pin	2020.09	UG1 p416, Basic Level-Shifter Syntax	
+permit_power_down	pg_pin	2020.09	UG1 p441, Level-Shifter Cells in a Multivoltage Design	
+switch_function	pg_pin	2020.09	UG1 p469, Switch Cell Modeling	
+pg_function	pg_pin	2020.09	UG1 p469, Switch Cell Modeling	
+reference_input	pin	2020.09	UG1 p485, Retention Cell Modeling Syntax	
+illegal_clamp_function	pin	2020.09	UG1 p443, Level-Shifter Cells in a Multivoltage Design	
+bus_type	pin	2020.09	UG1 p516, Macro Cell Modeling	
+input_voltage_range	pin	2020.09	UG1 p410, Overdrive and Underdrive Voltage Modeling	
+output_voltage_range	pin	2020.09	UG1 p410, Overdrive and Underdrive Voltage Modeling	
+output_signal_voltage_low	pin	2020.09	UG1 p369, Power and Ground (PG) Pins	
+output_signal_voltage_low	timing	2020.09	UG1 p369, Power and Ground (PG) Pins	
+output_signal_voltage_high	pin	2020.09	UG1 p369, Power and Ground (PG) Pins	
+output_signal_voltage_high	timing	2020.09	UG1 p369, Power and Ground (PG) Pins	
+steady_state_resistance_above_high	pin	2020.09	UG1 p84, steady_state_resistance Attributes	
+steady_state_resistance_below_low	pin	2020.09	UG1 p84, steady_state_resistance Attributes	
+steady_state_resistance_high	pin	2020.09	UG1 p84, steady_state_resistance Attributes	
+steady_state_resistance_low	pin	2020.09	UG1 p84, steady_state_resistance Attributes	
+steady_state_resistance_above_high	timing	2020.09	UG1 p611, Using Steady-State Resistance Simple Attributes	
+steady_state_resistance_below_low	timing	2020.09	UG1 p611, Using Steady-State Resistance Simple Attributes	
+steady_state_resistance_high	timing	2020.09	UG1 p611, Using Steady-State Resistance Simple Attributes	
+steady_state_resistance_low	timing	2020.09	UG1 p611, Using Steady-State Resistance Simple Attributes	
+tied_off	timing	2020.09	UG1 p612, Defining tied_off Attribute Usage	
+steady_state_current_high	timing	2020.09	UG1 p608, Defining the Lookup Table Steady-State Current Groups	
+steady_state_current_low	timing	2020.09	UG1 p608, Defining the Lookup Table Steady-State Current Groups	
+steady_state_current_tristate	timing	2020.09	UG1 p608, Defining the Lookup Table Steady-State Current Groups	
+noise_immunity_above_high	timing	2020.09	UG1 p614, Defining the Noise Immunity Table Groups	
+noise_immunity_below_low	timing	2020.09	UG1 p614, Defining the Noise Immunity Table Groups	
+noise_immunity_high	timing	2020.09	UG1 p614, Defining the Noise Immunity Table Groups	
+noise_immunity_low	timing	2020.09	UG1 p614, Defining the Noise Immunity Table Groups	
+propagated_noise_height_above_high	timing	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+propagated_noise_height_below_low	timing	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+propagated_noise_height_high	timing	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+propagated_noise_height_low	timing	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+propagated_noise_width_above_high	timing	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+propagated_noise_width_below_low	timing	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+propagated_noise_width_high	timing	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+propagated_noise_width_low	timing	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+propagated_noise_peak_time_ratio_above_high	timing	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+propagated_noise_peak_time_ratio_below_low	timing	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+propagated_noise_peak_time_ratio_high	timing	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+propagated_noise_peak_time_ratio_low	timing	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+min_input_noise_width	pin	2020.09	UG1 p618, Defining the input_noise_width Range Limits	
+max_input_noise_width	pin	2020.09	UG1 p618, Defining the input_noise_width Range Limits	
+hyperbolic_noise_above_high	pin	2020.09	UG1 p620, Defining the Hyperbolic Noise Groups	
+hyperbolic_noise_below_low	pin	2020.09	UG1 p620, Defining the Hyperbolic Noise Groups	
+hyperbolic_noise_high	pin	2020.09	UG1 p620, Defining the Hyperbolic Noise Groups	
+hyperbolic_noise_low	pin	2020.09	UG1 p620, Defining the Hyperbolic Noise Groups	
+ccsn_first_stage	timing	2020.09	UG1 p642, CCS Signal Integrity Modeling Overview	
+ccsn_last_stage	timing	2020.09	UG1 p652, Conditional Data Modeling in CCS Noise Models	
+values	steady_state_current_high	2020.09	UG1 p608, Defining the Lookup Table Steady-State Current Groups	
+values	steady_state_current_low	2020.09	UG1 p608, Defining the Lookup Table Steady-State Current Groups	
+values	steady_state_current_tristate	2020.09	UG1 p608, Defining the Lookup Table Steady-State Current Groups	
+orders	steady_state_current_high	2020.09	UG1 p610, Defining Polynomial Steady-State Current Groups	
+orders	steady_state_current_low	2020.09	UG1 p610, Defining Polynomial Steady-State Current Groups	
+orders	steady_state_current_tristate	2020.09	UG1 p610, Defining Polynomial Steady-State Current Groups	
+coefs	steady_state_current_high	2020.09	UG1 p610, Defining Polynomial Steady-State Current Groups	
+coefs	steady_state_current_low	2020.09	UG1 p610, Defining Polynomial Steady-State Current Groups	
+coefs	steady_state_current_tristate	2020.09	UG1 p610, Defining Polynomial Steady-State Current Groups	
+domain	steady_state_current_high	2020.09	UG1 p610, Defining Polynomial Steady-State Current Groups	
+domain	steady_state_current_low	2020.09	UG1 p610, Defining Polynomial Steady-State Current Groups	
+domain	steady_state_current_tristate	2020.09	UG1 p610, Defining Polynomial Steady-State Current Groups	
+variable_*	steady_state_current_high	2020.09	UG1 p610, Defining Polynomial Steady-State Current Groups	
+variable_*	steady_state_current_low	2020.09	UG1 p610, Defining Polynomial Steady-State Current Groups	
+variable_*	steady_state_current_tristate	2020.09	UG1 p610, Defining Polynomial Steady-State Current Groups	
+index_1	noise_immunity_above_high	2020.09	UG1 p614, Defining the Noise Immunity Table Groups	
+index_1	noise_immunity_below_low	2020.09	UG1 p614, Defining the Noise Immunity Table Groups	
+index_1	noise_immunity_high	2020.09	UG1 p614, Defining the Noise Immunity Table Groups	
+index_1	noise_immunity_low	2020.09	UG1 p614, Defining the Noise Immunity Table Groups	
+index_2	noise_immunity_above_high	2020.09	UG1 p614, Defining the Noise Immunity Table Groups	
+index_2	noise_immunity_below_low	2020.09	UG1 p614, Defining the Noise Immunity Table Groups	
+index_2	noise_immunity_high	2020.09	UG1 p614, Defining the Noise Immunity Table Groups	
+index_2	noise_immunity_low	2020.09	UG1 p614, Defining the Noise Immunity Table Groups	
+values	noise_immunity_above_high	2020.09	UG1 p614, Defining the Noise Immunity Table Groups	
+values	noise_immunity_below_low	2020.09	UG1 p614, Defining the Noise Immunity Table Groups	
+values	noise_immunity_high	2020.09	UG1 p614, Defining the Noise Immunity Table Groups	
+values	noise_immunity_low	2020.09	UG1 p614, Defining the Noise Immunity Table Groups	
+orders	noise_immunity_above_high	2020.09	UG1 p617, Defining the Noise Immunity Polynomial Groups	
+orders	noise_immunity_below_low	2020.09	UG1 p617, Defining the Noise Immunity Polynomial Groups	
+orders	noise_immunity_high	2020.09	UG1 p617, Defining the Noise Immunity Polynomial Groups	
+orders	noise_immunity_low	2020.09	UG1 p617, Defining the Noise Immunity Polynomial Groups	
+coefs	noise_immunity_above_high	2020.09	UG1 p617, Defining the Noise Immunity Polynomial Groups	
+coefs	noise_immunity_below_low	2020.09	UG1 p617, Defining the Noise Immunity Polynomial Groups	
+coefs	noise_immunity_high	2020.09	UG1 p617, Defining the Noise Immunity Polynomial Groups	
+coefs	noise_immunity_low	2020.09	UG1 p617, Defining the Noise Immunity Polynomial Groups	
+domain	noise_immunity_above_high	2020.09	UG1 p617, Defining the Noise Immunity Polynomial Groups	
+domain	noise_immunity_below_low	2020.09	UG1 p617, Defining the Noise Immunity Polynomial Groups	
+domain	noise_immunity_high	2020.09	UG1 p617, Defining the Noise Immunity Polynomial Groups	
+domain	noise_immunity_low	2020.09	UG1 p617, Defining the Noise Immunity Polynomial Groups	
+index_1	propagated_noise_height_above_high	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+index_1	propagated_noise_height_below_low	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+index_1	propagated_noise_height_high	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+index_1	propagated_noise_height_low	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+index_1	propagated_noise_width_above_high	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+index_1	propagated_noise_width_below_low	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+index_1	propagated_noise_width_high	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+index_1	propagated_noise_width_low	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+index_2	propagated_noise_height_above_high	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+index_2	propagated_noise_height_below_low	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+index_2	propagated_noise_height_high	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+index_2	propagated_noise_height_low	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+index_2	propagated_noise_width_above_high	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+index_2	propagated_noise_width_below_low	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+index_2	propagated_noise_width_high	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+index_2	propagated_noise_width_low	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+index_3	propagated_noise_height_above_high	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+index_3	propagated_noise_height_below_low	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+index_3	propagated_noise_height_high	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+index_3	propagated_noise_height_low	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+index_3	propagated_noise_width_above_high	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+index_3	propagated_noise_width_below_low	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+index_3	propagated_noise_width_high	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+index_3	propagated_noise_width_low	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+values	propagated_noise_height_above_high	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+values	propagated_noise_height_below_low	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+values	propagated_noise_height_high	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+values	propagated_noise_height_low	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+values	propagated_noise_width_above_high	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+values	propagated_noise_width_below_low	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+values	propagated_noise_width_high	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+values	propagated_noise_width_low	2020.09	UG1 p623, Defining the Propagated Noise Table Groups	
+orders	propagated_noise_height_above_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+orders	propagated_noise_height_below_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+orders	propagated_noise_height_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+orders	propagated_noise_height_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+orders	propagated_noise_width_above_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+orders	propagated_noise_width_below_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+orders	propagated_noise_width_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+orders	propagated_noise_width_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+orders	propagated_noise_peak_time_ratio_above_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+orders	propagated_noise_peak_time_ratio_below_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+orders	propagated_noise_peak_time_ratio_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+orders	propagated_noise_peak_time_ratio_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+coefs	propagated_noise_height_above_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+coefs	propagated_noise_height_below_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+coefs	propagated_noise_height_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+coefs	propagated_noise_height_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+coefs	propagated_noise_width_above_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+coefs	propagated_noise_width_below_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+coefs	propagated_noise_width_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+coefs	propagated_noise_width_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+coefs	propagated_noise_peak_time_ratio_above_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+coefs	propagated_noise_peak_time_ratio_below_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+coefs	propagated_noise_peak_time_ratio_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+coefs	propagated_noise_peak_time_ratio_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+domain	propagated_noise_height_above_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+domain	propagated_noise_height_below_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+domain	propagated_noise_height_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+domain	propagated_noise_height_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+domain	propagated_noise_width_above_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+domain	propagated_noise_width_below_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+domain	propagated_noise_width_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+domain	propagated_noise_width_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+domain	propagated_noise_peak_time_ratio_above_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+domain	propagated_noise_peak_time_ratio_below_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+domain	propagated_noise_peak_time_ratio_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+domain	propagated_noise_peak_time_ratio_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+variable_*	propagated_noise_height_above_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+variable_*	propagated_noise_height_below_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+variable_*	propagated_noise_height_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+variable_*	propagated_noise_height_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+variable_*	propagated_noise_width_above_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+variable_*	propagated_noise_width_below_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+variable_*	propagated_noise_width_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+variable_*	propagated_noise_width_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+variable_*	propagated_noise_peak_time_ratio_above_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+variable_*	propagated_noise_peak_time_ratio_below_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+variable_*	propagated_noise_peak_time_ratio_high	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+variable_*	propagated_noise_peak_time_ratio_low	2020.09	UG1 p626, Defining Propagated Noise Groups for Polynomial Representation	
+height_coefficient	hyperbolic_noise_above_high	2020.09	UG1 p620, Defining the Hyperbolic Noise Groups	
+height_coefficient	hyperbolic_noise_below_low	2020.09	UG1 p620, Defining the Hyperbolic Noise Groups	
+height_coefficient	hyperbolic_noise_high	2020.09	UG1 p620, Defining the Hyperbolic Noise Groups	
+height_coefficient	hyperbolic_noise_low	2020.09	UG1 p620, Defining the Hyperbolic Noise Groups	
+area_coefficient	hyperbolic_noise_above_high	2020.09	UG1 p620, Defining the Hyperbolic Noise Groups	
+area_coefficient	hyperbolic_noise_below_low	2020.09	UG1 p620, Defining the Hyperbolic Noise Groups	
+area_coefficient	hyperbolic_noise_high	2020.09	UG1 p620, Defining the Hyperbolic Noise Groups	
+area_coefficient	hyperbolic_noise_low	2020.09	UG1 p620, Defining the Hyperbolic Noise Groups	
+width_coefficient	hyperbolic_noise_above_high	2020.09	UG1 p620, Defining the Hyperbolic Noise Groups	
+width_coefficient	hyperbolic_noise_below_low	2020.09	UG1 p620, Defining the Hyperbolic Noise Groups	
+width_coefficient	hyperbolic_noise_high	2020.09	UG1 p620, Defining the Hyperbolic Noise Groups	
+width_coefficient	hyperbolic_noise_low	2020.09	UG1 p620, Defining the Hyperbolic Noise Groups	
+calc_mode	domain	2020.09	UG1 p219, Defining the timing Group	
+variables	domain	2020.09	UG1 p218, Defining the Scalable Polynomial Delay Model Template	
+mapping	domain	2020.09	UG1 p218, Defining the Scalable Polynomial Delay Model Template	
+variable_*	domain	2020.09	UG1 p219, Defining the timing Group	
+orders	domain	2020.09	UG1 p610, Defining Polynomial Steady-State Current Groups	
+coefs	domain	2020.09	UG1 p610, Defining Polynomial Steady-State Current Groups	
+values	domain	2020.09	UG1 p357, Cell Electromigration Example	
+is_needed	ccsn_last_stage	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+is_inverting	ccsn_last_stage	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+stage_type	ccsn_last_stage	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+miller_cap_rise	ccsn_last_stage	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+miller_cap_fall	ccsn_last_stage	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+related_ccb_node	ccsn_last_stage	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+dc_current	ccsn_last_stage	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+output_voltage_rise	ccsn_last_stage	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+output_voltage_fall	ccsn_last_stage	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+propagated_noise_low	ccsn_last_stage	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+propagated_noise_high	ccsn_last_stage	2020.09	UG1 p642, CCS Signal Integrity Modeling Overview	
+when	ccsn_last_stage	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+output_signal_level	ccsn_first_stage	2020.09	UG1 p642, CCS Signal Integrity Modeling Overview	
+input_signal_level	ccsn_last_stage	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+mode	ccsn_last_stage	2020.09	UG1 p652, Conditional Data Modeling in CCS Noise Models	
+when	input_ccb	2020.09	UG1 p662, Referenced CCS Noise Modeling	
+when	output_ccb	2020.09	UG1 p662, Referenced CCS Noise Modeling	
+mode	input_ccb	2020.09	UG1 p662, Referenced CCS Noise Modeling	
+mode	output_ccb	2020.09	UG1 p662, Referenced CCS Noise Modeling	
+related_ccb_node	output_ccb	2020.09	UG1 p662, Referenced CCS Noise Modeling	
+output_voltage_rise	input_ccb	2020.09	UG1 p661, Modeling Syntax	
+output_voltage_rise	output_ccb	2020.09	UG1 p661, Modeling Syntax	
+is_needed	input_ccb	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+is_needed	output_ccb	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+is_inverting	input_ccb	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+is_inverting	output_ccb	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+stage_type	input_ccb	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+stage_type	output_ccb	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+miller_cap_rise	input_ccb	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+miller_cap_rise	output_ccb	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+miller_cap_fall	input_ccb	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+miller_cap_fall	output_ccb	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+dc_current	input_ccb	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+dc_current	output_ccb	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+output_voltage_fall	input_ccb	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+output_voltage_fall	output_ccb	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+propagated_noise_low	input_ccb	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+propagated_noise_low	output_ccb	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+propagated_noise_high	input_ccb	2020.09	UG1 p642, CCS Signal Integrity Modeling Overview	
+propagated_noise_high	output_ccb	2020.09	UG1 p642, CCS Signal Integrity Modeling Overview	
+output_signal_level	input_ccb	2020.09	UG1 p642, CCS Signal Integrity Modeling Overview	
+input_signal_level	output_ccb	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+index_1	dc_current	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+index_2	dc_current	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+vector	output_voltage_rise	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+vector	output_voltage_fall	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+vector	propagated_noise_low	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+vector	propagated_noise_high	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+internal_node	bundle	2020.09	UG1 p182, Scan Cell Modeling Examples	
+internal_power	bundle	2020.09	UG1 p320, Power Relationships Between a Bundle and a Single Related Pin	
+inverted_output	bundle	2020.09	UG1 p182, Scan Cell Modeling Examples	
+is_isolated	bundle	2020.09	UG1 p515, Macro Cell Isolation Modeling	
+isolation_enable_condition	bundle	2020.09	UG1 p515, Macro Cell Isolation Modeling	
+nextstate_type	bundle	2020.09	UG1 p129, Describing a Multibit Flip-Flop	
+pin	bundle	2020.09	UG1 p174, Describing a Multibit Scan Cell	
+signal_type	bundle	2020.09	UG1 p178, Multibit Cells With Multiplexed D Flip-Flop and Enable	
+timing	bundle	2020.09	UG1 p109, Defining Layout-Related Multibit Attributes	
+clock	bus	2020.09	UG1 p501, Retention Cell With Multiple latch_bank Groups	
+fanout_load	bus	2020.09	UG1 p306, Representing Leakage Power Information	
+function	bus	2020.09	UG1 p166, Describing a Multibit Scan Cell	
+internal_node	bus	2020.09	UG1 p172, Describing a Multibit Scan Cell	
+inverted_output	bus	2020.09	UG1 p179, Scan Cell Modeling Examples	
+is_isolated	bus	2020.09	UG1 p515, Macro Cell Isolation Modeling	
+isolation_enable_condition	bus	2020.09	UG1 p515, Macro Cell Isolation Modeling	
+reference_input	bus	2020.09	UG1 p485, Retention Cell Modeling Syntax	
+related_ground_pin	bus	2020.09	UG1 p503, Retention Cell Modeling	
+related_power_pin	bus	2020.09	UG1 p503, Retention Cell Modeling	
+retention_condition	bus	2020.09	UG1 p503, Retention Cell Modeling	
+signal_type	bus	2020.09	UG1 p163, Multibit Scan Cell With Parallel Scan Chain	
+state_function	bus	2020.09	UG1 p166, Describing a Multibit Scan Cell	
+timing	bus	2020.09	UG1 p109, Defining Layout-Related Multibit Attributes	
+when	receiver_capacitance	2020.09	UG1 p538, Two-Segment Receiver Capacitance Model	
+mode	receiver_capacitance	2020.09	UG1 p538, Two-Segment Receiver Capacitance Model	
+char_when	receiver_capacitance	2020.09	UG1 p538, Two-Segment Receiver Capacitance Model	
+active_input_ccb	receiver_capacitance	2020.09	UG1 p662, Referenced CCS Noise Modeling	
+index_1	receiver_capacitance1_rise	2020.09	UG1 p538, Two-Segment Receiver Capacitance Model	
+index_2	receiver_capacitance1_rise	2020.09	UG1 p538, Two-Segment Receiver Capacitance Model	
+values	receiver_capacitance1_rise	2020.09	UG1 p538, Two-Segment Receiver Capacitance Model	
+values	receiver_capacitance2_rise	2020.09	UG1 p541, Two-Segment Receiver Capacitance Model	
+values	receiver_capacitance2_fall	2020.09	UG1 p541, Two-Segment Receiver Capacitance Model	
+segment	receiver_capacitance_rise	2020.09	UG1 p547, Multisegment Receiver Capacitance Model	
+vector	ccs_retain_rise	2020.09	UG1 p553, CCS Retain Arc Syntax	
+vector	ccs_retain_fall	2020.09	UG1 p553, CCS Retain Arc Syntax	
+vector	output_current_rise	2020.09	UG1 p534, output_current_rise Syntax	
+index_1	retain_rise_slew	2020.09	UG1 p717, LVF Retain Arc Models	
+index_2	retain_rise_slew	2020.09	UG1 p717, LVF Retain Arc Models	
+values	retain_rise_slew	2020.09	UG1 p241, Describing Transition Delay	
+values	retain_fall_slew	2020.09	UG1 p241, Describing Transition Delay	
+value	total_capacitance	2020.09	UG1 p678, Parasitics Modeling Syntax	
+domain	em_lut_template	2020.09	UG1 p357, Cell Electromigration Example	
+domain	em_max_toggle_rate	2020.09	UG1 p357, Cell Electromigration Example	
+values	em_max_toggle_rate	2020.09	UG1 p357, Cell Electromigration Example	
+bus	test_cell	2020.09	UG1 p163, Multibit Scan Cell With Parallel Scan Chain	
+bundle	test_cell	2020.09	UG1 p182, Scan Cell Modeling Examples	
+condition	clock_condition	2020.09	UG1 p506, Retention Cell Modeling	
+mutually_exclusive_mode_values	mode_definition	2020.09	UG1 p400, PG Pin Power Mode Modeling	
+initial_mode	mode_definition	2020.09	UG1 p400, PG Pin Power Mode Modeling	
+pg_active_state	pg_setting_value	2020.09	UG1 p403, PG Pin Power Mode Modeling	
+index_1	max_cap	2020.09	UG1 p92, Defining pin Groups	
+values	max_cap	2020.09	UG1 p91, max_cap Group	
+index_1	max_trans	2020.09	UG1 p89, Defining pin Groups	
+index_2	max_trans	2020.09	UG1 p89, Defining pin Groups	
+values	max_trans	2020.09	UG1 p88, max_trans Group	
+variable_3	maxtrans_lut_template	2020.09	UG1 p88, max_trans Group	
+index_3	maxtrans_lut_template	2020.09	UG1 p89, Defining pin Groups	
+index_4	compact_lut_template	2020.09	UG1 p688, Compact CCS Power Modeling	
+variable_4	compact_lut_template	2020.09	UG1 p688, Compact CCS Power Modeling	
+va_parameters	pin_based_variation	2020.09	UG1 p572, Variation-Aware CCS Timing Receiver Model	
+nominal_va_values	pin_based_variation	2020.09	UG1 p573, Variation-Aware Timing Modeling Support	
+when	pin_based_variation	2020.09	UG1 p578, mode Attribute	
+va_receiver_capacitance1_rise	pin_based_variation	2020.09	UG1 p572, Variation-Aware CCS Timing Receiver Model	
+va_receiver_capacitance2_rise	pin_based_variation	2020.09	UG1 p572, Variation-Aware CCS Timing Receiver Model	
+va_receiver_capacitance1_fall	pin_based_variation	2020.09	UG1 p572, Variation-Aware CCS Timing Receiver Model	
+va_receiver_capacitance2_fall	pin_based_variation	2020.09	UG1 p572, Variation-Aware CCS Timing Receiver Model	
+va_receiver_capacitance1_rise	timing_based_variation	2020.09	UG1 p572, Variation-Aware CCS Timing Receiver Model	
+va_receiver_capacitance2_rise	timing_based_variation	2020.09	UG1 p572, Variation-Aware CCS Timing Receiver Model	
+va_receiver_capacitance1_fall	timing_based_variation	2020.09	UG1 p572, Variation-Aware CCS Timing Receiver Model	
+va_receiver_capacitance2_fall	timing_based_variation	2020.09	UG1 p572, Variation-Aware CCS Timing Receiver Model	
+values	va_receiver_capacitance1_rise	2020.09	UG1 p572, Variation-Aware CCS Timing Receiver Model	
+values	va_receiver_capacitance2_rise	2020.09	UG1 p572, Variation-Aware CCS Timing Receiver Model	
+values	va_receiver_capacitance1_fall	2020.09	UG1 p572, Variation-Aware CCS Timing Receiver Model	
+values	va_receiver_capacitance2_fall	2020.09	UG1 p572, Variation-Aware CCS Timing Receiver Model	
+values	va_compact_ccs_rise	2020.09	UG1 p568, Variation-Aware Compact CCS Timing Driver Model	
+values	va_compact_ccs_fall	2020.09	UG1 p568, Variation-Aware Compact CCS Timing Driver Model	
+base_curves_group	va_compact_ccs_rise	2020.09	UG1 p590, Variation-Aware Timing Modeling Support	
+base_curves_group	va_compact_ccs_fall	2020.09	UG1 p590, Variation-Aware Timing Modeling Support	
+values	va_compact_ccs_retain_rise	2020.09	UG1 p583, Variation-Aware Compact CCS Retain Arcs	
+values	va_compact_ccs_retain_fall	2020.09	UG1 p583, Variation-Aware Compact CCS Retain Arcs	
+values	va_rise_constraint	2020.09	UG1 p575, Variation-Aware Timing Constraint Modeling	
+values	va_fall_constraint	2020.09	UG1 p575, Variation-Aware Timing Constraint Modeling	
+ocv_arc_depth	timing	2020.09	UG1 p696, Advanced OCV Modeling	
+related_bus_equivalent	timing	2020.09	UG1 p212, Timing Arcs Between a Bus and a Related Bus Equivalent	
+related_bus_pins	timing	2020.09	UG1 p222, related_bus_pins Simple Attribute	
+intrinsic_rise	timing	2020.09	UG1 p274, Examples of NLDM Libraries	
+intrinsic_fall	timing	2020.09	UG1 p274, Examples of NLDM Libraries	
+rise_delay_intercept	timing	2020.09	UG1 p274, Examples of NLDM Libraries	
+fall_delay_intercept	timing	2020.09	UG1 p275, Examples of NLDM Libraries	
+rise_pin_resistance	timing	2020.09	UG1 p275, Examples of NLDM Libraries	
+fall_pin_resistance	timing	2020.09	UG1 p275, Examples of NLDM Libraries	
+orders	table	2020.09	UG1 p247, Describing Slope Sensitivity	
+coefs	table	2020.09	UG1 p247, Describing Slope Sensitivity	
+variable_*	table	2020.09	UG1 p255, In the Scalable Polynomial Delay Model	
+wave_rise_timing_interval	timing	2020.09	UG1 p293, Sensitization Support	
+wave_fall_timing_interval	timing	2020.09	UG1 p293, Sensitization Support	
+index_1	receiver_capacitance1_fall	CCST-3.4	CCST p26, 3.5 Arc-Based Receiver Models Without Load Dependency for a Single Edge	
+index_2	receiver_capacitance1_fall	CCST-3.4	CCST p26, 3.5 Arc-Based Receiver Models Without Load Dependency for a Single Edge	
+index_1	receiver_capacitance2_fall	CCST-3.4	CCST p27, 3.6 Arc-Based or Pin-Based Receiver Model	
+index_2	receiver_capacitance2_fall	CCST-3.4	CCST p27, 3.6 Arc-Based or Pin-Based Receiver Model	
+type	memory	CCSN-1.4	CCSN p25, Three-State Cells With Independent Output Control Paths	
+address_width	memory	CCSN-1.4	CCSN p31, CCS Noise Liberty Extension (June 2016)	
+word_width	memory	CCSN-1.4	CCSN p31, CCS Noise Liberty Extension (June 2016)	
+one_value	gate_leakage	CCSP-5.0	CCSP p10, 3.4 Steady State Current	
+zero_value	gate_leakage	CCSP-5.0	CCSP p10, 3.4 Steady State Current	
+index_1	lut_values	CCSP-5.0	CCSP p13, 3.7 Voltage-Dependent Intrinsic Parasitic Requirements	
+values	lut_values	CCSP-5.0	CCSP p13, 3.7 Voltage-Dependent Intrinsic Parasitic Requirements	
+memory	cell	CCSN-1.4	CCSN p31, CCS Noise Liberty Extension (June 2016)	
+ccsn_last_stage	bus	CCSN-1.4	CCSN p31, CCS Noise Liberty Extension (June 2016)	

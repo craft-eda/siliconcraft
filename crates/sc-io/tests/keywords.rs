@@ -20,7 +20,7 @@ const FORMATS: &[Format] = &[
         name: "Liberty",
         table: sc_io::liberty::CONSTRUCTS,
         inventory: sc_io::liberty::INVENTORY,
-        min_entries: 1100,
+        min_entries: 1500,
         versions: sc_io::liberty::VERSIONS,
     },
     Format {
@@ -178,23 +178,191 @@ fn cites_page(s: &str, prefix: &str) -> bool {
     digits > 0 && rest[digits..].starts_with(", ") && rest.len() > digits + 2
 }
 
+/// The documents a Liberty inventory entry cites: the citation prefix, the version column that
+/// goes with it and the least number of entries that cite it.
+const LIBERTY_SOURCES: &[(&str, &str, usize)] = &[
+    ("RM ", "2020.09", 898),
+    ("UG1 ", "2020.09", 600),
+    ("CCST ", "CCST-3.4", 4),
+    ("CCSN ", "CCSN-1.4", 5),
+    ("CCSP ", "CCSP-5.0", 4),
+];
+
 #[test]
-fn liberty_entries_cite_a_printed_page_of_the_reference_manual_or_user_guide() {
+fn liberty_entries_cite_a_printed_page_of_a_listed_document() {
     let mut cited = 0;
+    let mut per_source = vec![0_usize; LIBERTY_SOURCES.len()];
     for item in parse_inventory(sc_io::liberty::INVENTORY).unwrap() {
         if item.version == EXTRA {
             continue;
         }
         for part in item.reference.split("; ") {
-            assert!(
-                cites_page(part, "RM ") || cites_page(part, "UG1 "),
-                "no page in {item:?}"
-            );
+            let (i, (_, version, _)) = LIBERTY_SOURCES
+                .iter()
+                .enumerate()
+                .find(|(_, (prefix, _, _))| cites_page(part, prefix))
+                .unwrap_or_else(|| panic!("no page of a listed document in {item:?}"));
+            // The version column names the document, so one entry cannot cite two versions.
+            assert_eq!(item.version, *version, "{item:?}");
+            per_source[i] += 1;
         }
-        assert_eq!(item.version, "2020.09", "{item:?}");
         cited += 1;
     }
-    assert!(cited >= 1100, "{cited}");
+    assert!(cited >= 1500, "{cited}");
+    for ((prefix, _, least), n) in LIBERTY_SOURCES.iter().zip(per_source) {
+        assert!(n >= *least, "{prefix}: {n} entries, want {least}");
+    }
+}
+
+/// The local copies of the documents that rows of the new sources cite, by citation prefix: the
+/// file name and how a page footer reads. The copies are not part of the repository; the test
+/// below finds them in `SC_LIBERTY_REFS` or in `.scratch/refs/liberty` of a parent directory.
+const LIBERTY_TEXTS: &[(&str, &str, Footer)] = &[
+    (
+        "UG1 ",
+        "lug1.txt",
+        Footer::Starts("Liberty User Guide Volume 1"),
+    ),
+    (
+        "CCST ",
+        "ccs_timing_char_guide_v3.4.txt",
+        Footer::Starts("Version 3.4"),
+    ),
+    (
+        "CCSN ",
+        "ccsn_characterization_guideline_v1.4.txt",
+        Footer::Number,
+    ),
+    ("CCSP ", "ccs_power_char_guideline_5.0.txt", Footer::Number),
+];
+
+/// How the last line of a printed page reads.
+#[derive(Clone, Copy)]
+enum Footer {
+    /// A line that starts with this text and ends with the page number.
+    Starts(&'static str),
+    /// A line of spaces, the page number and nothing else.
+    Number,
+}
+
+impl Footer {
+    /// The page number if `line` is a page footer.
+    fn page(self, line: &str) -> Option<u32> {
+        match self {
+            Footer::Starts(head) => line
+                .trim_start()
+                .strip_prefix(head)?
+                .split_whitespace()
+                .last()?
+                .parse()
+                .ok(),
+            Footer::Number => {
+                if line.len() - line.trim_start().len() >= 20 {
+                    line.trim().parse().ok()
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+/// The text of every printed page: a page ends at its footer.
+fn pages_of(text: &str, footer: Footer) -> std::collections::BTreeMap<u32, String> {
+    let mut pages = std::collections::BTreeMap::new();
+    let mut cur = String::new();
+    for line in text.lines() {
+        cur.push_str(line);
+        cur.push('\n');
+        if let Some(n) = footer.page(line) {
+            pages.entry(n).or_insert_with(|| std::mem::take(&mut cur));
+            cur.clear();
+        }
+    }
+    pages
+}
+
+fn squeeze(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// True if `name` is in `text` as a whole word. A name that ends in `*` is a prefix: it needs
+/// no boundary after it.
+fn has_name(text: &str, name: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let (stem, prefix) = match name.strip_suffix('*') {
+        Some(stem) => (stem, true),
+        None => (name, false),
+    };
+    text.match_indices(stem).any(|(i, _)| {
+        let before = text[..i].chars().next_back();
+        let after = text[i + stem.len()..].chars().next();
+        !before.is_some_and(word) && (prefix || !after.is_some_and(word))
+    })
+}
+
+#[test]
+fn has_name_needs_a_boundary_on_both_sides() {
+    assert!(has_name("mode (a, b);", "mode"));
+    assert!(has_name("a mode attribute", "mode"));
+    assert!(!has_name("conditional modeling", "mode"));
+    assert!(!has_name("the submode group", "mode"));
+    assert!(has_name("variable_i_range", "variable_*"));
+    assert!(!has_name("invariable_range", "variable_*"));
+}
+
+fn liberty_refs_dir() -> Option<std::path::PathBuf> {
+    if let Some(p) = std::env::var_os("SC_LIBERTY_REFS") {
+        return Some(p.into());
+    }
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    here.ancestors()
+        .map(|a| a.join(".scratch/refs/liberty"))
+        .find(|d| d.join("lrm.txt").is_file())
+}
+
+#[test]
+fn liberty_citations_match_the_reference_texts() {
+    let Some(dir) = liberty_refs_dir() else {
+        eprintln!("no local copy of the Liberty references; set SC_LIBERTY_REFS to check them");
+        return;
+    };
+    let mut docs = Vec::new();
+    for (prefix, file, footer) in LIBERTY_TEXTS {
+        let Ok(text) = std::fs::read_to_string(dir.join(file)) else {
+            eprintln!(
+                "{file} is missing in {}; skipping the citation check",
+                dir.display()
+            );
+            return;
+        };
+        docs.push((*prefix, pages_of(&text, *footer)));
+    }
+    let mut checked = 0;
+    for item in parse_inventory(sc_io::liberty::INVENTORY).unwrap() {
+        for part in item.reference.split("; ") {
+            let Some((prefix, pages)) = docs.iter().find(|d| part.starts_with(d.0)) else {
+                continue;
+            };
+            let rest = &part[prefix.len() + 1..];
+            let (page, heading) = rest.split_once(", ").unwrap();
+            let page: u32 = page.parse().unwrap();
+            let text = pages
+                .get(&page)
+                .unwrap_or_else(|| panic!("no page {page} in {item:?}"));
+            // The heading and every cited name are on the cited page.
+            assert!(
+                squeeze(text).contains(&squeeze(heading)),
+                "the heading is not on the page: {item:?}"
+            );
+            assert!(
+                has_name(text, item.name),
+                "the name is not on the page: {item:?}"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked >= 600, "{checked}");
 }
 
 #[test]

@@ -944,6 +944,93 @@ library (tiny) {
     }
 
     #[test]
+    fn noise_and_power_constructs_of_the_user_guides_are_ignored_with_a_note() {
+        let src = "library (l) { power_supply () { default_power_rail : VDD; \
+            power_rail (VDD, 1.0); } k_volt_nochange_rise : 0.0; \
+            cell (c) { is_decap_cell : true; memory () { type : ram; } \
+            pin (p) { min_input_noise_width : 0.0; max_input_noise_width : 1.0; \
+            hyperbolic_noise_low () { height_coefficient : 0.4; } \
+            timing () { steady_state_resistance_high : 1.0; tied_off : true; \
+            steady_state_current_low (t) { values (\"1\"); } \
+            noise_immunity_high (t) { values (\"1\"); } \
+            propagated_noise_peak_time_ratio_low (t) { orders (\"1\"); } \
+            ccsn_first_stage () { is_needed : true; } } } } }";
+        let (_, d) = read(src.as_bytes(), "t.lib").unwrap();
+        assert!(d.iter().all(|d| d.code == LIB0005), "{d:?}");
+        assert!(d.iter().all(|d| d.severity == Severity::Note), "{d:?}");
+        let msgs: Vec<&str> = d.iter().map(|d| d.message.as_str()).collect();
+        for want in [
+            "ignored `power_supply` in `library` (1 time): operating point data lost",
+            "ignored `k_volt_nochange_rise` in `library` (1 time): operating point data lost",
+            "ignored `is_decap_cell` in `cell` (1 time): cell attribute lost",
+            "ignored `memory` in `cell` (1 time): memory description lost",
+            "ignored `min_input_noise_width` in `pin` (1 time): noise model lost",
+            "ignored `max_input_noise_width` in `pin` (1 time): noise model lost",
+            "ignored `hyperbolic_noise_low` in `pin` (1 time): noise model lost",
+            "ignored `steady_state_resistance_high` in `timing` (1 time): noise model lost",
+            "ignored `tied_off` in `timing` (1 time): noise model lost",
+            "ignored `steady_state_current_low` in `timing` (1 time): noise model lost",
+            "ignored `noise_immunity_high` in `timing` (1 time): noise model lost",
+            "ignored `propagated_noise_peak_time_ratio_low` in `timing` (1 time): noise model lost",
+            "ignored `ccsn_first_stage` in `timing` (1 time): noise model lost",
+        ] {
+            assert!(msgs.contains(&want), "missing {want:?} in {msgs:#?}");
+        }
+        assert_eq!(d.len(), 13, "{msgs:#?}");
+    }
+
+    #[test]
+    fn constructs_that_would_lose_cell_data_or_timing_are_errors() {
+        for (src, name, why) in [
+            (
+                "library (l) { scaled_cell (c) { } }",
+                "scaled_cell",
+                "derated cell timing",
+            ),
+            (
+                "library (l) { cell (c) { include_file (f); } }",
+                "include_file",
+                "include files",
+            ),
+            (
+                "library (l) { cell (c) { pin (p) { bus_type : b; } } }",
+                "bus_type",
+                "bus and bundle",
+            ),
+            (
+                "library (l) { cell (c) { pin (p) { timing () { intrinsic_rise : 1.0; } } } }",
+                "intrinsic_rise",
+                "linear and piecewise",
+            ),
+            (
+                "library (l) { cell (c) { pin (p) { timing () { related_bus_pins : \"A\"; } } } }",
+                "related_bus_pins",
+                "bus timing arcs",
+            ),
+            (
+                "library (l) { cell (c) { pin (p) { timing () { cell_rise (t) { orders (\"1\"); } } } } }",
+                "orders",
+                "polynomial tables",
+            ),
+            (
+                "library (l) { cell (c) { pin (p) { timing () { cell_rise (t) { variable_1_range (0, 1); } } } } }",
+                "variable_1_range",
+                "polynomial tables",
+            ),
+        ] {
+            let d = read(src.as_bytes(), "t.lib").err().unwrap();
+            let e: Vec<_> = d.iter().filter(|d| d.code == LIB0004).collect();
+            assert_eq!(e.len(), 1, "{name}: {d:?}");
+            assert!(
+                e[0].message
+                    .starts_with(&format!("`{name}` is not supported: ")),
+                "{d:?}"
+            );
+            assert!(e[0].message.contains(why), "{name}: {d:?}");
+        }
+    }
+
+    #[test]
     fn sky130_reads_clean() {
         let path = crate::testdata::sky130_hd().join("sky130_fd_sc_hd__tt_025C_1v80.lib");
         let src = std::fs::read(path).unwrap();

@@ -513,6 +513,182 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "index_2", "index_3", "values");
     Ignored("ocv_skewness_retain_fall_slew", "data of a dropped group lost"; "index_1",
         "index_2", "index_3", "values");
+    // User Guide Volume 1 beyond the chapters cited before, and the CCS characterization guides.
+    Ignored("library", "library setting lost"; "routing_layers", "piece_type", "piece_define");
+    Ignored("library", "operating point data lost"; "timing_range", "power_supply",
+        "k_process_nochange_rise", "k_process_nochange_fall", "k_volt_nochange_rise",
+        "k_volt_nochange_fall", "k_temp_nochange_rise", "k_temp_nochange_fall");
+    Ignored("power_supply", "operating point data lost"; "default_power_rail", "power_rail");
+    Ignored("operating_conditions", "operating point data lost"; "power_rail");
+    Error("library", "scaled_cell groups hold derated cell timing, which would be lost; write a cell group";
+        "scaled_cell");
+    Error("cell", "include files are not supported"; "include_file");
+    Ignored("wire_load", "wire load data lost"; "interconnect_delay");
+    Ignored("interconnect_delay", "data of a dropped group lost"; "values");
+    Ignored("cell", "cell attribute lost"; "vhdl_name", "is_decap_cell", "is_filler_cell",
+        "is_tap_cell", "short");
+    Ignored("cell", "physical data lost"; "bond_pads", "driver_sites");
+    Ignored("cell", "power data lost"; "rail_connection", "dc_current");
+    Ignored("dc_current", "power data lost"; "related_pg_pin", "values");
+    Ignored("ff", "power data lost"; "power_down_function");
+    Ignored("latch", "power data lost"; "power_down_function");
+    Ignored("ff_bank", "power data lost"; "power_down_function");
+    Ignored("latch_bank", "power data lost"; "power_down_function");
+    Ignored("statetable", "power data lost"; "power_down_function");
+    Ignored("pg_pin", "power pin attribute lost"; "std_cell_main_rail", "permit_power_down",
+        "switch_function", "pg_function");
+    Ignored("pin", "pin attribute lost"; "reference_input", "illegal_clamp_function");
+    Error("pin", "bus and bundle pins are not supported"; "bus_type");
+    Ignored("pin", "operating point data lost"; "input_voltage_range", "output_voltage_range",
+        "output_signal_voltage_low", "output_signal_voltage_high");
+    Ignored("timing", "operating point data lost"; "output_signal_voltage_low",
+        "output_signal_voltage_high");
+    Ignored("pin", "noise model lost"; "steady_state_resistance_above_high",
+        "steady_state_resistance_below_low", "steady_state_resistance_high",
+        "steady_state_resistance_low", "min_input_noise_width", "max_input_noise_width",
+        "hyperbolic_noise_above_high", "hyperbolic_noise_below_low", "hyperbolic_noise_high",
+        "hyperbolic_noise_low");
+    Ignored("timing", "noise model lost"; "steady_state_resistance_above_high",
+        "steady_state_resistance_below_low", "steady_state_resistance_high",
+        "steady_state_resistance_low", "tied_off", "steady_state_current_high",
+        "steady_state_current_low", "steady_state_current_tristate", "noise_immunity_above_high",
+        "noise_immunity_below_low", "noise_immunity_high", "noise_immunity_low",
+        "propagated_noise_height_above_high", "propagated_noise_height_below_low",
+        "propagated_noise_height_high", "propagated_noise_height_low",
+        "propagated_noise_width_above_high", "propagated_noise_width_below_low",
+        "propagated_noise_width_high", "propagated_noise_width_low",
+        "propagated_noise_peak_time_ratio_above_high", "propagated_noise_peak_time_ratio_below_low",
+        "propagated_noise_peak_time_ratio_high", "propagated_noise_peak_time_ratio_low",
+        "ccsn_first_stage", "ccsn_last_stage");
+    Ignored("steady_state_current_high", "data of a dropped group lost"; "values", "orders",
+        "coefs", "domain", "variable_*");
+    Ignored("steady_state_current_low", "data of a dropped group lost"; "values", "orders", "coefs",
+        "domain", "variable_*");
+    Ignored("steady_state_current_tristate", "data of a dropped group lost"; "values", "orders",
+        "coefs", "domain", "variable_*");
+    Ignored("noise_immunity_above_high", "data of a dropped group lost"; "index_1", "index_2",
+        "values", "orders", "coefs", "domain");
+    Ignored("noise_immunity_below_low", "data of a dropped group lost"; "index_1", "index_2",
+        "values", "orders", "coefs", "domain");
+    Ignored("noise_immunity_high", "data of a dropped group lost"; "index_1", "index_2", "values",
+        "orders", "coefs", "domain");
+    Ignored("noise_immunity_low", "data of a dropped group lost"; "index_1", "index_2", "values",
+        "orders", "coefs", "domain");
+    Ignored("propagated_noise_height_above_high", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values", "orders", "coefs", "domain", "variable_*");
+    Ignored("propagated_noise_height_below_low", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values", "orders", "coefs", "domain", "variable_*");
+    Ignored("propagated_noise_height_high", "data of a dropped group lost"; "index_1", "index_2",
+        "index_3", "values", "orders", "coefs", "domain", "variable_*");
+    Ignored("propagated_noise_height_low", "data of a dropped group lost"; "index_1", "index_2",
+        "index_3", "values", "orders", "coefs", "domain", "variable_*");
+    Ignored("propagated_noise_width_above_high", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values", "orders", "coefs", "domain", "variable_*");
+    Ignored("propagated_noise_width_below_low", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values", "orders", "coefs", "domain", "variable_*");
+    Ignored("propagated_noise_width_high", "data of a dropped group lost"; "index_1", "index_2",
+        "index_3", "values", "orders", "coefs", "domain", "variable_*");
+    Ignored("propagated_noise_width_low", "data of a dropped group lost"; "index_1", "index_2",
+        "index_3", "values", "orders", "coefs", "domain", "variable_*");
+    Ignored("propagated_noise_peak_time_ratio_above_high", "data of a dropped group lost"; "orders",
+        "coefs", "domain", "variable_*");
+    Ignored("propagated_noise_peak_time_ratio_below_low", "data of a dropped group lost"; "orders",
+        "coefs", "domain", "variable_*");
+    Ignored("propagated_noise_peak_time_ratio_high", "data of a dropped group lost"; "orders",
+        "coefs", "domain", "variable_*");
+    Ignored("propagated_noise_peak_time_ratio_low", "data of a dropped group lost"; "orders",
+        "coefs", "domain", "variable_*");
+    Ignored("hyperbolic_noise_above_high", "data of a dropped group lost"; "height_coefficient",
+        "area_coefficient", "width_coefficient");
+    Ignored("hyperbolic_noise_below_low", "data of a dropped group lost"; "height_coefficient",
+        "area_coefficient", "width_coefficient");
+    Ignored("hyperbolic_noise_high", "data of a dropped group lost"; "height_coefficient",
+        "area_coefficient", "width_coefficient");
+    Ignored("hyperbolic_noise_low", "data of a dropped group lost"; "height_coefficient",
+        "area_coefficient", "width_coefficient");
+    Ignored("domain", "data of a dropped group lost"; "calc_mode", "variables", "mapping",
+        "variable_*", "orders", "coefs", "values");
+    Ignored("ccsn_last_stage", "data of a dropped group lost"; "is_needed", "is_inverting",
+        "stage_type", "miller_cap_rise", "miller_cap_fall", "related_ccb_node", "dc_current",
+        "output_voltage_rise", "output_voltage_fall", "propagated_noise_low",
+        "propagated_noise_high", "when", "input_signal_level", "mode");
+    Ignored("ccsn_first_stage", "data of a dropped group lost"; "output_signal_level");
+    Ignored("input_ccb", "data of a dropped group lost"; "when", "mode", "output_voltage_rise",
+        "is_needed", "is_inverting", "stage_type", "miller_cap_rise", "miller_cap_fall",
+        "dc_current", "output_voltage_fall", "propagated_noise_low", "propagated_noise_high",
+        "output_signal_level");
+    Ignored("output_ccb", "data of a dropped group lost"; "when", "mode", "related_ccb_node",
+        "output_voltage_rise", "is_needed", "is_inverting", "stage_type", "miller_cap_rise",
+        "miller_cap_fall", "dc_current", "output_voltage_fall", "propagated_noise_low",
+        "propagated_noise_high", "input_signal_level");
+    Ignored("dc_current", "data of a dropped group lost"; "index_1", "index_2");
+    Ignored("output_voltage_rise", "data of a dropped group lost"; "vector");
+    Ignored("output_voltage_fall", "data of a dropped group lost"; "vector");
+    Ignored("propagated_noise_low", "data of a dropped group lost"; "vector");
+    Ignored("propagated_noise_high", "data of a dropped group lost"; "vector");
+    Error("bundle", "bus and bundle pins are not supported"; "internal_node", "internal_power",
+        "inverted_output", "is_isolated", "isolation_enable_condition", "nextstate_type", "pin",
+        "signal_type", "timing");
+    Error("bus", "bus and bundle pins are not supported"; "clock", "fanout_load", "function",
+        "internal_node", "inverted_output", "is_isolated", "isolation_enable_condition",
+        "reference_input", "related_ground_pin", "related_power_pin", "retention_condition",
+        "signal_type", "state_function", "timing", "ccsn_last_stage");
+    Ignored("receiver_capacitance", "data of a dropped group lost"; "when", "mode", "char_when",
+        "active_input_ccb");
+    Ignored("receiver_capacitance1_rise", "data of a dropped group lost"; "index_1", "index_2",
+        "values");
+    Ignored("receiver_capacitance2_rise", "data of a dropped group lost"; "values");
+    Ignored("receiver_capacitance2_fall", "data of a dropped group lost"; "values", "index_1",
+        "index_2");
+    Ignored("receiver_capacitance_rise", "data of a dropped group lost"; "segment");
+    Ignored("ccs_retain_rise", "data of a dropped group lost"; "vector");
+    Ignored("ccs_retain_fall", "data of a dropped group lost"; "vector");
+    Ignored("output_current_rise", "data of a dropped group lost"; "vector");
+    Ignored("retain_rise_slew", "data of a dropped group lost"; "index_1", "index_2", "values");
+    Ignored("retain_fall_slew", "data of a dropped group lost"; "values");
+    Ignored("total_capacitance", "data of a dropped group lost"; "value");
+    Ignored("em_lut_template", "data of a dropped group lost"; "domain");
+    Ignored("em_max_toggle_rate", "data of a dropped group lost"; "domain", "values");
+    Ignored("test_cell", "data of a dropped group lost"; "bus", "bundle");
+    Ignored("clock_condition", "data of a dropped group lost"; "condition");
+    Ignored("mode_definition", "data of a dropped group lost"; "mutually_exclusive_mode_values",
+        "initial_mode");
+    Ignored("pg_setting_value", "data of a dropped group lost"; "pg_active_state");
+    Ignored("max_cap", "data of a dropped group lost"; "index_1", "values");
+    Ignored("max_trans", "data of a dropped group lost"; "index_1", "index_2", "values");
+    Ignored("maxtrans_lut_template", "data of a dropped group lost"; "variable_3", "index_3");
+    Ignored("compact_lut_template", "data of a dropped group lost"; "index_4", "variable_4");
+    Ignored("pin_based_variation", "variation data lost"; "va_parameters", "nominal_va_values",
+        "when", "va_receiver_capacitance1_rise", "va_receiver_capacitance2_rise",
+        "va_receiver_capacitance1_fall", "va_receiver_capacitance2_fall");
+    Ignored("timing_based_variation", "variation data lost"; "va_receiver_capacitance1_rise",
+        "va_receiver_capacitance2_rise", "va_receiver_capacitance1_fall",
+        "va_receiver_capacitance2_fall");
+    Ignored("va_receiver_capacitance1_rise", "variation data lost"; "values");
+    Ignored("va_receiver_capacitance2_rise", "variation data lost"; "values");
+    Ignored("va_receiver_capacitance1_fall", "variation data lost"; "values");
+    Ignored("va_receiver_capacitance2_fall", "variation data lost"; "values");
+    Ignored("va_compact_ccs_rise", "variation data lost"; "values", "base_curves_group");
+    Ignored("va_compact_ccs_fall", "variation data lost"; "values", "base_curves_group");
+    Ignored("va_compact_ccs_retain_rise", "variation data lost"; "values");
+    Ignored("va_compact_ccs_retain_fall", "variation data lost"; "values");
+    Ignored("va_rise_constraint", "variation data lost"; "values");
+    Ignored("va_fall_constraint", "variation data lost"; "values");
+    Ignored("timing", "variation data lost"; "ocv_arc_depth");
+    Error("timing", "bus timing arcs are not supported"; "related_bus_equivalent",
+        "related_bus_pins");
+    Error("timing", "linear and piecewise delay models are not supported, only table_lookup is";
+        "intrinsic_rise", "intrinsic_fall", "rise_delay_intercept", "fall_delay_intercept",
+        "rise_pin_resistance", "fall_pin_resistance");
+    Error("table", "polynomial tables are not supported, only table_lookup is"; "orders", "coefs",
+        "variable_*");
+    Ignored("timing", "timing attribute lost"; "wave_rise_timing_interval",
+        "wave_fall_timing_interval");
+    Ignored("receiver_capacitance1_fall", "data of a dropped group lost"; "index_1", "index_2");
+    Ignored("memory", "data of a dropped group lost"; "type", "address_width", "word_width");
+    Ignored("gate_leakage", "data of a dropped group lost"; "one_value", "zero_value");
+    Ignored("lut_values", "data of a dropped group lost"; "index_1", "values");
+    Ignored("cell", "memory description lost"; "memory");
 };
 
 /// Finds the row for `name` inside `context`, honouring `prefix*` rows.
@@ -575,6 +751,23 @@ mod tests {
             ("compact_ccs_retain_rise", "index_3"),
             ("compact_ccs_rise", "values"),
             ("poly_template", "variable_1_range"),
+            ("library", "power_supply"),
+            ("library", "k_temp_nochange_fall"),
+            ("cell", "memory"),
+            ("cell", "is_tap_cell"),
+            ("ff", "power_down_function"),
+            ("timing", "steady_state_current_high"),
+            ("timing", "tied_off"),
+            ("timing", "noise_immunity_low"),
+            ("timing", "propagated_noise_width_high"),
+            ("timing", "ccsn_last_stage"),
+            ("pin", "hyperbolic_noise_high"),
+            ("pin", "min_input_noise_width"),
+            ("ccsn_last_stage", "when"),
+            ("input_ccb", "is_needed"),
+            ("noise_immunity_high", "values"),
+            ("domain", "variable_3_range"),
+            ("gate_leakage", "one_value"),
         ] {
             assert_eq!(support(ctx, name), Support::Ignored, "{ctx} {name}");
         }
@@ -584,6 +777,12 @@ mod tests {
             ("pin", "input_signal_swing"),
             ("pin", "output_signal_swing"),
             ("pin", "pin_capacitance"),
+            ("library", "scaled_cell"),
+            ("cell", "include_file"),
+            ("timing", "intrinsic_rise"),
+            ("timing", "related_bus_pins"),
+            ("table", "orders"),
+            ("table", "variable_2_range"),
         ] {
             assert_eq!(support(ctx, name), Support::Error, "{ctx} {name}");
         }
