@@ -6,7 +6,7 @@ title: Run directory and resume
 
 A run owns a fresh run directory. It claims the directory with `create_dir`, so two runs cannot share one (`APP0501`). The directory holds `config.lock`, `config.local`, `events.jsonl`, `metrics.parquet` (only in a build with the `parquet` feature, which is on by default; without it the run says so in a note, `APP0503`), `checkpoints/` with one file per selected step, `report/`, and `work/`. `work/` is created when the first step starts and holds one scratch folder per step (named by the step path) for worker job directories. A step that succeeds has its folder removed; a step that fails keeps it, so the job directories can be debugged. Nothing in `work/` reaches `events.jsonl`, the checkpoints or `report/`.
 
-The step store writes owned checkpoints only in the run directory and maps only files it wrote. Every other checkpoint is copied before it is mapped, so changing or truncating the source later cannot fault the loaded design.
+The step store writes owned checkpoints only in the run directory and maps only files it wrote. Before each save it resolves the real paths of the run directory and of `checkpoints/`, and refuses the write unless the folder is exactly the `checkpoints` folder of the run directory, so a link to another folder (even `work/`) is refused (`APP0504`) and nothing is written. A path that cannot be resolved is `APP0505`. It writes to the resolved path it checked. The writer renames over the file path, so a leftover link there is replaced and its target is not touched. Every other checkpoint is copied before it is mapped, so changing or truncating the source later cannot fault the loaded design.
 
 A resumed run (`--from`) loads its input once, before it claims its own directory:
 
@@ -24,7 +24,7 @@ Every check that can fail before a step runs fails before the directory exists, 
 
 ## Evidence
 
-- Issue #31 and the caller contract of `sc-mmap`: truncating a mapped file in place faults the reader. Tests: `input_copy_survives_truncation` and `stray_checkpoint_is_copied` (store).
+- Issue #31 and the caller contract of `sc-mmap`: truncating a mapped file in place faults the reader. Tests: `input_copy_survives_truncation`, `stray_checkpoint_is_copied`, `checkpoints_folder_linked_outside_is_refused`, `checkpoints_folder_linked_into_the_run_dir_is_refused`, `leftover_link_at_the_checkpoint_path_is_replaced` and `unresolvable_checkpoints_folder_names_no_host_path` (store).
 - Spec M1a done-when 2: the same inputs give bit-identical outputs at any thread count, and a run resumed from a checkpoint equals the continuous run.
 - Tests in `sc-app` (`tests/execute.rs`): `flow_is_thread_invariant` (1, 8, 16 and 16 threads, a branch, a disabled step, more than 65 536 rows), `resume_from_every_step`, `from_disabled_step`, `resume_refuses_changed_knob`, `resume_refuses_changed_input_file`, `from_uses_checkpoint_facts` (no run directory is created), `missing_input_is_an_error` and `run_dir_contents`.
 

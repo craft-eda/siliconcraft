@@ -10,7 +10,9 @@ use sc_db::checkpoint::{self, CheckpointHash, OwnedCheckpoint, Reader};
 use sc_worker::Workers;
 
 use crate::buildid::BuildId;
-use crate::codes::{STORE_BUILD, STORE_HASH, STORE_MISSING};
+use crate::codes::{
+    CHECKPOINT_OUTSIDE_RUN, CHECKPOINT_UNRESOLVED, STORE_BUILD, STORE_HASH, STORE_MISSING,
+};
 use crate::flow::StepPath;
 use crate::rundir::{RunDir, checkpoints_in};
 use crate::sections::section_registry;
@@ -169,6 +171,7 @@ pub fn load_input(
 /// directory (issue #31). Anything else is read by copy-then-map.
 #[derive(Debug)]
 pub struct CheckpointStore {
+    root: PathBuf,
     checkpoints: PathBuf,
     input: Option<PathBuf>,
     tool: String,
@@ -194,6 +197,7 @@ impl CheckpointStore {
         hermetic: bool,
     ) -> CheckpointStore {
         CheckpointStore {
+            root: run.root().to_path_buf(),
             checkpoints: run.checkpoints(),
             input,
             tool: tool_version(build, workers),
@@ -234,6 +238,47 @@ impl CheckpointStore {
     }
 }
 
+impl CheckpointStore {
+    /// The path to write the checkpoint of `step` to: the file name inside the canonical
+    /// `checkpoints` folder, which must be the `checkpoints` folder of the canonical run
+    /// directory. A link at the file path is not followed: the writer renames over it.
+    fn owned_path(&self, step: &StepPath) -> Result<PathBuf, Diagnostic> {
+        let refuse = |why: String| {
+            let mut d = Diagnostic::error(
+                CHECKPOINT_OUTSIDE_RUN,
+                format!(
+                    "the checkpoint for step `{}` would be written outside the run directory: {why}",
+                    step.as_str()
+                ),
+            );
+            d.step = Some(step.as_str().to_owned());
+            d
+        };
+        let real = |p: &Path, name: &str| {
+            p.canonicalize().map_err(|e| {
+                let mut d = Diagnostic::error(
+                    CHECKPOINT_UNRESOLVED,
+                    format!(
+                        "the checkpoint for step `{}` cannot be written: the {name} cannot be resolved ({e})",
+                        step.as_str()
+                    ),
+                );
+                d.step = Some(step.as_str().to_owned());
+                d
+            })
+        };
+        let root = real(&self.root, "run directory")?;
+        let dir = real(&self.checkpoints, "`checkpoints` folder")?;
+        if dir != root.join("checkpoints") {
+            return Err(refuse(
+                "the `checkpoints` folder is not the `checkpoints` folder of the run directory"
+                    .to_owned(),
+            ));
+        }
+        Ok(dir.join(format!("{}.sckpt", step.as_str())))
+    }
+}
+
 impl StepStore for CheckpointStore {
     fn save(
         &mut self,
@@ -242,7 +287,7 @@ impl StepStore for CheckpointStore {
         facts: FactSet,
         db: &Db,
     ) -> Result<(), Diagnostic> {
-        let path = file_of(&self.checkpoints, step);
+        let path = self.owned_path(step)?;
         let written = checkpoint::write(db, hash, &self.tool, facts, &path)?;
         self.owned.insert(step.as_str().to_owned(), written.file);
         Ok(())
@@ -470,6 +515,74 @@ mod tests {
         assert_eq!(insts(&l.db), 2);
         let e = s.load(&step(), hash("a")).unwrap_err();
         assert!(e.code.as_str().starts_with("DB01"), "{}", e.code.as_str());
+    }
+
+    const OUTSIDE: &str = "would be written outside the run directory: the `checkpoints` folder is not the `checkpoints` folder of the run directory";
+
+    #[cfg(unix)]
+    fn refused_through_link(link_to: &str) {
+        let t = tempfile::tempdir().unwrap();
+        let run = RunDir::create(&t.path().join("r")).unwrap();
+        let elsewhere = t.path().join(link_to);
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::remove_dir(run.checkpoints()).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, run.checkpoints()).unwrap();
+        let mut s = CheckpointStore::new(&run, None, &build(), &Workers::default(), false);
+        let e = s.save(&step(), hash("a"), facts(), &design()).unwrap_err();
+        assert_eq!(e.code.as_str(), "APP0504");
+        assert_eq!(e.step.as_deref(), Some("place.global"));
+        assert!(e.message.ends_with(OUTSIDE), "{}", e.message);
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+        assert_eq!(
+            s.load(&step(), hash("a")).unwrap_err().code.as_str(),
+            "APP0601"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checkpoints_folder_linked_outside_is_refused() {
+        refused_through_link("elsewhere");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checkpoints_folder_linked_into_the_run_dir_is_refused() {
+        refused_through_link("r/work");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn leftover_link_at_the_checkpoint_path_is_replaced() {
+        let t = tempfile::tempdir().unwrap();
+        let run = RunDir::create(&t.path().join("r")).unwrap();
+        let target = t.path().join("target.sckpt");
+        std::fs::write(&target, b"keep").unwrap();
+        let file = run.checkpoints().join("place.global.sckpt");
+        std::os::unix::fs::symlink(&target, &file).unwrap();
+        let mut s = CheckpointStore::new(&run, None, &build(), &Workers::default(), false);
+        s.save(&step(), hash("a"), facts(), &design()).unwrap();
+        assert!(!std::fs::symlink_metadata(&file).unwrap().is_symlink());
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+        assert_eq!(insts(&s.load(&step(), hash("a")).unwrap().db), 2);
+    }
+
+    #[test]
+    fn unresolvable_checkpoints_folder_names_no_host_path() {
+        let t = tempfile::tempdir().unwrap();
+        let run = RunDir::create(&t.path().join("r")).unwrap();
+        std::fs::remove_dir(run.checkpoints()).unwrap();
+        let mut s = CheckpointStore::new(&run, None, &build(), &Workers::default(), false);
+        let e = s.save(&step(), hash("a"), facts(), &design()).unwrap_err();
+        assert_eq!(e.code.as_str(), "APP0505");
+        assert!(
+            e.message
+                .contains("the `checkpoints` folder cannot be resolved ("),
+            "{}",
+            e.message
+        );
+        let host = t.path().to_string_lossy().into_owned();
+        assert!(!e.message.contains(&host), "{}", e.message);
     }
 
     #[test]

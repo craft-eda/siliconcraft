@@ -94,6 +94,11 @@ pub(crate) const RUN_DIR_IN_USE: Code = Code::new("APP0501");
 pub(crate) const INPUT_RUN_UNUSED: Code = Code::new("APP0502");
 /// The run does not write `metrics.parquet` because the `parquet` feature is off.
 pub(crate) const PARQUET_OFF: Code = Code::new("APP0503");
+/// An owned checkpoint would be written outside the run directory.
+pub(crate) const CHECKPOINT_OUTSIDE_RUN: Code = Code::new("APP0504");
+
+/// The run directory or its `checkpoints` folder cannot be resolved before a save.
+pub(crate) const CHECKPOINT_UNRESOLVED: Code = Code::new("APP0505");
 
 /// A step input has no stored checkpoint.
 pub(crate) const STORE_MISSING: Code = Code::new("APP0601");
@@ -133,6 +138,16 @@ pub const CODES: &[CodeInfo] = &[
         code: PARQUET_OFF,
         summary: "metrics.parquet is not written",
         explanation: "This build was made without the `parquet` feature, so the run directory has no `metrics.parquet`. Events, checkpoints and lock files are written as usual. Build with the default features to get the file. Severity: note.",
+    },
+    CodeInfo {
+        code: CHECKPOINT_OUTSIDE_RUN,
+        summary: "checkpoint path is outside the run directory",
+        explanation: "The run would write a checkpoint where the `checkpoints` folder is not the `checkpoints` folder of the run directory, for example because it is a symbolic link to another folder. A run writes its own checkpoints only inside its run directory, so the file is not written. Remove the link or use another run directory. Severity: error.",
+    },
+    CodeInfo {
+        code: CHECKPOINT_UNRESOLVED,
+        summary: "checkpoint folder cannot be resolved",
+        explanation: "Before a checkpoint is written, the run resolves the real paths of the run directory and of its `checkpoints` folder. One of them could not be resolved, for example because it was removed during the run. The checkpoint is not written. Use a run directory that stays in place. Severity: error.",
     },
     CodeInfo {
         code: STORE_MISSING,
