@@ -64,6 +64,12 @@ pub struct Scanned {
     pub attributes: Vec<Span>,
 }
 
+/// True for the bytes that end an escaped identifier: ASCII white space.
+#[must_use]
+pub(crate) fn ends_escaped(b: u8) -> bool {
+    b.is_ascii_whitespace()
+}
+
 fn err(file: &str, start: usize, end: usize, msg: &str) -> Diagnostic {
     Diagnostic::error(VLG0001, msg).at(Span::from_range(start, end).loc(file))
 }
@@ -124,7 +130,7 @@ pub fn scan(src: &[u8], file: &str) -> Result<Scanned, Diagnostic> {
         let kind = match b {
             b'\\' => {
                 i += 1;
-                while i < src.len() && !src[i].is_ascii_whitespace() {
+                while i < src.len() && !ends_escaped(src[i]) {
                     i += 1;
                 }
                 if i == start + 1 {

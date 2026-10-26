@@ -26,7 +26,8 @@ use sc_core::names::NameLookup;
 use sc_db::{BusKind, Design, MasterRef, PortDir};
 
 use super::constructs::CONSTRUCTS;
-use crate::codes::{VLG0201, VLG0202, VLG0203};
+use super::scan::ends_escaped;
+use crate::codes::{VLG0201, VLG0202, VLG0203, VLG0204, VLG0205, VLG0206, VLG0207, VLG0208};
 use crate::coverage::lookup;
 
 /// The Supported rows of [`crate::verilog::CONSTRUCTS`] that the writer emits.
@@ -48,11 +49,6 @@ pub const WRITTEN: &[(&str, &str)] = &[
 ];
 
 type Res<T> = Result<T, Diagnostic>;
-
-/// A write into a `String` cannot fail.
-fn put(out: &mut String, s: &str) {
-    out.push_str(s);
-}
 
 /// The bit `k` of a range, counted from the msb.
 fn bit_at((msb, lsb): (i32, i32), k: u32) -> i32 {
@@ -77,10 +73,10 @@ fn is_simple(name: &str) -> bool {
 
 /// The name as a Verilog identifier: plain, or escaped with a trailing space.
 fn ident(name: &str) -> Res<String> {
-    if name.is_empty() || name.chars().any(char::is_whitespace) {
+    if name.is_empty() || name.bytes().any(ends_escaped) {
         return Err(Diagnostic::error(
             VLG0202,
-            format!("the name {name:?} is empty or has white space and cannot be written"),
+            format!("the name {name:?} is empty or has ASCII white space and cannot be written"),
         ));
     }
     if is_simple(name) && lookup(CONSTRUCTS, "keyword", name).is_none() {
@@ -175,12 +171,18 @@ struct PortGroup<'a> {
 enum Elem<'a> {
     Open,
     Const(bool),
-    Net { name: &'a str, bit: Option<i32> },
+    Net {
+        name: &'a str,
+        bit: Option<i32>,
+        /// The declared range, when the net has a bit.
+        range: Option<(i32, i32)>,
+    },
 }
 
 /// What the writer knows about one module.
 struct ModView<'a> {
     d: &'a Design,
+    module: ModuleId,
     name: &'a str,
     ports: Vec<PortGroup<'a>>,
     port_keys: HashSet<(&'a str, Option<i32>)>,
@@ -190,8 +192,8 @@ struct ModView<'a> {
     inferred: HashMap<&'a str, (i32, i32)>,
 }
 
-fn port_err(m: &str, name: &str, why: &str) -> Diagnostic {
-    Diagnostic::error(VLG0203, format!("port `{name}` of module `{m}`: {why}"))
+fn port_err(code: sc_api::diag::Code, m: &str, name: &str, why: &str) -> Diagnostic {
+    Diagnostic::error(code, format!("port `{name}` of module `{m}`: {why}"))
 }
 
 impl<'a> ModView<'a> {
@@ -206,12 +208,17 @@ impl<'a> ModView<'a> {
             match port_ix.get(name) {
                 Some(&g) if g + 1 == ports.len() => {
                     if ports[g].dir != dir {
-                        return Err(port_err(mname, name, "the directions differ"));
+                        return Err(port_err(VLG0205, mname, name, "the directions differ"));
                     }
                     ports[g].rows.push(id);
                 }
                 Some(_) => {
-                    return Err(port_err(mname, name, "the name repeats after another port"));
+                    return Err(port_err(
+                        VLG0203,
+                        mname,
+                        name,
+                        "the name repeats after another port",
+                    ));
                 }
                 None => {
                     port_ix.insert(name, ports.len());
@@ -243,17 +250,32 @@ impl<'a> ModView<'a> {
                 port_keys.insert((g.name, d.ports.bit_of(p)));
             }
         }
-        let mut inferred: HashMap<&str, (i32, i32)> = HashMap::new();
+        // The first bit in net ID order is the msb side; the second bit tells the direction.
+        let mut seen: HashMap<&str, Vec<i32>> = HashMap::new();
         for &i in &rows.nets {
             if let Some(b) = d.nets.bit_of(NetId::new(i)) {
-                let name = d.name(*d.nets.name.get(i));
-                let e = inferred.entry(name).or_insert((b, b));
-                e.0 = e.0.max(b);
-                e.1 = e.1.min(b);
+                seen.entry(d.name(*d.nets.name.get(i))).or_default().push(b);
             }
         }
+        let inferred = seen
+            .into_iter()
+            .map(|(name, bits)| {
+                let first = bits[0];
+                let ascending = bits
+                    .iter()
+                    .find(|&&b| b != first)
+                    .is_some_and(|&b| b > first);
+                let far = if ascending {
+                    bits.iter().max()
+                } else {
+                    bits.iter().min()
+                };
+                (name, (first, far.copied().unwrap_or(first)))
+            })
+            .collect();
         Ok(Self {
             d,
+            module: m,
             name: mname,
             ports,
             port_keys,
@@ -264,13 +286,12 @@ impl<'a> ModView<'a> {
     }
 
     /// The declared range of a name that has bits.
-    fn range_of(&self, name: &str) -> (i32, i32) {
+    fn range_of(&self, name: &str) -> Option<(i32, i32)> {
         self.port_ix
             .get(name)
             .and_then(|&g| self.ports[g].range)
             .or_else(|| self.bus_rows.get(name).copied())
             .or_else(|| self.inferred.get(name).copied())
-            .unwrap_or((0, 0))
     }
 
     fn net_name(&self, n: NetId) -> &'a str {
@@ -286,38 +307,64 @@ impl<'a> ModView<'a> {
         Ok(s)
     }
 
-    fn elem(&self, net: Option<NetId>) -> Elem<'a> {
-        let Some(n) = net else { return Elem::Open };
+    /// One bit of a connection. A net of another module, a dead net and a constant net with
+    /// the wrong value are errors.
+    fn elem(&self, net: Option<NetId>) -> Res<Elem<'a>> {
+        let Some(n) = net else { return Ok(Elem::Open) };
+        let d = self.d;
         let name = self.net_name(n);
-        if is_const_name(name) {
-            Elem::Const(name == "<const1>")
-        } else {
-            Elem::Net {
-                name,
-                bit: self.d.nets.bit_of(n),
-            }
+        let bit = d.nets.bit_of(n);
+        let range = bit.and_then(|_| self.range_of(name));
+        if !d.nets.is_alive(n)
+            || *d.nets.parent.get(n.raw()) != self.module
+            || (bit.is_some() && range.is_none())
+        {
+            return Err(Diagnostic::error(
+                VLG0208,
+                format!(
+                    "a connection in module `{}` uses net `{name}`, which is not a live net of the module",
+                    self.name
+                ),
+            ));
         }
+        if is_const_name(name) {
+            let value = name == "<const1>";
+            if d.nets.constant_of(n) != Some(value) {
+                return Err(Diagnostic::error(
+                    VLG0207,
+                    format!(
+                        "net `{name}` of module `{}` is not tied to the value its name says",
+                        self.name
+                    ),
+                ));
+            }
+            return Ok(Elem::Const(value));
+        }
+        Ok(Elem::Net { name, bit, range })
     }
 
     /// The expression for bits, most significant first. Runs of one bus become selects.
-    fn expr(&self, elems: &[Elem<'_>]) -> Res<String> {
+    fn expr(elems: &[Elem<'_>]) -> Res<String> {
         let mut parts: Vec<String> = Vec::new();
         let mut i = 0;
         while i < elems.len() {
             match elems[i] {
                 Elem::Open => parts.push("1'bz".to_owned()),
                 Elem::Const(v) => parts.push(format!("1'b{}", u8::from(v))),
-                Elem::Net { name, bit: None } => parts.push(ident(name)?),
+                Elem::Net {
+                    name, bit: None, ..
+                } => parts.push(ident(name)?),
                 Elem::Net {
                     name,
                     bit: Some(first),
+                    range: Some((msb, lsb)),
                 } => {
-                    let (msb, lsb) = self.range_of(name);
                     let step = if msb >= lsb { -1 } else { 1 };
                     let mut last = first;
                     while let Some(Elem::Net {
                         name: n2,
                         bit: Some(b2),
+                        ..
                     }) = elems.get(i + 1)
                     {
                         if *n2 != name || i64::from(*b2) != i64::from(last) + step {
@@ -334,6 +381,12 @@ impl<'a> ModView<'a> {
                     } else {
                         format!("{id}[{first}:{last}]")
                     });
+                }
+                Elem::Net { name, .. } => {
+                    return Err(Diagnostic::error(
+                        VLG0208,
+                        format!("net `{name}` has a bit and no range"),
+                    ));
                 }
             }
             i += 1;
@@ -369,11 +422,21 @@ fn port_range(
         return if bits.len() == 1 {
             Ok(None)
         } else {
-            Err(port_err(m, g.name, "a scalar port has more than one row"))
+            Err(port_err(
+                VLG0206,
+                m,
+                g.name,
+                "a scalar port has more than one row",
+            ))
         };
     }
     let Some(bits) = bits.into_iter().collect::<Option<Vec<i32>>>() else {
-        return Err(port_err(m, g.name, "a scalar and a bit share the name"));
+        return Err(port_err(
+            VLG0206,
+            m,
+            g.name,
+            "a scalar and a bit share the name",
+        ));
     };
     let range = match bus {
         Some(r) => r,
@@ -382,7 +445,7 @@ fn port_range(
             [a, b, ..] if i64::from(a) - i64::from(b) == 1 || i64::from(b) - i64::from(a) == 1 => {
                 (a, bits[bits.len() - 1])
             }
-            _ => return Err(port_err(m, g.name, "the bits do not step by one")),
+            _ => return Err(port_err(VLG0203, m, g.name, "the bits do not step by one")),
         },
     };
     let ok = bits.len() as u64 == u64::from(range_width(range))
@@ -394,6 +457,7 @@ fn port_range(
         Ok(Some(range))
     } else {
         Err(port_err(
+            VLG0203,
             m,
             g.name,
             "the bits are not consecutive in port order or differ from the bus row",
@@ -410,10 +474,17 @@ fn master_name(d: &Design, m: MasterRef) -> Res<String> {
 
 fn lib_cell_name(d: &Design, c: LibCellId) -> Res<String> {
     match &d.libs {
-        Some(l) => ident(&l.master(c).name),
+        Some(l) if c.raw() < l.cell_count() => ident(&l.master(c).name),
+        Some(_) => Err(Diagnostic::error(
+            VLG0204,
+            format!(
+                "library cell {} is not in the library set of the design",
+                c.raw()
+            ),
+        )),
         None => Err(Diagnostic::error(
-            VLG0201,
-            "an instance of a library cell cannot be named: the design has no library set",
+            VLG0204,
+            "an instance names a library cell and the design has no library set",
         )),
     }
 }
@@ -439,7 +510,7 @@ pub fn write(d: &Design) -> Result<String, Diagnostic> {
     let mut out = String::new();
     for (k, m) in module_order(d, top, &rows).into_iter().enumerate() {
         if k > 0 {
-            put(&mut out, "\n");
+            out.push('\n');
         }
         write_module(d, m, &rows[m.index()], &mut out)?;
     }
@@ -476,7 +547,12 @@ fn write_module(d: &Design, m: ModuleId, rows: &Rows, out: &mut String) -> Res<(
         let _ = match bit {
             None => writeln!(out, "  wire {};", ident(name)?),
             Some(_) if declared.insert(name) => {
-                let (a, b) = v.range_of(name);
+                let Some((a, b)) = v.range_of(name) else {
+                    return Err(Diagnostic::error(
+                        VLG0208,
+                        format!("net `{name}` has a bit and no range"),
+                    ));
+                };
                 writeln!(out, "  wire [{a}:{b}] {};", ident(name)?)
             }
             Some(_) => Ok(()),
@@ -498,7 +574,7 @@ fn write_module(d: &Design, m: ModuleId, rows: &Rows, out: &mut String) -> Res<(
             if key == (g.name, d.ports.bit_of(p)) {
                 continue;
             }
-            let (port, net) = (v.port_ref(g, p)?, v.expr(&[v.elem(Some(n))])?);
+            let (port, net) = (v.port_ref(g, p)?, ModView::expr(&[v.elem(Some(n))?])?);
             let _ = match (g.dir, is_const_name(key.0)) {
                 (PortDir::Input | PortDir::Inout, false) => {
                     writeln!(out, "  assign {net} = {port};")
@@ -510,7 +586,7 @@ fn write_module(d: &Design, m: ModuleId, rows: &Rows, out: &mut String) -> Res<(
     for &i in &rows.insts {
         write_inst(&v, InstId::new(i), out)?;
     }
-    put(out, "endmodule\n");
+    out.push_str("endmodule\n");
     Ok(())
 }
 
@@ -524,7 +600,7 @@ fn write_inst(v: &ModView<'_>, inst: InstId, out: &mut String) -> Res<()> {
     for p in d.pins_of(inst) {
         let port = d.name(*d.pins.port.get(p.raw()));
         let bit = d.pins.bit_of(p);
-        let elem = v.elem(*d.pins.net.get(p.raw()));
+        let elem = v.elem(*d.pins.net.get(p.raw()))?;
         match groups.last_mut() {
             Some((n, e)) if *n == port && bit.is_some() && prev_bit => e.push(elem),
             _ => groups.push((port, vec![elem])),
@@ -536,7 +612,7 @@ fn write_inst(v: &ModView<'_>, inst: InstId, out: &mut String) -> Res<()> {
         if elems.iter().all(|e| matches!(e, Elem::Open)) {
             continue;
         }
-        conns.push(format!("    .{}({})", ident(port)?, v.expr(elems)?));
+        conns.push(format!("    .{}({})", ident(port)?, ModView::expr(elems)?));
     }
     if conns.is_empty() {
         let _ = writeln!(out, "  {master} {name} ();");
@@ -555,8 +631,10 @@ mod tests {
 
     use super::*;
     use crate::verilog::load::tests::{db_with_libs, netlists};
+    use crate::verilog::scan::{Kind, scan};
     use crate::verilog::{
-        Assign, Conns, Decl, Expr, Netlist, Sel, VLG0201, VLG0202, VLG0203, load, read,
+        Assign, Conns, Decl, Expr, Netlist, Sel, VLG0201, VLG0202, VLG0203, VLG0204, VLG0205,
+        VLG0206, VLG0207, load, read,
     };
 
     /// Two modules with buses in both directions, a part-select, concatenations with a
@@ -599,13 +677,17 @@ module top (i, \\x[0] , o, f_in, f_out, io);
 endmodule
 ";
 
-    fn load_src(src: &str) -> Design {
+    fn load_db(src: &str, top: Option<&str>) -> Db {
         let mut db = db_with_libs();
         let nl = netlists(&[src]);
         let mut t = db.begin();
-        load(&nl, None, &mut t).unwrap_or_else(|e| panic!("{e:#?}"));
+        load(&nl, top, &mut t).unwrap_or_else(|e| panic!("{e:#?}"));
         let _ = t.commit("load");
-        db.snapshot().design
+        db
+    }
+
+    fn load_src(src: &str) -> Design {
+        load_db(src, None).snapshot().design
     }
 
     #[test]
@@ -670,6 +752,121 @@ endmodule
         assert!(text.contains("wire [2:1] w;"), "{text}");
     }
 
+    /// Loads the text written for `d`.
+    fn reload(d: &Design) -> Design {
+        load_src(&write(d).unwrap())
+    }
+
+    const PARTIAL_ASC: &str = "module m (a, y); input a; output y; wire [0:3] w;
+         INV g (.A(a), .Y(w[1])); INV h (.A(w[2]), .Y(y)); INV k (.A(w[3]), .Y(w[1]));
+         assign w[0] = a; endmodule";
+
+    #[test]
+    fn partial_ascending_bus_keeps_its_direction() {
+        let text = write(&load_src(PARTIAL_ASC)).unwrap();
+        assert!(text.contains("wire [1:3] w;"), "{text}");
+    }
+
+    #[test]
+    fn partial_bus_reaches_a_fixed_point_after_one_round() {
+        for src in [
+            PARTIAL_ASC,
+            "module m (a, y); input a; output y; wire [3:0] w;
+             INV g (.A(a), .Y(w[2])); INV h (.A(w[1]), .Y(y));
+             assign w[3] = a; assign w[0] = a; endmodule",
+        ] {
+            let first = reload(&load_src(src));
+            let second = reload(&first);
+            assert!(first.content_eq(&second), "{src}");
+        }
+    }
+
+    #[test]
+    fn unreached_module_round_trips() {
+        let src = "module leaf (input a, output y); INV g (.A(a), .Y(y)); endmodule
+            module top (input a, output y); leaf u (.a(a), .y(y)); endmodule
+            module extra (input a, output y, output z);
+              leaf e (.a(a), .y(y)); TIEH t (.Y(z)); endmodule";
+        let d = load_db(src, Some("top")).snapshot().design;
+        let text = write(&d).unwrap();
+        let (leaf, top, extra) = (
+            text.find("module leaf").unwrap(),
+            text.find("module top").unwrap(),
+            text.find("module extra").unwrap(),
+        );
+        assert!(leaf < top && top < extra, "{text}");
+        let mut db = db_with_libs();
+        let nl = netlists(&[&text]);
+        let mut t = db.begin();
+        load(&nl, Some("top"), &mut t).unwrap();
+        let _ = t.commit("load");
+        assert!(d.content_eq(&db.snapshot().design), "{text}");
+    }
+
+    #[test]
+    fn name_with_non_ascii_space_is_written_and_read_back() {
+        let name = "a\u{a0}b";
+        let d = txn_design(|t| {
+            let m = t.add_module("m");
+            t.add_net(name, m).unwrap();
+            t.set_top(Some(m)).unwrap();
+        });
+        let text = write(&d).unwrap();
+        assert!(text.contains(&format!("wire \\{name} ;")), "{text}");
+        let (nl, _) = read(text.as_bytes(), "o.v").unwrap();
+        assert_eq!(nl.modules[0].decls[0].names[0].value, name);
+    }
+
+    #[test]
+    fn library_cell_without_library_set_rejected() {
+        let mut d = load_src(SRC);
+        d.libs = None;
+        assert_eq!(write(&d).unwrap_err().code.as_str(), VLG0204.as_str());
+    }
+
+    #[test]
+    fn port_rows_with_two_directions_rejected() {
+        let d = txn_design(|t| {
+            let m = t.add_module("m");
+            t.add_port(m, "p", Some(1), PortDir::Input).unwrap();
+            t.add_port(m, "p", Some(0), PortDir::Output).unwrap();
+            t.set_top(Some(m)).unwrap();
+        });
+        assert_eq!(write(&d).unwrap_err().code.as_str(), VLG0205.as_str());
+    }
+
+    #[test]
+    fn scalar_port_sharing_its_name_rejected() {
+        for bits in [[None, Some(0)], [None, None]] {
+            let d = txn_design(|t| {
+                let m = t.add_module("m");
+                for b in bits {
+                    t.add_port(m, "p", b, PortDir::Input).unwrap();
+                }
+                t.set_top(Some(m)).unwrap();
+            });
+            assert_eq!(write(&d).unwrap_err().code.as_str(), VLG0206.as_str());
+        }
+    }
+
+    #[test]
+    fn constant_net_without_its_value_rejected() {
+        let mut db = load_db(
+            "module m (input a, output y); NAND2 g (.A(a), .B(1'b0), .Y(y)); endmodule",
+            None,
+        );
+        let d = db.snapshot().design;
+        let id = (0..d.nets.len())
+            .map(sc_core::id::NetId::new)
+            .find(|&n| d.name(*d.nets.name.get(n.raw())) == "<const0>")
+            .unwrap();
+        let mut t = db.begin();
+        t.set_net_constant(id, None).unwrap();
+        let _ = t.commit("clear");
+        let err = write(&db.snapshot().design).unwrap_err();
+        assert_eq!(err.code.as_str(), VLG0207.as_str());
+    }
+
     fn txn_design(f: impl FnOnce(&mut sc_db::Txn)) -> Design {
         let mut db = Db::new();
         let mut t = db.begin();
@@ -720,9 +917,7 @@ endmodule
                     }
                     None => {}
                 },
-                Expr::Const(_) => {
-                    out.insert(("syntax", "sized_literal"));
-                }
+                Expr::Const(_) => {}
                 Expr::Concat(v) => {
                     out.insert(("syntax", "concatenation"));
                     for x in v {
@@ -741,9 +936,6 @@ endmodule
         for m in &nl.modules {
             out.insert(("keyword", "module"));
             out.insert(("keyword", "endmodule"));
-            if !m.ports.is_empty() {
-                out.insert(("syntax", "non_ansi_port_list"));
-            }
             for Decl { kind, .. } in &m.decls {
                 out.insert(match kind {
                     crate::verilog::DeclKind::Input => ("keyword", "input"),
@@ -778,8 +970,57 @@ endmodule
                 }
             }
         }
-        if text.contains('\\') {
+        let toks = scan(text.as_bytes(), "out.v").unwrap().toks;
+        if toks.iter().any(|t| t.kind == Kind::Escaped) {
             out.insert(("syntax", "escaped_identifier"));
+        }
+        out.extend(token_rows(text, &toks));
+        out
+    }
+
+    /// The rows that only the token stream shows: a port list without directions, and literals
+    /// that are all sized.
+    fn token_rows(
+        text: &str,
+        toks: &[crate::verilog::scan::Tok],
+    ) -> BTreeSet<(&'static str, &'static str)> {
+        let word = |t: &crate::verilog::scan::Tok| &text[t.start..t.end];
+        let dirs = ["input", "output", "inout"];
+        let mut out = BTreeSet::new();
+        let mut plain_headers = 0;
+        let mut modules = 0;
+        for (i, t) in toks.iter().enumerate() {
+            if t.kind == Kind::Ident && word(t) == "module" {
+                modules += 1;
+                let close = toks[i..]
+                    .iter()
+                    .position(|x| x.kind == Kind::Punct(b')'))
+                    .unwrap();
+                let header = &toks[i..i + close];
+                let has_dir = header
+                    .iter()
+                    .any(|x| x.kind == Kind::Ident && dirs.contains(&word(x)));
+                plain_headers += usize::from(!has_dir);
+            }
+        }
+        if modules > 0 && plain_headers == modules {
+            out.insert(("syntax", "non_ansi_port_list"));
+        }
+        let mut sized = 0;
+        let mut unsized_ = 0;
+        for (i, t) in toks.iter().enumerate() {
+            match t.kind {
+                Kind::Based
+                    if i > 0 && toks[i - 1].kind == Kind::Number && toks[i - 1].end == t.start =>
+                {
+                    sized += 1;
+                }
+                Kind::Based | Kind::Unbased => unsized_ += 1,
+                _ => {}
+            }
+        }
+        if sized > 0 && unsized_ == 0 {
+            out.insert(("syntax", "sized_literal"));
         }
         out
     }
@@ -821,14 +1062,11 @@ endmodule
             "module top (a, b, y, z);\n input [3:0] a;\n input b;\n output [1:0] y;\n output z;\n \
              wire [2:0] w;\n wire s0, s1, s2;\n",
         );
-        // Joins only between scalars, so no bus loses a bit.
-        let scalar = |k: u8| match k % 4 {
-            0 => "b".to_owned(),
-            n => format!("s{}", n - 1),
-        };
+        // Joins between any two nets, so buses lose bits.
+        let nets = pool.len() - 2;
         for (l, r) in joins {
-            let l = format!("s{}", l % 3);
-            let _ = writeln!(s, " assign {l} = {};", scalar(*r));
+            let (l, r) = (&pool[usize::from(*l) % nets], &pool[usize::from(*r) % nets]);
+            let _ = writeln!(s, " assign {l} = {r};");
         }
         // Output bits take ports, scalars or constants, never a wire bus bit.
         let outpool = ["a[0]", "a[3]", "b", "s0", "s1", "1'b0", "1'b1"];
@@ -862,6 +1100,20 @@ endmodule
         s
     }
 
+    /// True when a net has a bit but no bus row of its module and name.
+    fn has_partial_bus(d: &Design) -> bool {
+        (0..d.nets.len())
+            .filter(|&i| *d.nets.alive.get(i))
+            .filter(|&i| d.nets.bit_of(sc_core::id::NetId::new(i)).is_some())
+            .any(|i| {
+                !(0..d.buses.len()).any(|b| {
+                    *d.buses.alive.get(b)
+                        && d.buses.module.get(b) == d.nets.parent.get(i)
+                        && d.name(*d.buses.name.get(b)) == d.name(*d.nets.name.get(i))
+                })
+            })
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(128))]
 
@@ -878,8 +1130,12 @@ endmodule
             let d = load_src(&src);
             let text = write(&d).unwrap();
             let d2 = load_src(&text);
-            prop_assert!(d.content_eq(&d2), "source:\n{}\nwritten:\n{}", src, text);
-            prop_assert_eq!(&text, &write(&d2).unwrap());
+            if !has_partial_bus(&d) {
+                prop_assert!(d.content_eq(&d2), "source:\n{}\nwritten:\n{}", src, text);
+            }
+            let d3 = reload(&d2);
+            prop_assert!(d2.content_eq(&d3), "source:\n{}\nwritten:\n{}", src, text);
+            prop_assert_eq!(write(&d2).unwrap(), write(&d3).unwrap());
         }
     }
 }

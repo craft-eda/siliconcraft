@@ -95,12 +95,22 @@ pub const VLG0119: Code = Code::new("VLG0119");
 pub const VLG0120: Code = Code::new("VLG0120");
 /// An internal error of the Verilog loader (a bug).
 pub const VLG0121: Code = Code::new("VLG0121");
-/// A design that the Verilog writer cannot write: no top module.
+/// A design with no top module, which the Verilog writer needs.
 pub const VLG0201: Code = Code::new("VLG0201");
-/// A name with white space, which no Verilog identifier can hold.
+/// A name that cannot be written as a Verilog identifier.
 pub const VLG0202: Code = Code::new("VLG0202");
-/// The rows of a port do not form one vector.
+/// The rows of a port are not in the order of one range.
 pub const VLG0203: Code = Code::new("VLG0203");
+/// An instance of a cell that is not in the library set, or no library set is loaded.
+pub const VLG0204: Code = Code::new("VLG0204");
+/// The rows of one port name have different directions.
+pub const VLG0205: Code = Code::new("VLG0205");
+/// A port name is used by a scalar and by another row.
+pub const VLG0206: Code = Code::new("VLG0206");
+/// A constant net whose value is not the one its name says.
+pub const VLG0207: Code = Code::new("VLG0207");
+/// A connection to a net that is not a live net of the module.
+pub const VLG0208: Code = Code::new("VLG0208");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -433,25 +443,57 @@ pub const CODES: &[CodeInfo] = &[
         code: VLG0201,
         summary: "design has no top module",
         explanation: "The Verilog writer writes the modules the top module reaches first, \
-                      so it needs a top module. The design has none, or an instance names a \
-                      library cell while the design has no library set. Severity: error. \
-                      Set the top module.",
+                      so it needs a top module. The design has none. Severity: error. Set \
+                      the top module.",
     },
     CodeInfo {
         code: VLG0202,
-        summary: "name has white space",
-        explanation: "A module, port, net, instance or pin name has white space or is \
-                      empty. An escaped identifier ends at white space, so the name cannot \
+        summary: "name cannot be written as an identifier",
+        explanation: "A module, port, net, instance or pin name is empty or has ASCII white \
+                      space. An escaped identifier ends at white space, so the name cannot \
                       be written. Severity: error. Rename the object.",
     },
     CodeInfo {
         code: VLG0203,
-        summary: "port bits are not one vector",
-        explanation: "The rows of one port name do not make a vector that Verilog can \
-                      declare: the bits do not step by one in port order, a scalar and a \
-                      bit share the name, the name repeats after another port, the \
-                      directions differ, or the bits disagree with the bus row. Severity: \
-                      error. Add the ports in order of the declared range.",
+        summary: "port rows are not in the order of one range",
+        explanation: "The rows of one port name do not step by one in port order, repeat \
+                      after another port, or disagree with the bus row of the port, so no \
+                      single range declares them. Severity: error. Add the ports in order \
+                      of the declared range.",
+    },
+    CodeInfo {
+        code: VLG0204,
+        summary: "cell not in the library set",
+        explanation: "An instance names a library cell that is not in the library set of \
+                      the design, or the design has no library set. Severity: error. Load \
+                      the library that has the cell.",
+    },
+    CodeInfo {
+        code: VLG0205,
+        summary: "port rows have different directions",
+        explanation: "The rows of one port name have more than one direction. Severity: \
+                      error. Give the rows one direction.",
+    },
+    CodeInfo {
+        code: VLG0206,
+        summary: "port name shared by a scalar and another row",
+        explanation: "A port name is used by a scalar row and by another row, or by two \
+                      scalar rows. Severity: error. Rename one of the ports.",
+    },
+    CodeInfo {
+        code: VLG0207,
+        summary: "constant net has the wrong value",
+        explanation: "A connection uses a net named `<const0>` or `<const1>` whose constant \
+                      value is missing or is the other one. The writer would tie the \
+                      connection to a different value than the net has. Severity: error. Set \
+                      the constant on the net.",
+    },
+    CodeInfo {
+        code: VLG0208,
+        summary: "connection to a net that is not in the module",
+        explanation: "A pin or port is connected to a net that is dead or belongs to \
+                      another module, so the writer cannot name it. Severity: error. \
+                      Connect the pin to a net of its module.",
     },
 ];
 
@@ -475,6 +517,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 47);
+        assert_eq!(CODES.len(), 52);
     }
 }
