@@ -130,7 +130,7 @@ mod tests {
     use crate::exchange::build::{ExBuilder, ModBuilder, span};
     use crate::exchange::model::{Exchange, PartDir, Span, VarKind};
     use crate::fold::Fold;
-    use crate::lower::eval::{Built, Dc, OPTS, eval};
+    use crate::lower::eval::{Built, Dc, eval};
 
     /// Reads variable 0, the index `i`, as the input value `v`.
     struct Index(ValueId);
@@ -202,7 +202,6 @@ mod tests {
             m,
             fold: &mut fold,
             diags: &mut diags,
-            opts: &OPTS,
         };
         let parts = targets(&mut cx, &mut Index(i), e)?;
         for (k, (t, _)) in parts.iter().enumerate() {

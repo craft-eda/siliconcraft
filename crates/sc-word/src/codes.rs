@@ -180,10 +180,8 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WRD0116,
         summary: "op has the wrong number of results",
-        explanation: "An op other than an instance has a number of results that its kind does \
-                      not make: none for `word.output` (one in a library module), one for \
-                      every other kind. The message names the op and the counts. Severity: \
-                      error.",
+        explanation: "An op other than an instance or an output has a number of results other \
+                      than one. The message names the op and the counts. Severity: error.",
     },
     CodeInfo {
         code: WRD0117,

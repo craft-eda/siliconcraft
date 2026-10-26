@@ -5,15 +5,11 @@
 
 use sc_api::diag::{Code, CodeInfo};
 
-/// A source file is not UTF-8.
-pub const SOURCE_NOT_UTF8: Code = Code::new("RTL0001");
 /// A logical path is given twice.
 pub const PATH_TWICE: Code = Code::new("RTL0002");
-/// The RTL was already read into the design.
-pub const RTL_ALREADY_READ: Code = Code::new("RTL0003");
 /// A define name is not valid.
 pub const DEFINE_NAME: Code = Code::new("RTL0004");
-/// A path is absolute and outside every root, or has a `..` or `.` segment.
+/// A path is absolute, or has a `..` or `.` segment.
 pub const PATH_OUTSIDE_ROOTS: Code = Code::new("RTL0005");
 /// A logical path has an empty segment.
 pub const PATH_EMPTY_SEGMENT: Code = Code::new("RTL0006");
@@ -69,7 +65,7 @@ pub const POSITIONAL_CONN: Code = Code::new("RTL0127");
 pub const SLANG_FAILED: Code = Code::new("RTL0110");
 /// A `sys` node names a function that the exchange does not carry.
 pub const SYS_NAME: Code = Code::new("RTL0122");
-/// A z value outside a tri-state driver.
+/// A constant has z bits, which are not lowered.
 pub const RTL0201: Code = Code::new("RTL0201");
 /// Bits have more than one driver.
 pub const RTL0202: Code = Code::new("RTL0202");
@@ -122,24 +118,11 @@ pub const SLANG_NOTE: Code = Code::new("RTL0403");
 /// severity.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
-        code: SOURCE_NOT_UTF8,
-        summary: "source file is not UTF-8",
-        explanation: "A source or header file that was read as RTL is not valid UTF-8 text. \
-                      The message names the file and the byte offset of the first invalid \
-                      byte. Convert the file to UTF-8. Severity: error.",
-    },
-    CodeInfo {
         code: PATH_TWICE,
         summary: "logical path given twice",
         explanation: "Two RTL files, sources or headers, have the same logical path. The \
                       message names the path. The worker finds a file by its logical path, so \
                       each path must name one file. Severity: error.",
-    },
-    CodeInfo {
-        code: RTL_ALREADY_READ,
-        summary: "RTL already read",
-        explanation: "The design already holds RTL sources. Reading RTL replaces nothing: \
-                      start from a design without them. Severity: error.",
     },
     CodeInfo {
         code: DEFINE_NAME,
@@ -149,13 +132,12 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: PATH_OUTSIDE_ROOTS,
-        summary: "path outside every root",
-        explanation: "The logical path of an RTL file or include directory is not free of the \
-                      host's directories. Either it is absolute and no named root holds it, \
-                      or it contains a `..` or `.` segment. The message names only the last \
-                      segment of the path, or `the path` when that segment is empty, `.` or \
-                      `..`, never a host directory. Name a root that holds it, or give a \
-                      relative path without `..` and `.` segments. Severity: error.",
+        summary: "logical path is not relative",
+        explanation: "The logical path of an RTL file or include directory is absolute, or it \
+                      contains a `..` or `.` segment. The message names only the last segment \
+                      of the path, or `the path` when that segment is empty, `.` or `..`, \
+                      never a host directory. Give a relative path without `..` and `.` \
+                      segments. Severity: error.",
     },
     CodeInfo {
         code: PATH_EMPTY_SEGMENT,
@@ -364,8 +346,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: RTL0201,
-        summary: "z value outside a tri-state driver",
-        explanation: "A constant has z bits, and it is not the z arm of a conditional that drives a tri-state output. The Word IR has no high-impedance value except in `word.tristate`, so a z bit anywhere else cannot be lowered. The message names the mask of the z bits. Write the tri-state driver as `assign y = en ? data : 'z;`, or remove the z bits. Severity: error.",
+        summary: "z value is not lowered",
+        explanation: "A constant has z bits. A z value is not lowered, and the Word IR has no high-impedance value; tri-state comes with plan Task 10. The message names the mask of the z bits. Remove the z bits. Severity: error.",
     },
     CodeInfo {
         code: RTL0202,
@@ -516,9 +498,7 @@ mod tests {
     #[test]
     fn exchange_codes_are_registered_with_their_severity() {
         let want = [
-            (SOURCE_NOT_UTF8, "error"),
             (PATH_TWICE, "error"),
-            (RTL_ALREADY_READ, "error"),
             (DEFINE_NAME, "error"),
             (PATH_OUTSIDE_ROOTS, "error"),
             (EXCHANGE_INVALID, "error"),

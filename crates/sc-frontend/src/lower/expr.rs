@@ -8,7 +8,7 @@
 //! Four-state values are not carried: an `x` bit of a constant, a division by zero, a compare
 //! with an `x` operand and an index out of range give `word.dontcare` for a four-state result
 //! type and 0 for a two-state one (IEEE 1800-2023 11.4.3, 11.4.4, 11.5.1 and Table 6-7). A
-//! `z` bit is `RTL0201`: only the tri-state driver pattern may carry it.
+//! `z` bit is `RTL0201`: a z value is not lowered.
 
 #![allow(
     clippy::many_single_char_names,
@@ -511,7 +511,7 @@ fn emit_words(
             RTL0201,
             span,
             format!(
-                "a constant has z bits (mask 0x{}) outside a tri-state driver",
+                "a constant has z bits (mask 0x{}), which are not lowered",
                 hex_of(zs)
             ),
         ));

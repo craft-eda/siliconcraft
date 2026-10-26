@@ -21,15 +21,10 @@ use sc_api::diag::Diagnostic;
 use sc_db::Design;
 use sc_word::{OpKind, Pred, StrId, ValueId, VerifyOptions, WModuleId, WordIr};
 
-use super::{Cx, LowerOptions, Reads, expr::expr, lower};
+use super::{Cx, Reads, expr::expr, lower};
 use crate::codes::RTL0223;
 use crate::exchange::model::{Exchange, Expr, Span, Type};
 use crate::fold::Fold;
-
-pub(crate) const OPTS: LowerOptions = LowerOptions {
-    array_warn_bits: 4096,
-    unroll_limit: 65536,
-};
 
 /// One read of a variable that the lowering made.
 pub(crate) type ReadLog = Vec<(u32, u32, u32)>;
@@ -109,7 +104,7 @@ impl Reads for Inputs {
 
 /// Lowers the assignments of module `midx`, after classifying the constructs.
 pub(crate) fn build(ex: &Exchange, midx: usize) -> Result<Built, Vec<Diagnostic>> {
-    lower(ex, &OPTS, None)?;
+    lower(ex, None)?;
     let md = &ex.modules[midx];
     let mut ir = WordIr::new();
     let m = ir.add_module(&md.def).map_err(|d| vec![d])?;
@@ -164,7 +159,6 @@ pub(crate) fn build(ex: &Exchange, midx: usize) -> Result<Built, Vec<Diagnostic>
             m,
             fold: &mut fold,
             diags: &mut diags,
-            opts: &OPTS,
         };
         let v = expr(&mut cx, &mut inputs, a.rhs).map_err(|d| vec![d])?;
         ir.add_op(

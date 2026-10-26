@@ -161,7 +161,7 @@ fn z_literal_is_rtl0201() {
     assert_eq!(d.code, RTL0201);
     assert_eq!(
         d.message,
-        "a constant has z bits (mask 0x6) outside a tri-state driver"
+        "a constant has z bits (mask 0x6), which are not lowered"
     );
     // Both masks present: z is still an error.
     let ex = one_out(&[], (4, false, true), |m, _, ty| {
@@ -1839,7 +1839,6 @@ fn resize_and_truth_carry_the_span_of_their_operand() {
     use sc_word::{OpSpec, SrcSpan, WordIr};
 
     use super::super::Cx;
-    use super::super::eval::OPTS;
     use super::{resize, truth};
     use crate::fold::Fold;
 
@@ -1871,7 +1870,6 @@ fn resize_and_truth_carry_the_span_of_their_operand() {
         m,
         fold: &mut fold,
         diags: &mut diags,
-        opts: &OPTS,
     };
     let wide = resize(&mut cx, a, 8, true);
     let narrow = resize(&mut cx, a, 2, false);

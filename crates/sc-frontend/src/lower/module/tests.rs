@@ -13,7 +13,7 @@ use sc_api::diag::{Diagnostic, Location, Severity};
 use sc_db::Design;
 use sc_word::{OpKind, Report, VerifyOptions};
 
-use super::super::eval::{Built, Dc, OPTS, eval};
+use super::super::eval::{Built, Dc, eval};
 use super::super::{Lowered, lower};
 use crate::codes::{
     RTL0202, RTL0203, RTL0216, RTL0217, RTL0222, RTL0223, RTL0225, RTL0226, RTL0227, RTL0228,
@@ -23,11 +23,11 @@ use crate::exchange::build::{ExBuilder, ModBuilder, span};
 use crate::exchange::model::{BinOp, ConvKind, Exchange, Expr, Span, UnaryOp, VarKind};
 
 fn lowered(ex: &Exchange) -> Lowered {
-    lower(ex, &OPTS, None).unwrap_or_else(|d| panic!("lowering failed: {d:#?}"))
+    lower(ex, None).unwrap_or_else(|d| panic!("lowering failed: {d:#?}"))
 }
 
 fn errors(ex: &Exchange) -> Vec<Diagnostic> {
-    match lower(ex, &OPTS, None) {
+    match lower(ex, None) {
         Ok(l) => panic!("lowering worked:\n{}", text(&l)),
         Err(d) => d,
     }
@@ -1074,7 +1074,7 @@ fn gate_top(pins: &[&str]) -> Exchange {
 }
 
 fn lower_with(ex: &Exchange, libs: &LibSet) -> Result<Lowered, Vec<Diagnostic>> {
-    lower(ex, &OPTS, Some(libs))
+    lower(ex, Some(libs))
 }
 
 const ICG_TEXT: &str = "sc.word 1\nlibrary \"ICG\" {\n  %0 = input \"CLK\" : i1\n  \
@@ -1130,7 +1130,7 @@ fn two_instances_share_one_library_module() {
 fn undefined_module_that_is_no_cell_is_rtl0226() {
     let ex = gate_top(&["CLK", "GATE", "GCLK"]);
     // No library set is loaded.
-    let d = lower(&ex, &OPTS, None).unwrap_err();
+    let d = lower(&ex, None).unwrap_err();
     assert_eq!(d.len(), 1, "{d:#?}");
     assert_eq!(d[0].code, RTL0226);
     assert_eq!(d[0].severity, Severity::Error);

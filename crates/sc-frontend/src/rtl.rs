@@ -3,8 +3,7 @@
 //!
 //! They are stored in the design as the extension [`RTL`], and written and read through
 //! checkpoint sections. The slang worker reads them as the request bundle (see
-//! [`crate::slang::elaborate`]). Paths are logical: relative, or rooted at a named root, never
-//! a host directory.
+//! [`crate::slang::elaborate`]). Paths are logical: relative, never a host directory.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -214,7 +213,7 @@ impl Rtl {
     /// Builds the sources, checking the paths and define names.
     ///
     /// # Errors
-    /// `RTL0005` for each path that starts with `/` or has a `..` segment, `RTL0006` for each
+    /// `RTL0005` for each path that starts with `/` or has a `..` or `.` segment, `RTL0006` for each
     /// path with an empty segment (files and include directories), `RTL0002` for each
     /// logical path given more than once (sources and headers share
     /// one set of paths), `RTL0004` for each define name that is not an identifier.
@@ -436,7 +435,7 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     }
     let mut seen = BTreeSet::new();
     for i in 0..n_files {
-        if !seen.insert(*files_path.get(i)) {
+        if !seen.insert(strings.get(*files_path.get(i))) {
             return Err(r.malformed(n(FILES_PATH), "a path is given twice"));
         }
     }
@@ -808,6 +807,40 @@ mod tests {
         let p0 = u32::from_le_bytes(b[0..4].try_into().unwrap());
         put_u32(&mut b, 1, p0);
         let d = load_tampered(&rtl, "rtl.files.path", b).unwrap_err();
+        assert_eq!(d.code.as_str(), "DB0106");
+        assert!(d.message.contains("twice"), "{}", d.message);
+    }
+
+    #[test]
+    fn rtl_load_compares_path_text_not_string_ids() {
+        // The pool is not deduplicated: two strings hold the same path under two IDs.
+        let mut rtl = Rtl::new(input()).unwrap();
+        rtl.strings = Column::new();
+        for t in ["a.sv", "a.sv", "module m; endmodule\n"] {
+            rtl.strings.push(Arc::from(t));
+        }
+        rtl.files_kind = Column::new();
+        rtl.files_path = Column::new();
+        rtl.files_text = Column::new();
+        for (path, text) in [(0, 2), (1, 2)] {
+            rtl.files_kind.push(FileKind::Source);
+            rtl.files_path.push(path);
+            rtl.files_text.push(text);
+        }
+        rtl.include_dirs_path = Column::new();
+        rtl.defines_name = Column::new();
+        rtl.defines_value = Column::new();
+        let dir = tempfile::tempdir().unwrap();
+        let w = write(
+            &db_with(&rtl),
+            CheckpointHash::root(b"t"),
+            "t",
+            FactSet::new(),
+            &dir.path().join("a"),
+        )
+        .unwrap();
+        let d = read_owned(&w.file, &reg()).map(|_| ()).unwrap_err();
+        let d = Diagnostic::from(d);
         assert_eq!(d.code.as_str(), "DB0106");
         assert!(d.message.contains("twice"), "{}", d.message);
     }

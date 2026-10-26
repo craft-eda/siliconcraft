@@ -500,17 +500,16 @@ impl Session {
     }
 
     /// An empty folder for the worker jobs of the step at `path`: `<root>/<path>`. A step path
-    /// has only dot segments, so it is a valid folder name. A folder left by an earlier run is removed first, since a worker
-    /// job directory that exists is an error.
+    /// has only dot-separated names, so it is a valid folder name. A folder left by an earlier
+    /// run is removed first, since a worker job directory that exists is an error.
     fn step_scratch(&mut self, path: &str) -> Result<PathBuf, Diagnostic> {
-        let name = path;
-        let dir = self.scratch.root()?.join(name);
+        let dir = self.scratch.root()?.join(path);
         // The message names the folder relative to the root, so no absolute path reaches
         // the events.
         let fail = |what: &str, e: &std::io::Error| {
             Diagnostic::error(
                 sc_io::IO0002,
-                format!("cannot {what} the scratch folder `{name}`: {e}"),
+                format!("cannot {what} the scratch folder `{path}`: {e}"),
             )
         };
         match std::fs::remove_dir_all(&dir) {

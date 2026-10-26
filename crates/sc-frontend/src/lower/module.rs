@@ -20,7 +20,7 @@ use super::expr::expr;
 use super::lvalue::{Target, targets};
 use super::name::{Layouts, Leaf, module_names};
 use super::split::split_cycles;
-use super::{Cx, LowerOptions, file_path, location};
+use super::{Cx, file_path, location};
 use crate::codes::{
     INDEX_FORWARD, RTL0216, RTL0223, RTL0226, RTL0227, RTL0228, RTL0229, RTL0231, RTL0232,
     WIDTH_RULE,
@@ -86,7 +86,6 @@ fn function_pins(f: &Function) -> Vec<usize> {
 /// The errors of every module that fails and the notes and warnings of the run, sorted by place.
 pub(crate) fn lower_modules(
     ex: &Exchange,
-    opts: &LowerOptions,
     libs: Option<&LibSet>,
     fold: &mut Fold,
     diags: &mut Vec<Diagnostic>,
@@ -122,7 +121,6 @@ pub(crate) fn lower_modules(
         let name = names.get(mi).map_or("", String::as_str);
         let mut run = Run {
             ex,
-            opts,
             libs,
             layouts: &layouts,
             callees: &callees,
@@ -160,7 +158,6 @@ pub(crate) fn lower_modules(
 /// What the lowering of one module uses from the run.
 struct Run<'r> {
     ex: &'r Exchange,
-    opts: &'r LowerOptions,
     libs: Option<&'r LibSet>,
     layouts: &'r Layouts,
     callees: &'r [Option<Callee>],
@@ -245,7 +242,6 @@ impl Run<'_> {
             m,
             fold: &mut *self.fold,
             diags: &mut *self.diags,
-            opts: self.opts,
         };
         let (mut drivers, mut errs) = Drivers::plan(&mut cx, self.layouts, &outs);
         input_ports(&mut cx, &mut drivers, &leaves, &mut errs);

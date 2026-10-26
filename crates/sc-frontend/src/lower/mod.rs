@@ -33,15 +33,6 @@ mod module;
 mod name;
 mod split;
 
-/// The options of lowering.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LowerOptions {
-    /// The array storage above which lowering warns, in bits (`frontend.array_warn_bits`).
-    pub array_warn_bits: u64,
-    /// The most iterations one procedure unrolls (`frontend.unroll_limit`).
-    pub unroll_limit: u64,
-}
-
 /// The result of lowering.
 #[derive(Debug)]
 pub struct Lowered {
@@ -67,9 +58,6 @@ pub(crate) struct Cx<'a> {
     pub fold: &'a mut Fold,
     /// The diagnostics of the run.
     pub diags: &'a mut Vec<Diagnostic>,
-    /// The options.
-    #[allow(dead_code, reason = "no lowering step reads an option yet")]
-    pub opts: &'a LowerOptions,
 }
 
 /// How the lowering of an expression reads a variable.
@@ -198,17 +186,13 @@ fn classify(ex: &Exchange) -> Vec<Diagnostic> {
 /// `RTL0302` for a construct that is not supported, `RTL0303` for a record that the construct
 /// table does not know or marks as supported, and the lowering codes (`RTL0202`, `RTL0217`,
 /// `RTL0226` to `RTL0229` and the codes of expressions) for the module that fails first.
-pub fn lower(
-    ex: &Exchange,
-    opts: &LowerOptions,
-    libs: Option<&LibSet>,
-) -> Result<Lowered, Vec<Diagnostic>> {
+pub fn lower(ex: &Exchange, libs: Option<&LibSet>) -> Result<Lowered, Vec<Diagnostic>> {
     let mut diags = classify(ex);
     if diags.iter().any(|d| d.severity == Severity::Error) {
         return Err(diags);
     }
     let mut fold = Fold::default();
-    let lowered = module::lower_modules(ex, opts, libs, &mut fold, &mut diags);
+    let lowered = module::lower_modules(ex, libs, &mut fold, &mut diags);
     match lowered {
         Ok((ir, tops)) => {
             diags.extend(fold.finish());
@@ -248,11 +232,6 @@ mod tests {
     use crate::codes::{RTL0301, RTL0302};
     use crate::exchange::build::{ExBuilder, span};
 
-    const OPTS: LowerOptions = LowerOptions {
-        array_warn_bits: 4096,
-        unroll_limit: 65536,
-    };
-
     fn with_construct(context: &str, name: &str) -> Exchange {
         let mut b = ExBuilder::new();
         b.construct(context, name, span());
@@ -262,7 +241,7 @@ mod tests {
 
     #[test]
     fn ignored_construct_is_a_note() {
-        let l = lower(&with_construct("procedure", "initial"), &OPTS, None).unwrap();
+        let l = lower(&with_construct("procedure", "initial"), None).unwrap();
         assert_eq!(l.diags.len(), 1);
         assert_eq!(l.diags[0].code, RTL0301);
         assert_eq!(l.diags[0].severity, Severity::Note);
@@ -270,7 +249,7 @@ mod tests {
 
     #[test]
     fn error_construct_fails_before_building() {
-        let d = lower(&with_construct("expression", "==="), &OPTS, None).unwrap_err();
+        let d = lower(&with_construct("expression", "==="), None).unwrap_err();
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].code, RTL0302);
         assert!(
@@ -283,19 +262,14 @@ mod tests {
 
     #[test]
     fn unknown_and_supported_records_are_rtl0303() {
-        let d = lower(
-            &with_construct("expression", "no such construct"),
-            &OPTS,
-            None,
-        )
-        .unwrap_err();
+        let d = lower(&with_construct("expression", "no such construct"), None).unwrap_err();
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].code, RTL0303);
         assert_eq!(
             d[0].message,
             "`no such construct` in `expression` is not in the construct table"
         );
-        let d = lower(&with_construct("expression", "+"), &OPTS, None).unwrap_err();
+        let d = lower(&with_construct("expression", "+"), None).unwrap_err();
         assert_eq!(d[0].code, RTL0303);
         assert_eq!(
             d[0].message,
