@@ -9,10 +9,13 @@
 //!   `sc-worker`.
 
 pub mod codes;
+pub mod constructs;
 pub mod exchange;
+pub(crate) mod fold;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub mod fuzz;
 pub mod slang;
 
 pub use codes::CODES;
+pub use constructs::{CONSTRUCTS, INVENTORY, VERSIONS, lookup};

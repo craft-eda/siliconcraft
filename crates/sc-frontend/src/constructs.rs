@@ -1,0 +1,508 @@
+//! The construct table: how the frontend treats each construct of IEEE 1800-2023.
+//!
+//! The inventory `data/sv-inventory.tsv` lists the constructs of the standard with the clause
+//! that defines each; `cargo xtask coverage` checks the table and the inventory against each
+//! other. The slang exchange reports every construct outside its schema as a construct
+//! record, and [`lookup`] classifies it.
+
+use sc_api::coverage::Construct;
+
+/// The inventory of constructs of the published reference.
+pub const INVENTORY: &str = include_str!("../data/sv-inventory.tsv");
+
+/// The versions of the published reference that the inventory cites.
+pub const VERSIONS: &[&str] = &["1800-2023"];
+
+/// One row per construct: supported, ignored with a note, or an error.
+pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
+    Supported("lexical", "Whitespace and comments are skipped by the parser."; "white space");
+    Supported("lexical", "Comments carry no logic."; "line comment", "block comment");
+    Supported("lexical", "Names are resolved by the elaborator."; "simple identifier", "escaped identifier");
+    Supported("lexical", "Keywords are classified in the context that uses them."; "keyword");
+    Supported("lexical", "Operators are classified in context expression."; "operator token");
+    Supported("lexical", "System names are classified in context system."; "system name");
+    Supported("lexical", "Compiler directives are classified in context directive."; "compiler directive");
+    Ignored("lexical", "Attributes have no effect on the synthesised logic."; "attribute");
+    Error("lexical", "Built-in methods act on strings, enums, arrays and classes, which are not in the exchange schema of version 1."; "built-in method call");
+    Ignored("directive", "Resets directive state of the preprocessor; no effect on the logic."; "`resetall");
+    Supported("directive", "Resolved by the preprocessor."; "`include", "`define", "`undef", "`undefineall");
+    Supported("directive", "A macro call is expanded by the preprocessor."; "macro usage");
+    Supported("directive", "Conditional compilation, resolved by the preprocessor."; "`ifdef", "`ifndef", "`else", "`elsif", "`endif");
+    Ignored("directive", "Time units have no effect on the synthesised logic."; "`timescale");
+    Supported("directive", "Sets the net type of implicit nets."; "`default_nettype");
+    Error("directive", "Pull values of unconnected ports are not lowered in P2."; "`unconnected_drive", "`nounconnected_drive");
+    Ignored("directive", "Marks cells for simulation; no effect on the logic."; "`celldefine", "`endcelldefine");
+    Ignored("directive", "A pragma outside the standard ones has no effect on the logic."; "`pragma");
+    Ignored("directive", "The reset and resetall pragmas restore pragma state; no effect on the logic."; "pragma reset", "pragma resetall");
+    Ignored("directive", "Source line information has no effect on the logic."; "`line");
+    Supported("directive", "Expanded by the preprocessor."; "`__FILE__", "`__LINE__");
+    Supported("directive", "Selects the keyword set; resolved by the parser."; "`begin_keywords", "`end_keywords");
+    Error("directive", "The content of a protected envelope is encrypted and cannot be read."; "pragma protect begin_protected");
+    Error("directive", "A protect pragma that opens an envelope to encrypt needs an encryption tool."; "pragma protect begin");
+    Error("directive", "The protect pragma directives need an encryption tool."; "pragma protect directive");
+    Error("directive", "The protect pragma keywords need an encryption tool."; "pragma protect keyword");
+    Supported("type", "2-state integral type; no x or z."; "bit", "byte", "shortint", "int", "longint");
+    Supported("type", "4-state integral type; x reads become word.dontcare."; "logic", "reg", "integer");
+    Error("type", "The time type is a 64-bit unsigned integer used for simulation time."; "time");
+    Supported("type", "Signedness keyword of an integral type."; "signed", "unsigned");
+    Error("type", "Real values are not in the Word IR."; "real", "shortreal", "realtime");
+    Error("type", "Void has no value; only functions that return void use it, which are not lowered in P2."; "void");
+    Error("type", "Chandle holds a foreign pointer; simulation only."; "chandle");
+    Error("type", "Class types are not in the exchange schema of version 1."; "class type");
+    Error("type", "Strings are not in the exchange schema of version 1."; "string");
+    Error("type", "Events are simulation only."; "event");
+    Supported("type", "A typedef names a type; the elaborator resolves it."; "typedef");
+    Supported("type", "An enum is an integral type with named constants."; "enum");
+    Supported("type", "Packed structure, a vector of its members."; "packed struct");
+    Supported("type", "Unpacked structure, a group of separate values."; "unpacked struct");
+    Supported("type", "Packed union with members of one width."; "packed union");
+    Error("type", "Unpacked unions overlay storage; not in the exchange schema of version 1."; "unpacked union");
+    Error("type", "Tagged unions are not in the exchange schema of version 1."; "tagged union");
+    Supported("type", "Packed array of any depth."; "packed array");
+    Supported("type", "Unpacked array becomes registers and muxes."; "unpacked array");
+    Supported("type", "Multidimensional packed and unpacked arrays."; "multidimensional array");
+    Error("type", "Dynamic arrays change size at run time."; "dynamic array");
+    Error("type", "Associative arrays are simulation only."; "associative array");
+    Error("type", "Queues change size at run time."; "queue");
+    Supported("type", "The type operator names the type of an expression."; "type operator");
+    Supported("type", "Type compatibility is checked by the elaborator."; "type compatibility");
+    Supported("type", "Parameterized types are resolved by the elaborator."; "parameterized data type");
+    Supported("type", "A wire with one driver or several tri-state drivers."; "wire", "tri");
+    Error("type", "Wired logic nets resolve several drivers by AND or OR; not lowered in P2."; "wand", "triand", "wor", "trior");
+    Error("type", "A charge-storing net is an analog effect."; "trireg");
+    Error("type", "Pull values on nets are not lowered in P2."; "tri0", "tri1");
+    Error("type", "Supply nets are not lowered in P2."; "supply0", "supply1");
+    Error("type", "The unresolved net type needs a single driver check not made in P2."; "uwire");
+    Error("type", "User-defined nettypes carry their own resolution function."; "nettype");
+    Error("type", "Generic interconnect nets carry no data type until connected."; "interconnect");
+    Error("type", "Charge strength keywords apply to trireg nets."; "small", "medium", "large");
+    Error("type", "Drive strength is not in the Word IR."; "strong0", "strong1", "pull0", "pull1", "weak0", "weak1", "highz0", "highz1");
+    Supported("declaration", "A variable declaration of a supported type."; "variable declaration");
+    Supported("declaration", "The var keyword declares a variable with an implicit type."; "var");
+    Supported("declaration", "A net declaration of a supported net type."; "net declaration");
+    Supported("declaration", "A net declaration with an assignment is a net plus a continuous assignment."; "net declaration assignment");
+    Supported("declaration", "Packed and unpacked dimensions."; "vector declaration");
+    Supported("declaration", "The scalared keyword is the default."; "scalared");
+    Error("declaration", "The vectored keyword restricts bit access of nets."; "vectored");
+    Supported("declaration", "Implicit nets are declared by the elaborator; the default net type is wire."; "implicit net");
+    Supported("declaration", "The initial value of a procedural local is an assignment; the lowering rejects an initial value on a static module variable."; "variable declaration assignment");
+    Supported("declaration", "Value parameter with a default."; "parameter");
+    Supported("declaration", "Local parameter."; "localparam");
+    Supported("declaration", "Type parameter."; "type parameter");
+    Error("declaration", "A specify parameter feeds specify blocks only and is not lowered in P2."; "specparam");
+    Error("declaration", "Const variables are not lowered in P2."; "const");
+    Supported("declaration", "Automatic lifetime of function variables."; "automatic");
+    Error("declaration", "Static variables inside subroutines hold state between calls."; "static");
+    Supported("expression", "Sized, unsized and based integer literals, with underscores."; "integer literal");
+    Supported("expression", "Unbased unsized literals fill the width of the context; x becomes word.dontcare."; "unbased unsized literal");
+    Supported("expression", "A literal with x bits lowers those bits to word.dontcare."; "literal with x bits");
+    Supported("expression", "A literal with z bits lowers them to word.tristate inside the tri-state pattern only."; "literal with z bits");
+    Error("expression", "Real values are not in the Word IR."; "real literal");
+    Error("expression", "A time literal is a real value; not in the Word IR."; "time literal");
+    Error("expression", "String values are not in the exchange schema of version 1."; "string literal");
+    Supported("expression", "Assignment pattern of a packed or unpacked structure."; "structure literal");
+    Supported("expression", "Assignment pattern of an array."; "array literal");
+    Supported("expression", "Positional, indexed and default array patterns."; "array assignment pattern");
+    Supported("expression", "Positional, named and default structure patterns."; "structure assignment pattern");
+    Supported("expression", "The right side becomes the driver of the left side."; "=");
+    Supported("expression", "Rewritten as the plain assignment of the operator."; "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "<<<=", ">>>=");
+    Supported("expression", "Rewritten as the assignment of x plus or minus one."; "++", "--");
+    Supported("expression", "Binary and unary operators of the arithmetic group; signed and unsigned forms are separate ops."; "+", "-", "*", "/", "%", "unary +", "unary -");
+    Supported("expression", "Power with a constant exponent only; a non-constant exponent is an error."; "**");
+    Supported("expression", "Signed and unsigned compares are separate ops."; "<", "<=", ">", ">=");
+    Supported("expression", "Logical equality with 2-state compare; an x or z operand bit is a do not care."; "==", "!=");
+    Error("expression", "Case equality compares x and z bits; simulation only, no 4-state data in the Word IR."; "===", "!==");
+    Supported("expression", "Wildcard equality with a constant right side."; "==?", "!=?");
+    Supported("expression", "Logical operators on the truth value of a vector."; "!", "&&", "||");
+    Error("expression", "Logical implication and equivalence are not lowered in P2."; "->", "<->");
+    Supported("expression", "Bitwise operators."; "~", "&", "|", "^", "~^", "^~");
+    Supported("expression", "Reduction operators."; "reduction &", "reduction |", "reduction ^", "reduction ~&", "reduction ~|", "reduction ~^", "reduction ^~");
+    Supported("expression", "Logical and arithmetic shifts; signed and unsigned right shifts are separate ops."; "<<", ">>", "<<<", ">>>");
+    Supported("expression", "Conditional operator becomes a mux."; "?:");
+    Supported("expression", "Concatenation of packed values."; "concatenation");
+    Supported("expression", "Replication with a constant count."; "replication");
+    Error("expression", "Strings are not in the exchange schema of version 1."; "string concatenation", "string replication");
+    Error("expression", "The set membership operator is not lowered in P2."; "inside");
+    Error("expression", "Streaming operators are not lowered in P2."; "streaming concatenation", "stream with clause");
+    Supported("expression", "Constant and variable bit select."; "bit select");
+    Supported("expression", "Constant part select."; "part select");
+    Supported("expression", "Indexed part select with a constant width."; "indexed part select +:", "indexed part select -:");
+    Supported("expression", "Element select of an array."; "array element select");
+    Supported("expression", "Member select of a structure."; "structure member select");
+    Supported("expression", "Type cast, signedness cast and size cast."; "cast");
+    Error("expression", "Tagged unions are not in the exchange schema of version 1."; "tagged union expression");
+    Error("expression", "Min:typ:max delay expressions pick a value by tool option."; "min typ max expression");
+    Error("expression", "The let construct is not lowered in P2."; "let call");
+    Error("expression", "The unbounded value is for queues and constraints."; "unbounded constant");
+    Error("expression", "Class objects are not in the exchange schema of version 1."; "null", "new");
+    Error("expression", "The this handle is not in the exchange schema of version 1."; "this");
+    Error("expression", "The super handle is not in the exchange schema of version 1."; "super");
+    Error("expression", "Class scope is not in the exchange schema of version 1."; "class scope resolution");
+    Error("expression", "Pattern matching is not lowered in P2."; "conditional expression with pattern");
+    Supported("statement", "Blocking assignment."; "blocking assignment");
+    Supported("statement", "Nonblocking assignment."; "nonblocking assignment");
+    Error("statement", "Procedural continuous assignment is simulation only."; "procedural assign", "deassign");
+    Error("statement", "Force and release override drivers in simulation only."; "force", "release");
+    Supported("statement", "Sequential block."; "begin", "end");
+    Supported("statement", "Block names."; "block name");
+    Supported("statement", "Statement labels."; "statement label");
+    Error("statement", "Parallel blocks are simulation only."; "fork", "join", "join_any", "join_none");
+    Supported("statement", "Conditional statement."; "if");
+    Supported("statement", "The else branch of a conditional statement."; "else");
+    Supported("statement", "Unique if lowers to word.onehot_mux (parallel meaning, assumed)."; "unique if", "unique0 if");
+    Supported("statement", "Priority if lowers to a priority mux."; "priority if");
+    Supported("statement", "Case statement; x and z in items are matched as do not care only for casez and casex."; "case", "endcase");
+    Supported("statement", "Case statement with do-not-care bits."; "casez", "casex");
+    Supported("statement", "Unique case lowers to word.onehot_mux (parallel meaning, assumed)."; "unique case", "unique0 case");
+    Supported("statement", "Priority case lowers to a priority mux."; "priority case");
+    Supported("statement", "The default item of a case statement."; "default");
+    Error("statement", "Set membership case statements are not lowered in P2."; "case inside");
+    Error("statement", "Pattern matching is not lowered in P2."; "matches", "case matches", "if matches");
+    Supported("statement", "For loop; unrolled up to the unroll limit."; "for");
+    Supported("statement", "Repeat loop; unrolled up to the unroll limit."; "repeat");
+    Supported("statement", "Foreach loop; unrolled up to the unroll limit."; "foreach");
+    Supported("statement", "While loop; unrolled up to the unroll limit."; "while");
+    Supported("statement", "Do while loop; unrolled up to the unroll limit."; "do while");
+    Error("statement", "A forever loop does not end; simulation only."; "forever");
+    Error("statement", "Break and continue are not lowered in P2."; "break", "continue");
+    Supported("statement", "Return from a function."; "return");
+    Supported("statement", "Event control at the head of an always procedure."; "event control");
+    Supported("statement", "Edge events on the clock and the asynchronous controls."; "posedge", "negedge");
+    Error("statement", "The edge keyword matches both edges; no such register in the Word IR."; "edge");
+    Supported("statement", "Event list joined by or or a comma."; "event or");
+    Supported("statement", "Implicit event list of @* and @(*)."; "implicit event list");
+    Error("statement", "Conditional event controls are not lowered in P2."; "iff");
+    Error("statement", "Sequence events are simulation or assertion only."; "sequence event");
+    Ignored("statement", "A delay has no effect on the synthesised logic."; "delay #");
+    Ignored("statement", "An intra-assignment delay has no effect on the synthesised logic."; "intra-assignment delay");
+    Error("statement", "Intra-assignment event and repeat controls are simulation only."; "intra-assignment event control", "intra-assignment repeat control");
+    Error("statement", "Level-sensitive waits are simulation only."; "wait");
+    Error("statement", "Wait on a sequence is simulation only."; "wait sequence");
+    Error("statement", "Event ordering is simulation only."; "wait_order");
+    Error("statement", "Process control is simulation only."; "wait fork", "disable fork");
+    Error("statement", "Disable is not lowered in P2."; "disable");
+    Error("statement", "Fine-grain process control is simulation only."; "process class");
+    Error("statement", "Named event triggers are simulation only."; "->", "->>");
+    Supported("procedure", "General always procedure with an event control; infers registers or logic."; "always");
+    Supported("procedure", "Combinational procedure."; "always_comb");
+    Supported("procedure", "Sequential procedure; infers registers."; "always_ff");
+    Error("procedure", "The latch procedure is not lowered in P2."; "always_latch");
+    Ignored("procedure", "An initial procedure has no effect on the synthesised logic."; "initial");
+    Ignored("procedure", "A final procedure runs at the end of simulation only."; "final");
+    Supported("procedure", "Continuous assignment of a net."; "assign");
+    Error("procedure", "Net aliasing joins nets in both directions; not in the Word IR."; "alias");
+    Supported("subroutine", "Function; inlined at each call, automatic."; "function", "endfunction");
+    Error("subroutine", "Tasks may contain timing controls; not lowered in P2."; "task", "endtask");
+    Supported("subroutine", "Constant function calls are folded by the elaborator."; "constant function");
+    Supported("subroutine", "Call with positional and named arguments."; "function call");
+    Supported("subroutine", "Default argument values."; "default argument value");
+    Error("subroutine", "Pass by reference is not lowered in P2."; "ref");
+    Supported("subroutine", "Argument direction input."; "subroutine input");
+    Supported("subroutine", "Argument direction output."; "subroutine output");
+    Error("subroutine", "Argument direction inout."; "subroutine inout");
+    Error("subroutine", "A void function returns no value; not lowered in P2."; "void function");
+    Error("subroutine", "Import and export of functions link to foreign code."; "import", "export");
+    Error("subroutine", "Parameterized subroutines come from classes."; "parameterized subroutine");
+    Ignored("system", "Simulation control has no effect on the synthesised logic."; "$finish", "$stop", "$exit");
+    Ignored("system", "Display output has no effect on the synthesised logic."; "$display", "$displayb", "$displayh", "$displayo", "$write", "$writeb", "$writeh", "$writeo", "$strobe", "$strobeb", "$strobeh", "$strobeo", "$monitor", "$monitorb", "$monitorh", "$monitoro", "$monitoron", "$monitoroff");
+    Ignored("system", "File output has no effect on the synthesised logic."; "$fdisplay", "$fdisplayb", "$fdisplayh", "$fdisplayo", "$fwrite", "$fwriteb", "$fwriteh", "$fwriteo", "$fstrobe", "$fstrobeb", "$fstrobeh", "$fstrobeo", "$fmonitor", "$fmonitorb", "$fmonitorh", "$fmonitoro");
+    Ignored("system", "File handling has no effect on the synthesised logic."; "$fclose", "$fflush");
+    Error("system", "Opening a file is simulation only."; "$fopen");
+    Error("system", "Formatting into a string is simulation only."; "$swrite", "$swriteb", "$swriteh", "$swriteo", "$sformat", "$sformatf");
+    Error("system", "Reading from a file is simulation only."; "$fgetc", "$fgets", "$fscanf", "$sscanf", "$fread", "$ungetc");
+    Error("system", "File positioning is simulation only."; "$fseek", "$ftell", "$rewind");
+    Error("system", "File status is simulation only."; "$ferror", "$feof");
+    Error("system", "Loading memory from a file is simulation only."; "$readmemb", "$readmemh");
+    Error("system", "Writing memory to a file is simulation only."; "$writememb", "$writememh");
+    Error("system", "Command line input is simulation only."; "$test$plusargs", "$value$plusargs");
+    Ignored("system", "Waveform dumping has no effect on the synthesised logic."; "$dumpfile", "$dumpvars", "$dumpoff", "$dumpon", "$dumpall", "$dumplimit", "$dumpflush", "$dumpports", "$dumpportsoff", "$dumpportson", "$dumpportsall", "$dumpportslimit", "$dumpportsflush");
+    Error("system", "Simulation time is not in the Word IR."; "$time", "$stime", "$realtime");
+    Error("system", "Timescale queries return simulation time values."; "$timeunit", "$timeprecision");
+    Ignored("system", "Output has no effect on the synthesised logic."; "$printtimescale", "$timeformat");
+    Supported("system", "Signedness conversion; no change of bits."; "$signed", "$unsigned");
+    Error("system", "Real conversion functions are not in the Word IR."; "$rtoi", "$itor", "$realtobits", "$bitstoreal", "$shortrealtobits", "$bitstoshortreal");
+    Error("system", "The type name is a string."; "$typename");
+    Supported("system", "Folded to a constant by the elaborator."; "$bits");
+    Error("system", "The unbounded test is for queues and constraints."; "$isunbounded");
+    Supported("system", "Array query folded to a constant by the elaborator."; "$dimensions", "$unpacked_dimensions", "$left", "$right", "$low", "$high", "$increment", "$size");
+    Supported("system", "Ceiling of the base 2 logarithm; folded to a constant by the elaborator."; "$clog2");
+    Error("system", "Real math functions are not in the Word IR."; "$ln", "$log10", "$exp", "$sqrt", "$pow", "$floor", "$ceil", "$sin", "$cos", "$tan", "$asin", "$acos", "$atan", "$atan2", "$hypot", "$sinh", "$cosh", "$tanh", "$asinh", "$acosh", "$atanh");
+    Error("system", "Bit vector functions are not lowered in P2."; "$countbits", "$countones", "$onehot", "$onehot0");
+    Error("system", "Unknown and high-impedance tests need 4-state data, which the Word IR does not have."; "$isunknown");
+    Ignored("system", "Severity output has no effect on the synthesised logic."; "$info", "$warning", "$error", "$fatal");
+    Ignored("system", "Assertions are ignored, so their control is too."; "$assertcontrol", "$asserton", "$assertoff", "$assertkill", "$assertpasson", "$assertpassoff", "$assertfailon", "$assertfailoff", "$assertnonvacuouson", "$assertvacuousoff");
+    Error("system", "Sampled value functions are for assertions and read simulation values of the previous step."; "$sampled", "$rose", "$fell", "$stable", "$changed", "$past");
+    Error("system", "Sampled value functions with a global clock are for assertions."; "$past_gclk", "$future_gclk", "$rising_gclk", "$falling_gclk", "$steady_gclk", "$changing_gclk", "$rose_gclk", "$fell_gclk", "$stable_gclk", "$changed_gclk");
+    Error("system", "Inferred clock and disable functions are for assertions."; "$inferred_clock", "$inferred_disable");
+    Error("system", "The global clock function belongs to clocking."; "$global_clock");
+    Error("system", "Coverage functions are simulation only."; "$coverage_control", "$coverage_get_max", "$coverage_get", "$coverage_merge", "$coverage_save", "$get_coverage", "$set_coverage_db_name", "$load_coverage_db");
+    Error("system", "Random numbers are simulation only."; "$random", "$urandom", "$urandom_range");
+    Error("system", "Random distributions are simulation only."; "$dist_uniform", "$dist_normal", "$dist_exponential", "$dist_poisson", "$dist_chi_square", "$dist_t", "$dist_erlang");
+    Error("system", "Stochastic queues are simulation only."; "$q_initialize", "$q_add", "$q_remove", "$q_full", "$q_exam");
+    Error("system", "Programmable logic array tasks are simulation only."; "$async$and$array", "$async$nand$array", "$async$or$array", "$async$nor$array", "$sync$and$array", "$sync$nand$array", "$sync$or$array", "$sync$nor$array", "$async$and$plane", "$async$nand$plane", "$async$or$plane", "$async$nor$plane", "$sync$and$plane", "$sync$nand$plane", "$sync$or$plane", "$sync$nor$plane");
+    Error("system", "Running a host command is simulation only."; "$system");
+    Ignored("system", "Output has no effect on the synthesised logic."; "$stacktrace");
+    Error("system", "Dynamic cast is simulation only."; "$cast");
+    Ignored("system", "Delay annotation has no effect on the synthesised logic."; "$sdf_annotate");
+    Supported("hierarchy", "Module definition."; "module", "macromodule", "endmodule");
+    Supported("hierarchy", "A module that nothing instantiates becomes a top-level module."; "top-level module");
+    Error("hierarchy", "Nested modules are not lowered in P2."; "nested module");
+    Error("hierarchy", "Extern modules declare a module whose body comes later."; "extern module");
+    Supported("hierarchy", "Non-ANSI port declarations."; "non-ANSI port list");
+    Supported("hierarchy", "ANSI port list."; "ANSI port list");
+    Supported("hierarchy", "Input port."; "input");
+    Supported("hierarchy", "Output port."; "output");
+    Error("hierarchy", "The Word IR has no bidirectional port."; "inout");
+    Error("hierarchy", "Reference ports pass a variable by reference."; "ref port");
+    Supported("hierarchy", "Default value of an input port."; "default port value");
+    Supported("hierarchy", "Parameter port list."; "parameter port list");
+    Supported("hierarchy", "A module instance."; "module instance");
+    Supported("hierarchy", "Ports connected by ordered list."; "ordered port connection");
+    Supported("hierarchy", "Ports connected by name."; "named port connection");
+    Supported("hierarchy", "A named port connection with an empty expression leaves the port open."; "empty named port connection");
+    Supported("hierarchy", "Ports connected by implicit name."; "implicit named port connection");
+    Supported("hierarchy", "Ports connected by a wildcard."; "wildcard port connection");
+    Error("hierarchy", "Arrays of instances are not lowered in P2."; "instance array");
+    Error("hierarchy", "Interface ports are not lowered in P2."; "interface port connection");
+    Supported("hierarchy", "An instance of a module that RTL does not define but a loaded library has as a cell, matched by cell name."; "library cell instance");
+    Supported("hierarchy", "Parameter values assigned by ordered list."; "ordered parameter assignment");
+    Supported("hierarchy", "Parameter values assigned by name."; "named parameter assignment");
+    Error("hierarchy", "Defparam overrides a parameter from outside the instance."; "defparam");
+    Error("hierarchy", "Hierarchical names are not lowered in P2."; "hierarchical name");
+    Error("hierarchy", "Upwards name references are not lowered in P2."; "upwards name reference");
+    Supported("hierarchy", "The compilation unit scope."; "$unit");
+    Error("hierarchy", "The root scope reaches into other modules."; "$root");
+    Error("hierarchy", "Bind adds code to instances from outside."; "bind");
+    Ignored("hierarchy", "Time units have no effect on the synthesised logic."; "timeunit", "timeprecision");
+    Supported("hierarchy", "Generate region."; "generate", "endgenerate");
+    Supported("hierarchy", "Genvar of a loop generate."; "genvar");
+    Supported("hierarchy", "Loop generate."; "loop generate");
+    Supported("hierarchy", "Conditional generate with if."; "if generate");
+    Supported("hierarchy", "Conditional generate with case."; "case generate");
+    Supported("hierarchy", "Generate blocks and their names."; "generate block");
+    Supported("hierarchy", "Package declaration."; "package", "endpackage");
+    Supported("hierarchy", "Import of package items by name or wildcard."; "import");
+    Supported("hierarchy", "Re-export of imported names."; "export");
+    Supported("hierarchy", "Reference by package scope."; "package scope resolution");
+    Error("hierarchy", "The built-in std package holds classes and process control."; "std package");
+    Error("hierarchy", "Programs are for testbenches."; "program", "endprogram");
+    Error("hierarchy", "Anonymous programs are for testbenches."; "anonymous program");
+    Error("hierarchy", "Program control tasks are for testbenches."; "program control task");
+    Error("hierarchy", "Configurations select modules by library; not lowered in P2."; "config", "endconfig");
+    Error("hierarchy", "Part of a configuration."; "design", "default clause", "instance", "cell", "liblist", "use");
+    Error("hierarchy", "The library map file is read by the tool, not the parser."; "library", "incdir", "library map");
+    Error("interface", "Interfaces are not lowered in P2."; "interface", "endinterface", "interface instance", "port of an interface");
+    Error("interface", "Modports are not lowered in P2."; "modport");
+    Error("interface", "Modport expressions are not lowered in P2."; "modport expression");
+    Error("interface", "Generic interface ports are not lowered in P2."; "generic interface port");
+    Error("interface", "Tasks and functions of an interface are not lowered in P2."; "interface task or function");
+    Error("interface", "Parameterized interfaces are not lowered in P2."; "parameterized interface");
+    Error("interface", "Virtual interfaces are testbench handles."; "virtual interface");
+    Error("interface", "Clocking blocks in modports are not lowered in P2."; "clocking block in modport");
+    Error("interface", "Extern forkjoin tasks share one task across modules; simulation only."; "extern forkjoin");
+    Ignored("verification", "Immediate assertions have no effect on the synthesised logic."; "immediate assert", "immediate assume", "immediate cover");
+    Ignored("verification", "Deferred assertions have no effect on the synthesised logic."; "deferred assert", "deferred assume", "deferred cover");
+    Ignored("verification", "Concurrent assertions have no effect on the synthesised logic."; "assert property", "assume property", "cover property", "cover sequence");
+    Ignored("verification", "Constraints for formal tools have no effect on the synthesised logic."; "restrict property");
+    Ignored("verification", "A sequence declaration has no effect on the synthesised logic."; "sequence", "endsequence");
+    Ignored("verification", "A property declaration has no effect on the synthesised logic."; "property", "endproperty");
+    Ignored("verification", "Instances of properties are part of assertions."; "property instance");
+    Ignored("verification", "Sequence repetition is part of assertions."; "cycle delay ##", "repetition [*]", "nonconsecutive repetition [=]", "goto repetition [->]");
+    Ignored("verification", "Sequence operators are part of assertions."; "and", "or", "intersect", "first_match", "throughout", "within");
+    Ignored("verification", "Property operators are part of assertions."; "not", "|->", "|=>", "implies", "iff", "followed-by #-#", "followed-by #=#", "nexttime", "s_nexttime", "always", "s_always", "until", "s_until", "until_with", "s_until_with", "eventually", "s_eventually");
+    Ignored("verification", "Abort properties are part of assertions."; "accept_on", "reject_on", "sync_accept_on", "sync_reject_on");
+    Ignored("verification", "Property operators are part of assertions."; "strong", "weak");
+    Ignored("verification", "Part of assertions."; "disable iff");
+    Ignored("verification", "Local variables of sequences are part of assertions."; "sequence local variable");
+    Error("verification", "The expect statement blocks a process until a property holds; simulation only."; "expect");
+    Error("verification", "Clocking blocks are for testbenches."; "clocking block", "clocking", "endclocking");
+    Error("verification", "Default clocking is for testbenches."; "default clocking");
+    Error("verification", "Global clocking is for testbenches."; "global clocking");
+    Error("verification", "Cycle delays are for testbenches."; "cycle delay");
+    Error("verification", "Synchronous drives are for testbenches."; "synchronous drive");
+    Error("verification", "Semaphores are simulation only."; "semaphore");
+    Error("verification", "Mailboxes are simulation only."; "mailbox");
+    Error("verification", "Named events are simulation only."; "named event");
+    Error("verification", "Checkers are verification only."; "checker", "endchecker", "checker instantiation", "checker variable");
+    Error("verification", "Random variables are simulation only."; "rand", "randc");
+    Error("verification", "Constraints are simulation only."; "constraint", "dist", "soft", "solve before");
+    Error("verification", "Randomization is simulation only."; "randomize", "std randomize");
+    Error("verification", "Randomization control is simulation only."; "rand_mode", "constraint_mode");
+    Error("verification", "Randomization is simulation only."; "randcase", "randsequence");
+    Error("verification", "Functional coverage is simulation only."; "covergroup", "endgroup", "coverpoint", "bins", "ignore_bins", "illegal_bins", "wildcard", "cross", "binsof", "option", "type_option", "coverage method", "sample");
+    Ignored("verification", "Untyped formal arguments are part of assertions."; "untyped");
+    Error("class", "Classes are not in the exchange schema of version 1."; "class", "endclass");
+    Error("class", "Class objects are not in the exchange schema of version 1."; "object");
+    Error("class", "Class properties are not in the exchange schema of version 1."; "class property");
+    Error("class", "Class methods are not in the exchange schema of version 1."; "class method");
+    Error("class", "Class constructors are not in the exchange schema of version 1."; "new");
+    Error("class", "Typed constructor calls are not in the exchange schema of version 1."; "typed constructor call");
+    Error("class", "Static class properties are not in the exchange schema of version 1."; "static class property");
+    Error("class", "Static class methods are not in the exchange schema of version 1."; "static class method");
+    Error("class", "The this handle is not in the exchange schema of version 1."; "this");
+    Error("class", "Object copying is not in the exchange schema of version 1."; "object copy");
+    Error("class", "Inheritance is not in the exchange schema of version 1."; "extends");
+    Error("class", "Overridden members are not in the exchange schema of version 1."; "overridden member");
+    Error("class", "The super handle is not in the exchange schema of version 1."; "super");
+    Error("class", "Class casting is not in the exchange schema of version 1."; "class cast");
+    Error("class", "Chained constructors are not in the exchange schema of version 1."; "chained constructor");
+    Error("class", "Data hiding is not in the exchange schema of version 1."; "local", "protected");
+    Error("class", "Constant class properties are not in the exchange schema of version 1."; "constant class property");
+    Error("class", "Virtual methods are not in the exchange schema of version 1."; "virtual method");
+    Error("class", "Abstract classes are not in the exchange schema of version 1."; "virtual class", "pure virtual");
+    Error("class", "Polymorphism is not in the exchange schema of version 1."; "polymorphism");
+    Error("class", "Class scope is not in the exchange schema of version 1."; "class scope operator");
+    Error("class", "Out-of-block declarations are not in the exchange schema of version 1."; "extern method");
+    Error("class", "Parameterized classes are not in the exchange schema of version 1."; "parameterized class");
+    Error("class", "Interface classes are not in the exchange schema of version 1."; "interface class", "implements");
+    Error("class", "Typedef class is not in the exchange schema of version 1."; "typedef class");
+    Error("class", "Weak references are not in the exchange schema of version 1."; "weak reference");
+    Error("class", "Memory management of objects is not in the exchange schema of version 1."; "garbage collection");
+    Error("class", "Classes and structures differ in handle semantics; classes are not in the exchange schema of version 1."; "class handle assignment");
+    Error("gate", "Gate-level primitives are not lowered in P2."; "and", "nand", "nor", "or", "xor", "xnor", "buf", "not");
+    Error("gate", "Three-state gates are not lowered in P2."; "bufif0", "bufif1", "notif0", "notif1");
+    Error("gate", "MOS switches are transistor level."; "nmos", "pmos", "rnmos", "rpmos");
+    Error("gate", "Bidirectional pass switches are transistor level."; "tran", "rtran", "tranif0", "tranif1", "rtranif0", "rtranif1");
+    Error("gate", "CMOS switches are transistor level."; "cmos", "rcmos");
+    Error("gate", "Pull sources are not lowered in P2."; "pullup", "pulldown");
+    Error("gate", "Drive strength is not in the Word IR."; "gate drive strength");
+    Error("gate", "Gate delays: a delay on a primitive instance is not lowered in P2."; "gate delay");
+    Error("gate", "Arrays of primitive instances are not lowered in P2."; "gate instance array");
+    Error("gate", "A primitive instance is not lowered in P2."; "primitive instance");
+    Error("gate", "User-defined primitives are not lowered in P2."; "primitive", "endprimitive");
+    Error("gate", "The state table of a user-defined primitive."; "table", "endtable");
+    Error("gate", "Combinational user-defined primitives are not lowered in P2."; "combinational udp");
+    Error("gate", "Level-sensitive sequential user-defined primitives are not lowered in P2."; "level-sensitive sequential udp");
+    Error("gate", "Edge-sensitive sequential user-defined primitives are not lowered in P2."; "edge-sensitive sequential udp");
+    Error("gate", "The initial statement of a sequential user-defined primitive."; "udp initial statement");
+    Error("gate", "User-defined primitive instances are not lowered in P2."; "udp instance");
+    Ignored("specify", "Specify blocks have no effect on the synthesised logic."; "specify", "endspecify");
+    Ignored("specify", "Module paths have no effect on the synthesised logic."; "simple module path", "parallel path =>", "full path *>", "edge-sensitive path", "state-dependent path", "ifnone", "path polarity");
+    Ignored("specify", "Path delays have no effect on the synthesised logic."; "path delay");
+    Ignored("specify", "Pulse control has no effect on the synthesised logic."; "pulsestyle_onevent", "pulsestyle_ondetect", "showcancelled", "noshowcancelled");
+    Ignored("specify", "Pulse limit control has no effect on the synthesised logic."; "pulse limit");
+    Ignored("specify", "Timing checks have no effect on the synthesised logic."; "$setup", "$hold", "$setuphold", "$removal", "$recovery", "$recrem", "$skew", "$timeskew", "$fullskew", "$width", "$period", "$nochange", "edge control specifier", "notifier", "conditioned event");
+    Error("dpi", "Imported functions link to foreign code."; "import \"DPI-C\" function", "import \"DPI-C\" task");
+    Error("dpi", "Exported functions link to foreign code."; "export \"DPI-C\" function");
+    Error("dpi", "Exported tasks link to foreign code."; "export \"DPI-C\" task");
+    Error("dpi", "Pure imported functions link to foreign code."; "pure");
+    Error("dpi", "Context imported tasks and functions link to foreign code."; "context");
+    Error("dpi", "Open arrays are arguments of foreign code."; "open array");
+    Error("dpi", "Disabling imported tasks links to foreign code."; "disable dpi task");
+};
+
+/// Finds the row for `name` inside `context`.
+#[must_use]
+pub fn lookup(context: &str, name: &str) -> Option<&'static Construct> {
+    CONSTRUCTS
+        .iter()
+        .find(|c| c.context == context && c.name == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_api::coverage::Support;
+
+    use super::*;
+
+    /// The data lines of the inventory as `(name, context, version, reference)`.
+    fn items() -> Vec<(&'static str, &'static str, &'static str, &'static str)> {
+        INVENTORY
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("name\t"))
+            .map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                assert_eq!(f.len(), 5, "{l}");
+                (f[0], f[1], f[2], f[3])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn no_ignored_expression_rows() {
+        assert!(CONSTRUCTS.iter().any(|c| c.context == "expression"));
+        for c in CONSTRUCTS {
+            assert!(
+                !(c.context == "expression" && c.support == Support::Ignored),
+                "{} is Ignored in expression",
+                c.name
+            );
+        }
+    }
+
+    #[test]
+    fn inventory_cites_clauses_only() {
+        assert!(items().len() > 700);
+        for (name, ctx, version, reference) in items() {
+            assert!(VERSIONS.contains(&version), "{ctx} {name}: {version}");
+            let clause = reference
+                .strip_prefix("1800-2023 ")
+                .unwrap_or_else(|| panic!("{ctx} {name}: {reference}"));
+            let ok = clause
+                .chars()
+                .next()
+                .is_some_and(|c| matches!(c, '0'..='9' | 'A'..='H'))
+                && clause
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c == '.' || ('A'..='H').contains(&c))
+                && !clause.ends_with('.');
+            assert!(ok, "{ctx} {name}: {reference}");
+        }
+    }
+
+    #[test]
+    fn inventory_has_every_clause() {
+        let top: std::collections::BTreeSet<u32> = items()
+            .iter()
+            .filter_map(|i| i.3.strip_prefix("1800-2023 "))
+            .filter_map(|c| c.split('.').next()?.parse().ok())
+            .collect();
+        for clause in (5..=31).chain(33..=35) {
+            assert!(top.contains(&clause), "clause {clause} is not cited");
+        }
+    }
+
+    #[test]
+    fn lookup_finds_rows_by_context() {
+        let c = lookup("expression", "===").expect("row");
+        assert_eq!(c.support, Support::Error);
+        assert!(c.note.contains("simulation"));
+        assert_eq!(lookup("statement", "initial"), None);
+        assert_eq!(
+            lookup("procedure", "initial").map(|c| c.support),
+            Some(Support::Ignored)
+        );
+    }
+
+    #[test]
+    fn every_context_is_listed_and_notes_are_given() {
+        const CONTEXTS: [&str; 16] = [
+            "lexical",
+            "directive",
+            "type",
+            "declaration",
+            "expression",
+            "statement",
+            "procedure",
+            "subroutine",
+            "system",
+            "hierarchy",
+            "interface",
+            "verification",
+            "class",
+            "gate",
+            "specify",
+            "dpi",
+        ];
+        for c in CONSTRUCTS {
+            assert!(CONTEXTS.contains(&c.context), "{} {}", c.context, c.name);
+            assert!(!c.note.is_empty(), "{} {} has no note", c.context, c.name);
+        }
+        for ctx in CONTEXTS {
+            assert!(
+                CONSTRUCTS.iter().any(|c| c.context == ctx),
+                "{ctx} has no row"
+            );
+        }
+    }
+}

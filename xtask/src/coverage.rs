@@ -99,6 +99,17 @@ pub const FORMATS: &[Format] = &[
         reference: "SDC 2.2 application note (June 2024). Pages are the printed page numbers. Every command of Tables 1 to 3 and of the SDC Syntax appendix has a row, with every argument the appendix lists for it.",
     },
     Format {
+        name: "SystemVerilog",
+        table: sc_frontend::CONSTRUCTS,
+        inventory: sc_frontend::INVENTORY,
+        page: "systemverilog.md",
+        title: "SystemVerilog coverage",
+        source: "sc_frontend::CONSTRUCTS",
+        versions: sc_frontend::VERSIONS,
+        writes: &[],
+        reference: "IEEE Std 1800-2023. Clauses are cited as cl. with the printed page p.",
+    },
+    Format {
         name: "AIGER",
         table: sc_bit::aiger::CONSTRUCTS,
         inventory: sc_bit::aiger::INVENTORY,

@@ -1,0 +1,779 @@
+# SystemVerilog inventory: the constructs of IEEE Std 1800-2023 that the RTL frontend classifies, one per line, tab separated.
+# name: a reserved keyword, an operator, a system task or function name, a compiler directive with its backtick, or a construct name chosen by the frontend (lower case words) for a form that has no single keyword.
+# context: lexical (clause 5), directive (22 and the pragma protect envelopes of 34), type (6, 7), declaration (6, 7, 10.3.1), expression (11, 5.7), statement (9.3, 9.4, 9.6, 10, 12), procedure (9.2), subroutine (13), system (20, 21), hierarchy (23, 24, 26, 27, 33), interface (25), verification (14, 15, 16, 17, 18, 19), class (8), gate (28, 29), specify (30, 31), dpi (35). As in the construct table (sc_frontend::CONSTRUCTS).
+# version: 1800-2023.
+# reference: 1800-2023 and the clause number of the subclause that defines the construct. The numbers are checked against the standard text by `cargo xtask frontend cite-check`.
+# note: empty; the notes are in the construct table.
+# Classification: Supported only for what the lowering handles and tests. Ignored (with a note) only for constructs with no effect on the synthesised logic: initial and final procedures, delays, display and simulation-control system tasks, immediate and concurrent assertions, timeunit and timeprecision, specify blocks. Every other construct is an Error, and its note in the table says why (simulation only, 4-state, or not in the exchange schema of version 1). No row in context expression is Ignored.
+# Clause 32 (SDF) defines no source construct except the system task $sdf_annotate (32.9), and clauses 36 to 41 (C interfaces) define none. The rows of clauses 1 to 4 are the few that those clauses define (the $unit scope, timeunit and timeprecision).
+name	context	version	reference	note
+white space	lexical	1800-2023	1800-2023 5.3	
+line comment	lexical	1800-2023	1800-2023 5.4	
+block comment	lexical	1800-2023	1800-2023 5.4	
+simple identifier	lexical	1800-2023	1800-2023 5.6	
+escaped identifier	lexical	1800-2023	1800-2023 5.6.1	
+keyword	lexical	1800-2023	1800-2023 5.6.2	
+operator token	lexical	1800-2023	1800-2023 5.5	
+system name	lexical	1800-2023	1800-2023 5.6.3	
+compiler directive	lexical	1800-2023	1800-2023 5.6.4	
+attribute	lexical	1800-2023	1800-2023 5.12	
+built-in method call	lexical	1800-2023	1800-2023 5.13	
+`resetall	directive	1800-2023	1800-2023 22.3	
+`include	directive	1800-2023	1800-2023 22.4	
+`define	directive	1800-2023	1800-2023 22.5.1	
+`undef	directive	1800-2023	1800-2023 22.5.2	
+`undefineall	directive	1800-2023	1800-2023 22.5.3	
+macro usage	directive	1800-2023	1800-2023 22.5.1	
+`ifdef	directive	1800-2023	1800-2023 22.6	
+`ifndef	directive	1800-2023	1800-2023 22.6	
+`else	directive	1800-2023	1800-2023 22.6	
+`elsif	directive	1800-2023	1800-2023 22.6	
+`endif	directive	1800-2023	1800-2023 22.6	
+`timescale	directive	1800-2023	1800-2023 22.7	
+`default_nettype	directive	1800-2023	1800-2023 22.8	
+`unconnected_drive	directive	1800-2023	1800-2023 22.9	
+`nounconnected_drive	directive	1800-2023	1800-2023 22.9	
+`celldefine	directive	1800-2023	1800-2023 22.10	
+`endcelldefine	directive	1800-2023	1800-2023 22.10	
+`pragma	directive	1800-2023	1800-2023 22.11	
+pragma reset	directive	1800-2023	1800-2023 22.11.1	
+pragma resetall	directive	1800-2023	1800-2023 22.11.1	
+`line	directive	1800-2023	1800-2023 22.12	
+`__FILE__	directive	1800-2023	1800-2023 22.13	
+`__LINE__	directive	1800-2023	1800-2023 22.13	
+`begin_keywords	directive	1800-2023	1800-2023 22.14	
+`end_keywords	directive	1800-2023	1800-2023 22.14	
+pragma protect begin_protected	directive	1800-2023	1800-2023 34.3.2	
+pragma protect begin	directive	1800-2023	1800-2023 34.3.1	
+pragma protect directive	directive	1800-2023	1800-2023 34.4	
+pragma protect keyword	directive	1800-2023	1800-2023 34.5	
+bit	type	1800-2023	1800-2023 6.11	
+byte	type	1800-2023	1800-2023 6.11	
+shortint	type	1800-2023	1800-2023 6.11	
+int	type	1800-2023	1800-2023 6.11	
+longint	type	1800-2023	1800-2023 6.11	
+logic	type	1800-2023	1800-2023 6.11	
+reg	type	1800-2023	1800-2023 6.11	
+integer	type	1800-2023	1800-2023 6.11	
+time	type	1800-2023	1800-2023 6.11	
+signed	type	1800-2023	1800-2023 6.11.3	
+unsigned	type	1800-2023	1800-2023 6.11.3	
+real	type	1800-2023	1800-2023 6.12	
+shortreal	type	1800-2023	1800-2023 6.12	
+realtime	type	1800-2023	1800-2023 6.12	
+void	type	1800-2023	1800-2023 6.13	
+chandle	type	1800-2023	1800-2023 6.14	
+class type	type	1800-2023	1800-2023 6.15	
+string	type	1800-2023	1800-2023 6.16	
+event	type	1800-2023	1800-2023 6.17	
+typedef	type	1800-2023	1800-2023 6.18	
+enum	type	1800-2023	1800-2023 6.19	
+packed struct	type	1800-2023	1800-2023 7.2.1	
+unpacked struct	type	1800-2023	1800-2023 7.2	
+packed union	type	1800-2023	1800-2023 7.3.1	
+unpacked union	type	1800-2023	1800-2023 7.3	
+tagged union	type	1800-2023	1800-2023 7.3.2	
+packed array	type	1800-2023	1800-2023 7.4.1	
+unpacked array	type	1800-2023	1800-2023 7.4.2	
+multidimensional array	type	1800-2023	1800-2023 7.4.4	
+dynamic array	type	1800-2023	1800-2023 7.5	
+associative array	type	1800-2023	1800-2023 7.8	
+queue	type	1800-2023	1800-2023 7.10	
+type operator	type	1800-2023	1800-2023 6.23	
+type compatibility	type	1800-2023	1800-2023 6.22	
+parameterized data type	type	1800-2023	1800-2023 6.25	
+wire	type	1800-2023	1800-2023 6.6.1	
+tri	type	1800-2023	1800-2023 6.6.1	
+wand	type	1800-2023	1800-2023 6.6.3	
+triand	type	1800-2023	1800-2023 6.6.3	
+wor	type	1800-2023	1800-2023 6.6.3	
+trior	type	1800-2023	1800-2023 6.6.3	
+trireg	type	1800-2023	1800-2023 6.6.4	
+tri0	type	1800-2023	1800-2023 6.6.5	
+tri1	type	1800-2023	1800-2023 6.6.5	
+supply0	type	1800-2023	1800-2023 6.6.6	
+supply1	type	1800-2023	1800-2023 6.6.6	
+uwire	type	1800-2023	1800-2023 6.6.2	
+nettype	type	1800-2023	1800-2023 6.6.7	
+interconnect	type	1800-2023	1800-2023 6.6.8	
+small	type	1800-2023	1800-2023 6.3.2.1	
+medium	type	1800-2023	1800-2023 6.3.2.1	
+large	type	1800-2023	1800-2023 6.3.2.1	
+strong0	type	1800-2023	1800-2023 10.3.4	
+strong1	type	1800-2023	1800-2023 10.3.4	
+pull0	type	1800-2023	1800-2023 10.3.4	
+pull1	type	1800-2023	1800-2023 10.3.4	
+weak0	type	1800-2023	1800-2023 10.3.4	
+weak1	type	1800-2023	1800-2023 10.3.4	
+highz0	type	1800-2023	1800-2023 10.3.4	
+highz1	type	1800-2023	1800-2023 10.3.4	
+variable declaration	declaration	1800-2023	1800-2023 6.8	
+var	declaration	1800-2023	1800-2023 6.8	
+net declaration	declaration	1800-2023	1800-2023 6.7.1	
+net declaration assignment	declaration	1800-2023	1800-2023 10.3.1	
+vector declaration	declaration	1800-2023	1800-2023 6.9.1	
+scalared	declaration	1800-2023	1800-2023 6.9.2	
+vectored	declaration	1800-2023	1800-2023 6.9.2	
+implicit net	declaration	1800-2023	1800-2023 6.10	
+variable declaration assignment	declaration	1800-2023	1800-2023 10.5	
+parameter	declaration	1800-2023	1800-2023 6.20.1	
+localparam	declaration	1800-2023	1800-2023 6.20.4	
+type parameter	declaration	1800-2023	1800-2023 6.20.3	
+specparam	declaration	1800-2023	1800-2023 6.20.5	
+const	declaration	1800-2023	1800-2023 6.20.6	
+automatic	declaration	1800-2023	1800-2023 6.21	
+static	declaration	1800-2023	1800-2023 6.21	
+integer literal	expression	1800-2023	1800-2023 5.7.1	
+unbased unsized literal	expression	1800-2023	1800-2023 5.7.1	
+literal with x bits	expression	1800-2023	1800-2023 5.7.1	
+literal with z bits	expression	1800-2023	1800-2023 5.7.1	
+real literal	expression	1800-2023	1800-2023 5.7.2	
+time literal	expression	1800-2023	1800-2023 5.8	
+string literal	expression	1800-2023	1800-2023 5.9	
+structure literal	expression	1800-2023	1800-2023 5.10	
+array literal	expression	1800-2023	1800-2023 5.11	
+array assignment pattern	expression	1800-2023	1800-2023 10.9.1	
+structure assignment pattern	expression	1800-2023	1800-2023 10.9.2	
+=	expression	1800-2023	1800-2023 11.4.1	
++=	expression	1800-2023	1800-2023 11.4.1	
+-=	expression	1800-2023	1800-2023 11.4.1	
+*=	expression	1800-2023	1800-2023 11.4.1	
+/=	expression	1800-2023	1800-2023 11.4.1	
+%=	expression	1800-2023	1800-2023 11.4.1	
+&=	expression	1800-2023	1800-2023 11.4.1	
+|=	expression	1800-2023	1800-2023 11.4.1	
+^=	expression	1800-2023	1800-2023 11.4.1	
+<<=	expression	1800-2023	1800-2023 11.4.1	
+>>=	expression	1800-2023	1800-2023 11.4.1	
+<<<=	expression	1800-2023	1800-2023 11.4.1	
+>>>=	expression	1800-2023	1800-2023 11.4.1	
+++	expression	1800-2023	1800-2023 11.4.2	
+--	expression	1800-2023	1800-2023 11.4.2	
++	expression	1800-2023	1800-2023 11.4.3	
+-	expression	1800-2023	1800-2023 11.4.3	
+*	expression	1800-2023	1800-2023 11.4.3	
+/	expression	1800-2023	1800-2023 11.4.3	
+%	expression	1800-2023	1800-2023 11.4.3	
+unary +	expression	1800-2023	1800-2023 11.4.3	
+unary -	expression	1800-2023	1800-2023 11.4.3	
+**	expression	1800-2023	1800-2023 11.4.3	
+<	expression	1800-2023	1800-2023 11.4.4	
+<=	expression	1800-2023	1800-2023 11.4.4	
+>	expression	1800-2023	1800-2023 11.4.4	
+>=	expression	1800-2023	1800-2023 11.4.4	
+==	expression	1800-2023	1800-2023 11.4.5	
+!=	expression	1800-2023	1800-2023 11.4.5	
+===	expression	1800-2023	1800-2023 11.4.5	
+!==	expression	1800-2023	1800-2023 11.4.5	
+==?	expression	1800-2023	1800-2023 11.4.6	
+!=?	expression	1800-2023	1800-2023 11.4.6	
+!	expression	1800-2023	1800-2023 11.4.7	
+&&	expression	1800-2023	1800-2023 11.4.7	
+||	expression	1800-2023	1800-2023 11.4.7	
+->	expression	1800-2023	1800-2023 11.4.7	
+<->	expression	1800-2023	1800-2023 11.4.7	
+~	expression	1800-2023	1800-2023 11.4.8	
+&	expression	1800-2023	1800-2023 11.4.8	
+|	expression	1800-2023	1800-2023 11.4.8	
+^	expression	1800-2023	1800-2023 11.4.8	
+~^	expression	1800-2023	1800-2023 11.4.8	
+^~	expression	1800-2023	1800-2023 11.4.8	
+reduction &	expression	1800-2023	1800-2023 11.4.9	
+reduction |	expression	1800-2023	1800-2023 11.4.9	
+reduction ^	expression	1800-2023	1800-2023 11.4.9	
+reduction ~&	expression	1800-2023	1800-2023 11.4.9	
+reduction ~|	expression	1800-2023	1800-2023 11.4.9	
+reduction ~^	expression	1800-2023	1800-2023 11.4.9	
+reduction ^~	expression	1800-2023	1800-2023 11.4.9	
+<<	expression	1800-2023	1800-2023 11.4.10	
+>>	expression	1800-2023	1800-2023 11.4.10	
+<<<	expression	1800-2023	1800-2023 11.4.10	
+>>>	expression	1800-2023	1800-2023 11.4.10	
+?:	expression	1800-2023	1800-2023 11.4.11	
+concatenation	expression	1800-2023	1800-2023 11.4.12	
+replication	expression	1800-2023	1800-2023 11.4.12.1	
+string concatenation	expression	1800-2023	1800-2023 11.4.12.2	
+string replication	expression	1800-2023	1800-2023 11.4.12.2	
+inside	expression	1800-2023	1800-2023 11.4.13	
+streaming concatenation	expression	1800-2023	1800-2023 11.4.14	
+stream with clause	expression	1800-2023	1800-2023 11.4.14	
+bit select	expression	1800-2023	1800-2023 11.5.1	
+part select	expression	1800-2023	1800-2023 11.5.1	
+indexed part select +:	expression	1800-2023	1800-2023 11.5.1	
+indexed part select -:	expression	1800-2023	1800-2023 11.5.1	
+array element select	expression	1800-2023	1800-2023 11.5.2	
+structure member select	expression	1800-2023	1800-2023 7.2	
+cast	expression	1800-2023	1800-2023 6.24.1	
+tagged union expression	expression	1800-2023	1800-2023 11.9	
+min typ max expression	expression	1800-2023	1800-2023 11.11	
+let call	expression	1800-2023	1800-2023 11.12	
+unbounded constant	expression	1800-2023	1800-2023 6.20.7	
+null	expression	1800-2023	1800-2023 8.4	
+new	expression	1800-2023	1800-2023 8.4	
+this	expression	1800-2023	1800-2023 8.11	
+super	expression	1800-2023	1800-2023 8.15	
+class scope resolution	expression	1800-2023	1800-2023 8.23	
+conditional expression with pattern	expression	1800-2023	1800-2023 12.6.3	
+blocking assignment	statement	1800-2023	1800-2023 10.4.1	
+nonblocking assignment	statement	1800-2023	1800-2023 10.4.2	
+procedural assign	statement	1800-2023	1800-2023 10.6.1	
+deassign	statement	1800-2023	1800-2023 10.6.1	
+force	statement	1800-2023	1800-2023 10.6.2	
+release	statement	1800-2023	1800-2023 10.6.2	
+begin	statement	1800-2023	1800-2023 9.3.1	
+end	statement	1800-2023	1800-2023 9.3.1	
+block name	statement	1800-2023	1800-2023 9.3.4	
+statement label	statement	1800-2023	1800-2023 9.3.5	
+fork	statement	1800-2023	1800-2023 9.3.2	
+join	statement	1800-2023	1800-2023 9.3.2	
+join_any	statement	1800-2023	1800-2023 9.3.2	
+join_none	statement	1800-2023	1800-2023 9.3.2	
+if	statement	1800-2023	1800-2023 12.4	
+else	statement	1800-2023	1800-2023 12.4.1	
+unique if	statement	1800-2023	1800-2023 12.4.2	
+unique0 if	statement	1800-2023	1800-2023 12.4.2	
+priority if	statement	1800-2023	1800-2023 12.4.2	
+case	statement	1800-2023	1800-2023 12.5	
+endcase	statement	1800-2023	1800-2023 12.5	
+casez	statement	1800-2023	1800-2023 12.5.1	
+casex	statement	1800-2023	1800-2023 12.5.1	
+unique case	statement	1800-2023	1800-2023 12.5.3	
+unique0 case	statement	1800-2023	1800-2023 12.5.3	
+priority case	statement	1800-2023	1800-2023 12.5.3	
+default	statement	1800-2023	1800-2023 12.5	
+case inside	statement	1800-2023	1800-2023 12.5.4	
+matches	statement	1800-2023	1800-2023 12.6	
+case matches	statement	1800-2023	1800-2023 12.6	
+if matches	statement	1800-2023	1800-2023 12.6	
+for	statement	1800-2023	1800-2023 12.7.1	
+repeat	statement	1800-2023	1800-2023 12.7.2	
+foreach	statement	1800-2023	1800-2023 12.7.3	
+while	statement	1800-2023	1800-2023 12.7.4	
+do while	statement	1800-2023	1800-2023 12.7.5	
+forever	statement	1800-2023	1800-2023 12.7.6	
+break	statement	1800-2023	1800-2023 12.8	
+continue	statement	1800-2023	1800-2023 12.8	
+return	statement	1800-2023	1800-2023 12.8	
+event control	statement	1800-2023	1800-2023 9.4.2	
+posedge	statement	1800-2023	1800-2023 9.4.2	
+negedge	statement	1800-2023	1800-2023 9.4.2	
+edge	statement	1800-2023	1800-2023 9.4.2	
+event or	statement	1800-2023	1800-2023 9.4.2.1	
+implicit event list	statement	1800-2023	1800-2023 9.4.2.2	
+iff	statement	1800-2023	1800-2023 9.4.2.3	
+sequence event	statement	1800-2023	1800-2023 9.4.2.4	
+delay #	statement	1800-2023	1800-2023 9.4.1	
+intra-assignment delay	statement	1800-2023	1800-2023 9.4.5	
+intra-assignment event control	statement	1800-2023	1800-2023 9.4.5	
+intra-assignment repeat control	statement	1800-2023	1800-2023 9.4.5	
+wait	statement	1800-2023	1800-2023 9.4.3	
+wait sequence	statement	1800-2023	1800-2023 9.4.4	
+wait_order	statement	1800-2023	1800-2023 15.5.4	
+wait fork	statement	1800-2023	1800-2023 9.6	
+disable fork	statement	1800-2023	1800-2023 9.6	
+disable	statement	1800-2023	1800-2023 9.6.2	
+process class	statement	1800-2023	1800-2023 9.7	
+->	statement	1800-2023	1800-2023 15.5.1	
+->>	statement	1800-2023	1800-2023 15.5.1	
+always	procedure	1800-2023	1800-2023 9.2.2.1	
+always_comb	procedure	1800-2023	1800-2023 9.2.2.2	
+always_ff	procedure	1800-2023	1800-2023 9.2.2.4	
+always_latch	procedure	1800-2023	1800-2023 9.2.2.3	
+initial	procedure	1800-2023	1800-2023 9.2.1	
+final	procedure	1800-2023	1800-2023 9.2.3	
+assign	procedure	1800-2023	1800-2023 10.3.2	
+alias	procedure	1800-2023	1800-2023 10.11	
+function	subroutine	1800-2023	1800-2023 13.4	
+endfunction	subroutine	1800-2023	1800-2023 13.4	
+task	subroutine	1800-2023	1800-2023 13.3	
+endtask	subroutine	1800-2023	1800-2023 13.3	
+constant function	subroutine	1800-2023	1800-2023 13.4.3	
+function call	subroutine	1800-2023	1800-2023 13.5	
+default argument value	subroutine	1800-2023	1800-2023 13.5.3	
+ref	subroutine	1800-2023	1800-2023 13.5.2	
+subroutine input	subroutine	1800-2023	1800-2023 13.5.1	
+subroutine output	subroutine	1800-2023	1800-2023 13.5.1	
+subroutine inout	subroutine	1800-2023	1800-2023 13.5.1	
+void function	subroutine	1800-2023	1800-2023 13.4.1	
+import	subroutine	1800-2023	1800-2023 13.6	
+export	subroutine	1800-2023	1800-2023 13.6	
+parameterized subroutine	subroutine	1800-2023	1800-2023 13.8	
+$finish	system	1800-2023	1800-2023 20.2	
+$stop	system	1800-2023	1800-2023 20.2	
+$exit	system	1800-2023	1800-2023 20.2	
+$display	system	1800-2023	1800-2023 21.2.1	
+$displayb	system	1800-2023	1800-2023 21.2.1	
+$displayh	system	1800-2023	1800-2023 21.2.1	
+$displayo	system	1800-2023	1800-2023 21.2.1	
+$write	system	1800-2023	1800-2023 21.2.1	
+$writeb	system	1800-2023	1800-2023 21.2.1	
+$writeh	system	1800-2023	1800-2023 21.2.1	
+$writeo	system	1800-2023	1800-2023 21.2.1	
+$strobe	system	1800-2023	1800-2023 21.2.2	
+$strobeb	system	1800-2023	1800-2023 21.2.2	
+$strobeh	system	1800-2023	1800-2023 21.2.2	
+$strobeo	system	1800-2023	1800-2023 21.2.2	
+$monitor	system	1800-2023	1800-2023 21.2.3	
+$monitorb	system	1800-2023	1800-2023 21.2.3	
+$monitorh	system	1800-2023	1800-2023 21.2.3	
+$monitoro	system	1800-2023	1800-2023 21.2.3	
+$monitoron	system	1800-2023	1800-2023 21.2.3	
+$monitoroff	system	1800-2023	1800-2023 21.2.3	
+$fdisplay	system	1800-2023	1800-2023 21.3.2	
+$fdisplayb	system	1800-2023	1800-2023 21.3.2	
+$fdisplayh	system	1800-2023	1800-2023 21.3.2	
+$fdisplayo	system	1800-2023	1800-2023 21.3.2	
+$fwrite	system	1800-2023	1800-2023 21.3.2	
+$fwriteb	system	1800-2023	1800-2023 21.3.2	
+$fwriteh	system	1800-2023	1800-2023 21.3.2	
+$fwriteo	system	1800-2023	1800-2023 21.3.2	
+$fstrobe	system	1800-2023	1800-2023 21.3.2	
+$fstrobeb	system	1800-2023	1800-2023 21.3.2	
+$fstrobeh	system	1800-2023	1800-2023 21.3.2	
+$fstrobeo	system	1800-2023	1800-2023 21.3.2	
+$fmonitor	system	1800-2023	1800-2023 21.3.2	
+$fmonitorb	system	1800-2023	1800-2023 21.3.2	
+$fmonitorh	system	1800-2023	1800-2023 21.3.2	
+$fmonitoro	system	1800-2023	1800-2023 21.3.2	
+$fclose	system	1800-2023	1800-2023 21.3.1	
+$fflush	system	1800-2023	1800-2023 21.3.6	
+$fopen	system	1800-2023	1800-2023 21.3.1	
+$swrite	system	1800-2023	1800-2023 21.3.3	
+$swriteb	system	1800-2023	1800-2023 21.3.3	
+$swriteh	system	1800-2023	1800-2023 21.3.3	
+$swriteo	system	1800-2023	1800-2023 21.3.3	
+$sformat	system	1800-2023	1800-2023 21.3.3	
+$sformatf	system	1800-2023	1800-2023 21.3.3	
+$fgetc	system	1800-2023	1800-2023 21.3.4	
+$fgets	system	1800-2023	1800-2023 21.3.4	
+$fscanf	system	1800-2023	1800-2023 21.3.4	
+$sscanf	system	1800-2023	1800-2023 21.3.4	
+$fread	system	1800-2023	1800-2023 21.3.4	
+$ungetc	system	1800-2023	1800-2023 21.3.4.1	
+$fseek	system	1800-2023	1800-2023 21.3.5	
+$ftell	system	1800-2023	1800-2023 21.3.5	
+$rewind	system	1800-2023	1800-2023 21.3.5	
+$ferror	system	1800-2023	1800-2023 21.3.7	
+$feof	system	1800-2023	1800-2023 21.3.8	
+$readmemb	system	1800-2023	1800-2023 21.4	
+$readmemh	system	1800-2023	1800-2023 21.4	
+$writememb	system	1800-2023	1800-2023 21.5	
+$writememh	system	1800-2023	1800-2023 21.5	
+$test$plusargs	system	1800-2023	1800-2023 21.6	
+$value$plusargs	system	1800-2023	1800-2023 21.6	
+$dumpfile	system	1800-2023	1800-2023 21.7.1.1	
+$dumpvars	system	1800-2023	1800-2023 21.7.1.2	
+$dumpoff	system	1800-2023	1800-2023 21.7.1.3	
+$dumpon	system	1800-2023	1800-2023 21.7.1.3	
+$dumpall	system	1800-2023	1800-2023 21.7.1.4	
+$dumplimit	system	1800-2023	1800-2023 21.7.1.5	
+$dumpflush	system	1800-2023	1800-2023 21.7.1.6	
+$dumpports	system	1800-2023	1800-2023 21.7.3.1	
+$dumpportsoff	system	1800-2023	1800-2023 21.7.3.2	
+$dumpportson	system	1800-2023	1800-2023 21.7.3.2	
+$dumpportsall	system	1800-2023	1800-2023 21.7.3.3	
+$dumpportslimit	system	1800-2023	1800-2023 21.7.3.4	
+$dumpportsflush	system	1800-2023	1800-2023 21.7.3.5	
+$time	system	1800-2023	1800-2023 20.3.1	
+$stime	system	1800-2023	1800-2023 20.3.2	
+$realtime	system	1800-2023	1800-2023 20.3.3	
+$timeunit	system	1800-2023	1800-2023 20.4.1	
+$timeprecision	system	1800-2023	1800-2023 20.4.1	
+$printtimescale	system	1800-2023	1800-2023 20.4.2	
+$timeformat	system	1800-2023	1800-2023 20.4.3	
+$signed	system	1800-2023	1800-2023 20.5	
+$unsigned	system	1800-2023	1800-2023 20.5	
+$rtoi	system	1800-2023	1800-2023 20.5	
+$itor	system	1800-2023	1800-2023 20.5	
+$realtobits	system	1800-2023	1800-2023 20.5	
+$bitstoreal	system	1800-2023	1800-2023 20.5	
+$shortrealtobits	system	1800-2023	1800-2023 20.5	
+$bitstoshortreal	system	1800-2023	1800-2023 20.5	
+$typename	system	1800-2023	1800-2023 20.6.1	
+$bits	system	1800-2023	1800-2023 20.6.2	
+$isunbounded	system	1800-2023	1800-2023 20.6.3	
+$dimensions	system	1800-2023	1800-2023 20.7	
+$unpacked_dimensions	system	1800-2023	1800-2023 20.7	
+$left	system	1800-2023	1800-2023 20.7	
+$right	system	1800-2023	1800-2023 20.7	
+$low	system	1800-2023	1800-2023 20.7	
+$high	system	1800-2023	1800-2023 20.7	
+$increment	system	1800-2023	1800-2023 20.7	
+$size	system	1800-2023	1800-2023 20.7	
+$clog2	system	1800-2023	1800-2023 20.8.1	
+$ln	system	1800-2023	1800-2023 20.8.2	
+$log10	system	1800-2023	1800-2023 20.8.2	
+$exp	system	1800-2023	1800-2023 20.8.2	
+$sqrt	system	1800-2023	1800-2023 20.8.2	
+$pow	system	1800-2023	1800-2023 20.8.2	
+$floor	system	1800-2023	1800-2023 20.8.2	
+$ceil	system	1800-2023	1800-2023 20.8.2	
+$sin	system	1800-2023	1800-2023 20.8.2	
+$cos	system	1800-2023	1800-2023 20.8.2	
+$tan	system	1800-2023	1800-2023 20.8.2	
+$asin	system	1800-2023	1800-2023 20.8.2	
+$acos	system	1800-2023	1800-2023 20.8.2	
+$atan	system	1800-2023	1800-2023 20.8.2	
+$atan2	system	1800-2023	1800-2023 20.8.2	
+$hypot	system	1800-2023	1800-2023 20.8.2	
+$sinh	system	1800-2023	1800-2023 20.8.2	
+$cosh	system	1800-2023	1800-2023 20.8.2	
+$tanh	system	1800-2023	1800-2023 20.8.2	
+$asinh	system	1800-2023	1800-2023 20.8.2	
+$acosh	system	1800-2023	1800-2023 20.8.2	
+$atanh	system	1800-2023	1800-2023 20.8.2	
+$countbits	system	1800-2023	1800-2023 20.9	
+$countones	system	1800-2023	1800-2023 20.9	
+$onehot	system	1800-2023	1800-2023 20.9	
+$onehot0	system	1800-2023	1800-2023 20.9	
+$isunknown	system	1800-2023	1800-2023 20.9	
+$info	system	1800-2023	1800-2023 20.10	
+$warning	system	1800-2023	1800-2023 20.10	
+$error	system	1800-2023	1800-2023 20.10	
+$fatal	system	1800-2023	1800-2023 20.10	
+$assertcontrol	system	1800-2023	1800-2023 20.11	
+$asserton	system	1800-2023	1800-2023 20.11	
+$assertoff	system	1800-2023	1800-2023 20.11	
+$assertkill	system	1800-2023	1800-2023 20.11	
+$assertpasson	system	1800-2023	1800-2023 20.11	
+$assertpassoff	system	1800-2023	1800-2023 20.11	
+$assertfailon	system	1800-2023	1800-2023 20.11	
+$assertfailoff	system	1800-2023	1800-2023 20.11	
+$assertnonvacuouson	system	1800-2023	1800-2023 20.11	
+$assertvacuousoff	system	1800-2023	1800-2023 20.11	
+$sampled	system	1800-2023	1800-2023 20.12	
+$rose	system	1800-2023	1800-2023 20.12	
+$fell	system	1800-2023	1800-2023 20.12	
+$stable	system	1800-2023	1800-2023 20.12	
+$changed	system	1800-2023	1800-2023 20.12	
+$past	system	1800-2023	1800-2023 20.12	
+$past_gclk	system	1800-2023	1800-2023 20.12	
+$future_gclk	system	1800-2023	1800-2023 20.12	
+$rising_gclk	system	1800-2023	1800-2023 20.12	
+$falling_gclk	system	1800-2023	1800-2023 20.12	
+$steady_gclk	system	1800-2023	1800-2023 20.12	
+$changing_gclk	system	1800-2023	1800-2023 20.12	
+$rose_gclk	system	1800-2023	1800-2023 20.12	
+$fell_gclk	system	1800-2023	1800-2023 20.12	
+$stable_gclk	system	1800-2023	1800-2023 20.12	
+$changed_gclk	system	1800-2023	1800-2023 20.12	
+$inferred_clock	system	1800-2023	1800-2023 16.14.7	
+$inferred_disable	system	1800-2023	1800-2023 16.14.7	
+$global_clock	system	1800-2023	1800-2023 14.14	
+$coverage_control	system	1800-2023	1800-2023 20.13	
+$coverage_get_max	system	1800-2023	1800-2023 20.13	
+$coverage_get	system	1800-2023	1800-2023 20.13	
+$coverage_merge	system	1800-2023	1800-2023 20.13	
+$coverage_save	system	1800-2023	1800-2023 20.13	
+$get_coverage	system	1800-2023	1800-2023 20.13	
+$set_coverage_db_name	system	1800-2023	1800-2023 20.13	
+$load_coverage_db	system	1800-2023	1800-2023 20.13	
+$random	system	1800-2023	1800-2023 20.14.1	
+$urandom	system	1800-2023	1800-2023 18.13.1	
+$urandom_range	system	1800-2023	1800-2023 18.13.2	
+$dist_uniform	system	1800-2023	1800-2023 20.14.2	
+$dist_normal	system	1800-2023	1800-2023 20.14.2	
+$dist_exponential	system	1800-2023	1800-2023 20.14.2	
+$dist_poisson	system	1800-2023	1800-2023 20.14.2	
+$dist_chi_square	system	1800-2023	1800-2023 20.14.2	
+$dist_t	system	1800-2023	1800-2023 20.14.2	
+$dist_erlang	system	1800-2023	1800-2023 20.14.2	
+$q_initialize	system	1800-2023	1800-2023 20.15	
+$q_add	system	1800-2023	1800-2023 20.15	
+$q_remove	system	1800-2023	1800-2023 20.15	
+$q_full	system	1800-2023	1800-2023 20.15	
+$q_exam	system	1800-2023	1800-2023 20.15	
+$async$and$array	system	1800-2023	1800-2023 20.16	
+$async$nand$array	system	1800-2023	1800-2023 20.16	
+$async$or$array	system	1800-2023	1800-2023 20.16	
+$async$nor$array	system	1800-2023	1800-2023 20.16	
+$sync$and$array	system	1800-2023	1800-2023 20.16	
+$sync$nand$array	system	1800-2023	1800-2023 20.16	
+$sync$or$array	system	1800-2023	1800-2023 20.16	
+$sync$nor$array	system	1800-2023	1800-2023 20.16	
+$async$and$plane	system	1800-2023	1800-2023 20.16	
+$async$nand$plane	system	1800-2023	1800-2023 20.16	
+$async$or$plane	system	1800-2023	1800-2023 20.16	
+$async$nor$plane	system	1800-2023	1800-2023 20.16	
+$sync$and$plane	system	1800-2023	1800-2023 20.16	
+$sync$nand$plane	system	1800-2023	1800-2023 20.16	
+$sync$or$plane	system	1800-2023	1800-2023 20.16	
+$sync$nor$plane	system	1800-2023	1800-2023 20.16	
+$system	system	1800-2023	1800-2023 20.17.1	
+$stacktrace	system	1800-2023	1800-2023 20.17.2	
+$cast	system	1800-2023	1800-2023 6.24.2	
+$sdf_annotate	system	1800-2023	1800-2023 32.9	
+module	hierarchy	1800-2023	1800-2023 23.2	
+macromodule	hierarchy	1800-2023	1800-2023 23.2	
+endmodule	hierarchy	1800-2023	1800-2023 23.2	
+top-level module	hierarchy	1800-2023	1800-2023 23.3.1	
+nested module	hierarchy	1800-2023	1800-2023 23.4	
+extern module	hierarchy	1800-2023	1800-2023 23.5	
+non-ANSI port list	hierarchy	1800-2023	1800-2023 23.2.2.1	
+ANSI port list	hierarchy	1800-2023	1800-2023 23.2.2.2	
+input	hierarchy	1800-2023	1800-2023 23.2.2	
+output	hierarchy	1800-2023	1800-2023 23.2.2	
+inout	hierarchy	1800-2023	1800-2023 23.2.2	
+ref port	hierarchy	1800-2023	1800-2023 23.2.2.3	
+default port value	hierarchy	1800-2023	1800-2023 23.2.2.4	
+parameter port list	hierarchy	1800-2023	1800-2023 23.2.3	
+module instance	hierarchy	1800-2023	1800-2023 23.3.2	
+ordered port connection	hierarchy	1800-2023	1800-2023 23.3.2.1	
+named port connection	hierarchy	1800-2023	1800-2023 23.3.2.2	
+empty named port connection	hierarchy	1800-2023	1800-2023 23.3.2.2	
+implicit named port connection	hierarchy	1800-2023	1800-2023 23.3.2.3	
+wildcard port connection	hierarchy	1800-2023	1800-2023 23.3.2.4	
+instance array	hierarchy	1800-2023	1800-2023 23.3.3.5	
+interface port connection	hierarchy	1800-2023	1800-2023 23.3.3.4	
+library cell instance	hierarchy	1800-2023	1800-2023 23.3	
+ordered parameter assignment	hierarchy	1800-2023	1800-2023 23.10.2.1	
+named parameter assignment	hierarchy	1800-2023	1800-2023 23.10.2.2	
+defparam	hierarchy	1800-2023	1800-2023 23.10.1	
+hierarchical name	hierarchy	1800-2023	1800-2023 23.6	
+upwards name reference	hierarchy	1800-2023	1800-2023 23.8	
+$unit	hierarchy	1800-2023	1800-2023 3.12	
+$root	hierarchy	1800-2023	1800-2023 23.3.1	
+bind	hierarchy	1800-2023	1800-2023 23.11	
+timeunit	hierarchy	1800-2023	1800-2023 3.14.2.2	
+timeprecision	hierarchy	1800-2023	1800-2023 3.14.2.2	
+generate	hierarchy	1800-2023	1800-2023 27.3	
+endgenerate	hierarchy	1800-2023	1800-2023 27.3	
+genvar	hierarchy	1800-2023	1800-2023 27.4	
+loop generate	hierarchy	1800-2023	1800-2023 27.4	
+if generate	hierarchy	1800-2023	1800-2023 27.5	
+case generate	hierarchy	1800-2023	1800-2023 27.5	
+generate block	hierarchy	1800-2023	1800-2023 27.6	
+package	hierarchy	1800-2023	1800-2023 26.2	
+endpackage	hierarchy	1800-2023	1800-2023 26.2	
+import	hierarchy	1800-2023	1800-2023 26.3	
+export	hierarchy	1800-2023	1800-2023 26.6	
+package scope resolution	hierarchy	1800-2023	1800-2023 26.3	
+std package	hierarchy	1800-2023	1800-2023 26.7	
+program	hierarchy	1800-2023	1800-2023 24.3	
+endprogram	hierarchy	1800-2023	1800-2023 24.3	
+anonymous program	hierarchy	1800-2023	1800-2023 24.6	
+program control task	hierarchy	1800-2023	1800-2023 24.7	
+config	hierarchy	1800-2023	1800-2023 33.4	
+endconfig	hierarchy	1800-2023	1800-2023 33.4	
+design	hierarchy	1800-2023	1800-2023 33.4.1.1	
+default clause	hierarchy	1800-2023	1800-2023 33.4.1.2	
+instance	hierarchy	1800-2023	1800-2023 33.4.1.3	
+cell	hierarchy	1800-2023	1800-2023 33.4.1.4	
+liblist	hierarchy	1800-2023	1800-2023 33.4.1.5	
+use	hierarchy	1800-2023	1800-2023 33.4.1.6	
+library	hierarchy	1800-2023	1800-2023 33.3.1	
+incdir	hierarchy	1800-2023	1800-2023 33.3.1	
+library map	hierarchy	1800-2023	1800-2023 33.3.1	
+interface	interface	1800-2023	1800-2023 25.3	
+endinterface	interface	1800-2023	1800-2023 25.3	
+interface instance	interface	1800-2023	1800-2023 25.3	
+port of an interface	interface	1800-2023	1800-2023 25.4	
+modport	interface	1800-2023	1800-2023 25.5	
+modport expression	interface	1800-2023	1800-2023 25.5.4	
+generic interface port	interface	1800-2023	1800-2023 25.3.3	
+interface task or function	interface	1800-2023	1800-2023 25.7	
+parameterized interface	interface	1800-2023	1800-2023 25.8	
+virtual interface	interface	1800-2023	1800-2023 25.9	
+clocking block in modport	interface	1800-2023	1800-2023 25.5.5	
+extern forkjoin	interface	1800-2023	1800-2023 25.7.3	
+immediate assert	verification	1800-2023	1800-2023 16.3	
+immediate assume	verification	1800-2023	1800-2023 16.3	
+immediate cover	verification	1800-2023	1800-2023 16.3	
+deferred assert	verification	1800-2023	1800-2023 16.4	
+deferred assume	verification	1800-2023	1800-2023 16.4	
+deferred cover	verification	1800-2023	1800-2023 16.4	
+assert property	verification	1800-2023	1800-2023 16.14.1	
+assume property	verification	1800-2023	1800-2023 16.14.2	
+cover property	verification	1800-2023	1800-2023 16.14.3	
+cover sequence	verification	1800-2023	1800-2023 16.14.3	
+restrict property	verification	1800-2023	1800-2023 16.14.4	
+sequence	verification	1800-2023	1800-2023 16.8	
+endsequence	verification	1800-2023	1800-2023 16.8	
+property	verification	1800-2023	1800-2023 16.12	
+endproperty	verification	1800-2023	1800-2023 16.12	
+property instance	verification	1800-2023	1800-2023 16.12.1	
+cycle delay ##	verification	1800-2023	1800-2023 16.9.2	
+repetition [*]	verification	1800-2023	1800-2023 16.9.2	
+nonconsecutive repetition [=]	verification	1800-2023	1800-2023 16.9.2	
+goto repetition [->]	verification	1800-2023	1800-2023 16.9.2	
+and	verification	1800-2023	1800-2023 16.9.5	
+or	verification	1800-2023	1800-2023 16.9.5	
+intersect	verification	1800-2023	1800-2023 16.9.6	
+first_match	verification	1800-2023	1800-2023 16.9.8	
+throughout	verification	1800-2023	1800-2023 16.9.9	
+within	verification	1800-2023	1800-2023 16.9.10	
+not	verification	1800-2023	1800-2023 16.12.3	
+|->	verification	1800-2023	1800-2023 16.12.7	
+|=>	verification	1800-2023	1800-2023 16.12.7	
+implies	verification	1800-2023	1800-2023 16.12.8	
+iff	verification	1800-2023	1800-2023 16.12.8	
+followed-by #-#	verification	1800-2023	1800-2023 16.12.9	
+followed-by #=#	verification	1800-2023	1800-2023 16.12.9	
+nexttime	verification	1800-2023	1800-2023 16.12.10	
+s_nexttime	verification	1800-2023	1800-2023 16.12.10	
+always	verification	1800-2023	1800-2023 16.12.11	
+s_always	verification	1800-2023	1800-2023 16.12.11	
+until	verification	1800-2023	1800-2023 16.12.12	
+s_until	verification	1800-2023	1800-2023 16.12.12	
+until_with	verification	1800-2023	1800-2023 16.12.12	
+s_until_with	verification	1800-2023	1800-2023 16.12.12	
+eventually	verification	1800-2023	1800-2023 16.12.13	
+s_eventually	verification	1800-2023	1800-2023 16.12.13	
+accept_on	verification	1800-2023	1800-2023 16.12.14	
+reject_on	verification	1800-2023	1800-2023 16.12.14	
+sync_accept_on	verification	1800-2023	1800-2023 16.12.14	
+sync_reject_on	verification	1800-2023	1800-2023 16.12.14	
+strong	verification	1800-2023	1800-2023 16.12.15	
+weak	verification	1800-2023	1800-2023 16.12.15	
+disable iff	verification	1800-2023	1800-2023 16.15	
+sequence local variable	verification	1800-2023	1800-2023 16.10	
+expect	verification	1800-2023	1800-2023 16.17	
+clocking block	verification	1800-2023	1800-2023 14.3	
+clocking	verification	1800-2023	1800-2023 14.3	
+endclocking	verification	1800-2023	1800-2023 14.3	
+default clocking	verification	1800-2023	1800-2023 14.12	
+global clocking	verification	1800-2023	1800-2023 14.14	
+cycle delay	verification	1800-2023	1800-2023 14.11	
+synchronous drive	verification	1800-2023	1800-2023 14.16	
+semaphore	verification	1800-2023	1800-2023 15.3	
+mailbox	verification	1800-2023	1800-2023 15.4	
+named event	verification	1800-2023	1800-2023 15.5	
+checker	verification	1800-2023	1800-2023 17.2	
+endchecker	verification	1800-2023	1800-2023 17.2	
+checker instantiation	verification	1800-2023	1800-2023 17.3	
+checker variable	verification	1800-2023	1800-2023 17.7	
+rand	verification	1800-2023	1800-2023 18.4.1	
+randc	verification	1800-2023	1800-2023 18.4.2	
+constraint	verification	1800-2023	1800-2023 18.5	
+dist	verification	1800-2023	1800-2023 18.5.3	
+soft	verification	1800-2023	1800-2023 18.5.13	
+solve before	verification	1800-2023	1800-2023 18.5.9	
+randomize	verification	1800-2023	1800-2023 18.6.1	
+std randomize	verification	1800-2023	1800-2023 18.12	
+rand_mode	verification	1800-2023	1800-2023 18.8	
+constraint_mode	verification	1800-2023	1800-2023 18.9	
+randcase	verification	1800-2023	1800-2023 18.16	
+randsequence	verification	1800-2023	1800-2023 18.17	
+covergroup	verification	1800-2023	1800-2023 19.3	
+endgroup	verification	1800-2023	1800-2023 19.3	
+coverpoint	verification	1800-2023	1800-2023 19.5	
+bins	verification	1800-2023	1800-2023 19.5.1	
+ignore_bins	verification	1800-2023	1800-2023 19.5	
+illegal_bins	verification	1800-2023	1800-2023 19.5.6	
+wildcard	verification	1800-2023	1800-2023 19.5.4	
+cross	verification	1800-2023	1800-2023 19.6	
+binsof	verification	1800-2023	1800-2023 19.6.1	
+option	verification	1800-2023	1800-2023 19.7	
+type_option	verification	1800-2023	1800-2023 19.7	
+coverage method	verification	1800-2023	1800-2023 19.8	
+sample	verification	1800-2023	1800-2023 19.8.1	
+untyped	verification	1800-2023	1800-2023 16.8.1	
+class	class	1800-2023	1800-2023 8.3	
+endclass	class	1800-2023	1800-2023 8.3	
+object	class	1800-2023	1800-2023 8.4	
+class property	class	1800-2023	1800-2023 8.5	
+class method	class	1800-2023	1800-2023 8.6	
+new	class	1800-2023	1800-2023 8.7	
+typed constructor call	class	1800-2023	1800-2023 8.8	
+static class property	class	1800-2023	1800-2023 8.9	
+static class method	class	1800-2023	1800-2023 8.10	
+this	class	1800-2023	1800-2023 8.11	
+object copy	class	1800-2023	1800-2023 8.12	
+extends	class	1800-2023	1800-2023 8.13	
+overridden member	class	1800-2023	1800-2023 8.14	
+super	class	1800-2023	1800-2023 8.15	
+class cast	class	1800-2023	1800-2023 8.16	
+chained constructor	class	1800-2023	1800-2023 8.17	
+local	class	1800-2023	1800-2023 8.18	
+protected	class	1800-2023	1800-2023 8.18	
+constant class property	class	1800-2023	1800-2023 8.19	
+virtual method	class	1800-2023	1800-2023 8.20	
+virtual class	class	1800-2023	1800-2023 8.21	
+pure virtual	class	1800-2023	1800-2023 8.21	
+polymorphism	class	1800-2023	1800-2023 8.22	
+class scope operator	class	1800-2023	1800-2023 8.23	
+extern method	class	1800-2023	1800-2023 8.24	
+parameterized class	class	1800-2023	1800-2023 8.25	
+interface class	class	1800-2023	1800-2023 8.26.1	
+implements	class	1800-2023	1800-2023 8.26.2	
+typedef class	class	1800-2023	1800-2023 8.27	
+weak reference	class	1800-2023	1800-2023 8.30	
+garbage collection	class	1800-2023	1800-2023 8.29	
+class handle assignment	class	1800-2023	1800-2023 8.28	
+and	gate	1800-2023	1800-2023 28.4	
+nand	gate	1800-2023	1800-2023 28.4	
+nor	gate	1800-2023	1800-2023 28.4	
+or	gate	1800-2023	1800-2023 28.4	
+xor	gate	1800-2023	1800-2023 28.4	
+xnor	gate	1800-2023	1800-2023 28.4	
+buf	gate	1800-2023	1800-2023 28.5	
+not	gate	1800-2023	1800-2023 28.5	
+bufif0	gate	1800-2023	1800-2023 28.6	
+bufif1	gate	1800-2023	1800-2023 28.6	
+notif0	gate	1800-2023	1800-2023 28.6	
+notif1	gate	1800-2023	1800-2023 28.6	
+nmos	gate	1800-2023	1800-2023 28.7	
+pmos	gate	1800-2023	1800-2023 28.7	
+rnmos	gate	1800-2023	1800-2023 28.7	
+rpmos	gate	1800-2023	1800-2023 28.7	
+tran	gate	1800-2023	1800-2023 28.8	
+rtran	gate	1800-2023	1800-2023 28.8	
+tranif0	gate	1800-2023	1800-2023 28.8	
+tranif1	gate	1800-2023	1800-2023 28.8	
+rtranif0	gate	1800-2023	1800-2023 28.8	
+rtranif1	gate	1800-2023	1800-2023 28.8	
+cmos	gate	1800-2023	1800-2023 28.9	
+rcmos	gate	1800-2023	1800-2023 28.9	
+pullup	gate	1800-2023	1800-2023 28.10	
+pulldown	gate	1800-2023	1800-2023 28.10	
+gate drive strength	gate	1800-2023	1800-2023 28.3.2	
+gate delay	gate	1800-2023	1800-2023 28.3.3	
+gate instance array	gate	1800-2023	1800-2023 28.3.5	
+primitive instance	gate	1800-2023	1800-2023 28.3.4	
+primitive	gate	1800-2023	1800-2023 29.3	
+endprimitive	gate	1800-2023	1800-2023 29.3	
+table	gate	1800-2023	1800-2023 29.3.4	
+endtable	gate	1800-2023	1800-2023 29.3.4	
+combinational udp	gate	1800-2023	1800-2023 29.4	
+level-sensitive sequential udp	gate	1800-2023	1800-2023 29.5	
+edge-sensitive sequential udp	gate	1800-2023	1800-2023 29.6	
+udp initial statement	gate	1800-2023	1800-2023 29.3.3	
+udp instance	gate	1800-2023	1800-2023 29.8	
+specify	specify	1800-2023	1800-2023 30.3	
+endspecify	specify	1800-2023	1800-2023 30.3	
+simple module path	specify	1800-2023	1800-2023 30.4.2	
+parallel path =>	specify	1800-2023	1800-2023 30.4.5	
+full path *>	specify	1800-2023	1800-2023 30.4.5	
+edge-sensitive path	specify	1800-2023	1800-2023 30.4.3	
+state-dependent path	specify	1800-2023	1800-2023 30.4.4	
+ifnone	specify	1800-2023	1800-2023 30.4.4.4	
+path polarity	specify	1800-2023	1800-2023 30.4.7	
+path delay	specify	1800-2023	1800-2023 30.5	
+pulsestyle_onevent	specify	1800-2023	1800-2023 30.7.4	
+pulsestyle_ondetect	specify	1800-2023	1800-2023 30.7.4	
+showcancelled	specify	1800-2023	1800-2023 30.7.4	
+noshowcancelled	specify	1800-2023	1800-2023 30.7.4	
+pulse limit	specify	1800-2023	1800-2023 30.7.1	
+$setup	specify	1800-2023	1800-2023 31.3.1	
+$hold	specify	1800-2023	1800-2023 31.3.2	
+$setuphold	specify	1800-2023	1800-2023 31.3.3	
+$removal	specify	1800-2023	1800-2023 31.3.4	
+$recovery	specify	1800-2023	1800-2023 31.3.5	
+$recrem	specify	1800-2023	1800-2023 31.3.6	
+$skew	specify	1800-2023	1800-2023 31.4.1	
+$timeskew	specify	1800-2023	1800-2023 31.4.2	
+$fullskew	specify	1800-2023	1800-2023 31.4.3	
+$width	specify	1800-2023	1800-2023 31.4.4	
+$period	specify	1800-2023	1800-2023 31.4.5	
+$nochange	specify	1800-2023	1800-2023 31.4.6	
+edge control specifier	specify	1800-2023	1800-2023 31.5	
+notifier	specify	1800-2023	1800-2023 31.6	
+conditioned event	specify	1800-2023	1800-2023 31.7	
+import "DPI-C" function	dpi	1800-2023	1800-2023 35.5.4	
+import "DPI-C" task	dpi	1800-2023	1800-2023 35.5.4	
+export "DPI-C" function	dpi	1800-2023	1800-2023 35.7	
+export "DPI-C" task	dpi	1800-2023	1800-2023 35.8	
+pure	dpi	1800-2023	1800-2023 35.5.2	
+context	dpi	1800-2023	1800-2023 35.5.3	
+open array	dpi	1800-2023	1800-2023 35.5.6.1	
+disable dpi task	dpi	1800-2023	1800-2023 35.9	

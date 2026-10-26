@@ -45,6 +45,12 @@ pub const INDEX_SELECT: Code = Code::new("RTL0120");
 pub const LOCAL_INIT: Code = Code::new("RTL0121");
 /// The slang worker failed.
 pub const SLANG_FAILED: Code = Code::new("RTL0110");
+/// A construct is ignored, folded per construct.
+pub const RTL0301: Code = Code::new("RTL0301");
+/// A construct is not supported, folded per construct.
+pub const RTL0302: Code = Code::new("RTL0302");
+/// A construct record disagrees with the construct table.
+pub const RTL0303: Code = Code::new("RTL0303");
 /// An error reported by slang.
 pub const SLANG_ERROR: Code = Code::new("RTL0401");
 /// A warning reported by slang.
@@ -217,6 +223,21 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The slang worker ended with a non-zero exit code, or with exit code 0 \
                       and no exchange file. The message gives the exit code and the end of \
                       the standard error text. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0301,
+        summary: "construct ignored",
+        explanation: "The RTL uses a construct that has no effect on the synthesised logic, such as an `initial` block, a delay or a display task. The construct is skipped. There is one note per construct and context, with the number of uses and the first location. Severity: note.",
+    },
+    CodeInfo {
+        code: RTL0302,
+        summary: "construct not supported",
+        explanation: "The RTL uses a construct that the frontend does not lower, for example a simulation-only construct, 4-state case equality or a class. The coverage page `systemverilog.md` lists every construct with its class and the reason. A construct in a position where its value is needed is reported with this code even if its row is ignored, because a value cannot be dropped. There is one error per construct and context, with the number of uses and the first location. Rewrite the RTL without the construct. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0303,
+        summary: "construct record disagrees with the table",
+        explanation: "A construct record names a construct that the construct table does not have, or one that the table marks as supported. The worker and the table disagree, so this is a bug in the tool and not in the RTL. Severity: error.",
     },
     CodeInfo {
         code: SLANG_ERROR,

@@ -9,6 +9,7 @@ mod cmd;
 mod codes;
 mod coverage;
 mod docs;
+mod frontend;
 mod fuzz;
 mod labels;
 mod layers;
@@ -43,6 +44,11 @@ enum Command {
         /// Also delete labels that are not in the file.
         #[arg(long)]
         prune: bool,
+    },
+    /// Checks of the RTL frontend that need local files.
+    Frontend {
+        #[command(subcommand)]
+        action: frontend::Action,
     },
     /// Fuzz a reader with cargo-fuzz (optional; not part of CI).
     Fuzz {
@@ -98,6 +104,7 @@ fn main() -> Result<()> {
         Command::Coverage => coverage::run(),
         Command::Layers => layers::check(&workspace_root()),
         Command::Labels { prune } => labels::sync(&workspace_root(), prune),
+        Command::Frontend { action } => frontend::run(&workspace_root(), &action),
         Command::Fuzz { target, seconds } => fuzz::run(target, seconds),
         Command::Runner { action } => runner::run(&action),
         Command::Docs { action } => docs::run(
