@@ -322,11 +322,14 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BKS0109,
         summary: "Bookshelf length is not whole DBU or out of range",
-        explanation: "A position, row coordinate or row size is not a whole number of \
-                      database units at the library scale, or is out of range. The \
-                      message names the value, `lib.synthetic.scale` and the scale that \
-                      makes the value exact, or says that none up to 1000000 does. Set \
-                      the knob to that scale or a multiple of it. Severity: error.",
+        explanation: "A position, row coordinate or row size has a problem at the \
+                      library scale. Not a whole number of database units: the message \
+                      names the value, `lib.synthetic.scale` and the smallest multiple of \
+                      it that makes the value exact, or says that none up to 1000000 \
+                      does; set the knob to that scale. Too large for a 32-bit \
+                      coordinate, or rows that reach beyond the DBU range of the \
+                      database: the message names the value and the scale; lower \
+                      `lib.synthetic.scale` or shrink the design. Severity: error.",
     },
     CodeInfo {
         code: BKS0110,
@@ -386,8 +389,8 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BKS0118,
         summary: "too many Bookshelf errors",
-        explanation: "A Bookshelf file has more errors than the reader reports, so it \
-                      stopped reading. The error has no location. Severity: error. Fix \
+        explanation: "A Bookshelf file has more than 100 errors, so the reader stopped \
+                      reading. The error has no location. Severity: error. Fix \
                       the errors above and read again.",
     },
     CodeInfo {

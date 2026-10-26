@@ -25,6 +25,8 @@ fn diagnostic(code: Code, msg: String) -> Diagnostic {
 pub(crate) struct Ctx {
     diags: Vec<Diagnostic>,
     folded: Vec<Folded>,
+    /// The scale advice of the Bookshelf conversions.
+    pub(crate) scale_advice: sc_io::bookshelf::AdviceCache,
 }
 
 impl Ctx {

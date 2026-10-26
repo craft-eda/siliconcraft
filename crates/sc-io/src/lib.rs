@@ -1,6 +1,5 @@
-//! Readers for external formats: shared helpers, the Liberty reader, the LEF reader and the Bookshelf reader.
+//! Readers and writers for external formats: shared helpers and the Liberty, LEF, Verilog, SDC and Bookshelf formats.
 
-//! Readers and writers for external formats: shared helpers and the Liberty, LEF, Verilog and Bookshelf formats.
 pub mod bookshelf;
 pub mod codes;
 pub mod coverage;

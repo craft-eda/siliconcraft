@@ -107,7 +107,7 @@ fn conv(dbu: DbuPerMicron, v: f64, what: &str, ctx: &mut Ctx) -> Dbu {
     match dbu.to_dbu(v) {
         Ok(d) => d,
         Err(e) => {
-            let hint = sc_io::bookshelf::scale_advice(dbu, v, &e);
+            let hint = ctx.scale_advice.advice(dbu, v, &e);
             ctx.emit(LB0002, format!("{what}: {e}{hint}"), None);
             0
         }
@@ -471,6 +471,20 @@ mod tests {
             "{m}"
         );
         assert!(!m.contains("use "), "{m}");
+    }
+
+    #[test]
+    fn scale_advice_is_searched_at_most_20_times() {
+        let dbu = DbuPerMicron::new(1).unwrap();
+        let mut ctx = Ctx::new();
+        for i in 0..100_000_u32 {
+            conv(dbu, f64::from(i) + 0.5, "v", &mut ctx);
+        }
+        assert!(
+            ctx.scale_advice.searches <= 20,
+            "{}",
+            ctx.scale_advice.searches
+        );
     }
 
     #[test]
