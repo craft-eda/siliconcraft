@@ -1,0 +1,1654 @@
+//! Expressions and constants to the Word IR.
+//!
+//! [`expr`] lowers one expression of a module to a Word value. It walks the tree with an
+//! explicit stack: a node is planned when it is entered, its operands are visited, and the
+//! node is built when it is left. Operands have lower indices than their parents, so the
+//! call stack never grows with the depth of an expression.
+//!
+//! Four-state values are not carried: an `x` bit of a constant, a division by zero, a compare
+//! with an `x` operand and an index out of range give `word.dontcare` for a four-state result
+//! type and 0 for a two-state one (IEEE 1800-2023 11.4.3, 11.4.4, 11.5.1 and Table 6-7). A
+//! `z` bit is `RTL0201`: only the tri-state driver pattern may carry it.
+
+#![allow(
+    clippy::many_single_char_names,
+    reason = "operands are a, b and c, and widths are w, as in the IR rules"
+)]
+
+use sc_api::diag::Diagnostic;
+use sc_word::{Bits, OpKind, OpSpec, Pred, SrcSpan, ValueId};
+
+use super::{Cx, Reads, file_path, location, needed_error};
+use crate::codes::{INDEX_RANGE, RANGE_SELECT, RTL0201, RTL0213, RTL0223, RTL0224, WIDTH_RULE};
+use crate::exchange::check::expr_ty;
+use crate::exchange::model::{
+    BinOp, ConvKind, Exchange, Expr, InsideItem, PartDir, Span, Type, UnaryOp,
+};
+
+type R<T> = Result<T, Diagnostic>;
+
+/// A packed type.
+#[derive(Clone, Copy)]
+struct Ty {
+    width: u32,
+    signed: bool,
+    four: bool,
+}
+
+// ----- plumbing -----
+
+fn err(cx: &Cx<'_>, code: sc_api::diag::Code, span: &Span, msg: impl Into<String>) -> Diagnostic {
+    Diagnostic::error(code, msg).at(location(cx.ex, span))
+}
+
+fn node<'a>(cx: &Cx<'a>, i: u32) -> R<&'a Expr> {
+    let md = cx.md;
+    usize::try_from(i)
+        .ok()
+        .and_then(|i| md.exprs.get(i))
+        .ok_or_else(|| {
+            Diagnostic::error(INDEX_RANGE, format!("expression {i} is not in the module"))
+        })
+}
+
+fn ty_info(cx: &Cx<'_>, t: u32, span: &Span) -> R<Ty> {
+    match usize::try_from(t).ok().and_then(|i| cx.ex.types.get(i)) {
+        Some(Type::Bits {
+            width,
+            signed,
+            four_state,
+        }) => Ok(Ty {
+            width: *width,
+            signed: *signed,
+            four: *four_state,
+        }),
+        _ => Err(err(
+            cx,
+            RTL0223,
+            span,
+            "the value of this expression is not a packed value",
+        )),
+    }
+}
+
+/// The packed type of expression `i`.
+fn ty_of(cx: &Cx<'_>, i: u32) -> R<Ty> {
+    let e = node(cx, i)?;
+    ty_info(cx, expr_ty(e), span_of(e))
+}
+
+fn is_bits(cx: &Cx<'_>, i: u32) -> bool {
+    node(cx, i)
+        .ok()
+        .and_then(|e| cx.ex.types.get(usize::try_from(expr_ty(e)).ok()?))
+        .is_some_and(|t| matches!(t, Type::Bits { .. }))
+}
+
+fn span_of(e: &Expr) -> &Span {
+    match e {
+        Expr::Const { span, .. }
+        | Expr::Ref { span, .. }
+        | Expr::Unary { span, .. }
+        | Expr::Binary { span, .. }
+        | Expr::Cond { span, .. }
+        | Expr::Inside { span, .. }
+        | Expr::Concat { span, .. }
+        | Expr::Repl { span, .. }
+        | Expr::Conv { span, .. }
+        | Expr::Index { span, .. }
+        | Expr::Range { span, .. }
+        | Expr::Part { span, .. }
+        | Expr::Member { span, .. }
+        | Expr::Field { span, .. }
+        | Expr::Call { span, .. }
+        | Expr::Sys { span, .. }
+        | Expr::Pattern { span, .. }
+        | Expr::Assign { span, .. }
+        | Expr::Unsupported { span, .. } => span,
+    }
+}
+
+fn span_mut(e: &mut Expr) -> &mut Span {
+    match e {
+        Expr::Const { span, .. }
+        | Expr::Ref { span, .. }
+        | Expr::Unary { span, .. }
+        | Expr::Binary { span, .. }
+        | Expr::Cond { span, .. }
+        | Expr::Inside { span, .. }
+        | Expr::Concat { span, .. }
+        | Expr::Repl { span, .. }
+        | Expr::Conv { span, .. }
+        | Expr::Index { span, .. }
+        | Expr::Range { span, .. }
+        | Expr::Part { span, .. }
+        | Expr::Member { span, .. }
+        | Expr::Field { span, .. }
+        | Expr::Call { span, .. }
+        | Expr::Sys { span, .. }
+        | Expr::Pattern { span, .. }
+        | Expr::Assign { span, .. }
+        | Expr::Unsupported { span, .. } => span,
+    }
+}
+
+/// The operand indices of a node, as mutable slots.
+fn slots(e: &mut Expr) -> Vec<&mut u32> {
+    match e {
+        Expr::Const { .. } | Expr::Ref { .. } | Expr::Unsupported { .. } => Vec::new(),
+        Expr::Unary { a, .. }
+        | Expr::Repl { a, .. }
+        | Expr::Conv { a, .. }
+        | Expr::Range { base: a, .. }
+        | Expr::Member { base: a, .. }
+        | Expr::Field { base: a, .. } => vec![a],
+        Expr::Binary { a, b, .. }
+        | Expr::Index {
+            base: a, index: b, ..
+        }
+        | Expr::Part {
+            base: a, start: b, ..
+        }
+        | Expr::Assign { lhs: a, rhs: b, .. } => vec![a, b],
+        Expr::Cond { c, a, b, .. } => vec![c, a, b],
+        Expr::Inside { a, items, .. } => {
+            let mut v = vec![a];
+            for it in items {
+                v.push(&mut it.lo);
+                v.push(&mut it.hi);
+            }
+            v
+        }
+        Expr::Concat { items, .. } | Expr::Pattern { items, .. } => items.iter_mut().collect(),
+        Expr::Call { args, .. } | Expr::Sys { args, .. } => args.iter_mut().collect(),
+    }
+}
+
+/// Whether two expressions are the same tree. The worker writes a fresh node for each use,
+/// so equal trees are different nodes; spans are not compared.
+fn same_tree(cx: &Cx<'_>, i: u32, j: u32) -> bool {
+    let mut stack = vec![(i, j)];
+    while let Some((p, q)) = stack.pop() {
+        if p == q {
+            continue;
+        }
+        let (Ok(a), Ok(b)) = (node(cx, p), node(cx, q)) else {
+            return false;
+        };
+        let (mut ea, mut eb) = (a.clone(), b.clone());
+        *span_mut(&mut ea) = Span {
+            file: 0,
+            start: 0,
+            end: 0,
+        };
+        *span_mut(&mut eb) = Span {
+            file: 0,
+            start: 0,
+            end: 0,
+        };
+        let ca: Vec<u32> = slots(&mut ea).into_iter().map(std::mem::take).collect();
+        let cb: Vec<u32> = slots(&mut eb).into_iter().map(std::mem::take).collect();
+        if ca.len() != cb.len() || ea != eb {
+            return false;
+        }
+        stack.extend(ca.into_iter().zip(cb));
+    }
+    true
+}
+
+fn src<'a>(ex: &'a Exchange, span: &Span) -> SrcSpan<'a> {
+    SrcSpan {
+        file: file_path(ex, span),
+        start: span.start,
+        end: span.end,
+    }
+}
+
+fn emit_sp(cx: &mut Cx<'_>, spec: OpSpec<'_>, sp: Option<SrcSpan<'_>>) -> R<ValueId> {
+    let op = cx.ir.add_op(cx.m, spec, None, sp)?;
+    Ok(ValueId::new(cx.ir.op_results(op).start))
+}
+
+fn emit(cx: &mut Cx<'_>, spec: OpSpec<'_>, span: &Span) -> R<ValueId> {
+    let ex = cx.ex;
+    emit_sp(cx, spec, Some(src(ex, span)))
+}
+
+fn width(cx: &Cx<'_>, v: ValueId) -> u32 {
+    cx.ir.value_width(v)
+}
+
+fn nary(cx: &mut Cx<'_>, kind: OpKind, args: &[ValueId], span: &Span) -> R<ValueId> {
+    emit(cx, OpSpec::Nary { kind, args }, span)
+}
+
+fn icmp(cx: &mut Cx<'_>, pred: Pred, a: ValueId, b: ValueId, span: &Span) -> R<ValueId> {
+    emit(cx, OpSpec::Icmp { pred, a, b }, span)
+}
+
+fn slice(cx: &mut Cx<'_>, a: ValueId, low: u32, w: u32, span: &Span) -> R<ValueId> {
+    if low == 0 && width(cx, a) == w {
+        return Ok(a);
+    }
+    emit(cx, OpSpec::Slice { a, low, width: w }, span)
+}
+
+fn mux(cx: &mut Cx<'_>, sel: ValueId, t: ValueId, f: ValueId, span: &Span) -> R<ValueId> {
+    emit(cx, OpSpec::Mux { sel, t, f }, span)
+}
+
+fn concat(cx: &mut Cx<'_>, parts: &[ValueId], span: &Span) -> R<ValueId> {
+    match parts {
+        [one] => Ok(*one),
+        _ => nary(cx, OpKind::Concat, parts, span),
+    }
+}
+
+/// The constant `v` in `w` bits, two's complement.
+fn int_bits(w: u32, v: i128) -> R<Bits> {
+    let n = (w as usize).div_ceil(32);
+    let mut words = Vec::with_capacity(n);
+    for i in 0..n {
+        let sh = 32 * i;
+        let word = if sh >= 128 {
+            if v < 0 { u32::MAX } else { 0 }
+        } else {
+            u32::try_from((v >> sh) & i128::from(u32::MAX)).unwrap_or(0)
+        };
+        words.push(word);
+    }
+    if !w.is_multiple_of(32)
+        && let Some(last) = words.last_mut()
+    {
+        *last &= (1u32 << (w % 32)) - 1;
+    }
+    Bits::from_words(w, &words)
+}
+
+fn int_const(cx: &mut Cx<'_>, w: u32, v: i128, span: &Span) -> R<ValueId> {
+    let bits = int_bits(w, v)?;
+    emit(cx, OpSpec::Const(&bits), span)
+}
+
+/// The value of a result type that is x: `dontcare` for a four-state type, else 0.
+fn unknown(cx: &mut Cx<'_>, t: Ty, w: u32, span: &Span) -> R<ValueId> {
+    if t.four {
+        emit(cx, OpSpec::DontCare { width: w }, span)
+    } else {
+        int_const(cx, w, 0, span)
+    }
+}
+
+fn resize_sp(
+    cx: &mut Cx<'_>,
+    v: ValueId,
+    w: u32,
+    signed: bool,
+    sp: Option<SrcSpan<'_>>,
+) -> R<ValueId> {
+    let have = width(cx, v);
+    match w.cmp(&have) {
+        std::cmp::Ordering::Equal => Ok(v),
+        std::cmp::Ordering::Less => emit_sp(
+            cx,
+            OpSpec::Slice {
+                a: v,
+                low: 0,
+                width: w,
+            },
+            sp,
+        ),
+        std::cmp::Ordering::Greater => {
+            let kind = if signed { OpKind::Sext } else { OpKind::Zext };
+            emit_sp(
+                cx,
+                OpSpec::Ext {
+                    kind,
+                    a: v,
+                    width: w,
+                },
+                sp,
+            )
+        }
+    }
+}
+
+fn resize_at(cx: &mut Cx<'_>, v: ValueId, w: u32, signed: bool, span: &Span) -> R<ValueId> {
+    let ex = cx.ex;
+    resize_sp(cx, v, w, signed, Some(src(ex, span)))
+}
+
+/// The span of the op of `v`, as owned text.
+#[cfg_attr(not(test), allow(dead_code, reason = "used by `resize` and `truth`"))]
+fn span_of_value(cx: &Cx<'_>, v: ValueId) -> Option<(String, u32, u32)> {
+    cx.ir
+        .op_span(cx.ir.value_op(v))
+        .map(|s| (s.file.to_owned(), s.start, s.end))
+}
+
+/// Zero-extends, sign-extends or slices `v` to `width` bits. The ops carry the span of the
+/// op that made `v`. An error cannot happen for a value of this module; it is added to the
+/// diagnostics and `v` is returned.
+#[cfg_attr(not(test), allow(dead_code, reason = "the module builders call it"))]
+pub(crate) fn resize(cx: &mut Cx<'_>, v: ValueId, width: u32, signed: bool) -> ValueId {
+    let owned = span_of_value(cx, v);
+    let sp = owned.as_ref().map(|(f, s, e)| SrcSpan {
+        file: f,
+        start: *s,
+        end: *e,
+    });
+    match resize_sp(cx, v, width, signed, sp) {
+        Ok(r) => r,
+        Err(d) => {
+            cx.diags.push(d);
+            v
+        }
+    }
+}
+
+/// The truth value of `v` as one bit: `or_r`, unless `v` has one bit already. The op carries
+/// the span of the op that made `v`; an error is handled as in [`resize`].
+#[cfg_attr(not(test), allow(dead_code, reason = "the module builders call it"))]
+pub(crate) fn truth(cx: &mut Cx<'_>, v: ValueId) -> ValueId {
+    if width(cx, v) == 1 {
+        return v;
+    }
+    let owned = span_of_value(cx, v);
+    let sp = owned.as_ref().map(|(f, s, e)| SrcSpan {
+        file: f,
+        start: *s,
+        end: *e,
+    });
+    match emit_sp(
+        cx,
+        OpSpec::Nary {
+            kind: OpKind::OrR,
+            args: &[v],
+        },
+        sp,
+    ) {
+        Ok(r) => r,
+        Err(d) => {
+            cx.diags.push(d);
+            v
+        }
+    }
+}
+
+fn truth_at(cx: &mut Cx<'_>, v: ValueId, span: &Span) -> R<ValueId> {
+    if width(cx, v) == 1 {
+        Ok(v)
+    } else {
+        nary(cx, OpKind::OrR, &[v], span)
+    }
+}
+
+// ----- constants -----
+
+fn word_get(w: &[u32], i: u32) -> bool {
+    w.get((i / 32) as usize)
+        .is_some_and(|x| x >> (i % 32) & 1 == 1)
+}
+
+fn word_put(w: &mut [u32], i: u32, b: bool) {
+    if let Some(x) = w.get_mut((i / 32) as usize) {
+        if b {
+            *x |= 1 << (i % 32);
+        } else {
+            *x &= !(1 << (i % 32));
+        }
+    }
+}
+
+fn any_set(w: &[u32]) -> bool {
+    w.iter().any(|x| *x != 0)
+}
+
+/// Lower-case hex without leading zeros to little-endian words of `width` bits.
+fn parse_hex(s: &str, width: u32) -> Option<Vec<u32>> {
+    if s.is_empty() {
+        return None;
+    }
+    let mut words = vec![0u32; (width as usize).div_ceil(32)];
+    for (k, ch) in s.bytes().rev().enumerate() {
+        let d = match ch {
+            b'0'..=b'9' => ch - b'0',
+            b'a'..=b'f' => ch - b'a' + 10,
+            _ => return None,
+        };
+        let base = u32::try_from(k).ok()?.checked_mul(4)?;
+        for j in 0..4u32 {
+            if d >> j & 1 == 1 {
+                let idx = base.checked_add(j)?;
+                if idx >= width {
+                    return None;
+                }
+                word_put(&mut words, idx, true);
+            }
+        }
+    }
+    Some(words)
+}
+
+fn bad_const(cx: &Cx<'_>, span: &Span, what: &str) -> Diagnostic {
+    err(
+        cx,
+        WIDTH_RULE,
+        span,
+        format!("the constant {what} is not valid hex that fits the width"),
+    )
+}
+
+/// A constant of the exchange: `value`, `x` and `z` masks as hex, in `width` bits.
+///
+/// Bits under `x` become `word.dontcare` slices, joined by `concat` with the slices of
+/// known bits, most significant first.
+///
+/// # Errors
+/// `RTL0201` when a bit is `z`; `RTL0106` when the text is not hex that fits the width.
+pub(crate) fn konst(
+    cx: &mut Cx<'_>,
+    value: &str,
+    x: &str,
+    z: &str,
+    width: u32,
+    span: &Span,
+) -> R<ValueId> {
+    let v = parse_hex(value, width).ok_or_else(|| bad_const(cx, span, "value"))?;
+    let xs = parse_hex(x, width).ok_or_else(|| bad_const(cx, span, "x mask"))?;
+    let zs = parse_hex(z, width).ok_or_else(|| bad_const(cx, span, "z mask"))?;
+    if any_set(&zs) {
+        let mask = z.trim_start_matches('0');
+        return Err(err(
+            cx,
+            RTL0201,
+            span,
+            format!(
+                "a constant has z bits (mask 0x{}) outside a tri-state driver",
+                if mask.is_empty() { "0" } else { mask }
+            ),
+        ));
+    }
+    if !any_set(&xs) {
+        let bits = Bits::from_words(width, &v)?;
+        return emit(cx, OpSpec::Const(&bits), span);
+    }
+    // Runs of bits of one kind, most significant first.
+    let mut parts = Vec::new();
+    let mut hi = width;
+    while hi > 0 {
+        let is_x = word_get(&xs, hi - 1);
+        let mut lo = hi - 1;
+        while lo > 0 && word_get(&xs, lo - 1) == is_x {
+            lo -= 1;
+        }
+        let len = hi - lo;
+        parts.push(if is_x {
+            emit(cx, OpSpec::DontCare { width: len }, span)?
+        } else {
+            let mut w = vec![0u32; (len as usize).div_ceil(32)];
+            for b in 0..len {
+                word_put(&mut w, b, word_get(&v, lo + b));
+            }
+            let bits = Bits::from_words(len, &w)?;
+            emit(cx, OpSpec::Const(&bits), span)?
+        });
+        hi = lo;
+    }
+    concat(cx, &parts, span)
+}
+
+/// A constant that the expression tree holds: the value, x and z masks, in `width` bits.
+struct CVal {
+    width: u32,
+    signed: bool,
+    v: Vec<u32>,
+    x: Vec<u32>,
+    z: Vec<u32>,
+}
+
+impl CVal {
+    fn has_xz(&self) -> bool {
+        any_set(&self.x) || any_set(&self.z)
+    }
+
+    /// The value as an integer; one that does not fit 64 bits saturates far outside every
+    /// index range.
+    fn as_int(&self) -> i128 {
+        let low = u64::from(self.v.first().copied().unwrap_or(0))
+            | u64::from(self.v.get(1).copied().unwrap_or(0)) << 32;
+        let neg = self.signed && word_get(&self.v, self.width - 1);
+        if self.width <= 64 {
+            if neg {
+                i128::from(low) - (1i128 << self.width)
+            } else {
+                i128::from(low)
+            }
+        } else {
+            let fits_pos = (64..self.width).all(|i| !word_get(&self.v, i));
+            let fits_neg = neg && (63..self.width).all(|i| word_get(&self.v, i));
+            if !neg && fits_pos {
+                i128::from(low)
+            } else if fits_neg {
+                i128::from(low.cast_signed())
+            } else if neg {
+                -(1i128 << 80)
+            } else {
+                1i128 << 80
+            }
+        }
+    }
+
+    fn resized(&self, w: u32, ext_signed: bool, signed: bool) -> CVal {
+        let words = (w as usize).div_ceil(32);
+        let mut out = CVal {
+            width: w,
+            signed,
+            v: vec![0; words],
+            x: vec![0; words],
+            z: vec![0; words],
+        };
+        for (src, dst) in [
+            (&self.v, &mut out.v),
+            (&self.x, &mut out.x),
+            (&self.z, &mut out.z),
+        ] {
+            let fill = ext_signed && word_get(src, self.width - 1);
+            for i in 0..w {
+                let b = if i < self.width {
+                    word_get(src, i)
+                } else {
+                    fill
+                };
+                word_put(dst, i, b);
+            }
+        }
+        out
+    }
+}
+
+/// The constant that expression `e` is, looking through conversions; `None` when it is not
+/// a constant.
+fn cval(cx: &Cx<'_>, e: u32) -> R<Option<CVal>> {
+    let mut chain: Vec<(Ty, bool)> = Vec::new();
+    let mut cur = e;
+    let mut c = loop {
+        match node(cx, cur)? {
+            Expr::Const {
+                value,
+                x,
+                z,
+                ty,
+                span,
+            } => {
+                let t = ty_info(cx, *ty, span)?;
+                let v = parse_hex(value, t.width).ok_or_else(|| bad_const(cx, span, "value"))?;
+                let xs = parse_hex(x, t.width).ok_or_else(|| bad_const(cx, span, "x mask"))?;
+                let zs = parse_hex(z, t.width).ok_or_else(|| bad_const(cx, span, "z mask"))?;
+                break CVal {
+                    width: t.width,
+                    signed: t.signed,
+                    v,
+                    x: xs,
+                    z: zs,
+                };
+            }
+            Expr::Conv {
+                kind, a, ty, span, ..
+            } => {
+                let to = ty_info(cx, *ty, span)?;
+                let from = ty_of(cx, *a)?;
+                let resize = *kind == ConvKind::Resize;
+                chain.push((
+                    Ty {
+                        width: if resize { to.width } else { from.width },
+                        signed: to.signed,
+                        four: to.four,
+                    },
+                    from.signed,
+                ));
+                cur = *a;
+            }
+            _ => return Ok(None),
+        }
+    };
+    while let Some((to, from_signed)) = chain.pop() {
+        c = c.resized(to.width, from_signed, to.signed);
+    }
+    Ok(Some(c))
+}
+
+fn has_xz(cx: &Cx<'_>, e: u32) -> R<bool> {
+    Ok(cval(cx, e)?.is_some_and(|c| c.has_xz()))
+}
+
+// ----- selects -----
+
+/// Where a select starts.
+enum Start {
+    /// The first element index when it is a constant; `None` when it has x bits.
+    Const(Option<i128>),
+    /// The start expression; the first element is its value plus `Sel::delta`.
+    Dyn(u32),
+}
+
+/// The geometry of an element select, a range select or an indexed part select.
+struct Sel<'a> {
+    base: u32,
+    start: Start,
+    /// The number of elements.
+    n: u32,
+    /// The width of an element.
+    elem: u32,
+    left: i32,
+    right: i32,
+    /// The first element is `start + delta`.
+    delta: i128,
+    ty: u32,
+    span: &'a Span,
+}
+
+fn sel_of<'a>(cx: &Cx<'_>, e: &'a Expr) -> R<Option<Sel<'a>>> {
+    Ok(Some(match e {
+        Expr::Index {
+            base,
+            index,
+            left,
+            right,
+            elem,
+            ty,
+            span,
+        } => Sel {
+            base: *base,
+            start: start_of(cx, *index, 0)?,
+            n: 1,
+            elem: *elem,
+            left: *left,
+            right: *right,
+            delta: 0,
+            ty: *ty,
+            span,
+        },
+        Expr::Range {
+            base,
+            msb,
+            lsb,
+            left,
+            right,
+            elem,
+            ty,
+            span,
+        } => {
+            let n = (i128::from(*msb) - i128::from(*lsb)).unsigned_abs() + 1;
+            Sel {
+                base: *base,
+                start: Start::Const(Some(i128::from((*msb).min(*lsb)))),
+                n: u32::try_from(n)
+                    .map_err(|_| err(cx, RANGE_SELECT, span, "the range select is too wide"))?,
+                elem: *elem,
+                left: *left,
+                right: *right,
+                delta: 0,
+                ty: *ty,
+                span,
+            }
+        }
+        Expr::Part {
+            base,
+            start,
+            width: n,
+            dir,
+            left,
+            right,
+            elem,
+            ty,
+            span,
+        } => {
+            let delta = match dir {
+                PartDir::Up => 0,
+                PartDir::Down => -(i128::from(*n) - 1),
+            };
+            Sel {
+                base: *base,
+                start: start_of(cx, *start, delta)?,
+                n: *n,
+                elem: *elem,
+                left: *left,
+                right: *right,
+                delta,
+                ty: *ty,
+                span,
+            }
+        }
+        _ => return Ok(None),
+    }))
+}
+
+fn start_of(cx: &Cx<'_>, start: u32, delta: i128) -> R<Start> {
+    Ok(match cval(cx, start)? {
+        Some(c) if c.has_xz() => Start::Const(None),
+        Some(c) => Start::Const(Some(c.as_int() + delta)),
+        None => Start::Dyn(start),
+    })
+}
+
+/// For a constant first index: where the elements that are in range sit, as
+/// `(position in the result, low bit in the base, length)`, all in bits; `None` when no
+/// element is in range.
+fn const_seg(first: i128, n: u32, elem: u32, left: i32, right: i32) -> Option<(u64, u64, u64)> {
+    let (lo_b, hi_b) = (i128::from(left.min(right)), i128::from(left.max(right)));
+    let last = first + i128::from(n) - 1;
+    let (kv_lo, kv_hi) = (first.max(lo_b), last.min(hi_b));
+    if kv_lo > kv_hi {
+        return None;
+    }
+    let el = i128::from(elem);
+    let (pos, base) = if left >= right {
+        ((kv_lo - first) * el, (kv_lo - i128::from(right)) * el)
+    } else {
+        ((last - kv_hi) * el, (i128::from(right) - kv_hi) * el)
+    };
+    Some((
+        u64::try_from(pos).ok()?,
+        u64::try_from(base).ok()?,
+        u64::try_from((kv_hi - kv_lo + 1) * el).ok()?,
+    ))
+}
+
+/// A read of a variable that the selects of expression `i` narrow to constant bits.
+struct Window {
+    var: u32,
+    lo: u64,
+}
+
+/// Follows member selects and constant, fully in-range selects down to a variable.
+fn window(cx: &Cx<'_>, i: u32) -> R<Option<Window>> {
+    let mut cur = i;
+    let mut lo = 0u64;
+    loop {
+        let e = node(cx, cur)?;
+        match e {
+            Expr::Ref { var, .. } => {
+                let ok = cx
+                    .md
+                    .vars
+                    .get(*var as usize)
+                    .and_then(|v| cx.ex.types.get(v.ty as usize))
+                    .is_some_and(|t| matches!(t, Type::Bits { .. }));
+                return Ok(ok.then_some(Window { var: *var, lo }));
+            }
+            Expr::Member { base, lo: l, .. } => {
+                if !is_bits(cx, *base) {
+                    return Ok(None);
+                }
+                lo += u64::from(*l);
+                cur = *base;
+            }
+            Expr::Index { .. } | Expr::Range { .. } | Expr::Part { .. } => {
+                let Some(s) = sel_of(cx, e)? else {
+                    return Ok(None);
+                };
+                let Start::Const(Some(first)) = s.start else {
+                    return Ok(None);
+                };
+                if !is_bits(cx, s.base) {
+                    return Ok(None);
+                }
+                let full = u64::from(s.n) * u64::from(s.elem);
+                match const_seg(first, s.n, s.elem, s.left, s.right) {
+                    Some((0, base, len)) if len == full => {
+                        lo += base;
+                        cur = s.base;
+                    }
+                    _ => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        }
+    }
+}
+
+/// The value of the pad bits of a select: x for a four-state type, else 0.
+fn pad(cx: &mut Cx<'_>, t: Ty, w: u32, span: &Span) -> R<ValueId> {
+    unknown(cx, t, w, span)
+}
+
+fn range_err(cx: &Cx<'_>, span: &Span) -> Diagnostic {
+    err(
+        cx,
+        RANGE_SELECT,
+        span,
+        "the select does not fit the value it selects from",
+    )
+}
+
+/// The number of bits of `v`.
+fn bit_len(v: u64) -> u32 {
+    64 - v.leading_zeros()
+}
+
+/// A select of a value that is not a window of a variable: the base is `args[0]`, and a
+/// computed start is `args[1]`.
+#[allow(clippy::too_many_lines, reason = "one path per kind of start")]
+fn build_select(cx: &mut Cx<'_>, s: &Sel<'_>, args: &[ValueId]) -> R<ValueId> {
+    let span = s.span;
+    let t = ty_info(cx, s.ty, span)?;
+    let base = args[0];
+    let b_w = width(cx, base);
+    let n_bits = u64::from(s.n) * u64::from(s.elem);
+    let n_w = u32::try_from(n_bits).map_err(|_| range_err(cx, span))?;
+    let first = match s.start {
+        Start::Const(None) => return pad(cx, t, n_w, span),
+        Start::Const(Some(f)) => f,
+        Start::Dyn(_) => 0,
+    };
+    if let Start::Const(_) = s.start {
+        let Some((pos, low, len)) = const_seg(first, s.n, s.elem, s.left, s.right) else {
+            return pad(cx, t, n_w, span);
+        };
+        if low + len > u64::from(b_w) || pos + len > n_bits {
+            return Err(range_err(cx, span));
+        }
+        let (pos, low, len) = (
+            u32::try_from(pos).map_err(|_| range_err(cx, span))?,
+            u32::try_from(low).map_err(|_| range_err(cx, span))?,
+            u32::try_from(len).map_err(|_| range_err(cx, span))?,
+        );
+        let mut parts = Vec::new();
+        if pos + len < n_w {
+            parts.push(pad(cx, t, n_w - pos - len, span)?);
+        }
+        parts.push(slice(cx, base, low, len, span)?);
+        if pos > 0 {
+            parts.push(pad(cx, t, pos, span)?);
+        }
+        return concat(cx, &parts, span);
+    }
+    // A computed start. The value is padded by the elements that a partly out-of-range
+    // select reads, shifted right by the offset of the first element, and cut to the
+    // result. A start outside the window of valid starts gives the pad.
+    let st = args[1];
+    let st_ty = {
+        let Start::Dyn(i) = s.start else {
+            return Err(range_err(cx, span));
+        };
+        ty_of(cx, i)?
+    };
+    let ws = width(cx, st);
+    let pad_w =
+        u32::try_from((u64::from(s.n) - 1) * u64::from(s.elem)).map_err(|_| range_err(cx, span))?;
+    let padded = if pad_w > 0 {
+        let hi = pad(cx, t, pad_w, span)?;
+        let lo = pad(cx, t, pad_w, span)?;
+        concat(cx, &[hi, base, lo], span)?
+    } else {
+        base
+    };
+    let (lo_b, hi_b) = (
+        i128::from(s.left.min(s.right)),
+        i128::from(s.left.max(s.right)),
+    );
+    let n1 = i128::from(s.n) - 1;
+    let (lo_w, hi_w) = (lo_b - n1 - s.delta, hi_b - s.delta);
+    let need = 128 - lo_w.unsigned_abs().max(hi_w.unsigned_abs()).leading_zeros() + 2;
+    let wc = (ws + 1).max(need);
+    let s_ext = resize_at(cx, st, wc, st_ty.signed, span)?;
+    let mut conds = Vec::new();
+    if st_ty.signed || lo_w > 0 {
+        let k = int_const(cx, wc, lo_w, span)?;
+        conds.push(icmp(cx, Pred::Sge, s_ext, k, span)?);
+    }
+    let k = int_const(cx, wc, hi_w, span)?;
+    conds.push(icmp(cx, Pred::Sle, s_ext, k, span)?);
+    let inwin = concat_and(cx, &conds, span)?;
+    // The offset in elements is modular arithmetic in `wp` bits, exact inside the window.
+    let wp = bit_len(u64::from(b_w) + 2 * n_bits + 2) + 2;
+    let modk = |k: i128| k.rem_euclid(1i128 << wp);
+    let t_s = resize_at(cx, st, wp, st_ty.signed, span)?;
+    let off = if s.left >= s.right {
+        let k = modk(s.delta - i128::from(s.right) + n1);
+        if k == 0 {
+            t_s
+        } else {
+            let kc = int_const(cx, wp, k, span)?;
+            nary(cx, OpKind::Add, &[t_s, kc], span)?
+        }
+    } else {
+        let kc = int_const(cx, wp, modk(i128::from(s.right) - s.delta), span)?;
+        nary(cx, OpKind::Sub, &[kc, t_s], span)?
+    };
+    let amt = if s.elem > 1 {
+        let ec = int_const(cx, wp, i128::from(s.elem), span)?;
+        nary(cx, OpKind::Mul, &[off, ec], span)?
+    } else {
+        off
+    };
+    // Inside the window the amount is below the width of the padded value, so its high bits
+    // are dropped; outside the window the result is the pad anyway.
+    let aw = bit_len(u64::from(width(cx, padded))).max(1);
+    let amt = if aw < wp {
+        slice(cx, amt, 0, aw, span)?
+    } else {
+        amt
+    };
+    let shifted = shift(cx, OpKind::ShrU, padded, amt, span)?;
+    let picked = slice(cx, shifted, 0, n_w, span)?;
+    let out_of_window = pad(cx, t, n_w, span)?;
+    mux(cx, inwin, picked, out_of_window, span)
+}
+
+fn concat_and(cx: &mut Cx<'_>, conds: &[ValueId], span: &Span) -> R<ValueId> {
+    match conds {
+        [one] => Ok(*one),
+        _ => nary(cx, OpKind::And, conds, span),
+    }
+}
+
+// ----- shifts and powers -----
+
+/// `kind` (`shl`, `shru` or `shrs`) of `a` by `amt`, an unsigned amount of any width. An
+/// amount at or above the width of `a` shifts everything out; for a wider amount the high
+/// bits are tested here, because the op takes an amount of the width of `a`.
+fn shift(cx: &mut Cx<'_>, kind: OpKind, a: ValueId, amt: ValueId, span: &Span) -> R<ValueId> {
+    let (wa, wb) = (width(cx, a), width(cx, amt));
+    if wb <= wa {
+        let amt = resize_at(cx, amt, wa, false, span)?;
+        return nary(cx, kind, &[a, amt], span);
+    }
+    let low = slice(cx, amt, 0, wa, span)?;
+    let high = slice(cx, amt, wa, wb - wa, span)?;
+    let big = truth_at(cx, high, span)?;
+    let shifted = nary(cx, kind, &[a, low], span)?;
+    let fill = if kind == OpKind::ShrS {
+        let msb = slice(cx, a, wa - 1, 1, span)?;
+        if wa == 1 {
+            msb
+        } else {
+            emit(cx, OpSpec::Replicate { a: msb, count: wa }, span)?
+        }
+    } else {
+        int_const(cx, wa, 0, span)?
+    };
+    mux(cx, big, fill, shifted, span)
+}
+
+/// Whether expression `a` is the constant 2 with no x or z bits.
+fn is_const_two(cx: &Cx<'_>, a: u32) -> R<bool> {
+    Ok(cval(cx, a)?.is_some_and(|c| {
+        !c.has_xz()
+            && c.width >= 2
+            && c.v.first() == Some(&2)
+            && c.v.iter().skip(1).all(|w| *w == 0)
+    }))
+}
+
+/// `a ** n` for a constant exponent (11.4.3, Table 11-4).
+fn pow_const(cx: &mut Cx<'_>, a: ValueId, c: &CVal, t: Ty, span: &Span) -> R<ValueId> {
+    let w = width(cx, a);
+    let neg = c.signed && word_get(&c.v, c.width - 1);
+    if !neg {
+        let sig = (0..c.width)
+            .rev()
+            .find(|i| word_get(&c.v, *i))
+            .map_or(0, |i| i + 1);
+        if sig > 64 {
+            return Err(err(
+                cx,
+                RTL0224,
+                span,
+                format!("the constant exponent of `**` needs {sig} bits; at most 64 are lowered"),
+            ));
+        }
+        let mut n = u64::from(c.v.first().copied().unwrap_or(0))
+            | u64::from(c.v.get(1).copied().unwrap_or(0)) << 32;
+        if n == 0 {
+            return int_const(cx, w, 1, span);
+        }
+        // Square and multiply, Knuth, TAOCP vol. 2, 4.6.3.
+        let (mut result, mut sq) = (None, a);
+        while n > 0 {
+            if n & 1 == 1 {
+                result = Some(match result {
+                    None => sq,
+                    Some(r) => nary(cx, OpKind::Mul, &[r, sq], span)?,
+                });
+            }
+            n >>= 1;
+            if n > 0 {
+                sq = nary(cx, OpKind::Mul, &[sq, sq], span)?;
+            }
+        }
+        return result.ok_or_else(|| range_err(cx, span));
+    }
+    // A negative exponent: base 0 is x, base 1 is 1, base -1 is 1 or -1 by the parity of
+    // the exponent, and every other base is 0.
+    let odd = word_get(&c.v, 0);
+    let base_signed = {
+        // The base is the operand of the caller; its signedness is the result type's.
+        t.signed
+    };
+    let zero = int_const(cx, w, 0, span)?;
+    let one = int_const(cx, w, 1, span)?;
+    let mut r = zero;
+    if base_signed {
+        let m1 = int_const(cx, w, -1, span)?;
+        let is_m1 = icmp(cx, Pred::Eq, a, m1, span)?;
+        let val = if odd { m1 } else { one };
+        r = mux(cx, is_m1, val, r, span)?;
+    }
+    if !(base_signed && w == 1) {
+        let is1 = icmp(cx, Pred::Eq, a, one, span)?;
+        r = mux(cx, is1, one, r, span)?;
+    }
+    let is0 = icmp(cx, Pred::Eq, a, zero, span)?;
+    let x = unknown(cx, t, w, span)?;
+    mux(cx, is0, x, r, span)
+}
+
+// ----- sets and system functions -----
+
+/// One item of `inside`, classified.
+enum Item {
+    /// A value that is compared for equality; the operand is the expression.
+    Single(u32),
+    /// A constant with x or z bits: those bits are wildcards.
+    Wild(CVal),
+    /// A range `lo` to `hi`.
+    Range(u32, u32),
+    /// A range with a bound that has x or z bits: the term is x.
+    Unknown,
+}
+
+fn inside_items(cx: &Cx<'_>, items: &[InsideItem]) -> R<Vec<Item>> {
+    let mut out = Vec::with_capacity(items.len());
+    for it in items {
+        if it.lo == it.hi || same_tree(cx, it.lo, it.hi) {
+            out.push(match cval(cx, it.lo)? {
+                Some(c) if c.has_xz() => Item::Wild(c),
+                _ => Item::Single(it.lo),
+            });
+        } else if has_xz(cx, it.lo)? || has_xz(cx, it.hi)? {
+            out.push(Item::Unknown);
+        } else {
+            out.push(Item::Range(it.lo, it.hi));
+        }
+    }
+    Ok(out)
+}
+
+/// `a ==? c` (or `!=?`) where the x and z bits of the constant `c` are wildcards.
+fn wild_compare(
+    cx: &mut Cx<'_>,
+    a: ValueId,
+    a_signed: bool,
+    c: &CVal,
+    ne: bool,
+    span: &Span,
+) -> R<ValueId> {
+    let w = width(cx, a).max(c.width);
+    let sgn = a_signed && c.signed;
+    let av = resize_at(cx, a, w, sgn, span)?;
+    let c = c.resized(w, sgn, sgn);
+    let pred = if ne { Pred::Ne } else { Pred::Eq };
+    if !c.has_xz() {
+        let bits = Bits::from_words(w, &c.v)?;
+        let k = emit(cx, OpSpec::Const(&bits), span)?;
+        return icmp(cx, pred, av, k, span);
+    }
+    let mut mask = vec![0u32; (w as usize).div_ceil(32)];
+    let mut val = vec![0u32; mask.len()];
+    for i in 0..w {
+        if !word_get(&c.x, i) && !word_get(&c.z, i) {
+            word_put(&mut mask, i, true);
+            word_put(&mut val, i, word_get(&c.v, i));
+        }
+    }
+    let mask_bits = Bits::from_words(w, &mask)?;
+    let val_bits = Bits::from_words(w, &val)?;
+    let mk = emit(cx, OpSpec::Const(&mask_bits), span)?;
+    let masked = nary(cx, OpKind::And, &[av, mk], span)?;
+    let kv = emit(cx, OpSpec::Const(&val_bits), span)?;
+    icmp(cx, pred, masked, kv, span)
+}
+
+/// The sum of the bits of `x` as a tree of `add`, in `bit_len(width)` bits.
+fn count_ones(cx: &mut Cx<'_>, x: ValueId, span: &Span) -> R<(ValueId, u32)> {
+    let w = width(cx, x);
+    let cw = (32 - w.leading_zeros()).max(1);
+    let mut level = Vec::new();
+    for i in 0..w {
+        let bit = slice(cx, x, i, 1, span)?;
+        level.push(resize_at(cx, bit, cw, false, span)?);
+    }
+    while level.len() > 1 {
+        let mut next = Vec::with_capacity(level.len().div_ceil(2));
+        for pair in level.chunks(2) {
+            next.push(match pair {
+                [a, b] => nary(cx, OpKind::Add, &[*a, *b], span)?,
+                [a] => *a,
+                _ => return Err(range_err(cx, span)),
+            });
+        }
+        level = next;
+    }
+    let sum = level.first().copied().ok_or_else(|| range_err(cx, span))?;
+    Ok((sum, cw))
+}
+
+// ----- the walk -----
+
+enum Plan {
+    /// The node needs no operand: its value is made.
+    Leaf(ValueId),
+    /// The operands to lower first, in order.
+    Kids(Vec<u32>),
+}
+
+/// Lowers expression `e` of the module of `cx`, reading variables through `rd`.
+///
+/// # Errors
+/// `RTL0201` for a z bit, `RTL0213` for an operand that must be constant, `RTL0223` for a form
+/// that is not a packed value, `RTL0224` for a constant exponent that is too large, `RTL0302`
+/// for a construct that is not supported, `RTL0303` when the table disagrees with a record, and
+/// the codes of the Word IR when an op does not fit.
+pub(crate) fn expr(cx: &mut Cx<'_>, rd: &mut dyn Reads, e: u32) -> R<ValueId> {
+    enum Step {
+        Enter(u32),
+        Exit(u32, usize),
+    }
+    let mut steps = vec![Step::Enter(e)];
+    let mut vals: Vec<ValueId> = Vec::new();
+    while let Some(step) = steps.pop() {
+        match step {
+            Step::Enter(i) => match plan(cx, rd, i)? {
+                Plan::Leaf(v) => vals.push(v),
+                Plan::Kids(kids) => {
+                    steps.push(Step::Exit(i, kids.len()));
+                    steps.extend(kids.into_iter().rev().map(Step::Enter));
+                }
+            },
+            Step::Exit(i, n) => {
+                let at = vals
+                    .len()
+                    .checked_sub(n)
+                    .ok_or_else(|| Diagnostic::error(INDEX_RANGE, "the operand stack is short"))?;
+                let args = vals.split_off(at);
+                vals.push(build(cx, i, &args)?);
+            }
+        }
+    }
+    vals.pop()
+        .ok_or_else(|| Diagnostic::error(INDEX_RANGE, "the expression gave no value"))
+}
+
+/// The error of a construct record that an `unsupported` expression points to.
+fn unsupported(cx: &Cx<'_>, use_: u32) -> Diagnostic {
+    match usize::try_from(use_)
+        .ok()
+        .and_then(|i| cx.ex.constructs.get(i))
+    {
+        Some(u) => needed_error(&u.context, &u.name, location(cx.ex, &u.span)),
+        None => Diagnostic::error(
+            INDEX_RANGE,
+            format!("construct record {use_} is not in the exchange"),
+        ),
+    }
+}
+
+#[allow(clippy::too_many_lines, reason = "one arm per kind of expression")]
+fn plan(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Plan> {
+    let e = node(cx, i)?;
+    Ok(match e {
+        Expr::Const {
+            value,
+            x,
+            z,
+            ty,
+            span,
+        } => {
+            let t = ty_info(cx, *ty, span)?;
+            Plan::Leaf(konst(cx, value, x, z, t.width, span)?)
+        }
+        Expr::Ref { var, ty, span } => {
+            let t = ty_info(cx, *ty, span)?;
+            Plan::Leaf(rd.read(cx, *var, 0, t.width, span)?)
+        }
+        Expr::Unary { a, .. } | Expr::Repl { a, .. } | Expr::Conv { a, .. } => Plan::Kids(vec![*a]),
+        Expr::Binary { op, a, b, span, .. } => bin_plan(cx, *op, *a, *b, span)?,
+        Expr::Cond { c, a, b, .. } => Plan::Kids(vec![*c, *a, *b]),
+        Expr::Inside { a, items, .. } => {
+            let mut kids = vec![*a];
+            for it in inside_items(cx, items)? {
+                match it {
+                    Item::Single(v) => kids.push(v),
+                    Item::Range(l, h) => kids.extend([l, h]),
+                    Item::Wild(_) | Item::Unknown => {}
+                }
+            }
+            Plan::Kids(kids)
+        }
+        Expr::Concat { items, .. } => Plan::Kids(items.clone()),
+        Expr::Index { .. } | Expr::Range { .. } | Expr::Part { .. } | Expr::Member { .. } => {
+            select_plan(cx, rd, i, e)?
+        }
+        Expr::Sys {
+            name, args, span, ..
+        } => match name.as_str() {
+            "$signed" | "$unsigned" | "$countones" | "$onehot" | "$onehot0" => {
+                if args.len() != 1 {
+                    return Err(err(
+                        cx,
+                        RTL0223,
+                        span,
+                        format!("`{name}` takes 1 argument, not {}", args.len()),
+                    ));
+                }
+                Plan::Kids(args.clone())
+            }
+            _ => return Err(needed_error("system", name, location(cx.ex, span))),
+        },
+        Expr::Field { span, .. } => {
+            return Err(err(
+                cx,
+                RTL0223,
+                span,
+                "a struct field is not a packed value here",
+            ));
+        }
+        Expr::Pattern { span, .. } => {
+            return Err(err(
+                cx,
+                RTL0223,
+                span,
+                "an assignment pattern is not a packed value here",
+            ));
+        }
+        Expr::Call { span, .. } => {
+            return Err(err(
+                cx,
+                RTL0223,
+                span,
+                "a subroutine call is not a value here",
+            ));
+        }
+        Expr::Assign { span, .. } => {
+            return Err(err(cx, RTL0223, span, "an assignment is not a value here"));
+        }
+        Expr::Unsupported { use_, .. } => return Err(unsupported(cx, *use_)),
+    })
+}
+
+fn select_plan(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32, e: &Expr) -> R<Plan> {
+    let span = span_of(e);
+    if let Some(w) = window(cx, i)? {
+        let t = ty_info(cx, expr_ty(e), span)?;
+        let lo = u32::try_from(w.lo).map_err(|_| range_err(cx, span))?;
+        let var_w = cx
+            .md
+            .vars
+            .get(w.var as usize)
+            .and_then(|v| ty_info(cx, v.ty, span).ok())
+            .map_or(0, |t| t.width);
+        if u64::from(lo) + u64::from(t.width) > u64::from(var_w) {
+            return Err(range_err(cx, span));
+        }
+        return Ok(Plan::Leaf(rd.read(cx, w.var, lo, t.width, span)?));
+    }
+    if let Expr::Member { base, .. } = e {
+        return Ok(Plan::Kids(vec![*base]));
+    }
+    let Some(s) = sel_of(cx, e)? else {
+        return Err(range_err(cx, span));
+    };
+    if !is_bits(cx, s.base) {
+        return Err(err(
+            cx,
+            RTL0223,
+            span,
+            "an element of an unpacked array is not a packed value here",
+        ));
+    }
+    Ok(Plan::Kids(match s.start {
+        Start::Dyn(x) => vec![s.base, x],
+        Start::Const(_) => vec![s.base],
+    }))
+}
+
+fn bin_plan(cx: &Cx<'_>, op: BinOp, a: u32, b: u32, span: &Span) -> R<Plan> {
+    Ok(match op {
+        BinOp::Ceq | BinOp::Cne => {
+            let name = if op == BinOp::Ceq { "===" } else { "!==" };
+            return Err(needed_error("expression", name, location(cx.ex, span)));
+        }
+        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+            if has_xz(cx, a)? || has_xz(cx, b)? {
+                // The result is x. It needs no value, so it is made when the node is built.
+                Plan::Kids(Vec::new())
+            } else {
+                Plan::Kids(vec![a, b])
+            }
+        }
+        BinOp::Weq | BinOp::Wne => {
+            if cval(cx, b)?.is_none() {
+                let tok = if op == BinOp::Weq { "==?" } else { "!=?" };
+                return Err(err(
+                    cx,
+                    RTL0213,
+                    span,
+                    format!("the right operand of `{tok}` must be a constant"),
+                ));
+            }
+            Plan::Kids(vec![a])
+        }
+        BinOp::Pow => match cval(cx, b)? {
+            Some(c) if c.has_xz() => Plan::Kids(Vec::new()),
+            Some(_) => Plan::Kids(vec![a]),
+            None => {
+                if ty_of(cx, b)?.signed {
+                    return Err(err(
+                        cx,
+                        RTL0213,
+                        span,
+                        "`**` with a computed exponent needs an unsigned exponent; this one is signed",
+                    ));
+                }
+                if !is_const_two(cx, a)? {
+                    return Err(err(
+                        cx,
+                        RTL0213,
+                        span,
+                        "`**` with a computed exponent needs the constant base 2; the base is not that constant",
+                    ));
+                }
+                Plan::Kids(vec![b])
+            }
+        },
+        _ => Plan::Kids(vec![a, b]),
+    })
+}
+
+#[allow(clippy::too_many_lines, reason = "one arm per kind of expression")]
+fn build(cx: &mut Cx<'_>, i: u32, args: &[ValueId]) -> R<ValueId> {
+    let e = node(cx, i)?;
+    let span = span_of(e);
+    match e {
+        Expr::Unary { op, .. } => {
+            let x = args[0];
+            match op {
+                UnaryOp::Plus => Ok(x),
+                UnaryOp::Neg => nary(cx, OpKind::Neg, &[x], span),
+                UnaryOp::Not => nary(cx, OpKind::Not, &[x], span),
+                UnaryOp::AndR => nary(cx, OpKind::AndR, &[x], span),
+                UnaryOp::OrR => nary(cx, OpKind::OrR, &[x], span),
+                UnaryOp::XorR => nary(cx, OpKind::XorR, &[x], span),
+                UnaryOp::NandR | UnaryOp::NorR | UnaryOp::XnorR => {
+                    let kind = match op {
+                        UnaryOp::NandR => OpKind::AndR,
+                        UnaryOp::NorR => OpKind::OrR,
+                        _ => OpKind::XorR,
+                    };
+                    let r = nary(cx, kind, &[x], span)?;
+                    nary(cx, OpKind::Not, &[r], span)
+                }
+                UnaryOp::Lnot => {
+                    let t = truth_at(cx, x, span)?;
+                    nary(cx, OpKind::Not, &[t], span)
+                }
+            }
+        }
+        Expr::Binary { op, a, b, ty, .. } => build_binary(cx, *op, *a, *b, *ty, span, args),
+        Expr::Cond { .. } => {
+            let sel = truth_at(cx, args[0], span)?;
+            mux(cx, sel, args[1], args[2], span)
+        }
+        Expr::Inside { a, items, ty, .. } => build_inside(cx, *a, items, *ty, span, args),
+        Expr::Concat { .. } => concat(cx, args, span),
+        Expr::Repl { count, .. } => {
+            if *count == 1 {
+                Ok(args[0])
+            } else {
+                emit(
+                    cx,
+                    OpSpec::Replicate {
+                        a: args[0],
+                        count: *count,
+                    },
+                    span,
+                )
+            }
+        }
+        Expr::Conv { kind, a, ty, .. } => {
+            let from = ty_of(cx, *a)?;
+            let to = ty_info(cx, *ty, span)?;
+            match kind {
+                ConvKind::Keep if width(cx, args[0]) == to.width => Ok(args[0]),
+                _ => resize_at(cx, args[0], to.width, from.signed, span),
+            }
+        }
+        Expr::Member { lo, width: w, .. } => slice(cx, args[0], *lo, *w, span),
+        Expr::Index { .. } | Expr::Range { .. } | Expr::Part { .. } => {
+            let Some(s) = sel_of(cx, e)? else {
+                return Err(range_err(cx, span));
+            };
+            build_select(cx, &s, args)
+        }
+        Expr::Sys {
+            name,
+            ty,
+            args: operands,
+            ..
+        } => {
+            let t = ty_info(cx, *ty, span)?;
+            let x = args[0];
+            match name.as_str() {
+                "$signed" | "$unsigned" => {
+                    let from = ty_of(cx, operands.first().copied().unwrap_or(0))?;
+                    resize_at(cx, x, t.width, from.signed, span)
+                }
+                "$countones" => {
+                    let (sum, _) = count_ones(cx, x, span)?;
+                    resize_at(cx, sum, t.width, false, span)
+                }
+                _ => {
+                    let (sum, cw) = count_ones(cx, x, span)?;
+                    let one = int_const(cx, cw, 1, span)?;
+                    let pred = if name == "$onehot" {
+                        Pred::Eq
+                    } else {
+                        Pred::Ule
+                    };
+                    let r = icmp(cx, pred, sum, one, span)?;
+                    resize_at(cx, r, t.width, false, span)
+                }
+            }
+        }
+        // `plan` refuses every other form.
+        _ => Err(err(
+            cx,
+            RTL0223,
+            span,
+            "this expression has no packed value here",
+        )),
+    }
+}
+
+#[allow(clippy::too_many_lines, reason = "one arm per operator")]
+fn build_binary(
+    cx: &mut Cx<'_>,
+    op: BinOp,
+    a: u32,
+    b: u32,
+    ty: u32,
+    span: &Span,
+    args: &[ValueId],
+) -> R<ValueId> {
+    let rt = ty_info(cx, ty, span)?;
+    match op {
+        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+            if args.is_empty() {
+                // An operand with x bits.
+                return unknown(cx, rt, rt.width, span);
+            }
+            let both = ty_of(cx, a)?.signed && ty_of(cx, b)?.signed;
+            let pred = match (op, both) {
+                (BinOp::Eq, _) => Pred::Eq,
+                (BinOp::Ne, _) => Pred::Ne,
+                (BinOp::Lt, true) => Pred::Slt,
+                (BinOp::Le, true) => Pred::Sle,
+                (BinOp::Gt, true) => Pred::Sgt,
+                (BinOp::Ge, true) => Pred::Sge,
+                (BinOp::Lt, false) => Pred::Ult,
+                (BinOp::Le, false) => Pred::Ule,
+                (BinOp::Gt, false) => Pred::Ugt,
+                _ => Pred::Uge,
+            };
+            icmp(cx, pred, args[0], args[1], span)
+        }
+        BinOp::Weq | BinOp::Wne => {
+            let Some(c) = cval(cx, b)? else {
+                return Err(err(
+                    cx,
+                    RTL0213,
+                    span,
+                    "the right operand must be a constant",
+                ));
+            };
+            let sa = ty_of(cx, a)?.signed;
+            wild_compare(cx, args[0], sa, &c, op == BinOp::Wne, span)
+        }
+        BinOp::Add => nary(cx, OpKind::Add, args, span),
+        BinOp::Sub => nary(cx, OpKind::Sub, args, span),
+        BinOp::Mul => nary(cx, OpKind::Mul, args, span),
+        BinOp::And => nary(cx, OpKind::And, args, span),
+        BinOp::Or => nary(cx, OpKind::Or, args, span),
+        BinOp::Xor => nary(cx, OpKind::Xor, args, span),
+        BinOp::Xnor => {
+            let x = nary(cx, OpKind::Xor, args, span)?;
+            nary(cx, OpKind::Not, &[x], span)
+        }
+        BinOp::Div | BinOp::Mod => {
+            let both = ty_of(cx, a)?.signed && ty_of(cx, b)?.signed;
+            let kind = match (op, both) {
+                (BinOp::Div, true) => OpKind::DivS,
+                (BinOp::Div, false) => OpKind::DivU,
+                (_, true) => OpKind::ModS,
+                (_, false) => OpKind::ModU,
+            };
+            let q = nary(cx, kind, args, span)?;
+            if rt.four {
+                // The op is x for a zero divisor.
+                return Ok(q);
+            }
+            let w = width(cx, args[1]);
+            let zero = int_const(cx, w, 0, span)?;
+            let is0 = icmp(cx, Pred::Eq, args[1], zero, span)?;
+            let zq = int_const(cx, width(cx, q), 0, span)?;
+            mux(cx, is0, zq, q, span)
+        }
+        BinOp::Pow => match cval(cx, b)? {
+            Some(c) if c.has_xz() => unknown(cx, rt, rt.width, span),
+            Some(c) => {
+                let t = Ty {
+                    signed: ty_of(cx, a)?.signed,
+                    ..rt
+                };
+                pow_const(cx, args[0], &c, t, span)
+            }
+            None => {
+                let one = int_const(cx, rt.width, 1, span)?;
+                shift(cx, OpKind::Shl, one, args[0], span)
+            }
+        },
+        BinOp::Land | BinOp::Lor | BinOp::Limp | BinOp::Leqv => {
+            let ta = truth_at(cx, args[0], span)?;
+            let tb = truth_at(cx, args[1], span)?;
+            match op {
+                BinOp::Land => nary(cx, OpKind::And, &[ta, tb], span),
+                BinOp::Lor => nary(cx, OpKind::Or, &[ta, tb], span),
+                BinOp::Limp => {
+                    let na = nary(cx, OpKind::Not, &[ta], span)?;
+                    nary(cx, OpKind::Or, &[na, tb], span)
+                }
+                _ => {
+                    let x = nary(cx, OpKind::Xor, &[ta, tb], span)?;
+                    nary(cx, OpKind::Not, &[x], span)
+                }
+            }
+        }
+        BinOp::Shl | BinOp::Ashl => shift(cx, OpKind::Shl, args[0], args[1], span),
+        BinOp::Shr => shift(cx, OpKind::ShrU, args[0], args[1], span),
+        BinOp::Ashr => {
+            let kind = if ty_of(cx, a)?.signed {
+                OpKind::ShrS
+            } else {
+                OpKind::ShrU
+            };
+            shift(cx, kind, args[0], args[1], span)
+        }
+        BinOp::Ceq | BinOp::Cne => Err(err(cx, RTL0223, span, "case equality has no packed value")),
+    }
+}
+
+fn build_inside(
+    cx: &mut Cx<'_>,
+    a: u32,
+    items: &[InsideItem],
+    ty: u32,
+    span: &Span,
+    args: &[ValueId],
+) -> R<ValueId> {
+    let rt = ty_info(cx, ty, span)?;
+    let ta = ty_of(cx, a)?;
+    let av = args[0];
+    let mut vals = args[1..].iter().copied();
+    let mut terms = Vec::new();
+    for item in inside_items(cx, items)? {
+        let term = match item {
+            Item::Wild(c) => wild_compare(cx, av, ta.signed, &c, false, span)?,
+            Item::Unknown => unknown(cx, rt, 1, span)?,
+            Item::Single(lo) => {
+                let v = vals.next().ok_or_else(|| range_err(cx, span))?;
+                let ti = ty_of(cx, lo)?;
+                let w = width(cx, av).max(width(cx, v));
+                let sgn = ta.signed && ti.signed;
+                let (x, y) = (
+                    resize_at(cx, av, w, sgn, span)?,
+                    resize_at(cx, v, w, sgn, span)?,
+                );
+                icmp(cx, Pred::Eq, x, y, span)?
+            }
+            Item::Range(lo, hi) => {
+                let (l, h) = (
+                    vals.next().ok_or_else(|| range_err(cx, span))?,
+                    vals.next().ok_or_else(|| range_err(cx, span))?,
+                );
+                let (tl, th) = (ty_of(cx, lo)?, ty_of(cx, hi)?);
+                let w = width(cx, av).max(width(cx, l)).max(width(cx, h));
+                let sgn = ta.signed && tl.signed && th.signed;
+                let x = resize_at(cx, av, w, sgn, span)?;
+                let (l, h) = (
+                    resize_at(cx, l, w, sgn, span)?,
+                    resize_at(cx, h, w, sgn, span)?,
+                );
+                let (ge, le) = if sgn {
+                    (Pred::Sge, Pred::Sle)
+                } else {
+                    (Pred::Uge, Pred::Ule)
+                };
+                let c1 = icmp(cx, ge, x, l, span)?;
+                let c2 = icmp(cx, le, x, h, span)?;
+                nary(cx, OpKind::And, &[c1, c2], span)?
+            }
+        };
+        terms.push(term);
+    }
+    let r = match terms.as_slice() {
+        [] => int_const(cx, 1, 0, span)?,
+        [one] => *one,
+        _ => nary(cx, OpKind::Or, &terms, span)?,
+    };
+    resize_at(cx, r, rt.width, false, span)
+}
+
+#[cfg(test)]
+mod tests;

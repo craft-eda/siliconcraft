@@ -1,0 +1,355 @@
+//! Test support: a harness that lowers the continuous assignments of one module to output
+//! ports, and an interpreter of the Word IR that it builds.
+//!
+//! The harness gives every variable that no assignment drives an input port, and every
+//! assignment `lhs = rhs` with a plain variable as `lhs` an output port named like it. The
+//! module builder replaces it.
+
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::many_single_char_names,
+    clippy::too_many_lines,
+    clippy::type_complexity,
+    reason = "test arithmetic on small widths, with operands a, b and c"
+)]
+
+use std::collections::BTreeMap;
+
+use sc_api::diag::Diagnostic;
+use sc_db::Design;
+use sc_word::{OpKind, Pred, StrId, ValueId, VerifyOptions, WModuleId, WordIr};
+
+use super::{Cx, LowerOptions, Reads, expr::expr, lower};
+use crate::codes::RTL0223;
+use crate::exchange::model::{Exchange, Expr, Span, Type};
+use crate::fold::Fold;
+
+pub(crate) const OPTS: LowerOptions = LowerOptions {
+    array_warn_bits: 4096,
+    unroll_limit: 65536,
+};
+
+/// One read of a variable that the lowering made.
+pub(crate) type ReadLog = Vec<(u32, u32, u32)>;
+
+/// A lowered module.
+pub(crate) struct Built {
+    pub ir: WordIr,
+    pub m: WModuleId,
+    /// The reads the expressions made through `Reads`: variable, low bit and width.
+    pub reads: ReadLog,
+}
+
+impl Built {
+    /// The canonical text of the Word IR.
+    pub fn text(&self) -> String {
+        sc_word::print(&self.ir, &Design::new())
+    }
+
+    /// The ops of a kind, in ID order.
+    pub fn ops(&self, kind: OpKind) -> Vec<sc_word::OpId> {
+        self.ir
+            .ops_of(self.m)
+            .into_iter()
+            .filter(|o| self.ir.op_kind(*o) == kind)
+            .collect()
+    }
+
+    pub fn count(&self, kind: OpKind) -> usize {
+        self.ops(kind).len()
+    }
+}
+
+struct Inputs {
+    values: BTreeMap<u32, ValueId>,
+    log: ReadLog,
+}
+
+impl Reads for Inputs {
+    fn read(
+        &mut self,
+        cx: &mut Cx<'_>,
+        var: u32,
+        lo: u32,
+        width: u32,
+        span: &Span,
+    ) -> Result<ValueId, Diagnostic> {
+        self.log.push((var, lo, width));
+        let v = *self.values.get(&var).ok_or_else(|| {
+            Diagnostic::error(
+                RTL0223,
+                format!("variable {var} is not an input of the harness"),
+            )
+        })?;
+        if lo == 0 && cx.ir.value_width(v) == width {
+            return Ok(v);
+        }
+        let file = super::file_path(cx.ex, span);
+        let op = cx.ir.add_op(
+            cx.m,
+            sc_word::OpSpec::Slice {
+                a: v,
+                low: lo,
+                width,
+            },
+            None,
+            Some(sc_word::SrcSpan {
+                file,
+                start: span.start,
+                end: span.end,
+            }),
+        )?;
+        Ok(ValueId::new(cx.ir.op_results(op).start))
+    }
+}
+
+/// Lowers the assignments of module `midx`, after classifying the constructs.
+pub(crate) fn build(ex: &Exchange, midx: usize) -> Result<Built, Vec<Diagnostic>> {
+    lower(ex, &OPTS)?;
+    let md = &ex.modules[midx];
+    let mut ir = WordIr::new();
+    let m = ir.add_module(&md.def).map_err(|d| vec![d])?;
+    let driven: Vec<u32> = md
+        .assigns
+        .iter()
+        .filter_map(|a| match md.exprs.get(a.lhs as usize) {
+            Some(Expr::Ref { var, .. }) => Some(*var),
+            _ => None,
+        })
+        .collect();
+    let mut inputs = Inputs {
+        values: BTreeMap::new(),
+        log: Vec::new(),
+    };
+    for (i, v) in md.vars.iter().enumerate() {
+        let i = u32::try_from(i).unwrap();
+        let Some(Type::Bits { width, .. }) = ex.types.get(v.ty as usize) else {
+            continue;
+        };
+        if driven.contains(&i) {
+            continue;
+        }
+        let op = ir
+            .add_op(
+                m,
+                sc_word::OpSpec::Input {
+                    name: &v.name,
+                    width: *width,
+                },
+                None,
+                None,
+            )
+            .map_err(|d| vec![d])?;
+        inputs
+            .values
+            .insert(i, ValueId::new(ir.op_results(op).start));
+    }
+    let mut fold = Fold::default();
+    let mut diags = Vec::new();
+    for a in &md.assigns {
+        let Some(Expr::Ref { var, .. }) = md.exprs.get(a.lhs as usize) else {
+            return Err(vec![Diagnostic::error(
+                RTL0223,
+                "the harness needs a variable target",
+            )]);
+        };
+        let mut cx = Cx {
+            ex,
+            md,
+            ir: &mut ir,
+            m,
+            fold: &mut fold,
+            diags: &mut diags,
+            opts: &OPTS,
+        };
+        let v = expr(&mut cx, &mut inputs, a.rhs).map_err(|d| vec![d])?;
+        ir.add_op(
+            m,
+            sc_word::OpSpec::Output {
+                name: &md.vars[*var as usize].name,
+                value: v,
+            },
+            None,
+            None,
+        )
+        .map_err(|d| vec![d])?;
+    }
+    let design = Design::new();
+    let report = sc_word::verify(&ir, &design.dp_regions, &VerifyOptions::structural(0));
+    assert!(
+        report.is_ok(),
+        "the lowered IR does not verify: {:?}",
+        report.diags
+    );
+    Ok(Built {
+        ir,
+        m,
+        reads: inputs.log,
+    })
+}
+
+/// What a `dontcare` evaluates to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Dc {
+    Zero,
+    Ones,
+}
+
+fn mask(w: u32) -> u128 {
+    if w >= 128 {
+        u128::MAX
+    } else {
+        (1u128 << w) - 1
+    }
+}
+
+fn sx(v: u128, w: u32) -> i128 {
+    if w < 128 && v >> (w - 1) & 1 == 1 {
+        (v | !mask(w)) as i128
+    } else {
+        v as i128
+    }
+}
+
+/// Evaluates the module on inputs given by name and returns the outputs by name.
+pub(crate) fn eval(b: &Built, ins: &[(&str, u128)], dc: Dc) -> BTreeMap<String, u128> {
+    let ir = &b.ir;
+    let mut val = vec![0u128; ir.value_count() as usize];
+    let mut out = BTreeMap::new();
+    for op in ir.ops_of(b.m) {
+        let args: Vec<ValueId> = ir.op_args(op);
+        let a = |i: usize| val[args[i].raw() as usize];
+        let wa = |i: usize| ir.value_width(args[i]);
+        let rs = ir.op_results(op);
+        let w = if rs.is_empty() {
+            0
+        } else {
+            ir.value_width(ValueId::new(rs.start))
+        };
+        assert!(w <= 128, "the interpreter holds 128 bits");
+        let attr = ir.op_attr(op);
+        let m = mask(w);
+        let r: Option<u128> = match ir.op_kind(op) {
+            OpKind::Input => {
+                let name = ir.str(StrId::new(attr[0]));
+                let v = ins
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .unwrap_or_else(|| panic!("no value for input {name}"));
+                Some(v.1 & m)
+            }
+            OpKind::Output => {
+                out.insert(ir.str(StrId::new(attr[0])).to_owned(), a(0));
+                None
+            }
+            OpKind::Const => {
+                let bits = ir.const_bits(op);
+                let mut v = 0u128;
+                for (i, wd) in bits.words().iter().enumerate() {
+                    v |= u128::from(*wd) << (32 * i);
+                }
+                Some(v)
+            }
+            OpKind::DontCare => Some(if dc == Dc::Ones { m } else { 0 }),
+            OpKind::Add => Some(
+                args.iter()
+                    .fold(0u128, |s, v| s.wrapping_add(val[v.raw() as usize]))
+                    & m,
+            ),
+            OpKind::Sub => Some(a(0).wrapping_sub(a(1)) & m),
+            OpKind::Mul => Some(a(0).wrapping_mul(a(1)) & m),
+            OpKind::DivU | OpKind::ModU => Some(if a(1) == 0 {
+                if dc == Dc::Ones { m } else { 0 }
+            } else if ir.op_kind(op) == OpKind::DivU {
+                a(0) / a(1)
+            } else {
+                a(0) % a(1)
+            }),
+            OpKind::DivS | OpKind::ModS => Some(if a(1) == 0 {
+                if dc == Dc::Ones { m } else { 0 }
+            } else {
+                let (x, y) = (sx(a(0), w), sx(a(1), w));
+                let r = if ir.op_kind(op) == OpKind::DivS {
+                    x.wrapping_div(y)
+                } else {
+                    x.wrapping_rem(y)
+                };
+                (r as u128) & m
+            }),
+            OpKind::Neg => Some(a(0).wrapping_neg() & m),
+            OpKind::And => Some(args.iter().fold(m, |s, v| s & val[v.raw() as usize])),
+            OpKind::Or => Some(args.iter().fold(0, |s, v| s | val[v.raw() as usize])),
+            OpKind::Xor => Some(args.iter().fold(0, |s, v| s ^ val[v.raw() as usize])),
+            OpKind::Not => Some(!a(0) & m),
+            OpKind::AndR => Some(u128::from(a(0) == mask(wa(0)))),
+            OpKind::OrR => Some(u128::from(a(0) != 0)),
+            OpKind::XorR => Some(u128::from(a(0).count_ones() % 2 == 1)),
+            OpKind::Icmp => {
+                let (x, y, ww) = (a(0), a(1), wa(0));
+                let (sxv, syv) = (sx(x, ww), sx(y, ww));
+                let p = Pred::from_code(attr[0]).unwrap();
+                Some(u128::from(match p {
+                    Pred::Eq => x == y,
+                    Pred::Ne => x != y,
+                    Pred::Ult => x < y,
+                    Pred::Ule => x <= y,
+                    Pred::Ugt => x > y,
+                    Pred::Uge => x >= y,
+                    Pred::Slt => sxv < syv,
+                    Pred::Sle => sxv <= syv,
+                    Pred::Sgt => sxv > syv,
+                    Pred::Sge => sxv >= syv,
+                }))
+            }
+            OpKind::Shl => Some(if a(1) >= u128::from(w) {
+                0
+            } else {
+                (a(0) << a(1)) & m
+            }),
+            OpKind::ShrU => Some(if a(1) >= u128::from(w) {
+                0
+            } else {
+                a(0) >> a(1)
+            }),
+            OpKind::ShrS => {
+                let s = sx(a(0), w);
+                let sh = if a(1) >= u128::from(w) {
+                    w.min(127)
+                } else {
+                    a(1) as u32
+                };
+                Some(((s >> sh) as u128) & m)
+            }
+            OpKind::Slice => Some((a(0) >> attr[0]) & m),
+            OpKind::Concat => {
+                let mut v = 0u128;
+                for (i, x) in args.iter().enumerate() {
+                    v = (v << wa(i)) | val[x.raw() as usize];
+                }
+                Some(v)
+            }
+            OpKind::Replicate => {
+                let mut v = 0u128;
+                for _ in 0..attr[0] {
+                    v = (v << wa(0)) | a(0);
+                }
+                Some(v)
+            }
+            OpKind::Zext => Some(a(0)),
+            OpKind::Sext => Some((sx(a(0), wa(0)) as u128) & m),
+            OpKind::Mux => Some(if a(0) == 1 { a(1) } else { a(2) }),
+            k => panic!("the interpreter does not know {}", k.name()),
+        };
+        if let Some(r) = r {
+            val[rs.start as usize] = r;
+        }
+    }
+    out
+}
+
+/// Sign-extends a value of width `w` to an `i128`.
+pub(crate) fn signed(v: u128, w: u32) -> i128 {
+    sx(v, w)
+}

@@ -7,6 +7,8 @@
 //! - Exchange: [`exchange`] is the versioned canonical JSON that the slang worker writes,
 //!   and the request bundle that it reads. [`slang::SlangExchange`] runs it through
 //!   `sc-worker`.
+//! - Lowering: [`lower`] turns the expressions and constants of the exchange into Word IR
+//!   values; the module builder follows the same path.
 
 pub mod codes;
 pub mod constructs;
@@ -15,6 +17,7 @@ pub(crate) mod fold;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub mod fuzz;
+pub mod lower;
 pub mod slang;
 
 pub use codes::CODES;

@@ -11,11 +11,12 @@ struct Entry {
     construct: &'static Construct,
     first: Location,
     count: u64,
+    /// True when one use needs the value of the construct, so an ignored row is an error.
+    forced: bool,
 }
 
 /// Counts the uses of constructs that are ignored or not supported.
 #[derive(Default)]
-#[cfg_attr(not(test), allow(dead_code, reason = "called by the lowering"))]
 pub(crate) struct Fold {
     entries: BTreeMap<(&'static str, &'static str), Entry>,
 }
@@ -28,10 +29,19 @@ fn order(loc: &Location) -> (u8, &str, u32, u32) {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "called by the lowering"))]
 impl Fold {
     /// Records one use of `c` at `loc`. A supported row is not recorded.
     pub(crate) fn use_construct(&mut self, c: &'static Construct, loc: Location) {
+        self.record(c, loc, false);
+    }
+
+    /// Records one use of `c` at `loc` where its value is needed. A value cannot be dropped,
+    /// so the use is an error whatever the row says. A supported row is not recorded.
+    pub(crate) fn use_forced(&mut self, c: &'static Construct, loc: Location) {
+        self.record(c, loc, true);
+    }
+
+    fn record(&mut self, c: &'static Construct, loc: Location, forced: bool) {
         if c.support == Support::Supported {
             return;
         }
@@ -39,6 +49,7 @@ impl Fold {
             .entry((c.context, c.name))
             .and_modify(|e| {
                 e.count += 1;
+                e.forced |= forced;
                 if order(&loc) < order(&e.first) {
                     e.first = loc.clone();
                 }
@@ -47,11 +58,13 @@ impl Fold {
                 construct: c,
                 first: loc,
                 count: 1,
+                forced,
             });
     }
 
     /// One diagnostic per (context, name), sorted by first location: a note (`RTL0301`) for
-    /// an ignored construct, an error (`RTL0302`) for one that is not supported. The payload
+    /// an ignored construct, an error (`RTL0302`) for one that is not supported or whose value
+    /// is needed. The payload
     /// is `{"count", "context", "construct", "note"}`.
     pub(crate) fn finish(self) -> Vec<Diagnostic> {
         let mut rows: Vec<Entry> = self.entries.into_values().collect();
@@ -59,7 +72,18 @@ impl Fold {
         rows.into_iter()
             .map(|e| {
                 let c = e.construct;
-                let d = if c.support == Support::Error {
+                let d = if c.support == Support::Ignored && e.forced {
+                    Diagnostic::error(
+                        RTL0302,
+                        format!(
+                            "`{}` in `{}` is not supported where its value is needed ({}): {}",
+                            c.name,
+                            c.context,
+                            times(e.count),
+                            c.note
+                        ),
+                    )
+                } else if c.support == Support::Error {
                     Diagnostic::error(
                         RTL0302,
                         format!(
@@ -140,5 +164,26 @@ mod tests {
         assert_eq!(d[1].payload["context"], "procedure");
         assert_eq!(d[1].payload["construct"], "initial");
         assert_eq!(d[1].payload["note"], ignored.note);
+    }
+
+    #[test]
+    fn forced_use_of_an_ignored_row_is_an_error() {
+        let ignored = crate::lookup("system", "$display").unwrap();
+        assert_eq!(ignored.support, sc_api::coverage::Support::Ignored);
+        let mut f = Fold::default();
+        f.use_construct(ignored, at(30));
+        f.use_forced(ignored, at(20));
+        let d = f.finish();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].code, RTL0302);
+        assert_eq!(d[0].severity, Severity::Error);
+        assert_eq!(
+            d[0].message,
+            format!(
+                "`$display` in `system` is not supported where its value is needed (2 times): {}",
+                ignored.note
+            )
+        );
+        assert_eq!(d[0].locations, vec![at(20)]);
     }
 }

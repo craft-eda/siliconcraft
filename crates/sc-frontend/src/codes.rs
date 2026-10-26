@@ -45,6 +45,14 @@ pub const INDEX_SELECT: Code = Code::new("RTL0120");
 pub const LOCAL_INIT: Code = Code::new("RTL0121");
 /// The slang worker failed.
 pub const SLANG_FAILED: Code = Code::new("RTL0110");
+/// A z value outside a tri-state driver.
+pub const RTL0201: Code = Code::new("RTL0201");
+/// An operand must be constant here.
+pub const RTL0213: Code = Code::new("RTL0213");
+/// An expression is not a packed value that the expression lowering accepts.
+pub const RTL0223: Code = Code::new("RTL0223");
+/// A constant exponent is too large to lower.
+pub const RTL0224: Code = Code::new("RTL0224");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::new("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -225,6 +233,26 @@ pub const CODES: &[CodeInfo] = &[
                       the standard error text. Severity: error.",
     },
     CodeInfo {
+        code: RTL0201,
+        summary: "z value outside a tri-state driver",
+        explanation: "A constant has z bits, and it is not the z arm of a conditional that drives a tri-state output. The Word IR has no high-impedance value except in `word.tristate`, so a z bit anywhere else cannot be lowered. The message names the mask of the z bits. Write the tri-state driver as `assign y = en ? data : 'z;`, or remove the z bits. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0213,
+        summary: "operand must be constant here",
+        explanation: "An operator needs a constant operand where the RTL gives a computed one: the right side of `==?` and `!=?`, and the exponent of `**` unless the base is the constant 2 and the exponent is unsigned. The message names the operator and what is missing. Rewrite the expression so that the operand is a constant, or shift by the exponent. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0223,
+        summary: "expression is not a packed value",
+        explanation: "The expression lowering got a form that has no packed value in this place: an assignment, a subroutine call, an assignment pattern, a struct field or an unpacked array element, or a system function with the wrong number of arguments. The message names the form. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0224,
+        summary: "constant exponent too large",
+        explanation: "The exponent of `**` is a constant that needs more than 64 bits, so the repeated multiplication that lowers it would not end. The message gives the width of the exponent. Use a smaller exponent. Severity: error.",
+    },
+    CodeInfo {
         code: RTL0301,
         summary: "construct ignored",
         explanation: "The RTL uses a construct that has no effect on the synthesised logic, such as an `initial` block, a delay or a display task. The construct is skipped. There is one note per construct and context, with the number of uses and the first location. Severity: note.",
@@ -308,6 +336,10 @@ mod tests {
             (INDEX_SELECT, "error"),
             (LOCAL_INIT, "error"),
             (SLANG_FAILED, "error"),
+            (RTL0201, "error"),
+            (RTL0213, "error"),
+            (RTL0223, "error"),
+            (RTL0224, "error"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),

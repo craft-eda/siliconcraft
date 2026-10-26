@@ -1112,6 +1112,7 @@ version = "0.0.0"
 dependencies = [
  "proptest",
  "sc-api",
+ "sc-db",
  "sc-word",
  "sc-worker",
  "schemars",

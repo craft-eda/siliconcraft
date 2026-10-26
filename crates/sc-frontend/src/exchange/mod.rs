@@ -93,6 +93,24 @@ pub mod build {
             u32::try_from(i).unwrap_or_else(|_| panic!("too many types"))
         }
 
+        /// Adds a source file and returns its index.
+        pub fn file(&mut self, path: &str) -> u32 {
+            self.ex.files.push(SrcFile {
+                path: path.to_owned(),
+            });
+            idx(self.ex.files.len() - 1)
+        }
+
+        /// Adds a construct record and returns its index.
+        pub fn construct(&mut self, context: &str, name: &str, span: Span) -> u32 {
+            self.ex.constructs.push(super::model::ConstructUse {
+                context: context.to_owned(),
+                name: name.to_owned(),
+                span,
+            });
+            idx(self.ex.constructs.len() - 1)
+        }
+
         /// Starts a module named `def`; [`ModBuilder::done`] adds it.
         pub fn module(&mut self, def: &str) -> ModBuilder<'_> {
             ModBuilder {
@@ -151,6 +169,16 @@ pub mod build {
         fn push_stmt(&mut self, s: Stmt) -> u32 {
             self.m.stmts.push(s);
             idx(self.m.stmts.len() - 1)
+        }
+
+        /// The index of the packed type with these properties; it is added once.
+        pub fn bits(&mut self, width: u32, signed: bool, four_state: bool) -> u32 {
+            self.ex.bits(width, signed, four_state)
+        }
+
+        /// Adds any expression and returns its index.
+        pub fn expr(&mut self, e: Expr) -> u32 {
+            self.push_expr(e)
         }
 
         /// The type of expression `e`.
