@@ -2,6 +2,21 @@
 
 use sc_api::diag::{Code, CodeInfo};
 
+/// Bookshelf syntax error.
+pub const BKS0001: Code = Code::new("BKS0001");
+/// A Bookshelf construct the reader rejects (error).
+pub const BKS0002: Code = Code::new("BKS0002");
+/// A Bookshelf construct the reader ignores (note, folded per construct).
+pub const BKS0003: Code = Code::new("BKS0003");
+/// A Bookshelf keyword that is not in the Limbo grammar (warning, folded per keyword).
+pub const BKS0004: Code = Code::new("BKS0004");
+/// A Bookshelf value of the wrong type or range.
+pub const BKS0005: Code = Code::new("BKS0005");
+/// A declared Bookshelf count that differs from what the file lists (warning).
+pub const BKS0006: Code = Code::new("BKS0006");
+/// A Bookshelf file kind given twice in the `.aux` file.
+pub const BKS0007: Code = Code::new("BKS0007");
+
 /// The input is longer than `u32::MAX` bytes, so spans cannot address it.
 pub const IO0001: Code = Code::new("IO0001");
 /// A file could not be read or written.
@@ -38,6 +53,37 @@ pub const LIB0007: Code = Code::new("LIB0007");
 pub const LIB0008: Code = Code::new("LIB0008");
 /// A Liberty table whose `values` count is not the product of its local index lengths.
 pub const LIB0009: Code = Code::new("LIB0009");
+
+/// SDC syntax error: an unclosed brace, quote or bracket.
+pub const SDC0001: Code = Code::new("SDC0001");
+/// An SDC command or option the reader does not support (error).
+pub const SDC0002: Code = Code::new("SDC0002");
+/// An SDC command or option the reader ignores (note, folded per construct).
+pub const SDC0003: Code = Code::new("SDC0003");
+/// An SDC command that is not known (error).
+pub const SDC0004: Code = Code::new("SDC0004");
+/// An SDC value of the wrong type or range.
+pub const SDC0005: Code = Code::new("SDC0005");
+/// An unknown option of a known command (error).
+pub const SDC0006: Code = Code::new("SDC0006");
+/// A variable that is not defined.
+pub const SDC0007: Code = Code::new("SDC0007");
+/// An `expr` that is not numeric, divides by zero or is not finite.
+pub const SDC0008: Code = Code::new("SDC0008");
+/// SDC nesting, list or expansion limit exceeded.
+pub const SDC0009: Code = Code::new("SDC0009");
+/// A required SDC argument or option is missing.
+pub const SDC0010: Code = Code::new("SDC0010");
+/// Two SDC options that exclude each other.
+pub const SDC0011: Code = Code::new("SDC0011");
+/// An unknown `sdc_version` (warning).
+pub const SDC0012: Code = Code::new("SDC0012");
+/// A bracket command that is not an object query or `expr`.
+pub const SDC0013: Code = Code::new("SDC0013");
+/// An extra or unexpected SDC argument.
+pub const SDC0014: Code = Code::new("SDC0014");
+/// A command the reader skips although skipping it can make timing optimistic (warning).
+pub const SDC0015: Code = Code::new("SDC0015");
 
 /// Verilog syntax error.
 pub const VLG0001: Code = Code::new("VLG0001");
@@ -94,6 +140,7 @@ pub const VLG0119: Code = Code::new("VLG0119");
 pub const VLG0120: Code = Code::new("VLG0120");
 /// An internal error of the Verilog loader (a bug).
 pub const VLG0121: Code = Code::new("VLG0121");
+
 /// A design with no top module, which the Verilog writer needs.
 pub const VLG0201: Code = Code::new("VLG0201");
 /// A name that cannot be written as a Verilog identifier.
@@ -110,39 +157,60 @@ pub const VLG0206: Code = Code::new("VLG0206");
 pub const VLG0207: Code = Code::new("VLG0207");
 /// A connection to a net that is not a live net of the module.
 pub const VLG0208: Code = Code::new("VLG0208");
-/// SDC syntax error: an unclosed brace, quote or bracket.
-pub const SDC0001: Code = Code::new("SDC0001");
-/// An SDC command or option the reader does not support (error).
-pub const SDC0002: Code = Code::new("SDC0002");
-/// An SDC command or option the reader ignores (note, folded per construct).
-pub const SDC0003: Code = Code::new("SDC0003");
-/// An SDC command that is not known (error).
-pub const SDC0004: Code = Code::new("SDC0004");
-/// An SDC value of the wrong type or range.
-pub const SDC0005: Code = Code::new("SDC0005");
-/// An unknown option of a known command (error).
-pub const SDC0006: Code = Code::new("SDC0006");
-/// A variable that is not defined.
-pub const SDC0007: Code = Code::new("SDC0007");
-/// An `expr` that is not numeric, divides by zero or is not finite.
-pub const SDC0008: Code = Code::new("SDC0008");
-/// SDC nesting, list or expansion limit exceeded.
-pub const SDC0009: Code = Code::new("SDC0009");
-/// A required SDC argument or option is missing.
-pub const SDC0010: Code = Code::new("SDC0010");
-/// Two SDC options that exclude each other.
-pub const SDC0011: Code = Code::new("SDC0011");
-/// An unknown `sdc_version` (warning).
-pub const SDC0012: Code = Code::new("SDC0012");
-/// A bracket command that is not an object query or `expr`.
-pub const SDC0013: Code = Code::new("SDC0013");
-/// An extra or unexpected SDC argument.
-pub const SDC0014: Code = Code::new("SDC0014");
-/// A command the reader skips although skipping it can make timing optimistic (warning).
-pub const SDC0015: Code = Code::new("SDC0015");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: BKS0001,
+        summary: "Bookshelf syntax error",
+        explanation: "A Bookshelf file breaks the line syntax: a missing or wrong header, a \
+                      line with too few or too many fields, a missing `:`, a `CoreRow` that \
+                      is not closed, or a byte that is not text. The location is the byte \
+                      range of the problem. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0002,
+        summary: "Bookshelf construct not supported",
+        explanation: "The Bookshelf input uses a construct that the reader cannot represent \
+                      without losing meaning: a `.shapes` file, a `Vertical` row or a net \
+                      without a name. The message names the construct. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0003,
+        summary: "Bookshelf construct ignored",
+        explanation: "The Bookshelf input uses a construct that the reader skips because the \
+                      design does not store it, such as net weights or the routing grid. The \
+                      note says what is lost. One note per construct and file kind, with a \
+                      count. Severity: note. The reader coverage page lists every construct.",
+    },
+    CodeInfo {
+        code: BKS0004,
+        summary: "unknown Bookshelf keyword",
+        explanation: "The Bookshelf input has a keyword that is not in the Limbo grammar \
+                      inventory. The reader skips it. One warning per keyword and file kind, \
+                      with a count. Severity: warning. Check the spelling.",
+    },
+    CodeInfo {
+        code: BKS0005,
+        summary: "Bookshelf value of the wrong type or range",
+        explanation: "A Bookshelf value is not a finite number where a number is required, a \
+                      count or size is negative or not an integer, or a pin direction or \
+                      orientation is not one the format knows. The message names the field. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0006,
+        summary: "declared Bookshelf count differs",
+        explanation: "A count in the file (`NumNodes`, `NumTerminals`, `NumNets`, `NumPins`, \
+                      `NumRows` or a `NetDegree`) differs from the number of items the file \
+                      lists. The reader keeps what it read. Severity: warning.",
+    },
+    CodeInfo {
+        code: BKS0007,
+        summary: "Bookshelf file kind given twice",
+        explanation: "The `.aux` file lists two files of the same kind, such as two `.nodes` \
+                      files. Severity: error. Keep one.",
+    },
     CodeInfo {
         code: IO0001,
         summary: "input longer than u32::MAX bytes",
@@ -262,6 +330,131 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The number of `values` in a table is not the product of its own index \
                       lengths. Severity: error. A table with indexes from its template is \
                       checked later, by the lib build.",
+    },
+    CodeInfo {
+        code: SDC0001,
+        summary: "SDC syntax error",
+        explanation: "The SDC text breaks the syntax: an unclosed brace, quote or bracket, \
+                      text after a closing brace or quote, a file that is not valid UTF-8, or a \
+                      backslash escape the reader does not support: `\\a`, `\\b`, `\\f`, `\\v`, \
+                      `\\x`, `\\u`, `\\U` and octal escapes, which Tcl turns into other \
+                      characters. The location is the byte range of the problem. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: SDC0002,
+        summary: "SDC command or option not supported",
+        explanation: "The SDC file uses a command or option that the reader knows and does \
+                      not support, such as an object query used as a command, or an option \
+                      whose result would make timing optimistic, or a variable with a namespace \
+                      (`$::x`, `$ns::x`, #141). The message names it and the tracked issue \
+                      where there is one. Severity: error.",
+    },
+    CodeInfo {
+        code: SDC0003,
+        summary: "SDC command or option ignored",
+        explanation: "The SDC file uses a command or option the reader accepts and skips \
+                      because it cannot make timing results optimistic: it does not change timing \
+                      (`-quiet`, `-comment`), or its gap only makes results pessimistic or \
+                      leaves a check undone. The note says which. A skipped command that can \
+                      make results optimistic is `SDC0015`. One note per command or option, at \
+                      its first use, with the number of uses in the message and in the payload \
+                      `count`. Severity: note.",
+    },
+    CodeInfo {
+        code: SDC0004,
+        summary: "unknown SDC command",
+        explanation: "The SDC file uses a command the reader does not know. An unknown \
+                      command could change timing, so it is an error. Check the spelling. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: SDC0005,
+        summary: "SDC value of the wrong type or range",
+        explanation: "A value is not what the command or option needs: an object query where \
+                      text fits, a query used as a pattern, a query that is not `get_clocks` \
+                      or that carries flags where clock names are needed, a name that is not \
+                      text, or a number outside what the option takes (finite, sign, \
+                      bounds, whole number, a list of the wrong shape or a unit that is not \
+                      known). The message names the argument. Severity: error.",
+    },
+    CodeInfo {
+        code: SDC0006,
+        summary: "unknown option of a known command",
+        explanation: "A command the reader knows has an option that it does not list, such as \
+                      an unknown option of `create_clock`, or an option of an object query \
+                      such as `get_ports` that filters or prints. Queries are kept as data \
+                      and never run. Severity: error.",
+    },
+    CodeInfo {
+        code: SDC0007,
+        summary: "SDC variable not defined",
+        explanation: "A `$name` or `${name}` names a variable that no earlier `set` defined. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: SDC0008,
+        summary: "SDC expression is not a finite number",
+        explanation: "An `expr` has an operand that is not a number, divides by zero, \
+                      divides two integers and the quotient is not whole (Tcl truncates; write \
+                      `10.0/4`), or gives a result that is not finite, such as `1e999`. Only numbers, \
+                      `$name` numbers, unary and binary `+ - * /` and parentheses are \
+                      accepted. Severity: error.",
+    },
+    CodeInfo {
+        code: SDC0009,
+        summary: "SDC limit exceeded",
+        explanation: "Brackets, braces or parentheses are nested deeper than the limit of \
+                      64, a list has more than 1048576 elements, or a file copies \
+                      more than 64 MiB out of variables in total. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: SDC0010,
+        summary: "SDC required argument or option missing",
+        explanation: "A command or option is missing something it requires, such as the \
+                      pattern of `get_ports`, the value of `-clock`, a clock name list that \
+                      is empty, the value of `set`, `-name` with `-add`, or the clock of an \
+                      I/O delay. The message names it. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: SDC0011,
+        summary: "SDC options exclude each other",
+        explanation: "Two options of one command, or an option and an argument, cannot be \
+                      used together, such as `-cells` and `-data_pins` on `all_registers`. The \
+                      message names both. Severity: error.",
+    },
+    CodeInfo {
+        code: SDC0012,
+        summary: "unknown SDC version",
+        explanation: "`set sdc_version` names a version outside 1.1 to 2.1. The reader goes \
+                      on as if the version were 2.1. Severity: warning.",
+    },
+    CodeInfo {
+        code: SDC0013,
+        summary: "bracket command not allowed in SDC",
+        explanation: "A bracket holds something other than one object query (`get_ports`, \
+                      `get_pins`, `get_cells`, `get_nets`, `get_clocks`, `all_inputs`, \
+                      `all_outputs`, `all_registers`) or `expr`. Tcl commands such as `foreach`, \
+                      `lindex` or `proc` are not supported. An empty bracket, or a bracket \
+                      with more than one command, is an error too. Severity: error.",
+    },
+    CodeInfo {
+        code: SDC0014,
+        summary: "SDC unexpected argument",
+        explanation: "A command or option has an argument it does not take, such as a pattern \
+                      for `all_inputs` or a third word for `set`, or an option that is given twice. The \
+                      message names it. Severity: error.",
+    },
+    CodeInfo {
+        code: SDC0015,
+        summary: "command not supported yet; timing may be optimistic",
+        explanation: "The SDC file uses a command the reader skips, and skipping it can make \
+                      timing results optimistic, because the command would add a constraint or \
+                      change a model that the timing does not apply yet. The message names the \
+                      tracked issue. One warning per command, at its first use, with the number \
+                      of uses in the message and in the payload `count`. Severity: warning.",
     },
     CodeInfo {
         code: VLG0001,
@@ -524,131 +717,6 @@ pub const CODES: &[CodeInfo] = &[
                       another module, so the writer cannot name it. Severity: error. \
                       Connect the pin to a net of its module.",
     },
-    CodeInfo {
-        code: SDC0001,
-        summary: "SDC syntax error",
-        explanation: "The SDC text breaks the syntax: an unclosed brace, quote or bracket, \
-                      text after a closing brace or quote, a file that is not valid UTF-8, or a \
-                      backslash escape the reader does not support: `\\a`, `\\b`, `\\f`, `\\v`, \
-                      `\\x`, `\\u`, `\\U` and octal escapes, which Tcl turns into other \
-                      characters. The location is the byte range of the problem. Severity: \
-                      error.",
-    },
-    CodeInfo {
-        code: SDC0002,
-        summary: "SDC command or option not supported",
-        explanation: "The SDC file uses a command or option that the reader knows and does \
-                      not support, such as an object query used as a command, or an option \
-                      whose result would make timing optimistic, or a variable with a namespace \
-                      (`$::x`, `$ns::x`, #141). The message names it and the tracked issue \
-                      where there is one. Severity: error.",
-    },
-    CodeInfo {
-        code: SDC0003,
-        summary: "SDC command or option ignored",
-        explanation: "The SDC file uses a command or option the reader accepts and skips \
-                      because it cannot make timing results optimistic: it does not change timing \
-                      (`-quiet`, `-comment`), or its gap only makes results pessimistic or \
-                      leaves a check undone. The note says which. A skipped command that can \
-                      make results optimistic is `SDC0015`. One note per command or option, at \
-                      its first use, with the number of uses in the message and in the payload \
-                      `count`. Severity: note.",
-    },
-    CodeInfo {
-        code: SDC0004,
-        summary: "unknown SDC command",
-        explanation: "The SDC file uses a command the reader does not know. An unknown \
-                      command could change timing, so it is an error. Check the spelling. \
-                      Severity: error.",
-    },
-    CodeInfo {
-        code: SDC0005,
-        summary: "SDC value of the wrong type or range",
-        explanation: "A value is not what the command or option needs: an object query where \
-                      text fits, a query used as a pattern, a query that is not `get_clocks` \
-                      or that carries flags where clock names are needed, a name that is not \
-                      text, or a number outside what the option takes (finite, sign, \
-                      bounds, whole number, a list of the wrong shape or a unit that is not \
-                      known). The message names the argument. Severity: error.",
-    },
-    CodeInfo {
-        code: SDC0006,
-        summary: "unknown option of a known command",
-        explanation: "A command the reader knows has an option that it does not list, such as \
-                      an unknown option of `create_clock`, or an option of an object query \
-                      such as `get_ports` that filters or prints. Queries are kept as data \
-                      and never run. Severity: error.",
-    },
-    CodeInfo {
-        code: SDC0007,
-        summary: "SDC variable not defined",
-        explanation: "A `$name` or `${name}` names a variable that no earlier `set` defined. \
-                      Severity: error.",
-    },
-    CodeInfo {
-        code: SDC0008,
-        summary: "SDC expression is not a finite number",
-        explanation: "An `expr` has an operand that is not a number, divides by zero, \
-                      divides two integers and the quotient is not whole (Tcl truncates; write \
-                      `10.0/4`), or gives a result that is not finite, such as `1e999`. Only numbers, \
-                      `$name` numbers, unary and binary `+ - * /` and parentheses are \
-                      accepted. Severity: error.",
-    },
-    CodeInfo {
-        code: SDC0009,
-        summary: "SDC limit exceeded",
-        explanation: "Brackets, braces or parentheses are nested deeper than the limit of \
-                      64, a list has more than 1048576 elements, or a file copies \
-                      more than 64 MiB out of variables in total. Severity: \
-                      error.",
-    },
-    CodeInfo {
-        code: SDC0010,
-        summary: "SDC required argument or option missing",
-        explanation: "A command or option is missing something it requires, such as the \
-                      pattern of `get_ports`, the value of `-clock`, a clock name list that \
-                      is empty, the value of `set`, `-name` with `-add`, or the clock of an \
-                      I/O delay. The message names it. Severity: \
-                      error.",
-    },
-    CodeInfo {
-        code: SDC0011,
-        summary: "SDC options exclude each other",
-        explanation: "Two options of one command, or an option and an argument, cannot be \
-                      used together, such as `-cells` and `-data_pins` on `all_registers`. The \
-                      message names both. Severity: error.",
-    },
-    CodeInfo {
-        code: SDC0012,
-        summary: "unknown SDC version",
-        explanation: "`set sdc_version` names a version outside 1.1 to 2.1. The reader goes \
-                      on as if the version were 2.1. Severity: warning.",
-    },
-    CodeInfo {
-        code: SDC0013,
-        summary: "bracket command not allowed in SDC",
-        explanation: "A bracket holds something other than one object query (`get_ports`, \
-                      `get_pins`, `get_cells`, `get_nets`, `get_clocks`, `all_inputs`, \
-                      `all_outputs`, `all_registers`) or `expr`. Tcl commands such as `foreach`, \
-                      `lindex` or `proc` are not supported. An empty bracket, or a bracket \
-                      with more than one command, is an error too. Severity: error.",
-    },
-    CodeInfo {
-        code: SDC0014,
-        summary: "SDC unexpected argument",
-        explanation: "A command or option has an argument it does not take, such as a pattern \
-                      for `all_inputs` or a third word for `set`, or an option that is given twice. The \
-                      message names it. Severity: error.",
-    },
-    CodeInfo {
-        code: SDC0015,
-        summary: "command not supported yet; timing may be optimistic",
-        explanation: "The SDC file uses a command the reader skips, and skipping it can make \
-                      timing results optimistic, because the command would add a constraint or \
-                      change a model that the timing does not apply yet. The message names the \
-                      tracked issue. One warning per command, at its first use, with the number \
-                      of uses in the message and in the payload `count`. Severity: warning.",
-    },
 ];
 
 #[cfg(test)]
@@ -662,7 +730,8 @@ mod tests {
             assert!(c.code.is_valid(), "{}", c.code.as_str());
             let s = c.code.as_str();
             assert!(
-                s.starts_with("IO")
+                s.starts_with("BKS")
+                    || s.starts_with("IO")
                     || s.starts_with("LEF")
                     || s.starts_with("LIB")
                     || s.starts_with("SDC")
@@ -672,6 +741,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 67);
+        assert_eq!(CODES.len(), 74);
     }
 }

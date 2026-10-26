@@ -48,3 +48,10 @@ path = "fuzz_targets/sdc.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "bookshelf"
+path = "fuzz_targets/bookshelf.rs"
+test = false
+doc = false
+bench = false
