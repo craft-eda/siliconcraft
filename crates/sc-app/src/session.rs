@@ -47,18 +47,27 @@ pub struct Session {
     scratch: Scratch,
 }
 
-/// The folder that holds the scratch folders of the steps. The default is a temporary folder
-/// that the session owns and removes when it is dropped.
+/// The folder that holds the scratch folders of the steps. Without a work directory it is a
+/// temporary folder that the first step creates and the session removes when it is dropped.
 enum Scratch {
-    Temp(tempfile::TempDir),
+    Temp(Option<tempfile::TempDir>),
     Dir(PathBuf),
 }
 
 impl Scratch {
-    fn root(&self) -> &Path {
+    /// The root, creating the temporary folder if it does not exist yet.
+    fn root(&mut self) -> Result<&Path, Diagnostic> {
         match self {
-            Scratch::Temp(t) => t.path(),
-            Scratch::Dir(d) => d,
+            Scratch::Temp(t) => {
+                if t.is_none() {
+                    *t =
+                        Some(tempfile::tempdir().map_err(|e| {
+                            io_error("create", Path::new("a temporary folder"), &e)
+                        })?);
+                }
+                Ok(t.as_ref().map_or(Path::new(""), tempfile::TempDir::path))
+            }
+            Scratch::Dir(d) => Ok(d),
         }
     }
 }
@@ -334,20 +343,17 @@ impl Session {
         build: BuildId,
         workers: &Workers,
     ) -> Result<Session, Diagnostic> {
-        let temp = tempfile::tempdir()
-            .map_err(|e| io_error("create", Path::new("a temporary folder"), &e))?;
         Ok(Session {
             reg,
             ctx: Ctx::new(Db::new()),
             store: Box::new(CheckpointStore::temp(&build, workers)?),
             workers: Arc::new(workers.clone()),
-            scratch: Scratch::Temp(temp),
+            scratch: Scratch::Temp(None),
         })
     }
 
-    /// The same session with `dir` as the folder for the scratch folders of the steps. The
-    /// temporary folder of the default is removed. `dir` is created when the first step
-    /// needs it.
+    /// The same session with `dir` as the folder for the scratch folders of the steps, in
+    /// place of a temporary folder. `dir` is created when the first step needs it.
     #[must_use]
     pub fn with_work_dir(self, dir: PathBuf) -> Session {
         Session {
@@ -493,12 +499,12 @@ impl Session {
         Ok(report)
     }
 
-    /// An empty folder for the worker jobs of the step at `path`: `<root>/<path with '/'
-    /// replaced by '.'>`. A folder left by an earlier run is removed first, since a worker
+    /// An empty folder for the worker jobs of the step at `path`: `<root>/<path>`. A step path
+    /// has only dot segments, so it is a valid folder name. A folder left by an earlier run is removed first, since a worker
     /// job directory that exists is an error.
-    fn step_scratch(&self, path: &str) -> Result<PathBuf, Diagnostic> {
-        let name = path.replace('/', ".");
-        let dir = self.scratch.root().join(&name);
+    fn step_scratch(&mut self, path: &str) -> Result<PathBuf, Diagnostic> {
+        let name = path;
+        let dir = self.scratch.root()?.join(name);
         // The message names the folder relative to the root, so no absolute path reaches
         // the events.
         let fail = |what: &str, e: &std::io::Error| {

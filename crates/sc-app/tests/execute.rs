@@ -706,32 +706,31 @@ fn in_place_migrate_only_alone() {
 #[test]
 fn scratch_not_in_outputs() {
     let c = Case::new();
-    let flow = flow_of(&[("a", "t.env", ""), ("b", "t.env", "")]);
+    // `b` fails and keeps its folder; `a` succeeded and removed its own.
+    let flow = flow_of(&[("a", "t.env", ""), ("b", "t.panic", "")]);
     let r = c.go("run", &flow, None, None).unwrap();
-    assert!(r.ok);
+    assert!(!r.ok);
     let run = c.dir("run");
-    // Both steps succeeded, so `<run>/work` exists and holds no step folder.
-    assert!(run.join("work").is_dir());
-    assert_eq!(std::fs::read_dir(run.join("work")).unwrap().count(), 0);
-    // No run output names the work folder or the run directory.
-    let root = run.display().to_string();
-    let mut texts = vec![(
-        "events.jsonl".to_owned(),
-        std::fs::read(run.join("events.jsonl")).unwrap(),
-    )];
-    for (name, bytes) in checkpoints(&run) {
-        texts.push((name, bytes));
+    assert!(run.join("work/b").is_dir());
+    assert!(!run.join("work/a").exists());
+    // No run output names the scratch root or the run directory as an absolute path.
+    let root = run.join("work").display().to_string();
+    let run_root = run.display().to_string();
+    let mut texts = Vec::new();
+    for f in ["events.jsonl", "config.lock", "config.local"] {
+        texts.push((f.to_owned(), std::fs::read(run.join(f)).unwrap()));
     }
+    texts.extend(checkpoints(&run));
     for entry in std::fs::read_dir(run.join("report")).unwrap() {
         let p = entry.unwrap().path();
         texts.push((p.display().to_string(), std::fs::read(p).unwrap()));
     }
+    // The diagnostics are in the events: the failing step must have given one.
+    let log = String::from_utf8(texts[0].1.clone()).unwrap();
+    assert!(log.contains("KRN0004"), "the failure is in the events");
     for (name, bytes) in texts {
         let text = String::from_utf8_lossy(&bytes);
-        assert!(!text.contains(&root), "{name} names the run directory");
-        assert!(
-            !text.contains("work/a") && !text.contains("work/b"),
-            "{name} names the work folder"
-        );
+        assert!(!text.contains(&root), "{name} names the scratch root");
+        assert!(!text.contains(&run_root), "{name} names the run directory");
     }
 }
