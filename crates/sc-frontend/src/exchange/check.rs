@@ -831,7 +831,7 @@ fn expr_rules(ex: &Exchange, module: &Module, site: &Site, e: &Expr) -> Result<(
                 return Err(width_err(
                     site,
                     &format!(
-                        "a size conversion has operand width {wa} and result width {wr}; it must keep the width"
+                        "a size conversion has operand width {wa} and result width {wr}; a conversion that keeps the width is written as `keep`"
                     ),
                 ));
             }

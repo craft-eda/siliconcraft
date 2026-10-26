@@ -1312,7 +1312,7 @@ fn hostile_exchanges() {
     rule(
         &cast(ConvKind::Resize, I8),
         &codes::WIDTH_RULE,
-        "a size conversion has operand width 8 and result width 8; it must keep the width",
+        "a size conversion has operand width 8 and result width 8; a conversion that keeps the width is written as `keep`",
     );
     // A local variable's initialiser is in its `local` statement, not in the variable.
     let local = |kind: VarKind, init: Option<u32>| {
