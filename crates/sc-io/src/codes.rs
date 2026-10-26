@@ -16,6 +16,8 @@ pub const BKS0005: Code = Code::new("BKS0005");
 pub const BKS0006: Code = Code::new("BKS0006");
 /// A Bookshelf file kind given twice in the `.aux` file.
 pub const BKS0007: Code = Code::new("BKS0007");
+/// A Bookshelf node with more than 65535 net pins.
+pub const BKS0110: Code = Code::new("BKS0110");
 
 /// The input is longer than `u32::MAX` bytes, so spans cannot address it.
 pub const IO0001: Code = Code::new("IO0001");
@@ -210,6 +212,12 @@ pub const CODES: &[CodeInfo] = &[
         summary: "Bookshelf file kind given twice",
         explanation: "The `.aux` file lists two files of the same kind, such as two `.nodes` \
                       files. Severity: error. Keep one.",
+    },
+    CodeInfo {
+        code: BKS0110,
+        summary: "Bookshelf node with too many pins",
+        explanation: "A node has more than 65535 pins on the nets, which is more than a \
+                      library master can number. Severity: error.",
     },
     CodeInfo {
         code: IO0001,
@@ -741,6 +749,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 74);
+        assert_eq!(CODES.len(), 75);
     }
 }
