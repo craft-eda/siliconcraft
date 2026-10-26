@@ -671,18 +671,24 @@ pub fn load(
 mod tests {
     use super::*;
 
+    /// The cost of one conversion error must not grow with the value. The regression was a
+    /// search over up to `MAX_SCALE` scales for every value, about a million `to_dbu` calls
+    /// for a value that has no exact scale. The test counts steps, which is deterministic, so
+    /// it does not depend on the load of the machine or on `--test-threads`.
     #[test]
-    #[allow(clippy::disallowed_methods, reason = "a test measures the time")]
-    fn advice_for_100k_inexact_values_is_fast() {
+    fn advice_for_100k_inexact_values_costs_a_bounded_number_of_steps() {
+        // 4 are used per value (to_dbu, exact_scale_needed, 2 gcd turns). A search needs 1e6.
+        const MAX_STEPS_PER_VALUE: u64 = 16;
         let dbu = DbuPerMicron::new(1).unwrap();
         let mut errs = Errors::default();
-        let start = std::time::Instant::now();
         for i in 0..100_000_u32 {
             // Every value is different and not a whole DBU; the last digits are not a
             // multiple of 2 or 5, so no scale up to the maximum is exact.
+            let before = sc_core::units::work::steps();
             assert_eq!(conv(dbu, f64::from(i) + 0.333_333_3, "v", &mut errs), None);
+            let used = sc_core::units::work::steps() - before;
+            assert!(used <= MAX_STEPS_PER_VALUE, "{used} steps for value {i}");
         }
-        assert!(start.elapsed().as_secs_f64() < 1.0, "{:?}", start.elapsed());
         let list = errs.finish();
         assert_eq!(list.len(), 21);
         assert!(

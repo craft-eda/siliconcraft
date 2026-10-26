@@ -110,6 +110,7 @@ impl DbuPerMicron {
     /// [`UnitError::NotExact`] when the value is not a whole number of DBU.
     #[allow(clippy::cast_possible_truncation)] // range is checked just before the cast
     pub fn to_dbu(self, microns: f64) -> Result<Dbu, UnitError> {
+        work::step();
         let scale = f64::from(self.0);
         let product = microns * scale;
         let rounded = product.round_ties_even();
@@ -130,6 +131,7 @@ impl DbuPerMicron {
     /// this scale. The work is linear in the number of digits.
     #[must_use]
     pub fn exact_scale_needed(self, microns: f64) -> Option<u64> {
+        work::step();
         if !microns.is_finite() {
             return None;
         }
@@ -162,6 +164,30 @@ impl DbuPerMicron {
     }
 }
 
+/// A per-thread count of conversion steps: calls of [`DbuPerMicron::to_dbu`] and
+/// [`DbuPerMicron::exact_scale_needed`] and the loop turns inside them. It is deterministic,
+/// so a test can bound the work of a path without a clock. Counting is off unless the `work-count`
+/// feature is on, so other builds pay nothing.
+pub mod work {
+    #[cfg(feature = "work-count")]
+    thread_local! {
+        static STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    #[inline]
+    pub(super) fn step() {
+        #[cfg(feature = "work-count")]
+        STEPS.with(|s| s.set(s.get() + 1));
+    }
+
+    /// The steps counted on this thread so far.
+    #[cfg(feature = "work-count")]
+    #[must_use]
+    pub fn steps() -> u64 {
+        STEPS.with(std::cell::Cell::get)
+    }
+}
+
 /// How many times 5 divides `n` (for `n` above zero).
 fn factors_of_five(mut n: u64) -> u32 {
     let mut c = 0;
@@ -174,6 +200,7 @@ fn factors_of_five(mut n: u64) -> u32 {
 
 fn gcd(mut a: u128, mut b: u128) -> u128 {
     while b != 0 {
+        work::step();
         (a, b) = (b, a % b);
     }
     a

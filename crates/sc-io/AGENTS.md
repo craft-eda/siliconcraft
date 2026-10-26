@@ -7,6 +7,7 @@ Layer 2, see `xtask/layers.toml`. Owns the readers and writers for external form
 - Depends on `sc-api`, `sc-core`, `sc-db`, `serde_json` and `winnow`. Loaders write into the database through `Txn`.
 - Codes use the prefixes `BKS`, `DEF`, `IO`, `LEF`, `LIB`, `SDC` and `VLG`, in `CODES`.
 - The `testing` feature exposes `testdata` and `fuzz` to other crates' tests.
+- `sc-core` with `work-count` is a dev-dependency for the step-count test in `bookshelf/load.rs`. Product builds never enable it.
 
 ## Invariants
 

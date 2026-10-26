@@ -5,6 +5,7 @@
 Layer 0, see `xtask/layers.toml`. Owns the types every crate shares: typed IDs (`id.rs`), integer geometry (`geom.rs`), physical units and micron to DBU conversion (`units.rs`), and interned names and paths (`names.rs`).
 
 - No runtime dependencies. `serde` and `schemars` are optional features that add `Serialize`, `Deserialize` and `JsonSchema`.
+- The `work-count` feature and `units::work` are test support: a step counter that only sc-io's tests enable, as a dev-dependency. Product builds never enable them.
 
 ## Invariants
 
