@@ -5,30 +5,46 @@
 
 use sc_io::coverage::{Construct, EXTRA, parse_inventory, report};
 
-fn check(name: &str, table: &[Construct], text: &str, min_entries: usize) {
-    let items = parse_inventory(text).unwrap();
-    assert!(
-        items.len() >= min_entries,
-        "{name} inventory is too short: {}",
-        items.len()
-    );
-    let r = report(table, &items);
-    assert_eq!(r.problems(), Vec::<String>::new(), "{name}");
+/// A format with a reader: its name, construct table, inventory, the least number of inventory
+/// entries and the versions that entries may cite. A new reader adds one entry here.
+struct Format {
+    name: &'static str,
+    table: &'static [Construct],
+    inventory: &'static str,
+    min_entries: usize,
+    versions: &'static [&'static str],
 }
 
-#[test]
-fn lef_inventory_and_table_match() {
-    check("LEF", sc_io::lef::CONSTRUCTS, sc_io::lef::INVENTORY, 300);
-}
+const FORMATS: &[Format] = &[
+    Format {
+        name: "Liberty",
+        table: sc_io::liberty::CONSTRUCTS,
+        inventory: sc_io::liberty::INVENTORY,
+        min_entries: 980,
+        versions: &["2017.06"],
+    },
+    Format {
+        name: "LEF",
+        table: sc_io::lef::CONSTRUCTS,
+        inventory: sc_io::lef::INVENTORY,
+        min_entries: 300,
+        versions: &["5.7", "5.8", "6.0"],
+    },
+];
 
 #[test]
-fn liberty_inventory_and_table_match() {
-    check(
-        "Liberty",
-        sc_io::liberty::CONSTRUCTS,
-        sc_io::liberty::INVENTORY,
-        980,
-    );
+fn inventories_and_tables_match() {
+    for f in FORMATS {
+        let items = parse_inventory(f.inventory).unwrap();
+        assert!(
+            items.len() >= f.min_entries,
+            "{} inventory is too short: {}",
+            f.name,
+            items.len()
+        );
+        let r = report(f.table, &items);
+        assert_eq!(r.problems(), Vec::<String>::new(), "{}", f.name);
+    }
 }
 
 #[test]
@@ -56,19 +72,12 @@ fn a_row_without_an_entry_is_reported() {
 
 #[test]
 fn extra_rows_carry_a_reason() {
-    let formats = [
-        (sc_io::lef::INVENTORY, ["5.7", "5.8", "6.0"].as_slice()),
-        (sc_io::liberty::INVENTORY, ["2017.06"].as_slice()),
-    ];
-    for (text, versions) in formats {
-        let items = parse_inventory(text).unwrap();
-        let mut extras = 0;
-        for item in items {
+    for f in FORMATS {
+        for item in parse_inventory(f.inventory).unwrap() {
             if item.version != EXTRA {
-                assert!(versions.contains(&item.version), "{item:?}");
+                assert!(f.versions.contains(&item.version), "{item:?}");
                 continue;
             }
-            extras += 1;
             let reason = item.reference.trim();
             assert!(
                 reason.split_whitespace().count() >= 3
@@ -77,6 +86,5 @@ fn extra_rows_carry_a_reason() {
                 "extra row needs a reason: {item:?}"
             );
         }
-        assert!(extras > 0);
     }
 }

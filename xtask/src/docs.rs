@@ -94,25 +94,11 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
         ("run-directory.md", run_dir_page()),
         ("labels.md", labels_page(&read(".github/labels.tsv")?)?),
         ("checkpoint-format.md", checkpoint_page()),
-        (
-            "liberty.md",
-            format_page(
-                "Liberty coverage",
-                "sc_io::liberty::CONSTRUCTS",
-                &coverage::FORMATS[0],
-            )?,
-        ),
-        (
-            "lef.md",
-            format_page(
-                "LEF coverage",
-                "sc_io::lef::CONSTRUCTS",
-                &coverage::FORMATS[1],
-            )?,
-        ),
         ("sclib.md", sclib_page()),
         ("codes.md", codes_page()),
     ];
+    let mut pages: Vec<(&str, String)> = pages.into_iter().collect();
+    pages.extend(format_pages()?);
     let keep: Vec<&str> = pages.iter().map(|(n, _)| *n).collect();
     remove_stale(&out, &keep)?;
     for (name, text) in pages {
@@ -322,12 +308,14 @@ fn fields_table(out: &mut String, title: &str, fields: &[FieldDoc]) {
 
 /// A coverage page: the numbers, then one table per context in table order with the version and
 /// reference of the inventory entries.
-fn coverage_page(
+pub(crate) fn coverage_page(
     title: &str,
     source: &str,
     constructs: &[Construct],
     items: &[Item<'_>],
+    writes: &[(&str, &str)],
 ) -> String {
+    let written = !writes.is_empty();
     let mut out = header(title, source);
     out.push_str("An ignored construct gives one note with a count. An unknown construct gives one warning with a count.\n\n");
     if items.iter().any(|i| i.note == "parser only") {
@@ -347,9 +335,12 @@ fn coverage_page(
     }
     for ctx in contexts {
         let _ = writeln!(out, "### {ctx}\n");
-        out.push_str(
-            "| Construct | Support | Note | Version | Reference |\n|---|---|---|---|---|\n",
-        );
+        out.push_str("| Construct | Support | Note | Version | Reference |");
+        out.push_str(if written {
+            " Written |\n|---|---|---|---|---|---|\n"
+        } else {
+            "\n|---|---|---|---|---|\n"
+        });
         for c in constructs.iter().filter(|c| c.context == ctx) {
             let support = match c.support {
                 Support::Supported => "supported",
@@ -357,7 +348,7 @@ fn coverage_page(
                 Support::Error => "error",
             };
             let (version, reference) = coverage::sources(constructs, items, c);
-            let _ = writeln!(
+            let _ = write!(
                 out,
                 "| `{}` | {support} | {} | {} | {} |",
                 c.name,
@@ -365,15 +356,30 @@ fn coverage_page(
                 escape(&version),
                 escape(&reference)
             );
+            if written {
+                let mark = if writes.contains(&(ctx, c.name)) {
+                    "yes"
+                } else {
+                    ""
+                };
+                let _ = write!(out, " {mark} |");
+            }
+            out.push('\n');
         }
         out.push('\n');
     }
     out
 }
 
-/// The coverage page of a format.
-fn format_page(title: &str, source: &str, f: &coverage::Format) -> Result<String> {
-    Ok(coverage_page(title, source, f.table, &f.items()?))
+/// One coverage page per format, as `(file name, text)`.
+fn format_pages() -> Result<Vec<(&'static str, String)>> {
+    coverage::FORMATS
+        .iter()
+        .map(|f| {
+            let text = coverage_page(f.title, f.source, f.table, &f.items()?, f.writes);
+            Ok((f.page, text))
+        })
+        .collect()
 }
 
 /// The diagnostic code reference: one table per crate, from the registries.
@@ -924,7 +930,7 @@ mod tests {
             "cell\tlibrary\t5.7\tp1, Cell\tcontext not in reference\nx\tlibrary\t6.0\tp2, X\t\n",
         )
         .unwrap();
-        let page = coverage_page("Demo coverage", "src", &table, &items);
+        let page = coverage_page("Demo coverage", "src", &table, &items, &[]);
         assert!(page.contains("| `cell` | supported | a \\| b | 5.7 | p1, Cell |"));
         assert!(page.contains("| `x` | ignored (note) |  | 6.0 | p2, X |"));
         assert!(page.contains("1 entries have a context that the reference does not show"));
@@ -937,7 +943,7 @@ mod tests {
         assert!(!page.contains("parser only"));
         let items =
             sc_io::coverage::parse_inventory("x\tlibrary\t6.0\tlef.y, x\tparser only\n").unwrap();
-        let page = coverage_page("Demo coverage", "src", &table, &items);
+        let page = coverage_page("Demo coverage", "src", &table, &items, &[]);
         assert!(page.contains("Entries marked parser only cite the Si2 parser grammar"));
     }
 
@@ -1022,7 +1028,7 @@ mod tests {
                 note: "",
             },
         ];
-        let page = coverage_page("T", "src", &table, &[]);
+        let page = coverage_page("T", "src", &table, &[], &[]);
         let z = page.find("### zeta").unwrap_or(usize::MAX);
         let a = page.find("### alpha").unwrap_or(0);
         assert!(z < a);
@@ -1214,5 +1220,17 @@ mod tests {
             "| `Aig(Aig)` | An and-inverter graph, for functions with more than 6 variables. |"
         ));
         assert!(page.contains("| `State(u8)` | A state variable of a sequential cell."));
+    }
+
+    #[test]
+    fn every_format_has_a_page() {
+        let pages = format_pages().unwrap();
+        let names: Vec<&str> = pages.iter().map(|(n, _)| *n).collect();
+        let want: Vec<&str> = coverage::FORMATS.iter().map(|f| f.page).collect();
+        assert_eq!(names, want);
+        for ((_, text), f) in pages.iter().zip(coverage::FORMATS) {
+            assert_eq!(f.title, format!("{} coverage", f.name));
+            assert!(text.starts_with(&format!("---\ntitle: {} coverage\n---\n", f.name)));
+        }
     }
 }

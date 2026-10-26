@@ -14,19 +14,40 @@ pub struct Format {
     pub table: &'static [Construct],
     /// The inventory text.
     pub inventory: &'static str,
+    /// The file name of the generated reference page.
+    pub page: &'static str,
+    /// The title of the generated page.
+    pub title: &'static str,
+    /// The Rust path of the construct table, named on the page.
+    pub source: &'static str,
+    /// The versions of the reference that inventory entries may cite.
+    pub versions: &'static [&'static str],
+    /// The `(context, name)` of the Supported rows that the writer of the format emits. Empty
+    /// for a read-only format. The page marks these rows in a "Written" column.
+    pub writes: &'static [(&'static str, &'static str)],
 }
 
 /// The formats with a reader, in output order.
-pub const FORMATS: [Format; 2] = [
+pub const FORMATS: &[Format] = &[
     Format {
         name: "Liberty",
         table: sc_io::liberty::CONSTRUCTS,
         inventory: sc_io::liberty::INVENTORY,
+        page: "liberty.md",
+        title: "Liberty coverage",
+        source: "sc_io::liberty::CONSTRUCTS",
+        versions: &["2017.06"],
+        writes: &[],
     },
     Format {
         name: "LEF",
         table: sc_io::lef::CONSTRUCTS,
         inventory: sc_io::lef::INVENTORY,
+        page: "lef.md",
+        title: "LEF coverage",
+        source: "sc_io::lef::CONSTRUCTS",
+        versions: &["5.7", "5.8", "6.0"],
+        writes: &[],
     },
 ];
 
@@ -42,7 +63,7 @@ impl Format {
 /// Prints the numbers of every format. Fails if an inventory entry has no row or a row has
 /// no inventory entry.
 pub fn run() -> Result<()> {
-    check(&FORMATS)
+    check(FORMATS)
 }
 
 fn check(formats: &[Format]) -> Result<()> {
@@ -51,6 +72,14 @@ fn check(formats: &[Format]) -> Result<()> {
         let items = f.items()?;
         let r = report(f.table, &items);
         print!("{}", text(f.name, items.len(), &r));
+        for i in items.iter().filter(|i| i.version != sc_io::coverage::EXTRA) {
+            if !f.versions.contains(&i.version) {
+                problems.push(format!(
+                    "{}: {} cites version {}",
+                    f.name, i.name, i.version
+                ));
+            }
+        }
         problems.extend(r.problems().into_iter().map(|p| format!("{}: {p}", f.name)));
     }
     if problems.is_empty() {
@@ -164,7 +193,7 @@ mod tests {
 
     #[test]
     fn the_inventories_match_the_tables() {
-        for f in &FORMATS {
+        for f in FORMATS {
             let items = f.items().unwrap();
             assert_eq!(report(f.table, &items).problems(), Vec::<String>::new());
         }
@@ -193,6 +222,11 @@ mod tests {
             name: "T",
             table: TABLE,
             inventory,
+            page: "t.md",
+            title: "T coverage",
+            source: "TABLE",
+            versions: &["1"],
+            writes: &[],
         };
         assert!(check(&[fixture("A\ttop\t1\tp\t\n")]).is_ok());
         assert!(check(&[fixture("A\ttop\t1\tp\t\nB\ttop\t1\tp\t\n")]).is_err());
@@ -213,5 +247,46 @@ mod tests {
         let (v, r) = sources(&table, &items, &table[0]);
         assert_eq!(v, "5.7, 6.0");
         assert_eq!(r, "p1 (and 2 more)");
+    }
+
+    #[test]
+    fn written_rows_are_supported() {
+        for f in FORMATS {
+            for (ctx, name) in f.writes {
+                let row = lookup(f.table, ctx, name);
+                assert!(
+                    row.is_some_and(|r| r.support == sc_io::coverage::Support::Supported),
+                    "{}: {ctx} {name} is not a Supported row",
+                    f.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn written_column_marks_rows() {
+        const TABLE: &[Construct] = &[
+            Construct {
+                context: "top",
+                name: "A",
+                support: sc_io::coverage::Support::Supported,
+                note: "",
+            },
+            Construct {
+                context: "top",
+                name: "B",
+                support: sc_io::coverage::Support::Supported,
+                note: "",
+            },
+        ];
+        let with = crate::docs::coverage_page("T", "src", TABLE, &[], &[("top", "A")]);
+        assert!(with.contains("| Written |"));
+        assert!(with.contains("| `A` | supported |"));
+        let a = with.lines().find(|l| l.starts_with("| `A`")).unwrap();
+        let b = with.lines().find(|l| l.starts_with("| `B`")).unwrap();
+        assert!(a.contains("| yes |"));
+        assert!(!b.contains("| yes |"));
+        let without = crate::docs::coverage_page("T", "src", TABLE, &[], &[]);
+        assert!(!without.contains("Written"));
     }
 }
