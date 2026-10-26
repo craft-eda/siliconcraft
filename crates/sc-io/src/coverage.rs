@@ -7,7 +7,7 @@ use sc_api::diag::{Code, Diagnostic, Severity};
 use crate::Span;
 
 pub(crate) use sc_api::construct_table;
-pub use sc_api::coverage::{Construct, Support};
+pub use sc_api::coverage::{Construct, Support, ignored_message, times};
 
 /// Finds the row for `name` inside `context`. A row name that ends in `*` matches every name
 /// with that prefix; a row with the exact name wins over a prefix row.
@@ -298,30 +298,6 @@ impl Tally {
             })
             .collect()
     }
-}
-
-/// `1 time` or `N times`, for the count in a folded message.
-#[must_use]
-pub fn times(count: u64) -> String {
-    if count == 1 {
-        "1 time".to_owned()
-    } else {
-        format!("{count} times")
-    }
-}
-
-/// The message of the diagnostic for an ignored construct seen `count` times.
-#[must_use]
-pub fn ignored_message(construct: &str, context: &str, count: u64, note: &str) -> String {
-    let tail = if note.is_empty() {
-        String::new()
-    } else {
-        format!(": {note}")
-    };
-    format!(
-        "ignored `{construct}` in `{context}` ({}){tail}",
-        times(count)
-    )
 }
 
 #[cfg(test)]

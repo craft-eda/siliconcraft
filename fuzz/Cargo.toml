@@ -78,3 +78,10 @@ path = "fuzz_targets/aiger.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "rtl_exchange"
+path = "fuzz_targets/rtl_exchange.rs"
+test = false
+doc = false
+bench = false

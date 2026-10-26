@@ -441,6 +441,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_worker::CODES],
         },
         CrateCodes {
+            krate: "sc-frontend",
+            about: "The RTL frontend (`RTL`).",
+            codes: &[sc_frontend::CODES],
+        },
+        CrateCodes {
             krate: "sc-app",
             about: "The registry and the application (`APP`).",
             codes: &[CODES],

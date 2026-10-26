@@ -105,6 +105,7 @@ mod tests {
             ("sc-word", vec!["WRD"]),
             ("sc-bit", vec!["BIT"]),
             ("sc-worker", vec!["WRK"]),
+            ("sc-frontend", vec!["RTL"]),
             ("sc-app", vec!["APP"]),
         ];
         for krate in registered() {
@@ -132,7 +133,7 @@ mod tests {
                 let s = c.code.as_str();
                 // The older tables (API, KRN, IO and the format readers, 78 codes) have no
                 // severity line yet (#156); only the prefixes below are checked.
-                if !["APP", "DB", "WRD", "BIT", "WRK"]
+                if !["APP", "DB", "WRD", "BIT", "WRK", "RTL"]
                     .iter()
                     .any(|p| s.starts_with(p))
                 {

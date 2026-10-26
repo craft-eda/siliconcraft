@@ -23,6 +23,7 @@ rayon = "1.12.0"
 sc-api = { path = "../sc-api" }
 sc-bit = { path = "../sc-bit" }
 sc-db = { path = "../sc-db" }
+sc-frontend = { path = "../sc-frontend" }
 sc-io = { path = "../sc-io" }
 sc-kernel = { path = "../sc-kernel" }
 sc-libbuild = { path = "../sc-libbuild" }

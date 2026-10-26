@@ -13,6 +13,7 @@
 "sc-kernel" = 2
 "sc-io" = 2
 "sc-worker" = 2
+"sc-frontend" = 2
 "sc-libbuild" = 2
 "sc-app" = 4
 "sc-cli" = 5
@@ -23,4 +24,5 @@
 "sc-word" = ["sc-db"]
 "sc-bit" = ["sc-db"]
 "sc-worker" = ["sc-kernel"]
+"sc-frontend" = ["sc-kernel", "sc-worker"]
 "sc-libbuild" = ["sc-io"]

@@ -41,9 +41,49 @@ macro_rules! construct_table {
     };
 }
 
+/// `1 time` or `N times`, for the count in a folded message.
+#[must_use]
+pub fn times(count: u64) -> String {
+    if count == 1 {
+        "1 time".to_owned()
+    } else {
+        format!("{count} times")
+    }
+}
+
+/// The message of the diagnostic for an ignored construct seen `count` times.
+#[must_use]
+pub fn ignored_message(construct: &str, context: &str, count: u64, note: &str) -> String {
+    let tail = if note.is_empty() {
+        String::new()
+    } else {
+        format!(": {note}")
+    };
+    format!(
+        "ignored `{construct}` in `{context}` ({}){tail}",
+        times(count)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Construct, Support};
+
+    use super::{ignored_message, times};
+
+    #[test]
+    fn times_and_message() {
+        assert_eq!(times(1), "1 time");
+        assert_eq!(times(3), "3 times");
+        assert_eq!(
+            ignored_message("wait", "statement", 2, ""),
+            "ignored `wait` in `statement` (2 times)"
+        );
+        assert_eq!(
+            ignored_message("wait", "statement", 1, "lost"),
+            "ignored `wait` in `statement` (1 time): lost"
+        );
+    }
 
     const TABLE: &[Construct] = crate::construct_table! {
         Supported("ctx", "read"; "a", "b");
