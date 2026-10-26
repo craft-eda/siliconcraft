@@ -249,6 +249,8 @@ pub const CODES: &[CodeInfo] = &[
         code: DB0012,
         summary: "region still used by a group",
         explanation: "A database call deleted a region while a live group is bound to it. The call had no effect. Delete the groups first, or bind them to another region. Severity: error.",
+    },
+    CodeInfo {
         code: DB0013,
         summary: "design has no top module",
         explanation: "A command needs the top module of the netlist, and the design has none. The call had no effect. Read a netlist that names a top module, or set one. Severity: error.",

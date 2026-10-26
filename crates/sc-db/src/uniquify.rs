@@ -242,6 +242,16 @@ mod tests {
     /// `top` has two `sub`; `sub` has two `leaf`; `leaf` has a port, a bus, nets, a placed
     /// instance with pins, and a dead instance and a dead net row that must not be copied.
     fn build(db: &mut Db) -> ModuleId {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = crate::libset::testlib::write_lib(
+            tmp.path(),
+            "g.sclib",
+            &crate::libset::testlib::tiny("g", &["G"], &[]),
+        );
+        let mut t = db.begin();
+        t.set_libs(crate::libset::LibSet::load("tt", &[path]).unwrap())
+            .unwrap();
+        let _ = t.commit("libs");
         let mut t = db.begin();
         let leaf = t.add_module("leaf");
         let _ = t.commit("leaf");
