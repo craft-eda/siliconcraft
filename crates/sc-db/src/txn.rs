@@ -233,16 +233,19 @@ impl<'a> Txn<'a> {
 
     /// Changes the master of an instance.
     ///
-    /// Like [`Txn::add_inst`], it checks neither that a library cell exists nor that the
-    /// new master avoids a cycle of instances.
+    /// Like [`Txn::add_inst`], it checks that the new master exists, but not that it avoids a
+    /// cycle of instances. The pins of the instance are not reconciled with the new master.
     ///
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `inst`, or `master` that is a
-    /// module, is not live.
+    /// module, is not live. [`DbError::OutOfRange`] with [`ObjRef::LibCell`] when `master` is a
+    /// library cell and the loaded library set has no such cell, which includes every library
+    /// cell while no library set is loaded.
     pub fn set_master(&mut self, inst: InstId, master: MasterRef) -> Result<(), DbError> {
         self.check_inst(inst)?;
-        if let MasterRef::Module(m) = master {
-            self.check_module(m)?;
+        match master {
+            MasterRef::Module(m) => self.check_module(m)?,
+            MasterRef::LibCell(c) => self.check_lib_cell(c)?,
         }
         let prev = *self.design.insts.master.get(inst.raw());
         self.design.insts.master.set(inst.raw(), master);
@@ -1467,6 +1470,22 @@ mod tests {
         assert_eq!(*db.snapshot().design.insts.master.get(u.raw()), M(b));
         db.undo().unwrap();
         assert_eq!(*db.snapshot().design.insts.master.get(u.raw()), M(a));
+    }
+
+    #[test]
+    fn set_master_rejects_a_library_cell_that_does_not_exist() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let a = t.add_module("a");
+        let u = t.add_inst("u", a, M(a)).unwrap();
+        let cell = sc_core::id::LibCellId::new(0);
+        // No library set is loaded, so every library cell is out of range.
+        assert_eq!(
+            t.set_master(u, MasterRef::LibCell(cell)),
+            Err(DbError::OutOfRange(ObjRef::LibCell(cell)))
+        );
+        assert!(!matches!(t.ops.last(), Some(Op::SetMaster { .. })));
+        assert_eq!(*t.design().insts.master.get(u.raw()), M(a));
     }
 
     #[test]

@@ -851,12 +851,13 @@ endmodule
         let inst = t
             .add_inst("u", top, MasterRef::LibCell(LibCellId::new(0)))
             .unwrap();
-        // `set_master` does not check that the library cell exists.
-        t.set_master(inst, MasterRef::LibCell(LibCellId::new(cells)))
-            .unwrap();
         t.set_top(Some(top)).unwrap();
         let _ = t.commit("t");
-        let d = db.snapshot().design;
+        let mut d = db.snapshot().design;
+        assert!(write(&d).is_ok());
+        d.insts
+            .master
+            .set(inst.raw(), MasterRef::LibCell(LibCellId::new(cells)));
         assert_eq!(write(&d).unwrap_err().code.as_str(), VLG0204.as_str());
     }
 
