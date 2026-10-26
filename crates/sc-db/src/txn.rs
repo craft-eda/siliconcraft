@@ -745,7 +745,8 @@ impl<'a> Txn<'a> {
     }
 
     /// Adds a blockage over `rect`. `max_density` is the most that instances may cover, in
-    /// percent. It is for [`BlockageKind::PlacementPartial`] only: the other kinds take 0.0. A routing blockage names its `layer`; a placement blockage has none.
+    /// percent. It is for [`BlockageKind::PlacementPartial`] only: the other kinds take 0.0. A routing blockage names its `layer`; a placement
+    /// blockage has none.
     ///
     /// # Errors
     /// [`DbError::BadShape`] when `rect` is not normalised, `max_density` of a partial
@@ -994,8 +995,7 @@ impl<'a> Txn<'a> {
     /// # Errors
     /// [`DbError::LibsLoaded`] when a library set is loaded already.
     /// [`DbError::UnknownLayer`] when a live track pattern, I/O pin, routing blockage or route
-    /// segment is on a layer the set does not have. [`DbError::OutOfRange`] with
-    /// [`ObjRef::LibCell`] when a live instance has a library cell the set does not have.
+    /// segment is on a layer the set does not have.
     pub fn set_libs(&mut self, libs: LibSet) -> Result<(), DbError> {
         if self.design.libs.is_some() {
             return Err(DbError::LibsLoaded);
@@ -1030,13 +1030,6 @@ impl<'a> Txn<'a> {
         for i in live(d.segs.len(), &d.segs.alive) {
             if let Some(e) = unknown(d.segs.layer.get(i).raw()) {
                 return Err(e);
-            }
-        }
-        for i in live(d.insts.len(), &d.insts.alive) {
-            if let MasterRef::LibCell(c) = *d.insts.master.get(i)
-                && c.raw() >= libs.cell_count()
-            {
-                return Err(DbError::OutOfRange(ObjRef::LibCell(c)));
             }
         }
         self.db.intern(&libs.corner);
@@ -2133,10 +2126,9 @@ mod tests {
         #[test]
         fn undo_restores_every_table() {
             let mut db = Db::new();
-            let ([n0, _], [u0, _]) = with_nets(&mut db);
+            let ([n0, _], [u0, u1]) = with_nets(&mut db);
             let before = db.snapshot().design;
             let mut t = db.begin();
-            // Task 2: logic.
             let sub = t.add_module("sub");
             let top = ModuleId::new(0);
             let n2 = t.add_net_bit("bus", Some(0), top).unwrap();
@@ -2144,17 +2136,15 @@ mod tests {
             t.connect(pin, Some(n2)).unwrap();
             let port = t.add_port(top, "y", Some(0), PortDir::Output).unwrap();
             t.connect_port(port, Some(n2)).unwrap();
-            t.add_bus(top, "bus", 0, 0, BusKind::Net).unwrap();
+            let bus = t.add_bus(top, "bus", 0, 0, BusKind::Net).unwrap();
             t.add_const_net(sub, true).unwrap();
             t.set_net_constant(n0, Some(false)).unwrap();
-            // Task 3a: floorplan.
             t.set_die(Some(rect(0, 0, 100, 100))).unwrap();
             t.add_row("r", "core", pt(0, 0), Orient::N, 5, pt(10, 0));
             t.add_track(LayerId::new(2), TrackDir::Y, 3, 4, 5).unwrap();
             let io = t.add_io_pin(port).unwrap();
             t.place_io_pin(io, pt(0, 50), Orient::W, PlaceStatus::Fixed)
                 .unwrap();
-            // Task 3b: physical.
             t.add_blockage(BlockageKind::PlacementPartial, rect(0, 0, 9, 9), 60.0, None)
                 .unwrap();
             let region = t.add_region("fence", RegionKind::Fence);
@@ -2163,18 +2153,51 @@ mod tests {
             t.set_inst_group(u0, Some(group)).unwrap();
             t.add_seg(n0, LayerId::new(1), pt(0, 0), pt(0, 30), 4)
                 .unwrap();
+            // Library set. Layers 0 to 2 cover the track on layer 2.
+            let tmp = tempfile::tempdir().unwrap();
+            let lib = crate::libset::testlib::write_lib(
+                tmp.path(),
+                "a.sclib",
+                &crate::libset::testlib::tiny("a", &["AND"], &["met1", "met2", "met3"]),
+            );
+            t.set_libs(crate::libset::LibSet::load("tt", &[lib]).unwrap())
+                .unwrap();
+            // Delete ops.
+            let extra_row = t.add_row("gone", "core", pt(0, 9), Orient::N, 1, pt(10, 0));
+            t.delete_row(extra_row).unwrap();
+            let extra_track = t.add_track(LayerId::new(1), TrackDir::X, 0, 1, 1).unwrap();
+            t.delete_track(extra_track).unwrap();
+            let extra_block = t
+                .add_blockage(BlockageKind::Placement, rect(1, 1, 2, 2), 0.0, None)
+                .unwrap();
+            t.delete_blockage(extra_block).unwrap();
+            let extra_seg = t
+                .add_seg(n0, LayerId::new(1), pt(5, 0), pt(5, 9), 1)
+                .unwrap();
+            t.delete_seg(extra_seg).unwrap();
+            let extra_region = t.add_region("gone", RegionKind::Plain);
+            t.delete_region(extra_region).unwrap();
+            let extra_group = t.add_group("gone", None).unwrap();
+            t.delete_group(extra_group).unwrap();
+            t.delete_io_pin(io).unwrap();
+            t.delete_bus(bus).unwrap();
+            t.delete_port(port).unwrap();
+            t.delete_inst(u1).unwrap();
             let _ = t.commit("everything");
             let after = db.snapshot().design;
             assert!(!before.content_eq(&after));
             db.undo().unwrap();
             let undone = db.snapshot().design;
             assert!(before.content_eq(&undone));
+            assert!(undone.libs.is_none());
             assert!(undone.blockages.is_empty() && undone.segs.is_empty());
             assert!(undone.regions.is_empty() && undone.groups.is_empty());
             assert!(undone.region_rects.is_empty());
             assert_eq!(undone.insts.group_of(u0), None);
             db.redo().unwrap();
-            assert!(after.content_eq(&db.snapshot().design));
+            let redone = db.snapshot().design;
+            assert!(after.content_eq(&redone));
+            assert!(redone.libs.is_some());
         }
     }
 

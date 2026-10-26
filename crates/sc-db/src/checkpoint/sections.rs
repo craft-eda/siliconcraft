@@ -1,6 +1,5 @@
 //! The checkpoint sections: one per column, plus the name store.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use bytemuck::Pod;
@@ -685,20 +684,34 @@ fn libset_sections(
 ) -> Result<[RawSection<'static>; 3], CheckpointError> {
     let (mut corner, mut path, mut digest) = (Vec::new(), Vec::new(), Vec::new());
     if let Some(libs) = &d.libs {
-        let mut ids: HashMap<&str, u32> = HashMap::new();
+        // One scan for the few names that are needed, stopping at the last one found. The
+        // first row with a name is its ID.
+        let wanted: Vec<&str> = std::iter::once(libs.corner.as_str())
+            .chain(libs.libs.iter().map(|l| l.path.as_str()))
+            .collect();
+        let mut ids: Vec<Option<u32>> = vec![None; wanted.len()];
+        let mut missing = wanted.len();
         for i in 0..names.len() {
-            ids.entry(&**names.get(i)).or_insert(i);
+            if missing == 0 {
+                break;
+            }
+            let name: &str = names.get(i);
+            for (w, slot) in wanted.iter().zip(&mut ids) {
+                if slot.is_none() && *w == name {
+                    *slot = Some(i);
+                    missing -= 1;
+                }
+            }
         }
-        let id = |s: &str| {
-            ids.get(s)
-                .copied()
-                .ok_or_else(|| CheckpointError::Malformed {
-                    what: format!("library set name {s} is not in the name store"),
-                })
-        };
-        corner.push(id(&libs.corner)?);
-        for l in &libs.libs {
-            path.push(id(&l.path)?);
+        let mut ids = wanted.iter().zip(ids).map(|(w, id)| {
+            id.ok_or_else(|| CheckpointError::Malformed {
+                what: format!("library set name {w} is not in the name store"),
+            })
+        });
+        // `wanted` is never empty: it starts with the corner.
+        corner.push(ids.next().expect("the corner")?);
+        for (l, id) in libs.libs.iter().zip(ids) {
+            path.push(id?);
             digest.extend_from_slice(&l.digest);
         }
     }
