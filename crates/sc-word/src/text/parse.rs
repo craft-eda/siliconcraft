@@ -779,6 +779,7 @@ pub fn parse(
     let mut table = txn.design().dp_regions.clone();
     let first = table.len();
     for _ in &ast.regions {
+        // The verifier reads only the length and the liveness of a row.
         table.name.push(NameId::new(0));
         table.alive.push(true);
     }
@@ -796,10 +797,7 @@ pub fn parse(
         .iter()
         .map(|r| txn.add_dp_region(&r.name))
         .collect();
-    let ir = if ids == planned {
-        ir
-    } else {
-        build(&ast, &resolved, &ids).map_err(|d| vec![d])?
-    };
+    // The transaction may skip rows, so the tags come from the IDs it returns.
+    let ir = build(&ast, &resolved, &ids).map_err(|d| vec![d])?;
     Ok((ir, report.diags))
 }

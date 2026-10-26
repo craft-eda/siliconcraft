@@ -824,6 +824,31 @@ fn regions_follow_the_existing_ones() {
 }
 
 #[test]
+fn parse_after_dropped_region_uses_real_ids() {
+    let text = format!(
+        "sc.word 1\ndp_region #0 \"a\"\n{}",
+        module("  %0 = input \"a\" : i8 #0\n")
+            .split_once('\n')
+            .unwrap()
+            .1
+    );
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.add_dp_region("x");
+    drop(t);
+    let mut t = db.begin();
+    let (ir, _) = parse(&text, "t.wir", &mut t).unwrap();
+    let op = ir.ops_of(ir.modules()[0])[0];
+    let real = ir.op_dp_region(op).unwrap();
+    assert_eq!(real, DpRegionId::new(1));
+    let _ = t.commit("parse");
+    let design = &db.snapshot().design;
+    assert!(design.dp_regions.alive.get(real.raw()).to_owned());
+    let r = verify(&ir, &design.dp_regions, &VerifyOptions::structural(1000));
+    assert!(r.diags.is_empty(), "{:?}", r.diags);
+}
+
+#[test]
 fn limits_are_wrd0205() {
     // Eight constants of the largest width fill the budget, the ninth does not.
     let mut body = String::new();
