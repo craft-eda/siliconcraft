@@ -210,16 +210,17 @@ pub const CODES: &[CodeInfo] = &[
         code: VLG0005,
         summary: "Verilog number or range not valid",
         explanation: "A number in the Verilog file has a digit that its base does not allow, a \
-                      size of zero, a value that does not fit, or an operation that overflows \
-                      or divides by zero, or a range bound or select outside the 32-bit \
+                      size of zero, a value that does not fit its size (a non-zero digit \
+                      would be cut off), or an operation that overflows or divides by zero, or a range bound or select outside the 32-bit \
                       integers. Severity: error.",
     },
     CodeInfo {
         code: VLG0006,
         summary: "Verilog limit exceeded",
         explanation: "The Verilog file nests concatenations or parentheses deeper than \
-                      `MAX_DEPTH`, or declares or builds more than `MAX_BITS` bits in one \
-                      declaration, one expression or one replication. Severity: error.",
+                      `MAX_DEPTH`, builds more than `MAX_BITS` bits in one declaration, one \
+                      expression or one replication, or has constants that add up to more \
+                      bits than the file can describe. Severity: error.",
     },
 ];
 

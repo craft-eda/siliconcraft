@@ -51,6 +51,81 @@ pub const FORMATS: &[Format] = &[
     },
 ];
 
+/// A reader with a construct table but no inventory of a published reference. Its coverage page
+/// says so and has no version or reference columns.
+pub struct TableOnly {
+    /// The name shown in output.
+    pub name: &'static str,
+    /// The construct table of the reader.
+    pub table: &'static [Construct],
+    /// The file name of the generated reference page.
+    pub page: &'static str,
+    /// The title of the generated page.
+    pub title: &'static str,
+    /// The Rust path of the construct table, named on the page.
+    pub source: &'static str,
+    /// The `(context, name)` of the Supported rows that the writer of the format emits.
+    pub writes: &'static [(&'static str, &'static str)],
+}
+
+/// The readers without an inventory, in output order.
+pub const TABLE_ONLY: &[TableOnly] = &[TableOnly {
+    name: "Verilog",
+    table: sc_io::verilog::CONSTRUCTS,
+    page: "verilog.md",
+    title: "Verilog coverage",
+    source: "sc_io::verilog::CONSTRUCTS",
+    writes: &[],
+}];
+
+/// Rows per class: all, and per context in table order.
+pub fn table_counts(table: &[Construct]) -> (Counts, Vec<(&'static str, Counts)>) {
+    let mut all = Counts::default();
+    let mut ctxs: Vec<(&'static str, Counts)> = Vec::new();
+    for c in table {
+        let i = ctxs
+            .iter()
+            .position(|(n, _)| *n == c.context)
+            .unwrap_or_else(|| {
+                ctxs.push((c.context, Counts::default()));
+                ctxs.len() - 1
+            });
+        for counts in [&mut all, &mut ctxs[i].1] {
+            match c.support {
+                sc_io::coverage::Support::Supported => counts.supported += 1,
+                sc_io::coverage::Support::Ignored => counts.ignored += 1,
+                sc_io::coverage::Support::Error => counts.error += 1,
+            }
+        }
+    }
+    (all, ctxs)
+}
+
+/// The numbers of a table-only reader as plain text.
+fn table_text(t: &TableOnly) -> String {
+    let (all, ctxs) = table_counts(t.table);
+    let mut out = format!(
+        "{}: {} table rows, not checked against a reference\n",
+        t.name,
+        all.total()
+    );
+    let mut line = |label: &str, c: &Counts| {
+        let _ = writeln!(
+            out,
+            "  {label:<28} supported {:>4}  ignored {:>4}  error {:>4}  total {:>4}",
+            c.supported,
+            c.ignored,
+            c.error,
+            c.total()
+        );
+    };
+    line("all", &all);
+    for (ctx, c) in &ctxs {
+        line(&format!("  {ctx}"), c);
+    }
+    out
+}
+
 impl Format {
     /// The parsed inventory.
     pub fn items(&self) -> Result<Vec<Item<'static>>> {
@@ -63,7 +138,11 @@ impl Format {
 /// Prints the numbers of every format. Fails if an inventory entry has no row or a row has
 /// no inventory entry.
 pub fn run() -> Result<()> {
-    check(FORMATS)
+    check(FORMATS)?;
+    for t in TABLE_ONLY {
+        print!("{}", table_text(t));
+    }
+    Ok(())
 }
 
 fn check(formats: &[Format]) -> Result<()> {
@@ -98,7 +177,7 @@ fn version_problems(f: &Format, items: &[Item<'_>]) -> Vec<String> {
         .collect()
 }
 
-fn counts_cells(c: &Counts) -> String {
+pub fn counts_cells(c: &Counts) -> String {
     format!(
         "{} | {} | {} | {}",
         c.supported,
@@ -245,6 +324,30 @@ mod tests {
             version_problems(&other, &other.items().unwrap()),
             ["T: top: A cites version 2"]
         );
+    }
+
+    #[test]
+    fn table_only_text_counts_rows() {
+        let t = table_text(&TABLE_ONLY[0]);
+        assert!(t.starts_with("Verilog: "));
+        assert!(t.contains("  keyword"));
+        let (all, ctxs) = table_counts(TABLE_ONLY[0].table);
+        assert_eq!(all.total(), TABLE_ONLY[0].table.len());
+        assert_eq!(
+            ctxs.iter().map(|(_, c)| c.total()).sum::<usize>(),
+            all.total()
+        );
+    }
+
+    #[test]
+    fn table_only_written_rows_are_supported() {
+        for t in TABLE_ONLY {
+            for (ctx, name) in t.writes {
+                assert!(t.table.iter().any(|r| r.context == *ctx
+                    && r.name == *name
+                    && r.support == sc_io::coverage::Support::Supported));
+            }
+        }
     }
 
     #[test]

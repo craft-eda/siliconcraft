@@ -328,7 +328,6 @@ pub(crate) fn coverage_page(
     items: &[Item<'_>],
     writes: &[(&str, &str)],
 ) -> String {
-    let written = !writes.is_empty();
     let mut out = header(title, source);
     out.push_str("An ignored construct gives one note with a count. An unknown construct gives one warning with a count.\n\n");
     if items.iter().any(|i| i.note == "parser only") {
@@ -340,6 +339,47 @@ pub(crate) fn coverage_page(
         &report(constructs, items),
     ));
     out.push_str("## Constructs\n\n");
+    construct_tables(&mut out, constructs, items, writes, true);
+    out
+}
+
+/// The page of a reader without an inventory: the same tables without the version and
+/// reference columns, under a banner that says the table is unchecked.
+pub(crate) fn table_only_page(
+    title: &str,
+    source: &str,
+    constructs: &[Construct],
+    writes: &[(&str, &str)],
+    reference: &str,
+) -> String {
+    let mut out = header(title, source);
+    let _ = writeln!(
+        out,
+        "Not checked against a reference. These rows come from the reader's construct table alone \
+and may be incomplete. {reference} was not available for an inventory (#136).\n"
+    );
+    out.push_str("An ignored construct gives one note with a count.\n\n");
+    out.push_str("## Numbers\n\n");
+    let (all, ctxs) = coverage::table_counts(constructs);
+    out.push_str("| | Supported | Ignored (note) | Error | Total |\n|---|---|---|---|---|\n");
+    let _ = writeln!(out, "| All | {} |", coverage::counts_cells(&all));
+    for (ctx, c) in &ctxs {
+        let _ = writeln!(out, "| {ctx} | {} |", coverage::counts_cells(c));
+    }
+    out.push_str("\n## Constructs\n\n");
+    construct_tables(&mut out, constructs, &[], writes, false);
+    out
+}
+
+/// One table per context in table order.
+fn construct_tables(
+    out: &mut String,
+    constructs: &[Construct],
+    items: &[Item<'_>],
+    writes: &[(&str, &str)],
+    sourced: bool,
+) {
+    let written = !writes.is_empty();
     let mut contexts: Vec<&str> = Vec::new();
     for c in constructs {
         if !contexts.contains(&c.context) {
@@ -348,27 +388,28 @@ pub(crate) fn coverage_page(
     }
     for ctx in contexts {
         let _ = writeln!(out, "### {ctx}\n");
-        out.push_str("| Construct | Support | Note | Version | Reference |");
-        out.push_str(if written {
-            " Written |\n|---|---|---|---|---|---|\n"
-        } else {
-            "\n|---|---|---|---|---|\n"
-        });
+        out.push_str("| Construct | Support | Note |");
+        if sourced {
+            out.push_str(" Version | Reference |");
+        }
+        let cols = 3 + if sourced { 2 } else { 0 } + usize::from(written);
+        if written {
+            out.push_str(" Written |");
+        }
+        out.push('\n');
+        out.push_str(&"|---".repeat(cols));
+        out.push_str("|\n");
         for c in constructs.iter().filter(|c| c.context == ctx) {
             let support = match c.support {
                 Support::Supported => "supported",
                 Support::Ignored => "ignored (note)",
                 Support::Error => "error",
             };
-            let (version, reference) = coverage::sources(constructs, items, c);
-            let _ = write!(
-                out,
-                "| `{}` | {support} | {} | {} | {} |",
-                c.name,
-                escape(c.note),
-                escape(&version),
-                escape(&reference)
-            );
+            let _ = write!(out, "| `{}` | {support} | {} |", c.name, escape(c.note));
+            if sourced {
+                let (version, reference) = coverage::sources(constructs, items, c);
+                let _ = write!(out, " {} | {} |", escape(&version), escape(&reference));
+            }
             if written {
                 let mark = if writes.contains(&(ctx, c.name)) {
                     "yes"
@@ -381,18 +422,23 @@ pub(crate) fn coverage_page(
         }
         out.push('\n');
     }
-    out
 }
 
-/// One coverage page per format, as `(file name, text)`.
+/// One coverage page per format, as `(file name, text)`: the formats with an inventory, then
+/// the table-only ones.
 fn format_pages() -> Result<Vec<(&'static str, String)>> {
-    coverage::FORMATS
+    let mut pages = coverage::FORMATS
         .iter()
         .map(|f| {
             let text = coverage_page(f.title, f.source, f.table, &f.items()?, f.writes);
             Ok((f.page, text))
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    pages.extend(coverage::TABLE_ONLY.iter().map(|t| {
+        let text = table_only_page(t.title, t.source, t.table, t.writes, "IEEE 1800-2023");
+        (t.page, text)
+    }));
+    Ok(pages)
 }
 
 /// The diagnostic code reference: one table per crate, from the registries.
@@ -1239,7 +1285,11 @@ mod tests {
     fn format_pages_follow_formats() {
         let pages = format_pages().unwrap();
         let names: Vec<&str> = pages.iter().map(|(n, _)| *n).collect();
-        let want: Vec<&str> = coverage::FORMATS.iter().map(|f| f.page).collect();
+        let want: Vec<&str> = coverage::FORMATS
+            .iter()
+            .map(|f| f.page)
+            .chain(coverage::TABLE_ONLY.iter().map(|t| t.page))
+            .collect();
         assert_eq!(names, want);
         check_unique(&pages).unwrap();
         for ((_, text), f) in pages.iter().zip(coverage::FORMATS) {
@@ -1253,5 +1303,18 @@ mod tests {
         let page = |n| (n, String::new());
         assert!(check_unique(&[page("a.md"), page("b.md")]).is_ok());
         assert!(check_unique(&[page("a.md"), page("b.md"), page("a.md")]).is_err());
+    }
+
+    #[test]
+    fn table_only_page_has_the_banner_and_no_reference_column() {
+        let pages = format_pages().unwrap();
+        let (_, text) = pages.iter().find(|(n, _)| *n == "verilog.md").unwrap();
+        assert!(text.starts_with("---\ntitle: Verilog coverage\n---\n"));
+        assert!(text.contains(
+            "Not checked against a reference. These rows come from the reader's construct table alone and may be incomplete. IEEE 1800-2023 was not available for an inventory (#136)."
+        ));
+        assert!(!text.contains("Reference |"));
+        assert!(!text.contains("| Version |"));
+        assert!(text.contains("| `always` | error |"));
     }
 }

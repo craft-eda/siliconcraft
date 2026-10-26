@@ -46,6 +46,10 @@ pub fn read(src: &[u8], file: &str) -> ReadResult<Netlist> {
         nettype_none: false,
         params: HashMap::new(),
         widths: HashMap::new(),
+        const_bits: 0,
+        const_budget: (src.len() as u64)
+            .saturating_mul(8)
+            .saturating_add(MAX_BITS),
     };
     for span in scanned.attributes {
         p.ignore("syntax", "attribute_instance", span);
@@ -64,6 +68,9 @@ struct Parser<'a> {
     nettype_none: bool,
     params: HashMap<String, i64>,
     widths: HashMap<String, u64>,
+    /// The bits of all constants so far and the most the read may hold.
+    const_bits: u64,
+    const_budget: u64,
 }
 
 fn row(ctx: &str, name: &str) -> Option<Support> {
@@ -222,6 +229,7 @@ impl<'a> Parser<'a> {
             return Err(self.expected("a directive"));
         };
         let name = self.directive_name(t);
+        let nspan = Span::from_range(t.start, t.start + name.len());
         match row("directive", name) {
             Some(Support::Supported) => {
                 let arg = self.bump();
@@ -243,10 +251,10 @@ impl<'a> Parser<'a> {
                 if name == "`resetall" {
                     self.nettype_none = false;
                 }
-                self.ignore("directive", name, t.span());
+                self.ignore("directive", name, nspan);
                 Ok(())
             }
-            Some(Support::Error) => Err(self.unsupported("directive", name, t.span())),
+            Some(Support::Error) => Err(self.unsupported("directive", name, nspan)),
             None => Err(self.bad_directive(t)),
         }
     }
@@ -264,8 +272,9 @@ impl<'a> Parser<'a> {
 
     fn bad_directive(&self, t: Tok) -> Diagnostic {
         let name = self.directive_name(t);
+        let nspan = Span::from_range(t.start, t.start + name.len());
         if row("directive", name).is_some() {
-            return self.unsupported("directive", name, t.span());
+            return self.unsupported("directive", name, nspan);
         }
         Diagnostic::error(
             VLG0004,
@@ -274,7 +283,7 @@ impl<'a> Parser<'a> {
                 &name[1..]
             ),
         )
-        .at(t.span().loc(self.file))
+        .at(nspan.loc(self.file))
     }
 
     /// A simple or escaped identifier that is not a reserved word.
@@ -348,6 +357,14 @@ impl<'a> Parser<'a> {
                 ));
             };
             if self.eat_kw("endmodule") {
+                if let Some(colon) = self.peek().filter(|c| c.kind == Kind::Punct(b':')) {
+                    let end = self.peek_at(1).map_or(colon.end, |n| n.end);
+                    return Err(self.unsupported(
+                        "syntax",
+                        "end_label",
+                        Span::from_range(colon.start, end),
+                    ));
+                }
                 return Ok(m);
             }
             self.item(&mut m, t)?;
@@ -491,6 +508,7 @@ impl<'a> Parser<'a> {
             _ => DeclKind::Wire,
         };
         self.pos += 1;
+        self.reject_strength_and_delay(true)?;
         let range = self.decl_head(false)?;
         let mut names = Vec::new();
         let mut assigns = Vec::new();
@@ -519,6 +537,7 @@ impl<'a> Parser<'a> {
 
     fn param_decl(&mut self) -> R<()> {
         self.pos += 1;
+        self.eat_kw("integer");
         self.sign();
         self.opt_range()?;
         loop {
@@ -536,6 +555,7 @@ impl<'a> Parser<'a> {
 
     fn assign(&mut self, m: &mut Module) -> R<()> {
         self.pos += 1;
+        self.reject_strength_and_delay(false)?;
         self.delay()?;
         loop {
             let (lhs, _) = self.expr()?;
@@ -562,6 +582,25 @@ impl<'a> Parser<'a> {
             Span::from_range(t.start, self.src.len()),
             "`specify` is not closed by `endspecify`",
         ))
+    }
+
+    /// A drive strength `(strong0, weak1)` after `assign` or a net keyword is an error that
+    /// names the strength; so is a delay after a net keyword.
+    fn reject_strength_and_delay(&self, net: bool) -> R<()> {
+        if Self::is_punct(self.peek(), b'(')
+            && let Some(k) = self.peek_at(1).filter(|k| k.kind == Kind::Ident)
+            && is_reserved(self.word(k))
+        {
+            return Err(if row("keyword", self.word(k)) == Some(Support::Error) {
+                self.unsupported("keyword", self.word(k), k.span())
+            } else {
+                self.unsupported("syntax", "drive_strength", k.span())
+            });
+        }
+        if net && let Some(h) = self.peek().filter(|h| h.kind == Kind::Punct(b'#')) {
+            return Err(self.unsupported("syntax", "net_delay", h.span()));
+        }
+        Ok(())
     }
 
     fn name_list(&mut self) -> R<Vec<Spanned<String>>> {
@@ -863,7 +902,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `size 'base digits` as bits, most significant first.
-    fn sized(&self, size_tok: Tok, based: Tok) -> R<Spanned<Vec<Bit>>> {
+    fn sized(&mut self, size_tok: Tok, based: Tok) -> R<Spanned<Vec<Bit>>> {
         let span = Span::from_range(size_tok.start, based.end);
         let size_text: String = self.word(size_tok).chars().filter(|&c| c != '_').collect();
         let size = size_text
@@ -880,6 +919,13 @@ impl<'a> Parser<'a> {
                 &format!("a constant may have at most {MAX_BITS} bits"),
             ));
         }
+        self.const_bits = self.const_bits.saturating_add(size);
+        if self.const_bits > self.const_budget {
+            return Err(self.limit(
+                size_tok.span(),
+                "the constants of this file are larger than the file can describe",
+            ));
+        }
         let size = usize::try_from(size).unwrap_or(0);
         let text = self.text(based);
         let mut i = 1;
@@ -893,14 +939,28 @@ impl<'a> Parser<'a> {
             .filter(|c| !c.is_ascii_whitespace() && *c != b'_')
             .map(|c| c.to_ascii_lowercase())
             .collect();
+        let bits = self.digit_bits(base, &digits, size, span, based.span())?;
+        Ok(Spanned { value: bits, span })
+    }
+
+    /// The `size` bits, most significant first, of `digits` in `base` (`b`, `o`, `d` or `h`).
+    /// A non-zero digit that would be cut off is `VLG0005`.
+    fn digit_bits(
+        &self,
+        base: u8,
+        digits: &[u8],
+        size: usize,
+        span: Span,
+        tok: Span,
+    ) -> R<Vec<Bit>> {
         let bad = |c: u8| {
             self.value_err(
-                based.span(),
+                tok,
                 format!("`{}` is not a digit of base {}", c as char, base as char),
             )
         };
         if digits.is_empty() {
-            return Err(self.value_err(based.span(), "a based number needs a digit"));
+            return Err(self.value_err(tok, "a based number needs a digit"));
         }
         let mut bits: Vec<Bit> = Vec::new();
         if base == b'd' {
@@ -909,16 +969,19 @@ impl<'a> Parser<'a> {
                 bits = vec![b; size];
             } else {
                 let mut v: u128 = 0;
-                for &c in &digits {
+                for &c in digits {
                     if !c.is_ascii_digit() {
                         return Err(bad(c));
                     }
                     v = v
                         .checked_mul(10)
                         .and_then(|v| v.checked_add(u128::from(c - b'0')))
-                        .ok_or_else(|| {
-                            self.value_err(based.span(), "the decimal value is too large")
-                        })?;
+                        .ok_or_else(|| self.value_err(tok, "the decimal value is too large"))?;
+                }
+                if size < 128 && v >> size != 0 {
+                    return Err(
+                        self.value_err(span, format!("the value does not fit in {size} bits"))
+                    );
                 }
                 for k in (0..size).rev() {
                     let one = k < 128 && (v >> k) & 1 == 1;
@@ -931,7 +994,7 @@ impl<'a> Parser<'a> {
                 b'o' => 3,
                 _ => 4,
             };
-            for &c in &digits {
+            for &c in digits {
                 match c {
                     b'x' => bits.extend(std::iter::repeat_n(Bit::X, per)),
                     b'z' | b'?' => bits.extend(std::iter::repeat_n(Bit::Z, per)),
@@ -951,7 +1014,13 @@ impl<'a> Parser<'a> {
                 }
             }
             if bits.len() > size {
-                bits.drain(..bits.len() - size);
+                let cut = bits.len() - size;
+                if bits[..cut].iter().any(|b| *b != Bit::Zero) {
+                    return Err(
+                        self.value_err(span, format!("the value does not fit in {size} bits"))
+                    );
+                }
+                bits.drain(..cut);
             } else if bits.len() < size {
                 let pad = match bits.first() {
                     Some(b @ (Bit::X | Bit::Z)) => *b,
@@ -962,7 +1031,7 @@ impl<'a> Parser<'a> {
                 bits = v;
             }
         }
-        Ok(Spanned { value: bits, span })
+        Ok(bits)
     }
 
     // Constant expressions.
@@ -1459,5 +1528,63 @@ mod tests {
         let (n, diags) = read(src, "t.v").expect("reads");
         assert_eq!(n.modules.len(), 1);
         assert_eq!(diags.len(), 1);
+    }
+
+    #[test]
+    fn many_large_constants_are_bounded() {
+        let one = "module m; c u (.A(1048576'd0)); endmodule";
+        ok(one);
+        let conns: Vec<String> = (0..300).map(|i| format!(".P{i}(1048576'd0)")).collect();
+        let src = format!("module m; c u ({}); endmodule", conns.join(", "));
+        assert_eq!(fail_code(&src), VLG0006);
+    }
+
+    #[test]
+    fn truncating_a_non_zero_digit_is_an_error() {
+        for src in [
+            "module m; c u (.A(4'hFF)); endmodule",
+            "module m; c u (.A(8'd256)); endmodule",
+            "module m; c u (.A(2'b100)); endmodule",
+            "module m; c u (.A(3'o17)); endmodule",
+            "module m; c u (.A(2'bx11)); endmodule",
+        ] {
+            assert_eq!(fail_code(src), VLG0005, "{src}");
+        }
+        ok("module m; c u (.A(4'h0F), .B(8'd255), .C(2'b001)); endmodule");
+    }
+
+    #[test]
+    fn scanner_rules_reach_the_reader() {
+        ok("\u{feff}module m; endmodule");
+        let src = "`define X \"unterminated\nmodule m; endmodule";
+        let d = fail(src);
+        assert_eq!(d.code, VLG0002);
+        assert_eq!(text(src, &d), "`define");
+        ok("(* a = \"*)\" *) module m; endmodule");
+    }
+
+    #[test]
+    fn named_unsupported_forms() {
+        for (src, want) in [
+            ("module m; wire #1 w; endmodule", "#"),
+            (
+                "module m; assign (strong0, weak1) a = b; endmodule",
+                "strong0",
+            ),
+            (
+                "module m; wire (supply0, strong1) w = a; endmodule",
+                "supply0",
+            ),
+            ("module m; endmodule : m", ": m"),
+        ] {
+            let d = fail(src);
+            assert_eq!(d.code, VLG0002, "{src}");
+            assert_eq!(text(src, &d), want, "{src}");
+        }
+        let m = module(
+            "module m; parameter integer W = 4; localparam integer V = W; wire [V:0] a; endmodule",
+        );
+        assert_eq!(m.decls[0].range, Some((4, 0)));
+        assert_eq!(fail_code("module m; integer i; endmodule"), VLG0002);
     }
 }

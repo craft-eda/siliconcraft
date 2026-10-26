@@ -7,7 +7,8 @@
 //! case). The reader has no preprocessor, so every directive except the ones listed as
 //! supported or ignored is an error; preprocess the netlist first.
 //!
-//! No inventory of the reference backs this table yet, so nothing checks it for completeness.
+//! The table is not checked against an inventory of the reference, so it may be incomplete;
+//! the coverage page says so.
 
 use crate::coverage::{Construct, Support, construct_table};
 
@@ -21,6 +22,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "sized_literal", "unsized_literal", "bit_select", "part_select", "concatenation",
         "replication", "named_connection", "ordered_connection", "ansi_port_list",
         "non_ansi_port_list", "implicit_net", "empty_named_connection");
+    Supported("syntax", "the type is not stored"; "typed_parameter");
     Supported("syntax", "same meaning as an assign statement"; "net_decl_assignment");
     Ignored("keyword", "signedness does not change connectivity"; "signed", "unsigned");
     Ignored("keyword", "timing checks are skipped whole; timing is lost"; "specify",
@@ -90,6 +92,9 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("syntax", "the width is unknown: write a sized literal";
         "unsized_literal_in_connection");
     Error("syntax", "the width is unknown: write a sized literal"; "unbased_unsized_literal");
+    Error("syntax", "net delays are not supported; the delay would be lost silently"; "net_delay");
+    Error("syntax", "drive strengths are not supported"; "drive_strength");
+    Error("syntax", "end labels are not supported; remove the label"; "end_label");
     Error("syntax", "instance arrays are not supported; write each instance"; "instance_array");
     Error("syntax", "operators are not supported in a connection or an assign";
         "operator");

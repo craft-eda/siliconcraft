@@ -1,13 +1,17 @@
 //! The Verilog scanner: bytes to tokens with spans.
 //!
 //! Comments and attributes (`(* ... *)`) never become tokens; the spans of attributes are
-//! returned beside the tokens. `` `timescale `` takes the rest of its line as one token.
+//! returned beside the tokens. A `` `timescale `` or a directive that the reader rejects takes
+//! the rest of its line as one opaque token (a trailing backslash continues the line). A
+//! leading UTF-8 byte order mark is skipped.
 //! Escaped identifiers must be valid UTF-8.
 
 use sc_api::diag::Diagnostic;
 
 use crate::Span;
 use crate::codes::VLG0001;
+use crate::coverage::{Support, lookup};
+use crate::verilog::constructs::CONSTRUCTS;
 
 /// The kind of a token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,7 +88,11 @@ fn is_ident(b: u8) -> bool {
 )]
 pub fn scan(src: &[u8], file: &str) -> Result<Scanned, Diagnostic> {
     let mut out = Scanned::default();
-    let mut i = 0;
+    let mut i = if src.starts_with(b"\xEF\xBB\xBF") {
+        3
+    } else {
+        0
+    };
     while i < src.len() {
         let b = src[i];
         let start = i;
@@ -106,7 +114,7 @@ pub fn scan(src: &[u8], file: &str) -> Result<Scanned, Diagnostic> {
             continue;
         }
         if b == b'(' && src.get(i + 1) == Some(&b'*') && src.get(i + 2) != Some(&b')') {
-            let Some(close) = find(src, i + 2, *b"*)") else {
+            let Some(close) = attribute_end(src, i + 2) else {
                 return Err(err(file, start, src.len(), "attribute is not closed"));
             };
             i = close + 2;
@@ -149,10 +157,18 @@ pub fn scan(src: &[u8], file: &str) -> Result<Scanned, Diagnostic> {
                 if i == name {
                     return Err(err(file, start, i, "directive has no name"));
                 }
-                if &src[name..i] == b"timescale" {
+                let full = std::str::from_utf8(&src[start..i]).unwrap_or("`");
+                if full == "`timescale"
+                    || lookup(CONSTRUCTS, "directive", full)
+                        .is_some_and(|c| c.support == Support::Error)
+                {
                     while i < src.len() && src[i] != b'\n' {
+                        if src[i] == b'\\' && i + 1 < src.len() {
+                            i += 1;
+                        }
                         i += 1;
                     }
+                    i = i.min(src.len());
                 }
                 Kind::Directive
             }
@@ -233,6 +249,26 @@ pub fn scan(src: &[u8], file: &str) -> Result<Scanned, Diagnostic> {
     Ok(out)
 }
 
+/// The offset of the `*)` that closes an attribute whose body starts at `from`. A `*)` inside
+/// a string does not close it.
+fn attribute_end(src: &[u8], from: usize) -> Option<usize> {
+    let mut i = from;
+    while i < src.len() {
+        match src[i] {
+            b'"' => {
+                i += 1;
+                while i < src.len() && src[i] != b'"' {
+                    i += if src[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'*' if src.get(i + 1) == Some(&b')') => return Some(i),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 fn digits(src: &[u8], i: &mut usize) {
     while src
         .get(*i)
@@ -300,6 +336,26 @@ mod tests {
         let t = kinds("`timescale 1ns/1ps\nmodule");
         assert_eq!(t[0], (Kind::Directive, "`timescale 1ns/1ps"));
         assert_eq!(t.len(), 2);
+    }
+
+    #[test]
+    fn bom_is_skipped_and_rejected_directives_take_the_line() {
+        let s = scan(b"\xEF\xBB\xBFa", "t.v").unwrap();
+        assert_eq!(s.toks[0].start, 3);
+        let t = kinds("`define X \"open\nb");
+        assert_eq!(
+            t,
+            [(Kind::Directive, "`define X \"open"), (Kind::Ident, "b")]
+        );
+        let t = kinds("`define X 1 \\\n 2\nb");
+        assert_eq!(t.len(), 2);
+    }
+
+    #[test]
+    fn attribute_ends_outside_strings() {
+        let s = scan(b"(* a = \"*)\" *) b", "t.v").unwrap();
+        assert_eq!(s.toks.len(), 1);
+        assert_eq!(s.attributes, [Span { start: 0, end: 14 }]);
     }
 
     #[test]

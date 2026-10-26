@@ -184,6 +184,7 @@ pub const SEEDS_VERILOG: &[&str] = &[
 module m1 (input [3:0] a, input b, output [3:0] y, inout io);
   parameter W = 4;
   localparam V = W * 2 - 1;
+  parameter integer T = 2;
   wire [W-1:0] n;
   tri t;
   supply0 gnd;
@@ -336,6 +337,10 @@ mod tests {
     use crate::{lef, liberty, verilog};
 
     const INSERTS: &[&str] = &[
+        "{", "}", "(", ")", ";", ":", "\"", "/*", "\\\n", "END", "\n",
+    ];
+
+    const INSERTS_VERILOG: &[&str] = &[
         "{",
         "}",
         "(",
@@ -345,7 +350,6 @@ mod tests {
         "\"",
         "/*",
         "\\\n",
-        "END",
         "\n",
         "module",
         "endmodule",
@@ -365,7 +369,10 @@ mod tests {
     ];
 
     /// A seed index and up to 8 edits.
-    fn mutated(seeds: &'static [&'static str]) -> impl Strategy<Value = Vec<u8>> {
+    fn mutated(
+        seeds: &'static [&'static str],
+        inserts: &'static [&'static str],
+    ) -> impl Strategy<Value = Vec<u8>> {
         let edit = (0..5_u8, any::<usize>(), any::<usize>(), any::<u8>());
         (0..seeds.len(), prop::collection::vec(edit, 0..=8)).prop_map(move |(i, edits)| {
             let mut b = seeds[i].as_bytes().to_vec();
@@ -379,7 +386,7 @@ mod tests {
                     }
                     2 => b.truncate(pos),
                     _ => {
-                        let s = INSERTS[c % INSERTS.len()].as_bytes();
+                        let s = inserts[c % inserts.len()].as_bytes();
                         b.splice(pos..pos, s.iter().copied());
                     }
                 }
@@ -412,17 +419,17 @@ mod tests {
         }
 
         #[test]
-        fn liberty_mutated_seeds(d in mutated(SEEDS_LIBERTY)) {
+        fn liberty_mutated_seeds(d in mutated(SEEDS_LIBERTY, INSERTS)) {
             liberty(&d);
         }
 
         #[test]
-        fn lef_mutated_seeds(d in mutated(SEEDS_LEF)) {
+        fn lef_mutated_seeds(d in mutated(SEEDS_LEF, INSERTS)) {
             lef(&d);
         }
 
         #[test]
-        fn verilog_mutated_seeds(d in mutated(SEEDS_VERILOG)) {
+        fn verilog_mutated_seeds(d in mutated(SEEDS_VERILOG, INSERTS_VERILOG)) {
             verilog(&d);
         }
     }
@@ -464,18 +471,55 @@ mod tests {
     fn seeds_cover_supported_constructs() {
         assert_covered(liberty::constructs::CONSTRUCTS, SEEDS_LIBERTY);
         assert_covered(lef::constructs::CONSTRUCTS, SEEDS_LEF);
-        let verilog_table: Vec<_> = verilog::CONSTRUCTS
+        let code = strip_comments(&SEEDS_VERILOG.join("\n"));
+        for c in verilog::CONSTRUCTS
             .iter()
-            .map(|c| (c.context, probe(c.name), c.support))
-            .collect();
-        for (ctx, probe, support) in verilog_table {
-            if support == Support::Supported {
-                assert!(
-                    SEEDS_VERILOG.iter().any(|s| s.contains(probe)),
-                    "no seed uses {ctx} {probe}"
-                );
-            }
+            .filter(|c| c.support == Support::Supported)
+        {
+            let probe = probe(c.name);
+            let text = if matches!(c.name, "line_comment" | "block_comment") {
+                SEEDS_VERILOG.join("\n")
+            } else {
+                code.clone()
+            };
+            assert!(
+                contains_whole(&text, probe),
+                "no seed uses {} {}",
+                c.context,
+                c.name
+            );
         }
+    }
+
+    /// `text` without `//` and `/* */` comments.
+    fn strip_comments(text: &str) -> String {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(i) = rest.find('/') {
+            out.push_str(&rest[..i]);
+            let tail = &rest[i..];
+            rest = if tail.starts_with("//") {
+                tail.find('\n').map_or("", |n| &tail[n..])
+            } else if tail.starts_with("/*") {
+                tail.find("*/").map_or("", |n| &tail[n + 2..])
+            } else {
+                out.push('/');
+                &tail[1..]
+            };
+        }
+        out + rest
+    }
+
+    /// True when `probe` occurs in `text` and is not part of a longer name.
+    fn contains_whole(text: &str, probe: &str) -> bool {
+        let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        text.match_indices(probe).any(|(i, _)| {
+            let before = text[..i].chars().next_back();
+            let after = text[i + probe.len()..].chars().next();
+            let starts = probe.chars().next().is_some_and(|c| word(Some(c)));
+            let ends = probe.chars().next_back().is_some_and(|c| word(Some(c)));
+            (!starts || !word(before)) && (!ends || !word(after))
+        })
     }
 
     /// The text that shows a syntax row of the Verilog table in a seed. Keywords and
@@ -498,6 +542,7 @@ mod tests {
             "implicit_net" => "implicit_n",
             "empty_named_connection" => ".Z()",
             "net_decl_assignment" => "wire w = b",
+            "typed_parameter" => "parameter integer T = 2",
             other => other,
         }
     }
