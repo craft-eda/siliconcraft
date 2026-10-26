@@ -1,7 +1,7 @@
 //! `io.read_sdc`: reads SDC files into the constraint model.
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
-use sc_api::diag::Diagnostic;
+use sc_api::diag::{Code, Diagnostic};
 use sc_api::fact::Fact;
 use sc_io::sdc;
 use sc_kernel::Ctx;
@@ -41,7 +41,7 @@ impl Command<Ctx> for ReadSdcCmd {
     fn meta(&self) -> CommandMeta {
         CommandMeta {
             id: "io.read_sdc",
-            doc: "Reads SDC files into the design as typed constraint commands. Object queries stay unresolved; timing resolves them later. If any file fails, the design is unchanged.",
+            doc: "Reads SDC files into the design as typed constraint commands. Object queries stay unresolved; timing resolves them later. If any file fails, the design is unchanged; notes and warnings of the files read before the failure are still reported.",
             kind: CommandKind::Mutation,
             undoable: true,
             cancellable: false,
@@ -56,6 +56,12 @@ impl Command<Ctx> for ReadSdcCmd {
     }
 
     fn run(&self, ctx: &mut Ctx, p: ReadSdcParams) -> Result<SdcRead, Diagnostic> {
+        if p.files.is_empty() {
+            return Err(Diagnostic::error(
+                Code::new("API0001"),
+                "`files` names no SDC file",
+            ));
+        }
         let mut t = ctx.db.begin();
         let mut commands = 0_u32;
         let mut ignored = 0_u64;
@@ -96,7 +102,8 @@ impl Command<Ctx> for ReadSdcCmd {
             }
         }
         if let Some(diags) = failure {
-            // Dropping `t` leaves the design as it was.
+            // Dropping `t` leaves the design as it was. The notes and warnings of the files
+            // read before the failure are emitted with the failure: `fail` emits them.
             drop(t);
             let all = notes.into_iter().chain(diags).collect();
             return Err(fail(ctx, all, "reading the SDC files"));
@@ -249,10 +256,68 @@ mod tests {
 
     #[test]
     fn read_sdc_later_file_error_drops_earlier_file() {
+        let reg = standard();
         let dir = tempfile::tempdir().unwrap();
-        let ok = write_file(dir.path(), "ok.sdc", "create_clock -name c -period 10\n");
+        let ok = write_file(
+            dir.path(),
+            "ok.sdc",
+            "create_clock -name c -period 10 [get_ports clk -quiet]\n",
+        );
         let bad = write_file(dir.path(), "bad.sdc", "frobnicate 1\n");
-        assert_failed_step_changes_nothing(&[ok, bad], "SDC0004");
+        let mut ctx = Ctx::new(Db::new());
+        let before = ctx.db.snapshot().epoch;
+        let e = run(&reg, &mut ctx, json!({"files": [ok, bad.clone()]})).unwrap_err();
+        assert_eq!(e.code.as_str(), "SDC0004");
+        match e.locations.first() {
+            Some(sc_api::diag::Location::Span { file, .. }) => assert_eq!(file, &bad),
+            other => panic!("no span: {other:?}"),
+        }
+        let snap = ctx.db.snapshot();
+        assert_eq!(snap.epoch, before);
+        assert_eq!(snap.design.constraints.cmds.len(), 0);
+        assert_eq!(snap.design.constraints.files.len(), 0);
+        // The note of the first file stays in the events; the error is only returned.
+        let (events, _) = ctx.env.events.take_sorted();
+        let codes: Vec<_> = events.iter().map(|(_, _, d)| d.code.as_str()).collect();
+        assert_eq!(codes, ["SDC0003"]);
+    }
+
+    #[test]
+    fn read_sdc_two_files_in_one_call() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let ta = "create_clock -name c1 -period 10\n";
+        let tb = "# padding\n\ncreate_clock -name c2 -period 5\n";
+        let first = write_file(dir.path(), "a.sdc", ta);
+        let second = write_file(dir.path(), "b.sdc", tb);
+        let mut ctx = Ctx::new(Db::new());
+        let out = run(
+            &reg,
+            &mut ctx,
+            json!({"files": [first.clone(), second.clone()]}),
+        )
+        .unwrap();
+        assert_eq!(out["commands"], 2);
+        let set = ctx.db.snapshot().design.constraints.clone();
+        assert_eq!(set.files, [first, second]);
+        assert_eq!(set.cmds.len(), 2);
+        for (c, (idx, text)) in set.cmds.iter().zip([(0, ta), (1, tb)]) {
+            assert_eq!(c.file, idx);
+            let (from, to) = (c.at.start as usize, c.at.end as usize);
+            assert!(from < to && to <= text.len());
+            assert!(text[from..to].starts_with("create_clock"));
+        }
+        assert_eq!(ctx.db.history().len(), 1, "one transaction");
+    }
+
+    #[test]
+    fn read_sdc_no_files_is_an_error() {
+        let reg = standard();
+        let mut ctx = Ctx::new(Db::new());
+        let before = ctx.db.snapshot().epoch;
+        let e = run(&reg, &mut ctx, json!({"files": []})).unwrap_err();
+        assert_eq!(e.code.as_str(), "API0001");
+        assert_eq!(ctx.db.snapshot().epoch, before);
     }
 
     #[test]
