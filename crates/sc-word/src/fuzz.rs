@@ -33,12 +33,12 @@ pub fn text(data: &[u8]) {
                 }
             }
         }
-        Ok(ir) => {
+        Ok((ir, _)) => {
             let _ = t.commit("fuzz");
             let first = print(&ir, &db.snapshot().design);
             let mut t = db.begin();
             let again = match parse(&first, FILE, &mut t) {
-                Ok(ir) => ir,
+                Ok((ir, _)) => ir,
                 Err(d) => panic!("printed text does not parse: {d:?}\n{first}"),
             };
             let _ = t.commit("fuzz");

@@ -90,25 +90,25 @@ pub(crate) fn kind_from_text(s: &str) -> Option<OpKind> {
     OpKind::ALL.iter().copied().find(|k| kind_text(*k) == s)
 }
 
-const PREDS: [(Pred, &str); 10] = [
-    (Pred::Eq, "eq"),
-    (Pred::Ne, "ne"),
-    (Pred::Ult, "ult"),
-    (Pred::Ule, "ule"),
-    (Pred::Ugt, "ugt"),
-    (Pred::Uge, "uge"),
-    (Pred::Slt, "slt"),
-    (Pred::Sle, "sle"),
-    (Pred::Sgt, "sgt"),
-    (Pred::Sge, "sge"),
-];
-
 pub(crate) fn pred_text(p: Pred) -> &'static str {
-    PREDS.iter().find(|(q, _)| *q == p).map_or("eq", |(_, s)| s)
+    match p {
+        Pred::Eq => "eq",
+        Pred::Ne => "ne",
+        Pred::Ult => "ult",
+        Pred::Ule => "ule",
+        Pred::Ugt => "ugt",
+        Pred::Uge => "uge",
+        Pred::Slt => "slt",
+        Pred::Sle => "sle",
+        Pred::Sgt => "sgt",
+        Pred::Sge => "sge",
+    }
 }
 
 pub(crate) fn pred_from_text(s: &str) -> Option<Pred> {
-    PREDS.iter().find(|(_, n)| *n == s).map(|(p, _)| *p)
+    (0..)
+        .map_while(Pred::from_code)
+        .find(|p| pred_text(*p) == s)
 }
 
 #[cfg(test)]

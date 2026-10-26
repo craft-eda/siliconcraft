@@ -3,12 +3,14 @@
 use std::fmt::Write;
 
 use proptest::prelude::*;
-use sc_api::diag::{Diagnostic, Location};
+use sc_api::diag::{Diagnostic, Location, Severity};
+use sc_core::id::DpRegionId;
 use sc_db::Db;
 
-use super::{MAX_CONST_WORDS, MAX_TEXT_BYTES, kind_text, parse, print};
+use super::{MAX_CONST_WORDS, MAX_TEXT_BYTES, kind_text, parse, pred_text, print};
 use crate::verify::tests::{build, step};
-use crate::{OpKind, OpSpec, Pred, WordIr};
+use crate::verify::{VerifyOptions, verify};
+use crate::{OpKind, OpSpec, Pred, SrcSpan, ValueId, WordIr};
 
 const BASIC: &str = r#"sc.word 1
 dp_region #0 "mac_0"
@@ -136,7 +138,7 @@ const EXAMPLES: &[&str] = &[BASIC, OPS, INSTS, FORWARD, WIDE, EMPTY];
 fn read(text: &str) -> Result<(WordIr, Db), Vec<Diagnostic>> {
     let mut db = Db::new();
     let mut t = db.begin();
-    let ir = parse(text, "t.wir", &mut t)?;
+    let (ir, _) = parse(text, "t.wir", &mut t)?;
     let _ = t.commit("parse");
     Ok((ir, db))
 }
@@ -165,19 +167,11 @@ fn every_op_kind_has_an_example() {
             "no example for {name}"
         );
     }
-    for p in [
-        Pred::Eq,
-        Pred::Ne,
-        Pred::Ult,
-        Pred::Ule,
-        Pred::Ugt,
-        Pred::Uge,
-        Pred::Slt,
-        Pred::Sle,
-        Pred::Sgt,
-        Pred::Sge,
-    ] {
-        let name = super::pred_text(p);
+    // Every code that names a predicate.
+    let preds: Vec<Pred> = (0..).map_while(Pred::from_code).collect();
+    assert_eq!(preds.len(), 10);
+    for p in preds {
+        let name = pred_text(p);
         assert!(
             EXAMPLES
                 .iter()
@@ -187,14 +181,73 @@ fn every_op_kind_has_an_example() {
     }
 }
 
+/// Adds a callee with `outs % 4` outputs and a caller that instantiates it, with escaped
+/// names and source spans.
+fn extras(ir: &mut WordIr, name: &str, start: u32, len: u32, outs: u8) {
+    let file = format!("f{name}.sv");
+    let span = SrcSpan {
+        file: &file,
+        start,
+        end: start + len,
+    };
+    let callee = ir.add_module(&format!("c{name}")).unwrap();
+    let a = ir
+        .add_op(
+            callee,
+            OpSpec::Input {
+                name: &format!("a{name}"),
+                width: 8,
+            },
+            None,
+            Some(span),
+        )
+        .unwrap();
+    let av = ValueId::new(ir.op_results(a).start);
+    for k in 0..outs % 4 {
+        let n = format!("o{k}{name}");
+        ir.add_op(
+            callee,
+            OpSpec::Output {
+                name: &n,
+                value: av,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    let top = ir.add_module(&format!("u{name}")).unwrap();
+    let x = ir
+        .add_op(
+            top,
+            OpSpec::Input {
+                name: "x",
+                width: 8,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let xv = ValueId::new(ir.op_results(x).start);
+    let spec = OpSpec::Inst {
+        callee,
+        name: &format!("i{name}"),
+        args: &[xv],
+    };
+    ir.add_op(top, spec, None, Some(span)).unwrap();
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
 
     #[test]
     fn generated_ir_round_trips(
-        modules in proptest::collection::vec(proptest::collection::vec(step(), 0..40), 1..4)
+        modules in proptest::collection::vec(proptest::collection::vec(step(), 0..40), 1..4),
+        name in "[a-z\"\\\u{a}\u{1}\u{e9} ]{0,6}",
+        (start, len, outs) in (0u32..1000, 0u32..1000, any::<u8>()),
     ) {
-        let ir = build(&modules);
+        let mut ir = build(&modules);
+        extras(&mut ir, &name, start, len, outs);
         let mut db = Db::new();
         let mut t = db.begin();
         for i in 0..3 {
@@ -298,98 +351,362 @@ fn module(body: &str) -> String {
     format!("sc.word 1\nmodule \"m\" {{\n{body}}}\n")
 }
 
-#[test]
-fn parse_errors_have_spans() {
-    let table: Vec<(String, &str, &str)> = vec![
-        (module("  %0 = input \"a\" : i8 junk\n"), "WRD0201", "junk"),
-        ("sc.word 1\n?\n".into(), "WRD0201", "?"),
-        (
-            module("  %0 = input \"a\" : i8\n  output \"y\" %x\n"),
-            "WRD0202",
-            "%x",
-        ),
-        (
-            module("  %0 = input \"a\" : i8\n  inst \"nope\" \"u\" (%0)\n"),
-            "WRD0202",
-            "\"nope\"",
-        ),
-        (module("  %0 = input \"a\" : i8 #3\n"), "WRD0202", "#3"),
-        (
-            module("  %a = input \"a\" : i8\n  %a = input \"b\" : i8\n"),
-            "WRD0203",
-            "%a",
-        ),
-        (
-            "sc.word 1\ndp_region #0 \"a\"\ndp_region #0 \"b\"\n".into(),
-            "WRD0203",
-            "#0",
-        ),
-        ("sc.word 2\n".into(), "WRD0204", "2"),
-        ("module \"m\" {\n}\n".into(), "WRD0204", "module"),
-        ("sc.word\n".into(), "WRD0204", "\n"),
-        (module("  %0 = const 0x100 : i8\n"), "WRD0115", "0x100"),
-        (module("  %0 = input \"a\\q\" : i8\n"), "WRD0201", "\\q"),
-        (module("  %0 = input \"a\\x80\" : i8\n"), "WRD0201", "\\x80"),
-        (module("  %0 = input \"a : i8\n"), "WRD0201", "\""),
-        (module("  %0 = frob %0 : i8\n"), "WRD0201", "frob"),
-        (
-            module("  %0, %1 = input \"a\" : i8\n"),
-            "WRD0201",
-            "%0, %1 = input \"a\"",
-        ),
-        (module("  %0 = input \"a\"\n"), "WRD0201", "\n"),
-        (
-            module("  %0 = input \"a\" : i8, i8\n"),
-            "WRD0201",
-            "%0 = input \"a\" : i8, i8",
-        ),
-        (module("  %0 = add : i8\n"), "WRD0201", ":"),
-        (module("  %0 = input \"a\" : i8\n"), "WRD0000", ""),
-        ("sc.word 1\nmodule \"m\" {\n".into(), "WRD0201", ""),
-        (module("  %0 = const 0x : i8\n"), "WRD0201", "0x"),
-        (
-            module("  %0 = input \"a\" : i99999999999\n"),
-            "WRD0201",
-            "i99999999999",
-        ),
-        (module("  %0 = input \"a\" : j8\n"), "WRD0201", "j8"),
-        (module("  %0 = icmp zz %0, %0 : i1\n"), "WRD0201", "zz"),
-    ];
-    for (text, code, want) in table {
-        let mut db = Db::new();
-        let mut t = db.begin();
-        let r = parse(&text, "t.wir", &mut t);
-        if code == "WRD0000" {
-            assert!(r.is_ok(), "{text}");
-            continue;
-        }
-        let diags = r.expect_err(&text);
-        let d = &diags[0];
-        assert_eq!(d.code.as_str(), code, "{text}\n{diags:#?}");
-        let Location::Span { file, start, end } = &d.locations[0] else {
-            panic!("no span in {d:?}");
+/// Parses `text` and returns the diagnostics of its failure.
+fn fails(text: &str) -> Vec<Diagnostic> {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    match parse(text, "t.wir", &mut t) {
+        Ok(_) => panic!("parsed:\n{text}"),
+        Err(d) => d,
+    }
+}
+
+/// Checks the first diagnostic and the span of every diagnostic.
+fn check(text: &str, code: &str, want: &str, msg: &str) {
+    let diags = fails(text);
+    for d in &diags {
+        let [Location::Span { file, start, end }] = &d.locations[..] else {
+            panic!("expected one span in {d:?}\n{text}");
         };
         assert_eq!(file, "t.wir");
         assert!(start <= end && *end as usize <= text.len(), "{d:?}");
-        let got = &text[*start as usize..*end as usize];
-        if want.is_empty() {
-            assert_eq!(*start as usize, text.len(), "{text}\n{d:?}");
-        } else {
-            assert_eq!(got, want, "{text}\n{d:?}");
-            if want == "%a" || want == "#0" {
-                // A duplicate is reported at its second definition.
-                let last = text.match_indices(want).last().unwrap().0;
-                assert_eq!(*start as usize, last, "{text}\n{d:?}");
-            }
+    }
+    let d = &diags[0];
+    assert_eq!(d.code.as_str(), code, "{text}\n{diags:#?}");
+    assert!(
+        d.message.contains(msg),
+        "{msg:?} not in {:?}\n{text}",
+        d.message
+    );
+    let Location::Span { start, end, .. } = &d.locations[0] else {
+        unreachable!()
+    };
+    if want.is_empty() {
+        assert_eq!(*start as usize, text.len(), "{text}\n{d:?}");
+    } else {
+        assert_eq!(&text[*start as usize..*end as usize], want, "{text}\n{d:?}");
+        if ["%a", "#0", "\"m\""].contains(&want) && code == "WRD0203" {
+            // A duplicate is reported at its second definition.
+            let last = text.match_indices(want).last().unwrap().0;
+            assert_eq!(*start as usize, last, "{text}\n{d:?}");
         }
     }
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "one row per case")]
+fn parse_errors_have_spans() {
+    let table: Vec<(String, &str, &str, &str)> = vec![
+        (
+            module("  %0 = input \"a\" : i8 junk\n"),
+            "WRD0201",
+            "junk",
+            "expected the end of the line",
+        ),
+        (
+            "sc.word 1\n?\n".into(),
+            "WRD0201",
+            "?",
+            "unexpected character",
+        ),
+        (
+            module("  %0 = input \"a\" : i8\n  output \"y\" %x\n"),
+            "WRD0202",
+            "%x",
+            "`%x` is not defined in module \"m\"",
+        ),
+        (
+            module("  %0 = input \"a\" : i8\n  inst \"nope\" \"u\" (%0)\n"),
+            "WRD0202",
+            "\"nope\"",
+            "there is no module \"nope\"",
+        ),
+        (
+            module("  %0 = input \"a\" : i8 #3\n"),
+            "WRD0202",
+            "#3",
+            "region #3 is not declared",
+        ),
+        (
+            module("  %a = input \"a\" : i8\n  %a = input \"b\" : i8\n"),
+            "WRD0203",
+            "%a",
+            "`%a` is defined twice",
+        ),
+        (
+            "sc.word 1\ndp_region #0 \"a\"\ndp_region #0 \"b\"\n".into(),
+            "WRD0203",
+            "#0",
+            "region #0 is declared twice",
+        ),
+        (
+            "sc.word 1\nmodule \"m\" {\n}\nmodule \"m\" {\n}\n".into(),
+            "WRD0203",
+            "\"m\"",
+            "module \"m\" is defined twice",
+        ),
+        (
+            "sc.word 1\ndp_region #0 \"a\"\nmodule \"m\" {\n}\n".into(),
+            "WRD0207",
+            "#0",
+            "region #0 is declared and no op uses it",
+        ),
+        (
+            "sc.word 2\n".into(),
+            "WRD0204",
+            "2",
+            "version 2 is not supported",
+        ),
+        (
+            "module \"m\" {\n}\n".into(),
+            "WRD0204",
+            "module",
+            "must start with `sc.word 1`",
+        ),
+        ("sc.word\n".into(), "WRD0204", "\n", "version is missing"),
+        (
+            module("  %0 = const 0x100 : i8\n"),
+            "WRD0115",
+            "0x100",
+            "constant 0x100 does not fit its width of 8 bits",
+        ),
+        (
+            module("  %0 = input \"a\\q\" : i8\n"),
+            "WRD0201",
+            "\\q",
+            "unknown escape",
+        ),
+        (
+            module("  %0 = input \"a\\x80\" : i8\n"),
+            "WRD0201",
+            "\\x80",
+            "control characters",
+        ),
+        (
+            module("  %0 = input \"a : i8\n"),
+            "WRD0201",
+            "\"",
+            "unterminated string",
+        ),
+        (
+            module("  %0 = frob %0 : i8\n"),
+            "WRD0201",
+            "frob",
+            "expected an op name",
+        ),
+        (
+            module("  %0, %1 = input \"a\" : i8\n"),
+            "WRD0201",
+            "%0, %1 = input \"a\"",
+            "the line names 2",
+        ),
+        (
+            module("  %0 = input \"a\"\n"),
+            "WRD0201",
+            "\n",
+            "expected `:` and the result types",
+        ),
+        (
+            module("  %0 = input \"a\" : i8, i8\n"),
+            "WRD0201",
+            "%0 = input \"a\" : i8, i8",
+            "names 1 results and 2 types",
+        ),
+        (
+            module("  %0 = add : i8\n"),
+            "WRD0201",
+            ":",
+            "expected a value",
+        ),
+        (
+            "sc.word 1\nmodule \"m\" {\n".into(),
+            "WRD0201",
+            "",
+            "not closed",
+        ),
+        (
+            module("  %0 = const 0x : i8\n"),
+            "WRD0201",
+            "0x",
+            "no hex digits",
+        ),
+        (
+            module("  %0 = input \"a\" : j8\n"),
+            "WRD0201",
+            "j8",
+            "expected a type",
+        ),
+        (
+            module("  %0 = icmp zz %0, %0 : i1\n"),
+            "WRD0201",
+            "zz",
+            "expected a predicate",
+        ),
+        (
+            module("  %0 = input \"a\" : i0\n"),
+            "WRD0206",
+            "i0",
+            "between 1 and 16777216",
+        ),
+        (
+            module("  %0 = input \"a\" : i16777217\n"),
+            "WRD0206",
+            "i16777217",
+            "between 1 and 16777216",
+        ),
+        (
+            module("  %0 = input \"a\" : i99999999999\n"),
+            "WRD0206",
+            "i99999999999",
+            "between 1 and 16777216",
+        ),
+    ];
+    for (text, code, want, msg) in table {
+        check(&text, code, want, msg);
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines, reason = "one row per case")]
+fn only_the_canonical_form_is_accepted() {
+    let table: Vec<(String, &str, &str)> = vec![
+        // Spaces.
+        (
+            "sc.word 1\nmodule \"m\" {\n\t%0 = input \"a\" : i8\n}\n".into(),
+            "\t",
+            "unexpected character",
+        ),
+        (
+            module(" %0 = input \"a\" : i8\n"),
+            "%0",
+            "expected 2 spaces",
+        ),
+        (
+            module("    %0 = input \"a\" : i8\n"),
+            "%0",
+            "expected 2 spaces",
+        ),
+        (
+            module("  %0 =  input \"a\" : i8\n"),
+            "input",
+            "expected 1 spaces",
+        ),
+        (
+            module("  %0 = input \"a\" : i8 \n"),
+            "\n",
+            "expected 0 spaces",
+        ),
+        (
+            module("  %0 = input \"a\" : i8\n  %1 = add %0 , %0 : i8\n"),
+            ",",
+            "expected 0 spaces",
+        ),
+        (
+            module("  %0 = input \"a\" : i8\n  %1 = add %0,%0 : i8\n"),
+            "%0",
+            "expected 1 spaces",
+        ),
+        (
+            "sc.word 1\nmodule \"m\"  {\n}\n".into(),
+            "{",
+            "expected 1 spaces",
+        ),
+        (
+            "sc.word 1\nmodule \"m\" {\n }\n".into(),
+            "}",
+            "expected 0 spaces",
+        ),
+        ("sc.word  1\n".into(), "1", "expected 1 spaces"),
+        (
+            module("  %0 = input \"a\" : i8\n  inst \"m\" \"u\" ( %0)\n"),
+            "%0",
+            "expected 0 spaces",
+        ),
+        // Lines.
+        (
+            module("\n  %0 = input \"a\" : i8\n"),
+            "\n",
+            "blank lines are not allowed",
+        ),
+        (
+            "sc.word 1\n\nmodule \"m\" {\n}\n".into(),
+            "\n",
+            "blank lines are not allowed",
+        ),
+        (
+            "sc.word 1\nmodule \"m\" {\n}".into(),
+            "",
+            "must end with a newline",
+        ),
+        ("sc.word 1\r\n".into(), "\r", "unexpected character"),
+        (
+            "sc.word 1\nmodule \"m\" {\n}\ndp_region #0 \"a\"\n".into(),
+            "dp_region",
+            "come before the modules",
+        ),
+        // Numbers.
+        (module("  %0 = const 0x2A : i8\n"), "A", "expected `:`"),
+        (module("  %0 = const 0xAB : i8\n"), "0x", "no hex digits"),
+        (
+            module("  %0 = const 0x02a : i8\n"),
+            "0x02a",
+            "no leading zeros",
+        ),
+        (
+            module("  %0 = const 0x00 : i8\n"),
+            "0x00",
+            "no leading zeros",
+        ),
+        (
+            module("  %0 = input \"a\" : i8\n  %1 = slice %0, 02 : i4\n"),
+            "02",
+            "no leading zeros",
+        ),
+        (
+            module("  %0 = input \"a\" : i08\n"),
+            "i08",
+            "no leading zeros",
+        ),
+        (
+            module("  %0 = input \"a\" : i8 #00\n"),
+            "#00",
+            "no leading zeros",
+        ),
+        // Strings.
+        (
+            module("  %0 = input \"\\x41\" : i8\n"),
+            "\\x41",
+            "control characters",
+        ),
+        (
+            module("  %0 = input \"\\x0a\" : i8\n"),
+            "\\x0a",
+            "control characters",
+        ),
+        (
+            module("  %0 = input \"\\x0A\" : i8\n"),
+            "\\x0A",
+            "control characters",
+        ),
+        (
+            module("  %0 = input \"\\x1F\" : i8\n"),
+            "\\x1F",
+            "control characters",
+        ),
+        (
+            module("  %0 = input \"\u{1}\" : i8\n"),
+            "\u{1}",
+            "must be written as",
+        ),
+    ];
+    for (text, want, msg) in table {
+        check(&text, "WRD0201", want, msg);
+    }
+}
+
+#[test]
 fn empty_text_is_wrd0204() {
-    let mut db = Db::new();
-    let mut t = db.begin();
-    let d = parse("", "t.wir", &mut t).unwrap_err();
+    let d = fails("");
     assert_eq!(d[0].code.as_str(), "WRD0204");
     assert_eq!(
         d[0].locations[0],
@@ -404,7 +721,7 @@ fn empty_text_is_wrd0204() {
 #[test]
 fn parse_runs_verifier() {
     let text = module("  %0 = input \"a\" : i8\n  %1 = input \"b\" : i4\n  %2 = add %0, %1 : i8\n");
-    let diags = read(&text).unwrap_err();
+    let diags = fails(&text);
     assert_eq!(diags.len(), 1, "{diags:?}");
     assert_eq!(diags[0].code.as_str(), "WRD0101");
     assert!(
@@ -414,44 +731,111 @@ fn parse_runs_verifier() {
     );
 }
 
+const SELECT: &str = "  %0 = input \"a\" : i8\n  %1 = input \"b\" : i8\n";
+
 #[test]
-fn failed_parse_creates_no_regions() {
+fn success_returns_notes_and_warnings() {
+    // A select the structural prover cannot decide: note WRD0110.
+    let text = module(&format!(
+        "{SELECT}  %2 = input \"s\" : i2\n  %3 = onehot_mux %2, %0, %1 : i8\n"
+    ));
     let mut db = Db::new();
     let mut t = db.begin();
-    let r = parse("sc.word 1\ndp_region #0 \"a\"\n?\n", "t.wir", &mut t);
-    assert!(r.is_err());
-    assert_eq!(t.design().dp_regions.len(), 0);
-    let r = parse(
-        &format!(
-            "sc.word 1\ndp_region #0 \"a\"\n{}",
-            module("  %0 = input \"a\" : i8 #0\n")
-                .split_once('\n')
-                .unwrap()
-                .1
+    let (_, diags) = parse(&text, "t.wir", &mut t).unwrap();
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert_eq!(diags[0].code.as_str(), "WRD0110");
+    assert_eq!(diags[0].severity, Severity::Note);
+    // A constant select with no bit set: warning WRD0111.
+    let text = module(&format!(
+        "{SELECT}  %2 = const 0x0 : i2\n  %3 = onehot_mux %2, %0, %1 : i8\n"
+    ));
+    let mut t = db.begin();
+    let (_, diags) = parse(&text, "t.wir", &mut t).unwrap();
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert_eq!(diags[0].code.as_str(), "WRD0111");
+    assert_eq!(diags[0].severity, Severity::Warning);
+    // A clean text gives none.
+    let mut t = db.begin();
+    assert_eq!(parse(FORWARD, "t.wir", &mut t).unwrap().1, vec![]);
+}
+
+#[test]
+fn failure_returns_notes_too() {
+    let text = module(&format!(
+        "{SELECT}  %2 = input \"s\" : i2\n  %3 = onehot_mux %2, %0, %1 : i8\n  %4 = input \"c\" : i4\n  %5 = add %0, %4 : i8\n"
+    ));
+    let codes: Vec<String> = fails(&text)
+        .iter()
+        .map(|d| d.code.as_str().to_owned())
+        .collect();
+    assert_eq!(codes, ["WRD0101", "WRD0110"]);
+}
+
+#[test]
+fn failed_parse_creates_no_regions() {
+    let head = "sc.word 1\ndp_region #0 \"a\"\n";
+    let cases = [
+        // Syntax.
+        (format!("{head}?\n"), "WRD0201"),
+        // An unknown name.
+        (
+            format!("{head}module \"m\" {{\n  %0 = input \"a\" : i8 #0\n  output \"y\" %x\n}}\n"),
+            "WRD0202",
         ),
-        "t.wir",
-        &mut t,
+        // The verifier fails and the region is declared and used.
+        (
+            format!(
+                "{head}module \"m\" {{\n  %0 = input \"a\" : i8 #0\n  %1 = input \"b\" : i4\n  %2 = add %0, %1 : i8\n}}\n"
+            ),
+            "WRD0101",
+        ),
+    ];
+    for (text, code) in cases {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let d = parse(&text, "t.wir", &mut t).unwrap_err();
+        assert_eq!(d[0].code.as_str(), code, "{d:?}");
+        assert_eq!(t.design().dp_regions.len(), 0, "{code}");
+    }
+}
+
+#[test]
+fn regions_follow_the_existing_ones() {
+    let text = format!(
+        "sc.word 1\ndp_region #7 \"a\"\n{}",
+        module("  %0 = input \"a\" : i8 #7\n")
+            .split_once('\n')
+            .unwrap()
+            .1
     );
-    assert!(r.is_ok(), "{r:?}");
-    assert_eq!(t.design().dp_regions.len(), 1);
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.add_dp_region("before");
+    let (ir, _) = parse(&text, "t.wir", &mut t).unwrap();
+    assert_eq!(t.design().dp_regions.len(), 2);
+    let op = ir.ops_of(ir.modules()[0])[0];
+    assert_eq!(ir.op_dp_region(op), Some(DpRegionId::new(1)));
+    let r = verify(
+        &ir,
+        &t.design().dp_regions,
+        &VerifyOptions::structural(1000),
+    );
+    assert!(r.diags.is_empty(), "{:?}", r.diags);
 }
 
 #[test]
 fn limits_are_wrd0205() {
-    let big = module("  %0 = const 0x1 : i16777217\n");
-    let d = read(&big).unwrap_err();
-    assert_eq!(d[0].code.as_str(), "WRD0205");
     // Eight constants of the largest width fill the budget, the ninth does not.
     let mut body = String::new();
     for i in 0..=MAX_CONST_WORDS / (1 << 19) {
         let _ = writeln!(body, "  %{i} = const 0x0 : i16777216");
     }
-    let d = read(&module(&body)).unwrap_err();
+    let d = fails(&module(&body));
     assert_eq!(d.len(), 1, "{d:?}");
     assert_eq!(d[0].code.as_str(), "WRD0205");
     assert!(d[0].message.contains("words"), "{}", d[0].message);
     let long = " ".repeat(MAX_TEXT_BYTES + 1);
-    let d = read(&long).unwrap_err();
+    let d = fails(&long);
     assert_eq!(d[0].code.as_str(), "WRD0205");
     assert!(d[0].message.contains("bytes"), "{}", d[0].message);
 }
@@ -490,6 +874,13 @@ proptest! {
     #[test]
     fn random_bytes_never_panic(d in prop::collection::vec(any::<u8>(), 0..4096)) {
         crate::fuzz::text(&d);
+    }
+
+    #[test]
+    fn random_bytes_after_a_header_never_panic(d in prop::collection::vec(any::<u8>(), 0..4096)) {
+        let mut v = b"sc.word 1\nmodule \"m\" {\n  ".to_vec();
+        v.extend(d);
+        crate::fuzz::text(&v);
     }
 
     #[test]

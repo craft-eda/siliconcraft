@@ -108,11 +108,11 @@ impl Printer<'_> {
             }
             OpKind::DontCare => {}
             OpKind::Icmp => {
-                let p = Pred::from_code(attr[0]).unwrap_or(Pred::Eq);
+                let pred = Pred::from_code(attr[0])
+                    .map_or_else(|| format!("bad{}", attr[0]), |p| pred_text(p).to_owned());
                 let _ = write!(
                     out,
-                    " {} {}, {}",
-                    pred_text(p),
+                    " {pred} {}, {}",
                     self.arg(&args, 0),
                     self.arg(&args, 1)
                 );

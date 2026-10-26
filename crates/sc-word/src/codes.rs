@@ -1,8 +1,7 @@
 //! The diagnostic codes of this crate.
 //!
-//! `WRD00xx` are builder codes and `WRD01xx` are verifier codes (`WRD0115` is also the
-//! constant overflow of the builder). The text form adds `WRD02xx` next to these (`WRD0115` is also the constant overflow of the
-//! text reader).
+//! `WRD00xx` are builder codes, `WRD01xx` are verifier codes (`WRD0115` is also the
+//! constant overflow of the builder) and `WRD02xx` are codes of the text form.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -54,8 +53,12 @@ pub const WRD0202: Code = Code::new("WRD0202");
 pub const WRD0203: Code = Code::new("WRD0203");
 /// The header of the text form is missing or not supported.
 pub const WRD0204: Code = Code::new("WRD0204");
-/// A limit of the text reader is exceeded.
+/// A budget of the text reader is exceeded.
 pub const WRD0205: Code = Code::new("WRD0205");
+/// A type width in the text form is out of range.
+pub const WRD0206: Code = Code::new("WRD0206");
+/// A region is declared in the text form and no op uses it.
+pub const WRD0207: Code = Code::new("WRD0207");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -214,11 +217,24 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: WRD0205,
-        summary: "text reader limit exceeded",
-        explanation: "The text is longer than `MAX_TEXT_BYTES`, or a constant is wider than \
-                      `MAX_WIDTH` bits, or the constants of the text hold together more than \
-                      `MAX_CONST_WORDS` 32-bit words. The reader stops before it allocates. \
-                      The message names the limit. Severity: error.",
+        summary: "text reader budget exceeded",
+        explanation: "The text is longer than `MAX_TEXT_BYTES`, or its constants hold together \
+                      more than `MAX_CONST_WORDS` 32-bit words. The reader stops before it \
+                      allocates. The message names the budget. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0206,
+        summary: "type width out of range",
+        explanation: "A type `iN` of the text form has a width of 0 or above `MAX_WIDTH`, or a \
+                      width that does not fit 32 bits. The span marks the type. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0207,
+        summary: "region declared and not used",
+        explanation: "A `dp_region` line of the text form declares a region that no op uses. \
+                      The printer lists only the regions that live ops use, so the reader \
+                      takes no others. The span marks the region. Severity: error.",
     },
 ];
 
@@ -240,6 +256,6 @@ mod tests {
                 c.code.as_str()
             );
         }
-        assert_eq!(seen.len(), 25);
+        assert_eq!(seen.len(), 27);
     }
 }

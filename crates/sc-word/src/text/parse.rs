@@ -1,15 +1,16 @@
 //! The text reader: tokens to a syntax tree, names to IDs, then the IR.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 use sc_api::diag::Diagnostic;
-use sc_core::id::DpRegionId;
+use sc_core::id::{DpRegionId, NameId};
 use sc_db::Txn;
 
-use super::lex::{Tok, Token, lex};
+use super::lex::{Tok, Token, check_layout, lex};
 use super::{MAX_CONST_WORDS, MAX_TEXT_BYTES, Span, TextError, kind_from_text, pred_from_text};
 use crate::bits::Bits;
-use crate::codes::{WRD0115, WRD0201, WRD0202, WRD0203, WRD0204, WRD0205};
+use crate::codes::{WRD0115, WRD0201, WRD0202, WRD0203, WRD0204, WRD0205, WRD0206, WRD0207};
 use crate::ids::{MAX_WIDTH, NONE, ValueId, WModuleId};
 use crate::ir::{REG_ASYNC, REG_ENABLE, REG_RESET, WordIr};
 use crate::knobs::WordKnobs;
@@ -55,6 +56,7 @@ struct Line<'a> {
 
 struct ModuleAst<'a> {
     name: String,
+    name_span: Span,
     lines: Vec<Line<'a>>,
 }
 
@@ -147,16 +149,11 @@ impl<'a> P<'a> {
         t.tok == Tok::Ident && self.text(t.span) == word
     }
 
-    fn skip_newlines(&mut self) {
-        while self.peek().tok == Tok::Newline {
-            self.pos += 1;
-        }
-    }
-
     fn end_of_line(&mut self) -> R<()> {
         let t = self.bump();
         match t.tok {
-            Tok::Newline | Tok::Eof => Ok(()),
+            Tok::Newline => Ok(()),
+            Tok::Eof => fail(t.span, "the text must end with a newline"),
             _ => fail(t.span, "expected the end of the line"),
         }
     }
@@ -182,7 +179,6 @@ impl<'a> P<'a> {
     }
 
     fn header(&mut self) -> R<()> {
-        self.skip_newlines();
         let t = self.bump();
         let bad = |span, msg: &str| {
             Err(TextError {
@@ -212,12 +208,17 @@ impl<'a> P<'a> {
             modules: Vec::new(),
         };
         loop {
-            self.skip_newlines();
             let t = self.peek().clone();
             if t.tok == Tok::Eof {
                 return Ok(ast);
             }
+            if t.tok == Tok::Newline {
+                return fail(t.span, "blank lines are not allowed");
+            }
             if self.is_ident("dp_region") {
+                if !ast.modules.is_empty() {
+                    return fail(t.span, "`dp_region` lines come before the modules");
+                }
                 self.pos += 1;
                 let k = self.bump();
                 let Tok::Region(key) = k.tok else {
@@ -240,18 +241,22 @@ impl<'a> P<'a> {
     }
 
     fn module(&mut self) -> R<ModuleAst<'a>> {
-        let (name, _) = self.string("the module name")?;
+        let (name, name_span) = self.string("the module name")?;
         self.expect(&Tok::LBrace, "`{`")?;
         self.end_of_line()?;
         let mut lines = Vec::new();
         loop {
-            self.skip_newlines();
             let t = self.peek().clone();
             match t.tok {
+                Tok::Newline => return fail(t.span, "blank lines are not allowed"),
                 Tok::RBrace => {
                     self.pos += 1;
                     self.end_of_line()?;
-                    return Ok(ModuleAst { name, lines });
+                    return Ok(ModuleAst {
+                        name,
+                        name_span,
+                        lines,
+                    });
                 }
                 Tok::Eof => return fail(t.span, "the module is not closed by `}`"),
                 _ => lines.push(self.line()?),
@@ -357,9 +362,18 @@ impl<'a> P<'a> {
             && let Some(d) = self.text(t.span).strip_prefix('i')
             && !d.is_empty()
             && d.bytes().all(|b| b.is_ascii_digit())
-            && let Ok(w) = d.parse::<u32>()
         {
-            return Ok((w, t.span));
+            if d.len() > 1 && d.starts_with('0') {
+                return fail(t.span, "a number has no leading zeros");
+            }
+            return match d.parse::<u32>() {
+                Ok(w) if (1..=MAX_WIDTH).contains(&w) => Ok((w, t.span)),
+                _ => Err(TextError {
+                    code: WRD0206,
+                    span: t.span,
+                    msg: format!("the width must be between 1 and {MAX_WIDTH}"),
+                }),
+            };
         }
         fail(t.span, "expected a type such as `i8`")
     }
@@ -378,6 +392,10 @@ impl<'a> P<'a> {
                 let t = self.bump();
                 if t.tok != Tok::Hex {
                     return fail(t.span, "expected a constant such as `0x2a`");
+                }
+                let digits = &self.text(t.span)[2..];
+                if digits.len() > 1 && digits.starts_with('0') {
+                    return fail(t.span, "a constant has no leading zeros");
                 }
                 (vec![], Extra::Hex(t.span))
             }
@@ -496,15 +514,12 @@ fn constant(
 ) -> Result<Bits, Diagnostic> {
     let (w, wspan) = width;
     let need = (w as usize).div_ceil(32);
-    if w > MAX_WIDTH || need > MAX_CONST_WORDS - *budget {
+    if need > MAX_CONST_WORDS - *budget {
         return Err(err(
             WRD0205,
             wspan,
             file,
-            format!(
-                "constants may be at most {MAX_WIDTH} bits wide and hold at most \
-                 {MAX_CONST_WORDS} words together"
-            ),
+            format!("the constants of the text may hold at most {MAX_CONST_WORDS} words together"),
         ));
     }
     *budget += need;
@@ -529,20 +544,32 @@ fn resolve(ast: &Ast<'_>, src: &str, file: &str) -> Result<Vec<Vec<Resolved>>, V
     let mut diags = Vec::new();
     let mut regions: BTreeMap<u32, usize> = BTreeMap::new();
     for (i, r) in ast.regions.iter().enumerate() {
-        if regions.insert(r.key, i).is_some() {
-            diags.push(err(
+        match regions.entry(r.key) {
+            Entry::Occupied(_) => diags.push(err(
                 WRD0203,
                 r.span,
                 file,
                 format!("region #{} is declared twice", r.key),
-            ));
+            )),
+            Entry::Vacant(v) => {
+                v.insert(i);
+            }
         }
     }
+    let mut used = vec![false; ast.regions.len()];
     let mut modules: BTreeMap<&str, u32> = BTreeMap::new();
     for (i, m) in ast.modules.iter().enumerate() {
-        modules
-            .entry(m.name.as_str())
-            .or_insert_with(|| u32::try_from(i).unwrap_or(NONE));
+        match modules.entry(m.name.as_str()) {
+            Entry::Occupied(_) => diags.push(err(
+                WRD0203,
+                m.name_span,
+                file,
+                format!("module {:?} is defined twice", m.name),
+            )),
+            Entry::Vacant(v) => {
+                v.insert(u32::try_from(i).unwrap_or(NONE));
+            }
+        }
     }
     let mut next = 0u32;
     let mut budget = 0usize;
@@ -581,7 +608,10 @@ fn resolve(ast: &Ast<'_>, src: &str, file: &str) -> Result<Vec<Vec<Resolved>>, V
             let mut region = None;
             if let Some((k, span)) = l.region {
                 match regions.get(&k) {
-                    Some(i) => region = Some(*i),
+                    Some(i) => {
+                        used[*i] = true;
+                        region = Some(*i);
+                    }
                     None => diags.push(err(
                         WRD0202,
                         span,
@@ -622,6 +652,16 @@ fn resolve(ast: &Ast<'_>, src: &str, file: &str) -> Result<Vec<Vec<Resolved>>, V
             });
         }
         out.push(lines);
+    }
+    for (i, r) in ast.regions.iter().enumerate() {
+        if !used[i] && regions.get(&r.key) == Some(&i) {
+            diags.push(err(
+                WRD0207,
+                r.span,
+                file,
+                format!("region #{} is declared and no op uses it", r.key),
+            ));
+        }
     }
     if diags.is_empty() {
         Ok(out)
@@ -691,16 +731,27 @@ fn build(
 
 /// Reads a Word IR from its text form.
 ///
-/// The regions that the text declares are created in `txn`, after the text has been read
-/// and its names resolved, and before the verifier runs. A failing call can therefore leave
-/// regions in `txn` when only the verifier fails: drop the transaction then. `file` names
-/// the text in the locations of diagnostics.
+/// The text must be in the canonical form of [`print()`](super::print()): single spaces, two
+/// spaces of indent in a module, `\n` line ends (the last line too), lower-case hex without
+/// leading zeros, and the `dp_region` lines before the modules. Names of values and regions
+/// are free. `file` names the text in the locations of diagnostics.
+///
+/// The verifier runs on the result. On success the call returns the IR and the notes and
+/// warnings of the verifier. A region the text declares is created in `txn` only when the
+/// verifier finds no error, so a failing call leaves `txn` as it was. A declared region that
+/// no op uses is an error (`WRD0207`).
 ///
 /// # Errors
-/// `WRD0201` syntax, `WRD0202` unknown name, `WRD0203` name defined twice, `WRD0204` missing
-/// or unsupported header, `WRD0205` a limit is exceeded, `WRD0115` a constant does not fit
-/// its type: each with a span of the text. Then every error of the verifier.
-pub fn parse(text: &str, file: &str, txn: &mut Txn<'_>) -> Result<WordIr, Vec<Diagnostic>> {
+/// `WRD0201` syntax (including every deviation from the canonical form), `WRD0202` unknown
+/// name, `WRD0203` name defined twice, `WRD0204` missing or unsupported header, `WRD0205` a
+/// budget is exceeded, `WRD0206` a type width is out of range, `WRD0207` an unused region,
+/// `WRD0115` a constant does not fit its type: each with a span of the text. Then every
+/// diagnostic of the verifier, notes and warnings included.
+pub fn parse(
+    text: &str,
+    file: &str,
+    txn: &mut Txn<'_>,
+) -> Result<(WordIr, Vec<Diagnostic>), Vec<Diagnostic>> {
     if text.len() > MAX_TEXT_BYTES {
         return Err(vec![err(
             WRD0205,
@@ -721,26 +772,34 @@ pub fn parse(text: &str, file: &str, txn: &mut Txn<'_>) -> Result<WordIr, Vec<Di
     }
     .ast()
     .map_err(one)?;
+    check_layout(&toks).map_err(one)?;
     let resolved = resolve(&ast, text, file)?;
-    let region_ids: Vec<DpRegionId> = ast
+    // Verify against a table with the new regions appended; the transaction changes only
+    // when the verifier finds no error.
+    let mut table = txn.design().dp_regions.clone();
+    let first = table.len();
+    for _ in &ast.regions {
+        table.name.push(NameId::new(0));
+        table.alive.push(true);
+    }
+    let planned: Vec<DpRegionId> = (0..ast.regions.len())
+        .map(|i| DpRegionId::new(first.saturating_add(u32::try_from(i).unwrap_or(0))))
+        .collect();
+    let ir = build(&ast, &resolved, &planned).map_err(|d| vec![d])?;
+    let budget = u64::try_from(WordKnobs::default().onehot_conflicts).unwrap_or(0);
+    let report = verify(&ir, &table, &VerifyOptions::structural(budget));
+    if !report.is_ok() {
+        return Err(report.diags);
+    }
+    let ids: Vec<DpRegionId> = ast
         .regions
         .iter()
         .map(|r| txn.add_dp_region(&r.name))
         .collect();
-    let ir = build(&ast, &resolved, &region_ids).map_err(|d| vec![d])?;
-    let budget = u64::try_from(WordKnobs::default().onehot_conflicts).unwrap_or(0);
-    let report = verify(
-        &ir,
-        &txn.design().dp_regions,
-        &VerifyOptions::structural(budget),
-    );
-    if report.is_ok() {
-        Ok(ir)
+    let ir = if ids == planned {
+        ir
     } else {
-        Err(report
-            .diags
-            .into_iter()
-            .filter(|d| d.severity == sc_api::diag::Severity::Error)
-            .collect())
-    }
+        build(&ast, &resolved, &ids).map_err(|d| vec![d])?
+    };
+    Ok((ir, report.diags))
 }
