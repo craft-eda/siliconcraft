@@ -13,7 +13,7 @@ pub const PATH_TWICE: Code = Code::new("RTL0002");
 pub const RTL_ALREADY_READ: Code = Code::new("RTL0003");
 /// A define name is not valid.
 pub const DEFINE_NAME: Code = Code::new("RTL0004");
-/// A file path is absolute and outside every root, or climbs out with `..`.
+/// A path is absolute and outside every root, or has a `..` or `.` segment.
 pub const PATH_OUTSIDE_ROOTS: Code = Code::new("RTL0005");
 /// A logical path has an empty segment.
 pub const PATH_EMPTY_SEGMENT: Code = Code::new("RTL0006");
@@ -149,13 +149,13 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: PATH_OUTSIDE_ROOTS,
-        summary: "file outside every root",
-        explanation: "An RTL file has no logical path that is free of the host's directories. \
-                      Either its path is absolute and no named root holds it, or its path is \
-                      relative and contains a `..` segment that climbs out of its root. The \
-                      message names only the file name, never a host directory. Name a root \
-                      that holds the file, or give a relative path without `..`. Severity: \
-                      error.",
+        summary: "path outside every root",
+        explanation: "The logical path of an RTL file or include directory is not free of the \
+                      host's directories. Either it is absolute and no named root holds it, \
+                      or it contains a `..` or `.` segment. The message names only the last \
+                      segment of the path, or `the path` when that segment is empty, `.` or \
+                      `..`, never a host directory. Name a root that holds it, or give a \
+                      relative path without `..` and `.` segments. Severity: error.",
     },
     CodeInfo {
         code: PATH_EMPTY_SEGMENT,

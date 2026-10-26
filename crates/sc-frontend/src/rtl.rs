@@ -155,15 +155,15 @@ fn valid_define(name: &str) -> bool {
 /// What is wrong with a logical path.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PathFault {
-    /// A leading `/` or a `..` segment.
+    /// A leading `/`, a `..` segment or a `.` segment.
     Escapes,
     /// An empty path or an empty segment.
     EmptySegment,
 }
 
-/// Checks the logical-path rule: no leading `/`, no `..` segment, no empty segment.
+/// Checks the logical-path rule: no leading `/`, no `..` or `.` segment, no empty segment.
 fn path_fault(path: &str) -> Option<PathFault> {
-    if path.starts_with('/') || path.split('/').any(|s| s == "..") {
+    if path.starts_with('/') || path.split('/').any(|s| s == ".." || s == ".") {
         Some(PathFault::Escapes)
     } else if path.split('/').any(str::is_empty) {
         Some(PathFault::EmptySegment)
@@ -234,13 +234,18 @@ impl Rtl {
         for path in paths {
             match path_fault(path) {
                 Some(PathFault::Escapes) => {
-                    // The path may be a host path: name only its file name.
-                    let name = path.rsplit('/').next().unwrap_or_default();
+                    // The path may be a host path: name only its last segment.
+                    let last = path.rsplit('/').next().unwrap_or_default();
+                    let name = if matches!(last, "" | "." | "..") {
+                        "the path".to_owned()
+                    } else {
+                        format!("`{last}`")
+                    };
                     diags.push(Diagnostic::error(
                         PATH_OUTSIDE_ROOTS,
                         format!(
-                            "file `{name}` has no logical path: the path is absolute or \
-                             contains `..`"
+                            "{name} is not a logical path: it is absolute or contains a \
+                             `..` or `.` segment"
                         ),
                     ));
                 }
@@ -425,7 +430,7 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         if c.iter().any(|p| path_fault(strings.get(*p)).is_some()) {
             return Err(r.malformed(
                 n(section),
-                "a path starts with `/`, has a `..` segment or has an empty segment",
+                "a path starts with `/`, has a `..` or `.` segment or has an empty segment",
             ));
         }
     }
@@ -602,6 +607,10 @@ mod tests {
             ("/home/u/work/top.sv", "RTL0005"),
             ("../top.sv", "RTL0005"),
             ("a/../top.sv", "RTL0005"),
+            ("./a.sv", "RTL0005"),
+            ("a/./b.sv", "RTL0005"),
+            ("/", "RTL0005"),
+            ("a/..", "RTL0005"),
             ("a//top.sv", "RTL0006"),
             ("a/", "RTL0006"),
             ("", "RTL0006"),
@@ -613,6 +622,9 @@ mod tests {
             assert_eq!(e.len(), 1, "{bad}");
             assert_eq!(e[0].code.as_str(), code, "{bad}");
             assert!(!e[0].message.contains("/home"), "{}", e[0].message);
+            if bad == "/" || bad == "a/.." {
+                assert!(e[0].message.starts_with("the path "), "{}", e[0].message);
+            }
             // Include directories follow the same rule.
             let mut i = input();
             i.include_dirs.push(bad.to_owned());
@@ -623,7 +635,7 @@ mod tests {
     #[test]
     fn rtl_load_rejects_bad_logical_paths() {
         // Build a value whose file 0 has a bad path as its text, and point its path at it.
-        for bad in ["/abs.sv", "a/../b.sv", "a//b.sv"] {
+        for bad in ["/abs.sv", "a/../b.sv", "a//b.sv", "./b.sv"] {
             let mut i = input();
             i.sources[0].1 = bad.to_owned();
             let other = Rtl::new(i).unwrap();
@@ -634,6 +646,11 @@ mod tests {
             let d = load_tampered(&other, "rtl.files.path", b).unwrap_err();
             assert_eq!(d.code.as_str(), "DB0106", "{bad}");
             assert!(d.message.contains("rtl.files.path"), "{}", d.message);
+            let mut b = chunk_of(&other, "rtl.include_dirs.path");
+            put_u32(&mut b, 0, bad_id);
+            let d = load_tampered(&other, "rtl.include_dirs.path", b).unwrap_err();
+            assert_eq!(d.code.as_str(), "DB0106", "{bad}");
+            assert!(d.message.contains("rtl.include_dirs.path"), "{}", d.message);
         }
     }
 
