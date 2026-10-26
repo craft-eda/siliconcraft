@@ -10,14 +10,14 @@ use sc_api::diag::Diagnostic;
 use sc_word::ValueId;
 
 use super::expr::{
-    Dynamic, Fixed, clipped_target, dynamic_target, fixed_target, packed_width, target_error,
-    target_var,
+    BitSel, Dynamic, ElemTarget, Fixed, Level, clipped_target, dynamic_target, elem_target,
+    fixed_target, packed_width, static_prefix, target_error, target_var,
 };
 use super::{Cx, Reads};
 use crate::exchange::model::Expr;
 
 /// Bits that an assignment writes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
     /// A constant range of a variable.
     Fixed {
@@ -37,6 +37,26 @@ pub(crate) enum Target {
         offset: ValueId,
         /// The number of bits.
         width: u32,
+        /// The bits `[lo, hi)` of the variable that the select is taken from.
+        lo: u32,
+        /// One past the highest of them.
+        hi: u32,
+    },
+    /// An element of an unpacked array with a computed index: the element whose position
+    /// equals each computed position is written, and no element when the index is outside its
+    /// dimension (IEEE 1800-2023 7.4.5). The bit offset is `lo` plus the sum over the levels of
+    /// `position * stride`.
+    Elem {
+        /// The variable.
+        var: u32,
+        /// The constant part of the bit offset.
+        lo: u32,
+        /// The number of bits.
+        width: u32,
+        /// The computed indices, outermost array first.
+        levels: Vec<Level>,
+        /// A select with a computed start inside the element.
+        bit: Option<BitSel>,
     },
     /// A constant select outside its variable: the write does nothing (IEEE 1800-2023 7.4.5).
     /// Only [`targets_lenient`] gives it.
@@ -83,12 +103,16 @@ fn leaves(cx: &Cx<'_>, lhs: u32) -> Result<Vec<u32>, Diagnostic> {
 pub(crate) struct Written {
     /// The variable.
     pub var: u32,
-    /// The bits `[lo, hi)`; `None` when a computed start makes the whole variable the write.
+    /// The bits `[lo, hi)` that the write drives: the longest static prefix of the left side
+    /// (IEEE 1800-2023 11.5.3), which is the whole select when its indices are constant.
     pub range: Option<(u32, u32)>,
+    /// Whether the write is exactly these bits: no computed index, and no constant select
+    /// that is outside.
+    pub exact: bool,
 }
 
-/// The bits that the left side `lhs` writes, in the order of its leaves. A computed start or a
-/// whole variable of a type that is not packed writes the whole variable.
+/// The bits that the left side `lhs` drives, in the order of its leaves. A select with a
+/// computed index drives the window of its longest static prefix.
 ///
 /// # Errors
 /// `RTL0116` for a constant select outside its value, `RTL0223` for a left side that is not a
@@ -100,10 +124,15 @@ pub(crate) fn written(cx: &Cx<'_>, lhs: u32) -> Result<Vec<Written>, Diagnostic>
             out.push(Written {
                 var,
                 range: Some((lo, lo + width)),
+                exact: true,
             });
-        } else if let Some(var) = target_var(cx, leaf)? {
-            // A select with a computed start, or one that `targets` reports.
-            out.push(Written { var, range: None });
+        } else if let Some((var, lo, hi)) = static_prefix(cx, leaf)? {
+            // A select with a computed index, or one that `targets` reports.
+            out.push(Written {
+                var,
+                range: Some((lo, hi)),
+                exact: false,
+            });
         } else {
             return Err(target_error(cx, leaf));
         }
@@ -184,8 +213,38 @@ fn targets_with(
         };
         if let Some(Fixed { var, lo, width }) = fixed {
             out.push((Target::Fixed { var, lo, width }, w));
-        } else if let Some(Dynamic { var, offset, width }) = dynamic_target(cx, rd, leaf)? {
-            out.push((Target::Dynamic { var, offset, width }, w));
+        } else if let Some(t) = elem_target(cx, rd, leaf)? {
+            out.push((
+                match t {
+                    ElemTarget::Elem(e) => Target::Elem {
+                        var: e.var,
+                        lo: e.lo,
+                        width: e.width,
+                        levels: e.levels,
+                        bit: e.bit,
+                    },
+                    ElemTarget::Outside(var) => Target::Outside { var },
+                },
+                w,
+            ));
+        } else if let Some(Dynamic {
+            var,
+            lo,
+            hi,
+            offset,
+            width,
+        }) = dynamic_target(cx, rd, leaf)?
+        {
+            out.push((
+                Target::Dynamic {
+                    var,
+                    offset,
+                    width,
+                    lo,
+                    hi,
+                },
+                w,
+            ));
         } else {
             let e = target_error(cx, leaf);
             match outside(cx, &e)? {
@@ -277,6 +336,7 @@ mod tests {
             .unwrap();
         let i = ValueId::new(ir.op_results(op).start);
         let (mut fold, mut diags) = (Fold::default(), Vec::new());
+        let layouts = crate::lower::name::Layouts::new(ex);
         let mut cx = Cx {
             ex,
             md,
@@ -285,6 +345,7 @@ mod tests {
             fold: &mut fold,
             diags: &mut diags,
             opts: &OPTS,
+            layouts: &layouts,
             known: std::collections::BTreeMap::new(),
         };
         let parts = targets(&mut cx, &mut Index(i), e)?;
@@ -354,7 +415,7 @@ mod tests {
     fn offsets(ex: &Exchange, e: u32) -> (Target, u32, Vec<i128>) {
         let (parts, b) = lowered(ex, e).unwrap();
         assert_eq!(parts.len(), 1);
-        let (t, w) = parts[0];
+        let (t, w) = parts[0].clone();
         let all = (0..16u128)
             .map(|i| {
                 let v = eval(&b, &[("i", i)], Dc::Zero)["o0"];

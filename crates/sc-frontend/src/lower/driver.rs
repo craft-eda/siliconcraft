@@ -29,8 +29,9 @@ use super::expr::expr;
 use super::lvalue::{Written, written};
 use super::name::Layouts;
 use super::proc::ProcUnit;
+use super::tristate;
 use super::{Cx, Reads, file_path, location, needed_error};
-use crate::codes::{RANGE_SELECT, RTL0202, RTL0203, RTL0217, RTL0230, WIDTH_RULE};
+use crate::codes::{RANGE_SELECT, RTL0202, RTL0203, RTL0214, RTL0217, RTL0230, WIDTH_RULE};
 use crate::exchange::model::{Exchange, Module, PortDir, Span, Var, VarKind};
 
 /// What drives some bits.
@@ -70,6 +71,8 @@ struct Unit {
     span: Span,
     /// The words that name it in a message, such as "the instance `u0`".
     what: String,
+    /// Whether it is a tri-state driver.
+    tri: bool,
 }
 
 /// A range of one variable that has at most one driver.
@@ -95,6 +98,8 @@ struct VarState {
 
 /// The output connection of an instance: its left side is written by the instance.
 pub(crate) struct OutConn {
+    /// Whether the output is driven by a tri-state driver inside the instance.
+    pub tri: bool,
     /// The left side, an expression of the module.
     pub lhs: u32,
     /// Where the instance is.
@@ -193,6 +198,7 @@ impl<'a> Drivers<'a> {
                 kind,
                 span: *span,
                 what,
+                tri: false,
             });
             u32::try_from(d.units.len() - 1).unwrap_or(u32::MAX)
         };
@@ -219,7 +225,7 @@ impl<'a> Drivers<'a> {
                 }
             }
         }
-        for (var, _) in declaration_assigns(md) {
+        for (var, init) in declaration_assigns(md) {
             let v = &md.vars[var as usize];
             let u = unit(
                 &mut d,
@@ -227,6 +233,7 @@ impl<'a> Drivers<'a> {
                 &v.span,
                 format!("the net declaration assignment of `{}`", v.name),
             );
+            d.units[u as usize].tri = tristate::pattern(cx, init).ok().flatten().is_some();
             match d.state(cx, var) {
                 Ok(st) => writes.push((var, 0, st.total, u)),
                 Err(e) => errors.push(e),
@@ -239,6 +246,7 @@ impl<'a> Drivers<'a> {
                 &a.span,
                 "the continuous assignment".to_owned(),
             );
+            d.units[u as usize].tri = tristate::pattern(cx, a.rhs).ok().flatten().is_some();
             d.add_writes(cx, a.lhs, u, &mut writes, &mut errors);
         }
         for pu in procs {
@@ -260,6 +268,7 @@ impl<'a> Drivers<'a> {
                 &o.span,
                 format!("the instance `{}`", o.inst),
             );
+            d.units[u as usize].tri = o.tri;
             d.add_writes(cx, o.lhs, u, &mut writes, &mut errors);
         }
         writes.sort_unstable();
@@ -351,6 +360,27 @@ impl<'a> Drivers<'a> {
             .get(var as usize)
             .map_or("?", |v| v.name.as_str());
         let (ua, ub) = (&self.units[a as usize], &self.units[b as usize]);
+        if ua.tri && ub.tri {
+            return Diagnostic::error(
+                RTL0214,
+                format!(
+                    "bits [{}:{}] of `{name}` have more than one tri-state driver: {} at {} and {} at {}",
+                    bits.1 - 1,
+                    bits.0,
+                    ua.what,
+                    at(cx, &ua.span),
+                    ub.what,
+                    at(cx, &ub.span)
+                ),
+            )
+            .at(location(cx.ex, &ua.span))
+            .at(location(cx.ex, &ub.span))
+            .with_payload(serde_json::json!({
+                "variable": name,
+                "low": bits.0,
+                "high": bits.1,
+            }));
+        }
         Diagnostic::error(
             RTL0202,
             format!(

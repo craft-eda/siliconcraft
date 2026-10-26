@@ -16,8 +16,8 @@ use sc_word::{OpKind, Report, VerifyOptions};
 use super::super::eval::{Built, Dc, OPTS, eval};
 use super::super::{Lowered, lower};
 use crate::codes::{
-    RTL0202, RTL0203, RTL0216, RTL0217, RTL0222, RTL0223, RTL0225, RTL0226, RTL0227, RTL0229,
-    RTL0230, RTL0232, RTL0233, WIDTH_RULE,
+    RTL0202, RTL0203, RTL0216, RTL0217, RTL0222, RTL0225, RTL0226, RTL0227, RTL0229, RTL0230,
+    RTL0232, RTL0233, WIDTH_RULE,
 };
 use crate::exchange::build::{ExBuilder, ModBuilder, span};
 use crate::exchange::model::{BinOp, ConvKind, Exchange, Expr, Span, UnaryOp, VarKind};
@@ -755,7 +755,7 @@ fn array_and_struct_ports_are_split() {
 }
 
 #[test]
-fn array_port_connections_are_rtl0223_and_open_ports_warn_once() {
+fn open_ports_warn_once() {
     let mut b = ExBuilder::new();
     let t8 = b.bits(8, false, false);
     let arr = b.array(t8, 0, 1);
@@ -784,25 +784,6 @@ fn array_port_connections_are_rtl0223_and_open_ports_warn_once() {
         text(&l).contains("inst \"leaf\" \"u\" (%0, %1) : i8"),
         "{}",
         text(&l)
-    );
-    // A connected one is an error.
-    let mut b = ExBuilder::new();
-    let t8 = b.bits(8, false, false);
-    let arr = b.array(t8, 0, 1);
-    let mut leaf = b.module("leaf");
-    leaf.input("a", arr);
-    let ml = leaf.done();
-    let mut top = b.module("top");
-    let i = top.input("i", arr);
-    let ri = top.refv(i);
-    top.inst("u", ml, &[Some(ri)]);
-    top.done();
-    let d = errors(&b.finish(&[1]));
-    assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, RTL0223);
-    assert_eq!(
-        d[0].message,
-        "port `a` of instance `u` is an unpacked array or struct, which is not a packed value here"
     );
 }
 

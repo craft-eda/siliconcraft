@@ -20,7 +20,11 @@
 //!   lowered by `lower::expr`. A procedure is lowered by symbolic execution of its statements
 //!   (`lower::stmt`, `lower::state`): `if` and `case` merge, loops unroll up to
 //!   `frontend.unroll_limit` ([`knobs::FrontendKnobs`]), calls inline, and each written range
-//!   becomes logic, a latch or a register (`lower::proc`).
+//!   becomes logic, a latch or a register (`lower::proc`). An unpacked array or struct has no
+//!   memory node: it is one packed leaf per element or field, a computed index is a `mux`
+//!   tree for a read and one select per element for a write, and an array above
+//!   `frontend.array_warn_bits` is `RTL0212` (`lower::array`). A conditional with a z arm is a
+//!   tri-state driver, `word.tristate` (`lower::tristate`).
 
 pub mod codes;
 pub mod constructs;

@@ -1,0 +1,1595 @@
+//! Tests of the lowering of unpacked arrays and structs.
+//!
+//! Each test builds an exchange, lowers it with `lower` and evaluates the module with the test
+//! interpreter (exhaustively at small widths), or checks the diagnostics.
+
+#![allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    clippy::type_complexity,
+    reason = "one test per rule, with operands a, b and c"
+)]
+
+use std::collections::BTreeMap;
+
+use sc_api::diag::{Diagnostic, Severity};
+use sc_db::Design;
+use sc_word::{OpKind, VerifyOptions};
+
+use crate::codes::{RTL0212, RTL0222, RTL0240, RTL0244};
+use crate::exchange::build::{ExBuilder, ModBuilder, span};
+use crate::exchange::model::{Edge, Exchange, Expr, PartDir, Stmt, VarKind};
+use crate::lower::eval::{Built, Dc, OPTS, Storage, eval, eval_state};
+use crate::lower::{LowerOptions, Lowered, lower};
+
+fn lowered(ex: &Exchange) -> Lowered {
+    lowered_with(ex, &OPTS)
+}
+
+fn lowered_with(ex: &Exchange, opts: &LowerOptions) -> Lowered {
+    let l = lower(ex, opts, None).unwrap_or_else(|d| panic!("lowering failed: {d:#?}"));
+    let r = sc_word::verify(
+        &l.ir,
+        &Design::new().dp_regions,
+        &VerifyOptions::structural(0),
+    );
+    assert!(r.diags.is_empty(), "{:?}", r.diags);
+    l
+}
+
+fn errors(ex: &Exchange) -> Vec<Diagnostic> {
+    match lower(ex, &OPTS, None) {
+        Ok(_) => panic!("lowering worked"),
+        Err(d) => d,
+    }
+}
+
+fn built(l: &Lowered) -> Built {
+    Built {
+        ir: l.ir.clone(),
+        m: l.tops[0],
+        reads: Vec::new(),
+        diags: Vec::new(),
+    }
+}
+
+/// The inputs of the top module, each 0 unless `ins` gives it a value.
+fn full_inputs(l: &Lowered, ins: &[(String, u128)]) -> Vec<(String, u128)> {
+    l.ir.ops_of(l.tops[0])
+        .into_iter()
+        .filter(|o| l.ir.op_kind(*o) == OpKind::Input)
+        .map(|o| {
+            let name = l.ir.str(sc_word::StrId::new(l.ir.op_attr(o)[0])).to_owned();
+            let v = ins.iter().find(|(n, _)| *n == name).map_or(0, |(_, v)| *v);
+            (name, v)
+        })
+        .collect()
+}
+
+fn run_dc(l: &Lowered, ins: &[(String, u128)], dc: Dc) -> BTreeMap<String, u128> {
+    let full = full_inputs(l, ins);
+    let refs: Vec<(&str, u128)> = full.iter().map(|(n, v)| (n.as_str(), *v)).collect();
+    eval(&built(l), &refs, dc)
+}
+
+fn run_state(
+    l: &Lowered,
+    ins: &[(String, u128)],
+    state: &Storage,
+) -> (BTreeMap<String, u128>, Storage) {
+    let full = full_inputs(l, ins);
+    let refs: Vec<(&str, u128)> = full.iter().map(|(n, v)| (n.as_str(), *v)).collect();
+    eval_state(&built(l), &refs, Dc::Zero, state)
+}
+
+fn regs(l: &Lowered) -> Vec<u32> {
+    l.ir.ops_of(l.tops[0])
+        .into_iter()
+        .filter(|o| l.ir.op_kind(*o) == OpKind::Reg)
+        .map(sc_word::OpId::raw)
+        .collect()
+}
+
+fn of<'d>(diags: &'d [Diagnostic], code: &sc_api::diag::Code) -> Vec<&'d Diagnostic> {
+    diags.iter().filter(|d| d.code == *code).collect()
+}
+
+fn inp(name: &str, v: u128) -> (String, u128) {
+    (name.to_owned(), v)
+}
+
+/// The indices of the dimension `[left:right]`, from the left bound to the right bound.
+fn indices(left: i32, right: i32) -> Vec<i32> {
+    if left <= right {
+        (left..=right).collect()
+    } else {
+        (right..=left).rev().collect()
+    }
+}
+
+/// `arr[index]` of an unpacked array variable.
+fn elem(m: &mut ModBuilder<'_>, arr: u32, index: u32, bounds: (i32, i32), ew: u32, ty: u32) -> u32 {
+    let base = m.refv(arr);
+    m.expr(Expr::Index {
+        base,
+        index,
+        left: bounds.0,
+        right: bounds.1,
+        elem: ew,
+        ty,
+        span: span(),
+    })
+}
+
+/// A constant `k` as an index.
+fn kidx(m: &mut ModBuilder<'_>, k: i32) -> u32 {
+    let t = m.bits(32, true, false);
+    let v = u32::from_ne_bytes(k.to_ne_bytes());
+    m.konst(t, &format!("{v:x}"))
+}
+
+/// The value that the test gives element `k`.
+fn data(k: i32) -> u128 {
+    (u128::from(k.rem_euclid(251).unsigned_abs()) * 37 + 5) & 0xff
+}
+
+#[test]
+fn array_read_const_index() {
+    // y<k> = a[k] for every index of the dimension, in three directions and offsets.
+    for (left, right) in [(0, 3), (3, 0), (2, 5), (-1, 2)] {
+        let mut b = ExBuilder::new();
+        let t8 = b.bits(8, false, false);
+        let at = b.array(t8, left, right);
+        let mut m = b.module("t");
+        let a = m.input("a", at);
+        for k in indices(left, right) {
+            let y = m.output(&format!("y{k}"), t8);
+            let i = kidx(&mut m, k);
+            let e = elem(&mut m, a, i, (left, right), 8, t8);
+            let l = m.refv(y);
+            m.assign(l, e);
+        }
+        m.done();
+        let l = lowered(&b.finish(&[0]));
+        assert_eq!(l.diags, Vec::new());
+        assert_eq!(
+            built(&l).count(OpKind::Mux),
+            0,
+            "a constant index is a wire"
+        );
+        let ins: Vec<(String, u128)> = indices(left, right)
+            .iter()
+            .map(|k| (format!("a[{k}]"), data(*k)))
+            .collect();
+        let out = run_dc(&l, &ins, Dc::Zero);
+        for k in indices(left, right) {
+            assert_eq!(out[&format!("y{k}")], data(k), "[{left}:{right}] index {k}");
+        }
+    }
+}
+
+#[test]
+fn array_read_two_dimensions() {
+    // b[1][2] and b[0][1] of `logic [7:0] b [0:1][0:2]`.
+    let mut b = ExBuilder::new();
+    let t8 = b.bits(8, false, false);
+    let row = b.array(t8, 0, 2);
+    let two = b.array(row, 0, 1);
+    let mut m = b.module("t");
+    let a = m.input("b", two);
+    for (n, (i, j)) in [(1, 2), (0, 1)].into_iter().enumerate() {
+        let y = m.output(&format!("y{n}"), t8);
+        let ki = kidx(&mut m, i);
+        let r = elem(&mut m, a, ki, (0, 1), 24, row);
+        let kj = kidx(&mut m, j);
+        let e = m.expr(Expr::Index {
+            base: r,
+            index: kj,
+            left: 0,
+            right: 2,
+            elem: 8,
+            ty: t8,
+            span: span(),
+        });
+        let l = m.refv(y);
+        m.assign(l, e);
+    }
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    let ins: Vec<(String, u128)> = (0..2)
+        .flat_map(|i| (0..3).map(move |j| (format!("b[{i}][{j}]"), data(i * 3 + j))))
+        .collect();
+    let out = run_dc(&l, &ins, Dc::Zero);
+    assert_eq!(out["y0"], data(5));
+    assert_eq!(out["y1"], data(1));
+}
+
+/// `assign y = a[i]` with `a` an input array of 4 elements.
+fn dynamic_read(four: bool, bounds: (i32, i32), idx: (u32, bool)) -> Exchange {
+    let mut b = ExBuilder::new();
+    let te = b.bits(8, false, four);
+    let at = b.array(te, bounds.0, bounds.1);
+    let ti = b.bits(idx.0, idx.1, false);
+    let mut m = b.module("t");
+    let a = m.input("a", at);
+    let i = m.input("i", ti);
+    let y = m.output("y", te);
+    let ri = m.refv(i);
+    let e = elem(&mut m, a, ri, bounds, 8, te);
+    let l = m.refv(y);
+    m.assign(l, e);
+    m.done();
+    b.finish(&[0])
+}
+
+#[test]
+fn array_read_dynamic_is_mux_tree() {
+    // (bounds, index width, signed): an index that always hits, one that sticks out above, one
+    // that sticks out on both sides, and an offset dimension.
+    let cases = [
+        ((0, 3), (2, false)),
+        ((0, 3), (3, false)),
+        ((3, 0), (3, false)),
+        ((2, 5), (4, false)),
+        ((-2, 1), (3, true)),
+        ((1, -2), (3, true)),
+    ];
+    for four in [false, true] {
+        for (bounds, (iw, signed)) in cases {
+            let ex = dynamic_read(four, bounds, (iw, signed));
+            let l = lowered(&ex);
+            let b = built(&l);
+            assert!(b.count(OpKind::Mux) >= 3, "a mux tree over 4 elements");
+            assert_eq!(
+                b.count(OpKind::ShrU) + b.count(OpKind::Shl) + b.count(OpKind::ShrS),
+                0,
+                "no shifter: {bounds:?}"
+            );
+            let ins: Vec<(String, u128)> = indices(bounds.0, bounds.1)
+                .iter()
+                .map(|k| (format!("a[{k}]"), data(*k)))
+                .collect();
+            let (lo, hi) = (bounds.0.min(bounds.1), bounds.0.max(bounds.1));
+            let mut saw_invalid = false;
+            for raw in 0..(1u128 << iw) {
+                let idx: i32 = if signed && raw >> (iw - 1) == 1 {
+                    i32::try_from(raw).unwrap() - (1 << iw)
+                } else {
+                    i32::try_from(raw).unwrap()
+                };
+                let mut with_i = ins.clone();
+                with_i.push(inp("i", raw));
+                for dc in [Dc::Zero, Dc::Ones] {
+                    let y = run_dc(&l, &with_i, dc)["y"];
+                    if (lo..=hi).contains(&idx) {
+                        assert_eq!(y, data(idx), "{bounds:?} four={four} index {idx}");
+                    } else {
+                        saw_invalid = true;
+                        let want = if four && dc == Dc::Ones { 0xff } else { 0 };
+                        assert_eq!(
+                            y, want,
+                            "{bounds:?} four={four} invalid index {idx} {dc:?}: 0 for two-state, dontcare for four-state"
+                        );
+                    }
+                }
+            }
+            assert_eq!(saw_invalid, (iw, signed) != (2, false), "{bounds:?}");
+            let dontcares = b.count(OpKind::DontCare);
+            assert_eq!(dontcares > 0, four && saw_invalid, "{bounds:?} four={four}");
+        }
+    }
+}
+
+#[test]
+fn array_read_out_of_range_constant_by_type() {
+    // a[7] and a[-1] of a 4-element array: 0 for a two-state element, dontcare for four-state.
+    for four in [false, true] {
+        let mut b = ExBuilder::new();
+        let te = b.bits(8, false, four);
+        let at = b.array(te, 0, 3);
+        let mut m = b.module("t");
+        let a = m.input("a", at);
+        for (n, k) in [7, -1].into_iter().enumerate() {
+            let y = m.output(&format!("y{n}"), te);
+            let i = kidx(&mut m, k);
+            let e = elem(&mut m, a, i, (0, 3), 8, te);
+            let l = m.refv(y);
+            m.assign(l, e);
+        }
+        m.done();
+        let l = lowered(&b.finish(&[0]));
+        for dc in [Dc::Zero, Dc::Ones] {
+            let out = run_dc(&l, &[], dc);
+            let want = if four && dc == Dc::Ones { 0xff } else { 0 };
+            assert_eq!((out["y0"], out["y1"]), (want, want), "four={four} {dc:?}");
+        }
+    }
+}
+
+/// A register file: `always_ff @(posedge clk) if (we) mem[wa] <= wd;` over `mem [0:3]` of 8 bits
+/// with a read port `q = mem[ra]`. `wa` and `ra` have `iw` bits.
+fn register_file(iw: u32) -> Exchange {
+    let mut b = ExBuilder::new();
+    let (t1, t8, ti) = (
+        b.bits(1, false, false),
+        b.bits(8, false, false),
+        b.bits(iw, false, false),
+    );
+    let at = b.array(t8, 0, 3);
+    let mut m = b.module("t");
+    let clk = m.input("clk", t1);
+    let we = m.input("we", t1);
+    let wa = m.input("wa", ti);
+    let wd = m.input("wd", t8);
+    let ra = m.input("ra", ti);
+    let q = m.output("q", t8);
+    let mem = m.var("mem", VarKind::Variable, at);
+    let (rwa, rwd) = (m.refv(wa), m.refv(wd));
+    let target = elem(&mut m, mem, rwa, (0, 3), 8, t8);
+    let write = m.stmt_assign(target, rwd, true);
+    let rwe = m.refv(we);
+    let body = m.stmt_if(rwe, write, None);
+    let rclk = m.refv(clk);
+    m.proc_ff(Edge::Pos, rclk, body);
+    let rra = m.refv(ra);
+    let read = elem(&mut m, mem, rra, (0, 3), 8, t8);
+    let l = m.refv(q);
+    m.assign(l, read);
+    m.done();
+    b.finish(&[0])
+}
+
+#[test]
+fn array_write_dynamic_per_element() {
+    let l = lowered(&register_file(2));
+    assert_eq!(l.diags, Vec::new());
+    let r = regs(&l);
+    assert_eq!(r.len(), 4, "one register per element");
+    for id in &r {
+        let w = l.ir.value_width(sc_word::ValueId::new(
+            l.ir.op_results(sc_word::OpId::new(*id)).start,
+        ));
+        assert_eq!(w, 8);
+    }
+    let old: Vec<u128> = vec![0x11, 0x22, 0x33, 0x44];
+    let mut state = Storage::new();
+    for (id, v) in r.iter().zip(&old) {
+        state.insert(*id, *v);
+    }
+    for we in 0..2u128 {
+        for wa in 0..4u128 {
+            for wd in [0u128, 0xa5, 0xff] {
+                for ra in 0..4usize {
+                    let ins = [
+                        inp("we", we),
+                        inp("wa", wa),
+                        inp("wd", wd),
+                        inp("ra", ra as u128),
+                    ];
+                    let (out, next) = run_state(&l, &ins, &state);
+                    assert_eq!(out["q"], old[ra], "the read port shows the state");
+                    for (k, id) in r.iter().enumerate() {
+                        let want = if we == 1 && wa == k as u128 {
+                            wd
+                        } else {
+                            old[k]
+                        };
+                        assert_eq!(next[id], want, "we={we} wa={wa} wd={wd:#x} element {k}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn array_invalid_write_no_effect() {
+    // A 3-bit index over 4 elements: the indices 4 to 7 write nothing (IEEE 1800-2023 7.4.5).
+    let l = lowered(&register_file(3));
+    let r = regs(&l);
+    assert_eq!(r.len(), 4);
+    let old: Vec<u128> = vec![0x11, 0x22, 0x33, 0x44];
+    let mut state = Storage::new();
+    for (id, v) in r.iter().zip(&old) {
+        state.insert(*id, *v);
+    }
+    for wa in 0..8u128 {
+        let ins = [inp("we", 1), inp("wa", wa), inp("wd", 0xee)];
+        let (_, next) = run_state(&l, &ins, &state);
+        for (k, id) in r.iter().enumerate() {
+            let want = if wa == k as u128 { 0xee } else { old[k] };
+            assert_eq!(next[id], want, "wa={wa} element {k}");
+        }
+    }
+}
+
+#[test]
+fn array_constant_write_outside_is_a_note() {
+    // mem[1] <= wd; mem[7] <= wd;  The second write is wholly outside and does nothing.
+    let mut b = ExBuilder::new();
+    let (t1, t8) = (b.bits(1, false, false), b.bits(8, false, false));
+    let at = b.array(t8, 0, 3);
+    let mut m = b.module("t");
+    let clk = m.input("clk", t1);
+    let wd = m.input("wd", t8);
+    let q = m.output("q", t8);
+    let mem = m.var("mem", VarKind::Variable, at);
+    let mut items = Vec::new();
+    for k in [1, 7] {
+        let (i, v) = (kidx(&mut m, k), m.refv(wd));
+        let target = elem(&mut m, mem, i, (0, 3), 8, t8);
+        items.push(m.stmt_assign(target, v, true));
+    }
+    let body = m.stmt_block(&items);
+    let rclk = m.refv(clk);
+    m.proc_ff(Edge::Pos, rclk, body);
+    let i = kidx(&mut m, 1);
+    let read = elem(&mut m, mem, i, (0, 3), 8, t8);
+    let l = m.refv(q);
+    m.assign(l, read);
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    let notes = of(&l.diags, &RTL0240);
+    assert_eq!(notes.len(), 1, "{:#?}", l.diags);
+    assert_eq!(notes[0].severity, Severity::Note);
+    assert!(notes[0].message.contains("`mem`"), "{}", notes[0].message);
+    let r = regs(&l);
+    // Element 1 loads wd; the others hold, so they are registers with no logic in front.
+    let mut state = Storage::new();
+    for (k, id) in r.iter().enumerate() {
+        state.insert(*id, 0x10 * (k as u128 + 1));
+    }
+    let (_, next) = run_state(&l, &[inp("wd", 0xab)], &state);
+    for (k, id) in r.iter().enumerate() {
+        let want = if k == 1 { 0xab } else { 0x10 * (k as u128 + 1) };
+        assert_eq!(next[id], want, "element {k}");
+    }
+}
+
+#[test]
+fn array_write_two_dimensions_dynamic() {
+    // mem[i][j] <= wd over `mem [0:1][0:2]`: the combination (i, j) is one register.
+    let mut b = ExBuilder::new();
+    let (t1, t2, t8) = (
+        b.bits(1, false, false),
+        b.bits(2, false, false),
+        b.bits(8, false, false),
+    );
+    let row = b.array(t8, 0, 2);
+    let two = b.array(row, 0, 1);
+    let mut m = b.module("t");
+    let clk = m.input("clk", t1);
+    let wi = m.input("i", t1);
+    let wj = m.input("j", t2);
+    let wd = m.input("wd", t8);
+    let mem = m.var("mem", VarKind::Variable, two);
+    let q = m.output("q", t8);
+    let (ri, rj, rwd) = (m.refv(wi), m.refv(wj), m.refv(wd));
+    let r = elem(&mut m, mem, ri, (0, 1), 24, row);
+    let target = m.expr(Expr::Index {
+        base: r,
+        index: rj,
+        left: 0,
+        right: 2,
+        elem: 8,
+        ty: t8,
+        span: span(),
+    });
+    let body = m.stmt_assign(target, rwd, true);
+    let rclk = m.refv(clk);
+    m.proc_ff(Edge::Pos, rclk, body);
+    let k0 = kidx(&mut m, 0);
+    let read = elem(&mut m, mem, k0, (0, 1), 24, row);
+    let k1 = kidx(&mut m, 1);
+    let read = m.expr(Expr::Index {
+        base: read,
+        index: k1,
+        left: 0,
+        right: 2,
+        elem: 8,
+        ty: t8,
+        span: span(),
+    });
+    let l = m.refv(q);
+    m.assign(l, read);
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    let r = regs(&l);
+    assert_eq!(r.len(), 6);
+    let mut state = Storage::new();
+    for (k, id) in r.iter().enumerate() {
+        state.insert(*id, 0x10 + k as u128);
+    }
+    for i in 0..2u128 {
+        for j in 0..4u128 {
+            let ins = [inp("i", i), inp("j", j), inp("wd", 0xcd)];
+            let (out, next) = run_state(&l, &ins, &state);
+            assert_eq!(out["q"], 0x11);
+            for (k, id) in r.iter().enumerate() {
+                let hit = j < 3 && (i * 3 + j) as usize == k;
+                let want = if hit { 0xcd } else { 0x10 + k as u128 };
+                assert_eq!(next[id], want, "i={i} j={j} element {k}");
+            }
+        }
+    }
+}
+
+#[test]
+fn array_size_warning_rtl0212() {
+    let opts = LowerOptions {
+        array_warn_bits: 64,
+        unroll_limit: 65536,
+    };
+    let module = |n: i32| {
+        let mut b = ExBuilder::new();
+        let t8 = b.bits(8, false, false);
+        let at = b.array(t8, 0, n - 1);
+        let mut m = b.module("t");
+        m.var("mem", VarKind::Variable, at);
+        m.done();
+        b.finish(&[0])
+    };
+    let l = lowered_with(&module(9), &opts);
+    let w = of(&l.diags, &RTL0212);
+    assert_eq!(w.len(), 1, "{:#?}", l.diags);
+    assert_eq!(w[0].severity, Severity::Warning);
+    assert_eq!(
+        w[0].message,
+        "`mem` is an array of 72 bits, above `frontend.array_warn_bits` (64)"
+    );
+    assert_eq!(
+        w[0].payload,
+        serde_json::json!({ "variable": "mem", "bits": 72, "limit": 64 })
+    );
+    // 8 x 8 = 64 bits is not above the knob.
+    let l = lowered_with(&module(8), &opts);
+    assert!(of(&l.diags, &RTL0212).is_empty(), "{:#?}", l.diags);
+    // A struct array counts its storage, and a struct of fields only is no array.
+    let mut b = ExBuilder::new();
+    let (t4, t8) = (b.bits(4, false, false), b.bits(8, false, false));
+    let st = b.struct_type(&[("a", t4), ("b", t8)]);
+    let sa = b.array(st, 0, 5);
+    let mut m = b.module("t");
+    m.var("s", VarKind::Variable, sa);
+    m.var("t", VarKind::Variable, st);
+    m.done();
+    let l = lowered_with(&b.finish(&[0]), &opts);
+    let w = of(&l.diags, &RTL0212);
+    assert_eq!(w.len(), 1, "{:#?}", l.diags);
+    assert!(w[0].message.starts_with("`s` is an array of 72 bits"));
+}
+
+#[test]
+fn huge_array_is_rtl0222() {
+    // logic [31:0] a [0:2147483646]: 2147483647 elements, found from the declared range in
+    // 64 bits before anything is allocated.
+    let mut b = ExBuilder::new();
+    let t32 = b.bits(32, false, true);
+    let at = b.array(t32, 0, 2_147_483_646);
+    let mut m = b.module("t");
+    m.var("a", VarKind::Variable, at);
+    m.done();
+    let d = errors(&b.finish(&[0]));
+    let errs: Vec<&Diagnostic> = d.iter().filter(|d| d.severity == Severity::Error).collect();
+    assert_eq!(errs.len(), 1, "{d:#?}");
+    assert_eq!(errs[0].code, RTL0222);
+    assert_eq!(
+        errs[0].message,
+        "`a` has 68719476704 bits of storage, more than the 16777216 bits of one Word IR value"
+    );
+    assert!(
+        of(&d, &RTL0212).is_empty(),
+        "no size warning for an array that fails"
+    );
+}
+
+#[test]
+fn pattern_assigns_elements() {
+    // assign a = '{x, y, z, w}: the first item is the left bound.
+    for (left, right) in [(0, 3), (3, 0)] {
+        let mut b = ExBuilder::new();
+        let t8 = b.bits(8, false, false);
+        let at = b.array(t8, left, right);
+        let mut m = b.module("t");
+        let ins: Vec<u32> = ["x", "y", "z", "w"]
+            .iter()
+            .map(|n| m.input(n, t8))
+            .collect();
+        let a = m.output("a", at);
+        let items: Vec<u32> = ins.iter().map(|v| m.refv(*v)).collect();
+        let p = m.expr(Expr::Pattern {
+            items,
+            ty: at,
+            span: span(),
+        });
+        let l = m.refv(a);
+        m.assign(l, p);
+        m.done();
+        let l = lowered(&b.finish(&[0]));
+        let vals = [0x11u128, 0x22, 0x33, 0x44];
+        let given: Vec<(String, u128)> = ["x", "y", "z", "w"]
+            .iter()
+            .zip(vals)
+            .map(|(n, v)| inp(n, v))
+            .collect();
+        let out = run_dc(&l, &given, Dc::Zero);
+        for (pos, k) in indices(left, right).iter().enumerate() {
+            assert_eq!(
+                out[&format!("a[{k}]")],
+                vals[pos],
+                "[{left}:{right}] element {k}"
+            );
+        }
+    }
+    // A struct pattern gives the fields in order; an array of arrays nests.
+    let mut b = ExBuilder::new();
+    let (t4, t8) = (b.bits(4, false, false), b.bits(8, false, false));
+    let st = b.struct_type(&[("p", t4), ("q", t8)]);
+    let row = b.array(t4, 0, 1);
+    let two = b.array(row, 0, 1);
+    let mut m = b.module("t");
+    let (x, y) = (m.input("x", t4), m.input("y", t8));
+    let s = m.output("s", st);
+    let (rx, ry) = (m.refv(x), m.refv(y));
+    let p = m.expr(Expr::Pattern {
+        items: vec![rx, ry],
+        ty: st,
+        span: span(),
+    });
+    let l = m.refv(s);
+    m.assign(l, p);
+    // o = '{'{c0, c1}, '{c2, c3}} with four distinct inputs, so that a swapped row or column
+    // is seen.
+    let o = m.output("o", two);
+    let cs: Vec<u32> = (0..4).map(|k| m.input(&format!("c{k}"), t4)).collect();
+    let mut rows = Vec::new();
+    for pair in cs.chunks(2) {
+        let items: Vec<u32> = pair.iter().map(|v| m.refv(*v)).collect();
+        rows.push(m.expr(Expr::Pattern {
+            items,
+            ty: row,
+            span: span(),
+        }));
+    }
+    let p = m.expr(Expr::Pattern {
+        items: rows,
+        ty: two,
+        span: span(),
+    });
+    let l = m.refv(o);
+    m.assign(l, p);
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    let given = [
+        inp("x", 0x9),
+        inp("y", 0x5a),
+        inp("c0", 0x1),
+        inp("c1", 0x2),
+        inp("c2", 0x4),
+        inp("c3", 0x8),
+    ];
+    let out = run_dc(&l, &given, Dc::Zero);
+    assert_eq!((out["s.p"], out["s.q"]), (0x9, 0x5a));
+    for i in 0..2usize {
+        for j in 0..2usize {
+            assert_eq!(
+                out[&format!("o[{i}][{j}]")],
+                1 << (2 * i + j),
+                "row {i} column {j}"
+            );
+        }
+    }
+}
+
+#[test]
+fn array_assigns_whole() {
+    // assign b = a; over a 2 x 3 array and over a struct.
+    let mut b = ExBuilder::new();
+    let (t4, t8) = (b.bits(4, false, false), b.bits(8, false, false));
+    let row = b.array(t8, 0, 2);
+    let two = b.array(row, 0, 1);
+    let st = b.struct_type(&[("p", t4), ("q", t8)]);
+    let mut m = b.module("t");
+    let a = m.input("a", two);
+    let o = m.output("o", two);
+    let s = m.input("s", st);
+    let u = m.output("u", st);
+    for (dst, src) in [(o, a), (u, s)] {
+        let (l, r) = (m.refv(dst), m.refv(src));
+        m.assign(l, r);
+    }
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    let mut ins: Vec<(String, u128)> = (0..2)
+        .flat_map(|i| (0..3).map(move |j| (format!("a[{i}][{j}]"), data(i * 3 + j))))
+        .collect();
+    ins.push(inp("s.p", 0xc));
+    ins.push(inp("s.q", 0x77));
+    let out = run_dc(&l, &ins, Dc::Zero);
+    for i in 0..2 {
+        for j in 0..3 {
+            assert_eq!(out[&format!("o[{i}][{j}]")], data(i * 3 + j));
+        }
+    }
+    assert_eq!((out["u.p"], out["u.q"]), (0xc, 0x77));
+}
+
+#[test]
+fn struct_array_fields() {
+    // s is `struct { logic [3:0] a; logic [7:0] b; } s [0:1]`.
+    let mut b = ExBuilder::new();
+    let (t1, t4, t8) = (
+        b.bits(1, false, false),
+        b.bits(4, false, true),
+        b.bits(8, false, true),
+    );
+    let st = b.struct_type(&[("a", t4), ("b", t8)]);
+    let sa = b.array(st, 0, 1);
+    let mut m = b.module("t");
+    let s = m.input("s", sa);
+    let i = m.input("i", t1);
+    let o = m.output("o", sa);
+    let y1 = m.output("y1", t8);
+    let y2 = m.output("y2", t4);
+    let field = |m: &mut ModBuilder<'_>, arr: u32, idx: u32, f: u32, ty: u32| {
+        let e = elem(m, arr, idx, (0, 1), 12, st);
+        m.expr(Expr::Field {
+            base: e,
+            index: f,
+            ty,
+            span: span(),
+        })
+    };
+    // y1 = s[1].b; y2 = s[i].a
+    let k1 = kidx(&mut m, 1);
+    let e = field(&mut m, s, k1, 1, t8);
+    let l = m.refv(y1);
+    m.assign(l, e);
+    let ri = m.refv(i);
+    let e = field(&mut m, s, ri, 0, t4);
+    let l = m.refv(y2);
+    m.assign(l, e);
+    // o[k].a = s[1 - k].b[3:0]; o[k].b = s[k].a zero-extended is not needed: use s[k].b.
+    for k in 0..2 {
+        let ko = kidx(&mut m, k);
+        let kr = kidx(&mut m, 1 - k);
+        let src = field(&mut m, s, kr, 0, t4);
+        let dst = field(&mut m, o, ko, 0, t4);
+        m.assign(dst, src);
+        let ko = kidx(&mut m, k);
+        let kr = kidx(&mut m, k);
+        let src = field(&mut m, s, kr, 1, t8);
+        let dst = field(&mut m, o, ko, 1, t8);
+        m.assign(dst, src);
+    }
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    assert_eq!(l.diags, Vec::new());
+    let base: Vec<(String, u128)> = vec![
+        inp("s[0].a", 0x3),
+        inp("s[0].b", 0xa1),
+        inp("s[1].a", 0xc),
+        inp("s[1].b", 0x5e),
+    ];
+    for iv in 0..2u128 {
+        let mut ins = base.clone();
+        ins.push(inp("i", iv));
+        let out = run_dc(&l, &ins, Dc::Zero);
+        assert_eq!(out["y1"], 0x5e);
+        assert_eq!(out["y2"], if iv == 0 { 0x3 } else { 0xc });
+        assert_eq!(out["o[0].a"], 0xc);
+        assert_eq!(out["o[1].a"], 0x3);
+        assert_eq!(out["o[0].b"], 0xa1);
+        assert_eq!(out["o[1].b"], 0x5e);
+    }
+}
+
+#[test]
+fn foreach_writes_elements_and_a_dynamic_read_sees_them() {
+    // always_comb foreach (mem[i]) mem[i] = a ^ i;   assign y = mem[sel];
+    let mut b = ExBuilder::new();
+    let (t2, t8) = (b.bits(2, false, false), b.bits(8, false, false));
+    let at = b.array(t8, 0, 3);
+    let mut m = b.module("t");
+    let a = m.input("a", t8);
+    let sel = m.input("sel", t2);
+    let y = m.output("y", t8);
+    let mem = m.var("mem", VarKind::Variable, at);
+    let i = m.var("i", VarKind::Local, t8);
+    let (ra, ri) = (m.refv(a), m.refv(i));
+    let v = m.binary(crate::exchange::model::BinOp::Xor, ra, ri);
+    let ki = m.refv(i);
+    let target = elem(&mut m, mem, ki, (0, 3), 8, t8);
+    let body = m.stmt_assign(target, v, false);
+    let array = m.refv(mem);
+    let fe = m.stmt(Stmt::Foreach {
+        array,
+        vars: vec![Some(i)],
+        body,
+        span: span(),
+    });
+    m.proc_comb(fe);
+    let rsel = m.refv(sel);
+    let read = elem(&mut m, mem, rsel, (0, 3), 8, t8);
+    let l = m.refv(y);
+    m.assign(l, read);
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    for a in [0u128, 0x35, 0xff] {
+        for s in 0..4u128 {
+            let out = run_dc(&l, &[inp("a", a), inp("sel", s)], Dc::Zero);
+            assert_eq!(out["y"], a ^ s, "a={a:#x} sel={s}");
+        }
+    }
+}
+
+/// `always_comb begin c = 0; c[start +: n] = d; end` over a packed vector `c` of `w` bits whose
+/// dimension is `[left:right]` with elements of `elem` bits.
+fn clipped_write(
+    (left, right, elem): (i32, i32, u32),
+    (start, n): (u32, u32),
+    (w, dw): (u32, u32),
+) -> Exchange {
+    let mut b = ExBuilder::new();
+    let (tw, td) = (b.bits(w, false, false), b.bits(dw, false, false));
+    let mut m = b.module("t");
+    let d = m.input("d", td);
+    let c = m.output("c", tw);
+    let zero = m.konst(tw, "0");
+    let lc = m.refv(c);
+    let s0 = m.stmt_assign(lc, zero, false);
+    let (base, st, rd) = (
+        m.refv(c),
+        kidx(&mut m, i32::try_from(start).unwrap()),
+        m.refv(d),
+    );
+    let part = m.expr(Expr::Part {
+        base,
+        start: st,
+        width: n,
+        dir: PartDir::Up,
+        left,
+        right,
+        elem,
+        ty: td,
+        span: span(),
+    });
+    let s1 = m.stmt_assign(part, rd, false);
+    let body = m.stmt_block(&[s0, s1]);
+    m.proc_comb(body);
+    m.done();
+    b.finish(&[0])
+}
+
+#[test]
+fn clipped_write_on_an_ascending_dimension() {
+    // logic [0:7] c; c[6 +: 4] = d: the indices 6 and 7 are inside, 8 and 9 are not
+    // (IEEE 1800-2023 11.5.1). The first index of an ascending dimension is the most significant
+    // bit, so d[3] goes to index 6 (bit 1) and d[2] to index 7 (bit 0).
+    let l = lowered(&clipped_write((0, 7, 1), (6, 4), (8, 4)));
+    let notes = of(&l.diags, &RTL0244);
+    assert_eq!(notes.len(), 1, "{:#?}", l.diags);
+    assert!(notes[0].message.contains("`c`"));
+    for d in 0..16u128 {
+        let out = run_dc(&l, &[inp("d", d)], Dc::Zero);
+        assert_eq!(out["c"], (d >> 2) & 3, "d={d:#x}");
+    }
+}
+
+#[test]
+fn clipped_write_with_wide_elements() {
+    // logic [3:0][3:0] p; p[3 +: 2] = d: element 3 (bits 15:12) is inside, element 4 is not; the
+    // value of a descending dimension has its highest index first, so d[3:0] goes to element 3.
+    let l = lowered(&clipped_write((3, 0, 4), (3, 2), (16, 8)));
+    assert_eq!(of(&l.diags, &RTL0244).len(), 1, "{:#?}", l.diags);
+    for d in [0u128, 0x5a, 0xa5, 0xff, 0x0f, 0xf0] {
+        let out = run_dc(&l, &[inp("d", d)], Dc::Zero);
+        assert_eq!(out["c"], (d & 0xf) << 12, "d={d:#x}");
+    }
+    // logic [0:3][3:0] q; q[2 +: 3] = d: elements 2 and 3 are inside, element 4 is not. The
+    // first index of an ascending dimension is the most significant element.
+    let l = lowered(&clipped_write((0, 3, 4), (2, 3), (16, 12)));
+    assert_eq!(of(&l.diags, &RTL0244).len(), 1, "{:#?}", l.diags);
+    for d in [0u128, 0x5a3, 0xa5c, 0xfff, 0x00f, 0xf00] {
+        let out = run_dc(&l, &[inp("d", d)], Dc::Zero);
+        assert_eq!(
+            out["c"],
+            (((d >> 8) & 0xf) << 4) | ((d >> 4) & 0xf),
+            "d={d:#x}"
+        );
+    }
+}
+
+#[test]
+fn struct_array_dynamic_field_write() {
+    // always_ff @(posedge clk) s[i].b <= wd;   over `struct { logic [3:0] a; logic [7:0] b; } s [0:1]`
+    let mut b = ExBuilder::new();
+    let (t1, t4, t8) = (
+        b.bits(1, false, false),
+        b.bits(4, false, false),
+        b.bits(8, false, false),
+    );
+    let st = b.struct_type(&[("a", t4), ("b", t8)]);
+    let sa = b.array(st, 0, 1);
+    let mut m = b.module("t");
+    let clk = m.input("clk", t1);
+    let i = m.input("i", t1);
+    let wd = m.input("wd", t8);
+    let s = m.var("s", VarKind::Variable, sa);
+    let (ri, rwd) = (m.refv(i), m.refv(wd));
+    let e = elem(&mut m, s, ri, (0, 1), 12, st);
+    let target = m.expr(Expr::Field {
+        base: e,
+        index: 1,
+        ty: t8,
+        span: span(),
+    });
+    let body = m.stmt_assign(target, rwd, true);
+    let rclk = m.refv(clk);
+    m.proc_ff(Edge::Pos, rclk, body);
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    // The leaves s[0].a, s[0].b, s[1].a, s[1].b: the a leaves hold, a b leaf loads on its index.
+    let r = regs(&l);
+    assert_eq!(r.len(), 4);
+    let mut state = Storage::new();
+    for (k, id) in r.iter().enumerate() {
+        state.insert(*id, 1 + k as u128);
+    }
+    for iv in 0..2u128 {
+        let (_, next) = run_state(&l, &[inp("i", iv), inp("wd", 0x77)], &state);
+        for (k, id) in r.iter().enumerate() {
+            let hit = k == 1 + 2 * iv as usize;
+            assert_eq!(
+                next[id],
+                if hit { 0x77 } else { 1 + k as u128 },
+                "i={iv} leaf {k}"
+            );
+        }
+    }
+}
+
+#[test]
+fn array_read_in_a_procedure() {
+    // always_comb y = a[i];   with an input array and a computed index.
+    let mut b = ExBuilder::new();
+    let (t2, t8) = (b.bits(2, false, false), b.bits(8, false, false));
+    let at = b.array(t8, 0, 3);
+    let mut m = b.module("t");
+    let a = m.input("a", at);
+    let i = m.input("i", t2);
+    let y = m.output("y", t8);
+    let ri = m.refv(i);
+    let e = elem(&mut m, a, ri, (0, 3), 8, t8);
+    let l = m.refv(y);
+    let s = m.stmt_assign(l, e, false);
+    m.proc_comb(s);
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    let ins: Vec<(String, u128)> = (0..4).map(|k| (format!("a[{k}]"), data(k))).collect();
+    for k in 0..4i32 {
+        let mut with_i = ins.clone();
+        with_i.push(inp("i", u128::from(k.unsigned_abs())));
+        assert_eq!(run_dc(&l, &with_i, Dc::Zero)["y"], data(k));
+    }
+}
+
+#[test]
+fn continuous_write_with_a_computed_element_index_is_rtl0229() {
+    // assign a[i] = x;   A continuous driver writes fixed bits.
+    let mut b = ExBuilder::new();
+    let (t2, t8) = (b.bits(2, false, false), b.bits(8, false, false));
+    let at = b.array(t8, 0, 3);
+    let mut m = b.module("t");
+    let x = m.input("x", t8);
+    let i = m.input("i", t2);
+    let a = m.output("a", at);
+    let ri = m.refv(i);
+    let target = elem(&mut m, a, ri, (0, 3), 8, t8);
+    let rx = m.refv(x);
+    m.assign(target, rx);
+    m.done();
+    let d = errors(&b.finish(&[0]));
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code, crate::codes::RTL0229);
+    assert_eq!(
+        d[0].message,
+        "the assignment writes `a` at a computed index; the index of a continuous target must be constant"
+    );
+}
+
+/// A module `sub` with an array port and a struct port in and out:
+/// `o[0] = a[1]; o[1] = a[0]; u.p = s.q; u.q = s.p;` and a top that connects its own variables.
+fn port_modules() -> Exchange {
+    let mut b = ExBuilder::new();
+    let t2 = b.bits(2, false, false);
+    let at = b.array(t2, 0, 1);
+    let st = b.struct_type(&[("p", t2), ("q", t2)]);
+    let mut sub = b.module("sub");
+    let a = sub.input("a", at);
+    let s = sub.input("s", st);
+    let o = sub.output("o", at);
+    let u = sub.output("u", st);
+    for (dst, k) in [(0, 1), (1, 0)] {
+        let (kd, ks) = (kidx(&mut sub, dst), kidx(&mut sub, k));
+        let l = elem(&mut sub, o, kd, (0, 1), 2, t2);
+        let r = elem(&mut sub, a, ks, (0, 1), 2, t2);
+        sub.assign(l, r);
+    }
+    for (dst, src) in [(0, 1), (1, 0)] {
+        let (ru, rs) = (sub.refv(u), sub.refv(s));
+        let l = sub.expr(Expr::Field {
+            base: ru,
+            index: dst,
+            ty: t2,
+            span: span(),
+        });
+        let r = sub.expr(Expr::Field {
+            base: rs,
+            index: src,
+            ty: t2,
+            span: span(),
+        });
+        sub.assign(l, r);
+    }
+    let msub = sub.done();
+    let mut top = b.module("top");
+    let vars = [
+        top.input("pa", at),
+        top.input("ps", st),
+        top.output("po", at),
+        top.output("pu", st),
+    ];
+    let conns: Vec<Option<u32>> = vars.iter().map(|v| Some(top.refv(*v))).collect();
+    top.inst("u0", msub, &conns);
+    top.done();
+    b.finish(&[1])
+}
+
+#[test]
+fn unpacked_ports_connect_leaf_by_leaf() {
+    let l = lowered(&port_modules());
+    assert_eq!(l.diags, Vec::new());
+    for a0 in 0..4u128 {
+        for a1 in 0..4u128 {
+            for p in 0..4u128 {
+                for q in 0..4u128 {
+                    let ins = [
+                        inp("pa[0]", a0),
+                        inp("pa[1]", a1),
+                        inp("ps.p", p),
+                        inp("ps.q", q),
+                    ];
+                    let out = run_dc(&l, &ins, Dc::Zero);
+                    assert_eq!((out["po[0]"], out["po[1]"]), (a1, a0), "array");
+                    assert_eq!((out["pu.p"], out["pu.q"]), (q, p), "struct");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn computed_write_drives_only_its_static_prefix() {
+    // struct { logic [3:0] arr [0:1]; logic [3:0] other; } s;
+    // always_comb begin s.arr = '{0, 0}; s.arr[i] = x; end   assign s.other = y;
+    let mut b = ExBuilder::new();
+    let (t1, t4) = (b.bits(1, false, false), b.bits(4, false, false));
+    let arr = b.array(t4, 0, 1);
+    let st = b.struct_type(&[("arr", arr), ("other", t4)]);
+    let mut m = b.module("t");
+    let (i, x, y) = (m.input("i", t1), m.input("x", t4), m.input("y", t4));
+    let s = m.var("s", VarKind::Variable, st);
+    let outs: Vec<u32> = (0..3).map(|k| m.output(&format!("q{k}"), t4)).collect();
+    let field = |m: &mut ModBuilder<'_>, idx: u32, ty: u32| {
+        let base = m.refv(s);
+        m.expr(Expr::Field {
+            base,
+            index: idx,
+            ty,
+            span: span(),
+        })
+    };
+    let (z0, z1) = (m.konst(t4, "0"), m.konst(t4, "0"));
+    let zeros = m.expr(Expr::Pattern {
+        items: vec![z0, z1],
+        ty: arr,
+        span: span(),
+    });
+    let target = field(&mut m, 0, arr);
+    let s0 = m.stmt_assign(target, zeros, false);
+    let (ri, rx) = (m.refv(i), m.refv(x));
+    let a = field(&mut m, 0, arr);
+    let target = m.expr(Expr::Index {
+        base: a,
+        index: ri,
+        left: 0,
+        right: 1,
+        elem: 4,
+        ty: t4,
+        span: span(),
+    });
+    let s1 = m.stmt_assign(target, rx, false);
+    let body = m.stmt_block(&[s0, s1]);
+    m.proc_comb(body);
+    let target = field(&mut m, 1, t4);
+    let ry = m.refv(y);
+    m.assign(target, ry);
+    for (k, q) in outs.iter().enumerate() {
+        let src = if k < 2 {
+            let a = field(&mut m, 0, arr);
+            let ik = kidx(&mut m, i32::try_from(k).unwrap());
+            m.expr(Expr::Index {
+                base: a,
+                index: ik,
+                left: 0,
+                right: 1,
+                elem: 4,
+                ty: t4,
+                span: span(),
+            })
+        } else {
+            field(&mut m, 1, t4)
+        };
+        let l = m.refv(*q);
+        m.assign(l, src);
+    }
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    assert!(
+        of(&l.diags, &crate::codes::RTL0204).is_empty(),
+        "{:#?}",
+        l.diags
+    );
+    for iv in 0..2u128 {
+        let out = run_dc(&l, &[inp("i", iv), inp("x", 0xb), inp("y", 0x6)], Dc::Zero);
+        assert_eq!(out["q0"], if iv == 0 { 0xb } else { 0 });
+        assert_eq!(out["q1"], if iv == 1 { 0xb } else { 0 });
+        assert_eq!(out["q2"], 0x6);
+    }
+}
+
+#[test]
+fn computed_writes_to_two_rows_do_not_conflict() {
+    // always_ff m[1][i] <= x;   always_ff m[0][j] <= y;   over `m [0:1][0:2]`.
+    let mut b = ExBuilder::new();
+    let (t1, t2, t8) = (
+        b.bits(1, false, false),
+        b.bits(2, false, false),
+        b.bits(8, false, false),
+    );
+    let row = b.array(t8, 0, 2);
+    let two = b.array(row, 0, 1);
+    let mut m = b.module("t");
+    let clk = m.input("clk", t1);
+    let (i, j) = (m.input("i", t2), m.input("j", t2));
+    let (x, y) = (m.input("x", t8), m.input("y", t8));
+    let mem = m.var("m", VarKind::Variable, two);
+    for (r, idx, val) in [(1, i, x), (0, j, y)] {
+        let kr = kidx(&mut m, r);
+        let row_e = elem(&mut m, mem, kr, (0, 1), 24, row);
+        let (ri, rv) = (m.refv(idx), m.refv(val));
+        let target = m.expr(Expr::Index {
+            base: row_e,
+            index: ri,
+            left: 0,
+            right: 2,
+            elem: 8,
+            ty: t8,
+            span: span(),
+        });
+        let body = m.stmt_assign(target, rv, true);
+        let rclk = m.refv(clk);
+        m.proc_ff(Edge::Pos, rclk, body);
+    }
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    let r = regs(&l);
+    assert_eq!(r.len(), 6);
+    let mut state = Storage::new();
+    for (k, id) in r.iter().enumerate() {
+        state.insert(*id, 0x10 + k as u128);
+    }
+    for iv in 0..4u128 {
+        for jv in 0..4u128 {
+            let ins = [inp("i", iv), inp("j", jv), inp("x", 0xaa), inp("y", 0xbb)];
+            let (_, next) = run_state(&l, &ins, &state);
+            for (k, id) in r.iter().enumerate() {
+                // The first process drives row 1, so its registers come first.
+                let (row, col) = (1 - k / 3, (k % 3) as u128);
+                let want = if row == 1 && iv == col {
+                    0xaa
+                } else if row == 0 && jv == col {
+                    0xbb
+                } else {
+                    0x10 + k as u128
+                };
+                assert_eq!(next[id], want, "i={iv} j={jv} element {k}");
+            }
+        }
+    }
+}
+
+#[test]
+fn computed_write_alone_still_latches() {
+    // always_comb mem[i] = d;   The other elements keep their value: a latch each.
+    let mut b = ExBuilder::new();
+    let (t1, t8) = (b.bits(1, false, false), b.bits(8, false, false));
+    let at = b.array(t8, 0, 1);
+    let mut m = b.module("t");
+    let (i, d) = (m.input("i", t1), m.input("d", t8));
+    let mem = m.var("mem", VarKind::Variable, at);
+    let q = m.output("q", t8);
+    let (ri, rd) = (m.refv(i), m.refv(d));
+    let target = elem(&mut m, mem, ri, (0, 1), 8, t8);
+    let s = m.stmt_assign(target, rd, false);
+    m.proc_comb(s);
+    let k0 = kidx(&mut m, 0);
+    let r = elem(&mut m, mem, k0, (0, 1), 8, t8);
+    let l = m.refv(q);
+    m.assign(l, r);
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    let w = of(&l.diags, &crate::codes::RTL0204);
+    assert_eq!(w.len(), 1, "{:#?}", l.diags);
+    assert!(w[0].message.contains("`mem`"), "{}", w[0].message);
+    assert_eq!(built(&l).count(OpKind::Latch), 2);
+}
+
+#[test]
+fn bit_with_a_computed_index_inside_an_element_with_a_computed_index() {
+    // always_ff mem[i][j] <= d;  and  mem[i][j +: 2] <= e;  over `logic [3:0] mem [0:1]`.
+    for part in [false, true] {
+        let mut b = ExBuilder::new();
+        let (t1, t2, t3, t4) = (
+            b.bits(1, false, false),
+            b.bits(2, false, false),
+            b.bits(3, false, false),
+            b.bits(4, false, false),
+        );
+        let at = b.array(t4, 0, 1);
+        let mut m = b.module("t");
+        let clk = m.input("clk", t1);
+        let (i, j) = (m.input("i", t1), m.input("j", t3));
+        let d = m.input("d", t2);
+        let mem = m.var("mem", VarKind::Variable, at);
+        let ri = m.refv(i);
+        let element = elem(&mut m, mem, ri, (0, 1), 4, t4);
+        let (rj, rd) = (m.refv(j), m.refv(d));
+        let (target, value) = if part {
+            let p = m.expr(Expr::Part {
+                base: element,
+                start: rj,
+                width: 2,
+                dir: PartDir::Up,
+                left: 3,
+                right: 0,
+                elem: 1,
+                ty: t2,
+                span: span(),
+            });
+            (p, rd)
+        } else {
+            let bit = m.expr(Expr::Index {
+                base: element,
+                index: rj,
+                left: 3,
+                right: 0,
+                elem: 1,
+                ty: t1,
+                span: span(),
+            });
+            let one = m.expr(Expr::Range {
+                base: rd,
+                msb: 0,
+                lsb: 0,
+                left: 1,
+                right: 0,
+                elem: 1,
+                ty: t1,
+                span: span(),
+            });
+            (bit, one)
+        };
+        let body = m.stmt_assign(target, value, true);
+        let rclk = m.refv(clk);
+        m.proc_ff(Edge::Pos, rclk, body);
+        m.done();
+        let l = lowered(&b.finish(&[0]));
+        // Each bit of an element has its own select, so each is a register: bit `b` of
+        // element `e` is register `4 * e + b`.
+        let r = regs(&l);
+        assert_eq!(r.len(), 8);
+        let old = [0b0101u128, 0b1010];
+        let mut state = Storage::new();
+        for (k, id) in r.iter().enumerate() {
+            state.insert(*id, (old[k / 4] >> (k % 4)) & 1);
+        }
+        for iv in 0..2u128 {
+            for jv in 0..8u128 {
+                for dv in 0..4u128 {
+                    let ins = [inp("i", iv), inp("j", jv), inp("d", dv)];
+                    let (_, next) = run_state(&l, &ins, &state);
+                    for e in 0..2usize {
+                        let mut want = old[e];
+                        if e as u128 == iv {
+                            let n = if part { 2 } else { 1 };
+                            for t in 0..n {
+                                let idx = jv + t;
+                                // Only the bits inside the element are written; the value
+                                // bit `t` goes to index `j + t`.
+                                if idx < 4 {
+                                    want = (want & !(1 << idx)) | (((dv >> t) & 1) << idx);
+                                }
+                            }
+                        }
+                        let got: u128 = (0..4).map(|b| next[&r[4 * e + b]] << b).sum();
+                        assert_eq!(got, want, "part={part} i={iv} j={jv} d={dv} element {e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn async_reset_of_an_array_with_a_constant_pattern() {
+    // always_ff @(posedge clk or negedge rst_n)
+    //   if (!rst_n) mem <= '{default: '0}; else mem[wa] <= wd;
+    let mut b = ExBuilder::new();
+    let (t1, t2, t8) = (
+        b.bits(1, false, false),
+        b.bits(2, false, false),
+        b.bits(8, false, false),
+    );
+    let at = b.array(t8, 0, 3);
+    let mut m = b.module("t");
+    let clk = m.input("clk", t1);
+    let rst_n = m.input("rst_n", t1);
+    let (wa, wd) = (m.input("wa", t2), m.input("wd", t8));
+    let mem = m.var("mem", VarKind::Variable, at);
+    let q = m.output("q", t8);
+    let items: Vec<u32> = (0..4).map(|_| m.konst(t8, "0")).collect();
+    let zero = m.expr(Expr::Pattern {
+        items,
+        ty: at,
+        span: span(),
+    });
+    let whole = m.refv(mem);
+    let reset = m.stmt_assign(whole, zero, true);
+    let (rwa, rwd) = (m.refv(wa), m.refv(wd));
+    let target = elem(&mut m, mem, rwa, (0, 3), 8, t8);
+    let next = m.stmt_assign(target, rwd, true);
+    let rr = m.refv(rst_n);
+    let cond = m.unary(crate::exchange::model::UnaryOp::Lnot, rr);
+    let body = m.stmt_if(cond, reset, Some(next));
+    let (ck, rs) = (m.refv(clk), m.refv(rst_n));
+    m.proc_events(
+        crate::exchange::model::ProcKind::AlwaysFf,
+        &[(Edge::Pos, ck), (Edge::Neg, rs)],
+        body,
+    );
+    let k1 = kidx(&mut m, 1);
+    let r = elem(&mut m, mem, k1, (0, 3), 8, t8);
+    let l = m.refv(q);
+    m.assign(l, r);
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    assert_eq!(l.diags, Vec::new());
+    let r = regs(&l);
+    assert_eq!(r.len(), 4);
+    let mut state = Storage::new();
+    for (k, id) in r.iter().enumerate() {
+        state.insert(*id, 0x20 + k as u128);
+    }
+    // Reset is asynchronous: the output shows 0 at once and the edge keeps 0.
+    let (out, next) = run_state(
+        &l,
+        &[inp("rst_n", 0), inp("wa", 2), inp("wd", 0x55)],
+        &state,
+    );
+    assert_eq!(out["q"], 0);
+    assert!(r.iter().all(|id| next[id] == 0));
+    for wa in 0..4u128 {
+        let (out, next) = run_state(
+            &l,
+            &[inp("rst_n", 1), inp("wa", wa), inp("wd", 0x55)],
+            &state,
+        );
+        assert_eq!(out["q"], 0x21);
+        for (k, id) in r.iter().enumerate() {
+            let want = if wa as usize == k {
+                0x55
+            } else {
+                0x20 + k as u128
+            };
+            assert_eq!(next[id], want, "wa={wa} element {k}");
+        }
+    }
+}
+
+#[test]
+fn constant_index_outside_the_inner_dimension_in_a_continuous_target() {
+    // assign m[i][5] = x;  over `m [0:1][0:2]`: the constant index is outside the inner
+    // dimension, so the write can never happen. A continuous driver that never writes is an
+    // error of the select (RTL0116) and not of the computed index (RTL0229): the outside index
+    // is found first.
+    let mut b = ExBuilder::new();
+    let (t1, t8) = (b.bits(1, false, false), b.bits(8, false, false));
+    let row = b.array(t8, 0, 2);
+    let two = b.array(row, 0, 1);
+    let mut m = b.module("t");
+    let (i, x) = (m.input("i", t1), m.input("x", t8));
+    let o = m.output("m", two);
+    let ri = m.refv(i);
+    let row_e = elem(&mut m, o, ri, (0, 1), 24, row);
+    let k5 = kidx(&mut m, 5);
+    let target = m.expr(Expr::Index {
+        base: row_e,
+        index: k5,
+        left: 0,
+        right: 2,
+        elem: 8,
+        ty: t8,
+        span: span(),
+    });
+    let rx = m.refv(x);
+    m.assign(target, rx);
+    m.done();
+    let d = errors(&b.finish(&[0]));
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code, crate::codes::RANGE_SELECT);
+    assert_eq!(d[0].message, "the assignment writes `m` outside its bits");
+}
+
+#[test]
+fn computed_bit_of_a_constant_prefix_is_clipped_to_its_element() {
+    // always_ff m[1][j] <= d;  always_ff m[0] <= y0;  always_ff m[2] <= y2;  over
+    // `logic [7:0] m [0:2]`, and the same for `ps.f[j] <= d` with a struct { f; g }.
+    for in_struct in [false, true] {
+        let mut b = ExBuilder::new();
+        let (t1, t4, t8) = (
+            b.bits(1, false, false),
+            b.bits(4, false, false),
+            b.bits(8, false, false),
+        );
+        let at = b.array(t8, 0, 2);
+        let st = b.struct_type(&[("f", t8), ("g", t8)]);
+        let mut m = b.module("t");
+        let clk = m.input("clk", t1);
+        let (j, d) = (m.input("j", t4), m.input("d", t1));
+        let (y0, y2) = (m.input("y0", t8), m.input("y2", t8));
+        let var = m.var("v", VarKind::Variable, if in_struct { st } else { at });
+        // The byte that the bit write lands in, and the bytes next to it.
+        let byte = |m: &mut ModBuilder<'_>, which: i32| {
+            if in_struct {
+                let base = m.refv(var);
+                m.expr(Expr::Field {
+                    base,
+                    index: u32::try_from(which).unwrap(),
+                    ty: t8,
+                    span: span(),
+                })
+            } else {
+                let k = kidx(m, which);
+                elem(m, var, k, (0, 2), 8, t8)
+            }
+        };
+        let (own, before, after) = if in_struct { (0, 1, 1) } else { (1, 0, 2) };
+        let target_byte = byte(&mut m, own);
+        let (rj, rd) = (m.refv(j), m.refv(d));
+        let target = m.expr(Expr::Index {
+            base: target_byte,
+            index: rj,
+            left: 7,
+            right: 0,
+            elem: 1,
+            ty: t1,
+            span: span(),
+        });
+        let body = m.stmt_assign(target, rd, true);
+        let rclk = m.refv(clk);
+        m.proc_ff(Edge::Pos, rclk, body);
+        let others: Vec<(i32, u32)> = if in_struct {
+            vec![(before, y0)]
+        } else {
+            vec![(before, y0), (after, y2)]
+        };
+        for (k, src) in others {
+            let target = byte(&mut m, k);
+            let rv = m.refv(src);
+            let body = m.stmt_assign(target, rv, true);
+            let rclk = m.refv(clk);
+            m.proc_ff(Edge::Pos, rclk, body);
+        }
+        m.done();
+        let l = lowered(&b.finish(&[0]));
+        let r = regs(&l);
+        let neighbours = if in_struct { 1 } else { 2 };
+        // Eight one-bit registers for the bits of the byte, then one register per neighbour.
+        assert_eq!(r.len(), 8 + neighbours, "in_struct={in_struct}");
+        let old = 0b1010_0110u128;
+        let mut state = Storage::new();
+        for (b, id) in r.iter().take(8).enumerate() {
+            state.insert(*id, (old >> b) & 1);
+        }
+        for id in &r[8..] {
+            state.insert(*id, 0x3c);
+        }
+        for jv in 0..16u128 {
+            for dv in 0..2u128 {
+                let ins = [inp("j", jv), inp("d", dv), inp("y0", 0x81), inp("y2", 0x42)];
+                let (_, next) = run_state(&l, &ins, &state);
+                for b in 0..8usize {
+                    let want = if jv == b as u128 { dv } else { (old >> b) & 1 };
+                    assert_eq!(next[&r[b]], want, "in_struct={in_struct} j={jv} bit {b}");
+                }
+                // The neighbours load their own values: a bit select that sticks out does not
+                // reach them.
+                assert_eq!(next[&r[8]], 0x81);
+                if !in_struct {
+                    assert_eq!(next[&r[9]], 0x42);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn computed_bit_that_sticks_out_does_not_reach_the_next_element() {
+    // always_comb begin v = '{0, 0, 0}; v[1][j] = d; end   over `logic [7:0] v [0:2]`; the
+    // neighbours must stay 0 for every j, in or out of range.
+    let mut b = ExBuilder::new();
+    let (t1, t4, t8) = (
+        b.bits(1, false, false),
+        b.bits(4, false, false),
+        b.bits(8, false, false),
+    );
+    let at = b.array(t8, 0, 2);
+    let mut m = b.module("t");
+    let (j, d) = (m.input("j", t4), m.input("d", t1));
+    let v = m.var("v", VarKind::Variable, at);
+    let outs: Vec<u32> = (0..3).map(|k| m.output(&format!("o{k}"), t8)).collect();
+    let items: Vec<u32> = (0..3).map(|_| m.konst(t8, "0")).collect();
+    let zero = m.expr(Expr::Pattern {
+        items,
+        ty: at,
+        span: span(),
+    });
+    let whole = m.refv(v);
+    let s0 = m.stmt_assign(whole, zero, false);
+    let k1 = kidx(&mut m, 1);
+    let byte = elem(&mut m, v, k1, (0, 2), 8, t8);
+    let (rj, rd) = (m.refv(j), m.refv(d));
+    let target = m.expr(Expr::Index {
+        base: byte,
+        index: rj,
+        left: 7,
+        right: 0,
+        elem: 1,
+        ty: t1,
+        span: span(),
+    });
+    let s1 = m.stmt_assign(target, rd, false);
+    let body = m.stmt_block(&[s0, s1]);
+    m.proc_comb(body);
+    for (k, o) in outs.iter().enumerate() {
+        let kk = kidx(&mut m, i32::try_from(k).unwrap());
+        let r = elem(&mut m, v, kk, (0, 2), 8, t8);
+        let l = m.refv(*o);
+        m.assign(l, r);
+    }
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    for jv in 0..16u128 {
+        for dv in 0..2u128 {
+            let out = run_dc(&l, &[inp("j", jv), inp("d", dv)], Dc::Zero);
+            let mid = if jv < 8 { dv << jv } else { 0 };
+            assert_eq!(
+                (out["o0"], out["o1"], out["o2"]),
+                (0, mid, 0),
+                "j={jv} d={dv}"
+            );
+        }
+    }
+}

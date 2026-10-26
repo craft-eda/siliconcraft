@@ -148,6 +148,7 @@ pub(crate) fn build(ex: &Exchange, midx: usize) -> Result<Built, Vec<Diagnostic>
             .values
             .insert(i, ValueId::new(ir.op_results(op).start));
     }
+    let layouts = super::name::Layouts::new(ex);
     let mut fold = Fold::default();
     let mut diags = Vec::new();
     for a in &md.assigns {
@@ -165,6 +166,7 @@ pub(crate) fn build(ex: &Exchange, midx: usize) -> Result<Built, Vec<Diagnostic>
             fold: &mut fold,
             diags: &mut diags,
             opts: &OPTS,
+            layouts: &layouts,
             known: std::collections::BTreeMap::new(),
         };
         let v = expr(&mut cx, &mut inputs, a.rhs).map_err(|d| vec![d])?;
@@ -291,12 +293,22 @@ pub(crate) fn eval_state(
     dc: Dc,
     state: &Storage,
 ) -> (BTreeMap<String, u128>, Storage) {
-    let ir = &b.ir;
+    eval_module(&b.ir, b.m, ins, dc, state)
+}
+
+/// Evaluates module `m` of `ir`; an `inst` evaluates its callee, which has no state.
+fn eval_module(
+    ir: &WordIr,
+    m: WModuleId,
+    ins: &[(&str, u128)],
+    dc: Dc,
+    state: &Storage,
+) -> (BTreeMap<String, u128>, Storage) {
     let mut val = vec![0u128; ir.value_count() as usize];
     let mut out = BTreeMap::new();
     let mut next = Storage::new();
     let mut regs: Vec<sc_word::OpId> = Vec::new();
-    for op in order(ir, b.m) {
+    for op in order(ir, m) {
         let args: Vec<ValueId> = ir.op_args(op);
         let a = |i: usize| val[args[i].raw() as usize];
         let wa = |i: usize| ir.value_width(args[i]);
@@ -418,6 +430,14 @@ pub(crate) fn eval_state(
             OpKind::Zext => Some(a(0)),
             OpKind::Sext => Some((sx(a(0), wa(0)) as u128) & m),
             OpKind::Mux => Some(if a(0) == 1 { a(1) } else { a(2) }),
+            // `en ? data : dontcare`.
+            OpKind::Tristate => Some(if a(0) == 1 {
+                a(1)
+            } else if dc == Dc::Ones {
+                m
+            } else {
+                0
+            }),
             OpKind::OnehotMux => Some(
                 (1..args.len())
                     .filter(|i| a(0) >> (i - 1) & 1 == 1)
@@ -439,7 +459,32 @@ pub(crate) fn eval_state(
                     Some(held)
                 }
             }
-            k => panic!("the interpreter does not know {}", k.name()),
+            OpKind::Inst => {
+                // The callee's inputs take the arguments in order; its outputs are the results.
+                let callee = WModuleId::new(attr[0]);
+                let names: Vec<String> = ir
+                    .ops_of(callee)
+                    .into_iter()
+                    .filter(|o| ir.op_kind(*o) == OpKind::Input)
+                    .map(|o| ir.str(StrId::new(ir.op_attr(o)[0])).to_owned())
+                    .collect();
+                let given: Vec<(&str, u128)> = names
+                    .iter()
+                    .zip(&args)
+                    .map(|(n, a)| (n.as_str(), val[a.raw() as usize]))
+                    .collect();
+                let (outs, _) = eval_module(ir, callee, &given, dc, &Storage::new());
+                let order_out = ir
+                    .ops_of(callee)
+                    .into_iter()
+                    .filter(|o| ir.op_kind(*o) == OpKind::Output)
+                    .map(|o| ir.str(StrId::new(ir.op_attr(o)[0])).to_owned());
+                for (k, n) in order_out.enumerate() {
+                    val[rs.start as usize + k] = outs[&n];
+                }
+                None
+            }
+            k @ OpKind::ClockGate => panic!("the interpreter does not know {}", k.name()),
         };
         if let Some(r) = r {
             val[rs.start as usize] = r;

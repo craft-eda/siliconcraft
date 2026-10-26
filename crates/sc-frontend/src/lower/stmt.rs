@@ -38,6 +38,7 @@ use super::expr::support::{
     case_hit, compound, const_cone, const_of, const_value, emit_op, expr_kids, expr_node,
     expr_span, kval, packed_type, slice_value, static_hit, sx, truth_value, value_width,
 };
+use super::expr::{BitSel, Level};
 use super::lvalue::{Target, targets_lenient};
 use super::name::Layouts;
 use super::state::{Cond, Ctl, Seg, State, implied, meet, meet_opt, merge2, onehot, write_map};
@@ -765,15 +766,40 @@ impl<'e> Exec<'e> {
                 let sub = slice_value(cx, part, skip, width, span)?;
                 self.write(cx, nonblocking, var, (lo, lo + width), sub, guard, span)
             }
-            Target::Dynamic { var, offset, width } => {
+            Target::Elem {
+                var,
+                lo,
+                width,
+                levels,
+                bit,
+            } => {
                 self.check_writable(cx, var, span)?;
-                let total = self.var_width(cx, var)?;
+                self.write_elem(
+                    cx,
+                    (var, lo, width),
+                    (&levels, bit.as_ref()),
+                    part,
+                    nonblocking,
+                    span,
+                )
+            }
+            Target::Dynamic {
+                var,
+                offset,
+                width,
+                lo: rlo,
+                hi: rhi,
+            } => {
+                self.check_writable(cx, var, span)?;
                 if let Some((ow, raw)) = const_cone(cx, offset) {
                     // A start that is a constant after all. The offset is a signed number (a
                     // start before the variable is negative): the bits of the window that are
                     // inside the variable are written, and nothing else (IEEE 1800-2023 11.5.1).
                     let p = sx(raw, ow);
-                    let (lo, hi) = (p.max(0), (p + i128::from(width)).min(i128::from(total)));
+                    let (lo, hi) = (
+                        p.max(i128::from(rlo)),
+                        (p + i128::from(width)).min(i128::from(rhi)),
+                    );
                     if lo >= hi {
                         self.outside_writes.push((var, *span));
                         return Ok(());
@@ -789,24 +815,165 @@ impl<'e> Exec<'e> {
                     let sub = slice_value(cx, part, skip, hi - lo, span)?;
                     return self.write(cx, nonblocking, var, (lo, hi), sub, guard, span);
                 }
-                self.write_dynamic(cx, var, (offset, width), part, nonblocking, span)
+                let region = (rlo, rhi);
+                self.write_dynamic(
+                    cx,
+                    (var, region),
+                    (offset, width),
+                    part,
+                    (nonblocking, Cond::Always),
+                    span,
+                )
             }
         }
+    }
+
+    /// A write of an element of an unpacked array with computed indices. For each combination of
+    /// element numbers, the element at that place takes the value on the paths where every
+    /// computed position is that number; a position outside its dimension equals no number, so
+    /// the write does nothing (IEEE 1800-2023 7.4.5). A position that is a constant after all
+    /// is folded.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one write per combination of elements"
+    )]
+    fn write_elem(
+        &mut self,
+        cx: &mut Cx<'_>,
+        (var, lo, width): (u32, u32, u32),
+        (levels, bit): (&[Level], Option<&BitSel>),
+        value: ValueId,
+        nonblocking: bool,
+        span: &Span,
+    ) -> R<()> {
+        let mut base = u64::from(lo);
+        let mut open: Vec<&Level> = Vec::new();
+        for l in levels {
+            match const_cone(cx, l.pos) {
+                Some((pw, raw)) => {
+                    let p = sx(raw, pw);
+                    if p < 0 || p >= i128::from(l.count) {
+                        self.outside_writes.push((var, *span));
+                        return Ok(());
+                    }
+                    base += u64::try_from(p).unwrap_or(0) * u64::from(l.stride);
+                }
+                None => open.push(l),
+            }
+        }
+        let combos: u64 = open
+            .iter()
+            .fold(1u64, |p, l| p.saturating_mul(u64::from(l.count)));
+        // Per combination: the bits written, or for a select with a computed start the bits
+        // of the element times the bits of the select; and one compare per level.
+        let inner = bit.map_or(u64::from(width), |b| u64::from(b.region) * u64::from(width));
+        let ops = combos.saturating_mul(inner + u64::try_from(open.len()).unwrap_or(0));
+        if ops > MAX_DYNAMIC_OPS {
+            return Err(error(
+                cx,
+                RTL0237,
+                span,
+                format!(
+                    "a write to `{}` with a computed index needs {ops} ops, above the limit of {MAX_DYNAMIC_OPS}",
+                    var_at(cx, var)?.name
+                ),
+            ));
+        }
+        // Where the position of each level equals each element number.
+        let mut eq: Vec<Vec<ValueId>> = Vec::with_capacity(open.len());
+        for l in &open {
+            let pw = value_width(cx, l.pos);
+            let mut v = Vec::with_capacity(l.count as usize);
+            for k in 0..l.count {
+                let c = const_value(cx, pw, u128::from(k), span)?;
+                v.push(emit_op(
+                    cx,
+                    OpSpec::Icmp {
+                        pred: sc_word::Pred::Eq,
+                        a: l.pos,
+                        b: c,
+                    },
+                    span,
+                )?);
+            }
+            eq.push(v);
+        }
+        let mut at = vec![0u32; open.len()];
+        for _ in 0..combos {
+            let mut hit = Cond::Always;
+            let mut off = base;
+            for (n, l) in open.iter().enumerate() {
+                hit = hit.and(Cond::Val(eq[n][at[n] as usize]), cx, span)?;
+                off += u64::from(at[n]) * u64::from(l.stride);
+            }
+            let lo = u32::try_from(off)
+                .map_err(|_| error(cx, RTL0237, span, "an element is outside the Word IR value"))?;
+            if let Some(b) = bit {
+                // The offset is from the start of the element; the write wants it from bit 0
+                // of the variable.
+                let ow = value_width(cx, b.offset);
+                let abs = if lo == 0 {
+                    b.offset
+                } else {
+                    let c = const_value(cx, ow, u128::from(lo), span)?;
+                    emit_op(
+                        cx,
+                        OpSpec::Nary {
+                            kind: OpKind::Add,
+                            args: &[b.offset, c],
+                        },
+                        span,
+                    )?
+                };
+                self.write_dynamic(
+                    cx,
+                    (var, (lo, lo + b.region)),
+                    (abs, width),
+                    value,
+                    (nonblocking, hit),
+                    span,
+                )?;
+            } else {
+                let map = if nonblocking {
+                    &mut self.st.nba
+                } else {
+                    &mut self.st.cur
+                };
+                let guard = self.st.live.and(hit, cx, span)?;
+                write_map(cx, map, var, (lo, lo + width), value, guard, span)?;
+            }
+            // The next combination, the last level fastest.
+            for n in (0..at.len()).rev() {
+                at[n] += 1;
+                if at[n] < open[n].count {
+                    break;
+                }
+                at[n] = 0;
+            }
+        }
+        if !nonblocking {
+            self.st.ctl.remove(&var);
+        }
+        Ok(())
     }
 
     /// A write of `width` bits at a computed offset: bit `b` of the variable takes bit `b - p`
     /// of the value when the offset is `p`, for every `p` that covers it, and the paths where
     /// no offset covers it do not write it.
+    ///
+    /// The bits written are those of the region `[lo, hi)` of the variable (the value that the
+    /// select is taken from), and only on the paths where `extra` holds as well.
+    #[allow(clippy::too_many_arguments, reason = "a write has these parts")]
     fn write_dynamic(
         &mut self,
         cx: &mut Cx<'_>,
-        var: u32,
+        (var, (rlo, rhi)): (u32, (u32, u32)),
         (offset, width): (ValueId, u32),
         value: ValueId,
-        nonblocking: bool,
+        (nonblocking, extra): (bool, Cond),
         span: &Span,
     ) -> R<()> {
-        let total = self.var_width(cx, var)?;
+        let total = rhi - rlo;
         let ops = u64::from(total) * u64::from(width);
         if ops > MAX_DYNAMIC_OPS {
             return Err(error(
@@ -819,10 +986,10 @@ impl<'e> Exec<'e> {
                 ),
             ));
         }
-        // The offsets that put a bit of the window into the variable run from `1 - width` to
-        // `total - 1`; the offset is a signed number.
+        // The offsets that put a bit of the window into the region run from `lo + 1 - width`
+        // to `hi - 1`; the offset is a signed number.
         let ow = value_width(cx, offset);
-        let first_p = 1 - i128::from(width);
+        let first_p = i128::from(rlo) + 1 - i128::from(width);
         let n_pos = total + width - 1;
         let mut eq: Vec<ValueId> = Vec::with_capacity(n_pos as usize);
         for k in 0..n_pos {
@@ -876,13 +1043,13 @@ impl<'e> Exec<'e> {
             };
             per_bit.push((val, Cond::Val(hit)));
         }
-        let guard = self.st.live;
+        let guard = self.st.live.and(extra, cx, span)?;
         let map = if nonblocking {
             &mut self.st.nba
         } else {
             &mut self.st.cur
         };
-        write_bits(cx, map, var, &per_bit, guard, span)?;
+        write_bits(cx, map, var, rlo, &per_bit, guard, span)?;
         if !nonblocking {
             self.st.ctl.remove(&var);
         }
@@ -1823,14 +1990,27 @@ fn write_bits(
     cx: &mut Cx<'_>,
     map: &mut super::state::VarMap,
     var: u32,
+    start: u32,
     bits: &[(ValueId, Cond)],
     base: Cond,
     span: &Span,
 ) -> R<()> {
     let old = map.remove(&var).unwrap_or_default();
     let mut out: Vec<Seg> = Vec::with_capacity(bits.len());
+    // Bits below the ones written stay.
+    for s in &old {
+        if s.lo < start {
+            let hi = s.hi.min(start);
+            out.push(Seg {
+                lo: s.lo,
+                hi,
+                value: slice_value(cx, s.value, 0, hi - s.lo, span)?,
+                asg: s.asg,
+            });
+        }
+    }
     let mut at = 0usize;
-    for (b, (val, g)) in (0u32..).zip(bits) {
+    for (b, (val, g)) in (start..).zip(bits) {
         while at < old.len() && old[at].hi <= b {
             at += 1;
         }
@@ -1879,7 +2059,7 @@ fn write_bits(
         }
     }
     // Bits above the ones written stay.
-    let width = u32::try_from(bits.len()).unwrap_or(u32::MAX);
+    let width = start.saturating_add(u32::try_from(bits.len()).unwrap_or(u32::MAX));
     for s in &old {
         if s.hi > width {
             let lo = s.lo.max(width);

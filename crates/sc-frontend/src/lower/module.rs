@@ -22,8 +22,9 @@ use super::proc::{ProcUnit, lower_proc, register_inits, remove_dead_ops, unit as
 use super::split::split_cycles;
 use super::stmt::{effects, value};
 use super::{Cx, LowerOptions, file_path, location};
+use super::{array, tristate};
 use crate::codes::{
-    INDEX_FORWARD, RTL0216, RTL0223, RTL0226, RTL0227, RTL0229, RTL0231, RTL0232, WIDTH_RULE,
+    INDEX_FORWARD, RTL0216, RTL0226, RTL0227, RTL0229, RTL0231, RTL0232, WIDTH_RULE,
 };
 use crate::exchange::model::{Exchange, Inst, Module, PortDir, Span};
 use crate::fold::Fold;
@@ -36,6 +37,9 @@ struct CPort {
     input: bool,
     /// The width of each Word port that the port makes, in order.
     widths: Vec<u32>,
+    /// Whether an output of the module is driven by a tri-state driver, so that a net which
+    /// instances of the module drive is a tri-state net.
+    tri: bool,
 }
 
 /// A module that an instance can call.
@@ -44,6 +48,8 @@ struct Callee {
     word: WModuleId,
     name: String,
     ports: Vec<CPort>,
+    /// Per `output` op of the module, in order: whether a tri-state driver drives it.
+    tri_out: Vec<bool>,
 }
 
 type Errors = Vec<Diagnostic>;
@@ -178,9 +184,23 @@ struct Call {
 
 impl Run<'_> {
     /// Lowers a module. The units of both passes report their own errors and the others go on.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one sequence of passes over a module"
+    )]
     fn module(&mut self, md: &Module, name: &str) -> Result<Callee, Errors> {
         let ex = self.ex;
-        let mut errs: Errors = Vec::new();
+        // The size of every variable comes from its declared ranges before anything is built.
+        let mut errs: Errors = array::check_sizes(
+            ex,
+            md,
+            self.layouts,
+            self.opts.array_warn_bits,
+            &mut *self.diags,
+        );
+        if !errs.is_empty() {
+            return Err(errs);
+        }
         // The ports of this module, as its instances see them.
         let mut callee_ports = Vec::with_capacity(md.ports.len());
         let mut leaves = Vec::with_capacity(md.ports.len());
@@ -197,6 +217,7 @@ impl Run<'_> {
                 name: p.name.clone(),
                 input: p.dir == PortDir::In,
                 widths: l.iter().map(|x| x.width).collect(),
+                tri: false,
             });
             leaves.push(l);
         }
@@ -218,6 +239,7 @@ impl Run<'_> {
             for (port, conn) in call.callee.ports.iter().zip(&call.conns) {
                 if let (false, Some(lhs)) = (port.input, conn) {
                     outs.push(OutConn {
+                        tri: port.tri,
                         lhs: *lhs,
                         span: inst.span,
                         inst: inst.name.clone(),
@@ -233,6 +255,7 @@ impl Run<'_> {
             fold: &mut *self.fold,
             diags: &mut *self.diags,
             opts: self.opts,
+            layouts: self.layouts,
             known: std::collections::BTreeMap::new(),
         };
         let units: Vec<ProcUnit> = md.procs.iter().map(|p| proc_unit(&cx, p)).collect();
@@ -275,10 +298,29 @@ impl Run<'_> {
         if !errs.is_empty() {
             return Err(errs);
         }
+        // An output port that a tri-state driver drives is a tri-state source of the instances.
+        let below: BTreeMap<u32, Vec<bool>> = self
+            .callees
+            .iter()
+            .flatten()
+            .map(|c| (c.word.raw(), c.tri_out.clone()))
+            .collect();
+        let outs_tri = tri_outputs(self.ir, m, &below);
+        let tri: BTreeSet<String> = outs_tri
+            .iter()
+            .filter(|(_, t)| *t)
+            .map(|(n, _)| n.clone())
+            .collect();
+        for ((p, l), cp) in md.ports.iter().zip(&leaves).zip(&mut callee_ports) {
+            cp.tri = p.dir == PortDir::Out
+                && l.iter()
+                    .any(|leaf| tri.contains(&format!("{}{}", p.name, leaf.suffix)));
+        }
         Ok(Callee {
             word: m,
             name: name.to_owned(),
             ports: callee_ports,
+            tri_out: outs_tri.iter().map(|(_, t)| *t).collect(),
         })
     }
 
@@ -445,16 +487,60 @@ impl Run<'_> {
                 name: pin.name.clone(),
                 input: pin.direction == PinDirection::Input,
                 widths: vec![1],
+                tri: false,
             });
         }
         let callee = Callee {
             word,
             name: cell.to_owned(),
             ports,
+            tri_out: Vec::new(),
         };
         self.cells.insert(cell.to_owned(), callee.clone());
         Ok(callee)
     }
+}
+
+/// The `output` ops of module `m` in order, with their names and whether a tri-state driver
+/// drives them: the value is a `tristate`, a `concat` with such a part, or a result of an
+/// instance whose callee output is tri-state (`below`, by callee module and output position).
+/// The walk uses an explicit stack.
+fn tri_outputs(ir: &WordIr, m: WModuleId, below: &BTreeMap<u32, Vec<bool>>) -> Vec<(String, bool)> {
+    use sc_word::OpKind;
+    let is_tri = |root: ValueId| {
+        let mut stack = vec![root];
+        let mut seen = BTreeSet::new();
+        while let Some(v) = stack.pop() {
+            if !seen.insert(v) {
+                continue;
+            }
+            let op = ir.value_op(v);
+            match ir.op_kind(op) {
+                OpKind::Tristate => return true,
+                OpKind::Concat => stack.extend(ir.op_args(op)),
+                OpKind::Inst => {
+                    let k = (v.raw() - ir.op_results(op).start) as usize;
+                    let callee = ir.op_attr(op)[0];
+                    if below.get(&callee).and_then(|t| t.get(k)).copied() == Some(true) {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    };
+    ir.ops_of(m)
+        .into_iter()
+        .filter(|o| ir.op_kind(*o) == OpKind::Output)
+        .map(|o| {
+            let tri = ir.op_args(o).first().is_some_and(|v| is_tri(*v));
+            (
+                ir.str(sc_word::StrId::new(ir.op_attr(o)[0])).to_owned(),
+                tri,
+            )
+        })
+        .collect()
 }
 
 /// The `input` ops of the input ports, one per leaf, and the drivers of their variables.
@@ -529,6 +615,24 @@ fn lower_value(
     }
 }
 
+/// The value that expression `e` drives: a tri-state driver is `word.tristate`, any other
+/// expression is lowered as `lower_value` does.
+fn lower_driver(
+    cx: &mut Cx<'_>,
+    d: &mut Drivers<'_>,
+    layouts: &Layouts,
+    e: u32,
+) -> Result<ValueId, Diagnostic> {
+    match tristate::pattern(cx, e)? {
+        None => lower_value(cx, d, layouts, e),
+        Some(t) => {
+            let cond = lower_value(cx, d, layouts, t.cond)?;
+            let data = lower_value(cx, d, layouts, t.data)?;
+            tristate::drive(cx, &t, cond, data)
+        }
+    }
+}
+
 /// A continuous assignment: the right side drives the targets of the left side.
 fn assign(
     cx: &mut Cx<'_>,
@@ -537,7 +641,7 @@ fn assign(
     (lhs, rhs): (u32, u32),
     span: &Span,
 ) -> Result<(), Diagnostic> {
-    let v = lower_value(cx, d, layouts, rhs)?;
+    let v = lower_driver(cx, d, layouts, rhs)?;
     let target = targets(cx, d, lhs)?;
     drive_parts(cx, d, &target, v, span, "the assignment")
 }
@@ -551,7 +655,7 @@ fn declaration(
     init: u32,
 ) -> Result<(), Diagnostic> {
     let span = cx.md.vars[var as usize].span;
-    let v = lower_value(cx, d, layouts, init)?;
+    let v = lower_driver(cx, d, layouts, init)?;
     let total = d.width(cx, var)?;
     d.drive(cx, var, 0, total, v, &span)
 }
@@ -602,7 +706,7 @@ fn drive_parts(
                 )
                 .at(location(cx.ex, span)));
             }
-            Target::Dynamic { var, .. } => {
+            Target::Dynamic { var, .. } | Target::Elem { var, .. } => {
                 return Err(Diagnostic::error(
                     RTL0229,
                     format!(
@@ -618,6 +722,10 @@ fn drive_parts(
 }
 
 /// Lowers one instance: its arguments, the `inst` op and the drivers of its outputs.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the arguments, the op and the outputs of one instance"
+)]
 fn instance(
     cx: &mut Cx<'_>,
     d: &mut Drivers<'_>,
@@ -631,25 +739,41 @@ fn instance(
         if !port.input {
             continue;
         }
-        match conn {
-            Some(e) if port.widths.len() == 1 => {
-                let v = lower_value(cx, d, layouts, *e)?;
-                let have = cx.ir.value_width(v);
-                if have != port.widths[0] {
-                    return Err(Diagnostic::error(
-                        WIDTH_RULE,
-                        format!(
-                            "port `{}` of instance `{}` has {} bits and its connection has {have}",
-                            port.name, inst.name, port.widths[0]
-                        ),
-                    )
-                    .at(location(cx.ex, span)));
-                }
-                args.push(v);
+        if let Some(e) = conn {
+            // A port of an unpacked type is one Word port per leaf, the first leaf in the
+            // lowest bits of the connection.
+            let v = lower_value(cx, d, layouts, *e)?;
+            let have = cx.ir.value_width(v);
+            let total: u32 = port.widths.iter().sum();
+            if have != total {
+                return Err(Diagnostic::error(
+                    WIDTH_RULE,
+                    format!(
+                        "port `{}` of instance `{}` has {total} bits and its connection has {have}",
+                        port.name, inst.name
+                    ),
+                )
+                .at(location(cx.ex, span)));
             }
-            Some(_) => return Err(split_port(cx, inst, port)),
-            None => {
-                cx.diags.push(
+            let mut low = 0;
+            for w in &port.widths {
+                args.push(if *w == total {
+                    v
+                } else {
+                    add(
+                        cx,
+                        OpSpec::Slice {
+                            a: v,
+                            low,
+                            width: *w,
+                        },
+                        span,
+                    )?
+                });
+                low += w;
+            }
+        } else {
+            cx.diags.push(
                     Diagnostic::warning(
                         RTL0216,
                         format!(
@@ -663,9 +787,8 @@ fn instance(
                         "port": port.name,
                     })),
                 );
-                for w in &port.widths {
-                    args.push(add(cx, OpSpec::DontCare { width: *w }, span)?);
-                }
+            for w in &port.widths {
+                args.push(add(cx, OpSpec::DontCare { width: *w }, span)?);
             }
         }
     }
@@ -688,39 +811,35 @@ fn instance(
         if port.input {
             continue;
         }
-        let Some(first) = results.next() else {
+        // The results of the leaves of the port, the first leaf in the lowest bits.
+        let leaves: Vec<u32> = results.by_ref().take(port.widths.len()).collect();
+        if leaves.len() != port.widths.len() {
             break;
-        };
-        // The results of the other leaves of the port.
-        for _ in 1..port.widths.len() {
-            results.next();
         }
         let Some(lhs) = conn else {
             continue;
         };
-        if port.widths.len() != 1 {
-            return Err(split_port(cx, inst, port));
-        }
+        let value = if let [one] = leaves.as_slice() {
+            ValueId::new(*one)
+        } else {
+            let parts: Vec<ValueId> = leaves.iter().rev().map(|v| ValueId::new(*v)).collect();
+            add(
+                cx,
+                OpSpec::Nary {
+                    kind: sc_word::OpKind::Concat,
+                    args: &parts,
+                },
+                span,
+            )?
+        };
         let parts = targets(cx, d, *lhs)?;
         let what = format!(
             "the connection of port `{}` of instance `{}`",
             port.name, inst.name
         );
-        drive_parts(cx, d, &parts, ValueId::new(first), span, &what)?;
+        drive_parts(cx, d, &parts, value, span, &what)?;
     }
     Ok(())
-}
-
-/// The error for a connection to a port that the Word IR splits into several ports.
-fn split_port(cx: &Cx<'_>, inst: &Inst, port: &CPort) -> Diagnostic {
-    Diagnostic::error(
-        RTL0223,
-        format!(
-            "port `{}` of instance `{}` is an unpacked array or struct, which is not a packed value here",
-            port.name, inst.name
-        ),
-    )
-    .at(location(cx.ex, &inst.span))
 }
 
 #[cfg(test)]

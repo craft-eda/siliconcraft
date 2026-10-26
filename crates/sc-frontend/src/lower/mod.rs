@@ -12,7 +12,9 @@
 //! depth of an expression never reaches the call stack; a variable is read through the `Reads`
 //! trait, which the drivers implement. A procedure is one driver of the bits it writes
 //! (`proc`): `stmt` runs its statements on a `state` by symbolic execution and `proc` makes the
-//! logic, latches and registers of the final values.
+//! logic, latches and registers of the final values. An unpacked array or struct is one flat
+//! value of its leaves, and `array` reads and sizes the elements with a computed index;
+//! `tristate` makes the driver of a conditional with a z arm.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,7 +26,9 @@ use crate::codes::RTL0303;
 use crate::constructs::lookup;
 use crate::exchange::model::{Exchange, Expr, Module, Span};
 use crate::fold::Fold;
+use name::Layouts;
 
+mod array;
 mod driver;
 #[cfg(test)]
 mod eval;
@@ -36,6 +40,7 @@ mod proc;
 mod split;
 mod state;
 mod stmt;
+mod tristate;
 
 /// The options of lowering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +88,8 @@ pub(crate) struct Cx<'a> {
     pub diags: &'a mut Vec<Diagnostic>,
     /// The options.
     pub opts: &'a LowerOptions,
+    /// The storage of the types of the exchange.
+    pub layouts: &'a Layouts,
     /// The variables that are known constants for the expression that is being lowered, with
     /// their values: loop variables and other variables that statements have set to a constant.
     /// Empty outside a procedure. A select with an index made of them is a constant window.

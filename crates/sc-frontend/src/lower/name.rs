@@ -71,6 +71,10 @@ pub(crate) struct Leaf {
 pub(crate) struct Layouts {
     /// Per type: the bits of storage, saturated at `u64::MAX`.
     bits: Vec<u64>,
+    /// Per type: whether a leaf is a four-state type.
+    four: Vec<bool>,
+    /// Per type: whether an unpacked array is in the type.
+    array: Vec<bool>,
 }
 
 impl Layouts {
@@ -78,7 +82,26 @@ impl Layouts {
     /// the table (`RTL0105`).
     pub(crate) fn new(ex: &Exchange) -> Layouts {
         let mut bits: Vec<u64> = Vec::with_capacity(ex.types.len());
+        let mut four: Vec<bool> = Vec::with_capacity(ex.types.len());
+        let mut array: Vec<bool> = Vec::with_capacity(ex.types.len());
         for t in &ex.types {
+            let flag = |i: u32, v: &[bool]| {
+                usize::try_from(i)
+                    .ok()
+                    .and_then(|i| v.get(i))
+                    .copied()
+                    .unwrap_or(false)
+            };
+            let (f, a) = match t {
+                Type::Bits { four_state, .. } => (*four_state, false),
+                Type::Array { elem, .. } => (flag(*elem, &four), true),
+                Type::Struct { fields } => (
+                    fields.iter().any(|f| flag(f.ty, &four)),
+                    fields.iter().any(|f| flag(f.ty, &array)),
+                ),
+            };
+            four.push(f);
+            array.push(a);
             let of = |i: u32, bits: &[u64]| {
                 usize::try_from(i)
                     .ok()
@@ -98,7 +121,74 @@ impl Layouts {
             };
             bits.push(n);
         }
-        Layouts { bits }
+        Layouts { bits, four, array }
+    }
+
+    /// The bits of storage of type `ty`, saturated at `u64::MAX`; `None` for a type that is
+    /// not in the exchange.
+    pub(crate) fn storage(&self, ty: u32) -> Option<u64> {
+        self.bits.get(usize::try_from(ty).ok()?).copied()
+    }
+
+    /// Whether a leaf of type `ty` is a four-state type.
+    pub(crate) fn is_four(&self, ty: u32) -> bool {
+        usize::try_from(ty)
+            .ok()
+            .and_then(|i| self.four.get(i))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Whether an unpacked array is in type `ty`, itself or in a field.
+    pub(crate) fn has_array(&self, ty: u32) -> bool {
+        usize::try_from(ty)
+            .ok()
+            .and_then(|i| self.array.get(i))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// The runs of leaves of one kind of type `ty`, from the lowest bits up: the width and
+    /// whether the run is four-state. Adjacent leaves of one kind are one run. The storage of
+    /// `ty` must have been checked against the Word IR width (`width_of`): the walk is
+    /// linear in the number of leaves, which is at most the number of bits.
+    pub(crate) fn runs(ex: &Exchange, ty: u32) -> Vec<(u32, bool)> {
+        let mut out: Vec<(u32, bool)> = Vec::new();
+        let mut stack = vec![ty];
+        while let Some(t) = stack.pop() {
+            match usize::try_from(t).ok().and_then(|i| ex.types.get(i)) {
+                Some(Type::Bits {
+                    width, four_state, ..
+                }) => match out.last_mut() {
+                    Some(r) if r.1 == *four_state => r.0 += *width,
+                    _ => out.push((*width, *four_state)),
+                },
+                Some(Type::Array { elem, left, right }) => {
+                    let count = (i64::from(*left) - i64::from(*right)).unsigned_abs() + 1;
+                    for _ in 0..count {
+                        stack.push(*elem);
+                    }
+                }
+                Some(Type::Struct { fields }) => {
+                    stack.extend(fields.iter().rev().map(|f| f.ty));
+                }
+                None => {}
+            }
+        }
+        out
+    }
+
+    /// The bit offset of field `index` of the struct type `ty`: the storage of the fields
+    /// before it. The first field holds the lowest bits.
+    pub(crate) fn field_offset(&self, ex: &Exchange, ty: u32, index: u32) -> Option<u64> {
+        let Some(Type::Struct { fields }) = ex.types.get(usize::try_from(ty).ok()?) else {
+            return None;
+        };
+        let upto = usize::try_from(index).ok()?;
+        fields.get(upto)?;
+        fields[..upto]
+            .iter()
+            .try_fold(0u64, |s, f| Some(s.saturating_add(self.storage(f.ty)?)))
     }
 
     /// The bits of storage of type `ty`.

@@ -93,8 +93,12 @@ pub const RTL0209: Code = Code::new("RTL0209");
 pub const RTL0210: Code = Code::new("RTL0210");
 /// A subroutine calls itself.
 pub const RTL0211: Code = Code::new("RTL0211");
+/// An array has more storage than `frontend.array_warn_bits`.
+pub const RTL0212: Code = Code::new("RTL0212");
 /// An operand must be constant here.
 pub const RTL0213: Code = Code::new("RTL0213");
+/// Bits have more than one tri-state driver.
+pub const RTL0214: Code = Code::new("RTL0214");
 /// The initial value of a register is ignored.
 pub const RTL0215: Code = Code::new("RTL0215");
 /// An input port of an instance is not connected.
@@ -111,7 +115,7 @@ pub const RTL0220: Code = Code::new("RTL0220");
 pub const RTL0221: Code = Code::new("RTL0221");
 /// A variable has more storage than one Word IR value holds.
 pub const RTL0222: Code = Code::new("RTL0222");
-/// An expression is not a packed value that the expression lowering accepts.
+/// A form is not a value or a target that the expression lowering accepts.
 pub const RTL0223: Code = Code::new("RTL0223");
 /// A constant exponent is too large to lower.
 pub const RTL0224: Code = Code::new("RTL0224");
@@ -414,7 +418,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0201,
         summary: "z value is not lowered",
-        explanation: "A constant has z bits. A z value is not lowered, and the Word IR has no high-impedance value. The message names the mask of the z bits. Remove the z bits. Severity: error.",
+        explanation: "A constant has z bits outside a tri-state driver. A z value is lowered only as the idle arm of a tri-state driver, `assign y = en ? d : 'z;` or `en ? 'z : d`, whose idle arm is a constant of z bits only; that is `word.tristate`. The Word IR has no other high-impedance value. A z constant in any other place, a partly z constant as an arm, and a tri-state form in a procedure are this error. The message names the mask of the z bits. Drive z only through a tri-state driver. Severity: error.",
     },
     CodeInfo {
         code: RTL0202,
@@ -467,9 +471,19 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A subroutine calls itself, directly or through other subroutines. Calls are inlined, so a recursion has no end. The message names the subroutine. Write the recursion as a loop. Severity: error.",
     },
     CodeInfo {
+        code: RTL0212,
+        summary: "array above the size warning",
+        explanation: "A variable of an unpacked array type has more storage than `frontend.array_warn_bits` bits (proposed 4096). An array is stored as registers, latches or wires, one per element, with a mux tree for every read with a computed index, so a large memory gives a very large netlist. The message names the variable, its bits and the knob. Raise the knob if the size is meant, or use a memory macro. Severity: warning.",
+    },
+    CodeInfo {
         code: RTL0213,
         summary: "operand must be constant here",
         explanation: "An operator needs a constant operand where the RTL gives a computed one: the right side of `==?` and `!=?`, and the exponent of `**` unless the base is the constant 2 and the exponent is unsigned. The message names the operator and what is missing. Rewrite the expression so that the operand is a constant, or shift by the exponent. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0214,
+        summary: "more than one tri-state driver",
+        explanation: "Two or more tri-state drivers (`assign y = en ? d : 'z;`) write the same bits of a net. The Word IR has one driver per value and does not resolve a bus, so the drivers are not merged. The message names the net, the bits and both drivers with their locations. Drive the net with one tri-state driver, or select the data with a mux and enable it once. Severity: error.",
     },
     CodeInfo {
         code: RTL0215,
@@ -509,12 +523,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0222,
         summary: "storage above the Word IR value width",
-        explanation: "A variable of an unpacked array or struct type has more storage than the largest Word IR value, 16777216 bits. It is stored as one packed leaf per element or field, and the leaves together must fit one value. The message names the variable and its bits. Use a smaller array. Severity: error.",
+        explanation: "A variable of an unpacked array or struct type has more storage than the largest Word IR value, 16777216 bits. It is stored as one packed leaf per element or field, and the leaves together must fit one value. The size comes from the declared ranges in 64 bits, so nothing is allocated for an array that is too large. The message names the variable and its bits. Use a smaller array. Severity: error.",
     },
     CodeInfo {
         code: RTL0223,
-        summary: "expression is not a packed value",
-        explanation: "The expression lowering got a form that is not a packed value: an assignment pattern, a struct field or an unpacked array element. It also gets an assignment, or a call of a subroutine that returns nothing, where a value is needed. The message names the form. Severity: error.",
+        summary: "form is not a value or target here",
+        explanation: "The expression lowering got a form that it cannot take as a value or as a target: an assignment, or a call of a subroutine that returns nothing, where a value is needed; a left side that is not a variable or a select of one; a select above a select with a computed start in the same left side (`x[i +: 4][1] = ...`); and a select of an element with a computed index that sticks out of the element, when that select is constant. The message names the form. Severity: error.",
     },
     CodeInfo {
         code: RTL0224,
@@ -579,7 +593,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0237,
         summary: "write with a computed index above the limit",
-        explanation: "A procedure writes a variable with an index that is computed, and the logic that selects the written bits would need more than 4194304 ops (the product of the width of the variable and the width of the select, proposed). The message gives the numbers. Narrow the select, or write the bits with constant indices in a loop. Severity: error.",
+        explanation: "A procedure writes a variable with an index that is computed, and the logic that selects the written bits would need more than 4194304 ops (proposed): for a bit or part select the product of the width of the variable and the width of the select, for an element of an unpacked array the number of combinations of elements that the computed indices reach times the width of the element plus one op per index (`combos * (width + levels)`); when the element has a bit or part select with a computed start as well, the bits of the element times the width of the select replace the width of the element. The message gives the numbers. Narrow the select, or write the bits with constant indices in a loop. Severity: error.",
     },
     CodeInfo {
         code: RTL0238,
@@ -594,7 +608,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0240,
         summary: "write outside the variable does nothing",
-        explanation: "A procedure writes a select that lies wholly outside the variable, with an index that the loop propagation folded to a constant: a write of `c[8]` to `logic [7:0] c`. The write does nothing (IEEE 1800-2023 7.4.5 and 11.5.1), so the lowering drops it. The note is folded: one per variable and procedure, with the number of writes and the first location. Severity: note.",
+        explanation: "A procedure writes a select that lies wholly outside the variable, with an index that the loop propagation folded to a constant: a write of `c[8]` to `logic [7:0] c`, or of `mem[4]` to an array of four elements. The write does nothing (IEEE 1800-2023 7.4.5 and 11.5.1), so the lowering drops it. The note is folded: one per variable and procedure, with the number of writes and the first location. Severity: note.",
     },
     CodeInfo {
         code: RTL0244,
@@ -723,7 +737,9 @@ mod tests {
             (RTL0209, "error"),
             (RTL0210, "error"),
             (RTL0211, "error"),
+            (RTL0212, "warning"),
             (RTL0213, "error"),
+            (RTL0214, "error"),
             (RTL0215, "note"),
             (RTL0216, "warning"),
             (RTL0217, "error"),

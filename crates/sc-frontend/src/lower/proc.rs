@@ -726,7 +726,7 @@ fn check_reset_branch(cx: &Cx<'_>, s: u32) -> R<()> {
             }
             Stmt::Expr { e, span } => match expr_node(cx, *e)? {
                 Expr::Assign { lhs, op: None, .. } if effects(cx, *e)?.len() == 1 => {
-                    if written(cx, *lhs)?.iter().any(|w| w.range.is_none()) {
+                    if written(cx, *lhs)?.iter().any(|w| !w.exact) {
                         (*span, "an assignment with a computed index")
                     } else {
                         continue;

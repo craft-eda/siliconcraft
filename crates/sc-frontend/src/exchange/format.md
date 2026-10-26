@@ -90,7 +90,7 @@ only when no earlier rule has failed.
 | `part` | The base and result are packed, `width` is at least 1, and `width` times `elem` is the width of the result. | `RTL0116` |
 | `member` | The base and result are packed. `width` is at least 1, `lo + width` does not overflow and is at most the width of the base, and `width` is the width of the result. | `RTL0115` |
 | `conv` | The operand and result are packed. `kind` `resize` (size casts, implicit extension and truncation): the result width differs from the operand width; a conversion that keeps the width is written `keep`. `kind` `keep` (sign casts, changes of signedness or of state): the result has the width of the operand. | `RTL0106` |
-| `index` | A packed base gives a result of width `elem`. An unpacked array base gives a result whose type is the element type of the array. Any other base is an error. | `RTL0120` |
+| `index` | A packed base gives a result of width `elem`. An unpacked array base gives a result whose type is the element type of the array; its element geometry (bounds and element storage) is read from the array type, not from `left`, `right` and `elem`. Any other base is an error. | `RTL0120` |
 | `field` | The base has an unpacked struct type, `index` is below its field count, and the result type is the declared type of the field. | `RTL0114` |
 | `call` | The argument count is the subroutine's argument count, and each argument that is packed has the width of its formal. | `RTL0118` |
 | `sys` | The name is `$signed`, `$unsigned`, `$countones`, `$onehot` or `$onehot0` (`RTL0122`), and there is exactly one argument (`RTL0118`). | `RTL0118`, `RTL0122` |

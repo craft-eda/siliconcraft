@@ -161,7 +161,7 @@ fn z_literal_is_rtl0201() {
     assert_eq!(d.code, RTL0201);
     assert_eq!(
         d.message,
-        "a constant has z bits (mask 0x6), which are not lowered"
+        "a constant has z bits (mask 0x6) outside a tri-state driver"
     );
     // Both masks present: z is still an error.
     let ex = one_out(&[], (4, false, true), |m, _, ty| {
@@ -1863,6 +1863,7 @@ fn resize_and_truth_carry_the_span_of_their_operand() {
         .unwrap();
     let a = sc_word::ValueId::new(ir.op_results(op).start);
     let (mut fold, mut diags) = (Fold::default(), Vec::new());
+    let layouts = crate::lower::name::Layouts::new(&ex);
     let mut cx = Cx {
         ex: &ex,
         md: &ex.modules[0],
@@ -1871,6 +1872,7 @@ fn resize_and_truth_carry_the_span_of_their_operand() {
         fold: &mut fold,
         diags: &mut diags,
         opts: &OPTS,
+        layouts: &layouts,
         known: std::collections::BTreeMap::new(),
     };
     let wide = resize(&mut cx, a, 8, true);
