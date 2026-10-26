@@ -640,8 +640,8 @@ fn apply(
 /// Loads `b` into `txn`.
 ///
 /// `libs` is the library set of the synthetic library built from `m`. The loader stores it with
-/// `set_libs`. The set is in memory only (issue #143). Checkpoints resume only if the caller
-/// writes the library to the recorded path.
+/// `set_libs`. The set is in memory only, so a checkpoint resumes only if the caller writes the
+/// library to the recorded path, as `io.read_bookshelf` does.
 ///
 /// The die is the bounding box of the rows. Without rows there is no die. A fixed node is
 /// outside when it does not lie fully inside the die; the note `BKS0113` counts them.
