@@ -522,3 +522,24 @@ proptest! {
         prop_assert_eq!(w, again);
     }
 }
+
+/// Round trip of an ISPD 2005 benchmark. Run in `nix develop .#bench` with
+/// `cargo nextest run -p sc-libbuild --run-ignored only adaptec1`.
+#[test]
+#[ignore = "needs SC_ISPD2005"]
+fn adaptec1_round_trips() {
+    let dir = std::path::PathBuf::from(std::env::var_os("SC_ISPD2005").unwrap()).join("adaptec1");
+    let read = |ext: &str| std::fs::read_to_string(dir.join(format!("adaptec1.{ext}"))).unwrap();
+    let b = design(&read("nodes"), &read("nets"), &read("pl"), &read("scl"));
+    let d1 = loaded(&b, 1);
+    let w = write(&d1, &files()).unwrap();
+    let d2 = loaded(&parse(&w), 1);
+    assert!(d1.content_eq(&d2));
+    assert_eq!(w, write(&d2, &files()).unwrap());
+    println!(
+        "adaptec1: {} nodes, {} nets, nets file {} bytes",
+        b.nodes.len(),
+        b.nets.len(),
+        w.nets.len()
+    );
+}
