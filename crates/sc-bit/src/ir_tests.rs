@@ -278,7 +278,8 @@ fn tri_output_binds_cell() {
     assert_eq!(ir.tri_en(t), en);
     assert_eq!(ir.tri_data(t), data);
     assert_eq!(ir.tri_cell(t), lc(5));
-    // Tri-state ports are not instance outputs.
+    // Builder only: tri-state ports are not instance outputs. The verifier rejects an
+    // instance of a module with a tri-state port, the builder does not look.
     let o = ir.add_module("o");
     let inner = ir.add_input(o, "x", 0).unwrap();
     ir.add_output(o, "y", 0, inner).unwrap();
@@ -337,7 +338,7 @@ fn kill_used_node_is_bit0001() {
     let w = ir.and(m, a, b, None).unwrap();
     ir.add_output(m, "o", 0, w.not()).unwrap();
     assert_eq!(code(&ir.kill_node(w.node()).unwrap_err()), "BIT0001");
-    // A dead node's own fanins are not uses.
+    // The live nodes of the module: the three inputs and `w`.
     assert_eq!(ir.nodes_of(m).len(), 4);
 }
 
@@ -395,6 +396,141 @@ fn set_fanin_edits_one_operand() {
         ),
         "BIT0101"
     );
+}
+
+#[test]
+fn set_fanin_keeps_fanins_sorted() {
+    let (mut ir, m, [a, b, c]) = base();
+    let y = ir.and(m, a, b, None).unwrap();
+    ir.set_fanin(y.node(), 0, c).unwrap();
+    assert_eq!(ir.fanins(y.node()), [b, c]);
+    let x = ir.xor(m, a, b, None).unwrap();
+    ir.set_fanin(x.node(), 0, c.not()).unwrap();
+    assert_eq!(ir.fanins(x.node()), [b, c.not()]);
+    ir.set_fanin(x.node(), 1, a).unwrap();
+    assert_eq!(ir.fanins(x.node()), [a, b]);
+}
+
+#[test]
+fn replace_uses_sorts_fanins() {
+    let (mut ir, m, [a, b, c]) = base();
+    let y = ir.and(m, a, b, None).unwrap();
+    let z = ir.and(m, y, c, None).unwrap();
+    assert_eq!(ir.fanins(z.node()), [c, y]);
+    ir.replace_uses(y, a).unwrap();
+    assert_eq!(ir.fanins(z.node()), [a, c]);
+}
+
+#[test]
+fn replace_uses_skips_rows_owned_by_new() {
+    let (mut ir, m, [a, b, c]) = base();
+    let x = ir.and(m, a, b, None).unwrap();
+    // A flop whose data is `x`: replacing `x` by the flop's own output keeps the data pin.
+    let spec = DffSpec {
+        clk: c,
+        d: x,
+        en: Some(x),
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (seq, q) = ir.dff(m, spec, None).unwrap();
+    let users = ir.and(m, x, c, None).unwrap();
+    assert_eq!(ir.replace_uses(x, q).unwrap(), 1);
+    assert_eq!(ir.seq_info(seq).data, x);
+    assert_eq!(ir.seq_info(seq).en, Some(x));
+    assert_eq!(ir.fanins(users.node()), [c, q]);
+
+    // A cell whose input is `x2`, replaced by one of its outputs.
+    let x2 = ir.and(m, a, c, None).unwrap();
+    let (cell, outs) = ir
+        .cell(m, CellKind::HalfAdder, lc(1), &[x2, b], None)
+        .unwrap();
+    assert_eq!(ir.replace_uses(x2, outs[0]).unwrap(), 0);
+    assert_eq!(ir.cell_inputs(cell), vec![x2, b]);
+
+    // An instance whose input is `x3`, replaced by one of its outputs.
+    let x3 = ir.and(m, b, c, None).unwrap();
+    let leaf = ir.add_module("leaf");
+    let lx = ir.add_input(leaf, "x", 0).unwrap();
+    ir.add_output(leaf, "y", 0, lx).unwrap();
+    let (inst, io) = ir.inst(m, leaf, "u", &[x3]).unwrap();
+    assert_eq!(ir.replace_uses(x3, io[0]).unwrap(), 0);
+    assert_eq!(ir.inst_inputs(inst), vec![x3]);
+}
+
+#[test]
+fn kill_node_refuses_nodes_defined_by_other_rows() {
+    let (mut ir, m, [a, b, c]) = base();
+    let (_, outs) = ir
+        .cell(m, CellKind::HalfAdder, lc(1), &[a, b], None)
+        .unwrap();
+    let leaf = ir.add_module("leaf");
+    let lx = ir.add_input(leaf, "x", 0).unwrap();
+    ir.add_output(leaf, "y", 0, lx).unwrap();
+    let (_, io) = ir.inst(m, leaf, "u", &[c]).unwrap();
+    for l in [a, outs[0], io[0]] {
+        let e = ir.kill_node(l.node()).unwrap_err();
+        assert_eq!(code(&e), "BIT0001");
+        assert!(
+            e.message.contains("kill_cell") || e.message.contains("input"),
+            "{}",
+            e.message
+        );
+    }
+    assert!(ir.is_alive(a.node()) && ir.is_alive(outs[0].node()));
+}
+
+#[test]
+fn kill_cell_and_inst_remove_row_and_outputs() {
+    let (mut ir, m, [a, b, c]) = base();
+    let (cell, outs) = ir
+        .cell(m, CellKind::HalfAdder, lc(1), &[a, b], None)
+        .unwrap();
+    let user = ir.and(m, outs[1], c, None).unwrap();
+    assert_eq!(code(&ir.kill_cell(cell).unwrap_err()), "BIT0001");
+    ir.kill_node(user.node()).unwrap();
+    ir.kill_cell(cell).unwrap();
+    assert!(outs.iter().all(|o| !ir.is_alive(o.node())));
+    assert_eq!(ir.cells_of(m).len(), 0);
+    assert_eq!(code(&ir.kill_cell(cell).unwrap_err()), "DB0001");
+    assert_eq!(code(&ir.kill_cell(CellId::new(9)).unwrap_err()), "DB0002");
+
+    let leaf = ir.add_module("leaf");
+    let lx = ir.add_input(leaf, "x", 0).unwrap();
+    ir.add_output(leaf, "y", 0, lx).unwrap();
+    let (inst, io) = ir.inst(m, leaf, "u", &[c]).unwrap();
+    let port = ir.add_output(m, "o", 0, io[0]).unwrap();
+    assert_eq!(code(&ir.kill_inst(inst).unwrap_err()), "BIT0001");
+    ir.replace_uses(io[0], a).unwrap();
+    assert_eq!(*ir.ports.driver.get(port.raw()), a.raw());
+    ir.kill_inst(inst).unwrap();
+    assert!(!ir.is_alive(io[0].node()));
+    assert_eq!(ir.insts_of(m).len(), 0);
+    assert_eq!(code(&ir.kill_inst(inst).unwrap_err()), "DB0001");
+    assert_eq!(code(&ir.kill_inst(BInstId::new(9)).unwrap_err()), "DB0002");
+}
+
+#[test]
+fn self_loop_dff_can_be_killed() {
+    let (mut ir, m, [clk, _, _]) = base();
+    let spec = DffSpec {
+        clk,
+        d: Lit::FALSE,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (seq, q) = ir.dff(m, spec, None).unwrap();
+    ir.set_seq_data(seq, q.not()).unwrap();
+    ir.kill_node(q.node()).unwrap();
+    assert!(!ir.is_alive(q.node()));
+    // Another reader keeps it alive.
+    let (seq, q) = ir.dff(m, spec, None).unwrap();
+    ir.set_seq_data(seq, q.not()).unwrap();
+    let r = ir.and(m, q, clk, None).unwrap();
+    assert_eq!(code(&ir.kill_node(q.node()).unwrap_err()), "BIT0001");
+    ir.kill_node(r.node()).unwrap();
+    ir.kill_node(q.node()).unwrap();
 }
 
 #[derive(Clone, Debug)]
@@ -485,6 +621,12 @@ proptest! {
                     if into != from {
                         for t in &mut model { if *t == Some(from) { *t = Some(into); } }
                     }
+                }
+            }
+            for n in ir.nodes_of(m) {
+                if matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor) {
+                    let f = ir.fanins(n);
+                    prop_assert!(f[0] <= f[1], "unsorted fanins at {n}");
                 }
             }
             for (i, want) in model.iter().enumerate() {

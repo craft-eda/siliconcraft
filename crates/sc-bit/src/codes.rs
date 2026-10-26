@@ -44,8 +44,9 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BIT0106,
         summary: "cell shape not valid",
-        explanation: "A cell node needs the number of input pins of its kind: 3 for a full \
-                      adder, 2 for a half adder and 5 for a 4:2 compressor. Severity: error.",
+        explanation: "A cell node needs the input and output pin counts of its kind: 3 inputs \
+                      and 2 outputs for a full adder, 2 and 2 for a half adder, 5 and 3 for a \
+                      4:2 compressor. Severity: error.",
     },
     CodeInfo {
         code: BIT0107,
@@ -70,6 +71,5 @@ mod tests {
             assert!(c.explanation.contains("Severity: "));
             assert!(c.explanation.trim_end().ends_with("Severity: error."));
         }
-        assert_eq!(CODES.len(), 6);
     }
 }

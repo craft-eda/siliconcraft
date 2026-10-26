@@ -146,6 +146,15 @@ enum Slot {
     TriData(u32),
 }
 
+/// A row that defines output nodes and holds literals.
+#[derive(Copy, Clone)]
+enum Owner {
+    Node(u32),
+    Seq(u32),
+    Cell(u32),
+    Inst(u32),
+}
+
 fn same<T: Clone + PartialEq>(a: &Column<T>, b: &Column<T>) -> bool {
     a.len() == b.len() && a.iter().eq(b.iter())
 }
@@ -174,6 +183,8 @@ pub struct BitIr {
     interner: BTreeMap<Arc<str>, u32>,
     /// Per module: the number of input ports and of output ports (tri-state ports excluded).
     mod_ports: Vec<[u32; 2]>,
+    /// Lowers the node limit, so a test can reach it.
+    #[cfg(test)]
     max_nodes: u32,
 }
 
@@ -246,11 +257,11 @@ impl BitIr {
             strings,
             interner,
             mod_ports,
+            #[cfg(test)]
             max_nodes: MAX_NODES,
         }
     }
 
-    /// Lowers the node limit, so a test can reach it.
     #[cfg(test)]
     pub(crate) fn set_max_nodes_for_test(&mut self, n: u32) {
         self.max_nodes = n;
@@ -312,11 +323,15 @@ impl BitIr {
 
     /// Room for `n` more nodes.
     fn room(&self, n: u32) -> Result<(), Diagnostic> {
+        #[cfg(test)]
+        let limit = self.max_nodes;
+        #[cfg(not(test))]
+        let limit = MAX_NODES;
         match self.nodes.alive.len().checked_add(n) {
-            Some(total) if total <= self.max_nodes => Ok(()),
+            Some(total) if total <= limit => Ok(()),
             _ => Err(Diagnostic::error(
                 BIT0002,
-                format!("a Bit IR holds at most {} nodes", self.max_nodes),
+                format!("a Bit IR holds at most {limit} nodes"),
             )),
         }
     }
@@ -701,9 +716,7 @@ impl BitIr {
         self.insts.callee.push(callee.raw());
         self.insts.module.push(m.raw());
         self.insts.name.push(name);
-        self.insts
-            .pins
-            .push([start, u32::try_from(inputs.len()).unwrap_or(NONE)]);
+        self.insts.pins.push([start, n_in]);
         let outs = (0..n_out)
             .map(|k| {
                 Lit::new(
@@ -1058,6 +1071,8 @@ impl BitIr {
             Slot::Fanin(i, k) => {
                 let mut f = *self.nodes.fanin.get(i);
                 f[k] = v;
+                // Operands stay sorted, so an edit and a build give the same node.
+                f.sort_unstable();
                 self.nodes.fanin.set(i, f);
             }
             Slot::SeqCtrl(i, k) => {
@@ -1091,8 +1106,9 @@ impl BitIr {
         }
     }
 
-    /// Sets operand `i` (0 or 1) of an `and` or `xor` node. A complemented literal on an
-    /// `xor` is stored as given: the node computes the XOR of its two literals.
+    /// Sets operand `i` (0 or 1) of an `and` or `xor` node, then sorts the two operands. A
+    /// complemented literal on an `xor` is stored as given: the node computes the XOR of its
+    /// two literals. An edit can make a loop through logic; this does not check for one.
     ///
     /// # Errors
     /// `DB0001` or `DB0002` for a dead or missing node, `BIT0101` when the node is not an
@@ -1111,8 +1127,11 @@ impl BitIr {
 
     /// Replaces every use of `old` by `new`, and every use of `!old` by `!new`. The uses are
     /// operands, sequential element inputs, cell and instance inputs, output port drivers
-    /// and tri-state enables and data. The operands of the node of `new` itself are left
-    /// alone. Returns the number of uses replaced.
+    /// and tri-state enables and data. Every slot of the row that defines `new` is left
+    /// alone (its operands, the inputs of its sequential element, cell or instance), so a
+    /// replacement never makes a node read itself. `new` must not be in the transitive
+    /// fanout of `old` through logic, or the edit makes a loop; this does not check for one.
+    /// Returns the number of uses replaced.
     ///
     /// # Errors
     /// `DB0001` or `DB0002` for a dead or missing `old`, `BIT0101` when `old` is node 0, when
@@ -1136,9 +1155,10 @@ impl BitIr {
             };
         }
         let n = new.node().raw();
+        let own = self.owner_of(n);
         let hits: Vec<Slot> = self
             .slots()
-            .filter(|&s| self.uses(s, o) && !matches!(s, Slot::Fanin(i, _) if i == n))
+            .filter(|&s| self.uses(s, o) && !own.is_some_and(|w| self.owns(w, s)))
             .collect();
         let count = u32::try_from(hits.len()).unwrap_or(NONE);
         for s in hits {
@@ -1148,11 +1168,43 @@ impl BitIr {
         Ok(count)
     }
 
-    /// Marks a node dead. Its row stays, so IDs are not reused.
+    /// The row that defines the output node `n`, if any.
+    fn owner_of(&self, n: u32) -> Option<Owner> {
+        let first = self.nodes.fanin.get(n)[0];
+        match self.nodes.kind.get(n) {
+            NodeKind::And | NodeKind::Xor => Some(Owner::Node(n)),
+            NodeKind::Dff | NodeKind::Latch | NodeKind::ClockGate => Some(Owner::Seq(first)),
+            NodeKind::CellOut => Some(Owner::Cell(first)),
+            NodeKind::InstOut => Some(Owner::Inst(first)),
+            NodeKind::Const0 | NodeKind::Input => None,
+        }
+    }
+
+    /// Whether `s` is a slot of the row `o`.
+    fn owns(&self, o: Owner, s: Slot) -> bool {
+        let in_range = |pins: [u32; 2], p: u32| (pins[0]..pins[0] + pins[1]).contains(&p);
+        match (o, s) {
+            (Owner::Node(n), Slot::Fanin(i, _)) => n == i,
+            (
+                Owner::Seq(q),
+                Slot::SeqCtrl(i, _) | Slot::SeqData(i) | Slot::SeqAsync(i) | Slot::SeqSync(i),
+            ) => q == i,
+            (Owner::Cell(c), Slot::CellPin(p)) => in_range(*self.cells.pins.get(c), p),
+            (Owner::Inst(c), Slot::InstPin(p)) => in_range(*self.insts.pins.get(c), p),
+            _ => false,
+        }
+    }
+
+    /// Marks an `and`, `xor`, `dff`, `latch` or `clock_gate` node dead. Its row stays, so IDs
+    /// are not reused. The slots of the node's own row are not uses, so a flop that only
+    /// feeds itself can be removed. Loops through logic are the verifier's concern, not
+    /// checked here.
     ///
     /// # Errors
     /// `DB0002` for a missing node, `BIT0003` for node 0, `DB0001` for a dead node, `BIT0001`
-    /// when a live row still reads it.
+    /// for an `input`, `cell_out` or `inst_out` node (an input belongs to its port; remove a
+    /// cell with [`BitIr::kill_cell`] and an instance with [`BitIr::kill_inst`]) and when a
+    /// live row still reads the node.
     pub fn kill_node(&mut self, node: NodeId) -> Result<(), Diagnostic> {
         if node.raw() >= self.nodes.alive.len() {
             return Err(Diagnostic::error(DB0002, format!("{node} is out of range")));
@@ -1164,13 +1216,94 @@ impl BitIr {
             ));
         }
         self.check_node(node)?;
-        if self.slots().any(|s| self.uses(s, node.raw())) {
+        let Some(owner) = self.owner_of(node.raw()) else {
+            return Err(Diagnostic::error(
+                BIT0001,
+                format!("{node} is an input node of its port and cannot be removed"),
+            ));
+        };
+        if matches!(owner, Owner::Cell(_) | Owner::Inst(_)) {
+            return Err(Diagnostic::error(
+                BIT0001,
+                format!("{node} is an output of a cell or instance; use kill_cell or kill_inst"),
+            ));
+        }
+        if self
+            .slots()
+            .any(|s| self.uses(s, node.raw()) && !self.owns(owner, s))
+        {
             return Err(Diagnostic::error(
                 BIT0001,
                 format!("{node} still has users"),
             ));
         }
         self.nodes.alive.set(node.raw(), false);
+        Ok(())
+    }
+
+    /// The live output nodes of a defining row, in ID order.
+    fn outputs_of(&self, kind: NodeKind, row: u32) -> Vec<u32> {
+        (0..self.nodes.alive.len())
+            .filter(|&i| {
+                *self.nodes.alive.get(i)
+                    && *self.nodes.kind.get(i) == kind
+                    && self.nodes.fanin.get(i)[0] == row
+            })
+            .collect()
+    }
+
+    /// Kills the output nodes `outs` of the row `owner` when no live slot outside the row
+    /// reads one of them.
+    fn kill_outputs(&mut self, owner: Owner, what: &str, outs: &[u32]) -> Result<(), Diagnostic> {
+        let used = self.slots().any(|s| {
+            let v = self.read(s);
+            v != NONE && outs.binary_search(&(v >> 1)).is_ok() && !self.owns(owner, s)
+        });
+        if used {
+            return Err(Diagnostic::error(
+                BIT0001,
+                format!("an output of {what} still has users"),
+            ));
+        }
+        for &n in outs {
+            self.nodes.alive.set(n, false);
+        }
+        Ok(())
+    }
+
+    /// Marks a cell node and its output nodes dead.
+    ///
+    /// # Errors
+    /// `DB0002` for a missing cell, `DB0001` for a dead one, `BIT0001` when a live row outside
+    /// the cell still reads one of its outputs.
+    pub fn kill_cell(&mut self, cell: CellId) -> Result<(), Diagnostic> {
+        if cell.raw() >= self.cells.alive.len() {
+            return Err(Diagnostic::error(DB0002, format!("{cell} is out of range")));
+        }
+        if !*self.cells.alive.get(cell.raw()) {
+            return Err(Diagnostic::error(DB0001, format!("{cell} is deleted")));
+        }
+        let outs = self.outputs_of(NodeKind::CellOut, cell.raw());
+        self.kill_outputs(Owner::Cell(cell.raw()), &cell.to_string(), &outs)?;
+        self.cells.alive.set(cell.raw(), false);
+        Ok(())
+    }
+
+    /// Marks an instance and its output nodes dead.
+    ///
+    /// # Errors
+    /// `DB0002` for a missing instance, `DB0001` for a dead one, `BIT0001` when a live row
+    /// outside the instance still reads one of its outputs.
+    pub fn kill_inst(&mut self, inst: BInstId) -> Result<(), Diagnostic> {
+        if inst.raw() >= self.insts.alive.len() {
+            return Err(Diagnostic::error(DB0002, format!("{inst} is out of range")));
+        }
+        if !*self.insts.alive.get(inst.raw()) {
+            return Err(Diagnostic::error(DB0001, format!("{inst} is deleted")));
+        }
+        let outs = self.outputs_of(NodeKind::InstOut, inst.raw());
+        self.kill_outputs(Owner::Inst(inst.raw()), &inst.to_string(), &outs)?;
+        self.insts.alive.set(inst.raw(), false);
         Ok(())
     }
 
@@ -1214,6 +1347,9 @@ impl BitIr {
     }
 
     /// Whether `other` holds the same tables and strings.
+    ///
+    /// This is stricter than the Word IR comparison: it compares every row, live or dead,
+    /// because a checkpoint stores dead rows, so equal values write the same bytes.
     #[must_use]
     pub fn content_eq(&self, other: &BitIr) -> bool {
         let (a, b) = (self, other);

@@ -10,7 +10,9 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 use sc_api::fact::FactSet;
 use sc_core::id::{DpRegionId, LibCellId};
-use sc_db::checkpoint::{CHUNK_ROWS, CheckpointHash, RawSection, Written, read_owned, write};
+use sc_db::checkpoint::{
+    CHUNK_ROWS, CheckpointHash, ElemKind, RawSection, Written, read_owned, write,
+};
 use sc_db::{Db, Extension, SectionRegistry};
 
 use crate::*;
@@ -61,6 +63,21 @@ fn sample() -> BitIr {
     ir.add_output(top, "p", 0, outs[1].not()).unwrap();
     ir.add_tri_output(top, "pad", 0, a, b, LibCellId::new(4))
         .unwrap();
+    // Dead rows: a node, a cell with its outputs and an instance with its outputs.
+    let dead = ir.and(top, a, b, region(0)).unwrap();
+    ir.kill_node(dead.node()).unwrap();
+    let (dead_cell, _) = ir
+        .cell(
+            top,
+            CellKind::HalfAdder,
+            LibCellId::new(5),
+            &[a, b],
+            region(1),
+        )
+        .unwrap();
+    ir.kill_cell(dead_cell).unwrap();
+    let (dead_inst, _) = ir.inst(top, leaf, "gone", &[c]).unwrap();
+    ir.kill_inst(dead_inst).unwrap();
     ir
 }
 
@@ -95,6 +112,8 @@ fn bit_checkpoint_round_trip() {
     assert!(got.content_eq(&ir));
     assert!(loaded.snapshot().design.content_eq(&db.snapshot().design));
     assert_eq!(got.module_name(BModuleId::new(1)), "top\"\u{e9}\n");
+    assert_eq!(got.node_count(), ir.node_count());
+    assert!(!got.is_alive(NodeId::new(ir.node_count() - 1)));
     let w2 = write_to(&loaded, &dir.path().join("b"));
     assert_eq!(w.manifest_hash, w2.manifest_hash);
     assert_eq!(
@@ -169,12 +188,20 @@ fn chunk_of(ir: &BitIr, name: &str) -> Vec<u8> {
     (s.chunk)(0)
 }
 
-fn section_names() -> Vec<&'static str> {
-    BIT.sections.iter().map(|s| s.name).collect()
-}
-
 /// Loads `ir` with `name` replaced by `bytes` and returns the result.
 fn load_tampered(
+    ir: &BitIr,
+    name: &'static str,
+    bytes: Vec<u8>,
+    regions: u32,
+) -> Result<Db, Diagnostic> {
+    let dir = tempfile::tempdir().unwrap();
+    load_tampered_in(dir.path(), ir, name, bytes, regions)
+}
+
+/// As `load_tampered`, writing the checkpoint into `dir`.
+fn load_tampered_in(
+    dir: &Path,
     ir: &BitIr,
     name: &'static str,
     bytes: Vec<u8>,
@@ -191,13 +218,12 @@ fn load_tampered(
         bytes,
     }));
     let _ = t.commit("bit");
-    let dir = tempfile::tempdir().unwrap();
     let w = write(
         &db,
         CheckpointHash::root(b"t"),
         "t",
         FactSet::new(),
-        &dir.path().join("a"),
+        &dir.join("a"),
     )
     .unwrap();
     read_owned(&w.file, &reg())
@@ -253,7 +279,7 @@ fn bit_load_rejects_bad_references() {
     let n = ir.node_count();
     let cases: [(&str, usize, u32); 12] = [
         ("bit.nodes.module", 1, 99),
-        ("bit.nodes.fanin", 2 * 6, NONE),
+        ("bit.nodes.fanin", 2 * 7, NONE),
         ("bit.ports.module", 0, 99),
         ("bit.ports.name", 0, 9_999),
         ("bit.ports.driver", 2, n << 1),
@@ -293,32 +319,132 @@ fn node_count_limit_is_shared_with_the_builder() {
     assert!(!crate::ext::node_count_ok(u32::MAX));
 }
 
+/// Runs every edit on a loaded value. None may panic, whatever the file held.
+fn exercise(ir: &BitIr) {
+    let mut ir = ir.clone();
+    let _ = ir.sections().unwrap();
+    let count = ir.node_count();
+    for m in ir.modules() {
+        let _ = (ir.nodes_of(m), ir.ports_of(m), ir.cells_of(m));
+        let _ = (ir.insts_of(m), ir.tris_of(m));
+        let _ = ir.and(m, Lit::TRUE, Lit::FALSE, None);
+    }
+    for i in 0..count {
+        let n = NodeId::new(i);
+        let l = Lit::new(n, false);
+        let _ = (
+            ir.node_kind(n),
+            ir.fanins(n),
+            ir.node_dp_region(n),
+            ir.seq_of(n),
+        );
+        let _ = ir.set_fanin(n, 0, l);
+        let _ = ir.replace_uses(l, Lit::new(NodeId::new((i + 1) % count), true));
+        let _ = ir.kill_node(n);
+    }
+    for i in 0..ir.cell_count() {
+        let _ = ir.kill_cell(CellId::new(i));
+    }
+    for i in 0..ir.insts.alive.len() {
+        let _ = ir.kill_inst(BInstId::new(i));
+    }
+    for i in 0..ir.seqs.node.len() {
+        let _ = ir.seq_info(SeqId::new(i));
+        let _ = ir.set_seq_data(SeqId::new(i), Lit::TRUE);
+    }
+    let _ = ir.clear_dp_region(DpRegionId::new(0));
+    let _ = ir.merge_dp_region(DpRegionId::new(1), DpRegionId::new(0));
+    let _ = ir.sections().unwrap();
+}
+
 #[test]
 fn bit_load_never_panics_on_damage() {
     let ir = sample();
-    for name in section_names() {
-        let orig = chunk_of(&ir, name);
-        // Eight spread positions and the last byte of each section keep the test fast.
-        let step = orig.len() / 8 + 1;
-        let at_list = (0..orig.len())
-            .step_by(step)
-            .chain(orig.len().checked_sub(1));
-        for at in at_list {
-            for v in [0xff_u8, 0x09] {
+    let dir = tempfile::tempdir().unwrap();
+    for sec in BIT.sections {
+        let orig = chunk_of(&ir, sec.name);
+        let mut values = vec![0xff_u8];
+        if sec.kind == ElemKind::U8 {
+            values.push(0x09);
+        }
+        for at in [0, orig.len() / 2, orig.len() - 1] {
+            for &v in &values {
                 let mut bytes = orig.clone();
                 bytes[at] = v;
-                // Ok or an error, never a panic; a loaded value stays usable.
-                if let Ok(db) = load_tampered(&ir, name, bytes, 2) {
-                    let got = load_bit(&db);
-                    let _ = got.sections().unwrap();
-                    for m in got.modules() {
-                        let _ = got.nodes_of(m);
-                        let _ = got.ports_of(m);
-                    }
+                // Ok or an error, never a panic; a loaded value survives every edit.
+                if let Ok(db) = load_tampered_in(dir.path(), &ir, sec.name, bytes, 2) {
+                    exercise(&load_bit(&db));
                 }
             }
         }
     }
+}
+
+#[test]
+fn bit_load_rejects_input_port_mismatches() {
+    let ir = sample();
+    // Port 2 is the first input of `top`; node 2 is its node.
+    let driver = |v: u32| {
+        let mut b = chunk_of(&ir, "bit.ports.driver");
+        put_u32(&mut b, 2, v);
+        load_tampered(&ir, "bit.ports.driver", b, 2)
+    };
+    assert!(driver(2 << 1).is_ok());
+    assert_eq!(driver((2 << 1) | 1).unwrap_err().code.as_str(), "DB0106");
+    assert_eq!(driver(3 << 1).unwrap_err().code.as_str(), "DB0106");
+    let first_and = (0..ir.node_count())
+        .find(|&i| ir.node_kind(NodeId::new(i)) == NodeKind::And)
+        .unwrap();
+    assert_eq!(driver(first_and << 1).unwrap_err().code.as_str(), "DB0106");
+    // The port of an input node must be an input of the same module.
+    let mut dirs = chunk_of(&ir, "bit.ports.dir");
+    dirs[2] = 1;
+    assert_eq!(
+        load_tampered(&ir, "bit.ports.dir", dirs, 2)
+            .unwrap_err()
+            .code
+            .as_str(),
+        "DB0106"
+    );
+    let mut modules = chunk_of(&ir, "bit.ports.module");
+    put_u32(&mut modules, 2, 0);
+    assert_eq!(
+        load_tampered(&ir, "bit.ports.module", modules, 2)
+            .unwrap_err()
+            .code
+            .as_str(),
+        "DB0106"
+    );
+}
+
+#[test]
+fn bit_load_rejects_bad_node_zero_and_inst_index() {
+    let ir = sample();
+    let mut alive = chunk_of(&ir, "bit.nodes.alive");
+    alive[0] = 0;
+    assert!(load_tampered(&ir, "bit.nodes.alive", alive, 2).is_err());
+    let mut fanin = chunk_of(&ir, "bit.nodes.fanin");
+    put_u32(&mut fanin, 0, 1);
+    assert!(load_tampered(&ir, "bit.nodes.fanin", fanin, 2).is_err());
+    let mut fanin = chunk_of(&ir, "bit.nodes.fanin");
+    put_u32(&mut fanin, 1, 1);
+    assert!(load_tampered(&ir, "bit.nodes.fanin", fanin, 2).is_err());
+    let mut tags = chunk_of(&ir, "bit.nodes.dp_region");
+    put_u32(&mut tags, 0, 0);
+    assert!(load_tampered(&ir, "bit.nodes.dp_region", tags, 2).is_err());
+    // The leaf module has one output, so instance output index 1 is out of range.
+    let out = (0..ir.node_count())
+        .find(|&i| ir.node_kind(NodeId::new(i)) == NodeKind::InstOut)
+        .unwrap();
+    let mut fanin = chunk_of(&ir, "bit.nodes.fanin");
+    let at = out as usize * 2 + 1;
+    assert_eq!(
+        u32::from_le_bytes(fanin[at * 4..at * 4 + 4].try_into().unwrap()),
+        0
+    );
+    put_u32(&mut fanin, at, 1);
+    let d = load_tampered(&ir, "bit.nodes.fanin", fanin, 2).unwrap_err();
+    assert_eq!(d.code.as_str(), "DB0106");
 }
 
 #[test]

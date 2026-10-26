@@ -366,54 +366,17 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
 
     let bad = |name: &str, what: &str| Err(r.malformed(name, what));
     // A literal needs a node below `n_nodes`; NONE is never a real literal.
-    let lit_below = |c: &Column<u32>, none: bool| below(c, n_nodes.saturating_mul(2), none);
-    // The number of nodes is below the limit, so a literal is below `2 * n_nodes`.
     if !node_count_ok(n_nodes) {
         return bad(
             "bit.nodes.alive",
             "the node count is not between 1 and 2^31 - 1",
         );
     }
+    // The node count is within the limit, so `2 * n_nodes` fits and a literal is below it.
+    let lit_lim = 2 * n_nodes;
+    let lit_below = |c: &Column<u32>, none: bool| below(c, lit_lim, none);
     if !below(&modules.name, n_str, false) {
         return bad("bit.modules.name", "a name is not a string");
-    }
-
-    // Nodes. Node 0 is the only constant and is in no module.
-    for (i, ((kind, module), fanin)) in nodes
-        .kind
-        .iter()
-        .zip(nodes.module.iter())
-        .zip(nodes.fanin.iter())
-        .enumerate()
-    {
-        if (i == 0) != (*kind == NodeKind::Const0) {
-            return bad(
-                "bit.nodes.kind",
-                "only node 0 is the constant, and node 0 is",
-            );
-        }
-        if (i == 0) != (*module == NONE) || (i != 0 && *module >= n_mod) {
-            return bad(
-                "bit.nodes.module",
-                "a node is not in a module (only node 0 is in none)",
-            );
-        }
-        let [x, y] = *fanin;
-        let lit_ok = |v: u32| v < n_nodes.saturating_mul(2);
-        let ok = match kind {
-            NodeKind::Const0 => true,
-            NodeKind::And | NodeKind::Xor => lit_ok(x) && lit_ok(y),
-            NodeKind::Input => x < n_ports,
-            NodeKind::Dff | NodeKind::Latch | NodeKind::ClockGate => x < n_seqs,
-            NodeKind::CellOut => x < n_cells && cells.kind.get(x).output_count() > y,
-            NodeKind::InstOut => x < n_insts,
-        };
-        if !ok {
-            return bad(
-                "bit.nodes.fanin",
-                "a fanin does not name an existing object",
-            );
-        }
     }
 
     // Ports.
@@ -423,18 +386,6 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     if !below(&ports.name, n_str, false) {
         return bad("bit.ports.name", "a name is not a string");
     }
-    for (dir, driver) in ports.dir.iter().zip(ports.driver.iter()) {
-        let ok = match dir {
-            BitPortDir::In | BitPortDir::Out => *driver < n_nodes.saturating_mul(2),
-            BitPortDir::TriOut => *driver < n_tris,
-        };
-        if !ok {
-            return bad(
-                "bit.ports.driver",
-                "a driver does not name an existing object",
-            );
-        }
-    }
 
     // Sequential elements.
     if !below(&seqs.node, n_nodes, false) {
@@ -443,9 +394,11 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
             "an element names a node that does not exist",
         );
     }
-    if !seqs.ctrl.iter().all(|&[a, b]| {
-        a < n_nodes.saturating_mul(2) && (b == NONE || b < n_nodes.saturating_mul(2))
-    }) {
+    if !seqs
+        .ctrl
+        .iter()
+        .all(|&[a, b]| a < lit_lim && (b == NONE || b < lit_lim))
+    {
         return bad(
             "bit.seq.ctrl",
             "a control literal names a node that does not exist",
@@ -505,6 +458,82 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
             "bit.inst_pins.lit",
             "a literal names a node that does not exist",
         );
+    }
+
+    // Ports and nodes refer to each other, so they are checked together. An input port
+    // is driven by the uncomplemented literal of an input node that names it back.
+    for (i, (dir, driver)) in ports.dir.iter().zip(ports.driver.iter()).enumerate() {
+        let ok = match dir {
+            BitPortDir::In => {
+                let node = driver >> 1;
+                driver & 1 == 0
+                    && node < n_nodes
+                    && *nodes.kind.get(node) == NodeKind::Input
+                    && usize::try_from(nodes.fanin.get(node)[0]) == Ok(i)
+            }
+            BitPortDir::Out => *driver < lit_lim,
+            BitPortDir::TriOut => *driver < n_tris,
+        };
+        if !ok {
+            return bad(
+                "bit.ports.driver",
+                "a driver does not name an existing object, or an input port is not driven \
+                 by its own input node",
+            );
+        }
+    }
+    // The number of output ports of each module bounds the outputs of its instances.
+    let mut out_ports = vec![0u32; n_mod as usize];
+    for (dir, module) in ports.dir.iter().zip(ports.module.iter()) {
+        if *dir == BitPortDir::Out {
+            out_ports[*module as usize] += 1;
+        }
+    }
+    // Node 0 is the only constant: alive, no fanin, in no module, no tag.
+    for (i, ((kind, module), fanin)) in nodes
+        .kind
+        .iter()
+        .zip(nodes.module.iter())
+        .zip(nodes.fanin.iter())
+        .enumerate()
+    {
+        if (i == 0) != (*kind == NodeKind::Const0) {
+            return bad(
+                "bit.nodes.kind",
+                "only node 0 is the constant, and node 0 is",
+            );
+        }
+        if (i == 0) != (*module == NONE) || (i != 0 && *module >= n_mod) {
+            return bad(
+                "bit.nodes.module",
+                "a node is not in a module (only node 0 is in none)",
+            );
+        }
+        if i == 0 {
+            if !*nodes.alive.get(0) {
+                return bad("bit.nodes.alive", "node 0 is not alive");
+            }
+            if nodes.dp_region.get(0).is_some() {
+                return bad("bit.nodes.dp_region", "node 0 has a region tag");
+            }
+        }
+        let [x, y] = *fanin;
+        let ok = match kind {
+            NodeKind::Const0 => x == 0 && y == 0,
+            NodeKind::And | NodeKind::Xor => x < lit_lim && y < lit_lim,
+            NodeKind::Input => {
+                x < n_ports && *ports.dir.get(x) == BitPortDir::In && ports.module.get(x) == module
+            }
+            NodeKind::Dff | NodeKind::Latch | NodeKind::ClockGate => x < n_seqs,
+            NodeKind::CellOut => x < n_cells && cells.kind.get(x).output_count() > y,
+            NodeKind::InstOut => x < n_insts && y < out_ports[*insts.callee.get(x) as usize],
+        };
+        if !ok {
+            return bad(
+                "bit.nodes.fanin",
+                "a fanin does not name an existing object",
+            );
+        }
     }
 
     // Tri-state port nodes.
@@ -595,6 +624,8 @@ impl Extension for BitIr {
             .is_some_and(|o| BitIr::content_eq(self, o))
     }
 
+    /// Counts and retags dead rows too: a dead node or cell keeps its tag until a dissolve or
+    /// merge, like a live one.
     fn retag(&self, from: DpRegionId, to: Option<DpRegionId>) -> Option<Arc<dyn Extension>> {
         if to == Some(from) || !self.has_dp_region(from) {
             return None;

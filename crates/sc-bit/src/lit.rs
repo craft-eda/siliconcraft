@@ -1,6 +1,6 @@
 //! Literals: a node and a complement bit.
 
-use crate::ids::NodeId;
+use crate::ids::{MAX_NODES, NodeId};
 
 /// An edge: `node << 1 | complement`. A complemented edge inverts the signal it carries.
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
@@ -15,6 +15,10 @@ impl Lit {
     /// The literal of `node`, complemented when `compl` is true.
     #[must_use]
     pub const fn new(node: NodeId, compl: bool) -> Lit {
+        debug_assert!(
+            node.raw() < MAX_NODES,
+            "node number is at or above MAX_NODES"
+        );
         Lit(node.raw() << 1 | compl as u32)
     }
 
@@ -56,6 +60,12 @@ impl Lit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "node number")]
+    fn node_at_the_limit_is_refused() {
+        let _ = Lit::new(NodeId::new(crate::ids::MAX_NODES), false);
+    }
 
     #[test]
     fn lit_ops() {
