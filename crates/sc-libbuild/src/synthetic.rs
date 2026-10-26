@@ -5,6 +5,8 @@
 //! on every input to output pair. One Bookshelf unit is treated as one micron.
 
 use sc_api::diag::Diagnostic;
+use std::sync::Arc;
+
 use sc_core::geom::{Dbu, Point, Rect};
 use sc_core::id::SiteId;
 use sc_core::id::{FootprintId, LayerId};
@@ -114,8 +116,50 @@ fn conv(dbu: DbuPerMicron, v: f64, what: &str, ctx: &mut Ctx) -> Dbu {
     }
 }
 
+/// The arc records every synthetic arc shares: every arc has the same delay, so a build holds
+/// one copy of each, whatever the number of arcs.
+struct Shared {
+    tables: Arc<Nldm>,
+    fit: Arc<FittedDelay>,
+}
+
+impl Shared {
+    fn new(knobs: &SyntheticKnobs) -> Self {
+        // No sampled range: `Fit::in_range` is false for a synthetic arc.
+        let fit = Fit {
+            a_ps: knobs.unit_delay_ps,
+            b_ps: 0.0,
+            c: 0.0,
+            e_ps: 0.0,
+            rms_ps: 0.0,
+            max_ps: 0.0,
+            samples: 0,
+            clamped: 0,
+            slew_lo_ps: 0.0,
+            slew_hi_ps: 0.0,
+            gain_lo: 0.0,
+            gain_hi: 0.0,
+            log_term: false,
+        };
+        let slew = SlewFit {
+            f_ps: 0.0,
+            g_ps: 0.0,
+            rms_ps: 0.0,
+        };
+        Self {
+            tables: Arc::new(Nldm::default()),
+            fit: Arc::new(FittedDelay {
+                rise: fit.clone(),
+                fall: fit,
+                rise_slew: Some(slew.clone()),
+                fall_slew: Some(slew),
+            }),
+        }
+    }
+}
+
 #[allow(clippy::too_many_lines, reason = "one literal per master field")]
-fn master(m: &SyntheticMaster, dbu: DbuPerMicron, knobs: &SyntheticKnobs, ctx: &mut Ctx) -> Master {
+fn master(m: &SyntheticMaster, dbu: DbuPerMicron, shared: &Shared, ctx: &mut Ctx) -> Master {
     let size = Point {
         x: conv(dbu, m.size.0, &format!("cell {} width", m.name), ctx),
         y: conv(dbu, m.size.1, &format!("cell {} height", m.name), ctx),
@@ -170,40 +214,14 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, knobs: &SyntheticKnobs, ctx: &
             if to.direction != PinDirection::Output {
                 continue;
             }
-            // No sampled range: `Fit::in_range` is false for a synthetic arc.
-            let fit = Fit {
-                a_ps: knobs.unit_delay_ps,
-                b_ps: 0.0,
-                c: 0.0,
-                e_ps: 0.0,
-                rms_ps: 0.0,
-                max_ps: 0.0,
-                samples: 0,
-                clamped: 0,
-                slew_lo_ps: 0.0,
-                slew_hi_ps: 0.0,
-                gain_lo: 0.0,
-                gain_hi: 0.0,
-                log_term: false,
-            };
-            let slew = SlewFit {
-                f_ps: 0.0,
-                g_ps: 0.0,
-                rms_ps: 0.0,
-            };
             arcs.push(TimingArc {
                 from: i,
                 to: j,
                 kind: ArcKind::Combinational,
                 sense: Sense::Non,
                 when: None,
-                tables: Nldm::default(),
-                fit: Some(FittedDelay {
-                    rise: fit.clone(),
-                    fall: fit,
-                    rise_slew: Some(slew.clone()),
-                    fall_slew: Some(slew),
-                }),
+                tables: Arc::clone(&shared.tables),
+                fit: Some(Arc::clone(&shared.fit)),
             });
         }
     }
@@ -294,10 +312,11 @@ pub fn build_synthetic(
         x: conv(dbu, src.site.0, "site width", &mut ctx),
         y: conv(dbu, src.site.1, "site height", &mut ctx),
     };
+    let shared = Shared::new(knobs);
     let mut masters: Vec<Master> = src
         .masters
         .iter()
-        .map(|m| master(m, dbu, knobs, &mut ctx))
+        .map(|m| master(m, dbu, &shared, &mut ctx))
         .collect();
     masters.sort_by(|a, b| a.name.cmp(&b.name));
     for w in masters.windows(2) {
@@ -529,7 +548,7 @@ mod tests {
         let arc = &m.arcs[0];
         assert_eq!((arc.from, arc.to), (0, 1));
         assert_eq!(arc.sense, Sense::Non);
-        assert_eq!(arc.tables, Nldm::default());
+        assert_eq!(*arc.tables, Nldm::default());
         let fit = arc.fit.as_ref().unwrap();
         assert_eq!(fit.rise.a_ps.to_bits(), 1.0f64.to_bits());
         assert_eq!(fit.fall.b_ps.to_bits(), 0.0f64.to_bits());
@@ -556,6 +575,32 @@ mod tests {
         assert_eq!(lib, b.library);
         assert_eq!(hash, b.input_hash);
         assert!(m.family.is_none());
+    }
+
+    #[test]
+    fn every_arc_shares_one_record() {
+        let two = |name: &str| SyntheticMaster {
+            name: name.to_owned(),
+            ..cell(
+                (2.0, 2.0),
+                vec![
+                    pin("a", (0.0, 0.0), PinDirection::Input),
+                    pin("b", (0.0, 0.0), PinDirection::Input),
+                    pin("o", (0.0, 0.0), PinDirection::Output),
+                ],
+            )
+        };
+        let src = source(vec![two("c1"), two("c2")]);
+        let b = build_synthetic(&src, &[file(b"x")], &SyntheticKnobs::default(), "t").unwrap();
+        let arcs: Vec<&TimingArc> = b.library.masters.iter().flat_map(|m| &m.arcs).collect();
+        assert_eq!(arcs.len(), 4);
+        for a in &arcs[1..] {
+            assert!(Arc::ptr_eq(&a.tables, &arcs[0].tables));
+            assert!(Arc::ptr_eq(
+                a.fit.as_ref().unwrap(),
+                arcs[0].fit.as_ref().unwrap()
+            ));
+        }
     }
 
     #[test]

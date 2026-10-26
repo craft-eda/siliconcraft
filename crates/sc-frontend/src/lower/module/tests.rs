@@ -972,7 +972,7 @@ fn icg_set() -> LibSet {
         kind,
         sense: Sense::Non,
         when: None,
-        tables: Nldm::default(),
+        tables: Nldm::default().into(),
         fit: None,
     };
     if let Some(mix) = masters.iter_mut().find(|m| m.name == "MIX") {

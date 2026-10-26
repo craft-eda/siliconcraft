@@ -16,7 +16,7 @@ bytemuck = "1.25.2"
 # Pure-Rust ln and pow, so fits and queries give the same bits on every host.
 libm = { workspace = true }
 sc-core = { path = "../sc-core", features = ["serde", "schemars"] }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive", "rc"] }
 schemars = "1.2.3"
 # postcard is the .sclib body encoding. Its 1.x wire format is specified (the
 # postcard wire spec) and promised stable across 1.x; we still pin the exact

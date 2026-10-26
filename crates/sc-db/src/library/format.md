@@ -51,7 +51,20 @@ format change updates the golden files.
 `decode` checks the magic, the version, all lengths and the body hash, decodes the body,
 runs `Library::validate`, and checks that encoding the decoded value gives the same
 bytes. `encode` runs `Library::validate` first, so it never writes a file that `decode`
-rejects.
+rejects. `encode` serialises the body straight after the header and the metadata, then fills
+the header, so it holds one copy of the file.
+
+# Shared arc records
+
+A `TimingArc` holds its tables and its fit behind an `Arc`. The file stores them inline, once
+per arc, so sharing is not visible in the bytes: arcs with equal records give the same bytes
+whether they share a record or not. `ArcInterner` makes equal arcs share the first record seen,
+comparing records by their postcard bytes, so two records that differ in any bit (such as `0.0`
+and `-0.0`) stay separate. `decode` and the lib build share records this way, and the synthetic
+build creates one record for all its arcs. The interner lowers the resident size of a library after `decode`, not the peak during it:
+`from_bytes` has already built every copy of every record when the sharing starts. The synthetic
+build never builds the copies, so its peak drops too. The design page "Bookshelf masters" has
+the measurements.
 
 # Units
 

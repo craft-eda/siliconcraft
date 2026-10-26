@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use sc_api::diag::{Diagnostic, Severity};
+use sc_db::library::ArcInterner;
 use sc_db::library::format::{self, Meta};
 use sc_db::library::model::{DelayKind, InputDigest, InputRole, Library};
 use sc_io::IO0002;
@@ -251,14 +252,22 @@ pub fn build_with(
             .map(|f| f.path.clone())
             .collect(),
     };
-    let (bytes, digest) = match format::encode(&library, input_hash, &meta)
-        .and_then(|b| library.digest().map(|d| (b, d)))
-    {
-        Ok(r) => r,
+    // `encode` validates once; the body digest is the header field `body_blake3`, so it needs
+    // no second validation and no second serialisation (`Library::digest` gives the same bytes).
+    let bytes = match format::encode(&library, input_hash, &meta) {
+        Ok(b) => b,
         Err(e) => {
             ctx.push(e.into());
             return Err(ctx.finish());
         }
+    };
+    let digest = match format::body_digest(bytes.as_slice()) {
+        Ok(Ok(d)) => d,
+        Ok(Err(e)) => {
+            ctx.push(e.into());
+            return Err(ctx.finish());
+        }
+        Err(e) => unreachable!("reading a slice does not fail: {e}"),
     };
     let diags = ctx.finish();
     if diags.iter().any(|d| d.severity == Severity::Error) {
@@ -323,6 +332,8 @@ fn import(
         footprints: Vec::new(),
     };
     let fit_summary = fit::apply(&mut library, knobs, ctx);
+    // Arcs with equal tables and fits keep one record each.
+    ArcInterner::new().share(&mut library);
     let (families, footprints, skipped) = family::assign(&mut library.masters);
     family::report(&library.masters, &skipped, ctx);
     library.families = families;

@@ -5,6 +5,7 @@
 //! reported default; nothing is filled in silently.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_db::library::{
@@ -548,7 +549,7 @@ fn arcs(
         Kind::Bad => None,
     };
     let explicit = explicit_sense(env, t, ctx);
-    let tables = nldm(env, t, ctx);
+    let tables = nldm(env, t, ctx).map(Arc::new);
     if t.related_pin.is_empty() {
         ctx.emit(
             LB0018,

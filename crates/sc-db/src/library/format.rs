@@ -10,6 +10,7 @@ use sc_api::diag::{Code, CodeInfo, Diagnostic};
 use sc_core::id::FamilyId;
 use serde::{Deserialize, Serialize};
 
+use super::intern::ArcInterner;
 use super::model::{
     Aig, DelayKind, Fit, FnVar, Function, InputRole, Library, Master, Nldm, Sequential, Shape,
     Table,
@@ -633,31 +634,35 @@ pub fn input_hash(inputs: &[(InputRole, &[u8])], knobs: &[u8], tool_version: &st
     *h.finalize().as_bytes()
 }
 
-fn assemble(body: &[u8], input_hash: [u8; 32], meta_bytes: &[u8]) -> Result<Vec<u8>, LibraryError> {
-    let meta_len = u32::try_from(meta_bytes.len()).map_err(|_| invalid("metadata is too long"))?;
-    let mut out = Vec::with_capacity(HEADER_LEN + meta_bytes.len() + body.len());
-    out.extend_from_slice(&MAGIC);
-    out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
-    out.extend_from_slice(&input_hash);
-    out.extend_from_slice(blake3::hash(body).as_bytes());
-    out.extend_from_slice(&(body.len() as u64).to_le_bytes());
-    out.extend_from_slice(&meta_len.to_le_bytes());
-    out.extend_from_slice(meta_bytes);
-    out.extend_from_slice(body);
-    Ok(out)
-}
-
 /// Encodes a library into `.sclib` bytes.
 ///
 /// The library is validated first, so the result always decodes.
+///
+/// The body is serialised straight after the header and the metadata, into the buffer that is
+/// returned, and the header is filled in afterwards. The bytes are the same as with a separate
+/// body buffer; the peak memory is one copy of the file, not two.
 ///
 /// # Errors
 /// Any error of [`Library::validate`], or [`LibraryError::Decode`] if encoding fails.
 pub fn encode(lib: &Library, input_hash: [u8; 32], meta: &Meta) -> Result<Vec<u8>, LibraryError> {
     lib.validate()?;
-    let body = postcard::to_stdvec(lib).map_err(|e| LibraryError::Decode(e.to_string()))?;
     let meta_bytes = postcard::to_stdvec(meta).map_err(|e| LibraryError::Decode(e.to_string()))?;
-    assemble(&body, input_hash, &meta_bytes)
+    let meta_len = u32::try_from(meta_bytes.len()).map_err(|_| invalid("metadata is too long"))?;
+    let mut out = vec![0u8; HEADER_LEN];
+    out.extend_from_slice(&meta_bytes);
+    let mut out = postcard::to_extend(lib, out).map_err(|e| LibraryError::Decode(e.to_string()))?;
+    let body = &out[HEADER_LEN + meta_bytes.len()..];
+    let body_hash = *blake3::hash(body).as_bytes();
+    let body_len = body.len() as u64;
+    let mut head = Vec::with_capacity(HEADER_LEN);
+    head.extend_from_slice(&MAGIC);
+    head.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+    head.extend_from_slice(&input_hash);
+    head.extend_from_slice(&body_hash);
+    head.extend_from_slice(&body_len.to_le_bytes());
+    head.extend_from_slice(&meta_len.to_le_bytes());
+    out[..HEADER_LEN].copy_from_slice(&head);
+    Ok(out)
 }
 
 fn le_u32(b: &[u8]) -> Result<u32, LibraryError> {
@@ -770,7 +775,7 @@ pub fn decode(bytes: &[u8]) -> Result<(Library, [u8; 32], Meta), LibraryError> {
     }
     let meta: Meta =
         postcard::from_bytes(meta_bytes).map_err(|e| LibraryError::Decode(e.to_string()))?;
-    let lib: Library =
+    let mut lib: Library =
         postcard::from_bytes(body).map_err(|e| LibraryError::Decode(e.to_string()))?;
     lib.validate()?;
     let again = postcard::to_stdvec(&lib).map_err(|e| LibraryError::Decode(e.to_string()))?;
@@ -778,6 +783,8 @@ pub fn decode(bytes: &[u8]) -> Result<(Library, [u8; 32], Meta), LibraryError> {
     if again != body || meta_again != meta_bytes {
         return Err(LibraryError::NotCanonical);
     }
+    // Each decoded arc owns its records; keep one copy of each distinct record.
+    ArcInterner::new().share(&mut lib);
     Ok((lib, input_hash, meta))
 }
 
@@ -822,6 +829,8 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use sc_core::geom::{Point, Rect};
     use sc_core::id::{FamilyId, FootprintId, LayerId, LibCellId, SiteId};
 
@@ -909,11 +918,11 @@ mod tests {
                 kind: ArcKind::Combinational,
                 sense: Sense::Negative,
                 when: None,
-                tables: Nldm {
+                tables: Arc::new(Nldm {
                     cell_rise: Some(table()),
                     ..Nldm::default()
-                },
-                fit: Some(FittedDelay {
+                }),
+                fit: Some(Arc::new(FittedDelay {
                     rise: fit(),
                     fall: fit(),
                     rise_slew: Some(SlewFit {
@@ -922,7 +931,7 @@ mod tests {
                         rms_ps: 0.5,
                     }),
                     fall_slew: None,
-                }),
+                })),
             }],
             family: Some(FamilyId::new(0)),
             footprint: FootprintId::new(0),
@@ -988,7 +997,7 @@ mod tests {
     #[test]
     fn constant_table_round_trips() {
         let mut l = lib();
-        l.masters[0].arcs[0].tables.fall_transition = Some(Table {
+        Arc::make_mut(&mut l.masters[0].arcs[0].tables).fall_transition = Some(Table {
             var_1: None,
             index_1: vec![],
             var_2: None,
@@ -1171,7 +1180,7 @@ mod tests {
         let field = |l: &Library| encode(l, [7; 32], &meta()).unwrap_err();
         let mut l = lib();
         let name = l.masters[0].name.clone();
-        l.masters[0].arcs[0].tables.cell_rise = Some(Table {
+        Arc::make_mut(&mut l.masters[0].arcs[0].tables).cell_rise = Some(Table {
             var_1: None,
             index_1: vec![],
             var_2: None,
@@ -1185,7 +1194,9 @@ mod tests {
             }
         );
         let mut l = lib();
-        l.masters[0].arcs[0].fit.as_mut().unwrap().fall.a_ps = f64::NAN;
+        Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap())
+            .fall
+            .a_ps = f64::NAN;
         assert_eq!(
             field(&l),
             LibraryError::NonFinite {
@@ -1260,7 +1271,10 @@ mod tests {
         ];
         for (name, f) in cases {
             let mut l = lib();
-            f(l.masters[0].arcs[0].tables.cell_rise.as_mut().unwrap());
+            f(Arc::make_mut(&mut l.masters[0].arcs[0].tables)
+                .cell_rise
+                .as_mut()
+                .unwrap());
             let enc = encode(&l, [7; 32], &meta());
             let dec = decode(&raw_file(&l));
             assert!(enc.is_err(), "{name}: encode accepted");
@@ -1274,51 +1288,55 @@ mod tests {
         type Mutation = (&'static str, fn(&mut Library));
         let cases: Vec<Mutation> = vec![
             ("neg zero", |l| {
-                l.masters[0].arcs[0]
-                    .tables
+                Arc::make_mut(&mut l.masters[0].arcs[0].tables)
                     .cell_rise
                     .as_mut()
                     .unwrap()
                     .values[0] = -0.0;
             }),
             ("fit rms negative", |l| {
-                l.masters[0].arcs[0].fit.as_mut().unwrap().rise.rms_ps = -1.0;
+                Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap())
+                    .rise
+                    .rms_ps = -1.0;
             }),
             ("fit max below rms", |l| {
-                l.masters[0].arcs[0].fit.as_mut().unwrap().rise.max_ps = 0.1;
+                Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap())
+                    .rise
+                    .max_ps = 0.1;
             }),
             ("fit slew range", |l| {
-                l.masters[0].arcs[0].fit.as_mut().unwrap().fall.slew_lo_ps = 99.0;
+                Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap())
+                    .fall
+                    .slew_lo_ps = 99.0;
             }),
             ("log term with slew_lo 0", |l| {
-                let f = &mut l.masters[0].arcs[0].fit.as_mut().unwrap().rise;
+                let f = &mut Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap()).rise;
                 f.slew_lo_ps = 0.0;
             }),
             ("slew terms without a slew axis", |l| {
-                let f = &mut l.masters[0].arcs[0].fit.as_mut().unwrap().rise;
+                let f = &mut Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap()).rise;
                 f.log_term = false;
                 f.e_ps = 0.0;
                 f.slew_lo_ps = 0.0;
                 f.slew_hi_ps = 0.0;
             }),
             ("negative slew_lo", |l| {
-                let f = &mut l.masters[0].arcs[0].fit.as_mut().unwrap().rise;
+                let f = &mut Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap()).rise;
                 f.log_term = false;
                 f.e_ps = 0.0;
                 f.slew_lo_ps = -1.0;
             }),
             ("e without log term", |l| {
-                let f = &mut l.masters[0].arcs[0].fit.as_mut().unwrap().rise;
+                let f = &mut Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap()).rise;
                 f.log_term = false;
             }),
             ("fit not finite", |l| {
-                l.masters[0].arcs[0].fit.as_mut().unwrap().fall.c = f64::NAN;
+                Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap())
+                    .fall
+                    .c = f64::NAN;
             }),
             ("slew fit rms", |l| {
-                l.masters[0].arcs[0]
-                    .fit
-                    .as_mut()
-                    .unwrap()
+                Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap())
                     .rise_slew
                     .as_mut()
                     .unwrap()
@@ -1362,8 +1380,7 @@ mod tests {
             }),
             ("masters order", |l| l.masters.swap(0, 1)),
             ("short table", |l| {
-                l.masters[0].arcs[0]
-                    .tables
+                Arc::make_mut(&mut l.masters[0].arcs[0].tables)
                     .cell_rise
                     .as_mut()
                     .unwrap()
@@ -1371,8 +1388,7 @@ mod tests {
                     .pop();
             }),
             ("axis order", |l| {
-                l.masters[0].arcs[0]
-                    .tables
+                Arc::make_mut(&mut l.masters[0].arcs[0].tables)
                     .cell_rise
                     .as_mut()
                     .unwrap()
@@ -1401,8 +1417,7 @@ mod tests {
         }
         // The specific kinds from the brief.
         let mut l = lib();
-        l.masters[0].arcs[0]
-            .tables
+        Arc::make_mut(&mut l.masters[0].arcs[0].tables)
             .cell_rise
             .as_mut()
             .unwrap()

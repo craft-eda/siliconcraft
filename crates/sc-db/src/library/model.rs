@@ -2,6 +2,8 @@
 
 use sc_core::geom::{Dbu, Point, Rect};
 use sc_core::id::{FamilyId, FootprintId, LayerId, LibCellId, SiteId};
+use std::sync::Arc;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -376,10 +378,11 @@ pub struct TimingArc {
     pub sense: Sense,
     /// The Liberty `when` condition, if any.
     pub when: Option<String>,
-    /// The table delay model.
-    pub tables: Nldm,
-    /// The fitted delay model, if the arc has one.
-    pub fit: Option<FittedDelay>,
+    /// The table delay model. Arcs with equal tables may share one record (see
+    /// [`ArcInterner`](super::intern::ArcInterner)); the `.sclib` bytes are the same either way.
+    pub tables: Arc<Nldm>,
+    /// The fitted delay model, if the arc has one. Shared like `tables`.
+    pub fit: Option<Arc<FittedDelay>>,
 }
 
 /// The kind of a timing arc.

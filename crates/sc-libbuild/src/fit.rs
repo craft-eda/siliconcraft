@@ -65,6 +65,7 @@ use sc_db::library::{
     ArcKind, Fit, FittedDelay, FnVar, Function, Library, Master, PinDirection, PinUse, RefSlew,
     RefSlewSource, SlewFit, Table, TableVar, TimingArc,
 };
+use std::sync::Arc;
 
 use crate::codes::{
     LB0007, LB0009, LB0010, LB0015, LB0025, LB0027, LB0029, LB0030, LB0031, LB0032, LB0033, LB0034,
@@ -1276,7 +1277,7 @@ pub(crate) fn apply(lib: &mut Library, knobs: &FitKnobs, ctx: &mut Ctx) -> FitSu
                 arc.fit = None;
                 continue;
             };
-            arc.fit = fit_arc(arc, *c_in, &su, &name, &mut stats, ctx);
+            arc.fit = fit_arc(arc, *c_in, &su, &name, &mut stats, ctx).map(Arc::new);
         }
     }
     let summary = stats.summary();
@@ -1329,11 +1330,11 @@ mod tests {
             kind: ArcKind::Combinational,
             sense: Sense::Negative,
             when: None,
-            tables: Nldm {
+            tables: Arc::new(Nldm {
                 cell_rise: Some(rise),
                 cell_fall: Some(fall),
                 ..Nldm::default()
-            },
+            }),
             fit: None,
         }
     }
@@ -1487,8 +1488,8 @@ mod tests {
     fn slew_fit_exact() {
         let t = on_samples(2.0, plane);
         let mut a = arc_with(t.clone(), t);
-        a.tables.rise_transition = Some(on_samples(2.0, |h, _| 5.0 + 2.0 * h));
-        a.tables.fall_transition = Some(on_samples(2.0, |h, _| 1.0 + 0.5 * h));
+        Arc::make_mut(&mut a.tables).rise_transition = Some(on_samples(2.0, |h, _| 5.0 + 2.0 * h));
+        Arc::make_mut(&mut a.tables).fall_transition = Some(on_samples(2.0, |h, _| 1.0 + 0.5 * h));
         let (f, d) = run(&a, 2.0);
         let f = f.unwrap();
         let (r, l) = (f.rise_slew.unwrap(), f.fall_slew.unwrap());
@@ -1505,7 +1506,7 @@ mod tests {
     fn missing_transition_table_is_a_note() {
         let t = on_samples(2.0, plane);
         let mut a = arc_with(t.clone(), t);
-        a.tables.fall_transition = Some(on_samples(2.0, |h, _| h));
+        Arc::make_mut(&mut a.tables).fall_transition = Some(on_samples(2.0, |h, _| h));
         let (f, d) = run(&a, 2.0);
         let f = f.unwrap();
         assert!(f.rise_slew.is_none() && f.fall_slew.is_some());
@@ -1580,7 +1581,7 @@ mod tests {
     fn one_edge_table_gives_no_fit_and_a_note() {
         let t = on_samples(2.0, plane);
         let mut a = arc_with(t.clone(), t);
-        a.tables.cell_fall = None;
+        Arc::make_mut(&mut a.tables).cell_fall = None;
         let (f, d) = run(&a, 2.0);
         assert!(f.is_none());
         assert_eq!(codes(&d), ["LB0027"]);
@@ -1623,7 +1624,7 @@ mod tests {
         let (f, d) = run(&arc_with(axis, on_samples(2.0, plane)), 2.0);
         assert!(f.is_none() && codes(&d) == ["LB0030"]);
         let mut a = arc_with(on_samples(2.0, plane), on_samples(2.0, plane));
-        a.tables.rise_transition = Some(with_value(1e30));
+        Arc::make_mut(&mut a.tables).rise_transition = Some(with_value(1e30));
         let (f, d) = run(&a, 2.0);
         assert!(f.is_none() && codes(&d) == ["LB0030"], "{d:?}");
         // The largest allowed value still fits.
@@ -1640,7 +1641,7 @@ mod tests {
             assert_eq!(d[0].severity, Severity::Error);
         }
         let mut a = arc_with(on_samples(2.0, plane), on_samples(2.0, plane));
-        a.tables.fall_transition = Some(with_value(f64::NAN));
+        Arc::make_mut(&mut a.tables).fall_transition = Some(with_value(f64::NAN));
         let (f, d) = run(&a, 2.0);
         assert!(f.is_none() && codes(&d) == ["LB0007"], "{d:?}");
     }
@@ -1821,13 +1822,13 @@ mod tests {
         let mut m = inverter();
         let t = load_only([10.0, 16.0, 28.0, 52.0]);
         let tr = load_only([5.0, 8.0, 14.0, 26.0]);
-        m.arcs[0].tables = Nldm {
+        m.arcs[0].tables = Arc::new(Nldm {
             cell_rise: Some(t.clone()),
             cell_fall: Some(t),
             rise_transition: Some(tr.clone()),
             fall_transition: Some(tr),
             ..Nldm::default()
-        };
+        });
         let mut lib = lib_of(vec![m]);
         let mut ctx = Ctx::new();
         apply(&mut lib, &FitKnobs::default(), &mut ctx);
@@ -1849,8 +1850,8 @@ mod tests {
         let mut m = inverter();
         // A transition that falls with slew with slope almost -1: the iteration crawls.
         let tr = table(&[10.0, 200.0], &[1.0, 100.0], |s, _| 200.0 - s);
-        m.arcs[0].tables.rise_transition = Some(tr.clone());
-        m.arcs[0].tables.fall_transition = Some(tr);
+        Arc::make_mut(&mut m.arcs[0].tables).rise_transition = Some(tr.clone());
+        Arc::make_mut(&mut m.arcs[0].tables).fall_transition = Some(tr);
         let lib = lib_of(vec![m]);
         let e = reference_slew_ps(&lib).unwrap_err();
         assert_eq!(e.code.as_str(), "LB0032");
@@ -1872,8 +1873,8 @@ mod tests {
             p.function = None;
         }
         let t = table(&[-3.0, -2.0, -1.0], &[1.0, 2.0], |s, l| 10.0 + s + l);
-        m.arcs[0].tables.cell_rise = Some(t.clone());
-        m.arcs[0].tables.cell_fall = Some(t);
+        Arc::make_mut(&mut m.arcs[0].tables).cell_rise = Some(t.clone());
+        Arc::make_mut(&mut m.arcs[0].tables).cell_fall = Some(t);
         let lib = lib_of(vec![m]);
         let e = reference_slew_ps(&lib).unwrap_err();
         assert_eq!(e.code.as_str(), "LB0032");
@@ -1884,8 +1885,8 @@ mod tests {
             p.function = None;
         }
         let t = load_only([1.0, 2.0, 3.0, 4.0]);
-        m.arcs[0].tables.cell_rise = Some(t.clone());
-        m.arcs[0].tables.cell_fall = Some(t);
+        Arc::make_mut(&mut m.arcs[0].tables).cell_rise = Some(t.clone());
+        Arc::make_mut(&mut m.arcs[0].tables).cell_fall = Some(t);
         let e = reference_slew_ps(&lib_of(vec![m])).unwrap_err();
         assert!(
             e.message.contains("no delay table has an input-slew axis"),

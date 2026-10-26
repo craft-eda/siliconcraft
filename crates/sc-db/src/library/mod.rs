@@ -1,12 +1,14 @@
 #![doc = include_str!("format.md")]
 
 pub mod format;
+pub mod intern;
 pub mod model;
 
 pub use format::{
     FORMAT_VERSION, HEADER_FIELDS, LibraryError, MAGIC, Meta, decode, encode, input_hash,
     write_file,
 };
+pub use intern::ArcInterner;
 pub use model::{
     Aig, ArcKind, DelayKind, Direction, Family, Fit, FittedDelay, FnVar, Footprint, Function,
     InputDigest, InputRole, Layer, LayerKind, Library, Line, Master, MasterClass, MasterPin, Nldm,
