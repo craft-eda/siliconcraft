@@ -308,7 +308,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DB0015,
         summary: "datapath region tag is already set",
-        explanation: "A database call gave an instance a datapath region, or took it out of one, while the instance already has another region. The tag stays on the instance until its region is dissolved or merged. The call had no effect. Dissolve or merge the region instead. Severity: error.",
+        explanation: "A database call changed or cleared the datapath region of an instance that already has one. The tag stays on the instance until its region is dissolved or merged. The call had no effect. Dissolve or merge the region instead. Severity: error.",
     },
     CodeInfo {
         code: DB0016,
@@ -484,14 +484,8 @@ mod tests {
             DbError::SameDpRegion(DpRegionId::new(0)),
         ];
         let notes = [
-            crate::dp_region::dissolved_note(&["netlist"], DpRegionId::new(0), "r"),
-            crate::dp_region::merged_note(
-                &["netlist"],
-                DpRegionId::new(0),
-                "r",
-                DpRegionId::new(1),
-                "s",
-            ),
+            crate::dp_region::dissolved_note(&[], DpRegionId::new(0), "r"),
+            crate::dp_region::merged_note(&[], DpRegionId::new(0), "r", DpRegionId::new(1), "s"),
         ];
         let p = || "x.sccp".to_string();
         let cp = [

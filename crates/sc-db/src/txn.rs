@@ -987,7 +987,7 @@ impl<'a> Txn<'a> {
     }
 
     /// Gives an instance its datapath region. A tag is set once: it stays until the
-    /// region is dissolved or merged. Setting the same value again is allowed.
+    /// region is dissolved or merged. Setting the same value again is allowed and logs nothing.
     ///
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `inst`, or `dp_region` if given,
@@ -1002,9 +1002,11 @@ impl<'a> Txn<'a> {
         if let Some(r) = dp_region {
             self.check_dp_region(r)?;
         }
-        if let Some(have) = self.design.insts.dp_region_of(inst)
-            && dp_region != Some(have)
-        {
+        let have = self.design.insts.dp_region_of(inst);
+        if have == dp_region {
+            return Ok(());
+        }
+        if let Some(have) = have {
             return Err(DbError::DpRegionTagged {
                 inst,
                 dp_region: have,
@@ -1030,8 +1032,7 @@ impl<'a> Txn<'a> {
     }
 
     /// Dissolves a datapath region: its instances lose their tag and the region is dead.
-    /// Returns the note `DB0016`, which names the netlist; a caller that also changed
-    /// other levels builds its own note with [`dissolved_note`].
+    /// Returns the note `DB0016`, which names the netlist.
     ///
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `dp_region` is not live.
@@ -1042,7 +1043,7 @@ impl<'a> Txn<'a> {
             self.design.insts.dp_region.set(i.raw(), None);
         }
         self.design.dp_regions.kill(dp_region);
-        let note = dissolved_note(&["netlist"], dp_region, self.dp_region_name(dp_region));
+        let note = dissolved_note(&[], dp_region, self.dp_region_name(dp_region));
         self.ops.push(Op::DissolveDpRegion { dp_region, insts });
         Ok(note)
     }
@@ -1069,7 +1070,7 @@ impl<'a> Txn<'a> {
         }
         self.design.dp_regions.kill(from);
         let note = merged_note(
-            &["netlist"],
+            &[],
             into,
             self.dp_region_name(into),
             from,
@@ -2530,6 +2531,24 @@ mod tests {
             let e = t.set_inst_dp_region(InstId::new(99), Some(r)).unwrap_err();
             assert_eq!(code(e), DB0002);
             t.set_inst_dp_region(InstId::new(1), None).unwrap();
+        }
+
+        #[test]
+        fn same_value_tag_logs_nothing() {
+            let mut db = Db::new();
+            let [u0, ..] = three(&mut db);
+            let mut t = db.begin();
+            let r = t.add_dp_region("r");
+            t.set_inst_dp_region(u0, Some(r)).unwrap();
+            let n = t.ops.len();
+            t.set_inst_dp_region(u0, Some(r)).unwrap();
+            t.set_inst_dp_region(InstId::new(1), None).unwrap();
+            assert_eq!(t.ops.len(), n);
+            let _ = t.commit("tag");
+            let mut t = db.begin();
+            t.set_inst_dp_region(u0, Some(r)).unwrap();
+            assert!(t.ops.is_empty());
+            assert_eq!(db.history().len(), 2);
         }
 
         #[test]

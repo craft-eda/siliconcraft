@@ -1632,7 +1632,7 @@ fn check_physical_refs(d: &Design) -> Result<(), CheckpointError> {
                 return Err(bad("insts.dp_region", "is out of range"));
             }
             if !d.dp_regions.is_alive(r) {
-                return Err(bad("insts.dp_region", "names a dissolved region"));
+                return Err(bad("insts.dp_region", "names a dead region"));
             }
         }
     }

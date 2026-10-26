@@ -1629,7 +1629,7 @@ mod tests {
             ),
             (
                 "insts.dp_region",
-                "names a dissolved region",
+                "names a dead region",
                 mutated(
                     mutated(base(), "insts.dp_region", word_at(0, 0)),
                     "dp_regions.alive",
