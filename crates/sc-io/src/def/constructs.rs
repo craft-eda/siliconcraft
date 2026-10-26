@@ -1,0 +1,416 @@
+//! The DEF construct table: what the reader uses, drops and rejects.
+//!
+//! The table covers DEF 5.8 (the Si2 LEF/DEF Language Reference 5.8, chapter "DEF Syntax"), the
+//! 6.0 additions and removals (the 6.0 Language Reference and its What's New) and the sections
+//! that only the Si2 5.8 parser grammar reads. A file at DEF 5.7 is read with the 5.8 rules. A
+//! context is the enclosing statement or section; a context such as `PINS PORT` names the
+//! clauses of a statement. Rows for sections the reader skips as a whole (`VIAS`, `SPECIALNETS`,
+//! ...) document what is inside them.
+//!
+//! The inventory in `data/def-inventory.tsv` lists the constructs of the references with their
+//! version and page; `tests/keywords.rs` checks it against this table both ways.
+//!
+//! [`introduced`] gives, for the constructs that one version adds or removes, the versions
+//! between which a file may use them. The reader warns (`DEF0008`) about a construct outside
+//! that range, and still reads or skips it as the table says.
+
+use crate::coverage::{Construct, Support, construct_table};
+
+/// A published DEF version the reader checks constructs against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Version {
+    /// DEF 5.7, also used for the older versions the 5.8 rules cover.
+    V5_7,
+    /// DEF 5.8.
+    V5_8,
+    /// DEF 6.0.
+    V6_0,
+}
+
+impl Version {
+    /// The version as written in a `VERSION` statement.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Version::V5_7 => "5.7",
+            Version::V5_8 => "5.8",
+            Version::V6_0 => "6.0",
+        }
+    }
+}
+
+/// Every construct the reader knows, by (context, name). The context `top` is the file level.
+/// The name is the first keyword of the statement or section, or the keyword of the clause. A
+/// name ending in `*` matches any name with that prefix. Anything not listed is unknown
+/// (`DEF0004`).
+pub const CONSTRUCTS: &[Construct] = construct_table! {
+    Supported("top", ""; "VERSION", "DIVIDERCHAR", "BUSBITCHARS", "DESIGN", "UNITS", "DIEAREA",
+        "ROW", "TRACKS", "COMPONENTS", "PINS", "NETS", "BLOCKAGES", "REGIONS", "GROUPS");
+    Ignored("top", "the technology name is not used"; "TECHNOLOGY");
+    Ignored("top", "history text is lost"; "HISTORY");
+    Ignored("top", "custom properties are lost"; "PROPERTYDEFINITIONS");
+    Ignored("top", "the global routing grid is lost"; "GCELLGRID");
+    Ignored("top", "via definitions are lost"; "VIAS");
+    Ignored("top", "styles are lost"; "STYLES");
+    Ignored("top", "non-default routing rules are lost"; "NONDEFAULTRULES");
+    Ignored("top", "component mask shifts are lost"; "COMPONENTMASKSHIFT");
+    Ignored("top", "pin properties are lost"; "PINPROPERTIES");
+    Ignored("top", "slots are lost"; "SLOTS");
+    Ignored("top", "fill shapes are lost"; "FILLS");
+    Ignored("top", "special nets are lost; routes are not read from DEF"; "SPECIALNETS");
+    Ignored("top", "scan chains are lost"; "SCANCHAINS");
+    Ignored("top", "vendor extensions are lost"; "BEGINEXT");
+    Ignored("top", "names are always case sensitive"; "NAMESCASESENSITIVE");
+    Ignored("top", "array floorplan is lost"; "ARRAY", "FLOORPLAN", "CANPLACE", "DEFAULTCAP");
+    Error("top", "sites that cannot be occupied are not supported"; "CANNOTOCCUPY");
+    Ignored("top", "obsolete section is lost"; "ASSERTIONS", "CONSTRAINTS", "IOTIMINGS",
+        "FLOORPLANCONSTRAINTS", "TIMINGDISABLES", "PARTITIONS");
+    Error("top", "aliases are not supported"; "&ALIAS");
+    Supported("UNITS", ""; "DISTANCE", "MICRONS");
+    Supported("ROW", ""; "DO", "BY", "STEP");
+    Ignored("ROW", "row properties are lost"; "PROPERTY");
+    Supported("TRACKS", ""; "X", "Y", "DO", "STEP", "LAYER");
+    Ignored("TRACKS", "track mask assignments are lost"; "MASK", "SAMEMASK");
+    Ignored("TRACKS", "track data is lost"; "PROPERTY", "WIDTH", "NDR");
+    Ignored("GCELLGRID", "the global routing grid is lost"; "X", "Y", "DO", "STEP");
+    Supported("COMPONENTS", ""; "PLACED", "FIXED", "UNPLACED", "COVER");
+    Ignored("COMPONENTS", "component data is lost"; "EEQMASTER", "SOURCE", "WEIGHT", "PHYSICAL",
+        "PINPROPERTY", "PROPERTY");
+    Ignored("COMPONENTS", "component mask shift is lost"; "MASKSHIFT");
+    Ignored("COMPONENTS", "the routing halo is lost"; "ROUTEHALO");
+    Error("COMPONENTS", "component halos are not supported"; "HALO");
+    Error("COMPONENTS", "use GROUPS to assign components to a region"; "REGION");
+    Error("COMPONENTS", "soft fixed placement is not supported"; "SOFTFIXED");
+    Supported("PINS", ""; "NET", "SPECIAL", "DIRECTION", "USE", "PORT");
+    Ignored("PINS", "pin data is lost"; "NETEXPR", "SUPPLYSENSITIVITY", "GROUNDSENSITIVITY",
+        "PROPERTY");
+    Ignored("PINS", "antenna data is lost"; "ANTENNAPINPARTIALMETALAREA",
+        "ANTENNAPINPARTIALMETALSIDEAREA", "ANTENNAPINPARTIALCUTAREA", "ANTENNAPINDIFFAREA",
+        "ANTENNAMODEL", "ANTENNAPINGATEAREA", "ANTENNAPINMAXAREACAR", "ANTENNAPINMAXSIDEAREACAR",
+        "ANTENNAPINMAXCUTCAR");
+    Supported("PINS PORT", ""; "LAYER", "PLACED", "FIXED", "COVER");
+    Error("PINS PORT", "a pin with more than one port is not supported"; "PORT");
+    Error("PINS PORT", "polygon pin shapes are not supported"; "POLYGON");
+    Error("PINS PORT", "via pin shapes are not supported"; "VIA");
+    Ignored("PINS PORT", "pin shape data is lost"; "MASK", "SPACING", "DESIGNRULEWIDTH",
+        "PROPERTY");
+    Ignored("PINPROPERTIES", "pin properties are lost"; "PIN", "PROPERTY");
+    Supported("NETS", ""; "PIN", "USE");
+    Ignored("NETS", "net data is lost"; "SHIELDNET", "VPIN", "SUBNET", "XTALK", "NONDEFAULTRULE",
+        "SOURCE", "FIXEDBUMP", "FREQUENCY", "ORIGINAL", "PATTERN", "ESTCAP", "WEIGHT", "PROPERTY",
+        "SYNTHESIZED");
+    Ignored("NETS", "routes are not read from DEF"; "COVER", "FIXED", "ROUTED");
+    Error("NETS", "must-join nets are not supported"; "MUSTJOIN");
+    Error("NETS", "a wildcard connection is not supported"; "(* pin)");
+    Ignored("NETS PATTERN", "the net routing pattern is lost"; "BALANCED", "STEINER", "TRUNK",
+        "WIREDLOGIC");
+    Ignored("NETS wiring", "routes are not read from DEF"; "NEW", "NOSHIELD", "TAPER", "TAPERRULE",
+        "STYLE", "MASK", "RECT", "VIRTUAL", "WIDTH", "SHIELD", "PROPERTY");
+    Ignored("SPECIALNETS", "special nets are lost; routes are not read from DEF"; "VOLTAGE",
+        "SOURCE", "FIXEDBUMP", "ORIGINAL", "USE", "PATTERN", "ESTCAP", "WEIGHT", "PROPERTY",
+        "SYNTHESIZED", "COVER", "FIXED", "ROUTED", "SHIELD");
+    Ignored("SPECIALNETS wiring", "routes are not read from DEF"; "NEW", "SHAPE", "MASK", "POLYGON",
+        "RECT", "VIA", "STYLE", "DO", "BY", "STEP", "PROPERTY");
+    Ignored("SPECIALNETS SHAPE", "routes are not read from DEF"; "RING", "PADRING", "BLOCKRING",
+        "STRIPE", "FOLLOWPIN", "IOWIRE", "COREWIRE", "BLOCKWIRE", "BLOCKAGEWIRE", "FILLWIRE",
+        "FILLWIREOPC", "DRCFILL");
+    Supported("BLOCKAGES", ""; "LAYER", "PLACEMENT", "SOFT", "PARTIAL", "RECT");
+    Error("BLOCKAGES", "polygon blockages are not supported"; "POLYGON");
+    Error("BLOCKAGES", "a blockage that moves with a component is not supported"; "COMPONENT");
+    Error("BLOCKAGES", "a blockage for power and ground nets only is not supported"; "ONLYPGNET");
+    Error("BLOCKAGES", "a placement blockage for blocks only is not supported"; "ONLYBLOCKS");
+    Error("BLOCKAGES", "a partial blockage without flops is not supported"; "NOFLOPS");
+    Ignored("BLOCKAGES", "blockage data is lost"; "FILLS", "SLOTS", "PUSHDOWN", "EXCEPTPGNET",
+        "SPACING", "DESIGNRULEWIDTH", "MASK", "NAME", "PROPERTY");
+    Supported("REGIONS", ""; "TYPE");
+    Ignored("REGIONS", "region properties are lost"; "PROPERTY");
+    Supported("REGIONS TYPE", ""; "FENCE", "GUIDE");
+    Supported("GROUPS", ""; "REGION", "COMPONENTS");
+    Ignored("GROUPS", "group data is lost"; "SOFT", "PROPERTY", "POWERDOMAIN");
+    Error("GROUPS", "hierarchical groups are not supported"; "GROUPS", "HINSTS");
+    Ignored("GROUPS SOFT", "soft group limits are lost"; "MAXHALFPERIMETER", "MAXX", "MAXY");
+    Ignored("VIAS", "via definitions are lost"; "PROPERTY", "VIARULE", "CUTSIZE", "LAYERS",
+        "CUTSPACING", "ENCLOSURE", "ROWCOL", "ORIGIN", "OFFSET", "PATTERN", "PATTERNNAME", "RECT",
+        "POLYGON", "MASK");
+    Ignored("STYLES", "styles are lost"; "STYLE");
+    Ignored("NONDEFAULTRULES", "non-default routing rules are lost"; "HARDSPACING", "LAYER", "VIA",
+        "VIARULE", "MINCUTS", "PROPERTY");
+    Ignored("NONDEFAULTRULES LAYER", "non-default routing rules are lost"; "WIDTH", "DIAGWIDTH",
+        "SPACING", "WIREEXT");
+    Ignored("SLOTS", "slots are lost"; "LAYER", "RECT", "POLYGON");
+    Ignored("FILLS", "fill shapes are lost"; "LAYER", "VIA", "MASK", "OPC", "RECT", "POLYGON",
+        "PROPERTY");
+    Ignored("SCANCHAINS", "scan chains are lost"; "PARTITION", "MAXBITS", "COMMONSCANPINS", "START",
+        "FLOATING", "ORDERED", "STOP", "IN", "OUT", "BITS", "PIN", "PROPERTY", "NAME");
+    Ignored("PROPERTYDEFINITIONS", "custom properties are lost"; "DESIGN", "COMPONENT",
+        "COMPONENTPIN", "GROUP", "NET", "SPECIALNET", "REGION", "ROW", "NONDEFAULTRULE", "BLOCKAGE",
+        "PIN", "PINSHAPE", "ROUTE", "SCANCHAIN", "SPECIALROUTE", "VIA", "TRACK", "INTEGER", "REAL",
+        "STRING", "NAMEMAPSTRING", "RANGE");
+    Ignored("BEGINEXT", "vendor extension lost"; "ENDEXT");
+    Ignored("CONSTRAINTS", "obsolete constraint is lost"; "NET", "PATH", "SUM", "DIFF",
+        "WIREDLOGIC", "MAXDIST", "RISEMIN", "RISEMAX", "FALLMIN", "FALLMAX");
+    Ignored("IOTIMINGS", "obsolete timing data is lost"; "RISE", "FALL", "VARIABLE", "SLEWRATE",
+        "CAPACITANCE", "DRIVECELL", "FROMPIN", "TOPIN", "PARALLEL");
+    Ignored("FLOORPLANCONSTRAINTS", "obsolete floorplan constraint is lost"; "HORIZONTAL",
+        "VERTICAL", "ALIGN", "MAX", "MIN", "EQUAL", "BOTTOMLEFT", "TOPRIGHT", "ROWS", "COMPONENTS");
+    Ignored("TIMINGDISABLES", "obsolete timing data is lost"; "FROMPIN", "TOPIN", "THRUPIN",
+        "MACRO", "REENTRANTPATHS");
+    Ignored("PARTITIONS", "obsolete partition data is lost"; "TURNOFF", "SETUPRISE", "SETUPFALL",
+        "HOLDRISE", "HOLDFALL", "FROMCLOCKPIN", "FROMCOMPPIN", "FROMIOPIN", "TOCLOCKPIN",
+        "TOCOMPPIN", "TOIOPIN", "RISE", "FALL", "RISEMIN", "RISEMAX", "FALLMIN", "FALLMAX", "MIN",
+        "MAX", "PINS");
+    Ignored("COMPONENTS", "obsolete component data is lost"; "FOREIGN", "GENERATE");
+    Ignored("DEFAULTCAP", "obsolete pin capacitance is lost"; "MINPINS", "WIRECAP");
+    Error("COMPONENTS HALO", "component halos are not supported"; "SOFT");
+    Supported("NETS USE", ""; "ANALOG", "CLOCK", "GROUND", "POWER", "RESET", "SCAN", "SIGNAL",
+        "TIEOFF");
+    Supported("PINS USE", ""; "ANALOG", "CLOCK", "GROUND", "POWER", "RESET", "SCAN", "SIGNAL",
+        "TIEOFF");
+    Supported("PINS DIRECTION", ""; "INPUT", "OUTPUT", "INOUT", "FEEDTHRU");
+    Supported("ORIENT", ""; "N", "S", "E", "W", "FN", "FS", "FE", "FW");
+    Ignored("COMPONENTS SOURCE", "the component source is lost"; "NETLIST", "DIST", "USER",
+        "TIMING");
+    Ignored("NETS SOURCE", "the net source is lost"; "DIST", "NETLIST", "TEST", "TIMING", "USER");
+    Ignored("NAMESCASESENSITIVE", "names are always case sensitive"; "ON", "OFF");
+    Ignored("PINS ANTENNAMODEL", "antenna data is lost"; "OXIDE1", "OXIDE2", "OXIDE3", "OXIDE4",
+        "OXIDE5", "OXIDE6", "OXIDE7", "OXIDE8", "OXIDE9", "OXIDE10", "OXIDE11", "OXIDE12",
+        "OXIDE13", "OXIDE14", "OXIDE15", "OXIDE16", "OXIDE17", "OXIDE18", "OXIDE19", "OXIDE20",
+        "OXIDE21", "OXIDE22", "OXIDE23", "OXIDE24", "OXIDE25", "OXIDE26", "OXIDE27", "OXIDE28",
+        "OXIDE29", "OXIDE30", "OXIDE31", "OXIDE32");
+};
+
+/// Constructs that a version adds or removes: (context, name, first version, version that
+/// removes it). A construct that is not listed exists in every checked version. The first
+/// version `V5_7` means "in 5.7 already", as the 5.8 What's New lists only what 5.8 adds.
+const INTRODUCED: &[(&str, &str, Version, Option<Version>)] = &[
+    ("top", "COMPONENTMASKSHIFT", Version::V5_8, None),
+    ("COMPONENTS", "MASKSHIFT", Version::V5_8, None),
+    ("BLOCKAGES", "MASK", Version::V5_8, None),
+    ("FILLS", "MASK", Version::V5_8, None),
+    ("TRACKS", "MASK", Version::V5_8, None),
+    ("TRACKS", "SAMEMASK", Version::V5_8, None),
+    ("PINS PORT", "MASK", Version::V5_8, None),
+    ("VIAS", "MASK", Version::V5_8, None),
+    ("NETS wiring", "MASK", Version::V5_8, None),
+    ("NETS wiring", "RECT", Version::V5_8, None),
+    ("NETS wiring", "VIRTUAL", Version::V5_8, None),
+    ("SPECIALNETS wiring", "MASK", Version::V5_8, None),
+    ("SPECIALNETS wiring", "VIA", Version::V5_8, None),
+    ("BLOCKAGES", "ONLYPGNET", Version::V6_0, None),
+    ("BLOCKAGES", "NAME", Version::V6_0, None),
+    ("BLOCKAGES", "PROPERTY", Version::V6_0, None),
+    ("BLOCKAGES", "ONLYBLOCKS", Version::V6_0, None),
+    ("BLOCKAGES", "NOFLOPS", Version::V6_0, None),
+    ("COMPONENTS", "SOFTFIXED", Version::V6_0, None),
+    ("COMPONENTS", "PHYSICAL", Version::V6_0, None),
+    ("COMPONENTS", "PINPROPERTY", Version::V6_0, None),
+    ("PINS", "PROPERTY", Version::V6_0, None),
+    ("PINS PORT", "PROPERTY", Version::V6_0, None),
+    ("NETS wiring", "SHIELD", Version::V6_0, None),
+    ("NETS wiring", "PROPERTY", Version::V6_0, None),
+    ("NETS wiring", "WIDTH", Version::V6_0, None),
+    ("SPECIALNETS wiring", "PROPERTY", Version::V6_0, None),
+    ("FILLS", "PROPERTY", Version::V6_0, None),
+    ("SCANCHAINS", "PROPERTY", Version::V6_0, None),
+    ("SCANCHAINS", "NAME", Version::V6_0, None),
+    ("VIAS", "PROPERTY", Version::V6_0, None),
+    ("TRACKS", "PROPERTY", Version::V6_0, None),
+    ("GROUPS", "POWERDOMAIN", Version::V6_0, None),
+    ("GROUPS", "GROUPS", Version::V6_0, None),
+    ("GROUPS", "HINSTS", Version::V6_0, None),
+    ("GROUPS", "COMPONENTS", Version::V6_0, None),
+    ("PROPERTYDEFINITIONS", "BLOCKAGE", Version::V6_0, None),
+    ("PROPERTYDEFINITIONS", "PIN", Version::V6_0, None),
+    ("PROPERTYDEFINITIONS", "PINSHAPE", Version::V6_0, None),
+    ("PROPERTYDEFINITIONS", "ROUTE", Version::V6_0, None),
+    ("PROPERTYDEFINITIONS", "SCANCHAIN", Version::V6_0, None),
+    ("PROPERTYDEFINITIONS", "SPECIALROUTE", Version::V6_0, None),
+    ("PROPERTYDEFINITIONS", "VIA", Version::V6_0, None),
+    ("PROPERTYDEFINITIONS", "TRACK", Version::V6_0, None),
+    ("COMPONENTS", "SOURCE", Version::V5_7, Some(Version::V6_0)),
+    ("COMPONENTS", "WEIGHT", Version::V5_7, Some(Version::V6_0)),
+    ("COMPONENTS", "REGION", Version::V5_7, Some(Version::V6_0)),
+    (
+        "COMPONENTS SOURCE",
+        "NETLIST",
+        Version::V5_7,
+        Some(Version::V6_0),
+    ),
+    (
+        "COMPONENTS SOURCE",
+        "DIST",
+        Version::V5_7,
+        Some(Version::V6_0),
+    ),
+    (
+        "COMPONENTS SOURCE",
+        "USER",
+        Version::V5_7,
+        Some(Version::V6_0),
+    ),
+    (
+        "COMPONENTS SOURCE",
+        "TIMING",
+        Version::V5_7,
+        Some(Version::V6_0),
+    ),
+    ("NETS", "SYNTHESIZED", Version::V5_7, Some(Version::V6_0)),
+    ("NETS", "VPIN", Version::V5_7, Some(Version::V6_0)),
+    ("NETS", "SUBNET", Version::V5_7, Some(Version::V6_0)),
+    ("NETS", "XTALK", Version::V5_7, Some(Version::V6_0)),
+    ("NETS", "ESTCAP", Version::V5_7, Some(Version::V6_0)),
+    ("NETS", "ORIGINAL", Version::V5_7, Some(Version::V6_0)),
+    ("NETS", "SOURCE", Version::V5_7, Some(Version::V6_0)),
+    ("NETS SOURCE", "DIST", Version::V5_7, Some(Version::V6_0)),
+    ("NETS SOURCE", "NETLIST", Version::V5_7, Some(Version::V6_0)),
+    ("NETS SOURCE", "TEST", Version::V5_7, Some(Version::V6_0)),
+    ("NETS SOURCE", "TIMING", Version::V5_7, Some(Version::V6_0)),
+    ("NETS SOURCE", "USER", Version::V5_7, Some(Version::V6_0)),
+    (
+        "NETS PATTERN",
+        "BALANCED",
+        Version::V5_7,
+        Some(Version::V6_0),
+    ),
+    (
+        "NETS PATTERN",
+        "WIREDLOGIC",
+        Version::V5_7,
+        Some(Version::V6_0),
+    ),
+    (
+        "NETS wiring",
+        "NOSHIELD",
+        Version::V5_7,
+        Some(Version::V6_0),
+    ),
+    ("NETS wiring", "TAPER", Version::V5_7, Some(Version::V6_0)),
+    (
+        "NETS wiring",
+        "TAPERRULE",
+        Version::V5_7,
+        Some(Version::V6_0),
+    ),
+    ("NETS wiring", "STYLE", Version::V5_7, Some(Version::V6_0)),
+    ("PINS", "NETEXPR", Version::V5_7, Some(Version::V6_0)),
+    ("PINS PORT", "SPACING", Version::V5_7, Some(Version::V6_0)),
+    (
+        "PINS PORT",
+        "DESIGNRULEWIDTH",
+        Version::V5_7,
+        Some(Version::V6_0),
+    ),
+    ("top", "PINPROPERTIES", Version::V5_7, Some(Version::V6_0)),
+    ("top", "STYLES", Version::V5_7, Some(Version::V6_0)),
+    ("top", "SLOTS", Version::V5_7, Some(Version::V6_0)),
+    ("top", "BEGINEXT", Version::V5_7, Some(Version::V6_0)),
+    ("top", "&ALIAS", Version::V5_7, Some(Version::V6_0)),
+    ("PINPROPERTIES", "PIN", Version::V5_7, Some(Version::V6_0)),
+    (
+        "PINPROPERTIES",
+        "PROPERTY",
+        Version::V5_7,
+        Some(Version::V6_0),
+    ),
+    ("STYLES", "STYLE", Version::V5_7, Some(Version::V6_0)),
+    ("SLOTS", "LAYER", Version::V5_7, Some(Version::V6_0)),
+    ("SLOTS", "RECT", Version::V5_7, Some(Version::V6_0)),
+    ("SLOTS", "POLYGON", Version::V5_7, Some(Version::V6_0)),
+    ("BEGINEXT", "ENDEXT", Version::V5_7, Some(Version::V6_0)),
+    (
+        "SPECIALNETS",
+        "SYNTHESIZED",
+        Version::V5_7,
+        Some(Version::V6_0),
+    ),
+    ("SPECIALNETS", "SOURCE", Version::V5_7, Some(Version::V6_0)),
+    (
+        "SPECIALNETS",
+        "ORIGINAL",
+        Version::V5_7,
+        Some(Version::V6_0),
+    ),
+    ("SPECIALNETS", "ESTCAP", Version::V5_7, Some(Version::V6_0)),
+    (
+        "SPECIALNETS wiring",
+        "STYLE",
+        Version::V5_7,
+        Some(Version::V6_0),
+    ),
+    (
+        "SPECIALNETS SHAPE",
+        "BLOCKAGEWIRE",
+        Version::V5_7,
+        Some(Version::V6_0),
+    ),
+    ("BLOCKAGES", "SLOTS", Version::V5_7, Some(Version::V6_0)),
+    (
+        "BLOCKAGES",
+        "DESIGNRULEWIDTH",
+        Version::V5_7,
+        Some(Version::V6_0),
+    ),
+];
+
+/// The first version that defines the construct and the version that removes it, if the
+/// construct changed between 5.7 and 6.0. Returns `None` for a construct that every version
+/// defines and for a construct that is not in the table.
+#[must_use]
+pub fn introduced(context: &str, name: &str) -> Option<(Version, Option<Version>)> {
+    INTRODUCED
+        .iter()
+        .find(|(c, n, _, _)| *c == context && *n == name)
+        .map(|(_, _, first, removed)| (*first, *removed))
+}
+
+/// Finds the row for `name` inside `context`.
+#[must_use]
+pub fn find(context: &str, name: &str) -> Option<&'static Construct> {
+    crate::coverage::lookup(CONSTRUCTS, context, name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn introduced_has_known_entries() {
+        assert_eq!(
+            introduced("COMPONENTS", "MASKSHIFT"),
+            Some((Version::V5_8, None))
+        );
+        assert_eq!(
+            introduced("COMPONENTS", "SOFTFIXED"),
+            Some((Version::V6_0, None))
+        );
+        assert_eq!(
+            introduced("top", "STYLES"),
+            Some((Version::V5_7, Some(Version::V6_0)))
+        );
+        assert_eq!(introduced("top", "VERSION"), None);
+        for (context, name, first, removed) in INTRODUCED {
+            assert!(
+                CONSTRUCTS
+                    .iter()
+                    .any(|c| c.context == *context && c.name == *name),
+                "{context}: {name} has no row"
+            );
+            if let Some(removed) = removed {
+                assert!(first < removed, "{context}: {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn rows_are_unique() {
+        let mut seen = std::collections::HashSet::new();
+        for c in CONSTRUCTS {
+            assert!(
+                seen.insert((c.context, c.name)),
+                "{}: {}",
+                c.context,
+                c.name
+            );
+        }
+    }
+}

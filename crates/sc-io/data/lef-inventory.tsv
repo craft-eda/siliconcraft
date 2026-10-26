@@ -2,7 +2,7 @@
 # name: the first keyword of the statement, block or clause; a name ending in * is a prefix.
 # context: the enclosing block in the names of the construct table (sc_io::lef::CONSTRUCTS); `top` is the file level.
 # version: the document that lists it (5.7, 5.8 or 6.0), or `extra` for a row the table keeps on purpose.
-# reference: document, printed page and section. 5.7, 5.8 and 6.0 are the LEF/DEF Language Reference 5.7 (Cadence, November 2009), 5.8 (Si2, March 2020) and 6.0 (Si2, April 2023). Removals of 6.0 cite the 6.0 What's New document, where the Language Reference has no text. A parser only entry cites the Si2 5.8 parser grammar (lef.y, Apache-2.0) by rule name, because the Language References do not describe it.
+# reference: document, printed page and section. 5.7, 5.8 and 6.0 are the LEF/DEF Language Reference 5.7 (November 2009), 5.8 (Si2, March 2020) and 6.0 (Si2, April 2023). Removals of 6.0 cite the 6.0 What's New document, where the Language Reference has no text. A parser only entry cites the Si2 5.8 parser grammar (lef.y, Apache-2.0) by rule name, because the Language References do not describe it.
 # note: `parser only` = in the Si2 5.8 parser grammar but not in the 5.7, 5.8 or 6.0 reference text. A note that starts with `context` is counted as a context not shown in the reference: `context not in reference` = the reference does not show the construct in that context. `renamed from`, `new in` and `removed in` give the change of 6.0.
 # END terminators and value keywords (such as NWELL or INPUT) are not listed.
 name	context	version	reference	note

@@ -59,6 +59,16 @@ pub const FORMATS: &[Format] = &[
         versions: sc_io::bookshelf::VERSIONS,
         writes: sc_io::bookshelf::WRITTEN,
     },
+    Format {
+        name: "DEF",
+        table: sc_io::def::CONSTRUCTS,
+        inventory: sc_io::def::INVENTORY,
+        page: "def.md",
+        title: "DEF coverage",
+        source: "sc_io::def::CONSTRUCTS",
+        versions: sc_io::def::VERSIONS,
+        writes: &[],
+    },
 ];
 
 /// A reader with a construct table but no inventory of a published reference. Its coverage page

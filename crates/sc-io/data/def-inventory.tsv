@@ -1,0 +1,422 @@
+# DEF inventory: the constructs of the published DEF references, one per line, tab separated.
+# name: the keyword of the statement, section or clause; a name ending in * is a prefix. `(* pin)` is the wildcard component of a net connection.
+# context: the enclosing statement or section in the names of the construct table (sc_io::def::CONSTRUCTS); `top` is the file level. A context such as `PINS PORT` names the clauses of a statement.
+# version: the first document that lists it (5.8 or 6.0), or `extra` for a row the table keeps on purpose. A construct that the 5.8 What's New does not list as new is also in 5.7. No entry cites the 5.7 reference itself because its DEF pages are not available to the project; the reader accepts `VERSION 5.7` and checks it against the 5.8 rules. 5.7, 5.8 and 6.0 are the LEF/DEF Language Reference 5.7 (November 2009), 5.8 (Si2, March 2020) and 6.0 (Si2, April 2023).
+# reference: document, printed page and section. Changes of 5.8 and of 6.0 that the Language Reference does not mark cite the What's New documents of 5.8 and 6.0. A parser only entry cites the Si2 5.8 parser grammar (def.y, Apache-2.0) by rule name, because the Language References do not describe it.
+# note: `parser only` = in the Si2 5.8 parser grammar but not in the 5.8 or 6.0 reference text. `new in 5.8` and `new in 6.0` name the version that adds the construct; `removed in 6.0` marks a construct that 6.0 removes (6.0 What's New, DEF Syntax Changes, Obsolete DEF Syntax). The construct table uses these notes to warn about a construct that the declared VERSION does not define.
+# END terminators and the reserved token SITE (no grammar rule) are not listed. Every other keyword of the Si2 5.8 keyword table (defrSettings.cpp) is an entry in at least one context.
+name	context	version	reference	note
+VERSION	top	5.8	LEF/DEF 5.8 p646, Version	
+DIVIDERCHAR	top	5.8	LEF/DEF 5.8 p553, Divider Character	
+BUSBITCHARS	top	5.8	LEF/DEF 5.8 p544, Bus Bit Characters	
+DESIGN	top	5.8	LEF/DEF 5.8 p552, Design	
+UNITS	top	5.8	LEF/DEF 5.8 p644, Units	
+DIEAREA	top	5.8	LEF/DEF 5.8 p552, Die Area	
+ROW	top	5.8	LEF/DEF 5.8 p604, Rows	
+TRACKS	top	5.8	LEF/DEF 5.8 p641, Tracks	
+COMPONENTS	top	5.8	LEF/DEF 5.8 p545, Components	
+PINS	top	5.8	LEF/DEF 5.8 p585, Pins	
+NETS	top	5.8	LEF/DEF 5.8 p561, Nets	
+BLOCKAGES	top	5.8	LEF/DEF 5.8 p541, Blockages	
+REGIONS	top	5.8	LEF/DEF 5.8 p603, Regions	
+GROUPS	top	5.8	LEF/DEF 5.8 p560, Groups	
+TECHNOLOGY	top	5.8	LEF/DEF 5.8 p641, Technology	
+HISTORY	top	5.8	LEF/DEF 5.8 p561, History	
+PROPERTYDEFINITIONS	top	5.8	LEF/DEF 5.8 p602, Property Definitions	
+GCELLGRID	top	5.8	LEF/DEF 5.8 p558, GCell Grid	
+VIAS	top	5.8	LEF/DEF 5.8 p646, Vias	
+STYLES	top	5.8	LEF/DEF 5.8 p628, Styles	removed in 6.0
+NONDEFAULTRULES	top	5.8	LEF/DEF 5.8 p582, Nondefault Rules	
+COMPONENTMASKSHIFT	top	5.8	LEF/DEF 5.8 p545, Component Mask Shift	new in 5.8
+PINPROPERTIES	top	5.8	LEF/DEF 5.8 p601, Pin Properties	removed in 6.0
+SLOTS	top	5.8	LEF/DEF 5.8 p611, Slots	removed in 6.0
+FILLS	top	5.8	LEF/DEF 5.8 p554, Fills	
+SPECIALNETS	top	5.8	LEF/DEF 5.8 p613, Special Nets	
+SCANCHAINS	top	5.8	LEF/DEF 5.8 p606, Scan Chains	
+BEGINEXT	top	5.8	LEF/DEF 5.8 p553, Extensions	removed in 6.0
+NAMESCASESENSITIVE	top	5.8	Si2 def.y 5.8, rule case_sens_stmt	parser only
+ARRAY	top	5.8	Si2 def.y 5.8, rule array_name	parser only
+FLOORPLAN	top	5.8	Si2 def.y 5.8, rule floorplan_name	parser only
+CANPLACE	top	5.8	Si2 def.y 5.8, rule canplace	parser only
+DEFAULTCAP	top	5.8	Si2 def.y 5.8, rule end_def_cap, pin_cap, start_def_cap	parser only
+CANNOTOCCUPY	top	5.8	Si2 def.y 5.8, rule cannotoccupy	parser only
+ASSERTIONS	top	5.8	Si2 def.y 5.8, rule assertions_end, assertions_start	parser only
+CONSTRAINTS	top	5.8	Si2 def.y 5.8, rule constraints_end, constraints_start	parser only
+IOTIMINGS	top	5.8	Si2 def.y 5.8, rule iotiming_end, iotiming_start	parser only
+FLOORPLANCONSTRAINTS	top	5.8	Si2 def.y 5.8, rule floorplan_contraints_section, fp_start	parser only
+TIMINGDISABLES	top	5.8	Si2 def.y 5.8, rule timingdisables_end, timingdisables_start	parser only
+PARTITIONS	top	5.8	Si2 def.y 5.8, rule partitions_end, partitions_start	parser only
+&ALIAS	top	5.8	LEF/DEF 5.8 p523, ALIAS Statements	removed in 6.0
+DISTANCE	UNITS	5.8	LEF/DEF 5.8 p644, Units	
+MICRONS	UNITS	5.8	LEF/DEF 5.8 p644, Units	
+DO	ROW	5.8	LEF/DEF 5.8 p604, Rows	
+BY	ROW	5.8	LEF/DEF 5.8 p604, Rows	
+STEP	ROW	5.8	LEF/DEF 5.8 p604, Rows	
+PROPERTY	ROW	5.8	LEF/DEF 5.8 p604, Rows	
+X	TRACKS	5.8	LEF/DEF 5.8 p641, Tracks	
+Y	TRACKS	5.8	LEF/DEF 5.8 p641, Tracks	
+DO	TRACKS	5.8	LEF/DEF 5.8 p641, Tracks	
+STEP	TRACKS	5.8	LEF/DEF 5.8 p641, Tracks	
+LAYER	TRACKS	5.8	LEF/DEF 5.8 p641, Tracks	
+MASK	TRACKS	5.8	LEF/DEF 5.8 p641, Tracks	new in 5.8
+SAMEMASK	TRACKS	5.8	LEF/DEF 5.8 p641, Tracks	new in 5.8
+PROPERTY	TRACKS	6.0	LEF/DEF 6.0 p630, Tracks	new in 6.0
+WIDTH	TRACKS	5.8	LEF/DEF 5.8 p643, Tracks	
+NDR	TRACKS	5.8	LEF/DEF 5.8 p643, Tracks	
+X	GCELLGRID	5.8	LEF/DEF 5.8 p558, GCell Grid	
+Y	GCELLGRID	5.8	LEF/DEF 5.8 p558, GCell Grid	
+DO	GCELLGRID	5.8	LEF/DEF 5.8 p558, GCell Grid	
+STEP	GCELLGRID	5.8	LEF/DEF 5.8 p558, GCell Grid	
+PLACED	COMPONENTS	5.8	LEF/DEF 5.8 p545, Components	
+FIXED	COMPONENTS	5.8	LEF/DEF 5.8 p545, Components	
+UNPLACED	COMPONENTS	5.8	LEF/DEF 5.8 p545, Components	
+COVER	COMPONENTS	5.8	LEF/DEF 5.8 p545, Components	
+EEQMASTER	COMPONENTS	5.8	LEF/DEF 5.8 p545, Components	
+SOURCE	COMPONENTS	5.8	LEF/DEF 5.8 p545, Components	removed in 6.0
+WEIGHT	COMPONENTS	5.8	LEF/DEF 5.8 p546, Components	removed in 6.0
+PHYSICAL	COMPONENTS	6.0	LEF/DEF 6.0 p552, Components	new in 6.0
+PINPROPERTY	COMPONENTS	6.0	LEF/DEF 6.0 p552, Components	new in 6.0
+PROPERTY	COMPONENTS	5.8	LEF/DEF 5.8 p546, Components	
+MASKSHIFT	COMPONENTS	5.8	LEF/DEF 5.8 p545, Components	new in 5.8
+ROUTEHALO	COMPONENTS	5.8	LEF/DEF 5.8 p546, Components	
+HALO	COMPONENTS	5.8	LEF/DEF 5.8 p545, Components	
+REGION	COMPONENTS	5.8	LEF/DEF 5.8 p546, Components	removed in 6.0
+SOFTFIXED	COMPONENTS	6.0	LEF/DEF 6.0 p552, Components	new in 6.0
+NET	PINS	5.8	LEF/DEF 5.8 p585, Pins	
+SPECIAL	PINS	5.8	LEF/DEF 5.8 p585, Pins	
+DIRECTION	PINS	5.8	LEF/DEF 5.8 p585, Pins	
+USE	PINS	5.8	LEF/DEF 5.8 p585, Pins	
+PORT	PINS	5.8	LEF/DEF 5.8 p585, Pins	
+NETEXPR	PINS	5.8	LEF/DEF 5.8 p585, Pins	removed in 6.0
+SUPPLYSENSITIVITY	PINS	5.8	LEF/DEF 5.8 p585, Pins	
+GROUNDSENSITIVITY	PINS	5.8	LEF/DEF 5.8 p585, Pins	
+PROPERTY	PINS	6.0	LEF/DEF 6.0 p585, Pins	new in 6.0
+ANTENNAPINPARTIALMETALAREA	PINS	5.8	LEF/DEF 5.8 p585, Pins	
+ANTENNAPINPARTIALMETALSIDEAREA	PINS	5.8	LEF/DEF 5.8 p585, Pins	
+ANTENNAPINPARTIALCUTAREA	PINS	5.8	LEF/DEF 5.8 p585, Pins	
+ANTENNAPINDIFFAREA	PINS	5.8	LEF/DEF 5.8 p585, Pins	
+ANTENNAMODEL	PINS	5.8	LEF/DEF 5.8 p585, Pins	
+ANTENNAPINGATEAREA	PINS	5.8	LEF/DEF 5.8 p585, Pins	
+ANTENNAPINMAXAREACAR	PINS	5.8	LEF/DEF 5.8 p585, Pins	
+ANTENNAPINMAXSIDEAREACAR	PINS	5.8	LEF/DEF 5.8 p585, Pins	
+ANTENNAPINMAXCUTCAR	PINS	5.8	LEF/DEF 5.8 p585, Pins	
+LAYER	PINS PORT	5.8	LEF/DEF 5.8 p585, Pins	
+PLACED	PINS PORT	5.8	LEF/DEF 5.8 p586, Pins	
+FIXED	PINS PORT	5.8	LEF/DEF 5.8 p586, Pins	
+COVER	PINS PORT	5.8	LEF/DEF 5.8 p586, Pins	
+PORT	PINS PORT	5.8	LEF/DEF 5.8 p585, Pins	
+POLYGON	PINS PORT	5.8	LEF/DEF 5.8 p585, Pins	
+VIA	PINS PORT	5.8	LEF/DEF 5.8 p586, Pins	
+MASK	PINS PORT	5.8	LEF/DEF 5.8 p585, Pins	new in 5.8
+SPACING	PINS PORT	5.8	LEF/DEF 5.8 p585, Pins	removed in 6.0
+DESIGNRULEWIDTH	PINS PORT	5.8	LEF/DEF 5.8 p585, Pins	removed in 6.0
+PROPERTY	PINS PORT	6.0	LEF/DEF 6.0 p585, Pins	new in 6.0
+PIN	PINPROPERTIES	5.8	LEF/DEF 5.8 p601, Pin Properties	removed in 6.0
+PROPERTY	PINPROPERTIES	5.8	LEF/DEF 5.8 p601, Pin Properties	removed in 6.0
+PIN	NETS	5.8	LEF/DEF 5.8 p561, Nets	
+USE	NETS	5.8	LEF/DEF 5.8 p561, Nets	
+SHIELDNET	NETS	5.8	LEF/DEF 5.8 p561, Nets	
+VPIN	NETS	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
+SUBNET	NETS	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
+XTALK	NETS	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
+NONDEFAULTRULE	NETS	5.8	LEF/DEF 5.8 p561, Nets	
+SOURCE	NETS	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
+FIXEDBUMP	NETS	5.8	LEF/DEF 5.8 p561, Nets	
+FREQUENCY	NETS	5.8	LEF/DEF 5.8 p561, Nets	
+ORIGINAL	NETS	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
+PATTERN	NETS	5.8	LEF/DEF 5.8 p561, Nets	
+ESTCAP	NETS	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
+WEIGHT	NETS	5.8	LEF/DEF 5.8 p561, Nets	
+PROPERTY	NETS	5.8	LEF/DEF 5.8 p561, Nets	
+SYNTHESIZED	NETS	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
+COVER	NETS	5.8	LEF/DEF 5.8 p561, Nets	
+FIXED	NETS	5.8	LEF/DEF 5.8 p561, Nets	
+ROUTED	NETS	5.8	LEF/DEF 5.8 p567, Nets	
+MUSTJOIN	NETS	5.8	LEF/DEF 5.8 p561, Nets	
+(* pin)	NETS	5.8	LEF/DEF 5.8 p567, Nets	
+BALANCED	NETS PATTERN	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
+STEINER	NETS PATTERN	5.8	LEF/DEF 5.8 p561, Nets	
+TRUNK	NETS PATTERN	5.8	LEF/DEF 5.8 p561, Nets	
+WIREDLOGIC	NETS PATTERN	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
+NEW	NETS wiring	5.8	LEF/DEF 5.8 p568, Regular Wiring Statement	
+NOSHIELD	NETS wiring	5.8	LEF/DEF 5.8 p568, Regular Wiring Statement	removed in 6.0
+TAPER	NETS wiring	5.8	LEF/DEF 5.8 p568, Regular Wiring Statement	removed in 6.0
+TAPERRULE	NETS wiring	5.8	LEF/DEF 5.8 p568, Regular Wiring Statement	removed in 6.0
+STYLE	NETS wiring	5.8	LEF/DEF 5.8 p568, Regular Wiring Statement	removed in 6.0
+MASK	NETS wiring	5.8	LEF/DEF 5.8 p569, Regular Wiring Statement	new in 5.8
+RECT	NETS wiring	5.8	LEF/DEF 5.8 p569, Regular Wiring Statement	new in 5.8
+VIRTUAL	NETS wiring	5.8	LEF/DEF 5.8 p569, Regular Wiring Statement	new in 5.8
+WIDTH	NETS wiring	6.0	LEF/DEF 6.0 p573, Regular Wiring Statement	new in 6.0
+SHIELD	NETS wiring	6.0	LEF/DEF 6.0 p572, Regular Wiring Statement	new in 6.0
+PROPERTY	NETS wiring	6.0	LEF/DEF 6.0 p572, Regular Wiring Statement	new in 6.0
+VOLTAGE	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets	
+SOURCE	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets	removed in 6.0
+FIXEDBUMP	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets	
+ORIGINAL	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets	removed in 6.0
+USE	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets	
+PATTERN	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets	
+ESTCAP	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets	removed in 6.0
+WEIGHT	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets	
+PROPERTY	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets	
+SYNTHESIZED	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets	removed in 6.0
+COVER	SPECIALNETS	5.8	LEF/DEF 5.8 p614, Special Nets	
+FIXED	SPECIALNETS	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
+ROUTED	SPECIALNETS	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
+SHIELD	SPECIALNETS	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
+NEW	SPECIALNETS wiring	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
+SHAPE	SPECIALNETS wiring	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
+MASK	SPECIALNETS wiring	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	new in 5.8
+POLYGON	SPECIALNETS wiring	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
+RECT	SPECIALNETS wiring	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
+VIA	SPECIALNETS wiring	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	new in 5.8
+STYLE	SPECIALNETS wiring	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	removed in 6.0
+DO	SPECIALNETS wiring	5.8	LEF/DEF 5.8 p619, Special Wiring Statement	
+BY	SPECIALNETS wiring	5.8	LEF/DEF 5.8 p619, Special Wiring Statement	
+STEP	SPECIALNETS wiring	5.8	LEF/DEF 5.8 p619, Special Wiring Statement	
+PROPERTY	SPECIALNETS wiring	6.0	LEF/DEF 6.0 p611, Special Wiring Statement	new in 6.0
+RING	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
+PADRING	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
+BLOCKRING	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
+STRIPE	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
+FOLLOWPIN	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
+IOWIRE	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
+COREWIRE	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
+BLOCKWIRE	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
+BLOCKAGEWIRE	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	removed in 6.0
+FILLWIRE	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
+FILLWIREOPC	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
+DRCFILL	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
+LAYER	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	
+PLACEMENT	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	
+SOFT	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	
+PARTIAL	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	
+RECT	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	
+POLYGON	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	
+COMPONENT	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	
+ONLYPGNET	BLOCKAGES	6.0	LEF/DEF 6.0 p544, Blockages	new in 6.0
+ONLYBLOCKS	BLOCKAGES	6.0	LEF/DEF 6.0 p545, Blockages	new in 6.0
+NOFLOPS	BLOCKAGES	6.0	LEF/DEF 6.0 p545, Blockages	new in 6.0
+FILLS	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	
+SLOTS	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	removed in 6.0
+PUSHDOWN	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	
+EXCEPTPGNET	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	
+SPACING	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	
+DESIGNRULEWIDTH	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	removed in 6.0
+MASK	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	new in 5.8
+NAME	BLOCKAGES	6.0	LEF/DEF 6.0 p544, Blockages	new in 6.0
+PROPERTY	BLOCKAGES	6.0	LEF/DEF 6.0 p544, Blockages	new in 6.0
+TYPE	REGIONS	5.8	LEF/DEF 5.8 p603, Regions	
+PROPERTY	REGIONS	5.8	LEF/DEF 5.8 p603, Regions	
+FENCE	REGIONS TYPE	5.8	LEF/DEF 5.8 p603, Regions	
+GUIDE	REGIONS TYPE	5.8	LEF/DEF 5.8 p603, Regions	
+REGION	GROUPS	5.8	LEF/DEF 5.8 p560, Groups	
+COMPONENTS	GROUPS	6.0	LEF/DEF 6.0 p566, Groups	new in 6.0
+SOFT	GROUPS	5.8	Si2 def.y 5.8, rule group_option, halo_soft, placement_comp_rule	parser only
+PROPERTY	GROUPS	5.8	LEF/DEF 5.8 p560, Groups	
+POWERDOMAIN	GROUPS	6.0	LEF/DEF 6.0 p566, Groups	new in 6.0
+GROUPS	GROUPS	6.0	LEF/DEF 6.0 p566, Groups	new in 6.0
+HINSTS	GROUPS	6.0	LEF/DEF 6.0 p566, Groups	new in 6.0
+MAXHALFPERIMETER	GROUPS SOFT	5.8	Si2 def.y 5.8, rule group_soft_option	parser only
+MAXX	GROUPS SOFT	5.8	Si2 def.y 5.8, rule group_soft_option	parser only
+MAXY	GROUPS SOFT	5.8	Si2 def.y 5.8, rule group_soft_option	parser only
+PROPERTY	VIAS	6.0	LEF/DEF 6.0 p635, Vias	new in 6.0
+VIARULE	VIAS	5.8	LEF/DEF 5.8 p646, Vias	
+CUTSIZE	VIAS	5.8	LEF/DEF 5.8 p646, Vias	
+LAYERS	VIAS	5.8	LEF/DEF 5.8 p646, Vias	
+CUTSPACING	VIAS	5.8	LEF/DEF 5.8 p646, Vias	
+ENCLOSURE	VIAS	5.8	LEF/DEF 5.8 p646, Vias	
+ROWCOL	VIAS	5.8	LEF/DEF 5.8 p646, Vias	
+ORIGIN	VIAS	5.8	LEF/DEF 5.8 p646, Vias	
+OFFSET	VIAS	5.8	LEF/DEF 5.8 p646, Vias	
+PATTERN	VIAS	5.8	LEF/DEF 5.8 p646, Vias	
+PATTERNNAME	VIAS	5.8	Si2 def.y 5.8, rule layer_stmt	parser only
+RECT	VIAS	5.8	LEF/DEF 5.8 p646, Vias	
+POLYGON	VIAS	5.8	LEF/DEF 5.8 p646, Vias	
+MASK	VIAS	5.8	LEF/DEF 5.8 p646, Vias	new in 5.8
+STYLE	STYLES	5.8	LEF/DEF 5.8 p628, Styles	removed in 6.0
+HARDSPACING	NONDEFAULTRULES	5.8	LEF/DEF 5.8 p582, Nondefault Rules	
+LAYER	NONDEFAULTRULES	5.8	LEF/DEF 5.8 p582, Nondefault Rules	
+VIA	NONDEFAULTRULES	5.8	LEF/DEF 5.8 p582, Nondefault Rules	
+VIARULE	NONDEFAULTRULES	5.8	LEF/DEF 5.8 p582, Nondefault Rules	
+MINCUTS	NONDEFAULTRULES	5.8	LEF/DEF 5.8 p582, Nondefault Rules	
+PROPERTY	NONDEFAULTRULES	5.8	LEF/DEF 5.8 p582, Nondefault Rules	
+WIDTH	NONDEFAULTRULES LAYER	5.8	LEF/DEF 5.8 p582, Nondefault Rules	
+DIAGWIDTH	NONDEFAULTRULES LAYER	5.8	LEF/DEF 5.8 p582, Nondefault Rules	
+SPACING	NONDEFAULTRULES LAYER	5.8	LEF/DEF 5.8 p582, Nondefault Rules	
+WIREEXT	NONDEFAULTRULES LAYER	5.8	LEF/DEF 5.8 p582, Nondefault Rules	
+LAYER	SLOTS	5.8	LEF/DEF 5.8 p611, Slots	removed in 6.0
+RECT	SLOTS	5.8	LEF/DEF 5.8 p611, Slots	removed in 6.0
+POLYGON	SLOTS	5.8	LEF/DEF 5.8 p611, Slots	removed in 6.0
+LAYER	FILLS	5.8	LEF/DEF 5.8 p554, Fills	
+VIA	FILLS	5.8	LEF/DEF 5.8 p554, Fills	
+MASK	FILLS	5.8	LEF/DEF 5.8 p554, Fills	new in 5.8
+OPC	FILLS	5.8	LEF/DEF 5.8 p554, Fills	
+RECT	FILLS	5.8	LEF/DEF 5.8 p554, Fills	
+POLYGON	FILLS	5.8	LEF/DEF 5.8 p554, Fills	
+PROPERTY	FILLS	6.0	LEF/DEF 6.0 p559, Fills	new in 6.0
+PARTITION	SCANCHAINS	5.8	LEF/DEF 5.8 p606, Scan Chains	
+MAXBITS	SCANCHAINS	5.8	LEF/DEF 5.8 p606, Scan Chains	
+COMMONSCANPINS	SCANCHAINS	5.8	LEF/DEF 5.8 p606, Scan Chains	
+START	SCANCHAINS	5.8	LEF/DEF 5.8 p606, Scan Chains	
+FLOATING	SCANCHAINS	5.8	LEF/DEF 5.8 p606, Scan Chains	
+ORDERED	SCANCHAINS	5.8	LEF/DEF 5.8 p606, Scan Chains	
+STOP	SCANCHAINS	5.8	LEF/DEF 5.8 p606, Scan Chains	
+IN	SCANCHAINS	5.8	LEF/DEF 5.8 p606, Scan Chains	
+OUT	SCANCHAINS	5.8	LEF/DEF 5.8 p606, Scan Chains	
+BITS	SCANCHAINS	5.8	LEF/DEF 5.8 p606, Scan Chains	
+PIN	SCANCHAINS	5.8	LEF/DEF 5.8 p606, Scan Chains	
+PROPERTY	SCANCHAINS	6.0	LEF/DEF 6.0 p602, Scan Chains	new in 6.0
+NAME	SCANCHAINS	6.0	LEF/DEF 6.0 p602, Scan Chains	new in 6.0
+DESIGN	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p603, Property Definitions	
+COMPONENT	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p602, Property Definitions	
+COMPONENTPIN	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p602, Property Definitions	
+GROUP	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p603, Property Definitions	
+NET	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p603, Property Definitions	
+SPECIALNET	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p603, Property Definitions	
+REGION	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p603, Property Definitions	
+ROW	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p603, Property Definitions	
+NONDEFAULTRULE	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p603, Property Definitions	
+BLOCKAGE	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	new in 6.0
+PIN	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	new in 6.0
+PINSHAPE	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	new in 6.0
+ROUTE	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	new in 6.0
+SCANCHAIN	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	new in 6.0
+SPECIALROUTE	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	new in 6.0
+VIA	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	new in 6.0
+TRACK	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	new in 6.0
+INTEGER	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p603, Property Definitions	
+REAL	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p603, Property Definitions	
+STRING	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p603, Property Definitions	
+NAMEMAPSTRING	PROPERTYDEFINITIONS	5.8	Si2 def.y 5.8, rule property_type_and_val	parser only
+RANGE	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p602, Property Definitions	
+ENDEXT	BEGINEXT	5.8	LEF/DEF 5.8 p553, Extensions	removed in 6.0
+NET	CONSTRAINTS	5.8	Si2 def.y 5.8, rule operand, pin, property_def	parser only
+PATH	CONSTRAINTS	5.8	Si2 def.y 5.8, rule operand	parser only
+SUM	CONSTRAINTS	5.8	Si2 def.y 5.8, rule operand	parser only
+DIFF	CONSTRAINTS	5.8	Si2 def.y 5.8, rule operand	parser only
+WIREDLOGIC	CONSTRAINTS	5.8	Si2 def.y 5.8, rule pattern_type, wiredlogic_rule	parser only
+MAXDIST	CONSTRAINTS	5.8	Si2 def.y 5.8, rule wiredlogic_rule	parser only
+RISEMIN	CONSTRAINTS	5.8	Si2 def.y 5.8, rule delay_spec, risefallminmax1, risefallminmax2	parser only
+RISEMAX	CONSTRAINTS	5.8	Si2 def.y 5.8, rule delay_spec, risefallminmax1, risefallminmax2	parser only
+FALLMIN	CONSTRAINTS	5.8	Si2 def.y 5.8, rule delay_spec, risefallminmax1, risefallminmax2	parser only
+FALLMAX	CONSTRAINTS	5.8	Si2 def.y 5.8, rule delay_spec, risefallminmax1, risefallminmax2	parser only
+RISE	IOTIMINGS	5.8	Si2 def.y 5.8, rule risefall	parser only
+FALL	IOTIMINGS	5.8	Si2 def.y 5.8, rule risefall	parser only
+VARIABLE	IOTIMINGS	5.8	Si2 def.y 5.8, rule iotiming_member	parser only
+SLEWRATE	IOTIMINGS	5.8	Si2 def.y 5.8, rule iotiming_member	parser only
+CAPACITANCE	IOTIMINGS	5.8	Si2 def.y 5.8, rule iotiming_member	parser only
+DRIVECELL	IOTIMINGS	5.8	Si2 def.y 5.8, rule iotiming_member	parser only
+FROMPIN	IOTIMINGS	5.8	Si2 def.y 5.8, rule iotiming_frompin, td_macro_option, timingdisables_rule	parser only
+TOPIN	IOTIMINGS	5.8	Si2 def.y 5.8, rule iotiming_drivecell_opt, td_macro_option, timingdisables_rule	parser only
+PARALLEL	IOTIMINGS	5.8	Si2 def.y 5.8, rule iotiming_parallel	parser only
+HORIZONTAL	FLOORPLANCONSTRAINTS	5.8	Si2 def.y 5.8, rule h_or_v	parser only
+VERTICAL	FLOORPLANCONSTRAINTS	5.8	Si2 def.y 5.8, rule h_or_v	parser only
+ALIGN	FLOORPLANCONSTRAINTS	5.8	Si2 def.y 5.8, rule constraint_type	parser only
+MAX	FLOORPLANCONSTRAINTS	5.8	Si2 def.y 5.8, rule constraint_type, min_or_max_member	parser only
+MIN	FLOORPLANCONSTRAINTS	5.8	Si2 def.y 5.8, rule constraint_type, min_or_max_member	parser only
+EQUAL	FLOORPLANCONSTRAINTS	5.8	Si2 def.y 5.8, rule constraint_type	parser only
+BOTTOMLEFT	FLOORPLANCONSTRAINTS	5.8	Si2 def.y 5.8, rule constrain_what	parser only
+TOPRIGHT	FLOORPLANCONSTRAINTS	5.8	Si2 def.y 5.8, rule constrain_what	parser only
+ROWS	FLOORPLANCONSTRAINTS	5.8	Si2 def.y 5.8, rule row_or_comp	parser only
+COMPONENTS	FLOORPLANCONSTRAINTS	5.8	Si2 def.y 5.8, rule row_or_comp	parser only
+FROMPIN	TIMINGDISABLES	5.8	Si2 def.y 5.8, rule iotiming_frompin, td_macro_option, timingdisables_rule	parser only
+TOPIN	TIMINGDISABLES	5.8	Si2 def.y 5.8, rule iotiming_drivecell_opt, td_macro_option, timingdisables_rule	parser only
+THRUPIN	TIMINGDISABLES	5.8	Si2 def.y 5.8, rule td_macro_option, timingdisables_rule	parser only
+MACRO	TIMINGDISABLES	5.8	Si2 def.y 5.8, rule timingdisables_rule	parser only
+REENTRANTPATHS	TIMINGDISABLES	5.8	Si2 def.y 5.8, rule timingdisables_rule	parser only
+TURNOFF	PARTITIONS	5.8	Si2 def.y 5.8, rule turnoff	parser only
+SETUPRISE	PARTITIONS	5.8	Si2 def.y 5.8, rule turnoff_setup	parser only
+SETUPFALL	PARTITIONS	5.8	Si2 def.y 5.8, rule turnoff_setup	parser only
+HOLDRISE	PARTITIONS	5.8	Si2 def.y 5.8, rule turnoff_hold	parser only
+HOLDFALL	PARTITIONS	5.8	Si2 def.y 5.8, rule turnoff_hold	parser only
+FROMCLOCKPIN	PARTITIONS	5.8	Si2 def.y 5.8, rule partition_member	parser only
+FROMCOMPPIN	PARTITIONS	5.8	Si2 def.y 5.8, rule partition_member	parser only
+FROMIOPIN	PARTITIONS	5.8	Si2 def.y 5.8, rule partition_member	parser only
+TOCLOCKPIN	PARTITIONS	5.8	Si2 def.y 5.8, rule partition_member	parser only
+TOCOMPPIN	PARTITIONS	5.8	Si2 def.y 5.8, rule partition_member	parser only
+TOIOPIN	PARTITIONS	5.8	Si2 def.y 5.8, rule partition_member	parser only
+RISE	PARTITIONS	5.8	Si2 def.y 5.8, rule risefall	parser only
+FALL	PARTITIONS	5.8	Si2 def.y 5.8, rule risefall	parser only
+RISEMIN	PARTITIONS	5.8	Si2 def.y 5.8, rule delay_spec, risefallminmax1, risefallminmax2	parser only
+RISEMAX	PARTITIONS	5.8	Si2 def.y 5.8, rule delay_spec, risefallminmax1, risefallminmax2	parser only
+FALLMIN	PARTITIONS	5.8	Si2 def.y 5.8, rule delay_spec, risefallminmax1, risefallminmax2	parser only
+FALLMAX	PARTITIONS	5.8	Si2 def.y 5.8, rule delay_spec, risefallminmax1, risefallminmax2	parser only
+MIN	PARTITIONS	5.8	Si2 def.y 5.8, rule constraint_type, min_or_max_member	parser only
+MAX	PARTITIONS	5.8	Si2 def.y 5.8, rule constraint_type, min_or_max_member	parser only
+PINS	PARTITIONS	5.8	Si2 def.y 5.8, rule end_pins, minmaxpins, start_pins	parser only
+FOREIGN	COMPONENTS	5.8	Si2 def.y 5.8, rule comp_foreign	parser only
+GENERATE	COMPONENTS	5.8	Si2 def.y 5.8, rule comp_generate	parser only
+MINPINS	DEFAULTCAP	5.8	Si2 def.y 5.8, rule pin_cap	parser only
+WIRECAP	DEFAULTCAP	5.8	Si2 def.y 5.8, rule pin_cap	parser only
+SOFT	COMPONENTS HALO	5.8	LEF/DEF 5.8 p545, Components	
+ANALOG	NETS USE	5.8	LEF/DEF 5.8 p561, Nets	
+CLOCK	NETS USE	5.8	LEF/DEF 5.8 p561, Nets	
+GROUND	NETS USE	5.8	LEF/DEF 5.8 p561, Nets	
+POWER	NETS USE	5.8	LEF/DEF 5.8 p561, Nets	
+RESET	NETS USE	5.8	LEF/DEF 5.8 p561, Nets	
+SCAN	NETS USE	5.8	LEF/DEF 5.8 p561, Nets	
+SIGNAL	NETS USE	5.8	LEF/DEF 5.8 p561, Nets	
+TIEOFF	NETS USE	5.8	LEF/DEF 5.8 p561, Nets	
+ANALOG	PINS USE	5.8	LEF/DEF 5.8 p585, Pins	
+CLOCK	PINS USE	5.8	LEF/DEF 5.8 p585, Pins	
+GROUND	PINS USE	5.8	LEF/DEF 5.8 p585, Pins	
+POWER	PINS USE	5.8	LEF/DEF 5.8 p585, Pins	
+RESET	PINS USE	5.8	LEF/DEF 5.8 p585, Pins	
+SCAN	PINS USE	5.8	LEF/DEF 5.8 p585, Pins	
+SIGNAL	PINS USE	5.8	LEF/DEF 5.8 p585, Pins	
+TIEOFF	PINS USE	5.8	LEF/DEF 5.8 p585, Pins	
+INPUT	PINS DIRECTION	5.8	LEF/DEF 5.8 p585, Pins	
+OUTPUT	PINS DIRECTION	5.8	LEF/DEF 5.8 p585, Pins	
+INOUT	PINS DIRECTION	5.8	LEF/DEF 5.8 p585, Pins	
+FEEDTHRU	PINS DIRECTION	5.8	LEF/DEF 5.8 p585, Pins	
+N	ORIENT	5.8	LEF/DEF 5.8 p551, Specifying Orientation	
+S	ORIENT	5.8	LEF/DEF 5.8 p551, Specifying Orientation	
+E	ORIENT	5.8	LEF/DEF 5.8 p551, Specifying Orientation	
+W	ORIENT	5.8	LEF/DEF 5.8 p551, Specifying Orientation	
+FN	ORIENT	5.8	LEF/DEF 5.8 p551, Specifying Orientation	
+FS	ORIENT	5.8	LEF/DEF 5.8 p551, Specifying Orientation	
+FE	ORIENT	5.8	LEF/DEF 5.8 p551, Specifying Orientation	
+FW	ORIENT	5.8	LEF/DEF 5.8 p551, Specifying Orientation	
+NETLIST	COMPONENTS SOURCE	5.8	LEF/DEF 5.8 p545, Components	removed in 6.0
+DIST	COMPONENTS SOURCE	5.8	LEF/DEF 5.8 p545, Components	removed in 6.0
+USER	COMPONENTS SOURCE	5.8	LEF/DEF 5.8 p545, Components	removed in 6.0
+TIMING	COMPONENTS SOURCE	5.8	LEF/DEF 5.8 p545, Components	removed in 6.0
+DIST	NETS SOURCE	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
+NETLIST	NETS SOURCE	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
+TEST	NETS SOURCE	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
+TIMING	NETS SOURCE	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
+USER	NETS SOURCE	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
+ON	NAMESCASESENSITIVE	5.8	Si2 def.y 5.8, rule case_sens_stmt	parser only
+OFF	NAMESCASESENSITIVE	5.8	Si2 def.y 5.8, rule case_sens_stmt	parser only
+OXIDE1	PINS ANTENNAMODEL	5.8	LEF/DEF 5.8 p585, Pins	
+OXIDE2	PINS ANTENNAMODEL	5.8	LEF/DEF 5.8 p585, Pins	
+OXIDE3	PINS ANTENNAMODEL	5.8	LEF/DEF 5.8 p585, Pins	
+OXIDE4	PINS ANTENNAMODEL	5.8	LEF/DEF 5.8 p585, Pins	
+OXIDE5	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE6	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE7	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE8	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE9	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE10	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE11	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE12	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE13	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE14	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE15	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE16	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE17	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE18	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE19	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE20	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE21	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE22	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE23	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE24	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE25	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE26	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE27	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE28	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE29	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE30	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE31	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
+OXIDE32	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
