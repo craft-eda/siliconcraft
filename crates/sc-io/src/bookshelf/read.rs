@@ -324,6 +324,10 @@ pub fn read_aux(src: &[u8], file: &str) -> ReadResult<Aux> {
             if t.len() < 3 || t[1].kind != Kind::Colon {
                 return Err(rd.fail(BKS0001, "expected `<design> : <file> ...`", line_span(t)));
             }
+            let key = rd.text(t[0])?;
+            if !key.eq_ignore_ascii_case("RowBasedPlacement") {
+                rd.unknown(key, t[0].span());
+            }
             for &f in &t[2..] {
                 let name = rd.name(f)?;
                 let ext = name.value.rsplit_once('.').map_or("", |(_, e)| e);
@@ -335,6 +339,10 @@ pub fn read_aux(src: &[u8], file: &str) -> ReadResult<Aux> {
                     "scl" => FileKind::Scl,
                     "shapes" => FileKind::Shapes,
                     "route" => FileKind::Route,
+                    "aux" => {
+                        rd.ignored("aux", f.span());
+                        continue;
+                    }
                     _ => {
                         rd.unknown(&name.value, f.span());
                         continue;
@@ -393,9 +401,11 @@ pub fn read_nodes(src: &[u8], file: &str) -> ReadResult<Vec<Node>> {
                 return Ok(());
             }
             lines += 1;
-            let node = node_line(rd, t)?;
-            terms += u64::from(node.kind != NodeKind::Movable);
-            nodes.push(node);
+            terms += u64::from(
+                t.get(3)
+                    .is_some_and(|&k| rd.is(k, "terminal") || rd.is(k, "terminal_NI")),
+            );
+            nodes.push(node_line(rd, t)?);
             Ok(())
         })?;
         rd.compare("NumNodes", declared_nodes, lines);
@@ -422,8 +432,7 @@ fn node_line(rd: &mut Rd<'_>, t: &[Tok]) -> Step<Node> {
         } else if rd.is(k, "terminal_NI") {
             kind = NodeKind::TerminalNi;
         } else {
-            let word = rd.text(k)?;
-            rd.unknown(word, k.span());
+            rd.ignored("node_type_word", k.span());
         }
     }
     Ok(Node { name, size, kind })
@@ -507,6 +516,7 @@ pub fn read_nets(src: &[u8], file: &str) -> ReadResult<Vec<Net>> {
                 });
                 return Ok(());
             }
+            pin_lines += 1;
             if skip {
                 return Ok(());
             }
@@ -518,7 +528,6 @@ pub fn read_nets(src: &[u8], file: &str) -> ReadResult<Vec<Net>> {
                 ));
             };
             o.seen += 1;
-            pin_lines += 1;
             let pin = pin_line(rd, t)?;
             o.net.pins.push(pin);
             Ok(())
@@ -955,7 +964,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_ispd2005_shapes() {
+    fn reads_typical_files() {
         let (nodes, d) = read_nodes(NODES.as_bytes(), "a.nodes").unwrap();
         assert!(d.is_empty(), "{d:?}");
         assert_eq!(nodes.len(), 4);
@@ -1017,7 +1026,7 @@ mod tests {
     }
 
     #[test]
-    fn ispd2011_terminal_ni() {
+    fn reads_terminal_ni_forms() {
         let src = "UCLA nodes 1.0\nNumNodes : 2\nNumTerminals : 1\na 4 4\nio 1 1 terminal_NI\n";
         let (n, d) = read_nodes(src.as_bytes(), "a.nodes").unwrap();
         assert!(d.is_empty(), "{d:?}");
@@ -1114,8 +1123,15 @@ mod tests {
     }
 
     #[test]
+    fn aux_unknown_key_warns() {
+        let (a, d) = read_aux(b"Design : a.nodes b.aux\n", "a.aux").unwrap();
+        assert_eq!(codes(&d), ["BKS0004", "BKS0003"]);
+        assert_eq!(a.files.len(), 1);
+    }
+
+    #[test]
     fn aux_unknown_extension_warns() {
-        let src = "X : a.nodes a.xyz\n";
+        let src = "RowBasedPlacement : a.nodes a.xyz\n";
         let (_, d) = read_aux(src.as_bytes(), "a.aux").unwrap();
         assert_eq!(codes(&d), ["BKS0004"]);
     }
@@ -1185,10 +1201,29 @@ mod tests {
     }
 
     #[test]
+    fn a_bad_line_adds_no_count_warning() {
+        let src = "UCLA nodes 1.0\nNumNodes : 1\nNumTerminals : 1\na x 4 terminal\n";
+        let all: Vec<_> = read_nodes(src.as_bytes(), "a")
+            .unwrap_err()
+            .iter()
+            .map(|d| d.code.as_str().to_owned())
+            .collect();
+        assert_eq!(all, ["BKS0005"]);
+        let src = "UCLA nets 1.0\nNumNets : 1\nNumPins : 2\nNetDegree : 2 n\n a Q : 0 0\n b I\n";
+        let all: Vec<_> = read_nets(src.as_bytes(), "a")
+            .unwrap_err()
+            .iter()
+            .map(|d| d.code.as_str().to_owned())
+            .collect();
+        assert_eq!(all, ["BKS0005"]);
+    }
+
+    #[test]
     fn unknown_keywords_warn_once() {
         let src = "UCLA nodes 1.0\nNumFoo : 3\nNumFoo : 4\na 1 1 weird\n";
         let (_, d) = read_nodes(src.as_bytes(), "a.nodes").unwrap();
-        assert_eq!(codes(&d), ["BKS0004", "BKS0004"]);
+        // The free fourth field is a note, not an unknown keyword.
+        assert_eq!(codes(&d), ["BKS0004", "BKS0003"]);
         assert_eq!(d[0].payload["count"], 2);
         let src = "UCLA scl 1.0\nNumRows : 0\nFoo : 3\n";
         let (_, d) = read_scl(src.as_bytes(), "a.scl").unwrap();
@@ -1285,9 +1320,22 @@ mod tests {
             if c.name.ends_with("_line") {
                 continue;
             }
+            // Whole tokens: words split at blanks and colons. A file kind is the end of a
+            // file name.
+            let want: Vec<&str> = c.name.split_whitespace().collect();
             let hit = crate::fuzz::SEEDS_BOOKSHELF
                 .iter()
-                .any(|(kind, text)| *kind == c.context && text.contains(c.name));
+                .filter(|(kind, _)| *kind == c.context)
+                .any(|(_, text)| {
+                    let words: Vec<&str> = text
+                        .split(|ch: char| ch.is_whitespace() || ch == ':')
+                        .filter(|w| !w.is_empty())
+                        .collect();
+                    if c.context == "aux" && c.name.starts_with('.') {
+                        return words.iter().any(|w| w.ends_with(c.name));
+                    }
+                    words.windows(want.len()).any(|w| w == want.as_slice())
+                });
             assert!(hit, "no seed uses {} {}", c.context, c.name);
         }
     }
