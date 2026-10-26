@@ -125,7 +125,7 @@ impl DbuPerMicron {
     pub fn exact_scale(self, microns: f64, max: u32) -> Option<u32> {
         (2..)
             .map_while(|d| self.0.checked_mul(d).filter(|s| *s <= max))
-            .find(|s| matches!(Self(*s).to_dbu(microns), Ok(_)))
+            .find(|s| Self(*s).to_dbu(microns).is_ok())
     }
 }
 
@@ -139,7 +139,7 @@ mod tests {
         assert_eq!(one.exact_scale(0.5, 1_000_000), Some(2));
         assert_eq!(one.exact_scale(0.125, 1_000_000), Some(8));
         // 0.3333333 is a multiple of 1e-7 only, far above the maximum.
-        assert_eq!(one.exact_scale(0.3333333, 1_000_000), None);
+        assert_eq!(one.exact_scale(0.333_333_3, 1_000_000), None);
         // The limit is part of the answer.
         assert_eq!(one.exact_scale(0.125, 4), None);
         assert_eq!(
