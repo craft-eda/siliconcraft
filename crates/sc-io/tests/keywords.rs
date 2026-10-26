@@ -21,14 +21,14 @@ const FORMATS: &[Format] = &[
         table: sc_io::liberty::CONSTRUCTS,
         inventory: sc_io::liberty::INVENTORY,
         min_entries: 980,
-        versions: &["2017.06"],
+        versions: sc_io::liberty::VERSIONS,
     },
     Format {
         name: "LEF",
         table: sc_io::lef::CONSTRUCTS,
         inventory: sc_io::lef::INVENTORY,
         min_entries: 300,
-        versions: &["5.7", "5.8", "6.0"],
+        versions: sc_io::lef::VERSIONS,
     },
 ];
 

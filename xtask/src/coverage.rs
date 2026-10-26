@@ -36,7 +36,7 @@ pub const FORMATS: &[Format] = &[
         page: "liberty.md",
         title: "Liberty coverage",
         source: "sc_io::liberty::CONSTRUCTS",
-        versions: &["2017.06"],
+        versions: sc_io::liberty::VERSIONS,
         writes: &[],
     },
     Format {
@@ -46,7 +46,7 @@ pub const FORMATS: &[Format] = &[
         page: "lef.md",
         title: "LEF coverage",
         source: "sc_io::lef::CONSTRUCTS",
-        versions: &["5.7", "5.8", "6.0"],
+        versions: sc_io::lef::VERSIONS,
         writes: &[],
     },
 ];
@@ -232,6 +232,8 @@ mod tests {
         assert!(check(&[fixture("A\ttop\t1\tp\t\nB\ttop\t1\tp\t\n")]).is_err());
         assert!(check(&[fixture("C\ttop\t1\tp\t\n")]).is_err());
         assert!(check(&[fixture("A\ttop\n")]).is_err());
+        // The fixture allows version 1 only.
+        assert!(check(&[fixture("A\ttop\t2\tp\t\n")]).is_err());
     }
 
     #[test]
@@ -253,7 +255,10 @@ mod tests {
     fn written_rows_are_supported() {
         for f in FORMATS {
             for (ctx, name) in f.writes {
-                let row = lookup(f.table, ctx, name);
+                let row = f
+                    .table
+                    .iter()
+                    .find(|r| r.context == *ctx && r.name == *name);
                 assert!(
                     row.is_some_and(|r| r.support == sc_io::coverage::Support::Supported),
                     "{}: {ctx} {name} is not a Supported row",
