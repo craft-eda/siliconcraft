@@ -17,4 +17,4 @@ pub use read::read;
 pub const INVENTORY: &str = include_str!("../../data/liberty-inventory.tsv");
 
 /// The versions of the published reference that inventory entries cite.
-pub const VERSIONS: &[&str] = &["2017.06"];
+pub const VERSIONS: &[&str] = &["2020.09"];

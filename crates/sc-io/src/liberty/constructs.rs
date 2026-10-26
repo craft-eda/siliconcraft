@@ -1,6 +1,6 @@
 //! The Liberty construct table: what the reader uses, drops and rejects.
 //!
-//! The table covers the Liberty User Guides and Reference Manual Suite 2017.06. A context is
+//! The table covers the Liberty User Guides and Reference Manual Suite R-2020.09. A context is
 //! the enclosing group. Rows for groups the reader skips as a whole document what is inside
 //! them.
 
@@ -23,6 +23,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "fall_constraint");
     Supported("table", ""; "values", "index_1", "index_2");
     Error("library", "include files are not supported"; "include_file");
+    Error("library", "model groups hold cell data, which would be lost; write a cell group";
+        "model");
     Error("cell", "bus and bundle pins are not supported"; "bus", "bundle");
     Error("table", "three-dimensional tables are not supported"; "index_3");
     Ignored("library", "library setting lost"; "technology", "define", "pulling_resistance_unit",
@@ -63,11 +65,13 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "fpga_isd", "interface_timing", "io_type", "is_pad", "is_pll_cell", "is_clock_gating_cell",
         "is_clock_isolation_cell", "is_soi", "map_only", "pad_cell", "pad_type", "preferred",
         "retention_cell", "sensitization_master", "single_bit_degenerate", "timing_model_type",
-        "use_for_size_only", "pin_equal", "pin_name_map", "critical_area_table", "clear_condition",
-        "clock_condition", "ff_bank", "latch_bank", "fpga_condition", "generated_clock",
+        "use_for_size_only", "physical_variant_cells", "pin_equal", "pin_name_map",
+        "critical_area_table", "clear_condition", "clock_condition", "ff_bank", "latch_bank",
+        "fpga_condition", "generated_clock",
         "intrinsic_parasitic", "lut", "mode_definition", "preset_condition", "retention_condition",
         "type");
     Ignored("cell", "test data lost"; "test_cell");
+    Ignored("cell", "soft error rate data lost"; "soft_error_rate");
     Ignored("cell", "power data lost"; "leakage_power", "cell_leakage_power", "power_cell_type",
         "power_gating_cell", "dynamic_current", "leakage_current", "pg_setting_definition");
     Ignored("cell", "operating point data lost"; "input_voltage_range", "output_voltage_range",
@@ -99,7 +103,13 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "restore_edge_type", "save_action", "save_condition", "std_cell_main_rail",
         "switch_function", "switch_pin", "x_function", "fall_capacitance_range", "retention_pin",
         "rise_capacitance_range", "input_ccb", "output_ccb", "max_cap", "max_trans",
-        "min_pulse_width", "minimum_period", "tlatch");
+        "min_pulse_width", "minimum_period", "tlatch", "driver_waveform_rise",
+        "driver_waveform_fall", "is_unconnected", "max_input_delta_overdrive_high",
+        "max_input_delta_underdrive_high", "pull_up_function", "pull_down_function",
+        "bus_hold_function", "open_drain_function", "open_source_function",
+        "resistive_function", "resistive_0_function", "resistive_1_function");
+    Error("pin", "the reference names this group without describing it"; "input_signal_swing",
+        "output_signal_swing", "pin_capacitance");
     Ignored("pin", "test data lost"; "clock_gate_test_pin", "test_output_only");
     Ignored("timing", "timing attribute lost"; "sdf_cond", "sim_opt",
         "violation_delay_degrade_pct", "related_output_pin", "clock_gating_flag",
@@ -108,7 +118,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "sdf_edges", "active_input_ccb", "active_output_ccb", "function", "mode",
         "pin_name_map", "propagating_ccb", "reference_input", "wave_rise", "wave_fall",
         "wave_rise_time_interval", "wave_fall_time_interval", "cell_degradation",
-        "fall_propagation", "sensitization_master", "when_end", "when_start");
+        "fall_propagation", "sensitization_master", "when_end", "when_start",
+        "wave_rise_sampling_index", "wave_fall_sampling_index");
     Ignored("timing", "current model lost"; "output_current_rise", "output_current_fall",
         "ccs_retain_rise", "ccs_retain_fall", "compact_ccs_retain_rise", "compact_ccs_retain_fall",
         "compact_ccs_rise", "compact_ccs_fall");
@@ -123,6 +134,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("compact_lut_template", "data of a dropped group lost"; "base_curves_group",
         "variable_1", "variable_2", "variable_3", "index_1", "index_2", "index_3");
     Ignored("library", "characterization setting lost"; "char_config");
+    Ignored("library", "soft error rate data lost"; "altitude_unit",
+        "soft_error_rate_confidence", "default_soft_error_rate", "soft_error_rate_template");
     Ignored("char_config", "power data lost"; "internal_power_calculation");
     Ignored("char_config", "data of a dropped group lost";
         "three_state_disable_measurement_method", "three_state_disable_monitor_node",
@@ -165,7 +178,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "values");
     Ignored("fpga_isd", "data of a dropped group lost"; "drive", "io_type");
     Ignored("fpga_isd", "threshold setting lost"; "slew");
-    Ignored("lu_table_template", "template attribute lost"; "variable_3", "index_3");
+    Ignored("lu_table_template", "template attribute lost"; "variable_3", "variable_4",
+        "index_3");
     Ignored("maxcap_lut_template", "data of a dropped group lost"; "variable_1", "variable_2",
         "index_1", "index_2");
     Ignored("maxtrans_lut_template", "data of a dropped group lost"; "variable_1", "variable_2",
@@ -272,7 +286,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "pin", "statetable");
     Ignored("test_cell.pin", "data of a dropped group lost"; "statetable", "function",
         "signal_type", "test_output_only");
-    Ignored("model", "data of a dropped group lost"; "cell_name", "short");
+    Error("model", "model groups hold cell data, which would be lost; write a cell group";
+        "cell_name", "short");
     Ignored("pin", "current model lost"; "drive_current", "fall_current_slope_after_threshold",
         "fall_current_slope_before_threshold", "pulling_current",
         "rise_current_slope_after_threshold", "rise_current_slope_before_threshold");
@@ -285,7 +300,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("pin", "noise model lost"; "ccsn_first_stage", "ccsn_last_stage",
         "receiver_capacitance", "steady_state_resistance");
     Ignored("ccsn_first_stage", "data of a dropped group lost"; "is_inverting", "is_needed",
-        "is_pass_gate", "stage_type", "when", "mode");
+        "is_pass_gate", "stage_type", "when", "mode", "related_ccb_node");
     Ignored("ccsn_first_stage", "noise model lost"; "miller_cap_fall", "miller_cap_rise",
         "dc_current", "propagated_noise_low", "propagated_noise_rise", "propagated_noise_high");
     Ignored("ccsn_first_stage", "operating point data lost"; "output_voltage_fall",
@@ -297,7 +312,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("pin", "electromigration data lost"; "electromigration");
     Ignored("electromigration", "data of a dropped group lost"; "related_pin",
         "related_bus_pins", "when", "index_1", "index_2", "values");
-    Ignored("electromigration", "electromigration data lost"; "em_max_toggle_rate");
+    Ignored("electromigration", "electromigration data lost"; "em_max_toggle_rate",
+        "lifetime_profile");
     Ignored("em_max_toggle_rate", "current model lost"; "current_type");
     Ignored("em_max_toggle_rate", "data of a dropped group lost"; "index_1");
     Ignored("input_ccb", "data of a dropped group lost"; "related_ccb_node");
@@ -320,7 +336,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("receiver_capacitance_fall", "data of a dropped group lost"; "segment", "values");
     Ignored("receiver_capacitance_rise", "data of a dropped group lost"; "mode", "when");
     Ignored("receiver_capacitance_rise", "characterization setting lost"; "char_when");
-    Ignored("timing", "characterization setting lost"; "char_config");
+    Ignored("receiver_capacitance", "characterization setting lost"; "char_when_fall",
+        "char_when_rise");
+    Ignored("timing", "characterization setting lost"; "char_config", "char_when",
+        "char_when_rise", "char_when_fall");
     Ignored("timing", "variation data lost"; "ocv_sigma_cell_fall", "ocv_sigma_cell_rise",
         "ocv_sigma_fall_constraint", "ocv_sigma_fall_transition", "ocv_sigma_rise_constraint",
         "ocv_sigma_rise_transition", "ocv_sigma_retaining_fall", "ocv_sigma_retaining_rise",
@@ -331,7 +350,13 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "ocv_mean_shift_retaining_fall", "ocv_mean_shift_retain_rise_slew",
         "ocv_mean_shift_retain_fall_slew", "ocv_skewness_cell_rise", "ocv_skewness_cell_fall",
         "ocv_skewness_rise_transition", "ocv_skewness_fall_transition",
-        "ocv_skewness_rise_constraint", "ocv_skewness_fall_constraint", "timing_based_variation");
+        "ocv_skewness_rise_constraint", "ocv_skewness_fall_constraint", "timing_based_variation",
+        "ocv_skewness_retaining_rise", "ocv_skewness_retaining_fall",
+        "ocv_skewness_retain_rise_slew", "ocv_skewness_retain_fall_slew", "ocv_std_dev_cell_rise",
+        "ocv_std_dev_cell_fall", "ocv_std_dev_rise_transition", "ocv_std_dev_fall_transition",
+        "ocv_std_dev_rise_constraint", "ocv_std_dev_fall_constraint", "ocv_std_dev_retaining_rise",
+        "ocv_std_dev_retaining_fall", "ocv_std_dev_retain_rise_slew",
+        "ocv_std_dev_retain_fall_slew");
     Ignored("timing", "timing table lost"; "retaining_fall", "retaining_rise", "rise_propagation");
     Ignored("timing", "threshold setting lost"; "retain_fall_slew", "retain_rise_slew");
     Ignored("fall_propagation", "data of a dropped group lost"; "index_1", "index_2", "index_3",
@@ -356,7 +381,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("timing_based_variation", "data of a dropped group lost"; "va_parameters",
         "nominal_va_values", "va_rise_constraint", "va_fall_constraint");
     Ignored("timing_based_variation", "current model lost"; "va_compact_ccs_rise",
-        "va_compact_ccs_fall");
+        "va_compact_ccs_fall", "va_compact_ccs_retain_rise", "va_compact_ccs_retain_fall");
     Ignored("ocv_derate", "variation data lost"; "ocv_derate_factors");
     Ignored("statetable", "data of a dropped group lost"; "table");
     Ignored("ocv_table_template", "data of a dropped group lost"; "variable_1", "variable_2",
@@ -438,10 +463,139 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("va_receiver_capacitance1_fall", "data of a dropped group lost"; "va_values");
     Ignored("va_receiver_capacitance2_rise", "data of a dropped group lost"; "va_values");
     Ignored("va_receiver_capacitance2_fall", "data of a dropped group lost"; "va_values");
+    Ignored("va_compact_ccs_retain_rise", "data of a dropped group lost"; "va_values");
+    Ignored("va_compact_ccs_retain_fall", "data of a dropped group lost"; "va_values");
+    Ignored("default_soft_error_rate", "data of a dropped group lost"; "index_1", "index_2",
+        "values");
+    Ignored("soft_error_rate", "data of a dropped group lost"; "index_1", "index_2", "values");
+    Ignored("soft_error_rate_template", "data of a dropped group lost"; "variable_1",
+        "variable_2", "index_1", "index_2");
+    Ignored("input_voltage", "operating point data lost"; "vil", "vih", "vimin", "vimax");
+    Ignored("output_voltage", "operating point data lost"; "vol", "voh", "vomin", "vomax");
+    Ignored("compact_ccs_rise", "data of a dropped group lost"; "base_curves_group", "values");
+    Ignored("compact_ccs_fall", "data of a dropped group lost"; "base_curves_group", "values");
+    Ignored("compact_ccs_retain_rise", "data of a dropped group lost"; "base_curves_group",
+        "index_1", "index_2", "index_3", "values");
+    Ignored("compact_ccs_retain_fall", "data of a dropped group lost"; "base_curves_group",
+        "index_1", "index_2", "index_3", "values");
+    Ignored("iv_lut_template", "data of a dropped group lost"; "variable_1", "index_1");
+    Ignored("poly_template", "data of a dropped group lost"; "variables", "variable_*",
+        "mapping", "domain");
+    Ignored("noise_lut_template", "data of a dropped group lost"; "variable_1", "variable_2",
+        "index_1", "index_2");
+    Ignored("propagation_lut_template", "data of a dropped group lost"; "variable_1",
+        "variable_2", "variable_3", "index_1", "index_2", "index_3");
+    Ignored("ocv_std_dev_cell_rise", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_std_dev_cell_fall", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_std_dev_rise_transition", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_std_dev_fall_transition", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_std_dev_rise_constraint", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_std_dev_fall_constraint", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_std_dev_retaining_rise", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_std_dev_retaining_fall", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_std_dev_retain_rise_slew", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_std_dev_retain_fall_slew", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_skewness_retaining_rise", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_skewness_retaining_fall", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_skewness_retain_rise_slew", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
+    Ignored("ocv_skewness_retain_fall_slew", "data of a dropped group lost"; "index_1",
+        "index_2", "index_3", "values");
 };
 
 /// Finds the row for `name` inside `context`, honouring `prefix*` rows.
 #[must_use]
 pub fn find(context: &str, name: &str) -> Option<&'static Construct> {
     crate::coverage::lookup(CONSTRUCTS, context, name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coverage::Support;
+
+    fn support(ctx: &str, name: &str) -> Support {
+        find(ctx, name)
+            .unwrap_or_else(|| panic!("no row for {ctx} {name}"))
+            .support
+    }
+
+    #[test]
+    fn constructs_new_to_the_inventory_are_classified() {
+        for (ctx, name) in [
+            ("library", "altitude_unit"),
+            ("library", "soft_error_rate_confidence"),
+            ("library", "default_soft_error_rate"),
+            ("library", "soft_error_rate_template"),
+            ("cell", "physical_variant_cells"),
+            ("cell", "soft_error_rate"),
+            ("lu_table_template", "variable_4"),
+            ("pin", "driver_waveform_rise"),
+            ("pin", "driver_waveform_fall"),
+            ("pin", "is_unconnected"),
+            ("pin", "max_input_delta_overdrive_high"),
+            ("pin", "max_input_delta_underdrive_high"),
+            ("pin", "pull_up_function"),
+            ("pin", "pull_down_function"),
+            ("pin", "bus_hold_function"),
+            ("pin", "open_drain_function"),
+            ("pin", "open_source_function"),
+            ("pin", "resistive_function"),
+            ("pin", "resistive_0_function"),
+            ("pin", "resistive_1_function"),
+            ("timing", "wave_rise_sampling_index"),
+            ("timing", "wave_fall_sampling_index"),
+            ("timing", "ocv_std_dev_cell_rise"),
+            ("timing", "ocv_std_dev_retain_fall_slew"),
+            ("timing", "ocv_skewness_retaining_rise"),
+            ("timing", "ocv_skewness_retain_fall_slew"),
+            ("timing_based_variation", "va_compact_ccs_retain_rise"),
+            ("timing_based_variation", "va_compact_ccs_retain_fall"),
+            ("receiver_capacitance", "char_when_fall"),
+            ("receiver_capacitance", "char_when_rise"),
+            ("timing", "char_when"),
+            ("timing", "char_when_rise"),
+            ("timing", "char_when_fall"),
+            ("ccsn_first_stage", "related_ccb_node"),
+            ("electromigration", "lifetime_profile"),
+            ("input_voltage", "vil"),
+            ("output_voltage", "vomax"),
+            ("compact_ccs_retain_rise", "index_3"),
+            ("compact_ccs_rise", "values"),
+            ("poly_template", "variable_1_range"),
+        ] {
+            assert_eq!(support(ctx, name), Support::Ignored, "{ctx} {name}");
+        }
+        for (ctx, name) in [
+            ("library", "model"),
+            ("model", "cell_name"),
+            ("pin", "input_signal_swing"),
+            ("pin", "output_signal_swing"),
+            ("pin", "pin_capacitance"),
+        ] {
+            assert_eq!(support(ctx, name), Support::Error, "{ctx} {name}");
+        }
+    }
+
+    #[test]
+    fn every_ignored_or_error_row_has_a_note() {
+        for c in CONSTRUCTS
+            .iter()
+            .filter(|c| c.support != Support::Supported)
+        {
+            assert!(!c.note.is_empty(), "{} {} needs a note", c.context, c.name);
+        }
+    }
 }

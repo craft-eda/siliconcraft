@@ -835,6 +835,115 @@ library (tiny) {
     }
 
     #[test]
+    fn constructs_new_to_the_inventory_are_ignored_with_a_note() {
+        let src = "library (l) { altitude_unit : 1km; soft_error_rate_confidence : 0.5; \
+            default_soft_error_rate (t) { } \
+            cell (c) { physical_variant_cells : \"a b\"; soft_error_rate (t) { } \
+            pin (p) { is_unconnected : true; pull_up_function : \"!A\"; \
+            max_input_delta_overdrive_high : 0.3; driver_waveform_rise : w; \
+            electromigration () { } \
+            timing () { ocv_std_dev_cell_rise (t) { } \
+            wave_rise_sampling_index : 2; } } } }";
+        let (_, d) = read(src.as_bytes(), "t.lib").unwrap();
+        assert!(d.iter().all(|d| d.code == LIB0005), "{d:?}");
+        assert!(d.iter().all(|d| d.severity == Severity::Note), "{d:?}");
+        let msgs: Vec<&str> = d.iter().map(|d| d.message.as_str()).collect();
+        for want in [
+            "ignored `altitude_unit` in `library` (1 time): soft error rate data lost",
+            "ignored `default_soft_error_rate` in `library` (1 time): soft error rate data lost",
+            "ignored `soft_error_rate` in `cell` (1 time): soft error rate data lost",
+            "ignored `physical_variant_cells` in `cell` (1 time): cell attribute lost",
+            "ignored `is_unconnected` in `pin` (1 time): pin attribute lost",
+            "ignored `pull_up_function` in `pin` (1 time): pin attribute lost",
+            "ignored `driver_waveform_rise` in `pin` (1 time): pin attribute lost",
+            "ignored `ocv_std_dev_cell_rise` in `timing` (1 time): variation data lost",
+            "ignored `wave_rise_sampling_index` in `timing` (1 time): timing attribute lost",
+        ] {
+            assert!(msgs.contains(&want), "missing {want:?} in {msgs:#?}");
+        }
+        assert_eq!(d.len(), 12, "{msgs:#?}");
+    }
+
+    #[test]
+    fn char_when_attributes_in_a_timing_group_are_ignored_not_unknown() {
+        let src = "library (l) { cell (c) { pin (p) { timing () { char_when : \"A\"; \
+            char_when_rise : \"A\"; char_when_fall : \"!A\"; } } } }";
+        let (_, d) = read(src.as_bytes(), "t.lib").unwrap();
+        assert!(d.iter().all(|d| d.code == LIB0005), "{d:?}");
+        let msgs: Vec<&str> = d.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(
+            msgs,
+            [
+                "ignored `char_when` in `timing` (1 time): characterization setting lost",
+                "ignored `char_when_rise` in `timing` (1 time): characterization setting lost",
+                "ignored `char_when_fall` in `timing` (1 time): characterization setting lost",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_model_group_is_an_error_because_it_holds_cells() {
+        let src = "library (l) { model (m) { cell_name : \"c\"; } }";
+        let d = read(src.as_bytes(), "t.lib").err().unwrap();
+        let e: Vec<_> = d.iter().filter(|d| d.code == LIB0004).collect();
+        assert_eq!(e.len(), 1, "{d:?}");
+        assert!(
+            e[0].message.starts_with("`model` is not supported: "),
+            "{d:?}"
+        );
+        assert!(e[0].message.contains("cell data"), "{d:?}");
+    }
+
+    #[test]
+    fn groups_the_reference_names_without_a_description_are_errors() {
+        for g in [
+            "input_signal_swing",
+            "output_signal_swing",
+            "pin_capacitance",
+        ] {
+            let src = format!("library (l) {{ cell (c) {{ pin (p) {{ {g} () {{ }} }} }} }}");
+            let d = read(src.as_bytes(), "t.lib").err().unwrap();
+            let e: Vec<_> = d.iter().filter(|d| d.code == LIB0004).collect();
+            assert_eq!(e.len(), 1, "{g}: {d:?}");
+            assert!(
+                e[0].message
+                    .starts_with(&format!("`{g}` is not supported: ")),
+                "{d:?}"
+            );
+            assert!(e[0].message.contains("without describing it"), "{d:?}");
+        }
+    }
+
+    #[test]
+    fn a_declared_2017_06_or_2020_09_revision_reads_the_same() {
+        // This covers the declaration only. The reader has no version gate and a library does
+        // not declare the suite edition; `revision` and `comment` are the only places a file
+        // could name one. That old constructs still read is tested by
+        // `the_inventory_keeps_every_key_of_the_previous_one` in `tests/keywords.rs`.
+        let notes = |ed: &str| {
+            let src = format!(
+                "library (l) {{ revision : \"{ed}\"; comment : \"Liberty {ed}\"; \
+                 time_unit : \"1ns\"; delay_model : table_lookup; cell (c) {{ area : 1; }} }}"
+            );
+            let (lib, d) = read(src.as_bytes(), "t.lib").unwrap();
+            assert_eq!(lib.cells.len(), 1);
+            d.iter()
+                .map(|d| (d.code.clone(), d.severity, d.message.clone()))
+                .collect::<Vec<_>>()
+        };
+        let old = notes("2017.06");
+        assert_eq!(old, notes("2020.09"));
+        assert_eq!(
+            old.iter().map(|n| n.2.as_str()).collect::<Vec<_>>(),
+            [
+                "ignored `revision` in `library` (1 time): library setting lost",
+                "ignored `comment` in `library` (1 time): library setting lost",
+            ]
+        );
+        assert!(old.iter().all(|n| n.0 == LIB0005 && n.1 == Severity::Note));
+    }
+
+    #[test]
     fn sky130_reads_clean() {
         let path = crate::testdata::sky130_hd().join("sky130_fd_sc_hd__tt_025C_1v80.lib");
         let src = std::fs::read(path).unwrap();

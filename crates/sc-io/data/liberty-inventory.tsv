@@ -1,1002 +1,1157 @@
-# Liberty inventory: the constructs of the Liberty User Guides and Reference Manual Suite 2017.06, one per line, tab separated.
+# Liberty inventory: the constructs of the Liberty User Guides and Reference Manual Suite 2020.09, one per line, tab separated.
 # name: group, attribute or define name; a name ending in * is a prefix.
 # context: the enclosing group in the names of the construct table (sc_io::liberty::CONSTRUCTS). The groups cell_rise, cell_fall, rise_transition, fall_transition, rise_constraint and fall_constraint share the context `table` for their index_N and values attributes.
-# version: 2017.06, or `extra` for a row the table keeps on purpose.
-# reference: RM = Reference Manual 2017.06, UG1 = User Guide Volume 1 2017.06, then printed page and section.
+# version: 2020.09, or `extra` for a row the table keeps on purpose.
+# reference: RM = Reference Manual R-2020.09, UG1 = User Guide Volume 1 R-2020.09, then `p` and the printed page number (from the page footer), and the section heading.
 # note: a note that starts with `context` is counted as a context not shown in the reference. `context not in reference` means the reference does not show the construct in that group.
 name	context	version	reference	note
-bus_naming_style	library	2017.06	RM 1-6, bus_naming_style Simple Attribute	
-comment	library	2017.06	RM 1-7, comment Simple Attribute	
-current_unit	library	2017.06	RM 1-7, current_unit Simple Attribute	
-date	library	2017.06	RM 1-7, date Simple Attribute	
-default_fpga_isd	library	2017.06	RM 1-8, default_fpga_isd Simple Attribute	
-default_threshold_voltage_group	library	2017.06	RM 1-8, default_threshold_voltage_group Simple Attribute	
-delay_model	library	2017.06	RM 1-8, delay_model Simple Attribute	
-distance_unit	library	2017.06	RM 1-9, distance_unit and dist_conversion_factor Attributes	
-dist_conversion_factor	library	2017.06	RM 1-9, distance_unit and dist_conversion_factor Attributes	
-critical_area_lut_template	library	2017.06	RM 1-9, critical_area_lut_template Group	
-device_layer	library	2017.06	RM 1-10, device_layer, poly_layer, routing_layer, and cont_layer Groups	
-poly_layer	library	2017.06	RM 1-10, device_layer, poly_layer, routing_layer, and cont_layer Groups	
-routing_layer	library	2017.06	RM 1-10, device_layer, poly_layer, routing_layer, and cont_layer Groups	
-cont_layer	library	2017.06	RM 1-10, device_layer, poly_layer, routing_layer, and cont_layer Groups	
-define_group	library	2017.06	RM 1-22, define_group Complex Attribute	
-base_curves	library	2017.06	RM 1-24, base_curves Group	
-base_curve_type	base_curves	2017.06	RM 1-25, Complex Attributes	
-curve_x	base_curves	2017.06	RM 1-25, Complex Attributes	
-curve_y	base_curves	2017.06	RM 1-25, Complex Attributes	
-compact_lut_template	library	2017.06	RM 1-26, compact_lut_template Group	
-base_curves_group	compact_lut_template	2017.06	RM 1-26, Simple Attributes	
-variable_1	compact_lut_template	2017.06	RM 1-26, Simple Attributes	
-variable_2	compact_lut_template	2017.06	RM 1-26, Simple Attributes	
-variable_3	compact_lut_template	2017.06	RM 1-26, Simple Attributes	
-index_1	compact_lut_template	2017.06	RM 1-26, Complex Attributes	
-index_2	compact_lut_template	2017.06	RM 1-26, Complex Attributes	
-index_3	compact_lut_template	2017.06	RM 1-26, Complex Attributes	
-char_config	library	2017.06	RM 1-28, char_config Group	
-internal_power_calculation	char_config	2017.06	RM 1-29, Simple Attributes	
-three_state_disable_measurement_method	char_config	2017.06	RM 1-29, Simple Attributes	
-three_state_disable_current_threshold_abs	char_config	2017.06	RM 1-29, Simple Attributes	
-three_state_disable_current_threshold_rel	char_config	2017.06	RM 1-29, Simple Attributes	
-three_state_disable_monitor_node	char_config	2017.06	RM 1-29, Simple Attributes	
-three_state_cap_add_to_load_index	char_config	2017.06	RM 1-29, Simple Attributes	
-ccs_timing_segment_voltage_tolerance_rel	char_config	2017.06	RM 1-29, Simple Attributes	
-ccs_timing_delay_tolerance_rel	char_config	2017.06	RM 1-29, Simple Attributes	
-ccs_timing_voltage_margin_tolerance_rel	char_config	2017.06	RM 1-29, Simple Attributes	
-receiver_capacitance1_voltage_lower_threshold_pct_rise	char_config	2017.06	RM 1-29, Simple Attributes	
-receiver_capacitance1_voltage_upper_threshold_pct_rise	char_config	2017.06	RM 1-29, Simple Attributes	
-receiver_capacitance1_voltage_lower_threshold_pct_fall	char_config	2017.06	RM 1-29, Simple Attributes	
-receiver_capacitance1_voltage_upper_threshold_pct_fall	char_config	2017.06	RM 1-29, Simple Attributes	
-receiver_capacitance2_voltage_lower_threshold_pct_rise	char_config	2017.06	RM 1-29, Simple Attributes	
-receiver_capacitance2_voltage_upper_threshold_pct_rise	char_config	2017.06	RM 1-29, Simple Attributes	
-receiver_capacitance2_voltage_lower_threshold_pct_fall	char_config	2017.06	RM 1-29, Simple Attributes	
-receiver_capacitance2_voltage_upper_threshold_pct_fall	char_config	2017.06	RM 1-29, Simple Attributes	
-capacitance_voltage_lower_threshold_pct_rise	char_config	2017.06	RM 1-29, Simple Attributes	
-capacitance_voltage_lower_threshold_pct_fall	char_config	2017.06	RM 1-29, Simple Attributes	
-capacitance_voltage_upper_threshold_pct_rise	char_config	2017.06	RM 1-29, Simple Attributes	
-capacitance_voltage_upper_threshold_pct_fall	char_config	2017.06	RM 1-29, Simple Attributes	
-driver_waveform	char_config	2017.06	RM 1-29, Complex Attributes	
-driver_waveform_rise	char_config	2017.06	RM 1-29, Complex Attributes	
-driver_waveform_fall	char_config	2017.06	RM 1-29, Complex Attributes	
-input_stimulus_transition	char_config	2017.06	RM 1-29, Complex Attributes	
-input_stimulus_interval	char_config	2017.06	RM 1-29, Complex Attributes	
-unrelated_output_net_capacitance	char_config	2017.06	RM 1-29, Complex Attributes	
-default_value_selection_method	char_config	2017.06	RM 1-29, Complex Attributes	
-default_value_selection_method_rise	char_config	2017.06	RM 1-29, Complex Attributes	
-default_value_selection_method_fall	char_config	2017.06	RM 1-29, Complex Attributes	
-merge_tolerance_abs	char_config	2017.06	RM 1-29, Complex Attributes	
-merge_tolerance_rel	char_config	2017.06	RM 1-29, Complex Attributes	
-merge_selection	char_config	2017.06	RM 1-29, Complex Attributes	
-dc_current_template	library	2017.06	RM 1-42, dc_current_template Group	
-variable_1	dc_current_template	2017.06	RM 1-43, Simple Attributes	
-variable_2	dc_current_template	2017.06	RM 1-43, Simple Attributes	
-variable_3	dc_current_template	2017.06	RM 1-43, Simple Attributes	
-index_1	dc_current_template	2017.06	RM 1-43, Complex Attributes	
-index_2	dc_current_template	2017.06	RM 1-43, Complex Attributes	
-index_3	dc_current_template	2017.06	RM 1-43, Complex Attributes	
-em_lut_template	library	2017.06	RM 1-43, em_lut_template Group	
-variable_1	em_lut_template	2017.06	RM 1-44, variable_1, variable_2, and variable_3 Simple Attributes	
-variable_2	em_lut_template	2017.06	RM 1-44, variable_1, variable_2, and variable_3 Simple Attributes	
-variable_3	em_lut_template	2017.06	RM 1-44, variable_1, variable_2, and variable_3 Simple Attributes	
-index_1	em_lut_template	2017.06	RM 1-44, index_1 and index_2 Complex Attributes	
-index_2	em_lut_template	2017.06	RM 1-44, index_1 and index_2 Complex Attributes	
-fall_net_delay	library	2017.06	RM 1-45, fall_net_delay Group	
-index_1	fall_net_delay	2017.06	RM 1-45, Complex Attributes	
-index_2	fall_net_delay	2017.06	RM 1-45, Complex Attributes	
-values	fall_net_delay	2017.06	RM 1-45, Complex Attributes	
-fall_transition_degradation	library	2017.06	RM 1-46, fall_transition_degradation Group	
-index_1	fall_transition_degradation	2017.06	RM 1-46, Complex Attributes	
-index_2	fall_transition_degradation	2017.06	RM 1-46, Complex Attributes	
-values	fall_transition_degradation	2017.06	RM 1-46, Complex Attributes	
-input_voltage	library	2017.06	RM 1-47, input_voltage Group	
-fpga_isd	library	2017.06	RM 1-48, fpga_isd Group	
-drive	fpga_isd	2017.06	RM 1-49, Simple Attributes	
-io_type	fpga_isd	2017.06	RM 1-49, Simple Attributes	
-slew	fpga_isd	2017.06	RM 1-49, Simple Attributes	
-lu_table_template	library	2017.06	RM 1-50, lu_table_template Group	
-variable_1	lu_table_template	2017.06	RM 1-50, Simple Attributes	
-variable_2	lu_table_template	2017.06	RM 1-50, Simple Attributes	
-variable_3	lu_table_template	2017.06	RM 1-50, Simple Attributes	
-index_1	lu_table_template	2017.06	RM 1-50, Complex Attributes	
-index_2	lu_table_template	2017.06	RM 1-50, Complex Attributes	
-index_3	lu_table_template	2017.06	RM 1-50, Complex Attributes	
-maxcap_lut_template	library	2017.06	RM 1-54, maxcap_lut_template Group	
-variable_1	maxcap_lut_template	2017.06	RM 1-54, Simple Attributes	
-variable_2	maxcap_lut_template	2017.06	RM 1-54, Simple Attributes	
-index_1	maxcap_lut_template	2017.06	RM 1-54, Complex Attributes	
-index_2	maxcap_lut_template	2017.06	RM 1-54, Complex Attributes	
-maxtrans_lut_template	library	2017.06	RM 1-55, maxtrans_lut_template Group	
-variable_1	maxtrans_lut_template	2017.06	RM 1-55, Simple Attributes	
-variable_2	maxtrans_lut_template	2017.06	RM 1-55, Simple Attributes	
-index_1	maxtrans_lut_template	2017.06	RM 1-55, Complex Attributes	
-index_2	maxtrans_lut_template	2017.06	RM 1-55, Complex Attributes	
-normalized_driver_waveform	library	2017.06	RM 1-56, normalized_driver_waveform Group	
-driver_waveform_name	normalized_driver_waveform	2017.06	RM 1-56, Simple Attributes	
-index_1	normalized_driver_waveform	2017.06	RM 1-56, Complex Attributes	
-index_2	normalized_driver_waveform	2017.06	RM 1-56, Complex Attributes	
-values	normalized_driver_waveform	2017.06	RM 1-56, Complex Attributes	
-operating_conditions	library	2017.06	RM 1-57, operating_conditions Group	
-calc_mode	operating_conditions	2017.06	RM 1-57, Simple Attributes	
-parameteri	operating_conditions	2017.06	RM 1-57, Simple Attributes	
-process	operating_conditions	2017.06	RM 1-57, Simple Attributes	
-process_label	operating_conditions	2017.06	RM 1-57, Simple Attributes	
-temperature	operating_conditions	2017.06	RM 1-57, Simple Attributes	
-tree_type	operating_conditions	2017.06	RM 1-57, Simple Attributes	
-voltage	operating_conditions	2017.06	RM 1-57, Simple Attributes	
-output_current_template	library	2017.06	RM 1-59, output_current_template Group	
-variable_1	output_current_template	2017.06	RM 1-60, Simple Attributes	
-variable_2	output_current_template	2017.06	RM 1-60, Simple Attributes	
-variable_3	output_current_template	2017.06	RM 1-60, Simple Attributes	
-index_1	output_current_template	2017.06	RM 1-60, Complex Attributes	
-index_2	output_current_template	2017.06	RM 1-60, Complex Attributes	
-index_3	output_current_template	2017.06	RM 1-60, Complex Attributes	
-index3	output_current_template	2017.06	RM 1-60, index_1, index_2, and index3 Complex Attributes	
-output_voltage	library	2017.06	RM 1-60, output_voltage Group	
-part	library	2017.06	RM 1-62, part Group	
-default_step_level	part	2017.06	RM 1-62, Simple Attributes	
-fpga_isd	part	2017.06	RM 1-62, Simple Attributes	
-num_blockrams	part	2017.06	RM 1-62, Simple Attributes	
-num_cols	part	2017.06	RM 1-62, Simple Attributes	
-num_ffs	part	2017.06	RM 1-62, Simple Attributes	
-num_luts	part	2017.06	RM 1-62, Simple Attributes	
-num_rows	part	2017.06	RM 1-62, Simple Attributes	
-pin_count	part	2017.06	RM 1-62, Simple Attributes	
-max_count	part	2017.06	RM 1-62, Complex Attributes	
-valid_speed_grade	part	2017.06	RM 1-62, Complex Attributes	
-valid_step_level	part	2017.06	RM 1-62, Complex Attributes	
-speed_grade	part	2017.06	RM 1-62, Group	
-valid_step_levels	part	2017.06	RM 1-66, valid_step_levels Complex Attribute	
-fpga_isd	speed_grade	2017.06	RM 1-66, Simple Attribute	
-step_level	speed_grade	2017.06	RM 1-67, Complex Attribute	
-pg_current_template	library	2017.06	RM 1-67, pg_current_template Group	
-variable_1	pg_current_template	2017.06	RM 1-68, Simple Attributes	
-variable_2	pg_current_template	2017.06	RM 1-68, Simple Attributes	
-variable_3	pg_current_template	2017.06	RM 1-68, Simple Attributes	
-variable_4	pg_current_template	2017.06	RM 1-68, Simple Attributes	
-index_1	pg_current_template	2017.06	RM 1-68, Complex Attributes	
-index_2	pg_current_template	2017.06	RM 1-68, Complex Attributes	
-index_3	pg_current_template	2017.06	RM 1-68, Complex Attributes	
-index_4	pg_current_template	2017.06	RM 1-68, Complex Attributes	
-power_lut_template	library	2017.06	RM 1-69, power_lut_template Group	
-variable_1	power_lut_template	2017.06	RM 1-69, Simple Attributes	
-variable_2	power_lut_template	2017.06	RM 1-69, Simple Attributes	
-variable_3	power_lut_template	2017.06	RM 1-69, Simple Attributes	
-index_1	power_lut_template	2017.06	RM 1-69, Complex Attributes	
-index_2	power_lut_template	2017.06	RM 1-69, Complex Attributes	
-index_3	power_lut_template	2017.06	RM 1-69, Complex Attributes	
-domain	power_lut_template	2017.06	RM 1-69, Group	
-rise_net_delay	library	2017.06	RM 1-71, rise_net_delay Group	
-index_1	rise_net_delay	2017.06	RM 1-71, Complex Attributes	
-rise_transition_degradation	library	2017.06	RM 1-72, rise_transition_degradation Group	
-index_1	rise_transition_degradation	2017.06	RM 1-72, Complex Attributes	
-index_2	rise_transition_degradation	2017.06	RM 1-72, Complex Attributes	
-values	rise_transition_degradation	2017.06	RM 1-72, Complex Attributes	
-sensitization	library	2017.06	RM 1-73, sensitization Group	
-pin_names	sensitization	2017.06	RM 1-73, Complex Attributes	
-vector	sensitization	2017.06	RM 1-73, Complex Attributes	
-timing	pin	2017.06	RM 1-75, timing Group	
-type	library	2017.06	RM 1-75, type Group	
-base_type	type	2017.06	RM 1-75, Simple Attributes	
-bit_from	type	2017.06	RM 1-75, Simple Attributes	
-bit_to	type	2017.06	RM 1-75, Simple Attributes	
-bit_width	type	2017.06	RM 1-75, Simple Attributes	
-data_type	type	2017.06	RM 1-75, Simple Attributes	
-downto	type	2017.06	RM 1-75, Simple Attributes	
-user_parameters	library	2017.06	RM 1-77, user_parameters Group	
-parameteri	user_parameters	2017.06	RM 1-77, Simple Attributes	
-voltage_state_range_list	library	2017.06	RM 1-77, voltage_state_range_list Group	
-voltage_state_range	voltage_state_range_list	2017.06	RM 1-78, voltage_state_range Attribute	
-wire_load	library	2017.06	RM 1-78, wire_load Group	
-area	wire_load	2017.06	RM 1-79, Simple Attributes	
-capacitance	wire_load	2017.06	RM 1-79, Simple Attributes	
-resistance	wire_load	2017.06	RM 1-79, Simple Attributes	
-slope	wire_load	2017.06	RM 1-79, Simple Attributes	
-fanout_length	wire_load	2017.06	RM 1-79, Complex Attribute	
-wire_load_selection	library	2017.06	RM 1-81, wire_load_selection Group	
-wire_load_from_area	wire_load_selection	2017.06	RM 1-81, Complex Attribute	
-wire_load_table	library	2017.06	RM 1-81, wire_load_table Group	
-fanout_area	wire_load_table	2017.06	RM 1-82, Complex Attributes	
-fanout_capacitance	wire_load_table	2017.06	RM 1-82, Complex Attributes	
-fanout_length	wire_load_table	2017.06	RM 1-82, Complex Attributes	
-fanout_resistance	wire_load_table	2017.06	RM 1-82, Complex Attributes	
-library	wire_load_table	2017.06	RM 1-82, Complex Attributes	
-always_on	cell	2017.06	RM 2-4, always_on Simple Attribute	
-antenna_diode_type	cell	2017.06	RM 2-4, antenna_diode_type Simple Attribute	
-area	cell	2017.06	RM 2-4, area Simple Attribute	
-auxiliary_pad_cell	cell	2017.06	RM 2-5, auxiliary_pad_cell Simple Attribute	
-base_name	cell	2017.06	RM 2-5, base_name Simple Attribute	
-bus_naming_style	cell	2017.06	RM 2-5, bus_naming_style Simple Attribute	
-cell_footprint	cell	2017.06	RM 2-5, cell_footprint Simple Attribute	
-cell_leakage_power	cell	2017.06	RM 2-6, cell_leakage_power Simple Attribute	
-clock_gating_integrated_cell	cell	2017.06	RM 2-6, clock_gating_integrated_cell Simple Attribute	
-contention_condition	cell	2017.06	RM 2-9, contention_condition Simple Attribute	
-dont_fault	cell	2017.06	RM 2-9, dont_fault Simple Attribute	
-dont_touch	cell	2017.06	RM 2-10, dont_touch Simple Attribute	
-dont_use	cell	2017.06	RM 2-10, dont_use Simple Attribute	
-driver_type	cell	2017.06	RM 2-10, driver_type Simple Attribute	
-driver_waveform	cell	2017.06	RM 2-11, driver_waveform Simple Attribute	
-em_temp_degradation_factor	cell	2017.06	RM 2-13, em_temp_degradation_factor Simple Attribute	
-fpga_cell_type	cell	2017.06	RM 2-13, fpga_cell_type Simple Attribute	
-fpga_isd	cell	2017.06	RM 2-13, fpga_isd Simple Attribute	
-interface_timing	cell	2017.06	RM 2-14, interface_timing Simple Attribute	
-io_type	cell	2017.06	RM 2-14, io_type Simple Attribute	
-is_pad	cell	2017.06	RM 2-14, is_pad Simple Attribute	
-is_pll_cell	cell	2017.06	RM 2-15, is_pll_cell Simple Attribute	
-is_clock_gating_cell	cell	2017.06	RM 2-16, is_clock_gating_cell Simple Attribute	
-is_clock_isolation_cell	cell	2017.06	RM 2-17, is_clock_isolation_cell Simple Attribute	
-is_isolation_cell	cell	2017.06	RM 2-17, is_isolation_cell Simple Attribute	
-is_level_shifter	cell	2017.06	RM 2-17, is_level_shifter Simple Attribute	
-is_macro_cell	cell	2017.06	RM 2-18, is_macro_cell Simple Attribute	
-is_soi	cell	2017.06	RM 2-18, is_soi Simple Attribute	
-level_shifter_type	cell	2017.06	RM 2-18, level_shifter_type Simple Attribute	
-map_only	cell	2017.06	RM 2-19, map_only Simple Attribute	
-pad_cell	cell	2017.06	RM 2-19, pad_cell Simple Attribute	
-pad_type	cell	2017.06	RM 2-20, pad_type Simple Attribute	
-power_cell_type	cell	2017.06	RM 2-20, power_cell_type Simple Attribute	
-power_gating_cell	cell	2017.06	RM 2-20, power_gating_cell Simple Attribute	
-preferred	cell	2017.06	RM 2-21, preferred Simple Attribute	
-retention_cell	cell	2017.06	RM 2-21, retention_cell Simple Attribute	
-sensitization_master	cell	2017.06	RM 2-22, sensitization_master Simple Attribute	
-single_bit_degenerate	cell	2017.06	RM 2-22, single_bit_degenerate Simple Attribute	
-slew_type	cell	2017.06	RM 2-23, slew_type Simple Attribute	
-switch_cell_type	cell	2017.06	RM 2-23, switch_cell_type Simple Attribute	
-threshold_voltage_group	cell	2017.06	RM 2-23, threshold_voltage_group Simple Attribute	
-timing_model_type	cell	2017.06	RM 2-24, timing_model_type Simple Attribute	
-use_for_size_only	cell	2017.06	RM 2-24, use_for_size_only Simple Attribute	
-input_voltage_range	cell	2017.06	RM 2-25, input_voltage_range Attribute	
-output_voltage_range	cell	2017.06	RM 2-26, output_voltage_range Attribute	
-pin_equal	cell	2017.06	RM 2-26, pin_equal Complex Attribute	
-pin_name_map	cell	2017.06	RM 2-27, pin_name_map Complex Attribute	
-pin_opposite	cell	2017.06	RM 2-27, pin_opposite Complex Attribute	
-resource_usage	cell	2017.06	RM 2-27, resource_usage Complex Attribute	
-critical_area_table	cell	2017.06	RM 2-30, critical_area_table Group	
-defect_type	critical_area_table	2017.06	RM 2-30, defect_type Attribute	
-related_layer	critical_area_table	2017.06	RM 2-31, related_layer Attribute	
-index_1	critical_area_table	2017.06	RM 2-31, index_1 Attribute	
-values	critical_area_table	2017.06	RM 2-32, values Attribute	
-bundle	cell	2017.06	RM 2-32, bundle Group	
-members	bundle	2017.06	RM 2-33, Complex Attribute	
-capacitance	bundle	2017.06	RM 2-34, capacitance Simple Attribute	
-direction	bundle	2017.06	RM 2-34, direction Simple Attribute	
-function	bundle	2017.06	RM 2-35, function Simple Attribute	
-bus	cell	2017.06	RM 2-39, bus Group	
-pin	bus	2017.06	RM 2-40, Group Statement	
-bus_type	bus	2017.06	RM 2-40, bus_type Simple Attribute	
-scan_start_pin	bus	2017.06	RM 2-40, scan_start_pin Simple Attribute	
-scan_pin_inverted	bus	2017.06	RM 2-41, scan_pin_inverted Attribute	
-capacitance	bus	2017.06	RM 2-41, capacitance Simple Attribute	
-direction	bus	2017.06	RM 2-42, direction Simple Attribute	
-char_config	cell	2017.06	RM 2-45, char_config Group	
-clear_condition	cell	2017.06	RM 2-46, clear_condition Group	
-input	clear_condition	2017.06	RM 2-46, Simple Attributes	
-required_condition	clear_condition	2017.06	RM 2-46, Simple Attributes	
-clock_condition	cell	2017.06	RM 2-47, clock_condition Group	
-clocked_on	clock_condition	2017.06	RM 2-47, Simple Attributes	
-clocked_on_also	clock_condition	2017.06	RM 2-48, clocked_on_also Attribute	
-required_condition	clock_condition	2017.06	RM 2-48, required_condition Attribute	
-required_condition_also	clock_condition	2017.06	RM 2-48, required_condition_also Attribute	
-hold_state	clock_condition	2017.06	RM 2-49, hold_state Attribute	
-hold_state_also	clock_condition	2017.06	RM 2-49, hold_state_also Attribute	
-dynamic_current	cell	2017.06	RM 2-49, dynamic_current Group	
-related_inputs	dynamic_current	2017.06	RM 2-50, Simple Attributes	
-related_outputs	dynamic_current	2017.06	RM 2-50, Simple Attributes	
-typical_capacitances	dynamic_current	2017.06	RM 2-50, Simple Attributes	
-when	dynamic_current	2017.06	RM 2-50, Simple Attributes	
-switching_group	dynamic_current	2017.06	RM 2-50, Group Statement	
-ff	cell	2017.06	RM 2-50, ff, latch, ff_bank, and latch_bank Groups	
-latch	cell	2017.06	RM 2-50, ff, latch, ff_bank, and latch_bank Groups	
-ff_bank	cell	2017.06	RM 2-50, ff, latch, ff_bank, and latch_bank Groups	
-latch_bank	cell	2017.06	RM 2-50, ff, latch, ff_bank, and latch_bank Groups	
-input_switching_condition	switching_group	2017.06	RM 2-53, Simple Attributes	
-output_switching_condition	switching_group	2017.06	RM 2-53, Simple Attributes	
-min_input_switching_count	switching_group	2017.06	RM 2-53, Simple Attributes	
-max_input_switching_count	switching_group	2017.06	RM 2-53, Simple Attributes	
-pg_current	switching_group	2017.06	RM 2-53, Group	
-vector	pg_current	2017.06	RM 2-56, Group	
-compact_ccs_power	pg_current	2017.06	RM 2-56, compact_ccs_power Group	
-base_curves_group	compact_ccs_power	2017.06	RM 2-57, Complex Attributes	
-index_output	compact_ccs_power	2017.06	RM 2-57, Complex Attributes	
-index_1	compact_ccs_power	2017.06	RM 2-57, Complex Attributes	
-index_2	compact_ccs_power	2017.06	RM 2-57, Complex Attributes	
-index_3	compact_ccs_power	2017.06	RM 2-57, Complex Attributes	
-index_4	compact_ccs_power	2017.06	RM 2-57, Complex Attributes	
-values	compact_ccs_power	2017.06	RM 2-57, Complex Attributes	
-index_1	vector	2017.06	RM 2-58, Simple Attributes	
-index_2	vector	2017.06	RM 2-58, Simple Attributes	
-index_3	vector	2017.06	RM 2-58, Simple Attributes	
-index_4	vector	2017.06	RM 2-58, Simple Attributes	
-index_output	vector	2017.06	RM 2-58, Simple Attributes	
-reference_time	vector	2017.06	RM 2-58, Simple Attributes	
-values	vector	2017.06	RM 2-58, Simple Attributes	
-clear	ff	2017.06	RM 2-60, Simple Attributes	
-clear_preset_var1	ff	2017.06	RM 2-60, Simple Attributes	
-clear_preset_var2	ff	2017.06	RM 2-60, Simple Attributes	
-clocked_on	ff	2017.06	RM 2-60, Simple Attributes	
-clocked_on_also	ff	2017.06	RM 2-60, Simple Attributes	
-next_state	ff	2017.06	RM 2-60, Simple Attributes	
-preset	ff	2017.06	RM 2-60, Simple Attributes	
-clocked_on	ff_bank	2017.06	RM 2-67, Simple Attributes	
-next_state	ff_bank	2017.06	RM 2-67, Simple Attributes	
-clear	ff_bank	2017.06	RM 2-67, Simple Attributes	
-preset	ff_bank	2017.06	RM 2-67, Simple Attributes	
-clear_preset_var1	ff_bank	2017.06	RM 2-67, Simple Attributes	
-clear_preset_var2	ff_bank	2017.06	RM 2-67, Simple Attributes	
-clocked_on_also	ff_bank	2017.06	RM 2-67, Simple Attributes	
-fpga_condition	cell	2017.06	RM 2-73, fpga_condition Group	
-fpga_condition_value	fpga_condition	2017.06	RM 2-73, Group	
-fpga_arc_condition	fpga_condition_value	2017.06	RM 2-74, Simple Attribute	
-generated_clock	cell	2017.06	RM 2-75, generated_clock Group	
-clock_pin	generated_clock	2017.06	RM 2-75, Simple Attributes	
-master_pin	generated_clock	2017.06	RM 2-75, Simple Attributes	
-divided_by	generated_clock	2017.06	RM 2-75, Simple Attributes	
-multiplied_by	generated_clock	2017.06	RM 2-75, Simple Attributes	
-invert	generated_clock	2017.06	RM 2-75, Simple Attributes	
-duty_cycle	generated_clock	2017.06	RM 2-75, Simple Attributes	
-edges	generated_clock	2017.06	RM 2-75, Complex Attributes	
-shifts	generated_clock	2017.06	RM 2-75, Complex Attributes	
-intrinsic_parasitic	cell	2017.06	RM 2-78, intrinsic_parasitic Group	
-when	intrinsic_parasitic	2017.06	RM 2-79, Simple Attributes	
-reference_pg_pin	intrinsic_parasitic	2017.06	RM 2-79, Simple Attributes	
-mode	intrinsic_parasitic	2017.06	RM 2-79, Complex Attribute	
-intrinsic_capacitance	intrinsic_parasitic	2017.06	RM 2-79, Groups	
-intrinsic_resistance	intrinsic_parasitic	2017.06	RM 2-79, Groups	
-total_capacitance	intrinsic_parasitic	2017.06	RM 2-79, Groups	
-value	intrinsic_capacitance	2017.06	RM 2-81, Simple Attributes	
-reference_pg_pin	intrinsic_capacitance	2017.06	RM 2-81, Simple Attributes	
-lut_values	intrinsic_capacitance	2017.06	RM 2-81, Group	
-related_output	intrinsic_resistance	2017.06	RM 2-82, Simple Attributes	
-lut_values	intrinsic_resistance	2017.06	RM 2-83, Group	
-value	intrinsic_resistance	2017.06	RM 2-83, value Simple Attribute	
-reference_pg_pin	intrinsic_resistance	2017.06	RM 2-83, reference_pg_pin Simple Attribute	
-clear	latch	2017.06	RM 2-85, Simple Attributes	
-clear_preset_var1	latch	2017.06	RM 2-85, Simple Attributes	
-clear_preset_var2	latch	2017.06	RM 2-85, Simple Attributes	
-data_in	latch	2017.06	RM 2-85, Simple Attributes	
-enable	latch	2017.06	RM 2-85, Simple Attributes	
-enable_also	latch	2017.06	RM 2-85, Simple Attributes	
-preset	latch	2017.06	RM 2-85, Simple Attributes	
-enable	latch_bank	2017.06	RM 2-89, Simple Attributes	
-enable_also	latch_bank	2017.06	RM 2-89, Simple Attributes	
-data_in	latch_bank	2017.06	RM 2-89, Simple Attributes	
-clear	latch_bank	2017.06	RM 2-89, Simple Attributes	
-preset	latch_bank	2017.06	RM 2-89, Simple Attributes	
-clear_preset_var1	latch_bank	2017.06	RM 2-89, Simple Attributes	
-clear_preset_var2	latch_bank	2017.06	RM 2-90, clear_preset_var1 and clear_preset_var2 Simple Attributes	
-leakage_current	cell	2017.06	RM 2-97, leakage_current Group	
-when	leakage_current	2017.06	RM 2-97, Simple Attributes	
-value	leakage_current	2017.06	RM 2-97, Simple Attributes	
-mode	leakage_current	2017.06	RM 2-97, Complex Attribute	
-pg_current	leakage_current	2017.06	RM 2-97, Group	
-value	pg_current	2017.06	RM 2-98, Simple Attribute	
-gate_leakage	leakage_current	2017.06	RM 2-99, gate_leakage Group	
-input_low_value	gate_leakage	2017.06	RM 2-99, Simple Attributes	
-input_high_value	gate_leakage	2017.06	RM 2-99, Simple Attributes	
-leakage_power	cell	2017.06	RM 2-101, leakage_power Group	
-power_level	leakage_power	2017.06	RM 2-101, Simple Attributes	
-related_pg_pin	leakage_power	2017.06	RM 2-101, Simple Attributes	
-when	leakage_power	2017.06	RM 2-101, Simple Attributes	
-value	leakage_power	2017.06	RM 2-101, Simple Attributes	
-mode	leakage_power	2017.06	RM 2-101, Complex Attribute	
-lut	cell	2017.06	RM 2-104, lut Group	
-input_pins	lut	2017.06	RM 2-104, input_pins Simple Attribute	
-mode_definition	cell	2017.06	RM 2-104, mode_definition Group	
-mode_value	mode_definition	2017.06	RM 2-105, Groups	
-when	mode_value	2017.06	RM 2-105, Simple Attributes	
-sdf_cond	mode_value	2017.06	RM 2-105, Simple Attributes	
-pg_setting	mode_value	2017.06	RM 2-105, Complex Attributes	
-pg_setting_definition	cell	2017.06	RM 2-106, pg_setting_definition Group	
-default_pg_setting	pg_setting_definition	2017.06	RM 2-107, Simple Attributes	
-illegal_transition_if_undefined	pg_setting_definition	2017.06	RM 2-107, Simple Attributes	
-pg_setting_value	pg_setting_definition	2017.06	RM 2-107, Groups	
-pg_setting_transition	pg_setting_definition	2017.06	RM 2-107, Groups	
-mode_definition	pg_setting_definition	2017.06	RM 2-107, Groups	
-pg_pin_condition	pg_setting_value	2017.06	RM 2-108, Simple Attributes	
-pg_setting_condition	pg_setting_value	2017.06	RM 2-108, Simple Attributes	
-pg_pin_active_state	pg_setting_value	2017.06	RM 2-108, Complex Attributes	
-pg_setting_active_state	pg_setting_value	2017.06	RM 2-108, Complex Attributes	
-is_illegal	pg_setting_transition	2017.06	RM 2-110, Simple Attributes	
-start_setting	pg_setting_transition	2017.06	RM 2-110, Simple Attributes	
-end_setting	pg_setting_transition	2017.06	RM 2-110, Simple Attributes	
-pg_pin	cell	2017.06	RM 2-110, pg_pin Group	
-voltage_name	pg_pin	2017.06	RM 2-111, Simple Attributes	
-pg_type	pg_pin	2017.06	RM 2-111, Simple Attributes	
-user_pg_type	pg_pin	2017.06	RM 2-111, Simple Attributes	
-physical_connection	pg_pin	2017.06	RM 2-111, Simple Attributes	
-related_bias_pin	pg_pin	2017.06	RM 2-111, Simple Attributes	
-is_insulated	pg_pin	2017.06	RM 2-115, is_insulated Simple Attribute	
-tied_to	pg_pin	2017.06	RM 2-116, tied_to Simple Attribute	
-preset_condition	cell	2017.06	RM 2-116, preset_condition Group	
-input	preset_condition	2017.06	RM 2-116, Simple Attributes	
-required_condition	preset_condition	2017.06	RM 2-116, Simple Attributes	
-retention_condition	cell	2017.06	RM 2-117, retention_condition Group	
-power_down_function	retention_condition	2017.06	RM 2-117, Simple Attributes	
-required_condition	retention_condition	2017.06	RM 2-117, Simple Attributes	
-statetable	cell	2017.06	RM 2-118, statetable Group	
-test_cell	cell	2017.06	RM 2-118, test_cell Group	
-ff	test_cell	2017.06	RM 2-119, Groups	
-ff_bank	test_cell	2017.06	RM 2-119, Groups	
-latch	test_cell	2017.06	RM 2-119, Groups	
-latch_bank	test_cell	2017.06	RM 2-119, Groups	
-pin	test_cell	2017.06	RM 2-119, Groups	
-statetable	test_cell	2017.06	RM 2-119, Groups	
-pin	cell	2017.06	RM 2-119, pin Group	
-direction	pin	2017.06	RM 2-119, Simple Attributes	
-statetable	test_cell.pin	2017.06	RM 2-120, Group	
-function	pin	2017.06	RM 3-3, Simple Attributes in a pin Group	
-signal_type	pin	2017.06	RM 3-3, Simple Attributes in a pin Group	
-test_output_only	pin	2017.06	RM 3-3, Simple Attributes in a pin Group	
-type	cell	2017.06	RM 2-123, type Group	
-cell_name	model	2017.06	RM 2-126, Simple Attribute	
-short	model	2017.06	RM 2-126, Complex Attribute	
-alive_during_power_up	pin	2017.06	RM 3-4, alive_during_power_up Simple Attribute	
-always_on	pin	2017.06	RM 3-4, always_on Simple Attribute	
-antenna_diode_related_ground_pins	pin	2017.06	RM 3-5, antenna_diode_related_ground_pins Simple Attribute	
-antenna_diode_related_power_pins	pin	2017.06	RM 3-5, antenna_diode_related_power_pins Simple Attribute	
-antenna_diode_type	pin	2017.06	RM 3-5, antenna_diode_type Simple Attribute	
-bit_width	pin	2017.06	RM 3-6, bit_width Simple Attribute	
-capacitance	pin	2017.06	RM 3-6, capacitance Simple Attribute	
-clamp_0_function	pin	2017.06	RM 3-6, clamp_0_function Simple Attribute	
-clamp_1_function	pin	2017.06	RM 3-7, clamp_1_function Simple Attribute	
-clamp_z_function	pin	2017.06	RM 3-7, clamp_z_function Simple Attribute	
-clamp_latch_function	pin	2017.06	RM 3-7, clamp_latch_function Simple Attribute	
-clock	pin	2017.06	RM 3-8, clock Simple Attribute	
-clock_gate_clock_pin	pin	2017.06	RM 3-8, clock_gate_clock_pin Simple Attribute	
-clock_gate_enable_pin	pin	2017.06	RM 3-8, clock_gate_enable_pin Simple Attribute	
-clock_gate_test_pin	pin	2017.06	RM 3-9, clock_gate_test_pin Simple Attribute	
-clock_gate_obs_pin	pin	2017.06	RM 3-9, clock_gate_obs_pin Simple Attribute	
-clock_gate_out_pin	pin	2017.06	RM 3-9, clock_gate_out_pin Simple Attribute	
-clock_isolation_cell_clock_pin	pin	2017.06	RM 3-10, clock_isolation_cell_clock_pin Simple Attribute	
-complementary_pin	pin	2017.06	RM 3-10, complementary_pin Simple Attribute	
-connection_class	pin	2017.06	RM 3-11, connection_class Simple Attribute	
-data_in_type	pin	2017.06	RM 3-11, data_in_type Simple Attribute	
-dont_fault	pin	2017.06	RM 3-12, dont_fault Simple Attribute	
-drive_current	pin	2017.06	RM 3-13, drive_current Simple Attribute	
-driver_type	pin	2017.06	RM 3-13, driver_type Simple Attribute	
-driver_waveform	pin	2017.06	RM 3-19, driver_waveform Simple Attribute	
-fall_capacitance	pin	2017.06	RM 3-19, fall_capacitance Simple Attribute	
-fall_current_slope_after_threshold	pin	2017.06	RM 3-20, fall_current_slope_after_threshold Simple Attribute	
-fall_current_slope_before_threshold	pin	2017.06	RM 3-21, fall_current_slope_before_threshold Simple Attribute	
-fall_time_after_threshold	pin	2017.06	RM 3-21, fall_time_after_threshold Simple Attribute	
-fall_time_before_threshold	pin	2017.06	RM 3-21, fall_time_before_threshold Simple Attribute	
-fanout_load	pin	2017.06	RM 3-22, fanout_load Simple Attribute	
-fault_model	pin	2017.06	RM 3-22, fault_model Simple Attribute	
-has_builtin_pad	pin	2017.06	RM 3-25, has_builtin_pad Simple Attribute	
-has_pass_gate	pin	2017.06	RM 3-25, has_pass_gate Simple Attribute	
-hysteresis	pin	2017.06	RM 3-25, hysteresis Simple Attribute	
-illegal_clamp_condition	pin	2017.06	RM 3-26, illegal_clamp_condition Simple Attribute	
-input_map	pin	2017.06	RM 3-26, input_map Simple Attribute	
-input_signal_level	pin	2017.06	RM 3-26, input_signal_level Simple Attribute	
-input_threshold_pct_fall	pin	2017.06	RM 3-27, input_threshold_pct_fall Simple Attribute	
-input_threshold_pct_rise	pin	2017.06	RM 3-27, input_threshold_pct_rise Simple Attribute	
-input_voltage	pin	2017.06	RM 3-28, input_voltage Simple Attribute	
-internal_node	pin	2017.06	RM 3-28, internal_node Simple Attribute	
-inverted_output	pin	2017.06	RM 3-28, inverted_output Simple Attribute	
-is_analog	pin	2017.06	RM 3-29, is_analog Attribute	
-is_pad	pin	2017.06	RM 3-29, is_pad Simple Attribute	
-is_pll_reference_pin	pin	2017.06	RM 3-30, is_pll_reference_pin Attribute	
-is_pll_feedback_pin	pin	2017.06	RM 3-30, is_pll_feedback_pin Attribute	
-is_pll_output_pin	pin	2017.06	RM 3-31, is_pll_output_pin Attribute	
-is_unbuffered	pin	2017.06	RM 3-32, is_unbuffered Simple Attribute	
-isolation_cell_enable_pin	pin	2017.06	RM 3-32, isolation_cell_enable_pin Simple Attribute	
-isolation_cell_data_pin	pin	2017.06	RM 3-33, isolation_cell_data_pin Simple Attribute	
-permit_power_down	pin	2017.06	RM 3-33, permit_power_down Simple Attribute	
-alive_during_partial_power_down	pin	2017.06	RM 3-33, alive_during_partial_power_down Simple Attribute	
-is_isolated	pin	2017.06	RM 3-34, is_isolated Simple Attribute	
-isolation_enable_condition	pin	2017.06	RM 3-34, isolation_enable_condition Simple Attribute	
-level_shifter_data_pin	pin	2017.06	RM 3-35, level_shifter_data_pin Simple Attribute	
-level_shifter_enable_pin	pin	2017.06	RM 3-35, level_shifter_enable_pin Simple Attribute	
-map_to_logic	pin	2017.06	RM 3-35, map_to_logic Simple Attribute	
-max_capacitance	pin	2017.06	RM 3-36, max_capacitance Simple Attribute	
-max_fanout	pin	2017.06	RM 3-36, max_fanout Simple Attribute	
-max_transition	pin	2017.06	RM 3-37, max_transition Simple Attribute	
-min_capacitance	pin	2017.06	RM 3-37, min_capacitance Simple Attribute	
-min_fanout	pin	2017.06	RM 3-37, min_fanout Simple Attribute	
-min_period	pin	2017.06	RM 3-38, min_period Simple Attribute	
-min_pulse_width_high	pin	2017.06	RM 3-38, min_pulse_width_high Simple Attribute	
-min_pulse_width_low	pin	2017.06	RM 3-39, min_pulse_width_low Simple Attribute	
-multicell_pad_pin	pin	2017.06	RM 3-39, multicell_pad_pin Simple Attribute	
-nextstate_type	pin	2017.06	RM 3-39, nextstate_type Simple Attribute	
-output_signal_level	pin	2017.06	RM 3-40, output_signal_level Simple Attribute	
-output_signal_level_high	pin	2017.06	RM 3-40, output_signal_level_high Simple Attribute	
-output_signal_level_low	pin	2017.06	RM 3-40, output_signal_level_low Simple Attribute	
-output_voltage	pin	2017.06	RM 3-40, output_voltage Simple Attribute	
-pg_function	pin	2017.06	RM 3-40, pg_function Simple Attribute	
-pin_func_type	pin	2017.06	RM 3-41, pin_func_type Simple Attribute	
-power_down_function	pin	2017.06	RM 3-41, power_down_function Simple Attribute	
-prefer_tied	pin	2017.06	RM 3-42, prefer_tied Simple Attribute	
-primary_output	pin	2017.06	RM 3-42, primary_output Simple Attribute	
-pulling_current	pin	2017.06	RM 3-42, pulling_current Simple Attribute	
-pulling_resistance	pin	2017.06	RM 3-43, pulling_resistance Simple Attribute	
-pulse_clock	pin	2017.06	RM 3-43, pulse_clock Simple Attribute	
-related_ground_pin	pin	2017.06	RM 3-43, related_ground_pin Simple Attribute	
-related_power_pin	pin	2017.06	RM 3-44, related_power_pin Simple Attribute	
-restore_action	pin	2017.06	RM 3-44, restore_action Simple Attribute	
-restore_condition	pin	2017.06	RM 3-45, restore_condition Simple Attribute	
-restore_edge_type	pin	2017.06	RM 3-45, restore_edge_type Simple Attribute	
-rise_capacitance	pin	2017.06	RM 3-45, rise_capacitance Simple Attribute	
-rise_current_slope_after_threshold	pin	2017.06	RM 3-46, rise_current_slope_after_threshold Simple Attribute	
-rise_current_slope_before_threshold	pin	2017.06	RM 3-46, rise_current_slope_before_threshold Simple Attribute	
-rise_time_after_threshold	pin	2017.06	RM 3-47, rise_time_after_threshold Simple Attribute	
-rise_time_before_threshold	pin	2017.06	RM 3-47, rise_time_before_threshold Simple Attribute	
-save_action	pin	2017.06	RM 3-47, save_action Simple Attribute	
-save_condition	pin	2017.06	RM 3-48, save_condition Simple Attribute	
-slew_control	pin	2017.06	RM 3-50, slew_control Simple Attribute	
-slew_lower_threshold_pct_fall	pin	2017.06	RM 3-50, slew_lower_threshold_pct_fall Simple Attribute	
-slew_lower_threshold_pct_rise	pin	2017.06	RM 3-51, slew_lower_threshold_pct_rise Simple Attribute	
-slew_upper_threshold_pct_fall	pin	2017.06	RM 3-51, slew_upper_threshold_pct_fall Simple Attribute	
-slew_upper_threshold_pct_rise	pin	2017.06	RM 3-52, slew_upper_threshold_pct_rise Simple Attribute	
-state_function	pin	2017.06	RM 3-52, state_function Simple Attribute	
-std_cell_main_rail	pin	2017.06	RM 3-52, std_cell_main_rail Simple Attribute	
-switch_function	pin	2017.06	RM 3-53, switch_function Simple Attribute	
-switch_pin	pin	2017.06	RM 3-53, switch_pin Simple Attribute	
-three_state	pin	2017.06	RM 3-54, three_state Simple Attribute	
-x_function	pin	2017.06	RM 3-54, x_function Simple Attribute	
-fall_capacitance_range	pin	2017.06	RM 3-54, fall_capacitance_range Complex Attribute	
-power_gating_pin	pin	2017.06	RM 3-55, power_gating_pin Complex Attribute	
-retention_pin	pin	2017.06	RM 3-55, retention_pin Complex Attribute	
-rise_capacitance_range	pin	2017.06	RM 3-56, rise_capacitance_range Complex Attribute	
-ccsn_first_stage	pin	2017.06	RM 3-57, ccsn_first_stage Group	
-is_inverting	ccsn_first_stage	2017.06	RM 3-59, Simple Attributes	
-is_needed	ccsn_first_stage	2017.06	RM 3-59, Simple Attributes	
-is_pass_gate	ccsn_first_stage	2017.06	RM 3-59, Simple Attributes	
-miller_cap_fall	ccsn_first_stage	2017.06	RM 3-59, Simple Attributes	
-miller_cap_rise	ccsn_first_stage	2017.06	RM 3-59, Simple Attributes	
-stage_type	ccsn_first_stage	2017.06	RM 3-59, Simple Attributes	
-when	ccsn_first_stage	2017.06	RM 3-59, Simple Attributes	
-mode	ccsn_first_stage	2017.06	RM 3-59, Complex Attribute	
-dc_current	ccsn_first_stage	2017.06	RM 3-59, Group Statements	
-output_voltage_fall	ccsn_first_stage	2017.06	RM 3-59, Group Statements	
-output_voltage_rise	ccsn_first_stage	2017.06	RM 3-59, Group Statements	
-propagated_noise_low	ccsn_first_stage	2017.06	RM 3-59, Group Statements	
-propagated_noise_rise	ccsn_first_stage	2017.06	RM 3-59, Group Statements	
-index_1	output_voltage_fall	2017.06	RM 3-62, Complex Attributes	
-index_2	output_voltage_fall	2017.06	RM 3-62, Complex Attributes	
-propagated_noise_high	ccsn_first_stage	2017.06	RM 3-63, propagated_noise_high Group	
-index_1	propagated_noise_high	2017.06	RM 3-63, Complex Attributes	
-index_2	propagated_noise_high	2017.06	RM 3-63, Complex Attributes	
-index_3	propagated_noise_high	2017.06	RM 3-63, Complex Attributes	
-index_4	propagated_noise_high	2017.06	RM 3-63, Complex Attributes	
-values	propagated_noise_high	2017.06	RM 3-63, Complex Attributes	
-ccsn_last_stage	pin	2017.06	RM 3-64, ccsn_last_stage Group	
-char_config	pin	2017.06	RM 3-64, char_config Group	
-pin	char_config	2017.06	RM 3-65, Complex Attributes	
-electromigration	pin	2017.06	RM 3-65, electromigration Group	
-related_pin	electromigration	2017.06	RM 3-65, Simple Attributes	
-related_bus_pins	electromigration	2017.06	RM 3-65, Simple Attributes	
-when	electromigration	2017.06	RM 3-65, Simple Attributes	
-index_1	electromigration	2017.06	RM 3-66, Complex Attributes	
-index_2	electromigration	2017.06	RM 3-66, Complex Attributes	
-values	electromigration	2017.06	RM 3-66, Complex Attributes	
-em_max_toggle_rate	electromigration	2017.06	RM 3-66, Group Statement	
-current_type	em_max_toggle_rate	2017.06	RM 3-68, Simple Attribute	
-index_1	em_max_toggle_rate	2017.06	RM 3-68, Complex Attributes	
-input_ccb	pin	2017.06	RM 3-69, input_ccb Group	
-related_ccb_node	input_ccb	2017.06	RM 3-69, Simple Attributes	
-output_ccb	pin	2017.06	RM 3-70, output_ccb Group	
-internal_power	pin	2017.06	RM 3-70, internal_power Group	
-equal_or_opposite_output	internal_power	2017.06	RM 3-70, Simple Attributes	
-falling_together_group	internal_power	2017.06	RM 3-70, Simple Attributes	
-power_level	internal_power	2017.06	RM 3-70, Simple Attributes	
-related_pin	internal_power	2017.06	RM 3-70, Simple Attributes	
-related_pg_pin	internal_power	2017.06	RM 3-70, Simple Attributes	
-rising_together_group	internal_power	2017.06	RM 3-70, Simple Attributes	
-switching_interval	internal_power	2017.06	RM 3-70, Simple Attributes	
-switching_together_group	internal_power	2017.06	RM 3-70, Simple Attributes	
-when	internal_power	2017.06	RM 3-70, Simple Attributes	
-mode	internal_power	2017.06	RM 3-70, Complex Attribute	
-domain	internal_power	2017.06	RM 3-70, Group Statements	
-fall_power	internal_power	2017.06	RM 3-70, Group Statements	
-index_1	fall_power	2017.06	RM 3-78, Complex Attributes	
-index_2	fall_power	2017.06	RM 3-78, Complex Attributes	
-index_3	fall_power	2017.06	RM 3-78, Complex Attributes	
-values	fall_power	2017.06	RM 3-78, Complex Attributes	
-float	fall_power	2017.06	RM 3-78, Complex Attributes	
-power	internal_power	2017.06	RM 3-79, power Group	
-index_1	power	2017.06	RM 3-79, Complex Attributes	
-index_2	power	2017.06	RM 3-79, Complex Attributes	
-index_3	power	2017.06	RM 3-79, Complex Attributes	
-values	power	2017.06	RM 3-79, Complex Attributes	
-float	power	2017.06	RM 3-79, Complex Attributes	
-rise_power	internal_power	2017.06	RM 3-80, rise_power Group	
-index_1	rise_power	2017.06	RM 3-80, Complex Attributes	
-index_2	rise_power	2017.06	RM 3-80, Complex Attributes	
-index_3	rise_power	2017.06	RM 3-80, Complex Attributes	
-values	rise_power	2017.06	RM 3-80, Complex Attributes	
-float	rise_power	2017.06	RM 3-80, Complex Attributes	
-max_cap	pin	2017.06	RM 3-82, max_cap Group	
-max_trans	pin	2017.06	RM 3-83, max_trans Group	
-min_pulse_width	pin	2017.06	RM 3-84, min_pulse_width Group	
-constraint_high	min_pulse_width	2017.06	RM 3-85, Simple Attributes	
-constraint_low	min_pulse_width	2017.06	RM 3-85, Simple Attributes	
-when	min_pulse_width	2017.06	RM 3-85, Simple Attributes	
-sdf_cond	min_pulse_width	2017.06	RM 3-85, Simple Attributes	
-mode	min_pulse_width	2017.06	RM 3-85, Complex Attributes	
-minimum_period	pin	2017.06	RM 3-87, minimum_period Group	
-constraint	minimum_period	2017.06	RM 3-87, Simple Attributes	
-when	minimum_period	2017.06	RM 3-87, Simple Attributes	
-sdf_cond	minimum_period	2017.06	RM 3-87, Simple Attributes	
-mode	minimum_period	2017.06	RM 3-87, Complex Attributes	
-receiver_capacitance	pin	2017.06	RM 3-89, receiver_capacitance Group	
-receiver_capacitance1_fall	receiver_capacitance	2017.06	RM 3-89, receiver_capacitance1_fall Group	
-values	receiver_capacitance1_fall	2017.06	RM 3-89, Complex Attribute	
-receiver_capacitance1_rise	receiver_capacitance	2017.06	RM 3-90, receiver_capacitance1_rise Group	
-receiver_capacitance2_fall	receiver_capacitance	2017.06	RM 3-90, receiver_capacitance2_fall Group	
-receiver_capacitance2_rise	receiver_capacitance	2017.06	RM 3-90, receiver_capacitance2_rise Group	
-receiver_capacitance_fall	receiver_capacitance	2017.06	RM 3-90, receiver_capacitance_fall Group	
-segment	receiver_capacitance_fall	2017.06	RM 3-90, Simple Attribute	
-values	receiver_capacitance_fall	2017.06	RM 3-91, Complex Attribute	
-receiver_capacitance_rise	receiver_capacitance	2017.06	RM 3-91, receiver_capacitance_rise Group	
-mode	receiver_capacitance_rise	2017.06	RM 3-91, Complex Attribute	
-when	receiver_capacitance_rise	2017.06	RM 3-91, Simple Attributes	
-char_when	receiver_capacitance_rise	2017.06	RM 3-91, Simple Attributes	
-clock_gating_flag	timing	2017.06	RM 3-93, Simple Attributes	
-default_timing	timing	2017.06	RM 3-93, Simple Attributes	
-fpga_arc_condition	timing	2017.06	RM 3-93, Simple Attributes	
-interdependence_id	timing	2017.06	RM 3-93, Simple Attributes	
-output_signal_level_high	timing	2017.06	RM 3-93, Simple Attributes	
-output_signal_level_low	timing	2017.06	RM 3-93, Simple Attributes	
-related_output_pin	timing	2017.06	RM 3-93, Simple Attributes	
-related_pin	timing	2017.06	RM 3-93, Simple Attributes	
-sdf_cond	timing	2017.06	RM 3-93, Simple Attributes	
-sdf_cond_end	timing	2017.06	RM 3-93, Simple Attributes	
-sdf_cond_start	timing	2017.06	RM 3-93, Simple Attributes	
-sdf_edges	timing	2017.06	RM 3-93, Simple Attributes	
-timing_sense	timing	2017.06	RM 3-93, Simple Attributes	
-timing_type	timing	2017.06	RM 3-93, Simple Attributes	
-active_input_ccb	timing	2017.06	RM 3-94, Complex Attributes	
-active_output_ccb	timing	2017.06	RM 3-94, Complex Attributes	
-function	timing	2017.06	RM 3-94, Complex Attributes	
-mode	timing	2017.06	RM 3-94, Complex Attributes	
-pin_name_map	timing	2017.06	RM 3-94, Complex Attributes	
-propagating_ccb	timing	2017.06	RM 3-94, Complex Attributes	
-reference_input	timing	2017.06	RM 3-94, Complex Attributes	
-wave_rise	timing	2017.06	RM 3-94, Complex Attributes	
-wave_fall	timing	2017.06	RM 3-94, Complex Attributes	
-wave_rise_time_interval	timing	2017.06	RM 3-94, Complex Attributes	
-wave_fall_time_interval	timing	2017.06	RM 3-94, Complex Attributes	
-cell_degradation	timing	2017.06	RM 3-94, Group Statements	
-cell_fall	timing	2017.06	RM 3-94, Group Statements	
-cell_rise	timing	2017.06	RM 3-94, Group Statements	
-char_config	timing	2017.06	RM 3-94, Group Statements	
-fall_constraint	timing	2017.06	RM 3-94, Group Statements	
-fall_propagation	timing	2017.06	RM 3-94, Group Statements	
-fall_transition	timing	2017.06	RM 3-94, Group Statements	
-ocv_sigma_cell_fall	timing	2017.06	RM 3-94, Group Statements	
-ocv_sigma_cell_rise	timing	2017.06	RM 3-94, Group Statements	
-ocv_sigma_fall_constraint	timing	2017.06	RM 3-94, Group Statements	
-ocv_sigma_fall_transition	timing	2017.06	RM 3-94, Group Statements	
-ocv_sigma_rise_constraint	timing	2017.06	RM 3-94, Group Statements	
-ocv_sigma_rise_transition	timing	2017.06	RM 3-94, Group Statements	
-ocv_sigma_retaining_fall	timing	2017.06	RM 3-94, Group Statements	
-ocv_sigma_retaining_rise	timing	2017.06	RM 3-94, Group Statements	
-ocv_sigma_retain_fall_slew	timing	2017.06	RM 3-94, Group Statements	
-ocv_sigma_retain_rise_slew	timing	2017.06	RM 3-94, Group Statements	
-ocv_mean_shift_cell_rise	timing	2017.06	RM 3-94, Group Statements	
-ocv_mean_shift_cell_fall	timing	2017.06	RM 3-94, Group Statements	
-ocv_mean_shift_rise_transition	timing	2017.06	RM 3-94, Group Statements	
-ocv_mean_shift_fall_transition	timing	2017.06	RM 3-94, Group Statements	
-ocv_mean_shift_rise_constraint	timing	2017.06	RM 3-94, Group Statements	
-ocv_mean_shift_fall_constraint	timing	2017.06	RM 3-94, Group Statements	
-ocv_mean_shift_retaining_rise	timing	2017.06	RM 3-94, Group Statements	
-ocv_mean_shift_retaining_fall	timing	2017.06	RM 3-94, Group Statements	
-ocv_mean_shift_retain_rise_slew	timing	2017.06	RM 3-94, Group Statements	
-ocv_mean_shift_retain_fall_slew	timing	2017.06	RM 3-94, Group Statements	
-ocv_skewness_cell_rise	timing	2017.06	RM 3-94, Group Statements	
-ocv_skewness_cell_fall	timing	2017.06	RM 3-94, Group Statements	
-ocv_skewness_rise_transition	timing	2017.06	RM 3-94, Group Statements	
-ocv_skewness_fall_transition	timing	2017.06	RM 3-94, Group Statements	
-ocv_skewness_rise_constraint	timing	2017.06	RM 3-94, Group Statements	
-ocv_skewness_fall_constraint	timing	2017.06	RM 3-94, Group Statements	
-sensitization_master	timing	2017.06	RM 3-101, sensitization_master Simple Attribute	
-when	timing	2017.06	RM 3-110, when Simple Attribute	
-when_end	timing	2017.06	RM 3-111, when_end Simple Attribute	
-when_start	timing	2017.06	RM 3-111, when_start Simple Attribute	
-ccs_retain_rise	timing	2017.06	RM 3-120, ccs_retain_rise and ccs_retain_fall Groups	
-ccs_retain_fall	timing	2017.06	RM 3-120, ccs_retain_rise and ccs_retain_fall Groups	
-index_1	table	2017.06	RM 3-121, Complex Attributes	
-index_2	table	2017.06	RM 3-121, Complex Attributes	
-index_3	table	2017.06	RM 3-121, Complex Attributes	
-values	table	2017.06	RM 3-121, Complex Attributes	
-compact_ccs_retain_rise	timing	2017.06	RM 3-125, compact_ccs_retain_rise and compact_ccs_retain_fall Groups	
-compact_ccs_retain_fall	timing	2017.06	RM 3-125, compact_ccs_retain_rise and compact_ccs_retain_fall Groups	
-compact_ccs_rise	timing	2017.06	RM 3-125, compact_ccs_rise and compact_ccs_fall Groups	
-compact_ccs_fall	timing	2017.06	RM 3-125, compact_ccs_rise and compact_ccs_fall Groups	
-base_curves_group	char_config	2017.06	RM 3-126, Simple Attribute	
-values	char_config	2017.06	RM 3-126, Complex Attribute	
-index_1	fall_propagation	2017.06	RM 3-128, Complex Attributes	
-index_2	fall_propagation	2017.06	RM 3-128, Complex Attributes	
-index_3	fall_propagation	2017.06	RM 3-128, Complex Attributes	
-values	fall_propagation	2017.06	RM 3-128, Complex Attributes	
-intermediate_values	table	2017.06	RM 3-128, Complex Attributes	
-sigma_type	ocv_sigma_cell_fall	2017.06	RM 3-129, Simple Attribute	
-sigma_type	ocv_sigma_fall_transition	2017.06	RM 3-132, Simple Attribute	
-vector	output_current_fall	2017.06	RM 3-137, Groups	
-timing	receiver_capacitance1_fall	2017.06	RM 3-138, Complex Attribute	
-retaining_fall	timing	2017.06	RM 3-139, retaining_fall Group	
-index_1	retaining_fall	2017.06	RM 3-139, Complex Attributes	
-index_2	retaining_fall	2017.06	RM 3-139, Complex Attributes	
-index_3	retaining_fall	2017.06	RM 3-139, Complex Attributes	
-values	retaining_fall	2017.06	RM 3-139, Complex Attributes	
-retaining_rise	timing	2017.06	RM 3-140, retaining_rise Group	
-index_1	retaining_rise	2017.06	RM 3-140, Complex Attributes	
-index_2	retaining_rise	2017.06	RM 3-140, Complex Attributes	
-index_3	retaining_rise	2017.06	RM 3-140, Complex Attributes	
-values	retaining_rise	2017.06	RM 3-140, Complex Attributes	
-retain_fall_slew	timing	2017.06	RM 3-141, retain_fall_slew Group	
-retain_rise_slew	timing	2017.06	RM 3-141, retain_rise_slew Group	
-rise_propagation	timing	2017.06	RM 3-144, rise_propagation Group	
-index_1	rise_propagation	2017.06	RM 3-144, Complex Attributes	
-index_2	rise_propagation	2017.06	RM 3-144, Complex Attributes	
-index_3	rise_propagation	2017.06	RM 3-144, Complex Attributes	
-values	rise_propagation	2017.06	RM 3-144, Complex Attributes	
-fall_propagation	rise_propagation	2017.06	RM 3-144, Complex Attributes	
-tlatch	pin	2017.06	RM 3-145, tlatch Group	
-edge_type	tlatch	2017.06	RM 3-146, Simple Attributes	
-tdisable	tlatch	2017.06	RM 3-146, Simple Attributes	
-sdf	mode_value	2017.06	UG1 4-10, Simple Attributes	
-steady_state_resistance	pin	2017.06	UG1 4-25, steady_state_resistance Attributes	
-min_transition	pin	2017.06	UG1 4-26, Describing Design Rule Checks (pin group attribute); UG1 4-30, min_transition Attribute	
-input_signal_level_low	pin	2017.06	UG1 9-15, input_signal_level_low and input_signal_level_high Attributes (pin level)	
-input_signal_level_high	pin	2017.06	UG1 9-15, input_signal_level_low and input_signal_level_high Attributes (pin level)	
-ground_input_voltage_range	cell	2017.06	UG1 9-56, ground_input_voltage_range Attribute (cell level)	
-ground_output_voltage_range	cell	2017.06	UG1 9-56, ground_output_voltage_range Attribute (cell level)	
-is_differential_level_shifter	cell	2017.06	UG1 9-59, is_differential_level_shifter Attribute (cell level)	
-related_switch_pin	dc_current	2017.06	UG1 9-101, related_switch_pin Attribute	
-related_internal_pg_pin	dc_current	2017.06	UG1 9-101, related_internal_pg_pin Attribute	
-timing_based_variation	timing	2017.06	UG1 11-12, timing_based_variation and pin_based_variation Groups (timing group only)	
-va_parameters	timing_based_variation	2017.06	UG1 11-10, va_parameters Attribute	
-nominal_va_values	timing_based_variation	2017.06	UG1 11-11, nominal_va_values Attribute	
-va_compact_ccs_rise	timing_based_variation	2017.06	UG1 11-11, va_compact_ccs_rise and va_compact_ccs_fall Groups	
-va_compact_ccs_fall	timing_based_variation	2017.06	UG1 11-11, va_compact_ccs_rise and va_compact_ccs_fall Groups	
-va_values	va_compact_ccs_rise	2017.06	UG1 11-12, va_values Attribute	
-pin_based_variation	pin	2017.06	UG1 11-12, timing_based_variation and pin_based_variation Groups (pin group only)	
-va_rise_constraint	timing_based_variation	2017.06	UG1 11-18, va_rise_constraint and va_fall_constraint Groups	
-va_fall_constraint	timing_based_variation	2017.06	UG1 11-18, va_rise_constraint and va_fall_constraint Groups	
-iv_lut_template	library	2017.06	UG1 12-10, iv_lut_template Group	
-poly_template	library	2017.06	UG1 12-12, poly_template Group	
-noise_lut_template	library	2017.06	UG1 12-17, noise_lut_template Group	
-propagation_lut_template	library	2017.06	UG1 12-25, propagation_lut_template Group	
-ocv_derate_factors	ocv_derate	2017.06	UG1 15-4, ocv_derate_factors Group	
-em_temp_degradation_factor	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-input_threshold_pct_fall	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-input_threshold_pct_rise	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-is_soi	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-leakage_power_unit	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-nom_process	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-nom_temperature	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-nom_voltage	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-output_threshold_pct_fall	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-output_threshold_pct_rise	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-power_model	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-pulling_resistance_unit	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-revision	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-slew_derate_from_library	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-slew_lower_threshold_pct_fall	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-slew_lower_threshold_pct_rise	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-slew_upper_threshold_pct_fall	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-slew_upper_threshold_pct_rise	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-time_unit	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-voltage_unit	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-default_cell_leakage_power	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-default_connection_class	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-default_fanout_load	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-default_inout_pin_cap	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-default_input_pin_cap	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-default_max_capacitance	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-default_max_fanout	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-default_max_transition	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-default_operating_conditions	library	2017.06	RM 1-2, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-default_output_pin_cap	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-default_wire_load	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-default_wire_load_area	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-default_wire_load_capacitance	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-default_wire_load_mode	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-default_wire_load_resistance	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-default_wire_load_selection	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_process_cell_fall	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_process_cell_rise	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_process_fall_propagation	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_process_fall_transition	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_process_pin_cap	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_process_rise_propagation	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_process_rise_transition	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_process_wire_cap	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_temp_cell_rise	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_temp_cell_fall	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_temp_fall_propagation	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_temp_fall_transition	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_temp_pin_cap	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_temp_rise_propagation	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_temp_rise_transition	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_temp_rise_wire_resistance	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_temp_wire_cap	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_volt_cell_fall	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_volt_cell_rise	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_volt_fall_propagation	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_volt_fall_transition	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_volt_pin_cap	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_volt_rise_propagation	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_volt_rise_transition	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-k_volt_wire_cap	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-capacitive_load_unit	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-default_part	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-define	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-define_cell_area	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-library_features	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-receiver_capacitance_rise_threshold_pct	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-receiver_capacitance_fall_threshold_pct	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-technology	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-cell	library	2017.06	RM 1-3, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-timing	library	2017.06	RM 1-4, Example 1-1 Attributes, Groups, and Values in a Technology Library	
-table	statetable	2017.06	RM 2-118, statetable Group	
-ocv_table_template	library	2017.06	UG1 15-2, Advanced OCV Modeling	
-variable_1	ocv_table_template	2017.06	UG1 15-2, Advanced OCV Modeling	
-variable_2	ocv_table_template	2017.06	UG1 15-2, Advanced OCV Modeling	
-index_1	ocv_table_template	2017.06	UG1 15-2, Advanced OCV Modeling	
-index_2	ocv_table_template	2017.06	UG1 15-2, Advanced OCV Modeling	
-ocv_derate	library	2017.06	UG1 15-2, Advanced OCV Modeling	
-ocv_derate	cell	2017.06	UG1 15-2, Advanced OCV Modeling	
-rf_type	ocv_derate_factors	2017.06	UG1 15-2, Advanced OCV Modeling	
-derate_type	ocv_derate_factors	2017.06	UG1 15-2, Advanced OCV Modeling	
-path_type	ocv_derate_factors	2017.06	UG1 15-2, Advanced OCV Modeling	
-index_1	ocv_derate_factors	2017.06	UG1 15-2, Advanced OCV Modeling	
-index_2	ocv_derate_factors	2017.06	UG1 15-2, Advanced OCV Modeling	
-values	ocv_derate_factors	2017.06	UG1 15-2, Advanced OCV Modeling	
-default_ocv_derate_group	library	2017.06	UG1 15-2, Advanced OCV Modeling	
-ocv_arc_depth	library	2017.06	UG1 15-2, Advanced OCV Modeling	
-ocv_arc_depth	cell	2017.06	UG1 15-2, Advanced OCV Modeling	
-ocv_derate_group	cell	2017.06	UG1 15-2, Advanced OCV Modeling	
-default_ocv_derate_distance_group	library	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint	
-ocv_derate_distance_group	cell	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint	
-sigma_type	ocv_sigma_cell_rise	2017.06	RM 3-130, sigma_type Simple Attribute	
-sigma_type	ocv_sigma_rise_transition	2017.06	RM 3-130, sigma_type Simple Attribute	
-sigma_type	ocv_sigma_retaining_rise	2017.06	UG1 15-22, LVF Retain Arc Models	
-sigma_type	ocv_sigma_retaining_fall	2017.06	UG1 15-22, LVF Retain Arc Models	
-sigma_type	ocv_sigma_retain_rise_slew	2017.06	UG1 15-22, LVF Retain Arc Models	
-sigma_type	ocv_sigma_retain_fall_slew	2017.06	UG1 15-22, LVF Retain Arc Models	
-index_1	cell_degradation	2017.06	RM 3-120, cell_degradation Group	
-index_2	cell_degradation	2017.06	RM 3-94, table group cell_degradation (attribute list inferred from sibling table groups cell_rise/cell_fall)	context not in reference
-index_3	cell_degradation	2017.06	RM 3-94, table group cell_degradation (attribute list inferred from sibling table groups cell_rise/cell_fall)	context not in reference
-values	cell_degradation	2017.06	RM 3-120, cell_degradation Group	
-index_1	ocv_sigma_cell_fall	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-index_2	ocv_sigma_cell_fall	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-index_3	ocv_sigma_cell_fall	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-values	ocv_sigma_cell_fall	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-index_1	ocv_sigma_cell_rise	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-index_2	ocv_sigma_cell_rise	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-index_3	ocv_sigma_cell_rise	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-values	ocv_sigma_cell_rise	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-index_1	ocv_sigma_fall_constraint	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-index_2	ocv_sigma_fall_constraint	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-index_3	ocv_sigma_fall_constraint	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-values	ocv_sigma_fall_constraint	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-index_1	ocv_sigma_fall_transition	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-index_2	ocv_sigma_fall_transition	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-index_3	ocv_sigma_fall_transition	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-values	ocv_sigma_fall_transition	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-index_1	ocv_sigma_rise_constraint	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-index_2	ocv_sigma_rise_constraint	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-index_3	ocv_sigma_rise_constraint	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-values	ocv_sigma_rise_constraint	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-index_1	ocv_sigma_rise_transition	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-index_2	ocv_sigma_rise_transition	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-index_3	ocv_sigma_rise_transition	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-values	ocv_sigma_rise_transition	2017.06	UG1 15-13, LVF Models For Cell Delay, Transition, and Constraint (lookup tables, scalar to three-dimensional)	
-index_1	ocv_sigma_retaining_fall	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
-index_2	ocv_sigma_retaining_fall	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
-index_3	ocv_sigma_retaining_fall	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
-values	ocv_sigma_retaining_fall	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
-index_1	ocv_sigma_retaining_rise	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
-index_2	ocv_sigma_retaining_rise	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
-index_3	ocv_sigma_retaining_rise	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
-values	ocv_sigma_retaining_rise	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
-index_1	ocv_sigma_retain_fall_slew	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
-index_2	ocv_sigma_retain_fall_slew	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
-index_3	ocv_sigma_retain_fall_slew	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
-values	ocv_sigma_retain_fall_slew	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
-index_1	ocv_sigma_retain_rise_slew	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
-index_2	ocv_sigma_retain_rise_slew	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
-index_3	ocv_sigma_retain_rise_slew	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
-values	ocv_sigma_retain_rise_slew	2017.06	UG1 15-21, LVF Retain Arc Models (lookup tables, scalar to three-dimensional)	
-index_1	ocv_mean_shift_cell_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_mean_shift_cell_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_mean_shift_cell_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_mean_shift_cell_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_mean_shift_cell_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_mean_shift_cell_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_mean_shift_cell_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_mean_shift_cell_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_mean_shift_rise_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_mean_shift_rise_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_mean_shift_rise_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_mean_shift_rise_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_mean_shift_fall_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_mean_shift_fall_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_mean_shift_fall_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_mean_shift_fall_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_mean_shift_rise_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_mean_shift_rise_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_mean_shift_rise_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_mean_shift_rise_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_mean_shift_fall_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_mean_shift_fall_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_mean_shift_fall_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_mean_shift_fall_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_mean_shift_retaining_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_mean_shift_retaining_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_mean_shift_retaining_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_mean_shift_retaining_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_mean_shift_retaining_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_mean_shift_retaining_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_mean_shift_retaining_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_mean_shift_retaining_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_mean_shift_retain_rise_slew	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_mean_shift_retain_rise_slew	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_mean_shift_retain_rise_slew	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_mean_shift_retain_rise_slew	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_mean_shift_retain_fall_slew	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_mean_shift_retain_fall_slew	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_mean_shift_retain_fall_slew	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_mean_shift_retain_fall_slew	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_skewness_cell_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_skewness_cell_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_skewness_cell_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_skewness_cell_rise	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_skewness_cell_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_skewness_cell_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_skewness_cell_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_skewness_cell_fall	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_skewness_rise_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_skewness_rise_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_skewness_rise_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_skewness_rise_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_skewness_fall_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_skewness_fall_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_skewness_fall_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_skewness_fall_transition	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_skewness_rise_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_skewness_rise_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_skewness_rise_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_skewness_rise_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_1	ocv_skewness_fall_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_2	ocv_skewness_fall_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-index_3	ocv_skewness_fall_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-values	ocv_skewness_fall_constraint	2017.06	UG1 15-30, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
-rise_transition	timing	2017.06	RM 3-144, rise_transition Group	
-rise_constraint	timing	2017.06	RM 3-142, rise_constraint Group	
-output_current_rise	timing	2017.06	RM 3-138, output_current_rise Group	
-output_current_fall	timing	2017.06	RM 3-136, output_current_fall Group	
-receiver_capacitance	timing	2017.06	RM 3-89, receiver_capacitance Group	context not in reference
-voltage_map	library	2017.06	RM 1-24, voltage_map Complex Attribute	
-include_file	library	extra	not on the inventoried pages; classified so that the reader does not report it as unknown	
-driver_model	library	extra	not on the inventoried pages; classified so that the reader does not report it as unknown	
-min_pulse_width_mode	library	extra	not on the inventoried pages; classified so that the reader does not report it as unknown	
-in_place_swap_mode	library	extra	not on the inventoried pages; classified so that the reader does not report it as unknown	
-simulation	library	extra	not on the inventoried pages; classified so that the reader does not report it as unknown	
-switching_power_split_model	library	extra	not on the inventoried pages; classified so that the reader does not report it as unknown	
-driver_waveform_rise	cell	extra	not on the inventoried pages; classified so that the reader does not report it as unknown	
-driver_waveform_fall	cell	extra	not on the inventoried pages; classified so that the reader does not report it as unknown	
-direction	pg_pin	extra	not on the inventoried pages; classified so that the reader does not report it as unknown	
-related_bias_pin	pin	extra	not on the inventoried pages; classified so that the reader does not report it as unknown	
-sim_opt	timing	extra	not on the inventoried pages; classified so that the reader does not report it as unknown	
-violation_delay_degrade_pct	timing	extra	not on the inventoried pages; classified so that the reader does not report it as unknown	
-receiver_capacitance_fall	timing	2017.06	RM 3-138, receiver_capacitance_fall Group (timing level)	
-receiver_capacitance_rise	timing	2017.06	RM 3-138, receiver_capacitance_rise Group (timing level)	
-receiver_capacitance1_fall	timing	2017.06	RM 3-138, receiver_capacitance1_fall Group (timing level)	
-receiver_capacitance1_rise	timing	2017.06	RM 3-139, receiver_capacitance1_rise Group (timing level)	
-receiver_capacitance2_fall	timing	2017.06	RM 3-139, receiver_capacitance2_fall Group (timing level)	
-receiver_capacitance2_rise	timing	2017.06	RM 3-139, receiver_capacitance2_rise Group (timing level)	
-va_values	va_compact_ccs_fall	2017.06	UG1 11-12, va_values Attribute	
-va_parameters	library	2017.06	UG1 11-11, va_parameters Attribute (library level)	
-function	test_cell.pin	2017.06	RM 2-120, function Attribute	
-signal_type	test_cell.pin	2017.06	RM 2-120, signal_type Attribute	
-test_output_only	test_cell.pin	2017.06	RM 2-120, test_output_only Attribute	
-variable_1	critical_area_lut_template	2017.06	RM 1-9, critical_area_lut_template Group	
-index_1	critical_area_lut_template	2017.06	RM 1-9, critical_area_lut_template Group	
-ground_input_voltage_range	pin	2017.06	UG1 9-57, ground_input_voltage_range Attribute (pin level)	
-ground_output_voltage_range	pin	2017.06	UG1 9-57, ground_output_voltage_range Attribute (pin level)	
-va_values	va_rise_constraint	2017.06	UG1 11-18, va_values Attribute	
-va_values	va_fall_constraint	2017.06	UG1 11-18, va_values Attribute	
-va_values	va_receiver_capacitance1_rise	2017.06	UG1 11-13, va_values Attribute	
-va_values	va_receiver_capacitance1_fall	2017.06	UG1 11-13, va_values Attribute	
-va_values	va_receiver_capacitance2_rise	2017.06	UG1 11-13, va_values Attribute	
-va_values	va_receiver_capacitance2_fall	2017.06	UG1 11-13, va_values Attribute	
+bus_naming_style	library	2020.09	RM p21, bus_naming_style Simple Attribute	
+comment	library	2020.09	RM p22, comment Simple Attribute	
+current_unit	library	2020.09	RM p22, current_unit Simple Attribute	
+date	library	2020.09	RM p22, date Simple Attribute	
+default_fpga_isd	library	2020.09	RM p23, default_fpga_isd Simple Attribute	
+default_threshold_voltage_group	library	2020.09	RM p23, default_threshold_voltage_group Simple Attribute	
+delay_model	library	2020.09	RM p24, delay_model Simple Attribute	
+distance_unit	library	2020.09	RM p24, distance_unit and dist_conversion_factor Attributes	
+dist_conversion_factor	library	2020.09	RM p24, distance_unit and dist_conversion_factor Attributes	
+critical_area_lut_template	library	2020.09	RM p25, critical_area_lut_template Group	
+device_layer	library	2020.09	RM p25, device_layer, poly_layer, routing_layer, and cont_layer Groups	
+poly_layer	library	2020.09	RM p25, device_layer, poly_layer, routing_layer, and cont_layer Groups	
+routing_layer	library	2020.09	RM p25, device_layer, poly_layer, routing_layer, and cont_layer Groups	
+cont_layer	library	2020.09	RM p25, device_layer, poly_layer, routing_layer, and cont_layer Groups	
+define_group	library	2020.09	RM p37, define_group Complex Attribute	
+base_curves	library	2020.09	RM p39, base_curves Group	
+base_curve_type	base_curves	2020.09	RM p40, Complex Attributes	
+curve_x	base_curves	2020.09	RM p40, Complex Attributes	
+curve_y	base_curves	2020.09	RM p40, Complex Attributes	
+compact_lut_template	library	2020.09	RM p41, compact_lut_template Group	
+base_curves_group	compact_lut_template	2020.09	RM p42, Simple Attributes	
+variable_1	compact_lut_template	2020.09	RM p42, Simple Attributes	
+variable_2	compact_lut_template	2020.09	RM p42, Simple Attributes	
+variable_3	compact_lut_template	2020.09	RM p42, Simple Attributes	
+index_1	compact_lut_template	2020.09	RM p42, Complex Attributes	
+index_2	compact_lut_template	2020.09	RM p42, Complex Attributes	
+index_3	compact_lut_template	2020.09	RM p42, Complex Attributes	
+char_config	library	2020.09	RM p43, char_config Group	
+internal_power_calculation	char_config	2020.09	RM p44, Simple Attributes	
+three_state_disable_measurement_method	char_config	2020.09	RM p44, Simple Attributes	
+three_state_disable_current_threshold_abs	char_config	2020.09	RM p44, Simple Attributes	
+three_state_disable_current_threshold_rel	char_config	2020.09	RM p44, Simple Attributes	
+three_state_disable_monitor_node	char_config	2020.09	RM p44, Simple Attributes	
+three_state_cap_add_to_load_index	char_config	2020.09	RM p44, Simple Attributes	
+ccs_timing_segment_voltage_tolerance_rel	char_config	2020.09	RM p44, Simple Attributes	
+ccs_timing_delay_tolerance_rel	char_config	2020.09	RM p44, Simple Attributes	
+ccs_timing_voltage_margin_tolerance_rel	char_config	2020.09	RM p44, Simple Attributes	
+receiver_capacitance1_voltage_lower_threshold_pct_rise	char_config	2020.09	RM p44, Simple Attributes	
+receiver_capacitance1_voltage_upper_threshold_pct_rise	char_config	2020.09	RM p44, Simple Attributes	
+receiver_capacitance1_voltage_lower_threshold_pct_fall	char_config	2020.09	RM p44, Simple Attributes	
+receiver_capacitance1_voltage_upper_threshold_pct_fall	char_config	2020.09	RM p44, Simple Attributes	
+receiver_capacitance2_voltage_lower_threshold_pct_rise	char_config	2020.09	RM p44, Simple Attributes	
+receiver_capacitance2_voltage_upper_threshold_pct_rise	char_config	2020.09	RM p44, Simple Attributes	
+receiver_capacitance2_voltage_lower_threshold_pct_fall	char_config	2020.09	RM p44, Simple Attributes	
+receiver_capacitance2_voltage_upper_threshold_pct_fall	char_config	2020.09	RM p44, Simple Attributes	
+capacitance_voltage_lower_threshold_pct_rise	char_config	2020.09	RM p44, Simple Attributes	
+capacitance_voltage_lower_threshold_pct_fall	char_config	2020.09	RM p44, Simple Attributes	
+capacitance_voltage_upper_threshold_pct_rise	char_config	2020.09	RM p44, Simple Attributes	
+capacitance_voltage_upper_threshold_pct_fall	char_config	2020.09	RM p44, Simple Attributes	
+driver_waveform	char_config	2020.09	RM p45, Complex Attributes	
+driver_waveform_rise	char_config	2020.09	RM p45, Complex Attributes	
+driver_waveform_fall	char_config	2020.09	RM p45, Complex Attributes	
+input_stimulus_transition	char_config	2020.09	RM p45, Complex Attributes	
+input_stimulus_interval	char_config	2020.09	RM p45, Complex Attributes	
+unrelated_output_net_capacitance	char_config	2020.09	RM p45, Complex Attributes	
+default_value_selection_method	char_config	2020.09	RM p45, Complex Attributes	
+default_value_selection_method_rise	char_config	2020.09	RM p45, Complex Attributes	
+default_value_selection_method_fall	char_config	2020.09	RM p45, Complex Attributes	
+merge_tolerance_abs	char_config	2020.09	RM p45, Complex Attributes	
+merge_tolerance_rel	char_config	2020.09	RM p45, Complex Attributes	
+merge_selection	char_config	2020.09	RM p45, Complex Attributes	
+dc_current_template	library	2020.09	RM p56, dc_current_template Group	
+variable_1	dc_current_template	2020.09	RM p56, Simple Attributes	
+variable_2	dc_current_template	2020.09	RM p56, Simple Attributes	
+variable_3	dc_current_template	2020.09	RM p56, Simple Attributes	
+index_1	dc_current_template	2020.09	RM p57, Complex Attributes	
+index_2	dc_current_template	2020.09	RM p57, Complex Attributes	
+index_3	dc_current_template	2020.09	RM p57, Complex Attributes	
+em_lut_template	library	2020.09	RM p58, em_lut_template Group	
+variable_1	em_lut_template	2020.09	RM p58, variable_1, variable_2, and variable_3 Simple Attributes	
+variable_2	em_lut_template	2020.09	RM p58, variable_1, variable_2, and variable_3 Simple Attributes	
+variable_3	em_lut_template	2020.09	RM p58, variable_1, variable_2, and variable_3 Simple Attributes	
+index_1	em_lut_template	2020.09	RM p59, index_1 and index_2 Complex Attributes	
+index_2	em_lut_template	2020.09	RM p59, index_1 and index_2 Complex Attributes	
+fall_net_delay	library	2020.09	RM p60, fall_net_delay Group	
+index_1	fall_net_delay	2020.09	RM p60, Complex Attributes	
+index_2	fall_net_delay	2020.09	RM p60, Complex Attributes	
+values	fall_net_delay	2020.09	RM p60, Complex Attributes	
+fall_transition_degradation	library	2020.09	RM p61, fall_transition_degradation Group	
+index_1	fall_transition_degradation	2020.09	RM p61, Complex Attributes	
+index_2	fall_transition_degradation	2020.09	RM p61, Complex Attributes	
+values	fall_transition_degradation	2020.09	RM p61, Complex Attributes	
+input_voltage	library	2020.09	RM p61, input_voltage Group	
+fpga_isd	library	2020.09	RM p63, fpga_isd Group	
+drive	fpga_isd	2020.09	RM p64, Simple Attributes	
+io_type	fpga_isd	2020.09	RM p64, Simple Attributes	
+slew	fpga_isd	2020.09	RM p64, Simple Attributes	
+lu_table_template	library	2020.09	RM p65, lu_table_template Group	
+variable_1	lu_table_template	2020.09	RM p65, Simple Attributes	
+variable_2	lu_table_template	2020.09	RM p65, Simple Attributes	
+variable_3	lu_table_template	2020.09	RM p65, Simple Attributes	
+index_1	lu_table_template	2020.09	RM p65, Complex Attributes	
+index_2	lu_table_template	2020.09	RM p65, Complex Attributes	
+index_3	lu_table_template	2020.09	RM p65, Complex Attributes	
+maxcap_lut_template	library	2020.09	RM p68, maxcap_lut_template Group	
+variable_1	maxcap_lut_template	2020.09	RM p69, Simple Attributes	
+variable_2	maxcap_lut_template	2020.09	RM p69, Simple Attributes	
+index_1	maxcap_lut_template	2020.09	RM p69, Complex Attributes	
+index_2	maxcap_lut_template	2020.09	RM p69, Complex Attributes	
+maxtrans_lut_template	library	2020.09	RM p69, maxtrans_lut_template Group	
+variable_1	maxtrans_lut_template	2020.09	RM p69, Simple Attributes	
+variable_2	maxtrans_lut_template	2020.09	RM p69, Simple Attributes	
+index_1	maxtrans_lut_template	2020.09	RM p69, Complex Attributes	
+index_2	maxtrans_lut_template	2020.09	RM p69, Complex Attributes	
+normalized_driver_waveform	library	2020.09	RM p70, normalized_driver_waveform Group	
+driver_waveform_name	normalized_driver_waveform	2020.09	RM p70, Simple Attributes	
+index_1	normalized_driver_waveform	2020.09	RM p70, Complex Attributes	
+index_2	normalized_driver_waveform	2020.09	RM p70, Complex Attributes	
+values	normalized_driver_waveform	2020.09	RM p70, Complex Attributes	
+operating_conditions	library	2020.09	RM p72, operating_conditions Group	
+calc_mode	operating_conditions	2020.09	RM p72, Simple Attributes	
+parameteri	operating_conditions	2020.09	RM p72, Simple Attributes	
+process	operating_conditions	2020.09	RM p72, Simple Attributes	
+process_label	operating_conditions	2020.09	RM p72, Simple Attributes	
+temperature	operating_conditions	2020.09	RM p72, Simple Attributes	
+tree_type	operating_conditions	2020.09	RM p72, Simple Attributes	
+voltage	operating_conditions	2020.09	RM p72, Simple Attributes	
+output_current_template	library	2020.09	RM p74, output_current_template Group	
+variable_1	output_current_template	2020.09	RM p74, Simple Attributes	
+variable_2	output_current_template	2020.09	RM p74, Simple Attributes	
+variable_3	output_current_template	2020.09	RM p74, Simple Attributes	
+index_1	output_current_template	2020.09	RM p74, Complex Attributes	
+index_2	output_current_template	2020.09	RM p74, Complex Attributes	
+index_3	output_current_template	2020.09	RM p74, Complex Attributes	
+index3	output_current_template	2020.09	RM p75, index_1, index_2, and index3 Complex Attributes	
+output_voltage	library	2020.09	RM p75, output_voltage Group	
+part	library	2020.09	RM p76, part Group	
+default_step_level	part	2020.09	RM p77, Simple Attributes	
+fpga_isd	part	2020.09	RM p77, Simple Attributes	
+num_blockrams	part	2020.09	RM p77, Simple Attributes	
+num_cols	part	2020.09	RM p77, Simple Attributes	
+num_ffs	part	2020.09	RM p77, Simple Attributes	
+num_luts	part	2020.09	RM p77, Simple Attributes	
+num_rows	part	2020.09	RM p77, Simple Attributes	
+pin_count	part	2020.09	RM p77, Simple Attributes	
+max_count	part	2020.09	RM p77, Complex Attributes	
+valid_speed_grade	part	2020.09	RM p77, Complex Attributes	
+valid_step_level	part	2020.09	RM p77, Complex Attributes	
+speed_grade	part	2020.09	RM p77, Group	
+valid_step_levels	part	2020.09	RM p80, valid_step_levels Complex Attribute	
+fpga_isd	speed_grade	2020.09	RM p81, Simple Attribute	
+step_level	speed_grade	2020.09	RM p81, Complex Attribute	
+pg_current_template	library	2020.09	RM p82, pg_current_template Group	
+variable_1	pg_current_template	2020.09	RM p82, Simple Attributes	
+variable_2	pg_current_template	2020.09	RM p82, Simple Attributes	
+variable_3	pg_current_template	2020.09	RM p82, Simple Attributes	
+variable_4	pg_current_template	2020.09	RM p82, Simple Attributes	
+index_1	pg_current_template	2020.09	RM p83, Complex Attributes	
+index_2	pg_current_template	2020.09	RM p83, Complex Attributes	
+index_3	pg_current_template	2020.09	RM p83, Complex Attributes	
+index_4	pg_current_template	2020.09	RM p83, Complex Attributes	
+power_lut_template	library	2020.09	RM p83, power_lut_template Group	
+variable_1	power_lut_template	2020.09	RM p84, Simple Attributes	
+variable_2	power_lut_template	2020.09	RM p84, Simple Attributes	
+variable_3	power_lut_template	2020.09	RM p84, Simple Attributes	
+index_1	power_lut_template	2020.09	RM p83, Complex Attributes	
+index_2	power_lut_template	2020.09	RM p83, Complex Attributes	
+index_3	power_lut_template	2020.09	RM p83, Complex Attributes	
+domain	power_lut_template	2020.09	RM p84, Group	
+rise_net_delay	library	2020.09	RM p86, rise_net_delay Group	
+index_1	rise_net_delay	2020.09	RM p86, Complex Attributes	
+rise_transition_degradation	library	2020.09	RM p87, rise_transition_degradation Group	
+index_1	rise_transition_degradation	2020.09	RM p87, Complex Attributes	
+index_2	rise_transition_degradation	2020.09	RM p87, Complex Attributes	
+values	rise_transition_degradation	2020.09	RM p87, Complex Attributes	
+sensitization	library	2020.09	RM p88, sensitization Group	
+pin_names	sensitization	2020.09	RM p88, Complex Attributes	
+vector	sensitization	2020.09	RM p88, Complex Attributes	
+timing	pin	2020.09	RM p90, timing Group	
+type	library	2020.09	RM p91, type Group	
+base_type	type	2020.09	RM p91, Simple Attributes	
+bit_from	type	2020.09	RM p91, Simple Attributes	
+bit_to	type	2020.09	RM p91, Simple Attributes	
+bit_width	type	2020.09	RM p91, Simple Attributes	
+data_type	type	2020.09	RM p91, Simple Attributes	
+downto	type	2020.09	RM p91, Simple Attributes	
+user_parameters	library	2020.09	RM p92, user_parameters Group	
+parameteri	user_parameters	2020.09	RM p93, parameteri Simple Attributes	
+voltage_state_range_list	library	2020.09	RM p93, voltage_state_range_list Group	
+voltage_state_range	voltage_state_range_list	2020.09	RM p93, voltage_state_range Attribute	
+wire_load	library	2020.09	RM p94, wire_load Group	
+area	wire_load	2020.09	RM p94, Simple Attributes	
+capacitance	wire_load	2020.09	RM p94, Simple Attributes	
+resistance	wire_load	2020.09	RM p94, Simple Attributes	
+slope	wire_load	2020.09	RM p94, Simple Attributes	
+fanout_length	wire_load	2020.09	RM p94, Complex Attribute	
+wire_load_selection	library	2020.09	RM p96, wire_load_selection Group	
+wire_load_from_area	wire_load_selection	2020.09	RM p97, Complex Attribute	
+wire_load_table	library	2020.09	RM p97, wire_load_table Group	
+fanout_area	wire_load_table	2020.09	RM p97, Complex Attributes	
+fanout_capacitance	wire_load_table	2020.09	RM p97, Complex Attributes	
+fanout_length	wire_load_table	2020.09	RM p97, Complex Attributes	
+fanout_resistance	wire_load_table	2020.09	RM p97, Complex Attributes	
+library	wire_load_table	2020.09	RM p97, Complex Attributes	
+always_on	cell	2020.09	RM p100, always_on Simple Attribute	
+antenna_diode_type	cell	2020.09	RM p101, antenna_diode_type Simple Attribute	
+area	cell	2020.09	RM p101, area Simple Attribute	
+auxiliary_pad_cell	cell	2020.09	RM p101, auxiliary_pad_cell Simple Attribute	
+base_name	cell	2020.09	RM p101, base_name Simple Attribute	
+bus_naming_style	cell	2020.09	RM p102, bus_naming_style Simple Attribute	
+cell_footprint	cell	2020.09	RM p102, cell_footprint Simple Attribute	
+cell_leakage_power	cell	2020.09	RM p103, cell_leakage_power Simple Attribute	
+clock_gating_integrated_cell	cell	2020.09	RM p103, clock_gating_integrated_cell Simple Attribute	
+contention_condition	cell	2020.09	RM p106, contention_condition Simple Attribute	
+dont_fault	cell	2020.09	RM p106, dont_fault Simple Attribute	
+dont_touch	cell	2020.09	RM p106, dont_touch Simple Attribute	
+dont_use	cell	2020.09	RM p107, dont_use Simple Attribute	
+driver_type	cell	2020.09	RM p107, driver_type Simple Attribute	
+driver_waveform	cell	2020.09	RM p107, driver_waveform Simple Attribute	
+em_temp_degradation_factor	cell	2020.09	RM p109, em_temp_degradation_factor Simple Attribute	
+fpga_cell_type	cell	2020.09	RM p109, fpga_cell_type Simple Attribute	
+fpga_isd	cell	2020.09	RM p110, fpga_isd Simple Attribute	
+interface_timing	cell	2020.09	RM p110, interface_timing Simple Attribute	
+io_type	cell	2020.09	RM p110, io_type Simple Attribute	
+is_pad	cell	2020.09	RM p111, is_pad Simple Attribute	
+is_pll_cell	cell	2020.09	RM p111, is_pll_cell Simple Attribute	
+is_clock_gating_cell	cell	2020.09	RM p113, is_clock_gating_cell Simple Attribute	
+is_clock_isolation_cell	cell	2020.09	RM p113, is_clock_isolation_cell Simple Attribute	
+is_isolation_cell	cell	2020.09	RM p113, is_isolation_cell Simple Attribute	
+is_level_shifter	cell	2020.09	RM p114, is_level_shifter Simple Attribute	
+is_macro_cell	cell	2020.09	RM p114, is_macro_cell Simple Attribute	
+is_soi	cell	2020.09	RM p114, is_soi Simple Attribute	
+level_shifter_type	cell	2020.09	RM p115, level_shifter_type Simple Attribute	
+map_only	cell	2020.09	RM p115, map_only Simple Attribute	
+pad_cell	cell	2020.09	RM p116, pad_cell Simple Attribute	
+pad_type	cell	2020.09	RM p116, pad_type Simple Attribute	
+power_cell_type	cell	2020.09	RM p117, power_cell_type Simple Attribute	
+power_gating_cell	cell	2020.09	RM p117, power_gating_cell Simple Attribute	
+preferred	cell	2020.09	RM p118, preferred Simple Attribute	
+retention_cell	cell	2020.09	RM p118, retention_cell Simple Attribute	
+sensitization_master	cell	2020.09	RM p118, sensitization_master Simple Attribute	
+single_bit_degenerate	cell	2020.09	RM p119, single_bit_degenerate Simple Attribute	
+slew_type	cell	2020.09	RM p120, slew_type Simple Attribute	
+switch_cell_type	cell	2020.09	RM p120, switch_cell_type Simple Attribute	
+threshold_voltage_group	cell	2020.09	RM p120, threshold_voltage_group Simple Attribute	
+timing_model_type	cell	2020.09	RM p121, timing_model_type Simple Attribute	
+use_for_size_only	cell	2020.09	RM p121, use_for_size_only Simple Attribute	
+input_voltage_range	cell	2020.09	RM p122, input_voltage_range Attribute	
+output_voltage_range	cell	2020.09	RM p122, output_voltage_range Attribute	
+pin_equal	cell	2020.09	RM p123, pin_equal Complex Attribute	
+pin_name_map	cell	2020.09	RM p123, pin_name_map Complex Attribute	
+pin_opposite	cell	2020.09	RM p124, pin_opposite Complex Attribute	
+resource_usage	cell	2020.09	RM p124, resource_usage Complex Attribute	
+critical_area_table	cell	2020.09	RM p127, critical_area_table Group	
+defect_type	critical_area_table	2020.09	RM p127, defect_type Attribute	
+related_layer	critical_area_table	2020.09	RM p128, related_layer Attribute	
+index_1	critical_area_table	2020.09	RM p128, index_1 Attribute	
+values	critical_area_table	2020.09	RM p129, values Attribute	
+bundle	cell	2020.09	RM p129, bundle Group	
+members	bundle	2020.09	RM p130, Complex Attribute	
+capacitance	bundle	2020.09	RM p131, capacitance Simple Attribute	
+direction	bundle	2020.09	RM p131, direction Simple Attribute	
+function	bundle	2020.09	RM p132, function Simple Attribute	
+bus	cell	2020.09	RM p136, bus Group	
+pin	bus	2020.09	RM p136, Group Statement	
+bus_type	bus	2020.09	RM p136, bus_type Simple Attribute	
+scan_start_pin	bus	2020.09	RM p137, scan_start_pin Simple Attribute	
+scan_pin_inverted	bus	2020.09	RM p137, scan_pin_inverted Attribute	
+capacitance	bus	2020.09	RM p138, capacitance Simple Attribute	
+direction	bus	2020.09	RM p139, direction Simple Attribute	
+char_config	cell	2020.09	RM p142, char_config Group	
+clear_condition	cell	2020.09	RM p143, clear_condition Group	
+input	clear_condition	2020.09	RM p143, Simple Attributes	
+required_condition	clear_condition	2020.09	RM p143, Simple Attributes	
+clock_condition	cell	2020.09	RM p144, clock_condition Group	
+clocked_on	clock_condition	2020.09	RM p145, Simple Attributes	
+clocked_on_also	clock_condition	2020.09	RM p145, clocked_on_also Attribute	
+required_condition	clock_condition	2020.09	RM p145, required_condition Attribute	
+required_condition_also	clock_condition	2020.09	RM p146, required_condition_also Attribute	
+hold_state	clock_condition	2020.09	RM p146, hold_state Attribute	
+hold_state_also	clock_condition	2020.09	RM p146, hold_state_also Attribute	
+dynamic_current	cell	2020.09	RM p147, dynamic_current Group	
+related_inputs	dynamic_current	2020.09	RM p147, Simple Attributes	
+related_outputs	dynamic_current	2020.09	RM p147, Simple Attributes	
+typical_capacitances	dynamic_current	2020.09	RM p147, Simple Attributes	
+when	dynamic_current	2020.09	RM p147, Simple Attributes	
+switching_group	dynamic_current	2020.09	RM p147, Group Statement	
+ff	cell	2020.09	RM p147, ff, latch, ff_bank, and latch_bank Groups	
+latch	cell	2020.09	RM p147, ff, latch, ff_bank, and latch_bank Groups	
+ff_bank	cell	2020.09	RM p147, ff, latch, ff_bank, and latch_bank Groups	
+latch_bank	cell	2020.09	RM p147, ff, latch, ff_bank, and latch_bank Groups	
+input_switching_condition	switching_group	2020.09	RM p150, Simple Attributes	
+output_switching_condition	switching_group	2020.09	RM p150, Simple Attributes	
+min_input_switching_count	switching_group	2020.09	RM p150, Simple Attributes	
+max_input_switching_count	switching_group	2020.09	RM p150, Simple Attributes	
+pg_current	switching_group	2020.09	RM p151, Group	
+vector	pg_current	2020.09	RM p153, Group	
+compact_ccs_power	pg_current	2020.09	RM p153, compact_ccs_power Group	
+base_curves_group	compact_ccs_power	2020.09	RM p154, Complex Attributes	
+index_output	compact_ccs_power	2020.09	RM p154, Complex Attributes	
+index_1	compact_ccs_power	2020.09	RM p154, Complex Attributes	
+index_2	compact_ccs_power	2020.09	RM p154, Complex Attributes	
+index_3	compact_ccs_power	2020.09	RM p154, Complex Attributes	
+index_4	compact_ccs_power	2020.09	RM p154, Complex Attributes	
+values	compact_ccs_power	2020.09	RM p154, Complex Attributes	
+index_1	vector	2020.09	RM p155, Simple Attributes	
+index_2	vector	2020.09	RM p155, Simple Attributes	
+index_3	vector	2020.09	RM p155, Simple Attributes	
+index_4	vector	2020.09	RM p155, Simple Attributes	
+index_output	vector	2020.09	RM p155, Simple Attributes	
+reference_time	vector	2020.09	RM p155, Simple Attributes	
+values	vector	2020.09	RM p155, Simple Attributes	
+clear	ff	2020.09	RM p158, Simple Attributes	
+clear_preset_var1	ff	2020.09	RM p158, Simple Attributes	
+clear_preset_var2	ff	2020.09	RM p158, Simple Attributes	
+clocked_on	ff	2020.09	RM p158, Simple Attributes	
+clocked_on_also	ff	2020.09	RM p158, Simple Attributes	
+next_state	ff	2020.09	RM p158, Simple Attributes	
+preset	ff	2020.09	RM p158, Simple Attributes	
+clocked_on	ff_bank	2020.09	RM p164, Simple Attributes	
+next_state	ff_bank	2020.09	RM p164, Simple Attributes	
+clear	ff_bank	2020.09	RM p164, Simple Attributes	
+preset	ff_bank	2020.09	RM p164, Simple Attributes	
+clear_preset_var1	ff_bank	2020.09	RM p164, Simple Attributes	
+clear_preset_var2	ff_bank	2020.09	RM p164, Simple Attributes	
+clocked_on_also	ff_bank	2020.09	RM p164, Simple Attributes	
+fpga_condition	cell	2020.09	RM p171, fpga_condition Group	
+fpga_condition_value	fpga_condition	2020.09	RM p171, Group	
+fpga_arc_condition	fpga_condition_value	2020.09	RM p172, Simple Attribute	
+generated_clock	cell	2020.09	RM p172, generated_clock Group	
+clock_pin	generated_clock	2020.09	RM p173, Simple Attributes	
+master_pin	generated_clock	2020.09	RM p173, Simple Attributes	
+divided_by	generated_clock	2020.09	RM p173, Simple Attributes	
+multiplied_by	generated_clock	2020.09	RM p173, Simple Attributes	
+invert	generated_clock	2020.09	RM p173, Simple Attributes	
+duty_cycle	generated_clock	2020.09	RM p173, Simple Attributes	
+edges	generated_clock	2020.09	RM p173, Complex Attributes	
+shifts	generated_clock	2020.09	RM p173, Complex Attributes	
+intrinsic_parasitic	cell	2020.09	RM p176, intrinsic_parasitic Group	
+when	intrinsic_parasitic	2020.09	RM p177, Simple Attributes	
+reference_pg_pin	intrinsic_parasitic	2020.09	RM p177, Simple Attributes	
+mode	intrinsic_parasitic	2020.09	RM p177, Complex Attribute	
+intrinsic_capacitance	intrinsic_parasitic	2020.09	RM p177, Groups	
+intrinsic_resistance	intrinsic_parasitic	2020.09	RM p177, Groups	
+total_capacitance	intrinsic_parasitic	2020.09	RM p177, Groups	
+value	intrinsic_capacitance	2020.09	RM p179, Simple Attributes	
+reference_pg_pin	intrinsic_capacitance	2020.09	RM p179, Simple Attributes	
+lut_values	intrinsic_capacitance	2020.09	RM p179, Group	
+related_output	intrinsic_resistance	2020.09	RM p180, Simple Attributes	
+lut_values	intrinsic_resistance	2020.09	RM p180, Group	
+value	intrinsic_resistance	2020.09	RM p181, value Simple Attribute	
+reference_pg_pin	intrinsic_resistance	2020.09	RM p181, reference_pg_pin Simple Attribute	
+clear	latch	2020.09	RM p183, Simple Attributes	
+clear_preset_var1	latch	2020.09	RM p183, Simple Attributes	
+clear_preset_var2	latch	2020.09	RM p183, Simple Attributes	
+data_in	latch	2020.09	RM p183, Simple Attributes	
+enable	latch	2020.09	RM p183, Simple Attributes	
+enable_also	latch	2020.09	RM p183, Simple Attributes	
+preset	latch	2020.09	RM p183, Simple Attributes	
+enable	latch_bank	2020.09	RM p187, Simple Attributes	
+enable_also	latch_bank	2020.09	RM p187, Simple Attributes	
+data_in	latch_bank	2020.09	RM p187, Simple Attributes	
+clear	latch_bank	2020.09	RM p187, Simple Attributes	
+preset	latch_bank	2020.09	RM p187, Simple Attributes	
+clear_preset_var1	latch_bank	2020.09	RM p187, Simple Attributes	
+clear_preset_var2	latch_bank	2020.09	RM p188, clear_preset_var1 and clear_preset_var2 Simple Attributes	
+leakage_current	cell	2020.09	RM p194, leakage_current Group	
+when	leakage_current	2020.09	RM p195, Simple Attributes	
+value	leakage_current	2020.09	RM p195, Simple Attributes	
+mode	leakage_current	2020.09	RM p195, Complex Attribute	
+pg_current	leakage_current	2020.09	RM p195, Group	
+value	pg_current	2020.09	RM p196, Simple Attribute	
+gate_leakage	leakage_current	2020.09	RM p197, gate_leakage Group	
+input_low_value	gate_leakage	2020.09	RM p197, Simple Attributes	
+input_high_value	gate_leakage	2020.09	RM p197, Simple Attributes	
+leakage_power	cell	2020.09	RM p199, leakage_power Group	
+power_level	leakage_power	2020.09	RM p199, Simple Attributes	
+related_pg_pin	leakage_power	2020.09	RM p199, Simple Attributes	
+when	leakage_power	2020.09	RM p199, Simple Attributes	
+value	leakage_power	2020.09	RM p199, Simple Attributes	
+mode	leakage_power	2020.09	RM p199, Complex Attribute	
+lut	cell	2020.09	RM p202, lut Group	
+input_pins	lut	2020.09	RM p202, input_pins Simple Attribute	
+mode_definition	cell	2020.09	RM p202, mode_definition Group	
+mode_value	mode_definition	2020.09	RM p203, Groups	
+when	mode_value	2020.09	RM p203, Simple Attributes	
+sdf_cond	mode_value	2020.09	RM p203, Simple Attributes	
+pg_setting	mode_value	2020.09	RM p203, Complex Attributes	
+pg_setting_definition	cell	2020.09	RM p204, pg_setting_definition Group	
+default_pg_setting	pg_setting_definition	2020.09	RM p205, Simple Attributes	
+illegal_transition_if_undefined	pg_setting_definition	2020.09	RM p205, Simple Attributes	
+pg_setting_value	pg_setting_definition	2020.09	RM p205, Groups	
+pg_setting_transition	pg_setting_definition	2020.09	RM p205, Groups	
+mode_definition	pg_setting_definition	2020.09	RM p205, Groups	
+pg_pin_condition	pg_setting_value	2020.09	RM p206, Simple Attributes	
+pg_setting_condition	pg_setting_value	2020.09	RM p206, Simple Attributes	
+pg_pin_active_state	pg_setting_value	2020.09	RM p206, Complex Attributes	
+pg_setting_active_state	pg_setting_value	2020.09	RM p206, Complex Attributes	
+is_illegal	pg_setting_transition	2020.09	RM p208, is_illegal Simple Attribute	
+start_setting	pg_setting_transition	2020.09	RM p208, start_setting Simple Attribute	
+end_setting	pg_setting_transition	2020.09	RM p208, end_setting Simple Attribute	
+pg_pin	cell	2020.09	RM p209, pg_pin Group	
+voltage_name	pg_pin	2020.09	RM p209, Simple Attributes	
+pg_type	pg_pin	2020.09	RM p209, Simple Attributes	
+user_pg_type	pg_pin	2020.09	RM p209, Simple Attributes	
+physical_connection	pg_pin	2020.09	RM p209, Simple Attributes	
+related_bias_pin	pg_pin	2020.09	RM p209, Simple Attributes	
+is_insulated	pg_pin	2020.09	RM p214, is_insulated Simple Attribute	
+tied_to	pg_pin	2020.09	RM p214, tied_to Simple Attribute	
+preset_condition	cell	2020.09	RM p214, preset_condition Group	
+input	preset_condition	2020.09	RM p215, Simple Attributes	
+required_condition	preset_condition	2020.09	RM p215, Simple Attributes	
+retention_condition	cell	2020.09	RM p215, retention_condition Group	
+power_down_function	retention_condition	2020.09	RM p215, Simple Attributes	
+required_condition	retention_condition	2020.09	RM p215, Simple Attributes	
+statetable	cell	2020.09	RM p217, statetable Group	
+test_cell	cell	2020.09	RM p218, test_cell Group	
+ff	test_cell	2020.09	RM p218, Groups	
+ff_bank	test_cell	2020.09	RM p218, Groups	
+latch	test_cell	2020.09	RM p218, Groups	
+latch_bank	test_cell	2020.09	RM p218, Groups	
+pin	test_cell	2020.09	RM p218, Groups	
+statetable	test_cell	2020.09	RM p218, Groups	
+pin	cell	2020.09	RM p219, pin Group	
+direction	pin	2020.09	RM p219, Simple Attributes	
+statetable	test_cell.pin	2020.09	RM p219, Group	
+function	pin	2020.09	RM p248, function Simple Attribute	
+signal_type	pin	2020.09	RM p274, signal_type Simple Attribute	
+test_output_only	pin	2020.09	RM p279, test_output_only Simple Attribute	
+type	cell	2020.09	RM p222, type Group	
+cell_name	model	2020.09	RM p225, cell_name Simple Attribute	
+short	model	2020.09	RM p226, short Complex Attribute	
+alive_during_power_up	pin	2020.09	RM p230, alive_during_power_up Simple Attribute	
+always_on	pin	2020.09	RM p230, always_on Simple Attribute	
+antenna_diode_related_ground_pins	pin	2020.09	RM p230, antenna_diode_related_ground_pins Simple Attribute	
+antenna_diode_related_power_pins	pin	2020.09	RM p231, antenna_diode_related_power_pins Simple Attribute	
+antenna_diode_type	pin	2020.09	RM p231, antenna_diode_type Simple Attribute	
+bit_width	pin	2020.09	RM p231, bit_width Simple Attribute	
+capacitance	pin	2020.09	RM p232, capacitance Simple Attribute	
+clamp_0_function	pin	2020.09	RM p232, clamp_0_function Simple Attribute	
+clamp_1_function	pin	2020.09	RM p232, clamp_1_function Simple Attribute	
+clamp_z_function	pin	2020.09	RM p233, clamp_z_function Simple Attribute	
+clamp_latch_function	pin	2020.09	RM p233, clamp_latch_function Simple Attribute	
+clock	pin	2020.09	RM p233, clock Simple Attribute	
+clock_gate_clock_pin	pin	2020.09	RM p234, clock_gate_clock_pin Simple Attribute	
+clock_gate_enable_pin	pin	2020.09	RM p234, clock_gate_enable_pin Simple Attribute	
+clock_gate_test_pin	pin	2020.09	RM p234, clock_gate_test_pin Simple Attribute	
+clock_gate_obs_pin	pin	2020.09	RM p235, clock_gate_obs_pin Simple Attribute	
+clock_gate_out_pin	pin	2020.09	RM p235, clock_gate_out_pin Simple Attribute	
+clock_isolation_cell_clock_pin	pin	2020.09	RM p235, clock_isolation_cell_clock_pin Simple Attribute	
+complementary_pin	pin	2020.09	RM p236, complementary_pin Simple Attribute	
+connection_class	pin	2020.09	RM p236, connection_class Simple Attribute	
+data_in_type	pin	2020.09	RM p237, data_in_type Simple Attribute	
+dont_fault	pin	2020.09	RM p238, dont_fault Simple Attribute	
+drive_current	pin	2020.09	RM p238, drive_current Simple Attribute	
+driver_type	pin	2020.09	RM p239, driver_type Simple Attribute	
+driver_waveform	pin	2020.09	RM p245, driver_waveform Simple Attribute	
+fall_capacitance	pin	2020.09	RM p245, fall_capacitance Simple Attribute	
+fall_current_slope_after_threshold	pin	2020.09	RM p246, fall_current_slope_after_threshold Simple Attribute	
+fall_current_slope_before_threshold	pin	2020.09	RM p246, fall_current_slope_before_threshold Simple Attribute	
+fall_time_after_threshold	pin	2020.09	RM p246, fall_time_after_threshold Simple Attribute	
+fall_time_before_threshold	pin	2020.09	RM p247, fall_time_before_threshold Simple Attribute	
+fanout_load	pin	2020.09	RM p247, fanout_load Simple Attribute	
+fault_model	pin	2020.09	RM p247, fault_model Simple Attribute	
+has_builtin_pad	pin	2020.09	RM p251, has_builtin_pad Simple Attribute	
+has_pass_gate	pin	2020.09	RM p251, has_pass_gate Simple Attribute	
+hysteresis	pin	2020.09	RM p251, hysteresis Simple Attribute	
+illegal_clamp_condition	pin	2020.09	RM p251, illegal_clamp_condition Simple Attribute	
+input_map	pin	2020.09	RM p252, input_map Simple Attribute	
+input_signal_level	pin	2020.09	RM p252, input_signal_level Simple Attribute	
+input_threshold_pct_fall	pin	2020.09	RM p253, input_threshold_pct_fall Simple Attribute	
+input_threshold_pct_rise	pin	2020.09	RM p253, input_threshold_pct_rise Simple Attribute	
+input_voltage	pin	2020.09	RM p253, input_voltage Simple Attribute	
+internal_node	pin	2020.09	RM p254, internal_node Simple Attribute	
+inverted_output	pin	2020.09	RM p254, inverted_output Simple Attribute	
+is_analog	pin	2020.09	RM p255, is_analog Attribute	
+is_pad	pin	2020.09	RM p255, is_pad Simple Attribute	
+is_pll_reference_pin	pin	2020.09	RM p256, is_pll_reference_pin Attribute	
+is_pll_feedback_pin	pin	2020.09	RM p257, is_pll_feedback_pin Attribute	
+is_pll_output_pin	pin	2020.09	RM p257, is_pll_output_pin Attribute	
+is_unbuffered	pin	2020.09	RM p258, is_unbuffered Simple Attribute	
+isolation_cell_enable_pin	pin	2020.09	RM p259, isolation_cell_enable_pin Simple Attribute	
+isolation_cell_data_pin	pin	2020.09	RM p259, isolation_cell_data_pin Simple Attribute	
+permit_power_down	pin	2020.09	RM p209, permit_power_down Simple Attribute	
+alive_during_partial_power_down	pin	2020.09	RM p229, alive_during_partial_power_down Simple Attribute	
+is_isolated	pin	2020.09	RM p255, is_isolated Simple Attribute	
+isolation_enable_condition	pin	2020.09	RM p260, isolation_enable_condition Simple Attribute	
+level_shifter_data_pin	pin	2020.09	RM p260, level_shifter_data_pin Simple Attribute	
+level_shifter_enable_pin	pin	2020.09	RM p260, level_shifter_enable_pin Simple Attribute	
+map_to_logic	pin	2020.09	RM p261, map_to_logic Simple Attribute	
+max_capacitance	pin	2020.09	RM p261, max_capacitance Simple Attribute	
+max_fanout	pin	2020.09	RM p262, max_fanout Simple Attribute	
+max_transition	pin	2020.09	RM p262, max_transition Simple Attribute	
+min_capacitance	pin	2020.09	RM p263, min_capacitance Simple Attribute	
+min_fanout	pin	2020.09	RM p263, min_fanout Simple Attribute	
+min_period	pin	2020.09	RM p264, min_period Simple Attribute	
+min_pulse_width_high	pin	2020.09	RM p264, min_pulse_width_high Simple Attribute	
+min_pulse_width_low	pin	2020.09	RM p264, min_pulse_width_low Simple Attribute	
+multicell_pad_pin	pin	2020.09	RM p265, multicell_pad_pin Simple Attribute	
+nextstate_type	pin	2020.09	RM p265, nextstate_type Simple Attribute	
+output_signal_level	pin	2020.09	RM p266, output_signal_level Simple Attribute	
+output_signal_level_high	pin	2020.09	RM p266, output_signal_level_high Simple Attribute	
+output_signal_level_low	pin	2020.09	RM p266, output_signal_level_low Simple Attribute	
+output_voltage	pin	2020.09	RM p266, output_voltage Simple Attribute	
+pg_function	pin	2020.09	RM p266, pg_function Simple Attribute	
+pin_func_type	pin	2020.09	RM p266, pin_func_type Simple Attribute	
+power_down_function	pin	2020.09	RM p267, power_down_function Simple Attribute	
+prefer_tied	pin	2020.09	RM p267, prefer_tied Simple Attribute	
+primary_output	pin	2020.09	RM p268, primary_output Simple Attribute	
+pulling_current	pin	2020.09	RM p268, pulling_current Simple Attribute	
+pulling_resistance	pin	2020.09	RM p268, pulling_resistance Simple Attribute	
+pulse_clock	pin	2020.09	RM p269, pulse_clock Simple Attribute	
+related_ground_pin	pin	2020.09	RM p269, related_ground_pin Simple Attribute	
+related_power_pin	pin	2020.09	RM p270, related_power_pin Simple Attribute	
+restore_action	pin	2020.09	RM p270, restore_action Simple Attribute	
+restore_condition	pin	2020.09	RM p270, restore_condition Simple Attribute	
+restore_edge_type	pin	2020.09	RM p271, restore_edge_type Simple Attribute	
+rise_capacitance	pin	2020.09	RM p271, rise_capacitance Simple Attribute	
+rise_current_slope_after_threshold	pin	2020.09	RM p272, rise_current_slope_after_threshold Simple Attribute	
+rise_current_slope_before_threshold	pin	2020.09	RM p272, rise_current_slope_before_threshold Simple Attribute	
+rise_time_after_threshold	pin	2020.09	RM p273, rise_time_after_threshold Simple Attribute	
+rise_time_before_threshold	pin	2020.09	RM p273, rise_time_before_threshold Simple Attribute	
+save_action	pin	2020.09	RM p273, save_action Simple Attribute	
+save_condition	pin	2020.09	RM p274, save_condition Simple Attribute	
+slew_control	pin	2020.09	RM p276, slew_control Simple Attribute	
+slew_lower_threshold_pct_fall	pin	2020.09	RM p276, slew_lower_threshold_pct_fall Simple Attribute	
+slew_lower_threshold_pct_rise	pin	2020.09	RM p277, slew_lower_threshold_pct_rise Simple Attribute	
+slew_upper_threshold_pct_fall	pin	2020.09	RM p277, slew_upper_threshold_pct_fall Simple Attribute	
+slew_upper_threshold_pct_rise	pin	2020.09	RM p278, slew_upper_threshold_pct_rise Simple Attribute	
+state_function	pin	2020.09	RM p278, state_function Simple Attribute	
+std_cell_main_rail	pin	2020.09	RM p278, std_cell_main_rail Simple Attribute	
+switch_function	pin	2020.09	RM p279, switch_function Simple Attribute	
+switch_pin	pin	2020.09	RM p279, switch_pin Simple Attribute	
+three_state	pin	2020.09	RM p280, three_state Simple Attribute	
+x_function	pin	2020.09	RM p280, x_function Simple Attribute	
+fall_capacitance_range	pin	2020.09	RM p281, fall_capacitance_range Complex Attribute	
+power_gating_pin	pin	2020.09	RM p281, power_gating_pin Complex Attribute	
+retention_pin	pin	2020.09	RM p282, retention_pin Complex Attribute	
+rise_capacitance_range	pin	2020.09	RM p282, rise_capacitance_range Complex Attribute	
+ccsn_first_stage	pin	2020.09	RM p283, ccsn_first_stage Group	
+is_inverting	ccsn_first_stage	2020.09	RM p285, Simple Attributes	
+is_needed	ccsn_first_stage	2020.09	RM p285, Simple Attributes	
+is_pass_gate	ccsn_first_stage	2020.09	RM p285, Simple Attributes	
+miller_cap_fall	ccsn_first_stage	2020.09	RM p285, Simple Attributes	
+miller_cap_rise	ccsn_first_stage	2020.09	RM p285, Simple Attributes	
+stage_type	ccsn_first_stage	2020.09	RM p285, Simple Attributes	
+when	ccsn_first_stage	2020.09	RM p285, Simple Attributes	
+mode	ccsn_first_stage	2020.09	RM p285, Complex Attribute	
+dc_current	ccsn_first_stage	2020.09	RM p285, Group Statements	
+output_voltage_fall	ccsn_first_stage	2020.09	RM p285, Group Statements	
+output_voltage_rise	ccsn_first_stage	2020.09	RM p285, Group Statements	
+propagated_noise_low	ccsn_first_stage	2020.09	RM p285, Group Statements	
+propagated_noise_rise	ccsn_first_stage	2020.09	RM p285, Group Statements	
+index_1	output_voltage_fall	2020.09	RM p289, Complex Attributes	
+index_2	output_voltage_fall	2020.09	RM p289, Complex Attributes	
+propagated_noise_high	ccsn_first_stage	2020.09	RM p289, propagated_noise_high Group	
+index_1	propagated_noise_high	2020.09	RM p289, Complex Attributes	
+index_2	propagated_noise_high	2020.09	RM p289, Complex Attributes	
+index_3	propagated_noise_high	2020.09	RM p289, Complex Attributes	
+index_4	propagated_noise_high	2020.09	RM p289, Complex Attributes	
+values	propagated_noise_high	2020.09	RM p289, Complex Attributes	
+ccsn_last_stage	pin	2020.09	RM p290, ccsn_last_stage Group	
+char_config	pin	2020.09	RM p290, char_config Group	
+pin	char_config	extra	not printed for this group in the 2020.09 manuals; kept so that a library that uses it is still classified	
+electromigration	pin	2020.09	RM p292, electromigration Group	
+related_pin	electromigration	2020.09	RM p292, Simple Attributes	
+related_bus_pins	electromigration	2020.09	RM p292, Simple Attributes	
+when	electromigration	2020.09	RM p292, Simple Attributes	
+index_1	electromigration	2020.09	RM p292, Complex Attributes	
+index_2	electromigration	2020.09	RM p292, Complex Attributes	
+values	electromigration	2020.09	RM p292, Complex Attributes	
+em_max_toggle_rate	electromigration	2020.09	RM p292, Group Statement	
+current_type	em_max_toggle_rate	2020.09	RM p295, Simple Attribute	
+index_1	em_max_toggle_rate	2020.09	RM p295, Complex Attributes	
+input_ccb	pin	2020.09	RM p296, input_ccb Group	
+related_ccb_node	input_ccb	2020.09	RM p296, Simple Attributes	
+output_ccb	pin	2020.09	RM p296, output_ccb Group	
+internal_power	pin	2020.09	RM p297, internal_power Group	
+equal_or_opposite_output	internal_power	2020.09	RM p296, Simple Attributes	
+falling_together_group	internal_power	2020.09	RM p296, Simple Attributes	
+power_level	internal_power	2020.09	RM p296, Simple Attributes	
+related_pin	internal_power	2020.09	RM p296, Simple Attributes	
+related_pg_pin	internal_power	2020.09	RM p296, Simple Attributes	
+rising_together_group	internal_power	2020.09	RM p296, Simple Attributes	
+switching_interval	internal_power	2020.09	RM p296, Simple Attributes	
+switching_together_group	internal_power	2020.09	RM p296, Simple Attributes	
+when	internal_power	2020.09	RM p296, Simple Attributes	
+mode	internal_power	2020.09	RM p297, Complex Attribute	
+domain	internal_power	2020.09	RM p296, Group Statements	
+fall_power	internal_power	2020.09	RM p296, Group Statements	
+index_1	fall_power	2020.09	RM p305, Complex Attributes	
+index_2	fall_power	2020.09	RM p305, Complex Attributes	
+index_3	fall_power	2020.09	RM p305, Complex Attributes	
+values	fall_power	2020.09	RM p305, Complex Attributes	
+float	fall_power	2020.09	RM p305, Complex Attributes	
+power	internal_power	2020.09	RM p306, power Group	
+index_1	power	2020.09	RM p306, Complex Attributes	
+index_2	power	2020.09	RM p306, Complex Attributes	
+index_3	power	2020.09	RM p306, Complex Attributes	
+values	power	2020.09	RM p306, Complex Attributes	
+float	power	2020.09	RM p306, Complex Attributes	
+rise_power	internal_power	2020.09	RM p307, rise_power Group	
+index_1	rise_power	2020.09	RM p307, Complex Attributes	
+index_2	rise_power	2020.09	RM p307, Complex Attributes	
+index_3	rise_power	2020.09	RM p307, Complex Attributes	
+values	rise_power	2020.09	RM p307, Complex Attributes	
+float	rise_power	2020.09	RM p307, Complex Attributes	
+max_cap	pin	2020.09	RM p310, max_cap Group	
+max_trans	pin	2020.09	RM p311, max_trans Group	
+min_pulse_width	pin	2020.09	RM p311, min_pulse_width Group	
+constraint_high	min_pulse_width	2020.09	RM p312, Simple Attributes	
+constraint_low	min_pulse_width	2020.09	RM p312, Simple Attributes	
+when	min_pulse_width	2020.09	RM p312, Simple Attributes	
+sdf_cond	min_pulse_width	2020.09	RM p312, Simple Attributes	
+mode	min_pulse_width	2020.09	RM p312, Complex Attributes	
+minimum_period	pin	2020.09	RM p314, minimum_period Group	
+constraint	minimum_period	2020.09	RM p314, Simple Attributes	
+when	minimum_period	2020.09	RM p314, Simple Attributes	
+sdf_cond	minimum_period	2020.09	RM p314, Simple Attributes	
+mode	minimum_period	2020.09	RM p314, Complex Attributes	
+receiver_capacitance	pin	2020.09	RM p316, receiver_capacitance Group	
+receiver_capacitance1_fall	receiver_capacitance	2020.09	RM p316, receiver_capacitance1_fall Group	
+values	receiver_capacitance1_fall	2020.09	RM p317, Complex Attribute	
+receiver_capacitance1_rise	receiver_capacitance	2020.09	RM p317, receiver_capacitance1_rise Group	
+receiver_capacitance2_fall	receiver_capacitance	2020.09	RM p317, receiver_capacitance2_fall Group	
+receiver_capacitance2_rise	receiver_capacitance	2020.09	RM p317, receiver_capacitance2_rise Group	
+receiver_capacitance_fall	receiver_capacitance	2020.09	RM p317, receiver_capacitance_fall Group	
+segment	receiver_capacitance_fall	2020.09	RM p317, Simple Attribute	
+values	receiver_capacitance_fall	2020.09	RM p318, Complex Attribute	
+receiver_capacitance_rise	receiver_capacitance	2020.09	RM p318, receiver_capacitance_rise Group	
+mode	receiver_capacitance_rise	2020.09	RM p318, Complex Attribute	
+when	receiver_capacitance_rise	2020.09	RM p318, Simple Attributes	
+char_when	receiver_capacitance_rise	2020.09	RM p318, Simple Attributes	
+clock_gating_flag	timing	2020.09	RM p320, Simple Attributes	
+default_timing	timing	2020.09	RM p320, Simple Attributes	
+fpga_arc_condition	timing	2020.09	RM p320, Simple Attributes	
+interdependence_id	timing	2020.09	RM p320, Simple Attributes	
+output_signal_level_high	timing	2020.09	RM p320, Simple Attributes	
+output_signal_level_low	timing	2020.09	RM p320, Simple Attributes	
+related_output_pin	timing	2020.09	RM p320, Simple Attributes	
+related_pin	timing	2020.09	RM p320, Simple Attributes	
+sdf_cond	timing	2020.09	RM p320, Simple Attributes	
+sdf_cond_end	timing	2020.09	RM p320, Simple Attributes	
+sdf_cond_start	timing	2020.09	RM p320, Simple Attributes	
+sdf_edges	timing	2020.09	RM p320, Simple Attributes	
+timing_sense	timing	2020.09	RM p320, Simple Attributes	
+timing_type	timing	2020.09	RM p320, Simple Attributes	
+active_input_ccb	timing	2020.09	RM p320, Complex Attributes	
+active_output_ccb	timing	2020.09	RM p320, Complex Attributes	
+function	timing	2020.09	RM p320, Complex Attributes	
+mode	timing	2020.09	RM p320, Complex Attributes	
+pin_name_map	timing	2020.09	RM p320, Complex Attributes	
+propagating_ccb	timing	2020.09	RM p320, Complex Attributes	
+reference_input	timing	2020.09	RM p320, Complex Attributes	
+wave_rise	timing	2020.09	RM p320, Complex Attributes	
+wave_fall	timing	2020.09	RM p320, Complex Attributes	
+wave_rise_time_interval	timing	2020.09	RM p320, Complex Attributes	
+wave_fall_time_interval	timing	2020.09	RM p320, Complex Attributes	
+cell_degradation	timing	2020.09	RM p321, Group Statements	
+cell_fall	timing	2020.09	RM p321, Group Statements	
+cell_rise	timing	2020.09	RM p321, Group Statements	
+char_config	timing	2020.09	RM p321, Group Statements	
+fall_constraint	timing	2020.09	RM p321, Group Statements	
+fall_propagation	timing	2020.09	RM p321, Group Statements	
+fall_transition	timing	2020.09	RM p321, Group Statements	
+ocv_sigma_cell_fall	timing	2020.09	RM p321, Group Statements	
+ocv_sigma_cell_rise	timing	2020.09	RM p321, Group Statements	
+ocv_sigma_fall_constraint	timing	2020.09	RM p321, Group Statements	
+ocv_sigma_fall_transition	timing	2020.09	RM p321, Group Statements	
+ocv_sigma_rise_constraint	timing	2020.09	RM p321, Group Statements	
+ocv_sigma_rise_transition	timing	2020.09	RM p321, Group Statements	
+ocv_sigma_retaining_fall	timing	2020.09	RM p321, Group Statements	
+ocv_sigma_retaining_rise	timing	2020.09	RM p321, Group Statements	
+ocv_sigma_retain_fall_slew	timing	2020.09	RM p321, Group Statements	
+ocv_sigma_retain_rise_slew	timing	2020.09	RM p321, Group Statements	
+ocv_mean_shift_cell_rise	timing	2020.09	RM p321, Group Statements	
+ocv_mean_shift_cell_fall	timing	2020.09	RM p321, Group Statements	
+ocv_mean_shift_rise_transition	timing	2020.09	RM p321, Group Statements	
+ocv_mean_shift_fall_transition	timing	2020.09	RM p321, Group Statements	
+ocv_mean_shift_rise_constraint	timing	2020.09	RM p321, Group Statements	
+ocv_mean_shift_fall_constraint	timing	2020.09	RM p321, Group Statements	
+ocv_mean_shift_retaining_rise	timing	2020.09	RM p321, Group Statements	
+ocv_mean_shift_retaining_fall	timing	2020.09	RM p321, Group Statements	
+ocv_mean_shift_retain_rise_slew	timing	2020.09	RM p321, Group Statements	
+ocv_mean_shift_retain_fall_slew	timing	2020.09	RM p321, Group Statements	
+ocv_skewness_cell_rise	timing	2020.09	RM p321, Group Statements	
+ocv_skewness_cell_fall	timing	2020.09	RM p321, Group Statements	
+ocv_skewness_rise_transition	timing	2020.09	RM p321, Group Statements	
+ocv_skewness_fall_transition	timing	2020.09	RM p321, Group Statements	
+ocv_skewness_rise_constraint	timing	2020.09	RM p321, Group Statements	
+ocv_skewness_fall_constraint	timing	2020.09	RM p321, Group Statements	
+sensitization_master	timing	2020.09	RM p328, sensitization_master Simple Attribute	
+when	timing	2020.09	RM p337, when Simple Attribute	
+when_end	timing	2020.09	RM p338, when_end Simple Attribute	
+when_start	timing	2020.09	RM p338, when_start Simple Attribute	
+ccs_retain_rise	timing	2020.09	RM p347, ccs_retain_rise and ccs_retain_fall Groups	
+ccs_retain_fall	timing	2020.09	RM p347, ccs_retain_rise and ccs_retain_fall Groups	
+index_1	table	2020.09	RM p348, Complex Attributes	
+index_2	table	2020.09	RM p348, Complex Attributes	
+index_3	table	2020.09	RM p348, Complex Attributes	
+values	table	2020.09	RM p348, Complex Attributes	
+compact_ccs_retain_rise	timing	2020.09	RM p352, compact_ccs_retain_rise and compact_ccs_retain_fall Groups	
+compact_ccs_retain_fall	timing	2020.09	RM p352, compact_ccs_retain_rise and compact_ccs_retain_fall Groups	
+compact_ccs_rise	timing	2020.09	RM p352, compact_ccs_rise and compact_ccs_fall Groups	
+compact_ccs_fall	timing	2020.09	RM p352, compact_ccs_rise and compact_ccs_fall Groups	
+base_curves_group	char_config	extra	not printed for this group in the 2020.09 manuals; kept so that a library that uses it is still classified	
+values	char_config	extra	not printed for this group in the 2020.09 manuals; kept so that a library that uses it is still classified	
+index_1	fall_propagation	2020.09	RM p355, Complex Attributes	
+index_2	fall_propagation	2020.09	RM p355, Complex Attributes	
+index_3	fall_propagation	2020.09	RM p355, Complex Attributes	
+values	fall_propagation	2020.09	RM p355, Complex Attributes	
+intermediate_values	table	2020.09	RM p355, Complex Attributes	
+sigma_type	ocv_sigma_cell_fall	2020.09	RM p357, Simple Attribute	
+sigma_type	ocv_sigma_fall_transition	2020.09	RM p359, Simple Attribute	
+vector	output_current_fall	2020.09	RM p364, Groups	
+timing	receiver_capacitance1_fall	2020.09	RM p366, Complex Attribute	
+retaining_fall	timing	2020.09	RM p366, retaining_fall Group	
+index_1	retaining_fall	2020.09	RM p367, Complex Attributes	
+index_2	retaining_fall	2020.09	RM p367, Complex Attributes	
+index_3	retaining_fall	2020.09	RM p367, Complex Attributes	
+values	retaining_fall	2020.09	RM p367, Complex Attributes	
+retaining_rise	timing	2020.09	RM p367, retaining_rise Group	
+index_1	retaining_rise	2020.09	RM p367, Complex Attributes	
+index_2	retaining_rise	2020.09	RM p367, Complex Attributes	
+index_3	retaining_rise	2020.09	RM p367, Complex Attributes	
+values	retaining_rise	2020.09	RM p367, Complex Attributes	
+retain_fall_slew	timing	2020.09	RM p368, retain_fall_slew Group	
+retain_rise_slew	timing	2020.09	RM p369, retain_rise_slew Group	
+rise_propagation	timing	2020.09	RM p371, rise_propagation Group	
+index_1	rise_propagation	2020.09	RM p371, Complex Attributes	
+index_2	rise_propagation	2020.09	RM p371, Complex Attributes	
+index_3	rise_propagation	2020.09	RM p371, Complex Attributes	
+values	rise_propagation	2020.09	RM p371, Complex Attributes	
+fall_propagation	rise_propagation	2020.09	RM p371, Complex Attributes	
+tlatch	pin	2020.09	RM p372, tlatch Group	
+edge_type	tlatch	2020.09	RM p373, Simple Attributes	
+tdisable	tlatch	2020.09	RM p373, Simple Attributes	
+sdf	mode_value	2020.09	UG1 p69, mode_value Group	
+steady_state_resistance	pin	2020.09	UG1 p84, steady_state_resistance Attributes	
+min_transition	pin	2020.09	UG1 p85, Describing Design Rule Checks (pin group attribute); UG1 p90, min_transition Attribute	
+input_signal_level_low	pin	2020.09	UG1 p373, input_signal_level_low and input_signal_level_high Attributes (pin level)	
+input_signal_level_high	pin	2020.09	UG1 p373, input_signal_level_low and input_signal_level_high Attributes (pin level)	
+ground_input_voltage_range	cell	2020.09	UG1 p418, ground_input_voltage_range Attribute (cell level)	
+ground_output_voltage_range	cell	2020.09	UG1 p418, ground_output_voltage_range Attribute (cell level)	
+is_differential_level_shifter	cell	2020.09	UG1 p422, is_differential_level_shifter Attribute (cell level)	
+related_switch_pin	dc_current	2020.09	UG1 p471, related_switch_pin Attribute	
+related_internal_pg_pin	dc_current	2020.09	UG1 p471, related_internal_pg_pin Attribute	
+timing_based_variation	timing	2020.09	UG1 p569, timing_based_variation Group	
+va_parameters	timing_based_variation	2020.09	UG1 p569, va_parameters Attribute	
+nominal_va_values	timing_based_variation	2020.09	UG1 p570, nominal_va_values Attribute	
+va_compact_ccs_rise	timing_based_variation	2020.09	UG1 p570, va_compact_ccs_rise and va_compact_ccs_fall Groups	
+va_compact_ccs_fall	timing_based_variation	2020.09	UG1 p570, va_compact_ccs_rise and va_compact_ccs_fall Groups	
+va_values	va_compact_ccs_rise	2020.09	UG1 p570, va_values Attribute	
+pin_based_variation	pin	2020.09	UG1 p571, timing_based_variation and pin_based_variation Groups (pin group only)	
+va_rise_constraint	timing_based_variation	2020.09	UG1 p576, va_rise_constraint and va_fall_constraint Groups	
+va_fall_constraint	timing_based_variation	2020.09	UG1 p576, va_rise_constraint and va_fall_constraint Groups	
+iv_lut_template	library	2020.09	UG1 p607, iv_lut_template Group	
+poly_template	library	2020.09	UG1 p609, poly_template Group	
+noise_lut_template	library	2020.09	UG1 p613, noise_lut_template Group	
+propagation_lut_template	library	2020.09	UG1 p621, propagation_lut_template Group	
+ocv_derate_factors	ocv_derate	2020.09	UG1 p698, ocv_derate_factors Group	
+em_temp_degradation_factor	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+input_threshold_pct_fall	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+input_threshold_pct_rise	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+is_soi	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+leakage_power_unit	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+nom_process	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+nom_temperature	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+nom_voltage	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+output_threshold_pct_fall	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+output_threshold_pct_rise	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+power_model	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+pulling_resistance_unit	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+revision	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+slew_derate_from_library	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+slew_lower_threshold_pct_fall	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+slew_lower_threshold_pct_rise	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+slew_upper_threshold_pct_fall	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+slew_upper_threshold_pct_rise	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+time_unit	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+voltage_unit	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+default_cell_leakage_power	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+default_connection_class	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+default_fanout_load	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+default_inout_pin_cap	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+default_input_pin_cap	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+default_max_capacitance	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+default_max_fanout	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+default_max_transition	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+default_operating_conditions	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+default_output_pin_cap	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+default_wire_load	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+default_wire_load_area	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+default_wire_load_capacitance	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+default_wire_load_mode	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+default_wire_load_resistance	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+default_wire_load_selection	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_process_cell_fall	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_process_cell_rise	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_process_fall_propagation	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_process_fall_transition	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_process_pin_cap	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_process_rise_propagation	library	2020.09	RM p17, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_process_rise_transition	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_process_wire_cap	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_temp_cell_rise	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_temp_cell_fall	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_temp_fall_propagation	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_temp_fall_transition	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_temp_pin_cap	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_temp_rise_propagation	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_temp_rise_transition	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_temp_rise_wire_resistance	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_temp_wire_cap	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_volt_cell_fall	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_volt_cell_rise	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_volt_fall_propagation	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_volt_fall_transition	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_volt_pin_cap	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_volt_rise_propagation	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_volt_rise_transition	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+k_volt_wire_cap	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+capacitive_load_unit	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+default_part	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+define	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+define_cell_area	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+library_features	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+receiver_capacitance_rise_threshold_pct	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+receiver_capacitance_fall_threshold_pct	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+technology	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+cell	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+timing	library	2020.09	RM p18, Example 1 Attributes, Groups, and Values in a Logic Library	
+table	statetable	2020.09	RM p217, statetable Group	
+ocv_table_template	library	2020.09	UG1 p697, ocv_table_template Group	
+variable_1	ocv_table_template	2020.09	UG1 p697, ocv_table_template Group	
+variable_2	ocv_table_template	2020.09	UG1 p697, ocv_table_template Group	
+index_1	ocv_table_template	2020.09	UG1 p697, ocv_table_template Group	
+index_2	ocv_table_template	2020.09	UG1 p697, ocv_table_template Group	
+ocv_derate	library	2020.09	UG1 p697, ocv_derate Group	
+ocv_derate	cell	2020.09	UG1 p699, ocv_derate_group Attribute	
+rf_type	ocv_derate_factors	2020.09	UG1 p695, Advanced OCV Modeling	
+derate_type	ocv_derate_factors	2020.09	UG1 p695, Advanced OCV Modeling	
+path_type	ocv_derate_factors	2020.09	UG1 p695, Advanced OCV Modeling	
+index_1	ocv_derate_factors	2020.09	UG1 p695, Advanced OCV Modeling	
+index_2	ocv_derate_factors	2020.09	UG1 p695, Advanced OCV Modeling	
+values	ocv_derate_factors	2020.09	UG1 p695, Advanced OCV Modeling	
+default_ocv_derate_group	library	2020.09	UG1 p699, default_ocv_derate_group Attribute	
+ocv_arc_depth	library	2020.09	UG1 p699, ocv_arc_depth Attribute	
+ocv_arc_depth	cell	2020.09	UG1 p699, ocv_arc_depth Attribute	
+ocv_derate_group	cell	2020.09	UG1 p699, ocv_derate_group Attribute	
+default_ocv_derate_distance_group	library	2020.09	UG1 p707, default_ocv_derate_distance_group Attribute	
+ocv_derate_distance_group	cell	2020.09	UG1 p707, ocv_derate_distance_group Attribute	
+sigma_type	ocv_sigma_cell_rise	2020.09	RM p357, sigma_type Simple Attribute	
+sigma_type	ocv_sigma_rise_transition	2020.09	RM p357, sigma_type Simple Attribute	
+sigma_type	ocv_sigma_retaining_rise	2020.09	UG1 p716, sigma_type Attribute	
+sigma_type	ocv_sigma_retaining_fall	2020.09	UG1 p716, sigma_type Attribute	
+sigma_type	ocv_sigma_retain_rise_slew	2020.09	UG1 p716, sigma_type Attribute	
+sigma_type	ocv_sigma_retain_fall_slew	2020.09	UG1 p716, sigma_type Attribute	
+index_1	cell_degradation	2020.09	RM p347, cell_degradation Group	
+index_2	cell_degradation	2020.09	RM p349, cell_rise Group (attribute list inferred from sibling table groups cell_rise/cell_fall)	context not in reference
+index_3	cell_degradation	2020.09	RM p349, cell_rise Group (attribute list inferred from sibling table groups cell_rise/cell_fall)	context not in reference
+values	cell_degradation	2020.09	RM p347, cell_degradation Group	
+index_1	ocv_sigma_cell_fall	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+index_2	ocv_sigma_cell_fall	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+index_3	ocv_sigma_cell_fall	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+values	ocv_sigma_cell_fall	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+index_1	ocv_sigma_cell_rise	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+index_2	ocv_sigma_cell_rise	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+index_3	ocv_sigma_cell_rise	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+values	ocv_sigma_cell_rise	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+index_1	ocv_sigma_fall_constraint	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+index_2	ocv_sigma_fall_constraint	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+index_3	ocv_sigma_fall_constraint	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+values	ocv_sigma_fall_constraint	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+index_1	ocv_sigma_fall_transition	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+index_2	ocv_sigma_fall_transition	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+index_3	ocv_sigma_fall_transition	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+values	ocv_sigma_fall_transition	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+index_1	ocv_sigma_rise_constraint	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+index_2	ocv_sigma_rise_constraint	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+index_3	ocv_sigma_rise_constraint	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+values	ocv_sigma_rise_constraint	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+index_1	ocv_sigma_rise_transition	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+index_2	ocv_sigma_rise_transition	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+index_3	ocv_sigma_rise_transition	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+values	ocv_sigma_rise_transition	2020.09	UG1 p707, Timing Arc Level Groups and Attributes (lookup tables, scalar to three-dimensional)	
+index_1	ocv_sigma_retaining_fall	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_sigma_retaining_fall	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_sigma_retaining_fall	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_sigma_retaining_fall	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_sigma_retaining_rise	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_sigma_retaining_rise	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_sigma_retaining_rise	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_sigma_retaining_rise	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_sigma_retain_fall_slew	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_sigma_retain_fall_slew	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_sigma_retain_fall_slew	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_sigma_retain_fall_slew	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_sigma_retain_rise_slew	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_sigma_retain_rise_slew	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_sigma_retain_rise_slew	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_sigma_retain_rise_slew	2020.09	UG1 p715, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_mean_shift_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_mean_shift_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_mean_shift_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_mean_shift_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_mean_shift_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_mean_shift_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_mean_shift_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_mean_shift_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_mean_shift_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_mean_shift_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_mean_shift_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_mean_shift_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_mean_shift_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_mean_shift_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_mean_shift_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_mean_shift_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_mean_shift_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_mean_shift_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_mean_shift_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_mean_shift_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_mean_shift_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_mean_shift_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_mean_shift_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_mean_shift_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_mean_shift_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_mean_shift_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_mean_shift_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_mean_shift_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_mean_shift_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_mean_shift_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_mean_shift_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_mean_shift_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_mean_shift_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_mean_shift_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_mean_shift_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_mean_shift_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_mean_shift_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_mean_shift_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_mean_shift_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_mean_shift_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_skewness_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_skewness_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_skewness_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_skewness_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_skewness_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_skewness_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_skewness_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_skewness_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_skewness_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_skewness_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_skewness_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_skewness_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_skewness_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_skewness_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_skewness_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_skewness_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_skewness_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_skewness_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_skewness_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_skewness_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_skewness_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_skewness_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_skewness_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_skewness_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+rise_transition	timing	2020.09	RM p371, rise_transition Group	
+rise_constraint	timing	2020.09	RM p369, rise_constraint Group	
+output_current_rise	timing	2020.09	RM p365, output_current_rise Group	
+output_current_fall	timing	2020.09	RM p363, output_current_fall Group	
+receiver_capacitance	timing	2020.09	RM p316, receiver_capacitance Group	context not in reference
+voltage_map	library	2020.09	RM p39, voltage_map Complex Attribute	
+include_file	library	2020.09	UG1 p31, Reducing Library File Size	
+driver_model	library	extra	not a heading or syntax line of the 2020.09 manuals; classified so that the reader does not report it as unknown	
+min_pulse_width_mode	library	extra	not a heading or syntax line of the 2020.09 manuals; classified so that the reader does not report it as unknown	
+in_place_swap_mode	library	extra	not a heading or syntax line of the 2020.09 manuals; classified so that the reader does not report it as unknown	
+simulation	library	extra	not a heading or syntax line of the 2020.09 manuals; classified so that the reader does not report it as unknown	
+switching_power_split_model	library	extra	not a heading or syntax line of the 2020.09 manuals; classified so that the reader does not report it as unknown	
+driver_waveform_rise	cell	2020.09	RM p108, driver_waveform_rise and driver_waveform_fall Simple Attributes	
+driver_waveform_fall	cell	2020.09	RM p108, driver_waveform_rise and driver_waveform_fall Simple Attributes	
+direction	pg_pin	extra	not a heading or syntax line of the 2020.09 manuals; classified so that the reader does not report it as unknown	
+related_bias_pin	pin	2020.09	RM p213, related_bias_pin	
+sim_opt	timing	extra	not a heading or syntax line of the 2020.09 manuals; classified so that the reader does not report it as unknown	
+violation_delay_degrade_pct	timing	extra	not a heading or syntax line of the 2020.09 manuals; classified so that the reader does not report it as unknown	
+receiver_capacitance_fall	timing	2020.09	RM p365, receiver_capacitance_fall Group (timing level)	
+receiver_capacitance_rise	timing	2020.09	RM p365, receiver_capacitance_rise Group (timing level)	
+receiver_capacitance1_fall	timing	2020.09	RM p365, receiver_capacitance1_fall Group (timing level)	
+receiver_capacitance1_rise	timing	2020.09	RM p366, receiver_capacitance1_rise Group (timing level)	
+receiver_capacitance2_fall	timing	2020.09	RM p366, receiver_capacitance2_fall Group (timing level)	
+receiver_capacitance2_rise	timing	2020.09	RM p366, receiver_capacitance2_rise Group (timing level)	
+va_values	va_compact_ccs_fall	2020.09	UG1 p570, va_values Attribute	
+va_parameters	library	2020.09	UG1 p569, va_parameters Attribute (library level)	
+function	test_cell.pin	2020.09	RM p220, function Attribute	
+signal_type	test_cell.pin	2020.09	RM p220, signal_type Attribute	
+test_output_only	test_cell.pin	2020.09	RM p222, test_output_only Attribute	
+variable_1	critical_area_lut_template	2020.09	RM p25, critical_area_lut_template Group	
+index_1	critical_area_lut_template	2020.09	RM p25, critical_area_lut_template Group	
+ground_input_voltage_range	pin	2020.09	UG1 p419, ground_input_voltage_range Attribute (pin level)	
+ground_output_voltage_range	pin	2020.09	UG1 p419, ground_output_voltage_range Attribute (pin level)	
+va_values	va_rise_constraint	2020.09	UG1 p577, va_values Attribute	
+va_values	va_fall_constraint	2020.09	UG1 p577, va_values Attribute	
+va_values	va_receiver_capacitance1_rise	2020.09	UG1 p572, va_values Attribute	
+va_values	va_receiver_capacitance1_fall	2020.09	UG1 p572, va_values Attribute	
+va_values	va_receiver_capacitance2_rise	2020.09	UG1 p572, va_values Attribute	
+va_values	va_receiver_capacitance2_fall	2020.09	UG1 p572, va_values Attribute	
+altitude_unit	library	2020.09	RM p21, altitude_unit Simple Attribute	
+soft_error_rate_confidence	library	2020.09	RM p32, soft_error_rate_confidence Simple Attribute	
+default_soft_error_rate	library	2020.09	RM p57, default_soft_error_rate Group	
+index_1	default_soft_error_rate	2020.09	RM p58, index_1 and index_2 Complex Attributes	
+index_2	default_soft_error_rate	2020.09	RM p58, index_1 and index_2 Complex Attributes	
+values	default_soft_error_rate	2020.09	RM p58, values Complex Attribute	
+soft_error_rate_template	library	2020.09	RM p89, soft_error_rate_template Group	
+variable_1	soft_error_rate_template	2020.09	RM p90, variable_1 and variable_2 Complex Attributes	
+variable_2	soft_error_rate_template	2020.09	RM p90, variable_1 and variable_2 Complex Attributes	
+index_1	soft_error_rate_template	2020.09	RM p90, index_1 and index_2 Complex Attributes	
+index_2	soft_error_rate_template	2020.09	RM p90, index_1 and index_2 Complex Attributes	
+model	library	2020.09	RM p225, model Group	
+variable_4	lu_table_template	2020.09	RM p66, variable_1, variable_2, variable_3, and variable_4 Simple Attributes	
+physical_variant_cells	cell	2020.09	RM p117, physical_variant_cells Simple Attribute	
+soft_error_rate	cell	2020.09	RM p216, soft_error_rate Group	
+index_1	soft_error_rate	2020.09	RM p216, index_1 and index_2 Complex Attributes	
+index_2	soft_error_rate	2020.09	RM p216, index_1 and index_2 Complex Attributes	
+values	soft_error_rate	2020.09	RM p217, values Complex Attribute	
+driver_waveform_rise	pin	2020.09	RM p245, driver_waveform_rise and driver_waveform_fall Simple Attributes	
+driver_waveform_fall	pin	2020.09	RM p245, driver_waveform_rise and driver_waveform_fall Simple Attributes	
+is_unconnected	pin	2020.09	RM p259, is_unconnected Simple Attribute	
+max_input_delta_overdrive_high	pin	2020.09	RM p262, max_input_delta_overdrive_high Simple Attribute	
+max_input_delta_underdrive_high	pin	2020.09	RM p262, max_input_delta_underdrive_high Simple Attribute	
+pull_up_function	pin	2020.09	RM p241, Programmable Driver Type Functions	
+pull_down_function	pin	2020.09	RM p241, Programmable Driver Type Functions	
+bus_hold_function	pin	2020.09	RM p241, Programmable Driver Type Functions	
+open_drain_function	pin	2020.09	RM p241, Programmable Driver Type Functions	
+open_source_function	pin	2020.09	RM p241, Programmable Driver Type Functions	
+resistive_function	pin	2020.09	RM p241, Programmable Driver Type Functions	
+resistive_0_function	pin	2020.09	RM p241, Programmable Driver Type Functions	
+resistive_1_function	pin	2020.09	RM p241, Programmable Driver Type Functions	
+input_signal_swing	pin	2020.09	RM p283, Group Statements	
+output_signal_swing	pin	2020.09	RM p283, Group Statements	
+pin_capacitance	pin	2020.09	RM p283, Group Statements	
+related_ccb_node	ccsn_first_stage	2020.09	RM p287, related_ccb_node Simple Attribute	
+lifetime_profile	electromigration	2020.09	RM p292, lifetime_profile Simple Attribute	
+char_when_fall	receiver_capacitance	2020.09	RM p319, char_when_fall and char_when_rise Attributes	
+char_when_rise	receiver_capacitance	2020.09	RM p319, char_when_fall and char_when_rise Attributes	
+wave_rise_sampling_index	timing	2020.09	RM p336, wave_rise_sampling_index and wave_fall_sampling_index Attributes	
+wave_fall_sampling_index	timing	2020.09	RM p336, wave_rise_sampling_index and wave_fall_sampling_index Attributes	
+ocv_std_dev_cell_rise	timing	2020.09	RM p363, ocv_std_dev_* Groups	
+ocv_std_dev_cell_fall	timing	2020.09	RM p363, ocv_std_dev_* Groups	
+ocv_std_dev_rise_transition	timing	2020.09	RM p363, ocv_std_dev_* Groups	
+ocv_std_dev_fall_transition	timing	2020.09	RM p363, ocv_std_dev_* Groups	
+ocv_std_dev_rise_constraint	timing	2020.09	RM p363, ocv_std_dev_* Groups	
+ocv_std_dev_fall_constraint	timing	2020.09	RM p363, ocv_std_dev_* Groups	
+ocv_std_dev_retaining_rise	timing	2020.09	RM p363, ocv_std_dev_* Groups	
+ocv_std_dev_retaining_fall	timing	2020.09	RM p363, ocv_std_dev_* Groups	
+ocv_std_dev_retain_rise_slew	timing	2020.09	RM p363, ocv_std_dev_* Groups	
+ocv_std_dev_retain_fall_slew	timing	2020.09	RM p363, ocv_std_dev_* Groups	
+ocv_skewness_retaining_rise	timing	2020.09	RM p363, ocv_skewness_* Groups	
+ocv_skewness_retaining_fall	timing	2020.09	RM p363, ocv_skewness_* Groups	
+ocv_skewness_retain_rise_slew	timing	2020.09	RM p363, ocv_skewness_* Groups	
+ocv_skewness_retain_fall_slew	timing	2020.09	RM p363, ocv_skewness_* Groups	
+index_1	ocv_std_dev_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_std_dev_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_std_dev_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_std_dev_cell_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_std_dev_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_std_dev_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_std_dev_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_std_dev_cell_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_std_dev_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_std_dev_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_std_dev_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_std_dev_rise_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_std_dev_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_std_dev_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_std_dev_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_std_dev_fall_transition	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_std_dev_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_std_dev_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_std_dev_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_std_dev_rise_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_std_dev_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_std_dev_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_std_dev_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_std_dev_fall_constraint	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_std_dev_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_std_dev_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_std_dev_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_std_dev_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_std_dev_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_std_dev_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_std_dev_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_std_dev_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_std_dev_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_std_dev_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_std_dev_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_std_dev_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_std_dev_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_std_dev_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_std_dev_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_std_dev_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_skewness_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_skewness_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_skewness_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_skewness_retaining_rise	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_skewness_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_skewness_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_skewness_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_skewness_retaining_fall	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_skewness_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_skewness_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_skewness_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_skewness_retain_rise_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_1	ocv_skewness_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_2	ocv_skewness_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+index_3	ocv_skewness_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+values	ocv_skewness_retain_fall_slew	2020.09	UG1 p724, Timing Arc Level Groups (lookup tables, scalar to three-dimensional)	
+base_curves_group	compact_ccs_rise	2020.09	RM p353, base_curves_group Simple Attribute	
+values	compact_ccs_rise	2020.09	RM p353, values Complex Attribute	
+base_curves_group	compact_ccs_fall	2020.09	RM p353, base_curves_group Simple Attribute	
+values	compact_ccs_fall	2020.09	RM p353, values Complex Attribute	
+base_curves_group	compact_ccs_retain_rise	2020.09	RM p352, compact_ccs_retain_rise and compact_ccs_retain_fall Groups	
+index_1	compact_ccs_retain_rise	2020.09	RM p352, compact_ccs_retain_rise and compact_ccs_retain_fall Groups	
+index_2	compact_ccs_retain_rise	2020.09	RM p352, compact_ccs_retain_rise and compact_ccs_retain_fall Groups	
+index_3	compact_ccs_retain_rise	2020.09	RM p352, compact_ccs_retain_rise and compact_ccs_retain_fall Groups	
+values	compact_ccs_retain_rise	2020.09	RM p352, compact_ccs_retain_rise and compact_ccs_retain_fall Groups	
+base_curves_group	compact_ccs_retain_fall	2020.09	RM p352, compact_ccs_retain_rise and compact_ccs_retain_fall Groups	
+index_1	compact_ccs_retain_fall	2020.09	RM p352, compact_ccs_retain_rise and compact_ccs_retain_fall Groups	
+index_2	compact_ccs_retain_fall	2020.09	RM p352, compact_ccs_retain_rise and compact_ccs_retain_fall Groups	
+index_3	compact_ccs_retain_fall	2020.09	RM p352, compact_ccs_retain_rise and compact_ccs_retain_fall Groups	
+values	compact_ccs_retain_fall	2020.09	RM p352, compact_ccs_retain_rise and compact_ccs_retain_fall Groups	
+vil	input_voltage	2020.09	RM p61, input_voltage Group	
+vih	input_voltage	2020.09	RM p61, input_voltage Group	
+vimin	input_voltage	2020.09	RM p61, input_voltage Group	
+vimax	input_voltage	2020.09	RM p61, input_voltage Group	
+vol	output_voltage	2020.09	RM p75, output_voltage Group	
+voh	output_voltage	2020.09	RM p75, output_voltage Group	
+vomin	output_voltage	2020.09	RM p75, output_voltage Group	
+vomax	output_voltage	2020.09	RM p75, output_voltage Group	
+va_compact_ccs_retain_rise	timing_based_variation	2020.09	UG1 p584, va_compact_ccs_retain_rise and va_compact_ccs_retain_fall Groups	
+va_compact_ccs_retain_fall	timing_based_variation	2020.09	UG1 p584, va_compact_ccs_retain_rise and va_compact_ccs_retain_fall Groups	
+va_values	va_compact_ccs_retain_rise	2020.09	UG1 p584, va_values Attribute	
+va_values	va_compact_ccs_retain_fall	2020.09	UG1 p584, va_values Attribute	
+variable_1	iv_lut_template	2020.09	UG1 p607, iv_lut_template Group	
+index_1	iv_lut_template	2020.09	UG1 p607, iv_lut_template Group	
+variables	poly_template	2020.09	UG1 p609, poly_template Group	
+variable_*	poly_template	2020.09	UG1 p609, poly_template Group	
+mapping	poly_template	2020.09	UG1 p609, poly_template Group	
+domain	poly_template	2020.09	UG1 p609, poly_template Group	
+variable_1	noise_lut_template	2020.09	UG1 p613, noise_lut_template Group	
+variable_2	noise_lut_template	2020.09	UG1 p613, noise_lut_template Group	
+index_1	noise_lut_template	2020.09	UG1 p613, noise_lut_template Group	
+index_2	noise_lut_template	2020.09	UG1 p613, noise_lut_template Group	
+variable_1	propagation_lut_template	2020.09	UG1 p621, propagation_lut_template Group	
+variable_2	propagation_lut_template	2020.09	UG1 p621, propagation_lut_template Group	
+variable_3	propagation_lut_template	2020.09	UG1 p621, propagation_lut_template Group	
+index_1	propagation_lut_template	2020.09	UG1 p621, propagation_lut_template Group	
+index_2	propagation_lut_template	2020.09	UG1 p621, propagation_lut_template Group	
+index_3	propagation_lut_template	2020.09	UG1 p621, propagation_lut_template Group	
+char_when	timing	2020.09	UG1 p247, Describing State-Dependent Delays	
+char_when_rise	timing	2020.09	UG1 p247, Describing State-Dependent Delays	
+char_when_fall	timing	2020.09	UG1 p247, Describing State-Dependent Delays	

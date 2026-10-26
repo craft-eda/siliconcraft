@@ -20,7 +20,7 @@ const FORMATS: &[Format] = &[
         name: "Liberty",
         table: sc_io::liberty::CONSTRUCTS,
         inventory: sc_io::liberty::INVENTORY,
-        min_entries: 980,
+        min_entries: 1100,
         versions: sc_io::liberty::VERSIONS,
     },
     Format {
@@ -127,4 +127,27 @@ fn bookshelf_versions_follow_the_source() {
         };
         assert_eq!(item.version, want, "{item:?}");
     }
+}
+
+/// The keys of the Liberty inventory before the move to suite R-2020.09: a library written
+/// against that suite reads as before while the new inventory has all of them.
+const LIBERTY_PREVIOUS_KEYS: &str = include_str!("data/liberty-previous-keys.tsv");
+
+#[test]
+fn the_inventory_keeps_every_key_of_the_previous_one() {
+    let now: std::collections::HashSet<(&str, &str)> = parse_inventory(sc_io::liberty::INVENTORY)
+        .unwrap()
+        .iter()
+        .map(|i| (i.context, i.name))
+        .collect();
+    let mut checked = 0;
+    for line in LIBERTY_PREVIOUS_KEYS
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+    {
+        let (context, name) = line.split_once('\t').unwrap();
+        assert!(now.contains(&(context, name)), "dropped: {context} {name}");
+        checked += 1;
+    }
+    assert_eq!(checked, 995);
 }
