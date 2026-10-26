@@ -17,9 +17,10 @@
       packages = forAllSystems (pkgs: {
         sky130-hd = pkgs.callPackage ./nix/sky130.nix { };
         limbo-src = pkgs.callPackage ./nix/limbo-src.nix { };
+        ispd2005 = pkgs.callPackage ./nix/ispd2005.nix { };
       });
 
-      devShells = forAllSystems (pkgs: {
+      devShells = forAllSystems (pkgs: rec {
         default = pkgs.mkShell {
           packages = with pkgs; [
             rustc
@@ -45,6 +46,11 @@
           RUSTC_WRAPPER = "sccache";
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
+        };
+        # The default shell plus the ISPD 2005 benchmarks (large downloads).
+        bench = pkgs.mkShell {
+          inputsFrom = [ default ];
+          SC_ISPD2005 = self.packages.${pkgs.stdenv.hostPlatform.system}.ispd2005;
         };
       });
     };

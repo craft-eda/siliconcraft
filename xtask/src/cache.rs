@@ -20,15 +20,23 @@ fn gcroots_dir(home: &Path) -> PathBuf {
     home.join(".cache/siliconcraft/gcroots")
 }
 
-/// Builds the sky130 library with an out-link in the GC-root directory, so the
-/// runner's nix garbage collection keeps the files between runs.
+/// The packages that `--gcroots` roots, each as `(flake attribute, out-link name)`.
+const GCROOT_PACKAGES: [(&str, &str); 2] =
+    [(".#sky130-hd", "sky130-hd"), (".#ispd2005", "ispd2005")];
+
+/// Builds the sky130 library and the ISPD 2005 benchmarks with out-links in the
+/// GC-root directory, so the runner's nix garbage collection keeps the files between
+/// runs.
 pub fn gcroots() -> Result<()> {
     let home = std::env::var_os("HOME").context("HOME is not set")?;
     let dir = gcroots_dir(Path::new(&home));
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    let link = dir.join("sky130-hd");
-    let link = link.to_string_lossy();
-    cmd::run("nix", &["build", ".#sky130-hd", "--out-link", &link])
+    for (attr, name) in GCROOT_PACKAGES {
+        let link = dir.join(name);
+        let link = link.to_string_lossy();
+        cmd::run("nix", &["build", attr, "--out-link", &link])?;
+    }
+    Ok(())
 }
 
 /// Deletes `CARGO_TARGET_DIR`, or the workspace `target/` when it is unset.
