@@ -354,7 +354,7 @@ pub const SECTIONS: &[SectionDoc] = &[
     sd(
         "regions.kind",
         ElemKind::U8,
-        "What each region is for: 0 fence, 1 guide, 2 plain.",
+        "What each region is for: 0 fence, 1 guide, 2 plain, 3 inclusive.",
     ),
     sd(
         "regions.name",
