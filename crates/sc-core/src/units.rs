@@ -122,15 +122,61 @@ impl DbuPerMicron {
         Ok(rounded as Dbu)
     }
 
-    /// The smallest scale above this one that converts `microns` exactly: a multiple of this
-    /// scale, at most `max`, tested with [`DbuPerMicron::to_dbu`]. `None` when no such scale
-    /// exists.
+    /// The smallest scale that is a multiple of this one and converts `microns` exactly, or
+    /// `None` for a value that is not finite.
+    ///
+    /// The shortest decimal text of the value is `n / 10^k`. In lowest terms the denominator
+    /// is the least exact multiplier, and the answer is the least common multiple of it and
+    /// this scale. The work is linear in the number of digits.
+    #[must_use]
+    pub fn exact_scale_needed(self, microns: f64) -> Option<u64> {
+        if !microns.is_finite() {
+            return None;
+        }
+        // `{:e}` prints the shortest digits that read back as the same f64: `d.ddde<exp>`.
+        let text = format!("{:e}", microns.abs());
+        let (mantissa, exp) = text.split_once('e')?;
+        let exp: i64 = exp.parse().ok()?;
+        let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+        let n: u64 = digits.parse().ok()?;
+        // value = n * 10^(exp - (len - 1)); only a negative power gives a denominator.
+        let k = (i64::try_from(digits.len()).ok()? - 1 - exp).max(0);
+        let k = u32::try_from(k).ok()?;
+        let (twos, fives) = (n.trailing_zeros(), factors_of_five(n));
+        let den2 = k.saturating_sub(if n == 0 { k } else { twos });
+        let den5 = k.saturating_sub(if n == 0 { k } else { fives });
+        let den = 2_u128
+            .checked_pow(den2)?
+            .checked_mul(5_u128.checked_pow(den5)?)?;
+        let scale = u128::from(self.0);
+        let lcm = scale / gcd(scale, den) * den;
+        u64::try_from(lcm).ok()
+    }
+
+    /// [`DbuPerMicron::exact_scale_needed`] when it is at most `max`.
     #[must_use]
     pub fn exact_scale(self, microns: f64, max: u32) -> Option<u32> {
-        (2..)
-            .map_while(|d| self.0.checked_mul(d).filter(|s| *s <= max))
-            .find(|s| Self(*s).to_dbu(microns).is_ok())
+        self.exact_scale_needed(microns)
+            .and_then(|s| u32::try_from(s).ok())
+            .filter(|s| *s <= max)
     }
+}
+
+/// How many times 5 divides `n` (for `n` above zero).
+fn factors_of_five(mut n: u64) -> u32 {
+    let mut c = 0;
+    while n != 0 && n % 5 == 0 {
+        n /= 5;
+        c += 1;
+    }
+    c
+}
+
+fn gcd(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
 }
 
 #[cfg(test)]
@@ -138,18 +184,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exact_scale_is_found_by_the_real_check() {
-        let one = DbuPerMicron::new(1).unwrap();
-        assert_eq!(one.exact_scale(0.5, 1_000_000), Some(2));
-        assert_eq!(one.exact_scale(0.125, 1_000_000), Some(8));
-        // 0.3333333 is a multiple of 1e-7 only, far above the maximum.
-        assert_eq!(one.exact_scale(0.333_333_3, 1_000_000), None);
+    fn exact_scale_is_the_reduced_denominator() {
+        let u = |n| DbuPerMicron::new(n).unwrap();
+        let needed = |s, v| u(s).exact_scale_needed(v);
+        assert_eq!(needed(1, 0.5), Some(2));
+        assert_eq!(needed(2, 0.25), Some(4));
+        assert_eq!(needed(1, 1e-3), Some(1000));
+        assert_eq!(needed(1, 0.125), Some(8));
+        assert_eq!(needed(1, 0.333_333_3), Some(10_000_000));
+        assert_eq!(needed(3, 0.5), Some(6));
+        assert_eq!(needed(1, -0.5), Some(2));
+        assert_eq!(needed(1, 3.0), Some(1));
+        assert_eq!(needed(4, 0.0), Some(4));
+        assert_eq!(needed(1, 1.5e-7), Some(20_000_000));
+        assert_eq!(needed(1, f64::NAN), None);
+        assert_eq!(needed(1, f64::INFINITY), None);
         // The limit is part of the answer.
-        assert_eq!(one.exact_scale(0.125, 4), None);
-        assert_eq!(
-            DbuPerMicron::new(3).unwrap().exact_scale(0.5, 1_000_000),
-            Some(6)
-        );
+        assert_eq!(u(1).exact_scale(0.125, 1_000_000), Some(8));
+        assert_eq!(u(1).exact_scale(0.125, 4), None);
+        assert_eq!(u(1).exact_scale(0.333_333_3, MAX_SCALE), None);
+    }
+
+    #[test]
+    fn exact_scale_agrees_with_to_dbu() {
+        let one = DbuPerMicron::new(1).unwrap();
+        for v in [0.5, 0.25, 0.125, 0.001, 0.75, 12.34, 0.04, 1e-5, 2.5e-3] {
+            let s = one.exact_scale_needed(v).unwrap();
+            let at = DbuPerMicron::new(u32::try_from(s).unwrap()).unwrap();
+            assert!(at.to_dbu(v).is_ok(), "{v} at {s}");
+            // Half the scale does not work, when it is a smaller multiple.
+            if s % 2 == 0 {
+                let half = DbuPerMicron::new(u32::try_from(s / 2).unwrap()).unwrap();
+                assert!(half.to_dbu(v).is_err(), "{v} at {}", s / 2);
+            }
+        }
     }
 
     #[test]

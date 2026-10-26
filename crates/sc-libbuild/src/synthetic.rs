@@ -107,7 +107,7 @@ fn conv(dbu: DbuPerMicron, v: f64, what: &str, ctx: &mut Ctx) -> Dbu {
     match dbu.to_dbu(v) {
         Ok(d) => d,
         Err(e) => {
-            let hint = ctx.scale_advice.advice(dbu, v, &e);
+            let hint = sc_io::bookshelf::scale_advice(dbu, v, &e);
             ctx.emit(LB0002, format!("{what}: {e}{hint}"), None);
             0
         }
@@ -474,17 +474,15 @@ mod tests {
     }
 
     #[test]
-    fn scale_advice_is_searched_at_most_20_times() {
+    #[allow(clippy::disallowed_methods, reason = "a test measures the time")]
+    fn scale_advice_for_100k_inexact_values_is_fast() {
         let dbu = DbuPerMicron::new(1).unwrap();
         let mut ctx = Ctx::new();
+        let start = std::time::Instant::now();
         for i in 0..100_000_u32 {
-            conv(dbu, f64::from(i) + 0.5, "v", &mut ctx);
+            conv(dbu, f64::from(i) + 0.333_333_3, "v", &mut ctx);
         }
-        assert!(
-            ctx.scale_advice.searches <= 20,
-            "{}",
-            ctx.scale_advice.searches
-        );
+        assert!(start.elapsed().as_secs_f64() < 1.0, "{:?}", start.elapsed());
     }
 
     #[test]

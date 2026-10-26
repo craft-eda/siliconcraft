@@ -50,7 +50,6 @@ struct Errors {
     list: Vec<Diagnostic>,
     shown: BTreeMap<String, usize>,
     hidden: BTreeMap<String, (Code, usize)>,
-    advice: AdviceCache,
 }
 
 impl Errors {
@@ -150,44 +149,11 @@ pub fn scale_advice(dbu: DbuPerMicron, v: f64, e: &UnitError) -> String {
     }
 }
 
-/// How many values get the search for an exact scale. It is a search over up to
-/// [`MAX_SCALE`] candidates, so it runs for the first values only, which are the ones shown.
-pub const ADVICE_SEARCHES: usize = 20;
-
-/// The scale advice of a call: a value is searched once, and at most [`ADVICE_SEARCHES`]
-/// values are searched. A later value gets the short form that names the knob.
-#[derive(Default)]
-pub struct AdviceCache {
-    by_value: BTreeMap<(u32, u64), String>,
-    /// How many searches ran.
-    pub searches: usize,
-}
-
-impl AdviceCache {
-    /// The advice of [`scale_advice`], searched at most once per distinct value.
-    pub fn advice(&mut self, dbu: DbuPerMicron, v: f64, e: &UnitError) -> String {
-        if !matches!(e, UnitError::NotExact { .. }) {
-            return scale_advice(dbu, v, e);
-        }
-        let key = (dbu.get(), v.to_bits());
-        if let Some(s) = self.by_value.get(&key) {
-            return s.clone();
-        }
-        if self.searches >= ADVICE_SEARCHES {
-            return format!("; lib.synthetic.scale is {}", dbu.get());
-        }
-        self.searches += 1;
-        let s = scale_advice(dbu, v, e);
-        self.by_value.insert(key, s.clone());
-        s
-    }
-}
-
 fn conv(dbu: DbuPerMicron, v: f64, what: &str, errs: &mut Errors) -> Option<Dbu> {
     match dbu.to_dbu(v) {
         Ok(d) => Some(d),
         Err(e) => {
-            let advice = errs.advice.advice(dbu, v, &e);
+            let advice = scale_advice(dbu, v, &e);
             errs.push(Diagnostic::error(BKS0109, format!("{what}: {e}{advice}")));
             None
         }
@@ -707,34 +673,30 @@ mod tests {
 
     #[test]
     #[allow(clippy::disallowed_methods, reason = "a test measures the time")]
-    fn advice_is_searched_for_at_most_the_shown_values() {
+    fn advice_for_100k_inexact_values_is_fast() {
         let dbu = DbuPerMicron::new(1).unwrap();
         let mut errs = Errors::default();
         let start = std::time::Instant::now();
         for i in 0..100_000_u32 {
-            // Every value is different and not a whole DBU: x.5 needs scale 2.
-            assert_eq!(conv(dbu, f64::from(i) + 0.5, "v", &mut errs), None);
+            // Every value is different and not a whole DBU; the last digits are not a
+            // multiple of 2 or 5, so no scale up to the maximum is exact.
+            assert_eq!(conv(dbu, f64::from(i) + 0.333_333_3, "v", &mut errs), None);
         }
         assert!(start.elapsed().as_secs_f64() < 1.0, "{:?}", start.elapsed());
-        assert!(errs.advice.searches <= 20, "{}", errs.advice.searches);
         let list = errs.finish();
         assert_eq!(list.len(), 21);
-        assert!(list[0].message.contains("lib.synthetic.scale is 1, use 2"));
+        assert!(
+            list[0]
+                .message
+                .contains("no scale up to 1000000 makes it exact"),
+            "{}",
+            list[0].message
+        );
         assert!(
             list[20].message.starts_with("99980 more errors"),
             "{}",
             list[20].message
         );
-    }
-
-    #[test]
-    fn the_same_value_is_searched_once() {
-        let dbu = DbuPerMicron::new(1).unwrap();
-        let mut cache = AdviceCache::default();
-        let e = UnitError::NotExact { microns: 0.5 };
-        let a = cache.advice(dbu, 0.5, &e);
-        assert_eq!(cache.advice(dbu, 0.5, &e), a);
-        assert_eq!(cache.searches, 1);
     }
 
     #[test]
