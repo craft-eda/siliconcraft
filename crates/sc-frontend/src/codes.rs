@@ -91,6 +91,8 @@ pub const RTL0230: Code = Code::new("RTL0230");
 pub const RTL0231: Code = Code::new("RTL0231");
 /// A library cell pin that the RTL connects by its bus name is a bus.
 pub const RTL0232: Code = Code::new("RTL0232");
+/// A cycle that exists by width only is above the limit of the bit split.
+pub const RTL0233: Code = Code::new("RTL0233");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::new("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -390,6 +392,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "An instance of a library cell connects a pin by a name that the cell has only as the bits of a bus (`D` for `D[0]`, `D[1]`, and so on). Bus pins are not supported: the Word IR port of a pin is one bit. The message names the pin and one bit of the bus. Connect the bits by their names `D[0]`, `D[1]`, one connection each. Severity: error.",
     },
     CodeInfo {
+        code: RTL0233,
+        summary: "cycle not split because of the limit",
+        explanation: "A cycle of bitwise ops that exists only by the width of a vector (for example a ripple written as one vector assignment) is rewritten bit by bit, which makes one op per bit. This one has more bits than the limit of 1048576 (proposed), so it was not rewritten and stays in the Word IR, where the verifier reports it as a combinational cycle (`WRD0104`). The message gives the bits and the limit. Write the logic in smaller vectors. Severity: note.",
+    },
+    CodeInfo {
         code: RTL0301,
         summary: "construct ignored",
         explanation: "The RTL uses a construct that has no effect on the synthesised logic, such as an `initial` block, a delay or a display task. The construct is skipped. There is one note per construct and context, with the number of uses and the first location. Severity: note.",
@@ -496,6 +503,7 @@ mod tests {
             (RTL0230, "error"),
             (RTL0231, "note"),
             (RTL0232, "error"),
+            (RTL0233, "note"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),

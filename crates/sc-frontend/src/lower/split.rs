@@ -3,10 +3,12 @@
 //! A vector form such as `assign c[8:1] = g | (p & c[7:0]);` reads bits of `c` that its own
 //! `or` writes, so the word-level graph has a cycle, although each bit of `c` depends on the
 //! bit below it only. [`split_cycles`] finds the strongly connected sets of the bitwise ops
-//! (`and`, `or`, `xor`, `not`, `mux`, `slice`, `concat`, `replicate`, `zext`, `sext`) of a module
+//! (`and`, `or`, `xor`, `not`, `mux`, `slice`, `concat`, `replicate`, `zext`, `sext`, and a shift
+//! by a constant) of a module
 //! and rewrites each set bit by bit: a bit of a bitwise op is a one-bit op of the same bits of
-//! its operands, and a bit of a `slice`, `concat`, `replicate` or extension is the bit it
-//! selects, with no op. If the bit-level graph still has a cycle, the set is left as it is and
+//! its operands, and a bit of a `slice`, `concat`, `replicate`, extension or shift by a constant is the
+//! bit it selects, with no op. A set that nothing outside it reads is dead and is killed. A set
+//! of more than [`MAX_SPLIT_OPS`] bits is not split (note `RTL0233`). If the bit-level graph still has a cycle, the set is left as it is and
 //! the verifier reports the cycle (`WRD0104`). A cycle through another op (an `add`, a shift, a
 //! register) is not touched. Every walk uses an explicit stack.
 
@@ -18,24 +20,48 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
-use sc_word::{Bits, OpId, OpKind, OpSpec, SrcSpan, ValueId};
+use sc_word::{Bits, OpId, OpKind, OpSpec, SrcSpan, ValueId, WordIr};
 
 use super::Cx;
+use crate::codes::RTL0233;
 
-fn bitwise(kind: OpKind) -> bool {
-    matches!(
-        kind,
+/// The most one-bit ops that the split of one set may make, counted as the bits of all results
+/// of the set (proposed, 2^20: the work of a split is bounded by a constant, and a set above it
+/// is kept for the verifier; to be measured on the corpus).
+pub(super) const MAX_SPLIT_OPS: u64 = 1 << 20;
+
+/// Whether an op is a bitwise op for the split: a bit of its result is a bit of its operands.
+fn bitwise(ir: &WordIr, op: OpId) -> bool {
+    match ir.op_kind(op) {
         OpKind::And
-            | OpKind::Or
-            | OpKind::Xor
-            | OpKind::Not
-            | OpKind::Mux
-            | OpKind::Slice
-            | OpKind::Concat
-            | OpKind::Replicate
-            | OpKind::Zext
-            | OpKind::Sext
-    )
+        | OpKind::Or
+        | OpKind::Xor
+        | OpKind::Not
+        | OpKind::Mux
+        | OpKind::Slice
+        | OpKind::Concat
+        | OpKind::Replicate
+        | OpKind::Zext
+        | OpKind::Sext => true,
+        // A shift by a constant selects bits.
+        OpKind::Shl | OpKind::ShrU | OpKind::ShrS => ir
+            .op_args(op)
+            .get(1)
+            .is_some_and(|a| ir.op_kind(ir.value_op(*a)) == OpKind::Const),
+        _ => false,
+    }
+}
+
+/// The amount of a shift by a constant, saturated at `u32::MAX`.
+fn shift_amount(ir: &WordIr, op: OpId) -> u32 {
+    let amount = ir.value_op(ir.op_args(op)[1]);
+    let bits = ir.const_bits(amount);
+    let words = bits.words();
+    if words.iter().skip(1).any(|w| *w != 0) {
+        u32::MAX
+    } else {
+        words.first().copied().unwrap_or(0)
+    }
 }
 
 /// The strongly connected sets of a graph in compressed form that are cycles: of two or more
@@ -99,6 +125,19 @@ fn cyclic_sets(n: usize, offsets: &[usize], targets: &[u32]) -> Vec<Vec<usize>> 
         }
     }
     out
+}
+
+/// The bit of the operand that bit `j` of a shift by `k` of a `w`-bit value is, or `None` for a
+/// 0 that is shifted in. `kind` is a shift.
+fn shifted(kind: OpKind, k: u32, w: u32, j: u32) -> Option<u32> {
+    let (j, k, w) = (u64::from(j), u64::from(k), u64::from(w));
+    let bit = match kind {
+        OpKind::Shl => j.checked_sub(k),
+        OpKind::ShrU => (j + k < w).then_some(j + k),
+        // The sign bit is shifted in.
+        _ => Some((j + k).min(w - 1)),
+    };
+    bit.and_then(|b| u32::try_from(b).ok())
 }
 
 /// A one-bit op that is made for the bit of another.
@@ -213,6 +252,14 @@ impl BitOps {
                             steps.push(Step::Enter(args[1], j));
                             steps.push(Step::Enter(args[2], j));
                         }
+                        OpKind::Shl | OpKind::ShrU | OpKind::ShrS => {
+                            let w = wa(cx, 0);
+                            if let Some(src) =
+                                shifted(cx.ir.op_kind(op), shift_amount(cx.ir, op), w, j)
+                            {
+                                steps.push(Step::Enter(args[0], src));
+                            }
+                        }
                         _ => steps.extend(args.iter().map(|a| Step::Enter(*a, j))),
                     }
                 }
@@ -247,6 +294,17 @@ impl BitOps {
                             Some(z)
                         }
                         OpKind::Zext => at(self, args[0], j),
+                        OpKind::Shl | OpKind::ShrU | OpKind::ShrS => {
+                            let w = cx.ir.value_width(args[0]);
+                            if let Some(src) = shifted(kind, shift_amount(cx.ir, op), w, j) {
+                                at(self, args[0], src)
+                            } else {
+                                let zero = Bits::from_u64(1, 0)?;
+                                let z = make(cx, OpSpec::Const(&zero), &sp)?;
+                                self.made(cx, z);
+                                Some(z)
+                            }
+                        }
                         OpKind::Sext => at(self, args[0], j.min(cx.ir.value_width(args[0]) - 1)),
                         OpKind::Mux => {
                             let (t, f) = (at(self, args[1], j), at(self, args[2], j));
@@ -298,7 +356,7 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
         .ir
         .ops_of(cx.m)
         .into_iter()
-        .filter(|o| bitwise(cx.ir.op_kind(*o)))
+        .filter(|o| bitwise(cx.ir, *o))
         .collect();
     let mut index = vec![u32::MAX; cx.ir.op_count() as usize];
     for (i, o) in ops.iter().enumerate() {
@@ -356,6 +414,35 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
             .map(ValueId::new)
             .collect();
         if needed.is_empty() {
+            // Nothing outside the set reads it: it is dead.
+            cx.ir.kill_ops(&set_ops)?;
+            continue;
+        }
+        let bits_of_set: u64 = set_ops
+            .iter()
+            .flat_map(|o| cx.ir.op_results(*o))
+            .map(|v| u64::from(cx.ir.value_width(ValueId::new(v))))
+            .sum();
+        if bits_of_set > MAX_SPLIT_OPS {
+            let at = cx
+                .ir
+                .op_span(set_ops[0])
+                .map(|s| sc_api::diag::Location::Span {
+                    file: s.file.to_owned(),
+                    start: s.start,
+                    end: s.end,
+                });
+            let mut note = Diagnostic::note(
+                RTL0233,
+                format!(
+                    "a cycle of {bits_of_set} bits of bitwise ops is not split bit by bit because it is above the limit of {MAX_SPLIT_OPS}; the verifier reports it as a cycle"
+                ),
+            )
+            .with_payload(serde_json::json!({"bits": bits_of_set, "limit": MAX_SPLIT_OPS}));
+            if let Some(at) = at {
+                note = note.at(at);
+            }
+            cx.diags.push(note);
             continue;
         }
         let mut bits = BitOps {

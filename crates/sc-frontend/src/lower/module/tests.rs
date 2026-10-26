@@ -17,10 +17,10 @@ use super::super::eval::{Built, Dc, OPTS, eval};
 use super::super::{Lowered, lower};
 use crate::codes::{
     RTL0202, RTL0203, RTL0216, RTL0217, RTL0222, RTL0223, RTL0225, RTL0226, RTL0227, RTL0228,
-    RTL0229, RTL0230, RTL0232, WIDTH_RULE,
+    RTL0229, RTL0230, RTL0232, RTL0233, WIDTH_RULE,
 };
 use crate::exchange::build::{ExBuilder, ModBuilder, span};
-use crate::exchange::model::{BinOp, ConvKind, Exchange, Expr, Span, VarKind};
+use crate::exchange::model::{BinOp, ConvKind, Exchange, Expr, Span, UnaryOp, VarKind};
 
 fn lowered(ex: &Exchange) -> Lowered {
     lower(ex, &OPTS, None).unwrap_or_else(|d| panic!("lowering failed: {d:#?}"))
@@ -899,8 +899,8 @@ fn concat_left_side_targets() {
 use sc_core::geom::Point;
 use sc_core::id::{FootprintId, LibCellId, SiteId};
 use sc_db::library::{
-    ArcKind, DelayKind, Footprint, Library, Master, MasterClass, MasterPin, Nldm, PinDirection,
-    PinUse, Sense, Site, SiteClass, Symmetry, TimingArc,
+    ArcKind, DelayKind, FnVar, Footprint, Function, Library, Master, MasterClass, MasterPin, Nldm,
+    PinDirection, PinUse, Sense, SeqKind, Sequential, Site, SiteClass, Symmetry, TimingArc,
 };
 use sc_db::{LibSet, LoadedLib};
 
@@ -935,6 +935,14 @@ fn icg_set() -> LibSet {
                 pin("IQ", Internal, Signal),
                 pin("VGND", Inout, Ground),
                 pin("VPWR", Inout, Power),
+            ],
+        ),
+        (
+            "LAT",
+            vec![
+                pin("CLK", Input, Clock),
+                pin("D", Input, Signal),
+                pin("Q", Output, Signal),
             ],
         ),
         (
@@ -988,6 +996,25 @@ fn icg_set() -> LibSet {
     };
     if let Some(mix) = masters.iter_mut().find(|m| m.name == "MIX") {
         mix.arcs = vec![arc(0, ArcKind::Combinational), arc(1, ArcKind::RisingEdge)];
+    }
+    // `LAT`: a latch that stores `D` (pin 1) when `CLK` (pin 0) is high. `D` reaches `Q` through
+    // the storage, `CLK` also through a combinational arc, as in a clock gate.
+    if let Some(lat) = masters.iter_mut().find(|m| m.name == "LAT") {
+        let pins = |p| Function::TruthTable {
+            vars: vec![FnVar::Pin(p)],
+            bits: 0b10,
+        };
+        lat.seq = Some(Sequential {
+            kind: SeqKind::Latch,
+            clocked_on: pins(0),
+            next_state: pins(1),
+            clear: None,
+            preset: None,
+        });
+        lat.arcs = vec![
+            arc(1, ArcKind::Combinational),
+            arc(0, ArcKind::Combinational),
+        ];
     }
     let members = (0..masters.len())
         .map(|i| LibCellId::new(u32::try_from(i).unwrap()))
@@ -1694,6 +1721,11 @@ fn bus_pin_is_rtl0232() {
 
 /// `y = c` where `c[4:1] = g | (p & c[3:0])` and `c[0] = cin`: a ripple in vector form.
 fn ripple(n: u32) -> Exchange {
+    ripple_read(n, true)
+}
+
+/// A ripple in vector form; `read` says whether the output `y` reads `c`.
+fn ripple_read(n: u32, read: bool) -> Exchange {
     let mut b = ExBuilder::new();
     let tn = b.bits(n, false, false);
     let tc = b.bits(n + 1, false, false);
@@ -1709,7 +1741,9 @@ fn ripple(n: u32) -> Exchange {
     m.assign(hi, or);
     let (lc, rcin) = (bit(&mut m, c, n + 1, 0, false), m.refv(cin));
     m.assign(lc, rcin);
-    copy(&mut m, y, c);
+    if read {
+        copy(&mut m, y, c);
+    }
     m.done();
     b.finish(&[0])
 }
@@ -1836,4 +1870,294 @@ fn library_paths_come_from_the_combinational_arcs() {
     };
     assert_eq!(codes(&through_a), ["WRD0104"]);
     assert_eq!(codes(&build("B")), Vec::<String>::new());
+}
+
+#[test]
+fn storage_cell_keeps_its_other_combinational_arcs() {
+    // `LAT` stores `D` when `CLK` is high. `D` reaches `Q` through the storage only, so the arc
+    // is dropped; `CLK` reaches `Q` through a combinational arc too, as in a clock gate that
+    // is written with a latch group, and that path stays.
+    let set = icg_set();
+    let build = |feed: &str| {
+        let mut b = ExBuilder::new();
+        let t1 = b.bits(1, false, false);
+        let mut m = b.module("top");
+        let x = m.input("x", t1);
+        let q = m.output("q", t1);
+        let w = m.var("w", VarKind::Wire, t1);
+        let (rx, rw, rw2) = (m.refv(x), m.refv(w), m.refv(w));
+        let (clk, d) = if feed == "CLK" { (rw, rx) } else { (rx, rw) };
+        m.inst_library(
+            "u",
+            "LAT",
+            &[("CLK", Some(clk)), ("D", Some(d)), ("Q", Some(rw2))],
+        );
+        copy(&mut m, q, w);
+        m.done();
+        lower_with(&b.finish(&[0]), &set).unwrap()
+    };
+    let through_clk = build("CLK");
+    assert!(
+        text(&through_clk).contains("%2 = output \"Q\" %0 : i1"),
+        "{}",
+        text(&through_clk)
+    );
+    let codes = |l: &Lowered| -> Vec<String> {
+        verify(l)
+            .diags
+            .iter()
+            .map(|d| d.code.as_str().to_owned())
+            .collect()
+    };
+    assert_eq!(codes(&through_clk), ["WRD0104"]);
+    assert_eq!(codes(&build("D")), Vec::<String>::new());
+}
+
+#[test]
+fn unused_vector_ripple_is_dead_and_gives_no_cycle() {
+    // Nothing reads `c`, so the cycle of its ops is dead code: it is removed, and the verifier
+    // finds nothing.
+    let l = lowered(&ripple_read(8, false));
+    assert_clean(&l);
+    let kinds: Vec<OpKind> =
+        l.ir.ops_of(l.tops[0])
+            .into_iter()
+            .map(|o| l.ir.op_kind(o))
+            .collect();
+    assert!(!kinds.contains(&OpKind::Or), "{kinds:?}");
+    assert!(!kinds.contains(&OpKind::And), "{kinds:?}");
+    // The same ripple with its output read still lowers and splits.
+    assert_clean(&lowered(&ripple_read(8, true)));
+}
+
+#[test]
+fn cycle_above_the_limit_is_kept_with_a_note() {
+    // 2^21 bits in the set are above the limit of 2^20 one-bit ops: the set stays, the verifier
+    // reports the cycle, and the note says why it was not split.
+    let l = lowered(&ripple(1 << 21));
+    let note = of(&l.diags, &RTL0233);
+    assert_eq!(note.len(), 1, "{:#?}", l.diags);
+    assert_eq!(note[0].severity, Severity::Note);
+    assert!(
+        note[0]
+            .message
+            .contains("is not split bit by bit because it is above the limit of 1048576"),
+        "{}",
+        note[0].message
+    );
+    let codes: Vec<String> = verify(&l)
+        .diags
+        .iter()
+        .map(|d| d.code.as_str().to_owned())
+        .collect();
+    assert_eq!(codes, ["WRD0104"]);
+}
+
+/// The variables of a chain: `v` has 5 bits, `x` 4, `sel` 1.
+struct Chain {
+    v: u32,
+    x: u32,
+    sel: u32,
+}
+
+/// `v[0] = cin; v[4:1] = f(v, x, sel); y = v`.
+fn chain(f: impl FnOnce(&mut ModBuilder<'_>, Chain) -> u32) -> Exchange {
+    simple(
+        &[("x", 4), ("sel", 1), ("cin", 1)],
+        &[("y", 5)],
+        &[("v", 5)],
+        |m, vars| {
+            let (x, sel, cin, y, v) = (vars[0], vars[1], vars[2], vars[3], vars[4]);
+            let rhs = f(m, Chain { v, x, sel });
+            let lhs = part(m, v, 5, 4, 1);
+            m.assign(lhs, rhs);
+            let (l0, r0) = (bit(m, v, 5, 0, false), m.refv(cin));
+            m.assign(l0, r0);
+            copy(m, y, v);
+        },
+    )
+}
+
+/// Checks `chain` exhaustively against `step`, which gives bits 1 to 4 from the bits below.
+fn check_chain(name: &str, ex: &Exchange, step: impl Fn(&[u128; 5], u128, u128) -> [u128; 4]) {
+    let l = lowered(ex);
+    assert_eq!(l.diags, Vec::new(), "{name}");
+    assert_clean(&l);
+    for x in 0..16u128 {
+        for sel in 0..2u128 {
+            for cin in 0..2u128 {
+                let mut bits = [cin, 0, 0, 0, 0];
+                let next = step(&bits, x, sel);
+                bits[1..].copy_from_slice(&next);
+                let want: u128 = bits.iter().enumerate().map(|(i, b)| b << i).sum();
+                let got = run(&l, &[("x", x), ("sel", sel), ("cin", cin)])["y"];
+                assert_eq!(got, want, "{name}: x={x:#x} sel={sel} cin={cin}");
+            }
+        }
+    }
+}
+
+/// The bits of `step` where bit `i + 1` is computed in order, each from the bits below.
+fn ripple_bits(
+    f: impl Fn(&[u128; 5], usize, u128, u128) -> u128,
+) -> impl Fn(&[u128; 5], u128, u128) -> [u128; 4] {
+    move |start, x, sel| {
+        let mut bits = *start;
+        for i in 1..5 {
+            bits[i] = f(&bits, i, x, sel);
+        }
+        [bits[1], bits[2], bits[3], bits[4]]
+    }
+}
+
+#[test]
+fn split_sets_keep_their_values() {
+    let low = |m: &mut ModBuilder<'_>, c: &Chain| part(m, c.v, 5, 3, 0);
+    // mux: bit i+1 is x[i] when sel, else bit i.
+    let ex = chain(|m, c| {
+        let (sel, x, v) = (m.refv(c.sel), m.refv(c.x), low(m, &c));
+        m.cond(sel, x, v)
+    });
+    check_chain(
+        "mux",
+        &ex,
+        ripple_bits(|b, i, x, sel| {
+            if sel == 1 {
+                (x >> (i - 1)) & 1
+            } else {
+                b[i - 1]
+            }
+        }),
+    );
+    // not
+    let ex = chain(|m, c| {
+        let v = low(m, &c);
+        m.unary(UnaryOp::Not, v)
+    });
+    check_chain("not", &ex, ripple_bits(|b, i, _, _| b[i - 1] ^ 1));
+    // xor
+    let ex = chain(|m, c| {
+        let (v, x) = (low(m, &c), m.refv(c.x));
+        m.binary(BinOp::Xor, v, x)
+    });
+    check_chain(
+        "xor",
+        &ex,
+        ripple_bits(|b, i, x, _| b[i - 1] ^ ((x >> (i - 1)) & 1)),
+    );
+    // replicate: {v[1:0], v[1:0]} has the bits v0, v1, v0, v1.
+    let ex = chain(|m, c| {
+        let a = part(m, c.v, 5, 1, 0);
+        let t4 = m.bits(4, false, false);
+        m.expr(Expr::Repl {
+            count: 2,
+            a,
+            ty: t4,
+            span: span(),
+        })
+    });
+    check_chain(
+        "replicate",
+        &ex,
+        ripple_bits(|b, i, _, _| [b[0], b[1], b[0], b[1]][i - 1]),
+    );
+    // zext: v[2:0] extended to 4 bits has the bits v0, v1, v2, 0.
+    let ex = chain(|m, c| {
+        let a = part(m, c.v, 5, 2, 0);
+        let t4 = m.bits(4, false, false);
+        m.expr(Expr::Conv {
+            kind: ConvKind::Resize,
+            a,
+            ty: t4,
+            span: span(),
+        })
+    });
+    check_chain(
+        "zext",
+        &ex,
+        ripple_bits(|b, i, _, _| [b[0], b[1], b[2], 0][i - 1]),
+    );
+    // sext: the same with a signed operand has the bits v0, v1, v2, v2.
+    let ex = chain(|m, c| {
+        let (base, t3, t4) = (m.refv(c.v), m.bits(3, true, false), m.bits(4, false, false));
+        let a = m.expr(Expr::Range {
+            base,
+            msb: 2,
+            lsb: 0,
+            left: 4,
+            right: 0,
+            elem: 1,
+            ty: t3,
+            span: span(),
+        });
+        m.expr(Expr::Conv {
+            kind: ConvKind::Resize,
+            a,
+            ty: t4,
+            span: span(),
+        })
+    });
+    check_chain(
+        "sext",
+        &ex,
+        ripple_bits(|b, i, _, _| [b[0], b[1], b[2], b[2]][i - 1]),
+    );
+}
+
+#[test]
+fn shifts_by_a_constant_split_like_selects() {
+    // v = ((v << 1) | cin) ^ x, and v = (v >> 1) ^ x: each bit depends on the neighbour.
+    let build = |shift: BinOp| {
+        simple(
+            &[("x", 5), ("cin", 1)],
+            &[("y", 5)],
+            &[("v", 5)],
+            |m, vars| {
+                let (x, cin, y, v) = (vars[0], vars[1], vars[2], vars[3]);
+                let t5 = m.bits(5, false, false);
+                let (rv, rx) = (m.refv(v), m.refv(x));
+                let one = m.konst(t5, "1");
+                let shifted = m.binary(shift, rv, one);
+                let rhs = if shift == BinOp::Shl {
+                    let rc = m.refv(cin);
+                    let wide = m.expr(Expr::Conv {
+                        kind: ConvKind::Resize,
+                        a: rc,
+                        ty: t5,
+                        span: span(),
+                    });
+                    let or = m.binary(BinOp::Or, shifted, wide);
+                    m.binary(BinOp::Xor, or, rx)
+                } else {
+                    m.binary(BinOp::Xor, shifted, rx)
+                };
+                let lv = m.refv(v);
+                m.assign(lv, rhs);
+                copy(m, y, v);
+            },
+        )
+    };
+    for shift in [BinOp::Shl, BinOp::Shr] {
+        let l = lowered(&build(shift));
+        assert_clean(&l);
+        for x in 0..32u128 {
+            for cin in 0..2u128 {
+                let mut bits = [0u128; 5];
+                if shift == BinOp::Shl {
+                    for i in 0..5 {
+                        let below = if i == 0 { cin } else { bits[i - 1] };
+                        bits[i] = below ^ ((x >> i) & 1);
+                    }
+                } else {
+                    for i in (0..5).rev() {
+                        let above = if i == 4 { 0 } else { bits[i + 1] };
+                        bits[i] = above ^ ((x >> i) & 1);
+                    }
+                }
+                let want: u128 = bits.iter().enumerate().map(|(i, b)| b << i).sum();
+                let got = run(&l, &[("x", x), ("cin", cin)])["y"];
+                assert_eq!(got, want, "{shift:?}: x={x:#x} cin={cin}");
+            }
+        }
+    }
 }

@@ -8,10 +8,10 @@
 //! does not define becomes a call of a library module, named after the cell of the loaded
 //! library set.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::{Diagnostic, Severity};
-use sc_db::library::{ArcKind, PinDirection, PinUse};
+use sc_db::library::{ArcKind, FnVar, Function, PinDirection, PinUse};
 use sc_db::libset::LibSet;
 use sc_word::{OpSpec, SrcSpan, ValueId, WModuleId, WordIr};
 
@@ -61,6 +61,20 @@ fn add(cx: &mut Cx<'_>, spec: OpSpec<'_>, span: &Span) -> Result<ValueId, Diagno
     };
     let op = cx.ir.add_op(cx.m, spec, None, Some(sp))?;
     Ok(ValueId::new(cx.ir.op_results(op).start))
+}
+
+/// The pins that a logic function reads.
+fn function_pins(f: &Function) -> Vec<usize> {
+    let vars: &[FnVar] = match f {
+        Function::TruthTable { vars, .. } => vars,
+        Function::Aig(aig) => &aig.vars,
+    };
+    vars.iter()
+        .filter_map(|v| match v {
+            FnVar::Pin(p) => Some(usize::from(*p)),
+            FnVar::State(_) => None,
+        })
+        .collect()
 }
 
 /// Lowers every module of the exchange.
@@ -385,8 +399,15 @@ impl Run<'_> {
                 input_of_pin.insert(k, ValueId::new(self.ir.op_results(op).start));
             }
         }
-        // An input reaches an output through a combinational arc of the cell. A sequential
-        // cell (a flop or a latch) has no path from an input to an output.
+        // An input reaches an output through a combinational arc of the cell. The data inputs
+        // of the storage of a flop or a latch (the pins of `next_state`) reach the outputs
+        // through the storage, which breaks the path; the other combinational arcs stay, such as
+        // the clock to the output of a clock gate written with a latch.
+        let storage: BTreeSet<usize> = master
+            .seq
+            .iter()
+            .flat_map(|q| function_pins(&q.next_state))
+            .collect();
         let mut ports = Vec::new();
         for (k, pin) in master.pins.iter().enumerate() {
             if !signal(pin) {
@@ -395,16 +416,16 @@ impl Run<'_> {
             match pin.direction {
                 PinDirection::Input => {}
                 PinDirection::Output => {
-                    let mut deps: Vec<ValueId> = if master.seq.is_some() {
-                        Vec::new()
-                    } else {
-                        master
-                            .arcs
-                            .iter()
-                            .filter(|a| a.kind == ArcKind::Combinational && usize::from(a.to) == k)
-                            .filter_map(|a| input_of_pin.get(&usize::from(a.from)).copied())
-                            .collect()
-                    };
+                    let mut deps: Vec<ValueId> = master
+                        .arcs
+                        .iter()
+                        .filter(|a| {
+                            a.kind == ArcKind::Combinational
+                                && usize::from(a.to) == k
+                                && !storage.contains(&usize::from(a.from))
+                        })
+                        .filter_map(|a| input_of_pin.get(&usize::from(a.from)).copied())
+                        .collect();
                     deps.sort_unstable();
                     deps.dedup();
                     self.ir.add_op(
