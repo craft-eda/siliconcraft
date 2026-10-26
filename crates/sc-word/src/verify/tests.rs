@@ -981,6 +981,34 @@ fn port_index_gap_is_wrd0108() {
 }
 
 #[test]
+fn killed_port_is_wrd0120() {
+    let mut ir = WordIr::new();
+    let callee = ir.add_module("callee").unwrap();
+    let a = input(&mut ir, callee, "a", 8);
+    let b = input(&mut ir, callee, "b", 8);
+    output(&mut ir, callee, "y", b);
+    let top = ir.add_module("top").unwrap();
+    let x = input(&mut ir, top, "x", 8);
+    let w = input(&mut ir, top, "w", 8);
+    ir.add_op(
+        top,
+        OpSpec::Inst {
+            callee,
+            name: "u",
+            args: &[x, w],
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    ok(&ir);
+    // The builder refuses to kill a port, so a loaded value is the only way in.
+    let oa = ir.value_op(a);
+    ir.ops_alive.set(oa.raw(), false);
+    bad(&ir, "WRD0120", oa, "port");
+}
+
+#[test]
 fn onehot_const_select_proved() {
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();

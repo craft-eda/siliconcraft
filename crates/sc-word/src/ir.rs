@@ -10,7 +10,8 @@ use sc_db::Column;
 
 use crate::bits::Bits;
 use crate::codes::{
-    WRD0001, WRD0002, WRD0003, WRD0101, WRD0102, WRD0103, WRD0106, WRD0109, WRD0118, WRD0119,
+    WRD0001, WRD0002, WRD0003, WRD0004, WRD0101, WRD0102, WRD0103, WRD0106, WRD0109, WRD0118,
+    WRD0119,
 };
 use crate::ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
 use crate::op::{OpKind, OpSpec, ResetKind, SrcSpan};
@@ -1098,8 +1099,8 @@ impl WordIr {
     /// ops of the list may read each other. Nothing changes when the call fails.
     ///
     /// # Errors
-    /// `WRD0103` when an op is missing or dead. `WRD0001` when a live op outside the list
-    /// still reads a result of an op of the list.
+    /// `WRD0103` when an op is missing or dead. `WRD0004` when an op of the list is a port.
+    /// `WRD0001` when a live op outside the list still reads a result of an op of the list.
     pub fn kill_ops(&mut self, ops: &[OpId]) -> Result<(), Diagnostic> {
         self.check_editable()?;
         let mut dying = vec![false; self.ops_alive.len() as usize];
@@ -1108,6 +1109,7 @@ impl WordIr {
             if op.raw() >= self.ops_alive.len() || !self.is_alive(*op) {
                 return Err(err(WRD0103, format!("{op} does not exist or was killed")));
             }
+            self.check_not_port(*op)?;
             dying[op.index()] = true;
             for r in self.op_results(*op) {
                 dead_value[r as usize] = true;
@@ -1135,16 +1137,27 @@ impl WordIr {
         Ok(())
     }
 
+    /// Ports are never killed: input `i` must stay operand `i` of every instance.
+    fn check_not_port(&self, op: OpId) -> Result<(), Diagnostic> {
+        match self.op_kind(op) {
+            OpKind::Input | OpKind::Output => {
+                Err(err(WRD0004, format!("{op} is a port and cannot be killed")))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Kills an op. Its row and its values stay, and their IDs are not reused.
     ///
     /// # Errors
-    /// `WRD0103` when the op is missing or dead, `WRD0001` when a live op other than itself
-    /// still reads one of its results.
+    /// `WRD0103` when the op is missing or dead, `WRD0004` when it is a port, `WRD0001` when
+    /// a live op other than itself still reads one of its results.
     pub fn kill_op(&mut self, op: OpId) -> Result<(), Diagnostic> {
         self.check_editable()?;
         if op.raw() >= self.ops_alive.len() || !self.is_alive(op) {
             return Err(err(WRD0103, format!("{op} does not exist or was killed")));
         }
+        self.check_not_port(op)?;
         let results = self.op_results(op);
         for o in 0..self.ops_alive.len() {
             if o == op.raw() || !*self.ops_alive.get(o) {

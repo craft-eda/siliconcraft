@@ -11,6 +11,8 @@ pub const WRD0001: Code = Code::new("WRD0001");
 pub const WRD0002: Code = Code::new("WRD0002");
 /// The golden copy cannot be edited.
 pub const WRD0003: Code = Code::new("WRD0003");
+/// A port op cannot be killed.
+pub const WRD0004: Code = Code::new("WRD0004");
 /// A width rule is violated.
 pub const WRD0101: Code = Code::new("WRD0101");
 /// An op has the wrong number of operands.
@@ -49,6 +51,8 @@ pub const WRD0117: Code = Code::new("WRD0117");
 pub const WRD0118: Code = Code::new("WRD0118");
 /// A port form does not fit the kind of its module.
 pub const WRD0119: Code = Code::new("WRD0119");
+/// A port op is killed.
+pub const WRD0120: Code = Code::new("WRD0120");
 /// A syntax error in the text form.
 pub const WRD0201: Code = Code::new("WRD0201");
 /// A name in the text form is not defined.
@@ -86,6 +90,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A Word IR with the role golden is a frozen copy, kept to check later \
                       results against. A builder or edit call on it changed nothing. Edit \
                       the working value instead. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0004,
+        summary: "port op cannot be killed",
+        explanation: "An `input` or `output` op stays alive. The port index of an input is the position of its operand in every instance of the module, and the index of an output is the position of its result, so a killed port would shift them. The message names the op. Build the module again without the port. Severity: error.",
     },
     CodeInfo {
         code: WRD0101,
@@ -201,6 +210,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A `word.output` has the form of the other kind of module. In a library module an output has no driver, one result that gives its width, and as operands only inputs of the module, each once and in input order; an output of an ordinary module has one operand and no result. The message names the module and the port. Severity: error.",
     },
     CodeInfo {
+        code: WRD0120,
+        summary: "port op is killed",
+        explanation: "An `input` or `output` op of a module is dead. Port indices count the ports of a module, and input `i` must be operand `i` of every instance, so a port cannot leave the module while its row stays. The message names the port. Build the module again without the port. Severity: error.",
+    },
+    CodeInfo {
         code: WRD0201,
         summary: "syntax error in the text form",
         explanation: "The text does not follow the grammar of the Word IR text form: a stray \
@@ -269,6 +283,6 @@ mod tests {
                 c.code.as_str()
             );
         }
-        assert_eq!(seen.len(), 29);
+        assert_eq!(seen.len(), 31);
     }
 }

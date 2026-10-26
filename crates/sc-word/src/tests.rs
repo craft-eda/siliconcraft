@@ -445,13 +445,10 @@ fn kill_used_op_is_wrd0001() {
     let n = nary(&mut ir, m, OpKind::Not, &[a]).unwrap();
     let nv = val(&ir, n);
     let user = nary(&mut ir, m, OpKind::Neg, &[nv]).unwrap();
-    let a_op = ir.value_op(a);
-    assert_eq!(code(ir.kill_op(a_op)), "WRD0001");
     assert_eq!(code(ir.kill_op(n)), "WRD0001");
     ir.kill_op(user).unwrap();
     ir.kill_op(n).unwrap();
-    ir.kill_op(a_op).unwrap();
-    assert_eq!(ir.ops_of(m).len(), 0);
+    assert_eq!(ir.ops_of(m).len(), 1);
 
     // A register that only feeds itself can be killed.
     let clk = input(&mut ir, m, "clk", 1);
@@ -612,6 +609,32 @@ fn replace_uses_map_rejects_chain() {
 }
 
 #[test]
+fn killing_a_port_is_wrd0004() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("m").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    let b = input(&mut ir, m, "b", 8);
+    let out = ir
+        .add_op(
+            m,
+            OpSpec::Output {
+                name: "y",
+                value: b,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let (oa, ob) = (ir.value_op(a), ir.value_op(b));
+    // `a` has no user, so only the port rule refuses it.
+    assert_eq!(code(ir.kill_op(oa)), "WRD0004");
+    assert_eq!(code(ir.kill_op(out)), "WRD0004");
+    let e = ir.kill_ops(&[oa, ob]).unwrap_err();
+    assert_eq!(e.code.as_str(), "WRD0004");
+    assert!(ir.is_alive(oa) && ir.is_alive(ob) && ir.is_alive(out));
+}
+
+#[test]
 fn kill_ops_checks_users() {
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
@@ -620,15 +643,18 @@ fn kill_ops_checks_users() {
     let nv = val(&ir, n);
     let neg = nary(&mut ir, m, OpKind::Neg, &[nv]).unwrap();
     let a_op = ir.value_op(a);
+    let v = val(&ir, n);
+    let c = nary(&mut ir, m, OpKind::Not, &[v]).unwrap();
     // A user outside the set is `WRD0001`, and nothing is killed.
-    let e = ir.kill_ops(&[a_op, n]).unwrap_err();
+    let e = ir.kill_ops(&[n, c]).unwrap_err();
     assert_eq!(e.code.as_str(), "WRD0001");
     assert!(e.message.contains(&neg.to_string()), "{}", e.message);
-    assert!(ir.is_alive(a_op) && ir.is_alive(n) && ir.is_alive(neg));
+    assert!(ir.is_alive(n) && ir.is_alive(neg) && ir.is_alive(c));
     // The users may be in the set, in any order, and an op may be listed twice.
-    ir.kill_ops(&[a_op, neg, n, n]).unwrap();
-    assert!(!ir.is_alive(a_op) && !ir.is_alive(n) && !ir.is_alive(neg));
-    assert_eq!(ir.ops_of(m).len(), 0);
+    ir.kill_ops(&[c, neg, n, n]).unwrap();
+    assert!(!ir.is_alive(n) && !ir.is_alive(neg) && !ir.is_alive(c));
+    assert!(ir.is_alive(a_op));
+    assert_eq!(ir.ops_of(m).len(), 1);
     // A dead op is `WRD0103`.
     assert_eq!(code(ir.kill_ops(&[n])), "WRD0103");
     // A register that feeds itself can be killed with `kill_ops`.

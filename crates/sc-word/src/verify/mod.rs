@@ -12,7 +12,7 @@ use sc_db::tables::DpRegionTable;
 
 use crate::codes::{
     WRD0101, WRD0102, WRD0103, WRD0105, WRD0106, WRD0107, WRD0108, WRD0109, WRD0112, WRD0113,
-    WRD0116, WRD0117, WRD0118, WRD0119,
+    WRD0116, WRD0117, WRD0118, WRD0119, WRD0120,
 };
 use crate::ids::{MAX_WIDTH, OpId, StrId};
 use crate::ir::{Role, WordIr, check_reg_flags};
@@ -408,6 +408,14 @@ fn check_order(ctx: &Ctx<'_>, sink: &mut Sink) {
         let m = *ir.ops_module.get(o);
         if m >= ctx.mods {
             continue;
+        }
+        if !*ir.ops_alive.get(o) {
+            ctx.fault(
+                sink,
+                o,
+                WRD0120,
+                format!("port wop#{o} is killed, input i must stay operand i of an instance"),
+            );
         }
         let want = next[m as usize][dir];
         next[m as usize][dir] += 1;
