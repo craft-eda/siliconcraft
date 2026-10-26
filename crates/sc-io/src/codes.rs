@@ -77,6 +77,138 @@ pub const BKS0211: Code = Code::new("BKS0211");
 /// A row orientation or pin direction written as the nearest Bookshelf form (note).
 pub const BKS0212: Code = Code::new("BKS0212");
 
+/// DEF syntax error, including an unclosed string and a missing `;` or `END`.
+pub const DEF0001: Code = Code::new("DEF0001");
+/// A DEF construct the reader rejects (error).
+pub const DEF0002: Code = Code::new("DEF0002");
+/// A DEF construct the reader ignores (note, folded per construct).
+pub const DEF0003: Code = Code::new("DEF0003");
+/// A DEF construct that is not in the published references (warning, folded per construct).
+pub const DEF0004: Code = Code::new("DEF0004");
+/// A DEF value of the wrong type, arity or range.
+pub const DEF0005: Code = Code::new("DEF0005");
+/// DEF units that cannot be converted exactly to the library units.
+pub const DEF0006: Code = Code::new("DEF0006");
+/// A declared section count that differs from the items read (warning).
+pub const DEF0007: Code = Code::new("DEF0007");
+/// A DEF construct that the declared `VERSION` does not define (warning, folded).
+pub const DEF0008: Code = Code::new("DEF0008");
+/// A DEF file without a `VERSION` statement (warning).
+pub const DEF0009: Code = Code::new("DEF0009");
+/// A DEF file without a `UNITS DISTANCE MICRONS` statement (error).
+pub const DEF0010: Code = Code::new("DEF0010");
+/// A `VERSION` that is not one of the checked versions (warning).
+pub const DEF0011: Code = Code::new("DEF0011");
+/// A DEF statement, section or option given twice (error).
+pub const DEF0012: Code = Code::new("DEF0012");
+/// A published default that the reader uses for a missing DEF statement (note, folded).
+pub const DEF0013: Code = Code::new("DEF0013");
+/// An unplaced DEF 6.0 pin keeps only the size of its absolute shape (note, folded).
+pub const DEF0014: Code = Code::new("DEF0014");
+
+/// A DEF component whose master is not a cell of the library set.
+pub const DEF0101: Code = Code::new("DEF0101");
+/// A DEF component that is not an instance of the netlist.
+pub const DEF0102: Code = Code::new("DEF0102");
+/// A DEF component whose master differs from the netlist instance.
+pub const DEF0103: Code = Code::new("DEF0103");
+/// A DEF net whose connections differ from the netlist.
+pub const DEF0104: Code = Code::new("DEF0104");
+/// A net connection that names a pin the master does not have.
+pub const DEF0105: Code = Code::new("DEF0105");
+/// A DEF file that builds a design but has no `DIEAREA`.
+pub const DEF0106: Code = Code::new("DEF0106");
+/// A DEF file that builds a design but has no `ROW`.
+pub const DEF0107: Code = Code::new("DEF0107");
+/// A `ROW` whose site is not in the library set.
+pub const DEF0108: Code = Code::new("DEF0108");
+/// A layer that is not in the library set.
+pub const DEF0109: Code = Code::new("DEF0109");
+/// A pin without `DIRECTION` when DEF builds the netlist.
+pub const DEF0110: Code = Code::new("DEF0110");
+/// Instances that are not placed when the caller requires placement.
+pub const DEF0111: Code = Code::new("DEF0111");
+/// A top port without a `PINS` entry (note, folded).
+pub const DEF0112: Code = Code::new("DEF0112");
+/// A design without a library set.
+pub const DEF0113: Code = Code::new("DEF0113");
+/// A name used twice in one section.
+pub const DEF0114: Code = Code::new("DEF0114");
+/// A `DESIGN` name that differs from the top module.
+pub const DEF0115: Code = Code::new("DEF0115");
+/// A netlist with a module instance in the top module, so it is not flat.
+pub const DEF0116: Code = Code::new("DEF0116");
+/// A netlist instance that `COMPONENTS` does not list (note, folded).
+pub const DEF0117: Code = Code::new("DEF0117");
+/// A `PINS` entry that is not a port of the top module.
+pub const DEF0118: Code = Code::new("DEF0118");
+/// A group pattern that matches no component.
+pub const DEF0119: Code = Code::new("DEF0119");
+/// A `COVER` status read as fixed (note, folded).
+pub const DEF0120: Code = Code::new("DEF0120");
+/// A design that has a floorplan already.
+pub const DEF0121: Code = Code::new("DEF0121");
+/// A physical-only component added to the netlist (note, folded).
+pub const DEF0122: Code = Code::new("DEF0122");
+/// A special item or supply pin skipped (note, folded).
+pub const DEF0123: Code = Code::new("DEF0123");
+/// A `POWER` or `GROUND` net loaded as a plain net (note, folded).
+pub const DEF0124: Code = Code::new("DEF0124");
+/// A net or group that names a component, pin or region the file does not declare.
+pub const DEF0125: Code = Code::new("DEF0125");
+/// Two assignments that conflict: a pin on two nets or a component in two groups.
+pub const DEF0126: Code = Code::new("DEF0126");
+
+/// A DEF construct that is stored in the nearest database form (note, folded).
+pub const DEF0127: Code = Code::new("DEF0127");
+/// A `PINS` entry that disagrees with the netlist port.
+pub const DEF0128: Code = Code::new("DEF0128");
+/// A netlist net without connections that `NETS` lacks (note, folded).
+pub const DEF0129: Code = Code::new("DEF0129");
+/// A component that unplaces an instance the netlist had placed (note, folded).
+pub const DEF0130: Code = Code::new("DEF0130");
+/// A netlist with two nets of the same name (error).
+pub const DEF0131: Code = Code::new("DEF0131");
+/// A name that contains a divider other than `/`, which a build keeps as written (note, folded).
+pub const DEF0132: Code = Code::new("DEF0132");
+/// The group patterns of a file need more matching work than the limit (error).
+pub const DEF0133: Code = Code::new("DEF0133");
+
+/// A design that is not flat cannot be written as DEF (error).
+pub const DEF0201: Code = Code::new("DEF0201");
+/// A design without a die area cannot be written as DEF (error).
+pub const DEF0202: Code = Code::new("DEF0202");
+/// A name that DEF cannot carry (error).
+pub const DEF0203: Code = Code::new("DEF0203");
+/// A DEF version the writer cannot write (error).
+pub const DEF0204: Code = Code::new("DEF0204");
+/// A pin or port on a constant net, which needs a tie cell (error).
+pub const DEF0205: Code = Code::new("DEF0205");
+/// Database content that DEF cannot express (error).
+pub const DEF0206: Code = Code::new("DEF0206");
+/// A design that lacks a part DEF needs: the top module or the library set (error).
+pub const DEF0207: Code = Code::new("DEF0207");
+/// Two objects of one kind that share a name (error).
+pub const DEF0208: Code = Code::new("DEF0208");
+/// Content that this writer does not write (error).
+pub const DEF0209: Code = Code::new("DEF0209");
+/// A design whose tables disagree with each other (error).
+pub const DEF0210: Code = Code::new("DEF0210");
+/// A constant net without connections is not written (note, folded).
+pub const DEF0211: Code = Code::new("DEF0211");
+/// Bus declarations are not written (note, folded).
+pub const DEF0212: Code = Code::new("DEF0212");
+/// The location and orientation of an unplaced instance are not written (note, folded).
+pub const DEF0213: Code = Code::new("DEF0213");
+/// The location and orientation of an unplaced I/O pin are not written (note, folded).
+pub const DEF0214: Code = Code::new("DEF0214");
+/// A DEF 6.0 pin does not keep its point, orientation and relative shape (note, folded).
+pub const DEF0215: Code = Code::new("DEF0215");
+/// The shape of an unplaced I/O pin is not written in DEF 6.0 (note, folded).
+pub const DEF0216: Code = Code::new("DEF0216");
+/// The step of a one-site row is replaced by the site width (note, folded).
+pub const DEF0217: Code = Code::new("DEF0217");
+
 /// The input is longer than `u32::MAX` bytes, so spans cannot address it.
 pub const IO0001: Code = Code::new("IO0001");
 /// A file could not be read or written.
@@ -216,137 +348,6 @@ pub const VLG0206: Code = Code::new("VLG0206");
 pub const VLG0207: Code = Code::new("VLG0207");
 /// A connection to a net that is not a live net of the module.
 pub const VLG0208: Code = Code::new("VLG0208");
-/// DEF syntax error, including an unclosed string and a missing `;` or `END`.
-pub const DEF0001: Code = Code::new("DEF0001");
-/// A DEF construct the reader rejects (error).
-pub const DEF0002: Code = Code::new("DEF0002");
-/// A DEF construct the reader ignores (note, folded per construct).
-pub const DEF0003: Code = Code::new("DEF0003");
-/// A DEF construct that is not in the published references (warning, folded per construct).
-pub const DEF0004: Code = Code::new("DEF0004");
-/// A DEF value of the wrong type, arity or range.
-pub const DEF0005: Code = Code::new("DEF0005");
-/// DEF units that cannot be converted exactly to the library units.
-pub const DEF0006: Code = Code::new("DEF0006");
-/// A declared section count that differs from the items read (warning).
-pub const DEF0007: Code = Code::new("DEF0007");
-/// A DEF construct that the declared `VERSION` does not define (warning, folded).
-pub const DEF0008: Code = Code::new("DEF0008");
-/// A DEF file without a `VERSION` statement (warning).
-pub const DEF0009: Code = Code::new("DEF0009");
-/// A DEF file without a `UNITS DISTANCE MICRONS` statement (error).
-pub const DEF0010: Code = Code::new("DEF0010");
-/// A `VERSION` that is not one of the checked versions (warning).
-pub const DEF0011: Code = Code::new("DEF0011");
-/// A DEF statement, section or option given twice (error).
-pub const DEF0012: Code = Code::new("DEF0012");
-/// A published default that the reader uses for a missing DEF statement (note, folded).
-pub const DEF0013: Code = Code::new("DEF0013");
-/// An unplaced DEF 6.0 pin keeps only the size of its absolute shape (note, folded).
-pub const DEF0014: Code = Code::new("DEF0014");
-
-/// A DEF component whose master is not a cell of the library set.
-pub const DEF0101: Code = Code::new("DEF0101");
-/// A DEF component that is not an instance of the netlist.
-pub const DEF0102: Code = Code::new("DEF0102");
-/// A DEF component whose master differs from the netlist instance.
-pub const DEF0103: Code = Code::new("DEF0103");
-/// A DEF net whose connections differ from the netlist.
-pub const DEF0104: Code = Code::new("DEF0104");
-/// A net connection that names a pin the master does not have.
-pub const DEF0105: Code = Code::new("DEF0105");
-/// A DEF file that builds a design but has no `DIEAREA`.
-pub const DEF0106: Code = Code::new("DEF0106");
-/// A DEF file that builds a design but has no `ROW`.
-pub const DEF0107: Code = Code::new("DEF0107");
-/// A `ROW` whose site is not in the library set.
-pub const DEF0108: Code = Code::new("DEF0108");
-/// A layer that is not in the library set.
-pub const DEF0109: Code = Code::new("DEF0109");
-/// A pin without `DIRECTION` when DEF builds the netlist.
-pub const DEF0110: Code = Code::new("DEF0110");
-/// Instances that are not placed when the caller requires placement.
-pub const DEF0111: Code = Code::new("DEF0111");
-/// A top port without a `PINS` entry (note, folded).
-pub const DEF0112: Code = Code::new("DEF0112");
-/// A design without a library set.
-pub const DEF0113: Code = Code::new("DEF0113");
-/// A name used twice in one section.
-pub const DEF0114: Code = Code::new("DEF0114");
-/// A `DESIGN` name that differs from the top module.
-pub const DEF0115: Code = Code::new("DEF0115");
-/// A netlist with a module instance in the top module, so it is not flat.
-pub const DEF0116: Code = Code::new("DEF0116");
-/// A netlist instance that `COMPONENTS` does not list (note, folded).
-pub const DEF0117: Code = Code::new("DEF0117");
-/// A `PINS` entry that is not a port of the top module.
-pub const DEF0118: Code = Code::new("DEF0118");
-/// A group pattern that matches no component.
-pub const DEF0119: Code = Code::new("DEF0119");
-/// A `COVER` status read as fixed (note, folded).
-pub const DEF0120: Code = Code::new("DEF0120");
-/// A design that has a floorplan already.
-pub const DEF0121: Code = Code::new("DEF0121");
-/// A physical-only component added to the netlist (note, folded).
-pub const DEF0122: Code = Code::new("DEF0122");
-/// A special item or supply pin skipped (note, folded).
-pub const DEF0123: Code = Code::new("DEF0123");
-/// A `POWER` or `GROUND` net loaded as a plain net (note, folded).
-pub const DEF0124: Code = Code::new("DEF0124");
-/// A net or group that names a component, pin or region the file does not declare.
-pub const DEF0125: Code = Code::new("DEF0125");
-/// Two assignments that conflict: a pin on two nets or a component in two groups.
-pub const DEF0126: Code = Code::new("DEF0126");
-
-/// A DEF construct that is stored in the nearest database form (note, folded).
-pub const DEF0127: Code = Code::new("DEF0127");
-/// A `PINS` entry that disagrees with the netlist port.
-pub const DEF0128: Code = Code::new("DEF0128");
-/// A netlist net without connections that `NETS` lacks (note, folded).
-pub const DEF0129: Code = Code::new("DEF0129");
-/// A component that unplaces an instance the netlist had placed (note, folded).
-pub const DEF0130: Code = Code::new("DEF0130");
-/// A netlist with two nets of the same name (error).
-pub const DEF0131: Code = Code::new("DEF0131");
-/// A name that contains a divider other than `/`, which a build keeps as written (note, folded).
-pub const DEF0132: Code = Code::new("DEF0132");
-/// The group patterns of a file need more matching work than the limit (error).
-pub const DEF0133: Code = Code::new("DEF0133");
-
-/// A design that is not flat cannot be written as DEF (error).
-pub const DEF0201: Code = Code::new("DEF0201");
-/// A design without a die area cannot be written as DEF (error).
-pub const DEF0202: Code = Code::new("DEF0202");
-/// A name that DEF cannot carry (error).
-pub const DEF0203: Code = Code::new("DEF0203");
-/// A DEF version the writer cannot write (error).
-pub const DEF0204: Code = Code::new("DEF0204");
-/// A pin or port on a constant net, which needs a tie cell (error).
-pub const DEF0205: Code = Code::new("DEF0205");
-/// Database content that DEF cannot express (error).
-pub const DEF0206: Code = Code::new("DEF0206");
-/// A design that lacks a part DEF needs: the top module or the library set (error).
-pub const DEF0207: Code = Code::new("DEF0207");
-/// Two objects of one kind that share a name (error).
-pub const DEF0208: Code = Code::new("DEF0208");
-/// Content that this writer does not write (error).
-pub const DEF0209: Code = Code::new("DEF0209");
-/// A design whose tables disagree with each other (error).
-pub const DEF0210: Code = Code::new("DEF0210");
-/// A constant net without connections is not written (note, folded).
-pub const DEF0211: Code = Code::new("DEF0211");
-/// Bus declarations are not written (note, folded).
-pub const DEF0212: Code = Code::new("DEF0212");
-/// The location and orientation of an unplaced instance are not written (note, folded).
-pub const DEF0213: Code = Code::new("DEF0213");
-/// The location and orientation of an unplaced I/O pin are not written (note, folded).
-pub const DEF0214: Code = Code::new("DEF0214");
-/// A DEF 6.0 pin does not keep its point, orientation and relative shape (note, folded).
-pub const DEF0215: Code = Code::new("DEF0215");
-/// The shape of an unplaced I/O pin is not written in DEF 6.0 (note, folded).
-pub const DEF0216: Code = Code::new("DEF0216");
-/// The step of a one-site row is replaced by the site width (note, folded).
-pub const DEF0217: Code = Code::new("DEF0217");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -603,6 +604,363 @@ pub const CODES: &[CodeInfo] = &[
                       the writer writes `Siteorient : 1`, and no internal pin direction, \
                       so it writes `B`. One note per write, with the counts. Severity: \
                       note.",
+    },
+    CodeInfo {
+        code: DEF0001,
+        summary: "DEF syntax error",
+        explanation: "The DEF text breaks the syntax: an unclosed string, a statement without \
+                      its `;`, a section without its `END`, or a token where a statement or \
+                      item must start. The location is the byte range of the problem. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0002,
+        summary: "DEF construct not supported",
+        explanation: "The DEF file uses a construct of the published references that the \
+                      reader cannot represent without losing connectivity or placement, such \
+                      as a polygon die area, a pin with several ports or a blockage that \
+                      moves with a component. The message names the construct and its \
+                      context. Severity: error. Rewrite the construct in a supported form.",
+    },
+    CodeInfo {
+        code: DEF0003,
+        summary: "DEF construct ignored",
+        explanation: "The DEF file uses a construct of the published references that the \
+                      reader skips because the design database does not store it, such as \
+                      routes. The note says what is lost. One note per construct and \
+                      context, with a count. Severity: note. The reader coverage page lists \
+                      every construct.",
+    },
+    CodeInfo {
+        code: DEF0004,
+        summary: "unknown DEF construct",
+        explanation: "The DEF file uses a keyword that is in none of the supported DEF \
+                      versions (5.7, 5.8 and 6.0). The reader skips it. One warning per \
+                      construct and context, with a count. Severity: warning. Check the \
+                      spelling.",
+    },
+    CodeInfo {
+        code: DEF0005,
+        summary: "DEF value of the wrong type, arity or range",
+        explanation: "A DEF statement has a value that is not of the required type, such as a \
+                      coordinate that is not an integer or does not fit 32 bits, or has too \
+                      few or too many values. The message names the statement. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: DEF0006,
+        summary: "DEF units cannot be converted exactly",
+        explanation: "The DEF database units per micron are not a divisor of the library \
+                      database units per micron, so a DEF coordinate would not convert to a \
+                      whole number of library units. Severity: error. Export the DEF with \
+                      units that divide the library units.",
+    },
+    CodeInfo {
+        code: DEF0007,
+        summary: "DEF section count differs from its items",
+        explanation: "A section such as `COMPONENTS 12 ;` declares a count that differs from \
+                      the number of items in the section. The reader uses the items it read \
+                      and never allocates from the declared count. Severity: warning.",
+    },
+    CodeInfo {
+        code: DEF0008,
+        summary: "DEF construct not defined for the declared version",
+        explanation: "The DEF file declares a `VERSION` and uses a construct that this \
+                      version does not define: one that a later version adds, or one that \
+                      6.0 removes. The reader reads or skips the construct as usual. One \
+                      warning per construct and context, with a count. Severity: warning.",
+    },
+    CodeInfo {
+        code: DEF0009,
+        summary: "DEF file without VERSION",
+        explanation: "The DEF file has no `VERSION` statement. The published reference gives \
+                      no default version, so the reader makes no version checks. Severity: \
+                      warning. Add `VERSION 5.8 ;` or the version the writer used.",
+    },
+    CodeInfo {
+        code: DEF0010,
+        summary: "DEF file without UNITS",
+        explanation: "The DEF file has no `UNITS DISTANCE MICRONS` statement. The published \
+                      reference gives no default, so the reader cannot scale coordinates. \
+                      Severity: error. Add the statement.",
+    },
+    CodeInfo {
+        code: DEF0011,
+        summary: "DEF version not checked",
+        explanation: "The `VERSION` statement names a version other than 5.7, 5.8 and 6.0. \
+                      The reader reads the file and makes no version checks. Severity: \
+                      warning.",
+    },
+    CodeInfo {
+        code: DEF0012,
+        summary: "DEF statement given twice",
+        explanation: "A statement, a section or an option that may appear once, such as \
+                      `UNITS`, `DIEAREA`, `COMPONENTS` or a pin's `NET`, appears a second \
+                      time. The message names it. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0013,
+        summary: "DEF published default used",
+        explanation: "The DEF file leaves out a statement or option that has a published \
+                      default, such as `DIVIDERCHAR`, `BUSBITCHARS`, the `DO` of a `ROW` or \
+                      the `TYPE` of a region, and the reader uses the default. The note \
+                      names the default and the page that gives it. One note per construct, \
+                      with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0014,
+        summary: "unplaced DEF 6.0 pin keeps only the size of its shape",
+        explanation: "In DEF 6.0 the shape of a pin is absolute. A pin with no placement status has no location, so the reader stores the shape moved to the origin and keeps only its size. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0101,
+        summary: "DEF component master not in the library set",
+        explanation: "A `COMPONENTS` entry names a master that is not a cell of the design's library set, so the instance cannot be made. The message names the component and the master. Severity: error. Load the library that has the cell.",
+    },
+    CodeInfo {
+        code: DEF0102,
+        summary: "DEF component not in the netlist",
+        explanation: "The DEF file is loaded into a design with a netlist and a `COMPONENTS` entry names no instance of the top module. A component of a physical-only master (a spacer, well tap, antenna or end cap cell, or a master without signal pins) is added instead, see DEF0122. The message names the component. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0103,
+        summary: "DEF component master differs from the netlist",
+        explanation: "A `COMPONENTS` entry names a master other than the master of the netlist instance of the same name. The message names both. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0104,
+        summary: "DEF net differs from the netlist",
+        explanation: "In annotate mode (the design has a netlist) a net of the DEF file has a different set of connections than the net of the same name in the netlist, the netlist has no such net, or the file has `NETS` and lacks a net of the netlist that has connections. The payload has the net, a `kind` (`differs`, `netlist_lacks` or `file_lacks`) and the connections only in the file and only in the netlist. One diagnostic per net. `USE POWER` and `USE GROUND` are not compared with the constants of the netlist. Netlist constant nets and nets without connections are not required in `NETS`. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0105,
+        summary: "DEF pin not on the master",
+        explanation: "A net connection `( comp pin )` names a pin that the master of the component does not have. The message names the component, the master and the pin. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0106,
+        summary: "DEF without DIEAREA",
+        explanation: "The DEF file is loaded into a design without a floorplan and has no `DIEAREA` statement. Severity: error. Add the statement.",
+    },
+    CodeInfo {
+        code: DEF0107,
+        summary: "DEF without ROW",
+        explanation: "The DEF file is loaded into a design without a floorplan and has no `ROW` statement. Severity: error. Add the rows.",
+    },
+    CodeInfo {
+        code: DEF0108,
+        summary: "DEF row site not in the library set",
+        explanation: "A `ROW` names a site that the library set does not have. Severity: error. Load the technology that defines the site.",
+    },
+    CodeInfo {
+        code: DEF0109,
+        summary: "DEF layer not in the library set",
+        explanation: "A `TRACKS`, `PINS` or `BLOCKAGES` entry names a layer that the library set does not have. Severity: error. Load the technology that defines the layer.",
+    },
+    CodeInfo {
+        code: DEF0110,
+        summary: "DEF pin without DIRECTION",
+        explanation: "The DEF file builds the netlist and a `PINS` entry has no `+ DIRECTION`, so the port has no direction. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0111,
+        summary: "DEF leaves instances unplaced",
+        explanation: "The caller requires every instance to be placed and some are not: they are `UNPLACED` in `COMPONENTS` or missing from it. The message gives the count and the first name. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0112,
+        summary: "Top port without a DEF pin",
+        explanation: "A port of the top module has no `PINS` entry, so its I/O pin stays unplaced and has no shape. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0113,
+        summary: "design without a library set",
+        explanation: "A DEF file needs the library set of the design to check masters, sites and layers and to convert units. Severity: error. Load the libraries first.",
+    },
+    CodeInfo {
+        code: DEF0114,
+        summary: "DEF name used twice",
+        explanation: "A name appears twice in one section, such as two components, nets, pins, regions, groups or rows of the same name. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0115,
+        summary: "DEF design name differs from the top module",
+        explanation: "The `DESIGN` name of the file differs from the name of the top module of the design that the file annotates. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0116,
+        summary: "netlist is not flat",
+        explanation: "The DEF file is loaded into a design with a netlist and the top module has an instance of a module. The loader annotates flat netlists only. The message names the first such instance. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0117,
+        summary: "netlist instance not in DEF",
+        explanation: "In annotate mode an instance of the top module has no entry in `COMPONENTS` and keeps its placement status. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0118,
+        summary: "DEF pin is not a top port",
+        explanation: "In annotate mode a `PINS` entry names no port of the top module and is not a special or supply pin. A special or supply entry that names a top port is loaded as that port. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0119,
+        summary: "DEF group pattern matches nothing",
+        explanation: "A group member that is a pattern with `*` or `%` matches no component of the file. `*` matches any run of characters, `%` matches one character, and `?` is a plain character. The group stays, empty or with its other members (LEF/DEF 5.8 p560). Severity: warning.",
+    },
+    CodeInfo {
+        code: DEF0120,
+        summary: "DEF COVER read as fixed",
+        explanation: "A `COVER` status of a component or pin is stored as fixed, because the database has no separate cover status. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0121,
+        summary: "design already has a floorplan",
+        explanation: "The DEF file would set the die area, rows and I/O pins of a design that has a die area, a live row or a live I/O pin already. Severity: error. Load the DEF into a design without a floorplan.",
+    },
+    CodeInfo {
+        code: DEF0122,
+        summary: "physical-only component added",
+        explanation: "A component that the netlist lacks has a master of class spacer, well tap, antenna or end cap, or a master without signal pins. It is added as an instance with unconnected pins, so that its placement is kept. One note per kind, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0123,
+        summary: "DEF item skipped, the netlist has no such item",
+        explanation: "In annotate mode the netlist has no port or net for a `PINS` entry with `+ SPECIAL`, `USE POWER` or `USE GROUND`, for a net that `SPECIALNETS` also declares, for a net with `USE POWER` or `USE GROUND` or only supply pins, or for a net that only ties pins to a netlist constant. The item is skipped. One note per section and reason, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0124,
+        summary: "DEF power or ground net loaded as a plain net",
+        explanation: "A net with `USE POWER` or `USE GROUND` is loaded as a plain net. It is not a logic constant. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0125,
+        summary: "DEF names an undeclared object",
+        explanation: "A net connection names a component that `COMPONENTS` does not declare, a `PIN` that `PINS` does not declare, a group names a region that `REGIONS` does not declare, or a group lists a component name that `COMPONENTS` does not declare. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0126,
+        summary: "DEF assignments conflict",
+        explanation: "A pin is connected to two different nets, a `PIN` connection disagrees with the net of its `PINS` entry, or a component is a member of two groups. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0127,
+        summary: "DEF construct stored in the nearest database form",
+        explanation: "A DEF construct is supported, and the database has a form that is close but not equal, such as a `FEEDTHRU` pin direction stored as `INOUT`, or a 6.0 `SOFT` density of a later phase that is dropped. The note says what changed. One note per construct, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0128,
+        summary: "DEF pin disagrees with the netlist port",
+        explanation: "In annotate mode a `PINS` entry that names a top port has a `DIRECTION` other than the direction of the port, or, when the file has no `NETS`, a `NET` other than the net of the port. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0129,
+        summary: "netlist net without connections not in DEF",
+        explanation: "In annotate mode the file has `NETS` and lacks a net of the netlist that has no pin and no port. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0130,
+        summary: "DEF unplaces a placed instance",
+        explanation: "In annotate mode a component has no placement status or `UNPLACED` and the netlist instance is placed. The file wins and the instance is unplaced. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0131,
+        summary: "netlist has two nets with the same name",
+        explanation: "In annotate mode, with `NETS` in the file, the top module of the netlist has two live nets with the same name and bit, so the nets cannot be matched by name. The message names the net. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0132,
+        summary: "DEF name keeps a divider other than `/`",
+        explanation: "The file declares a `DIVIDERCHAR` other than `/`, and a component, pin or net name contains it. When the file builds the design, names are stored as written, so the stored name has the divider of the file, while the DEF writer always declares `/`. A file written from this design would read those names as flat names, or would split them at a different character. One note per construct, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0133,
+        summary: "DEF group patterns need too much matching",
+        explanation: "Matching the wildcard members (`*` or `%`) of the `GROUPS` section against the component names took more than 2^32 glob steps. A step is one pass of the matching loop, a backtrack included. The load stops at the member that ran out. Severity: error. Name the components, or use fewer or simpler patterns.",
+    },
+    CodeInfo {
+        code: DEF0201,
+        summary: "design is not flat, cannot write DEF",
+        explanation: "The DEF writer writes one flat top module whose instances are all library cells. The design has another live module or an instance of a module. The message names it. Severity: error. Flatten the design first.",
+    },
+    CodeInfo {
+        code: DEF0202,
+        summary: "design has no die area, cannot write DEF",
+        explanation: "The DEF writer needs a die area for `DIEAREA`, and the design has none. Severity: error. Set the die area first.",
+    },
+    CodeInfo {
+        code: DEF0203,
+        summary: "name cannot be written to DEF",
+        explanation: "A name that the writer must write is empty or has a character other than a printable ASCII character (white space, a control character and non-ASCII text are not), or contains `;`. No escape makes these safe in DEF. The message names the kind of object and the name. Severity: error. Rename the object.",
+    },
+    CodeInfo {
+        code: DEF0204,
+        summary: "DEF version cannot be written",
+        explanation: "The writer writes DEF 5.8 and 6.0. It does not write 5.7 and older versions. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0205,
+        summary: "pin or port on a constant net needs a tie cell",
+        explanation: "A live instance pin or a top port is connected to a net that is tied to a logic constant. DEF has no logic constants, and the writer does not make tie cells, so the connection cannot be written. The message names the net. Severity: error. Insert a tie cell for the constant first. A constant net without connections is not an error, see DEF0211.",
+    },
+    CodeInfo {
+        code: DEF0206,
+        summary: "database content that DEF cannot express",
+        explanation: "The design holds something that DEF cannot say exactly: a region with no placement rule, a placed I/O pin without a layer shape, a row of several sites whose step is not along the row, a port without a net, a negative bus bit, a region without a rectangle or a pin shape that does not fit 32 bits. The writer stops instead of changing it. The message names the object. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0207,
+        summary: "design lacks a part DEF needs",
+        explanation: "The design has no top module, or no library set (an empty library set has zero database units per micron), so there is nothing to write or no unit to write it in. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0208,
+        summary: "two objects share a name",
+        explanation: "Two objects of one kind (rows, components, ports, nets, regions or groups) have the same name, so the DEF reader would reject the text. The message names the kind and the name. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0209,
+        summary: "content this writer does not write",
+        explanation: "The design has route segments, or a port with more than one I/O pin. The DEF writer writes neither. The message says which. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0210,
+        summary: "database tables disagree",
+        explanation: "The design is inconsistent: a layer or a site that the library set lacks, an instance in a group that is not live, a group that names a region that is not live, a row or track row with a count of 0, a port on a net that is not live, a routing blockage without a layer, a placement blockage with a layer, a blockage that is not partial and has a density, or a partial density outside 0 to 100. The message names the object. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0211,
+        summary: "constant net without connections not written",
+        explanation: "A net tied to a logic constant has no live pin and no port, so nothing connects to it and the writer leaves it out. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0212,
+        summary: "bus declarations not written",
+        explanation: "The design declares bus ranges. DEF has no bus declaration, so the writer writes the bits only, as `name[bit]`. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0213,
+        summary: "location of an unplaced instance not written",
+        explanation: "An unplaced instance has a location or orientation other than (0, 0) and N. DEF says `UNPLACED` and nothing else, so the writer drops them. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0214,
+        summary: "location of an unplaced I/O pin not written",
+        explanation: "An unplaced I/O pin has a location or orientation other than (0, 0) and N. DEF gives a pin location only with a status, so the writer drops them. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0215,
+        summary: "DEF 6.0 pin keeps the absolute shape only",
+        explanation: "In DEF 6.0 a placed pin is given by its absolute shape, with no point and no orientation. The pin has an orientation other than N or a shape that does not start at (0, 0), so the reader will split it differently: the absolute shape is kept, the point, the orientation and the relative shape are not. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0216,
+        summary: "shape of an unplaced I/O pin not written in DEF 6.0",
+        explanation: "In DEF 6.0 the shape of a pin is absolute, and an unplaced pin has no location, so the writer leaves its layer shape out. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0217,
+        summary: "step of a one-site row replaced",
+        explanation: "A row of one site has a stored step other than the site width. The writer writes the site width, which is what the reader gives such a row. One note, with a count. Severity: note.",
     },
     CodeInfo {
         code: IO0001,
@@ -1109,363 +1467,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A pin or port is connected to a net that is dead or belongs to \
                       another module, so the writer cannot name it. Severity: error. \
                       Connect the pin to a net of its module.",
-    },
-    CodeInfo {
-        code: DEF0001,
-        summary: "DEF syntax error",
-        explanation: "The DEF text breaks the syntax: an unclosed string, a statement without \
-                      its `;`, a section without its `END`, or a token where a statement or \
-                      item must start. The location is the byte range of the problem. \
-                      Severity: error.",
-    },
-    CodeInfo {
-        code: DEF0002,
-        summary: "DEF construct not supported",
-        explanation: "The DEF file uses a construct of the published references that the \
-                      reader cannot represent without losing connectivity or placement, such \
-                      as a polygon die area, a pin with several ports or a blockage that \
-                      moves with a component. The message names the construct and its \
-                      context. Severity: error. Rewrite the construct in a supported form.",
-    },
-    CodeInfo {
-        code: DEF0003,
-        summary: "DEF construct ignored",
-        explanation: "The DEF file uses a construct of the published references that the \
-                      reader skips because the design database does not store it, such as \
-                      routes. The note says what is lost. One note per construct and \
-                      context, with a count. Severity: note. The reader coverage page lists \
-                      every construct.",
-    },
-    CodeInfo {
-        code: DEF0004,
-        summary: "unknown DEF construct",
-        explanation: "The DEF file uses a keyword that is in none of the supported DEF \
-                      versions (5.7, 5.8 and 6.0). The reader skips it. One warning per \
-                      construct and context, with a count. Severity: warning. Check the \
-                      spelling.",
-    },
-    CodeInfo {
-        code: DEF0005,
-        summary: "DEF value of the wrong type, arity or range",
-        explanation: "A DEF statement has a value that is not of the required type, such as a \
-                      coordinate that is not an integer or does not fit 32 bits, or has too \
-                      few or too many values. The message names the statement. Severity: \
-                      error.",
-    },
-    CodeInfo {
-        code: DEF0006,
-        summary: "DEF units cannot be converted exactly",
-        explanation: "The DEF database units per micron are not a divisor of the library \
-                      database units per micron, so a DEF coordinate would not convert to a \
-                      whole number of library units. Severity: error. Export the DEF with \
-                      units that divide the library units.",
-    },
-    CodeInfo {
-        code: DEF0007,
-        summary: "DEF section count differs from its items",
-        explanation: "A section such as `COMPONENTS 12 ;` declares a count that differs from \
-                      the number of items in the section. The reader uses the items it read \
-                      and never allocates from the declared count. Severity: warning.",
-    },
-    CodeInfo {
-        code: DEF0008,
-        summary: "DEF construct not defined for the declared version",
-        explanation: "The DEF file declares a `VERSION` and uses a construct that this \
-                      version does not define: one that a later version adds, or one that \
-                      6.0 removes. The reader reads or skips the construct as usual. One \
-                      warning per construct and context, with a count. Severity: warning.",
-    },
-    CodeInfo {
-        code: DEF0009,
-        summary: "DEF file without VERSION",
-        explanation: "The DEF file has no `VERSION` statement. The published reference gives \
-                      no default version, so the reader makes no version checks. Severity: \
-                      warning. Add `VERSION 5.8 ;` or the version the writer used.",
-    },
-    CodeInfo {
-        code: DEF0010,
-        summary: "DEF file without UNITS",
-        explanation: "The DEF file has no `UNITS DISTANCE MICRONS` statement. The published \
-                      reference gives no default, so the reader cannot scale coordinates. \
-                      Severity: error. Add the statement.",
-    },
-    CodeInfo {
-        code: DEF0011,
-        summary: "DEF version not checked",
-        explanation: "The `VERSION` statement names a version other than 5.7, 5.8 and 6.0. \
-                      The reader reads the file and makes no version checks. Severity: \
-                      warning.",
-    },
-    CodeInfo {
-        code: DEF0012,
-        summary: "DEF statement given twice",
-        explanation: "A statement, a section or an option that may appear once, such as \
-                      `UNITS`, `DIEAREA`, `COMPONENTS` or a pin's `NET`, appears a second \
-                      time. The message names it. Severity: error.",
-    },
-    CodeInfo {
-        code: DEF0013,
-        summary: "DEF published default used",
-        explanation: "The DEF file leaves out a statement or option that has a published \
-                      default, such as `DIVIDERCHAR`, `BUSBITCHARS`, the `DO` of a `ROW` or \
-                      the `TYPE` of a region, and the reader uses the default. The note \
-                      names the default and the page that gives it. One note per construct, \
-                      with a count. Severity: note.",
-    },
-    CodeInfo {
-        code: DEF0014,
-        summary: "unplaced DEF 6.0 pin keeps only the size of its shape",
-        explanation: "In DEF 6.0 the shape of a pin is absolute. A pin with no placement status has no location, so the reader stores the shape moved to the origin and keeps only its size. One note, with a count. Severity: note.",
-    },
-    CodeInfo {
-        code: DEF0101,
-        summary: "DEF component master not in the library set",
-        explanation: "A `COMPONENTS` entry names a master that is not a cell of the design's library set, so the instance cannot be made. The message names the component and the master. Severity: error. Load the library that has the cell.",
-    },
-    CodeInfo {
-        code: DEF0102,
-        summary: "DEF component not in the netlist",
-        explanation: "The DEF file is loaded into a design with a netlist and a `COMPONENTS` entry names no instance of the top module. A component of a physical-only master (a spacer, well tap, antenna or end cap cell, or a master without signal pins) is added instead, see DEF0122. The message names the component. Severity: error.",
-    },
-    CodeInfo {
-        code: DEF0103,
-        summary: "DEF component master differs from the netlist",
-        explanation: "A `COMPONENTS` entry names a master other than the master of the netlist instance of the same name. The message names both. Severity: error.",
-    },
-    CodeInfo {
-        code: DEF0104,
-        summary: "DEF net differs from the netlist",
-        explanation: "In annotate mode (the design has a netlist) a net of the DEF file has a different set of connections than the net of the same name in the netlist, the netlist has no such net, or the file has `NETS` and lacks a net of the netlist that has connections. The payload has the net, a `kind` (`differs`, `netlist_lacks` or `file_lacks`) and the connections only in the file and only in the netlist. One diagnostic per net. `USE POWER` and `USE GROUND` are not compared with the constants of the netlist. Netlist constant nets and nets without connections are not required in `NETS`. Severity: error.",
-    },
-    CodeInfo {
-        code: DEF0105,
-        summary: "DEF pin not on the master",
-        explanation: "A net connection `( comp pin )` names a pin that the master of the component does not have. The message names the component, the master and the pin. Severity: error.",
-    },
-    CodeInfo {
-        code: DEF0106,
-        summary: "DEF without DIEAREA",
-        explanation: "The DEF file is loaded into a design without a floorplan and has no `DIEAREA` statement. Severity: error. Add the statement.",
-    },
-    CodeInfo {
-        code: DEF0107,
-        summary: "DEF without ROW",
-        explanation: "The DEF file is loaded into a design without a floorplan and has no `ROW` statement. Severity: error. Add the rows.",
-    },
-    CodeInfo {
-        code: DEF0108,
-        summary: "DEF row site not in the library set",
-        explanation: "A `ROW` names a site that the library set does not have. Severity: error. Load the technology that defines the site.",
-    },
-    CodeInfo {
-        code: DEF0109,
-        summary: "DEF layer not in the library set",
-        explanation: "A `TRACKS`, `PINS` or `BLOCKAGES` entry names a layer that the library set does not have. Severity: error. Load the technology that defines the layer.",
-    },
-    CodeInfo {
-        code: DEF0110,
-        summary: "DEF pin without DIRECTION",
-        explanation: "The DEF file builds the netlist and a `PINS` entry has no `+ DIRECTION`, so the port has no direction. Severity: error.",
-    },
-    CodeInfo {
-        code: DEF0111,
-        summary: "DEF leaves instances unplaced",
-        explanation: "The caller requires every instance to be placed and some are not: they are `UNPLACED` in `COMPONENTS` or missing from it. The message gives the count and the first name. Severity: error.",
-    },
-    CodeInfo {
-        code: DEF0112,
-        summary: "Top port without a DEF pin",
-        explanation: "A port of the top module has no `PINS` entry, so its I/O pin stays unplaced and has no shape. One note, with a count. Severity: note.",
-    },
-    CodeInfo {
-        code: DEF0113,
-        summary: "design without a library set",
-        explanation: "A DEF file needs the library set of the design to check masters, sites and layers and to convert units. Severity: error. Load the libraries first.",
-    },
-    CodeInfo {
-        code: DEF0114,
-        summary: "DEF name used twice",
-        explanation: "A name appears twice in one section, such as two components, nets, pins, regions, groups or rows of the same name. Severity: error.",
-    },
-    CodeInfo {
-        code: DEF0115,
-        summary: "DEF design name differs from the top module",
-        explanation: "The `DESIGN` name of the file differs from the name of the top module of the design that the file annotates. Severity: error.",
-    },
-    CodeInfo {
-        code: DEF0116,
-        summary: "netlist is not flat",
-        explanation: "The DEF file is loaded into a design with a netlist and the top module has an instance of a module. The loader annotates flat netlists only. The message names the first such instance. Severity: error.",
-    },
-    CodeInfo {
-        code: DEF0117,
-        summary: "netlist instance not in DEF",
-        explanation: "In annotate mode an instance of the top module has no entry in `COMPONENTS` and keeps its placement status. One note, with a count. Severity: note.",
-    },
-    CodeInfo {
-        code: DEF0118,
-        summary: "DEF pin is not a top port",
-        explanation: "In annotate mode a `PINS` entry names no port of the top module and is not a special or supply pin. A special or supply entry that names a top port is loaded as that port. Severity: error.",
-    },
-    CodeInfo {
-        code: DEF0119,
-        summary: "DEF group pattern matches nothing",
-        explanation: "A group member that is a pattern with `*` or `%` matches no component of the file. `*` matches any run of characters, `%` matches one character, and `?` is a plain character. The group stays, empty or with its other members (LEF/DEF 5.8 p560). Severity: warning.",
-    },
-    CodeInfo {
-        code: DEF0120,
-        summary: "DEF COVER read as fixed",
-        explanation: "A `COVER` status of a component or pin is stored as fixed, because the database has no separate cover status. One note, with a count. Severity: note.",
-    },
-    CodeInfo {
-        code: DEF0121,
-        summary: "design already has a floorplan",
-        explanation: "The DEF file would set the die area, rows and I/O pins of a design that has a die area, a live row or a live I/O pin already. Severity: error. Load the DEF into a design without a floorplan.",
-    },
-    CodeInfo {
-        code: DEF0122,
-        summary: "physical-only component added",
-        explanation: "A component that the netlist lacks has a master of class spacer, well tap, antenna or end cap, or a master without signal pins. It is added as an instance with unconnected pins, so that its placement is kept. One note per kind, with a count. Severity: note.",
-    },
-    CodeInfo {
-        code: DEF0123,
-        summary: "DEF item skipped, the netlist has no such item",
-        explanation: "In annotate mode the netlist has no port or net for a `PINS` entry with `+ SPECIAL`, `USE POWER` or `USE GROUND`, for a net that `SPECIALNETS` also declares, for a net with `USE POWER` or `USE GROUND` or only supply pins, or for a net that only ties pins to a netlist constant. The item is skipped. One note per section and reason, with a count. Severity: note.",
-    },
-    CodeInfo {
-        code: DEF0124,
-        summary: "DEF power or ground net loaded as a plain net",
-        explanation: "A net with `USE POWER` or `USE GROUND` is loaded as a plain net. It is not a logic constant. One note, with a count. Severity: note.",
-    },
-    CodeInfo {
-        code: DEF0125,
-        summary: "DEF names an undeclared object",
-        explanation: "A net connection names a component that `COMPONENTS` does not declare, a `PIN` that `PINS` does not declare, a group names a region that `REGIONS` does not declare, or a group lists a component name that `COMPONENTS` does not declare. Severity: error.",
-    },
-    CodeInfo {
-        code: DEF0126,
-        summary: "DEF assignments conflict",
-        explanation: "A pin is connected to two different nets, a `PIN` connection disagrees with the net of its `PINS` entry, or a component is a member of two groups. Severity: error.",
-    },
-    CodeInfo {
-        code: DEF0127,
-        summary: "DEF construct stored in the nearest database form",
-        explanation: "A DEF construct is supported, and the database has a form that is close but not equal, such as a `FEEDTHRU` pin direction stored as `INOUT`, or a 6.0 `SOFT` density of a later phase that is dropped. The note says what changed. One note per construct, with a count. Severity: note.",
-    },
-    CodeInfo {
-        code: DEF0128,
-        summary: "DEF pin disagrees with the netlist port",
-        explanation: "In annotate mode a `PINS` entry that names a top port has a `DIRECTION` other than the direction of the port, or, when the file has no `NETS`, a `NET` other than the net of the port. Severity: error.",
-    },
-    CodeInfo {
-        code: DEF0129,
-        summary: "netlist net without connections not in DEF",
-        explanation: "In annotate mode the file has `NETS` and lacks a net of the netlist that has no pin and no port. One note, with a count. Severity: note.",
-    },
-    CodeInfo {
-        code: DEF0130,
-        summary: "DEF unplaces a placed instance",
-        explanation: "In annotate mode a component has no placement status or `UNPLACED` and the netlist instance is placed. The file wins and the instance is unplaced. One note, with a count. Severity: note.",
-    },
-    CodeInfo {
-        code: DEF0131,
-        summary: "netlist has two nets with the same name",
-        explanation: "In annotate mode, with `NETS` in the file, the top module of the netlist has two live nets with the same name and bit, so the nets cannot be matched by name. The message names the net. Severity: error.",
-    },
-    CodeInfo {
-        code: DEF0132,
-        summary: "DEF name keeps a divider other than `/`",
-        explanation: "The file declares a `DIVIDERCHAR` other than `/`, and a component, pin or net name contains it. When the file builds the design, names are stored as written, so the stored name has the divider of the file, while the DEF writer always declares `/`. A file written from this design would read those names as flat names, or would split them at a different character. One note per construct, with a count. Severity: note.",
-    },
-    CodeInfo {
-        code: DEF0133,
-        summary: "DEF group patterns need too much matching",
-        explanation: "Matching the wildcard members (`*` or `%`) of the `GROUPS` section against the component names took more than 2^32 glob steps. A step is one pass of the matching loop, a backtrack included. The load stops at the member that ran out. Severity: error. Name the components, or use fewer or simpler patterns.",
-    },
-    CodeInfo {
-        code: DEF0201,
-        summary: "design is not flat, cannot write DEF",
-        explanation: "The DEF writer writes one flat top module whose instances are all library cells. The design has another live module or an instance of a module. The message names it. Severity: error. Flatten the design first.",
-    },
-    CodeInfo {
-        code: DEF0202,
-        summary: "design has no die area, cannot write DEF",
-        explanation: "The DEF writer needs a die area for `DIEAREA`, and the design has none. Severity: error. Set the die area first.",
-    },
-    CodeInfo {
-        code: DEF0203,
-        summary: "name cannot be written to DEF",
-        explanation: "A name that the writer must write is empty or has a character other than a printable ASCII character (white space, a control character and non-ASCII text are not), or contains `;`. No escape makes these safe in DEF. The message names the kind of object and the name. Severity: error. Rename the object.",
-    },
-    CodeInfo {
-        code: DEF0204,
-        summary: "DEF version cannot be written",
-        explanation: "The writer writes DEF 5.8 and 6.0. It does not write 5.7 and older versions. Severity: error.",
-    },
-    CodeInfo {
-        code: DEF0205,
-        summary: "pin or port on a constant net needs a tie cell",
-        explanation: "A live instance pin or a top port is connected to a net that is tied to a logic constant. DEF has no logic constants, and the writer does not make tie cells, so the connection cannot be written. The message names the net. Severity: error. Insert a tie cell for the constant first. A constant net without connections is not an error, see DEF0211.",
-    },
-    CodeInfo {
-        code: DEF0206,
-        summary: "database content that DEF cannot express",
-        explanation: "The design holds something that DEF cannot say exactly: a region with no placement rule, a placed I/O pin without a layer shape, a row of several sites whose step is not along the row, a port without a net, a negative bus bit, a region without a rectangle or a pin shape that does not fit 32 bits. The writer stops instead of changing it. The message names the object. Severity: error.",
-    },
-    CodeInfo {
-        code: DEF0207,
-        summary: "design lacks a part DEF needs",
-        explanation: "The design has no top module, or no library set (an empty library set has zero database units per micron), so there is nothing to write or no unit to write it in. Severity: error.",
-    },
-    CodeInfo {
-        code: DEF0208,
-        summary: "two objects share a name",
-        explanation: "Two objects of one kind (rows, components, ports, nets, regions or groups) have the same name, so the DEF reader would reject the text. The message names the kind and the name. Severity: error.",
-    },
-    CodeInfo {
-        code: DEF0209,
-        summary: "content this writer does not write",
-        explanation: "The design has route segments, or a port with more than one I/O pin. The DEF writer writes neither. The message says which. Severity: error.",
-    },
-    CodeInfo {
-        code: DEF0210,
-        summary: "database tables disagree",
-        explanation: "The design is inconsistent: a layer or a site that the library set lacks, an instance in a group that is not live, a group that names a region that is not live, a row or track row with a count of 0, a port on a net that is not live, a routing blockage without a layer, a placement blockage with a layer, a blockage that is not partial and has a density, or a partial density outside 0 to 100. The message names the object. Severity: error.",
-    },
-    CodeInfo {
-        code: DEF0211,
-        summary: "constant net without connections not written",
-        explanation: "A net tied to a logic constant has no live pin and no port, so nothing connects to it and the writer leaves it out. One note, with a count. Severity: note.",
-    },
-    CodeInfo {
-        code: DEF0212,
-        summary: "bus declarations not written",
-        explanation: "The design declares bus ranges. DEF has no bus declaration, so the writer writes the bits only, as `name[bit]`. One note, with a count. Severity: note.",
-    },
-    CodeInfo {
-        code: DEF0213,
-        summary: "location of an unplaced instance not written",
-        explanation: "An unplaced instance has a location or orientation other than (0, 0) and N. DEF says `UNPLACED` and nothing else, so the writer drops them. One note, with a count. Severity: note.",
-    },
-    CodeInfo {
-        code: DEF0214,
-        summary: "location of an unplaced I/O pin not written",
-        explanation: "An unplaced I/O pin has a location or orientation other than (0, 0) and N. DEF gives a pin location only with a status, so the writer drops them. One note, with a count. Severity: note.",
-    },
-    CodeInfo {
-        code: DEF0215,
-        summary: "DEF 6.0 pin keeps the absolute shape only",
-        explanation: "In DEF 6.0 a placed pin is given by its absolute shape, with no point and no orientation. The pin has an orientation other than N or a shape that does not start at (0, 0), so the reader will split it differently: the absolute shape is kept, the point, the orientation and the relative shape are not. One note, with a count. Severity: note.",
-    },
-    CodeInfo {
-        code: DEF0216,
-        summary: "shape of an unplaced I/O pin not written in DEF 6.0",
-        explanation: "In DEF 6.0 the shape of a pin is absolute, and an unplaced pin has no location, so the writer leaves its layer shape out. One note, with a count. Severity: note.",
-    },
-    CodeInfo {
-        code: DEF0217,
-        summary: "step of a one-site row replaced",
-        explanation: "A row of one site has a stored step other than the site width. The writer writes the site width, which is what the reader gives such a row. One note, with a count. Severity: note.",
     },
 ];
 
