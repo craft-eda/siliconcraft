@@ -1,7 +1,8 @@
 //! The diagnostic codes of this crate.
 //!
 //! `WRD00xx` are builder codes and `WRD01xx` are verifier codes (`WRD0115` is also the
-//! constant overflow of the builder). The text form adds `WRD02xx` next to these.
+//! constant overflow of the builder). The text form adds `WRD02xx` next to these (`WRD0115` is also the constant overflow of the
+//! text reader).
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -45,6 +46,16 @@ pub const WRD0115: Code = Code::new("WRD0115");
 pub const WRD0116: Code = Code::new("WRD0116");
 /// A string reference is out of range.
 pub const WRD0117: Code = Code::new("WRD0117");
+/// A syntax error in the text form.
+pub const WRD0201: Code = Code::new("WRD0201");
+/// A name in the text form is not defined.
+pub const WRD0202: Code = Code::new("WRD0202");
+/// A name in the text form is defined twice.
+pub const WRD0203: Code = Code::new("WRD0203");
+/// The header of the text form is missing or not supported.
+pub const WRD0204: Code = Code::new("WRD0204");
+/// A limit of the text reader is exceeded.
+pub const WRD0205: Code = Code::new("WRD0205");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -173,6 +184,42 @@ pub const CODES: &[CodeInfo] = &[
                       the string table. The message names the object and the ID. Severity: \
                       error.",
     },
+    CodeInfo {
+        code: WRD0201,
+        summary: "syntax error in the text form",
+        explanation: "The text does not follow the grammar of the Word IR text form: a stray \
+                      character, a missing token, a bad string escape, a bad number, or a line \
+                      whose result names and types do not match its op. The span marks the \
+                      token. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0202,
+        summary: "name not defined in the text form",
+        explanation: "A `%name` that no line of the module defines, a callee that no module \
+                      has, or a `#k` region that no `dp_region` line declares. The span marks \
+                      the name. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0203,
+        summary: "name defined twice in the text form",
+        explanation: "Two lines of one module define the same `%name`, or two `dp_region` \
+                      lines declare the same `#k`. The span marks the second definition. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0204,
+        summary: "header missing or not supported",
+        explanation: "The text does not start with `sc.word 1`, or it names a version other \
+                      than 1. The span marks the token. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0205,
+        summary: "text reader limit exceeded",
+        explanation: "The text is longer than `MAX_TEXT_BYTES`, or a constant is wider than \
+                      `MAX_WIDTH` bits, or the constants of the text hold together more than \
+                      `MAX_CONST_WORDS` 32-bit words. The reader stops before it allocates. \
+                      The message names the limit. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -193,6 +240,6 @@ mod tests {
                 c.code.as_str()
             );
         }
-        assert_eq!(seen.len(), 20);
+        assert_eq!(seen.len(), 25);
     }
 }

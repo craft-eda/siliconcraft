@@ -68,11 +68,30 @@ The `reg` flags are bit 0 enable, bit 1 reset, bit 2 asynchronous reset. Bit 2 w
 
 **Region tags.** Each op has a datapath region tag (`ops.dp_region`). No method changes a tag except `clear_dp_region` and `merge_dp_region`, which are what `Extension::retag` calls for a working value. A golden value keeps its tags. A tag is checked against the row count of the core region table on load (`DB0106`); a dissolved region is allowed.
 
+**Text form.** `sc_word::print(ir, design)` writes a Word IR as canonical text and `sc_word::parse(text, file, txn)` reads it back. It is a format for tests and debugging, not a published format, so it has no construct inventory. The grammar is line based:
+
+```text
+sc.word 1
+dp_region #0 "mac_0"
+module "top" {
+  %0 = input "clk" : i1
+  %1 = input "x" : i8
+  %2 = const 0x2a : i8
+  %3 = inst "sub" "u0" (%1, %2) : i8
+  %4 = reg %0, %3 en %5 rst async %6, %2 : i8 loc "top.sv" 120..131
+  output "q" %4
+}
+```
+
+A line is `[%v, ... =] <op> <operands> [: <types>] [#<region>] [loc "<file>" <start>..<end>]`. Every result has a type, listed in order for an `inst`; an `inst` with no outputs has no `=` and no type. Op names are the dotted names without `word.`. Forms: `icmp <pred> %a, %b`, `slice %a, <low>`, `replicate %a, <count>`, `reg %clk, %d [en %e] [rst sync|async %r, %v]`, `inst "<callee>" "<name>" (<args>)`. Strings use `\"`, `\\`, `\n` and `\xHH` (control bytes) as escapes and other UTF-8 as it is. Constants are lower-case hex without leading zeros (`0x0` for zero) and must fit their type.
+
+The printer lists live modules and live ops in ID order, numbers values `%k` densely per module in print order, and numbers the regions of live ops `#k` densely in region ID order, so the text of two equal values is the same. The parser takes any `%[A-Za-z0-9_.]+` and `#[0-9]+` names, resolves forward references to values and modules in two passes, creates the declared regions in the transaction once the text has resolved, and runs the verifier with the structural prover; it returns the verifier errors. Codes: `WRD0201` syntax, `WRD0202` unknown name, `WRD0203` name defined twice, `WRD0204` missing or unsupported header, `WRD0205` limit exceeded, and `WRD0115` for a constant that does not fit its type; each carries a span. The reader never panics on any input. It has no nesting, so it needs no depth limit. Its limits are `MAX_TEXT_BYTES` (2^26 bytes of text) and `MAX_CONST_WORDS` (2^22 words for all constants together, because a constant has the words of its width); a constant wider than `MAX_WIDTH` is also `WRD0205`. A constant is only built after these checks, so memory use follows the text, not a width in it.
+
 ## Evidence
 
 - Spec section 3 of the M2 synthesis design.
 - CIRCT `Combinational.td`, `SeqOps.td` and the Comb dialect rationale at commit `59b984a55383732e1b15eb5924c66b306574b21c`: op semantics, signedness on the ops, `onehot` selects and clock gates.
-- Tests in `crates/sc-word/src`: `op_codes_are_pinned`, `add_op_checks_local_rules`, `reg_checks`, `async_reset_value_not_const_is_wrd0109`, `reset_flag_bits_not_valid_is_wrd0109`, `results_follow_op_order`, `kill_used_op_is_wrd0001`, `replace_uses_counts`, `dp_region_tags_change_only_by_clear_or_merge` (256 cases), `word_checkpoint_round_trip` (second write byte-identical), `word_edit_shares_unchanged_chunks` (70 000 ops, one operand changed: the chunks before it are shared), `word_load_rejects_bad_codes`, `word_load_rejects_dp_region_out_of_range`, `retag_changes_working_not_golden`, `word_sections_match_def`; for the verifier `verify_accepts_builder_output` (128 cases), `comb_cycle_is_wrd0104`, `inst_summary_cycle_is_wrd0104`, `inst_summary_is_per_port`, `clock_gate_enable_cuts_cycle`, `two_drivers_is_wrd0113`, `recursive_hierarchy_is_wrd0114`, `golden_verifies_after_dissolve`, `onehot_const_zero_warns`, `diagnostics_are_sorted`, `knob_default_matches_spec`.
+- Tests in `crates/sc-word/src`: `op_codes_are_pinned`, `add_op_checks_local_rules`, `reg_checks`, `async_reset_value_not_const_is_wrd0109`, `reset_flag_bits_not_valid_is_wrd0109`, `results_follow_op_order`, `kill_used_op_is_wrd0001`, `replace_uses_counts`, `dp_region_tags_change_only_by_clear_or_merge` (256 cases), `word_checkpoint_round_trip` (second write byte-identical), `word_edit_shares_unchanged_chunks` (70 000 ops, one operand changed: the chunks before it are shared), `word_load_rejects_bad_codes`, `word_load_rejects_dp_region_out_of_range`, `retag_changes_working_not_golden`, `word_sections_match_def`; for the verifier `verify_accepts_builder_output` (128 cases), `comb_cycle_is_wrd0104`, `inst_summary_cycle_is_wrd0104`, `inst_summary_is_per_port`, `clock_gate_enable_cuts_cycle`, `two_drivers_is_wrd0113`, `recursive_hierarchy_is_wrd0114`, `golden_verifies_after_dissolve`, `onehot_const_zero_warns`, `diagnostics_are_sorted`, `knob_default_matches_spec`; for the text form `canonical_examples_round_trip`, `every_op_kind_has_an_example`, `generated_ir_round_trips` (128 cases), `forward_reference_through_reg`, `escaped_names_round_trip`, `wide_constant_round_trips`, `zero_output_inst_round_trips`, `multi_output_inst_round_trips`, `empty_module_round_trips`, `parse_errors_have_spans`, `parse_runs_verifier`, `limits_are_wrd0205`, `random_bytes_never_panic` and `mutated_examples_never_panic` (512 cases each).
 
 ## Revisit when
 

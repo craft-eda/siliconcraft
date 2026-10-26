@@ -965,4 +965,4 @@ fn check_inst(ctx: &Ctx<'_>, sink: &mut Sink, o: u32, args: &[u32], widths: &[Op
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

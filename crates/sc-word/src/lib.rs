@@ -8,10 +8,14 @@
 pub mod bits;
 pub mod codes;
 pub mod ext;
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub mod fuzz;
 pub mod ids;
 pub mod ir;
 pub mod knobs;
 pub mod op;
+pub mod text;
 pub mod verify;
 
 pub use bits::Bits;
@@ -21,6 +25,7 @@ pub use ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
 pub use ir::{Role, WordIr};
 pub use knobs::WordKnobs;
 pub use op::{OpKind, OpSpec, Pred, Reset, ResetKind, SrcSpan};
+pub use text::{MAX_CONST_WORDS, MAX_TEXT_BYTES, parse, print};
 pub use verify::{OneHot, OneHotProver, Report, StructuralProver, VerifyOptions, verify};
 
 #[cfg(test)]

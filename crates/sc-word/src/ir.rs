@@ -24,11 +24,11 @@ pub enum Role {
 }
 
 /// Register flag: the register has an enable.
-const REG_ENABLE: u32 = 1;
+pub(crate) const REG_ENABLE: u32 = 1;
 /// Register flag: the register has a reset.
-const REG_RESET: u32 = 2;
+pub(crate) const REG_RESET: u32 = 2;
 /// Register flag: the reset is asynchronous. Needs [`REG_RESET`].
-const REG_ASYNC: u32 = 4;
+pub(crate) const REG_ASYNC: u32 = 4;
 
 /// The Word IR of a design.
 ///
@@ -171,7 +171,7 @@ impl WordIr {
         self.role
     }
 
-    fn intern(&mut self, s: &str) -> u32 {
+    pub(crate) fn intern(&mut self, s: &str) -> u32 {
         if let Some(i) = self.intern.get(s) {
             return *i;
         }

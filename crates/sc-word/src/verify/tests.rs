@@ -1001,7 +1001,7 @@ fn knob_default_matches_spec() {
 
 // ----- builder output always verifies -----
 
-type Step = (u8, usize, usize, usize, u32);
+pub(crate) type Step = (u8, usize, usize, usize, u32);
 
 fn pick(ir: &WordIr, pool: &[ValueId], start: usize, width: u32) -> Option<ValueId> {
     (0..pool.len())
@@ -1014,7 +1014,7 @@ fn pick_any(pool: &[ValueId], i: usize) -> ValueId {
 }
 
 #[allow(clippy::too_many_lines, reason = "one arm per op form")]
-fn build(modules: &[Vec<Step>]) -> WordIr {
+pub(crate) fn build(modules: &[Vec<Step>]) -> WordIr {
     let mut ir = WordIr::new();
     let mut made: Vec<WModuleId> = Vec::new();
     for (mi, steps) in modules.iter().enumerate() {
@@ -1189,7 +1189,7 @@ fn build(modules: &[Vec<Step>]) -> WordIr {
     ir
 }
 
-fn step() -> impl Strategy<Value = Step> {
+pub(crate) fn step() -> impl Strategy<Value = Step> {
     (0u8..40, 0usize..64, 0usize..64, 0usize..64, any::<u32>())
 }
 

@@ -1,0 +1,746 @@
+//! The text reader: tokens to a syntax tree, names to IDs, then the IR.
+
+use std::collections::BTreeMap;
+
+use sc_api::diag::Diagnostic;
+use sc_core::id::DpRegionId;
+use sc_db::Txn;
+
+use super::lex::{Tok, Token, lex};
+use super::{MAX_CONST_WORDS, MAX_TEXT_BYTES, Span, TextError, kind_from_text, pred_from_text};
+use crate::bits::Bits;
+use crate::codes::{WRD0115, WRD0201, WRD0202, WRD0203, WRD0204, WRD0205};
+use crate::ids::{MAX_WIDTH, NONE, ValueId, WModuleId};
+use crate::ir::{REG_ASYNC, REG_ENABLE, REG_RESET, WordIr};
+use crate::knobs::WordKnobs;
+use crate::op::{OpKind, SrcSpan};
+use crate::verify::{VerifyOptions, verify};
+
+// ----- syntax tree -----
+
+struct Name<'a> {
+    name: &'a str,
+    span: Span,
+}
+
+enum Extra {
+    None,
+    Name(String),
+    Hex(Span),
+    Pred(crate::op::Pred),
+    Num(u32),
+    Flags(u32),
+    Inst {
+        callee: String,
+        callee_span: Span,
+        name: String,
+    },
+}
+
+struct Loc {
+    file: String,
+    start: u32,
+    end: u32,
+}
+
+struct Line<'a> {
+    results: Vec<Name<'a>>,
+    kind: OpKind,
+    args: Vec<Name<'a>>,
+    extra: Extra,
+    types: Vec<(u32, Span)>,
+    region: Option<(u32, Span)>,
+    loc: Option<Loc>,
+}
+
+struct ModuleAst<'a> {
+    name: String,
+    lines: Vec<Line<'a>>,
+}
+
+struct RegionAst {
+    key: u32,
+    span: Span,
+    name: String,
+}
+
+struct Ast<'a> {
+    regions: Vec<RegionAst>,
+    modules: Vec<ModuleAst<'a>>,
+}
+
+// ----- syntax -----
+
+struct P<'a> {
+    src: &'a str,
+    toks: &'a [Token],
+    pos: usize,
+}
+
+type R<T> = Result<T, TextError>;
+
+fn fail<T>(span: Span, msg: impl Into<String>) -> R<T> {
+    Err(TextError {
+        code: WRD0201,
+        span,
+        msg: msg.into(),
+    })
+}
+
+impl<'a> P<'a> {
+    fn peek(&self) -> &Token {
+        // The list ends with `Eof` and `next` never moves past it.
+        &self.toks[self.pos.min(self.toks.len() - 1)]
+    }
+
+    fn bump(&mut self) -> Token {
+        let t = self.peek().clone();
+        if t.tok != Tok::Eof {
+            self.pos += 1;
+        }
+        t
+    }
+
+    fn text(&self, span: Span) -> &'a str {
+        &self.src[span.range()]
+    }
+
+    fn expect(&mut self, tok: &Tok, what: &str) -> R<Span> {
+        let t = self.bump();
+        if &t.tok == tok {
+            Ok(t.span)
+        } else {
+            fail(t.span, format!("expected {what}"))
+        }
+    }
+
+    fn string(&mut self, what: &str) -> R<(String, Span)> {
+        let t = self.bump();
+        match t.tok {
+            Tok::Str(s) => Ok((s, t.span)),
+            _ => fail(t.span, format!("expected {what}")),
+        }
+    }
+
+    fn dec(&mut self, what: &str) -> R<(u32, Span)> {
+        let t = self.bump();
+        match t.tok {
+            Tok::Dec(n) => Ok((n, t.span)),
+            _ => fail(t.span, format!("expected {what}")),
+        }
+    }
+
+    fn value(&mut self) -> R<Name<'a>> {
+        let t = self.bump();
+        if t.tok == Tok::Value {
+            Ok(Name {
+                name: &self.text(t.span)[1..],
+                span: t.span,
+            })
+        } else {
+            fail(t.span, "expected a value such as `%0`")
+        }
+    }
+
+    fn is_ident(&self, word: &str) -> bool {
+        let t = self.peek();
+        t.tok == Tok::Ident && self.text(t.span) == word
+    }
+
+    fn skip_newlines(&mut self) {
+        while self.peek().tok == Tok::Newline {
+            self.pos += 1;
+        }
+    }
+
+    fn end_of_line(&mut self) -> R<()> {
+        let t = self.bump();
+        match t.tok {
+            Tok::Newline | Tok::Eof => Ok(()),
+            _ => fail(t.span, "expected the end of the line"),
+        }
+    }
+
+    /// One or more values separated by commas.
+    fn values(&mut self) -> R<Vec<Name<'a>>> {
+        let mut v = vec![self.value()?];
+        while self.peek().tok == Tok::Comma {
+            self.pos += 1;
+            v.push(self.value()?);
+        }
+        Ok(v)
+    }
+
+    /// Exactly `n` values separated by commas.
+    fn values_n(&mut self, n: usize) -> R<Vec<Name<'a>>> {
+        let mut v = vec![self.value()?];
+        while v.len() < n {
+            self.expect(&Tok::Comma, "`,`")?;
+            v.push(self.value()?);
+        }
+        Ok(v)
+    }
+
+    fn header(&mut self) -> R<()> {
+        self.skip_newlines();
+        let t = self.bump();
+        let bad = |span, msg: &str| {
+            Err(TextError {
+                code: WRD0204,
+                span,
+                msg: msg.to_owned(),
+            })
+        };
+        if t.tok != Tok::Ident || self.text(t.span) != "sc.word" {
+            return bad(t.span, "the text must start with `sc.word 1`");
+        }
+        let v = self.bump();
+        match v.tok {
+            Tok::Dec(1) => {}
+            Tok::Dec(n) => {
+                return bad(v.span, &format!("the version {n} is not supported, only 1"));
+            }
+            _ => return bad(v.span, "the version is missing after `sc.word`"),
+        }
+        self.end_of_line()
+    }
+
+    fn ast(&mut self) -> R<Ast<'a>> {
+        self.header()?;
+        let mut ast = Ast {
+            regions: Vec::new(),
+            modules: Vec::new(),
+        };
+        loop {
+            self.skip_newlines();
+            let t = self.peek().clone();
+            if t.tok == Tok::Eof {
+                return Ok(ast);
+            }
+            if self.is_ident("dp_region") {
+                self.pos += 1;
+                let k = self.bump();
+                let Tok::Region(key) = k.tok else {
+                    return fail(k.span, "expected a region such as `#0`");
+                };
+                let (name, _) = self.string("the region name")?;
+                self.end_of_line()?;
+                ast.regions.push(RegionAst {
+                    key,
+                    span: k.span,
+                    name,
+                });
+            } else if self.is_ident("module") {
+                self.pos += 1;
+                ast.modules.push(self.module()?);
+            } else {
+                return fail(t.span, "expected `dp_region` or `module`");
+            }
+        }
+    }
+
+    fn module(&mut self) -> R<ModuleAst<'a>> {
+        let (name, _) = self.string("the module name")?;
+        self.expect(&Tok::LBrace, "`{`")?;
+        self.end_of_line()?;
+        let mut lines = Vec::new();
+        loop {
+            self.skip_newlines();
+            let t = self.peek().clone();
+            match t.tok {
+                Tok::RBrace => {
+                    self.pos += 1;
+                    self.end_of_line()?;
+                    return Ok(ModuleAst { name, lines });
+                }
+                Tok::Eof => return fail(t.span, "the module is not closed by `}`"),
+                _ => lines.push(self.line()?),
+            }
+        }
+    }
+
+    fn line(&mut self) -> R<Line<'a>> {
+        let first = self.peek().span;
+        let mut results = Vec::new();
+        if self.peek().tok == Tok::Value {
+            results.push(self.value()?);
+            while self.peek().tok == Tok::Comma {
+                self.pos += 1;
+                results.push(self.value()?);
+            }
+            self.expect(&Tok::Eq, "`=`")?;
+        }
+        let t = self.bump();
+        let kind = if t.tok == Tok::Ident {
+            kind_from_text(self.text(t.span))
+        } else {
+            None
+        };
+        let Some(kind) = kind else {
+            return fail(t.span, "expected an op name");
+        };
+        let (args, extra) = self.operands(kind)?;
+        let want = match kind {
+            OpKind::Output => Some(0),
+            OpKind::Inst => None,
+            _ => Some(1),
+        };
+        if let Some(n) = want
+            && results.len() != n
+        {
+            let end = self.toks[self.pos - 1].span;
+            return fail(
+                Span {
+                    start: first.start,
+                    end: end.end,
+                },
+                format!(
+                    "this op makes {n} result{}, the line names {}",
+                    if n == 1 { "" } else { "s" },
+                    results.len()
+                ),
+            );
+        }
+        let mut types = Vec::new();
+        if !results.is_empty() {
+            self.expect(&Tok::Colon, "`:` and the result types")?;
+            loop {
+                types.push(self.ty()?);
+                if self.peek().tok != Tok::Comma {
+                    break;
+                }
+                self.pos += 1;
+            }
+            if types.len() != results.len() {
+                let end = self.toks[self.pos - 1].span;
+                return fail(
+                    Span {
+                        start: first.start,
+                        end: end.end,
+                    },
+                    format!(
+                        "the line names {} results and {} types",
+                        results.len(),
+                        types.len()
+                    ),
+                );
+            }
+        }
+        let mut region = None;
+        if let Tok::Region(k) = self.peek().tok {
+            region = Some((k, self.bump().span));
+        }
+        let mut loc = None;
+        if self.is_ident("loc") {
+            self.pos += 1;
+            let (file, _) = self.string("the file name")?;
+            let (start, _) = self.dec("the first byte")?;
+            self.expect(&Tok::DotDot, "`..`")?;
+            let (end, _) = self.dec("the last byte")?;
+            loc = Some(Loc { file, start, end });
+        }
+        self.end_of_line()?;
+        Ok(Line {
+            results,
+            kind,
+            args,
+            extra,
+            types,
+            region,
+            loc,
+        })
+    }
+
+    fn ty(&mut self) -> R<(u32, Span)> {
+        let t = self.bump();
+        if t.tok == Tok::Ident
+            && let Some(d) = self.text(t.span).strip_prefix('i')
+            && !d.is_empty()
+            && d.bytes().all(|b| b.is_ascii_digit())
+            && let Ok(w) = d.parse::<u32>()
+        {
+            return Ok((w, t.span));
+        }
+        fail(t.span, "expected a type such as `i8`")
+    }
+
+    fn operands(&mut self, kind: OpKind) -> R<(Vec<Name<'a>>, Extra)> {
+        Ok(match kind {
+            OpKind::Input => {
+                let (s, _) = self.string("the port name")?;
+                (vec![], Extra::Name(s))
+            }
+            OpKind::Output => {
+                let (s, _) = self.string("the port name")?;
+                (vec![self.value()?], Extra::Name(s))
+            }
+            OpKind::Const => {
+                let t = self.bump();
+                if t.tok != Tok::Hex {
+                    return fail(t.span, "expected a constant such as `0x2a`");
+                }
+                (vec![], Extra::Hex(t.span))
+            }
+            OpKind::DontCare => (vec![], Extra::None),
+            OpKind::Icmp => {
+                let t = self.bump();
+                let pred = if t.tok == Tok::Ident {
+                    pred_from_text(self.text(t.span))
+                } else {
+                    None
+                };
+                let Some(pred) = pred else {
+                    return fail(t.span, "expected a predicate such as `ult`");
+                };
+                (self.values_n(2)?, Extra::Pred(pred))
+            }
+            OpKind::Slice | OpKind::Replicate => {
+                let a = self.value()?;
+                self.expect(&Tok::Comma, "`,`")?;
+                let (n, _) = self.dec("a number")?;
+                (vec![a], Extra::Num(n))
+            }
+            OpKind::Zext | OpKind::Sext => (self.values_n(1)?, Extra::None),
+            OpKind::Mux | OpKind::ClockGate => (self.values_n(3)?, Extra::None),
+            OpKind::Tristate | OpKind::Latch => (self.values_n(2)?, Extra::None),
+            OpKind::Reg => self.reg()?,
+            OpKind::Inst => {
+                let (callee, callee_span) = self.string("the module name")?;
+                let (name, _) = self.string("the instance name")?;
+                self.expect(&Tok::LParen, "`(`")?;
+                let args = if self.peek().tok == Tok::RParen {
+                    vec![]
+                } else {
+                    self.values()?
+                };
+                self.expect(&Tok::RParen, "`)`")?;
+                (
+                    args,
+                    Extra::Inst {
+                        callee,
+                        callee_span,
+                        name,
+                    },
+                )
+            }
+            _ => (self.values()?, Extra::None),
+        })
+    }
+
+    fn reg(&mut self) -> R<(Vec<Name<'a>>, Extra)> {
+        let mut args = self.values_n(2)?;
+        let mut flags = 0;
+        if self.is_ident("en") {
+            self.pos += 1;
+            args.push(self.value()?);
+            flags |= REG_ENABLE;
+        }
+        if self.is_ident("rst") {
+            self.pos += 1;
+            let t = self.bump();
+            let kind = if t.tok == Tok::Ident {
+                self.text(t.span)
+            } else {
+                ""
+            };
+            match kind {
+                "sync" => {}
+                "async" => flags |= REG_ASYNC,
+                _ => return fail(t.span, "expected `sync` or `async`"),
+            }
+            args.extend(self.values_n(2)?);
+            flags |= REG_RESET;
+        }
+        Ok((args, Extra::Flags(flags)))
+    }
+}
+
+// ----- names -----
+
+/// What a line needs from the name pass.
+struct Resolved {
+    args: Vec<ValueId>,
+    region: Option<usize>,
+    callee: Option<WModuleId>,
+    bits: Option<Bits>,
+}
+
+fn err(code: sc_api::diag::Code, span: Span, file: &str, msg: String) -> Diagnostic {
+    Diagnostic::error(code, msg).at(span.loc(file))
+}
+
+/// The little-endian words of the hex digits `hex` (no `0x`).
+fn hex_words(hex: &str) -> Vec<u32> {
+    let b = hex.as_bytes();
+    let mut words = Vec::with_capacity(b.len().div_ceil(8));
+    let mut end = b.len();
+    while end > 0 {
+        let start = end.saturating_sub(8);
+        let w = hex
+            .get(start..end)
+            .and_then(|s| u32::from_str_radix(s, 16).ok())
+            .unwrap_or(0);
+        words.push(w);
+        end = start;
+    }
+    words
+}
+
+/// The constant of a line, or the diagnostic that says why not.
+fn constant(
+    src: &str,
+    file: &str,
+    span: Span,
+    width: (u32, Span),
+    budget: &mut usize,
+) -> Result<Bits, Diagnostic> {
+    let (w, wspan) = width;
+    let need = (w as usize).div_ceil(32);
+    if w > MAX_WIDTH || need > MAX_CONST_WORDS - *budget {
+        return Err(err(
+            WRD0205,
+            wspan,
+            file,
+            format!(
+                "constants may be at most {MAX_WIDTH} bits wide and hold at most \
+                 {MAX_CONST_WORDS} words together"
+            ),
+        ));
+    }
+    *budget += need;
+    let digits = &src[span.range()][2..];
+    Bits::from_words(w, &hex_words(digits)).map_err(|_| {
+        err(
+            WRD0115,
+            span,
+            file,
+            format!("constant 0x{digits} does not fit its width of {w} bits"),
+        )
+    })
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass over modules, lines and names"
+)]
+/// Resolves the names of the tree: values, regions and callees. Returns per module and line
+/// what the build needs, or every diagnostic.
+fn resolve(ast: &Ast<'_>, src: &str, file: &str) -> Result<Vec<Vec<Resolved>>, Vec<Diagnostic>> {
+    let mut diags = Vec::new();
+    let mut regions: BTreeMap<u32, usize> = BTreeMap::new();
+    for (i, r) in ast.regions.iter().enumerate() {
+        if regions.insert(r.key, i).is_some() {
+            diags.push(err(
+                WRD0203,
+                r.span,
+                file,
+                format!("region #{} is declared twice", r.key),
+            ));
+        }
+    }
+    let mut modules: BTreeMap<&str, u32> = BTreeMap::new();
+    for (i, m) in ast.modules.iter().enumerate() {
+        modules
+            .entry(m.name.as_str())
+            .or_insert_with(|| u32::try_from(i).unwrap_or(NONE));
+    }
+    let mut next = 0u32;
+    let mut budget = 0usize;
+    let mut out = Vec::new();
+    for m in &ast.modules {
+        let mut names: BTreeMap<&str, u32> = BTreeMap::new();
+        for l in &m.lines {
+            for (j, r) in l.results.iter().enumerate() {
+                let id = next.saturating_add(u32::try_from(j).unwrap_or(0));
+                if names.insert(r.name, id).is_some() {
+                    diags.push(err(
+                        WRD0203,
+                        r.span,
+                        file,
+                        format!("`%{}` is defined twice in module {:?}", r.name, m.name),
+                    ));
+                }
+            }
+            next = next.saturating_add(u32::try_from(l.results.len()).unwrap_or(0));
+        }
+        let mut lines = Vec::new();
+        for l in &m.lines {
+            let mut args = Vec::new();
+            for a in &l.args {
+                if let Some(v) = names.get(a.name) {
+                    args.push(ValueId::new(*v));
+                } else {
+                    diags.push(err(
+                        WRD0202,
+                        a.span,
+                        file,
+                        format!("`%{}` is not defined in module {:?}", a.name, m.name),
+                    ));
+                }
+            }
+            let mut region = None;
+            if let Some((k, span)) = l.region {
+                match regions.get(&k) {
+                    Some(i) => region = Some(*i),
+                    None => diags.push(err(
+                        WRD0202,
+                        span,
+                        file,
+                        format!("region #{k} is not declared"),
+                    )),
+                }
+            }
+            let mut callee = None;
+            if let Extra::Inst {
+                callee: name,
+                callee_span,
+                ..
+            } = &l.extra
+            {
+                match modules.get(name.as_str()) {
+                    Some(i) => callee = Some(WModuleId::new(*i)),
+                    None => diags.push(err(
+                        WRD0202,
+                        *callee_span,
+                        file,
+                        format!("there is no module {name:?}"),
+                    )),
+                }
+            }
+            let mut bits = None;
+            if let (Extra::Hex(span), Some(w)) = (&l.extra, l.types.first()) {
+                match constant(src, file, *span, *w, &mut budget) {
+                    Ok(b) => bits = Some(b),
+                    Err(d) => diags.push(d),
+                }
+            }
+            lines.push(Resolved {
+                args,
+                region,
+                callee,
+                bits,
+            });
+        }
+        out.push(lines);
+    }
+    if diags.is_empty() {
+        Ok(out)
+    } else {
+        Err(diags)
+    }
+}
+
+// ----- build -----
+
+/// Builds the IR. The tree resolved without errors, so every lookup succeeds.
+fn build(
+    ast: &Ast<'_>,
+    resolved: &[Vec<Resolved>],
+    region_ids: &[DpRegionId],
+) -> Result<WordIr, Diagnostic> {
+    let mut ir = WordIr::new();
+    let mut mods = Vec::new();
+    for m in &ast.modules {
+        mods.push(ir.add_module(&m.name)?);
+    }
+    for ((m, ast_m), lines) in mods.iter().zip(&ast.modules).zip(resolved) {
+        let mut ports = [0u32; 2];
+        for (l, r) in ast_m.lines.iter().zip(lines) {
+            let attr = match &l.extra {
+                Extra::Name(s) => {
+                    let slot = usize::from(l.kind == OpKind::Output);
+                    let index = ports[slot];
+                    ports[slot] += 1;
+                    [ir.intern(s), index]
+                }
+                Extra::Hex(_) => {
+                    let words = r.bits.as_ref().map_or(&[][..], Bits::words);
+                    let start = ir.consts_words.len();
+                    for w in words {
+                        ir.consts_words.push(*w);
+                    }
+                    [start, ir.consts_words.len() - start]
+                }
+                Extra::Pred(p) => [u32::from(p.code()), 0],
+                Extra::Num(n) => [*n, 0],
+                Extra::Flags(f) => [*f, 0],
+                Extra::Inst { name, .. } => {
+                    [r.callee.map_or(NONE, WModuleId::raw), ir.intern(name)]
+                }
+                Extra::None => [0, 0],
+            };
+            let widths: Vec<u32> = l.types.iter().map(|t| t.0).collect();
+            let span = l.loc.as_ref().map(|s| SrcSpan {
+                file: &s.file,
+                start: s.start,
+                end: s.end,
+            });
+            ir.add_op_unchecked(
+                *m,
+                l.kind,
+                &r.args,
+                attr,
+                &widths,
+                r.region.and_then(|i| region_ids.get(i).copied()),
+                span,
+            );
+        }
+    }
+    Ok(ir)
+}
+
+/// Reads a Word IR from its text form.
+///
+/// The regions that the text declares are created in `txn`, after the text has been read
+/// and its names resolved, and before the verifier runs. A failing call can therefore leave
+/// regions in `txn` when only the verifier fails: drop the transaction then. `file` names
+/// the text in the locations of diagnostics.
+///
+/// # Errors
+/// `WRD0201` syntax, `WRD0202` unknown name, `WRD0203` name defined twice, `WRD0204` missing
+/// or unsupported header, `WRD0205` a limit is exceeded, `WRD0115` a constant does not fit
+/// its type: each with a span of the text. Then every error of the verifier.
+pub fn parse(text: &str, file: &str, txn: &mut Txn<'_>) -> Result<WordIr, Vec<Diagnostic>> {
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(vec![err(
+            WRD0205,
+            Span::from_range(0, 0),
+            file,
+            format!(
+                "the text has {} bytes, the limit is {MAX_TEXT_BYTES}",
+                text.len()
+            ),
+        )]);
+    }
+    let one = |e: TextError| vec![e.diag(file)];
+    let toks = lex(text).map_err(one)?;
+    let ast = P {
+        src: text,
+        toks: &toks,
+        pos: 0,
+    }
+    .ast()
+    .map_err(one)?;
+    let resolved = resolve(&ast, text, file)?;
+    let region_ids: Vec<DpRegionId> = ast
+        .regions
+        .iter()
+        .map(|r| txn.add_dp_region(&r.name))
+        .collect();
+    let ir = build(&ast, &resolved, &region_ids).map_err(|d| vec![d])?;
+    let budget = u64::try_from(WordKnobs::default().onehot_conflicts).unwrap_or(0);
+    let report = verify(
+        &ir,
+        &txn.design().dp_regions,
+        &VerifyOptions::structural(budget),
+    );
+    if report.is_ok() {
+        Ok(ir)
+    } else {
+        Err(report
+            .diags
+            .into_iter()
+            .filter(|d| d.severity == sc_api::diag::Severity::Error)
+            .collect())
+    }
+}
