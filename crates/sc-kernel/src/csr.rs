@@ -128,6 +128,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn csr_row_spans_chunks() {
+        // One row longer than several grains, so equal rows span many chunks.
+        let n = u32::try_from(crate::reduce::GRAIN * 5 + 7).unwrap();
+        let pairs: Vec<(u32, u32)> = (0..n).map(|i| (u32::from(i >= n - 3) + 1, i)).collect();
+        let csr = determinism_check(|| csr_from_pairs(4, &pairs).unwrap());
+        assert_eq!(csr.offsets, vec![0, 0, n - 3, n, n]);
+    }
+
+    #[test]
+    fn csr_reports_lowest_bad_row() {
+        let pairs: Vec<(u32, u32)> = (0..50_000_u32)
+            .map(|i| {
+                (
+                    if i == 9_000 || i == 40_000 {
+                        99
+                    } else {
+                        i % 10
+                    },
+                    i,
+                )
+            })
+            .collect();
+        let msg = determinism_check(|| csr_from_pairs(10, &pairs).unwrap_err().message);
+        assert!(msg.starts_with("pair 9000 "), "{msg}");
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::default())]
         #[test]

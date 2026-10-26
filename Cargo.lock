@@ -1141,6 +1141,7 @@ dependencies = [
 name = "sc-kernel"
 version = "0.0.0"
 dependencies = [
+ "divan",
  "proptest",
  "rayon",
  "sc-api",
