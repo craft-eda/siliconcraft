@@ -29,3 +29,11 @@ pub fn bookshelf_tiny() -> PathBuf {
 /// A small placed design of sky130 high-density cells: four rows, 20 components, 7 I/O pins,
 /// 20 nets, tracks on `met1` and `met2`, a blockage, a region and a group.
 pub const SKY130_SMALL_DEF: &str = include_str!("../testdata/def/sky130_small.def");
+
+/// A flat netlist of 20 sky130 high-density cells: a vector input and output and a tie cell.
+/// It is the netlist of [`SKY130_FLAT_DEF`].
+pub const SKY130_FLAT_V: &str = include_str!("../testdata/verilog/sky130_flat.v");
+
+/// The placement of [`SKY130_FLAT_V`]: four rows, 20 components, 10 I/O pins, 26 nets and
+/// tracks on `met1` and `met2`.
+pub const SKY130_FLAT_DEF: &str = include_str!("../testdata/def/sky130_flat.def");
