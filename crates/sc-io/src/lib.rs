@@ -1,5 +1,6 @@
-//! Readers for external formats: shared helpers, the Liberty reader and the LEF reader.
+//! Readers for external formats: shared helpers, the Liberty reader, the LEF reader and the Bookshelf reader.
 
+pub mod bookshelf;
 pub mod codes;
 pub mod coverage;
 #[cfg(any(test, feature = "testing"))]

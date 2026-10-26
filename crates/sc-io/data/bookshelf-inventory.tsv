@@ -1,0 +1,79 @@
+# Bookshelf inventory: the constructs of the Bookshelf grammar of Limbo, one per line, tab separated.
+# name: a keyword, or a line form for a line without a leading keyword (node_line, pin_line, position_line, weight_line, ...). `UCLA <kind>` is the header line of a file. A name that starts with `.` is a file kind in the aux file.
+# context: the file kind in the names of the construct table (sc_io::bookshelf::CONSTRUCTS): aux, nodes, nets, wts, pl, scl, shapes or route.
+# version: the contest whose benchmark files use the construct (ISPD2005, ISPD2006, ISPD2011 or DAC2012), or `extra` for a row the table keeps on purpose. The grammar names only DAC2012, in the comment on its route information; the other versions follow the contests that introduced the construct.
+# reference: `Limbo BookshelfParser.yy <rule>` or `Limbo BookshelfScanner.ll <token>` at commit 6c115bfb1d4dca3a92044d505ee00456aac2bd45 (github.com/limbo018/Limbo, MIT, `nix build .#limbo-src`). The scanner matches every keyword without regard to case.
+# note: a remark about the entry.
+name	context	version	reference	note
+RowBasedPlacement	aux	extra	the design key of the aux line in benchmark files, the grammar takes any string	
+.nodes	aux	ISPD2005	Limbo BookshelfScanner.ll nodes	file kind listed in aux_entry
+.nets	aux	ISPD2005	Limbo BookshelfScanner.ll nets	file kind listed in aux_entry
+.wts	aux	ISPD2005	Limbo BookshelfScanner.ll wts	file kind listed in aux_entry
+.pl	aux	ISPD2005	Limbo BookshelfScanner.ll pl	file kind listed in aux_entry
+.scl	aux	ISPD2005	Limbo BookshelfScanner.ll scl	file kind listed in aux_entry
+.shapes	aux	ISPD2011	Limbo BookshelfScanner.ll shapes	file kind listed in aux_entry
+.route	aux	DAC2012	Limbo BookshelfScanner.ll route	file kind listed in aux_entry
+UCLA nodes	nodes	ISPD2005	Limbo BookshelfParser.yy nodes_header	
+NumNodes	nodes	ISPD2005	Limbo BookshelfScanner.ll NumNodes	rule nodes_number
+NumTerminals	nodes	ISPD2005	Limbo BookshelfScanner.ll NumTerminals	rule nodes_number
+node_line	nodes	ISPD2005	Limbo BookshelfParser.yy nodes_node_entry	
+terminal	nodes	ISPD2005	Limbo BookshelfScanner.ll terminal	
+terminal_NI	nodes	ISPD2011	Limbo BookshelfScanner.ll terminal_NI	
+UCLA nets	nets	ISPD2005	Limbo BookshelfParser.yy nets_header	
+NumNets	nets	ISPD2005	Limbo BookshelfScanner.ll NumNets	rule nets_number
+NumPins	nets	ISPD2005	Limbo BookshelfScanner.ll NumPins	rule nets_number
+NetDegree	nets	ISPD2005	Limbo BookshelfScanner.ll NetDegree	rule nets_name
+NetDegree without name	nets	extra	the grammar needs a net name after the degree, the reader rejects a line without it	
+pin_line	nets	ISPD2005	Limbo BookshelfParser.yy nets_pin_entry	
+pin_size	nets	ISPD2005	Limbo BookshelfParser.yy nets_pin_entry	the second colon group of a pin line
+I	nets	ISPD2005	Limbo BookshelfScanner.ll I	rule nets_pin_direct
+O	nets	ISPD2005	Limbo BookshelfScanner.ll O	rule nets_pin_direct
+B	nets	ISPD2005	Limbo BookshelfScanner.ll B	rule nets_pin_direct
+UCLA wts	wts	ISPD2005	Limbo BookshelfParser.yy wts_header	
+weight_line	wts	ISPD2005	Limbo BookshelfParser.yy wts_entry	
+UCLA pl	pl	ISPD2005	Limbo BookshelfParser.yy pl_header	
+position_line	pl	ISPD2005	Limbo BookshelfParser.yy pl_node_entry	
+N	pl	ISPD2005	Limbo BookshelfScanner.ll N	rule orient
+S	pl	ISPD2005	Limbo BookshelfScanner.ll S	rule orient
+E	pl	ISPD2005	Limbo BookshelfScanner.ll E	rule orient
+W	pl	ISPD2005	Limbo BookshelfScanner.ll W	rule orient
+FN	pl	ISPD2005	Limbo BookshelfScanner.ll FN	rule orient
+FS	pl	ISPD2005	Limbo BookshelfScanner.ll FS	rule orient
+FE	pl	ISPD2005	Limbo BookshelfScanner.ll FE	rule orient
+FW	pl	ISPD2005	Limbo BookshelfScanner.ll FW	rule orient
+/FIXED	pl	ISPD2005	Limbo BookshelfScanner.ll FIXED	rule pl_status
+/FIXED_NI	pl	ISPD2011	Limbo BookshelfScanner.ll FIXED_NI	rule pl_status
+/PLACED	pl	ISPD2005	Limbo BookshelfScanner.ll PLACED	rule pl_status
+/UNPLACED	pl	ISPD2005	Limbo BookshelfScanner.ll UNPLACED	rule pl_status
+UCLA scl	scl	ISPD2005	Limbo BookshelfParser.yy scl_header	
+NumRows	scl	ISPD2005	Limbo BookshelfScanner.ll NumRows	rule scl_numbers
+CoreRow	scl	ISPD2005	Limbo BookshelfScanner.ll CoreRow	rule scl_corerow_start
+Horizontal	scl	ISPD2005	Limbo BookshelfScanner.ll Horizontal	rule scl_corerow_start
+Vertical	scl	ISPD2005	Limbo BookshelfScanner.ll Vertical	rule scl_corerow_start
+Coordinate	scl	ISPD2005	Limbo BookshelfScanner.ll Coordinate	rule scl_corerow_property
+Height	scl	ISPD2005	Limbo BookshelfScanner.ll Height	rule scl_corerow_property
+Sitewidth	scl	ISPD2005	Limbo BookshelfScanner.ll Sitewidth	rule scl_corerow_property
+Sitespacing	scl	ISPD2005	Limbo BookshelfScanner.ll Sitespacing	rule scl_corerow_property
+Siteorient	scl	ISPD2005	Limbo BookshelfScanner.ll Siteorient	rule scl_corerow_property
+Sitesymmetry	scl	ISPD2005	Limbo BookshelfScanner.ll Sitesymmetry	rule scl_corerow_property
+SubrowOrigin	scl	ISPD2005	Limbo BookshelfScanner.ll SubrowOrigin	rule scl_corerow_property
+NumSites	scl	ISPD2005	Limbo BookshelfScanner.ll NumSites	rule scl_corerow_property
+End	scl	ISPD2005	Limbo BookshelfScanner.ll End	rule scl_corerow_entry
+UCLA shapes	shapes	ISPD2011	Limbo BookshelfParser.yy shapes_header	
+NumNonRectangularNodes	shapes	ISPD2011	Limbo BookshelfScanner.ll NumNonRectangularNodes	rule shapes_number
+shape_node_line	shapes	ISPD2011	Limbo BookshelfParser.yy shapes_one_line_entry	the line `name : count`
+shape_box_line	shapes	ISPD2011	Limbo BookshelfParser.yy shapes_one_line_entry	the line `name x y width height`
+UCLA route	route	DAC2012	Limbo BookshelfParser.yy route_header	
+Grid	route	DAC2012	Limbo BookshelfScanner.ll Grid	rule grid_entry
+VerticalCapacity	route	DAC2012	Limbo BookshelfScanner.ll VerticalCapacity	rule vertical_capacity_entry
+HorizontalCapacity	route	DAC2012	Limbo BookshelfScanner.ll HorizontalCapacity	rule horizontal_capacity_entry
+MinWireWidth	route	DAC2012	Limbo BookshelfScanner.ll MinWireWidth	rule min_wire_width_entry
+MinWireSpacing	route	DAC2012	Limbo BookshelfScanner.ll MinWireSpacing	rule min_wire_spacing_entry
+ViaSpacing	route	DAC2012	Limbo BookshelfScanner.ll ViaSpacing	rule via_spacing_entry
+GridOrigin	route	DAC2012	Limbo BookshelfScanner.ll GridOrigin	rule grid_origin_entry
+TileSize	route	DAC2012	Limbo BookshelfScanner.ll TileSize	rule tile_size_entry
+BlockagePorosity	route	DAC2012	Limbo BookshelfScanner.ll BlockagePorosity	rule blockage_porosity_entry
+NumNiTerminals	route	DAC2012	Limbo BookshelfScanner.ll NumNiTerminals	rule num_ni_terminals_entry
+pin_layer_line	route	DAC2012	Limbo BookshelfParser.yy pin_layer_entry	
+NumBlockageNodes	route	DAC2012	Limbo BookshelfScanner.ll NumBlockageNodes	rule num_blockage_nodes_entry
+blockage_layer_line	route	DAC2012	Limbo BookshelfParser.yy blockage_node_layer_entry	

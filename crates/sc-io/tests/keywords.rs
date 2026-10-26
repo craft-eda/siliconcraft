@@ -30,6 +30,13 @@ const FORMATS: &[Format] = &[
         min_entries: 300,
         versions: sc_io::lef::VERSIONS,
     },
+    Format {
+        name: "Bookshelf",
+        table: sc_io::bookshelf::CONSTRUCTS,
+        inventory: sc_io::bookshelf::INVENTORY,
+        min_entries: 60,
+        versions: sc_io::bookshelf::VERSIONS,
+    },
 ];
 
 #[test]

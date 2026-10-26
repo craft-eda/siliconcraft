@@ -16,6 +16,7 @@
     {
       packages = forAllSystems (pkgs: {
         sky130-hd = pkgs.callPackage ./nix/sky130.nix { };
+        limbo-src = pkgs.callPackage ./nix/limbo-src.nix { };
       });
 
       devShells = forAllSystems (pkgs: {
