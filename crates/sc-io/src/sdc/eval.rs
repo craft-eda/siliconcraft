@@ -652,8 +652,12 @@ impl Eval<'_> {
             "-quiet" if get => {
                 // Queries never print, so `-quiet` changes nothing.
                 let msg = format!("option `-quiet` of `{name}` is ignored: queries never print");
-                self.diags
-                    .push(Diagnostic::note(SDC0003, msg).at(opt.span.loc(self.file)));
+                let payload = serde_json::json!({"context": name, "construct": "-quiet"});
+                self.diags.push(
+                    Diagnostic::note(SDC0003, msg)
+                        .at(opt.span.loc(self.file))
+                        .with_payload(payload),
+                );
             }
             "-cells" | "-data_pins" | "-clock_pins" | "-output_pins" if reg => {
                 return self.result_option(out, opt, result_opt);

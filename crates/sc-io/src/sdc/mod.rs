@@ -1,10 +1,14 @@
-//! The SDC reader: a scanner and an evaluator for the Tcl subset SDC files use.
+//! The SDC reader: a scanner and an evaluator for the Tcl subset SDC files use, and the
+//! parsers that turn the evaluated commands into the constraint model.
 //!
 //! The evaluator turns SDC text into commands whose arguments are evaluated words: strings
 //! (numbers included), and object queries kept as unresolved patterns. There is no Tcl
 //! interpreter: anything outside the subset is an error with a span.
 
+mod cmds;
 pub mod constructs;
 pub mod eval;
+mod read;
 mod scan;
 pub use constructs::{CONSTRUCTS, EVALUATED, PARSED};
+pub use read::read;

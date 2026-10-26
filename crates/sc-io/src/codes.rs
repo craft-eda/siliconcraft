@@ -542,7 +542,9 @@ pub const CODES: &[CodeInfo] = &[
         summary: "SDC command or option ignored",
         explanation: "The SDC file uses a command or option the reader accepts and skips \
                       because it cannot change timing results, such as `-quiet` on an object \
-                      query. One note per occurrence. Severity: note.",
+                      query, or a command whose gap only makes results pessimistic. One \
+                      note per command or option, at its first use, with the number of uses \
+                      in the message and in the payload `count`. Severity: note.",
     },
     CodeInfo {
         code: SDC0004,

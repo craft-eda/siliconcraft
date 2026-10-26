@@ -1,0 +1,928 @@
+//! The per-command parsers.
+//!
+//! A parser reads the arguments of one evaluated command into a [`Cmd`]. Options are looked
+//! up in the construct table of the command: an unknown one is `SDC0006`, an error row is
+//! `SDC0002`, an ignored one is a folded note and the rest of the command is kept. Numbers
+//! are parsed from their text with [`Num::parse`], so a value that is not finite is
+//! `SDC0005`.
+//!
+//! A parser stops at the first problem of its command after the option scan; the scan
+//! itself reports every bad option.
+
+#![allow(
+    clippy::many_single_char_names,
+    reason = "`a` is the arguments, `c` the command, `v` a word"
+)]
+
+use super::constructs::find;
+use super::eval::{Command, Value, split_list};
+use crate::codes::{SDC0002, SDC0003, SDC0005, SDC0006, SDC0010, SDC0011, SDC0014};
+use crate::coverage::{Support, Tally};
+use crate::num::Num;
+use crate::{Span, Spanned};
+use sc_api::diag::{Code, Diagnostic};
+use sc_db::constraints::{
+    ClockSel, Cmd, EarlyLate, GroupKind, IoDir, LoadKind, MinMax, ObjSpec, PathSpec, RiseFall,
+    SetupHold, SrcSpan, StartEnd, Unit,
+};
+
+/// A problem was reported; the command is dropped.
+pub(super) struct Failed;
+
+type Res<T> = Result<T, Failed>;
+
+/// What parsers share: the source, the diagnostics and the folded notes.
+pub(super) struct Cx<'a> {
+    pub src: &'a [u8],
+    pub file: &'a str,
+    pub diags: Vec<Diagnostic>,
+    pub tally: Tally,
+}
+
+pub(super) type ParseFn = fn(&mut Cx<'_>, &Command) -> Res<Cmd>;
+
+/// One parser per command in `PARSED`.
+pub(super) const PARSERS: &[(&str, ParseFn)] = &[
+    ("create_clock", create_clock),
+    ("create_generated_clock", create_generated_clock),
+    ("set_clock_latency", set_clock_latency),
+    ("set_clock_uncertainty", set_clock_uncertainty),
+    ("set_clock_groups", set_clock_groups),
+    ("set_input_delay", |cx, c| io_delay(cx, c, IoDir::Input)),
+    ("set_output_delay", |cx, c| io_delay(cx, c, IoDir::Output)),
+    ("set_load", set_load),
+    ("set_driving_cell", set_driving_cell),
+    ("set_input_transition", set_input_transition),
+    ("set_false_path", set_false_path),
+    ("set_multicycle_path", set_multicycle_path),
+    ("set_max_delay", set_max_delay),
+    ("set_units", set_units),
+    ("current_design", current_design),
+];
+
+fn src_span(s: Span) -> SrcSpan {
+    SrcSpan {
+        start: s.start,
+        end: s.end,
+    }
+}
+
+/// An element of a flattened word.
+enum Flat {
+    Str(Spanned<String>),
+    Obj(ObjSpec),
+}
+
+impl Cx<'_> {
+    fn fail<T>(&mut self, code: Code, msg: impl Into<String>, at: Span) -> Res<T> {
+        self.diags
+            .push(Diagnostic::error(code, msg).at(at.loc(self.file)));
+        Err(Failed)
+    }
+
+    /// The elements of a word: a string is split as a Tcl list.
+    fn flat(&mut self, v: &Value, out: &mut Vec<Flat>) -> Res<()> {
+        match v {
+            Value::Str(s) => match split_list(self.src, s, self.file) {
+                Ok(l) => {
+                    for e in l.value {
+                        match e {
+                            Value::Str(e) => out.push(Flat::Str(e)),
+                            other => self.flat(&other, out)?,
+                        }
+                    }
+                    Ok(())
+                }
+                Err(d) => {
+                    self.diags.push(d);
+                    Err(Failed)
+                }
+            },
+            Value::List(l) => {
+                for e in &l.value {
+                    self.flat(e, out)?;
+                }
+                Ok(())
+            }
+            Value::Objects(o) => {
+                out.extend(o.value.iter().cloned().map(Flat::Obj));
+                Ok(())
+            }
+        }
+    }
+
+    /// A list of objects or names. May be empty.
+    fn objects(&mut self, v: &Value) -> Res<Vec<ObjSpec>> {
+        let mut flat = Vec::new();
+        self.flat(v, &mut flat)?;
+        Ok(flat
+            .into_iter()
+            .map(|f| match f {
+                Flat::Obj(o) => o,
+                Flat::Str(s) => ObjSpec::Name {
+                    text: s.value,
+                    at: src_span(s.span),
+                },
+            })
+            .collect())
+    }
+
+    /// A list of objects with at least one element.
+    fn some_objects(&mut self, v: &Value, what: &str) -> Res<Vec<ObjSpec>> {
+        let o = self.objects(v)?;
+        if o.is_empty() {
+            return self.fail(SDC0010, format!("{what} is an empty list"), v.span());
+        }
+        Ok(o)
+    }
+
+    fn one_object(&mut self, v: &Value, what: &str) -> Res<ObjSpec> {
+        let mut o = self.objects(v)?;
+        let many = matches!(o.as_slice(), [ObjSpec::Query(q)] if q.patterns.len() > 1);
+        if o.len() != 1 || many {
+            return self.fail(
+                SDC0005,
+                format!("{what} needs exactly one object"),
+                v.span(),
+            );
+        }
+        Ok(o.remove(0))
+    }
+
+    fn string(&mut self, v: &Value, what: &str) -> Res<String> {
+        match v {
+            Value::Str(s) if !s.value.is_empty() => Ok(s.value.clone()),
+            _ => self.fail(SDC0005, format!("{what} must be a name"), v.span()),
+        }
+    }
+
+    fn number(&mut self, v: &Value, what: &str) -> Res<f64> {
+        if let Value::Str(s) = v
+            && let Some(n) = Num::parse(s.value.trim())
+        {
+            return Ok(n.value);
+        }
+        self.fail(SDC0005, format!("{what} must be a finite number"), v.span())
+    }
+
+    /// A non-negative whole number of at least `min`.
+    fn uint(&mut self, v: &Value, what: &str, min: u32) -> Res<u32> {
+        let x = self.number(v, what)?;
+        if x.fract() == 0.0 && x >= f64::from(min) && x <= f64::from(u32::MAX) {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            return Ok(x as u32);
+        }
+        self.fail(
+            SDC0005,
+            format!("{what} must be a whole number of at least {min}"),
+            v.span(),
+        )
+    }
+
+    fn numbers(&mut self, v: &Value, what: &str) -> Res<Vec<f64>> {
+        let mut flat = Vec::new();
+        self.flat(v, &mut flat)?;
+        let mut out = Vec::new();
+        for f in flat {
+            let Flat::Str(s) = f else {
+                return self.fail(SDC0005, format!("{what} must be numbers"), v.span());
+            };
+            out.push(self.number(&Value::Str(s), what)?);
+        }
+        Ok(out)
+    }
+
+    fn uints(&mut self, v: &Value, what: &str) -> Res<Vec<u32>> {
+        let mut flat = Vec::new();
+        self.flat(v, &mut flat)?;
+        let mut out = Vec::new();
+        for f in flat {
+            let Flat::Str(s) = f else {
+                return self.fail(SDC0005, format!("{what} must be numbers"), v.span());
+            };
+            out.push(self.uint(&Value::Str(s), what, 1)?);
+        }
+        Ok(out)
+    }
+}
+
+/// One option found in a command.
+struct Opt<'v> {
+    name: &'v str,
+    span: Span,
+    val: Option<&'v Value>,
+}
+
+/// The options and positional arguments of a command.
+struct Args<'v> {
+    cmd: &'v Command,
+    opts: Vec<Opt<'v>>,
+    pos: Vec<&'v Value>,
+}
+
+/// True for a word that is an option: it starts with `-` and is not a number.
+fn is_option(v: &Value) -> Option<&Spanned<String>> {
+    match v {
+        Value::Str(s)
+            if s.value.len() > 1
+                && s.value.starts_with('-')
+                && Num::parse(s.value.trim()).is_none() =>
+        {
+            Some(s)
+        }
+        _ => None,
+    }
+}
+
+/// Splits the arguments of `c` into options and positional words. `flags` take no value and
+/// every other option takes one; `repeat` options may appear more than once. Every bad
+/// option is reported.
+fn scan<'v>(cx: &mut Cx<'_>, c: &'v Command, flags: &[&str], repeat: &[&str]) -> Res<Args<'v>> {
+    let cmd = c.name.value.as_str();
+    let mut a = Args {
+        cmd: c,
+        opts: Vec::new(),
+        pos: Vec::new(),
+    };
+    let mut bad = false;
+    let mut it = c.args.iter();
+    while let Some(v) = it.next() {
+        let Some(o) = is_option(v) else {
+            a.pos.push(v);
+            continue;
+        };
+        let name = o.value.as_str();
+        match find(cmd, name) {
+            None => {
+                let m = format!("`{cmd}` has no option `{name}`");
+                let _: Res<()> = cx.fail(SDC0006, m, o.span);
+                bad = true;
+            }
+            Some(row) if row.support == Support::Error => {
+                let m = format!("option `{name}` of `{cmd}` is not supported: {}", row.note);
+                let _: Res<()> = cx.fail(SDC0002, m, o.span);
+                bad = true;
+            }
+            Some(row) => {
+                let val = if flags.contains(&name) {
+                    None
+                } else if let Some(v) = it.next() {
+                    Some(v)
+                } else {
+                    let m = format!("option `{name}` of `{cmd}` needs a value");
+                    let _: Res<()> = cx.fail(SDC0010, m, o.span);
+                    bad = true;
+                    continue;
+                };
+                if row.support == Support::Ignored {
+                    cx.tally.ignored(SDC0003, cmd, name, o.span, row.note);
+                    continue;
+                }
+                if a.opts.iter().any(|p| p.name == name) && !repeat.contains(&name) {
+                    let m = format!("option `{name}` of `{cmd}` is given more than once");
+                    let _: Res<()> = cx.fail(SDC0014, m, o.span);
+                    bad = true;
+                    continue;
+                }
+                a.opts.push(Opt {
+                    name,
+                    span: o.span,
+                    val,
+                });
+            }
+        }
+    }
+    if bad { Err(Failed) } else { Ok(a) }
+}
+
+impl<'v> Args<'v> {
+    fn has(&self, name: &str) -> bool {
+        self.opts.iter().any(|o| o.name == name)
+    }
+
+    fn opt(&self, name: &str) -> Option<&Opt<'v>> {
+        self.opts.iter().find(|o| o.name == name)
+    }
+
+    fn val(&self, name: &str) -> Option<&'v Value> {
+        self.opt(name).and_then(|o| o.val)
+    }
+
+    fn all(&self, name: &str) -> Vec<&'v Value> {
+        self.opts
+            .iter()
+            .filter(|o| o.name == name)
+            .filter_map(|o| o.val)
+            .collect()
+    }
+
+    fn span(&self, name: &str) -> Span {
+        self.opt(name).map_or(self.cmd.at, |o| o.span)
+    }
+
+    /// The positional word `i`, required.
+    fn need(&self, cx: &mut Cx<'_>, i: usize, what: &str) -> Res<&'v Value> {
+        match self.pos.get(i) {
+            Some(v) => Ok(v),
+            None => cx.fail(
+                SDC0010,
+                format!("`{}` needs {what}", self.cmd.name.value),
+                self.cmd.at,
+            ),
+        }
+    }
+
+    /// No more than `n` positional words.
+    fn at_most(&self, cx: &mut Cx<'_>, n: usize) -> Res<()> {
+        match self.pos.get(n) {
+            Some(v) => cx.fail(
+                SDC0014,
+                format!("`{}` takes no argument here", self.cmd.name.value),
+                v.span(),
+            ),
+            None => Ok(()),
+        }
+    }
+
+    /// Two options that cannot be given together.
+    fn exclude(&self, cx: &mut Cx<'_>, a: &str, b: &str) -> Res<()> {
+        if self.has(a) && self.has(b) {
+            let m = format!("`{a}` and `{b}` exclude each other");
+            return cx.fail(SDC0011, m, self.span(b));
+        }
+        Ok(())
+    }
+
+    /// `at most one of` the options.
+    fn at_most_one(&self, cx: &mut Cx<'_>, names: &[&str]) -> Res<()> {
+        let given: Vec<&str> = names.iter().copied().filter(|n| self.has(n)).collect();
+        if let [a, b, ..] = given[..] {
+            return self.exclude(cx, a, b);
+        }
+        Ok(())
+    }
+
+    fn pick<T: Copy>(&self, a: &str, b: &str, only_a: T, only_b: T, both: T) -> T {
+        match (self.has(a), self.has(b)) {
+            (true, false) => only_a,
+            (false, true) => only_b,
+            _ => both,
+        }
+    }
+
+    fn mm(&self) -> MinMax {
+        self.pick("-min", "-max", MinMax::Min, MinMax::Max, MinMax::Both)
+    }
+
+    fn rf(&self) -> RiseFall {
+        self.pick(
+            "-rise",
+            "-fall",
+            RiseFall::Rise,
+            RiseFall::Fall,
+            RiseFall::Both,
+        )
+    }
+
+    fn sh(&self) -> SetupHold {
+        self.pick(
+            "-setup",
+            "-hold",
+            SetupHold::Setup,
+            SetupHold::Hold,
+            SetupHold::Both,
+        )
+    }
+
+    fn name(&self, cx: &mut Cx<'_>, opt: &str) -> Res<Option<String>> {
+        self.val(opt).map(|v| cx.string(v, opt)).transpose()
+    }
+}
+
+fn create_clock(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    let a = scan(cx, c, &["-add"], &[])?;
+    a.at_most(cx, 1)?;
+    let Some(p) = a.val("-period") else {
+        return cx.fail(SDC0010, "`create_clock` needs `-period`", c.at);
+    };
+    let period = cx.number(p, "the period")?;
+    if period <= 0.0 {
+        return cx.fail(SDC0005, "the period must be above zero", p.span());
+    }
+    let name = a.name(cx, "-name")?;
+    let waveform = match a.val("-waveform") {
+        Some(w) => {
+            let e = cx.numbers(w, "the waveform")?;
+            if e.len() < 2 || e.len() % 2 != 0 || e.windows(2).any(|p| p[0] >= p[1]) {
+                let m = "the waveform needs an even number of rising edge times, at least two";
+                return cx.fail(SDC0005, m, w.span());
+            }
+            Some(e)
+        }
+        None => None,
+    };
+    let sources = match a.pos.first() {
+        Some(v) => cx.some_objects(v, "the source list")?,
+        None => Vec::new(),
+    };
+    if sources.is_empty() && name.is_none() {
+        return cx.fail(SDC0010, "a virtual clock needs `-name`", c.at);
+    }
+    if a.has("-add") && name.is_none() {
+        let m = "`-add` needs `-name`";
+        return cx.fail(SDC0011, m, a.span("-add"));
+    }
+    Ok(Cmd::CreateClock {
+        name,
+        period,
+        waveform,
+        sources,
+        add: a.has("-add"),
+    })
+}
+
+fn create_generated_clock(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    let a = scan(cx, c, &["-invert", "-add"], &[])?;
+    a.at_most(cx, 1)?;
+    a.exclude(cx, "-divide_by", "-multiply_by")?;
+    a.exclude(cx, "-divide_by", "-edges")?;
+    a.exclude(cx, "-multiply_by", "-edges")?;
+    let Some(s) = a.val("-source") else {
+        return cx.fail(SDC0010, "`create_generated_clock` needs `-source`", c.at);
+    };
+    let source = cx.some_objects(s, "`-source`")?;
+    let targets = {
+        let t = a.need(cx, 0, "the pins or ports of the clock")?;
+        cx.some_objects(t, "the target list")?
+    };
+    let name = a.name(cx, "-name")?;
+    if a.has("-add") && name.is_none() {
+        return cx.fail(SDC0011, "`-add` needs `-name`", a.span("-add"));
+    }
+    let master = a
+        .val("-master_clock")
+        .map(|v| cx.one_object(v, "`-master_clock`"))
+        .transpose()?;
+    let divide_by = a
+        .val("-divide_by")
+        .map(|v| cx.uint(v, "`-divide_by`", 1))
+        .transpose()?;
+    let multiply_by = a
+        .val("-multiply_by")
+        .map(|v| cx.uint(v, "`-multiply_by`", 1))
+        .transpose()?;
+    let edges = match a.val("-edges") {
+        Some(v) => {
+            let e = cx.uints(v, "`-edges`")?;
+            if e.len() < 3 || e.len() % 2 == 0 || e.windows(2).any(|p| p[0] >= p[1]) {
+                let m = "`-edges` needs an odd number of rising edge numbers, at least three";
+                return cx.fail(SDC0011, m, v.span());
+            }
+            Some(e)
+        }
+        None => None,
+    };
+    Ok(Cmd::CreateGeneratedClock {
+        name,
+        source,
+        master,
+        divide_by,
+        multiply_by,
+        edges,
+        invert: a.has("-invert"),
+        add: a.has("-add"),
+        targets,
+    })
+}
+
+fn set_clock_latency(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    let a = scan(
+        cx,
+        c,
+        &[
+            "-source", "-rise", "-fall", "-min", "-max", "-early", "-late",
+        ],
+        &[],
+    )?;
+    a.at_most(cx, 2)?;
+    let value = {
+        let v = a.need(cx, 0, "a latency value")?;
+        cx.number(v, "the latency")?
+    };
+    let objects = {
+        let v = a.need(cx, 1, "the pins or ports")?;
+        cx.some_objects(v, "the object list")?
+    };
+    let clocks = match a.val("-clock") {
+        Some(v) => cx.some_objects(v, "`-clock`")?,
+        None => Vec::new(),
+    };
+    Ok(Cmd::SetClockLatency {
+        value,
+        source: a.has("-source"),
+        rf: a.rf(),
+        mm: a.mm(),
+        el: a.pick(
+            "-early",
+            "-late",
+            EarlyLate::Early,
+            EarlyLate::Late,
+            EarlyLate::Both,
+        ),
+        clocks,
+        objects,
+    })
+}
+
+fn clock_sel(cx: &mut Cx<'_>, a: &Args<'_>, names: [&str; 3]) -> Res<Option<ClockSel>> {
+    a.at_most_one(cx, &names)?;
+    for (name, edge) in names
+        .into_iter()
+        .zip([RiseFall::Both, RiseFall::Rise, RiseFall::Fall])
+    {
+        if let Some(v) = a.val(name) {
+            let clocks = cx.some_objects(v, name)?;
+            return Ok(Some(ClockSel { edge, clocks }));
+        }
+    }
+    Ok(None)
+}
+
+fn set_clock_uncertainty(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    let a = scan(cx, c, &["-setup", "-hold"], &[])?;
+    a.at_most(cx, 2)?;
+    let value = {
+        let v = a.need(cx, 0, "an uncertainty value")?;
+        cx.number(v, "the uncertainty")?
+    };
+    let from = clock_sel(cx, &a, ["-from", "-rise_from", "-fall_from"])?;
+    let to = clock_sel(cx, &a, ["-to", "-rise_to", "-fall_to"])?;
+    let objects = match a.pos.get(1) {
+        Some(v) => cx.some_objects(v, "the object list")?,
+        None => Vec::new(),
+    };
+    match (&from, &to, objects.is_empty()) {
+        (None, None, true) => {
+            return cx.fail(
+                SDC0010,
+                "`set_clock_uncertainty` needs objects or `-from` and `-to`",
+                c.at,
+            );
+        }
+        (Some(_), None, _) | (None, Some(_), _) => {
+            return cx.fail(
+                SDC0010,
+                "an inter-clock uncertainty needs `-from` and `-to`",
+                c.at,
+            );
+        }
+        (Some(_), Some(_), false) => {
+            let m = "objects and `-from`/`-to` exclude each other";
+            return cx.fail(SDC0011, m, a.pos[1].span());
+        }
+        (Some(_), Some(_), true) | (None, None, false) => {}
+    }
+    Ok(Cmd::SetClockUncertainty {
+        value,
+        sh: a.sh(),
+        from,
+        to,
+        objects,
+    })
+}
+
+fn set_clock_groups(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    let a = scan(
+        cx,
+        c,
+        &[
+            "-logically_exclusive",
+            "-physically_exclusive",
+            "-asynchronous",
+            "-allow_paths",
+        ],
+        &["-group"],
+    )?;
+    a.at_most(cx, 0)?;
+    let kinds = [
+        "-asynchronous",
+        "-logically_exclusive",
+        "-physically_exclusive",
+    ];
+    a.at_most_one(cx, &kinds)?;
+    let kind = if a.has("-asynchronous") {
+        GroupKind::Asynchronous
+    } else if a.has("-logically_exclusive") {
+        GroupKind::LogicallyExclusive
+    } else if a.has("-physically_exclusive") {
+        GroupKind::PhysicallyExclusive
+    } else {
+        return cx.fail(
+            SDC0010,
+            "`set_clock_groups` needs one of `-asynchronous`, `-logically_exclusive` and `-physically_exclusive`",
+            c.at,
+        );
+    };
+    let mut groups = Vec::new();
+    for g in a.all("-group") {
+        groups.push(cx.some_objects(g, "a clock group")?);
+    }
+    if groups.is_empty() {
+        return cx.fail(
+            SDC0010,
+            "`set_clock_groups` needs at least one `-group`",
+            c.at,
+        );
+    }
+    Ok(Cmd::SetClockGroups {
+        name: a.name(cx, "-name")?,
+        kind,
+        groups,
+        allow_paths: a.has("-allow_paths"),
+    })
+}
+
+fn io_delay(cx: &mut Cx<'_>, c: &Command, dir: IoDir) -> Res<Cmd> {
+    let a = scan(
+        cx,
+        c,
+        &[
+            "-clock_fall",
+            "-add_delay",
+            "-min",
+            "-max",
+            "-rise",
+            "-fall",
+        ],
+        &[],
+    )?;
+    a.at_most(cx, 2)?;
+    let value = {
+        let v = a.need(cx, 0, "a delay value")?;
+        cx.number(v, "the delay")?
+    };
+    let ports = {
+        let v = a.need(cx, 1, "the ports")?;
+        cx.some_objects(v, "the port list")?
+    };
+    let clock = a
+        .val("-clock")
+        .map(|v| cx.one_object(v, "`-clock`"))
+        .transpose()?;
+    Ok(Cmd::SetIoDelay {
+        dir,
+        value,
+        clock,
+        clock_fall: a.has("-clock_fall"),
+        add_delay: a.has("-add_delay"),
+        rf: a.rf(),
+        mm: a.mm(),
+        ports,
+    })
+}
+
+fn set_load(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    let a = scan(cx, c, &["-min", "-max", "-pin_load", "-wire_load"], &[])?;
+    a.at_most(cx, 2)?;
+    a.exclude(cx, "-pin_load", "-wire_load")?;
+    let value = {
+        let v = a.need(cx, 0, "a capacitance")?;
+        cx.number(v, "the capacitance")?
+    };
+    let objects = {
+        let v = a.need(cx, 1, "the ports or nets")?;
+        cx.some_objects(v, "the object list")?
+    };
+    let kind = a.pick(
+        "-pin_load",
+        "-wire_load",
+        LoadKind::Pin,
+        LoadKind::Wire,
+        LoadKind::Total,
+    );
+    Ok(Cmd::SetLoad {
+        value,
+        mm: a.mm(),
+        kind,
+        objects,
+    })
+}
+
+/// A transition time: finite and not negative.
+fn transition(cx: &mut Cx<'_>, v: &Value, what: &str) -> Res<f64> {
+    let x = cx.number(v, what)?;
+    if x < 0.0 {
+        return cx.fail(SDC0005, format!("{what} must not be negative"), v.span());
+    }
+    Ok(x)
+}
+
+fn set_driving_cell(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    let a = scan(cx, c, &["-rise", "-fall", "-min", "-max"], &[])?;
+    a.at_most(cx, 1)?;
+    let Some(l) = a.val("-lib_cell") else {
+        return cx.fail(SDC0010, "`set_driving_cell` needs `-lib_cell`", c.at);
+    };
+    let lib_cell = cx.string(l, "`-lib_cell`")?;
+    let ports = {
+        let v = a.need(cx, 0, "the ports")?;
+        cx.some_objects(v, "the port list")?
+    };
+    let rise = a
+        .val("-input_transition_rise")
+        .map(|v| transition(cx, v, "`-input_transition_rise`"))
+        .transpose()?;
+    let fall = a
+        .val("-input_transition_fall")
+        .map(|v| transition(cx, v, "`-input_transition_fall`"))
+        .transpose()?;
+    Ok(Cmd::SetDrivingCell {
+        lib_cell,
+        library: a.name(cx, "-library")?,
+        pin: a.name(cx, "-pin")?,
+        from_pin: a.name(cx, "-from_pin")?,
+        rf: a.rf(),
+        mm: a.mm(),
+        input_transition_rise: rise,
+        input_transition_fall: fall,
+        ports,
+    })
+}
+
+fn set_input_transition(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    let a = scan(cx, c, &["-rise", "-fall", "-min", "-max"], &[])?;
+    a.at_most(cx, 2)?;
+    let v = a.need(cx, 0, "a transition time")?;
+    let value = transition(cx, v, "the transition time")?;
+    let ports = {
+        let v = a.need(cx, 1, "the ports")?;
+        cx.some_objects(v, "the port list")?
+    };
+    Ok(Cmd::SetInputTransition {
+        value,
+        rf: a.rf(),
+        mm: a.mm(),
+        ports,
+    })
+}
+
+/// The `-from`, `-through` and `-to` of an exception and the transition at its end point.
+fn path_spec(cx: &mut Cx<'_>, a: &Args<'_>) -> Res<(RiseFall, PathSpec)> {
+    a.at_most_one(cx, &["-to", "-rise_to", "-fall_to"])?;
+    let list = |cx: &mut Cx<'_>, name: &str| -> Res<Vec<ObjSpec>> {
+        match a.val(name) {
+            Some(v) => cx.some_objects(v, name),
+            None => Ok(Vec::new()),
+        }
+    };
+    let from = list(cx, "-from")?;
+    let mut through = Vec::new();
+    for t in a.all("-through") {
+        through.push(cx.some_objects(t, "`-through`")?);
+    }
+    let (rf, to) = if a.has("-rise_to") {
+        (RiseFall::Rise, list(cx, "-rise_to")?)
+    } else if a.has("-fall_to") {
+        (RiseFall::Fall, list(cx, "-fall_to")?)
+    } else {
+        (RiseFall::Both, list(cx, "-to")?)
+    };
+    if from.is_empty() && to.is_empty() && through.is_empty() {
+        let m = format!(
+            "`{}` needs `-from`, `-through` or `-to`: without them it would apply to every path",
+            a.cmd.name.value
+        );
+        return cx.fail(SDC0010, m, a.cmd.at);
+    }
+    Ok((rf, PathSpec { from, to, through }))
+}
+
+fn set_false_path(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    let a = scan(cx, c, &["-setup", "-hold"], &["-through"])?;
+    a.at_most(cx, 0)?;
+    let (rf, path) = path_spec(cx, &a)?;
+    Ok(Cmd::SetFalsePath {
+        sh: a.sh(),
+        rf,
+        path,
+    })
+}
+
+fn set_multicycle_path(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    let a = scan(cx, c, &["-setup", "-hold", "-start", "-end"], &["-through"])?;
+    a.at_most(cx, 1)?;
+    a.exclude(cx, "-start", "-end")?;
+    let v = a.need(cx, 0, "a number of cycles")?;
+    let multiplier = cx.uint(v, "the number of cycles", 0)?;
+    let (rf, path) = path_spec(cx, &a)?;
+    let sh = (a.has("-setup") || a.has("-hold")).then(|| a.sh());
+    let reference = a.pick(
+        "-start",
+        "-end",
+        Some(StartEnd::Start),
+        Some(StartEnd::End),
+        None,
+    );
+    Ok(Cmd::SetMulticyclePath {
+        multiplier,
+        sh,
+        rf,
+        reference,
+        path,
+    })
+}
+
+fn set_max_delay(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    let a = scan(cx, c, &[], &["-through"])?;
+    a.at_most(cx, 1)?;
+    let value = {
+        let v = a.need(cx, 0, "a delay value")?;
+        cx.number(v, "the delay")?
+    };
+    let (rf, path) = path_spec(cx, &a)?;
+    Ok(Cmd::SetMaxDelay { value, rf, path })
+}
+
+/// The unit of `-time`, `-capacitance` and the like: an optional multiplier, then a name
+/// that ends in the base unit.
+fn unit(cx: &mut Cx<'_>, a: &Args<'_>, opt: &str, base: &str) -> Res<Option<Unit>> {
+    let Some(v) = a.val(opt) else {
+        return Ok(None);
+    };
+    let Value::Str(s) = v else {
+        return cx.fail(
+            SDC0005,
+            format!("`{opt}` needs a unit such as `1ns`"),
+            v.span(),
+        );
+    };
+    let t = s.value.trim();
+    let b = t.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let exp = matches!(b[i], b'e' | b'E')
+            && i > 0
+            && (b.get(i + 1).is_some_and(u8::is_ascii_digit)
+                || (matches!(b.get(i + 1), Some(b'+' | b'-'))
+                    && b.get(i + 2).is_some_and(u8::is_ascii_digit)));
+        if b[i].is_ascii_digit() || matches!(b[i], b'.' | b'+' | b'-') || exp {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    let (num, name) = t.split_at(i);
+    let multiplier = if num.is_empty() {
+        1.0
+    } else if let Some(n) = Num::parse(num) {
+        n.value
+    } else {
+        return cx.fail(
+            SDC0005,
+            format!("`{opt}` has a bad multiplier `{num}`"),
+            s.span,
+        );
+    };
+    if multiplier <= 0.0 {
+        return cx.fail(
+            SDC0005,
+            format!("`{opt}` needs a multiplier above zero"),
+            s.span,
+        );
+    }
+    let ok = name.bytes().all(|c| c.is_ascii_alphabetic()) && name.ends_with(base);
+    if !ok {
+        let m = format!("`{opt}` needs a unit that ends in `{base}`, such as `1{base}`");
+        return cx.fail(SDC0005, m, s.span);
+    }
+    Ok(Some(Unit {
+        multiplier,
+        unit: name.to_owned(),
+    }))
+}
+
+fn set_units(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    let a = scan(cx, c, &[], &[])?;
+    a.at_most(cx, 0)?;
+    if a.opts.is_empty() {
+        return cx.fail(SDC0010, "`set_units` needs at least one unit option", c.at);
+    }
+    Ok(Cmd::SetUnits {
+        time: unit(cx, &a, "-time", "s")?,
+        capacitance: unit(cx, &a, "-capacitance", "F")?,
+        resistance: unit(cx, &a, "-resistance", "Ohm")?,
+        voltage: unit(cx, &a, "-voltage", "V")?,
+        current: unit(cx, &a, "-current", "A")?,
+        power: unit(cx, &a, "-power", "W")?,
+    })
+}
+
+fn current_design(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    let a = scan(cx, c, &[], &[])?;
+    a.at_most(cx, 1)?;
+    let name = {
+        let v = a.need(cx, 0, "a design name")?;
+        cx.string(v, "the design name")?
+    };
+    Ok(Cmd::CurrentDesign { name })
+}
