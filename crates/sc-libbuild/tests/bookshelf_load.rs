@@ -74,8 +74,18 @@ mod bookshelf {
             let r = load(b, &m, l, "top", &mut t);
             if r.is_ok() {
                 let _ = t.commit("load");
+            } else {
+                assert_untouched(&t);
             }
             r
+        }
+
+        /// A failed load changes nothing.
+        fn assert_untouched(t: &sc_db::Txn<'_>) {
+            let d = t.design();
+            assert!(d.modules.is_empty() && d.insts.is_empty() && d.nets.is_empty());
+            assert!(d.rows.is_empty() && d.libs.is_none());
+            assert!(d.top.is_none() && d.die.is_none());
         }
 
         fn codes(r: &Loaded) -> Vec<&str> {
@@ -268,7 +278,7 @@ mod bookshelf {
 
         #[test]
         fn die_is_row_bbox() {
-            // p0 sits inside, p1 outside and a1 is outside: fixed nodes outside are counted.
+            // p0 sits inside, p1 is outside: fixed nodes outside are counted. a1 is movable.
             let pl = "UCLA pl 1.0\na0 0 0 : N\na1 12 8 : N\n\
             p0 3 3 : N /FIXED\np1 30 3 : N /FIXED_NI\n";
             let nodes = "UCLA nodes 1.0\nNumNodes : 4\nNumTerminals : 2\n\
@@ -310,6 +320,92 @@ mod bookshelf {
             let mut t = db.begin();
             let e = load(&b, &m, l, "top", &mut t).unwrap_err();
             assert_eq!(e[0].code.as_str(), "BKS0105");
+            assert_untouched(&t);
+        }
+
+        #[test]
+        fn failed_load_cap_and_count() {
+            let mut nets =
+                String::from("UCLA nets 1.0\nNumNets : 1\nNumPins : 25\nNetDegree : 25 n\n");
+            for t in 0..25 {
+                nets.push_str(&format!(" ghost{t} I\n"));
+            }
+            let b = design(NODES, &nets, PL, SCL);
+            let mut db = Db::new();
+            let Err(d) = run(&b, 1, &mut db) else {
+                panic!("loaded")
+            };
+            assert_eq!(d.len(), 21, "{d:?}");
+            assert!(d.iter().all(|x| x.code.as_str() == "BKS0101"));
+            assert!(d[20].message.contains("5 more"), "{}", d[20].message);
+        }
+
+        #[test]
+        fn duplicate_node_names_are_a_diagnostic() {
+            // Masters of a design with distinct names, a design that repeats one.
+            let b = small();
+            let m = masters(&b).unwrap();
+            let mut dup = b.clone();
+            dup.nodes[1].name.value = dup.nodes[0].name.value.clone();
+            let mut db = Db::new();
+            let mut t = db.begin();
+            let e = load(&dup, &m, libs(&b, &m, 1), "top", &mut t).unwrap_err();
+            assert_eq!(e[0].code.as_str(), "BKS0114", "{e:?}");
+            assert_untouched(&t);
+        }
+
+        #[test]
+        fn library_of_another_design_rejected() {
+            let b = small();
+            let m = masters(&b).unwrap();
+            // The same shape with other node sizes.
+            let other_nodes = NODES.replace("\ta0\t12\t16", "\ta0\t14\t16");
+            let other = design(&other_nodes, NETS, PL, SCL);
+            let mo = masters(&other).unwrap();
+            let mut db = Db::new();
+            let mut t = db.begin();
+            let e = load(&b, &m, libs(&other, &mo, 1), "top", &mut t).unwrap_err();
+            assert_eq!(e[0].code.as_str(), "BKS0114", "{e:?}");
+            assert!(e[0].message.contains("m0"), "{}", e[0].message);
+            assert_untouched(&t);
+            // Rows with another site width.
+            let scl = SCL.replace("Sitewidth : 1", "Sitewidth : 2");
+            let other = design(NODES, NETS, PL, &scl);
+            let e = load(&b, &m, libs(&other, &m, 1), "top", &mut t).unwrap_err();
+            assert_eq!(e[0].code.as_str(), "BKS0114", "{e:?}");
+            assert!(e[0].message.contains("site"), "{}", e[0].message);
+            assert_untouched(&t);
+        }
+
+        const NO_NETS: &str = "UCLA nets 1.0\nNumNets : 0\nNumPins : 0\n";
+
+        #[test]
+        fn fixed_node_straddling_or_turned_counts_outside() {
+            let nodes = "UCLA nodes 1.0\nNumNodes : 3\nNumTerminals : 3\n\
+                \ts\t4\t4\tterminal\n\tr\t20\t4\tterminal\n\tt\t20\t4\tterminal\n";
+            // s straddles the right edge, r (20 x 4) turned by E is 4 x 20 and leaves the die
+            // (24 x 16) at the top, t (20 x 4) unturned is inside.
+            let pl = "UCLA pl 1.0\ns 22 0 : N /FIXED\nr 0 0 : E /FIXED\nt 0 0 : N /FIXED\n";
+            let mut db = Db::new();
+            let (_, d) = run(&design(nodes, NO_NETS, pl, ROWS2), 1, &mut db).unwrap();
+            let notes: Vec<_> = d.iter().filter(|d| d.code.as_str() == "BKS0113").collect();
+            assert_eq!(notes.len(), 1, "{d:?}");
+            assert!(notes[0].message.contains("2 fixed"), "{}", notes[0].message);
+        }
+
+        #[test]
+        fn no_rows_no_die() {
+            let nodes = "UCLA nodes 1.0\nNumNodes : 2\nNumTerminals : 1\n\
+                \ta\t4\t4\n\tt\t1\t1\tterminal\n";
+            let pl = "UCLA pl 1.0\na 0 0 : N\nt 90 90 : N /FIXED\n";
+            let scl = "UCLA scl 1.0\nNumRows : 0\n";
+            let mut db = Db::new();
+            let (s, d) = run(&design(nodes, NO_NETS, pl, scl), 1, &mut db).unwrap();
+            assert_eq!(s.rows, 0);
+            assert!(d.is_empty(), "{d:?}");
+            let design = db.snapshot().design;
+            assert_eq!(design.die, None);
+            assert_eq!(design.rows.len(), 0);
         }
 
         #[test]
@@ -321,6 +417,21 @@ mod bookshelf {
             load(&b, &m, libs(&b, &m, 1), "top", &mut t).unwrap();
             let e = load(&b, &m, libs(&b, &m, 1), "top", &mut t).unwrap_err();
             assert_eq!(e[0].code.as_str(), "BKS0106");
+        }
+
+        fn status_mb(key: &str) -> u64 {
+            let s = std::fs::read_to_string("/proc/self/status").unwrap();
+            let line = s.lines().find(|l| l.starts_with(key)).unwrap();
+            line.split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+                / 1024
+        }
+
+        fn rss_mb() -> u64 {
+            status_mb("VmRSS")
         }
 
         /// Loads adaptec1 when `SC_ISPD2005` is set (`nix develop .#bench`); not part of CI.
@@ -345,19 +456,28 @@ mod bookshelf {
                 rows: read_scl(&scl, "n").unwrap().0,
             };
             let t1 = t0.elapsed();
+            let rss1 = rss_mb();
             let mut db = Db::new();
             let m = masters(&b).unwrap();
             let t2 = t0.elapsed();
+            let rss2 = rss_mb();
             let l = libs(&b, &m, 1);
             let t3 = t0.elapsed();
+            let rss3 = rss_mb();
             let mut t = db.begin();
             let (s, d) = load(&b, &m, l, "top", &mut t).unwrap();
             let _ = t.commit("load");
             println!(
-                "read {t1:?}, masters {:?}, library {:?}, load {:?}, {s:?}",
+                "read {t1:?}, masters {:?}, library {:?}, load {:?}, {s:?}, {} masters",
                 t2 - t1,
                 t3 - t2,
-                t0.elapsed() - t3
+                t0.elapsed() - t3,
+                m.masters.len()
+            );
+            println!(
+                "RSS MB: input bytes + model {rss1}, +masters {rss2}, +library {rss3}, +db {}, peak {}",
+                rss_mb(),
+                status_mb("VmHWM")
             );
             for x in d {
                 println!("{}: {}", x.code.as_str(), x.message);

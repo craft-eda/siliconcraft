@@ -11,12 +11,12 @@
 //! count of the rest.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
+use sc_api::diag::{Code, Diagnostic};
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{LibCellId, PinId};
 use sc_core::units::DbuPerMicron;
+use sc_db::library::Site;
 use sc_db::{DbError, LibSet, MasterRef, PlaceStatus, Txn};
 
 use crate::bookshelf::masters::Masters;
@@ -49,18 +49,18 @@ pub struct BookshelfSummary {
 struct Errors {
     list: Vec<Diagnostic>,
     shown: BTreeMap<String, usize>,
-    hidden: BTreeMap<String, usize>,
+    hidden: BTreeMap<String, (Code, usize)>,
 }
 
 impl Errors {
     fn push(&mut self, d: Diagnostic) {
-        let code = d.code.as_str().to_owned();
-        let n = self.shown.entry(code.clone()).or_insert(0);
+        let key = d.code.as_str().to_owned();
+        let n = self.shown.entry(key.clone()).or_insert(0);
         if *n < CAP {
             *n += 1;
             self.list.push(d);
         } else {
-            *self.hidden.entry(code).or_insert(0) += 1;
+            self.hidden.entry(key).or_insert((d.code, 0)).1 += 1;
         }
     }
 
@@ -69,13 +69,11 @@ impl Errors {
     }
 
     fn finish(mut self) -> Vec<Diagnostic> {
-        for d in self.list.clone() {
-            if let Some(n) = self.hidden.remove(d.code.as_str()) {
-                self.list.push(Diagnostic::error(
-                    d.code,
-                    format!("{n} more errors of this code are not shown"),
-                ));
-            }
+        for (code, n) in self.hidden.into_values() {
+            self.list.push(Diagnostic::error(
+                code,
+                format!("{n} more errors of this code are not shown"),
+            ));
         }
         self.list
     }
@@ -167,6 +165,7 @@ fn pin_numbers(names: &[&str]) -> Option<Vec<u16>> {
     Some(out)
 }
 
+#[derive(Clone, Copy)]
 struct Placement {
     at: Point,
     orient: Orient,
@@ -183,98 +182,34 @@ fn db(e: &DbError) -> Vec<Diagnostic> {
     vec![Diagnostic::from(e.clone())]
 }
 
-/// Loads `b` into `txn`.
-///
-/// `libs` is the library set of the synthetic library built from `m`. The loader stores it with
-/// `set_libs`. The set is in memory only; a checkpoint of it cannot be resumed (issue #143).
-///
-/// The die is the bounding box of the rows. Without rows there is no die.
-///
-/// # Errors
-///
-/// Returns the diagnostics when there is an error, before any change: `BKS0101` for a node in
-/// `.nets` or `.pl` that `.nodes` does not list, `BKS0102` for a node without a `.pl` line,
-/// `BKS0103` for a repeated node or net name, `BKS0104` for a node that `.pl` gives twice,
-/// `BKS0105` for rows that differ, `BKS0106` when the design is not empty, `BKS0109` for a
-/// length that is not a whole number of DBU, `BKS0114` when `m` or `libs` do not belong to `b`.
-/// A database error is returned as its own diagnostic.
+/// What `validate` found and `apply` stores.
+struct Plan<'a> {
+    cells: Vec<LibCellId>,
+    perm: Vec<Vec<u16>>,
+    msize: Vec<Point>,
+    node_ix: HashMap<&'a str, usize>,
+    placed: Vec<Placement>,
+    rows: Vec<Row>,
+    die: Option<Rect>,
+    total_pins: usize,
+    summary: BookshelfSummary,
+}
+
+/// The library cells of the masters, their pin orders and sizes. A master the library does not
+/// match is reported as `BKS0114`; a size that is not whole DBU as `BKS0109`.
 #[allow(
-    clippy::too_many_lines,
     clippy::many_single_char_names,
-    reason = "one pass per table; short names for the same few quantities"
+    reason = "short names for the same few quantities"
 )]
-pub fn load(
-    b: &Bookshelf,
+fn check_library(
     m: &Masters,
-    libs: LibSet,
-    top: &str,
-    txn: &mut Txn<'_>,
-) -> Result<(BookshelfSummary, Vec<Diagnostic>), Vec<Diagnostic>> {
-    let d = txn.design();
-    if d.libs.is_some()
-        || d.top.is_some()
-        || !d.modules.is_empty()
-        || !d.insts.is_empty()
-        || !d.nets.is_empty()
-    {
-        return Err(vec![Diagnostic::error(
-            BKS0106,
-            "the design already has a netlist or a library set",
-        )]);
-    }
-    let mismatch = |what: String| vec![Diagnostic::error(BKS0114, what)];
-    let n_nodes = count(b.nodes.len(), "nodes").map_err(|d| vec![d])?;
-    let n_nets = count(b.nets.len(), "nets").map_err(|d| vec![d])?;
-    let n_rows = count(b.rows.len(), "rows").map_err(|d| vec![d])?;
-    if m.of_node.len() != b.nodes.len()
-        || m.pin_of.len() != b.nets.len()
-        || m.pin_of
-            .iter()
-            .zip(&b.nets)
-            .any(|(r, n)| r.len() != n.pins.len())
-    {
-        return Err(mismatch(
-            "the masters do not belong to this design".to_owned(),
-        ));
-    }
-    match libs.sites().first() {
-        Some(s) if s.name == "core" => {}
-        _ => return Err(mismatch("the library has no site `core` first".to_owned())),
-    }
-    let Ok(dbu) = DbuPerMicron::new(libs.dbu_per_micron()) else {
-        return Err(mismatch("the library has no database unit".to_owned()));
-    };
-    let mut errs = Errors::default();
-
-    // Rows of equal size.
-    if let Err(e) = site_size(b) {
-        errs.push(e);
-    }
-
-    // Names.
-    let mut node_ix: HashMap<&str, usize> = HashMap::with_capacity(b.nodes.len());
-    for (i, n) in b.nodes.iter().enumerate() {
-        if node_ix.insert(n.name.value.as_str(), i).is_some() {
-            errs.push(Diagnostic::error(
-                BKS0103,
-                format!("node name `{}` is used twice", short(&n.name.value)),
-            ));
-        }
-    }
-    let mut net_names: HashSet<&str> = HashSet::with_capacity(b.nets.len());
-    for n in &b.nets {
-        if !net_names.insert(n.name.value.as_str()) {
-            errs.push(Diagnostic::error(
-                BKS0103,
-                format!("net name `{}` is used twice", short(&n.name.value)),
-            ));
-        }
-    }
-
-    // Library cells and their pin orders.
-    let mut cells: Vec<LibCellId> = Vec::with_capacity(m.masters.len());
-    let mut perm: Vec<Vec<u16>> = Vec::with_capacity(m.masters.len());
-    let mut msize: Vec<Point> = Vec::with_capacity(m.masters.len());
+    libs: &LibSet,
+    dbu: DbuPerMicron,
+    errs: &mut Errors,
+) -> (Vec<LibCellId>, Vec<Vec<u16>>, Vec<Point>) {
+    let mut cells = Vec::with_capacity(m.masters.len());
+    let mut perm = Vec::with_capacity(m.masters.len());
+    let mut msize = Vec::with_capacity(m.masters.len());
     for (k, nm) in m.masters.iter().enumerate() {
         let name = format!("m{k}");
         let Some(cell) = libs.cell(&name) else {
@@ -286,114 +221,57 @@ pub fn load(
         };
         let lm = libs.master(cell);
         let names: Vec<&str> = lm.pins.iter().map(|p| p.name.as_str()).collect();
-        match pin_numbers(&names) {
-            Some(p) if p.len() == nm.pins.len() => perm.push(p),
-            _ => {
-                errs.push(Diagnostic::error(
-                    BKS0114,
-                    format!(
-                        "the pins of library cell `{name}` are not p0 to p{}",
-                        nm.pins.len()
-                    ),
-                ));
-                continue;
-            }
-        }
-        cells.push(cell);
-        msize.push(lm.size);
-    }
-
-    // Positions.
-    let mut placed: Vec<Option<Placement>> = (0..b.nodes.len()).map(|_| None).collect();
-    for p in &b.places {
-        let Some(&i) = node_ix.get(p.node.value.as_str()) else {
+        let Some(order) = pin_numbers(&names).filter(|p| p.len() == nm.pins.len()) else {
             errs.push(Diagnostic::error(
-                BKS0101,
+                BKS0114,
                 format!(
-                    "`.pl` places node `{}`, which `.nodes` does not list",
-                    short(&p.node.value)
+                    "the pins of library cell `{name}` are not p0 to p{}",
+                    nm.pins.len()
                 ),
             ));
             continue;
         };
-        let name = short(&p.node.value);
-        let x = conv(dbu, p.at.0, &format!("`.pl` x of node `{name}`"), &mut errs);
-        let y = conv(dbu, p.at.1, &format!("`.pl` y of node `{name}`"), &mut errs);
-        let slot = &mut placed[i];
-        if slot.is_some() {
+        let w = conv(dbu, nm.size.0, &format!("width of master {name}"), errs);
+        let h = conv(dbu, nm.size.1, &format!("height of master {name}"), errs);
+        if let (Some(w), Some(h)) = (w, h)
+            && (w, h) != (lm.size.x, lm.size.y)
+        {
             errs.push(Diagnostic::error(
-                BKS0104,
-                format!("`.pl` gives node `{name}` twice"),
+                BKS0114,
+                format!(
+                    "library cell `{name}` is {} x {} DBU, the node size is {w} x {h}",
+                    lm.size.x, lm.size.y
+                ),
             ));
             continue;
         }
-        let (Some(x), Some(y)) = (x, y) else {
-            // The conversion error is reported; keep the slot taken.
-            *slot = Some(Placement {
-                at: Point::default(),
-                orient: Orient::N,
-                status: PlaceStatus::Placed,
-            });
-            continue;
-        };
-        let fixed = !matches!(p.fixed, Fixed::No) || !matches!(b.nodes[i].kind, NodeKind::Movable);
-        *slot = Some(Placement {
-            at: Point { x, y },
-            orient: orient(p.orient),
-            status: if fixed {
-                PlaceStatus::Fixed
-            } else {
-                PlaceStatus::Placed
-            },
-        });
+        cells.push(cell);
+        perm.push(order);
+        msize.push(lm.size);
     }
-    for (i, p) in placed.iter().enumerate() {
-        if p.is_none() {
-            errs.push(Diagnostic::error(
-                BKS0102,
-                format!("node `{}` has no `.pl` line", short(&b.nodes[i].name.value)),
-            ));
-        }
-    }
+    (cells, perm, msize)
+}
 
-    // Net pins.
-    let mut no_offset: u64 = 0;
-    let mut total_pins: usize = 0;
-    for (n, net) in b.nets.iter().enumerate() {
-        for (t, p) in net.pins.iter().enumerate() {
-            total_pins += 1;
-            no_offset += u64::from(p.offset.is_none());
-            if m.pin_of[n][t] == Masters::UNKNOWN_NODE
-                || !node_ix.contains_key(p.node.value.as_str())
-            {
-                errs.push(Diagnostic::error(
-                    BKS0101,
-                    format!(
-                        "net `{}` has a pin on node `{}`, which `.nodes` does not list",
-                        short(&net.name.value),
-                        short(&p.node.value)
-                    ),
-                ));
-            }
-        }
-    }
-    let n_pins = count(total_pins, "net pins").map_err(|d| vec![d])?;
-
-    // Rows and the die.
-    let mut rows: Vec<Row> = Vec::with_capacity(b.rows.len());
+/// The rows in DBU and the die, the bounding box of the rows.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "short names for the same few quantities"
+)]
+fn check_rows(b: &Bookshelf, dbu: DbuPerMicron, errs: &mut Errors) -> (Vec<Row>, Option<Rect>) {
+    let mut rows = Vec::with_capacity(b.rows.len());
     let mut die: Option<(i64, i64, i64, i64)> = None;
     for (i, r) in b.rows.iter().enumerate() {
         let w = |what: &str| format!("row {i} {what}");
-        let x = conv(dbu, r.x, &w("origin x"), &mut errs);
-        let y = conv(dbu, r.y, &w("coordinate"), &mut errs);
-        let h = conv(dbu, r.height, &w("height"), &mut errs);
-        let step = conv(dbu, r.site_spacing, &w("site spacing"), &mut errs);
+        let x = conv(dbu, r.x, &w("origin x"), errs);
+        let y = conv(dbu, r.y, &w("coordinate"), errs);
+        let h = conv(dbu, r.height, &w("height"), errs);
+        let step = conv(dbu, r.site_spacing, &w("site spacing"), errs);
         let (Some(x), Some(y), Some(h), Some(step)) = (x, y, h, step) else {
             continue;
         };
-        let x1 = i64::from(x) + i64::from(r.sites) * i64::from(step);
         let origin = Point { x, y };
         let (x, y, h) = (i64::from(x), i64::from(y), i64::from(h));
+        let x1 = x + i64::from(r.sites) * i64::from(step);
         let bb = (x.min(x1), y, x.max(x1), y + h);
         die = Some(die.map_or(bb, |d| {
             (d.0.min(bb.0), d.1.min(bb.1), d.2.max(bb.2), d.3.max(bb.3))
@@ -404,7 +282,7 @@ pub fn load(
             step,
         });
     }
-    let die_rect = die.and_then(|(x0, y0, x1, y1)| {
+    let die = die.and_then(|(x0, y0, x1, y1)| {
         let corners = (
             Dbu::try_from(x0),
             Dbu::try_from(y0),
@@ -421,61 +299,287 @@ pub fn load(
             None
         }
     });
-    if !errs.is_empty() {
-        return Err(errs.finish());
-    }
+    (rows, die)
+}
 
-    // Everything checked: change the design.
-    let mut notes = Vec::new();
+/// The positions in DBU, one per node in `.nodes` order.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "short names for the same few quantities"
+)]
+fn check_places(
+    b: &Bookshelf,
+    dbu: DbuPerMicron,
+    node_ix: &HashMap<&str, usize>,
+    errs: &mut Errors,
+) -> Vec<Placement> {
+    let mut placed: Vec<Option<Placement>> = vec![None; b.nodes.len()];
+    for p in &b.places {
+        let name = short(&p.node.value);
+        let Some(&i) = node_ix.get(p.node.value.as_str()) else {
+            errs.push(Diagnostic::error(
+                BKS0101,
+                format!("`.pl` places node `{name}`, which `.nodes` does not list"),
+            ));
+            continue;
+        };
+        let x = conv(dbu, p.at.0, &format!("`.pl` x of node `{name}`"), errs);
+        let y = conv(dbu, p.at.1, &format!("`.pl` y of node `{name}`"), errs);
+        if placed[i].is_some() {
+            errs.push(Diagnostic::error(
+                BKS0104,
+                format!("`.pl` gives node `{name}` twice"),
+            ));
+            continue;
+        }
+        let fixed = !matches!(p.fixed, Fixed::No) || !matches!(b.nodes[i].kind, NodeKind::Movable);
+        // A failed conversion is reported above; the slot is taken either way.
+        placed[i] = Some(Placement {
+            at: Point {
+                x: x.unwrap_or_default(),
+                y: y.unwrap_or_default(),
+            },
+            orient: orient(p.orient),
+            status: if fixed {
+                PlaceStatus::Fixed
+            } else {
+                PlaceStatus::Placed
+            },
+        });
+    }
+    for (n, p) in b.nodes.iter().zip(&placed) {
+        if p.is_none() {
+            errs.push(Diagnostic::error(
+                BKS0102,
+                format!("node `{}` has no `.pl` line", short(&n.name.value)),
+            ));
+        }
+    }
+    placed.into_iter().flatten().collect()
+}
+
+/// Rows of equal size, and the library site is that size.
+fn check_site(b: &Bookshelf, site: &Site, dbu: DbuPerMicron, errs: &mut Errors) {
+    match site_size(b) {
+        Err(e) => errs.push(e),
+        Ok(None) => {}
+        Ok(Some((w, h))) => {
+            let sw = conv(dbu, w, "site width", errs);
+            let sh = conv(dbu, h, "site height", errs);
+            if let (Some(sw), Some(sh)) = (sw, sh)
+                && (sw, sh) != (site.size.x, site.size.y)
+            {
+                errs.push(Diagnostic::error(
+                    BKS0114,
+                    format!(
+                        "the library site is {} x {} DBU, the rows have {sw} x {sh}",
+                        site.size.x, site.size.y
+                    ),
+                ));
+            }
+        }
+    }
+}
+
+fn check_net_names(b: &Bookshelf, errs: &mut Errors) {
+    let mut seen: HashSet<&str> = HashSet::with_capacity(b.nets.len());
+    for n in &b.nets {
+        if !seen.insert(n.name.value.as_str()) {
+            errs.push(Diagnostic::error(
+                BKS0103,
+                format!("net name `{}` is used twice", short(&n.name.value)),
+            ));
+        }
+    }
+}
+
+/// Checks that every net pin has a node. Returns the pins without offset and all pins.
+fn check_net_pins(
+    b: &Bookshelf,
+    m: &Masters,
+    node_ix: &HashMap<&str, usize>,
+    errs: &mut Errors,
+) -> (u64, usize) {
+    let (mut no_offset, mut total) = (0u64, 0usize);
+    for (n, net) in b.nets.iter().enumerate() {
+        for (t, p) in net.pins.iter().enumerate() {
+            total += 1;
+            no_offset += u64::from(p.offset.is_none());
+            if m.pin_of[n][t] == Masters::UNKNOWN_NODE
+                || !node_ix.contains_key(p.node.value.as_str())
+            {
+                errs.push(Diagnostic::error(
+                    BKS0101,
+                    format!(
+                        "net `{}` has a pin on node `{}`, which `.nodes` does not list",
+                        short(&net.name.value),
+                        short(&p.node.value)
+                    ),
+                ));
+            }
+        }
+    }
+    (no_offset, total)
+}
+
+/// The warning and the note that do not depend on the apply step.
+fn notes(b: &Bookshelf, no_offset: u64) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
     if !b.rows.is_empty() {
-        notes.push(Diagnostic::warning(
+        out.push(Diagnostic::warning(
             BKS0107,
             "the reader ignores `Siteorient`: every row is stored with orientation N",
         ));
     }
     if no_offset > 0 {
-        notes.push(Diagnostic::note(
+        out.push(Diagnostic::note(
             BKS0108,
             format!("{no_offset} pins have no offset and sit at the node centre"),
         ));
     }
-    txn.set_libs(libs).map_err(|e| db(&e))?;
-    let Some(set): Option<Arc<LibSet>> = txn.design().libs.clone() else {
-        return Err(mismatch("the library set did not load".to_owned()));
+    out
+}
+
+/// Every check, before any change. Returns the plan and the notes.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "short names for the same few quantities"
+)]
+fn validate<'a>(
+    b: &'a Bookshelf,
+    m: &Masters,
+    libs: &LibSet,
+    txn: &Txn<'_>,
+) -> Result<(Plan<'a>, Vec<Diagnostic>), Vec<Diagnostic>> {
+    let d = txn.design();
+    if d.libs.is_some()
+        || d.top.is_some()
+        || !d.modules.is_empty()
+        || !d.insts.is_empty()
+        || !d.nets.is_empty()
+    {
+        return Err(vec![Diagnostic::error(
+            BKS0106,
+            "the design already has a netlist or a library set",
+        )]);
+    }
+    let mismatch = |what: String| vec![Diagnostic::error(BKS0114, what)];
+    let n_nodes = count(b.nodes.len(), "nodes").map_err(|d| vec![d])?;
+    let n_nets = count(b.nets.len(), "nets").map_err(|d| vec![d])?;
+    let rows_n = count(b.rows.len(), "rows").map_err(|d| vec![d])?;
+    if m.of_node.len() != b.nodes.len()
+        || m.pin_of.len() != b.nets.len()
+        || m.pin_of
+            .iter()
+            .zip(&b.nets)
+            .any(|(r, n)| r.len() != n.pins.len())
+    {
+        return Err(mismatch(
+            "the masters do not belong to this design".to_owned(),
+        ));
+    }
+    let Some(site) = libs.sites().first().filter(|s| s.name == "core") else {
+        return Err(mismatch("the library has no site `core` first".to_owned()));
     };
+    let Ok(dbu) = DbuPerMicron::new(libs.dbu_per_micron()) else {
+        return Err(mismatch("the library has no database unit".to_owned()));
+    };
+    let mut node_ix: HashMap<&str, usize> = HashMap::with_capacity(b.nodes.len());
+    for (i, n) in b.nodes.iter().enumerate() {
+        if node_ix.insert(n.name.value.as_str(), i).is_some() {
+            return Err(mismatch(format!(
+                "node name `{}` is used twice; the masters were made from another design",
+                short(&n.name.value)
+            )));
+        }
+    }
+    let mut errs = Errors::default();
+
+    check_site(b, site, dbu, &mut errs);
+    check_net_names(b, &mut errs);
+    let (cells, perm, msize) = check_library(m, libs, dbu, &mut errs);
+    let placed = check_places(b, dbu, &node_ix, &mut errs);
+
+    let (no_offset, total_pins) = check_net_pins(b, m, &node_ix, &mut errs);
+    let pins = count(total_pins, "net pins").map_err(|d| vec![d])?;
+    let (rows, die) = check_rows(b, dbu, &mut errs);
+    if !errs.is_empty() {
+        return Err(errs.finish());
+    }
+
+    let notes = notes(b, no_offset);
+    let terminals = b
+        .nodes
+        .iter()
+        .filter(|n| !matches!(n.kind, NodeKind::Movable))
+        .count();
+    let summary = BookshelfSummary {
+        nodes: n_nodes,
+        terminals: count(terminals, "terminals").map_err(|d| vec![d])?,
+        nets: n_nets,
+        pins,
+        rows: rows_n,
+    };
+    let plan = Plan {
+        cells,
+        perm,
+        msize,
+        node_ix,
+        placed,
+        rows,
+        die,
+        total_pins,
+        summary,
+    };
+    Ok((plan, notes))
+}
+
+/// Writes the checked design. An error here is a database error; the library set may be loaded
+/// already, so the caller drops the transaction.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "short names for the same few quantities"
+)]
+fn apply(
+    b: &Bookshelf,
+    m: &Masters,
+    libs: LibSet,
+    top: &str,
+    txn: &mut Txn<'_>,
+    plan: &Plan<'_>,
+) -> Result<Option<Diagnostic>, Vec<Diagnostic>> {
+    let set = libs.clone();
+    txn.set_libs(libs).map_err(|e| db(&e))?;
     let module = txn.add_module(top);
     txn.set_top(Some(module)).map_err(|e| db(&e))?;
 
     let mut base: Vec<usize> = Vec::with_capacity(b.nodes.len());
     let mut next = 0usize;
-    let mut pin_ids: Vec<PinId> = vec![PinId::new(0); total_pins];
-    let mut terminals = 0u32;
+    let mut pin_ids: Vec<PinId> = vec![PinId::new(0); plan.total_pins];
     let mut outside = 0u64;
     for (i, node) in b.nodes.iter().enumerate() {
         let k = m.of_node[i] as usize;
-        let cell = cells[k];
+        let cell = plan.cells[k];
         let inst = txn
             .add_inst(&node.name.value, module, MasterRef::LibCell(cell))
             .map_err(|e| db(&e))?;
-        let pl = placed[i]
-            .as_ref()
-            .ok_or_else(|| mismatch("a position vanished".to_owned()))?;
+        let pl = plan.placed[i];
         txn.place(inst, pl.at, pl.orient, pl.status)
             .map_err(|e| db(&e))?;
         base.push(next);
         for (j, mp) in set.master(cell).pins.iter().enumerate() {
             let pid = txn.add_pin(inst, &mp.name).map_err(|e| db(&e))?;
-            pin_ids[next + usize::from(perm[k][j])] = pid;
+            pin_ids[next + usize::from(plan.perm[k][j])] = pid;
         }
-        next += perm[k].len();
-        terminals += u32::from(!matches!(node.kind, NodeKind::Movable));
+        next += plan.perm[k].len();
         if pl.status == PlaceStatus::Fixed
-            && let Some(r) = die_rect
+            && let Some(r) = plan.die
         {
+            let size = plan.msize[k];
             let (w, h) = if is_sideways(pl.orient) {
-                (msize[k].y, msize[k].x)
+                (size.y, size.x)
             } else {
-                (msize[k].x, msize[k].y)
+                (size.x, size.y)
             };
             let inside = pl.at.x >= r.lo.x
                 && pl.at.y >= r.lo.y
@@ -487,15 +591,14 @@ pub fn load(
     for (n, net) in b.nets.iter().enumerate() {
         let id = txn.add_net(&net.name.value, module).map_err(|e| db(&e))?;
         for (t, p) in net.pins.iter().enumerate() {
-            let Some(&i) = node_ix.get(p.node.value.as_str()) else {
+            let Some(&i) = plan.node_ix.get(p.node.value.as_str()) else {
                 continue;
             };
-            let slot = base[i] + usize::from(m.pin_of[n][t]);
-            let pin = pin_ids[slot];
+            let pin = pin_ids[base[i] + usize::from(m.pin_of[n][t])];
             txn.connect(pin, Some(id)).map_err(|e| db(&e))?;
         }
     }
-    for (i, r) in rows.iter().enumerate() {
+    for (i, r) in plan.rows.iter().enumerate() {
         txn.add_row(
             &i.to_string(),
             "core",
@@ -505,25 +608,49 @@ pub fn load(
             Point { x: r.step, y: 0 },
         );
     }
-    if die_rect.is_some() {
-        txn.set_die(die_rect).map_err(|e| db(&e))?;
+    if plan.die.is_some() {
+        txn.set_die(plan.die).map_err(|e| db(&e))?;
     }
-    if outside > 0 {
-        notes.push(Diagnostic::note(
+    Ok((outside > 0).then(|| {
+        Diagnostic::note(
             BKS0113,
             format!(
-                "{outside} fixed nodes do not lie inside the die, the bounding box of the rows"
+                "{outside} fixed nodes do not lie fully inside the die, the bounding box of the rows"
             ),
-        ));
-    }
-    Ok((
-        BookshelfSummary {
-            nodes: n_nodes,
-            terminals,
-            nets: n_nets,
-            pins: n_pins,
-            rows: n_rows,
-        },
-        notes,
-    ))
+        )
+    }))
+}
+
+/// Loads `b` into `txn`.
+///
+/// `libs` is the library set of the synthetic library built from `m`. The loader stores it with
+/// `set_libs`. The set is in memory only; a checkpoint of it cannot be resumed (issue #143).
+///
+/// The die is the bounding box of the rows. Without rows there is no die. A fixed node is
+/// outside when it does not lie fully inside the die; the note `BKS0113` counts them.
+///
+/// Every check runs before the first change. On an error from `validate` the transaction is
+/// untouched. If the database reports an error while the design is written, which is not
+/// expected after the checks, the library set may be loaded already: the caller must drop the
+/// transaction.
+///
+/// # Errors
+///
+/// Returns the diagnostics when there is an error: `BKS0101` for a node in `.nets` or `.pl`
+/// that `.nodes` does not list, `BKS0102` for a node without a `.pl` line, `BKS0103` for a net
+/// name used twice, `BKS0104` for a node that `.pl` gives twice, `BKS0105` for rows that differ,
+/// `BKS0106` when the design is not empty, `BKS0109` for a length that is not a whole number of
+/// DBU or is out of range, `BKS0114` when `m` or `libs` do not belong to `b` (including a node
+/// name used twice, which `masters` rejects). A database error is returned as its own
+/// diagnostic.
+pub fn load(
+    b: &Bookshelf,
+    m: &Masters,
+    libs: LibSet,
+    top: &str,
+    txn: &mut Txn<'_>,
+) -> Result<(BookshelfSummary, Vec<Diagnostic>), Vec<Diagnostic>> {
+    let (plan, mut notes) = validate(b, m, &libs, txn)?;
+    notes.extend(apply(b, m, libs, top, txn, &plan)?);
+    Ok((plan.summary, notes))
 }

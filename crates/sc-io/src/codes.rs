@@ -20,7 +20,7 @@ pub const BKS0007: Code = Code::new("BKS0007");
 pub const BKS0101: Code = Code::new("BKS0101");
 /// A Bookshelf node without a `.pl` line.
 pub const BKS0102: Code = Code::new("BKS0102");
-/// A Bookshelf node or net name used twice.
+/// A Bookshelf net name used twice.
 pub const BKS0103: Code = Code::new("BKS0103");
 /// A Bookshelf `.pl` file that gives a node twice.
 pub const BKS0104: Code = Code::new("BKS0104");
@@ -32,7 +32,7 @@ pub const BKS0106: Code = Code::new("BKS0106");
 pub const BKS0107: Code = Code::new("BKS0107");
 /// A Bookshelf pin without an offset, placed at the node centre (note, folded).
 pub const BKS0108: Code = Code::new("BKS0108");
-/// A Bookshelf length that is not a whole number of DBU.
+/// A Bookshelf length that is not a whole number of DBU or is out of range.
 pub const BKS0109: Code = Code::new("BKS0109");
 /// A Bookshelf node with more than 65535 net pins.
 pub const BKS0110: Code = Code::new("BKS0110");
@@ -242,17 +242,21 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BKS0101,
         summary: "Bookshelf node not in .nodes",
-        explanation: "A `.nets` or `.pl` line names a node that `.nodes` does not list. The message names the net or the file and the node. Severity: error.",
+        explanation: "A `.nets` or `.pl` line names a node that `.nodes` does not \
+                      list. The message names the net or the file and the node. \
+                      Severity: error.",
     },
     CodeInfo {
         code: BKS0102,
         summary: "Bookshelf node without a position",
-        explanation: "A node of `.nodes` has no line in `.pl`, so it has no position. Severity: error.",
+        explanation: "A node of `.nodes` has no line in `.pl`, so it has no position. \
+                      Severity: error.",
     },
     CodeInfo {
         code: BKS0103,
-        summary: "Bookshelf name used twice",
-        explanation: "Two nodes or two nets have the same name. Severity: error.",
+        summary: "Bookshelf net name used twice",
+        explanation: "Two nets have the same name. Severity: error. A node name used \
+                      twice is BKS0111.",
     },
     CodeInfo {
         code: BKS0104,
@@ -262,27 +266,35 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BKS0105,
         summary: "Bookshelf rows differ",
-        explanation: "The rows of the `.scl` file do not all have the same height and site width, so one placement site cannot describe them. Severity: error.",
+        explanation: "The rows of the `.scl` file do not all have the same height and \
+                      site width, so one placement site cannot describe them. \
+                      Severity: error.",
     },
     CodeInfo {
         code: BKS0106,
         summary: "design already has a netlist or a library set",
-        explanation: "The Bookshelf loader needs an empty design: no modules, instances or top module, and no library set. Severity: error.",
+        explanation: "The Bookshelf loader needs an empty design: no modules, \
+                      instances or top module, and no library set. Severity: error.",
     },
     CodeInfo {
         code: BKS0107,
         summary: "Bookshelf rows read as orientation N",
-        explanation: "The reader ignores `Siteorient`, so every row is stored with orientation `N`. Severity: warning, once per load.",
+        explanation: "The reader ignores `Siteorient`, so every row is stored with \
+                      orientation `N`. Severity: warning, once per load.",
     },
     CodeInfo {
         code: BKS0108,
         summary: "Bookshelf pin without offset",
-        explanation: "A net pin has no offset and sits at the node centre. One note per load, with the count. Severity: note.",
+        explanation: "A net pin has no offset and sits at the node centre. One note \
+                      per load, with the count. Severity: note.",
     },
     CodeInfo {
         code: BKS0109,
-        summary: "Bookshelf length is not a whole number of DBU",
-        explanation: "A position, row coordinate or row size is not a whole number of database units at the library scale. The message names the value and the scale. Raise the Bookshelf scale of the library build. Severity: error.",
+        summary: "Bookshelf length is not whole DBU or out of range",
+        explanation: "A position, row coordinate or row size is not a whole number of \
+                      database units at the library scale, or is out of range. The \
+                      message names the value and the scale. Raise the Bookshelf scale \
+                      of the library build. Severity: error.",
     },
     CodeInfo {
         code: BKS0110,
@@ -304,13 +316,19 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: BKS0113,
-        summary: "Bookshelf fixed nodes outside the die",
-        explanation: "The die is the bounding box of the rows. Fixed nodes that do not lie inside it are counted in one note; the die does not grow to hold them. Severity: note.",
+        summary: "Bookshelf fixed nodes not inside the die",
+        explanation: "The die is the bounding box of the rows. Fixed nodes that do not \
+                      lie fully inside it are counted in one note; the die does not \
+                      grow to hold them. Severity: note.",
     },
     CodeInfo {
         code: BKS0114,
         summary: "Bookshelf masters and library set do not match",
-        explanation: "The masters or the library set do not belong to the design: a master has no library cell `m<k>`, a cell has other pins than the master, the library has no site `core`, or the counts of `Masters` differ from the design. Severity: error.",
+        explanation: "The masters or the library set do not belong to the design: a \
+                      master has no library cell `m<k>`, a cell has other pins or \
+                      another size than the master, the library site is not `core` or \
+                      differs from the rows, the design repeats a node name, or the \
+                      counts of `Masters` differ from the design. Severity: error.",
     },
     CodeInfo {
         code: IO0001,

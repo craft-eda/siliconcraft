@@ -1035,6 +1035,10 @@ mod tests {
         let (_, d) = read_nodes(src.as_bytes(), "a.nodes").unwrap();
         assert_eq!(d.len(), 1, "{d:?}");
         assert_eq!(d[0].code.as_str(), "BKS0006");
+        // A count of both kinds is silent.
+        let src = src.replace("NumTerminals : 1", "NumTerminals : 2");
+        let (_, d) = read_nodes(src.as_bytes(), "a.nodes").unwrap();
+        assert!(d.is_empty(), "{d:?}");
     }
 
     #[test]
