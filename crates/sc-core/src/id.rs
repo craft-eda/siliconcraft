@@ -277,6 +277,10 @@ define_id!(
     /// Identifies a placement site in a compiled library.
     SiteId, "site"
 );
+define_id!(
+    /// Identifies a datapath region.
+    DpRegionId, "dp_region"
+);
 
 /// The version number of a published design. Every commit, undo and redo publishes a new,
 /// strictly higher epoch, so an epoch never names two different contents.
@@ -312,6 +316,11 @@ mod tests {
         assert_eq!(RegionId::new(1).to_string(), "region#1");
         assert_eq!(GroupId::new(2).to_string(), "group#2");
         assert_eq!(SegId::new(3).to_string(), "seg#3");
+    }
+
+    #[test]
+    fn dp_region_id_display() {
+        assert_eq!(DpRegionId::new(3).to_string(), "dp_region#3");
     }
 
     #[test]

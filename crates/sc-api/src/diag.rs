@@ -4,8 +4,8 @@ use std::borrow::Cow;
 
 use sc_core::geom::Point;
 use sc_core::id::{
-    BlockageId, BusId, Epoch, GroupId, InstId, IoPinId, LibCellId, ModuleId, NetId, PinId, PortId,
-    RegionId, RowId, SegId, TrackId,
+    BlockageId, BusId, DpRegionId, Epoch, GroupId, InstId, IoPinId, LibCellId, ModuleId, NetId,
+    PinId, PortId, RegionId, RowId, SegId, TrackId,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -132,6 +132,8 @@ pub enum ObjRef {
     Seg(SegId),
     /// A cell of the loaded library set.
     LibCell(LibCellId),
+    /// A datapath region.
+    DpRegion(DpRegionId),
 }
 
 impl std::fmt::Display for ObjRef {
@@ -151,6 +153,7 @@ impl std::fmt::Display for ObjRef {
             Self::Group(id) => id.fmt(f),
             Self::Seg(id) => id.fmt(f),
             Self::LibCell(id) => id.fmt(f),
+            Self::DpRegion(id) => id.fmt(f),
         }
     }
 }
@@ -295,6 +298,16 @@ mod tests {
                 .unwrap()
                 .starts_with("{\"span\":")
         );
+    }
+
+    #[test]
+    fn obj_ref_dp_region_round_trips() {
+        use sc_core::id::DpRegionId;
+        let r = ObjRef::DpRegion(DpRegionId::new(2));
+        let v = serde_json::to_value(r).unwrap();
+        assert_eq!(v, serde_json::json!({"dp_region": 2}));
+        assert_eq!(serde_json::from_value::<ObjRef>(v).unwrap(), r);
+        assert_eq!(r.to_string(), "dp_region#2");
     }
 
     #[test]

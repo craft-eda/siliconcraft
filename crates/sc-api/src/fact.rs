@@ -16,8 +16,8 @@ pub enum Fact {
     /// The design's library set names compiled libraries, so masters have sizes, pins
     /// and timing. Needed by floorplanning, placement and STA.
     Library,
-    /// A gate-level netlist is loaded (Verilog, DEF or Bookshelf). Needed by every
-    /// engine.
+    /// A gate-level netlist is loaded (Verilog, DEF or Bookshelf) or made by
+    /// `synth.map`. Needed by every engine.
     Netlist,
     /// The SDC subset is loaded (clocks, I/O delays, loads). Needed by STA.
     Constraints,
@@ -32,11 +32,23 @@ pub enum Fact {
     Legal,
     /// Estimated wire parasitics exist. Needed by SPEF out. Broken by any move.
     Parasitics,
+    /// RTL sources are read (`rtl.read`). Needed by elaboration and by `synth.check`.
+    Rtl,
+    /// The design has a Word IR (`synth.elaborate`). Needed by Word IR passes, datapath
+    /// exploration, lowering and reselection.
+    Word,
+    /// Every datapath region has a recorded architecture choice (`synth.datapath`).
+    /// Needed by reselection. Broken by Word IR optimisation.
+    Datapath,
+    /// The design has a Bit IR (`synth.lower`). Needed by sequential and logic
+    /// optimisation and by mapping. Broken by Word IR optimisation and datapath
+    /// exploration.
+    Bit,
 }
 
 impl Fact {
     /// Every fact, in declaration order.
-    pub const ALL: [Fact; 7] = [
+    pub const ALL: [Fact; 11] = [
         Fact::Library,
         Fact::Netlist,
         Fact::Constraints,
@@ -44,6 +56,10 @@ impl Fact {
         Fact::Placed,
         Fact::Legal,
         Fact::Parasitics,
+        Fact::Rtl,
+        Fact::Word,
+        Fact::Datapath,
+        Fact::Bit,
     ];
 
     /// The stable bit of this fact: its position in declaration order.
@@ -63,9 +79,97 @@ impl Fact {
             Fact::Placed => "placed",
             Fact::Legal => "legal",
             Fact::Parasitics => "parasitics",
+            Fact::Rtl => "rtl",
+            Fact::Word => "word",
+            Fact::Datapath => "datapath",
+            Fact::Bit => "bit",
         }
     }
 }
+
+/// What a synthesis command needs, provides and breaks (spec section 9). The `CommandMeta`
+/// of each `synth.*` command uses its row of [`SYNTH_CONTRACTS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SynthContract {
+    /// The command name.
+    pub command: &'static str,
+    /// Facts that must hold before the command runs.
+    pub requires: &'static [Fact],
+    /// Facts that hold after the command.
+    pub provides: &'static [Fact],
+    /// Facts the command breaks.
+    pub invalidates: &'static [Fact],
+}
+
+/// The synthesis contracts, one row per command, in flow order.
+pub const SYNTH_CONTRACTS: [SynthContract; 10] = [
+    SynthContract {
+        command: "rtl.read",
+        requires: &[],
+        provides: &[Fact::Rtl],
+        invalidates: &[],
+    },
+    SynthContract {
+        command: "synth.elaborate",
+        requires: &[Fact::Rtl],
+        provides: &[Fact::Word],
+        invalidates: &[],
+    },
+    SynthContract {
+        command: "synth.word_opt",
+        requires: &[Fact::Word],
+        provides: &[],
+        invalidates: &[Fact::Datapath, Fact::Bit, Fact::Netlist],
+    },
+    SynthContract {
+        command: "synth.datapath",
+        requires: &[Fact::Word, Fact::Library, Fact::Constraints],
+        provides: &[Fact::Datapath],
+        invalidates: &[Fact::Bit],
+    },
+    SynthContract {
+        command: "synth.lower",
+        requires: &[Fact::Word, Fact::Library],
+        provides: &[Fact::Bit],
+        invalidates: &[Fact::Netlist],
+    },
+    SynthContract {
+        command: "synth.seq_opt",
+        requires: &[Fact::Bit],
+        provides: &[],
+        invalidates: &[Fact::Netlist],
+    },
+    SynthContract {
+        command: "synth.logic_opt",
+        requires: &[Fact::Bit],
+        provides: &[],
+        invalidates: &[Fact::Netlist],
+    },
+    SynthContract {
+        command: "synth.map",
+        requires: &[Fact::Bit, Fact::Library, Fact::Constraints],
+        provides: &[Fact::Netlist],
+        invalidates: &[],
+    },
+    SynthContract {
+        command: "synth.reselect",
+        requires: &[
+            Fact::Netlist,
+            Fact::Library,
+            Fact::Constraints,
+            Fact::Word,
+            Fact::Datapath,
+        ],
+        provides: &[],
+        invalidates: &[Fact::Placed, Fact::Legal, Fact::Parasitics],
+    },
+    SynthContract {
+        command: "synth.check",
+        requires: &[Fact::Rtl, Fact::Netlist],
+        provides: &[],
+        invalidates: &[],
+    },
+];
 
 /// A set of [`Fact`]s. It serialises as a sorted array of fact names.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -167,6 +271,10 @@ mod tests {
             Fact::Placed => 4,
             Fact::Legal => 5,
             Fact::Parasitics => 6,
+            Fact::Rtl => 7,
+            Fact::Word => 8,
+            Fact::Datapath => 9,
+            Fact::Bit => 10,
         }
     }
 
@@ -176,7 +284,7 @@ mod tests {
             assert_eq!(index(f), i, "{}", f.name());
             assert_eq!(f.bit(), 1 << i);
         }
-        assert_eq!(Fact::ALL.len(), 1 + index(Fact::Parasitics));
+        assert_eq!(Fact::ALL.len(), 1 + index(Fact::Bit));
     }
 
     #[test]
@@ -192,7 +300,7 @@ mod tests {
             let back: Fact = serde_json::from_value(v).unwrap();
             assert_eq!(back, f);
         }
-        assert_eq!(Fact::ALL.len(), 7);
+        assert_eq!(Fact::ALL.len(), 11);
     }
 
     #[test]
@@ -208,7 +316,8 @@ mod tests {
         assert_eq!(s.bits(), 0b1_0010);
         assert_eq!(FactSet::from_bits(s.bits()), Some(s));
         assert_eq!(FactSet::from_bits(0), Some(FactSet::new()));
-        assert_eq!(FactSet::from_bits(1 << 7), None);
+        assert_eq!(FactSet::from_bits(1 << 11), None);
+        assert!(FactSet::from_bits(1 << 10).is_some());
         assert_eq!(FactSet::from_bits(u64::MAX), None);
         let mut t = s;
         t.remove(Fact::Netlist);
@@ -224,5 +333,64 @@ mod tests {
         assert_eq!(serde_json::from_value::<FactSet>(v).unwrap(), s);
         assert!(serde_json::from_str::<FactSet>(r#"["placed","placed"]"#).is_err());
         assert!(serde_json::from_str::<FactSet>(r#"["nope"]"#).is_err());
+    }
+
+    #[test]
+    fn new_facts_have_pinned_bits() {
+        assert_eq!(Fact::Rtl.bit(), 1 << 7);
+        assert_eq!(Fact::Word.bit(), 1 << 8);
+        assert_eq!(Fact::Datapath.bit(), 1 << 9);
+        assert_eq!(Fact::Bit.bit(), 1 << 10);
+        assert_eq!(Fact::Rtl.name(), "rtl");
+        assert_eq!(Fact::Word.name(), "word");
+        assert_eq!(Fact::Datapath.name(), "datapath");
+        assert_eq!(Fact::Bit.name(), "bit");
+    }
+
+    #[test]
+    fn synth_contracts_match_spec() {
+        use Fact::{
+            Bit, Constraints, Datapath, Legal, Library, Netlist, Parasitics, Placed, Rtl, Word,
+        };
+        type Row = (
+            &'static str,
+            &'static [Fact],
+            &'static [Fact],
+            &'static [Fact],
+        );
+        let rows: [Row; 10] = [
+            ("rtl.read", &[], &[Rtl], &[]),
+            ("synth.elaborate", &[Rtl], &[Word], &[]),
+            ("synth.word_opt", &[Word], &[], &[Datapath, Bit, Netlist]),
+            (
+                "synth.datapath",
+                &[Word, Library, Constraints],
+                &[Datapath],
+                &[Bit],
+            ),
+            ("synth.lower", &[Word, Library], &[Bit], &[Netlist]),
+            ("synth.seq_opt", &[Bit], &[], &[Netlist]),
+            ("synth.logic_opt", &[Bit], &[], &[Netlist]),
+            ("synth.map", &[Bit, Library, Constraints], &[Netlist], &[]),
+            (
+                "synth.reselect",
+                &[Netlist, Library, Constraints, Word, Datapath],
+                &[],
+                &[Placed, Legal, Parasitics],
+            ),
+            ("synth.check", &[Rtl, Netlist], &[], &[]),
+        ];
+        for (row, c) in rows.iter().zip(SYNTH_CONTRACTS.iter()) {
+            assert_eq!(c.command, row.0);
+            assert_eq!(c.requires, row.1, "{} requires", row.0);
+            assert_eq!(c.provides, row.2, "{} provides", row.0);
+            assert_eq!(c.invalidates, row.3, "{} invalidates", row.0);
+        }
+    }
+
+    #[test]
+    fn netlist_doc_names_synth_map() {
+        let s = serde_json::to_string(&schemars::schema_for!(Fact)).unwrap();
+        assert!(s.contains("synth.map"), "{s}");
     }
 }
