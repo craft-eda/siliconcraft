@@ -1,8 +1,8 @@
 # Liberty inventory: the constructs of the Liberty User Guides and Reference Manual Suite 2020.09 and of the CCS characterization guides, one per line, tab separated.
 # name: group, attribute or define name; a name ending in * is a prefix.
-# context: the enclosing group in the names of the construct table (sc_io::liberty::CONSTRUCTS). The groups cell_rise, cell_fall, rise_transition, fall_transition, rise_constraint and fall_constraint share the context `table` for their index_N and values attributes.
-# version: 2020.09 (the suite: Reference Manual and User Guide Volume 1), CCST-3.4, CCSN-1.4 or CCSP-5.0 (the CCS guides), or `extra` for a row the table keeps on purpose.
-# reference: RM = Reference Manual R-2020.09, UG1 = User Guide Volume 1 R-2020.09, CCST = CCS Timing Library Characterization Guidelines 3.4, CCSN = CCS noise Characterization Guideline 1.4, CCSP = CCS Power Library Characterization Guideline 5.0; then `p` and the printed page number (from the page footer), and the section heading. A row can cite several places, separated by `; `.
+# context: the enclosing group in the names of the construct table (sc_io::liberty::CONSTRUCTS). The groups cell_rise, cell_fall, rise_transition, fall_transition, rise_constraint and fall_constraint share the context `table` for their index_N and values attributes. The context `top` holds the first group of a file that is not a logic library.
+# version: 2020.09 (the suite: Reference Manual and User Guide Volume 1), UG2-2007.03 (User Guide Volume 2, only the two `top` rows), CCST-3.4, CCSN-1.4 or CCSP-5.0 (the CCS guides), or `extra` for a row the table keeps on purpose.
+# reference: RM = Reference Manual R-2020.09, UG1 = User Guide Volume 1, UG2 = User Guide Volume 2 (version 2007.03; only its two `top` rows), CCST = CCS Timing Library Characterization Guidelines 3.4, CCSN = CCS noise Characterization Guideline 1.4, CCSP = CCS Power Library Characterization Guideline 5.0; then `p` and the printed page number (from the page footer), and the section heading. A row can cite several places, separated by `; `.
 # note: a note that starts with `context` is counted as a context not shown in the reference. `context not in reference` means the reference does not show the construct in that group.
 name	context	version	reference	note
 bus_naming_style	library	2020.09	RM p21, bus_naming_style Simple Attribute	
@@ -1533,3 +1533,5 @@ index_1	lut_values	CCSP-5.0	CCSP p13, 3.7 Voltage-Dependent Intrinsic Parasitic 
 values	lut_values	CCSP-5.0	CCSP p13, 3.7 Voltage-Dependent Intrinsic Parasitic Requirements	
 memory	cell	CCSN-1.4	CCSN p31, CCS Noise Liberty Extension (June 2016)	
 ccsn_last_stage	bus	CCSN-1.4	CCSN p31, CCS Noise Liberty Extension (June 2016)	
+phys_library	top	UG2-2007.03	UG2 p28, phys_library Group	
+physical_library	top	UG2-2007.03	UG2 p325, .plib Format	the .plib example of the user guide names the top group so

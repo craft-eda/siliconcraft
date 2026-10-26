@@ -689,6 +689,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("gate_leakage", "data of a dropped group lost"; "one_value", "zero_value");
     Ignored("lut_values", "data of a dropped group lost"; "index_1", "values");
     Ignored("cell", "memory description lost"; "memory");
+    // First groups of files that are not logic libraries: a physical library (User Guide
+    // Volume 2) is rejected as a whole with `LIB0010` and not inventoried.
+    Error("top", "physical library construct, rejected with its file"; "phys_library",
+        "physical_library");
 };
 
 /// Finds the row for `name` inside `context`, honouring `prefix*` rows.
@@ -783,6 +787,8 @@ mod tests {
             ("timing", "related_bus_pins"),
             ("table", "orders"),
             ("table", "variable_2_range"),
+            ("top", "phys_library"),
+            ("top", "physical_library"),
         ] {
             assert_eq!(support(ctx, name), Support::Error, "{ctx} {name}");
         }

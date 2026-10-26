@@ -183,6 +183,7 @@ fn cites_page(s: &str, prefix: &str) -> bool {
 const LIBERTY_SOURCES: &[(&str, &str, usize)] = &[
     ("RM ", "2020.09", 898),
     ("UG1 ", "2020.09", 600),
+    ("UG2 ", "UG2-2007.03", 2),
     ("CCST ", "CCST-3.4", 4),
     ("CCSN ", "CCSN-1.4", 5),
     ("CCSP ", "CCSP-5.0", 4),
@@ -214,6 +215,27 @@ fn liberty_entries_cite_a_printed_page_of_a_listed_document() {
     }
 }
 
+#[test]
+fn physical_library_has_only_its_top_rows() {
+    // User Guide Volume 2 describes a physical library: a file with a `phys_library` group
+    // instead of a `library` group. It is not Liberty cell input and is not inventoried; the
+    // two names that start such a file are errors in the context `top`.
+    let items = parse_inventory(sc_io::liberty::INVENTORY).unwrap();
+    let ug2: Vec<_> = items
+        .iter()
+        .filter(|i| i.reference.starts_with("UG2 "))
+        .map(|i| (i.context, i.name))
+        .collect();
+    assert_eq!(ug2, [("top", "phys_library"), ("top", "physical_library")]);
+    for (context, name) in ug2 {
+        let row = sc_io::liberty::CONSTRUCTS
+            .iter()
+            .find(|c| c.context == context && c.name == name)
+            .unwrap();
+        assert_eq!(row.support, sc_io::coverage::Support::Error);
+    }
+}
+
 /// The local copies of the documents that rows of the new sources cite, by citation prefix: the
 /// file name and how a page footer reads. The copies are not part of the repository; the test
 /// below finds them in `SC_LIBERTY_REFS` or in `.scratch/refs/liberty` of a parent directory.
@@ -222,6 +244,11 @@ const LIBERTY_TEXTS: &[(&str, &str, Footer)] = &[
         "UG1 ",
         "lug1.txt",
         Footer::Starts("Liberty User Guide Volume 1"),
+    ),
+    (
+        "UG2 ",
+        "lug2.txt",
+        Footer::Starts("Liberty User Guide Volume 2"),
     ),
     (
         "CCST ",

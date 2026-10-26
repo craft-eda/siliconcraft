@@ -2,7 +2,7 @@
 
 use sc_api::diag::{Code, Diagnostic};
 
-use crate::codes::{LIB0001, LIB0004, LIB0005, LIB0006, LIB0007, LIB0009};
+use crate::codes::{LIB0001, LIB0004, LIB0005, LIB0006, LIB0007, LIB0009, LIB0010};
 use crate::coverage::{Support, Tally};
 use crate::liberty::constructs;
 use crate::liberty::model::{
@@ -456,6 +456,17 @@ impl<'f> Reader<'f> {
                         self.halt = true;
                     }
                 }
+            } else if self.lib.is_none()
+                && constructs::find("top", &name).is_some_and(|c| c.support == Support::Error)
+            {
+                self.error(
+                    LIB0010,
+                    format!(
+                        "`{name}` is a physical library: the reader reads `library` groups only"
+                    ),
+                    span,
+                );
+                self.halt = true;
             } else {
                 self.top_level(span);
             }
@@ -941,6 +952,27 @@ library (tiny) {
             ]
         );
         assert!(old.iter().all(|n| n.0 == LIB0005 && n.1 == Severity::Note));
+    }
+
+    #[test]
+    fn a_physical_library_is_rejected_with_its_own_code() {
+        for g in ["phys_library", "physical_library"] {
+            let src = format!("{g} (p) {{ time_unit : \"1ns\"; }}");
+            let d = read(src.as_bytes(), "t.lib").err().unwrap();
+            let e: Vec<_> = d.iter().filter(|d| d.code == LIB0010).collect();
+            assert_eq!(e.len(), 1, "{g}: {d:?}");
+            assert!(e[0].message.contains(&format!("`{g}`")), "{d:?}");
+            assert!(d.iter().all(|d| d.code != LIB0001), "{g}: {d:?}");
+            for diag in &d {
+                for loc in &diag.locations {
+                    crate::span::assert_location_in_bounds(loc, "t.lib", src.len());
+                }
+            }
+        }
+        // Any other unknown top level group is still a syntax error.
+        let d = read(b"foo (p) { }", "t.lib").err().unwrap();
+        assert!(d.iter().any(|d| d.code == LIB0001), "{d:?}");
+        assert!(d.iter().all(|d| d.code != LIB0010), "{d:?}");
     }
 
     #[test]

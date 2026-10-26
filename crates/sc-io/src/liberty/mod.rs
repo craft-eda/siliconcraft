@@ -7,7 +7,7 @@ pub mod read;
 pub mod scan;
 
 pub use crate::codes::{
-    LIB0001, LIB0002, LIB0003, LIB0004, LIB0005, LIB0006, LIB0007, LIB0008, LIB0009,
+    LIB0001, LIB0002, LIB0003, LIB0004, LIB0005, LIB0006, LIB0007, LIB0008, LIB0009, LIB0010,
 };
 pub use constructs::CONSTRUCTS;
 pub use model::{Cell, Library, PgPin, Pin, Seq, SeqKind, Table, TableKind, Template, Timing};
@@ -18,4 +18,4 @@ pub const INVENTORY: &str = include_str!("../../data/liberty-inventory.tsv");
 
 /// The versions of the published references that inventory entries cite: the suite R-2020.09
 /// (Reference Manual and User Guide Volumes 1 and 2) and the three CCS characterization guides.
-pub const VERSIONS: &[&str] = &["2020.09", "CCST-3.4", "CCSN-1.4", "CCSP-5.0"];
+pub const VERSIONS: &[&str] = &["2020.09", "UG2-2007.03", "CCST-3.4", "CCSN-1.4", "CCSP-5.0"];

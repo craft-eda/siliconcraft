@@ -245,6 +245,8 @@ pub const LIB0007: Code = Code::new("LIB0007");
 pub const LIB0008: Code = Code::new("LIB0008");
 /// A Liberty table whose `values` count is not the product of its local index lengths.
 pub const LIB0009: Code = Code::new("LIB0009");
+/// A physical library group (`phys_library`) where a `library` group is expected (error).
+pub const LIB0010: Code = Code::new("LIB0010");
 
 /// SDC syntax error: an unclosed brace, quote or bracket.
 pub const SDC0001: Code = Code::new("SDC0001");
@@ -1087,6 +1089,14 @@ pub const CODES: &[CodeInfo] = &[
                       checked later, by the lib build.",
     },
     CodeInfo {
+        code: LIB0010,
+        summary: "Liberty physical library not supported",
+        explanation: "The file starts with a physical library group, `phys_library` or \
+                      `physical_library`, which holds layers, vias, design rules and macros \
+                      instead of cells. The reader reads `library` groups only and rejects the \
+                      file. Severity: error.",
+    },
+    CodeInfo {
         code: SDC0001,
         summary: "SDC syntax error",
         explanation: "The SDC text breaks the syntax: an unclosed brace, quote or bracket, \
@@ -1524,6 +1534,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 170);
+        assert_eq!(CODES.len(), 171);
     }
 }
