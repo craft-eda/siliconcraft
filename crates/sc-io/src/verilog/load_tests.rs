@@ -1,0 +1,552 @@
+use std::sync::Arc;
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::Point;
+use sc_core::id::{FootprintId, LibCellId, ModuleId, NetId, PortId, SiteId};
+use sc_core::names::NameLookup;
+use sc_db::library::{
+    DelayKind, Footprint, Library, Master, MasterClass, MasterPin, PinDirection, PinUse, Site,
+    SiteClass, Symmetry,
+};
+use sc_db::{BusKind, Db, Design, LibSet, LoadedLib, MasterRef, PortDir};
+
+use super::{LoadSummary, load, load_with};
+use crate::verilog::read;
+
+type Loaded = Result<(LoadSummary, Vec<Diagnostic>), Vec<Diagnostic>>;
+
+fn pin(name: &str, dir: PinDirection) -> MasterPin {
+    MasterPin {
+        name: name.to_owned(),
+        direction: dir,
+        use_: PinUse::Signal,
+        cap_ff: 0.0,
+        rise_cap_ff: None,
+        fall_cap_ff: None,
+        max_transition_ps: None,
+        max_cap_ff: None,
+        function: None,
+        three_state: None,
+        shapes: vec![],
+    }
+}
+
+/// A library with `INV(A, Y)`, `NAND2(A, B, Y)` and `TIEH(Y)`.
+fn libset() -> LibSet {
+    let cells: [(&str, &[&str]); 3] = [("INV", &["A", "Y"]), ("NAND2", &["A", "B", "Y"]), ("TIEH", &["Y"])];
+    let masters: Vec<Master> = cells
+        .iter()
+        .map(|(n, pins)| Master {
+            name: (*n).to_owned(),
+            class: MasterClass::Core,
+            size: Point { x: 460, y: 2720 },
+            site: Some(SiteId::new(0)),
+            symmetry: Symmetry::default(),
+            area_um2: None,
+            dont_use: false,
+            has_liberty: false,
+            liberty_footprint: None,
+            pins: pins
+                .iter()
+                .map(|p| pin(p, if *p == "Y" { PinDirection::Output } else { PinDirection::Input }))
+                .collect(),
+            obstructions: vec![],
+            seq: None,
+            arcs: vec![],
+            family: None,
+            footprint: FootprintId::new(0),
+        })
+        .collect();
+    let lib = Library {
+        name: "t".to_owned(),
+        dbu_per_micron: 1000,
+        manufacturing_grid: 5,
+        delay: DelayKind::Unit { delay_ps: 1.0 },
+        ref_slew: None,
+        inputs: vec![],
+        layers: vec![],
+        sites: vec![Site {
+            name: "unit".to_owned(),
+            class: SiteClass::Core,
+            size: Point { x: 460, y: 2720 },
+            symmetry: Symmetry::default(),
+        }],
+        masters,
+        families: vec![],
+        footprints: vec![Footprint {
+            members: (0..3).map(LibCellId::new).collect(),
+        }],
+    };
+    LibSet::from_libraries(
+        "tt",
+        vec![LoadedLib {
+            path: "t.sclib".to_owned(),
+            digest: [0; 32],
+            library: Arc::new(lib),
+        }],
+    )
+    .unwrap()
+}
+
+fn db_with_libs() -> Db {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libset()).unwrap();
+    let _ = t.commit("libs");
+    db
+}
+
+fn netlists(files: &[&str]) -> Vec<crate::verilog::Netlist> {
+    files
+        .iter()
+        .enumerate()
+        .map(|(i, s)| read(s.as_bytes(), &format!("f{i}.v")).unwrap().0)
+        .collect()
+}
+
+fn run(files: &[&str], top: Option<&str>) -> (Db, Loaded) {
+    let mut db = db_with_libs();
+    let nl = netlists(files);
+    let mut t = db.begin();
+    let res = load(&nl, top, &mut t);
+    let _ = t.commit("load");
+    (db, res)
+}
+
+fn ok(files: &[&str]) -> (Design, LoadSummary, Vec<Diagnostic>) {
+    let (db, res) = run(files, None);
+    let (s, d) = res.unwrap_or_else(|e| panic!("{e:#?}"));
+    (db.snapshot().design, s, d)
+}
+
+fn fail(files: &[&str], top: Option<&str>) -> Vec<Diagnostic> {
+    let (db, res) = run(files, top);
+    let d = res.unwrap_err();
+    let design = db.snapshot().design;
+    assert_eq!(design.modules.len(), 0, "the design must stay empty");
+    assert_eq!(design.nets.len(), 0);
+    d
+}
+
+fn codes(d: &[Diagnostic]) -> Vec<&str> {
+    d.iter().map(|d| d.code.as_str()).collect()
+}
+
+fn count(d: &[Diagnostic], code: &str) -> usize {
+    d.iter().filter(|d| d.code.as_str() == code).count()
+}
+
+fn module_names(d: &Design) -> Vec<String> {
+    (0..d.modules.len())
+        .map(|i| d.name(*d.modules.name.get(i)).to_owned())
+        .collect()
+}
+
+fn net_names(d: &Design) -> Vec<(String, Option<i32>)> {
+    (0..d.nets.len())
+        .map(|i| {
+            (
+                d.name(*d.nets.name.get(i)).to_owned(),
+                d.nets.bit_of(NetId::new(i)),
+            )
+        })
+        .collect()
+}
+
+fn net(d: &Design, name: &str) -> NetId {
+    let hits: Vec<u32> = (0..d.nets.len())
+        .filter(|&i| d.name(*d.nets.name.get(i)) == name)
+        .collect();
+    assert_eq!(hits.len(), 1, "net {name}");
+    NetId::new(hits[0])
+}
+
+fn port_net(d: &Design, p: u32) -> Option<NetId> {
+    d.ports.net_of(PortId::new(p))
+}
+
+fn inst_pins(d: &Design, inst: &str) -> Vec<(String, Option<i32>, Option<NetId>)> {
+    let i = (0..d.insts.len())
+        .find(|&i| d.name(*d.insts.name.get(i)) == inst)
+        .unwrap();
+    let mut pins = d.pins_of(sc_core::id::InstId::new(i));
+    pins.sort_by_key(|p| p.raw());
+    pins.iter()
+        .map(|p| {
+            (
+                d.name(*d.pins.port.get(p.raw())).to_owned(),
+                d.pins.bit_of(*p),
+                *d.pins.net.get(p.raw()),
+            )
+        })
+        .collect()
+}
+
+const HIER: &str = "
+module sub (input a, output y); INV u (.A(a), .Y(y)); endmodule
+module top (input i, output o);
+  wire m;
+  sub s0 (.a(i), .y(m));
+  sub s1 (.a(m), .y(o));
+endmodule
+";
+
+#[test]
+fn loads_hierarchy_in_canonical_order() {
+    let (d, s, notes) = ok(&[HIER]);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(module_names(&d), ["sub", "top"]);
+    assert_eq!(s.top, ModuleId::new(1));
+    assert_eq!(d.top, Some(ModuleId::new(1)));
+    assert_eq!((s.modules, s.insts, s.nets), (2, 3, 5));
+    let nets: Vec<String> = net_names(&d).into_iter().map(|n| n.0).collect();
+    assert_eq!(nets, ["a", "y", "i", "o", "m"]);
+    assert_eq!(d.ports.len(), 4);
+    assert_eq!(port_net(&d, 0), Some(NetId::new(0)));
+    assert_eq!(port_net(&d, 3), Some(NetId::new(3)));
+    assert_eq!(
+        inst_pins(&d, "u"),
+        [
+            ("A".to_owned(), None, Some(NetId::new(0))),
+            ("Y".to_owned(), None, Some(NetId::new(1))),
+        ]
+    );
+    assert_eq!(
+        inst_pins(&d, "s0"),
+        [
+            ("a".to_owned(), None, Some(NetId::new(2))),
+            ("y".to_owned(), None, Some(NetId::new(4))),
+        ]
+    );
+    assert_eq!(
+        inst_pins(&d, "s1"),
+        [
+            ("a".to_owned(), None, Some(NetId::new(4))),
+            ("y".to_owned(), None, Some(NetId::new(3))),
+        ]
+    );
+    assert!(matches!(d.insts.master.get(0), MasterRef::LibCell(_)));
+    assert_eq!(*d.insts.master.get(1), MasterRef::Module(ModuleId::new(0)));
+}
+
+#[test]
+fn modules_after_the_top_subtree_follow_file_order() {
+    let src = "module z; endmodule module a; endmodule module top; z u (); endmodule module b; endmodule";
+    let (db, res) = run(&[src], Some("top"));
+    res.unwrap();
+    assert_eq!(module_names(&db.snapshot().design), ["z", "top", "a", "b"]);
+}
+
+#[test]
+fn vectors_use_bit_rows() {
+    let src = "
+module sub (input [1:0] a, output y); NAND2 u (.A(a[1]), .B(a[0]), .Y(y)); endmodule
+module top (input [1:0] i, output o); sub s (.a(i), .y(o)); endmodule";
+    let (d, _, notes) = ok(&[src]);
+    assert!(notes.is_empty(), "{notes:?}");
+    let bits: Vec<Option<i32>> = (0..d.ports.len()).map(|i| d.ports.bit_of(PortId::new(i))).collect();
+    assert_eq!(bits, [Some(1), Some(0), None, Some(1), Some(0), None]);
+    assert_eq!(*d.ports.dir.get(2), PortDir::Output);
+    assert_eq!(d.buses.len(), 2);
+    assert_eq!(*d.buses.kind.get(0), BusKind::Port);
+    assert_eq!((*d.buses.msb.get(0), *d.buses.lsb.get(0)), (1, 0));
+    assert_eq!(
+        net_names(&d),
+        [
+            ("a".to_owned(), Some(1)),
+            ("a".to_owned(), Some(0)),
+            ("y".to_owned(), None),
+            ("i".to_owned(), Some(1)),
+            ("i".to_owned(), Some(0)),
+            ("o".to_owned(), None),
+        ]
+    );
+    let pins = inst_pins(&d, "s");
+    assert_eq!(pins[0].1, Some(1));
+    assert_eq!(pins[1].1, Some(0));
+    assert_eq!(pins[0].2, Some(NetId::new(3)));
+    assert_eq!(pins[1].2, Some(NetId::new(4)));
+    assert_eq!(pins[2], ("y".to_owned(), None, Some(NetId::new(5))));
+}
+
+#[test]
+fn wire_buses_part_selects_and_concats() {
+    let src = "
+module m (input [3:0] a, output [1:0] y);
+  wire [1:0] w;
+  wire [0:1] r;
+  assign w = a[3:2];
+  NAND2 u0 (.A(w[1]), .B(w[0]), .Y(y[1]));
+  INV u1 (.A(a[0]), .Y(y[0]));
+  sub2 s (.p({a[1], a[0]}), .q(r));
+endmodule
+module sub2 (input [1:0] p, output [0:1] q); endmodule";
+    let (d, _, notes) = ok(&[src]);
+    assert_eq!(count(&notes, "VLG0113"), 1);
+    // sub2 first (p, q), then m: a, y, then r; w folds into a.
+    let names = net_names(&d);
+    assert_eq!(names.len(), 4 + 4 + 2 + 2);
+    assert_eq!(d.buses.len(), 6);
+    assert_eq!(*d.buses.kind.get(3), BusKind::Port);
+    assert_eq!(*d.buses.kind.get(4), BusKind::Net);
+}
+
+#[test]
+fn feedthrough_ports_share_a_net() {
+    let src = "module m (o1, o2); output o1, o2; wire n; assign o1 = o2; assign o2 = n; endmodule";
+    let (d, s, notes) = ok(&[src]);
+    assert_eq!(s.nets, 1);
+    assert_eq!(net_names(&d), [("o1".to_owned(), None)]);
+    assert_eq!(port_net(&d, 0), port_net(&d, 1));
+    assert_eq!(port_net(&d, 0), Some(NetId::new(0)));
+    assert_eq!(count(&notes, "VLG0113"), 1);
+    assert!(notes[0].message.contains('2'), "{}", notes[0].message);
+}
+
+#[test]
+fn assign_joins_by_union_and_keeps_the_left_name() {
+    let src = "module m (input a); wire x, y; assign x = y; INV u (.A(a), .Y(y)); endmodule";
+    let (d, _, _) = ok(&[src]);
+    assert_eq!(
+        net_names(&d),
+        [("a".to_owned(), None), ("x".to_owned(), None)]
+    );
+    assert_eq!(inst_pins(&d, "u")[1].2, Some(NetId::new(1)));
+}
+
+#[test]
+fn a_port_name_beats_the_left_side() {
+    let src = "module m (input a); wire x; assign x = a; endmodule";
+    let (d, s, _) = ok(&[src]);
+    assert_eq!(s.nets, 1);
+    assert_eq!(net_names(&d), [("a".to_owned(), None)]);
+}
+
+#[test]
+fn net_declaration_assignment_is_an_assign() {
+    let src = "module m (input a, output y); wire w = a; INV u (.A(w), .Y(y)); endmodule";
+    let (d, _, notes) = ok(&[src]);
+    assert_eq!(net_names(&d).len(), 2);
+    assert_eq!(count(&notes, "VLG0113"), 1);
+    assert_eq!(inst_pins(&d, "u")[0].2, Some(NetId::new(0)));
+}
+
+#[test]
+fn supply_nets_are_constant() {
+    let (d, _, _) = ok(&["module m; supply0 gnd; supply1 vdd; wire w; endmodule"]);
+    let g = net(&d, "gnd");
+    let v = net(&d, "vdd");
+    assert_eq!(d.nets.constant_of(g), Some(false));
+    assert_eq!(d.nets.constant_of(v), Some(true));
+    assert_eq!(d.nets.constant_of(net(&d, "w")), None);
+}
+
+#[test]
+fn constants_use_const_nets() {
+    let src = "
+module m (output z, input a);
+  assign z = 1'b0;
+  NAND2 u (.A(1'b0), .B(1'bx), .Y(z));
+  NAND2 v (.A(1'b0), .B(a), .Y());
+  NAND2 w (.A(1'b1), .B(a), .Y());
+endmodule";
+    let (d, s, notes) = ok(&[src]);
+    let z = net(&d, "z");
+    assert_eq!(d.nets.constant_of(z), Some(false));
+    let c0 = net(&d, "<const0>");
+    let c1 = net(&d, "<const1>");
+    assert_eq!(d.nets.constant_of(c0), Some(false));
+    assert_eq!(d.nets.constant_of(c1), Some(true));
+    assert_eq!(s.nets, 4);
+    let u = inst_pins(&d, "u");
+    assert_eq!(u[0].2, Some(c0));
+    assert_eq!(u[1].2, None);
+    assert_eq!(u[2].2, Some(z));
+    assert_eq!(inst_pins(&d, "v")[0].2, Some(c0));
+    assert_eq!(inst_pins(&d, "w")[0].2, Some(c1));
+    assert_eq!(count(&notes, "VLG0114"), 1);
+}
+
+#[test]
+fn x_in_an_assign_is_a_note() {
+    let (d, _, notes) = ok(&["module m (output [1:0] z); assign z = 2'bx1; endmodule"]);
+    assert_eq!(count(&notes, "VLG0114"), 1);
+    assert_eq!(d.nets.constant_of(NetId::new(0)), None);
+    assert_eq!(d.nets.constant_of(NetId::new(1)), Some(true));
+}
+
+#[test]
+fn constant_conflicts_and_bad_assign_sides() {
+    let d = fail(&["module m (output z); assign z = 1'b0; assign z = 1'b1; endmodule"], None);
+    assert_eq!(codes(&d), ["VLG0110"]);
+    let d = fail(&["module m; supply0 g; assign g = 1'b1; endmodule"], None);
+    assert_eq!(codes(&d), ["VLG0110"]);
+    let d = fail(&["module m; wire a; assign 1'b0 = a; endmodule"], None);
+    assert_eq!(codes(&d), ["VLG0110"]);
+    let d = fail(&["module m; wire a; assign 1'b0 = 1'b1; endmodule"], None);
+    assert_eq!(codes(&d), ["VLG0110"]);
+}
+
+#[test]
+fn width_mismatch() {
+    let d = fail(&["module m (input [3:0] a, output y); INV u (.A(a), .Y(y)); endmodule"], None);
+    assert_eq!(codes(&d), ["VLG0104"]);
+    let d = fail(&["module m (input a, output y); INV u (.A({1000000{1'b0}}), .Y(y)); endmodule"], None);
+    assert_eq!(codes(&d), ["VLG0104"]);
+    let d = fail(&["module m (input [3:0] a, input b); wire [1:0] w; assign w = a; endmodule"], None);
+    assert_eq!(codes(&d), ["VLG0104"]);
+    let src = "module s (input [3:0] p); endmodule module m (input a); s u (.p(1'b0)); endmodule";
+    assert_eq!(codes(&fail(&[src], None)), ["VLG0104"]);
+}
+
+#[test]
+fn implicit_net_note() {
+    let src = "module m (input a, output y); INV u (.A(a), .Y(w)); INV v (.A(w), .Y(y)); endmodule";
+    let (d, _, notes) = ok(&[src]);
+    assert_eq!(
+        net_names(&d),
+        [("a".to_owned(), None), ("y".to_owned(), None), ("w".to_owned(), None)]
+    );
+    assert_eq!(codes(&notes), ["VLG0112"]);
+    assert_eq!(inst_pins(&d, "u")[1].2, inst_pins(&d, "v")[0].2);
+}
+
+#[test]
+fn nettype_none_rejects() {
+    let src = "`default_nettype none\nmodule m (input a, output y); INV u (.A(a), .Y(w)); endmodule";
+    assert_eq!(codes(&fail(&[src], None)), ["VLG0103"]);
+    let src = "module m (input a, output y); wire [1:0] v; INV u (.A(v[2]), .Y(y)); endmodule";
+    assert_eq!(codes(&fail(&[src], None)), ["VLG0103"]);
+    let src = "module m (input a, output y); assign y = nope; endmodule";
+    assert_eq!(codes(&fail(&[src], None)), ["VLG0103"]);
+    let src = "module m (a); endmodule";
+    assert_eq!(codes(&fail(&[src], None)), ["VLG0103"]);
+}
+
+#[test]
+fn stub_module_uses_library_cell() {
+    let src = "
+module INV (A, Y); input A; output Y; endmodule
+module top (input a, output y); INV u (.A(a), .Y(y)); endmodule";
+    let (d, s, notes) = ok(&[src]);
+    assert_eq!(module_names(&d), ["top"]);
+    assert_eq!(s.modules, 1);
+    assert_eq!(codes(&notes), ["VLG0116"]);
+    assert!(notes[0].message.contains("INV"));
+    assert_eq!(*d.insts.master.get(0), MasterRef::LibCell(LibCellId::new(0)));
+}
+
+#[test]
+fn module_shadows_cell() {
+    let src = "module INV (A, Y); input A; output Y; wire w; assign Y = A; endmodule";
+    assert_eq!(codes(&fail(&[src], None)), ["VLG0117"]);
+    let src = "module INV (A, Y); input A; output Y; TIEH t (.Y(Y)); endmodule";
+    assert_eq!(codes(&fail(&[src], None)), ["VLG0117"]);
+}
+
+#[test]
+fn duplicate_names() {
+    let d = fail(&["module a; endmodule", "module a; endmodule"], None);
+    assert_eq!(codes(&d), ["VLG0107"]);
+    let src = "module m (input a, input a); endmodule";
+    assert!(codes(&fail(&[src], None)).iter().all(|c| *c == "VLG0107"));
+    let src = "module m; wire a; wire a; endmodule";
+    assert_eq!(codes(&fail(&[src], None)), ["VLG0107"]);
+    let src = "module m (input a); wire a; endmodule";
+    ok(&[src]);
+    let src = "module m (input a); wire [1:0] a; endmodule";
+    assert_eq!(codes(&fail(&[src], None)), ["VLG0107"]);
+    let src = "module m; TIEH t (); TIEH t (); endmodule";
+    assert_eq!(codes(&fail(&[src], None)), ["VLG0107"]);
+}
+
+#[test]
+fn top_is_ambiguous() {
+    let d = fail(&["module a; endmodule module b; endmodule"], None);
+    assert_eq!(codes(&d), ["VLG0106"]);
+    assert!(d[0].message.contains('a') && d[0].message.contains('b'));
+    let d = fail(&["module a; endmodule"], Some("nope"));
+    assert_eq!(codes(&d), ["VLG0106"]);
+    let (db, res) = run(&["module a; endmodule module b; endmodule"], Some("b"));
+    assert_eq!(res.unwrap().0.top, ModuleId::new(0));
+    assert_eq!(db.snapshot().design.top, Some(ModuleId::new(0)));
+    assert_eq!(module_names(&db.snapshot().design), ["b", "a"]);
+    assert_eq!(codes(&fail(&[""], None)), ["VLG0106"]);
+}
+
+#[test]
+fn self_instantiation() {
+    let d = fail(&["module a; a u (); endmodule"], Some("a"));
+    assert_eq!(codes(&d), ["VLG0108"]);
+    let d = fail(&["module a; b u (); endmodule module b; a v (); endmodule"], None);
+    assert!(codes(&d).contains(&"VLG0108"), "{d:?}");
+}
+
+#[test]
+fn unknown_master_and_pin() {
+    let d = fail(&["module m; FOO u (); INV v (.Q(w)); endmodule"], None);
+    assert_eq!(codes(&d), ["VLG0101", "VLG0102"]);
+    let src = "module s (input p); endmodule module m; s u (.q(1'b0)); endmodule";
+    assert_eq!(codes(&fail(&[src], None)), ["VLG0102"]);
+    let src = "module m (input a); INV u (.A(a), .A(a)); endmodule";
+    assert_eq!(codes(&fail(&[src], None)), ["VLG0102"]);
+}
+
+#[test]
+fn ordered_connections() {
+    let d = fail(&["module m (input a, output y); INV u (a, y); endmodule"], None);
+    assert_eq!(codes(&d), ["VLG0105"]);
+    let src = "
+module s (input p, output q); endmodule
+module m (input a, output y); s u (a, y); s v (a, ); endmodule";
+    let (d, _, _) = ok(&[src]);
+    assert_eq!(inst_pins(&d, "u")[1].2, Some(NetId::new(3)));
+    assert_eq!(inst_pins(&d, "v")[1].2, None);
+    let src = "module s (input p); endmodule module m (input a); s u (a, a); endmodule";
+    assert_eq!(codes(&fail(&[src], None)), ["VLG0102"]);
+}
+
+#[test]
+fn second_load_rejected() {
+    let mut db = db_with_libs();
+    let nl = netlists(&["module a; endmodule"]);
+    let mut t = db.begin();
+    load(&nl, None, &mut t).unwrap();
+    let _ = t.commit("one");
+    let mut t = db.begin();
+    let e = load(&nl, None, &mut t).unwrap_err();
+    let _ = t.commit("two");
+    assert_eq!(codes(&e), ["VLG0109"]);
+    assert_eq!(db.snapshot().design.modules.len(), 1);
+}
+
+#[test]
+fn no_library_set() {
+    let mut db = Db::new();
+    let nl = netlists(&["module a; endmodule"]);
+    let mut t = db.begin();
+    let e = load(&nl, None, &mut t).unwrap_err();
+    assert_eq!(codes(&e), ["VLG0111"]);
+}
+
+#[test]
+fn net_bit_bound() {
+    let mut db = db_with_libs();
+    let nl = netlists(&["module m; wire [99:0] a, b; endmodule"]);
+    let mut t = db.begin();
+    let e = load_with(&nl, None, &mut t, 150).unwrap_err();
+    let _ = t.commit("x");
+    assert_eq!(codes(&e), ["VLG0006"]);
+    assert_eq!(db.snapshot().design.nets.len(), 0);
+    let mut t = db.begin();
+    load_with(&nl, None, &mut t, 200).unwrap();
+}
+
+#[test]
+fn many_assign_bits_count_against_the_bound() {
+    let mut db = db_with_libs();
+    let nl = netlists(&["module m; wire [99:0] a; wire [99:0] b; assign a = b; assign b = a; endmodule"]);
+    let mut t = db.begin();
+    let e = load_with(&nl, None, &mut t, 300).unwrap_err();
+    assert_eq!(codes(&e), ["VLG0006"]);
+}

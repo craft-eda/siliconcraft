@@ -49,8 +49,41 @@ pub const VLG0003: Code = Code::new("VLG0003");
 pub const VLG0004: Code = Code::new("VLG0004");
 /// A Verilog number or range value that is not valid or out of range.
 pub const VLG0005: Code = Code::new("VLG0005");
-/// A Verilog limit exceeded (nesting depth or bit count).
+/// A Verilog limit exceeded (nesting depth or bit count, or too many net bits in the design).
 pub const VLG0006: Code = Code::new("VLG0006");
+
+/// A Verilog instance whose master is neither a module nor a library cell.
+pub const VLG0101: Code = Code::new("VLG0101");
+/// A Verilog connection to a pin the master does not have, or to one pin twice.
+pub const VLG0102: Code = Code::new("VLG0102");
+/// A Verilog identifier, select or port that is not declared.
+pub const VLG0103: Code = Code::new("VLG0103");
+/// A Verilog connection or `assign` whose width differs from its other side.
+pub const VLG0104: Code = Code::new("VLG0104");
+/// A Verilog ordered connection to a library cell.
+pub const VLG0105: Code = Code::new("VLG0105");
+/// The top module is missing or ambiguous.
+pub const VLG0106: Code = Code::new("VLG0106");
+/// A name declared twice.
+pub const VLG0107: Code = Code::new("VLG0107");
+/// A module that instantiates itself, directly or not.
+pub const VLG0108: Code = Code::new("VLG0108");
+/// The design already has a netlist.
+pub const VLG0109: Code = Code::new("VLG0109");
+/// An `assign` whose left side is not a net, or that ties a net to both 0 and 1.
+pub const VLG0110: Code = Code::new("VLG0110");
+/// The design has no library set.
+pub const VLG0111: Code = Code::new("VLG0111");
+/// An implicit net (note, folded per module).
+pub const VLG0112: Code = Code::new("VLG0112");
+/// Net names joined by `assign` (note, folded per module).
+pub const VLG0113: Code = Code::new("VLG0113");
+/// An `x` or `z` constant left unconnected (note, folded per module).
+pub const VLG0114: Code = Code::new("VLG0114");
+/// A stub module replaced by a library cell (note).
+pub const VLG0116: Code = Code::new("VLG0116");
+/// A module with the name of a library cell.
+pub const VLG0117: Code = Code::new("VLG0117");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -220,8 +253,131 @@ pub const CODES: &[CodeInfo] = &[
         summary: "Verilog limit exceeded",
         explanation: "The Verilog file nests concatenations or parentheses deeper than \
                       `MAX_DEPTH`, builds more than `MAX_BITS` bits in one declaration, one \
-                      expression or one replication, or has constants that add up to more \
-                      bits than the file can describe. Severity: error.",
+                      expression or one replication, has constants that add up to more \
+                      bits than the file can describe, or declares and connects more net \
+                      bits than the loader accepts. Severity: error.",
+    },
+    CodeInfo {
+        code: VLG0101,
+        summary: "master is not a module or a library cell",
+        explanation: "An instance names a master that is no module of the loaded files and \
+                      no cell of the library set. The message names the instance and the \
+                      master. Severity: error. Read the file that defines the module, or \
+                      load the library that has the cell.",
+    },
+    CodeInfo {
+        code: VLG0102,
+        summary: "pin not on the master",
+        explanation: "A named connection uses a pin or port name that the master does not \
+                      have, connects one pin twice, or an ordered connection has more \
+                      positions than the module has ports. Severity: error. Check the pin \
+                      names against the module or the library cell.",
+    },
+    CodeInfo {
+        code: VLG0103,
+        summary: "identifier, select or port not declared",
+        explanation: "An identifier is not declared in the module: under `default_nettype \
+                      none` a connection uses an undeclared name; elsewhere an undeclared \
+                      name is used where only a declared net is allowed, such as a select or \
+                      the right side of an `assign`. A select outside the declared range, \
+                      against its direction, or on a scalar is also reported here, and so is \
+                      a port without a direction declaration or a direction declaration of a \
+                      name that is not a port. Severity: error. Declare the name or fix the \
+                      select.",
+    },
+    CodeInfo {
+        code: VLG0104,
+        summary: "width does not match",
+        explanation: "A connection has another width than the port it connects to, or the \
+                      two sides of an `assign` differ in width. Widths must match exactly: \
+                      the padding and truncation of the language standard are not applied. \
+                      Library cell pins are one bit wide. Severity: error. Fix the \
+                      connection.",
+    },
+    CodeInfo {
+        code: VLG0105,
+        summary: "ordered connection to a library cell",
+        explanation: "An instance of a library cell connects by position. The library \
+                      formats define no pin order, so positions have no meaning. Severity: \
+                      error. Connect by name.",
+    },
+    CodeInfo {
+        code: VLG0106,
+        summary: "top module missing or ambiguous",
+        explanation: "The named top module is not in the loaded files, or no name was given \
+                      and the files do not have exactly one module that no other module \
+                      instantiates. The message lists the candidates. Severity: error. Name \
+                      the top module.",
+    },
+    CodeInfo {
+        code: VLG0107,
+        summary: "name declared twice",
+        explanation: "A module name is defined twice in the loaded files, or a port, net or \
+                      instance name is declared twice in a module. A net declaration of a \
+                      port name is allowed when it has the same range. Severity: error. \
+                      Rename one of them.",
+    },
+    CodeInfo {
+        code: VLG0108,
+        summary: "module instantiates itself",
+        explanation: "A module contains an instance of itself, directly or through other \
+                      modules. Severity: error. Break the cycle.",
+    },
+    CodeInfo {
+        code: VLG0109,
+        summary: "design already has a netlist",
+        explanation: "The loader needs an empty netlist and the design has a module already. \
+                      Severity: error. Load into a new design.",
+    },
+    CodeInfo {
+        code: VLG0110,
+        summary: "assign left side is not a net",
+        explanation: "The left side of an `assign` is a constant or a replication, so the \
+                      `assign` drives no net, or a net is tied to both 0 and 1. Severity: \
+                      error. Drive a net, and tie it to one value.",
+    },
+    CodeInfo {
+        code: VLG0111,
+        summary: "design has no library set",
+        explanation: "A netlist needs the cells of a library set to resolve its instances \
+                      and the design has none. Severity: error. Load the library set first.",
+    },
+    CodeInfo {
+        code: VLG0112,
+        summary: "implicit net",
+        explanation: "An identifier that is not declared is used in an instance connection \
+                      or on the left of an `assign`, so the loader makes a one-bit net of \
+                      that name. One note per module, with a count and the first place. \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: VLG0113,
+        summary: "nets joined by assign",
+        explanation: "An `assign` of a net to another net joins them into one net. The \
+                      joined net keeps the name of the first port, or else of the left side. \
+                      One note per module, with the count of dropped names and the first \
+                      place. Severity: note.",
+    },
+    CodeInfo {
+        code: VLG0114,
+        summary: "constant bit left unconnected",
+        explanation: "A constant has an `x` or `z` bit. The pin or net stays unconnected for \
+                      that bit. One note per module, with a count and the first place. \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: VLG0116,
+        summary: "stub module replaced by a library cell",
+        explanation: "A module has the name of a library cell and no instances, assigns or \
+                      wires, so it only declares the ports. The loader uses the library cell \
+                      and drops the module. Severity: note.",
+    },
+    CodeInfo {
+        code: VLG0117,
+        summary: "module has the name of a library cell",
+        explanation: "A module with instances, assigns or wires has the name of a library \
+                      cell, so an instance of that name would be ambiguous. Severity: error. \
+                      Rename the module.",
     },
 ];
 
@@ -245,6 +401,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 23);
+        assert_eq!(CODES.len(), 39);
     }
 }

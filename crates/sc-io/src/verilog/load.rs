@@ -1,0 +1,1321 @@
+//! Loads Verilog netlists into the database.
+//!
+//! The load has two parts. The first reads the model and checks everything without a call to
+//! the transaction; it reports every error it finds. The second makes the rows, in an order
+//! the writer can rely on:
+//!
+//! - Modules in post-order from the top: children before parents, the children of a module in
+//!   the order of their first instance. Modules that the top does not reach follow, each after
+//!   its own children, in file order.
+//! - Per module: ports in header order (the bits of a vector from the declared msb to lsb),
+//!   one bus row per vector port, then the nets of the ports, the wires in declaration order
+//!   (with one bus row per vector wire), the implicit nets in order of first use, and the
+//!   constant nets at their first use. Then the instances in file order, each with one pin per
+//!   pin of its master, connected or not.
+//!
+//! An `assign` of a net to a net joins the two nets before any row exists, so no dead rows
+//! remain. The joined net keeps the name of the first port, or else of the left side.
+//!
+//! An instance pin of a library cell keeps the flattened name of the library, such as `A[0]`;
+//! only the ports of a module have bit rows.
+
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use sc_api::diag::Diagnostic;
+use sc_core::id::{LibCellId, ModuleId, NetId, PortId};
+use sc_db::{BusKind, LibSet, MasterRef, PortDir, Txn};
+
+use super::model::{Assign, Bit, Conns, DeclKind, Expr, Instance, Module, Netlist, Sel};
+use crate::codes::{
+    VLG0006, VLG0101, VLG0102, VLG0103, VLG0104, VLG0105, VLG0106, VLG0107, VLG0108, VLG0109,
+    VLG0110, VLG0111, VLG0112, VLG0113, VLG0114, VLG0116, VLG0117,
+};
+use crate::{Span, Spanned};
+
+/// The most net bits and pin rows one load accepts. A larger design is `VLG0006`.
+pub const MAX_NET_BITS: u64 = 1 << 26;
+
+/// What a load made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoadSummary {
+    /// The top module.
+    pub top: ModuleId,
+    /// The modules made.
+    pub modules: u32,
+    /// The instances made.
+    pub insts: u32,
+    /// The net rows made, constant nets included.
+    pub nets: u32,
+}
+
+type Diags = Vec<Diagnostic>;
+
+/// Counts the rows of a load against [`MAX_NET_BITS`].
+struct Budget {
+    used: u64,
+    max: u64,
+}
+
+impl Budget {
+    fn charge(&mut self, n: u64, file: &str, span: Span) -> Result<(), Diagnostic> {
+        self.used = self.used.saturating_add(n);
+        if self.used > self.max {
+            return Err(Diagnostic::error(
+                VLG0006,
+                format!(
+                    "the design has more than {} net bits and pins, the most a load accepts",
+                    self.max
+                ),
+            )
+            .at(span.loc(file)));
+        }
+        Ok(())
+    }
+}
+
+fn error(code: sc_api::diag::Code, m: &Module, span: Span, msg: impl Into<String>) -> Diagnostic {
+    Diagnostic::error(code, msg).at(span.loc(&m.file))
+}
+
+/// A note folded per module: a count and the first place.
+#[derive(Default)]
+struct Fold {
+    count: u64,
+    first: Option<Span>,
+}
+
+impl Fold {
+    fn add(&mut self, n: u64, span: Span) {
+        if n > 0 {
+            self.count += n;
+            self.first.get_or_insert(span);
+        }
+    }
+
+    fn note(&self, code: sc_api::diag::Code, m: &Module, what: &str) -> Option<Diagnostic> {
+        let span = self.first?;
+        Some(
+            Diagnostic::note(
+                code,
+                format!("{} {what} in module `{}`", self.count, m.name.value),
+            )
+            .at(span.loc(&m.file)),
+        )
+    }
+}
+
+/// One port of a module.
+#[derive(Clone)]
+struct PortSig<'a> {
+    name: &'a str,
+    range: Option<(i32, i32)>,
+    dir: PortDir,
+    width: u32,
+    /// The ID of its first bit in the bit table of the module.
+    first: u32,
+}
+
+/// What a parent needs to know about a module.
+struct ModSig<'a> {
+    ports: Vec<PortSig<'a>>,
+    port_ix: HashMap<&'a str, usize>,
+}
+
+#[derive(Clone, Copy)]
+struct NetDecl {
+    first: u32,
+    range: Option<(i32, i32)>,
+    width: u32,
+    is_port: bool,
+}
+
+/// One bit of a connection.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Atom {
+    /// A net bit, by ID in the bit table.
+    Bit(u32),
+    /// A constant; `None` for `x` and `z`.
+    Const(Option<bool>),
+}
+
+#[derive(Clone, Copy)]
+enum Master {
+    Module(usize),
+    Lib(LibCellId),
+}
+
+struct InstPlan<'a> {
+    inst: &'a Instance,
+    master: Master,
+    /// The connected pins by index in the master, ascending.
+    conns: Vec<(usize, &'a Expr)>,
+}
+
+/// The nets and instances of one module, checked.
+struct ModPlan<'a> {
+    m: &'a Module,
+    sig: Rc<ModSig<'a>>,
+    names: HashMap<&'a str, NetDecl>,
+    bit_name: Vec<&'a str>,
+    bit_idx: Vec<Option<i32>>,
+    /// The vector wires that get a bus row, in declaration order.
+    wire_buses: Vec<(&'a str, i32, i32)>,
+    supply: Vec<(u32, u32, bool)>,
+    parent: Vec<u32>,
+    lead: Vec<u32>,
+    constant: Vec<Option<bool>>,
+    n_port_bits: u32,
+    insts: Vec<InstPlan<'a>>,
+    implicit: Fold,
+    joined: Fold,
+    xz: Fold,
+}
+
+/// The bit `k` of a range, counted from the msb.
+fn bit_at((msb, lsb): (i32, i32), k: u32) -> i32 {
+    let v = if msb >= lsb {
+        i64::from(msb) - i64::from(k)
+    } else {
+        i64::from(msb) + i64::from(k)
+    };
+    i32::try_from(v).unwrap_or(msb)
+}
+
+/// The width of a range.
+fn range_width(range: Option<(i32, i32)>) -> u32 {
+    range.map_or(1, |(a, b)| {
+        u32::try_from((i64::from(a) - i64::from(b)).unsigned_abs() + 1).unwrap_or(u32::MAX)
+    })
+}
+
+/// The plain names (no select) in an expression.
+fn plain_refs<'a>(e: &'a Expr, out: &mut Vec<&'a Spanned<String>>) {
+    match e {
+        Expr::Ref { name, sel: None } => out.push(name),
+        Expr::Ref { .. } | Expr::Const(_) => {}
+        Expr::Concat(v) | Expr::Repl(_, v) => v.iter().for_each(|x| plain_refs(x, out)),
+    }
+}
+
+/// The number of `x` and `z` bits of an expression and the span of the first constant that
+/// has one.
+fn xz_bits(e: &Expr) -> (u64, Option<Span>) {
+    match e {
+        Expr::Ref { .. } => (0, None),
+        Expr::Const(c) => {
+            let n = c
+                .value
+                .iter()
+                .filter(|b| matches!(b, Bit::X | Bit::Z))
+                .count() as u64;
+            (n, (n > 0).then_some(c.span))
+        }
+        Expr::Concat(v) => sum_xz(v, 1),
+        Expr::Repl(n, v) => sum_xz(v, u64::from(*n)),
+    }
+}
+
+fn sum_xz(v: &[Expr], times: u64) -> (u64, Option<Span>) {
+    let mut n = 0;
+    let mut span = None;
+    for x in v {
+        let (c, s) = xz_bits(x);
+        n += c;
+        span = span.or(s);
+    }
+    (n.saturating_mul(times), span)
+}
+
+/// A connection of an instance: the pin index, the expression if any, and the span.
+type ConnPair<'a> = (usize, Option<&'a Expr>, Span);
+
+type PortSlot = Option<(DeclKind, Option<(i32, i32)>)>;
+
+/// The header ports by name and the direction declaration of each, checked.
+fn port_slots<'a>(m: &'a Module, errs: &mut Diags) -> (HashMap<&'a str, usize>, Vec<PortSlot>) {
+    let mut header: HashMap<&str, usize> = HashMap::new();
+    for (i, port) in m.ports.iter().enumerate() {
+        if header.insert(&port.value, i).is_some() {
+            errs.push(error(
+                VLG0107,
+                m,
+                port.span,
+                format!("port `{}` is listed twice", port.value),
+            ));
+        }
+    }
+    let mut slots: Vec<PortSlot> = vec![None; m.ports.len()];
+    for d in &m.decls {
+        if !matches!(d.kind, DeclKind::Input | DeclKind::Output | DeclKind::Inout) {
+            continue;
+        }
+        for n in &d.names {
+            match header.get(n.value.as_str()) {
+                None => errs.push(error(
+                    VLG0103,
+                    m,
+                    n.span,
+                    format!("`{}` has a direction but is not in the port list", n.value),
+                )),
+                Some(&i) if slots[i].is_some() => errs.push(error(
+                    VLG0107,
+                    m,
+                    n.span,
+                    format!("port `{}` is declared twice", n.value),
+                )),
+                Some(&i) => slots[i] = Some((d.kind, d.range)),
+            }
+        }
+    }
+    (header, slots)
+}
+
+/// Everything a module needs from the other modules and the library set.
+struct Ctx<'a> {
+    mod_index: HashMap<&'a str, usize>,
+    sigs: Vec<Rc<ModSig<'a>>>,
+    libs: &'a LibSet,
+    lib_pins: HashMap<u32, HashMap<&'a str, usize>>,
+}
+
+impl Ctx<'_> {
+    fn lib_pin(&mut self, cell: LibCellId, name: &str) -> Option<usize> {
+        let libs = self.libs;
+        self.lib_pins
+            .entry(cell.raw())
+            .or_insert_with(|| {
+                libs.master(cell)
+                    .pins
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| (p.name.as_str(), i))
+                    .collect()
+            })
+            .get(name)
+            .copied()
+    }
+}
+
+impl<'a> ModPlan<'a> {
+    fn alloc(&mut self, name: &'a str, range: Option<(i32, i32)>, is_port: bool) -> NetDecl {
+        let width = range_width(range);
+        let first = u32::try_from(self.bit_name.len()).unwrap_or(u32::MAX);
+        for k in 0..width {
+            self.bit_name.push(name);
+            self.bit_idx.push(range.map(|r| bit_at(r, k)));
+        }
+        let d = NetDecl {
+            first,
+            range,
+            width,
+            is_port,
+        };
+        self.names.insert(name, d);
+        d
+    }
+
+    /// The ports and declared nets of a module.
+    fn declare(m: &'a Module, bud: &mut Budget, errs: &mut Diags) -> Result<Self, Diagnostic> {
+        let mut p = ModPlan {
+            m,
+            sig: Rc::new(ModSig {
+                ports: vec![],
+                port_ix: HashMap::new(),
+            }),
+            names: HashMap::new(),
+            bit_name: vec![],
+            bit_idx: vec![],
+            wire_buses: vec![],
+            supply: vec![],
+            parent: vec![],
+            lead: vec![],
+            constant: vec![],
+            n_port_bits: 0,
+            insts: vec![],
+            implicit: Fold::default(),
+            joined: Fold::default(),
+            xz: Fold::default(),
+        };
+        let (header, slots) = port_slots(m, errs);
+        let mut ports = Vec::new();
+        let mut done: HashSet<&str> = HashSet::new();
+        for port in &m.ports {
+            if !done.insert(&port.value) {
+                continue;
+            }
+            let Some((kind, range)) = slots[header[port.value.as_str()]] else {
+                errs.push(error(
+                    VLG0103,
+                    m,
+                    port.span,
+                    format!("port `{}` has no direction declaration", port.value),
+                ));
+                continue;
+            };
+            let dir = match kind {
+                DeclKind::Input => PortDir::Input,
+                DeclKind::Output => PortDir::Output,
+                _ => PortDir::Inout,
+            };
+            let width = range_width(range);
+            bud.charge(2 * u64::from(width), &m.file, port.span)?;
+            let d = p.alloc(&port.value, range, true);
+            ports.push(PortSig {
+                name: &port.value,
+                range,
+                dir,
+                width,
+                first: d.first,
+            });
+        }
+        p.n_port_bits = u32::try_from(p.bit_name.len()).unwrap_or(u32::MAX);
+        let mut port_ix = HashMap::new();
+        for (i, s) in ports.iter().enumerate() {
+            port_ix.insert(s.name, i);
+        }
+        p.sig = Rc::new(ModSig { ports, port_ix });
+        p.declare_nets(bud, errs)?;
+        Ok(p)
+    }
+}
+
+impl ModPlan<'_> {
+    /// The wires and supply nets of a module.
+    fn declare_nets(&mut self, bud: &mut Budget, errs: &mut Diags) -> Result<(), Diagnostic> {
+        let m = self.m;
+        for d in &m.decls {
+            let value = match d.kind {
+                DeclKind::Wire => None,
+                DeclKind::Supply0 => Some(false),
+                DeclKind::Supply1 => Some(true),
+                _ => continue,
+            };
+            for n in &d.names {
+                let first = if let Some(old) = self.names.get(n.value.as_str()).copied() {
+                    if old.is_port && old.range == d.range {
+                        old.first
+                    } else {
+                        errs.push(error(
+                            VLG0107,
+                            m,
+                            n.span,
+                            format!("`{}` is declared twice", n.value),
+                        ));
+                        continue;
+                    }
+                } else {
+                    bud.charge(u64::from(range_width(d.range)), &m.file, n.span)?;
+                    if let Some((msb, lsb)) = d.range {
+                        self.wire_buses.push((&n.value, msb, lsb));
+                    }
+                    self.alloc(&n.value, d.range, false).first
+                };
+                if let Some(v) = value {
+                    self.supply.push((first, range_width(d.range), v));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<'a> ModPlan<'a> {
+    /// The bits a reference names: the ID of the first and the count.
+    fn resolve(&self, name: &Spanned<String>, sel: Option<Sel>) -> Result<(u32, u32), Diagnostic> {
+        let bad = |msg: String| error(VLG0103, self.m, name.span, msg);
+        let Some(d) = self.names.get(name.value.as_str()) else {
+            let why = if self.m.nettype_none {
+                " and `default_nettype none` is in effect"
+            } else {
+                ""
+            };
+            return Err(bad(format!("`{}` is not declared{why}", name.value)));
+        };
+        let Some((msb, _)) = d.range else {
+            return match sel {
+                None => Ok((d.first, d.width)),
+                Some(_) => Err(bad(format!(
+                    "`{}` is a scalar and cannot be selected",
+                    name.value
+                ))),
+            };
+        };
+        let offset = |i: i32| -> Result<u32, Diagnostic> {
+            u32::try_from((i64::from(msb) - i64::from(i)).unsigned_abs())
+                .ok()
+                .filter(|o| *o < d.width && bit_at(d.range.unwrap_or((msb, msb)), *o) == i)
+                .ok_or_else(|| {
+                    bad(format!(
+                        "bit {i} is outside the range of `{}` ({}:{})",
+                        name.value,
+                        msb,
+                        d.range.map_or(msb, |r| r.1)
+                    ))
+                })
+        };
+        match sel {
+            None => Ok((d.first, d.width)),
+            Some(Sel::Bit(i)) => Ok((d.first + offset(i)?, 1)),
+            Some(Sel::Part(a, b)) => {
+                let (oa, ob) = (offset(a)?, offset(b)?);
+                if oa > ob {
+                    return Err(bad(format!(
+                        "the select [{a}:{b}] of `{}` goes against its declared direction",
+                        name.value
+                    )));
+                }
+                Ok((d.first + oa, ob - oa + 1))
+            }
+        }
+    }
+
+    /// The width of an expression, without expanding it.
+    fn width(&self, e: &Expr) -> Result<u64, Diagnostic> {
+        match e {
+            Expr::Ref { name, sel } => Ok(u64::from(self.resolve(name, *sel)?.1)),
+            Expr::Const(c) => Ok(c.value.len() as u64),
+            Expr::Concat(v) => v.iter().try_fold(0u64, |a, x| {
+                Ok::<_, Diagnostic>(a.saturating_add(self.width(x)?))
+            }),
+            Expr::Repl(n, v) => {
+                let inner = v.iter().try_fold(0u64, |a, x| {
+                    Ok::<_, Diagnostic>(a.saturating_add(self.width(x)?))
+                })?;
+                Ok(inner.saturating_mul(u64::from(*n)))
+            }
+        }
+    }
+
+    /// The bits of an expression, most significant first. Check the width first.
+    fn atoms(&self, e: &Expr, out: &mut Vec<Atom>) -> Result<(), Diagnostic> {
+        match e {
+            Expr::Ref { name, sel } => {
+                let (first, n) = self.resolve(name, *sel)?;
+                out.extend((first..first + n).map(Atom::Bit));
+            }
+            Expr::Const(c) => out.extend(c.value.iter().map(|b| {
+                Atom::Const(match b {
+                    Bit::Zero => Some(false),
+                    Bit::One => Some(true),
+                    Bit::X | Bit::Z => None,
+                })
+            })),
+            Expr::Concat(v) => {
+                for x in v {
+                    self.atoms(x, out)?;
+                }
+            }
+            Expr::Repl(n, v) => {
+                let mut inner = Vec::new();
+                for x in v {
+                    self.atoms(x, &mut inner)?;
+                }
+                for _ in 0..*n {
+                    out.extend_from_slice(&inner);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The net bits on the left of an `assign`.
+    fn lhs_bits(&self, e: &Expr, out: &mut Vec<u32>) -> Result<(), Diagnostic> {
+        match e {
+            Expr::Ref { name, sel } => {
+                let (first, n) = self.resolve(name, *sel)?;
+                out.extend(first..first + n);
+                Ok(())
+            }
+            Expr::Concat(v) => v.iter().try_for_each(|x| self.lhs_bits(x, out)),
+            Expr::Const(c) => Err(error(
+                VLG0110,
+                self.m,
+                c.span,
+                "the left side of an `assign` must be a net, not a constant",
+            )),
+            Expr::Repl(..) => Err(error(
+                VLG0110,
+                self.m,
+                self.m.name.span,
+                "the left side of an `assign` must be nets, not a replication",
+            )),
+        }
+    }
+
+    fn find(&mut self, mut x: u32) -> u32 {
+        while self.parent[x as usize] != x {
+            let up = self.parent[self.parent[x as usize] as usize];
+            self.parent[x as usize] = up;
+            x = up;
+        }
+        x
+    }
+
+    fn conflict(&self, bit: u32, span: Span) -> Diagnostic {
+        error(
+            VLG0110,
+            self.m,
+            span,
+            format!(
+                "net `{}` is tied to both 0 and 1",
+                self.bit_name[bit as usize]
+            ),
+        )
+    }
+
+    /// Joins the nets of two bits. The first keeps its name unless a port outranks it.
+    fn join(&mut self, a: u32, b: u32, span: Span) -> Result<(), Diagnostic> {
+        let (ra, rb) = (self.find(a), self.find(b));
+        if ra == rb {
+            return Ok(());
+        }
+        let (ca, cb) = (self.constant[ra as usize], self.constant[rb as usize]);
+        if ca.is_some() && cb.is_some() && ca != cb {
+            return Err(self.conflict(a, span));
+        }
+        let (la, lb) = (self.lead[ra as usize], self.lead[rb as usize]);
+        let p = self.n_port_bits;
+        let lead = match (la < p, lb < p) {
+            (true, true) => la.min(lb),
+            (false, true) => lb,
+            _ => la,
+        };
+        self.parent[rb as usize] = ra;
+        self.lead[ra as usize] = lead;
+        self.constant[ra as usize] = ca.or(cb);
+        self.joined.add(1, span);
+        Ok(())
+    }
+
+    fn tie(&mut self, bit: u32, value: bool, span: Span) -> Result<(), Diagnostic> {
+        let r = self.find(bit) as usize;
+        match self.constant[r] {
+            Some(v) if v != value => Err(self.conflict(bit, span)),
+            _ => {
+                self.constant[r] = Some(value);
+                Ok(())
+            }
+        }
+    }
+
+    /// Makes one-bit nets for the undeclared names of connections and of the left sides of
+    /// `assign`, in order of first use.
+    fn implicit_nets(&mut self, bud: &mut Budget) -> Result<(), Diagnostic> {
+        let m = self.m;
+        let mut refs = Vec::new();
+        for i in &m.insts {
+            match &i.conns {
+                Conns::Named(v) => v
+                    .iter()
+                    .filter_map(|c| c.1.as_ref())
+                    .for_each(|e| plain_refs(e, &mut refs)),
+                Conns::Ordered(v) => v.iter().flatten().for_each(|e| plain_refs(e, &mut refs)),
+            }
+        }
+        for a in &m.assigns {
+            plain_refs(&a.lhs, &mut refs);
+        }
+        let mut firsts: HashMap<&str, Span> = HashMap::new();
+        for r in refs {
+            if !self.names.contains_key(r.value.as_str()) {
+                firsts
+                    .entry(&r.value)
+                    .and_modify(|s| {
+                        if r.span.start < s.start {
+                            *s = r.span;
+                        }
+                    })
+                    .or_insert(r.span);
+            }
+        }
+        let mut firsts: Vec<(&str, Span)> = firsts.into_iter().collect();
+        firsts.sort_by_key(|(_, s)| s.start);
+        for (name, span) in firsts {
+            if m.nettype_none {
+                continue;
+            }
+            bud.charge(1, &m.file, span)?;
+            self.alloc(name, None, false);
+            self.implicit.add(1, span);
+        }
+        Ok(())
+    }
+
+    fn plan_body(
+        &mut self,
+        ctx: &mut Ctx<'a>,
+        bud: &mut Budget,
+        errs: &mut Diags,
+    ) -> Result<(), Diagnostic> {
+        let m = self.m;
+        self.implicit_nets(bud)?;
+        let n = self.bit_name.len();
+        let count = u32::try_from(n).unwrap_or(u32::MAX);
+        self.parent = (0..count).collect();
+        self.lead = (0..count).collect();
+        self.constant = vec![None; n];
+        for (first, width, v) in std::mem::take(&mut self.supply) {
+            for b in first..first + width {
+                if let Err(e) = self.tie(b, v, m.name.span) {
+                    errs.push(e);
+                }
+            }
+        }
+        let mut names: HashSet<&str> = HashSet::new();
+        for inst in &m.insts {
+            if !names.insert(&inst.name.value) {
+                errs.push(error(
+                    VLG0107,
+                    m,
+                    inst.name.span,
+                    format!("instance `{}` is declared twice", inst.name.value),
+                ));
+            }
+            if let Some(plan) = self.plan_inst(inst, ctx, bud, errs)? {
+                self.insts.push(plan);
+            }
+        }
+        for a in &m.assigns {
+            if let Err(e) = self.plan_assign(a, bud) {
+                if e.code == VLG0006 {
+                    return Err(e);
+                }
+                errs.push(e);
+            }
+        }
+        Ok(())
+    }
+
+    fn plan_assign(&mut self, a: &Assign, bud: &mut Budget) -> Result<(), Diagnostic> {
+        let m = self.m;
+        let span = match &a.lhs {
+            Expr::Ref { name, .. } => name.span,
+            Expr::Const(c) => c.span,
+            _ => m.name.span,
+        };
+        let (wl, wr) = (self.width(&a.lhs)?, self.width(&a.rhs)?);
+        if wl != wr {
+            return Err(error(
+                VLG0104,
+                m,
+                span,
+                format!("the sides of an `assign` are {wl} and {wr} bits wide"),
+            ));
+        }
+        bud.charge(wl, &m.file, span)?;
+        let mut lhs = Vec::new();
+        self.lhs_bits(&a.lhs, &mut lhs)?;
+        let mut rhs = Vec::new();
+        self.atoms(&a.rhs, &mut rhs)?;
+        let mut xz = 0;
+        for (l, r) in lhs.into_iter().zip(rhs) {
+            match r {
+                Atom::Bit(r) => self.join(l, r, span)?,
+                Atom::Const(Some(v)) => self.tie(l, v, span)?,
+                Atom::Const(None) => xz += 1,
+            }
+        }
+        self.xz.add(xz, span);
+        Ok(())
+    }
+
+    /// The connections of an instance as (pin index, expression, span), unsorted. `None`
+    /// when a connection kind is wrong for the master.
+    fn conn_pairs(
+        &self,
+        inst: &'a Instance,
+        master: Master,
+        sig: Option<&ModSig<'a>>,
+        ctx: &mut Ctx<'a>,
+        errs: &mut Diags,
+    ) -> Option<Vec<ConnPair<'a>>> {
+        let m = self.m;
+        let mname = inst.master.value.as_str();
+        let pin_count = match master {
+            Master::Module(i) => ctx.sigs[i].ports.len(),
+            Master::Lib(c) => ctx.libs.master(c).pins.len(),
+        };
+        let mut pairs: Vec<ConnPair<'a>> = Vec::new();
+        match &inst.conns {
+            Conns::Named(v) => {
+                for (pin, e) in v {
+                    let ix = match (sig, master) {
+                        (Some(s), _) => s.port_ix.get(pin.value.as_str()).copied(),
+                        (None, Master::Lib(c)) => ctx.lib_pin(c, &pin.value),
+                        (None, Master::Module(_)) => None,
+                    };
+                    let Some(ix) = ix else {
+                        errs.push(error(
+                            VLG0102,
+                            m,
+                            pin.span,
+                            format!("`{mname}` has no pin `{}`", pin.value),
+                        ));
+                        continue;
+                    };
+                    pairs.push((ix, e.as_ref(), pin.span));
+                }
+            }
+            Conns::Ordered(v) => {
+                if sig.is_none() {
+                    errs.push(error(
+                        VLG0105,
+                        m,
+                        inst.name.span,
+                        format!(
+                            "instance `{}` of library cell `{mname}` connects by position, \
+                             and library cells have no pin order",
+                            inst.name.value
+                        ),
+                    ));
+                    return None;
+                }
+                if v.len() > pin_count {
+                    errs.push(error(
+                        VLG0102,
+                        m,
+                        inst.name.span,
+                        format!(
+                            "instance `{}` has {} connections and `{mname}` has {pin_count} ports",
+                            inst.name.value,
+                            v.len()
+                        ),
+                    ));
+                    return None;
+                }
+                for (i, e) in v.iter().enumerate() {
+                    pairs.push((i, e.as_ref(), inst.name.span));
+                }
+            }
+        }
+        Some(pairs)
+    }
+
+    fn plan_inst(
+        &mut self,
+        inst: &'a Instance,
+        ctx: &mut Ctx<'a>,
+        bud: &mut Budget,
+        errs: &mut Diags,
+    ) -> Result<Option<InstPlan<'a>>, Diagnostic> {
+        let m = self.m;
+        let mname = inst.master.value.as_str();
+        let master = if let Some(&i) = ctx.mod_index.get(mname) {
+            Master::Module(i)
+        } else if let Some(c) = ctx.libs.cell(mname) {
+            Master::Lib(c)
+        } else {
+            errs.push(error(
+                VLG0101,
+                m,
+                inst.master.span,
+                format!(
+                    "`{mname}` (master of instance `{}`) is neither a module nor a library cell",
+                    inst.name.value
+                ),
+            ));
+            return Ok(None);
+        };
+        let (pin_count, sig) = match master {
+            Master::Module(i) => (ctx.sigs[i].ports.len(), Some(Rc::clone(&ctx.sigs[i]))),
+            Master::Lib(c) => (ctx.libs.master(c).pins.len(), None),
+        };
+        let rows = sig.as_ref().map_or(pin_count as u64, |s| {
+            s.ports.iter().map(|p| u64::from(p.width)).sum()
+        });
+        bud.charge(rows, &m.file, inst.name.span)?;
+        let Some(mut pairs) = self.conn_pairs(inst, master, sig.as_deref(), ctx, errs) else {
+            return Ok(None);
+        };
+        pairs.sort_by_key(|p| p.0);
+        let mut conns = Vec::new();
+        let mut last = None;
+        for (ix, e, span) in pairs {
+            if last == Some(ix) {
+                errs.push(error(
+                    VLG0102,
+                    m,
+                    span,
+                    format!("a pin of instance `{}` is connected twice", inst.name.value),
+                ));
+                continue;
+            }
+            last = Some(ix);
+            let Some(e) = e else { continue };
+            let want = sig.as_ref().map_or(1, |s| u64::from(s.ports[ix].width));
+            match self.width(e) {
+                Err(d) => errs.push(d),
+                Ok(w) if w != want => errs.push(error(
+                    VLG0104,
+                    m,
+                    span,
+                    format!("the connection is {w} bits wide and the pin is {want}"),
+                )),
+                Ok(_) => {
+                    let (n, s) = xz_bits(e);
+                    if let Some(s) = s {
+                        self.xz.add(n, s);
+                    }
+                    conns.push((ix, e));
+                }
+            }
+        }
+        Ok(Some(InstPlan {
+            inst,
+            master,
+            conns,
+        }))
+    }
+}
+
+/// Loads `netlists` into the empty design of `txn` and sets the top module.
+///
+/// `top` names the top module. Without it the top is the one module that no other module
+/// instantiates. Every check runs before the first call on `txn`, so on error the transaction
+/// is untouched. The notes are folded per module.
+///
+/// # Errors
+///
+/// The diagnostics of every error found: `VLG0101` to `VLG0111` and `VLG0117`, and `VLG0006`
+/// when the design has more than [`MAX_NET_BITS`] net bits and pins. A failed `Txn` call, which
+/// the checks should prevent, is returned as its own diagnostic.
+pub fn load(
+    netlists: &[Netlist],
+    top: Option<&str>,
+    txn: &mut Txn,
+) -> Result<(LoadSummary, Diags), Diags> {
+    load_with(netlists, top, txn, MAX_NET_BITS)
+}
+
+fn load_with(
+    netlists: &[Netlist],
+    top: Option<&str>,
+    txn: &mut Txn,
+    max_bits: u64,
+) -> Result<(LoadSummary, Diags), Diags> {
+    let design = txn.design();
+    let Some(libs) = design.libs.clone() else {
+        return Err(vec![Diagnostic::error(
+            VLG0111,
+            "the design has no library set; load the libraries first",
+        )]);
+    };
+    if design.top.is_some() || (0..design.modules.len()).any(|i| *design.modules.alive.get(i)) {
+        return Err(vec![Diagnostic::error(
+            VLG0109,
+            "the design has a netlist already",
+        )]);
+    }
+    let plan = Plan::new(netlists, &libs, top, max_bits)?;
+    plan.create(txn)
+}
+
+/// A checked load, ready to make rows.
+struct Plan<'a> {
+    plans: Vec<ModPlan<'a>>,
+    order: Vec<usize>,
+    top: usize,
+    ctx: Ctx<'a>,
+    notes: Diags,
+}
+
+impl<'a> Plan<'a> {
+    fn new(
+        netlists: &'a [Netlist],
+        libs: &'a Arc<LibSet>,
+        top: Option<&str>,
+        max_bits: u64,
+    ) -> Result<Self, Diags> {
+        let mut errs = Diags::new();
+        let mut notes = Diags::new();
+        let mods = select_modules(netlists, libs, &mut errs, &mut notes);
+        let mut bud = Budget {
+            used: 0,
+            max: max_bits,
+        };
+        match Self::check(&mods, libs, &mut bud, &mut errs) {
+            Ok(Some((plans, ctx))) => {
+                let mut p = Plan {
+                    plans,
+                    order: vec![],
+                    top: 0,
+                    ctx,
+                    notes,
+                };
+                if errs.is_empty() {
+                    match p.finish(top) {
+                        Ok(()) => return Ok(p),
+                        Err(e) => errs.extend(e),
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(d) => errs.push(d),
+        }
+        Err(errs)
+    }
+
+    /// Checks every module.
+    fn check(
+        mods: &[&'a Module],
+        libs: &'a LibSet,
+        bud: &mut Budget,
+        errs: &mut Diags,
+    ) -> Result<Option<(Vec<ModPlan<'a>>, Ctx<'a>)>, Diagnostic> {
+        let mut plans = Vec::new();
+        for m in mods {
+            plans.push(ModPlan::declare(m, bud, errs)?);
+        }
+        let mut ctx = Ctx {
+            mod_index: mods
+                .iter()
+                .enumerate()
+                .map(|(i, m)| (m.name.value.as_str(), i))
+                .collect(),
+            sigs: plans.iter().map(|p| Rc::clone(&p.sig)).collect(),
+            libs,
+            lib_pins: HashMap::new(),
+        };
+        for p in &mut plans {
+            p.plan_body(&mut ctx, bud, errs)?;
+        }
+        Ok(Some((plans, ctx)))
+    }
+
+    /// Finds cycles, the top module and the creation order.
+    fn finish(&mut self, top: Option<&str>) -> Result<(), Diags> {
+        let n = self.plans.len();
+        let mut edges: Vec<Vec<(usize, &Instance)>> = vec![vec![]; n];
+        for (i, p) in self.plans.iter().enumerate() {
+            for ip in &p.insts {
+                if let Master::Module(j) = ip.master {
+                    edges[i].push((j, ip.inst));
+                }
+            }
+        }
+        let mut errs = Diags::new();
+        // Colors: 0 new, 1 on the stack, 2 done.
+        let mut color = vec![0u8; n];
+        for root in 0..n {
+            if color[root] != 0 {
+                continue;
+            }
+            color[root] = 1;
+            let mut stack = vec![(root, 0usize)];
+            while let Some(&mut (v, ref mut k)) = stack.last_mut() {
+                if let Some(&(w, inst)) = edges[v].get(*k) {
+                    *k += 1;
+                    match color[w] {
+                        0 => {
+                            color[w] = 1;
+                            stack.push((w, 0));
+                        }
+                        1 => errs.push(error(
+                            VLG0108,
+                            self.plans[v].m,
+                            inst.master.span,
+                            format!(
+                                "module `{}` instantiates `{}`, which instantiates it",
+                                self.plans[v].m.name.value, inst.master.value
+                            ),
+                        )),
+                        _ => {}
+                    }
+                } else {
+                    color[v] = 2;
+                    stack.pop();
+                }
+            }
+        }
+        if !errs.is_empty() {
+            return Err(errs);
+        }
+        let mut instantiated = vec![false; n];
+        for e in edges.iter().flatten() {
+            instantiated[e.0] = true;
+        }
+        self.top = self.pick_top(top, &instantiated)?;
+        // Post-order from the top, then from the modules left over, in file order.
+        let mut seen = vec![false; n];
+        let roots = std::iter::once(self.top).chain(0..n);
+        for root in roots {
+            if seen[root] {
+                continue;
+            }
+            seen[root] = true;
+            let mut stack = vec![(root, 0usize)];
+            while let Some(&mut (v, ref mut k)) = stack.last_mut() {
+                if let Some(&(w, _)) = edges[v].get(*k) {
+                    *k += 1;
+                    if !seen[w] {
+                        seen[w] = true;
+                        stack.push((w, 0));
+                    }
+                } else {
+                    self.order.push(v);
+                    stack.pop();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn pick_top(&self, top: Option<&str>, instantiated: &[bool]) -> Result<usize, Diags> {
+        let fail = |msg: String| vec![Diagnostic::error(VLG0106, msg)];
+        if let Some(name) = top {
+            return self
+                .ctx
+                .mod_index
+                .get(name)
+                .copied()
+                .ok_or_else(|| fail(format!("the top module `{name}` is not in the netlist")));
+        }
+        let cands: Vec<usize> = (0..self.plans.len())
+            .filter(|&i| !instantiated[i])
+            .collect();
+        if let [one] = cands[..] {
+            return Ok(one);
+        }
+        let names: Vec<String> = cands
+            .iter()
+            .map(|&i| format!("`{}`", self.plans[i].m.name.value))
+            .collect();
+        Err(fail(if names.is_empty() {
+            "the netlist has no module that no other module instantiates; name the top module"
+                .to_owned()
+        } else {
+            format!(
+                "the netlist has {} modules that no other module instantiates: {}; name the top module",
+                names.len(),
+                names.join(", ")
+            )
+        }))
+    }
+
+    /// Makes the rows.
+    fn create(mut self, txn: &mut Txn) -> Result<(LoadSummary, Diags), Diags> {
+        let mut ids: Vec<Option<ModuleId>> = vec![None; self.plans.len()];
+        let mut sum = LoadSummary {
+            top: ModuleId::new(0),
+            modules: 0,
+            insts: 0,
+            nets: 0,
+        };
+        for &i in &self.order {
+            let id = self.plans[i]
+                .create(txn, &ids, &self.ctx, &mut sum)
+                .map_err(|e| vec![e])?;
+            ids[i] = Some(id);
+        }
+        for p in &self.plans {
+            let m = p.m;
+            self.notes.extend(
+                [
+                    p.implicit.note(VLG0112, m, "implicit nets made"),
+                    p.joined.note(VLG0113, m, "net names dropped by `assign`"),
+                    p.xz.note(VLG0114, m, "`x` or `z` bits left unconnected"),
+                ]
+                .into_iter()
+                .flatten(),
+            );
+        }
+        let top = ids[self.top].ok_or_else(Vec::new)?;
+        txn.set_top(Some(top))
+            .map_err(|e| vec![Diagnostic::from(e)])?;
+        sum.top = top;
+        Ok((sum, self.notes))
+    }
+}
+
+/// The modules to load, in file order, without the stubs of library cells. Checks the names.
+fn select_modules<'a>(
+    netlists: &'a [Netlist],
+    libs: &LibSet,
+    errs: &mut Diags,
+    notes: &mut Diags,
+) -> Vec<&'a Module> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut mods = Vec::new();
+    for m in netlists.iter().flat_map(|n| &n.modules) {
+        let name = m.name.value.as_str();
+        if !seen.insert(name) {
+            errs.push(error(
+                VLG0107,
+                m,
+                m.name.span,
+                format!("module `{name}` is defined twice"),
+            ));
+            continue;
+        }
+        if libs.cell(name).is_none() {
+            mods.push(m);
+            continue;
+        }
+        let stub = m.insts.is_empty()
+            && m.assigns.is_empty()
+            && m.decls
+                .iter()
+                .all(|d| matches!(d.kind, DeclKind::Input | DeclKind::Output | DeclKind::Inout));
+        if stub {
+            notes.push(
+                Diagnostic::note(
+                    VLG0116,
+                    format!("module `{name}` has no body; the library cell of that name is used"),
+                )
+                .at(m.name.span.loc(&m.file)),
+            );
+        } else {
+            errs.push(error(
+                VLG0117,
+                m,
+                m.name.span,
+                format!("module `{name}` has the name of a library cell but is not a stub"),
+            ));
+        }
+    }
+    mods
+}
+
+/// The nets of a module that exist already, and the constant nets made so far.
+struct Rows {
+    module: ModuleId,
+    net_of: Vec<Option<NetId>>,
+    consts: [Option<NetId>; 2],
+}
+
+impl ModPlan<'_> {
+    /// Connects `pin` to the net of `atom`. A constant that is `x` or `z` leaves it open.
+    fn connect_atom(
+        &mut self,
+        txn: &mut Txn,
+        rows: &mut Rows,
+        sum: &mut LoadSummary,
+        pin: sc_core::id::PinId,
+        atom: Atom,
+    ) -> Result<(), Diagnostic> {
+        let net = match atom {
+            Atom::Const(None) => return Ok(()),
+            Atom::Bit(b) => {
+                let r = self.find(b) as usize;
+                rows.net_of[r]
+            }
+            Atom::Const(Some(v)) => {
+                let slot = rows.consts[usize::from(v)];
+                if slot.is_some() {
+                    slot
+                } else {
+                    let before = txn.design().nets.len();
+                    let id = txn.add_const_net(rows.module, v)?;
+                    sum.nets += u32::from(txn.design().nets.len() > before);
+                    rows.consts[usize::from(v)] = Some(id);
+                    Some(id)
+                }
+            }
+        };
+        txn.connect(pin, net)?;
+        Ok(())
+    }
+
+    /// Makes the module and its rows.
+    fn create(
+        &mut self,
+        txn: &mut Txn,
+        ids: &[Option<ModuleId>],
+        ctx: &Ctx<'_>,
+        sum: &mut LoadSummary,
+    ) -> Result<ModuleId, Diagnostic> {
+        let m = self.m;
+        let mid = txn.add_module(&m.name.value);
+        sum.modules += 1;
+        let sig = Rc::clone(&self.sig);
+        let mut port_rows: Vec<(PortId, u32)> = Vec::new();
+        for p in &sig.ports {
+            for k in 0..p.width {
+                let bit = p.range.map(|r| bit_at(r, k));
+                port_rows.push((txn.add_port(mid, p.name, bit, p.dir)?, p.first + k));
+            }
+        }
+        for p in &sig.ports {
+            if let Some((msb, lsb)) = p.range {
+                txn.add_bus(mid, p.name, msb, lsb, BusKind::Port)?;
+            }
+        }
+        // One net row per class, at the bit that gives the class its name.
+        let n = self.bit_name.len();
+        let mut rows = Rows {
+            module: mid,
+            net_of: vec![None; n],
+            consts: [None, None],
+        };
+        for i in 0..n {
+            let r = self.find(u32::try_from(i).unwrap_or(0)) as usize;
+            if self.lead[r] as usize != i {
+                continue;
+            }
+            let id = txn.add_net_bit(self.bit_name[i], self.bit_idx[i], mid)?;
+            sum.nets += 1;
+            rows.net_of[r] = Some(id);
+            if let Some(v) = self.constant[r] {
+                txn.set_net_constant(id, Some(v))?;
+            }
+        }
+        for &(name, msb, lsb) in &self.wire_buses {
+            txn.add_bus(mid, name, msb, lsb, BusKind::Net)?;
+        }
+        for (port, bit) in port_rows {
+            let r = self.find(bit) as usize;
+            txn.connect_port(port, rows.net_of[r])?;
+        }
+        let mut atoms = Vec::new();
+        let insts = std::mem::take(&mut self.insts);
+        for ip in &insts {
+            let master = match ip.master {
+                Master::Module(j) => MasterRef::Module(ids[j].ok_or_else(|| {
+                    Diagnostic::error(VLG0108, "a module was made before its children")
+                })?),
+                Master::Lib(c) => MasterRef::LibCell(c),
+            };
+            let inst = txn.add_inst(&ip.inst.name.value, mid, master)?;
+            sum.insts += 1;
+            let mut conns = ip.conns.iter().peekable();
+            match ip.master {
+                Master::Module(j) => {
+                    for (pi, port) in ctx.sigs[j].ports.iter().enumerate() {
+                        atoms.clear();
+                        if let Some(&(_, e)) = conns.next_if(|c| c.0 == pi) {
+                            self.atoms(e, &mut atoms)?;
+                        }
+                        for k in 0..port.width {
+                            let bit = port.range.map(|r| bit_at(r, k));
+                            let pin = txn.add_pin_bit(inst, port.name, bit)?;
+                            if let Some(&a) = atoms.get(k as usize) {
+                                self.connect_atom(txn, &mut rows, sum, pin, a)?;
+                            }
+                        }
+                    }
+                }
+                Master::Lib(c) => {
+                    for (pi, mp) in ctx.libs.master(c).pins.iter().enumerate() {
+                        let pin = txn.add_pin(inst, &mp.name)?;
+                        if let Some(&(_, e)) = conns.next_if(|c| c.0 == pi) {
+                            atoms.clear();
+                            self.atoms(e, &mut atoms)?;
+                            if let Some(&a) = atoms.first() {
+                                self.connect_atom(txn, &mut rows, sum, pin, a)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.insts = insts;
+        Ok(mid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    include!("load_tests.rs");
+}

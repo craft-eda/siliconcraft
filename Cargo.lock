@@ -1088,6 +1088,8 @@ version = "0.0.0"
 dependencies = [
  "proptest",
  "sc-api",
+ "sc-core",
+ "sc-db",
  "serde_json",
  "winnow",
 ]

@@ -1,11 +1,17 @@
-//! The structural Verilog reader: a scanner, a model, a reader and a construct table.
+//! Structural Verilog: a scanner, a model, a reader, a construct table and a loader.
 
 pub mod constructs;
+pub mod load;
 pub mod model;
 pub mod read;
 pub mod scan;
 
-pub use crate::codes::{VLG0001, VLG0002, VLG0003, VLG0004, VLG0005, VLG0006};
+pub use crate::codes::{
+    VLG0001, VLG0002, VLG0003, VLG0004, VLG0005, VLG0006, VLG0101, VLG0102, VLG0103, VLG0104,
+    VLG0105, VLG0106, VLG0107, VLG0108, VLG0109, VLG0110, VLG0111, VLG0112, VLG0113, VLG0114,
+    VLG0116, VLG0117,
+};
 pub use constructs::CONSTRUCTS;
+pub use load::{LoadSummary, load};
 pub use model::{Assign, Bit, Conns, Decl, DeclKind, Expr, Instance, Module, Netlist, Sel};
 pub use read::read;
