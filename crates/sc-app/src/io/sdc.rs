@@ -42,20 +42,17 @@ impl Command<Ctx> for ReadSdcCmd {
     type Output = SdcRead;
 
     fn meta(&self) -> CommandMeta {
-        CommandMeta {
-            id: "io.read_sdc",
-            doc: "Reads SDC files into the design as typed constraint commands. Object queries stay unresolved; timing resolves them later. If any file fails, the design is unchanged; notes and warnings of the files read before the failure are still reported.",
-            kind: CommandKind::Mutation,
-            undoable: true,
-            cancellable: false,
-            stability: Stability::Experimental,
-            knobs: &[],
-            inputs: &["files"],
-            outputs: &[],
-            requires: &[],
-            provides: &[Fact::Constraints],
-            invalidates: &[],
-        }
+        const DOC: &str = "Reads SDC files into the design as typed constraint commands. Object queries stay unresolved; timing resolves them later. If any file fails, the design is unchanged; notes and warnings of the files read before the failure are still reported.";
+        CommandMeta::new(
+            "io.read_sdc",
+            DOC,
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[],
+            &["files"],
+        )
+        .with_undoable(true)
+        .with_facts(&[], &[Fact::Constraints], &[])
     }
 
     fn run(&self, ctx: &mut Ctx, p: ReadSdcParams) -> Result<SdcRead, Diagnostic> {

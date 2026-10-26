@@ -206,20 +206,15 @@ mod tests {
         type Output = ();
 
         fn meta(&self) -> CommandMeta {
-            CommandMeta {
-                id: self.id,
-                doc: "A test command.",
-                kind: CommandKind::Mutation,
-                undoable: false,
-                cancellable: false,
-                stability: Stability::Experimental,
-                knobs: &[],
-                inputs: &[],
-                outputs: &[],
-                requires: self.requires,
-                provides: self.provides,
-                invalidates: self.invalidates,
-            }
+            CommandMeta::new(
+                self.id,
+                "A test command.",
+                CommandKind::Mutation,
+                Stability::Experimental,
+                &[],
+                &[],
+            )
+            .with_facts(self.requires, self.provides, self.invalidates)
         }
 
         fn run(&self, _: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {

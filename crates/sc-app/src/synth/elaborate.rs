@@ -52,20 +52,23 @@ impl Command<Ctx> for ElaborateCmd {
     type Output = Elaborated;
 
     fn meta(&self) -> CommandMeta {
-        CommandMeta {
-            id: "synth.elaborate",
-            doc: "Elaborates the RTL of the design with the slang worker, checks the exchange and lowers it to the Word IR (modules with their drivers, registers, latches and instances; unpacked arrays become registers and muxes). Instances of modules that the RTL does not define call library cells of the loaded library set. Any error fails the command and leaves the design as it was; warnings and notes are reported.",
-            kind: CommandKind::Mutation,
-            undoable: true,
-            cancellable: true,
-            stability: Stability::Experimental,
-            knobs: &["frontend", "worker", "word"],
-            inputs: &[],
-            outputs: &[],
-            requires: contract("synth.elaborate").requires,
-            provides: contract("synth.elaborate").provides,
-            invalidates: contract("synth.elaborate").invalidates,
-        }
+        const DOC: &str = "Elaborates the RTL of the design with the slang worker, checks the exchange and lowers it to the Word IR (modules with their drivers, registers, latches and instances; unpacked arrays become registers and muxes). Instances of modules that the RTL does not define call library cells of the loaded library set. Any error fails the command and leaves the design as it was; warnings and notes are reported.";
+        CommandMeta::new(
+            "synth.elaborate",
+            DOC,
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &["frontend", "worker", "word"],
+            &[],
+        )
+        .with_undoable(true)
+        .with_cancellable(true)
+        .with_facts(
+            contract("synth.elaborate").requires,
+            contract("synth.elaborate").provides,
+            contract("synth.elaborate").invalidates,
+        )
+        .with_plain_strings(&["top", "parameters"])
     }
 
     fn run(&self, ctx: &mut Ctx, p: ElaborateParams) -> Result<Elaborated, Diagnostic> {

@@ -52,35 +52,37 @@ impl Command<Ctx> for ReadDefCmd {
 
     fn meta(&self) -> CommandMeta {
         if self.placed {
-            CommandMeta {
-                id: "io.read_placed_def",
-                doc: "Reads a DEF file like `io.read_def` and fails with `DEF0111` when an instance of the top module is not placed after the read. A failed read leaves the design as it was.",
-                kind: CommandKind::Mutation,
-                undoable: true,
-                cancellable: false,
-                stability: Stability::Experimental,
-                knobs: &[],
-                inputs: &["def"],
-                outputs: &[],
-                requires: &[Fact::Library],
-                provides: &[Fact::Netlist, Fact::Floorplan, Fact::Placed],
-                invalidates: &[Fact::Legal, Fact::Parasitics],
-            }
+            const DOC: &str = "Reads a DEF file like `io.read_def` and fails with `DEF0111` when an instance of the top module is not placed after the read. A failed read leaves the design as it was.";
+            CommandMeta::new(
+                "io.read_placed_def",
+                DOC,
+                CommandKind::Mutation,
+                Stability::Experimental,
+                &[],
+                &["def"],
+            )
+            .with_undoable(true)
+            .with_facts(
+                &[Fact::Library],
+                &[Fact::Netlist, Fact::Floorplan, Fact::Placed],
+                &[Fact::Legal, Fact::Parasitics],
+            )
         } else {
-            CommandMeta {
-                id: "io.read_def",
-                doc: "Reads a DEF file into the design, using the loaded libraries for the cells. Without a netlist the file builds the netlist, the die, rows, tracks, I/O pins, blockages, regions, groups and the placement (build mode). With a flat netlist the file is checked against it and adds the same physical data (annotate mode). Routing is not read. A failed read leaves the design as it was.",
-                kind: CommandKind::Mutation,
-                undoable: true,
-                cancellable: false,
-                stability: Stability::Experimental,
-                knobs: &[],
-                inputs: &["def"],
-                outputs: &[],
-                requires: &[Fact::Library],
-                provides: &[Fact::Netlist, Fact::Floorplan],
-                invalidates: &[Fact::Placed, Fact::Legal, Fact::Parasitics],
-            }
+            const DOC: &str = "Reads a DEF file into the design, using the loaded libraries for the cells. Without a netlist the file builds the netlist, the die, rows, tracks, I/O pins, blockages, regions, groups and the placement (build mode). With a flat netlist the file is checked against it and adds the same physical data (annotate mode). Routing is not read. A failed read leaves the design as it was.";
+            CommandMeta::new(
+                "io.read_def",
+                DOC,
+                CommandKind::Mutation,
+                Stability::Experimental,
+                &[],
+                &["def"],
+            )
+            .with_undoable(true)
+            .with_facts(
+                &[Fact::Library],
+                &[Fact::Netlist, Fact::Floorplan],
+                &[Fact::Placed, Fact::Legal, Fact::Parasitics],
+            )
         }
     }
 
@@ -160,20 +162,17 @@ impl Command<Ctx> for WriteDefCmd {
     type Output = DefWritten;
 
     fn meta(&self) -> CommandMeta {
-        CommandMeta {
-            id: "io.write_def",
-            doc: "Writes the flat design as DEF 5.8 or 6.0: die, rows, tracks, components with their placement, I/O pins, nets, blockages, regions and groups. With DEF 5.8, reading the file with the same libraries gives an equal design. For DEF 6.0 and for unplaced objects the guarantee is narrower: see the design page DEF import. What the text does not carry is reported as notes. Routing is not written.",
-            kind: CommandKind::Query,
-            undoable: false,
-            cancellable: false,
-            stability: Stability::Experimental,
-            knobs: &[],
-            inputs: &[],
-            outputs: &["out"],
-            requires: &[Fact::Netlist, Fact::Floorplan],
-            provides: &[],
-            invalidates: &[],
-        }
+        const DOC: &str = "Writes the flat design as DEF 5.8 or 6.0: die, rows, tracks, components with their placement, I/O pins, nets, blockages, regions and groups. With DEF 5.8, reading the file with the same libraries gives an equal design. For DEF 6.0 and for unplaced objects the guarantee is narrower: see the design page DEF import. What the text does not carry is reported as notes. Routing is not written.";
+        CommandMeta::new(
+            "io.write_def",
+            DOC,
+            CommandKind::Query,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_outputs(&["out"])
+        .with_facts(&[Fact::Netlist, Fact::Floorplan], &[], &[])
     }
 
     fn run(&self, ctx: &mut Ctx, p: WriteDefParams) -> Result<DefWritten, Diagnostic> {

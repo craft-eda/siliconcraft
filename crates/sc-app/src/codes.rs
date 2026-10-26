@@ -34,6 +34,8 @@ pub(crate) const FACT_QUERY: Code = Code::new("APP0014");
 pub(crate) const FACT_DUPLICATE: Code = Code::new("APP0015");
 /// A command parameter has the option name of a global CLI option.
 pub(crate) const PARAM_RESERVED: Code = Code::new("APP0016");
+/// A string parameter is not classified as a file or as a plain string.
+pub(crate) const PARAM_UNCLASSIFIED: Code = Code::new("APP0017");
 
 /// A flow file cannot be read.
 pub(crate) const FLOW_READ: Code = Code::new("APP0101");
@@ -243,6 +245,11 @@ pub const CODES: &[CodeInfo] = &[
         code: PARAM_RESERVED,
         summary: "command parameter has the name of a global option",
         explanation: "A parameter name, with `_` written as `-`, equals a global option of the CLI: `run-dir`, `hermetic`, `set`, `sarif`, `color`, `help` or `version`. The CLI could not tell them apart. Rename the parameter. Severity: error.",
+    },
+    CodeInfo {
+        code: PARAM_UNCLASSIFIED,
+        summary: "string parameter is not an input, an output or a plain string",
+        explanation: "A command has a top-level parameter that is a string, an optional string or a list of strings, and its name is in none of `inputs`, `outputs` and `plain_strings`. If it is the path of a file the command reads or writes, add it to `inputs` or `outputs`, so the step hash covers the file. Otherwise add it to `plain_strings` with `with_plain_strings`. Severity: error.",
     },
     CodeInfo {
         code: FLOW_READ,

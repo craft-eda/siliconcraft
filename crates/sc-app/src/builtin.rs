@@ -59,20 +59,14 @@ impl Command<Ctx> for StatsCmd {
     type Output = DbStats;
 
     fn meta(&self) -> CommandMeta {
-        CommandMeta {
-            id: "db.stats",
-            doc: "Counts the live rows of the design and gives the step epoch.",
-            kind: CommandKind::Query,
-            undoable: false,
-            cancellable: false,
-            stability: Stability::Stable,
-            knobs: &[],
-            inputs: &[],
-            outputs: &[],
-            requires: &[],
-            provides: &[],
-            invalidates: &[],
-        }
+        CommandMeta::new(
+            "db.stats",
+            "Counts the live rows of the design and gives the step epoch.",
+            CommandKind::Query,
+            Stability::Stable,
+            &[],
+            &[],
+        )
     }
 
     fn run(&self, ctx: &mut Ctx, _: DbStatsParams) -> Result<DbStats, Diagnostic> {
@@ -107,20 +101,21 @@ impl Command<Ctx> for UniquifyCmd {
     type Output = DesignUniquified;
 
     fn meta(&self) -> CommandMeta {
-        CommandMeta {
-            id: "design.uniquify",
-            doc: "Copies shared modules so that every module reached from the top has exactly one instance. The instance with the lowest ID keeps the original; a copy is named `<name>_<k>`.",
-            kind: CommandKind::Mutation,
-            undoable: true,
-            cancellable: false,
-            stability: Stability::Experimental,
-            knobs: &[],
-            inputs: &[],
-            outputs: &[],
-            requires: &[Fact::Netlist],
-            provides: &[],
-            invalidates: &[Fact::Placed, Fact::Legal, Fact::Parasitics],
-        }
+        const DOC: &str = "Copies shared modules so that every module reached from the top has exactly one instance. The instance with the lowest ID keeps the original; a copy is named `<name>_<k>`.";
+        CommandMeta::new(
+            "design.uniquify",
+            DOC,
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_undoable(true)
+        .with_facts(
+            &[Fact::Netlist],
+            &[],
+            &[Fact::Placed, Fact::Legal, Fact::Parasitics],
+        )
     }
 
     fn run(&self, ctx: &mut Ctx, _: DesignUniquifyParams) -> Result<DesignUniquified, Diagnostic> {
@@ -160,20 +155,16 @@ impl Command<Ctx> for MigrateCmd {
     type Output = DbMigrated;
 
     fn meta(&self) -> CommandMeta {
-        CommandMeta {
-            id: "db.migrate",
-            doc: "Brings a checkpoint to the current schema version. Only schema version 1 exists, so a valid checkpoint is verified and copied unchanged.",
-            kind: CommandKind::Query,
-            undoable: false,
-            cancellable: false,
-            stability: Stability::Stable,
-            knobs: &[],
-            inputs: &["path"],
-            outputs: &["out"],
-            requires: &[],
-            provides: &[],
-            invalidates: &[],
-        }
+        const DOC: &str = "Brings a checkpoint to the current schema version. Only schema version 1 exists, so a valid checkpoint is verified and copied unchanged.";
+        CommandMeta::new(
+            "db.migrate",
+            DOC,
+            CommandKind::Query,
+            Stability::Stable,
+            &[],
+            &["path"],
+        )
+        .with_outputs(&["out"])
     }
 
     fn run(&self, _: &mut Ctx, p: DbMigrateParams) -> Result<DbMigrated, Diagnostic> {
@@ -253,20 +244,16 @@ impl Command<Ctx> for LibBuildCmd {
     type Output = LibBuilt;
 
     fn meta(&self) -> CommandMeta {
-        CommandMeta {
-            id: "lib.build",
-            doc: "Builds a compiled library (`.sclib`) from a Liberty file, a technology LEF file and cell LEF files. It writes a file and changes no design state.",
-            kind: CommandKind::Query,
-            undoable: false,
-            cancellable: false,
-            stability: Stability::Experimental,
-            knobs: &["lib.fit"],
-            inputs: &["liberty", "tech_lef", "cell_lefs"],
-            outputs: &["out"],
-            requires: &[],
-            provides: &[],
-            invalidates: &[],
-        }
+        const DOC: &str = "Builds a compiled library (`.sclib`) from a Liberty file, a technology LEF file and cell LEF files. It writes a file and changes no design state.";
+        CommandMeta::new(
+            "lib.build",
+            DOC,
+            CommandKind::Query,
+            Stability::Experimental,
+            &["lib.fit"],
+            &["liberty", "tech_lef", "cell_lefs"],
+        )
+        .with_outputs(&["out"])
     }
 
     fn run(&self, ctx: &mut Ctx, p: LibBuildParams) -> Result<LibBuilt, Diagnostic> {
@@ -530,20 +517,14 @@ mod tests {
         type Output = ();
 
         fn meta(&self) -> CommandMeta {
-            CommandMeta {
-                id: "t.read",
-                doc: "A test command.",
-                kind: CommandKind::Query,
-                undoable: false,
-                cancellable: false,
-                stability: Stability::Experimental,
-                knobs: &[],
-                inputs: &["path"],
-                outputs: &[],
-                requires: &[],
-                provides: &[],
-                invalidates: &[],
-            }
+            CommandMeta::new(
+                "t.read",
+                "A test command.",
+                CommandKind::Query,
+                Stability::Experimental,
+                &[],
+                &["path"],
+            )
         }
 
         fn run(&self, _: &mut Ctx, p: ReadParams) -> Result<(), Diagnostic> {

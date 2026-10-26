@@ -34,20 +34,14 @@ impl Buf {
 }
 
 fn meta(id: &'static str, knobs: &'static [&'static str]) -> CommandMeta {
-    CommandMeta {
+    CommandMeta::new(
         id,
-        doc: "A test command.",
-        kind: CommandKind::Query,
-        undoable: false,
-        cancellable: false,
-        stability: Stability::Experimental,
+        "A test command.",
+        CommandKind::Query,
+        Stability::Experimental,
         knobs,
-        inputs: &[],
-        outputs: &[],
-        requires: &[],
-        provides: &[],
-        invalidates: &[],
-    }
+        &[],
+    )
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -85,7 +79,7 @@ impl Command<Ctx> for FilesCmd {
     type Output = Vec<String>;
 
     fn meta(&self) -> CommandMeta {
-        meta("t.files", &[])
+        meta("t.files", &[]).with_plain_strings(&["files"])
     }
 
     fn run(&self, _: &mut Ctx, p: FilesParams) -> Result<Vec<String>, Diagnostic> {
@@ -160,7 +154,7 @@ impl Command<Ctx> for MapCmd {
     type Output = MapParams;
 
     fn meta(&self) -> CommandMeta {
-        meta("t.map", &[])
+        meta("t.map", &[]).with_plain_strings(&["name_list"])
     }
 
     fn run(&self, _: &mut Ctx, p: MapParams) -> Result<MapParams, Diagnostic> {
@@ -845,7 +839,7 @@ impl Command<Ctx> for ClashCmd {
     type Output = ();
 
     fn meta(&self) -> CommandMeta {
-        meta("t.clash", &[])
+        meta("t.clash", &[]).with_plain_strings(&["run_dir"])
     }
 
     fn run(&self, _: &mut Ctx, _: ClashParams) -> Result<(), Diagnostic> {

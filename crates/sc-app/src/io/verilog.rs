@@ -48,20 +48,18 @@ impl Command<Ctx> for ReadVerilogCmd {
     type Output = VerilogRead;
 
     fn meta(&self) -> CommandMeta {
-        CommandMeta {
-            id: "io.read_verilog",
-            doc: "Reads structural Verilog files into the design, using the loaded libraries for the cells. The design takes one netlist; a second read is an error. A failed read leaves the design as it was.",
-            kind: CommandKind::Mutation,
-            undoable: true,
-            cancellable: false,
-            stability: Stability::Experimental,
-            knobs: &[],
-            inputs: &["files"],
-            outputs: &[],
-            requires: &[Fact::Library],
-            provides: &[Fact::Netlist],
-            invalidates: &[],
-        }
+        const DOC: &str = "Reads structural Verilog files into the design, using the loaded libraries for the cells. The design takes one netlist; a second read is an error. A failed read leaves the design as it was.";
+        CommandMeta::new(
+            "io.read_verilog",
+            DOC,
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[],
+            &["files"],
+        )
+        .with_undoable(true)
+        .with_facts(&[Fact::Library], &[Fact::Netlist], &[])
+        .with_plain_strings(&["top"])
     }
 
     fn run(&self, ctx: &mut Ctx, p: ReadVerilogParams) -> Result<VerilogRead, Diagnostic> {
@@ -151,20 +149,17 @@ impl Command<Ctx> for WriteVerilogCmd {
     type Output = VerilogWritten;
 
     fn meta(&self) -> CommandMeta {
-        CommandMeta {
-            id: "io.write_verilog",
-            doc: "Writes the netlist of the design as structural Verilog. Reading the file with the same libraries and the same `top` gives an equal design. Nets with partial buses reach a fixed point after one round.",
-            kind: CommandKind::Query,
-            undoable: false,
-            cancellable: false,
-            stability: Stability::Experimental,
-            knobs: &[],
-            inputs: &[],
-            outputs: &["out"],
-            requires: &[Fact::Netlist],
-            provides: &[],
-            invalidates: &[],
-        }
+        const DOC: &str = "Writes the netlist of the design as structural Verilog. Reading the file with the same libraries and the same `top` gives an equal design. Nets with partial buses reach a fixed point after one round.";
+        CommandMeta::new(
+            "io.write_verilog",
+            DOC,
+            CommandKind::Query,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_outputs(&["out"])
+        .with_facts(&[Fact::Netlist], &[], &[])
     }
 
     fn run(&self, ctx: &mut Ctx, p: WriteVerilogParams) -> Result<VerilogWritten, Diagnostic> {

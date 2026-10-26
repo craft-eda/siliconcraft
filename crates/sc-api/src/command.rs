@@ -28,7 +28,11 @@ pub enum Stability {
 }
 
 /// Static facts about a command.
+///
+/// Other crates build it with [`CommandMeta::new`] and the `with_*` methods, so a new
+/// field cannot be skipped by a struct literal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CommandMeta {
     /// The command id, for example `place.global`. See [`valid_id`].
     pub id: &'static str,
@@ -54,6 +58,11 @@ pub struct CommandMeta {
     /// The top-level params that are paths of files the command writes. Same forms as
     /// `inputs`.
     pub outputs: &'static [&'static str],
+    /// The top-level `string`, optional `string` or array-of-`string` params that are
+    /// not file paths, for example a module name. The registry requires every such
+    /// param to be in `inputs`, `outputs` or here, so a file param cannot be left out
+    /// of the step hash by mistake.
+    pub plain_strings: &'static [&'static str],
     /// The design facts that must hold before the command runs.
     pub requires: &'static [Fact],
     /// The design facts that hold after the command runs.
@@ -61,6 +70,89 @@ pub struct CommandMeta {
     /// The design facts the command breaks. A fact it neither provides nor invalidates
     /// is kept.
     pub invalidates: &'static [Fact],
+}
+
+impl CommandMeta {
+    /// Creates the meta of a command. The arguments are what the author must decide:
+    /// the identity, the kind, the stability, the knob namespaces and the input files,
+    /// because the checkpoint hash covers them.
+    ///
+    /// The other fields start as follows; set them with the `with_*` methods.
+    /// - `undoable` and `cancellable` are false: a command claims neither until it
+    ///   implements it.
+    /// - `outputs`, `plain_strings`, `requires`, `provides` and `invalidates` are
+    ///   empty: the command writes no files, and has no string param that is not a
+    ///   file. The registry rejects a string param that is in none of `inputs`,
+    ///   `outputs` and `plain_strings` (`APP0017`).
+    /// - the step contract is empty: it has no required, provided or invalidated fact.
+    #[must_use]
+    pub const fn new(
+        id: &'static str,
+        doc: &'static str,
+        kind: CommandKind,
+        stability: Stability,
+        knobs: &'static [&'static str],
+        inputs: &'static [&'static str],
+    ) -> Self {
+        Self {
+            id,
+            doc,
+            kind,
+            undoable: false,
+            cancellable: false,
+            stability,
+            knobs,
+            inputs,
+            outputs: &[],
+            plain_strings: &[],
+            requires: &[],
+            provides: &[],
+            invalidates: &[],
+        }
+    }
+
+    /// Sets whether the command can be undone.
+    #[must_use]
+    pub const fn with_undoable(mut self, undoable: bool) -> Self {
+        self.undoable = undoable;
+        self
+    }
+
+    /// Sets whether the command can be cancelled while running.
+    #[must_use]
+    pub const fn with_cancellable(mut self, cancellable: bool) -> Self {
+        self.cancellable = cancellable;
+        self
+    }
+
+    /// Sets the params that are paths of files the command writes.
+    #[must_use]
+    pub const fn with_outputs(mut self, outputs: &'static [&'static str]) -> Self {
+        self.outputs = outputs;
+        self
+    }
+
+    /// Sets the string params that are not file paths.
+    #[must_use]
+    pub const fn with_plain_strings(mut self, plain_strings: &'static [&'static str]) -> Self {
+        self.plain_strings = plain_strings;
+        self
+    }
+
+    /// Sets the step contract: the facts required before, provided after and
+    /// invalidated by the command.
+    #[must_use]
+    pub const fn with_facts(
+        mut self,
+        requires: &'static [Fact],
+        provides: &'static [Fact],
+        invalidates: &'static [Fact],
+    ) -> Self {
+        self.requires = requires;
+        self.provides = provides;
+        self.invalidates = invalidates;
+        self
+    }
 }
 
 /// A command with typed parameters and output. `C` is the context it runs in.
@@ -181,26 +273,48 @@ mod tests {
         type Output = i64;
 
         fn meta(&self) -> CommandMeta {
-            CommandMeta {
-                id: "test.add",
-                doc: "Adds to the counter.",
-                kind: CommandKind::Mutation,
-                undoable: true,
-                cancellable: false,
-                stability: Stability::Experimental,
-                knobs: &[],
-                inputs: &[],
-                outputs: &[],
-                requires: &[],
-                provides: &[],
-                invalidates: &[],
-            }
+            CommandMeta::new(
+                "test.add",
+                "Adds to the counter.",
+                CommandKind::Mutation,
+                Stability::Experimental,
+                &[],
+                &[],
+            )
+            .with_undoable(true)
         }
 
         fn run(&self, ctx: &mut Counter, params: AddParams) -> Result<i64, Diagnostic> {
             ctx.0 += params.by;
             Ok(ctx.0)
         }
+    }
+
+    #[test]
+    fn new_defaults() {
+        let m = CommandMeta::new(
+            "a.b",
+            "d",
+            CommandKind::Mutation,
+            Stability::Stable,
+            &["k"],
+            &["i"],
+        );
+        assert_eq!(
+            (m.id, m.doc, m.knobs, m.inputs),
+            ("a.b", "d", &["k"][..], &["i"][..])
+        );
+        assert!(!m.undoable);
+        assert!(!m.cancellable);
+        assert_eq!(m.outputs, &[] as &[&str]);
+        assert_eq!(m.plain_strings, &[] as &[&str]);
+        assert!(m.requires.is_empty() && m.provides.is_empty() && m.invalidates.is_empty());
+        let m = m
+            .with_undoable(true)
+            .with_cancellable(true)
+            .with_outputs(&["o"]);
+        assert!(m.undoable && m.cancellable);
+        assert_eq!(m.outputs, &["o"]);
     }
 
     #[test]

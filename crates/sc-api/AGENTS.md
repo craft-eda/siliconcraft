@@ -13,6 +13,7 @@ Layer 0, see `xtask/layers.toml`; may use `sc-core`, its same-layer exception. O
 - A code is two to four upper-case letters and four digits (`Code::is_valid`). API codes use the prefix `API` and are registered in `diag::CODES`.
 - The `Fact` vocabulary is fixed here. The registry in `sc-app` checks contracts (`APP0013` to `APP0015`).
 - Every knob has a `Provenance`: `literature:<citation>`, `measured:<benchmark>` or `proposed`. Parsing rejects anything else.
+- Declare a command with `CommandMeta::new(id, doc, kind, stability, knobs, inputs)`. The knobs and inputs are required because the step hash covers them. `undoable` and `cancellable` start false, and `outputs` and the facts start empty; set them with `with_undoable`, `with_cancellable`, `with_outputs` and `with_facts`. Do not build the struct by field.
 - Command `inputs` and `outputs` name top-level params that are file paths. Other schema shapes are not supported.
 
 ## Recurring mistakes

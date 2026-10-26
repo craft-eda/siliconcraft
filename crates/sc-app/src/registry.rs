@@ -115,6 +115,29 @@ impl Registry {
             }
         }
         for (id, cmd) in &self.commands {
+            let meta = cmd.meta();
+            let schema = cmd.params_schema();
+            let listed = |n: &str| {
+                [meta.inputs, meta.outputs, meta.plain_strings]
+                    .iter()
+                    .any(|l| l.contains(&n))
+            };
+            for (name, prop) in schema["properties"]
+                .as_object()
+                .into_iter()
+                .flat_map(|p| p.iter())
+            {
+                if is_path(prop) && !listed(name) {
+                    return Some(err(
+                        codes::PARAM_UNCLASSIFIED,
+                        format!(
+                            "command `{id}` has a string parameter `{name}` that is in none of `inputs`, `outputs` and `plain_strings`"
+                        ),
+                    ));
+                }
+            }
+        }
+        for (id, cmd) in &self.commands {
             let schema = cmd.params_schema();
             for name in schema["properties"]
                 .as_object()
@@ -378,20 +401,15 @@ mod tests {
     }
 
     fn meta(id: &'static str) -> CommandMeta {
-        CommandMeta {
+        CommandMeta::new(
             id,
-            doc: "A test command.",
-            kind: CommandKind::Query,
-            undoable: false,
-            cancellable: false,
-            stability: Stability::Experimental,
-            knobs: &[],
-            inputs: &[],
-            outputs: &[],
-            requires: &[],
-            provides: &[],
-            invalidates: &[],
-        }
+            "A test command.",
+            CommandKind::Query,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_plain_strings(&["file", "opt", "list"])
     }
 
     fn knob(name: &str, default: KnobValue) -> KnobDef {
@@ -597,6 +615,28 @@ mod tests {
         let mut m = meta("a.b");
         m.outputs = &["file", "opt", "list"];
         assert!(with(vec![m]).is_ok());
+    }
+
+    #[test]
+    fn unclassified_string_param_rejected() {
+        let code = |f: fn(CommandMeta) -> CommandMeta| code_of(with(vec![f(meta("a.b"))]));
+        // `file`, `opt` and `list` are strings; each must be an input, an output or plain.
+        let bare = |m: CommandMeta| m.with_plain_strings(&[]);
+        assert_eq!(code(bare), "APP0017");
+        assert_eq!(
+            code(|m| m
+                .with_plain_strings(&["opt", "list"])
+                .with_outputs(&["file"])),
+            ""
+        );
+        assert_eq!(code(|m| m.with_plain_strings(&["opt", "list"])), "APP0017");
+        assert_eq!(code(|m| m.with_plain_strings(&["file", "opt", "list"])), "");
+        let e = with(vec![bare(meta("a.b"))]).err().unwrap();
+        assert!(
+            e.message.contains("`a.b`") && e.message.contains("`file`"),
+            "{}",
+            e.message
+        );
     }
 
     use sc_api::fact::Fact;

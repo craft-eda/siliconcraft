@@ -43,20 +43,18 @@ impl Command<Ctx> for LibLoadCmd {
     type Output = LibLoaded;
 
     fn meta(&self) -> CommandMeta {
-        CommandMeta {
-            id: "lib.load",
-            doc: "Loads compiled libraries (`.sclib`) for one corner into the design. A design takes one library set; a second load is an error.",
-            kind: CommandKind::Mutation,
-            undoable: true,
-            cancellable: false,
-            stability: Stability::Experimental,
-            knobs: &[],
-            inputs: &["sclib"],
-            outputs: &[],
-            requires: &[],
-            provides: &[Fact::Library],
-            invalidates: &[],
-        }
+        const DOC: &str = "Loads compiled libraries (`.sclib`) for one corner into the design. A design takes one library set; a second load is an error.";
+        CommandMeta::new(
+            "lib.load",
+            DOC,
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[],
+            &["sclib"],
+        )
+        .with_undoable(true)
+        .with_facts(&[], &[Fact::Library], &[])
+        .with_plain_strings(&["corner"])
     }
 
     fn run(&self, ctx: &mut Ctx, p: LibLoadParams) -> Result<LibLoaded, Diagnostic> {

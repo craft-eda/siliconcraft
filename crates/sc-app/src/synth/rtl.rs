@@ -81,20 +81,22 @@ impl Command<Ctx> for RtlReadCmd {
     type Output = RtlRead;
 
     fn meta(&self) -> CommandMeta {
-        CommandMeta {
-            id: "rtl.read",
-            doc: "Reads RTL source and header files into the design, with the include directories, defines and the compilation-unit mode. Paths are stored as logical paths: a path under a named root `NAME=DIR` is `NAME/<path relative to DIR>`, and no host directory is stored. The design takes RTL once; a second read is an error. A failed read leaves the design as it was.",
-            kind: CommandKind::Mutation,
-            undoable: true,
-            cancellable: false,
-            stability: Stability::Experimental,
-            knobs: &[],
-            inputs: &["sources", "headers"],
-            requires: contract("rtl.read").requires,
-            provides: contract("rtl.read").provides,
-            invalidates: contract("rtl.read").invalidates,
-            outputs: &[],
-        }
+        const DOC: &str = "Reads RTL source and header files into the design, with the include directories, defines and the compilation-unit mode. Paths are stored as logical paths: a path under a named root `NAME=DIR` is `NAME/<path relative to DIR>`, and no host directory is stored. The design takes RTL once; a second read is an error. A failed read leaves the design as it was.";
+        CommandMeta::new(
+            "rtl.read",
+            DOC,
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[],
+            &["sources", "headers"],
+        )
+        .with_undoable(true)
+        .with_facts(
+            contract("rtl.read").requires,
+            contract("rtl.read").provides,
+            contract("rtl.read").invalidates,
+        )
+        .with_plain_strings(&["defines", "include_dirs", "roots"])
     }
 
     fn run(&self, ctx: &mut Ctx, p: RtlReadParams) -> Result<RtlRead, Diagnostic> {

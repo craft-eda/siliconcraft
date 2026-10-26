@@ -12,7 +12,7 @@ Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.
 
 ## Invariants
 
-- The registry is the single table of commands. The CLI and the docs are generated from it. A bad registration gives `APP0001` to `APP0016` and is not registered.
+- The registry is the single table of commands. The CLI and the docs are generated from it. A bad registration gives `APP0001` to `APP0017` and is not registered.
 - A step's checkpoint hash covers the knobs of the namespaces its command declares, `run.seed`, `diag.*`, params, hooks and digests of the declared input files. Not the tool version.
 - `prepare` checks the facts of the whole flow before any step runs (`APP0701`, `APP0702`). Tests are in `contract.rs`.
 - Resume checks the stored hash, build, worker pins and facts (`APP0602`, `APP0603`, `APP0704`). The checkpoint `tool_version` is `store::tool_version(build, workers)`; `sc-cli` is the only reader of `SC_WORKERS`. Under `--hermetic`, an unknown build id is `APP0302`.
@@ -26,7 +26,7 @@ Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.
 
 ## Recurring mistakes
 
-- Command `meta` and contracts (`knobs`, `inputs`, `outputs`, `requires`, `provides`, `invalidates`) match what the command does. Declare input and output files and semantic knobs, so the step hash covers them. `input_file_changes_hash` in `config.rs` shows the proof.
+- Build `meta` with `CommandMeta::new` (see `sc-api`). Command `meta` and contracts (`knobs`, `inputs`, `outputs`, `requires`, `provides`, `invalidates`) match what the command does. Declare input and output files and semantic knobs, so the step hash covers them. `input_file_changes_hash` in `config.rs` shows the proof.
 - Diagnostics from a command reach the step with codes and spans. Notes are folded.
 - `APP0801` (`SILENT_FAILURE`) is only for a command that failed without an error diagnostic.
 - A failed command leaves the design untouched. Checks run before the first `Txn` call; on `Err` drop the transaction, never commit. Tests assert the epoch and undo, not only `content_eq`.

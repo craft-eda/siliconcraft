@@ -70,20 +70,15 @@ fn meta(
     provides: &'static [Fact],
     inputs: &'static [&'static str],
 ) -> CommandMeta {
-    CommandMeta {
+    CommandMeta::new(
         id,
-        doc: "A test command.",
-        kind: CommandKind::Mutation,
-        undoable: false,
-        cancellable: false,
-        stability: Stability::Experimental,
+        "A test command.",
+        CommandKind::Mutation,
+        Stability::Experimental,
         knobs,
         inputs,
-        outputs: &[],
-        requires,
-        provides,
-        invalidates: &[],
-    }
+    )
+    .with_facts(requires, provides, &[])
 }
 
 /// The parameters of `t.grow`.

@@ -89,20 +89,22 @@ impl Command<Ctx> for ReadBookshelfCmd {
     type Output = BookshelfRead;
 
     fn meta(&self) -> CommandMeta {
-        CommandMeta {
-            id: "io.read_bookshelf",
-            doc: "Reads a Bookshelf design (`.nodes`, `.nets`, `.pl`, `.scl` and an optional `.wts`) into an empty design. The `.aux` file is not read. A Bookshelf design has no cell library, so the command groups the nodes into masters, builds a synthetic library from their sizes and pin offsets (knobs `lib.synthetic`; one Bookshelf unit is one micron), writes it to `sclib` and loads it as the library set of corner `bookshelf`. The top module is named after the file stem of `nodes`. Without rows the placement site is 1 by 1 and the design has no die (note `BKS0115`). A checkpoint records the `sclib` path and the library digest: a resume reopens the file and fails with `DB0107` when it is missing or changed. The library identity covers the bytes of the input files. A design takes one library set and one netlist, so a read into a design that has either is an error (`BKS0106`) and changes nothing.",
-            kind: CommandKind::Mutation,
-            undoable: true,
-            cancellable: false,
-            stability: Stability::Experimental,
-            knobs: &["lib.synthetic"],
-            inputs: &["nodes", "nets", "pl", "scl", "wts"],
-            outputs: &["sclib"],
-            requires: &[],
-            provides: &[Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Placed],
-            invalidates: &[],
-        }
+        const DOC: &str = "Reads a Bookshelf design (`.nodes`, `.nets`, `.pl`, `.scl` and an optional `.wts`) into an empty design. The `.aux` file is not read. A Bookshelf design has no cell library, so the command groups the nodes into masters, builds a synthetic library from their sizes and pin offsets (knobs `lib.synthetic`; one Bookshelf unit is one micron), writes it to `sclib` and loads it as the library set of corner `bookshelf`. The top module is named after the file stem of `nodes`. Without rows the placement site is 1 by 1 and the design has no die (note `BKS0115`). A checkpoint records the `sclib` path and the library digest: a resume reopens the file and fails with `DB0107` when it is missing or changed. The library identity covers the bytes of the input files. A design takes one library set and one netlist, so a read into a design that has either is an error (`BKS0106`) and changes nothing.";
+        CommandMeta::new(
+            "io.read_bookshelf",
+            DOC,
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &["lib.synthetic"],
+            &["nodes", "nets", "pl", "scl", "wts"],
+        )
+        .with_undoable(true)
+        .with_outputs(&["sclib"])
+        .with_facts(
+            &[],
+            &[Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Placed],
+            &[],
+        )
     }
 
     #[allow(
@@ -249,20 +251,17 @@ impl Command<Ctx> for WriteBookshelfCmd {
     type Output = BookshelfWritten;
 
     fn meta(&self) -> CommandMeta {
-        CommandMeta {
-            id: "io.write_bookshelf",
-            doc: "Writes the flat design as Bookshelf files: `.aux`, `.nodes`, `.nets`, `.pl` and `.scl`; there is no `.wts`. The `.aux` file lists base names, so all five files must be in one directory (`BKS0203`). Lengths are exact decimals in microns. It changes no design state. Notes of the writer, such as unplaced instances written as placed (`BKS0206`), are diagnostics of the step.",
-            kind: CommandKind::Query,
-            undoable: false,
-            cancellable: false,
-            stability: Stability::Experimental,
-            knobs: &[],
-            inputs: &[],
-            outputs: &["aux", "nodes", "nets", "pl", "scl"],
-            requires: &[Fact::Netlist, Fact::Floorplan],
-            provides: &[],
-            invalidates: &[],
-        }
+        const DOC: &str = "Writes the flat design as Bookshelf files: `.aux`, `.nodes`, `.nets`, `.pl` and `.scl`; there is no `.wts`. The `.aux` file lists base names, so all five files must be in one directory (`BKS0203`). Lengths are exact decimals in microns. It changes no design state. Notes of the writer, such as unplaced instances written as placed (`BKS0206`), are diagnostics of the step.";
+        CommandMeta::new(
+            "io.write_bookshelf",
+            DOC,
+            CommandKind::Query,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_outputs(&["aux", "nodes", "nets", "pl", "scl"])
+        .with_facts(&[Fact::Netlist, Fact::Floorplan], &[], &[])
     }
 
     fn run(&self, ctx: &mut Ctx, p: WriteBookshelfParams) -> Result<BookshelfWritten, Diagnostic> {

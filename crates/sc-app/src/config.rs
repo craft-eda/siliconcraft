@@ -644,26 +644,22 @@ mod tests {
         type Output = ();
 
         fn meta(&self) -> CommandMeta {
-            CommandMeta {
-                id: self.0,
-                doc: "A test command.",
-                kind: CommandKind::Query,
-                undoable: false,
-                cancellable: false,
-                stability: Stability::Experimental,
-                knobs: if self.0 == "other.run" {
+            CommandMeta::new(
+                self.0,
+                "A test command.",
+                CommandKind::Query,
+                Stability::Experimental,
+                if self.0 == "other.run" {
                     &["other"]
                 } else if self.0 == "demo.run" {
                     &["demo"]
                 } else {
                     &[]
                 },
-                inputs: self.1,
-                outputs: self.2,
-                requires: &[],
-                provides: &[],
-                invalidates: &[],
-            }
+                self.1,
+            )
+            .with_outputs(self.2)
+            .with_plain_strings(&["path", "files", "out"])
         }
 
         fn run(&self, _: &mut Ctx, p: Paths) -> Result<(), Diagnostic> {
