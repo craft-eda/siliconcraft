@@ -6,8 +6,8 @@
 
 use super::scan::{Kind, RawCommand, RawWord, Scanner, braced_end, bracket_end, continuation};
 use crate::codes::{
-    SDC0001, SDC0003, SDC0005, SDC0006, SDC0007, SDC0008, SDC0009, SDC0010, SDC0011, SDC0012,
-    SDC0013, SDC0014,
+    SDC0001, SDC0002, SDC0003, SDC0005, SDC0006, SDC0007, SDC0008, SDC0009, SDC0010, SDC0011,
+    SDC0012, SDC0013, SDC0014,
 };
 use crate::{MAX_DEPTH, Span, Spanned, check_len};
 use sc_api::diag::{Code, Diagnostic};
@@ -327,6 +327,10 @@ impl Eval<'_> {
             return Err(self.err(SDC0005, "a command name must be text", raw.start, raw.end));
         };
         let args: Vec<Value> = it.collect();
+        if QUERIES.iter().any(|(q, _)| *q == name.value) {
+            let msg = format!("`{}` is an object query, not a command", name.value);
+            return Err(self.err_at(SDC0002, msg, name.span));
+        }
         if name.value == "set" {
             self.set(&args, raw)?;
             return Ok(None);
@@ -1116,6 +1120,15 @@ mod tests {
         assert_eq!(c.len(), 2);
         assert_eq!(s(&c[0].args[0]), "2.5");
         assert_eq!(s(&c[1].args[0]), "2.5x");
+    }
+
+    #[test]
+    fn top_level_query_rejected() {
+        let src = "get_ports x\nall_inputs\nok [get_ports y]";
+        let (c, d) = run(src);
+        assert_eq!(codes(&d), ["SDC0002", "SDC0002"]);
+        assert_eq!(at(src, &d[0]), "get_ports");
+        assert_eq!(names(&c), ["ok"]);
     }
 
     #[test]

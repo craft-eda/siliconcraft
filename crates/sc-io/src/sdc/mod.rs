@@ -4,5 +4,7 @@
 //! (numbers included), and object queries kept as unresolved patterns. There is no Tcl
 //! interpreter: anything outside the subset is an error with a span.
 
+pub mod constructs;
 pub mod eval;
 mod scan;
+pub use constructs::{CONSTRUCTS, EVALUATED, PARSED};

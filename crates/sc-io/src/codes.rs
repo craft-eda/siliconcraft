@@ -112,8 +112,12 @@ pub const VLG0207: Code = Code::new("VLG0207");
 pub const VLG0208: Code = Code::new("VLG0208");
 /// SDC syntax error: an unclosed brace, quote or bracket.
 pub const SDC0001: Code = Code::new("SDC0001");
+/// An SDC command or option the reader does not support (error).
+pub const SDC0002: Code = Code::new("SDC0002");
 /// An SDC command or option the reader ignores (note, folded per construct).
 pub const SDC0003: Code = Code::new("SDC0003");
+/// An SDC command that is not known (error).
+pub const SDC0004: Code = Code::new("SDC0004");
 /// An SDC value of the wrong type or range.
 pub const SDC0005: Code = Code::new("SDC0005");
 /// An unknown option of an object query (error).
@@ -526,11 +530,26 @@ pub const CODES: &[CodeInfo] = &[
                       The location is the byte range of the problem. Severity: error.",
     },
     CodeInfo {
+        code: SDC0002,
+        summary: "SDC command or option not supported",
+        explanation: "The SDC file uses a command or option that the reader knows and does \
+                      not support, such as an object query used as a command, or an option \
+                      whose result would make timing optimistic. The message names it and the \
+                      tracked issue where there is one. Severity: error.",
+    },
+    CodeInfo {
         code: SDC0003,
         summary: "SDC command or option ignored",
         explanation: "The SDC file uses a command or option the reader accepts and skips \
                       because it cannot change timing results, such as `-quiet` on an object \
                       query. One note per occurrence. Severity: note.",
+    },
+    CodeInfo {
+        code: SDC0004,
+        summary: "unknown SDC command",
+        explanation: "The SDC file uses a command the reader does not know. An unknown \
+                      command could change timing, so it is an error. Check the spelling. \
+                      Severity: error.",
     },
     CodeInfo {
         code: SDC0005,
@@ -629,6 +648,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 64);
+        assert_eq!(CODES.len(), 66);
     }
 }
