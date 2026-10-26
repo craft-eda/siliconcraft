@@ -267,8 +267,10 @@ pub enum Op {
     },
     /// `delete_region`.
     DeleteRegion {
-        /// The region. The call deleted its rectangles too.
+        /// The region.
         region: RegionId,
+        /// The rows of the live rectangles of the region, which the call deleted too.
+        rects: Vec<u32>,
     },
     /// `add_group`.
     AddGroup {

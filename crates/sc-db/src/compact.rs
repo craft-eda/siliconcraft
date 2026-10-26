@@ -584,9 +584,10 @@ mod tests {
         t.add_region_rect(r1, box_b).unwrap();
         let g1 = t.add_group("g_keep", Some(r1)).unwrap();
         let g2 = t.add_group("g_plain", None).unwrap();
-        t.set_inst_group(ua, Some(g0)).unwrap();
-        t.set_inst_group(ub, Some(g1)).unwrap();
-        t.set_inst_group(uc, Some(g2)).unwrap();
+        // `ua` is deleted below while it still names group `g1`, which stays.
+        t.set_inst_group(ua, Some(g1)).unwrap();
+        t.set_inst_group(ub, Some(g2)).unwrap();
+        t.set_inst_group(uc, Some(g0)).unwrap();
         t.delete_group(g0).unwrap();
         t.delete_region(r0).unwrap();
         let s0 = t
@@ -641,10 +642,13 @@ mod tests {
         assert_eq!(d.groups.region_of(GroupId::new(0)), Some(RegionId::new(0)));
         assert_eq!(d.name(*d.groups.name.get(1)), "g_plain");
         assert_eq!(d.groups.region_of(GroupId::new(1)), None);
-        // Instances: ua is gone; ub and uc moved down by one.
+        // Instances: ua is gone; ub and uc moved down by one. uc was taken out of the
+        // deleted group.
         assert_eq!(d.insts.len(), 2);
-        assert_eq!(d.insts.group_of(InstId::new(0)), Some(GroupId::new(0)));
-        assert_eq!(d.insts.group_of(InstId::new(1)), Some(GroupId::new(1)));
+        assert_eq!(d.insts.group_of(InstId::new(0)), Some(GroupId::new(1)));
+        assert_eq!(d.insts.group_of(InstId::new(1)), None);
+        assert!(d.groups.alive.iter().all(|a| *a));
+        assert!(d.region_rects.alive.iter().all(|a| *a));
         // Segments: the net reference is remapped.
         assert_eq!(d.segs.len(), 1);
         let new_net = remap.nets[n1.index()].unwrap();

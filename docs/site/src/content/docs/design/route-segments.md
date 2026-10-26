@@ -4,9 +4,9 @@ title: Route segments
 
 ## Decision
 
-Route segments live in one table, `SegTable`, with a `layer` column: `net`, `layer`, two end points `a` and `b`, and `width`. A segment is horizontal or vertical (`a` and `b` share an X or a Y) and at least 1 DBU wide; `Txn::add_seg` and the checkpoint reader both enforce this with `DB0011`. Segments refer to nets only, so deleting an instance does not touch them.
+Route segments live in one table, `SegTable`, with a `layer` column: `net`, `layer`, two end points `a` and `b`, and `width`. A segment is horizontal or vertical (`a` and `b` share an X or a Y) and at least 1 DBU wide and on a layer other than `u32::MAX`, which the tables use for "no layer"; `Txn::add_seg` and the checkpoint reader both enforce this with `DB0011`. Segments refer to nets only, so deleting an instance does not touch them.
 
-The per-layer segment array is derived. `Design::segs_by_layer` returns a `Csr` with one row per layer, up to the highest layer a live segment is on, holding live segment IDs in ID order. It is rebuilt on every call and is not stored or checkpointed.
+The per-layer segment array is derived. `Design::segs_by_layer` returns `SegsByLayer`: the distinct layers that have a live segment, ascending, and a `Csr` with one row per listed layer holding live segment IDs in ID order. `SegsByLayer::of(layer)` looks a layer up and gives an empty slice when it has none. The memory depends on the number of segments, never on the layer value, so a checkpoint with a huge layer number cannot force a large allocation. It is rebuilt on every call and is not stored or checkpointed.
 
 Vias are not stored. Nothing writes or reads them until routing exists.
 

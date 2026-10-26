@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use sc_core::geom::Rect;
-use sc_core::id::{InstId, IoPinId, ModuleId, NameId, PinId, PortId, SegId};
+use sc_core::id::{InstId, IoPinId, LayerId, ModuleId, NameId, PinId, PortId, SegId};
 use sc_core::names::NameLookup;
 
 use crate::column::Column;
@@ -12,6 +12,26 @@ use crate::tables::{
     BlockageTable, BusTable, GroupTable, InstTable, IoPinTable, ModuleTable, NO_PIN, NetTable,
     PinTable, PortTable, RegionRectTable, RegionTable, RowTable, SegTable, TrackTable,
 };
+
+/// Live route segments grouped by layer. See [`Design::segs_by_layer`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SegsByLayer {
+    /// The layers that have a live segment, ascending.
+    pub layers: Vec<LayerId>,
+    /// Row `i` holds the segments of `layers[i]`, in ID order.
+    pub segs: Csr<SegId>,
+}
+
+impl SegsByLayer {
+    /// The live segments on `layer`, in ID order. Empty when the layer has none.
+    #[must_use]
+    pub fn of(&self, layer: LayerId) -> &[SegId] {
+        match self.layers.binary_search(&layer) {
+            Ok(i) => self.segs.row(i),
+            Err(_) => &[],
+        }
+    }
+}
 
 /// All design data. Cloning costs one `Arc` clone per column.
 ///
@@ -127,22 +147,25 @@ impl Design {
             .collect()
     }
 
-    /// Live route segments per layer: segment IDs in ID order.
+    /// Live route segments per layer.
     ///
-    /// Row `i` belongs to layer `i`. There is a row for every layer up to the highest
-    /// layer a live segment is on; the library set, which knows the layer count, is not
-    /// needed. Derived on every call.
+    /// Lists the distinct layers that have a live segment, ascending, and the segment IDs
+    /// of each in ID order. The memory is bounded by the number of segments, not by the
+    /// layer values. Derived on every call.
     #[must_use]
-    pub fn segs_by_layer(&self) -> Csr<SegId> {
+    pub fn segs_by_layer(&self) -> SegsByLayer {
         let t = &self.segs;
         let live = || (0..t.len()).filter(|&i| *t.alive.get(i));
-        let rows = live()
-            .map(|i| t.layer.get(i).index() + 1)
-            .max()
-            .unwrap_or(0);
-        Csr::from_pairs(rows, || {
-            live().map(|i| (t.layer.get(i).index(), SegId::new(i)))
-        })
+        let mut layers: Vec<LayerId> = live().map(|i| *t.layer.get(i)).collect();
+        layers.sort_unstable();
+        layers.dedup();
+        let segs = Csr::from_pairs(layers.len(), || {
+            live().filter_map(|i| {
+                let row = layers.binary_search(t.layer.get(i)).ok()?;
+                Some((row, SegId::new(i)))
+            })
+        });
+        SegsByLayer { layers, segs }
     }
 
     /// Recomputes `last_pin` and `prev_in_inst` from `pins.inst`, in pin-ID order.

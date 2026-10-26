@@ -666,9 +666,9 @@ mod tests {
     #[test]
     fn manifest_rejects_unknown_kind() {
         let mut b = sample().encode().unwrap();
-        // First section: after prefix (32 hash + 2+5 version + 24 high-water marks + 4 chunk
+        // First section: after prefix (32 hash + 2+5 version + high-water marks + 4 chunk
         // rows + 8 facts + 4 count), name length 2 + 11 bytes.
-        let at = 32 + 2 + 5 + 36 + 4 + 8 + 4 + 2 + 11;
+        let at = 32 + 2 + 5 + std::mem::size_of::<HighWater>() + 4 + 8 + 4 + 2 + 11;
         b[at] = 99;
         malformed(&Manifest::decode(&b));
     }
@@ -692,7 +692,7 @@ mod tests {
     #[test]
     fn manifest_rejects_unknown_fact_bit() {
         let mut b = sample().encode().unwrap();
-        let at = 32 + 2 + 5 + 56 + 4;
+        let at = 32 + 2 + 5 + std::mem::size_of::<HighWater>() + 4;
         b[at..at + 8].copy_from_slice(&(1u64 << 40).to_le_bytes());
         malformed(&Manifest::decode(&b));
         b[at..at + 8].copy_from_slice(&1u64.to_le_bytes());
@@ -702,7 +702,7 @@ mod tests {
     #[test]
     fn manifest_rejects_other_chunk_rows() {
         let mut b = sample().encode().unwrap();
-        let at = 32 + 2 + 5 + 56;
+        let at = 32 + 2 + 5 + std::mem::size_of::<HighWater>();
         b[at..at + 4].copy_from_slice(&1024u32.to_le_bytes());
         malformed(&Manifest::decode(&b));
     }

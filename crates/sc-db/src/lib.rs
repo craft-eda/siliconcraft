@@ -20,7 +20,7 @@ pub use column::{Column, ColumnError};
 pub use compact::Remap;
 pub use csr::Csr;
 pub use db::{Change, Db, HighWater, Snapshot, SnapshotSource};
-pub use design::Design;
+pub use design::{Design, SegsByLayer};
 pub use error::{CODES, DbError, ShapeRule};
 pub use journal::{Dirty, Group, Op};
 pub use sc_core::id::Epoch;

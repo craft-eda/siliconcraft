@@ -702,7 +702,7 @@ mod tests {
         let mut d = bytes(&a);
         let hdr = Header::decode(&d).unwrap();
         let off = usize::try_from(hdr.manifest_offset).unwrap();
-        let at = off + 32 + 2 + "t".len() + 56 + 4;
+        let at = off + 32 + 2 + "t".len() + std::mem::size_of::<HighWater>() + 4;
         d[at..at + 8].copy_from_slice(&(1u64 << 63).to_le_bytes());
         let hash = *blake3::hash(&d[off..]).as_bytes();
         d[32..64].copy_from_slice(&hash);
@@ -1242,7 +1242,7 @@ mod tests {
         assert_eq!(b.segs.len(), 3);
         assert_eq!(*b.segs.b.get(1), Point { x: 9, y: 4 });
         assert_eq!(*b.segs.width.get(1), 5);
-        assert_eq!(b.segs_by_layer().row(1).len(), 2);
+        assert_eq!(b.segs_by_layer().of(LayerId::new(1)).len(), 2);
         assert_eq!(loaded.high_water(), db.high_water());
         let h = db.high_water();
         assert_eq!(
@@ -1264,7 +1264,6 @@ mod tests {
     /// Writes the sections with the database's marks and checks the error: DB0106, a message
     /// that names `want` and says `why`.
     fn expect_physical_error(
-        db: &Db,
         cases: Vec<(&str, &str, Vec<RawSection<'_>>)>,
         hwm_of: impl Fn(usize) -> HighWater,
     ) {
@@ -1282,7 +1281,6 @@ mod tests {
             assert!(what.contains(want) && what.contains(why), "{k}: {what}");
             assert_eq!(Diagnostic::from(err).code.as_str(), "DB0106", "{k} {want}");
         }
-        let _ = db;
     }
 
     fn word_at(i: usize, v: u32) -> Mutate {
@@ -1338,7 +1336,7 @@ mod tests {
             ),
             ("segs.b", "has 1 rows", resized(base(), "segs.b", 1)),
         ];
-        expect_physical_error(&db, cases, |_| db.high_water());
+        expect_physical_error(cases, |_| db.high_water());
     }
 
     #[test]
@@ -1386,7 +1384,7 @@ mod tests {
                 mutated(base(), "regions.kind", bytes_at(0, vec![3])),
             ),
         ];
-        expect_physical_error(&db, cases, |_| db.high_water());
+        expect_physical_error(cases, |_| db.high_water());
     }
 
     #[test]
@@ -1412,7 +1410,7 @@ mod tests {
                 mutated(base(), "groups.name", word_at(0, 99)),
             ),
         ];
-        expect_physical_error(&db, cases, |_| db.high_water());
+        expect_physical_error(cases, |_| db.high_water());
     }
 
     #[test]
@@ -1487,6 +1485,25 @@ mod tests {
                     bytes_at(0, 5.0f64.to_bits().to_le_bytes().to_vec()),
                 ),
             ),
+            // A negative zero density (blockage 2 is partial; blockage 0 is not).
+            (
+                "blockages.max_density",
+                "negative zero",
+                mutated(
+                    base(),
+                    "blockages.max_density",
+                    bytes_at(16, (-0.0f64).to_bits().to_le_bytes().to_vec()),
+                ),
+            ),
+            (
+                "blockages.max_density",
+                "is not 0 for a kind that has no density",
+                mutated(
+                    base(),
+                    "blockages.max_density",
+                    bytes_at(0, (-0.0f64).to_bits().to_le_bytes().to_vec()),
+                ),
+            ),
             // Blockage 3 is the routing blockage.
             (
                 "blockages.layer",
@@ -1504,7 +1521,32 @@ mod tests {
                 resized(base(), "blockages.rect_hi", 1),
             ),
         ];
-        expect_physical_error(&db, cases, |_| db.high_water());
+        expect_physical_error(cases, |_| db.high_water());
+    }
+
+    #[test]
+    fn large_seg_layer_loads_without_large_allocation() {
+        let db = physical_db();
+        let snap = db.snapshot();
+        let tmp = dir();
+        let high = u32::MAX - 1;
+        let secs = design_sections(&snap.design, db.names_column()).unwrap();
+        let secs = mutated(secs, "segs.layer", word_at(0, high));
+        let path = tmp.path().join("big.sccp");
+        let written =
+            write_sections(&secs, hash(), "t", FactSet::new(), db.high_water(), &path).unwrap();
+        let (loaded, _) = read_owned(&written.file).unwrap();
+        let by = loaded.snapshot().design.segs_by_layer();
+        let big = sc_core::id::LayerId::new(high);
+        assert_eq!(
+            by.layers,
+            vec![
+                sc_core::id::LayerId::new(1),
+                sc_core::id::LayerId::new(2),
+                big
+            ]
+        );
+        assert_eq!(by.of(big), [sc_core::id::SegId::new(0)]);
     }
 
     #[test]
@@ -1536,7 +1578,7 @@ mod tests {
             .iter()
             .map(|(name, _)| (*name, "below the row count", base()))
             .collect();
-        expect_physical_error(&db, cases, |k| marks[k].1);
+        expect_physical_error(cases, |k| marks[k].1);
     }
 
     #[test]

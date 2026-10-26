@@ -1374,7 +1374,10 @@ fn check_physical_refs(d: &Design) -> Result<(), CheckpointError> {
             if !(0.0..=100.0).contains(&density) {
                 return Err(bad("blockages.max_density", "is outside 0 to 100"));
             }
-        } else if density != 0.0 {
+            if density.is_sign_negative() {
+                return Err(bad("blockages.max_density", "is a negative zero"));
+            }
+        } else if density.to_bits() != 0 {
             return Err(bad(
                 "blockages.max_density",
                 "is not 0 for a kind that has no density",
@@ -1422,6 +1425,9 @@ fn check_physical_refs(d: &Design) -> Result<(), CheckpointError> {
         }
         if !d.nets.is_alive(net) {
             return Err(bad("segs.net", "names a deleted net"));
+        }
+        if t.layer.get(i).raw() == NO_LAYER {
+            return Err(bad("segs.layer", "is the reserved no-layer value"));
         }
         let (a, b) = (t.a.get(i), t.b.get(i));
         if a.x != b.x && a.y != b.y {

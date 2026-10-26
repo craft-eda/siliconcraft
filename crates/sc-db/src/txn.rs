@@ -718,13 +718,13 @@ impl<'a> Txn<'a> {
     }
 
     /// Adds a blockage over `rect`. `max_density` is the most that instances may cover, in
-    /// percent, and counts for [`BlockageKind::PlacementPartial`] only: the other kinds
-    /// store 0.0. A routing blockage names its `layer`; a placement blockage has none.
+    /// percent. It is for [`BlockageKind::PlacementPartial`] only: the other kinds take 0.0. A routing blockage names its `layer`; a placement blockage has none.
     ///
     /// # Errors
     /// [`DbError::BadShape`] when `rect` is not normalised, `max_density` of a partial
-    /// blockage is not a number from 0 to 100, a routing blockage has no layer or a
-    /// placement blockage has one.
+    /// blockage is not a number from 0 to 100, another kind has a nonzero density, a routing
+    /// blockage has no layer, a placement blockage has one or the layer is the reserved
+    /// no-layer value.
     pub fn add_blockage(
         &mut self,
         kind: BlockageKind,
@@ -741,17 +741,20 @@ impl<'a> Txn<'a> {
             if !(0.0..=100.0).contains(&max_density) {
                 return shape(ShapeRule::DensityRange);
             }
+        } else if max_density.to_bits() != 0 {
+            return shape(ShapeRule::DensityNotPartial);
+        }
+        if layer.is_some_and(|l| l.raw() == NO_LAYER) {
+            return shape(ShapeRule::ReservedLayer);
         }
         match (kind, layer) {
             (BlockageKind::Routing, None) => return shape(ShapeRule::RoutingNeedsLayer),
             (BlockageKind::Routing, Some(_)) | (_, None) => {}
             (_, Some(_)) => return shape(ShapeRule::PlacementHasLayer),
         }
-        let max_density = if kind == BlockageKind::PlacementPartial {
-            max_density
-        } else {
-            0.0
-        };
+        // Adding 0.0 turns a negative zero into a positive zero, so equal designs have
+        // equal checkpoint bytes.
+        let max_density = max_density + 0.0;
         while self.design.blockages.len() < self.db.hwm.blockages {
             self.design.blockages.push_tombstone();
         }
@@ -825,14 +828,15 @@ impl<'a> Txn<'a> {
         {
             return Err(DbError::RegionInUse { region, group });
         }
-        let rects = &mut self.design.region_rects;
-        for i in 0..rects.len() {
-            if *rects.alive.get(i) && *rects.region.get(i) == region {
-                rects.alive.set(i, false);
-            }
+        let t = &mut self.design.region_rects;
+        let rects: Vec<u32> = (0..t.len())
+            .filter(|&i| *t.alive.get(i) && *t.region.get(i) == region)
+            .collect();
+        for &i in &rects {
+            t.alive.set(i, false);
         }
         self.design.regions.kill(region);
-        self.ops.push(Op::DeleteRegion { region });
+        self.ops.push(Op::DeleteRegion { region, rects });
         Ok(())
     }
 
@@ -902,7 +906,8 @@ impl<'a> Txn<'a> {
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `net` is not live.
     /// [`DbError::BadShape`] when the segment is neither horizontal nor vertical (`a` and
-    /// `b` share neither an X nor a Y), or `width` is below 1.
+    /// `b` share neither an X nor a Y), `width` is below 1 or `layer` is the reserved
+    /// no-layer value.
     pub fn add_seg(
         &mut self,
         net: NetId,
@@ -912,6 +917,9 @@ impl<'a> Txn<'a> {
         width: Dbu,
     ) -> Result<SegId, DbError> {
         self.check_net(net)?;
+        if layer.raw() == NO_LAYER {
+            return Err(DbError::BadShape(ShapeRule::ReservedLayer));
+        }
         if a.x != b.x && a.y != b.y {
             return Err(DbError::BadShape(ShapeRule::DiagonalSeg));
         }
@@ -1758,26 +1766,55 @@ mod tests {
         }
 
         #[test]
-        #[allow(clippy::many_single_char_names, reason = "short names in a test")]
-        fn blockage_density_is_zero_unless_partial() {
+        fn blockage_density_only_for_partial() {
             let mut db = Db::new();
             let mut t = db.begin();
-            let r = rect(0, 0, 4, 4);
-            let a = t
-                .add_blockage(BlockageKind::Placement, r, 40.0, None)
+            let area = rect(0, 0, 4, 4);
+            for kind in [BlockageKind::Placement, BlockageKind::PlacementSoft] {
+                let e = t.add_blockage(kind, area, 40.0, None).unwrap_err();
+                assert_eq!(
+                    e.to_string(),
+                    "blockage density is set for a kind that has no density"
+                );
+                assert_eq!(code(e), DB0011);
+            }
+            let layer = Some(LayerId::new(2));
+            let e = t
+                .add_blockage(BlockageKind::Routing, area, 1.0, layer)
+                .unwrap_err();
+            assert_eq!(code(e), DB0011);
+            assert_eq!(t.design().blockages.len(), 0);
+            let part = t
+                .add_blockage(BlockageKind::PlacementPartial, area, 40.0, None)
                 .unwrap();
-            let b = t
-                .add_blockage(BlockageKind::PlacementPartial, r, 40.0, None)
-                .unwrap();
-            let c = t
-                .add_blockage(BlockageKind::Routing, r, 0.0, Some(LayerId::new(2)))
+            let routing = t
+                .add_blockage(BlockageKind::Routing, area, 0.0, layer)
                 .unwrap();
             let d = t.design();
-            assert_eq!(*d.blockages.max_density.get(a.raw()), 0.0);
-            assert_eq!(*d.blockages.max_density.get(b.raw()), 40.0);
-            assert_eq!(d.blockages.layer_of(a), None);
-            assert_eq!(d.blockages.layer_of(c), Some(LayerId::new(2)));
-            assert_eq!(*d.blockages.kind.get(c.raw()), BlockageKind::Routing);
+            assert_eq!(*d.blockages.max_density.get(part.raw()), 40.0);
+            assert_eq!(d.blockages.layer_of(routing), layer);
+            assert_eq!(*d.blockages.kind.get(routing.raw()), BlockageKind::Routing);
+            // A negative zero is stored as a positive zero.
+            let z = t
+                .add_blockage(BlockageKind::PlacementPartial, area, -0.0, None)
+                .unwrap();
+            let bits = t.design().blockages.max_density.get(z.raw()).to_bits();
+            assert_eq!(bits, 0);
+        }
+
+        #[test]
+        fn reserved_layer_rejected() {
+            let mut db = Db::new();
+            let ([n0, _], _) = with_nets(&mut db);
+            let mut t = db.begin();
+            let reserved = LayerId::new(u32::MAX);
+            let e = t.add_seg(n0, reserved, pt(0, 0), pt(1, 0), 1).unwrap_err();
+            assert_eq!(code(e), DB0011);
+            let e = t
+                .add_blockage(BlockageKind::Routing, rect(0, 0, 1, 1), 0.0, Some(reserved))
+                .unwrap_err();
+            assert_eq!(code(e), DB0011);
+            assert_eq!(t.design().segs.len() + t.design().blockages.len(), 0);
         }
 
         #[test]
@@ -1799,6 +1836,10 @@ mod tests {
             // A group that is gone no longer holds the region.
             t.delete_group(group).unwrap();
             t.delete_region(region).unwrap();
+            assert!(matches!(
+                t.ops.last(),
+                Some(Op::DeleteRegion { rects, .. }) if *rects == vec![0, 1]
+            ));
             let d = t.design();
             assert!(!d.regions.is_alive(region));
             assert!(d.region_rects.alive.iter().all(|a| !*a));
@@ -1921,14 +1962,14 @@ mod tests {
             let _ = t.commit("segs");
             let d = db.snapshot().design;
             let by = d.segs_by_layer();
-            // Rows 0 to 3: layers without a live segment have empty rows.
-            assert_eq!(by.rows(), 4);
-            assert_eq!(by.row(0), []);
-            assert_eq!(by.row(1), [s1, s4]);
-            assert_eq!(by.row(2), []);
-            assert_eq!(by.row(3), [s0, s2]);
+            // Only layers with a live segment are listed, in ascending order.
+            assert_eq!(by.layers, vec![l1, l3]);
+            assert_eq!(by.of(l1), [s1, s4]);
+            assert_eq!(by.of(l3), [s0, s2]);
+            assert_eq!(by.of(LayerId::new(2)), []);
+            assert_eq!(by.of(LayerId::new(99)), []);
             assert_eq!(*d.segs.layer.get(s4.raw()), l1);
-            assert_eq!(Design::new().segs_by_layer().rows(), 0);
+            assert_eq!(Design::new().segs_by_layer().layers, vec![]);
         }
 
         #[test]
@@ -1977,7 +2018,7 @@ mod tests {
             assert_eq!((d.nets, d.floorplan), (vec![n1], false));
             let d = flag(&mut db, &|t| t.delete_seg(SegId::new(0)).unwrap());
             assert_eq!(d.nets, vec![n1]);
-            assert!(!d.insts.contains(&u0) && n0 != n1);
+            assert!(!d.insts.contains(&u0));
             // IDs of deleted rows are not reused.
             let mut t = db.begin();
             assert_eq!(
@@ -2009,7 +2050,7 @@ mod tests {
             let port = t.add_port(top, "y", Some(0), PortDir::Output).unwrap();
             t.connect_port(port, Some(n2)).unwrap();
             t.add_bus(top, "bus", 0, 0, BusKind::Net).unwrap();
-            let c = t.add_const_net(sub, true).unwrap();
+            t.add_const_net(sub, true).unwrap();
             t.set_net_constant(n0, Some(false)).unwrap();
             // Task 3a: floorplan.
             t.set_die(Some(rect(0, 0, 100, 100))).unwrap();
@@ -2027,7 +2068,6 @@ mod tests {
             t.set_inst_group(u0, Some(group)).unwrap();
             t.add_seg(n0, LayerId::new(1), pt(0, 0), pt(0, 30), 4)
                 .unwrap();
-            let _ = c;
             let _ = t.commit("everything");
             let after = db.snapshot().design;
             assert!(!before.content_eq(&after));
