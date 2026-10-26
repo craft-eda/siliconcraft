@@ -15,6 +15,9 @@ pub const DB0105: Code = Code::new("DB0105");
 /// Code `DB0106`: malformed checkpoint.
 pub const DB0106: Code = Code::new("DB0106");
 
+/// Code `DB0107`: checkpoint library missing or changed.
+pub const DB0107: Code = Code::new("DB0107");
+
 /// Why reading or writing a checkpoint failed.
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
 pub enum CheckpointError {
@@ -70,6 +73,34 @@ pub enum CheckpointError {
         /// What is wrong.
         what: String,
     },
+    /// A library file of the checkpoint is missing, cannot be read or has another digest.
+    #[error("{}", library_message(.path, .expected, .found))]
+    Library {
+        /// The path recorded in the checkpoint, as it was given.
+        path: String,
+        /// The body digest the checkpoint records.
+        expected: [u8; 32],
+        /// The body digest of the file now, or `None` when it cannot be read or decoded.
+        found: Option<[u8; 32]>,
+    },
+}
+
+fn blake3_text(d: &[u8; 32]) -> String {
+    format!("blake3:{}", super::hash::Digest(*d))
+}
+
+#[allow(clippy::ref_option, reason = "thiserror passes the field by reference")]
+fn library_message(path: &str, expected: &[u8; 32], found: &Option<[u8; 32]>) -> String {
+    let expected = blake3_text(expected);
+    match found {
+        Some(f) => format!(
+            "library {path} has digest {}, the checkpoint records {expected}",
+            blake3_text(f)
+        ),
+        None => {
+            format!("library {path} is missing or unreadable, the checkpoint records {expected}")
+        }
+    }
 }
 
 impl From<CheckpointError> for Diagnostic {
@@ -88,6 +119,7 @@ impl From<CheckpointError> for Diagnostic {
             CheckpointError::NewerSchema { .. } => DB0104,
             CheckpointError::Corrupt { .. } => DB0105,
             CheckpointError::Malformed { .. } => DB0106,
+            CheckpointError::Library { .. } => DB0107,
         };
         let d = Diagnostic::error(code, e.to_string());
         match fixit {
@@ -127,6 +159,11 @@ mod tests {
                 chunk: 0,
             },
             CheckpointError::Malformed { what: "w".into() },
+            CheckpointError::Library {
+                path: p(),
+                expected: [1; 32],
+                found: None,
+            },
         ];
         for (i, e) in errs.into_iter().enumerate() {
             let d: Diagnostic = e.into();

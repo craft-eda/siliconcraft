@@ -57,7 +57,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Knob | A typed, documented tuning parameter with range, default and stability tier. | `api::knob` |
 | Knob schema | The versioned definition of all knobs: the list of `KnobDef`s. | `api::knob::KnobDef` |
 | Lib build | The step that compiles Liberty and LEF into a compiled library. | `sc-libbuild` |
-| Library set | The compiled libraries a design uses, per corner: `{corner → [library hash]}`. | `db::LibSet` |
+| Library set | The compiled libraries a design uses for one corner: the corner name and the libraries in order, each named by its body digest. | `db::LibSet` |
 | Live attach | Connecting a GUI to a running headless session to follow snapshots and event streams without blocking the engine. | `rpc` |
 | Machine class | A set of machines that run with the same identity tuple. | |
 | Manifest | The table at the end of a checkpoint that lists every section with one blake3 hash per chunk, and whose own hash in the header identifies the checkpoint content. | `db::checkpoint::Manifest` |

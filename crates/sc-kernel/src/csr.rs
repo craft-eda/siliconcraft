@@ -88,7 +88,7 @@ mod tests {
     use crate::determinism_check;
     use crate::testing::splitmix64;
     use proptest::prelude::*;
-    use sc_core::id::{LibCellId, PinId};
+    use sc_core::id::PinId;
     use sc_db::{Db, MasterRef};
 
     #[test]
@@ -96,7 +96,7 @@ mod tests {
         let mut db = Db::new();
         let mut txn = db.begin();
         let m = txn.add_module("top");
-        let master = MasterRef::LibCell(LibCellId::new(0));
+        let master = MasterRef::Module(m);
         let i0 = txn.add_inst("u0", m, master).unwrap();
         let i1 = txn.add_inst("u1", m, master).unwrap();
         let n0 = txn.add_net("n0", m).unwrap();

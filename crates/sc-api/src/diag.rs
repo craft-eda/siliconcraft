@@ -4,8 +4,8 @@ use std::borrow::Cow;
 
 use sc_core::geom::Point;
 use sc_core::id::{
-    BlockageId, BusId, Epoch, GroupId, InstId, IoPinId, ModuleId, NetId, PinId, PortId, RegionId,
-    RowId, SegId, TrackId,
+    BlockageId, BusId, Epoch, GroupId, InstId, IoPinId, LibCellId, ModuleId, NetId, PinId, PortId,
+    RegionId, RowId, SegId, TrackId,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -130,6 +130,8 @@ pub enum ObjRef {
     Group(GroupId),
     /// A route segment.
     Seg(SegId),
+    /// A cell of the loaded library set.
+    LibCell(LibCellId),
 }
 
 impl std::fmt::Display for ObjRef {
@@ -148,6 +150,7 @@ impl std::fmt::Display for ObjRef {
             Self::Region(id) => id.fmt(f),
             Self::Group(id) => id.fmt(f),
             Self::Seg(id) => id.fmt(f),
+            Self::LibCell(id) => id.fmt(f),
         }
     }
 }

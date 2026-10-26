@@ -181,6 +181,8 @@ mod tests {
     use crate::checkpoint::{CHUNK_ROWS, HEADER_LEN, Header, Manifest, SCHEMA_VERSION};
     use crate::db::{Db, HighWater};
     use crate::design::Design;
+    use crate::libset::testlib::tiny;
+    use crate::libset::{LibSet, LoadedLib};
     use crate::tables::{
         BlockageKind, BusKind, MasterRef, PlaceStatus, PortDir, RegionKind, TrackDir,
     };
@@ -383,7 +385,7 @@ mod tests {
         let path = tmp.path().join("e");
         write(&Db::new(), hash(), "t", FactSet::new(), &path).unwrap();
         let (_, man) = manifest_of(&file_bytes(&path));
-        assert_eq!(man.sections.len(), 80);
+        assert_eq!(man.sections.len(), 83);
         for s in &man.sections {
             if s.name == "names.offsets" || s.name == "design.top" {
                 assert_eq!(s.rows, 1);
@@ -415,7 +417,7 @@ mod tests {
     fn golden_db() -> Db {
         let mut design = Design::new();
         let mut names = Column::new();
-        for n in ["top", "u0", "n", "a", "core"] {
+        for n in ["top", "u0", "n", "a", "core", "tt", "lib/g.sclib"] {
             names.push(Arc::<str>::from(n));
         }
         let top = design.modules.push(NameId::new(0));
@@ -470,6 +472,17 @@ mod tests {
             Point { x: 3, y: 12 },
             2,
         );
+        design.libs = Some(Arc::new(
+            LibSet::from_libraries(
+                "tt",
+                vec![LoadedLib {
+                    path: "lib/g.sclib".to_owned(),
+                    digest: [7; 32],
+                    library: Arc::new(tiny("g", &["AND"], &["met1", "met2", "met3"])),
+                }],
+            )
+            .unwrap(),
+        ));
         let hwm = HighWater {
             modules: 1,
             insts: 1,
@@ -489,7 +502,7 @@ mod tests {
         Db::from_parts(design, names, hwm)
     }
 
-    const GOLDEN: &str = "5e849c24748623edcba6fbcdc7cef2ca32c6022f2dc2b3e11b1ebc94ffd1bace";
+    const GOLDEN: &str = "04e80642ab359806ac3e7139039e65757cc6bfee4926c93b067c1b4d5a284694";
 
     #[test]
     fn golden_file_bytes() {

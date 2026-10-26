@@ -1,5 +1,7 @@
 //! The journal: operations of committed transactions, grouped for undo and redo.
 
+use std::sync::Arc;
+
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{
     BlockageId, BusId, Epoch, GroupId, InstId, IoPinId, LayerId, ModuleId, NetId, PinId, PortId,
@@ -8,6 +10,7 @@ use sc_core::id::{
 
 use crate::column::Column;
 use crate::design::Design;
+use crate::libset::LibSet;
 use crate::tables::{BlockageKind, BusKind, MasterRef, PlaceStatus, PortDir, RegionKind, TrackDir};
 
 /// One successful [`Txn`](crate::Txn) call with its arguments and results.
@@ -319,6 +322,11 @@ pub enum Op {
         /// The net it belonged to.
         net: NetId,
     },
+    /// `set_libs`.
+    SetLibs {
+        /// The library set now loaded.
+        libs: Arc<LibSet>,
+    },
     /// `replace_place_columns`.
     ReplacePlaceColumns {
         /// New x column.
@@ -373,6 +381,7 @@ impl Group {
                 | Op::AddBus { .. }
                 | Op::DeleteBus { .. }
                 | Op::SetTop { .. }
+                | Op::SetLibs { .. }
                 | Op::AddGroup { .. } => {}
                 Op::SetNetConstant { net, .. }
                 | Op::AddSeg { net, .. }

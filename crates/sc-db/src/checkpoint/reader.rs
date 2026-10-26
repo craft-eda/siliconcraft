@@ -1599,4 +1599,247 @@ mod tests {
             &loaded.snapshot().design
         ));
     }
+
+    /// A database with a library set of `a.sclib` (cells AND, BUF; layers met1, met2),
+    /// instance `u0` of BUF, and a track on layer 1. Returns the path of the library.
+    fn libs_db(dir: &Path) -> (Db, String) {
+        use crate::libset::LibSet;
+        use crate::libset::testlib::{tiny, write_lib};
+        use crate::tables::TrackDir;
+        use sc_core::id::{LayerId, LibCellId};
+        let a = write_lib(
+            dir,
+            "a.sclib",
+            &tiny("a", &["AND", "BUF"], &["met1", "met2"]),
+        );
+        let mut db = Db::new();
+        let mut t = db.begin();
+        t.set_libs(LibSet::load("tt", std::slice::from_ref(&a)).unwrap())
+            .unwrap();
+        let top = t.add_module("top");
+        t.add_inst("u0", top, MasterRef::LibCell(LibCellId::new(1)))
+            .unwrap();
+        t.add_track(LayerId::new(1), TrackDir::X, 0, 1, 1).unwrap();
+        let _ = t.commit("libs");
+        (db, a)
+    }
+
+    #[test]
+    fn checkpoint_records_library() {
+        let tmp = dir();
+        let (db, a) = libs_db(tmp.path());
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
+        let (loaded, _) = read_owned(&written.file).unwrap();
+        let (want, got) = (db.snapshot().design, loaded.snapshot().design);
+        let (want_set, got_set) = (want.libs.clone().unwrap(), got.libs.clone().unwrap());
+        assert_eq!(got_set.corner, "tt");
+        assert_eq!(got_set.libs.len(), 1);
+        assert_eq!(got_set.libs[0].path, a);
+        assert_eq!(got_set.libs[0].digest, want_set.libs[0].digest);
+        assert_eq!(got_set.cell("BUF"), want_set.cell("BUF"));
+        let id = sc_core::id::LibCellId::new(1);
+        assert_eq!(got_set.master(id).name, "BUF");
+        assert_eq!(got_set.master(id).name, want_set.master(id).name);
+        assert!(want.content_eq(&got));
+        // Written again, the loaded database gives the same bytes.
+        let again = write(
+            &loaded,
+            hash(),
+            "t",
+            FactSet::new(),
+            &tmp.path().join("b.sccp"),
+        )
+        .unwrap();
+        assert_eq!(bytes(written.file.path()), bytes(again.file.path()));
+        // A design without a library set loads without one.
+        let plain = write(
+            &small_db(),
+            hash(),
+            "t",
+            FactSet::new(),
+            &tmp.path().join("c.sccp"),
+        )
+        .unwrap();
+        assert!(
+            read_owned(&plain.file)
+                .unwrap()
+                .0
+                .snapshot()
+                .design
+                .libs
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn checkpoint_library_changed() {
+        use crate::libset::testlib::{tiny, write_lib};
+        let tmp = dir();
+        let (db, a) = libs_db(tmp.path());
+        let digest = db.snapshot().design.libs.as_ref().unwrap().libs[0].digest;
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
+        // Another library under the same name.
+        let other = tiny("a", &["AND", "BUF", "XOR"], &["met1", "met2"]);
+        write_lib(tmp.path(), "a.sclib", &other);
+        let found = other.digest().unwrap();
+        assert_ne!(found, digest);
+        let err = read_owned(&written.file).err().unwrap();
+        assert_eq!(
+            err,
+            CheckpointError::Library {
+                path: a.clone(),
+                expected: digest,
+                found: Some(found)
+            }
+        );
+        let d = Diagnostic::from(err);
+        assert_eq!(d.code.as_str(), "DB0107");
+        let hex = |x: [u8; 32]| format!("blake3:{}", crate::checkpoint::Digest(x));
+        assert!(d.message.contains(&a), "{}", d.message);
+        assert!(d.message.contains(&hex(digest)), "{}", d.message);
+        assert!(d.message.contains(&hex(found)), "{}", d.message);
+    }
+
+    #[test]
+    fn checkpoint_library_missing() {
+        let tmp = dir();
+        let (db, a) = libs_db(tmp.path());
+        let digest = db.snapshot().design.libs.as_ref().unwrap().libs[0].digest;
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
+        std::fs::remove_file(&a).unwrap();
+        let err = read_owned(&written.file).err().unwrap();
+        assert_eq!(
+            err,
+            CheckpointError::Library {
+                path: a,
+                expected: digest,
+                found: None
+            }
+        );
+        assert_eq!(Diagnostic::from(err).code.as_str(), "DB0107");
+    }
+
+    #[test]
+    fn checkpoint_keeps_paths_as_given() {
+        use crate::libset::testlib::tiny;
+        use crate::libset::{LibSet, LoadedLib};
+        // A relative path is stored as it is. Loading from another directory cannot find it.
+        let lib = tiny("a", &["AND"], &["met1"]);
+        let digest = lib.digest().unwrap();
+        let set = LibSet::from_libraries(
+            "ss",
+            vec![LoadedLib {
+                path: "lib/a.sclib".into(),
+                digest,
+                library: Arc::new(lib),
+            }],
+        )
+        .unwrap();
+        let mut db = Db::new();
+        let mut t = db.begin();
+        t.set_libs(set).unwrap();
+        let _ = t.commit("libs");
+        let tmp = dir();
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
+        let r = Reader::open_owned(&written.file).unwrap();
+        let names = std::str::from_utf8(r.chunk("names.bytes", 0).unwrap())
+            .unwrap()
+            .to_owned();
+        assert!(names.contains("lib/a.sclib") && !names.contains(&*tmp.path().to_string_lossy()));
+        let err = read_owned(&written.file).err().unwrap();
+        assert!(
+            matches!(&err, CheckpointError::Library { path, found: None, .. } if path == "lib/a.sclib"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn crafted_lib_cell_out_of_range() {
+        let tmp = dir();
+        let (db, _) = libs_db(tmp.path());
+        let snap = db.snapshot();
+        let base = || design_sections(&snap.design, db.names_column()).unwrap();
+        // Instance 0 is cell 1 of 2. Cell 2 is past the end.
+        let cases: Vec<(&str, &str, Vec<RawSection<'_>>)> = vec![
+            (
+                "insts.master",
+                "outside the library set",
+                mutated(base(), "insts.master", word_at(4, 2)),
+            ),
+            (
+                "tracks.layer",
+                "outside the library set",
+                mutated(base(), "tracks.layer", word_at(0, 2)),
+            ),
+            (
+                "libset.corner",
+                "0 or 1 rows",
+                resized_u32(base(), "libset.corner", 2),
+            ),
+            (
+                "libset.digest",
+                "32 rows per library",
+                truncated(base(), "libset.digest", 31),
+            ),
+        ];
+        expect_physical_error(cases, |_| db.high_water());
+        // A library cell with no library set at all.
+        let plain = small_db();
+        let snap = plain.snapshot();
+        let secs = mutated(
+            design_sections(&snap.design, plain.names_column()).unwrap(),
+            "insts.master",
+            word_at(0, 0),
+        );
+        expect_physical_error(
+            vec![("insts.master", "outside the library set", secs)],
+            |_| plain.high_water(),
+        );
+    }
+
+    /// Keeps the first `rows` rows of the section `name`.
+    fn truncated<'a>(mut secs: Vec<RawSection<'a>>, name: &str, rows: u64) -> Vec<RawSection<'a>> {
+        let s = secs.iter_mut().find(|s| s.name == name).unwrap();
+        let old = std::mem::replace(&mut s.chunk, Box::new(|_| Vec::new()));
+        let len = usize::try_from(rows).unwrap() * s.kind.size();
+        s.rows = rows;
+        s.chunk = Box::new(move |i| {
+            let mut b = old(i);
+            b.truncate(len);
+            b
+        });
+        secs
+    }
+
+    /// Gives the `u32` section `name` `rows` rows by repeating its first row.
+    fn resized_u32<'a>(
+        mut secs: Vec<RawSection<'a>>,
+        name: &str,
+        rows: u64,
+    ) -> Vec<RawSection<'a>> {
+        let s = secs.iter_mut().find(|s| s.name == name).unwrap();
+        let old = std::mem::replace(&mut s.chunk, Box::new(|_| Vec::new()));
+        s.rows = rows;
+        s.chunk = Box::new(move |i| {
+            let one = old(i);
+            one.repeat(usize::try_from(rows).unwrap())
+        });
+        secs
+    }
+
+    #[test]
+    fn dead_rows_keep_any_library_reference() {
+        let tmp = dir();
+        let (db, _) = libs_db(tmp.path());
+        let snap = db.snapshot();
+        let secs = design_sections(&snap.design, db.names_column()).unwrap();
+        let secs = mutated(secs, "insts.alive", bytes_at(0, vec![0]));
+        let secs = mutated(secs, "insts.master", word_at(4, 99));
+        let secs = mutated(secs, "tracks.alive", bytes_at(0, vec![0]));
+        let secs = mutated(secs, "tracks.layer", word_at(0, 99));
+        let path = tmp.path().join("dead.sccp");
+        let written =
+            write_sections(&secs, hash(), "t", FactSet::new(), db.high_water(), &path).unwrap();
+        assert!(read_owned(&written.file).is_ok());
+    }
 }

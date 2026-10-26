@@ -1,12 +1,13 @@
 //! Transactions: the writer's pending set of changes.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use sc_api::diag::ObjRef;
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{
-    BlockageId, BusId, GroupId, InstId, IoPinId, LayerId, ModuleId, NetId, PinId, PortId, RegionId,
-    RowId, SegId, TrackId,
+    BlockageId, BusId, GroupId, InstId, IoPinId, LayerId, LibCellId, ModuleId, NetId, PinId,
+    PortId, RegionId, RowId, SegId, TrackId,
 };
 
 use crate::column::Column;
@@ -14,6 +15,7 @@ use crate::db::{Change, Db};
 use crate::design::Design;
 use crate::error::{DbError, ShapeRule};
 use crate::journal::Op;
+use crate::libset::LibSet;
 use crate::tables::{
     BlockageKind, BusKind, MasterRef, NO_BIT, NO_GROUP, NO_LAYER, PlaceStatus, PortDir, RegionKind,
     TrackDir, is_normalised,
@@ -152,6 +154,25 @@ impl<'a> Txn<'a> {
         check(t.len(), || t.is_alive(id), id.raw(), ObjRef::Bus(id))
     }
 
+    /// With a library set loaded, `layer` must be one of its layers. Without one, any layer
+    /// is accepted.
+    fn check_layer(&self, layer: LayerId) -> Result<(), DbError> {
+        match &self.design.libs {
+            Some(libs) if layer.index() >= libs.layers().len() => Err(DbError::UnknownLayer(layer)),
+            _ => Ok(()),
+        }
+    }
+
+    /// A library cell must be a cell of the loaded library set. Without one, no cell exists.
+    fn check_lib_cell(&self, cell: LibCellId) -> Result<(), DbError> {
+        let count = self.design.libs.as_ref().map_or(0, |l| l.cell_count());
+        if cell.raw() < count {
+            Ok(())
+        } else {
+            Err(DbError::OutOfRange(ObjRef::LibCell(cell)))
+        }
+    }
+
     /// Adds a module.
     pub fn add_module(&mut self, name: &str) -> ModuleId {
         let n = self.db.intern(name);
@@ -171,7 +192,9 @@ impl<'a> Txn<'a> {
     ///
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `parent`, or `master` that is a
-    /// module, is not a live module.
+    /// module, is not a live module. [`DbError::OutOfRange`] with [`ObjRef::LibCell`] when
+    /// `master` is a library cell and the loaded library set has no such cell, which includes
+    /// every library cell while no library set is loaded.
     pub fn add_inst(
         &mut self,
         name: &str,
@@ -179,8 +202,9 @@ impl<'a> Txn<'a> {
         master: MasterRef,
     ) -> Result<InstId, DbError> {
         self.check_module(parent)?;
-        if let MasterRef::Module(m) = master {
-            self.check_module(m)?;
+        match master {
+            MasterRef::Module(m) => self.check_module(m)?,
+            MasterRef::LibCell(c) => self.check_lib_cell(c)?,
         }
         let n = self.db.intern(name);
         while self.design.insts.len() < self.db.hwm.insts {
@@ -601,11 +625,8 @@ impl<'a> Txn<'a> {
     /// before.
     ///
     /// # Errors
-    /// Never fails: any layer is accepted.
-    #[allow(
-        clippy::unnecessary_wraps,
-        reason = "the signature is shared with the other fallible add calls"
-    )]
+    /// [`DbError::UnknownLayer`] when a library set is loaded and `layer` is not one of its
+    /// layers. With no library set loaded, any layer is accepted.
     pub fn add_track(
         &mut self,
         layer: LayerId,
@@ -614,6 +635,7 @@ impl<'a> Txn<'a> {
         count: u32,
         step: Dbu,
     ) -> Result<TrackId, DbError> {
+        self.check_layer(layer)?;
         while self.design.tracks.len() < self.db.hwm.tracks {
             self.design.tracks.push_tombstone();
         }
@@ -666,6 +688,8 @@ impl<'a> Txn<'a> {
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `pin` is not live.
     /// [`DbError::BadShape`] when the corners of `shape` are not in order.
+    /// [`DbError::UnknownLayer`] when a library set is loaded and `layer` is not one of its
+    /// layers.
     pub fn set_io_pin_shape(
         &mut self,
         pin: IoPinId,
@@ -674,6 +698,9 @@ impl<'a> Txn<'a> {
     ) -> Result<(), DbError> {
         self.check_io_pin(pin)?;
         check_rect(shape)?;
+        if let Some(l) = layer {
+            self.check_layer(l)?;
+        }
         let t = &mut self.design.io_pins;
         t.layer.set(pin.raw(), layer.map_or(NO_LAYER, LayerId::raw));
         t.shape.set(pin.raw(), shape);
@@ -724,7 +751,8 @@ impl<'a> Txn<'a> {
     /// [`DbError::BadShape`] when `rect` is not normalised, `max_density` of a partial
     /// blockage is not a number from 0 to 100, another kind has a nonzero density, a routing
     /// blockage has no layer, a placement blockage has one or the layer is the reserved
-    /// no-layer value.
+    /// no-layer value. [`DbError::UnknownLayer`] when a library set is loaded and the layer
+    /// is not one of its layers.
     pub fn add_blockage(
         &mut self,
         kind: BlockageKind,
@@ -751,6 +779,9 @@ impl<'a> Txn<'a> {
             (BlockageKind::Routing, None) => return shape(ShapeRule::RoutingNeedsLayer),
             (BlockageKind::Routing, Some(_)) | (_, None) => {}
             (_, Some(_)) => return shape(ShapeRule::PlacementHasLayer),
+        }
+        if let Some(l) = layer {
+            self.check_layer(l)?;
         }
         // Adding 0.0 turns a negative zero into a positive zero, so equal designs have
         // equal checkpoint bytes.
@@ -900,14 +931,15 @@ impl<'a> Txn<'a> {
         Ok(())
     }
 
-    /// Adds a route segment of `net` on `layer` from `a` to `b`, `width` wide. Any layer
-    /// is accepted.
+    /// Adds a route segment of `net` on `layer` from `a` to `b`, `width` wide. With no
+    /// library set loaded, any layer is accepted.
     ///
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `net` is not live.
     /// [`DbError::BadShape`] when the segment is neither horizontal nor vertical (`a` and
     /// `b` share neither an X nor a Y), `width` is below 1 or `layer` is the reserved
-    /// no-layer value.
+    /// no-layer value. [`DbError::UnknownLayer`] when a library set is loaded and `layer` is
+    /// not one of its layers.
     pub fn add_seg(
         &mut self,
         net: NetId,
@@ -920,6 +952,7 @@ impl<'a> Txn<'a> {
         if layer.raw() == NO_LAYER {
             return Err(DbError::BadShape(ShapeRule::ReservedLayer));
         }
+        self.check_layer(layer)?;
         if a.x != b.x && a.y != b.y {
             return Err(DbError::BadShape(ShapeRule::DiagonalSeg));
         }
@@ -951,6 +984,68 @@ impl<'a> Txn<'a> {
         let net = *self.design.segs.net.get(seg.raw());
         self.design.segs.kill(seg);
         self.ops.push(Op::DeleteSeg { seg, net });
+        Ok(())
+    }
+
+    /// Loads the library set. The design takes one; undo unloads it.
+    ///
+    /// The corner and the paths enter the name store, so a checkpoint can record them.
+    ///
+    /// # Errors
+    /// [`DbError::LibsLoaded`] when a library set is loaded already.
+    /// [`DbError::UnknownLayer`] when a live track pattern, I/O pin, routing blockage or route
+    /// segment is on a layer the set does not have. [`DbError::OutOfRange`] with
+    /// [`ObjRef::LibCell`] when a live instance has a library cell the set does not have.
+    pub fn set_libs(&mut self, libs: LibSet) -> Result<(), DbError> {
+        if self.design.libs.is_some() {
+            return Err(DbError::LibsLoaded);
+        }
+        let d = &self.design;
+        let layers = libs.layers().len();
+        let unknown = |raw: u32| {
+            usize::try_from(raw)
+                .map_or(true, |r| r >= layers)
+                .then_some(DbError::UnknownLayer(LayerId::new(raw)))
+        };
+        // The pin and blockage columns use `NO_LAYER` for "no layer".
+        let optional = |raw: u32| if raw == NO_LAYER { None } else { unknown(raw) };
+        let live = |len: u32, alive: &Column<bool>| {
+            (0..len).filter(|&i| *alive.get(i)).collect::<Vec<_>>()
+        };
+        for i in live(d.tracks.len(), &d.tracks.alive) {
+            if let Some(e) = unknown(d.tracks.layer.get(i).raw()) {
+                return Err(e);
+            }
+        }
+        for i in live(d.io_pins.len(), &d.io_pins.alive) {
+            if let Some(e) = optional(*d.io_pins.layer.get(i)) {
+                return Err(e);
+            }
+        }
+        for i in live(d.blockages.len(), &d.blockages.alive) {
+            if let Some(e) = optional(*d.blockages.layer.get(i)) {
+                return Err(e);
+            }
+        }
+        for i in live(d.segs.len(), &d.segs.alive) {
+            if let Some(e) = unknown(d.segs.layer.get(i).raw()) {
+                return Err(e);
+            }
+        }
+        for i in live(d.insts.len(), &d.insts.alive) {
+            if let MasterRef::LibCell(c) = *d.insts.master.get(i)
+                && c.raw() >= libs.cell_count()
+            {
+                return Err(DbError::OutOfRange(ObjRef::LibCell(c)));
+            }
+        }
+        self.db.intern(&libs.corner);
+        for l in &libs.libs {
+            self.db.intern(&l.path);
+        }
+        let libs = Arc::new(libs);
+        self.design.libs = Some(Arc::clone(&libs));
+        self.ops.push(Op::SetLibs { libs });
         Ok(())
     }
 

@@ -10,6 +10,7 @@ pub mod design;
 pub mod error;
 pub mod journal;
 pub mod library;
+pub mod libset;
 pub mod tables;
 mod tag;
 #[cfg(test)]
@@ -23,6 +24,7 @@ pub use db::{Change, Db, HighWater, Snapshot, SnapshotSource};
 pub use design::{Design, SegsByLayer};
 pub use error::{CODES, DbError, ShapeRule};
 pub use journal::{Dirty, Group, Op};
+pub use libset::{LibSet, LibSetError, LoadedLib};
 pub use sc_core::id::Epoch;
 pub use tables::{
     BusKind, BusTable, InstTable, MasterRef, ModuleTable, NetTable, PinTable, PlaceStatus, PortDir,

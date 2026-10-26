@@ -271,7 +271,9 @@ A file that this session did not write is copied first, and the copy is mapped. 
 to the original cannot change what the session reads.\n\n\
 A checkpoint keeps IDs exactly as they are, with no compaction. It stores the full names \
 column and the high-water marks. It does not store absolute epochs, generation counters, undo \
-history or library tables.\n\n\
+history or library tables. For a design with a library set it records the corner and, for each \
+library file, the path as given and the body digest. The reader opens the files again and \
+compares the digests; a file that is missing or has another digest gives a library error.\n\n\
 A file with an older schema version is rejected with a hint to run `db.migrate`. A file with a \
 newer version is rejected.\n\n"
     );

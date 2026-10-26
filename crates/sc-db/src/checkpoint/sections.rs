@@ -1,5 +1,6 @@
 //! The checkpoint sections: one per column, plus the name store.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use bytemuck::Pod;
@@ -11,6 +12,7 @@ use super::format::{CHUNK_ROWS, ElemKind};
 use super::reader::Reader;
 use crate::column::Column;
 use crate::design::Design;
+use crate::libset::{LibSet, load_one};
 use crate::tables::{
     BlockageKind, BlockageTable, BusKind, BusTable, GroupTable, InstTable, IoPinTable, MasterRef,
     ModuleTable, NO_LAYER, NetTable, PinTable, PlaceStatus, PortDir, PortTable, RegionKind,
@@ -203,6 +205,21 @@ pub const SECTIONS: &[SectionDoc] = &[
         "iopins.status",
         ElemKind::U8,
         "How firmly each I/O pin is placed, coded as insts.status.",
+    ),
+    sd(
+        "libset.corner",
+        ElemKind::U32,
+        "The corner of the library set as a name ID. No rows when the design has no library set.",
+    ),
+    sd(
+        "libset.digest",
+        ElemKind::U8,
+        "The body digest of each library file, 32 bytes per library, in the order of libset.path. The checkpoint reopens each file and compares.",
+    ),
+    sd(
+        "libset.path",
+        ElemKind::U32,
+        "The path of each library file as a name ID, as it was given and never made absolute, in LibCellId order.",
     ),
     sd(
         "modules.alive",
@@ -644,6 +661,54 @@ fn master(m: MasterRef) -> [u32; 2] {
     }
 }
 
+/// A section made from bytes it owns.
+fn owned(name: &'static str, kind: ElemKind, data: Vec<u8>) -> RawSection<'static> {
+    let size = kind.size();
+    RawSection {
+        name,
+        kind,
+        rows: (data.len() / size) as u64,
+        chunk: Box::new(move |i| {
+            let per = CHUNK * size;
+            let lo = i.saturating_mul(per).min(data.len());
+            let hi = lo.saturating_add(per).min(data.len());
+            data[lo..hi].to_vec()
+        }),
+    }
+}
+
+/// `libset.corner`, `libset.digest` and `libset.path`. The corner and the paths must be in
+/// the name store.
+fn libset_sections(
+    d: &Design,
+    names: &Column<Arc<str>>,
+) -> Result<[RawSection<'static>; 3], CheckpointError> {
+    let (mut corner, mut path, mut digest) = (Vec::new(), Vec::new(), Vec::new());
+    if let Some(libs) = &d.libs {
+        let mut ids: HashMap<&str, u32> = HashMap::new();
+        for i in 0..names.len() {
+            ids.entry(&**names.get(i)).or_insert(i);
+        }
+        let id = |s: &str| {
+            ids.get(s)
+                .copied()
+                .ok_or_else(|| CheckpointError::Malformed {
+                    what: format!("library set name {s} is not in the name store"),
+                })
+        };
+        corner.push(id(&libs.corner)?);
+        for l in &libs.libs {
+            path.push(id(&l.path)?);
+            digest.extend_from_slice(&l.digest);
+        }
+    }
+    Ok([
+        owned("libset.corner", ElemKind::U32, le(&corner)),
+        owned("libset.digest", ElemKind::U8, digest),
+        owned("libset.path", ElemKind::U32, le(&path)),
+    ])
+}
+
 /// The sections of a design, in [`SECTIONS`] order.
 ///
 /// `names` is the full name store, which can hold more names than `d.names`.
@@ -679,6 +744,7 @@ pub(crate) fn design_sections<'a>(
     };
     let pt = |c: &[Point]| mapped(c, |q| [q.x, q.y]);
     let (offsets, bytes) = name_sections(names)?;
+    let [lib_corner, lib_digest, lib_path] = libset_sections(d, names)?;
     Ok(vec![
         col("blockages.alive", U8, &blockages.alive, alive),
         col("blockages.kind", U8, &blockages.kind, |c| {
@@ -744,6 +810,9 @@ pub(crate) fn design_sections<'a>(
         col("iopins.status", U8, &io_pins.status, |c| {
             mapped(c, |s| status_code(*s))
         }),
+        lib_corner,
+        lib_digest,
+        lib_path,
         col("modules.alive", U8, &modules.alive, alive),
         col("modules.name", U32, &modules.name, id),
         bytes,
@@ -1004,6 +1073,61 @@ fn check_high_water(marks: &[(&str, u32, u32)]) -> Result<(), CheckpointError> {
         }
     }
     Ok(())
+}
+
+/// Reads the library set sections, reopens each library file and checks its digest.
+///
+/// A file that cannot be read or decoded, or has another digest, gives
+/// [`CheckpointError::Library`]. Paths are opened as recorded.
+fn load_libs(r: &Reader, names: &Column<Arc<str>>) -> Result<Option<Arc<LibSet>>, CheckpointError> {
+    let nn = names.len();
+    let id = |section: &str| load(r, section, |v: u32| below(v, nn));
+    let corner = id("libset.corner")?;
+    let paths = id("libset.path")?;
+    let digests = load(r, "libset.digest", Some::<u8>)?;
+    match corner.len() {
+        0 => {
+            if !paths.is_empty() || !digests.is_empty() {
+                return Err(bad(
+                    "libset.path",
+                    "has libraries but libset.corner has no row",
+                ));
+            }
+            return Ok(None);
+        }
+        1 => {}
+        _ => return Err(bad("libset.corner", "does not have 0 or 1 rows")),
+    }
+    if paths.is_empty() {
+        return Err(bad("libset.path", "has no rows for a library set"));
+    }
+    if u64::from(digests.len()) != 32 * u64::from(paths.len()) {
+        return Err(bad("libset.digest", "does not have 32 rows per library"));
+    }
+    let mut libs = Vec::new();
+    for i in 0..paths.len() {
+        let path = &**names.get(*paths.get(i));
+        let mut expected = [0u8; 32];
+        for (b, k) in expected.iter_mut().zip(32 * i..) {
+            *b = *digests.get(k);
+        }
+        let lib = load_one(path).map_err(|_| CheckpointError::Library {
+            path: path.to_owned(),
+            expected,
+            found: None,
+        })?;
+        if lib.digest != expected {
+            return Err(CheckpointError::Library {
+                path: path.to_owned(),
+                expected,
+                found: Some(lib.digest),
+            });
+        }
+        libs.push(lib);
+    }
+    let set = LibSet::from_libraries(names.get(*corner.get(0)), libs)
+        .map_err(|e| bad("libset.path", &format!("does not make a library set: {e}")))?;
+    Ok(Some(Arc::new(set)))
 }
 
 /// Row counts used to range-check references.
@@ -1440,6 +1564,55 @@ fn check_physical_refs(d: &Design) -> Result<(), CheckpointError> {
     Ok(())
 }
 
+/// Live rows must use cells and layers the library set has. Without a library set there
+/// is no cell, and every layer is allowed. Dead rows are not checked.
+fn check_lib_refs(d: &Design) -> Result<(), CheckpointError> {
+    let cells = d.libs.as_ref().map_or(0, |l| l.cell_count());
+    let t = &d.insts;
+    for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
+        if let MasterRef::LibCell(c) = *t.master.get(i)
+            && c.raw() >= cells
+        {
+            return Err(bad("insts.master", "names a cell outside the library set"));
+        }
+    }
+    let Some(libs) = &d.libs else {
+        return Ok(());
+    };
+    let layers = libs.layers().len();
+    let outside = |raw: u32| usize::try_from(raw).map_or(true, |r| r >= layers);
+    let t = &d.tracks;
+    for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
+        if outside(t.layer.get(i).raw()) {
+            return Err(bad("tracks.layer", "names a layer outside the library set"));
+        }
+    }
+    let t = &d.io_pins;
+    for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
+        let layer = *t.layer.get(i);
+        if layer != NO_LAYER && outside(layer) {
+            return Err(bad("iopins.layer", "names a layer outside the library set"));
+        }
+    }
+    let t = &d.blockages;
+    for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
+        let layer = *t.layer.get(i);
+        if layer != NO_LAYER && outside(layer) {
+            return Err(bad(
+                "blockages.layer",
+                "names a layer outside the library set",
+            ));
+        }
+    }
+    let t = &d.segs;
+    for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
+        if outside(t.layer.get(i).raw()) {
+            return Err(bad("segs.layer", "names a layer outside the library set"));
+        }
+    }
+    Ok(())
+}
+
 fn check_region_ref(d: &Design, section: &str, region: RegionId) -> Result<(), CheckpointError> {
     if region.raw() >= d.regions.len() {
         return Err(bad(section, "is out of range"));
@@ -1545,6 +1718,7 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
         ("hwm.groups", physical.groups.len(), hwm.groups),
         ("hwm.segs", physical.segs.len(), hwm.segs),
     ])?;
+    let libs = load_libs(r, &names)?;
     let mut design = Design {
         generation: 0,
         names,
@@ -1564,10 +1738,12 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
         region_rects: physical.region_rects,
         groups: physical.groups,
         segs: physical.segs,
+        libs,
     };
     check_logic_refs(&design)?;
     check_io_pin_refs(&design)?;
     check_physical_refs(&design)?;
+    check_lib_refs(&design)?;
     design.rebuild_pin_links();
     Ok(design)
 }
@@ -1614,7 +1790,7 @@ mod tests {
     #[test]
     fn sections_table_is_sorted() {
         assert!(SECTIONS.windows(2).all(|w| w[0].name < w[1].name));
-        assert_eq!(SECTIONS.len(), 80);
+        assert_eq!(SECTIONS.len(), 83);
     }
 
     #[test]

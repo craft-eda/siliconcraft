@@ -4,7 +4,7 @@ use sc_api::diag::{Code, CodeInfo, Diagnostic, Location, ObjRef};
 use sc_core::geom::Rect;
 use sc_core::id::{GroupId, IoPinId, ModuleId, PortId, RegionId};
 
-use crate::checkpoint::error::{DB0101, DB0102, DB0103, DB0104, DB0105, DB0106};
+use crate::checkpoint::error::{DB0101, DB0102, DB0103, DB0104, DB0105, DB0106, DB0107};
 
 /// Code `DB0001`: object is deleted.
 pub const DB0001: Code = Code::new("DB0001");
@@ -30,6 +30,19 @@ pub const DB0010: Code = Code::new("DB0010");
 pub const DB0011: Code = Code::new("DB0011");
 /// Code `DB0012`: region still used by a group.
 pub const DB0012: Code = Code::new("DB0012");
+
+/// Code `DB0201`: cell defined in two libraries.
+pub const DB0201: Code = Code::new("DB0201");
+/// Code `DB0202`: libraries differ in database units.
+pub const DB0202: Code = Code::new("DB0202");
+/// Code `DB0203`: libraries differ in layers or sites.
+pub const DB0203: Code = Code::new("DB0203");
+/// Code `DB0204`: no library given.
+pub const DB0204: Code = Code::new("DB0204");
+/// Code `DB0205`: library set already loaded.
+pub const DB0205: Code = Code::new("DB0205");
+/// Code `DB0206`: library file cannot be read.
+pub const DB0206: Code = Code::new("DB0206");
 
 /// Why a database call failed. A failing call has no effect.
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
@@ -93,6 +106,9 @@ pub enum DbError {
         /// A live group bound to the region.
         group: GroupId,
     },
+    /// A library set is loaded already. A design takes one.
+    #[error("a library set is already loaded")]
+    LibsLoaded,
 }
 
 /// The rule a shape value broke. The message names the rule.
@@ -142,6 +158,7 @@ impl From<DbError> for Diagnostic {
             DbError::UnknownLayer(_) => DB0010,
             DbError::BadShape(_) => DB0011,
             DbError::RegionInUse { .. } => DB0012,
+            DbError::LibsLoaded => DB0205,
         };
         let d = Diagnostic::error(code, e.to_string());
         match e {
@@ -215,7 +232,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DB0010,
         summary: "layer not in the library set",
-        explanation: "A database call named a layer that the library set does not have. The call had no effect. Use a layer of the library set. Severity: error.",
+        explanation: "A database call named a layer that the loaded library set does not have. The call had no effect. Use a layer of the library set. With no library set loaded, every layer is accepted. Severity: error.",
     },
     CodeInfo {
         code: DB0011,
@@ -257,6 +274,41 @@ pub const CODES: &[CodeInfo] = &[
         summary: "malformed checkpoint",
         explanation: "The bytes of a checkpoint do not follow the format. The message says what is wrong. The file is damaged or was not written by this tool. Severity: error.",
     },
+    CodeInfo {
+        code: DB0107,
+        summary: "checkpoint library missing or changed",
+        explanation: "A checkpoint records the path and the body digest of each library file of its library set, and reopens the files when it loads. A file is missing, cannot be read, or has another digest. The message gives the path and both digests as blake3:<hex>. Paths are stored as given, so a relative path is read from the current directory: resume from the directory the run started in, or restore the library file. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0201,
+        summary: "cell defined in two libraries",
+        explanation: "Two libraries of one library set define a cell of the same name. The message names the cell and both files. Remove one of the libraries, or build them without the duplicate. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0202,
+        summary: "libraries differ in database units",
+        explanation: "A library of a library set has another number of database units per micron than the first library. The message names the file and both values. Build all libraries of a set from the same technology. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0203,
+        summary: "libraries differ in layers or sites",
+        explanation: "A library of a library set has other layers or sites than the first library, or the set has more cells than a cell ID can number. Layer and site IDs must mean the same in every library of a set. Build all libraries of a set from the same technology LEF. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0204,
+        summary: "no library given",
+        explanation: "A library set was asked for without any library file. Give at least one file. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0205,
+        summary: "library set already loaded",
+        explanation: "A library set was loaded into a design that already has one. A design takes one library set. The call had no effect. Undo the first load, or start from a design without a library set. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0206,
+        summary: "library file cannot be read",
+        explanation: "An operating-system call on a library file failed. The message names the path and the system error. Check that the file exists and can be read. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -265,6 +317,7 @@ mod tests {
 
     use super::*;
     use crate::checkpoint::error::CheckpointError;
+    use crate::libset::LibSetError;
 
     #[test]
     fn io_pin_errors_name_their_object() {
@@ -318,6 +371,7 @@ mod tests {
                 region: RegionId::new(0),
                 group: GroupId::new(0),
             },
+            DbError::LibsLoaded,
         ];
         let p = || "x.sccp".to_string();
         let cp = [
@@ -342,10 +396,42 @@ mod tests {
                 chunk: 0,
             },
             CheckpointError::Malformed { what: "w".into() },
+            CheckpointError::Library {
+                path: p(),
+                expected: [1; 32],
+                found: None,
+            },
+        ];
+        let lib = [
+            LibSetError::DuplicateCell {
+                name: "c".into(),
+                first: p(),
+                second: p(),
+            },
+            LibSetError::Dbu {
+                path: p(),
+                found: 2,
+                expected: 1,
+            },
+            LibSetError::Lists {
+                path: p(),
+                what: "w".into(),
+            },
+            LibSetError::Empty,
+            LibSetError::Read {
+                path: p(),
+                kind: std::io::ErrorKind::NotFound,
+                message: "m".into(),
+            },
         ];
         let mut got: Vec<Code> = db.into_iter().map(|e| Diagnostic::from(e).code).collect();
         got.extend(cp.into_iter().map(|e| Diagnostic::from(e).code));
-        let want: Vec<Code> = CODES.iter().map(|c| c.code.clone()).collect();
+        got.extend(lib.into_iter().map(|e| Diagnostic::from(e).code));
+        // DB0205 (`LibsLoaded`) is in the first list, so compare as sets.
+        let mut want: Vec<Code> = CODES.iter().map(|c| c.code.clone()).collect();
+        let key = |c: &Code| c.as_str().to_owned();
+        got.sort_by_key(key);
+        want.sort_by_key(key);
         assert_eq!(got, want);
     }
 }

@@ -221,6 +221,7 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
         generation: old.generation + 1,
         names: old.names.clone(),
         die: old.die,
+        libs: old.libs.clone(),
         ..Design::default()
     };
     for i in (0..old.modules.len()).filter(|&i| mm[i as usize].is_some()) {

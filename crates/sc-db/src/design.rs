@@ -8,12 +8,16 @@ use sc_core::names::NameLookup;
 
 use crate::column::Column;
 use crate::csr::Csr;
+use crate::libset::LibSet;
 use crate::tables::{
     BlockageTable, BusTable, GroupTable, InstTable, IoPinTable, ModuleTable, NO_PIN, NetTable,
     PinTable, PortTable, RegionRectTable, RegionTable, RowTable, SegTable, TrackTable,
 };
 
 /// Live route segments grouped by layer. See [`Design::segs_by_layer`].
+///
+/// With a library set loaded, every layer listed is a layer of the set. Without one, a layer
+/// can be any number, which is why the layers are listed and not indexed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SegsByLayer {
     /// The layers that have a live segment, ascending.
@@ -75,6 +79,8 @@ pub struct Design {
     pub groups: GroupTable,
     /// Route segments.
     pub segs: SegTable,
+    /// The library set the design uses, if one is loaded. See [`LibSet`].
+    pub libs: Option<Arc<LibSet>>,
 }
 
 impl NameLookup for Design {
@@ -204,7 +210,8 @@ impl Design {
 
     /// Compares two designs by value.
     ///
-    /// Tables are compared column by column. Placement is compared for live instances
+    /// Tables are compared column by column. Library sets are equal when they have the
+    /// same corner and the same digests; the paths do not count. Placement is compared for live instances
     /// only. Names are compared as text, and only for
     /// rows that are live, so the name stores may differ in length and order.
     /// `generation` is not compared.
@@ -300,6 +307,7 @@ impl Design {
             && col_eq_live(&au.lsb, &bu.lsb, &au.alive)
             && col_eq_live(&au.kind, &bu.kind, &au.alive)
             && a.top == b.top
+            && a.libs == b.libs
     }
 
     /// Compares two name columns as text for rows where `live` is true.
@@ -492,6 +500,35 @@ mod tests {
             3,
         );
         d
+    }
+
+    /// A library set of one library `path` with a digest made of `digest`.
+    fn lib_set(corner: &str, path: &str, digest: u8) -> crate::libset::LibSet {
+        use crate::libset::LoadedLib;
+        use crate::libset::testlib::tiny;
+        crate::libset::LibSet::from_libraries(
+            corner,
+            vec![LoadedLib {
+                path: path.to_owned(),
+                digest: [digest; 32],
+                library: Arc::new(tiny("t", &["AND"], &["met1"])),
+            }],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn content_eq_compares_library_corner_and_digests_not_paths() {
+        let mut a = full_sample();
+        a.libs = Some(Arc::new(lib_set("tt", "a.sclib", 1)));
+        let with = |set| {
+            let mut d = a.clone();
+            d.libs = Some(Arc::new(set));
+            d
+        };
+        assert!(a.content_eq(&with(lib_set("tt", "elsewhere/b.sclib", 1))));
+        assert!(!a.content_eq(&with(lib_set("ss", "a.sclib", 1))));
+        assert!(!a.content_eq(&with(lib_set("tt", "a.sclib", 2))));
     }
 
     /// Every edit changes one column of one table, so `content_eq` must see it.
@@ -777,6 +814,10 @@ mod tests {
             (
                 "segs.layer",
                 Box::new(|d| d.segs.layer.set(0, LayerId::new(2))),
+            ),
+            (
+                "libs",
+                Box::new(|d| d.libs = Some(Arc::new(lib_set("tt", "a.sclib", 1)))),
             ),
             (
                 "segs.a",
