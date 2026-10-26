@@ -1,42 +1,69 @@
 //! The structural rules of an exchange, checked after it is parsed.
 //!
-//! The passes run in this order and the first failure is returned: the header, index ranges,
-//! index order, widths and constants, reachability from the top modules. Tables are flat, so
-//! every pass is a loop. No pass recurses on the depth of an expression.
+//! The passes run in this order and the first failure is returned:
+//!
+//! 1. the header (`RTL0102`);
+//! 2. index ranges (`RTL0104`);
+//! 3. index order: operands, children, callees and element types point backwards (`RTL0105`);
+//! 4. tree shape: every expression and statement has at most one parent (`RTL0111`);
+//! 5. spans, then types and per-node rules in table order: span order (`RTL0119`), type
+//!    widths (`RTL0112`), then per module its expressions (`RTL0106` and `RTL0114` to
+//!    `RTL0118`, including the constant masks) and its instances (`RTL0113`);
+//! 6. reachability from the top modules (`RTL0109`).
+//!
+//! Tables are flat, so every pass is a loop. No pass recurses on the depth of an expression,
+//! and no pass costs more than linear time in the size of the exchange.
 
-use sc_api::diag::Diagnostic;
+use sc_api::diag::{Code, Diagnostic};
 use sc_word::MAX_WIDTH;
-use serde_json::json;
+use serde_json::{Value, json};
 
-use super::model::{BinOp, Exchange, Expr, FORMAT, Span, Stmt, Type, VERSION};
-use crate::codes::{EXCHANGE_VERSION, INDEX_FORWARD, INDEX_RANGE, MODULE_UNREACHABLE, WIDTH_RULE};
+use super::model::{BinOp, Exchange, Expr, FORMAT, Module, Span, Stmt, Type, UnaryOp, VERSION};
+use crate::codes::{
+    CALL_ARGS, CONCAT_WIDTH, EXCHANGE_VERSION, FIELD_SELECT, INDEX_FORWARD, INDEX_RANGE,
+    INST_CONNS, MEMBER_SELECT, MODULE_UNREACHABLE, RANGE_SELECT, SHARED_NODE, SPAN_ORDER,
+    TYPE_WIDTH, WIDTH_RULE,
+};
 
 /// Checks the rules of version 1 on a parsed exchange.
 ///
 /// # Errors
 ///
-/// The first rule that fails, as `RTL0102`, `RTL0104`, `RTL0105`, `RTL0106` or `RTL0109`.
+/// The first rule that fails, with the code of that rule.
 pub fn check(ex: &Exchange) -> Result<(), Diagnostic> {
-    header(ex)?;
+    if ex.format != FORMAT || ex.version != VERSION {
+        return Err(version_error(
+            &Value::from(ex.format.as_str()),
+            &Value::from(ex.version),
+        ));
+    }
     walk(ex, &mut |site, r| in_range(ex, site, r))?;
     walk(ex, &mut |site, r| backwards(site, r))?;
+    tree(ex)?;
+    spans(ex)?;
     widths(ex)?;
     reachable(ex)
 }
 
-fn header(ex: &Exchange) -> Result<(), Diagnostic> {
-    if ex.format != FORMAT || ex.version != VERSION {
-        return Err(Diagnostic::error(
-            EXCHANGE_VERSION,
-            format!(
-                "exchange format `{}` version {} is not supported; this program reads `{FORMAT}` version {VERSION}",
-                ex.format.escape_debug(),
-                ex.version
-            ),
-        )
-        .with_payload(json!({"format": ex.format, "version": ex.version})));
-    }
-    Ok(())
+/// The error for a header that is not `sc-slang-exchange` version 1.
+pub(crate) fn version_error(format: &Value, version: &Value) -> Diagnostic {
+    let short = |v: &Value| {
+        let t = v.to_string();
+        if t.len() > 64 {
+            format!("{}...", t.chars().take(61).collect::<String>())
+        } else {
+            t
+        }
+    };
+    Diagnostic::error(
+        EXCHANGE_VERSION,
+        format!(
+            "exchange format {} version {} is not supported; this program reads `{FORMAT}` version {VERSION}",
+            short(format),
+            short(version)
+        ),
+    )
+    .with_payload(json!({"format": short(format), "version": short(version)}))
 }
 
 /// The tables an index can point into.
@@ -75,6 +102,8 @@ struct Ref {
     field: &'static str,
     idx: u32,
     bound: Option<u32>,
+    /// For a file reference of a span: the start and end offsets.
+    offsets: Option<(u32, u32)>,
 }
 
 /// Where a reference is found: the kind of node, its module (`NO_MODULE` outside modules) and
@@ -104,6 +133,7 @@ fn r(tab: Tab, field: &'static str, idx: u32) -> Ref {
         field,
         idx,
         bound: None,
+        offsets: None,
     }
 }
 
@@ -113,13 +143,20 @@ fn below(tab: Tab, field: &'static str, idx: u32, own: u32) -> Ref {
         field,
         idx,
         bound: Some(own),
+        offsets: None,
     }
 }
 
 type Visit<'a, E> = &'a mut dyn FnMut(&Site, Ref) -> Result<(), E>;
 
 fn span_ref<E>(site: &Site, span: &Span, f: Visit<'_, E>) -> Result<(), E> {
-    f(site, r(Tab::File, "span.file", span.file))
+    f(
+        site,
+        Ref {
+            offsets: Some((span.start, span.end)),
+            ..r(Tab::File, "span.file", span.file)
+        },
+    )
 }
 
 /// Visits every index of the exchange in table order.
@@ -178,7 +215,7 @@ fn walk<E>(ex: &Exchange, f: Visit<'_, E>) -> Result<(), E> {
     Ok(())
 }
 
-fn walk_module<E>(m: u32, module: &super::model::Module, f: Visit<'_, E>) -> Result<(), E> {
+fn walk_module<E>(m: u32, module: &Module, f: Visit<'_, E>) -> Result<(), E> {
     let at = |kind, index| Site {
         kind,
         module: m,
@@ -301,23 +338,21 @@ fn walk_expr<E>(site: &Site, own: u32, e: &Expr, f: Visit<'_, E>) -> Result<(), 
             f(site, r(Tab::Type, "ty", *ty))?;
             span_ref(site, span, f)
         }
-        Expr::Range {
+        Expr::Part {
             base,
-            mode,
-            lsb_or_left,
+            start,
             ty,
             span,
             ..
         } => {
             f(site, op("base", *base))?;
-            if *mode != super::model::RangeMode::Fixed {
-                let start = u32::try_from(*lsb_or_left).unwrap_or(u32::MAX);
-                f(site, op("lsb_or_left", start))?;
-            }
+            f(site, op("start", *start))?;
             f(site, r(Tab::Type, "ty", *ty))?;
             span_ref(site, span, f)
         }
-        Expr::Member { base, ty, span, .. } | Expr::Field { base, ty, span, .. } => {
+        Expr::Range { base, ty, span, .. }
+        | Expr::Member { base, ty, span, .. }
+        | Expr::Field { base, ty, span, .. } => {
             f(site, op("base", *base))?;
             f(site, r(Tab::Type, "ty", *ty))?;
             span_ref(site, span, f)
@@ -528,9 +563,77 @@ fn backwards(site: &Site, rf: Ref) -> Result<(), Diagnostic> {
     }
 }
 
-fn width_err(site: &Site, msg: &str) -> Diagnostic {
-    Diagnostic::error(WIDTH_RULE, format!("{}: {msg}", site.describe()))
+/// Pass 4: every expression and statement has at most one parent. A reference from a
+/// procedure body, a subroutine body, a variable, an assignment, an event or an instance
+/// counts as a parent. Without this rule a flat table could expand to a tree of exponential
+/// size, such as a block whose two items are the previous block.
+fn tree(ex: &Exchange) -> Result<(), Diagnostic> {
+    let mut seen: Vec<(Vec<bool>, Vec<bool>)> = ex
+        .modules
+        .iter()
+        .map(|m| (vec![false; m.exprs.len()], vec![false; m.stmts.len()]))
+        .collect();
+    walk(ex, &mut |site, rf| {
+        let Some((exprs, stmts)) = usize::try_from(site.module)
+            .ok()
+            .and_then(|m| seen.get_mut(m))
+        else {
+            return Ok(());
+        };
+        let table = match rf.tab {
+            Tab::Expr => exprs,
+            Tab::Stmt => stmts,
+            _ => return Ok(()),
+        };
+        let slot = usize::try_from(rf.idx).ok().and_then(|i| table.get_mut(i));
+        match slot {
+            Some(s) if *s => Err(Diagnostic::error(
+                SHARED_NODE,
+                format!(
+                    "{}: `{}` is {} {}, which already has a parent",
+                    site.describe(),
+                    rf.field,
+                    rf.tab.name(),
+                    rf.idx
+                ),
+            )
+            .with_payload(json!({
+                "table": rf.tab.name(), "index": rf.idx, "field": rf.field,
+                "site": site.kind, "site_index": site.index,
+            }))),
+            Some(s) => {
+                *s = true;
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    })
+}
+
+/// Every span ends at or after its start.
+fn spans(ex: &Exchange) -> Result<(), Diagnostic> {
+    walk(ex, &mut |site, rf| match rf.offsets {
+        Some((start, end)) if start > end => Err(Diagnostic::error(
+            SPAN_ORDER,
+            format!(
+                "{}: span start {start} is after its end {end}",
+                site.describe()
+            ),
+        )
+        .with_payload(json!({
+            "start": start, "end": end, "site": site.kind, "site_index": site.index,
+        }))),
+        _ => Ok(()),
+    })
+}
+
+fn rule_err(code: Code, site: &Site, msg: &str) -> Diagnostic {
+    Diagnostic::error(code, format!("{}: {msg}", site.describe()))
         .with_payload(json!({"site": site.kind, "site_index": site.index}))
+}
+
+fn width_err(site: &Site, msg: &str) -> Diagnostic {
+    rule_err(WIDTH_RULE, site, msg)
 }
 
 /// The width of a `Bits` type; every index is in range when this runs.
@@ -551,7 +654,8 @@ fn widths(ex: &Exchange) -> Result<(), Diagnostic> {
                 module: NO_MODULE,
                 index: i,
             };
-            return Err(width_err(
+            return Err(rule_err(
+                TYPE_WIDTH,
                 &site,
                 &format!("width {width} is outside 1 to {MAX_WIDTH}"),
             ));
@@ -564,26 +668,62 @@ fn widths(ex: &Exchange) -> Result<(), Diagnostic> {
                 module: m,
                 index: i,
             };
-            expr_widths(ex, module, &site, e)?;
+            expr_rules(ex, module, &site, e)?;
+        }
+        for (i, inst) in (0u32..).zip(&module.insts) {
+            let site = Site {
+                kind: "inst",
+                module: m,
+                index: i,
+            };
+            let callee = usize::try_from(inst.module)
+                .ok()
+                .and_then(|c| ex.modules.get(c));
+            if let Some(c) = callee
+                && c.ports.len() != inst.conns.len()
+            {
+                return Err(rule_err(
+                    INST_CONNS,
+                    &site,
+                    &format!(
+                        "{} connections for module {} (`{}`), which has {} ports",
+                        inst.conns.len(),
+                        inst.module,
+                        c.def.escape_debug(),
+                        c.ports.len()
+                    ),
+                ));
+            }
         }
     }
     Ok(())
 }
 
-/// The width of the `Bits` type of expression `i`, or an error naming the operand.
+fn expr_of(module: &Module, i: u32) -> Option<&Expr> {
+    module.exprs.get(usize::try_from(i).ok()?)
+}
+
+/// The width of the `Bits` type of expression `i`, or an error with `code` naming the operand.
 fn operand_width(
     ex: &Exchange,
-    module: &super::model::Module,
+    module: &Module,
     site: &Site,
+    code: &Code,
     what: &str,
     i: u32,
 ) -> Result<u32, Diagnostic> {
-    let e = usize::try_from(i).ok().and_then(|i| module.exprs.get(i));
-    e.and_then(|e| bits_width(ex, expr_ty(e)))
-        .ok_or_else(|| width_err(site, &format!("operand `{what}` is not a packed type")))
+    expr_of(module, i)
+        .and_then(|e| bits_width(ex, expr_ty(e)))
+        .ok_or_else(|| {
+            rule_err(
+                code.clone(),
+                site,
+                &format!("operand `{what}` is not a packed type"),
+            )
+        })
 }
 
-fn expr_ty(e: &Expr) -> u32 {
+pub(crate) fn expr_ty(e: &Expr) -> u32 {
     match e {
         Expr::Const { ty, .. }
         | Expr::Ref { ty, .. }
@@ -596,6 +736,7 @@ fn expr_ty(e: &Expr) -> u32 {
         | Expr::Conv { ty, .. }
         | Expr::Index { ty, .. }
         | Expr::Range { ty, .. }
+        | Expr::Part { ty, .. }
         | Expr::Member { ty, .. }
         | Expr::Field { ty, .. }
         | Expr::Call { ty, .. }
@@ -606,48 +747,28 @@ fn expr_ty(e: &Expr) -> u32 {
     }
 }
 
-fn expr_widths(
-    ex: &Exchange,
-    module: &super::model::Module,
-    site: &Site,
-    e: &Expr,
-) -> Result<(), Diagnostic> {
+/// The result width of `e` as a packed type, or an error with `code`.
+fn result_width(ex: &Exchange, site: &Site, code: &Code, ty: u32) -> Result<u32, Diagnostic> {
+    bits_width(ex, ty)
+        .ok_or_else(|| rule_err(code.clone(), site, "the result is not a packed type"))
+}
+
+#[allow(clippy::too_many_lines)]
+fn expr_rules(ex: &Exchange, module: &Module, site: &Site, e: &Expr) -> Result<(), Diagnostic> {
+    let w = WIDTH_RULE;
     match e {
         Expr::Const {
             value, x, z, ty, ..
         } => {
-            let w = bits_width(ex, *ty)
+            let width = bits_width(ex, *ty)
                 .ok_or_else(|| width_err(site, "a constant must have a packed type"))?;
-            constant(site, w, value, x, z)
+            constant(site, width, value, x, z)
         }
-        Expr::Binary { op, a, b, ty, .. } => {
-            let wr = bits_width(ex, *ty);
-            let res = |what: &str| {
-                wr.ok_or_else(|| width_err(site, &format!("{what} is not a packed type")))
-            };
+        Expr::Unary { op, a, ty, .. } => {
+            let wa = operand_width(ex, module, site, &w, "a", *a)?;
+            let wr = result_width(ex, site, &w, *ty)?;
             match op {
-                BinOp::Add
-                | BinOp::Sub
-                | BinOp::Mul
-                | BinOp::Div
-                | BinOp::Mod
-                | BinOp::And
-                | BinOp::Or
-                | BinOp::Xor
-                | BinOp::Xnor => {
-                    let wa = operand_width(ex, module, site, "a", *a)?;
-                    let wb = operand_width(ex, module, site, "b", *b)?;
-                    let wr = res("the result")?;
-                    if wa != wb || wa != wr {
-                        return Err(width_err(
-                            site,
-                            &format!("operand widths {wa} and {wb} and result width {wr} differ"),
-                        ));
-                    }
-                }
-                BinOp::Pow | BinOp::Shl | BinOp::Shr | BinOp::Ashl | BinOp::Ashr => {
-                    let wa = operand_width(ex, module, site, "a", *a)?;
-                    let wr = res("the result")?;
+                UnaryOp::Plus | UnaryOp::Neg | UnaryOp::Not => {
                     if wa != wr {
                         return Err(width_err(
                             site,
@@ -655,41 +776,28 @@ fn expr_widths(
                         ));
                     }
                 }
-                BinOp::Eq
-                | BinOp::Ne
-                | BinOp::Ceq
-                | BinOp::Cne
-                | BinOp::Weq
-                | BinOp::Wne
-                | BinOp::Lt
-                | BinOp::Le
-                | BinOp::Gt
-                | BinOp::Ge => {
-                    let wa = operand_width(ex, module, site, "a", *a)?;
-                    let wb = operand_width(ex, module, site, "b", *b)?;
-                    let wr = res("the result")?;
-                    if wa != wb {
-                        return Err(width_err(
-                            site,
-                            &format!("compared operand widths {wa} and {wb} differ"),
-                        ));
-                    }
+                UnaryOp::AndR
+                | UnaryOp::OrR
+                | UnaryOp::XorR
+                | UnaryOp::NandR
+                | UnaryOp::NorR
+                | UnaryOp::XnorR
+                | UnaryOp::Lnot => {
                     if wr != 1 {
                         return Err(width_err(
                             site,
-                            &format!("a compare has result width {wr}, not 1"),
+                            &format!("a reduction or logical not has result width {wr}, not 1"),
                         ));
                     }
                 }
-                BinOp::Land | BinOp::Lor | BinOp::Limp | BinOp::Leqv => {}
             }
             Ok(())
         }
+        Expr::Binary { op, a, b, ty, .. } => binary_rules(ex, module, site, *op, (*a, *b), *ty),
         Expr::Cond { a, b, ty, .. } => {
-            let wa = operand_width(ex, module, site, "a", *a)?;
-            let wb = operand_width(ex, module, site, "b", *b)?;
-            let wr = bits_width(ex, *ty)
-                .ok_or_else(|| width_err(site, "the result is not a packed type"))?;
+            let wa = operand_width(ex, module, site, &w, "a", *a)?;
+            let wb = operand_width(ex, module, site, &w, "b", *b)?;
+            let wr = result_width(ex, site, &w, *ty)?;
             if wa != wr || wb != wr {
                 return Err(width_err(
                     site,
@@ -698,8 +806,256 @@ fn expr_widths(
             }
             Ok(())
         }
+        Expr::Inside { a, ty, .. } => {
+            operand_width(ex, module, site, &w, "a", *a)?;
+            let wr = result_width(ex, site, &w, *ty)?;
+            if wr != 1 {
+                return Err(width_err(
+                    site,
+                    &format!("`inside` has result width {wr}, not 1"),
+                ));
+            }
+            Ok(())
+        }
+        Expr::Concat { items, ty, .. } => {
+            let c = CONCAT_WIDTH;
+            let wr = result_width(ex, site, &c, *ty)?;
+            let mut sum = 0u64;
+            for it in items {
+                sum += u64::from(operand_width(ex, module, site, &c, "items", *it)?);
+            }
+            if sum != u64::from(wr) {
+                return Err(rule_err(
+                    c,
+                    site,
+                    &format!("the items do not add up to the result width {wr}"),
+                ));
+            }
+            Ok(())
+        }
+        Expr::Repl { count, a, ty, .. } => {
+            let c = CONCAT_WIDTH;
+            let wa = operand_width(ex, module, site, &c, "a", *a)?;
+            let wr = result_width(ex, site, &c, *ty)?;
+            if u64::from(*count) * u64::from(wa) != u64::from(wr) {
+                return Err(rule_err(
+                    c,
+                    site,
+                    &format!("count {count} of width {wa} does not give the result width {wr}"),
+                ));
+            }
+            Ok(())
+        }
+        Expr::Range {
+            base,
+            msb,
+            lsb,
+            elem,
+            ty,
+            ..
+        } => {
+            let c = RANGE_SELECT;
+            operand_width(ex, module, site, &c, "base", *base)?;
+            let wr = result_width(ex, site, &c, *ty)?;
+            if msb
+                .abs_diff(*lsb)
+                .saturating_add(1)
+                .saturating_mul(u64::from(*elem))
+                != u64::from(wr)
+            {
+                return Err(rule_err(
+                    c,
+                    site,
+                    &format!(
+                        "range [{msb}:{lsb}] of element width {elem} does not match the result width {wr}"
+                    ),
+                ));
+            }
+            Ok(())
+        }
+        Expr::Part {
+            base,
+            width,
+            elem,
+            ty,
+            ..
+        } => {
+            let c = RANGE_SELECT;
+            operand_width(ex, module, site, &c, "base", *base)?;
+            let wr = result_width(ex, site, &c, *ty)?;
+            if *width == 0 {
+                return Err(rule_err(c, site, "the width of a part-select is 0"));
+            }
+            if u64::from(*width) * u64::from(*elem) != u64::from(wr) {
+                return Err(rule_err(
+                    c,
+                    site,
+                    &format!(
+                        "part-select of width {width} and element width {elem} does not match the result width {wr}"
+                    ),
+                ));
+            }
+            Ok(())
+        }
+        Expr::Member {
+            base,
+            lo,
+            width,
+            ty,
+            ..
+        } => {
+            let c = MEMBER_SELECT;
+            let wb = operand_width(ex, module, site, &c, "base", *base)?;
+            let wr = result_width(ex, site, &c, *ty)?;
+            let Some(end) = lo.checked_add(*width) else {
+                return Err(rule_err(
+                    c,
+                    site,
+                    &format!("member bits {lo} plus {width} overflow"),
+                ));
+            };
+            if *width == 0 || end > wb || *width != wr {
+                return Err(rule_err(
+                    c,
+                    site,
+                    &format!(
+                        "member of {width} bits at {lo} does not fit a base of width {wb} and a result of width {wr}"
+                    ),
+                ));
+            }
+            Ok(())
+        }
+        Expr::Field { base, index, .. } => {
+            let c = FIELD_SELECT;
+            let base_ty = expr_of(module, *base).map(expr_ty);
+            let fields = base_ty
+                .and_then(|t| ex.types.get(usize::try_from(t).ok()?))
+                .and_then(|t| match t {
+                    Type::Struct { fields } => Some(fields.len()),
+                    _ => None,
+                });
+            let Some(n) = fields else {
+                return Err(rule_err(c, site, "the base is not an unpacked struct"));
+            };
+            if usize::try_from(*index).map_or(true, |i| i >= n) {
+                return Err(rule_err(
+                    c,
+                    site,
+                    &format!("field {index} is out of range for a struct of {n} fields"),
+                ));
+            }
+            Ok(())
+        }
+        Expr::Call { sub, args, .. } => {
+            let c = CALL_ARGS;
+            let callee = usize::try_from(*sub).ok().and_then(|s| module.subs.get(s));
+            let Some(s) = callee else { return Ok(()) };
+            if s.args.len() != args.len() {
+                return Err(rule_err(
+                    c,
+                    site,
+                    &format!(
+                        "{} arguments for subroutine {sub} (`{}`), which has {}",
+                        args.len(),
+                        s.name.escape_debug(),
+                        s.args.len()
+                    ),
+                ));
+            }
+            for (i, (arg, formal)) in args.iter().zip(&s.args).enumerate() {
+                let have = expr_of(module, *arg).and_then(|e| bits_width(ex, expr_ty(e)));
+                let want = usize::try_from(formal.var)
+                    .ok()
+                    .and_then(|v| module.vars.get(v))
+                    .and_then(|v| bits_width(ex, v.ty));
+                if let (Some(h), Some(w)) = (have, want)
+                    && h != w
+                {
+                    return Err(rule_err(
+                        c,
+                        site,
+                        &format!("argument {i} has width {h}, but the formal has width {w}"),
+                    ));
+                }
+            }
+            Ok(())
+        }
         _ => Ok(()),
     }
+}
+
+fn binary_rules(
+    ex: &Exchange,
+    module: &Module,
+    site: &Site,
+    op: BinOp,
+    (a, b): (u32, u32),
+    ty: u32,
+) -> Result<(), Diagnostic> {
+    let w = WIDTH_RULE;
+    let wa = operand_width(ex, module, site, &w, "a", a)?;
+    let wr = result_width(ex, site, &w, ty)?;
+    match op {
+        BinOp::Add
+        | BinOp::Sub
+        | BinOp::Mul
+        | BinOp::Div
+        | BinOp::Mod
+        | BinOp::And
+        | BinOp::Or
+        | BinOp::Xor
+        | BinOp::Xnor => {
+            let wb = operand_width(ex, module, site, &w, "b", b)?;
+            if wa != wb || wa != wr {
+                return Err(width_err(
+                    site,
+                    &format!("operand widths {wa} and {wb} and result width {wr} differ"),
+                ));
+            }
+        }
+        BinOp::Pow | BinOp::Shl | BinOp::Shr | BinOp::Ashl | BinOp::Ashr => {
+            if wa != wr {
+                return Err(width_err(
+                    site,
+                    &format!("result width {wr} differs from operand width {wa}"),
+                ));
+            }
+        }
+        BinOp::Eq
+        | BinOp::Ne
+        | BinOp::Ceq
+        | BinOp::Cne
+        | BinOp::Weq
+        | BinOp::Wne
+        | BinOp::Lt
+        | BinOp::Le
+        | BinOp::Gt
+        | BinOp::Ge => {
+            let wb = operand_width(ex, module, site, &w, "b", b)?;
+            if wa != wb {
+                return Err(width_err(
+                    site,
+                    &format!("compared operand widths {wa} and {wb} differ"),
+                ));
+            }
+            if wr != 1 {
+                return Err(width_err(
+                    site,
+                    &format!("a compare has result width {wr}, not 1"),
+                ));
+            }
+        }
+        BinOp::Land | BinOp::Lor | BinOp::Limp | BinOp::Leqv => {
+            operand_width(ex, module, site, &w, "b", b)?;
+            if wr != 1 {
+                return Err(width_err(
+                    site,
+                    &format!("a logical operator has result width {wr}, not 1"),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The number of bits up to the highest set bit of lower-case hex digits, or `None` when the

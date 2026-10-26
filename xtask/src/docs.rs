@@ -1150,7 +1150,10 @@ mod tests {
             "nonblocking",
             "Fields of `Expr` with `k` = `binary`:",
             "Fields of `Stmt` with `k` = `case`:",
-            "| `lsb_or_left` |",
+            "| `msb` |",
+            "| `start` |",
+            "`RTL0111`",
+            "maxInstanceDepth",
             "## SlangLimits",
             "`RTL0106`",
         ] {

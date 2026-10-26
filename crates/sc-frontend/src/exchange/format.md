@@ -20,7 +20,14 @@ difference). The form is:
 - An enum with data is an object whose first member is the tag `k`; a plain enum is a
   snake case string.
 
-The file is at most 4294967295 bytes (`RTL0107`), the largest offset a span can hold.
+The file is at most 1073741824 bytes, 1 GiB (`RTL0107`). The value is proposed. Reading holds
+the input, the parsed tables and one re-serialisation for the canonical check, so peak memory
+is about three times the input. The corpus run measures the largest real exchange, and the
+limit should stay at least 16 times that.
+
+A reader looks at `format` and `version` first and ignores every other member, so a file of
+another version gives `RTL0102` whatever else it holds. A missing required member, an unknown
+member and a duplicate member are `RTL0101`. A missing optional member is `RTL0103`.
 
 # Tables
 
@@ -37,34 +44,65 @@ a table.
 
 # Rules checked after parsing
 
-The rules are checked in this order. The first failure is reported.
+The rules are checked in this order. The first failure is reported. Every pass is linear in
+the size of the exchange and none recurses on depth.
 
 | Order | Rule | Code |
 |---|---|---|
 | 1 | `format` and `version` are the ones above. | `RTL0102` |
 | 2 | Every index is inside its table, including the file of every span. | `RTL0104` |
 | 3 | Operands, children, callees and element types point backwards. | `RTL0105` |
-| 4 | Widths and constants follow the rules below. | `RTL0106` |
-| 5 | Every module is a top module or reachable from one. | `RTL0109` |
+| 4 | Every expression and statement has at most one parent. | `RTL0111` |
+| 5 | Every span starts at or before its end. | `RTL0119` |
+| 6 | A `bits` type has a width from 1 to 16777216. | `RTL0112` |
+| 7 | Expressions follow the rules below, in table order of the module; then the instances. | `RTL0106`, `RTL0113` to `RTL0118` |
+| 8 | Every module is a top module or reachable from one. | `RTL0109` |
 
-Width and constant rules:
+Rule 4 makes every module body a forest: a parent is any expression, statement, variable
+initialiser, assignment, event, instance connection, procedure body or subroutine body that
+holds the index. A worker writes a fresh node for each use. Without this rule a short table
+could stand for a tree of exponential size.
 
-- A `bits` type has a width from 1 to 16777216.
-- The operands and the result of `add`, `sub`, `mul`, `div`, `mod`, `and`, `or`, `xor` and
-  `xnor` have one width. The result of `pow` and of the shifts has the width of `a`; the right
-  operand of `pow` and of the shifts is self-determined and may have any width.
-- The operands of a compare have one width and the result has width 1.
-- The two arms of `cond` have the width of the result.
-- A constant has a packed type. `value`, `x` and `z` are lower-case hex without leading
-  zeros (`"0"` for zero) and need no more bits than the width. `x` and `z` do not overlap, and
-  the bits of `value` under them are 0.
+Rule 7 holds these rules per node. The constant mask rules are part of rule 7 and are reached
+only when no earlier rule has failed.
+
+| Node | Rule | Code |
+|---|---|---|
+| `const` | A packed type. `value`, `x` and `z` are lower-case hex without leading zeros (`"0"` for zero) and need no more bits than the width. `x` and `z` do not overlap, and the bits of `value` under them are 0. | `RTL0106` |
+| `unary` | `plus`, `neg` and `not`: operand and result have one width. Reductions and `lnot`: the result has width 1. Operands are packed. | `RTL0106` |
+| `binary` | `add`, `sub`, `mul`, `div`, `mod`, `and`, `or`, `xor`, `xnor`: both operands and the result have one width. `pow` and the shifts: the result has the width of `a`; the right operand is self-determined and may have any width. Compares: the operands have one width and the result has width 1. `land`, `lor`, `limp`, `leqv`: the result has width 1. | `RTL0106` |
+| `cond` | The two arms have the width of the result. | `RTL0106` |
+| `inside` | The result has width 1. | `RTL0106` |
+| `concat` | The items are packed and their widths add up to the width of the result. | `RTL0117` |
+| `repl` | `count` times the width of `a` is the width of the result. | `RTL0117` |
+| `range` | The base and result are packed, and `|msb - lsb| + 1` times `elem` is the width of the result. | `RTL0116` |
+| `part` | The base and result are packed, `width` is at least 1, and `width` times `elem` is the width of the result. | `RTL0116` |
+| `member` | The base and result are packed. `width` is at least 1, `lo + width` does not overflow and is at most the width of the base, and `width` is the width of the result. | `RTL0115` |
+| `field` | The base has an unpacked struct type and `index` is below its field count. | `RTL0114` |
+| `call` | The argument count is the subroutine's argument count, and each argument that is packed has the width of its formal. | `RTL0118` |
+| `inst` | The number of connections is the number of ports of the callee. | `RTL0113` |
 
 # Request
 
 The worker reads a request in the same canonical form: `{"format":"sc-slang-request",
 "version":1,"unit","sources":[{"path","text"}],"headers":[{"path","text"}],"include_dirs",
 "defines":[{"name","value"}],"top","params":[{"name","value"}],"limits"}`. `unit` is `single`
-or `per_file`. `value` of a define is `null` when it has none. The members of `limits` are
-the elaboration limits of slang: `max_hierarchy_depth`, `max_generate_steps`,
-`max_constexpr_depth`, `max_constexpr_steps` and `max_instance_array`. The worker is started
-with `--request bundle.json --out exchange.json`.
+or `per_file`. `value` of a define is `null` when it has none. The worker is started with
+`--request bundle.json --out exchange.json`.
+
+The members of `limits` are the elaboration limits of slang that change what elaborates or
+what the exchange holds. Their values are the defaults of `CompilationOptions` in slang 12.0
+(`include/slang/ast/Compilation.h`, lines 163 to 213 of sv-lang 12.0); the worker pin must give
+the same values.
+
+| Member | slang option | Value |
+|---|---|---|
+| `max_hierarchy_depth` | `maxInstanceDepth` | 128 |
+| `max_checker_instance_depth` | `maxCheckerInstanceDepth` | 64 |
+| `max_generate_steps` | `maxGenerateSteps` | 131072 |
+| `max_constexpr_depth` | `maxConstexprDepth` | 128 |
+| `max_constexpr_steps` | `maxConstexprSteps` | 1000000 |
+| `max_defparam_steps` | `maxDefParamSteps` | 128 |
+| `max_defparam_blocks` | `maxDefParamBlocks` | 4294967295 |
+| `max_instance_array` | `maxInstanceArray` | 65535 |
+| `error_limit` | `errorLimit` | 64 |

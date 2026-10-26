@@ -159,26 +159,7 @@ pub mod build {
         /// Panics when `e` is not an expression of this module.
         #[must_use]
         pub fn ty_of(&self, e: u32) -> u32 {
-            match &self.m.exprs[e as usize] {
-                Expr::Const { ty, .. }
-                | Expr::Ref { ty, .. }
-                | Expr::Unary { ty, .. }
-                | Expr::Binary { ty, .. }
-                | Expr::Cond { ty, .. }
-                | Expr::Inside { ty, .. }
-                | Expr::Concat { ty, .. }
-                | Expr::Repl { ty, .. }
-                | Expr::Conv { ty, .. }
-                | Expr::Index { ty, .. }
-                | Expr::Range { ty, .. }
-                | Expr::Member { ty, .. }
-                | Expr::Field { ty, .. }
-                | Expr::Call { ty, .. }
-                | Expr::Sys { ty, .. }
-                | Expr::Pattern { ty, .. }
-                | Expr::Assign { ty, .. }
-                | Expr::Unsupported { ty, .. } => *ty,
-            }
+            super::check::expr_ty(&self.m.exprs[e as usize])
         }
 
         /// Adds a variable of any kind.

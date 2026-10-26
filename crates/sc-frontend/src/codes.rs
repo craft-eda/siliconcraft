@@ -21,6 +21,24 @@ pub const WIDTH_RULE: Code = Code::new("RTL0106");
 pub const EXCHANGE_TOO_LARGE: Code = Code::new("RTL0107");
 /// A module of the exchange is not reachable from a top module.
 pub const MODULE_UNREACHABLE: Code = Code::new("RTL0109");
+/// An expression or statement has more than one parent.
+pub const SHARED_NODE: Code = Code::new("RTL0111");
+/// A type width is outside the allowed range.
+pub const TYPE_WIDTH: Code = Code::new("RTL0112");
+/// An instance has the wrong number of connections.
+pub const INST_CONNS: Code = Code::new("RTL0113");
+/// A struct field select does not fit its base.
+pub const FIELD_SELECT: Code = Code::new("RTL0114");
+/// A packed member select does not fit its base.
+pub const MEMBER_SELECT: Code = Code::new("RTL0115");
+/// A range or part select does not fit its type.
+pub const RANGE_SELECT: Code = Code::new("RTL0116");
+/// A concatenation or replication does not match its result width.
+pub const CONCAT_WIDTH: Code = Code::new("RTL0117");
+/// The arguments of a call do not match the subroutine.
+pub const CALL_ARGS: Code = Code::new("RTL0118");
+/// A span starts after its end.
+pub const SPAN_ORDER: Code = Code::new("RTL0119");
 /// The slang worker failed.
 pub const SLANG_FAILED: Code = Code::new("RTL0110");
 /// An error reported by slang.
@@ -37,10 +55,11 @@ pub const CODES: &[CodeInfo] = &[
         code: EXCHANGE_INVALID,
         summary: "exchange is not valid JSON of the schema",
         explanation: "The bytes of the slang exchange are not JSON, are cut short, or do not \
-                      match the exchange schema (a missing, unknown or mistyped field). The \
-                      message gives the line and column and the reason. The worker and this \
-                      program disagree on the format, or the file is damaged. Rebuild the \
-                      worker from the pinned source. Severity: error.",
+                      match the exchange schema: a missing required field, an unknown or \
+                      duplicate field, or a field of the wrong type. The message gives the \
+                      line and column and the reason. The worker and this program disagree \
+                      on the format, or the file is damaged. Rebuild the worker from the \
+                      pinned source. Severity: error.",
     },
     CodeInfo {
         code: EXCHANGE_VERSION,
@@ -55,8 +74,9 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The slang exchange is valid JSON of the schema, but its bytes differ \
                       from the canonical form (no whitespace, members in schema order, \
                       integers without sign or padding, the string escapes of the format \
-                      page). The message gives the offset of the first byte that differs. \
-                      Only canonical bytes are accepted, so equal designs give equal bytes. \
+                      page), or it omits an optional member instead of writing `null`. The \
+                      message gives the offset of the first byte that differs. Only \
+                      canonical bytes are accepted, so equal designs give equal bytes. \
                       Severity: error.",
     },
     CodeInfo {
@@ -80,19 +100,19 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WIDTH_RULE,
         summary: "exchange width or constant rule violated",
-        explanation: "A type width is outside 1 to the largest Word IR width, the operand and \
-                      result widths of an expression do not follow the rule of its operator, \
-                      or a constant is not lower-case hex without leading zeros, does not \
-                      fit its width, or has overlapping x and z masks or value bits under \
-                      them. The message names the module, the expression or type and the \
-                      widths. Severity: error.",
+        explanation: "The operand and result widths of an expression do not follow the rule \
+                      of its operator (the format page lists them), or a constant is not \
+                      lower-case hex without leading zeros, does not fit its width, or has \
+                      overlapping x and z masks or value bits under them. The message names \
+                      the module, the expression and the widths. Severity: error.",
     },
     CodeInfo {
         code: EXCHANGE_TOO_LARGE,
         summary: "exchange too large",
-        explanation: "The slang exchange is larger than the limit (the largest offset a \
-                      span can hold). The message gives the size and the limit. Severity: \
-                      error.",
+        explanation: "The slang exchange is larger than the limit of 1 GiB (a proposed \
+                      value). Reading holds the input, the parsed tables and one copy for \
+                      the canonical check, about three times the input. The message gives \
+                      the size and the limit. Severity: error.",
     },
     CodeInfo {
         code: MODULE_UNREACHABLE,
@@ -101,6 +121,73 @@ pub const CODES: &[CodeInfo] = &[
                       instantiated, directly or through other modules, by one. The worker \
                       sends only the elaborated hierarchy, so this is a worker bug. The \
                       message names the module. Severity: error.",
+    },
+    CodeInfo {
+        code: SHARED_NODE,
+        summary: "exchange node has more than one parent",
+        explanation: "An expression or statement of the slang exchange is used by two \
+                      parents (two operands, a statement and a procedure, and so on). Nodes \
+                      form trees, so a shared node cannot be valid; it would also let a \
+                      small file stand for an exponentially large tree. The message names \
+                      the second use. Severity: error.",
+    },
+    CodeInfo {
+        code: TYPE_WIDTH,
+        summary: "exchange type width out of range",
+        explanation: "A `bits` type of the slang exchange has width 0 or a width above the \
+                      largest Word IR width. The message names the type and the width. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: INST_CONNS,
+        summary: "exchange instance has the wrong number of connections",
+        explanation: "An instance in the slang exchange has a different number of \
+                      connections than its callee has ports. The message gives both counts. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: FIELD_SELECT,
+        summary: "exchange field select does not fit its base",
+        explanation: "A `field` expression of the slang exchange has a base that is not an \
+                      unpacked struct, or a field position past the last field. The message \
+                      names the expression. Severity: error.",
+    },
+    CodeInfo {
+        code: MEMBER_SELECT,
+        summary: "exchange member select does not fit its base",
+        explanation: "A `member` expression of the slang exchange has a width of 0, bits \
+                      past the width of its base, a bit offset plus width that overflows, or \
+                      a width that differs from its result type. The message gives the \
+                      numbers. Severity: error.",
+    },
+    CodeInfo {
+        code: RANGE_SELECT,
+        summary: "exchange range or part select does not fit its type",
+        explanation: "A `range` or `part` expression of the slang exchange has a base or \
+                      result that is not packed, a part width of 0, or a selected width \
+                      times element width that differs from its result type. The message \
+                      gives the bounds. Severity: error.",
+    },
+    CodeInfo {
+        code: CONCAT_WIDTH,
+        summary: "exchange concatenation or replication has the wrong width",
+        explanation: "The items of a `concat`, or the count and operand of a `repl`, in the \
+                      slang exchange are not packed or do not add up to the width of the \
+                      result type. The message names the expression. Severity: error.",
+    },
+    CodeInfo {
+        code: CALL_ARGS,
+        summary: "exchange call does not match its subroutine",
+        explanation: "A `call` expression of the slang exchange has a different number of \
+                      arguments than the subroutine has, or an argument whose packed width \
+                      differs from the formal. The message names the subroutine and the \
+                      argument. Severity: error.",
+    },
+    CodeInfo {
+        code: SPAN_ORDER,
+        summary: "exchange span starts after its end",
+        explanation: "A span in the slang exchange has a start offset above its end \
+                      offset. The message gives both offsets. Severity: error.",
     },
     CodeInfo {
         code: SLANG_FAILED,
@@ -166,6 +253,15 @@ mod tests {
             (WIDTH_RULE, "error"),
             (EXCHANGE_TOO_LARGE, "error"),
             (MODULE_UNREACHABLE, "error"),
+            (SHARED_NODE, "error"),
+            (TYPE_WIDTH, "error"),
+            (INST_CONNS, "error"),
+            (FIELD_SELECT, "error"),
+            (MEMBER_SELECT, "error"),
+            (RANGE_SELECT, "error"),
+            (CONCAT_WIDTH, "error"),
+            (CALL_ARGS, "error"),
+            (SPAN_ORDER, "error"),
             (SLANG_FAILED, "error"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),

@@ -1,7 +1,7 @@
 #![allow(clippy::many_single_char_names, clippy::too_many_lines)]
 
 use proptest::prelude::*;
-use sc_api::diag::{Diagnostic, Location, Severity};
+use sc_api::diag::{Code, Diagnostic, Location, Severity};
 use sc_worker::{Budgets, Exchange as _, Outcome, Response};
 
 use super::build::{ExBuilder, span};
@@ -25,7 +25,13 @@ fn mutated(f: impl FnOnce(&mut Exchange)) -> Vec<u8> {
     write(&ex)
 }
 
-/// A valid exchange: one module with two i8 inputs, an add and a shift.
+/// Type indices of `base()`.
+const I8: u32 = 0;
+const I4: u32 = 1;
+
+/// A valid exchange of one module, `top`: inputs `a` (i8, var 0) and `c` (i4, var 1), output
+/// `y` (i8, var 2). Expressions: 0 and 1 read `a`, 2 adds them, 3 reads `c`, 4 shifts 2 by 3,
+/// 5 reads `y`; the assignment is `y = 4`. Every expression has one parent.
 fn base() -> Exchange {
     let mut b = ExBuilder::new();
     let i8t = b.bits(8, true, false);
@@ -35,11 +41,12 @@ fn base() -> Exchange {
     let c = m.input("c", i4t);
     let y = m.output("y", i8t);
     let ra = m.refv(a);
+    let rb = m.refv(a);
+    let sum = m.binary(BinOp::Add, ra, rb);
     let rc = m.refv(c);
-    let ry = m.refv(y);
-    let sum = m.binary(BinOp::Add, ra, ra);
     // The shift amount is self-determined: it may be narrower or wider than `a`.
     let sh = m.binary(BinOp::Shl, sum, rc);
+    let ry = m.refv(y);
     m.assign(ry, sh);
     m.done();
     b.finish(&[0])
@@ -59,7 +66,7 @@ fn step() -> impl Strategy<Value = Step> {
     prop_oneof![
         (0u8..4, any::<u8>()).prop_map(|(w, v)| Step::Const(w, v)),
         (0u8..10, any::<usize>()).prop_map(|(o, a)| Step::Unary(o, a)),
-        (0u8..27, any::<usize>(), any::<usize>()).prop_map(|(o, a, b)| Step::Binary(o, a, b)),
+        (0u8..28, any::<usize>(), any::<usize>()).prop_map(|(o, a, b)| Step::Binary(o, a, b)),
         (any::<usize>(), any::<usize>(), any::<usize>()).prop_map(|(c, a, b)| Step::Cond(c, a, b)),
     ]
 }
@@ -77,7 +84,7 @@ const UNARY: [UnaryOp; 10] = [
     UnaryOp::Lnot,
 ];
 
-const BINARY: [BinOp; 27] = [
+const BINARY: [BinOp; 28] = [
     BinOp::Add,
     BinOp::Sub,
     BinOp::Mul,
@@ -105,7 +112,41 @@ const BINARY: [BinOp; 27] = [
     BinOp::Shl,
     BinOp::Shr,
     BinOp::Ashl,
+    BinOp::Ashr,
 ];
+
+/// Values of a module under construction, as (expression, width). Each value is used by at
+/// most one parent, so a taken value leaves the pool.
+struct Pool {
+    vals: Vec<(u32, u32)>,
+}
+
+impl Pool {
+    /// Takes a value by position, or a fresh read of `a` when the pool is empty.
+    fn take(&mut self, m: &mut super::build::ModBuilder<'_>, a: u32, i: usize) -> (u32, u32) {
+        if self.vals.is_empty() {
+            return (m.refv(a), 8);
+        }
+        let n = self.vals.len();
+        self.vals.swap_remove(i % n)
+    }
+
+    /// Takes a value of width `w`, or makes a constant of type `ty`.
+    fn take_width(
+        &mut self,
+        m: &mut super::build::ModBuilder<'_>,
+        (w, ty): (u32, u32),
+        i: usize,
+    ) -> u32 {
+        let same: Vec<usize> = (0..self.vals.len())
+            .filter(|k| self.vals[*k].1 == w)
+            .collect();
+        if same.is_empty() {
+            return m.konst(ty, "1");
+        }
+        self.vals.swap_remove(same[i % same.len()]).0
+    }
+}
 
 fn build_module(b: &mut ExBuilder, name: &str, steps: &[Step]) -> u32 {
     let widths = [1u32, 4, 8, 16];
@@ -113,41 +154,36 @@ fn build_module(b: &mut ExBuilder, name: &str, steps: &[Step]) -> u32 {
     let mut m = b.module(name);
     let a = m.input("a", ty[2]);
     let y = m.output("y", ty[2]);
-    // (expr, width) of every value so far
-    let mut vals: Vec<(u32, u32)> = vec![(m.refv(a), 8)];
+    let mut pool = Pool { vals: Vec::new() };
     for s in steps {
-        let pick = |vals: &[(u32, u32)], i: usize| vals[i % vals.len()];
         match *s {
             Step::Const(w, v) => {
                 let w = usize::from(w);
-                let e = m.konst(
-                    ty[w],
-                    &format!("{:x}", u32::from(v) & ((1 << widths[w].min(8)) - 1)),
-                );
-                vals.push((e, widths[w]));
+                let mask = (1u32 << widths[w].min(8)) - 1;
+                let e = m.konst(ty[w], &format!("{:x}", u32::from(v) & mask));
+                pool.vals.push((e, widths[w]));
             }
             Step::Unary(o, i) => {
-                let (e, w) = pick(&vals, i);
+                let (e, w) = pool.take(&mut m, a, i);
                 let op = UNARY[usize::from(o)];
                 let r = m.unary(op, e);
-                let rw = if matches!(op, UnaryOp::Plus | UnaryOp::Neg | UnaryOp::Not) {
-                    w
-                } else {
-                    1
-                };
-                vals.push((r, rw));
+                let keeps = matches!(op, UnaryOp::Plus | UnaryOp::Neg | UnaryOp::Not);
+                pool.vals.push((r, if keeps { w } else { 1 }));
             }
             Step::Binary(o, i, j) => {
-                let (a, wa) = pick(&vals, i);
+                let (lhs, wa) = pool.take(&mut m, a, i);
                 let op = BINARY[usize::from(o)];
-                // Operands of equal width, except the exempt right operand of pow and shifts.
-                let same: Vec<(u32, u32)> = vals.iter().copied().filter(|v| v.1 == wa).collect();
-                let (b2, _) = if matches!(op, BinOp::Pow | BinOp::Shl | BinOp::Shr | BinOp::Ashl) {
-                    pick(&vals, j)
+                let wt = widths.iter().position(|x| *x == wa).unwrap_or(0);
+                let exempt = matches!(
+                    op,
+                    BinOp::Pow | BinOp::Shl | BinOp::Shr | BinOp::Ashl | BinOp::Ashr
+                );
+                let rhs = if exempt {
+                    pool.take(&mut m, a, j).0
                 } else {
-                    pick(&same, j)
+                    pool.take_width(&mut m, (wa, ty[wt]), j)
                 };
-                let r = m.binary(op, a, b2);
+                let r = m.binary(op, lhs, rhs);
                 let one = matches!(
                     op,
                     BinOp::Eq
@@ -165,25 +201,31 @@ fn build_module(b: &mut ExBuilder, name: &str, steps: &[Step]) -> u32 {
                         | BinOp::Limp
                         | BinOp::Leqv
                 );
-                vals.push((r, if one { 1 } else { wa }));
+                pool.vals.push((r, if one { 1 } else { wa }));
             }
             Step::Cond(c, i, j) => {
-                let (c, _) = pick(&vals, c);
-                let (a, wa) = pick(&vals, i);
-                let same: Vec<(u32, u32)> = vals.iter().copied().filter(|v| v.1 == wa).collect();
-                let (b2, _) = pick(&same, j);
-                vals.push((m.cond(c, a, b2), wa));
+                let (cnd, _) = pool.take(&mut m, a, c);
+                let (lhs, wa) = pool.take(&mut m, a, i);
+                let wt = widths.iter().position(|x| *x == wa).unwrap_or(0);
+                let rhs = pool.take_width(&mut m, (wa, ty[wt]), j);
+                pool.vals.push((m.cond(cnd, lhs, rhs), wa));
             }
         }
     }
     let ry = m.refv(y);
-    let last = vals
-        .iter()
-        .rev()
-        .find(|v| v.1 == 8)
-        .map_or(vals[0].0, |v| v.0);
+    let (last, _) = pool.take_width_or(&mut m, a);
     m.assign(ry, last);
     m.done()
+}
+
+impl Pool {
+    /// A value of width 8 from the pool, or a fresh read of `a`.
+    fn take_width_or(&mut self, m: &mut super::build::ModBuilder<'_>, a: u32) -> (u32, u32) {
+        match self.vals.iter().position(|v| v.1 == 8) {
+            Some(k) => self.vals.swap_remove(k),
+            None => (m.refv(a), 8),
+        }
+    }
 }
 
 proptest! {
@@ -204,208 +246,276 @@ proptest! {
     }
 }
 
+/// Tables of one module that is built as trees: every `e` and `s` call adds a node.
+#[derive(Default)]
+struct Tables {
+    exprs: Vec<Expr>,
+    stmts: Vec<Stmt>,
+}
+
+const T8: u32 = 0;
+const T1: u32 = 1;
+const T16: u32 = 4;
+const T4: u32 = 5;
+
+impl Tables {
+    fn e(&mut self, e: Expr) -> u32 {
+        self.exprs.push(e);
+        u32::try_from(self.exprs.len() - 1).unwrap_or(0)
+    }
+    fn s(&mut self, s: Stmt) -> u32 {
+        self.stmts.push(s);
+        u32::try_from(self.stmts.len() - 1).unwrap_or(0)
+    }
+    /// A fresh read of variable `var`.
+    fn r(&mut self, var: u32, ty: u32) -> u32 {
+        self.e(Expr::Ref {
+            var,
+            ty,
+            span: span(),
+        })
+    }
+    /// A fresh read of variable 0, a width 8 value.
+    fn r0(&mut self) -> u32 {
+        self.r(0, T8)
+    }
+    fn leaf(&mut self) -> u32 {
+        self.s(Stmt::Empty { span: span() })
+    }
+    fn assign(&mut self) -> u32 {
+        let (lhs, rhs) = (self.r0(), self.r0());
+        self.e(Expr::Assign {
+            lhs,
+            rhs,
+            nonblocking: true,
+            op: Some(BinOp::Add),
+            ty: T8,
+            span: span(),
+        })
+    }
+}
+
 /// One module that holds every kind of expression and statement.
 fn every_kind() -> Exchange {
     let sp = span();
-    let ty0 = 0;
-    let e = |k: Expr| k;
-    let exprs = vec![
-        e(Expr::Const {
-            value: "ff".into(),
-            x: "0".into(),
-            z: "0".into(),
-            ty: ty0,
-            span: sp,
-        }),
-        e(Expr::Ref {
-            var: 0,
-            ty: ty0,
-            span: sp,
-        }),
-        e(Expr::Unary {
-            op: UnaryOp::AndR,
-            a: 1,
-            ty: 1,
-            span: sp,
-        }),
-        e(Expr::Binary {
-            op: BinOp::Add,
-            a: 0,
-            b: 1,
-            ty: ty0,
-            span: sp,
-        }),
-        e(Expr::Cond {
-            c: 2,
-            a: 0,
-            b: 1,
-            ty: ty0,
-            span: sp,
-        }),
-        e(Expr::Inside {
-            a: 1,
-            items: vec![InsideItem { lo: 0, hi: 0 }],
-            ty: 1,
-            span: sp,
-        }),
-        e(Expr::Concat {
-            items: vec![0, 1],
-            ty: ty0,
-            span: sp,
-        }),
-        e(Expr::Repl {
-            count: 2,
-            a: 1,
-            ty: ty0,
-            span: sp,
-        }),
-        e(Expr::Conv {
-            a: 1,
-            ty: ty0,
-            span: sp,
-        }),
-        e(Expr::Index {
-            base: 1,
-            index: 0,
-            left: 7,
-            right: 0,
-            elem: 1,
-            ty: 1,
-            span: sp,
-        }),
-        e(Expr::Range {
-            base: 1,
-            mode: RangeMode::Fixed,
-            lsb_or_left: 7,
-            right_or_width: 0,
-            left: 7,
-            right: 0,
-            elem: 1,
-            ty: ty0,
-            span: sp,
-        }),
-        e(Expr::Range {
-            base: 1,
-            mode: RangeMode::Up,
-            lsb_or_left: 0,
-            right_or_width: 4,
-            left: 7,
-            right: 0,
-            elem: 1,
-            ty: ty0,
-            span: sp,
-        }),
-        e(Expr::Member {
-            base: 1,
-            lo: 0,
+    let mut t = Tables::default();
+    let c0 = t.e(Expr::Const {
+        value: "ff".into(),
+        x: "0".into(),
+        z: "0".into(),
+        ty: T8,
+        span: sp,
+    });
+    let _ = c0;
+    let a = t.r0();
+    t.e(Expr::Unary {
+        op: UnaryOp::AndR,
+        a,
+        ty: T1,
+        span: sp,
+    });
+    let (a, b) = (t.r0(), t.r0());
+    t.e(Expr::Binary {
+        op: BinOp::Add,
+        a,
+        b,
+        ty: T8,
+        span: sp,
+    });
+    let (c, a, b) = (t.r0(), t.r0(), t.r0());
+    t.e(Expr::Cond {
+        c,
+        a,
+        b,
+        ty: T8,
+        span: sp,
+    });
+    let (a, lo, hi) = (t.r0(), t.r0(), t.r0());
+    t.e(Expr::Inside {
+        a,
+        items: vec![InsideItem { lo, hi }],
+        ty: T1,
+        span: sp,
+    });
+    let items = vec![t.r0(), t.r0()];
+    t.e(Expr::Concat {
+        items,
+        ty: T16,
+        span: sp,
+    });
+    let a = t.r0();
+    t.e(Expr::Repl {
+        count: 2,
+        a,
+        ty: T16,
+        span: sp,
+    });
+    let a = t.r0();
+    t.e(Expr::Conv {
+        a,
+        ty: T1,
+        span: sp,
+    });
+    let (base, index) = (t.r0(), t.r0());
+    t.e(Expr::Index {
+        base,
+        index,
+        left: 7,
+        right: 0,
+        elem: 1,
+        ty: T1,
+        span: sp,
+    });
+    let base = t.r0();
+    t.e(Expr::Range {
+        base,
+        msb: 7,
+        lsb: -1,
+        left: 7,
+        right: 0,
+        elem: 1,
+        ty: 6,
+        span: sp,
+    });
+    for dir in [PartDir::Up, PartDir::Down] {
+        let (base, start) = (t.r0(), t.r0());
+        t.e(Expr::Part {
+            base,
+            start,
             width: 4,
-            ty: ty0,
+            dir,
+            left: 7,
+            right: 0,
+            elem: 1,
+            ty: T4,
             span: sp,
-        }),
-        e(Expr::Field {
-            base: 1,
-            index: 0,
-            ty: ty0,
-            span: sp,
-        }),
-        e(Expr::Call {
-            sub: 0,
-            args: vec![1],
-            ty: ty0,
-            span: sp,
-        }),
-        e(Expr::Sys {
-            name: "$countones".into(),
-            args: vec![1],
-            ty: ty0,
-            span: sp,
-        }),
-        e(Expr::Pattern {
-            items: vec![0],
-            ty: ty0,
-            span: sp,
-        }),
-        e(Expr::Assign {
-            lhs: 1,
-            rhs: 0,
-            nonblocking: true,
-            op: Some(BinOp::Add),
-            ty: ty0,
-            span: sp,
-        }),
-        e(Expr::Unsupported {
-            use_: 0,
-            ty: ty0,
-            span: sp,
-        }),
-    ];
-    let stmts = vec![
-        Stmt::Empty { span: sp },
-        Stmt::Break { span: sp },
-        Stmt::Continue { span: sp },
-        Stmt::Expr { e: 17, span: sp },
-        Stmt::Local {
-            var: 0,
-            init: Some(0),
-            span: sp,
-        },
-        Stmt::Block {
-            items: vec![0, 1],
-            span: sp,
-        },
-        Stmt::If {
-            cond: 2,
-            then_: 0,
-            else_: Some(1),
-            check: Check::Unique,
-            span: sp,
-        },
-        Stmt::Case {
-            kind: CaseKind::Casez,
-            check: Check::Priority,
-            sel: 1,
-            items: vec![CaseItem {
-                matches: vec![0],
-                body: 2,
-            }],
-            default: Some(3),
-            span: sp,
-        },
-        Stmt::For {
-            init: vec![0],
-            cond: Some(2),
-            step: vec![17],
-            body: 1,
-            span: sp,
-        },
-        Stmt::Repeat {
-            count: 0,
-            body: 0,
-            span: sp,
-        },
-        Stmt::While {
-            cond: 2,
-            body: 0,
-            span: sp,
-        },
-        Stmt::DoWhile {
-            body: 0,
-            cond: 2,
-            span: sp,
-        },
-        Stmt::Foreach {
-            array: 1,
-            vars: vec![Some(0), None],
-            body: 0,
-            span: sp,
-        },
-        Stmt::Return {
-            e: Some(0),
-            span: sp,
-        },
-        Stmt::Return { e: None, span: sp },
-        Stmt::Unsupported { use_: 0, span: sp },
-    ];
+        });
+    }
+    let base = t.r0();
+    t.e(Expr::Member {
+        base,
+        lo: 4,
+        width: 4,
+        ty: T4,
+        span: sp,
+    });
+    let base = t.r(1, 3);
+    t.e(Expr::Field {
+        base,
+        index: 0,
+        ty: T8,
+        span: sp,
+    });
+    let args = vec![t.r0()];
+    t.e(Expr::Call {
+        sub: 0,
+        args,
+        ty: T8,
+        span: sp,
+    });
+    let args = vec![t.r0()];
+    t.e(Expr::Sys {
+        name: "$countones".into(),
+        args,
+        ty: T8,
+        span: sp,
+    });
+    let items = vec![t.r0()];
+    t.e(Expr::Pattern {
+        items,
+        ty: T8,
+        span: sp,
+    });
+    t.assign();
+    t.e(Expr::Unsupported {
+        use_: 0,
+        ty: T8,
+        span: sp,
+    });
+
+    t.leaf();
+    t.s(Stmt::Break { span: sp });
+    t.s(Stmt::Continue { span: sp });
+    let e = t.assign();
+    t.s(Stmt::Expr { e, span: sp });
+    let init = Some(t.r0());
+    t.s(Stmt::Local {
+        var: 0,
+        init,
+        span: sp,
+    });
+    let items = vec![t.leaf(), t.leaf()];
+    t.s(Stmt::Block { items, span: sp });
+    let (cond, then_, else_) = (t.r0(), t.leaf(), Some(t.leaf()));
+    t.s(Stmt::If {
+        cond,
+        then_,
+        else_,
+        check: Check::Unique,
+        span: sp,
+    });
+    let (sel, m, body, default) = (t.r0(), t.r0(), t.leaf(), Some(t.leaf()));
+    let items = vec![CaseItem {
+        matches: vec![m],
+        body,
+    }];
+    t.s(Stmt::Case {
+        kind: CaseKind::Casez,
+        check: Check::Priority,
+        sel,
+        items,
+        default,
+        span: sp,
+    });
+    let init = vec![t.leaf()];
+    let (cond, step, body) = (Some(t.r0()), vec![t.assign()], t.leaf());
+    t.s(Stmt::For {
+        init,
+        cond,
+        step,
+        body,
+        span: sp,
+    });
+    let (count, body) = (t.r0(), t.leaf());
+    t.s(Stmt::Repeat {
+        count,
+        body,
+        span: sp,
+    });
+    let (cond, body) = (t.r0(), t.leaf());
+    t.s(Stmt::While {
+        cond,
+        body,
+        span: sp,
+    });
+    let (body, cond) = (t.leaf(), t.r0());
+    t.s(Stmt::DoWhile {
+        body,
+        cond,
+        span: sp,
+    });
+    let (array, body) = (t.r(2, 2), t.leaf());
+    t.s(Stmt::Foreach {
+        array,
+        vars: vec![Some(0), None],
+        body,
+        span: sp,
+    });
+    let e = Some(t.r0());
+    let ret = t.s(Stmt::Return { e, span: sp });
+    t.s(Stmt::Return { e: None, span: sp });
+    t.s(Stmt::Unsupported { use_: 0, span: sp });
+    let items = vec![t.leaf()];
+    let body = t.s(Stmt::Block { items, span: sp });
+    let (ev1, ev2) = (t.r0(), t.r0());
+    let (lhs, rhs) = (t.r0(), t.r0());
+    let var_init = t.r0();
+
+    let ty8 = |four_state| Type::Bits {
+        width: 8,
+        signed: false,
+        four_state,
+    };
     let module = Module {
         def: "all".into(),
         params: vec![ParamValue {
@@ -418,35 +528,47 @@ fn every_kind() -> Exchange {
             dir: PortDir::InOut,
             var: 0,
         }],
-        vars: vec![Var {
-            name: "a".into(),
-            kind: VarKind::Local,
-            ty: ty0,
-            init: Some(0),
-            span: sp,
-        }],
-        exprs,
-        stmts,
-        assigns: vec![Assign {
-            lhs: 1,
-            rhs: 0,
-            span: sp,
-        }],
+        vars: vec![
+            Var {
+                name: "a".into(),
+                kind: VarKind::Local,
+                ty: T8,
+                init: Some(var_init),
+                span: sp,
+            },
+            Var {
+                name: "s".into(),
+                kind: VarKind::Variable,
+                ty: 3,
+                init: None,
+                span: sp,
+            },
+            Var {
+                name: "m".into(),
+                kind: VarKind::Tri,
+                ty: 2,
+                init: None,
+                span: sp,
+            },
+        ],
+        exprs: t.exprs,
+        stmts: t.stmts,
+        assigns: vec![Assign { lhs, rhs, span: sp }],
         procs: vec![Proc {
             kind: ProcKind::AlwaysFf,
             timing: Timing::Events {
                 events: vec![
                     Event {
                         edge: Edge::Neg,
-                        expr: 1,
+                        expr: ev1,
                     },
                     Event {
                         edge: Edge::Any,
-                        expr: 1,
+                        expr: ev2,
                     },
                 ],
             },
-            body: 5,
+            body,
             span: sp,
         }],
         insts: vec![],
@@ -457,7 +579,7 @@ fn every_kind() -> Exchange {
                 dir: PortDir::Out,
                 var: 0,
             }],
-            body: 13,
+            body: ret,
             span: sp,
         }],
     };
@@ -480,11 +602,7 @@ fn every_kind() -> Exchange {
             span: sp,
         }],
         types: vec![
-            Type::Bits {
-                width: 8,
-                signed: false,
-                four_state: true,
-            },
+            ty8(true),
             Type::Bits {
                 width: 1,
                 signed: false,
@@ -498,8 +616,23 @@ fn every_kind() -> Exchange {
             Type::Struct {
                 fields: vec![Field {
                     name: "f".into(),
-                    ty: 1,
+                    ty: 0,
                 }],
+            },
+            Type::Bits {
+                width: 16,
+                signed: false,
+                four_state: false,
+            },
+            Type::Bits {
+                width: 4,
+                signed: false,
+                four_state: false,
+            },
+            Type::Bits {
+                width: 9,
+                signed: true,
+                four_state: false,
             },
         ],
         modules: vec![module],
@@ -511,7 +644,9 @@ fn every_kind() -> Exchange {
 fn every_kind_round_trips_with_its_tag() {
     let ex = every_kind();
     let bytes = write(&ex);
-    assert_eq!(read(&bytes), Ok(ex));
+    let back = read(&bytes);
+    assert_eq!(back.as_ref().err().map(|d| d.message.clone()), None);
+    assert_eq!(back, Ok(ex));
     let s = String::from_utf8(bytes).unwrap_or_default();
     for tag in [
         "const",
@@ -525,6 +660,7 @@ fn every_kind_round_trips_with_its_tag() {
         "conv",
         "index",
         "range",
+        "part",
         "member",
         "field",
         "call",
@@ -554,6 +690,8 @@ fn every_kind_round_trips_with_its_tag() {
         assert!(s.contains(&format!("\"k\":\"{tag}\"")), "{tag}");
     }
     assert!(s.contains("\"nonblocking\":true,\"op\":\"add\""));
+    assert!(s.contains("\"msb\":7,\"lsb\":-1"));
+    assert!(s.contains("\"dir\":\"up\"") && s.contains("\"dir\":\"down\""));
     assert!(s.contains("\"left\":-1"));
 }
 
@@ -590,7 +728,8 @@ fn canonical_bytes_pinned() {
 
 // ---- hostile input -------------------------------------------------------------------
 
-fn rule(bytes: &[u8], code: &sc_api::diag::Code, detail: &str) {
+/// Reads `bytes`, which must fail with `code` and a message that contains `detail`.
+fn rule(bytes: &[u8], code: &Code, detail: &str) {
     let d = err(bytes);
     assert_eq!(d.code, *code, "{}", d.message);
     assert_eq!(d.severity, Severity::Error);
@@ -599,6 +738,24 @@ fn rule(bytes: &[u8], code: &sc_api::diag::Code, detail: &str) {
         "`{detail}` not in `{}`",
         d.message
     );
+}
+
+/// Appends an expression to module 0 and returns its index.
+fn push(e: &mut Exchange, x: Expr) -> u32 {
+    let m = &mut e.modules[0];
+    m.exprs.push(x);
+    u32::try_from(m.exprs.len() - 1).unwrap_or(0)
+}
+
+fn rd(e: &mut Exchange, var: u32, ty: u32) -> u32 {
+    push(
+        e,
+        Expr::Ref {
+            var,
+            ty,
+            span: span(),
+        },
+    )
 }
 
 #[test]
@@ -622,11 +779,45 @@ fn hostile_exchanges() {
         &codes::EXCHANGE_INVALID,
         "unknown field `extra`",
     );
-    // Another version.
+    // A duplicate key.
+    let dup = s.replacen(
+        "\"slang\":\"slang-test\",",
+        "\"slang\":\"a\",\"slang\":\"b\",",
+        1,
+    );
+    rule(
+        dup.as_bytes(),
+        &codes::EXCHANGE_INVALID,
+        "duplicate field `slang`",
+    );
+    // A missing required member.
+    let miss = s.replacen("\"slang\":\"slang-test\",", "", 1);
+    rule(
+        miss.as_bytes(),
+        &codes::EXCHANGE_INVALID,
+        "missing field `slang`",
+    );
+    // No header at all.
+    rule(b"{}", &codes::EXCHANGE_INVALID, "missing field `format`");
+
+    // Another version: the header decides, whatever the rest looks like.
     let v2 = s.replacen("\"version\":1", "\"version\":2", 1);
     rule(v2.as_bytes(), &codes::EXCHANGE_VERSION, "version 2");
+    let v2x = v2.replacen("\"top\":", "\"extra\":0,\"top\":", 1);
+    rule(v2x.as_bytes(), &codes::EXCHANGE_VERSION, "version 2");
+    rule(
+        br#"{"format":"sc-slang-exchange","version":2,"files":"no","new":[1,{"a":null}]}"#,
+        &codes::EXCHANGE_VERSION,
+        "version 2",
+    );
+    rule(
+        br#"{"format":"sc-slang-exchange","version":"one"}"#,
+        &codes::EXCHANGE_VERSION,
+        "version \"one\"",
+    );
     let fmt = s.replacen("sc-slang-exchange", "other", 1);
-    rule(fmt.as_bytes(), &codes::EXCHANGE_VERSION, "`other`");
+    rule(fmt.as_bytes(), &codes::EXCHANGE_VERSION, "\"other\"");
+
     // An extra space after a colon.
     let sp = s.replacen("\"version\":1", "\"version\": 1", 1);
     let at = s.find("\"version\":").unwrap_or(0) + "\"version\":".len();
@@ -634,9 +825,19 @@ fn hostile_exchanges() {
     assert_eq!(d.code, codes::EXCHANGE_NOT_CANONICAL);
     assert_eq!(d.payload["offset"], at);
     assert!(d.message.contains(&format!("offset {at}")), "{}", d.message);
-    // A missing optional member is not canonical either.
-    let miss = s.replacen("\"init\":null,", "", 1);
-    assert_eq!(err(miss.as_bytes()).code, codes::EXCHANGE_NOT_CANONICAL);
+    // A non-canonical escape of a plain letter.
+    let esc = s.replacen("slang-test", "sl\\u0061ng-test", 1);
+    let at = s.find("slang-test").unwrap_or(0) + 2;
+    let d = err(esc.as_bytes());
+    assert_eq!(d.code, codes::EXCHANGE_NOT_CANONICAL);
+    assert_eq!(d.payload["offset"], at);
+    assert!(d.message.contains(&format!("offset {at}")), "{}", d.message);
+    // An escaped slash and an upper-case hex escape are not canonical either.
+    let slash = s.replacen("slang-test", "a\\/b", 1);
+    assert_eq!(err(slash.as_bytes()).code, codes::EXCHANGE_NOT_CANONICAL);
+    // A missing optional member is not canonical.
+    let omit = s.replacen("\"init\":null,", "", 1);
+    rule(omit.as_bytes(), &codes::EXCHANGE_NOT_CANONICAL, "offset");
     // Trailing bytes.
     let d = err(&[good.clone(), b"\n".to_vec()].concat());
     assert_eq!(d.code, codes::EXCHANGE_NOT_CANONICAL);
@@ -664,93 +865,56 @@ fn hostile_exchanges() {
         &codes::INDEX_RANGE,
         "var 7",
     );
-    // An operand equal to its own index.
+    // An operand equal to its own index, and a forward operand.
     let own = mutated(|e| {
-        if let Expr::Binary { a, .. } = &mut e.modules[0].exprs[3] {
+        if let Expr::Binary { a, .. } = &mut e.modules[0].exprs[2] {
+            *a = 2;
+        }
+    });
+    rule(&own, &codes::INDEX_FORWARD, "expr 2, which is not below 2");
+    let fwd = mutated(|e| {
+        if let Expr::Binary { a, .. } = &mut e.modules[0].exprs[2] {
             *a = 3;
         }
     });
-    rule(&own, &codes::INDEX_FORWARD, "expr 3, which is not below 3");
-    // Add of i8 and i4.
-    let narrow = mutated(|e| {
-        if let Expr::Binary { b, .. } = &mut e.modules[0].exprs[3] {
-            *b = 1;
-        }
-    });
-    rule(&narrow, &codes::WIDTH_RULE, "operand widths 8 and 4");
-    // A constant that does not fit.
-    let wide = mutated(|e| {
-        e.modules[0].exprs.push(Expr::Const {
-            value: "100".into(),
-            x: "0".into(),
-            z: "0".into(),
-            ty: 0,
+    rule(&fwd, &codes::INDEX_FORWARD, "expr 3, which is not below 2");
+    // A forward statement child.
+    let stmt = mutated(|e| {
+        e.modules[0].stmts.push(Stmt::Block {
+            items: vec![1],
             span: span(),
         });
+        e.modules[0].stmts.push(Stmt::Empty { span: span() });
     });
+    rule(&stmt, &codes::INDEX_FORWARD, "stmt 1, which is not below 0");
+    // The start of a part-select: its own index, and out of range.
+    let part = |start: u32| {
+        mutated(|e| {
+            let base = rd(e, 0, I8);
+            let own = u32::try_from(e.modules[0].exprs.len()).unwrap_or(0);
+            let start = if start == 0 { own } else { start };
+            push(
+                e,
+                Expr::Part {
+                    base,
+                    start,
+                    width: 4,
+                    dir: PartDir::Up,
+                    left: 7,
+                    right: 0,
+                    elem: 1,
+                    ty: I4,
+                    span: span(),
+                },
+            );
+        })
+    };
     rule(
-        &wide,
-        &codes::WIDTH_RULE,
-        "needs 9 bits but the type has width 8",
+        &part(0),
+        &codes::INDEX_FORWARD,
+        "expr 7, which is not below 7",
     );
-    let lead = mutated(|e| {
-        e.modules[0].exprs.push(Expr::Const {
-            value: "01".into(),
-            x: "0".into(),
-            z: "0".into(),
-            ty: 0,
-            span: span(),
-        });
-    });
-    rule(
-        &lead,
-        &codes::WIDTH_RULE,
-        "not lower-case hex without leading zeros",
-    );
-    // Overlapping masks, and value bits under a mask.
-    let both = mutated(|e| {
-        e.modules[0].exprs.push(Expr::Const {
-            value: "0".into(),
-            x: "3".into(),
-            z: "2".into(),
-            ty: 0,
-            span: span(),
-        });
-    });
-    rule(&both, &codes::WIDTH_RULE, "masks `x` and `z` overlap");
-    let under = mutated(|e| {
-        e.modules[0].exprs.push(Expr::Const {
-            value: "1".into(),
-            x: "1".into(),
-            z: "0".into(),
-            ty: 0,
-            span: span(),
-        });
-    });
-    rule(&under, &codes::WIDTH_RULE, "value bits set under");
-    // A bad type width.
-    rule(
-        &mutated(|e| {
-            e.types.push(Type::Bits {
-                width: 0,
-                signed: false,
-                four_state: false,
-            });
-        }),
-        &codes::WIDTH_RULE,
-        "width 0",
-    );
-    rule(
-        &mutated(|e| {
-            e.types.push(Type::Bits {
-                width: (1 << 24) + 1,
-                signed: false,
-                four_state: false,
-            });
-        }),
-        &codes::WIDTH_RULE,
-        "width 16777217",
-    );
+    rule(&part(99), &codes::INDEX_RANGE, "expr 99");
     // An array whose element is not earlier.
     rule(
         &mutated(|e| {
@@ -763,9 +927,71 @@ fn hostile_exchanges() {
         &codes::INDEX_FORWARD,
         "type 2, which is not below 2",
     );
-    // Compare results have width 1.
+
+    // A shared expression: the shift reads an expression the add already owns.
+    let shared = mutated(|e| {
+        if let Expr::Binary { b, .. } = &mut e.modules[0].exprs[4] {
+            *b = 0;
+        }
+    });
+    rule(
+        &shared,
+        &codes::SHARED_NODE,
+        "expr 0, which already has a parent",
+    );
+    // A statement used by a block and a procedure.
+    let both = mutated(|e| {
+        let m = &mut e.modules[0];
+        m.stmts.push(Stmt::Empty { span: span() });
+        m.stmts.push(Stmt::Block {
+            items: vec![0],
+            span: span(),
+        });
+        m.procs.push(Proc {
+            kind: ProcKind::Always,
+            timing: Timing::None,
+            body: 0,
+            span: span(),
+        });
+    });
+    rule(
+        &both,
+        &codes::SHARED_NODE,
+        "stmt 0, which already has a parent",
+    );
+    // Two procedures with one body.
+    let two = mutated(|e| {
+        let m = &mut e.modules[0];
+        m.stmts.push(Stmt::Empty { span: span() });
+        for _ in 0..2 {
+            m.procs.push(Proc {
+                kind: ProcKind::Always,
+                timing: Timing::None,
+                body: 0,
+                span: span(),
+            });
+        }
+    });
+    rule(&two, &codes::SHARED_NODE, "proc 1");
+
+    // Add of i8 and i4.
+    let narrow = mutated(|e| {
+        let (a, b) = (rd(e, 0, I8), rd(e, 1, I4));
+        push(
+            e,
+            Expr::Binary {
+                op: BinOp::Add,
+                a,
+                b,
+                ty: I8,
+                span: span(),
+            },
+        );
+    });
+    rule(&narrow, &codes::WIDTH_RULE, "operand widths 8 and 4");
+    // A compare has width 1.
     let cmp = mutated(|e| {
-        if let Expr::Binary { op, .. } = &mut e.modules[0].exprs[3] {
+        if let Expr::Binary { op, .. } = &mut e.modules[0].exprs[2] {
             *op = BinOp::Eq;
         }
     });
@@ -774,6 +1000,389 @@ fn hostile_exchanges() {
         &codes::WIDTH_RULE,
         "compare has result width 8, not 1",
     );
+    // The arms of a conditional.
+    let cond = mutated(|e| {
+        let (c, a, b) = (rd(e, 1, I4), rd(e, 0, I8), rd(e, 1, I4));
+        push(
+            e,
+            Expr::Cond {
+                c,
+                a,
+                b,
+                ty: I8,
+                span: span(),
+            },
+        );
+    });
+    rule(
+        &cond,
+        &codes::WIDTH_RULE,
+        "arm widths 8 and 4 differ from result width 8",
+    );
+    // Unary arithmetic keeps the width; reductions and logical operators give width 1.
+    let not = mutated(|e| {
+        let a = rd(e, 0, I8);
+        push(
+            e,
+            Expr::Unary {
+                op: UnaryOp::Not,
+                a,
+                ty: I4,
+                span: span(),
+            },
+        );
+    });
+    rule(
+        &not,
+        &codes::WIDTH_RULE,
+        "result width 4 differs from operand width 8",
+    );
+    let red = mutated(|e| {
+        let a = rd(e, 0, I8);
+        push(
+            e,
+            Expr::Unary {
+                op: UnaryOp::AndR,
+                a,
+                ty: I8,
+                span: span(),
+            },
+        );
+    });
+    rule(
+        &red,
+        &codes::WIDTH_RULE,
+        "reduction or logical not has result width 8, not 1",
+    );
+    let land = mutated(|e| {
+        let (a, b) = (rd(e, 0, I8), rd(e, 0, I8));
+        push(
+            e,
+            Expr::Binary {
+                op: BinOp::Land,
+                a,
+                b,
+                ty: I8,
+                span: span(),
+            },
+        );
+    });
+    rule(
+        &land,
+        &codes::WIDTH_RULE,
+        "logical operator has result width 8, not 1",
+    );
+    let inside = mutated(|e| {
+        let a = rd(e, 0, I8);
+        push(
+            e,
+            Expr::Inside {
+                a,
+                items: vec![],
+                ty: I8,
+                span: span(),
+            },
+        );
+    });
+    rule(
+        &inside,
+        &codes::WIDTH_RULE,
+        "`inside` has result width 8, not 1",
+    );
+    // A constant that does not fit, or is not canonical hex.
+    let konst = |value: &str, x: &str, z: &str| {
+        let (value, x, z) = (value.to_owned(), x.to_owned(), z.to_owned());
+        mutated(move |e| {
+            push(
+                e,
+                Expr::Const {
+                    value,
+                    x,
+                    z,
+                    ty: I8,
+                    span: span(),
+                },
+            );
+        })
+    };
+    rule(
+        &konst("100", "0", "0"),
+        &codes::WIDTH_RULE,
+        "needs 9 bits but the type has width 8",
+    );
+    rule(
+        &konst("01", "0", "0"),
+        &codes::WIDTH_RULE,
+        "not lower-case hex without leading zeros",
+    );
+    rule(
+        &konst("FF", "0", "0"),
+        &codes::WIDTH_RULE,
+        "not lower-case hex without leading zeros",
+    );
+    rule(
+        &konst("0", "3", "2"),
+        &codes::WIDTH_RULE,
+        "masks `x` and `z` overlap",
+    );
+    rule(
+        &konst("1", "1", "0"),
+        &codes::WIDTH_RULE,
+        "value bits set under",
+    );
+    // A bad type width, in the range of its own code.
+    for (w, text) in [(0, "width 0 is outside"), ((1 << 24) + 1, "width 16777217")] {
+        rule(
+            &mutated(|e| {
+                e.types.push(Type::Bits {
+                    width: w,
+                    signed: false,
+                    four_state: false,
+                });
+            }),
+            &codes::TYPE_WIDTH,
+            text,
+        );
+    }
+
+    // Selects: field.
+    let field = |index: u32, base_var: u32, base_ty: u32| {
+        mutated(|e| {
+            e.types.push(Type::Struct {
+                fields: vec![Field {
+                    name: "f".into(),
+                    ty: I8,
+                }],
+            });
+            e.modules[0].vars.push(Var {
+                name: "s".into(),
+                kind: VarKind::Variable,
+                ty: 2,
+                init: None,
+                span: span(),
+            });
+            let (var, ty) = if base_var == 3 {
+                (3, 2)
+            } else {
+                (base_var, base_ty)
+            };
+            let base = rd(e, var, ty);
+            push(
+                e,
+                Expr::Field {
+                    base,
+                    index,
+                    ty: I8,
+                    span: span(),
+                },
+            );
+        })
+    };
+    assert!(read(&field(0, 3, 0)).is_ok());
+    rule(
+        &field(1, 3, 0),
+        &codes::FIELD_SELECT,
+        "field 1 is out of range for a struct of 1 fields",
+    );
+    rule(
+        &field(0, 0, I8),
+        &codes::FIELD_SELECT,
+        "the base is not an unpacked struct",
+    );
+    // Member.
+    let member = |lo: u32, width: u32, ty: u32| {
+        mutated(|e| {
+            let base = rd(e, 0, I8);
+            push(
+                e,
+                Expr::Member {
+                    base,
+                    lo,
+                    width,
+                    ty,
+                    span: span(),
+                },
+            );
+        })
+    };
+    assert!(read(&member(4, 4, I4)).is_ok());
+    rule(
+        &member(6, 4, I4),
+        &codes::MEMBER_SELECT,
+        "member of 4 bits at 6 does not fit a base of width 8",
+    );
+    rule(&member(u32::MAX, 2, I4), &codes::MEMBER_SELECT, "overflow");
+    rule(&member(0, 0, I4), &codes::MEMBER_SELECT, "member of 0 bits");
+    rule(
+        &member(0, 4, I8),
+        &codes::MEMBER_SELECT,
+        "result of width 8",
+    );
+    // Range and part.
+    let range = |msb: i64, lsb: i64, ty: u32| {
+        mutated(|e| {
+            let base = rd(e, 0, I8);
+            push(
+                e,
+                Expr::Range {
+                    base,
+                    msb,
+                    lsb,
+                    left: 7,
+                    right: 0,
+                    elem: 1,
+                    ty,
+                    span: span(),
+                },
+            );
+        })
+    };
+    assert!(read(&range(7, 4, I4)).is_ok());
+    assert!(read(&range(4, 7, I4)).is_ok());
+    rule(
+        &range(7, 0, I4),
+        &codes::RANGE_SELECT,
+        "range [7:0] of element width 1 does not match the result width 4",
+    );
+    rule(
+        &range(i64::MIN, i64::MAX, I4),
+        &codes::RANGE_SELECT,
+        "does not match",
+    );
+    let part = |width: u32, ty: u32| {
+        mutated(|e| {
+            let (base, start) = (rd(e, 0, I8), rd(e, 0, I8));
+            let part = Expr::Part {
+                base,
+                start,
+                width,
+                dir: PartDir::Down,
+                left: 7,
+                right: 0,
+                elem: 1,
+                ty,
+                span: span(),
+            };
+            push(e, part);
+        })
+    };
+    assert!(read(&part(4, I4)).is_ok());
+    rule(
+        &part(0, I4),
+        &codes::RANGE_SELECT,
+        "the width of a part-select is 0",
+    );
+    rule(
+        &part(4, I8),
+        &codes::RANGE_SELECT,
+        "part-select of width 4 and element width 1 does not match the result width 8",
+    );
+    // Concatenation and replication.
+    let concat = |ty: u32| {
+        mutated(|e| {
+            let items = vec![rd(e, 0, I8), rd(e, 1, I4)];
+            push(
+                e,
+                Expr::Concat {
+                    items,
+                    ty,
+                    span: span(),
+                },
+            );
+        })
+    };
+    assert!(
+        read(&{
+            let mut ex = base();
+            ex.types.push(Type::Bits {
+                width: 12,
+                signed: false,
+                four_state: false,
+            });
+            let items = vec![rd(&mut ex, 0, I8), rd(&mut ex, 1, I4)];
+            push(
+                &mut ex,
+                Expr::Concat {
+                    items,
+                    ty: 2,
+                    span: span(),
+                },
+            );
+            write(&ex)
+        })
+        .is_ok()
+    );
+    rule(
+        &concat(I8),
+        &codes::CONCAT_WIDTH,
+        "items do not add up to the result width 8",
+    );
+    let repl = |count: u32| {
+        mutated(|e| {
+            let a = rd(e, 1, I4);
+            push(
+                e,
+                Expr::Repl {
+                    count,
+                    a,
+                    ty: I8,
+                    span: span(),
+                },
+            );
+        })
+    };
+    assert!(read(&repl(2)).is_ok());
+    rule(
+        &repl(3),
+        &codes::CONCAT_WIDTH,
+        "count 3 of width 4 does not give the result width 8",
+    );
+    // Calls.
+    let call = |args: fn(&mut Exchange) -> Vec<u32>| {
+        mutated(|e| {
+            e.modules[0].stmts.push(Stmt::Empty { span: span() });
+            e.modules[0].subs.push(Sub {
+                name: "f".into(),
+                ret: None,
+                args: vec![SubArg {
+                    dir: PortDir::In,
+                    var: 0,
+                }],
+                body: 0,
+                span: span(),
+            });
+            let args = args(e);
+            push(
+                e,
+                Expr::Call {
+                    sub: 0,
+                    args,
+                    ty: I8,
+                    span: span(),
+                },
+            );
+        })
+    };
+    assert!(read(&call(|e| vec![rd(e, 0, I8)])).is_ok());
+    rule(
+        &call(|_| vec![]),
+        &codes::CALL_ARGS,
+        "0 arguments for subroutine 0 (`f`), which has 1",
+    );
+    rule(
+        &call(|e| vec![rd(e, 1, I4)]),
+        &codes::CALL_ARGS,
+        "argument 0 has width 4, but the formal has width 8",
+    );
+    // A span that starts after its end.
+    let bad = mutated(|e| {
+        e.modules[0].span = Span {
+            file: 0,
+            start: 5,
+            end: 2,
+        }
+    });
+    rule(&bad, &codes::SPAN_ORDER, "span start 5 is after its end 2");
 
     // Instances: itself, and a later module.
     let mut two = ExBuilder::new();
@@ -816,6 +1425,17 @@ fn hostile_exchanges() {
         &codes::INDEX_FORWARD,
         "module 1, which is not below 0",
     );
+    // The connections must match the callee's ports.
+    let conns = {
+        let mut e = two.clone();
+        e.modules[1].insts[0].conns = vec![None, None];
+        write(&e)
+    };
+    rule(
+        &conns,
+        &codes::INST_CONNS,
+        "2 connections for module 0 (`leaf`), which has 1 ports",
+    );
     // A module that no top reaches.
     let lost = {
         let mut e = two.clone();
@@ -832,6 +1452,29 @@ fn hostile_exchanges() {
 }
 
 #[test]
+fn shared_statement_chains_are_rejected_in_linear_time() {
+    // `block { [i-1, i-1] }` is a flat table of n entries that would expand to 2^n leaves.
+    for n in [64usize, 100_000] {
+        let mut ex = base();
+        let m = &mut ex.modules[0];
+        m.stmts.push(Stmt::Empty { span: span() });
+        for i in 1..n {
+            let p = u32::try_from(i - 1).unwrap_or(0);
+            m.stmts.push(Stmt::Block {
+                items: vec![p, p],
+                span: span(),
+            });
+        }
+        let bytes = write(&ex);
+        rule(
+            &bytes,
+            &codes::SHARED_NODE,
+            "stmt 0, which already has a parent",
+        );
+    }
+}
+
+#[test]
 fn shift_amount_wider_than_a_is_accepted() {
     let mut b = ExBuilder::new();
     let n4 = b.bits(4, false, false);
@@ -839,9 +1482,8 @@ fn shift_amount_wider_than_a_is_accepted() {
     let mut m = b.module("top");
     let a = m.input("a", n4);
     let s = m.input("s", n16);
-    let ra = m.refv(a);
-    let rs = m.refv(s);
     for op in [BinOp::Shl, BinOp::Shr, BinOp::Ashl, BinOp::Ashr, BinOp::Pow] {
+        let (ra, rs) = (m.refv(a), m.refv(s));
         m.binary(op, ra, rs);
     }
     m.done();
@@ -866,15 +1508,44 @@ fn the_first_failing_rule_wins() {
     // A forward index and an unreachable module: the order pass runs first.
     let bytes = mutated(|e| {
         e.top = vec![];
-        if let Expr::Binary { a, .. } = &mut e.modules[0].exprs[3] {
-            *a = 3;
+        if let Expr::Binary { a, .. } = &mut e.modules[0].exprs[2] {
+            *a = 2;
         }
     });
     assert_eq!(err(&bytes).code, codes::INDEX_FORWARD);
+    // A shared node and a width error: the tree pass runs before the width rules.
+    let bytes = mutated(|e| {
+        if let Expr::Binary { b, .. } = &mut e.modules[0].exprs[4] {
+            *b = 0;
+        }
+        e.types.push(Type::Bits {
+            width: 0,
+            signed: false,
+            four_state: false,
+        });
+    });
+    assert_eq!(err(&bytes).code, codes::SHARED_NODE);
+    // The constant masks are width rules (pass 5), after the tree rule.
+    let bytes = mutated(|e| {
+        e.modules[0].exprs.push(Expr::Const {
+            value: "0".into(),
+            x: "3".into(),
+            z: "2".into(),
+            ty: 0,
+            span: span(),
+        });
+        e.modules[0].span = Span {
+            file: 0,
+            start: 3,
+            end: 1,
+        };
+    });
+    assert_eq!(err(&bytes).code, codes::SPAN_ORDER);
 }
 
 #[test]
 fn too_large_is_rtl0107() {
+    assert_eq!(MAX_EXCHANGE_BYTES, 1 << 30);
     let good = write(&base());
     assert!(read_limited(&good, good.len()).is_ok());
     let Err(d) = read_limited(&good, good.len() - 1) else {
@@ -906,10 +1577,9 @@ fn deep_expression_chain() {
         span: span(),
     });
     for i in 1..100_000u32 {
-        m.exprs.push(Expr::Binary {
-            op: BinOp::Add,
+        m.exprs.push(Expr::Unary {
+            op: UnaryOp::Neg,
             a: i - 1,
-            b: 0,
             ty: 0,
             span: span(),
         });
@@ -918,7 +1588,7 @@ fn deep_expression_chain() {
     let back = read(&bytes).unwrap_or_else(|d| panic!("{}: {}", d.code.as_str(), d.message));
     assert_eq!(back.modules[0].exprs.len(), 100_000);
     // One forward operand at the far end is still found.
-    if let Expr::Binary { a, .. } = &mut ex.modules[0].exprs[99_999] {
+    if let Expr::Unary { a, .. } = &mut ex.modules[0].exprs[99_999] {
         *a = 99_999;
     }
     let d = err(&write(&ex));
@@ -989,8 +1659,10 @@ fn bundle_is_canonical() {
         r#"{"format":"sc-slang-request","version":1,"unit":"single","#,
         r#""sources":[{"path":"a.sv","text":"module a; endmodule"}],"headers":[],"include_dirs":[],"#,
         r#""defines":[{"name":"X","value":null},{"name":"Y","value":"1\"2"}],"top":["a"],"params":[],"#,
-        r#""limits":{"max_hierarchy_depth":128,"max_generate_steps":131072,"max_constexpr_depth":128,"#,
-        r#""max_constexpr_steps":1000000,"max_instance_array":65535}}"#
+        r#""limits":{"max_hierarchy_depth":128,"max_checker_instance_depth":64,"#,
+        r#""max_generate_steps":131072,"max_constexpr_depth":128,"max_constexpr_steps":1000000,"#,
+        r#""max_defparam_steps":128,"max_defparam_blocks":4294967295,"max_instance_array":65535,"#,
+        r#""error_limit":64}}"#
     );
     assert_eq!(String::from_utf8(bundle(&input)).unwrap_or_default(), want);
     assert_eq!(bundle(&input), bundle(&input));

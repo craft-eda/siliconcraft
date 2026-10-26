@@ -3,9 +3,17 @@
 use sc_api::diag::Diagnostic;
 use serde_json::json;
 
-use super::check::check;
-use super::model::{Exchange, MAX_EXCHANGE_BYTES};
+use super::check::{check, version_error};
+use super::model::{Exchange, FORMAT, MAX_EXCHANGE_BYTES, VERSION};
 use crate::codes::{EXCHANGE_INVALID, EXCHANGE_NOT_CANONICAL, EXCHANGE_TOO_LARGE};
+
+/// The two members every version has. Other members are ignored here, so that a file of
+/// another version is reported as that, whatever else it holds.
+#[derive(serde::Deserialize)]
+struct Header {
+    format: serde_json::Value,
+    version: serde_json::Value,
+}
 
 /// Reads an exchange from the bytes the worker wrote.
 ///
@@ -31,6 +39,17 @@ pub(crate) fn read_limited(bytes: &[u8], max: usize) -> Result<Exchange, Diagnos
             ),
         )
         .with_payload(json!({"size": bytes.len(), "limit": max})));
+    }
+    let head: Header = serde_json::from_slice(bytes).map_err(|e| {
+        Diagnostic::error(
+            EXCHANGE_INVALID,
+            format!("exchange has no readable header (`format` and `version` are required): {e}"),
+        )
+        .with_payload(json!({"line": e.line(), "column": e.column()}))
+    })?;
+    // Any other format or version is reported as such, whatever its other members look like.
+    if head.format != FORMAT || head.version != VERSION {
+        return Err(version_error(&head.format, &head.version));
     }
     let ex: Exchange = serde_json::from_slice(bytes).map_err(|e| {
         Diagnostic::error(

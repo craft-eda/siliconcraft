@@ -12,8 +12,11 @@ use serde::{Deserialize, Serialize};
 pub const FORMAT: &str = "sc-slang-exchange";
 /// The `version` member of every exchange.
 pub const VERSION: u32 = 1;
-/// The largest exchange that is read, in bytes: the largest offset a span can hold.
-pub const MAX_EXCHANGE_BYTES: usize = u32::MAX as usize;
+/// The largest exchange that is read, in bytes: 1 GiB (proposed). Reading holds the input,
+/// the parsed tree and one re-serialisation for the canonical check, so peak memory is about
+/// three times the input. The corpus run measures the largest real exchange; the limit
+/// should stay at least 16 times that.
+pub const MAX_EXCHANGE_BYTES: usize = 1 << 30;
 
 /// A slang exchange: the elaborated design in flat tables.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
@@ -449,15 +452,13 @@ pub enum BinOp {
     Ashr,
 }
 
-/// The mode of a range select.
+/// The direction of an indexed part-select.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum RangeMode {
-    /// `[left:right]`: two constant bounds.
-    Fixed,
-    /// `[start +: width]`: a start expression and a constant width.
+pub enum PartDir {
+    /// `[start +: width]`.
     Up,
-    /// `[start -: width]`: a start expression and a constant width.
+    /// `[start -: width]`.
     Down,
 }
 
@@ -585,18 +586,35 @@ pub enum Expr {
         /// Where it appears.
         span: Span,
     },
-    /// A range select. For `fixed`, `lsb_or_left` and `right_or_width` are the constant left
-    /// and right bounds. For `up` and `down`, `lsb_or_left` is the start expression (an
-    /// index in `exprs`) and `right_or_width` the constant width.
+    /// A range select `[msb:lsb]` with two constant bounds.
     Range {
         /// The selected value.
         base: u32,
-        /// The mode.
-        mode: RangeMode,
-        /// The left bound, or the start expression.
-        lsb_or_left: i64,
-        /// The right bound, or the width.
-        right_or_width: i64,
+        /// The constant left bound.
+        msb: i64,
+        /// The constant right bound.
+        lsb: i64,
+        /// The left bound of the selected dimension.
+        left: i32,
+        /// The right bound of the selected dimension.
+        right: i32,
+        /// The element width.
+        elem: u32,
+        /// The result type.
+        ty: u32,
+        /// Where it appears.
+        span: Span,
+    },
+    /// An indexed part-select `[start +: width]` or `[start -: width]`.
+    Part {
+        /// The selected value.
+        base: u32,
+        /// The start expression.
+        start: u32,
+        /// The constant width, at least 1.
+        width: u32,
+        /// The direction.
+        dir: PartDir,
         /// The left bound of the selected dimension.
         left: i32,
         /// The right bound of the selected dimension.

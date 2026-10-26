@@ -21,31 +21,44 @@ pub enum CompilationUnit {
     PerFile,
 }
 
-/// The elaboration limits of slang. They change what elaborates, so they are fixed values
-/// and part of every request.
+/// The elaboration limits of slang. They change what elaborates or what the exchange
+/// holds, so they are fixed values and part of every request.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SlangLimits {
-    /// The deepest instance hierarchy.
+    /// The deepest instance hierarchy (`maxInstanceDepth`).
     pub max_hierarchy_depth: u32,
-    /// The most steps of generate loop and conditional expansion.
+    /// The deepest nesting of checker instances (`maxCheckerInstanceDepth`).
+    pub max_checker_instance_depth: u32,
+    /// The most steps of generate loop and conditional expansion (`maxGenerateSteps`).
     pub max_generate_steps: u32,
-    /// The deepest constant function call stack.
+    /// The deepest constant function call stack (`maxConstexprDepth`).
     pub max_constexpr_depth: u32,
-    /// The most steps of constant function evaluation.
+    /// The most steps of constant function evaluation (`maxConstexprSteps`).
     pub max_constexpr_steps: u32,
-    /// The largest instance array.
+    /// The most iterations of defparam resolution (`maxDefParamSteps`).
+    pub max_defparam_steps: u32,
+    /// The most blocks allowed in defparam resolution (`maxDefParamBlocks`).
+    pub max_defparam_blocks: u32,
+    /// The largest instance array (`maxInstanceArray`).
     pub max_instance_array: u32,
+    /// The most errors before slang stops walking the tree (`errorLimit`).
+    pub error_limit: u32,
 }
 
-/// The limits of every request: the defaults of slang's `CompilationOptions` in the release
-/// the worker is built from.
+/// The limits of every request: the defaults of `CompilationOptions` in slang 12.0, read from
+/// `include/slang/ast/Compilation.h` (sv-lang 12.0, lines 163 to 213). The worker is built
+/// from the same release; its pin must give the same values.
 pub const SLANG_LIMITS: SlangLimits = SlangLimits {
     max_hierarchy_depth: 128,
+    max_checker_instance_depth: 64,
     max_generate_steps: 131_072,
     max_constexpr_depth: 128,
     max_constexpr_steps: 1_000_000,
+    max_defparam_steps: 128,
+    max_defparam_blocks: u32::MAX,
     max_instance_array: 65_535,
+    error_limit: 64,
 };
 
 /// What to elaborate and how.
