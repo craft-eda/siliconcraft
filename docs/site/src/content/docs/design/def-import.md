@@ -15,7 +15,7 @@ The mode of a read follows the design, not a parameter:
 - **Build mode.** The design has no netlist. The file makes the top module, the instances, nets and ports, and the die, rows, tracks, I/O pins, blockages, regions, groups and the placement.
 - **Annotate mode.** The design has a netlist, for example from Verilog. The netlist must be flat. The file is checked against it (components, pins, nets) and adds the same physical data. A net of the file that only ties pins to a netlist constant, a supply net, and an entry of `SPECIALNETS` that the netlist lacks are skipped with a note (`DEF0123`). Components that the netlist lacks and that have no signal pin (taps, fillers) are added.
 
-A read that fails commits nothing. Wiring (`ROUTED`, `FIXED` and `SPECIALNETS` shapes, vias) is not read: it is classified in the construct table and reported as ignored. Reading it needs the route segment table and vias (see Route segments).
+A read that fails commits nothing. Wiring (`ROUTED`, `FIXED` and `SPECIALNETS` shapes, vias) is not read: it is classified in the construct table and reported as ignored. Reading it needs the route segment table and vias (see Route segments). Issue #149 reads and writes the wiring.
 
 Rulings that the loader applies:
 
@@ -23,8 +23,16 @@ Rulings that the loader applies:
 - **Untyped `REGION` is Inclusive.** A region with no `TYPE` is an inclusive region; `FENCE` and `GUIDE` map to their own kinds.
 - **`SOFT` and `PARTIAL`.** `PARTIAL n` stores the density `n`. `SOFT` is a soft placement blockage. DEF 6.0 gives `SOFT` a `maxDensity`; the database has no density for it, so a value below 100 is dropped with a note (`DEF0127`).
 - **`POWER` and `GROUND` nets are plain nets.** The loader does not make them constants and notes them (`DEF0124`). Only a net that a Verilog `1'b0` or `1'b1` made is a constant.
-- **`%` is a one-character wildcard** in a group member, and `*` matches any run. A backslash makes either one literal.
-- **`DIVIDERCHAR`.** In annotate mode the divider of the file becomes `/`, the divider of the database, before names are compared. In build mode names are stored as written.
+- **`%` is a one-character wildcard** in a group member, and `*` matches any run (5.8 p536). A backslash makes either one literal. `?` is a plain character.
+- **`DIVIDERCHAR`.** In annotate mode the divider of the file becomes `/`, the divider of the database, before names are compared. In build mode names are stored as written, and a note (`DEF0132`) counts the names that contain a divider other than `/`: the writer always declares `/`, so such a name does not round-trip.
+- **Rows.** `ROW DO a BY b` with both values above 1 is `DEF0005`. The database stores a row as a count and a step along the row, so a row of more than one site needs a STEP along it and none across it, else `DEF0002`. A row of one site is horizontal, whatever its STEP says.
+- **`UNPLACED` wins.** In annotate mode a component that the file marks `UNPLACED` unplaces an instance the netlist had placed, with a note (`DEF0130`).
+- **Constant and empty nets.** A netlist constant net and a netlist net without connections are not required in `NETS`; an empty one is noted (`DEF0129`).
+- **`special`.** `Net.special` in the model means the net is also declared in `SPECIALNETS`. In annotate mode such a net, with no match in the netlist, is skipped.
+- **Pins on top ports.** A `SPECIAL` pin or one with `USE POWER` or `USE GROUND` that names a top port is handled as that port. When `PINS` disagrees with the port (direction, or net when the file has no `NETS`), the error is `DEF0128`.
+- **Group matching has a limit.** A wildcard group member is matched against every component name. The matcher counts the steps it takes: one for the call, one for every pass of its loop (a backtrack is a pass) and one for each pattern item left at the end. All members of the file share one budget of `MAX_GROUP_WORK = 2^32` steps, and the load fails with `DEF0133` when it runs out. A step takes a few nanoseconds, so a full budget is seconds. A pattern such as `u_core/*` costs about the length of the name for each name it matches and a few steps for the others, so a design with 10^6 components of 20 characters and 100 patterns that all match uses about 2 * 10^9 steps. A crafted pattern such as `*aaaa...b` against long names costs about the pattern length per start in the name and runs out of the budget quickly. Without a limit such a file could take hours.
+- **`COVER`.** A `COVER` status is stored as fixed, with a note (`DEF0120`).
+- **6.0 pin shapes.** A DEF 6.0 pin shape is absolute, so the reader places the pin at the low corner of its shape with orientation `N`; an unplaced 6.0 pin keeps its absolute shape too.
 - **Units.** The DEF units per micron must divide the library units; the loader scales by the exact integer factor, else `DEF0006`.
 
 The writer needs a flat design. It never guesses: it fails on a name it cannot write, on a design that is not flat, and on content DEF cannot express. It drops what DEF has no place for and says so in folded notes that reach the step:
@@ -39,11 +47,18 @@ Reading the written file with the same libraries gives an equal design for 5.8. 
 
 ## Evidence
 
-- The platform spec (step contracts) says a contract is static and per command, and the `Fact` vocabulary has `placed` as one fact. A file cannot change what a command provides, so the placed check is a second command.
+- [Step contracts](step-contracts.md) say a contract is static and per command, and the `Fact` vocabulary has `placed` as one fact. A file cannot change what a command provides, so the placed check is a second command.
 - Build mode and annotate mode follow the two flows in use: a placed DEF alone (benchmarks), and Verilog plus DEF (synthesis output with a floorplan). Choosing from the design avoids a parameter that could disagree with it.
-- Rectangle corners may come in any order (LEF/DEF 5.8 p552). The untyped region, the group wildcards and the divider are in LEF/DEF 5.8 p535, p553 and p545 (bus bit characters). `SOFT` with a density is in LEF/DEF 6.0 p549. The units rule is LEF/DEF 5.8 p644.
+- The reference pages, checked against the local copy of LEF/DEF 5.8 and 6.0:
+  - the defaults of `DIVIDERCHAR` (`/`) and `BUSBITCHARS` (`[]`): 5.8 p535;
+  - `*` matches any run and `%` any single character in `GROUPS` and `SPECIALNETS` member names, and a backslash makes either one literal: 5.8 p536 and p537; `?` is a plain character: p535 allows it in names and p536 does not list it among the special characters;
+  - a region with no `TYPE` is placed inside, and other cells may be inside too: 5.8 p604;
+  - `ROW DO` needs one of its two values to be 1, and a row of one site is horizontal: 5.8 p605;
+  - two corners of a rectangle in any order (the reference says it for `DIEAREA`): 5.8 p552;
+  - the units rule: 5.8 p644;
+  - `SOFT` with a density: 6.0 p549.
 - Tests run on a hand-written DEF of sky130 high-density cells (`crates/sc-io/testdata/def/sky130_small.def`: site `unithd`, tracks on `met1` and `met2`, 20 components, 7 pins, 20 nets, a blockage, a region and a group). They read it in build mode, annotate a flat Verilog netlist with a constant net, write 5.8 and read it back to an equal design, and check that a failed read leaves the epoch and the undo stack as they were.
 
 ## Revisit when
 
-A flow needs hierarchical DEF or the wiring of nets (routing, M6). A flow needs build mode on a design that already has a netlist. The database gets a density for soft blockages. Issue #147 is done.
+A flow needs hierarchical DEF or the wiring of nets (routing, M6). A flow needs build mode on a design that already has a netlist. The database gets a density for soft blockages. Issue #147 is done. Issue #149 is done.

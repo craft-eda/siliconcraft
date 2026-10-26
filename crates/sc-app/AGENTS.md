@@ -7,7 +7,7 @@ Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.
 - Nothing here reads the command line; `sc-cli` does.
 - Codes use the prefix `APP`. `codes::registered()` lists the codes of every crate that has codes.
 - Features: `parquet` (default) is the `metrics.parquet` sink; `tracy` is profiling. The gate checks `--no-default-features` and `--features tracy`.
-- Design pages: `flows-and-step-hashes.md`, `step-contracts.md`, `run-directory-and-resume.md`, `bookshelf-masters.md`.
+- Design pages: `flows-and-step-hashes.md`, `step-contracts.md`, `run-directory-and-resume.md`, `bookshelf-masters.md`, `def-import.md`.
 
 ## Invariants
 
@@ -25,4 +25,6 @@ Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.
 - Diagnostics from a command reach the step with codes and spans. Notes are folded.
 - `APP0801` (`SILENT_FAILURE`) is only for a command that failed without an error diagnostic.
 - A failed command leaves the design untouched. Checks run before the first `Txn` call; on `Err` drop the transaction, never commit. Tests assert the epoch and undo, not only `content_eq`.
+- `io/def.rs` has `io.read_def`, `io.read_placed_def` and `io.write_def`. Contracts are static, so `placed` needs its own command (`io.read_placed_def`); the file cannot change what a command provides.
+- A parameter cannot have the name of a global option (`APP0016`), so `io.write_def` takes `def_version`, not `version`.
 - On `Txn::design()`, looking up a name interned in the open transaction can panic (#140). Use `Db::name`.

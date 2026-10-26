@@ -162,7 +162,7 @@ impl Command<Ctx> for WriteDefCmd {
     fn meta(&self) -> CommandMeta {
         CommandMeta {
             id: "io.write_def",
-            doc: "Writes the flat design as DEF 5.8 or 6.0: die, rows, tracks, components with their placement, I/O pins, nets, blockages, regions and groups. Reading the file with the same libraries gives an equal design. What the text does not carry is reported as notes. Routing is not written.",
+            doc: "Writes the flat design as DEF 5.8 or 6.0: die, rows, tracks, components with their placement, I/O pins, nets, blockages, regions and groups. With DEF 5.8, reading the file with the same libraries gives an equal design. For DEF 6.0 and for unplaced objects the guarantee is narrower: see the design page DEF import. What the text does not carry is reported as notes. Routing is not written.",
             kind: CommandKind::Query,
             undoable: false,
             cancellable: false,
@@ -383,12 +383,9 @@ mod tests {
         let d = ctx.db.snapshot().design;
         assert!(d.top.is_some());
         assert_eq!(d.io_pins.len(), 7);
-        // The folded notes reach the step.
-        assert!(
-            events(&mut ctx)
-                .iter()
-                .all(|e| e.severity != Severity::Error)
-        );
+        // The file uses nothing that gives a note or a warning.
+        let ev = events(&mut ctx);
+        assert_eq!(ev.len(), 0, "{ev:#?}");
         // Undo takes the whole read back.
         ctx.db.undo().unwrap();
         assert!(ctx.db.snapshot().design.top.is_none());
@@ -425,6 +422,7 @@ mod tests {
         let e = run(&reg, "io.read_placed_def", &mut ctx, json!({"def": def})).unwrap_err();
         assert_eq!(e.code.as_str(), "DEF0111");
         assert!(e.message.contains("2 instances"), "{}", e.message);
+        // The message names the first of them.
         assert!(e.message.contains("`u4`") || e.message.contains("`u5`"));
         assert!(before.content_eq(&ctx.db.snapshot().design));
         assert_eq!(ctx.db.snapshot().epoch, epoch);
@@ -438,6 +436,42 @@ mod tests {
         assert_eq!(r["mode"], "annotate");
         assert_eq!(r["unplaced"], 2);
         assert_eq!(r["components"], 4);
+        // Both `u4` (missing from the file) and `u5` (UNPLACED) are the unplaced ones.
+        let d = ctx.db.snapshot().design;
+        let mut unplaced: Vec<String> = (0..d.insts.len())
+            .filter(|&i| *d.insts.status.get(i) == sc_db::PlaceStatus::Unplaced)
+            .map(|i| ctx.db.name(*d.insts.name.get(i)).to_owned())
+            .collect();
+        unplaced.sort();
+        assert_eq!(unplaced, ["u4", "u5"]);
+    }
+
+    #[test]
+    fn placed_def_in_build_mode_rejects_an_unplaced_component() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = session(&reg, dir.path());
+        let bad = sc_io::testdata::SKY130_SMALL_DEF.replace(
+            "b3 sky130_fd_sc_hd__buf_1 + PLACED ( 5980 0 ) N",
+            "b3 sky130_fd_sc_hd__buf_1 + UNPLACED",
+        );
+        let def = write_file(dir.path(), "u.def", &bad);
+        let before = ctx.db.snapshot().design;
+        let epoch = ctx.db.snapshot().epoch;
+        let e = run(&reg, "io.read_placed_def", &mut ctx, json!({"def": def})).unwrap_err();
+        assert_eq!(e.code.as_str(), "DEF0111");
+        assert!(e.message.contains("1 instance is"), "{}", e.message);
+        assert!(e.message.contains("`b3`"), "{}", e.message);
+        assert!(before.content_eq(&ctx.db.snapshot().design));
+        assert_eq!(ctx.db.snapshot().epoch, epoch);
+        ctx.db.undo().unwrap();
+        assert!(ctx.db.snapshot().design.libs.is_none());
+        ctx.db.redo().unwrap();
+        // `io.read_def` takes the same file and counts the instance.
+        let r = run(&reg, "io.read_def", &mut ctx, json!({"def": def})).unwrap();
+        assert_eq!(r["mode"], "build");
+        assert_eq!(r["components"], 20);
+        assert_eq!(r["unplaced"], 1);
     }
 
     #[test]
