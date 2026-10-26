@@ -89,6 +89,16 @@ impl<'a> Txn<'a> {
         &self.design
     }
 
+    /// The text of a name. Looks in the name store of the database, which is up to date
+    /// while the transaction is open.
+    ///
+    /// # Panics
+    /// Panics when `id` was not produced by this database.
+    #[must_use]
+    pub fn name(&self, id: sc_core::id::NameId) -> &str {
+        self.db.name(id)
+    }
+
     fn check_module(&self, id: ModuleId) -> Result<(), DbError> {
         let t = &self.design.modules;
         check(t.len(), || t.is_alive(id), id.raw(), ObjRef::Module(id))
@@ -219,6 +229,22 @@ impl<'a> Txn<'a> {
             id,
         });
         Ok(id)
+    }
+
+    /// Changes the master of an instance.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `inst`, or `master` that is a
+    /// module, is not live.
+    pub fn set_master(&mut self, inst: InstId, master: MasterRef) -> Result<(), DbError> {
+        self.check_inst(inst)?;
+        if let MasterRef::Module(m) = master {
+            self.check_module(m)?;
+        }
+        let prev = *self.design.insts.master.get(inst.raw());
+        self.design.insts.master.set(inst.raw(), master);
+        self.ops.push(Op::SetMaster { inst, master, prev });
+        Ok(())
     }
 
     /// Adds a scalar net.

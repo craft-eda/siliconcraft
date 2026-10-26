@@ -79,6 +79,15 @@ pub enum Op {
         /// The status.
         status: PlaceStatus,
     },
+    /// `set_master`.
+    SetMaster {
+        /// The instance.
+        inst: InstId,
+        /// The master now.
+        master: MasterRef,
+        /// The master before.
+        prev: MasterRef,
+    },
     /// `delete_inst`.
     DeleteInst {
         /// The instance.
@@ -410,7 +419,8 @@ impl Group {
                 Op::AddNet { id, .. } => d.nets.push(*id),
                 Op::AddPin { inst, .. }
                 | Op::Place { inst, .. }
-                | Op::SetInstGroup { inst, .. } => d.insts.push(*inst),
+                | Op::SetInstGroup { inst, .. }
+                | Op::SetMaster { inst, .. } => d.insts.push(*inst),
                 Op::Connect {
                     inst, net, prev, ..
                 } => {

@@ -89,6 +89,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Top module | The module a netlist is rooted at; at most one per design. | `db::Design::top` |
 | Track | A pattern of parallel routing lines on one layer: a direction, a start, a count and a step. | `db::TrackTable` |
 | Transaction (Txn) | The writer's pending set of changes. Committing it publishes a new epoch and one journal group. | `db::Txn` |
+| Uniquify | Copying shared modules so that every module reached from the top has exactly one instance. The instance with the lowest ID keeps the original. | `db::uniquify` |
 | View | An immutable struct-of-arrays export of a snapshot, cut to what one kernel needs. | `kernel::View` |
 | Word IR | The word-level generic representation: arithmetic, comparison, shift, mux and memory operators plus generic sequential elements. | `synth::word` |
 | Work unit | The counted amount of work used for budgets and cancellation instead of wall-clock time. | `kernel::Job::charge` |

@@ -16,6 +16,7 @@ mod tag;
 #[cfg(test)]
 mod test_ops;
 pub mod txn;
+pub mod uniquify;
 
 pub use column::{Column, ColumnError};
 pub use compact::Remap;
@@ -32,3 +33,4 @@ pub use tables::{
     RegionTable, RowTable, SegTable, TrackDir, TrackTable,
 };
 pub use txn::Txn;
+pub use uniquify::uniquify;

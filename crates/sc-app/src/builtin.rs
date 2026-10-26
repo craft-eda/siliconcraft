@@ -1,9 +1,10 @@
-//! The built-in commands: `db.stats`, `db.migrate` and `lib.build`.
+//! The built-in commands: `db.stats`, `db.migrate`, `lib.build` and `design.uniquify`.
 
 use std::path::{Path, PathBuf};
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
 use sc_api::diag::{Diagnostic, Severity};
+use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
 use sc_db::checkpoint::{CheckpointError, migrate};
 use sc_kernel::Ctx;
@@ -19,6 +20,7 @@ use crate::registry::Registry;
 pub(crate) fn add_all(reg: &mut Registry, build: &BuildId) {
     reg.add(Box::new(StatsCmd));
     reg.add(Box::new(MigrateCmd));
+    reg.add(Box::new(UniquifyCmd));
     reg.add(Box::new(LibBuildCmd {
         build: build.clone(),
     }));
@@ -83,6 +85,49 @@ impl Command<Ctx> for StatsCmd {
             nets: live(d.nets.alive.iter()),
             pins: live(d.pins.alive.iter()),
         })
+    }
+}
+
+/// The parameters of `design.uniquify`: none.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DesignUniquifyParams {}
+
+/// The output of `design.uniquify`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DesignUniquified {
+    /// The number of module copies made.
+    pub copies: u32,
+}
+
+struct UniquifyCmd;
+
+impl Command<Ctx> for UniquifyCmd {
+    type Params = DesignUniquifyParams;
+    type Output = DesignUniquified;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta {
+            id: "design.uniquify",
+            doc: "Copies shared modules so that every module reached from the top has exactly one instance. The instance with the lowest ID keeps the original; a copy is named `<name>_<k>`.",
+            kind: CommandKind::Mutation,
+            undoable: true,
+            cancellable: false,
+            stability: Stability::Experimental,
+            knobs: &[],
+            inputs: &[],
+            outputs: &[],
+            requires: &[Fact::Netlist],
+            provides: &[],
+            invalidates: &[Fact::Placed, Fact::Legal, Fact::Parasitics],
+        }
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: DesignUniquifyParams) -> Result<DesignUniquified, Diagnostic> {
+        let mut t = ctx.db.begin();
+        let copies = sc_db::uniquify(&mut t).map_err(Diagnostic::from)?;
+        let _ = t.commit("design.uniquify");
+        Ok(DesignUniquified { copies })
     }
 }
 
@@ -316,6 +361,41 @@ mod tests {
         }
         assert_eq!(reg.command("db.migrate").unwrap().meta().inputs, ["path"]);
         assert_eq!(reg.command("db.migrate").unwrap().meta().outputs, ["out"]);
+    }
+
+    #[test]
+    fn design_uniquify_contract() {
+        let reg = standard();
+        let m = reg.command("design.uniquify").unwrap().meta();
+        assert_eq!(m.kind, CommandKind::Mutation);
+        assert!(m.undoable && !m.cancellable);
+        assert_eq!(m.stability, Stability::Experimental);
+        assert!(m.knobs.is_empty() && m.inputs.is_empty() && m.outputs.is_empty());
+        assert_eq!(m.requires, [Fact::Netlist]);
+        assert_eq!(m.provides, []);
+        assert_eq!(m.invalidates, [Fact::Placed, Fact::Legal, Fact::Parasitics]);
+    }
+
+    #[test]
+    fn design_uniquify_runs() {
+        let reg = standard();
+        let mut ctx = Ctx::new(Db::new());
+        let e = run(&reg, "design.uniquify", &mut ctx, json!({})).unwrap_err();
+        assert_eq!(e.code.as_str(), "DB0013");
+        let e = run(&reg, "design.uniquify", &mut ctx, json!({"x": 1})).unwrap_err();
+        assert_eq!(e.code.as_str(), "API0001");
+        let mut t = ctx.db.begin();
+        let leaf = t.add_module("leaf");
+        let top = t.add_module("top");
+        t.add_inst("a", top, MasterRef::Module(leaf)).unwrap();
+        t.add_inst("b", top, MasterRef::Module(leaf)).unwrap();
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("setup");
+        let out = run(&reg, "design.uniquify", &mut ctx, json!({})).unwrap();
+        assert_eq!(out["copies"], 1);
+        ctx.db.undo().unwrap();
+        let out = run(&reg, "db.stats", &mut ctx, json!({})).unwrap();
+        assert_eq!(out["modules"], 2);
     }
 
     #[test]

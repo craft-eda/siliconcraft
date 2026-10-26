@@ -30,6 +30,8 @@ pub const DB0010: Code = Code::new("DB0010");
 pub const DB0011: Code = Code::new("DB0011");
 /// Code `DB0012`: region still used by a group.
 pub const DB0012: Code = Code::new("DB0012");
+/// Code `DB0013`: the design has no top module.
+pub const DB0013: Code = Code::new("DB0013");
 
 /// Code `DB0201`: cell defined in two libraries.
 pub const DB0201: Code = Code::new("DB0201");
@@ -109,6 +111,9 @@ pub enum DbError {
     /// A library set is loaded already. A design takes one.
     #[error("a library set is already loaded")]
     LibsLoaded,
+    /// The design has no top module.
+    #[error("the design has no top module")]
+    NoTop,
 }
 
 /// The rule a shape value broke. The message names the rule.
@@ -159,6 +164,7 @@ impl From<DbError> for Diagnostic {
             DbError::BadShape(_) => DB0011,
             DbError::RegionInUse { .. } => DB0012,
             DbError::LibsLoaded => DB0205,
+            DbError::NoTop => DB0013,
         };
         let d = Diagnostic::error(code, e.to_string());
         match e {
@@ -243,6 +249,9 @@ pub const CODES: &[CodeInfo] = &[
         code: DB0012,
         summary: "region still used by a group",
         explanation: "A database call deleted a region while a live group is bound to it. The call had no effect. Delete the groups first, or bind them to another region. Severity: error.",
+        code: DB0013,
+        summary: "design has no top module",
+        explanation: "A command needs the top module of the netlist, and the design has none. The call had no effect. Read a netlist that names a top module, or set one. Severity: error.",
     },
     CodeInfo {
         code: DB0101,
@@ -372,6 +381,7 @@ mod tests {
                 group: GroupId::new(0),
             },
             DbError::LibsLoaded,
+            DbError::NoTop,
         ];
         let p = || "x.sccp".to_string();
         let cp = [
