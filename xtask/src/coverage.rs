@@ -1,10 +1,11 @@
 //! Parser coverage as numbers: how many constructs of each published reference are supported,
 //! ignored with a note or an error. The generated coverage pages show the same numbers.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use anyhow::{Context, Result, bail};
-use sc_io::coverage::{Construct, Counts, Item, Report, lookup, parse_inventory, report};
+use sc_io::coverage::{Construct, Counts, Item, Report, Support, lookup, parse_inventory, report};
 
 /// A format with a construct table and an inventory of its published reference.
 pub struct Format {
@@ -28,6 +29,8 @@ pub struct Format {
     /// The edition of the reference that the inventory cites, named on the page. Empty if the
     /// version column says it.
     pub reference: &'static str,
+    /// The edition in a few words, for the overview. Empty to list the versions instead.
+    pub edition: &'static str,
 }
 
 /// The formats with a reader, in output order.
@@ -42,6 +45,7 @@ pub const FORMATS: &[Format] = &[
         versions: sc_io::liberty::VERSIONS,
         writes: &[],
         reference: "Liberty User Guides and Reference Manual Suite R-2020.09. RM is the Reference Manual and UG1 is User Guide Volume 1; CCST, CCSN and CCSP are the CCS timing (3.4), noise (1.4) and power (5.0) characterization guides. Pages are the printed page numbers. A physical library file (UG2) is rejected with LIB0010 and not inventoried.",
+        edition: "R-2020.09",
     },
     Format {
         name: "LEF",
@@ -53,6 +57,7 @@ pub const FORMATS: &[Format] = &[
         versions: sc_io::lef::VERSIONS,
         writes: &[],
         reference: "",
+        edition: "",
     },
     Format {
         name: "Bookshelf",
@@ -64,6 +69,7 @@ pub const FORMATS: &[Format] = &[
         versions: sc_io::bookshelf::VERSIONS,
         writes: sc_io::bookshelf::WRITTEN,
         reference: "",
+        edition: "",
     },
     Format {
         name: "DEF",
@@ -75,17 +81,19 @@ pub const FORMATS: &[Format] = &[
         versions: sc_io::def::VERSIONS,
         writes: sc_io::def::WRITTEN,
         reference: "",
+        edition: "",
     },
     Format {
-        name: "Verilog",
+        name: "Verilog netlist",
         table: sc_io::verilog::CONSTRUCTS,
         inventory: sc_io::verilog::INVENTORY,
         page: "verilog.md",
-        title: "Verilog coverage",
+        title: "Verilog netlist coverage",
         source: "sc_io::verilog::CONSTRUCTS",
         versions: sc_io::verilog::VERSIONS,
         writes: sc_io::verilog::WRITTEN,
         reference: "IEEE Std 1800-2023. Clauses are cited as cl. with the printed page p. Every reserved keyword of Annex B, Table B.1 and every compiler directive of clause 22 has a row.",
+        edition: "IEEE 1800-2023",
     },
     Format {
         name: "SDC",
@@ -97,6 +105,7 @@ pub const FORMATS: &[Format] = &[
         versions: sc_io::sdc::VERSIONS,
         writes: &[],
         reference: "SDC 2.2 application note (June 2024). Pages are the printed page numbers. Every command of Tables 1 to 3 and of the SDC Syntax appendix has a row, with every argument the appendix lists for it.",
+        edition: "SDC 2.2 (June 2024)",
     },
     Format {
         name: "SystemVerilog",
@@ -108,6 +117,7 @@ pub const FORMATS: &[Format] = &[
         versions: sc_frontend::VERSIONS,
         writes: &[],
         reference: "IEEE Std 1800-2023. Clauses are cited as cl. with the printed page p.",
+        edition: "IEEE 1800-2023",
     },
     Format {
         name: "AIGER",
@@ -119,6 +129,7 @@ pub const FORMATS: &[Format] = &[
         versions: sc_bit::aiger::VERSIONS,
         writes: sc_bit::aiger::WRITES,
         reference: "",
+        edition: "",
     },
 ];
 
@@ -167,6 +178,193 @@ fn version_problems(f: &Format, items: &[Item<'_>]) -> Vec<String> {
             )
         })
         .collect()
+}
+
+/// The word and the definition of a support level. The page CSS colours the class
+/// `cov-<word>`.
+fn level(s: Support) -> (&'static str, &'static str) {
+    match s {
+        Support::Supported => ("supported", "The reader accepts the construct and uses it."),
+        Support::Ignored => (
+            "ignored",
+            "The reader skips the construct with a note and a count. Skipping it cannot change a result.",
+        ),
+        Support::Warned => (
+            "warned",
+            "The reader skips the construct with a warning and a count. The result may differ, and a tracked issue says how.",
+        ),
+        Support::Error => (
+            "error",
+            "The reader rejects the construct with a diagnostic code.",
+        ),
+    }
+}
+
+const LEVELS: [Support; 4] = [
+    Support::Supported,
+    Support::Ignored,
+    Support::Warned,
+    Support::Error,
+];
+
+fn count_of(c: &Counts, s: Support) -> usize {
+    match s {
+        Support::Supported => c.supported,
+        Support::Ignored => c.ignored,
+        Support::Warned => c.warned,
+        Support::Error => c.error,
+    }
+}
+
+/// The status of a construct: a small square in the colour of the level, then the word. The
+/// word carries the meaning; the colour is a second cue.
+pub fn status(s: Support) -> String {
+    let word = level(s).0;
+    format!(
+        "<span class=\"cov-status cov-{word}\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> {word}</span>"
+    )
+}
+
+/// One hairline bar: a segment per non-empty level with widths in proportion to the counts. The
+/// numbers are in the label, so the bar does not rely on colour.
+pub fn bar(label: &str, c: &Counts) -> String {
+    let mut out = format!(
+        "<span class=\"cov-bar not-content\" role=\"img\" aria-label=\"{label}: {} supported, {} ignored, {} warned, {} error\">",
+        c.supported, c.ignored, c.warned, c.error
+    );
+    for s in LEVELS {
+        let n = count_of(c, s);
+        if n > 0 {
+            let _ = write!(
+                out,
+                "<span class=\"cov-seg cov-{}\" style=\"flex-grow:{n}\"></span>",
+                level(s).0
+            );
+        }
+    }
+    out.push_str("</span>");
+    out
+}
+
+/// The summary line under the bar of a page: the total, then each level with its count.
+fn summary_line(c: &Counts) -> String {
+    let mut out = format!(
+        "<p class=\"cov-summary not-content\">{} constructs",
+        c.total()
+    );
+    for (i, s) in LEVELS.into_iter().enumerate() {
+        out.push_str(if i == 0 { ": " } else { " \u{b7} " });
+        let _ = write!(
+            out,
+            "{} <span class=\"cov-n\">{}</span>",
+            status(s),
+            count_of(c, s)
+        );
+    }
+    out.push_str("</p>");
+    out
+}
+
+/// The definitions of the four levels, at the top of the overview. The format pages link to
+/// its anchor.
+pub fn level_definitions() -> String {
+    let mut out = String::from("<dl id=\"levels\" class=\"cov-defs\">\n");
+    for s in LEVELS {
+        let _ = writeln!(out, "<dt>{}</dt>\n<dd>{}</dd>", status(s), level(s).1);
+    }
+    out.push_str("</dl>");
+    out
+}
+
+/// The rows of `constructs` in `context` by support level.
+pub fn row_counts(constructs: &[Construct], context: &str) -> Counts {
+    let mut c = Counts::default();
+    for row in constructs.iter().filter(|r| r.context == context) {
+        match row.support {
+            Support::Supported => c.supported += 1,
+            Support::Ignored => c.ignored += 1,
+            Support::Warned => c.warned += 1,
+            Support::Error => c.error += 1,
+        }
+    }
+    c
+}
+
+/// Plain text toggles that filter the construct table that follows them. The script of the
+/// site wires them; the CSS hides them without it.
+pub fn filter_toggles(c: &Counts) -> String {
+    let mut out = String::from(
+        "<div class=\"cov-filter not-content\" role=\"group\" aria-label=\"Show constructs by support\"><span>Show:</span> ",
+    );
+    let _ = write!(
+        out,
+        "<button type=\"button\" data-filter=\"all\" aria-pressed=\"true\">all <span class=\"cov-n\">{}</span></button>",
+        c.total()
+    );
+    for s in LEVELS {
+        let word = level(s).0;
+        let _ = write!(
+            out,
+            " <span aria-hidden=\"true\">\u{b7}</span> <button type=\"button\" data-filter=\"{word}\" aria-pressed=\"false\">{word} <span class=\"cov-n\">{}</span></button>",
+            count_of(c, s)
+        );
+    }
+    out.push_str("</div>");
+    out
+}
+
+/// The registered diagnostic codes.
+pub fn known_codes() -> BTreeSet<&'static str> {
+    sc_app::codes::registered()
+        .iter()
+        .flat_map(|k| k.codes.iter().flat_map(|t| t.iter()))
+        .map(|c| c.code.as_str())
+        .collect()
+}
+
+/// `text` with every registered code made a link to its anchor on the codes page.
+pub fn link_codes(text: &str, known: &BTreeSet<&str>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut word = String::new();
+    let flush = |out: &mut String, word: &mut String| {
+        if known.contains(word.as_str()) {
+            let _ = write!(out, "<a href=\"/reference/codes/#{word}\">{word}</a>");
+        } else {
+            out.push_str(word);
+        }
+        word.clear();
+    };
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() {
+            word.push(ch);
+        } else {
+            flush(&mut out, &mut word);
+            out.push(ch);
+        }
+    }
+    flush(&mut out, &mut word);
+    out
+}
+
+/// The slug of the page of `f`, as in its URL.
+pub fn slug(f: &Format) -> &str {
+    f.page.trim_end_matches(".md")
+}
+
+/// The edition of the reference that `f` cites, in a few words.
+pub fn edition(f: &Format) -> String {
+    if f.edition.is_empty() {
+        f.versions.join(", ")
+    } else {
+        f.edition.to_owned()
+    }
+}
+
+/// The header of a table of counts. The numbers are right-aligned.
+fn counts_header(first: &str) -> String {
+    format!(
+        "| {first} | Supported | Ignored | Warned | Error | Total |\n|---|---:|---:|---:|---:|---:|\n"
+    )
 }
 
 pub fn counts_cells(c: &Counts) -> String {
@@ -225,22 +423,18 @@ context that the reference does not show, and their note column says so.\n",
         r.extra.total(),
         r.not_shown
     );
-    out.push_str(
-        "| | Supported | Ignored (note) | Warned | Error | Total |\n|---|---|---|---|---|---|\n",
-    );
+    let _ = writeln!(out, "{}\n", bar("All constructs", &r.total));
+    let _ = writeln!(out, "{}\n", summary_line(&r.total));
+    out.push_str(&counts_header(""));
     let _ = writeln!(out, "| All | {} |", counts_cells(&r.total));
     let _ = writeln!(out, "| Extra rows | {} |\n", counts_cells(&r.extra));
     out.push_str("### By version\n\n");
-    out.push_str(
-        "| Version | Supported | Ignored (note) | Warned | Error | Total |\n|---|---|---|---|---|---|\n",
-    );
+    out.push_str(&counts_header("Version"));
     for (v, c) in &r.by_version {
         let _ = writeln!(out, "| {v} | {} |", counts_cells(c));
     }
     out.push_str("\n### By context\n\n");
-    out.push_str(
-        "| Context | Supported | Ignored (note) | Warned | Error | Total |\n|---|---|---|---|---|---|\n",
-    );
+    out.push_str(&counts_header("Context"));
     for (ctx, c) in &r.by_context {
         let _ = writeln!(out, "| {ctx} | {} |", counts_cells(c));
     }
@@ -310,6 +504,7 @@ mod tests {
             versions: &["1"],
             writes: &[],
             reference: "",
+            edition: "",
         };
         assert!(check(&[fixture("A\ttop\t1\tp\t\n")]).is_ok());
         assert!(check(&[fixture("A\ttop\t1\tp\t\nB\ttop\t1\tp\t\n")]).is_err());
@@ -409,7 +604,7 @@ mod tests {
         ];
         let with = crate::docs::coverage_page("T", "src", TABLE, &[], &[("top", "A")], "");
         assert!(with.contains("| Written |"));
-        assert!(with.contains("| `A` | supported |"));
+        assert!(with.contains("| `A` | <span class=\"cov-status cov-supported\">"));
         let a = with.lines().find(|l| l.starts_with("| `A`")).unwrap();
         let b = with.lines().find(|l| l.starts_with("| `B`")).unwrap();
         assert!(a.contains("| yes |"));

@@ -1,0 +1,153 @@
+/* Coverage pages. A level is a small square in a muted colour and the lowercase word; the word
+   carries the meaning. The markers and the bar segments use the same colours. Each colour has a
+   value for the light theme and one for the dark theme, at least 3:1 against the page. */
+
+:root {
+  --cov-supported: hsl(158, 38%, 29%);
+  --cov-ignored: hsl(220, 8%, 46%);
+  --cov-warned: hsl(36, 62%, 36%);
+  --cov-error: hsl(8, 52%, 42%);
+}
+:root[data-theme="dark"] {
+  --cov-supported: hsl(158, 28%, 56%);
+  --cov-ignored: hsl(220, 8%, 58%);
+  --cov-warned: hsl(38, 48%, 60%);
+  --cov-error: hsl(8, 52%, 68%);
+}
+
+/* The marker and the word. */
+.cov-status {
+  white-space: nowrap;
+}
+.cov-mark {
+  font-size: 0.8em;
+  vertical-align: 0.05em;
+}
+.cov-supported .cov-mark { color: var(--cov-supported); }
+.cov-ignored .cov-mark { color: var(--cov-ignored); }
+.cov-warned .cov-mark { color: var(--cov-warned); }
+.cov-error .cov-mark { color: var(--cov-error); }
+
+/* All numbers in tables and lines of the coverage pages align on the digits. */
+.cov-n,
+.cov-summary,
+.sl-markdown-content td[align="right"],
+.sl-markdown-content th[align="right"],
+.sl-markdown-content td[style*="text-align:right"],
+.sl-markdown-content th[style*="text-align:right"],
+.sl-markdown-content td[style*="text-align: right"],
+.sl-markdown-content th[style*="text-align: right"] {
+  font-variant-numeric: tabular-nums;
+}
+
+/* The bar: a hairline with square ends. Segment widths follow the counts through flex-grow. */
+.cov-bar {
+  display: flex;
+  width: 100%;
+  max-width: 10rem;
+  height: 4px;
+  background: transparent;
+}
+.cov-bar .cov-seg {
+  flex-basis: 0;
+}
+.cov-seg.cov-supported { background: var(--cov-supported); }
+.cov-seg.cov-ignored { background: var(--cov-ignored); }
+.cov-seg.cov-warned { background: var(--cov-warned); }
+.cov-seg.cov-error { background: var(--cov-error); }
+td .cov-bar {
+  min-width: 6rem;
+}
+/* The overview table is wide: tighter cells keep the bar column on screen. */
+.sl-markdown-content table:has(.cov-bar) {
+  font-size: var(--sl-text-sm);
+}
+.sl-markdown-content table:has(.cov-bar) :is(th, td) {
+  padding-inline: 0.5rem;
+}
+.sl-markdown-content table:has(.cov-bar) td:nth-child(2) {
+  white-space: nowrap;
+}
+.sl-markdown-content > .cov-bar {
+  margin-block: 1rem 0.5rem;
+}
+.sl-markdown-content > p > .cov-bar {
+  display: flex;
+  margin-block: 1rem 0.5rem;
+}
+
+/* The line under the bar of a page. */
+.cov-summary {
+  margin: 0 0 1.5rem;
+  font-size: var(--sl-text-sm);
+}
+
+/* The definitions at the top of the overview: body text. */
+.cov-defs {
+  margin: 1rem 0 1.5rem;
+}
+.cov-defs dt {
+  margin-top: 0.75rem;
+  font-weight: 600;
+}
+.cov-defs dd {
+  margin: 0.1rem 0 0;
+}
+
+.sl-markdown-content table:has(.cov-bar) td {
+  vertical-align: middle;
+}
+
+/* The filter: "Show: all · supported · ..." as text. The active toggle is underlined. Without
+   the script it stays hidden and the table shows every row. */
+.cov-filter {
+  display: none;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.5em;
+  margin: 0.5rem 0 0.5rem;
+  font-size: var(--sl-text-sm);
+  color: var(--sl-color-gray-2);
+}
+.cov-js .cov-filter {
+  display: flex;
+}
+.cov-filter button {
+  padding: 0.15rem 0.1rem;
+  border: 0;
+  background: none;
+  color: var(--sl-color-gray-1);
+  font: inherit;
+  cursor: pointer;
+}
+.cov-filter button:hover:not(:disabled) {
+  color: var(--sl-color-white);
+}
+.cov-filter button[aria-pressed="true"] {
+  color: var(--sl-color-white);
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.25em;
+}
+.cov-filter button:focus-visible {
+  outline: 2px solid var(--sl-color-text-accent);
+  outline-offset: 2px;
+}
+.cov-filter button:disabled {
+  color: var(--sl-color-gray-3);
+  cursor: default;
+}
+.cov-filter .cov-n {
+  margin-inline-start: 0.15em;
+}
+.cov-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+tr.cov-hidden {
+  display: none;
+}

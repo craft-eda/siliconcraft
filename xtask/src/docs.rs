@@ -1,5 +1,5 @@
 //! The documentation site in `docs/site` (Starlight). The pages under
-//! `reference/` are generated from repository files and code, never edited by
+//! `reference/` and `coverage/` are generated from repository files and code, never edited by
 //! hand, and ignored by git.
 
 use std::fmt::Write as _;
@@ -15,7 +15,7 @@ use sc_db::checkpoint::format::{
     SCHEMA_VERSION, SECTION_FIELDS,
 };
 use sc_db::checkpoint::sections::SECTIONS;
-use sc_io::coverage::{Construct, Item, Support, report};
+use sc_io::coverage::{Construct, Item, report};
 
 use crate::{cmd, coverage, labels};
 
@@ -84,8 +84,9 @@ fn check_unique(pages: &[(&str, String)]) -> Result<()> {
 }
 
 fn generate(root: &Path, cli: &Command) -> Result<()> {
-    let out = site_dir(root).join("src/content/docs/reference");
-    std::fs::create_dir_all(&out).with_context(|| format!("cannot create {}", out.display()))?;
+    let docs = site_dir(root).join("src/content/docs");
+    let out = docs.join("reference");
+    let coverage_out = docs.join("coverage");
     let read = |rel: &str| {
         std::fs::read_to_string(root.join(rel)).with_context(|| format!("cannot read {rel}"))
     };
@@ -93,7 +94,7 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
     let reg =
         Registry::standard(&build).map_err(|d| anyhow!("{}: {}", d.code.as_str(), d.message))?;
     let sc = sc_cli::args::command(&reg, &build);
-    let mut pages: Vec<(&str, String)> = vec![
+    let pages: Vec<(&str, String)> = vec![
         ("glossary.md", glossary_page(&read("GLOSSARY.md")?)),
         ("xtask.md", commands_page(cli)),
         ("sc.md", sc_page(&sc)),
@@ -113,12 +114,20 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
         ("slang-exchange.md", slang_exchange_page()),
         ("codes.md", codes_page()),
     ];
-    pages.extend(format_pages()?);
-    check_unique(&pages)?;
+    let mut coverage_pages: Vec<(&str, String)> = vec![("index.md", coverage_index()?)];
+    coverage_pages.extend(format_pages()?);
+    write_pages(&out, &pages)?;
+    write_pages(&coverage_out, &coverage_pages)
+}
+
+/// Writes `pages` into `dir` and removes the generated pages of `dir` that are not among them.
+fn write_pages(dir: &Path, pages: &[(&str, String)]) -> Result<()> {
+    check_unique(pages)?;
+    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let keep: Vec<&str> = pages.iter().map(|(n, _)| *n).collect();
-    remove_stale(&out, &keep)?;
+    remove_stale(dir, &keep)?;
     for (name, text) in pages {
-        let path = out.join(name);
+        let path = dir.join(name);
         std::fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))?;
     }
     Ok(())
@@ -387,7 +396,7 @@ pub(crate) fn coverage_page(
     if !reference.is_empty() {
         let _ = writeln!(out, "Reference: {reference}\n");
     }
-    out.push_str("An ignored construct gives one note with a count. An unknown construct gives one warning with a count.\n\n");
+    out.push_str("An ignored construct gives one note with a count. An unknown construct gives one warning with a count. The [overview](/coverage/#levels) defines the four levels.\n\n");
     if items.iter().any(|i| i.note == "parser only") {
         out.push_str("Entries marked parser only cite the Si2 parser grammar, because the Language References do not describe them.\n\n");
     }
@@ -415,8 +424,11 @@ fn construct_tables(
             contexts.push(c.context);
         }
     }
+    let known = coverage::known_codes();
     for ctx in contexts {
         let _ = writeln!(out, "### {ctx}\n");
+        let counts = coverage::row_counts(constructs, ctx);
+        let _ = writeln!(out, "{}\n", coverage::filter_toggles(&counts));
         out.push_str("| Construct | Support | Note |");
         out.push_str(" Version | Reference |");
         let cols = 5 + usize::from(written);
@@ -427,17 +439,12 @@ fn construct_tables(
         out.push_str(&"|---".repeat(cols));
         out.push_str("|\n");
         for c in constructs.iter().filter(|c| c.context == ctx) {
-            let support = match c.support {
-                Support::Supported => "supported",
-                Support::Ignored => "ignored (note)",
-                Support::Warned => "warned (optimistic)",
-                Support::Error => "error",
-            };
             let _ = write!(
                 out,
-                "| {} | {support} | {} |",
+                "| {} | {} | {} |",
                 code_span(c.name),
-                escape(c.note)
+                coverage::status(c.support),
+                coverage::link_codes(&escape(c.note), &known)
             );
             let (version, reference) = coverage::sources(constructs, items, c);
             let _ = write!(out, " {} | {} |", escape(&version), escape(&reference));
@@ -453,6 +460,46 @@ fn construct_tables(
         }
         out.push('\n');
     }
+}
+
+/// The coverage overview: the definitions of the four levels, then one table with a row per
+/// format.
+fn coverage_index() -> Result<String> {
+    let mut out = format!(
+        "---\ntitle: Coverage\n---\n\n{MARKER}\n\nThis page is generated from the construct tables \
+and inventories of the readers. Do not edit it.\n\n"
+    );
+    out.push_str(
+        "Every reader classifies each construct of the published reference of its format. \
+A construct is in one of four levels.\n\n",
+    );
+    let _ = writeln!(out, "{}\n", coverage::level_definitions());
+    out.push_str(
+        "The table has one row per format. The bar splits the constructs of the inventory by level, \
+in the order of the columns.\n\n",
+    );
+    out.push_str(
+        "| Format | Reference edition | Constructs | Supported | Ignored | Warned | Error | Share |\n\
+|---|---|---:|---:|---:|---:|---:|---|\n",
+    );
+    for f in coverage::FORMATS {
+        let r = report(f.table, &f.items()?);
+        let t = &r.total;
+        let _ = writeln!(
+            out,
+            "| [{}](/coverage/{}/) | {} | {} | {} | {} | {} | {} | {} |",
+            f.name,
+            coverage::slug(f),
+            escape(&coverage::edition(f)),
+            t.total(),
+            t.supported,
+            t.ignored,
+            t.warned,
+            t.error,
+            coverage::bar(f.name, t)
+        );
+    }
+    Ok(out)
 }
 
 /// One coverage page per format, as `(file name, text)`.
@@ -489,7 +536,8 @@ explanation says when each applies.\n\n",
         for c in codes {
             let _ = writeln!(
                 out,
-                "| `{}` | {} | {} |",
+                "| `{}` | <a id=\"{}\"></a>{} | {} |",
+                c.code.as_str(),
                 c.code.as_str(),
                 escape(c.summary),
                 escape(
@@ -914,6 +962,7 @@ fn type_name(p: &serde_json::Value) -> String {
 #[cfg(test)]
 mod tests {
     use clap::{CommandFactory, Parser};
+    use sc_io::coverage::Support;
 
     use super::*;
 
@@ -1099,13 +1148,13 @@ mod tests {
         )
         .unwrap();
         let page = coverage_page("Demo coverage", "src", &table, &items, &[], "");
-        assert!(page.contains("| `cell` | supported | a \\| b | 5.7 | p1, Cell |"));
-        assert!(page.contains("| `x` | ignored (note) |  | 6.0 | p2, X |"));
+        assert!(page.contains("| `cell` | <span class=\"cov-status cov-supported\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> supported</span> | a \\| b | 5.7 | p1, Cell |"));
+        assert!(page.contains("| `x` | <span class=\"cov-status cov-ignored\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> ignored</span> |  | 6.0 | p2, X |"));
         assert!(page.contains("1 entries have a context that the reference does not show"));
         assert!(page.starts_with("---\ntitle: Demo coverage\n---\n"));
-        assert!(page.contains("| `cell` | supported | a \\| b |"));
-        assert!(page.contains("| `x` | ignored (note) |"));
-        assert!(page.contains("| `y` | error |"));
+        assert!(page.contains("| `cell` | <span class=\"cov-status cov-supported\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> supported</span> | a \\| b |"));
+        assert!(page.contains("| `x` | <span class=\"cov-status cov-ignored\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> ignored</span> |"));
+        assert!(page.contains("| `y` | <span class=\"cov-status cov-error\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> error</span> |"));
         assert!(page.contains("### By context"));
         assert!(page.contains("An ignored construct gives one note with a count."));
         assert!(!page.contains("parser only"));
@@ -1220,12 +1269,12 @@ mod tests {
             },
         ];
         let page = coverage_page("T", "src", TABLE, &[], &[], "");
-        assert!(page.contains("| `\\|->` | ignored (note) |"), "{page}");
+        assert!(page.contains("| `\\|->` | <span class=\"cov-status cov-ignored\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> ignored</span> |"), "{page}");
         assert!(
-            page.contains("| `` `resetall `` | ignored (note) |"),
+            page.contains("| `` `resetall `` | <span class=\"cov-status cov-ignored\""),
             "{page}"
         );
-        assert!(page.contains("| `plain` | ignored (note) |"), "{page}");
+        assert!(page.contains("| `plain` | <span class=\"cov-status cov-ignored\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> ignored</span> |"), "{page}");
     }
 
     #[test]
@@ -1255,9 +1304,9 @@ mod tests {
         let a = page.find("### alpha").unwrap_or(0);
         assert!(z < a);
         let zeta = &page[z..a];
-        assert!(zeta.contains("| `a` | error |"));
-        assert!(zeta.contains("| `c` | ignored (note) |"));
-        assert!(page[a..].contains("| `b` | supported |"));
+        assert!(zeta.contains("| `a` | <span class=\"cov-status cov-error\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> error</span> |"));
+        assert!(zeta.contains("| `c` | <span class=\"cov-status cov-ignored\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> ignored</span> |"));
+        assert!(page[a..].contains("| `b` | <span class=\"cov-status cov-supported\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> supported</span> |"));
     }
 
     fn standard() -> (Registry, BuildId) {
@@ -1457,14 +1506,227 @@ mod tests {
         }
     }
 
+    /// The `flex-grow` values of the segments of the first bar in `html`.
+    fn bar_segments(html: &str) -> Vec<u64> {
+        let start = html.find("<span class=\"cov-bar").expect("a bar");
+        let end = start + html[start..].find("</span></span>").expect("a closed bar");
+        html[start..end]
+            .split("flex-grow:")
+            .skip(1)
+            .map(|t| {
+                t.chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+                    .parse()
+                    .unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_coverage_page_has_a_bar_that_adds_up() {
+        for ((_, text), f) in format_pages().unwrap().iter().zip(coverage::FORMATS) {
+            let total = report(f.table, &f.items().unwrap()).total.total();
+            let numbers = &text[text.find("## Numbers").unwrap()..];
+            assert!(numbers.contains("role=\"img\""), "{}", f.name);
+            assert_eq!(
+                bar_segments(numbers).iter().sum::<u64>(),
+                total as u64,
+                "{}",
+                f.name
+            );
+        }
+    }
+
+    #[test]
+    fn a_page_has_one_bar_and_no_bar_per_context() {
+        for ((_, text), f) in format_pages().unwrap().iter().zip(coverage::FORMATS) {
+            assert_eq!(text.matches("class=\"cov-bar ").count(), 1, "{}", f.name);
+            assert!(!text.contains("pill"), "{}", f.name);
+            assert!(
+                text.contains("(/coverage/#levels)"),
+                "{} does not link to the definitions",
+                f.name
+            );
+        }
+    }
+
+    #[test]
+    fn every_construct_row_has_exactly_one_status_marker() {
+        for ((_, text), f) in format_pages().unwrap().iter().zip(coverage::FORMATS) {
+            let constructs = &text[text.find("## Constructs").unwrap()..];
+            let rows: Vec<&str> = constructs
+                .lines()
+                .filter(|l| l.starts_with("| `") || l.starts_with("| ``"))
+                .collect();
+            assert_eq!(rows.len(), f.table.len(), "{}", f.name);
+            for row in rows {
+                assert_eq!(row.matches("class=\"cov-status ").count(), 1, "{row}");
+                assert_eq!(row.matches("class=\"cov-mark\"").count(), 1, "{row}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_status_is_a_marker_and_the_lowercase_word() {
+        for (support, word) in [
+            (Support::Supported, "supported"),
+            (Support::Ignored, "ignored"),
+            (Support::Warned, "warned"),
+            (Support::Error, "error"),
+        ] {
+            let status = coverage::status(support);
+            assert!(
+                status.contains(&format!("cov-status cov-{word}\"")),
+                "{status}"
+            );
+            assert!(
+                status.contains("aria-hidden=\"true\">\u{25a0}</span>"),
+                "{status}"
+            );
+            assert!(
+                status.ends_with(&format!("</span> {word}</span>")),
+                "{status}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_overview_defines_the_levels_and_has_one_row_per_format() {
+        let page = coverage_index().unwrap();
+        assert!(page.starts_with("---\ntitle: Coverage\n---\n"));
+        assert!(!page.contains("generated from `"), "{page}");
+        let defs = &page[page.find("<dl id=\"levels\"").unwrap()..page.find("</dl>").unwrap()];
+        assert_eq!(defs.matches("<dt>").count(), 4);
+        assert_eq!(defs.matches("<dd>").count(), 4);
+        assert!(!page.contains("cov-pill") && !page.contains("cov-card"));
+        let rows: Vec<&str> = page.lines().filter(|l| l.starts_with("| [")).collect();
+        assert_eq!(rows.len(), coverage::FORMATS.len());
+        for (row, f) in rows.iter().zip(coverage::FORMATS) {
+            let t = report(f.table, &f.items().unwrap()).total;
+            assert!(
+                row.starts_with(&format!(
+                    "| [{}](/coverage/{}/) |",
+                    f.name,
+                    coverage::slug(f)
+                )),
+                "{row}"
+            );
+            assert!(
+                row.contains(&format!(
+                    "| {} | {} | {} | {} | {} | <span",
+                    t.total(),
+                    t.supported,
+                    t.ignored,
+                    t.warned,
+                    t.error
+                )),
+                "{row}"
+            );
+            assert_eq!(bar_segments(row).iter().sum::<u64>(), t.total() as u64);
+            assert_eq!(row.matches("cov-bar ").count(), 1, "{row}");
+        }
+    }
+
+    #[test]
+    fn the_netlist_reader_is_not_named_like_the_language() {
+        let names: Vec<&str> = coverage::FORMATS.iter().map(|f| f.name).collect();
+        assert!(names.contains(&"Verilog netlist"));
+        assert!(names.contains(&"SystemVerilog"));
+        assert!(!names.contains(&"Verilog"));
+        let pages = format_pages().unwrap();
+        let (_, text) = pages.iter().find(|(n, _)| *n == "verilog.md").unwrap();
+        assert!(text.starts_with("---\ntitle: Verilog netlist coverage\n---\n"));
+    }
+
+    #[test]
+    fn the_filter_is_plain_text_toggles_with_counts() {
+        let c = sc_io::coverage::Counts {
+            supported: 3,
+            ignored: 2,
+            warned: 0,
+            error: 1,
+        };
+        let html = coverage::filter_toggles(&c);
+        assert!(html.contains("<span>Show:</span>"));
+        for (word, n) in [
+            ("all", 6),
+            ("supported", 3),
+            ("ignored", 2),
+            ("warned", 0),
+            ("error", 1),
+        ] {
+            assert!(
+                html.contains(&format!(
+                    "data-filter=\"{word}\" aria-pressed=\"{}\">{word} <span class=\"cov-n\">{n}</span></button>",
+                    word == "all"
+                )),
+                "{word}: {html}"
+            );
+        }
+        assert_eq!(html.matches("<button").count(), 5);
+    }
+
+    #[test]
+    fn codes_in_notes_link_to_the_codes_page() {
+        let known = std::collections::BTreeSet::from(["RTL0302", "LIB0004"]);
+        assert_eq!(
+            coverage::link_codes("see RTL0302, then (LIB0004). XYZ0001 stays", &known),
+            "see <a href=\"/reference/codes/#RTL0302\">RTL0302</a>, then \
+(<a href=\"/reference/codes/#LIB0004\">LIB0004</a>). XYZ0001 stays"
+        );
+        assert_eq!(
+            coverage::link_codes("XRTL0302 RTL03021", &known),
+            "XRTL0302 RTL03021"
+        );
+        // Every code of the codes page has the anchor that the links name.
+        let page = codes_page();
+        for krate in sc_app::codes::registered() {
+            for c in krate.codes.iter().flat_map(|t| t.iter()) {
+                let id = c.code.as_str();
+                assert!(page.contains(&format!("<a id=\"{id}\"></a>")), "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_page_links_to_the_old_reference_paths() {
+        let mut texts: Vec<(String, String)> = format_pages()
+            .unwrap()
+            .into_iter()
+            .map(|(n, t)| (n.to_owned(), t))
+            .collect();
+        texts.push(("index".into(), coverage_index().unwrap()));
+        texts.push(("codes".into(), codes_page()));
+        let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/site/src/content/docs");
+        for dir in ["design", "overview", "contributing"] {
+            for e in std::fs::read_dir(docs.join(dir)).unwrap() {
+                let p = e.unwrap().path();
+                texts.push((
+                    p.display().to_string(),
+                    std::fs::read_to_string(&p).unwrap(),
+                ));
+            }
+        }
+        for (name, text) in &texts {
+            for f in coverage::FORMATS {
+                let slug = f.page.trim_end_matches(".md");
+                assert!(
+                    !text.contains(&format!("reference/{slug}")),
+                    "{name} links to reference/{slug}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn aiger_page_lists_the_constructs() {
         let pages = format_pages().unwrap();
         let (_, text) = pages.iter().find(|(n, _)| *n == "aiger.md").unwrap();
         assert!(text.starts_with("---\ntitle: AIGER coverage\n---\n"));
-        assert!(text.contains("| `aag` | supported |"), "{text}");
-        assert!(text.contains("| `binary AND delta` | supported |"));
-        assert!(text.contains("| `j` | supported |"));
+        assert!(text.contains("| `aag` | <span class=\"cov-status cov-supported\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> supported</span> |"), "{text}");
+        assert!(text.contains("| `binary AND delta` | <span class=\"cov-status cov-supported\""));
+        assert!(text.contains("| `j` | <span class=\"cov-status cov-supported\""));
         assert!(text.contains("sc_bit::aiger::CONSTRUCTS"));
     }
 
@@ -1485,7 +1747,7 @@ mod tests {
         assert!(text.contains("| Construct | Support | Note | Version | Reference |"));
         assert!(
             text.contains(
-                "| `list` | supported | run by the evaluator, not stored | 2.2 | p15 Table 3, General-Purpose Commands |"
+                "| `list` | <span class=\"cov-status cov-supported\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> supported</span> | run by the evaluator, not stored | 2.2 | p15 Table 3, General-Purpose Commands |"
             ),
             "{text}"
         );
@@ -1500,12 +1762,12 @@ mod tests {
         assert!(
             lib.contains("Reference: Liberty User Guides and Reference Manual Suite R-2020.09.")
         );
-        assert!(lib.contains("| `altitude_unit` | ignored (note) | soft error rate data lost | 2020.09 | RM p21, altitude_unit Simple Attribute |"));
+        assert!(lib.contains("| `altitude_unit` | <span class=\"cov-status cov-ignored\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> ignored</span> | soft error rate data lost | 2020.09 | RM p21, altitude_unit Simple Attribute |"));
         assert!(!lib.contains("2017.06"));
         let vlg = page("verilog.md");
         assert!(vlg.contains("Reference: IEEE Std 1800-2023."));
         assert!(vlg.contains(
-            "| `module` | supported |  | 1800-2023 | cl. 23.2 p728, Module definitions |"
+            "| `module` | <span class=\"cov-status cov-supported\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> supported</span> |  | 1800-2023 | cl. 23.2 p728, Module definitions |"
         ));
         assert!(!vlg.contains("Not checked against a reference"));
     }

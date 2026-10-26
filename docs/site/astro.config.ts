@@ -7,9 +7,12 @@ export default defineConfig({
   integrations: [
     starlight({
       title: "SiliconCraft",
+      customCss: ["./src/styles/coverage.css"],
+      head: [{ tag: "script", attrs: { src: "/coverage-filter.js", defer: true } }],
       sidebar: [
         { label: "Overview", items: [{ autogenerate: { directory: "overview" } }] },
         { label: "Design", items: [{ autogenerate: { directory: "design" } }] },
+        { label: "Coverage", items: [{ autogenerate: { directory: "coverage" } }] },
         { label: "Reference", items: [{ autogenerate: { directory: "reference" } }] },
         { label: "Contributing", items: [{ autogenerate: { directory: "contributing" } }] },
       ],

@@ -8,6 +8,7 @@
 /docs/site/dist/
 /docs/site/.astro/
 /docs/site/src/content/docs/reference/
+/docs/site/src/content/docs/coverage/
 # Agent worktrees.
 /.claude/worktrees/
 # Optional cargo-fuzz crate: build output, corpus, crashes and lock file.

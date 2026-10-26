@@ -15,7 +15,7 @@ Repository tooling, run as `cargo xtask <command>`. It is not a platform crate, 
 - Property tests use the fixed seed. Exploration belongs in `cargo xtask fuzz`, which is not part of CI.
 - Layers: a crate depends only on lower layers, or on its own layer if listed under `same-layer`. A `sc-*` crate that is not listed is a violation; other crates are not checked.
 - `src/codes.rs` tests: every `pub` or `pub(crate)` `const X: Code = Code::new(...)` is registered once (`API` codes are registered inline), each crate uses its own prefixes (`API`, `KRN`, `BKS`/`IO`/`LEF`/`LIB`/`SDC`/`VLG`, `SCL`/`DB`, `LB`, `APP`), and `APP` and `DB` explanations end with a severity line.
-- Pages under `docs/site/.../reference/` are generated, ignored by git and never edited by hand.
+- Pages under `docs/site/.../reference/` and `docs/site/.../coverage/` are generated, ignored by git and never edited by hand. The coverage pages are `coverage/index` (the definitions of the four levels and one table row per `FORMATS` entry) and one page per format. They use inline HTML classes (`cov-status`, `cov-bar`, `cov-filter`) that `docs/site/src/styles/coverage.css` styles and `docs/site/public/coverage-filter.js` wires. Codes in notes link to the anchors (`<a id="CODE">`) that the codes page writes in the summary cell of each code.
 
 ## Recurring mistakes
 
