@@ -165,7 +165,7 @@ impl DbuPerMicron {
 /// How many times 5 divides `n` (for `n` above zero).
 fn factors_of_five(mut n: u64) -> u32 {
     let mut c = 0;
-    while n != 0 && n % 5 == 0 {
+    while n != 0 && n.is_multiple_of(5) {
         n /= 5;
         c += 1;
     }
@@ -213,7 +213,7 @@ mod tests {
             let at = DbuPerMicron::new(u32::try_from(s).unwrap()).unwrap();
             assert!(at.to_dbu(v).is_ok(), "{v} at {s}");
             // Half the scale does not work, when it is a smaller multiple.
-            if s % 2 == 0 {
+            if s.is_multiple_of(2) {
                 let half = DbuPerMicron::new(u32::try_from(s / 2).unwrap()).unwrap();
                 assert!(half.to_dbu(v).is_err(), "{v} at {}", s / 2);
             }
