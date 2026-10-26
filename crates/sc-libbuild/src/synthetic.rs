@@ -349,14 +349,22 @@ pub fn build_synthetic(
         tool_version: tool_version.to_owned(),
         input_paths: files.iter().map(|f| f.path.clone()).collect(),
     };
-    let (bytes, digest) = match format::encode(&library, input_hash, &meta)
-        .and_then(|b| library.digest().map(|d| (b, d)))
-    {
-        Ok(r) => r,
+    // `encode` validates once; the body digest is the header field `body_blake3`, so it needs
+    // no second validation and no second serialisation (`Library::digest` gives the same bytes).
+    let bytes = match format::encode(&library, input_hash, &meta) {
+        Ok(b) => b,
         Err(e) => {
             ctx.push(e.into());
             return Err(ctx.finish());
         }
+    };
+    let digest = match format::body_digest(bytes.as_slice()) {
+        Ok(Ok(d)) => d,
+        Ok(Err(e)) => {
+            ctx.push(e.into());
+            return Err(ctx.finish());
+        }
+        Err(e) => unreachable!("reading a slice does not fail: {e}"),
     };
     Ok(Built {
         library,

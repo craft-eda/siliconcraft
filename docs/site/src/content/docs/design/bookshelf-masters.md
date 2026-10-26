@@ -32,7 +32,7 @@ A Bookshelf design has no cell library: each node has its own size and each net 
 | bigblue3 | 1096812 | 19526 | 56.17 | 613806 / 44.52 |
 | bigblue4 | 2177353 | 50244 | 43.34 | 1224892 / 92.78 |
 
-- Load through `io.read_bookshelf`, measured with `cargo xtask bench ispd2005 --load` on the same benchmarks (`nix develop .#bench`, two runs, optimised build, nodes and nets as read, library built with default knobs). The time covers reading, grouping, building the synthetic library and loading the design. The peak resident set size over all eight loads in one process was 11.3 GiB (`VmHWM`). Measured alone (`cargo xtask bench ispd2005 --load --only bigblue4`, optimised build), bigblue4 loads in 73.6 s with a peak resident set size of 10.9 GiB (11461616 KiB), on a host with 61.9 GiB of RAM (`MemTotal` in `/proc/meminfo`); it is the largest of the eight, so the first figure is dominated by it. Whether a CI runner has the memory for it stays open (#144).
+- Load through `io.read_bookshelf`, measured with `cargo xtask bench ispd2005 --load` on the same benchmarks (`nix develop .#bench`, two runs, optimised build, nodes and nets as read, library built with default knobs). The time covers reading, grouping, building the synthetic library and loading the design. The peak resident set size over all eight loads in one process was 11.3 GiB (`VmHWM`). Measured alone (`cargo xtask bench ispd2005 --load --only bigblue4`, optimised build), bigblue4 loads in 29.1 s with a peak resident set size of 10.9 GiB (11473504 KiB), on a host with 61.9 GiB of RAM (`MemTotal` in `/proc/meminfo`) and a load average of 29 on 16 cores; it is the largest of the eight, so the first figure is dominated by it. The time columns below come from earlier runs with the eager validator (see "Library build cost"). Whether a CI runner has the memory for it stays open (#167).
 
 | Benchmark | Nodes | Terminals | Nets | Pins | Rows | Load time (s), run 1 / run 2 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -46,6 +46,15 @@ A Bookshelf design has no cell library: each node has its own size and each net 
 | bigblue4 | 2177353 | 8170 | 2229886 | 8900078 | 2694 | 306.12 / 92.78 |
 
 The times vary a lot between runs on this shared machine (bigblue4: 306 s and 93 s), so they are an order of magnitude only. Load time does not grow with size alone (bigblue2 loads faster than adaptec1).
+
+## Library build cost
+
+`build_synthetic` validates the library once and serialises it once. The body digest is the `body_blake3` header field of the encoded bytes, the value `Library::digest` computes, so it needs no second validation. The validator names a field with `format_args!`, so a name is formatted only when a check fails; the messages and error values are the same as with eager names (`nan_is_rejected` and `non_finite_names_a_table_and_a_fit_field` pin the exact names of a pin, a delay, a table and a fit field). The `.sclib` bytes and the digest are fixed: `tests/synthetic_bytes.rs` builds a fixed-seed generated design (3000 cells, 40 to 80 pins on every 97th, terminals) and pins the blake3 of the bytes, the digest and the length.
+
+- Cost on adaptec1 (211447 nodes, 14061 masters, release build, `cargo xtask bench ispd2005 --load --only adaptec1`): total load 2.8 to 8.7 s and user CPU 2.2 to 3.1 s over three runs, at a load average of 21 to 42 on 16 cores, so the figures are a range. Peak resident set size is 1.9 GiB. bigblue4 alone loads in 29.1 s with a peak of 10.9 GiB (11473504 KiB), at a load average of 29.
+- Evidence for the choice: timing the stages of `build_synthetic` on adaptec1 with the eager names and the double validation (load average about 40) gave masters 0.36 s, family assignment 0.03 s, `validate` 3.0 s, `encode` 3.3 s and `digest` 3.4 s; the two validations were about 85% of the build. The same bench gave total load 12.4 to 17.6 s and user CPU 11.6 to 12.4 s over three runs.
+- The bigblue4 pair, 73.6 s before and 29.1 s after, is one run each and not controlled: the earlier run states no load average and the later one ran at load 29. Only the adaptec1 ranges and the stage timings are repeated measurements.
+- Memory is not reduced by this choice; the library holds a full `Fit` and slew record per arc. Sharing identical arc records of masters with equal pin directions is tracked in #167.
 
 ## Loading
 

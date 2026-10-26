@@ -2,6 +2,7 @@
 //!
 //! See the module documentation of [`crate::library`] for the layout.
 
+use std::fmt::Arguments;
 use std::fs;
 use std::path::Path;
 
@@ -184,10 +185,10 @@ fn invalid(what: impl Into<String>) -> LibraryError {
 }
 
 /// Checks that a number is finite and not `-0.0`.
-fn num(v: f64, field: &str) -> Result<(), LibraryError> {
+fn num(v: f64, field: Arguments<'_>) -> Result<(), LibraryError> {
     if !v.is_finite() {
         return Err(LibraryError::NonFinite {
-            field: field.to_owned(),
+            field: field.to_string(),
         });
     }
     if v == 0.0 && v.is_sign_negative() {
@@ -196,14 +197,14 @@ fn num(v: f64, field: &str) -> Result<(), LibraryError> {
     Ok(())
 }
 
-fn opt_num(v: Option<f64>, field: &str) -> Result<(), LibraryError> {
+fn opt_num(v: Option<f64>, field: Arguments<'_>) -> Result<(), LibraryError> {
     v.map_or(Ok(()), |v| num(v, field))
 }
 
-fn check_table(t: &Table, field: &str) -> Result<(), LibraryError> {
+fn check_table(t: &Table, field: Arguments<'_>) -> Result<(), LibraryError> {
     for (axis, name) in [(&t.index_1, "index_1"), (&t.index_2, "index_2")] {
         for v in axis {
-            num(*v, &format!("{field}.{name}"))?;
+            num(*v, format_args!("{field}.{name}"))?;
         }
         if axis.windows(2).any(|w| w[0] >= w[1]) {
             return Err(invalid(format!(
@@ -212,7 +213,7 @@ fn check_table(t: &Table, field: &str) -> Result<(), LibraryError> {
         }
     }
     for v in &t.values {
-        num(*v, &format!("{field}.values"))?;
+        num(*v, format_args!("{field}.values"))?;
     }
     if t.var_1.is_none() {
         // A constant table: no axes and exactly one value.
@@ -239,7 +240,7 @@ fn check_table(t: &Table, field: &str) -> Result<(), LibraryError> {
     Ok(())
 }
 
-fn check_nldm(n: &Nldm, field: &str) -> Result<(), LibraryError> {
+fn check_nldm(n: &Nldm, field: Arguments<'_>) -> Result<(), LibraryError> {
     let tables = [
         (&n.cell_rise, "cell_rise"),
         (&n.cell_fall, "cell_fall"),
@@ -250,13 +251,18 @@ fn check_nldm(n: &Nldm, field: &str) -> Result<(), LibraryError> {
     ];
     for (t, name) in tables {
         if let Some(t) = t {
-            check_table(t, &format!("{field}.{name}"))?;
+            check_table(t, format_args!("{field}.{name}"))?;
         }
     }
     Ok(())
 }
 
-fn check_var(v: FnVar, pins: usize, has_seq: bool, field: &str) -> Result<(), LibraryError> {
+fn check_var(
+    v: FnVar,
+    pins: usize,
+    has_seq: bool,
+    field: Arguments<'_>,
+) -> Result<(), LibraryError> {
     match v {
         FnVar::Pin(p) if usize::from(p) >= pins => {
             Err(invalid(format!("{field}: pin {p} out of range")))
@@ -268,7 +274,12 @@ fn check_var(v: FnVar, pins: usize, has_seq: bool, field: &str) -> Result<(), Li
     }
 }
 
-fn check_aig(a: &Aig, pins: usize, has_seq: bool, field: &str) -> Result<(), LibraryError> {
+fn check_aig(
+    a: &Aig,
+    pins: usize,
+    has_seq: bool,
+    field: Arguments<'_>,
+) -> Result<(), LibraryError> {
     for v in &a.vars {
         check_var(*v, pins, has_seq, field)?;
     }
@@ -292,7 +303,7 @@ fn check_function(
     f: &Function,
     pins: usize,
     has_seq: bool,
-    field: &str,
+    field: Arguments<'_>,
 ) -> Result<(), LibraryError> {
     match f {
         Function::TruthTable { vars, bits } => {
@@ -318,26 +329,41 @@ fn check_opt_function(
     f: Option<&Function>,
     pins: usize,
     has_seq: bool,
-    field: &str,
+    field: Arguments<'_>,
 ) -> Result<(), LibraryError> {
     f.map_or(Ok(()), |f| check_function(f, pins, has_seq, field))
 }
 
-fn check_seq(s: &Sequential, pins: usize, field: &str) -> Result<(), LibraryError> {
-    check_function(&s.clocked_on, pins, true, &format!("{field}.clocked_on"))?;
-    check_function(&s.next_state, pins, true, &format!("{field}.next_state"))?;
-    check_opt_function(s.clear.as_ref(), pins, true, &format!("{field}.clear"))?;
-    check_opt_function(s.preset.as_ref(), pins, true, &format!("{field}.preset"))
+fn check_seq(s: &Sequential, pins: usize, field: Arguments<'_>) -> Result<(), LibraryError> {
+    check_function(
+        &s.clocked_on,
+        pins,
+        true,
+        format_args!("{field}.clocked_on"),
+    )?;
+    check_function(
+        &s.next_state,
+        pins,
+        true,
+        format_args!("{field}.next_state"),
+    )?;
+    check_opt_function(s.clear.as_ref(), pins, true, format_args!("{field}.clear"))?;
+    check_opt_function(
+        s.preset.as_ref(),
+        pins,
+        true,
+        format_args!("{field}.preset"),
+    )
 }
 
-fn check_shapes(shapes: &[Shape], layers: usize, field: &str) -> Result<(), LibraryError> {
+fn check_shapes(shapes: &[Shape], layers: usize, field: Arguments<'_>) -> Result<(), LibraryError> {
     if shapes.iter().any(|s| s.layer.index() >= layers) {
         return Err(invalid(format!("{field}: layer out of range")));
     }
     Ok(())
 }
 
-fn check_fit(f: &Fit, field: &str) -> Result<(), LibraryError> {
+fn check_fit(f: &Fit, field: Arguments<'_>) -> Result<(), LibraryError> {
     for (v, n) in [
         (f.a_ps, "a_ps"),
         (f.b_ps, "b_ps"),
@@ -350,7 +376,7 @@ fn check_fit(f: &Fit, field: &str) -> Result<(), LibraryError> {
         (f.gain_lo, "gain_lo"),
         (f.gain_hi, "gain_hi"),
     ] {
-        num(v, &format!("{field}.{n}"))?;
+        num(v, format_args!("{field}.{n}"))?;
     }
     if f.rms_ps < 0.0 {
         return Err(invalid(format!("{field}.rms_ps is negative")));
@@ -384,11 +410,11 @@ fn check_fit(f: &Fit, field: &str) -> Result<(), LibraryError> {
 }
 
 fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
-    let field = format!("master {}", m.name);
+    let field = format_args!("master {}", m.name);
     if m.site.is_some_and(|s| s.index() >= lib.sites.len()) {
         return Err(invalid(format!("{field}: site out of range")));
     }
-    opt_num(m.area_um2, &format!("{field}.area_um2"))?;
+    opt_num(m.area_um2, format_args!("{field}.area_um2"))?;
     if m.pins.len() > usize::from(u16::MAX) + 1 {
         return Err(invalid(format!("{field}: too many pins")));
     }
@@ -398,51 +424,51 @@ fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
     let pins = m.pins.len();
     let has_seq = m.seq.is_some();
     for p in &m.pins {
-        let pf = format!("{field}.{}", p.name);
-        num(p.cap_ff, &format!("{pf}.cap_ff"))?;
-        opt_num(p.rise_cap_ff, &format!("{pf}.rise_cap_ff"))?;
-        opt_num(p.fall_cap_ff, &format!("{pf}.fall_cap_ff"))?;
-        opt_num(p.max_transition_ps, &format!("{pf}.max_transition_ps"))?;
-        opt_num(p.max_cap_ff, &format!("{pf}.max_cap_ff"))?;
+        let pf = format_args!("{field}.{}", p.name);
+        num(p.cap_ff, format_args!("{pf}.cap_ff"))?;
+        opt_num(p.rise_cap_ff, format_args!("{pf}.rise_cap_ff"))?;
+        opt_num(p.fall_cap_ff, format_args!("{pf}.fall_cap_ff"))?;
+        opt_num(p.max_transition_ps, format_args!("{pf}.max_transition_ps"))?;
+        opt_num(p.max_cap_ff, format_args!("{pf}.max_cap_ff"))?;
         check_opt_function(
             p.function.as_ref(),
             pins,
             has_seq,
-            &format!("{pf}.function"),
+            format_args!("{pf}.function"),
         )?;
         check_opt_function(
             p.three_state.as_ref(),
             pins,
             has_seq,
-            &format!("{pf}.three_state"),
+            format_args!("{pf}.three_state"),
         )?;
-        check_shapes(&p.shapes, lib.layers.len(), &pf)?;
+        check_shapes(&p.shapes, lib.layers.len(), pf)?;
     }
     check_shapes(
         &m.obstructions,
         lib.layers.len(),
-        &format!("{field}.obstructions"),
+        format_args!("{field}.obstructions"),
     )?;
     if let Some(s) = &m.seq {
-        check_seq(s, pins, &format!("{field}.seq"))?;
+        check_seq(s, pins, format_args!("{field}.seq"))?;
     }
     for (i, a) in m.arcs.iter().enumerate() {
-        let af = format!("{field}.arcs[{i}]");
+        let af = format_args!("{field}.arcs[{i}]");
         if usize::from(a.from) >= pins || usize::from(a.to) >= pins {
             return Err(invalid(format!("{af}: pin index out of range")));
         }
-        check_nldm(&a.tables, &format!("{af}.tables"))?;
+        check_nldm(&a.tables, format_args!("{af}.tables"))?;
         if let Some(fit) = &a.fit {
             for (f, e, sl) in [
                 (&fit.rise, "rise", &fit.rise_slew),
                 (&fit.fall, "fall", &fit.fall_slew),
             ] {
-                check_fit(f, &format!("{af}.fit.{e}"))?;
+                check_fit(f, format_args!("{af}.fit.{e}"))?;
                 if let Some(sl) = sl {
-                    let sf = format!("{af}.fit.{e}_slew");
-                    num(sl.f_ps, &format!("{sf}.f_ps"))?;
-                    num(sl.g_ps, &format!("{sf}.g_ps"))?;
-                    num(sl.rms_ps, &format!("{sf}.rms_ps"))?;
+                    let sf = format_args!("{af}.fit.{e}_slew");
+                    num(sl.f_ps, format_args!("{sf}.f_ps"))?;
+                    num(sl.g_ps, format_args!("{sf}.g_ps"))?;
+                    num(sl.rms_ps, format_args!("{sf}.rms_ps"))?;
                     if sl.rms_ps < 0.0 {
                         return Err(invalid(format!("{sf}.rms_ps is negative")));
                     }
@@ -539,19 +565,19 @@ impl Library {
             return Err(invalid("dbu_per_micron is zero"));
         }
         if let DelayKind::Unit { delay_ps } = self.delay {
-            num(delay_ps, "delay.delay_ps")?;
+            num(delay_ps, format_args!("delay.delay_ps"))?;
         }
         if let Some(r) = &self.ref_slew {
-            num(r.ps, "ref_slew.ps")?;
+            num(r.ps, format_args!("ref_slew.ps"))?;
             if r.ps <= 0.0 {
                 return Err(invalid("ref_slew.ps is not positive"));
             }
         }
         for l in &self.layers {
-            let f = format!("layer {}", l.name);
-            opt_num(l.r_kohm_per_um, &format!("{f}.r_kohm_per_um"))?;
-            opt_num(l.c_ff_per_um, &format!("{f}.c_ff_per_um"))?;
-            opt_num(l.via_r_kohm, &format!("{f}.via_r_kohm"))?;
+            let f = format_args!("layer {}", l.name);
+            opt_num(l.r_kohm_per_um, format_args!("{f}.r_kohm_per_um"))?;
+            opt_num(l.c_ff_per_um, format_args!("{f}.c_ff_per_um"))?;
+            opt_num(l.via_r_kohm, format_args!("{f}.via_r_kohm"))?;
         }
         if self.masters.windows(2).any(|w| w[0].name >= w[1].name) {
             return Err(invalid(
@@ -1120,18 +1146,52 @@ mod tests {
     fn nan_is_rejected() {
         let mut l = lib();
         l.masters[0].pins[0].cap_ff = f64::NAN;
-        assert!(matches!(
+        let name = format!(
+            "master {}.{}.cap_ff",
+            l.masters[0].name, l.masters[0].pins[0].name
+        );
+        assert_eq!(
             encode(&l, [7; 32], &meta()).unwrap_err(),
-            LibraryError::NonFinite { .. }
-        ));
+            LibraryError::NonFinite { field: name }
+        );
         let mut l = lib();
         l.delay = DelayKind::Unit {
             delay_ps: f64::INFINITY,
         };
-        assert!(matches!(
+        assert_eq!(
             encode(&l, [7; 32], &meta()).unwrap_err(),
-            LibraryError::NonFinite { .. }
-        ));
+            LibraryError::NonFinite {
+                field: "delay.delay_ps".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn non_finite_names_a_table_and_a_fit_field() {
+        let field = |l: &Library| encode(l, [7; 32], &meta()).unwrap_err();
+        let mut l = lib();
+        let name = l.masters[0].name.clone();
+        l.masters[0].arcs[0].tables.cell_rise = Some(Table {
+            var_1: None,
+            index_1: vec![],
+            var_2: None,
+            index_2: vec![],
+            values: vec![f64::NAN],
+        });
+        assert_eq!(
+            field(&l),
+            LibraryError::NonFinite {
+                field: format!("master {name}.arcs[0].tables.cell_rise.values")
+            }
+        );
+        let mut l = lib();
+        l.masters[0].arcs[0].fit.as_mut().unwrap().fall.a_ps = f64::NAN;
+        assert_eq!(
+            field(&l),
+            LibraryError::NonFinite {
+                field: format!("master {name}.arcs[0].fit.fall.a_ps")
+            }
+        );
     }
 
     /// Builds a file from the raw postcard encoding of `l`, skipping `validate`, with a
