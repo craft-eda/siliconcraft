@@ -1096,7 +1096,7 @@ pub const CODES: &[CodeInfo] = &[
         code: SDC0002,
         summary: "SDC command or option not supported",
         explanation: "The SDC file uses a command or option that the reader knows and does \
-                      not support, such as an object query used as a command, or an option \
+                      not support, such as an object query, `list` or `expr` used as a command, a `list` element with an unbalanced brace or a backslash, or an option \
                       whose result would make timing optimistic, or a variable with a namespace \
                       (`$::x`, `$ns::x`, #141). The message names it and the tracked issue \
                       where there is one. Severity: error.",
@@ -1123,7 +1123,7 @@ pub const CODES: &[CodeInfo] = &[
         code: SDC0005,
         summary: "SDC value of the wrong type or range",
         explanation: "A value is not what the command or option needs: an object query where \
-                      text fits, a query used as a pattern, a query that is not `get_clocks` \
+                      text fits, text mixed with queries in a `list`, a query used as a pattern, a query that is not `get_clocks` \
                       or that carries flags where clock names are needed, a name that is not \
                       text, or a number outside what the option takes (finite, sign, \
                       bounds, whole number, a list of the wrong shape or a unit that is not \
@@ -1187,7 +1187,7 @@ pub const CODES: &[CodeInfo] = &[
         summary: "bracket command not allowed in SDC",
         explanation: "A bracket holds something other than one object query (`get_ports`, \
                       `get_pins`, `get_cells`, `get_nets`, `get_clocks`, `all_inputs`, \
-                      `all_outputs`, `all_registers`) or `expr`. Tcl commands such as `foreach`, \
+                      `all_outputs`, `all_registers`), `list` or `expr`. Tcl commands such as `foreach`, \
                       `lindex` or `proc` are not supported. An empty bracket, or a bracket \
                       with more than one command, is an error too. Severity: error.",
     },

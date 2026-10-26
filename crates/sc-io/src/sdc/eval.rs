@@ -1,8 +1,8 @@
 //! The evaluator: SDC text to commands with evaluated words.
 //!
 //! The subset is: words in braces, quotes and bare; `set name value` with `$name`
-//! substitution; brackets that hold one object query or one numeric `expr`. Anything else
-//! is an error with a span, and evaluation goes on at the next command.
+//! substitution; brackets that hold one object query, one `list` or one numeric `expr`.
+//! Anything else is an error with a span, and evaluation goes on at the next command.
 
 use super::scan::{Kind, RawCommand, RawWord, Scanner, braced_end, bracket_end, continuation};
 use crate::codes::{
@@ -315,8 +315,8 @@ impl Eval<'_> {
             );
             return Err(self.err_at(SDC0002, msg, name.span));
         }
-        if name.value == "expr" {
-            let msg = "`expr` is only allowed inside brackets";
+        if name.value == "expr" || name.value == "list" {
+            let msg = format!("`{}` is only allowed inside brackets", name.value);
             return Err(self.err_at(SDC0002, msg, name.span));
         }
         if name.value == "set" {
@@ -544,9 +544,10 @@ impl Eval<'_> {
         let name = self.text(first.start, first.end).to_owned();
         let literal = first.kind == Kind::Bare && !name.contains(['$', '[', '\\']);
         let query = QUERIES.iter().find(|(n, _)| *n == name).map(|q| q.1);
-        if !literal || (name != "expr" && query.is_none()) {
-            let msg =
-                format!("`{name}` is not allowed in brackets; only object queries and `expr` are");
+        if !literal || (name != "expr" && name != "list" && query.is_none()) {
+            let msg = format!(
+                "`{name}` is not allowed in brackets; only object queries, `list` and `expr` are"
+            );
             return Err(self.err(SDC0013, msg, open, end));
         }
         let mut args = Vec::new();
@@ -563,6 +564,7 @@ impl Eval<'_> {
         }
         let whole = sp(open, end);
         match query {
+            None if name == "list" => self.list(args, open, end),
             None => {
                 let value = self.expr(&args, open, end)?;
                 Ok(Value::Str(Spanned { value, span: whole }))
@@ -775,6 +777,55 @@ impl Eval<'_> {
         }
     }
 
+    /// `list arg ...`: the arguments as one Tcl list, the same value as a braced list with those
+    /// elements. Queries stay queries, in order; text and queries cannot be mixed.
+    fn list(&mut self, args: Vec<Value>, open: usize, end: usize) -> Res<Value> {
+        let whole = sp(open, end);
+        if args.len() > MAX_LIST {
+            return Err(self.err(SDC0009, "a list has more than 1048576 elements", open, end));
+        }
+        let texts = args.iter().all(|a| matches!(a, Value::Str(_)));
+        let objects = args.iter().all(|a| matches!(a, Value::Objects(_)));
+        if !texts && !objects {
+            let msg = "`list` cannot mix text and object queries";
+            return Err(self.err(SDC0005, msg, open, end));
+        }
+        if objects && !args.is_empty() {
+            let mut out = Vec::new();
+            for a in args {
+                if let Value::Objects(o) = a {
+                    out.extend(o.value);
+                }
+            }
+            return Ok(Value::Objects(Spanned {
+                value: out,
+                span: whole,
+            }));
+        }
+        let mut text = String::new();
+        for a in &args {
+            let Value::Str(w) = a else { continue };
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            if let Some(e) = list_element(&w.value) {
+                text.push_str(&e);
+            } else {
+                let msg = format!(
+                    "the list element `{}` has an unbalanced brace or a backslash; Tcl escapes it, \
+                     and this reader reads no escapes in lists",
+                    w.value
+                );
+                return Err(self.err_at(SDC0002, msg, w.span));
+            }
+        }
+        self.charge(text.len(), open, end)?;
+        Ok(Value::Str(Spanned {
+            value: text,
+            span: whole,
+        }))
+    }
+
     fn expr(&mut self, args: &[Value], open: usize, end: usize) -> Res<String> {
         let mut text = String::new();
         for arg in args {
@@ -814,6 +865,28 @@ impl Eval<'_> {
             Err(ExprError::Bad(msg)) => Err(self.err(SDC0008, msg, open, end)),
         }
     }
+}
+
+/// One element of a Tcl list as text: bare when that reads back as one element, in braces when
+/// it is empty, has white space or starts with a brace or quote. `None` when braces cannot hold
+/// it: an unbalanced brace or a backslash.
+fn list_element(e: &str) -> Option<String> {
+    let plain = !e.is_empty()
+        && !e.starts_with(['{', '"'])
+        && !e.contains(|c: char| c.is_ascii_whitespace());
+    if plain && !e.contains('\\') {
+        return Some(e.to_owned());
+    }
+    let mut depth = 0usize;
+    for c in e.chars() {
+        match c {
+            '\\' => return None,
+            '{' => depth += 1,
+            '}' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+    }
+    (depth == 0).then(|| format!("{{{e}}}"))
 }
 
 /// The shortest decimal text that reads back as `v`: plain, or with an exponent when that
@@ -1198,7 +1271,7 @@ mod tests {
         let mut b: Vec<&str> = crate::sdc::EVALUATED
             .iter()
             .copied()
-            .filter(|n| *n != "set" && *n != "expr")
+            .filter(|n| !["set", "expr", "list"].contains(n))
             .collect();
         a.sort_unstable();
         b.sort_unstable();
@@ -1597,5 +1670,103 @@ mod tests {
                 ..
             }]
         ));
+    }
+
+    #[test]
+    fn list_is_a_brace_list_in_brackets() {
+        // `[list a {b c} d]` has the same elements as the braced list `{a {b c} d}`.
+        let (c, d) = run("x [list a {b c} d]\ny {a {b c} d}");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(s(&c[0].args[0]), "a {b c} d");
+        let list = |v: &Value| match v {
+            Value::Str(w) => split_list(b"", w, "t.sdc")
+                .unwrap()
+                .into_iter()
+                .map(|e| e.value)
+                .collect::<Vec<_>>(),
+            Value::Objects(_) => panic!("{v:?}"),
+        };
+        assert_eq!(list(&c[0].args[0]), ["a", "b c", "d"]);
+        assert_eq!(list(&c[0].args[0]), list(&c[1].args[0]));
+    }
+
+    #[test]
+    fn list_works_as_a_value_and_in_a_variable() {
+        let (c, d) = run("set l [list p1 {p 2}]\nx [get_ports $l]\ny [get_ports [list a b]]");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(q(&c[0].args[0]).patterns, ["p1", "p 2"]);
+        assert_eq!(q(&c[1].args[0]).patterns, ["a", "b"]);
+    }
+
+    #[test]
+    fn list_quotes_elements_that_need_it() {
+        let (c, d) = run("x [list] [list {}] [list {a b}] [list {{x}}] [list a\\ b]");
+        assert!(d.is_empty(), "{d:?}");
+        let got: Vec<&str> = c[0].args.iter().map(s).collect();
+        assert_eq!(got, ["", "{}", "{a b}", "{{x}}", "{a b}"]);
+    }
+
+    #[test]
+    fn list_of_queries_is_the_queries_in_order() {
+        let (c, d) = run("x [list [get_ports a] [get_pins b]]");
+        assert!(d.is_empty(), "{d:?}");
+        let Value::Objects(o) = &c[0].args[0] else {
+            panic!("{:?}", c[0].args[0]);
+        };
+        let kinds: Vec<QueryKind> = o
+            .value
+            .iter()
+            .map(|o| match o {
+                ObjSpec::Query(q) => q.kind,
+                ObjSpec::Name { .. } => panic!("{o:?}"),
+            })
+            .collect();
+        assert_eq!(kinds, [QueryKind::Ports, QueryKind::Pins]);
+    }
+
+    #[test]
+    fn list_cannot_mix_text_and_queries() {
+        let src = "x [list a [get_ports b]]";
+        let (c, d) = run(src);
+        assert!(c.is_empty(), "{c:?}");
+        assert_eq!(codes(&d), ["SDC0005"]);
+        assert_eq!(at(src, &d[0]), "[list a [get_ports b]]");
+        assert!(d[0].message.contains("mix"), "{}", d[0].message);
+    }
+
+    #[test]
+    fn list_element_with_unbalanced_braces_is_refused() {
+        // Tcl would escape the brace; the list splitter has no escapes, so it is refused.
+        let src = "x [list {a b\\{}]";
+        let (_, d) = run(src);
+        assert_eq!(codes(&d), ["SDC0002"]);
+        assert_eq!(at(src, &d[0]), "{a b\\{}");
+        assert!(
+            d[0].message.contains("unbalanced brace"),
+            "{}",
+            d[0].message
+        );
+    }
+
+    #[test]
+    fn top_level_list_rejected() {
+        let src = "list a b\nok [list a b]";
+        let (c, d) = run(src);
+        assert_eq!(codes(&d), ["SDC0002"]);
+        assert_eq!(at(src, &d[0]), "list");
+        assert_eq!(names(&c), ["ok"]);
+    }
+
+    #[test]
+    fn list_size_is_limited_and_charged() {
+        let many = "a ".repeat((1 << 20) + 1);
+        let (_, d) = run(&format!("x [list {many}]"));
+        assert_eq!(codes(&d), ["SDC0009"]);
+        let mut src = String::from("set a [list xxxxxxxxxxxxxxxx]\n");
+        for _ in 0..40 {
+            src.push_str("set a [list $a $a]\n");
+        }
+        let (_, d) = run(&src);
+        assert!(codes(&d).contains(&"SDC0009"), "{:?}", codes(&d));
     }
 }

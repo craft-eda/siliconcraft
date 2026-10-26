@@ -34,10 +34,11 @@ pub const PARSED: &[&str] = &[
     "current_design",
 ];
 
-/// The commands the evaluator runs itself: `set`, `expr` and the object queries.
+/// The commands the evaluator runs itself: `set`, `expr`, `list` and the object queries.
 pub const EVALUATED: &[&str] = &[
     "set",
     "expr",
+    "list",
     "get_ports",
     "get_pins",
     "get_cells",
@@ -145,7 +146,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "set_output_delay", "set_load", "set_driving_cell", "set_input_transition",
         "set_false_path", "set_multicycle_path", "set_max_delay", "set_units",
         "current_design");
-    Supported("top", "run by the evaluator, not stored"; "set", "expr", "get_ports", "get_pins",
+    Supported("top", "run by the evaluator, not stored"; "set", "expr", "list", "get_ports", "get_pins",
         "get_cells", "get_nets", "get_clocks", "all_inputs", "all_outputs", "all_registers");
     Warned("top", "the clock transition is not applied (#150)"; "set_clock_transition");
     Warned("top", "clocks stay ideal until propagation is supported (#121)";
@@ -789,7 +790,7 @@ mod tests {
         let queries: Vec<&str> = EVALUATED
             .iter()
             .copied()
-            .filter(|n| *n != "set" && *n != "expr")
+            .filter(|n| !["set", "expr", "list"].contains(n))
             .collect();
         let mut candidates: BTreeSet<&str> = BTreeSet::from(["-bogus"]);
         for c in CONSTRUCTS.iter().filter(|c| queries.contains(&c.context)) {
