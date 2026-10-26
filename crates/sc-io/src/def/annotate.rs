@@ -15,8 +15,8 @@ use sc_db::{Design, MasterRef, PlaceStatus, PortDir};
 
 use crate::Span;
 use crate::codes::{
-    DEF0102, DEF0103, DEF0104, DEF0115, DEF0116, DEF0117, DEF0118, DEF0122, DEF0123, DEF0128,
-    DEF0129, DEF0130,
+    DEF0102, DEF0103, DEF0104, DEF0114, DEF0115, DEF0116, DEF0117, DEF0118, DEF0122, DEF0123,
+    DEF0128, DEF0129, DEF0130,
 };
 use crate::def::load::{Bail, DefSummary, Loader, Mode, NetKey, Plan, Step, count, key};
 use crate::def::model::{DefDir, NameBit, NetConn, NetUse, Placement};
@@ -77,7 +77,8 @@ fn net_key(nl: &Design, id: NetId) -> NetKey {
 
 impl Loader<'_> {
     /// The name of the file as the netlist spells it: the divider of the file becomes the
-    /// divider of the database.
+    /// divider of the database. The model holds unescaped names, so an escaped divider is
+    /// mapped like a real one.
     fn nl_name(&self, s: &str) -> String {
         if self.def.divider == DIVIDER {
             s.to_owned()
@@ -286,7 +287,8 @@ impl Loader<'_> {
         let mut bad = false;
         for (i, p) in def.pins.iter().enumerate() {
             let k = key(&p.name.value);
-            let Some(&port) = ann.port_by_key.get(&k) else {
+            let nk = self.nl_key(&k);
+            let Some(&port) = ann.port_by_key.get(&nk) else {
                 let why = if p.special {
                     Some("SPECIAL")
                 } else if is_supply(p.use_.as_ref()) {
@@ -316,7 +318,7 @@ impl Loader<'_> {
                 }
                 continue;
             };
-            ann.pin_ix.insert(k, i);
+            ann.pin_ix.insert(nk, i);
             let have = *nl.ports.dir.get(port.raw());
             let want = p.dir.map(|d| match d {
                 DefDir::Input => PortDir::Input,
@@ -355,28 +357,27 @@ impl Loader<'_> {
     }
 
     /// How the netlist spells a connection, for the diagnostics.
-    fn conn_text(nl: &Design, ann: &Annotation, c: &Conn) -> String {
+    fn conn_text(nl: &Design, c: &Conn) -> String {
         match c {
             Conn::Pin(p) => format!(
                 "{} {}",
                 name(nl, *nl.insts.name.get(nl.pins.inst.get(p.raw()).raw())),
                 name(nl, *nl.pins.port.get(p.raw()))
             ),
-            Conn::Port(p) => {
-                let (n, bit) = ann
-                    .ports
-                    .iter()
-                    .find(|(q, _)| q == p)
-                    .map(|(_, k)| k.clone())
-                    .unwrap_or_default();
-                format!("PIN {}", show(&NameBit { name: n, bit }))
-            }
+            Conn::Port(p) => format!(
+                "PIN {}",
+                show(&NameBit {
+                    name: name(nl, *nl.ports.name.get(p.raw())).to_owned(),
+                    bit: nl.ports.bit_of(*p),
+                })
+            ),
             Conn::Other(s) => s.clone(),
         }
     }
 
     /// Resolves a connection of the file; `None` for a skipped pin.
     fn resolve(
+        &self,
         nl: &Design,
         ann: &Annotation,
         comp_ix: &HashMap<&str, usize>,
@@ -402,7 +403,7 @@ impl Loader<'_> {
                 if ann.skipped_pins.contains(&k) {
                     None
                 } else {
-                    Some(ann.port_by_key.get(&k).map_or_else(
+                    Some(ann.port_by_key.get(&self.nl_key(&k)).map_or_else(
                         || Conn::Other(format!("PIN {}", show(&p.value))),
                         |&port| Conn::Port(port),
                     ))
@@ -438,8 +439,22 @@ impl Loader<'_> {
             .map(NetId::new)
             .collect();
         let mut by_key: HashMap<NetKey, NetId> = HashMap::new();
+        let mut bad = false;
         for &id in &live {
-            by_key.entry(net_key(nl, id)).or_insert(id);
+            let k = net_key(nl, id);
+            let msg = format!(
+                "the netlist has two nets named `{}`",
+                show(&NameBit {
+                    name: k.0.clone(),
+                    bit: k.1
+                })
+            );
+            if let std::collections::hash_map::Entry::Vacant(e) = by_key.entry(k) {
+                e.insert(id);
+            } else {
+                self.err(DEF0114, def.design.span, msg);
+                bad = true;
+            }
         }
         let in_netlist = |id: NetId| -> Vec<Conn> {
             let mut v: Vec<Conn> = pins.row(id.index()).iter().map(|&p| Conn::Pin(p)).collect();
@@ -452,13 +467,12 @@ impl Loader<'_> {
             );
             v
         };
-        let mut bad = false;
         let mut seen: HashSet<NetId> = HashSet::new();
         for n in nets {
             let conns: Vec<Option<Conn>> = n
                 .conns
                 .iter()
-                .map(|c| Self::resolve(nl, ann, comp_ix, c))
+                .map(|c| self.resolve(nl, ann, comp_ix, c))
                 .collect();
             let want: HashSet<Conn> = conns.iter().flatten().cloned().collect();
             let k = self.nl_key(&key(&n.name.value));
@@ -492,7 +506,7 @@ impl Loader<'_> {
                     );
                 } else {
                     let mut only_def: Vec<String> =
-                        want.iter().map(|c| Self::conn_text(nl, ann, c)).collect();
+                        want.iter().map(|c| Self::conn_text(nl, c)).collect();
                     only_def.sort();
                     self.net_diff(&n.name.value, n.name.span, "netlist_lacks", &only_def, &[]);
                     bad = true;
@@ -505,7 +519,7 @@ impl Loader<'_> {
                 continue;
             }
             let text = |set: &HashSet<Conn>| {
-                let mut v: Vec<String> = set.iter().map(|c| Self::conn_text(nl, ann, c)).collect();
+                let mut v: Vec<String> = set.iter().map(|c| Self::conn_text(nl, c)).collect();
                 v.sort();
                 v
             };
@@ -515,14 +529,17 @@ impl Loader<'_> {
             self.net_diff(&n.name.value, n.name.span, "differs", &only_def, &only_nl);
             bad = true;
         }
-        let special: HashSet<NetKey> = def.special_nets.iter().map(key).collect();
+        let special: HashSet<NetKey> = def
+            .special_nets
+            .iter()
+            .map(|n| self.nl_key(&key(n)))
+            .collect();
         for &id in &live {
+            if seen.contains(&id) || nl.nets.constant_of(id).is_some() {
+                continue;
+            }
             let k = net_key(nl, id);
-            if seen.contains(&id)
-                || nl.nets.constant_of(id).is_some()
-                || special.contains(&k)
-                || by_key.get(&k) != Some(&id)
-            {
+            if special.contains(&k) {
                 continue;
             }
             let have = in_netlist(id);
@@ -536,8 +553,7 @@ impl Loader<'_> {
                 );
                 continue;
             }
-            let mut only_nl: Vec<String> =
-                have.iter().map(|c| Self::conn_text(nl, ann, c)).collect();
+            let mut only_nl: Vec<String> = have.iter().map(|c| Self::conn_text(nl, c)).collect();
             only_nl.sort();
             let nb = NameBit {
                 name: k.0,
@@ -1008,6 +1024,40 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(codes(&e), ["DEF0104"]);
+    }
+
+    #[test]
+    fn annotate_maps_special_nets_and_ports_through_the_divider() {
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        let top = txn.add_module("top");
+        txn.set_top(Some(top)).unwrap();
+        let m = txn.add_net("m", top).unwrap();
+        txn.add_net("a/b", top).unwrap();
+        let port = txn.add_port(top, "p/q", None, PortDir::Input).unwrap();
+        txn.connect_port(port, Some(m)).unwrap();
+        let _ = txn.commit("netlist");
+        let src = body(
+            "PINS 1 ;\n - p|q + NET m + DIRECTION INPUT ;\nEND PINS\nNETS 1 ;\n - m ( PIN p|q ) ;\nEND NETS\nSPECIALNETS 1 ;\n - a|b ;\nEND SPECIALNETS\n",
+        )
+        .replace("DIVIDERCHAR \"/\"", "DIVIDERCHAR \"|\"");
+        let (_, diags) = annotate_with(&mut db, &src, opts()).unwrap_or_else(|e| panic!("{e:#?}"));
+        assert_eq!(has(&diags, &DEF0129), 0);
+        assert_eq!(db.snapshot().design.io_pins.len(), 1);
+    }
+
+    #[test]
+    fn annotate_reports_a_duplicate_netlist_net() {
+        let mut db = netlist_db();
+        let mut txn = db.begin();
+        let top = txn.design().top.unwrap();
+        txn.add_net("n1", top).unwrap();
+        let _ = txn.commit("dup");
+        let e = annotate_with(&mut db, &body(NETLIST), opts())
+            .err()
+            .unwrap();
+        assert_eq!(codes(&e), ["DEF0114"]);
+        assert!(e[0].message.contains("`n1`"));
     }
 
     #[test]

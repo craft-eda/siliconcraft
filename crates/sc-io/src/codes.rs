@@ -1237,7 +1237,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0114,
         summary: "DEF name used twice",
-        explanation: "A name appears twice in one section, such as two components, nets, pins, regions, groups or rows of the same name. Severity: error.",
+        explanation: "A name appears twice in one section, such as two components, nets, pins, regions, groups or rows of the same name, or two nets of the netlist with the same name when the file has `NETS`. Severity: error.",
     },
     CodeInfo {
         code: DEF0115,
