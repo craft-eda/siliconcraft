@@ -31,6 +31,9 @@ pub enum Suite {
         /// Also load every benchmark with `io.read_bookshelf` and print counts and time.
         #[arg(long)]
         load: bool,
+        /// Only this benchmark, for example `bigblue4`. Gives the peak memory of that one load.
+        #[arg(long)]
+        only: Option<String>,
     },
 }
 
@@ -210,12 +213,27 @@ fn load_one(reg: &Registry, dir: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// The benchmarks to run: all of them, or the one named by `only`.
+fn selected(only: Option<&str>) -> Result<Vec<&'static str>> {
+    match only {
+        None => Ok(NAMES.to_vec()),
+        Some(n) => match NAMES.iter().find(|k| **k == n) {
+            Some(k) => Ok(vec![*k]),
+            None => bail!(
+                "unknown benchmark `{n}`; expected one of {}",
+                NAMES.join(", ")
+            ),
+        },
+    }
+}
+
 pub fn run(root: &Path, suite: &Suite) -> Result<()> {
-    let Suite::Ispd2005 { load } = suite;
+    let Suite::Ispd2005 { load, only } = suite;
+    let names = selected(only.as_deref())?;
     let dir = find_benchmarks(root)?;
     let reference = load_reference(root)?;
     let mut failed: Vec<String> = Vec::new();
-    for name in NAMES {
+    for name in names.iter().copied() {
         match benchmark_files(&dir, name) {
             Ok(files) => match reference.as_ref().and_then(|r| r.benchmark.get(name)) {
                 Some(e) => println!(
@@ -240,7 +258,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
     if *load {
         let reg = Registry::standard(&BuildId::from_parts("0.0.0", None, false))
             .map_err(|d| anyhow::anyhow!("registry: {}", d.message))?;
-        for name in NAMES {
+        for name in names.iter().copied() {
             if let Err(e) = load_one(&reg, &dir, name) {
                 println!("{name}: FAILED: {e:#}");
                 if !failed.iter().any(|f| f == name) {
@@ -249,7 +267,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             }
         }
         if let Some(kib) = peak_rss_kib() {
-            println!("peak resident set size over all benchmarks: {kib} KiB");
+            println!("peak resident set size of the loads above: {kib} KiB");
         }
     }
     if !failed.is_empty() {
@@ -275,6 +293,17 @@ mod tests {
             let _ = writeln!(s, "[benchmark.{n}]\nhpwl = 1.5");
         }
         s
+    }
+
+    #[test]
+    fn only_selects_one_benchmark() {
+        assert_eq!(selected(None).unwrap().len(), 8);
+        assert_eq!(selected(Some("bigblue4")).unwrap(), ["bigblue4"]);
+        let e = selected(Some("nope")).unwrap_err().to_string();
+        assert!(
+            e.contains("unknown benchmark `nope`") && e.contains("adaptec1"),
+            "{e}"
+        );
     }
 
     #[test]
