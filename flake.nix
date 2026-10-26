@@ -21,6 +21,15 @@
           limbo-src = self.packages.${pkgs.stdenv.hostPlatform.system}.limbo-src;
         };
         ispd2005 = pkgs.callPackage ./nix/ispd2005.nix { };
+        # slang v12.1 and the worker that links it. Only the `synth` shell and the nightly
+        # job use them; the default shell and CI never build slang.
+        slang = pkgs.callPackage ./nix/slang.nix { };
+        sc-slang-worker = pkgs.callPackage ./workers/slang {
+          slang = self.packages.${pkgs.stdenv.hostPlatform.system}.slang;
+        };
+        sc-workers = pkgs.callPackage ./nix/sc-workers.nix {
+          sc-slang-worker = self.packages.${pkgs.stdenv.hostPlatform.system}.sc-slang-worker;
+        };
       });
 
       devShells = forAllSystems (pkgs: rec {
@@ -53,6 +62,10 @@
         # The default shell plus the ISPD 2005 benchmarks (large downloads).
         bench = default.overrideAttrs (_: {
           SC_ISPD2005 = self.packages.${pkgs.stdenv.hostPlatform.system}.ispd2005;
+        });
+        # The default shell plus the pinned workers (slang): `SC_WORKERS` is the manifest.
+        synth = default.overrideAttrs (_: {
+          SC_WORKERS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.sc-workers}/workers.json";
         });
       });
     };

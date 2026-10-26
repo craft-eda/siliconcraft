@@ -1,0 +1,532 @@
+enum	kind	context	name	schema
+BinaryOperator	Add	expression	+	yes
+BinaryOperator	ArithmeticShiftLeft	expression	<<<	yes
+BinaryOperator	ArithmeticShiftRight	expression	>>>	yes
+BinaryOperator	BinaryAnd	expression	&	yes
+BinaryOperator	BinaryOr	expression	|	yes
+BinaryOperator	BinaryXnor	expression	~^	yes
+BinaryOperator	BinaryXor	expression	^	yes
+BinaryOperator	CaseEquality	expression	===	no
+BinaryOperator	CaseInequality	expression	!==	no
+BinaryOperator	Divide	expression	/	yes
+BinaryOperator	Equality	expression	==	yes
+BinaryOperator	GreaterThan	expression	>	yes
+BinaryOperator	GreaterThanEqual	expression	>=	yes
+BinaryOperator	Inequality	expression	!=	yes
+BinaryOperator	LessThan	expression	<	yes
+BinaryOperator	LessThanEqual	expression	<=	yes
+BinaryOperator	LogicalAnd	expression	&&	yes
+BinaryOperator	LogicalEquivalence	expression	<->	yes
+BinaryOperator	LogicalImplication	expression	->	yes
+BinaryOperator	LogicalOr	expression	||	yes
+BinaryOperator	LogicalShiftLeft	expression	<<	yes
+BinaryOperator	LogicalShiftRight	expression	>>	yes
+BinaryOperator	Mod	expression	%	yes
+BinaryOperator	Multiply	expression	*	yes
+BinaryOperator	Power	expression	**	yes
+BinaryOperator	Subtract	expression	-	yes
+BinaryOperator	WildcardEquality	expression	==?	yes
+BinaryOperator	WildcardInequality	expression	!=?	yes
+ExpressionKind	ArbitrarySymbol	hierarchy	hierarchical name	no
+ExpressionKind	AssertionInstance	verification	property instance	no
+ExpressionKind	Assignment	expression	=	yes
+ExpressionKind	BinaryOp	expression	+	yes
+ExpressionKind	Call	subroutine	function call	yes
+ExpressionKind	ClockingEvent	verification	clocking block	no
+ExpressionKind	Concatenation	expression	concatenation	yes
+ExpressionKind	ConditionalOp	expression	?:	yes
+ExpressionKind	Conversion	expression	cast	yes
+ExpressionKind	CopyClass	expression	new	no
+ExpressionKind	DataType	type	type operator	yes
+ExpressionKind	Dist	verification	dist	no
+ExpressionKind	ElementSelect	expression	array element select	yes
+ExpressionKind	EmptyArgument	subroutine	default argument value	yes
+ExpressionKind	HierarchicalValue	hierarchy	hierarchical name	no
+ExpressionKind	Inside	expression	inside	yes
+ExpressionKind	IntegerLiteral	expression	integer literal	yes
+ExpressionKind	Invalid	expression	integer literal	yes
+ExpressionKind	LValueReference	expression	+=	yes
+ExpressionKind	MemberAccess	expression	structure member select	yes
+ExpressionKind	MinTypMax	expression	min typ max expression	no
+ExpressionKind	NamedValue	lexical	simple identifier	yes
+ExpressionKind	NewArray	type	dynamic array	no
+ExpressionKind	NewClass	expression	new	no
+ExpressionKind	NewCovergroup	verification	covergroup	no
+ExpressionKind	NullLiteral	expression	null	no
+ExpressionKind	RangeSelect	expression	part select	yes
+ExpressionKind	RealLiteral	expression	real literal	no
+ExpressionKind	ReplicatedAssignmentPattern	expression	array literal	yes
+ExpressionKind	Replication	expression	replication	yes
+ExpressionKind	SimpleAssignmentPattern	expression	array assignment pattern	yes
+ExpressionKind	Streaming	expression	streaming concatenation	no
+ExpressionKind	StringLiteral	expression	string literal	no
+ExpressionKind	StructuredAssignmentPattern	expression	structure assignment pattern	yes
+ExpressionKind	TaggedUnion	expression	tagged union expression	no
+ExpressionKind	TimeLiteral	expression	time literal	no
+ExpressionKind	TypeReference	type	type operator	yes
+ExpressionKind	UnaryOp	expression	unary +	yes
+ExpressionKind	UnbasedUnsizedIntegerLiteral	expression	unbased unsized literal	yes
+ExpressionKind	UnboundedLiteral	expression	unbounded constant	no
+ExpressionKind	ValueRange	expression	inside	yes
+ProceduralBlockKind	Always	procedure	always	yes
+ProceduralBlockKind	AlwaysComb	procedure	always_comb	yes
+ProceduralBlockKind	AlwaysFF	procedure	always_ff	yes
+ProceduralBlockKind	AlwaysLatch	procedure	always_latch	yes
+ProceduralBlockKind	Final	procedure	final	no
+ProceduralBlockKind	Initial	procedure	initial	no
+StatementKind	Block	statement	begin	yes
+StatementKind	Break	statement	break	yes
+StatementKind	Case	statement	case	yes
+StatementKind	ConcurrentAssertion	verification	assert property	no
+StatementKind	Conditional	statement	if	yes
+StatementKind	Continue	statement	continue	yes
+StatementKind	Disable	statement	disable	no
+StatementKind	DisableFork	statement	disable fork	no
+StatementKind	DoWhileLoop	statement	do while	yes
+StatementKind	Empty	statement	begin	yes
+StatementKind	EventTrigger	statement	->	no
+StatementKind	ExpressionStatement	statement	blocking assignment	yes
+StatementKind	ForLoop	statement	for	yes
+StatementKind	ForeachLoop	statement	foreach	yes
+StatementKind	ForeverLoop	statement	forever	no
+StatementKind	ImmediateAssertion	verification	immediate assert	no
+StatementKind	Invalid	statement	begin	yes
+StatementKind	List	statement	begin	yes
+StatementKind	PatternCase	statement	case matches	no
+StatementKind	ProceduralAssign	statement	procedural assign	no
+StatementKind	ProceduralChecker	verification	checker instantiation	no
+StatementKind	ProceduralDeassign	statement	deassign	no
+StatementKind	RandCase	verification	randcase	no
+StatementKind	RandSequence	verification	randsequence	no
+StatementKind	RepeatLoop	statement	repeat	yes
+StatementKind	Return	statement	return	yes
+StatementKind	Timed	statement	event control	yes
+StatementKind	VariableDeclaration	declaration	variable declaration assignment	yes
+StatementKind	Wait	statement	wait	no
+StatementKind	WaitFork	statement	wait fork	no
+StatementKind	WaitOrder	statement	wait_order	no
+StatementKind	WhileLoop	statement	while	yes
+SymbolKind	AnonymousProgram	hierarchy	anonymous program	no
+SymbolKind	AssertionPort	verification	property instance	no
+SymbolKind	AssociativeArrayType	type	associative array	no
+SymbolKind	Attribute	lexical	attribute	no
+SymbolKind	CHandleType	type	chandle	no
+SymbolKind	Checker	verification	checker	no
+SymbolKind	CheckerInstance	verification	checker instantiation	no
+SymbolKind	CheckerInstanceBody	verification	checker instantiation	no
+SymbolKind	ClassProperty	class	class property	no
+SymbolKind	ClassType	class	class	no
+SymbolKind	ClockVar	verification	clocking block	no
+SymbolKind	ClockingBlock	verification	clocking block	no
+SymbolKind	CompilationUnit	hierarchy	$unit	yes
+SymbolKind	ConfigBlock	hierarchy	config	no
+SymbolKind	ConstraintBlock	verification	constraint	no
+SymbolKind	ContinuousAssign	procedure	assign	yes
+SymbolKind	CoverCross	verification	cross	no
+SymbolKind	CoverCrossBody	verification	cross	no
+SymbolKind	CoverageBin	verification	bins	no
+SymbolKind	CovergroupBody	verification	covergroup	no
+SymbolKind	CovergroupType	verification	covergroup	no
+SymbolKind	Coverpoint	verification	coverpoint	no
+SymbolKind	DPIOpenArrayType	dpi	open array	no
+SymbolKind	DefParam	hierarchy	defparam	no
+SymbolKind	DeferredMember	hierarchy	generate block	yes
+SymbolKind	Definition	hierarchy	module	yes
+SymbolKind	DynamicArrayType	type	dynamic array	no
+SymbolKind	ElabSystemTask	system	$error	no
+SymbolKind	EmptyMember	lexical	white space	yes
+SymbolKind	EnumType	type	enum	yes
+SymbolKind	EnumValue	type	enum	yes
+SymbolKind	ErrorType	type	typedef	yes
+SymbolKind	EventType	type	event	no
+SymbolKind	ExplicitImport	hierarchy	import	yes
+SymbolKind	Field	type	unpacked struct	yes
+SymbolKind	FixedSizeUnpackedArrayType	type	unpacked array	yes
+SymbolKind	FloatingType	type	real	no
+SymbolKind	FormalArgument	subroutine	subroutine input	yes
+SymbolKind	ForwardingTypedef	type	typedef	yes
+SymbolKind	GenerateBlock	hierarchy	generate block	yes
+SymbolKind	GenerateBlockArray	hierarchy	loop generate	yes
+SymbolKind	GenericClassDef	class	parameterized class	no
+SymbolKind	Genvar	hierarchy	genvar	yes
+SymbolKind	Instance	hierarchy	module instance	yes
+SymbolKind	InstanceArray	hierarchy	instance array	yes
+SymbolKind	InstanceBody	hierarchy	module	yes
+SymbolKind	InterfacePort	hierarchy	interface port connection	no
+SymbolKind	Iterator	statement	foreach	yes
+SymbolKind	LetDecl	expression	let call	no
+SymbolKind	LocalAssertionVar	verification	sequence local variable	no
+SymbolKind	MethodPrototype	subroutine	parameterized subroutine	no
+SymbolKind	Modport	interface	modport	no
+SymbolKind	ModportClocking	interface	clocking block in modport	no
+SymbolKind	ModportPort	interface	modport	no
+SymbolKind	MultiPort	hierarchy	port with several internal ports	no
+SymbolKind	Net	declaration	net declaration	yes
+SymbolKind	NetAlias	procedure	alias	no
+SymbolKind	NetType	type	nettype	no
+SymbolKind	NullType	expression	null	no
+SymbolKind	Package	hierarchy	package	yes
+SymbolKind	PackedArrayType	type	packed array	yes
+SymbolKind	PackedStructType	type	packed struct	yes
+SymbolKind	PackedUnionType	type	packed union	yes
+SymbolKind	Parameter	declaration	parameter	yes
+SymbolKind	PatternVar	statement	matches	no
+SymbolKind	Port	hierarchy	ANSI port list	yes
+SymbolKind	PredefinedIntegerType	type	int	yes
+SymbolKind	Primitive	gate	primitive	no
+SymbolKind	PrimitiveInstance	gate	primitive instance	no
+SymbolKind	PrimitivePort	gate	primitive	no
+SymbolKind	ProceduralBlock	procedure	always	yes
+SymbolKind	Property	verification	property	no
+SymbolKind	PropertyType	verification	property	no
+SymbolKind	PulseStyle	specify	pulsestyle_onevent	no
+SymbolKind	QueueType	type	queue	no
+SymbolKind	RandSeqProduction	verification	randsequence	no
+SymbolKind	Root	hierarchy	top-level module	yes
+SymbolKind	ScalarType	type	logic	yes
+SymbolKind	Sequence	verification	sequence	no
+SymbolKind	SequenceType	verification	sequence	no
+SymbolKind	SpecifyBlock	specify	specify	no
+SymbolKind	Specparam	declaration	specparam	no
+SymbolKind	StatementBlock	statement	block name	yes
+SymbolKind	StringType	type	string	no
+SymbolKind	Subroutine	subroutine	function	yes
+SymbolKind	SystemTimingCheck	specify	$setup	no
+SymbolKind	TimingPath	specify	simple module path	no
+SymbolKind	TransparentMember	lexical	white space	yes
+SymbolKind	TypeAlias	type	typedef	yes
+SymbolKind	TypeParameter	declaration	type parameter	yes
+SymbolKind	TypeRefType	type	type operator	yes
+SymbolKind	UnboundedType	expression	unbounded constant	no
+SymbolKind	UninstantiatedDef	hierarchy	library cell instance	yes
+SymbolKind	Unknown	lexical	keyword	yes
+SymbolKind	UnpackedStructType	type	unpacked struct	yes
+SymbolKind	UnpackedUnionType	type	unpacked union	no
+SymbolKind	UntypedType	type	type operator	yes
+SymbolKind	Variable	declaration	variable declaration	yes
+SymbolKind	VirtualInterfaceType	interface	virtual interface	no
+SymbolKind	VoidType	type	void	yes
+SymbolKind	WildcardImport	hierarchy	import	yes
+SystemSubroutine	$acos	system	$acos	no
+SystemSubroutine	$acosh	system	$acosh	no
+SystemSubroutine	$asin	system	$asin	no
+SystemSubroutine	$asinh	system	$asinh	no
+SystemSubroutine	$assertcontrol	system	$assertcontrol	no
+SystemSubroutine	$assertfailoff	system	$assertfailoff	no
+SystemSubroutine	$assertfailon	system	$assertfailon	no
+SystemSubroutine	$assertkill	system	$assertkill	no
+SystemSubroutine	$assertnonvacuouson	system	$assertnonvacuouson	no
+SystemSubroutine	$assertoff	system	$assertoff	no
+SystemSubroutine	$asserton	system	$asserton	no
+SystemSubroutine	$assertpassoff	system	$assertpassoff	no
+SystemSubroutine	$assertpasson	system	$assertpasson	no
+SystemSubroutine	$assertvacuousoff	system	$assertvacuousoff	no
+SystemSubroutine	$async$and$array	system	$async$and$array	no
+SystemSubroutine	$async$and$plane	system	$async$and$plane	no
+SystemSubroutine	$async$nand$array	system	$async$nand$array	no
+SystemSubroutine	$async$nand$plane	system	$async$nand$plane	no
+SystemSubroutine	$async$nor$array	system	$async$nor$array	no
+SystemSubroutine	$async$nor$plane	system	$async$nor$plane	no
+SystemSubroutine	$async$or$array	system	$async$or$array	no
+SystemSubroutine	$async$or$plane	system	$async$or$plane	no
+SystemSubroutine	$atan	system	$atan	no
+SystemSubroutine	$atan2	system	$atan2	no
+SystemSubroutine	$atanh	system	$atanh	no
+SystemSubroutine	$bits	system	$bits	yes
+SystemSubroutine	$bitstoreal	system	$bitstoreal	no
+SystemSubroutine	$bitstoshortreal	system	$bitstoshortreal	no
+SystemSubroutine	$cast	system	$cast	no
+SystemSubroutine	$ceil	system	$ceil	no
+SystemSubroutine	$changed	system	$changed	no
+SystemSubroutine	$changed_gclk	system	$changed_gclk	no
+SystemSubroutine	$changing_gclk	system	$changing_gclk	no
+SystemSubroutine	$clog2	system	$clog2	no
+SystemSubroutine	$cos	system	$cos	no
+SystemSubroutine	$cosh	system	$cosh	no
+SystemSubroutine	$countbits	system	$countbits	no
+SystemSubroutine	$countdrivers	system	$countdrivers	no
+SystemSubroutine	$countones	system	$countones	yes
+SystemSubroutine	$coverage_control	system	$coverage_control	no
+SystemSubroutine	$coverage_get	system	$coverage_get	no
+SystemSubroutine	$coverage_get_max	system	$coverage_get_max	no
+SystemSubroutine	$coverage_merge	system	$coverage_merge	no
+SystemSubroutine	$coverage_save	system	$coverage_save	no
+SystemSubroutine	$deposit	system	$deposit	no
+SystemSubroutine	$dimensions	system	$dimensions	no
+SystemSubroutine	$display	system	$display	no
+SystemSubroutine	$displayb	system	$displayb	no
+SystemSubroutine	$displayh	system	$displayh	no
+SystemSubroutine	$displayo	system	$displayo	no
+SystemSubroutine	$dist_chi_square	system	$dist_chi_square	no
+SystemSubroutine	$dist_erlang	system	$dist_erlang	no
+SystemSubroutine	$dist_exponential	system	$dist_exponential	no
+SystemSubroutine	$dist_normal	system	$dist_normal	no
+SystemSubroutine	$dist_poisson	system	$dist_poisson	no
+SystemSubroutine	$dist_t	system	$dist_t	no
+SystemSubroutine	$dist_uniform	system	$dist_uniform	no
+SystemSubroutine	$dumpall	system	$dumpall	no
+SystemSubroutine	$dumpfile	system	$dumpfile	no
+SystemSubroutine	$dumpflush	system	$dumpflush	no
+SystemSubroutine	$dumplimit	system	$dumplimit	no
+SystemSubroutine	$dumpoff	system	$dumpoff	no
+SystemSubroutine	$dumpon	system	$dumpon	no
+SystemSubroutine	$dumpports	system	$dumpports	no
+SystemSubroutine	$dumpportsall	system	$dumpportsall	no
+SystemSubroutine	$dumpportsflush	system	$dumpportsflush	no
+SystemSubroutine	$dumpportslimit	system	$dumpportslimit	no
+SystemSubroutine	$dumpportsoff	system	$dumpportsoff	no
+SystemSubroutine	$dumpportson	system	$dumpportson	no
+SystemSubroutine	$dumpvars	system	$dumpvars	no
+SystemSubroutine	$error	system	$error	no
+SystemSubroutine	$exit	system	$exit	no
+SystemSubroutine	$exp	system	$exp	no
+SystemSubroutine	$falling_gclk	system	$falling_gclk	no
+SystemSubroutine	$fatal	system	$fatal	no
+SystemSubroutine	$fclose	system	$fclose	no
+SystemSubroutine	$fdisplay	system	$fdisplay	no
+SystemSubroutine	$fdisplayb	system	$fdisplayb	no
+SystemSubroutine	$fdisplayh	system	$fdisplayh	no
+SystemSubroutine	$fdisplayo	system	$fdisplayo	no
+SystemSubroutine	$fell	system	$fell	no
+SystemSubroutine	$fell_gclk	system	$fell_gclk	no
+SystemSubroutine	$feof	system	$feof	no
+SystemSubroutine	$ferror	system	$ferror	no
+SystemSubroutine	$fflush	system	$fflush	no
+SystemSubroutine	$fgetc	system	$fgetc	no
+SystemSubroutine	$fgets	system	$fgets	no
+SystemSubroutine	$finish	system	$finish	no
+SystemSubroutine	$floor	system	$floor	no
+SystemSubroutine	$fmonitor	system	$fmonitor	no
+SystemSubroutine	$fmonitorb	system	$fmonitorb	no
+SystemSubroutine	$fmonitorh	system	$fmonitorh	no
+SystemSubroutine	$fmonitoro	system	$fmonitoro	no
+SystemSubroutine	$fopen	system	$fopen	no
+SystemSubroutine	$fread	system	$fread	no
+SystemSubroutine	$fscanf	system	$fscanf	no
+SystemSubroutine	$fseek	system	$fseek	no
+SystemSubroutine	$fstrobe	system	$fstrobe	no
+SystemSubroutine	$fstrobeb	system	$fstrobeb	no
+SystemSubroutine	$fstrobeh	system	$fstrobeh	no
+SystemSubroutine	$fstrobeo	system	$fstrobeo	no
+SystemSubroutine	$ftell	system	$ftell	no
+SystemSubroutine	$future_gclk	system	$future_gclk	no
+SystemSubroutine	$fwrite	system	$fwrite	no
+SystemSubroutine	$fwriteb	system	$fwriteb	no
+SystemSubroutine	$fwriteh	system	$fwriteh	no
+SystemSubroutine	$fwriteo	system	$fwriteo	no
+SystemSubroutine	$get_coverage	system	$get_coverage	no
+SystemSubroutine	$getpattern	system	$getpattern	no
+SystemSubroutine	$global_clock	system	$global_clock	no
+SystemSubroutine	$high	system	$high	no
+SystemSubroutine	$hypot	system	$hypot	no
+SystemSubroutine	$increment	system	$increment	no
+SystemSubroutine	$incsave	system	$incsave	no
+SystemSubroutine	$inferred_clock	system	$inferred_clock	no
+SystemSubroutine	$inferred_disable	system	$inferred_disable	no
+SystemSubroutine	$info	system	$info	no
+SystemSubroutine	$input	system	$input	no
+SystemSubroutine	$isunbounded	system	$isunbounded	no
+SystemSubroutine	$isunknown	system	$isunknown	no
+SystemSubroutine	$itor	system	$itor	no
+SystemSubroutine	$key	system	$key	no
+SystemSubroutine	$left	system	$left	no
+SystemSubroutine	$list	system	$list	no
+SystemSubroutine	$ln	system	$ln	no
+SystemSubroutine	$load_coverage_db	system	$load_coverage_db	no
+SystemSubroutine	$log	system	$log	no
+SystemSubroutine	$log10	system	$log10	no
+SystemSubroutine	$low	system	$low	no
+SystemSubroutine	$monitor	system	$monitor	no
+SystemSubroutine	$monitorb	system	$monitorb	no
+SystemSubroutine	$monitorh	system	$monitorh	no
+SystemSubroutine	$monitoro	system	$monitoro	no
+SystemSubroutine	$monitoroff	system	$monitoroff	no
+SystemSubroutine	$monitoron	system	$monitoron	no
+SystemSubroutine	$nokey	system	$nokey	no
+SystemSubroutine	$nolog	system	$nolog	no
+SystemSubroutine	$onehot	system	$onehot	yes
+SystemSubroutine	$onehot0	system	$onehot0	yes
+SystemSubroutine	$past	system	$past	no
+SystemSubroutine	$past_gclk	system	$past_gclk	no
+SystemSubroutine	$pow	system	$pow	no
+SystemSubroutine	$printtimescale	system	$printtimescale	no
+SystemSubroutine	$psprintf	system	$psprintf	no
+SystemSubroutine	$q_add	system	$q_add	no
+SystemSubroutine	$q_exam	system	$q_exam	no
+SystemSubroutine	$q_full	system	$q_full	no
+SystemSubroutine	$q_initialize	system	$q_initialize	no
+SystemSubroutine	$q_remove	system	$q_remove	no
+SystemSubroutine	$random	system	$random	no
+SystemSubroutine	$readmemb	system	$readmemb	no
+SystemSubroutine	$readmemh	system	$readmemh	no
+SystemSubroutine	$realtime	system	$realtime	no
+SystemSubroutine	$realtobits	system	$realtobits	no
+SystemSubroutine	$reset	system	$reset	no
+SystemSubroutine	$reset_count	system	$reset_count	no
+SystemSubroutine	$reset_value	system	$reset_value	no
+SystemSubroutine	$restart	system	$restart	no
+SystemSubroutine	$rewind	system	$rewind	no
+SystemSubroutine	$right	system	$right	no
+SystemSubroutine	$rising_gclk	system	$rising_gclk	no
+SystemSubroutine	$rose	system	$rose	no
+SystemSubroutine	$rose_gclk	system	$rose_gclk	no
+SystemSubroutine	$rtoi	system	$rtoi	no
+SystemSubroutine	$sampled	system	$sampled	no
+SystemSubroutine	$save	system	$save	no
+SystemSubroutine	$scale	system	$scale	no
+SystemSubroutine	$scope	system	$scope	no
+SystemSubroutine	$sdf_annotate	system	$sdf_annotate	no
+SystemSubroutine	$set_coverage_db_name	system	$set_coverage_db_name	no
+SystemSubroutine	$sformat	system	$sformat	no
+SystemSubroutine	$sformatf	system	$sformatf	no
+SystemSubroutine	$shortrealtobits	system	$shortrealtobits	no
+SystemSubroutine	$showscopes	system	$showscopes	no
+SystemSubroutine	$showvars	system	$showvars	no
+SystemSubroutine	$signed	system	$signed	yes
+SystemSubroutine	$sin	system	$sin	no
+SystemSubroutine	$sinh	system	$sinh	no
+SystemSubroutine	$size	system	$size	no
+SystemSubroutine	$sqrt	system	$sqrt	no
+SystemSubroutine	$sreadmemb	system	$sreadmemb	no
+SystemSubroutine	$sreadmemh	system	$sreadmemh	no
+SystemSubroutine	$sscanf	system	$sscanf	no
+SystemSubroutine	$stable	system	$stable	no
+SystemSubroutine	$stable_gclk	system	$stable_gclk	no
+SystemSubroutine	$stacktrace	system	$stacktrace	no
+SystemSubroutine	$static_assert	system	$static_assert	no
+SystemSubroutine	$steady_gclk	system	$steady_gclk	no
+SystemSubroutine	$stime	system	$stime	no
+SystemSubroutine	$stop	system	$stop	no
+SystemSubroutine	$strobe	system	$strobe	no
+SystemSubroutine	$strobeb	system	$strobeb	no
+SystemSubroutine	$strobeh	system	$strobeh	no
+SystemSubroutine	$strobeo	system	$strobeo	no
+SystemSubroutine	$swrite	system	$swrite	no
+SystemSubroutine	$swriteb	system	$swriteb	no
+SystemSubroutine	$swriteh	system	$swriteh	no
+SystemSubroutine	$swriteo	system	$swriteo	no
+SystemSubroutine	$sync$and$array	system	$sync$and$array	no
+SystemSubroutine	$sync$and$plane	system	$sync$and$plane	no
+SystemSubroutine	$sync$nand$array	system	$sync$nand$array	no
+SystemSubroutine	$sync$nand$plane	system	$sync$nand$plane	no
+SystemSubroutine	$sync$nor$array	system	$sync$nor$array	no
+SystemSubroutine	$sync$nor$plane	system	$sync$nor$plane	no
+SystemSubroutine	$sync$or$array	system	$sync$or$array	no
+SystemSubroutine	$sync$or$plane	system	$sync$or$plane	no
+SystemSubroutine	$system	system	$system	no
+SystemSubroutine	$tan	system	$tan	no
+SystemSubroutine	$tanh	system	$tanh	no
+SystemSubroutine	$test$plusargs	system	$test$plusargs	no
+SystemSubroutine	$time	system	$time	no
+SystemSubroutine	$timeformat	system	$timeformat	no
+SystemSubroutine	$timeprecision	system	$timeprecision	no
+SystemSubroutine	$timeunit	system	$timeunit	no
+SystemSubroutine	$typename	system	$typename	no
+SystemSubroutine	$ungetc	system	$ungetc	no
+SystemSubroutine	$unpacked_dimensions	system	$unpacked_dimensions	no
+SystemSubroutine	$unsigned	system	$unsigned	yes
+SystemSubroutine	$urandom	system	$urandom	no
+SystemSubroutine	$urandom_range	system	$urandom_range	no
+SystemSubroutine	$value$plusargs	system	$value$plusargs	no
+SystemSubroutine	$warning	system	$warning	no
+SystemSubroutine	$write	system	$write	no
+SystemSubroutine	$writeb	system	$writeb	no
+SystemSubroutine	$writeh	system	$writeh	no
+SystemSubroutine	$writememb	system	$writememb	no
+SystemSubroutine	$writememh	system	$writememh	no
+SystemSubroutine	$writeo	system	$writeo	no
+SystemSubroutine	randomize	verification	randomize	no
+TimingControlKind	BlockEventList	verification	clocking block	no
+TimingControlKind	CycleDelay	verification	cycle delay	no
+TimingControlKind	Delay	statement	delay #	no
+TimingControlKind	Delay3	statement	delay #	no
+TimingControlKind	EventList	statement	event or	yes
+TimingControlKind	ImplicitEvent	statement	implicit event list	yes
+TimingControlKind	Invalid	statement	event control	yes
+TimingControlKind	OneStepDelay	statement	delay #	no
+TimingControlKind	RepeatedEvent	statement	intra-assignment repeat control	no
+TimingControlKind	SignalEvent	statement	event control	yes
+UnaryOperator	BitwiseAnd	expression	reduction &	yes
+UnaryOperator	BitwiseNand	expression	reduction ~&	yes
+UnaryOperator	BitwiseNor	expression	reduction ~|	yes
+UnaryOperator	BitwiseNot	expression	~	yes
+UnaryOperator	BitwiseOr	expression	reduction |	yes
+UnaryOperator	BitwiseXnor	expression	reduction ~^	yes
+UnaryOperator	BitwiseXor	expression	reduction ^	yes
+UnaryOperator	LogicalNot	expression	!	yes
+UnaryOperator	Minus	expression	unary -	yes
+UnaryOperator	Plus	expression	unary +	yes
+UnaryOperator	Postdecrement	expression	--	yes
+UnaryOperator	Postincrement	expression	++	yes
+UnaryOperator	Predecrement	expression	--	yes
+UnaryOperator	Preincrement	expression	++	yes
+attribute	array:slice	expression	unpacked array slice	no
+attribute	block:fork	statement	fork	no
+attribute	case:inside range	statement	case inside range item	no
+attribute	cast:unpacked	expression	cast of an unpacked value	no
+attribute	charge:large	type	large	no
+attribute	charge:medium	type	medium	no
+attribute	charge:small	type	small	no
+attribute	concat:unpacked	expression	unpacked concatenation	no
+attribute	delay:assignment	statement	delay #	no
+attribute	delay:net	statement	delay #	no
+attribute	drive0:highz	type	highz0	no
+attribute	drive0:pull	type	pull0	no
+attribute	drive0:strong	type	strong0	no
+attribute	drive0:supply	type	supply0	no
+attribute	drive0:weak	type	weak0	no
+attribute	drive1:highz	type	highz1	no
+attribute	drive1:pull	type	pull1	no
+attribute	drive1:strong	type	strong1	no
+attribute	drive1:supply	type	supply1	no
+attribute	drive1:weak	type	weak1	no
+attribute	event:iff	statement	iff	no
+attribute	event:inside body	statement	event control inside an always body	no
+attribute	increment:value	expression	increment or assignment used as a value	no
+attribute	inside:tolerance	expression	tolerance range in inside	no
+attribute	intra:delay	statement	intra-assignment delay	no
+attribute	intra:event	statement	intra-assignment event control	no
+attribute	intra:repeat	statement	intra-assignment repeat control	no
+attribute	net:interconnect	type	interconnect	no
+attribute	net:nettype	type	nettype	no
+attribute	net:supply0	type	supply0	no
+attribute	net:supply1	type	supply1	no
+attribute	net:tri	type	tri	yes
+attribute	net:tri0	type	tri0	no
+attribute	net:tri1	type	tri1	no
+attribute	net:triand	type	triand	no
+attribute	net:trior	type	trior	no
+attribute	net:trireg	type	trireg	no
+attribute	net:uwire	type	uwire	yes
+attribute	net:wand	type	wand	no
+attribute	net:wire	type	wire	yes
+attribute	net:wor	type	wor	no
+attribute	param:unpacked array	declaration	unpacked parameter array	no
+attribute	pattern:if	statement	if matches	no
+attribute	port:multi	hierarchy	port with several internal ports	no
+attribute	port:no symbol	hierarchy	port without an internal symbol	no
+attribute	type:associative array	type	associative array	no
+attribute	type:chandle	type	chandle	no
+attribute	type:class	type	class type	no
+attribute	type:covergroup	verification	covergroup	no
+attribute	type:dpi open array	dpi	open array	no
+attribute	type:dynamic array	type	dynamic array	no
+attribute	type:error	type	typedef	yes
+attribute	type:event	type	event	no
+attribute	type:null	expression	null	no
+attribute	type:property	verification	property	no
+attribute	type:queue	type	queue	no
+attribute	type:real	type	real	no
+attribute	type:real in aggregate	type	real type in an aggregate	no
+attribute	type:realtime	type	realtime	no
+attribute	type:sequence	verification	sequence	no
+attribute	type:shortreal	type	shortreal	no
+attribute	type:string	type	string	no
+attribute	type:struct initial value	type	struct field initial value	no
+attribute	type:tagged union	type	tagged union	no
+attribute	type:typeref	type	type operator	yes
+attribute	type:unbounded	expression	unbounded constant	no
+attribute	type:unpacked union	type	unpacked union	no
+attribute	type:untyped	verification	untyped	no
+attribute	type:virtual interface	interface	virtual interface	no
+attribute	type:void	type	void	yes

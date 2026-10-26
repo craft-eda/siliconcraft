@@ -1,0 +1,367 @@
+// sc-slang-worker: elaborates a request bundle with slang and writes a slang exchange.
+//
+//   sc-slang-worker --request bundle.json --out exchange.json
+//   sc-slang-worker --list-kinds
+//   sc-slang-worker --version
+//
+// Exit 0 when the exchange is written (also when slang reports errors), 2 with a message on
+// standard error when the request is not valid, 1 on an internal error, 4 when the file
+// system sandbox cannot be set up.
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <stdexcept>
+#include <variant>
+#include <sstream>
+
+#include "emit.h"
+#include "request.h"
+#include "sandbox.h"
+#include "slang/diagnostics/PreprocessorDiags.h"
+#include "slang/parsing/Lexer.h"
+#include "slang/parsing/Parser.h"
+#include "slang/util/LanguageVersion.h"
+#include "slang/ast/Compilation.h"
+#include "slang/parsing/Preprocessor.h"
+#include "slang/syntax/SyntaxTree.h"
+#include "slang/text/SourceManager.h"
+#include "slang/util/Bag.h"
+
+#ifndef SC_WORKER_VERSION
+#error "SC_WORKER_VERSION must be defined"
+#endif
+
+namespace fs = std::filesystem;
+
+namespace {
+
+constexpr int kExitInvalid = 2;
+constexpr int kExitInternal = 1;
+constexpr int kExitNoSandbox = 4;
+
+// The parses of the sources after the first one. Each parse resolves the misses of one level
+// of nested includes whose spelling needs normalising (`../inc/x.svh` from `inc/y.svh`), so
+// the cap is the depth of such a nesting that the worker follows. Real headers nest a few
+// levels; a chain of 200 levels of `../inc/hN.svh` took 31 s, one parse per level. At the
+// cap the worker stops and reports the misses it left (`IncludeChainTooDeep`). 8 parses cost
+// 9 times a single parse, and the fixture `include_chain_deep` ends in well under a second.
+constexpr int kMaxReparses = 8;
+
+int usage() {
+    std::cerr << "usage: sc-slang-worker --request bundle.json --out exchange.json\n"
+                 "       sc-slang-worker --list-kinds | --version\n";
+    return kExitInvalid;
+}
+
+bool readFile(const std::string& path, std::string& out) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    out = ss.str();
+    return true;
+}
+
+// One definition text: "NAME=VALUE", with an empty value for a define that has none.
+std::string predefine(const sc::Define& d) { return d.name + "=" + d.value.value_or(""); }
+
+// One parse of the sources: the source manager, the trees and the includes that failed.
+struct Parsed {
+    std::unique_ptr<slang::SourceManager> sm;
+    std::vector<std::shared_ptr<slang::syntax::SyntaxTree>> trees;
+    sc::FileTable files;
+    // The names under which a file of the request is known: its logical path and every
+    // spelling of an include that resolved to it, with the index in the table of files.
+    std::map<std::string, uint32_t> index;
+    // An include that no buffer answered: the including file, the path as written and where.
+    struct Miss {
+        std::string from;
+        std::string path;
+        slang::SourceLocation at;
+    };
+    std::vector<Miss> misses;
+};
+
+// Parses the request. `aliases` are extra spellings of files of the request, each with the
+// index of the file it names.
+Parsed parseAll(const sc::Request& req, const sc::FileTable& table,
+                const std::map<std::string, uint32_t>& aliases,
+                const slang::Bag& bag) {
+    using namespace slang;
+    Parsed p;
+    p.sm = std::make_unique<SourceManager>();
+    p.sm->setDisableProximatePaths(true);
+    p.files = table;
+    std::vector<SourceBuffer> sourceBuffers;
+    auto fileIndex = [&](const std::string& path) {
+        return static_cast<uint32_t>(
+            std::lower_bound(table.paths.begin(), table.paths.end(), path) - table.paths.begin());
+    };
+    for (auto& h : req.headers) {
+        SourceBuffer b = p.sm->assignText(h.path, h.text);
+        p.files.byBuffer[b.id.getId()] = fileIndex(h.path);
+        p.index[h.path] = fileIndex(h.path);
+    }
+    for (auto& s : req.sources) {
+        SourceBuffer b = p.sm->assignText(s.path, s.text);
+        p.files.byBuffer[b.id.getId()] = fileIndex(s.path);
+        p.index[s.path] = fileIndex(s.path);
+        sourceBuffers.push_back(b);
+    }
+    // A spelling of an include that names a file of the request, under that spelling.
+    auto textOf = [&](uint32_t file) -> const std::string& {
+        const std::string& path = table.paths[file];
+        for (auto& h : req.headers)
+            if (h.path == path) return h.text;
+        for (auto& s : req.sources)
+            if (s.path == path) return s.text;
+        throw std::logic_error("no text for " + path);
+    };
+    for (auto& [spelling, file] : aliases) {
+        SourceBuffer b = p.sm->assignText(spelling, textOf(file));
+        p.files.byBuffer[b.id.getId()] = file;
+        p.index[spelling] = file;
+    }
+    if (req.perFile) {
+        for (auto& b : sourceBuffers) p.trees.push_back(syntax::SyntaxTree::fromBuffer(b, *p.sm, bag));
+    } else {
+        p.trees.push_back(syntax::SyntaxTree::fromBuffers(sourceBuffers, *p.sm, bag));
+    }
+    for (auto& t : p.trees) {
+        for (auto& d : t->diagnostics()) {
+            if (d.code != diag::CouldNotOpenIncludeFile || d.args.empty()) continue;
+            auto* path = std::get_if<std::string>(&d.args[0]);
+            if (!path) continue;
+            SourceLocation at = p.sm->getFullyExpandedLoc(d.location);
+            p.misses.push_back({std::string(p.sm->getRawFileName(at.buffer())), *path, d.location});
+        }
+    }
+    return p;
+}
+
+// The spellings under which slang looks an include up, in its order: relative to the directory
+// of the including file, then to each include directory. It does not normalise them.
+std::vector<std::string> spellingsOf(const std::string& from, const std::string& path,
+                                     const std::vector<std::string>& includeDirs) {
+    std::vector<std::string> out;
+    fs::path p(path);
+    if (p.is_absolute()) return out;
+    out.push_back((fs::path(from).parent_path() / p).string());
+    for (auto& d : includeDirs) out.push_back((fs::path(d) / p).string());
+    return out;
+}
+
+bool leavesBundle(const std::string& spelling) {
+    std::string norm = fs::path(spelling).lexically_normal().generic_string();
+    return norm == ".." || norm.compare(0, 3, "../") == 0;
+}
+
+// An include of a path that is not in the bundle fails in slang, and slang's error stands. The
+// worker adds its own error when the path could never be in the bundle.
+//
+// slang does not normalise the spelling of an include and has no file for a spelling it does
+// not hold, so an include like `../inc/x.svh` from `inc/y.svh` is a miss. A miss is resolved
+// when the spelling normalises to a file of the request, the file is registered under the
+// spelling and the sources are parsed again. That new buffer can hold includes that are
+// misses in turn, so the parse repeats, at most `kMaxReparses` times. A miss that is still
+// resolvable after the last parse is `IncludeChainTooDeep`. A chain that includes itself ends
+// at the include depth limit of slang, which is an error of its own.
+int run(const std::string& requestPath, const std::string& outPath) {
+    // The output exists, empty, before anything else can fail, and stays open: the sandbox
+    // below allows no new file.
+    std::ofstream outFile(outPath, std::ios::binary | std::ios::trunc);
+    if (!outFile) {
+        std::cerr << "cannot create " << outPath << "\n";
+        return kExitInvalid;
+    }
+    std::string bytes;
+    if (!readFile(requestPath, bytes)) {
+        std::cerr << "cannot read " << requestPath << "\n";
+        return kExitInvalid;
+    }
+    sc::Request req;
+    try {
+        req = sc::parseRequest(bytes);
+    } catch (const sc::RequestError& e) {
+        std::cerr << "invalid request: " << e.what() << "\n";
+        return kExitInvalid;
+    }
+
+    // From here on the worker cannot open any file. It does not run without the sandbox.
+    if (std::string why = sc::denyFileAccess(); !why.empty()) {
+        std::cerr << "cannot deny file access (Landlock is needed): " << why << "\n";
+        return kExitNoSandbox;
+    }
+
+    using namespace slang;
+    sc::FileTable table;
+    for (auto* v : {&req.sources, &req.headers})
+        for (auto& f : *v) table.paths.push_back(f.path);
+    std::sort(table.paths.begin(), table.paths.end());
+    if (std::adjacent_find(table.paths.begin(), table.paths.end()) != table.paths.end()) {
+        std::cerr << "invalid request: two files have the same logical path\n";
+        return kExitInvalid;
+    }
+
+    Bag bag;
+    parsing::PreprocessorOptions pp;
+    pp.languageVersion = LanguageVersion::v1800_2023;
+    for (auto& d : req.defines) pp.predefines.push_back(predefine(d));
+    for (auto& d : req.includeDirs) pp.additionalIncludePaths.emplace_back(d);
+    bag.set(pp);
+    parsing::LexerOptions lo;
+    lo.languageVersion = LanguageVersion::v1800_2023;
+    bag.set(lo);
+    parsing::ParserOptions po;
+    po.languageVersion = LanguageVersion::v1800_2023;
+    bag.set(po);
+
+    ast::CompilationOptions co;
+    co.languageVersion = LanguageVersion::v1800_2023;
+    // An instance of an undefined module is a library cell, not an error.
+    co.flags |= ast::CompilationFlags::IgnoreUnknownModules;
+    co.maxInstanceDepth = req.limits.maxHierarchyDepth;
+    co.maxCheckerInstanceDepth = req.limits.maxCheckerInstanceDepth;
+    co.maxGenerateSteps = req.limits.maxGenerateSteps;
+    co.maxConstexprDepth = req.limits.maxConstexprDepth;
+    co.maxConstexprSteps = req.limits.maxConstexprSteps;
+    co.maxConstantSize = req.limits.maxConstantSize;
+    co.maxDefParamSteps = req.limits.maxDefparamSteps;
+    co.maxDefParamBlocks = req.limits.maxDefparamBlocks;
+    co.maxInstanceArray = req.limits.maxInstanceArray;
+    co.maxEnumValues = req.limits.maxEnumValues;
+    co.maxRecursiveClassSpecialization = req.limits.maxRecursiveClassSpecialization;
+    co.errorLimit = req.limits.errorLimit;
+    for (auto& t : req.top) co.topModules.emplace(t);
+    for (auto& p : req.params) co.paramOverrides.push_back(p.name + "=" + p.value);
+    bag.set(co);
+
+    std::map<std::string, uint32_t> aliases;
+    Parsed parsed;
+    // The spellings of a miss that name a file of the request and that no buffer holds yet.
+    auto resolvable = [&](const Parsed& p, const Parsed::Miss& m) {
+        std::vector<std::pair<std::string, uint32_t>> out;
+        for (auto& sp : spellingsOf(m.from, m.path, req.includeDirs)) {
+            if (p.index.count(sp)) continue;
+            std::string norm = fs::path(sp).lexically_normal().generic_string();
+            auto it = std::lower_bound(table.paths.begin(), table.paths.end(), norm);
+            if (it == table.paths.end() || *it != norm) continue;
+            out.emplace_back(sp, static_cast<uint32_t>(it - table.paths.begin()));
+        }
+        return out;
+    };
+    bool tooDeep = false;
+    for (int round = 0;; round++) {
+        parsed = parseAll(req, table, aliases, bag);
+        bool added = false;
+        for (auto& m : parsed.misses)
+            for (auto& [sp, file] : resolvable(parsed, m)) {
+                if (round < kMaxReparses) aliases[sp] = file;
+                added = true;
+            }
+        if (!added) break;
+        if (round == kMaxReparses) {
+            tooDeep = true;
+            break;
+        }
+    }
+
+    // The buffers that the includes made name files of the request.
+    SourceManager& sm = *parsed.sm;
+    for (auto id : sm.getAllBuffers()) {
+        auto it = parsed.index.find(std::string(sm.getRawFileName(id)));
+        if (it != parsed.index.end()) parsed.files.byBuffer[id.getId()] = it->second;
+    }
+
+    // An include that stays a miss is slang's error. The worker names the ones that could
+    // never be in the bundle: an absolute path, and a path that leaves the bundle.
+    std::vector<sc::WorkerDiag> extra;
+    std::vector<slang::SourceLocation> suppressed;
+    auto spanAt = [&](sc::WorkerDiag& w, slang::SourceLocation at) {
+        SourceLocation o = sm.getFullyOriginalLoc(at);
+        if (auto f = parsed.files.byBuffer.find(o.buffer().getId()); f != parsed.files.byBuffer.end()) {
+            w.hasSpan = true;
+            w.file = f->second;
+            w.start = w.end = static_cast<uint32_t>(o.offset());
+        }
+    };
+    for (auto& m : parsed.misses) {
+        std::string why;
+        if (fs::path(m.path).is_absolute()) {
+            why = "an absolute path";
+        } else {
+            auto sps = spellingsOf(m.from, m.path, req.includeDirs);
+            if (!sps.empty() && leavesBundle(sps.front())) why = "a path that leaves the bundle";
+        }
+        if (why.empty()) {
+            if (tooDeep && !resolvable(parsed, m).empty()) {
+                sc::WorkerDiag w;
+                w.name = "IncludeChainTooDeep";
+                w.msg = "the `include of \"" + m.path + "\" is not followed: includes whose spelling "
+                        "needs normalising are followed " + std::to_string(kMaxReparses) +
+                        " levels deep";
+                spanAt(w, m.at);
+                extra.push_back(std::move(w));
+            }
+            continue;
+        }
+        // slang's own error would say why the open failed ("Permission denied" or "No such
+        // file"), which tells whether a file of the host exists. Only the worker's error stays.
+        suppressed.push_back(m.at);
+        sc::WorkerDiag w;
+        w.name = "IncludeOutsideBundle";
+        w.msg = fs::path(m.path).is_absolute()
+                    ? "an `include of " + why + " is refused; only files of the request can be included"
+                    : "the `include of \"" + m.path + "\" is refused: " + why +
+                          "; only files of the request can be included";
+        spanAt(w, m.at);
+        extra.push_back(std::move(w));
+    }
+
+    ast::Compilation compilation(bag);
+    for (auto& t : parsed.trees) compilation.addSyntaxTree(t);
+
+    std::string out = sc::emitExchange(compilation, sm, parsed.files, SC_WORKER_VERSION,
+                                       req.limits.errorLimit, extra, suppressed);
+    outFile.write(out.data(), static_cast<std::streamsize>(out.size()));
+    outFile.flush();
+    if (!outFile) {
+        std::cerr << "cannot write " << outPath << "\n";
+        return kExitInternal;
+    }
+    return 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    std::string request, out;
+    bool list = false, version = false;
+    for (int i = 1; i < argc; i++) {
+        std::string a = argv[i];
+        if (a == "--request" && i + 1 < argc) request = argv[++i];
+        else if (a == "--out" && i + 1 < argc) out = argv[++i];
+        else if (a == "--list-kinds") list = true;
+        else if (a == "--version") version = true;
+        else return usage();
+    }
+    try {
+        if (version) {
+            std::cout << SC_WORKER_VERSION << "\n";
+            return 0;
+        }
+        if (list) {
+            sc::listKinds(std::cout);
+            return 0;
+        }
+        if (request.empty() || out.empty()) return usage();
+        return run(request, out);
+    } catch (const std::exception& e) {
+        std::cerr << "internal error: " << e.what() << "\n";
+        return kExitInternal;
+    }
+}

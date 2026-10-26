@@ -5,7 +5,10 @@ use sc_api::diag::{Diagnostic, Location};
 use sc_worker::{Budgets, Outcome, Request, Response, WorkerEnv};
 use serde_json::json;
 
-use crate::codes::{SLANG_ERROR, SLANG_FAILED, SLANG_NOTE, SLANG_WARNING};
+use crate::codes::{
+    CELL_NO_PINS, CELL_PARAMS, INCLUDE_CHAIN, INCLUDE_OUTSIDE, NO_SANDBOX, SLANG_CUT, SLANG_ERROR,
+    SLANG_FAILED, SLANG_NOTE, SLANG_WARNING, WORKER_CANNOT,
+};
 use crate::exchange::bundle::{BundleInput, SLANG_LIMITS, bundle};
 use crate::exchange::model::{DiagSeverity, Exchange};
 use crate::exchange::read::read;
@@ -64,11 +67,25 @@ impl sc_worker::Exchange for SlangExchange {
         _input: &SlangInput,
         resp: Response,
     ) -> Result<Outcome<Elaborated>, Diagnostic> {
+        if resp.exit == EXIT_NO_SANDBOX {
+            return Err(failed(
+                NO_SANDBOX,
+                resp.exit,
+                &resp.stderr,
+                "slang worker cannot deny itself file access",
+            ));
+        }
         if resp.exit != 0 {
-            return Err(failed(resp.exit, &resp.stderr, "slang worker failed"));
+            return Err(failed(
+                SLANG_FAILED,
+                resp.exit,
+                &resp.stderr,
+                "slang worker failed",
+            ));
         }
         let Some(bytes) = resp.files.get(EXCHANGE_FILE) else {
             return Err(failed(
+                SLANG_FAILED,
                 0,
                 &resp.stderr,
                 "slang worker wrote no exchange file",
@@ -80,7 +97,7 @@ impl sc_worker::Exchange for SlangExchange {
             .iter()
             .map(|d| {
                 let (code, mk): (_, fn(_, String) -> Diagnostic) = match d.severity {
-                    DiagSeverity::Error => (SLANG_ERROR, Diagnostic::error),
+                    DiagSeverity::Error => (error_code(&d.name), Diagnostic::error),
                     DiagSeverity::Warning => (SLANG_WARNING, Diagnostic::warning),
                     DiagSeverity::Note => (SLANG_NOTE, Diagnostic::note),
                 };
@@ -105,6 +122,23 @@ impl sc_worker::Exchange for SlangExchange {
     }
 }
 
+/// The exit code of a worker that cannot deny itself file access.
+const EXIT_NO_SANDBOX: i32 = 4;
+
+/// The code of an error diagnostic of the exchange: the cut of the slang list, a check of the
+/// worker, or slang's own error.
+fn error_code(name: &str) -> sc_api::diag::Code {
+    match name {
+        "ErrorLimitReached" | "ElaborationStopped" => SLANG_CUT,
+        "IncludeOutsideBundle" => INCLUDE_OUTSIDE,
+        "IncludeChainTooDeep" => INCLUDE_CHAIN,
+        "WildcardToUndefinedModule" | "PositionalConnectionToUndefinedModule" => CELL_NO_PINS,
+        "ParameterOnLibraryCell" => CELL_PARAMS,
+        "UnsupportedByWorker" => WORKER_CANNOT,
+        _ => SLANG_ERROR,
+    }
+}
+
 /// Elaborates `rtl` with the slang worker.
 ///
 /// The request is the bundle of `rtl` with the fixed limits [`SLANG_LIMITS`], the tops
@@ -114,8 +148,9 @@ impl sc_worker::Exchange for SlangExchange {
 /// # Errors
 ///
 /// Every diagnostic of the job when one is an error: the codes of the runner, `RTL0110` and
-/// the `RTL01xx` codes of the exchange as one diagnostic, or the slang diagnostics (`RTL0401`
-/// to `RTL0403`) when slang reported an error.
+/// the `RTL01xx` codes of the exchange as one diagnostic, `RTL0409` when the worker cannot
+/// deny itself file access, or the diagnostics of the exchange (`RTL0401` to `RTL0408` and
+/// `RTL0410`) when it holds an error.
 pub fn elaborate(
     env: &WorkerEnv<'_>,
     rtl: &Rtl,
@@ -169,10 +204,10 @@ pub fn elaborate(
     }
 }
 
-fn failed(exit: i32, stderr: &[u8], what: &str) -> Diagnostic {
+fn failed(code: sc_api::diag::Code, exit: i32, stderr: &[u8], what: &str) -> Diagnostic {
     let start = stderr.len().saturating_sub(STDERR_TAIL);
     let tail = String::from_utf8_lossy(&stderr[start..]);
     let tail = tail.trim();
-    Diagnostic::error(SLANG_FAILED, format!("{what} (exit code {exit}): {tail}"))
+    Diagnostic::error(code, format!("{what} (exit code {exit}): {tail}"))
         .with_payload(json!({"exit": exit, "stderr": tail}))
 }

@@ -231,7 +231,7 @@ pub enum VarKind {
     Tri,
     /// A `uwire`.
     Uwire,
-    /// A variable.
+    /// A variable, also a static variable of a block of a procedure.
     Variable,
     /// A variable of a procedural or subroutine scope.
     Local,

@@ -1340,6 +1340,37 @@ fn hostile_exchanges() {
         &codes::LOCAL_INIT,
         "var 3 is a local variable with an initialiser",
     );
+    // Two variables that are not local have one name; locals may repeat a name.
+    let named = |kind: VarKind, name: &str| {
+        let name = name.to_owned();
+        mutated(move |e| {
+            e.modules[0].vars.push(Var {
+                name: name.clone(),
+                kind,
+                ty: I8,
+                init: None,
+                span: span(),
+            });
+            e.modules[0].vars.push(Var {
+                name,
+                kind,
+                ty: I8,
+                init: None,
+                span: span(),
+            });
+        })
+    };
+    assert!(read(&named(VarKind::Local, "x")).is_ok());
+    rule(
+        &named(VarKind::Variable, "x"),
+        &codes::DUP_VAR_NAME,
+        "has the name `x`, which another variable has",
+    );
+    rule(
+        &named(VarKind::Wire, "x"),
+        &codes::DUP_VAR_NAME,
+        "has the name `x`, which another variable has",
+    );
     rule(
         &cast(ConvKind::Keep, I4),
         &codes::WIDTH_RULE,

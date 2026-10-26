@@ -25,9 +25,9 @@ use super::model::{
     BinOp, ConvKind, Exchange, Expr, FORMAT, Module, Span, Stmt, Type, UnaryOp, VERSION, VarKind,
 };
 use crate::codes::{
-    CALL_ARGS, CASE_INSIDE_ITEM, CONCAT_WIDTH, EMPTY_AGGREGATE, EXCHANGE_VERSION, FIELD_SELECT,
-    INDEX_FORWARD, INDEX_RANGE, INDEX_SELECT, INST_CALLEE, INST_CONN_NAMES, INST_CONNS,
-    JUMP_OUTSIDE, LIB_CELL_DEFINED, LOCAL_INIT, LOCAL_UNDECLARED, MEMBER_SELECT,
+    CALL_ARGS, CASE_INSIDE_ITEM, CONCAT_WIDTH, DUP_VAR_NAME, EMPTY_AGGREGATE, EXCHANGE_VERSION,
+    FIELD_SELECT, INDEX_FORWARD, INDEX_RANGE, INDEX_SELECT, INST_CALLEE, INST_CONN_NAMES,
+    INST_CONNS, JUMP_OUTSIDE, LIB_CELL_DEFINED, LOCAL_INIT, LOCAL_UNDECLARED, MEMBER_SELECT,
     MODULE_UNREACHABLE, POSITIONAL_CONN, RANGE_SELECT, SHARED_NODE, SPAN_ORDER, SYS_NAME,
     TYPE_WIDTH, WIDTH_RULE,
 };
@@ -700,7 +700,23 @@ fn widths(ex: &Exchange) -> Result<(), Diagnostic> {
             };
             expr_rules(ex, module, &site, e)?;
         }
+        let mut names = std::collections::BTreeSet::new();
         for (i, v) in (0u32..).zip(&module.vars) {
+            if v.kind != VarKind::Local && !names.insert(v.name.as_str()) {
+                let site = Site {
+                    kind: "var",
+                    module: m,
+                    index: i,
+                };
+                return Err(rule_err(
+                    DUP_VAR_NAME,
+                    &site,
+                    &format!(
+                        "var {i} has the name `{}`, which another variable has",
+                        v.name
+                    ),
+                ));
+            }
             if v.kind == VarKind::Local && v.init.is_some() {
                 let site = Site {
                     kind: "var",

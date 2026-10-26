@@ -1,7 +1,7 @@
 # SystemVerilog inventory: the constructs of IEEE Std 1800-2023 that the RTL frontend classifies, one per line, tab separated.
 # name: a reserved keyword, an operator, a system task or function name, a compiler directive with its backtick, or a construct name chosen by the frontend (lower case words) for a form that has no single keyword.
 # context: lexical (clause 5), directive (22 and the pragma protect envelopes of 34), type (6, 7), declaration (6, 7, 10.3.1), expression (11, 5.7), statement (9.3, 9.4, 9.6, 10, 12), procedure (9.2), subroutine (13), system (20, 21), hierarchy (23, 24, 26, 27, 33), interface (25), verification (14, 15, 16, 17, 18, 19), class (8), gate (28, 29), specify (30, 31), dpi (35). As in the construct table (sc_frontend::CONSTRUCTS).
-# version: 1800-2023.
+# version: 1800-2023, or `extra` for a name that slang accepts and the standard does not define (the reference then says why).
 # reference: 1800-2023 and the clause number of the subclause that defines the construct. The numbers are checked against the standard text by `cargo xtask frontend cite-check`.
 # note: empty; the notes are in the construct table.
 # Classification: Supported only for what the lowering handles and tests. Ignored (with a note) only for constructs with no effect on the synthesised logic: initial and final procedures, delays, display and simulation-control system tasks, immediate and concurrent assertions, timeunit and timeprecision, specify blocks. Every other construct is an Error, and its note in the table says why (simulation only, 4-state, or not in the exchange schema of version 1). No row in context expression is Ignored.
@@ -778,3 +778,37 @@ pure	dpi	1800-2023	1800-2023 35.5.2
 context	dpi	1800-2023	1800-2023 35.5.3	
 open array	dpi	1800-2023	1800-2023 35.5.6.1	
 disable dpi task	dpi	1800-2023	1800-2023 35.9	
+$countdrivers	system	1800-2023	1800-2023 D.2	
+$getpattern	system	1800-2023	1800-2023 D.3	
+$input	system	1800-2023	1800-2023 D.4	
+$key	system	1800-2023	1800-2023 D.5	
+$nokey	system	1800-2023	1800-2023 D.5	
+$list	system	1800-2023	1800-2023 D.6	
+$log	system	1800-2023	1800-2023 D.7	
+$nolog	system	1800-2023	1800-2023 D.7	
+$reset	system	1800-2023	1800-2023 D.8	
+$reset_count	system	1800-2023	1800-2023 D.8	
+$reset_value	system	1800-2023	1800-2023 D.8	
+$save	system	1800-2023	1800-2023 D.9	
+$restart	system	1800-2023	1800-2023 D.9	
+$incsave	system	1800-2023	1800-2023 D.9	
+$scale	system	1800-2023	1800-2023 D.10	
+$scope	system	1800-2023	1800-2023 D.11	
+$showscopes	system	1800-2023	1800-2023 D.12	
+$showvars	system	1800-2023	1800-2023 D.13	
+$sreadmemb	system	1800-2023	1800-2023 D.14	
+$sreadmemh	system	1800-2023	1800-2023 D.14	
+$psprintf	system	extra	a slang extension (a string-returning formatting function); not in IEEE 1800-2023	
+$static_assert	system	extra	slang's name for a static assertion task; not in IEEE 1800-2023	
+$deposit	system	extra	a legacy simulator task of IEEE 1364 that slang accepts; not in IEEE 1800-2023	
+unpacked array slice	expression	1800-2023	1800-2023 7.4.5	
+increment or assignment used as a value	expression	1800-2023	1800-2023 11.3.6	
+unpacked concatenation	expression	1800-2023	1800-2023 10.10	
+cast of an unpacked value	expression	1800-2023	1800-2023 6.24.3	
+tolerance range in inside	expression	1800-2023	1800-2023 11.4.13	
+unpacked parameter array	declaration	1800-2023	1800-2023 6.20.2	
+real type in an aggregate	type	1800-2023	1800-2023 6.12	
+event control inside an always body	statement	1800-2023	1800-2023 9.4.2	
+port with several internal ports	hierarchy	1800-2023	1800-2023 23.2.2.1	
+port without an internal symbol	hierarchy	1800-2023	1800-2023 23.2.2.1	
+struct field initial value	type	1800-2023	1800-2023 7.2.2	

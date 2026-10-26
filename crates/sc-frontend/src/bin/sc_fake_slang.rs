@@ -7,6 +7,8 @@
 //! - `sc-fake/mode` with the text `crash`: the process aborts.
 //! - `sc-fake/mode` with the text `exit3`: an empty exchange is written and the exit code
 //!   is 3.
+//! - `sc-fake/mode` with the text `exit4`: the exit code is 4, as when the worker cannot deny
+//!   itself file access.
 //!
 //! With none of these, it exits with code 2 and writes nothing.
 
@@ -50,6 +52,11 @@ fn main() -> ExitCode {
             let _ = std::fs::write("exchange.json", "");
             eprintln!("sc-fake-slang: exit3 mode");
             ExitCode::from(3)
+        }
+        Some("exit4") => {
+            let _ = std::fs::write("exchange.json", "");
+            eprintln!("sc-fake-slang: exit4 mode");
+            ExitCode::from(4)
         }
         _ => {
             eprintln!("sc-fake-slang: no exchange header and no mode header");

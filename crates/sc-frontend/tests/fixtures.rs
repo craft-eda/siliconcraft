@@ -1,0 +1,798 @@
+//! The fixtures of the slang worker: RTL cases, the exchanges that the pinned worker wrote for
+//! them, and the table that classifies every kind of slang. Hermetic: the worker does not run
+//! here; `cargo xtask frontend check` runs it.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use sc_api::coverage::Support;
+use sc_frontend::exchange::model::{Expr, Stmt};
+use sc_frontend::exchange::read;
+use sc_frontend::lookup;
+
+/// The cases, one per group of the schema.
+const CASES: [&str; 55] = [
+    "arrays",
+    "casez_casex_inside",
+    "clog2_runtime",
+    "comb_if_case",
+    "concat_repl",
+    "const_xz",
+    "dpi",
+    "ff_async_reset",
+    "ff_sync_reset",
+    "functions",
+    "gen_names",
+    "hier_uniquify",
+    "include_abs",
+    "include_abs_here",
+    "include_abs_nope",
+    "include_chain_deep",
+    "include_cwd_bundle",
+    "include_cwd_cargo",
+    "include_define",
+    "include_dev_zero",
+    "include_dotdot",
+    "include_escape",
+    "include_loop_dot",
+    "include_loop_dotdot",
+    "include_macro_abs",
+    "include_missing",
+    "increment_stmt",
+    "increment_value",
+    "inside_tolerance",
+    "instance_array",
+    "invalid_node",
+    "latch",
+    "library_cell",
+    "library_params",
+    "loops",
+    "ops_arith",
+    "ops_compare",
+    "ops_logic",
+    "ops_shift",
+    "packages_structs",
+    "params_generate",
+    "positional_cell",
+    "recursive_instance",
+    "rom_param",
+    "selects",
+    "static_generate",
+    "static_local",
+    "struct_init",
+    "too_many_errors",
+    "tristate",
+    "unsupported_mix",
+    "unsupported_ports",
+    "unsupported_range",
+    "unsupported_rows",
+    "zero_repl",
+];
+
+/// The cases whose exchange holds an error diagnostic.
+const ERROR_CASES: [&str; 17] = [
+    "include_abs",
+    "include_abs_here",
+    "include_abs_nope",
+    "include_chain_deep",
+    "include_cwd_bundle",
+    "include_cwd_cargo",
+    "include_dev_zero",
+    "include_escape",
+    "include_loop_dot",
+    "include_loop_dotdot",
+    "include_macro_abs",
+    "include_missing",
+    "invalid_node",
+    "library_params",
+    "positional_cell",
+    "recursive_instance",
+    "too_many_errors",
+];
+
+fn crate_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn worker_dir() -> PathBuf {
+    crate_dir().join("../../workers/slang")
+}
+
+/// The sorted file stems in `dir` with the extension `ext`, without the stems that hold a
+/// dot (sidecar sources of a case).
+fn stems(dir: &Path, ext: &str) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .filter_map(|e| {
+            let p = e.ok()?.path();
+            if p.extension()? != ext {
+                return None;
+            }
+            let stem = p.file_stem()?.to_str()?.to_owned();
+            (!stem.contains('.')).then_some(stem)
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// The data rows of `kinds.tsv` as `(enum, kind, context, name, schema)`.
+fn kinds_rows() -> Vec<[String; 5]> {
+    let text = fs::read_to_string(worker_dir().join("kinds.tsv")).expect("kinds.tsv");
+    let mut lines = text.lines();
+    assert_eq!(
+        lines.next(),
+        Some("enum\tkind\tcontext\tname\tschema"),
+        "header"
+    );
+    lines
+        .map(|l| {
+            let f: Vec<String> = l.split('\t').map(str::to_owned).collect();
+            let n = f.len();
+            f.try_into()
+                .unwrap_or_else(|_| panic!("kinds.tsv row has {n} fields: {l}"))
+        })
+        .collect()
+}
+
+#[test]
+fn every_case_has_a_fixture() {
+    let rtl = stems(&crate_dir().join("tests/rtl"), "sv");
+    let fixtures = stems(&crate_dir().join("tests/exchange"), "json");
+    assert_eq!(rtl, fixtures);
+    let want: Vec<String> = CASES.iter().map(|s| (*s).to_owned()).collect();
+    assert_eq!(rtl, want);
+}
+
+#[test]
+fn fixtures_read_and_match_version() {
+    let version = fs::read_to_string(worker_dir().join("VERSION")).expect("VERSION");
+    let version = version.trim();
+    for case in CASES {
+        let path = crate_dir().join(format!("tests/exchange/{case}.json"));
+        let bytes = fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let ex =
+            read(&bytes).unwrap_or_else(|d| panic!("{case}: {}: {}", d.code.as_str(), d.message));
+        assert_eq!(ex.slang, version, "{case}");
+        assert!(!ex.modules.is_empty(), "{case} has no module");
+        assert!(!ex.top.is_empty(), "{case} has no top");
+    }
+}
+
+#[test]
+fn kinds_cover_the_list() {
+    let list = fs::read_to_string(worker_dir().join("kinds-list.txt")).expect("kinds-list.txt");
+    let listed: Vec<String> = list.lines().map(str::to_owned).collect();
+    let mut sorted = listed.clone();
+    sorted.sort();
+    assert_eq!(listed, sorted, "kinds-list.txt is sorted bytewise");
+    let rows: Vec<String> = kinds_rows()
+        .iter()
+        .map(|r| format!("{}\t{}", r[0], r[1]))
+        .collect();
+    let set: BTreeSet<&String> = rows.iter().collect();
+    assert_eq!(set.len(), rows.len(), "each kind appears once");
+    let mut rows_sorted = rows.clone();
+    rows_sorted.sort();
+    assert_eq!(rows_sorted, listed);
+}
+
+#[test]
+fn kinds_name_known_constructs() {
+    let mut problems = Vec::new();
+    for [en, kind, context, name, schema] in kinds_rows() {
+        let Some(row) = lookup(&context, &name) else {
+            problems.push(format!("{en} {kind}: no construct `{name}` in `{context}`"));
+            continue;
+        };
+        match schema.as_str() {
+            "yes" => {}
+            "no" => {
+                if row.support == Support::Supported {
+                    problems.push(format!(
+                        "{en} {kind}: `{name}` is supported, so the schema must carry it"
+                    ));
+                }
+            }
+            other => problems.push(format!("{en} {kind}: schema is `{other}`")),
+        }
+        // A supported construct that the table names has `schema = yes` on each row.
+        if row.support == Support::Supported && schema != "yes" {
+            problems.push(format!(
+                "{en} {kind}: `{name}` is supported but not carried"
+            ));
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn unsupported_mix_records() {
+    let bytes = fs::read(crate_dir().join("tests/exchange/unsupported_mix.json")).expect("fixture");
+    let ex = read(&bytes).expect("fixture reads");
+    let has = |ctx: &str, name: &str| {
+        ex.constructs
+            .iter()
+            .position(|c| c.context == ctx && c.name == name)
+    };
+    assert!(has("class", "class").is_some(), "class declaration record");
+    let wait = has("statement", "wait").expect("wait record");
+    let display = has("system", "$display").expect("$display record");
+    let wand = has("type", "wand").expect("wand record");
+    let real = has("type", "real").expect("real record");
+    let pointed = |use_: usize| {
+        ex.modules.iter().any(|m| {
+            m.exprs
+                .iter()
+                .any(|e| matches!(e, Expr::Unsupported { use_: u, .. } if *u as usize == use_))
+                || m.stmts
+                    .iter()
+                    .any(|s| matches!(s, Stmt::Unsupported { use_: u, .. } if *u as usize == use_))
+        })
+    };
+    for (what, i) in [
+        ("wait", wait),
+        ("$display", display),
+        ("wand", wand),
+        ("real", real),
+    ] {
+        assert!(
+            pointed(i),
+            "no placeholder node points at the {what} record"
+        );
+    }
+}
+
+#[test]
+fn unsupported_range_has_its_own_records() {
+    let bytes =
+        fs::read(crate_dir().join("tests/exchange/unsupported_range.json")).expect("fixture");
+    let ex = read(&bytes).expect("fixture reads");
+    let find = |ctx: &str, name: &str| {
+        let i = ex
+            .constructs
+            .iter()
+            .position(|c| c.context == ctx && c.name == name)
+            .unwrap_or_else(|| panic!("no record `{name}`"));
+        // The record is a construct of the table, classified as an error.
+        assert_eq!(lookup(ctx, name).expect("row").support, Support::Error);
+        i
+    };
+    let range = find("statement", "case inside range item");
+    let slice = find("expression", "unpacked array slice");
+    // Neither is sent as a record named after the supported construct it resembles.
+    for (ctx, name) in [("statement", "case inside"), ("expression", "part select")] {
+        assert!(
+            !ex.constructs
+                .iter()
+                .any(|c| c.context == ctx && c.name == name)
+        );
+    }
+    let m = &ex.modules[0];
+    assert!(
+        m.stmts
+            .iter()
+            .any(|s| matches!(s, Stmt::Unsupported { use_, .. } if *use_ as usize == range))
+    );
+    assert!(
+        m.exprs
+            .iter()
+            .any(|e| matches!(e, Expr::Unsupported { use_, .. } if *use_ as usize == slice))
+    );
+}
+
+/// Placeholders stand for invalid nodes only when slang reports an error, so a consumer
+/// that fails on any error diagnostic never lowers one. Every other fixture has none.
+#[test]
+fn invalid_nodes_come_with_an_error_diagnostic() {
+    use sc_frontend::exchange::model::DiagSeverity;
+    let has_error = |case: &str| {
+        let bytes =
+            fs::read(crate_dir().join(format!("tests/exchange/{case}.json"))).expect("fixture");
+        let ex = read(&bytes).expect("fixture reads");
+        ex.diags.iter().any(|d| d.severity == DiagSeverity::Error)
+    };
+    for case in ERROR_CASES {
+        assert!(has_error(case), "{case} has no error diagnostic");
+    }
+    for case in CASES.iter().filter(|c| !ERROR_CASES.contains(c)) {
+        assert!(!has_error(case), "{case} has an error diagnostic");
+    }
+}
+
+/// `elaborate` returns `Err` for an exchange that holds an error diagnostic, so the
+/// placeholders of the invalid design are never lowered; the exchange of a valid design is
+/// returned.
+#[test]
+fn elaborate_refuses_the_invalid_design() {
+    use sc_api::diag::Severity;
+    use sc_frontend::exchange::bundle::CompilationUnit;
+    use sc_frontend::rtl::{Rtl, RtlInput};
+    use sc_frontend::slang::elaborate;
+    use sc_kernel::Job;
+    use sc_worker::{Limits, WorkerEnv, Workers};
+    use std::time::Duration;
+
+    const BIN: &str = env!("CARGO_BIN_EXE_sc-fake-slang");
+    let run = |case: &str| {
+        let bytes = String::from_utf8(
+            fs::read(crate_dir().join(format!("tests/exchange/{case}.json"))).unwrap(),
+        )
+        .unwrap();
+        let rtl = Rtl::new(RtlInput {
+            sources: vec![("a.sv".to_owned(), "module m; endmodule\n".to_owned())],
+            headers: [("sc-fake/exchange.json".to_owned(), bytes)].into(),
+            include_dirs: Vec::new(),
+            defines: Vec::new(),
+            unit: CompilationUnit::Single,
+        })
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let digest = blake3::hash(&fs::read(BIN).unwrap()).to_hex().to_string();
+        let manifest = dir.path().join("workers.json");
+        fs::write(
+            &manifest,
+            serde_json::json!({"format": 1, "workers": {"slang": {
+                "path": BIN, "version": "fake", "blake3": digest}}})
+            .to_string(),
+        )
+        .unwrap();
+        let workers = Workers::from_manifest(&manifest).unwrap();
+        let scratch = dir.path().join("scratch");
+        fs::create_dir(&scratch).unwrap();
+        let job = Job::default();
+        let env = WorkerEnv {
+            workers: &workers,
+            job: &job,
+            scratch: &scratch,
+            limits: Limits {
+                hang_guard: Duration::from_secs(20),
+            },
+        };
+        elaborate(&env, &rtl, &["m".to_owned()], &[])
+    };
+    let errs = run("invalid_node").unwrap_err();
+    let errors: Vec<_> = errs
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.len() >= 2, "{errs:?}");
+    assert!(errors.iter().all(|d| d.code.as_str() == "RTL0401"));
+    // The cut list ends with the code of the cut; the other errors are slang's.
+    let cut = run("too_many_errors").unwrap_err();
+    assert_eq!(cut.last().map(|d| d.code.as_str()), Some("RTL0404"));
+    assert!(
+        cut[..cut.len() - 1]
+            .iter()
+            .all(|d| d.code.as_str() == "RTL0401")
+    );
+    let stopped = run("recursive_instance").unwrap_err();
+    assert_eq!(stopped.last().map(|d| d.code.as_str()), Some("RTL0404"));
+    let pos = run("positional_cell").unwrap_err();
+    assert!(pos.iter().any(|d| d.code.as_str() == "RTL0406"), "{pos:?}");
+    let params = run("library_params").unwrap_err();
+    assert!(
+        params.iter().any(|d| d.code.as_str() == "RTL0407"),
+        "{params:?}"
+    );
+    for case in ["include_abs", "include_abs_here", "include_escape"] {
+        let inc = run(case).unwrap_err();
+        assert_eq!(inc.len(), 1, "{case}");
+        assert_eq!(inc[0].code.as_str(), "RTL0405", "{case}");
+    }
+    let deep = run("include_chain_deep").unwrap_err();
+    assert!(
+        deep.iter().any(|d| d.code.as_str() == "RTL0410"),
+        "{deep:?}"
+    );
+    assert!(run("library_cell").is_ok());
+}
+
+fn fixture(case: &str) -> sc_frontend::exchange::model::Exchange {
+    let bytes = fs::read(crate_dir().join(format!("tests/exchange/{case}.json"))).expect("fixture");
+    read(&bytes).unwrap_or_else(|d| panic!("{case}: {}", d.message))
+}
+
+/// A record names a construct that the exchange cannot hold: a row of the table that is not
+/// supported. The rows that the worker names in its source are checked too, so a path that
+/// no fixture reaches cannot name a supported row either.
+#[test]
+fn no_record_names_a_supported_row() {
+    for case in CASES {
+        for c in &fixture(case).constructs {
+            let row = lookup(&c.context, &c.name)
+                .unwrap_or_else(|| panic!("{case}: no row `{}` in `{}`", c.name, c.context));
+            assert_ne!(
+                row.support,
+                Support::Supported,
+                "{case}: {} {}",
+                c.context,
+                c.name
+            );
+        }
+    }
+    let src = fs::read_to_string(worker_dir().join("src/emit.cpp")).expect("emit.cpp");
+    let mut seen = 0;
+    for call in src.split("addConstruct(\"").skip(1) {
+        // Only a call with two literals is a record by name; the others take the name from a
+        // table row.
+        let Some((context, rest)) = call.split_once('"') else {
+            continue;
+        };
+        let Some(rest) = rest.strip_prefix(", \"") else {
+            continue;
+        };
+        // The name is a C++ string literal: read to the first quote that is not escaped.
+        let mut name = String::new();
+        let mut chars = rest.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => break,
+                '\\' => name.extend(chars.next()),
+                c => name.push(c),
+            }
+        }
+        let row = lookup(context, &name).unwrap_or_else(|| panic!("emit.cpp: no row `{name}`"));
+        assert_ne!(
+            row.support,
+            Support::Supported,
+            "emit.cpp: {context} {name}"
+        );
+        seen += 1;
+    }
+    assert!(seen >= 8, "the scan of emit.cpp found {seen} records");
+}
+
+/// The names of the diagnostics of a case, in the order of the exchange.
+fn diag_names(case: &str) -> Vec<String> {
+    fixture(case).diags.into_iter().map(|d| d.name).collect()
+}
+
+/// The worker cannot open a file once it has the request, whatever the spelling of the include
+/// is: the working directory holds `Cargo.toml` and `bundle.json` when the fixtures are
+/// recorded, and neither is read.
+#[test]
+fn includes_never_leave_the_bundle() {
+    // An absolute path, by writing, by a macro or a device: only the worker's error stays, and
+    // slang's, whose text tells whether the host has the file, is dropped.
+    for case in [
+        "include_abs",
+        "include_abs_here",
+        "include_abs_nope",
+        "include_macro_abs",
+        "include_dev_zero",
+    ] {
+        assert_eq!(diag_names(case), ["IncludeOutsideBundle"], "{case}");
+        let ex = fixture(case);
+        assert!(
+            ex.diags[0].msg.contains("an absolute path"),
+            "{}",
+            ex.diags[0].msg
+        );
+        assert!(!ex.diags[0].msg.contains("/etc"), "{}", ex.diags[0].msg);
+        assert!(ex.diags[0].span.is_some());
+    }
+    // A file of the host that exists and one that does not look the same.
+    let (here, nope) = (fixture("include_abs_here"), fixture("include_abs_nope"));
+    assert_eq!(
+        serde_json::to_string(&here.diags).unwrap(),
+        serde_json::to_string(&nope.diags).unwrap()
+    );
+    let ex = fixture("include_escape");
+    assert_eq!(diag_names("include_escape"), ["IncludeOutsideBundle"]);
+    assert!(
+        ex.diags[0].msg.contains("a path that leaves the bundle"),
+        "{}",
+        ex.diags[0].msg
+    );
+    // A name that the bundle does not hold is slang's own error, and nothing was read: the file
+    // next to the worker would have been read without error.
+    for case in ["include_missing", "include_cwd_cargo", "include_cwd_bundle"] {
+        assert_eq!(diag_names(case), ["CouldNotOpenIncludeFile"], "{case}");
+        assert_eq!(fixture(case).modules[0].vars.len(), 2, "{case}");
+    }
+    // A chain longer than the re-parse cap: the includes beyond it are named, none is lost
+    // silently, and the worker did not parse once per level.
+    let names = diag_names("include_chain_deep");
+    assert!(
+        names.contains(&"IncludeChainTooDeep".to_owned()),
+        "{names:?}"
+    );
+    assert!(
+        names
+            .iter()
+            .all(|n| n == "IncludeChainTooDeep" || n == "CouldNotOpenIncludeFile"),
+        "{names:?}"
+    );
+    // A chain of includes that spells itself longer at each step ends at the depth limit.
+    for case in ["include_loop_dot", "include_loop_dotdot"] {
+        assert_eq!(diag_names(case), ["ExceededMaxIncludeDepth"], "{case}");
+    }
+    // `../` that stays inside the bundle works, also when a define spells it: the headers gave
+    // the widths.
+    for (case, want) in [("include_dotdot", 6), ("include_define", 5)] {
+        let ex = fixture(case);
+        assert_eq!(ex.diags.len(), 0, "{case}");
+        let m = &ex.modules[0];
+        match &ex.types[m.vars[0].ty as usize] {
+            sc_frontend::exchange::model::Type::Bits { width, .. } => assert_eq!(*width, want),
+            t => panic!("{t:?}"),
+        }
+    }
+}
+
+#[test]
+fn the_error_limit_cuts_the_list_and_says_so() {
+    let ex = fixture("too_many_errors");
+    let last = ex.diags.last().expect("diagnostics");
+    assert_eq!(last.name, "ErrorLimitReached");
+    assert!(last.msg.contains("error limit of 64"), "{}", last.msg);
+    assert!(last.span.is_none());
+    let errors = ex
+        .diags
+        .iter()
+        .filter(|d| d.name == "UndeclaredIdentifier")
+        .count();
+    assert_eq!(errors, 65);
+    assert_eq!(ex.diags.len(), errors + 1);
+}
+
+#[test]
+fn increments_are_statements_only() {
+    let record = |case: &str| {
+        fixture(case)
+            .constructs
+            .iter()
+            .filter(|c| c.name == "increment or assignment used as a value")
+            .count()
+    };
+    assert_eq!(record("increment_stmt"), 0);
+    // `y = x++;` and `z = (w = a) + 1;`.
+    assert_eq!(record("increment_value"), 2);
+    let ex = fixture("increment_value");
+    assert!(
+        ex.modules[0]
+            .exprs
+            .iter()
+            .any(|e| matches!(e, Expr::Unsupported { .. }))
+    );
+}
+
+#[test]
+fn only_called_subroutines_are_sent() {
+    let ex = fixture("functions");
+    assert!(!ex.constructs.iter().any(|c| c.name == "$clog2"));
+    assert_eq!(ex.modules[0].subs.len(), 3);
+}
+
+#[test]
+fn the_rom_idiom_has_its_own_record() {
+    let ex = fixture("rom_param");
+    let rows: Vec<_> = ex
+        .constructs
+        .iter()
+        .map(|c| (c.context.as_str(), c.name.as_str()))
+        .collect();
+    assert_eq!(rows, [("declaration", "unpacked parameter array")]);
+}
+
+#[test]
+fn the_new_rows_have_records() {
+    let has = |case: &str, ctx: &str, name: &str| {
+        fixture(case)
+            .constructs
+            .iter()
+            .any(|c| c.context == ctx && c.name == name)
+    };
+    for (case, ctx, name) in [
+        ("unsupported_rows", "type", "real type in an aggregate"),
+        ("unsupported_rows", "expression", "unpacked concatenation"),
+        (
+            "unsupported_rows",
+            "expression",
+            "cast of an unpacked value",
+        ),
+        (
+            "unsupported_rows",
+            "statement",
+            "event control inside an always body",
+        ),
+        (
+            "inside_tolerance",
+            "expression",
+            "tolerance range in inside",
+        ),
+        (
+            "unsupported_ports",
+            "hierarchy",
+            "port with several internal ports",
+        ),
+        (
+            "unsupported_ports",
+            "hierarchy",
+            "port without an internal symbol",
+        ),
+    ] {
+        assert!(has(case, ctx, name), "{case}: {ctx} {name}");
+    }
+    // The ports that remain are the same on both sides: a and b.
+    let ex = fixture("unsupported_ports");
+    let names: Vec<_> = ex.modules[0]
+        .ports
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect();
+    assert_eq!(names, ["a", "b"]);
+}
+
+/// A block variable of an `always_ff` is static, so it is a variable of the module and the
+/// procedure lowers to a register for it. An automatic one stays local.
+#[test]
+fn a_static_block_variable_is_a_register() {
+    use sc_frontend::exchange::model::VarKind;
+    use sc_frontend::lower::{LowerOptions, lower};
+    use sc_word::OpKind;
+
+    let ex = fixture("static_local");
+    let m = &ex.modules[0];
+    let var = |suffix: &str| {
+        m.vars
+            .iter()
+            .find(|v| v.name.ends_with(suffix))
+            .unwrap_or_else(|| panic!("no variable {suffix}"))
+    };
+    assert_eq!(var(".c").kind, VarKind::Variable);
+    assert!(var(".c").name.starts_with("$b"), "{}", var(".c").name);
+    assert_eq!(var("named.d").kind, VarKind::Variable);
+    assert!(var("named.d").init.is_some());
+    assert_eq!(var("t").kind, VarKind::Local);
+    let opts = LowerOptions {
+        array_warn_bits: 4096,
+        unroll_limit: 65536,
+    };
+    let l = lower(&ex, &opts, None).unwrap_or_else(|d| panic!("{d:?}"));
+    let regs =
+        l.ir.ops_of(l.tops[0])
+            .into_iter()
+            .filter(|o| l.ir.op_kind(*o) == OpKind::Reg)
+            .count();
+    // q, r, the unnamed block's c and named.d.
+    assert_eq!(regs, 4);
+}
+
+#[test]
+fn a_parameter_on_a_library_cell_is_an_error() {
+    let ex = fixture("library_params");
+    assert_eq!(ex.diags.len(), 1);
+    assert_eq!(ex.diags[0].name, "ParameterOnLibraryCell");
+    assert!(ex.diags[0].msg.contains("BUF_X1"), "{}", ex.diags[0].msg);
+    assert_eq!(ex.modules[0].insts.len(), 0);
+}
+
+#[test]
+fn the_instance_depth_limit_stops_the_list() {
+    let names = diag_names("recursive_instance");
+    assert_eq!(
+        names.first().map(String::as_str),
+        Some("MaxInstanceDepthExceeded")
+    );
+    assert_eq!(names.last().map(String::as_str), Some("ElaborationStopped"));
+    // The instance that slang left uninstantiated is not a library cell.
+    assert!(!names.iter().any(|n| n == "ParameterOnLibraryCell"));
+}
+
+#[test]
+fn a_static_variable_in_a_loop_generate_is_one_register_per_iteration() {
+    use sc_frontend::exchange::model::VarKind;
+    use sc_frontend::lower::{LowerOptions, lower};
+    use sc_word::OpKind;
+
+    let ex = fixture("static_generate");
+    let m = &ex.modules[0];
+    for n in ["g[0].cnt.c", "g[1].cnt.c"] {
+        let v = m
+            .vars
+            .iter()
+            .find(|v| v.name == n)
+            .unwrap_or_else(|| panic!("no {n}"));
+        assert_eq!(v.kind, VarKind::Variable);
+    }
+    let opts = LowerOptions {
+        array_warn_bits: 4096,
+        unroll_limit: 65536,
+    };
+    let l = lower(&ex, &opts, None).unwrap_or_else(|d| panic!("{d:?}"));
+    let regs =
+        l.ir.ops_of(l.tops[0])
+            .into_iter()
+            .filter(|o| l.ir.op_kind(*o) == OpKind::Reg)
+            .count();
+    // The output o and the counter c of each of the two iterations.
+    assert_eq!(regs, 4);
+}
+
+#[test]
+fn a_zero_replication_is_ignored_in_a_concatenation() {
+    use sc_frontend::exchange::model::Expr;
+    let ex = fixture("zero_repl");
+    assert_eq!(ex.diags.len(), 0);
+    assert_eq!(ex.constructs.len(), 0);
+    // `{{0{1'b0}}, a}` is `a`: no `concat` of one and no replication node.
+    let m = &ex.modules[0];
+    assert!(!m.exprs.iter().any(|e| matches!(e, Expr::Repl { .. })));
+}
+
+#[test]
+fn non_constant_array_queries_arrive_as_records() {
+    let ex = fixture("clog2_runtime");
+    let rows: Vec<_> = ex
+        .constructs
+        .iter()
+        .map(|c| (c.context.as_str(), c.name.as_str()))
+        .collect();
+    assert_eq!(rows, [("system", "$clog2")]);
+    assert_eq!(
+        ex.diags
+            .iter()
+            .filter(|d| d.name == "UnsupportedByWorker")
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn dpi_imports_and_exports_have_a_record_each() {
+    let ex = fixture("dpi");
+    let mut rows: Vec<_> = ex
+        .constructs
+        .iter()
+        .map(|c| (c.context.as_str(), c.name.as_str()))
+        .collect();
+    rows.sort_unstable();
+    assert_eq!(
+        rows,
+        [
+            ("dpi", "export \"DPI-C\" function"),
+            ("dpi", "import \"DPI-C\" function"),
+            ("dpi", "import \"DPI-C\" function"),
+            ("dpi", "import \"DPI-C\" task"),
+        ]
+    );
+}
+
+#[test]
+fn a_struct_field_initial_value_has_its_record() {
+    let ex = fixture("struct_init");
+    let rows: Vec<_> = ex
+        .constructs
+        .iter()
+        .map(|c| (c.context.as_str(), c.name.as_str()))
+        .collect();
+    assert_eq!(rows, [("type", "struct field initial value")]);
+}
+
+/// Variable names in generate blocks are unique and say which iteration they belong to; an
+/// escaped identifier with a dot does not collide with a block.
+#[test]
+fn generate_names_are_unique() {
+    let ex = fixture("gen_names");
+    let names: Vec<&str> = ex.modules[0].vars.iter().map(|v| v.name.as_str()).collect();
+    for want in [
+        "g[0].c",
+        "g[1].c",
+        "genblk2[0].c",
+        "genblk2[1].c",
+        "genblk3.c",
+        "blk.c",
+        "blk\\.c",
+    ] {
+        assert!(names.contains(&want), "{want} in {names:?}");
+    }
+    let mut sorted = names.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), names.len());
+}

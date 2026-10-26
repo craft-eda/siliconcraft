@@ -205,3 +205,46 @@ fn fake_wrong_argument_exits_2() {
         assert_eq!(out.status.code(), Some(2), "{args:?}");
     }
 }
+
+/// Every name of a diagnostic that the worker writes has one code. Swapping two arms of the
+/// mapping fails here.
+#[test]
+fn each_worker_diagnostic_has_its_own_code() {
+    for (name, code) in [
+        ("UndeclaredIdentifier", "RTL0401"),
+        ("ErrorLimitReached", "RTL0404"),
+        ("ElaborationStopped", "RTL0404"),
+        ("IncludeOutsideBundle", "RTL0405"),
+        ("WildcardToUndefinedModule", "RTL0406"),
+        ("PositionalConnectionToUndefinedModule", "RTL0406"),
+        ("ParameterOnLibraryCell", "RTL0407"),
+        ("UnsupportedByWorker", "RTL0408"),
+    ] {
+        let mut ex = good_exchange();
+        ex.diags.push(SlangDiag {
+            severity: DiagSeverity::Error,
+            name: name.to_owned(),
+            msg: "m".to_owned(),
+            span: None,
+        });
+        let mut keep = None;
+        let e = run(&with_exchange(write(&ex)), &mut keep).unwrap_err();
+        assert_eq!(e.len(), 1, "{name}");
+        assert_eq!(e[0].code.as_str(), code, "{name}");
+        assert_eq!(e[0].payload["slang"], name);
+    }
+}
+
+#[test]
+fn a_worker_without_the_sandbox_is_rtl0409() {
+    let mut keep = None;
+    let e = run(
+        &rtl_with(Some(("sc-fake/mode", b"exit4".to_vec()))),
+        &mut keep,
+    )
+    .unwrap_err();
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0].code.as_str(), "RTL0409");
+    assert_eq!(e[0].payload["exit"], 4);
+    assert!(e[0].message.contains("exit code 4"), "{}", e[0].message);
+}

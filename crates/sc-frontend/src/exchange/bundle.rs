@@ -54,8 +54,8 @@ pub struct SlangLimits {
     pub error_limit: u32,
 }
 
-/// The limits of every request: the defaults of `CompilationOptions` in slang 12.0, read from
-/// `include/slang/ast/Compilation.h` (sv-lang 12.0, lines 163 to 213). The worker is built
+/// The limits of every request: the defaults of `CompilationOptions` in slang 12.1, read from
+/// `include/slang/ast/Compilation.h` (slang v12.1, lines 163 to 213). The worker is built
 /// from the same release; its pin must give the same values.
 pub const SLANG_LIMITS: SlangLimits = SlangLimits {
     max_hierarchy_depth: 128,

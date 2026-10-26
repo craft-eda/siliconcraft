@@ -95,7 +95,7 @@ only when no earlier rule has failed.
 | `call` | The argument count is the subroutine's argument count, and each argument that is packed has the width of its formal. | `RTL0118` |
 | `sys` | The name is `$signed`, `$unsigned`, `$countones`, `$onehot` or `$onehot0` (`RTL0122`), and there is exactly one argument (`RTL0118`). | `RTL0118`, `RTL0122` |
 | `inside` item | A single value is written as two equal nodes, `lo` and `hi`: two separate subtrees with equal content, never one index twice (rule 4). A range has different bounds. | `RTL0111` |
-| `var` | A variable of kind `local` has `init` null; its initial value is the `init` of its `local` statement. | `RTL0121` |
+| `var` | A variable that is not of kind `local` has a name that no other such variable of the module has (`RTL0131`). A variable of kind `local` has `init` null; its initial value is the `init` of its `local` statement. | `RTL0121`, `RTL0131` |
 | `inst` | Exactly one of `module` and `library_cell` is set (`RTL0123`). An instance of a module has no `conn_names`, and its number of connections is the number of ports of the callee (`RTL0113`, `RTL0125`). An instance of a library cell has one `conn_names` entry per connection (`RTL0125`), every entry is a pin name and not empty (`RTL0127`), and the cell is not the name of a module of the exchange (`RTL0126`). | `RTL0113`, `RTL0123`, `RTL0125` to `RTL0127` |
 
 # Statements
@@ -120,6 +120,45 @@ walk is explicit and linear.
 - Variables of a subroutine are static in a module function unless it is declared `automatic`.
   A static variable of a subroutine is the construct record `static`, an error, so the
   variables that reach the lowering are automatic.
+- A variable declared in a block of a procedure is static unless it is declared `automatic`
+  (IEEE 1800-2023 6.21), so it keeps its value from one run of the procedure to the next. The
+  worker sends a static block variable as a variable of the module, kind `variable`, so that
+  lowering gives it the register or latch semantics of any variable the procedure writes. Its
+  name is the path of its blocks and its own name, joined by dots. An iteration of a loop
+  generate is `g[3]`, and a backslash, a dot or a bracket inside an identifier is escaped with
+  a backslash, so two paths never give one name (`blk.c` is the variable `c` of the block `blk`,
+  `blk\.c` is the escaped identifier `\blk.c `). A block without a name is
+  `$b<file>_<offset>`, with the index of its file and the byte offset of the block, so the name
+  is unique and does not depend on the order of the files. The `init` is its initial value, and
+  its declaration is an `empty` statement. Only an automatic variable is `local`.
+- An assignment, `++` or `--` is an `assign` only as a statement, or as an initialiser or a
+  step of a `for` loop. Where its value is used (`y = x++;`, `z = (w = a) + 1;`) the worker
+  writes the construct record `increment or assignment used as a value`.
+- A struct type with a field that has an initial value is outside the schema, because the exchange has no initial value for a field and dropping it would change the meaning. The worker writes the construct record `struct field initial value` (#172).
+- A port with no internal symbol (an explicit port `.p()`) and a port that joins several
+  internal ports (`.p({a, b})`) are construct records. The port is left out of the ports of
+  the module and of the connections of every instance, so the two sides agree.
+- A replication with the count 0 inside a concatenation has the size 0 and is left out of the
+  items (IEEE Std 1800-2023 11.4.12.1, page 287).
+- A pattern `'{...}` of a packed structure or array is a `concat` of its elements, the first
+  one in the most significant bits; a pattern of an unpacked type is a `pattern`.
+- A subroutine is sent when a call reaches it. A declaration that nothing calls is not sent and
+  has no record. A DPI import or export is the exception: it has a construct record whether
+  or not anything calls it.
+- A construct record names a row that is not supported, in the context and under the name of
+  the construct table; a record of a supported row is a bug of the worker.
+
+# Diagnostics
+
+The `diags` table holds the diagnostics of slang in the order of their place. The worker adds
+errors of its own, each with a name that is not a slang name: `IncludeOutsideBundle` (an
+`include` of an absolute path or of a path that leaves the bundle), `IncludeChainTooDeep` (an
+`include` beyond the 8 re-parses), `WildcardToUndefinedModule`
+and `PositionalConnectionToUndefinedModule` (a connection to an undefined module that has no
+pin name), `ParameterOnLibraryCell` (a parameter override on an undefined module) and
+`UnsupportedByWorker` (a node that has no form in the exchange and no row). When slang stops at its error limit, or because the
+hierarchy cannot be elaborated, the last diagnostic is `ErrorLimitReached` or
+`ElaborationStopped`, with no span: the list is incomplete.
 
 # Request
 
@@ -129,9 +168,23 @@ The worker reads a request in the same canonical form: `{"format":"sc-slang-requ
 or `per_file`. `value` of a define is `null` when it has none. The worker is started with
 `--request bundle.json --out exchange.json`.
 
+The worker never reads the file system for RTL, and cannot: after it has read the request and
+opened its output it denies itself every file access (Landlock), and it exits with code 4 and
+no exchange when the system does not allow that. An `include` is found in the request: the path
+is resolved against the directory of the including file and against each include directory, as
+slang does. slang does not normalise a spelling, so a spelling that names a file of the request
+only after normalisation (`../inc/x.svh` from `inc/y.svh`) is registered under that spelling
+when slang misses it, and the sources are parsed again. That is one parse per level of nested
+includes, at most 8 times; an include that still names a file of the request after that is
+`IncludeChainTooDeep`. A chain that includes itself ends at the include depth limit of slang.
+An include that stays a miss is slang's error (`CouldNotOpenIncludeFile`). When the path is
+absolute, or leaves the bundle through `..`, only `IncludeOutsideBundle` is written, so the
+text of the open error cannot tell whether the host has the file. The language version is
+IEEE 1800-2023.
+
 The members of `limits` are the elaboration limits of slang that change what elaborates or
-what the exchange holds. Their values are the defaults of `CompilationOptions` in slang 12.0
-(`include/slang/ast/Compilation.h`, lines 163 to 213 of sv-lang 12.0); the worker pin must give
+what the exchange holds. Their values are the defaults of `CompilationOptions` in slang 12.1
+(`include/slang/ast/Compilation.h`, lines 163 to 213 of slang v12.1); the worker pin must give
 the same values.
 
 | Member | slang option | Value |

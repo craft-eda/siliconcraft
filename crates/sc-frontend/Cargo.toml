@@ -27,7 +27,7 @@ serde_json = { workspace = true }
 
 [dev-dependencies]
 blake3 = "1.8.7"
+proptest = "1.12.0"
 sc-frontend = { path = ".", features = ["testing"] }
 sc-kernel = { path = "../sc-kernel" }
 tempfile = "3.27.0"
-proptest = "1.12.0"

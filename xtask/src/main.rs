@@ -106,6 +106,10 @@ enum Command {
         /// `nix develop .#bench` needs. CI does not use it.
         #[arg(long, requires = "gcroots")]
         bench: bool,
+        /// With `--gcroots`, also root the pinned workers (slang), which only
+        /// `nix develop .#synth` needs. CI does not use it.
+        #[arg(long, requires = "gcroots")]
+        synth: bool,
     },
 }
 
@@ -133,9 +137,10 @@ fn main() -> Result<()> {
             clean_target,
             gcroots,
             bench,
+            synth,
         } => {
             if gcroots {
-                return cache::gcroots(bench);
+                return cache::gcroots(bench, synth);
             }
             if clean_target {
                 cache::clean_target(&workspace_root())?;
@@ -162,6 +167,8 @@ mod tests {
         assert!(Cli::try_parse_from(["xtask", "cache", "--gcroots"]).is_ok());
         assert!(Cli::try_parse_from(["xtask", "cache", "--gcroots", "--bench"]).is_ok());
         assert!(Cli::try_parse_from(["xtask", "cache", "--bench"]).is_err());
+        assert!(Cli::try_parse_from(["xtask", "cache", "--gcroots", "--synth"]).is_ok());
+        assert!(Cli::try_parse_from(["xtask", "cache", "--synth"]).is_err());
         assert!(Cli::try_parse_from(["xtask", "cache", "--clean-target"]).is_ok());
     }
 }

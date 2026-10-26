@@ -127,6 +127,7 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Error("expression", "Streaming operators are not lowered in P2."; "streaming concatenation", "stream with clause");
     Supported("expression", "Constant and variable bit select."; "bit select");
     Supported("expression", "Constant part select."; "part select");
+    Error("expression", "A slice of an unpacked array is not in the exchange schema of version 1; a follow-up issue tracks it."; "unpacked array slice");
     Supported("expression", "Indexed part select with a constant width."; "indexed part select +:", "indexed part select -:");
     Supported("expression", "Element select of a packed array, or of an unpacked array: a constant index is a slice and a computed index is a mux tree; an invalid index reads the default of the element type and writes nothing. A write with a computed index drives only the window of its longest static prefix, and a bit or part select with a computed start inside an element with a computed index lowers too."; "array element select");
     Supported("expression", "Member select of a packed structure, a bit range, or of an unpacked structure, a field."; "structure member select");
@@ -226,7 +227,7 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Error("system", "The type name is a string."; "$typename");
     Supported("system", "Folded to a constant by the elaborator."; "$bits");
     Error("system", "The unbounded test is for queues and constraints."; "$isunbounded");
-    Error("system", "Constant uses are folded by the elaborator."; "$dimensions", "$unpacked_dimensions", "$left", "$right", "$low", "$high", "$increment", "$size", "$clog2");
+    Error("system", "Constant uses are folded by the elaborator; a call that slang cannot fold is this error."; "$dimensions", "$unpacked_dimensions", "$left", "$right", "$low", "$high", "$increment", "$size", "$clog2");
     Error("system", "Real math functions are not in the Word IR."; "$ln", "$log10", "$exp", "$sqrt", "$pow", "$floor", "$ceil", "$sin", "$cos", "$tan", "$asin", "$acos", "$atan", "$atan2", "$hypot", "$sinh", "$cosh", "$tanh", "$asinh", "$acosh", "$atanh");
     Supported("system", "Lowered as an adder tree of bits; $onehot and $onehot0 compare its sum."; "$countones", "$onehot", "$onehot0");
     Error("system", "Counting bits by value is not lowered."; "$countbits");
@@ -243,6 +244,12 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Error("system", "Stochastic queues are simulation only."; "$q_initialize", "$q_add", "$q_remove", "$q_full", "$q_exam");
     Error("system", "Programmable logic array tasks are simulation only."; "$async$and$array", "$async$nand$array", "$async$or$array", "$async$nor$array", "$sync$and$array", "$sync$nand$array", "$sync$or$array", "$sync$nor$array", "$async$and$plane", "$async$nand$plane", "$async$or$plane", "$async$nor$plane", "$sync$and$plane", "$sync$nand$plane", "$sync$or$plane", "$sync$nor$plane");
     Error("system", "Running a host command is simulation only."; "$system");
+    Ignored("system", "Interactive and checkpoint control of the simulator has no effect on the synthesised logic."; "$input", "$key", "$nokey", "$list", "$log", "$nolog", "$scope", "$showscopes", "$showvars", "$save", "$restart", "$incsave", "$reset");
+    Error("system", "A function of the simulator that returns simulation state is simulation only."; "$countdrivers", "$getpattern", "$scale", "$reset_count", "$reset_value");
+    Error("system", "Loading memory from a file is simulation only."; "$sreadmemb", "$sreadmemh");
+    Error("system", "Formatting into a string is simulation only; the name is a slang extension."; "$psprintf");
+    Error("system", "A static assertion task is not in the standard; the name is slang's."; "$static_assert");
+    Error("system", "A legacy simulator task that forces a value; simulation only."; "$deposit");
     Ignored("system", "Output has no effect on the synthesised logic."; "$stacktrace");
     Error("system", "Dynamic cast is simulation only."; "$cast");
     Ignored("system", "Delay annotation has no effect on the synthesised logic."; "$sdf_annotate");
@@ -391,6 +398,16 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Error("dpi", "Context imported tasks and functions link to foreign code."; "context");
     Error("dpi", "Open arrays are arguments of foreign code."; "open array");
     Error("dpi", "Disabling imported tasks links to foreign code."; "disable dpi task");
+    Error("type", "The initial value of a field of an unpacked structure (`struct { int a = 1; }`) is not in the exchange schema of version 1, and a type that drops it would change the meaning; #172 tracks it."; "struct field initial value");
+    Error("expression", "The value of an assignment, `++` or `--` is used inside a larger expression, as in `y = x++;`. The exchange holds an assignment as a statement only, and the order of a read and a write in one expression is not lowered."; "increment or assignment used as a value");
+    Error("expression", "Concatenation of unpacked arrays (an unpacked array concatenation) is not in the exchange schema of version 1."; "unpacked concatenation");
+    Error("expression", "A cast of an unpacked array or structure, or an implicit conversion between two unpacked types, is a bit-stream cast, which is not in the exchange schema of version 1."; "cast of an unpacked value");
+    Error("expression", "A tolerance range `[a +/- b]` or `[a +%- b]` in inside is not in the exchange schema of version 1."; "tolerance range in inside");
+    Error("declaration", "A parameter or localparam with unpacked dimensions or an unpacked structure type (a table such as `localparam logic [7:0] LUT [4] = '{...}`) whose value is read with a variable index is not in the exchange schema of version 1. A constant index folds."; "unpacked parameter array");
+    Error("type", "Real values are not in the Word IR, also as an element of an unpacked array or a field of an unpacked structure."; "real type in an aggregate");
+    Error("statement", "An event control in the middle of a body (`always @(a) begin @(b); ... end`) waits for a second event, which is simulation behaviour."; "event control inside an always body");
+    Error("hierarchy", "A port whose expression joins several internal ports, as in `.p({a, b})`, has no single variable and is not in the exchange schema of version 1."; "port with several internal ports");
+    Error("hierarchy", "A port whose internal side names no single variable or net, as in the explicit ports `.p()` and `.p(a[3:0])`, has no variable to connect and is not in the exchange schema of version 1."; "port without an internal symbol");
 };
 
 /// Finds the row for `name` inside `context`.
@@ -436,6 +453,12 @@ mod tests {
     fn inventory_cites_clauses_only() {
         assert!(items().len() > 700);
         for (name, ctx, version, reference) in items() {
+            if version == "extra" {
+                // A name that slang accepts and the standard does not define: the reference
+                // says why.
+                assert!(reference.contains("not in IEEE 1800-2023"), "{ctx} {name}");
+                continue;
+            }
             assert!(VERSIONS.contains(&version), "{ctx} {name}: {version}");
             let clause = reference
                 .strip_prefix("1800-2023 ")

@@ -79,6 +79,8 @@ pub const JUMP_OUTSIDE: Code = Code::new("RTL0128");
 pub const CASE_INSIDE_ITEM: Code = Code::new("RTL0129");
 /// A local variable is used with no declaration in scope.
 pub const LOCAL_UNDECLARED: Code = Code::new("RTL0130");
+/// Two variables of a module that are not local have one name.
+pub const DUP_VAR_NAME: Code = Code::new("RTL0131");
 /// The slang worker failed.
 pub const SLANG_FAILED: Code = Code::new("RTL0110");
 /// A `sys` node names a function that the exchange does not carry.
@@ -181,6 +183,20 @@ pub const SLANG_ERROR: Code = Code::new("RTL0401");
 pub const SLANG_WARNING: Code = Code::new("RTL0402");
 /// A note reported by slang.
 pub const SLANG_NOTE: Code = Code::new("RTL0403");
+/// The list of slang diagnostics is incomplete.
+pub const SLANG_CUT: Code = Code::new("RTL0404");
+/// An include names a file that cannot be in the request.
+pub const INCLUDE_OUTSIDE: Code = Code::new("RTL0405");
+/// A connection to an undefined module has no pin name.
+pub const CELL_NO_PINS: Code = Code::new("RTL0406");
+/// A parameter is overridden on an undefined module.
+pub const CELL_PARAMS: Code = Code::new("RTL0407");
+/// A node has no form in the exchange and no construct row.
+pub const WORKER_CANNOT: Code = Code::new("RTL0408");
+/// The worker cannot deny itself file access.
+pub const NO_SANDBOX: Code = Code::new("RTL0409");
+/// A chain of includes is longer than the worker follows.
+pub const INCLUDE_CHAIN: Code = Code::new("RTL0410");
 
 /// Every code of this crate, each with a summary and an explanation that ends with its
 /// severity.
@@ -721,6 +737,49 @@ pub const CODES: &[CodeInfo] = &[
                       location is the span in the source file and the payload names the \
                       slang diagnostic. Severity: note.",
     },
+    CodeInfo {
+        code: SLANG_CUT,
+        summary: "slang diagnostics are incomplete",
+        explanation: "slang stopped before it visited the whole design, at its error limit or \
+                      because the hierarchy cannot be elaborated, so errors after that point \
+                      are not listed. The message gives the limit. Fix the listed errors and \
+                      run again. Severity: error.",
+    },
+    CodeInfo {
+        code: INCLUDE_OUTSIDE,
+        summary: "include of a file that cannot be in the request",
+        explanation: "An `include` names an absolute path, or a path that leaves the request through `..`. The worker reads only the files of the request, so such a file is never read. The message names the path. An include of a name that is simply not in the request is the slang error `RTL0401`. Fix the path, or give the file to the request. Severity: error.",
+    },
+    CodeInfo {
+        code: CELL_NO_PINS,
+        summary: "connection to an undefined module has no pin name",
+        explanation: "The RTL connects an instance of a module that it does not define by position or with `.*`. The worker does not know the pins of the cell, so it cannot name them. Connect by name. Severity: error.",
+    },
+    CodeInfo {
+        code: CELL_PARAMS,
+        summary: "parameter on an undefined module",
+        explanation: "The RTL overrides a parameter of an instance of a module that it does not define. The instance is a library cell, and a library cell has no parameters. Remove the override. Severity: error.",
+    },
+    CodeInfo {
+        code: WORKER_CANNOT,
+        summary: "construct without a form in the exchange",
+        explanation: "The worker met a node that has no form in the exchange and no row in the construct table, such as a part select with a bound that is not a constant. The message names the node. Rewrite the RTL, or report the case, since the table should have a row for it. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_SANDBOX,
+        summary: "worker cannot deny itself file access",
+        explanation: "The slang worker denies itself every file access before it parses the sources, so that an include cannot read the host. It uses Landlock, which needs Linux 5.13 or later with Landlock enabled. The worker does not run without it. The stderr tail names the reason. Severity: error.",
+    },
+    CodeInfo {
+        code: INCLUDE_CHAIN,
+        summary: "chain of includes is longer than the worker follows",
+        explanation: "An `include` has a spelling that slang does not hold (such as `../inc/x.svh` from `inc/y.svh`), though it names a file of the request once normalised. The worker registers the file under that spelling and parses again, at most 8 times, one level of nested includes per parse. This include is on a level beyond that, so it is not followed and its text is missing from the design. The message names the path. Include the file by a spelling that needs no normalising (a name found through the include directories), or flatten the chain. Severity: error.",
+    },
+    CodeInfo {
+        code: DUP_VAR_NAME,
+        summary: "two variables of a module have one name",
+        explanation: "Two variables of a module that are not of kind `local` have the same name, so a name would stand for two different things. The worker names a variable by the path of its blocks and escapes the characters of an identifier that could be mistaken for the path, so this is a bug of the worker. The message names the variable. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -746,6 +805,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "one table of codes and severities")]
     #[test]
     fn exchange_codes_are_registered_with_their_severity() {
         let want = [
@@ -833,6 +893,14 @@ mod tests {
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),
+            (SLANG_CUT, "error"),
+            (INCLUDE_OUTSIDE, "error"),
+            (CELL_NO_PINS, "error"),
+            (CELL_PARAMS, "error"),
+            (WORKER_CANNOT, "error"),
+            (NO_SANDBOX, "error"),
+            (INCLUDE_CHAIN, "error"),
+            (DUP_VAR_NAME, "error"),
         ];
         for (code, sev) in want {
             let info = CODES

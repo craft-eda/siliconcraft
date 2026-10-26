@@ -1,0 +1,2756 @@
+// The emitter: walks the elaborated slang design and writes the slang exchange, version 1.
+//
+// Rules (see `crates/sc-frontend/src/exchange/format.md` for the format):
+//  - modules are the distinct (definition, parameter values) pairs, in post-order of the
+//    instance tree from the tops, so callees come before callers;
+//  - expressions and statements are numbered in post-order, one fresh node per use;
+//  - packed types collapse to `bits`;
+//  - a constant that slang can evaluate is sent as `const`;
+//  - a construct outside the schema becomes a construct record and, where a node is needed,
+//    an `unsupported` node; its subtree is not sent;
+//  - nothing depends on the order of the files of the request, on pointers or on time.
+
+#include "emit.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <functional>
+#include <iostream>
+#include <map>
+#include <optional>
+#include <set>
+#include <stdexcept>
+#include <unordered_map>
+#include <unordered_set>
+
+#include "json.h"
+#include "slang/ast/ASTContext.h"
+#include "slang/ast/EvalContext.h"
+#include "slang/ast/Expression.h"
+#include "slang/ast/Statement.h"
+#include "slang/ast/SystemSubroutine.h"
+#include "slang/ast/TimingControl.h"
+#include "slang/ast/expressions/AssignmentExpressions.h"
+#include "slang/ast/expressions/CallExpression.h"
+#include "slang/ast/expressions/ConversionExpression.h"
+#include "slang/ast/expressions/LiteralExpressions.h"
+#include "slang/ast/expressions/MiscExpressions.h"
+#include "slang/ast/expressions/OperatorExpressions.h"
+#include "slang/ast/expressions/SelectExpressions.h"
+#include "slang/ast/statements/ConditionalStatements.h"
+#include "slang/ast/statements/LoopStatements.h"
+#include "slang/ast/statements/MiscStatements.h"
+#include "slang/ast/symbols/BlockSymbols.h"
+#include "slang/ast/symbols/CompilationUnitSymbols.h"
+#include "slang/ast/symbols/InstanceSymbols.h"
+#include "slang/ast/symbols/MemberSymbols.h"
+#include "slang/ast/symbols/ParameterSymbols.h"
+#include "slang/ast/symbols/PortSymbols.h"
+#include "slang/ast/symbols/SubroutineSymbols.h"
+#include "slang/ast/symbols/VariableSymbols.h"
+#include "slang/ast/types/AllTypes.h"
+#include "slang/ast/types/NetType.h"
+#include "slang/diagnostics/DiagnosticEngine.h"
+#include "slang/diagnostics/Diagnostics.h"
+#include "slang/diagnostics/PreprocessorDiags.h"
+#include "slang/parsing/KnownSystemName.h"
+#include "slang/syntax/AllSyntax.h"
+
+namespace sc {
+
+using namespace slang;
+using namespace slang::ast;
+
+// ---------------------------------------------------------------------------------------
+// The classification of slang kinds, generated from `kinds.tsv`.
+
+namespace {
+
+struct KindRow {
+    const char* en;
+    const char* kind;
+    const char* context;
+    const char* name;
+    bool yes;
+};
+
+constexpr KindRow kKinds[] = {
+#include "kinds.inc"
+};
+
+const KindRow* findKind(std::string_view en, std::string_view kind) {
+    for (const auto& r : kKinds)
+        if (en == r.en && kind == r.kind) return &r;
+    return nullptr;
+}
+
+[[noreturn]] void missingKind(std::string_view en, std::string_view kind) {
+    throw std::logic_error("kinds.tsv has no row for " + std::string(en) + " " + std::string(kind));
+}
+
+// ---------------------------------------------------------------------------------------
+// The kinds that the worker lists. Every value of each slang enum, every built-in system
+// subroutine name and the worker's own attributes.
+
+const char* const kAttributes[] = {
+    "charge:large",
+    "charge:medium",
+    "charge:small",
+    "delay:assignment",
+    "delay:net",
+    "drive0:highz",
+    "drive0:pull",
+    "drive0:strong",
+    "drive0:supply",
+    "drive0:weak",
+    "drive1:highz",
+    "drive1:pull",
+    "drive1:strong",
+    "drive1:supply",
+    "drive1:weak",
+    "event:iff",
+    "intra:delay",
+    "intra:event",
+    "intra:repeat",
+    "array:slice",
+    "block:fork",
+    "case:inside range",
+    "cast:unpacked",
+    "concat:unpacked",
+    "event:inside body",
+    "increment:value",
+    "inside:tolerance",
+    "param:unpacked array",
+    "port:multi",
+    "port:no symbol",
+    "pattern:if",
+    "net:interconnect",
+    "net:nettype",
+    "net:supply0",
+    "net:supply1",
+    "net:tri",
+    "net:tri0",
+    "net:tri1",
+    "net:triand",
+    "net:trior",
+    "net:trireg",
+    "net:uwire",
+    "net:wand",
+    "net:wire",
+    "net:wor",
+    "type:associative array",
+    "type:chandle",
+    "type:class",
+    "type:covergroup",
+    "type:dpi open array",
+    "type:dynamic array",
+    "type:error",
+    "type:event",
+    "type:null",
+    "type:property",
+    "type:queue",
+    "type:real",
+    "type:real in aggregate",
+    "type:struct initial value",
+    "type:realtime",
+    "type:sequence",
+    "type:shortreal",
+    "type:string",
+    "type:tagged union",
+    "type:typeref",
+    "type:unbounded",
+    "type:unpacked union",
+    "type:untyped",
+    "type:virtual interface",
+    "type:void",
+};
+
+template <typename Traits>
+void listEnum(std::vector<std::string>& out, const char* name) {
+    for (auto v : Traits::values) out.push_back(std::string(name) + "\t" + std::string(toString(v)));
+}
+
+} // namespace
+
+void listKinds(std::ostream& out) {
+    std::vector<std::string> lines;
+    listEnum<ExpressionKind_traits>(lines, "ExpressionKind");
+    listEnum<UnaryOperator_traits>(lines, "UnaryOperator");
+    listEnum<BinaryOperator_traits>(lines, "BinaryOperator");
+    listEnum<StatementKind_traits>(lines, "StatementKind");
+    listEnum<ProceduralBlockKind_traits>(lines, "ProceduralBlockKind");
+    listEnum<TimingControlKind_traits>(lines, "TimingControlKind");
+    listEnum<SymbolKind_traits>(lines, "SymbolKind");
+    {
+        // Every built-in system subroutine: the known system names that the compilation has a
+        // subroutine for.
+        Compilation c;
+        for (auto id : parsing::KnownSystemName_traits::values) {
+            if (id == parsing::KnownSystemName::Unknown) continue;
+            if (c.getSystemSubroutine(id))
+                lines.push_back("SystemSubroutine\t" + std::string(parsing::toString(id)));
+        }
+    }
+    for (const char* a : kAttributes) lines.push_back(std::string("attribute\t") + a);
+    std::sort(lines.begin(), lines.end());
+    lines.erase(std::unique(lines.begin(), lines.end()), lines.end());
+    for (auto& l : lines) out << l << "\n";
+}
+
+// ---------------------------------------------------------------------------------------
+
+namespace {
+
+struct Sp {
+    uint32_t file = 0, start = 0, end = 0;
+};
+
+// An emitted expression: its canonical JSON, its type index and what it is.
+struct Node {
+    enum Kind { Plain, Unsup } kind = Plain;
+    std::string json;
+    uint32_t ty = 0;
+};
+
+struct VarRec {
+    std::string name;
+    const char* kind = "variable";
+    uint32_t ty = 0;
+    std::optional<uint32_t> init;
+    Sp span;
+};
+
+// The state of the module that is being emitted.
+struct Mod {
+    std::vector<std::string> ports;
+    std::vector<VarRec> vars;
+    std::vector<Node> exprs;
+    std::vector<std::string> stmts;
+    std::vector<std::string> assigns;
+    std::vector<std::string> procs;
+    std::vector<std::string> insts;
+    std::vector<std::string> subs;
+    std::unordered_map<const Symbol*, uint32_t> varOf;
+    // Symbols that the schema cannot hold, and the record of the construct.
+    std::unordered_map<const Symbol*, uint32_t> unsupSym;
+    std::unordered_map<const SubroutineSymbol*, uint32_t> subOf;
+    std::unordered_map<const SubroutineSymbol*, uint32_t> dpiOf;
+    std::vector<const SubroutineSymbol*> subQueue;
+    size_t subDone = 0;
+    std::unordered_map<const Expression*, bool> constMemo;
+};
+
+// One instance shape: the representative body and its place in the table.
+struct ModShape {
+    const InstanceBodySymbol* body;
+    std::string key;
+};
+
+std::string hexOf(const std::vector<bool>& bits) {
+    // Lower-case hex without leading zeros; "0" for zero.
+    std::string out;
+    size_t n = bits.size();
+    size_t digits = (n + 3) / 4;
+    bool started = false;
+    for (size_t d = digits; d-- > 0;) {
+        unsigned v = 0;
+        for (size_t b = 0; b < 4; b++) {
+            size_t i = d * 4 + b;
+            if (i < n && bits[i]) v |= 1u << b;
+        }
+        if (v == 0 && !started) continue;
+        started = true;
+        out.push_back("0123456789abcdef"[v]);
+    }
+    if (out.empty()) out = "0";
+    return out;
+}
+
+const char* unaryName(UnaryOperator op) {
+    switch (op) {
+    case UnaryOperator::Plus: return "plus";
+    case UnaryOperator::Minus: return "neg";
+    case UnaryOperator::BitwiseNot: return "not";
+    case UnaryOperator::BitwiseAnd: return "and_r";
+    case UnaryOperator::BitwiseOr: return "or_r";
+    case UnaryOperator::BitwiseXor: return "xor_r";
+    case UnaryOperator::BitwiseNand: return "nand_r";
+    case UnaryOperator::BitwiseNor: return "nor_r";
+    case UnaryOperator::BitwiseXnor: return "xnor_r";
+    case UnaryOperator::LogicalNot: return "lnot";
+    default: return nullptr;
+    }
+}
+
+const char* binaryName(BinaryOperator op) {
+    switch (op) {
+    case BinaryOperator::Add: return "add";
+    case BinaryOperator::Subtract: return "sub";
+    case BinaryOperator::Multiply: return "mul";
+    case BinaryOperator::Divide: return "div";
+    case BinaryOperator::Mod: return "mod";
+    case BinaryOperator::Power: return "pow";
+    case BinaryOperator::BinaryAnd: return "and";
+    case BinaryOperator::BinaryOr: return "or";
+    case BinaryOperator::BinaryXor: return "xor";
+    case BinaryOperator::BinaryXnor: return "xnor";
+    case BinaryOperator::Equality: return "eq";
+    case BinaryOperator::Inequality: return "ne";
+    case BinaryOperator::CaseEquality: return "ceq";
+    case BinaryOperator::CaseInequality: return "cne";
+    case BinaryOperator::WildcardEquality: return "weq";
+    case BinaryOperator::WildcardInequality: return "wne";
+    case BinaryOperator::LessThan: return "lt";
+    case BinaryOperator::LessThanEqual: return "le";
+    case BinaryOperator::GreaterThan: return "gt";
+    case BinaryOperator::GreaterThanEqual: return "ge";
+    case BinaryOperator::LogicalAnd: return "land";
+    case BinaryOperator::LogicalOr: return "lor";
+    case BinaryOperator::LogicalImplication: return "limp";
+    case BinaryOperator::LogicalEquivalence: return "leqv";
+    case BinaryOperator::LogicalShiftLeft: return "shl";
+    case BinaryOperator::LogicalShiftRight: return "shr";
+    case BinaryOperator::ArithmeticShiftLeft: return "ashl";
+    case BinaryOperator::ArithmeticShiftRight: return "ashr";
+    }
+    return "add";
+}
+
+const char* checkName(UniquePriorityCheck c) {
+    switch (c) {
+    case UniquePriorityCheck::None: return "none";
+    case UniquePriorityCheck::Unique: return "unique";
+    case UniquePriorityCheck::Unique0: return "unique0";
+    case UniquePriorityCheck::Priority: return "priority";
+    }
+    return "none";
+}
+
+const char* dirName(ArgumentDirection d) {
+    switch (d) {
+    case ArgumentDirection::In: return "in";
+    case ArgumentDirection::Out: return "out";
+    default: return "in_out";
+    }
+}
+
+class Emitter {
+public:
+    Emitter(Compilation& c, SourceManager& sm, const FileTable& files, std::string_view version,
+            uint32_t errorLimit, const std::vector<WorkerDiag>& extra,
+            const std::vector<SourceLocation>& suppressed) :
+        comp_(c), sm_(sm), files_(files), version_(version), errorLimit_(errorLimit),
+        extra_(extra), suppressed_(suppressed) {}
+
+    std::string run();
+
+private:
+    // ---- tables and records
+    uint32_t addConstruct(std::string_view ctx, std::string_view name, const Sp& sp);
+    uint32_t dpiRecord(const SubroutineSymbol& sub, const Sp& sp, bool isExport = false);
+    uint32_t useKind(std::string_view en, std::string_view kind, const Sp& sp);
+    uint32_t useAttr(std::string_view kind, const Sp& sp) { return useKind("attribute", kind, sp); }
+    Sp spanOf(SourceRange r) const;
+    Sp spanOfLoc(SourceLocation l) const { return spanOf(SourceRange(l, l)); }
+    Sp spanOfSym(const Symbol& s) const;
+    static void putSpan(JsonWriter& w, const Sp& s);
+
+    // ---- types
+    std::optional<uint32_t> typeOf(const Type& t);
+    uint32_t bitsType(uint32_t width, bool isSigned, bool fourState);
+    uint32_t placeholderType() { return bitsType(1, false, false); }
+    uint32_t tyOrPlaceholder(const Type& t) { return typeOf(t).value_or(placeholderType()); }
+    std::optional<std::string_view> unmappableAttr(const Type& t);
+    std::optional<uint32_t> useTypeAttr(const Type& t, const Sp& sp);
+    uint32_t errorPlaceholder(const Expression& e);
+    uint32_t bail(const Expression& e, const char* name, const std::string& msg);
+
+    // ---- expressions
+    uint32_t push(Node n);
+    uint32_t pushConst(const SVInt& v, uint32_t ty, const Sp& sp);
+    uint32_t pushUnsup(uint32_t use, uint32_t ty, const Sp& sp);
+    uint32_t unsupExpr(const Expression& e, std::string_view en, std::string_view kind,
+                       bool byKind = false);
+    uint32_t expr(const Expression& e);
+    uint32_t exprInner(const Expression& e);
+    uint32_t exprRoot(const Expression& e, bool asStatement = false);
+    bool constTree(const Expression& e);
+    std::optional<SVInt> tryEval(const Expression& e);
+    std::optional<int64_t> evalInt(const Expression& e);
+    uint32_t emitCall(const CallExpression& c, const Expression& e);
+    uint32_t emitAssign(const AssignmentExpression& a, const Expression& e);
+    uint32_t emitUnary(const UnaryExpression& u, const Expression& e);
+    uint32_t emitSelect(const Expression& e);
+    uint32_t emitMember(const MemberAccessExpression& m, const Expression& e);
+    uint32_t emitNamed(const ValueExpressionBase& v, const Expression& e);
+    uint32_t emitConversion(const ConversionExpression& c, const Expression& e);
+    std::string simpleExpr(const char* tag, const std::function<void(JsonWriter&)>& fields,
+                           uint32_t ty, const Sp& sp);
+
+    // ---- statements
+    uint32_t pushStmt(std::string json);
+    uint32_t stmt(const Statement& s);
+    uint32_t unsupStmt(uint32_t use, const Sp& sp);
+    uint32_t stmtList(const Statement& body, const Sp& sp);
+    uint32_t emitTimed(const TimedStatement& t);
+    uint32_t emitCaseStmt(const CaseStatement& c);
+    uint32_t intraUse(const TimingControl& t, const Sp& sp);
+
+    // ---- variables, subroutines, modules
+    std::optional<uint32_t> varFor(const Symbol& s);
+    void registerVarSymbol(const Symbol& s, const std::string& name);
+    uint32_t registerVar(const Symbol& s, const std::string& name, bool moduleLevel);
+    uint32_t subFor(const SubroutineSymbol& s);
+    void drainSubs();
+    void emitSubBody(const SubroutineSymbol& s, uint32_t index);
+    std::string varName(const Symbol& s) const;
+    void netConstructs(const NetSymbol& n, const Sp& sp);
+
+    void collectShapes();
+    void walkInstances(const InstanceBodySymbol& body, const std::function<void(const InstanceSymbol&)>& f);
+    std::string shapeKey(const InstanceBodySymbol& body);
+    void walkMembers(const Scope& scope, const std::string& prefix,
+                     const std::function<void(const Symbol&, const std::string&)>& f);
+    std::string emitModule(uint32_t index);
+    void emitMember(const Symbol& s, const std::string& prefix);
+    void emitProc(const ProceduralBlockSymbol& p);
+    void emitInstance(const InstanceSymbol& inst);
+    void expandArray(const InstanceArraySymbol& a, const std::string& name,
+                     const std::string& prefix,
+                     const std::function<void(const Symbol&, const std::string&)>& f);
+    std::unordered_map<const Symbol*, std::string> instName_;
+    void emitLibraryCell(const UninstantiatedDefSymbol& u);
+    std::vector<const PortSymbol*> portSymbols(const InstanceBodySymbol& body, const Sp& sp,
+                                               bool record);
+    struct D {
+        int64_t file = -1;
+        uint32_t start = 0, end = 0;
+        std::string name, msg, sev;
+        bool hasSpan = false;
+    };
+    std::vector<D> diags_;
+    void collectDiags();
+    void addError(const char* name, std::string msg, const Sp& sp);
+    std::string diagsJson();
+
+    Compilation& comp_;
+    SourceManager& sm_;
+    const FileTable& files_;
+    std::string version_;
+    uint32_t errorLimit_;
+    const std::vector<WorkerDiag>& extra_;
+    const std::vector<SourceLocation>& suppressed_;
+    // The last diagnostic, when slang stopped before it visited the whole design.
+    std::optional<D> cut_;
+
+    std::vector<std::string> constructs_;
+    std::vector<std::string> types_;
+    std::unordered_map<std::string, uint32_t> typeIdx_;
+    std::vector<ModShape> shapes_;
+    std::map<std::string, uint32_t> shapeIdx_;
+    std::vector<uint32_t> tops_;
+    Mod m_;
+    int poison_ = -1;
+    // The expression that is the whole of a statement; its value is not used.
+    const Expression* stmtRoot_ = nullptr;
+    std::optional<ASTContext> ctx_;
+};
+
+// ---------------------------------------------------------------------------------------
+// Tables and records
+
+void Emitter::putSpan(JsonWriter& w, const Sp& s) {
+    w.key("span");
+    w.beginObject();
+    w.key("file");
+    w.u64(s.file);
+    w.key("start");
+    w.u64(s.start);
+    w.key("end");
+    w.u64(s.end);
+    w.endObject();
+}
+
+Sp Emitter::spanOf(SourceRange r) const {
+    Sp sp;
+    if (!r.start().valid()) return sp;
+    SourceRange o = sm_.getFullyOriginalRange(r);
+    auto it = files_.byBuffer.find(o.start().buffer().getId());
+    if (it == files_.byBuffer.end()) return sp;
+    sp.file = it->second;
+    sp.start = static_cast<uint32_t>(o.start().offset());
+    size_t end = o.end().buffer().getId() == o.start().buffer().getId() ? o.end().offset()
+                                                                         : o.start().offset();
+    sp.end = static_cast<uint32_t>(std::max<size_t>(end, o.start().offset()));
+    return sp;
+}
+
+Sp Emitter::spanOfSym(const Symbol& s) const {
+    if (auto* syn = s.getSyntax()) return spanOf(syn->sourceRange());
+    return spanOfLoc(s.location);
+}
+
+// The record of a DPI import or export: the row of a function or of a task. One record for
+// each subroutine, whether it is declared, called or both.
+uint32_t Emitter::dpiRecord(const SubroutineSymbol& sub, const Sp& sp, bool isExport) {
+    auto [it, fresh] = m_.dpiOf.emplace(&sub, 0);
+    if (!fresh) return it->second;
+    bool task = sub.subroutineKind == SubroutineKind::Task;
+    const char* name = isExport ? (task ? "export \"DPI-C\" task" : "export \"DPI-C\" function")
+                                : (task ? "import \"DPI-C\" task" : "import \"DPI-C\" function");
+    it->second = addConstruct("dpi", name, sp);
+    return it->second;
+}
+
+uint32_t Emitter::addConstruct(std::string_view ctx, std::string_view name, const Sp& sp) {
+    JsonWriter w;
+    w.beginObject();
+    w.key("context");
+    w.str(ctx);
+    w.key("name");
+    w.str(name);
+    putSpan(w, sp);
+    w.endObject();
+    constructs_.push_back(w.take());
+    return static_cast<uint32_t>(constructs_.size() - 1);
+}
+
+uint32_t Emitter::useKind(std::string_view en, std::string_view kind, const Sp& sp) {
+    const KindRow* r = findKind(en, kind);
+    if (!r) missingKind(en, kind);
+    // A record names a construct that the exchange cannot hold, never a supported one.
+    if (r->yes)
+        throw std::logic_error("the worker would write a record for the supported construct " +
+                               std::string(r->name) + " (" + std::string(en) + " " +
+                               std::string(kind) + ")");
+    return addConstruct(r->context, r->name, sp);
+}
+
+// ---------------------------------------------------------------------------------------
+// Types
+
+uint32_t Emitter::bitsType(uint32_t width, bool isSigned, bool fourState) {
+    JsonWriter w;
+    w.beginObject();
+    w.key("k");
+    w.str("bits");
+    w.key("width");
+    w.u64(width);
+    w.key("signed");
+    w.boolean(isSigned);
+    w.key("four_state");
+    w.boolean(fourState);
+    w.endObject();
+    std::string j = w.take();
+    auto [it, fresh] = typeIdx_.emplace(j, static_cast<uint32_t>(types_.size()));
+    if (fresh) types_.push_back(j);
+    return it->second;
+}
+
+std::optional<std::string_view> Emitter::unmappableAttr(const Type& t) {
+    const Type& c = t.getCanonicalType();
+    // The first element or field type that has no place in the schema, as an aggregate holds
+    // it: real values get their own row, anything else names itself.
+    auto inAggregate = [&](const Type& inner) -> std::optional<std::string_view> {
+        auto a = unmappableAttr(inner);
+        if (a && (*a == "type:real" || *a == "type:shortreal" || *a == "type:realtime"))
+            return "type:real in aggregate";
+        return a;
+    };
+    switch (c.kind) {
+    case SymbolKind::FloatingType:
+        switch (c.as<FloatingType>().floatKind) {
+        case FloatingType::Real: return "type:real";
+        case FloatingType::ShortReal: return "type:shortreal";
+        case FloatingType::RealTime: return "type:realtime";
+        }
+        return "type:real";
+    case SymbolKind::FixedSizeUnpackedArrayType:
+        return inAggregate(c.as<FixedSizeUnpackedArrayType>().elementType);
+    case SymbolKind::UnpackedStructType:
+        for (auto* f : c.as<UnpackedStructType>().fields)
+            if (!typeOf(f->getType())) return inAggregate(f->getType());
+        // The type is fine and a field has an initial value (#172).
+        return "type:struct initial value";
+    case SymbolKind::DynamicArrayType: return "type:dynamic array";
+    case SymbolKind::DPIOpenArrayType: return "type:dpi open array";
+    case SymbolKind::AssociativeArrayType: return "type:associative array";
+    case SymbolKind::QueueType: return "type:queue";
+    case SymbolKind::UnpackedUnionType: return c.isTaggedUnion() ? "type:tagged union" : "type:unpacked union";
+    case SymbolKind::ClassType: return "type:class";
+    case SymbolKind::CovergroupType: return "type:covergroup";
+    case SymbolKind::VoidType: return "type:void";
+    case SymbolKind::NullType: return "type:null";
+    case SymbolKind::CHandleType: return "type:chandle";
+    case SymbolKind::StringType: return "type:string";
+    case SymbolKind::EventType: return "type:event";
+    case SymbolKind::UnboundedType: return "type:unbounded";
+    case SymbolKind::TypeRefType: return "type:typeref";
+    case SymbolKind::UntypedType: return "type:untyped";
+    case SymbolKind::SequenceType: return "type:sequence";
+    case SymbolKind::PropertyType: return "type:property";
+    case SymbolKind::VirtualInterfaceType: return "type:virtual interface";
+    // slang has reported the error type already.
+    case SymbolKind::ErrorType: return std::nullopt;
+    default:
+        throw std::logic_error("no construct row for the type " + std::string(c.toString()));
+    }
+}
+
+// The record of the type `t`, or nothing when slang has reported the type as an error.
+std::optional<uint32_t> Emitter::useTypeAttr(const Type& t, const Sp& sp) {
+    auto a = unmappableAttr(t);
+    if (!a) return std::nullopt;
+    return useAttr(*a, sp);
+}
+
+// The stand-in of a node whose type slang reported as an error: constant 0.
+uint32_t Emitter::errorPlaceholder(const Expression& e) {
+    return pushConst(SVInt(1, 0, false), bitsType(1, false, false), spanOf(e.sourceRange));
+}
+
+// A construct that the worker cannot represent and that has no row: an error diagnostic of
+// the worker, and constant 0 in place of the node.
+uint32_t Emitter::bail(const Expression& e, const char* name, const std::string& msg) {
+    Sp sp = spanOf(e.sourceRange);
+    addError(name, msg, sp);
+    return pushConst(SVInt(1, 0, false), bitsType(1, false, false), sp);
+}
+
+std::optional<uint32_t> Emitter::typeOf(const Type& t) {
+    const Type& c = t.getCanonicalType();
+    if (c.isIntegral()) {
+        uint64_t w = c.getBitWidth();
+        if (w == 0 || w > UINT32_MAX) return std::nullopt;
+        return bitsType(static_cast<uint32_t>(w), c.isSigned(), c.isFourState());
+    }
+    if (c.kind == SymbolKind::FixedSizeUnpackedArrayType) {
+        auto& a = c.as<FixedSizeUnpackedArrayType>();
+        auto elem = typeOf(a.elementType);
+        if (!elem) return std::nullopt;
+        JsonWriter w;
+        w.beginObject();
+        w.key("k");
+        w.str("array");
+        w.key("elem");
+        w.u64(*elem);
+        w.key("left");
+        w.i64(a.range.left);
+        w.key("right");
+        w.i64(a.range.right);
+        w.endObject();
+        std::string j = w.take();
+        auto [it, fresh] = typeIdx_.emplace(j, static_cast<uint32_t>(types_.size()));
+        if (fresh) types_.push_back(j);
+        return it->second;
+    }
+    if (c.kind == SymbolKind::UnpackedStructType) {
+        auto& s = c.as<UnpackedStructType>();
+        std::vector<std::pair<std::string, uint32_t>> fields;
+        if (s.fields.empty()) return std::nullopt;
+        for (auto* f : s.fields) {
+            auto ft = typeOf(f->getType());
+            if (!ft) return std::nullopt;
+            // The exchange has no initial value for a field (#172), and dropping it would
+            // change the meaning, so the type is outside the schema.
+            if (f->getInitializer()) return std::nullopt;
+            fields.emplace_back(std::string(f->name), *ft);
+        }
+        JsonWriter w;
+        w.beginObject();
+        w.key("k");
+        w.str("struct");
+        w.key("fields");
+        w.beginArray();
+        for (auto& [n, ty] : fields) {
+            w.beginObject();
+            w.key("name");
+            w.str(n);
+            w.key("ty");
+            w.u64(ty);
+            w.endObject();
+        }
+        w.endArray();
+        w.endObject();
+        std::string j = w.take();
+        auto [it, fresh] = typeIdx_.emplace(j, static_cast<uint32_t>(types_.size()));
+        if (fresh) types_.push_back(j);
+        return it->second;
+    }
+    return std::nullopt;
+}
+
+// ---------------------------------------------------------------------------------------
+// Expressions
+
+uint32_t Emitter::push(Node n) {
+    m_.exprs.push_back(std::move(n));
+    return static_cast<uint32_t>(m_.exprs.size() - 1);
+}
+
+uint32_t Emitter::pushConst(const SVInt& v, uint32_t ty, const Sp& sp) {
+    std::vector<bool> val, x, z;
+    uint32_t n = v.getBitWidth();
+    val.resize(n);
+    x.resize(n);
+    z.resize(n);
+    for (uint32_t i = 0; i < n; i++) {
+        logic_t b = v[static_cast<int32_t>(i)];
+        if (b.value == logic_t::X_VALUE) x[i] = true;
+        else if (b.value == logic_t::Z_VALUE) z[i] = true;
+        else val[i] = b.value != 0;
+    }
+    JsonWriter w;
+    w.beginObject();
+    w.key("k");
+    w.str("const");
+    w.key("value");
+    w.str(hexOf(val));
+    w.key("x");
+    w.str(hexOf(x));
+    w.key("z");
+    w.str(hexOf(z));
+    w.key("ty");
+    w.u64(ty);
+    putSpan(w, sp);
+    w.endObject();
+    return push({Node::Plain, w.take(), ty});
+}
+
+uint32_t Emitter::pushUnsup(uint32_t use, uint32_t ty, const Sp& sp) {
+    JsonWriter w;
+    w.beginObject();
+    w.key("k");
+    w.str("unsupported");
+    w.key("use_");
+    w.u64(use);
+    w.key("ty");
+    w.u64(ty);
+    putSpan(w, sp);
+    w.endObject();
+    if (poison_ < 0) poison_ = static_cast<int>(use);
+    return push({Node::Unsup, w.take(), ty});
+}
+
+uint32_t Emitter::unsupExpr(const Expression& e, std::string_view en, std::string_view kind,
+                            bool byKind) {
+    Sp sp = spanOf(e.sourceRange);
+    // A value of a type outside the schema names that type, unless the kind itself is the
+    // construct (a real literal, a string literal).
+    if (!byKind && !typeOf(*e.type)) {
+        if (e.type->isVoid()) return bail(e, "UnsupportedByWorker", "a void value used as an operand");
+        auto use = useTypeAttr(*e.type, sp);
+        if (!use) return errorPlaceholder(e);
+        return pushUnsup(*use, placeholderType(), sp);
+    }
+    uint32_t use = useKind(en, kind, sp);
+    return pushUnsup(use, tyOrPlaceholder(*e.type), sp);
+}
+
+std::string Emitter::simpleExpr(const char* tag, const std::function<void(JsonWriter&)>& fields,
+                                uint32_t ty, const Sp& sp) {
+    JsonWriter w;
+    w.beginObject();
+    w.key("k");
+    w.str(tag);
+    fields(w);
+    w.key("ty");
+    w.u64(ty);
+    putSpan(w, sp);
+    w.endObject();
+    return w.take();
+}
+
+uint32_t Emitter::exprRoot(const Expression& e, bool asStatement) {
+    poison_ = -1;
+    stmtRoot_ = asStatement ? &e : nullptr;
+    uint32_t r = expr(e);
+    stmtRoot_ = nullptr;
+    poison_ = -1;
+    return r;
+}
+
+uint32_t Emitter::expr(const Expression& e) {
+    size_t mark = m_.exprs.size();
+    int saved = poison_;
+    poison_ = -1;
+    uint32_t r = exprInner(e);
+    if (poison_ >= 0 && m_.exprs[r].kind != Node::Unsup) {
+        // An operand is not in the schema, so this node is not either. Its operands are
+        // dropped with it and it points at the same record.
+        int use = poison_;
+        m_.exprs.resize(mark);
+        r = pushUnsup(static_cast<uint32_t>(use), tyOrPlaceholder(*e.type), spanOf(e.sourceRange));
+    }
+    // The record of the first unsupported operand stays.
+    if (saved >= 0) poison_ = saved;
+    return r;
+}
+
+bool Emitter::constTree(const Expression& e) {
+    auto it = m_.constMemo.find(&e);
+    if (it != m_.constMemo.end()) return it->second;
+    bool r = false;
+    switch (e.kind) {
+    case ExpressionKind::IntegerLiteral:
+    case ExpressionKind::UnbasedUnsizedIntegerLiteral: r = true; break;
+    case ExpressionKind::NamedValue: {
+        auto k = e.as<NamedValueExpression>().symbol.kind;
+        r = k == SymbolKind::Parameter || k == SymbolKind::EnumValue;
+        break;
+    }
+    case ExpressionKind::UnaryOp: {
+        auto& u = e.as<UnaryExpression>();
+        r = unaryName(u.op) && constTree(u.operand());
+        break;
+    }
+    case ExpressionKind::BinaryOp: {
+        auto& b = e.as<BinaryExpression>();
+        r = constTree(b.left()) && constTree(b.right());
+        break;
+    }
+    case ExpressionKind::ConditionalOp: {
+        auto& c = e.as<ConditionalExpression>();
+        r = constTree(c.left()) && constTree(c.right());
+        for (auto& cond : c.conditions) r = r && !cond.pattern && constTree(*cond.expr);
+        break;
+    }
+    case ExpressionKind::Concatenation: {
+        r = true;
+        for (auto* o : e.as<ConcatenationExpression>().operands()) r = r && constTree(*o);
+        break;
+    }
+    case ExpressionKind::Replication: {
+        auto& rep = e.as<ReplicationExpression>();
+        r = constTree(rep.count()) && constTree(rep.concat());
+        break;
+    }
+    case ExpressionKind::Conversion: r = constTree(e.as<ConversionExpression>().operand()); break;
+    case ExpressionKind::ElementSelect: {
+        auto& s = e.as<ElementSelectExpression>();
+        r = constTree(s.value()) && constTree(s.selector());
+        break;
+    }
+    case ExpressionKind::RangeSelect: {
+        auto& s = e.as<RangeSelectExpression>();
+        r = constTree(s.value()) && constTree(s.left()) && constTree(s.right());
+        break;
+    }
+    case ExpressionKind::MemberAccess: r = constTree(e.as<MemberAccessExpression>().value()); break;
+    case ExpressionKind::Call: {
+        auto& c = e.as<CallExpression>();
+        if (c.thisClass()) break;
+        static const std::set<std::string_view> typeOps = {
+            "$bits", "$size", "$left", "$right", "$low", "$high",
+            "$increment", "$dimensions", "$unpacked_dimensions"};
+        r = c.isSystemCall() && typeOps.count(c.getSubroutineName()) > 0;
+        if (!r) {
+            r = true;
+            for (auto* a : c.arguments()) r = r && constTree(*a);
+        }
+        break;
+    }
+    default: break;
+    }
+    m_.constMemo[&e] = r;
+    return r;
+}
+
+std::optional<SVInt> Emitter::tryEval(const Expression& e) {
+    if (!e.type->isIntegral()) return std::nullopt;
+    EvalContext ec(*ctx_);
+    ConstantValue cv = e.eval(ec);
+    if (!cv.isInteger()) return std::nullopt;
+    SVInt v = cv.integer();
+    uint32_t w = static_cast<uint32_t>(e.type->getBitWidth());
+    if (v.getBitWidth() != w) v = v.resize(w);
+    return v;
+}
+
+std::optional<int64_t> Emitter::evalInt(const Expression& e) {
+    EvalContext ec(*ctx_);
+    ConstantValue cv = e.eval(ec);
+    if (!cv.isInteger() || cv.integer().hasUnknown()) return std::nullopt;
+    return cv.integer().as<int64_t>();
+}
+
+uint32_t Emitter::exprInner(const Expression& e) {
+    Sp sp = spanOf(e.sourceRange);
+    // A constant that slang can evaluate.
+    if (e.kind != ExpressionKind::Assignment && constTree(e)) {
+        if (auto v = tryEval(e)) {
+            if (auto ty = typeOf(*e.type)) return pushConst(*v, *ty, sp);
+        }
+    }
+    switch (e.kind) {
+    case ExpressionKind::Invalid: {
+        // A node that slang marks invalid: slang has reported the error. Constant 0 stands in.
+        return pushConst(SVInt(1, 0, false), bitsType(1, false, false), sp);
+    }
+    case ExpressionKind::IntegerLiteral:
+    case ExpressionKind::UnbasedUnsizedIntegerLiteral:
+        return bail(e, "UnsupportedByWorker", "a literal that has no type in the exchange");
+    case ExpressionKind::RealLiteral:
+    case ExpressionKind::TimeLiteral:
+    case ExpressionKind::NullLiteral:
+    case ExpressionKind::UnboundedLiteral:
+    case ExpressionKind::StringLiteral: return unsupExpr(e, "ExpressionKind", toString(e.kind), true);
+    case ExpressionKind::NamedValue: return emitNamed(e.as<NamedValueExpression>(), e);
+    case ExpressionKind::HierarchicalValue:
+        return unsupExpr(e, "ExpressionKind", "HierarchicalValue", true);
+    case ExpressionKind::UnaryOp: return emitUnary(e.as<UnaryExpression>(), e);
+    case ExpressionKind::BinaryOp: {
+        auto& b = e.as<BinaryExpression>();
+        const KindRow* row = findKind("BinaryOperator", toString(b.op));
+        if (!row) missingKind("BinaryOperator", toString(b.op));
+        auto ty = typeOf(*e.type);
+        if (!row->yes) {
+            uint32_t use = addConstruct(row->context, row->name, sp);
+            return pushUnsup(use, tyOrPlaceholder(*e.type), sp);
+        }
+        if (!ty) return unsupExpr(e, "BinaryOperator", toString(b.op));
+        uint32_t a = expr(b.left());
+        uint32_t bb = expr(b.right());
+        std::string op = binaryName(b.op);
+        return push({Node::Plain,
+                     simpleExpr("binary", [&](JsonWriter& w) {
+                         w.key("op");
+                         w.str(op);
+                         w.key("a");
+                         w.u64(a);
+                         w.key("b");
+                         w.u64(bb);
+                     }, *ty, sp),
+                     *ty});
+    }
+    case ExpressionKind::ConditionalOp: {
+        auto& c = e.as<ConditionalExpression>();
+        auto ty = typeOf(*e.type);
+        for (auto& cond : c.conditions)
+            if (cond.pattern) return unsupExpr(e, "ExpressionKind", "TaggedUnion");
+        if (!ty) return unsupExpr(e, "ExpressionKind", "ConditionalOp");
+        // `a &&& b` conditions join as a logical and, one fresh node per use.
+        uint32_t cnd = expr(*c.conditions[0].expr);
+        uint32_t one = bitsType(1, false, false);
+        for (size_t i = 1; i < c.conditions.size(); i++) {
+            uint32_t rhs = expr(*c.conditions[i].expr);
+            uint32_t prev = cnd;
+            cnd = push({Node::Plain,
+                        simpleExpr("binary", [&](JsonWriter& w) {
+                            w.key("op");
+                            w.str("land");
+                            w.key("a");
+                            w.u64(prev);
+                            w.key("b");
+                            w.u64(rhs);
+                        }, one, sp),
+                        one});
+        }
+        uint32_t a = expr(c.left());
+        uint32_t b = expr(c.right());
+        return push({Node::Plain,
+                     simpleExpr("cond", [&](JsonWriter& w) {
+                         w.key("c");
+                         w.u64(cnd);
+                         w.key("a");
+                         w.u64(a);
+                         w.key("b");
+                         w.u64(b);
+                     }, *ty, sp),
+                     *ty});
+    }
+    case ExpressionKind::Inside: {
+        auto& in = e.as<InsideExpression>();
+        auto ty = typeOf(*e.type);
+        if (!ty) return unsupExpr(e, "ExpressionKind", "Inside");
+        uint32_t a = expr(in.left());
+        std::vector<std::pair<uint32_t, uint32_t>> items;
+        for (auto* r : in.rangeList()) {
+            if (r->kind == ExpressionKind::ValueRange) {
+                auto& vr = r->as<ValueRangeExpression>();
+                if (vr.rangeKind != ValueRangeKind::Simple)
+                    return pushUnsup(useAttr("inside:tolerance", sp), *ty, sp);
+                uint32_t lo = expr(vr.left());
+                uint32_t hi = expr(vr.right());
+                items.emplace_back(lo, hi);
+            } else {
+                // A single value: the bounds are two fresh nodes.
+                uint32_t lo = expr(*r);
+                uint32_t hi = expr(*r);
+                items.emplace_back(lo, hi);
+            }
+        }
+        return push({Node::Plain,
+                     simpleExpr("inside", [&](JsonWriter& w) {
+                         w.key("a");
+                         w.u64(a);
+                         w.key("items");
+                         w.beginArray();
+                         for (auto& [lo, hi] : items) {
+                             w.beginObject();
+                             w.key("lo");
+                             w.u64(lo);
+                             w.key("hi");
+                             w.u64(hi);
+                             w.endObject();
+                         }
+                         w.endArray();
+                     }, *ty, sp),
+                     *ty});
+    }
+    case ExpressionKind::Assignment: return emitAssign(e.as<AssignmentExpression>(), e);
+    case ExpressionKind::Concatenation: {
+        auto& c = e.as<ConcatenationExpression>();
+        auto ty = typeOf(*e.type);
+        if (!ty) return unsupExpr(e, "ExpressionKind", "Concatenation");
+        // A replication with the count 0 has the size 0 and is ignored (IEEE Std 1800-2023
+        // 11.4.12.1, page 287); slang gives it the type void.
+        for (auto* o : c.operands())
+            if (!o->type->isVoid() && !o->type->isIntegral())
+                return pushUnsup(useAttr("concat:unpacked", sp), *ty, sp);
+        std::vector<uint32_t> items;
+        for (auto* o : c.operands())
+            if (!o->type->isVoid()) items.push_back(expr(*o));
+        return push({Node::Plain,
+                     simpleExpr("concat", [&](JsonWriter& w) {
+                         w.key("items");
+                         w.beginArray();
+                         for (auto i : items) w.u64(i);
+                         w.endArray();
+                     }, *ty, sp),
+                     *ty});
+    }
+    case ExpressionKind::Replication: {
+        auto& r = e.as<ReplicationExpression>();
+        auto count = evalInt(r.count());
+        auto ty = typeOf(*e.type);
+        if (!ty) return unsupExpr(e, "ExpressionKind", "Replication");
+        if (!r.concat().type->isIntegral()) return pushUnsup(useAttr("concat:unpacked", sp), *ty, sp);
+        if (!count || *count < 0 || *count > UINT32_MAX)
+            return bail(e, "UnsupportedByWorker", "the count of a replication is not a constant");
+        uint32_t a = expr(r.concat());
+        return push({Node::Plain,
+                     simpleExpr("repl", [&](JsonWriter& w) {
+                         w.key("count");
+                         w.u64(static_cast<uint64_t>(*count));
+                         w.key("a");
+                         w.u64(a);
+                     }, *ty, sp),
+                     *ty});
+    }
+    case ExpressionKind::Streaming: return unsupExpr(e, "ExpressionKind", "Streaming", true);
+    case ExpressionKind::ElementSelect:
+    case ExpressionKind::RangeSelect: return emitSelect(e);
+    case ExpressionKind::MemberAccess: return emitMember(e.as<MemberAccessExpression>(), e);
+    case ExpressionKind::Call: return emitCall(e.as<CallExpression>(), e);
+    case ExpressionKind::Conversion: return emitConversion(e.as<ConversionExpression>(), e);
+    case ExpressionKind::SimpleAssignmentPattern:
+    case ExpressionKind::StructuredAssignmentPattern:
+    case ExpressionKind::ReplicatedAssignmentPattern: {
+        auto ty = typeOf(*e.type);
+        if (!ty) return unsupExpr(e, "ExpressionKind", toString(e.kind));
+        // Elements in declaration order, as slang resolves them.
+        auto& base = static_cast<const AssignmentPatternExpressionBase&>(e);
+        std::vector<uint32_t> items;
+        if (e.type->isIntegral()) {
+            // A pattern of a packed structure or array is the concatenation of its elements,
+            // the first one in the most significant bits.
+            uint64_t times = 1;
+            if (e.kind == ExpressionKind::ReplicatedAssignmentPattern) {
+                auto count = evalInt(e.as<ReplicatedAssignmentPatternExpression>().count());
+                if (!count || *count < 1)
+                    return bail(e, "UnsupportedByWorker", "the count of a replicated pattern is not a constant");
+                times = static_cast<uint64_t>(*count);
+            }
+            for (uint64_t t = 0; t < times; t++)
+                for (auto* el : base.elements()) items.push_back(expr(*el));
+            return push({Node::Plain,
+                         simpleExpr("concat", [&](JsonWriter& w) {
+                             w.key("items");
+                             w.beginArray();
+                             for (auto i : items) w.u64(i);
+                             w.endArray();
+                         }, *ty, sp),
+                         *ty});
+        }
+        if (e.kind == ExpressionKind::ReplicatedAssignmentPattern) {
+            auto count = evalInt(e.as<ReplicatedAssignmentPatternExpression>().count());
+            if (!count || *count < 1)
+                return bail(e, "UnsupportedByWorker", "the count of a replicated pattern is not a constant");
+            for (int64_t t = 0; t < *count; t++)
+                for (auto* el : base.elements()) items.push_back(expr(*el));
+        } else {
+            for (auto* el : base.elements()) items.push_back(expr(*el));
+        }
+        return push({Node::Plain,
+                     simpleExpr("pattern", [&](JsonWriter& w) {
+                         w.key("items");
+                         w.beginArray();
+                         for (auto i : items) w.u64(i);
+                         w.endArray();
+                     }, *ty, sp),
+                     *ty});
+    }
+    default: return unsupExpr(e, "ExpressionKind", toString(e.kind), true);
+    }
+}
+
+uint32_t Emitter::emitNamed(const ValueExpressionBase& v, const Expression& e) {
+    Sp sp = spanOf(e.sourceRange);
+    const ValueSymbol& s = v.symbol;
+    switch (s.kind) {
+    case SymbolKind::Parameter:
+    case SymbolKind::EnumValue:
+        // A parameter that slang could not fold. A value of a type outside the schema names
+        // that type; an unpacked table is the row of its own.
+        if (!typeOf(*e.type)) return unsupExpr(e, "SymbolKind", toString(s.kind));
+        if (s.kind == SymbolKind::Parameter)
+            return pushUnsup(useAttr("param:unpacked array", sp), tyOrPlaceholder(*e.type), sp);
+        return bail(e, "UnsupportedByWorker", "an enum value that slang could not evaluate");
+    case SymbolKind::Specparam: return unsupExpr(e, "SymbolKind", "Specparam", true);
+    case SymbolKind::Variable:
+    case SymbolKind::Net:
+    case SymbolKind::FormalArgument:
+    case SymbolKind::Iterator:
+    case SymbolKind::Field:
+    case SymbolKind::PatternVar: break;
+    default: return unsupExpr(e, "SymbolKind", toString(s.kind), true);
+    }
+    auto var = varFor(s);
+    if (!var) {
+        uint32_t use = m_.unsupSym.at(&s);
+        return pushUnsup(use, tyOrPlaceholder(*e.type), sp);
+    }
+    auto ty = typeOf(*e.type);
+    if (!ty) return unsupExpr(e, "SymbolKind", toString(s.kind));
+    return push({Node::Plain,
+                 simpleExpr("ref", [&](JsonWriter& w) {
+                     w.key("var");
+                     w.u64(*var);
+                 }, *ty, sp),
+                 *ty});
+}
+
+uint32_t Emitter::emitUnary(const UnaryExpression& u, const Expression& e) {
+    Sp sp = spanOf(e.sourceRange);
+    auto ty = typeOf(*e.type);
+    if (const char* name = unaryName(u.op)) {
+        if (!ty) return unsupExpr(e, "UnaryOperator", toString(u.op));
+        if (!u.operand().type->isIntegral())
+            return bail(e, "UnsupportedByWorker", "a unary operator on a value that is not an integer");
+        uint32_t a = expr(u.operand());
+        return push({Node::Plain,
+                     simpleExpr("unary", [&](JsonWriter& w) {
+                         w.key("op");
+                         w.str(name);
+                         w.key("a");
+                         w.u64(a);
+                     }, *ty, sp),
+                     *ty});
+    }
+    // Increments and decrements: an assignment of operand plus or minus one, as a statement.
+    bool inc = u.op == UnaryOperator::Preincrement || u.op == UnaryOperator::Postincrement;
+    auto opTy = typeOf(*u.operand().type);
+    if (!ty) return unsupExpr(e, "UnaryOperator", toString(u.op));
+    if (&e != stmtRoot_) return pushUnsup(useAttr("increment:value", sp), *ty, sp);
+    if (!opTy || !u.operand().type->isIntegral())
+        return bail(e, "UnsupportedByWorker", "an increment of a value that is not an integer");
+    uint32_t lhs = expr(u.operand());
+    uint32_t one = pushConst(SVInt(static_cast<bitwidth_t>(u.operand().type->getBitWidth()), 1,
+                                   u.operand().type->isSigned()),
+                             *opTy, sp);
+    return push({Node::Plain,
+                 simpleExpr("assign", [&](JsonWriter& w) {
+                     w.key("lhs");
+                     w.u64(lhs);
+                     w.key("rhs");
+                     w.u64(one);
+                     w.key("nonblocking");
+                     w.boolean(false);
+                     w.key("op");
+                     w.str(inc ? "add" : "sub");
+                 }, *ty, sp),
+                 *ty});
+}
+
+uint32_t Emitter::emitAssign(const AssignmentExpression& a, const Expression& e) {
+    Sp sp = spanOf(e.sourceRange);
+    if (a.isLValueArg()) return expr(a.left());
+    if (a.timingControl) {
+        const TimingControl& t = *a.timingControl;
+        uint32_t use = intraUse(t, spanOf(t.sourceRange));
+        if (t.kind != TimingControlKind::Delay && t.kind != TimingControlKind::Delay3 &&
+            t.kind != TimingControlKind::OneStepDelay)
+            return pushUnsup(use, tyOrPlaceholder(*e.type), sp);
+    }
+    auto ty = typeOf(*e.type);
+    if (ty && &e != stmtRoot_) return pushUnsup(useAttr("increment:value", sp), *ty, sp);
+    if (!ty) {
+        // The sides name the type, or the symbol that has it.
+        size_t mark = m_.exprs.size();
+        expr(a.left());
+        expr(a.right());
+        if (poison_ >= 0) {
+            // The operands are dropped; the node points at the first record.
+            uint32_t use = static_cast<uint32_t>(poison_);
+            m_.exprs.resize(mark);
+            return pushUnsup(use, placeholderType(), sp);
+        }
+        m_.exprs.resize(mark);
+        return unsupExpr(e, "ExpressionKind", "Assignment");
+    }
+    uint32_t lhs = expr(a.left());
+    const Expression* rhsE = &a.right();
+    std::optional<BinaryOperator> op = a.op;
+    if (op) {
+        // slang builds `lhs op rhs` as the right side; the schema carries the operator and
+        // the right operand.
+        const Expression* r = rhsE;
+        while (r->kind == ExpressionKind::Conversion) r = &r->as<ConversionExpression>().operand();
+        if (r->kind == ExpressionKind::BinaryOp) rhsE = &r->as<BinaryExpression>().right();
+    }
+    uint32_t rhs = expr(*rhsE);
+    bool nb = a.isNonBlocking();
+    const char* opn = op ? binaryName(*op) : nullptr;
+    return push({Node::Plain,
+                 simpleExpr("assign", [&](JsonWriter& w) {
+                     w.key("lhs");
+                     w.u64(lhs);
+                     w.key("rhs");
+                     w.u64(rhs);
+                     w.key("nonblocking");
+                     w.boolean(nb);
+                     w.key("op");
+                     if (opn) w.str(opn);
+                     else w.null();
+                 }, *ty, sp),
+                 *ty});
+}
+
+uint32_t Emitter::emitConversion(const ConversionExpression& c, const Expression& e) {
+    Sp sp = spanOf(e.sourceRange);
+    if (c.conversionKind == ConversionKind::StreamingConcat)
+        return unsupExpr(e, "ExpressionKind", "Streaming", true);
+    auto ty = typeOf(*e.type);
+    auto from = typeOf(*c.operand().type);
+    // A value whose type is outside the schema names that type, on either side.
+    if (!ty) return unsupExpr(e, "ExpressionKind", "Conversion");
+    if (!from) return unsupExpr(c.operand(), "ExpressionKind", "Conversion");
+    if (*ty == *from) return expr(c.operand());
+    if (!e.type->isIntegral() || !c.operand().type->isIntegral())
+        return pushUnsup(useAttr("cast:unpacked", sp), *ty, sp);
+    uint32_t a = expr(c.operand());
+    bool resize = e.type->getBitWidth() != c.operand().type->getBitWidth();
+    return push({Node::Plain,
+                 simpleExpr("conv", [&](JsonWriter& w) {
+                     w.key("kind");
+                     w.str(resize ? "resize" : "keep");
+                     w.key("a");
+                     w.u64(a);
+                 }, *ty, sp),
+                 *ty});
+}
+
+uint32_t Emitter::emitSelect(const Expression& e) {
+    Sp sp = spanOf(e.sourceRange);
+    auto ty = typeOf(*e.type);
+    const Expression* valueE;
+    if (e.kind == ExpressionKind::ElementSelect) valueE = &e.as<ElementSelectExpression>().value();
+    else valueE = &e.as<RangeSelectExpression>().value();
+    const Type& vt = valueE->type->getCanonicalType();
+    bool packed = vt.isIntegral();
+    bool unpackedArray = vt.kind == SymbolKind::FixedSizeUnpackedArrayType;
+    const char* en = "ExpressionKind";
+    std::string kind(toString(e.kind));
+    if (e.kind == ExpressionKind::RangeSelect && unpackedArray)
+        return pushUnsup(useAttr("array:slice", sp), tyOrPlaceholder(*e.type), sp);
+    if (!ty || (!packed && !unpackedArray)) {
+        // Dynamic arrays, queues and associative arrays name their own type.
+        if (!packed && !unpackedArray) {
+            auto use = useTypeAttr(vt, sp);
+            if (!use) return errorPlaceholder(e);
+            return pushUnsup(*use, tyOrPlaceholder(*e.type), sp);
+        }
+        return unsupExpr(e, en, kind);
+    }
+    ConstantRange range = vt.getFixedRange();
+    uint32_t elemW = 0;
+    if (const Type* et = vt.getArrayElementType(); et && et->isIntegral())
+        elemW = static_cast<uint32_t>(et->getBitWidth());
+    if (e.kind == ExpressionKind::ElementSelect) {
+        auto& s = e.as<ElementSelectExpression>();
+        if (!packed) {
+            // The element of an unpacked array has the element type of the array.
+        } else {
+            elemW = static_cast<uint32_t>(e.type->getBitWidth());
+        }
+        uint32_t base = expr(s.value());
+        uint32_t index = expr(s.selector());
+        return push({Node::Plain,
+                     simpleExpr("index", [&](JsonWriter& w) {
+                         w.key("base");
+                         w.u64(base);
+                         w.key("index");
+                         w.u64(index);
+                         w.key("left");
+                         w.i64(range.left);
+                         w.key("right");
+                         w.i64(range.right);
+                         w.key("elem");
+                         w.u64(elemW);
+                     }, *ty, sp),
+                     *ty});
+    }
+    auto& s = e.as<RangeSelectExpression>();
+    if (!packed || !e.type->isIntegral())
+        return bail(e, "UnsupportedByWorker", "a range select of a value that is not packed");
+    if (elemW == 0) elemW = 1;
+    if (s.getSelectionKind() == RangeSelectionKind::Simple) {
+        auto msb = evalInt(s.left());
+        auto lsb = evalInt(s.right());
+        if (!msb || !lsb) return bail(e, "UnsupportedByWorker", "the bounds of a part select are not constants");
+        uint32_t base = expr(s.value());
+        return push({Node::Plain,
+                     simpleExpr("range", [&](JsonWriter& w) {
+                         w.key("base");
+                         w.u64(base);
+                         w.key("msb");
+                         w.i64(*msb);
+                         w.key("lsb");
+                         w.i64(*lsb);
+                         w.key("left");
+                         w.i64(range.left);
+                         w.key("right");
+                         w.i64(range.right);
+                         w.key("elem");
+                         w.u64(elemW);
+                     }, *ty, sp),
+                     *ty});
+    }
+    auto width = evalInt(s.right());
+    if (!width || *width < 1 || *width > UINT32_MAX)
+        return bail(e, "UnsupportedByWorker", "the width of an indexed part select is not a positive constant");
+    uint32_t base = expr(s.value());
+    uint32_t start = expr(s.left());
+    bool up = s.getSelectionKind() == RangeSelectionKind::IndexedUp;
+    return push({Node::Plain,
+                 simpleExpr("part", [&](JsonWriter& w) {
+                     w.key("base");
+                     w.u64(base);
+                     w.key("start");
+                     w.u64(start);
+                     w.key("width");
+                     w.u64(static_cast<uint64_t>(*width));
+                     w.key("dir");
+                     w.str(up ? "up" : "down");
+                     w.key("left");
+                     w.i64(range.left);
+                     w.key("right");
+                     w.i64(range.right);
+                     w.key("elem");
+                     w.u64(elemW);
+                 }, *ty, sp),
+                 *ty});
+}
+
+uint32_t Emitter::emitMember(const MemberAccessExpression& m, const Expression& e) {
+    Sp sp = spanOf(e.sourceRange);
+    auto ty = typeOf(*e.type);
+    if (!ty) return unsupExpr(e, "ExpressionKind", "MemberAccess");
+    if (m.member.kind != SymbolKind::Field)
+        return bail(e, "UnsupportedByWorker", "a member select of something that is not a field");
+    auto& f = m.member.as<FieldSymbol>();
+    const Type& bt = m.value().type->getCanonicalType();
+    if (bt.isIntegral() && e.type->isIntegral()) {
+        uint32_t w = static_cast<uint32_t>(e.type->getBitWidth());
+        uint32_t lo = static_cast<uint32_t>(f.bitOffset);
+        uint32_t base = expr(m.value());
+        return push({Node::Plain,
+                     simpleExpr("member", [&](JsonWriter& wr) {
+                         wr.key("base");
+                         wr.u64(base);
+                         wr.key("lo");
+                         wr.u64(lo);
+                         wr.key("width");
+                         wr.u64(w);
+                     }, *ty, sp),
+                     *ty});
+    }
+    if (bt.kind == SymbolKind::UnpackedStructType) {
+        uint32_t idx = f.fieldIndex;
+        uint32_t base = expr(m.value());
+        return push({Node::Plain,
+                     simpleExpr("field", [&](JsonWriter& wr) {
+                         wr.key("base");
+                         wr.u64(base);
+                         wr.key("index");
+                         wr.u64(idx);
+                     }, *ty, sp),
+                     *ty});
+    }
+    // A field of an unpacked union, a class or another base outside the schema names the base.
+    auto use = useTypeAttr(bt, sp);
+    if (!use) return errorPlaceholder(e);
+    return pushUnsup(*use, *ty, sp);
+}
+
+uint32_t Emitter::emitCall(const CallExpression& c, const Expression& e) {
+    Sp sp = spanOf(e.sourceRange);
+    if (c.thisClass()) return pushUnsup(useAttr("type:class", sp), tyOrPlaceholder(*e.type), sp);
+    if (c.isSystemCall()) {
+        std::string name(c.getSubroutineName());
+        // A built-in method of an array, an enum or an event is not a system name.
+        if (name.empty() || name[0] != '$') {
+            uint32_t use = addConstruct("lexical", "built-in method call", sp);
+            return pushUnsup(use, tyOrPlaceholder(*e.type), sp);
+        }
+        const KindRow* row = findKind("SystemSubroutine", name);
+        if (!row) missingKind("SystemSubroutine", name);
+        static const std::set<std::string> native = {"$signed", "$unsigned", "$countones", "$onehot",
+                                                      "$onehot0"};
+        auto ty = typeOf(*e.type);
+        if (!ty && !e.type->isVoid()) return unsupExpr(e, "ExpressionKind", "Call");
+        if (row->yes && !native.count(name))
+            return bail(e, "UnsupportedByWorker",
+                        name + " could not be evaluated to a constant");
+        if (!native.count(name) || !ty) {
+            uint32_t use = useKind("SystemSubroutine", name, sp);
+            return pushUnsup(use, tyOrPlaceholder(*e.type), sp);
+        }
+        std::vector<uint32_t> args;
+        for (auto* a : c.arguments()) args.push_back(expr(*a));
+        return push({Node::Plain,
+                     simpleExpr("sys", [&](JsonWriter& w) {
+                         w.key("name");
+                         w.str(name);
+                         w.key("args");
+                         w.beginArray();
+                         for (auto a : args) w.u64(a);
+                         w.endArray();
+                     }, *ty, sp),
+                     *ty});
+    }
+    const SubroutineSymbol* sub = std::get<const SubroutineSymbol*>(c.subroutine);
+    if (sub->flags.has(MethodFlags::DPIImport)) {
+        uint32_t u = dpiRecord(*sub, sp);
+        return pushUnsup(u, tyOrPlaceholder(*e.type), sp);
+    }
+    uint32_t index = subFor(*sub);
+    uint32_t ty = typeOf(*e.type).value_or(placeholderType());
+    std::vector<uint32_t> args;
+    for (auto* a : c.arguments()) args.push_back(expr(*a));
+    return push({Node::Plain,
+                 simpleExpr("call", [&](JsonWriter& w) {
+                     w.key("sub");
+                     w.u64(index);
+                     w.key("args");
+                     w.beginArray();
+                     for (auto a : args) w.u64(a);
+                     w.endArray();
+                 }, ty, sp),
+                 ty});
+}
+
+// ---------------------------------------------------------------------------------------
+// Statements
+
+uint32_t Emitter::intraUse(const TimingControl& t, const Sp& sp) {
+    switch (t.kind) {
+    case TimingControlKind::Delay:
+    case TimingControlKind::Delay3:
+    case TimingControlKind::OneStepDelay: return useAttr("intra:delay", sp);
+    case TimingControlKind::SignalEvent:
+    case TimingControlKind::EventList:
+    case TimingControlKind::ImplicitEvent:
+    case TimingControlKind::BlockEventList: return useAttr("intra:event", sp);
+    case TimingControlKind::RepeatedEvent: return useAttr("intra:repeat", sp);
+    default: return useKind("TimingControlKind", toString(t.kind), sp);
+    }
+}
+
+uint32_t Emitter::pushStmt(std::string json) {
+    m_.stmts.push_back(std::move(json));
+    return static_cast<uint32_t>(m_.stmts.size() - 1);
+}
+
+namespace {
+
+std::string mkStmt(const char* tag, const Sp& sp, const std::function<void(JsonWriter&)>& fields,
+                   const std::function<void(JsonWriter&, const Sp&)>& putSp) {
+    JsonWriter w;
+    w.beginObject();
+    w.key("k");
+    w.str(tag);
+    if (fields) fields(w);
+    putSp(w, sp);
+    w.endObject();
+    return w.take();
+}
+
+void putOpt(JsonWriter& w, const char* key, const std::optional<uint32_t>& v) {
+    w.key(key);
+    if (v) w.u64(*v);
+    else w.null();
+}
+
+void putList(JsonWriter& w, const char* key, const std::vector<uint32_t>& v) {
+    w.key(key);
+    w.beginArray();
+    for (auto i : v) w.u64(i);
+    w.endArray();
+}
+
+}  // namespace
+
+uint32_t Emitter::unsupStmt(uint32_t use, const Sp& sp) {
+    return pushStmt(mkStmt("unsupported", sp,
+                           [&](JsonWriter& w) {
+                               w.key("use_");
+                               w.u64(use);
+                           },
+                           putSpan));
+}
+
+uint32_t Emitter::stmtList(const Statement& body, const Sp& sp) {
+    std::vector<uint32_t> items;
+    if (body.kind == StatementKind::List) {
+        for (auto* c : body.as<StatementList>().list) items.push_back(stmt(*c));
+    } else {
+        items.push_back(stmt(body));
+    }
+    return pushStmt(mkStmt("block", sp, [&](JsonWriter& w) { putList(w, "items", items); }, putSpan));
+}
+
+uint32_t Emitter::emitTimed(const TimedStatement& t) {
+    Sp sp = spanOf(t.sourceRange);
+    if (t.timing.kind == TimingControlKind::Delay) {
+        // A delay has no effect on the logic: noted, and the statement stays.
+        useKind("TimingControlKind", "Delay", spanOf(t.timing.sourceRange));
+        return stmt(t.stmt);
+    }
+    Sp ts = spanOf(t.timing.sourceRange);
+    switch (t.timing.kind) {
+    case TimingControlKind::SignalEvent:
+    case TimingControlKind::EventList:
+    case TimingControlKind::ImplicitEvent: return unsupStmt(useAttr("event:inside body", ts), sp);
+    // slang has reported the invalid control.
+    case TimingControlKind::Invalid: return pushStmt(mkStmt("empty", sp, nullptr, putSpan));
+    default: return unsupStmt(useKind("TimingControlKind", toString(t.timing.kind), ts), sp);
+    }
+}
+
+uint32_t Emitter::emitCaseStmt(const CaseStatement& c) {
+    Sp sp = spanOf(c.sourceRange);
+    const char* kind = "case";
+    switch (c.condition) {
+    case CaseStatementCondition::Normal: kind = "case"; break;
+    case CaseStatementCondition::WildcardXOrZ: kind = "casex"; break;
+    case CaseStatementCondition::WildcardJustZ: kind = "casez"; break;
+    case CaseStatementCondition::Inside: kind = "inside"; break;
+    }
+    uint32_t sel = exprRoot(c.expr);
+    struct Item {
+        std::vector<uint32_t> matches;
+        uint32_t body;
+    };
+    std::vector<Item> items;
+    for (auto& g : c.items) {
+        Item it;
+        for (auto* e : g.expressions) {
+            if (e->kind == ExpressionKind::ValueRange) {
+                // A range item has no place in the schema; the case is a placeholder.
+                uint32_t use = useAttr("case:inside range", spanOf(e->sourceRange));
+                return unsupStmt(use, sp);
+            }
+            it.matches.push_back(exprRoot(*e));
+        }
+        it.body = stmt(*g.stmt);
+        items.push_back(std::move(it));
+    }
+    std::optional<uint32_t> def;
+    if (c.defaultCase) def = stmt(*c.defaultCase);
+    const char* chk = checkName(c.check);
+    return pushStmt(mkStmt("case", sp,
+                           [&](JsonWriter& w) {
+                               w.key("kind");
+                               w.str(kind);
+                               w.key("check");
+                               w.str(chk);
+                               w.key("sel");
+                               w.u64(sel);
+                               w.key("items");
+                               w.beginArray();
+                               for (auto& it : items) {
+                                   w.beginObject();
+                                   putList(w, "matches", it.matches);
+                                   w.key("body");
+                                   w.u64(it.body);
+                                   w.endObject();
+                               }
+                               w.endArray();
+                               putOpt(w, "default", def);
+                           },
+                           putSpan));
+}
+
+uint32_t Emitter::stmt(const Statement& s) {
+    Sp sp = spanOf(s.sourceRange);
+    switch (s.kind) {
+    case StatementKind::Invalid:
+        // Invalid by slang's own account; the diagnostics carry the error.
+        return pushStmt(mkStmt("empty", sp, nullptr, putSpan));
+    case StatementKind::Empty: return pushStmt(mkStmt("empty", sp, nullptr, putSpan));
+    case StatementKind::List: return stmtList(s, sp);
+    case StatementKind::Block: {
+        auto& b = s.as<BlockStatement>();
+        if (b.blockKind != StatementBlockKind::Sequential) {
+            uint32_t use = useAttr("block:fork", sp);
+            return unsupStmt(use, sp);
+        }
+        return stmtList(b.body, sp);
+    }
+    case StatementKind::ExpressionStatement: {
+        auto& es = s.as<ExpressionStatement>();
+        const Expression& e = es.expr;
+        if (e.kind == ExpressionKind::Call) {
+            auto& c = e.as<CallExpression>();
+            if (c.isSystemCall()) {
+                std::string name(c.getSubroutineName());
+                static const std::set<std::string> native = {"$signed", "$unsigned", "$countones",
+                                                              "$onehot", "$onehot0"};
+                if (name.empty() || name[0] != '$') {
+                    return unsupStmt(addConstruct("lexical", "built-in method call", sp), sp);
+                }
+                if (!native.count(name)) {
+                    return unsupStmt(useKind("SystemSubroutine", name, sp), sp);
+                }
+            }
+        }
+        uint32_t ex = exprRoot(e, true);
+        return pushStmt(mkStmt("expr", sp,
+                               [&](JsonWriter& w) {
+                                   w.key("e");
+                                   w.u64(ex);
+                               },
+                               putSpan));
+    }
+    case StatementKind::VariableDeclaration: {
+        auto& d = s.as<VariableDeclStatement>();
+        auto var = varFor(d.symbol);
+        if (!var) return unsupStmt(m_.unsupSym.at(&d.symbol), sp);
+        if (m_.vars[*var].kind == std::string("variable")) {
+            // A static variable of a block lives in the module: its initial value is the
+            // value of the variable before any write.
+            if (auto* i = d.symbol.getInitializer()) m_.vars[*var].init = exprRoot(*i);
+            return pushStmt(mkStmt("empty", sp, nullptr, putSpan));
+        }
+        std::optional<uint32_t> init;
+        if (auto* i = d.symbol.getInitializer()) init = exprRoot(*i);
+        return pushStmt(mkStmt("local", sp,
+                               [&](JsonWriter& w) {
+                                   w.key("var");
+                                   w.u64(*var);
+                                   putOpt(w, "init", init);
+                               },
+                               putSpan));
+    }
+    case StatementKind::Return: {
+        auto& r = s.as<ReturnStatement>();
+        std::optional<uint32_t> e;
+        if (r.expr) e = exprRoot(*r.expr);
+        return pushStmt(mkStmt("return", sp, [&](JsonWriter& w) { putOpt(w, "e", e); }, putSpan));
+    }
+    case StatementKind::Continue: return pushStmt(mkStmt("continue", sp, nullptr, putSpan));
+    case StatementKind::Break: return pushStmt(mkStmt("break", sp, nullptr, putSpan));
+    case StatementKind::Conditional: {
+        auto& c = s.as<ConditionalStatement>();
+        for (auto& cond : c.conditions)
+            if (cond.pattern) return unsupStmt(useAttr("pattern:if", sp), sp);
+        uint32_t cnd = exprRoot(*c.conditions[0].expr);
+        uint32_t one = bitsType(1, false, false);
+        for (size_t i = 1; i < c.conditions.size(); i++) {
+            uint32_t rhs = exprRoot(*c.conditions[i].expr);
+            uint32_t prev = cnd;
+            cnd = push({Node::Plain,
+                        simpleExpr("binary", [&](JsonWriter& w) {
+                            w.key("op");
+                            w.str("land");
+                            w.key("a");
+                            w.u64(prev);
+                            w.key("b");
+                            w.u64(rhs);
+                        }, one, sp),
+                        one});
+        }
+        uint32_t t = stmt(c.ifTrue);
+        std::optional<uint32_t> f;
+        if (c.ifFalse) f = stmt(*c.ifFalse);
+        const char* chk = checkName(c.check);
+        return pushStmt(mkStmt("if", sp,
+                               [&](JsonWriter& w) {
+                                   w.key("cond");
+                                   w.u64(cnd);
+                                   w.key("then_");
+                                   w.u64(t);
+                                   putOpt(w, "else_", f);
+                                   w.key("check");
+                                   w.str(chk);
+                               },
+                               putSpan));
+    }
+    case StatementKind::Case: return emitCaseStmt(s.as<CaseStatement>());
+    case StatementKind::ForLoop: {
+        auto& f = s.as<ForLoopStatement>();
+        // Loop variables that the loop declares have their own declaration statement in the
+        // implicit block that holds the loop.
+        std::vector<uint32_t> init;
+        for (auto* e : f.initializers) {
+            uint32_t ex = exprRoot(*e, true);
+            init.push_back(pushStmt(mkStmt("expr", spanOf(e->sourceRange),
+                                           [&](JsonWriter& w) {
+                                               w.key("e");
+                                               w.u64(ex);
+                                           },
+                                           putSpan)));
+        }
+        std::optional<uint32_t> cond;
+        if (f.stopExpr) cond = exprRoot(*f.stopExpr);
+        std::vector<uint32_t> steps;
+        for (auto* e : f.steps) steps.push_back(exprRoot(*e, true));
+        uint32_t body = stmt(f.body);
+        return pushStmt(mkStmt("for", sp,
+                               [&](JsonWriter& w) {
+                                   putList(w, "init", init);
+                                   putOpt(w, "cond", cond);
+                                   putList(w, "step", steps);
+                                   w.key("body");
+                                   w.u64(body);
+                               },
+                               putSpan));
+    }
+    case StatementKind::RepeatLoop: {
+        auto& r = s.as<RepeatLoopStatement>();
+        uint32_t count = exprRoot(r.count);
+        uint32_t body = stmt(r.body);
+        return pushStmt(mkStmt("repeat", sp,
+                               [&](JsonWriter& w) {
+                                   w.key("count");
+                                   w.u64(count);
+                                   w.key("body");
+                                   w.u64(body);
+                               },
+                               putSpan));
+    }
+    case StatementKind::WhileLoop: {
+        auto& l = s.as<WhileLoopStatement>();
+        uint32_t cond = exprRoot(l.cond);
+        uint32_t body = stmt(l.body);
+        return pushStmt(mkStmt("while", sp,
+                               [&](JsonWriter& w) {
+                                   w.key("cond");
+                                   w.u64(cond);
+                                   w.key("body");
+                                   w.u64(body);
+                               },
+                               putSpan));
+    }
+    case StatementKind::DoWhileLoop: {
+        auto& l = s.as<DoWhileLoopStatement>();
+        uint32_t body = stmt(l.body);
+        uint32_t cond = exprRoot(l.cond);
+        return pushStmt(mkStmt("do_while", sp,
+                               [&](JsonWriter& w) {
+                                   w.key("body");
+                                   w.u64(body);
+                                   w.key("cond");
+                                   w.u64(cond);
+                               },
+                               putSpan));
+    }
+    case StatementKind::ForeachLoop: {
+        auto& f = s.as<ForeachLoopStatement>();
+        uint32_t array = exprRoot(f.arrayRef);
+        std::vector<std::optional<uint32_t>> vars;
+        for (auto& d : f.loopDims) {
+            if (!d.loopVar) {
+                vars.push_back(std::nullopt);
+                continue;
+            }
+            vars.push_back(varFor(*d.loopVar));
+        }
+        uint32_t body = stmt(f.body);
+        return pushStmt(mkStmt("foreach", sp,
+                               [&](JsonWriter& w) {
+                                   w.key("array");
+                                   w.u64(array);
+                                   w.key("vars");
+                                   w.beginArray();
+                                   for (auto& v : vars) {
+                                       if (v) w.u64(*v);
+                                       else w.null();
+                                   }
+                                   w.endArray();
+                                   w.key("body");
+                                   w.u64(body);
+                               },
+                               putSpan));
+    }
+    case StatementKind::Timed: return emitTimed(s.as<TimedStatement>());
+    case StatementKind::ImmediateAssertion: {
+        auto& a = s.as<ImmediateAssertionStatement>();
+        std::string name = a.isDeferred || a.isFinal ? "deferred " : "immediate ";
+        switch (a.assertionKind) {
+        case AssertionKind::Assert: name += "assert"; break;
+        case AssertionKind::Assume: name += "assume"; break;
+        default: name += "cover"; break;
+        }
+        return unsupStmt(addConstruct("verification", name, sp), sp);
+    }
+    case StatementKind::ConcurrentAssertion: {
+        auto& a = s.as<ConcurrentAssertionStatement>();
+        const char* name = "assert property";
+        switch (a.assertionKind) {
+        case AssertionKind::Assert: name = "assert property"; break;
+        case AssertionKind::Assume: name = "assume property"; break;
+        case AssertionKind::CoverProperty: name = "cover property"; break;
+        case AssertionKind::CoverSequence: name = "cover sequence"; break;
+        case AssertionKind::Restrict: name = "restrict property"; break;
+        case AssertionKind::Expect: name = "expect"; break;
+        }
+        return unsupStmt(addConstruct("verification", name, sp), sp);
+    }
+    default: {
+        uint32_t use = useKind("StatementKind", toString(s.kind), sp);
+        return unsupStmt(use, sp);
+    }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Variables, subroutines
+
+// A name inside a path of names joined by dots. A backslash, a dot and a bracket in an
+// identifier (an escaped identifier may hold any of them) are escaped with a backslash, so
+// two different paths never give the same name.
+static std::string escName(std::string_view n) {
+    std::string out;
+    for (char c : n) {
+        if (c == '\\' || c == '.' || c == '[' || c == ']') out.push_back('\\');
+        out.push_back(c);
+    }
+    return out;
+}
+
+// The name of a generate block in a path: the name of its construct, and for the iteration of
+// a loop the value of the loop variable, as in `g[3]`.
+static std::string genName(const GenerateBlockSymbol& g) {
+    if (auto* i = g.getArrayIndex()) {
+        const Scope* parent = g.getParentScope();
+        if (parent && parent->asSymbol().kind == SymbolKind::GenerateBlockArray) {
+            auto& a = parent->asSymbol().as<GenerateBlockArraySymbol>();
+            return escName(a.getExternalName()) + "[" + i->toString() + "]";
+        }
+    }
+    return escName(g.getExternalName());
+}
+
+// True for a variable declared in a block of a procedure that is static by default: it keeps
+// its value between runs of the procedure, so it is a variable of the module.
+static bool isStaticProcLocal(const Symbol& s) {
+    auto* v = s.as_if<VariableSymbol>();
+    if (!v || s.kind != SymbolKind::Variable || v->lifetime != VariableLifetime::Static) return false;
+    const Scope* sc = s.getParentScope();
+    if (!sc || sc->asSymbol().kind != SymbolKind::StatementBlock) return false;
+    for (; sc; sc = sc->asSymbol().getParentScope()) {
+        switch (sc->asSymbol().kind) {
+        case SymbolKind::StatementBlock:
+        case SymbolKind::GenerateBlock:
+        case SymbolKind::GenerateBlockArray: break;
+        case SymbolKind::InstanceBody: return true;
+        default: return false;
+        }
+    }
+    return false;
+}
+
+std::string Emitter::varName(const Symbol& s) const {
+    if (isStaticProcLocal(s)) {
+        // The path of the blocks, from the module to the declaration. A block without a name
+        // is named after its place in the source, so the name needs no counter.
+        std::vector<std::string> parts;
+        for (const Scope* sc = s.getParentScope(); sc; sc = sc->asSymbol().getParentScope()) {
+            const Symbol& as = sc->asSymbol();
+            if (as.kind == SymbolKind::GenerateBlock) {
+                parts.push_back(genName(as.as<GenerateBlockSymbol>()));
+            } else if (as.kind == SymbolKind::StatementBlock) {
+                if (!as.name.empty()) {
+                    parts.push_back(escName(as.name));
+                } else {
+                    Sp at = spanOfSym(as);
+                    parts.push_back("$b" + std::to_string(at.file) + "_" + std::to_string(at.start));
+                }
+            } else {
+                break;
+            }
+        }
+        std::string out;
+        for (auto it = parts.rbegin(); it != parts.rend(); ++it) out += *it + ".";
+        return out + escName(s.name);
+    }
+    std::vector<std::string> parts;
+    const Scope* sc = s.getParentScope();
+    while (sc) {
+        const Symbol& as = sc->asSymbol();
+        if (as.kind == SymbolKind::GenerateBlock) {
+            auto& g = as.as<GenerateBlockSymbol>();
+            parts.push_back(genName(g));
+        } else if (as.kind != SymbolKind::StatementBlock && as.kind != SymbolKind::Subroutine) {
+            break;
+        }
+        sc = as.getParentScope();
+    }
+    std::string out;
+    for (auto it = parts.rbegin(); it != parts.rend(); ++it) out += *it + ".";
+    return out + escName(s.name);
+}
+
+uint32_t Emitter::registerVar(const Symbol& s, const std::string& name, bool moduleLevel) {
+    uint32_t idx = static_cast<uint32_t>(m_.vars.size());
+    m_.vars.emplace_back();
+    m_.varOf[&s] = idx;
+    Sp sp = spanOfSym(s);
+    if (!moduleLevel && s.kind != SymbolKind::Net && s.kind != SymbolKind::Iterator) {
+        if (auto* v = s.as_if<VariableSymbol>(); v && v->lifetime == VariableLifetime::Static) {
+            for (const Scope* sc = s.getParentScope(); sc; sc = sc->asSymbol().getParentScope()) {
+                if (sc->asSymbol().kind == SymbolKind::Subroutine) {
+                    addConstruct("declaration", "static", sp);
+                    break;
+                }
+                if (sc->asSymbol().kind == SymbolKind::InstanceBody) break;
+            }
+        }
+    }
+    VarRec rec;
+    rec.name = name;
+    rec.span = sp;
+    rec.kind = moduleLevel ? "variable" : "local";
+    const Type* type = nullptr;
+    bool unsup = false;
+    std::optional<uint32_t> unsupUse;
+    if (s.kind == SymbolKind::Net) {
+        auto& n = s.as<NetSymbol>();
+        type = &n.getType();
+        rec.kind = "wire";
+        switch (n.netType.netKind) {
+        case NetType::Wire: rec.kind = "wire"; break;
+        case NetType::Tri: rec.kind = "tri"; break;
+        case NetType::UWire: rec.kind = "uwire"; break;
+        case NetType::WAnd: unsup = true; unsupUse = useAttr("net:wand", sp); break;
+        case NetType::WOr: unsup = true; unsupUse = useAttr("net:wor", sp); break;
+        case NetType::TriAnd: unsup = true; unsupUse = useAttr("net:triand", sp); break;
+        case NetType::TriOr: unsup = true; unsupUse = useAttr("net:trior", sp); break;
+        case NetType::Tri0: unsup = true; unsupUse = useAttr("net:tri0", sp); break;
+        case NetType::Tri1: unsup = true; unsupUse = useAttr("net:tri1", sp); break;
+        case NetType::TriReg: unsup = true; unsupUse = useAttr("net:trireg", sp); break;
+        case NetType::Supply0: unsup = true; unsupUse = useAttr("net:supply0", sp); break;
+        case NetType::Supply1: unsup = true; unsupUse = useAttr("net:supply1", sp); break;
+        case NetType::Interconnect: unsup = true; unsupUse = useAttr("net:interconnect", sp); break;
+        case NetType::UserDefined: unsup = true; unsupUse = useAttr("net:nettype", sp); break;
+        case NetType::Unknown: break;
+        }
+        if (!unsup) netConstructs(n, sp);
+    } else if (auto* v = s.as_if<ValueSymbol>()) {
+        type = &v->getType();
+    }
+    if (!type && !unsup) rec.ty = placeholderType();
+    if (!unsup && type) {
+        if (auto t = typeOf(*type)) {
+            rec.ty = *t;
+        } else {
+            // A type that slang reported as an error has no record.
+            unsupUse = useTypeAttr(*type, sp);
+            unsup = unsupUse.has_value();
+            rec.ty = placeholderType();
+        }
+    }
+    if (unsup) {
+        rec.ty = placeholderType();
+        m_.unsupSym[&s] = *unsupUse;
+    }
+    m_.vars[idx] = std::move(rec);
+    return idx;
+}
+
+void Emitter::netConstructs(const NetSymbol& n, const Sp& sp) {
+    auto [s0, s1] = n.getDriveStrength();
+    auto strength = [&](const char* side, std::optional<DriveStrength> s) {
+        if (!s) return;
+        const char* name = "strong";
+        switch (*s) {
+        case DriveStrength::Supply: name = "supply"; break;
+        case DriveStrength::Strong: name = "strong"; break;
+        case DriveStrength::Pull: name = "pull"; break;
+        case DriveStrength::Weak: name = "weak"; break;
+        case DriveStrength::HighZ: name = "highz"; break;
+        }
+        useAttr(std::string(side) + ":" + name, sp);
+    };
+    strength("drive0", s0);
+    strength("drive1", s1);
+    if (auto c = n.getChargeStrength()) {
+        const char* name = "medium";
+        switch (*c) {
+        case ChargeStrength::Small: name = "small"; break;
+        case ChargeStrength::Medium: name = "medium"; break;
+        case ChargeStrength::Large: name = "large"; break;
+        }
+        useAttr(std::string("charge:") + name, sp);
+    }
+    if (n.getDelay()) useAttr("delay:net", sp);
+}
+
+std::optional<uint32_t> Emitter::varFor(const Symbol& s) {
+    auto it = m_.varOf.find(&s);
+    uint32_t idx;
+    if (it != m_.varOf.end()) {
+        idx = it->second;
+    } else {
+        const Scope* sc = s.getParentScope();
+        bool moduleLevel = sc && (sc->asSymbol().kind == SymbolKind::InstanceBody ||
+                                  sc->asSymbol().kind == SymbolKind::GenerateBlock);
+        if (s.kind == SymbolKind::FormalArgument || s.kind == SymbolKind::Iterator) moduleLevel = false;
+        if (isStaticProcLocal(s)) moduleLevel = true;
+        idx = registerVar(s, varName(s), moduleLevel);
+    }
+    if (m_.unsupSym.count(&s)) return std::nullopt;
+    return idx;
+}
+
+uint32_t Emitter::subFor(const SubroutineSymbol& s) {
+    auto it = m_.subOf.find(&s);
+    if (it != m_.subOf.end()) return it->second;
+    uint32_t idx = static_cast<uint32_t>(m_.subs.size());
+    m_.subs.emplace_back();
+    m_.subOf[&s] = idx;
+    m_.subQueue.push_back(&s);
+    return idx;
+}
+
+void Emitter::drainSubs() {
+    while (m_.subDone < m_.subQueue.size()) {
+        const SubroutineSymbol* s = m_.subQueue[m_.subDone++];
+        emitSubBody(*s, m_.subOf.at(s));
+    }
+}
+
+void Emitter::emitSubBody(const SubroutineSymbol& s, uint32_t index) {
+    Sp sp = spanOfSym(s);
+    std::optional<uint32_t> ret;
+    if (s.returnValVar) {
+        if (auto v = varFor(*s.returnValVar)) ret = v;
+    }
+    struct Arg {
+        const char* dir;
+        uint32_t var;
+    };
+    std::vector<Arg> args;
+    for (auto* a : s.getArguments()) {
+        if (a->direction == ArgumentDirection::Ref) addConstruct("subroutine", "ref", spanOfSym(*a));
+        varFor(*a);
+        args.push_back({dirName(a->direction), m_.varOf.at(a)});
+    }
+    uint32_t body = stmt(s.getBody());
+    JsonWriter w;
+    w.beginObject();
+    w.key("name");
+    w.str(s.name);
+    putOpt(w, "ret", ret);
+    w.key("args");
+    w.beginArray();
+    for (auto& a : args) {
+        w.beginObject();
+        w.key("dir");
+        w.str(a.dir);
+        w.key("var");
+        w.u64(a.var);
+        w.endObject();
+    }
+    w.endArray();
+    w.key("body");
+    w.u64(body);
+    putSpan(w, sp);
+    w.endObject();
+    m_.subs[index] = w.take();
+}
+
+// ---------------------------------------------------------------------------------------
+// Modules
+
+// An array of instances is one instance per element, named like `u[0]`; a nested array adds
+// one index per level.
+void Emitter::expandArray(const InstanceArraySymbol& a, const std::string& name,
+                          const std::string& prefix,
+                          const std::function<void(const Symbol&, const std::string&)>& f) {
+    int32_t step = a.range.left <= a.range.right ? 1 : -1;
+    int32_t idx = a.range.left;
+    for (auto* e : a.elements) {
+        std::string n = name + "[" + std::to_string(idx) + "]";
+        idx += step;
+        if (e->kind == SymbolKind::InstanceArray) {
+            expandArray(e->as<InstanceArraySymbol>(), n, prefix, f);
+        } else {
+            instName_[e] = n;
+            f(*e, prefix);
+        }
+    }
+}
+
+void Emitter::walkMembers(const Scope& scope, const std::string& prefix,
+                          const std::function<void(const Symbol&, const std::string&)>& f) {
+    for (auto& m : scope.members()) {
+        if (m.kind == SymbolKind::GenerateBlock) {
+            auto& g = m.as<GenerateBlockSymbol>();
+            if (g.isUninstantiated) continue;
+            walkMembers(g, prefix + genName(g) + ".", f);
+        } else if (m.kind == SymbolKind::InstanceArray) {
+            expandArray(m.as<InstanceArraySymbol>(), std::string(m.as<InstanceArraySymbol>().name),
+                        prefix, f);
+        } else if (m.kind == SymbolKind::GenerateBlockArray) {
+            auto& a = m.as<GenerateBlockArraySymbol>();
+            for (auto* g : a.entries) {
+                if (g->isUninstantiated) continue;
+                walkMembers(*g, prefix + genName(*g) + ".", f);
+            }
+        } else {
+            f(m, prefix);
+        }
+    }
+}
+
+void Emitter::walkInstances(const InstanceBodySymbol& body,
+                            const std::function<void(const InstanceSymbol&)>& f) {
+    walkMembers(body, "", [&](const Symbol& s, const std::string&) {
+        if (s.kind == SymbolKind::Instance) {
+            auto& i = s.as<InstanceSymbol>();
+            if (i.isModule()) f(i);
+        }
+    });
+}
+
+std::string Emitter::shapeKey(const InstanceBodySymbol& body) {
+    std::string key(body.getDefinition().name);
+    key += "(";
+    bool first = true;
+    for (auto* p : body.getParameters()) {
+        if (p->isLocalParam()) continue;
+        if (!first) key += ",";
+        first = false;
+        key += std::string(p->symbol.name) + "=";
+        if (p->symbol.kind == SymbolKind::Parameter)
+            key += p->symbol.as<ParameterSymbol>().getValue().toString();
+        else if (p->symbol.kind == SymbolKind::TypeParameter)
+            key += p->symbol.as<TypeParameterSymbol>().targetType.getType().toString();
+    }
+    return key + ")";
+}
+
+void Emitter::collectShapes() {
+    std::vector<const InstanceSymbol*> tops;
+    for (auto* t : comp_.getRoot().topInstances) tops.push_back(t);
+    std::stable_sort(tops.begin(), tops.end(), [](const InstanceSymbol* a, const InstanceSymbol* b) {
+        return a->getDefinition().name < b->getDefinition().name;
+    });
+    std::set<std::string> inProgress;
+    std::function<void(const InstanceBodySymbol&)> visit = [&](const InstanceBodySymbol& body) {
+        std::string key = shapeKey(body);
+        if (shapeIdx_.count(key) || inProgress.count(key)) return;
+        inProgress.insert(key);
+        walkInstances(body, [&](const InstanceSymbol& child) { visit(child.body); });
+        inProgress.erase(key);
+        shapeIdx_[key] = static_cast<uint32_t>(shapes_.size());
+        shapes_.push_back({&body, key});
+    };
+    for (auto* t : tops) {
+        visit(t->body);
+        uint32_t idx = shapeIdx_.at(shapeKey(t->body));
+        if (std::find(tops_.begin(), tops_.end(), idx) == tops_.end()) tops_.push_back(idx);
+    }
+}
+
+// The ports that the exchange holds, for a module and for every instance of it. A port that
+// cannot be held is left out on both sides and, once per module (`record`), is a record.
+std::vector<const PortSymbol*> Emitter::portSymbols(const InstanceBodySymbol& body, const Sp& sp,
+                                                    bool record) {
+    std::vector<const PortSymbol*> out;
+    for (auto* p : body.getPortList()) {
+        if (p->kind == SymbolKind::Port) {
+            auto& q = p->as<PortSymbol>();
+            if (q.internalSymbol) out.push_back(&q);
+            else if (record) useAttr("port:no symbol", spanOfSym(q));
+        } else if (p->kind == SymbolKind::MultiPort) {
+            if (record) useAttr("port:multi", spanOfSym(*p));
+        } else if (record) {
+            useKind("SymbolKind", toString(p->kind), sp);
+        }
+    }
+    return out;
+}
+
+void Emitter::emitProc(const ProceduralBlockSymbol& p) {
+    Sp sp = spanOfSym(p);
+    if (p.procedureKind == ProceduralBlockKind::Initial || p.procedureKind == ProceduralBlockKind::Final) {
+        useKind("ProceduralBlockKind", toString(p.procedureKind), sp);
+        return;
+    }
+    const Statement& body = p.getBody();
+    if (p.isFromAssertion) {
+        // The assertion statement records itself; no procedure is sent.
+        size_t before = m_.stmts.size();
+        stmt(body);
+        m_.stmts.resize(before);
+        return;
+    }
+    const char* kind = "always";
+    switch (p.procedureKind) {
+    case ProceduralBlockKind::AlwaysComb: kind = "always_comb"; break;
+    case ProceduralBlockKind::AlwaysFF: kind = "always_ff"; break;
+    case ProceduralBlockKind::AlwaysLatch: kind = "always_latch"; break;
+    default: kind = "always"; break;
+    }
+    // The timing control at the head of the body.
+    const Statement* inner = &body;
+    const TimingControl* timing = nullptr;
+    if (body.kind == StatementKind::Timed) {
+        timing = &body.as<TimedStatement>().timing;
+        inner = &body.as<TimedStatement>().stmt;
+    }
+    struct Ev {
+        const char* edge;
+        uint32_t expr;
+    };
+    std::vector<Ev> events;
+    enum { None, Implicit, Events } tk = None;
+    if (!timing) {
+        if (p.procedureKind == ProceduralBlockKind::AlwaysComb ||
+            p.procedureKind == ProceduralBlockKind::AlwaysLatch)
+            tk = Implicit;
+    } else {
+        std::function<void(const TimingControl&)> addEvent = [&](const TimingControl& t) {
+            if (t.kind == TimingControlKind::SignalEvent) {
+                auto& se = t.as<SignalEventControl>();
+                if (se.iffCondition) useAttr("event:iff", spanOf(t.sourceRange));
+                const char* edge = "any";
+                if (se.edge == EdgeKind::PosEdge) edge = "pos";
+                else if (se.edge == EdgeKind::NegEdge) edge = "neg";
+                events.push_back({edge, exprRoot(se.expr)});
+            } else if (t.kind == TimingControlKind::EventList) {
+                for (auto* c : t.as<EventListControl>().events) addEvent(*c);
+            } else {
+                useKind("TimingControlKind", toString(t.kind), spanOf(t.sourceRange));
+            }
+        };
+        if (timing->kind == TimingControlKind::ImplicitEvent) {
+            tk = Implicit;
+        } else if (timing->kind == TimingControlKind::SignalEvent ||
+                   timing->kind == TimingControlKind::EventList) {
+            tk = Events;
+            addEvent(*timing);
+        } else {
+            useKind("TimingControlKind", toString(timing->kind), spanOf(timing->sourceRange));
+        }
+    }
+    uint32_t b = stmt(*inner);
+    JsonWriter w;
+    w.beginObject();
+    w.key("kind");
+    w.str(kind);
+    w.key("timing");
+    w.beginObject();
+    w.key("k");
+    w.str(tk == None ? "none" : tk == Implicit ? "implicit" : "events");
+    if (tk == Events) {
+        w.key("events");
+        w.beginArray();
+        for (auto& e : events) {
+            w.beginObject();
+            w.key("edge");
+            w.str(e.edge);
+            w.key("expr");
+            w.u64(e.expr);
+            w.endObject();
+        }
+        w.endArray();
+    }
+    w.endObject();
+    w.key("body");
+    w.u64(b);
+    putSpan(w, sp);
+    w.endObject();
+    m_.procs.push_back(w.take());
+}
+
+void Emitter::emitInstance(const InstanceSymbol& inst) {
+    Sp sp = spanOfSym(inst);
+    auto it = shapeIdx_.find(shapeKey(inst.body));
+    if (it == shapeIdx_.end()) return;
+    auto ports = portSymbols(inst.body, sp, false);
+    std::vector<std::optional<uint32_t>> conns;
+    for (auto* p : ports) {
+        const PortConnection* pc = inst.getPortConnection(*p);
+        const Expression* e = pc ? pc->getExpression() : nullptr;
+        if (e) conns.push_back(exprRoot(*e));
+        else conns.push_back(std::nullopt);
+    }
+    JsonWriter w;
+    w.beginObject();
+    w.key("name");
+    {
+        auto n = instName_.find(&inst);
+        w.str(n == instName_.end() ? std::string(inst.name) : n->second);
+    }
+    w.key("module");
+    w.u64(it->second);
+    w.key("library_cell");
+    w.null();
+    w.key("conn_names");
+    w.beginArray();
+    w.endArray();
+    w.key("conns");
+    w.beginArray();
+    for (auto& c : conns) {
+        if (c) w.u64(*c);
+        else w.null();
+    }
+    w.endArray();
+    putSpan(w, sp);
+    w.endObject();
+    m_.insts.push_back(w.take());
+}
+
+void Emitter::emitLibraryCell(const UninstantiatedDefSymbol& u) {
+    Sp sp = spanOfSym(u);
+    if (u.isChecker()) {
+        addConstruct("verification", "checker instantiation", sp);
+        return;
+    }
+    // A module that the RTL defines and that slang did not instantiate: slang stopped at a
+    // limit (the depth of the hierarchy) and has reported the error.
+    if (auto* scope = u.getParentScope(); scope && comp_.tryGetDefinition(u.definitionName, *scope).definition)
+        return;
+    if (!u.paramExpressions.empty()) {
+        addError("ParameterOnLibraryCell",
+                 "the undefined module `" + std::string(u.definitionName) +
+                     "` is a library cell, which has no parameters",
+                 sp);
+        return;
+    }
+    auto names = u.getPortNames();
+    auto ports = u.getPortConnections();
+    // The syntax of the instance: a wildcard connection has no name to send.
+    bool wild = false;
+    if (auto* syn = u.getSyntax()) {
+        for (auto* c : syn->as<syntax::HierarchicalInstanceSyntax>().connections)
+            if (c->kind == syntax::SyntaxKind::WildcardPortConnection) wild = true;
+    }
+    if (wild) {
+        addError("WildcardToUndefinedModule",
+                 "a `.*` connection to the undefined module `" + std::string(u.definitionName) +
+                     "` has no pin names",
+                 sp);
+        return;
+    }
+    for (auto n : names) {
+        if (n.empty()) {
+            addError("PositionalConnectionToUndefinedModule",
+                     "a positional connection to the undefined module `" +
+                         std::string(u.definitionName) + "` has no pin name; connect by name",
+                     sp);
+            return;
+        }
+    }
+    std::vector<std::optional<uint32_t>> conns;
+    for (size_t i = 0; i < ports.size(); i++) {
+        const AssertionExpr* a = ports[i];
+        const Expression* e = nullptr;
+        if (a->kind == AssertionExprKind::Simple && !a->as<SimpleAssertionExpr>().repetition)
+            e = &a->as<SimpleAssertionExpr>().expr;
+        if (e && e->kind != ExpressionKind::EmptyArgument && !e->bad()) conns.push_back(exprRoot(*e));
+        else conns.push_back(std::nullopt);
+    }
+    JsonWriter w;
+    w.beginObject();
+    w.key("name");
+    w.str(u.name);
+    w.key("module");
+    w.null();
+    w.key("library_cell");
+    w.str(u.definitionName);
+    w.key("conn_names");
+    w.beginArray();
+    for (auto n : names) w.str(n);
+    w.endArray();
+    w.key("conns");
+    w.beginArray();
+    for (auto& c : conns) {
+        if (c) w.u64(*c);
+        else w.null();
+    }
+    w.endArray();
+    putSpan(w, sp);
+    w.endObject();
+    m_.insts.push_back(w.take());
+}
+
+void Emitter::emitMember(const Symbol& s, const std::string&) {
+    Sp sp = spanOfSym(s);
+    switch (s.kind) {
+    case SymbolKind::UninstantiatedDef: emitLibraryCell(s.as<UninstantiatedDefSymbol>()); return;
+    case SymbolKind::Variable:
+    case SymbolKind::Net:  // registered before
+    case SymbolKind::MultiPort: return;  // a record of the module, not of the member
+    case SymbolKind::ContinuousAssign: {
+        auto& c = s.as<ContinuousAssignSymbol>();
+        const Expression& a = c.getAssignment();
+        if (c.getDelay()) useAttr("delay:assignment", sp);
+        auto [s0, s1] = c.getDriveStrength();
+        auto strength = [&](const char* side, std::optional<DriveStrength> d) {
+            if (!d) return;
+            const char* name = "strong";
+            switch (*d) {
+            case DriveStrength::Supply: name = "supply"; break;
+            case DriveStrength::Strong: name = "strong"; break;
+            case DriveStrength::Pull: name = "pull"; break;
+            case DriveStrength::Weak: name = "weak"; break;
+            case DriveStrength::HighZ: name = "highz"; break;
+            }
+            useAttr(std::string(side) + ":" + name, sp);
+        };
+        strength("drive0", s0);
+        strength("drive1", s1);
+        if (a.kind != ExpressionKind::Assignment) return;
+        auto& as = a.as<AssignmentExpression>();
+        poison_ = -1;
+        uint32_t lhs = expr(as.left());
+        uint32_t rhs = expr(as.right());
+        poison_ = -1;
+        JsonWriter w;
+        w.beginObject();
+        w.key("lhs");
+        w.u64(lhs);
+        w.key("rhs");
+        w.u64(rhs);
+        putSpan(w, spanOf(a.sourceRange));
+        w.endObject();
+        m_.assigns.push_back(w.take());
+        return;
+    }
+    case SymbolKind::ProceduralBlock: emitProc(s.as<ProceduralBlockSymbol>()); return;
+    case SymbolKind::Instance: {
+        auto& i = s.as<InstanceSymbol>();
+        if (i.isModule()) {
+            emitInstance(i);
+        } else {
+            if (i.isInterface()) addConstruct("interface", "interface instance", sp);
+            else addConstruct("hierarchy", "program", sp);
+        }
+        return;
+    }
+    case SymbolKind::Subroutine: {
+        // A subroutine is sent when a call reaches it, and a declaration that nothing calls is
+        // nothing to lower. A DPI import is foreign code, so it has its record either way.
+        auto& sub = s.as<SubroutineSymbol>();
+        if (sub.flags.has(MethodFlags::DPIImport)) dpiRecord(sub, sp);
+        return;
+    }
+    default: break;
+    }
+    const KindRow* row = findKind("SymbolKind", toString(s.kind));
+    if (!row) missingKind("SymbolKind", toString(s.kind));
+    if (!row->yes) addConstruct(row->context, row->name, sp);
+}
+
+std::string Emitter::emitModule(uint32_t index) {
+    const InstanceBodySymbol& body = *shapes_[index].body;
+    m_ = Mod();
+    ctx_.emplace(body, LookupLocation::max);
+    poison_ = -1;
+    Sp modSpan = body.getDefinition().getSyntax() ? spanOf(body.getDefinition().getSyntax()->sourceRange())
+                                                  : spanOfSym(body.getDefinition());
+
+    // Module-level nets and variables first, so no node is emitted while one is registered.
+    std::vector<std::pair<const Symbol*, std::string>> declared;
+    walkMembers(body, "", [&](const Symbol& s, const std::string& prefix) {
+        if (s.kind == SymbolKind::Variable || s.kind == SymbolKind::Net) {
+            registerVar(s, prefix + escName(s.name), true);
+            declared.emplace_back(&s, prefix);
+        }
+    });
+    for (auto& [s, prefix] : declared) {
+        if (m_.unsupSym.count(s)) continue;
+        // A net declaration assignment is the `init` of the net.
+        const Expression* init = s->kind == SymbolKind::Variable ? s->as<VariableSymbol>().getInitializer()
+                                                                : s->as<NetSymbol>().getInitializer();
+        if (init) m_.vars[m_.varOf.at(s)].init = exprRoot(*init);
+    }
+    drainSubs();
+
+    // Ports.
+    {
+        auto ports = portSymbols(body, modSpan, true);
+        for (auto* p : ports) {
+            Sp ps = spanOfSym(*p);
+            if (p->direction == ArgumentDirection::Ref) addConstruct("hierarchy", "ref port", ps);
+            if (p->direction == ArgumentDirection::InOut) addConstruct("hierarchy", "inout", ps);
+            varFor(*p->internalSymbol);
+            uint32_t v = m_.varOf.at(p->internalSymbol);
+            JsonWriter w;
+            w.beginObject();
+            w.key("name");
+            w.str(p->name);
+            w.key("dir");
+            w.str(dirName(p->direction));
+            w.key("var");
+            w.u64(v);
+            w.endObject();
+            m_.ports.push_back(w.take());
+        }
+    }
+
+    walkMembers(body, "", [&](const Symbol& s, const std::string& prefix) {
+        if (s.kind == SymbolKind::Net) return;
+        emitMember(s, prefix);
+        drainSubs();
+    });
+    drainSubs();
+
+    // Assemble.
+    JsonWriter w;
+    w.beginObject();
+    w.key("def");
+    w.str(body.getDefinition().name);
+    w.key("params");
+    w.beginArray();
+    for (auto* p : body.getParameters()) {
+        if (p->isLocalParam()) continue;
+        std::string value;
+        if (p->symbol.kind == SymbolKind::Parameter)
+            value = p->symbol.as<ParameterSymbol>().getValue().toString();
+        else if (p->symbol.kind == SymbolKind::TypeParameter)
+            value = p->symbol.as<TypeParameterSymbol>().targetType.getType().toString();
+        w.beginObject();
+        w.key("name");
+        w.str(p->symbol.name);
+        w.key("value");
+        w.str(value);
+        w.endObject();
+    }
+    w.endArray();
+    putSpan(w, modSpan);
+    w.key("ports");
+    w.beginArray();
+    for (auto& p : m_.ports) w.raw(p);
+    w.endArray();
+    w.key("vars");
+    w.beginArray();
+    for (auto& v : m_.vars) {
+        w.beginObject();
+        w.key("name");
+        w.str(v.name);
+        w.key("kind");
+        w.str(v.kind);
+        w.key("ty");
+        w.u64(v.ty);
+        putOpt(w, "init", v.init);
+        putSpan(w, v.span);
+        w.endObject();
+    }
+    w.endArray();
+    auto list = [&](const char* key, const std::vector<std::string>& v) {
+        w.key(key);
+        w.beginArray();
+        for (auto& j : v) w.raw(j);
+        w.endArray();
+    };
+    w.key("exprs");
+    w.beginArray();
+    for (auto& e : m_.exprs) w.raw(e.json);
+    w.endArray();
+    list("stmts", m_.stmts);
+    list("assigns", m_.assigns);
+    list("procs", m_.procs);
+    list("insts", m_.insts);
+    list("subs", m_.subs);
+    w.endObject();
+    return w.take();
+}
+
+// ---------------------------------------------------------------------------------------
+// Diagnostics and assembly
+
+void Emitter::collectDiags() {
+    DiagnosticEngine engine(sm_);
+    std::vector<D>& out = diags_;
+    for (auto& d : comp_.getAllDiagnostics()) {
+        DiagnosticSeverity sev = engine.getSeverity(d.code, d.location);
+        if (sev == DiagnosticSeverity::Ignored) continue;
+        if (d.code == diag::CouldNotOpenIncludeFile &&
+            std::find(suppressed_.begin(), suppressed_.end(), d.location) != suppressed_.end())
+            continue;
+        D x;
+        x.sev = sev == DiagnosticSeverity::Note ? "note"
+                : sev == DiagnosticSeverity::Warning ? "warning"
+                                                     : "error";
+        x.name = std::string(toString(d.code));
+        x.msg = engine.formatMessage(d);
+        if (d.location.valid()) {
+            SourceRange r = d.ranges.empty() ? SourceRange(d.location, d.location) : d.ranges[0];
+            Sp sp = spanOf(SourceRange(d.location, r.end().valid() ? r.end() : d.location));
+            SourceLocation o = sm_.getFullyOriginalLoc(d.location);
+            if (files_.byBuffer.count(o.buffer().getId())) {
+                x.hasSpan = true;
+                x.file = sp.file;
+                x.start = sp.start;
+                x.end = sp.end;
+            }
+        }
+        out.push_back(std::move(x));
+    }
+    size_t errors = 0;
+    for (auto& d : out) errors += d.sev == "error";
+    for (auto& w : extra_) {
+        D x;
+        x.sev = "error";
+        x.name = w.name;
+        x.msg = w.msg;
+        x.hasSpan = w.hasSpan;
+        x.file = w.file;
+        x.start = w.start;
+        x.end = w.end;
+        out.push_back(std::move(x));
+    }
+    // slang stops walking the design at its error limit, so later errors are never found.
+    // The list says so as its last entry.
+    if (comp_.hasFatalErrors()) {
+        D x;
+        x.sev = "error";
+        if (errorLimit_ != 0 && errors >= errorLimit_) {
+            x.name = "ErrorLimitReached";
+            x.msg = "slang stopped at the error limit of " + std::to_string(errorLimit_) +
+                    " errors; the list is cut and later errors are not shown";
+        } else {
+            x.name = "ElaborationStopped";
+            x.msg = "slang stopped before it visited the whole design; later errors are not shown";
+        }
+        cut_ = std::move(x);
+    }
+}
+
+void Emitter::addError(const char* name, std::string msg, const Sp& sp) {
+    D x;
+    x.sev = "error";
+    x.name = name;
+    x.msg = std::move(msg);
+    x.hasSpan = true;
+    x.file = sp.file;
+    x.start = sp.start;
+    x.end = sp.end;
+    diags_.push_back(std::move(x));
+}
+
+std::string Emitter::diagsJson() {
+    std::vector<D>& out = diags_;
+    std::sort(out.begin(), out.end(), [](const D& a, const D& b) {
+        return std::tie(a.file, a.start, a.end, a.name, a.msg) <
+               std::tie(b.file, b.start, b.end, b.name, b.msg);
+    });
+    if (cut_) out.push_back(*cut_);
+    JsonWriter w;
+    w.beginArray();
+    for (auto& d : out) {
+        w.beginObject();
+        w.key("severity");
+        w.str(d.sev);
+        w.key("name");
+        w.str(d.name);
+        w.key("msg");
+        w.str(d.msg);
+        w.key("span");
+        if (d.hasSpan) {
+            w.beginObject();
+            w.key("file");
+            w.u64(static_cast<uint64_t>(d.file));
+            w.key("start");
+            w.u64(d.start);
+            w.key("end");
+            w.u64(d.end);
+            w.endObject();
+        } else {
+            w.null();
+        }
+        w.endObject();
+    }
+    w.endArray();
+    return w.take();
+}
+
+std::string Emitter::run() {
+    // Elaborate everything before reading the tree.
+    collectDiags();
+    collectShapes();
+    std::vector<std::string> modules;
+    for (uint32_t i = 0; i < shapes_.size(); i++) modules.push_back(emitModule(i));
+    // An export is foreign code too, whatever calls it.
+    for (auto& x : comp_.getDPIExports())
+        if (x.subroutine) dpiRecord(*x.subroutine, x.syntax ? spanOf(x.syntax->sourceRange()) : Sp{}, true);
+    std::string diags = diagsJson();
+
+    JsonWriter w;
+    w.beginObject();
+    w.key("format");
+    w.str("sc-slang-exchange");
+    w.key("version");
+    w.u64(1);
+    w.key("slang");
+    w.str(version_);
+    w.key("files");
+    w.beginArray();
+    for (auto& p : files_.paths) {
+        w.beginObject();
+        w.key("path");
+        w.str(p);
+        w.endObject();
+    }
+    w.endArray();
+    w.key("diags");
+    w.raw(diags);
+    w.key("constructs");
+    w.beginArray();
+    for (auto& c : constructs_) w.raw(c);
+    w.endArray();
+    w.key("types");
+    w.beginArray();
+    for (auto& t : types_) w.raw(t);
+    w.endArray();
+    w.key("modules");
+    w.beginArray();
+    for (auto& m : modules) w.raw(m);
+    w.endArray();
+    w.key("top");
+    w.beginArray();
+    for (auto t : tops_) w.u64(t);
+    w.endArray();
+    w.endObject();
+    return w.take();
+}
+
+}  // namespace
+
+std::string emitExchange(Compilation& compilation, SourceManager& sm, const FileTable& files,
+                         std::string_view version, uint32_t errorLimit,
+                         const std::vector<WorkerDiag>& extra,
+                         const std::vector<SourceLocation>& suppressed) {
+    Emitter e(compilation, sm, files, version, errorLimit, extra, suppressed);
+    return e.run();
+}
+
+}  // namespace sc
