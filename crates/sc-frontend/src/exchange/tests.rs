@@ -534,14 +534,14 @@ fn every_kind() -> Exchange {
                 name: "a".into(),
                 kind: VarKind::Local,
                 ty: T8,
-                init: Some(var_init),
+                init: None,
                 span: sp,
             },
             Var {
                 name: "s".into(),
                 kind: VarKind::Variable,
                 ty: 3,
-                init: None,
+                init: Some(var_init),
                 span: sp,
             },
             Var {
@@ -1309,6 +1309,31 @@ fn hostile_exchanges() {
     };
     assert!(read(&cast(ConvKind::Resize, I4)).is_ok());
     assert!(read(&cast(ConvKind::Keep, I8)).is_ok());
+    rule(
+        &cast(ConvKind::Resize, I8),
+        &codes::WIDTH_RULE,
+        "a size conversion has operand width 8 and result width 8; it must keep the width",
+    );
+    // A local variable's initialiser is in its `local` statement, not in the variable.
+    let local = |kind: VarKind, init: Option<u32>| {
+        mutated(|e| {
+            let i = rd(e, 0, I8);
+            e.modules[0].vars.push(Var {
+                name: "l".into(),
+                kind,
+                ty: I8,
+                init: init.map(|_| i),
+                span: span(),
+            });
+        })
+    };
+    assert!(read(&local(VarKind::Variable, Some(0))).is_ok());
+    assert!(read(&local(VarKind::Local, None)).is_ok());
+    rule(
+        &local(VarKind::Local, Some(0)),
+        &codes::LOCAL_INIT,
+        "var 3 is a local variable with an initialiser",
+    );
     rule(
         &cast(ConvKind::Keep, I4),
         &codes::WIDTH_RULE,

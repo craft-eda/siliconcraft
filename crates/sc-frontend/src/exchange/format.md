@@ -55,7 +55,7 @@ the size of the exchange and none recurses on depth.
 | 4 | Every expression and statement has at most one parent. | `RTL0111` |
 | 5 | Every span starts at or before its end. | `RTL0119` |
 | 6 | A `bits` type has a width from 1 to 16777216. | `RTL0112` |
-| 7 | Expressions follow the rules below, in table order of the module; then the instances. | `RTL0106`, `RTL0113` to `RTL0118`, `RTL0120` |
+| 7 | Expressions follow the rules below, in table order of the module; then the instances. | `RTL0106`, `RTL0113` to `RTL0118`, `RTL0120`, `RTL0121` |
 | 8 | Every module is a top module or reachable from one. | `RTL0109` |
 
 Rule 4 makes every module body a forest: a parent is any expression, statement, variable
@@ -78,10 +78,11 @@ only when no earlier rule has failed.
 | `range` | The base and result are packed, and `|msb - lsb| + 1` times `elem` is the width of the result. | `RTL0116` |
 | `part` | The base and result are packed, `width` is at least 1, and `width` times `elem` is the width of the result. | `RTL0116` |
 | `member` | The base and result are packed. `width` is at least 1, `lo + width` does not overflow and is at most the width of the base, and `width` is the width of the result. | `RTL0115` |
-| `conv` | The operand and result are packed. `kind` `resize` (size casts, implicit extension and truncation): the result has the width of `ty`, any width. `kind` `keep` (sign casts, changes of signedness or of state): the result has the width of the operand. | `RTL0106` |
+| `conv` | The operand and result are packed. `kind` `resize` (size casts, implicit extension and truncation): the result width differs from the operand width; a conversion that keeps the width is written `keep`. `kind` `keep` (sign casts, changes of signedness or of state): the result has the width of the operand. | `RTL0106` |
 | `index` | A packed base gives a result of width `elem`. An unpacked array base gives a result whose type is the element type of the array. Any other base is an error. | `RTL0120` |
 | `field` | The base has an unpacked struct type, `index` is below its field count, and the result type is the declared type of the field. | `RTL0114` |
 | `call` | The argument count is the subroutine's argument count, and each argument that is packed has the width of its formal. | `RTL0118` |
+| `var` | A variable of kind `local` has `init` null; its initial value is the `init` of its `local` statement. | `RTL0121` |
 | `inst` | The number of connections is the number of ports of the callee. | `RTL0113` |
 
 # Request

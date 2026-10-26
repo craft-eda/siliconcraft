@@ -19,12 +19,12 @@ use sc_word::MAX_WIDTH;
 use serde_json::{Value, json};
 
 use super::model::{
-    BinOp, ConvKind, Exchange, Expr, FORMAT, Module, Span, Stmt, Type, UnaryOp, VERSION,
+    BinOp, ConvKind, Exchange, Expr, FORMAT, Module, Span, Stmt, Type, UnaryOp, VERSION, VarKind,
 };
 use crate::codes::{
     CALL_ARGS, CONCAT_WIDTH, EXCHANGE_VERSION, FIELD_SELECT, INDEX_FORWARD, INDEX_RANGE,
-    INDEX_SELECT, INST_CONNS, MEMBER_SELECT, MODULE_UNREACHABLE, RANGE_SELECT, SHARED_NODE,
-    SPAN_ORDER, TYPE_WIDTH, WIDTH_RULE,
+    INDEX_SELECT, INST_CONNS, LOCAL_INIT, MEMBER_SELECT, MODULE_UNREACHABLE, RANGE_SELECT,
+    SHARED_NODE, SPAN_ORDER, TYPE_WIDTH, WIDTH_RULE,
 };
 
 /// Checks the rules of version 1 on a parsed exchange.
@@ -672,6 +672,22 @@ fn widths(ex: &Exchange) -> Result<(), Diagnostic> {
             };
             expr_rules(ex, module, &site, e)?;
         }
+        for (i, v) in (0u32..).zip(&module.vars) {
+            if v.kind == VarKind::Local && v.init.is_some() {
+                let site = Site {
+                    kind: "var",
+                    module: m,
+                    index: i,
+                };
+                return Err(rule_err(
+                    LOCAL_INIT,
+                    &site,
+                    &format!(
+                        "var {i} is a local variable with an initialiser; it belongs in the `local` statement"
+                    ),
+                ));
+            }
+        }
         for (i, inst) in (0u32..).zip(&module.insts) {
             let site = Site {
                 kind: "inst",
@@ -811,6 +827,14 @@ fn expr_rules(ex: &Exchange, module: &Module, site: &Site, e: &Expr) -> Result<(
         Expr::Conv { kind, a, ty, .. } => {
             let wa = operand_width(ex, module, site, &w, "a", *a)?;
             let wr = result_width(ex, site, &w, *ty)?;
+            if *kind == ConvKind::Resize && wa == wr {
+                return Err(width_err(
+                    site,
+                    &format!(
+                        "a size conversion has operand width {wa} and result width {wr}; it must keep the width"
+                    ),
+                ));
+            }
             if *kind == ConvKind::Keep && wa != wr {
                 return Err(width_err(
                     site,

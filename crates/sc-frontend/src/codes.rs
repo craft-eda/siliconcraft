@@ -41,6 +41,8 @@ pub const CALL_ARGS: Code = Code::new("RTL0118");
 pub const SPAN_ORDER: Code = Code::new("RTL0119");
 /// An element select does not match its base.
 pub const INDEX_SELECT: Code = Code::new("RTL0120");
+/// A local variable has an initialiser in its declaration entry.
+pub const LOCAL_INIT: Code = Code::new("RTL0121");
 /// The slang worker failed.
 pub const SLANG_FAILED: Code = Code::new("RTL0110");
 /// An error reported by slang.
@@ -202,6 +204,14 @@ pub const CODES: &[CodeInfo] = &[
                       types. Severity: error.",
     },
     CodeInfo {
+        code: LOCAL_INIT,
+        summary: "exchange local variable has an initialiser in its entry",
+        explanation: "A variable of kind `local` in the slang exchange has a non-null \
+                      `init`. The initial value of a local variable is written in its \
+                      `local` statement, and `init` stays null, so each initialiser has one \
+                      encoding. The message names the variable. Severity: error.",
+    },
+    CodeInfo {
         code: SLANG_FAILED,
         summary: "slang worker failed",
         explanation: "The slang worker ended with a non-zero exit code, or with exit code 0 \
@@ -275,6 +285,7 @@ mod tests {
             (CALL_ARGS, "error"),
             (SPAN_ORDER, "error"),
             (INDEX_SELECT, "error"),
+            (LOCAL_INIT, "error"),
             (SLANG_FAILED, "error"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
