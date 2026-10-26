@@ -1,5 +1,6 @@
 //! The DEF reader: a construct table and an inventory of the published references.
 
+mod annotate;
 pub mod constructs;
 pub mod load;
 pub mod model;

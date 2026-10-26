@@ -11,7 +11,8 @@ use sc_api::diag::{Code, Diagnostic, Severity};
 use sc_core::geom::{Orient, Point, Rect};
 use sc_core::id::{InstId, LayerId, LibCellId, NetId, PortId, RegionId};
 use sc_db::{
-    BlockageKind, DbError, LibSet, MasterRef, PlaceStatus, PortDir, RegionKind, TrackDir, Txn,
+    BlockageKind, DbError, Design, LibSet, MasterRef, PlaceStatus, PortDir, RegionKind, TrackDir,
+    Txn,
 };
 
 use crate::Span;
@@ -20,6 +21,7 @@ use crate::codes::{
     DEF0110, DEF0111, DEF0112, DEF0113, DEF0114, DEF0119, DEF0120, DEF0121, DEF0124, DEF0125,
     DEF0126, DEF0127,
 };
+use crate::def::annotate::Annotation;
 use crate::def::model::{
     Def, DefBlockageKind, DefDir, DefOrient, DefRegionKind, DefTrackDir, NameBit, NetConn, NetUse,
     Placement, Pt,
@@ -56,11 +58,11 @@ pub struct DefSummary {
 }
 
 /// A failure that is already in the diagnostics.
-struct Bail;
+pub(super) struct Bail;
 
-type Step<T> = Result<T, Bail>;
+pub(super) type Step<T> = Result<T, Bail>;
 
-fn count(n: usize) -> u32 {
+pub(super) fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
@@ -78,10 +80,10 @@ fn orient(o: DefOrient) -> Orient {
 }
 
 /// A location and status in database units.
-struct At {
-    point: Point,
-    orient: Orient,
-    status: PlaceStatus,
+pub(super) struct At {
+    pub(super) point: Point,
+    pub(super) orient: Orient,
+    pub(super) status: PlaceStatus,
 }
 
 /// One element of a compiled group pattern.
@@ -137,56 +139,58 @@ fn glob(pat: &[Pat], s: &[char]) -> bool {
     pat[p..].iter().all(|x| matches!(x, Pat::Any))
 }
 
-type NetKey = (String, Option<i32>);
+pub(super) type NetKey = (String, Option<i32>);
 
-fn key(n: &NameBit) -> NetKey {
+pub(super) fn key(n: &NameBit) -> NetKey {
     (n.name.clone(), n.bit)
 }
 
 /// What the checks found out about the file, for the database calls.
 #[derive(Default)]
-struct Plan {
+pub(super) struct Plan {
     /// Net names in creation order.
-    nets: Vec<NetKey>,
-    net_index: HashMap<NetKey, usize>,
+    pub(super) nets: Vec<NetKey>,
+    pub(super) net_index: HashMap<NetKey, usize>,
     /// Per component, the group it belongs to.
-    group_of: Vec<Option<usize>>,
+    pub(super) group_of: Vec<Option<usize>>,
     /// Per component, the cell and the index of its first pin in `pin_net`.
-    comps: Vec<(LibCellId, usize)>,
+    pub(super) comps: Vec<(LibCellId, usize)>,
     /// Per instance pin, the index of the net it connects to.
-    pin_net: Vec<Option<usize>>,
-    unplaced: Vec<usize>,
+    pub(super) pin_net: Vec<Option<usize>>,
+    pub(super) unplaced: Vec<usize>,
     /// The index in `PINS` of each pin name.
-    pin_ix: HashMap<NetKey, usize>,
+    pub(super) pin_ix: HashMap<NetKey, usize>,
+    /// What annotate mode found out about the netlist; `None` in build mode.
+    pub(super) ann: Option<Annotation>,
 }
 
-struct Loader<'a> {
-    def: &'a Def,
-    libs: Arc<LibSet>,
-    factor: i32,
-    file: &'a str,
-    diags: Vec<Diagnostic>,
-    folds: Folds,
+pub(super) struct Loader<'a> {
+    pub(super) def: &'a Def,
+    pub(super) libs: Arc<LibSet>,
+    pub(super) factor: i32,
+    pub(super) file: &'a str,
+    pub(super) diags: Vec<Diagnostic>,
+    pub(super) folds: Folds,
 }
 
 impl Loader<'_> {
-    fn err(&mut self, code: Code, span: Span, msg: impl Into<String>) {
+    pub(super) fn err(&mut self, code: Code, span: Span, msg: impl Into<String>) {
         self.diags
             .push(Diagnostic::error(code, msg).at(span.loc(self.file)));
     }
 
-    fn fail<T>(&mut self, code: Code, span: Span, msg: impl Into<String>) -> Step<T> {
+    pub(super) fn fail<T>(&mut self, code: Code, span: Span, msg: impl Into<String>) -> Step<T> {
         self.err(code, span, msg);
         Err(Bail)
     }
 
-    fn note(&mut self, code: Code, context: &str, name: &str, span: Span, msg: &str) {
+    pub(super) fn note(&mut self, code: Code, context: &str, name: &str, span: Span, msg: &str) {
         self.folds
             .add(code, Severity::Note, context, name, span, || msg.to_owned());
     }
 
     /// Maps a database error to a diagnostic at `span`.
-    fn db<T>(&mut self, r: Result<T, DbError>, span: Span) -> Step<T> {
+    pub(super) fn db<T>(&mut self, r: Result<T, DbError>, span: Span) -> Step<T> {
         r.map_err(|e| {
             let code = match &e {
                 DbError::UnknownLayer(_) => DEF0109,
@@ -203,7 +207,7 @@ impl Loader<'_> {
         })
     }
 
-    fn scale(&mut self, v: i32, span: Span) -> Step<i32> {
+    pub(super) fn scale(&mut self, v: i32, span: Span) -> Step<i32> {
         match v.checked_mul(self.factor) {
             Some(x) => Ok(x),
             None => self.fail(
@@ -214,7 +218,7 @@ impl Loader<'_> {
         }
     }
 
-    fn pt(&mut self, p: Pt, span: Span) -> Step<Point> {
+    pub(super) fn pt(&mut self, p: Pt, span: Span) -> Step<Point> {
         Ok(Point {
             x: self.scale(p.x, span)?,
             y: self.scale(p.y, span)?,
@@ -222,7 +226,7 @@ impl Loader<'_> {
     }
 
     /// A rectangle from any two opposite corners (LEF/DEF 5.8 p552).
-    fn rect(&mut self, a: Pt, b: Pt, span: Span) -> Step<Rect> {
+    pub(super) fn rect(&mut self, a: Pt, b: Pt, span: Span) -> Step<Rect> {
         let lo = Pt {
             x: a.x.min(b.x),
             y: a.y.min(b.y),
@@ -237,7 +241,7 @@ impl Loader<'_> {
         })
     }
 
-    fn layer(&mut self, name: &str, span: Span) -> Step<LayerId> {
+    pub(super) fn layer(&mut self, name: &str, span: Span) -> Step<LayerId> {
         match self.libs.layer(name) {
             Some(l) => Ok(l),
             None => self.fail(
@@ -249,7 +253,7 @@ impl Loader<'_> {
     }
 
     /// The placement of a component or pin in library units.
-    fn at(&mut self, p: Placement, ctx: &str, span: Span, note: bool) -> Step<At> {
+    pub(super) fn at(&mut self, p: Placement, ctx: &str, span: Span, note: bool) -> Step<At> {
         let (pt, o, status, cover) = match p {
             Placement::Unplaced => (Pt::default(), DefOrient::N, PlaceStatus::Unplaced, false),
             Placement::Placed(pt, o) => (pt, o, PlaceStatus::Placed, false),
@@ -285,7 +289,7 @@ impl Loader<'_> {
         clippy::too_many_lines,
         reason = "one pass over the sections of the file"
     )]
-    fn check(&mut self, opts: &LoadOptions) -> Step<Plan> {
+    fn check(&mut self, opts: &LoadOptions, netlist: Option<&Design>) -> Step<Plan> {
         let def = self.def;
         let mut plan = Plan::default();
         let mut bad = false;
@@ -306,6 +310,15 @@ impl Loader<'_> {
             self.err(DEF0107, def.design.span, "the file has no ROW");
             bad = true;
         }
+        let annotating = netlist.is_some();
+        let mut ann = match netlist.map(|nl| self.annotate_top(nl)) {
+            Some(Ok(a)) => Some(a),
+            Some(Err(Bail)) => {
+                bad = true;
+                None
+            }
+            None => None,
+        };
         let mut names: HashMap<&str, Span> = HashMap::new();
         for r in &def.rows {
             keep!(self.check_dup(&mut names, &r.name.value, r.name.span, "ROW"));
@@ -361,6 +374,9 @@ impl Loader<'_> {
             }
         }
         plan.pin_net = vec![None; npins];
+        if let (Some(nl), Some(a)) = (netlist, ann.as_mut()) {
+            keep!(self.annotate_components(nl, a, &comp_ix));
+        }
         // Pins and nets.
         for (i, p) in def.pins.iter().enumerate() {
             if plan.pin_ix.insert(key(&p.name.value), i).is_some() {
@@ -371,7 +387,7 @@ impl Loader<'_> {
                 );
                 bad = true;
             }
-            if p.dir.is_none() {
+            if p.dir.is_none() && !annotating {
                 self.err(
                     DEF0110,
                     p.name.span,
@@ -385,6 +401,9 @@ impl Loader<'_> {
             }
             keep!(self.at(p.place, "PINS", p.name.span, false));
             plan.touch_net(&p.net.value);
+        }
+        if let Some(a) = ann.as_mut() {
+            keep!(self.annotate_pins(a));
         }
         let mut seen_nets: HashMap<NetKey, Span> = HashMap::new();
         for n in def.nets.iter().flatten() {
@@ -419,19 +438,35 @@ impl Loader<'_> {
             }
         }
         keep!(self.check_groups(&mut plan, &comp_ix, &region_names));
-        if opts.require_placed && !plan.unplaced.is_empty() {
-            let first = &def.components[plan.unplaced[0]];
+        if let (Some(nl), Some(a)) = (netlist, ann.as_ref()) {
+            keep!(self.annotate_nets(nl, a));
+        }
+        let unplaced: Vec<(&str, Span)> = match &ann {
+            Some(a) => a.unplaced.iter().map(|(n, s)| (n.as_str(), *s)).collect(),
+            None => plan
+                .unplaced
+                .iter()
+                .map(|&i| {
+                    (
+                        def.components[i].name.value.as_str(),
+                        def.components[i].name.span,
+                    )
+                })
+                .collect(),
+        };
+        if opts.require_placed && !unplaced.is_empty() {
+            let (name, span) = unplaced[0];
             self.err(
                 DEF0111,
-                first.name.span,
+                span,
                 format!(
-                    "{} instances are not placed, the first is `{}`",
-                    plan.unplaced.len(),
-                    first.name.value
+                    "{} instances are not placed, the first is `{name}`",
+                    unplaced.len()
                 ),
             );
             bad = true;
         }
+        plan.ann = ann;
         if bad { Err(Bail) } else { Ok(plan) }
     }
 
@@ -691,7 +726,7 @@ impl Loader<'_> {
 }
 
 impl Plan {
-    fn touch_net(&mut self, n: &NameBit) -> usize {
+    pub(super) fn touch_net(&mut self, n: &NameBit) -> usize {
         let k = key(n);
         if let Some(&i) = self.net_index.get(&k) {
             return i;
@@ -705,8 +740,9 @@ impl Plan {
 
 /// Loads `def` into the design behind `txn`.
 ///
-/// With no top module the load builds the netlist and the physical data. A design with a
-/// top module is not supported yet.
+/// With no top module the load builds the netlist and the physical data (build mode). With a
+/// flat top module it checks the file against the netlist and adds the placement and the
+/// floorplan (annotate mode); the netlist changes only by the physical-only components.
 ///
 /// # Errors
 ///
@@ -733,12 +769,6 @@ pub fn load(
         return fail(
             DEF0121,
             "the design already has a die area, a row or an I/O pin",
-        );
-    }
-    if txn.design().top.is_some() {
-        return fail(
-            DEF0002,
-            "loading DEF into a design with a netlist is not supported",
         );
     }
     let Some(dbu) = &def.dbu else {
@@ -769,11 +799,17 @@ pub fn load(
         diags: Vec::new(),
         folds: Folds::default(),
     };
-    let plan = match l.check(&opts) {
+    let netlist = txn.design().top.is_some().then(|| txn.design());
+    let plan = match l.check(&opts, netlist) {
         Ok(p) => p,
         Err(Bail) => return Err(l.diags),
     };
-    match l.build(&plan, txn) {
+    let built = if plan.ann.is_some() {
+        l.annotate(&plan, txn)
+    } else {
+        l.build(&plan, txn)
+    };
+    match built {
         Ok(summary) => {
             let mut diags = l.diags;
             diags.extend(l.folds.finish(&def.file));
@@ -871,7 +907,7 @@ impl Loader<'_> {
     }
 
     /// The die area, the rows and the tracks.
-    fn floorplan(&mut self, txn: &mut Txn<'_>) -> Step<()> {
+    pub(super) fn floorplan(&mut self, txn: &mut Txn<'_>) -> Step<()> {
         let def = self.def;
         if let Some(die) = &def.die {
             let rect = self.rect(die.value.0, die.value.1, die.span)?;
@@ -912,7 +948,7 @@ impl Loader<'_> {
 
     /// One I/O pin for every top port, in port order: from `PINS` when the file has the pin,
     /// else unplaced with a note.
-    fn io_pins(
+    pub(super) fn io_pins(
         &mut self,
         txn: &mut Txn<'_>,
         ports: &[(PortId, NetKey)],
@@ -948,7 +984,7 @@ impl Loader<'_> {
         Ok(())
     }
 
-    fn blockages(&mut self, txn: &mut Txn<'_>) -> Step<()> {
+    pub(super) fn blockages(&mut self, txn: &mut Txn<'_>) -> Step<()> {
         let def = self.def;
         for b in &def.blockages {
             let span = b.span;
@@ -982,7 +1018,7 @@ impl Loader<'_> {
         Ok(())
     }
 
-    fn regions(&mut self, txn: &mut Txn<'_>) -> Step<HashMap<String, RegionId>> {
+    pub(super) fn regions(&mut self, txn: &mut Txn<'_>) -> Step<HashMap<String, RegionId>> {
         let def: &Def = self.def;
         let mut ids = HashMap::new();
         for reg in &def.regions {
@@ -1002,7 +1038,7 @@ impl Loader<'_> {
         Ok(ids)
     }
 
-    fn groups(
+    pub(super) fn groups(
         &mut self,
         txn: &mut Txn<'_>,
         plan: &Plan,
@@ -1030,7 +1066,7 @@ impl Loader<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use sc_core::id::{FootprintId, SiteId};
@@ -1043,7 +1079,7 @@ mod tests {
     use super::*;
     use crate::def::read;
 
-    const HEAD: &str = "VERSION 5.8 ;\nDIVIDERCHAR \"/\" ;\nBUSBITCHARS \"[]\" ;\nDESIGN top ;\nUNITS DISTANCE MICRONS 1000 ;\n";
+    pub(crate) const HEAD: &str = "VERSION 5.8 ;\nDIVIDERCHAR \"/\" ;\nBUSBITCHARS \"[]\" ;\nDESIGN top ;\nUNITS DISTANCE MICRONS 1000 ;\n";
 
     fn pin(name: &str, direction: PinDirection) -> MasterPin {
         MasterPin {
@@ -1084,9 +1120,35 @@ mod tests {
         }
     }
 
+    /// A signal cell that also has a supply pin.
+    fn with_supply(mut m: Master, footprint: u32) -> Master {
+        let mut p = pin("VDD", PinDirection::Inout);
+        p.use_ = PinUse::Power;
+        m.pins.push(p);
+        m.pins.sort_by(|a, b| a.name.cmp(&b.name));
+        m.footprint = FootprintId::new(footprint);
+        m
+    }
+
+    /// A cell without signal pins: only a supply pin when `supply` is set.
+    fn physical(name: &str, class: MasterClass, footprint: u32, supply: bool) -> Master {
+        let mut m = master(name);
+        m.class = class;
+        m.footprint = FootprintId::new(footprint);
+        m.pins = if supply {
+            let mut p = pin("VDD", PinDirection::Inout);
+            p.use_ = PinUse::Power;
+            vec![p]
+        } else {
+            vec![]
+        };
+        m
+    }
+
     /// A library set with site `core` (460 by 2720), layers `M1` and `M2`, cells `BUF` and
-    /// `INV`, 2000 database units per micron.
-    fn libs() -> LibSet {
+    /// `INV` `PWRBUF` (a signal cell with a supply pin) and the physical-only cells `TAPCELL` (class `CoreWelltap`, a supply pin), `FILL`
+    /// (class `CoreSpacer`, no pin) and `DECAP` (class `Core`, a supply pin only), 2000 database units per micron.
+    pub(crate) fn libs() -> LibSet {
         let layer = |n: &str| Layer {
             name: n.to_owned(),
             kind: LayerKind::Routing,
@@ -1112,11 +1174,32 @@ mod tests {
                 size: Point { x: 460, y: 2720 },
                 symmetry: Symmetry::default(),
             }],
-            masters: vec![master("BUF"), master("INV")],
+            masters: vec![
+                master("BUF"),
+                physical("DECAP", MasterClass::Core, 1, true),
+                physical("FILL", MasterClass::CoreSpacer, 2, false),
+                master("INV"),
+                with_supply(master("PWRBUF"), 3),
+                physical("TAPCELL", MasterClass::CoreWelltap, 4, true),
+            ],
             families: vec![],
-            footprints: vec![Footprint {
-                members: vec![LibCellId::new(0), LibCellId::new(1)],
-            }],
+            footprints: vec![
+                Footprint {
+                    members: vec![LibCellId::new(0), LibCellId::new(3)],
+                },
+                Footprint {
+                    members: vec![LibCellId::new(1)],
+                },
+                Footprint {
+                    members: vec![LibCellId::new(2)],
+                },
+                Footprint {
+                    members: vec![LibCellId::new(4)],
+                },
+                Footprint {
+                    members: vec![LibCellId::new(5)],
+                },
+            ],
         };
         LibSet::from_libraries(
             "tt",
@@ -1129,7 +1212,7 @@ mod tests {
         .unwrap()
     }
 
-    fn db_with_libs() -> Db {
+    pub(crate) fn db_with_libs() -> Db {
         let mut db = Db::new();
         let mut txn = db.begin();
         txn.set_libs(libs()).unwrap();
@@ -1137,22 +1220,22 @@ mod tests {
         db
     }
 
-    const FLOORPLAN: &str =
+    pub(crate) const FLOORPLAN: &str =
         "DIEAREA ( 0 0 ) ( 20000 10000 ) ;\nROW r0 core 0 0 N DO 10 BY 1 STEP 230 0 ;\n";
 
-    fn parse(src: &str) -> Def {
+    pub(crate) fn parse(src: &str) -> Def {
         read::read(src.as_bytes(), "t.def")
             .unwrap_or_else(|d| panic!("{d:#?}"))
             .0
     }
 
-    fn opts() -> LoadOptions {
+    pub(crate) fn opts() -> LoadOptions {
         LoadOptions {
             require_placed: false,
         }
     }
 
-    fn body(rest: &str) -> String {
+    pub(crate) fn body(rest: &str) -> String {
         format!("{HEAD}{FLOORPLAN}{rest}END DESIGN\n")
     }
 
@@ -1180,15 +1263,15 @@ mod tests {
         e
     }
 
-    fn codes(d: &[Diagnostic]) -> Vec<&str> {
+    pub(crate) fn codes(d: &[Diagnostic]) -> Vec<&str> {
         d.iter().map(|x| x.code.as_str()).collect()
     }
 
-    fn has(d: &[Diagnostic], code: &Code) -> usize {
+    pub(crate) fn has(d: &[Diagnostic], code: &Code) -> usize {
         d.iter().filter(|x| x.code == *code).count()
     }
 
-    const NETLIST: &str = "COMPONENTS 2 ;\n - u1 BUF + PLACED ( 1000 2000 ) FS ;\n - u2 INV + UNPLACED ;\nEND COMPONENTS\nPINS 2 ;\n - a + NET n1 + DIRECTION INPUT + LAYER M2 ( -50 0 ) ( 50 100 ) + PLACED ( 500 0 ) N ;\n - y + NET n2 + DIRECTION OUTPUT ;\nEND PINS\nNETS 3 ;\n - n1 ( PIN a ) ( u1 A ) ;\n - n2 ( u1 Y ) ( u2 A ) ( PIN y ) ;\n - n3 ( u2 Y ) ;\nEND NETS\n";
+    pub(crate) const NETLIST: &str = "COMPONENTS 2 ;\n - u1 BUF + PLACED ( 1000 2000 ) FS ;\n - u2 INV + UNPLACED ;\nEND COMPONENTS\nPINS 2 ;\n - a + NET n1 + DIRECTION INPUT + LAYER M2 ( -50 0 ) ( 50 100 ) + PLACED ( 500 0 ) N ;\n - y + NET n2 + DIRECTION OUTPUT ;\nEND PINS\nNETS 3 ;\n - n1 ( PIN a ) ( u1 A ) ;\n - n2 ( u1 Y ) ( u2 A ) ( PIN y ) ;\n - n3 ( u2 Y ) ;\nEND NETS\n";
 
     #[test]
     fn build_mode_creates_netlist() {
@@ -1714,16 +1797,6 @@ mod tests {
             "{comps}GROUPS 1 ;\n - g nope ;\nEND GROUPS\n"
         )));
         assert_eq!(codes(&e), ["DEF0125"]);
-    }
-
-    #[test]
-    fn annotate_is_not_supported_yet() {
-        let mut db = db_with_libs();
-        let mut txn = db.begin();
-        let top = txn.add_module("top");
-        txn.set_top(Some(top)).unwrap();
-        let e = load(&parse(&body("")), opts(), &mut txn).err().unwrap();
-        assert_eq!(codes(&e), ["DEF0002"]);
     }
 
     #[test]

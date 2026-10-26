@@ -245,6 +245,12 @@ pub const DEF0013: Code = Code::new("DEF0013");
 
 /// A DEF component whose master is not a cell of the library set.
 pub const DEF0101: Code = Code::new("DEF0101");
+/// A DEF component that is not an instance of the netlist.
+pub const DEF0102: Code = Code::new("DEF0102");
+/// A DEF component whose master differs from the netlist instance.
+pub const DEF0103: Code = Code::new("DEF0103");
+/// A DEF net whose connections differ from the netlist.
+pub const DEF0104: Code = Code::new("DEF0104");
 /// A net connection that names a pin the master does not have.
 pub const DEF0105: Code = Code::new("DEF0105");
 /// A DEF file that builds a design but has no `DIEAREA`.
@@ -265,12 +271,24 @@ pub const DEF0112: Code = Code::new("DEF0112");
 pub const DEF0113: Code = Code::new("DEF0113");
 /// A name used twice in one section.
 pub const DEF0114: Code = Code::new("DEF0114");
+/// A `DESIGN` name that differs from the top module.
+pub const DEF0115: Code = Code::new("DEF0115");
+/// A netlist with a module instance in the top module, so it is not flat.
+pub const DEF0116: Code = Code::new("DEF0116");
+/// A netlist instance that `COMPONENTS` does not list (note, folded).
+pub const DEF0117: Code = Code::new("DEF0117");
+/// A `PINS` entry that is not a port of the top module.
+pub const DEF0118: Code = Code::new("DEF0118");
 /// A group pattern that matches no component.
 pub const DEF0119: Code = Code::new("DEF0119");
 /// A `COVER` status read as fixed (note, folded).
 pub const DEF0120: Code = Code::new("DEF0120");
 /// A design that has a floorplan already.
 pub const DEF0121: Code = Code::new("DEF0121");
+/// A physical-only component added to the netlist (note, folded).
+pub const DEF0122: Code = Code::new("DEF0122");
+/// A special item or supply pin skipped (note, folded).
+pub const DEF0123: Code = Code::new("DEF0123");
 /// A `POWER` or `GROUND` net loaded as a plain net (note, folded).
 pub const DEF0124: Code = Code::new("DEF0124");
 /// A net or group that names a component, pin or region the file does not declare.
@@ -1151,6 +1169,21 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A `COMPONENTS` entry names a master that is not a cell of the design's library set, so the instance cannot be made. The message names the component and the master. Severity: error. Load the library that has the cell.",
     },
     CodeInfo {
+        code: DEF0102,
+        summary: "DEF component not in the netlist",
+        explanation: "The DEF file is loaded into a design with a netlist and a `COMPONENTS` entry names no instance of the top module. A component of a physical-only master (a spacer, well tap, antenna or end cap cell, or a master without signal pins) is added instead, see DEF0122. The message names the component. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0103,
+        summary: "DEF component master differs from the netlist",
+        explanation: "A `COMPONENTS` entry names a master other than the master of the netlist instance of the same name. The message names both. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0104,
+        summary: "DEF net differs from the netlist",
+        explanation: "A net of the DEF file has a different set of connections than the net of the same name in the netlist, the netlist has no such net, or the file has `NETS` and lacks a net of the netlist. The payload lists the connections only in the file and only in the netlist. One diagnostic per net. `USE POWER` and `USE GROUND` are not compared with the constants of the netlist. Severity: error.",
+    },
+    CodeInfo {
         code: DEF0105,
         summary: "DEF pin not on the master",
         explanation: "A net connection `( comp pin )` names a pin that the master of the component does not have. The message names the component, the master and the pin. Severity: error.",
@@ -1201,6 +1234,26 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A name appears twice in one section, such as two components, nets, pins, regions, groups or rows of the same name. Severity: error.",
     },
     CodeInfo {
+        code: DEF0115,
+        summary: "DEF design name differs from the top module",
+        explanation: "The `DESIGN` name of the file differs from the name of the top module of the design that the file annotates. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0116,
+        summary: "netlist is not flat",
+        explanation: "The DEF file is loaded into a design with a netlist and the top module has an instance of a module. The loader annotates flat netlists only. The message names the first such instance. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0117,
+        summary: "netlist instance not in DEF",
+        explanation: "An instance of the top module has no entry in `COMPONENTS` and stays unplaced. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0118,
+        summary: "DEF pin is not a top port",
+        explanation: "A `PINS` entry that is not a supply pin names no port of the top module. Severity: error.",
+    },
+    CodeInfo {
         code: DEF0119,
         summary: "DEF group pattern matches nothing",
         explanation: "A group member that is a pattern with `*` or `?` matches no component of the file. The group stays, empty or with its other members (LEF/DEF 5.8 p560). Severity: warning.",
@@ -1214,6 +1267,16 @@ pub const CODES: &[CodeInfo] = &[
         code: DEF0121,
         summary: "design already has a floorplan",
         explanation: "The DEF file would set the die area, rows and I/O pins of a design that has a die area, a live row or a live I/O pin already. Severity: error. Load the DEF into a design without a floorplan.",
+    },
+    CodeInfo {
+        code: DEF0122,
+        summary: "physical-only component added",
+        explanation: "A component that the netlist lacks has a master of class spacer, well tap, antenna or end cap, or a master without signal pins. It is added as an instance with unconnected pins, so that its placement is kept. One note per kind, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0123,
+        summary: "DEF special item or supply pin skipped",
+        explanation: "A `PINS` entry with `+ SPECIAL`, `USE POWER` or `USE GROUND`, or a net that `SPECIALNETS` also declares, is skipped, because the netlist has no such port or net. One note per section and reason, with a count. Severity: note.",
     },
     CodeInfo {
         code: DEF0124,
@@ -1260,6 +1323,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 48);
+        assert_eq!(CODES.len(), 57);
     }
 }
