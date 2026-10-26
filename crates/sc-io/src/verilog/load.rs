@@ -29,12 +29,14 @@ use sc_db::{BusKind, LibSet, MasterRef, PortDir, Txn};
 
 use super::model::{Assign, Bit, Conns, DeclKind, Expr, Instance, Module, Netlist, Sel};
 use crate::codes::{
-    VLG0006, VLG0101, VLG0102, VLG0103, VLG0104, VLG0105, VLG0106, VLG0107, VLG0108, VLG0109,
-    VLG0110, VLG0111, VLG0112, VLG0113, VLG0114, VLG0116, VLG0117,
+    VLG0005, VLG0006, VLG0101, VLG0102, VLG0103, VLG0104, VLG0105, VLG0106, VLG0107, VLG0108,
+    VLG0109, VLG0110, VLG0111, VLG0112, VLG0113, VLG0114, VLG0115, VLG0116, VLG0117, VLG0118,
+    VLG0119, VLG0120, VLG0121,
 };
 use crate::{Span, Spanned};
 
-/// The most net bits and pin rows one load accepts. A larger design is `VLG0006`.
+/// The most net bits, port rows, pin rows and assign bits one load accepts. A larger design is
+/// `VLG0006`.
 pub const MAX_NET_BITS: u64 = 1 << 26;
 
 /// What a load made.
@@ -65,7 +67,7 @@ impl Budget {
             return Err(Diagnostic::error(
                 VLG0006,
                 format!(
-                    "the design has more than {} net bits and pins, the most a load accepts",
+                    "the design has more than {} net bits, port rows, pin rows and assign bits, the most a load accepts",
                     self.max
                 ),
             )
@@ -77,6 +79,24 @@ impl Budget {
 
 fn error(code: sc_api::diag::Code, m: &Module, span: Span, msg: impl Into<String>) -> Diagnostic {
     Diagnostic::error(code, msg).at(span.loc(&m.file))
+}
+
+fn reserved_range_error(m: &Module, span: Span) -> Diagnostic {
+    error(
+        VLG0005,
+        m,
+        span,
+        "-2147483648 is reserved by the database for \"no bit\" and cannot be a bound",
+    )
+}
+
+fn reserved_name_error(m: &Module, name: &Spanned<String>) -> Diagnostic {
+    error(
+        VLG0118,
+        m,
+        name.span,
+        format!("`{}` is a reserved net name", name.value),
+    )
 }
 
 /// A note folded per module: a count and the first place.
@@ -161,8 +181,8 @@ struct ModPlan<'a> {
     bit_name: Vec<&'a str>,
     bit_idx: Vec<Option<i32>>,
     /// The vector wires that get a bus row, in declaration order.
-    wire_buses: Vec<(&'a str, i32, i32)>,
-    supply: Vec<(u32, u32, bool)>,
+    wire_buses: Vec<(&'a str, i32, i32, u32)>,
+    supply: Vec<(u32, u32, bool, Span)>,
     parent: Vec<u32>,
     lead: Vec<u32>,
     constant: Vec<Option<bool>>,
@@ -171,6 +191,46 @@ struct ModPlan<'a> {
     implicit: Fold,
     joined: Fold,
     xz: Fold,
+}
+
+/// The names the database uses for its constant nets.
+fn is_reserved(name: &str) -> bool {
+    name == "<const0>" || name == "<const1>"
+}
+
+/// True when a bound of `range` is the value the database keeps for "no bit".
+fn reserved_range(range: Option<(i32, i32)>) -> bool {
+    range.is_some_and(|(a, b)| a == i32::MIN || b == i32::MIN)
+}
+
+/// The span of the first name or constant in an expression.
+fn expr_span(e: &Expr) -> Option<Span> {
+    match e {
+        Expr::Ref { name, .. } => Some(name.span),
+        Expr::Const(c) => Some(c.span),
+        Expr::Concat(v) | Expr::Repl(_, v) => v.iter().find_map(expr_span),
+    }
+}
+
+/// A failure that the checks should have prevented.
+struct Internal(String);
+
+impl From<sc_db::DbError> for Internal {
+    fn from(e: sc_db::DbError) -> Self {
+        Self(e.to_string())
+    }
+}
+
+impl From<Diagnostic> for Internal {
+    fn from(d: Diagnostic) -> Self {
+        Self(d.message)
+    }
+}
+
+impl From<Internal> for Diagnostic {
+    fn from(e: Internal) -> Self {
+        Diagnostic::error(VLG0121, format!("internal error of the loader: {}", e.0))
+    }
 }
 
 /// The bit `k` of a range, counted from the msb.
@@ -359,6 +419,13 @@ impl<'a> ModPlan<'a> {
                 DeclKind::Output => PortDir::Output,
                 _ => PortDir::Inout,
             };
+            if reserved_range(range) {
+                errs.push(reserved_range_error(m, port.span));
+                continue;
+            }
+            if is_reserved(&port.value) {
+                errs.push(reserved_name_error(m, port));
+            }
             let width = range_width(range);
             bud.charge(2 * u64::from(width), &m.file, port.span)?;
             let d = p.alloc(&port.value, range, true);
@@ -385,6 +452,7 @@ impl ModPlan<'_> {
     /// The wires and supply nets of a module.
     fn declare_nets(&mut self, bud: &mut Budget, errs: &mut Diags) -> Result<(), Diagnostic> {
         let m = self.m;
+        let mut redeclared: HashSet<&str> = HashSet::new();
         for d in &m.decls {
             let value = match d.kind {
                 DeclKind::Wire => None,
@@ -392,9 +460,19 @@ impl ModPlan<'_> {
                 DeclKind::Supply1 => Some(true),
                 _ => continue,
             };
+            if reserved_range(d.range) {
+                errs.push(reserved_range_error(
+                    m,
+                    d.names.first().map_or(m.name.span, |n| n.span),
+                ));
+                continue;
+            }
             for n in &d.names {
+                if is_reserved(&n.value) {
+                    errs.push(reserved_name_error(m, n));
+                }
                 let first = if let Some(old) = self.names.get(n.value.as_str()).copied() {
-                    if old.is_port && old.range == d.range {
+                    if old.is_port && old.range == d.range && redeclared.insert(n.value.as_str()) {
                         old.first
                     } else {
                         errs.push(error(
@@ -407,13 +485,14 @@ impl ModPlan<'_> {
                     }
                 } else {
                     bud.charge(u64::from(range_width(d.range)), &m.file, n.span)?;
+                    let first = self.alloc(&n.value, d.range, false).first;
                     if let Some((msb, lsb)) = d.range {
-                        self.wire_buses.push((&n.value, msb, lsb));
+                        self.wire_buses.push((&n.value, msb, lsb, first));
                     }
-                    self.alloc(&n.value, d.range, false).first
+                    first
                 };
                 if let Some(v) = value {
-                    self.supply.push((first, range_width(d.range), v));
+                    self.supply.push((first, range_width(d.range), v, n.span));
                 }
             }
         }
@@ -424,14 +503,19 @@ impl ModPlan<'_> {
 impl<'a> ModPlan<'a> {
     /// The bits a reference names: the ID of the first and the count.
     fn resolve(&self, name: &Spanned<String>, sel: Option<Sel>) -> Result<(u32, u32), Diagnostic> {
-        let bad = |msg: String| error(VLG0103, self.m, name.span, msg);
+        let bad = |msg: String| error(VLG0115, self.m, name.span, msg);
         let Some(d) = self.names.get(name.value.as_str()) else {
             let why = if self.m.nettype_none {
                 " and `default_nettype none` is in effect"
             } else {
                 ""
             };
-            return Err(bad(format!("`{}` is not declared{why}", name.value)));
+            return Err(error(
+                VLG0103,
+                self.m,
+                name.span,
+                format!("`{}` is not declared{why}", name.value),
+            ));
         };
         let Some((msb, _)) = d.range else {
             return match sel {
@@ -538,7 +622,7 @@ impl<'a> ModPlan<'a> {
             Expr::Repl(..) => Err(error(
                 VLG0110,
                 self.m,
-                self.m.name.span,
+                expr_span(e).unwrap_or(self.m.name.span),
                 "the left side of an `assign` must be nets, not a replication",
             )),
         }
@@ -555,7 +639,7 @@ impl<'a> ModPlan<'a> {
 
     fn conflict(&self, bit: u32, span: Span) -> Diagnostic {
         error(
-            VLG0110,
+            VLG0119,
             self.m,
             span,
             format!(
@@ -602,7 +686,7 @@ impl<'a> ModPlan<'a> {
 
     /// Makes one-bit nets for the undeclared names of connections and of the left sides of
     /// `assign`, in order of first use.
-    fn implicit_nets(&mut self, bud: &mut Budget) -> Result<(), Diagnostic> {
+    fn implicit_nets(&mut self, bud: &mut Budget, errs: &mut Diags) -> Result<(), Diagnostic> {
         let m = self.m;
         let mut refs = Vec::new();
         for i in &m.insts {
@@ -636,6 +720,14 @@ impl<'a> ModPlan<'a> {
             if m.nettype_none {
                 continue;
             }
+            if is_reserved(name) {
+                errs.push(error(
+                    VLG0118,
+                    m,
+                    span,
+                    format!("`{name}` is a reserved net name"),
+                ));
+            }
             bud.charge(1, &m.file, span)?;
             self.alloc(name, None, false);
             self.implicit.add(1, span);
@@ -650,21 +742,29 @@ impl<'a> ModPlan<'a> {
         errs: &mut Diags,
     ) -> Result<(), Diagnostic> {
         let m = self.m;
-        self.implicit_nets(bud)?;
+        self.implicit_nets(bud, errs)?;
         let n = self.bit_name.len();
         let count = u32::try_from(n).unwrap_or(u32::MAX);
         self.parent = (0..count).collect();
         self.lead = (0..count).collect();
         self.constant = vec![None; n];
-        for (first, width, v) in std::mem::take(&mut self.supply) {
+        for (first, width, v, span) in std::mem::take(&mut self.supply) {
             for b in first..first + width {
-                if let Err(e) = self.tie(b, v, m.name.span) {
+                if let Err(e) = self.tie(b, v, span) {
                     errs.push(e);
                 }
             }
         }
         let mut names: HashSet<&str> = HashSet::new();
         for inst in &m.insts {
+            if self.names.contains_key(inst.name.value.as_str()) {
+                errs.push(error(
+                    VLG0107,
+                    m,
+                    inst.name.span,
+                    format!("instance `{}` has the name of a net", inst.name.value),
+                ));
+            }
             if !names.insert(&inst.name.value) {
                 errs.push(error(
                     VLG0107,
@@ -690,11 +790,7 @@ impl<'a> ModPlan<'a> {
 
     fn plan_assign(&mut self, a: &Assign, bud: &mut Budget) -> Result<(), Diagnostic> {
         let m = self.m;
-        let span = match &a.lhs {
-            Expr::Ref { name, .. } => name.span,
-            Expr::Const(c) => c.span,
-            _ => m.name.span,
-        };
+        let span = expr_span(&a.lhs).unwrap_or(m.name.span);
         let (wl, wr) = (self.width(&a.lhs)?, self.width(&a.rhs)?);
         if wl != wr {
             return Err(error(
@@ -835,7 +931,7 @@ impl<'a> ModPlan<'a> {
         for (ix, e, span) in pairs {
             if last == Some(ix) {
                 errs.push(error(
-                    VLG0102,
+                    VLG0120,
                     m,
                     span,
                     format!("a pin of instance `{}` is connected twice", inst.name.value),
@@ -878,9 +974,11 @@ impl<'a> ModPlan<'a> {
 ///
 /// # Errors
 ///
-/// The diagnostics of every error found: `VLG0101` to `VLG0111` and `VLG0117`, and `VLG0006`
-/// when the design has more than [`MAX_NET_BITS`] net bits and pins. A failed `Txn` call, which
-/// the checks should prevent, is returned as its own diagnostic.
+/// The diagnostics of every error found: `VLG0005`, `VLG0101` to `VLG0111`, `VLG0115`,
+/// `VLG0117` to `VLG0120`, and `VLG0006` when the design has more than [`MAX_NET_BITS`] net
+/// bits, port rows, pin rows and assign bits. The cycle check (`VLG0108`) and the choice of
+/// the top module (`VLG0106`) run only when no other error exists. A failed `Txn` call, which
+/// the checks should prevent, is `VLG0121`.
 pub fn load(
     netlists: &[Netlist],
     top: Option<&str>,
@@ -936,7 +1034,7 @@ impl<'a> Plan<'a> {
             max: max_bits,
         };
         match Self::check(&mods, libs, &mut bud, &mut errs) {
-            Ok(Some((plans, ctx))) => {
+            Ok((plans, ctx)) => {
                 let mut p = Plan {
                     plans,
                     order: vec![],
@@ -951,7 +1049,6 @@ impl<'a> Plan<'a> {
                     }
                 }
             }
-            Ok(None) => {}
             Err(d) => errs.push(d),
         }
         Err(errs)
@@ -963,7 +1060,7 @@ impl<'a> Plan<'a> {
         libs: &'a LibSet,
         bud: &mut Budget,
         errs: &mut Diags,
-    ) -> Result<Option<(Vec<ModPlan<'a>>, Ctx<'a>)>, Diagnostic> {
+    ) -> Result<(Vec<ModPlan<'a>>, Ctx<'a>), Diagnostic> {
         let mut plans = Vec::new();
         for m in mods {
             plans.push(ModPlan::declare(m, bud, errs)?);
@@ -981,7 +1078,7 @@ impl<'a> Plan<'a> {
         for p in &mut plans {
             p.plan_body(&mut ctx, bud, errs)?;
         }
-        Ok(Some((plans, ctx)))
+        Ok((plans, ctx))
     }
 
     /// Finds cycles, the top module and the creation order.
@@ -1106,7 +1203,7 @@ impl<'a> Plan<'a> {
         for &i in &self.order {
             let id = self.plans[i]
                 .create(txn, &ids, &self.ctx, &mut sum)
-                .map_err(|e| vec![e])?;
+                .map_err(|e| vec![Diagnostic::from(e)])?;
             ids[i] = Some(id);
         }
         for p in &self.plans {
@@ -1114,16 +1211,19 @@ impl<'a> Plan<'a> {
             self.notes.extend(
                 [
                     p.implicit.note(VLG0112, m, "implicit nets made"),
-                    p.joined.note(VLG0113, m, "net names dropped by `assign`"),
+                    p.joined
+                        .note(VLG0113, m, "net bits lost their name to an `assign`"),
                     p.xz.note(VLG0114, m, "`x` or `z` bits left unconnected"),
                 ]
                 .into_iter()
                 .flatten(),
             );
         }
-        let top = ids[self.top].ok_or_else(Vec::new)?;
-        txn.set_top(Some(top))
+        let top = ids[self.top]
+            .ok_or_else(|| Internal("the top module was not made".to_owned()))
             .map_err(|e| vec![Diagnostic::from(e)])?;
+        txn.set_top(Some(top))
+            .map_err(|e| vec![Diagnostic::from(Internal::from(e))])?;
         sum.top = top;
         Ok((sum, self.notes))
     }
@@ -1194,7 +1294,7 @@ impl ModPlan<'_> {
         sum: &mut LoadSummary,
         pin: sc_core::id::PinId,
         atom: Atom,
-    ) -> Result<(), Diagnostic> {
+    ) -> Result<(), Internal> {
         let net = match atom {
             Atom::Const(None) => return Ok(()),
             Atom::Bit(b) => {
@@ -1225,7 +1325,7 @@ impl ModPlan<'_> {
         ids: &[Option<ModuleId>],
         ctx: &Ctx<'_>,
         sum: &mut LoadSummary,
-    ) -> Result<ModuleId, Diagnostic> {
+    ) -> Result<ModuleId, Internal> {
         let m = self.m;
         let mid = txn.add_module(&m.name.value);
         sum.modules += 1;
@@ -1261,8 +1361,16 @@ impl ModPlan<'_> {
                 txn.set_net_constant(id, Some(v))?;
             }
         }
-        for &(name, msb, lsb) in &self.wire_buses {
-            txn.add_bus(mid, name, msb, lsb, BusKind::Net)?;
+        // A bus row only when every bit of the wire is still a net of its own.
+        for (name, msb, lsb, first) in std::mem::take(&mut self.wire_buses) {
+            let width = range_width(Some((msb, lsb)));
+            let whole = (first..first + width).all(|b| {
+                let r = self.find(b) as usize;
+                self.lead[r] == b
+            });
+            if whole {
+                txn.add_bus(mid, name, msb, lsb, BusKind::Net)?;
+            }
         }
         for (port, bit) in port_rows {
             let r = self.find(bit) as usize;
@@ -1271,12 +1379,13 @@ impl ModPlan<'_> {
         let mut atoms = Vec::new();
         let insts = std::mem::take(&mut self.insts);
         for ip in &insts {
-            let master = match ip.master {
-                Master::Module(j) => MasterRef::Module(ids[j].ok_or_else(|| {
-                    Diagnostic::error(VLG0108, "a module was made before its children")
-                })?),
-                Master::Lib(c) => MasterRef::LibCell(c),
-            };
+            let master =
+                match ip.master {
+                    Master::Module(j) => MasterRef::Module(ids[j].ok_or_else(|| {
+                        Internal("a module was made before its children".to_owned())
+                    })?),
+                    Master::Lib(c) => MasterRef::LibCell(c),
+                };
             let inst = txn.add_inst(&ip.inst.name.value, mid, master)?;
             sum.insts += 1;
             let mut conns = ip.conns.iter().peekable();

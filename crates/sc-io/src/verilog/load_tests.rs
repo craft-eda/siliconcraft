@@ -11,6 +11,7 @@ use sc_db::library::{
 use sc_db::{BusKind, Db, Design, LibSet, LoadedLib, MasterRef, PortDir};
 
 use super::{LoadSummary, load, load_with};
+use crate::verilog::Netlist;
 use crate::verilog::read;
 
 type Loaded = Result<(LoadSummary, Vec<Diagnostic>), Vec<Diagnostic>>;
@@ -284,11 +285,39 @@ module sub2 (input [1:0] p, output [0:1] q); endmodule";
     let (d, _, notes) = ok(&[src]);
     assert_eq!(count(&notes, "VLG0113"), 1);
     // sub2 first (p, q), then m: a, y, then r; w folds into a.
-    let names = net_names(&d);
-    assert_eq!(names.len(), 4 + 4 + 2 + 2);
-    assert_eq!(d.buses.len(), 6);
+    let want: Vec<(String, Option<i32>)> = [
+        ("p", Some(1)),
+        ("p", Some(0)),
+        ("q", Some(0)),
+        ("q", Some(1)),
+        ("a", Some(3)),
+        ("a", Some(2)),
+        ("a", Some(1)),
+        ("a", Some(0)),
+        ("y", Some(1)),
+        ("y", Some(0)),
+        ("r", Some(0)),
+        ("r", Some(1)),
+    ]
+    .iter()
+    .map(|(n, b)| ((*n).to_owned(), *b))
+    .collect();
+    assert_eq!(net_names(&d), want);
+    // `w` folds into `a`, so only `r` keeps a net bus row.
+    assert_eq!(d.buses.len(), 5);
     assert_eq!(*d.buses.kind.get(3), BusKind::Port);
     assert_eq!(*d.buses.kind.get(4), BusKind::Net);
+    assert_eq!(d.name(*d.buses.name.get(4)), "r");
+}
+
+#[test]
+fn a_wire_bus_is_kept_only_when_every_bit_is_a_net() {
+    let (d, _, _) = ok(&["module m; wire x; wire [1:0] w; assign x = w[0]; endmodule"]);
+    assert_eq!(
+        net_names(&d),
+        [("x".to_owned(), None), ("w".to_owned(), Some(1))]
+    );
+    assert_eq!(d.buses.len(), 0);
 }
 
 #[test]
@@ -378,9 +407,9 @@ fn x_in_an_assign_is_a_note() {
 #[test]
 fn constant_conflicts_and_bad_assign_sides() {
     let d = fail(&["module m (output z); assign z = 1'b0; assign z = 1'b1; endmodule"], None);
-    assert_eq!(codes(&d), ["VLG0110"]);
+    assert_eq!(codes(&d), ["VLG0119"]);
     let d = fail(&["module m; supply0 g; assign g = 1'b1; endmodule"], None);
-    assert_eq!(codes(&d), ["VLG0110"]);
+    assert_eq!(codes(&d), ["VLG0119"]);
     let d = fail(&["module m; wire a; assign 1'b0 = a; endmodule"], None);
     assert_eq!(codes(&d), ["VLG0110"]);
     let d = fail(&["module m; wire a; assign 1'b0 = 1'b1; endmodule"], None);
@@ -416,7 +445,11 @@ fn nettype_none_rejects() {
     let src = "`default_nettype none\nmodule m (input a, output y); INV u (.A(a), .Y(w)); endmodule";
     assert_eq!(codes(&fail(&[src], None)), ["VLG0103"]);
     let src = "module m (input a, output y); wire [1:0] v; INV u (.A(v[2]), .Y(y)); endmodule";
-    assert_eq!(codes(&fail(&[src], None)), ["VLG0103"]);
+    assert_eq!(codes(&fail(&[src], None)), ["VLG0115"]);
+    let src = "module m (input a, output y); wire [1:0] v; INV u (.A(v[0:1]), .Y(y)); endmodule";
+    assert_eq!(codes(&fail(&[src], None)), ["VLG0115"]);
+    let src = "module m (input a, output y); INV u (.A(a[0]), .Y(y)); endmodule";
+    assert_eq!(codes(&fail(&[src], None)), ["VLG0115"]);
     let src = "module m (input a, output y); assign y = nope; endmodule";
     assert_eq!(codes(&fail(&[src], None)), ["VLG0103"]);
     let src = "module m (a); endmodule";
@@ -464,7 +497,7 @@ fn duplicate_names() {
 fn top_is_ambiguous() {
     let d = fail(&["module a; endmodule module b; endmodule"], None);
     assert_eq!(codes(&d), ["VLG0106"]);
-    assert!(d[0].message.contains('a') && d[0].message.contains('b'));
+    assert!(d[0].message.contains("`a`") && d[0].message.contains("`b`"), "{}", d[0].message);
     let d = fail(&["module a; endmodule"], Some("nope"));
     assert_eq!(codes(&d), ["VLG0106"]);
     let (db, res) = run(&["module a; endmodule module b; endmodule"], Some("b"));
@@ -489,7 +522,7 @@ fn unknown_master_and_pin() {
     let src = "module s (input p); endmodule module m; s u (.q(1'b0)); endmodule";
     assert_eq!(codes(&fail(&[src], None)), ["VLG0102"]);
     let src = "module m (input a); INV u (.A(a), .A(a)); endmodule";
-    assert_eq!(codes(&fail(&[src], None)), ["VLG0102"]);
+    assert_eq!(codes(&fail(&[src], None)), ["VLG0120"]);
 }
 
 #[test]
@@ -549,4 +582,78 @@ fn many_assign_bits_count_against_the_bound() {
     let mut t = db.begin();
     let e = load_with(&nl, None, &mut t, 300).unwrap_err();
     assert_eq!(codes(&e), ["VLG0006"]);
+}
+
+fn hand_module(src: &str, range: Option<(i32, i32)>) -> Netlist {
+    let mut nl = netlists(&[src]);
+    nl[0].modules[0].decls[0].range = range;
+    nl.remove(0)
+}
+
+#[test]
+fn reserved_bit_value_leaves_the_transaction_untouched() {
+    let nl = [hand_module(
+        "module m; wire w; endmodule",
+        Some((i32::MIN, i32::MIN)),
+    )];
+    let mut db = db_with_libs();
+    let mut t = db.begin();
+    let e = load(&nl, None, &mut t).unwrap_err();
+    assert_eq!(codes(&e), ["VLG0005"]);
+    let _ = t.commit("x");
+    assert_eq!(db.snapshot().design.modules.len(), 0);
+    let nl = [hand_module(
+        "module m (input a); endmodule",
+        Some((i32::MIN, 0)),
+    )];
+    let mut t = db.begin();
+    assert_eq!(codes(&load(&nl, None, &mut t).unwrap_err()), ["VLG0005"]);
+}
+
+#[test]
+fn reserved_net_names() {
+    for src in [
+        "module m; wire \\<const0> ; endmodule",
+        "module m (input \\<const1> ); endmodule",
+        "module m; supply1 \\<const1> ; endmodule",
+        "module m (output y); INV u (.A(\\<const0> ), .Y(y)); endmodule",
+    ] {
+        assert_eq!(codes(&fail(&[src], None)), ["VLG0118"], "{src}");
+    }
+}
+
+#[test]
+fn escaped_names_load_verbatim() {
+    let (d, _, _) = ok(&["module m (input \\a[0] , output y); INV u (.A(\\a[0] ), .Y(y)); endmodule"]);
+    assert_eq!(net_names(&d)[0], ("a[0]".to_owned(), None));
+}
+
+#[test]
+fn one_net_declaration_per_port_and_one_namespace_for_nets_and_instances() {
+    let src = "module m (input a); wire a; wire a; endmodule";
+    assert_eq!(codes(&fail(&[src], None)), ["VLG0107"]);
+    let src = "module m (input a); INV u (.A(a), .Y(u)); endmodule";
+    assert_eq!(codes(&fail(&[src], None)), ["VLG0107"]);
+    let src = "module m (input a); wire u; INV u (.A(a), .Y()); endmodule";
+    assert_eq!(codes(&fail(&[src], None)), ["VLG0107"]);
+}
+
+#[test]
+fn diagnostics_point_at_the_expression() {
+    let src = "module m (input a); wire [1:0] w; assign {2{a}} = w; endmodule";
+    let d = fail(&[src], None);
+    assert_eq!(codes(&d), ["VLG0110"]);
+    let at = u32::try_from(src.find("{2{a}}").unwrap() + 3).unwrap();
+    let sc_api::diag::Location::Span { start, .. } = &d[0].locations[0] else {
+        panic!()
+    };
+    assert_eq!(*start, at);
+}
+
+#[test]
+fn joined_note_counts_net_bits() {
+    let src = "module m (input a); wire x, y; assign x = a; assign y = a; endmodule";
+    let (_, _, notes) = ok(&[src]);
+    assert_eq!(count(&notes, "VLG0113"), 1);
+    assert!(notes[0].message.starts_with("2 net bits"), "{}", notes[0].message);
 }

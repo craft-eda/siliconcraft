@@ -49,14 +49,14 @@ pub const VLG0003: Code = Code::new("VLG0003");
 pub const VLG0004: Code = Code::new("VLG0004");
 /// A Verilog number or range value that is not valid or out of range.
 pub const VLG0005: Code = Code::new("VLG0005");
-/// A Verilog limit exceeded (nesting depth or bit count, or too many net bits in the design).
+/// A Verilog limit exceeded (nesting depth, bit count, or rows and assign bits of the design).
 pub const VLG0006: Code = Code::new("VLG0006");
 
 /// A Verilog instance whose master is neither a module nor a library cell.
 pub const VLG0101: Code = Code::new("VLG0101");
-/// A Verilog connection to a pin the master does not have, or to one pin twice.
+/// A Verilog connection to a pin the master does not have, or too many ordered connections.
 pub const VLG0102: Code = Code::new("VLG0102");
-/// A Verilog identifier, select or port that is not declared.
+/// A Verilog identifier or port that is not declared.
 pub const VLG0103: Code = Code::new("VLG0103");
 /// A Verilog connection or `assign` whose width differs from its other side.
 pub const VLG0104: Code = Code::new("VLG0104");
@@ -70,7 +70,7 @@ pub const VLG0107: Code = Code::new("VLG0107");
 pub const VLG0108: Code = Code::new("VLG0108");
 /// The design already has a netlist.
 pub const VLG0109: Code = Code::new("VLG0109");
-/// An `assign` whose left side is not a net, or that ties a net to both 0 and 1.
+/// An `assign` whose left side is not a net.
 pub const VLG0110: Code = Code::new("VLG0110");
 /// The design has no library set.
 pub const VLG0111: Code = Code::new("VLG0111");
@@ -84,6 +84,17 @@ pub const VLG0114: Code = Code::new("VLG0114");
 pub const VLG0116: Code = Code::new("VLG0116");
 /// A module with the name of a library cell.
 pub const VLG0117: Code = Code::new("VLG0117");
+
+/// A Verilog select that is out of range, against the declared direction, or on a scalar.
+pub const VLG0115: Code = Code::new("VLG0115");
+/// A net, port or instance connection that uses a reserved net name.
+pub const VLG0118: Code = Code::new("VLG0118");
+/// A net tied to both 0 and 1.
+pub const VLG0119: Code = Code::new("VLG0119");
+/// A pin connected twice in one instance.
+pub const VLG0120: Code = Code::new("VLG0120");
+/// An internal error of the Verilog loader (a bug).
+pub const VLG0121: Code = Code::new("VLG0121");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -243,10 +254,11 @@ pub const CODES: &[CodeInfo] = &[
         code: VLG0005,
         summary: "Verilog number or range not valid",
         explanation: "A number in the Verilog file has a digit that its base does not allow, \
-                      a size of zero, a value that does not fit its size (a 0 or 1 digit \
-                      that differs from the extension digit would be cut off), an operation \
-                      that overflows or divides by zero, or a range bound or select outside \
-                      the 32-bit integers. Severity: error.",
+                      a size of zero, a value that does not fit its size (a digit that \
+                      differs from the extension digit would be cut off), an operation that \
+                      overflows or divides by zero, or a range bound or select outside the \
+                      32-bit integers or equal to -2147483648, which the database reserves. \
+                      Severity: error.",
     },
     CodeInfo {
         code: VLG0006,
@@ -254,8 +266,9 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The Verilog file nests concatenations or parentheses deeper than \
                       `MAX_DEPTH`, builds more than `MAX_BITS` bits in one declaration, one \
                       expression or one replication, has constants that add up to more \
-                      bits than the file can describe, or declares and connects more net \
-                      bits than the loader accepts. Severity: error.",
+                      bits than the file can describe, or the design has more net bits, \
+                      port rows, pin rows and assign bits than the loader accepts \
+                      (`MAX_NET_BITS`). Severity: error.",
     },
     CodeInfo {
         code: VLG0101,
@@ -267,15 +280,15 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: VLG0102,
-        summary: "pin not on the master",
+        summary: "pin or position not on the master",
         explanation: "A named connection uses a pin or port name that the master does not \
-                      have, connects one pin twice, or an ordered connection has more \
-                      positions than the module has ports. Severity: error. Check the pin \
-                      names against the module or the library cell.",
+                      have, or an ordered connection has more positions than the module \
+                      has ports. Severity: error. Check the pin names against the module \
+                      or the library cell.",
     },
     CodeInfo {
         code: VLG0103,
-        summary: "identifier, select or port not declared",
+        summary: "identifier or port not declared",
         explanation: "An identifier is not declared in the module: under `default_nettype \
                       none` a connection uses an undeclared name; elsewhere an undeclared \
                       name is used where only a declared net is allowed, such as a select or \
@@ -313,9 +326,9 @@ pub const CODES: &[CodeInfo] = &[
         code: VLG0107,
         summary: "name declared twice",
         explanation: "A module name is defined twice in the loaded files, or a port, net or \
-                      instance name is declared twice in a module. A net declaration of a \
-                      port name is allowed when it has the same range. Severity: error. \
-                      Rename one of them.",
+                      instance name is declared twice in a module. Nets and instances share \
+                      one namespace. A port may get one net declaration, with the same \
+                      range. Severity: error. Rename one of them.",
     },
     CodeInfo {
         code: VLG0108,
@@ -333,8 +346,7 @@ pub const CODES: &[CodeInfo] = &[
         code: VLG0110,
         summary: "assign left side is not a net",
         explanation: "The left side of an `assign` is a constant or a replication, so the \
-                      `assign` drives no net, or a net is tied to both 0 and 1. Severity: \
-                      error. Drive a net, and tie it to one value.",
+                      `assign` drives no net. Severity: error. Drive a net.",
     },
     CodeInfo {
         code: VLG0111,
@@ -355,8 +367,8 @@ pub const CODES: &[CodeInfo] = &[
         summary: "nets joined by assign",
         explanation: "An `assign` of a net to another net joins them into one net. The \
                       joined net keeps the name of the first port, or else of the left side. \
-                      One note per module, with the count of dropped names and the first \
-                      place. Severity: note.",
+                      One note per module, with the count of net bits that lost their name \
+                      and the first place. Severity: note.",
     },
     CodeInfo {
         code: VLG0114,
@@ -378,6 +390,40 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A module with instances, assigns or wires has the name of a library \
                       cell, so an instance of that name would be ambiguous. Severity: error. \
                       Rename the module.",
+    },
+    CodeInfo {
+        code: VLG0115,
+        summary: "bad select",
+        explanation: "A select names a bit that the net does not have, a part select that \
+                      runs against the declared direction of the net, or a select on a \
+                      scalar net. Severity: error. Fix the select.",
+    },
+    CodeInfo {
+        code: VLG0118,
+        summary: "reserved net name",
+        explanation: "A net, port or connection uses the name `<const0>` or `<const1>`. The \
+                      database uses these names for its constant nets. Severity: error. \
+                      Rename the net.",
+    },
+    CodeInfo {
+        code: VLG0119,
+        summary: "net tied to both constants",
+        explanation: "A net is tied to 0 and to 1, by `supply0`, `supply1` or `assign`, \
+                      directly or through nets joined by `assign`. Severity: error. Tie the \
+                      net to one value.",
+    },
+    CodeInfo {
+        code: VLG0120,
+        summary: "pin connected twice",
+        explanation: "A named connection list of one instance connects the same pin twice. \
+                      Severity: error. Remove one connection.",
+    },
+    CodeInfo {
+        code: VLG0121,
+        summary: "internal error of the Verilog loader",
+        explanation: "The loader could not make a row that its checks should have allowed. \
+                      This is a bug of the tool, not of the netlist. Severity: error. Report \
+                      it with the netlist.",
     },
 ];
 
@@ -401,6 +447,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 39);
+        assert_eq!(CODES.len(), 44);
     }
 }

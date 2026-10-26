@@ -944,8 +944,8 @@ impl<'a> Parser<'a> {
     }
 
     /// The `size` bits, most significant first, of `digits` in `base` (`b`, `o`, `d` or `h`).
-    /// Cutting a 0 or 1 digit that differs from the extension digit is `VLG0005`; cutting `x` or
-    /// `z` digits is allowed.
+    /// Only digits equal to the extension digit may be cut: `x` or `z` if the leftmost digit is
+    /// one, else 0. Cutting any other digit is `VLG0005`.
     fn digit_bits(
         &self,
         base: u8,
@@ -1020,10 +1020,7 @@ impl<'a> Parser<'a> {
                     Some(b @ (Bit::X | Bit::Z)) => *b,
                     _ => Bit::Zero,
                 };
-                if bits[..cut]
-                    .iter()
-                    .any(|b| matches!(b, Bit::Zero | Bit::One) && *b != pad)
-                {
+                if bits[..cut].iter().any(|b| *b != pad) {
                     return Err(
                         self.value_err(span, format!("the value does not fit in {size} bits"))
                     );
@@ -1054,12 +1051,19 @@ impl<'a> Parser<'a> {
             (Some(a), Some(b)) => Span::from_range(a.start, b.end),
             _ => self.here(),
         };
-        i32::try_from(v).map_err(|_| {
+        let v = i32::try_from(v).map_err(|_| {
             self.value_err(
                 span,
                 format!("{v} is outside the range of a 32-bit integer"),
             )
-        })
+        })?;
+        if v == i32::MIN {
+            return Err(self.value_err(
+                span,
+                "-2147483648 is reserved by the database for \"no bit\" and cannot be a bound or an index",
+            ));
+        }
+        Ok(v)
     }
 
     fn const_expr(&mut self) -> R<i64> {
@@ -1555,6 +1559,7 @@ mod tests {
             "module m; c u (.A(2'b100)); endmodule",
             "module m; c u (.A(3'o17)); endmodule",
             "module m; c u (.A(2'bx011)); endmodule",
+            "module m; c u (.A(2'b0x11)); endmodule",
         ] {
             assert_eq!(fail_code(src), VLG0005, "{src}");
         }
@@ -1574,6 +1579,17 @@ mod tests {
         assert_eq!(bits(0), [Bit::X]);
         assert_eq!(bits(1), [Bit::One, Bit::One]);
         assert_eq!(bits(2), [Bit::Z]);
+    }
+
+    #[test]
+    fn the_reserved_bit_value_is_an_error() {
+        for src in [
+            "module m; wire [-2147483648:0] w; endmodule",
+            "module m; wire [0:-2147483648] w; endmodule",
+            "module m; wire [3:0] w; c u (.A(w[-2147483648])); endmodule",
+        ] {
+            assert_eq!(fail_code(src), VLG0005, "{src}");
+        }
     }
 
     #[test]
