@@ -1266,7 +1266,12 @@ fn hostile_exchanges() {
         "the result type 1 is not the element type 0 of the base array",
     );
     let nonbase = mutated(|e| {
-        e.types.push(Type::Struct { fields: vec![] });
+        e.types.push(Type::Struct {
+            fields: vec![Field {
+                name: "x".into(),
+                ty: I8,
+            }],
+        });
         e.modules[0].vars.push(Var {
             name: "s".into(),
             kind: VarKind::Variable,
@@ -1679,16 +1684,49 @@ fn library_cell_instances_are_checked() {
     );
     rule(
         &lib(|i| drop(i.conn_names.pop())),
-        &codes::INST_CALLEE,
+        &codes::INST_CONN_NAMES,
         "1 connection names for 2 connections of a library cell",
     );
     // A module has no connection names.
-    let mut e = ok;
+    let mut e = ok.clone();
     e.modules[1].insts[0].conn_names = vec!["a".into()];
     rule(
         &write(&e),
-        &codes::INST_CALLEE,
+        &codes::INST_CONN_NAMES,
         "an instance of a module has connection names",
+    );
+    // A library cell with the name of a module of the exchange.
+    let mut e = ok.clone();
+    e.modules[1].insts[1].library_cell = Some("leaf".to_owned());
+    rule(
+        &write(&e),
+        &codes::LIB_CELL_DEFINED,
+        "library cell `leaf` is the name of a module of the exchange",
+    );
+    // A positional connection to a library cell has no pin name: the worker reports it.
+    rule(
+        &lib(|i| i.conn_names[1] = String::new()),
+        &codes::POSITIONAL_CONN,
+        "connection 1 of library cell `sky130_fd_sc_hd__dlclkp_1` has no pin name",
+    );
+}
+
+#[test]
+fn empty_aggregates_are_rejected_before_anything_is_built() {
+    // An array of two billion empty structs would have as many leaves as elements and no
+    // bits to bound them.
+    let mut e = base();
+    e.types.push(Type::Struct { fields: vec![] });
+    let empty = u32::try_from(e.types.len() - 1).unwrap();
+    e.types.push(Type::Array {
+        elem: empty,
+        left: 0,
+        right: i32::MAX - 1,
+    });
+    rule(
+        &write(&e),
+        &codes::EMPTY_AGGREGATE,
+        "an unpacked struct without fields has no storage",
     );
 }
 

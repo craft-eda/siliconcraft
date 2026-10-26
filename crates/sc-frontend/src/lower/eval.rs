@@ -217,12 +217,53 @@ fn sx(v: u128, w: u32) -> i128 {
     }
 }
 
+/// The live ops of a module with every op after the ops that make its operands, the lowest ID
+/// first among the ready ones. The lowering makes ops in the order it needs them, so a value
+/// can be made after an op that reads it; the interpreter wants dependency order.
+fn order(ir: &WordIr, m: WModuleId) -> Vec<sc_word::OpId> {
+    use std::collections::BTreeSet;
+    let ops = ir.ops_of(m);
+    let mut waiting: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut readers: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let mut ready: BTreeSet<u32> = BTreeSet::new();
+    for op in &ops {
+        let producers: BTreeSet<u32> = ir
+            .op_args(*op)
+            .iter()
+            .map(|a| ir.value_op(*a).raw())
+            .filter(|p| *p != op.raw())
+            .collect();
+        if producers.is_empty() {
+            ready.insert(op.raw());
+        } else {
+            waiting.insert(op.raw(), producers.len());
+            for p in producers {
+                readers.entry(p).or_default().push(op.raw());
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(ops.len());
+    while let Some(o) = ready.pop_first() {
+        out.push(sc_word::OpId::new(o));
+        for r in readers.remove(&o).unwrap_or_default() {
+            if let Some(n) = waiting.get_mut(&r) {
+                *n -= 1;
+                if *n == 0 {
+                    waiting.remove(&r);
+                    ready.insert(r);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Evaluates the module on inputs given by name and returns the outputs by name.
 pub(crate) fn eval(b: &Built, ins: &[(&str, u128)], dc: Dc) -> BTreeMap<String, u128> {
     let ir = &b.ir;
     let mut val = vec![0u128; ir.value_count() as usize];
     let mut out = BTreeMap::new();
-    for op in ir.ops_of(b.m) {
+    for op in order(ir, b.m) {
         let args: Vec<ValueId> = ir.op_args(op);
         let a = |i: usize| val[args[i].raw() as usize];
         let wa = |i: usize| ir.value_width(args[i]);

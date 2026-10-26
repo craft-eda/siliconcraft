@@ -8,7 +8,8 @@
 //! 4. tree shape: every expression and statement has at most one parent (`RTL0111`);
 //! 5. spans, then types and per-node rules in table order: span order (`RTL0119`), type
 //!    widths (`RTL0112`), then per module its expressions (`RTL0106` and `RTL0114` to
-//!    `RTL0118`, including the constant masks) and its instances (`RTL0113`, `RTL0123`);
+//!    `RTL0118`, including the constant masks) and its instances (`RTL0113`, `RTL0123`,
+//!    `RTL0125` to `RTL0127`);
 //! 6. reachability from the top modules (`RTL0109`).
 //!
 //! Tables are flat, so every pass is a loop. No pass recurses on the depth of an expression,
@@ -22,9 +23,10 @@ use super::model::{
     BinOp, ConvKind, Exchange, Expr, FORMAT, Module, Span, Stmt, Type, UnaryOp, VERSION, VarKind,
 };
 use crate::codes::{
-    CALL_ARGS, CONCAT_WIDTH, EXCHANGE_VERSION, FIELD_SELECT, INDEX_FORWARD, INDEX_RANGE,
-    INDEX_SELECT, INST_CALLEE, INST_CONNS, LOCAL_INIT, MEMBER_SELECT, MODULE_UNREACHABLE,
-    RANGE_SELECT, SHARED_NODE, SPAN_ORDER, SYS_NAME, TYPE_WIDTH, WIDTH_RULE,
+    CALL_ARGS, CONCAT_WIDTH, EMPTY_AGGREGATE, EXCHANGE_VERSION, FIELD_SELECT, INDEX_FORWARD,
+    INDEX_RANGE, INDEX_SELECT, INST_CALLEE, INST_CONN_NAMES, INST_CONNS, LIB_CELL_DEFINED,
+    LOCAL_INIT, MEMBER_SELECT, MODULE_UNREACHABLE, POSITIONAL_CONN, RANGE_SELECT, SHARED_NODE,
+    SPAN_ORDER, SYS_NAME, TYPE_WIDTH, WIDTH_RULE,
 };
 
 /// Checks the rules of version 1 on a parsed exchange.
@@ -654,6 +656,20 @@ fn bits_width(ex: &Exchange, ty: u32) -> Option<u32> {
 
 fn widths(ex: &Exchange) -> Result<(), Diagnostic> {
     for (i, t) in (0u32..).zip(&ex.types) {
+        if let Type::Struct { fields } = t
+            && fields.is_empty()
+        {
+            let site = Site {
+                kind: "type",
+                module: NO_MODULE,
+                index: i,
+            };
+            return Err(rule_err(
+                EMPTY_AGGREGATE,
+                &site,
+                "an unpacked struct without fields has no storage",
+            ));
+        }
         if let Type::Bits { width, .. } = t
             && !(1..=MAX_WIDTH).contains(width)
         {
@@ -669,6 +685,8 @@ fn widths(ex: &Exchange) -> Result<(), Diagnostic> {
             ));
         }
     }
+    let defined: std::collections::BTreeSet<&str> =
+        ex.modules.iter().map(|m| m.def.as_str()).collect();
     for (m, module) in (0u32..).zip(&ex.modules) {
         for (i, e) in (0u32..).zip(&module.exprs) {
             let site = Site {
@@ -700,7 +718,7 @@ fn widths(ex: &Exchange) -> Result<(), Diagnostic> {
                 module: m,
                 index: i,
             };
-            instance_rules(ex, inst, &site)?;
+            instance_rules(ex, &defined, inst, &site)?;
         }
     }
     Ok(())
@@ -708,27 +726,54 @@ fn widths(ex: &Exchange) -> Result<(), Diagnostic> {
 
 /// The rules of one instance: exactly one callee, the connection names of a library cell, and
 /// the number of connections of a module.
-fn instance_rules(ex: &Exchange, inst: &super::model::Inst, site: &Site) -> Result<(), Diagnostic> {
+fn instance_rules(
+    ex: &Exchange,
+    defined: &std::collections::BTreeSet<&str>,
+    inst: &super::model::Inst,
+    site: &Site,
+) -> Result<(), Diagnostic> {
     match (&inst.module, &inst.library_cell) {
         (Some(_), None) if !inst.conn_names.is_empty() => {
             return Err(rule_err(
-                INST_CALLEE,
+                INST_CONN_NAMES,
                 site,
                 "an instance of a module has connection names; its connections follow the ports",
             ));
         }
-        (None, Some(_)) if inst.conn_names.len() != inst.conns.len() => {
-            return Err(rule_err(
-                INST_CALLEE,
-                site,
-                &format!(
-                    "{} connection names for {} connections of a library cell",
-                    inst.conn_names.len(),
-                    inst.conns.len()
-                ),
-            ));
+        (None, Some(cell)) => {
+            if inst.conn_names.len() != inst.conns.len() {
+                return Err(rule_err(
+                    INST_CONN_NAMES,
+                    site,
+                    &format!(
+                        "{} connection names for {} connections of a library cell",
+                        inst.conn_names.len(),
+                        inst.conns.len()
+                    ),
+                ));
+            }
+            if defined.contains(cell.as_str()) {
+                return Err(rule_err(
+                    LIB_CELL_DEFINED,
+                    site,
+                    &format!(
+                        "library cell `{}` is the name of a module of the exchange",
+                        cell.escape_debug()
+                    ),
+                ));
+            }
+            if let Some(k) = inst.conn_names.iter().position(String::is_empty) {
+                return Err(rule_err(
+                    POSITIONAL_CONN,
+                    site,
+                    &format!(
+                        "connection {k} of library cell `{}` has no pin name",
+                        cell.escape_debug()
+                    ),
+                ));
+            }
         }
-        (Some(_), None) | (None, Some(_)) => {}
+        (Some(_), None) => {}
         (module, cell) => {
             let what = if module.is_some() && cell.is_some() {
                 "both a module and"

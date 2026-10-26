@@ -16,6 +16,9 @@ Layer 2, see `xtask/layers.toml`; may use `sc-kernel` and `sc-worker`, its same-
 - No `HashMap` iteration order reaches an output.
 - Lowering never panics on a checked exchange and never recurses on expression depth or hierarchy: `lower::expr::expr`, the left sides (`lower::lvalue`), the type leaves (`lower::name`) and the placeholder chains (`lower::driver`) walk with explicit stacks or loops.
 - Every bit of a module has at most one driver (`RTL0202`); a read goes through a placeholder that `Drivers::resolve` replaces in one `replace_uses_map` and one `kill_ops`, so the cost is linear in the module.
+- The `init` of a net is a driver (IEEE 1800-2023 10.3.1); the `init` of a variable is a default for undriven bits.
+- A module reports the errors of both passes and the run goes on; a module whose callee failed is skipped with one note (`RTL0231`). Diagnostics are sorted by place, code and message, without repeats.
+- A cycle of bitwise ops that exists only by width is rewritten bit by bit (`lower::split`); a loop between bits stays for the verifier.
 - Names of Word modules come from the exchange only: the first module of a definition keeps its name, later ones are `<def>__<k>`, and no name is a definition or library cell name of the exchange.
 - The unknown-value note `RTL0225` is folded in `Fold`, with the construct notes, and is raised for an undriven read of a four-state variable as well.
 - Four-state values are not carried: an x bit, a division by zero, a compare with an x operand and an index out of range give `word.dontcare` for a four-state result type and 0 for a two-state one; a z bit is `RTL0201`.

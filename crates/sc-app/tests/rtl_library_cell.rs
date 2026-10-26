@@ -35,6 +35,15 @@ fn sky130(dir: &std::path::Path) -> LibSet {
     LibSet::load("tt", &[path.display().to_string()]).unwrap()
 }
 
+/// The library set, built once.
+fn libs() -> &'static LibSet {
+    static SET: std::sync::OnceLock<LibSet> = std::sync::OnceLock::new();
+    SET.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        sky130(dir.path())
+    })
+}
+
 const OPTS: LowerOptions = LowerOptions {
     array_warn_bits: 4096,
     unroll_limit: 65536,
@@ -42,8 +51,7 @@ const OPTS: LowerOptions = LowerOptions {
 
 #[test]
 fn library_cell_instance_lowers_to_library_module() {
-    let dir = tempfile::tempdir().unwrap();
-    let libs = sky130(dir.path());
+    let libs = libs();
     let cell = "sky130_fd_sc_hd__dlclkp_1";
     // top: gclk = dlclkp_1(CLK = clk, GATE = en).
     let mut b = ExBuilder::new();
@@ -60,7 +68,7 @@ fn library_cell_instance_lowers_to_library_module() {
     );
     m.done();
     let ex = b.finish(&[0]);
-    let l = lower(&ex, &OPTS, Some(&libs)).unwrap_or_else(|d| panic!("{d:#?}"));
+    let l = lower(&ex, &OPTS, Some(libs)).unwrap_or_else(|d| panic!("{d:#?}"));
     assert!(
         l.diags.iter().all(|d| d.severity != Severity::Error),
         "{:?}",
@@ -72,12 +80,14 @@ fn library_cell_instance_lowers_to_library_module() {
         text.push_str(line.split_once(" loc \"").map_or(line, |(head, _)| head));
         text.push('\n');
     }
-    // The supply pins of the cell are no ports; the signal pins are, in pin order.
+    // The supply pins of the cell are no ports; the signal pins are, in pin order. `GCLK`
+    // depends on `CLK` through a combinational arc of the cell, and on `GATE` through none
+    // (the enable is only checked against the clock).
     assert_eq!(
         text,
         format!(
             "sc.word 1\nlibrary \"{cell}\" {{\n  %0 = input \"CLK\" : i1\n  %1 = input \"GATE\" : i1\n  \
-             %2 = output \"GCLK\" : i1\n}}\nmodule \"gated\" {{\n  %0 = input \"clk\" : i1\n  \
+             %2 = output \"GCLK\" %0 : i1\n}}\nmodule \"gated\" {{\n  %0 = input \"clk\" : i1\n  \
              %1 = input \"en\" : i1\n  %2 = inst \"{cell}\" \"icg\" (%0, %1) : i1\n  \
              output \"gclk\" %2\n}}\n"
         )
@@ -95,4 +105,72 @@ fn library_cell_instance_lowers_to_library_module() {
     let d = lower(&ex, &OPTS, None).unwrap_err();
     assert_eq!(d.len(), 1, "{d:#?}");
     assert_eq!(d[0].code.as_str(), "RTL0226");
+}
+
+/// Lowers `top` with one instance `u` of `cell`, and returns the codes that the verifier finds.
+fn verify_codes(
+    build: impl FnOnce(&mut sc_frontend::exchange::build::ModBuilder<'_>, u32),
+) -> Vec<String> {
+    let mut b = ExBuilder::new();
+    let t1 = b.bits(1, false, false);
+    let mut m = b.module("top");
+    build(&mut m, t1);
+    m.done();
+    let l = lower(&b.finish(&[0]), &OPTS, Some(libs())).unwrap_or_else(|d| panic!("{d:#?}"));
+    let r = sc_word::verify(
+        &l.ir,
+        &Design::new().dp_regions,
+        &sc_word::VerifyOptions::structural(0),
+    );
+    r.diags.iter().map(|d| d.code.as_str().to_owned()).collect()
+}
+
+#[test]
+fn library_cycles_follow_the_arcs_of_the_cell() {
+    // A flop in a loop, `Q -> inv -> D`: the clock-to-output arc is sequential, so no cycle.
+    let codes = verify_codes(|m, t1| {
+        let clk = m.input("clk", t1);
+        let q = m.output("q", t1);
+        let n = m.var("n", sc_frontend::exchange::model::VarKind::Wire, t1);
+        let (rq, ln) = (m.refv(q), m.refv(n));
+        let inv = m.unary(sc_frontend::exchange::model::UnaryOp::Not, rq);
+        m.assign(ln, inv);
+        let (rc, rn, rq) = (m.refv(clk), m.refv(n), m.refv(q));
+        m.inst_library(
+            "u",
+            "sky130_fd_sc_hd__dfxtp_1",
+            &[("CLK", Some(rc)), ("D", Some(rn)), ("Q", Some(rq))],
+        );
+    });
+    assert_eq!(codes, Vec::<String>::new());
+    // A latch in a loop is no cycle either: it is a sequential cell, whatever its arcs say.
+    let codes = verify_codes(|m, t1| {
+        let gate = m.input("gate", t1);
+        let q = m.output("q", t1);
+        let n = m.var("n", sc_frontend::exchange::model::VarKind::Wire, t1);
+        let (rq, ln) = (m.refv(q), m.refv(n));
+        let inv = m.unary(sc_frontend::exchange::model::UnaryOp::Not, rq);
+        m.assign(ln, inv);
+        let (rg, rn, rq) = (m.refv(gate), m.refv(n), m.refv(q));
+        m.inst_library(
+            "u",
+            "sky130_fd_sc_hd__dlxtp_1",
+            &[("GATE", Some(rg)), ("D", Some(rn)), ("Q", Some(rq))],
+        );
+    });
+    assert_eq!(codes, Vec::<String>::new());
+    // A combinational cell with its output on its input: a loop.
+    let codes = verify_codes(|m, t1| {
+        let q = m.output("q", t1);
+        let w = m.var("w", sc_frontend::exchange::model::VarKind::Wire, t1);
+        let (rw, rw2) = (m.refv(w), m.refv(w));
+        m.inst_library(
+            "u",
+            "sky130_fd_sc_hd__inv_1",
+            &[("A", Some(rw)), ("Y", Some(rw2))],
+        );
+        let (lq, rw3) = (m.refv(q), m.refv(w));
+        m.assign(lq, rw3);
+    });
+    assert_eq!(codes, ["WRD0104"]);
 }

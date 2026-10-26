@@ -45,6 +45,14 @@ pub const INDEX_SELECT: Code = Code::new("RTL0120");
 pub const LOCAL_INIT: Code = Code::new("RTL0121");
 /// An instance names both or neither of a module and a library cell.
 pub const INST_CALLEE: Code = Code::new("RTL0123");
+/// An aggregate type has no storage.
+pub const EMPTY_AGGREGATE: Code = Code::new("RTL0124");
+/// The connection names of an instance do not fit its callee.
+pub const INST_CONN_NAMES: Code = Code::new("RTL0125");
+/// A library cell has the name of a module of the exchange.
+pub const LIB_CELL_DEFINED: Code = Code::new("RTL0126");
+/// A connection to a library cell has no pin name.
+pub const POSITIONAL_CONN: Code = Code::new("RTL0127");
 /// The slang worker failed.
 pub const SLANG_FAILED: Code = Code::new("RTL0110");
 /// A `sys` node names a function that the exchange does not carry.
@@ -79,6 +87,10 @@ pub const RTL0228: Code = Code::new("RTL0228");
 pub const RTL0229: Code = Code::new("RTL0229");
 /// The initial value of a variable is not constant.
 pub const RTL0230: Code = Code::new("RTL0230");
+/// A module is not lowered because a module that it instantiates failed.
+pub const RTL0231: Code = Code::new("RTL0231");
+/// A library cell pin that the RTL connects by its bus name is a bus.
+pub const RTL0232: Code = Code::new("RTL0232");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::new("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -263,12 +275,27 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: INST_CALLEE,
         summary: "exchange instance names no callee or two callees",
-        explanation: "An instance in the slang exchange sets both `module` and `library_cell`, or \
-                      neither of them. Exactly one is required: a module of the exchange, or \
-                      the name of a library cell for a module that the RTL instantiates and \
-                      does not define. An instance of a library cell also needs one connection \
-                      name per connection, and an instance of a module has none. The message \
-                      names the instance. Severity: error.",
+        explanation: "An instance in the slang exchange sets both `module` and `library_cell`, or neither of them. Exactly one is required: a module of the exchange, or the name of a library cell for a module that the RTL instantiates and does not define. The message names the instance. Severity: error.",
+    },
+    CodeInfo {
+        code: EMPTY_AGGREGATE,
+        summary: "exchange aggregate type has no storage",
+        explanation: "An unpacked struct type in the slang exchange has no fields, so it holds no bits, and an array of it would hold none either. The lowering splits an aggregate into one leaf per element or field and bounds the number of leaves by the bits, so a type without bits cannot be lowered. The message names the type. Severity: error.",
+    },
+    CodeInfo {
+        code: INST_CONN_NAMES,
+        summary: "exchange instance connection names do not fit its callee",
+        explanation: "An instance of a module in the slang exchange has connection names (its connections follow the ports), or an instance of a library cell has a different number of connection names than connections. The message gives both counts. Severity: error.",
+    },
+    CodeInfo {
+        code: LIB_CELL_DEFINED,
+        summary: "exchange library cell has the name of a module",
+        explanation: "An instance in the slang exchange names a library cell with the name of a module of the exchange. A module that the RTL defines is an instance of that module, never of a library cell. The message names the cell. Severity: error.",
+    },
+    CodeInfo {
+        code: POSITIONAL_CONN,
+        summary: "exchange connection to a library cell has no pin name",
+        explanation: "A connection name of an instance of a library cell in the slang exchange is empty. The worker does not know the pins of an undefined module, so it can emit only connections by name, and it reports a positional connection to an undefined module as an error. The message names the instance and the connection. Severity: error.",
     },
     CodeInfo {
         code: SLANG_FAILED,
@@ -285,12 +312,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0202,
         summary: "bits have more than one driver",
-        explanation: "Two sources write the same bits of a variable or net: two continuous assignments, an assignment and an instance output, or an assignment and an input port. The message names the variable, the bits and both sources with their locations. Each bit may have one driver; drive disjoint bits, or merge the sources into one. Several tri-state drivers are a different error. Severity: error.",
+        explanation: "Two sources write the same bits of a variable or net: two continuous assignments, an assignment and an instance output, an assignment and an input port, or a net declaration assignment (`wire w = x;`, IEEE 1800-2023 10.3.1) and another driver. The message names the variable, the bits and both sources with their locations. Each bit may have one driver; drive disjoint bits, or merge the sources into one. Several tri-state drivers are a different error. Severity: error.",
     },
     CodeInfo {
         code: RTL0203,
         summary: "bits are read and never driven",
-        explanation: "Bits of a variable or net are read and no source drives them. They read as the default of IEEE 1800-2023 Table 6-7: the initial value of the variable if it has one, else 0 for a two-state type and a don't-care for a four-state type. The message names the variable and the bits, and the location is the first read. There is one warning per variable. Drive the bits, or declare an initial value. Severity: warning.",
+        explanation: "Bits of a variable or net are read and no source drives them. A net reads as z (IEEE 1800-2023 6.6), a variable reads as the initial value of its declaration if it has one, else as the default of Table 6-7 (0 for a two-state type, x for a four-state type). The Word IR has no z or x, so z and x are a don't-care. The message names the variable and the bits, says what each range reads as, and the location is the first read. There is one warning per variable. Drive the bits, or declare an initial value. Severity: warning.",
     },
     CodeInfo {
         code: RTL0213,
@@ -351,6 +378,16 @@ pub const CODES: &[CodeInfo] = &[
         code: RTL0230,
         summary: "initial value not constant",
         explanation: "The initial value of a variable reads another variable. The initial value of a variable that nothing drives is a constant of the Word IR, so it cannot depend on a signal. The message names both variables. Use a constant initial value. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0231,
+        summary: "module not lowered because a callee failed",
+        explanation: "A module instantiates a module that did not lower, so its instances have no ports to connect to and the module is skipped. The errors of the callee are reported once, and this note says which modules were skipped because of them. The message names the module and the callee. Fix the callee first. Severity: note.",
+    },
+    CodeInfo {
+        code: RTL0232,
+        summary: "library cell pin is a bus",
+        explanation: "An instance of a library cell connects a pin by a name that the cell has only as the bits of a bus (`D` for `D[0]`, `D[1]`, and so on). Bus pins are not supported: the Word IR port of a pin is one bit. The message names the pin and one bit of the bus. Connect the bits by their names `D[0]`, `D[1]`, one connection each. Severity: error.",
     },
     CodeInfo {
         code: RTL0301,
@@ -438,6 +475,10 @@ mod tests {
             (SLANG_FAILED, "error"),
             (SYS_NAME, "error"),
             (INST_CALLEE, "error"),
+            (EMPTY_AGGREGATE, "error"),
+            (INST_CONN_NAMES, "error"),
+            (LIB_CELL_DEFINED, "error"),
+            (POSITIONAL_CONN, "error"),
             (RTL0201, "error"),
             (RTL0202, "error"),
             (RTL0203, "warning"),
@@ -453,6 +494,8 @@ mod tests {
             (RTL0228, "error"),
             (RTL0229, "error"),
             (RTL0230, "error"),
+            (RTL0231, "note"),
+            (RTL0232, "error"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),

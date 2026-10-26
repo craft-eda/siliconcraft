@@ -21,7 +21,6 @@
 //! combinational cycle stays in the IR for the verifier (`WRD0104`).
 
 use std::collections::BTreeMap;
-use std::fmt::Write;
 
 use sc_api::diag::Diagnostic;
 use sc_word::{Bits, OpId, OpSpec, SrcSpan, ValueId};
@@ -31,7 +30,7 @@ use super::lvalue::written;
 use super::name::Layouts;
 use super::{Cx, Reads, file_path, location, needed_error};
 use crate::codes::{RANGE_SELECT, RTL0202, RTL0203, RTL0217, RTL0230, WIDTH_RULE};
-use crate::exchange::model::{Exchange, PortDir, Span};
+use crate::exchange::model::{Exchange, Module, PortDir, Span, Var, VarKind};
 
 /// What drives some bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +106,34 @@ pub(crate) struct OutConn {
     pub inst: String,
 }
 
+/// Whether a variable of this kind is a net.
+pub(crate) fn is_net(kind: VarKind) -> bool {
+    matches!(kind, VarKind::Wire | VarKind::Tri | VarKind::Uwire)
+}
+
+/// The initial value of a variable that bits fall back to when nothing drives them: the `init`
+/// of a variable that is not a net. The `init` of a net is a driver, not a default.
+fn default_init(v: &Var) -> Option<u32> {
+    v.init.filter(|_| !is_net(v.kind))
+}
+
+/// The net declaration assignments of a module (IEEE 1800-2023 10.3.1): the nets that have an
+/// `init`, with the expression. Each is a continuous driver of the whole net. The `init` of the
+/// variable of an input port is not one: it is the value of an open port.
+pub(crate) fn declaration_assigns(md: &Module) -> Vec<(u32, u32)> {
+    let inputs: std::collections::BTreeSet<u32> = md
+        .ports
+        .iter()
+        .filter(|p| p.dir == PortDir::In)
+        .map(|p| p.var)
+        .collect();
+    (0u32..)
+        .zip(&md.vars)
+        .filter(|(i, v)| is_net(v.kind) && !inputs.contains(i))
+        .filter_map(|(i, v)| v.init.map(|e| (i, e)))
+        .collect()
+}
+
 /// The drivers of one module.
 pub(crate) struct Drivers<'a> {
     layouts: &'a Layouts,
@@ -139,14 +166,15 @@ impl<'a> Drivers<'a> {
     /// Pass 1: the writes of every unit of the module of `cx`. The units are the input
     /// ports, the continuous assignments and `outs`, the output connections of instances.
     ///
-    /// # Errors
-    /// `RTL0202` for each pair of writers of the same bits, `RTL0222` for a variable with too
-    /// much storage, `RTL0302` for an `inout` port, and the errors of the left sides.
+    /// Returns the drivers and the errors of the plan: `RTL0202` for each pair of writers of
+    /// the same bits, `RTL0222` for a variable with too much storage, `RTL0302` for an `inout`
+    /// port, and the errors of the left sides. The drivers are usable when there are errors,
+    /// so that the second pass reports its own.
     pub(crate) fn plan(
         cx: &mut Cx<'_>,
         layouts: &'a Layouts,
         outs: &[OutConn],
-    ) -> Result<Drivers<'a>, Vec<Diagnostic>> {
+    ) -> (Drivers<'a>, Vec<Diagnostic>) {
         let md = cx.md;
         let mut d = Drivers {
             layouts,
@@ -191,6 +219,19 @@ impl<'a> Drivers<'a> {
                 }
             }
         }
+        for (var, _) in declaration_assigns(md) {
+            let v = &md.vars[var as usize];
+            let u = unit(
+                &mut d,
+                DriverKind::Assign,
+                &v.span,
+                format!("the net declaration assignment of `{}`", v.name),
+            );
+            match d.state(cx, var) {
+                Ok(st) => writes.push((var, 0, st.total, u)),
+                Err(e) => errors.push(e),
+            }
+        }
         for a in &md.assigns {
             let u = unit(
                 &mut d,
@@ -209,16 +250,10 @@ impl<'a> Drivers<'a> {
             );
             d.add_writes(cx, o.lhs, u, &mut writes, &mut errors);
         }
-        if !errors.is_empty() {
-            return Err(errors);
-        }
         writes.sort_unstable();
         d.overlaps(cx, &writes, &mut errors);
-        if !errors.is_empty() {
-            return Err(errors);
-        }
         d.cut(&writes);
-        Ok(d)
+        (d, errors)
     }
 
     /// The writes of the left side `lhs`, or the error that says why it is not a target.
@@ -354,13 +389,15 @@ impl<'a> Drivers<'a> {
         if slot.is_none() {
             let v = &cx.md.vars[var as usize];
             let leaves = self.layouts.leaves(cx.ex, v.ty, &v.name, &v.span)?;
+            // A net is read as z when nothing drives it, so its bits are never two-state.
+            let net = is_net(v.kind);
             let mut pieces = Vec::with_capacity(leaves.len());
             let mut lo = 0u32;
             for l in &leaves {
                 pieces.push(Piece {
                     lo,
                     hi: lo + l.width,
-                    four: l.four,
+                    four: l.four || net,
                     owner: None,
                     value: None,
                     ph: None,
@@ -372,6 +409,14 @@ impl<'a> Drivers<'a> {
         }
         slot.as_mut()
             .ok_or_else(|| Diagnostic::error(RANGE_SELECT, "variable state is missing"))
+    }
+
+    /// The number of bits of the storage of `var`.
+    ///
+    /// # Errors
+    /// `RTL0222` for a variable with too much storage.
+    pub(crate) fn width(&mut self, cx: &Cx<'_>, var: u32) -> Result<u32, Diagnostic> {
+        Ok(self.state(cx, var)?.total)
     }
 
     /// The value of bits `[lo, lo + width)` of `var`: the placeholders of the pieces they
@@ -404,7 +449,7 @@ impl<'a> Drivers<'a> {
         let covered: Vec<usize> = (first..st.pieces.len())
             .take_while(|k| st.pieces[*k].lo < hi)
             .collect();
-        let has_init = cx.md.vars[var as usize].init.is_some();
+        let has_init = default_init(&cx.md.vars[var as usize]).is_some();
         let mut parts: Vec<ValueId> = Vec::with_capacity(covered.len());
         for k in covered {
             let (plo, phi, undriven_four) = {
@@ -499,8 +544,8 @@ impl<'a> Drivers<'a> {
     /// the part of `value` that it covers.
     ///
     /// # Errors
-    /// `RTL0202` when a piece has a value already, `RTL0106` when `value` does not have `width`
-    /// bits, and `RTL0116` for bits outside the variable.
+    /// `RTL0106` when `value` does not have `width` bits, and `RTL0116` for bits outside the
+    /// variable.
     pub(crate) fn drive(
         &mut self,
         cx: &mut Cx<'_>,
@@ -539,24 +584,12 @@ impl<'a> Drivers<'a> {
             .take_while(|k| st.pieces[*k].lo < hi)
             .collect();
         for k in covered {
-            let (plo, phi, taken) = {
+            let (plo, phi) = {
                 let p = &self.vars[var as usize]
                     .as_ref()
                     .map_or(&[][..], |s| &s.pieces[..])[k];
-                (p.lo, p.hi, p.value.is_some())
+                (p.lo, p.hi)
             };
-            if taken || plo < lo || phi > hi {
-                let name = &cx.md.vars[var as usize].name;
-                return Err(Diagnostic::error(
-                    RTL0202,
-                    format!(
-                        "bits [{}:{}] of `{name}` have more than one driver",
-                        phi - 1,
-                        plo
-                    ),
-                )
-                .at(location(cx.ex, span)));
-            }
             let v = if plo == lo && phi == hi {
                 value
             } else {
@@ -686,7 +719,7 @@ impl Drivers<'_> {
         let v = &cx.md.vars[var as usize];
         let width = hi - lo;
         let sp = src(cx.ex, span);
-        if let Some(e) = v.init {
+        if let Some(e) = default_init(v) {
             let whole = if let Some(w) = self.init.get(&var) {
                 *w
             } else {
@@ -739,27 +772,8 @@ impl Drivers<'_> {
     /// # Errors
     /// `RTL0217` for a chain of placeholders that comes back to itself, and the errors of the
     /// ops.
-    pub(crate) fn resolve(mut self, cx: &mut Cx<'_>) -> Result<(), Vec<Diagnostic>> {
+    pub(crate) fn resolve(self, cx: &mut Cx<'_>) -> Result<(), Vec<Diagnostic>> {
         let n = self.phs.len();
-        // A piece that a unit writes and that was never driven is undriven like any other.
-        let missing: Vec<(u32, u32)> = self
-            .phs
-            .iter()
-            .filter(|(_, var, k)| {
-                self.vars[*var as usize]
-                    .as_ref()
-                    .is_some_and(|s| s.pieces[*k as usize].value.is_none())
-            })
-            .map(|(_, var, k)| (*var, *k))
-            .collect();
-        for (var, k) in missing {
-            let span = self.vars[var as usize]
-                .as_ref()
-                .and_then(|s| s.pieces[k as usize].first_read)
-                .unwrap_or(cx.md.span);
-            self.default_piece(cx, var, k as usize, &span)
-                .map_err(|e| vec![e])?;
-        }
         // One warning per variable with bits that were read and are not driven.
         let mut undriven: BTreeMap<u32, Undriven> = BTreeMap::new();
         let mut order: Vec<u32> = Vec::new();
@@ -787,8 +801,8 @@ impl Drivers<'_> {
             let value = self.vars[var as usize]
                 .as_ref()
                 .and_then(|s| s.pieces[k as usize].value);
-            // `default_piece` gave every piece a value; the placeholder itself stands in for
-            // one that has none, which the loop check then reports.
+            // Every unit drives its pieces; the placeholder itself stands in for one that was
+            // never driven, which the loop check then reports.
             next.push(value.unwrap_or(ph));
         }
         // The final value of each placeholder: follow `next` to a value that is not one.
@@ -842,29 +856,42 @@ impl Drivers<'_> {
 
     fn undriven_warning(&self, cx: &Cx<'_>, var: u32, u: &Undriven) -> Diagnostic {
         let v = &cx.md.vars[var as usize];
-        let mut bits = String::new();
-        for (i, (lo, hi)) in u.ranges.iter().enumerate() {
-            if i > 0 {
-                bits.push_str(", ");
-            }
-            let _ = write!(bits, "[{}:{lo}]", hi - 1);
-        }
-        let four = u.ranges.first().is_some_and(|r| {
-            self.vars[var as usize]
+        let range = |(lo, hi): (u32, u32)| format!("[{}:{lo}]", hi - 1);
+        // What each range reads as, and the ranges that read alike, in order of appearance.
+        let mut groups: Vec<(&str, Vec<String>)> = Vec::new();
+        for r in &u.ranges {
+            let four = self.vars[var as usize]
                 .as_ref()
-                .is_some_and(|st| st.pieces.iter().any(|p| (p.lo, p.hi) == *r && p.four))
-        });
-        let default = if v.init.is_some() {
-            "the initial value of the variable"
-        } else if four {
-            "don't care"
+                .is_some_and(|st| st.pieces.iter().any(|p| (p.lo, p.hi) == *r && p.four));
+            let label = if default_init(v).is_some() {
+                "the initial value of the variable (IEEE 1800-2023 6.8)"
+            } else if is_net(v.kind) {
+                "z, which is a don't care here (IEEE 1800-2023 6.6)"
+            } else if four {
+                "don't care, as x is (IEEE 1800-2023 6.8, Table 6-7)"
+            } else {
+                "0 (IEEE 1800-2023 6.8, Table 6-7)"
+            };
+            match groups.iter_mut().find(|g| g.0 == label) {
+                Some(g) => g.1.push(range(*r)),
+                None => groups.push((label, vec![range(*r)])),
+            }
+        }
+        let all: Vec<String> = u.ranges.iter().map(|r| range(*r)).collect();
+        let reads = if let [(label, _)] = groups.as_slice() {
+            format!("they read as {label}")
         } else {
-            "0"
+            let parts: Vec<String> = groups
+                .iter()
+                .map(|(label, rs)| format!("{} read as {label}", rs.join(", ")))
+                .collect();
+            parts.join("; ")
         };
         Diagnostic::warning(
             RTL0203,
             format!(
-                "bits {bits} of `{}` are read and never driven; they read as {default} (IEEE 1800-2023 Table 6-7)",
+                "bits {} of `{}` are read and never driven; {reads}",
+                all.join(", "),
                 v.name
             ),
         )

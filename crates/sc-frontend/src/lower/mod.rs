@@ -31,6 +31,7 @@ pub(crate) mod expr;
 mod lvalue;
 mod module;
 mod name;
+mod split;
 
 /// The options of lowering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,13 +212,32 @@ pub fn lower(
     match lowered {
         Ok((ir, tops)) => {
             diags.extend(fold.finish());
+            sort_diags(&mut diags);
             Ok(Lowered { ir, tops, diags })
         }
         Err(mut all) => {
             all.extend(fold.finish());
+            sort_diags(&mut all);
             Err(all)
         }
     }
+}
+
+/// Sorts diagnostics by place, then code, then message, and drops a repeat: the same problem
+/// found by both passes of a module is reported once, and the order does not depend on the
+/// order of the passes.
+fn sort_diags(diags: &mut Vec<Diagnostic>) {
+    let place = |d: &Diagnostic| match d.locations.first() {
+        Some(Location::Span { file, start, end }) => (0u8, file.clone(), *start, *end),
+        _ => (1, String::new(), 0, 0),
+    };
+    diags.sort_by(|a, b| {
+        place(a)
+            .cmp(&place(b))
+            .then_with(|| a.code.as_str().cmp(b.code.as_str()))
+            .then_with(|| a.message.cmp(&b.message))
+    });
+    diags.dedup();
 }
 
 #[cfg(test)]

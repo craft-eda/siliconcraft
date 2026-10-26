@@ -39,8 +39,15 @@ a table.
 - A callee of an instance is below the index of the module that instantiates it, so modules
   are in post-order of the instance tree and instance cycles cannot be written.
 - A module that the RTL instantiates and does not define has no table entry. Its instance
-  names the cell in `library_cell` and the port of each connection in `conn_names`, because the
-  worker does not know the ports of the cell. Lowering takes the ports from the loaded library.
+  names the cell in `library_cell` and the pin of each connection in `conn_names`, because the
+  worker does not know the pins of the cell. The worker writes `conn_names` only for connections
+  by name, and reports a positional connection to an undefined module as an error, so an empty
+  name never arrives (`RTL0127`). Lowering takes the ports from the loaded library.
+- An unpacked struct has at least one field (`RTL0124`), so every aggregate holds bits and the
+  number of leaves of a variable is at most its number of bits.
+- A variable of a net kind (`wire`, `tri`, `uwire`) with an `init` is a net declaration assignment
+  (IEEE 1800-2023 10.3.1): a continuous driver of the whole net, like `assign`. For any other kind,
+  `init` is the value of the variable before any write.
 - The element and field types of a type are below its own index.
 - A statement or expression that the schema cannot hold is a node `unsupported` that points
   into `constructs`.
@@ -57,7 +64,7 @@ the size of the exchange and none recurses on depth.
 | 3 | Operands, children, callees and element types point backwards. | `RTL0105` |
 | 4 | Every expression and statement has at most one parent. | `RTL0111` |
 | 5 | Every span starts at or before its end. | `RTL0119` |
-| 6 | A `bits` type has a width from 1 to 16777216. | `RTL0112` |
+| 6 | A `bits` type has a width from 1 to 16777216, and a struct type has at least one field. | `RTL0112`, `RTL0124` |
 | 7 | Expressions follow the rules below, in table order of the module; then the instances. | `RTL0106`, `RTL0113` to `RTL0118`, `RTL0120` to `RTL0123` |
 | 8 | Every module is a top module or reachable from one. | `RTL0109` |
 
@@ -88,7 +95,7 @@ only when no earlier rule has failed.
 | `sys` | The name is `$signed`, `$unsigned`, `$countones`, `$onehot` or `$onehot0` (`RTL0122`), and there is exactly one argument (`RTL0118`). | `RTL0118`, `RTL0122` |
 | `inside` item | A single value is written as two equal nodes, `lo` and `hi`: two separate subtrees with equal content, never one index twice (rule 4). A range has different bounds. | `RTL0111` |
 | `var` | A variable of kind `local` has `init` null; its initial value is the `init` of its `local` statement. | `RTL0121` |
-| `inst` | Exactly one of `module` and `library_cell` is set. An instance of a module has no `conn_names`, and its number of connections is the number of ports of the callee (`RTL0113`). An instance of a library cell has one `conn_names` entry per connection. | `RTL0113`, `RTL0123` |
+| `inst` | Exactly one of `module` and `library_cell` is set (`RTL0123`). An instance of a module has no `conn_names`, and its number of connections is the number of ports of the callee (`RTL0113`, `RTL0125`). An instance of a library cell has one `conn_names` entry per connection (`RTL0125`), every entry is a pin name and not empty (`RTL0127`), and the cell is not the name of a module of the exchange (`RTL0126`). | `RTL0113`, `RTL0123`, `RTL0125` to `RTL0127` |
 
 # Request
 

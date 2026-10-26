@@ -10,18 +10,20 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_db::library::{PinDirection, PinUse};
+use sc_api::diag::{Diagnostic, Severity};
+use sc_db::library::{ArcKind, PinDirection, PinUse};
 use sc_db::libset::LibSet;
 use sc_word::{OpSpec, SrcSpan, ValueId, WModuleId, WordIr};
 
-use super::driver::{Drivers, OutConn};
+use super::driver::{Drivers, OutConn, declaration_assigns};
 use super::expr::expr;
 use super::lvalue::{Target, targets};
 use super::name::{Layouts, Leaf, module_names};
+use super::split::split_cycles;
 use super::{Cx, LowerOptions, file_path, location};
 use crate::codes::{
-    INDEX_FORWARD, RTL0216, RTL0223, RTL0226, RTL0227, RTL0228, RTL0229, WIDTH_RULE,
+    INDEX_FORWARD, RTL0216, RTL0223, RTL0226, RTL0227, RTL0228, RTL0229, RTL0231, RTL0232,
+    WIDTH_RULE,
 };
 use crate::exchange::model::{Exchange, Inst, Module, PortDir, Span};
 use crate::fold::Fold;
@@ -63,8 +65,11 @@ fn add(cx: &mut Cx<'_>, spec: OpSpec<'_>, span: &Span) -> Result<ValueId, Diagno
 
 /// Lowers every module of the exchange.
 ///
+/// A module that fails gives its errors and the run goes on with the next one; a module that
+/// instantiates a module that failed is skipped, with one note.
+///
 /// # Errors
-/// The diagnostics of the first module that fails, after those of the modules before it.
+/// The errors of every module that fails and the notes and warnings of the run, sorted by place.
 pub(crate) fn lower_modules(
     ex: &Exchange,
     opts: &LowerOptions,
@@ -75,9 +80,31 @@ pub(crate) fn lower_modules(
     let names = module_names(ex);
     let layouts = Layouts::new(ex);
     let mut ir = WordIr::new();
-    let mut callees: Vec<Callee> = Vec::with_capacity(ex.modules.len());
+    // `None` for a module that did not lower.
+    let mut callees: Vec<Option<Callee>> = Vec::with_capacity(ex.modules.len());
     let mut cells: BTreeMap<String, Callee> = BTreeMap::new();
+    let mut errors: Errors = Vec::new();
     for (mi, md) in ex.modules.iter().enumerate() {
+        let failed = md
+            .insts
+            .iter()
+            .filter_map(|i| i.module)
+            .find(|c| callees.get(*c as usize).is_some_and(Option::is_none));
+        if let Some(c) = failed {
+            let callee = ex.modules.get(c as usize).map_or("?", |m| m.def.as_str());
+            errors.push(
+                Diagnostic::note(
+                    RTL0231,
+                    format!(
+                        "module `{}` is not lowered because module `{callee}`, which it instantiates, failed",
+                        md.def
+                    ),
+                )
+                .at(location(ex, &md.span)),
+            );
+            callees.push(None);
+            continue;
+        }
         let name = names.get(mi).map_or("", String::as_str);
         let mut run = Run {
             ex,
@@ -91,18 +118,27 @@ pub(crate) fn lower_modules(
             diags: &mut *diags,
         };
         match run.module(md, name) {
-            Ok(c) => callees.push(c),
+            Ok(c) => callees.push(Some(c)),
             Err(mut e) => {
-                let mut all = std::mem::take(diags);
-                all.append(&mut e);
-                return Err(all);
+                errors.append(&mut e);
+                callees.push(None);
             }
         }
+    }
+    if errors.iter().any(|d| d.severity == Severity::Error) {
+        let mut all = std::mem::take(diags);
+        all.append(&mut errors);
+        return Err(all);
     }
     let tops = ex
         .top
         .iter()
-        .filter_map(|t| callees.get(*t as usize).map(|c| c.word))
+        .filter_map(|t| {
+            callees
+                .get(*t as usize)
+                .and_then(Option::as_ref)
+                .map(|c| c.word)
+        })
         .collect();
     Ok((ir, tops))
 }
@@ -113,7 +149,7 @@ struct Run<'r> {
     opts: &'r LowerOptions,
     libs: Option<&'r LibSet>,
     layouts: &'r Layouts,
-    callees: &'r [Callee],
+    callees: &'r [Option<Callee>],
     ir: &'r mut WordIr,
     cells: &'r mut BTreeMap<String, Callee>,
     fold: &'r mut Fold,
@@ -127,30 +163,35 @@ struct Call {
 }
 
 impl Run<'_> {
+    /// Lowers a module. The units of both passes report their own errors and the others go on.
     fn module(&mut self, md: &Module, name: &str) -> Result<Callee, Errors> {
         let ex = self.ex;
+        let mut errs: Errors = Vec::new();
         if let Some(p) = md.procs.first() {
-            return Err(one(Diagnostic::error(
-                RTL0228,
-                format!(
-                    "module `{}` has {} procedures and procedures are not lowered",
-                    md.def,
-                    md.procs.len()
-                ),
-            )
-            .at(location(ex, &p.span))));
+            errs.push(
+                Diagnostic::error(
+                    RTL0228,
+                    format!(
+                        "module `{}` has {} procedures and procedures are not lowered",
+                        md.def,
+                        md.procs.len()
+                    ),
+                )
+                .at(location(ex, &p.span)),
+            );
         }
         // The ports of this module, as its instances see them.
         let mut callee_ports = Vec::with_capacity(md.ports.len());
         let mut leaves = Vec::with_capacity(md.ports.len());
         for p in &md.ports {
-            let Some(v) = md.vars.get(p.var as usize) else {
-                continue;
+            let v = &md.vars[p.var as usize];
+            let l = match self.layouts.leaves(ex, v.ty, &p.name, &v.span) {
+                Ok(l) => l,
+                Err(e) => {
+                    errs.push(e);
+                    Vec::new()
+                }
             };
-            let l = self
-                .layouts
-                .leaves(ex, v.ty, &p.name, &v.span)
-                .map_err(one)?;
             callee_ports.push(CPort {
                 name: p.name.clone(),
                 input: p.dir == PortDir::In,
@@ -158,12 +199,16 @@ impl Run<'_> {
             });
             leaves.push(l);
         }
-        let calls = md
-            .insts
-            .iter()
-            .map(|i| self.call(i))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(one)?;
+        let mut calls = Vec::with_capacity(md.insts.len());
+        for i in &md.insts {
+            match self.call(i) {
+                Ok(c) => calls.push(c),
+                Err(e) => errs.push(e),
+            }
+        }
+        if !errs.is_empty() {
+            return Err(errs);
+        }
         // The Word module follows the library modules that its instances call, so that the
         // modules of the IR are callee first.
         let m = self.ir.add_module(name).map_err(one)?;
@@ -188,22 +233,34 @@ impl Run<'_> {
             diags: &mut *self.diags,
             opts: self.opts,
         };
-        let mut drivers = Drivers::plan(&mut cx, self.layouts, &outs)?;
-
-        input_ports(&mut cx, &mut drivers, &leaves)?;
-        // Continuous assignments.
+        let (mut drivers, mut errs) = Drivers::plan(&mut cx, self.layouts, &outs);
+        input_ports(&mut cx, &mut drivers, &leaves, &mut errs);
+        for (var, init) in declaration_assigns(md) {
+            if let Err(e) = declaration(&mut cx, &mut drivers, var, init) {
+                errs.push(e);
+            }
+        }
         for a in &md.assigns {
-            let v = expr(&mut cx, &mut drivers, a.rhs).map_err(one)?;
-            let target = targets(&mut cx, &mut drivers, a.lhs).map_err(one)?;
-            drive_parts(&mut cx, &mut drivers, &target, v, &a.span, "the assignment")
-                .map_err(one)?;
+            if let Err(e) = assign(&mut cx, &mut drivers, a.lhs, a.rhs, &a.span) {
+                errs.push(e);
+            }
         }
-        // Instances.
         for (inst, call) in md.insts.iter().zip(&calls) {
-            instance(&mut cx, &mut drivers, inst, call).map_err(one)?;
+            if let Err(e) = instance(&mut cx, &mut drivers, inst, call) {
+                errs.push(e);
+            }
         }
-        output_ports(&mut cx, &mut drivers, &leaves)?;
-        drivers.resolve(&mut cx)?;
+        output_ports(&mut cx, &mut drivers, &leaves, &mut errs);
+        if errs.is_empty() {
+            if let Err(mut e) = drivers.resolve(&mut cx) {
+                errs.append(&mut e);
+            } else if let Err(e) = split_cycles(&mut cx) {
+                errs.push(e);
+            }
+        }
+        if !errs.is_empty() {
+            return Err(errs);
+        }
         Ok(Callee {
             word: m,
             name: name.to_owned(),
@@ -217,6 +274,7 @@ impl Run<'_> {
             let callee = self
                 .callees
                 .get(c as usize)
+                .and_then(Option::as_ref)
                 .ok_or_else(|| {
                     Diagnostic::error(
                         INDEX_FORWARD,
@@ -253,16 +311,26 @@ impl Run<'_> {
         Ok(Call { callee, conns })
     }
 
-    /// The error for a connection of a name that is not a port of the Word module of a cell.
+    /// The error for a connection of a name that is not a port of the Word module of a cell:
+    /// a bus (`RTL0232`), or a pin that is not a signal port, or no pin (`RTL0227`).
     fn not_a_port(&self, cell: &str, name: &str, inst: &Inst) -> Diagnostic {
-        let why = self
-            .libs
-            .and_then(|l| l.cell(cell).map(|id| l.master(id)))
-            .and_then(|m| m.pins.iter().find(|p| p.name == name))
-            .map_or(
-                "the cell has no pin of this name",
-                |_| "the pin is not a signal input or output (power, ground, analog, bidirectional or internal)",
-            );
+        let master = self.libs.and_then(|l| l.cell(cell).map(|id| l.master(id)));
+        let prefix = format!("{name}[");
+        let bit = master.and_then(|m| m.pins.iter().find(|p| p.name.starts_with(&prefix)));
+        if let Some(bit) = bit {
+            return Diagnostic::error(
+                RTL0232,
+                format!(
+                    "instance `{}` of library cell `{cell}` connects `{name}`, which the cell has as the bus of `{}`; bus pins are not supported",
+                    inst.name, bit.name
+                ),
+            )
+            .at(location(self.ex, &inst.span));
+        }
+        let why = master.and_then(|m| m.pins.iter().find(|p| p.name == name)).map_or(
+            "the cell has no pin of this name",
+            |_| "the pin is not a signal input or output (power, ground, analog, bidirectional or internal)",
+        );
         Diagnostic::error(
             RTL0227,
             format!(
@@ -298,28 +366,53 @@ impl Run<'_> {
             .at(at));
         };
         let word = self.ir.add_library_module(cell)?;
+        let master = libs.master(id);
+        let signal =
+            |pin: &sc_db::library::MasterPin| matches!(pin.use_, PinUse::Signal | PinUse::Clock);
+        // The inputs first, so that an output can name the inputs it depends on.
+        let mut input_of_pin: BTreeMap<usize, ValueId> = BTreeMap::new();
+        for (k, pin) in master.pins.iter().enumerate() {
+            if pin.direction == PinDirection::Input && signal(pin) {
+                let op = self.ir.add_op(
+                    word,
+                    OpSpec::Input {
+                        name: &pin.name,
+                        width: 1,
+                    },
+                    None,
+                    None,
+                )?;
+                input_of_pin.insert(k, ValueId::new(self.ir.op_results(op).start));
+            }
+        }
+        // An input reaches an output through a combinational arc of the cell. A sequential
+        // cell (a flop or a latch) has no path from an input to an output.
         let mut ports = Vec::new();
-        for pin in &libs.master(id).pins {
-            let signal = matches!(pin.use_, PinUse::Signal | PinUse::Clock);
+        for (k, pin) in master.pins.iter().enumerate() {
+            if !signal(pin) {
+                continue;
+            }
             match pin.direction {
-                PinDirection::Input if signal => {
-                    self.ir.add_op(
-                        word,
-                        OpSpec::Input {
-                            name: &pin.name,
-                            width: 1,
-                        },
-                        None,
-                        None,
-                    )?;
-                }
-                PinDirection::Output if signal => {
+                PinDirection::Input => {}
+                PinDirection::Output => {
+                    let mut deps: Vec<ValueId> = if master.seq.is_some() {
+                        Vec::new()
+                    } else {
+                        master
+                            .arcs
+                            .iter()
+                            .filter(|a| a.kind == ArcKind::Combinational && usize::from(a.to) == k)
+                            .filter_map(|a| input_of_pin.get(&usize::from(a.from)).copied())
+                            .collect()
+                    };
+                    deps.sort_unstable();
+                    deps.dedup();
                     self.ir.add_op(
                         word,
                         OpSpec::LibraryOutput {
                             name: &pin.name,
                             width: 1,
-                            deps: &[],
+                            deps: &deps,
                         },
                         None,
                         None,
@@ -348,7 +441,8 @@ fn input_ports(
     cx: &mut Cx<'_>,
     drivers: &mut Drivers<'_>,
     leaves: &[Vec<Leaf>],
-) -> Result<(), Errors> {
+    errs: &mut Errors,
+) {
     let md = cx.md;
     for (p, l) in md.ports.iter().zip(leaves) {
         if p.dir != PortDir::In {
@@ -358,22 +452,18 @@ fn input_ports(
         let mut lo = 0;
         for leaf in l {
             let n = format!("{}{}", p.name, leaf.suffix);
-            let v = add(
-                cx,
-                OpSpec::Input {
-                    name: &n,
-                    width: leaf.width,
-                },
-                &var.span,
-            )
-            .map_err(one)?;
-            drivers
-                .drive(cx, p.var, lo, leaf.width, v, &var.span)
-                .map_err(one)?;
+            let spec = OpSpec::Input {
+                name: &n,
+                width: leaf.width,
+            };
+            let driven = add(cx, spec, &var.span)
+                .and_then(|v| drivers.drive(cx, p.var, lo, leaf.width, v, &var.span));
+            if let Err(e) = driven {
+                errs.push(e);
+            }
             lo += leaf.width;
         }
     }
-    Ok(())
 }
 
 /// The `output` ops of the output ports: each reads its variable, so the drivers resolve it.
@@ -381,7 +471,8 @@ fn output_ports(
     cx: &mut Cx<'_>,
     drivers: &mut Drivers<'_>,
     leaves: &[Vec<Leaf>],
-) -> Result<(), Errors> {
+    errs: &mut Errors,
+) {
     let md = cx.md;
     for (p, l) in md.ports.iter().zip(leaves) {
         if p.dir != PortDir::Out {
@@ -390,15 +481,42 @@ fn output_ports(
         let var = &md.vars[p.var as usize];
         let mut lo = 0;
         for leaf in l {
-            let v = drivers
-                .placeholder(cx, p.var, lo, leaf.width, &var.span)
-                .map_err(one)?;
             let n = format!("{}{}", p.name, leaf.suffix);
-            add(cx, OpSpec::Output { name: &n, value: v }, &var.span).map_err(one)?;
+            let made = drivers
+                .placeholder(cx, p.var, lo, leaf.width, &var.span)
+                .and_then(|v| add(cx, OpSpec::Output { name: &n, value: v }, &var.span));
+            if let Err(e) = made {
+                errs.push(e);
+            }
             lo += leaf.width;
         }
     }
-    Ok(())
+}
+
+/// A continuous assignment: the right side drives the targets of the left side.
+fn assign(
+    cx: &mut Cx<'_>,
+    d: &mut Drivers<'_>,
+    lhs: u32,
+    rhs: u32,
+    span: &Span,
+) -> Result<(), Diagnostic> {
+    let v = expr(cx, d, rhs)?;
+    let target = targets(cx, d, lhs)?;
+    drive_parts(cx, d, &target, v, span, "the assignment")
+}
+
+/// A net declaration assignment (IEEE 1800-2023 10.3.1): `init` drives the whole net.
+fn declaration(
+    cx: &mut Cx<'_>,
+    d: &mut Drivers<'_>,
+    var: u32,
+    init: u32,
+) -> Result<(), Diagnostic> {
+    let span = cx.md.vars[var as usize].span;
+    let v = expr(cx, d, init)?;
+    let total = d.width(cx, var)?;
+    d.drive(cx, var, 0, total, v, &span)
 }
 
 /// Splits `value` among `parts` of a left side, most significant first, and drives them.

@@ -17,7 +17,7 @@ use super::super::eval::{Built, Dc, OPTS, eval};
 use super::super::{Lowered, lower};
 use crate::codes::{
     RTL0202, RTL0203, RTL0216, RTL0217, RTL0222, RTL0223, RTL0225, RTL0226, RTL0227, RTL0228,
-    RTL0229, RTL0230, WIDTH_RULE,
+    RTL0229, RTL0230, RTL0232, WIDTH_RULE,
 };
 use crate::exchange::build::{ExBuilder, ModBuilder, span};
 use crate::exchange::model::{BinOp, ConvKind, Exchange, Expr, Span, VarKind};
@@ -171,8 +171,8 @@ fn per_bit_chain_has_no_false_cycle() {
 }
 
 #[test]
-fn disjoint_struct_fields_two_procs() {
-    // s[3:0] = a; s[7:4] = s[3:0] ^ b: one assignment reads the field of the other.
+fn part_selects_of_one_variable_read_each_other() {
+    // s[3:0] = a; s[7:4] = s[3:0] ^ b: one assignment reads the part that the other drives.
     let mut b = ExBuilder::new();
     let t4 = b.bits(4, false, false);
     let t8 = b.bits(8, false, false);
@@ -380,17 +380,18 @@ fn undriven_read_by_type() {
     assert!(w.iter().all(|d| d.severity == Severity::Warning));
     assert_eq!(
         w[0].message,
-        "bits [3:0] of `u4` are read and never driven; they read as don't care \
-         (IEEE 1800-2023 Table 6-7)"
+        "bits [3:0] of `u4` are read and never driven; they read as don't care, as x is \
+         (IEEE 1800-2023 6.8, Table 6-7)"
     );
     assert_eq!(
         w[1].message,
-        "bits [3:0] of `u2` are read and never driven; they read as 0 (IEEE 1800-2023 Table 6-7)"
+        "bits [3:0] of `u2` are read and never driven; they read as 0 \
+         (IEEE 1800-2023 6.8, Table 6-7)"
     );
     assert_eq!(
         w[2].message,
         "bits [3:0] of `ui` are read and never driven; they read as the initial value of \
-         the variable (IEEE 1800-2023 Table 6-7)"
+         the variable (IEEE 1800-2023 6.8)"
     );
     // The location is the first read.
     let loc = |s, e| {
@@ -415,20 +416,21 @@ fn undriven_read_by_type() {
 fn undriven_reads_name_each_range_once_per_variable() {
     // Two reads of one variable, and a driven part in the middle: the undriven ranges are
     // listed in one warning.
-    let ex = simple(&[("a", 2)], &[("y", 8)], &[("v", 8)], |m, v| {
+    let mut ex = simple(&[("a", 2)], &[("y", 8)], &[("v", 8)], |m, v| {
         let (a, y, vv) = (v[0], v[1], v[2]);
         let lhs = part(m, vv, 8, 3, 2);
         let rhs = m.refv(a);
         m.assign(lhs, rhs);
         copy(m, y, vv);
     });
+    ex.modules[0].vars[2].kind = VarKind::Variable;
     let l = lowered(&ex);
     let w = of(&l.diags, &RTL0203);
     assert_eq!(w.len(), 1, "{:#?}", l.diags);
     assert_eq!(
         w[0].message,
         "bits [1:0], [7:4] of `v` are read and never driven; they read as 0 \
-         (IEEE 1800-2023 Table 6-7)"
+         (IEEE 1800-2023 6.8, Table 6-7)"
     );
     assert_eq!(
         text(&l),
@@ -746,8 +748,8 @@ fn array_and_struct_ports_are_split() {
     assert_eq!(w.len(), 1, "{:#?}", l.diags);
     assert_eq!(
         w[0].message,
-        "bits [7:0], [15:8] of `o` are read and never driven; they read as don't care \
-         (IEEE 1800-2023 Table 6-7)"
+        "bits [7:0], [15:8] of `o` are read and never driven; they read as z, which is a \
+         don't care here (IEEE 1800-2023 6.6)"
     );
     assert_clean(&l);
 }
@@ -897,8 +899,8 @@ fn concat_left_side_targets() {
 use sc_core::geom::Point;
 use sc_core::id::{FootprintId, LibCellId, SiteId};
 use sc_db::library::{
-    DelayKind, Footprint, Library, Master, MasterClass, MasterPin, PinDirection, PinUse, Site,
-    SiteClass, Symmetry,
+    ArcKind, DelayKind, Footprint, Library, Master, MasterClass, MasterPin, Nldm, PinDirection,
+    PinUse, Sense, Site, SiteClass, Symmetry, TimingArc,
 };
 use sc_db::{LibSet, LoadedLib};
 
@@ -935,6 +937,22 @@ fn icg_set() -> LibSet {
                 pin("VPWR", Inout, Power),
             ],
         ),
+        (
+            "MIX",
+            vec![
+                pin("A", Input, Signal),
+                pin("B", Input, Signal),
+                pin("Y", Output, Signal),
+            ],
+        ),
+        (
+            "REG2",
+            vec![
+                pin("D[0]", Input, Signal),
+                pin("D[1]", Input, Signal),
+                pin("Q", Output, Signal),
+            ],
+        ),
         ("TIE", vec![pin("HI", Output, Signal)]),
     ];
     let masters: Vec<Master> = cells
@@ -957,6 +975,20 @@ fn icg_set() -> LibSet {
             footprint: FootprintId::new(0),
         })
         .collect();
+    let mut masters = masters;
+    // `MIX`: `A` reaches `Y` through logic, `B` only through a clock-to-output arc.
+    let arc = |from, kind| TimingArc {
+        from,
+        to: 2,
+        kind,
+        sense: Sense::Non,
+        when: None,
+        tables: Nldm::default(),
+        fit: None,
+    };
+    if let Some(mix) = masters.iter_mut().find(|m| m.name == "MIX") {
+        mix.arcs = vec![arc(0, ArcKind::Combinational), arc(1, ArcKind::RisingEdge)];
+    }
     let members = (0..masters.len())
         .map(|i| LibCellId::new(u32::try_from(i).unwrap()))
         .collect();
@@ -1363,7 +1395,11 @@ fn unknown_undriven_read_reaches_a_two_state_conversion() {
     let l4 = b.bits(4, false, true);
     let b4 = b.bits(4, false, false);
     let conv = |m: &mut ModBuilder<'_>, u: u32, s: Span| {
-        let a = m.refv(u);
+        let a = m.expr(Expr::Ref {
+            var: u,
+            ty: l4,
+            span: s,
+        });
         m.expr(Expr::Conv {
             kind: ConvKind::Keep,
             a,
@@ -1436,4 +1472,368 @@ fn driven_four_state_read_is_not_unknown() {
         text(&l),
         "sc.word 1\nmodule \"t\" {\n  %0 = input \"a\" : i4\n  output \"y\" %0\n}\n"
     );
+}
+
+// ----- net declaration assignments, errors and cycles -----
+
+#[test]
+fn net_declaration_assignment_is_a_driver() {
+    // `wire w = 1'b0; assign w = x;`: two drivers.
+    let mut b = ExBuilder::new();
+    let t1 = b.bits(1, false, true);
+    let mut m = b.module("t");
+    let x = m.input("x", t1);
+    let y = m.output("y", t1);
+    let w = m.var("w", VarKind::Wire, t1);
+    let zero = m.konst(t1, "0");
+    m.set_init(w, zero);
+    copy(&mut m, w, x);
+    copy(&mut m, y, w);
+    m.done();
+    let mut ex = b.finish(&[0]);
+    ex.modules[0].vars[2].span = at(3, 12);
+    set_assign_span(&mut ex, 0, 0, at(20, 30));
+    let d = errors(&ex);
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code, RTL0202);
+    assert_eq!(
+        d[0].message,
+        "bits [0:0] of `w` have more than one driver: the net declaration assignment of `w` at \
+         test.sv:3..12 and the continuous assignment at test.sv:20..30"
+    );
+
+    // `wire [3:0] w = a;` alone drives `w`, and reading it is no RTL0230 and no RTL0203.
+    let mut b = ExBuilder::new();
+    let t4 = b.bits(4, false, true);
+    let mut m = b.module("t");
+    let a = m.input("a", t4);
+    let y = m.output("y", t4);
+    let w = m.var("w", VarKind::Wire, t4);
+    let ra = m.refv(a);
+    m.set_init(w, ra);
+    copy(&mut m, y, w);
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    assert_eq!(l.diags, Vec::new());
+    assert_eq!(
+        text(&l),
+        "sc.word 1\nmodule \"t\" {\n  %0 = input \"a\" : i4\n  output \"y\" %0\n}\n"
+    );
+
+    // The initial value of a variable (not a net) is a default and not a driver.
+    let mut b = ExBuilder::new();
+    let t4 = b.bits(4, false, false);
+    let mut m = b.module("t");
+    let (a, y) = (m.input("a", t4), m.output("y", t4));
+    let v = m.var("v", VarKind::Variable, t4);
+    let three = m.konst(t4, "3");
+    m.set_init(v, three);
+    copy(&mut m, v, a);
+    copy(&mut m, y, v);
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    assert_eq!(run(&l, &[("a", 9)])["y"], 9);
+}
+
+#[test]
+fn undriven_net_reads_as_z() {
+    let mut b = ExBuilder::new();
+    let t2 = b.bits(2, false, true);
+    let mut m = b.module("t");
+    let y = m.output("y", t2);
+    let w = m.var("w", VarKind::Wire, t2);
+    copy(&mut m, y, w);
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    let w = of(&l.diags, &RTL0203);
+    assert_eq!(w.len(), 1, "{:#?}", l.diags);
+    assert_eq!(
+        w[0].message,
+        "bits [1:0] of `w` are read and never driven; they read as z, which is a don't care \
+         here (IEEE 1800-2023 6.6)"
+    );
+    assert_eq!(
+        text(&l),
+        "sc.word 1\nmodule \"t\" {\n  %0 = dontcare : i2\n  output \"y\" %0\n}\n"
+    );
+}
+
+#[test]
+fn undriven_ranges_say_what_each_reads_as() {
+    // A struct variable with a four-state field and a two-state field, read through its port:
+    // the two ranges read differently, and the message says so.
+    let mut b = ExBuilder::new();
+    let t4 = b.bits(4, false, true);
+    let b4 = b.bits(4, false, false);
+    let st = b.struct_type(&[("x", t4), ("y", b4)]);
+    let mut m = b.module("t");
+    m.output("o", st);
+    m.done();
+    let mut ex = b.finish(&[0]);
+    ex.modules[0].vars[0].kind = VarKind::Variable;
+    let l = lowered(&ex);
+    let w = of(&l.diags, &RTL0203);
+    assert_eq!(w.len(), 1, "{:#?}", l.diags);
+    assert_eq!(
+        w[0].message,
+        "bits [3:0], [7:4] of `o` are read and never driven; [3:0] read as don't care, as x \
+         is (IEEE 1800-2023 6.8, Table 6-7); [7:4] read as 0 (IEEE 1800-2023 6.8, Table 6-7)"
+    );
+}
+
+#[test]
+fn errors_of_all_modules_are_reported_and_callers_are_skipped() {
+    // `bad_pass1` has two drivers on `y[2]`, `bad_pass2` gives 4 bits to an 8-bit target, and
+    // `both` has each. `top` instantiates `bad_pass1`, so it is skipped with one note.
+    let mut b = ExBuilder::new();
+    let t1 = b.bits(1, false, false);
+    let t4 = b.bits(4, false, false);
+    let t8 = b.bits(8, false, false);
+    let mut m = b.module("bad_pass1");
+    let (a, c) = (m.input("a", t4), m.input("c", t1));
+    let y = m.output("y", t4);
+    let (l0, r0) = (part(&mut m, y, 4, 3, 0), m.refv(a));
+    m.assign(l0, r0);
+    let (l1, r1) = (bit(&mut m, y, 4, 2, false), m.refv(c));
+    m.assign(l1, r1);
+    let m1 = m.done();
+    let mut m = b.module("bad_pass2");
+    let (a, y) = (m.input("a", t4), m.output("y", t8));
+    copy(&mut m, y, a);
+    m.done();
+    let mut m = b.module("both");
+    let (a, c) = (m.input("a", t4), m.input("c", t1));
+    let (y, z) = (m.output("y", t4), m.output("z", t8));
+    let (l0, r0) = (part(&mut m, y, 4, 3, 0), m.refv(a));
+    m.assign(l0, r0);
+    let (l1, r1) = (bit(&mut m, y, 4, 2, false), m.refv(c));
+    m.assign(l1, r1);
+    copy(&mut m, z, a);
+    m.done();
+    let mut top = b.module("top");
+    let (a, c) = (top.input("a", t4), top.input("c", t1));
+    let y = top.output("y", t4);
+    let (ra, rc, ry) = (top.refv(a), top.refv(c), top.refv(y));
+    top.inst("u", m1, &[Some(ra), Some(rc), Some(ry)]);
+    top.done();
+    let mut ex = b.finish(&[1, 2, 3]);
+    // Every module at its own place, so that the order of the report is the order of the places.
+    for (i, md) in ex.modules.iter_mut().enumerate() {
+        let base = 100 * (u32::try_from(i).unwrap() + 1);
+        md.span = at(base, base + 1);
+        for (k, a) in md.assigns.iter_mut().enumerate() {
+            let start = base + 10 * (u32::try_from(k).unwrap() + 1);
+            a.span = at(start, start + 1);
+        }
+    }
+    let d = errors(&ex);
+    let got: Vec<(&str, &str)> = d
+        .iter()
+        .map(|x| (x.code.as_str(), x.message.as_str()))
+        .collect();
+    let both = |a: u32, b: u32| {
+        format!(
+            "bits [2:2] of `y` have more than one driver: the continuous assignment at \
+             test.sv:{a}..{} and the continuous assignment at test.sv:{b}..{}",
+            a + 1,
+            b + 1
+        )
+    };
+    let width = "the assignment gives 4 bits to a target of 8 bits";
+    let (first, second) = (both(110, 120), both(310, 320));
+    let skip =
+        "module `top` is not lowered because module `bad_pass1`, which it instantiates, failed";
+    assert_eq!(
+        got,
+        [
+            ("RTL0202", first.as_str()),
+            ("RTL0106", width),
+            ("RTL0202", second.as_str()),
+            ("RTL0106", width),
+            ("RTL0231", skip),
+        ]
+    );
+    assert_eq!(d[4].severity, Severity::Note);
+    // The report is the same on every run.
+    assert_eq!(errors(&ex), d);
+}
+
+#[test]
+fn bus_pin_is_rtl0232() {
+    let set = icg_set();
+    let mut b = ExBuilder::new();
+    let t1 = b.bits(1, false, false);
+    let mut m = b.module("top");
+    let (x, q) = (m.input("x", t1), m.output("q", t1));
+    let (rx, rq) = (m.refv(x), m.refv(q));
+    m.inst_library("r", "REG2", &[("D", Some(rx)), ("Q", Some(rq))]);
+    m.done();
+    let d = lower_with(&b.finish(&[0]), &set).unwrap_err();
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code, RTL0232);
+    assert_eq!(
+        d[0].message,
+        "instance `r` of library cell `REG2` connects `D`, which the cell has as the bus of \
+         `D[0]`; bus pins are not supported"
+    );
+    // The bits connect by their names.
+    let mut b = ExBuilder::new();
+    let t1 = b.bits(1, false, false);
+    let mut m = b.module("top");
+    let (x, q) = (m.input("x", t1), m.output("q", t1));
+    let (r0, r1, rq) = (m.refv(x), m.refv(x), m.refv(q));
+    m.inst_library(
+        "r",
+        "REG2",
+        &[("D[0]", Some(r0)), ("D[1]", Some(r1)), ("Q", Some(rq))],
+    );
+    m.done();
+    let l = lower_with(&b.finish(&[0]), &set).unwrap();
+    assert!(text(&l).contains("input \"D[0]\" : i1"), "{}", text(&l));
+}
+
+/// `y = c` where `c[4:1] = g | (p & c[3:0])` and `c[0] = cin`: a ripple in vector form.
+fn ripple(n: u32) -> Exchange {
+    let mut b = ExBuilder::new();
+    let tn = b.bits(n, false, false);
+    let tc = b.bits(n + 1, false, false);
+    let t1 = b.bits(1, false, false);
+    let mut m = b.module("t");
+    let (g, p, cin) = (m.input("g", tn), m.input("p", tn), m.input("cin", t1));
+    let y = m.output("y", tc);
+    let c = m.var("c", VarKind::Wire, tc);
+    let (hi, rg) = (part(&mut m, c, n + 1, n, 1), m.refv(g));
+    let (rp, low) = (m.refv(p), part(&mut m, c, n + 1, n - 1, 0));
+    let and = m.binary(BinOp::And, rp, low);
+    let or = m.binary(BinOp::Or, rg, and);
+    m.assign(hi, or);
+    let (lc, rcin) = (bit(&mut m, c, n + 1, 0, false), m.refv(cin));
+    m.assign(lc, rcin);
+    copy(&mut m, y, c);
+    m.done();
+    b.finish(&[0])
+}
+
+#[test]
+fn vector_form_of_a_ripple_has_no_false_cycle() {
+    // The word-level `or` reads bits of `c` that it writes; bit by bit nothing depends on
+    // itself, so the lowering rewrites it per bit and the verifier finds no cycle.
+    let n = 4;
+    let l = lowered(&ripple(n));
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    // Exhaustive: c[0] = cin and c[i+1] = g[i] | (p[i] & c[i]).
+    for g in 0..16u128 {
+        for p in 0..16u128 {
+            for cin in 0..2u128 {
+                let mut c = cin;
+                for i in 0..n {
+                    let bit = ((g >> i) & 1) | (((p >> i) & 1) & ((c >> i) & 1));
+                    c |= bit << (i + 1);
+                }
+                let got = run(&l, &[("g", g), ("p", p), ("cin", cin)])["y"];
+                assert_eq!(got, c, "g={g:#x} p={p:#x} cin={cin}");
+            }
+        }
+    }
+    // The ops of the cycle were replaced: the module has no 4-bit `or` left.
+    let wide =
+        l.ir.ops_of(l.tops[0])
+            .into_iter()
+            .filter(|o| {
+                l.ir.op_kind(*o) == OpKind::Or
+                    && l.ir
+                        .value_width(sc_word::ValueId::new(l.ir.op_results(*o).start))
+                        > 1
+            })
+            .count();
+    assert_eq!(wide, 0);
+}
+
+#[test]
+fn shifted_vector_assignment_has_no_false_cycle() {
+    // assign c[7:1] = c[6:0]; assign c[0] = cin: every bit of c is cin.
+    let ex = simple(&[("cin", 1)], &[("y", 8)], &[("c", 8)], |m, v| {
+        let (cin, y, c) = (v[0], v[1], v[2]);
+        let (hi, lo) = (part(m, c, 8, 7, 1), part(m, c, 8, 6, 0));
+        m.assign(hi, lo);
+        let (l0, r0) = (bit(m, c, 8, 0, false), m.refv(cin));
+        m.assign(l0, r0);
+        copy(m, y, c);
+    });
+    let l = lowered(&ex);
+    assert_clean(&l);
+    assert_eq!(run(&l, &[("cin", 1)])["y"], 0xff);
+    assert_eq!(run(&l, &[("cin", 0)])["y"], 0);
+}
+
+#[test]
+fn a_loop_between_bits_is_still_a_cycle() {
+    // a[0] = a[1] ^ x[0]; a[1] = a[0] ^ x[1]: each bit depends on the other, so the
+    // rewriting does not remove it and the verifier reports it.
+    let ex = simple(&[("x", 2)], &[("y", 2)], &[("a", 2)], |m, v| {
+        let (x, y, a) = (v[0], v[1], v[2]);
+        let base = m.refv(a);
+        let (i1, i0) = (bit(m, a, 2, 1, false), bit(m, a, 2, 0, false));
+        let t2 = m.bits(2, false, false);
+        let swapped = m.expr(Expr::Concat {
+            items: vec![i0, i1],
+            ty: t2,
+            span: span(),
+        });
+        let _ = base;
+        let rx = m.refv(x);
+        let xor = m.binary(BinOp::Xor, swapped, rx);
+        let la = m.refv(a);
+        m.assign(la, xor);
+        copy(m, y, a);
+    });
+    let l = lowered(&ex);
+    let r = verify(&l);
+    let cycles = r
+        .diags
+        .iter()
+        .filter(|d| d.code.as_str() == "WRD0104")
+        .count();
+    assert_eq!(cycles, 1, "{:?}", r.diags);
+}
+
+#[test]
+fn library_paths_come_from_the_combinational_arcs() {
+    // `Y` of `MIX` depends on `A` through a combinational arc and on `B` through a
+    // clock-to-output arc only, so a loop from `Y` to `A` is a cycle and one to `B` is not.
+    let set = icg_set();
+    let build = |feed: &str| {
+        let mut b = ExBuilder::new();
+        let t1 = b.bits(1, false, false);
+        let mut m = b.module("top");
+        let x = m.input("x", t1);
+        let q = m.output("q", t1);
+        let w = m.var("w", VarKind::Wire, t1);
+        let (rx, rw, rw2) = (m.refv(x), m.refv(w), m.refv(w));
+        let (a, bb) = if feed == "A" { (rw, rx) } else { (rx, rw) };
+        m.inst_library(
+            "u",
+            "MIX",
+            &[("A", Some(a)), ("B", Some(bb)), ("Y", Some(rw2))],
+        );
+        copy(&mut m, q, w);
+        m.done();
+        lower_with(&b.finish(&[0]), &set).unwrap()
+    };
+    let through_a = build("A");
+    assert!(
+        text(&through_a).contains("%2 = output \"Y\" %0 : i1"),
+        "{}",
+        text(&through_a)
+    );
+    let codes = |l: &Lowered| -> Vec<String> {
+        verify(l)
+            .diags
+            .iter()
+            .map(|d| d.code.as_str().to_owned())
+            .collect()
+    };
+    assert_eq!(codes(&through_a), ["WRD0104"]);
+    assert_eq!(codes(&build("B")), Vec::<String>::new());
 }
