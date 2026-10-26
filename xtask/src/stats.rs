@@ -37,6 +37,8 @@ fn gcd(a: u64, b: u64) -> u64 {
 struct Stats {
     nodes: usize,
     masters: usize,
+    /// Nodes with a width or height that is not an even whole number.
+    odd: usize,
     fractions: BTreeSet<u64>,
     /// The least common multiple of the denominators, or `None` when a value has none.
     lcm: Option<u64>,
@@ -80,6 +82,15 @@ fn stats(b: &Bookshelf) -> Result<Stats> {
     Ok(Stats {
         nodes: b.nodes.len(),
         masters: m.masters.len(),
+        odd: b
+            .nodes
+            .iter()
+            .filter(|n| {
+                [n.size.0, n.size.1]
+                    .iter()
+                    .any(|v| (v / 2.0).fract() != 0.0)
+            })
+            .count(),
         fractions,
         lcm,
     })
@@ -106,9 +117,10 @@ pub fn run() -> Result<()> {
             .lcm
             .map_or("none up to 1024".to_owned(), |l| l.to_string());
         println!(
-            "{name}: nodes {} masters {} nodes/master {ratio:.2} fractions {{{}}}{} minimal exact scale {need} (floor 2)",
+            "{name}: nodes {} masters {} nodes/master {ratio:.2} odd-size nodes {} fractions {{{}}}{} minimal exact scale {need}",
             s.nodes,
             s.masters,
+            s.odd,
             fr.join(", "),
             if more > 0 {
                 format!(" and {more} more")
@@ -122,7 +134,7 @@ pub fn run() -> Result<()> {
         }
     }
     if exact {
-        println!("minimal exact scale over all benchmarks: {scale} (the knob floor is 2)");
+        println!("minimal exact scale over all benchmarks: {scale}");
     } else {
         println!("no exact scale up to denominator {MAX_DEN} for some benchmark");
     }

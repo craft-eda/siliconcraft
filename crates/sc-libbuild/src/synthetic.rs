@@ -8,7 +8,7 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Point, Rect};
 use sc_core::id::SiteId;
 use sc_core::id::{FootprintId, LayerId};
-use sc_core::units::DbuPerMicron;
+use sc_core::units::{DbuPerMicron, UnitError};
 use sc_db::library::format::{self, Meta};
 use sc_db::library::model::{
     ArcKind, DelayKind, Direction, Fit, FittedDelay, InputDigest, InputRole, Layer, LayerKind,
@@ -71,7 +71,7 @@ pub struct SyntheticSource {
 /// The semantic knobs of the synthetic path.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SyntheticKnobs {
-    /// Database units per Bookshelf unit. At least 2, so half units are exact.
+    /// Database units per Bookshelf unit. At least 1.
     pub scale: u32,
     /// The delay of every arc, in ps.
     pub unit_delay_ps: f64,
@@ -80,7 +80,7 @@ pub struct SyntheticKnobs {
 impl Default for SyntheticKnobs {
     fn default() -> Self {
         Self {
-            scale: 2,
+            scale: 1,
             unit_delay_ps: 1.0,
         }
     }
@@ -98,6 +98,16 @@ impl SyntheticKnobs {
     }
 }
 
+/// The smallest scale above `scale` that makes `v` exact, up to a factor of 1024.
+fn exact_scale(v: f64, scale: u32) -> Option<u32> {
+    (1..=1024u32).find_map(|d| {
+        let x = v * f64::from(scale) * f64::from(d);
+        ((x - x.round()).abs() < 1e-6)
+            .then(|| scale.checked_mul(d))
+            .flatten()
+    })
+}
+
 /// Converts a length in Bookshelf units to DBU, reporting `LB0007` or `LB0002`.
 fn conv(dbu: DbuPerMicron, v: f64, what: &str, ctx: &mut Ctx) -> Dbu {
     if !v.is_finite() {
@@ -107,7 +117,14 @@ fn conv(dbu: DbuPerMicron, v: f64, what: &str, ctx: &mut Ctx) -> Dbu {
     match dbu.to_dbu(v) {
         Ok(d) => d,
         Err(e) => {
-            ctx.emit(LB0002, format!("{what}: {e}"), None);
+            let hint = match (&e, exact_scale(v, dbu.get())) {
+                (UnitError::NotExact { .. }, Some(s)) => format!(
+                    "; lib.synthetic.scale is {}, use {s} or a multiple of it",
+                    dbu.get()
+                ),
+                _ => format!("; lib.synthetic.scale is {}", dbu.get()),
+            };
+            ctx.emit(LB0002, format!("{what}: {e}{hint}"), None);
             0
         }
     }
@@ -231,19 +248,16 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, knobs: &SyntheticKnobs, ctx: &
 
 /// Checks the knobs and returns the DBU scale, or `None` after reporting an error.
 fn check_knobs(knobs: &SyntheticKnobs, ctx: &mut Ctx) -> Option<DbuPerMicron> {
-    let dbu = match DbuPerMicron::new(knobs.scale) {
-        Ok(d) if knobs.scale >= 2 => d,
-        _ => {
-            ctx.emit(
-                LB0014,
-                format!(
-                    "the Bookshelf scale is {}, it must be at least 2",
-                    knobs.scale
-                ),
-                None,
-            );
-            return None;
-        }
+    let Ok(dbu) = DbuPerMicron::new(knobs.scale) else {
+        ctx.emit(
+            LB0014,
+            format!(
+                "the Bookshelf scale is {}, it must be at least 1",
+                knobs.scale
+            ),
+            None,
+        );
+        return None;
     };
     if !knobs.unit_delay_ps.is_finite() {
         ctx.emit(LB0007, "the unit delay is not finite", None);
@@ -271,7 +285,7 @@ fn check_knobs(knobs: &SyntheticKnobs, ctx: &mut Ctx) -> Option<DbuPerMicron> {
 ///
 /// # Errors
 ///
-/// Returns every diagnostic when any is an error: `LB0014` for a scale below 2, `LB0002` for a
+/// Returns every diagnostic when any is an error: `LB0014` for a scale of 0, `LB0002` for a
 /// length that is not a whole number of DBU, `LB0007` for a length or delay that is not finite,
 /// `LB0005` for a repeated cell name, `LB0041` for a repeated pin name, `LB0029` for a cell with more than 65535 pins,
 /// `LB0030` for a unit delay that is zero or negative, or an `.sclib` encoding error.
@@ -419,7 +433,16 @@ mod tests {
             (3.0, 1.0),
             vec![pin("a", (-1.5, 0.5), PinDirection::Input)],
         )]);
-        let b = build_synthetic(&src, &[file(b"x")], &SyntheticKnobs::default(), "t").unwrap();
+        let b = build_synthetic(
+            &src,
+            &[file(b"x")],
+            &SyntheticKnobs {
+                scale: 2,
+                ..SyntheticKnobs::default()
+            },
+            "t",
+        )
+        .unwrap();
         let m = &b.library.masters[0];
         assert_eq!(m.size, Point { x: 6, y: 2 });
         let at = Point { x: 0, y: 2 };
@@ -430,10 +453,31 @@ mod tests {
     }
 
     #[test]
-    fn scale_one_is_error() {
+    fn odd_size_needs_scale_two() {
+        let src = source(vec![cell(
+            (3.0, 2.0),
+            vec![pin("a", (0.0, 0.0), PinDirection::Input)],
+        )]);
+        let one = SyntheticKnobs::default();
+        assert_eq!(one.scale, 1);
+        let e = build_synthetic(&src, &[], &one, "t").unwrap_err();
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].code.as_str(), "LB0002");
+        assert!(
+            e[0].message.contains("lib.synthetic.scale is 1, use 2"),
+            "{}",
+            e[0].message
+        );
+        let two = SyntheticKnobs { scale: 2, ..one };
+        let b = build_synthetic(&src, &[], &two, "t").unwrap();
+        assert_eq!(b.library.masters[0].size, Point { x: 6, y: 4 });
+    }
+
+    #[test]
+    fn scale_zero_is_error() {
         let src = source(vec![]);
         let knobs = SyntheticKnobs {
-            scale: 1,
+            scale: 0,
             ..SyntheticKnobs::default()
         };
         assert_eq!(codes(build_synthetic(&src, &[], &knobs, "t")), ["LB0014"]);

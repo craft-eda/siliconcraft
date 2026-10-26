@@ -18,6 +18,10 @@ pub const BKS0006: Code = Code::new("BKS0006");
 pub const BKS0007: Code = Code::new("BKS0007");
 /// A Bookshelf node with more than 65535 net pins.
 pub const BKS0110: Code = Code::new("BKS0110");
+/// A node name listed twice in a Bookshelf `.nodes` file.
+pub const BKS0111: Code = Code::new("BKS0111");
+/// A Bookshelf design with more masters than a `u32` numbers.
+pub const BKS0112: Code = Code::new("BKS0112");
 
 /// The input is longer than `u32::MAX` bytes, so spans cannot address it.
 pub const IO0001: Code = Code::new("IO0001");
@@ -197,9 +201,8 @@ pub const CODES: &[CodeInfo] = &[
         summary: "Bookshelf value of the wrong type or range",
         explanation: "A Bookshelf value is not a finite number where a number is required, a \
                       count or size is negative or not an integer, or a pin direction or \
-                      orientation is not one the format knows. A node name listed twice in the \
-                      `.nodes` file is also this error, when the masters are built. The message \
-                      names the field. Severity: error.",
+                      orientation is not one the format knows. The message names the field. \
+                      Severity: error.",
     },
     CodeInfo {
         code: BKS0006,
@@ -219,6 +222,18 @@ pub const CODES: &[CodeInfo] = &[
         summary: "Bookshelf node with too many pins",
         explanation: "A node has more than 65535 pins on the nets, which is more than a \
                       library master can number. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0111,
+        summary: "Bookshelf node name listed twice",
+        explanation: "The `.nodes` file lists the same node name twice, so a net pin cannot \
+                      name one node. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0112,
+        summary: "too many Bookshelf masters",
+        explanation: "The design has more than 4294967295 distinct masters, which is more \
+                      than a `u32` numbers. Severity: error.",
     },
     CodeInfo {
         code: IO0001,
@@ -750,6 +765,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 75);
+        assert_eq!(CODES.len(), 77);
     }
 }

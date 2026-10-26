@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use sc_api::diag::Diagnostic;
 
 use crate::bookshelf::model::{Bookshelf, NodeKind, PinDir};
-use crate::codes::{BKS0005, BKS0110};
+use crate::codes::{BKS0110, BKS0111, BKS0112};
 
 /// A master: the geometry that nodes share.
 #[derive(Clone, Debug, PartialEq)]
@@ -72,15 +72,15 @@ fn dir_tag(d: PinDir) -> u8 {
 ///
 /// # Errors
 ///
-/// `BKS0005` for a node name that `.nodes` lists twice, `BKS0110` for each node with more than
-/// 65535 pins.
+/// `BKS0111` for a node name that `.nodes` lists twice, `BKS0110` for each node with more than
+/// 65535 pins, `BKS0112` for more than `u32::MAX` masters.
 pub fn masters(b: &Bookshelf) -> Result<Masters, Vec<Diagnostic>> {
     let mut index: HashMap<&str, usize> = HashMap::with_capacity(b.nodes.len());
     let mut dups = Vec::new();
     for (i, n) in b.nodes.iter().enumerate() {
         if index.insert(n.name.value.as_str(), i).is_some() {
             dups.push(Diagnostic::error(
-                BKS0005,
+                BKS0111,
                 format!(
                     "node name `{}` is listed twice",
                     n.name.value.chars().take(64).collect::<String>()
@@ -146,7 +146,7 @@ pub fn masters(b: &Bookshelf) -> Result<Masters, Vec<Diagnostic>> {
         );
         let Ok(next) = u32::try_from(out.len()) else {
             return Err(vec![Diagnostic::error(
-                BKS0005,
+                BKS0112,
                 "the design has more than 4294967295 masters",
             )]);
         };
@@ -380,6 +380,6 @@ mod tests {
         );
         let e = masters(&b).unwrap_err();
         assert_eq!(e.len(), 1);
-        assert_eq!(e[0].code.as_str(), "BKS0005");
+        assert_eq!(e[0].code.as_str(), "BKS0111");
     }
 }

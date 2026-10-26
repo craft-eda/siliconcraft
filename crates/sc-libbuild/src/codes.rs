@@ -42,7 +42,7 @@ pub const LB0012: Code = Code::new("LB0012");
 /// A layer or site name is unknown.
 pub const LB0013: Code = Code::new("LB0013");
 
-/// The Bookshelf scale is below 2.
+/// The Bookshelf scale is 0.
 pub const LB0014: Code = Code::new("LB0014");
 
 /// A table is malformed: its `values` count does not match its index lengths, or an index is not
@@ -251,9 +251,9 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: LB0014,
-        summary: "Bookshelf scale below 2",
-        explanation: "The scale (database units per micron) of a Bookshelf build is below \
-                      2. Raise the scale knob. Severity: error.",
+        summary: "Bookshelf scale is 0",
+        explanation: "The scale (database units per micron) of a Bookshelf build is 0. Set \
+                      `lib.synthetic.scale` to 1 or more. Severity: error.",
     },
     CodeInfo {
         code: LB0015,
