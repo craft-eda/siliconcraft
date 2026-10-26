@@ -9,7 +9,8 @@
 //!   with its bus range), one `wire` per other net in net ID order (a vector once, at its first
 //!   bit), the constant nets as `assign`, the ports whose net has another name as `assign`,
 //!   then the instances in ID order with named connections. Unconnected pins are left out.
-//! - A net with bits and no bus row is declared `[max:min]` over the bits present.
+//! - A net with bits and no bus row is declared over the bits present. The first bit in net ID
+//!   order is the msb and the second bit gives the direction, so the range can be `[1:3]`.
 //! - The constant nets `<const0>` and `<const1>` are never named: a connection to one is the
 //!   literal `1'b0` or `1'b1`. An unconnected bit inside a connection of a vector pin is `1'bz`.
 //! - A run of pin bits that is a slice of one bus in the order of its range is a bit select, a

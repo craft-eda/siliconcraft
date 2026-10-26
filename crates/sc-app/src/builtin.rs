@@ -215,7 +215,6 @@ pub struct LibBuilt {
     pub out: String,
 }
 
-/// `lib.build` lives here and not in `sc-libbuild`, which cannot depend on the kernel context.
 /// Emits every diagnostic but the first error and returns that error as the failure of the
 /// command. The runner records the returned error once, so it is not also emitted. Without an
 /// error, everything is emitted and the failure is the internal error `APP0801`, which names
@@ -238,6 +237,7 @@ pub(crate) fn fail(ctx: &mut Ctx, diags: Vec<Diagnostic>, what: &str) -> Diagnos
     })
 }
 
+/// `lib.build` lives here and not in `sc-libbuild`, which cannot depend on the kernel context.
 struct LibBuildCmd {
     /// The build id, the tool version of the library.
     build: BuildId,

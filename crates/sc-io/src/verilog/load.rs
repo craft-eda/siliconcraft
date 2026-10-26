@@ -8,10 +8,11 @@
 //!   the order of their first instance. Modules that the top does not reach follow, each after
 //!   its own children, in file order.
 //! - Per module: ports in header order (the bits of a vector from the declared msb to lsb),
-//!   one bus row per vector port, then the nets of the ports, the wires in declaration order
-//!   (with one bus row per vector wire), the implicit nets in order of first use, and the
-//!   constant nets at their first use. Then the instances in file order, each with one pin per
-//!   pin of its master, connected or not.
+//!   one bus row per vector port, then the nets of the ports, the wires in declaration order,
+//!   the implicit nets in order of first use, and the constant nets at their first use. A
+//!   vector wire gets a bus row only when every bit survives the joins, and the bus rows of
+//!   wires follow all net rows. Then the instances in file order, each with one pin per pin of
+//!   its master, connected or not.
 //!
 //! An `assign` of a net to a net joins the two nets before any row exists, so no dead rows
 //! remain. The joined net keeps the name of the first port, or else of the left side.
