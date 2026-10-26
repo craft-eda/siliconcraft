@@ -12,6 +12,7 @@ pub mod span;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub mod testdata;
+pub mod verilog;
 
 pub use codes::{CODES, IO0001, IO0002};
 pub use span::{Span, Spanned};

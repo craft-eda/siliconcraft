@@ -39,6 +39,19 @@ pub const LIB0008: Code = Code::new("LIB0008");
 /// A Liberty table whose `values` count is not the product of its local index lengths.
 pub const LIB0009: Code = Code::new("LIB0009");
 
+/// Verilog syntax error.
+pub const VLG0001: Code = Code::new("VLG0001");
+/// A Verilog construct the reader rejects (error).
+pub const VLG0002: Code = Code::new("VLG0002");
+/// A Verilog construct the reader ignores (note, folded per construct).
+pub const VLG0003: Code = Code::new("VLG0003");
+/// An undefined macro or unknown directive in Verilog (error).
+pub const VLG0004: Code = Code::new("VLG0004");
+/// A Verilog number or range value that is not valid or out of range.
+pub const VLG0005: Code = Code::new("VLG0005");
+/// A Verilog limit exceeded (nesting depth or bit count).
+pub const VLG0006: Code = Code::new("VLG0006");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -161,6 +174,53 @@ pub const CODES: &[CodeInfo] = &[
                       lengths. Severity: error. A table with indexes from its template is \
                       checked later, by the lib build.",
     },
+    CodeInfo {
+        code: VLG0001,
+        summary: "Verilog syntax error",
+        explanation: "The Verilog text breaks the syntax: an unclosed comment, string or \
+                      attribute, a missing `;`, `)` or `endmodule`, a name that is not valid \
+                      UTF-8 or a token in the wrong place. The location is the byte range of \
+                      the problem. Severity: error.",
+    },
+    CodeInfo {
+        code: VLG0002,
+        summary: "Verilog construct not supported",
+        explanation: "The Verilog file uses a construct that is not part of the structural \
+                      subset, such as behavioural code, `generate`, a primitive gate, a \
+                      parameter override, `.*` or an operator. The message names the construct \
+                      and says why. Severity: error. Rewrite the netlist in the structural \
+                      subset.",
+    },
+    CodeInfo {
+        code: VLG0003,
+        summary: "Verilog construct ignored",
+        explanation: "The Verilog file uses a construct that does not change connectivity, \
+                      such as `timescale`, an attribute or a `specify` block, and the reader \
+                      skips it. The note says what is lost. One note per construct, with a \
+                      count. Severity: note. The reader coverage page lists every construct.",
+    },
+    CodeInfo {
+        code: VLG0004,
+        summary: "undefined macro or unknown Verilog directive",
+        explanation: "The Verilog file uses a backtick name that the reader does not know. \
+                      Nothing is preprocessed, so a macro use is never defined. Severity: \
+                      error. Preprocess the netlist first.",
+    },
+    CodeInfo {
+        code: VLG0005,
+        summary: "Verilog number or range not valid",
+        explanation: "A number in the Verilog file has a digit that its base does not allow, a \
+                      size of zero, a value that does not fit, or an operation that overflows \
+                      or divides by zero, or a range bound or select outside the 32-bit \
+                      integers. Severity: error.",
+    },
+    CodeInfo {
+        code: VLG0006,
+        summary: "Verilog limit exceeded",
+        explanation: "The Verilog file nests concatenations or parentheses deeper than \
+                      `MAX_DEPTH`, or declares or builds more than `MAX_BITS` bits in one \
+                      declaration, one expression or one replication. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -173,11 +233,16 @@ mod tests {
         for c in CODES {
             assert!(c.code.is_valid(), "{}", c.code.as_str());
             let s = c.code.as_str();
-            assert!(s.starts_with("IO") || s.starts_with("LEF") || s.starts_with("LIB"));
+            assert!(
+                s.starts_with("IO")
+                    || s.starts_with("LEF")
+                    || s.starts_with("LIB")
+                    || s.starts_with("VLG")
+            );
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 17);
+        assert_eq!(CODES.len(), 23);
     }
 }
