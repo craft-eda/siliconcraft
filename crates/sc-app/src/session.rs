@@ -23,6 +23,7 @@ use crate::prepare::{Prepared, RunOptions, prepare};
 use crate::registry::Registry;
 use crate::sink::Sink;
 use crate::store::{CheckpointStore, Loaded, StepStore};
+use sc_worker::Workers;
 
 /// What a run did.
 #[derive(Debug, Clone, PartialEq)]
@@ -308,11 +309,15 @@ impl Session {
         clippy::needless_pass_by_value,
         reason = "the signature takes `BuildId` by value as the plan fixes"
     )]
-    pub fn new(reg: Arc<Registry>, build: BuildId) -> Result<Session, Diagnostic> {
+    pub fn new(
+        reg: Arc<Registry>,
+        build: BuildId,
+        workers: &Workers,
+    ) -> Result<Session, Diagnostic> {
         Ok(Session {
             reg,
             ctx: Ctx::new(Db::new()),
-            store: Box::new(CheckpointStore::temp(&build)?),
+            store: Box::new(CheckpointStore::temp(&build, workers)?),
         })
     }
 

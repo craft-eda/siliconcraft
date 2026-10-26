@@ -130,6 +130,8 @@ mod tests {
         for krate in registered() {
             for c in krate.codes.iter().flat_map(|t| t.iter()) {
                 let s = c.code.as_str();
+                // The older tables (API, KRN, IO and the format readers, 78 codes) have no
+                // severity line yet; only the prefixes below are checked.
                 if !["APP", "DB", "WRD", "BIT", "WRK"]
                     .iter()
                     .any(|p| s.starts_with(p))

@@ -191,16 +191,14 @@ pub fn execute(reg: Arc<Registry>, mut inv: Invocation) -> Result<RunReport, Dia
     let lock = config_lock(&reg, &inv.flow, &p.steps, &p.res, &p.hashes, &p.identity)?;
     let store = match &inv.run_dir {
         Some(_) => None,
-        None => Some(
-            CheckpointStore::temp_resuming(
-                &inv.opts.build,
-                inv.input_run.clone(),
-                inv.opts.hermetic,
-            )?
-            .with_workers(&inv.opts.workers),
-        ),
+        None => Some(CheckpointStore::temp_resuming(
+            &inv.opts.build,
+            &inv.opts.workers,
+            inv.input_run.clone(),
+            inv.opts.hermetic,
+        )?),
     };
-    let mut session = Session::new(Arc::clone(&reg), inv.opts.build.clone())?;
+    let mut session = Session::new(Arc::clone(&reg), inv.opts.build.clone(), &inv.opts.workers)?;
     let mut sinks: Vec<Box<dyn Sink>> = Vec::new();
     if let Some((out, color)) = inv.terminal.take() {
         sinks.push(Box::new(TerminalSink::new(out, color)));
@@ -212,15 +210,13 @@ pub fn execute(reg: Arc<Registry>, mut inv: Invocation) -> Result<RunReport, Dia
     if let Some(run) = &run {
         write_json(&run.config_lock(), &lock)?;
         write_json(&run.config_local(), &config_local(&reg, &p.res))?;
-        session = session.with_store(Box::new(
-            CheckpointStore::new(
-                run,
-                inv.input_run.clone(),
-                &inv.opts.build,
-                inv.opts.hermetic,
-            )
-            .with_workers(&inv.opts.workers),
-        ));
+        session = session.with_store(Box::new(CheckpointStore::new(
+            run,
+            inv.input_run.clone(),
+            &inv.opts.build,
+            &inv.opts.workers,
+            inv.opts.hermetic,
+        )));
     }
     if let Some(store) = store {
         session = session.with_store(Box::new(store));

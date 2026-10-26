@@ -103,7 +103,7 @@ fn load_copy(
     let mut notes = Vec::new();
     if r.tool_version() != tool {
         let msg = format!(
-            "the checkpoint for step `{}` was written by build `{}`, this is build `{tool}`",
+            "the checkpoint for step `{}` was written by `{}`, this run is `{tool}`",
             step.as_str(),
             r.tool_version(),
         );
@@ -171,7 +171,6 @@ pub fn load_input(
 pub struct CheckpointStore {
     checkpoints: PathBuf,
     input: Option<PathBuf>,
-    build: BuildId,
     tool: String,
     hermetic: bool,
     owned: BTreeMap<String, OwnedCheckpoint>,
@@ -184,30 +183,24 @@ pub struct CheckpointStore {
 }
 
 impl CheckpointStore {
-    /// A store in `run`. `input` is the directory of another run to load inputs from.
+    /// A store in `run`. `input` is the directory of another run to load inputs from. The
+    /// checkpoints record, and a resume compares, [`tool_version`] of `build` and `workers`.
     #[must_use]
     pub fn new(
         run: &RunDir,
         input: Option<PathBuf>,
         build: &BuildId,
+        workers: &Workers,
         hermetic: bool,
     ) -> CheckpointStore {
         CheckpointStore {
             checkpoints: run.checkpoints(),
             input,
-            build: build.clone(),
-            tool: tool_version(build, &Workers::default()),
+            tool: tool_version(build, workers),
             hermetic,
             owned: BTreeMap::new(),
             _held_temp: None,
         }
-    }
-
-    /// Records and compares the tool version with these worker pins.
-    #[must_use]
-    pub fn with_workers(mut self, workers: &Workers) -> CheckpointStore {
-        self.tool = tool_version(&self.build, workers);
-        self
     }
 
     /// A store in a new run directory inside a temporary folder, for sessions without a run
@@ -215,8 +208,8 @@ impl CheckpointStore {
     ///
     /// # Errors
     /// `IO0002` if the folder cannot be created.
-    pub fn temp(build: &BuildId) -> Result<CheckpointStore, Diagnostic> {
-        CheckpointStore::temp_resuming(build, None, false)
+    pub fn temp(build: &BuildId, workers: &Workers) -> Result<CheckpointStore, Diagnostic> {
+        CheckpointStore::temp_resuming(build, workers, None, false)
     }
 
     /// Like [`CheckpointStore::temp`], but reads the inputs it did not write from the run
@@ -226,13 +219,14 @@ impl CheckpointStore {
     /// `IO0002` if the folder cannot be created.
     pub fn temp_resuming(
         build: &BuildId,
+        workers: &Workers,
         input: Option<PathBuf>,
         hermetic: bool,
     ) -> Result<CheckpointStore, Diagnostic> {
         let dir = tempfile::tempdir()
             .map_err(|e| io_error("create", Path::new("a temporary folder"), &e))?;
         let run = RunDir::create(&dir.path().join("run"))?;
-        let store = CheckpointStore::new(&run, input, build, hermetic);
+        let store = CheckpointStore::new(&run, input, build, workers, hermetic);
         Ok(CheckpointStore {
             _held_temp: Some(dir),
             ..store
@@ -358,17 +352,20 @@ mod tests {
     fn other_worker_pins_note_and_fail_hermetic() {
         let t = tempfile::tempdir().unwrap();
         let run = RunDir::create(&t.path().join("r")).unwrap();
-        let mut s = CheckpointStore::new(&run, None, &build(), false).with_workers(&pinned("1"));
+        let mut s = CheckpointStore::new(&run, None, &build(), &pinned("1"), false);
         s.save(&step(), hash("a"), facts(), &design()).unwrap();
         let path = run.checkpoints().join("place.global.sckpt");
         let other = tool_version(&build(), &pinned("2"));
         let l = load_copy(&path, &step(), hash("a"), &other, false).unwrap();
         assert_eq!(l.notes.len(), 1);
         assert_eq!(l.notes[0].code.as_str(), "APP0603");
+        let msg = &l.notes[0].message;
+        let written = tool_version(&build(), &pinned("1"));
         assert!(
-            l.notes[0].message.contains(&other),
-            "{}",
-            l.notes[0].message
+            msg.ends_with(&format!(
+                "was written by `{written}`, this run is `{other}`"
+            )),
+            "{msg}"
         );
         let e = load_copy(&path, &step(), hash("a"), &other, true).unwrap_err();
         assert_eq!(e.code.as_str(), "APP0603");
@@ -393,7 +390,7 @@ mod tests {
         t.set_extension(Arc::new(word));
         t.set_extension(Arc::new(bit));
         let _ = t.commit("ir");
-        let mut s = CheckpointStore::temp(&build()).unwrap();
+        let mut s = CheckpointStore::temp(&build(), &Workers::default()).unwrap();
         s.save(&step(), hash("a"), facts(), &db).unwrap();
         let l = s.load(&step(), hash("a")).unwrap();
         assert!(l.db.snapshot().design.content_eq(&db.snapshot().design));
@@ -410,7 +407,7 @@ mod tests {
     fn save_then_load() {
         let t = tempfile::tempdir().unwrap();
         let run = RunDir::create(&t.path().join("r")).unwrap();
-        let mut s = CheckpointStore::new(&run, None, &build(), false);
+        let mut s = CheckpointStore::new(&run, None, &build(), &Workers::default(), false);
         s.save(&step(), hash("a"), facts(), &design()).unwrap();
         assert!(run.checkpoints().join("place.global.sckpt").is_file());
         let l = s.load(&step(), hash("a")).unwrap();
@@ -423,12 +420,18 @@ mod tests {
     fn load_missing() {
         let t = tempfile::tempdir().unwrap();
         let run = RunDir::create(&t.path().join("r")).unwrap();
-        let s = CheckpointStore::new(&run, None, &build(), false);
+        let s = CheckpointStore::new(&run, None, &build(), &Workers::default(), false);
         assert_eq!(
             s.load(&step(), hash("a")).unwrap_err().code.as_str(),
             "APP0601"
         );
-        let s = CheckpointStore::new(&run, Some(t.path().to_path_buf()), &build(), false);
+        let s = CheckpointStore::new(
+            &run,
+            Some(t.path().to_path_buf()),
+            &build(),
+            &Workers::default(),
+            false,
+        );
         assert_eq!(
             s.load(&step(), hash("a")).unwrap_err().code.as_str(),
             "APP0601"
@@ -439,7 +442,7 @@ mod tests {
     fn load_wrong_hash() {
         let t = tempfile::tempdir().unwrap();
         let run = RunDir::create(&t.path().join("r")).unwrap();
-        let mut s = CheckpointStore::new(&run, None, &build(), false);
+        let mut s = CheckpointStore::new(&run, None, &build(), &Workers::default(), false);
         s.save(&step(), hash("a"), facts(), &design()).unwrap();
         assert_eq!(
             s.load(&step(), hash("b")).unwrap_err().code.as_str(),
@@ -460,7 +463,13 @@ mod tests {
         let (_t, input) = finished(&tool());
         let t = tempfile::tempdir().unwrap();
         let run = RunDir::create(&t.path().join("r")).unwrap();
-        let s = CheckpointStore::new(&run, Some(input.clone()), &build(), false);
+        let s = CheckpointStore::new(
+            &run,
+            Some(input.clone()),
+            &build(),
+            &Workers::default(),
+            false,
+        );
         let l = s.load(&step(), hash("a")).unwrap();
         truncate(&input.join("checkpoints/place.global.sckpt"));
         assert_eq!(insts(&l.db), 2);
@@ -474,7 +483,7 @@ mod tests {
         let run = RunDir::create(&t.path().join("r")).unwrap();
         let path = run.checkpoints().join("place.global.sckpt");
         checkpoint::write(&design(), hash("a"), &tool(), facts(), &path).unwrap();
-        let s = CheckpointStore::new(&run, None, &build(), false);
+        let s = CheckpointStore::new(&run, None, &build(), &Workers::default(), false);
         let l = s.load(&step(), hash("a")).unwrap();
         truncate(&path);
         assert_eq!(insts(&l.db), 2);
@@ -504,7 +513,7 @@ mod tests {
 
     #[test]
     fn temp_store_round_trips() {
-        let mut s = CheckpointStore::temp(&build()).unwrap();
+        let mut s = CheckpointStore::temp(&build(), &Workers::default()).unwrap();
         s.save(&step(), hash("a"), facts(), &design()).unwrap();
         assert_eq!(insts(&s.load(&step(), hash("a")).unwrap().db), 2);
     }
@@ -520,7 +529,7 @@ mod tests {
             let path = run.checkpoints().join("place.global.sckpt");
             checkpoint::write(&design(), hash(h), tool, facts(), &path).unwrap();
         }
-        let s = CheckpointStore::new(&run, input, &build(), hermetic);
+        let s = CheckpointStore::new(&run, input, &build(), &Workers::default(), hermetic);
         (t, s)
     }
 

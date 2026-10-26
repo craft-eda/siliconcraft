@@ -311,7 +311,9 @@ fn bad_worker_manifest_fails_the_run_with_wrk0002() {
     assert!(err.contains("workers.json"), "{err}");
     assert!(!run.exists());
     // Help and explain do not read the manifest.
-    let (code, err) = go_workers(workers, &["explain", "WRK0002"]);
+    let (code, err) = go_workers(workers.clone(), &["explain", "WRK0002"]);
+    assert_eq!(code, 0, "{err}");
+    let (code, err) = go_workers(workers, &["--help"]);
     assert_eq!(code, 0, "{err}");
 }
 

@@ -84,7 +84,7 @@ fn spy() -> (Box<dyn StepStore>, Probe) {
         alter: Arc::default(),
     };
     let store = Spy {
-        inner: CheckpointStore::temp(&build()).unwrap(),
+        inner: CheckpointStore::temp(&build(), &sc_worker::Workers::default()).unwrap(),
         loads: probe.loads.clone(),
         saved: probe.saved.clone(),
         alter: probe.alter.clone(),
@@ -130,7 +130,7 @@ fn flow(text: &str) -> Flow {
 }
 
 fn session() -> Session {
-    Session::new(registry(), build()).unwrap()
+    Session::new(registry(), build(), &sc_worker::Workers::default()).unwrap()
 }
 
 /// Runs `text` in a fresh session and returns the report, events and metrics.

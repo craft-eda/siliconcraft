@@ -52,7 +52,7 @@ fn step(path: &str, command: &str, params: &serde_json::Value) -> String {
 }
 
 fn run(reg: &Arc<Registry>, build: &BuildId, text: &str) -> Session {
-    let mut s = Session::new(reg.clone(), build.clone()).unwrap();
+    let mut s = Session::new(reg.clone(), build.clone(), &sc_worker::Workers::default()).unwrap();
     let flow = Flow::parse(text, "flow.toml", reg).unwrap();
     let opts = sc_app::prepare::RunOptions {
         from: None,
