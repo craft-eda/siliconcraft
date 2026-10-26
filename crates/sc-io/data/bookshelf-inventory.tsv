@@ -19,7 +19,7 @@ UCLA nodes	nodes	Limbo	Limbo BookshelfParser.yy nodes_header
 NumNodes	nodes	Limbo	Limbo BookshelfScanner.ll NumNodes	rule nodes_number
 NumTerminals	nodes	Limbo	Limbo BookshelfScanner.ll NumTerminals	rule nodes_number; Limbo passes the count to resize_bookshelf_node_terminals (BookshelfDriver.cc numNodeTerminalsCbk) and compares it with nothing; terminalEntryCbk and terminalNIEntryCbk are separate callbacks, so no published reference says whether terminal_NI nodes count; the reader counts terminal and terminal_NI together (our choice) and warns on a mismatch
 node_line	nodes	Limbo	Limbo BookshelfParser.yy nodes_node_entry	
-node_type_word	nodes	Limbo	Limbo BookshelfParser.yy nodes_node_entry	free fourth field; Limbo ignores it, the reader warns about a word that is not terminal
+node_type_word	nodes	Limbo	Limbo BookshelfParser.yy nodes_node_entry	free fourth field; Limbo ignores it, the reader does not store it and gives the BKS0004 warning for a word that is not terminal or terminal_NI
 terminal	nodes	Limbo	Limbo BookshelfScanner.ll terminal	
 terminal_NI	nodes	Limbo	Limbo BookshelfScanner.ll terminal_NI	
 UCLA nets	nets	Limbo	Limbo BookshelfParser.yy nets_header	

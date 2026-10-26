@@ -22,7 +22,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("aux", "non-rectangular nodes need obstruction shapes that the synthetic library does not make"; ".shapes");
     Supported("nodes", ""; "UCLA nodes", "NumNodes", "NumTerminals", "node_line", "terminal",
         "terminal_NI");
-    Ignored("nodes", "a fourth word other than terminal is warned about as an unknown keyword and not stored"; "node_type_word");
+    Ignored("nodes", "a fourth word other than terminal and terminal_NI is not stored and gives the BKS0004 warning"; "node_type_word");
     Supported("nets", ""; "UCLA nets", "NumNets", "NumPins", "NetDegree", "pin_line", "I", "O",
         "B");
     Error("nets", "a net needs a name"; "NetDegree without name");

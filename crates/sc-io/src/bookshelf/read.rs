@@ -1263,6 +1263,20 @@ mod tests {
     }
 
     #[test]
+    fn node_type_word_row_matches_the_warning() {
+        // The row is Ignored (the word is not stored) and its note names the diagnostic the
+        // reader gives: the BKS0004 warning for a word that is not `terminal`, no BKS0003.
+        let row = constructs::CONSTRUCTS
+            .iter()
+            .find(|c| c.context == "nodes" && c.name == "node_type_word")
+            .unwrap();
+        assert!(row.note.contains("BKS0004"), "{}", row.note);
+        let (_, d) = read_nodes(b"UCLA nodes 1.0\na 1 1 weird\n", "a.nodes").unwrap();
+        assert_eq!(codes(&d), ["BKS0004"]);
+        assert_eq!(d[0].severity, sc_api::diag::Severity::Warning);
+    }
+
+    #[test]
     fn unplaced_is_noted() {
         let src = "UCLA pl 1.0\na 1 2 : N /UNPLACED\nb 1 2 : N /PLACED\n";
         let (p, d) = read_pl(src.as_bytes(), "a.pl").unwrap();
