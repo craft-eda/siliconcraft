@@ -18,6 +18,7 @@ Rust-first platform for physical-aware synthesis, growing into place-and-route.
 - Tools come from `nix develop`. CI runs `cargo xtask ci`.
 - Prefer agent-driven implementation. Give each job to the cheapest agent that can do it.
 - Short, simple technical language everywhere.
+- Each crate (and `xtask/`) carries its own `AGENTS.md` with crate rules and a one-line `CLAUDE.md` that imports it. A new crate gets both.
 
 ## Agent skills
 
