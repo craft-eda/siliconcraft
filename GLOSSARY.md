@@ -28,6 +28,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Constraint set | The timing constraints of a design: the constraint file names and the commands in file order, as typed data with object queries unresolved. | `db::Constraints` |
 | `config.local` | The non-semantic knob values of a run. Not hashed. | |
 | `config.lock` | The semantic knob values of a run, the per-step knobs, hashes and input digests, and the identity. Not stored in checkpoints; each step's checkpoint hash covers its own part. | |
+| Conflict budget | The semantic limit of SAT conflicts per call or job. Exhausting it is a result, not an error. | `sc_worker::Budgets` |
 | Context | The state a command runs with: the database plus an environment of resolved knobs, job, step path, seed and event buffer. | `kernel::Ctx` |
 | Database unit (DBU) | The integer unit of length in the database. All stored coordinates are integer DBU. | `core::Dbu` |
 | Design fact | A named property of a design that a step can rely on, such as `netlist`, `word`, `placed` or `legal`. Recorded in each checkpoint. | `api::Fact` |
@@ -47,10 +48,11 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Generation tag | A counter attached to IDs that leave the process (Python, RPC, events), so a stale ID fails instead of naming another object. | `core::GenId` |
 | Grain | The default leaf size of a parallel reduction (4096 items), a data partition that does not depend on the thread count. | `kernel::GRAIN` |
 | Group | A set of instances that belong together, optionally bound to a region. An instance is in at most one group. | `db::GroupTable` |
+| Hang guard | The wall-clock limit of one worker job. Reaching it fails the step and never changes a result. | `worker.hang_guard` |
 | Hermetic mode | `--hermetic`: a run that rejects determinism opt-outs and Python hooks, and where a backend fallback becomes the error `KRN0001`, an unknown build id the error `APP0302` and a resume checkpoint from another build the error `APP0603`. Used in CI and Bazel. | |
 | High-water mark | The next free ID of a table, which only grows, so IDs are never reused. | `db::HighWater` |
 | I/O pin | The physical pin of a top-module port: a layer, a shape relative to its location, the location, an orientation and a placement status. A port can have several. | `db::IoPinTable` |
-| Identity tuple | The tool version (the build id), the CPU architecture and the instruction set level. Together with inputs, semantic knobs and seed, it fixes a run's deterministic outputs. | `app::config::Identity` |
+| Identity tuple | The tool version (the build id), the CPU architecture, the instruction set level and the worker pins. Together with inputs, semantic knobs and seed, it fixes a run's deterministic outputs. | `app::config::Identity` |
 | Job | A long-running command with a work budget, progress and cancellation. | `kernel::Job` |
 | Journal | The ordered log of committed operations, grouped by command. Each group stores the forward operations plus the design before and after it. It provides undo/redo, replay and dirty sets. | `db::journal` |
 | Journal group | The operations of one committed transaction, undone and redone as a unit. | `db::Group` |
@@ -95,6 +97,8 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | View | An immutable struct-of-arrays export of a snapshot, cut to what one kernel needs. | `kernel::View` |
 | Word IR | The word-level generic representation: arithmetic, comparison, shift, mux and memory operators plus generic sequential elements. | `synth::word` |
 | Work unit | The counted amount of work used for budgets and cancellation instead of wall-clock time. | `kernel::Job::charge` |
+| Worker | An external binary that runs one job per process, such as slang, ABC, mockturtle or CaDiCaL. | `sc_worker` |
+| Worker pin | A worker's path, version and blake3 digest from the worker manifest. Part of the identity. | `sc_worker::WorkerPin` |
 
 ## Domain terms
 

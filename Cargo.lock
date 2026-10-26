@@ -1139,6 +1139,14 @@ version = "0.0.0"
 [[package]]
 name = "sc-worker"
 version = "0.0.0"
+dependencies = [
+ "blake3",
+ "sc-api",
+ "sc-kernel",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "schemars"

@@ -1,0 +1,275 @@
+//! Running one worker job in its own process.
+
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::Duration;
+
+use sc_api::diag::Diagnostic;
+use sc_api::knob::KnobValues;
+use sc_api::knob::Knobs;
+use sc_kernel::Job;
+
+use crate::codes;
+use crate::exchange::{Budgets, Exchange, Outcome, Request, Response};
+use crate::knobs::WorkerKnobs;
+use crate::pin::{Workers, valid_name};
+
+/// How many bytes of standard error a failure carries.
+const STDERR_TAIL: usize = 4096;
+
+/// How often the runner looks at the worker, the job and the clock.
+const POLL: Duration = Duration::from_millis(10);
+
+/// The wall-clock limits of a worker job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// The longest a worker may run. Reaching it kills the worker and fails the step.
+    pub hang_guard: Duration,
+}
+
+impl Limits {
+    /// The limits from the `worker.*` knobs.
+    ///
+    /// # Errors
+    ///
+    /// `API0003` when a knob value is missing or has the wrong type.
+    pub fn from_knobs(v: &KnobValues) -> Result<Limits, Diagnostic> {
+        let k = WorkerKnobs::from_values(v)?;
+        Ok(Limits {
+            hang_guard: Duration::from_secs(u64::try_from(k.hang_guard).unwrap_or(1)),
+        })
+    }
+}
+
+/// What a worker job needs from its surroundings.
+#[derive(Clone, Copy, Debug)]
+pub struct WorkerEnv<'a> {
+    /// The pinned workers.
+    pub workers: &'a Workers,
+    /// The job, for cancellation.
+    pub job: &'a Job,
+    /// The directory that holds the job directories. It must exist.
+    pub scratch: &'a Path,
+    /// The wall-clock limits.
+    pub limits: Limits,
+}
+
+fn bad_name(what: &str, name: &str) -> Diagnostic {
+    Diagnostic::error(
+        crate::codes::BAD_NAME,
+        format!("{what} `{name}` is not valid: use A-Z a-z 0-9 . _ - and not `.` or `..`"),
+    )
+}
+
+fn check_names(task: &str, req: &Request) -> Result<(), Diagnostic> {
+    if !valid_name(task) {
+        return Err(bad_name("task name", task));
+    }
+    let reserved = |n: &str| matches!(n, "stdin" | "stdout" | "stderr");
+    for (n, _) in &req.files {
+        if !valid_name(n) || reserved(n) {
+            return Err(bad_name("file name", n));
+        }
+    }
+    for n in &req.outputs {
+        if !valid_name(n) || reserved(n) {
+            return Err(bad_name("output name", n));
+        }
+    }
+    Ok(())
+}
+
+fn dir_error(what: &str, path: &Path, e: &std::io::Error) -> Diagnostic {
+    Diagnostic::error(codes::JOB_DIR, format!("{what} {}: {e}", path.display()))
+}
+
+fn tail_text(stderr: &[u8]) -> String {
+    let from = stderr.len().saturating_sub(STDERR_TAIL);
+    String::from_utf8_lossy(&stderr[from..]).into_owned()
+}
+
+/// Adds the stderr tail and the job directory to a failure.
+fn with_context(d: Diagnostic, dir: &Path) -> Diagnostic {
+    let stderr = std::fs::read(dir.join("stderr")).unwrap_or_default();
+    let mut payload = match d.payload.clone() {
+        serde_json::Value::Object(m) => m,
+        _ => serde_json::Map::new(),
+    };
+    payload.insert("stderr_tail".into(), tail_text(&stderr).into());
+    payload.insert("job_dir".into(), dir.display().to_string().into());
+    d.with_payload(serde_json::Value::Object(payload))
+}
+
+/// Waits for the child. Kills it on cancellation or when the hang guard is reached.
+///
+/// The hang guard is the only use of wall-clock time here. It fails the step and never
+/// reaches a result.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "hang guard: wall-clock time fails the step and never reaches results"
+)]
+fn wait(child: &mut Child, env: &WorkerEnv<'_>, name: &str) -> Result<ExitStatus, Diagnostic> {
+    let start = std::time::Instant::now();
+    let io = |e: std::io::Error| {
+        Diagnostic::error(
+            codes::CANNOT_START,
+            format!("worker `{name}` wait failed: {e}"),
+        )
+    };
+    loop {
+        if let Some(status) = child.try_wait().map_err(io)? {
+            return Ok(status);
+        }
+        if let Err(cancelled) = env.job.check() {
+            kill(child);
+            return Err(cancelled);
+        }
+        if start.elapsed() >= env.limits.hang_guard {
+            kill(child);
+            return Err(Diagnostic::error(
+                codes::HANG_GUARD,
+                format!(
+                    "worker `{name}` ran longer than the hang guard of {} s and was killed",
+                    env.limits.hang_guard.as_secs_f64()
+                ),
+            ));
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+/// Sends SIGKILL and reaps the child, so no process is left behind.
+fn kill(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn spawn(pin_path: &Path, name: &str, args: &[String], dir: &Path) -> Result<Child, Diagnostic> {
+    let open = |e: std::io::Error, p: PathBuf| dir_error("job file", &p, &e);
+    let stdin = File::open(dir.join("stdin")).map_err(|e| open(e, dir.join("stdin")))?;
+    let stdout = File::create(dir.join("stdout")).map_err(|e| open(e, dir.join("stdout")))?;
+    let stderr = File::create(dir.join("stderr")).map_err(|e| open(e, dir.join("stderr")))?;
+    Command::new(pin_path)
+        .args(args)
+        .current_dir(dir)
+        .env_clear()
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC")
+        .stdin(Stdio::from(stdin))
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::from(stderr))
+        .spawn()
+        .map_err(|e| {
+            Diagnostic::error(
+                codes::CANNOT_START,
+                format!(
+                    "worker `{name}` cannot start at {}: {e}",
+                    pin_path.display()
+                ),
+            )
+        })
+}
+
+/// Reads the files of a finished job into a response.
+fn collect(dir: &Path, status: ExitStatus, outputs: &[String]) -> Result<Response, Diagnostic> {
+    let read = |name: &str| std::fs::read(dir.join(name));
+    let job_file = |name: &str, e: &std::io::Error| dir_error("cannot read", &dir.join(name), e);
+    let stdout = read("stdout").map_err(|e| job_file("stdout", &e))?;
+    let stderr = read("stderr").map_err(|e| job_file("stderr", &e))?;
+    let mut files = BTreeMap::new();
+    for name in outputs {
+        match read(name) {
+            Ok(bytes) => {
+                files.insert(name.clone(), bytes);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Diagnostic::error(
+                    codes::OUTPUT_MISSING,
+                    format!("worker did not write the declared output `{name}`"),
+                ));
+            }
+            Err(e) => return Err(job_file(name, &e)),
+        }
+    }
+    Ok(Response {
+        exit: status.code().unwrap_or(-1),
+        stdout,
+        stderr,
+        files,
+    })
+}
+
+/// Runs one job of `ex` in a worker process and returns what the exchange makes of the
+/// response.
+///
+/// The steps: check cancellation, find the pin and check its digest, build and validate
+/// the request, create the job directory `<scratch>/<worker>-<task>`, write the files and
+/// standard input, start the worker there with a cleared environment (only `LC_ALL=C` and
+/// `TZ=UTC`), wait while checking cancellation and the hang guard, then read the
+/// outputs. Failures after the directory exists keep it and carry the last 4096 bytes of
+/// standard error and the directory in the payload (`stderr_tail`, `job_dir`). Success
+/// removes it.
+///
+/// # Errors
+///
+/// `KRN0003` on cancellation (the worker is killed); `WRK0001`, `WRK0003` and `WRK0101` for
+/// the pin; `WRK0106` for a name that is not valid; `WRK0105` for the job directory;
+/// `WRK0103` when the hang guard is reached; `WRK0102` when the worker ends on a signal;
+/// `WRK0104` for a missing output; and whatever the exchange returns.
+pub fn run<E: Exchange>(
+    env: &WorkerEnv<'_>,
+    ex: &E,
+    input: &E::Input,
+    budgets: Budgets,
+    task: &str,
+) -> Result<Outcome<E::Output>, Diagnostic> {
+    env.job.check()?;
+    let pin = env.workers.verified_pin(ex.worker())?;
+    let req = ex.request(input, budgets)?;
+    check_names(task, &req)?;
+
+    let dir = env.scratch.join(format!("{}-{task}", pin.name));
+    std::fs::create_dir(&dir).map_err(|e| dir_error("cannot create job directory", &dir, &e))?;
+    let result = run_in(env, ex, input, &req, pin.path.as_path(), &pin.name, &dir);
+    match result {
+        Ok(outcome) => {
+            std::fs::remove_dir_all(&dir)
+                .map_err(|e| dir_error("cannot remove job directory", &dir, &e))?;
+            Ok(outcome)
+        }
+        Err(d) => Err(with_context(d, &dir)),
+    }
+}
+
+fn run_in<E: Exchange>(
+    env: &WorkerEnv<'_>,
+    ex: &E,
+    input: &E::Input,
+    req: &Request,
+    pin_path: &Path,
+    name: &str,
+    dir: &Path,
+) -> Result<Outcome<E::Output>, Diagnostic> {
+    let put = |file: &str, bytes: &[u8]| {
+        std::fs::write(dir.join(file), bytes)
+            .map_err(|e| dir_error("cannot write", &dir.join(file), &e))
+    };
+    for (file, bytes) in &req.files {
+        put(file, bytes)?;
+    }
+    put("stdin", &req.stdin)?;
+    let mut child = spawn(pin_path, name, &req.args, dir)?;
+    let status = wait(&mut child, env, name)?;
+    if let Some(sig) = status.signal() {
+        return Err(Diagnostic::error(
+            codes::CRASHED,
+            format!("worker `{name}` ended on signal {sig}"),
+        )
+        .with_payload(serde_json::json!({ "signal": sig })));
+    }
+    let resp = collect(dir, status, &req.outputs)?;
+    ex.response(input, resp)
+}

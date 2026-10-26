@@ -1,0 +1,473 @@
+//! Tests of the worker runner, with the `sc-test-worker` binary.
+
+#![allow(clippy::unwrap_used)]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use sc_api::diag::Diagnostic;
+use sc_kernel::Job;
+use sc_worker::{
+    BudgetKind, Budgets, Exchange, Limits, Outcome, Request, Response, WorkerEnv, WorkerPin,
+    Workers, run,
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_sc-test-worker");
+
+fn digest_of(path: &Path) -> String {
+    blake3::hash(&std::fs::read(path).unwrap())
+        .to_hex()
+        .to_string()
+}
+
+fn manifest_text(path: &str, version: &str, digest: &str) -> String {
+    serde_json::json!({
+        "format": 1,
+        "workers": {"test": {"path": path, "version": version, "blake3": digest}}
+    })
+    .to_string()
+}
+
+fn workers_for(dir: &Path, path: &str, digest: &str) -> Workers {
+    let manifest = dir.join("workers.json");
+    std::fs::write(&manifest, manifest_text(path, "1", digest)).unwrap();
+    Workers::from_manifest(&manifest).unwrap()
+}
+
+fn good_workers(dir: &Path) -> Workers {
+    workers_for(dir, BIN, &digest_of(Path::new(BIN)))
+}
+
+/// Sends a request as it is and returns the response.
+struct Raw(Request);
+
+impl Exchange for Raw {
+    type Input = ();
+    type Output = Response;
+
+    fn worker(&self) -> &'static str {
+        "test"
+    }
+
+    fn request(&self, (): &(), _budgets: Budgets) -> Result<Request, Diagnostic> {
+        Ok(self.0.clone())
+    }
+
+    fn response(&self, (): &(), resp: Response) -> Result<Outcome<Response>, Diagnostic> {
+        Ok(Outcome::Done(resp))
+    }
+}
+
+fn req(args: &[&str]) -> Request {
+    Request {
+        args: args.iter().map(|s| (*s).to_owned()).collect(),
+        stdin: Vec::new(),
+        files: Vec::new(),
+        outputs: Vec::new(),
+    }
+}
+
+/// Passes the conflict budget as an argument and maps exit 10 to exhaustion.
+struct Budget;
+
+impl Exchange for Budget {
+    type Input = u64;
+    type Output = String;
+
+    fn worker(&self) -> &'static str {
+        "test"
+    }
+
+    fn request(&self, work: &u64, budgets: Budgets) -> Result<Request, Diagnostic> {
+        Ok(req(&[
+            "budget",
+            "--conflicts",
+            &budgets.conflicts.to_string(),
+            "--work",
+            &work.to_string(),
+        ]))
+    }
+
+    fn response(&self, _: &u64, resp: Response) -> Result<Outcome<String>, Diagnostic> {
+        if resp.exit == 10 {
+            return Ok(Outcome::Exhausted(BudgetKind::Conflicts));
+        }
+        Ok(Outcome::Done(String::from_utf8(resp.stdout).unwrap()))
+    }
+}
+
+fn limits(ms: u64) -> Limits {
+    Limits {
+        hang_guard: Duration::from_millis(ms),
+    }
+}
+
+fn go(
+    workers: &Workers,
+    job: &Job,
+    scratch: &Path,
+    ms: u64,
+    request: Request,
+    task: &str,
+) -> Result<Response, Diagnostic> {
+    let env = WorkerEnv {
+        workers,
+        job,
+        scratch,
+        limits: limits(ms),
+    };
+    match run(&env, &Raw(request), &(), Budgets { conflicts: 0 }, task)? {
+        Outcome::Done(r) => Ok(r),
+        Outcome::Exhausted(_) => unreachable!("Raw never exhausts"),
+    }
+}
+
+fn code(r: Result<Response, Diagnostic>) -> String {
+    r.unwrap_err().code.as_str().to_owned()
+}
+
+fn assert_pid_gone(job_dir: &Path) {
+    let pid: u32 = std::fs::read_to_string(job_dir.join("pid.txt"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        !PathBuf::from(format!("/proc/{pid}")).exists(),
+        "process {pid} is still running"
+    );
+}
+
+#[test]
+fn echo_round_trips_stdin_and_files() {
+    let d = tempfile::tempdir().unwrap();
+    let w = good_workers(d.path());
+    let mut r = req(&["echo"]);
+    r.stdin = b"abc".to_vec();
+    r.files = vec![("in.txt".into(), b"xyz".to_vec())];
+    r.outputs = vec!["out.txt".into()];
+    let resp = go(&w, &Job::default(), d.path(), 10_000, r, "t1").unwrap();
+    assert_eq!(resp.exit, 0);
+    assert_eq!(resp.stdout, b"abc");
+    assert_eq!(resp.files["out.txt"], b"xyz");
+    assert!(!d.path().join("test-t1").exists());
+}
+
+#[test]
+fn budgets_are_passed_through() {
+    let d = tempfile::tempdir().unwrap();
+    let w = good_workers(d.path());
+    let job = Job::default();
+    let env = WorkerEnv {
+        workers: &w,
+        job: &job,
+        scratch: d.path(),
+        limits: limits(10_000),
+    };
+    let b = Budgets { conflicts: 1000 };
+    match run(&env, &Budget, &10, b, "a").unwrap() {
+        Outcome::Done(s) => assert_eq!(s, "conflicts=1000\n"),
+        Outcome::Exhausted(_) => panic!("exhausted"),
+    }
+    match run(&env, &Budget, &2000, b, "b").unwrap() {
+        Outcome::Exhausted(k) => assert_eq!(k, BudgetKind::Conflicts),
+        Outcome::Done(_) => panic!("not exhausted"),
+    }
+}
+
+#[test]
+fn hang_guard_fails_the_step() {
+    let d = tempfile::tempdir().unwrap();
+    let w = good_workers(d.path());
+    let err = go(&w, &Job::default(), d.path(), 1000, req(&["hang"]), "t1").unwrap_err();
+    assert_eq!(err.code.as_str(), "WRK0103");
+    assert_pid_gone(&d.path().join("test-t1"));
+}
+
+/// Waits until the hanging worker has written its pid file.
+fn wait_for_pid(dir: &Path) {
+    // At most 30 s.
+    for _ in 0..6000 {
+        if dir.join("pid.txt").exists() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("worker did not start");
+}
+
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test cancels from a second thread"
+)]
+fn cancel_kills_worker() {
+    let d = tempfile::tempdir().unwrap();
+    let w = good_workers(d.path());
+    let job = Job::default();
+    let job_dir = d.path().join("test-t1");
+    let err = std::thread::scope(|s| {
+        let j = job.clone();
+        let dir = job_dir.clone();
+        s.spawn(move || {
+            wait_for_pid(&dir);
+            std::thread::sleep(Duration::from_millis(100));
+            j.cancel();
+        });
+        go(&w, &job, d.path(), 60_000, req(&["hang"]), "t1").unwrap_err()
+    });
+    assert_eq!(err.code.as_str(), "KRN0003");
+    assert_pid_gone(&job_dir);
+}
+
+#[test]
+fn cancelled_job_does_not_spawn() {
+    let d = tempfile::tempdir().unwrap();
+    let w = good_workers(d.path());
+    let job = Job::default();
+    job.cancel();
+    assert_eq!(
+        code(go(&w, &job, d.path(), 10_000, req(&["version"]), "t1")),
+        "KRN0003"
+    );
+    assert!(!d.path().join("test-t1").exists());
+}
+
+#[test]
+fn crash_is_wrk0102() {
+    let d = tempfile::tempdir().unwrap();
+    let w = good_workers(d.path());
+    let err = go(&w, &Job::default(), d.path(), 10_000, req(&["crash"]), "t1").unwrap_err();
+    assert_eq!(err.code.as_str(), "WRK0102");
+    let tail = err.payload["stderr_tail"].as_str().unwrap();
+    assert!(tail.contains("about to crash"), "{tail}");
+    assert!(d.path().join("test-t1").exists());
+}
+
+#[test]
+fn exit_code_reaches_exchange() {
+    let d = tempfile::tempdir().unwrap();
+    let w = good_workers(d.path());
+    let resp = go(
+        &w,
+        &Job::default(),
+        d.path(),
+        10_000,
+        req(&["exit", "3"]),
+        "t1",
+    )
+    .unwrap();
+    assert_eq!(resp.exit, 3);
+}
+
+#[test]
+fn missing_output_is_wrk0104() {
+    let d = tempfile::tempdir().unwrap();
+    let w = good_workers(d.path());
+    let mut r = req(&["version"]);
+    r.outputs = vec!["nope.txt".into()];
+    assert_eq!(
+        code(go(&w, &Job::default(), d.path(), 10_000, r, "t1")),
+        "WRK0104"
+    );
+}
+
+#[test]
+fn bad_file_name_is_wrk0106() {
+    let d = tempfile::tempdir().unwrap();
+    let w = good_workers(d.path());
+    for name in ["../x", "stdout", "stdin", "stderr", ".", "..", "a/b", ""] {
+        let mut r = req(&["version"]);
+        r.files = vec![(name.into(), Vec::new())];
+        assert_eq!(
+            code(go(&w, &Job::default(), d.path(), 10_000, r, "t1")),
+            "WRK0106",
+            "{name}"
+        );
+    }
+    assert!(!d.path().join("test-t1").exists());
+}
+
+#[test]
+fn bad_task_name() {
+    let d = tempfile::tempdir().unwrap();
+    let w = good_workers(d.path());
+    for name in ["../x", "a/b", "", ".."] {
+        let r = go(
+            &w,
+            &Job::default(),
+            d.path(),
+            10_000,
+            req(&["version"]),
+            name,
+        );
+        assert_eq!(code(r), "WRK0106", "{name}");
+    }
+}
+
+#[test]
+fn bad_output_name() {
+    let d = tempfile::tempdir().unwrap();
+    let w = good_workers(d.path());
+    for name in ["../x", "a/b", "stdout"] {
+        let mut r = req(&["version"]);
+        r.outputs = vec![name.into()];
+        assert_eq!(
+            code(go(&w, &Job::default(), d.path(), 10_000, r, "t1")),
+            "WRK0106",
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn missing_binary_is_wrk0101() {
+    let d = tempfile::tempdir().unwrap();
+    let w = workers_for(d.path(), "/nonexistent/sc-worker-test", &"0".repeat(64));
+    let err = go(
+        &w,
+        &Job::default(),
+        d.path(),
+        10_000,
+        req(&["version"]),
+        "t1",
+    )
+    .unwrap_err();
+    assert_eq!(err.code.as_str(), "WRK0101");
+    assert!(
+        err.message.contains("/nonexistent/sc-worker-test"),
+        "{}",
+        err.message
+    );
+    assert!(!d.path().join("test-t1").exists());
+}
+
+#[test]
+fn existing_job_dir_is_wrk0105() {
+    let d = tempfile::tempdir().unwrap();
+    let w = good_workers(d.path());
+    std::fs::create_dir(d.path().join("test-t1")).unwrap();
+    assert_eq!(
+        code(go(
+            &w,
+            &Job::default(),
+            d.path(),
+            10_000,
+            req(&["version"]),
+            "t1"
+        )),
+        "WRK0105"
+    );
+}
+
+#[test]
+fn env_is_cleared() {
+    let d = tempfile::tempdir().unwrap();
+    let w = good_workers(d.path());
+    let resp = go(&w, &Job::default(), d.path(), 10_000, req(&["env"]), "t1").unwrap();
+    assert_eq!(
+        String::from_utf8(resp.stdout).unwrap(),
+        "LC_ALL=C\nTZ=UTC\n"
+    );
+}
+
+#[test]
+fn digest_mismatch_is_wrk0003() {
+    let d = tempfile::tempdir().unwrap();
+    let w = workers_for(d.path(), BIN, &"0".repeat(64));
+    assert_eq!(
+        code(go(
+            &w,
+            &Job::default(),
+            d.path(),
+            10_000,
+            req(&["version"]),
+            "t1"
+        )),
+        "WRK0003"
+    );
+    assert!(!d.path().join("test-t1").exists());
+}
+
+#[test]
+fn unknown_worker_is_wrk0001() {
+    let d = tempfile::tempdir().unwrap();
+    let w = Workers::default();
+    let err = w.pin("test").unwrap_err();
+    assert_eq!(err.code.as_str(), "WRK0001");
+    assert!(err.message.contains("SC_WORKERS"), "{}", err.message);
+    assert_eq!(
+        code(go(
+            &w,
+            &Job::default(),
+            d.path(),
+            10_000,
+            req(&["version"]),
+            "t1"
+        )),
+        "WRK0001"
+    );
+    let loaded = good_workers(d.path());
+    let err = loaded.pin("other").unwrap_err();
+    assert_eq!(err.code.as_str(), "WRK0001");
+    assert!(err.message.contains("workers.json"), "{}", err.message);
+}
+
+#[test]
+fn manifest_not_valid_is_wrk0002() {
+    let d = tempfile::tempdir().unwrap();
+    let hex = "a".repeat(64);
+    let entry = |extra: &str, path: &str, digest: &str| {
+        format!(
+            r#"{{"format":1,"workers":{{"t":{{"path":"{path}","version":"1","blake3":"{digest}"{extra}}}}}}}"#
+        )
+    };
+    let cases = [
+        "not json".to_owned(),
+        entry(r#","extra":1"#, "/bin/x", &hex),
+        entry("", "bin/x", &hex),
+        entry("", "/bin/x", "abc"),
+        entry("", "/bin/x", &"G".repeat(64)),
+        r#"{"format":2,"workers":{}}"#.to_owned(),
+        r#"{"format":1,"workers":{},"more":1}"#.to_owned(),
+        entry("", "/bin/x", &hex).replace("\"t\"", "\"a/b\""),
+    ];
+    for (i, text) in cases.iter().enumerate() {
+        let p = d.path().join(format!("m{i}.json"));
+        std::fs::write(&p, text).unwrap();
+        let err = Workers::from_manifest(&p).unwrap_err();
+        assert_eq!(err.code.as_str(), "WRK0002", "case {i}: {text}");
+    }
+    let err = Workers::from_manifest(&d.path().join("absent.json")).unwrap_err();
+    assert_eq!(err.code.as_str(), "WRK0002");
+    // A valid one loads.
+    let p = d.path().join("ok.json");
+    std::fs::write(&p, entry("", "/bin/x", &hex)).unwrap();
+    let w = Workers::from_manifest(&p).unwrap();
+    let pin: &WorkerPin = w.pin("t").unwrap();
+    assert_eq!(pin.path, Path::new("/bin/x"));
+}
+
+#[test]
+fn identity_lists_version_and_digest() {
+    let d = tempfile::tempdir().unwrap();
+    let digest = digest_of(Path::new(BIN));
+    let w = workers_for(d.path(), BIN, &digest);
+    let want: BTreeMap<String, String> = [("test".to_owned(), format!("1 blake3:{digest}"))].into();
+    assert_eq!(w.identity(), want);
+    assert!(Workers::default().identity().is_empty());
+}
+
+#[test]
+fn same_request_same_response() {
+    let d = tempfile::tempdir().unwrap();
+    let w = good_workers(d.path());
+    let mut r = req(&["echo"]);
+    r.stdin = b"abc".to_vec();
+    r.files = vec![("in.txt".into(), b"xyz".to_vec())];
+    r.outputs = vec!["out.txt".into()];
+    let first = go(&w, &Job::default(), d.path(), 10_000, r.clone(), "a").unwrap();
+    let second = go(&w, &Job::default(), d.path(), 10_000, r, "b").unwrap();
+    assert_eq!(first, second);
+}
