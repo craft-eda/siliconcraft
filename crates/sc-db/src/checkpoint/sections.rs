@@ -659,6 +659,7 @@ fn check_high_water(marks: &[(&str, u32, u32)]) -> Result<(), CheckpointError> {
 struct Sizes {
     names: u32,
     modules: u32,
+    insts: u32,
     nets: u32,
 }
 
@@ -675,6 +676,7 @@ fn load_logic(r: &Reader, size: Sizes) -> Result<Logic, CheckpointError> {
         names: nn,
         modules: ml,
         nets: nl,
+        ..
     } = size;
     let id = |section: &str| load(r, section, |v: u32| below(v, nn).map(NameId::new));
     let alive = |section: &str| load(r, section, flag);
@@ -728,10 +730,110 @@ fn load_logic(r: &Reader, size: Sizes) -> Result<Logic, CheckpointError> {
     })
 }
 
+/// Reads the insts sections and returns the table with its row count.
+fn load_insts(r: &Reader, size: Sizes) -> Result<(InstTable, u32), CheckpointError> {
+    let Sizes {
+        names: nn,
+        modules: ml,
+        ..
+    } = size;
+    let id = |section: &str| load(r, section, |v: u32| below(v, nn).map(NameId::new));
+    let alive = |section: &str| load(r, section, flag);
+    let module = |section: &str| load(r, section, |v: u32| below(v, ml).map(ModuleId::new));
+    let insts = InstTable {
+        name: id("insts.name")?,
+        parent: module("insts.parent")?,
+        master: load(r, "insts.master", |v: [u32; 2]| match v {
+            [0, c] => Some(MasterRef::LibCell(LibCellId::new(c))),
+            [1, m] => below(m, ml).map(|m| MasterRef::Module(ModuleId::new(m))),
+            _ => None,
+        })?,
+        alive: alive("insts.alive")?,
+        x: load(r, "insts.x", Some::<i32>)?,
+        y: load(r, "insts.y", Some::<i32>)?,
+        orient: load(r, "insts.orient", orient_from_code)?,
+        status: load(r, "insts.status", status_from_code)?,
+        last_pin: Column::new(),
+    };
+    let len = table_len(&[
+        ("insts.name", insts.name.len()),
+        ("insts.parent", insts.parent.len()),
+        ("insts.master", insts.master.len()),
+        ("insts.alive", insts.alive.len()),
+        ("insts.x", insts.x.len()),
+        ("insts.y", insts.y.len()),
+        ("insts.orient", insts.orient.len()),
+        ("insts.status", insts.status.len()),
+    ])?;
+    Ok((insts, len))
+}
+
+/// Reads the nets sections and returns the table with its row count.
+fn load_nets(r: &Reader, size: Sizes) -> Result<(NetTable, u32), CheckpointError> {
+    let Sizes {
+        names: nn,
+        modules: ml,
+        ..
+    } = size;
+    let id = |section: &str| load(r, section, |v: u32| below(v, nn).map(NameId::new));
+    let alive = |section: &str| load(r, section, flag);
+    let module = |section: &str| load(r, section, |v: u32| below(v, ml).map(ModuleId::new));
+    let nets = NetTable {
+        name: id("nets.name")?,
+        parent: module("nets.parent")?,
+        alive: alive("nets.alive")?,
+        bit: load(r, "nets.bit", Some::<i32>)?,
+        constant: load(r, "nets.constant", |v: u8| match v {
+            0 => Some(None),
+            1 => Some(Some(false)),
+            2 => Some(Some(true)),
+            _ => None,
+        })?,
+    };
+    let len = table_len(&[
+        ("nets.name", nets.name.len()),
+        ("nets.parent", nets.parent.len()),
+        ("nets.alive", nets.alive.len()),
+        ("nets.bit", nets.bit.len()),
+        ("nets.constant", nets.constant.len()),
+    ])?;
+    Ok((nets, len))
+}
+
+/// Reads the pins sections and returns the table with its row count.
+fn load_pins(r: &Reader, size: Sizes) -> Result<(PinTable, u32), CheckpointError> {
+    let Sizes {
+        names: nn,
+        insts: il,
+        nets: nl,
+        ..
+    } = size;
+    let id = |section: &str| load(r, section, |v: u32| below(v, nn).map(NameId::new));
+    let alive = |section: &str| load(r, section, flag);
+    let pins = PinTable {
+        inst: load(r, "pins.inst", |v: u32| below(v, il).map(InstId::new))?,
+        port: id("pins.port")?,
+        net: load(r, "pins.net", |v: u32| match v {
+            u32::MAX => Some(None),
+            v => below(v, nl).map(|n| Some(NetId::new(n))),
+        })?,
+        alive: alive("pins.alive")?,
+        prev_in_inst: Column::new(),
+        bit: load(r, "pins.bit", Some::<i32>)?,
+    };
+    let len = table_len(&[
+        ("pins.inst", pins.inst.len()),
+        ("pins.port", pins.port.len()),
+        ("pins.net", pins.net.len()),
+        ("pins.alive", pins.alive.len()),
+        ("pins.bit", pins.bit.len()),
+    ])?;
+    Ok((pins, len))
+}
+
 /// Builds the design from a checkpoint, checking every value and every reference.
 ///
 /// `generation` is 0. The derived pin-list columns are rebuilt.
-#[allow(clippy::too_many_lines, reason = "one block per table")]
 pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
     check_sections(r)?;
     let names = load_names(r)?;
@@ -748,81 +850,19 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
         ("modules.name", modules.name.len()),
         ("modules.alive", modules.alive.len()),
     ])?;
-    let module = |section: &str| load(r, section, |v: u32| below(v, ml).map(ModuleId::new));
 
-    let insts = InstTable {
-        name: id("insts.name")?,
-        parent: module("insts.parent")?,
-        master: load(r, "insts.master", |v: [u32; 2]| match v {
-            [0, c] => Some(MasterRef::LibCell(LibCellId::new(c))),
-            [1, m] => below(m, ml).map(|m| MasterRef::Module(ModuleId::new(m))),
-            _ => None,
-        })?,
-        alive: alive("insts.alive")?,
-        x: load(r, "insts.x", Some::<i32>)?,
-        y: load(r, "insts.y", Some::<i32>)?,
-        orient: load(r, "insts.orient", orient_from_code)?,
-        status: load(r, "insts.status", status_from_code)?,
-        last_pin: Column::new(),
+    let size = Sizes {
+        names: nn,
+        modules: ml,
+        insts: 0,
+        nets: 0,
     };
-    let il = table_len(&[
-        ("insts.name", insts.name.len()),
-        ("insts.parent", insts.parent.len()),
-        ("insts.master", insts.master.len()),
-        ("insts.alive", insts.alive.len()),
-        ("insts.x", insts.x.len()),
-        ("insts.y", insts.y.len()),
-        ("insts.orient", insts.orient.len()),
-        ("insts.status", insts.status.len()),
-    ])?;
-
-    let nets = NetTable {
-        name: id("nets.name")?,
-        parent: module("nets.parent")?,
-        alive: alive("nets.alive")?,
-        bit: load(r, "nets.bit", Some::<i32>)?,
-        constant: load(r, "nets.constant", |v: u8| match v {
-            0 => Some(None),
-            1 => Some(Some(false)),
-            2 => Some(Some(true)),
-            _ => None,
-        })?,
-    };
-    let nl = table_len(&[
-        ("nets.name", nets.name.len()),
-        ("nets.parent", nets.parent.len()),
-        ("nets.alive", nets.alive.len()),
-        ("nets.bit", nets.bit.len()),
-        ("nets.constant", nets.constant.len()),
-    ])?;
-
-    let pins = PinTable {
-        inst: load(r, "pins.inst", |v: u32| below(v, il).map(InstId::new))?,
-        port: id("pins.port")?,
-        net: load(r, "pins.net", |v: u32| match v {
-            u32::MAX => Some(None),
-            v => below(v, nl).map(|n| Some(NetId::new(n))),
-        })?,
-        alive: alive("pins.alive")?,
-        prev_in_inst: Column::new(),
-        bit: load(r, "pins.bit", Some::<i32>)?,
-    };
-    let pl = table_len(&[
-        ("pins.inst", pins.inst.len()),
-        ("pins.port", pins.port.len()),
-        ("pins.net", pins.net.len()),
-        ("pins.alive", pins.alive.len()),
-        ("pins.bit", pins.bit.len()),
-    ])?;
-
-    let logic = load_logic(
-        r,
-        Sizes {
-            names: nn,
-            modules: ml,
-            nets: nl,
-        },
-    )?;
+    let (insts, il) = load_insts(r, size)?;
+    let size = Sizes { insts: il, ..size };
+    let (nets, nl) = load_nets(r, size)?;
+    let size = Sizes { nets: nl, ..size };
+    let (pins, pl) = load_pins(r, size)?;
+    let logic = load_logic(r, size)?;
 
     let point = |v: [i32; 2]| Some(Point { x: v[0], y: v[1] });
     let rows = RowTable {

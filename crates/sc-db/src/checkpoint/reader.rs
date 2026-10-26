@@ -872,6 +872,9 @@ mod tests {
         t.add_bus(top, "w", 0, 3, BusKind::Net).unwrap();
         let u = t.add_inst("u", top, MasterRef::Module(top)).unwrap();
         t.add_pin_bit(u, "a", Some(1)).unwrap();
+        // A second module that only the crafted cases refer to.
+        let spare = t.add_module("spare");
+        t.add_net("s", spare).unwrap();
         t.add_const_net(top, true).unwrap();
         t.set_net_constant(y, Some(false)).unwrap();
         t.set_top(Some(top)).unwrap();
@@ -914,35 +917,38 @@ mod tests {
                 b
             })
         };
+        let word = |v: u32| set(0, v.to_le_bytes().to_vec());
+        let dead_spare = |secs| mutated(secs, "modules.alive", set(1, vec![0]));
         let cases: Vec<(&str, Vec<RawSection<'_>>)> = vec![
             // Out of range.
-            (
-                "ports.net",
-                mutated(base(), "ports.net", set(0, 99u32.to_le_bytes().to_vec())),
-            ),
+            ("ports.net", mutated(base(), "ports.net", word(99))),
             // In range but dead.
             ("ports.net", mutated(base(), "nets.alive", set(0, vec![0]))),
+            // A net of another module (net 3 is in `spare`).
+            ("ports.net", mutated(base(), "ports.net", word(3))),
+            ("ports.module", mutated(base(), "ports.module", word(7))),
+            // A dead module that a live port names.
             (
                 "ports.module",
-                mutated(base(), "ports.module", set(0, 7u32.to_le_bytes().to_vec())),
+                mutated(base(), "modules.alive", set(0, vec![0])),
             ),
             ("ports.dir", mutated(base(), "ports.dir", set(0, vec![3]))),
+            ("buses.module", mutated(base(), "buses.module", word(7))),
+            // The dead `spare` module is named by the first bus only.
             (
                 "buses.module",
-                mutated(base(), "buses.module", set(0, 7u32.to_le_bytes().to_vec())),
+                dead_spare(mutated(base(), "buses.module", word(1))),
             ),
             ("buses.kind", mutated(base(), "buses.kind", set(0, vec![2]))),
             (
                 "nets.constant",
                 mutated(base(), "nets.constant", set(0, vec![3])),
             ),
+            ("design.top", mutated(base(), "design.top", word(9))),
+            // The dead `spare` module is named by the top only.
             (
                 "design.top",
-                mutated(base(), "design.top", set(0, 9u32.to_le_bytes().to_vec())),
-            ),
-            (
-                "design.top",
-                mutated(base(), "modules.alive", set(0, vec![0])),
+                dead_spare(mutated(base(), "design.top", word(1))),
             ),
         ];
         for (k, (want, secs)) in cases.into_iter().enumerate() {

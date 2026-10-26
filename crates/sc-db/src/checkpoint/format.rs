@@ -630,7 +630,8 @@ mod tests {
     #[test]
     fn manifest_rejects_unknown_kind() {
         let mut b = sample().encode().unwrap();
-        // First section: after prefix (32+2+5+16+4+4), name length 2 + 11 bytes.
+        // First section: after prefix (32 hash + 2+5 version + 24 high-water marks + 4 chunk
+        // rows + 8 facts + 4 count), name length 2 + 11 bytes.
         let at = 32 + 2 + 5 + 24 + 4 + 8 + 4 + 2 + 11;
         b[at] = 99;
         malformed(&Manifest::decode(&b));

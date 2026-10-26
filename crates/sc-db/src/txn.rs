@@ -23,8 +23,14 @@ pub struct Txn<'a> {
     db: &'a mut Db,
     design: Design,
     ops: Vec<Op>,
-    /// The constant nets `add_const_net` found or made in this transaction.
+    /// The constant nets of the design, keyed by module and value. Filled by one pass over
+    /// the nets on the first `add_const_net` call, then kept up to date by that method.
     const_nets: HashMap<(ModuleId, bool), NetId>,
+    /// True once `const_nets` holds the nets that existed before the first call.
+    const_indexed: bool,
+    /// How many times the net table was scanned for constant nets.
+    #[cfg(test)]
+    const_scans: u32,
 }
 
 fn check(len: u32, alive: impl FnOnce() -> bool, raw: u32, obj: ObjRef) -> Result<(), DbError> {
@@ -53,6 +59,9 @@ impl<'a> Txn<'a> {
             design,
             ops: Vec::new(),
             const_nets: HashMap::new(),
+            const_indexed: false,
+            #[cfg(test)]
+            const_scans: 0,
         }
     }
 
@@ -174,40 +183,53 @@ impl<'a> Txn<'a> {
         Ok(id)
     }
 
-    /// Returns the net of `parent` that is tied to logic `value`, making it when the module
-    /// has none.
+    /// Returns the net of `parent` named `<const0>` or `<const1>` for `value`, making it
+    /// when the module has none.
     ///
-    /// The net is named `<const0>` or `<const1>`. A second call for the same module and
-    /// value returns the same net.
+    /// A second call for the same module and value returns the same net. A net found with
+    /// another constant mark, such as one cleared by [`Txn::set_net_constant`], is tied to
+    /// `value` again and not replaced. The first call scans the net table once.
     ///
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `parent` is not a live module.
     pub fn add_const_net(&mut self, parent: ModuleId, value: bool) -> Result<NetId, DbError> {
         self.check_module(parent)?;
-        let text = if value { "<const1>" } else { "<const0>" };
-        let nets = &self.design.nets;
-        let still_valid = |n: NetId| nets.is_alive(n) && nets.constant_of(n) == Some(value);
-        if let Some(&n) = self.const_nets.get(&(parent, value))
-            && still_valid(n)
-        {
-            return Ok(n);
+        if !self.const_indexed {
+            self.index_const_nets();
         }
-        let name = self.db.intern(text);
-        let found = (0..nets.len()).find(|&i| {
-            *nets.alive.get(i)
-                && *nets.name.get(i) == name
-                && *nets.parent.get(i) == parent
-                && nets.constant_of(NetId::new(i)) == Some(value)
-        });
-        let net = if let Some(i) = found {
-            NetId::new(i)
-        } else {
-            let n = self.add_net(text, parent)?;
-            self.set_net_constant(n, Some(value))?;
-            n
-        };
+        if let Some(&net) = self.const_nets.get(&(parent, value))
+            && self.design.nets.is_alive(net)
+        {
+            if self.design.nets.constant_of(net) != Some(value) {
+                self.set_net_constant(net, Some(value))?;
+            }
+            return Ok(net);
+        }
+        let net = self.add_net(if value { "<const1>" } else { "<const0>" }, parent)?;
+        self.set_net_constant(net, Some(value))?;
         self.const_nets.insert((parent, value), net);
         Ok(net)
+    }
+
+    /// Fills `const_nets` from every live net named `<const0>` or `<const1>`. The lowest
+    /// net wins when a module has several.
+    fn index_const_nets(&mut self) {
+        let zero = self.db.intern("<const0>");
+        let one = self.db.intern("<const1>");
+        let nets = &self.design.nets;
+        for i in (0..nets.len()).filter(|&i| *nets.alive.get(i)) {
+            let name = *nets.name.get(i);
+            if name == zero || name == one {
+                self.const_nets
+                    .entry((*nets.parent.get(i), name == one))
+                    .or_insert(NetId::new(i));
+            }
+        }
+        self.const_indexed = true;
+        #[cfg(test)]
+        {
+            self.const_scans += 1;
+        }
     }
 
     /// Marks a net as tied to a logic value, or clears the mark with `None`.
@@ -233,7 +255,8 @@ impl<'a> Txn<'a> {
     }
 
     /// Adds a pin without a net to an instance. `bit` is the bit of a vector port of a
-    /// module master, `None` for a scalar port or a library cell pin.
+    /// module master, `None` for a scalar port. Pins of a library cell are never bit pins:
+    /// a library bus pin keeps its flattened name, such as `A[0]`, with `bit` `None`.
     ///
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `inst` is not a live instance.
@@ -632,6 +655,43 @@ mod tests {
     }
 
     #[test]
+    fn add_const_net_indexes_all_modules_in_one_scan() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let (a, b) = (t.add_module("a"), t.add_module("b"));
+        let b_one = t.add_const_net(b, true).unwrap();
+        let a_zero = t.add_const_net(a, false).unwrap();
+        let _ = t.commit("consts");
+        let mut t = db.begin();
+        assert_eq!(t.add_const_net(a, false).unwrap(), a_zero);
+        assert_eq!(t.add_const_net(b, true).unwrap(), b_one);
+        let a_one = t.add_const_net(a, true).unwrap();
+        assert_eq!(t.add_const_net(a, true).unwrap(), a_one);
+        assert_ne!(a_one, b_one);
+        assert_eq!(t.const_scans, 1);
+    }
+
+    #[test]
+    fn add_const_net_restores_a_cleared_mark() {
+        let mut db = Db::new();
+        let (top, _, _) = logic(&mut db);
+        let mut t = db.begin();
+        let zero = t.add_const_net(top, false).unwrap();
+        let _ = t.commit("c");
+        let nets = db.snapshot().design.nets.len();
+        let mut t = db.begin();
+        t.set_net_constant(zero, None).unwrap();
+        assert_eq!(t.add_const_net(top, false).unwrap(), zero);
+        // Tied to the other value, the same net is also reused and re-marked.
+        t.set_net_constant(zero, Some(true)).unwrap();
+        assert_eq!(t.add_const_net(top, false).unwrap(), zero);
+        let _ = t.commit("again");
+        let d = db.snapshot().design;
+        assert_eq!(d.nets.len(), nets);
+        assert_eq!(d.nets.constant_of(zero), Some(false));
+    }
+
+    #[test]
     fn set_net_constant_marks_and_clears() {
         let mut db = Db::new();
         let (_, n0, _) = logic(&mut db);
@@ -666,10 +726,20 @@ mod tests {
             t.add_pin_bit(u, "a", Some(i32::MIN)),
             Err(DbError::BitRange)
         );
+        let e = t
+            .add_port(top, "p", Some(i32::MIN), PortDir::Input)
+            .unwrap_err();
+        assert_eq!(e, DbError::BitRange);
+        assert_eq!(code(e), DB0008);
         assert_eq!(
-            t.add_port(top, "p", Some(i32::MIN), PortDir::Input),
-            Err(DbError::BitRange)
+            code(t.add_pin_bit(u, "a", Some(i32::MIN)).unwrap_err()),
+            DB0008
         );
+        for (msb, lsb) in [(i32::MIN, 0), (0, i32::MIN)] {
+            let e = t.add_bus(top, "b", msb, lsb, BusKind::Net).unwrap_err();
+            assert_eq!(code(e), DB0008);
+        }
+        assert!(t.ops.iter().all(|o| !matches!(o, Op::AddBus { .. })));
         assert!(t.ops.iter().all(|o| !matches!(o, Op::AddPort { .. })));
         assert!(t.add_net_bit("n", Some(i32::MAX), top).is_ok());
         assert!(t.add_net_bit("n", Some(-3), top).is_ok());

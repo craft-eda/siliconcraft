@@ -79,7 +79,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Synthetic library | A library made from a Bookshelf input: geometry only, unit delays. | `db::library` |
 | Task key | The stable key of a parallel work item, used for ordering and random streams. | `api::event::TaskKey` (re-exported as `kernel::TaskKey`) |
 | Tombstone | The marker left in a table row when an object is deleted. IDs are never reused. | |
-| Top module | The module a netlist is rooted at, set once per design. | `db::Design::top` |
+| Top module | The module a netlist is rooted at; at most one per design. | `db::Design::top` |
 | Transaction (Txn) | The writer's pending set of changes. Committing it publishes a new epoch and one journal group. | `db::Txn` |
 | View | An immutable struct-of-arrays export of a snapshot, cut to what one kernel needs. | `kernel::View` |
 | Word IR | The word-level generic representation: arithmetic, comparison, shift, mux and memory operators plus generic sequential elements. | `synth::word` |
