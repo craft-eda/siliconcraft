@@ -17,7 +17,7 @@ use sc_kernel::Job;
 use crate::codes;
 use crate::exchange::{Budgets, Exchange, Outcome, Request, Response};
 use crate::knobs::WorkerKnobs;
-use crate::pin::{Workers, valid_name};
+use crate::pin::{Workers, base, valid_name};
 
 /// How many bytes of standard error a failure carries.
 const STDERR_TAIL: usize = 4096;
@@ -98,8 +98,19 @@ fn check_names(task: &str, req: &Request) -> Result<(), Diagnostic> {
     Ok(())
 }
 
+/// `path` is named relative to the scratch directory: the job directory name, then the file.
 fn dir_error(what: &str, path: &Path, e: &std::io::Error) -> Diagnostic {
     Diagnostic::error(codes::JOB_DIR, format!("{what} {}: {e}", path.display()))
+}
+
+/// `file` in the job directory `dir`, named relative to the scratch directory.
+fn rel_in(dir: &Path, file: &str) -> PathBuf {
+    PathBuf::from(dir.file_name().unwrap_or_default()).join(file)
+}
+
+/// The job directory `dir`, named relative to the scratch directory.
+fn rel_dir(dir: &Path) -> PathBuf {
+    PathBuf::from(dir.file_name().unwrap_or_default())
 }
 
 fn tail_text(stderr: &[u8]) -> String {
@@ -210,10 +221,10 @@ impl Drop for Running {
 }
 
 fn spawn(pin_path: &Path, name: &str, args: &[String], dir: &Path) -> Result<Running, Diagnostic> {
-    let open = |e: std::io::Error, p: PathBuf| dir_error("job file", &p, &e);
-    let stdin = File::open(dir.join("stdin")).map_err(|e| open(e, dir.join("stdin")))?;
-    let stdout = File::create(dir.join("stdout")).map_err(|e| open(e, dir.join("stdout")))?;
-    let stderr = File::create(dir.join("stderr")).map_err(|e| open(e, dir.join("stderr")))?;
+    let open = |e: std::io::Error, f: &str| dir_error("job file", &rel_in(dir, f), &e);
+    let stdin = File::open(dir.join("stdin")).map_err(|e| open(e, "stdin"))?;
+    let stdout = File::create(dir.join("stdout")).map_err(|e| open(e, "stdout"))?;
+    let stderr = File::create(dir.join("stderr")).map_err(|e| open(e, "stderr"))?;
     Command::new(pin_path)
         .args(args)
         .current_dir(dir)
@@ -233,8 +244,8 @@ fn spawn(pin_path: &Path, name: &str, args: &[String], dir: &Path) -> Result<Run
             Diagnostic::error(
                 codes::CANNOT_START,
                 format!(
-                    "worker `{name}` cannot start at {}: {e}",
-                    pin_path.display()
+                    "worker `{name}` cannot start (binary {}): {e}",
+                    base(pin_path)
                 ),
             )
         })
@@ -243,7 +254,7 @@ fn spawn(pin_path: &Path, name: &str, args: &[String], dir: &Path) -> Result<Run
 /// Reads the files of a finished job into a response.
 fn collect(dir: &Path, status: ExitStatus, outputs: &[String]) -> Result<Response, Diagnostic> {
     let read = |name: &str| std::fs::read(dir.join(name));
-    let job_file = |name: &str, e: &std::io::Error| dir_error("cannot read", &dir.join(name), e);
+    let job_file = |name: &str, e: &std::io::Error| dir_error("cannot read", &rel_in(dir, name), e);
     let stdout = read("stdout").map_err(|e| job_file("stdout", &e))?;
     let stderr = read("stderr").map_err(|e| job_file("stderr", &e))?;
     let mut files = BTreeMap::new();
@@ -300,12 +311,13 @@ pub fn run<E: Exchange>(
     check_names(task, &req)?;
 
     let dir = env.scratch.join(format!("{}-{task}", pin.name));
-    std::fs::create_dir(&dir).map_err(|e| dir_error("cannot create job directory", &dir, &e))?;
+    std::fs::create_dir(&dir)
+        .map_err(|e| dir_error("cannot create job directory", &rel_dir(&dir), &e))?;
     let result = run_in(env, ex, input, &req, pin.path.as_path(), &pin.name, &dir);
     match result {
         Ok(outcome) => {
             std::fs::remove_dir_all(&dir)
-                .map_err(|e| dir_error("cannot remove job directory", &dir, &e))?;
+                .map_err(|e| dir_error("cannot remove job directory", &rel_dir(&dir), &e))?;
             Ok(outcome)
         }
         Err(d) => Err(with_context(d, &dir, env.scratch)),
@@ -323,7 +335,7 @@ fn run_in<E: Exchange>(
 ) -> Result<Outcome<E::Output>, Diagnostic> {
     let put = |file: &str, bytes: &[u8]| {
         std::fs::write(dir.join(file), bytes)
-            .map_err(|e| dir_error("cannot write", &dir.join(file), &e))
+            .map_err(|e| dir_error("cannot write", &rel_in(dir, file), &e))
     };
     for (file, bytes) in &req.files {
         put(file, bytes)?;

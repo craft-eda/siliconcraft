@@ -38,6 +38,13 @@ struct ManifestEntry {
 }
 
 /// True for a non-empty name of `A-Z a-z 0-9 . _ -` that is not `.` or `..`.
+/// The file name of `p`: diagnostics name files this way, never by absolute path, so run
+/// outputs do not depend on the machine.
+pub(crate) fn base(p: &Path) -> String {
+    p.file_name()
+        .map_or_else(|| "?".to_owned(), |n| n.to_string_lossy().into_owned())
+}
+
 pub(crate) fn valid_name(s: &str) -> bool {
     !s.is_empty()
         && s != "."
@@ -73,7 +80,7 @@ impl Workers {
         let bad = |why: String| {
             Diagnostic::error(
                 codes::MANIFEST_INVALID,
-                format!("worker manifest {}: {why}", path.display()),
+                format!("worker manifest {}: {why}", base(path)),
             )
         };
         let text = std::fs::read_to_string(path).map_err(|e| bad(format!("cannot read: {e}")))?;
@@ -136,7 +143,7 @@ impl Workers {
     pub fn pin(&self, name: &str) -> Result<&WorkerPin, Diagnostic> {
         self.pins.get(name).ok_or_else(|| {
             let why = match &self.manifest {
-                Some(p) => format!("it is not listed in {}", p.display()),
+                Some(p) => format!("it is not listed in {}", base(p)),
                 None => "no worker manifest is loaded; set SC_WORKERS to a workers.json".to_owned(),
             };
             Diagnostic::error(
@@ -165,8 +172,8 @@ impl Workers {
             Diagnostic::error(
                 codes::CANNOT_START,
                 format!(
-                    "worker `{name}` cannot be read at {}: {e}",
-                    pin.path.display()
+                    "worker `{name}` cannot be read (binary {}): {e}",
+                    base(&pin.path)
                 ),
             )
         })?;
@@ -174,8 +181,8 @@ impl Workers {
             return Err(Diagnostic::error(
                 codes::DIGEST_MISMATCH,
                 format!(
-                    "worker `{name}` at {} does not match its pinned blake3 digest",
-                    pin.path.display()
+                    "worker `{name}` (binary {}) does not match its pinned blake3 digest",
+                    base(&pin.path)
                 ),
             ));
         }
