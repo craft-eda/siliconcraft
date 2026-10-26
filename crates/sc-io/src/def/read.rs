@@ -142,11 +142,11 @@ fn name_bit(raw: &[u8], bits: (char, char)) -> Result<NameBit, ()> {
 
 /// Folded notes and warnings, one diagnostic per (code, context, name).
 #[derive(Default)]
-struct Folds {
+pub(crate) struct Folds {
     rows: BTreeMap<(String, String, String), Fold>,
 }
 
-struct Fold {
+pub(crate) struct Fold {
     code: Code,
     severity: Severity,
     first: Span,
@@ -155,7 +155,7 @@ struct Fold {
 }
 
 impl Folds {
-    fn add(
+    pub(crate) fn add(
         &mut self,
         code: Code,
         severity: Severity,
@@ -181,7 +181,7 @@ impl Folds {
             });
     }
 
-    fn finish(self, file: &str) -> Vec<Diagnostic> {
+    pub(crate) fn finish(self, file: &str) -> Vec<Diagnostic> {
         let mut rows: Vec<_> = self.rows.into_iter().collect();
         rows.sort_by_key(|(_, f)| (f.first.start, f.first.end));
         rows.into_iter()
@@ -1409,7 +1409,10 @@ impl<'a> Reader<'a> {
         span: Span,
     ) -> Result<(), Bad> {
         let Some((_, first, second)) = layer.as_mut() else {
-            return Ok(());
+            return Err(bad(
+                "a pin status without a point (DEF 6.0) needs a `LAYER` shape to place the pin",
+                span,
+            ));
         };
         let origin = Pt {
             x: first.x.min(second.x),
@@ -1630,7 +1633,6 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// `( comp pin [+ SYNTHESIZED] )`, `( PIN pin )`. `Ok(None)` for a rejected connection.
     /// Skips the rest of a connection after an error.
     fn skip_to_close(c: &mut Cur<'_>) {
         while let Some(t) = c.next() {
@@ -1640,6 +1642,7 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// `( comp pin [+ SYNTHESIZED] )`, `( PIN pin )`. `Ok(None)` for a rejected connection.
     fn net_conn(&mut self, c: &mut Cur<'_>) -> Result<Option<NetConn>, Bad> {
         let open = c.expect("(")?;
         let first = c.word("a component name")?;
@@ -1650,6 +1653,10 @@ impl<'a> Reader<'a> {
                 Some(t) if c.is(t, ")") => break t,
                 Some(t) if c.is(t, "+") && synthesized.is_none() => {
                     synthesized = Some(t);
+                    if c.at(")") {
+                        c.next();
+                        return Err(bad("expected `SYNTHESIZED` after `+`", t.span()));
+                    }
                     let w = c.word("`SYNTHESIZED`")?;
                     if !c.is(w, "SYNTHESIZED") {
                         Self::skip_to_close(c);
@@ -2745,6 +2752,21 @@ END NETS
         );
         let (_, p, q) = d.pins[0].layer.clone().unwrap();
         assert_eq!((p, q), (Pt { x: 0, y: 0 }, Pt { x: 30, y: 135 }));
+    }
+
+    #[test]
+    fn bare_plus_in_a_connection_keeps_the_next_connection() {
+        let e = err(&def("NETS 1 ;\n - n ( u A + ) ( v B + ) ;\nEND NETS\n"));
+        assert_eq!(with_code(&e, &DEF0005).len(), 2, "{e:#?}");
+    }
+
+    #[test]
+    fn pin_status_without_point_needs_a_layer() {
+        let src = "VERSION 6.0 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nPINS 1 ;\n - p + NET n + FIXED ;\nEND PINS\nEND DESIGN\n";
+        let e = err(src);
+        let d = with_code(&e, &DEF0005);
+        assert_eq!(d.len(), 1, "{e:#?}");
+        assert!(text(src, d[0]).starts_with("- p"));
     }
 
     #[test]

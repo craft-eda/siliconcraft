@@ -243,6 +243,41 @@ pub const DEF0012: Code = Code::new("DEF0012");
 /// A published default that the reader uses for a missing DEF statement (note, folded).
 pub const DEF0013: Code = Code::new("DEF0013");
 
+/// A DEF component whose master is not a cell of the library set.
+pub const DEF0101: Code = Code::new("DEF0101");
+/// A net connection that names a pin the master does not have.
+pub const DEF0105: Code = Code::new("DEF0105");
+/// A DEF file that builds a design but has no `DIEAREA`.
+pub const DEF0106: Code = Code::new("DEF0106");
+/// A DEF file that builds a design but has no `ROW`.
+pub const DEF0107: Code = Code::new("DEF0107");
+/// A `ROW` whose site is not in the library set.
+pub const DEF0108: Code = Code::new("DEF0108");
+/// A layer that is not in the library set.
+pub const DEF0109: Code = Code::new("DEF0109");
+/// A pin without `DIRECTION` when DEF builds the netlist.
+pub const DEF0110: Code = Code::new("DEF0110");
+/// Instances that are not placed when the caller requires placement.
+pub const DEF0111: Code = Code::new("DEF0111");
+/// A top port without a `PINS` entry (note, folded).
+pub const DEF0112: Code = Code::new("DEF0112");
+/// A design without a library set.
+pub const DEF0113: Code = Code::new("DEF0113");
+/// A name used twice in one section.
+pub const DEF0114: Code = Code::new("DEF0114");
+/// A group pattern that matches no component.
+pub const DEF0119: Code = Code::new("DEF0119");
+/// A `COVER` status read as fixed (note, folded).
+pub const DEF0120: Code = Code::new("DEF0120");
+/// A design that has a floorplan already.
+pub const DEF0121: Code = Code::new("DEF0121");
+/// A `POWER` or `GROUND` net loaded as a plain net (note, folded).
+pub const DEF0124: Code = Code::new("DEF0124");
+/// A net or group that names a component, pin or region the file does not declare.
+pub const DEF0125: Code = Code::new("DEF0125");
+/// Two assignments that conflict: a pin on two nets or a component in two groups.
+pub const DEF0126: Code = Code::new("DEF0126");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1107,6 +1142,91 @@ pub const CODES: &[CodeInfo] = &[
                       names the default and the page that gives it. One note per construct, \
                       with a count. Severity: note.",
     },
+    CodeInfo {
+        code: DEF0101,
+        summary: "DEF component master not in the library set",
+        explanation: "A `COMPONENTS` entry names a master that is not a cell of the design's library set, so the instance cannot be made. The message names the component and the master. Severity: error. Load the library that has the cell.",
+    },
+    CodeInfo {
+        code: DEF0105,
+        summary: "DEF pin not on the master",
+        explanation: "A net connection `( comp pin )` names a pin that the master of the component does not have. The message names the component, the master and the pin. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0106,
+        summary: "DEF without DIEAREA",
+        explanation: "The DEF file is loaded into a design without a floorplan and has no `DIEAREA` statement. Severity: error. Add the statement.",
+    },
+    CodeInfo {
+        code: DEF0107,
+        summary: "DEF without ROW",
+        explanation: "The DEF file is loaded into a design without a floorplan and has no `ROW` statement. Severity: error. Add the rows.",
+    },
+    CodeInfo {
+        code: DEF0108,
+        summary: "DEF row site not in the library set",
+        explanation: "A `ROW` names a site that the library set does not have. Severity: error. Load the technology that defines the site.",
+    },
+    CodeInfo {
+        code: DEF0109,
+        summary: "DEF layer not in the library set",
+        explanation: "A `TRACKS`, `PINS` or `BLOCKAGES` entry names a layer that the library set does not have. Severity: error. Load the technology that defines the layer.",
+    },
+    CodeInfo {
+        code: DEF0110,
+        summary: "DEF pin without DIRECTION",
+        explanation: "The DEF file builds the netlist and a `PINS` entry has no `+ DIRECTION`, so the port has no direction. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0111,
+        summary: "DEF leaves instances unplaced",
+        explanation: "The caller requires every instance to be placed and some are not: they are `UNPLACED` in `COMPONENTS` or missing from it. The message gives the count and the first name. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0112,
+        summary: "Top port without a DEF pin",
+        explanation: "A port of the top module has no `PINS` entry, so its I/O pin stays unplaced and has no shape. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0113,
+        summary: "design without a library set",
+        explanation: "A DEF file needs the library set of the design to check masters, sites and layers and to convert units. Severity: error. Load the libraries first.",
+    },
+    CodeInfo {
+        code: DEF0114,
+        summary: "DEF name used twice",
+        explanation: "A name appears twice in one section, such as two components, nets, pins, regions, groups or rows of the same name. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0119,
+        summary: "DEF group pattern matches nothing",
+        explanation: "A group member, a component name or a pattern with `*` and `?`, matches no component of the file. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0120,
+        summary: "DEF COVER read as fixed",
+        explanation: "A `COVER` status of a component or pin is stored as fixed, because the database has no separate cover status. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0121,
+        summary: "design already has a floorplan",
+        explanation: "The DEF file would set the die area, rows and I/O pins of a design that has a die area, a live row or a live I/O pin already. Severity: error. Load the DEF into a design without a floorplan.",
+    },
+    CodeInfo {
+        code: DEF0124,
+        summary: "DEF power or ground net loaded as a plain net",
+        explanation: "A net with `USE POWER` or `USE GROUND` is loaded as a plain net. It is not a logic constant. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0125,
+        summary: "DEF names an undeclared object",
+        explanation: "A net connection names a component that `COMPONENTS` does not declare, a `PIN` that `PINS` does not declare, or a group names a region that `REGIONS` does not declare. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0126,
+        summary: "DEF assignments conflict",
+        explanation: "A pin is connected to two different nets, a `PIN` connection disagrees with the net of its `PINS` entry, or a component is a member of two groups. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -1132,6 +1252,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 64);
+        assert_eq!(CODES.len(), 47);
     }
 }

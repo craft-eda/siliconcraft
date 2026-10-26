@@ -1,0 +1,1587 @@
+//! Loads a DEF model into the design database.
+//!
+//! All checks run on the model and the library set before the first database call, so a
+//! failed load leaves the transaction untouched. The only errors that can still come from
+//! the database are mapped to diagnostics with the span of the item.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use sc_api::diag::{Code, Diagnostic, Severity};
+use sc_core::geom::{Orient, Point, Rect};
+use sc_core::id::{InstId, LayerId, LibCellId, NetId, PortId, RegionId};
+use sc_db::{
+    BlockageKind, DbError, LibSet, MasterRef, PlaceStatus, PortDir, RegionKind, TrackDir, Txn,
+};
+
+use crate::Span;
+use crate::codes::{
+    DEF0002, DEF0003, DEF0005, DEF0006, DEF0010, DEF0101, DEF0105, DEF0106, DEF0107, DEF0108,
+    DEF0109, DEF0110, DEF0111, DEF0112, DEF0113, DEF0114, DEF0119, DEF0120, DEF0121, DEF0124,
+    DEF0125, DEF0126,
+};
+use crate::def::model::{
+    Def, DefBlockageKind, DefDir, DefOrient, DefRegionKind, DefTrackDir, NameBit, NetConn, NetUse,
+    Placement, Pt,
+};
+use crate::def::read::Folds;
+
+/// How a load treats the file.
+#[derive(Clone, Debug, Default)]
+pub struct LoadOptions {
+    /// Every instance of the top module must be placed after the load (`DEF0111`).
+    pub require_placed: bool,
+    /// The file name used in the locations of diagnostics.
+    pub file: String,
+}
+
+/// What a load did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// The design had no netlist, so DEF made it.
+    Build,
+    /// The design had a netlist, so DEF added placement and the floorplan.
+    Annotate,
+}
+
+/// The counts of a load.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DefSummary {
+    /// How the file was used.
+    pub mode: Mode,
+    /// Components read.
+    pub components: u32,
+    /// Nets made.
+    pub nets: u32,
+    /// Instances of the top module that are not placed.
+    pub unplaced: u32,
+}
+
+/// A failure that is already in the diagnostics.
+struct Bail;
+
+type Step<T> = Result<T, Bail>;
+
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+fn orient(o: DefOrient) -> Orient {
+    match o {
+        DefOrient::N => Orient::N,
+        DefOrient::S => Orient::S,
+        DefOrient::E => Orient::E,
+        DefOrient::W => Orient::W,
+        DefOrient::Fn => Orient::FN,
+        DefOrient::Fs => Orient::FS,
+        DefOrient::Fe => Orient::FE,
+        DefOrient::Fw => Orient::FW,
+    }
+}
+
+/// A location and status in database units.
+struct At {
+    point: Point,
+    orient: Orient,
+    status: PlaceStatus,
+}
+
+/// One element of a compiled group pattern.
+enum Pat {
+    Lit(char),
+    One,
+    Any,
+}
+
+/// Compiles a group member as written: `*` and `?` are wildcards and a backslash escapes.
+fn compile(raw: &str) -> Vec<Pat> {
+    let mut out = Vec::new();
+    let mut it = raw.chars();
+    while let Some(c) = it.next() {
+        out.push(match c {
+            '\\' => Pat::Lit(it.next().unwrap_or('\\')),
+            '*' => Pat::Any,
+            '?' => Pat::One,
+            c => Pat::Lit(c),
+        });
+    }
+    out
+}
+
+/// Matches `s` against a compiled pattern, with backtracking over the last `*` only.
+fn glob(pat: &[Pat], s: &[char]) -> bool {
+    let (mut p, mut i) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while i < s.len() {
+        match pat.get(p) {
+            Some(Pat::Any) => {
+                star = Some((p, i));
+                p += 1;
+            }
+            Some(Pat::One) => {
+                p += 1;
+                i += 1;
+            }
+            Some(Pat::Lit(c)) if *c == s[i] => {
+                p += 1;
+                i += 1;
+            }
+            _ => match star {
+                Some((sp, si)) => {
+                    p = sp + 1;
+                    i = si + 1;
+                    star = Some((sp, si + 1));
+                }
+                None => return false,
+            },
+        }
+    }
+    pat[p..].iter().all(|x| matches!(x, Pat::Any))
+}
+
+type NetKey = (String, Option<i32>);
+
+fn key(n: &NameBit) -> NetKey {
+    (n.name.clone(), n.bit)
+}
+
+/// What the checks found out about the file, for the database calls.
+#[derive(Default)]
+struct Plan {
+    /// Net names in creation order.
+    nets: Vec<NetKey>,
+    net_index: HashMap<NetKey, usize>,
+    /// Per component, the group it belongs to.
+    group_of: Vec<Option<usize>>,
+    /// Per component, the cell and the index of its first pin in `pin_net`.
+    comps: Vec<(LibCellId, usize)>,
+    /// Per instance pin, the index of the net it connects to.
+    pin_net: Vec<Option<usize>>,
+    unplaced: Vec<usize>,
+    /// The index in `PINS` of each pin name.
+    pin_ix: HashMap<NetKey, usize>,
+}
+
+struct Loader<'a> {
+    def: &'a Def,
+    libs: Arc<LibSet>,
+    factor: i32,
+    file: &'a str,
+    diags: Vec<Diagnostic>,
+    folds: Folds,
+}
+
+impl Loader<'_> {
+    fn err(&mut self, code: Code, span: Span, msg: impl Into<String>) {
+        self.diags
+            .push(Diagnostic::error(code, msg).at(span.loc(self.file)));
+    }
+
+    fn fail<T>(&mut self, code: Code, span: Span, msg: impl Into<String>) -> Step<T> {
+        self.err(code, span, msg);
+        Err(Bail)
+    }
+
+    fn note(&mut self, code: Code, context: &str, name: &str, span: Span, msg: &str) {
+        self.folds
+            .add(code, Severity::Note, context, name, span, || msg.to_owned());
+    }
+
+    /// Maps a database error to a diagnostic at `span`.
+    fn db<T>(&mut self, r: Result<T, DbError>, span: Span) -> Step<T> {
+        r.map_err(|e| {
+            let code = match &e {
+                DbError::UnknownLayer(_) => DEF0109,
+                DbError::BadShape(_) => DEF0005,
+                _ => {
+                    let mut d = Diagnostic::from(e);
+                    d.locations = vec![span.loc(self.file)];
+                    self.diags.push(d);
+                    return Bail;
+                }
+            };
+            self.err(code, span, e.to_string());
+            Bail
+        })
+    }
+
+    fn scale(&mut self, v: i32, span: Span) -> Step<i32> {
+        match v.checked_mul(self.factor) {
+            Some(x) => Ok(x),
+            None => self.fail(
+                DEF0005,
+                span,
+                format!("coordinate {v} does not fit 32 bits in library units"),
+            ),
+        }
+    }
+
+    fn pt(&mut self, p: Pt, span: Span) -> Step<Point> {
+        Ok(Point {
+            x: self.scale(p.x, span)?,
+            y: self.scale(p.y, span)?,
+        })
+    }
+
+    /// A rectangle from its two corners in the order the file gives them.
+    fn rect(&mut self, a: Pt, b: Pt, span: Span) -> Step<Rect> {
+        if a.x > b.x || a.y > b.y {
+            return self.fail(
+                DEF0005,
+                span,
+                format!(
+                    "rectangle ( {} {} ) ( {} {} ) has its lower left corner above or right of its upper right corner",
+                    a.x, a.y, b.x, b.y
+                ),
+            );
+        }
+        Ok(Rect {
+            lo: self.pt(a, span)?,
+            hi: self.pt(b, span)?,
+        })
+    }
+
+    fn layer(&mut self, name: &str, span: Span) -> Step<LayerId> {
+        match self.libs.layer(name) {
+            Some(l) => Ok(l),
+            None => self.fail(
+                DEF0109,
+                span,
+                format!("layer `{name}` is not in the library set"),
+            ),
+        }
+    }
+
+    /// The placement of a component or pin in library units.
+    fn at(&mut self, p: Placement, ctx: &str, span: Span) -> Step<At> {
+        let (pt, o, status, cover) = match p {
+            Placement::Unplaced => (Pt::default(), DefOrient::N, PlaceStatus::Unplaced, false),
+            Placement::Placed(pt, o) => (pt, o, PlaceStatus::Placed, false),
+            Placement::Fixed(pt, o) => (pt, o, PlaceStatus::Fixed, false),
+            Placement::Cover(pt, o) => (pt, o, PlaceStatus::Fixed, true),
+        };
+        if cover {
+            self.note(
+                DEF0120,
+                ctx,
+                "COVER",
+                span,
+                "COVER is read as FIXED, the database has no cover status",
+            );
+        }
+        Ok(At {
+            point: self.pt(pt, span)?,
+            orient: orient(o),
+            status,
+        })
+    }
+
+    /// True when the design has a floorplan.
+    fn has_floorplan(txn: &Txn<'_>) -> bool {
+        let d = txn.design();
+        d.die.is_some()
+            || (0..d.rows.len()).any(|i| *d.rows.alive.get(i))
+            || (0..d.io_pins.len()).any(|i| *d.io_pins.alive.get(i))
+    }
+
+    /// Checks everything and returns what the database calls need.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one pass over the sections of the file"
+    )]
+    fn check(&mut self, opts: &LoadOptions) -> Step<Plan> {
+        let def = self.def;
+        let mut plan = Plan::default();
+        let mut bad = false;
+        macro_rules! keep {
+            ($e:expr) => {
+                if $e.is_err() {
+                    bad = true;
+                }
+            };
+        }
+        if let Some(die) = &def.die {
+            keep!(self.rect(die.value.0, die.value.1, die.span));
+        } else {
+            self.err(DEF0106, def.design.span, "the file has no DIEAREA");
+            bad = true;
+        }
+        if def.rows.is_empty() {
+            self.err(DEF0107, def.design.span, "the file has no ROW");
+            bad = true;
+        }
+        let mut names: HashMap<&str, Span> = HashMap::new();
+        for r in &def.rows {
+            keep!(self.check_dup(&mut names, &r.name.value, r.name.span, "ROW"));
+            keep!(self.row(r));
+        }
+        for t in &def.tracks {
+            for l in &t.layers {
+                keep!(self.layer(&l.value, l.span));
+            }
+            if let Some(l) = t.layers.first() {
+                keep!(self.scale(t.start, l.span));
+                keep!(self.scale(t.step, l.span));
+            }
+        }
+        // Components.
+        let mut comp_ix: HashMap<&str, usize> = HashMap::new();
+        let mut npins = 0usize;
+        for (i, c) in def.components.iter().enumerate() {
+            if comp_ix.contains_key(c.name.value.as_str()) {
+                self.err(
+                    DEF0114,
+                    c.name.span,
+                    format!("component `{}` is declared twice", c.name.value),
+                );
+                bad = true;
+                continue;
+            }
+            comp_ix.insert(&c.name.value, i);
+            keep!(self.at(c.place, "COMPONENTS", c.name.span));
+            if matches!(c.place, Placement::Unplaced) {
+                plan.unplaced.push(i);
+            }
+            if let Some(cell) = self.libs.cell(&c.master.value) {
+                plan.comps.push((cell, npins));
+                npins += self.libs.master(cell).pins.len();
+            } else {
+                self.err(
+                    DEF0101,
+                    c.master.span,
+                    format!(
+                        "component `{}`: master `{}` is not a library cell",
+                        c.name.value, c.master.value
+                    ),
+                );
+                bad = true;
+                plan.comps.push((LibCellId::new(0), npins));
+            }
+        }
+        plan.pin_net = vec![None; npins];
+        // Pins and nets.
+        for (i, p) in def.pins.iter().enumerate() {
+            if plan.pin_ix.insert(key(&p.name.value), i).is_some() {
+                self.err(
+                    DEF0114,
+                    p.name.span,
+                    format!("pin `{}` is declared twice", p.name.value.name),
+                );
+                bad = true;
+            }
+            if p.dir.is_none() {
+                self.err(
+                    DEF0110,
+                    p.name.span,
+                    format!("pin `{}` has no DIRECTION", p.name.value.name),
+                );
+                bad = true;
+            }
+            if let Some((l, a, b)) = &p.layer {
+                keep!(self.layer(&l.value, l.span));
+                keep!(self.rect(*a, *b, l.span));
+            }
+            keep!(self.at(p.place, "PINS", p.name.span));
+            plan.touch_net(&p.net.value);
+        }
+        let mut seen_nets: HashMap<NetKey, Span> = HashMap::new();
+        for n in def.nets.iter().flatten() {
+            if seen_nets.insert(key(&n.name.value), n.name.span).is_some() {
+                self.err(
+                    DEF0114,
+                    n.name.span,
+                    format!("net `{}` is declared twice", n.name.value.name),
+                );
+                bad = true;
+                continue;
+            }
+            let ni = plan.touch_net(&n.name.value);
+            for conn in &n.conns {
+                keep!(self.check_conn(&mut plan, &comp_ix, ni, n.name.span, conn));
+            }
+        }
+        // Blockages and regions.
+        for b in &def.blockages {
+            if let Some(l) = &b.layer {
+                keep!(self.layer(&l.value, l.span));
+            }
+            for (a, c) in &b.rects {
+                let span = b.layer.as_ref().map_or(def.design.span, |l| l.span);
+                keep!(self.rect(*a, *c, span));
+            }
+        }
+        let mut region_names: HashMap<&str, Span> = HashMap::new();
+        for r in &def.regions {
+            keep!(self.check_dup(&mut region_names, &r.name.value, r.name.span, "region"));
+            for (a, c) in &r.rects {
+                keep!(self.rect(*a, *c, r.name.span));
+            }
+        }
+        keep!(self.check_groups(&mut plan, &comp_ix, &region_names));
+        if opts.require_placed && !plan.unplaced.is_empty() {
+            let first = &def.components[plan.unplaced[0]];
+            self.err(
+                DEF0111,
+                first.name.span,
+                format!(
+                    "{} instances are not placed, the first is `{}`",
+                    plan.unplaced.len(),
+                    first.name.value
+                ),
+            );
+            bad = true;
+        }
+        if bad { Err(Bail) } else { Ok(plan) }
+    }
+
+    fn check_dup<'d>(
+        &mut self,
+        seen: &mut HashMap<&'d str, Span>,
+        name: &'d str,
+        span: Span,
+        what: &str,
+    ) -> Step<()> {
+        if seen.insert(name, span).is_some() {
+            return self.fail(DEF0114, span, format!("{what} `{name}` is declared twice"));
+        }
+        Ok(())
+    }
+
+    fn row(&mut self, r: &crate::def::model::Row) -> Step<()> {
+        let span = r.name.span;
+        let Some(site) = self.libs.site(&r.site.value) else {
+            return self.fail(
+                DEF0108,
+                r.site.span,
+                format!("site `{}` is not in the library set", r.site.value),
+            );
+        };
+        self.row_geometry(r, site.index(), span).map(|_| ())
+    }
+
+    /// The count and step of a row in library units.
+    fn row_geometry(
+        &mut self,
+        row: &crate::def::model::Row,
+        site_ix: usize,
+        span: Span,
+    ) -> Step<(u32, Point)> {
+        let (a, b) = (row.do_x, row.do_y);
+        if a > 1 && b > 1 {
+            return self.fail(
+                DEF0005,
+                span,
+                format!("ROW DO {a} BY {b}: one of the values must be 1 (LEF/DEF 5.8 p604)"),
+            );
+        }
+        let vertical = a == 1 && b > 1;
+        let n = a.max(b);
+        self.pt(row.origin, span)?;
+        let size = self.libs.sites()[site_ix].size;
+        let step = match row.step {
+            Some(given) => self.pt(given, span)?,
+            None if vertical => Point { x: 0, y: size.y },
+            None => Point { x: size.x, y: 0 },
+        };
+        if n > 1 {
+            let (along, across) = if vertical {
+                (step.y, step.x)
+            } else {
+                (step.x, step.y)
+            };
+            if along == 0 || across != 0 {
+                return self.fail(
+                    DEF0005,
+                    span,
+                    format!(
+                        "a {} row with {n} sites needs a STEP along the row and none across it",
+                        if vertical { "vertical" } else { "horizontal" }
+                    ),
+                );
+            }
+        }
+        Ok((n, step))
+    }
+
+    fn check_conn(
+        &mut self,
+        plan: &mut Plan,
+        comp_ix: &HashMap<&str, usize>,
+        net: usize,
+        net_span: Span,
+        conn: &NetConn,
+    ) -> Step<()> {
+        match conn {
+            NetConn::Comp { comp, pin } => {
+                let Some(&ci) = comp_ix.get(comp.value.as_str()) else {
+                    return self.fail(
+                        DEF0125,
+                        comp.span,
+                        format!("net connection names component `{}`, which COMPONENTS does not declare", comp.value),
+                    );
+                };
+                let (cell, base) = plan.comps[ci];
+                if self.libs.cell(&self.def.components[ci].master.value) != Some(cell) {
+                    return Err(Bail);
+                }
+                let master = self.libs.master(cell);
+                let Ok(k) = master
+                    .pins
+                    .binary_search_by(|p| p.name.as_str().cmp(&pin.value))
+                else {
+                    let msg = format!(
+                        "component `{}`: master `{}` has no pin `{}`",
+                        comp.value, master.name, pin.value
+                    );
+                    return self.fail(DEF0105, pin.span, msg);
+                };
+                match plan.pin_net[base + k] {
+                    Some(prev) if prev != net => {
+                        let msg = format!(
+                            "pin `{}` of `{}` is on two nets, `{}` and `{}`",
+                            pin.value, comp.value, plan.nets[prev].0, plan.nets[net].0
+                        );
+                        self.fail(DEF0126, pin.span, msg)
+                    }
+                    _ => {
+                        plan.pin_net[base + k] = Some(net);
+                        Ok(())
+                    }
+                }
+            }
+            NetConn::Pin(p) => {
+                let Some(&pi) = plan.pin_ix.get(&key(&p.value)) else {
+                    return self.fail(
+                        DEF0125,
+                        p.span,
+                        format!(
+                            "net connection names pin `{}`, which PINS does not declare",
+                            p.value.name
+                        ),
+                    );
+                };
+                if key(&self.def.pins[pi].net.value) != plan.nets[net] {
+                    return self.fail(
+                        DEF0126,
+                        net_span,
+                        format!(
+                            "pin `{}` is on net `{}` in PINS but listed under net `{}`",
+                            p.value.name, self.def.pins[pi].net.value.name, plan.nets[net].0
+                        ),
+                    );
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn check_groups(
+        &mut self,
+        plan: &mut Plan,
+        comp_ix: &HashMap<&str, usize>,
+        regions: &HashMap<&str, Span>,
+    ) -> Step<()> {
+        let def = self.def;
+        let names: Vec<Vec<char>> = def
+            .components
+            .iter()
+            .map(|c| c.name.value.chars().collect())
+            .collect();
+        plan.group_of = vec![None; def.components.len()];
+        let mut bad = false;
+        let mut group_names: HashMap<&str, Span> = HashMap::new();
+        for (gi, g) in def.groups.iter().enumerate() {
+            if self
+                .check_dup(&mut group_names, &g.name.value, g.name.span, "group")
+                .is_err()
+            {
+                bad = true;
+            }
+            if let Some(r) = g
+                .region
+                .as_ref()
+                .filter(|r| !regions.contains_key(r.value.as_str()))
+            {
+                self.err(
+                    DEF0125,
+                    r.span,
+                    format!(
+                        "group `{}` names region `{}`, which REGIONS does not declare",
+                        g.name.value, r.value
+                    ),
+                );
+                bad = true;
+            }
+            for m in &g.members {
+                let pat = compile(&m.value);
+                let hits: Vec<usize> = if pat.iter().all(|p| matches!(p, Pat::Lit(_))) {
+                    let lit: String = pat
+                        .iter()
+                        .map(|p| if let Pat::Lit(c) = p { *c } else { ' ' })
+                        .collect();
+                    comp_ix.get(lit.as_str()).copied().into_iter().collect()
+                } else {
+                    (0..names.len())
+                        .filter(|&i| glob(&pat, &names[i]))
+                        .collect()
+                };
+                if hits.is_empty() {
+                    self.err(
+                        DEF0119,
+                        m.span,
+                        format!(
+                            "group `{}`: `{}` matches no component",
+                            g.name.value, m.value
+                        ),
+                    );
+                    bad = true;
+                }
+                for i in hits {
+                    match plan.group_of[i] {
+                        Some(other) if other != gi => {
+                            let msg = format!(
+                                "component `{}` is in groups `{}` and `{}`",
+                                def.components[i].name.value,
+                                def.groups[other].name.value,
+                                g.name.value
+                            );
+                            self.err(DEF0126, m.span, msg);
+                            bad = true;
+                        }
+                        _ => plan.group_of[i] = Some(gi),
+                    }
+                }
+            }
+        }
+        if bad { Err(Bail) } else { Ok(()) }
+    }
+}
+
+impl Plan {
+    fn touch_net(&mut self, n: &NameBit) -> usize {
+        let k = key(n);
+        if let Some(&i) = self.net_index.get(&k) {
+            return i;
+        }
+        let i = self.nets.len();
+        self.net_index.insert(k.clone(), i);
+        self.nets.push(k);
+        i
+    }
+}
+
+/// Loads `def` into the design behind `txn`.
+///
+/// With no top module the load builds the netlist and the physical data. A design with a
+/// top module is not supported yet.
+///
+/// # Errors
+///
+/// The diagnostics of every check that failed, in file order within each check. The
+/// transaction is untouched when a check fails.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the options are part of the loader interface"
+)]
+pub fn load(
+    def: &Def,
+    opts: LoadOptions,
+    txn: &mut Txn<'_>,
+) -> Result<(DefSummary, Vec<Diagnostic>), Vec<Diagnostic>> {
+    let span = def.design.span;
+    let fail =
+        |code: Code, msg: &str| Err(vec![Diagnostic::error(code, msg).at(span.loc(&opts.file))]);
+    let Some(libs) = txn.design().libs.clone() else {
+        return fail(DEF0113, "the design has no library set");
+    };
+    if Loader::has_floorplan(txn) {
+        return fail(
+            DEF0121,
+            "the design already has a die area, a row or an I/O pin",
+        );
+    }
+    if txn.design().top.is_some() {
+        return fail(
+            DEF0002,
+            "loading DEF into a design with a netlist is not supported",
+        );
+    }
+    let Some(dbu) = &def.dbu else {
+        return fail(DEF0010, "the file has no UNITS DISTANCE MICRONS");
+    };
+    let lib_dbu = libs.dbu_per_micron();
+    let factor = match (dbu.value, i32::try_from(lib_dbu)) {
+        (0, _) | (_, Err(_)) => None,
+        (d, Ok(l)) => i32::try_from(d).ok().filter(|d| l % d == 0).map(|d| l / d),
+    };
+    let Some(factor) = factor else {
+        return Err(vec![
+            Diagnostic::error(
+                DEF0006,
+                format!(
+                    "DEF units of {} per micron do not divide the library units of {lib_dbu}",
+                    dbu.value
+                ),
+            )
+            .at(dbu.span.loc(&opts.file)),
+        ]);
+    };
+    let mut l = Loader {
+        def,
+        libs,
+        factor,
+        file: &opts.file,
+        diags: Vec::new(),
+        folds: Folds::default(),
+    };
+    let plan = match l.check(&opts) {
+        Ok(p) => p,
+        Err(Bail) => return Err(l.diags),
+    };
+    match l.build(&plan, txn) {
+        Ok(summary) => {
+            let mut diags = l.diags;
+            diags.extend(l.folds.finish(&opts.file));
+            Ok((summary, diags))
+        }
+        Err(Bail) => Err(l.diags),
+    }
+}
+
+impl Loader<'_> {
+    /// The database calls of build mode.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one pass over the sections of the file"
+    )]
+    fn build(&mut self, plan: &Plan, txn: &mut Txn<'_>) -> Step<DefSummary> {
+        let def = self.def;
+        let libs = self.libs.clone();
+        let top = txn.add_module(&def.design.value);
+        let r = txn.set_top(Some(top));
+        self.db(r, def.design.span)?;
+        self.floorplan(txn)?;
+        // Nets and ports.
+        let mut nets: Vec<NetId> = Vec::with_capacity(plan.nets.len());
+        for (name, bit) in &plan.nets {
+            let r = txn.add_net_bit(name, *bit, top);
+            nets.push(self.db(r, def.design.span)?);
+        }
+        let mut ports: Vec<(PortId, NetKey)> = Vec::new();
+        for p in &def.pins {
+            let dir = match p.dir {
+                Some(DefDir::Input) => PortDir::Input,
+                Some(DefDir::Output) => PortDir::Output,
+                Some(DefDir::Inout) => PortDir::Inout,
+                Some(DefDir::Feedthru) => {
+                    self.note(
+                        DEF0003,
+                        "PINS",
+                        "FEEDTHRU",
+                        p.name.span,
+                        "DIRECTION FEEDTHRU is read as INOUT",
+                    );
+                    PortDir::Inout
+                }
+                None => return self.fail(DEF0110, p.name.span, "a pin has no DIRECTION"),
+            };
+            let r = txn.add_port(top, &p.name.value.name, p.name.value.bit, dir);
+            let port = self.db(r, p.name.span)?;
+            let net = nets[plan.net_index[&key(&p.net.value)]];
+            let r = txn.connect_port(port, Some(net));
+            self.db(r, p.name.span)?;
+            ports.push((port, key(&p.name.value)));
+        }
+        // Instances.
+        let mut insts: Vec<InstId> = Vec::with_capacity(def.components.len());
+        for (c, &(cell, base)) in def.components.iter().zip(&plan.comps) {
+            let r = txn.add_inst(&c.name.value, top, MasterRef::LibCell(cell));
+            let inst = self.db(r, c.name.span)?;
+            for (k, mp) in libs.master(cell).pins.iter().enumerate() {
+                let r = txn.add_pin(inst, &mp.name);
+                let pin = self.db(r, c.name.span)?;
+                if let Some(n) = plan.pin_net[base + k] {
+                    let r = txn.connect(pin, Some(nets[n]));
+                    self.db(r, c.name.span)?;
+                }
+            }
+            let at = self.at(c.place, "COMPONENTS", c.name.span)?;
+            if at.status != PlaceStatus::Unplaced {
+                let r = txn.place(inst, at.point, at.orient, at.status);
+                self.db(r, c.name.span)?;
+            }
+            insts.push(inst);
+        }
+        for n in def.nets.iter().flatten() {
+            if matches!(n.use_, Some(NetUse::Power | NetUse::Ground)) {
+                self.note(
+                    DEF0124,
+                    "NETS",
+                    "USE",
+                    n.name.span,
+                    "a POWER or GROUND net is loaded as a plain net, not a logic constant",
+                );
+            }
+        }
+        self.io_pins(txn, &ports, &plan.pin_ix)?;
+        self.blockages(txn)?;
+        let regions = self.regions(txn)?;
+        self.groups(txn, plan, &insts, &regions)?;
+        Ok(DefSummary {
+            mode: Mode::Build,
+            components: count(def.components.len()),
+            nets: count(nets.len()),
+            unplaced: count(plan.unplaced.len()),
+        })
+    }
+
+    /// The die area, the rows and the tracks.
+    fn floorplan(&mut self, txn: &mut Txn<'_>) -> Step<()> {
+        let def = self.def;
+        if let Some(die) = &def.die {
+            let rect = self.rect(die.value.0, die.value.1, die.span)?;
+            let r = txn.set_die(Some(rect));
+            self.db(r, die.span)?;
+        }
+        for row in &def.rows {
+            let span = row.name.span;
+            let Some(site) = self.libs.site(&row.site.value) else {
+                return self.fail(DEF0108, row.site.span, "unknown site");
+            };
+            let (n, step) = self.row_geometry(row, site.index(), span)?;
+            let origin = self.pt(row.origin, span)?;
+            txn.add_row(
+                &row.name.value,
+                &row.site.value,
+                origin,
+                orient(row.orient),
+                n,
+                step,
+            );
+        }
+        for t in &def.tracks {
+            let dir = match t.dir {
+                DefTrackDir::X => TrackDir::X,
+                DefTrackDir::Y => TrackDir::Y,
+            };
+            for l in &t.layers {
+                let layer = self.layer(&l.value, l.span)?;
+                let start = self.scale(t.start, l.span)?;
+                let step = self.scale(t.step, l.span)?;
+                let r = txn.add_track(layer, dir, start, t.count, step);
+                self.db(r, l.span)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// One I/O pin for every top port, in port order: from `PINS` when the file has the pin,
+    /// else unplaced with a note.
+    fn io_pins(
+        &mut self,
+        txn: &mut Txn<'_>,
+        ports: &[(PortId, NetKey)],
+        pin_ix: &HashMap<NetKey, usize>,
+    ) -> Step<()> {
+        let def = self.def;
+        for (port, name) in ports {
+            let r = txn.add_io_pin(*port);
+            let pin = self.db(r, def.design.span)?;
+            let Some(&pi) = pin_ix.get(name) else {
+                self.note(
+                    DEF0112,
+                    "PINS",
+                    "port",
+                    def.design.span,
+                    "a top port has no PINS entry, so its I/O pin stays unplaced",
+                );
+                continue;
+            };
+            let p = &def.pins[pi];
+            if let Some((l, a, b)) = &p.layer {
+                let layer = self.layer(&l.value, l.span)?;
+                let rect = self.rect(*a, *b, l.span)?;
+                let r = txn.set_io_pin_shape(pin, Some(layer), rect);
+                self.db(r, l.span)?;
+            }
+            let at = self.at(p.place, "PINS", p.name.span)?;
+            if at.status != PlaceStatus::Unplaced {
+                let r = txn.place_io_pin(pin, at.point, at.orient, at.status);
+                self.db(r, p.name.span)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn blockages(&mut self, txn: &mut Txn<'_>) -> Step<()> {
+        let def = self.def;
+        for b in &def.blockages {
+            let span = b.layer.as_ref().map_or(def.design.span, |l| l.span);
+            let layer = match &b.layer {
+                Some(l) => Some(self.layer(&l.value, l.span)?),
+                None => None,
+            };
+            // A soft blockage with a density (DEF 6.0) is stored as a partial one.
+            let (kind, density) = match b.kind {
+                DefBlockageKind::Layer => (BlockageKind::Routing, 0.0),
+                DefBlockageKind::Placement => (BlockageKind::Placement, 0.0),
+                DefBlockageKind::Soft if b.max_density > 0.0 => {
+                    (BlockageKind::PlacementPartial, b.max_density)
+                }
+                DefBlockageKind::Soft => (BlockageKind::PlacementSoft, 0.0),
+                DefBlockageKind::Partial => (BlockageKind::PlacementPartial, b.max_density),
+            };
+            for (a, c) in &b.rects {
+                let rect = self.rect(*a, *c, span)?;
+                let r = txn.add_blockage(kind, rect, density, layer);
+                self.db(r, span)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn regions(&mut self, txn: &mut Txn<'_>) -> Step<HashMap<String, RegionId>> {
+        let def: &Def = self.def;
+        let mut ids = HashMap::new();
+        for reg in &def.regions {
+            let kind = match reg.kind {
+                DefRegionKind::Fence => RegionKind::Fence,
+                DefRegionKind::Guide | DefRegionKind::Untyped => RegionKind::Guide,
+            };
+            let id = txn.add_region(&reg.name.value, kind);
+            for (a, c) in &reg.rects {
+                let rect = self.rect(*a, *c, reg.name.span)?;
+                let r = txn.add_region_rect(id, rect);
+                self.db(r, reg.name.span)?;
+            }
+            ids.insert(reg.name.value.clone(), id);
+        }
+        Ok(ids)
+    }
+
+    fn groups(
+        &mut self,
+        txn: &mut Txn<'_>,
+        plan: &Plan,
+        insts: &[InstId],
+        regions: &HashMap<String, RegionId>,
+    ) -> Step<()> {
+        let def = self.def;
+        let mut ids = Vec::with_capacity(def.groups.len());
+        for g in &def.groups {
+            let region = g
+                .region
+                .as_ref()
+                .and_then(|r| regions.get(r.value.as_str()));
+            let r = txn.add_group(&g.name.value, region.copied());
+            ids.push(self.db(r, g.name.span)?);
+        }
+        for (ci, g) in plan.group_of.iter().enumerate() {
+            if let Some(gi) = g {
+                let r = txn.set_inst_group(insts[ci], Some(ids[*gi]));
+                self.db(r, def.groups[*gi].name.span)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use sc_core::id::{FootprintId, SiteId};
+    use sc_db::library::{
+        DelayKind, Direction, Footprint, Layer, LayerKind, Library, Master, MasterClass, MasterPin,
+        PinDirection, PinUse, Site, SiteClass, Symmetry,
+    };
+    use sc_db::{Db, Design, LoadedLib};
+
+    use super::*;
+    use crate::def::read;
+
+    const HEAD: &str = "VERSION 5.8 ;\nDIVIDERCHAR \"/\" ;\nBUSBITCHARS \"[]\" ;\nDESIGN top ;\nUNITS DISTANCE MICRONS 1000 ;\n";
+
+    fn pin(name: &str, direction: PinDirection) -> MasterPin {
+        MasterPin {
+            name: name.to_owned(),
+            direction,
+            use_: PinUse::Signal,
+            cap_ff: 0.0,
+            rise_cap_ff: None,
+            fall_cap_ff: None,
+            max_transition_ps: None,
+            max_cap_ff: None,
+            function: None,
+            three_state: None,
+            shapes: vec![],
+        }
+    }
+
+    fn master(name: &str) -> Master {
+        Master {
+            name: name.to_owned(),
+            class: MasterClass::Core,
+            size: Point { x: 460, y: 2720 },
+            site: Some(SiteId::new(0)),
+            symmetry: Symmetry::default(),
+            area_um2: None,
+            dont_use: false,
+            has_liberty: false,
+            liberty_footprint: None,
+            pins: vec![
+                pin("A", PinDirection::Input),
+                pin("Y", PinDirection::Output),
+            ],
+            obstructions: vec![],
+            seq: None,
+            arcs: vec![],
+            family: None,
+            footprint: FootprintId::new(0),
+        }
+    }
+
+    /// A library set with site `core` (460 by 2720), layers `M1` and `M2`, cells `BUF` and
+    /// `INV`, 2000 database units per micron.
+    fn libs() -> LibSet {
+        let layer = |n: &str| Layer {
+            name: n.to_owned(),
+            kind: LayerKind::Routing,
+            direction: Some(Direction::Horizontal),
+            pitch: Point { x: 340, y: 340 },
+            offset: Point { x: 170, y: 170 },
+            width: 140,
+            r_kohm_per_um: None,
+            c_ff_per_um: None,
+            via_r_kohm: None,
+        };
+        let lib = Library {
+            name: "t".to_owned(),
+            dbu_per_micron: 2000,
+            manufacturing_grid: 5,
+            delay: DelayKind::Unit { delay_ps: 1.0 },
+            ref_slew: None,
+            inputs: vec![],
+            layers: vec![layer("M1"), layer("M2")],
+            sites: vec![Site {
+                name: "core".to_owned(),
+                class: SiteClass::Core,
+                size: Point { x: 460, y: 2720 },
+                symmetry: Symmetry::default(),
+            }],
+            masters: vec![master("BUF"), master("INV")],
+            families: vec![],
+            footprints: vec![Footprint {
+                members: vec![LibCellId::new(0), LibCellId::new(1)],
+            }],
+        };
+        LibSet::from_libraries(
+            "tt",
+            vec![LoadedLib {
+                path: "t.sclib".to_owned(),
+                digest: [1; 32],
+                library: Arc::new(lib),
+            }],
+        )
+        .unwrap()
+    }
+
+    fn db_with_libs() -> Db {
+        let mut db = Db::new();
+        let mut txn = db.begin();
+        txn.set_libs(libs()).unwrap();
+        let _ = txn.commit("libs");
+        db
+    }
+
+    const FLOORPLAN: &str =
+        "DIEAREA ( 0 0 ) ( 20000 10000 ) ;\nROW r0 core 0 0 N DO 10 BY 1 STEP 230 0 ;\n";
+
+    fn parse(src: &str) -> Def {
+        read::read(src.as_bytes(), "t.def")
+            .unwrap_or_else(|d| panic!("{d:#?}"))
+            .0
+    }
+
+    fn opts() -> LoadOptions {
+        LoadOptions {
+            require_placed: false,
+            file: "t.def".to_owned(),
+        }
+    }
+
+    fn body(rest: &str) -> String {
+        format!("{HEAD}{FLOORPLAN}{rest}END DESIGN\n")
+    }
+
+    fn load_in(db: &mut Db, src: &str) -> Result<(DefSummary, Vec<Diagnostic>), Vec<Diagnostic>> {
+        let mut txn = db.begin();
+        load(&parse(src), opts(), &mut txn)
+    }
+
+    fn load_ok(src: &str) -> (Db, DefSummary, Vec<Diagnostic>) {
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        let (s, d) = load(&parse(src), opts(), &mut txn).unwrap_or_else(|d| panic!("{d:#?}"));
+        let _ = txn.commit("def");
+        (db, s, d)
+    }
+
+    fn load_err(src: &str) -> Vec<Diagnostic> {
+        let mut db = db_with_libs();
+        let before = db.snapshot().design;
+        let mut txn = db.begin();
+        let e = load(&parse(src), opts(), &mut txn)
+            .err()
+            .unwrap_or_else(|| panic!("expected errors"));
+        assert!(txn.design().content_eq(&before), "design changed: {e:#?}");
+        e
+    }
+
+    fn codes(d: &[Diagnostic]) -> Vec<&str> {
+        d.iter().map(|x| x.code.as_str()).collect()
+    }
+
+    fn has(d: &[Diagnostic], code: &Code) -> usize {
+        d.iter().filter(|x| x.code == *code).count()
+    }
+
+    fn name(db: &Db, d: &Design, id: sc_core::id::NameId) -> String {
+        let _ = d;
+        db.name(id).to_owned()
+    }
+
+    const NETLIST: &str = "COMPONENTS 2 ;\n - u1 BUF + PLACED ( 1000 2000 ) FS ;\n - u2 INV + UNPLACED ;\nEND COMPONENTS\nPINS 2 ;\n - a + NET n1 + DIRECTION INPUT + LAYER M2 ( -50 0 ) ( 50 100 ) + PLACED ( 500 0 ) N ;\n - y + NET n2 + DIRECTION OUTPUT ;\nEND PINS\nNETS 3 ;\n - n1 ( PIN a ) ( u1 A ) ;\n - n2 ( u1 Y ) ( u2 A ) ( PIN y ) ;\n - n3 ( u2 Y ) ;\nEND NETS\n";
+
+    #[test]
+    fn build_mode_creates_netlist() {
+        let (db, s, diags) = load_ok(&body(NETLIST));
+        assert_eq!(
+            s,
+            DefSummary {
+                mode: Mode::Build,
+                components: 2,
+                nets: 3,
+                unplaced: 1
+            }
+        );
+        assert!(diags.iter().all(|d| d.severity != Severity::Error));
+        let d = db.snapshot().design;
+        let top = d.top.unwrap();
+        assert_eq!(db.name(*d.modules.name.get(top.raw())), "top");
+        // Ports in file order, then nets: PINS first, then the rest of NETS.
+        let ports: Vec<_> = (0..d.ports.len())
+            .map(|i| {
+                (
+                    name(&db, &d, *d.ports.name.get(i)),
+                    *d.ports.dir.get(i),
+                    d.nets.name.get(d.ports.net.get(i).to_owned()).to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(ports[0].0, "a");
+        assert_eq!(ports[0].1, PortDir::Input);
+        assert_eq!(ports[1].0, "y");
+        assert_eq!(ports[1].1, PortDir::Output);
+        let nets: Vec<_> = (0..d.nets.len())
+            .map(|i| db.name(*d.nets.name.get(i)).to_owned())
+            .collect();
+        assert_eq!(nets, ["n1", "n2", "n3"]);
+        // Instances with one pin per master pin, in file order.
+        let insts: Vec<_> = (0..d.insts.len())
+            .map(|i| db.name(*d.insts.name.get(i)).to_owned())
+            .collect();
+        assert_eq!(insts, ["u1", "u2"]);
+        let u1 = InstId::new(0);
+        let pins = d.pins_of(u1);
+        let pin_names: Vec<_> = pins
+            .iter()
+            .map(|p| db.name(*d.pins.port.get(p.raw())).to_owned())
+            .collect();
+        assert_eq!(pin_names, ["A", "Y"]);
+        let nets_of: Vec<_> = pins
+            .iter()
+            .map(|p| d.pins.net.get(p.raw()).map(NetId::raw))
+            .collect();
+        assert_eq!(nets_of, [Some(0), Some(1)]);
+        // Placement: DEF 1000 DBU is 2000 library units.
+        assert_eq!(
+            (
+                *d.insts.x.get(0),
+                *d.insts.y.get(0),
+                *d.insts.orient.get(0),
+                *d.insts.status.get(0)
+            ),
+            (2000, 4000, Orient::FS, PlaceStatus::Placed)
+        );
+        assert_eq!(*d.insts.status.get(1), PlaceStatus::Unplaced);
+        // The I/O pins: one per port, shape relative to the location.
+        assert_eq!(d.io_pins.len(), 2);
+        assert_eq!(
+            (
+                *d.io_pins.at.get(0),
+                *d.io_pins.status.get(0),
+                d.io_pins
+                    .layer_of(sc_core::id::IoPinId::new(0))
+                    .map(LayerId::raw)
+            ),
+            (Point { x: 1000, y: 0 }, PlaceStatus::Placed, Some(1))
+        );
+        assert_eq!(
+            *d.io_pins.shape.get(0),
+            Rect {
+                lo: Point { x: -100, y: 0 },
+                hi: Point { x: 100, y: 200 }
+            }
+        );
+        assert_eq!(*d.io_pins.status.get(1), PlaceStatus::Unplaced);
+        assert_eq!(d.die.unwrap().hi, Point { x: 40000, y: 20000 });
+    }
+
+    #[test]
+    fn units_scale_exactly() {
+        let (db, _, _) = load_ok(&body(
+            "COMPONENTS 1 ;\n - u1 BUF + PLACED ( 5 7 ) N ;\nEND COMPONENTS\n",
+        ));
+        let d = db.snapshot().design;
+        assert_eq!((*d.insts.x.get(0), *d.insts.y.get(0)), (10, 14));
+    }
+
+    #[test]
+    fn units_not_a_multiple() {
+        let src = format!(
+            "{}{FLOORPLAN}END DESIGN\n",
+            HEAD.replace("MICRONS 1000", "MICRONS 3")
+        );
+        let e = load_err(&src);
+        assert_eq!(codes(&e), ["DEF0006"]);
+        assert!(matches!(
+            e[0].locations[0],
+            sc_api::diag::Location::Span { .. }
+        ));
+    }
+
+    #[test]
+    fn row_shapes() {
+        let src =
+            |rows: &str| format!("{HEAD}DIEAREA ( 0 0 ) ( 20000 10000 ) ;\n{rows}END DESIGN\n");
+        let (db, _, _) = load_ok(&src(
+            "ROW a core 0 0 N DO 10 BY 1 STEP 200 0 ;\nROW b core 0 0 N DO 1 BY 4 STEP 0 2720 ;\nROW c core 0 0 N DO 3 BY 1 ;\nROW d core 0 0 N DO 1 BY 3 ;\nROW e core 0 0 N ;\n",
+        ));
+        let d = db.snapshot().design;
+        let r: Vec<_> = (0..d.rows.len())
+            .map(|i| (*d.rows.count.get(i), *d.rows.step.get(i)))
+            .collect();
+        assert_eq!(
+            r,
+            [
+                (10, Point { x: 400, y: 0 }),
+                (4, Point { x: 0, y: 5440 }),
+                (3, Point { x: 460, y: 0 }),
+                (3, Point { x: 0, y: 2720 }),
+                (1, Point { x: 460, y: 0 }),
+            ]
+        );
+        let e = load_err(&src("ROW a core 0 0 N DO 2 BY 2 ;\n"));
+        assert_eq!(codes(&e), ["DEF0005"]);
+        assert!(e[0].message.contains("p604"));
+        let e = load_err(&src("ROW a core 0 0 N DO 3 BY 1 STEP 0 0 ;\n"));
+        assert_eq!(codes(&e), ["DEF0005"]);
+    }
+
+    #[test]
+    fn floorplan_checks() {
+        let e = load_err(&format!("{HEAD}ROW a core 0 0 N ;\nEND DESIGN\n"));
+        assert_eq!(codes(&e), ["DEF0106"]);
+        let e = load_err(&format!("{HEAD}DIEAREA ( 0 0 ) ( 1 1 ) ;\nEND DESIGN\n"));
+        assert_eq!(codes(&e), ["DEF0107"]);
+        let e = load_err(&format!(
+            "{HEAD}DIEAREA ( 0 0 ) ( 1 1 ) ;\nROW a nosite 0 0 N ;\nTRACKS X 0 DO 2 STEP 5 LAYER M9 ;\nEND DESIGN\n"
+        ));
+        assert_eq!(codes(&e), ["DEF0108", "DEF0109"]);
+    }
+
+    #[test]
+    fn no_library_set() {
+        let mut db = Db::new();
+        let mut txn = db.begin();
+        let e = load(&parse(&body("")), opts(), &mut txn).err().unwrap();
+        assert_eq!(codes(&e), ["DEF0113"]);
+    }
+
+    #[test]
+    fn second_floorplan_rejected() {
+        let src = body("");
+        // A die.
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        txn.set_die(Some(Rect {
+            lo: Point { x: 0, y: 0 },
+            hi: Point { x: 5, y: 5 },
+        }))
+        .unwrap();
+        let _ = txn.commit("die");
+        let before = db.snapshot().design;
+        let mut txn = db.begin();
+        let e = load(&parse(&src), opts(), &mut txn).err().unwrap();
+        assert_eq!(codes(&e), ["DEF0121"]);
+        assert!(txn.design().content_eq(&before));
+        // A live row.
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        txn.add_row(
+            "r",
+            "core",
+            Point::default(),
+            Orient::N,
+            1,
+            Point { x: 460, y: 0 },
+        );
+        let _ = txn.commit("row");
+        let before = db.snapshot().design;
+        let mut txn = db.begin();
+        let e = load(&parse(&src), opts(), &mut txn).err().unwrap();
+        assert_eq!(codes(&e), ["DEF0121"]);
+        assert!(txn.design().content_eq(&before));
+        // A live I/O pin; a deleted row does not count.
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        let m = txn.add_module("m");
+        txn.set_top(Some(m)).unwrap();
+        let p = txn.add_port(m, "p", None, PortDir::Input).unwrap();
+        txn.add_io_pin(p).unwrap();
+        let _ = txn.commit("pin");
+        let before = db.snapshot().design;
+        let mut txn = db.begin();
+        let e = load(&parse(&src), opts(), &mut txn).err().unwrap();
+        assert_eq!(codes(&e), ["DEF0121"]);
+        assert!(txn.design().content_eq(&before));
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        let r = txn.add_row(
+            "r",
+            "core",
+            Point::default(),
+            Orient::N,
+            1,
+            Point { x: 460, y: 0 },
+        );
+        txn.delete_row(r).unwrap();
+        let _ = txn.commit("row");
+        assert!(load_in(&mut db, &src).is_ok());
+    }
+
+    #[test]
+    fn groups_and_regions() {
+        let rest = "COMPONENTS 3 ;\n - u1 BUF ;\n - u2 INV ;\n - v1 INV ;\nEND COMPONENTS\nREGIONS 2 ;\n - fence ( 0 0 ) ( 10 10 ) ( 20 20 ) ( 30 30 ) + TYPE FENCE ;\n - plain ( 0 0 ) ( 1 1 ) ;\nEND REGIONS\nGROUPS 1 ;\n - g1 u* + REGION fence ;\nEND GROUPS\n";
+        let (db, _, _) = load_ok(&body(rest));
+        let d = db.snapshot().design;
+        assert_eq!(d.regions.len(), 2);
+        assert_eq!(*d.regions.kind.get(0), RegionKind::Fence);
+        assert_eq!(d.region_rects.len(), 3);
+        assert_eq!(d.groups.len(), 1);
+        let g = sc_core::id::GroupId::new(0);
+        assert_eq!(d.groups.region_of(g).map(RegionId::raw), Some(0));
+        let members: Vec<_> = (0..3).map(|i| d.insts.group_of(InstId::new(i))).collect();
+        assert_eq!(members, [Some(g), Some(g), None]);
+        let rest = rest.replace("u* +", "u? w* +");
+        let e = load_err(&body(&rest));
+        assert_eq!(codes(&e), ["DEF0119"]);
+        let rest2 = "COMPONENTS 1 ;\n - u1 BUF ;\nEND COMPONENTS\nGROUPS 2 ;\n - g1 u1 ;\n - g2 u* ;\nEND GROUPS\n";
+        assert_eq!(codes(&load_err(&body(rest2))), ["DEF0126"]);
+        let rest3 = "COMPONENTS 1 ;\n - u1 BUF ;\nEND COMPONENTS\nGROUPS 1 ;\n - g1 u1 + REGION nowhere ;\nEND GROUPS\n";
+        assert_eq!(codes(&load_err(&body(rest3))), ["DEF0125"]);
+    }
+
+    #[test]
+    fn escaped_star_is_literal() {
+        let rest = "COMPONENTS 2 ;\n - u\\*1 BUF ;\n - ux1 BUF ;\nEND COMPONENTS\nGROUPS 1 ;\n - g1 u\\*1 ;\nEND GROUPS\n";
+        let (db, _, _) = load_ok(&body(rest));
+        let d = db.snapshot().design;
+        assert_eq!(
+            d.insts
+                .group_of(InstId::new(0))
+                .map(sc_core::id::GroupId::raw),
+            Some(0)
+        );
+        assert_eq!(d.insts.group_of(InstId::new(1)), None);
+    }
+
+    #[test]
+    fn blockages_load_with_kinds() {
+        let rest = "BLOCKAGES 3 ;\n - LAYER M1 RECT ( 0 0 ) ( 10 10 ) ;\n - PLACEMENT + PARTIAL 60 RECT ( 0 0 ) ( 5 5 ) RECT ( 1 1 ) ( 2 2 ) ;\n - PLACEMENT + SOFT RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\n";
+        let (db, _, _) = load_ok(&body(rest));
+        let d = db.snapshot().design;
+        let kinds: Vec<_> = (0..d.blockages.len())
+            .map(|i| *d.blockages.kind.get(i))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                BlockageKind::Routing,
+                BlockageKind::PlacementPartial,
+                BlockageKind::PlacementPartial,
+                BlockageKind::PlacementSoft
+            ]
+        );
+        assert_eq!(*d.blockages.max_density.get(1), 60.0);
+        let e = load_err(&body(
+            "BLOCKAGES 1 ;\n - LAYER M9 RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\n",
+        ));
+        assert_eq!(codes(&e), ["DEF0109"]);
+    }
+
+    #[test]
+    fn tracks_load_per_layer() {
+        let (db, _, _) = load_ok(&body("TRACKS X 230 DO 40 STEP 460 LAYER M1 M2 ;\n"));
+        let d = db.snapshot().design;
+        assert_eq!(d.tracks.len(), 2);
+        assert_eq!(
+            (
+                *d.tracks.start.get(0),
+                *d.tracks.step.get(0),
+                *d.tracks.count.get(0)
+            ),
+            (460, 920, 40)
+        );
+        assert_eq!(*d.tracks.dir.get(1), TrackDir::X);
+    }
+
+    #[test]
+    fn inverted_rect_is_a_diagnostic_with_a_span() {
+        let src = body("BLOCKAGES 1 ;\n - PLACEMENT RECT ( 10 10 ) ( 0 0 ) ;\nEND BLOCKAGES\n");
+        let e = load_err(&src);
+        assert_eq!(codes(&e), ["DEF0005"]);
+        assert_eq!(e[0].locations.len(), 1);
+    }
+
+    #[test]
+    fn database_errors_map_to_diagnostics() {
+        // A bad rectangle and an unknown layer reach the database only when the checks
+        // let them through; the mapping must still give DEF codes with the span.
+        let def = parse(&body(""));
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        let mut l = Loader {
+            def: &def,
+            libs: txn.design().libs.clone().unwrap(),
+            factor: 2,
+            file: "t.def",
+            diags: Vec::new(),
+            folds: Folds::default(),
+        };
+        let span = Span { start: 3, end: 9 };
+        let bad = Rect {
+            lo: Point { x: 5, y: 5 },
+            hi: Point { x: 0, y: 0 },
+        };
+        assert!(l.db(txn.set_die(Some(bad)), span).is_err());
+        assert!(
+            l.db(txn.add_track(LayerId::new(9), TrackDir::X, 0, 1, 1), span)
+                .is_err()
+        );
+        assert_eq!(codes(&l.diags), ["DEF0005", "DEF0109"]);
+        assert!(
+            l.diags
+                .iter()
+                .all(|d| d.locations == vec![span.loc("t.def")])
+        );
+    }
+
+    #[test]
+    fn power_ground_nets_are_plain() {
+        let rest = "COMPONENTS 1 ;\n - u1 BUF ;\nEND COMPONENTS\nNETS 2 ;\n - vss ( u1 A ) + USE GROUND ;\n - vdd ( u1 Y ) + USE POWER ;\nEND NETS\n";
+        let (db, _, diags) = load_ok(&body(rest));
+        let d = db.snapshot().design;
+        assert_eq!(d.nets.len(), 2);
+        assert!((0..2).all(|i| d.nets.constant_of(sc_core::id::NetId::new(i)).is_none()));
+        let notes: Vec<_> = diags.iter().filter(|x| x.code == DEF0124).collect();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].payload["count"], 2);
+    }
+
+    #[test]
+    fn cover_is_fixed_with_a_note() {
+        let rest = "COMPONENTS 1 ;\n - u1 BUF + COVER ( 0 0 ) N ;\nEND COMPONENTS\n";
+        let (db, _, diags) = load_ok(&body(rest));
+        assert_eq!(
+            *db.snapshot().design.insts.status.get(0),
+            PlaceStatus::Fixed
+        );
+        assert_eq!(has(&diags, &DEF0120), 1);
+    }
+
+    #[test]
+    fn io_pins_for_every_port() {
+        // Every port of a built netlist has a PINS entry; the shared step also serves ports
+        // that come from an existing netlist, so call it with a port the file lacks.
+        let def = parse(&body(NETLIST));
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        let top = txn.add_module("top");
+        txn.set_top(Some(top)).unwrap();
+        let a = txn.add_port(top, "a", None, PortDir::Input).unwrap();
+        let z = txn.add_port(top, "z", None, PortDir::Output).unwrap();
+        let mut l = Loader {
+            def: &def,
+            libs: txn.design().libs.clone().unwrap(),
+            factor: 2,
+            file: "t.def",
+            diags: Vec::new(),
+            folds: Folds::default(),
+        };
+        let pin_ix: HashMap<NetKey, usize> = [(("a".to_owned(), None), 0)].into_iter().collect();
+        let ports = [(a, ("a".to_owned(), None)), (z, ("z".to_owned(), None))];
+        assert!(l.io_pins(&mut txn, &ports, &pin_ix).is_ok());
+        assert_eq!(txn.design().io_pins.len(), 2);
+        let notes = l.folds.finish("t.def");
+        assert_eq!(codes(&notes), ["DEF0112"]);
+        assert_eq!(notes[0].severity, Severity::Note);
+    }
+
+    #[test]
+    fn require_placed_counts_unplaced() {
+        let rest = "COMPONENTS 3 ;\n - u1 BUF + PLACED ( 0 0 ) N ;\n - u2 BUF + UNPLACED ;\n - u3 BUF ;\nEND COMPONENTS\n";
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        let o = LoadOptions {
+            require_placed: true,
+            ..opts()
+        };
+        let e = load(&parse(&body(rest)), o, &mut txn).err().unwrap();
+        assert_eq!(codes(&e), ["DEF0111"]);
+        assert!(e[0].message.contains("2 instances") && e[0].message.contains("`u2`"));
+        let (s, _) = load_in(&mut db, &body(rest)).unwrap();
+        assert_eq!(s.unplaced, 2);
+    }
+
+    #[test]
+    fn component_and_connection_errors() {
+        let rest = "COMPONENTS 3 ;\n - u1 NOPE ;\n - u2 BUF ;\n - u2 BUF ;\nEND COMPONENTS\nNETS 1 ;\n - n ( u2 Q ) ( u9 A ) ( PIN x ) ;\nEND NETS\n";
+        let e = load_err(&body(rest));
+        assert_eq!(
+            codes(&e),
+            ["DEF0101", "DEF0114", "DEF0105", "DEF0125", "DEF0125"]
+        );
+        let rest = "COMPONENTS 1 ;\n - u2 BUF ;\nEND COMPONENTS\nNETS 2 ;\n - n ( u2 A ) ;\n - m ( u2 A ) ;\nEND NETS\n";
+        assert_eq!(codes(&load_err(&body(rest))), ["DEF0126"]);
+        let rest = "PINS 1 ;\n - p + NET n ;\nEND PINS\n";
+        assert_eq!(codes(&load_err(&body(rest))), ["DEF0110"]);
+        let rest = "NETS 2 ;\n - n ;\n - n ;\nEND NETS\n";
+        assert_eq!(codes(&load_err(&body(rest))), ["DEF0114"]);
+    }
+
+    #[test]
+    fn coordinate_overflow_is_a_diagnostic() {
+        let rest = "COMPONENTS 1 ;\n - u1 BUF + PLACED ( 2000000000 0 ) N ;\nEND COMPONENTS\n";
+        assert_eq!(codes(&load_err(&body(rest))), ["DEF0005"]);
+    }
+
+    #[test]
+    fn glob_matches() {
+        let m = |p: &str, s: &str| glob(&compile(p), &s.chars().collect::<Vec<_>>());
+        assert!(m("u*", "u1/x") && m("*", "") && m("a*b*c", "aXbYc") && m("u?", "u1"));
+        assert!(!m("u?", "u") && !m("a*b", "ac") && !m("u", "uu"));
+        assert!(m("u\\*", "u*") && !m("u\\*", "ux"));
+    }
+}
