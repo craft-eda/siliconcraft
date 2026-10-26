@@ -384,10 +384,7 @@ impl<'a> ModView<'a> {
                     });
                 }
                 Elem::Net { name, .. } => {
-                    return Err(Diagnostic::error(
-                        VLG0208,
-                        format!("net `{name}` has a bit and no range"),
-                    ));
+                    unreachable!("`elem` rejects net `{name}`: it has a bit and no range")
                 }
             }
             i += 1;
@@ -565,10 +562,7 @@ fn write_module(d: &Design, m: ModuleId, rows: &Rows, out: &mut String) -> Res<(
             None => writeln!(out, "  wire {};", ident(name)?),
             Some(_) if declared.insert(name) => {
                 let Some((a, b)) = v.range_of(name) else {
-                    return Err(Diagnostic::error(
-                        VLG0208,
-                        format!("net `{name}` has a bit and no range"),
-                    ));
+                    unreachable!("`ModView::new` gives every name with bits a range: `{name}`")
                 };
                 writeln!(out, "  wire [{a}:{b}] {};", ident(name)?)
             }
