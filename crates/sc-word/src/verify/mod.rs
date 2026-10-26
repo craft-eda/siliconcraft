@@ -12,7 +12,7 @@ use sc_db::tables::DpRegionTable;
 
 use crate::codes::{
     WRD0101, WRD0102, WRD0103, WRD0105, WRD0106, WRD0107, WRD0108, WRD0109, WRD0112, WRD0113,
-    WRD0116, WRD0117, WRD0118,
+    WRD0116, WRD0117, WRD0118, WRD0119,
 };
 use crate::ids::{MAX_WIDTH, OpId, StrId};
 use crate::ir::{Role, WordIr, check_reg_flags};
@@ -462,6 +462,32 @@ fn check_library(ctx: &Ctx<'_>, sink: &mut Sink) {
         }
         for &o in &ctx.ops_by_module[m as usize] {
             let kind = *ctx.ir.ops_kind.get(o);
+            if kind == OpKind::Output
+                && let Some(args) = ctx.args_of(o)
+            {
+                // The operands are inputs of the module, each once and in input order.
+                let mut last: Option<u32> = None;
+                for a in args {
+                    let producer = (a < ctx.values).then(|| *ctx.ir.values_op.get(a));
+                    let input = producer.is_some_and(|p| {
+                        p < ctx.ops
+                            && *ctx.ir.ops_kind.get(p) == OpKind::Input
+                            && *ctx.ir.ops_module.get(p) == m
+                    });
+                    if !input || last.is_some_and(|l| l >= a) {
+                        ctx.fault(
+                            sink,
+                            o,
+                            WRD0119,
+                            format!(
+                                "the output wop#{o} of library module {} depends on wval#{a}, which is not an input after the previous one",
+                                ctx.module_name(m)
+                            ),
+                        );
+                    }
+                    last = Some(a);
+                }
+            }
             if !matches!(kind, OpKind::Input | OpKind::Output) {
                 ctx.fault(
                     sink,
@@ -593,7 +619,7 @@ fn check_op(ctx: &Ctx<'_>, sink: &mut Sink, o: u32) {
     }
     let library = ctx.is_library(module);
     let count_rule = match kind {
-        OpKind::Output if library => Some((0, 0)),
+        OpKind::Output if library => None,
         OpKind::Reg if flags_ok => {
             let n = 2 + (attr[0] & 1) as usize + 2 * ((attr[0] >> 1) & 1) as usize;
             Some((n, n))
@@ -646,7 +672,23 @@ fn check_op(ctx: &Ctx<'_>, sink: &mut Sink, o: u32) {
         _ => Some(1),
     };
     let mut rw = None;
-    if let Some(want) = want_results {
+    if kind == OpKind::Output && result_count != want_results.unwrap_or(result_count) {
+        ctx.fault(
+            sink,
+            o,
+            WRD0119,
+            format!(
+                "an output of {} module {} has {result_count} results, not {}",
+                if library {
+                    "the library"
+                } else {
+                    "the ordinary"
+                },
+                ctx.module_name(module),
+                want_results.unwrap_or(0)
+            ),
+        );
+    } else if let Some(want) = want_results {
         if result_count != want {
             ctx.fault(
                 sink,

@@ -45,9 +45,10 @@ pub const WRD0115: Code = Code::new("WRD0115");
 pub const WRD0116: Code = Code::new("WRD0116");
 /// A string reference is out of range.
 pub const WRD0117: Code = Code::new("WRD0117");
-/// A library module holds an op other than its ports, or a port form is used in the wrong
-/// kind of module.
+/// A library module holds an op other than its ports.
 pub const WRD0118: Code = Code::new("WRD0118");
+/// A port form does not fit the kind of its module.
+pub const WRD0119: Code = Code::new("WRD0119");
 /// A syntax error in the text form.
 pub const WRD0201: Code = Code::new("WRD0201");
 /// A name in the text form is not defined.
@@ -193,12 +194,13 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: WRD0118,
-        summary: "library module holds more than ports",
-        explanation: "A library module stands for a cell of a library and has ports and no \
-                      body. It holds an op other than `word.input` and a `word.output` that \
-                      has no driver, or a module that is not a library module holds such a \
-                      driverless output. The message names the module and the op. Build the \
-                      body in an ordinary module. Severity: error.",
+        summary: "library module holds a body op",
+        explanation: "A library module stands for a cell of a library and has ports and no body. It holds an op other than `word.input` and `word.output`. The message names the module and the op. Build the body in an ordinary module. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0119,
+        summary: "port form does not fit its module",
+        explanation: "A `word.output` has the form of the other kind of module. In a library module an output has no driver, one result that gives its width, and as operands only inputs of the module, each once and in input order; an output of an ordinary module has one operand and no result. The message names the module and the port. Severity: error.",
     },
     CodeInfo {
         code: WRD0201,
@@ -269,6 +271,6 @@ mod tests {
                 c.code.as_str()
             );
         }
-        assert_eq!(seen.len(), 28);
+        assert_eq!(seen.len(), 29);
     }
 }

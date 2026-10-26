@@ -677,14 +677,21 @@ fn inst_summary_is_per_port() {
 /// A library module `icg` (inputs `CLK`, `GATE`, output `GCLK`) and a parent that
 /// instantiates it. Returns the instance, its result and the enable it is fed.
 fn library_parent(ir: &mut WordIr) -> (OpId, ValueId, ValueId) {
+    library_parent_with(ir, true)
+}
+
+/// Like `library_parent`; `combinational` says whether `GCLK` depends on the inputs.
+fn library_parent_with(ir: &mut WordIr, combinational: bool) -> (OpId, ValueId, ValueId) {
     let c = ir.add_library_module("icg").unwrap();
-    input(ir, c, "CLK", 1);
-    input(ir, c, "GATE", 1);
+    let clk = input(ir, c, "CLK", 1);
+    let gate = input(ir, c, "GATE", 1);
+    let deps = [clk, gate];
     ir.add_op(
         c,
         OpSpec::LibraryOutput {
             name: "GCLK",
             width: 1,
+            deps: if combinational { &deps } else { &[] },
         },
         None,
         None,
@@ -746,8 +753,65 @@ fn library_output_shape_is_checked() {
 }
 
 #[test]
+fn library_output_without_dependencies_has_no_paths() {
+    // `GCLK` depends on no input (a sequential cell), so feeding it back is no cycle.
+    let mut ir = WordIr::new();
+    let (i, g, _) = library_parent_with(&mut ir, false);
+    let m = ir.op_module(i);
+    let n = nary(&mut ir, m, OpKind::Not, &[g]);
+    ir.set_arg(i, 1, val(&ir, n)).unwrap();
+    ok(&ir);
+}
+
+#[test]
+fn library_output_form_is_wrd0119() {
+    // An output that lists an input twice.
+    let mut ir = WordIr::new();
+    let (i, _, _) = library_parent(&mut ir);
+    let cell = ir.modules()[0];
+    let out = ir.ops_of(cell)[2];
+    let first = slot(&ir, out, 0);
+    let second = slot(&ir, out, 1);
+    ir.args_value.set(second, *ir.args_value.get(first));
+    let r = run(&ir, &table(0));
+    expect(
+        &r,
+        "WRD0119",
+        out,
+        "depends on wval#0, which is not an input after the previous one",
+    );
+    let _ = i;
+    // An output of an ordinary module that has a result, and a library output that has none.
+    let mut ir = WordIr::new();
+    let m = ir.add_module("m").unwrap();
+    let a = input(&mut ir, m, "a", 1);
+    let out = output(&mut ir, m, "y", a);
+    ir.modules_library.set(m.raw(), true);
+    let r = run(&ir, &table(0));
+    expect(
+        &r,
+        "WRD0119",
+        out,
+        "an output of the library module m has 0 results, not 1",
+    );
+    let mut ir = WordIr::new();
+    let (i, g, _) = library_parent(&mut ir);
+    let top = ir.op_module(i);
+    let out = output(&mut ir, top, "y", g);
+    ir.ops_results.set(out.raw(), [ir.value_count(), 1]);
+    let r = run(&ir, &table(0));
+    assert!(
+        r.diags
+            .iter()
+            .any(|d| d.code.as_str() == "WRD0119" && d.message.contains("ordinary module top")),
+        "{:?}",
+        r.diags
+    );
+}
+
+#[test]
 fn library_instance_in_loop_is_wrd0104() {
-    // The paths through a library cell are not known, so every input reaches every output.
+    // `GCLK` depends on both inputs, so a loop through the cell is a cycle.
     let mut ir = WordIr::new();
     let (i, g, _) = library_parent(&mut ir);
     let m = ir.op_module(i);

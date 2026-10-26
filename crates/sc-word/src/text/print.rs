@@ -101,8 +101,13 @@ impl Printer<'_> {
             OpKind::Output => {
                 out.push(' ');
                 quote(string(ir, attr[0]), out);
-                // An output of a library module has no driver.
-                if !args.is_empty() {
+                // An output of a library module has no driver: it lists the inputs that it
+                // depends on, which may be none.
+                if ir.is_library(ir.op_module(op)) {
+                    if !args.is_empty() {
+                        let _ = write!(out, " {}", self.list(&args));
+                    }
+                } else {
                     let _ = write!(out, " {}", self.arg(&args, 0));
                 }
             }

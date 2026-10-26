@@ -265,11 +265,8 @@ fn load(
         if want_results.is_some_and(|w| w != n_results) {
             return Err(r.malformed(n(OPS_RESULTS), "an op has the wrong number of results"));
         }
-        if kind == OpKind::Output && n_args != u32::from(!library) {
-            return Err(r.malformed(
-                n(OPS_ARGS),
-                "an output does not have the operands of its module kind",
-            ));
+        if kind == OpKind::Output && !library && n_args != 1 {
+            return Err(r.malformed(n(OPS_ARGS), "an output does not have one operand"));
         }
         match kind {
             OpKind::Input | OpKind::Output if a0 >= n_str => {

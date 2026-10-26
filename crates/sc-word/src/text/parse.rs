@@ -389,8 +389,15 @@ impl<'a> P<'a> {
             }
             OpKind::Output => {
                 let (s, _) = self.string("the port name")?;
-                // An output of a library module has no driver.
-                let args = if library { vec![] } else { vec![self.value()?] };
+                // An output of a library module has no driver and lists the inputs that it
+                // depends on, if any.
+                let args = if !library {
+                    vec![self.value()?]
+                } else if self.peek().tok == Tok::Value {
+                    self.values()?
+                } else {
+                    vec![]
+                };
                 (args, Extra::Name(s))
             }
             OpKind::Const => {

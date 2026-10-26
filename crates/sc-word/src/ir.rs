@@ -10,7 +10,7 @@ use sc_db::Column;
 
 use crate::bits::Bits;
 use crate::codes::{
-    WRD0001, WRD0002, WRD0003, WRD0101, WRD0102, WRD0103, WRD0106, WRD0109, WRD0118,
+    WRD0001, WRD0002, WRD0003, WRD0101, WRD0102, WRD0103, WRD0106, WRD0109, WRD0118, WRD0119,
 };
 use crate::ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
 use crate::op::{OpKind, OpSpec, ResetKind, SrcSpan};
@@ -204,7 +204,7 @@ impl WordIr {
     /// Adds a library module: the ports of a cell of a library and no body. Its name is the
     /// name of the cell. It takes `word.input` ops and `word.output` ops that have a width
     /// and no driver ([`OpSpec::LibraryOutput`]), and no other op. An `inst` may call it, and
-    /// the verifier assumes that every input of the cell reaches every output.
+    /// the paths through the cell are the operands of its outputs.
     ///
     /// # Errors
     /// `WRD0003` on a golden value.
@@ -532,27 +532,35 @@ impl WordIr {
             .collect()
     }
 
-    /// A library module takes ports only, and a driverless output belongs to it alone.
+    /// A library module takes no body op (`WRD0118`), and the output form of one kind of module
+    /// does not go into the other (`WRD0119`).
     fn check_library_form(&self, m: WModuleId, spec: &OpSpec<'_>) -> Result<(), Diagnostic> {
         let library = self.is_library(m);
-        let port = matches!(spec, OpSpec::Input { .. } | OpSpec::LibraryOutput { .. });
-        if library && !port {
-            return Err(err(
-                WRD0118,
-                format!(
-                    "library module {:?} takes only inputs and driverless outputs",
-                    self.module_name(m)
-                ),
-            ));
-        }
-        if !library && matches!(spec, OpSpec::LibraryOutput { .. }) {
-            return Err(err(
-                WRD0118,
-                format!(
-                    "module {:?} is not a library module, so it has no driverless output",
-                    self.module_name(m)
-                ),
-            ));
+        let name = self.module_name(m);
+        match spec {
+            OpSpec::Input { .. } => {}
+            OpSpec::LibraryOutput { .. } if library => {}
+            OpSpec::LibraryOutput { .. } => {
+                return Err(err(
+                    WRD0119,
+                    format!(
+                        "module {name:?} is not a library module, so it has no driverless output"
+                    ),
+                ));
+            }
+            OpSpec::Output { .. } if library => {
+                return Err(err(
+                    WRD0119,
+                    format!("library module {name:?} takes driverless outputs only"),
+                ));
+            }
+            _ if library => {
+                return Err(err(
+                    WRD0118,
+                    format!("library module {name:?} takes no op except ports"),
+                ));
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -560,9 +568,12 @@ impl WordIr {
     /// The width of an output port: the width of its driver, or of its own result in a library
     /// module.
     fn port_width(&self, output: OpId) -> u32 {
-        match self.op_args(output).first() {
-            Some(v) => self.value_width(*v),
-            None => self.value_width(ValueId::new(self.op_results(output).start)),
+        if self.is_library(self.op_module(output)) {
+            self.value_width(ValueId::new(self.op_results(output).start))
+        } else {
+            self.op_args(output)
+                .first()
+                .map_or(0, |v| self.value_width(*v))
         }
     }
 
@@ -588,11 +599,25 @@ impl WordIr {
                     results: vec![],
                 })
             }
-            OpSpec::LibraryOutput { name, width } => {
+            OpSpec::LibraryOutput { name, width, deps } => {
                 let w = result_width("word.output", u64::from(width))?;
+                for (k, d) in deps.iter().enumerate() {
+                    self.live_in(m, *d)?;
+                    let from_input = self.op_kind(self.value_op(*d)) == OpKind::Input;
+                    let ascending = k == 0 || deps[k - 1].raw() < d.raw();
+                    if !from_input || !ascending {
+                        return Err(err(
+                            WRD0119,
+                            format!(
+                                "{name:?} of library module {:?} depends on {d}, which is not an input after the previous one",
+                                self.module_name(m)
+                            ),
+                        ));
+                    }
+                }
                 Ok(Shape {
                     kind: OpKind::Output,
-                    args: vec![],
+                    args: deps.to_vec(),
                     attr: Attr::Port(name, OpKind::Output),
                     results: vec![w],
                 })

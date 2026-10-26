@@ -858,13 +858,14 @@ fn sample() -> WordIr {
 /// A library module `icg` with the inputs `CLK` and `GATE` and the output `GCLK`.
 fn icg(ir: &mut WordIr) -> WModuleId {
     let c = ir.add_library_module("icg").unwrap();
-    input(ir, c, "CLK", 1);
-    input(ir, c, "GATE", 1);
+    let clk = input(ir, c, "CLK", 1);
+    let gate = input(ir, c, "GATE", 1);
     ir.add_op(
         c,
         OpSpec::LibraryOutput {
             name: "GCLK",
             width: 1,
+            deps: &[clk, gate],
         },
         None,
         None,
@@ -881,13 +882,15 @@ fn library_module_holds_only_ports() {
     assert_eq!(ir.module_name(c), "icg");
     let top = ir.add_module("top").unwrap();
     assert!(!ir.is_library(top));
-    // The output of a library port has a width and no driver.
+    // The output of a library port has a width and no driver; its operands are the inputs
+    // that it depends on.
     let out = ir.ops_of(c)[2];
     assert_eq!(ir.op_kind(out), OpKind::Output);
-    assert_eq!(ir.op_args(out), []);
+    assert_eq!(ir.op_args(out), [ValueId::new(0), ValueId::new(1)]);
     assert_eq!(ir.op_results(out).len(), 1);
     assert_eq!(ir.value_width(val(&ir, out)), 1);
-    // Any other op of a library module is `WRD0118`, and so is a library output elsewhere.
+    // Any other op of a library module is `WRD0118`; the output form of the other kind of module
+    // is `WRD0119`.
     let a = input(&mut ir, c, "extra", 4);
     assert_eq!(ir.op_count(), 4);
     let e = nary(&mut ir, c, OpKind::Not, &[a]).unwrap_err();
@@ -905,7 +908,7 @@ fn library_module_holds_only_ports() {
             None,
             None
         )),
-        "WRD0118"
+        "WRD0119"
     );
     let e = ir
         .add_op(
@@ -913,13 +916,25 @@ fn library_module_holds_only_ports() {
             OpSpec::LibraryOutput {
                 name: "y",
                 width: 1,
+                deps: &[],
             },
             None,
             None,
         )
         .unwrap_err();
-    assert_eq!(e.code.as_str(), "WRD0118");
+    assert_eq!(e.code.as_str(), "WRD0119");
     assert!(e.message.contains("top"), "{}", e.message);
+    // A dependency is an input, each once and in input order.
+    let (clk, gate) = (ValueId::new(0), ValueId::new(1));
+    let spec = |deps| OpSpec::LibraryOutput {
+        name: "d",
+        width: 1,
+        deps,
+    };
+    for deps in [&[gate, clk][..], &[clk, clk], &[ValueId::new(2)]] {
+        let e = ir.add_op(c, spec(deps), None, None).unwrap_err();
+        assert_eq!(e.code.as_str(), "WRD0119", "{deps:?}");
+    }
     // A failing call changes nothing.
     assert_eq!(ir.op_count(), 4);
     // The width of a library output is checked like any width.
@@ -928,7 +943,8 @@ fn library_module_holds_only_ports() {
             c,
             OpSpec::LibraryOutput {
                 name: "z",
-                width: 0
+                width: 0,
+                deps: &[]
             },
             None,
             None
@@ -996,6 +1012,7 @@ fn library_module_can_be_instantiated() {
         OpSpec::LibraryOutput {
             name: "Y",
             width: 5,
+            deps: &[],
         },
         None,
         None,
@@ -1070,7 +1087,7 @@ fn word_load_rejects_bad_library_shapes() {
     .unwrap();
     let y = base.op_count() - 1;
     let cases: [(LibEdit, &str); 3] = [
-        (|ir, out, _| ir.ops_args.set(out, [0, 1]), "word.ops.args"),
+        (|ir, out, _| ir.ops_args.set(out, [0, 999]), "word.ops.args"),
         (
             |ir, out, _| ir.ops_results.set(out, [2, 0]),
             "word.ops.results",

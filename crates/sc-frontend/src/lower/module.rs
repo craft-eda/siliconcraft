@@ -319,6 +319,7 @@ impl Run<'_> {
                         OpSpec::LibraryOutput {
                             name: &pin.name,
                             width: 1,
+                            deps: &[],
                         },
                         None,
                         None,

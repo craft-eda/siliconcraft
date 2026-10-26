@@ -47,15 +47,7 @@ pub(super) fn check(ctx: &Ctx<'_>, sink: &mut Sink) {
             sink.push(Obj::Op, ops[0], d);
         }
         if is_callee[m as usize] {
-            summaries[m as usize] = Some(if ctx.is_library(m) {
-                // The paths through a cell of a library are not known: assume that every
-                // input reaches every output.
-                let all: Vec<u32> =
-                    (0..u32::try_from(ctx.outputs[m as usize].len()).unwrap_or(u32::MAX)).collect();
-                vec![all; ctx.inputs[m as usize].len()]
-            } else {
-                graph.summary(ctx, m)
-            });
+            summaries[m as usize] = Some(graph.summary(ctx, m));
         }
     }
 }
@@ -250,9 +242,14 @@ impl Graph {
         let out_nodes: Vec<Option<u32>> = ctx.outputs[m as usize]
             .iter()
             .map(|o| {
-                ctx.args_of(*o)
-                    .and_then(|a| a.first().copied())
-                    .and_then(node)
+                // The value of an output: its driver, or its own result in a library module.
+                let value = if ctx.is_library(m) {
+                    let r = ctx.results_of(*o);
+                    (!r.is_empty()).then_some(r.start)
+                } else {
+                    ctx.args_of(*o).and_then(|a| a.first().copied())
+                };
+                value.and_then(node)
             })
             .collect();
         let mut seen = vec![0u32; self.vals.len()];

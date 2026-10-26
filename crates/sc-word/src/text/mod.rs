@@ -14,8 +14,8 @@
 //! }
 //! ```
 //!
-//! A library module is written `library "cell" {` and its outputs have a result and no
-//! operand: `%2 = output "Y" : i8`.
+//! A library module is written `library "cell" {` and its outputs have a result and list the
+//! inputs they depend on: `%2 = output "Y" %0, %1 : i8`.
 //!
 //! The printer lists live modules in ID order, live ops in ID order, numbers values `%k`
 //! densely per module in print order, and numbers the regions that live ops use `#k` densely

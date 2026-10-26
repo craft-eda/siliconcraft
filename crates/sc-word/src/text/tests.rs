@@ -137,12 +137,13 @@ const LIBRARY: &str = r#"sc.word 1
 library "icg" {
   %0 = input "CLK" : i1
   %1 = input "GATE" : i1
-  %2 = output "GCLK" : i1
+  %2 = output "GCLK" %0, %1 : i1
+  %3 = output "Q" : i1
 }
 module "top" {
   %0 = input "clk" : i1
   %1 = input "en" : i1
-  %2 = inst "icg" "g0" (%0, %1) : i1
+  %2, %3 = inst "icg" "g0" (%0, %1) : i1, i1
   output "gclk" %2
 }
 "#;
@@ -249,6 +250,42 @@ fn extras(ir: &mut WordIr, name: &str, start: u32, len: u32, outs: u8) {
         args: &[xv],
     };
     ir.add_op(top, spec, None, Some(span)).unwrap();
+    library(ir, name, top, xv, (start, outs));
+}
+
+/// Adds a library module with two inputs and up to three outputs whose dependencies come from
+/// the bits of `seed`, and an instance of it in `top`.
+fn library(ir: &mut WordIr, name: &str, top: crate::WModuleId, x: ValueId, seed: (u32, u8)) {
+    let cell = ir.add_library_module(&format!("l{name}")).unwrap();
+    let mut ins = Vec::new();
+    for k in 0..2 {
+        let n = format!("p{k}{name}");
+        let op = ir
+            .add_op(cell, OpSpec::Input { name: &n, width: 8 }, None, None)
+            .unwrap();
+        ins.push(ValueId::new(ir.op_results(op).start));
+    }
+    for k in 0..(seed.1 % 3) {
+        let deps: Vec<ValueId> = ins
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| (seed.0 >> (u32::from(k) * 2 + u32::try_from(*i).unwrap())) & 1 == 1)
+            .map(|(_, v)| *v)
+            .collect();
+        let n = format!("q{k}{name}");
+        let spec = OpSpec::LibraryOutput {
+            name: &n,
+            width: 1 + u32::from(k),
+            deps: &deps,
+        };
+        ir.add_op(cell, spec, None, None).unwrap();
+    }
+    let spec = OpSpec::Inst {
+        callee: cell,
+        name: &format!("g{name}"),
+        args: &[x, x],
+    };
+    ir.add_op(top, spec, None, None).unwrap();
 }
 
 proptest! {
@@ -378,13 +415,6 @@ fn library_module_round_trips() {
 #[test]
 fn library_module_errors_have_spans() {
     let lib = |body: &str| format!("sc.word 1\nlibrary \"c\" {{\n{body}}}\n");
-    // A library output has no operand.
-    check(
-        &lib("  %0 = input \"A\" : i1\n  %1 = output \"Y\" %0 : i1\n"),
-        "WRD0201",
-        "%0",
-        "expected `:`",
-    );
     // A library output has a result and a type.
     check(
         &lib("  output \"Y\"\n"),
@@ -392,7 +422,7 @@ fn library_module_errors_have_spans() {
         "output \"Y\"",
         "this op makes 1 result",
     );
-    // An ordinary output keeps its operand.
+    // An output of an ordinary module keeps its operand.
     check(
         "sc.word 1\nmodule \"m\" {\n  %0 = output \"Y\" : i1\n}\n",
         "WRD0201",
@@ -403,6 +433,16 @@ fn library_module_errors_have_spans() {
     let d = fails(&lib("  %0 = const 0x1 : i1\n"));
     assert_eq!(d[0].code.as_str(), "WRD0118", "{d:?}");
     assert!(d[0].message.contains("library module"), "{}", d[0].message);
+    // An operand that is no input, or one that is not after the previous one, is `WRD0119`.
+    for body in [
+        "  %0 = input \"A\" : i1\n  %1 = output \"Y\" %1 : i1\n",
+        "  %0 = input \"A\" : i1\n  %1 = input \"B\" : i1\n  %2 = output \"Y\" %1, %0 : i1\n",
+    ] {
+        let d = fails(&lib(body));
+        let bad = d.iter().find(|x| x.code.as_str() == "WRD0119");
+        let bad = bad.unwrap_or_else(|| panic!("{d:?}"));
+        assert!(bad.message.contains("library module c"), "{}", bad.message);
+    }
 }
 
 fn module(body: &str) -> String {
