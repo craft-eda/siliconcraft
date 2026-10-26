@@ -44,6 +44,12 @@ pub(super) struct RawCommand {
     pub end: usize,
 }
 
+/// A scan error and where it started, so the scanner can resume after it.
+pub(super) struct Bad {
+    pub diag: Diagnostic,
+    pub at: usize,
+}
+
 /// A scanner over `src[pos..end]`.
 pub(super) struct Scanner<'a> {
     src: &'a [u8],
@@ -56,17 +62,25 @@ fn is_blank(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\r')
 }
 
-fn fail(file: &str, code: sc_api::diag::Code, msg: &str, start: usize, end: usize) -> Diagnostic {
-    Diagnostic::error(code, msg).at(Span::from_range(start, end).loc(file))
+fn fail(file: &str, code: sc_api::diag::Code, msg: &str, start: usize, end: usize) -> Bad {
+    Bad {
+        diag: Diagnostic::error(code, msg).at(Span::from_range(start, end).loc(file)),
+        at: start,
+    }
 }
 
-/// The end of the backslash-newline continuation at `i` (a backslash), if there is one.
-fn continuation(src: &[u8], i: usize, end: usize) -> Option<usize> {
-    match (src.get(i + 1), src.get(i + 2)) {
-        (Some(b'\n'), _) if i + 1 < end => Some(i + 2),
-        (Some(b'\r'), Some(b'\n')) if i + 2 < end => Some(i + 3),
-        _ => None,
+/// The end of the backslash-newline continuation at `i` (a backslash), if there is one,
+/// after the blanks that follow it. A continuation is also a word separator.
+pub(super) fn continuation(src: &[u8], i: usize, end: usize) -> Option<usize> {
+    let mut j = match (src.get(i + 1), src.get(i + 2)) {
+        (Some(b'\n'), _) if i + 1 < end => i + 2,
+        (Some(b'\r'), Some(b'\n')) if i + 2 < end => i + 3,
+        _ => return None,
+    };
+    while j < end && is_blank(src[j]) && src[j] != b'\r' {
+        j += 1;
     }
+    Some(j)
 }
 
 /// Where `skip_*` look for the close of a delimiter: the range and the file for errors.
@@ -77,7 +91,7 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    fn too_deep(&self, at: usize) -> Diagnostic {
+    fn too_deep(&self, at: usize) -> Bad {
         fail(
             self.file,
             SDC0009,
@@ -88,7 +102,7 @@ impl Ctx<'_> {
     }
 
     /// `start` is at `{`. Returns the offset after the matching `}`.
-    fn braced(&self, start: usize, depth: usize) -> Result<usize, Diagnostic> {
+    fn braced(&self, start: usize, depth: usize) -> Result<usize, Bad> {
         let mut open = 1usize;
         let mut i = start + 1;
         if depth + 1 > MAX_DEPTH {
@@ -113,11 +127,11 @@ impl Ctx<'_> {
             }
             i += 1;
         }
-        Err(fail(self.file, SDC0001, "unclosed brace", start, self.end))
+        Err(fail(self.file, SDC0001, "unclosed brace", start, start + 1))
     }
 
     /// `start` is at `"`. Returns the offset after the closing quote.
-    fn quoted(&self, start: usize, depth: usize) -> Result<usize, Diagnostic> {
+    fn quoted(&self, start: usize, depth: usize) -> Result<usize, Bad> {
         let mut i = start + 1;
         while i < self.end {
             match self.src[i] {
@@ -131,11 +145,11 @@ impl Ctx<'_> {
             }
             i += 1;
         }
-        Err(fail(self.file, SDC0001, "unclosed quote", start, self.end))
+        Err(fail(self.file, SDC0001, "unclosed quote", start, start + 1))
     }
 
     /// `start` is at `[`. Returns the offset after the matching `]`.
-    fn bracket(&self, start: usize, depth: usize) -> Result<usize, Diagnostic> {
+    fn bracket(&self, start: usize, depth: usize) -> Result<usize, Bad> {
         if depth + 1 > MAX_DEPTH {
             return Err(self.too_deep(start));
         }
@@ -145,8 +159,13 @@ impl Ctx<'_> {
             let b = self.src[i];
             match b {
                 b'\\' => {
-                    i += 2;
-                    word_start = false;
+                    if let Some(next) = continuation(self.src, i, self.end) {
+                        i = next;
+                        word_start = true;
+                    } else {
+                        i += 2;
+                        word_start = false;
+                    }
                     continue;
                 }
                 b'[' => {
@@ -175,7 +194,7 @@ impl Ctx<'_> {
             SDC0001,
             "unclosed bracket",
             start,
-            self.end,
+            start + 1,
         ))
     }
 }
@@ -206,18 +225,43 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// The next command, or `None` at the end. After an error the scanner is finished.
+    /// The next command, or `None` at the end.
+    ///
+    /// After an error the scanner resumes at the next newline or `;` after the place the
+    /// error started, so one bad command does not hide the rest.
     ///
     /// `depth` is the number of delimiters already open around this range.
     pub fn next_command(&mut self, depth: usize) -> Result<Option<RawCommand>, Diagnostic> {
-        let r = self.scan_command(depth);
-        if r.is_err() {
-            self.pos = self.end;
+        match self.scan_command(depth) {
+            Ok(c) => Ok(c),
+            Err(bad) => {
+                self.pos = self.resume(bad.at);
+                Err(bad.diag)
+            }
         }
-        r
     }
 
-    fn scan_command(&mut self, depth: usize) -> Result<Option<RawCommand>, Diagnostic> {
+    /// The offset after the next newline or `;` at or after `from`.
+    fn resume(&self, from: usize) -> usize {
+        let mut i = from;
+        while i < self.end {
+            match self.src[i] {
+                b'\\' => match continuation(self.src, i, self.end) {
+                    Some(next) => {
+                        i = next;
+                        continue;
+                    }
+                    None => i += 1,
+                },
+                b'\n' | b';' => return i + 1,
+                _ => {}
+            }
+            i += 1;
+        }
+        self.end
+    }
+
+    fn scan_command(&mut self, depth: usize) -> Result<Option<RawCommand>, Bad> {
         let ctx = self.ctx();
         let mut words: Vec<RawWord> = Vec::new();
         loop {
@@ -228,7 +272,7 @@ impl<'a> Scanner<'a> {
                     self.pos += 1;
                 } else if b == b'\\' {
                     match continuation(self.src, self.pos, self.end) {
-                        Some(n) => self.pos = n,
+                        Some(next) => self.pos = next,
                         None => break,
                     }
                 } else if matches!(b, b'\n' | b';') {
@@ -246,14 +290,7 @@ impl<'a> Scanner<'a> {
             let start = self.pos;
             let b = self.src[start];
             if b == b'#' && words.is_empty() {
-                // A comment runs to the end of the line; a backslash-newline continues it.
-                while self.pos < self.end && self.src[self.pos] != b'\n' {
-                    if self.src[self.pos] == b'\\' {
-                        self.pos += 1;
-                    }
-                    self.pos += 1;
-                }
-                self.pos = self.pos.min(self.end);
+                self.comment();
                 continue;
             }
             let (kind, end) = match b {
@@ -267,20 +304,26 @@ impl<'a> Scanner<'a> {
                 } else {
                     "text after a closing quote"
                 };
-                return Err(fail(
-                    self.file,
-                    SDC0001,
-                    msg,
-                    start,
-                    (end + 1).min(self.end),
-                ));
+                return Err(fail(self.file, SDC0001, msg, start, end));
             }
             words.push(RawWord { kind, start, end });
             self.pos = end;
         }
     }
 
-    fn bare(&self, start: usize, depth: usize) -> Result<usize, Diagnostic> {
+    /// Skips a comment: to the end of the line; a backslash-newline continues it.
+    fn comment(&mut self) {
+        while self.pos < self.end && self.src[self.pos] != b'\n' {
+            if self.src[self.pos] == b'\\' {
+                self.pos = continuation(self.src, self.pos, self.end).unwrap_or(self.pos + 2);
+            } else {
+                self.pos += 1;
+            }
+        }
+        self.pos = self.pos.min(self.end);
+    }
+
+    fn bare(&self, start: usize, depth: usize) -> Result<usize, Bad> {
         let ctx = self.ctx();
         let mut i = start;
         while !self.boundary(i) {
@@ -308,7 +351,9 @@ pub(super) fn bracket_end(
     end: usize,
     depth: usize,
 ) -> Result<usize, Diagnostic> {
-    Ctx { src, file, end }.bracket(start, depth)
+    Ctx { src, file, end }
+        .bracket(start, depth)
+        .map_err(|bad| bad.diag)
 }
 
 /// The offset after the `}` that matches the `{` at `start`, scanning `src[..end]`.
@@ -319,5 +364,7 @@ pub(super) fn braced_end(
     end: usize,
     depth: usize,
 ) -> Result<usize, Diagnostic> {
-    Ctx { src, file, end }.braced(start, depth)
+    Ctx { src, file, end }
+        .braced(start, depth)
+        .map_err(|bad| bad.diag)
 }

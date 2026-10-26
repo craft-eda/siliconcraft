@@ -4,8 +4,11 @@
 //! substitution; brackets that hold one object query or one numeric `expr`. Anything else
 //! is an error with a span, and evaluation goes on at the next command.
 
-use super::scan::{Kind, RawCommand, RawWord, Scanner, bracket_end};
-use crate::codes::{SDC0001, SDC0006, SDC0007, SDC0008, SDC0009, SDC0012, SDC0013};
+use super::scan::{Kind, RawCommand, RawWord, Scanner, braced_end, bracket_end, continuation};
+use crate::codes::{
+    SDC0001, SDC0003, SDC0005, SDC0006, SDC0007, SDC0008, SDC0009, SDC0010, SDC0011, SDC0012,
+    SDC0013, SDC0014,
+};
 use crate::{MAX_DEPTH, Span, Spanned, check_len};
 use sc_api::diag::{Code, Diagnostic};
 use sc_db::constraints::{ObjSpec, Query, QueryKind, RegisterResult, SrcSpan};
@@ -14,9 +17,13 @@ use std::collections::HashMap;
 /// The most elements one list may have.
 const MAX_LIST: usize = 1 << 20;
 
-/// The most bytes variable substitution may produce in one file. Substitution can copy a
-/// value many times, so this bounds the memory a small file can use.
+/// The most bytes one file may copy out of variables. A small file can use a variable many
+/// times, so this bounds the memory it can make. Literal text is not counted: it is
+/// bounded by the file size.
 const MAX_EXPANDED: usize = 1 << 26;
+
+/// The longest text an `expr` reads as a variable's number.
+const MAX_NUMBER_LEN: usize = 64;
 
 /// The object queries allowed in brackets.
 const QUERIES: [(&str, QueryKind); 8] = [
@@ -70,7 +77,7 @@ impl Value {
         }
     }
 
-    /// What substituting the value costs: its bytes, with a fixed price per query.
+    /// What copying the value costs: its bytes, with a fixed price per query.
     fn weight(&self) -> usize {
         match self {
             Value::Str(s) => s.value.len(),
@@ -105,14 +112,28 @@ pub struct Command {
     pub at: Span,
 }
 
-/// Splits a Tcl list into its elements (strings with the span of the whole word).
+/// Text that the scanner already checked is UTF-8: every range ends at an ASCII delimiter.
+fn utf8(bytes: &[u8]) -> &str {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(e) => unreachable!("a range of checked UTF-8 split a character: {e}"),
+    }
+}
+
+/// Splits a Tcl list into its elements, each with its span.
 ///
-/// # Errors
-///
-/// `SDC0009` for more than 1048576 elements or nesting past the limit; `SDC0001` for an
-/// unclosed brace or quote.
-pub fn split_list(word: &Spanned<String>, file: &str) -> Result<Spanned<Vec<Value>>, Diagnostic> {
+/// An element of a braced word written in `src` has its exact span; text that came from a
+/// variable or a substitution keeps the span of the whole word.
+fn split_text(
+    src: &[u8],
+    word: &Spanned<String>,
+    file: &str,
+) -> Result<Vec<Spanned<String>>, Diagnostic> {
     let at = |code: Code, msg: &str| Diagnostic::error(code, msg).at(word.span.loc(file));
+    // A word that starts with `{` is braced; if the text is the body unchanged, offsets map.
+    let base = (src.get(word.span.start as usize) == Some(&b'{')
+        && (word.span.end - word.span.start) as usize == word.value.len() + 2)
+        .then_some(word.span.start as usize + 1);
     let b = word.value.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -126,10 +147,8 @@ pub fn split_list(word: &Spanned<String>, file: &str) -> Result<Spanned<Vec<Valu
         }
         let (from, to, next) = match b[i] {
             b'{' => {
-                let end = super::scan::braced_end(b, file, i, b.len(), 0).map_err(|d| {
-                    let code = d.code.clone();
-                    at(code, &d.message)
-                })?;
+                let end = braced_end(b, file, i, b.len(), 0)
+                    .map_err(|d| at(d.code.clone(), &d.message))?;
                 (i + 1, end - 1, end)
             }
             b'"' => {
@@ -153,14 +172,30 @@ pub fn split_list(word: &Spanned<String>, file: &str) -> Result<Spanned<Vec<Valu
         if next < b.len() && !b[next].is_ascii_whitespace() {
             return Err(at(SDC0001, "text after a closing brace or quote in a list"));
         }
-        out.push(Value::Str(Spanned {
+        let span = base.map_or(word.span, |base| Span::from_range(base + from, base + to));
+        out.push(Spanned {
             value: word.value[from..to].to_owned(),
-            span: word.span,
-        }));
+            span,
+        });
         i = next;
     }
+    Ok(out)
+}
+
+/// Splits a Tcl list into its elements. `src` is the text `word` was read from.
+///
+/// # Errors
+///
+/// `SDC0009` for more than 1048576 elements or nesting past the limit; `SDC0001` for an
+/// unclosed brace or quote.
+pub fn split_list(
+    src: &[u8],
+    word: &Spanned<String>,
+    file: &str,
+) -> Result<Spanned<Vec<Value>>, Diagnostic> {
+    let items = split_text(src, word, file)?;
     Ok(Spanned {
-        value: out,
+        value: items.into_iter().map(Value::Str).collect(),
         span: word.span,
     })
 }
@@ -175,12 +210,12 @@ enum Fail {
 
 type Res<T> = Result<T, Fail>;
 
-fn sp(s: usize, e: usize) -> Span {
-    Span::from_range(s, e)
+fn sp(start: usize, end: usize) -> Span {
+    Span::from_range(start, end)
 }
 
-fn src_span(s: usize, e: usize) -> SrcSpan {
-    let s = sp(s, e);
+fn src_span(start: usize, end: usize) -> SrcSpan {
+    let s = sp(start, end);
     SrcSpan {
         start: s.start,
         end: s.end,
@@ -206,8 +241,11 @@ pub fn eval(src: &[u8], file: &str) -> (Vec<Command>, Vec<Diagnostic>) {
     }
     if let Err(e) = std::str::from_utf8(src) {
         let at = e.valid_up_to();
-        let d =
-            Diagnostic::error(SDC0001, "the input is not valid UTF-8").at(sp(at, at + 1).loc(file));
+        let d = Diagnostic::error(SDC0001, "the input is not valid UTF-8").at(sp(
+            at,
+            at + e.error_len().unwrap_or(1),
+        )
+        .loc(file));
         return (Vec::new(), vec![d]);
     }
     let mut ev = Eval {
@@ -220,43 +258,42 @@ pub fn eval(src: &[u8], file: &str) -> (Vec<Command>, Vec<Diagnostic>) {
     let mut cmds = Vec::new();
     let mut scan = Scanner::new(src, file, 0, src.len());
     loop {
-        let raw = match scan.next_command(0) {
-            Ok(Some(raw)) => raw,
+        match scan.next_command(0) {
+            Ok(Some(raw)) => match ev.command(&raw) {
+                Ok(Some(c)) => cmds.push(c),
+                Ok(None) | Err(Fail::Skip) => {}
+                Err(Fail::Abort) => break,
+            },
             Ok(None) => break,
-            Err(d) => {
-                ev.diags.push(d);
-                break;
-            }
-        };
-        match ev.command(&raw) {
-            Ok(Some(c)) => cmds.push(c),
-            Ok(None) | Err(Fail::Skip) => {}
-            Err(Fail::Abort) => break,
+            Err(d) => ev.diags.push(d),
         }
     }
     (cmds, ev.diags)
 }
 
 impl Eval<'_> {
-    fn text(&self, s: usize, e: usize) -> &str {
-        // The whole input was checked to be UTF-8 and ranges end at ASCII delimiters.
-        std::str::from_utf8(&self.src[s..e]).unwrap_or_default()
+    fn text(&self, start: usize, end: usize) -> &str {
+        utf8(&self.src[start..end])
     }
 
-    fn err(&mut self, code: Code, msg: impl Into<String>, s: usize, e: usize) -> Fail {
+    fn err(&mut self, code: Code, msg: impl Into<String>, start: usize, end: usize) -> Fail {
         self.diags
-            .push(Diagnostic::error(code, msg).at(sp(s, e).loc(self.file)));
+            .push(Diagnostic::error(code, msg).at(sp(start, end).loc(self.file)));
         Fail::Skip
     }
 
-    fn charge(&mut self, n: usize, s: usize, e: usize) -> Res<()> {
+    fn err_at(&mut self, code: Code, msg: impl Into<String>, at: Span) -> Fail {
+        self.err(code, msg, at.start as usize, at.end as usize)
+    }
+
+    fn charge(&mut self, n: usize, start: usize, end: usize) -> Res<()> {
         self.spent = self.spent.saturating_add(n);
         if self.spent > MAX_EXPANDED {
             self.err(
                 SDC0009,
-                "variable substitution produced more text than the reader allows",
-                s,
-                e,
+                "variables were copied more often than the reader allows",
+                start,
+                end,
             );
             return Err(Fail::Abort);
         }
@@ -266,6 +303,10 @@ impl Eval<'_> {
     fn diag_err(&mut self, d: Diagnostic) -> Fail {
         self.diags.push(d);
         Fail::Skip
+    }
+
+    fn split(&self, word: &Spanned<String>) -> Result<Vec<Spanned<String>>, Diagnostic> {
+        split_text(self.src, word, self.file)
     }
 
     fn command(&mut self, raw: &RawCommand) -> Res<Option<Command>> {
@@ -283,7 +324,7 @@ impl Eval<'_> {
         }
         let mut it = vals.into_iter();
         let Some(Value::Str(name)) = it.next() else {
-            return Err(self.err(SDC0001, "a command name must be text", raw.start, raw.end));
+            return Err(self.err(SDC0005, "a command name must be text", raw.start, raw.end));
         };
         let args: Vec<Value> = it.collect();
         if name.value == "set" {
@@ -298,69 +339,77 @@ impl Eval<'_> {
     }
 
     fn set(&mut self, args: &[Value], raw: &RawCommand) -> Res<()> {
-        let [Value::Str(name), value] = args else {
-            return Err(self.err(
-                SDC0001,
-                "`set` takes a variable name and a value",
-                raw.start,
-                raw.end,
-            ));
-        };
-        if name.value == "sdc_version"
-            && let Value::Str(v) = value
-            && !known_version(&v.value)
-        {
-            {
-                {
-                    self.diags.push(
-                        Diagnostic::warning(
-                            SDC0012,
-                            format!(
-                                "unknown sdc_version `{}`; known versions are 1.1 to 2.1",
-                                v.value
-                            ),
-                        )
-                        .at(v.span.loc(self.file)),
-                    );
-                }
+        let (name, value) = match args {
+            [] | [_] => {
+                return Err(self.err(
+                    SDC0010,
+                    "`set` takes a variable name and a value",
+                    raw.start,
+                    raw.end,
+                ));
             }
+            [name, value] => (name, value),
+            [_, _, extra, ..] => {
+                return Err(self.err_at(
+                    SDC0014,
+                    "`set` takes only a name and a value",
+                    extra.span(),
+                ));
+            }
+        };
+        let Value::Str(name) = name else {
+            return Err(self.err_at(SDC0005, "a variable name must be text", name.span()));
+        };
+        if name.value == "sdc_version" {
+            self.check_version(value);
         }
         self.vars.insert(name.value.clone(), value.clone());
         Ok(())
+    }
+
+    fn check_version(&mut self, value: &Value) {
+        if let Value::Str(v) = value
+            && !known_version(&v.value)
+        {
+            let msg = format!(
+                "unknown sdc_version `{}`; known versions are 1.1 to 2.1",
+                v.value
+            );
+            self.diags
+                .push(Diagnostic::warning(SDC0012, msg).at(v.span.loc(self.file)));
+        }
     }
 
     /// Evaluates one word. `depth` is the number of open brackets around it.
     fn word(&mut self, w: RawWord, depth: usize) -> Res<Value> {
         let (from, to) = w.body();
         let span = sp(w.start, w.end);
-        if w.kind == Kind::Braced {
-            let mut out = Vec::with_capacity(to - from);
-            let mut i = from;
-            while i < to {
-                if self.src[i] == b'\\'
-                    && let Some(n) = continuation_end(self.src, i, to)
-                {
-                    out.push(b' ');
-                    i = n;
-                    continue;
-                }
-                out.push(self.src[i]);
-                i += 1;
-            }
-            let value = String::from_utf8(out).unwrap_or_default();
-            return Ok(Value::Str(Spanned { value, span }));
+        if w.kind != Kind::Braced {
+            return self.subst(from, to, span, depth);
         }
-        self.subst(from, to, span, depth)
+        let mut out = Vec::with_capacity(to - from);
+        let mut i = from;
+        while i < to {
+            if self.src[i] == b'\\'
+                && let Some(next) = continuation(self.src, i, to)
+            {
+                out.push(b' ');
+                i = next;
+                continue;
+            }
+            out.push(self.src[i]);
+            i += 1;
+        }
+        let value = utf8(&out).to_owned();
+        Ok(Value::Str(Spanned { value, span }))
     }
-}
 
-impl Eval<'_> {
     /// The variable at `src[at..to]` (at `$`) and the offset after its name; `None` when the
     /// `$` is a plain character.
     fn variable(&mut self, at: usize, to: usize) -> Res<Option<(Value, usize)>> {
         let (name, end) = if self.src.get(at + 1) == Some(&b'{') && at + 1 < to {
             let Some(close) = (at + 2..to).find(|&j| self.src[j] == b'}') else {
-                return Err(self.err(SDC0001, "unclosed `${`", at, to));
+                return Err(self.err(SDC0001, "unclosed `${`", at, at + 2));
             };
             (self.text(at + 2, close).to_owned(), close + 1)
         } else {
@@ -374,12 +423,8 @@ impl Eval<'_> {
             return Ok(None);
         }
         let Some(val) = self.vars.get(&name).cloned() else {
-            return Err(self.err(
-                SDC0007,
-                format!("variable `{name}` is not defined"),
-                at,
-                end,
-            ));
+            let msg = format!("variable `{name}` is not defined");
+            return Err(self.err(SDC0007, msg, at, end));
         };
         self.charge(val.weight(), at, end)?;
         Ok(Some((val, end)))
@@ -398,9 +443,9 @@ impl Eval<'_> {
             let b = self.src[i];
             match b {
                 b'\\' if i + 1 < to => {
-                    if let Some(n) = continuation_end(self.src, i, to) {
+                    if let Some(next) = continuation(self.src, i, to) {
                         text.push(b' ');
-                        i = n;
+                        i = next;
                         continue;
                     }
                     text.push(match self.src[i + 1] {
@@ -426,9 +471,9 @@ impl Eval<'_> {
                         Ok(e) => e,
                         Err(d) => return Err(self.diag_err(d)),
                     };
-                    let v = self.bracket(i, end, depth + 1)?;
+                    let val = self.bracket(i, end, depth + 1)?;
                     parts.push(Part::Text(std::mem::take(&mut text)));
-                    parts.push(Part::Val(v, i, end));
+                    parts.push(Part::Val(val, i, end));
                     i = end;
                 }
                 _ => {
@@ -436,51 +481,35 @@ impl Eval<'_> {
                     i += 1;
                 }
             }
-            if text.len() + parts.len() > MAX_EXPANDED {
-                self.charge(MAX_EXPANDED + 1, from, to)?;
-            }
         }
         parts.push(Part::Text(text));
-        let vals = parts.iter().filter(|p| matches!(p, Part::Val(..))).count();
-        let texts_empty = parts
-            .iter()
-            .all(|p| matches!(p, Part::Val(..)) || matches!(p, Part::Text(t) if t.is_empty()));
-        if vals == 1 && texts_empty {
-            let v = parts.into_iter().find_map(|p| match p {
-                Part::Val(v, _, _) => Some(v),
-                Part::Text(_) => None,
-            });
-            if let Some(v) = v {
-                return Ok(v.respan(span));
-            }
-            return Ok(Value::Str(Spanned {
-                value: String::new(),
-                span,
-            }));
+        parts.retain(|p| !matches!(p, Part::Text(t) if t.is_empty()));
+        if let [Part::Val(..)] = parts.as_slice()
+            && let Some(Part::Val(val, _, _)) = parts.pop()
+        {
+            return Ok(val.respan(span));
         }
         let mut out = String::new();
         for p in parts {
             match p {
-                Part::Text(t) => out.push_str(&String::from_utf8_lossy(&t)),
+                Part::Text(t) => out.push_str(utf8(&t)),
                 Part::Val(Value::Str(s), _, _) => out.push_str(&s.value),
-                Part::Val(_, s, e) => {
+                Part::Val(_, start, end) => {
                     return Err(self.err(
-                        SDC0013,
+                        SDC0005,
                         "an object query or list cannot be part of a larger word",
-                        s,
-                        e,
+                        start,
+                        end,
                     ));
                 }
             }
         }
-        self.charge(out.len(), from, to)?;
         Ok(Value::Str(Spanned { value: out, span }))
     }
 
     /// Evaluates the bracket `src[open..end]` (`end` is after the `]`).
     fn bracket(&mut self, open: usize, end: usize, depth: usize) -> Res<Value> {
-        let inner_end = end - 1;
-        let mut scan = Scanner::new(self.src, self.file, open + 1, inner_end);
+        let mut scan = Scanner::new(self.src, self.file, open + 1, end - 1);
         let cmd = match scan.next_command(depth) {
             Ok(Some(c)) => c,
             Ok(None) => return Err(self.err(SDC0013, "empty bracket", open, end)),
@@ -489,12 +518,8 @@ impl Eval<'_> {
         match scan.next_command(depth) {
             Ok(None) => {}
             Ok(Some(_)) => {
-                return Err(self.err(
-                    SDC0013,
-                    "a bracket holds one object query or `expr`",
-                    open,
-                    end,
-                ));
+                let msg = "a bracket holds one object query or `expr`";
+                return Err(self.err(SDC0013, msg, open, end));
             }
             Err(d) => return Err(self.diag_err(d)),
         }
@@ -503,12 +528,9 @@ impl Eval<'_> {
         let literal = first.kind == Kind::Bare && !name.contains(['$', '[', '\\']);
         let query = QUERIES.iter().find(|(n, _)| *n == name).map(|q| q.1);
         if !literal || (name != "expr" && query.is_none()) {
-            return Err(self.err(
-                SDC0013,
-                format!("`{name}` is not allowed in brackets; only object queries and `expr` are"),
-                open,
-                end,
-            ));
+            let msg =
+                format!("`{name}` is not allowed in brackets; only object queries and `expr` are");
+            return Err(self.err(SDC0013, msg, open, end));
         }
         let mut args = Vec::new();
         let mut failed = false;
@@ -524,9 +546,10 @@ impl Eval<'_> {
         }
         let whole = sp(open, end);
         match query {
-            None => self
-                .expr(&args, open, end)
-                .map(|value| Value::Str(Spanned { value, span: whole })),
+            None => {
+                let value = self.expr(&args, open, end)?;
+                Ok(Value::Str(Spanned { value, span: whole }))
+            }
             Some(kind) => {
                 let q = self.query(kind, &name, &args, open, end)?;
                 Ok(Value::Objects(Spanned {
@@ -539,23 +562,18 @@ impl Eval<'_> {
 
     /// Adds the patterns of the positional argument `arg` of a query.
     fn pattern(&mut self, arg: &Value, name: &str, is_get: bool, out: &mut Vec<String>) -> bool {
-        let at = arg.span();
-        let (from, to) = (at.start as usize, at.end as usize);
         if !is_get {
-            self.err(SDC0001, format!("`{name}` takes no patterns"), from, to);
+            let msg = format!("`{name}` takes no patterns");
+            self.err_at(SDC0014, msg, arg.span());
             return false;
         }
         let Value::Str(word) = arg else {
-            self.err(SDC0013, "an object query cannot be a pattern", from, to);
+            self.err_at(SDC0005, "an object query cannot be a pattern", arg.span());
             return false;
         };
-        match split_list(word, self.file) {
+        match self.split(word) {
             Ok(list) => {
-                for item in list.value {
-                    if let Value::Str(pat) = item {
-                        out.push(pat.value);
-                    }
-                }
+                out.extend(list.into_iter().map(|item| item.value));
                 true
             }
             Err(d) => {
@@ -583,176 +601,227 @@ impl Eval<'_> {
             reg_result: None,
             at: src_span(open, end),
         };
-        let is_get = matches!(
+        let is_get = !matches!(
             kind,
-            QueryKind::Ports
-                | QueryKind::Pins
-                | QueryKind::Cells
-                | QueryKind::Nets
-                | QueryKind::Clocks
+            QueryKind::AllInputs | QueryKind::AllOutputs | QueryKind::AllRegisters
         );
-        let reg = kind == QueryKind::AllRegisters;
         let mut ok = true;
+        let mut result_opt: Option<String> = None;
         let mut it = args.iter();
-        while let Some(a) = it.next() {
-            let opt = match a {
-                Value::Str(s) if s.value.len() > 1 && s.value.starts_with('-') => Some(s),
-                _ => None,
-            };
-            let Some(opt_word) = opt else {
-                ok &= self.pattern(a, name, is_get, &mut out.patterns);
-                continue;
-            };
-            let (from, to) = (opt_word.span.start as usize, opt_word.span.end as usize);
-            match opt_word.value.as_str() {
-                "-regexp" if is_get => out.regexp = true,
-                "-nocase" if is_get => out.nocase = true,
-                "-hierarchical" if is_get => out.hierarchical = true,
-                // Queries never print, so `-quiet` changes nothing.
-                "-quiet" if is_get => {}
-                "-cells" if reg => out.reg_result = Some(RegisterResult::Cells),
-                "-data_pins" if reg => out.reg_result = Some(RegisterResult::DataPins),
-                "-clock_pins" if reg => out.reg_result = Some(RegisterResult::ClockPins),
-                "-output_pins" if reg => out.reg_result = Some(RegisterResult::OutputPins),
-                "-clock" if reg => match it.next() {
-                    None => {
-                        self.err(SDC0001, "`-clock` needs a list of clocks", from, to);
-                        ok = false;
-                    }
-                    Some(v) => match self.clock_names(v) {
-                        Ok(n) => out.reg_clocks.extend(n),
-                        Err(f) => {
-                            if matches!(f, Fail::Abort) {
-                                return Err(f);
-                            }
-                            ok = false;
-                        }
-                    },
-                },
-                other => {
-                    self.err(
-                        SDC0006,
-                        format!("`{name}` has no option `{other}`"),
-                        from,
-                        to,
-                    );
-                    ok = false;
+        while let Some(arg) = it.next() {
+            ok &= match arg {
+                Value::Str(w) if w.value.len() > 1 && w.value.starts_with('-') => {
+                    self.option(&mut out, name, w, &mut it, &mut result_opt)
                 }
-            }
+                _ => self.pattern(arg, name, is_get, &mut out.patterns),
+            };
         }
         if is_get && out.patterns.is_empty() && ok {
-            self.err(SDC0001, format!("`{name}` needs a pattern"), open, end);
-            ok = false;
+            let msg = format!("`{name}` needs a pattern");
+            return Err(self.err(SDC0010, msg, open, end));
         }
         if ok { Ok(out) } else { Err(Fail::Skip) }
     }
 
-    /// The clock names of `-clock`: a list of names, or `get_clocks` queries.
-    fn clock_names(&mut self, val: &Value) -> Res<Vec<String>> {
-        let at = val.span();
-        let (from, to) = (at.start as usize, at.end as usize);
+    /// Applies one option of a query. Returns false after reporting an error.
+    fn option(
+        &mut self,
+        out: &mut Query,
+        name: &str,
+        opt: &Spanned<String>,
+        it: &mut std::slice::Iter<'_, Value>,
+        result_opt: &mut Option<String>,
+    ) -> bool {
+        let get = !matches!(
+            out.kind,
+            QueryKind::AllInputs | QueryKind::AllOutputs | QueryKind::AllRegisters
+        );
+        let reg = out.kind == QueryKind::AllRegisters;
+        match opt.value.as_str() {
+            "-regexp" if get => out.regexp = true,
+            "-nocase" if get => out.nocase = true,
+            "-hierarchical" if get => out.hierarchical = true,
+            "-quiet" if get => {
+                // Queries never print, so `-quiet` changes nothing.
+                let msg = format!("option `-quiet` of `{name}` is ignored: queries never print");
+                self.diags
+                    .push(Diagnostic::note(SDC0003, msg).at(opt.span.loc(self.file)));
+            }
+            "-cells" | "-data_pins" | "-clock_pins" | "-output_pins" if reg => {
+                return self.result_option(out, opt, result_opt);
+            }
+            "-clock" if reg => return self.clock_option(out, opt, it),
+            other => {
+                let msg = format!("`{name}` has no option `{other}`");
+                self.err_at(SDC0006, msg, opt.span);
+                return false;
+            }
+        }
+        true
+    }
+
+    fn result_option(
+        &mut self,
+        out: &mut Query,
+        opt: &Spanned<String>,
+        first: &mut Option<String>,
+    ) -> bool {
+        if let Some(prev) = first.as_deref()
+            && prev != opt.value
+        {
+            let msg = format!(
+                "`all_registers` takes one of `{prev}` and `{}`, not both",
+                opt.value
+            );
+            self.err_at(SDC0011, msg, opt.span);
+            return false;
+        }
+        out.reg_result = Some(match opt.value.as_str() {
+            "-cells" => RegisterResult::Cells,
+            "-data_pins" => RegisterResult::DataPins,
+            "-clock_pins" => RegisterResult::ClockPins,
+            _ => RegisterResult::OutputPins,
+        });
+        *first = Some(opt.value.clone());
+        true
+    }
+
+    fn clock_option(
+        &mut self,
+        out: &mut Query,
+        opt: &Spanned<String>,
+        it: &mut std::slice::Iter<'_, Value>,
+    ) -> bool {
+        let Some(val) = it.next() else {
+            self.err_at(SDC0010, "`-clock` needs a list of clocks", opt.span);
+            return false;
+        };
+        let Some(names) = self.clock_names(val) else {
+            return false;
+        };
+        if names.is_empty() {
+            self.err_at(SDC0010, "`-clock` needs at least one clock", val.span());
+            return false;
+        }
+        out.reg_clocks.extend(names);
+        true
+    }
+
+    /// The clock names of `-clock`: a list of names, or plain `get_clocks` queries. `None`
+    /// after an error.
+    fn clock_names(&mut self, val: &Value) -> Option<Vec<String>> {
         match val {
-            Value::Str(word) => match split_list(word, self.file) {
-                Ok(list) => Ok(list
-                    .value
-                    .into_iter()
-                    .filter_map(|val| match val {
-                        Value::Str(item) => Some(item.value),
-                        _ => None,
-                    })
-                    .collect()),
-                Err(d) => Err(self.diag_err(d)),
+            Value::Str(word) => match self.split(word) {
+                Ok(list) => Some(list.into_iter().map(|item| item.value).collect()),
+                Err(d) => {
+                    self.diags.push(d);
+                    None
+                }
             },
             Value::Objects(objs) => {
                 let mut out = Vec::new();
-                for x in &objs.value {
-                    match x {
-                        ObjSpec::Query(qry) if qry.kind == QueryKind::Clocks => {
-                            out.extend(qry.patterns.iter().cloned());
+                for obj in &objs.value {
+                    match obj {
+                        ObjSpec::Query(q) if q.kind == QueryKind::Clocks => {
+                            let flags: Vec<&str> = [
+                                (q.regexp, "-regexp"),
+                                (q.nocase, "-nocase"),
+                                (q.hierarchical, "-hierarchical"),
+                            ]
+                            .iter()
+                            .filter_map(|(on, f)| on.then_some(*f))
+                            .collect();
+                            if !flags.is_empty() {
+                                let msg = format!(
+                                    "`-clock` takes plain clock names; `get_clocks {}` would lose its flags",
+                                    flags.join(" ")
+                                );
+                                self.err_at(SDC0005, msg, val.span());
+                                return None;
+                            }
+                            out.extend(q.patterns.iter().cloned());
                         }
                         ObjSpec::Name { text, .. } => out.push(text.clone()),
                         ObjSpec::Query(_) => {
-                            return Err(self.err(
-                                SDC0013,
-                                "`-clock` takes clock names or `get_clocks`",
-                                from,
-                                to,
-                            ));
+                            let msg = "`-clock` takes clock names or `get_clocks`";
+                            self.err_at(SDC0005, msg, val.span());
+                            return None;
                         }
                     }
                 }
-                Ok(out)
+                Some(out)
             }
-            Value::List(_) => Err(self.err(
-                SDC0013,
-                "`-clock` takes clock names or `get_clocks`",
-                from,
-                to,
-            )),
+            Value::List(items) => {
+                let mut out = Vec::new();
+                for item in &items.value {
+                    out.extend(self.clock_names(item)?);
+                }
+                Some(out)
+            }
         }
     }
 
     fn expr(&mut self, args: &[Value], open: usize, end: usize) -> Res<String> {
         let mut text = String::new();
-        for a in args {
-            match a {
-                Value::Str(s) => {
-                    if !text.is_empty() {
-                        text.push(' ');
-                    }
-                    text.push_str(&s.value);
-                }
-                _ => {
-                    return Err(self.err(SDC0008, "`expr` takes numbers, not objects", open, end));
-                }
+        for arg in args {
+            let Value::Str(word) = arg else {
+                return Err(self.err(SDC0008, "`expr` takes numbers, not objects", open, end));
+            };
+            if !text.is_empty() {
+                text.push(' ');
             }
+            text.push_str(&word.value);
         }
-        let mut p = ExprParser {
+        let mut parser = ExprParser {
             s: text.as_bytes(),
             i: 0,
             vars: &self.vars,
+            spent: &mut self.spent,
         };
-        match p.run() {
-            Ok(v) => Ok(format!("{v}")),
+        match parser.run() {
+            Ok(v) => Ok(number_text(v)),
             Err(ExprError::Limit) => {
                 Err(self.err(SDC0009, "expression nested too deep", open, end))
             }
-            Err(ExprError::Bad(m)) => Err(self.err(SDC0008, m, open, end)),
+            Err(ExprError::Budget) => {
+                self.err(
+                    SDC0009,
+                    "variables were copied more often than the reader allows",
+                    open,
+                    end,
+                );
+                Err(Fail::Abort)
+            }
+            Err(ExprError::Undefined(name)) => {
+                let msg = format!("variable `{name}` is not defined");
+                Err(self.err(SDC0007, msg, open, end))
+            }
+            Err(ExprError::Bad(msg)) => Err(self.err(SDC0008, msg, open, end)),
         }
     }
 }
 
-/// The end of the backslash-newline at `i`, if there is one.
-fn continuation_end(src: &[u8], i: usize, end: usize) -> Option<usize> {
-    let mut j = match (src.get(i + 1), src.get(i + 2)) {
-        (Some(b'\n'), _) if i + 1 < end => i + 2,
-        (Some(b'\r'), Some(b'\n')) if i + 2 < end => i + 3,
-        _ => return None,
-    };
-    while j < end && matches!(src[j], b' ' | b'\t') {
-        j += 1;
-    }
-    Some(j)
+/// The shortest decimal text that reads back as `v`: plain, or with an exponent when that
+/// is shorter.
+fn number_text(v: f64) -> String {
+    let plain = format!("{v}");
+    let exp = format!("{v:e}");
+    if exp.len() < plain.len() { exp } else { plain }
 }
 
-/// Versions 1.1 to 2.1: `1.<minor>` with minor at least 1, `2.0` and `2.1`.
+/// Versions 1.1 to 2.1 as `m.n` with one minor digit.
 fn known_version(v: &str) -> bool {
-    let Some((maj, min)) = v.split_once('.') else {
-        return false;
-    };
-    let (Ok(maj), Ok(min)) = (maj.parse::<u32>(), min.parse::<u32>()) else {
-        return false;
-    };
-    match maj {
-        1 => min >= 1,
-        2 => min <= 1,
-        _ => false,
-    }
+    matches!(
+        v.as_bytes(),
+        [b'1', b'.', b'1'..=b'9'] | [b'2', b'.', b'0' | b'1']
+    )
 }
 
 enum ExprError {
     Bad(String),
+    Undefined(String),
     Limit,
+    Budget,
 }
 
 fn bad<T>(m: impl Into<String>) -> Result<T, ExprError> {
@@ -763,6 +832,7 @@ struct ExprParser<'a> {
     s: &'a [u8],
     i: usize,
     vars: &'a HashMap<String, Value>,
+    spent: &'a mut usize,
 }
 
 impl ExprParser<'_> {
@@ -883,7 +953,7 @@ impl ExprParser<'_> {
         let rest = &self.s[self.i + 1..];
         let (name, used) = if rest.first() == Some(&b'{') {
             match rest.iter().position(|&b| b == b'}') {
-                Some(c) => (String::from_utf8_lossy(&rest[1..c]).into_owned(), c + 2),
+                Some(c) => (utf8(&rest[1..c]), c + 2),
                 None => return bad("unclosed `${`"),
             }
         } else {
@@ -891,24 +961,32 @@ impl ExprParser<'_> {
                 .iter()
                 .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
                 .count();
-            (String::from_utf8_lossy(&rest[..n]).into_owned(), n + 1)
+            (utf8(&rest[..n]), n + 1)
         };
         self.i += used;
-        match self.vars.get(&name) {
-            None => bad(format!("variable `{name}` is not defined")),
-            Some(Value::Str(s)) => {
-                let t = s.value.trim();
-                let (neg, digits) = match t.as_bytes().first() {
-                    Some(b'-') => (true, &t[1..]),
-                    Some(b'+') => (false, &t[1..]),
-                    _ => (false, t),
-                };
-                let v = parse_number(digits)
-                    .or_else(|_| bad(format!("variable `{name}` is not a number")))?;
-                Self::finite(if neg { -v } else { v })
-            }
-            Some(_) => bad(format!("variable `{name}` is not a number")),
+        let Some(Value::Str(value)) = self.vars.get(name) else {
+            return match self.vars.get(name) {
+                None => Err(ExprError::Undefined(name.to_owned())),
+                Some(_) => bad(format!("variable `{name}` is not a number")),
+            };
+        };
+        // Each use copies the text, so each use is charged, however long it is.
+        *self.spent = self.spent.saturating_add(value.value.len());
+        if *self.spent > MAX_EXPANDED {
+            return Err(ExprError::Budget);
         }
+        let text = value.value.trim();
+        if text.len() > MAX_NUMBER_LEN {
+            return bad(format!("variable `{name}` is not a number"));
+        }
+        let (neg, digits) = match text.as_bytes().first() {
+            Some(b'-') => (true, &text[1..]),
+            Some(b'+') => (false, &text[1..]),
+            _ => (false, text),
+        };
+        let v =
+            parse_number(digits).or_else(|_| bad(format!("variable `{name}` is not a number")))?;
+        Self::finite(if neg { -v } else { v })
     }
 }
 
@@ -936,7 +1014,6 @@ fn parse_number(t: &str) -> Result<f64, ExprError> {
 #[allow(clippy::many_single_char_names)]
 mod tests {
     use super::*;
-    use crate::codes::{SDC0001, SDC0007, SDC0008, SDC0009, SDC0012, SDC0013};
     use sc_db::constraints::{Query, QueryKind, RegisterResult};
 
     fn run(s: &str) -> (Vec<Command>, Vec<Diagnostic>) {
@@ -952,6 +1029,15 @@ mod tests {
     fn codes(d: &[Diagnostic]) -> Vec<&str> {
         d.iter().map(|d| d.code.as_str()).collect()
     }
+    /// The source text each diagnostic points at.
+    fn at<'a>(src: &'a str, d: &Diagnostic) -> &'a str {
+        match &d.locations[..] {
+            [sc_api::diag::Location::Span { start, end, .. }] => {
+                &src[*start as usize..*end as usize]
+            }
+            other => panic!("{other:?}"),
+        }
+    }
     fn s(v: &Value) -> &str {
         match v {
             Value::Str(x) => &x.value,
@@ -966,6 +1052,9 @@ mod tests {
             },
             other => panic!("not objects: {other:?}"),
         }
+    }
+    fn names(c: &[Command]) -> Vec<&str> {
+        c.iter().map(|c| c.name.value.as_str()).collect()
     }
 
     #[test]
@@ -1004,12 +1093,19 @@ mod tests {
     fn continuation_and_comments() {
         let (c, d) = run("# top\ncmd a \\\n   b ; cmd2 c # not a comment\n  # indented\ncmd3");
         assert!(d.is_empty(), "{d:?}");
-        let names: Vec<_> = c.iter().map(|c| c.name.value.as_str()).collect();
-        assert_eq!(names, ["cmd", "cmd2", "cmd3"]);
+        assert_eq!(names(&c), ["cmd", "cmd2", "cmd3"]);
         assert_eq!(c[0].args.len(), 2);
         assert_eq!(s(&c[0].args[1]), "b");
         assert_eq!(c[1].args.len(), 5);
         assert_eq!(s(&c[1].args[1]), "#");
+    }
+
+    #[test]
+    fn crlf_and_semicolon_comments() {
+        let (c, d) = run("x 1;# c\ny 2\r\n# one \\\r\ntwo\r\nz \\\r\n 3\r\nw;#\nv");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(names(&c), ["x", "y", "z", "w", "v"]);
+        assert_eq!(s(&c[2].args[0]), "3");
     }
 
     #[test]
@@ -1019,6 +1115,13 @@ mod tests {
         assert_eq!(c.len(), 2);
         assert_eq!(s(&c[0].args[0]), "2.5");
         assert_eq!(s(&c[1].args[0]), "2.5x");
+    }
+
+    #[test]
+    fn set_errors() {
+        let (c, d) = run("set a\nset a b c\nset [get_ports x] 1\nok");
+        assert_eq!(codes(&d), ["SDC0010", "SDC0014", "SDC0005"]);
+        assert_eq!(names(&c), ["ok"]);
     }
 
     #[test]
@@ -1039,10 +1142,13 @@ mod tests {
 
     #[test]
     fn query_options() {
-        let (c, d) = run(
-            "x [get_pins -regexp -nocase -hierarchical -quiet {a/* b}] [get_clocks c]\ny [get_cells -bogus a]\nz [get_nets]\nw [all_registers -clock [get_clocks {c1}] -cells]",
-        );
-        assert_eq!(codes(&d), ["SDC0006", "SDC0001"]);
+        let src = "x [get_pins -regexp -nocase -hierarchical -quiet {a/* b}] [get_clocks c]\ny [get_cells -bogus a]\nz [get_nets]\nw [all_registers -clock [get_clocks {c1}] -cells]\nv [all_inputs a]";
+        let (c, d) = run(src);
+        assert_eq!(codes(&d), ["SDC0003", "SDC0006", "SDC0010", "SDC0014"]);
+        assert_eq!(at(src, &d[0]), "-quiet");
+        assert_eq!(at(src, &d[1]), "-bogus");
+        assert_eq!(at(src, &d[2]), "[get_nets]");
+        assert_eq!(at(src, &d[3]), "a");
         assert_eq!(c.len(), 2);
         let p = q(&c[0].args[0]);
         assert!(p.regexp && p.nocase && p.hierarchical);
@@ -1053,13 +1159,92 @@ mod tests {
     }
 
     #[test]
+    fn pattern_spans_are_exact_in_braces() {
+        let src = "x [get_ports {ab {c d} e}] [get_ports $v]";
+        let (c, d) = run(&format!("set v {{p q}}\n{src}"));
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(
+            q(&c[0].args[0]).patterns,
+            ["ab", "c d", "e"].map(str::to_owned)
+        );
+        // `split_list` gives each element of a braced literal its exact span.
+        let text = "x {ab {c d} e}";
+        let word = Spanned {
+            value: "ab {c d} e".to_owned(),
+            span: Span { start: 2, end: 14 },
+        };
+        let l = split_list(text.as_bytes(), &word, "t").unwrap();
+        let got: Vec<_> = l
+            .value
+            .iter()
+            .map(|v| &text[v.span().start as usize..v.span().end as usize])
+            .collect();
+        assert_eq!(got, ["ab", "c d", "e"]);
+        // Text that is not the braced body keeps the span of the word.
+        let word = Spanned {
+            value: "p q".to_owned(),
+            span: Span { start: 0, end: 2 },
+        };
+        let l = split_list(b"$v", &word, "t").unwrap();
+        assert!(l.value.iter().all(|v| v.span() == word.span));
+    }
+
+    #[test]
+    fn register_result_options_exclude_each_other() {
+        let src = "x [all_registers -cells -data_pins]\ny [all_registers -cells -cells]\nz";
+        let (c, d) = run(src);
+        assert_eq!(codes(&d), ["SDC0011"]);
+        assert!(d[0].message.contains("-cells") && d[0].message.contains("-data_pins"));
+        assert_eq!(at(src, &d[0]), "-data_pins");
+        assert_eq!(names(&c), ["y", "z"]);
+    }
+
+    #[test]
+    fn clock_option_values() {
+        let src = "a [all_registers -clock [get_clocks -regexp c.*]]\nb [all_registers -clock [get_ports p]]\nc [all_registers -clock {}]\nd [all_registers -clock]\ne [all_registers -clock [get_clocks {c1 c2}]]\nf [all_registers -clock [all_inputs]]";
+        let (c, d) = run(src);
+        assert_eq!(
+            codes(&d),
+            ["SDC0005", "SDC0005", "SDC0010", "SDC0010", "SDC0005"]
+        );
+        assert!(d[0].message.contains("-regexp"));
+        assert_eq!(names(&c), ["e"]);
+        assert_eq!(q(&c[0].args[0]).reg_clocks, ["c1", "c2"].map(str::to_owned));
+    }
+
+    #[test]
+    fn query_in_a_larger_word_is_a_wrong_type() {
+        let src = "a x[get_ports p]\nb [get_ports [get_ports p]]\nc ok";
+        let (c, d) = run(src);
+        assert_eq!(codes(&d), ["SDC0005", "SDC0005"]);
+        assert_eq!(at(src, &d[0]), "[get_ports p]");
+        assert_eq!(names(&c), ["c"]);
+    }
+
+    #[test]
     fn expr_arithmetic() {
         let (c, d) = run(
-            "set p 2.5\nx [expr {2 * $p + 1}] [expr {(1 + 2) * -3}] [expr 7 / 2] [expr {-0.0}] [expr {1e3}] [expr {0.1 + 0.2}]",
+            "set p 2.5\nx [expr {2 * $p + 1}] [expr {(1 + 2) * -3}] [expr 7 / 2] [expr {-0.0}] [expr {1e3}] [expr {0.1 + 0.2}] [expr {100}]",
         );
         assert!(d.is_empty(), "{d:?}");
         let v: Vec<_> = c[0].args.iter().map(s).collect();
-        assert_eq!(v, ["6", "-9", "3.5", "0", "1000", "0.30000000000000004"]);
+        assert_eq!(
+            v,
+            ["6", "-9", "3.5", "0", "1e3", "0.30000000000000004", "100"]
+        );
+    }
+
+    #[test]
+    fn expr_text_is_shortest_round_trip() {
+        let (c, d) = run(
+            "x [expr {1e300}] [expr {1e-300}] [expr {1.5e-7}] [expr {123456789}] [expr {0.001}]",
+        );
+        assert!(d.is_empty(), "{d:?}");
+        let v: Vec<_> = c[0].args.iter().map(s).collect();
+        assert_eq!(v, ["1e300", "1e-300", "1.5e-7", "123456789", "1e-3"]);
+        for t in &v {
+            assert!(t.parse::<f64>().is_ok());
+        }
     }
 
     #[test]
@@ -1067,12 +1252,38 @@ mod tests {
         let src = "a [expr {1 / 0}]\nb [expr {1e999}]\nc [expr {-abc}]\nd [expr {1e308 * 10}]\ne [expr {}]\nf [expr {0 / 0}]\ng ok";
         let (c, d) = run(src);
         assert_eq!(codes(&d), ["SDC0008"; 6]);
-        for d in &d {
-            assert_eq!(d.code, SDC0008);
-            assert!(!d.locations.is_empty(), "{d:?}");
+        let want = [
+            "[expr {1 / 0}]",
+            "[expr {1e999}]",
+            "[expr {-abc}]",
+            "[expr {1e308 * 10}]",
+            "[expr {}]",
+            "[expr {0 / 0}]",
+        ];
+        for (d, w) in d.iter().zip(want) {
+            assert_eq!(at(src, d), w);
         }
-        assert_eq!(c.len(), 1);
-        assert_eq!(c[0].name.value, "g");
+        assert_eq!(names(&c), ["g"]);
+    }
+
+    #[test]
+    fn expr_variables_are_checked_and_charged() {
+        let (_, d) = run("set big 1e1\nset bad abc\nx [expr {$bad + 1}]\ny [expr {$big * $big}]");
+        assert_eq!(codes(&d), ["SDC0008"]);
+        // A long numeric string is refused before parsing.
+        let long = "1".repeat(100);
+        let (_, d) = run(&format!("set n {long}\nx [expr {{$n}}]"));
+        assert_eq!(codes(&d), ["SDC0008"]);
+        // A big variable used again and again in a braced expr runs out of budget.
+        let big = "9".repeat(1 << 20);
+        let mut src = format!("set big {big}\n");
+        for _ in 0..80 {
+            src.push_str("x [expr {$big}]\n");
+        }
+        let (c, d) = run(&src);
+        assert!(c.is_empty(), "{c:?}");
+        assert_eq!(d.last().map(|d| d.code.as_str()), Some("SDC0009"));
+        assert!(d.len() < 80, "stopped early");
     }
 
     #[test]
@@ -1080,23 +1291,22 @@ mod tests {
         let src = "set l 1\na [lindex $l 0]\nb \"[foreach x {1 2} {y}]\"\nc [proc x {} {}]\ncreate_clock -period 1 clk\n";
         let (c, d) = run(src);
         assert_eq!(codes(&d), ["SDC0013"; 3]);
-        assert_eq!(d[0].code, SDC0013);
-        match &d[0].locations[..] {
-            [sc_api::diag::Location::Span { start, end, .. }] => {
-                assert_eq!(&src[*start as usize..*end as usize], "[lindex $l 0]");
-            }
-            other => panic!("{other:?}"),
-        }
-        assert_eq!(c.len(), 1);
-        assert_eq!(c[0].name.value, "create_clock");
+        assert_eq!(at(src, &d[0]), "[lindex $l 0]");
+        assert_eq!(at(src, &d[1]), "[foreach x {1 2} {y}]");
+        assert_eq!(at(src, &d[2]), "[proc x {} {}]");
+        assert_eq!(names(&c), ["create_clock"]);
     }
 
     #[test]
     fn undefined_variable() {
-        let (c, d) = run("a $nope\nb ${nope2}\nc ok");
-        assert_eq!(codes(&d), ["SDC0007", "SDC0007"]);
-        assert_eq!(d[0].code, SDC0007);
-        assert_eq!(c.len(), 1);
+        let src = "a $nope\nb ${nope2}\nc ok\nd [expr {$nope3 + 1}]\ne \"x$nope4\"";
+        let (c, d) = run(src);
+        assert_eq!(codes(&d), ["SDC0007"; 4]);
+        assert_eq!(at(src, &d[0]), "$nope");
+        assert_eq!(at(src, &d[1]), "${nope2}");
+        assert_eq!(at(src, &d[2]), "[expr {$nope3 + 1}]");
+        assert_eq!(at(src, &d[3]), "$nope4");
+        assert_eq!(names(&c), ["c"]);
     }
 
     #[test]
@@ -1107,36 +1317,74 @@ mod tests {
         assert_eq!(s(&c[0].args[0]), "1");
         let (c, d) = run(&format!("{}\nok", deep(65)));
         assert_eq!(codes(&d), ["SDC0009"]);
-        assert_eq!(d[0].code, SDC0009);
-        assert!(c.iter().all(|c| c.name.value != "x"));
-        let (_, d) = run(&format!("x {}{}", "{".repeat(65), "}".repeat(65)));
+        assert_eq!(names(&c), ["ok"]);
+        let (c, d) = run(&format!("x {}{}\nok", "{".repeat(65), "}".repeat(65)));
         assert_eq!(codes(&d), ["SDC0009"]);
-        let (_, d) = run(&format!("x [expr {}1{}]", "(".repeat(65), ")".repeat(65)));
+        assert_eq!(names(&c), ["ok"]);
+        let (c, d) = run(&format!(
+            "x [expr {}1{}]\nok",
+            "(".repeat(65),
+            ")".repeat(65)
+        ));
         assert_eq!(codes(&d), ["SDC0009"]);
+        assert_eq!(names(&c), ["ok"]);
     }
 
     #[test]
     fn unclosed_delimiters() {
-        for src in ["x {a", "x \"a", "x [expr 1", "x a\ny {b\nc"] {
-            let (_, d) = run(src);
+        for (src, bad) in [
+            ("x {a\ny 1", "{"),
+            ("x \"a\ny 1", "\""),
+            ("x [expr 1\ny 1", "["),
+            ("x {a}b\ny 1", "{a}b"),
+        ] {
+            let (c, d) = run(src);
             assert_eq!(codes(&d), ["SDC0001"], "{src}");
-            assert_eq!(d[0].code, SDC0001);
+            if bad.len() == 1 {
+                assert_eq!(at(src, &d[0]), bad, "{src}");
+            }
+            assert_eq!(names(&c), ["y"], "{src}");
         }
-        let (_, d) = run("x {a}b");
+        let (_, d) = run("x a\ny {b\nc");
         assert_eq!(codes(&d), ["SDC0001"]);
+        let src = "x \"a ${b\"";
+        let (_, d) = run(src);
+        assert_eq!(codes(&d), ["SDC0001"]);
+        assert_eq!(at(src, &d[0]), "${");
+    }
+
+    #[test]
+    fn continuation_in_a_bracket_starts_a_word() {
+        let (c, d) = run("x [get_ports \\\n{a]}]\ny");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(q(&c[0].args[0]).patterns, vec!["a]".to_owned()]);
+    }
+
+    #[test]
+    fn spans_never_split_a_character() {
+        let src = "x {a}\u{e9}\u{e9}\ny";
+        let (c, d) = run(src);
+        assert_eq!(codes(&d), ["SDC0001"]);
+        assert!(src.is_char_boundary(match &d[0].locations[0] {
+            sc_api::diag::Location::Span { end, .. } => *end as usize,
+            loc @ sc_api::diag::Location::Object { .. } => panic!("{loc:?}"),
+        }));
+        assert_eq!(names(&c), ["y"]);
     }
 
     #[test]
     fn sdc_version() {
-        for v in ["1.1", "1.2", "2.0", "2.1"] {
+        for v in ["1.1", "1.2", "1.9", "2.0", "2.1"] {
             let (c, d) = run(&format!("set sdc_version {v}"));
             assert!(c.is_empty() && d.is_empty(), "{v}: {c:?} {d:?}");
         }
-        for v in ["1.0", "2.2", "3.0", "x"] {
-            let (c, d) = run(&format!("set sdc_version {v}"));
+        for v in [
+            "1.0", "2.2", "3.0", "x", "1.10", "01.1", "1.", "2.1.0", "-1.1", " 1.1",
+        ] {
+            let src = format!("set sdc_version {{{v}}}");
+            let (c, d) = run(&src);
             assert!(c.is_empty(), "{c:?}");
             assert_eq!(codes(&d), ["SDC0012"], "{v}");
-            assert_eq!(d[0].code, SDC0012);
         }
     }
 
@@ -1160,6 +1408,17 @@ mod tests {
         let (c, d) = run(&src);
         assert_eq!(codes(&d), ["SDC0009"]);
         assert!(c.is_empty(), "{c:?}");
+    }
+
+    #[test]
+    fn plain_text_is_not_charged() {
+        // 70 MiB of literal words and no variable: the budget is for variables only.
+        let word = "x".repeat(4096);
+        let line = format!("cmd \"{word}\" {{{word}}}\n");
+        let n = (70 << 20) / (2 * word.len());
+        let (c, d) = run(&line.repeat(n));
+        assert!(d.is_empty(), "{:?}", d.first());
+        assert_eq!(c.len(), n);
     }
 
     #[test]

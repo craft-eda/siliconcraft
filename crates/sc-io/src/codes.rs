@@ -112,6 +112,10 @@ pub const VLG0207: Code = Code::new("VLG0207");
 pub const VLG0208: Code = Code::new("VLG0208");
 /// SDC syntax error: an unclosed brace, quote or bracket.
 pub const SDC0001: Code = Code::new("SDC0001");
+/// An SDC command or option the reader ignores (note, folded per construct).
+pub const SDC0003: Code = Code::new("SDC0003");
+/// An SDC value of the wrong type or range.
+pub const SDC0005: Code = Code::new("SDC0005");
 /// An unknown option of an object query (error).
 pub const SDC0006: Code = Code::new("SDC0006");
 /// A variable that is not defined.
@@ -120,10 +124,16 @@ pub const SDC0007: Code = Code::new("SDC0007");
 pub const SDC0008: Code = Code::new("SDC0008");
 /// SDC nesting, list or expansion limit exceeded.
 pub const SDC0009: Code = Code::new("SDC0009");
+/// A required SDC argument or option is missing.
+pub const SDC0010: Code = Code::new("SDC0010");
+/// Two SDC options that exclude each other.
+pub const SDC0011: Code = Code::new("SDC0011");
 /// An unknown `sdc_version` (warning).
 pub const SDC0012: Code = Code::new("SDC0012");
 /// A bracket command that is not an object query or `expr`.
 pub const SDC0013: Code = Code::new("SDC0013");
+/// An extra or unexpected SDC argument.
+pub const SDC0014: Code = Code::new("SDC0014");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -517,6 +527,22 @@ pub const CODES: &[CodeInfo] = &[
                       byte range of the problem. Severity: error.",
     },
     CodeInfo {
+        code: SDC0003,
+        summary: "SDC command or option ignored",
+        explanation: "The SDC file uses a command or option the reader accepts and skips \
+                      because it cannot change timing results, such as `-quiet` on an object \
+                      query. One note per construct, with a count; the note names the \
+                      tracked issue where there is one. Severity: note.",
+    },
+    CodeInfo {
+        code: SDC0005,
+        summary: "SDC value of the wrong type or range",
+        explanation: "A value is not what the command or option needs: an object query where \
+                      text fits, a query used as a pattern, a query that is not `get_clocks` \
+                      or that carries flags where clock names are needed, or a name that is \
+                      not text. The message names the argument. Severity: error.",
+    },
+    CodeInfo {
         code: SDC0006,
         summary: "unknown option of an object query",
         explanation: "An object query such as `get_ports` or `all_registers` has an option \
@@ -546,6 +572,21 @@ pub const CODES: &[CodeInfo] = &[
                       error.",
     },
     CodeInfo {
+        code: SDC0010,
+        summary: "SDC required argument or option missing",
+        explanation: "A command or option is missing something it requires, such as the \
+                      pattern of `get_ports`, the value of `-clock`, a clock name list that \
+                      is empty, or the value of `set`. The message names it. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: SDC0011,
+        summary: "SDC options exclude each other",
+        explanation: "Two options of one command cannot be used together, such as `-cells` \
+                      and `-data_pins` on `all_registers`. The message names both. Severity: \
+                      error.",
+    },
+    CodeInfo {
         code: SDC0012,
         summary: "unknown SDC version",
         explanation: "`set sdc_version` names a version outside 1.1 to 2.1. The reader goes \
@@ -556,9 +597,16 @@ pub const CODES: &[CodeInfo] = &[
         summary: "bracket command not allowed in SDC",
         explanation: "A bracket holds something other than one object query (`get_ports`, \
                       `get_pins`, `get_cells`, `get_nets`, `get_clocks`, `all_inputs`, \
-                      `all_outputs`, `all_registers`) or `expr`, or an object query is used \
-                      where only text fits, such as inside a larger word. Tcl commands such \
-                      as `foreach`, `lindex` or `proc` are not supported. Severity: error.",
+                      `all_outputs`, `all_registers`) or `expr`. Tcl commands such as `foreach`, \
+                      `lindex` or `proc` are not supported. An empty bracket, or a bracket \
+                      with more than one command, is an error too. Severity: error.",
+    },
+    CodeInfo {
+        code: SDC0014,
+        summary: "SDC unexpected argument",
+        explanation: "A command or option has an argument it does not take, such as a pattern \
+                      for `all_inputs` or a third word for `set`. The message names it. \
+                      Severity: error.",
     },
 ];
 
@@ -583,6 +631,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 59);
+        assert_eq!(CODES.len(), 64);
     }
 }
