@@ -89,50 +89,48 @@ fn parse_line(d: &mut Dump, line: &str) -> Result<()> {
     if line.is_empty() {
         return Ok(());
     }
-    {
-        let f: Vec<&str> = line.split('\t').collect();
-        match f.as_slice() {
-            ["node", name, width, height, kind] => d.nodes.push(DumpNode {
-                name: (*name).to_owned(),
-                size: (num(width, line)?, num(height, line)?),
-                kind: (*kind).to_owned(),
-            }),
-            ["pl", name, px, py, orient, fixed] => d.places.push(DumpPl {
-                name: (*name).to_owned(),
-                at: (num(px, line)?, num(py, line)?),
-                orient: (*orient).to_owned(),
-                fixed: (*fixed).to_owned(),
-            }),
-            ["net", name, degree] => d.nets.push(DumpNet {
-                name: (*name).to_owned(),
-                degree: degree
-                    .parse()
-                    .with_context(|| format!("bad degree in dump line `{line}`"))?,
-            }),
-            ["pin", net, node, dir, ox, oy] => d.pins.push(DumpPin {
-                net: (*net).to_owned(),
-                node: (*node).to_owned(),
-                dir: {
-                    let mut chars = dir.chars();
-                    match (chars.next(), chars.next()) {
-                        (Some(c), None) => c,
-                        _ => bail!("bad direction in dump line `{line}`"),
-                    }
-                },
-                offset: (num(ox, line)?, num(oy, line)?),
-            }),
-            ["row", row_y, height, width_of_site, pitch, row_x, sites] => d.rows.push(DumpRow {
-                values: [
-                    num(row_y, line)?,
-                    num(height, line)?,
-                    num(width_of_site, line)?,
-                    num(pitch, line)?,
-                    num(row_x, line)?,
-                    num(sites, line)?,
-                ],
-            }),
-            _ => bail!("unknown dump line `{line}`"),
-        }
+    let f: Vec<&str> = line.split('\t').collect();
+    match f.as_slice() {
+        ["node", name, width, height, kind] => d.nodes.push(DumpNode {
+            name: (*name).to_owned(),
+            size: (num(width, line)?, num(height, line)?),
+            kind: (*kind).to_owned(),
+        }),
+        ["pl", name, px, py, orient, fixed] => d.places.push(DumpPl {
+            name: (*name).to_owned(),
+            at: (num(px, line)?, num(py, line)?),
+            orient: (*orient).to_owned(),
+            fixed: (*fixed).to_owned(),
+        }),
+        ["net", name, degree] => d.nets.push(DumpNet {
+            name: (*name).to_owned(),
+            degree: degree
+                .parse()
+                .with_context(|| format!("bad degree in dump line `{line}`"))?,
+        }),
+        ["pin", net, node, dir, ox, oy] => d.pins.push(DumpPin {
+            net: (*net).to_owned(),
+            node: (*node).to_owned(),
+            dir: {
+                let mut chars = dir.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(c), None) => c,
+                    _ => bail!("bad direction in dump line `{line}`"),
+                }
+            },
+            offset: (num(ox, line)?, num(oy, line)?),
+        }),
+        ["row", row_y, height, width_of_site, pitch, row_x, sites] => d.rows.push(DumpRow {
+            values: [
+                num(row_y, line)?,
+                num(height, line)?,
+                num(width_of_site, line)?,
+                num(pitch, line)?,
+                num(row_x, line)?,
+                num(sites, line)?,
+            ],
+        }),
+        _ => bail!("unknown dump line `{line}`"),
     }
     Ok(())
 }
@@ -328,8 +326,9 @@ fn run_dumper(dumper: &str, aux: &str) -> Result<Dump> {
     let mut d = Dump::default();
     let mut parsed = Ok(());
     for line in std::io::BufReader::new(stdout).lines() {
-        let line = line.context("cannot read the dumper output")?;
-        parsed = parse_line(&mut d, &line);
+        parsed = line
+            .context("cannot read the dumper output")
+            .and_then(|l| parse_line(&mut d, &l));
         if parsed.is_err() {
             break;
         }
@@ -434,7 +433,11 @@ row\t459\t12\t1\t1\t459\t10692\n";
         ours.places[1].at = (5.0, 8.0);
         let diffs = compare(&ours, &theirs);
         assert_eq!(diffs.len(), 1);
-        assert!(diffs[0].starts_with("pl #1 p:"), "{diffs:?}");
+        assert_eq!(
+            diffs[0],
+            "pl #1 p: ours DumpPl { name: \"p\", at: (5.0, 8.0), orient: \"E\", fixed: \"FIXED_NI\" }, \
+             limbo DumpPl { name: \"p\", at: (5.0, 7.5), orient: \"E\", fixed: \"FIXED_NI\" }"
+        );
         let mut ours = theirs.clone();
         ours.pins.pop();
         assert_eq!(
