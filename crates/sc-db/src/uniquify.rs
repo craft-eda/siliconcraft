@@ -149,13 +149,14 @@ impl State {
         Ok(())
     }
 
-    /// The smallest `<name>_<k>`, `k >= 1`, that no live module uses.
+    /// The smallest `<name>_<k>`, `k >= 1`, that no live module and no library cell uses.
     fn fresh_name(&mut self, base: &str) -> String {
         let k = self.next_k.entry(base.to_owned()).or_insert(1);
         let name = loop {
             let n = format!("{base}_{k}");
             *k += 1;
-            if !self.names.contains(&n) {
+            let cell = self.d0.libs.as_ref().is_some_and(|l| l.cell(&n).is_some());
+            if !cell && !self.names.contains(&n) {
                 break n;
             }
         };
@@ -489,6 +490,31 @@ mod tests {
         let d = db.snapshot().design;
         assert_eq!(master_of(&d, "top", "s1"), "sub_2");
         assert!(live_modules(&d).contains(&"sub_1".to_owned()));
+    }
+
+    #[test]
+    fn uniquify_skips_library_cell_names() {
+        let mut db = Db::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = crate::libset::testlib::write_lib(
+            tmp.path(),
+            "g.sclib",
+            &crate::libset::testlib::tiny("g", &["foo_1"], &[]),
+        );
+        let mut t = db.begin();
+        t.set_libs(crate::libset::LibSet::load("tt", &[path]).unwrap())
+            .unwrap();
+        let foo = t.add_module("foo");
+        let top = t.add_module("top");
+        t.add_inst("a", top, M(foo)).unwrap();
+        t.add_inst("b", top, M(foo)).unwrap();
+        t.set_top(Some(top)).unwrap();
+        assert_eq!(uniquify(&mut t).unwrap(), 1);
+        let _ = t.commit("u");
+        let d = db.snapshot().design;
+        assert_eq!(master_of(&d, "top", "a"), "foo");
+        assert_eq!(master_of(&d, "top", "b"), "foo_2");
+        assert!(!live_modules(&d).contains(&"foo_1".to_owned()));
     }
 
     #[test]
