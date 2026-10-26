@@ -14,6 +14,9 @@
 //! }
 //! ```
 //!
+//! A library module is written `library "cell" {` and its outputs have a result and no
+//! operand: `%2 = output "Y" : i8`.
+//!
 //! The printer lists live modules in ID order, live ops in ID order, numbers values `%k`
 //! densely per module in print order, and numbers the regions that live ops use `#k` densely
 //! in region ID order. The parser takes any `%[A-Za-z0-9_.]+` and `#[0-9]+` names and

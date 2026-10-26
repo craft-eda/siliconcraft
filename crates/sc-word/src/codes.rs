@@ -45,6 +45,9 @@ pub const WRD0115: Code = Code::new("WRD0115");
 pub const WRD0116: Code = Code::new("WRD0116");
 /// A string reference is out of range.
 pub const WRD0117: Code = Code::new("WRD0117");
+/// A library module holds an op other than its ports, or a port form is used in the wrong
+/// kind of module.
+pub const WRD0118: Code = Code::new("WRD0118");
 /// A syntax error in the text form.
 pub const WRD0201: Code = Code::new("WRD0201");
 /// A name in the text form is not defined.
@@ -177,8 +180,9 @@ pub const CODES: &[CodeInfo] = &[
         code: WRD0116,
         summary: "op has the wrong number of results",
         explanation: "An op other than an instance has a number of results that its kind does \
-                      not make: none for `word.output`, one for every other kind. The message \
-                      names the op and the counts. Severity: error.",
+                      not make: none for `word.output` (one in a library module), one for \
+                      every other kind. The message names the op and the counts. Severity: \
+                      error.",
     },
     CodeInfo {
         code: WRD0117,
@@ -186,6 +190,15 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The name of a module or of a port is the ID of a string that is not in \
                       the string table. The message names the object and the ID. Severity: \
                       error.",
+    },
+    CodeInfo {
+        code: WRD0118,
+        summary: "library module holds more than ports",
+        explanation: "A library module stands for a cell of a library and has ports and no \
+                      body. It holds an op other than `word.input` and a `word.output` that \
+                      has no driver, or a module that is not a library module holds such a \
+                      driverless output. The message names the module and the op. Build the \
+                      body in an ordinary module. Severity: error.",
     },
     CodeInfo {
         code: WRD0201,
@@ -256,6 +269,6 @@ mod tests {
                 c.code.as_str()
             );
         }
-        assert_eq!(seen.len(), 27);
+        assert_eq!(seen.len(), 28);
     }
 }

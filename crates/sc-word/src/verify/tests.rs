@@ -674,6 +674,113 @@ fn inst_summary_is_per_port() {
     );
 }
 
+/// A library module `icg` (inputs `CLK`, `GATE`, output `GCLK`) and a parent that
+/// instantiates it. Returns the instance, its result and the enable it is fed.
+fn library_parent(ir: &mut WordIr) -> (OpId, ValueId, ValueId) {
+    let c = ir.add_library_module("icg").unwrap();
+    input(ir, c, "CLK", 1);
+    input(ir, c, "GATE", 1);
+    ir.add_op(
+        c,
+        OpSpec::LibraryOutput {
+            name: "GCLK",
+            width: 1,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(ir, m, "clk", 1);
+    let en = input(ir, m, "en", 1);
+    let i = ir
+        .add_op(
+            m,
+            OpSpec::Inst {
+                callee: c,
+                name: "g",
+                args: &[clk, en],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    (i, val(ir, i), en)
+}
+
+#[test]
+fn library_instance_verifies() {
+    let mut ir = WordIr::new();
+    let (i, g, _) = library_parent(&mut ir);
+    let m = ir.op_module(i);
+    output(&mut ir, m, "gclk", g);
+    ok(&ir);
+}
+
+#[test]
+fn library_module_body_is_wrd0118() {
+    let mut ir = WordIr::new();
+    let (_, _, _) = library_parent(&mut ir);
+    let cell = ir.modules()[0];
+    // Flip an ordinary module into a library module: its body is now an error.
+    let m = ir.add_module("body").unwrap();
+    let a = input(&mut ir, m, "a", 4);
+    let n = nary(&mut ir, m, OpKind::Not, &[a]);
+    ir.modules_library.set(m.raw(), true);
+    let r = run(&ir, &table(0));
+    expect(&r, "WRD0118", n, "library module body");
+    assert_eq!(count(&r, "WRD0118"), 1, "{:?}", r.diags);
+    assert!(ir.is_library(cell));
+}
+
+#[test]
+fn library_output_shape_is_checked() {
+    // A library output that has a driver, or an ordinary output that has none, is an
+    // operand count error.
+    let mut ir = WordIr::new();
+    let (i, g, _) = library_parent(&mut ir);
+    let m = ir.op_module(i);
+    let out = output(&mut ir, m, "gclk", g);
+    ir.ops_args.set(out.raw(), [0, 0]);
+    bad(&ir, "WRD0102", out, "word.output takes exactly 1 operands");
+}
+
+#[test]
+fn library_instance_in_loop_is_wrd0104() {
+    // The paths through a library cell are not known, so every input reaches every output.
+    let mut ir = WordIr::new();
+    let (i, g, _) = library_parent(&mut ir);
+    let m = ir.op_module(i);
+    let n = nary(&mut ir, m, OpKind::Not, &[g]);
+    ir.set_arg(i, 1, val(&ir, n)).unwrap();
+    bad(
+        &ir,
+        "WRD0104",
+        i,
+        &format!("combinational cycle in top: {i}, {n}"),
+    );
+    // A register on the way cuts the loop.
+    let mut ir = WordIr::new();
+    let (i, g, _) = library_parent(&mut ir);
+    let m = ir.op_module(i);
+    let clk = ValueId::new(ir.op_results(ir.ops_of(m)[0]).start);
+    let r = ir
+        .add_op(
+            m,
+            OpSpec::Reg {
+                clk,
+                d: g,
+                en: None,
+                reset: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    ir.set_arg(i, 1, val(&ir, r)).unwrap();
+    ok(&ir);
+}
+
 fn tagged(ir: &mut WordIr, m: WModuleId, r: u32) -> OpId {
     ir.add_op(
         m,

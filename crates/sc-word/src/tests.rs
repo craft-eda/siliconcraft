@@ -604,7 +604,10 @@ fn replace_uses_map_rejects_chain() {
             None,
         )
         .unwrap();
-    assert_eq!(code(ir.replace_uses_map(&BTreeMap::from([(k, b)]))), "WRD0109");
+    assert_eq!(
+        code(ir.replace_uses_map(&BTreeMap::from([(k, b)]))),
+        "WRD0109"
+    );
     assert_eq!(ir.op_args(reg)[3], k);
 }
 
@@ -836,7 +839,254 @@ fn sample() -> WordIr {
         None,
     )
     .unwrap();
+    // A library module and an instance of it.
+    let cell = icg(&mut ir);
+    ir.add_op(
+        top,
+        OpSpec::Inst {
+            callee: cell,
+            name: "g0",
+            args: &[clk, en],
+        },
+        None,
+        None,
+    )
+    .unwrap();
     ir
+}
+
+/// A library module `icg` with the inputs `CLK` and `GATE` and the output `GCLK`.
+fn icg(ir: &mut WordIr) -> WModuleId {
+    let c = ir.add_library_module("icg").unwrap();
+    input(ir, c, "CLK", 1);
+    input(ir, c, "GATE", 1);
+    ir.add_op(
+        c,
+        OpSpec::LibraryOutput {
+            name: "GCLK",
+            width: 1,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    c
+}
+
+#[test]
+fn library_module_holds_only_ports() {
+    let mut ir = WordIr::new();
+    let c = icg(&mut ir);
+    assert!(ir.is_library(c));
+    assert_eq!(ir.module_name(c), "icg");
+    let top = ir.add_module("top").unwrap();
+    assert!(!ir.is_library(top));
+    // The output of a library port has a width and no driver.
+    let out = ir.ops_of(c)[2];
+    assert_eq!(ir.op_kind(out), OpKind::Output);
+    assert_eq!(ir.op_args(out), []);
+    assert_eq!(ir.op_results(out).len(), 1);
+    assert_eq!(ir.value_width(val(&ir, out)), 1);
+    // Any other op of a library module is `WRD0118`, and so is a library output elsewhere.
+    let a = input(&mut ir, c, "extra", 4);
+    assert_eq!(ir.op_count(), 4);
+    let e = nary(&mut ir, c, OpKind::Not, &[a]).unwrap_err();
+    assert_eq!(e.code.as_str(), "WRD0118");
+    assert!(e.message.contains("icg"), "{}", e.message);
+    let b = bits(1, 1);
+    assert_eq!(code(ir.add_op(c, OpSpec::Const(&b), None, None)), "WRD0118");
+    assert_eq!(
+        code(ir.add_op(
+            c,
+            OpSpec::Output {
+                name: "y",
+                value: a
+            },
+            None,
+            None
+        )),
+        "WRD0118"
+    );
+    let e = ir
+        .add_op(
+            top,
+            OpSpec::LibraryOutput {
+                name: "y",
+                width: 1,
+            },
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(e.code.as_str(), "WRD0118");
+    assert!(e.message.contains("top"), "{}", e.message);
+    // A failing call changes nothing.
+    assert_eq!(ir.op_count(), 4);
+    // The width of a library output is checked like any width.
+    assert_eq!(
+        code(ir.add_op(
+            c,
+            OpSpec::LibraryOutput {
+                name: "z",
+                width: 0
+            },
+            None,
+            None
+        )),
+        "WRD0101"
+    );
+}
+
+#[test]
+fn library_module_can_be_instantiated() {
+    let mut ir = WordIr::new();
+    let cell = icg(&mut ir);
+    let top = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, top, "clk", 1);
+    let en = input(&mut ir, top, "en", 1);
+    let wide = input(&mut ir, top, "wide", 2);
+    assert_eq!(
+        code(ir.add_op(
+            top,
+            OpSpec::Inst {
+                callee: cell,
+                name: "g",
+                args: &[clk]
+            },
+            None,
+            None
+        )),
+        "WRD0106"
+    );
+    assert_eq!(
+        code(ir.add_op(
+            top,
+            OpSpec::Inst {
+                callee: cell,
+                name: "g",
+                args: &[clk, wide]
+            },
+            None,
+            None
+        )),
+        "WRD0106"
+    );
+    let g = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: cell,
+                name: "g",
+                args: &[clk, en],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    // One result, as wide as the library output.
+    assert_eq!(ir.op_results(g).len(), 1);
+    assert_eq!(ir.value_width(val(&ir, g)), 1);
+    // Unlike a module that has a body, a library module with an input of another width
+    // gives that width.
+    let mut ir2 = WordIr::new();
+    let c2 = ir2.add_library_module("wide_cell").unwrap();
+    input(&mut ir2, c2, "A", 3);
+    ir2.add_op(
+        c2,
+        OpSpec::LibraryOutput {
+            name: "Y",
+            width: 5,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let t2 = ir2.add_module("top").unwrap();
+    let a = input(&mut ir2, t2, "a", 3);
+    let g2 = ir2
+        .add_op(
+            t2,
+            OpSpec::Inst {
+                callee: c2,
+                name: "g",
+                args: &[a],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(ir2.value_width(val(&ir2, g2)), 5);
+}
+
+#[test]
+fn library_flag_is_content() {
+    let mut a = WordIr::new();
+    a.add_library_module("m").unwrap();
+    let mut b = WordIr::new();
+    b.add_module("m").unwrap();
+    assert!(!a.content_eq(&b));
+    assert!(a.content_eq(&a.clone()));
+}
+
+#[test]
+fn library_module_survives_checkpoint() {
+    let ir = sample();
+    let db = db_with(vec![Arc::new(ir.clone())], 2);
+    let dir = tempfile::tempdir().unwrap();
+    let w = write_db(&db, &dir.path().join("a"));
+    let (loaded, _) = read_owned(&w.file, &registry()).unwrap();
+    let snap = loaded.snapshot();
+    let got = snap.design.ext::<WordIr>(&WORD).unwrap();
+    assert!(got.content_eq(&ir));
+    let lib: Vec<_> = got
+        .modules()
+        .into_iter()
+        .filter(|m| got.is_library(*m))
+        .collect();
+    assert_eq!(lib.len(), 1);
+    assert_eq!(got.module_name(lib[0]), "icg");
+}
+
+type LibEdit = fn(&mut WordIr, u32, u32);
+
+#[test]
+fn word_load_rejects_bad_library_shapes() {
+    // An output of a library module has no operand and one result; an output elsewhere has
+    // one operand and no result.
+    let mut base = WordIr::new();
+    let c = icg(&mut base);
+    let out = base.ops_of(c)[2].raw();
+    let top = base.add_module("top").unwrap();
+    let a = input(&mut base, top, "a", 1);
+    base.add_op(
+        top,
+        OpSpec::Output {
+            name: "y",
+            value: a,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let y = base.op_count() - 1;
+    let cases: [(LibEdit, &str); 3] = [
+        (|ir, out, _| ir.ops_args.set(out, [0, 1]), "word.ops.args"),
+        (
+            |ir, out, _| ir.ops_results.set(out, [2, 0]),
+            "word.ops.results",
+        ),
+        (|ir, _, y| ir.ops_args.set(y, [0, 0]), "word.ops.args"),
+    ];
+    for (edit, section) in cases {
+        let mut ir = base.clone();
+        edit(&mut ir, out, y);
+        let db = db_with(vec![Arc::new(ir)], 1);
+        let dir = tempfile::tempdir().unwrap();
+        let w = write_db(&db, &dir.path().join("a"));
+        let d = Diagnostic::from(read_owned(&w.file, &registry()).unwrap_err());
+        assert_eq!(d.code.as_str(), "DB0106", "{section}");
+        assert!(d.message.contains(section), "{section}: {}", d.message);
+    }
 }
 
 fn registry() -> SectionRegistry {
@@ -884,7 +1134,7 @@ fn word_checkpoint_round_trip() {
         got.const_bits(OpId::new(9)),
         Bits::from_words(70, &[0xdead_beef, 7, 0x3f]).unwrap()
     );
-    assert_eq!(got.modules().len(), 2);
+    assert_eq!(got.modules().len(), 3);
     assert_eq!(
         got.op_span(OpId::new(11)).map(|s| (s.file, s.start)),
         Some(("top.v", 0))
@@ -1186,7 +1436,7 @@ fn word_sections_match_def() {
     }
     assert_eq!(WORD.name, "word");
     assert_eq!(WORD_GOLDEN.name, "word.golden");
-    assert_eq!(WORD.sections.len(), 17);
+    assert_eq!(WORD.sections.len(), 18);
     for s in WORD_GOLDEN.sections {
         assert!(s.name.starts_with("word.golden."), "{}", s.name);
     }

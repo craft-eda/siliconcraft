@@ -101,7 +101,10 @@ impl Printer<'_> {
             OpKind::Output => {
                 out.push(' ');
                 quote(string(ir, attr[0]), out);
-                let _ = write!(out, " {}", self.arg(&args, 0));
+                // An output of a library module has no driver.
+                if !args.is_empty() {
+                    let _ = write!(out, " {}", self.arg(&args, 0));
+                }
             }
             OpKind::Const => {
                 let _ = write!(out, " {}", hex(ir.const_bits(op).words()));
@@ -225,7 +228,11 @@ pub fn print(ir: &WordIr, design: &Design) -> String {
                 n += 1;
             }
         }
-        out.push_str("module ");
+        out.push_str(if ir.is_library(m) {
+            "library "
+        } else {
+            "module "
+        });
         quote(ir.module_name(m), &mut out);
         out.push_str(" {\n");
         for op in &by_module[m.index()] {

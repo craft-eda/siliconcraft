@@ -35,6 +35,11 @@ macro_rules! sections {
                 doc: "Per module: 1 when live, 0 when dead.",
             },
             SectionDoc {
+                name: concat!($p, ".modules.library"),
+                kind: ElemKind::U8,
+                doc: "Per module: 1 for a library module (ports only), 0 otherwise.",
+            },
+            SectionDoc {
                 name: concat!($p, ".modules.name"),
                 kind: ElemKind::U32,
                 doc: "Per module: the StrId of its name.",
@@ -128,20 +133,21 @@ pub static WORD_GOLDEN: ExtensionDef = ExtensionDef {
 const ARGS_VALUE: usize = 0;
 const CONSTS_WORDS: usize = 1;
 const MODULES_ALIVE: usize = 2;
-const MODULES_NAME: usize = 3;
-const OPS_ALIVE: usize = 4;
-const OPS_ARGS: usize = 5;
-const OPS_ATTR: usize = 6;
-const OPS_DP_REGION: usize = 7;
-const OPS_KIND: usize = 8;
-const OPS_MODULE: usize = 9;
-const OPS_RESULTS: usize = 10;
-const OPS_SPAN: usize = 11;
-const OPS_SPAN_FILE: usize = 12;
-const STRINGS_BYTES: usize = 13;
-const STRINGS_OFFSETS: usize = 14;
-const VALUES_OP: usize = 15;
-const VALUES_WIDTH: usize = 16;
+const MODULES_LIBRARY: usize = 3;
+const MODULES_NAME: usize = 4;
+const OPS_ALIVE: usize = 5;
+const OPS_ARGS: usize = 6;
+const OPS_ATTR: usize = 7;
+const OPS_DP_REGION: usize = 8;
+const OPS_KIND: usize = 9;
+const OPS_MODULE: usize = 10;
+const OPS_RESULTS: usize = 11;
+const OPS_SPAN: usize = 12;
+const OPS_SPAN_FILE: usize = 13;
+const STRINGS_BYTES: usize = 14;
+const STRINGS_OFFSETS: usize = 15;
+const VALUES_OP: usize = 16;
+const VALUES_WIDTH: usize = 17;
 
 fn load_working(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     load(r, &WORD, Role::Working)
@@ -170,6 +176,7 @@ fn load(
     let args_value = r.column(n(ARGS_VALUE), Some::<u32>)?;
     let consts_words = r.column(n(CONSTS_WORDS), Some::<u32>)?;
     let modules_alive = r.column(n(MODULES_ALIVE), flag)?;
+    let modules_library = r.column(n(MODULES_LIBRARY), flag)?;
     let modules_name = r.column(n(MODULES_NAME), Some::<u32>)?;
     let ops_alive = r.column(n(OPS_ALIVE), flag)?;
     let ops_args = r.column(n(OPS_ARGS), Some::<[u32; 2]>)?;
@@ -186,6 +193,7 @@ fn load(
 
     let n_mod = r.same_len(&[
         (n(MODULES_ALIVE), modules_alive.len()),
+        (n(MODULES_LIBRARY), modules_library.len()),
         (n(MODULES_NAME), modules_name.len()),
     ])?;
     let n_ops = r.same_len(&[
@@ -245,7 +253,11 @@ fn load(
         let kind = *ops_kind.get(i);
         let [_, n_results] = *ops_results.get(i);
         let [_, n_args] = *ops_args.get(i);
+        // An output has a driver and no result, except in a library module, where it has a
+        // result (its width) and no driver.
+        let library = *modules_library.get(*ops_module.get(i));
         let want_results = match kind {
+            OpKind::Output if library => Some(1),
             OpKind::Output => Some(0),
             OpKind::Inst => None,
             _ => Some(1),
@@ -253,8 +265,11 @@ fn load(
         if want_results.is_some_and(|w| w != n_results) {
             return Err(r.malformed(n(OPS_RESULTS), "an op has the wrong number of results"));
         }
-        if kind == OpKind::Output && n_args != 1 {
-            return Err(r.malformed(n(OPS_ARGS), "an output does not have one operand"));
+        if kind == OpKind::Output && n_args != u32::from(!library) {
+            return Err(r.malformed(
+                n(OPS_ARGS),
+                "an output does not have the operands of its module kind",
+            ));
         }
         match kind {
             OpKind::Input | OpKind::Output if a0 >= n_str => {
@@ -310,6 +325,7 @@ fn load(
         args_value,
         consts_words,
         modules_alive,
+        modules_library,
         modules_name,
         ops_alive,
         ops_args,
@@ -347,6 +363,12 @@ impl Extension for WordIr {
             RawSection::mapped(n(MODULES_ALIVE), ElemKind::U8, &self.modules_alive, |b| {
                 u8::from(*b)
             }),
+            RawSection::mapped(
+                n(MODULES_LIBRARY),
+                ElemKind::U8,
+                &self.modules_library,
+                |b| u8::from(*b),
+            ),
             RawSection::pod(n(MODULES_NAME), ElemKind::U32, &self.modules_name),
             RawSection::mapped(n(OPS_ALIVE), ElemKind::U8, &self.ops_alive, |b| {
                 u8::from(*b)

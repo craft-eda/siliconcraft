@@ -12,7 +12,7 @@ use sc_db::tables::DpRegionTable;
 
 use crate::codes::{
     WRD0101, WRD0102, WRD0103, WRD0105, WRD0106, WRD0107, WRD0108, WRD0109, WRD0112, WRD0113,
-    WRD0116, WRD0117,
+    WRD0116, WRD0117, WRD0118,
 };
 use crate::ids::{MAX_WIDTH, OpId, StrId};
 use crate::ir::{Role, WordIr, check_reg_flags};
@@ -138,6 +138,11 @@ impl<'a> Ctx<'a> {
         m < self.mods && *self.ir.modules_alive.get(m)
     }
 
+    /// Whether `m` is a library module.
+    pub(crate) fn is_library(&self, m: u32) -> bool {
+        m < self.mods && *self.ir.modules_library.get(m)
+    }
+
     /// The name of a module, or `None` when `m` or its name is out of range.
     fn valid_module_name(&self, m: u32) -> Option<&'a str> {
         if m >= self.mods {
@@ -244,6 +249,7 @@ pub fn verify(ir: &WordIr, dp_regions: &DpRegionTable, opts: &VerifyOptions<'_>)
         }
     }
     check_ports(&ctx, &mut sink);
+    check_library(&ctx, &mut sink);
     check_regions(&ctx, dp_regions, &mut sink);
     cycle::check(&ctx, &mut sink);
     let assumed = onehot::check(&ctx, opts, &mut sink);
@@ -448,6 +454,30 @@ fn check_ports(ctx: &Ctx<'_>, sink: &mut Sink) {
     }
 }
 
+/// A library module holds ports only.
+fn check_library(ctx: &Ctx<'_>, sink: &mut Sink) {
+    for m in 0..ctx.mods {
+        if !ctx.is_library(m) {
+            continue;
+        }
+        for &o in &ctx.ops_by_module[m as usize] {
+            let kind = *ctx.ir.ops_kind.get(o);
+            if !matches!(kind, OpKind::Input | OpKind::Output) {
+                ctx.fault(
+                    sink,
+                    o,
+                    WRD0118,
+                    format!(
+                        "library module body: {} in the library module {}",
+                        kind.name(),
+                        ctx.module_name(m)
+                    ),
+                );
+            }
+        }
+    }
+}
+
 /// Region tags: in range on every row, live (for a working value) and in one module on live
 /// rows.
 fn check_regions(ctx: &Ctx<'_>, table: &DpRegionTable, sink: &mut Sink) {
@@ -561,7 +591,9 @@ fn check_op(ctx: &Ctx<'_>, sink: &mut Sink, o: u32) {
         sink.push(Obj::Op, o, ctx.about_op(d, o));
         flags_ok = false;
     }
+    let library = ctx.is_library(module);
     let count_rule = match kind {
+        OpKind::Output if library => Some((0, 0)),
         OpKind::Reg if flags_ok => {
             let n = 2 + (attr[0] & 1) as usize + 2 * ((attr[0] >> 1) & 1) as usize;
             Some((n, n))
@@ -608,6 +640,7 @@ fn check_op(ctx: &Ctx<'_>, sink: &mut Sink, o: u32) {
     let [_, declared] = *ir.ops_results.get(o);
     let result_count = declared as usize;
     let want_results = match kind {
+        OpKind::Output if library => Some(1),
         OpKind::Output => Some(0),
         OpKind::Inst => None,
         _ => Some(1),
@@ -946,7 +979,14 @@ fn check_inst(ctx: &Ctx<'_>, sink: &mut Sink, o: u32, args: &[u32], widths: &[Op
         return;
     }
     for (j, (r, out)) in ctx.results_of(o).zip(outputs).enumerate() {
-        let Some(src) = ctx.args_of(*out).and_then(|a| a.first().copied()) else {
+        // The width of an output: its driver, or its own result in a library module.
+        let src = if ctx.is_library(callee) {
+            let r = ctx.results_of(*out);
+            (!r.is_empty()).then_some(r.start)
+        } else {
+            ctx.args_of(*out).and_then(|a| a.first().copied())
+        };
+        let Some(src) = src else {
             continue;
         };
         if src < ctx.values {

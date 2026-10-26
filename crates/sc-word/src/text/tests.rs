@@ -133,7 +133,21 @@ module "wide" {
 
 const EMPTY: &str = "sc.word 1\nmodule \"empty\" {\n}\n";
 
-const EXAMPLES: &[&str] = &[BASIC, OPS, INSTS, FORWARD, WIDE, EMPTY];
+const LIBRARY: &str = r#"sc.word 1
+library "icg" {
+  %0 = input "CLK" : i1
+  %1 = input "GATE" : i1
+  %2 = output "GCLK" : i1
+}
+module "top" {
+  %0 = input "clk" : i1
+  %1 = input "en" : i1
+  %2 = inst "icg" "g0" (%0, %1) : i1
+  output "gclk" %2
+}
+"#;
+
+const EXAMPLES: &[&str] = &[BASIC, OPS, INSTS, FORWARD, WIDE, EMPTY, LIBRARY];
 
 fn read(text: &str) -> Result<(WordIr, Db), Vec<Diagnostic>> {
     let mut db = Db::new();
@@ -345,6 +359,50 @@ fn empty_module_round_trips() {
     let (ir, _) = read(EMPTY).unwrap();
     assert_eq!(ir.modules().len(), 1);
     assert_eq!(round(EMPTY), EMPTY);
+}
+
+#[test]
+fn library_module_round_trips() {
+    let (ir, _) = read(LIBRARY).unwrap();
+    let libs: Vec<bool> = ir.modules().iter().map(|m| ir.is_library(*m)).collect();
+    assert_eq!(libs, [true, false]);
+    assert_eq!(round(LIBRARY), LIBRARY);
+    // The library module comes after its instance in the text: names resolve in two passes.
+    let (ir, _) = read(
+        "sc.word 1\nmodule \"top\" {\n  %0 = input \"a\" : i1\n  %1 = inst \"c\" \"u\" (%0) : i2\n  output \"y\" %1\n}\nlibrary \"c\" {\n  %0 = input \"A\" : i1\n  %1 = output \"Y\" : i2\n}\n",
+    )
+    .unwrap();
+    assert!(ir.is_library(ir.modules()[1]));
+}
+
+#[test]
+fn library_module_errors_have_spans() {
+    let lib = |body: &str| format!("sc.word 1\nlibrary \"c\" {{\n{body}}}\n");
+    // A library output has no operand.
+    check(
+        &lib("  %0 = input \"A\" : i1\n  %1 = output \"Y\" %0 : i1\n"),
+        "WRD0201",
+        "%0",
+        "expected `:`",
+    );
+    // A library output has a result and a type.
+    check(
+        &lib("  output \"Y\"\n"),
+        "WRD0201",
+        "output \"Y\"",
+        "this op makes 1 result",
+    );
+    // An ordinary output keeps its operand.
+    check(
+        "sc.word 1\nmodule \"m\" {\n  %0 = output \"Y\" : i1\n}\n",
+        "WRD0201",
+        ":",
+        "expected a value such as `%0`",
+    );
+    // A body op is a verifier error: `WRD0118`.
+    let d = fails(&lib("  %0 = const 0x1 : i1\n"));
+    assert_eq!(d[0].code.as_str(), "WRD0118", "{d:?}");
+    assert!(d[0].message.contains("library module"), "{}", d[0].message);
 }
 
 fn module(body: &str) -> String {

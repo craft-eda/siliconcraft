@@ -47,7 +47,15 @@ pub(super) fn check(ctx: &Ctx<'_>, sink: &mut Sink) {
             sink.push(Obj::Op, ops[0], d);
         }
         if is_callee[m as usize] {
-            summaries[m as usize] = Some(graph.summary(ctx, m));
+            summaries[m as usize] = Some(if ctx.is_library(m) {
+                // The paths through a cell of a library are not known: assume that every
+                // input reaches every output.
+                let all: Vec<u32> =
+                    (0..u32::try_from(ctx.outputs[m as usize].len()).unwrap_or(u32::MAX)).collect();
+                vec![all; ctx.inputs[m as usize].len()]
+            } else {
+                graph.summary(ctx, m)
+            });
         }
     }
 }

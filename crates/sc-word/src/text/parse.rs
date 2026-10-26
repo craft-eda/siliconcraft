@@ -55,6 +55,7 @@ struct Line<'a> {
 }
 
 struct ModuleAst<'a> {
+    library: bool,
     name: String,
     name_span: Span,
     lines: Vec<Line<'a>>,
@@ -231,16 +232,17 @@ impl<'a> P<'a> {
                     span: k.span,
                     name,
                 });
-            } else if self.is_ident("module") {
+            } else if self.is_ident("module") || self.is_ident("library") {
+                let library = self.is_ident("library");
                 self.pos += 1;
-                ast.modules.push(self.module()?);
+                ast.modules.push(self.module(library)?);
             } else {
-                return fail(t.span, "expected `dp_region` or `module`");
+                return fail(t.span, "expected `dp_region`, `module` or `library`");
             }
         }
     }
 
-    fn module(&mut self) -> R<ModuleAst<'a>> {
+    fn module(&mut self, library: bool) -> R<ModuleAst<'a>> {
         let (name, name_span) = self.string("the module name")?;
         self.expect(&Tok::LBrace, "`{`")?;
         self.end_of_line()?;
@@ -253,18 +255,19 @@ impl<'a> P<'a> {
                     self.pos += 1;
                     self.end_of_line()?;
                     return Ok(ModuleAst {
+                        library,
                         name,
                         name_span,
                         lines,
                     });
                 }
                 Tok::Eof => return fail(t.span, "the module is not closed by `}`"),
-                _ => lines.push(self.line()?),
+                _ => lines.push(self.line(library)?),
             }
         }
     }
 
-    fn line(&mut self) -> R<Line<'a>> {
+    fn line(&mut self, library: bool) -> R<Line<'a>> {
         let first = self.peek().span;
         let mut results = Vec::new();
         if self.peek().tok == Tok::Value {
@@ -284,9 +287,9 @@ impl<'a> P<'a> {
         let Some(kind) = kind else {
             return fail(t.span, "expected an op name");
         };
-        let (args, extra) = self.operands(kind)?;
+        let (args, extra) = self.operands(kind, library)?;
         let want = match kind {
-            OpKind::Output => Some(0),
+            OpKind::Output => Some(usize::from(library)),
             OpKind::Inst => None,
             _ => Some(1),
         };
@@ -378,7 +381,7 @@ impl<'a> P<'a> {
         fail(t.span, "expected a type such as `i8`")
     }
 
-    fn operands(&mut self, kind: OpKind) -> R<(Vec<Name<'a>>, Extra)> {
+    fn operands(&mut self, kind: OpKind, library: bool) -> R<(Vec<Name<'a>>, Extra)> {
         Ok(match kind {
             OpKind::Input => {
                 let (s, _) = self.string("the port name")?;
@@ -386,7 +389,9 @@ impl<'a> P<'a> {
             }
             OpKind::Output => {
                 let (s, _) = self.string("the port name")?;
-                (vec![self.value()?], Extra::Name(s))
+                // An output of a library module has no driver.
+                let args = if library { vec![] } else { vec![self.value()?] };
+                (args, Extra::Name(s))
             }
             OpKind::Const => {
                 let t = self.bump();
@@ -681,7 +686,11 @@ fn build(
     let mut ir = WordIr::new();
     let mut mods = Vec::new();
     for m in &ast.modules {
-        mods.push(ir.add_module(&m.name)?);
+        mods.push(if m.library {
+            ir.add_library_module(&m.name)?
+        } else {
+            ir.add_module(&m.name)?
+        });
     }
     for ((m, ast_m), lines) in mods.iter().zip(&ast.modules).zip(resolved) {
         let mut ports = [0u32; 2];

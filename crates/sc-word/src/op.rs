@@ -275,6 +275,14 @@ pub enum OpSpec<'a> {
         /// The driving value.
         value: ValueId,
     },
+    /// An output of a library module: a port with a width and no driver. Only a library
+    /// module takes it, and it takes no other op than ports.
+    LibraryOutput {
+        /// The port name.
+        name: &'a str,
+        /// The width in bits.
+        width: u32,
+    },
     /// A constant.
     Const(&'a Bits),
     /// A value that may be anything.

@@ -9,7 +9,9 @@ use sc_core::id::DpRegionId;
 use sc_db::Column;
 
 use crate::bits::Bits;
-use crate::codes::{WRD0001, WRD0002, WRD0003, WRD0101, WRD0102, WRD0103, WRD0106, WRD0109};
+use crate::codes::{
+    WRD0001, WRD0002, WRD0003, WRD0101, WRD0102, WRD0103, WRD0106, WRD0109, WRD0118,
+};
 use crate::ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
 use crate::op::{OpKind, OpSpec, ResetKind, SrcSpan};
 
@@ -43,6 +45,7 @@ pub struct WordIr {
     /// The constant pool: little-endian words, `ops_attr` gives each constant a range.
     pub(crate) consts_words: Column<u32>,
     pub(crate) modules_alive: Column<bool>,
+    pub(crate) modules_library: Column<bool>,
     pub(crate) modules_name: Column<u32>,
     pub(crate) ops_alive: Column<bool>,
     pub(crate) ops_args: Column<[u32; 2]>,
@@ -139,6 +142,7 @@ impl WordIr {
             args_value: Column::new(),
             consts_words: Column::new(),
             modules_alive: Column::new(),
+            modules_library: Column::new(),
             modules_name: Column::new(),
             ops_alive: Column::new(),
             ops_args: Column::new(),
@@ -192,8 +196,31 @@ impl WordIr {
         let n = self.intern(name);
         let id = self.modules_name.push(n);
         self.modules_alive.push(true);
+        self.modules_library.push(false);
         Arc::make_mut(&mut self.ports).push(Vec::new());
         Ok(WModuleId::new(id))
+    }
+
+    /// Adds a library module: the ports of a cell of a library and no body. Its name is the
+    /// name of the cell. It takes `word.input` ops and `word.output` ops that have a width
+    /// and no driver ([`OpSpec::LibraryOutput`]), and no other op. An `inst` may call it, and
+    /// the verifier assumes that every input of the cell reaches every output.
+    ///
+    /// # Errors
+    /// `WRD0003` on a golden value.
+    pub fn add_library_module(&mut self, name: &str) -> Result<WModuleId, Diagnostic> {
+        let m = self.add_module(name)?;
+        self.modules_library.set(m.raw(), true);
+        Ok(m)
+    }
+
+    /// Whether `m` is a library module.
+    ///
+    /// # Panics
+    /// Panics when `m` is not a module of this value.
+    #[must_use]
+    pub fn is_library(&self, m: WModuleId) -> bool {
+        *self.modules_library.get(m.raw())
     }
 
     fn check_editable(&self) -> Result<(), Diagnostic> {
@@ -411,6 +438,7 @@ impl WordIr {
     ) -> Result<OpId, Diagnostic> {
         self.check_editable()?;
         self.check_module(m)?;
+        self.check_library_form(m, &spec)?;
         let shape = self.plan(m, &spec)?;
         let attr = match shape.attr {
             Attr::Plain(a) => a,
@@ -504,6 +532,40 @@ impl WordIr {
             .collect()
     }
 
+    /// A library module takes ports only, and a driverless output belongs to it alone.
+    fn check_library_form(&self, m: WModuleId, spec: &OpSpec<'_>) -> Result<(), Diagnostic> {
+        let library = self.is_library(m);
+        let port = matches!(spec, OpSpec::Input { .. } | OpSpec::LibraryOutput { .. });
+        if library && !port {
+            return Err(err(
+                WRD0118,
+                format!(
+                    "library module {:?} takes only inputs and driverless outputs",
+                    self.module_name(m)
+                ),
+            ));
+        }
+        if !library && matches!(spec, OpSpec::LibraryOutput { .. }) {
+            return Err(err(
+                WRD0118,
+                format!(
+                    "module {:?} is not a library module, so it has no driverless output",
+                    self.module_name(m)
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The width of an output port: the width of its driver, or of its own result in a library
+    /// module.
+    fn port_width(&self, output: OpId) -> u32 {
+        match self.op_args(output).first() {
+            Some(v) => self.value_width(*v),
+            None => self.value_width(ValueId::new(self.op_results(output).start)),
+        }
+    }
+
     /// Applies the local rules of an op spec.
     #[allow(clippy::too_many_lines, reason = "one arm per op form")]
     fn plan<'s>(&self, m: WModuleId, spec: &OpSpec<'s>) -> Result<Shape<'s>, Diagnostic> {
@@ -524,6 +586,15 @@ impl WordIr {
                     args: vec![value],
                     attr: Attr::Port(name, OpKind::Output),
                     results: vec![],
+                })
+            }
+            OpSpec::LibraryOutput { name, width } => {
+                let w = result_width("word.output", u64::from(width))?;
+                Ok(Shape {
+                    kind: OpKind::Output,
+                    args: vec![],
+                    attr: Attr::Port(name, OpKind::Output),
+                    results: vec![w],
                 })
             }
             OpSpec::Const(bits) => {
@@ -833,7 +904,7 @@ impl WordIr {
         let results = self
             .port_ops(callee, OpKind::Output)
             .iter()
-            .map(|o| self.value_width(self.op_args(*o)[0]))
+            .map(|o| self.port_width(*o))
             .collect();
         Ok(Shape {
             kind: OpKind::Inst,
@@ -1114,6 +1185,7 @@ impl WordIr {
         let modules = (0..self.modules_alive.len()).all(|i| {
             let alive = *self.modules_alive.get(i);
             alive == *other.modules_alive.get(i)
+                && self.modules_library.get(i) == other.modules_library.get(i)
                 && (!alive
                     || self.module_name(WModuleId::new(i)) == other.module_name(WModuleId::new(i)))
         });
