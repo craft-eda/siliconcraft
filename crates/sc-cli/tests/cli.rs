@@ -398,7 +398,7 @@ fn hermetic_backend_fallback_is_error() {
         "backend",
     ]);
     assert_eq!(code, 1);
-    assert!(err.contains("error[KRN0001]"), "{err}");
+    assert!(err.contains("error[KRN0008]"), "{err}");
 }
 
 #[test]

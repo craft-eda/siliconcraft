@@ -84,7 +84,7 @@ impl Env {
     ///
     /// `API0003` when the knob is missing or not a string. Either the engine did not
     /// register `backend_knob(kernel)`, or `kernel.backend.<kernel>` is not among the
-    /// knobs the command declares. `KRN0001` as in [`select_backend`].
+    /// knobs the command declares. `KRN0001` and `KRN0008` as in [`select_backend`].
     pub fn backend(&mut self, kernel: &str, available: &[Backend]) -> Result<Backend, Diagnostic> {
         let name = format!("kernel.backend.{kernel}");
         let Some(KnobValue::Str(requested)) = self.knobs.get(&name) else {
@@ -160,7 +160,7 @@ mod tests {
             .knobs
             .insert("kernel.backend.demo".into(), KnobValue::Str("tt".into()));
         let e = ctx.env.backend("demo", &[Backend::Cpu]).unwrap_err();
-        assert_eq!(e.code, Code::new("KRN0001"));
+        assert_eq!(e.code, Code::new("KRN0008"));
         assert!(ctx.env.backends.is_empty());
     }
 

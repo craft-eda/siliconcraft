@@ -126,10 +126,6 @@ mod tests {
         }
     }
 
-    /// Codes raised with more than one severity. Their explanation cannot end with a single
-    /// severity, so they are the only ones the check skips. Each needs a ruling (#156).
-    const MIXED_SEVERITY: &[&str] = &["KRN0001"];
-
     /// Checks that an explanation ends with `Severity: <error|warning|note>.` as its last
     /// sentence and names a severity nowhere else. Returns the severity.
     fn check_severity(explanation: &str) -> Result<&'static str, String> {
@@ -154,9 +150,6 @@ mod tests {
         let mut bad = Vec::new();
         for krate in registered() {
             for c in krate.codes.iter().flat_map(|t| t.iter()) {
-                if MIXED_SEVERITY.contains(&c.code.as_str()) {
-                    continue;
-                }
                 if let Err(why) = check_severity(c.explanation) {
                     bad.push(format!("{}: {why}", c.code.as_str()));
                 }

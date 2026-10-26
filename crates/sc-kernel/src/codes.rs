@@ -2,8 +2,10 @@
 
 use sc_api::diag::{Code, CodeInfo};
 
-/// The requested backend is not available.
+/// The requested backend is not available and the kernel falls back to `cpu`.
 pub(crate) const BACKEND: Code = Code::new("KRN0001");
+/// The requested backend is not available and no fallback is allowed.
+pub(crate) const NO_FALLBACK: Code = Code::new("KRN0008");
 /// The work budget is exhausted.
 pub(crate) const BUDGET: Code = Code::new("KRN0002");
 /// The job was cancelled.
@@ -21,12 +23,19 @@ pub(crate) const LIMIT: Code = Code::new("KRN0007");
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BACKEND,
-        summary: "requested backend not available",
+        summary: "requested backend not available, using cpu",
         explanation: "Reported by backend selection when the backend named by the \
                       `kernel.backend.<kernel>` knob is not built in or has no device on this \
-                      machine. A warning means the kernel fell back to `cpu`. An error means \
-                      `--hermetic` forbids the fallback, or the kernel has no `cpu` backend. \
-                      Choose another backend, or use `cpu`.",
+                      machine. The kernel falls back to `cpu`. Choose another backend, or use \
+                      `cpu`. Severity: warning.",
+    },
+    CodeInfo {
+        code: NO_FALLBACK,
+        summary: "requested backend not available, no fallback allowed",
+        explanation: "Reported by backend selection when the backend named by the \
+                      `kernel.backend.<kernel>` knob is not built in or has no device on this \
+                      machine, and `--hermetic` forbids the fallback or the kernel has no `cpu` \
+                      backend. Choose another backend, or use `cpu`. Severity: error.",
     },
     CodeInfo {
         code: BUDGET,
@@ -84,6 +93,6 @@ mod tests {
             assert!(seen.insert(c.code.as_str().to_owned()), "duplicate");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        assert_eq!(CODES.len(), 7);
+        assert_eq!(CODES.len(), 8);
     }
 }
