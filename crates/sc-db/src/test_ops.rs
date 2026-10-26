@@ -1,11 +1,18 @@
 //! A random-operation driver shared by the database tests.
 
 use proptest::prelude::*;
-use sc_core::geom::{Orient, Point};
-use sc_core::id::{DpRegionId, InstId, ModuleId, NetId, PinId};
+use sc_api::fact::FactSet;
+use sc_core::geom::{Orient, Point, Rect};
+use sc_core::id::{
+    BlockageId, BusId, DpRegionId, GroupId, InstId, IoPinId, LayerId, ModuleId, NetId, PinId,
+    PortId, RegionId, RowId, SegId, TrackId,
+};
 
+use crate::checkpoint::{CheckpointHash, read_owned, write};
 use crate::db::Db;
-use crate::tables::{MasterRef, PlaceStatus};
+use crate::ext::SectionRegistry;
+use crate::libset::LibSet;
+use crate::tables::{BlockageKind, BusKind, MasterRef, PlaceStatus, PortDir, RegionKind, TrackDir};
 use crate::txn::Txn;
 
 /// One step of a random session. The `u32` arguments pick targets and names.
@@ -27,9 +34,161 @@ pub(crate) enum Op {
     Undo,
     Redo,
     Compact,
+    /// Commits the pending ops, writes a checkpoint, loads it, checks the copy equals the original and goes on with
+    /// the copy. The undo history is gone, as after any load.
+    Reload,
+    Port(u32, Option<i8>, u8),
+    ConnectPort(u32, Option<u32>),
+    DeletePort(u32),
+    Bus(u32, i8, i8, bool),
+    DeleteBus(u32),
+    NetBit(u32, Option<i8>),
+    ConstNet(u32, bool),
+    SetConstant(u32, Option<bool>),
+    PinBit(u32, Option<i8>),
+    SetTop(Option<u32>),
+    SetDie(Option<Shape>),
+    Row(u32, i32, i32, u32),
+    DeleteRow(u32),
+    Track(u32, bool, i32, u32, i32),
+    DeleteTrack(u32),
+    IoPin(u32),
+    IoPinShape(u32, Option<u32>, Shape),
+    PlaceIoPin(u32, i32, i32),
+    DeleteIoPin(u32),
+    Blockage(u8, Shape, u8, Option<u32>),
+    DeleteBlockage(u32),
+    Region(u32, u8),
+    RegionRect(u32, Shape),
+    DeleteRegion(u32),
+    Group(u32, Option<u32>),
+    SetInstGroup(u32, Option<u32>),
+    DeleteGroup(u32),
+    Seg(u32, u32, i32, i32, i32, i32, i32),
+    DeleteSeg(u32),
+    SetLibs(u32),
 }
 
+/// A rectangle as `(x, y, width, height)`. A negative size gives an inverted rectangle.
+pub(crate) type Shape = (i32, i32, i32, i32);
+
+fn rect((x, y, w, h): Shape) -> Rect {
+    Rect {
+        lo: Point { x, y },
+        hi: Point { x: x + w, y: y + h },
+    }
+}
+
+fn arb_shape() -> impl Strategy<Value = Shape> {
+    (-20..20, -20..20, -2..30, -2..30)
+}
+
+/// A route segment on a net: mostly horizontal or vertical and wide enough, so most are
+/// accepted; some are diagonal or too thin.
+fn arb_seg() -> impl Strategy<Value = Op> {
+    (
+        any::<u32>(),
+        any::<u32>(),
+        -5..5,
+        -5..5,
+        -4..5,
+        any::<bool>(),
+        prop_oneof![9 => 1..5, 1 => -1..1],
+        0..10u8,
+    )
+        .prop_map(|(n, l, ax, ay, d, horiz, w, bad)| {
+            let (bx, by) = if horiz { (ax + d, ay) } else { (ax, ay + d) };
+            let by = if bad == 0 { by + 1 } else { by };
+            let bx = if bad == 0 { bx + 1 } else { bx };
+            Op::Seg(n, l, ax, ay, bx, by, w)
+        })
+}
+
+fn arb_bit() -> impl Strategy<Value = Option<i8>> {
+    proptest::option::of(-3i8..4)
+}
+
+fn arb_new_ops() -> impl Strategy<Value = Op> {
+    let opt = || proptest::option::of(any::<u32>());
+    let a = prop_oneof![
+        (any::<u32>(), arb_bit(), 0u8..3).prop_map(|(a, b, c)| Op::Port(a, b, c)),
+        (any::<u32>(), opt()).prop_map(|(a, b)| Op::ConnectPort(a, b)),
+        any::<u32>().prop_map(Op::DeletePort),
+        (any::<u32>(), -3i8..4, -3i8..4, any::<bool>())
+            .prop_map(|(a, b, c, d)| Op::Bus(a, b, c, d)),
+        any::<u32>().prop_map(Op::DeleteBus),
+        (any::<u32>(), arb_bit()).prop_map(|(a, b)| Op::NetBit(a, b)),
+        (any::<u32>(), any::<bool>()).prop_map(|(a, b)| Op::ConstNet(a, b)),
+        (any::<u32>(), proptest::option::of(any::<bool>()))
+            .prop_map(|(a, b)| Op::SetConstant(a, b)),
+        (any::<u32>(), arb_bit()).prop_map(|(a, b)| Op::PinBit(a, b)),
+        opt().prop_map(Op::SetTop),
+        proptest::option::of(arb_shape()).prop_map(Op::SetDie),
+        (any::<u32>(), -9..9, -9..9, 0..5u32).prop_map(|(a, x, y, n)| Op::Row(a, x, y, n)),
+        any::<u32>().prop_map(Op::DeleteRow),
+    ];
+    let b = prop_oneof![
+        (any::<u32>(), any::<bool>(), -9..9, 0..5u32, -4..5)
+            .prop_map(|(a, d, s, n, st)| Op::Track(a, d, s, n, st)),
+        any::<u32>().prop_map(Op::DeleteTrack),
+        any::<u32>().prop_map(Op::IoPin),
+        (any::<u32>(), opt(), arb_shape()).prop_map(|(a, l, s)| Op::IoPinShape(a, l, s)),
+        (any::<u32>(), -9..9, -9..9).prop_map(|(a, x, y)| Op::PlaceIoPin(a, x, y)),
+        any::<u32>().prop_map(Op::DeleteIoPin),
+        (0u8..4, arb_shape(), any::<u8>(), opt()).prop_map(|(k, s, d, l)| Op::Blockage(k, s, d, l)),
+        any::<u32>().prop_map(Op::DeleteBlockage),
+        (any::<u32>(), 0u8..4).prop_map(|(a, k)| Op::Region(a, k)),
+        (any::<u32>(), arb_shape()).prop_map(|(a, s)| Op::RegionRect(a, s)),
+        any::<u32>().prop_map(Op::DeleteRegion),
+        (any::<u32>(), opt()).prop_map(|(a, r)| Op::Group(a, r)),
+        (any::<u32>(), opt()).prop_map(|(a, g)| Op::SetInstGroup(a, g)),
+        any::<u32>().prop_map(Op::DeleteGroup),
+        arb_seg(),
+        any::<u32>().prop_map(Op::DeleteSeg),
+        any::<u32>().prop_map(Op::SetLibs),
+    ];
+    prop_oneof![a, b]
+}
+
+/// Ops that create rows. Everything else needs a row to exist, so these come first: a net
+/// for `Seg`, a port for `IoPin`, a region for `RegionRect`.
+fn arb_build_op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        6 => any::<u32>().prop_map(Op::Module),
+        3 => any::<u32>().prop_map(Op::Inst),
+        5 => any::<u32>().prop_map(Op::Net),
+        2 => any::<u32>().prop_map(Op::Pin),
+        2 => (any::<u32>(), arb_bit()).prop_map(|(a, b)| Op::NetBit(a, b)),
+        4 => (any::<u32>(), arb_bit(), 0u8..3).prop_map(|(a, b, c)| Op::Port(a, b, c)),
+        1 => (any::<u32>(), -3i8..4, -3i8..4, any::<bool>())
+            .prop_map(|(a, b, c, d)| Op::Bus(a, b, c, d)),
+        3 => any::<u32>().prop_map(Op::IoPin),
+        3 => (any::<u32>(), 0u8..4).prop_map(|(a, k)| Op::Region(a, k)),
+        3 => (any::<u32>(), arb_shape()).prop_map(|(a, s)| Op::RegionRect(a, s)),
+        2 => (any::<u32>(), proptest::option::of(any::<u32>())).prop_map(|(a, r)| Op::Group(a, r)),
+        2 => (any::<u32>(), -9..9, -9..9, 0..5u32).prop_map(|(a, x, y, n)| Op::Row(a, x, y, n)),
+        2 => (any::<u32>(), any::<bool>(), -9..9, 0..5u32, -4..5)
+            .prop_map(|(a, d, s, n, st)| Op::Track(a, d, s, n, st)),
+        2 => (0u8..4, arb_shape(), any::<u8>(), proptest::option::of(any::<u32>()))
+            .prop_map(|(k, s, d, l)| Op::Blockage(k, s, d, l)),
+        4 => arb_seg(),
+        2 => proptest::option::of(any::<u32>()).prop_map(Op::SetTop),
+    ]
+}
+
+/// A mix that builds rows, edits and deletes them, and commits often, so that most reloads
+/// see every table in use. A reload writes a file, so it is rare.
 pub(crate) fn arb_op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        8 => arb_build_op(),
+        4 => arb_new_ops(),
+        2 => arb_old_op(),
+        4 => Just(Op::Commit),
+        1 => Just(Op::Reload),
+    ]
+}
+
+fn arb_old_op() -> impl Strategy<Value = Op> {
     prop_oneof![
         any::<u32>().prop_map(Op::Module),
         any::<u32>().prop_map(Op::Inst),
@@ -55,6 +214,12 @@ pub(crate) fn arb_ops(max: usize) -> impl Strategy<Value = Vec<Op>> {
     proptest::collection::vec(arb_op(), 0..=max)
 }
 
+/// The ops of the first model only, in their first weights, for tests that replay every
+/// prefix (quadratic), where the new ops and their file I/O would dominate.
+pub(crate) fn arb_ops_cheap(max: usize) -> impl Strategy<Value = Vec<Op>> {
+    proptest::collection::vec(arb_old_op(), 0..=max)
+}
+
 fn name(k: u32) -> String {
     format!("n{}", k % 4)
 }
@@ -72,6 +237,7 @@ fn line<T: std::fmt::Display, E: std::fmt::Display>(r: Result<T, E>) -> String {
 }
 
 /// Applies one pending op to the transaction and logs the result.
+#[allow(clippy::too_many_lines, reason = "one arm per op")]
 fn apply(txn: &mut Txn<'_>, op: &Op, log: &mut Vec<String>) {
     let design = txn.design();
     let (modules, insts, nets, pins, dp_regions) = (
@@ -145,8 +311,248 @@ fn apply(txn: &mut Txn<'_>, op: &Op, log: &mut Vec<String>) {
                 log.push(line(res.map(|note| note.message)));
             }
         }
+        Op::Port(k, bit, dir) => {
+            if let Some(m) = pick(k, modules) {
+                let dir = [PortDir::Input, PortDir::Output, PortDir::Inout][usize::from(dir % 3)];
+                let res = txn.add_port(ModuleId::new(m), &name(k), bit.map(i32::from), dir);
+                log.push(line(res));
+            }
+        }
+        Op::ConnectPort(k, net) => {
+            if let Some(p) = pick(k, txn.design().ports.len()) {
+                let net = net.and_then(|n| pick(n, nets)).map(NetId::new);
+                let res = txn.connect_port(PortId::new(p), net);
+                log.push(line(res.map(|()| "connect_port")));
+            }
+        }
+        Op::DeletePort(k) => {
+            if let Some(p) = pick(k, txn.design().ports.len()) {
+                log.push(line(
+                    txn.delete_port(PortId::new(p)).map(|()| "delete_port"),
+                ));
+            }
+        }
+        Op::Bus(k, msb, lsb, net) => {
+            if let Some(m) = pick(k, modules) {
+                let kind = if net { BusKind::Net } else { BusKind::Port };
+                let res = txn.add_bus(ModuleId::new(m), &name(k), msb.into(), lsb.into(), kind);
+                log.push(line(res));
+            }
+        }
+        Op::DeleteBus(k) => {
+            if let Some(b) = pick(k, txn.design().buses.len()) {
+                log.push(line(txn.delete_bus(BusId::new(b)).map(|()| "delete_bus")));
+            }
+        }
+        Op::NetBit(k, bit) => {
+            if let Some(m) = pick(k, modules) {
+                let res = txn.add_net_bit(&name(k), bit.map(i32::from), ModuleId::new(m));
+                log.push(line(res));
+            }
+        }
+        Op::ConstNet(k, value) => {
+            if let Some(m) = pick(k, modules) {
+                log.push(line(txn.add_const_net(ModuleId::new(m), value)));
+            }
+        }
+        Op::SetConstant(k, value) => {
+            if let Some(n) = pick(k, nets) {
+                let res = txn.set_net_constant(NetId::new(n), value);
+                log.push(line(res.map(|()| "constant")));
+            }
+        }
+        Op::PinBit(k, bit) => {
+            if let Some(i) = pick(k, insts) {
+                let res = txn.add_pin_bit(InstId::new(i), &name(k), bit.map(i32::from));
+                log.push(line(res));
+            }
+        }
+        Op::SetTop(top) => {
+            let top = top.and_then(|t| pick(t, modules)).map(ModuleId::new);
+            log.push(line(txn.set_top(top).map(|()| "top")));
+        }
+        Op::SetDie(die) => log.push(line(txn.set_die(die.map(rect)).map(|()| "die"))),
+        Op::Row(k, x, y, count) => {
+            let step = Point { x: y, y: x };
+            let at = Point { x, y };
+            let id = txn.add_row(&name(k), &name(k + 1), at, Orient::FS, count, step);
+            log.push(id.to_string());
+        }
+        Op::DeleteRow(k) => {
+            if let Some(r) = pick(k, txn.design().rows.len()) {
+                log.push(line(txn.delete_row(RowId::new(r)).map(|()| "delete_row")));
+            }
+        }
+        Op::Track(layer, x, start, count, step) => {
+            let dir = if x { TrackDir::X } else { TrackDir::Y };
+            let res = txn.add_track(LayerId::new(layer % 4), dir, start, count, step);
+            log.push(line(res));
+        }
+        Op::DeleteTrack(k) => {
+            if let Some(t) = pick(k, txn.design().tracks.len()) {
+                log.push(line(
+                    txn.delete_track(TrackId::new(t)).map(|()| "delete_track"),
+                ));
+            }
+        }
+        Op::IoPin(k) => {
+            if let Some(p) = pick(k, txn.design().ports.len()) {
+                log.push(line(txn.add_io_pin(PortId::new(p))));
+            }
+        }
+        Op::IoPinShape(k, layer, shape) => {
+            if let Some(p) = pick(k, txn.design().io_pins.len()) {
+                let layer = layer.map(|l| LayerId::new(l % 4));
+                let res = txn.set_io_pin_shape(IoPinId::new(p), layer, rect(shape));
+                log.push(line(res.map(|()| "io_shape")));
+            }
+        }
+        Op::PlaceIoPin(k, x, y) => {
+            if let Some(p) = pick(k, txn.design().io_pins.len()) {
+                let at = Point { x, y };
+                let res = txn.place_io_pin(IoPinId::new(p), at, Orient::W, PlaceStatus::Fixed);
+                log.push(line(res.map(|()| "io_place")));
+            }
+        }
+        Op::DeleteIoPin(k) => {
+            if let Some(p) = pick(k, txn.design().io_pins.len()) {
+                let res = txn.delete_io_pin(IoPinId::new(p));
+                log.push(line(res.map(|()| "delete_io_pin")));
+            }
+        }
+        Op::Blockage(kind, shape, density, layer) => {
+            let kind = [
+                BlockageKind::Placement,
+                BlockageKind::PlacementSoft,
+                BlockageKind::PlacementPartial,
+                BlockageKind::Routing,
+            ][usize::from(kind % 4)];
+            // Includes negative zero, which the call stores as zero.
+            let max_density = [0.0, -0.0, 12.5, 100.0, 101.0, f64::NAN][usize::from(density % 6)];
+            let layer = layer.map(|l| LayerId::new(l % 4));
+            log.push(line(txn.add_blockage(
+                kind,
+                rect(shape),
+                max_density,
+                layer,
+            )));
+        }
+        Op::DeleteBlockage(k) => {
+            if let Some(b) = pick(k, txn.design().blockages.len()) {
+                let res = txn.delete_blockage(BlockageId::new(b));
+                log.push(line(res.map(|()| "delete_blockage")));
+            }
+        }
+        Op::Region(k, kind) => {
+            let kind = [
+                RegionKind::Fence,
+                RegionKind::Guide,
+                RegionKind::Plain,
+                RegionKind::Inclusive,
+            ][usize::from(kind % 4)];
+            log.push(txn.add_region(&name(k), kind).to_string());
+        }
+        Op::RegionRect(k, shape) => {
+            if let Some(r) = pick(k, txn.design().regions.len()) {
+                let res = txn.add_region_rect(RegionId::new(r), rect(shape));
+                log.push(line(res.map(|()| "region_rect")));
+            }
+        }
+        Op::DeleteRegion(k) => {
+            if let Some(r) = pick(k, txn.design().regions.len()) {
+                let res = txn.delete_region(RegionId::new(r));
+                log.push(line(res.map(|()| "delete_region")));
+            }
+        }
+        Op::Group(k, region) => {
+            let region = region
+                .and_then(|r| pick(r, txn.design().regions.len()))
+                .map(RegionId::new);
+            log.push(line(txn.add_group(&name(k), region)));
+        }
+        Op::SetInstGroup(k, group) => {
+            if let Some(i) = pick(k, insts) {
+                let group = group
+                    .and_then(|g| pick(g, txn.design().groups.len()))
+                    .map(GroupId::new);
+                let res = txn.set_inst_group(InstId::new(i), group);
+                log.push(line(res.map(|()| "set_group")));
+            }
+        }
+        Op::DeleteGroup(k) => {
+            if let Some(g) = pick(k, txn.design().groups.len()) {
+                log.push(line(
+                    txn.delete_group(GroupId::new(g)).map(|()| "delete_group"),
+                ));
+            }
+        }
+        Op::Seg(k, layer, ax, ay, bx, by, width) => {
+            if let Some(n) = pick(k, nets) {
+                let res = txn.add_seg(
+                    NetId::new(n),
+                    LayerId::new(layer % 4),
+                    Point { x: ax, y: ay },
+                    Point { x: bx, y: by },
+                    width,
+                );
+                log.push(line(res));
+            }
+        }
+        Op::DeleteSeg(k) => {
+            if let Some(s) = pick(k, txn.design().segs.len()) {
+                log.push(line(txn.delete_seg(SegId::new(s)).map(|()| "delete_seg")));
+            }
+        }
+        Op::SetLibs(k) => match LibSet::load("tt", &[lib_path(k)]) {
+            Ok(libs) => log.push(line(txn.set_libs(libs).map(|()| "set_libs"))),
+            Err(e) => log.push(format!("err {e}")),
+        },
         _ => {}
     }
+}
+
+thread_local! {
+    /// The directory of the library files of this thread. It is removed when the thread ends.
+    static LIB_DIR: tempfile::TempDir = {
+        use crate::libset::testlib::{tiny, write_lib};
+        let dir = tempfile::tempdir().unwrap();
+        for (file, layers) in [
+            ("a.sclib", &["met1"][..]),
+            ("b.sclib", &["met1", "met2"][..]),
+            ("c.sclib", &["met1", "met2", "met3"][..]),
+        ] {
+            write_lib(dir.path(), file, &tiny("t", &["AND", "OR"], layers));
+        }
+        dir
+    };
+}
+
+/// The path of one of three small library files, written on first use in this thread.
+fn lib_path(k: u32) -> String {
+    let file = ["a.sclib", "b.sclib", "c.sclib"][(k % 3) as usize];
+    LIB_DIR.with(|d| d.path().join(file).to_string_lossy().into_owned())
+}
+
+/// Writes `db` to a checkpoint, loads it and returns the copy.
+///
+/// # Panics
+/// When the copy differs from the original in content, names, marks or bytes.
+fn reload(db: &Db) -> Db {
+    let dir = tempfile::tempdir().unwrap();
+    let hash = CheckpointHash::root(b"test-ops");
+    let (a, b) = (dir.path().join("a.sccp"), dir.path().join("b.sccp"));
+    let written = write(db, hash, "t", FactSet::new(), &a).unwrap();
+    let (loaded, got) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
+    assert_eq!(got, hash);
+    assert!(
+        db.snapshot().design.content_eq(&loaded.snapshot().design),
+        "the loaded design differs"
+    );
+    assert_eq!(loaded.high_water(), db.high_water());
+    assert!(loaded.names_column().iter().eq(db.names_column().iter()));
+    write(&loaded, hash, "t", FactSet::new(), &b).unwrap();
+    assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
+    loaded
 }
 
 /// Applies `ops` to `db` and returns one log line per call.
@@ -159,17 +565,21 @@ pub(crate) fn run(db: &mut Db, ops: &[Op]) -> Vec<String> {
     let mut pending: Vec<Op> = Vec::new();
     for op in ops {
         match op {
-            Op::Commit | Op::Drop => {
+            Op::Commit | Op::Drop | Op::Reload => {
                 let mut txn = db.begin();
                 for pend in pending.drain(..) {
                     apply(&mut txn, &pend, &mut log);
                 }
-                if matches!(op, Op::Commit) {
+                if matches!(op, Op::Commit | Op::Reload) {
                     let change = txn.commit("g");
                     log.push(format!("commit {:?}", db.step_epoch(change.epoch)));
                 } else {
                     drop(txn);
                     log.push("drop".to_owned());
+                }
+                if matches!(op, Op::Reload) {
+                    *db = reload(db);
+                    log.push("reload".to_owned());
                 }
             }
             Op::Undo | Op::Redo => {
@@ -191,4 +601,38 @@ pub(crate) fn run(db: &mut Db, ops: &[Op]) -> Vec<String> {
         }
     }
     log
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reload;
+    /// Every table holds a row, the design reloads equal, and the second write is
+    /// byte-identical (checked by `reload`).
+    #[test]
+    fn every_table_survives_reload() {
+        let db = crate::fuzz::rich_db();
+        let d = db.snapshot().design;
+        assert!(d.top.is_some() && d.die.is_some());
+        for (what, n) in [
+            ("modules", d.modules.len()),
+            ("insts", d.insts.len()),
+            ("nets", d.nets.len()),
+            ("pins", d.pins.len()),
+            ("ports", d.ports.len()),
+            ("buses", d.buses.len()),
+            ("rows", d.rows.len()),
+            ("tracks", d.tracks.len()),
+            ("io_pins", d.io_pins.len()),
+            ("blockages", d.blockages.len()),
+            ("regions", d.regions.len()),
+            ("region_rects", d.region_rects.len()),
+            ("groups", d.groups.len()),
+            ("segs", d.segs.len()),
+            ("dp_regions", d.dp_regions.len()),
+        ] {
+            assert!(n > 0, "{what} is empty");
+        }
+        let loaded = reload(&db);
+        assert!(!loaded.snapshot().design.segs.is_empty());
+    }
 }

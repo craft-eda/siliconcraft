@@ -27,12 +27,14 @@ pub enum Target {
     Aiger,
     /// The RTL exchange reader.
     RtlExchange,
+    /// The checkpoint reader.
+    Checkpoint,
 }
 
 impl Target {
     /// Every target.
     #[cfg(test)]
-    const ALL: [Target; 10] = [
+    const ALL: [Target; 11] = [
         Target::Liberty,
         Target::Lef,
         Target::LibertyExpr,
@@ -43,6 +45,7 @@ impl Target {
         Target::WordText,
         Target::Aiger,
         Target::RtlExchange,
+        Target::Checkpoint,
     ];
 
     fn name(self) -> &'static str {
@@ -57,6 +60,7 @@ impl Target {
             Target::WordText => "word_text",
             Target::Aiger => "aiger",
             Target::RtlExchange => "rtl_exchange",
+            Target::Checkpoint => "checkpoint",
         }
     }
 }
@@ -92,7 +96,7 @@ mod tests {
     fn targets_are_listed() {
         let names: Vec<&str> = Target::ALL.iter().map(|t| t.name()).collect();
         assert!(names.contains(&"word_text") && names.contains(&"aiger"));
-        assert!(names.contains(&"rtl_exchange"));
+        assert!(names.contains(&"rtl_exchange") && names.contains(&"checkpoint"));
         for t in Target::ALL {
             let file = workspace_root().join(format!("fuzz/fuzz_targets/{}.rs", t.name()));
             assert!(file.is_file(), "{}", file.display());

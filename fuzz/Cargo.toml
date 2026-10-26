@@ -13,6 +13,8 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4.9"
 sc-bit = { path = "../crates/sc-bit", features = ["testing"] }
+sc-db = { path = "../crates/sc-db", features = ["testing"] }
+sc-alloc-probe = { path = "../crates/sc-alloc-probe" }
 sc-io = { path = "../crates/sc-io", features = ["testing"] }
 sc-frontend = { path = "../crates/sc-frontend", features = ["testing"] }
 sc-word = { path = "../crates/sc-word", features = ["testing"] }
@@ -83,6 +85,13 @@ bench = false
 [[bin]]
 name = "rtl_exchange"
 path = "fuzz_targets/rtl_exchange.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "checkpoint"
+path = "fuzz_targets/checkpoint.rs"
 test = false
 doc = false
 bench = false

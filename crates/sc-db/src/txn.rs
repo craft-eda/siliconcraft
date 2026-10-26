@@ -1380,7 +1380,7 @@ mod tests {
     use crate::error::{DB0001, DB0002, DB0007, DB0008, DbError};
     use crate::journal::Op;
     use crate::tables::{BusKind, MasterRef, PortDir};
-    use crate::test_ops::{Op as TestOp, arb_ops, run};
+    use crate::test_ops::{Op as TestOp, arb_ops_cheap, run};
 
     const M: fn(ModuleId) -> MasterRef = MasterRef::Module;
 
@@ -2896,7 +2896,7 @@ mod tests {
 
     proptest! {
         #[test]
-        fn dp_region_tags_name_live_regions(tail in arb_ops(60)) {
+        fn dp_region_tags_name_live_regions(tail in arb_ops_cheap(60)) {
             let mut ops = vec![
                 TestOp::Module(0),
                 TestOp::Inst(0),
@@ -2922,7 +2922,7 @@ mod tests {
         }
 
         #[test]
-        fn pins_of_matches_scan(tail in arb_ops(40)) {
+        fn pins_of_matches_scan(tail in arb_ops_cheap(40)) {
             // A fixed start gives instances several pins in several commits.
             let mut ops = vec![
                 TestOp::Module(0),

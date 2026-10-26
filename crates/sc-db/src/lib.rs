@@ -11,6 +11,9 @@ pub mod design;
 pub mod dp_region;
 pub mod error;
 pub mod ext;
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub mod fuzz;
 pub mod journal;
 pub mod library;
 pub mod libset;
