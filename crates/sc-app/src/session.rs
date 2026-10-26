@@ -4,7 +4,9 @@
 //! the selected steps of a checked flow one after the other and sends their events and metrics
 //! to the sinks.
 
+use std::any::Any;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sc_api::diag::{Code, Diagnostic, Severity};
@@ -21,7 +23,7 @@ use crate::contract;
 use crate::flow::{Flow, Hook, Step};
 use crate::prepare::{Prepared, RunOptions, prepare};
 use crate::registry::Registry;
-use crate::sink::Sink;
+use crate::sink::{Sink, io_error};
 use crate::store::{CheckpointStore, Loaded, StepStore};
 use sc_worker::Workers;
 
@@ -41,6 +43,24 @@ pub struct Session {
     reg: Arc<Registry>,
     ctx: Ctx,
     store: Box<dyn StepStore>,
+    workers: Arc<Workers>,
+    scratch: Scratch,
+}
+
+/// The folder that holds the scratch folders of the steps. The default is a temporary folder
+/// that the session owns and removes when it is dropped.
+enum Scratch {
+    Temp(tempfile::TempDir),
+    Dir(PathBuf),
+}
+
+impl Scratch {
+    fn root(&self) -> &Path {
+        match self {
+            Scratch::Temp(t) => t.path(),
+            Scratch::Dir(d) => d,
+        }
+    }
 }
 
 impl std::fmt::Debug for Session {
@@ -314,11 +334,26 @@ impl Session {
         build: BuildId,
         workers: &Workers,
     ) -> Result<Session, Diagnostic> {
+        let temp = tempfile::tempdir()
+            .map_err(|e| io_error("create", Path::new("a temporary folder"), &e))?;
         Ok(Session {
             reg,
             ctx: Ctx::new(Db::new()),
             store: Box::new(CheckpointStore::temp(&build, workers)?),
+            workers: Arc::new(workers.clone()),
+            scratch: Scratch::Temp(temp),
         })
+    }
+
+    /// The same session with `dir` as the folder for the scratch folders of the steps. The
+    /// temporary folder of the default is removed. `dir` is created when the first step
+    /// needs it.
+    #[must_use]
+    pub fn with_work_dir(self, dir: PathBuf) -> Session {
+        Session {
+            scratch: Scratch::Dir(dir),
+            ..self
+        }
     }
 
     /// The same session with another step store.
@@ -458,6 +493,29 @@ impl Session {
         Ok(report)
     }
 
+    /// An empty folder for the worker jobs of the step at `path`: `<root>/<path with '/'
+    /// replaced by '.'>`. A folder left by an earlier run is removed first, since a worker
+    /// job directory that exists is an error.
+    fn step_scratch(&self, path: &str) -> Result<PathBuf, Diagnostic> {
+        let name = path.replace('/', ".");
+        let dir = self.scratch.root().join(&name);
+        // The message names the folder relative to the root, so no absolute path reaches
+        // the events.
+        let fail = |what: &str, e: &std::io::Error| {
+            Diagnostic::error(
+                sc_io::IO0002,
+                format!("cannot {what} the scratch folder `{name}`: {e}"),
+            )
+        };
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(fail("remove", &e)),
+        }
+        std::fs::create_dir_all(&dir).map_err(|e| fail("create", &e))?;
+        Ok(dir)
+    }
+
     /// Puts the input of step `i` into the database and returns its facts and load notes.
     fn acquire(
         &mut self,
@@ -576,6 +634,14 @@ impl Session {
                 return out_of(step, diags, Vec::new(), BTreeMap::new(), true, None);
             }
         };
+        let scratch = match self.step_scratch(path) {
+            Ok(x) => x,
+            Err(d) => {
+                let mut diags = Vec::new();
+                push_late(&mut diags, d, path);
+                return out_of(step, diags, Vec::new(), BTreeMap::new(), true, None);
+            }
+        };
         let (in_facts, notes) = match self.acquire(flow, p, i, start, last) {
             Ok(x) => x,
             Err(d) => {
@@ -591,6 +657,8 @@ impl Session {
             step: path.to_owned(),
             seed: scx.seed,
             hermetic: cx.hermetic,
+            workers: Some(Arc::clone(&self.workers) as Arc<dyn Any + Send + Sync>),
+            scratch: Some(scratch),
             ..Env::default()
         };
         for n in notes {

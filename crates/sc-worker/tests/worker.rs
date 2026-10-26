@@ -692,3 +692,49 @@ fn limits_from_default_knobs() {
         Duration::from_secs(3600)
     );
 }
+
+#[test]
+fn worker_env_of_env() {
+    use sc_api::knob::{KnobValue, KnobValues, Knobs};
+    use sc_kernel::Env;
+    use std::sync::Arc;
+
+    let d = tempfile::tempdir().unwrap();
+    let workers = good_workers(d.path());
+    let mut env = Env::default();
+    for def in sc_worker::WorkerKnobs::defs() {
+        env.knobs.insert(def.name, def.default);
+    }
+    env.knobs
+        .insert("worker.hang_guard".into(), KnobValue::Int(7));
+    env.workers = Some(Arc::new(workers.clone()));
+    env.scratch = Some(d.path().to_path_buf());
+    let w = WorkerEnv::of(&env).unwrap();
+    assert_eq!(w.limits.hang_guard, Duration::from_secs(7));
+    assert_eq!(w.scratch, d.path());
+    assert_eq!(w.workers.identity(), workers.identity());
+
+    // No workers: WRK0001 with the hint of `Workers::pin`.
+    env.workers = None;
+    let e = WorkerEnv::of(&env).unwrap_err();
+    assert_eq!(e.code.as_str(), "WRK0001");
+    assert!(e.message.contains("SC_WORKERS"), "{}", e.message);
+
+    // Another type in the slot.
+    env.workers = Some(Arc::new(String::from("not workers")));
+    let e = WorkerEnv::of(&env).unwrap_err();
+    assert_eq!(e.code.as_str(), "WRK0001");
+    assert!(e.message.contains("SC_WORKERS"), "{}", e.message);
+
+    // No scratch folder.
+    env.workers = Some(Arc::new(workers));
+    env.scratch = None;
+    let e = WorkerEnv::of(&env).unwrap_err();
+    assert_eq!(e.code.as_str(), "WRK0107");
+    assert!(e.message.contains("scratch"), "{}", e.message);
+
+    // A missing knob is API0003, not a default.
+    env.scratch = Some(d.path().to_path_buf());
+    env.knobs = KnobValues::new();
+    assert_eq!(WorkerEnv::of(&env).unwrap_err().code.as_str(), "API0003");
+}

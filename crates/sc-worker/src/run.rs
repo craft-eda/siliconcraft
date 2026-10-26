@@ -12,7 +12,7 @@ use std::time::Duration;
 use sc_api::diag::Diagnostic;
 use sc_api::knob::KnobValues;
 use sc_api::knob::Knobs;
-use sc_kernel::Job;
+use sc_kernel::{Env, Job};
 
 use crate::codes;
 use crate::exchange::{Budgets, Exchange, Outcome, Request, Response};
@@ -58,6 +58,42 @@ pub struct WorkerEnv<'a> {
     pub scratch: &'a Path,
     /// The wall-clock limits.
     pub limits: Limits,
+}
+
+impl<'a> WorkerEnv<'a> {
+    /// The worker environment of a command: the pinned workers and the scratch folder of
+    /// `env`, its job and the limits from its knobs.
+    ///
+    /// # Errors
+    ///
+    /// `WRK0001` when `env.workers` is empty or does not hold a [`Workers`]; the message
+    /// names `SC_WORKERS`, as [`Workers::pin`] does without a manifest. `WRK0107` when
+    /// `env.scratch` is empty. `API0003` as in [`Limits::from_knobs`].
+    pub fn of(env: &'a Env) -> Result<WorkerEnv<'a>, Diagnostic> {
+        let workers = env
+            .workers
+            .as_deref()
+            .and_then(|w| w.downcast_ref::<Workers>())
+            .ok_or_else(|| {
+                Diagnostic::error(
+                    codes::NOT_PINNED,
+                    "workers are not available to this command: no worker set is loaded; \
+                     set SC_WORKERS to a workers.json",
+                )
+            })?;
+        let scratch = env.scratch.as_deref().ok_or_else(|| {
+            Diagnostic::error(
+                codes::NO_SCRATCH,
+                "no scratch folder for worker jobs: the command ran outside a session that gives one",
+            )
+        })?;
+        Ok(WorkerEnv {
+            workers,
+            job: &env.job,
+            scratch,
+            limits: Limits::from_knobs(&env.knobs)?,
+        })
+    }
 }
 
 fn bad_name(what: &str, name: &str) -> Diagnostic {

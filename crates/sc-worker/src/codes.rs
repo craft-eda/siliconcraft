@@ -23,6 +23,8 @@ pub const OUTPUT_MISSING: Code = Code::new("WRK0104");
 pub const JOB_DIR: Code = Code::new("WRK0105");
 /// A request file or task name is not valid.
 pub const BAD_NAME: Code = Code::new("WRK0106");
+/// A command ran without a scratch folder for worker jobs.
+pub const NO_SCRATCH: Code = Code::new("WRK0107");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -92,6 +94,14 @@ pub const CODES: &[CodeInfo] = &[
                       `stderr` used as a file; or a file or output name is used twice, or an output has \
                       the name of an input file. Nothing was started. Rename it. Severity: error.",
     },
+    CodeInfo {
+        code: NO_SCRATCH,
+        summary: "no scratch folder for worker jobs",
+        explanation: "A command that runs a worker found no scratch folder in its environment. \
+                      The flow runner gives every step one, so the command ran outside a \
+                      session that does. Run it through a session, or set `Env::scratch` to an \
+                      existing folder. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -107,6 +117,6 @@ mod tests {
             assert!(seen.insert(s), "duplicate {s}");
             assert!(c.explanation.ends_with("Severity: error."), "{s}");
         }
-        assert_eq!(CODES.len(), 9);
+        assert_eq!(CODES.len(), 10);
     }
 }

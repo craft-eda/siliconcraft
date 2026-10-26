@@ -23,7 +23,7 @@ use sc_app::{BuildId, Registry};
 use sc_db::tables::{MasterRef, PlaceStatus};
 use sc_kernel::Ctx;
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 const WARN: Code = Code::new("TST0001");
 const GREW: Code = Code::new("TST0002");
@@ -301,6 +301,48 @@ impl Command<Ctx> for Panic {
     }
 }
 
+/// What `t.env` saw in its environment.
+#[derive(Serialize, JsonSchema)]
+pub struct EnvSeen {
+    pub scratch: String,
+    pub identity: std::collections::BTreeMap<String, String>,
+    pub stale: bool,
+}
+
+/// Reports the scratch folder and the worker identity of its environment. It leaves a
+/// marker file, so a second run in the same folder shows whether the folder was cleaned.
+struct SeeEnv;
+
+impl Command<Ctx> for SeeEnv {
+    type Params = NoParams;
+    type Output = EnvSeen;
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.env", &[], &[], &[], &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<EnvSeen, Diagnostic> {
+        let scratch = ctx
+            .env
+            .scratch
+            .clone()
+            .expect("the step has a scratch folder");
+        let workers = ctx
+            .env
+            .workers
+            .as_ref()
+            .and_then(|w| w.downcast_ref::<sc_worker::Workers>())
+            .expect("the step has the workers");
+        let stale = scratch.join("marker").exists();
+        std::fs::write(scratch.join("marker"), b"x").expect("the scratch folder exists");
+        Ok(EnvSeen {
+            scratch: scratch.display().to_string(),
+            identity: workers.identity(),
+            stale,
+        })
+    }
+}
+
 /// Emits the warning `TST0001`.
 struct Warn;
 
@@ -338,6 +380,7 @@ pub fn registry() -> Arc<Registry> {
     r.add(Box::new(Panic));
     r.add(Box::new(SetIr));
     r.add(Box::new(Warn));
+    r.add(Box::new(SeeEnv));
     r.add(Box::new(Level));
     Arc::new(r.finish().unwrap())
 }

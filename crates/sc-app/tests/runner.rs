@@ -592,3 +592,92 @@ fn work_budget_zero_is_unlimited() {
     let (_, r, _) = run(&text(10));
     assert!(r.ok);
 }
+
+/// A worker set with one pinned worker `sat`.
+fn pinned(dir: &std::path::Path) -> sc_worker::Workers {
+    let manifest = dir.join("workers.json");
+    let text = serde_json::json!({
+        "format": 1,
+        "workers": {"sat": {"path": "/opt/sat", "version": "3", "blake3": "ab".repeat(32)}}
+    });
+    std::fs::write(&manifest, text.to_string()).unwrap();
+    sc_worker::Workers::from_manifest(&manifest).unwrap()
+}
+
+#[test]
+fn step_env_has_workers_and_scratch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let workers = pinned(tmp.path());
+    let work = tmp.path().join("work");
+    // A folder that an earlier run left behind.
+    std::fs::create_dir_all(work.join("b")).unwrap();
+    std::fs::write(work.join("b/marker"), b"old").unwrap();
+    let text = flow_of(&[("a", "t.env", ""), ("b", "t.env", "")]);
+    let mut sess = Session::new(registry(), build(), &workers)
+        .unwrap()
+        .with_work_dir(work.clone());
+    let seen = |r: &RunReport, i: usize| r.outputs[i].1.clone();
+    let rep = sess.run_flow(&flow(&text), &opts(), &mut []).unwrap();
+    assert!(rep.ok);
+    let (first, second) = (seen(&rep, 0), seen(&rep, 1));
+    assert_eq!(first["scratch"], work.join("a").display().to_string());
+    assert_eq!(second["scratch"], work.join("b").display().to_string());
+    assert_eq!(first["identity"]["sat"], workers.identity()["sat"]);
+    assert!(
+        first["identity"]["sat"]
+            .as_str()
+            .unwrap()
+            .starts_with("3 blake3:abab")
+    );
+    // The stale marker of `b` was removed before the step ran.
+    assert_eq!(first["stale"], false);
+    assert_eq!(second["stale"], false);
+    assert!(work.join("a/marker").is_file());
+    // A second run in the same session starts from empty folders again.
+    let r2 = sess.run_flow(&flow(&text), &opts(), &mut []).unwrap();
+    assert_eq!(seen(&r2, 0)["stale"], false);
+    assert_eq!(seen(&r2, 1)["stale"], false);
+}
+
+#[test]
+fn default_scratch_is_a_session_temp_folder() {
+    let mut s = session();
+    let r = s
+        .run_flow(&flow(&flow_of(&[("a", "t.env", "")])), &opts(), &mut [])
+        .unwrap();
+    let dir = std::path::PathBuf::from(r.outputs[0].1["scratch"].as_str().unwrap());
+    assert!(dir.is_absolute());
+    assert!(dir.ends_with("a"));
+    assert!(dir.is_dir());
+    drop(s);
+    assert!(!dir.exists());
+}
+
+#[test]
+fn scratch_failure_fails_the_step() {
+    let t = tempfile::tempdir().unwrap();
+    // The work folder is a file, so a step folder cannot be created in it.
+    let work = t.path().join("work");
+    std::fs::write(&work, b"x").unwrap();
+    let mut s = session().with_work_dir(work);
+    let sink = Shared::default();
+    let r = s
+        .run_flow(
+            &flow(&flow_of(&[("a", "t.env", "")])),
+            &opts(),
+            &mut [Box::new(sink.clone())],
+        )
+        .unwrap();
+    assert_eq!(statuses(&r), [("a", StepStatus::Failed)]);
+    let events = sink.events();
+    let d = diag_events(&events)
+        .into_iter()
+        .find(|d| d.code.as_str() == "IO0002")
+        .expect("IO0002");
+    assert!(d.message.contains("scratch folder `a`"), "{}", d.message);
+    assert!(
+        !d.message.contains(t.path().to_str().unwrap()),
+        "{}",
+        d.message
+    );
+}

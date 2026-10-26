@@ -1,6 +1,9 @@
 //! The command context: the database plus the environment of a step.
 
+use std::any::Any;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use sc_api::diag::{Code, Diagnostic};
 use sc_api::event::EventBuf;
@@ -52,6 +55,11 @@ pub struct Env {
     pub events: EventBuf,
     /// The backend that ran, by kernel name.
     pub backends: BTreeMap<String, String>,
+    /// The pinned workers. The app puts an `Arc<sc_worker::Workers>` here; this crate
+    /// cannot name the type.
+    pub workers: Option<Arc<dyn Any + Send + Sync>>,
+    /// The step's folder for worker job directories. It exists while the step runs.
+    pub scratch: Option<PathBuf>,
 }
 
 impl Env {

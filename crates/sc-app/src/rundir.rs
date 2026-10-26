@@ -130,6 +130,13 @@ impl RunDir {
         checkpoints_in(&self.root)
     }
 
+    /// The folder of the scratch folders of the steps (`work`). It holds worker job
+    /// directories and no run output; it is created when the first step needs it.
+    #[must_use]
+    pub fn work(&self) -> PathBuf {
+        self.root.join("work")
+    }
+
     /// The folder of the reports.
     #[must_use]
     pub fn report(&self) -> PathBuf {

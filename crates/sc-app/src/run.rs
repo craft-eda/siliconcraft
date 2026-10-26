@@ -210,6 +210,7 @@ pub fn execute(reg: Arc<Registry>, mut inv: Invocation) -> Result<RunReport, Dia
     if let Some(run) = &run {
         write_json(&run.config_lock(), &lock)?;
         write_json(&run.config_local(), &config_local(&reg, &p.res))?;
+        session = session.with_work_dir(run.work());
         session = session.with_store(Box::new(CheckpointStore::new(
             run,
             inv.input_run.clone(),

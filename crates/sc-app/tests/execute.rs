@@ -702,3 +702,36 @@ fn in_place_migrate_only_alone() {
     );
     assert!(run("three", &with_out).unwrap().ok);
 }
+
+#[test]
+fn scratch_not_in_outputs() {
+    let c = Case::new();
+    let flow = flow_of(&[("a", "t.env", ""), ("b", "t.env", "")]);
+    let r = c.go("run", &flow, None, None).unwrap();
+    assert!(r.ok);
+    let run = c.dir("run");
+    // The worker folders live under `<run>/work`, one per step.
+    assert!(run.join("work/a/marker").is_file());
+    assert!(run.join("work/b/marker").is_file());
+    // No run output names the work folder or the run directory.
+    let root = run.display().to_string();
+    let mut texts = vec![(
+        "events.jsonl".to_owned(),
+        std::fs::read(run.join("events.jsonl")).unwrap(),
+    )];
+    for (name, bytes) in checkpoints(&run) {
+        texts.push((name, bytes));
+    }
+    for entry in std::fs::read_dir(run.join("report")).unwrap() {
+        let p = entry.unwrap().path();
+        texts.push((p.display().to_string(), std::fs::read(p).unwrap()));
+    }
+    for (name, bytes) in texts {
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains(&root), "{name} names the run directory");
+        assert!(
+            !text.contains("work/a") && !text.contains("work/b"),
+            "{name} names the work folder"
+        );
+    }
+}
