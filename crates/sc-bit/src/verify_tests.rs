@@ -146,7 +146,6 @@ fn other_kinds_have_no_second_fanin_value() {
     let (mut ir, m, [a, b, _]) = base();
     let (_, q) = ir.dff(m, dff_spec(a, b), None).unwrap();
     ir.nodes.fanin.set(q.node().raw(), [0, 5]);
-    // The element row is also wrong (it is row 0, and the first value stays 0).
     assert_only(&ir, "BIT0102");
     let (mut ir, _, [a, _, _]) = base();
     ir.nodes.fanin.set(a.node().raw(), [0, 1]);
@@ -308,16 +307,22 @@ fn inst_summary_is_transitive_through_levels() {
 fn duplicate_output_bit_is_bit0104() {
     let (mut ir, m, [a, b, _]) = base();
     ir.add_output(m, "y", 0, a).unwrap();
-    ir.add_output(m, "y", 0, b).unwrap();
+    let p = ir.add_output(m, "y", 1, b).unwrap();
+    assert_ok(&ir);
+    ir.ports.bit.set(p.raw(), 0);
     assert_only(&ir, "BIT0104");
+    // Not ascending.
     let (mut ir, m, [a, b, _]) = base();
-    ir.add_output(m, "y", 1, a).unwrap();
-    ir.add_output(m, "y", 0, b).unwrap();
+    let p = ir.add_output(m, "y", 0, a).unwrap();
+    ir.add_output(m, "y", 1, b).unwrap();
+    ir.ports.bit.set(p.raw(), 5);
     assert_only(&ir, "BIT0104");
+    // Other names and the input class are apart.
     let (mut ir, m, [a, b, _]) = base();
     ir.add_output(m, "y", 0, a).unwrap();
     ir.add_output(m, "z", 0, b).unwrap();
     ir.add_output(m, "y", 1, b).unwrap();
+    ir.add_output(m, "a", 0, b).unwrap();
     assert_ok(&ir);
 }
 
@@ -428,9 +433,13 @@ fn cell_shape_is_bit0106() {
 fn inst_port_mismatch_is_bit0107() {
     let (mut ir, m, [a, _, _]) = base();
     let l = leaf(&mut ir, true);
-    ir.inst(m, l, "u", &[a]).unwrap();
-    // A port added after the instance was made.
-    ir.add_input(l, "z", 0).unwrap();
+    let (i, _) = ir.inst(m, l, "u", &[a]).unwrap();
+    // The callee becomes a module with two input ports and one output port.
+    let wide = ir.add_module("wide");
+    let x = ir.add_input(wide, "x", 0).unwrap();
+    ir.add_input(wide, "y", 0).unwrap();
+    ir.add_output(wide, "o", 0, x).unwrap();
+    ir.insts.callee.set(i.raw(), wide.raw());
     assert_only(&ir, "BIT0107");
     let (mut ir, m, [a, _, _]) = base();
     let l = leaf(&mut ir, true);
@@ -462,6 +471,48 @@ fn dead_dp_region_is_bit0108() {
     let g = ir.and(m, a, b, Some(DpRegionId::new(1))).unwrap();
     ir.kill_node(g.node()).unwrap();
     assert!(verify(&ir, &t).is_ok());
+}
+
+#[test]
+fn dead_row_region_out_of_range_is_bit0108() {
+    // A dead row must still load, so its tag stays in range.
+    let (mut ir, m, [a, b, _]) = base();
+    let g = ir.and(m, a, b, Some(DpRegionId::new(9))).unwrap();
+    ir.kill_node(g.node()).unwrap();
+    assert_only(&ir, "BIT0108");
+    let (mut ir, m, [a, b, _]) = base();
+    let (cell, _) = ir
+        .cell(
+            m,
+            CellKind::HalfAdder,
+            lc(0),
+            &[a, b],
+            Some(DpRegionId::new(9)),
+        )
+        .unwrap();
+    ir.kill_cell(cell).unwrap();
+    assert_only(&ir, "BIT0108");
+}
+
+#[test]
+fn region_faults_are_reported_once_per_region() {
+    let (mut ir, m, [a, b, c]) = base();
+    let bad = Some(DpRegionId::new(9));
+    for l in [a, b, c] {
+        ir.and(m, l, l, bad).unwrap();
+    }
+    assert_eq!(codes(&ir), ["BIT0108"]);
+    // Several modules on one region: one report for the region, not one per row.
+    let (mut ir, m, [a, b, c]) = base();
+    let m2 = ir.add_module("other");
+    let x = ir.add_input(m2, "x", 0).unwrap();
+    let r = Some(DpRegionId::new(0));
+    ir.and(m, a, b, r).unwrap();
+    for _ in 0..3 {
+        ir.and(m2, x, x, r).unwrap();
+    }
+    ir.and(m, c, c, r).unwrap();
+    assert_eq!(codes(&ir), ["BIT0108"]);
 }
 
 #[test]
@@ -555,22 +606,24 @@ fn tri_row_mismatch_is_bit0110() {
     assert_only(&ir, "BIT0110");
     // A row in another module than its port.
     let (mut ir, m, [a, b, _]) = base();
-    let t = ir.add_tri_output(m, "t", 0, a, b, lc(0)).unwrap();
+    ir.add_tri_output(m, "t", 0, a, b, lc(0)).unwrap();
     let m2 = ir.add_module("other");
     ir.ports.module.set(ir.ports.module.len() - 1, m2.raw());
-    let _ = t;
-    assert!(codes(&ir).iter().all(|c| c == "BIT0110"));
-    assert_ne!(codes(&ir).len(), 0);
+    assert_only(&ir, "BIT0110");
 }
 
 #[test]
 fn instantiated_tri_port_is_bit0112() {
-    let (mut ir, m, [a, b, _]) = base();
+    let (mut ir, m, [a, _, _]) = base();
+    // A module with one input and no outputs, instantiated, then swapped for a module with
+    // the same ports and a tri-state port.
+    let plain = ir.add_module("plain");
+    ir.add_input(plain, "x", 0).unwrap();
+    let (i, _) = ir.inst(m, plain, "u", &[a]).unwrap();
     let l = ir.add_module("leaf");
     let x = ir.add_input(l, "x", 0).unwrap();
     ir.add_tri_output(l, "t", 0, x, x, lc(0)).unwrap();
-    ir.inst(m, l, "u", &[a]).unwrap();
-    let _ = b;
+    ir.insts.callee.set(i.raw(), l.raw());
     assert_only(&ir, "BIT0112");
     assert_eq!(codes(&ir).len(), 1);
 }
@@ -597,7 +650,7 @@ fn recursive_hierarchy_is_bit0111() {
 #[test]
 fn diagnostics_are_sorted() {
     let (mut ir, m, [a, b, c]) = base();
-    // Created first, but reported after: a bad region tag (BIT0108) on node 4.
+    // Created first, but reported last: a bad region tag (BIT0108) on node 4.
     ir.and(m, a, b, Some(DpRegionId::new(9))).unwrap();
     // Two unsorted ANDs (BIT0102) on nodes 5 and 6, and a bad fanin (BIT0101) on node 7.
     let g5 = ir.and(m, a, c, None).unwrap();
@@ -625,9 +678,27 @@ fn diagnostics_are_sorted() {
             ("BIT0101", "bnode#7"),
             ("BIT0102", "bnode#5"),
             ("BIT0102", "bnode#6"),
-            ("BIT0108", "bnode#4"),
+            ("BIT0108", "dp_region#9"),
         ]
     );
+}
+
+#[test]
+fn diagnostics_are_sorted_by_kind_then_id() {
+    let (mut ir, m, [a, b, _]) = base();
+    ir.add_output(m, "y", 0, a).unwrap();
+    let p = ir.add_output(m, "y", 1, b).unwrap();
+    // A duplicate bit on port 4, and the node of input a naming port 1.
+    ir.ports.bit.set(p.raw(), 0);
+    ir.nodes.fanin.set(a.node().raw(), [1, 0]);
+    let r = verify(&ir, &regions(4));
+    let got: Vec<&str> = r
+        .diags
+        .iter()
+        .map(|d| d.message.split(':').next().unwrap_or_default())
+        .collect();
+    // Nodes come before ports, whatever their IDs.
+    assert_eq!(got, ["bnode#1", "bport#0", "bport#4"]);
 }
 
 #[test]
@@ -671,6 +742,8 @@ enum Op {
     KillCell(usize),
     KillInst(usize),
     Inst([usize; 4]),
+    Replace(usize, usize, bool),
+    SetFanin(usize, usize, usize, bool),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -710,7 +783,10 @@ fn op() -> impl Strategy<Value = Op> {
         ix.clone().prop_map(Op::Kill),
         ix.clone().prop_map(Op::KillCell),
         ix.clone().prop_map(Op::KillInst),
-        [ix.clone(), ix.clone(), ix.clone(), ix].prop_map(Op::Inst),
+        [ix.clone(), ix.clone(), ix.clone(), ix.clone()].prop_map(Op::Inst),
+        (ix.clone(), ix.clone(), any::<bool>()).prop_map(|(a, b, n)| Op::Replace(a, b, n)),
+        (ix.clone(), 0usize..2, ix, any::<bool>())
+            .prop_map(|(n, i, l, c)| Op::SetFanin(n, i, l, c)),
     ]
 }
 
@@ -841,6 +917,29 @@ impl Run {
                 let is = ir.insts_of(m);
                 if !is.is_empty() {
                     let _ = ir.kill_inst(is[n % is.len()]);
+                }
+            }
+            // Edits keep every edge from a lower to a higher node ID, so they never make a
+            // loop through logic.
+            Op::Replace(a, b, neg) => {
+                let old = self.lit(ir, a, false);
+                let new = self.lit(ir, b, neg);
+                if old.node().raw() != 0 && new.node() < old.node() {
+                    let _ = ir.replace_uses(old, new);
+                }
+            }
+            Op::SetFanin(n, i, l, neg) => {
+                let gates: Vec<NodeId> = ir
+                    .nodes_of(m)
+                    .into_iter()
+                    .filter(|&g| matches!(ir.node_kind(g), NodeKind::And | NodeKind::Xor))
+                    .collect();
+                if !gates.is_empty() {
+                    let g = gates[n % gates.len()];
+                    let l = self.lit(ir, l, neg);
+                    if l.node() < g {
+                        ir.set_fanin(g, i, l).unwrap();
+                    }
                 }
             }
             Op::Inst(v) => {

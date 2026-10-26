@@ -278,14 +278,79 @@ fn tri_output_binds_cell() {
     assert_eq!(ir.tri_en(t), en);
     assert_eq!(ir.tri_data(t), data);
     assert_eq!(ir.tri_cell(t), lc(5));
-    // Builder only: tri-state ports are not instance outputs. The verifier rejects an
-    // instance of a module with a tri-state port, the builder does not look.
+}
+
+#[test]
+fn inst_of_tri_module_is_bit0112() {
+    let (mut ir, m, [en, _, _]) = base();
     let o = ir.add_module("o");
     let inner = ir.add_input(o, "x", 0).unwrap();
     ir.add_output(o, "y", 0, inner).unwrap();
+    ir.add_tri_output(o, "t", 0, inner, inner, lc(5)).unwrap();
+    assert_eq!(code(&ir.inst(m, o, "u", &[en]).unwrap_err()), "BIT0112");
+    assert_eq!(ir.insts_of(m).len(), 0);
+}
+
+#[test]
+fn tri_on_instantiated_module_is_bit0112() {
+    let (mut ir, m, [en, data, _]) = base();
+    let o = ir.add_module("o");
+    let inner = ir.add_input(o, "x", 0).unwrap();
+    let (i, _) = ir.inst(m, o, "u", &[en]).unwrap();
+    let err = ir.add_tri_output(o, "t", 0, inner, inner, lc(5));
+    assert_eq!(code(&err.unwrap_err()), "BIT0112");
+    // Another module is not affected, and a killed instance frees its callee.
+    assert!(ir.add_tri_output(m, "t", 0, en, data, lc(5)).is_ok());
+    ir.kill_inst(i).unwrap();
     assert!(ir.add_tri_output(o, "t", 0, inner, inner, lc(5)).is_ok());
-    let (_, outs) = ir.inst(m, o, "u", &[en]).unwrap();
-    assert_eq!(outs.len(), 1);
+}
+
+#[test]
+fn port_on_instantiated_module_is_bit0107() {
+    let (mut ir, m, [a, _, _]) = base();
+    let o = ir.add_module("o");
+    let x = ir.add_input(o, "x", 0).unwrap();
+    let (i, _) = ir.inst(m, o, "u", &[a]).unwrap();
+    assert_eq!(code(&ir.add_input(o, "z", 0).unwrap_err()), "BIT0107");
+    assert_eq!(code(&ir.add_output(o, "y", 0, x).unwrap_err()), "BIT0107");
+    assert_eq!(ir.ports_of(o).len(), 1);
+    ir.kill_inst(i).unwrap();
+    assert!(ir.add_input(o, "z", 0).is_ok());
+    assert!(ir.add_output(o, "y", 0, x).is_ok());
+}
+
+#[test]
+fn port_bits_ascend() {
+    let (mut ir, m, [a, b, _]) = base();
+    // The inputs a, b, c are bit 0 of their own names.
+    assert_eq!(code(&ir.add_input(m, "a", 0).unwrap_err()), "BIT0104");
+    assert!(ir.add_input(m, "a", 1).is_ok());
+    assert_eq!(code(&ir.add_input(m, "a", 1).unwrap_err()), "BIT0104");
+    assert_eq!(code(&ir.add_input(m, "a", 0).unwrap_err()), "BIT0104");
+    assert!(ir.add_output(m, "y", 4, a).is_ok());
+    assert_eq!(code(&ir.add_output(m, "y", 4, b).unwrap_err()), "BIT0104");
+    assert_eq!(code(&ir.add_output(m, "y", 3, b).unwrap_err()), "BIT0104");
+    assert!(ir.add_output(m, "y", 5, b).is_ok());
+    // Outputs and tri-state outputs share a class; inputs are another class.
+    assert_eq!(
+        code(&ir.add_tri_output(m, "y", 5, a, b, lc(0)).unwrap_err()),
+        "BIT0104"
+    );
+    assert!(ir.add_tri_output(m, "y", 6, a, b, lc(0)).is_ok());
+    assert!(ir.add_output(m, "a", 0, a).is_ok());
+    // A refusal leaves no node and no port behind.
+    let (nodes, ports) = (ir.node_count(), ir.ports_of(m).len());
+    let _ = ir.add_input(m, "a", 0);
+    assert_eq!((ir.node_count(), ir.ports_of(m).len()), (nodes, ports));
+    // The other module has its own bits.
+    let o = ir.add_module("o");
+    assert!(ir.add_input(o, "a", 0).is_ok());
+}
+
+#[test]
+fn self_inst_is_bit0111() {
+    let (mut ir, m, _) = base();
+    assert_eq!(code(&ir.inst(m, m, "u", &[]).unwrap_err()), "BIT0111");
 }
 
 #[test]
@@ -312,7 +377,6 @@ fn inst_checks_shape() {
     for bad in [
         ir.inst(m, leaf, "u1", &[a]),
         ir.inst(m, leaf, "u1", &[a, b, a]),
-        ir.inst(m, m, "u1", &[]),
         ir.inst(m, BModuleId::new(77), "u1", &[a, b]),
     ] {
         assert_eq!(code(&bad.unwrap_err()), "BIT0107");

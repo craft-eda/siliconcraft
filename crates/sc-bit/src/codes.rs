@@ -91,13 +91,15 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BIT0107,
         summary: "instance does not match its module",
-        explanation: "An instance needs a live callee module other than its own module, and \
-                      one input per input port of the callee. Severity: error.",
+        explanation: "An instance needs a live callee module, one input per input port of the \
+                      callee and one live output node per output port of the callee, and \
+                      the output nodes of a dead instance are dead. A module with a live \
+                      instance takes no new input or output port. Severity: error.",
     },
     CodeInfo {
         code: BIT0108,
         summary: "region tag not valid",
-        explanation: "A tag on a live node or cell names a live datapath region, and all nodes and cells of one region are in one module. Severity: error.",
+        explanation: "A tag on any node or cell row, live or dead, names a region of the table. A tag on a live row names a live region, and all live rows of one region are in one module. Severity: error.",
     },
     CodeInfo {
         code: BIT0109,
@@ -117,7 +119,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BIT0112,
         summary: "tri-state module instantiated",
-        explanation: "A module with a tri-state output port is a top-level module and cannot be instantiated, because an instance has no tri-state output. Severity: error.",
+        explanation: "A module with a tri-state output port is a top-level module and cannot be instantiated, because an instance has no tri-state output. A module with a live instance takes no tri-state port. Severity: error.",
     },
     CodeInfo {
         code: BIT0113,

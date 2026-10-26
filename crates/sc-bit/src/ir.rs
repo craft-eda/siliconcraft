@@ -12,7 +12,9 @@ use sc_core::id::{DpRegionId, LibCellId};
 use sc_db::Column;
 use sc_db::error::{DB0001, DB0002};
 
-use crate::codes::{BIT0001, BIT0002, BIT0003, BIT0101, BIT0106, BIT0107};
+use crate::codes::{
+    BIT0001, BIT0002, BIT0003, BIT0101, BIT0104, BIT0106, BIT0107, BIT0111, BIT0112,
+};
 use crate::ids::{
     BInstId, BModuleId, BPortId, BStrId, CellId, MAX_NODES, NONE, NodeId, SeqId, TriId,
 };
@@ -181,8 +183,12 @@ pub struct BitIr {
     pub(crate) tris: TriTable,
     pub(crate) strings: Column<Arc<str>>,
     interner: BTreeMap<Arc<str>, u32>,
-    /// Per module: the number of input ports and of output ports (tri-state ports excluded).
-    mod_ports: Vec<[u32; 2]>,
+    /// Per module: the number of input ports, of output ports (tri-state ports excluded), of
+    /// tri-state ports, and of live instances of the module.
+    mod_ports: Vec<[u32; 4]>,
+    /// Per (module, name, is input): the last bit of that name, by the builder's rule that
+    /// bits ascend.
+    port_bits: BTreeMap<(u32, u32, bool), u32>,
     /// Lowers the node limit, so a test can reach it.
     #[cfg(test)]
     max_nodes: u32,
@@ -234,16 +240,28 @@ impl BitIr {
                 .entry(Arc::clone(s))
                 .or_insert_with(|| u32::try_from(i).unwrap_or(NONE));
         }
-        let mut mod_ports = vec![[0u32; 2]; modules.alive.len() as usize];
+        let mut mod_ports = vec![[0u32; 4]; modules.alive.len() as usize];
+        let mut port_bits = BTreeMap::new();
         for i in 0..ports.dir.len() {
-            let m = *ports.module.get(i) as usize;
-            let col = match ports.dir.get(i) {
+            let m = *ports.module.get(i);
+            let dir = *ports.dir.get(i);
+            let col = match dir {
                 BitPortDir::In => 0,
                 BitPortDir::Out => 1,
-                BitPortDir::TriOut => continue,
+                BitPortDir::TriOut => 2,
             };
-            if let Some(c) = mod_ports.get_mut(m) {
+            if let Some(c) = mod_ports.get_mut(m as usize) {
                 c[col] += 1;
+            }
+            if let Some(&name) = interner.get(&**strings.get(*ports.name.get(i))) {
+                port_bits.insert((m, name, dir == BitPortDir::In), *ports.bit.get(i));
+            }
+        }
+        for i in 0..insts.alive.len() {
+            if let Some(c) = mod_ports.get_mut(*insts.callee.get(i) as usize)
+                && *insts.alive.get(i)
+            {
+                c[3] += 1;
             }
         }
         BitIr {
@@ -257,6 +275,7 @@ impl BitIr {
             strings,
             interner,
             mod_ports,
+            port_bits,
             #[cfg(test)]
             max_nodes: MAX_NODES,
         }
@@ -321,6 +340,38 @@ impl BitIr {
         lits.iter().try_for_each(|&l| self.check_lit(m, l))
     }
 
+    /// The bits of one port name go up: `bit` must be above the last bit of `name` in `m`
+    /// (outputs and tri-state outputs share a class, inputs are another).
+    fn check_port_bit(
+        &self,
+        m: BModuleId,
+        name: &str,
+        bit: u32,
+        dir: BitPortDir,
+    ) -> Result<(), Diagnostic> {
+        let Some(&id) = self.interner.get(name) else {
+            return Ok(());
+        };
+        match self.port_bits.get(&(m.raw(), id, dir == BitPortDir::In)) {
+            Some(&last) if bit <= last => Err(Diagnostic::error(
+                BIT0104,
+                format!("bit {bit} of `{name}` in {m} is not above the last bit {last}"),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// A module with a live instance takes no new input or output port.
+    fn check_not_instantiated(&self, m: BModuleId) -> Result<(), Diagnostic> {
+        if self.mod_ports[m.index()][3] > 0 {
+            return Err(Diagnostic::error(
+                BIT0107,
+                format!("{m} has a live instance, so its ports cannot change"),
+            ));
+        }
+        Ok(())
+    }
+
     /// Room for `n` more nodes.
     fn room(&self, n: u32) -> Result<(), Diagnostic> {
         #[cfg(test)]
@@ -365,11 +416,14 @@ impl BitIr {
         self.ports.driver.push(driver);
         self.ports.module.push(m.raw());
         self.ports.name.push(name);
-        match dir {
-            BitPortDir::In => self.mod_ports[m.index()][0] += 1,
-            BitPortDir::Out => self.mod_ports[m.index()][1] += 1,
-            BitPortDir::TriOut => {}
-        }
+        let col = match dir {
+            BitPortDir::In => 0,
+            BitPortDir::Out => 1,
+            BitPortDir::TriOut => 2,
+        };
+        self.mod_ports[m.index()][col] += 1;
+        self.port_bits
+            .insert((m.raw(), name, dir == BitPortDir::In), bit);
         BPortId::new(id)
     }
 
@@ -380,16 +434,20 @@ impl BitIr {
         let name = self.intern(name);
         let id = self.modules.alive.push(true);
         self.modules.name.push(name);
-        self.mod_ports.push([0, 0]);
+        self.mod_ports.push([0; 4]);
         BModuleId::new(id)
     }
 
     /// Adds an input port bit and its node, and returns the node's literal.
     ///
     /// # Errors
-    /// `DB0001` or `DB0002` for a dead or missing module, `BIT0002` at the node limit.
+    /// `DB0001` or `DB0002` for a dead or missing module, `BIT0107` when the module has a live
+    /// instance, `BIT0104` when `bit` is not above the last bit of `name`, `BIT0002` at the
+    /// node limit.
     pub fn add_input(&mut self, m: BModuleId, name: &str, bit: u32) -> Result<Lit, Diagnostic> {
         self.check_module(m)?;
+        self.check_not_instantiated(m)?;
+        self.check_port_bit(m, name, bit, BitPortDir::In)?;
         self.room(1)?;
         let port = self.ports.bit.len();
         let node = self.push_node(m.raw(), NodeKind::Input, [port, 0], None);
@@ -401,8 +459,9 @@ impl BitIr {
     /// Adds an output port bit driven by `driver`.
     ///
     /// # Errors
-    /// `DB0001` or `DB0002` for a dead or missing module, `BIT0101` for a driver that is not
-    /// valid.
+    /// `DB0001` or `DB0002` for a dead or missing module, `BIT0107` when the module has a live
+    /// instance, `BIT0104` when `bit` is not above the last bit of `name`, `BIT0101` for a
+    /// driver that is not valid.
     pub fn add_output(
         &mut self,
         m: BModuleId,
@@ -411,6 +470,8 @@ impl BitIr {
         driver: Lit,
     ) -> Result<BPortId, Diagnostic> {
         self.check_module(m)?;
+        self.check_not_instantiated(m)?;
+        self.check_port_bit(m, name, bit, BitPortDir::Out)?;
         self.check_lit(m, driver)?;
         Ok(self.push_port(m, name, bit, BitPortDir::Out, driver.raw()))
     }
@@ -420,8 +481,9 @@ impl BitIr {
     /// inside it.
     ///
     /// # Errors
-    /// `DB0001` or `DB0002` for a dead or missing module, `BIT0101` for an enable or data
-    /// literal that is not valid.
+    /// `DB0001` or `DB0002` for a dead or missing module, `BIT0112` when the module has a live
+    /// instance, `BIT0104` when `bit` is not above the last bit of `name`, `BIT0101` for an
+    /// enable or data literal that is not valid.
     pub fn add_tri_output(
         &mut self,
         m: BModuleId,
@@ -432,6 +494,13 @@ impl BitIr {
         cell: LibCellId,
     ) -> Result<TriId, Diagnostic> {
         self.check_module(m)?;
+        if self.mod_ports[m.index()][3] > 0 {
+            return Err(Diagnostic::error(
+                BIT0112,
+                format!("{m} has a live instance and cannot get a tri-state port"),
+            ));
+        }
+        self.check_port_bit(m, name, bit, BitPortDir::TriOut)?;
         self.check_lits(m, &[en, data])?;
         let id = self.tris.alive.push(true);
         self.tris.cell.push(cell.raw());
@@ -675,9 +744,10 @@ impl BitIr {
     /// (tri-state ports are not instance outputs).
     ///
     /// # Errors
-    /// `BIT0107` when `callee` is missing, dead or `m` itself, or the input count differs
-    /// from the callee's input ports; `DB0001` or `DB0002` for a dead or missing `m`,
-    /// `BIT0101` for an input that is not valid, `BIT0002` at the node limit.
+    /// `BIT0107` when `callee` is missing or dead, or the input count differs from the
+    /// callee's input ports; `BIT0111` when `callee` is `m` itself; `BIT0112` when `callee`
+    /// has a tri-state port; `DB0001` or `DB0002` for a dead or missing `m`, `BIT0101` for an
+    /// input that is not valid, `BIT0002` at the node limit.
     pub fn inst(
         &mut self,
         m: BModuleId,
@@ -686,16 +756,25 @@ impl BitIr {
         inputs: &[Lit],
     ) -> Result<(BInstId, Vec<Lit>), Diagnostic> {
         self.check_module(m)?;
-        if callee == m
-            || callee.raw() >= self.modules.alive.len()
-            || !*self.modules.alive.get(callee.raw())
-        {
+        if callee == m {
             return Err(Diagnostic::error(
-                BIT0107,
-                format!("{callee} is not a live module other than {m}"),
+                BIT0111,
+                format!("{m} cannot instantiate itself"),
             ));
         }
-        let [n_in, n_out] = self.mod_ports[callee.index()];
+        if callee.raw() >= self.modules.alive.len() || !*self.modules.alive.get(callee.raw()) {
+            return Err(Diagnostic::error(
+                BIT0107,
+                format!("{callee} is not a live module"),
+            ));
+        }
+        let [n_in, n_out, n_tri, _] = self.mod_ports[callee.index()];
+        if n_tri > 0 {
+            return Err(Diagnostic::error(
+                BIT0112,
+                format!("{callee} has a tri-state port and cannot be instantiated"),
+            ));
+        }
         if inputs.len() != n_in as usize {
             return Err(Diagnostic::error(
                 BIT0107,
@@ -717,6 +796,7 @@ impl BitIr {
         self.insts.module.push(m.raw());
         self.insts.name.push(name);
         self.insts.pins.push([start, n_in]);
+        self.mod_ports[callee.index()][3] += 1;
         let outs = (0..n_out)
             .map(|k| {
                 Lit::new(
@@ -1330,6 +1410,10 @@ impl BitIr {
         let outs = self.outputs_of(NodeKind::InstOut, inst.raw());
         self.kill_outputs(Owner::Inst(inst.raw()), &inst.to_string(), &outs)?;
         self.insts.alive.set(inst.raw(), false);
+        let callee = *self.insts.callee.get(inst.raw()) as usize;
+        if let Some(c) = self.mod_ports.get_mut(callee) {
+            c[3] = c[3].saturating_sub(1);
+        }
         Ok(())
     }
 

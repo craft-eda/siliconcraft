@@ -127,6 +127,29 @@ fn bit_checkpoint_round_trip() {
     got.add_input(m, "a", 7).unwrap();
     assert_eq!(got.str_count(), before);
     assert!(!got.content_eq(&ir));
+    // The port rules are rebuilt: bits ascend, and a module with a live instance takes no
+    // new port.
+    assert_eq!(
+        sc_api::diag::Diagnostic::clone(&got.add_input(m, "a", 7).unwrap_err())
+            .code
+            .as_str(),
+        "BIT0104"
+    );
+    let leaf = got.modules()[0];
+    let x = got.nodes_of(leaf)[0];
+    let err = got.add_input(leaf, "z", 0).unwrap_err();
+    assert_eq!(err.code.as_str(), "BIT0107");
+    let err = got
+        .add_tri_output(
+            leaf,
+            "t",
+            0,
+            Lit::new(x, false),
+            Lit::new(x, false),
+            LibCellId::new(0),
+        )
+        .unwrap_err();
+    assert_eq!(err.code.as_str(), "BIT0112");
 }
 
 #[test]
