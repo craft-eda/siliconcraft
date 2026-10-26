@@ -9,7 +9,6 @@ publish.workspace = true
 workspace = true
 
 [features]
-# Test helpers (`fuzz`) for other crates' tests and the fuzz crate.
 testing = []
 
 [dependencies]

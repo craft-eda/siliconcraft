@@ -9,6 +9,8 @@ use sc_api::diag::{Code, CodeInfo};
 pub const WRD0001: Code = Code::new("WRD0001");
 /// An op kind does not fit the form of the op spec.
 pub const WRD0002: Code = Code::new("WRD0002");
+/// The golden copy cannot be edited.
+pub const WRD0003: Code = Code::new("WRD0003");
 /// A width rule is violated.
 pub const WRD0101: Code = Code::new("WRD0101");
 /// An op has the wrong number of operands.
@@ -39,6 +41,13 @@ pub const CODES: &[CodeInfo] = &[
                       Severity: error.",
     },
     CodeInfo {
+        code: WRD0003,
+        summary: "the golden copy cannot be edited",
+        explanation: "A Word IR with the role golden is a frozen copy, kept to check later \
+                      results against. A builder or edit call on it changed nothing. Edit \
+                      the working value instead. Severity: error.",
+    },
+    CodeInfo {
         code: WRD0101,
         summary: "width rule violated",
         explanation: "The widths of the operands or the result break the rule of the op, or a \
@@ -55,7 +64,8 @@ pub const CODES: &[CodeInfo] = &[
         code: WRD0103,
         summary: "reference to a missing or dead object",
         explanation: "An operand, an operand position, a module or an op that the call names \
-                      does not exist or was killed. The message names it. Severity: error.",
+                      does not exist, was killed, or (for an operand) belongs to another \
+                      module. The message names it. Severity: error.",
     },
     CodeInfo {
         code: WRD0106,
@@ -97,6 +107,6 @@ mod tests {
                 c.code.as_str()
             );
         }
-        assert_eq!(seen.len(), 8);
+        assert_eq!(seen.len(), 9);
     }
 }

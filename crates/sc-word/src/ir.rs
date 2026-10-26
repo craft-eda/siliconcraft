@@ -9,7 +9,7 @@ use sc_core::id::DpRegionId;
 use sc_db::Column;
 
 use crate::bits::Bits;
-use crate::codes::{WRD0001, WRD0002, WRD0101, WRD0102, WRD0103, WRD0106, WRD0109};
+use crate::codes::{WRD0001, WRD0002, WRD0003, WRD0101, WRD0102, WRD0103, WRD0106, WRD0109};
 use crate::ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
 use crate::op::{OpKind, OpSpec, ResetKind, SrcSpan};
 
@@ -57,9 +57,9 @@ pub struct WordIr {
     pub(crate) values_op: Column<u32>,
     pub(crate) values_width: Column<u32>,
     /// Derived from `strings`: the first row of each string.
-    pub(crate) intern: BTreeMap<Arc<str>, u32>,
+    pub(crate) intern: Arc<BTreeMap<Arc<str>, u32>>,
     /// Derived: the port ops (inputs and outputs) of each module in creation order.
-    pub(crate) ports: Vec<Vec<u32>>,
+    pub(crate) ports: Arc<Vec<Vec<u32>>>,
 }
 
 impl Default for WordIr {
@@ -71,7 +71,7 @@ impl Default for WordIr {
 /// The attribute of an op as built, before names are interned.
 enum Attr<'a> {
     Plain([u32; 2]),
-    Port(&'a str),
+    Port(&'a str, OpKind),
     Const(&'a Bits),
     Inst(WModuleId, &'a str),
 }
@@ -103,6 +103,7 @@ fn err(code: sc_api::diag::Code, msg: impl Into<String>) -> Diagnostic {
 ///
 /// # Errors
 /// `WRD0109` for a bit above bit 2, or bit 2 (asynchronous reset) without bit 1 (reset).
+#[allow(dead_code, reason = "the verifier checks register flags with it")]
 pub(crate) fn check_reg_flags(flags: u32) -> Result<(), Diagnostic> {
     if flags & !(REG_ENABLE | REG_RESET | REG_ASYNC) != 0 {
         return Err(err(
@@ -152,8 +153,8 @@ impl WordIr {
             strings: Column::new(),
             values_op: Column::new(),
             values_width: Column::new(),
-            intern: BTreeMap::new(),
-            ports: Vec::new(),
+            intern: Arc::new(BTreeMap::new()),
+            ports: Arc::new(Vec::new()),
         }
     }
 
@@ -177,19 +178,31 @@ impl WordIr {
         }
         let a: Arc<str> = Arc::from(s);
         let i = self.strings.push(Arc::clone(&a));
-        self.intern.insert(a, i);
+        Arc::make_mut(&mut self.intern).insert(a, i);
         i
     }
 
     // ----- modules -----
 
     /// Adds a module.
-    pub fn add_module(&mut self, name: &str) -> WModuleId {
+    ///
+    /// # Errors
+    /// `WRD0003` on a golden value.
+    pub fn add_module(&mut self, name: &str) -> Result<WModuleId, Diagnostic> {
+        self.check_editable()?;
         let n = self.intern(name);
         let id = self.modules_name.push(n);
         self.modules_alive.push(true);
-        self.ports.push(Vec::new());
-        WModuleId::new(id)
+        Arc::make_mut(&mut self.ports).push(Vec::new());
+        Ok(WModuleId::new(id))
+    }
+
+    fn check_editable(&self) -> Result<(), Diagnostic> {
+        if self.role == Role::Golden {
+            Err(err(WRD0003, "the golden copy cannot be edited"))
+        } else {
+            Ok(())
+        }
     }
 
     /// The live modules in ID order.
@@ -355,6 +368,17 @@ impl WordIr {
         Ok(*self.values_width.get(v.raw()))
     }
 
+    /// Like `live_value`, and the value must belong to module `m`.
+    fn live_in(&self, m: WModuleId, v: ValueId) -> Result<u32, Diagnostic> {
+        let w = self.live_value(v)?;
+        let vm = self.op_module(self.value_op(v));
+        if vm == m {
+            Ok(w)
+        } else {
+            Err(err(WRD0103, format!("{v} belongs to {vm}, not to {m}")))
+        }
+    }
+
     fn is_const_value(&self, v: ValueId) -> bool {
         self.op_kind(self.value_op(v)) == OpKind::Const
     }
@@ -370,10 +394,12 @@ impl WordIr {
     /// Adds an op to a module after checking the local rules of its kind.
     ///
     /// The result values get the next `ValueId`s in order. An input or output gets the next
-    /// port index of its module (one index space for both). The region tag is stored as given.
+    /// port index of its direction in its module: input `i` is operand `i` of an instance and
+    /// output `j` is result `j`. The region tag is stored as given.
     ///
     /// # Errors
-    /// `WRD0103` for a missing or dead module, operand or callee, `WRD0002` when the kind does
+    /// `WRD0003` on a golden value, `WRD0103` for a missing or dead module, callee or operand
+    /// (or an operand of another module), `WRD0002` when the kind does
     /// not fit the form of the spec, `WRD0102` for the wrong operand count, `WRD0101` for a
     /// width rule, `WRD0109` for an attribute, `WRD0106` when an instance does not match its
     /// callee. A failing call changes nothing.
@@ -384,12 +410,17 @@ impl WordIr {
         dp_region: Option<DpRegionId>,
         span: Option<SrcSpan<'_>>,
     ) -> Result<OpId, Diagnostic> {
+        self.check_editable()?;
         self.check_module(m)?;
-        let shape = self.plan(&spec)?;
+        let shape = self.plan(m, &spec)?;
         let attr = match shape.attr {
             Attr::Plain(a) => a,
-            Attr::Port(name) => {
-                let index = u32::try_from(self.ports[m.index()].len()).unwrap_or(NONE);
+            Attr::Port(name, kind) => {
+                let same = self.ports[m.index()]
+                    .iter()
+                    .filter(|p| *self.ops_kind.get(**p) == kind)
+                    .count();
+                let index = u32::try_from(same).unwrap_or(NONE);
                 [self.intern(name), index]
             }
             Attr::Const(bits) => {
@@ -459,7 +490,7 @@ impl WordIr {
         }
         self.ops_alive.push(true);
         if matches!(kind, OpKind::Input | OpKind::Output) {
-            self.ports[m.index()].push(id);
+            Arc::make_mut(&mut self.ports)[m.index()].push(id);
         }
         OpId::new(id)
     }
@@ -476,23 +507,23 @@ impl WordIr {
 
     /// Applies the local rules of an op spec.
     #[allow(clippy::too_many_lines, reason = "one arm per op form")]
-    fn plan<'s>(&self, spec: &OpSpec<'s>) -> Result<Shape<'s>, Diagnostic> {
+    fn plan<'s>(&self, m: WModuleId, spec: &OpSpec<'s>) -> Result<Shape<'s>, Diagnostic> {
         match *spec {
             OpSpec::Input { name, width } => {
                 let w = result_width("word.input", u64::from(width))?;
                 Ok(Shape {
                     kind: OpKind::Input,
                     args: vec![],
-                    attr: Attr::Port(name),
+                    attr: Attr::Port(name, OpKind::Input),
                     results: vec![w],
                 })
             }
             OpSpec::Output { name, value } => {
-                self.live_value(value)?;
+                self.live_in(m, value)?;
                 Ok(Shape {
                     kind: OpKind::Output,
                     args: vec![value],
-                    attr: Attr::Port(name),
+                    attr: Attr::Port(name, OpKind::Output),
                     results: vec![],
                 })
             }
@@ -509,9 +540,9 @@ impl WordIr {
                 let w = result_width("word.dontcare", u64::from(width))?;
                 Ok(Shape::plain(OpKind::DontCare, vec![], [0, 0], w))
             }
-            OpSpec::Nary { kind, args } => self.plan_nary(kind, args),
+            OpSpec::Nary { kind, args } => self.plan_nary(m, kind, args),
             OpSpec::Icmp { pred, a, b } => {
-                let (wa, wb) = (self.live_value(a)?, self.live_value(b)?);
+                let (wa, wb) = (self.live_in(m, a)?, self.live_in(m, b)?);
                 if wa != wb {
                     return Err(err(
                         WRD0101,
@@ -526,7 +557,7 @@ impl WordIr {
                 ))
             }
             OpSpec::Slice { a, low, width } => {
-                let wa = self.live_value(a)?;
+                let wa = self.live_in(m, a)?;
                 let w = result_width("word.slice", u64::from(width))?;
                 if u64::from(low) + u64::from(w) > u64::from(wa) {
                     return Err(err(
@@ -537,7 +568,7 @@ impl WordIr {
                 Ok(Shape::plain(OpKind::Slice, vec![a], [low, 0], w))
             }
             OpSpec::Replicate { a, count } => {
-                let wa = self.live_value(a)?;
+                let wa = self.live_in(m, a)?;
                 if count == 0 {
                     return Err(err(WRD0109, "word.replicate: the count must be at least 1"));
                 }
@@ -548,7 +579,7 @@ impl WordIr {
                 if !matches!(kind, OpKind::Zext | OpKind::Sext) {
                     return Err(err(WRD0002, format!("{} is not an extension", kind.name())));
                 }
-                let wa = self.live_value(a)?;
+                let wa = self.live_in(m, a)?;
                 let w = result_width(kind.name(), u64::from(width))?;
                 if w <= wa {
                     return Err(err(
@@ -563,9 +594,9 @@ impl WordIr {
             }
             OpSpec::Mux { sel, t, f } => {
                 let (ws, wt, wf) = (
-                    self.live_value(sel)?,
-                    self.live_value(t)?,
-                    self.live_value(f)?,
+                    self.live_in(m, sel)?,
+                    self.live_in(m, t)?,
+                    self.live_in(m, f)?,
                 );
                 if ws != 1 {
                     return Err(err(WRD0101, format!("word.mux: the select has width {ws}")));
@@ -579,10 +610,10 @@ impl WordIr {
                 Ok(Shape::plain(OpKind::Mux, vec![sel, t, f], [0, 0], wt))
             }
             OpSpec::OnehotMux { sel, data } => {
-                let ws = self.live_value(sel)?;
+                let ws = self.live_in(m, sel)?;
                 let widths = data
                     .iter()
-                    .map(|d| self.live_value(*d))
+                    .map(|d| self.live_in(m, *d))
                     .collect::<Result<Vec<_>, _>>()?;
                 if widths.len() < 2 {
                     return Err(err(
@@ -610,7 +641,7 @@ impl WordIr {
                 Ok(Shape::plain(OpKind::OnehotMux, args, [0, 0], widths[0]))
             }
             OpSpec::Tristate { en, data } => {
-                let (we, wd) = (self.live_value(en)?, self.live_value(data)?);
+                let (we, wd) = (self.live_in(m, en)?, self.live_in(m, data)?);
                 if we != 1 {
                     return Err(err(
                         WRD0101,
@@ -619,9 +650,9 @@ impl WordIr {
                 }
                 Ok(Shape::plain(OpKind::Tristate, vec![en, data], [0, 0], wd))
             }
-            OpSpec::Reg { clk, d, en, reset } => self.plan_reg(clk, d, en, reset),
+            OpSpec::Reg { clk, d, en, reset } => self.plan_reg(m, clk, d, en, reset),
             OpSpec::Latch { en, d } => {
-                let (we, wd) = (self.live_value(en)?, self.live_value(d)?);
+                let (we, wd) = (self.live_in(m, en)?, self.live_in(m, d)?);
                 if we != 1 {
                     return Err(err(
                         WRD0101,
@@ -632,7 +663,7 @@ impl WordIr {
             }
             OpSpec::ClockGate { clk, en, te } => {
                 for (n, v) in [("clk", clk), ("en", en), ("te", te)] {
-                    let w = self.live_value(v)?;
+                    let w = self.live_in(m, v)?;
                     if w != 1 {
                         return Err(err(WRD0101, format!("word.clock_gate: {n} has width {w}")));
                     }
@@ -644,11 +675,16 @@ impl WordIr {
                     1,
                 ))
             }
-            OpSpec::Inst { callee, name, args } => self.plan_inst(callee, name, args),
+            OpSpec::Inst { callee, name, args } => self.plan_inst(m, callee, name, args),
         }
     }
 
-    fn plan_nary<'s>(&self, kind: OpKind, args: &[ValueId]) -> Result<Shape<'s>, Diagnostic> {
+    fn plan_nary<'s>(
+        &self,
+        m: WModuleId,
+        kind: OpKind,
+        args: &[ValueId],
+    ) -> Result<Shape<'s>, Diagnostic> {
         let (min, max) = match kind {
             OpKind::Add | OpKind::And | OpKind::Or | OpKind::Xor | OpKind::Concat => {
                 (2, usize::MAX)
@@ -672,7 +708,7 @@ impl WordIr {
         };
         let widths = args
             .iter()
-            .map(|a| self.live_value(*a))
+            .map(|a| self.live_in(m, *a))
             .collect::<Result<Vec<_>, _>>()?;
         if widths.len() < min || widths.len() > max {
             let want = if min == max {
@@ -710,16 +746,17 @@ impl WordIr {
 
     fn plan_reg<'s>(
         &self,
+        m: WModuleId,
         clk: ValueId,
         d: ValueId,
         en: Option<ValueId>,
         reset: Option<crate::op::Reset>,
     ) -> Result<Shape<'s>, Diagnostic> {
-        let (wc, wd) = (self.live_value(clk)?, self.live_value(d)?);
+        let (wc, wd) = (self.live_in(m, clk)?, self.live_in(m, d)?);
         let mut args = vec![clk, d];
         let mut flags = 0;
         let one_bit = |what: &str, v: ValueId| -> Result<(), Diagnostic> {
-            let w = self.live_value(v)?;
+            let w = self.live_in(m, v)?;
             if w == 1 {
                 Ok(())
             } else {
@@ -736,7 +773,7 @@ impl WordIr {
         }
         if let Some(r) = reset {
             one_bit("rst", r.signal)?;
-            let wv = self.live_value(r.value)?;
+            let wv = self.live_in(m, r.value)?;
             if wv != wd {
                 return Err(err(
                     WRD0101,
@@ -756,12 +793,12 @@ impl WordIr {
                 flags |= REG_ASYNC;
             }
         }
-        check_reg_flags(flags)?;
         Ok(Shape::plain(OpKind::Reg, args, [flags, 0], wd))
     }
 
     fn plan_inst<'s>(
         &self,
+        m: WModuleId,
         callee: WModuleId,
         name: &'s str,
         args: &[ValueId],
@@ -769,7 +806,7 @@ impl WordIr {
         self.check_module(callee)?;
         let widths = args
             .iter()
-            .map(|a| self.live_value(*a))
+            .map(|a| self.live_in(m, *a))
             .collect::<Result<Vec<_>, _>>()?;
         let inputs = self.port_ops(callee, OpKind::Input);
         if inputs.len() != widths.len() {
@@ -816,6 +853,7 @@ impl WordIr {
     /// `WRD0101` when the width differs; `WRD0109` when the operand is the reset value of an
     /// asynchronous register and `v` is not the result of a `word.const` op.
     pub fn set_arg(&mut self, op: OpId, i: u32, v: ValueId) -> Result<(), Diagnostic> {
+        self.check_editable()?;
         if op.raw() >= self.ops_alive.len() || !self.is_alive(op) {
             return Err(err(WRD0103, format!("{op} does not exist or was killed")));
         }
@@ -826,7 +864,7 @@ impl WordIr {
                 format!("{op} has {count} operands, so it has no operand {i}"),
             ));
         }
-        let new = self.live_value(v)?;
+        let new = self.live_in(self.op_module(op), v)?;
         let old = self.value_width(ValueId::new(*self.args_value.get(start + i)));
         if new != old {
             return Err(err(
@@ -854,7 +892,9 @@ impl WordIr {
     /// when `new` would become the asynchronous reset value of a register and is not the
     /// result of a `word.const` op.
     pub fn replace_uses(&mut self, old: ValueId, new: ValueId) -> Result<u32, Diagnostic> {
-        let (wo, wn) = (self.live_value(old)?, self.live_value(new)?);
+        self.check_editable()?;
+        let wo = self.live_value(old)?;
+        let wn = self.live_in(self.op_module(self.value_op(old)), new)?;
         if wo != wn {
             return Err(err(
                 WRD0101,
@@ -899,6 +939,7 @@ impl WordIr {
     /// `WRD0103` when the op is missing or dead, `WRD0001` when a live op other than itself
     /// still reads one of its results.
     pub fn kill_op(&mut self, op: OpId) -> Result<(), Diagnostic> {
+        self.check_editable()?;
         if op.raw() >= self.ops_alive.len() || !self.is_alive(op) {
             return Err(err(WRD0103, format!("{op} does not exist or was killed")));
         }
@@ -922,12 +963,14 @@ impl WordIr {
         Ok(())
     }
 
-    /// Removes the tag `r` from every op that has it. Returns the number of ops changed.
+    /// Removes the tag `r` from every op that has it. Returns the number of ops changed (0 on a
+    /// golden value, which keeps its tags).
     pub fn clear_dp_region(&mut self, r: DpRegionId) -> u32 {
         self.retag_ops(r, None)
     }
 
-    /// Gives every op tagged `from` the tag `into`. Returns the number of ops changed.
+    /// Gives every op tagged `from` the tag `into`. Returns the number of ops changed (0 on a
+    /// golden value, which keeps its tags).
     pub fn merge_dp_region(&mut self, into: DpRegionId, from: DpRegionId) -> u32 {
         if into == from {
             return 0;
@@ -936,6 +979,9 @@ impl WordIr {
     }
 
     fn retag_ops(&mut self, from: DpRegionId, to: Option<DpRegionId>) -> u32 {
+        if self.role == Role::Golden {
+            return 0;
+        }
         let mut n = 0;
         for i in 0..self.ops_dp_region.len() {
             if *self.ops_dp_region.get(i) == Some(from) {

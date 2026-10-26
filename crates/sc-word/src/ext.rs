@@ -13,7 +13,7 @@ use sc_db::{ExtReader, Extension, ExtensionDef};
 use crate::bits::Bits;
 use crate::ids::{MAX_WIDTH, NONE};
 use crate::ir::{Role, WordIr};
-use crate::op::OpKind;
+use crate::op::{OpKind, Pred};
 
 /// The sections of one extension, for the prefix `$p`. Sorted by name.
 macro_rules! sections {
@@ -242,7 +242,21 @@ fn load(
             return Err(r.malformed(n(OPS_SPAN_FILE), "a file is not a string of the pool"));
         }
         let [a0, a1] = *ops_attr.get(i);
-        match *ops_kind.get(i) {
+        let kind = *ops_kind.get(i);
+        let [_, n_results] = *ops_results.get(i);
+        let [_, n_args] = *ops_args.get(i);
+        let want_results = match kind {
+            OpKind::Output => Some(0),
+            OpKind::Inst => None,
+            _ => Some(1),
+        };
+        if want_results.is_some_and(|w| w != n_results) {
+            return Err(r.malformed(n(OPS_RESULTS), "an op has the wrong number of results"));
+        }
+        if kind == OpKind::Output && n_args != 1 {
+            return Err(r.malformed(n(OPS_ARGS), "an output does not have one operand"));
+        }
+        match kind {
             OpKind::Input | OpKind::Output if a0 >= n_str => {
                 return Err(r.malformed(n(OPS_ATTR), "a port name is not a string of the pool"));
             }
@@ -251,6 +265,9 @@ fn load(
                     n(OPS_ATTR),
                     "an instance names a module or string out of range",
                 ));
+            }
+            OpKind::Icmp if Pred::from_code(a0).is_none() => {
+                return Err(r.malformed(n(OPS_ATTR), "a comparison has an unknown predicate"));
             }
             OpKind::Const => {
                 let [first, count] = *ops_results.get(i);
@@ -306,8 +323,8 @@ fn load(
         strings,
         values_op,
         values_width,
-        intern,
-        ports,
+        intern: Arc::new(intern),
+        ports: Arc::new(ports),
     }))
 }
 
