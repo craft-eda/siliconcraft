@@ -51,10 +51,9 @@
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
         };
         # The default shell plus the ISPD 2005 benchmarks (large downloads).
-        bench = pkgs.mkShell {
-          inputsFrom = [ default ];
+        bench = default.overrideAttrs (_: {
           SC_ISPD2005 = self.packages.${pkgs.stdenv.hostPlatform.system}.ispd2005;
-        };
+        });
       });
     };
 }

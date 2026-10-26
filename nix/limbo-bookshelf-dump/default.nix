@@ -22,6 +22,7 @@ stdenv.mkDerivation {
   ];
   buildInputs = [
     zlib
+    # Not used by the Bookshelf parser: Limbo's top-level CMake requires Boost at configure time.
     boost
   ];
   cmakeFlags = [
@@ -55,7 +56,7 @@ stdenv.mkDerivation {
     parser=$(find . -name libbookshelfparser.a | head -n1)
     gz=$(find . -name libgzstream.a | head -n1)
     $CXX -std=c++14 -O2 -D_GLIBCXX_USE_CXX11_ABI=1 -DZLIB=1 \
-      -I$NIX_BUILD_TOP/source -I$NIX_BUILD_TOP/source/limbo/parsers/bookshelf/bison \
+      -I$NIX_BUILD_TOP/$sourceRoot -I$NIX_BUILD_TOP/$sourceRoot/limbo/parsers/bookshelf/bison \
       ${./dump.cpp} $parser $gz -lz -o $out/bin/limbo-bookshelf-dump
   '';
 }

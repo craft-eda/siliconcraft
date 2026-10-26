@@ -4,6 +4,8 @@
 //   net   name degree
 //   pin   net node dir ox oy
 //   row   y height sitewidth sitespacing x numsites
+// Limbo stores node w/h and row fields as int, so a fractional value in a file shows up as a
+// difference in the oracle, never as a hidden one.
 // Values are printed with %.17g. Usage: limbo-bookshelf-dump <file.aux>
 #include <limbo/parsers/bookshelf/bison/BookshelfDriver.h>
 
