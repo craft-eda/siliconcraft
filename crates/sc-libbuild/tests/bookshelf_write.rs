@@ -228,20 +228,142 @@ fn constant_net_without_pins_is_skipped() {
     assert!(w.nets.contains("NumNets : 2"));
 }
 
-#[test]
-fn not_flat_is_rejected() {
-    assert_eq!(code(write(&Design::new(), &files())), "BKS0204");
+/// A loaded tiny design, edited by `f` in a second transaction.
+fn edited(f: impl FnOnce(&mut sc_db::Txn<'_>, sc_core::id::ModuleId, &LibSet)) -> Design {
     let b = tiny();
     let m = masters(&b).unwrap();
     let l = libs(&b, &m, 1);
     let mut db = Db::new();
     let mut t = db.begin();
     load(&b, &m, l, "top", &mut t).unwrap();
-    let sub = t.add_module("sub");
+    let _ = t.commit("load");
+    let mut t = db.begin();
     let top = t.design().top.unwrap();
-    t.add_inst("u", top, MasterRef::Module(sub)).unwrap();
-    let _ = t.commit("sub");
-    assert_eq!(code(write(&db.snapshot().design, &files())), "BKS0204");
+    let set = t.design().libs.clone().unwrap();
+    f(&mut t, top, &set);
+    let _ = t.commit("edit");
+    db.snapshot().design
+}
+
+fn fails(d: &Design, want: &str, text: &str) {
+    let e = write(d, &files()).unwrap_err();
+    assert_eq!(e.code.as_str(), want, "{}", e.message);
+    assert!(e.message.contains(text), "{}", e.message);
+}
+
+#[test]
+fn not_flat_branches() {
+    use sc_db::PortDir;
+    let d = edited(|t, top, _| {
+        t.add_port(top, "x", None, PortDir::Input).unwrap();
+    });
+    fails(&d, "BKS0204", "ports");
+    let d = edited(|t, top, _| {
+        t.add_inst("u", top, MasterRef::Module(top)).unwrap();
+    });
+    fails(&d, "BKS0204", "instance of a module");
+    let d = edited(|t, _, set| {
+        let sub = t.add_module("sub");
+        t.add_inst("u", sub, MasterRef::LibCell(set.cell("m0").unwrap()))
+            .unwrap();
+    });
+    fails(&d, "BKS0204", "not in the top module");
+    let d = edited(|t, _, _| {
+        t.add_module("sub");
+    });
+    fails(&d, "BKS0204", "2 modules");
+    let d = edited(|t, _, _| t.set_top(None).unwrap());
+    fails(&d, "BKS0204", "no top module");
+}
+
+#[test]
+fn no_library_set() {
+    fails(&Design::new(), "BKS0208", "library set");
+}
+
+#[test]
+fn unwritable_rows() {
+    let row = |site: &'static str, step: Point| {
+        edited(move |t, _, _| {
+            t.add_row("r", site, Point { x: 0, y: 32 }, Orient::N, 4, step);
+        })
+    };
+    fails(&row("core", Point { x: 0, y: 1 }), "BKS0209", "vertical");
+    fails(&row("core", Point { x: 1, y: 1 }), "BKS0209", "step");
+    fails(&row("core", Point { x: -1, y: 0 }), "BKS0209", "step");
+    fails(&row("nosuch", Point { x: 1, y: 0 }), "BKS0209", "nosuch");
+}
+
+#[test]
+fn pin_not_on_master() {
+    let d = edited(|t, _, _| {
+        let u = sc_core::id::InstId::new(0);
+        let n = t.add_net("extra", t.design().top.unwrap()).unwrap();
+        let p = t.add_pin(u, "zz").unwrap();
+        t.connect(p, Some(n)).unwrap();
+    });
+    fails(&d, "BKS0210", "zz");
+}
+
+#[test]
+fn names_that_cannot_be_written() {
+    let bad = ["", "a b", "a\tb", "#x"];
+    for name in bad {
+        let d = edited(|t, top, set| {
+            t.add_inst(name, top, MasterRef::LibCell(set.cell("m0").unwrap()))
+                .unwrap();
+        });
+        fails(&d, "BKS0211", "name");
+        let d = edited(|t, top, _| {
+            t.add_net(name, top).unwrap();
+        });
+        fails(&d, "BKS0211", "name");
+    }
+}
+
+#[test]
+fn unplaced_instances_give_one_note() {
+    let d = edited(|t, _, _| {
+        for i in 0..2 {
+            t.place(
+                sc_core::id::InstId::new(i),
+                Point { x: 1, y: 2 },
+                Orient::N,
+                PlaceStatus::Unplaced,
+            )
+            .unwrap();
+        }
+    });
+    let w = write(&d, &files()).unwrap();
+    assert_eq!(w.notes.len(), 1);
+    assert_eq!(w.notes[0].code.as_str(), "BKS0206");
+    assert_eq!(w.notes[0].severity, sc_api::diag::Severity::Note);
+    assert!(w.notes[0].message.contains('2'), "{}", w.notes[0].message);
+    assert!(w.pl.contains("a0\t1\t2 : N\n"));
+    // A placed design gives no note.
+    let w = write(&loaded(&tiny(), 1), &files()).unwrap();
+    assert_eq!(w.notes, Vec::new());
+}
+
+#[test]
+fn fixed_kinds_need_fixed_status() {
+    // p0 is a terminal (instance 2), p1 a terminal_NI (instance 3).
+    for (i, status) in [
+        (2, PlaceStatus::Placed),
+        (3, PlaceStatus::Placed),
+        (2, PlaceStatus::Unplaced),
+    ] {
+        let d = edited(|t, _, _| {
+            t.place(
+                sc_core::id::InstId::new(i),
+                Point { x: 1, y: 1 },
+                Orient::N,
+                status,
+            )
+            .unwrap();
+        });
+        fails(&d, "BKS0207", if i == 2 { "p0" } else { "p1" });
+    }
 }
 
 /// A library built by hand: one cell with named pins and shapes of several rectangles.
@@ -420,6 +542,8 @@ fn writer_emits_written_rows() {
     let met = rows_in(&w);
     let written: BTreeSet<(&str, &str)> = WRITTEN.iter().copied().collect();
     assert_eq!(met, written);
+    // The writer also emits Siteorient and Sitesymmetry, which the reader ignores with a note.
+    assert!(w.scl.contains("Siteorient") && w.scl.contains("Sitesymmetry"));
     // Every row listed is Supported in the table.
     for (ctx, name) in WRITTEN {
         let c = sc_io::coverage::lookup(CONSTRUCTS, ctx, name).unwrap();

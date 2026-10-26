@@ -21,11 +21,13 @@ use sc_core::id::{InstId, NetId, PinId};
 use sc_db::library::model::{MasterClass, PinDirection};
 use sc_db::{Design, LibSet, MasterRef, PlaceStatus};
 
-use crate::codes::{BKS0201, BKS0202, BKS0204, BKS0205};
+use crate::codes::{
+    BKS0201, BKS0202, BKS0204, BKS0205, BKS0206, BKS0207, BKS0208, BKS0209, BKS0210, BKS0211,
+};
 
 /// The Supported constructs of the construct table that the writer emits, as
-/// `(context, name)`. The coverage page marks them. The writer never emits `.wts`,
-/// `/PLACED` or any construct that the reader ignores or rejects as a Supported row.
+/// `(context, name)`. The coverage page marks them. The writer also emits `Siteorient` and
+/// `Sitesymmetry`, which the reader ignores with a note; it never emits `.wts` or `/PLACED`.
 pub const WRITTEN: &[(&str, &str)] = &[
     ("aux", "RowBasedPlacement"),
     ("aux", ".nodes"),
@@ -85,7 +87,7 @@ pub struct FileNames {
 }
 
 /// The text of the five files.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Written {
     /// The `.aux` file.
     pub aux: String,
@@ -97,6 +99,8 @@ pub struct Written {
     pub pl: String,
     /// The `.scl` file.
     pub scl: String,
+    /// Notes about the output.
+    pub notes: Vec<Diagnostic>,
 }
 
 /// Exact decimal printing for `n / (2^a * 5^b)`.
@@ -109,6 +113,9 @@ struct Decimal {
 impl Decimal {
     /// `None` when `dbu` has a prime factor other than 2 and 5.
     fn new(dbu: u32) -> Option<Self> {
+        if dbu == 0 {
+            return None;
+        }
         let mut rest = dbu;
         let (mut twos, mut fives) = (0, 0);
         while rest.is_multiple_of(2) {
@@ -179,14 +186,37 @@ fn name(d: &Design, id: sc_core::id::NameId) -> &str {
     d.names.get(id.raw())
 }
 
-/// The top module and the library set of a flat design.
-fn check_flat(d: &Design) -> Result<(&LibSet, sc_core::id::ModuleId), Diagnostic> {
+fn bad_name(n: &str) -> bool {
+    n.is_empty() || n.starts_with('#') || n.chars().any(char::is_whitespace)
+}
+
+fn check_name(kind: &str, n: &str) -> Result<(), Diagnostic> {
+    if bad_name(n) {
+        return Err(Diagnostic::error(
+            BKS0211,
+            format!(
+                "{kind} name `{}` is empty, has white space or starts with `#`, so a Bookshelf \
+                 file cannot hold it",
+                n.chars().take(64).collect::<String>()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The library set and the top module.
+fn check_libs(d: &Design) -> Result<(&LibSet, sc_core::id::ModuleId), Diagnostic> {
     let Some(libs) = d.libs.as_deref() else {
-        return Err(not_flat("the design has no library set".to_owned()));
+        return Err(Diagnostic::error(BKS0208, "the design has no library set"));
     };
     let Some(top) = d.top else {
         return Err(not_flat("the design has no top module".to_owned()));
     };
+    Ok((libs, top))
+}
+
+/// The module and port checks that follow the instance checks.
+fn check_modules(d: &Design, top: sc_core::id::ModuleId) -> Result<(), Diagnostic> {
     let live = (0..d.modules.len())
         .filter(|&i| *d.modules.alive.get(i))
         .count();
@@ -196,7 +226,7 @@ fn check_flat(d: &Design) -> Result<(&LibSet, sc_core::id::ModuleId), Diagnostic
     if (0..d.ports.len()).any(|i| *d.ports.alive.get(i)) {
         return Err(not_flat("the top module has ports".to_owned()));
     }
-    Ok((libs, top))
+    Ok(())
 }
 
 struct Node {
@@ -211,7 +241,7 @@ struct Node {
     reason = "one pass per file, short names for the same few quantities"
 )]
 fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
-    let (libs, top) = check_flat(d)?;
+    let (libs, top) = check_libs(d)?;
     let dec = Decimal::new(libs.dbu_per_micron()).ok_or_else(|| {
         Diagnostic::error(
             BKS0201,
@@ -242,15 +272,31 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
                 name(d, *d.insts.name.get(i))
             )));
         }
+        check_name("instance", name(d, *d.insts.name.get(i)))?;
         node_of[i as usize] = nodes.len();
         nodes.push(Node { inst, cell });
     }
+    check_modules(d, top)?;
     let kind = |n: &Node| match libs.master(n.cell).class {
         MasterClass::Block => 1,
         MasterClass::Cover => 2,
         _ => 0,
     };
     let terminals = nodes.iter().filter(|n| kind(n) != 0).count();
+    let mut unplaced = 0usize;
+    for n in &nodes {
+        let status = *d.insts.status.get(n.inst.raw());
+        if kind(n) != 0 && status != PlaceStatus::Fixed {
+            return Err(Diagnostic::error(
+                BKS0207,
+                format!(
+                    "instance `{}` is a terminal but its status is not fixed",
+                    name(d, *d.insts.name.get(n.inst.raw()))
+                ),
+            ));
+        }
+        unplaced += usize::from(status == PlaceStatus::Unplaced);
+    }
 
     // .nodes and .pl
     let mut nodes_txt = String::new();
@@ -319,6 +365,7 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
                     .cmp(&pin_key(name(d, *d.pins.port.get(b.raw()))))
             })
         });
+        check_name("net", net_name)?;
         n_nets += 1;
         n_pins += pins.len();
         let _ = writeln!(nets_body, "NetDegree : {} {net_name}", pins.len());
@@ -329,10 +376,13 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
             let port = name(d, *d.pins.port.get(p.raw()));
             let inst_name = name(d, *d.insts.name.get(inst.raw()));
             let Some(mp) = m.pins.iter().find(|q| q.name == port) else {
-                return Err(not_flat(format!(
-                    "pin `{port}` of instance `{inst_name}` is not a pin of its master `{}`",
-                    m.name
-                )));
+                return Err(Diagnostic::error(
+                    BKS0210,
+                    format!(
+                        "pin `{port}` of instance `{inst_name}` is not a pin of its master `{}`",
+                        m.name
+                    ),
+                ));
             };
             let mut shapes = mp.shapes.iter().map(|s| s.rect);
             let Some(first) = shapes.next() else {
@@ -370,14 +420,24 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
     for i in rows {
         let site_name = name(d, *d.rows.site.get(i));
         let Some(site) = libs.sites().iter().find(|s| s.name == site_name) else {
-            return Err(not_flat(format!(
-                "row {i} uses site `{site_name}`, which the library set does not have"
-            )));
+            return Err(Diagnostic::error(
+                BKS0209,
+                format!("row {i} uses site `{site_name}`, which the library set does not have"),
+            ));
         };
         let origin = *d.rows.origin.get(i);
         let step = *d.rows.step.get(i);
         if step.x == 0 {
-            return Err(not_flat(format!("row {i} is vertical")));
+            return Err(Diagnostic::error(BKS0209, format!("row {i} is vertical")));
+        }
+        if step.x < 0 || step.y != 0 {
+            return Err(Diagnostic::error(
+                BKS0209,
+                format!(
+                    "row {i} has step ({}, {}): it must be positive in x and zero in y",
+                    step.x, step.y
+                ),
+            ));
         }
         let _ = write!(
             scl,
@@ -397,12 +457,20 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
         "RowBasedPlacement : {} {} {} {}\n",
         names.nodes, names.nets, names.pl, names.scl
     );
+    let mut out_notes = Vec::new();
+    if unplaced > 0 {
+        out_notes.push(Diagnostic::note(
+            BKS0206,
+            format!("{unplaced} instances written as placed: the file has no unplaced status"),
+        ));
+    }
     Ok(Written {
         aux,
         nodes: nodes_txt,
         nets: nets_txt,
         pl,
         scl,
+        notes: out_notes,
     })
 }
 
@@ -424,9 +492,12 @@ fn union(a: Rect, b: Rect) -> Rect {
 /// # Errors
 ///
 /// `BKS0201` when the DBU per micron is not exact in decimal, `BKS0202` for a connected master
-/// pin without shapes, `BKS0204` when the design is not flat (no library set, no top module,
-/// more than one module, ports, an instance of a module, a vertical row, an unknown site or
-/// pin), `BKS0205` for a pin on a net tied to a constant.
+/// pin without shapes, `BKS0204` when the design is not flat (no top module, more than one
+/// module, ports, an instance of a module or outside the top module), `BKS0205` for a pin on
+/// a net tied to a constant, `BKS0207` for a `Block` or `Cover` instance that is not fixed,
+/// `BKS0208` without a library set, `BKS0209` for a row that cannot be written, `BKS0210` for
+/// a pin that is not on its master, `BKS0211` for a name that Bookshelf cannot hold. Unplaced
+/// movable instances give the note `BKS0206`.
 pub fn write(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
     write_files(d, names)
 }
@@ -454,6 +525,7 @@ mod tests {
 
     #[test]
     fn decimal_rejects_other_primes() {
+        assert!(Decimal::new(0).is_none());
         assert!(Decimal::new(3).is_none());
         assert!(Decimal::new(2000).is_some());
         assert!(Decimal::new(1_000_000_000).is_some());

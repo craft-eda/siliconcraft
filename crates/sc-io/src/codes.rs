@@ -54,6 +54,18 @@ pub const BKS0203: Code = Code::new("BKS0203");
 pub const BKS0204: Code = Code::new("BKS0204");
 /// A live pin sits on a net tied to a constant.
 pub const BKS0205: Code = Code::new("BKS0205");
+/// Unplaced instances written as placed (note, folded).
+pub const BKS0206: Code = Code::new("BKS0206");
+/// A fixed node kind with a status that is not fixed.
+pub const BKS0207: Code = Code::new("BKS0207");
+/// The design has no library set.
+pub const BKS0208: Code = Code::new("BKS0208");
+/// A placement row that cannot be written.
+pub const BKS0209: Code = Code::new("BKS0209");
+/// A net pin that is not a pin of its master.
+pub const BKS0210: Code = Code::new("BKS0210");
+/// A name that Bookshelf cannot hold.
+pub const BKS0211: Code = Code::new("BKS0211");
 
 /// The input is longer than `u32::MAX` bytes, so spans cannot address it.
 pub const IO0001: Code = Code::new("IO0001");
@@ -362,15 +374,53 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BKS0204,
         summary: "design is not flat",
-        explanation: "The writer needs one module, with instances of library cells only, \
-                      no ports, horizontal rows of sites that the library set has, and \
-                      pins that the masters have. Severity: error.",
+        explanation: "The writer needs one module with no ports, the top module, and \
+                      instances of library cells in it. Severity: error.",
     },
     CodeInfo {
         code: BKS0205,
         summary: "pin on a constant net needs a tie cell",
         explanation: "A net tied to a constant has live pins. Bookshelf has no logic \
                       constants, so the net needs a tie cell first. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0206,
+        summary: "unplaced instances written as placed",
+        explanation: "Bookshelf has no unplaced status, so the writer gives an unplaced \
+                      instance its stored position and a reader takes it as placed. One \
+                      note counts them. Severity: note.",
+    },
+    CodeInfo {
+        code: BKS0207,
+        summary: "fixed node kind with a status that is not fixed",
+        explanation: "An instance of a `Block` or `Cover` master becomes a `terminal` or \
+                      `terminal_NI` node, which is fixed, but the instance is not fixed. \
+                      Fix it or change its master. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0208,
+        summary: "design has no library set",
+        explanation: "The writer reads sizes, pin offsets and sites from the library set, \
+                      and the design has none. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0209,
+        summary: "row cannot be written",
+        explanation: "A row is vertical, has a negative step or a step in y, or uses a \
+                      site that the library set does not have. Bookshelf rows are \
+                      horizontal. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0210,
+        summary: "pin is not on its master",
+        explanation: "An instance has a pin on a net whose name is not a pin of its \
+                      library master, so it has no direction or offset. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0211,
+        summary: "name cannot be written in Bookshelf",
+        explanation: "An instance or net name is empty, has white space or starts with \
+                      `#`, so a Bookshelf file cannot hold it. Severity: error.",
     },
     CodeInfo {
         code: IO0001,
@@ -902,6 +952,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 93);
+        assert_eq!(CODES.len(), 99);
     }
 }
