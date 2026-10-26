@@ -10,5 +10,6 @@ pub mod constructs;
 pub mod eval;
 mod read;
 mod scan;
+pub mod scope;
 pub use constructs::{CONSTRUCTS, EVALUATED, PARSED};
 pub use read::read;

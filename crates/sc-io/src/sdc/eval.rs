@@ -4,15 +4,19 @@
 //! substitution; brackets that hold one object query, one `list` or one numeric `expr`.
 //! Anything else is an error with a span, and evaluation goes on at the next command.
 
+use super::constructs::find;
 use super::scan::{Kind, RawCommand, RawWord, Scanner, braced_end, bracket_end, continuation};
+use super::scope::{DEFAULT_SEP, SEPARATORS, Scope, flat_name, model_name};
 use crate::codes::{
     SDC0001, SDC0002, SDC0003, SDC0005, SDC0006, SDC0007, SDC0008, SDC0009, SDC0010, SDC0011,
-    SDC0012, SDC0013, SDC0014,
+    SDC0012, SDC0013, SDC0014, SDC0016, SDC0017,
 };
+use crate::coverage::Support;
 use crate::{MAX_DEPTH, Span, Spanned, check_len};
 use sc_api::diag::{Code, Diagnostic};
 use sc_db::constraints::{ObjSpec, Query, QueryKind, RegisterResult, SrcSpan};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// The most elements one list may have.
 const MAX_LIST: usize = 1 << 20;
@@ -21,6 +25,9 @@ const MAX_LIST: usize = 1 << 20;
 /// times, so this bounds the memory it can make. Literal text is not counted: it is
 /// bounded by the file size.
 const MAX_EXPANDED: usize = 1 << 26;
+
+/// What one level of an instance path costs besides its text: its `String` header.
+const LEVEL_COST: usize = 32;
 
 /// The message for a variable name that has a namespace.
 const NAMESPACED: &str = "namespaced variables are not supported (#141)";
@@ -39,6 +46,15 @@ const QUERIES: [(&str, QueryKind); 8] = [
     ("all_outputs", QueryKind::AllOutputs),
     ("all_registers", QueryKind::AllRegisters),
 ];
+
+/// What the options of one query have set so far.
+#[derive(Default)]
+struct Seen {
+    /// The result option of `all_registers`, which excludes the others.
+    result: Option<String>,
+    /// The separator of this query alone (`-hsc`).
+    hsc: Option<char>,
+}
 
 /// An evaluated word.
 #[derive(Clone, Debug, PartialEq)]
@@ -105,6 +121,8 @@ pub struct Command {
     pub args: Vec<Value>,
     /// The whole command.
     pub at: Span,
+    /// The current instance and hierarchy separator in force at the command.
+    pub scope: Rc<Scope>,
 }
 
 /// Text that the scanner already checked is UTF-8: every range ends at an ASCII delimiter.
@@ -209,6 +227,8 @@ struct Eval<'a> {
     vars: HashMap<String, Value>,
     diags: Vec<Diagnostic>,
     spent: usize,
+    /// The current instance and the hierarchy separator.
+    scope: Rc<Scope>,
 }
 
 /// Evaluates `src`; `file` names it in diagnostics.
@@ -235,6 +255,7 @@ pub fn eval(src: &[u8], file: &str) -> (Vec<Command>, Vec<Diagnostic>) {
         vars: HashMap::new(),
         diags: Vec::new(),
         spent: 0,
+        scope: Rc::new(Scope::default()),
     };
     let mut cmds = Vec::new();
     let mut scan = Scanner::new(src, file, 0, src.len());
@@ -272,7 +293,7 @@ impl Eval<'_> {
         if self.spent > MAX_EXPANDED {
             self.err(
                 SDC0009,
-                "variables were copied more often than the reader allows",
+                "variables and instance paths were copied more often than the reader allows",
                 start,
                 end,
             );
@@ -323,10 +344,19 @@ impl Eval<'_> {
             self.set(&args, raw)?;
             return Ok(None);
         }
+        if name.value == "current_instance" {
+            self.current_instance(&args, raw)?;
+            return Ok(None);
+        }
+        if name.value == "set_hierarchy_separator" {
+            self.hierarchy_separator(&args, raw)?;
+            return Ok(None);
+        }
         Ok(Some(Command {
             name,
             args,
             at: sp(raw.start, raw.end),
+            scope: Rc::clone(&self.scope),
         }))
     }
 
@@ -357,6 +387,224 @@ impl Eval<'_> {
         }
         self.vars.insert(name.value.clone(), value.clone());
         Ok(())
+    }
+
+    /// `current_instance [instance]`: a name is relative to the current instance, a `get_cells`
+    /// query is already so, and no argument returns to the top (SDC 2.2, p12 and p15).
+    fn current_instance(&mut self, args: &[Value], raw: &RawCommand) -> Res<()> {
+        let levels = match args {
+            [] => Vec::new(),
+            [one] => self.instance_levels(one)?,
+            [_, extra, ..] => {
+                let msg = "`current_instance` takes one instance";
+                return Err(self.err_at(SDC0014, msg, extra.span()));
+            }
+        };
+        let bytes: usize = levels.iter().map(|l| l.len() + LEVEL_COST).sum();
+        self.charge(bytes, raw.start, raw.end)?;
+        self.scope = Rc::new(Scope {
+            instance: levels,
+            sep: self.scope.sep,
+        });
+        Ok(())
+    }
+
+    /// The levels of the instance that `current_instance` names, from the top.
+    fn instance_levels(&mut self, arg: &Value) -> Res<Vec<String>> {
+        let (path, span, relative) = match arg {
+            Value::Str(w) => {
+                // Charge before any split: a long path must stop at the budget, not after it.
+                self.charge(w.value.len(), w.span.start as usize, w.span.end as usize)?;
+                let items = match self.split(w) {
+                    Ok(items) => items,
+                    Err(d) => return Err(self.diag_err(d)),
+                };
+                let text = match items.as_slice() {
+                    [one] => one.value.clone(),
+                    [] => String::new(),
+                    [_, _, ..] => {
+                        let msg = format!(
+                            "`current_instance` takes one instance, not a list of {}",
+                            items.len()
+                        );
+                        return Err(self.err_at(SDC0014, msg, w.span));
+                    }
+                };
+                match model_name(&text, self.scope.sep) {
+                    Ok(p) => (p, w.span, true),
+                    Err(msg) => return Err(self.err_at(SDC0017, msg, w.span)),
+                }
+            }
+            Value::Objects(o) => match o.value.as_slice() {
+                [ObjSpec::Query(q)]
+                    if q.kind == QueryKind::Cells
+                        && q.patterns.len() == 1
+                        && !(q.regexp || q.nocase || q.hierarchical) =>
+                {
+                    (q.patterns[0].clone(), o.span, false)
+                }
+                _ => {
+                    let msg = "`current_instance` takes an instance name or one `get_cells` \
+                               query with one name and no flags";
+                    return Err(self.err_at(SDC0005, msg, o.span));
+                }
+            },
+        };
+        // The cost of the levels, known before any is built.
+        let count = path.matches('/').count() + 1;
+        let kept = if relative {
+            self.scope.instance.len()
+        } else {
+            0
+        };
+        let cost = path.len() + (count + kept) * LEVEL_COST;
+        self.charge(cost, span.start as usize, span.end as usize)?;
+        let mut levels = if relative {
+            self.scope.instance.clone()
+        } else {
+            Vec::new()
+        };
+        for level in path.split('/') {
+            let why = if level.is_empty() {
+                "an empty hierarchy level"
+            } else if level.contains(['*', '?']) {
+                "a wildcard"
+            } else if level == "." || level == ".." {
+                "`.` and `..`, which are not instance names"
+            } else {
+                levels.push(level.to_owned());
+                continue;
+            };
+            let shown: String = path.chars().take(60).collect();
+            let msg =
+                format!("`current_instance` needs a plain instance name, not {why} in `{shown}`");
+            return Err(self.err_at(SDC0005, msg, span));
+        }
+        Ok(levels)
+    }
+
+    /// `set_hierarchy_separator separator`: one of the six characters of SDC 2.2 (p12).
+    fn hierarchy_separator(&mut self, args: &[Value], raw: &RawCommand) -> Res<()> {
+        let sep = match args {
+            [] => {
+                let msg = "`set_hierarchy_separator` needs a separator";
+                return Err(self.err(SDC0010, msg, raw.start, raw.end));
+            }
+            [one] => self.separator_char(one)?,
+            [_, extra, ..] => {
+                let msg = "`set_hierarchy_separator` takes one separator";
+                return Err(self.err_at(SDC0014, msg, extra.span()));
+            }
+        };
+        let bytes = self
+            .scope
+            .instance
+            .iter()
+            .map(|l| l.len() + LEVEL_COST)
+            .sum();
+        self.charge(bytes, raw.start, raw.end)?;
+        self.scope = Rc::new(Scope {
+            instance: self.scope.instance.clone(),
+            sep,
+        });
+        Ok(())
+    }
+
+    /// The separator character in `v`. `SDC0005` if it is not one SDC lists.
+    fn separator_char(&mut self, v: &Value) -> Res<char> {
+        let list = SEPARATORS.map(String::from).join(" ");
+        let Value::Str(w) = v else {
+            let msg = format!("a hierarchy separator is text, one of {list}");
+            return Err(self.err_at(SDC0005, msg, v.span()));
+        };
+        let mut chars = w.value.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) if SEPARATORS.contains(&c) => Ok(c),
+            _ => {
+                let msg = format!(
+                    "`{}` is not a hierarchy separator; SDC lists {list}",
+                    w.value
+                );
+                Err(self.err_at(SDC0005, msg, w.span))
+            }
+        }
+    }
+
+    /// Puts the names of `q` in the model's form: levels joined by `/` and below the top.
+    /// `hsc` is the separator of this query alone. Whatever cannot be rewritten is an error.
+    fn scope_query(
+        &mut self,
+        q: &mut Query,
+        name: &str,
+        hsc: Option<char>,
+        open: usize,
+        end: usize,
+    ) -> Res<()> {
+        let sep = hsc.unwrap_or(self.scope.sep);
+        let scope = Rc::clone(&self.scope);
+        let top = scope.instance.is_empty();
+        let inst = if top { String::new() } else { scope.path() };
+        self.charge(inst.len(), open, end)?;
+        let shown = scope.short();
+        let hierarchical = matches!(q.kind, QueryKind::Pins | QueryKind::Cells | QueryKind::Nets);
+        if !hierarchical {
+            if !top {
+                let msg = format!(
+                    "`{name}` cannot be resolved relative to the current instance `{shown}`: \
+                     the model holds no current instance and this query has no cell, pin or \
+                     net names to rewrite"
+                );
+                return Err(self.err(SDC0016, msg, open, end));
+            }
+            for text in q.patterns.iter().chain(&q.reg_clocks) {
+                if let Err(msg) = flat_name(text, sep) {
+                    return Err(self.err(SDC0017, msg, open, end));
+                }
+            }
+            return Ok(());
+        }
+        if q.regexp && sep != DEFAULT_SEP {
+            let msg = format!(
+                "a `-regexp` pattern of `{name}` cannot be rewritten for the separator `{sep}`"
+            );
+            return Err(self.err(SDC0017, msg, open, end));
+        }
+        if !top {
+            for (on, flag) in [
+                (q.regexp, "-regexp"),
+                (q.nocase, "-nocase"),
+                (q.hierarchical, "-hierarchical"),
+            ] {
+                if on {
+                    let msg = format!(
+                        "`{flag}` of `{name}` cannot be resolved relative to the current \
+                         instance `{shown}`: a prefix would change what it matches"
+                    );
+                    return Err(self.err(SDC0016, msg, open, end));
+                }
+            }
+        }
+        let mut added = 0;
+        for text in &mut q.patterns {
+            let mut model = match model_name(text, sep) {
+                Ok(m) => m,
+                Err(msg) => return Err(self.err(SDC0017, msg, open, end)),
+            };
+            if !top {
+                if model.starts_with('/') {
+                    let msg = format!(
+                        "the pattern `{text}` of `{name}` begins with the hierarchy separator, \
+                         so it is not clear whether it is relative to the current instance \
+                         `{shown}`"
+                    );
+                    return Err(self.err(SDC0016, msg, open, end));
+                }
+                model = format!("{inst}/{model}");
+                added += inst.len() + 1;
+            }
+            *text = model;
+        }
+        self.charge(added, open, end)
     }
 
     fn check_version(&mut self, value: &Value) {
@@ -625,12 +873,12 @@ impl Eval<'_> {
             QueryKind::AllInputs | QueryKind::AllOutputs | QueryKind::AllRegisters
         );
         let mut ok = true;
-        let mut result_opt: Option<String> = None;
+        let mut seen = Seen::default();
         let mut it = args.iter();
         while let Some(arg) = it.next() {
             ok &= match arg {
                 Value::Str(w) if super::cmds::is_option_text(&w.value) => {
-                    self.option(&mut out, name, w, &mut it, &mut result_opt)
+                    self.option(&mut out, name, w, &mut it, &mut seen)
                 }
                 _ => self.pattern(arg, name, is_get, &mut out.patterns),
             };
@@ -639,7 +887,11 @@ impl Eval<'_> {
             let msg = format!("`{name}` needs a pattern");
             return Err(self.err(SDC0010, msg, open, end));
         }
-        if ok { Ok(out) } else { Err(Fail::Skip) }
+        if !ok {
+            return Err(Fail::Skip);
+        }
+        self.scope_query(&mut out, name, seen.hsc, open, end)?;
+        Ok(out)
     }
 
     /// Applies one option of a query. Returns false after reporting an error.
@@ -649,7 +901,7 @@ impl Eval<'_> {
         name: &str,
         opt: &Spanned<String>,
         it: &mut std::slice::Iter<'_, Value>,
-        result_opt: &mut Option<String>,
+        seen: &mut Seen,
     ) -> bool {
         let get = !matches!(
             out.kind,
@@ -671,10 +923,34 @@ impl Eval<'_> {
                 );
             }
             "-cells" | "-data_pins" | "-clock_pins" | "-output_pins" if reg => {
-                return self.result_option(out, opt, result_opt);
+                return self.result_option(out, opt, &mut seen.result);
             }
             "-clock" if reg => return self.clock_option(out, opt, it),
+            "-hsc" if reg || matches!(out.kind, QueryKind::Pins | QueryKind::Nets) => {
+                let Some(val) = it.next() else {
+                    self.err_at(SDC0010, "`-hsc` needs a separator", opt.span);
+                    return false;
+                };
+                let Ok(sep) = self.separator_char(val) else {
+                    return false;
+                };
+                if seen.hsc.is_some() {
+                    self.err_at(SDC0014, "option `-hsc` is given more than once", opt.span);
+                    return false;
+                }
+                seen.hsc = Some(sep);
+            }
             other => {
+                if let Some(row) = find(name, other)
+                    && row.support == Support::Error
+                {
+                    let msg = format!(
+                        "option `{other}` of `{name}` is not supported: {}",
+                        row.note
+                    );
+                    self.err_at(SDC0002, msg, opt.span);
+                    return false;
+                }
                 let msg = format!("`{name}` has no option `{other}`");
                 self.err_at(SDC0006, msg, opt.span);
                 return false;
@@ -1271,7 +1547,7 @@ mod tests {
         let mut b: Vec<&str> = crate::sdc::EVALUATED
             .iter()
             .copied()
-            .filter(|n| !["set", "expr", "list"].contains(n))
+            .filter(|n| !crate::sdc::constructs::GENERAL.contains(n))
             .collect();
         a.sort_unstable();
         b.sort_unstable();
@@ -1768,5 +2044,293 @@ mod tests {
         }
         let (_, d) = run(&src);
         assert!(codes(&d).contains(&"SDC0009"), "{:?}", codes(&d));
+    }
+
+    fn first_query(c: &[Command]) -> &Query {
+        q(&c.last().unwrap().args[0])
+    }
+
+    #[test]
+    fn separator_splits_levels_into_model_form() {
+        let (c, d) = run("set_hierarchy_separator .\nx [get_cells {u1.u2.r*}]");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(names(&c), ["x"]);
+        assert_eq!(first_query(&c).patterns, ["u1/u2/r*"]);
+        for (sep, text) in [('@', "u1@r"), ('^', "u1^r"), ('#', "u1#r"), ('|', "u1|r")] {
+            let (c, d) = run(&format!(
+                "set_hierarchy_separator {{{sep}}}\nx [get_pins {{{text}}}]"
+            ));
+            assert!(d.is_empty(), "{sep}: {d:?}");
+            assert_eq!(first_query(&c).patterns, ["u1/r"], "{sep}");
+        }
+    }
+
+    #[test]
+    fn separator_can_return_to_the_default() {
+        let (c, d) =
+            run("set_hierarchy_separator .\nset_hierarchy_separator /\nx [get_cells a/b.c]");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(first_query(&c).patterns, ["a/b.c"]);
+    }
+
+    #[test]
+    fn default_separator_keeps_names() {
+        let (c, d) = run("x [get_cells {a/b.c|d}]");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(first_query(&c).patterns, ["a/b.c|d"]);
+    }
+
+    #[test]
+    fn separator_must_be_one_of_the_six() {
+        for bad in ["ab", "x", "\"\"", "{ }", "-", "\\\\"] {
+            let src = format!("set_hierarchy_separator {bad}");
+            let (c, d) = run(&src);
+            assert_eq!(names(&c), Vec::<&str>::new(), "{bad}");
+            assert_eq!(codes(&d), ["SDC0005"], "{bad}");
+            assert!(d[0].message.contains("/ @ ^ # . |"), "{}", d[0].message);
+        }
+        let (_, d) = run("set_hierarchy_separator");
+        assert_eq!(codes(&d), ["SDC0010"]);
+        let src = "set_hierarchy_separator . /";
+        let (_, d) = run(src);
+        assert_eq!(codes(&d), ["SDC0014"]);
+        assert_eq!(at(src, &d[0]), "/");
+        let (_, d) = run("set_hierarchy_separator [get_ports a]");
+        assert_eq!(codes(&d), ["SDC0005"]);
+    }
+
+    #[test]
+    fn name_with_both_separators_is_not_representable() {
+        let src = "set_hierarchy_separator .\nx [get_cells {a/b.c}]";
+        let (c, d) = run(src);
+        assert!(c.is_empty(), "{c:?}");
+        assert_eq!(codes(&d), ["SDC0017"]);
+        assert_eq!(at(src, &d[0]), "[get_cells {a/b.c}]");
+        assert!(d[0].message.contains("a/b.c"), "{}", d[0].message);
+        assert!(d[0].message.contains("`.`"), "{}", d[0].message);
+    }
+
+    #[test]
+    fn regexp_under_another_separator_is_not_representable() {
+        let (c, d) = run("set_hierarchy_separator .\nx [get_cells -regexp {a.b}]");
+        assert_eq!(names(&c), Vec::<&str>::new());
+        assert_eq!(codes(&d), ["SDC0017"]);
+        assert!(d[0].message.contains("-regexp"), "{}", d[0].message);
+        let (c, d) = run("x [get_cells -regexp {a.b}]");
+        assert!(d.is_empty(), "{d:?}");
+        assert!(first_query(&c).regexp);
+    }
+
+    #[test]
+    fn flat_objects_refuse_either_separator_under_another() {
+        for q in [
+            "get_ports {a.b}",
+            "get_ports {a/b}",
+            "get_clocks {a.b}",
+            "get_clocks {a/b}",
+        ] {
+            let (c, d) = run(&format!("set_hierarchy_separator .\nx [{q}]"));
+            assert!(c.is_empty(), "{q}");
+            assert_eq!(codes(&d), ["SDC0017"], "{q}");
+        }
+        let (c, d) = run("set_hierarchy_separator .\nx [get_ports {a_b}] [get_clocks clk]");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(c.len(), 1);
+    }
+
+    #[test]
+    fn hsc_sets_the_separator_of_one_query() {
+        let (c, d) = run("x [get_pins -hsc . {u1.u2.D}] [get_nets -hsc | {a|b}] [get_pins u1/D]");
+        assert!(d.is_empty(), "{d:?}");
+        let qs: Vec<&Query> = c[0].args.iter().map(q).collect();
+        assert_eq!(qs[0].patterns, ["u1/u2/D"]);
+        assert_eq!(qs[1].patterns, ["a/b"]);
+        assert_eq!(qs[2].patterns, ["u1/D"]);
+        let (_, d) = run("x [get_pins -hsc ab u1]");
+        assert_eq!(codes(&d), ["SDC0005"]);
+        let (_, d) = run("x [get_pins -hsc]");
+        assert_eq!(codes(&d), ["SDC0010"]);
+        let (_, d) = run("x [get_cells -hsc . u1]");
+        assert_eq!(codes(&d), ["SDC0006"]);
+    }
+
+    #[test]
+    fn current_instance_prefixes_names_of_hierarchical_queries() {
+        let src = "current_instance u1\na [get_cells r*]\ncurrent_instance u2\nb [get_pins {r/D}]\nc [get_nets n]\ncurrent_instance\nd [get_cells r*]";
+        let (c, d) = run(src);
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(names(&c), ["a", "b", "c", "d"]);
+        assert_eq!(q(&c[0].args[0]).patterns, ["u1/r*"]);
+        assert_eq!(q(&c[1].args[0]).patterns, ["u1/u2/r/D"]);
+        assert_eq!(q(&c[2].args[0]).patterns, ["u1/u2/n"]);
+        assert_eq!(q(&c[3].args[0]).patterns, ["r*"]);
+    }
+
+    #[test]
+    fn current_instance_prefixes_every_pattern() {
+        let (c, d) = run("current_instance u1\nx [get_cells {a b}]");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(first_query(&c).patterns, ["u1/a", "u1/b"]);
+    }
+
+    #[test]
+    fn current_instance_uses_the_separator_in_force() {
+        let src = "set_hierarchy_separator .\ncurrent_instance a.b\nx [get_pins c.D]\nset_hierarchy_separator /\ny [get_pins e/F]";
+        let (c, d) = run(src);
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(q(&c[0].args[0]).patterns, ["a/b/c/D"]);
+        assert_eq!(q(&c[1].args[0]).patterns, ["a/b/e/F"]);
+    }
+
+    #[test]
+    fn current_instance_takes_a_cell_query() {
+        let (c, d) = run("current_instance u1\ncurrent_instance [get_cells u2]\nx [get_cells r]");
+        assert!(d.is_empty(), "{d:?}");
+        // The query is relative to `u1`, so the new instance is `u1/u2`.
+        assert_eq!(first_query(&c).patterns, ["u1/u2/r"]);
+    }
+
+    #[test]
+    fn a_query_in_a_variable_keeps_the_instance_it_was_made_in() {
+        let (c, d) = run("set q [get_cells a]\ncurrent_instance u1\nx $q [get_cells a]");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(q(&c[0].args[0]).patterns, ["a"]);
+        assert_eq!(q(&c[0].args[1]).patterns, ["u1/a"]);
+    }
+
+    #[test]
+    fn current_instance_argument_is_a_plain_instance_name() {
+        for (arg, what) in [
+            ("{u1/*}", "wildcard"),
+            ("{u?}", "wildcard"),
+            ("{a//b}", "empty"),
+            ("{/a}", "empty"),
+            ("{a/}", "empty"),
+            ("\"\"", "empty"),
+            ("{a/..}", ".."),
+            ("{.}", "."),
+        ] {
+            let src = format!("current_instance {arg}");
+            let (c, d) = run(&src);
+            assert_eq!(names(&c), Vec::<&str>::new());
+            assert_eq!(codes(&d), ["SDC0005"], "{arg}");
+            assert!(d[0].message.contains(what), "{arg}: {}", d[0].message);
+        }
+        let (_, d) = run("current_instance [get_cells -regexp u1]");
+        assert_eq!(codes(&d), ["SDC0005"]);
+        let (_, d) = run("current_instance [get_cells {a b}]");
+        assert_eq!(codes(&d), ["SDC0005"]);
+        let (_, d) = run("current_instance [get_ports p]");
+        assert_eq!(codes(&d), ["SDC0005"]);
+        let src = "current_instance u1 u2";
+        let (_, d) = run(src);
+        assert_eq!(codes(&d), ["SDC0014"]);
+        assert_eq!(at(src, &d[0]), "u2");
+    }
+
+    #[test]
+    fn queries_that_cannot_be_relative_are_errors() {
+        for (q, what) in [
+            ("get_ports p", "get_ports"),
+            ("get_clocks c", "get_clocks"),
+            ("all_inputs", "all_inputs"),
+            ("all_outputs", "all_outputs"),
+            ("all_registers", "all_registers"),
+            ("get_cells -regexp a", "-regexp"),
+            ("get_cells -nocase a", "-nocase"),
+            ("get_cells -hierarchical a", "-hierarchical"),
+            ("get_pins {/a}", "begins with"),
+        ] {
+            let src = format!("current_instance u1\nx [{q}]");
+            let (c, d) = run(&src);
+            assert!(c.is_empty(), "{q}");
+            assert_eq!(codes(&d), ["SDC0016"], "{q}");
+            assert!(d[0].message.contains(what), "{q}: {}", d[0].message);
+            assert!(d[0].message.contains("u1"), "{q}: {}", d[0].message);
+        }
+        // At the top they are fine again.
+        let (_, d) = run("current_instance u1\ncurrent_instance\nx [get_ports p] [all_inputs]");
+        assert!(d.is_empty(), "{d:?}");
+    }
+
+    #[test]
+    fn instance_path_is_charged_to_the_budget() {
+        let long = "a".repeat(1 << 16);
+        let mut src = format!("current_instance {long}\n");
+        for _ in 0..2000 {
+            src.push_str("x [get_cells p]\n");
+        }
+        let (_, d) = run(&src);
+        assert!(codes(&d).contains(&"SDC0009"), "{:?}", codes(&d).len());
+    }
+
+    #[test]
+    fn hsc_twice_is_an_error() {
+        let src = "x [get_pins -hsc . -hsc | {a.b}]";
+        let (_, d) = run(src);
+        assert_eq!(codes(&d), ["SDC0014"]);
+        assert_eq!(at(src, &d[0]), "-hsc");
+    }
+
+    #[test]
+    fn messages_do_not_copy_a_long_instance_path() {
+        let long = "a".repeat(1 << 16);
+        let src = format!("current_instance {long}\nx [all_inputs]");
+        let (_, d) = run(&src);
+        assert_eq!(codes(&d), ["SDC0016"]);
+        assert!(d[0].message.len() < 400, "{}", d[0].message.len());
+        assert!(d[0].message.contains("aaa..."), "{}", d[0].message);
+    }
+
+    #[test]
+    fn many_levels_are_charged_with_their_overhead() {
+        // One-letter levels: the text alone would stay far below the budget.
+        let path = "a/".repeat(1 << 21);
+        let mut src = String::new();
+        for _ in 0..12 {
+            src.push_str(&["current_instance ", &path, "a\n"].concat());
+        }
+        let (_, d) = run(&src);
+        assert!(codes(&d).contains(&"SDC0009"), "{:?}", codes(&d));
+    }
+
+    #[test]
+    fn current_instance_list_is_not_one_level() {
+        let src = "current_instance {u1 u2}";
+        let (c, d) = run(src);
+        assert_eq!(names(&c), Vec::<&str>::new());
+        assert_eq!(codes(&d), ["SDC0014"]);
+        assert_eq!(at(src, &d[0]), "{u1 u2}");
+        assert!(d[0].message.contains("list of 2"), "{}", d[0].message);
+        // A one element list is that element.
+        let (c, d) = run("current_instance {u1}\nx [get_cells r]");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(first_query(&c).patterns, ["u1/r"]);
+    }
+
+    #[test]
+    fn backslash_under_another_separator_is_not_representable() {
+        for src in [
+            "set_hierarchy_separator .\nx [get_cells {a\\.b}]",
+            "set_hierarchy_separator .\nx [get_ports {a\\.b}]",
+            "set_hierarchy_separator .\ncurrent_instance {a\\.b}",
+        ] {
+            let (_, d) = run(src);
+            assert_eq!(codes(&d), ["SDC0017"], "{src}");
+            assert!(d[0].message.contains("backslash"), "{}", d[0].message);
+        }
+        // With the default separator a backslash is an ordinary character.
+        let (c, d) = run("x [get_cells {a\\.b}]");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(first_query(&c).patterns, ["a\\.b"]);
+    }
+
+    #[test]
+    fn huge_instance_path_stops_at_the_budget() {
+        let path = "a/".repeat(1 << 21);
+        let src = format!("current_instance {path}a\nx [get_cells r]");
+        let (c, d) = run(&src);
+        assert_eq!(codes(&d), ["SDC0009"]);
+        assert_eq!(names(&c), Vec::<&str>::new());
     }
 }

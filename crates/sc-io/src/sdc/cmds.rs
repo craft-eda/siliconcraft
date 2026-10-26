@@ -16,7 +16,10 @@
 
 use super::constructs::find;
 use super::eval::{Command, Value, split_list};
-use crate::codes::{SDC0002, SDC0003, SDC0005, SDC0006, SDC0010, SDC0011, SDC0014};
+use super::scope::{Scope, flat_name};
+use crate::codes::{
+    SDC0002, SDC0003, SDC0005, SDC0006, SDC0010, SDC0011, SDC0014, SDC0016, SDC0017,
+};
 use crate::coverage::{Support, Tally};
 use crate::num::Num;
 use crate::{Span, Spanned};
@@ -25,6 +28,7 @@ use sc_db::constraints::{
     ClockSel, Cmd, EarlyLate, GroupKind, IoDir, LoadKind, MinMax, ObjSpec, PathSpec, QueryKind,
     RiseFall, SetupHold, SrcSpan, StartEnd, Unit,
 };
+use std::rc::Rc;
 
 /// A problem was reported; the command is dropped.
 pub(super) struct Failed;
@@ -37,6 +41,8 @@ pub(super) struct Cx<'a> {
     pub file: &'a str,
     pub diags: Vec<Diagnostic>,
     pub tally: Tally,
+    /// The current instance and separator of the command being read.
+    pub scope: Rc<Scope>,
 }
 
 pub(super) type ParseFn = fn(&mut Cx<'_>, &Command) -> Res<Cmd>;
@@ -104,16 +110,38 @@ impl Cx<'_> {
     fn objects(&mut self, v: &Value) -> Res<Vec<ObjSpec>> {
         let mut flat = Vec::new();
         self.flat(v, &mut flat)?;
-        Ok(flat
-            .into_iter()
-            .map(|f| match f {
+        let mut out = Vec::with_capacity(flat.len());
+        for f in flat {
+            out.push(match f {
                 Flat::Obj(o) => o,
-                Flat::Str(s) => ObjSpec::Name {
-                    text: s.value,
-                    at: src_span(s.span),
-                },
-            })
-            .collect())
+                Flat::Str(s) => self.name(&s)?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// A bare name. Below the top it has no kind and cannot be resolved (`SDC0016`). Under a
+    /// separator other than `/` it could be a port or a clock, which have no levels, so a name
+    /// with a `/`, a backslash or the separator is `SDC0017`; it is never rewritten.
+    fn name(&mut self, s: &Spanned<String>) -> Res<ObjSpec> {
+        let scope = Rc::clone(&self.scope);
+        if !scope.instance.is_empty() {
+            let m = format!(
+                "the name `{}` has no kind when it is read, so it cannot be resolved relative \
+                 to the current instance `{}`; write the objects with `get_cells`, `get_pins` \
+                 or `get_nets`, or return to the top with `current_instance`",
+                s.value,
+                scope.short()
+            );
+            return self.fail(SDC0016, m, s.span);
+        }
+        if let Err(m) = flat_name(&s.value, scope.sep) {
+            return self.fail(SDC0017, m, s.span);
+        }
+        Ok(ObjSpec::Name {
+            text: s.value.clone(),
+            at: src_span(s.span),
+        })
     }
 
     /// A list of objects with at least one element.
@@ -950,6 +978,14 @@ fn set_units(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
 }
 
 fn current_design(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    if !cx.scope.instance.is_empty() {
+        let m = format!(
+            "`current_design` cannot be read below the top: the current instance is `{}`; \
+             return to the top with `current_instance` first",
+            cx.scope.short()
+        );
+        return cx.fail(SDC0016, m, c.name.span);
+    }
     let a = scan(cx, c, &[], &[])?;
     a.at_most(cx, 1)?;
     let name = {

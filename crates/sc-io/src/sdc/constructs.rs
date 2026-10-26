@@ -34,11 +34,23 @@ pub const PARSED: &[&str] = &[
     "current_design",
 ];
 
-/// The commands the evaluator runs itself: `set`, `expr`, `list` and the object queries.
+/// The general-purpose commands among the evaluated ones; the rest are object queries.
+pub const GENERAL: &[&str] = &[
+    "set",
+    "expr",
+    "list",
+    "current_instance",
+    "set_hierarchy_separator",
+];
+
+/// The commands the evaluator runs itself: the general-purpose commands `set`, `expr`, `list`,
+/// `current_instance` and `set_hierarchy_separator`, and the object queries.
 pub const EVALUATED: &[&str] = &[
     "set",
     "expr",
     "list",
+    "current_instance",
+    "set_hierarchy_separator",
     "get_ports",
     "get_pins",
     "get_cells",
@@ -146,7 +158,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "set_output_delay", "set_load", "set_driving_cell", "set_input_transition",
         "set_false_path", "set_multicycle_path", "set_max_delay", "set_units",
         "current_design");
-    Supported("top", "run by the evaluator, not stored"; "set", "expr", "list", "get_ports", "get_pins",
+    Supported("top", "run by the evaluator, not stored"; "set", "expr", "list", "current_instance", "set_hierarchy_separator", "get_ports", "get_pins",
         "get_cells", "get_nets", "get_clocks", "all_inputs", "all_outputs", "all_registers");
     Warned("top", "the clock transition is not applied (#150)"; "set_clock_transition");
     Warned("top", "clocks stay ideal until propagation is supported (#121)";
@@ -230,7 +242,9 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("get_cells", "queries never print"; "-quiet");
     Ignored("get_nets", "queries never print"; "-quiet");
     Ignored("get_clocks", "queries never print"; "-quiet");
-    Supported("all_registers", ""; "-clock", "-cells", "-data_pins", "-clock_pins",
+    Supported("get_pins", ""; "-hsc");
+    Supported("get_nets", ""; "-hsc");
+    Supported("all_registers", ""; "-hsc", "-clock", "-cells", "-data_pins", "-clock_pins",
         "-output_pins");
     Supported("set argument", ""; "name", "value");
 };
@@ -790,7 +804,7 @@ mod tests {
         let queries: Vec<&str> = EVALUATED
             .iter()
             .copied()
-            .filter(|n| !["set", "expr", "list"].contains(n))
+            .filter(|n| !GENERAL.contains(n))
             .collect();
         let mut candidates: BTreeSet<&str> = BTreeSet::from(["-bogus"]);
         for c in CONSTRUCTS.iter().filter(|c| queries.contains(&c.context)) {

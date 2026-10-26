@@ -272,6 +272,16 @@ set_max_delay 2.0 -rise_to [get_pins r1/D]
 set_max_delay 2.0 -from [get_pins -regexp -nocase -hierarchical {u.*/Z}] -to [get_cells -regexp -nocase -hierarchical {r.*}]
 set_max_delay 2.0 -from [get_nets -regexp -nocase -hierarchical {n.*}] -to [get_clocks -regexp -nocase -hierarchical {c.*}]
 set_max_fanout 4 [get_ports a]
+set_hierarchy_separator .
+set names [list u1.a {u1.b}]
+set_false_path -from [get_pins -hsc | {u1|r1|D}] -to [get_cells $names]
+set_false_path -from [get_nets -hsc @ {u1@n1}] -to [all_registers -hsc ^ -cells]
+current_instance u1
+set_false_path -through [get_pins {r1.D}] -to [get_nets n1]
+current_instance [get_cells u2]
+current_instance
+set_hierarchy_separator /
+set_false_path -to [get_cells [list u1/r1 u2/r2]]
 ",
 ];
 

@@ -276,6 +276,10 @@ pub const SDC0013: Code = Code::new("SDC0013");
 pub const SDC0014: Code = Code::new("SDC0014");
 /// A command the reader skips although skipping it can make timing optimistic (warning).
 pub const SDC0015: Code = Code::new("SDC0015");
+/// An object that cannot be resolved relative to the current instance (error).
+pub const SDC0016: Code = Code::new("SDC0016");
+/// A name that depends on a hierarchy separator the model cannot hold (error).
+pub const SDC0017: Code = Code::new("SDC0017");
 
 /// Verilog syntax error.
 pub const VLG0001: Code = Code::new("VLG0001");
@@ -1123,7 +1127,7 @@ pub const CODES: &[CodeInfo] = &[
         code: SDC0005,
         summary: "SDC value of the wrong type or range",
         explanation: "A value is not what the command or option needs: an object query where \
-                      text fits, text mixed with queries in a `list`, a query used as a pattern, a query that is not `get_clocks` \
+                      text fits, a hierarchy separator that is not one of the six SDC lists, an instance name for `current_instance` with a wildcard or an empty level, text mixed with queries in a `list`, a query used as a pattern, a query that is not `get_clocks` \
                       or that carries flags where clock names are needed, a name that is not \
                       text, or a number outside what the option takes (finite, sign, \
                       bounds, whole number, a list of the wrong shape or a unit that is not \
@@ -1165,7 +1169,7 @@ pub const CODES: &[CodeInfo] = &[
         summary: "SDC required argument or option missing",
         explanation: "A command or option is missing something it requires, such as the \
                       pattern of `get_ports`, the value of `-clock`, a clock name list that \
-                      is empty, the value of `set`, `-name` with `-add`, or the clock of an \
+                      is empty, the value of `set`, the separator of `set_hierarchy_separator` or `-hsc`, `-name` with `-add`, or the clock of an \
                       I/O delay. The message names it. Severity: \
                       error.",
     },
@@ -1195,7 +1199,7 @@ pub const CODES: &[CodeInfo] = &[
         code: SDC0014,
         summary: "SDC unexpected argument",
         explanation: "A command or option has an argument it does not take, such as a pattern \
-                      for `all_inputs` or a third word for `set`, or an option that is given twice. The \
+                      for `all_inputs`, a third word for `set`, a second instance for `current_instance`, or an option that is given twice. The \
                       message names it. Severity: error.",
     },
     CodeInfo {
@@ -1206,6 +1210,32 @@ pub const CODES: &[CodeInfo] = &[
                       change a model that the timing does not apply yet. The message names the \
                       tracked issue. One warning per command, at its first use, with the number \
                       of uses in the message and in the payload `count`. Severity: warning.",
+    },
+    CodeInfo {
+        code: SDC0016,
+        summary: "SDC object cannot be resolved relative to the current instance",
+        explanation: "`current_instance` names an instance below the top, and an object in the \
+                      file would be resolved relative to it, but the reader cannot express that \
+                      for this object: a port or clock query, `all_inputs`, `all_outputs` or \
+                      `all_registers`, `current_design`, a bare name whose kind is not known when it is read, a \
+                      `-regexp`, `-nocase` or `-hierarchical` query, or a pattern that begins with \
+                      the hierarchy separator. The constraint model holds no current instance, \
+                      so the reader rewrites names of cells, pins and nets to start at the top \
+                      and rejects the rest instead of reading them as top level objects. Use \
+                      `current_instance` with no argument first, or write the full path. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: SDC0017,
+        summary: "SDC name depends on a hierarchy separator the model cannot hold",
+        explanation: "`set_hierarchy_separator` or `-hsc` made a character other than `/` the \
+                      hierarchy separator, and a name or pattern cannot be rewritten to the \
+                      model's form, which splits levels at `/`: it contains a `/`, which would \
+                      then be part of a level name, or a backslash, which may escape the separator, or \
+                      it is a `-regexp` pattern, or it is a bare name, port or clock name that \
+                      contains the separator. The reader refuses it \
+                      instead of guessing where the levels split. Write the name with the default \
+                      separator. Severity: error.",
     },
     CodeInfo {
         code: VLG0001,
@@ -1493,6 +1523,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 168);
+        assert_eq!(CODES.len(), 170);
     }
 }

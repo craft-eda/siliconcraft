@@ -12,6 +12,7 @@ use crate::coverage::{Support, Tally};
 use crate::{ReadResult, Span};
 use sc_api::diag::{Diagnostic, Location, Severity};
 use sc_db::constraints::{Constraint, SrcSpan};
+use std::rc::Rc;
 
 /// The span of a diagnostic location.
 fn span_of(d: &Diagnostic) -> Option<Span> {
@@ -36,6 +37,7 @@ pub fn read(src: &[u8], file: &str) -> ReadResult<Vec<Constraint>> {
         file,
         diags: Vec::new(),
         tally: Tally::new(),
+        scope: Rc::default(),
     };
     // The evaluator notes `-quiet` once per use; fold them with the other ignored constructs.
     for d in eval_diags {
@@ -56,6 +58,7 @@ pub fn read(src: &[u8], file: &str) -> ReadResult<Vec<Constraint>> {
     }
     let mut out = Vec::with_capacity(cmds.len());
     for c in &cmds {
+        cx.scope = Rc::clone(&c.scope);
         if let Some(cmd) = command(&mut cx, c) {
             out.push(Constraint {
                 file: 0,
@@ -1189,5 +1192,162 @@ mod tests {
         let src = "create_clock\nbogus\nset_load x\ncurrent_design t\n";
         let d = errs(src);
         assert_eq!(codes(&d), ["SDC0010", "SDC0004", "SDC0005"]);
+    }
+
+    #[test]
+    fn queries_follow_the_separator_and_bare_names_are_refused() {
+        let src = "set_hierarchy_separator .\nset_false_path -from [get_cells {u1.a}] -to [get_pins {u2.D}]";
+        let Cmd::SetFalsePath { path, .. } = one(src) else {
+            panic!()
+        };
+        assert_eq!(
+            path.from,
+            vec![query(
+                src,
+                "",
+                "[get_cells {u1.a}]",
+                QueryKind::Cells,
+                &["u1/a"]
+            )]
+        );
+        assert_eq!(
+            path.to,
+            vec![query(
+                src,
+                "",
+                "[get_pins {u2.D}]",
+                QueryKind::Pins,
+                &["u2/D"]
+            )]
+        );
+        // A bare name has no kind, so `.` may be part of a port or clock name: never rewritten.
+        let src = "set_hierarchy_separator .\nset_false_path -from u1.a";
+        let d = errs(src);
+        assert_eq!(codes(&d), ["SDC0017"]);
+        assert_eq!(text(src, &d[0]), "u1.a");
+        // The name of a clock is not an object reference.
+        let src = "set_hierarchy_separator .\ncreate_clock -name core.clk -period 1\nset_false_path -from core.clk";
+        let d = errs(src);
+        assert_eq!(codes(&d), ["SDC0017"]);
+        assert_eq!(text(src, &d[0]), "core.clk");
+        assert!(d[0].message.contains("core.clk"), "{}", d[0].message);
+        let src = "set_hierarchy_separator .\nset_clock_latency 0.1 clk.a";
+        let d = errs(src);
+        assert_eq!(codes(&d), ["SDC0017"]);
+        assert_eq!(text(src, &d[0]), "clk.a");
+        let src = "set_hierarchy_separator .\nset_false_path -from {a\\.b}";
+        let d = errs(src);
+        assert_eq!(codes(&d), ["SDC0017"]);
+        assert!(d[0].message.contains("backslash"), "{}", d[0].message);
+    }
+
+    #[test]
+    fn current_instance_rewrites_cell_pin_and_net_queries_only() {
+        let src = "current_instance u1\nset_false_path -from [get_cells r*] -to [get_pins {x/D}]";
+        let Cmd::SetFalsePath { path, .. } = one(src) else {
+            panic!()
+        };
+        assert_eq!(
+            path.from,
+            vec![query(
+                src,
+                "",
+                "[get_cells r*]",
+                QueryKind::Cells,
+                &["u1/r*"]
+            )]
+        );
+        assert_eq!(
+            path.to,
+            vec![query(
+                src,
+                "",
+                "[get_pins {x/D}]",
+                QueryKind::Pins,
+                &["u1/x/D"]
+            )]
+        );
+        // Back at the top, names are as written.
+        let src = "current_instance u1\ncurrent_instance\nset_false_path -from r";
+        let Cmd::SetFalsePath { path, .. } = one(src) else {
+            panic!()
+        };
+        assert_eq!(path.from, vec![nm(src, "-from ", "r")]);
+    }
+
+    #[test]
+    fn bare_name_below_the_top_is_unresolved() {
+        let src = "current_instance u1\nset_false_path -from r";
+        let d = errs(src);
+        assert_eq!(codes(&d), ["SDC0016"]);
+        assert_eq!(text(src, &d[0]), "r");
+        assert!(d[0].message.contains("`r`"), "{}", d[0].message);
+        assert!(d[0].message.contains("u1"), "{}", d[0].message);
+    }
+
+    #[test]
+    fn clock_name_below_the_top_is_unresolved() {
+        let src = "current_instance u1\nset_clock_uncertainty -from clk 0.1 [get_cells x]";
+        let d = errs(src);
+        assert_eq!(codes(&d), ["SDC0016"]);
+        assert_eq!(text(src, &d[0]), "clk");
+        assert!(d[0].message.contains("`clk`"), "{}", d[0].message);
+        assert!(d[0].message.contains("`u1`"), "{}", d[0].message);
+    }
+
+    #[test]
+    fn bare_name_with_a_slash_under_another_separator_is_unrepresentable() {
+        let src = "set_hierarchy_separator .\nset_false_path -from {a/b.c}";
+        let d = errs(src);
+        assert_eq!(codes(&d), ["SDC0017"]);
+        assert_eq!(text(src, &d[0]), "a/b.c");
+    }
+
+    #[test]
+    fn clock_names_are_not_rewritten_and_refuse_separators() {
+        let src = "set_hierarchy_separator .\nset_clock_latency -clock a.b 0.1 [get_pins {u.p}]";
+        let d = errs(src);
+        assert_eq!(codes(&d), ["SDC0017"]);
+        assert_eq!(text(src, &d[0]), "a.b");
+        // A clock name with neither separator is read as written.
+        let src = "set_hierarchy_separator .\nset_clock_latency -clock clk 0.1 [get_pins {u.p}]";
+        let Cmd::SetClockLatency {
+            clocks, objects, ..
+        } = one(src)
+        else {
+            panic!()
+        };
+        assert_eq!(clocks, vec![nm(src, "-clock ", "clk")]);
+        assert_eq!(
+            objects,
+            vec![query(
+                src,
+                "",
+                "[get_pins {u.p}]",
+                QueryKind::Pins,
+                &["u/p"]
+            )]
+        );
+    }
+
+    #[test]
+    fn scope_applies_when_the_command_is_read_not_when_a_variable_is_used() {
+        // The text of a variable is a plain string; it is judged where it is used.
+        let src = "set n u1.a\nset_false_path -from $n\nset_hierarchy_separator .\nset_false_path -from $n";
+        let d = errs(src);
+        assert_eq!(codes(&d), ["SDC0017"]);
+        assert_eq!(text(src, &d[0]), "$n");
+        assert!(d[0].message.contains("u1.a"), "{}", d[0].message);
+        let second = u32::try_from(src.rfind("$n").unwrap()).unwrap();
+        assert!(matches!(&d[0].locations[..], [Location::Span { start, .. }] if *start == second));
+    }
+
+    #[test]
+    fn current_design_below_the_top_is_unresolved() {
+        let src = "current_instance u1\ncurrent_design top";
+        let d = errs(src);
+        assert_eq!(codes(&d), ["SDC0016"]);
+        assert_eq!(text(src, &d[0]), "current_design");
+        let _ = one("current_instance u1\ncurrent_instance\ncurrent_design top");
     }
 }
