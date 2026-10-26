@@ -41,3 +41,10 @@ path = "fuzz_targets/verilog.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "sdc"
+path = "fuzz_targets/sdc.rs"
+test = false
+doc = false
+bench = false

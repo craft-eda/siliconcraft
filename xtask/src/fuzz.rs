@@ -15,6 +15,8 @@ pub enum Target {
     LibertyExpr,
     /// The structural Verilog reader.
     Verilog,
+    /// The SDC reader.
+    Sdc,
 }
 
 impl Target {
@@ -24,6 +26,7 @@ impl Target {
             Target::Lef => "lef",
             Target::LibertyExpr => "liberty_expr",
             Target::Verilog => "verilog",
+            Target::Sdc => "sdc",
         }
     }
 }

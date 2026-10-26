@@ -1,4 +1,4 @@
-//! Fuzz entry points and seed snippets for the Liberty, LEF and Verilog readers.
+//! Fuzz entry points and seed snippets for the Liberty, LEF, Verilog and SDC readers.
 //!
 //! Each entry point runs a reader and asserts that every diagnostic span is in bounds. The
 //! readers never panic otherwise. The `fuzz/` crate (cargo-fuzz) and the bounded proptest
@@ -215,6 +215,60 @@ endmodule
 ",
 ];
 
+/// Small valid SDC snippets that cover every supported construct.
+pub const SEEDS_SDC: &[&str] = &[
+    r"
+set sdc_version 2.1
+current_design top
+set_units -time ns -capacitance pF -resistance kOhm -voltage V -current mA -power mW
+set per 2.5
+set clk_ports [get_ports {clk clk2}]
+create_clock -name clk -period $per -waveform {0 1.25} $clk_ports
+create_clock -name vclk -period [expr {$per * 2}]
+create_clock -name clk3 -period 5 -add [get_ports clk3]
+create_generated_clock -name div2 -source [get_ports clk] -divide_by 2 [get_pins u1/q]
+create_generated_clock -name mul2 -source [get_ports clk] -master_clock clk -multiply_by 2 -invert -add [get_pins u2/q]
+create_generated_clock -name edg -source [get_ports clk] -edges {1 3 5} [get_pins u3/q]
+set_clock_latency -source -min -rise 0.1 [get_clocks clk]
+set_clock_latency -max -fall -early 0.2 [get_clocks clk]
+set_clock_latency -late -clock [get_clocks clk] 0.3 [get_ports clk]
+set_clock_uncertainty -setup 0.1 [get_clocks clk]
+set_clock_uncertainty -hold 0.05 -from [get_clocks clk] -to [get_clocks div2]
+set_clock_uncertainty -rise_from [get_clocks clk] -fall_to [get_clocks div2] 0.2
+set_clock_uncertainty -fall_from [get_clocks clk] -rise_to [get_clocks div2] 0.2
+set_clock_groups -name g1 -asynchronous -group [get_clocks clk] -group [get_clocks div2]
+set_clock_groups -logically_exclusive -group {clk} -group {mul2} -allow_paths
+set_clock_groups -physically_exclusive -group {clk} -group {edg}
+set_clock_transition 0.1 [get_clocks clk]
+",
+    r"
+set_input_delay -clock clk -max 1.0 [all_inputs]
+set_input_delay -clock clk -min 0.2 -clock_fall -add_delay [get_ports {a b}]
+set_input_delay -clock clk -rise 0.3 [get_ports c]
+set_input_delay -clock clk -fall 0.3 [get_ports c]
+set_output_delay -clock clk -max 1.0 [all_outputs]
+set_output_delay -clock clk -min 0.1 -add_delay [get_ports y]
+set_output_delay -clock clk -rise 0.3 [get_ports z]
+set_output_delay -clock clk -fall 0.4 [get_ports z]
+set_load 0.5 [all_outputs]
+set_load -min 0.1 -pin_load [get_ports y]
+set_load -max 0.2 [get_ports y]
+set_load -wire_load 0.3 [get_nets n1]
+set_driving_cell -lib_cell BUF_X1 -library lib -pin Z -from_pin A -rise -fall -min -max -input_transition_rise 0.1 -input_transition_fall 0.2 [get_ports a]
+set_input_transition -rise -min 0.1 [get_ports a]
+set_input_transition -fall -max 0.2 [get_ports a]
+set_false_path -from [get_ports a] -to [get_ports y]
+set_false_path -setup -rise_to [get_pins r1/D] -through [get_pins u1/Z]
+set_false_path -hold -fall_to [get_pins r2/D]
+set_multicycle_path 2 -setup -start -from [get_clocks clk] -to [get_clocks div2]
+set_multicycle_path 1 -hold -end -rise_to [get_pins r1/D] -through [get_cells u1]
+set_max_delay 3.0 -from [all_registers -clock clk -data_pins] -to [all_registers -output_pins]
+set_max_delay 3.0 -fall_to [get_pins r2/D] -through [all_registers -cells] -through [all_registers -clock_pins]
+set_max_delay 1.0 -from [get_ports -regexp -nocase -hierarchical -quiet {a.*}] -to [get_pins -quiet {u*/Z}]
+set_max_fanout 4 [get_ports a]
+",
+];
+
 /// Asserts that every location of every diagnostic is a span inside `0..=len`.
 fn check(diags: &[Diagnostic], len: usize) {
     for d in diags {
@@ -315,6 +369,42 @@ fn check_netlist(n: &Netlist, len: usize) {
     }
 }
 
+/// Reads `data` as SDC and checks every diagnostic span, and that every number in the result is
+/// finite.
+///
+/// # Panics
+///
+/// Only when a diagnostic span is out of bounds or a number is not finite.
+pub fn sdc(data: &[u8]) {
+    match crate::sdc::read(data, "fuzz.sdc") {
+        Ok((cmds, diags)) => {
+            check(&diags, data.len());
+            for c in &cmds {
+                assert!(
+                    c.at.start <= c.at.end && c.at.end as usize <= data.len(),
+                    "command span {}..{} is out of bounds for length {}",
+                    c.at.start,
+                    c.at.end,
+                    data.len()
+                );
+            }
+            // The checkpoint decoder accepts only finite numbers and valid spans, so a round
+            // trip checks both.
+            let set = sc_db::constraints::Constraints {
+                files: vec!["fuzz.sdc".to_owned()],
+                cmds,
+            };
+            let Ok(bytes) = set.to_bytes() else {
+                panic!("the reader built a constraint set that does not encode");
+            };
+            if let Err(e) = sc_db::constraints::Constraints::from_bytes(&bytes) {
+                panic!("the reader built a constraint set the checkpoint refuses: {e}");
+            }
+        }
+        Err(diags) => check(&diags, data.len()),
+    }
+}
+
 /// Parses `data` (lossy UTF-8) as a Liberty function expression and checks the error span.
 ///
 /// # Panics
@@ -334,7 +424,7 @@ mod tests {
 
     use super::*;
     use crate::coverage::{Construct, Support};
-    use crate::{lef, liberty, verilog};
+    use crate::{lef, liberty, sdc, verilog};
 
     const INSERTS: &[&str] = &[
         "{", "}", "(", ")", ";", ":", "\"", "/*", "\\\n", "END", "\n",
@@ -395,6 +485,43 @@ mod tests {
         })
     }
 
+    const SDC_INSERTS: &[&str] = &[
+        "{",
+        "}",
+        "[",
+        "]",
+        "\"",
+        "$",
+        "${",
+        ";",
+        "\n",
+        "\\\n",
+        "-",
+        " -1 ",
+        "1e999",
+        "expr ",
+        "set ",
+        "[get_ports ",
+        "[expr {1/0}]",
+    ];
+
+    /// Mutated SDC seeds: the generic edits plus SDC-shaped inserts.
+    fn mutated_sdc() -> impl Strategy<Value = Vec<u8>> {
+        let edit = (any::<usize>(), any::<usize>());
+        (
+            mutated(SEEDS_SDC, SDC_INSERTS),
+            prop::collection::vec(edit, 0..=4),
+        )
+            .prop_map(|(mut b, edits)| {
+                for (a, c) in edits {
+                    let pos = if b.is_empty() { 0 } else { a % b.len() };
+                    let s = SDC_INSERTS[c % SDC_INSERTS.len()].as_bytes();
+                    b.splice(pos..pos, s.iter().copied());
+                }
+                b
+            })
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig { cases: 512, .. ProptestConfig::default() })]
 
@@ -416,6 +543,16 @@ mod tests {
         #[test]
         fn expr_random_bytes(d in prop::collection::vec(any::<u8>(), 0..4096)) {
             liberty_expr(&d);
+        }
+
+        #[test]
+        fn sdc_random_bytes(d in prop::collection::vec(any::<u8>(), 0..4096)) {
+            super::sdc(&d);
+        }
+
+        #[test]
+        fn sdc_mutated_seeds(d in mutated_sdc()) {
+            super::sdc(&d);
         }
 
         #[test]
@@ -454,12 +591,43 @@ mod tests {
             let (n, _) = verilog::read(s.as_bytes(), "s.v").unwrap_or_else(|d| panic!("{d:?}"));
             assert_eq!(n.modules.len(), 1);
         }
+        for s in SEEDS_SDC {
+            let (cmds, diags) =
+                sdc::read(s.as_bytes(), "s.sdc").unwrap_or_else(|d| panic!("{d:?}"));
+            assert!(cmds.len() > 10);
+            assert!(
+                diags
+                    .iter()
+                    .all(|d| d.severity == sc_api::diag::Severity::Note),
+                "{diags:?}"
+            );
+        }
     }
 
     fn assert_covered(table: &[Construct], seeds: &[&str]) {
         for c in table.iter().filter(|c| c.support == Support::Supported) {
             assert!(
                 seeds.iter().any(|s| s.contains(c.name)),
+                "no seed uses {} {}",
+                c.context,
+                c.name
+            );
+        }
+    }
+
+    /// As [`assert_covered`], but a positional argument row (`<command> argument`) is covered
+    /// when a seed uses the command, because the argument has no spelling of its own.
+    fn assert_sdc_covered() {
+        for c in sdc::constructs::CONSTRUCTS
+            .iter()
+            .filter(|c| c.support == Support::Supported)
+        {
+            let name = match c.context.strip_suffix(" argument") {
+                Some(cmd) => cmd,
+                None => c.name,
+            };
+            assert!(
+                SEEDS_SDC.iter().any(|s| s.contains(name)),
                 "no seed uses {} {}",
                 c.context,
                 c.name
@@ -489,6 +657,7 @@ mod tests {
                 c.name
             );
         }
+        assert_sdc_covered();
     }
 
     /// `text` without `//` and `/* */` comments.

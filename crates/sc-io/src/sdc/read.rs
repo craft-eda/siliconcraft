@@ -5,7 +5,7 @@
 //! and an error row is an error.
 
 use super::cmds::{Cx, PARSERS};
-use super::constructs::{EVALUATED, find};
+use super::constructs::find;
 use super::eval::{Command, eval};
 use crate::codes::{SDC0002, SDC0003, SDC0004};
 use crate::coverage::{Support, Tally};
@@ -107,13 +107,6 @@ fn command(cx: &mut Cx<'_>, c: &Command) -> Option<sc_db::constraints::Cmd> {
             None
         }
         Support::Supported => {
-            if EVALUATED.contains(&name) {
-                // The evaluator runs these itself, so one only arrives here by mistake.
-                let msg =
-                    format!("`{name}` is an object query or `expr` and only works inside brackets");
-                error(cx, SDC0002, msg);
-                return None;
-            }
             let Some((_, parse)) = PARSERS.iter().find(|(n, _)| *n == name) else {
                 unreachable!(
                     "`{name}` is a supported command without a parser; `parsers_cover_parsed` checks this"
@@ -1101,6 +1094,46 @@ mod tests {
             })
             .collect();
         assert_eq!(kinds, PARSED.iter().copied().collect());
+    }
+
+    #[test]
+    fn hostile_sdc_inputs() {
+        // A variable that names itself is undefined at the use, not a loop.
+        let src = "set a $a";
+        let d = errs(src);
+        assert_eq!(codes(&d), ["SDC0007"]);
+        assert_eq!(text(src, &d[0]), "$a");
+
+        // 100,000 queries and uses: one stored query per use.
+        let n = 100_000;
+        let src = "set x [get_ports *]\nset_load 1 $x\n".repeat(n);
+        let (c, d) = run(&src).unwrap();
+        assert!(d.is_empty(), "{:?}", d.first());
+        assert_eq!(c.len(), n);
+        let queries: usize = c
+            .iter()
+            .map(|c| match &c.cmd {
+                Cmd::SetLoad { objects, .. } => objects.len(),
+                other => panic!("{other:?}"),
+            })
+            .sum();
+        assert_eq!(queries, n);
+
+        // An unclosed brace at the start of 1 MiB: one error at the brace.
+        let src = format!("{{{}", "a ".repeat(1 << 19));
+        let d = errs(&src);
+        assert_eq!(codes(&d), ["SDC0001"]);
+        assert_eq!(text(&src, &d[0]), "{");
+
+        // One element too many in a list.
+        let src = format!("set_load 1 [get_ports {{{}}}]", "a ".repeat((1 << 20) + 1));
+        let d = errs(&src);
+        assert_eq!(codes(&d), ["SDC0009"]);
+
+        // Invalid UTF-8 in a pattern.
+        let r = read(b"set_load 1 [get_ports {a\xff}]", "t.sdc");
+        let Err(d) = r else { panic!("no error") };
+        assert_eq!(codes(&d), ["SDC0001"]);
     }
 
     #[test]
