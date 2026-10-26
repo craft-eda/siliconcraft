@@ -1,0 +1,1102 @@
+//! Tests of the verifier.
+
+#![allow(
+    clippy::many_single_char_names,
+    reason = "operands are named a, b, d, m"
+)]
+
+use std::sync::Arc;
+
+use proptest::prelude::*;
+use sc_api::diag::Severity;
+use sc_api::knob::{KnobClass, KnobValue, Knobs};
+use sc_core::id::DpRegionId;
+use sc_db::Db;
+use sc_db::tables::DpRegionTable;
+
+use super::{OneHot, OneHotProver, Report, StructuralProver, VerifyOptions, verify};
+use crate::{
+    Bits, OpId, OpKind, OpSpec, Pred, Reset, ResetKind, ValueId, WModuleId, WORD, WORD_GOLDEN,
+    WordIr, WordKnobs,
+};
+
+fn val(ir: &WordIr, op: OpId) -> ValueId {
+    ValueId::new(ir.op_results(op).start)
+}
+
+fn input(ir: &mut WordIr, m: WModuleId, name: &str, width: u32) -> ValueId {
+    let op = ir
+        .add_op(m, OpSpec::Input { name, width }, None, None)
+        .unwrap();
+    val(ir, op)
+}
+
+fn output(ir: &mut WordIr, m: WModuleId, name: &str, v: ValueId) -> OpId {
+    ir.add_op(m, OpSpec::Output { name, value: v }, None, None)
+        .unwrap()
+}
+
+fn konst(ir: &mut WordIr, m: WModuleId, width: u32, v: u64) -> ValueId {
+    let b = Bits::from_u64(width, v).unwrap();
+    let op = ir.add_op(m, OpSpec::Const(&b), None, None).unwrap();
+    val(ir, op)
+}
+
+fn nary(ir: &mut WordIr, m: WModuleId, kind: OpKind, args: &[ValueId]) -> OpId {
+    ir.add_op(m, OpSpec::Nary { kind, args }, None, None)
+        .unwrap()
+}
+
+fn table(regions: u32) -> DpRegionTable {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    for i in 0..regions {
+        t.add_dp_region(&format!("r{i}"));
+    }
+    let _ = t.commit("regions");
+    db.snapshot().design.dp_regions.clone()
+}
+
+fn run(ir: &WordIr, regions: &DpRegionTable) -> Report {
+    verify(ir, regions, &VerifyOptions::structural(1000))
+}
+
+fn codes(r: &Report) -> Vec<String> {
+    r.diags.iter().map(|d| d.code.as_str().to_owned()).collect()
+}
+
+fn has(r: &Report, code: &str) -> bool {
+    r.diags.iter().any(|d| d.code.as_str() == code)
+}
+
+fn ok(ir: &WordIr) -> Report {
+    let r = run(ir, &table(0));
+    assert!(r.diags.is_empty(), "{:?}", r.diags);
+    r
+}
+
+fn bad(ir: &WordIr, code: &str) {
+    let r = run(ir, &table(0));
+    assert!(!r.is_ok(), "{:?}", r.diags);
+    assert!(has(&r, code), "want {code}, got {:?}", codes(&r));
+}
+
+/// The index in the operand pool of operand `i` of `op`.
+fn slot(ir: &WordIr, op: OpId, i: u32) -> u32 {
+    ir.ops_args.get(op.raw())[0] + i
+}
+
+#[test]
+fn width_mismatch_is_wrd0101() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    let b = input(&mut ir, m, "b", 8);
+    let c = input(&mut ir, m, "c", 4);
+    let add = nary(&mut ir, m, OpKind::Add, &[a, b]);
+    ok(&ir);
+    ir.args_value.set(slot(&ir, add, 1), c.raw());
+    bad(&ir, "WRD0101");
+}
+
+#[test]
+fn operand_count_is_wrd0102() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    let b = input(&mut ir, m, "b", 8);
+    let mul = nary(&mut ir, m, OpKind::Mul, &[a, b]);
+    ok(&ir);
+    // A third operand: the pool entry after the op's range belongs to the next op, so
+    // widen the range of the last op only.
+    let [start, _] = *ir.ops_args.get(mul.raw());
+    ir.args_value.push(a.raw());
+    ir.ops_args.set(mul.raw(), [start, 3]);
+    bad(&ir, "WRD0102");
+}
+
+#[test]
+fn dead_operand_is_wrd0103() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    let n = nary(&mut ir, m, OpKind::Not, &[a]);
+    let nv = val(&ir, n);
+    output(&mut ir, m, "y", nv);
+    ok(&ir);
+    ir.ops_alive.set(n.raw(), false);
+    bad(&ir, "WRD0103");
+}
+
+#[test]
+fn operand_of_another_module_is_wrd0103() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let n = ir.add_module("other").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    let b = input(&mut ir, n, "b", 8);
+    let not = nary(&mut ir, m, OpKind::Not, &[a]);
+    ok(&ir);
+    ir.args_value.set(slot(&ir, not, 0), b.raw());
+    bad(&ir, "WRD0103");
+}
+
+#[test]
+fn duplicate_output_port_is_wrd0105() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    output(&mut ir, m, "y", a);
+    ok(&ir);
+    output(&mut ir, m, "y", a);
+    bad(&ir, "WRD0105");
+}
+
+#[test]
+fn duplicate_input_port_is_wrd0105() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    input(&mut ir, m, "a", 8);
+    input(&mut ir, m, "a", 4);
+    bad(&ir, "WRD0105");
+}
+
+#[test]
+fn two_drivers_is_wrd0113() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    let b = input(&mut ir, m, "b", 8);
+    ok(&ir);
+    // The value of `b` claims `a`'s op as its driver.
+    ir.values_op.set(b.raw(), ir.value_op(a).raw());
+    let r = run(&ir, &table(0));
+    assert!(has(&r, "WRD0113"), "{:?}", codes(&r));
+}
+
+#[test]
+fn value_without_driver_is_wrd0113() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    // The op makes no result any more, while its value still names it.
+    ir.ops_results.set(ir.value_op(a).raw(), [a.raw(), 0]);
+    bad(&ir, "WRD0113");
+}
+
+#[test]
+fn duplicate_module_name_is_wrd0112() {
+    let mut ir = WordIr::new();
+    ir.add_module("top").unwrap();
+    ok(&ir);
+    ir.add_module("top").unwrap();
+    bad(&ir, "WRD0112");
+}
+
+#[test]
+fn dead_module_name_may_repeat() {
+    let mut ir = WordIr::new();
+    ir.add_module("top").unwrap();
+    let d = ir.add_module("top").unwrap();
+    ir.modules_alive.set(d.raw(), false);
+    ok(&ir);
+}
+
+#[test]
+fn recursive_hierarchy_is_wrd0114() {
+    let mut ir = WordIr::new();
+    let e = ir.add_module("e").unwrap();
+    let a = ir.add_module("a").unwrap();
+    let b = ir.add_module("b").unwrap();
+    let ia = ir
+        .add_op(
+            a,
+            OpSpec::Inst {
+                callee: e,
+                name: "ia",
+                args: &[],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    ir.add_op(
+        b,
+        OpSpec::Inst {
+            callee: a,
+            name: "ib",
+            args: &[],
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    ok(&ir);
+    // `a` now instantiates `b`, which instantiates `a`.
+    ir.ops_attr.set(ia.raw(), [b.raw(), ir.op_attr(ia)[1]]);
+    let r = run(&ir, &table(0));
+    assert!(has(&r, "WRD0114"), "{:?}", codes(&r));
+    assert!(!has(&r, "WRD0106"));
+    let d = r
+        .diags
+        .iter()
+        .find(|d| d.code.as_str() == "WRD0114")
+        .unwrap();
+    assert!(
+        d.message.contains('a') && d.message.contains('b'),
+        "{}",
+        d.message
+    );
+}
+
+#[test]
+fn self_instance_is_wrd0114() {
+    let mut ir = WordIr::new();
+    let e = ir.add_module("e").unwrap();
+    let a = ir.add_module("a").unwrap();
+    let i = ir
+        .add_op(
+            a,
+            OpSpec::Inst {
+                callee: e,
+                name: "i",
+                args: &[],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    ir.ops_attr.set(i.raw(), [a.raw(), ir.op_attr(i)[1]]);
+    bad(&ir, "WRD0114");
+}
+
+#[test]
+fn instance_mismatch_is_wrd0106() {
+    let mut ir = WordIr::new();
+    let c = ir.add_module("c").unwrap();
+    let ca = input(&mut ir, c, "a", 8);
+    output(&mut ir, c, "y", ca);
+    let m = ir.add_module("top").unwrap();
+    let x = input(&mut ir, m, "x", 8);
+    let i = ir
+        .add_op(
+            m,
+            OpSpec::Inst {
+                callee: c,
+                name: "i",
+                args: &[x],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    ok(&ir);
+    // The callee input is now 4 bits wide.
+    let w = ir.value_width(ca);
+    assert_eq!(w, 8);
+    ir.values_width.set(ca.raw(), 4);
+    let r = run(&ir, &table(0));
+    assert!(has(&r, "WRD0106"), "{:?}", codes(&r));
+    ir.values_width.set(ca.raw(), 8);
+    // A dead callee.
+    ir.modules_alive.set(c.raw(), false);
+    let r = run(&ir, &table(0));
+    assert!(has(&r, "WRD0106"), "{:?}", codes(&r));
+    let _ = i;
+}
+
+#[test]
+fn async_reset_value_not_const_is_wrd0109() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let rst = input(&mut ir, m, "rst", 1);
+    let d = input(&mut ir, m, "d", 8);
+    let other = input(&mut ir, m, "other", 8);
+    let c = konst(&mut ir, m, 8, 3);
+    let reg = ir
+        .add_op(
+            m,
+            OpSpec::Reg {
+                clk,
+                d,
+                en: None,
+                reset: Some(Reset {
+                    kind: ResetKind::Async,
+                    signal: rst,
+                    value: c,
+                }),
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    ok(&ir);
+    // Operands: clk, d, rst, value.
+    ir.args_value.set(slot(&ir, reg, 3), other.raw());
+    bad(&ir, "WRD0109");
+}
+
+#[test]
+fn sync_reset_value_may_be_any_value() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let rst = input(&mut ir, m, "rst", 1);
+    let d = input(&mut ir, m, "d", 8);
+    ir.add_op(
+        m,
+        OpSpec::Reg {
+            clk,
+            d,
+            en: None,
+            reset: Some(Reset {
+                kind: ResetKind::Sync,
+                signal: rst,
+                value: d,
+            }),
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    ok(&ir);
+}
+
+#[test]
+fn reset_flag_bits_not_valid_is_wrd0109() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let d = input(&mut ir, m, "d", 8);
+    let reg = ir
+        .add_op(
+            m,
+            OpSpec::Reg {
+                clk,
+                d,
+                en: None,
+                reset: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    ok(&ir);
+    for flags in [4, 8, 1 << 31] {
+        ir.ops_attr.set(reg.raw(), [flags, 0]);
+        let r = run(&ir, &table(0));
+        assert!(has(&r, "WRD0109"), "{flags}: {:?}", codes(&r));
+    }
+}
+
+#[test]
+fn constant_pool_is_checked() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let c = konst(&mut ir, m, 4, 5);
+    ok(&ir);
+    let op = ir.value_op(c);
+    let [start, _] = ir.op_attr(op);
+    ir.consts_words.set(start, 0xf5);
+    bad(&ir, "WRD0109");
+    ir.consts_words.set(start, 5);
+    ir.ops_attr.set(op.raw(), [start, 7]);
+    bad(&ir, "WRD0109");
+}
+
+#[test]
+fn comb_cycle_is_wrd0104() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    let b = input(&mut ir, m, "b", 8);
+    let add = nary(&mut ir, m, OpKind::Add, &[a, b]);
+    let av = val(&ir, add);
+    let not = nary(&mut ir, m, OpKind::Not, &[av]);
+    ok(&ir);
+    ir.set_arg(add, 1, val(&ir, not)).unwrap();
+    let r = run(&ir, &table(0));
+    let d: Vec<_> = r
+        .diags
+        .iter()
+        .filter(|d| d.code.as_str() == "WRD0104")
+        .collect();
+    assert_eq!(d.len(), 1, "{:?}", codes(&r));
+    let (x, y) = (add.raw(), not.raw());
+    assert!(
+        d[0].message.contains(&format!("wop#{x}, wop#{y}")),
+        "{}",
+        d[0].message
+    );
+    assert_eq!(d[0].severity, Severity::Error);
+}
+
+#[test]
+fn self_loop_is_wrd0104() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    let n = nary(&mut ir, m, OpKind::Not, &[a]);
+    ir.set_arg(n, 0, val(&ir, n)).unwrap();
+    bad(&ir, "WRD0104");
+}
+
+#[test]
+fn reg_breaks_cycle() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let d = input(&mut ir, m, "d", 8);
+    let reg = ir
+        .add_op(
+            m,
+            OpSpec::Reg {
+                clk,
+                d,
+                en: None,
+                reset: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let rv = val(&ir, reg);
+    let not = nary(&mut ir, m, OpKind::Not, &[rv]);
+    ir.set_arg(reg, 1, val(&ir, not)).unwrap();
+    ok(&ir);
+}
+
+#[test]
+fn latch_cycle_allowed() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let en = input(&mut ir, m, "en", 1);
+    let d = input(&mut ir, m, "d", 8);
+    let latch = ir.add_op(m, OpSpec::Latch { en, d }, None, None).unwrap();
+    let lv = val(&ir, latch);
+    let not = nary(&mut ir, m, OpKind::Not, &[lv]);
+    ir.set_arg(latch, 1, val(&ir, not)).unwrap();
+    ok(&ir);
+}
+
+#[test]
+fn clock_gate_enable_cuts_cycle() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let en = input(&mut ir, m, "en", 1);
+    let te = konst(&mut ir, m, 1, 0);
+    let cg = ir
+        .add_op(m, OpSpec::ClockGate { clk, en, te }, None, None)
+        .unwrap();
+    let q = val(&ir, cg);
+    ir.set_arg(cg, 1, q).unwrap();
+    ir.set_arg(cg, 2, q).unwrap();
+    ok(&ir);
+    // The clock operand is a combinational path.
+    ir.set_arg(cg, 0, q).unwrap();
+    bad(&ir, "WRD0104");
+}
+
+/// A callee `c` with inputs `a`, `b` and outputs `y0 = not a`, `y1 = not b`, or with a
+/// register on `y0`.
+fn callee(ir: &mut WordIr, registered: bool) -> WModuleId {
+    let c = ir.add_module("c").unwrap();
+    let clk = input(ir, c, "clk", 1);
+    let a = input(ir, c, "a", 8);
+    let b = input(ir, c, "b", 8);
+    let na = nary(ir, c, OpKind::Not, &[a]);
+    let nb = nary(ir, c, OpKind::Not, &[b]);
+    let y0 = if registered {
+        let r = ir
+            .add_op(
+                c,
+                OpSpec::Reg {
+                    clk,
+                    d: val(ir, na),
+                    en: None,
+                    reset: None,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        val(ir, r)
+    } else {
+        val(ir, na)
+    };
+    output(ir, c, "y0", y0);
+    output(ir, c, "y1", val(ir, nb));
+    c
+}
+
+fn parent(ir: &mut WordIr, c: WModuleId) -> (OpId, ValueId, ValueId) {
+    let m = ir.add_module("top").unwrap();
+    let clk = input(ir, m, "clk", 1);
+    let x = input(ir, m, "x", 8);
+    let i = ir
+        .add_op(
+            m,
+            OpSpec::Inst {
+                callee: c,
+                name: "i",
+                args: &[clk, x, x],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    (i, ValueId::new(ir.op_results(i).start), x)
+}
+
+#[test]
+fn inst_summary_cycle_is_wrd0104() {
+    let mut ir = WordIr::new();
+    let c = callee(&mut ir, false);
+    let (i, y0, _) = parent(&mut ir, c);
+    ok(&ir);
+    // Feed y0 back into the input `a` (operand 1).
+    let m = ir.op_module(i);
+    let n = nary(&mut ir, m, OpKind::Not, &[y0]);
+    ir.set_arg(i, 1, val(&ir, n)).unwrap();
+    bad(&ir, "WRD0104");
+}
+
+#[test]
+fn inst_through_reg_ok() {
+    let mut ir = WordIr::new();
+    let c = callee(&mut ir, true);
+    let (i, y0, _) = parent(&mut ir, c);
+    let m = ir.op_module(i);
+    let n = nary(&mut ir, m, OpKind::Not, &[y0]);
+    ir.set_arg(i, 1, val(&ir, n)).unwrap();
+    ok(&ir);
+}
+
+#[test]
+fn inst_summary_is_per_port() {
+    let mut ir = WordIr::new();
+    let c = callee(&mut ir, false);
+    let (i, _, _) = parent(&mut ir, c);
+    let m = ir.op_module(i);
+    // y1 depends on `b` only, so feeding y1 into `a` is no cycle.
+    let y1 = ValueId::new(ir.op_results(i).start + 1);
+    let n = nary(&mut ir, m, OpKind::Not, &[y1]);
+    ir.set_arg(i, 1, val(&ir, n)).unwrap();
+    ok(&ir);
+    // Feeding y1 into `b` is one.
+    ir.set_arg(i, 2, val(&ir, n)).unwrap();
+    bad(&ir, "WRD0104");
+}
+
+fn tagged(ir: &mut WordIr, m: WModuleId, r: u32) -> OpId {
+    ir.add_op(
+        m,
+        OpSpec::DontCare { width: 1 },
+        Some(DpRegionId::new(r)),
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn dead_dp_region_is_wrd0107() {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    let r0 = t.add_dp_region("r0");
+    t.add_dp_region("r1");
+    let _ = t.commit("regions");
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    tagged(&mut ir, m, 0);
+    let t0 = db.snapshot().design.dp_regions.clone();
+    assert_eq!(run(&ir, &t0).diags.len(), 0);
+    let mut t = db.begin();
+    t.dissolve_dp_region(r0).unwrap();
+    let _ = t.commit("dissolve");
+    let t1 = db.snapshot().design.dp_regions.clone();
+    let r = run(&ir, &t1);
+    assert!(has(&r, "WRD0107"), "{:?}", codes(&r));
+}
+
+#[test]
+fn dp_region_out_of_range_is_wrd0107() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    tagged(&mut ir, m, 3);
+    let t = table(2);
+    assert!(has(&run(&ir, &t), "WRD0107"));
+    assert!(has(&run(&ir.golden(), &t), "WRD0107"));
+    // A killed op is still checked for range.
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let op = tagged(&mut ir, m, 3);
+    ir.kill_op(op).unwrap();
+    assert!(has(&run(&ir, &t), "WRD0107"));
+}
+
+#[test]
+fn killed_op_with_dead_region_is_ok() {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    let r0 = t.add_dp_region("r0");
+    let _ = t.commit("regions");
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let op = tagged(&mut ir, m, 0);
+    ir.kill_op(op).unwrap();
+    let mut t = db.begin();
+    t.dissolve_dp_region(r0).unwrap();
+    let _ = t.commit("dissolve");
+    let r = run(&ir, &db.snapshot().design.dp_regions);
+    assert_eq!(codes(&r), Vec::<String>::new());
+}
+
+#[test]
+fn dp_region_across_modules_is_wrd0107() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("a").unwrap();
+    let n = ir.add_module("b").unwrap();
+    tagged(&mut ir, m, 0);
+    tagged(&mut ir, n, 0);
+    let t = table(1);
+    assert!(has(&run(&ir, &t), "WRD0107"));
+    assert!(has(&run(&ir.golden(), &t), "WRD0107"));
+}
+
+#[test]
+fn results_out_of_order_is_wrd0108() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    let b = input(&mut ir, m, "b", 8);
+    ok(&ir);
+    let (oa, ob) = (ir.value_op(a), ir.value_op(b));
+    ir.ops_results.set(oa.raw(), [1, 1]);
+    ir.ops_results.set(ob.raw(), [0, 1]);
+    ir.values_op.set(0, ob.raw());
+    ir.values_op.set(1, oa.raw());
+    bad(&ir, "WRD0108");
+}
+
+#[test]
+fn port_index_gap_is_wrd0108() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    let b = input(&mut ir, m, "b", 8);
+    output(&mut ir, m, "y", a);
+    ok(&ir);
+    let ob = ir.value_op(b);
+    let [name, _] = ir.op_attr(ob);
+    ir.ops_attr.set(ob.raw(), [name, 5]);
+    bad(&ir, "WRD0108");
+    ir.ops_attr.set(ob.raw(), [name, 1]);
+    ok(&ir);
+    // Indices are per direction: the output is output 0, not port 2.
+    let y = OpId::new(ir.op_count() - 1);
+    let [yn, yi] = ir.op_attr(y);
+    assert_eq!(yi, 0);
+    ir.ops_attr.set(y.raw(), [yn, 2]);
+    bad(&ir, "WRD0108");
+}
+
+#[test]
+fn onehot_const_select_proved() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    let b = input(&mut ir, m, "b", 8);
+    let c = input(&mut ir, m, "c", 8);
+    let sel = konst(&mut ir, m, 3, 0b100);
+    ir.add_op(
+        m,
+        OpSpec::OnehotMux {
+            sel,
+            data: &[a, b, c],
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let r = ok(&ir);
+    assert_eq!(r.assumed.len(), 0);
+}
+
+fn onehot_with_select(sel_width: u32, sel_value: Option<u64>) -> (WordIr, OpId) {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    let b = input(&mut ir, m, "b", 8);
+    let sel = match sel_value {
+        Some(v) => konst(&mut ir, m, sel_width, v),
+        None => input(&mut ir, m, "s", sel_width),
+    };
+    let op = ir
+        .add_op(m, OpSpec::OnehotMux { sel, data: &[a, b] }, None, None)
+        .unwrap();
+    (ir, op)
+}
+
+#[test]
+fn onehot_unknown_select_noted() {
+    let (ir, op) = onehot_with_select(2, None);
+    let r = run(&ir, &table(0));
+    assert_eq!(codes(&r), ["WRD0110"]);
+    assert_eq!(r.diags[0].severity, Severity::Note);
+    assert_eq!(r.assumed, [op]);
+    assert!(r.is_ok());
+}
+
+#[test]
+fn onehot_const_two_hot_warns() {
+    let (ir, op) = onehot_with_select(2, Some(0b11));
+    let r = run(&ir, &table(0));
+    assert_eq!(codes(&r), ["WRD0111"]);
+    assert_eq!(r.diags[0].severity, Severity::Warning);
+    assert_eq!(r.assumed.len(), 0);
+    assert!(r.is_ok());
+    let _ = op;
+}
+
+#[test]
+fn onehot_const_zero_warns() {
+    let (ir, _) = onehot_with_select(2, Some(0));
+    let r = run(&ir, &table(0));
+    assert_eq!(codes(&r), ["WRD0111"]);
+}
+
+#[test]
+fn onehot_budget_is_passed_to_the_prover() {
+    struct Spy(std::cell::Cell<u64>);
+    impl OneHotProver for Spy {
+        fn prove(&self, _: &WordIr, _: OpId, conflicts: u64) -> OneHot {
+            self.0.set(conflicts);
+            OneHot::Proved
+        }
+    }
+    let (ir, _) = onehot_with_select(2, None);
+    let spy = Spy(std::cell::Cell::new(0));
+    let r = verify(
+        &ir,
+        &table(0),
+        &VerifyOptions {
+            onehot_conflicts: 77,
+            prover: &spy,
+        },
+    );
+    assert_eq!(r.diags.len(), 0);
+    assert_eq!(spy.0.get(), 77);
+    assert_eq!(
+        StructuralProver.prove(&ir, OpId::new(0), 0),
+        OneHot::Unknown
+    );
+}
+
+#[test]
+fn golden_verifies_after_dissolve() {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    let r0 = t.add_dp_region("r0");
+    t.add_dp_region("r1");
+    let _ = t.commit("regions");
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = tagged(&mut ir, m, 0);
+    let golden = ir.golden();
+    let mut t = db.begin();
+    t.set_extension(Arc::new(ir));
+    t.set_extension(Arc::new(golden));
+    let _ = t.commit("word");
+    let mut t = db.begin();
+    t.dissolve_dp_region(r0).unwrap();
+    let _ = t.commit("dissolve");
+    let snap = db.snapshot();
+    let work = snap.design.ext::<WordIr>(&WORD).unwrap();
+    let gold = snap.design.ext::<WordIr>(&WORD_GOLDEN).unwrap();
+    assert_eq!(work.op_dp_region(a), None);
+    assert_eq!(gold.op_dp_region(a), Some(r0));
+    for ir in [work, gold] {
+        let r = run(ir, &snap.design.dp_regions);
+        assert!(r.is_ok(), "{:?}", r.diags);
+    }
+}
+
+#[test]
+fn diagnostics_are_sorted() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    let b = input(&mut ir, m, "b", 8);
+    let c = input(&mut ir, m, "c", 4);
+    let add = nary(&mut ir, m, OpKind::Add, &[a, b]);
+    ir.args_value.set(slot(&ir, add, 1), c.raw());
+    input(&mut ir, m, "a", 1);
+    let r = run(&ir, &table(0));
+    let got = codes(&r);
+    assert!(got.contains(&"WRD0101".to_owned()));
+    assert!(got.contains(&"WRD0105".to_owned()));
+    assert!(got.contains(&"WRD0112".to_owned()));
+    assert!(got.is_sorted(), "{got:?}");
+    let again = run(&ir, &table(0));
+    assert_eq!(r.diags, again.diags);
+}
+
+#[test]
+fn payload_names_module_and_op_and_span() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    let b = input(&mut ir, m, "b", 8);
+    let add = ir
+        .add_op(
+            m,
+            OpSpec::Nary {
+                kind: OpKind::Add,
+                args: &[a, b],
+            },
+            None,
+            Some(crate::SrcSpan {
+                file: "t.v",
+                start: 3,
+                end: 9,
+            }),
+        )
+        .unwrap();
+    ir.args_value.set(slot(&ir, add, 1), 99);
+    let r = run(&ir, &table(0));
+    let d = &r.diags[0];
+    assert_eq!(d.payload["module"], "top");
+    assert_eq!(d.payload["op"], add.raw());
+    assert_eq!(
+        d.locations,
+        [sc_api::diag::Location::Span {
+            file: "t.v".into(),
+            start: 3,
+            end: 9
+        }]
+    );
+}
+
+#[test]
+fn knob_default_matches_spec() {
+    let defs = WordKnobs::defs();
+    assert_eq!(defs.len(), 1);
+    assert_eq!(defs[0].name, "word.onehot_conflicts");
+    assert_eq!(defs[0].default, KnobValue::Int(1000));
+    assert_eq!(defs[0].class, KnobClass::Semantic);
+    assert_eq!(WordKnobs::default().onehot_conflicts, 1000);
+}
+
+// ----- builder output always verifies -----
+
+type Step = (u8, usize, usize, usize, u32);
+
+fn pick(ir: &WordIr, pool: &[ValueId], start: usize, width: u32) -> Option<ValueId> {
+    (0..pool.len())
+        .map(|k| pool[(start + k) % pool.len()])
+        .find(|v| ir.value_width(*v) == width)
+}
+
+fn pick_any(pool: &[ValueId], i: usize) -> ValueId {
+    pool[i % pool.len()]
+}
+
+#[allow(clippy::too_many_lines, reason = "one arm per op form")]
+fn build(modules: &[Vec<Step>]) -> WordIr {
+    let mut ir = WordIr::new();
+    let mut made: Vec<WModuleId> = Vec::new();
+    for (mi, steps) in modules.iter().enumerate() {
+        let m = ir.add_module(&format!("m{mi}")).unwrap();
+        let region = u32::try_from(mi)
+            .ok()
+            .filter(|r| *r < 3)
+            .map(DpRegionId::new);
+        let mut pool: Vec<ValueId> = Vec::new();
+        for (k, w) in [1u32, 1, 4, 8].into_iter().enumerate() {
+            pool.push(input(&mut ir, m, &format!("i{k}"), w));
+        }
+        let mut killable: Vec<OpId> = Vec::new();
+        for &(kind, i, j, k, x) in steps {
+            let tag = if x & 1 == 0 { region } else { None };
+            let a = pick_any(&pool, i);
+            let wa = ir.value_width(a);
+            let b = pick(&ir, &pool, j, wa).unwrap();
+            let one = pick(&ir, &pool, k, 1).unwrap();
+            let spec = match kind % 18 {
+                0 => OpSpec::Nary {
+                    kind: OpKind::Add,
+                    args: &[a, b, a],
+                },
+                1 => OpSpec::Nary {
+                    kind: [OpKind::Not, OpKind::Neg, OpKind::AndR, OpKind::XorR]
+                        [(x >> 4) as usize % 4],
+                    args: &[a],
+                },
+                2 => OpSpec::Nary {
+                    kind: [OpKind::Mul, OpKind::Sub, OpKind::DivU, OpKind::ShrS]
+                        [(x >> 4) as usize % 4],
+                    args: &[a, b],
+                },
+                3 => OpSpec::Slice {
+                    a,
+                    low: x % wa,
+                    width: 1 + (x >> 8) % (wa - x % wa),
+                },
+                4 => OpSpec::Nary {
+                    kind: OpKind::Concat,
+                    args: &[a, b],
+                },
+                5 => OpSpec::Ext {
+                    kind: OpKind::Zext,
+                    a,
+                    width: wa + 1 + (x >> 4) % 8,
+                },
+                6 => OpSpec::Icmp {
+                    pred: Pred::from_code((x >> 4) % 10).unwrap(),
+                    a,
+                    b,
+                },
+                7 => OpSpec::Mux {
+                    sel: one,
+                    t: a,
+                    f: b,
+                },
+                8 => {
+                    let two = pick(&ir, &pool, k + 1, 1).unwrap();
+                    let sel = ir
+                        .add_op(
+                            m,
+                            OpSpec::Nary {
+                                kind: OpKind::Concat,
+                                args: &[one, two],
+                            },
+                            None,
+                            None,
+                        )
+                        .unwrap();
+                    pool.push(val(&ir, sel));
+                    OpSpec::OnehotMux {
+                        sel: val(&ir, sel),
+                        data: &[a, b],
+                    }
+                }
+                9 => {
+                    let w = 1 + x % 70;
+                    let bits = Bits::from_u64(w, u64::from(x) & ((1u64 << w.min(63)) - 1)).unwrap();
+                    let op = ir.add_op(m, OpSpec::Const(&bits), tag, None).unwrap();
+                    pool.push(val(&ir, op));
+                    killable.push(op);
+                    continue;
+                }
+                10 => {
+                    let cw = pick(&ir, &pool, 0, wa).unwrap();
+                    let c = if x & 2 == 0 {
+                        let bits = Bits::from_u64(wa, 0).unwrap();
+                        let op = ir.add_op(m, OpSpec::Const(&bits), tag, None).unwrap();
+                        val(&ir, op)
+                    } else {
+                        cw
+                    };
+                    OpSpec::Reg {
+                        clk: pick_any(&pool, 0),
+                        d: a,
+                        en: (x & 4 != 0).then_some(one),
+                        reset: (x & 8 != 0).then_some(Reset {
+                            kind: if x & 16 != 0 && x & 2 == 0 {
+                                ResetKind::Async
+                            } else {
+                                ResetKind::Sync
+                            },
+                            signal: one,
+                            value: c,
+                        }),
+                    }
+                }
+                11 => OpSpec::Latch { en: one, d: a },
+                12 => OpSpec::ClockGate {
+                    clk: one,
+                    en: one,
+                    te: pick_any(&pool, 1),
+                },
+                13 => {
+                    if made.is_empty() {
+                        continue;
+                    }
+                    let callee = made[i % made.len()];
+                    let args: Vec<ValueId> = [1u32, 1, 4, 8]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(n, w)| pick(&ir, &pool, n + k, w).unwrap())
+                        .collect();
+                    let op = ir
+                        .add_op(
+                            m,
+                            OpSpec::Inst {
+                                callee,
+                                name: &format!("u{}", ir.op_count()),
+                                args: &args,
+                            },
+                            tag,
+                            None,
+                        )
+                        .unwrap();
+                    for r in ir.op_results(op) {
+                        pool.push(ValueId::new(r));
+                    }
+                    killable.push(op);
+                    continue;
+                }
+                14 => OpSpec::Replicate {
+                    a,
+                    count: 1 + x % 3,
+                },
+                15 => OpSpec::Tristate { en: one, data: a },
+                16 => OpSpec::DontCare { width: 1 + x % 40 },
+                _ => {
+                    if let Some(op) = killable.pop()
+                        && ir.kill_op(op).is_ok()
+                    {
+                        let dead = ir.op_results(op);
+                        pool.retain(|v| !dead.contains(&v.raw()));
+                    }
+                    continue;
+                }
+            };
+            if let Ok(op) = ir.add_op(m, spec, tag, None) {
+                for r in ir.op_results(op) {
+                    pool.push(ValueId::new(r));
+                }
+                killable.push(op);
+            }
+        }
+        for (n, v) in pool.iter().rev().take(3).enumerate() {
+            output(&mut ir, m, &format!("o{n}"), *v);
+        }
+        made.push(m);
+    }
+    ir
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    (0u8..40, 0usize..64, 0usize..64, 0usize..64, any::<u32>())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    #[test]
+    fn verify_accepts_builder_output(
+        modules in proptest::collection::vec(proptest::collection::vec(step(), 0..40), 1..4)
+    ) {
+        let ir = build(&modules);
+        let regions = table(3);
+        let r = run(&ir, &regions);
+        prop_assert!(r.is_ok(), "{:?}", r.diags);
+        prop_assert!(codes(&r).iter().all(|c| c == "WRD0110"), "{:?}", codes(&r));
+        let g = run(&ir.golden(), &regions);
+        prop_assert!(g.is_ok());
+    }
+}

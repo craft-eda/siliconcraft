@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate.
 //!
-//! `WRD00xx` are builder codes. The verifier (`WRD01xx`) and the text form (`WRD02xx`) add
-//! theirs next to these.
+//! `WRD00xx` are builder codes and `WRD01xx` are verifier codes (`WRD0115` is also the
+//! constant overflow of the builder). The text form adds `WRD02xx` next to these.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -17,10 +17,28 @@ pub const WRD0101: Code = Code::new("WRD0101");
 pub const WRD0102: Code = Code::new("WRD0102");
 /// A reference to a missing or dead object.
 pub const WRD0103: Code = Code::new("WRD0103");
+/// A combinational cycle.
+pub const WRD0104: Code = Code::new("WRD0104");
+/// A port rule is violated.
+pub const WRD0105: Code = Code::new("WRD0105");
 /// An instance does not match its module.
 pub const WRD0106: Code = Code::new("WRD0106");
+/// A region tag is not valid.
+pub const WRD0107: Code = Code::new("WRD0107");
+/// The op order is not canonical.
+pub const WRD0108: Code = Code::new("WRD0108");
 /// An attribute is not valid.
 pub const WRD0109: Code = Code::new("WRD0109");
+/// A one-hot assumption is not proven.
+pub const WRD0110: Code = Code::new("WRD0110");
+/// A one-hot select is not one-hot.
+pub const WRD0111: Code = Code::new("WRD0111");
+/// A module name is not unique.
+pub const WRD0112: Code = Code::new("WRD0112");
+/// A value does not have exactly one driver.
+pub const WRD0113: Code = Code::new("WRD0113");
+/// The hierarchy is recursive.
+pub const WRD0114: Code = Code::new("WRD0114");
 /// A constant does not fit its width.
 pub const WRD0115: Code = Code::new("WRD0115");
 
@@ -50,9 +68,9 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WRD0101,
         summary: "width rule violated",
-        explanation: "The widths of the operands or the result break the rule of the op, or a \
-                      width is zero or above the maximum. The message names the rule. \
-                      Severity: error.",
+        explanation: "The widths of the operands or the result break the rule of the op, a \
+                      width is zero or above the maximum, or an op has the wrong number of \
+                      results. The message names the rule. Severity: error.",
     },
     CodeInfo {
         code: WRD0102,
@@ -68,11 +86,31 @@ pub const CODES: &[CodeInfo] = &[
                       module. The message names it. Severity: error.",
     },
     CodeInfo {
+        code: WRD0104,
+        summary: "combinational cycle",
+        explanation: "A loop of ops has no register, latch or clock gate enable on it, so the value has no defined order. The message lists the ops of one cycle in ID order. An instance counts as the input to output paths of its module. Break the loop with a register. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0105,
+        summary: "port rule violated",
+        explanation: "Two ports of one module have the same name, or a port op has no valid name. The message names the module and the port. Severity: error.",
+    },
+    CodeInfo {
         code: WRD0106,
         summary: "instance does not match its module",
         explanation: "An instance has another number of arguments than the callee has inputs, \
                       or an argument has another width than the input. The message names the \
                       instance and the port. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0107,
+        summary: "region tag not valid",
+        explanation: "A datapath region tag names a region outside the region table, or a dissolved region (not checked in a golden copy), or ops of one region sit in more than one module. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0108,
+        summary: "op order not canonical",
+        explanation: "The result values of the ops do not follow the op order without gaps, or the port indices of a module are not 0 to n-1 in op order for each direction. Severity: error.",
     },
     CodeInfo {
         code: WRD0109,
@@ -82,6 +120,31 @@ pub const CODES: &[CodeInfo] = &[
                       asynchronous reset without a reset or set a bit above bit 2, or an \
                       asynchronous reset value that is not the result of a `word.const` op. \
                       Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0110,
+        summary: "one-hot assumption not proven",
+        explanation: "The prover could not show that the select of a `word.onehot_mux` has exactly one bit set. The verifier lists the op as assumed. Severity: note.",
+    },
+    CodeInfo {
+        code: WRD0111,
+        summary: "one-hot select is not one-hot",
+        explanation: "The select of a `word.onehot_mux` is a constant with zero or two or more bits set, so the result is a don't-care. Severity: warning.",
+    },
+    CodeInfo {
+        code: WRD0112,
+        summary: "module name not unique",
+        explanation: "Two live modules have the same name. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0113,
+        summary: "value does not have exactly one driver",
+        explanation: "A value is not in the result range of exactly one live op, or the value table and the result ranges of the ops disagree. The message names the value. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0114,
+        summary: "hierarchy is recursive",
+        explanation: "A module instantiates itself, directly or through other modules. The message lists the modules of the loop. Severity: error.",
     },
     CodeInfo {
         code: WRD0115,
@@ -102,11 +165,13 @@ mod tests {
             assert!(c.code.is_valid(), "{}", c.code.as_str());
             assert!(seen.insert(c.code.as_str().to_owned()));
             assert!(
-                c.explanation.ends_with("Severity: error."),
+                ["Severity: error.", "Severity: warning.", "Severity: note."]
+                    .iter()
+                    .any(|e| c.explanation.ends_with(e)),
                 "{}",
                 c.code.as_str()
             );
         }
-        assert_eq!(seen.len(), 9);
+        assert_eq!(seen.len(), 18);
     }
 }

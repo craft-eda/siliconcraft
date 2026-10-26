@@ -103,7 +103,6 @@ fn err(code: sc_api::diag::Code, msg: impl Into<String>) -> Diagnostic {
 ///
 /// # Errors
 /// `WRD0109` for a bit above bit 2, or bit 2 (asynchronous reset) without bit 1 (reset).
-#[allow(dead_code, reason = "the verifier checks register flags with it")]
 pub(crate) fn check_reg_flags(flags: u32) -> Result<(), Diagnostic> {
     if flags & !(REG_ENABLE | REG_RESET | REG_ASYNC) != 0 {
         return Err(err(
