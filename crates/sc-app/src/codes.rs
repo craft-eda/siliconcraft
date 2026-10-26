@@ -114,8 +114,8 @@ pub(crate) const FACT_RESUME: Code = Code::new("APP0704");
 pub(crate) const CONTRACT_MISSING: Code = Code::new("APP0705");
 /// A start input was given for a first step that has no input step.
 pub(crate) const START_ROOT: Code = Code::new("APP0706");
-/// The lib build failed and gave no error diagnostic.
-pub(crate) const LIB_BUILD_SILENT: Code = Code::new("APP0801");
+/// A command failed and gave no error diagnostic.
+pub(crate) const SILENT_FAILURE: Code = Code::new("APP0801");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -380,9 +380,9 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The runner got a loaded input to start from, but the first selected step is the root of the flow and works on an empty design. Pass no start input, or select a step that has an input step. Severity: error.",
     },
     CodeInfo {
-        code: LIB_BUILD_SILENT,
-        summary: "library build failed without a diagnostic",
-        explanation: "`lib.build` failed, but the library build returned no error diagnostic. This is an internal error: the build must explain every failure. Report it with the inputs. Severity: error.",
+        code: SILENT_FAILURE,
+        summary: "command failed without a diagnostic",
+        explanation: "A command failed, but it returned no error diagnostic. This is an internal error: a command must explain every failure. The message names the command's work. Report it with the inputs. Severity: error.",
     },
 ];
 

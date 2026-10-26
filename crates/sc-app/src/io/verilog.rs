@@ -1,7 +1,7 @@
 //! `io.read_verilog` and `io.write_verilog`: structural Verilog netlists.
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
-use sc_api::diag::{Diagnostic, Severity};
+use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_io::IO0002;
 use sc_io::verilog::{self, Netlist};
@@ -9,30 +9,12 @@ use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::builtin::fail;
 use crate::registry::Registry;
 
 pub(super) fn add(reg: &mut Registry) {
     reg.add(Box::new(ReadVerilogCmd));
     reg.add(Box::new(WriteVerilogCmd));
-}
-
-/// Emits every diagnostic but the first error and returns that error. The runner records the
-/// returned error once, so it is not also emitted. Without an error, the first diagnostic is
-/// returned as the failure and the rest are emitted.
-fn fail(ctx: &mut Ctx, diags: Vec<Diagnostic>) -> Diagnostic {
-    let first = diags
-        .iter()
-        .position(|d| d.severity == Severity::Error)
-        .unwrap_or(0);
-    let mut failure = None;
-    for (i, d) in diags.into_iter().enumerate() {
-        if i == first {
-            failure = Some(d);
-        } else {
-            ctx.env.emit(d);
-        }
-    }
-    failure.unwrap_or_else(|| Diagnostic::error(IO0002, "the Verilog read failed"))
 }
 
 /// The parameters of `io.read_verilog`.
@@ -97,7 +79,7 @@ impl Command<Ctx> for ReadVerilogCmd {
             }
         }
         if unreadable {
-            return Err(fail(ctx, diags));
+            return Err(fail(ctx, diags, "reading Verilog"));
         }
         let mut failed = false;
         for (f, bytes) in &sources {
@@ -113,7 +95,7 @@ impl Command<Ctx> for ReadVerilogCmd {
             }
         }
         if failed {
-            return Err(fail(ctx, diags));
+            return Err(fail(ctx, diags, "reading Verilog"));
         }
         let mut t = ctx.db.begin();
         match verilog::load(&netlists, p.top.as_deref(), &mut t) {
@@ -136,7 +118,7 @@ impl Command<Ctx> for ReadVerilogCmd {
                 // it is dropped, never committed.
                 drop(t);
                 diags.extend(d);
-                Err(fail(ctx, diags))
+                Err(fail(ctx, diags, "reading Verilog"))
             }
         }
     }
@@ -184,13 +166,12 @@ impl Command<Ctx> for WriteVerilogCmd {
 
     fn run(&self, ctx: &mut Ctx, p: WriteVerilogParams) -> Result<VerilogWritten, Diagnostic> {
         let snap = ctx.db.snapshot();
-        let text = verilog::write(&snap.design)?;
+        let (text, modules) = verilog::write_counted(&snap.design)?;
         std::fs::write(&p.out, &text)
             .map_err(|e| Diagnostic::error(IO0002, format!("cannot write {}: {e}", p.out)))?;
-        let modules = text.lines().filter(|l| l.starts_with("module ")).count();
         Ok(VerilogWritten {
             out: p.out,
-            modules: u32::try_from(modules).unwrap_or(u32::MAX),
+            modules,
         })
     }
 }
@@ -235,11 +216,11 @@ mod tests {
         reg.command(id).unwrap().run_json(ctx, p)
     }
 
-    fn netlist_path() -> String {
-        format!(
-            "{}/../sc-io/testdata/verilog/sky130_small.v",
-            env!("CARGO_MANIFEST_DIR")
-        )
+    /// Writes the test netlist into `dir` and returns its path.
+    fn netlist_path(dir: &std::path::Path) -> String {
+        let path = dir.join("sky130_small.v");
+        std::fs::write(&path, sc_io::testdata::SKY130_SMALL_V).unwrap();
+        path.display().to_string()
     }
 
     /// A session with the sky130 library built and loaded.
@@ -336,7 +317,7 @@ mod tests {
             &reg,
             "io.read_verilog",
             &mut ctx,
-            json!({"files": [netlist_path()]}),
+            json!({"files": [netlist_path(dir.path())]}),
         )
         .unwrap();
         assert_eq!(r["top"], "top");
@@ -360,7 +341,7 @@ mod tests {
             &reg,
             "io.read_verilog",
             &mut a,
-            json!({"files": [netlist_path()]}),
+            json!({"files": [netlist_path(dir.path())]}),
         )
         .unwrap();
         let out = dir.path().join("out.v").display().to_string();
@@ -371,6 +352,14 @@ mod tests {
         let mut b = session(&reg, dir2.path());
         run(&reg, "io.read_verilog", &mut b, json!({"files": [out]})).unwrap();
         assert!(a.db.snapshot().design.content_eq(&b.db.snapshot().design));
+        // The text is the same bytes every time, and from either session.
+        let again = dir.path().join("again.v").display().to_string();
+        run(&reg, "io.write_verilog", &mut a, json!({"out": again})).unwrap();
+        let out_b = dir2.path().join("out.v").display().to_string();
+        run(&reg, "io.write_verilog", &mut b, json!({"out": out_b})).unwrap();
+        let bytes = std::fs::read(&out).unwrap();
+        assert_eq!(bytes, std::fs::read(&again).unwrap());
+        assert_eq!(bytes, std::fs::read(&out_b).unwrap());
     }
 
     #[test]
@@ -379,6 +368,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = session(&reg, dir.path());
         let before = ctx.db.snapshot().design;
+        let epoch = ctx.db.snapshot().epoch;
         let bad = dir.path().join("bad.v");
         std::fs::write(
             &bad,
@@ -395,6 +385,7 @@ mod tests {
         assert_eq!(e.severity, Severity::Error);
         assert!(e.code.as_str().starts_with("VLG01"), "{e:?}");
         assert!(before.content_eq(&ctx.db.snapshot().design));
+        assert_eq!(ctx.db.snapshot().epoch, epoch);
         // A syntax error is also a failed read.
         std::fs::write(&bad, "module m (a;\n").unwrap();
         let e = run(
@@ -406,14 +397,33 @@ mod tests {
         .unwrap_err();
         assert_eq!(e.code.as_str(), "VLG0001");
         assert!(before.content_eq(&ctx.db.snapshot().design));
+        assert_eq!(ctx.db.snapshot().epoch, epoch);
+        // Nothing was committed, so the newest group is still `lib.load`: undo reverts it.
+        ctx.db.undo().unwrap();
+        assert!(ctx.db.snapshot().design.libs.is_none());
+        ctx.db.redo().unwrap();
+        assert!(ctx.db.snapshot().design.libs.is_some());
         // The design is still empty, so a good read works.
         run(
             &reg,
             "io.read_verilog",
             &mut ctx,
-            json!({"files": [netlist_path()]}),
+            json!({"files": [netlist_path(dir.path())]}),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn second_read_is_vlg0109() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = session(&reg, dir.path());
+        let p = json!({"files": [netlist_path(dir.path())]});
+        run(&reg, "io.read_verilog", &mut ctx, p.clone()).unwrap();
+        let before = ctx.db.snapshot().design;
+        let e = run(&reg, "io.read_verilog", &mut ctx, p).unwrap_err();
+        assert_eq!(e.code.as_str(), "VLG0109");
+        assert!(before.content_eq(&ctx.db.snapshot().design));
     }
 
     #[test]
@@ -493,7 +503,7 @@ mod tests {
             &reg,
             "io.read_verilog",
             &mut ctx,
-            json!({"files": [netlist_path()], "top": "stage"}),
+            json!({"files": [netlist_path(dir.path())], "top": "stage"}),
         )
         .unwrap();
         assert_eq!(r["top"], "stage");
@@ -521,7 +531,7 @@ mod tests {
             &reg,
             "io.read_verilog",
             &mut c,
-            json!({"files": [netlist_path()]}),
+            json!({"files": [netlist_path(dir.path())]}),
         )
         .unwrap();
         let e = run(

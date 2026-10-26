@@ -503,8 +503,17 @@ fn lib_cell_name(d: &Design, c: LibCellId) -> Res<String> {
 /// when the rows of one port name have more than one direction, `VLG0206` when a port name is
 /// shared by a scalar row and another row, `VLG0207` when a constant net has the wrong value
 /// for its name, and `VLG0208` when a pin or port is connected to a dead net or a net of
-/// another module, or a net with a bit has no range.
+/// another module.
 pub fn write(d: &Design) -> Result<String, Diagnostic> {
+    write_counted(d).map(|(text, _)| text)
+}
+
+/// Writes `d` as [`write()`] does and also returns the number of modules written.
+///
+/// # Errors
+///
+/// The errors of [`write()`].
+pub fn write_counted(d: &Design) -> Result<(String, u32), Diagnostic> {
     let top = d.top.ok_or_else(|| {
         Diagnostic::error(
             VLG0201,
@@ -513,13 +522,15 @@ pub fn write(d: &Design) -> Result<String, Diagnostic> {
     })?;
     let rows = bucket(d);
     let mut out = String::new();
+    let mut count = 0u32;
     for (k, m) in module_order(d, top, &rows).into_iter().enumerate() {
         if k > 0 {
             out.push('\n');
         }
         write_module(d, m, &rows[m.index()], &mut out)?;
+        count += 1;
     }
-    Ok(out)
+    Ok((out, count))
 }
 
 #[allow(
@@ -696,6 +707,15 @@ endmodule
     }
 
     #[test]
+    fn write_counted_counts_the_modules_written() {
+        let d = load_src(SRC);
+        let (text, n) = write_counted(&d).unwrap();
+        assert_eq!(text, write(&d).unwrap());
+        assert_eq!(n as usize, text.matches("\nendmodule\n").count());
+        assert!(n >= 2);
+    }
+
+    #[test]
     fn write_is_stable() {
         let d = load_src(SRC);
         let first = write(&d).unwrap();
@@ -824,16 +844,19 @@ endmodule
 
     #[test]
     fn library_cell_out_of_range_rejected() {
-        let mut d = load_src(SRC);
-        let inst = (0..d.insts.len())
-            .find(|&i| {
-                *d.insts.alive.get(i) && matches!(d.insts.master.get(i), MasterRef::LibCell(_))
-            })
+        let mut db = db_with_libs();
+        let cells = db.snapshot().design.libs.as_ref().unwrap().cell_count();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let inst = t
+            .add_inst("u", top, MasterRef::LibCell(LibCellId::new(0)))
             .unwrap();
-        let cells = d.libs.as_ref().unwrap().cell_count();
-        d.insts
-            .master
-            .set(inst, MasterRef::LibCell(LibCellId::new(cells)));
+        // `set_master` does not check that the library cell exists.
+        t.set_master(inst, MasterRef::LibCell(LibCellId::new(cells)))
+            .unwrap();
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("t");
+        let d = db.snapshot().design;
         assert_eq!(write(&d).unwrap_err().code.as_str(), VLG0204.as_str());
     }
 

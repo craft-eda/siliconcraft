@@ -14,3 +14,7 @@ pub fn sky130_hd() -> PathBuf {
         None => panic!("SC_SKY130_HD is not set; run inside nix develop"),
     }
 }
+
+/// A small netlist of sky130 high-density cells: two modules, vector ports, constant ties and
+/// escaped names.
+pub const SKY130_SMALL_V: &str = include_str!("../testdata/verilog/sky130_small.v");

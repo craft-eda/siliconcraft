@@ -216,6 +216,28 @@ pub struct LibBuilt {
 }
 
 /// `lib.build` lives here and not in `sc-libbuild`, which cannot depend on the kernel context.
+/// Emits every diagnostic but the first error and returns that error as the failure of the
+/// command. The runner records the returned error once, so it is not also emitted. Without an
+/// error, everything is emitted and the failure is the internal error `APP0801`, which names
+/// `what`.
+pub(crate) fn fail(ctx: &mut Ctx, diags: Vec<Diagnostic>, what: &str) -> Diagnostic {
+    let first = diags.iter().position(|d| d.severity == Severity::Error);
+    let mut failure = None;
+    for (i, d) in diags.into_iter().enumerate() {
+        if Some(i) == first {
+            failure = Some(d);
+        } else {
+            ctx.env.emit(d);
+        }
+    }
+    failure.unwrap_or_else(|| {
+        Diagnostic::error(
+            codes::SILENT_FAILURE,
+            format!("{what} failed without an error diagnostic"),
+        )
+    })
+}
+
 struct LibBuildCmd {
     /// The build id, the tool version of the library.
     build: BuildId,
@@ -268,25 +290,7 @@ impl Command<Ctx> for LibBuildCmd {
                     out: p.out,
                 })
             }
-            Err(diags) => {
-                // The runner records the returned error once, so it is not also emitted.
-                // Without an error, everything is emitted and the failure is internal.
-                let first = diags.iter().position(|d| d.severity == Severity::Error);
-                let mut failure = None;
-                for (i, d) in diags.into_iter().enumerate() {
-                    if Some(i) == first {
-                        failure = Some(d);
-                    } else {
-                        ctx.env.emit(d);
-                    }
-                }
-                Err(failure.unwrap_or_else(|| {
-                    Diagnostic::error(
-                        codes::LIB_BUILD_SILENT,
-                        format!("building `{}` failed without an error diagnostic", p.out),
-                    )
-                }))
-            }
+            Err(diags) => Err(fail(ctx, diags, &format!("building `{}`", p.out))),
         }
     }
 }
@@ -637,6 +641,18 @@ mod tests {
         assert_eq!(m.outputs, ["out"]);
         assert!(m.requires.is_empty() && m.provides.is_empty() && m.invalidates.is_empty());
         assert!(reg.knob("lib.fit.gain_min").is_some());
+    }
+
+    #[test]
+    fn fail_without_an_error_is_app0801() {
+        let mut ctx = lib_ctx();
+        let warn = Diagnostic::warning(sc_io::IO0002, "w");
+        let e = super::fail(&mut ctx, vec![warn.clone()], "doing x");
+        assert_eq!(e.code.as_str(), "APP0801");
+        assert!(e.message.contains("doing x"), "{}", e.message);
+        let (events, _) = ctx.env.events.take_sorted();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].2, warn);
     }
 
     #[test]
