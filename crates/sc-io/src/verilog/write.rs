@@ -498,7 +498,12 @@ fn lib_cell_name(d: &Design, c: LibCellId) -> Res<String> {
 /// # Errors
 ///
 /// `VLG0201` when the design has no top module, `VLG0202` when a name is empty or has white
-/// space, `VLG0203` when the rows of a port do not make one vector.
+/// space, `VLG0203` when the rows of a port do not make one vector, `VLG0204` when an instance
+/// names a library cell that is not in the library set (or the design has none), `VLG0205`
+/// when the rows of one port name have more than one direction, `VLG0206` when a port name is
+/// shared by a scalar row and another row, `VLG0207` when a constant net has the wrong value
+/// for its name, and `VLG0208` when a pin or port is connected to a dead net or a net of
+/// another module, or a net with a bit has no range.
 pub fn write(d: &Design) -> Result<String, Diagnostic> {
     let top = d.top.ok_or_else(|| {
         Diagnostic::error(
@@ -634,7 +639,7 @@ mod tests {
     use crate::verilog::scan::{Kind, scan};
     use crate::verilog::{
         Assign, Conns, Decl, Expr, Netlist, Sel, VLG0201, VLG0202, VLG0203, VLG0204, VLG0205,
-        VLG0206, VLG0207, load, read,
+        VLG0206, VLG0207, VLG0208, load, read,
     };
 
     /// Two modules with buses in both directions, a part-select, concatenations with a
@@ -815,6 +820,52 @@ endmodule
         assert!(text.contains(&format!("wire \\{name} ;")), "{text}");
         let (nl, _) = read(text.as_bytes(), "o.v").unwrap();
         assert_eq!(nl.modules[0].decls[0].names[0].value, name);
+    }
+
+    #[test]
+    fn library_cell_out_of_range_rejected() {
+        let mut d = load_src(SRC);
+        let inst = (0..d.insts.len())
+            .find(|&i| {
+                *d.insts.alive.get(i) && matches!(d.insts.master.get(i), MasterRef::LibCell(_))
+            })
+            .unwrap();
+        let cells = d.libs.as_ref().unwrap().cell_count();
+        d.insts
+            .master
+            .set(inst, MasterRef::LibCell(LibCellId::new(cells)));
+        assert_eq!(write(&d).unwrap_err().code.as_str(), VLG0204.as_str());
+    }
+
+    /// A design with modules `top` and `other` and an instance of `other` in `top`. Its pin is
+    /// connected to a net of `top` when `own`, otherwise to a net of `other`.
+    fn pin_net_design(own: bool) -> (Design, sc_core::id::NetId) {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let other = t.add_module("other");
+        let net = t.add_net("n", if own { top } else { other }).unwrap();
+        let inst = t.add_inst("u", top, MasterRef::Module(other)).unwrap();
+        let pin = t.add_pin(inst, "a").unwrap();
+        t.connect(pin, Some(net)).unwrap();
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("t");
+        (db.snapshot().design, net)
+    }
+
+    #[test]
+    fn net_of_another_module_rejected() {
+        let (d, _) = pin_net_design(false);
+        assert_eq!(write(&d).unwrap_err().code.as_str(), VLG0208.as_str());
+    }
+
+    #[test]
+    fn dead_net_rejected() {
+        let (d, n) = pin_net_design(true);
+        assert!(write(&d).is_ok());
+        let mut d = d;
+        d.nets.alive.set(n.raw(), false);
+        assert_eq!(write(&d).unwrap_err().code.as_str(), VLG0208.as_str());
     }
 
     #[test]

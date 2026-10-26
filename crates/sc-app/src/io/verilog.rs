@@ -1,0 +1,536 @@
+//! `io.read_verilog` and `io.write_verilog`: structural Verilog netlists.
+
+use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::diag::{Diagnostic, Severity};
+use sc_api::fact::Fact;
+use sc_io::IO0002;
+use sc_io::verilog::{self, Netlist};
+use sc_kernel::Ctx;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::registry::Registry;
+
+pub(super) fn add(reg: &mut Registry) {
+    reg.add(Box::new(ReadVerilogCmd));
+    reg.add(Box::new(WriteVerilogCmd));
+}
+
+/// Emits every diagnostic but the first error and returns that error. The runner records the
+/// returned error once, so it is not also emitted. Without an error, the first diagnostic is
+/// returned as the failure and the rest are emitted.
+fn fail(ctx: &mut Ctx, diags: Vec<Diagnostic>) -> Diagnostic {
+    let first = diags
+        .iter()
+        .position(|d| d.severity == Severity::Error)
+        .unwrap_or(0);
+    let mut failure = None;
+    for (i, d) in diags.into_iter().enumerate() {
+        if i == first {
+            failure = Some(d);
+        } else {
+            ctx.env.emit(d);
+        }
+    }
+    failure.unwrap_or_else(|| Diagnostic::error(IO0002, "the Verilog read failed"))
+}
+
+/// The parameters of `io.read_verilog`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadVerilogParams {
+    /// The structural Verilog files. Their modules make one netlist.
+    pub files: Vec<String>,
+    /// The name of the top module. Without it the top is the one module that no other module
+    /// instantiates.
+    pub top: Option<String>,
+}
+
+/// The output of `io.read_verilog`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct VerilogRead {
+    /// The name of the top module.
+    pub top: String,
+    /// The number of modules made.
+    pub modules: u32,
+    /// The number of instances made.
+    pub insts: u32,
+    /// The number of net rows made, constant nets included.
+    pub nets: u32,
+}
+
+struct ReadVerilogCmd;
+
+impl Command<Ctx> for ReadVerilogCmd {
+    type Params = ReadVerilogParams;
+    type Output = VerilogRead;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta {
+            id: "io.read_verilog",
+            doc: "Reads structural Verilog files into the design, using the loaded libraries for the cells. The design takes one netlist; a second read is an error. A failed read leaves the design as it was.",
+            kind: CommandKind::Mutation,
+            undoable: true,
+            cancellable: false,
+            stability: Stability::Experimental,
+            knobs: &[],
+            inputs: &["files"],
+            outputs: &[],
+            requires: &[Fact::Library],
+            provides: &[Fact::Netlist],
+            invalidates: &[],
+        }
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: ReadVerilogParams) -> Result<VerilogRead, Diagnostic> {
+        let mut diags: Vec<Diagnostic> = Vec::new();
+        let mut netlists: Vec<Netlist> = Vec::new();
+        let mut unreadable = false;
+        let mut sources = Vec::new();
+        for f in &p.files {
+            match std::fs::read(f) {
+                Ok(bytes) => sources.push((f, bytes)),
+                Err(e) => {
+                    unreadable = true;
+                    diags.push(Diagnostic::error(IO0002, format!("cannot read {f}: {e}")));
+                }
+            }
+        }
+        if unreadable {
+            return Err(fail(ctx, diags));
+        }
+        let mut failed = false;
+        for (f, bytes) in &sources {
+            match verilog::read(bytes, f) {
+                Ok((nl, d)) => {
+                    diags.extend(d);
+                    netlists.push(nl);
+                }
+                Err(d) => {
+                    failed = true;
+                    diags.extend(d);
+                }
+            }
+        }
+        if failed {
+            return Err(fail(ctx, diags));
+        }
+        let mut t = ctx.db.begin();
+        match verilog::load(&netlists, p.top.as_deref(), &mut t) {
+            Ok((s, d)) => {
+                diags.extend(d);
+                let top = t.name(*t.design().modules.name.get(s.top.raw())).to_owned();
+                let _ = t.commit("io.read_verilog");
+                for d in diags {
+                    ctx.env.emit(d);
+                }
+                Ok(VerilogRead {
+                    top,
+                    modules: s.modules,
+                    insts: s.insts,
+                    nets: s.nets,
+                })
+            }
+            Err(d) => {
+                // The loader may leave the transaction part-filled on an internal error, so
+                // it is dropped, never committed.
+                drop(t);
+                diags.extend(d);
+                Err(fail(ctx, diags))
+            }
+        }
+    }
+}
+
+/// The parameters of `io.write_verilog`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WriteVerilogParams {
+    /// The Verilog file to write.
+    pub out: String,
+}
+
+/// The output of `io.write_verilog`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct VerilogWritten {
+    /// The file written.
+    pub out: String,
+    /// The number of modules written.
+    pub modules: u32,
+}
+
+struct WriteVerilogCmd;
+
+impl Command<Ctx> for WriteVerilogCmd {
+    type Params = WriteVerilogParams;
+    type Output = VerilogWritten;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta {
+            id: "io.write_verilog",
+            doc: "Writes the netlist of the design as structural Verilog. Reading the file with the same libraries gives an equal design.",
+            kind: CommandKind::Query,
+            undoable: false,
+            cancellable: false,
+            stability: Stability::Experimental,
+            knobs: &[],
+            inputs: &[],
+            outputs: &["out"],
+            requires: &[Fact::Netlist],
+            provides: &[],
+            invalidates: &[],
+        }
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: WriteVerilogParams) -> Result<VerilogWritten, Diagnostic> {
+        let snap = ctx.db.snapshot();
+        let text = verilog::write(&snap.design)?;
+        std::fs::write(&p.out, &text)
+            .map_err(|e| Diagnostic::error(IO0002, format!("cannot write {}: {e}", p.out)))?;
+        let modules = text.lines().filter(|l| l.starts_with("module ")).count();
+        Ok(VerilogWritten {
+            out: p.out,
+            modules: u32::try_from(modules).unwrap_or(u32::MAX),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_api::command::CommandKind;
+    use sc_api::diag::{Diagnostic, Severity};
+    use sc_api::fact::Fact;
+    use sc_api::knob::Knobs;
+    use sc_db::Db;
+    use sc_kernel::Ctx;
+    use sc_libbuild::LibFitKnobs;
+    use serde_json::json;
+
+    use crate::flow::Flow;
+    use crate::prepare::{RunOptions, prepare};
+    use crate::{BuildId, Registry};
+
+    fn build() -> BuildId {
+        BuildId::from_parts("0.0.0", None, false)
+    }
+
+    fn standard() -> Registry {
+        Registry::standard(&build()).unwrap()
+    }
+
+    fn ctx() -> Ctx {
+        let mut ctx = Ctx::new(Db::new());
+        for d in LibFitKnobs::defs() {
+            ctx.env.knobs.insert(d.name, d.default);
+        }
+        ctx
+    }
+
+    fn run(
+        reg: &Registry,
+        id: &str,
+        ctx: &mut Ctx,
+        p: serde_json::Value,
+    ) -> Result<serde_json::Value, Diagnostic> {
+        reg.command(id).unwrap().run_json(ctx, p)
+    }
+
+    fn netlist_path() -> String {
+        format!(
+            "{}/../sc-io/testdata/verilog/sky130_small.v",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    }
+
+    /// A session with the sky130 library built and loaded.
+    fn session(reg: &Registry, dir: &std::path::Path) -> Ctx {
+        let hd = sc_io::testdata::sky130_hd();
+        let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+            .map(|p| p.display().to_string())
+            .collect();
+        cells.sort();
+        let sclib = dir.join("hd.sclib").display().to_string();
+        let mut ctx = ctx();
+        let p = json!({
+            "liberty": hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
+            "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
+            "cell_lefs": cells,
+            "out": sclib,
+        });
+        run(reg, "lib.build", &mut ctx, p).unwrap();
+        run(
+            reg,
+            "lib.load",
+            &mut ctx,
+            json!({"corner": "tt", "sclib": [sclib]}),
+        )
+        .unwrap();
+        // The notes of the library build are not the subject of the tests.
+        let _ = ctx.env.events.take_sorted();
+        ctx
+    }
+
+    fn events(ctx: &mut Ctx) -> Vec<Diagnostic> {
+        let (events, _) = ctx.env.events.take_sorted();
+        events.into_iter().map(|(_, _, d)| d).collect()
+    }
+
+    #[test]
+    fn read_verilog_contract() {
+        let reg = standard();
+        let m = reg.command("io.read_verilog").unwrap().meta();
+        assert_eq!(m.inputs, ["files"]);
+        assert!(m.outputs.is_empty() && m.knobs.is_empty());
+        assert_eq!(m.requires, [Fact::Library]);
+        assert_eq!(m.provides, [Fact::Netlist]);
+        assert_eq!(m.invalidates, []);
+        assert!(m.undoable);
+        assert_eq!(m.kind, CommandKind::Mutation);
+    }
+
+    #[test]
+    fn write_verilog_contract() {
+        let reg = standard();
+        let m = reg.command("io.write_verilog").unwrap().meta();
+        assert!(m.inputs.is_empty() && m.knobs.is_empty());
+        assert_eq!(m.outputs, ["out"]);
+        assert_eq!(m.requires, [Fact::Netlist]);
+        assert!(m.provides.is_empty() && m.invalidates.is_empty());
+        assert_eq!(m.kind, CommandKind::Query);
+    }
+
+    #[test]
+    fn read_verilog_without_library_fails_contract() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.v");
+        std::fs::write(&a, "module m (); endmodule\n").unwrap();
+        let text = format!(
+            "[[step]]\npath = \"read\"\ncommand = \"io.read_verilog\"\n\
+             params = {{ files = [{:?}] }}\n",
+            a.display().to_string()
+        );
+        let flow = Flow::parse(&text, "f.toml", &reg).unwrap();
+        let opts = RunOptions {
+            from: None,
+            to: None,
+            set: Vec::new(),
+            hermetic: false,
+            python: false,
+            build: build(),
+        };
+        let e = prepare(&reg, &flow, &opts).err().unwrap();
+        assert_eq!(e.code.as_str(), "APP0701");
+        assert!(e.message.contains("library"), "{}", e.message);
+    }
+
+    #[test]
+    fn read_verilog_sky130() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = session(&reg, dir.path());
+        let r = run(
+            &reg,
+            "io.read_verilog",
+            &mut ctx,
+            json!({"files": [netlist_path()]}),
+        )
+        .unwrap();
+        assert_eq!(r["top"], "top");
+        assert_eq!(r["modules"], 2);
+        assert_eq!(r["insts"], 20);
+        let stats = run(&reg, "db.stats", &mut ctx, json!({})).unwrap();
+        assert_eq!(stats["modules"], r["modules"]);
+        assert_eq!(stats["insts"], r["insts"]);
+        // Nets: the constant nets are rows of the count.
+        assert_eq!(stats["nets"], r["nets"]);
+        let d = ctx.db.snapshot().design;
+        assert!(d.top.is_some());
+    }
+
+    #[test]
+    fn write_verilog_round_trip_sky130() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = session(&reg, dir.path());
+        run(
+            &reg,
+            "io.read_verilog",
+            &mut a,
+            json!({"files": [netlist_path()]}),
+        )
+        .unwrap();
+        let out = dir.path().join("out.v").display().to_string();
+        let w = run(&reg, "io.write_verilog", &mut a, json!({"out": out})).unwrap();
+        assert_eq!(w["out"], json!(out));
+        assert_eq!(w["modules"], 2);
+        let dir2 = tempfile::tempdir().unwrap();
+        let mut b = session(&reg, dir2.path());
+        run(&reg, "io.read_verilog", &mut b, json!({"files": [out]})).unwrap();
+        assert!(a.db.snapshot().design.content_eq(&b.db.snapshot().design));
+    }
+
+    #[test]
+    fn failed_read_leaves_the_design_untouched() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = session(&reg, dir.path());
+        let before = ctx.db.snapshot().design;
+        let bad = dir.path().join("bad.v");
+        std::fs::write(
+            &bad,
+            "module m (a); input a; no_such_cell u (.A(a)); endmodule\n",
+        )
+        .unwrap();
+        let e = run(
+            &reg,
+            "io.read_verilog",
+            &mut ctx,
+            json!({"files": [bad.display().to_string()]}),
+        )
+        .unwrap_err();
+        assert_eq!(e.severity, Severity::Error);
+        assert!(e.code.as_str().starts_with("VLG01"), "{e:?}");
+        assert!(before.content_eq(&ctx.db.snapshot().design));
+        // A syntax error is also a failed read.
+        std::fs::write(&bad, "module m (a;\n").unwrap();
+        let e = run(
+            &reg,
+            "io.read_verilog",
+            &mut ctx,
+            json!({"files": [bad.display().to_string()]}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code.as_str(), "VLG0001");
+        assert!(before.content_eq(&ctx.db.snapshot().design));
+        // The design is still empty, so a good read works.
+        run(
+            &reg,
+            "io.read_verilog",
+            &mut ctx,
+            json!({"files": [netlist_path()]}),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn missing_file_is_io0002_and_every_one_is_reported() {
+        let reg = standard();
+        let mut ctx = ctx();
+        let p = json!({"files": ["/nonexistent/a.v", "/nonexistent/b.v"]});
+        let e = run(&reg, "io.read_verilog", &mut ctx, p).unwrap_err();
+        assert_eq!(e.code.as_str(), "IO0002");
+        let rest = events(&mut ctx);
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].code.as_str(), "IO0002");
+    }
+
+    #[test]
+    fn all_errors_reach_the_step_with_spans() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = session(&reg, dir.path());
+        let bad = dir.path().join("bad.v");
+        std::fs::write(
+            &bad,
+            "module m (a); input a; no_cell_1 u1 (.A(a)); no_cell_2 u2 (.A(a)); endmodule\n",
+        )
+        .unwrap();
+        let first = run(
+            &reg,
+            "io.read_verilog",
+            &mut ctx,
+            json!({"files": [bad.display().to_string()]}),
+        )
+        .unwrap_err();
+        let rest = events(&mut ctx);
+        let errors: Vec<_> = std::iter::once(&first)
+            .chain(rest.iter())
+            .filter(|d| d.severity == Severity::Error)
+            .collect();
+        assert!(errors.len() >= 2, "{errors:?}");
+        assert!(errors.iter().all(|d| !d.locations.is_empty()), "{errors:?}");
+    }
+
+    #[test]
+    fn notes_and_warnings_are_emitted_on_success() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = session(&reg, dir.path());
+        let f = dir.path().join("n.v");
+        std::fs::write(
+            &f,
+            "(* keep *) module m (a, y); input a; output y;\n\
+             sky130_fd_sc_hd__inv_1 u (.A(a), .Y(y)); endmodule\n",
+        )
+        .unwrap();
+        run(
+            &reg,
+            "io.read_verilog",
+            &mut ctx,
+            json!({"files": [f.display().to_string()]}),
+        )
+        .unwrap();
+        let got = events(&mut ctx);
+        assert!(got.iter().any(|d| d.severity == Severity::Note), "{got:?}");
+        assert!(
+            got.iter().all(|d| d.code.as_str().starts_with("VLG")),
+            "{got:?}"
+        );
+        assert!(got.iter().all(|d| d.severity != Severity::Error));
+        assert!(got.iter().all(|d| !d.locations.is_empty()), "{got:?}");
+    }
+
+    #[test]
+    fn read_verilog_top_param_and_unknown_param() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = session(&reg, dir.path());
+        let r = run(
+            &reg,
+            "io.read_verilog",
+            &mut ctx,
+            json!({"files": [netlist_path()], "top": "stage"}),
+        )
+        .unwrap();
+        assert_eq!(r["top"], "stage");
+        let e = run(
+            &reg,
+            "io.read_verilog",
+            &mut ctx,
+            json!({"files": [], "x": 1}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code.as_str(), "API0001");
+    }
+
+    #[test]
+    fn write_verilog_errors() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = ctx();
+        let out = dir.path().join("o.v").display().to_string();
+        let e = run(&reg, "io.write_verilog", &mut ctx, json!({"out": out})).unwrap_err();
+        assert_eq!(e.code.as_str(), "VLG0201");
+        assert!(!std::path::Path::new(&out).exists());
+        let mut c = session(&reg, dir.path());
+        run(
+            &reg,
+            "io.read_verilog",
+            &mut c,
+            json!({"files": [netlist_path()]}),
+        )
+        .unwrap();
+        let e = run(
+            &reg,
+            "io.write_verilog",
+            &mut c,
+            json!({"out": "/nonexistent/dir/o.v"}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code.as_str(), "IO0002");
+    }
+}
