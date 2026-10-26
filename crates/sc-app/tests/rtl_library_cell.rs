@@ -1,0 +1,98 @@
+//! A clock-gating cell of the sky130 high-density library, instantiated by name in RTL and
+//! lowered to a library module (needs `SC_SKY130_HD`).
+#![allow(clippy::unwrap_used, reason = "test code")]
+
+use sc_api::diag::Severity;
+use sc_db::{Design, LibSet};
+use sc_frontend::exchange::build::ExBuilder;
+use sc_frontend::lower::{LowerOptions, lower};
+use sc_libbuild::{LibInputs, SourceFile, build};
+
+fn file(path: &std::path::Path) -> SourceFile {
+    SourceFile {
+        bytes: std::fs::read(path).unwrap(),
+        path: path.display().to_string(),
+    }
+}
+
+/// The sky130 high-density library as a library set, built from the fetched files.
+fn sky130(dir: &std::path::Path) -> LibSet {
+    let hd = sc_io::testdata::sky130_hd();
+    let mut cells: Vec<_> = std::fs::read_dir(hd.join("cells"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+        .collect();
+    cells.sort();
+    let inputs = LibInputs {
+        liberty: file(&hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib")),
+        tech_lef: file(&hd.join("sky130_fd_sc_hd__nom.tlef")),
+        cell_lefs: cells.iter().map(|p| file(p)).collect(),
+    };
+    let built = build(&inputs, "test").unwrap();
+    let path = dir.join("hd.sclib");
+    std::fs::write(&path, &built.bytes).unwrap();
+    LibSet::load("tt", &[path.display().to_string()]).unwrap()
+}
+
+const OPTS: LowerOptions = LowerOptions {
+    array_warn_bits: 4096,
+    unroll_limit: 65536,
+};
+
+#[test]
+fn library_cell_instance_lowers_to_library_module() {
+    let dir = tempfile::tempdir().unwrap();
+    let libs = sky130(dir.path());
+    let cell = "sky130_fd_sc_hd__dlclkp_1";
+    // top: gclk = dlclkp_1(CLK = clk, GATE = en).
+    let mut b = ExBuilder::new();
+    let t1 = b.bits(1, false, false);
+    let mut m = b.module("gated");
+    let clk = m.input("clk", t1);
+    let en = m.input("en", t1);
+    let gclk = m.output("gclk", t1);
+    let (rc, re, rg) = (m.refv(clk), m.refv(en), m.refv(gclk));
+    m.inst_library(
+        "icg",
+        cell,
+        &[("CLK", Some(rc)), ("GATE", Some(re)), ("GCLK", Some(rg))],
+    );
+    m.done();
+    let ex = b.finish(&[0]);
+    let l = lower(&ex, &OPTS, Some(&libs)).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert!(
+        l.diags.iter().all(|d| d.severity != Severity::Error),
+        "{:?}",
+        l.diags
+    );
+    // The ops of the RTL module carry their source locations; the test compares without them.
+    let mut text = String::new();
+    for line in sc_word::print(&l.ir, &Design::new()).lines() {
+        text.push_str(line.split_once(" loc \"").map_or(line, |(head, _)| head));
+        text.push('\n');
+    }
+    // The supply pins of the cell are no ports; the signal pins are, in pin order.
+    assert_eq!(
+        text,
+        format!(
+            "sc.word 1\nlibrary \"{cell}\" {{\n  %0 = input \"CLK\" : i1\n  %1 = input \"GATE\" : i1\n  \
+             %2 = output \"GCLK\" : i1\n}}\nmodule \"gated\" {{\n  %0 = input \"clk\" : i1\n  \
+             %1 = input \"en\" : i1\n  %2 = inst \"{cell}\" \"icg\" (%0, %1) : i1\n  \
+             output \"gclk\" %2\n}}\n"
+        )
+    );
+    let libs_flags: Vec<bool> = l.ir.modules().iter().map(|m| l.ir.is_library(*m)).collect();
+    assert_eq!(libs_flags, [true, false]);
+    let report = sc_word::verify(
+        &l.ir,
+        &Design::new().dp_regions,
+        &sc_word::VerifyOptions::structural(0),
+    );
+    assert!(report.diags.is_empty(), "{:?}", report.diags);
+
+    // Without the library set, the same RTL is an error: the module is undefined.
+    let d = lower(&ex, &OPTS, None).unwrap_err();
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code.as_str(), "RTL0226");
+}

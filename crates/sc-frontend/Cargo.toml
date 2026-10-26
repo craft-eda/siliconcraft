@@ -13,6 +13,7 @@ testing = []
 
 [dependencies]
 sc-api = { path = "../sc-api" }
+sc-db = { path = "../sc-db" }
 sc-word = { path = "../sc-word" }
 sc-worker = { path = "../sc-worker" }
 schemars = "1.2.3"
@@ -20,5 +21,5 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-sc-db = { path = "../sc-db" }
+sc-core = { path = "../sc-core" }
 proptest = "1.12.0"

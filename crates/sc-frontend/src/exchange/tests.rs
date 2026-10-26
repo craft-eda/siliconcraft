@@ -713,7 +713,8 @@ const PINNED: &str = concat!(
     r#""assigns":[{"lhs":1,"rhs":0,"span":{"file":0,"start":0,"end":1}}],"procs":[],"insts":[],"subs":[]},"#,
     r#"{"def":"é\"\\/","params":[],"span":{"file":0,"start":0,"end":9},"ports":[],"vars":[],"exprs":[],"#,
     r#""stmts":[],"assigns":[],"procs":[],"#,
-    r#""insts":[{"name":"u","module":0,"conns":[null,null],"span":{"file":0,"start":0,"end":1}}],"subs":[]}],"#,
+    r#""insts":[{"name":"u","module":0,"library_cell":null,"conn_names":[],"conns":[null,null],"span":{"file":0,"start":0,"end":1}},"#,
+    r#"{"name":"g","module":null,"library_cell":"c\"ell","conn_names":["A"],"conns":[null],"span":{"file":0,"start":0,"end":1}}],"subs":[]}],"#,
     r#""top":[1]}"#
 );
 
@@ -1582,7 +1583,9 @@ fn hostile_exchanges() {
         let mut e = two.clone();
         e.modules[0].insts.push(Inst {
             name: "s".into(),
-            module: 0,
+            module: Some(0),
+            library_cell: None,
+            conn_names: vec![],
             conns: vec![],
             span: span(),
         });
@@ -1597,7 +1600,9 @@ fn hostile_exchanges() {
         let mut e = two.clone();
         e.modules[0].insts.push(Inst {
             name: "s".into(),
-            module: 1,
+            module: Some(1),
+            library_cell: None,
+            conn_names: vec![],
             conns: vec![],
             span: span(),
         });
@@ -1632,6 +1637,59 @@ fn hostile_exchanges() {
         write(&e)
     };
     rule(&none, &codes::MODULE_UNREACHABLE, "module 0");
+}
+
+#[test]
+fn library_cell_instances_are_checked() {
+    let mut b = ExBuilder::new();
+    let t = b.bits(1, false, false);
+    let mut leaf = b.module("leaf");
+    leaf.input("a", t);
+    leaf.done();
+    let mut m = b.module("top");
+    let a = m.input("a", t);
+    let y = m.output("y", t);
+    let ra = m.refv(a);
+    let ry = m.refv(y);
+    m.inst("u", 0, &[Some(ra)]);
+    let rb = m.refv(a);
+    m.inst_library(
+        "g",
+        "sky130_fd_sc_hd__dlclkp_1",
+        &[("CLK", Some(rb)), ("GCLK", Some(ry))],
+    );
+    m.done();
+    let ok = b.finish(&[1]);
+    let _ = ra;
+    assert!(read(&write(&ok)).is_ok());
+    let lib = |f: fn(&mut Inst)| {
+        let mut e = ok.clone();
+        f(&mut e.modules[1].insts[1]);
+        write(&e)
+    };
+    rule(
+        &lib(|i| i.module = Some(0)),
+        &codes::INST_CALLEE,
+        "inst 1 of module 1: an instance names both a module and a library cell",
+    );
+    rule(
+        &lib(|i| i.library_cell = None),
+        &codes::INST_CALLEE,
+        "an instance names neither a module nor a library cell",
+    );
+    rule(
+        &lib(|i| drop(i.conn_names.pop())),
+        &codes::INST_CALLEE,
+        "1 connection names for 2 connections of a library cell",
+    );
+    // A module has no connection names.
+    let mut e = ok;
+    e.modules[1].insts[0].conn_names = vec!["a".into()];
+    rule(
+        &write(&e),
+        &codes::INST_CALLEE,
+        "an instance of a module has connection names",
+    );
 }
 
 #[test]

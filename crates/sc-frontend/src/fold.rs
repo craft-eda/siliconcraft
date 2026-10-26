@@ -1,11 +1,12 @@
-//! Folds the constructs a run meets into one diagnostic per construct.
+//! Folds the constructs a run meets into one diagnostic per construct, and the unknown values
+//! that reach a 2-state conversion into one note.
 
 use std::collections::BTreeMap;
 
 use sc_api::coverage::{Construct, Support, ignored_message, times};
 use sc_api::diag::{Diagnostic, Location};
 
-use crate::codes::{RTL0301, RTL0302};
+use crate::codes::{RTL0225, RTL0301, RTL0302};
 
 /// The uses of one kind: how many, and the earliest.
 struct Slot {
@@ -44,6 +45,8 @@ struct Entry {
 #[derive(Default)]
 pub(crate) struct Fold {
     entries: BTreeMap<(&'static str, &'static str), Entry>,
+    /// Unknown values that reach a 2-state conversion (`RTL0225`).
+    unknown: Option<Slot>,
 }
 
 /// The sort key of a location: file, then byte offsets. Other locations sort last.
@@ -52,6 +55,14 @@ fn order(loc: &Location) -> (u8, &str, u32, u32) {
         Location::Span { file, start, end } => (0, file, *start, *end),
         Location::Object { .. } => (1, "", 0, 0),
     }
+}
+
+/// The message of the note for `count` unknown values that reach a 2-state conversion.
+fn unknown_message(count: u64) -> String {
+    format!(
+        "an unknown value reaches a 2-state conversion and is treated as don't care ({})",
+        times(count)
+    )
 }
 
 impl Fold {
@@ -64,6 +75,11 @@ impl Fold {
     /// so the use is an error whatever the row says. A supported row is not recorded.
     pub(crate) fn use_forced(&mut self, c: &'static Construct, loc: Location) {
         self.record(c, loc, true);
+    }
+
+    /// Records one unknown value that reaches a 2-state conversion at `loc`.
+    pub(crate) fn use_unknown_two_state(&mut self, loc: Location) {
+        Slot::add(&mut self.unknown, loc);
     }
 
     fn record(&mut self, c: &'static Construct, loc: Location, forced: bool) {
@@ -85,7 +101,9 @@ impl Fold {
     /// The diagnostics, sorted by first location. Per (context, name): an error (`RTL0302`)
     /// for the uses of a row that is not supported, an error at the earliest use that needs
     /// the value of an ignored row, and a note (`RTL0301`) for the other uses of an ignored
-    /// row. The payload is `{"count", "context", "construct", "note"}`.
+    /// row. The payload is `{"count", "context", "construct", "note"}`. The unknown
+    /// values that reach a 2-state conversion are one note (`RTL0225`) with the count in the
+    /// payload and the earliest location.
     pub(crate) fn finish(self) -> Vec<Diagnostic> {
         let mut out: Vec<(Location, Diagnostic)> = Vec::new();
         for e in self.entries.into_values() {
@@ -128,6 +146,12 @@ impl Fold {
                 };
                 out.push((first.clone(), d.at(first).with_payload(payload(count))));
             }
+        }
+        if let Some(Slot { first, count }) = self.unknown {
+            let d = Diagnostic::note(RTL0225, unknown_message(count))
+                .at(first.clone())
+                .with_payload(serde_json::json!({ "count": count }));
+            out.push((first, d));
         }
         out.sort_by(|a, b| order(&a.0).cmp(&order(&b.0)));
         out.into_iter().map(|(_, d)| d).collect()
@@ -219,6 +243,30 @@ mod tests {
         );
         assert_eq!(d[1].locations, vec![at(30)]);
         assert_eq!(d[1].payload["count"], 2);
+    }
+
+    #[test]
+    fn unknown_values_fold_into_one_note() {
+        let ignored = crate::lookup("procedure", "initial").unwrap();
+        let mut f = Fold::default();
+        f.use_unknown_two_state(at(70));
+        f.use_construct(ignored, at(40));
+        f.use_unknown_two_state(at(20));
+        f.use_unknown_two_state(at(90));
+        let d = f.finish();
+        assert_eq!(d.len(), 2);
+        // Sorted by first location, like the construct notes.
+        assert_eq!(d[0].code, RTL0225);
+        assert_eq!(d[0].severity, Severity::Note);
+        assert_eq!(
+            d[0].message,
+            "an unknown value reaches a 2-state conversion and is treated as don't care (3 times)"
+        );
+        assert_eq!(d[0].locations, vec![at(20)]);
+        assert_eq!(d[0].payload["count"], 3);
+        assert_eq!(d[1].code, RTL0301);
+        // Without a use there is no note.
+        assert_eq!(Fold::default().finish(), Vec::new());
     }
 
     #[test]

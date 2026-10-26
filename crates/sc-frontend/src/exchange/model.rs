@@ -320,9 +320,16 @@ pub enum Edge {
 pub struct Inst {
     /// The instance name.
     pub name: String,
-    /// The callee, a module with a lower index than this module.
-    pub module: u32,
-    /// One entry per callee port, in port order: the connected expression, or `null`.
+    /// The callee, a module with a lower index than this module. `null` for a library cell.
+    pub module: Option<u32>,
+    /// The name of a library cell, for a module that the RTL instantiates and does not
+    /// define. Exactly one of `module` and `library_cell` is set.
+    pub library_cell: Option<String>,
+    /// The port name of each connection of a library cell, in the order of `conns`. Empty for
+    /// a module, whose connections follow its ports.
+    pub conn_names: Vec<String>,
+    /// For a module, one entry per callee port in port order; for a library cell, one entry
+    /// per name of `conn_names`: the connected expression, or `null`.
     pub conns: Vec<Option<u32>>,
     /// Where it appears.
     pub span: Span,

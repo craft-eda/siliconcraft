@@ -7,9 +7,17 @@
 //! - Exchange: [`exchange`] is the versioned canonical JSON that the slang worker writes,
 //!   and the request bundle that it reads. [`slang::SlangExchange`] runs it through
 //!   `sc-worker`.
-//! - Lowering: [`lower`] classifies the construct records. The expression lowering in
-//!   `lower::expr` turns expressions and constants into Word IR values; [`lower`] returns an
-//!   IR without modules.
+//! - Lowering: [`lower`] turns a checked exchange into a Word IR. [`lower::lower`] classifies
+//!   the construct records first and fails with all errors before it builds anything. Then it
+//!   makes one Word module per exchange module, callees first, with the input and output
+//!   ports (an unpacked array or struct port is split into one port per element or field),
+//!   the continuous assignments and the instances. Modules that differ in parameters get
+//!   names `<def>`, `<def>__1`, and so on. An instance of a module that the RTL does not
+//!   define calls a library module, named after the cell of the loaded library set. The
+//!   drivers of every bit are planned first: bits with two drivers are `RTL0202`, bits that
+//!   nothing drives read as the default of IEEE 1800-2023 Table 6-7 (`RTL0203`), and
+//!   assignments in a loop with no logic are `RTL0217`. Procedures are not lowered yet
+//!   (`RTL0228`). The expressions and constants are lowered by `lower::expr`.
 
 pub mod codes;
 pub mod constructs;

@@ -109,7 +109,7 @@ impl Reads for Inputs {
 
 /// Lowers the assignments of module `midx`, after classifying the constructs.
 pub(crate) fn build(ex: &Exchange, midx: usize) -> Result<Built, Vec<Diagnostic>> {
-    lower(ex, &OPTS)?;
+    lower(ex, &OPTS, None)?;
     let md = &ex.modules[midx];
     let mut ir = WordIr::new();
     let m = ir.add_module(&md.def).map_err(|d| vec![d])?;
@@ -178,6 +178,7 @@ pub(crate) fn build(ex: &Exchange, midx: usize) -> Result<Built, Vec<Diagnostic>
         )
         .map_err(|d| vec![d])?;
     }
+    diags.extend(fold.finish());
     let design = Design::new();
     let report = sc_word::verify(&ir, &design.dp_regions, &VerifyOptions::structural(0));
     assert!(

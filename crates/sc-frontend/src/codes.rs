@@ -43,20 +43,42 @@ pub const SPAN_ORDER: Code = Code::new("RTL0119");
 pub const INDEX_SELECT: Code = Code::new("RTL0120");
 /// A local variable has an initialiser in its declaration entry.
 pub const LOCAL_INIT: Code = Code::new("RTL0121");
+/// An instance names both or neither of a module and a library cell.
+pub const INST_CALLEE: Code = Code::new("RTL0123");
 /// The slang worker failed.
 pub const SLANG_FAILED: Code = Code::new("RTL0110");
 /// A `sys` node names a function that the exchange does not carry.
 pub const SYS_NAME: Code = Code::new("RTL0122");
 /// A z value outside a tri-state driver.
 pub const RTL0201: Code = Code::new("RTL0201");
+/// Bits have more than one driver.
+pub const RTL0202: Code = Code::new("RTL0202");
+/// Bits are read and never driven.
+pub const RTL0203: Code = Code::new("RTL0203");
 /// An operand must be constant here.
 pub const RTL0213: Code = Code::new("RTL0213");
+/// An input port of an instance is not connected.
+pub const RTL0216: Code = Code::new("RTL0216");
+/// A combinational loop through assignments only.
+pub const RTL0217: Code = Code::new("RTL0217");
+/// A variable has more storage than one Word IR value holds.
+pub const RTL0222: Code = Code::new("RTL0222");
 /// An expression is not a packed value that the expression lowering accepts.
 pub const RTL0223: Code = Code::new("RTL0223");
 /// A constant exponent is too large to lower.
 pub const RTL0224: Code = Code::new("RTL0224");
 /// An unknown value reaches a two-state conversion.
 pub const RTL0225: Code = Code::new("RTL0225");
+/// An undefined module is not a cell of the loaded library set.
+pub const RTL0226: Code = Code::new("RTL0226");
+/// The connections of a library cell instance do not match the ports of the cell.
+pub const RTL0227: Code = Code::new("RTL0227");
+/// A module has procedures, which are not lowered.
+pub const RTL0228: Code = Code::new("RTL0228");
+/// The index of a continuous assignment target is not constant.
+pub const RTL0229: Code = Code::new("RTL0229");
+/// The initial value of a variable is not constant.
+pub const RTL0230: Code = Code::new("RTL0230");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::new("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -239,6 +261,16 @@ pub const CODES: &[CodeInfo] = &[
                       encoding. The message names the variable. Severity: error.",
     },
     CodeInfo {
+        code: INST_CALLEE,
+        summary: "exchange instance names no callee or two callees",
+        explanation: "An instance in the slang exchange sets both `module` and `library_cell`, or \
+                      neither of them. Exactly one is required: a module of the exchange, or \
+                      the name of a library cell for a module that the RTL instantiates and \
+                      does not define. An instance of a library cell also needs one connection \
+                      name per connection, and an instance of a module has none. The message \
+                      names the instance. Severity: error.",
+    },
+    CodeInfo {
         code: SLANG_FAILED,
         summary: "slang worker failed",
         explanation: "The slang worker ended with a non-zero exit code, or with exit code 0 \
@@ -251,9 +283,34 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A constant has z bits, and it is not the z arm of a conditional that drives a tri-state output. The Word IR has no high-impedance value except in `word.tristate`, so a z bit anywhere else cannot be lowered. The message names the mask of the z bits. Write the tri-state driver as `assign y = en ? data : 'z;`, or remove the z bits. Severity: error.",
     },
     CodeInfo {
+        code: RTL0202,
+        summary: "bits have more than one driver",
+        explanation: "Two sources write the same bits of a variable or net: two continuous assignments, an assignment and an instance output, or an assignment and an input port. The message names the variable, the bits and both sources with their locations. Each bit may have one driver; drive disjoint bits, or merge the sources into one. Several tri-state drivers are a different error. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0203,
+        summary: "bits are read and never driven",
+        explanation: "Bits of a variable or net are read and no source drives them. They read as the default of IEEE 1800-2023 Table 6-7: the initial value of the variable if it has one, else 0 for a two-state type and a don't-care for a four-state type. The message names the variable and the bits, and the location is the first read. There is one warning per variable. Drive the bits, or declare an initial value. Severity: warning.",
+    },
+    CodeInfo {
         code: RTL0213,
         summary: "operand must be constant here",
         explanation: "An operator needs a constant operand where the RTL gives a computed one: the right side of `==?` and `!=?`, and the exponent of `**` unless the base is the constant 2 and the exponent is unsigned. The message names the operator and what is missing. Rewrite the expression so that the operand is a constant, or shift by the exponent. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0216,
+        summary: "input port not connected",
+        explanation: "An instance leaves an input port of its module open. The input is a don't-care. The message names the instance, the port and the module. Connect the port to a value. Severity: warning.",
+    },
+    CodeInfo {
+        code: RTL0217,
+        summary: "combinational loop through assignments only",
+        explanation: "Continuous assignments drive variables from each other in a loop and no logic is in it, as in `assign a = b; assign b = a;`. There is no value that the loop can take from an operator or a port. A loop that has logic in it is left in the Word IR and the verifier reports it as a combinational cycle. The message names the variables of the loop. Break the loop. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0222,
+        summary: "storage above the Word IR value width",
+        explanation: "A variable of an unpacked array or struct type has more storage than the largest Word IR value, 16777216 bits. It is stored as one packed leaf per element or field, and the leaves together must fit one value. The message names the variable and its bits. Use a smaller array. Severity: error.",
     },
     CodeInfo {
         code: RTL0223,
@@ -269,6 +326,31 @@ pub const CODES: &[CodeInfo] = &[
         code: RTL0225,
         summary: "unknown value reaches a 2-state conversion",
         explanation: "A value that can be x, such as a division by zero or an index out of range of a four-state type, is converted to a two-state type. IEEE 1800-2023 6.11.2 turns x into 0 there, but the Word IR has no x: the value stays a don't-care, which optimisation may pick freely. The note is folded: one per run, with the number of conversions and the first location. Make the value defined before the conversion if 0 is meant. Severity: note.",
+    },
+    CodeInfo {
+        code: RTL0226,
+        summary: "undefined module is not a library cell",
+        explanation: "The RTL instantiates a module that it does not define, and the name is not a cell of the loaded library set, or no library set is loaded. A module that matches a cell by name is a library module; any other undefined module is an error. The message names the module and says whether a library set is loaded. Define the module, or load the library that has the cell. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0227,
+        summary: "library cell connections do not match its ports",
+        explanation: "An instance of a library cell connects a name that is not a signal port of the cell (a pin that does not exist, or a power, ground, analog, bidirectional or internal pin), or connects a port twice. The message names the instance, the cell and the port. Connect the signal pins of the cell by name. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0228,
+        summary: "procedures are not lowered",
+        explanation: "A module has procedures (`always_comb`, `always_ff`, `always_latch` or `always`). The lowering handles continuous assignments, instances and ports, and has no code for procedures. The message names the module and the number of procedures. Write the logic as continuous assignments. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0229,
+        summary: "continuous assignment index not constant",
+        explanation: "The target of a continuous assignment, or an output connection of an instance, selects bits with an index that is computed. A continuous driver writes fixed bits, so the index must be constant. The message names the variable. Use a constant index, or write the bits in a procedure. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0230,
+        summary: "initial value not constant",
+        explanation: "The initial value of a variable reads another variable. The initial value of a variable that nothing drives is a constant of the Word IR, so it cannot depend on a signal. The message names both variables. Use a constant initial value. Severity: error.",
     },
     CodeInfo {
         code: RTL0301,
@@ -355,11 +437,22 @@ mod tests {
             (LOCAL_INIT, "error"),
             (SLANG_FAILED, "error"),
             (SYS_NAME, "error"),
+            (INST_CALLEE, "error"),
             (RTL0201, "error"),
+            (RTL0202, "error"),
+            (RTL0203, "warning"),
             (RTL0213, "error"),
+            (RTL0216, "warning"),
+            (RTL0217, "error"),
+            (RTL0222, "error"),
             (RTL0223, "error"),
             (RTL0224, "error"),
             (RTL0225, "note"),
+            (RTL0226, "error"),
+            (RTL0227, "error"),
+            (RTL0228, "error"),
+            (RTL0229, "error"),
+            (RTL0230, "error"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),

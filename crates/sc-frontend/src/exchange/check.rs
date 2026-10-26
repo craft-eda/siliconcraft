@@ -8,7 +8,7 @@
 //! 4. tree shape: every expression and statement has at most one parent (`RTL0111`);
 //! 5. spans, then types and per-node rules in table order: span order (`RTL0119`), type
 //!    widths (`RTL0112`), then per module its expressions (`RTL0106` and `RTL0114` to
-//!    `RTL0118`, including the constant masks) and its instances (`RTL0113`);
+//!    `RTL0118`, including the constant masks) and its instances (`RTL0113`, `RTL0123`);
 //! 6. reachability from the top modules (`RTL0109`).
 //!
 //! Tables are flat, so every pass is a loop. No pass recurses on the depth of an expression,
@@ -23,8 +23,8 @@ use super::model::{
 };
 use crate::codes::{
     CALL_ARGS, CONCAT_WIDTH, EXCHANGE_VERSION, FIELD_SELECT, INDEX_FORWARD, INDEX_RANGE,
-    INDEX_SELECT, INST_CONNS, LOCAL_INIT, MEMBER_SELECT, MODULE_UNREACHABLE, RANGE_SELECT,
-    SHARED_NODE, SPAN_ORDER, SYS_NAME, TYPE_WIDTH, WIDTH_RULE,
+    INDEX_SELECT, INST_CALLEE, INST_CONNS, LOCAL_INIT, MEMBER_SELECT, MODULE_UNREACHABLE,
+    RANGE_SELECT, SHARED_NODE, SPAN_ORDER, SYS_NAME, TYPE_WIDTH, WIDTH_RULE,
 };
 
 /// Checks the rules of version 1 on a parsed exchange.
@@ -259,7 +259,9 @@ fn walk_module<E>(m: u32, module: &Module, f: Visit<'_, E>) -> Result<(), E> {
     }
     for (i, n) in (0u32..).zip(&module.insts) {
         let s = at("inst", i);
-        f(&s, below(Tab::Module, "module", n.module, m))?;
+        if let Some(callee) = n.module {
+            f(&s, below(Tab::Module, "module", callee, m))?;
+        }
         for c in n.conns.iter().flatten() {
             f(&s, r(Tab::Expr, "conns", *c))?;
         }
@@ -698,25 +700,66 @@ fn widths(ex: &Exchange) -> Result<(), Diagnostic> {
                 module: m,
                 index: i,
             };
-            let callee = usize::try_from(inst.module)
-                .ok()
-                .and_then(|c| ex.modules.get(c));
-            if let Some(c) = callee
-                && c.ports.len() != inst.conns.len()
-            {
-                return Err(rule_err(
-                    INST_CONNS,
-                    &site,
-                    &format!(
-                        "{} connections for module {} (`{}`), which has {} ports",
-                        inst.conns.len(),
-                        inst.module,
-                        c.def.escape_debug(),
-                        c.ports.len()
-                    ),
-                ));
-            }
+            instance_rules(ex, inst, &site)?;
         }
+    }
+    Ok(())
+}
+
+/// The rules of one instance: exactly one callee, the connection names of a library cell, and
+/// the number of connections of a module.
+fn instance_rules(ex: &Exchange, inst: &super::model::Inst, site: &Site) -> Result<(), Diagnostic> {
+    match (&inst.module, &inst.library_cell) {
+        (Some(_), None) if !inst.conn_names.is_empty() => {
+            return Err(rule_err(
+                INST_CALLEE,
+                site,
+                "an instance of a module has connection names; its connections follow the ports",
+            ));
+        }
+        (None, Some(_)) if inst.conn_names.len() != inst.conns.len() => {
+            return Err(rule_err(
+                INST_CALLEE,
+                site,
+                &format!(
+                    "{} connection names for {} connections of a library cell",
+                    inst.conn_names.len(),
+                    inst.conns.len()
+                ),
+            ));
+        }
+        (Some(_), None) | (None, Some(_)) => {}
+        (module, cell) => {
+            let what = if module.is_some() && cell.is_some() {
+                "both a module and"
+            } else {
+                "neither a module nor"
+            };
+            return Err(rule_err(
+                INST_CALLEE,
+                site,
+                &format!("an instance names {what} a library cell; exactly one is required"),
+            ));
+        }
+    }
+    let callee = inst
+        .module
+        .and_then(|c| usize::try_from(c).ok())
+        .and_then(|c| ex.modules.get(c));
+    if let (Some(c), Some(index)) = (callee, inst.module)
+        && c.ports.len() != inst.conns.len()
+    {
+        return Err(rule_err(
+            INST_CONNS,
+            site,
+            &format!(
+                "{} connections for module {} (`{}`), which has {} ports",
+                inst.conns.len(),
+                index,
+                c.def.escape_debug(),
+                c.ports.len()
+            ),
+        ));
     }
     Ok(())
 }
@@ -1245,8 +1288,9 @@ fn reachable(ex: &Exchange) -> Result<(), Diagnostic> {
     for m in (0..ex.modules.len()).rev() {
         if seen[m] {
             for inst in &ex.modules[m].insts {
-                if let Some(s) = usize::try_from(inst.module)
-                    .ok()
+                if let Some(s) = inst
+                    .module
+                    .and_then(|c| usize::try_from(c).ok())
                     .and_then(|c| seen.get_mut(c))
                 {
                     *s = true;

@@ -1,14 +1,22 @@
 //! Lowering of the slang exchange to the Word IR.
 //!
 //! [`lower()`] first classifies every construct record against the construct table and fails
-//! with all errors before it builds anything. The expressions and constants of a module are
-//! lowered by `expr`, which walks an expression with an explicit stack, so the depth of an
-//! expression never reaches the call stack. A variable is read through the `Reads` trait,
-//! which the module builder implements.
+//! with all errors before it builds anything. It then makes one Word module per module of the
+//! exchange, callees first (`module`): the input ports, the continuous assignments, the
+//! instances and the output ports. Instances of a module that the RTL does not define call a
+//! library module of the cell with that name in the loaded library set. A module is named by
+//! `name`, and the pass over its units is the driver plan of `driver`: bits that two units
+//! drive are `RTL0202`, bits that nothing drives read as the default of IEEE 1800-2023 Table
+//! 6-7. The left side of an assignment is split into targets by `lvalue`. The expressions and
+//! constants are lowered by `expr`, which walks an expression with an explicit stack, so the
+//! depth of an expression never reaches the call stack; a variable is read through the `Reads`
+//! trait, which the drivers implement. Procedures are not lowered yet: a module with one is
+//! `RTL0228`.
 
 use std::collections::BTreeSet;
 
 use sc_api::diag::{Diagnostic, Location, Severity};
+use sc_db::LibSet;
 use sc_word::{ValueId, WModuleId, WordIr};
 
 use crate::codes::RTL0303;
@@ -16,16 +24,13 @@ use crate::constructs::lookup;
 use crate::exchange::model::{Exchange, Expr, Module, Span};
 use crate::fold::Fold;
 
+mod driver;
 #[cfg(test)]
 mod eval;
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "called only by tests; no module lowering calls it yet"
-    )
-)]
 pub(crate) mod expr;
+mod lvalue;
+mod module;
+mod name;
 
 /// The options of lowering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,10 +53,6 @@ pub struct Lowered {
 }
 
 /// What lowering of one module works on.
-#[allow(
-    dead_code,
-    reason = "called only by tests; no module lowering calls it yet"
-)]
 pub(crate) struct Cx<'a> {
     /// The exchange.
     pub ex: &'a Exchange,
@@ -66,14 +67,11 @@ pub(crate) struct Cx<'a> {
     /// The diagnostics of the run.
     pub diags: &'a mut Vec<Diagnostic>,
     /// The options.
+    #[allow(dead_code, reason = "no lowering step reads an option yet")]
     pub opts: &'a LowerOptions,
 }
 
 /// How the lowering of an expression reads a variable.
-#[allow(
-    dead_code,
-    reason = "called only by tests; no module lowering calls it yet"
-)]
 pub(crate) trait Reads {
     /// The value of bits `lo` to `lo + width` of variable `var`.
     ///
@@ -87,6 +85,14 @@ pub(crate) trait Reads {
         width: u32,
         span: &Span,
     ) -> Result<ValueId, Diagnostic>;
+
+    /// Whether a read since the last call returned bits that may be x: bits of a four-state
+    /// variable that nothing drives. The expression lowering asks after each read, to note
+    /// an unknown value that reaches a two-state conversion (`RTL0225`). A reader that
+    /// cannot return such bits keeps the default, `false`.
+    fn unknown(&mut self) -> bool {
+        false
+    }
 }
 
 /// The location of a span of the exchange.
@@ -180,25 +186,38 @@ fn classify(ex: &Exchange) -> Vec<Diagnostic> {
     out
 }
 
-/// Classifies the construct records of an exchange against the construct table.
+/// Lowers an exchange to the Word IR.
 ///
-/// The run fails with all errors when one is an error. Otherwise it returns the notes of the
-/// classification and an empty Word IR with no modules: expressions are lowered by `expr`,
-/// and module lowering does not exist yet.
+/// The construct records are classified first, and the run fails with all errors when one is
+/// an error. Then every module is lowered, callees first. An instance of a module that the
+/// exchange names as a library cell calls a library module, with the ports of the cell in
+/// `libs`. The result holds the notes and warnings of the run.
 ///
 /// # Errors
-/// `RTL0302` for a construct that is not supported, and `RTL0303` for a record that the
-/// construct table does not know or marks as supported.
-pub fn lower(ex: &Exchange, _opts: &LowerOptions) -> Result<Lowered, Vec<Diagnostic>> {
-    let diags = classify(ex);
+/// `RTL0302` for a construct that is not supported, `RTL0303` for a record that the construct
+/// table does not know or marks as supported, and the lowering codes (`RTL0202`, `RTL0217`,
+/// `RTL0226` to `RTL0229` and the codes of expressions) for the module that fails first.
+pub fn lower(
+    ex: &Exchange,
+    opts: &LowerOptions,
+    libs: Option<&LibSet>,
+) -> Result<Lowered, Vec<Diagnostic>> {
+    let mut diags = classify(ex);
     if diags.iter().any(|d| d.severity == Severity::Error) {
         return Err(diags);
     }
-    Ok(Lowered {
-        ir: WordIr::new(),
-        tops: Vec::new(),
-        diags,
-    })
+    let mut fold = Fold::default();
+    let lowered = module::lower_modules(ex, opts, libs, &mut fold, &mut diags);
+    match lowered {
+        Ok((ir, tops)) => {
+            diags.extend(fold.finish());
+            Ok(Lowered { ir, tops, diags })
+        }
+        Err(mut all) => {
+            all.extend(fold.finish());
+            Err(all)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -223,7 +242,7 @@ mod tests {
 
     #[test]
     fn ignored_construct_is_a_note() {
-        let l = lower(&with_construct("procedure", "initial"), &OPTS).unwrap();
+        let l = lower(&with_construct("procedure", "initial"), &OPTS, None).unwrap();
         assert_eq!(l.diags.len(), 1);
         assert_eq!(l.diags[0].code, RTL0301);
         assert_eq!(l.diags[0].severity, Severity::Note);
@@ -231,7 +250,7 @@ mod tests {
 
     #[test]
     fn error_construct_fails_before_building() {
-        let d = lower(&with_construct("expression", "==="), &OPTS).unwrap_err();
+        let d = lower(&with_construct("expression", "==="), &OPTS, None).unwrap_err();
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].code, RTL0302);
         assert!(
@@ -244,14 +263,19 @@ mod tests {
 
     #[test]
     fn unknown_and_supported_records_are_rtl0303() {
-        let d = lower(&with_construct("expression", "no such construct"), &OPTS).unwrap_err();
+        let d = lower(
+            &with_construct("expression", "no such construct"),
+            &OPTS,
+            None,
+        )
+        .unwrap_err();
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].code, RTL0303);
         assert_eq!(
             d[0].message,
             "`no such construct` in `expression` is not in the construct table"
         );
-        let d = lower(&with_construct("expression", "+"), &OPTS).unwrap_err();
+        let d = lower(&with_construct("expression", "+"), &OPTS, None).unwrap_err();
         assert_eq!(d[0].code, RTL0303);
         assert_eq!(
             d[0].message,

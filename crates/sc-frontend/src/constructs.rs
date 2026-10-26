@@ -262,9 +262,9 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Supported("hierarchy", "A named port connection with an empty expression leaves the port open."; "empty named port connection");
     Supported("hierarchy", "Ports connected by implicit name."; "implicit named port connection");
     Supported("hierarchy", "Ports connected by a wildcard."; "wildcard port connection");
-    Error("hierarchy", "Arrays of instances are lowered once Task 8 expands them to one instance per element."; "instance array");
+    Supported("hierarchy", "The elaborator expands an array of instances to one instance per element, each named like `u[0]`."; "instance array");
     Error("hierarchy", "Interface ports are not lowered in P2."; "interface port connection");
-    Error("hierarchy", "An instance of a library cell matched by cell name needs the library module of Task 8."; "library cell instance");
+    Supported("hierarchy", "An instance of a module that the RTL does not define is a call of a library module when its name is a cell of the loaded library set."; "library cell instance");
     Supported("hierarchy", "Parameter values assigned by ordered list."; "ordered parameter assignment");
     Supported("hierarchy", "Parameter values assigned by name."; "named parameter assignment");
     Error("hierarchy", "Defparam overrides a parameter from outside the instance."; "defparam");

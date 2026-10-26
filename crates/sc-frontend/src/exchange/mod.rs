@@ -93,6 +93,32 @@ pub mod build {
             u32::try_from(i).unwrap_or_else(|_| panic!("too many types"))
         }
 
+        /// An unpacked array type of `elem` with bounds `left` and `right`.
+        ///
+        /// # Panics
+        /// Panics when there are more than `u32::MAX` types.
+        pub fn array(&mut self, elem: u32, left: i32, right: i32) -> u32 {
+            self.ex.types.push(Type::Array { elem, left, right });
+            idx(self.ex.types.len() - 1)
+        }
+
+        /// An unpacked struct type with the fields `(name, type)` in order.
+        ///
+        /// # Panics
+        /// Panics when there are more than `u32::MAX` types.
+        pub fn struct_type(&mut self, fields: &[(&str, u32)]) -> u32 {
+            self.ex.types.push(Type::Struct {
+                fields: fields
+                    .iter()
+                    .map(|(n, t)| super::model::Field {
+                        name: (*n).to_owned(),
+                        ty: *t,
+                    })
+                    .collect(),
+            });
+            idx(self.ex.types.len() - 1)
+        }
+
         /// Adds a source file and returns its index.
         pub fn file(&mut self, path: &str) -> u32 {
             self.ex.files.push(SrcFile {
@@ -200,6 +226,14 @@ pub mod build {
                 span: span(),
             });
             idx(self.m.vars.len() - 1)
+        }
+
+        /// Sets the initial value of `var` to the expression `init`.
+        ///
+        /// # Panics
+        /// Panics when `var` is not a variable of this module.
+        pub fn set_init(&mut self, var: u32, init: u32) {
+            self.m.vars[var as usize].init = Some(init);
         }
 
         /// Adds an input port and its wire; returns the variable.
@@ -376,8 +410,28 @@ pub mod build {
         pub fn inst(&mut self, name: &str, module: u32, conns: &[Option<u32>]) -> u32 {
             self.m.insts.push(Inst {
                 name: name.to_owned(),
-                module,
+                module: Some(module),
+                library_cell: None,
+                conn_names: Vec::new(),
                 conns: conns.to_vec(),
+                span: span(),
+            });
+            idx(self.m.insts.len() - 1)
+        }
+
+        /// An instance of the library cell `cell`, with the connections `(port, expression)`.
+        pub fn inst_library(
+            &mut self,
+            name: &str,
+            cell: &str,
+            conns: &[(&str, Option<u32>)],
+        ) -> u32 {
+            self.m.insts.push(Inst {
+                name: name.to_owned(),
+                module: None,
+                library_cell: Some(cell.to_owned()),
+                conn_names: conns.iter().map(|c| c.0.to_owned()).collect(),
+                conns: conns.iter().map(|c| c.1).collect(),
                 span: span(),
             });
             idx(self.m.insts.len() - 1)

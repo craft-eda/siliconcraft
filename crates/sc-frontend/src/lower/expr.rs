@@ -17,13 +17,12 @@
 
 use std::fmt::Write;
 
-use sc_api::diag::{Diagnostic, Location};
+use sc_api::diag::Diagnostic;
 use sc_word::{Bits, OpKind, OpSpec, Pred, SrcSpan, ValueId};
 
 use super::{Cx, Reads, file_path, location, needed_error};
 use crate::codes::{
-    CALL_ARGS, INDEX_RANGE, RANGE_SELECT, RTL0201, RTL0213, RTL0223, RTL0224, RTL0225, SYS_NAME,
-    WIDTH_RULE,
+    CALL_ARGS, INDEX_RANGE, RANGE_SELECT, RTL0201, RTL0213, RTL0223, RTL0224, SYS_NAME, WIDTH_RULE,
 };
 use crate::exchange::check::{SYS_NAMES, expr_ty};
 use crate::exchange::model::{
@@ -324,7 +323,13 @@ fn resize_at(cx: &mut Cx<'_>, v: ValueId, w: u32, signed: bool, span: &Span) -> 
 }
 
 /// The span of the op of `v`, as owned text.
-#[cfg_attr(not(test), allow(dead_code, reason = "used by `resize` and `truth`"))]
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "only `resize` and `truth` call it, and only tests call them"
+    )
+)]
 fn span_of_value(cx: &Cx<'_>, v: ValueId) -> Option<(String, u32, u32)> {
     cx.ir
         .op_span(cx.ir.value_op(v))
@@ -338,7 +343,7 @@ fn span_of_value(cx: &Cx<'_>, v: ValueId) -> Option<(String, u32, u32)> {
     not(test),
     allow(
         dead_code,
-        reason = "called only by tests; no module lowering calls it yet"
+        reason = "only tests call it: module lowering needs no resize or truth value"
     )
 )]
 pub(crate) fn resize(cx: &mut Cx<'_>, v: ValueId, width: u32, signed: bool) -> ValueId {
@@ -363,7 +368,7 @@ pub(crate) fn resize(cx: &mut Cx<'_>, v: ValueId, width: u32, signed: bool) -> V
     not(test),
     allow(
         dead_code,
-        reason = "called only by tests; no module lowering calls it yet"
+        reason = "only tests call it: module lowering needs no resize or truth value"
     )
 )]
 pub(crate) fn truth(cx: &mut Cx<'_>, v: ValueId) -> ValueId {
@@ -1201,6 +1206,8 @@ fn count_ones(cx: &mut Cx<'_>, x: ValueId, span: &Span) -> R<(ValueId, u32)> {
 enum Plan {
     /// The node needs no operand: its value is made.
     Leaf(ValueId),
+    /// The node is a read of bits of a variable, through [`Reads`].
+    Read(ValueId),
     /// The operands to lower first, in order.
     Kids(Vec<u32>),
 }
@@ -1217,6 +1224,8 @@ pub(crate) fn expr(cx: &mut Cx<'_>, rd: &mut dyn Reads, e: u32) -> R<ValueId> {
         Enter(u32),
         Exit(u32, usize),
     }
+    // A reader that an earlier failed call left a flag in starts clean.
+    rd.unknown();
     let mut steps = vec![Step::Enter(e)];
     let mut vals: Vec<ValueId> = Vec::new();
     // Whether each value may be x: a `dontcare` or a division by zero is in its cone.
@@ -1229,6 +1238,12 @@ pub(crate) fn expr(cx: &mut Cx<'_>, rd: &mut dyn Reads, e: u32) -> R<ValueId> {
                     Plan::Leaf(v) => {
                         vals.push(v);
                         maybe_x.push(made_dontcare(cx, before));
+                    }
+                    // The ops that a read makes may be placeholders, which are `dontcare` ops
+                    // that are not unknown values, so the reader says whether the bits are.
+                    Plan::Read(v) => {
+                        vals.push(v);
+                        maybe_x.push(rd.unknown());
                     }
                     Plan::Kids(kids) => {
                         steps.push(Step::Exit(i, kids.len()));
@@ -1258,40 +1273,6 @@ pub(crate) fn expr(cx: &mut Cx<'_>, rd: &mut dyn Reads, e: u32) -> R<ValueId> {
 /// Whether an op that `build` or `plan` made, from op `before` on, is a `dontcare`.
 fn made_dontcare(cx: &Cx<'_>, before: u32) -> bool {
     (before..cx.ir.op_count()).any(|o| cx.ir.op_kind(sc_word::OpId::new(o)) == OpKind::DontCare)
-}
-
-/// Notes that an unknown value reaches a two-state conversion (`RTL0225`). The note is
-/// folded: one per run, with the count and the earliest location.
-fn note_unknown_to_two_state(cx: &mut Cx<'_>, span: &Span) {
-    let loc = location(cx.ex, span);
-    let key = |l: &Location| match l {
-        Location::Span { file, start, end } => (file.clone(), *start, *end),
-        Location::Object { .. } => (String::new(), 0, 0),
-    };
-    if let Some(d) = cx.diags.iter_mut().find(|d| d.code == RTL0225) {
-        let count = d.payload["count"].as_u64().unwrap_or(0) + 1;
-        d.payload = serde_json::json!({ "count": count });
-        d.message = unknown_message(count);
-        if d.locations
-            .first()
-            .is_none_or(|first| key(&loc) < key(first))
-        {
-            d.locations = vec![loc];
-        }
-    } else {
-        cx.diags.push(
-            Diagnostic::note(RTL0225, unknown_message(1))
-                .at(loc)
-                .with_payload(serde_json::json!({ "count": 1 })),
-        );
-    }
-}
-
-fn unknown_message(count: u64) -> String {
-    format!(
-        "an unknown value reaches a 2-state conversion and is treated as don't care ({})",
-        sc_api::coverage::times(count)
-    )
 }
 
 /// The error of a construct record that an `unsupported` expression points to.
@@ -1330,7 +1311,7 @@ fn plan(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Plan> {
         }
         Expr::Ref { var, ty, span } => {
             let t = ty_info(cx, *ty, span)?;
-            Plan::Leaf(rd.read(cx, *var, 0, t.width, span)?)
+            Plan::Read(rd.read(cx, *var, 0, t.width, span)?)
         }
         Expr::Conv { a, span, .. } => match cval(cx, i)? {
             // A conversion of a constant is a constant; x and z bits become 0 in a two-state
@@ -1424,7 +1405,7 @@ fn select_plan(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32, e: &Expr) -> R<Plan>
         if u64::from(lo) + u64::from(t.width) > u64::from(var_w) {
             return Err(range_err(cx, span));
         }
-        return Ok(Plan::Leaf(rd.read(cx, w.var, lo, t.width, span)?));
+        return Ok(Plan::Read(rd.read(cx, w.var, lo, t.width, span)?));
     }
     if let Expr::Member { base, .. } = e {
         return Ok(Plan::Kids(vec![*base]));
@@ -1567,7 +1548,8 @@ fn build(
             let to = ty_info(cx, *ty, span)?;
             if from.four && !to.four && arg_x {
                 // The value stays a don't care; IEEE 1800-2023 6.11.2 says 0.
-                note_unknown_to_two_state(cx, span);
+                let loc = location(cx.ex, span);
+                cx.fold.use_unknown_two_state(loc);
             }
             match kind {
                 ConvKind::Keep if width(cx, args[0]) == to.width => Ok(args[0]),
@@ -1809,6 +1791,155 @@ fn build_inside(
         _ => nary(cx, OpKind::Or, &terms, span)?,
     };
     resize_at(cx, r, rt.width, false, span)
+}
+
+// ----- the left side of an assignment -----
+
+/// Bits of a variable that the selects of the left side of an assignment narrow to a constant
+/// range.
+pub(super) struct Fixed {
+    pub var: u32,
+    pub lo: u32,
+    pub width: u32,
+}
+
+/// The constant bits that expression `i` selects, for the left side of an assignment; `None`
+/// when a select is not constant, does not fit, or the base is not a packed variable.
+///
+/// # Errors
+/// `RTL0223` when the type of `i` is not packed, and `RTL0116` when the bits are outside the
+/// variable.
+pub(super) fn fixed_target(cx: &Cx<'_>, i: u32) -> R<Option<Fixed>> {
+    let Some(w) = window(cx, i)? else {
+        return Ok(None);
+    };
+    let e = node(cx, i)?;
+    let span = span_of(e);
+    let t = ty_info(cx, expr_ty(e), span)?;
+    let var_w = cx
+        .md
+        .vars
+        .get(w.var as usize)
+        .and_then(|v| ty_info(cx, v.ty, span).ok())
+        .map_or(0, |t| t.width);
+    let lo = u32::try_from(w.lo).map_err(|_| range_err(cx, span))?;
+    if u64::from(lo) + u64::from(t.width) > u64::from(var_w) {
+        return Err(range_err(cx, span));
+    }
+    Ok(Some(Fixed {
+        var: w.var,
+        lo,
+        width: t.width,
+    }))
+}
+
+/// A target whose start is computed.
+pub(super) struct Dynamic {
+    pub var: u32,
+    /// The bit offset of the lowest selected bit from bit 0 of the variable, as an unsigned
+    /// value wide enough that a start before the variable is above its width.
+    pub offset: ValueId,
+    pub width: u32,
+}
+
+/// The target of an element or indexed part select with a computed start, on a constant window
+/// of a packed variable; `None` for any other form.
+///
+/// The offset is `((start + delta) - right) * elem` for a descending dimension and
+/// `((right - (n - 1)) - (start + delta)) * elem` for an ascending one, plus the offset of the
+/// base, in `max(width of start, 32) + 26` bits: the start is extended by its signedness, and
+/// the product of a start below `2^32` and an element width below `2^24` does not wrap.
+///
+/// # Errors
+/// The errors of lowering the start expression and of the ops.
+pub(super) fn dynamic_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Option<Dynamic>> {
+    let e = node(cx, i)?;
+    let Some(s) = sel_of(cx, e)? else {
+        return Ok(None);
+    };
+    let Start::Dyn(start) = s.start else {
+        return Ok(None);
+    };
+    let Some(base) = window(cx, s.base)? else {
+        return Ok(None);
+    };
+    let span = s.span;
+    let t = ty_info(cx, s.ty, span)?;
+    let ti = ty_of(cx, start)?;
+    let idx = expr(cx, rd, start)?;
+    let w = width(cx, idx).max(32) + 26;
+    let k = resize_at(cx, idx, w, ti.signed, span)?;
+    let n1 = i128::from(s.n) - 1;
+    let d = if s.left >= s.right {
+        // The element with index `right` is at bit 0.
+        let c = int_const(cx, w, s.delta - i128::from(s.right), span)?;
+        nary(cx, OpKind::Add, &[k, c], span)?
+    } else {
+        // The element with index `right` is the most significant.
+        let c = int_const(cx, w, i128::from(s.right) - n1 - s.delta, span)?;
+        nary(cx, OpKind::Sub, &[c, k], span)?
+    };
+    let mut pos = d;
+    if s.elem != 1 {
+        let c = int_const(cx, w, i128::from(s.elem), span)?;
+        pos = nary(cx, OpKind::Mul, &[pos, c], span)?;
+    }
+    if base.lo != 0 {
+        let c = int_const(cx, w, i128::from(base.lo), span)?;
+        pos = nary(cx, OpKind::Add, &[pos, c], span)?;
+    }
+    Ok(Some(Dynamic {
+        var: base.var,
+        offset: pos,
+        width: t.width,
+    }))
+}
+
+/// The packed variable at the bottom of the selects of `i`, whatever the selects are.
+pub(super) fn target_var(cx: &Cx<'_>, i: u32) -> R<Option<u32>> {
+    let mut cur = i;
+    loop {
+        match node(cx, cur)? {
+            Expr::Ref { var, .. } => return Ok(is_bits(cx, cur).then_some(*var)),
+            Expr::Index { base, .. }
+            | Expr::Range { base, .. }
+            | Expr::Part { base, .. }
+            | Expr::Member { base, .. } => cur = *base,
+            _ => return Ok(None),
+        }
+    }
+}
+
+/// The width of the packed type of `i`.
+pub(super) fn packed_width(cx: &Cx<'_>, i: u32) -> R<u32> {
+    Ok(ty_of(cx, i)?.width)
+}
+
+/// Why expression `i` is not a target: `RTL0116` for a constant select that is outside its
+/// value, `RTL0223` for any other form.
+pub(super) fn target_error(cx: &Cx<'_>, i: u32) -> Diagnostic {
+    match node(cx, i) {
+        Err(d) => d,
+        Ok(e) => {
+            let span = span_of(e);
+            if matches!(
+                sel_of(cx, e),
+                Ok(Some(Sel {
+                    start: Start::Const(_),
+                    ..
+                }))
+            ) {
+                range_err(cx, span)
+            } else {
+                err(
+                    cx,
+                    RTL0223,
+                    span,
+                    "this form is not a packed variable or a select of one, so it cannot be written here",
+                )
+            }
+        }
+    }
 }
 
 #[cfg(test)]
