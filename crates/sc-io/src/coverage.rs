@@ -338,6 +338,16 @@ impl Tally {
     }
 }
 
+/// `1 time` or `N times`, for the count in a folded message.
+#[must_use]
+pub fn times(count: u64) -> String {
+    if count == 1 {
+        "1 time".to_owned()
+    } else {
+        format!("{count} times")
+    }
+}
+
 /// The message of the diagnostic for an ignored construct seen `count` times.
 #[must_use]
 pub fn ignored_message(construct: &str, context: &str, count: u64, note: &str) -> String {
@@ -346,7 +356,10 @@ pub fn ignored_message(construct: &str, context: &str, count: u64, note: &str) -
     } else {
         format!(": {note}")
     };
-    format!("ignored `{construct}` in `{context}` ({count} times){tail}")
+    format!(
+        "ignored `{construct}` in `{context}` ({}){tail}",
+        times(count)
+    )
 }
 
 #[cfg(test)]
