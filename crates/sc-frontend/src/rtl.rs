@@ -13,9 +13,8 @@ use sc_api::diag::Diagnostic;
 use sc_core::id::DpRegionId;
 use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
 use sc_db::{Column, ExtReader, Extension, ExtensionDef};
-use sc_word::NONE;
 
-use crate::codes::{DEFINE_NAME, PATH_TWICE};
+use crate::codes::{DEFINE_NAME, PATH_EMPTY_SEGMENT, PATH_OUTSIDE_ROOTS, PATH_TWICE};
 use crate::exchange::bundle::CompilationUnit;
 
 /// The sections of the extension. Sorted by name.
@@ -74,6 +73,9 @@ pub static RTL: ExtensionDef = ExtensionDef {
     sections: SECTIONS,
     load,
 };
+
+/// The value on disk of a define without value.
+const NO_VALUE: u32 = u32::MAX;
 
 const DEFINES_NAME: usize = 0;
 const DEFINES_VALUE: usize = 1;
@@ -150,11 +152,31 @@ fn valid_define(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
 }
 
+/// What is wrong with a logical path.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PathFault {
+    /// A leading `/` or a `..` segment.
+    Escapes,
+    /// An empty path or an empty segment.
+    EmptySegment,
+}
+
+/// Checks the logical-path rule: no leading `/`, no `..` segment, no empty segment.
+fn path_fault(path: &str) -> Option<PathFault> {
+    if path.starts_with('/') || path.split('/').any(|s| s == "..") {
+        Some(PathFault::Escapes)
+    } else if path.split('/').any(str::is_empty) {
+        Some(PathFault::EmptySegment)
+    } else {
+        None
+    }
+}
+
 /// The RTL sources, as columns over one string pool.
 #[derive(Clone, Debug)]
 pub struct Rtl {
     defines_name: Column<u32>,
-    defines_value: Column<u32>,
+    defines_value: Column<Option<u32>>,
     files_kind: Column<FileKind>,
     files_path: Column<u32>,
     files_text: Column<u32>,
@@ -192,7 +214,9 @@ impl Rtl {
     /// Builds the sources, checking the paths and define names.
     ///
     /// # Errors
-    /// `RTL0002` for each logical path given more than once (sources and headers share
+    /// `RTL0005` for each path that starts with `/` or has a `..` segment, `RTL0006` for each
+    /// path with an empty segment (files and include directories), `RTL0002` for each
+    /// logical path given more than once (sources and headers share
     /// one set of paths), `RTL0004` for each define name that is not an identifier.
     #[allow(
         clippy::needless_pass_by_value,
@@ -201,6 +225,32 @@ impl Rtl {
     pub fn new(input: RtlInput) -> Result<Rtl, Vec<Diagnostic>> {
         let mut diags = Vec::new();
         let mut seen = BTreeSet::new();
+        let paths = input
+            .sources
+            .iter()
+            .chain(&input.headers)
+            .map(|(p, _)| p)
+            .chain(&input.include_dirs);
+        for path in paths {
+            match path_fault(path) {
+                Some(PathFault::Escapes) => {
+                    // The path may be a host path: name only its file name.
+                    let name = path.rsplit('/').next().unwrap_or_default();
+                    diags.push(Diagnostic::error(
+                        PATH_OUTSIDE_ROOTS,
+                        format!(
+                            "file `{name}` has no logical path: the path is absolute or \
+                             contains `..`"
+                        ),
+                    ));
+                }
+                Some(PathFault::EmptySegment) => diags.push(Diagnostic::error(
+                    PATH_EMPTY_SEGMENT,
+                    format!("logical path `{path}` is empty or has an empty segment"),
+                )),
+                None => {}
+            }
+        }
         for (path, _) in input.sources.iter().chain(&input.headers) {
             if !seen.insert(path.as_str()) {
                 diags.push(Diagnostic::error(
@@ -247,7 +297,7 @@ impl Rtl {
         for (name, value) in &input.defines {
             rtl.defines_name.push(pool.add(name));
             rtl.defines_value
-                .push(value.as_deref().map_or(NONE, |v| pool.add(v)));
+                .push(value.as_deref().map(|v| pool.add(v)));
         }
         rtl.unit.push(input.unit);
         rtl.strings = pool.strings;
@@ -286,10 +336,9 @@ impl Rtl {
     pub fn defines(&self) -> Vec<(&str, Option<&str>)> {
         (0..self.defines_name.len())
             .map(|i| {
-                let v = *self.defines_value.get(i);
                 (
                     self.string(*self.defines_name.get(i)),
-                    (v != NONE).then(|| self.string(v)),
+                    self.defines_value.get(i).map(|v| self.string(v)),
                 )
             })
             .collect()
@@ -315,7 +364,7 @@ impl Rtl {
 fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     let n = |i: usize| SECTIONS[i].name;
     let defines_name = r.column(n(DEFINES_NAME), Some::<u32>)?;
-    let defines_value = r.column(n(DEFINES_VALUE), Some::<u32>)?;
+    let defines_value = r.column(n(DEFINES_VALUE), |v| Some((v != NO_VALUE).then_some(v)))?;
     let files_kind = r.column(n(FILES_KIND), FileKind::from_code)?;
     let files_path = r.column(n(FILES_PATH), Some::<u32>)?;
     let files_text = r.column(n(FILES_TEXT), Some::<u32>)?;
@@ -363,11 +412,22 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         n(DEFINES_NAME),
         "a name is not a string of the pool",
     )?;
-    if defines_value.iter().any(|v| *v != NONE && *v >= n_str) {
+    if defines_value.iter().any(|v| v.is_some_and(|v| v >= n_str)) {
         return Err(r.malformed(n(DEFINES_VALUE), "a value is not a string of the pool"));
     }
     if defines_name.iter().any(|d| !valid_define(strings.get(*d))) {
         return Err(r.malformed(n(DEFINES_NAME), "a name is not a valid define name"));
+    }
+    for (section, c) in [
+        (FILES_PATH, &files_path),
+        (INCLUDE_DIRS_PATH, &include_dirs_path),
+    ] {
+        if c.iter().any(|p| path_fault(strings.get(*p)).is_some()) {
+            return Err(r.malformed(
+                n(section),
+                "a path starts with `/`, has a `..` segment or has an empty segment",
+            ));
+        }
     }
     let mut seen = BTreeSet::new();
     for i in 0..n_files {
@@ -398,7 +458,9 @@ impl Extension for Rtl {
             RawSection::strings(n(STRINGS_OFFSETS), n(STRINGS_BYTES), &self.strings)?;
         Ok(vec![
             RawSection::pod(n(DEFINES_NAME), ElemKind::U32, &self.defines_name),
-            RawSection::pod(n(DEFINES_VALUE), ElemKind::U32, &self.defines_value),
+            RawSection::mapped(n(DEFINES_VALUE), ElemKind::U32, &self.defines_value, |v| {
+                v.unwrap_or(NO_VALUE)
+            }),
             RawSection::mapped(n(FILES_KIND), ElemKind::U8, &self.files_kind, |k| k.code()),
             RawSection::pod(n(FILES_PATH), ElemKind::U32, &self.files_path),
             RawSection::pod(n(FILES_TEXT), ElemKind::U32, &self.files_text),
@@ -532,6 +594,47 @@ mod tests {
         assert_eq!(e[0].code.as_str(), "RTL0002");
         assert!(e[0].message.contains("`rtl/top.sv`"), "{}", e[0].message);
         assert!(e[0].message.contains("twice"), "{}", e[0].message);
+    }
+
+    #[test]
+    fn rtl_rejects_bad_logical_paths() {
+        let cases = [
+            ("/home/u/work/top.sv", "RTL0005"),
+            ("../top.sv", "RTL0005"),
+            ("a/../top.sv", "RTL0005"),
+            ("a//top.sv", "RTL0006"),
+            ("a/", "RTL0006"),
+            ("", "RTL0006"),
+        ];
+        for (bad, code) in cases {
+            let mut i = input();
+            i.sources.push(s(bad, ""));
+            let e = Rtl::new(i).unwrap_err();
+            assert_eq!(e.len(), 1, "{bad}");
+            assert_eq!(e[0].code.as_str(), code, "{bad}");
+            assert!(!e[0].message.contains("/home"), "{}", e[0].message);
+            // Include directories follow the same rule.
+            let mut i = input();
+            i.include_dirs.push(bad.to_owned());
+            assert_eq!(Rtl::new(i).unwrap_err()[0].code.as_str(), code, "{bad}");
+        }
+    }
+
+    #[test]
+    fn rtl_load_rejects_bad_logical_paths() {
+        // Build a value whose file 0 has a bad path as its text, and point its path at it.
+        for bad in ["/abs.sv", "a/../b.sv", "a//b.sv"] {
+            let mut i = input();
+            i.sources[0].1 = bad.to_owned();
+            let other = Rtl::new(i).unwrap();
+            let text = chunk_of(&other, "rtl.files.text");
+            let bad_id = u32::from_le_bytes(text[0..4].try_into().unwrap());
+            let mut b = chunk_of(&other, "rtl.files.path");
+            put_u32(&mut b, 0, bad_id);
+            let d = load_tampered(&other, "rtl.files.path", b).unwrap_err();
+            assert_eq!(d.code.as_str(), "DB0106", "{bad}");
+            assert!(d.message.contains("rtl.files.path"), "{}", d.message);
+        }
     }
 
     #[test]
@@ -669,7 +772,7 @@ mod tests {
             assert_eq!(d.code.as_str(), "DB0106", "{name}");
             assert!(d.message.contains(name), "{}", d.message);
         }
-        // A define value of NONE is the absent value and loads.
+        // A define value of u32::MAX is the absent value and loads.
         let mut b = chunk_of(&rtl, "rtl.defines.value");
         put_u32(&mut b, 1, u32::MAX);
         assert!(load_tampered(&rtl, "rtl.defines.value", b).is_ok());

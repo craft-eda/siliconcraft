@@ -1,7 +1,8 @@
 //! A stand-in for the slang worker, for tests and CI. It uses only the standard library and
 //! `serde_json`.
 //!
-//! It reads the request (`bundle.json`) and looks for headers by logical path:
+//! It requires the arguments `--request bundle.json --out exchange.json` and exits with
+//! code 2 on anything else. It reads the request (`bundle.json`) and looks for headers by logical path:
 //! - `sc-fake/exchange.json`: its text is written as the exchange and the exit code is 0.
 //! - `sc-fake/mode` with the text `crash`: the process aborts.
 //! - `sc-fake/mode` with the text `exit3`: an empty exchange is written and the exit code
@@ -23,6 +24,12 @@ fn header(request: &serde_json::Value, path: &str) -> Option<String> {
 }
 
 fn main() -> ExitCode {
+    // Exactly `--request bundle.json --out exchange.json`, as the driver passes them.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args != ["--request", "bundle.json", "--out", "exchange.json"] {
+        eprintln!("sc-fake-slang: expected `--request bundle.json --out exchange.json`");
+        return ExitCode::from(2);
+    }
     let Ok(bytes) = std::fs::read("bundle.json") else {
         eprintln!("sc-fake-slang: cannot read bundle.json");
         return ExitCode::from(2);

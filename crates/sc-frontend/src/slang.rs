@@ -107,9 +107,9 @@ impl sc_worker::Exchange for SlangExchange {
 
 /// Elaborates `rtl` with the slang worker.
 ///
-/// The request is the bundle of `rtl` with the fixed limits of
-/// [`SLANG_LIMITS`], `top` and the parameter
-/// overrides `params` as (name, value text). The job runs under the task name `elaborate`.
+/// The request is the bundle of `rtl` with the fixed limits [`SLANG_LIMITS`], the tops
+/// `top` and the parameter overrides `params` as (name, value text). The job runs under the
+/// task name `elaborate`.
 ///
 /// # Errors
 ///
@@ -159,11 +159,13 @@ pub fn elaborate(
                 Ok(done)
             }
         }
-        // `SlangExchange` has no budget, so this does not happen.
-        Ok(Outcome::Exhausted(_)) => Err(vec![Diagnostic::error(
-            SLANG_FAILED,
-            "slang worker reported an exhausted budget, which it does not have",
-        )]),
+        // `SlangExchange::response` never builds `Exhausted`, and `sc_worker` passes the
+        // response through.
+        #[allow(
+            clippy::unreachable,
+            reason = "SlangExchange::response never builds Exhausted"
+        )]
+        Ok(Outcome::Exhausted(_)) => unreachable!("the slang exchange has no budget"),
     }
 }
 

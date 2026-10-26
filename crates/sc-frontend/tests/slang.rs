@@ -172,3 +172,36 @@ fn elaborate_errors_return_err() {
     assert_eq!(e[1].message, "unknown module 'q'");
     assert_eq!(e[1].payload["slang"], "UnknownModule");
 }
+
+#[test]
+fn elaborate_warning_is_ok_with_the_diagnostic() {
+    let mut ex = good_exchange();
+    ex.diags.push(SlangDiag {
+        severity: DiagSeverity::Warning,
+        name: "unused-def".to_owned(),
+        msg: "module is unused".to_owned(),
+        span: None,
+    });
+    let mut keep = None;
+    let got = run(&with_exchange(write(&ex)), &mut keep).unwrap();
+    let codes: Vec<_> = got.diags.iter().map(|d| d.code.as_str()).collect();
+    assert_eq!(codes, ["RTL0402"]);
+}
+
+#[test]
+fn fake_wrong_argument_exits_2() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["--request", "bundle.json", "--out", "other.json"],
+        vec!["--request", "bundle.json"],
+        vec![],
+        vec!["--request", "bundle.json", "--out", "exchange.json", "x"],
+    ] {
+        let out = std::process::Command::new(BIN)
+            .args(&args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+}

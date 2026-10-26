@@ -13,8 +13,10 @@ pub const PATH_TWICE: Code = Code::new("RTL0002");
 pub const RTL_ALREADY_READ: Code = Code::new("RTL0003");
 /// A define name is not valid.
 pub const DEFINE_NAME: Code = Code::new("RTL0004");
-/// A file is outside every root and its path is not relative.
+/// A file path is absolute and outside every root, or climbs out with `..`.
 pub const PATH_OUTSIDE_ROOTS: Code = Code::new("RTL0005");
+/// A logical path has an empty segment.
+pub const PATH_EMPTY_SEGMENT: Code = Code::new("RTL0006");
 /// The exchange is not valid JSON of the schema.
 pub const EXCHANGE_INVALID: Code = Code::new("RTL0101");
 /// The exchange format or version is not supported.
@@ -148,10 +150,20 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: PATH_OUTSIDE_ROOTS,
         summary: "file outside every root",
-        explanation: "An RTL file is not under any named root and its path is not relative, so \
-                      it has no logical path that is free of the host's directories. The \
-                      message names the file as given. Name a root that holds it, or give a \
-                      relative path. Severity: error.",
+        explanation: "An RTL file has no logical path that is free of the host's directories. \
+                      Either its path is absolute and no named root holds it, or its path is \
+                      relative and contains a `..` segment that climbs out of its root. The \
+                      message names only the file name, never a host directory. Name a root \
+                      that holds the file, or give a relative path without `..`. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: PATH_EMPTY_SEGMENT,
+        summary: "logical path has an empty segment",
+        explanation: "A logical path of an RTL file or include directory is empty or has an \
+                      empty segment, as in `a//b` or `a/`. The message names the path. Give \
+                      a path of non-empty segments separated by single slashes. Severity: \
+                      error.",
     },
     CodeInfo {
         code: EXCHANGE_INVALID,
