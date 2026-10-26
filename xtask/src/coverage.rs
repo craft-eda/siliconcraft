@@ -73,16 +73,28 @@ pub struct TableOnly {
 }
 
 /// The readers without an inventory, in output order.
-pub const TABLE_ONLY: &[TableOnly] = &[TableOnly {
-    name: "Verilog",
-    table: sc_io::verilog::CONSTRUCTS,
-    page: "verilog.md",
-    title: "Verilog coverage",
-    source: "sc_io::verilog::CONSTRUCTS",
-    reference: "IEEE 1800-2023",
-    issue: 136,
-    writes: sc_io::verilog::WRITTEN,
-}];
+pub const TABLE_ONLY: &[TableOnly] = &[
+    TableOnly {
+        name: "Verilog",
+        table: sc_io::verilog::CONSTRUCTS,
+        page: "verilog.md",
+        title: "Verilog coverage",
+        source: "sc_io::verilog::CONSTRUCTS",
+        reference: "IEEE 1800-2023",
+        issue: 136,
+        writes: sc_io::verilog::WRITTEN,
+    },
+    TableOnly {
+        name: "SDC",
+        table: sc_io::sdc::CONSTRUCTS,
+        page: "sdc.md",
+        title: "SDC coverage",
+        source: "sc_io::sdc::CONSTRUCTS",
+        reference: "SDC 2.1",
+        issue: 135,
+        writes: &[],
+    },
+];
 
 /// Rows per class: all, and per context in table order.
 pub fn table_counts(table: &[Construct]) -> (Counts, Vec<(&'static str, Counts)>) {
