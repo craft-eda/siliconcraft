@@ -110,6 +110,20 @@ pub const VLG0206: Code = Code::new("VLG0206");
 pub const VLG0207: Code = Code::new("VLG0207");
 /// A connection to a net that is not a live net of the module.
 pub const VLG0208: Code = Code::new("VLG0208");
+/// SDC syntax error: an unclosed brace, quote or bracket.
+pub const SDC0001: Code = Code::new("SDC0001");
+/// An unknown option of an object query (error).
+pub const SDC0006: Code = Code::new("SDC0006");
+/// A variable that is not defined.
+pub const SDC0007: Code = Code::new("SDC0007");
+/// An `expr` that is not numeric, divides by zero or is not finite.
+pub const SDC0008: Code = Code::new("SDC0008");
+/// SDC nesting, list or expansion limit exceeded.
+pub const SDC0009: Code = Code::new("SDC0009");
+/// An unknown `sdc_version` (warning).
+pub const SDC0012: Code = Code::new("SDC0012");
+/// A bracket command that is not an object query or `expr`.
+pub const SDC0013: Code = Code::new("SDC0013");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -494,6 +508,58 @@ pub const CODES: &[CodeInfo] = &[
                       another module, so the writer cannot name it. Severity: error. \
                       Connect the pin to a net of its module.",
     },
+    CodeInfo {
+        code: SDC0001,
+        summary: "SDC syntax error",
+        explanation: "The SDC text breaks the syntax: an unclosed brace, quote or bracket, \
+                      text after a closing brace or quote, a command that is not valid UTF-8, \
+                      or a command with the wrong number of arguments. The location is the \
+                      byte range of the problem. Severity: error.",
+    },
+    CodeInfo {
+        code: SDC0006,
+        summary: "unknown option of an object query",
+        explanation: "An object query such as `get_ports` or `all_registers` has an option \
+                      the reader does not support. Queries are kept as data and never run, \
+                      so options that filter or print are not accepted. Severity: error.",
+    },
+    CodeInfo {
+        code: SDC0007,
+        summary: "SDC variable not defined",
+        explanation: "A `$name` or `${name}` names a variable that no earlier `set` defined. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: SDC0008,
+        summary: "SDC expression is not a finite number",
+        explanation: "An `expr` has an operand that is not a number, divides by zero, or \
+                      gives a result that is not finite, such as `1e999`. Only numbers, \
+                      `$name` numbers, unary and binary `+ - * /` and parentheses are \
+                      accepted. Severity: error.",
+    },
+    CodeInfo {
+        code: SDC0009,
+        summary: "SDC limit exceeded",
+        explanation: "Brackets, braces or parentheses are nested deeper than the limit of \
+                      64, a list has more than 1048576 elements, or variable substitution \
+                      produced more text than the reader allows in one file. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: SDC0012,
+        summary: "unknown SDC version",
+        explanation: "`set sdc_version` names a version outside 1.1 to 2.1. The reader goes \
+                      on as if the version were 2.1. Severity: warning.",
+    },
+    CodeInfo {
+        code: SDC0013,
+        summary: "bracket command not allowed in SDC",
+        explanation: "A bracket holds something other than one object query (`get_ports`, \
+                      `get_pins`, `get_cells`, `get_nets`, `get_clocks`, `all_inputs`, \
+                      `all_outputs`, `all_registers`) or `expr`, or an object query is used \
+                      where only text fits, such as inside a larger word. Tcl commands such \
+                      as `foreach`, `lindex` or `proc` are not supported. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -510,12 +576,13 @@ mod tests {
                 s.starts_with("IO")
                     || s.starts_with("LEF")
                     || s.starts_with("LIB")
+                    || s.starts_with("SDC")
                     || s.starts_with("VLG")
             );
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 52);
+        assert_eq!(CODES.len(), 59);
     }
 }
