@@ -242,8 +242,8 @@ fn resume_equals_continuous_across_chunks() {
     );
 }
 
-/// Two instances with pins added in separate commits, one deleted instance, so dead
-/// pins exist (some of them padding rows of instance 0).
+/// Two instances with pins added in separate commits, one deleted instance and a burned
+/// pin ID, so dead pins exist on a live and on a deleted instance.
 fn pin_db() -> Db {
     let mut db = Db::new();
     let mut t = db.begin();
@@ -253,6 +253,11 @@ fn pin_db() -> Db {
     t.add_pin(u0, "a").unwrap();
     t.add_pin(u1, "a").unwrap();
     let _ = t.commit("one");
+    // A dropped transaction burns pin IDs, so live u0 has dead padding rows between its
+    // live pins.
+    let mut t = db.begin();
+    t.add_pin(u0, "burned").unwrap();
+    drop(t);
     let mut t = db.begin();
     t.add_pin(u0, "b").unwrap();
     t.add_pin(u1, "b").unwrap();

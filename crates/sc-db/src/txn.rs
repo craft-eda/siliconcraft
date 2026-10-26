@@ -269,12 +269,12 @@ mod tests {
     use crate::design::Design;
     use crate::journal::Op;
     use crate::tables::MasterRef;
-    use crate::test_ops::{arb_ops, run};
+    use crate::test_ops::{Op as TestOp, arb_ops, run};
 
     const M: fn(ModuleId) -> MasterRef = MasterRef::Module;
 
     /// The full-scan definition of the live pins of `inst`.
-    pub(crate) fn scan(d: &Design, inst: InstId) -> Vec<PinId> {
+    fn scan(d: &Design, inst: InstId) -> Vec<PinId> {
         (0..d.pins.len())
             .filter(|&p| *d.pins.alive.get(p) && *d.pins.inst.get(p) == inst)
             .map(PinId::new)
@@ -302,10 +302,9 @@ mod tests {
     fn pins_of_lists_live_pins_in_id_order() {
         let mut db = Db::new();
         let (u0, u1, [p0, p1, p2, p3]) = build(&mut db);
-        let d = db.snapshot().design;
+        let mut d = db.snapshot().design;
         assert_eq!(d.pins_of(u0), [p0, p2, p3]);
         assert_eq!(d.pins_of(u1), [p1]);
-        let mut d = d;
         d.pins.kill(p2);
         assert_eq!(d.pins_of(u0), [p0, p3]);
     }
@@ -362,7 +361,22 @@ mod tests {
 
     proptest! {
         #[test]
-        fn pins_of_matches_scan(ops in arb_ops(40)) {
+        fn pins_of_matches_scan(tail in arb_ops(40)) {
+            // A fixed start gives instances several pins in several commits.
+            let mut ops = vec![
+                TestOp::Module(0),
+                TestOp::Inst(0),
+                TestOp::Inst(1),
+                TestOp::Commit,
+                TestOp::Pin(0),
+                TestOp::Pin(1),
+                TestOp::Commit,
+                TestOp::Pin(0),
+                TestOp::Pin(0),
+                TestOp::Pin(1),
+                TestOp::Commit,
+            ];
+            ops.extend(tail);
             for k in 1..=ops.len() {
                 let mut db = Db::new();
                 run(&mut db, &ops[..k]);

@@ -70,6 +70,13 @@ impl Design {
     ///
     /// Walks the instance's pin list, so it costs time in the number of pins ever added
     /// to `inst`, not in the size of the pin table.
+    ///
+    /// The pin lists are derived. Only `Txn::add_pin` and `rebuild_pin_links` maintain
+    /// them, so a design built by pushing to the tables directly must call
+    /// `rebuild_pin_links` first.
+    ///
+    /// # Panics
+    /// Panics when `inst` is out of range.
     #[must_use]
     pub fn pins_of(&self, inst: InstId) -> Vec<PinId> {
         let mut out = Vec::new();
@@ -216,6 +223,7 @@ mod tests {
         d.pins.push(i1, pa, Some(n0));
         d.pins.push(i1, pb, Some(n0));
         d.pins.push(i0, pc, None);
+        d.rebuild_pin_links();
         d
     }
 
