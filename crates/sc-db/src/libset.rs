@@ -145,7 +145,8 @@ impl LibSet {
     /// The digests are taken as given.
     ///
     /// # Errors
-    /// [`LibSetError::Empty`] without libraries. [`LibSetError::Dbu`] and
+    /// [`LibSetError::Empty`] without libraries. [`LibSetError::Library`] when a library fails
+    /// [`Library::validate`]. [`LibSetError::Dbu`] and
     /// [`LibSetError::Lists`] when a later library differs from the first in its database unit
     /// or in its layer or site list. [`LibSetError::DuplicateCell`] when two cells share a
     /// name. [`LibSetError::Lists`] also when the set has more cells than a [`LibCellId`] can
@@ -158,6 +159,11 @@ impl LibSet {
         let mut seen: HashMap<&str, &str> = HashMap::new();
         for l in &libs {
             let lib = &*l.library;
+            // `cell` searches the masters by name, so they must be sorted.
+            lib.validate().map_err(|error| LibSetError::Library {
+                path: l.path.clone(),
+                error,
+            })?;
             if lib.dbu_per_micron != first.library.dbu_per_micron {
                 return Err(LibSetError::Dbu {
                     path: l.path.clone(),
@@ -286,25 +292,72 @@ impl LibSet {
     }
 }
 
-/// Reads one `.sclib` file.
-pub(crate) fn load_one(path: &str) -> Result<LoadedLib, LibSetError> {
-    let bytes = std::fs::read(path).map_err(|e| LibSetError::Read {
+/// Opens a `.sclib` file and reads its body digest from the header.
+///
+/// The path must name a regular file, so a directory or a pipe cannot block or force a large
+/// read. The body is not read; see [`finish_lib`].
+pub(crate) fn open_lib(path: &str) -> Result<(std::fs::File, [u8; 32]), LibSetError> {
+    let read_err = |e: &std::io::Error| LibSetError::Read {
         path: path.to_owned(),
         kind: e.kind(),
         message: e.to_string(),
-    })?;
+    };
+    let not_file = || LibSetError::Read {
+        path: path.to_owned(),
+        kind: std::io::ErrorKind::InvalidInput,
+        message: "not a regular file".to_owned(),
+    };
+    // The first check does not open the path, so a pipe cannot block it.
+    if !std::fs::metadata(path)
+        .map_err(|e| read_err(&e))?
+        .is_file()
+    {
+        return Err(not_file());
+    }
+    let mut file = std::fs::File::open(path).map_err(|e| read_err(&e))?;
+    if !file.metadata().map_err(|e| read_err(&e))?.is_file() {
+        return Err(not_file());
+    }
+    let digest = crate::library::format::body_digest(&mut file)
+        .map_err(|e| read_err(&e))?
+        .map_err(|error| LibSetError::Library {
+            path: path.to_owned(),
+            error,
+        })?;
+    Ok((file, digest))
+}
+
+/// Reads and decodes the whole file that [`open_lib`] opened.
+pub(crate) fn finish_lib(
+    path: &str,
+    mut file: std::fs::File,
+    digest: [u8; 32],
+) -> Result<LoadedLib, LibSetError> {
+    use std::io::{Read, Seek};
+
+    let read_err = |e: &std::io::Error| LibSetError::Read {
+        path: path.to_owned(),
+        kind: e.kind(),
+        message: e.to_string(),
+    };
+    file.rewind().map_err(|e| read_err(&e))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|e| read_err(&e))?;
     let (library, _, _) = crate::library::decode(&bytes).map_err(|error| LibSetError::Library {
         path: path.to_owned(),
         error,
     })?;
-    // `decode` has checked the header, so these 32 bytes are the body hash it verified.
-    let mut digest = [0u8; 32];
-    digest.copy_from_slice(&bytes[44..76]);
     Ok(LoadedLib {
         path: path.to_owned(),
         digest,
         library: Arc::new(library),
     })
+}
+
+/// Reads one `.sclib` file.
+pub(crate) fn load_one(path: &str) -> Result<LoadedLib, LibSetError> {
+    let (file, digest) = open_lib(path)?;
+    finish_lib(path, file, digest)
 }
 
 #[cfg(test)]
@@ -521,6 +574,42 @@ mod tests {
     }
 
     #[test]
+    fn unsorted_masters_are_rejected() {
+        let mut lib = tiny("a", &["AND", "BUF"], &["met1"]);
+        lib.masters.swap(0, 1);
+        let loaded = LoadedLib {
+            path: "mem.sclib".into(),
+            digest: [0; 32],
+            library: Arc::new(lib),
+        };
+        let e = LibSet::from_libraries("tt", vec![loaded]).unwrap_err();
+        assert!(matches!(&e, LibSetError::Library { path, .. } if path == "mem.sclib"));
+        assert!(Diagnostic::from(e).code.as_str().starts_with("SCL"));
+    }
+
+    #[test]
+    fn directory_is_not_a_library() {
+        let tmp = dir();
+        let p = tmp.path().to_string_lossy().into_owned();
+        let e = LibSet::load("tt", &[p]).unwrap_err();
+        assert!(matches!(&e, LibSetError::Read { .. }));
+        assert_eq!(code(e), "DB0206");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_is_not_a_library_and_does_not_block() {
+        let tmp = dir();
+        let path = tmp.path().join("pipe.sclib");
+        let made = std::process::Command::new("mkfifo").arg(&path).status();
+        assert!(made.unwrap().success());
+        let p = path.to_string_lossy().into_owned();
+        let e = LibSet::load("tt", &[p]).unwrap_err();
+        assert!(matches!(&e, LibSetError::Read { .. }));
+        assert_eq!(code(e), "DB0206");
+    }
+
+    #[test]
     fn no_library_is_empty() {
         let e = LibSet::load("tt", &[]).unwrap_err();
         assert_eq!(e, LibSetError::Empty);
@@ -568,7 +657,7 @@ mod tests {
         use super::*;
         use crate::db::Db;
         use crate::error::DbError;
-        use crate::tables::{BlockageKind, MasterRef, PlaceStatus, PortDir, TrackDir};
+        use crate::tables::{BlockageKind, MasterRef, PortDir, TrackDir};
 
         fn pt(x: i32, y: i32) -> Point {
             Point { x, y }
@@ -695,7 +784,6 @@ mod tests {
             let d = t.design();
             assert_eq!((d.tracks.len(), d.blockages.len(), d.segs.len()), (1, 1, 1));
             assert_eq!(d.io_pins.layer_of(pin), None);
-            let _ = PlaceStatus::Fixed;
         }
 
         #[test]

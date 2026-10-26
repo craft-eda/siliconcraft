@@ -12,7 +12,7 @@ use super::format::{CHUNK_ROWS, ElemKind};
 use super::reader::Reader;
 use crate::column::Column;
 use crate::design::Design;
-use crate::libset::{LibSet, load_one};
+use crate::libset::{LibSet, finish_lib, open_lib};
 use crate::tables::{
     BlockageKind, BlockageTable, BusKind, BusTable, GroupTable, InstTable, IoPinTable, MasterRef,
     ModuleTable, NO_LAYER, NetTable, PinTable, PlaceStatus, PortDir, PortTable, RegionKind,
@@ -1111,18 +1111,16 @@ fn load_libs(r: &Reader, names: &Column<Arc<str>>) -> Result<Option<Arc<LibSet>>
         for (b, k) in expected.iter_mut().zip(32 * i..) {
             *b = *digests.get(k);
         }
-        let lib = load_one(path).map_err(|_| CheckpointError::Library {
+        let fail = |found| CheckpointError::Library {
             path: path.to_owned(),
             expected,
-            found: None,
-        })?;
-        if lib.digest != expected {
-            return Err(CheckpointError::Library {
-                path: path.to_owned(),
-                expected,
-                found: Some(lib.digest),
-            });
+            found,
+        };
+        let (file, digest) = open_lib(path).map_err(|_| fail(None))?;
+        if digest != expected {
+            return Err(fail(Some(digest)));
         }
+        let lib = finish_lib(path, file, digest).map_err(|_| fail(None))?;
         libs.push(lib);
     }
     let set = LibSet::from_libraries(names.get(*corner.get(0)), libs)

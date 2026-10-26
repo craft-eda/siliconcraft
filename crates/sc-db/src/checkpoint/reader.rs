@@ -1720,6 +1720,54 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_library_header_only_reports_found_digest() {
+        let tmp = dir();
+        let (db, a) = libs_db(tmp.path());
+        let digest = db.snapshot().design.libs.as_ref().unwrap().libs[0].digest;
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
+        // A valid header with another digest, followed by no body at all: the digest is
+        // reported without reading or decoding the rest.
+        let mut head = std::fs::read(&a).unwrap();
+        head.truncate(88);
+        head[44..76].copy_from_slice(&[7u8; 32]);
+        std::fs::write(&a, head).unwrap();
+        let err = read_owned(&written.file).err().unwrap();
+        assert_eq!(
+            err,
+            CheckpointError::Library {
+                path: a,
+                expected: digest,
+                found: Some([7u8; 32])
+            }
+        );
+    }
+
+    #[test]
+    fn checkpoint_library_directory_and_fifo() {
+        let tmp = dir();
+        let (db, a) = libs_db(tmp.path());
+        let digest = db.snapshot().design.libs.as_ref().unwrap().libs[0].digest;
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
+        let expect = CheckpointError::Library {
+            path: a.clone(),
+            expected: digest,
+            found: None,
+        };
+        // A directory under the recorded path.
+        std::fs::remove_file(&a).unwrap();
+        std::fs::create_dir(&a).unwrap();
+        let err = read_owned(&written.file).err().unwrap();
+        assert_eq!(err, expect);
+        assert_eq!(Diagnostic::from(err).code.as_str(), "DB0107");
+        // A pipe with no writer: opening it for reading would block.
+        std::fs::remove_dir(&a).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&a).status();
+        assert!(made.unwrap().success());
+        let err = read_owned(&written.file).err().unwrap();
+        assert_eq!(err, expect);
+    }
+
+    #[test]
     fn checkpoint_keeps_paths_as_given() {
         use crate::libset::testlib::tiny;
         use crate::libset::{LibSet, LoadedLib};
