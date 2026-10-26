@@ -221,11 +221,7 @@ impl<'a> Parser<'a> {
         let Some(t) = self.bump() else {
             return Err(self.expected("a directive"));
         };
-        let full = self.word(t);
-        let end = full[1..]
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
-            .map_or(full.len(), |i| i + 1);
-        let name = &full[..end];
+        let name = self.directive_name(t);
         match row("directive", name) {
             Some(Support::Supported) => {
                 let arg = self.bump();
@@ -255,23 +251,30 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The backtick and the name of a directive token (a `timescale` token runs to the end of
+    /// its line).
+    fn directive_name(&self, t: Tok) -> &'a str {
+        let text = self.text(t);
+        let n = text[1..]
+            .iter()
+            .take_while(|c| c.is_ascii_alphanumeric() || **c == b'_' || **c == b'$')
+            .count();
+        std::str::from_utf8(&text[..=n]).unwrap_or("`")
+    }
+
     fn bad_directive(&self, t: Tok) -> Diagnostic {
-        let full = self.word(t);
-        match row("directive", full.split_whitespace().next().unwrap_or(full)) {
-            Some(_) => self.unsupported(
-                "directive",
-                full.split_whitespace().next().unwrap_or(full),
-                t.span(),
-            ),
-            None => Diagnostic::error(
-                VLG0004,
-                format!(
-                    "`{}` is an undefined macro or an unknown directive; nothing is preprocessed",
-                    &full[1..]
-                ),
-            )
-            .at(t.span().loc(self.file)),
+        let name = self.directive_name(t);
+        if row("directive", name).is_some() {
+            return self.unsupported("directive", name, t.span());
         }
+        Diagnostic::error(
+            VLG0004,
+            format!(
+                "`{}` is an undefined macro or an unknown directive; nothing is preprocessed",
+                &name[1..]
+            ),
+        )
+        .at(t.span().loc(self.file))
     }
 
     /// A simple or escaped identifier that is not a reserved word.
@@ -1104,7 +1107,7 @@ mod tests {
     use sc_api::diag::{Code, Diagnostic, Severity};
 
     use super::*;
-    use crate::codes::{VLG0001, VLG0002, VLG0003, VLG0004, VLG0005};
+    use crate::codes::{VLG0001, VLG0002, VLG0003, VLG0004, VLG0005, VLG0006};
     use crate::verilog::model::{Bit, Conns, DeclKind, Expr, Module, Sel};
     use Bit::{One, X, Z, Zero};
 
@@ -1374,5 +1377,87 @@ mod tests {
         ] {
             assert_eq!(fail_code(src), VLG0001, "{src}");
         }
+    }
+
+    #[test]
+    fn hostile_reader_inputs() {
+        let deep = format!("module m; c u (.A({})); endmodule", "{".repeat(10_000));
+        assert_eq!(fail_code(&deep), VLG0006);
+        let parens = format!("module m; wire [{}1:0] w; endmodule", "(".repeat(10_000));
+        assert_eq!(fail_code(&parens), VLG0006);
+        let minus = format!("module m; wire [{}1:0] w; endmodule", "-".repeat(10_000));
+        assert_eq!(fail_code(&minus), VLG0006);
+        assert_eq!(
+            fail_code("module m; c u (.A({1048577{1'b0}})); endmodule"),
+            VLG0006
+        );
+        assert_eq!(
+            fail_code("module m; c u (.A({1024{ {1024{ {1024{1'b0}} }} }})); endmodule"),
+            VLG0006
+        );
+        assert_eq!(
+            fail_code("module m; input [2147483648:0] a; endmodule"),
+            VLG0005
+        );
+        assert_eq!(
+            fail_code("module m; input [2147483647:0] a; endmodule"),
+            VLG0006
+        );
+        assert_eq!(fail_code("module m; input [1/0:0] a; endmodule"), VLG0005);
+        assert_eq!(
+            fail_code("module m; input [9223372036854775807*2:0] a; endmodule"),
+            VLG0005
+        );
+        assert_eq!(
+            fail_code("module m; c u (.A(1048577'b1)); endmodule"),
+            VLG0006
+        );
+        assert_eq!(
+            fail_code("module m; c u (.A(8'd340282366920938463463374607431768211456)); endmodule"),
+            VLG0005
+        );
+        assert_eq!(
+            fail_code("module m; c u (.A({0{1'b0}})); endmodule"),
+            VLG0005
+        );
+        assert_eq!(
+            fail_code("module m; c u (.A(a[2147483648])); endmodule"),
+            VLG0005
+        );
+    }
+
+    #[test]
+    fn invalid_utf8_in_an_escaped_identifier() {
+        let src = b"module m; wire \\\xff\xfe ; endmodule";
+        let mut d = read(src, "t.v").expect_err("must fail");
+        let d = d.remove(0);
+        assert_eq!(d.code, VLG0001);
+        crate::span::assert_location_in_bounds(&d.locations[0], "t.v", src.len());
+    }
+
+    #[test]
+    fn a_megabyte_of_ports_is_bounded() {
+        let list = "a,".repeat(512 * 1024);
+        let src = format!("module m ({list}a); endmodule");
+        let (n, diags) = ok(&src);
+        assert_eq!(n.modules[0].ports.len(), 512 * 1024 + 1);
+        assert_eq!(diags.len(), 0);
+        let src = format!("module m; c u ({list}a); endmodule");
+        let (n, diags) = ok(&src);
+        assert!(
+            matches!(&n.modules[0].insts[0].conns, Conns::Ordered(c) if c.len() == 512 * 1024 + 1)
+        );
+        assert_eq!(diags.len(), 0);
+        // An unclosed list is one error, not one per token.
+        let src = format!("module m; c u ({list}");
+        assert_eq!(fail_code(&src), VLG0001);
+    }
+
+    #[test]
+    fn invalid_utf8_after_a_timescale_is_ignored() {
+        let src = b"`timescale 1ns\xff/1ps\nmodule m; endmodule";
+        let (n, diags) = read(src, "t.v").expect("reads");
+        assert_eq!(n.modules.len(), 1);
+        assert_eq!(diags.len(), 1);
     }
 }

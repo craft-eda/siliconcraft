@@ -1,4 +1,4 @@
-//! Fuzz entry points and seed snippets for the Liberty and LEF readers.
+//! Fuzz entry points and seed snippets for the Liberty, LEF and Verilog readers.
 //!
 //! Each entry point runs a reader and asserts that every diagnostic span is in bounds. The
 //! readers never panic otherwise. The `fuzz/` crate (cargo-fuzz) and the bounded proptest
@@ -7,6 +7,7 @@
 use sc_api::diag::{Diagnostic, Location};
 
 use crate::Span;
+use crate::verilog::{Conns, Expr, Netlist};
 
 /// Small valid Liberty snippets that cover every supported construct.
 pub const SEEDS_LIBERTY: &[&str] = &[
@@ -174,6 +175,45 @@ END LIBRARY
 ",
 ];
 
+/// Small valid structural Verilog snippets that cover every supported construct.
+pub const SEEDS_VERILOG: &[&str] = &[
+    r"
+`timescale 1ns/1ps
+`default_nettype none
+// an ANSI module
+module m1 (input [3:0] a, input b, output [3:0] y, inout io);
+  parameter W = 4;
+  localparam V = W * 2 - 1;
+  wire [W-1:0] n;
+  tri t;
+  supply0 gnd;
+  supply1 vdd;
+  wire w = b;
+  assign y = n;
+  assign #1 t = vdd;
+  nand_cell u1 (.A(a[0]), .B(gnd), .Y(n[0]), .Z());
+  inv_cell u2 (.A({a[3:2], 2'b01}), .Y(n[2]));
+  buf_cell u3 (.A({2{1'b0}}), .Y({n[3], n[1]}));
+  inv_cell u4 (.A(\a[0] ), .Y(implicit_n));
+endmodule
+`default_nettype wire
+",
+    r"
+/* a non-ANSI module */
+(* keep *) macromodule m2 (a, b, y);
+  input [3:0] a;
+  input b;
+  output y;
+  wire signed [3:0] s;
+  specify
+    (a => y) = 1;
+  endspecify
+  inv_cell u3 (a, y);
+  buf_cell u4 (b, , y), u5 (.A(b), .Y(y));
+endmodule
+",
+];
+
 /// Asserts that every location of every diagnostic is a span inside `0..=len`.
 fn check(diags: &[Diagnostic], len: usize) {
     for d in diags {
@@ -212,6 +252,68 @@ pub fn lef(data: &[u8]) {
     }
 }
 
+/// Reads `data` as structural Verilog and checks every diagnostic span and every span of the
+/// model.
+///
+/// # Panics
+///
+/// Only when a span is out of bounds.
+pub fn verilog(data: &[u8]) {
+    match crate::verilog::read(data, "fuzz.v") {
+        Ok((netlist, diags)) => {
+            check(&diags, data.len());
+            check_netlist(&netlist, data.len());
+        }
+        Err(diags) => check(&diags, data.len()),
+    }
+}
+
+fn check_span(s: Span, len: usize) {
+    assert!(
+        s.start <= s.end && s.end as usize <= len,
+        "model span {}..{} is out of bounds for length {len}",
+        s.start,
+        s.end
+    );
+}
+
+fn check_expr(e: &Expr, len: usize) {
+    match e {
+        Expr::Ref { name, .. } => check_span(name.span, len),
+        Expr::Const(c) => check_span(c.span, len),
+        Expr::Concat(p) | Expr::Repl(_, p) => p.iter().for_each(|e| check_expr(e, len)),
+    }
+}
+
+fn check_netlist(n: &Netlist, len: usize) {
+    for m in &n.modules {
+        check_span(m.name.span, len);
+        m.ports.iter().for_each(|p| check_span(p.span, len));
+        for d in &m.decls {
+            d.names.iter().for_each(|p| check_span(p.span, len));
+        }
+        for i in &m.insts {
+            check_span(i.master.span, len);
+            check_span(i.name.span, len);
+            match &i.conns {
+                Conns::Named(c) => {
+                    for (pin, e) in c {
+                        check_span(pin.span, len);
+                        if let Some(e) = e {
+                            check_expr(e, len);
+                        }
+                    }
+                }
+                Conns::Ordered(c) => c.iter().flatten().for_each(|e| check_expr(e, len)),
+            }
+        }
+        for a in &m.assigns {
+            check_expr(&a.lhs, len);
+            check_expr(&a.rhs, len);
+        }
+    }
+}
+
 /// Parses `data` (lossy UTF-8) as a Liberty function expression and checks the error span.
 ///
 /// # Panics
@@ -231,10 +333,35 @@ mod tests {
 
     use super::*;
     use crate::coverage::{Construct, Support};
-    use crate::{lef, liberty};
+    use crate::{lef, liberty, verilog};
 
     const INSERTS: &[&str] = &[
-        "{", "}", "(", ")", ";", ":", "\"", "/*", "\\\n", "END", "\n",
+        "{",
+        "}",
+        "(",
+        ")",
+        ";",
+        ":",
+        "\"",
+        "/*",
+        "\\\n",
+        "END",
+        "\n",
+        "module",
+        "endmodule",
+        "'b",
+        "[",
+        "]",
+        ".",
+        "`",
+        "(*",
+        "*)",
+        "#",
+        "=",
+        ",",
+        "\\",
+        "wire",
+        "assign",
     ];
 
     /// A seed index and up to 8 edits.
@@ -275,6 +402,11 @@ mod tests {
         }
 
         #[test]
+        fn verilog_random_bytes(d in prop::collection::vec(any::<u8>(), 0..4096)) {
+            verilog(&d);
+        }
+
+        #[test]
         fn expr_random_bytes(d in prop::collection::vec(any::<u8>(), 0..4096)) {
             liberty_expr(&d);
         }
@@ -287,6 +419,11 @@ mod tests {
         #[test]
         fn lef_mutated_seeds(d in mutated(SEEDS_LEF)) {
             lef(&d);
+        }
+
+        #[test]
+        fn verilog_mutated_seeds(d in mutated(SEEDS_VERILOG)) {
+            verilog(&d);
         }
     }
 
@@ -306,6 +443,10 @@ mod tests {
                 "{diags:?}"
             );
         }
+        for s in SEEDS_VERILOG {
+            let (n, _) = verilog::read(s.as_bytes(), "s.v").unwrap_or_else(|d| panic!("{d:?}"));
+            assert_eq!(n.modules.len(), 1);
+        }
     }
 
     fn assert_covered(table: &[Construct], seeds: &[&str]) {
@@ -323,5 +464,41 @@ mod tests {
     fn seeds_cover_supported_constructs() {
         assert_covered(liberty::constructs::CONSTRUCTS, SEEDS_LIBERTY);
         assert_covered(lef::constructs::CONSTRUCTS, SEEDS_LEF);
+        let verilog_table: Vec<_> = verilog::CONSTRUCTS
+            .iter()
+            .map(|c| (c.context, probe(c.name), c.support))
+            .collect();
+        for (ctx, probe, support) in verilog_table {
+            if support == Support::Supported {
+                assert!(
+                    SEEDS_VERILOG.iter().any(|s| s.contains(probe)),
+                    "no seed uses {ctx} {probe}"
+                );
+            }
+        }
+    }
+
+    /// The text that shows a syntax row of the Verilog table in a seed. Keywords and
+    /// directives are their own text.
+    fn probe(name: &'static str) -> &'static str {
+        match name {
+            "escaped_identifier" => "\\a[0] ",
+            "line_comment" => "// ",
+            "block_comment" => "/* ",
+            "sized_literal" => "2'b01",
+            "unsized_literal" => "[W-1:0]",
+            "bit_select" => "a[0]",
+            "part_select" => "a[3:2]",
+            "concatenation" => ".A({",
+            "replication" => "{2{",
+            "named_connection" => "(.A(",
+            "ordered_connection" => "u3 (a, y)",
+            "ansi_port_list" => "m1 (input",
+            "non_ansi_port_list" => "m2 (a,",
+            "implicit_net" => "implicit_n",
+            "empty_named_connection" => ".Z()",
+            "net_decl_assignment" => "wire w = b",
+            other => other,
+        }
     }
 }

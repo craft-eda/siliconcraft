@@ -13,6 +13,8 @@ pub enum Target {
     Lef,
     /// The Liberty function expression parser.
     LibertyExpr,
+    /// The structural Verilog reader.
+    Verilog,
 }
 
 impl Target {
@@ -21,6 +23,7 @@ impl Target {
             Target::Liberty => "liberty",
             Target::Lef => "lef",
             Target::LibertyExpr => "liberty_expr",
+            Target::Verilog => "verilog",
         }
     }
 }

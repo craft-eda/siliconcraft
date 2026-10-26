@@ -34,3 +34,10 @@ path = "fuzz_targets/liberty_expr.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "verilog"
+path = "fuzz_targets/verilog.rs"
+test = false
+doc = false
+bench = false
