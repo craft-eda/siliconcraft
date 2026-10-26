@@ -8,7 +8,7 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Point, Rect};
 use sc_core::id::SiteId;
 use sc_core::id::{FootprintId, LayerId};
-use sc_core::units::{DbuPerMicron, UnitError};
+use sc_core::units::DbuPerMicron;
 use sc_db::library::format::{self, Meta};
 use sc_db::library::model::{
     ArcKind, DelayKind, Direction, Fit, FittedDelay, InputDigest, InputRole, Layer, LayerKind,
@@ -98,16 +98,6 @@ impl SyntheticKnobs {
     }
 }
 
-/// The smallest scale above `scale` that makes `v` exact, up to a factor of 1024.
-fn exact_scale(v: f64, scale: u32) -> Option<u32> {
-    (1..=1024u32).find_map(|d| {
-        let x = v * f64::from(scale) * f64::from(d);
-        ((x - x.round()).abs() < 1e-6)
-            .then(|| scale.checked_mul(d))
-            .flatten()
-    })
-}
-
 /// Converts a length in Bookshelf units to DBU, reporting `LB0007` or `LB0002`.
 fn conv(dbu: DbuPerMicron, v: f64, what: &str, ctx: &mut Ctx) -> Dbu {
     if !v.is_finite() {
@@ -117,13 +107,7 @@ fn conv(dbu: DbuPerMicron, v: f64, what: &str, ctx: &mut Ctx) -> Dbu {
     match dbu.to_dbu(v) {
         Ok(d) => d,
         Err(e) => {
-            let hint = match (&e, exact_scale(v, dbu.get())) {
-                (UnitError::NotExact { .. }, Some(s)) => format!(
-                    "; lib.synthetic.scale is {}, use {s} or a multiple of it",
-                    dbu.get()
-                ),
-                _ => format!("; lib.synthetic.scale is {}", dbu.get()),
-            };
+            let hint = sc_io::bookshelf::scale_advice(dbu, v, &e);
             ctx.emit(LB0002, format!("{what}: {e}{hint}"), None);
             0
         }
@@ -471,6 +455,22 @@ mod tests {
         let two = SyntheticKnobs { scale: 2, ..one };
         let b = build_synthetic(&src, &[], &two, "t").unwrap();
         assert_eq!(b.library.masters[0].size, Point { x: 6, y: 4 });
+    }
+
+    #[test]
+    fn no_scale_up_to_the_maximum_is_said_once() {
+        let src = source(vec![cell(
+            (2.0, 2.0),
+            vec![pin("a", (0.3333333, 0.0), PinDirection::Input)],
+        )]);
+        let e = build_synthetic(&src, &[], &SyntheticKnobs::default(), "t").unwrap_err();
+        assert_eq!(e.len(), 1);
+        let m = &e[0].message;
+        assert!(
+            m.contains("lib.synthetic.scale is 1 and no scale up to 1000000 makes it exact"),
+            "{m}"
+        );
+        assert!(!m.contains("use "), "{m}");
     }
 
     #[test]

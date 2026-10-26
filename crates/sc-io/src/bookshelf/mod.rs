@@ -16,7 +16,7 @@ pub use crate::codes::{
     BKS0209, BKS0210, BKS0211,
 };
 pub use constructs::CONSTRUCTS;
-pub use load::{BookshelfSummary, load, site_size};
+pub use load::{BookshelfSummary, MAX_SCALE, load, scale_advice, site_size};
 pub use masters::{Masters, NodeMaster, masters};
 pub use model::{
     Aux, Bookshelf, BsOrient, FileKind, Fixed, Net, NetPin, Node, NodeKind, PinDir, Place, SclRow,

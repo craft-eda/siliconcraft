@@ -117,11 +117,33 @@ impl DbuPerMicron {
         }
         Ok(rounded as Dbu)
     }
+
+    /// The smallest scale above this one that converts `microns` exactly: a multiple of this
+    /// scale, at most `max`, tested with [`DbuPerMicron::to_dbu`]. `None` when no such scale
+    /// exists.
+    #[must_use]
+    pub fn exact_scale(self, microns: f64, max: u32) -> Option<u32> {
+        (2..)
+            .map_while(|d| self.0.checked_mul(d).filter(|s| *s <= max))
+            .find(|s| matches!(Self(*s).to_dbu(microns), Ok(_)))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_scale_is_found_by_the_real_check() {
+        let one = DbuPerMicron::new(1).unwrap();
+        assert_eq!(one.exact_scale(0.5, 1_000_000), Some(2));
+        assert_eq!(one.exact_scale(0.125, 1_000_000), Some(8));
+        // 0.3333333 is a multiple of 1e-7 only, far above the maximum.
+        assert_eq!(one.exact_scale(0.3333333, 1_000_000), None);
+        // The limit is part of the answer.
+        assert_eq!(one.exact_scale(0.125, 4), None);
+        assert_eq!(DbuPerMicron::new(3).unwrap().exact_scale(0.5, 1_000_000), Some(6));
+    }
 
     #[test]
     fn to_dbu_exact() {

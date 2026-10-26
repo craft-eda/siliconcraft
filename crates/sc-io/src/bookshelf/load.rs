@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use sc_api::diag::{Code, Diagnostic};
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{LibCellId, PinId};
-use sc_core::units::DbuPerMicron;
+use sc_core::units::{DbuPerMicron, UnitError};
 use sc_db::library::Site;
 use sc_db::{DbError, LibSet, MasterRef, PlaceStatus, Txn};
 
@@ -133,16 +133,32 @@ fn is_sideways(o: Orient) -> bool {
     matches!(o, Orient::E | Orient::W | Orient::FE | Orient::FW)
 }
 
+/// The largest value of the knob `lib.synthetic.scale`.
+pub const MAX_SCALE: u32 = 1_000_000;
+
+/// What to do about a length that is not whole DBU: the scale to use, or that none up to
+/// [`MAX_SCALE`] works. Empty for an error that a scale cannot fix. Starts with `; `.
+#[must_use]
+pub fn scale_advice(dbu: DbuPerMicron, v: f64, e: &UnitError) -> String {
+    let have = dbu.get();
+    if !matches!(e, UnitError::NotExact { .. }) {
+        return format!("; lib.synthetic.scale is {have}");
+    }
+    match dbu.exact_scale(v, MAX_SCALE) {
+        Some(s) => format!("; lib.synthetic.scale is {have}, use {s} or a multiple of it"),
+        None => format!(
+            "; lib.synthetic.scale is {have} and no scale up to {MAX_SCALE} makes it exact"
+        ),
+    }
+}
+
 fn conv(dbu: DbuPerMicron, v: f64, what: &str, errs: &mut Errors) -> Option<Dbu> {
     match dbu.to_dbu(v) {
         Ok(d) => Some(d),
         Err(e) => {
             errs.push(Diagnostic::error(
                 BKS0109,
-                format!(
-                    "{what}: {e}; the library has {} DBU per Bookshelf unit",
-                    dbu.get()
-                ),
+                format!("{what}: {e}{}", scale_advice(dbu, v, &e)),
             ));
             None
         }

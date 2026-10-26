@@ -317,8 +317,9 @@ pub const CODES: &[CodeInfo] = &[
         summary: "Bookshelf length is not whole DBU or out of range",
         explanation: "A position, row coordinate or row size is not a whole number of \
                       database units at the library scale, or is out of range. The \
-                      message names the value and the scale. Raise the Bookshelf scale \
-                      of the library build. Severity: error.",
+                      message names the value, `lib.synthetic.scale` and the scale that \
+                      makes the value exact, or says that none up to 1000000 does. Set \
+                      the knob to that scale or a multiple of it. Severity: error.",
     },
     CodeInfo {
         code: BKS0110,

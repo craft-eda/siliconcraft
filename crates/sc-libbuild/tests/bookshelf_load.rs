@@ -175,6 +175,8 @@ mod bookshelf {
             let mut db = Db::new();
             let r = run(&b, 3, &mut db);
             assert_eq!(codes(&r), ["BKS0109"]);
+            let msg = &r.as_ref().unwrap_err()[0].message;
+            assert!(msg.contains("lib.synthetic.scale is 3, use 6"), "{msg}");
             // An offset of 0.5 fails in the library build.
             let b = design(
                 "UCLA nodes 1.0\nNumNodes : 1\nNumTerminals : 0\na 3 3\n",
