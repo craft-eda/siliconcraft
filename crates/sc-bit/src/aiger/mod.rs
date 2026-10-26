@@ -17,7 +17,7 @@ mod write;
 #[cfg(test)]
 mod tests;
 
-pub use constructs::{CONSTRUCTS, INVENTORY, VERSIONS};
+pub use constructs::{CONSTRUCTS, INVENTORY, VERSIONS, WRITES};
 pub use convert::{aig_to_module, module_to_aig};
 pub use model::{Aig, AigAnd, AigLatch, Format, Reset, SymKind, Symbol};
 pub use read::read;

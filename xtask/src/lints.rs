@@ -1,37 +1,44 @@
-//! Lint table check: the sc-mmap lint table equals the workspace table, except for the
-//! unsafe exception.
+//! Lint table check: the lint tables of the crates with an unsafe exception (sc-mmap, and
+//! sc-bit for a test allocator) equal the workspace table, except for that exception.
 
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use toml::{Table, Value};
 
-/// Lints that sc-mmap sets on top of the workspace table, because it holds the one
-/// audited `unsafe` block. All must be `deny`.
+/// Lints that these crates set on top of the workspace table, because they hold audited
+/// `unsafe` blocks. All must be `deny`.
 const EXTRA: [(&str, &str); 3] = [
     ("rust", "unsafe_op_in_unsafe_fn"),
     ("clippy", "undocumented_unsafe_blocks"),
     ("clippy", "multiple_unsafe_ops_per_block"),
 ];
 
+/// The crates with the unsafe exception.
+const CRATES: [&str; 2] = ["sc-mmap", "sc-bit"];
+
 pub fn check(root: &Path) -> Result<()> {
     let workspace = read(&root.join("Cargo.toml"))?;
-    let krate = read(&root.join("crates/sc-mmap/Cargo.toml"))?;
     let workspace_lints = workspace
         .get("workspace")
         .and_then(|w| w.get("lints"))
         .and_then(Value::as_table)
         .context("Cargo.toml has no [workspace.lints]")?;
-    let krate_lints = krate
-        .get("lints")
-        .and_then(Value::as_table)
-        .context("crates/sc-mmap/Cargo.toml has no [lints] table")?;
-    let drift = drift(workspace_lints, krate_lints);
-    for d in &drift {
-        eprintln!("lints: {d}");
+    let mut total = 0;
+    for name in CRATES {
+        let krate = read(&root.join(format!("crates/{name}/Cargo.toml")))?;
+        let krate_lints = krate
+            .get("lints")
+            .and_then(Value::as_table)
+            .with_context(|| format!("crates/{name}/Cargo.toml has no [lints] table"))?;
+        let drift = drift(name, workspace_lints, krate_lints);
+        for d in &drift {
+            eprintln!("lints: {d}");
+        }
+        total += drift.len();
     }
-    if !drift.is_empty() {
-        bail!("{} lint table difference(s) in sc-mmap", drift.len());
+    if total > 0 {
+        bail!("{total} lint table difference(s)");
     }
     eprintln!("lints: ok");
     Ok(())
@@ -45,7 +52,7 @@ fn read(path: &Path) -> Result<Table> {
 }
 
 /// Lists every difference between the two lint tables.
-fn drift(workspace: &Table, krate: &Table) -> Vec<String> {
+fn drift(name_of_crate: &str, workspace: &Table, krate: &Table) -> Vec<String> {
     let mut out = Vec::new();
     let empty = Table::new();
     let deny = Value::String("deny".into());
@@ -62,21 +69,25 @@ fn drift(workspace: &Table, krate: &Table) -> Vec<String> {
                 want
             };
             match kr.get(name) {
-                None => out.push(format!("{group}.{name} is missing in sc-mmap")),
+                None => out.push(format!("{group}.{name} is missing in {name_of_crate}")),
                 Some(got) if got != want => {
-                    out.push(format!("{group}.{name} is {got} in sc-mmap, want {want}"));
+                    out.push(format!(
+                        "{group}.{name} is {got} in {name_of_crate}, want {want}"
+                    ));
                 }
                 Some(_) => {}
             }
         }
         for name in kr.keys() {
             if !ws.contains_key(name) && !EXTRA.contains(&(group, name.as_str())) {
-                out.push(format!("{group}.{name} is only in sc-mmap"));
+                out.push(format!("{group}.{name} is only in {name_of_crate}"));
             }
         }
         for (_, name) in EXTRA.iter().filter(|(g, _)| *g == group) {
             if kr.get(*name) != Some(&deny) {
-                out.push(format!("{group}.{name} must be \"deny\" in sc-mmap"));
+                out.push(format!(
+                    "{group}.{name} must be \"deny\" in {name_of_crate}"
+                ));
             }
         }
     }
@@ -111,7 +122,7 @@ mod tests {
 
     #[test]
     fn matching_tables_have_no_drift() {
-        let d = drift(&parse(WS), &parse(GOOD));
+        let d = drift("sc-mmap", &parse(WS), &parse(GOOD));
         assert_eq!(d, Vec::<String>::new());
     }
 
@@ -127,7 +138,7 @@ mod tests {
             undocumented_unsafe_blocks = "deny"
             multiple_unsafe_ops_per_block = "deny"
         "#;
-        let d = drift(&parse(WS), &parse(bad));
+        let d = drift("sc-mmap", &parse(WS), &parse(bad));
         assert_eq!(
             d,
             [
@@ -147,7 +158,7 @@ mod tests {
                 "multiple_unsafe_ops_per_block = \"deny\"",
                 "multiple_unsafe_ops_per_block = \"warn\"",
             );
-        let d = drift(&parse(WS), &parse(&missing));
+        let d = drift("sc-mmap", &parse(WS), &parse(&missing));
         assert_eq!(
             d,
             [

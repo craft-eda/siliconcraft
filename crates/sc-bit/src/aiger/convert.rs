@@ -213,18 +213,123 @@ pub fn module_to_aig(ir: &BitIr, m: BModuleId) -> Result<Aig, Diagnostic> {
     Ok(aig.reencode())
 }
 
+/// A port to add: name, bit and position in the AIG.
+type PortPlan = (String, u32, usize);
+
+/// The ports of one kind in the order they are added.
+///
+/// A symbol gives the name and bit; a position without a symbol gets `<prefix><k>`, with `_`
+/// added until the name is not one of a symbol of the same kind. The ports keep their
+/// positions when the bits of every name ascend in that order, which is what the builder
+/// needs. Otherwise they are sorted by the smallest position of the name, then the bit.
+/// Returns the plan and the number of ports named by position.
+fn plan_ports(
+    kind: SymKind,
+    count: usize,
+    prefix: &str,
+    symbols: &HashMap<(SymKind, u32), &str>,
+) -> Result<(Vec<PortPlan>, u32), Diagnostic> {
+    let at = |k: usize| symbols.get(&(kind, u32::try_from(k).unwrap_or(u32::MAX)));
+    let mut used: HashSet<(String, u32)> = HashSet::new();
+    let mut plan: Vec<Option<PortPlan>> = (0..count)
+        .map(|k| {
+            at(k).map(|sym| {
+                let (n, b) = parse_port(sym);
+                used.insert((n.clone(), b));
+                (n, b, k)
+            })
+        })
+        .collect();
+    let mut unnamed = 0;
+    for (k, slot) in plan.iter_mut().enumerate() {
+        if slot.is_none() {
+            unnamed += 1;
+            let mut name = format!("{prefix}{k}");
+            while used.contains(&(name.clone(), 0)) {
+                name.push('_');
+            }
+            used.insert((name.clone(), 0));
+            *slot = Some((name, 0, k));
+        }
+    }
+    let mut plan: Vec<PortPlan> = plan.into_iter().flatten().collect();
+    let mut sorted: Vec<&PortPlan> = plan.iter().collect();
+    sorted.sort_by(|x, y| (&x.0, x.1).cmp(&(&y.0, y.1)));
+    if let Some(w) = sorted
+        .windows(2)
+        .find(|w| w[0].0 == w[1].0 && w[0].1 == w[1].1)
+    {
+        let what = if kind == SymKind::Input {
+            "input"
+        } else {
+            "output"
+        };
+        return Err(not_convertible(format!(
+            "two {what}s (positions {} and {}) are named {}[{}]",
+            w[0].2, w[1].2, w[0].0, w[0].1
+        ))
+        .with_payload(serde_json::json!({
+            "kind": what,
+            "name": w[0].0,
+            "bit": w[0].1,
+            "positions": [w[0].2, w[1].2],
+        })));
+    }
+    let mut last: HashMap<&str, u32> = HashMap::new();
+    let ascending = plan.iter().all(|(n, b, _)| {
+        let ok = last.get(n.as_str()).is_none_or(|&l| *b > l);
+        last.insert(n, *b);
+        ok
+    });
+    if !ascending {
+        let mut first: HashMap<String, usize> = HashMap::new();
+        for (n, _, k) in &plan {
+            first.entry(n.clone()).or_insert(*k);
+        }
+        plan.sort_by_key(|(n, b, _)| (first[n], *b));
+    }
+    Ok((plan, unnamed))
+}
+
+/// Every variable that a literal of the AIG uses is 0 or defined by an input or an AND.
+fn check_defined(aig: &Aig) -> Result<(), Diagnostic> {
+    let defined: HashSet<u32> = aig
+        .inputs
+        .iter()
+        .map(|&x| x >> 1)
+        .chain(aig.ands.iter().map(|g| g.lhs >> 1))
+        .collect();
+    let uses = aig
+        .outputs
+        .iter()
+        .copied()
+        .chain(aig.ands.iter().flat_map(|g| [g.rhs0, g.rhs1]));
+    for x in uses {
+        if x >> 1 != 0 && !defined.contains(&(x >> 1)) {
+            return Err(not_convertible(format!(
+                "literal {x} uses variable {}, which no input or AND defines",
+                x >> 1
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// An AIG as a module of `ir` named `name`.
 ///
 /// Each AND becomes an `and` node. Ports are named from the symbols (`name[bit]`, or a plain
-/// name of bit 0) and added sorted by `(name, bit)`, so that the bits of a name ascend; an
-/// input or output without a symbol is named `i<k>` or `o<k>`, with one `BIT0303` note that
-/// counts them. The AIG may be in any order; it must have no latch, bad state, constraint,
-/// justice or fairness item.
+/// name of bit 0). An input or output without a symbol is named `i<k>` or `o<k>` after its
+/// position, with `_` added if a symbol already has that name, and one `BIT0303` note counts
+/// them. The ports keep the order of the AIG when the bits of every name ascend in that order,
+/// as the builder needs; otherwise they are sorted by the smallest position of the name, then
+/// the bit. The AIG may be in any order; it must have no latch, bad state, constraint, justice
+/// or fairness item.
 ///
 /// # Errors
 /// `BIT0302` for an AIG with a latch or a property, with two inputs or two outputs of one name
-/// and bit, or with a literal that no definition covers. Nothing is added to `ir` for the
-/// first two. The builder's own errors, such as the node limit, pass through.
+/// and bit, with a literal whose variable no input or AND defines, or with a cycle among the
+/// ANDs. Nothing is added to `ir` for any of these. The builder's own errors, such as the
+/// node limit, pass through.
 pub fn aig_to_module(
     aig: &Aig,
     ir: &mut BitIr,
@@ -245,47 +350,19 @@ pub fn aig_to_module(
         .iter()
         .map(|s| ((s.kind, s.pos), s.name.as_str()))
         .collect();
-    let mut unnamed = [0u32; 2];
-    let mut ports = |kind: SymKind, count: usize, prefix: &str, slot: usize| {
-        let mut v: Vec<(String, u32, usize)> = (0..count)
-            .map(|k| {
-                let pos = u32::try_from(k).unwrap_or(u32::MAX);
-                if let Some(sym) = symbols.get(&(kind, pos)) {
-                    let (n, b) = parse_port(sym);
-                    (n, b, k)
-                } else {
-                    unnamed[slot] += 1;
-                    (format!("{prefix}{k}"), 0, k)
-                }
-            })
-            .collect();
-        v.sort();
-        v
-    };
-    let ins = ports(SymKind::Input, aig.inputs.len(), "i", 0);
-    let outs = ports(SymKind::Output, aig.outputs.len(), "o", 1);
-    for (what, list) in [("input", &ins), ("output", &outs)] {
-        if let Some(w) = list
-            .windows(2)
-            .find(|w| w[0].0 == w[1].0 && w[0].1 == w[1].1)
-        {
-            return Err(not_convertible(format!(
-                "two {what}s (positions {} and {}) are named {}[{}]",
-                w[0].2, w[1].2, w[0].0, w[0].1
-            ))
-            .with_payload(serde_json::json!({
-                "kind": what,
-                "name": w[0].0,
-                "bit": w[0].1,
-                "positions": [w[0].2, w[1].2],
-            })));
-        }
-    }
+    let (ins, unnamed_in) = plan_ports(SymKind::Input, aig.inputs.len(), "i", &symbols)?;
+    let (outs, unnamed_out) = plan_ports(SymKind::Output, aig.outputs.len(), "o", &symbols)?;
+    check_defined(aig)?;
     let reordered;
     let a = if aig.is_binary_order() {
         aig
     } else {
         reordered = aig.reencode();
+        if !reordered.is_binary_order() {
+            return Err(not_convertible(
+                "the ANDs of the AIG are in a cycle, so they have no order",
+            ));
+        }
         &reordered
     };
     let mut lits = vec![Lit::FALSE; 1 + a.inputs.len() + a.ands.len()];
@@ -308,16 +385,15 @@ pub fn aig_to_module(
         ir.add_output(m, n, *bit, driver)?;
     }
     let mut notes = Vec::new();
-    if unnamed != [0, 0] {
+    if unnamed_in + unnamed_out > 0 {
         notes.push(
             Diagnostic::note(
                 BIT0303,
                 format!(
-                    "{} inputs and {} outputs have no symbol and are named by position",
-                    unnamed[0], unnamed[1]
+                    "{unnamed_in} inputs and {unnamed_out} outputs have no symbol and are named by position"
                 ),
             )
-            .with_payload(serde_json::json!({"inputs": unnamed[0], "outputs": unnamed[1]})),
+            .with_payload(serde_json::json!({"inputs": unnamed_in, "outputs": unnamed_out})),
         );
     }
     Ok((m, notes))

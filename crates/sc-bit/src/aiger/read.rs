@@ -13,7 +13,7 @@ use sc_api::diag::{Code, Diagnostic, Location};
 use super::model::{Aig, AigAnd, AigLatch, Reset, SymKind, Symbol};
 use crate::codes::{
     BIT0201, BIT0202, BIT0203, BIT0204, BIT0205, BIT0206, BIT0207, BIT0208, BIT0209, BIT0210,
-    BIT0211, BIT0212,
+    BIT0211, BIT0212, BIT0213, BIT0214,
 };
 
 /// A binary file may declare this many implicit inputs per byte of input, plus
@@ -72,6 +72,25 @@ pub(crate) fn decode_varint(data: &[u8], pos: usize) -> Result<(u32, usize), (Co
         }
     }
     Err((BIT0208, pos, pos + 5))
+}
+
+/// Checks that every byte offset of an input of `len` bytes fits a span.
+///
+/// # Errors
+/// `BIT0214` when `len` is above `u32::MAX`.
+pub(crate) fn check_len(len: usize, file: &str) -> Result<(), Diagnostic> {
+    if u32::try_from(len).is_ok() {
+        return Ok(());
+    }
+    Err(Diagnostic::error(
+        BIT0214,
+        format!("the input has {len} bytes, more than {}", u32::MAX),
+    )
+    .at(Location::Span {
+        file: file.to_owned(),
+        start: 0,
+        end: 0,
+    }))
 }
 
 /// Reads an AIGER file in either form.
@@ -168,13 +187,7 @@ impl<'a> Reader<'a> {
         if self.data.is_empty() {
             return Err(self.err(BIT0201, self.at_end(), "the input is empty"));
         }
-        if u32::try_from(self.data.len()).is_err() {
-            return Err(self.err(
-                BIT0201,
-                Span { start: 0, end: 0 },
-                "the input is longer than 4294967295 bytes",
-            ));
-        }
+        check_len(self.data.len(), self.file)?;
         let (line, span) = self.line()?;
         let toks: Vec<&[u8]> = line.split(|&b| b == b' ').collect();
         let binary = match toks[0] {
@@ -254,14 +267,13 @@ impl<'a> Reader<'a> {
     /// A binary file lists no input, so a count of inputs is checked against the size of the
     /// file with a fixed allowance.
     fn check_implicit(&self, h: &Header, span: Span) -> Result<(), Diagnostic> {
-        if h.binary
-            && u64::from(h.i) > IMPLICIT_PER_BYTE * (self.data.len() as u64) + IMPLICIT_SLACK
-        {
+        let limit = IMPLICIT_PER_BYTE * (self.data.len() as u64) + IMPLICIT_SLACK;
+        if h.binary && u64::from(h.i) > limit {
             return Err(self.err(
-                BIT0202,
+                BIT0213,
                 span,
                 format!(
-                    "the header declares {} inputs for {} bytes",
+                    "the header declares {} implicit inputs; the reader accepts at most {limit} for a file of {} bytes ({IMPLICIT_PER_BYTE} per byte plus {IMPLICIT_SLACK}), though the file may be valid",
                     h.i,
                     self.data.len()
                 ),
@@ -293,7 +305,7 @@ impl<'a> Reader<'a> {
             aig.inputs.reserve(h.i as usize);
             for _ in 0..h.i {
                 let (line, span) = self.line()?;
-                aig.inputs.push(self.def_line(&mut s, line, span)?);
+                aig.inputs.push(self.def_tok(&mut s, line, span)?);
             }
         }
         self.room(u64::from(h.l), hs)?;
@@ -386,10 +398,6 @@ impl<'a> Reader<'a> {
             ));
         }
         Ok(x)
-    }
-
-    fn def_line(&self, s: &mut Section, line: &[u8], span: Span) -> Result<u32, Diagnostic> {
-        self.def_tok(s, line, span)
     }
 
     fn reset(&self, tok: Option<&[u8]>, lit: u32, span: Span) -> Result<Reset, Diagnostic> {
@@ -592,7 +600,18 @@ impl<'a> Reader<'a> {
         while self.pos < self.data.len() {
             let (line, span) = self.line()?;
             if line == b"c" {
-                aig.comment = Some(self.data[self.pos..].to_vec());
+                let rest = &self.data[self.pos..];
+                if rest.last().is_some_and(|&b| b != b'\n') {
+                    return Err(self.err(
+                        BIT0210,
+                        Span {
+                            start: self.pos,
+                            end: self.data.len(),
+                        },
+                        "the comment section does not end with a line feed",
+                    ));
+                }
+                aig.comment = Some(rest.to_vec());
                 self.pos = self.data.len();
                 break;
             }

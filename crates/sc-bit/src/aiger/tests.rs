@@ -237,27 +237,42 @@ fn write_binary_requires_binary_order() {
 }
 
 #[test]
-fn write_rejects_unwritable_names() {
-    for name in ["", "a\nb"] {
+fn write_rejects_unwritable_symbols() {
+    let sym = |kind, pos, name: &str| Symbol {
+        kind,
+        pos,
+        name: name.to_owned(),
+    };
+    for name in ["", "a\nb", "a\r"] {
         let mut a = ok(AND_GATE);
-        a.symbols.push(Symbol {
-            kind: SymKind::Input,
-            pos: 0,
-            name: name.to_owned(),
-        });
+        a.symbols.push(sym(SymKind::Input, 0, name));
         let d = write(&a, Format::Ascii).unwrap_err();
-        assert_eq!(d.code.as_str(), "BIT0304");
+        assert_eq!(d.code.as_str(), "BIT0304", "{name:?}");
     }
-}
-
-#[test]
-fn huge_max_var_no_allocation() {
-    let a = read(b"aag 2147483647 0 0 0 0\n", "t").unwrap();
-    assert_eq!(a.max_var, 2_147_483_647);
-    assert!(a.inputs.is_empty() && a.latches.is_empty());
-    assert!(a.outputs.is_empty() && a.ands.is_empty());
-    let r = a.reencode();
-    assert_eq!(r.max_var, 0);
+    // A position out of range, and two symbols for one position.
+    let mut a = ok(AND_GATE);
+    a.symbols.push(sym(SymKind::Input, 2, "x"));
+    assert_eq!(
+        write(&a, Format::Ascii).unwrap_err().code.as_str(),
+        "BIT0304"
+    );
+    let mut a = ok(AND_GATE);
+    a.symbols.push(sym(SymKind::Input, 0, "x"));
+    a.symbols.push(sym(SymKind::Input, 0, "y"));
+    let d = write(&a, Format::Ascii).unwrap_err();
+    assert_eq!(d.code.as_str(), "BIT0304");
+    assert!(d.message.contains("i0"), "{}", d.message);
+    // Symbols written out of order come out in (kind, pos) order.
+    let mut a = ok(AND_GATE);
+    a.symbols.push(sym(SymKind::Output, 0, "o"));
+    a.symbols.push(sym(SymKind::Input, 1, "b"));
+    a.symbols.push(sym(SymKind::Input, 0, "a"));
+    let w = write(&a, Format::Ascii).unwrap();
+    assert!(
+        w.ends_with(b"i0 a\ni1 b\no0 o\n"),
+        "{:?}",
+        String::from_utf8_lossy(&w)
+    );
 }
 
 #[test]
@@ -271,10 +286,29 @@ fn max_var_overflow_is_bit0201() {
 fn count_exceeds_input() {
     assert_eq!(code_of(b"aag 4 4 0 0 0\n"), "BIT0202");
     assert_eq!(code_of(b"aag 2147483647 0 0 2147483647 0\n2\n"), "BIT0202");
-    assert_eq!(code_of(b"aig 2147483647 2147483647 0 0 0\n"), "BIT0202");
     assert_eq!(code_of(b"aig 4 0 0 0 4\n"), "BIT0202");
     // A justice section whose sizes exceed the rest.
     assert_eq!(code_of(b"aag 0 0 0 0 0 0 0 1 0\n4000000000\n"), "BIT0202");
+}
+
+#[test]
+fn implicit_inputs_above_the_limit_are_bit0213() {
+    let data = b"aig 2147483647 2147483647 0 0 0\n";
+    let d = read(data, "t.aig").unwrap_err();
+    assert_spans(&d, data.len());
+    assert_eq!(d[0].code.as_str(), "BIT0213");
+    // 8 per byte plus 1024 for this 32 byte file is 1280.
+    assert!(d[0].message.contains("1280"), "{}", d[0].message);
+    assert_eq!(code_of(b"aig 1185 1185 0 0 0\n"), "BIT0213");
+    assert!(read(b"aig 1184 1184 0 0 0\n", "t").is_ok());
+}
+
+#[test]
+fn input_over_4_gib_is_bit0214() {
+    let d = super::read::check_len(1usize << 32, "t.aig").unwrap_err();
+    assert_eq!(d.code.as_str(), "BIT0214");
+    assert!(d.message.contains("4294967296"), "{}", d.message);
+    assert!(super::read::check_len(u32::MAX as usize, "t.aig").is_ok());
 }
 
 #[test]
@@ -297,6 +331,36 @@ fn undefined_literal() {
     assert_eq!(code_of(b"aag 2 1 0 1 0\n2\n4\n"), "BIT0205");
     assert_eq!(code_of(b"aag 3 1 0 0 1\n2\n6 2 4\n"), "BIT0205");
     assert_eq!(code_of(b"aag 2 1 1 0 0\n2\n4 6\n"), "BIT0203");
+}
+
+fn first_error(data: &[u8]) -> (String, u32, u32, String) {
+    let d = read(data, "t.aig").unwrap_err();
+    assert_spans(&d, data.len());
+    let Location::Span { start, end, .. } = d[0].locations[0] else {
+        panic!("no span")
+    };
+    (
+        d[0].code.as_str().to_owned(),
+        start,
+        end,
+        d[0].message.clone(),
+    )
+}
+
+#[test]
+fn hostile_errors_name_exact_spans() {
+    // The AND at offsets 16..21 is on the cycle.
+    let (c, s, e, m) = first_error(b"aag 2 0 0 1 2\n4\n2 4 1\n4 2 1\n");
+    assert_eq!((c.as_str(), s, e), ("BIT0206", 16, 21));
+    assert!(m.contains("depends on itself"), "{m}");
+    // The name starts after `i0 `.
+    let (c, s, e, m) = first_error(b"aag 1 1 0 0 0\n2\ni0 \xff\n");
+    assert_eq!((c.as_str(), s, e), ("BIT0211", 19, 20));
+    assert!(m.contains("not UTF-8"), "{m}");
+    // Six continuation bytes: the span is the five bytes of the varint.
+    let (c, s, e, m) = first_error(b"aig 1 0 0 0 1\n\x80\x80\x80\x80\x80\x80");
+    assert_eq!((c.as_str(), s, e), ("BIT0208", 14, 19));
+    assert!(m.contains("first delta"), "{m}");
 }
 
 #[test]
@@ -322,7 +386,8 @@ fn varint_overflow() {
         code_of(b"aig 1 0 0 0 1\n\x80\x80\x80\x80\x80\x80"),
         "BIT0208"
     );
-    assert_eq!(code_of(b"aig 1 0 0 0 1\n\x00\x00"), "BIT0208");
+    // Not canonical: a zero upper word.
+    assert_eq!(code_of(b"aig 1 0 0 0 1\n\x80\x00\x00"), "BIT0208");
     // delta0 = 0, and an operand below 0.
     assert_eq!(code_of(b"aig 1 0 0 0 1\n\x00\x00"), "BIT0208");
     assert_eq!(code_of(b"aig 1 0 0 0 1\n\x01\x05"), "BIT0208");
@@ -372,14 +437,20 @@ fn truncated_binary() {
 
 #[test]
 fn comment_section_is_kept_verbatim() {
-    let a = ok("aag 0 0 0 0 0\nc\nline one\nno newline at the end");
-    assert_eq!(
-        a.comment.as_deref(),
-        Some(&b"line one\nno newline at the end"[..])
-    );
+    let a = ok("aag 0 0 0 0 0\nc\nline one\nline two\n");
+    assert_eq!(a.comment.as_deref(), Some(&b"line one\nline two\n"[..]));
     let w = write(&a, Format::Ascii).unwrap();
-    assert_eq!(w, b"aag 0 0 0 0 0\nc\nline one\nno newline at the end");
+    assert_eq!(w, b"aag 0 0 0 0 0\nc\nline one\nline two\n");
     assert_eq!(ok("aag 0 0 0 0 0\nc\n").comment, Some(Vec::new()));
+}
+
+#[test]
+fn comment_without_final_line_feed_is_bit0210() {
+    let data = b"aag 0 0 0 0 0\nc\nno newline";
+    let d = read(data, "t.aig").unwrap_err();
+    assert_spans(&d, data.len());
+    assert_eq!(d[0].code.as_str(), "BIT0210");
+    assert!(d[0].message.contains("comment"), "{}", d[0].message);
 }
 
 #[test]
@@ -640,6 +711,8 @@ proptest! {
         prop_assert_eq!(notes.len(), 0);
         verified(&ir2);
         assert_equivalent((&ir, m), (&ir2, m2));
+        prop_assert_eq!(names(&ir, m, BitPortDir::In), names(&ir2, m2, BitPortDir::In));
+        prop_assert_eq!(names(&ir, m, BitPortDir::Out), names(&ir2, m2, BitPortDir::Out));
         // The same through ASCII with the symbol lines in another order.
         let text = String::from_utf8(write(&aig, Format::Ascii).unwrap()).unwrap();
         let again = read(shuffled_symbols(&text, &keys).as_bytes(), "t").unwrap();
@@ -729,7 +802,7 @@ fn missing_symbols_named_by_position_with_note() {
     let (m, notes) = aig_to_module(&a, &mut ir, "g").unwrap();
     assert_eq!(
         names(&ir, m, BitPortDir::In),
-        [("b".to_owned(), 0), ("i0".to_owned(), 0)]
+        [("i0".to_owned(), 0), ("b".to_owned(), 0)]
     );
     assert_eq!(names(&ir, m, BitPortDir::Out), [("out".to_owned(), 3)]);
     assert_eq!(notes[0].payload["inputs"], 1);
@@ -742,16 +815,16 @@ fn missing_symbols_named_by_position_with_note() {
 }
 
 #[test]
-fn ports_are_sorted_by_name_and_bit() {
+fn ports_follow_positions_unless_bits_would_descend() {
     let a = ok("aag 3 3 0 0 0\n2\n4\n6\ni0 b[0]\ni1 a[1]\ni2 a[0]\n");
     let mut ir = BitIr::new();
     let (m, _) = aig_to_module(&a, &mut ir, "p").unwrap();
     assert_eq!(
         names(&ir, m, BitPortDir::In),
         [
+            ("b".to_owned(), 0),
             ("a".to_owned(), 0),
-            ("a".to_owned(), 1),
-            ("b".to_owned(), 0)
+            ("a".to_owned(), 1)
         ]
     );
     verified(&ir);
@@ -762,6 +835,117 @@ fn ports_are_sorted_by_name_and_bit() {
     assert_eq!(
         names(&ir, m, BitPortDir::In),
         [("plain".to_owned(), 0), ("v[01]".to_owned(), 0)]
+    );
+}
+
+#[test]
+fn many_unnamed_inputs_keep_their_positions() {
+    let n = 13;
+    let mut text = format!("aag {n} {n} 0 1 0\n");
+    for k in 1..=n {
+        writeln!(text, "{}", 2 * k).unwrap();
+    }
+    text.push_str("2\n");
+    let mut ir = BitIr::new();
+    let (m, notes) = aig_to_module(&ok(&text), &mut ir, "u").unwrap();
+    let want: Vec<(String, u32)> = (0..n).map(|k| (format!("i{k}"), 0)).collect();
+    assert_eq!(names(&ir, m, BitPortDir::In), want);
+    assert_eq!(notes[0].payload["inputs"], 13);
+    verified(&ir);
+}
+
+#[test]
+fn fallback_names_do_not_collide_with_symbols() {
+    // Input 0 has no symbol, input 1 is called `i0`.
+    let a = ok("aag 2 2 0 0 0\n2\n4\ni1 i0\n");
+    let mut ir = BitIr::new();
+    let (m, notes) = aig_to_module(&a, &mut ir, "c").unwrap();
+    assert_eq!(
+        names(&ir, m, BitPortDir::In),
+        [("i0_".to_owned(), 0), ("i0".to_owned(), 0)]
+    );
+    assert_eq!(notes[0].payload["inputs"], 1);
+    verified(&ir);
+}
+
+#[test]
+fn module_aig_module_keeps_port_order() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let mut ins = Vec::new();
+    for (n, b) in [("z", 0), ("z", 1), ("b", 0), ("y", 0), ("y", 1), ("y", 2)] {
+        ins.push(ir.add_input(m, n, b).unwrap());
+    }
+    let x = ir.and(m, ins[0], ins[2], None).unwrap();
+    ir.add_output(m, "r", 0, x).unwrap();
+    ir.add_output(m, "k", 0, x.not()).unwrap();
+    ir.add_output(m, "r", 1, ins[5]).unwrap();
+    let aig = module_to_aig(&ir, m).unwrap();
+    let mut ir2 = BitIr::new();
+    let (m2, notes) = aig_to_module(&aig, &mut ir2, "top").unwrap();
+    assert_eq!(notes.len(), 0);
+    assert_eq!(
+        names(&ir, m, BitPortDir::In),
+        names(&ir2, m2, BitPortDir::In)
+    );
+    assert_eq!(
+        names(&ir, m, BitPortDir::Out),
+        names(&ir2, m2, BitPortDir::Out)
+    );
+}
+
+fn refused_without_a_trace(a: &Aig, what: &str) {
+    let mut ir = BitIr::new();
+    let d = aig_to_module(a, &mut ir, "bad").unwrap_err();
+    assert_eq!(d.code.as_str(), "BIT0302", "{what}");
+    assert_eq!(ir.modules().len(), 0, "{what}");
+    assert_eq!(ir.node_count(), 1, "{what}");
+}
+
+#[test]
+fn aig_to_module_never_builds_wrong_logic() {
+    let and = |lhs, rhs0, rhs1| AigAnd { lhs, rhs0, rhs1 };
+    // An operand whose variable nobody defines.
+    refused_without_a_trace(
+        &Aig {
+            max_var: 3,
+            inputs: vec![2],
+            outputs: vec![4],
+            ands: vec![and(4, 6, 2)],
+            ..Aig::default()
+        },
+        "undefined operand",
+    );
+    // A cycle among ANDs.
+    refused_without_a_trace(
+        &Aig {
+            max_var: 2,
+            outputs: vec![4],
+            ands: vec![and(2, 4, 1), and(4, 2, 1)],
+            ..Aig::default()
+        },
+        "cycle",
+    );
+    // An output whose variable is above I + A, in an AIG that looks like binary order.
+    refused_without_a_trace(
+        &Aig {
+            max_var: 2,
+            inputs: vec![2],
+            outputs: vec![8],
+            ands: vec![and(4, 2, 2)],
+            ..Aig::default()
+        },
+        "variable above I + A",
+    );
+    // An AND that reads its own output.
+    refused_without_a_trace(
+        &Aig {
+            max_var: 1,
+            outputs: vec![2],
+            ands: vec![and(2, 2, 1)],
+            ..Aig::default()
+        },
+        "self loop",
     );
 }
 

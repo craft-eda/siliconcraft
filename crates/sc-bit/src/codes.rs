@@ -59,13 +59,17 @@ pub const BIT0210: Code = Code::new("BIT0210");
 pub const BIT0211: Code = Code::new("BIT0211");
 /// A line is not in the required form.
 pub const BIT0212: Code = Code::new("BIT0212");
+/// Implicit inputs are above the reader limit.
+pub const BIT0213: Code = Code::new("BIT0213");
+/// The input is too large to address.
+pub const BIT0214: Code = Code::new("BIT0214");
 /// The AIG is not in binary order.
 pub const BIT0301: Code = Code::new("BIT0301");
 /// The circuit cannot be converted.
 pub const BIT0302: Code = Code::new("BIT0302");
 /// Ports are named by position.
 pub const BIT0303: Code = Code::new("BIT0303");
-/// A symbol name cannot be written.
+/// A symbol cannot be written.
 pub const BIT0304: Code = Code::new("BIT0304");
 
 /// The codes of this crate.
@@ -162,12 +166,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BIT0201,
         summary: "header not valid",
-        explanation: "The first line is not `aag` or `aig` followed by 5 to 9 numbers in decimal form, single spaces and a line feed, or `M` is above (2^32 - 2) / 2 so that the literal `2M + 1` would not fit 32 bits, or the file has the binary form and `M` is not `I + L + A`, or the input is longer than 2^32 - 1 bytes so that a span cannot address it. Severity: error.",
+        explanation: "The first line is not `aag` or `aig` followed by 5 to 9 numbers in decimal form, single spaces and a line feed, or `M` is above (2^32 - 2) / 2 so that the literal `2M + 1` would not fit 32 bits, or the file has the binary form and `M` is not `I + L + A`. Severity: error.",
     },
     CodeInfo {
         code: BIT0202,
         summary: "count exceeds the input",
-        explanation: "The header declares more inputs, latches, outputs, properties or gates than the bytes after it can hold, so the reader stops before it allocates by the count. A binary file may also not declare more implicit inputs than eight per byte of input plus 1024. Severity: error.",
+        explanation: "The header declares more inputs, latches, outputs, properties or gates than the bytes after it can hold, so the reader stops before it allocates by the count. Severity: error.",
     },
     CodeInfo {
         code: BIT0203,
@@ -220,6 +224,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A line holds a carriage return at its end, an empty or repeated space, a leading zero, a character that is not a digit, or the wrong number of fields for its section. Severity: error.",
     },
     CodeInfo {
+        code: BIT0213,
+        summary: "implicit inputs above the reader limit",
+        explanation: "The binary form lists no input, so the reader holds one entry per declared input without reading a byte for it. It accepts at most 8 per byte of the file plus 1024, to bound its memory. A file above the limit may be valid. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0214,
+        summary: "input too large to address",
+        explanation: "A span holds 32-bit byte offsets, so the reader refuses an input of more than 2^32 - 1 bytes. Severity: error.",
+    },
+    CodeInfo {
         code: BIT0301,
         summary: "AIG not in binary order",
         explanation: "The binary form lists no input and no latch literals and no left side of an AND, so the numbering must be inputs, then latches, then ANDs in order, with `lhs > rhs0 >= rhs1`. Call `reencode` first. Severity: error.",
@@ -236,8 +250,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: BIT0304,
-        summary: "symbol name cannot be written",
-        explanation: "A symbol name is empty or has a line feed, so the file cannot hold it. Severity: error.",
+        summary: "symbol cannot be written",
+        explanation: "A symbol name is empty or has a line feed or a carriage return, a position is not below the count of its kind, or two symbols have the same kind and position, so the file cannot hold them. Severity: error.",
     },
 ];
 
@@ -254,9 +268,18 @@ mod tests {
             assert!(seen.insert(c.code.as_str().to_owned()));
             assert_ne!(c.summary, "");
             assert!(c.explanation.contains("Severity: "));
+            let want = if c.code == super::BIT0303 {
+                "Severity: note."
+            } else {
+                "Severity: error."
+            };
             assert!(
-                c.explanation.trim_end().ends_with("Severity: error.") || c.code == super::BIT0303
+                c.explanation.trim_end().ends_with(want),
+                "{}: {}",
+                c.code.as_str(),
+                c.explanation
             );
+            assert_eq!(c.explanation.matches("Severity: ").count(), 1);
         }
     }
 }

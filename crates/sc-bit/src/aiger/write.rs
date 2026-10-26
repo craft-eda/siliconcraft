@@ -6,8 +6,40 @@
 
 use sc_api::diag::Diagnostic;
 
-use super::model::{Aig, Format, Reset};
+use super::model::{Aig, Format, Reset, SymKind, Symbol};
 use crate::codes::{BIT0301, BIT0304};
+
+/// The symbols in `(kind, pos)` order, after checking that each can be written.
+fn checked_symbols(aig: &Aig) -> Result<Vec<&Symbol>, Diagnostic> {
+    let count = |kind: SymKind| match kind {
+        SymKind::Input => aig.inputs.len(),
+        SymKind::Latch => aig.latches.len(),
+        SymKind::Output => aig.outputs.len(),
+        SymKind::Bad => aig.bad.len(),
+        SymKind::Constraint => aig.constraints.len(),
+        SymKind::Justice => aig.justice.len(),
+        SymKind::Fairness => aig.fairness.len(),
+    };
+    let mut v: Vec<&Symbol> = aig.symbols.iter().collect();
+    v.sort_by_key(|s| (s.kind, s.pos));
+    for (k, s) in v.iter().enumerate() {
+        let id = format!("{}{}", char::from(s.kind.letter()), s.pos);
+        let why = if s.name.is_empty() || s.name.contains(['\n', '\r']) {
+            "its name is empty or has a line feed or a carriage return"
+        } else if s.pos as usize >= count(s.kind) {
+            "its position is not below the count of its kind"
+        } else if k > 0 && (v[k - 1].kind, v[k - 1].pos) == (s.kind, s.pos) {
+            "another symbol has the same kind and position"
+        } else {
+            continue;
+        };
+        return Err(Diagnostic::error(
+            BIT0304,
+            format!("symbol {id} cannot be written: {why}"),
+        ));
+    }
+    Ok(v)
+}
 
 /// Appends `x` in decimal.
 fn push_num(out: &mut Vec<u8>, x: u32) {
@@ -64,20 +96,7 @@ pub fn write(aig: &Aig, format: Format) -> Result<Vec<u8>, Diagnostic> {
             "the AIG is not in binary order: inputs, then latches, then ANDs with `lhs > rhs0 >= rhs1`; reencode it first",
         ));
     }
-    if let Some(s) = aig
-        .symbols
-        .iter()
-        .find(|s| s.name.is_empty() || s.name.contains('\n'))
-    {
-        return Err(Diagnostic::error(
-            BIT0304,
-            format!(
-                "the name of symbol {}{} is empty or has a line feed",
-                char::from(s.kind.letter()),
-                s.pos
-            ),
-        ));
-    }
+    let symbols = checked_symbols(aig)?;
     let n = |len: usize| u32::try_from(len).unwrap_or(u32::MAX);
     let mut out = Vec::new();
     out.extend_from_slice(if binary { b"aig" } else { b"aag" });
@@ -144,7 +163,7 @@ pub fn write(aig: &Aig, format: Format) -> Result<Vec<u8>, Diagnostic> {
             push_line(&mut out, &[g.lhs, g.rhs0, g.rhs1]);
         }
     }
-    for s in &aig.symbols {
+    for s in symbols {
         out.push(s.kind.letter());
         push_num(&mut out, s.pos);
         out.push(b' ');

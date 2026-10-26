@@ -76,8 +76,8 @@ pub const FORMATS: &[Format] = &[
         page: "aiger.md",
         title: "AIGER coverage",
         source: "sc_bit::aiger::CONSTRUCTS",
-        versions: &["1.9"],
-        writes: &[],
+        versions: sc_bit::aiger::VERSIONS,
+        writes: sc_bit::aiger::WRITES,
     },
 ];
 

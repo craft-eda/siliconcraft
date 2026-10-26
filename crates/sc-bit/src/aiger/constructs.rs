@@ -31,3 +31,39 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
 
 /// The inventory of the references, one construct per line.
 pub const INVENTORY: &str = include_str!("../../data/aiger-inventory.tsv");
+
+/// The `(context, name)` of every row that the writer emits. The writer emits every construct:
+/// both forms, every header field (the last four when one is not zero), every section, every
+/// symbol kind and the comment section.
+pub const WRITES: &[(&str, &str)] = &[
+    ("header", "aag"),
+    ("header", "aig"),
+    ("header", "M"),
+    ("header", "I"),
+    ("header", "L"),
+    ("header", "O"),
+    ("header", "A"),
+    ("header", "B"),
+    ("header", "C"),
+    ("header", "J"),
+    ("header", "F"),
+    ("body", "input line"),
+    ("body", "latch line"),
+    ("body", "latch reset"),
+    ("body", "output"),
+    ("body", "bad"),
+    ("body", "constraint"),
+    ("body", "justice size"),
+    ("body", "justice literal"),
+    ("body", "fairness"),
+    ("body", "ASCII AND"),
+    ("body", "binary AND delta"),
+    ("symbols", "i"),
+    ("symbols", "l"),
+    ("symbols", "o"),
+    ("symbols", "b"),
+    ("symbols", "c"),
+    ("symbols", "j"),
+    ("symbols", "f"),
+    ("comment", "comment section"),
+];
