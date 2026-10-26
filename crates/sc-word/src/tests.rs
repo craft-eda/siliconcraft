@@ -5,6 +5,7 @@
     reason = "operands are named a, b, d, m"
 )]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use proptest::prelude::*;
@@ -499,6 +500,154 @@ fn replace_uses_counts() {
     assert_eq!(code(ir.set_arg(u1, 0, c4)), "WRD0101");
     assert_eq!(code(ir.set_arg(u1, 1, a)), "WRD0103");
     assert_eq!(code(ir.set_arg(u1, 0, ValueId::new(500))), "WRD0103");
+}
+
+/// A module with `n` placeholders `dontcare : i8`, a `not` of each, and a constant for each.
+fn placeholders(n: u32) -> (WordIr, WModuleId, Vec<ValueId>, Vec<ValueId>, Vec<OpId>) {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let mut ph = Vec::new();
+    let mut real = Vec::new();
+    let mut users = Vec::new();
+    for i in 0..n {
+        let op = ir
+            .add_op(m, OpSpec::DontCare { width: 8 }, None, None)
+            .unwrap();
+        ph.push(val(&ir, op));
+        real.push(konst(&mut ir, m, 8, u64::from(i % 256)));
+        users.push(nary(&mut ir, m, OpKind::Not, &[ph[i as usize]]).unwrap());
+    }
+    (ir, m, ph, real, users)
+}
+
+#[test]
+fn replace_uses_map_one_pass() {
+    // One call replaces 10 000 placeholders.
+    let (mut ir, _, ph, real, users) = placeholders(10_000);
+    let map: BTreeMap<ValueId, ValueId> = ph.iter().copied().zip(real.iter().copied()).collect();
+    assert_eq!(ir.replace_uses_map(&map).unwrap(), 10_000);
+    for (u, r) in users.iter().zip(&real) {
+        assert_eq!(ir.op_args(*u), [*r]);
+    }
+    // A second call finds nothing to change.
+    assert_eq!(ir.replace_uses_map(&map).unwrap(), 0);
+
+    // The text equals the text of one `replace_uses` per placeholder.
+    let (mut one, _, ph, real, _) = placeholders(300);
+    let (mut all, _, _, _, _) = placeholders(300);
+    let map: BTreeMap<ValueId, ValueId> = ph.iter().copied().zip(real.iter().copied()).collect();
+    for (p, r) in &map {
+        one.replace_uses(*p, *r).unwrap();
+    }
+    assert_eq!(all.replace_uses_map(&map).unwrap(), 300);
+    let design = sc_db::Design::new();
+    assert_eq!(crate::print(&one, &design), crate::print(&all, &design));
+    assert!(one.content_eq(&all));
+
+    // An operand slot used twice counts twice; a killed user is left alone.
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    let b = input(&mut ir, m, "b", 8);
+    let add = nary(&mut ir, m, OpKind::Add, &[a, a]).unwrap();
+    let dead = nary(&mut ir, m, OpKind::Not, &[a]).unwrap();
+    ir.kill_op(dead).unwrap();
+    assert_eq!(ir.replace_uses_map(&BTreeMap::from([(a, b)])).unwrap(), 2);
+    assert_eq!(ir.op_args(add), [b, b]);
+    assert_eq!(ir.op_args(dead), [a]);
+}
+
+#[test]
+fn replace_uses_map_rejects_chain() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    let b = input(&mut ir, m, "b", 8);
+    let c = input(&mut ir, m, "c", 8);
+    let c4 = input(&mut ir, m, "c4", 4);
+    let user = nary(&mut ir, m, OpKind::Not, &[a]).unwrap();
+    // `b` is a key and a value.
+    let chain = BTreeMap::from([(a, b), (b, c)]);
+    let e = ir.replace_uses_map(&chain).unwrap_err();
+    assert_eq!(e.code.as_str(), "WRD0103");
+    assert!(e.message.contains("chain"), "{}", e.message);
+    // A pair that maps a value to itself is a chain of length one.
+    assert_eq!(
+        code(ir.replace_uses_map(&BTreeMap::from([(a, a)]))),
+        "WRD0103"
+    );
+    // The widths must agree, and a failure changes nothing.
+    let bad = BTreeMap::from([(a, b), (c, c4)]);
+    assert_eq!(code(ir.replace_uses_map(&bad)), "WRD0101");
+    assert_eq!(ir.op_args(user), [a]);
+    // A missing value is `WRD0103`.
+    let missing = BTreeMap::from([(ValueId::new(900), b)]);
+    assert_eq!(code(ir.replace_uses_map(&missing)), "WRD0103");
+    // An asynchronous reset value must stay a constant.
+    let clk = input(&mut ir, m, "clk", 1);
+    let rst = input(&mut ir, m, "rst", 1);
+    let k = konst(&mut ir, m, 8, 3);
+    let reg = ir
+        .add_op(
+            m,
+            OpSpec::Reg {
+                clk,
+                d: a,
+                en: None,
+                reset: Some(Reset {
+                    kind: ResetKind::Async,
+                    signal: rst,
+                    value: k,
+                }),
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(code(ir.replace_uses_map(&BTreeMap::from([(k, b)]))), "WRD0109");
+    assert_eq!(ir.op_args(reg)[3], k);
+}
+
+#[test]
+fn kill_ops_checks_users() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    let n = nary(&mut ir, m, OpKind::Not, &[a]).unwrap();
+    let nv = val(&ir, n);
+    let neg = nary(&mut ir, m, OpKind::Neg, &[nv]).unwrap();
+    let a_op = ir.value_op(a);
+    // A user outside the set is `WRD0001`, and nothing is killed.
+    let e = ir.kill_ops(&[a_op, n]).unwrap_err();
+    assert_eq!(e.code.as_str(), "WRD0001");
+    assert!(e.message.contains(&neg.to_string()), "{}", e.message);
+    assert!(ir.is_alive(a_op) && ir.is_alive(n) && ir.is_alive(neg));
+    // The users may be in the set, in any order, and an op may be listed twice.
+    ir.kill_ops(&[a_op, neg, n, n]).unwrap();
+    assert!(!ir.is_alive(a_op) && !ir.is_alive(n) && !ir.is_alive(neg));
+    assert_eq!(ir.ops_of(m).len(), 0);
+    // A dead op is `WRD0103`.
+    assert_eq!(code(ir.kill_ops(&[n])), "WRD0103");
+    // A register that feeds itself can be killed with `kill_ops`.
+    let clk = input(&mut ir, m, "clk", 1);
+    let d = input(&mut ir, m, "d", 8);
+    let reg = ir
+        .add_op(
+            m,
+            OpSpec::Reg {
+                clk,
+                d,
+                en: None,
+                reset: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    ir.set_arg(reg, 1, val(&ir, reg)).unwrap();
+    ir.kill_ops(&[reg]).unwrap();
+    // An empty list does nothing.
+    ir.kill_ops(&[]).unwrap();
 }
 
 #[derive(Clone, Debug)]

@@ -932,6 +932,113 @@ impl WordIr {
         Ok(u32::try_from(slots.len()).unwrap_or(u32::MAX))
     }
 
+    /// Makes every live op that reads a key of `map` read its value instead, in one pass over
+    /// the operand pool. Returns the number of operands changed. Nothing changes when the
+    /// call fails.
+    ///
+    /// # Errors
+    /// `WRD0103` when a value is missing or dead, when a new value is not in the module of
+    /// the old one, or when a key is also a value of the map (a chain: apply it with one call
+    /// per link). `WRD0101` when a pair has two widths. `WRD0109` when a new value would
+    /// become the asynchronous reset value of a register and is not the result of a
+    /// `word.const` op.
+    pub fn replace_uses_map(
+        &mut self,
+        map: &BTreeMap<ValueId, ValueId>,
+    ) -> Result<u32, Diagnostic> {
+        self.check_editable()?;
+        let mut to = vec![NONE; self.values_op.len() as usize];
+        for (old, new) in map {
+            let wo = self.live_value(*old)?;
+            let wn = self.live_in(self.op_module(self.value_op(*old)), *new)?;
+            if wo != wn {
+                return Err(err(
+                    WRD0101,
+                    format!("{old} has width {wo}, {new} has width {wn}"),
+                ));
+            }
+            to[old.index()] = new.raw();
+        }
+        if let Some((old, new)) = map
+            .iter()
+            .find(|(_, new)| to[new.index()] != NONE)
+            .map(|(o, n)| (*o, *n))
+        {
+            return Err(err(
+                WRD0103,
+                format!("{new} is the replacement of {old} and is also replaced: a chain"),
+            ));
+        }
+        let mut slots = Vec::new();
+        for o in 0..self.ops_alive.len() {
+            if !*self.ops_alive.get(o) {
+                continue;
+            }
+            let op = OpId::new(o);
+            let [start, count] = *self.ops_args.get(o);
+            for j in 0..count {
+                let new = to[*self.args_value.get(start + j) as usize];
+                if new == NONE {
+                    continue;
+                }
+                if self.is_async_reset_value(op, j) && !self.is_const_value(ValueId::new(new)) {
+                    return Err(err(
+                        WRD0109,
+                        format!(
+                            "wval#{new} is not the result of a word.const op, as the reset value of {op} must be"
+                        ),
+                    ));
+                }
+                slots.push((start + j, new));
+            }
+        }
+        for (slot, new) in &slots {
+            self.args_value.set(*slot, *new);
+        }
+        Ok(u32::try_from(slots.len()).unwrap_or(u32::MAX))
+    }
+
+    /// Kills several ops with one pass over the operand pool. An op may be listed twice, and
+    /// ops of the list may read each other. Nothing changes when the call fails.
+    ///
+    /// # Errors
+    /// `WRD0103` when an op is missing or dead. `WRD0001` when a live op outside the list
+    /// still reads a result of an op of the list.
+    pub fn kill_ops(&mut self, ops: &[OpId]) -> Result<(), Diagnostic> {
+        self.check_editable()?;
+        let mut dying = vec![false; self.ops_alive.len() as usize];
+        let mut dead_value = vec![false; self.values_op.len() as usize];
+        for op in ops {
+            if op.raw() >= self.ops_alive.len() || !self.is_alive(*op) {
+                return Err(err(WRD0103, format!("{op} does not exist or was killed")));
+            }
+            dying[op.index()] = true;
+            for r in self.op_results(*op) {
+                dead_value[r as usize] = true;
+            }
+        }
+        for o in 0..self.ops_alive.len() {
+            if dying[o as usize] || !*self.ops_alive.get(o) {
+                continue;
+            }
+            let [start, count] = *self.ops_args.get(o);
+            for j in 0..count {
+                let a = *self.args_value.get(start + j);
+                if dead_value[a as usize] {
+                    let owner = self.value_op(ValueId::new(a));
+                    return Err(err(
+                        WRD0001,
+                        format!("{owner} still has a user: wop#{o} reads wval#{a}"),
+                    ));
+                }
+            }
+        }
+        for op in ops {
+            self.ops_alive.set(op.raw(), false);
+        }
+        Ok(())
+    }
+
     /// Kills an op. Its row and its values stay, and their IDs are not reused.
     ///
     /// # Errors
