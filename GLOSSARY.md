@@ -13,7 +13,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Term | Definition | Code |
 |---|---|---|
 | Backend | An implementation of a kernel for one execution target: `cpu` (Rust reference), `cxx` (C/C++ via FFI), `gpu` or `tt` (Tenstorrent TT-Metalium). | `kernel::Backend` |
-| Bit IR | The bit-level generic logic representation: AIG/XAG logic plus generic sequential elements (flop, latch, clock gate). | `synth::bit` |
+| Bit IR | The bit-level generic representation: an XAG with complemented edges plus `bit.dff`, `bit.latch`, `bit.clock_gate`, multi-output cell nodes and pre-bound tri-state port nodes. Strictly 2-state. | `sc_bit::BitIr` |
 | Blockage | A rectangle that keeps instances out (placement, soft placement, or partial placement up to a density limit) or keeps routing off one layer (routing). | `db::BlockageTable` |
 | Build id | The tool version: the crate version plus the git commit and a dirty flag, or `+unknown` when the commit is not known. `cargo xtask` passes the commit and flag to the cargo builds it runs. | `app::BuildId` |
 | Building block | A kernel function whose result does not depend on the thread count. Engines use only these for parallel work. | `kernel::try_map`, `kernel::tree_reduce` |
@@ -69,6 +69,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Machine class | A set of machines that run with the same identity tuple. | |
 | Manifest | The table at the end of a checkpoint that lists every section with one blake3 hash per chunk, and whose own hash in the header identifies the checkpoint content. | `db::checkpoint::Manifest` |
 | Metric | A named numeric value recorded per step or per iteration in `metrics.parquet`. | `api::event::Metric` |
+| Multi-output cell node | A Bit IR node that binds a full adder, half adder or 4:2 compressor to a library cell; its outputs are `cell_out` nodes. | `sc_bit::CellKind` |
 | Non-semantic knob | A knob that cannot change results (threads, budgets, UI, tracing). Stored in `config.local`, never hashed. | |
 | Object query | An unresolved selection of design objects in a constraint command, such as `get_ports` with its patterns and flags, or a bare name. The timing step resolves it. | `db::constraints::Query` |
 | Ordered commit | Proposals made in parallel and applied in (priority, ID) order; on conflict the lowest key wins and the losers retry in the next round. | `kernel::commit_round` |
@@ -98,6 +99,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Top module | The module a netlist is rooted at; at most one per design. | `db::Design::top` |
 | Track | A pattern of parallel routing lines on one layer: a direction, a start, a count and a step. | `db::TrackTable` |
 | Transaction (Txn) | The writer's pending set of changes. Committing it publishes a new epoch and one journal group. | `db::Txn` |
+| Tri-state port node | A Bit IR node that binds an output port driver, its enable and its data to a library tri-state or pad cell. Optimisation does not look inside it. | `sc_bit::TriId` |
 | Uniquify | Copying shared modules so that every module reached from the top has exactly one instance. The instance with the lowest ID keeps the original. | `db::uniquify` |
 | View | An immutable struct-of-arrays export of a snapshot, cut to what one kernel needs. | `kernel::View` |
 | Word IR | The word-level representation: ops after CIRCT semantics with signedness on the ops, `dontcare`, `tristate`, registers, latches and clock gates, with hierarchy kept. It has no memory op and no 4-state values. | `sc_word::WordIr` |
@@ -112,6 +114,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Abacus | A row-based legalisation algorithm that takes cells in x order, tries each one in nearby rows and places each row optimally by merging clusters, minimising quadratic displacement (Spindler et al., 2008). |
 | AIG | And-inverter graph: a logic network of two-input ANDs and inverted edges. |
 | Arrival time, required time | The latest (or earliest) time a signal reaches a pin, and the time by which it must arrive. |
+| Complemented edge | An edge that inverts the signal it carries, written as the low bit of a literal. |
 | CSR | Compressed sparse row: an offsets array plus an index array, used for adjacency such as net→pins. |
 | CTS | Clock tree synthesis. |
 | Cut | A set of nodes that separates a logic node from the primary inputs. Mapping covers the network with cuts. |

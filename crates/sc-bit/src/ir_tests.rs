@@ -1,0 +1,496 @@
+//! Tests of the builder and the edits.
+#![allow(
+    clippy::many_single_char_names,
+    reason = "literals and ids read best as a, b, c, m, n"
+)]
+
+use proptest::prelude::*;
+use sc_core::id::{DpRegionId, LibCellId};
+
+use crate::*;
+
+fn lc(n: u32) -> LibCellId {
+    LibCellId::new(n)
+}
+
+fn code(d: &sc_api::diag::Diagnostic) -> &str {
+    d.code.as_str()
+}
+
+/// A module with three inputs.
+fn base() -> (BitIr, BModuleId, [Lit; 3]) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    (ir, m, [a, b, c])
+}
+
+#[test]
+fn codes_are_pinned() {
+    let kinds = [
+        (NodeKind::Const0, 0),
+        (NodeKind::Input, 1),
+        (NodeKind::And, 2),
+        (NodeKind::Xor, 3),
+        (NodeKind::Dff, 4),
+        (NodeKind::Latch, 5),
+        (NodeKind::ClockGate, 6),
+        (NodeKind::CellOut, 7),
+        (NodeKind::InstOut, 8),
+    ];
+    for (k, c) in kinds {
+        assert_eq!(k.code(), c);
+        assert_eq!(NodeKind::from_code(c), Some(k));
+    }
+    assert_eq!(NodeKind::ALL.len(), 9);
+    assert_eq!(NodeKind::from_code(9), None);
+    assert_eq!(NodeKind::from_code(255), None);
+
+    let dirs = [
+        (BitPortDir::In, 0),
+        (BitPortDir::Out, 1),
+        (BitPortDir::TriOut, 2),
+    ];
+    for (d, c) in dirs {
+        assert_eq!(d.code(), c);
+        assert_eq!(BitPortDir::from_code(c), Some(d));
+    }
+    assert_eq!(BitPortDir::from_code(3), None);
+
+    let cells = [
+        (CellKind::FullAdder, 1, 3, 2),
+        (CellKind::HalfAdder, 2, 2, 2),
+        (CellKind::Compressor42, 3, 5, 3),
+    ];
+    for (k, c, i, o) in cells {
+        assert_eq!(k.code(), c);
+        assert_eq!(CellKind::from_code(c), Some(k));
+        assert_eq!((k.input_count(), k.output_count()), (i, o));
+    }
+    assert_eq!(CellKind::from_code(0), None);
+    assert_eq!(CellKind::from_code(4), None);
+
+    assert_eq!((ASYNC_SETS, SYNC_SETS), (1, 2));
+    assert_eq!(NONE, u32::MAX);
+    assert_eq!(MAX_NODES, (1 << 31) - 1);
+}
+
+#[test]
+fn and_sorts_fanins() {
+    let (mut ir, m, [a, b, _]) = base();
+    assert!(a.raw() < b.raw());
+    let y = ir.and(m, b, a, None).unwrap();
+    assert_eq!(ir.node_kind(y.node()), NodeKind::And);
+    assert_eq!(ir.fanins(y.node()), [a, b]);
+    assert!(!y.is_compl());
+    // No hashing: the same AND again is a new node.
+    let z = ir.and(m, a, b, None).unwrap();
+    assert_ne!(y.node(), z.node());
+}
+
+#[test]
+fn xor_pushes_complement() {
+    let (mut ir, m, [a, b, _]) = base();
+    let x = ir.xor(m, a.not(), b, None).unwrap();
+    assert!(x.is_compl());
+    assert_eq!(ir.node_kind(x.node()), NodeKind::Xor);
+    assert_eq!(ir.fanins(x.node()), [a, b]);
+    let y = ir.xor(m, a.not(), b.not(), None).unwrap();
+    assert!(!y.is_compl());
+    assert_eq!(ir.fanins(y.node()), [a, b]);
+}
+
+#[test]
+fn builder_checks_fanins() {
+    let (mut ir, m, [a, b, _]) = base();
+    let other = ir.add_module("other");
+    let x = ir.add_input(other, "x", 0).unwrap();
+    // Another module.
+    assert_eq!(code(&ir.and(m, a, x, None).unwrap_err()), "BIT0101");
+    // Out of range, and the NONE literal.
+    let far = Lit::new(NodeId::new(999), false);
+    assert_eq!(code(&ir.and(m, a, far, None).unwrap_err()), "BIT0101");
+    assert_eq!(
+        code(&ir.xor(m, a, Lit::from_raw(NONE), None).unwrap_err()),
+        "BIT0101"
+    );
+    // The constant is in no module and is allowed everywhere.
+    assert!(ir.and(m, a, Lit::TRUE, None).is_ok());
+    // A dead node.
+    let y = ir.and(m, a, b, None).unwrap();
+    ir.kill_node(y.node()).unwrap();
+    assert_eq!(code(&ir.and(m, y, a, None).unwrap_err()), "BIT0101");
+    // A dead module.
+    assert!(ir.and(BModuleId::new(9), a, b, None).is_err());
+}
+
+#[test]
+fn cell_outputs_are_contiguous() {
+    let (mut ir, m, [a, b, c]) = base();
+    let (id, outs) = ir
+        .cell(m, CellKind::FullAdder, lc(7), &[a, b, c], None)
+        .unwrap();
+    assert_eq!(outs.len(), 2);
+    assert_eq!(outs[1].node().raw(), outs[0].node().raw() + 1);
+    for (pin, o) in outs.iter().enumerate() {
+        assert!(!o.is_compl());
+        assert_eq!(ir.node_kind(o.node()), NodeKind::CellOut);
+        assert_eq!(
+            *ir.nodes.fanin.get(o.node().raw()),
+            [id.raw(), u32::try_from(pin).unwrap()]
+        );
+    }
+    assert_eq!(ir.cell_inputs(id), vec![a, b, c]);
+    assert_eq!(ir.cell_kind(id), CellKind::FullAdder);
+    assert_eq!(ir.cell_libcell(id), lc(7));
+
+    let d = ir.add_input(m, "d", 0).unwrap();
+    let e = ir.add_input(m, "e", 0).unwrap();
+    let (_, outs) = ir
+        .cell(m, CellKind::Compressor42, lc(8), &[a, b, c, d, e], None)
+        .unwrap();
+    assert_eq!(outs.len(), 3);
+    let n0 = outs[0].node().raw();
+    assert_eq!(
+        [outs[1].node().raw(), outs[2].node().raw()],
+        [n0 + 1, n0 + 2]
+    );
+    let (_, outs) = ir
+        .cell(m, CellKind::HalfAdder, lc(9), &[a, b], None)
+        .unwrap();
+    assert_eq!(outs.len(), 2);
+
+    let before = ir.node_count();
+    let err = ir
+        .cell(m, CellKind::FullAdder, lc(7), &[a, b], None)
+        .unwrap_err();
+    assert_eq!(code(&err), "BIT0106");
+    assert_eq!(ir.node_count(), before);
+}
+
+#[test]
+fn dff_spec_is_stored() {
+    let (mut ir, m, [clk, d, en]) = base();
+    let rst = ir.add_input(m, "rst", 0).unwrap();
+    let srst = ir.add_input(m, "srst", 0).unwrap();
+    let spec = DffSpec {
+        clk,
+        d,
+        en: Some(en),
+        async_ctrl: Some((rst.not(), SetReset::Set)),
+        sync_ctrl: Some((srst, SetReset::Reset)),
+    };
+    let (seq, q) = ir.dff(m, spec, None).unwrap();
+    assert_eq!(ir.node_kind(q.node()), NodeKind::Dff);
+    assert_eq!(*ir.seqs.ctrl.get(seq.raw()), [clk.raw(), en.raw()]);
+    assert_eq!(*ir.seqs.data.get(seq.raw()), d.raw());
+    assert_eq!(*ir.seqs.async_.get(seq.raw()), rst.not().raw());
+    assert_eq!(*ir.seqs.sync.get(seq.raw()), srst.raw());
+    assert_eq!(*ir.seqs.flags.get(seq.raw()), 0b01);
+    assert_eq!(*ir.nodes.fanin.get(q.node().raw()), [seq.raw(), 0]);
+    let info = ir.seq_info(seq);
+    assert_eq!(info.kind, NodeKind::Dff);
+    assert_eq!(info.node, q.node());
+    assert_eq!(info.clk, Some(clk));
+    assert_eq!(info.en, Some(en));
+    assert_eq!(info.async_ctrl, Some((rst.not(), SetReset::Set)));
+    assert_eq!(info.sync_ctrl, Some((srst, SetReset::Reset)));
+
+    // Optional fields are NONE, and a sync set sets bit 1.
+    let spec = DffSpec {
+        clk,
+        d,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: Some((srst, SetReset::Set)),
+    };
+    let (s2, _) = ir.dff(m, spec, None).unwrap();
+    assert_eq!(*ir.seqs.ctrl.get(s2.raw()), [clk.raw(), NONE]);
+    assert_eq!(*ir.seqs.async_.get(s2.raw()), NONE);
+    assert_eq!(*ir.seqs.flags.get(s2.raw()), 0b10);
+
+    // Latch and clock gate.
+    let (l, q) = ir.latch(m, en, d, None).unwrap();
+    assert_eq!(ir.node_kind(q.node()), NodeKind::Latch);
+    assert_eq!(*ir.seqs.ctrl.get(l.raw()), [en.raw(), NONE]);
+    assert_eq!(ir.seq_info(l).clk, None);
+    let te = ir.add_input(m, "te", 0).unwrap();
+    let (g, q) = ir.clock_gate(m, clk, en, te, None).unwrap();
+    assert_eq!(ir.node_kind(q.node()), NodeKind::ClockGate);
+    assert_eq!(*ir.seqs.ctrl.get(g.raw()), [clk.raw(), en.raw()]);
+    assert_eq!(*ir.seqs.data.get(g.raw()), te.raw());
+}
+
+#[test]
+fn set_seq_data_closes_feedback() {
+    let (mut ir, m, [clk, _, _]) = base();
+    let spec = DffSpec {
+        clk,
+        d: Lit::FALSE,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (seq, q) = ir.dff(m, spec, None).unwrap();
+    ir.set_seq_data(seq, q.not()).unwrap();
+    assert_eq!(*ir.seqs.data.get(seq.raw()), q.not().raw());
+    let (other, _) = {
+        let o = ir.add_module("o");
+        let x = ir.add_input(o, "x", 0).unwrap();
+        (x, o)
+    };
+    assert_eq!(code(&ir.set_seq_data(seq, other).unwrap_err()), "BIT0101");
+}
+
+#[test]
+fn node_limit_is_bit0002() {
+    let (mut ir, m, [a, b, c]) = base();
+    ir.set_max_nodes_for_test(ir.node_count() + 1);
+    assert!(ir.and(m, a, b, None).is_ok());
+    let n = ir.node_count();
+    assert_eq!(code(&ir.and(m, a, c, None).unwrap_err()), "BIT0002");
+    assert_eq!(code(&ir.add_input(m, "z", 0).unwrap_err()), "BIT0002");
+    assert_eq!(ir.node_count(), n);
+
+    // A cell with two outputs needs room for both; nothing is created otherwise.
+    let (mut ir, m, [a, b, c]) = base();
+    ir.set_max_nodes_for_test(ir.node_count() + 1);
+    let err = ir
+        .cell(m, CellKind::FullAdder, lc(1), &[a, b, c], None)
+        .unwrap_err();
+    assert_eq!(code(&err), "BIT0002");
+    assert_eq!(ir.node_count(), 4);
+    assert_eq!(ir.cell_count(), 0);
+}
+
+#[test]
+fn tri_output_binds_cell() {
+    let (mut ir, m, [en, data, _]) = base();
+    let t = ir.add_tri_output(m, "pad", 3, en, data, lc(5)).unwrap();
+    let ports = ir.ports_of(m);
+    let p = *ports.last().unwrap();
+    assert_eq!(*ir.ports.dir.get(p.raw()), BitPortDir::TriOut);
+    assert_eq!(*ir.ports.driver.get(p.raw()), t.raw());
+    assert_eq!(*ir.ports.bit.get(p.raw()), 3);
+    assert_eq!(ir.str(BStrId::new(*ir.ports.name.get(p.raw()))), "pad");
+    assert_eq!(ir.tri_en(t), en);
+    assert_eq!(ir.tri_data(t), data);
+    assert_eq!(ir.tri_cell(t), lc(5));
+    // Tri-state ports are not instance outputs.
+    let o = ir.add_module("o");
+    let inner = ir.add_input(o, "x", 0).unwrap();
+    ir.add_output(o, "y", 0, inner).unwrap();
+    assert!(ir.add_tri_output(o, "t", 0, inner, inner, lc(5)).is_ok());
+    let (_, outs) = ir.inst(m, o, "u", &[en]).unwrap();
+    assert_eq!(outs.len(), 1);
+}
+
+#[test]
+fn inst_checks_shape() {
+    let (mut ir, m, [a, b, _]) = base();
+    let leaf = ir.add_module("leaf");
+    let x = ir.add_input(leaf, "x", 0).unwrap();
+    let y = ir.add_input(leaf, "y", 0).unwrap();
+    let s = ir.and(leaf, x, y, None).unwrap();
+    ir.add_output(leaf, "s", 0, s).unwrap();
+    ir.add_output(leaf, "t", 0, x).unwrap();
+    let (i, outs) = ir.inst(m, leaf, "u0", &[a, b]).unwrap();
+    assert_eq!(outs.len(), 2);
+    for (k, o) in outs.iter().enumerate() {
+        assert_eq!(ir.node_kind(o.node()), NodeKind::InstOut);
+        assert_eq!(
+            *ir.nodes.fanin.get(o.node().raw()),
+            [i.raw(), u32::try_from(k).unwrap()]
+        );
+    }
+    assert_eq!(ir.inst_inputs(i), vec![a, b]);
+    assert_eq!(ir.inst_callee(i), leaf);
+    assert_eq!(ir.str(ir.inst_name(i)), "u0");
+    for bad in [
+        ir.inst(m, leaf, "u1", &[a]),
+        ir.inst(m, leaf, "u1", &[a, b, a]),
+        ir.inst(m, m, "u1", &[]),
+        ir.inst(m, BModuleId::new(77), "u1", &[a, b]),
+    ] {
+        assert_eq!(code(&bad.unwrap_err()), "BIT0107");
+    }
+    let far = Lit::new(NodeId::new(999), false);
+    assert_eq!(
+        code(&ir.inst(m, leaf, "u1", &[a, far]).unwrap_err()),
+        "BIT0101"
+    );
+}
+
+#[test]
+fn kill_used_node_is_bit0001() {
+    let (mut ir, m, [a, b, _]) = base();
+    let y = ir.and(m, a, b, None).unwrap();
+    let z = ir.xor(m, y, a, None).unwrap();
+    assert_eq!(code(&ir.kill_node(y.node()).unwrap_err()), "BIT0001");
+    ir.kill_node(z.node()).unwrap();
+    ir.kill_node(y.node()).unwrap();
+    assert_eq!(code(&ir.kill_node(y.node()).unwrap_err()), "DB0001");
+    assert_eq!(code(&ir.kill_node(NodeId::new(0)).unwrap_err()), "BIT0003");
+    // An output port keeps its driver alive.
+    let w = ir.and(m, a, b, None).unwrap();
+    ir.add_output(m, "o", 0, w.not()).unwrap();
+    assert_eq!(code(&ir.kill_node(w.node()).unwrap_err()), "BIT0001");
+    // A dead node's own fanins are not uses.
+    assert_eq!(ir.nodes_of(m).len(), 4);
+}
+
+#[test]
+fn replace_uses_rewrites_every_use() {
+    let (mut ir, m, [a, b, c]) = base();
+    let y = ir.and(m, a, b, None).unwrap();
+    let z = ir.and(m, y.not(), c, None).unwrap();
+    let w = ir.xor(m, y, c, None).unwrap();
+    let o = ir.add_output(m, "o", 0, y.not()).unwrap();
+    let n = ir.replace_uses(y, c.not()).unwrap();
+    assert_eq!(n, 3);
+    // The use of `!y` becomes `c`, the use of `y` becomes `!c`.
+    assert_eq!(ir.fanins(z.node()), [c, c]);
+    let fx = ir.fanins(w.node());
+    assert!(fx.contains(&c.not()) && fx.contains(&c));
+    assert_eq!(*ir.ports.driver.get(o.raw()), c.raw());
+    assert_eq!(ir.replace_uses(y, y).unwrap(), 0);
+    // `y` is unused now.
+    ir.kill_node(y.node()).unwrap();
+    // Not valid: the same node with another polarity, a dead target, the constant.
+    assert_eq!(code(&ir.replace_uses(a, a.not()).unwrap_err()), "BIT0101");
+    assert_eq!(code(&ir.replace_uses(a, y).unwrap_err()), "BIT0101");
+    assert_eq!(
+        code(&ir.replace_uses(Lit::FALSE, a).unwrap_err()),
+        "BIT0101"
+    );
+    // Another module.
+    let o2 = ir.add_module("o2");
+    let x = ir.add_input(o2, "x", 0).unwrap();
+    assert_eq!(code(&ir.replace_uses(a, x).unwrap_err()), "BIT0101");
+}
+
+#[test]
+fn replace_uses_skips_input_port_drivers() {
+    let (mut ir, m, [a, b, _]) = base();
+    let n = ir.replace_uses(a, b).unwrap();
+    assert_eq!(n, 0);
+    let p = ir.ports_of(m)[0];
+    assert_eq!(*ir.ports.driver.get(p.raw()), a.raw());
+}
+
+#[test]
+fn set_fanin_edits_one_operand() {
+    let (mut ir, m, [a, b, c]) = base();
+    let y = ir.and(m, a, b, None).unwrap();
+    ir.set_fanin(y.node(), 1, c.not()).unwrap();
+    assert_eq!(ir.fanins(y.node()), [a, c.not()]);
+    assert_eq!(code(&ir.set_fanin(y.node(), 2, c).unwrap_err()), "BIT0101");
+    assert_eq!(code(&ir.set_fanin(a.node(), 0, c).unwrap_err()), "BIT0101");
+    assert_eq!(
+        code(
+            &ir.set_fanin(y.node(), 0, Lit::new(NodeId::new(500), false))
+                .unwrap_err()
+        ),
+        "BIT0101"
+    );
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    And(usize, usize, Option<u32>),
+    Xor(usize, usize, Option<u32>),
+    Dff(usize, usize, Option<u32>),
+    Kill(usize),
+    SetFanin(usize, usize, usize),
+    Replace(usize, usize),
+    Clear(u32),
+    Merge(u32, u32),
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    let r = proptest::option::of(0u32..4);
+    prop_oneof![
+        (0usize..64, 0usize..64, r.clone()).prop_map(|(a, b, r)| Step::And(a, b, r)),
+        (0usize..64, 0usize..64, r.clone()).prop_map(|(a, b, r)| Step::Xor(a, b, r)),
+        (0usize..64, 0usize..64, r).prop_map(|(a, b, r)| Step::Dff(a, b, r)),
+        (0usize..64).prop_map(Step::Kill),
+        (0usize..64, 0usize..2, 0usize..64).prop_map(|(n, i, l)| Step::SetFanin(n, i, l)),
+        (0usize..64, 0usize..64).prop_map(|(a, b)| Step::Replace(a, b)),
+        (0u32..4).prop_map(Step::Clear),
+        (0u32..4, 0u32..4).prop_map(|(a, b)| Step::Merge(a, b)),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn dp_region_tags_change_only_by_clear_or_merge(
+        steps in proptest::collection::vec(step(), 0..40),
+    ) {
+        let (mut ir, m, _) = base();
+        let reg = |r: Option<u32>| r.map(DpRegionId::new);
+        let mut model: Vec<Option<u32>> = vec![None; ir.node_count() as usize];
+        let lit = |ir: &BitIr, i: usize, neg: bool| {
+            let n = u32::try_from(i % ir.node_count() as usize).unwrap();
+            Lit::new(NodeId::new(n), neg)
+        };
+        for s in steps {
+            match s {
+                Step::And(a, b, r) => {
+                    let (a, b) = (lit(&ir, a, false), lit(&ir, b, true));
+                    if ir.and(m, a, b, reg(r)).is_ok() { model.push(r); }
+                }
+                Step::Xor(a, b, r) => {
+                    let (a, b) = (lit(&ir, a, true), lit(&ir, b, false));
+                    if ir.xor(m, a, b, reg(r)).is_ok() { model.push(r); }
+                }
+                Step::Dff(a, b, r) => {
+                    let spec = DffSpec {
+                        clk: lit(&ir, a, false),
+                        d: lit(&ir, b, false),
+                        en: None,
+                        async_ctrl: None,
+                        sync_ctrl: None,
+                    };
+                    if ir.dff(m, spec, reg(r)).is_ok() { model.push(r); }
+                }
+                Step::Kill(n) => {
+                    let n = lit(&ir, n, false).node();
+                    let _ = ir.kill_node(n);
+                }
+                Step::SetFanin(n, i, l) => {
+                    let n = lit(&ir, n, false).node();
+                    let l = lit(&ir, l, false);
+                    let _ = ir.set_fanin(n, i, l);
+                }
+                Step::Replace(a, b) => {
+                    let (a, b) = (lit(&ir, a, false), lit(&ir, b, true));
+                    let _ = ir.replace_uses(a, b);
+                }
+                Step::Clear(r) => {
+                    let n = ir.clear_dp_region(DpRegionId::new(r));
+                    let want = model.iter().filter(|t| **t == Some(r)).count();
+                    prop_assert_eq!(n as usize, want);
+                    for t in &mut model { if *t == Some(r) { *t = None; } }
+                }
+                Step::Merge(into, from) => {
+                    let n = ir.merge_dp_region(DpRegionId::new(into), DpRegionId::new(from));
+                    let want = if into == from { 0 } else {
+                        model.iter().filter(|t| **t == Some(from)).count()
+                    };
+                    prop_assert_eq!(n as usize, want);
+                    if into != from {
+                        for t in &mut model { if *t == Some(from) { *t = Some(into); } }
+                    }
+                }
+            }
+            for (i, want) in model.iter().enumerate() {
+                let got = ir.node_dp_region(NodeId::new(u32::try_from(i).unwrap()));
+                prop_assert_eq!(got, reg(*want));
+            }
+        }
+    }
+}

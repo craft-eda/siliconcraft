@@ -1039,6 +1039,13 @@ dependencies = [
 [[package]]
 name = "sc-bit"
 version = "0.0.0"
+dependencies = [
+ "proptest",
+ "sc-api",
+ "sc-core",
+ "sc-db",
+ "tempfile",
+]
 
 [[package]]
 name = "sc-cli"

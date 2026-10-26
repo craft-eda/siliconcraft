@@ -1,0 +1,609 @@
+//! The checkpoint sections of the Bit IR.
+//!
+//! The extension is named `bit`. Every section is a column of one table; the loader checks
+//! every code, range and reference and never the semantic rules (that is the verifier), and
+//! it does not allocate by a count read from the file.
+
+use std::sync::Arc;
+
+use sc_core::id::DpRegionId;
+use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
+use sc_db::{Column, ExtReader, Extension, ExtensionDef};
+
+use crate::ids::{MAX_NODES, NONE};
+use crate::ir::{BitIr, CellTable, InstTable, ModTable, NodeTable, PortTable, SeqTable, TriTable};
+use crate::kind::{BitPortDir, CellKind, NodeKind};
+
+const fn sd(name: &'static str, kind: ElemKind, doc: &'static str) -> SectionDoc {
+    SectionDoc { name, kind, doc }
+}
+
+/// The extension definition of the Bit IR.
+pub static BIT: ExtensionDef = ExtensionDef {
+    name: "bit",
+    about: "The Bit IR: an XAG with complemented edges, sequential elements, multi-output \
+            cell nodes, instances and ports.",
+    sections: &[
+        sd(
+            "bit.cell_pins.lit",
+            ElemKind::U32,
+            "The input literals of all cells; each cell owns a range.",
+        ),
+        sd(
+            "bit.cells.alive",
+            ElemKind::U8,
+            "Tells live cells from removed ones.",
+        ),
+        sd(
+            "bit.cells.dp_region",
+            ElemKind::U32,
+            "The datapath region of each cell, or 4294967295 for none.",
+        ),
+        sd(
+            "bit.cells.kind",
+            ElemKind::U8,
+            "The cell kind: 1 full adder, 2 half adder, 3 4:2 compressor.",
+        ),
+        sd(
+            "bit.cells.libcell",
+            ElemKind::U32,
+            "The library cell each cell is bound to.",
+        ),
+        sd(
+            "bit.cells.module",
+            ElemKind::U32,
+            "The module of each cell.",
+        ),
+        sd(
+            "bit.cells.pins",
+            ElemKind::U32x2,
+            "The start and count of each cell's inputs in the cell pin literals.",
+        ),
+        sd(
+            "bit.inst_pins.lit",
+            ElemKind::U32,
+            "The input literals of all instances; each instance owns a range.",
+        ),
+        sd(
+            "bit.insts.alive",
+            ElemKind::U8,
+            "Tells live instances from removed ones.",
+        ),
+        sd(
+            "bit.insts.callee",
+            ElemKind::U32,
+            "The module each instance instantiates.",
+        ),
+        sd(
+            "bit.insts.module",
+            ElemKind::U32,
+            "The module that holds each instance.",
+        ),
+        sd(
+            "bit.insts.name",
+            ElemKind::U32,
+            "The name of each instance, as a string ID.",
+        ),
+        sd(
+            "bit.insts.pins",
+            ElemKind::U32x2,
+            "The start and count of each instance's inputs in the instance pin literals.",
+        ),
+        sd(
+            "bit.modules.alive",
+            ElemKind::U8,
+            "Tells live modules from removed ones.",
+        ),
+        sd(
+            "bit.modules.name",
+            ElemKind::U32,
+            "The name of each module, as a string ID.",
+        ),
+        sd(
+            "bit.nodes.alive",
+            ElemKind::U8,
+            "Tells live nodes from removed ones.",
+        ),
+        sd(
+            "bit.nodes.dp_region",
+            ElemKind::U32,
+            "The datapath region of each node, or 4294967295 for none.",
+        ),
+        sd(
+            "bit.nodes.fanin",
+            ElemKind::U32x2,
+            "Two literals for and and xor; port for input; element for sequential nodes; cell and pin for cell outputs; instance and index for instance outputs.",
+        ),
+        sd(
+            "bit.nodes.kind",
+            ElemKind::U8,
+            "The node kind: 0 const0, 1 input, 2 and, 3 xor, 4 dff, 5 latch, 6 clock_gate, 7 cell_out, 8 inst_out.",
+        ),
+        sd(
+            "bit.nodes.module",
+            ElemKind::U32,
+            "The module of each node, or 4294967295 for node 0.",
+        ),
+        sd(
+            "bit.ports.bit",
+            ElemKind::U32,
+            "The bit index of each port.",
+        ),
+        sd(
+            "bit.ports.dir",
+            ElemKind::U8,
+            "The direction of each port: 0 in, 1 out, 2 tri_out.",
+        ),
+        sd(
+            "bit.ports.driver",
+            ElemKind::U32,
+            "An input's node literal, an output's driving literal or a tri-state port's node ID.",
+        ),
+        sd(
+            "bit.ports.module",
+            ElemKind::U32,
+            "The module of each port.",
+        ),
+        sd(
+            "bit.ports.name",
+            ElemKind::U32,
+            "The name of each port, as a string ID.",
+        ),
+        sd(
+            "bit.seq.async",
+            ElemKind::U32,
+            "The asynchronous control literal of each element, or 4294967295 for none.",
+        ),
+        sd(
+            "bit.seq.ctrl",
+            ElemKind::U32x2,
+            "Clock and enable of a flop or clock gate; enable and none for a latch.",
+        ),
+        sd(
+            "bit.seq.data",
+            ElemKind::U32,
+            "The data literal of each element, or the test enable of a clock gate.",
+        ),
+        sd(
+            "bit.seq.flags",
+            ElemKind::U8,
+            "Bit 0: the asynchronous control sets. Bit 1: the synchronous control sets.",
+        ),
+        sd(
+            "bit.seq.kind",
+            ElemKind::U8,
+            "The node kind of each element: 4 dff, 5 latch, 6 clock_gate.",
+        ),
+        sd(
+            "bit.seq.node",
+            ElemKind::U32,
+            "The output node of each element.",
+        ),
+        sd(
+            "bit.seq.sync",
+            ElemKind::U32,
+            "The synchronous control literal of each element, or 4294967295 for none.",
+        ),
+        sd(
+            "bit.strings.bytes",
+            ElemKind::U8,
+            "The text of all strings.",
+        ),
+        sd(
+            "bit.strings.offsets",
+            ElemKind::U64,
+            "The running byte offsets of the strings.",
+        ),
+        sd(
+            "bit.tri.alive",
+            ElemKind::U8,
+            "Tells live tri-state port nodes from removed ones.",
+        ),
+        sd(
+            "bit.tri.cell",
+            ElemKind::U32,
+            "The library cell each tri-state port node is bound to.",
+        ),
+        sd(
+            "bit.tri.data",
+            ElemKind::U32,
+            "The data literal of each tri-state port node.",
+        ),
+        sd(
+            "bit.tri.en",
+            ElemKind::U32,
+            "The enable literal of each tri-state port node.",
+        ),
+        sd(
+            "bit.tri.module",
+            ElemKind::U32,
+            "The module of each tri-state port node.",
+        ),
+    ],
+    load: load_bit,
+};
+
+/// Whether `n` nodes (node 0 included) are allowed. The builder and the loader share the
+/// limit [`MAX_NODES`], so [`NONE`] is never a real literal.
+pub(crate) fn node_count_ok(n: u32) -> bool {
+    (1..=MAX_NODES).contains(&n)
+}
+
+fn alive(r: &ExtReader<'_>, name: &str) -> Result<Column<bool>, CheckpointError> {
+    r.column(name, |v: u8| match v {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    })
+}
+
+fn words(r: &ExtReader<'_>, name: &str) -> Result<Column<u32>, CheckpointError> {
+    r.column(name, Some::<u32>)
+}
+
+fn pairs(r: &ExtReader<'_>, name: &str) -> Result<Column<[u32; 2]>, CheckpointError> {
+    r.column(name, Some::<[u32; 2]>)
+}
+
+/// Every value of `c` is below `limit`, and not [`NONE`] unless `none` is true.
+fn below(c: &Column<u32>, limit: u32, none: bool) -> bool {
+    c.iter().all(|&v| v < limit || (none && v == NONE))
+}
+
+/// Every pair `[start, count]` fits in a pool of `pool` rows.
+fn ranges_fit(c: &Column<[u32; 2]>, pool: u32) -> bool {
+    c.iter()
+        .all(|&[s, n]| u64::from(s) + u64::from(n) <= u64::from(pool))
+}
+
+#[allow(clippy::too_many_lines, reason = "one check per column of the format")]
+fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
+    let modules = ModTable {
+        alive: alive(r, "bit.modules.alive")?,
+        name: words(r, "bit.modules.name")?,
+    };
+    let nodes = NodeTable {
+        alive: alive(r, "bit.nodes.alive")?,
+        fanin: pairs(r, "bit.nodes.fanin")?,
+        kind: r.column("bit.nodes.kind", NodeKind::from_code)?,
+        module: words(r, "bit.nodes.module")?,
+        dp_region: r.dp_region_tags("bit.nodes.dp_region")?,
+    };
+    let ports = PortTable {
+        bit: words(r, "bit.ports.bit")?,
+        dir: r.column("bit.ports.dir", BitPortDir::from_code)?,
+        driver: words(r, "bit.ports.driver")?,
+        module: words(r, "bit.ports.module")?,
+        name: words(r, "bit.ports.name")?,
+    };
+    let seqs = SeqTable {
+        async_: words(r, "bit.seq.async")?,
+        ctrl: pairs(r, "bit.seq.ctrl")?,
+        data: words(r, "bit.seq.data")?,
+        flags: r.column("bit.seq.flags", |v: u8| (v <= 3).then_some(v))?,
+        kind: r.column("bit.seq.kind", |v: u8| {
+            NodeKind::from_code(v).filter(|k| k.is_seq())
+        })?,
+        node: words(r, "bit.seq.node")?,
+        sync: words(r, "bit.seq.sync")?,
+    };
+    let cells = CellTable {
+        alive: alive(r, "bit.cells.alive")?,
+        kind: r.column("bit.cells.kind", CellKind::from_code)?,
+        libcell: words(r, "bit.cells.libcell")?,
+        module: words(r, "bit.cells.module")?,
+        pins: pairs(r, "bit.cells.pins")?,
+        dp_region: r.dp_region_tags("bit.cells.dp_region")?,
+        pin_lit: words(r, "bit.cell_pins.lit")?,
+    };
+    let insts = InstTable {
+        alive: alive(r, "bit.insts.alive")?,
+        callee: words(r, "bit.insts.callee")?,
+        module: words(r, "bit.insts.module")?,
+        name: words(r, "bit.insts.name")?,
+        pins: pairs(r, "bit.insts.pins")?,
+        pin_lit: words(r, "bit.inst_pins.lit")?,
+    };
+    let tris = TriTable {
+        alive: alive(r, "bit.tri.alive")?,
+        cell: words(r, "bit.tri.cell")?,
+        data: words(r, "bit.tri.data")?,
+        en: words(r, "bit.tri.en")?,
+        module: words(r, "bit.tri.module")?,
+    };
+    let strings = r.strings("bit.strings.offsets", "bit.strings.bytes")?;
+
+    let n_mod = r.same_len(&[
+        ("bit.modules.alive", modules.alive.len()),
+        ("bit.modules.name", modules.name.len()),
+    ])?;
+    let n_nodes = r.same_len(&[
+        ("bit.nodes.alive", nodes.alive.len()),
+        ("bit.nodes.dp_region", nodes.dp_region.len()),
+        ("bit.nodes.fanin", nodes.fanin.len()),
+        ("bit.nodes.kind", nodes.kind.len()),
+        ("bit.nodes.module", nodes.module.len()),
+    ])?;
+    let n_ports = r.same_len(&[
+        ("bit.ports.bit", ports.bit.len()),
+        ("bit.ports.dir", ports.dir.len()),
+        ("bit.ports.driver", ports.driver.len()),
+        ("bit.ports.module", ports.module.len()),
+        ("bit.ports.name", ports.name.len()),
+    ])?;
+    let n_seqs = r.same_len(&[
+        ("bit.seq.async", seqs.async_.len()),
+        ("bit.seq.ctrl", seqs.ctrl.len()),
+        ("bit.seq.data", seqs.data.len()),
+        ("bit.seq.flags", seqs.flags.len()),
+        ("bit.seq.kind", seqs.kind.len()),
+        ("bit.seq.node", seqs.node.len()),
+        ("bit.seq.sync", seqs.sync.len()),
+    ])?;
+    let n_cells = r.same_len(&[
+        ("bit.cells.alive", cells.alive.len()),
+        ("bit.cells.dp_region", cells.dp_region.len()),
+        ("bit.cells.kind", cells.kind.len()),
+        ("bit.cells.libcell", cells.libcell.len()),
+        ("bit.cells.module", cells.module.len()),
+        ("bit.cells.pins", cells.pins.len()),
+    ])?;
+    let n_insts = r.same_len(&[
+        ("bit.insts.alive", insts.alive.len()),
+        ("bit.insts.callee", insts.callee.len()),
+        ("bit.insts.module", insts.module.len()),
+        ("bit.insts.name", insts.name.len()),
+        ("bit.insts.pins", insts.pins.len()),
+    ])?;
+    let n_tris = r.same_len(&[
+        ("bit.tri.alive", tris.alive.len()),
+        ("bit.tri.cell", tris.cell.len()),
+        ("bit.tri.data", tris.data.len()),
+        ("bit.tri.en", tris.en.len()),
+        ("bit.tri.module", tris.module.len()),
+    ])?;
+    let n_str = strings.len();
+
+    let bad = |name: &str, what: &str| Err(r.malformed(name, what));
+    // A literal needs a node below `n_nodes`; NONE is never a real literal.
+    let lit_below = |c: &Column<u32>, none: bool| below(c, n_nodes.saturating_mul(2), none);
+    // The number of nodes is below the limit, so a literal is below `2 * n_nodes`.
+    if !node_count_ok(n_nodes) {
+        return bad(
+            "bit.nodes.alive",
+            "the node count is not between 1 and 2^31 - 1",
+        );
+    }
+    if !below(&modules.name, n_str, false) {
+        return bad("bit.modules.name", "a name is not a string");
+    }
+
+    // Nodes. Node 0 is the only constant and is in no module.
+    for (i, ((kind, module), fanin)) in nodes
+        .kind
+        .iter()
+        .zip(nodes.module.iter())
+        .zip(nodes.fanin.iter())
+        .enumerate()
+    {
+        if (i == 0) != (*kind == NodeKind::Const0) {
+            return bad(
+                "bit.nodes.kind",
+                "only node 0 is the constant, and node 0 is",
+            );
+        }
+        if (i == 0) != (*module == NONE) || (i != 0 && *module >= n_mod) {
+            return bad(
+                "bit.nodes.module",
+                "a node is not in a module (only node 0 is in none)",
+            );
+        }
+        let [x, y] = *fanin;
+        let lit_ok = |v: u32| v < n_nodes.saturating_mul(2);
+        let ok = match kind {
+            NodeKind::Const0 => true,
+            NodeKind::And | NodeKind::Xor => lit_ok(x) && lit_ok(y),
+            NodeKind::Input => x < n_ports,
+            NodeKind::Dff | NodeKind::Latch | NodeKind::ClockGate => x < n_seqs,
+            NodeKind::CellOut => x < n_cells && cells.kind.get(x).output_count() > y,
+            NodeKind::InstOut => x < n_insts,
+        };
+        if !ok {
+            return bad(
+                "bit.nodes.fanin",
+                "a fanin does not name an existing object",
+            );
+        }
+    }
+
+    // Ports.
+    if !below(&ports.module, n_mod, false) {
+        return bad("bit.ports.module", "a port is not in a module");
+    }
+    if !below(&ports.name, n_str, false) {
+        return bad("bit.ports.name", "a name is not a string");
+    }
+    for (dir, driver) in ports.dir.iter().zip(ports.driver.iter()) {
+        let ok = match dir {
+            BitPortDir::In | BitPortDir::Out => *driver < n_nodes.saturating_mul(2),
+            BitPortDir::TriOut => *driver < n_tris,
+        };
+        if !ok {
+            return bad(
+                "bit.ports.driver",
+                "a driver does not name an existing object",
+            );
+        }
+    }
+
+    // Sequential elements.
+    if !below(&seqs.node, n_nodes, false) {
+        return bad(
+            "bit.seq.node",
+            "an element names a node that does not exist",
+        );
+    }
+    if !seqs.ctrl.iter().all(|&[a, b]| {
+        a < n_nodes.saturating_mul(2) && (b == NONE || b < n_nodes.saturating_mul(2))
+    }) {
+        return bad(
+            "bit.seq.ctrl",
+            "a control literal names a node that does not exist",
+        );
+    }
+    if !lit_below(&seqs.data, false) {
+        return bad("bit.seq.data", "a literal names a node that does not exist");
+    }
+    if !lit_below(&seqs.async_, true) {
+        return bad(
+            "bit.seq.async",
+            "a literal names a node that does not exist",
+        );
+    }
+    if !lit_below(&seqs.sync, true) {
+        return bad("bit.seq.sync", "a literal names a node that does not exist");
+    }
+
+    // Cells.
+    if !below(&cells.module, n_mod, false) {
+        return bad("bit.cells.module", "a cell is not in a module");
+    }
+    if !ranges_fit(&cells.pins, cells.pin_lit.len()) {
+        return bad(
+            "bit.cells.pins",
+            "an input range is past the cell pin literals",
+        );
+    }
+    if !lit_below(&cells.pin_lit, false) {
+        return bad(
+            "bit.cell_pins.lit",
+            "a literal names a node that does not exist",
+        );
+    }
+
+    // Instances.
+    if !below(&insts.module, n_mod, false) {
+        return bad("bit.insts.module", "an instance is not in a module");
+    }
+    if !below(&insts.callee, n_mod, false) {
+        return bad(
+            "bit.insts.callee",
+            "an instance names a module that does not exist",
+        );
+    }
+    if !below(&insts.name, n_str, false) {
+        return bad("bit.insts.name", "a name is not a string");
+    }
+    if !ranges_fit(&insts.pins, insts.pin_lit.len()) {
+        return bad(
+            "bit.insts.pins",
+            "an input range is past the instance pin literals",
+        );
+    }
+    if !lit_below(&insts.pin_lit, false) {
+        return bad(
+            "bit.inst_pins.lit",
+            "a literal names a node that does not exist",
+        );
+    }
+
+    // Tri-state port nodes.
+    if !below(&tris.module, n_mod, false) {
+        return bad("bit.tri.module", "a tri-state port node is not in a module");
+    }
+    if !lit_below(&tris.en, false) {
+        return bad("bit.tri.en", "a literal names a node that does not exist");
+    }
+    if !lit_below(&tris.data, false) {
+        return bad("bit.tri.data", "a literal names a node that does not exist");
+    }
+
+    Ok(Arc::new(BitIr::from_tables(
+        modules, nodes, ports, seqs, cells, insts, tris, strings,
+    )))
+}
+
+fn live<'a>(name: &'static str, c: &'a Column<bool>) -> RawSection<'a> {
+    RawSection::mapped(name, ElemKind::U8, c, |b| u8::from(*b))
+}
+
+fn u32s<'a>(name: &'static str, c: &'a Column<u32>) -> RawSection<'a> {
+    RawSection::pod(name, ElemKind::U32, c)
+}
+
+fn u32x2<'a>(name: &'static str, c: &'a Column<[u32; 2]>) -> RawSection<'a> {
+    RawSection::pod(name, ElemKind::U32x2, c)
+}
+
+impl Extension for BitIr {
+    fn def(&self) -> &'static ExtensionDef {
+        &BIT
+    }
+
+    fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
+        let (offsets, bytes) =
+            RawSection::strings("bit.strings.offsets", "bit.strings.bytes", &self.strings)?;
+        let (mods, nodes, ports, seqs) = (&self.modules, &self.nodes, &self.ports, &self.seqs);
+        let (cells, insts, tris) = (&self.cells, &self.insts, &self.tris);
+        let all = vec![
+            u32s("bit.cell_pins.lit", &cells.pin_lit),
+            live("bit.cells.alive", &cells.alive),
+            RawSection::dp_region_tags("bit.cells.dp_region", &cells.dp_region),
+            RawSection::mapped("bit.cells.kind", ElemKind::U8, &cells.kind, |k| k.code()),
+            u32s("bit.cells.libcell", &cells.libcell),
+            u32s("bit.cells.module", &cells.module),
+            u32x2("bit.cells.pins", &cells.pins),
+            u32s("bit.inst_pins.lit", &insts.pin_lit),
+            live("bit.insts.alive", &insts.alive),
+            u32s("bit.insts.callee", &insts.callee),
+            u32s("bit.insts.module", &insts.module),
+            u32s("bit.insts.name", &insts.name),
+            u32x2("bit.insts.pins", &insts.pins),
+            live("bit.modules.alive", &mods.alive),
+            u32s("bit.modules.name", &mods.name),
+            live("bit.nodes.alive", &nodes.alive),
+            RawSection::dp_region_tags("bit.nodes.dp_region", &nodes.dp_region),
+            u32x2("bit.nodes.fanin", &nodes.fanin),
+            RawSection::mapped("bit.nodes.kind", ElemKind::U8, &nodes.kind, |k| k.code()),
+            u32s("bit.nodes.module", &nodes.module),
+            u32s("bit.ports.bit", &ports.bit),
+            RawSection::mapped("bit.ports.dir", ElemKind::U8, &ports.dir, |d| d.code()),
+            u32s("bit.ports.driver", &ports.driver),
+            u32s("bit.ports.module", &ports.module),
+            u32s("bit.ports.name", &ports.name),
+            u32s("bit.seq.async", &seqs.async_),
+            u32x2("bit.seq.ctrl", &seqs.ctrl),
+            u32s("bit.seq.data", &seqs.data),
+            RawSection::pod("bit.seq.flags", ElemKind::U8, &seqs.flags),
+            RawSection::mapped("bit.seq.kind", ElemKind::U8, &seqs.kind, |k| k.code()),
+            u32s("bit.seq.node", &seqs.node),
+            u32s("bit.seq.sync", &seqs.sync),
+            bytes,
+            offsets,
+            live("bit.tri.alive", &tris.alive),
+            u32s("bit.tri.cell", &tris.cell),
+            u32s("bit.tri.data", &tris.data),
+            u32s("bit.tri.en", &tris.en),
+            u32s("bit.tri.module", &tris.module),
+        ];
+        Ok(all)
+    }
+
+    fn content_eq(&self, other: &dyn Extension) -> bool {
+        other
+            .downcast_ref::<BitIr>()
+            .is_some_and(|o| BitIr::content_eq(self, o))
+    }
+
+    fn retag(&self, from: DpRegionId, to: Option<DpRegionId>) -> Option<Arc<dyn Extension>> {
+        if to == Some(from) || !self.has_dp_region(from) {
+            return None;
+        }
+        let mut out = self.clone();
+        match to {
+            None => out.clear_dp_region(from),
+            Some(into) => out.merge_dp_region(into, from),
+        };
+        Some(Arc::new(out))
+    }
+}

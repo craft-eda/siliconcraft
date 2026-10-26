@@ -1,0 +1,1259 @@
+//! The Bit IR model: tables, builder, queries and edits.
+#![allow(
+    clippy::many_single_char_names,
+    reason = "literals and ids read best as a, b, c, m, n"
+)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use sc_api::diag::Diagnostic;
+use sc_core::id::{DpRegionId, LibCellId};
+use sc_db::Column;
+use sc_db::error::{DB0001, DB0002};
+
+use crate::codes::{BIT0001, BIT0002, BIT0003, BIT0101, BIT0106, BIT0107};
+use crate::ids::{
+    BInstId, BModuleId, BPortId, BStrId, CellId, MAX_NODES, NONE, NodeId, SeqId, TriId,
+};
+use crate::kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SYNC_SETS};
+use crate::lit::Lit;
+
+/// Whether a control sets or resets its element.
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub enum SetReset {
+    /// The element takes 1 while the control is active.
+    Set,
+    /// The element takes 0 while the control is active.
+    Reset,
+}
+
+/// The parameters of a `bit.dff`.
+///
+/// The polarity is the complement bit of each literal: a complemented clock is the falling
+/// edge, and a complemented enable, set or reset is active low. The priority is the
+/// asynchronous control, then the synchronous control, then the enable.
+#[derive(Copy, Clone, Debug)]
+pub struct DffSpec {
+    /// The clock.
+    pub clk: Lit,
+    /// The data input.
+    pub d: Lit,
+    /// The enable, if any.
+    pub en: Option<Lit>,
+    /// The asynchronous set or reset, if any.
+    pub async_ctrl: Option<(Lit, SetReset)>,
+    /// The synchronous set or reset, if any.
+    pub sync_ctrl: Option<(Lit, SetReset)>,
+}
+
+/// A sequential element as stored, with typed fields.
+#[derive(Copy, Clone, Debug)]
+pub struct SeqInfo {
+    /// `Dff`, `Latch` or `ClockGate`.
+    pub kind: NodeKind,
+    /// The output node.
+    pub node: NodeId,
+    /// The clock of a flop or clock gate; none for a latch.
+    pub clk: Option<Lit>,
+    /// The enable: optional for a flop, the gate enable of a latch or clock gate.
+    pub en: Option<Lit>,
+    /// The data input, or the test enable of a clock gate.
+    pub data: Lit,
+    /// The asynchronous control of a flop.
+    pub async_ctrl: Option<(Lit, SetReset)>,
+    /// The synchronous control of a flop.
+    pub sync_ctrl: Option<(Lit, SetReset)>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ModTable {
+    pub alive: Column<bool>,
+    pub name: Column<u32>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct NodeTable {
+    pub alive: Column<bool>,
+    pub fanin: Column<[u32; 2]>,
+    pub kind: Column<NodeKind>,
+    pub module: Column<u32>,
+    pub dp_region: Column<Option<DpRegionId>>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PortTable {
+    pub bit: Column<u32>,
+    pub dir: Column<BitPortDir>,
+    pub driver: Column<u32>,
+    pub module: Column<u32>,
+    pub name: Column<u32>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SeqTable {
+    pub async_: Column<u32>,
+    pub ctrl: Column<[u32; 2]>,
+    pub data: Column<u32>,
+    pub flags: Column<u8>,
+    pub kind: Column<NodeKind>,
+    pub node: Column<u32>,
+    pub sync: Column<u32>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CellTable {
+    pub alive: Column<bool>,
+    pub kind: Column<CellKind>,
+    pub libcell: Column<u32>,
+    pub module: Column<u32>,
+    pub pins: Column<[u32; 2]>,
+    pub dp_region: Column<Option<DpRegionId>>,
+    pub pin_lit: Column<u32>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct InstTable {
+    pub alive: Column<bool>,
+    pub callee: Column<u32>,
+    pub module: Column<u32>,
+    pub name: Column<u32>,
+    pub pins: Column<[u32; 2]>,
+    pub pin_lit: Column<u32>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TriTable {
+    pub alive: Column<bool>,
+    pub cell: Column<u32>,
+    pub data: Column<u32>,
+    pub en: Column<u32>,
+    pub module: Column<u32>,
+}
+
+/// A place that holds a literal.
+#[derive(Copy, Clone)]
+enum Slot {
+    Fanin(u32, usize),
+    SeqCtrl(u32, usize),
+    SeqData(u32),
+    SeqAsync(u32),
+    SeqSync(u32),
+    CellPin(u32),
+    InstPin(u32),
+    PortDriver(u32),
+    TriEn(u32),
+    TriData(u32),
+}
+
+fn same<T: Clone + PartialEq>(a: &Column<T>, b: &Column<T>) -> bool {
+    a.len() == b.len() && a.iter().eq(b.iter())
+}
+
+fn bit0101(what: String) -> Diagnostic {
+    Diagnostic::error(BIT0101, what)
+}
+
+/// A bit-level circuit: modules of AND and XOR nodes with complemented edges, sequential
+/// elements, multi-output cell nodes, instances and ports.
+///
+/// Node 0 is the one constant-0 node and belongs to no module. A literal is
+/// `node << 1 | complement` ([`Lit`]). IDs follow creation order and rows are never reused.
+/// The value is strictly 2-state. It is stored in a design as the extension
+/// [`BIT`](crate::BIT).
+#[derive(Clone, Debug)]
+pub struct BitIr {
+    pub(crate) modules: ModTable,
+    pub(crate) nodes: NodeTable,
+    pub(crate) ports: PortTable,
+    pub(crate) seqs: SeqTable,
+    pub(crate) cells: CellTable,
+    pub(crate) insts: InstTable,
+    pub(crate) tris: TriTable,
+    pub(crate) strings: Column<Arc<str>>,
+    interner: BTreeMap<Arc<str>, u32>,
+    /// Per module: the number of input ports and of output ports (tri-state ports excluded).
+    mod_ports: Vec<[u32; 2]>,
+    max_nodes: u32,
+}
+
+impl Default for BitIr {
+    fn default() -> Self {
+        BitIr::new()
+    }
+}
+
+impl BitIr {
+    /// An empty Bit IR: node 0, the constant, and nothing else.
+    #[must_use]
+    pub fn new() -> BitIr {
+        let mut ir = BitIr::from_tables(
+            ModTable::default(),
+            NodeTable::default(),
+            PortTable::default(),
+            SeqTable::default(),
+            CellTable::default(),
+            InstTable::default(),
+            TriTable::default(),
+            Column::new(),
+        );
+        ir.nodes.alive.push(true);
+        ir.nodes.fanin.push([0, 0]);
+        ir.nodes.kind.push(NodeKind::Const0);
+        ir.nodes.module.push(NONE);
+        ir.nodes.dp_region.push(None);
+        ir
+    }
+
+    /// Builds a value from loaded tables, which the loader has checked.
+    #[allow(clippy::too_many_arguments, reason = "one argument per table")]
+    pub(crate) fn from_tables(
+        modules: ModTable,
+        nodes: NodeTable,
+        ports: PortTable,
+        seqs: SeqTable,
+        cells: CellTable,
+        insts: InstTable,
+        tris: TriTable,
+        strings: Column<Arc<str>>,
+    ) -> BitIr {
+        let mut interner = BTreeMap::new();
+        for (i, s) in strings.iter().enumerate() {
+            interner
+                .entry(Arc::clone(s))
+                .or_insert_with(|| u32::try_from(i).unwrap_or(NONE));
+        }
+        let mut mod_ports = vec![[0u32; 2]; modules.alive.len() as usize];
+        for i in 0..ports.dir.len() {
+            let m = *ports.module.get(i) as usize;
+            let col = match ports.dir.get(i) {
+                BitPortDir::In => 0,
+                BitPortDir::Out => 1,
+                BitPortDir::TriOut => continue,
+            };
+            if let Some(c) = mod_ports.get_mut(m) {
+                c[col] += 1;
+            }
+        }
+        BitIr {
+            modules,
+            nodes,
+            ports,
+            seqs,
+            cells,
+            insts,
+            tris,
+            strings,
+            interner,
+            mod_ports,
+            max_nodes: MAX_NODES,
+        }
+    }
+
+    /// Lowers the node limit, so a test can reach it.
+    #[cfg(test)]
+    pub(crate) fn set_max_nodes_for_test(&mut self, n: u32) {
+        self.max_nodes = n;
+    }
+
+    fn intern(&mut self, s: &str) -> u32 {
+        if let Some(&id) = self.interner.get(s) {
+            return id;
+        }
+        let id = self.strings.len();
+        let a: Arc<str> = Arc::from(s);
+        self.strings.push(Arc::clone(&a));
+        self.interner.insert(a, id);
+        id
+    }
+
+    // ---- checks ----
+
+    fn check_module(&self, m: BModuleId) -> Result<(), Diagnostic> {
+        if m.raw() >= self.modules.alive.len() {
+            Err(Diagnostic::error(DB0002, format!("{m} is out of range")))
+        } else if !*self.modules.alive.get(m.raw()) {
+            Err(Diagnostic::error(DB0001, format!("{m} is deleted")))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// `l` must name a live node of module `m`, or node 0.
+    fn check_lit(&self, m: BModuleId, l: Lit) -> Result<(), Diagnostic> {
+        let n = l.node().raw();
+        if n >= self.nodes.alive.len() {
+            return Err(bit0101(format!(
+                "literal {} names {}, which does not exist",
+                l.raw(),
+                l.node()
+            )));
+        }
+        if !*self.nodes.alive.get(n) {
+            return Err(bit0101(format!(
+                "literal {} names {}, which is dead",
+                l.raw(),
+                l.node()
+            )));
+        }
+        if n != 0 && *self.nodes.module.get(n) != m.raw() {
+            return Err(bit0101(format!(
+                "literal {} names {}, which is in another module than {m}",
+                l.raw(),
+                l.node()
+            )));
+        }
+        Ok(())
+    }
+
+    fn check_lits(&self, m: BModuleId, lits: &[Lit]) -> Result<(), Diagnostic> {
+        lits.iter().try_for_each(|&l| self.check_lit(m, l))
+    }
+
+    /// Room for `n` more nodes.
+    fn room(&self, n: u32) -> Result<(), Diagnostic> {
+        match self.nodes.alive.len().checked_add(n) {
+            Some(total) if total <= self.max_nodes => Ok(()),
+            _ => Err(Diagnostic::error(
+                BIT0002,
+                format!("a Bit IR holds at most {} nodes", self.max_nodes),
+            )),
+        }
+    }
+
+    fn push_node(
+        &mut self,
+        module: u32,
+        kind: NodeKind,
+        fanin: [u32; 2],
+        dp: Option<DpRegionId>,
+    ) -> NodeId {
+        let id = self.nodes.alive.push(true);
+        self.nodes.fanin.push(fanin);
+        self.nodes.kind.push(kind);
+        self.nodes.module.push(module);
+        self.nodes.dp_region.push(dp);
+        NodeId::new(id)
+    }
+
+    fn push_port(
+        &mut self,
+        m: BModuleId,
+        name: &str,
+        bit: u32,
+        dir: BitPortDir,
+        driver: u32,
+    ) -> BPortId {
+        let name = self.intern(name);
+        let id = self.ports.bit.push(bit);
+        self.ports.dir.push(dir);
+        self.ports.driver.push(driver);
+        self.ports.module.push(m.raw());
+        self.ports.name.push(name);
+        match dir {
+            BitPortDir::In => self.mod_ports[m.index()][0] += 1,
+            BitPortDir::Out => self.mod_ports[m.index()][1] += 1,
+            BitPortDir::TriOut => {}
+        }
+        BPortId::new(id)
+    }
+
+    // ---- builder ----
+
+    /// Adds a module.
+    pub fn add_module(&mut self, name: &str) -> BModuleId {
+        let name = self.intern(name);
+        let id = self.modules.alive.push(true);
+        self.modules.name.push(name);
+        self.mod_ports.push([0, 0]);
+        BModuleId::new(id)
+    }
+
+    /// Adds an input port bit and its node, and returns the node's literal.
+    ///
+    /// # Errors
+    /// `DB0001` or `DB0002` for a dead or missing module, `BIT0002` at the node limit.
+    pub fn add_input(&mut self, m: BModuleId, name: &str, bit: u32) -> Result<Lit, Diagnostic> {
+        self.check_module(m)?;
+        self.room(1)?;
+        let port = self.ports.bit.len();
+        let node = self.push_node(m.raw(), NodeKind::Input, [port, 0], None);
+        let lit = Lit::new(node, false);
+        self.push_port(m, name, bit, BitPortDir::In, lit.raw());
+        Ok(lit)
+    }
+
+    /// Adds an output port bit driven by `driver`.
+    ///
+    /// # Errors
+    /// `DB0001` or `DB0002` for a dead or missing module, `BIT0101` for a driver that is not
+    /// valid.
+    pub fn add_output(
+        &mut self,
+        m: BModuleId,
+        name: &str,
+        bit: u32,
+        driver: Lit,
+    ) -> Result<BPortId, Diagnostic> {
+        self.check_module(m)?;
+        self.check_lit(m, driver)?;
+        Ok(self.push_port(m, name, bit, BitPortDir::Out, driver.raw()))
+    }
+
+    /// Adds a tri-state output port bit: the port node that binds the enable `en`, the data
+    /// `data` and the library cell `cell` that drives the port. Optimisation does not look
+    /// inside it.
+    ///
+    /// # Errors
+    /// `DB0001` or `DB0002` for a dead or missing module, `BIT0101` for an enable or data
+    /// literal that is not valid.
+    pub fn add_tri_output(
+        &mut self,
+        m: BModuleId,
+        name: &str,
+        bit: u32,
+        en: Lit,
+        data: Lit,
+        cell: LibCellId,
+    ) -> Result<TriId, Diagnostic> {
+        self.check_module(m)?;
+        self.check_lits(m, &[en, data])?;
+        let id = self.tris.alive.push(true);
+        self.tris.cell.push(cell.raw());
+        self.tris.data.push(data.raw());
+        self.tris.en.push(en.raw());
+        self.tris.module.push(m.raw());
+        self.push_port(m, name, bit, BitPortDir::TriOut, id);
+        Ok(TriId::new(id))
+    }
+
+    /// Adds `a & b`. The fanins are stored in literal order. There is no hashing and no
+    /// simplification: the same AND twice is two nodes.
+    ///
+    /// # Errors
+    /// `DB0001` or `DB0002` for a dead or missing module, `BIT0101` for a fanin that is not
+    /// valid, `BIT0002` at the node limit.
+    pub fn and(
+        &mut self,
+        m: BModuleId,
+        a: Lit,
+        b: Lit,
+        dp_region: Option<DpRegionId>,
+    ) -> Result<Lit, Diagnostic> {
+        self.check_module(m)?;
+        self.check_lits(m, &[a, b])?;
+        self.room(1)?;
+        let (x, y) = if a <= b { (a, b) } else { (b, a) };
+        let n = self.push_node(m.raw(), NodeKind::And, [x.raw(), y.raw()], dp_region);
+        Ok(Lit::new(n, false))
+    }
+
+    /// Adds `a ^ b`. The node stores the fanins uncomplemented, in literal order, and the
+    /// returned literal is complemented for an odd number of complements.
+    ///
+    /// # Errors
+    /// As [`BitIr::and`].
+    pub fn xor(
+        &mut self,
+        m: BModuleId,
+        a: Lit,
+        b: Lit,
+        dp_region: Option<DpRegionId>,
+    ) -> Result<Lit, Diagnostic> {
+        self.check_module(m)?;
+        self.check_lits(m, &[a, b])?;
+        self.room(1)?;
+        let flip = a.is_compl() != b.is_compl();
+        let (pa, pb) = (Lit::new(a.node(), false), Lit::new(b.node(), false));
+        let (x, y) = if pa <= pb { (pa, pb) } else { (pb, pa) };
+        let n = self.push_node(m.raw(), NodeKind::Xor, [x.raw(), y.raw()], dp_region);
+        Ok(Lit::new(n, flip))
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "one argument per stored column")]
+    fn push_seq(
+        &mut self,
+        m: BModuleId,
+        kind: NodeKind,
+        ctrl: [u32; 2],
+        data: u32,
+        async_: u32,
+        sync: u32,
+        flags: u8,
+        dp: Option<DpRegionId>,
+    ) -> (SeqId, Lit) {
+        let seq = self.seqs.node.len();
+        let node = self.push_node(m.raw(), kind, [seq, 0], dp);
+        self.seqs.async_.push(async_);
+        self.seqs.ctrl.push(ctrl);
+        self.seqs.data.push(data);
+        self.seqs.flags.push(flags);
+        self.seqs.kind.push(kind);
+        self.seqs.node.push(node.raw());
+        self.seqs.sync.push(sync);
+        (SeqId::new(seq), Lit::new(node, false))
+    }
+
+    /// Adds a `bit.dff` and returns it with its output literal. For feedback, give a
+    /// placeholder `d` and close the loop with [`BitIr::set_seq_data`].
+    ///
+    /// # Errors
+    /// `DB0001` or `DB0002` for a dead or missing module, `BIT0101` for a literal that is not
+    /// valid, `BIT0002` at the node limit.
+    pub fn dff(
+        &mut self,
+        m: BModuleId,
+        spec: DffSpec,
+        dp_region: Option<DpRegionId>,
+    ) -> Result<(SeqId, Lit), Diagnostic> {
+        self.check_module(m)?;
+        self.check_lits(m, &[spec.clk, spec.d])?;
+        for l in [spec.en]
+            .into_iter()
+            .chain([spec.async_ctrl, spec.sync_ctrl].map(|c| c.map(|c| c.0)))
+            .flatten()
+        {
+            self.check_lit(m, l)?;
+        }
+        self.room(1)?;
+        let raw = |c: Option<(Lit, SetReset)>| c.map_or(NONE, |c| c.0.raw());
+        let mut flags = 0;
+        if matches!(spec.async_ctrl, Some((_, SetReset::Set))) {
+            flags |= ASYNC_SETS;
+        }
+        if matches!(spec.sync_ctrl, Some((_, SetReset::Set))) {
+            flags |= SYNC_SETS;
+        }
+        Ok(self.push_seq(
+            m,
+            NodeKind::Dff,
+            [spec.clk.raw(), spec.en.map_or(NONE, Lit::raw)],
+            spec.d.raw(),
+            raw(spec.async_ctrl),
+            raw(spec.sync_ctrl),
+            flags,
+            dp_region,
+        ))
+    }
+
+    /// Adds a `bit.latch`, transparent while `en` is active.
+    ///
+    /// # Errors
+    /// As [`BitIr::dff`].
+    pub fn latch(
+        &mut self,
+        m: BModuleId,
+        en: Lit,
+        d: Lit,
+        dp_region: Option<DpRegionId>,
+    ) -> Result<(SeqId, Lit), Diagnostic> {
+        self.check_module(m)?;
+        self.check_lits(m, &[en, d])?;
+        self.room(1)?;
+        Ok(self.push_seq(
+            m,
+            NodeKind::Latch,
+            [en.raw(), NONE],
+            d.raw(),
+            NONE,
+            NONE,
+            0,
+            dp_region,
+        ))
+    }
+
+    /// Adds a `bit.clock_gate`: `clk` gated by `en` or the test enable `te`.
+    ///
+    /// # Errors
+    /// As [`BitIr::dff`].
+    pub fn clock_gate(
+        &mut self,
+        m: BModuleId,
+        clk: Lit,
+        en: Lit,
+        te: Lit,
+        dp_region: Option<DpRegionId>,
+    ) -> Result<(SeqId, Lit), Diagnostic> {
+        self.check_module(m)?;
+        self.check_lits(m, &[clk, en, te])?;
+        self.room(1)?;
+        Ok(self.push_seq(
+            m,
+            NodeKind::ClockGate,
+            [clk.raw(), en.raw()],
+            te.raw(),
+            NONE,
+            NONE,
+            0,
+            dp_region,
+        ))
+    }
+
+    /// Sets the data input of a sequential element (the test enable of a clock gate).
+    ///
+    /// # Errors
+    /// `DB0002` for a missing element, `DB0001` for a dead one, `BIT0101` for a literal that
+    /// is not valid in its module.
+    pub fn set_seq_data(&mut self, seq: SeqId, d: Lit) -> Result<(), Diagnostic> {
+        if seq.raw() >= self.seqs.node.len() {
+            return Err(Diagnostic::error(DB0002, format!("{seq} is out of range")));
+        }
+        let node = *self.seqs.node.get(seq.raw());
+        if !*self.nodes.alive.get(node) {
+            return Err(Diagnostic::error(DB0001, format!("{seq} is deleted")));
+        }
+        let m = BModuleId::new(*self.nodes.module.get(node));
+        self.check_lit(m, d)?;
+        self.seqs.data.set(seq.raw(), d.raw());
+        Ok(())
+    }
+
+    /// Adds a multi-output cell node bound to the library cell `cell`. The inputs are in pin
+    /// order; the outputs are new `cell_out` nodes with consecutive IDs, in pin order.
+    ///
+    /// # Errors
+    /// `BIT0106` when the input count is not the one of `kind`, `DB0001` or `DB0002` for a
+    /// dead or missing module, `BIT0101` for an input that is not valid, `BIT0002` at the
+    /// node limit.
+    pub fn cell(
+        &mut self,
+        m: BModuleId,
+        kind: CellKind,
+        cell: LibCellId,
+        inputs: &[Lit],
+        dp_region: Option<DpRegionId>,
+    ) -> Result<(CellId, Vec<Lit>), Diagnostic> {
+        self.check_module(m)?;
+        if inputs.len() != kind.input_count() as usize {
+            return Err(Diagnostic::error(
+                BIT0106,
+                format!(
+                    "a {kind:?} cell has {} input pins, but {} were given",
+                    kind.input_count(),
+                    inputs.len()
+                ),
+            ));
+        }
+        self.check_lits(m, inputs)?;
+        self.room(kind.output_count())?;
+        let start = self.cells.pin_lit.len();
+        for l in inputs {
+            self.cells.pin_lit.push(l.raw());
+        }
+        let id = self.cells.alive.push(true);
+        self.cells.kind.push(kind);
+        self.cells.libcell.push(cell.raw());
+        self.cells.module.push(m.raw());
+        self.cells.pins.push([start, kind.input_count()]);
+        self.cells.dp_region.push(dp_region);
+        let outs = (0..kind.output_count())
+            .map(|pin| {
+                let n = self.push_node(m.raw(), NodeKind::CellOut, [id, pin], dp_region);
+                Lit::new(n, false)
+            })
+            .collect();
+        Ok((CellId::new(id), outs))
+    }
+
+    /// Adds an instance of `callee` in `m`. The inputs are in the port order of the callee's
+    /// input ports; the outputs are new `inst_out` nodes, one per output port of the callee
+    /// (tri-state ports are not instance outputs).
+    ///
+    /// # Errors
+    /// `BIT0107` when `callee` is missing, dead or `m` itself, or the input count differs
+    /// from the callee's input ports; `DB0001` or `DB0002` for a dead or missing `m`,
+    /// `BIT0101` for an input that is not valid, `BIT0002` at the node limit.
+    pub fn inst(
+        &mut self,
+        m: BModuleId,
+        callee: BModuleId,
+        name: &str,
+        inputs: &[Lit],
+    ) -> Result<(BInstId, Vec<Lit>), Diagnostic> {
+        self.check_module(m)?;
+        if callee == m
+            || callee.raw() >= self.modules.alive.len()
+            || !*self.modules.alive.get(callee.raw())
+        {
+            return Err(Diagnostic::error(
+                BIT0107,
+                format!("{callee} is not a live module other than {m}"),
+            ));
+        }
+        let [n_in, n_out] = self.mod_ports[callee.index()];
+        if inputs.len() != n_in as usize {
+            return Err(Diagnostic::error(
+                BIT0107,
+                format!(
+                    "{callee} has {n_in} input ports, but the instance has {} inputs",
+                    inputs.len()
+                ),
+            ));
+        }
+        self.check_lits(m, inputs)?;
+        self.room(n_out)?;
+        let name = self.intern(name);
+        let start = self.insts.pin_lit.len();
+        for l in inputs {
+            self.insts.pin_lit.push(l.raw());
+        }
+        let id = self.insts.alive.push(true);
+        self.insts.callee.push(callee.raw());
+        self.insts.module.push(m.raw());
+        self.insts.name.push(name);
+        self.insts
+            .pins
+            .push([start, u32::try_from(inputs.len()).unwrap_or(NONE)]);
+        let outs = (0..n_out)
+            .map(|k| {
+                Lit::new(
+                    self.push_node(m.raw(), NodeKind::InstOut, [id, k], None),
+                    false,
+                )
+            })
+            .collect();
+        Ok((BInstId::new(id), outs))
+    }
+
+    // ---- queries ----
+
+    /// The live modules, in ID order.
+    #[must_use]
+    pub fn modules(&self) -> Vec<BModuleId> {
+        (0..self.modules.alive.len())
+            .filter(|&i| *self.modules.alive.get(i))
+            .map(BModuleId::new)
+            .collect()
+    }
+
+    /// The name of a module.
+    ///
+    /// # Panics
+    /// Panics when `m` is not a module of this value.
+    #[must_use]
+    pub fn module_name(&self, m: BModuleId) -> &str {
+        self.str(BStrId::new(*self.modules.name.get(m.raw())))
+    }
+
+    /// A string of the pool.
+    ///
+    /// # Panics
+    /// Panics when `s` is not a string of this value.
+    #[must_use]
+    pub fn str(&self, s: BStrId) -> &str {
+        self.strings.get(s.raw())
+    }
+
+    /// The number of strings in the pool.
+    #[must_use]
+    pub fn str_count(&self) -> u32 {
+        self.strings.len()
+    }
+
+    /// The number of nodes, live and dead, including node 0.
+    #[must_use]
+    pub fn node_count(&self) -> u32 {
+        self.nodes.alive.len()
+    }
+
+    /// The number of cell nodes, live and dead.
+    #[must_use]
+    pub fn cell_count(&self) -> u32 {
+        self.cells.alive.len()
+    }
+
+    /// The live nodes of a module, in ID order. Node 0 is in no module.
+    #[must_use]
+    pub fn nodes_of(&self, m: BModuleId) -> Vec<NodeId> {
+        (0..self.nodes.alive.len())
+            .filter(|&i| *self.nodes.alive.get(i) && *self.nodes.module.get(i) == m.raw())
+            .map(NodeId::new)
+            .collect()
+    }
+
+    /// The ports of a module, in ID order.
+    #[must_use]
+    pub fn ports_of(&self, m: BModuleId) -> Vec<BPortId> {
+        (0..self.ports.module.len())
+            .filter(|&i| *self.ports.module.get(i) == m.raw())
+            .map(BPortId::new)
+            .collect()
+    }
+
+    /// The live cell nodes of a module, in ID order.
+    #[must_use]
+    pub fn cells_of(&self, m: BModuleId) -> Vec<CellId> {
+        (0..self.cells.alive.len())
+            .filter(|&i| *self.cells.alive.get(i) && *self.cells.module.get(i) == m.raw())
+            .map(CellId::new)
+            .collect()
+    }
+
+    /// The live instances of a module, in ID order.
+    #[must_use]
+    pub fn insts_of(&self, m: BModuleId) -> Vec<BInstId> {
+        (0..self.insts.alive.len())
+            .filter(|&i| *self.insts.alive.get(i) && *self.insts.module.get(i) == m.raw())
+            .map(BInstId::new)
+            .collect()
+    }
+
+    /// The live tri-state port nodes of a module, in ID order.
+    #[must_use]
+    pub fn tris_of(&self, m: BModuleId) -> Vec<TriId> {
+        (0..self.tris.alive.len())
+            .filter(|&i| *self.tris.alive.get(i) && *self.tris.module.get(i) == m.raw())
+            .map(TriId::new)
+            .collect()
+    }
+
+    /// The kind of a node.
+    ///
+    /// # Panics
+    /// Panics when `n` is not a node of this value.
+    #[must_use]
+    pub fn node_kind(&self, n: NodeId) -> NodeKind {
+        *self.nodes.kind.get(n.raw())
+    }
+
+    /// Whether a node is live.
+    ///
+    /// # Panics
+    /// Panics when `n` is not a node of this value.
+    #[must_use]
+    pub fn is_alive(&self, n: NodeId) -> bool {
+        *self.nodes.alive.get(n.raw())
+    }
+
+    /// The module of a node, or `None` for node 0.
+    ///
+    /// # Panics
+    /// Panics when `n` is not a node of this value.
+    #[must_use]
+    pub fn node_module(&self, n: NodeId) -> Option<BModuleId> {
+        match *self.nodes.module.get(n.raw()) {
+            NONE => None,
+            m => Some(BModuleId::new(m)),
+        }
+    }
+
+    /// The two stored fanin values of a node as literals. For `and` and `xor` these are the
+    /// operands; for other kinds they are `[port or element, pin]` and not literals.
+    ///
+    /// # Panics
+    /// Panics when `n` is not a node of this value.
+    #[must_use]
+    pub fn fanins(&self, n: NodeId) -> [Lit; 2] {
+        self.nodes.fanin.get(n.raw()).map(Lit::from_raw)
+    }
+
+    /// The datapath region tag of a node.
+    ///
+    /// # Panics
+    /// Panics when `n` is not a node of this value.
+    #[must_use]
+    pub fn node_dp_region(&self, n: NodeId) -> Option<DpRegionId> {
+        *self.nodes.dp_region.get(n.raw())
+    }
+
+    /// The sequential element of a `dff`, `latch` or `clock_gate` node.
+    ///
+    /// # Panics
+    /// Panics when `n` is not a node of this value.
+    #[must_use]
+    pub fn seq_of(&self, n: NodeId) -> Option<SeqId> {
+        self.node_kind(n)
+            .is_seq()
+            .then(|| SeqId::new(self.nodes.fanin.get(n.raw())[0]))
+    }
+
+    /// A sequential element with typed fields.
+    ///
+    /// # Panics
+    /// Panics when `s` is not an element of this value.
+    #[must_use]
+    pub fn seq_info(&self, s: SeqId) -> SeqInfo {
+        let i = s.raw();
+        let kind = *self.seqs.kind.get(i);
+        let [c0, c1] = *self.seqs.ctrl.get(i);
+        let opt = |v: u32| (v != NONE).then(|| Lit::from_raw(v));
+        let flags = *self.seqs.flags.get(i);
+        let ctrl = |v: u32, bit: u8| {
+            opt(v).map(|l| {
+                let sr = if flags & bit != 0 {
+                    SetReset::Set
+                } else {
+                    SetReset::Reset
+                };
+                (l, sr)
+            })
+        };
+        let (clk, en) = if kind == NodeKind::Latch {
+            (None, opt(c0))
+        } else {
+            (opt(c0), opt(c1))
+        };
+        SeqInfo {
+            kind,
+            node: NodeId::new(*self.seqs.node.get(i)),
+            clk,
+            en,
+            data: Lit::from_raw(*self.seqs.data.get(i)),
+            async_ctrl: ctrl(*self.seqs.async_.get(i), ASYNC_SETS),
+            sync_ctrl: ctrl(*self.seqs.sync.get(i), SYNC_SETS),
+        }
+    }
+
+    /// The kind of a cell node.
+    ///
+    /// # Panics
+    /// Panics when `c` is not a cell of this value.
+    #[must_use]
+    pub fn cell_kind(&self, c: CellId) -> CellKind {
+        *self.cells.kind.get(c.raw())
+    }
+
+    /// The library cell a cell node is bound to.
+    ///
+    /// # Panics
+    /// Panics when `c` is not a cell of this value.
+    #[must_use]
+    pub fn cell_libcell(&self, c: CellId) -> LibCellId {
+        LibCellId::new(*self.cells.libcell.get(c.raw()))
+    }
+
+    /// The inputs of a cell node in pin order.
+    ///
+    /// # Panics
+    /// Panics when `c` is not a cell of this value.
+    #[must_use]
+    pub fn cell_inputs(&self, c: CellId) -> Vec<Lit> {
+        let [start, count] = *self.cells.pins.get(c.raw());
+        (start..start + count)
+            .map(|i| Lit::from_raw(*self.cells.pin_lit.get(i)))
+            .collect()
+    }
+
+    /// The module an instance instantiates.
+    ///
+    /// # Panics
+    /// Panics when `i` is not an instance of this value.
+    #[must_use]
+    pub fn inst_callee(&self, i: BInstId) -> BModuleId {
+        BModuleId::new(*self.insts.callee.get(i.raw()))
+    }
+
+    /// The name of an instance.
+    ///
+    /// # Panics
+    /// Panics when `i` is not an instance of this value.
+    #[must_use]
+    pub fn inst_name(&self, i: BInstId) -> BStrId {
+        BStrId::new(*self.insts.name.get(i.raw()))
+    }
+
+    /// The inputs of an instance in port order.
+    ///
+    /// # Panics
+    /// Panics when `i` is not an instance of this value.
+    #[must_use]
+    pub fn inst_inputs(&self, i: BInstId) -> Vec<Lit> {
+        let [start, count] = *self.insts.pins.get(i.raw());
+        (start..start + count)
+            .map(|k| Lit::from_raw(*self.insts.pin_lit.get(k)))
+            .collect()
+    }
+
+    /// The enable of a tri-state port node.
+    ///
+    /// # Panics
+    /// Panics when `t` is not a tri-state port node of this value.
+    #[must_use]
+    pub fn tri_en(&self, t: TriId) -> Lit {
+        Lit::from_raw(*self.tris.en.get(t.raw()))
+    }
+
+    /// The data of a tri-state port node.
+    ///
+    /// # Panics
+    /// Panics when `t` is not a tri-state port node of this value.
+    #[must_use]
+    pub fn tri_data(&self, t: TriId) -> Lit {
+        Lit::from_raw(*self.tris.data.get(t.raw()))
+    }
+
+    /// The library cell of a tri-state port node.
+    ///
+    /// # Panics
+    /// Panics when `t` is not a tri-state port node of this value.
+    #[must_use]
+    pub fn tri_cell(&self, t: TriId) -> LibCellId {
+        LibCellId::new(*self.tris.cell.get(t.raw()))
+    }
+
+    // ---- edits ----
+
+    /// Every slot that holds a literal and belongs to a live row.
+    fn slots(&self) -> impl Iterator<Item = Slot> + '_ {
+        let fanins = (0..self.nodes.alive.len())
+            .filter(|&i| {
+                *self.nodes.alive.get(i)
+                    && matches!(self.nodes.kind.get(i), NodeKind::And | NodeKind::Xor)
+            })
+            .flat_map(|i| [Slot::Fanin(i, 0), Slot::Fanin(i, 1)]);
+        let seqs = (0..self.seqs.node.len())
+            .filter(|&s| *self.nodes.alive.get(*self.seqs.node.get(s)))
+            .flat_map(|s| {
+                [
+                    Slot::SeqCtrl(s, 0),
+                    Slot::SeqCtrl(s, 1),
+                    Slot::SeqData(s),
+                    Slot::SeqAsync(s),
+                    Slot::SeqSync(s),
+                ]
+            });
+        let cells = (0..self.cells.alive.len())
+            .filter(|&c| *self.cells.alive.get(c))
+            .flat_map(|c| {
+                let [start, count] = *self.cells.pins.get(c);
+                (start..start + count).map(Slot::CellPin)
+            });
+        let insts = (0..self.insts.alive.len())
+            .filter(|&c| *self.insts.alive.get(c))
+            .flat_map(|c| {
+                let [start, count] = *self.insts.pins.get(c);
+                (start..start + count).map(Slot::InstPin)
+            });
+        let ports = (0..self.ports.dir.len())
+            .filter(|&p| *self.ports.dir.get(p) == BitPortDir::Out)
+            .map(Slot::PortDriver);
+        let tris = (0..self.tris.alive.len())
+            .filter(|&t| *self.tris.alive.get(t))
+            .flat_map(|t| [Slot::TriEn(t), Slot::TriData(t)]);
+        fanins
+            .chain(seqs)
+            .chain(cells)
+            .chain(insts)
+            .chain(ports)
+            .chain(tris)
+    }
+
+    fn read(&self, s: Slot) -> u32 {
+        match s {
+            Slot::Fanin(i, k) => self.nodes.fanin.get(i)[k],
+            Slot::SeqCtrl(i, k) => self.seqs.ctrl.get(i)[k],
+            Slot::SeqData(i) => *self.seqs.data.get(i),
+            Slot::SeqAsync(i) => *self.seqs.async_.get(i),
+            Slot::SeqSync(i) => *self.seqs.sync.get(i),
+            Slot::CellPin(i) => *self.cells.pin_lit.get(i),
+            Slot::InstPin(i) => *self.insts.pin_lit.get(i),
+            Slot::PortDriver(i) => *self.ports.driver.get(i),
+            Slot::TriEn(i) => *self.tris.en.get(i),
+            Slot::TriData(i) => *self.tris.data.get(i),
+        }
+    }
+
+    fn write(&mut self, s: Slot, v: u32) {
+        match s {
+            Slot::Fanin(i, k) => {
+                let mut f = *self.nodes.fanin.get(i);
+                f[k] = v;
+                self.nodes.fanin.set(i, f);
+            }
+            Slot::SeqCtrl(i, k) => {
+                let mut f = *self.seqs.ctrl.get(i);
+                f[k] = v;
+                self.seqs.ctrl.set(i, f);
+            }
+            Slot::SeqData(i) => self.seqs.data.set(i, v),
+            Slot::SeqAsync(i) => self.seqs.async_.set(i, v),
+            Slot::SeqSync(i) => self.seqs.sync.set(i, v),
+            Slot::CellPin(i) => self.cells.pin_lit.set(i, v),
+            Slot::InstPin(i) => self.insts.pin_lit.set(i, v),
+            Slot::PortDriver(i) => self.ports.driver.set(i, v),
+            Slot::TriEn(i) => self.tris.en.set(i, v),
+            Slot::TriData(i) => self.tris.data.set(i, v),
+        }
+    }
+
+    fn uses(&self, s: Slot, node: u32) -> bool {
+        let v = self.read(s);
+        v != NONE && v >> 1 == node
+    }
+
+    fn check_node(&self, n: NodeId) -> Result<(), Diagnostic> {
+        if n.raw() >= self.nodes.alive.len() {
+            Err(Diagnostic::error(DB0002, format!("{n} is out of range")))
+        } else if !*self.nodes.alive.get(n.raw()) {
+            Err(Diagnostic::error(DB0001, format!("{n} is deleted")))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Sets operand `i` (0 or 1) of an `and` or `xor` node. A complemented literal on an
+    /// `xor` is stored as given: the node computes the XOR of its two literals.
+    ///
+    /// # Errors
+    /// `DB0001` or `DB0002` for a dead or missing node, `BIT0101` when the node is not an
+    /// `and` or `xor`, `i` is above 1, or the literal is not valid in the node's module.
+    pub fn set_fanin(&mut self, node: NodeId, i: usize, l: Lit) -> Result<(), Diagnostic> {
+        self.check_node(node)?;
+        if !matches!(self.node_kind(node), NodeKind::And | NodeKind::Xor) || i > 1 {
+            return Err(bit0101(format!(
+                "{node} has no operand {i} (only and and xor nodes have operands 0 and 1)"
+            )));
+        }
+        self.check_lit(BModuleId::new(*self.nodes.module.get(node.raw())), l)?;
+        self.write(Slot::Fanin(node.raw(), i), l.raw());
+        Ok(())
+    }
+
+    /// Replaces every use of `old` by `new`, and every use of `!old` by `!new`. The uses are
+    /// operands, sequential element inputs, cell and instance inputs, output port drivers
+    /// and tri-state enables and data. The operands of the node of `new` itself are left
+    /// alone. Returns the number of uses replaced.
+    ///
+    /// # Errors
+    /// `DB0001` or `DB0002` for a dead or missing `old`, `BIT0101` when `old` is node 0, when
+    /// `new` is not valid in the module of `old`, or when both are the same node with
+    /// another polarity.
+    pub fn replace_uses(&mut self, old: Lit, new: Lit) -> Result<u32, Diagnostic> {
+        self.check_node(old.node())?;
+        let o = old.node().raw();
+        if o == 0 {
+            return Err(bit0101("the constant cannot be replaced".to_owned()));
+        }
+        self.check_lit(BModuleId::new(*self.nodes.module.get(o)), new)?;
+        if new.node() == old.node() {
+            return if new == old {
+                Ok(0)
+            } else {
+                Err(bit0101(format!(
+                    "{} cannot be replaced by itself with another polarity",
+                    old.node()
+                )))
+            };
+        }
+        let n = new.node().raw();
+        let hits: Vec<Slot> = self
+            .slots()
+            .filter(|&s| self.uses(s, o) && !matches!(s, Slot::Fanin(i, _) if i == n))
+            .collect();
+        let count = u32::try_from(hits.len()).unwrap_or(NONE);
+        for s in hits {
+            let u = self.read(s);
+            self.write(s, new.raw() ^ ((u ^ old.raw()) & 1));
+        }
+        Ok(count)
+    }
+
+    /// Marks a node dead. Its row stays, so IDs are not reused.
+    ///
+    /// # Errors
+    /// `DB0002` for a missing node, `BIT0003` for node 0, `DB0001` for a dead node, `BIT0001`
+    /// when a live row still reads it.
+    pub fn kill_node(&mut self, node: NodeId) -> Result<(), Diagnostic> {
+        if node.raw() >= self.nodes.alive.len() {
+            return Err(Diagnostic::error(DB0002, format!("{node} is out of range")));
+        }
+        if node.raw() == 0 {
+            return Err(Diagnostic::error(
+                BIT0003,
+                "node 0 is the constant and cannot be removed",
+            ));
+        }
+        self.check_node(node)?;
+        if self.slots().any(|s| self.uses(s, node.raw())) {
+            return Err(Diagnostic::error(
+                BIT0001,
+                format!("{node} still has users"),
+            ));
+        }
+        self.nodes.alive.set(node.raw(), false);
+        Ok(())
+    }
+
+    fn retag_rows(&mut self, from: DpRegionId, to: Option<DpRegionId>) -> u32 {
+        let mut n = 0;
+        for i in 0..self.nodes.dp_region.len() {
+            if *self.nodes.dp_region.get(i) == Some(from) {
+                self.nodes.dp_region.set(i, to);
+                n += 1;
+            }
+        }
+        for i in 0..self.cells.dp_region.len() {
+            if *self.cells.dp_region.get(i) == Some(from) {
+                self.cells.dp_region.set(i, to);
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Whether a node or cell carries the tag `r`.
+    pub(crate) fn has_dp_region(&self, r: DpRegionId) -> bool {
+        self.nodes.dp_region.iter().any(|t| *t == Some(r))
+            || self.cells.dp_region.iter().any(|t| *t == Some(r))
+    }
+
+    /// Removes the tag `r` from every node and cell (live or dead) that has it, and returns
+    /// how many rows changed. This and [`BitIr::merge_dp_region`] are the only edits that
+    /// change a tag.
+    pub fn clear_dp_region(&mut self, r: DpRegionId) -> u32 {
+        self.retag_rows(r, None)
+    }
+
+    /// Changes the tag `from` to `into` on every node and cell (live or dead) that has it,
+    /// and returns how many rows changed. Does nothing when the two are the same.
+    pub fn merge_dp_region(&mut self, into: DpRegionId, from: DpRegionId) -> u32 {
+        if into == from {
+            return 0;
+        }
+        self.retag_rows(from, Some(into))
+    }
+
+    /// Whether `other` holds the same tables and strings.
+    #[must_use]
+    pub fn content_eq(&self, other: &BitIr) -> bool {
+        let (a, b) = (self, other);
+        same(&a.modules.alive, &b.modules.alive)
+            && same(&a.modules.name, &b.modules.name)
+            && same(&a.nodes.alive, &b.nodes.alive)
+            && same(&a.nodes.fanin, &b.nodes.fanin)
+            && same(&a.nodes.kind, &b.nodes.kind)
+            && same(&a.nodes.module, &b.nodes.module)
+            && same(&a.nodes.dp_region, &b.nodes.dp_region)
+            && same(&a.ports.bit, &b.ports.bit)
+            && same(&a.ports.dir, &b.ports.dir)
+            && same(&a.ports.driver, &b.ports.driver)
+            && same(&a.ports.module, &b.ports.module)
+            && same(&a.ports.name, &b.ports.name)
+            && same(&a.seqs.async_, &b.seqs.async_)
+            && same(&a.seqs.ctrl, &b.seqs.ctrl)
+            && same(&a.seqs.data, &b.seqs.data)
+            && same(&a.seqs.flags, &b.seqs.flags)
+            && same(&a.seqs.kind, &b.seqs.kind)
+            && same(&a.seqs.node, &b.seqs.node)
+            && same(&a.seqs.sync, &b.seqs.sync)
+            && same(&a.cells.alive, &b.cells.alive)
+            && same(&a.cells.kind, &b.cells.kind)
+            && same(&a.cells.libcell, &b.cells.libcell)
+            && same(&a.cells.module, &b.cells.module)
+            && same(&a.cells.pins, &b.cells.pins)
+            && same(&a.cells.dp_region, &b.cells.dp_region)
+            && same(&a.cells.pin_lit, &b.cells.pin_lit)
+            && same(&a.insts.alive, &b.insts.alive)
+            && same(&a.insts.callee, &b.insts.callee)
+            && same(&a.insts.module, &b.insts.module)
+            && same(&a.insts.name, &b.insts.name)
+            && same(&a.insts.pins, &b.insts.pins)
+            && same(&a.insts.pin_lit, &b.insts.pin_lit)
+            && same(&a.tris.alive, &b.tris.alive)
+            && same(&a.tris.cell, &b.tris.cell)
+            && same(&a.tris.data, &b.tris.data)
+            && same(&a.tris.en, &b.tris.en)
+            && same(&a.tris.module, &b.tris.module)
+            && same(&a.strings, &b.strings)
+    }
+}
