@@ -47,6 +47,7 @@ pub(super) struct RawCommand {
 /// A scan error and where it started, so the scanner can resume after it.
 pub(super) struct Bad {
     pub diag: Diagnostic,
+    /// Where to resume scanning: the end of the bad token if known, else its start.
     pub at: usize,
 }
 
@@ -304,7 +305,9 @@ impl<'a> Scanner<'a> {
                 } else {
                     "text after a closing quote"
                 };
-                return Err(fail(self.file, SDC0001, msg, start, end));
+                let mut bad = fail(self.file, SDC0001, msg, start, end);
+                bad.at = end;
+                return Err(bad);
             }
             words.push(RawWord { kind, start, end });
             self.pos = end;

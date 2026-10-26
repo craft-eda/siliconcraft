@@ -522,21 +522,19 @@ pub const CODES: &[CodeInfo] = &[
         code: SDC0001,
         summary: "SDC syntax error",
         explanation: "The SDC text breaks the syntax: an unclosed brace, quote or bracket, \
-                      text after a closing brace or quote, a command that is not valid UTF-8, \
-                      or a command with the wrong number of arguments. The location is the \
-                      byte range of the problem. Severity: error.",
+                      text after a closing brace or quote, or a file that is not valid UTF-8. \
+                      The location is the byte range of the problem. Severity: error.",
     },
     CodeInfo {
         code: SDC0003,
         summary: "SDC command or option ignored",
         explanation: "The SDC file uses a command or option the reader accepts and skips \
                       because it cannot change timing results, such as `-quiet` on an object \
-                      query. One note per construct, with a count; the note names the \
-                      tracked issue where there is one. Severity: note.",
+                      query. One note per occurrence. Severity: note.",
     },
     CodeInfo {
         code: SDC0005,
-        summary: "SDC value of the wrong type or range",
+        summary: "SDC value of the wrong type",
         explanation: "A value is not what the command or option needs: an object query where \
                       text fits, a query used as a pattern, a query that is not `get_clocks` \
                       or that carries flags where clock names are needed, or a name that is \
@@ -567,8 +565,8 @@ pub const CODES: &[CodeInfo] = &[
         code: SDC0009,
         summary: "SDC limit exceeded",
         explanation: "Brackets, braces or parentheses are nested deeper than the limit of \
-                      64, a list has more than 1048576 elements, or variable substitution \
-                      produced more text than the reader allows in one file. Severity: \
+                      64, a list has more than 1048576 elements, or a file copies \
+                      more than 64 MiB out of variables in total. Severity: \
                       error.",
     },
     CodeInfo {

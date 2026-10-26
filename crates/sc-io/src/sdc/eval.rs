@@ -751,12 +751,13 @@ impl Eval<'_> {
                 }
                 Some(out)
             }
-            Value::List(items) => {
-                let mut out = Vec::new();
-                for item in &items.value {
-                    out.extend(self.clock_names(item)?);
-                }
-                Some(out)
+            Value::List(_) => {
+                self.err_at(
+                    SDC0005,
+                    "`-clock` takes clock names or `get_clocks`",
+                    val.span(),
+                );
+                None
             }
         }
     }
@@ -1362,13 +1363,24 @@ mod tests {
 
     #[test]
     fn spans_never_split_a_character() {
-        let src = "x {a}\u{e9}\u{e9}\ny";
+        for (src, bad) in [
+            ("x \"a\"\u{e9}\ny", "\"a\""),
+            ("x {a}\u{e9}\u{e9}\ny", "{a}"),
+        ] {
+            let (c, d) = run(src);
+            assert_eq!(codes(&d), ["SDC0001"], "{src}");
+            assert_eq!(at(src, &d[0]), bad, "{src}");
+            assert_eq!(names(&c), ["y"], "{src}");
+        }
+    }
+
+    #[test]
+    fn resume_skips_the_bad_token() {
+        // The text after `}` is the error; the `b}c` inside the braces is not a command.
+        let src = "x {a\nb}c\ny";
         let (c, d) = run(src);
         assert_eq!(codes(&d), ["SDC0001"]);
-        assert!(src.is_char_boundary(match &d[0].locations[0] {
-            sc_api::diag::Location::Span { end, .. } => *end as usize,
-            loc @ sc_api::diag::Location::Object { .. } => panic!("{loc:?}"),
-        }));
+        assert_eq!(at(src, &d[0]), "{a\nb}");
         assert_eq!(names(&c), ["y"]);
     }
 
@@ -1426,5 +1438,13 @@ mod tests {
         let (c, d) = eval(b"x \xff", "t.sdc");
         assert!(c.is_empty(), "{c:?}");
         assert_eq!(codes(&d), ["SDC0001"]);
+        assert!(matches!(
+            &d[0].locations[..],
+            [sc_api::diag::Location::Span {
+                start: 2,
+                end: 3,
+                ..
+            }]
+        ));
     }
 }
