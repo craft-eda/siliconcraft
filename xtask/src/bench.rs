@@ -93,12 +93,14 @@ fn parse_reference(text: &str) -> Result<Reference> {
 /// The reference table, or `None` (with a printed note) when the file is missing.
 fn load_reference(root: &Path) -> Result<Option<Reference>> {
     let path = root.join(REFERENCE);
-    if !path.exists() {
-        println!("note: {REFERENCE} does not exist; no reference HPWL to compare with");
-        return Ok(None);
-    }
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("cannot read {}", path.display()))?;
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            println!("note: {REFERENCE} does not exist; no reference HPWL to compare with");
+            return Ok(None);
+        }
+        Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
+    };
     parse_reference(&text)
         .with_context(|| path.display().to_string())
         .map(Some)
@@ -152,13 +154,34 @@ fn peak_rss_kib() -> Option<u64> {
     line.split_whitespace().nth(1)?.parse().ok()
 }
 
+/// The counts `io.read_bookshelf` returns.
+#[derive(Deserialize)]
+struct Counts {
+    nodes: u64,
+    terminals: u64,
+    nets: u64,
+    pins: u64,
+    rows: u64,
+}
+
+/// The file among `files` (the `.aux` and the files it names) with extension `ext`.
+fn with_ext<'a>(files: &'a [PathBuf], ext: &str) -> Result<&'a Path> {
+    files
+        .iter()
+        .find(|p| p.extension().is_some_and(|e| e == ext))
+        .map(PathBuf::as_path)
+        .with_context(|| format!("the aux file names no .{ext} file"))
+}
+
 /// Loads the benchmark `name` through `io.read_bookshelf` and prints its counts and load time.
+/// The input paths are the ones the `.aux` file names.
 fn load_one(reg: &Registry, dir: &Path, name: &str) -> Result<()> {
+    let files = benchmark_files(dir, name)?;
     let tmp = tempfile::tempdir().context("cannot make a temporary directory")?;
-    let f = |ext: &str| dir.join(name).join(format!("{name}.{ext}"));
+    let f = |ext: &str| with_ext(&files, ext);
     let params = json!({
-        "nodes": f("nodes"), "nets": f("nets"), "pl": f("pl"), "scl": f("scl"),
-        "wts": f("wts"), "sclib": tmp.path().join(format!("{name}.sclib")),
+        "nodes": f("nodes")?, "nets": f("nets")?, "pl": f("pl")?, "scl": f("scl")?,
+        "wts": f("wts")?, "sclib": tmp.path().join(format!("{name}.sclib")),
     });
     let mut ctx = Ctx::new(Db::new());
     for d in LibFitKnobs::defs()
@@ -178,14 +201,11 @@ fn load_one(reg: &Registry, dir: &Path, name: &str) -> Result<()> {
         .run_json(&mut ctx, params)
         .map_err(|d| anyhow::anyhow!("{name}: {}", d.message))?;
     let secs = start.elapsed().as_secs_f64();
-    let n = |k: &str| out[k].as_u64().unwrap_or(0);
+    let c: Counts = serde_json::from_value(out)
+        .with_context(|| format!("{name}: unexpected io.read_bookshelf output"))?;
     println!(
         "{name}: nodes {} terminals {} nets {} pins {} rows {} load {secs:.2} s",
-        n("nodes"),
-        n("terminals"),
-        n("nets"),
-        n("pins"),
-        n("rows"),
+        c.nodes, c.terminals, c.nets, c.pins, c.rows,
     );
     Ok(())
 }
@@ -194,15 +214,21 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
     let Suite::Ispd2005 { load } = suite;
     let dir = find_benchmarks(root)?;
     let reference = load_reference(root)?;
+    let mut failed: Vec<String> = Vec::new();
     for name in NAMES {
-        let files = benchmark_files(&dir, name)?;
-        match reference.as_ref().and_then(|r| r.benchmark.get(name)) {
-            Some(e) => println!(
-                "{name}: {} files present, reference HPWL {}",
-                files.len(),
-                e.hpwl
-            ),
-            None => println!("{name}: {} files present", files.len()),
+        match benchmark_files(&dir, name) {
+            Ok(files) => match reference.as_ref().and_then(|r| r.benchmark.get(name)) {
+                Some(e) => println!(
+                    "{name}: {} files present, reference HPWL {}",
+                    files.len(),
+                    e.hpwl
+                ),
+                None => println!("{name}: {} files present", files.len()),
+            },
+            Err(e) => {
+                println!("{name}: FAILED: {e:#}");
+                failed.push(name.to_owned());
+            }
         }
     }
     if let Some(r) = &reference {
@@ -215,11 +241,23 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
         let reg = Registry::standard(&BuildId::from_parts("0.0.0", None, false))
             .map_err(|d| anyhow::anyhow!("registry: {}", d.message))?;
         for name in NAMES {
-            load_one(&reg, &dir, name)?;
+            if let Err(e) = load_one(&reg, &dir, name) {
+                println!("{name}: FAILED: {e:#}");
+                if !failed.iter().any(|f| f == name) {
+                    failed.push(name.to_owned());
+                }
+            }
         }
         if let Some(kib) = peak_rss_kib() {
-            println!("peak resident set size {kib} KiB");
+            println!("peak resident set size over all benchmarks: {kib} KiB");
         }
+    }
+    if !failed.is_empty() {
+        bail!(
+            "{} benchmark(s) failed: {}",
+            failed.len(),
+            failed.join(", ")
+        );
     }
     Ok(())
 }
@@ -255,14 +293,15 @@ mod tests {
 
     #[test]
     fn reference_rejects_bad_values() {
+        let msg = |t: &str| parse_reference(t).unwrap_err().to_string();
         let empty = sample().replace("citation = \"c\"", "citation = \"\"");
-        assert!(parse_reference(&empty).is_err());
+        assert!(msg(&empty).contains("source.citation is empty"));
         let neg = sample().replacen("hpwl = 1.5", "hpwl = -1.0", 1);
-        assert!(parse_reference(&neg).is_err());
+        assert!(msg(&neg).contains("adaptec1 hpwl -1 is not positive"));
         let nan = sample().replacen("hpwl = 1.5", "hpwl = nan", 1);
-        assert!(parse_reference(&nan).is_err());
+        assert!(msg(&nan).contains("adaptec1 hpwl NaN is not positive"));
         let extra = format!("{}[benchmark.other]\nhpwl = 1.0\n", sample());
-        assert!(parse_reference(&extra).is_err());
+        assert!(msg(&extra).contains("unknown benchmark other"));
     }
 
     #[test]
@@ -274,10 +313,12 @@ mod tests {
     #[test]
     fn checked_in_table_parses() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        if root.join(REFERENCE).exists() {
-            let r = load_reference(root).unwrap().unwrap();
-            assert_eq!(r.benchmark.len(), 8);
-        }
+        let r = load_reference(root)
+            .unwrap()
+            .expect("the table is checked in");
+        assert_eq!(r.benchmark.len(), 8);
+        assert!((r.benchmark["adaptec1"].hpwl - 73.30).abs() < 1e-9);
+        assert!((r.benchmark["bigblue4"].hpwl - 743.75).abs() < 1e-9);
     }
 
     #[test]
