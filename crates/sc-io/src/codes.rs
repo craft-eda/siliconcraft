@@ -200,7 +200,6 @@ pub const VLG0119: Code = Code::new("VLG0119");
 pub const VLG0120: Code = Code::new("VLG0120");
 /// An internal error of the Verilog loader (a bug).
 pub const VLG0121: Code = Code::new("VLG0121");
-
 /// A design with no top module, which the Verilog writer needs.
 pub const VLG0201: Code = Code::new("VLG0201");
 /// A name that cannot be written as a Verilog identifier.
