@@ -1,23 +1,28 @@
 //! Annotate mode: DEF placement and floorplan on a design that has a netlist.
 //!
 //! The file must agree with the netlist: the same top module name, the same instances with
-//! the same masters and, when the file has `NETS`, the same connections. The netlist changes
-//! only by the physical-only components, which the file may add. Every check runs before the
-//! first database call.
+//! the same masters, the same ports and, when the file has `NETS`, the same connections. The
+//! netlist changes only by the physical-only components, which the file may add. Every check
+//! runs before the first database call.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, LibCellId, ModuleId, NameId, NetId, PortId};
+use sc_core::geom::{Orient, Point};
+use sc_core::id::{InstId, LibCellId, ModuleId, NameId, NetId, PinId, PortId};
 use sc_db::library::{MasterClass, PinUse};
-use sc_db::{Design, MasterRef, PlaceStatus};
+use sc_db::{Design, MasterRef, PlaceStatus, PortDir};
 
 use crate::Span;
 use crate::codes::{
-    DEF0102, DEF0103, DEF0104, DEF0115, DEF0116, DEF0117, DEF0118, DEF0122, DEF0123,
+    DEF0102, DEF0103, DEF0104, DEF0115, DEF0116, DEF0117, DEF0118, DEF0122, DEF0123, DEF0128,
+    DEF0129, DEF0130,
 };
 use crate::def::load::{Bail, DefSummary, Loader, Mode, NetKey, Plan, Step, count, key};
-use crate::def::model::{NameBit, NetConn, NetUse, Placement};
+use crate::def::model::{DefDir, NameBit, NetConn, NetUse, Placement};
+
+/// The divider of flat hierarchical names in the database (see `names-and-buses.md`).
+const DIVIDER: char = '/';
 
 /// What the checks found out about the netlist and the file.
 pub(super) struct Annotation {
@@ -28,12 +33,23 @@ pub(super) struct Annotation {
     pub(super) comp_inst: Vec<Option<InstId>>,
     /// The live ports of the top module in port order.
     pub(super) ports: Vec<(PortId, NetKey)>,
-    /// The `PINS` entries that are ports, by name; supply and special entries are left out.
+    port_by_key: HashMap<NetKey, PortId>,
+    /// The `PINS` entries that are ports, by name; supply and special entries that are no
+    /// port are left out.
     pub(super) pin_ix: HashMap<NetKey, usize>,
     /// The `PINS` entries that are skipped.
     skipped_pins: HashSet<NetKey>,
-    /// The instances that stay unplaced after the load, with the span to report.
+    /// The instances that are not placed after the load, with the span to report.
     pub(super) unplaced: Vec<(String, Span)>,
+}
+
+/// One connection of a file net, resolved against the netlist.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Conn {
+    Pin(PinId),
+    Port(PortId),
+    /// A connection the netlist has no counterpart for, as the file writes it.
+    Other(String),
 }
 
 fn name(d: &Design, id: NameId) -> &str {
@@ -51,7 +67,29 @@ fn show(n: &NameBit) -> String {
     }
 }
 
+/// How the netlist describes a net, for the diagnostics.
+fn net_key(nl: &Design, id: NetId) -> NetKey {
+    (
+        name(nl, *nl.nets.name.get(id.raw())).to_owned(),
+        nl.nets.bit_of(id),
+    )
+}
+
 impl Loader<'_> {
+    /// The name of the file as the netlist spells it: the divider of the file becomes the
+    /// divider of the database.
+    fn nl_name(&self, s: &str) -> String {
+        if self.def.divider == DIVIDER {
+            s.to_owned()
+        } else {
+            s.replace(self.def.divider, &DIVIDER.to_string())
+        }
+    }
+
+    fn nl_key(&self, k: &NetKey) -> NetKey {
+        (self.nl_name(&k.0), k.1)
+    }
+
     /// Checks the top module: the name of the design and that the netlist is flat.
     pub(super) fn annotate_top(&mut self, nl: &Design) -> Step<Annotation> {
         let def = self.def;
@@ -93,7 +131,7 @@ impl Loader<'_> {
             );
             bad = true;
         }
-        let ports = (0..nl.ports.len())
+        let ports: Vec<(PortId, NetKey)> = (0..nl.ports.len())
             .map(PortId::new)
             .filter(|&p| nl.ports.is_alive(p) && *nl.ports.module.get(p.raw()) == top)
             .map(|p| {
@@ -104,11 +142,13 @@ impl Loader<'_> {
         if bad {
             return Err(Bail);
         }
+        let port_by_key = ports.iter().map(|(p, k)| (k.clone(), *p)).collect();
         Ok(Annotation {
             top,
             insts,
             comp_inst: Vec::new(),
             ports,
+            port_by_key,
             pin_ix: HashMap::new(),
             skipped_pins: HashSet::new(),
             unplaced: Vec::new(),
@@ -151,7 +191,7 @@ impl Loader<'_> {
             let Some(cell) = self.libs.cell(&c.master.value).filter(|_| first) else {
                 continue;
             };
-            match ann.insts.get(c.name.value.as_str()) {
+            match ann.insts.get(&self.nl_name(&c.name.value)) {
                 Some(&(inst, have)) if have == cell => {
                     ann.comp_inst[i] = Some(inst);
                     inst_comp.insert(inst, i);
@@ -193,7 +233,8 @@ impl Loader<'_> {
                 }
             }
         }
-        // The instances that stay unplaced, in instance order, then the added components.
+        // The instances that are not placed after the load, in instance order, then the
+        // added components. A component without a status is unplaced and the file wins.
         let mut by_id: Vec<(InstId, &String)> =
             ann.insts.iter().map(|(n, &(i, _))| (i, n)).collect();
         by_id.sort_by_key(|(i, _)| *i);
@@ -206,7 +247,7 @@ impl Loader<'_> {
                         "COMPONENTS",
                         "instance",
                         def.design.span,
-                        "a netlist instance is not in COMPONENTS and stays unplaced",
+                        "a netlist instance is not in COMPONENTS and keeps its placement status",
                     );
                     if status == PlaceStatus::Unplaced {
                         ann.unplaced.push((n.clone(), def.design.span));
@@ -214,7 +255,16 @@ impl Loader<'_> {
                 }
                 Some(&ci) => {
                     let c = &def.components[ci];
-                    if matches!(c.place, Placement::Unplaced) && status == PlaceStatus::Unplaced {
+                    if matches!(c.place, Placement::Unplaced) {
+                        if status != PlaceStatus::Unplaced {
+                            self.note(
+                                DEF0130,
+                                "COMPONENTS",
+                                "UNPLACED",
+                                c.name.span,
+                                "the file has no placement for a placed netlist instance, so the instance is unplaced",
+                            );
+                        }
                         ann.unplaced.push((n.clone(), c.name.span));
                     }
                 }
@@ -229,170 +279,325 @@ impl Loader<'_> {
         if bad { Err(Bail) } else { Ok(()) }
     }
 
-    /// Checks that the `PINS` entries are ports of the top module.
-    pub(super) fn annotate_pins(&mut self, ann: &mut Annotation) -> Step<()> {
+    /// Checks that the `PINS` entries are ports of the top module and agree with them.
+    /// A special or supply entry is skipped only when it names no port.
+    pub(super) fn annotate_pins(&mut self, nl: &Design, ann: &mut Annotation) -> Step<()> {
         let def = self.def;
-        let ports: HashSet<&NetKey> = ann.ports.iter().map(|(_, k)| k).collect();
         let mut bad = false;
         for (i, p) in def.pins.iter().enumerate() {
             let k = key(&p.name.value);
-            let why = if p.special {
-                Some("SPECIAL")
-            } else if is_supply(p.use_.as_ref()) {
-                Some("USE")
-            } else {
-                None
+            let Some(&port) = ann.port_by_key.get(&k) else {
+                let why = if p.special {
+                    Some("SPECIAL")
+                } else if is_supply(p.use_.as_ref()) {
+                    Some("USE")
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    self.note(
+                        DEF0123,
+                        "PINS",
+                        why,
+                        p.name.span,
+                        "a special or supply pin is skipped, the netlist has no such port",
+                    );
+                    ann.skipped_pins.insert(k);
+                } else {
+                    self.err(
+                        DEF0118,
+                        p.name.span,
+                        format!(
+                            "pin `{}` is not a port of the top module",
+                            show(&p.name.value)
+                        ),
+                    );
+                    bad = true;
+                }
+                continue;
             };
-            if let Some(why) = why {
-                self.note(
-                    DEF0123,
-                    "PINS",
-                    why,
-                    p.name.span,
-                    "a special or supply pin is skipped, the netlist has no such port",
-                );
-                ann.skipped_pins.insert(k);
-            } else if ports.contains(&k) {
-                ann.pin_ix.insert(k, i);
-            } else {
+            ann.pin_ix.insert(k, i);
+            let have = *nl.ports.dir.get(port.raw());
+            let want = p.dir.map(|d| match d {
+                DefDir::Input => PortDir::Input,
+                DefDir::Output => PortDir::Output,
+                DefDir::Inout | DefDir::Feedthru => PortDir::Inout,
+            });
+            if want.is_some_and(|w| w != have) {
                 self.err(
-                    DEF0118,
+                    DEF0128,
                     p.name.span,
                     format!(
-                        "pin `{}` is not a port of the top module",
+                        "pin `{}` has another DIRECTION than the port of the netlist",
                         show(&p.name.value)
                     ),
                 );
                 bad = true;
             }
+            // With NETS, the connections of the nets cover the net of the pin.
+            if def.nets.is_none() {
+                let net = nl.ports.net_of(port).map(|n| net_key(nl, n));
+                if net.as_ref() != Some(&self.nl_key(&key(&p.net.value))) {
+                    self.err(
+                        DEF0128,
+                        p.name.span,
+                        format!(
+                            "pin `{}` is on net `{}`, the port of the netlist is not",
+                            show(&p.name.value),
+                            show(&p.net.value)
+                        ),
+                    );
+                    bad = true;
+                }
+            }
         }
         if bad { Err(Bail) } else { Ok(()) }
     }
 
+    /// How the netlist spells a connection, for the diagnostics.
+    fn conn_text(nl: &Design, ann: &Annotation, c: &Conn) -> String {
+        match c {
+            Conn::Pin(p) => format!(
+                "{} {}",
+                name(nl, *nl.insts.name.get(nl.pins.inst.get(p.raw()).raw())),
+                name(nl, *nl.pins.port.get(p.raw()))
+            ),
+            Conn::Port(p) => {
+                let (n, bit) = ann
+                    .ports
+                    .iter()
+                    .find(|(q, _)| q == p)
+                    .map(|(_, k)| k.clone())
+                    .unwrap_or_default();
+                format!("PIN {}", show(&NameBit { name: n, bit }))
+            }
+            Conn::Other(s) => s.clone(),
+        }
+    }
+
+    /// Resolves a connection of the file; `None` for a skipped pin.
+    fn resolve(
+        nl: &Design,
+        ann: &Annotation,
+        comp_ix: &HashMap<&str, usize>,
+        c: &NetConn,
+    ) -> Option<Conn> {
+        match c {
+            NetConn::Comp { comp, pin } => {
+                let found = comp_ix
+                    .get(comp.value.as_str())
+                    .and_then(|&ci| ann.comp_inst[ci])
+                    .and_then(|inst| {
+                        nl.pins_of(inst)
+                            .into_iter()
+                            .find(|p| name(nl, *nl.pins.port.get(p.raw())) == pin.value)
+                    });
+                Some(found.map_or_else(
+                    || Conn::Other(format!("{} {}", comp.value, pin.value)),
+                    Conn::Pin,
+                ))
+            }
+            NetConn::Pin(p) => {
+                let k = key(&p.value);
+                if ann.skipped_pins.contains(&k) {
+                    None
+                } else {
+                    Some(ann.port_by_key.get(&k).map_or_else(
+                        || Conn::Other(format!("PIN {}", show(&p.value))),
+                        |&port| Conn::Port(port),
+                    ))
+                }
+            }
+        }
+    }
+
     /// Compares the nets of the file with the nets of the netlist.
-    pub(super) fn annotate_nets(&mut self, nl: &Design, ann: &Annotation) -> Step<()> {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one pass over the nets of the file, then over the nets of the netlist"
+    )]
+    pub(super) fn annotate_nets(
+        &mut self,
+        nl: &Design,
+        ann: &Annotation,
+        comp_ix: &HashMap<&str, usize>,
+    ) -> Step<()> {
         let def = self.def;
         let Some(nets) = &def.nets else {
             return Ok(());
         };
-        // The netlist side: the connections of every live net of the top module.
         let pins = nl.net_pins();
-        let mut have: BTreeMap<NetKey, BTreeSet<String>> = BTreeMap::new();
-        for i in 0..nl.nets.len() {
-            let id = NetId::new(i);
-            if !*nl.nets.alive.get(i) || *nl.nets.parent.get(i) != ann.top {
-                continue;
-            }
-            let set = have
-                .entry((
-                    name(nl, *nl.nets.name.get(i)).to_owned(),
-                    nl.nets.bit_of(id),
-                ))
-                .or_default();
-            for &p in pins.row(i as usize) {
-                let inst = *nl.pins.inst.get(p.raw());
-                set.insert(format!(
-                    "{} {}",
-                    name(nl, *nl.insts.name.get(inst.raw())),
-                    name(nl, *nl.pins.port.get(p.raw()))
-                ));
-            }
-            for (port, (n, bit)) in &ann.ports {
-                if nl.ports.net_of(*port) == Some(id) {
-                    set.insert(format!(
-                        "PIN {}",
-                        show(&NameBit {
-                            name: n.clone(),
-                            bit: *bit
-                        })
-                    ));
-                }
+        let mut ports_of: HashMap<NetId, Vec<PortId>> = HashMap::new();
+        for (p, _) in &ann.ports {
+            if let Some(n) = nl.ports.net_of(*p) {
+                ports_of.entry(n).or_default().push(*p);
             }
         }
-        let mut bad = false;
-        let mut seen: HashSet<NetKey> = HashSet::new();
-        for n in nets {
-            let k = key(&n.name.value);
-            if n.special {
-                self.note(
-                    DEF0123,
-                    "NETS",
-                    "SPECIAL",
-                    n.name.span,
-                    "a special net is skipped, the netlist has no such net",
-                );
-                seen.insert(k);
-                continue;
-            }
-            let mut want = BTreeSet::new();
-            for c in &n.conns {
-                match c {
-                    NetConn::Comp { comp, pin } => {
-                        want.insert(format!("{} {}", comp.value, pin.value));
-                    }
-                    NetConn::Pin(p) if ann.skipped_pins.contains(&key(&p.value)) => {}
-                    NetConn::Pin(p) => {
-                        want.insert(format!("PIN {}", show(&p.value)));
-                    }
-                }
-            }
-            let empty = BTreeSet::new();
-            let got = have.get(&k).unwrap_or(&empty);
-            bad |= self.net_diff(
-                &n.name.value,
-                n.name.span,
-                &want,
-                got,
-                have.contains_key(&k),
+        let live: Vec<NetId> = (0..nl.nets.len())
+            .filter(|&i| *nl.nets.alive.get(i) && *nl.nets.parent.get(i) == ann.top)
+            .map(NetId::new)
+            .collect();
+        let mut by_key: HashMap<NetKey, NetId> = HashMap::new();
+        for &id in &live {
+            by_key.entry(net_key(nl, id)).or_insert(id);
+        }
+        let in_netlist = |id: NetId| -> Vec<Conn> {
+            let mut v: Vec<Conn> = pins.row(id.index()).iter().map(|&p| Conn::Pin(p)).collect();
+            v.extend(
+                ports_of
+                    .get(&id)
+                    .into_iter()
+                    .flatten()
+                    .map(|&p| Conn::Port(p)),
             );
-            seen.insert(k);
-        }
-        for (k, got) in &have {
-            if !seen.contains(k) {
-                let nb = NameBit {
-                    name: k.0.clone(),
-                    bit: k.1,
-                };
-                bad |= self.net_diff(&nb, def.design.span, &BTreeSet::new(), got, true);
+            v
+        };
+        let mut bad = false;
+        let mut seen: HashSet<NetId> = HashSet::new();
+        for n in nets {
+            let conns: Vec<Option<Conn>> = n
+                .conns
+                .iter()
+                .map(|c| Self::resolve(nl, ann, comp_ix, c))
+                .collect();
+            let want: HashSet<Conn> = conns.iter().flatten().cloned().collect();
+            let k = self.nl_key(&key(&n.name.value));
+            let Some(&id) = by_key.get(&k) else {
+                // The netlist lacks the net.
+                if n.special {
+                    self.note(
+                        DEF0123,
+                        "NETS",
+                        "SPECIAL",
+                        n.name.span,
+                        "a net of SPECIALNETS is skipped, the netlist has no such net",
+                    );
+                } else if is_supply(n.use_.as_ref())
+                    || (!conns.is_empty() && conns.iter().all(Option::is_none))
+                {
+                    self.note(
+                        DEF0123,
+                        "NETS",
+                        "USE",
+                        n.name.span,
+                        "a supply net is skipped, the netlist has no such net",
+                    );
+                } else if Self::ties_to_constant(nl, &conns) {
+                    self.note(
+                        DEF0123,
+                        "NETS",
+                        "CONSTANT",
+                        n.name.span,
+                        "a net that only ties pins to a netlist constant is skipped",
+                    );
+                } else {
+                    let mut only_def: Vec<String> =
+                        want.iter().map(|c| Self::conn_text(nl, ann, c)).collect();
+                    only_def.sort();
+                    self.net_diff(&n.name.value, n.name.span, "netlist_lacks", &only_def, &[]);
+                    bad = true;
+                }
+                continue;
+            };
+            seen.insert(id);
+            let have = in_netlist(id);
+            if want.len() == have.len() && have.iter().all(|c| want.contains(c)) {
+                continue;
             }
+            let text = |set: &HashSet<Conn>| {
+                let mut v: Vec<String> = set.iter().map(|c| Self::conn_text(nl, ann, c)).collect();
+                v.sort();
+                v
+            };
+            let have_set: HashSet<Conn> = have.into_iter().collect();
+            let only_def = text(&want.difference(&have_set).cloned().collect());
+            let only_nl = text(&have_set.difference(&want).cloned().collect());
+            self.net_diff(&n.name.value, n.name.span, "differs", &only_def, &only_nl);
+            bad = true;
+        }
+        let special: HashSet<NetKey> = def.special_nets.iter().map(key).collect();
+        for &id in &live {
+            let k = net_key(nl, id);
+            if seen.contains(&id)
+                || nl.nets.constant_of(id).is_some()
+                || special.contains(&k)
+                || by_key.get(&k) != Some(&id)
+            {
+                continue;
+            }
+            let have = in_netlist(id);
+            if have.is_empty() {
+                self.note(
+                    DEF0129,
+                    "NETS",
+                    "net",
+                    def.design.span,
+                    "a netlist net without connections is not in NETS",
+                );
+                continue;
+            }
+            let mut only_nl: Vec<String> =
+                have.iter().map(|c| Self::conn_text(nl, ann, c)).collect();
+            only_nl.sort();
+            let nb = NameBit {
+                name: k.0,
+                bit: k.1,
+            };
+            self.net_diff(&nb, def.design.span, "file_lacks", &[], &only_nl);
+            bad = true;
         }
         if bad { Err(Bail) } else { Ok(()) }
     }
 
-    /// Reports a net whose connections differ. True when it differs.
+    /// True when every connection is a pin that the netlist ties to one constant.
+    fn ties_to_constant(nl: &Design, conns: &[Option<Conn>]) -> bool {
+        let mut value = None;
+        for c in conns {
+            let Some(Conn::Pin(p)) = c else {
+                return false;
+            };
+            let Some(net) = *nl.pins.net.get(p.raw()) else {
+                return false;
+            };
+            let Some(v) = nl.nets.constant_of(net) else {
+                return false;
+            };
+            if *value.get_or_insert(v) != v {
+                return false;
+            }
+        }
+        value.is_some()
+    }
+
+    /// Reports a net whose connections differ.
     fn net_diff(
         &mut self,
         net: &NameBit,
         span: Span,
-        want: &BTreeSet<String>,
-        got: &BTreeSet<String>,
-        in_netlist: bool,
-    ) -> bool {
-        if in_netlist && want == got {
-            return false;
-        }
-        let only_def: Vec<&String> = want.difference(got).collect();
-        let only_nl: Vec<&String> = got.difference(want).collect();
+        kind: &str,
+        only_def: &[String],
+        only_nl: &[String],
+    ) {
         let n = show(net);
-        let msg = if in_netlist {
-            format!(
+        let msg = match kind {
+            "differs" => format!(
                 "net `{n}` differs from the netlist: {} connections only in the file, {} only in the netlist",
                 only_def.len(),
                 only_nl.len()
-            )
-        } else {
-            format!("net `{n}` is not in the netlist")
+            ),
+            "netlist_lacks" => format!("net `{n}` is not in the netlist"),
+            _ => format!("net `{n}` of the netlist is not in NETS"),
         };
         self.diags.push(
             Diagnostic::error(DEF0104, msg)
                 .at(span.loc(self.file))
                 .with_payload(serde_json::json!({
                     "net": n,
+                    "kind": kind,
                     "only_in_def": only_def,
                     "only_in_netlist": only_nl,
                 })),
         );
-        true
     }
 
     /// The database calls of annotate mode.
@@ -403,11 +608,16 @@ impl Loader<'_> {
         self.floorplan(txn)?;
         let mut insts = Vec::with_capacity(def.components.len());
         for (i, c) in def.components.iter().enumerate() {
-            let inst = if let Some(inst) = ann.comp_inst[i] {
+            let existing = ann.comp_inst[i];
+            let inst = if let Some(inst) = existing {
                 inst
             } else {
                 let (cell, _) = plan.comps[i];
-                let r = txn.add_inst(&c.name.value, ann.top, MasterRef::LibCell(cell));
+                let r = txn.add_inst(
+                    &self.nl_name(&c.name.value),
+                    ann.top,
+                    MasterRef::LibCell(cell),
+                );
                 let inst = self.db(r, c.name.span)?;
                 for mp in &libs.master(cell).pins {
                     let r = txn.add_pin(inst, &mp.name);
@@ -418,6 +628,11 @@ impl Loader<'_> {
             let at = self.at(c.place, "COMPONENTS", c.name.span, true)?;
             if at.status != PlaceStatus::Unplaced {
                 let r = txn.place(inst, at.point, at.orient, at.status);
+                self.db(r, c.name.span)?;
+            } else if existing
+                .is_some_and(|x| *txn.design().insts.status.get(x.raw()) != PlaceStatus::Unplaced)
+            {
+                let r = txn.place(inst, Point::default(), Orient::N, PlaceStatus::Unplaced);
                 self.db(r, c.name.span)?;
             }
             insts.push(inst);
@@ -444,6 +659,7 @@ mod tests {
 
     use crate::codes::{
         DEF0102, DEF0103, DEF0104, DEF0112, DEF0115, DEF0116, DEF0117, DEF0118, DEF0122, DEF0123,
+        DEF0128, DEF0129, DEF0130,
     };
     use crate::def::load::tests::{NETLIST, body, codes, db_with_libs, has, opts, parse};
     use crate::def::load::{DefSummary, LoadOptions, Mode, load};
@@ -499,6 +715,8 @@ mod tests {
         let r = load(&parse(src), o, &mut txn);
         if r.is_err() {
             assert!(txn.design().content_eq(&before), "design changed: {r:#?}");
+        } else {
+            let _ = txn.commit("def");
         }
         r
     }
@@ -574,10 +792,13 @@ mod tests {
         let n1 = e.iter().find(|d| d.payload["net"] == "n1").unwrap();
         assert_eq!(n1.payload["only_in_def"], serde_json::json!(["u2 A"]));
         assert_eq!(n1.payload["only_in_netlist"], serde_json::json!(["u1 A"]));
+        assert_eq!(n1.payload["kind"], "differs");
         let n9 = e.iter().find(|d| d.payload["net"] == "n9").unwrap();
         assert_eq!(n9.payload["only_in_def"], serde_json::json!(["u1 Y"]));
         assert_eq!(n9.payload["only_in_netlist"], serde_json::json!([]));
+        assert_eq!(n9.payload["kind"], "netlist_lacks");
         let n2 = e.iter().find(|d| d.payload["net"] == "n2").unwrap();
+        assert_eq!(n2.payload["kind"], "file_lacks");
         assert_eq!(n2.payload["only_in_def"], serde_json::json!([]));
         assert_eq!(
             n2.payload["only_in_netlist"],
@@ -672,23 +893,163 @@ mod tests {
 
     #[test]
     fn annotate_skips_special_and_supply_pins() {
-        let top = "COMPONENTS 2 ;\n - u1 BUF ;\n - u2 INV ;\nEND COMPONENTS\nPINS 4 ;\n - VDD + NET VDD + SPECIAL + USE POWER ;\n - VSS + NET VSS + USE GROUND + DIRECTION INOUT ;\n - sp + NET sp + SPECIAL + DIRECTION INPUT ;\n - a + NET n1 + DIRECTION INPUT ;\nEND PINS\n";
-        let nets = |n3: &str| {
+        // VDD, VSS and sp are not ports of the netlist. The connection ( PIN sp ) is skipped
+        // with its pin, so n1 still matches.
+        let top = "COMPONENTS 2 ;\n - u1 BUF ;\n - u2 INV ;\nEND COMPONENTS\nPINS 5 ;\n - VDD + NET VDD + SPECIAL + USE POWER ;\n - VSS + NET VSS + USE GROUND + DIRECTION INOUT ;\n - sp + NET n1 + SPECIAL + DIRECTION INPUT ;\n - a + NET n1 + DIRECTION INPUT ;\n - y + NET n2 + DIRECTION OUTPUT ;\nEND PINS\n";
+        let nets = |n2: &str, n3: &str| {
             format!(
-                "NETS 4 ;\n - n1 ( PIN a ) ( u1 A ) ;\n - n2 ( u1 Y ) ( u2 A ) ;\n - VDD ( PIN VDD ) ;\n{n3}END NETS\nSPECIALNETS 2 ;\n - n2 ;\n - VDD ;\nEND SPECIALNETS\n"
+                "NETS 4 ;\n - n1 ( PIN a ) ( u1 A ) ( PIN sp ) ;\n - n2 ( u1 Y ) ( u2 A ){n2} ;\n - VDD ( PIN VDD ) ;\n{n3}END NETS\nSPECIALNETS 2 ;\n - n2 ;\n - VDD ;\nEND SPECIALNETS\n"
             )
         };
-        // n2 and VDD are special; n3 is missing from NETS.
-        let e = annotate_err(&body(&format!("{top}{}", nets(""))));
+        // n3 is missing from NETS.
+        let e = annotate_err(&body(&format!("{top}{}", nets(" ( PIN y )", ""))));
         assert_eq!(codes(&e), ["DEF0104"]);
         assert_eq!(e[0].payload["net"], "n3");
-        let (_, _, diags) = annotate_ok(&body(&format!("{top}{}", nets(" - n3 ( u2 Y ) ;\n"))));
+        // n2 is special and in the netlist, so it is compared.
+        let e = annotate_err(&body(&format!("{top}{}", nets("", " - n3 ( u2 Y ) ;\n"))));
+        assert_eq!(codes(&e), ["DEF0104"]);
+        assert_eq!(e[0].payload["net"], "n2");
+        // VDD is special and not in the netlist, so it is skipped.
+        let src = body(&format!(
+            "{top}{}",
+            nets(" ( PIN y )", " - n3 ( u2 Y ) ;\n")
+        ));
+        let (_, _, diags) = annotate_ok(&src);
         assert_eq!(has(&diags, &DEF0118), 0);
         let n = notes(&diags, &DEF0123);
         assert!(n.iter().all(|x| x.severity == Severity::Note));
         let total: u64 = n.iter().map(|x| x.payload["count"].as_u64().unwrap()).sum();
-        // VDD, VSS and sp from PINS, and the special nets n2 and VDD.
-        assert_eq!(total, 5);
+        // VDD, VSS and sp from PINS and the net VDD.
+        assert_eq!(total, 4);
+    }
+
+    /// A netlist with the port `n1` on the net `n1` and nothing else.
+    fn port_db() -> Db {
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        let top = txn.add_module("top");
+        txn.set_top(Some(top)).unwrap();
+        let net = txn.add_net("n1", top).unwrap();
+        let port = txn.add_port(top, "n1", None, PortDir::Input).unwrap();
+        txn.connect_port(port, Some(net)).unwrap();
+        let _ = txn.commit("netlist");
+        db
+    }
+
+    #[test]
+    fn annotate_special_pin_that_is_a_port_is_a_port() {
+        // The reference's own example is a signal port.
+        let rest = "PINS 1 ;\n - n1 + NET n1 + SPECIAL + DIRECTION INPUT + LAYER M1 ( 0 0 ) ( 10 10 ) + PLACED ( 100 0 ) N ;\nEND PINS\n";
+        let mut db = port_db();
+        let (_, diags) = annotate_with(&mut db, &body(rest), opts()).unwrap();
+        assert_eq!(has(&diags, &DEF0123), 0);
+        let d = db.snapshot().design;
+        assert_eq!(d.io_pins.len(), 1);
+        assert_eq!(*d.io_pins.status.get(0), PlaceStatus::Placed);
+        // A supply entry that names a port is a port too.
+        let rest = rest.replace("+ SPECIAL", "+ USE POWER");
+        let mut db = port_db();
+        let (_, diags) = annotate_with(&mut db, &body(&rest), opts()).unwrap();
+        assert_eq!(has(&diags, &DEF0123), 0);
+    }
+
+    #[test]
+    fn annotate_pin_disagreeing_with_the_port() {
+        let mut db = port_db();
+        let wrong_dir = "PINS 1 ;\n - n1 + NET n1 + DIRECTION OUTPUT ;\nEND PINS\n";
+        let e = annotate_with(&mut db, &body(wrong_dir), opts())
+            .err()
+            .unwrap();
+        assert_eq!(has(&e, &DEF0128), 1);
+        assert_eq!(codes(&e), ["DEF0128"]);
+        // Without NETS the net of the entry is checked.
+        let wrong_net = "PINS 1 ;\n - n1 + NET other + DIRECTION INPUT ;\nEND PINS\n";
+        let e = annotate_with(&mut db, &body(wrong_net), opts())
+            .err()
+            .unwrap();
+        assert_eq!(codes(&e), ["DEF0128"]);
+        // FEEDTHRU is the INOUT of the database.
+        let ok = "PINS 1 ;\n - n1 + NET n1 + DIRECTION INPUT ;\nEND PINS\n";
+        assert!(annotate_with(&mut db, &body(ok), opts()).is_ok());
+    }
+
+    /// The netlist of `netlist_db` as Verilog makes it: also a constant net, a net without
+    /// connections and an instance `u3` with a pin on the constant net.
+    fn verilog_db() -> Db {
+        let mut db = netlist_db();
+        let mut txn = db.begin();
+        let top = txn.design().top.unwrap();
+        let libs = txn.design().libs.clone().unwrap();
+        let c0 = txn.add_const_net(top, false).unwrap();
+        txn.add_net("unused", top).unwrap();
+        let buf = libs.cell("BUF").unwrap();
+        let u3 = txn.add_inst("u3", top, MasterRef::LibCell(buf)).unwrap();
+        let pin = txn.add_pin(u3, "A").unwrap();
+        txn.connect(pin, Some(c0)).unwrap();
+        let _ = txn.commit("verilog");
+        db
+    }
+
+    #[test]
+    fn annotate_normal_flow_needs_no_constants_or_empty_nets() {
+        let rest = format!(
+            "COMPONENTS 3 ;\n - u1 BUF ;\n - u2 INV ;\n - u3 BUF ;\nEND COMPONENTS\n{PINS}NETS 4 ;\n - n1 ( PIN a ) ( u1 A ) ;\n - n2 ( u1 Y ) ( u2 A ) ( PIN y ) ;\n - n3 ( u2 Y ) ;\n - tie0 ( u3 A ) ;\nEND NETS\n"
+        );
+        let mut db = verilog_db();
+        let (_, diags) =
+            annotate_with(&mut db, &body(&rest), opts()).unwrap_or_else(|e| panic!("{e:#?}"));
+        assert_eq!(has(&diags, &DEF0104), 0);
+        // The empty net is a note; the tie net is skipped with a note.
+        assert_eq!(notes(&diags, &DEF0129)[0].payload["count"], 1);
+        assert_eq!(notes(&diags, &DEF0123).len(), 1);
+        // A DEF net with a real connection to a netlist net is still compared.
+        let bad = rest.replace("( u3 A ) ;", "( u3 Y ) ;");
+        let e = annotate_with(&mut verilog_db(), &body(&bad), opts())
+            .err()
+            .unwrap();
+        assert_eq!(codes(&e), ["DEF0104"]);
+    }
+
+    #[test]
+    fn annotate_unplaces_a_placed_instance() {
+        let mut db = netlist_db();
+        let mut txn = db.begin();
+        txn.place(
+            InstId::new(0),
+            sc_core::geom::Point { x: 5, y: 5 },
+            Orient::N,
+            PlaceStatus::Placed,
+        )
+        .unwrap();
+        let _ = txn.commit("placed");
+        let rest = "COMPONENTS 1 ;\n - u1 BUF + UNPLACED ;\nEND COMPONENTS\n";
+        let (s, diags) = annotate_with(&mut db, &body(rest), opts()).unwrap();
+        // u1 is unplaced by the file; u2 was unplaced already.
+        assert_eq!(s.unplaced, 2);
+        assert_eq!(notes(&diags, &DEF0130)[0].payload["count"], 1);
+        assert_eq!(
+            *db.snapshot().design.insts.status.get(0),
+            PlaceStatus::Unplaced
+        );
+    }
+
+    #[test]
+    fn annotate_maps_the_divider_to_the_netlist() {
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        let top = txn.add_module("top");
+        txn.set_top(Some(top)).unwrap();
+        let buf = txn.design().libs.clone().unwrap().cell("BUF").unwrap();
+        txn.add_inst("h/u1", top, MasterRef::LibCell(buf)).unwrap();
+        let _ = txn.commit("netlist");
+        let src = body("COMPONENTS 1 ;\n - h|u1 BUF + PLACED ( 0 0 ) N ;\nEND COMPONENTS\n")
+            .replace("DIVIDERCHAR \"/\"", "DIVIDERCHAR \"|\"");
+        let (s, _) = annotate_with(&mut db, &src, opts()).unwrap();
+        assert_eq!(s.unplaced, 0);
+        assert_eq!(
+            *db.snapshot().design.insts.status.get(0),
+            PlaceStatus::Placed
+        );
     }
 
     #[test]
@@ -729,8 +1090,11 @@ mod tests {
     #[test]
     fn annotate_failures_leave_the_design_untouched() {
         // Every error kind above runs through `annotate_with`, which compares the design
-        // with `content_eq`. This one fails late in the file, after valid components.
-        let rest = "COMPONENTS 2 ;\n - u1 BUF + PLACED ( 0 0 ) N ;\n - u2 INV + PLACED ( 9 0 ) N ;\nEND COMPONENTS\nBLOCKAGES 1 ;\n - LAYER M9 RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\n";
-        assert_eq!(codes(&annotate_err(&body(rest))), ["DEF0109"]);
+        // with `content_eq`. This file is valid up to its last check, the nets.
+        let rest = format!(
+            "COMPONENTS 2 ;\n - u1 BUF + PLACED ( 0 0 ) N ;\n - u2 INV + PLACED ( 9 0 ) N ;\nEND COMPONENTS\n{PINS}BLOCKAGES 1 ;\n - PLACEMENT RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\nREGIONS 1 ;\n - r ( 0 0 ) ( 5 5 ) ;\nEND REGIONS\nGROUPS 1 ;\n - g u* + REGION r ;\nEND GROUPS\nNETS 1 ;\n - n1 ( PIN a ) ;\nEND NETS\n"
+        );
+        let e = annotate_err(&body(&rest));
+        assert_eq!(codes(&e), ["DEF0104", "DEF0104", "DEF0104"]);
     }
 }

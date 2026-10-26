@@ -298,6 +298,12 @@ pub const DEF0126: Code = Code::new("DEF0126");
 
 /// A DEF construct that is stored in the nearest database form (note, folded).
 pub const DEF0127: Code = Code::new("DEF0127");
+/// A `PINS` entry that disagrees with the netlist port.
+pub const DEF0128: Code = Code::new("DEF0128");
+/// A netlist net without connections that `NETS` lacks (note, folded).
+pub const DEF0129: Code = Code::new("DEF0129");
+/// A component that unplaces an instance the netlist had placed (note, folded).
+pub const DEF0130: Code = Code::new("DEF0130");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1181,7 +1187,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0104,
         summary: "DEF net differs from the netlist",
-        explanation: "A net of the DEF file has a different set of connections than the net of the same name in the netlist, the netlist has no such net, or the file has `NETS` and lacks a net of the netlist. The payload lists the connections only in the file and only in the netlist. One diagnostic per net. `USE POWER` and `USE GROUND` are not compared with the constants of the netlist. Severity: error.",
+        explanation: "In annotate mode (the design has a netlist) a net of the DEF file has a different set of connections than the net of the same name in the netlist, the netlist has no such net, or the file has `NETS` and lacks a net of the netlist that has connections. The payload has the net, a `kind` (`differs`, `netlist_lacks` or `file_lacks`) and the connections only in the file and only in the netlist. One diagnostic per net. `USE POWER` and `USE GROUND` are not compared with the constants of the netlist. Netlist constant nets and nets without connections are not required in `NETS`. Severity: error.",
     },
     CodeInfo {
         code: DEF0105,
@@ -1246,12 +1252,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0117,
         summary: "netlist instance not in DEF",
-        explanation: "An instance of the top module has no entry in `COMPONENTS` and stays unplaced. One note, with a count. Severity: note.",
+        explanation: "In annotate mode an instance of the top module has no entry in `COMPONENTS` and keeps its placement status. One note, with a count. Severity: note.",
     },
     CodeInfo {
         code: DEF0118,
         summary: "DEF pin is not a top port",
-        explanation: "A `PINS` entry that is not a supply pin names no port of the top module. Severity: error.",
+        explanation: "In annotate mode a `PINS` entry names no port of the top module and is not a special or supply pin. A special or supply entry that names a top port is loaded as that port. Severity: error.",
     },
     CodeInfo {
         code: DEF0119,
@@ -1275,8 +1281,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: DEF0123,
-        summary: "DEF special item or supply pin skipped",
-        explanation: "A `PINS` entry with `+ SPECIAL`, `USE POWER` or `USE GROUND`, or a net that `SPECIALNETS` also declares, is skipped, because the netlist has no such port or net. One note per section and reason, with a count. Severity: note.",
+        summary: "DEF item skipped, the netlist has no such item",
+        explanation: "In annotate mode the netlist has no port or net for a `PINS` entry with `+ SPECIAL`, `USE POWER` or `USE GROUND`, for a net that `SPECIALNETS` also declares, for a net with `USE POWER` or `USE GROUND` or only supply pins, or for a net that only ties pins to a netlist constant. The item is skipped. One note per section and reason, with a count. Severity: note.",
     },
     CodeInfo {
         code: DEF0124,
@@ -1297,6 +1303,21 @@ pub const CODES: &[CodeInfo] = &[
         code: DEF0127,
         summary: "DEF construct stored in the nearest database form",
         explanation: "A DEF construct is supported, and the database has a form that is close but not equal, such as a `FEEDTHRU` pin direction stored as `INOUT`, or a 6.0 `SOFT` density of a later phase that is dropped. The note says what changed. One note per construct, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0128,
+        summary: "DEF pin disagrees with the netlist port",
+        explanation: "In annotate mode a `PINS` entry that names a top port has a `DIRECTION` other than the direction of the port, or, when the file has no `NETS`, a `NET` other than the net of the port. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0129,
+        summary: "netlist net without connections not in DEF",
+        explanation: "In annotate mode the file has `NETS` and lacks a net of the netlist that has no pin and no port. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0130,
+        summary: "DEF unplaces a placed instance",
+        explanation: "In annotate mode a component has no placement status or `UNPLACED` and the netlist instance is placed. The file wins and the instance is unplaced. One note, with a count. Severity: note.",
     },
 ];
 
@@ -1323,6 +1344,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 57);
+        assert_eq!(CODES.len(), 60);
     }
 }

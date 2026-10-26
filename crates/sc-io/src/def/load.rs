@@ -402,8 +402,8 @@ impl Loader<'_> {
             keep!(self.at(p.place, "PINS", p.name.span, false));
             plan.touch_net(&p.net.value);
         }
-        if let Some(a) = ann.as_mut() {
-            keep!(self.annotate_pins(a));
+        if let (Some(nl), Some(a)) = (netlist, ann.as_mut()) {
+            keep!(self.annotate_pins(nl, a));
         }
         let mut seen_nets: HashMap<NetKey, Span> = HashMap::new();
         for n in def.nets.iter().flatten() {
@@ -439,7 +439,7 @@ impl Loader<'_> {
         }
         keep!(self.check_groups(&mut plan, &comp_ix, &region_names));
         if let (Some(nl), Some(a)) = (netlist, ann.as_ref()) {
-            keep!(self.annotate_nets(nl, a));
+            keep!(self.annotate_nets(nl, a, &comp_ix));
         }
         let unplaced: Vec<(&str, Span)> = match &ann {
             Some(a) => a.unplaced.iter().map(|(n, s)| (n.as_str(), *s)).collect(),
@@ -742,7 +742,9 @@ impl Plan {
 ///
 /// With no top module the load builds the netlist and the physical data (build mode). With a
 /// flat top module it checks the file against the netlist and adds the placement and the
-/// floorplan (annotate mode); the netlist changes only by the physical-only components.
+/// floorplan (annotate mode); the netlist changes only by the physical-only components. In
+/// annotate mode a wrong `DESIGN` name or a netlist that is not flat stops the checks that
+/// need the netlist (components, pins, nets); the checks of the file itself still run.
 ///
 /// # Errors
 ///
@@ -799,12 +801,13 @@ pub fn load(
         diags: Vec::new(),
         folds: Folds::default(),
     };
-    let netlist = txn.design().top.is_some().then(|| txn.design());
+    let annotating = txn.design().top.is_some();
+    let netlist = annotating.then(|| txn.design());
     let plan = match l.check(&opts, netlist) {
         Ok(p) => p,
         Err(Bail) => return Err(l.diags),
     };
-    let built = if plan.ann.is_some() {
+    let built = if annotating {
         l.annotate(&plan, txn)
     } else {
         l.build(&plan, txn)
@@ -1066,7 +1069,7 @@ impl Loader<'_> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub(in crate::def) mod tests {
     use std::sync::Arc;
 
     use sc_core::id::{FootprintId, SiteId};
@@ -1079,7 +1082,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::def::read;
 
-    pub(crate) const HEAD: &str = "VERSION 5.8 ;\nDIVIDERCHAR \"/\" ;\nBUSBITCHARS \"[]\" ;\nDESIGN top ;\nUNITS DISTANCE MICRONS 1000 ;\n";
+    pub(in crate::def) const HEAD: &str = "VERSION 5.8 ;\nDIVIDERCHAR \"/\" ;\nBUSBITCHARS \"[]\" ;\nDESIGN top ;\nUNITS DISTANCE MICRONS 1000 ;\n";
 
     fn pin(name: &str, direction: PinDirection) -> MasterPin {
         MasterPin {
@@ -1145,10 +1148,11 @@ pub(crate) mod tests {
         m
     }
 
-    /// A library set with site `core` (460 by 2720), layers `M1` and `M2`, cells `BUF` and
-    /// `INV` `PWRBUF` (a signal cell with a supply pin) and the physical-only cells `TAPCELL` (class `CoreWelltap`, a supply pin), `FILL`
-    /// (class `CoreSpacer`, no pin) and `DECAP` (class `Core`, a supply pin only), 2000 database units per micron.
-    pub(crate) fn libs() -> LibSet {
+    /// A library set with site `core` (460 by 2720), layers `M1` and `M2`, 2000 database
+    /// units per micron, and the cells `BUF`, `INV`, `PWRBUF` (a signal cell with a supply
+    /// pin), `DECAP` (a supply pin only), `FILL` (class `CoreSpacer`, no pin) and `TAPCELL`
+    /// (class `CoreWelltap`, a supply pin).
+    pub(in crate::def) fn libs() -> LibSet {
         let layer = |n: &str| Layer {
             name: n.to_owned(),
             kind: LayerKind::Routing,
@@ -1212,7 +1216,7 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    pub(crate) fn db_with_libs() -> Db {
+    pub(in crate::def) fn db_with_libs() -> Db {
         let mut db = Db::new();
         let mut txn = db.begin();
         txn.set_libs(libs()).unwrap();
@@ -1220,22 +1224,22 @@ pub(crate) mod tests {
         db
     }
 
-    pub(crate) const FLOORPLAN: &str =
+    pub(in crate::def) const FLOORPLAN: &str =
         "DIEAREA ( 0 0 ) ( 20000 10000 ) ;\nROW r0 core 0 0 N DO 10 BY 1 STEP 230 0 ;\n";
 
-    pub(crate) fn parse(src: &str) -> Def {
+    pub(in crate::def) fn parse(src: &str) -> Def {
         read::read(src.as_bytes(), "t.def")
             .unwrap_or_else(|d| panic!("{d:#?}"))
             .0
     }
 
-    pub(crate) fn opts() -> LoadOptions {
+    pub(in crate::def) fn opts() -> LoadOptions {
         LoadOptions {
             require_placed: false,
         }
     }
 
-    pub(crate) fn body(rest: &str) -> String {
+    pub(in crate::def) fn body(rest: &str) -> String {
         format!("{HEAD}{FLOORPLAN}{rest}END DESIGN\n")
     }
 
@@ -1263,15 +1267,15 @@ pub(crate) mod tests {
         e
     }
 
-    pub(crate) fn codes(d: &[Diagnostic]) -> Vec<&str> {
+    pub(in crate::def) fn codes(d: &[Diagnostic]) -> Vec<&str> {
         d.iter().map(|x| x.code.as_str()).collect()
     }
 
-    pub(crate) fn has(d: &[Diagnostic], code: &Code) -> usize {
+    pub(in crate::def) fn has(d: &[Diagnostic], code: &Code) -> usize {
         d.iter().filter(|x| x.code == *code).count()
     }
 
-    pub(crate) const NETLIST: &str = "COMPONENTS 2 ;\n - u1 BUF + PLACED ( 1000 2000 ) FS ;\n - u2 INV + UNPLACED ;\nEND COMPONENTS\nPINS 2 ;\n - a + NET n1 + DIRECTION INPUT + LAYER M2 ( -50 0 ) ( 50 100 ) + PLACED ( 500 0 ) N ;\n - y + NET n2 + DIRECTION OUTPUT ;\nEND PINS\nNETS 3 ;\n - n1 ( PIN a ) ( u1 A ) ;\n - n2 ( u1 Y ) ( u2 A ) ( PIN y ) ;\n - n3 ( u2 Y ) ;\nEND NETS\n";
+    pub(in crate::def) const NETLIST: &str = "COMPONENTS 2 ;\n - u1 BUF + PLACED ( 1000 2000 ) FS ;\n - u2 INV + UNPLACED ;\nEND COMPONENTS\nPINS 2 ;\n - a + NET n1 + DIRECTION INPUT + LAYER M2 ( -50 0 ) ( 50 100 ) + PLACED ( 500 0 ) N ;\n - y + NET n2 + DIRECTION OUTPUT ;\nEND PINS\nNETS 3 ;\n - n1 ( PIN a ) ( u1 A ) ;\n - n2 ( u1 Y ) ( u2 A ) ( PIN y ) ;\n - n3 ( u2 Y ) ;\nEND NETS\n";
 
     #[test]
     fn build_mode_creates_netlist() {

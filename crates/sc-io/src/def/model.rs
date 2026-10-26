@@ -283,6 +283,8 @@ pub struct Def {
     pub pins: Vec<Pin>,
     /// `NETS`; `None` when the file has no `NETS` section.
     pub nets: Option<Vec<Net>>,
+    /// The names of the nets that `SPECIALNETS` declares, sorted by name and bit.
+    pub special_nets: Vec<NameBit>,
     /// `BLOCKAGES`.
     pub blockages: Vec<Blockage>,
     /// `REGIONS`.
@@ -306,6 +308,7 @@ impl Def {
             components: Vec::new(),
             pins: Vec::new(),
             nets: None,
+            special_nets: Vec::new(),
             blockages: Vec::new(),
             regions: Vec::new(),
             groups: Vec::new(),

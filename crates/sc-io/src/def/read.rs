@@ -2122,6 +2122,12 @@ impl Reader<'_> {
                 .special
                 .contains(&(net.name.value.name.clone(), net.name.value.bit));
         }
+        let mut special: Vec<_> = self.special.drain().collect();
+        special.sort();
+        def.special_nets = special
+            .into_iter()
+            .map(|(name, bit)| NameBit { name, bit })
+            .collect();
         def.blockages = std::mem::take(&mut self.blockages);
         def.regions = std::mem::take(&mut self.regions);
         def.groups = std::mem::take(&mut self.groups);
