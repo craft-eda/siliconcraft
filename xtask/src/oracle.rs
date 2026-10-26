@@ -284,7 +284,7 @@ pub fn run(root: &Path, format: &Format) -> Result<()> {
 }
 
 /// Our model of the benchmark `name` in `dir`.
-fn read_ours(dir: &Path, name: &str) -> Result<Bookshelf> {
+pub fn read_ours(dir: &Path, name: &str) -> Result<Bookshelf> {
     let load = |ext: &str| -> Result<(Vec<u8>, String)> {
         let path = dir.join(format!("{name}.{ext}"));
         let bytes =

@@ -14,6 +14,7 @@ mod layers;
 mod lints;
 mod oracle;
 mod runner;
+mod stats;
 
 use std::path::PathBuf;
 
@@ -66,6 +67,9 @@ enum Command {
         #[command(subcommand)]
         format: oracle::Format,
     },
+    /// Print masters, pin-list sharing and the exact scale of the ISPD 2005 benchmarks.
+    /// Needs `SC_ISPD2005` (run inside `nix develop .#bench`).
+    Ispd2005Stats,
     /// Show build-cache statistics.
     Cache {
         /// Delete the cargo target directory. sccache refills it quickly.
@@ -92,6 +96,7 @@ fn main() -> Result<()> {
             &Cli::command(),
         ),
         Command::Oracle { format } => oracle::run(&workspace_root(), &format),
+        Command::Ispd2005Stats => stats::run(),
         Command::Cache {
             clean_target,
             gcroots,
