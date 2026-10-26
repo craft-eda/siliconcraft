@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Debug, Default)]
 pub struct Counting {
     largest: AtomicUsize,
+    total: AtomicUsize,
 }
 
 impl Counting {
@@ -28,12 +29,21 @@ impl Counting {
     pub const fn new() -> Self {
         Self {
             largest: AtomicUsize::new(0),
+            total: AtomicUsize::new(0),
         }
     }
 
     /// Forgets the sizes seen so far.
     pub fn reset(&self) {
         self.largest.store(0, Ordering::Relaxed);
+        self.total.store(0, Ordering::Relaxed);
+    }
+
+    /// The sum of the sizes, in bytes, of all allocations and reallocations since the last
+    /// [`reset`](Self::reset). It counts requested bytes and ignores frees.
+    #[must_use]
+    pub fn total(&self) -> usize {
+        self.total.load(Ordering::Relaxed)
     }
 
     /// The largest size, in bytes, of one allocation or reallocation since the last
@@ -45,6 +55,7 @@ impl Counting {
 
     fn note(&self, size: usize) {
         self.largest.fetch_max(size, Ordering::Relaxed);
+        self.total.fetch_add(size, Ordering::Relaxed);
     }
 }
 

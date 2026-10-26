@@ -9,6 +9,7 @@ use sc_core::id::{
     BlockageId, BusId, DpRegionId, GroupId, InstId, IoPinId, LayerId, LibCellId, ModuleId, NetId,
     PinId, PortId, RegionId, RowId, SegId, TrackId,
 };
+use sc_core::names::NameLookup;
 
 use crate::column::Column;
 use crate::constraints::{Constraint, ConstraintRule};
@@ -85,8 +86,9 @@ impl<'a> Txn<'a> {
         }
     }
 
-    /// The working design. Its `names` column is refreshed at commit, so look names up
-    /// with [`Db::name`] while the transaction is open.
+    /// The working design. Its `names` column includes every name this transaction has
+    /// interned, so [`NameLookup`] and
+    /// [`Design::content_eq`] work on it while the transaction is open.
     #[must_use]
     pub fn design(&self) -> &Design {
         &self.design
@@ -100,6 +102,18 @@ impl<'a> Txn<'a> {
     #[must_use]
     pub fn name(&self, id: sc_core::id::NameId) -> &str {
         self.db.name(id)
+    }
+
+    /// Returns the ID of `s`, adding it to the name store when new. The design of this
+    /// transaction shares the name store afterwards, so it can look the name up.
+    ///
+    /// The design lets go of its share first, so the push into the store of the database
+    /// does not copy the last chunk. That keeps interning O(1) amortised.
+    fn intern(&mut self, s: &str) -> sc_core::id::NameId {
+        self.design.names = Column::default();
+        let id = self.db.intern(s);
+        self.design.names = self.db.names_column().clone();
+        id
     }
 
     fn check_module(&self, id: ModuleId) -> Result<(), DbError> {
@@ -193,7 +207,7 @@ impl<'a> Txn<'a> {
 
     /// Adds a module.
     pub fn add_module(&mut self, name: &str) -> ModuleId {
-        let n = self.db.intern(name);
+        let n = self.intern(name);
         while self.design.modules.len() < self.db.hwm.modules {
             self.design.modules.push_tombstone();
         }
@@ -224,7 +238,7 @@ impl<'a> Txn<'a> {
             MasterRef::Module(m) => self.check_module(m)?,
             MasterRef::LibCell(c) => self.check_lib_cell(c)?,
         }
-        let n = self.db.intern(name);
+        let n = self.intern(name);
         while self.design.insts.len() < self.db.hwm.insts {
             self.design.insts.push_tombstone();
         }
@@ -282,7 +296,7 @@ impl<'a> Txn<'a> {
     ) -> Result<NetId, DbError> {
         self.check_module(parent)?;
         check_bit(bit)?;
-        let n = self.db.intern(name);
+        let n = self.intern(name);
         while self.design.nets.len() < self.db.hwm.nets {
             self.design.nets.push_tombstone();
         }
@@ -333,8 +347,8 @@ impl<'a> Txn<'a> {
     /// Fills `const_nets` from every live net named `<const0>` or `<const1>`. The lowest
     /// net wins when a module has several.
     fn index_const_nets(&mut self) {
-        let zero = self.db.intern("<const0>");
-        let one = self.db.intern("<const1>");
+        let zero = self.intern("<const0>");
+        let one = self.intern("<const1>");
         let nets = &self.design.nets;
         for i in (0..nets.len()).filter(|&i| *nets.alive.get(i)) {
             let name = *nets.name.get(i);
@@ -388,7 +402,7 @@ impl<'a> Txn<'a> {
     ) -> Result<PinId, DbError> {
         self.check_inst(inst)?;
         check_bit(bit)?;
-        let n = self.db.intern(port);
+        let n = self.intern(port);
         while self.design.pins.len() < self.db.hwm.pins {
             self.design.pins.push_tombstone();
         }
@@ -483,7 +497,7 @@ impl<'a> Txn<'a> {
     ) -> Result<PortId, DbError> {
         self.check_module(module)?;
         check_bit(bit)?;
-        let n = self.db.intern(name);
+        let n = self.intern(name);
         while self.design.ports.len() < self.db.hwm.ports {
             self.design.ports.push_tombstone();
         }
@@ -557,7 +571,7 @@ impl<'a> Txn<'a> {
         self.check_module(module)?;
         check_bit(Some(msb))?;
         check_bit(Some(lsb))?;
-        let n = self.db.intern(name);
+        let n = self.intern(name);
         while self.design.buses.len() < self.db.hwm.buses {
             self.design.buses.push_tombstone();
         }
@@ -632,7 +646,7 @@ impl<'a> Txn<'a> {
         count: u32,
         step: Point,
     ) -> RowId {
-        let (n, s) = (self.db.intern(name), self.db.intern(site));
+        let (n, s) = (self.intern(name), self.intern(site));
         while self.design.rows.len() < self.db.hwm.rows {
             self.design.rows.push_tombstone();
         }
@@ -855,7 +869,7 @@ impl<'a> Txn<'a> {
 
     /// Adds a region with no rectangles. See [`Txn::add_region_rect`].
     pub fn add_region(&mut self, name: &str, kind: RegionKind) -> RegionId {
-        let n = self.db.intern(name);
+        let n = self.intern(name);
         while self.design.regions.len() < self.db.hwm.regions {
             self.design.regions.push_tombstone();
         }
@@ -920,7 +934,7 @@ impl<'a> Txn<'a> {
         if let Some(r) = region {
             self.check_region(r)?;
         }
-        let n = self.db.intern(name);
+        let n = self.intern(name);
         while self.design.groups.len() < self.db.hwm.groups {
             self.design.groups.push_tombstone();
         }
@@ -974,7 +988,7 @@ impl<'a> Txn<'a> {
 
     /// Adds a datapath region with no instances.
     pub fn add_dp_region(&mut self, name: &str) -> DpRegionId {
-        let n = self.db.intern(name);
+        let n = self.intern(name);
         while self.design.dp_regions.len() < self.db.hwm.dp_regions {
             self.design.dp_regions.push_tombstone();
         }
@@ -1029,7 +1043,7 @@ impl<'a> Txn<'a> {
 
     fn dp_region_name(&self, id: DpRegionId) -> &str {
         let name = *self.design.dp_regions.name.get(id.raw());
-        self.db.names_column().get(name.raw())
+        self.design.name(name)
     }
 
     /// Sets the value of an extension, replacing the one the design has.
@@ -1266,9 +1280,9 @@ impl<'a> Txn<'a> {
                 return Err(e);
             }
         }
-        self.db.intern(&libs.corner);
+        self.intern(&libs.corner);
         for l in &libs.libs {
-            self.db.intern(&l.path);
+            self.intern(&l.path);
         }
         let libs = Arc::new(libs);
         self.design.libs = Some(Arc::clone(&libs));
@@ -1369,6 +1383,104 @@ mod tests {
     use crate::test_ops::{Op as TestOp, arb_ops, run};
 
     const M: fn(ModuleId) -> MasterRef = MasterRef::Module;
+
+    /// #140: names interned in the open transaction are visible through `Txn::design()`,
+    /// for the calls that intern a name, and `content_eq` compares them.
+    #[test]
+    fn txn_design_sees_names_interned_in_the_transaction() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let module = t.add_module("mod_a");
+        let inst = t.add_inst("inst_a", module, M(module)).unwrap();
+        let net = t.add_net("net_a", module).unwrap();
+        let pin = t.add_pin(inst, "pin_a").unwrap();
+        let port = t.add_port(module, "port_a", None, PortDir::Input).unwrap();
+        let group = t.add_group("group_a", None).unwrap();
+        let d = t.design();
+        assert_eq!(d.name(*d.modules.name.get(module.raw())), "mod_a");
+        assert_eq!(d.name(*d.insts.name.get(inst.raw())), "inst_a");
+        assert_eq!(d.name(*d.nets.name.get(net.raw())), "net_a");
+        assert_eq!(d.name(*d.pins.port.get(pin.raw())), "pin_a");
+        assert_eq!(d.name(*d.ports.name.get(port.raw())), "port_a");
+        assert_eq!(d.name(*d.groups.name.get(group.raw())), "group_a");
+        // The committed design agrees with the view of the open transaction.
+        let open = t.design().clone();
+        let _ = t.commit("c");
+        assert!(db.snapshot().design.content_eq(&open));
+    }
+
+    /// The name column of the open view equals the one of the database: same length and same
+    /// last entry. A later `Txn::intern` would hide a call that skipped the refresh, so this
+    /// runs after each call.
+    fn synced(t: &super::Txn<'_>) {
+        let (mine, db) = (&t.design().names, t.db.names_column());
+        assert_eq!(mine.len(), db.len());
+        assert_eq!(mine.get(mine.len() - 1), db.get(db.len() - 1));
+    }
+
+    /// #140: bus, row, region, `dp_region`, const-net and libs names are visible too, each
+    /// right after its own call.
+    #[test]
+    fn txn_design_sees_names_of_the_other_intern_sites() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let module = t.add_module("mod_a");
+        t.add_bus(module, "bus_a", 3, 0, BusKind::Port).unwrap();
+        synced(&t);
+        let pt = |x| sc_core::geom::Point { x, y: 0 };
+        let row = t.add_row(
+            "row_a",
+            "site_a",
+            pt(0),
+            sc_core::geom::Orient::N,
+            2,
+            pt(10),
+        );
+        synced(&t);
+        let d = t.design();
+        assert_eq!(d.name(*d.rows.name.get(row.raw())), "row_a");
+        assert_eq!(d.name(*d.rows.site.get(row.raw())), "site_a");
+        let region = t.add_region("region_a", crate::tables::RegionKind::Plain);
+        synced(&t);
+        let d = t.design();
+        assert_eq!(d.name(*d.regions.name.get(region.raw())), "region_a");
+        let dp = t.add_dp_region("dp_a");
+        synced(&t);
+        assert_eq!(t.dp_region_name(dp), "dp_a");
+        // index_const_nets interns the two marker names.
+        // Called directly: add_const_net would intern the net name after it and hide a miss.
+        t.index_const_nets();
+        synced(&t);
+        assert!(t.design().names.iter().any(|n| &**n == "<const1>"));
+        // set_libs interns the corner and the library paths.
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = crate::libset::testlib::write_lib(
+            tmp.path(),
+            "a.sclib",
+            &crate::libset::testlib::tiny("a", &["AND"], &["met1"]),
+        );
+        t.set_libs(crate::libset::LibSet::load("corner_a", &[lib]).unwrap())
+            .unwrap();
+        synced(&t);
+    }
+
+    /// #140: a snapshot published before the transaction does not resolve a name interned in
+    /// it, while the open transaction does.
+    #[test]
+    fn txn_names_do_not_leak_into_earlier_snapshots() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        t.add_module("old");
+        let _ = t.commit("first");
+        let mut t = db.begin();
+        let m = t.add_module("new");
+        let id = *t.design().modules.name.get(m.raw());
+        assert_eq!(t.design().name(id), "new");
+        drop(t);
+        // Guards against the open view sharing and growing the published name column: the
+        // snapshot of the database must not hold the name of a dropped transaction.
+        assert_eq!(db.snapshot().design.names.len(), 1);
+    }
 
     /// The full-scan definition of the live pins of `inst`.
     fn scan(d: &Design, inst: InstId) -> Vec<PinId> {

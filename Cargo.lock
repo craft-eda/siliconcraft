@@ -1094,6 +1094,7 @@ dependencies = [
  "libm",
  "postcard",
  "proptest",
+ "sc-alloc-probe",
  "sc-api",
  "sc-core",
  "sc-mmap",

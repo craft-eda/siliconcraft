@@ -27,7 +27,7 @@ Layer 1, see `xtask/layers.toml`; may use `sc-mmap`, its same-layer exception. O
 - Every new column gets one edit in `content_eq_sees_every_column`, and compaction carries and remaps the new table.
 - Loaders check range before liveness. Add a `crafted_*_rejected` test with a value that fails.
 - A failed load or command leaves the design untouched. Checks run before the first `Txn` call; on `Err` drop the transaction, never commit. Tests assert the epoch and undo, not only `content_eq`.
-- On `Txn::design()`, looking up a name interned in the open transaction can panic (#140). Use `Db::name`.
+- A `Txn` interns names only through `Txn::intern`, which refreshes `Txn::design().names`. A direct `db.intern` leaves the transaction view without the name and a lookup on it panics.
 - A new `Cmd` variant goes last, gets a row in `every_variant_golden_bytes` and updates the goldens in the same commit.
 - `RegionKind` is stored as a code in the checkpoint: `Fence` 0, `Guide` 1, `Plain` 2, `Inclusive` 3. `Inclusive` means its groups must be inside and other instances may be too (a DEF region with no `TYPE`). `Plain` has no placement rule and cannot be written to DEF. A new variant gets the next code; codes are never renumbered.
 - Fits and queries use `libm`, so they give the same bits on every host.
