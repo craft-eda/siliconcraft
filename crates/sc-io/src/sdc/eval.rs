@@ -22,6 +22,9 @@ const MAX_LIST: usize = 1 << 20;
 /// bounded by the file size.
 const MAX_EXPANDED: usize = 1 << 26;
 
+/// The message for a variable name that has a namespace.
+const NAMESPACED: &str = "namespaced variables are not supported (#141)";
+
 /// The longest text an `expr` reads as a variable's number.
 const MAX_NUMBER_LEN: usize = 64;
 
@@ -42,8 +45,6 @@ const QUERIES: [(&str, QueryKind); 8] = [
 pub enum Value {
     /// A string. A numeric word is a string too; command parsers convert.
     Str(Spanned<String>),
-    /// A list of values, as [`split_list`] builds it.
-    List(Spanned<Vec<Value>>),
     /// The result of an object query: one [`Query`], not the objects it names.
     Objects(Spanned<Vec<ObjSpec>>),
 }
@@ -54,7 +55,6 @@ impl Value {
     pub fn span(&self) -> Span {
         match self {
             Value::Str(s) => s.span,
-            Value::List(l) => l.span,
             Value::Objects(o) => o.span,
         }
     }
@@ -64,10 +64,6 @@ impl Value {
         match self {
             Value::Str(s) => Value::Str(Spanned {
                 value: s.value,
-                span,
-            }),
-            Value::List(l) => Value::List(Spanned {
-                value: l.value,
                 span,
             }),
             Value::Objects(o) => Value::Objects(Spanned {
@@ -81,7 +77,6 @@ impl Value {
     fn weight(&self) -> usize {
         match self {
             Value::Str(s) => s.value.len(),
-            Value::List(l) => l.value.iter().map(Value::weight).sum(),
             Value::Objects(o) => o
                 .value
                 .iter()
@@ -120,11 +115,15 @@ fn utf8(bytes: &[u8]) -> &str {
     }
 }
 
-/// Splits a Tcl list into its elements, each with its span.
+/// Splits a Tcl list into its elements, each with its span. `src` is the text `word` was read
+/// from.
 ///
 /// An element of a braced word written in `src` has its exact span; text that came from a
 /// variable or a substitution keeps the span of the whole word.
-fn split_text(
+/// # Errors
+///
+/// `SDC0009` for more than 1048576 elements; `SDC0001` for an unclosed brace or quote.
+pub fn split_list(
     src: &[u8],
     word: &Spanned<String>,
     file: &str,
@@ -180,24 +179,6 @@ fn split_text(
         i = next;
     }
     Ok(out)
-}
-
-/// Splits a Tcl list into its elements. `src` is the text `word` was read from.
-///
-/// # Errors
-///
-/// `SDC0009` for more than 1048576 elements or nesting past the limit; `SDC0001` for an
-/// unclosed brace or quote.
-pub fn split_list(
-    src: &[u8],
-    word: &Spanned<String>,
-    file: &str,
-) -> Result<Spanned<Vec<Value>>, Diagnostic> {
-    let items = split_text(src, word, file)?;
-    Ok(Spanned {
-        value: items.into_iter().map(Value::Str).collect(),
-        span: word.span,
-    })
 }
 
 /// Why evaluation of the current command stopped.
@@ -306,7 +287,7 @@ impl Eval<'_> {
     }
 
     fn split(&self, word: &Spanned<String>) -> Result<Vec<Spanned<String>>, Diagnostic> {
-        split_text(self.src, word, self.file)
+        split_list(self.src, word, self.file)
     }
 
     fn command(&mut self, raw: &RawCommand) -> Res<Option<Command>> {
@@ -428,8 +409,23 @@ impl Eval<'_> {
             while j < to && (self.src[j].is_ascii_alphanumeric() || self.src[j] == b'_') {
                 j += 1;
             }
+            if self.src[j..to].starts_with(b"::") {
+                // `$::x` or `$ns::x`: the name runs on through the namespace separators.
+                let mut k = j;
+                while k < to
+                    && (self.src[k].is_ascii_alphanumeric()
+                        || self.src[k] == b'_'
+                        || self.src[k] == b':')
+                {
+                    k += 1;
+                }
+                return Err(self.err(SDC0002, NAMESPACED, at, k));
+            }
             (self.text(at + 1, j).to_owned(), j)
         };
+        if name.contains("::") {
+            return Err(self.err(SDC0002, NAMESPACED, at, end));
+        }
         if name.is_empty() && end == at + 1 {
             return Ok(None);
         }
@@ -458,6 +454,13 @@ impl Eval<'_> {
                         text.push(b' ');
                         i = next;
                         continue;
+                    }
+                    if matches!(self.src[i + 1], b'x' | b'u' | b'U' | b'0'..=b'7') {
+                        let msg = format!(
+                            "the escape `\\{}` is not supported; write the character itself",
+                            self.src[i + 1] as char
+                        );
+                        return Err(self.err(SDC0001, msg, i, i + 2));
                     }
                     text.push(match self.src[i + 1] {
                         b'n' => b'\n',
@@ -766,14 +769,6 @@ impl Eval<'_> {
                 }
                 Some(out)
             }
-            Value::List(_) => {
-                self.err_at(
-                    SDC0005,
-                    "`-clock` takes clock names or `get_clocks`",
-                    val.span(),
-                );
-                None
-            }
         }
     }
 
@@ -812,6 +807,7 @@ impl Eval<'_> {
                 let msg = format!("variable `{name}` is not defined");
                 Err(self.err(SDC0007, msg, open, end))
             }
+            Err(ExprError::Namespaced) => Err(self.err(SDC0002, NAMESPACED, open, end)),
             Err(ExprError::Bad(msg)) => Err(self.err(SDC0008, msg, open, end)),
         }
     }
@@ -836,12 +832,21 @@ fn known_version(v: &str) -> bool {
 enum ExprError {
     Bad(String),
     Undefined(String),
+    Namespaced,
     Limit,
     Budget,
 }
 
 fn bad<T>(m: impl Into<String>) -> Result<T, ExprError> {
     Err(ExprError::Bad(m.into()))
+}
+
+/// A number in an expression. `int` is true for integer text (no `.` and no exponent) and
+/// for results of integer operands, because Tcl does integer arithmetic on those.
+#[derive(Clone, Copy)]
+struct Num {
+    v: f64,
+    int: bool,
 }
 
 struct ExprParser<'a> {
@@ -865,7 +870,7 @@ impl ExprParser<'_> {
                 String::from_utf8_lossy(&self.s[self.i..])
             ));
         }
-        Ok(v)
+        Ok(v.v)
     }
 
     fn ws(&mut self) {
@@ -888,37 +893,52 @@ impl ExprParser<'_> {
         }
     }
 
-    fn sum(&mut self, depth: usize) -> Result<f64, ExprError> {
+    fn sum(&mut self, depth: usize) -> Result<Num, ExprError> {
         let mut v = self.product(depth)?;
         while let Some(op @ (b'+' | b'-')) = self.peek() {
             self.i += 1;
             let r = self.product(depth)?;
-            v = Self::finite(if op == b'+' { v + r } else { v - r })?;
+            v = Num {
+                v: Self::finite(if op == b'+' { v.v + r.v } else { v.v - r.v })?,
+                int: v.int && r.int,
+            };
         }
         Ok(v)
     }
 
-    fn product(&mut self, depth: usize) -> Result<f64, ExprError> {
+    fn product(&mut self, depth: usize) -> Result<Num, ExprError> {
         let mut v = self.unary(depth)?;
         while let Some(op @ (b'*' | b'/')) = self.peek() {
             self.i += 1;
             let r = self.unary(depth)?;
-            if op == b'/' && r == 0.0 {
+            if op == b'/' && r.v == 0.0 {
                 return bad("division by zero");
             }
-            v = Self::finite(if op == b'*' { v * r } else { v / r })?;
+            let int = v.int && r.int;
+            let value = if op == b'*' { v.v * r.v } else { v.v / r.v };
+            if op == b'/' && int && value.fract() != 0.0 {
+                return bad("integer division in Tcl gives a different value; write 10.0/4");
+            }
+            v = Num {
+                v: Self::finite(value)?,
+                int,
+            };
         }
         Ok(v)
     }
 
-    fn unary(&mut self, depth: usize) -> Result<f64, ExprError> {
+    fn unary(&mut self, depth: usize) -> Result<Num, ExprError> {
         if depth >= MAX_DEPTH {
             return Err(ExprError::Limit);
         }
         match self.peek() {
             Some(b'-') => {
                 self.i += 1;
-                Self::finite(-self.unary(depth + 1)?)
+                let n = self.unary(depth + 1)?;
+                Ok(Num {
+                    v: Self::finite(-n.v)?,
+                    int: n.int,
+                })
             }
             Some(b'+') => {
                 self.i += 1;
@@ -943,7 +963,7 @@ impl ExprParser<'_> {
         }
     }
 
-    fn number(&mut self) -> Result<f64, ExprError> {
+    fn number(&mut self) -> Result<Num, ExprError> {
         let start = self.i;
         let mut i = start;
         while i < self.s.len() && (self.s[i].is_ascii_digit() || self.s[i] == b'.') {
@@ -962,10 +982,14 @@ impl ExprParser<'_> {
             }
         }
         self.i = i;
-        parse_number(&String::from_utf8_lossy(&self.s[start..i]))
+        let text = String::from_utf8_lossy(&self.s[start..i]);
+        Ok(Num {
+            v: parse_number(&text)?,
+            int: is_integer_text(&text),
+        })
     }
 
-    fn var(&mut self) -> Result<f64, ExprError> {
+    fn var(&mut self) -> Result<Num, ExprError> {
         let rest = &self.s[self.i + 1..];
         let (name, used) = if rest.first() == Some(&b'{') {
             match rest.iter().position(|&b| b == b'}') {
@@ -977,8 +1001,14 @@ impl ExprParser<'_> {
                 .iter()
                 .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
                 .count();
+            if rest[n..].starts_with(b"::") {
+                return Err(ExprError::Namespaced);
+            }
             (utf8(&rest[..n]), n + 1)
         };
+        if name.contains("::") {
+            return Err(ExprError::Namespaced);
+        }
         self.i += used;
         let Some(Value::Str(value)) = self.vars.get(name) else {
             return match self.vars.get(name) {
@@ -1002,8 +1032,16 @@ impl ExprParser<'_> {
         };
         let v =
             parse_number(digits).or_else(|_| bad(format!("variable `{name}` is not a number")))?;
-        Self::finite(if neg { -v } else { v })
+        Ok(Num {
+            v: Self::finite(if neg { -v } else { v })?,
+            int: is_integer_text(digits),
+        })
     }
+}
+
+/// True for text of digits only: no `.` and no exponent.
+fn is_integer_text(t: &str) -> bool {
+    !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// A decimal number as `123`, `1.5`, `.5`, `5.` or with an exponent; never `inf` or `nan`.
@@ -1057,7 +1095,7 @@ mod tests {
     fn s(v: &Value) -> &str {
         match v {
             Value::Str(x) => &x.value,
-            other => panic!("not a string: {other:?}"),
+            other @ Value::Objects(_) => panic!("not a string: {other:?}"),
         }
     }
     fn q(v: &Value) -> &Query {
@@ -1066,7 +1104,7 @@ mod tests {
                 [ObjSpec::Query(q)] => q,
                 other => panic!("not one query: {other:?}"),
             },
-            other => panic!("not objects: {other:?}"),
+            other @ Value::Str(_) => panic!("not objects: {other:?}"),
         }
     }
     fn names(c: &[Command]) -> Vec<&str> {
@@ -1222,9 +1260,8 @@ mod tests {
         };
         let l = split_list(text.as_bytes(), &word, "t").unwrap();
         let got: Vec<_> = l
-            .value
             .iter()
-            .map(|v| &text[v.span().start as usize..v.span().end as usize])
+            .map(|v| &text[v.span.start as usize..v.span.end as usize])
             .collect();
         assert_eq!(got, ["ab", "c d", "e"]);
         // Text that is not the braced body keeps the span of the word.
@@ -1233,7 +1270,7 @@ mod tests {
             span: Span { start: 0, end: 2 },
         };
         let l = split_list(b"$v", &word, "t").unwrap();
-        assert!(l.value.iter().all(|v| v.span() == word.span));
+        assert!(l.iter().all(|v| v.span == word.span));
     }
 
     #[test]
@@ -1271,7 +1308,7 @@ mod tests {
     #[test]
     fn expr_arithmetic() {
         let (c, d) = run(
-            "set p 2.5\nx [expr {2 * $p + 1}] [expr {(1 + 2) * -3}] [expr 7 / 2] [expr {-0.0}] [expr {1e3}] [expr {0.1 + 0.2}] [expr {100}]",
+            "set p 2.5\nx [expr {2 * $p + 1}] [expr {(1 + 2) * -3}] [expr 7.0 / 2] [expr {-0.0}] [expr {1e3}] [expr {0.1 + 0.2}] [expr {100}]",
         );
         assert!(d.is_empty(), "{d:?}");
         let v: Vec<_> = c[0].args.iter().map(s).collect();
@@ -1279,6 +1316,53 @@ mod tests {
             v,
             ["6", "-9", "3.5", "0", "1e3", "0.30000000000000004", "100"]
         );
+    }
+
+    #[test]
+    fn integer_division_must_be_whole() {
+        let src = "a [expr 7/2]\nb [expr 7.0/2]\nc [expr 8/2]\nd [expr {1 + 7/2}]\nset n 7\ne [expr {$n/2}]\nf [expr {-7/2}]\ng [expr 7/2.0]\nh [expr 7e0/2]";
+        let (c, d) = run(src);
+        assert_eq!(codes(&d), ["SDC0008"; 4]);
+        let want = [
+            "[expr 7/2]",
+            "[expr {1 + 7/2}]",
+            "[expr {$n/2}]",
+            "[expr {-7/2}]",
+        ];
+        for (d, w) in d.iter().zip(want) {
+            assert_eq!(at(src, d), w);
+            assert!(d.message.contains("write 10.0/4"), "{}", d.message);
+        }
+        let v: Vec<_> = c.iter().map(|c| s(&c.args[0])).collect();
+        assert_eq!(v, ["3.5", "4", "3.5", "3.5"]);
+        assert_eq!(names(&c), ["b", "c", "g", "h"]);
+    }
+
+    #[test]
+    fn namespaced_variables_are_not_supported() {
+        let src = "set x 1\na $::x\nb $ns::x\nc [expr {$::x + 1}]\nd ${::x}\ne $x::y";
+        let (c, d) = run(src);
+        assert_eq!(codes(&d), ["SDC0002"; 5]);
+        for d in &d {
+            assert!(d.message.contains("#141"), "{}", d.message);
+        }
+        let want = ["$::x", "$ns::x", "[expr {$::x + 1}]", "${::x}", "$x::y"];
+        for (d, w) in d.iter().zip(want) {
+            assert_eq!(at(src, d), w);
+        }
+        assert!(c.is_empty(), "{c:?}");
+    }
+
+    #[test]
+    fn numeric_and_unicode_escapes_are_syntax_errors() {
+        let src = "a \"\\x41\"\nb \"\\u00e9\"\nc \"\\U0001F600\"\nd \"\\101\"\ne \"\\0\"\nf \"\\n\\t\"\ng \\x41";
+        let (c, d) = run(src);
+        assert_eq!(codes(&d), ["SDC0001"; 6]);
+        let want = ["\\x", "\\u", "\\U", "\\1", "\\0", "\\x"];
+        for (d, w) in d.iter().zip(want) {
+            assert_eq!(at(src, d), w);
+        }
+        assert_eq!(names(&c), ["f"]);
     }
 
     #[test]

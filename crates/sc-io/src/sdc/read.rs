@@ -7,7 +7,7 @@
 use super::cmds::{Cx, PARSERS};
 use super::constructs::find;
 use super::eval::{Command, eval};
-use crate::codes::{SDC0002, SDC0003, SDC0004};
+use crate::codes::{SDC0002, SDC0003, SDC0004, SDC0015};
 use crate::coverage::{Support, Tally};
 use crate::{ReadResult, Span};
 use sc_api::diag::{Diagnostic, Location, Severity};
@@ -104,6 +104,10 @@ fn command(cx: &mut Cx<'_>, c: &Command) -> Option<sc_db::constraints::Cmd> {
         Support::Ignored => {
             cx.tally
                 .ignored(SDC0003, "top", name, c.name.span, row.note);
+            None
+        }
+        Support::Warned => {
+            cx.tally.warned(SDC0015, "top", name, c.name.span, row.note);
             None
         }
         Support::Supported => {
@@ -811,13 +815,38 @@ mod tests {
         let src = "set_max_fanout 4 a\nset_max_fanout 5 b\nset_max_fanout 6 c\nset_propagated_clock [get_clocks c]\ncurrent_design t";
         let (c, d) = run(src).unwrap();
         assert_eq!(c.len(), 1);
-        assert_eq!(codes(&d), ["SDC0003", "SDC0003"]);
+        assert_eq!(codes(&d), ["SDC0003", "SDC0015"]);
         assert_eq!(d[0].payload["count"], 3);
         assert_eq!(d[0].severity, Severity::Note);
         assert_eq!(text(src, &d[0]), "set_max_fanout");
         assert_eq!(d[1].payload["count"], 1);
+        assert_eq!(d[1].severity, Severity::Warning);
         assert!(d[1].message.contains("#121"), "{}", d[1].message);
         assert_eq!(text(src, &d[1]), "set_propagated_clock");
+    }
+
+    #[test]
+    fn commands_that_can_make_timing_optimistic_warn() {
+        let rows = [
+            ("set_clock_transition 0.1 [get_clocks c]", "#150"),
+            ("set_propagated_clock [get_clocks c]", "#121"),
+            ("set_ideal_network [get_pins p]", "#130"),
+            ("set_ideal_latency 1 [get_pins p]", "#130"),
+            ("set_ideal_transition 1 [get_pins p]", "#130"),
+            ("set_min_pulse_width 1 [get_clocks c]", "#124"),
+            ("set_data_check 1 -from a -to b", "#124"),
+        ];
+        for (src, issue) in rows {
+            let (c, d) = run(&format!("{src}\n{src}")).unwrap();
+            assert!(c.is_empty(), "{src}");
+            assert_eq!(codes(&d), ["SDC0015"], "{src}");
+            assert_eq!(d[0].severity, Severity::Warning, "{src}");
+            assert_eq!(d[0].payload["count"], 2, "{src}");
+            assert!(d[0].message.contains(issue), "{src}: {}", d[0].message);
+        }
+        for src in ["set_timing_derate 1.1", "set_max_time_borrow 1 a"] {
+            assert_eq!(codes(&run(src).unwrap_err()), ["SDC0002"], "{src}");
+        }
     }
 
     #[test]
@@ -982,7 +1011,7 @@ mod tests {
     }
 
     #[test]
-    fn code_meanings() {
+    fn value_checks_use_sdc0005() {
         let d = errs("set_clock_latency -1e999 p");
         assert_eq!(codes(&d), ["SDC0005"]);
         assert_eq!(codes(&errs("set_load -1 p")), ["SDC0005"]);
@@ -1051,17 +1080,16 @@ mod tests {
             .filter(|r| r.support == Support::Supported)
         {
             let cmd = row.context.strip_suffix(" argument").unwrap_or(row.context);
-            if !PARSED.contains(&cmd) {
-                continue;
-            }
             if row.context == "top" {
-                assert!(
-                    src.lines()
-                        .any(|l| l.split_whitespace().next() == Some(row.name)),
-                    "{}",
-                    row.name
-                );
-            } else if row.name.starts_with('-') {
+                if PARSED.contains(&row.name) {
+                    assert!(
+                        src.lines()
+                            .any(|l| l.split_whitespace().next() == Some(row.name)),
+                        "{}",
+                        row.name
+                    );
+                }
+            } else if PARSED.contains(&cmd) && row.name.starts_with('-') {
                 let found = src.lines().any(|l| {
                     let mut w = l.split_whitespace();
                     w.next() == Some(cmd) && w.any(|w| w == row.name)

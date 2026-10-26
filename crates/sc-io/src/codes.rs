@@ -138,6 +138,8 @@ pub const SDC0012: Code = Code::new("SDC0012");
 pub const SDC0013: Code = Code::new("SDC0013");
 /// An extra or unexpected SDC argument.
 pub const SDC0014: Code = Code::new("SDC0014");
+/// A command the reader skips although skipping it can make timing optimistic (warning).
+pub const SDC0015: Code = Code::new("SDC0015");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -541,10 +543,12 @@ pub const CODES: &[CodeInfo] = &[
         code: SDC0003,
         summary: "SDC command or option ignored",
         explanation: "The SDC file uses a command or option the reader accepts and skips \
-                      because it cannot change timing results, such as `-quiet` on an object \
-                      query, or a command whose gap only makes results pessimistic. One \
-                      note per command or option, at its first use, with the number of uses \
-                      in the message and in the payload `count`. Severity: note.",
+                      because it cannot make timing results optimistic: it does not change timing \
+                      (`-quiet`, `-comment`), or its gap only makes results pessimistic or \
+                      leaves a check undone. The note says which. A skipped command that can \
+                      make results optimistic is `SDC0015`. One note per command or option, at \
+                      its first use, with the number of uses in the message and in the payload \
+                      `count`. Severity: note.",
     },
     CodeInfo {
         code: SDC0004,
@@ -605,9 +609,9 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SDC0011,
         summary: "SDC options exclude each other",
-        explanation: "Two options of one command cannot be used together, such as `-cells` \
-                      and `-data_pins` on `all_registers`. The message names both. Severity: \
-                      error.",
+        explanation: "Two options of one command, or an option and an argument, cannot be \
+                      used together, such as `-cells` and `-data_pins` on `all_registers`. The \
+                      message names both. Severity: error.",
     },
     CodeInfo {
         code: SDC0012,
@@ -630,6 +634,15 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A command or option has an argument it does not take, such as a pattern \
                       for `all_inputs` or a third word for `set`, or an option that is given twice. The \
                       message names it. Severity: error.",
+    },
+    CodeInfo {
+        code: SDC0015,
+        summary: "command not supported yet; timing may be optimistic",
+        explanation: "The SDC file uses a command the reader skips, and skipping it can make \
+                      timing results optimistic, because the command would add a constraint or \
+                      change a model that the timing does not apply yet. The message names the \
+                      tracked issue. One warning per command, at its first use, with the number \
+                      of uses in the message and in the payload `count`. Severity: warning.",
     },
 ];
 
@@ -654,6 +667,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 66);
+        assert_eq!(CODES.len(), 67);
     }
 }

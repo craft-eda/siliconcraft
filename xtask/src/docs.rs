@@ -359,10 +359,12 @@ pub(crate) fn table_only_page(
         "Not checked against a reference. These rows come from the reader's construct table alone \
 and may be incomplete. {reference} was not available for an inventory (#{issue}).\n"
     );
-    out.push_str("An ignored construct gives one note with a count.\n\n");
+    out.push_str("An ignored construct gives one note with a count. A warned construct gives one warning with a count: the reader skips it, and skipping it can make timing optimistic.\n\n");
     out.push_str("## Numbers\n\n");
     let (all, ctxs) = coverage::table_counts(constructs);
-    out.push_str("| | Supported | Ignored (note) | Error | Total |\n|---|---|---|---|---|\n");
+    out.push_str(
+        "| | Supported | Ignored (note) | Warned | Error | Total |\n|---|---|---|---|---|---|\n",
+    );
     let _ = writeln!(out, "| All | {} |", coverage::counts_cells(&all));
     for (ctx, c) in &ctxs {
         let _ = writeln!(out, "| {ctx} | {} |", coverage::counts_cells(c));
@@ -404,6 +406,7 @@ fn construct_tables(
             let support = match c.support {
                 Support::Supported => "supported",
                 Support::Ignored => "ignored (note)",
+                Support::Warned => "warned (optimistic)",
                 Support::Error => "error",
             };
             let _ = write!(out, "| `{}` | {support} | {} |", c.name, escape(c.note));

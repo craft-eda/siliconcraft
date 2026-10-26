@@ -13,6 +13,9 @@ pub enum Support {
     Supported,
     /// Skipped with a note.
     Ignored,
+    /// Skipped with a warning, because skipping it can make results optimistic. Only the SDC
+    /// reader has such rows; the other readers treat them as ignored.
+    Warned,
     /// Rejected with an error.
     Error,
 }
@@ -128,6 +131,8 @@ pub struct Counts {
     pub supported: usize,
     /// Skipped with a note.
     pub ignored: usize,
+    /// Skipped with a warning.
+    pub warned: usize,
     /// Rejected with an error.
     pub error: usize,
 }
@@ -136,13 +141,14 @@ impl Counts {
     /// All constructs.
     #[must_use]
     pub fn total(&self) -> usize {
-        self.supported + self.ignored + self.error
+        self.supported + self.ignored + self.warned + self.error
     }
 
     fn add(&mut self, support: Support) {
         match support {
             Support::Supported => self.supported += 1,
             Support::Ignored => self.ignored += 1,
+            Support::Warned => self.warned += 1,
             Support::Error => self.error += 1,
         }
     }
@@ -271,6 +277,19 @@ impl Tally {
         note: &'static str,
     ) {
         self.record(code, context, name, span, note, Severity::Note);
+    }
+
+    /// Records one skipped construct whose gap can make results optimistic (a warning). `note`
+    /// names the gap and the issue that tracks it.
+    pub fn warned(
+        &mut self,
+        code: Code,
+        context: &str,
+        name: &str,
+        span: Span,
+        note: &'static str,
+    ) {
+        self.record(code, context, name, span, note, Severity::Warning);
     }
 
     fn record(

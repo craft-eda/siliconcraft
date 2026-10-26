@@ -467,7 +467,7 @@ impl<'f> Reader<'f> {
                 self.tally.unknown(LIB0006, ctx, &name, span);
                 self.skip = 1;
             }
-            Some(Support::Ignored) => {
+            Some(Support::Ignored | Support::Warned) => {
                 let note = constructs::find(ctx, &name).map_or("", |c| c.note);
                 self.tally.ignored(LIB0005, ctx, &name, span, note);
                 if let (Some(Frame::Cell(c)), "statetable") = (self.stack.last_mut(), &*name) {
@@ -558,7 +558,7 @@ impl<'f> Reader<'f> {
         let ctx = top.context();
         match constructs::find(ctx, &name).map(|c| c.support) {
             None => self.tally.unknown(LIB0006, ctx, &name, span),
-            Some(Support::Ignored) => {
+            Some(Support::Ignored | Support::Warned) => {
                 let note = constructs::find(ctx, &name).map_or("", |c| c.note);
                 self.tally.ignored(LIB0005, ctx, &name, span, note);
             }

@@ -603,7 +603,8 @@ mod tests {
             assert!(
                 diags
                     .iter()
-                    .all(|d| d.severity == sc_api::diag::Severity::Note),
+                    .all(|d| d.severity == sc_api::diag::Severity::Note
+                        || d.code == crate::codes::SDC0015),
                 "{diags:?}"
             );
         }

@@ -247,7 +247,7 @@ impl<'a> Parser<'a> {
                 }
                 Ok(())
             }
-            Some(Support::Ignored) => {
+            Some(Support::Ignored | Support::Warned) => {
                 if name == "`resetall" {
                     self.nettype_none = false;
                 }

@@ -84,13 +84,8 @@ impl Cx<'_> {
     fn flat(&mut self, v: &Value, out: &mut Vec<Flat>) -> Res<()> {
         match v {
             Value::Str(s) => match split_list(self.src, s, self.file) {
-                Ok(l) => {
-                    for e in l.value {
-                        match e {
-                            Value::Str(e) => out.push(Flat::Str(e)),
-                            other => self.flat(&other, out)?,
-                        }
-                    }
+                Ok(items) => {
+                    out.extend(items.into_iter().map(Flat::Str));
                     Ok(())
                 }
                 Err(d) => {
@@ -98,12 +93,6 @@ impl Cx<'_> {
                     Err(Failed)
                 }
             },
-            Value::List(l) => {
-                for e in &l.value {
-                    self.flat(e, out)?;
-                }
-                Ok(())
-            }
             Value::Objects(o) => {
                 out.extend(o.value.iter().cloned().map(Flat::Obj));
                 Ok(())

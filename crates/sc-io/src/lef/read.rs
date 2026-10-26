@@ -232,7 +232,7 @@ impl<'a> Reader<'a> {
                     self.stmt(ctx, kw, Span::from_range(k.start, semi.end));
                     Ok(())
                 }
-                Support::Ignored => {
+                Support::Ignored | Support::Warned => {
                     let semi = self.skip_stmt(k, ctx)?;
                     if let Some(name) = self.iterated(ctx, kw) {
                         self.not_supported(ctx, name, Span::from_range(k.start, semi.end));

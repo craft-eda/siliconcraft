@@ -2,18 +2,19 @@
 
 ## Purpose
 
-Layer 2, see `xtask/layers.toml`. Owns the readers and writers for external formats: the Liberty reader (`liberty/`), the LEF reader (`lef/`), the Verilog reader, loader and writer (`verilog/`), spans (`span.rs`), number parsing (`num.rs`), the construct tables and coverage report (`coverage.rs`) and the codes (`codes.rs`).
+Layer 2, see `xtask/layers.toml`. Owns the readers and writers for external formats: the Liberty reader (`liberty/`), the LEF reader (`lef/`), the Verilog reader, loader and writer (`verilog/`), the SDC reader (`sdc/`), spans (`span.rs`), number parsing (`num.rs`), the construct tables and coverage report (`coverage.rs`) and the codes (`codes.rs`).
 
 - Depends on `sc-api`, `sc-core`, `sc-db`, `serde_json` and `winnow`. Loaders write into the database through `Txn`.
-- Codes use the prefixes `IO`, `LEF`, `LIB` and `VLG`, in `CODES`.
+- Codes use the prefixes `IO`, `LEF`, `LIB`, `SDC` and `VLG`, in `CODES`.
 - The `testing` feature exposes `testdata` and `fuzz` to other crates' tests.
 
 ## Invariants
 
 - A reader returns `ReadResult`: warnings and notes on success, at least one error on failure.
-- Every construct of the published reference is in the construct table (`lef/constructs.rs`, `liberty/constructs.rs`, `verilog/constructs.rs`) as supported, ignored with a note, or error. Inventories are `data/lef-inventory.tsv` and `data/liberty-inventory.tsv`. Verilog has no inventory, because its reference is not available locally (#136); its table is listed in xtask's `TABLE_ONLY`.
+- Every construct of the published reference is in the construct table (`lef/constructs.rs`, `liberty/constructs.rs`, `verilog/constructs.rs`) as supported, ignored with a note, or error. Inventories are `data/lef-inventory.tsv` and `data/liberty-inventory.tsv`. Verilog and SDC have no inventory, because their references are not available locally (#136, #135); their tables are listed in xtask's `TABLE_ONLY`. SDC option rows without a source are in `sdc::UNSOURCED`, and a test keeps that list equal to the table.
 - `tests/keywords.rs` and `cargo xtask coverage` check that inventory entries and construct rows match in both directions.
 - Ignored and unknown constructs give folded diagnostics, one per construct with a count (`LEF0003`, `LEF0004`, `LIB0005`, `LIB0006`).
+- SDC: a skipped construct that cannot make timing optimistic is a folded note (`SDC0003`). One that can is a folded warning that names its issue (`SDC0015`, `Support::Warned`). Any other construct that can make timing optimistic is an error, and so is Tcl beyond the subset (#141): never evaluate it to a nearby value. Limits on nesting, lists and variable expansion give `SDC0009`.
 - Input over `u32::MAX` bytes gives `IO0001`. Spans are `u32` offsets.
 - Nesting is capped at `MAX_DEPTH`; deeper input gives `LIB0002`.
 
@@ -24,4 +25,4 @@ Layer 2, see `xtask/layers.toml`. Owns the readers and writers for external form
 - Diagnostics carry codes and spans, and notes are folded.
 - A loader runs every check before its first `Txn` call; on error the caller drops the transaction.
 - A writer states its round-trip guarantee and lists the supported constructs it emits (`WRITTEN`); a test checks the list.
-- Design pages: `names-and-buses.md`, `verilog-netlists.md`.
+- Design pages: `names-and-buses.md`, `verilog-netlists.md`, `sdc-reader.md`, `constraint-model.md`.

@@ -8,7 +8,9 @@
 //! an option), and the reader rejects it.
 //!
 //! A gap that can only make results pessimistic, or leaves a check undone, is ignored with a
-//! note. A gap that can make results optimistic is an error.
+//! note. A command that the timing spec accepts but the reader cannot apply yet, so results can
+//! be optimistic, is skipped with a warning (`Warned`, `SDC0015`) that names the issue. Any
+//! other gap that can make results optimistic is an error.
 
 use crate::coverage::{Construct, Support, construct_table};
 
@@ -145,14 +147,14 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "current_design");
     Supported("top", "run by the evaluator, not stored"; "set", "expr", "get_ports", "get_pins",
         "get_cells", "get_nets", "get_clocks", "all_inputs", "all_outputs", "all_registers");
-    Ignored("top", "the clock transition is not applied"; "set_clock_transition");
-    Ignored("top", "clocks stay ideal until propagation is supported (#121)";
+    Warned("top", "the clock transition is not applied (#150)"; "set_clock_transition");
+    Warned("top", "clocks stay ideal until propagation is supported (#121)";
         "set_propagated_clock");
-    Ignored("top", "the check is not done (#124)"; "set_min_pulse_width", "set_data_check");
+    Warned("top", "the check is not done (#124)"; "set_min_pulse_width", "set_data_check");
     Ignored("top", "path groups are not used (#126)"; "group_path");
     Ignored("top", "case analysis is not applied, so more paths are timed (#127)";
         "set_case_analysis", "set_logic_zero", "set_logic_one", "set_logic_dc");
-    Ignored("top", "ideal network settings are not applied (#130)"; "set_ideal_network",
+    Warned("top", "ideal network settings are not applied (#130)"; "set_ideal_network",
         "set_ideal_latency", "set_ideal_transition");
     Ignored("top", "a design rule limit is not checked"; "set_max_fanout");
     Error("top", "time borrowing limits are not supported, borrowing would be unlimited and \
@@ -281,7 +283,7 @@ mod tests {
         let row = |n| find("top", n).unwrap();
         assert_eq!(row("set_timing_derate").support, Support::Error);
         assert!(row("set_timing_derate").note.contains("#122"));
-        assert_eq!(row("set_propagated_clock").support, Support::Ignored);
+        assert_eq!(row("set_propagated_clock").support, Support::Warned);
         assert!(row("set_propagated_clock").note.contains("#121"));
         for cmd in ["foreach", "proc", "source"] {
             let row = find("top", cmd).unwrap();

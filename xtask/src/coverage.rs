@@ -112,6 +112,7 @@ pub fn table_counts(table: &[Construct]) -> (Counts, Vec<(&'static str, Counts)>
             match c.support {
                 sc_io::coverage::Support::Supported => counts.supported += 1,
                 sc_io::coverage::Support::Ignored => counts.ignored += 1,
+                sc_io::coverage::Support::Warned => counts.warned += 1,
                 sc_io::coverage::Support::Error => counts.error += 1,
             }
         }
@@ -130,9 +131,10 @@ fn table_text(t: &TableOnly) -> String {
     let mut line = |label: &str, c: &Counts| {
         let _ = writeln!(
             out,
-            "  {label:<28} supported {:>4}  ignored {:>4}  error {:>4}  total {:>4}",
+            "  {label:<28} supported {:>4}  ignored {:>4}  warned {:>4}  error {:>4}  total {:>4}",
             c.supported,
             c.ignored,
+            c.warned,
             c.error,
             c.total()
         );
@@ -229,9 +231,10 @@ fn version_problems(f: &Format, items: &[Item<'_>]) -> Vec<String> {
 
 pub fn counts_cells(c: &Counts) -> String {
     format!(
-        "{} | {} | {} | {}",
+        "{} | {} | {} | {} | {}",
         c.supported,
         c.ignored,
+        c.warned,
         c.error,
         c.total()
     )
@@ -249,9 +252,10 @@ fn text(name: &str, entries: usize, r: &Report) -> String {
     let line = |out: &mut String, label: &str, c: &Counts| {
         let _ = writeln!(
             out,
-            "  {label:<28} supported {:>4}  ignored {:>4}  error {:>4}  total {:>4}",
+            "  {label:<28} supported {:>4}  ignored {:>4}  warned {:>4}  error {:>4}  total {:>4}",
             c.supported,
             c.ignored,
+            c.warned,
             c.error,
             c.total()
         );
@@ -281,19 +285,21 @@ context that the reference does not show, and their note column says so.\n",
         r.extra.total(),
         r.not_shown
     );
-    out.push_str("| | Supported | Ignored (note) | Error | Total |\n|---|---|---|---|---|\n");
+    out.push_str(
+        "| | Supported | Ignored (note) | Warned | Error | Total |\n|---|---|---|---|---|---|\n",
+    );
     let _ = writeln!(out, "| All | {} |", counts_cells(&r.total));
     let _ = writeln!(out, "| Extra rows | {} |\n", counts_cells(&r.extra));
     out.push_str("### By version\n\n");
     out.push_str(
-        "| Version | Supported | Ignored (note) | Error | Total |\n|---|---|---|---|---|\n",
+        "| Version | Supported | Ignored (note) | Warned | Error | Total |\n|---|---|---|---|---|---|\n",
     );
     for (v, c) in &r.by_version {
         let _ = writeln!(out, "| {v} | {} |", counts_cells(c));
     }
     out.push_str("\n### By context\n\n");
     out.push_str(
-        "| Context | Supported | Ignored (note) | Error | Total |\n|---|---|---|---|---|\n",
+        "| Context | Supported | Ignored (note) | Warned | Error | Total |\n|---|---|---|---|---|---|\n",
     );
     for (ctx, c) in &r.by_context {
         let _ = writeln!(out, "| {ctx} | {} |", counts_cells(c));
