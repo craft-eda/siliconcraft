@@ -135,6 +135,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | PDK | Process design kit. |
 | SDC | Constraint format for clocks, I/O delays and exceptions. It uses Tcl syntax, but we parse it as data. |
 | Slack, WNS, TNS | Required minus arrival time for setup (arrival minus required for hold); the worst negative slack; the total of negative slacks over endpoints. |
+| Slang exchange | The versioned canonical JSON that the slang worker writes: the elaborated design in flat tables, with construct records for anything outside the schema (`sc_frontend::exchange`). |
 | Steiner tree | A minimum interconnect tree that may add branch points; used to estimate wirelength. |
 | Useful skew | Deliberately skewing clock arrivals to borrow time between pipeline stages. |
 | Weighted-average wirelength | A smooth approximation of HPWL used for gradient-based placement (Hsu et al., 2011). |

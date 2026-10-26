@@ -110,6 +110,7 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
             checkpoint_page(&sc_app::sections::section_registry()),
         ),
         ("sclib.md", sclib_page()),
+        ("slang-exchange.md", slang_exchange_page()),
         ("codes.md", codes_page()),
     ];
     pages.extend(format_pages()?);
@@ -683,6 +684,19 @@ fn sclib_page() -> String {
     out
 }
 
+/// The slang exchange page: format prose and the types of the exchange.
+fn slang_exchange_page() -> String {
+    let prose =
+        include_str!("../../crates/sc-frontend/src/exchange/format.md").replace("\n# ", "\n## ");
+    let mut out = header("Slang exchange", "crates/sc-frontend/src/exchange");
+    out.push_str(&prose);
+    let schema = schemars::schema_for!(sc_frontend::exchange::model::Exchange);
+    render_schema(&mut out, "Exchange", schema.as_value());
+    let limits = schemars::schema_for!(sc_frontend::exchange::bundle::SlangLimits);
+    render_type(&mut out, "SlangLimits", limits.as_value());
+    out
+}
+
 /// The root type `name` of a schema, then its `$defs` in name order.
 fn render_schema(out: &mut String, name: &str, root: &serde_json::Value) {
     let mut types: Vec<(&String, &serde_json::Value)> = Vec::new();
@@ -720,12 +734,12 @@ fn render_type(out: &mut String, name: &str, def: &serde_json::Value) {
         }
         out.push('\n');
         for v in vs {
-            if let Some(kind) = kind_tag(v) {
+            if let Some((tag, kind)) = tag_of(v) {
                 if let Some(props) = v.get("properties").and_then(|p| p.as_object()) {
                     let mut rest = props.clone();
-                    rest.shift_remove("kind");
+                    rest.shift_remove(tag);
                     if !rest.is_empty() {
-                        let _ = writeln!(out, "Fields of `{name}` with `kind` = `{kind}`:\n");
+                        let _ = writeln!(out, "Fields of `{name}` with `{tag}` = `{kind}`:\n");
                         field_table(out, &rest);
                     }
                 }
@@ -752,9 +766,17 @@ fn tagged(v: &serde_json::Value) -> Option<(&String, &serde_json::Value)> {
     }
 }
 
-/// The `kind` of a variant of an internally tagged enum.
+/// The tag of a variant of an internally tagged enum: `kind`, or `k` in the slang exchange.
+fn tag_of(v: &serde_json::Value) -> Option<(&'static str, &str)> {
+    let props = v.get("properties")?;
+    ["kind", "k"]
+        .into_iter()
+        .find_map(|t| Some((t, props.get(t)?.get("const")?.as_str()?)))
+}
+
+/// The tag value of a variant of an internally tagged enum.
 fn kind_tag(v: &serde_json::Value) -> Option<&str> {
-    v.get("properties")?.get("kind")?.get("const")?.as_str()
+    tag_of(v).map(|(_, k)| k)
 }
 
 /// The variant name, with the payload type for tuple variants.
@@ -1115,6 +1137,26 @@ mod tests {
             sorted.sort_unstable();
             assert_eq!(codes, sorted);
         }
+    }
+
+    #[test]
+    fn slang_exchange_page_lists_kinds() {
+        let page = slang_exchange_page();
+        assert!(page.starts_with("---\ntitle: Slang exchange\n---\n"));
+        // Variants of tagged enums, a plain enum and a field are on the page.
+        for want in [
+            "unsupported",
+            "casez",
+            "nonblocking",
+            "Fields of `Expr` with `k` = `binary`:",
+            "Fields of `Stmt` with `k` = `case`:",
+            "| `lsb_or_left` |",
+            "## SlangLimits",
+            "`RTL0106`",
+        ] {
+            assert!(page.contains(want), "{want}");
+        }
+        assert!(!page.contains('\u{2014}'));
     }
 
     #[test]

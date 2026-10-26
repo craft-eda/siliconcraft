@@ -1110,7 +1110,13 @@ dependencies = [
 name = "sc-frontend"
 version = "0.0.0"
 dependencies = [
+ "proptest",
  "sc-api",
+ "sc-word",
+ "sc-worker",
+ "schemars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1833,6 +1839,7 @@ dependencies = [
  "sc-bit",
  "sc-cli",
  "sc-db",
+ "sc-frontend",
  "sc-io",
  "sc-kernel",
  "sc-libbuild",

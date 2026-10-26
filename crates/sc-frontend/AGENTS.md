@@ -4,7 +4,7 @@
 
 Layer 2, see `xtask/layers.toml`; may use `sc-kernel` and `sc-worker`, its same-layer exceptions. Owns the RTL frontend: the `rtl` checkpoint extension, the slang exchange, the construct table and the lowering to the Word IR.
 
-- Depends on `sc-api`. The `testing` feature exposes test helpers to other crates' tests.
+- Depends on `sc-api`, `sc-word` (width limit) and `sc-worker` (the exchange trait). The `testing` feature exposes the exchange builder (`exchange::build`) and the fuzz entry point (`fuzz`) to other crates' tests and to `fuzz/`.
 - Codes use the prefix `RTL`, in `CODES` (`src/codes.rs`).
 - Test: `nix develop -c cargo nextest run -p sc-frontend`.
 

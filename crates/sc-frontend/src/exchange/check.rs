@@ -1,0 +1,795 @@
+//! The structural rules of an exchange, checked after it is parsed.
+//!
+//! The passes run in this order and the first failure is returned: the header, index ranges,
+//! index order, widths and constants, reachability from the top modules. Tables are flat, so
+//! every pass is a loop. No pass recurses on the depth of an expression.
+
+use sc_api::diag::Diagnostic;
+use sc_word::MAX_WIDTH;
+use serde_json::json;
+
+use super::model::{BinOp, Exchange, Expr, FORMAT, Span, Stmt, Type, VERSION};
+use crate::codes::{EXCHANGE_VERSION, INDEX_FORWARD, INDEX_RANGE, MODULE_UNREACHABLE, WIDTH_RULE};
+
+/// Checks the rules of version 1 on a parsed exchange.
+///
+/// # Errors
+///
+/// The first rule that fails, as `RTL0102`, `RTL0104`, `RTL0105`, `RTL0106` or `RTL0109`.
+pub fn check(ex: &Exchange) -> Result<(), Diagnostic> {
+    header(ex)?;
+    walk(ex, &mut |site, r| in_range(ex, site, r))?;
+    walk(ex, &mut |site, r| backwards(site, r))?;
+    widths(ex)?;
+    reachable(ex)
+}
+
+fn header(ex: &Exchange) -> Result<(), Diagnostic> {
+    if ex.format != FORMAT || ex.version != VERSION {
+        return Err(Diagnostic::error(
+            EXCHANGE_VERSION,
+            format!(
+                "exchange format `{}` version {} is not supported; this program reads `{FORMAT}` version {VERSION}",
+                ex.format.escape_debug(),
+                ex.version
+            ),
+        )
+        .with_payload(json!({"format": ex.format, "version": ex.version})));
+    }
+    Ok(())
+}
+
+/// The tables an index can point into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tab {
+    Type,
+    Module,
+    Var,
+    Expr,
+    Stmt,
+    Sub,
+    Construct,
+    File,
+}
+
+impl Tab {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Type => "type",
+            Self::Module => "module",
+            Self::Var => "var",
+            Self::Expr => "expr",
+            Self::Stmt => "stmt",
+            Self::Sub => "sub",
+            Self::Construct => "construct",
+            Self::File => "file",
+        }
+    }
+}
+
+/// An index of the exchange: the table, the field it is read from and its value. `bound` is
+/// set when the index must be below it.
+#[derive(Clone, Copy)]
+struct Ref {
+    tab: Tab,
+    field: &'static str,
+    idx: u32,
+    bound: Option<u32>,
+}
+
+/// Where a reference is found: the kind of node, its module (`NO_MODULE` outside modules) and
+/// its index in its table.
+#[derive(Clone, Copy)]
+struct Site {
+    kind: &'static str,
+    module: u32,
+    index: u32,
+}
+
+const NO_MODULE: u32 = u32::MAX;
+
+impl Site {
+    fn describe(&self) -> String {
+        if self.module == NO_MODULE {
+            format!("{} {}", self.kind, self.index)
+        } else {
+            format!("{} {} of module {}", self.kind, self.index, self.module)
+        }
+    }
+}
+
+fn r(tab: Tab, field: &'static str, idx: u32) -> Ref {
+    Ref {
+        tab,
+        field,
+        idx,
+        bound: None,
+    }
+}
+
+fn below(tab: Tab, field: &'static str, idx: u32, own: u32) -> Ref {
+    Ref {
+        tab,
+        field,
+        idx,
+        bound: Some(own),
+    }
+}
+
+type Visit<'a, E> = &'a mut dyn FnMut(&Site, Ref) -> Result<(), E>;
+
+fn span_ref<E>(site: &Site, span: &Span, f: Visit<'_, E>) -> Result<(), E> {
+    f(site, r(Tab::File, "span.file", span.file))
+}
+
+/// Visits every index of the exchange in table order.
+fn walk<E>(ex: &Exchange, f: Visit<'_, E>) -> Result<(), E> {
+    for (i, d) in (0u32..).zip(&ex.diags) {
+        if let Some(s) = &d.span {
+            span_ref(
+                &Site {
+                    kind: "diag",
+                    module: NO_MODULE,
+                    index: i,
+                },
+                s,
+                f,
+            )?;
+        }
+    }
+    for (i, c) in (0u32..).zip(&ex.constructs) {
+        span_ref(
+            &Site {
+                kind: "construct",
+                module: NO_MODULE,
+                index: i,
+            },
+            &c.span,
+            f,
+        )?;
+    }
+    for (i, t) in (0u32..).zip(&ex.types) {
+        let site = Site {
+            kind: "type",
+            module: NO_MODULE,
+            index: i,
+        };
+        match t {
+            Type::Bits { .. } => {}
+            Type::Array { elem, .. } => f(&site, below(Tab::Type, "elem", *elem, i))?,
+            Type::Struct { fields } => {
+                for fl in fields {
+                    f(&site, below(Tab::Type, "field.ty", fl.ty, i))?;
+                }
+            }
+        }
+    }
+    for (m, module) in (0u32..).zip(&ex.modules) {
+        walk_module(m, module, f)?;
+    }
+    let site = Site {
+        kind: "top",
+        module: NO_MODULE,
+        index: 0,
+    };
+    for t in &ex.top {
+        f(&site, r(Tab::Module, "top", *t))?;
+    }
+    Ok(())
+}
+
+fn walk_module<E>(m: u32, module: &super::model::Module, f: Visit<'_, E>) -> Result<(), E> {
+    let at = |kind, index| Site {
+        kind,
+        module: m,
+        index,
+    };
+    span_ref(&at("module", m), &module.span, f)?;
+    for (i, p) in (0u32..).zip(&module.ports) {
+        f(&at("port", i), r(Tab::Var, "var", p.var))?;
+    }
+    for (i, v) in (0u32..).zip(&module.vars) {
+        let s = at("var", i);
+        f(&s, r(Tab::Type, "ty", v.ty))?;
+        if let Some(e) = v.init {
+            f(&s, r(Tab::Expr, "init", e))?;
+        }
+        span_ref(&s, &v.span, f)?;
+    }
+    for (i, e) in (0u32..).zip(&module.exprs) {
+        walk_expr(&at("expr", i), i, e, f)?;
+    }
+    for (i, s) in (0u32..).zip(&module.stmts) {
+        walk_stmt(&at("stmt", i), i, s, f)?;
+    }
+    for (i, a) in (0u32..).zip(&module.assigns) {
+        let s = at("assign", i);
+        f(&s, r(Tab::Expr, "lhs", a.lhs))?;
+        f(&s, r(Tab::Expr, "rhs", a.rhs))?;
+        span_ref(&s, &a.span, f)?;
+    }
+    for (i, p) in (0u32..).zip(&module.procs) {
+        let s = at("proc", i);
+        if let super::model::Timing::Events { events } = &p.timing {
+            for ev in events {
+                f(&s, r(Tab::Expr, "event.expr", ev.expr))?;
+            }
+        }
+        f(&s, r(Tab::Stmt, "body", p.body))?;
+        span_ref(&s, &p.span, f)?;
+    }
+    for (i, n) in (0u32..).zip(&module.insts) {
+        let s = at("inst", i);
+        f(&s, below(Tab::Module, "module", n.module, m))?;
+        for c in n.conns.iter().flatten() {
+            f(&s, r(Tab::Expr, "conns", *c))?;
+        }
+        span_ref(&s, &n.span, f)?;
+    }
+    for (i, sub) in (0u32..).zip(&module.subs) {
+        let s = at("sub", i);
+        if let Some(v) = sub.ret {
+            f(&s, r(Tab::Var, "ret", v))?;
+        }
+        for a in &sub.args {
+            f(&s, r(Tab::Var, "args.var", a.var))?;
+        }
+        f(&s, r(Tab::Stmt, "body", sub.body))?;
+        span_ref(&s, &sub.span, f)?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines)]
+fn walk_expr<E>(site: &Site, own: u32, e: &Expr, f: Visit<'_, E>) -> Result<(), E> {
+    let op = |field, idx| below(Tab::Expr, field, idx, own);
+    match e {
+        Expr::Const { ty, span, .. } => {
+            f(site, r(Tab::Type, "ty", *ty))?;
+            span_ref(site, span, f)
+        }
+        Expr::Ref { var, ty, span } => {
+            f(site, r(Tab::Var, "var", *var))?;
+            f(site, r(Tab::Type, "ty", *ty))?;
+            span_ref(site, span, f)
+        }
+        Expr::Unary { a, ty, span, .. }
+        | Expr::Conv { a, ty, span }
+        | Expr::Repl { a, ty, span, .. } => {
+            f(site, op("a", *a))?;
+            f(site, r(Tab::Type, "ty", *ty))?;
+            span_ref(site, span, f)
+        }
+        Expr::Binary { a, b, ty, span, .. } => {
+            f(site, op("a", *a))?;
+            f(site, op("b", *b))?;
+            f(site, r(Tab::Type, "ty", *ty))?;
+            span_ref(site, span, f)
+        }
+        Expr::Cond { c, a, b, ty, span } => {
+            f(site, op("c", *c))?;
+            f(site, op("a", *a))?;
+            f(site, op("b", *b))?;
+            f(site, r(Tab::Type, "ty", *ty))?;
+            span_ref(site, span, f)
+        }
+        Expr::Inside { a, items, ty, span } => {
+            f(site, op("a", *a))?;
+            for it in items {
+                f(site, op("items.lo", it.lo))?;
+                f(site, op("items.hi", it.hi))?;
+            }
+            f(site, r(Tab::Type, "ty", *ty))?;
+            span_ref(site, span, f)
+        }
+        Expr::Concat { items, ty, span } | Expr::Pattern { items, ty, span } => {
+            for it in items {
+                f(site, op("items", *it))?;
+            }
+            f(site, r(Tab::Type, "ty", *ty))?;
+            span_ref(site, span, f)
+        }
+        Expr::Index {
+            base,
+            index,
+            ty,
+            span,
+            ..
+        } => {
+            f(site, op("base", *base))?;
+            f(site, op("index", *index))?;
+            f(site, r(Tab::Type, "ty", *ty))?;
+            span_ref(site, span, f)
+        }
+        Expr::Range {
+            base,
+            mode,
+            lsb_or_left,
+            ty,
+            span,
+            ..
+        } => {
+            f(site, op("base", *base))?;
+            if *mode != super::model::RangeMode::Fixed {
+                let start = u32::try_from(*lsb_or_left).unwrap_or(u32::MAX);
+                f(site, op("lsb_or_left", start))?;
+            }
+            f(site, r(Tab::Type, "ty", *ty))?;
+            span_ref(site, span, f)
+        }
+        Expr::Member { base, ty, span, .. } | Expr::Field { base, ty, span, .. } => {
+            f(site, op("base", *base))?;
+            f(site, r(Tab::Type, "ty", *ty))?;
+            span_ref(site, span, f)
+        }
+        Expr::Call {
+            sub,
+            args,
+            ty,
+            span,
+        } => {
+            f(site, r(Tab::Sub, "sub", *sub))?;
+            for a in args {
+                f(site, op("args", *a))?;
+            }
+            f(site, r(Tab::Type, "ty", *ty))?;
+            span_ref(site, span, f)
+        }
+        Expr::Sys { args, ty, span, .. } => {
+            for a in args {
+                f(site, op("args", *a))?;
+            }
+            f(site, r(Tab::Type, "ty", *ty))?;
+            span_ref(site, span, f)
+        }
+        Expr::Assign {
+            lhs, rhs, ty, span, ..
+        } => {
+            f(site, op("lhs", *lhs))?;
+            f(site, op("rhs", *rhs))?;
+            f(site, r(Tab::Type, "ty", *ty))?;
+            span_ref(site, span, f)
+        }
+        Expr::Unsupported { use_, ty, span } => {
+            f(site, r(Tab::Construct, "use_", *use_))?;
+            f(site, r(Tab::Type, "ty", *ty))?;
+            span_ref(site, span, f)
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn walk_stmt<E>(site: &Site, own: u32, s: &Stmt, f: Visit<'_, E>) -> Result<(), E> {
+    let child = |field, idx| below(Tab::Stmt, field, idx, own);
+    let ex = |field, idx| r(Tab::Expr, field, idx);
+    match s {
+        Stmt::Empty { span } | Stmt::Break { span } | Stmt::Continue { span } => {
+            span_ref(site, span, f)
+        }
+        Stmt::Block { items, span } => {
+            for it in items {
+                f(site, child("items", *it))?;
+            }
+            span_ref(site, span, f)
+        }
+        Stmt::Expr { e, span } => {
+            f(site, ex("e", *e))?;
+            span_ref(site, span, f)
+        }
+        Stmt::Local { var, init, span } => {
+            f(site, r(Tab::Var, "var", *var))?;
+            if let Some(i) = init {
+                f(site, ex("init", *i))?;
+            }
+            span_ref(site, span, f)
+        }
+        Stmt::If {
+            cond,
+            then_,
+            else_,
+            span,
+            ..
+        } => {
+            f(site, ex("cond", *cond))?;
+            f(site, child("then_", *then_))?;
+            if let Some(e) = else_ {
+                f(site, child("else_", *e))?;
+            }
+            span_ref(site, span, f)
+        }
+        Stmt::Case {
+            sel,
+            items,
+            default,
+            span,
+            ..
+        } => {
+            f(site, ex("sel", *sel))?;
+            for it in items {
+                for m in &it.matches {
+                    f(site, ex("items.matches", *m))?;
+                }
+                f(site, child("items.body", it.body))?;
+            }
+            if let Some(d) = default {
+                f(site, child("default", *d))?;
+            }
+            span_ref(site, span, f)
+        }
+        Stmt::For {
+            init,
+            cond,
+            step,
+            body,
+            span,
+        } => {
+            for i in init {
+                f(site, child("init", *i))?;
+            }
+            if let Some(c) = cond {
+                f(site, ex("cond", *c))?;
+            }
+            for st in step {
+                f(site, ex("step", *st))?;
+            }
+            f(site, child("body", *body))?;
+            span_ref(site, span, f)
+        }
+        Stmt::Repeat { count, body, span } => {
+            f(site, ex("count", *count))?;
+            f(site, child("body", *body))?;
+            span_ref(site, span, f)
+        }
+        Stmt::While { cond, body, span } | Stmt::DoWhile { body, cond, span } => {
+            f(site, ex("cond", *cond))?;
+            f(site, child("body", *body))?;
+            span_ref(site, span, f)
+        }
+        Stmt::Foreach {
+            array,
+            vars,
+            body,
+            span,
+        } => {
+            f(site, ex("array", *array))?;
+            for v in vars.iter().flatten() {
+                f(site, r(Tab::Var, "vars", *v))?;
+            }
+            f(site, child("body", *body))?;
+            span_ref(site, span, f)
+        }
+        Stmt::Return { e, span } => {
+            if let Some(e) = e {
+                f(site, ex("e", *e))?;
+            }
+            span_ref(site, span, f)
+        }
+        Stmt::Unsupported { use_, span } => {
+            f(site, r(Tab::Construct, "use_", *use_))?;
+            span_ref(site, span, f)
+        }
+    }
+}
+
+fn table_len(ex: &Exchange, module: u32, tab: Tab) -> usize {
+    let m = usize::try_from(module).ok().and_then(|m| ex.modules.get(m));
+    match tab {
+        Tab::Type => ex.types.len(),
+        Tab::Module => ex.modules.len(),
+        Tab::Construct => ex.constructs.len(),
+        Tab::File => ex.files.len(),
+        Tab::Var => m.map_or(0, |m| m.vars.len()),
+        Tab::Expr => m.map_or(0, |m| m.exprs.len()),
+        Tab::Stmt => m.map_or(0, |m| m.stmts.len()),
+        Tab::Sub => m.map_or(0, |m| m.subs.len()),
+    }
+}
+
+fn in_range(ex: &Exchange, site: &Site, rf: Ref) -> Result<(), Diagnostic> {
+    let len = table_len(ex, site.module, rf.tab);
+    if usize::try_from(rf.idx).is_ok_and(|i| i < len) {
+        return Ok(());
+    }
+    Err(Diagnostic::error(
+        INDEX_RANGE,
+        format!(
+            "{}: `{}` is {} {}, but the table has {} entries",
+            site.describe(),
+            rf.field,
+            rf.tab.name(),
+            rf.idx,
+            len
+        ),
+    )
+    .with_payload(json!({
+        "table": rf.tab.name(), "index": rf.idx, "len": len, "field": rf.field,
+        "site": site.kind, "site_index": site.index,
+    })))
+}
+
+fn backwards(site: &Site, rf: Ref) -> Result<(), Diagnostic> {
+    match rf.bound {
+        Some(own) if rf.idx >= own => Err(Diagnostic::error(
+            INDEX_FORWARD,
+            format!(
+                "{}: `{}` is {} {}, which is not below {}",
+                site.describe(),
+                rf.field,
+                rf.tab.name(),
+                rf.idx,
+                own
+            ),
+        )
+        .with_payload(json!({
+            "table": rf.tab.name(), "index": rf.idx, "bound": own, "field": rf.field,
+            "site": site.kind, "site_index": site.index,
+        }))),
+        _ => Ok(()),
+    }
+}
+
+fn width_err(site: &Site, msg: &str) -> Diagnostic {
+    Diagnostic::error(WIDTH_RULE, format!("{}: {msg}", site.describe()))
+        .with_payload(json!({"site": site.kind, "site_index": site.index}))
+}
+
+/// The width of a `Bits` type; every index is in range when this runs.
+fn bits_width(ex: &Exchange, ty: u32) -> Option<u32> {
+    match ex.types.get(usize::try_from(ty).ok()?)? {
+        Type::Bits { width, .. } => Some(*width),
+        _ => None,
+    }
+}
+
+fn widths(ex: &Exchange) -> Result<(), Diagnostic> {
+    for (i, t) in (0u32..).zip(&ex.types) {
+        if let Type::Bits { width, .. } = t
+            && !(1..=MAX_WIDTH).contains(width)
+        {
+            let site = Site {
+                kind: "type",
+                module: NO_MODULE,
+                index: i,
+            };
+            return Err(width_err(
+                &site,
+                &format!("width {width} is outside 1 to {MAX_WIDTH}"),
+            ));
+        }
+    }
+    for (m, module) in (0u32..).zip(&ex.modules) {
+        for (i, e) in (0u32..).zip(&module.exprs) {
+            let site = Site {
+                kind: "expr",
+                module: m,
+                index: i,
+            };
+            expr_widths(ex, module, &site, e)?;
+        }
+    }
+    Ok(())
+}
+
+/// The width of the `Bits` type of expression `i`, or an error naming the operand.
+fn operand_width(
+    ex: &Exchange,
+    module: &super::model::Module,
+    site: &Site,
+    what: &str,
+    i: u32,
+) -> Result<u32, Diagnostic> {
+    let e = usize::try_from(i).ok().and_then(|i| module.exprs.get(i));
+    e.and_then(|e| bits_width(ex, expr_ty(e)))
+        .ok_or_else(|| width_err(site, &format!("operand `{what}` is not a packed type")))
+}
+
+fn expr_ty(e: &Expr) -> u32 {
+    match e {
+        Expr::Const { ty, .. }
+        | Expr::Ref { ty, .. }
+        | Expr::Unary { ty, .. }
+        | Expr::Binary { ty, .. }
+        | Expr::Cond { ty, .. }
+        | Expr::Inside { ty, .. }
+        | Expr::Concat { ty, .. }
+        | Expr::Repl { ty, .. }
+        | Expr::Conv { ty, .. }
+        | Expr::Index { ty, .. }
+        | Expr::Range { ty, .. }
+        | Expr::Member { ty, .. }
+        | Expr::Field { ty, .. }
+        | Expr::Call { ty, .. }
+        | Expr::Sys { ty, .. }
+        | Expr::Pattern { ty, .. }
+        | Expr::Assign { ty, .. }
+        | Expr::Unsupported { ty, .. } => *ty,
+    }
+}
+
+fn expr_widths(
+    ex: &Exchange,
+    module: &super::model::Module,
+    site: &Site,
+    e: &Expr,
+) -> Result<(), Diagnostic> {
+    match e {
+        Expr::Const {
+            value, x, z, ty, ..
+        } => {
+            let w = bits_width(ex, *ty)
+                .ok_or_else(|| width_err(site, "a constant must have a packed type"))?;
+            constant(site, w, value, x, z)
+        }
+        Expr::Binary { op, a, b, ty, .. } => {
+            let wr = bits_width(ex, *ty);
+            let res = |what: &str| {
+                wr.ok_or_else(|| width_err(site, &format!("{what} is not a packed type")))
+            };
+            match op {
+                BinOp::Add
+                | BinOp::Sub
+                | BinOp::Mul
+                | BinOp::Div
+                | BinOp::Mod
+                | BinOp::And
+                | BinOp::Or
+                | BinOp::Xor
+                | BinOp::Xnor => {
+                    let wa = operand_width(ex, module, site, "a", *a)?;
+                    let wb = operand_width(ex, module, site, "b", *b)?;
+                    let wr = res("the result")?;
+                    if wa != wb || wa != wr {
+                        return Err(width_err(
+                            site,
+                            &format!("operand widths {wa} and {wb} and result width {wr} differ"),
+                        ));
+                    }
+                }
+                BinOp::Pow | BinOp::Shl | BinOp::Shr | BinOp::Ashl | BinOp::Ashr => {
+                    let wa = operand_width(ex, module, site, "a", *a)?;
+                    let wr = res("the result")?;
+                    if wa != wr {
+                        return Err(width_err(
+                            site,
+                            &format!("result width {wr} differs from operand width {wa}"),
+                        ));
+                    }
+                }
+                BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Ceq
+                | BinOp::Cne
+                | BinOp::Weq
+                | BinOp::Wne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge => {
+                    let wa = operand_width(ex, module, site, "a", *a)?;
+                    let wb = operand_width(ex, module, site, "b", *b)?;
+                    let wr = res("the result")?;
+                    if wa != wb {
+                        return Err(width_err(
+                            site,
+                            &format!("compared operand widths {wa} and {wb} differ"),
+                        ));
+                    }
+                    if wr != 1 {
+                        return Err(width_err(
+                            site,
+                            &format!("a compare has result width {wr}, not 1"),
+                        ));
+                    }
+                }
+                BinOp::Land | BinOp::Lor | BinOp::Limp | BinOp::Leqv => {}
+            }
+            Ok(())
+        }
+        Expr::Cond { a, b, ty, .. } => {
+            let wa = operand_width(ex, module, site, "a", *a)?;
+            let wb = operand_width(ex, module, site, "b", *b)?;
+            let wr = bits_width(ex, *ty)
+                .ok_or_else(|| width_err(site, "the result is not a packed type"))?;
+            if wa != wr || wb != wr {
+                return Err(width_err(
+                    site,
+                    &format!("arm widths {wa} and {wb} differ from result width {wr}"),
+                ));
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The number of bits up to the highest set bit of lower-case hex digits, or `None` when the
+/// text is not canonical hex (empty, a non-hex digit, or a leading zero before other digits).
+fn hex_bits(s: &str) -> Option<u32> {
+    let b = s.as_bytes();
+    if b.is_empty() || b.iter().any(|c| !matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    if b[0] == b'0' {
+        return (b.len() == 1).then_some(0);
+    }
+    let first = hex_digit(b[0]);
+    let top = 32 - first.leading_zeros();
+    let rest = u32::try_from(b.len() - 1).ok()?.checked_mul(4)?;
+    rest.checked_add(top)
+}
+
+fn hex_digit(c: u8) -> u32 {
+    u32::from(if c <= b'9' { c - b'0' } else { c - b'a' + 10 })
+}
+
+/// The hex digit `i` places from the right, 0 past the end.
+fn nibble(s: &str, i: usize) -> u32 {
+    let b = s.as_bytes();
+    b.len().checked_sub(i + 1).map_or(0, |p| hex_digit(b[p]))
+}
+
+fn constant(site: &Site, width: u32, value: &str, x: &str, z: &str) -> Result<(), Diagnostic> {
+    for (name, text) in [("value", value), ("x", x), ("z", z)] {
+        let bits = hex_bits(text).ok_or_else(|| {
+            width_err(
+                site,
+                &format!("constant `{name}` is not lower-case hex without leading zeros"),
+            )
+        })?;
+        if bits > width {
+            return Err(width_err(
+                site,
+                &format!("constant `{name}` needs {bits} bits but the type has width {width}"),
+            ));
+        }
+    }
+    let digits = value.len().max(x.len()).max(z.len());
+    for i in 0..digits {
+        let (v, xn, zn) = (nibble(value, i), nibble(x, i), nibble(z, i));
+        if xn & zn != 0 {
+            return Err(width_err(site, "constant masks `x` and `z` overlap"));
+        }
+        if v & (xn | zn) != 0 {
+            return Err(width_err(
+                site,
+                "constant has value bits set under the `x` or `z` mask",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn reachable(ex: &Exchange) -> Result<(), Diagnostic> {
+    let mut seen = vec![false; ex.modules.len()];
+    for t in &ex.top {
+        // Range-checked above.
+        if let Some(s) = usize::try_from(*t).ok().and_then(|t| seen.get_mut(t)) {
+            *s = true;
+        }
+    }
+    // Callees have lower indices, so one pass from the highest index down visits every
+    // instance of a reached module before the callee is looked at.
+    for m in (0..ex.modules.len()).rev() {
+        if seen[m] {
+            for inst in &ex.modules[m].insts {
+                if let Some(s) = usize::try_from(inst.module)
+                    .ok()
+                    .and_then(|c| seen.get_mut(c))
+                {
+                    *s = true;
+                }
+            }
+        }
+    }
+    match seen.iter().position(|s| !s) {
+        None => Ok(()),
+        Some(m) => Err(Diagnostic::error(
+            MODULE_UNREACHABLE,
+            format!(
+                "module {m} (`{}`) is not reachable from a top module",
+                ex.modules[m].def.escape_debug()
+            ),
+        )
+        .with_payload(json!({"module": m}))),
+    }
+}

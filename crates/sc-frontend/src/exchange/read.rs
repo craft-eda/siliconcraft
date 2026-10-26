@@ -1,0 +1,64 @@
+//! Reading and writing the canonical bytes of an exchange.
+
+use sc_api::diag::Diagnostic;
+use serde_json::json;
+
+use super::check::check;
+use super::model::{Exchange, MAX_EXCHANGE_BYTES};
+use crate::codes::{EXCHANGE_INVALID, EXCHANGE_NOT_CANONICAL, EXCHANGE_TOO_LARGE};
+
+/// Reads an exchange from the bytes the worker wrote.
+///
+/// The bytes must be the canonical form: after parsing, writing the value gives the same
+/// bytes. The structural rules of [`check`] hold for a value that is returned.
+///
+/// # Errors
+///
+/// `RTL0107` above [`MAX_EXCHANGE_BYTES`], `RTL0101` for bytes that are not JSON of the
+/// schema, `RTL0103` for bytes that are not canonical, then the codes of [`check`].
+pub fn read(bytes: &[u8]) -> Result<Exchange, Diagnostic> {
+    read_limited(bytes, MAX_EXCHANGE_BYTES)
+}
+
+/// [`read`] with an explicit size limit.
+pub(crate) fn read_limited(bytes: &[u8], max: usize) -> Result<Exchange, Diagnostic> {
+    if bytes.len() > max {
+        return Err(Diagnostic::error(
+            EXCHANGE_TOO_LARGE,
+            format!(
+                "exchange is {} bytes, above the limit of {max}",
+                bytes.len()
+            ),
+        )
+        .with_payload(json!({"size": bytes.len(), "limit": max})));
+    }
+    let ex: Exchange = serde_json::from_slice(bytes).map_err(|e| {
+        Diagnostic::error(
+            EXCHANGE_INVALID,
+            format!("exchange is not valid JSON of the schema: {e}"),
+        )
+        .with_payload(json!({"line": e.line(), "column": e.column()}))
+    })?;
+    let canon = write(&ex);
+    if canon != bytes {
+        let offset = canon
+            .iter()
+            .zip(bytes)
+            .position(|(a, b)| a != b)
+            .unwrap_or_else(|| canon.len().min(bytes.len()));
+        return Err(Diagnostic::error(
+            EXCHANGE_NOT_CANONICAL,
+            format!("exchange is not canonical: the first byte that differs is at offset {offset}"),
+        )
+        .with_payload(json!({"offset": offset})));
+    }
+    check(&ex)?;
+    Ok(ex)
+}
+
+/// The canonical bytes of an exchange.
+#[must_use]
+pub fn write(ex: &Exchange) -> Vec<u8> {
+    // Plain structs and enums with string keys cannot fail to serialise.
+    serde_json::to_vec(ex).unwrap_or_default()
+}

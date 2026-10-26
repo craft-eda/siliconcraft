@@ -1,0 +1,387 @@
+//! The slang exchange, version 1: the canonical JSON that the slang worker writes.
+//!
+//! The exchange holds the elaborated design in flat tables, with construct records for
+//! anything outside the schema. [`read()`] takes the bytes of an untrusted worker, never
+//! panics, and accepts only the canonical form. [`bundle`](bundle::bundle) builds the request
+//! that the worker reads.
+//!
+//! - [`model`]: the types and their field order.
+//! - [`read`](mod@read): parse, canonical check and [`check`](mod@check).
+//! - [`check`](mod@check): index, width and reachability rules.
+//! - [`bundle`]: the request.
+
+pub mod bundle;
+pub mod check;
+pub mod model;
+pub mod read;
+
+pub use check::check;
+pub use model::{Exchange, FORMAT, MAX_EXCHANGE_BYTES, VERSION};
+pub use read::{read, write};
+
+/// A builder of valid exchanges for tests of this and other crates.
+#[cfg(any(test, feature = "testing"))]
+pub mod build {
+    use super::check::check;
+    use super::model::{
+        Assign, BinOp, Edge, Event, Exchange, Expr, FORMAT, Inst, Module, Port, PortDir, Proc,
+        ProcKind, Span, SrcFile, Stmt, Timing, Type, UnaryOp, VERSION, Var, VarKind,
+    };
+
+    /// Builds an [`Exchange`] with one source file, `test.sv` (file 0).
+    #[derive(Debug)]
+    pub struct ExBuilder {
+        ex: Exchange,
+    }
+
+    impl Default for ExBuilder {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    /// The span that builder nodes carry: bytes 0 to 0 of file 0.
+    #[must_use]
+    pub const fn span() -> Span {
+        Span {
+            file: 0,
+            start: 0,
+            end: 0,
+        }
+    }
+
+    impl ExBuilder {
+        /// An empty exchange with the file `test.sv`.
+        #[must_use]
+        pub fn new() -> Self {
+            Self {
+                ex: Exchange {
+                    format: FORMAT.to_owned(),
+                    version: VERSION,
+                    slang: "slang-test".to_owned(),
+                    files: vec![SrcFile {
+                        path: "test.sv".to_owned(),
+                    }],
+                    diags: Vec::new(),
+                    constructs: Vec::new(),
+                    types: Vec::new(),
+                    modules: Vec::new(),
+                    top: Vec::new(),
+                },
+            }
+        }
+
+        /// The index of the packed type with these properties; it is added once.
+        ///
+        /// # Panics
+        /// Panics when there are more than `u32::MAX` types.
+        pub fn bits(&mut self, width: u32, signed: bool, four_state: bool) -> u32 {
+            let t = Type::Bits {
+                width,
+                signed,
+                four_state,
+            };
+            let i = self
+                .ex
+                .types
+                .iter()
+                .position(|x| *x == t)
+                .unwrap_or_else(|| {
+                    self.ex.types.push(t);
+                    self.ex.types.len() - 1
+                });
+            u32::try_from(i).unwrap_or_else(|_| panic!("too many types"))
+        }
+
+        /// Starts a module named `def`; [`ModBuilder::done`] adds it.
+        pub fn module(&mut self, def: &str) -> ModBuilder<'_> {
+            ModBuilder {
+                ex: self,
+                m: Module {
+                    def: def.to_owned(),
+                    params: Vec::new(),
+                    span: span(),
+                    ports: Vec::new(),
+                    vars: Vec::new(),
+                    exprs: Vec::new(),
+                    stmts: Vec::new(),
+                    assigns: Vec::new(),
+                    procs: Vec::new(),
+                    insts: Vec::new(),
+                    subs: Vec::new(),
+                },
+            }
+        }
+
+        /// Sets the top modules and returns the exchange, checked.
+        ///
+        /// # Panics
+        /// Panics when the exchange does not pass [`check`].
+        #[must_use]
+        pub fn finish(mut self, top: &[u32]) -> Exchange {
+            self.ex.top = top.to_vec();
+            if let Err(d) = check(&self.ex) {
+                panic!(
+                    "the built exchange is not valid: {}: {}",
+                    d.code.as_str(),
+                    d.message
+                );
+            }
+            self.ex
+        }
+    }
+
+    fn idx(len: usize) -> u32 {
+        u32::try_from(len).unwrap_or_else(|_| panic!("table too large"))
+    }
+
+    /// Builds one module. Methods that add a node return its index in its table.
+    #[derive(Debug)]
+    pub struct ModBuilder<'a> {
+        ex: &'a mut ExBuilder,
+        m: Module,
+    }
+
+    impl ModBuilder<'_> {
+        fn push_expr(&mut self, e: Expr) -> u32 {
+            self.m.exprs.push(e);
+            idx(self.m.exprs.len() - 1)
+        }
+
+        fn push_stmt(&mut self, s: Stmt) -> u32 {
+            self.m.stmts.push(s);
+            idx(self.m.stmts.len() - 1)
+        }
+
+        /// The type of expression `e`.
+        ///
+        /// # Panics
+        /// Panics when `e` is not an expression of this module.
+        #[must_use]
+        pub fn ty_of(&self, e: u32) -> u32 {
+            match &self.m.exprs[e as usize] {
+                Expr::Const { ty, .. }
+                | Expr::Ref { ty, .. }
+                | Expr::Unary { ty, .. }
+                | Expr::Binary { ty, .. }
+                | Expr::Cond { ty, .. }
+                | Expr::Inside { ty, .. }
+                | Expr::Concat { ty, .. }
+                | Expr::Repl { ty, .. }
+                | Expr::Conv { ty, .. }
+                | Expr::Index { ty, .. }
+                | Expr::Range { ty, .. }
+                | Expr::Member { ty, .. }
+                | Expr::Field { ty, .. }
+                | Expr::Call { ty, .. }
+                | Expr::Sys { ty, .. }
+                | Expr::Pattern { ty, .. }
+                | Expr::Assign { ty, .. }
+                | Expr::Unsupported { ty, .. } => *ty,
+            }
+        }
+
+        /// Adds a variable of any kind.
+        pub fn var(&mut self, name: &str, kind: VarKind, ty: u32) -> u32 {
+            self.m.vars.push(Var {
+                name: name.to_owned(),
+                kind,
+                ty,
+                init: None,
+                span: span(),
+            });
+            idx(self.m.vars.len() - 1)
+        }
+
+        /// Adds an input port and its wire; returns the variable.
+        pub fn input(&mut self, name: &str, ty: u32) -> u32 {
+            self.port(name, PortDir::In, ty)
+        }
+
+        /// Adds an output port and its wire; returns the variable.
+        pub fn output(&mut self, name: &str, ty: u32) -> u32 {
+            self.port(name, PortDir::Out, ty)
+        }
+
+        fn port(&mut self, name: &str, dir: PortDir, ty: u32) -> u32 {
+            let var = self.var(name, VarKind::Wire, ty);
+            self.m.ports.push(Port {
+                name: name.to_owned(),
+                dir,
+                var,
+            });
+            var
+        }
+
+        /// A constant of type `ty` from lower-case hex `value`.
+        pub fn konst(&mut self, ty: u32, value: &str) -> u32 {
+            self.xconst(ty, value, "0", "0")
+        }
+
+        /// A constant with x and z masks.
+        pub fn xconst(&mut self, ty: u32, value: &str, x: &str, z: &str) -> u32 {
+            self.push_expr(Expr::Const {
+                value: value.to_owned(),
+                x: x.to_owned(),
+                z: z.to_owned(),
+                ty,
+                span: span(),
+            })
+        }
+
+        /// A read of `var`.
+        pub fn refv(&mut self, var: u32) -> u32 {
+            let ty = self.m.vars[var as usize].ty;
+            self.push_expr(Expr::Ref {
+                var,
+                ty,
+                span: span(),
+            })
+        }
+
+        /// A unary operation; reductions and `lnot` give a one-bit unsigned result.
+        pub fn unary(&mut self, op: UnaryOp, a: u32) -> u32 {
+            let ty = match op {
+                UnaryOp::Plus | UnaryOp::Neg | UnaryOp::Not => self.ty_of(a),
+                _ => self.ex.bits(1, false, false),
+            };
+            self.push_expr(Expr::Unary {
+                op,
+                a,
+                ty,
+                span: span(),
+            })
+        }
+
+        /// A binary operation; compares and logical operators give a one-bit unsigned
+        /// result, the others the type of `a`.
+        pub fn binary(&mut self, op: BinOp, a: u32, b: u32) -> u32 {
+            let ty = match op {
+                BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Ceq
+                | BinOp::Cne
+                | BinOp::Weq
+                | BinOp::Wne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                | BinOp::Land
+                | BinOp::Lor
+                | BinOp::Limp
+                | BinOp::Leqv => self.ex.bits(1, false, false),
+                _ => self.ty_of(a),
+            };
+            self.push_expr(Expr::Binary {
+                op,
+                a,
+                b,
+                ty,
+                span: span(),
+            })
+        }
+
+        /// A conditional with the type of `a`.
+        pub fn cond(&mut self, c: u32, a: u32, b: u32) -> u32 {
+            let ty = self.ty_of(a);
+            self.push_expr(Expr::Cond {
+                c,
+                a,
+                b,
+                ty,
+                span: span(),
+            })
+        }
+
+        /// A continuous assignment.
+        pub fn assign(&mut self, lhs: u32, rhs: u32) -> u32 {
+            self.m.assigns.push(Assign {
+                lhs,
+                rhs,
+                span: span(),
+            });
+            idx(self.m.assigns.len() - 1)
+        }
+
+        /// An assignment statement; returns the statement.
+        pub fn stmt_assign(&mut self, lhs: u32, rhs: u32, nonblocking: bool) -> u32 {
+            let ty = self.ty_of(lhs);
+            let e = self.push_expr(Expr::Assign {
+                lhs,
+                rhs,
+                nonblocking,
+                op: None,
+                ty,
+                span: span(),
+            });
+            self.push_stmt(Stmt::Expr { e, span: span() })
+        }
+
+        /// A `begin ... end` block.
+        pub fn stmt_block(&mut self, items: &[u32]) -> u32 {
+            self.push_stmt(Stmt::Block {
+                items: items.to_vec(),
+                span: span(),
+            })
+        }
+
+        /// An `if` statement without a violation check.
+        pub fn stmt_if(&mut self, cond: u32, then_: u32, else_: Option<u32>) -> u32 {
+            self.push_stmt(Stmt::If {
+                cond,
+                then_,
+                else_,
+                check: super::model::Check::None,
+                span: span(),
+            })
+        }
+
+        fn proc(&mut self, kind: ProcKind, timing: Timing, body: u32) -> u32 {
+            self.m.procs.push(Proc {
+                kind,
+                timing,
+                body,
+                span: span(),
+            });
+            idx(self.m.procs.len() - 1)
+        }
+
+        /// An `always_comb` procedure.
+        pub fn proc_comb(&mut self, body: u32) -> u32 {
+            self.proc(ProcKind::AlwaysComb, Timing::Implicit, body)
+        }
+
+        /// An `always_ff` procedure on one clock event.
+        pub fn proc_ff(&mut self, edge: Edge, clk: u32, body: u32) -> u32 {
+            let events = vec![Event { edge, expr: clk }];
+            self.proc(ProcKind::AlwaysFf, Timing::Events { events }, body)
+        }
+
+        /// An `always_latch` procedure.
+        pub fn proc_latch(&mut self, body: u32) -> u32 {
+            self.proc(ProcKind::AlwaysLatch, Timing::Implicit, body)
+        }
+
+        /// An instance of the earlier module `module`.
+        pub fn inst(&mut self, name: &str, module: u32, conns: &[Option<u32>]) -> u32 {
+            self.m.insts.push(Inst {
+                name: name.to_owned(),
+                module,
+                conns: conns.to_vec(),
+                span: span(),
+            });
+            idx(self.m.insts.len() - 1)
+        }
+
+        /// Adds the module to the exchange and returns its index.
+        #[allow(clippy::must_use_candidate)]
+        pub fn done(self) -> u32 {
+            self.ex.ex.modules.push(self.m);
+            idx(self.ex.ex.modules.len() - 1)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

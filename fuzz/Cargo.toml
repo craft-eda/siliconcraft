@@ -14,6 +14,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4.9"
 sc-bit = { path = "../crates/sc-bit", features = ["testing"] }
 sc-io = { path = "../crates/sc-io", features = ["testing"] }
+sc-frontend = { path = "../crates/sc-frontend", features = ["testing"] }
 sc-word = { path = "../crates/sc-word", features = ["testing"] }
 
 [[bin]]
