@@ -347,12 +347,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0201,
         summary: "z value is not lowered",
-        explanation: "A constant has z bits. A z value is not lowered, and the Word IR has no high-impedance value; tri-state comes with plan Task 10. The message names the mask of the z bits. Remove the z bits. Severity: error.",
+        explanation: "A constant has z bits. A z value is not lowered, and the Word IR has no high-impedance value. The message names the mask of the z bits. Remove the z bits. Severity: error.",
     },
     CodeInfo {
         code: RTL0202,
         summary: "bits have more than one driver",
-        explanation: "Two sources write the same bits of a variable or net: two continuous assignments, an assignment and an instance output, an assignment and an input port, or a net declaration assignment (`wire w = x;`, IEEE 1800-2023 10.3.1) and another driver. The message names the variable, the bits and both sources with their locations. Each bit may have one driver; drive disjoint bits, or merge the sources into one. Several tri-state drivers are a different error. Severity: error.",
+        explanation: "Two sources write the same bits of a variable or net: two continuous assignments, an assignment and an instance output, an assignment and an input port, or a net declaration assignment (`wire w = x;`, IEEE 1800-2023 10.3.1) and another driver. The message names the variable, the bits and both sources with their locations. Each bit may have one driver; drive disjoint bits, or merge the sources into one. Severity: error.",
     },
     CodeInfo {
         code: RTL0203,
