@@ -242,6 +242,7 @@ unique0 case	statement	1800-2023	1800-2023 12.5.3
 priority case	statement	1800-2023	1800-2023 12.5.3	
 default	statement	1800-2023	1800-2023 12.5	
 case inside	statement	1800-2023	1800-2023 12.5.4	
+case inside range item	statement	1800-2023	1800-2023 12.5.4	
 matches	statement	1800-2023	1800-2023 12.6	
 case matches	statement	1800-2023	1800-2023 12.6	
 if matches	statement	1800-2023	1800-2023 12.6	

@@ -10,7 +10,9 @@
 //!    widths (`RTL0112`), then per module its expressions (`RTL0106` and `RTL0114` to
 //!    `RTL0118`, including the constant masks) and its instances (`RTL0113`, `RTL0123`,
 //!    `RTL0125` to `RTL0127`);
-//! 6. reachability from the top modules (`RTL0109`).
+//! 6. the rules of statements: jumps, `case inside` items and declared locals (`RTL0128` to
+//!    `RTL0130`);
+//! 7. reachability from the top modules (`RTL0109`).
 //!
 //! Tables are flat, so every pass is a loop. No pass recurses on the depth of an expression,
 //! and no pass costs more than linear time in the size of the exchange.
@@ -23,10 +25,11 @@ use super::model::{
     BinOp, ConvKind, Exchange, Expr, FORMAT, Module, Span, Stmt, Type, UnaryOp, VERSION, VarKind,
 };
 use crate::codes::{
-    CALL_ARGS, CONCAT_WIDTH, EMPTY_AGGREGATE, EXCHANGE_VERSION, FIELD_SELECT, INDEX_FORWARD,
-    INDEX_RANGE, INDEX_SELECT, INST_CALLEE, INST_CONN_NAMES, INST_CONNS, LIB_CELL_DEFINED,
-    LOCAL_INIT, MEMBER_SELECT, MODULE_UNREACHABLE, POSITIONAL_CONN, RANGE_SELECT, SHARED_NODE,
-    SPAN_ORDER, SYS_NAME, TYPE_WIDTH, WIDTH_RULE,
+    CALL_ARGS, CASE_INSIDE_ITEM, CONCAT_WIDTH, EMPTY_AGGREGATE, EXCHANGE_VERSION, FIELD_SELECT,
+    INDEX_FORWARD, INDEX_RANGE, INDEX_SELECT, INST_CALLEE, INST_CONN_NAMES, INST_CONNS,
+    JUMP_OUTSIDE, LIB_CELL_DEFINED, LOCAL_INIT, LOCAL_UNDECLARED, MEMBER_SELECT,
+    MODULE_UNREACHABLE, POSITIONAL_CONN, RANGE_SELECT, SHARED_NODE, SPAN_ORDER, SYS_NAME,
+    TYPE_WIDTH, WIDTH_RULE,
 };
 
 /// Checks the rules of version 1 on a parsed exchange.
@@ -46,6 +49,7 @@ pub fn check(ex: &Exchange) -> Result<(), Diagnostic> {
     tree(ex)?;
     spans(ex)?;
     widths(ex)?;
+    statement_rules(ex)?;
     reachable(ex)
 }
 
@@ -1354,4 +1358,242 @@ fn reachable(ex: &Exchange) -> Result<(), Diagnostic> {
         )
         .with_payload(json!({"module": m}))),
     }
+}
+
+/// What the walk of a body does next.
+enum Work {
+    /// A statement, with the number of loops around it.
+    Stmt(u32, u32),
+    /// Expressions that are read.
+    Reads(Vec<u32>),
+    /// A variable that a `local` statement declares.
+    Declare(u32),
+    /// The end of a scope: forget the declarations after this many.
+    Pop(usize),
+}
+
+/// The operands of expression `i` of module `module`.
+fn operands(m: u32, module: &Module, i: u32) -> Vec<u32> {
+    let mut out = Vec::new();
+    if let Some(e) = usize::try_from(i).ok().and_then(|k| module.exprs.get(k)) {
+        let site = Site {
+            kind: "expr",
+            module: m,
+            index: i,
+        };
+        let _: Result<(), ()> = walk_expr(&site, i, e, &mut |_, rf| {
+            if rf.tab == Tab::Expr {
+                out.push(rf.idx);
+            }
+            Ok(())
+        });
+    }
+    out
+}
+
+/// The rules of the statements of every procedure and subroutine: a `break` or `continue` is in
+/// a loop of its own body (`RTL0128`), a `return` is in a subroutine (`RTL0128`), an item of a
+/// `case inside` is no `inside` expression (`RTL0129`), and a variable of kind `local` that an
+/// expression uses is declared by a `local` statement of an enclosing scope, or is an argument,
+/// the result or a `foreach` variable of the subroutine (`RTL0130`). The walk uses an explicit
+/// stack and costs linear time.
+fn statement_rules(ex: &Exchange) -> Result<(), Diagnostic> {
+    for (mi, module) in (0u32..).zip(&ex.modules) {
+        for p in &module.procs {
+            body_rules(ex, mi, module, p.body, None)?;
+        }
+        for sub in &module.subs {
+            body_rules(ex, mi, module, sub.body, Some(sub))?;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines, reason = "one arm per statement")]
+fn body_rules(
+    ex: &Exchange,
+    mi: u32,
+    module: &Module,
+    body: u32,
+    sub: Option<&super::model::Sub>,
+) -> Result<(), Diagnostic> {
+    use std::collections::BTreeMap;
+    let mut declared: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut log: Vec<u32> = Vec::new();
+    let declare = |declared: &mut BTreeMap<u32, u32>, log: &mut Vec<u32>, v: u32| {
+        *declared.entry(v).or_insert(0) += 1;
+        log.push(v);
+    };
+    if let Some(s) = sub {
+        for v in s.args.iter().map(|a| a.var).chain(s.ret) {
+            declare(&mut declared, &mut log, v);
+        }
+    }
+    let loc = |span: &Span| sc_api::diag::Location::Span {
+        file: usize::try_from(span.file)
+            .ok()
+            .and_then(|i| ex.files.get(i))
+            .map_or_else(String::new, |f| f.path.clone()),
+        start: span.start,
+        end: span.end,
+    };
+    let mut stack = vec![Work::Stmt(body, 0)];
+    while let Some(w) = stack.pop() {
+        match w {
+            Work::Declare(v) => declare(&mut declared, &mut log, v),
+            Work::Pop(n) => {
+                while log.len() > n {
+                    if let Some(v) = log.pop()
+                        && let Some(c) = declared.get_mut(&v)
+                    {
+                        *c -= 1;
+                        if *c == 0 {
+                            declared.remove(&v);
+                        }
+                    }
+                }
+            }
+            Work::Reads(roots) => {
+                let mut es = roots;
+                while let Some(i) = es.pop() {
+                    let Some(e) = usize::try_from(i).ok().and_then(|k| module.exprs.get(k)) else {
+                        continue;
+                    };
+                    if let Expr::Ref { var, span, .. } = e
+                        && let Some(v) = usize::try_from(*var).ok().and_then(|k| module.vars.get(k))
+                        && v.kind == VarKind::Local
+                        && !declared.contains_key(var)
+                    {
+                        return Err(Diagnostic::error(
+                            LOCAL_UNDECLARED,
+                            format!(
+                                "module {mi}: the local variable `{}` is used with no `local` statement in scope",
+                                v.name
+                            ),
+                        )
+                        .at(loc(span))
+                        .with_payload(json!({"module": mi, "variable": v.name})));
+                    }
+                    es.extend(operands(mi, module, i));
+                }
+            }
+            Work::Stmt(i, loops) => {
+                let Some(st) = usize::try_from(i).ok().and_then(|k| module.stmts.get(k)) else {
+                    continue;
+                };
+                let mark = log.len();
+                match st {
+                    Stmt::Empty { .. } | Stmt::Unsupported { .. } => {}
+                    Stmt::Break { span } | Stmt::Continue { span } => {
+                        if loops == 0 {
+                            let what = if matches!(st, Stmt::Break { .. }) {
+                                "break"
+                            } else {
+                                "continue"
+                            };
+                            return Err(Diagnostic::error(
+                                JUMP_OUTSIDE,
+                                format!("module {mi}: `{what}` is not inside a loop of its body"),
+                            )
+                            .at(loc(span)));
+                        }
+                    }
+                    Stmt::Return { e, span } => {
+                        if sub.is_none() {
+                            return Err(Diagnostic::error(
+                                JUMP_OUTSIDE,
+                                format!("module {mi}: `return` is not inside a subroutine"),
+                            )
+                            .at(loc(span)));
+                        }
+                        stack.push(Work::Reads(e.iter().copied().collect()));
+                    }
+                    Stmt::Expr { e, .. } => stack.push(Work::Reads(vec![*e])),
+                    Stmt::Local { var, init, .. } => {
+                        // The initial value is read before the declaration takes effect.
+                        stack.push(Work::Declare(*var));
+                        stack.push(Work::Reads(init.iter().copied().collect()));
+                    }
+                    Stmt::Block { items, .. } => {
+                        stack.push(Work::Pop(mark));
+                        stack.extend(items.iter().rev().map(|c| Work::Stmt(*c, loops)));
+                    }
+                    Stmt::If {
+                        cond, then_, else_, ..
+                    } => {
+                        stack.push(Work::Pop(mark));
+                        stack.extend(else_.iter().map(|c| Work::Stmt(*c, loops)));
+                        stack.push(Work::Stmt(*then_, loops));
+                        stack.push(Work::Reads(vec![*cond]));
+                    }
+                    Stmt::Case {
+                        kind,
+                        sel,
+                        items,
+                        default,
+                        span,
+                        ..
+                    } => {
+                        let mut reads = vec![*sel];
+                        for it in items {
+                            for m in &it.matches {
+                                if *kind == super::model::CaseKind::Inside
+                                    && matches!(
+                                        usize::try_from(*m).ok().and_then(|k| module.exprs.get(k)),
+                                        Some(Expr::Inside { .. })
+                                    )
+                                {
+                                    return Err(Diagnostic::error(
+                                        CASE_INSIDE_ITEM,
+                                        format!(
+                                            "module {mi}: an item of a `case inside` is an `inside` expression; a range item is a construct record"
+                                        ),
+                                    )
+                                    .at(loc(span)));
+                                }
+                                reads.push(*m);
+                            }
+                        }
+                        stack.push(Work::Pop(mark));
+                        stack.extend(default.iter().map(|c| Work::Stmt(*c, loops)));
+                        stack.extend(items.iter().rev().map(|it| Work::Stmt(it.body, loops)));
+                        stack.push(Work::Reads(reads));
+                    }
+                    Stmt::For {
+                        init,
+                        cond,
+                        step,
+                        body,
+                        ..
+                    } => {
+                        stack.push(Work::Pop(mark));
+                        stack.push(Work::Stmt(*body, loops + 1));
+                        let mut reads: Vec<u32> = cond.iter().copied().collect();
+                        reads.extend(step.iter().copied());
+                        stack.push(Work::Reads(reads));
+                        stack.extend(init.iter().rev().map(|c| Work::Stmt(*c, loops)));
+                    }
+                    Stmt::Repeat { count, body, .. } => {
+                        stack.push(Work::Stmt(*body, loops + 1));
+                        stack.push(Work::Reads(vec![*count]));
+                    }
+                    Stmt::While { cond, body, .. } | Stmt::DoWhile { cond, body, .. } => {
+                        stack.push(Work::Stmt(*body, loops + 1));
+                        stack.push(Work::Reads(vec![*cond]));
+                    }
+                    Stmt::Foreach {
+                        array, vars, body, ..
+                    } => {
+                        stack.push(Work::Pop(mark));
+                        stack.push(Work::Stmt(*body, loops + 1));
+                        for v in vars.iter().flatten() {
+                            declare(&mut declared, &mut log, *v);
+                        }
+                        stack.push(Work::Reads(vec![*array]));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }

@@ -21,10 +21,15 @@ use sc_api::diag::Diagnostic;
 use sc_db::Design;
 use sc_word::{OpKind, Pred, StrId, ValueId, VerifyOptions, WModuleId, WordIr};
 
-use super::{Cx, Reads, expr::expr, lower};
+use super::{Cx, LowerOptions, Reads, expr::expr, lower};
 use crate::codes::RTL0223;
 use crate::exchange::model::{Exchange, Expr, Span, Type};
 use crate::fold::Fold;
+
+pub(crate) const OPTS: LowerOptions = LowerOptions {
+    array_warn_bits: 4096,
+    unroll_limit: 65536,
+};
 
 /// One read of a variable that the lowering made.
 pub(crate) type ReadLog = Vec<(u32, u32, u32)>;
@@ -104,7 +109,7 @@ impl Reads for Inputs {
 
 /// Lowers the assignments of module `midx`, after classifying the constructs.
 pub(crate) fn build(ex: &Exchange, midx: usize) -> Result<Built, Vec<Diagnostic>> {
-    lower(ex, None)?;
+    lower(ex, &OPTS, None)?;
     let md = &ex.modules[midx];
     let mut ir = WordIr::new();
     let m = ir.add_module(&md.def).map_err(|d| vec![d])?;
@@ -159,6 +164,8 @@ pub(crate) fn build(ex: &Exchange, midx: usize) -> Result<Built, Vec<Diagnostic>
             m,
             fold: &mut fold,
             diags: &mut diags,
+            opts: &OPTS,
+            known: std::collections::BTreeMap::new(),
         };
         let v = expr(&mut cx, &mut inputs, a.rhs).map_err(|d| vec![d])?;
         ir.add_op(
@@ -221,12 +228,25 @@ fn order(ir: &WordIr, m: WModuleId) -> Vec<sc_word::OpId> {
     let mut readers: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     let mut ready: BTreeSet<u32> = BTreeSet::new();
     for op in &ops {
-        let producers: BTreeSet<u32> = ir
-            .op_args(*op)
-            .iter()
-            .map(|a| ir.value_op(*a).raw())
-            .filter(|p| *p != op.raw())
-            .collect();
+        // A register is a source: its output is its state, not a function of its operands. An
+        // asynchronous reset shows through at once, so the reset signal and value come first.
+        let producers: BTreeSet<u32> = if ir.op_kind(*op) == OpKind::Reg {
+            let args = ir.op_args(*op);
+            if ir.op_attr(*op)[0] & 4 != 0 && args.len() >= 2 {
+                args[args.len() - 2..]
+                    .iter()
+                    .map(|a| ir.value_op(*a).raw())
+                    .collect()
+            } else {
+                BTreeSet::new()
+            }
+        } else {
+            ir.op_args(*op)
+                .iter()
+                .map(|a| ir.value_op(*a).raw())
+                .filter(|p| *p != op.raw())
+                .collect()
+        };
         if producers.is_empty() {
             ready.insert(op.raw());
         } else {
@@ -252,11 +272,30 @@ fn order(ir: &WordIr, m: WModuleId) -> Vec<sc_word::OpId> {
     out
 }
 
-/// Evaluates the module on inputs given by name and returns the outputs by name.
+/// The state of the storage ops of a module: registers and latches, by op ID.
+pub(crate) type Storage = BTreeMap<u32, u128>;
+
+/// Evaluates the module on inputs given by name and returns the outputs by name. A register or a
+/// latch starts at 0.
 pub(crate) fn eval(b: &Built, ins: &[(&str, u128)], dc: Dc) -> BTreeMap<String, u128> {
+    eval_state(b, ins, dc, &Storage::new()).0
+}
+
+/// Evaluates the module for one clock cycle: the outputs before the clock edge, and the state
+/// after it. A register shows its state, or its reset value while an asynchronous reset is
+/// active; at the edge it takes its input, or its reset value while a reset is active, or its
+/// state while its enable is 0. A latch shows its input while its enable is 1, else its state.
+pub(crate) fn eval_state(
+    b: &Built,
+    ins: &[(&str, u128)],
+    dc: Dc,
+    state: &Storage,
+) -> (BTreeMap<String, u128>, Storage) {
     let ir = &b.ir;
     let mut val = vec![0u128; ir.value_count() as usize];
     let mut out = BTreeMap::new();
+    let mut next = Storage::new();
+    let mut regs: Vec<sc_word::OpId> = Vec::new();
     for op in order(ir, b.m) {
         let args: Vec<ValueId> = ir.op_args(op);
         let a = |i: usize| val[args[i].raw() as usize];
@@ -379,13 +418,54 @@ pub(crate) fn eval(b: &Built, ins: &[(&str, u128)], dc: Dc) -> BTreeMap<String, 
             OpKind::Zext => Some(a(0)),
             OpKind::Sext => Some((sx(a(0), wa(0)) as u128) & m),
             OpKind::Mux => Some(if a(0) == 1 { a(1) } else { a(2) }),
+            OpKind::OnehotMux => Some(
+                (1..args.len())
+                    .filter(|i| a(0) >> (i - 1) & 1 == 1)
+                    .fold(0, |s, i| s | a(i)),
+            ),
+            OpKind::Latch => {
+                let held = state.get(&op.raw()).copied().unwrap_or(0);
+                let v = if a(0) == 1 { a(1) } else { held };
+                next.insert(op.raw(), v);
+                Some(v)
+            }
+            OpKind::Reg => {
+                // The operands are not evaluated yet: the output is the state, or the reset.
+                let held = state.get(&op.raw()).copied().unwrap_or(0);
+                regs.push(op);
+                if attr[0] & 4 != 0 && a(args.len() - 2) == 1 {
+                    Some(a(args.len() - 1))
+                } else {
+                    Some(held)
+                }
+            }
             k => panic!("the interpreter does not know {}", k.name()),
         };
         if let Some(r) = r {
             val[rs.start as usize] = r;
         }
     }
-    out
+    // The clock edge.
+    for op in regs {
+        let args = ir.op_args(op);
+        let flags = ir.op_attr(op)[0];
+        let at = |i: usize| val[args[i].raw() as usize];
+        let held = state.get(&op.raw()).copied().unwrap_or(0);
+        let mut after = at(1);
+        let mut i = 2;
+        if flags & 1 != 0 {
+            if at(i) == 0 {
+                after = held;
+            }
+            i += 1;
+        }
+        if flags & 2 != 0 && at(i) == 1 {
+            after = at(i + 1);
+        }
+        let w = ir.value_width(ValueId::new(ir.op_results(op).start));
+        next.insert(op.raw(), after & mask(w));
+    }
+    (out, next)
 }
 
 /// Sign-extends a value of width `w` to an `i128`.

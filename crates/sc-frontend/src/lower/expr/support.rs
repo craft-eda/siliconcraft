@@ -1,0 +1,808 @@
+//! What the lowering of statements needs from the expression lowering.
+//!
+//! - [`kval`] evaluates an expression tree to a constant of at most 128 bits, reading the
+//!   variables that `Cx::known` holds. The statement lowering propagates the constants of
+//!   loop variables through it, so a select such as `c[i + 1]` of an unrolled loop is a
+//!   constant window and a loop condition is a constant. It gives `None` for anything that
+//!   needs the ops: a variable that is not known, an operand with x or z bits, a division by
+//!   zero, and the forms that the lowering handles with care (`**`, `===`, `==?`).
+//! - [`static_hit`] and [`case_hit`] compare the selector of a `case` with one item: statically
+//!   when both are known, else with ops.
+//! - [`compound`] is `a op= b` on values.
+//! - The small wrappers give the statement lowering the ops that it makes.
+
+#![allow(
+    clippy::many_single_char_names,
+    reason = "bits a and b, a value v and a select c, as in the IR rules"
+)]
+
+use sc_api::diag::Diagnostic;
+use sc_word::{Bits, OpKind, OpSpec, Pred, ValueId};
+
+use super::{
+    BinOp, CVal, ConvKind, Expr, R, Ty, UnaryOp, any_set, cval, emit, err, expr, icmp, int_const,
+    nary, node, resize_at, shift, slice, truth_at, ty_of, wild_compare, word_get,
+};
+use crate::codes::RTL0223;
+use crate::exchange::model::{CaseKind, Span};
+use crate::lower::{Cx, Reads};
+
+/// The widest constant that [`kval`] holds.
+const WIDE: u32 = 128;
+
+/// A two-state constant of at most 128 bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct KConst {
+    /// The width in bits.
+    pub width: u32,
+    /// Whether the type is signed.
+    pub signed: bool,
+    /// The bits, with no bit set at or above `width`.
+    pub bits: u128,
+}
+
+fn mask(w: u32) -> u128 {
+    if w >= WIDE {
+        u128::MAX
+    } else {
+        (1u128 << w) - 1
+    }
+}
+
+/// `v` of `w` bits as a signed number.
+pub(crate) fn sx(v: u128, w: u32) -> i128 {
+    if w == 0 {
+        0
+    } else if w < WIDE && v >> (w - 1) & 1 == 1 {
+        (v | !mask(w)).cast_signed()
+    } else {
+        v.cast_signed()
+    }
+}
+
+impl KConst {
+    /// The value as an integer; one that does not fit saturates far outside every index
+    /// range.
+    pub(crate) fn as_int(&self) -> i128 {
+        if self.signed {
+            sx(self.bits, self.width)
+        } else if self.bits > i128::MAX.cast_unsigned() {
+            1i128 << 80
+        } else {
+            self.bits.cast_signed()
+        }
+    }
+
+    fn truth(&self) -> bool {
+        self.bits != 0
+    }
+}
+
+fn from_cval(c: &CVal) -> Option<KConst> {
+    if c.has_xz() || c.width > WIDE {
+        return None;
+    }
+    let mut bits = 0u128;
+    for (i, w) in c.v.iter().enumerate() {
+        bits |= u128::from(*w) << (32 * i);
+    }
+    Some(KConst {
+        width: c.width,
+        signed: c.signed,
+        bits: bits & mask(c.width),
+    })
+}
+
+/// `k` resized to `w` bits: extended by its sign when `ext_signed`, else with zeros, or cut.
+fn resized(k: &KConst, w: u32, ext_signed: bool, signed: bool) -> KConst {
+    let v = if w <= k.width {
+        k.bits & mask(w)
+    } else if ext_signed {
+        sx(k.bits, k.width).cast_unsigned() & mask(w)
+    } else {
+        k.bits
+    };
+    KConst {
+        width: w,
+        signed,
+        bits: v,
+    }
+}
+
+/// The operands of a node that [`kval`] can evaluate, or `None` for a node it cannot.
+fn kids(e: &Expr) -> Option<Vec<u32>> {
+    Some(match e {
+        Expr::Unary { a, .. }
+        | Expr::Repl { a, .. }
+        | Expr::Conv { a, .. }
+        | Expr::Member { base: a, .. } => vec![*a],
+        Expr::Binary { op, a, b, .. } => match op {
+            BinOp::Pow | BinOp::Ceq | BinOp::Cne | BinOp::Weq | BinOp::Wne => return None,
+            _ => vec![*a, *b],
+        },
+        Expr::Cond { c, a, b, .. } => vec![*c, *a, *b],
+        Expr::Concat { items, .. } => items.clone(),
+        Expr::Sys { name, args, .. } if name == "$signed" || name == "$unsigned" => args.clone(),
+        _ => return None,
+    })
+}
+
+/// The value of expression `e` when it is a constant of at most 128 bits, with the variables
+/// of `Cx::known` as constants; `None` when it is not.
+///
+/// # Errors
+/// A diagnostic when the exchange is malformed.
+pub(crate) fn kval(cx: &Cx<'_>, e: u32) -> R<Option<KConst>> {
+    enum Step {
+        Enter(u32),
+        Exit(u32, usize),
+    }
+    let mut steps = vec![Step::Enter(e)];
+    let mut vals: Vec<KConst> = Vec::new();
+    while let Some(step) = steps.pop() {
+        match step {
+            Step::Enter(i) => match node(cx, i)? {
+                Expr::Const { .. } => match cval(cx, i)?.as_ref().and_then(from_cval) {
+                    Some(k) => vals.push(k),
+                    None => return Ok(None),
+                },
+                Expr::Ref { var, .. } => {
+                    let t = ty_of(cx, i)?;
+                    match cx.known.get(var) {
+                        Some(k) if k.width == t.width => vals.push(KConst {
+                            width: t.width,
+                            signed: t.signed,
+                            bits: k.bits,
+                        }),
+                        _ => return Ok(None),
+                    }
+                }
+                other => {
+                    let Some(ks) = kids(other) else {
+                        return Ok(None);
+                    };
+                    steps.push(Step::Exit(i, ks.len()));
+                    steps.extend(ks.into_iter().rev().map(Step::Enter));
+                }
+            },
+            Step::Exit(i, n) => {
+                let at = vals.len().checked_sub(n).ok_or_else(|| {
+                    Diagnostic::error(crate::codes::INDEX_RANGE, "the operand stack is short")
+                })?;
+                let args = vals.split_off(at);
+                match fold(cx, i, &args)? {
+                    Some(k) => vals.push(k),
+                    None => return Ok(None),
+                }
+            }
+        }
+    }
+    Ok(vals.pop())
+}
+
+#[allow(clippy::too_many_lines, reason = "one arm per kind of node")]
+fn fold(cx: &Cx<'_>, i: u32, args: &[KConst]) -> R<Option<KConst>> {
+    let e = node(cx, i)?;
+    let t = ty_of(cx, i)?;
+    if t.width > WIDE || args.iter().any(|a| a.width > WIDE) {
+        return Ok(None);
+    }
+    let w = t.width;
+    let k = |bits: u128| KConst {
+        width: w,
+        signed: t.signed,
+        bits: bits & mask(w),
+    };
+    let flag = |b: bool| KConst {
+        width: w,
+        signed: t.signed,
+        bits: u128::from(b),
+    };
+    Ok(Some(match e {
+        Expr::Unary { op, .. } => {
+            let x = args[0];
+            match op {
+                UnaryOp::Plus => k(x.bits),
+                UnaryOp::Neg => k(x.bits.wrapping_neg()),
+                UnaryOp::Not => k(!x.bits),
+                UnaryOp::AndR => flag(x.bits == mask(x.width)),
+                UnaryOp::OrR => flag(x.bits != 0),
+                UnaryOp::XorR => flag(x.bits.count_ones() % 2 == 1),
+                UnaryOp::NandR => flag(x.bits != mask(x.width)),
+                UnaryOp::NorR | UnaryOp::Lnot => flag(x.bits == 0),
+                UnaryOp::XnorR => flag(x.bits.count_ones().is_multiple_of(2)),
+            }
+        }
+        Expr::Binary { op, a, b, .. } => {
+            let (x, y) = (args[0], args[1]);
+            let (sa, sb) = (ty_of(cx, *a)?.signed, ty_of(cx, *b)?.signed);
+            let both = sa && sb;
+            match op {
+                BinOp::Add => k(x.bits.wrapping_add(y.bits)),
+                BinOp::Sub => k(x.bits.wrapping_sub(y.bits)),
+                BinOp::Mul => k(x.bits.wrapping_mul(y.bits)),
+                BinOp::And => k(x.bits & y.bits),
+                BinOp::Or => k(x.bits | y.bits),
+                BinOp::Xor => k(x.bits ^ y.bits),
+                BinOp::Xnor => k(!(x.bits ^ y.bits)),
+                BinOp::Div | BinOp::Mod => {
+                    if y.bits == 0 {
+                        return Ok(None);
+                    }
+                    if both {
+                        let (p, q) = (sx(x.bits, x.width), sx(y.bits, y.width));
+                        k(if *op == BinOp::Div {
+                            p.wrapping_div(q)
+                        } else {
+                            p.wrapping_rem(q)
+                        }
+                        .cast_unsigned())
+                    } else {
+                        k(if *op == BinOp::Div {
+                            x.bits / y.bits
+                        } else {
+                            x.bits % y.bits
+                        })
+                    }
+                }
+                BinOp::Eq => flag(x.bits == y.bits),
+                BinOp::Ne => flag(x.bits != y.bits),
+                BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                    let ord = if both {
+                        sx(x.bits, x.width).cmp(&sx(y.bits, y.width))
+                    } else {
+                        x.bits.cmp(&y.bits)
+                    };
+                    flag(match op {
+                        BinOp::Lt => ord.is_lt(),
+                        BinOp::Le => ord.is_le(),
+                        BinOp::Gt => ord.is_gt(),
+                        _ => ord.is_ge(),
+                    })
+                }
+                BinOp::Land => flag(x.truth() && y.truth()),
+                BinOp::Lor => flag(x.truth() || y.truth()),
+                BinOp::Limp => flag(!x.truth() || y.truth()),
+                BinOp::Leqv => flag(x.truth() == y.truth()),
+                BinOp::Shl | BinOp::Ashl => k(if y.bits >= u128::from(w) {
+                    0
+                } else {
+                    x.bits << y.bits
+                }),
+                BinOp::Shr => k(if y.bits >= u128::from(w) {
+                    0
+                } else {
+                    x.bits >> y.bits
+                }),
+                BinOp::Ashr => {
+                    if sa {
+                        let sh = if y.bits >= u128::from(w) {
+                            w.saturating_sub(1)
+                        } else {
+                            u32::try_from(y.bits).unwrap_or(0)
+                        };
+                        k((sx(x.bits, w) >> sh).cast_unsigned())
+                    } else {
+                        k(if y.bits >= u128::from(w) {
+                            0
+                        } else {
+                            x.bits >> y.bits
+                        })
+                    }
+                }
+                BinOp::Pow | BinOp::Ceq | BinOp::Cne | BinOp::Weq | BinOp::Wne => return Ok(None),
+            }
+        }
+        Expr::Cond { .. } => {
+            let chosen = if args[0].truth() { args[1] } else { args[2] };
+            k(chosen.bits)
+        }
+        Expr::Concat { .. } => {
+            let mut v = 0u128;
+            let mut total = 0u32;
+            for a in args {
+                total += a.width;
+                if total > WIDE {
+                    return Ok(None);
+                }
+                v = if a.width >= WIDE { 0 } else { v << a.width } | a.bits;
+            }
+            k(v)
+        }
+        Expr::Repl { count, .. } => {
+            let a = args[0];
+            let mut v = 0u128;
+            for _ in 0..*count {
+                v = if a.width >= WIDE { 0 } else { v << a.width } | a.bits;
+            }
+            if u64::from(*count) * u64::from(a.width) > u64::from(WIDE) {
+                return Ok(None);
+            }
+            k(v)
+        }
+        Expr::Conv { kind, a, .. } => {
+            let from = ty_of(cx, *a)?;
+            let to = if *kind == ConvKind::Resize {
+                w
+            } else {
+                from.width
+            };
+            resized(&args[0], to, from.signed, t.signed)
+        }
+        Expr::Member { lo, .. } => {
+            if *lo >= WIDE {
+                return Ok(None);
+            }
+            k(args[0].bits >> lo)
+        }
+        Expr::Sys { args: ops, .. } => {
+            let from = ty_of(cx, ops.first().copied().unwrap_or(i))?;
+            resized(&args[0], w, from.signed, t.signed)
+        }
+        _ => return Ok(None),
+    }))
+}
+
+// ----- case items -----
+
+/// The words of a constant, as a `CVal` of the type of the kind that it came from.
+fn cval_of(k: &KConst) -> CVal {
+    let n = (k.width as usize).div_ceil(32);
+    let mut v = vec![0u32; n];
+    for (i, w) in v.iter_mut().enumerate() {
+        *w = u32::try_from((k.bits >> (32 * i)) & u128::from(u32::MAX)).unwrap_or(0);
+    }
+    CVal {
+        width: k.width,
+        signed: k.signed,
+        v,
+        x: vec![0; n],
+        z: vec![0; n],
+    }
+}
+
+/// The match of a constant item `c` against the selector `s` (IEEE 1800-2023 12.5 and 12.5.1),
+/// both without x or z in the selector.
+///
+/// A plain `case` item with an x or z bit never matches a two-state selector. A `casez` item
+/// has z bits as wildcards, and an x bit never matches. `casex` and `case inside` have both
+/// as wildcards.
+fn match_const(kind: CaseKind, s: &CVal, c: &CVal) -> bool {
+    let w = s.width.max(c.width);
+    let sgn = s.signed && c.signed;
+    let (s, c) = (s.resized(w, sgn, sgn), c.resized(w, sgn, sgn));
+    let (xs, zs) = (any_set(&c.x), any_set(&c.z));
+    match kind {
+        CaseKind::Case if xs || zs => return false,
+        CaseKind::Casez if xs => return false,
+        _ => {}
+    }
+    (0..w).all(|i| {
+        let wild = match kind {
+            CaseKind::Case => false,
+            CaseKind::Casez => word_get(&c.z, i),
+            CaseKind::Casex | CaseKind::Inside => word_get(&c.x, i) || word_get(&c.z, i),
+        };
+        wild || word_get(&s.v, i) == word_get(&c.v, i)
+    })
+}
+
+/// Whether item `item` matches selector `sel` when both are constants, `None` when either is
+/// not.
+///
+/// # Errors
+/// A diagnostic when the exchange is malformed.
+pub(crate) fn static_hit(cx: &Cx<'_>, kind: CaseKind, sel: u32, item: u32) -> R<Option<bool>> {
+    let Some(s) = kval(cx, sel)? else {
+        return Ok(None);
+    };
+    let c = match cval(cx, item)? {
+        Some(c) => c,
+        None => match kval(cx, item)? {
+            Some(k) => cval_of(&k),
+            None => return Ok(None),
+        },
+    };
+    Ok(Some(match_const(kind, &cval_of(&s), &c)))
+}
+
+/// The one-bit match of item `item` against the lowered selector `sel`, which is the value of
+/// expression `sel_e`. A constant item is compared by its bits as `match_const` says; any
+/// other item is compared for equality, because two-state data has no x or z to match.
+///
+/// # Errors
+/// The errors of lowering the item and of the ops.
+pub(crate) fn case_hit(
+    cx: &mut Cx<'_>,
+    rd: &mut dyn Reads,
+    kind: CaseKind,
+    (sel, sel_e): (ValueId, u32),
+    item: u32,
+    span: &Span,
+) -> R<ValueId> {
+    let sel_signed = ty_of(cx, sel_e)?.signed;
+    // A range item of `case inside` has no form in the exchange: the worker writes a construct
+    // record for the statement. An `inside` expression here would be a one-bit value that the
+    // selector is compared with.
+    if kind == CaseKind::Inside && matches!(node(cx, item)?, Expr::Inside { .. }) {
+        return Err(crate::lower::needed_error(
+            "statement",
+            "case inside range item",
+            crate::lower::location(cx.ex, span),
+        ));
+    }
+    if let Some(c) = cval(cx, item)? {
+        let (xs, zs) = (any_set(&c.x), any_set(&c.z));
+        let never = match kind {
+            CaseKind::Case => xs || zs,
+            CaseKind::Casez => xs,
+            CaseKind::Casex | CaseKind::Inside => false,
+        };
+        if never {
+            return int_const(cx, 1, 0, span);
+        }
+        // A plain `case` item has no wildcard bits here, so the compare is plain equality.
+        let c = if kind == CaseKind::Casez {
+            // Only the z bits are wildcards.
+            CVal {
+                x: vec![0; c.x.len()],
+                ..c
+            }
+        } else {
+            c
+        };
+        return wild_compare(cx, sel, sel_signed, &c, false, span);
+    }
+    let it = expr(cx, rd, item)?;
+    let ti = ty_of(cx, item)?;
+    let w = super::width(cx, sel).max(super::width(cx, it));
+    let sgn = sel_signed && ti.signed;
+    let a = resize_at(cx, sel, w, sgn, span)?;
+    let b = resize_at(cx, it, w, sgn, span)?;
+    icmp(cx, Pred::Eq, a, b, span)
+}
+
+// ----- compound assignment -----
+
+/// The constant that op `v` makes, when it is a `const` of at most 128 bits.
+pub(crate) fn const_of(cx: &Cx<'_>, v: ValueId) -> Option<(u32, u128)> {
+    let op = cx.ir.value_op(v);
+    if cx.ir.op_kind(op) != OpKind::Const {
+        return None;
+    }
+    let bits = cx.ir.const_bits(op);
+    if bits.width() > WIDE {
+        return None;
+    }
+    let mut v = 0u128;
+    for (i, w) in bits.words().iter().enumerate() {
+        v |= u128::from(*w) << (32 * i);
+    }
+    Some((bits.width(), v))
+}
+
+/// The value of `v` when the ops above it are constants: `const`, extensions, slices and sums,
+/// differences and products of those, of at most 128 bits. The ops of a computed index that
+/// fold to a constant give the offset of a write.
+pub(crate) fn const_cone(cx: &Cx<'_>, v: ValueId) -> Option<(u32, u128)> {
+    enum Step {
+        Enter(ValueId),
+        Exit(ValueId),
+    }
+    let ir = &*cx.ir;
+    let mut steps = vec![Step::Enter(v)];
+    let mut vals: std::collections::BTreeMap<ValueId, (u32, u128)> =
+        std::collections::BTreeMap::new();
+    while let Some(s) = steps.pop() {
+        match s {
+            Step::Enter(x) => {
+                if vals.contains_key(&x) {
+                    continue;
+                }
+                let op = ir.value_op(x);
+                match ir.op_kind(op) {
+                    OpKind::Const => {
+                        vals.insert(x, const_of(cx, x)?);
+                    }
+                    OpKind::Zext
+                    | OpKind::Sext
+                    | OpKind::Slice
+                    | OpKind::Add
+                    | OpKind::Sub
+                    | OpKind::Mul => {
+                        steps.push(Step::Exit(x));
+                        steps.extend(ir.op_args(op).into_iter().map(Step::Enter));
+                    }
+                    _ => return None,
+                }
+            }
+            Step::Exit(x) => {
+                let op = ir.value_op(x);
+                let w = ir.value_width(x);
+                if w > WIDE {
+                    return None;
+                }
+                let args: Vec<(u32, u128)> = ir
+                    .op_args(op)
+                    .iter()
+                    .map(|a| vals.get(a).copied())
+                    .collect::<Option<_>>()?;
+                let first = *args.first()?;
+                let r = match ir.op_kind(op) {
+                    OpKind::Zext => first.1,
+                    OpKind::Sext => sx(first.1, first.0).cast_unsigned(),
+                    OpKind::Slice => first.1 >> ir.op_attr(op)[0],
+                    OpKind::Add => args.iter().fold(0u128, |a, b| a.wrapping_add(b.1)),
+                    OpKind::Sub => first.1.wrapping_sub(args.get(1)?.1),
+                    _ => first.1.wrapping_mul(args.get(1)?.1),
+                };
+                vals.insert(x, (w, r & mask(w)));
+            }
+        }
+    }
+    vals.get(&v).copied()
+}
+
+/// A constant of `width` bits, wrapped.
+///
+/// # Errors
+/// The errors of the op.
+pub(crate) fn const_value(cx: &mut Cx<'_>, width: u32, v: u128, span: &Span) -> R<ValueId> {
+    if width <= WIDE {
+        let words: Vec<u32> = (0..(width as usize).div_ceil(32))
+            .map(|i| u32::try_from((v >> (32 * i)) & u128::from(u32::MAX)).unwrap_or(0))
+            .collect();
+        let mut words = words;
+        if !width.is_multiple_of(32)
+            && let Some(last) = words.last_mut()
+        {
+            *last &= (1u32 << (width % 32)) - 1;
+        }
+        let bits = Bits::from_words(width, &words)?;
+        return emit(cx, OpSpec::Const(&bits), span);
+    }
+    int_const(cx, width, v.cast_signed(), span)
+}
+
+/// `a op b` for a compound assignment `a op= b`, in the width of `a`. The operands extend to
+/// the wider of the two, by their sign only when both are signed (IEEE 1800-2023 11.8.2), and
+/// the result is cut to the width of `a`. A shift amount is not extended. A division by zero is
+/// 0 for a two-state `a` and a don't care for a four-state one. Two constants fold.
+///
+/// # Errors
+/// `RTL0223` for an operator that has no compound form, and the errors of the ops.
+pub(crate) fn compound(
+    cx: &mut Cx<'_>,
+    op: BinOp,
+    (a, a_ty): (ValueId, Ty),
+    (b, b_signed): (ValueId, bool),
+    span: &Span,
+) -> R<ValueId> {
+    let wa = super::width(cx, a);
+    let ext_signed = a_ty.signed && b_signed;
+    let wb = super::width(cx, b);
+    if let (Some((_, x)), Some((_, y))) = (const_of(cx, a), const_of(cx, b))
+        && wa <= WIDE
+        && wb <= WIDE
+        && let Some(r) = fold_compound(op, (wa, x, a_ty.signed), (wb, y, b_signed))
+    {
+        return const_value(cx, wa, r, span);
+    }
+    let shifts = matches!(op, BinOp::Shl | BinOp::Ashl | BinOp::Shr | BinOp::Ashr);
+    let w = wa.max(wb);
+    let (av, bv) = if shifts {
+        (a, b)
+    } else {
+        (
+            resize_at(cx, a, w, ext_signed, span)?,
+            resize_at(cx, b, w, ext_signed, span)?,
+        )
+    };
+    let r = match op {
+        BinOp::Add => nary(cx, OpKind::Add, &[av, bv], span)?,
+        BinOp::Sub => nary(cx, OpKind::Sub, &[av, bv], span)?,
+        BinOp::Mul => nary(cx, OpKind::Mul, &[av, bv], span)?,
+        BinOp::And => nary(cx, OpKind::And, &[av, bv], span)?,
+        BinOp::Or => nary(cx, OpKind::Or, &[av, bv], span)?,
+        BinOp::Xor => nary(cx, OpKind::Xor, &[av, bv], span)?,
+        BinOp::Div | BinOp::Mod => {
+            let kind = match (op, ext_signed) {
+                (BinOp::Div, true) => OpKind::DivS,
+                (BinOp::Div, false) => OpKind::DivU,
+                (_, true) => OpKind::ModS,
+                (_, false) => OpKind::ModU,
+            };
+            let q = nary(cx, kind, &[av, bv], span)?;
+            if a_ty.four {
+                q
+            } else {
+                let zero = int_const(cx, w, 0, span)?;
+                let is0 = icmp(cx, Pred::Eq, bv, zero, span)?;
+                super::mux(cx, is0, zero, q, span)?
+            }
+        }
+        BinOp::Shl | BinOp::Ashl => shift(cx, OpKind::Shl, av, bv, span)?,
+        BinOp::Shr => shift(cx, OpKind::ShrU, av, bv, span)?,
+        BinOp::Ashr => {
+            let kind = if a_ty.signed {
+                OpKind::ShrS
+            } else {
+                OpKind::ShrU
+            };
+            shift(cx, kind, av, bv, span)?
+        }
+        _ => {
+            return Err(err(
+                cx,
+                RTL0223,
+                span,
+                "this operator has no compound assignment form",
+            ));
+        }
+    };
+    resize_at(cx, r, wa, false, span)
+}
+
+/// The compound operation on constants, `None` for a division by zero.
+fn fold_compound(
+    op: BinOp,
+    (wa, x, sa): (u32, u128, bool),
+    (wb, y, sb): (u32, u128, bool),
+) -> Option<u128> {
+    let ext = sa && sb;
+    let w = wa.max(wb);
+    let ex = |v: u128, wv: u32| {
+        if ext {
+            sx(v, wv).cast_unsigned() & mask(w)
+        } else {
+            v
+        }
+    };
+    let (p, q) = (ex(x, wa), ex(y, wb));
+    let r = match op {
+        BinOp::Add => p.wrapping_add(q),
+        BinOp::Sub => p.wrapping_sub(q),
+        BinOp::Mul => p.wrapping_mul(q),
+        BinOp::And => p & q,
+        BinOp::Or => p | q,
+        BinOp::Xor => p ^ q,
+        BinOp::Div | BinOp::Mod => {
+            if q & mask(w) == 0 {
+                return None;
+            }
+            if ext {
+                let (s, t) = (sx(p, w), sx(q, w));
+                (if op == BinOp::Div {
+                    s.wrapping_div(t)
+                } else {
+                    s.wrapping_rem(t)
+                })
+                .cast_unsigned()
+            } else if op == BinOp::Div {
+                p / q
+            } else {
+                p % q
+            }
+        }
+        BinOp::Shl | BinOp::Ashl => {
+            if y >= u128::from(wa) {
+                0
+            } else {
+                x << y
+            }
+        }
+        BinOp::Shr => {
+            if y >= u128::from(wa) {
+                0
+            } else {
+                x >> y
+            }
+        }
+        BinOp::Ashr => {
+            if sa {
+                let sh = if y >= u128::from(wa) {
+                    wa.saturating_sub(1)
+                } else {
+                    u32::try_from(y).unwrap_or(0)
+                };
+                (sx(x, wa) >> sh).cast_unsigned()
+            } else if y >= u128::from(wa) {
+                0
+            } else {
+                x >> y
+            }
+        }
+        _ => return None,
+    };
+    Some(r & mask(wa))
+}
+
+// ----- wrappers -----
+
+/// An op of the module of `cx` that carries `span`; returns its first value.
+///
+/// # Errors
+/// The errors of the op.
+pub(crate) fn emit_op(cx: &mut Cx<'_>, spec: OpSpec<'_>, span: &Span) -> R<ValueId> {
+    emit(cx, spec, span)
+}
+
+/// The truth value of `v` as one bit.
+///
+/// # Errors
+/// The errors of the op.
+pub(crate) fn truth_value(cx: &mut Cx<'_>, v: ValueId, span: &Span) -> R<ValueId> {
+    truth_at(cx, v, span)
+}
+
+/// Bits `[low, low + w)` of `a`; `a` itself when that is all of it.
+///
+/// # Errors
+/// The errors of the op.
+pub(crate) fn slice_value(
+    cx: &mut Cx<'_>,
+    a: ValueId,
+    low: u32,
+    w: u32,
+    span: &Span,
+) -> R<ValueId> {
+    slice(cx, a, low, w, span)
+}
+
+/// The packed type of an expression.
+///
+/// # Errors
+/// `RTL0223` when the type is not packed.
+pub(crate) fn packed_type(cx: &Cx<'_>, e: u32) -> R<Ty> {
+    ty_of(cx, e)
+}
+
+/// The width of a value of the module of `cx`.
+pub(crate) fn value_width(cx: &Cx<'_>, v: ValueId) -> u32 {
+    super::width(cx, v)
+}
+
+/// The expression node `i` of the module of `cx`.
+///
+/// # Errors
+/// `RTL0104` when `i` is not an expression of the module.
+pub(crate) fn expr_node<'a>(cx: &Cx<'a>, i: u32) -> R<&'a Expr> {
+    node(cx, i)
+}
+
+/// The span of an expression node.
+pub(crate) fn expr_span(e: &Expr) -> Span {
+    *super::span_of(e)
+}
+
+/// Every operand of an expression node, in evaluation order.
+pub(crate) fn expr_kids(e: &Expr) -> Vec<u32> {
+    match e {
+        Expr::Const { .. } | Expr::Ref { .. } | Expr::Unsupported { .. } => Vec::new(),
+        Expr::Unary { a, .. }
+        | Expr::Repl { a, .. }
+        | Expr::Conv { a, .. }
+        | Expr::Range { base: a, .. }
+        | Expr::Member { base: a, .. }
+        | Expr::Field { base: a, .. } => vec![*a],
+        Expr::Binary { a, b, .. }
+        | Expr::Index {
+            base: a, index: b, ..
+        }
+        | Expr::Part {
+            base: a, start: b, ..
+        }
+        | Expr::Assign { lhs: a, rhs: b, .. } => vec![*a, *b],
+        Expr::Cond { c, a, b, .. } => vec![*c, *a, *b],
+        Expr::Inside { a, items, .. } => {
+            let mut v = vec![*a];
+            for it in items {
+                v.push(it.lo);
+                v.push(it.hi);
+            }
+            v
+        }
+        Expr::Concat { items, .. } | Expr::Pattern { items, .. } => items.clone(),
+        Expr::Call { args, .. } | Expr::Sys { args, .. } => args.clone(),
+    }
+}

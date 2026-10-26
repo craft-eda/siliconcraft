@@ -22,4 +22,7 @@ Layer 2, see `xtask/layers.toml`; may use `sc-kernel` and `sc-worker`, its same-
 - A cycle of bitwise ops that exists only by width is rewritten bit by bit (`lower::split`); a loop between bits stays for the verifier.
 - Names of Word modules come from the exchange only: the first module of a definition keeps its name, later ones are `<def>__<k>`, and no name is a definition or library cell name of the exchange.
 - The unknown-value note `RTL0225` is folded in `Fold`, with the construct notes, and is raised for an undriven read of a four-state variable as well.
+- Procedures are lowered by symbolic execution on an explicit stack of tasks (`lower::stmt`), never by recursion on the nesting of statements or calls: `if` and `case` run each branch on a copy of the state and merge, loops unroll up to `frontend.unroll_limit`, calls inline. Every write is guarded by the paths that are still live, and the constants that a loop condition needs are the known constants of the live paths (`State::ctl`).
+- A procedure drives the union of the bits that its statements write, found before it runs (`lower::proc::unit`), and drives each range once, whole: `Drivers::drive` takes a whole piece.
+- A code of the lowering has one meaning: a new case of a procedure gets a new code, and the number of a deleted code is never used again.
 - Four-state values are not carried: an x bit, a division by zero, a compare with an x operand and an index out of range give `word.dontcare` for a four-state result type and 0 for a two-state one; a z bit is `RTL0201`.

@@ -25,7 +25,7 @@ pub mod build {
     use super::check::check;
     use super::model::{
         Assign, BinOp, Edge, Event, Exchange, Expr, FORMAT, Inst, Module, Port, PortDir, Proc,
-        ProcKind, Span, SrcFile, Stmt, Timing, Type, UnaryOp, VERSION, Var, VarKind,
+        ProcKind, Span, SrcFile, Stmt, Sub, SubArg, Timing, Type, UnaryOp, VERSION, Var, VarKind,
     };
 
     /// Builds an [`Exchange`] with one source file, `test.sv` (file 0).
@@ -154,6 +154,7 @@ pub mod build {
                     insts: Vec::new(),
                     subs: Vec::new(),
                 },
+                pending: Vec::new(),
             }
         }
 
@@ -184,6 +185,9 @@ pub mod build {
     pub struct ModBuilder<'a> {
         ex: &'a mut ExBuilder,
         m: Module,
+        /// The local variables made since the last procedure or subroutine: the next one
+        /// declares them with `local` statements at the top of its body, as the worker does.
+        pending: Vec<u32>,
     }
 
     impl ModBuilder<'_> {
@@ -216,8 +220,13 @@ pub mod build {
             super::check::expr_ty(&self.m.exprs[e as usize])
         }
 
-        /// Adds a variable of any kind.
+        /// Adds a variable of any kind. A variable of kind `local` is declared at the top of
+        /// the next procedure or subroutine that is added, unless that one has it as argument
+        /// or result.
         pub fn var(&mut self, name: &str, kind: VarKind, ty: u32) -> u32 {
+            if kind == VarKind::Local {
+                self.pending.push(idx(self.m.vars.len()));
+            }
             self.m.vars.push(Var {
                 name: name.to_owned(),
                 kind,
@@ -380,7 +389,35 @@ pub mod build {
             })
         }
 
+        /// `body` after a `local` statement for each pending local variable of `skip`'s
+        /// complement.
+        fn declared(&mut self, body: u32, skip: &[u32]) -> u32 {
+            let vars: Vec<u32> = std::mem::take(&mut self.pending)
+                .into_iter()
+                .filter(|v| !skip.contains(v))
+                .collect();
+            if vars.is_empty() {
+                return body;
+            }
+            let mut items: Vec<u32> = vars
+                .into_iter()
+                .map(|var| {
+                    self.push_stmt(Stmt::Local {
+                        var,
+                        init: None,
+                        span: span(),
+                    })
+                })
+                .collect();
+            items.push(body);
+            self.push_stmt(Stmt::Block {
+                items,
+                span: span(),
+            })
+        }
+
         fn proc(&mut self, kind: ProcKind, timing: Timing, body: u32) -> u32 {
+            let body = self.declared(body, &[]);
             self.m.procs.push(Proc {
                 kind,
                 timing,
@@ -404,6 +441,55 @@ pub mod build {
         /// An `always_latch` procedure.
         pub fn proc_latch(&mut self, body: u32) -> u32 {
             self.proc(ProcKind::AlwaysLatch, Timing::Implicit, body)
+        }
+
+        /// A procedure of any kind and timing control.
+        pub fn proc_with(&mut self, kind: ProcKind, timing: Timing, body: u32) -> u32 {
+            self.proc(kind, timing, body)
+        }
+
+        /// A procedure of `kind` on the events `(edge, expression)`.
+        pub fn proc_events(&mut self, kind: ProcKind, events: &[(Edge, u32)], body: u32) -> u32 {
+            let events = events
+                .iter()
+                .map(|(edge, expr)| Event {
+                    edge: *edge,
+                    expr: *expr,
+                })
+                .collect();
+            self.proc(kind, Timing::Events { events }, body)
+        }
+
+        /// Adds any statement and returns its index.
+        pub fn stmt(&mut self, s: Stmt) -> u32 {
+            self.push_stmt(s)
+        }
+
+        /// A subroutine: the implicit return variable (if any), the arguments `(direction,
+        /// variable)` and the body. Returns its index in `subs`.
+        pub fn sub(
+            &mut self,
+            name: &str,
+            ret: Option<u32>,
+            args: &[(PortDir, u32)],
+            body: u32,
+        ) -> u32 {
+            let skip: Vec<u32> = args.iter().map(|a| a.1).chain(ret).collect();
+            let body = self.declared(body, &skip);
+            self.m.subs.push(Sub {
+                name: name.to_owned(),
+                ret,
+                args: args
+                    .iter()
+                    .map(|(dir, var)| SubArg {
+                        dir: *dir,
+                        var: *var,
+                    })
+                    .collect(),
+                body,
+                span: span(),
+            });
+            idx(self.m.subs.len() - 1)
         }
 
         /// An instance of the earlier module `module`.

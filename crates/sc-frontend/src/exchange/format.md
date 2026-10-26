@@ -66,7 +66,8 @@ the size of the exchange and none recurses on depth.
 | 5 | Every span starts at or before its end. | `RTL0119` |
 | 6 | A `bits` type has a width from 1 to 16777216, and a struct type has at least one field. | `RTL0112`, `RTL0124` |
 | 7 | Expressions follow the rules below, in table order of the module; then the instances. | `RTL0106`, `RTL0113` to `RTL0118`, `RTL0120` to `RTL0123` |
-| 8 | Every module is a top module or reachable from one. | `RTL0109` |
+| 8 | Statements follow the rules below. | `RTL0128` to `RTL0130` |
+| 9 | Every module is a top module or reachable from one. | `RTL0109` |
 
 Rule 4 makes every module body a forest: a parent is any expression, statement, variable
 initialiser, assignment, event, instance connection, procedure body or subroutine body that
@@ -96,6 +97,29 @@ only when no earlier rule has failed.
 | `inside` item | A single value is written as two equal nodes, `lo` and `hi`: two separate subtrees with equal content, never one index twice (rule 4). A range has different bounds. | `RTL0111` |
 | `var` | A variable of kind `local` has `init` null; its initial value is the `init` of its `local` statement. | `RTL0121` |
 | `inst` | Exactly one of `module` and `library_cell` is set (`RTL0123`). An instance of a module has no `conn_names`, and its number of connections is the number of ports of the callee (`RTL0113`, `RTL0125`). An instance of a library cell has one `conn_names` entry per connection (`RTL0125`), every entry is a pin name and not empty (`RTL0127`), and the cell is not the name of a module of the exchange (`RTL0126`). | `RTL0113`, `RTL0123`, `RTL0125` to `RTL0127` |
+
+# Statements
+
+Rule 8 holds these rules for the statements of every procedure body and subroutine body. The
+walk is explicit and linear.
+
+- A `break` or `continue` is inside a loop of its own body, and a `return` is inside a
+  subroutine (`RTL0128`).
+- An item of a `case` of kind `inside` is never an `inside` expression (`RTL0129`). The
+  exchange has no form for a range item such as `[4:7]`, so the worker writes a construct record
+  `case inside range item` (context `statement`) for the statement and a node `unsupported`
+  in its place; the record is an error of the construct table. Single values and values with
+  `x` or `z` bits are items as they are.
+- A variable of kind `local` that an expression uses is declared (`RTL0130`). The exchange holds
+  one `local` statement for each declaration of a local variable of a procedure or subroutine,
+  in the scope of the declaration: the statement of a block is a declaration for the rest of the
+  block, one in the `init` of a `for` loop for the loop, and the arguments, the result and the
+  `foreach` variables are declared by their subroutine or loop. A variable that a `local`
+  statement declares starts afresh each time the statement runs, which is how a call gets new
+  variables.
+- Variables of a subroutine are static in a module function unless it is declared `automatic`.
+  A static variable of a subroutine is the construct record `static`, an error, so the
+  variables that reach the lowering are automatic.
 
 # Request
 

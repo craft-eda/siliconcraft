@@ -1,0 +1,1955 @@
+//! Statements to the Word IR by symbolic execution.
+//!
+//! [`Exec`] runs the statements of a procedure or of a continuous expression on a
+//! [`State`] and makes the ops of the values that the variables take. It is
+//! a machine with an explicit stack of tasks, so neither the nesting of statements nor the
+//! nesting of subroutine calls reaches the call stack.
+//!
+//! - A statement that has expressions first runs the calls and assignments that are inside them
+//!   in evaluation order (`Task::Fx`), then lowers the expression with those values and goes on
+//!   (`Task::Sink`).
+//! - `if` and `case` run each branch on a copy of the state and merge (see `state`). A constant
+//!   condition, or a case item that is constant against a constant selector, takes its branch
+//!   alone. `unique` and `unique0` merge with a `onehot_mux`, `priority` and plain selections
+//!   with a chain of `mux` in source order.
+//! - A loop unrolls: its condition must be a constant (`RTL0210`) once the constants of the
+//!   loop variables are propagated (`Cx::known`), and a procedure unrolls at most
+//!   `frontend.unroll_limit` iterations (`RTL0209`). `break` and `continue` under a condition
+//!   clear `State::live` for those paths, so the rest of the iteration is guarded by it.
+//! - A call inlines the body of the subroutine on the same state: the arguments and the locals
+//!   are variables of the subroutine, the paths that `return` end the body, and the output
+//!   arguments are copied out at the end. A subroutine on the inline stack is `RTL0211`.
+
+#![allow(
+    clippy::many_single_char_names,
+    reason = "bits a and b, a value v and a select c, as in the IR rules"
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+use sc_api::diag::Diagnostic;
+use sc_word::{OpKind, OpSpec, ValueId};
+
+use super::Cx;
+use super::Reads;
+use super::expr::expr;
+use super::expr::support::{
+    case_hit, compound, const_cone, const_of, const_value, emit_op, expr_kids, expr_node,
+    expr_span, kval, packed_type, slice_value, static_hit, sx, truth_value, value_width,
+};
+use super::lvalue::{Target, targets_lenient};
+use super::name::Layouts;
+use super::state::{Cond, Ctl, Seg, State, implied, meet, meet_opt, merge2, onehot, write_map};
+use crate::codes::{
+    INDEX_RANGE, JUMP_OUTSIDE, RTL0209, RTL0210, RTL0211, RTL0223, RTL0234, RTL0236, RTL0237,
+    RTL0238, RTL0239, WIDTH_RULE,
+};
+use crate::exchange::check::expr_ty;
+use crate::exchange::model::{BinOp, Check, Expr, PortDir, Span, Stmt, Type, VarKind};
+
+type R<T> = Result<T, Diagnostic>;
+
+/// The most ops that one write with a computed index may make: the width of the variable times
+/// the width of the select (proposed).
+const MAX_DYNAMIC_OPS: u64 = 1 << 22;
+
+/// A read of bits of a local variable that were not assigned.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Undef {
+    /// The variable.
+    pub var: u32,
+    /// The lowest bit read.
+    pub lo: u32,
+    /// One past the highest bit read.
+    pub hi: u32,
+    /// Where it was read.
+    pub span: Span,
+}
+
+/// What a run leaves.
+pub(crate) struct Done {
+    /// The final state, with the nonblocking assignments applied.
+    pub st: State,
+    /// The variables of the module that were read from outside the procedure.
+    pub ext_reads: BTreeSet<u32>,
+    /// The reads of local variables that were not assigned.
+    pub undef: Vec<Undef>,
+    /// The writes outside their variable, which do nothing: variable and place.
+    pub outside_writes: Vec<(u32, Span)>,
+    /// The writes of which only some bits were inside the variable: variable and place.
+    pub partial_writes: Vec<(u32, Span)>,
+}
+
+/// What consumes the value of the expressions of a statement, after their effects ran.
+#[derive(Clone, Copy, Debug)]
+enum Sink {
+    /// Nothing: the expression is a statement.
+    Discard,
+    /// The initial value of a local variable, statement `s`.
+    Local(u32),
+    /// The condition of `if` statement `s`.
+    If(u32),
+    /// The conditions of the `unique` or `unique0` `if` chain that starts at `s`.
+    UniqueIf(u32),
+    /// The selector and the items of `case` statement `s`.
+    Case(u32),
+    /// The condition of the loop that is on top of the loop stack.
+    LoopCond,
+    /// The condition at the end of a `do while` iteration.
+    DoCond,
+    /// The count of `repeat` statement `s`.
+    Repeat(u32),
+    /// The value of `return` statement `s`.
+    Return(u32),
+    /// The value of the whole expression is the result of the run.
+    Value,
+}
+
+#[derive(Clone, Debug)]
+enum Task {
+    Stmt(u32),
+    Fx(u32),
+    Sink(Sink, Vec<u32>),
+    CallExit,
+    SelNext,
+    SelDone,
+    SelMerge,
+    LoopTop,
+    LoopIterEnd,
+    LoopExit,
+}
+
+/// One selection that runs: its entries with their match conditions and bodies.
+struct SelFrame {
+    base: State,
+    /// The match condition and the body of each entry. A body of `None` leaves the state as
+    /// it was.
+    entries: Vec<(Cond, Option<u32>)>,
+    results: Vec<State>,
+    next: usize,
+    /// Merge with a one-hot select; else a priority chain, the last entry being the else.
+    onehot: bool,
+    span: Span,
+}
+
+#[derive(Clone, Debug)]
+enum LoopKind {
+    For,
+    While,
+    DoWhile,
+    Repeat(u64),
+    Foreach {
+        dims: Vec<(i32, i32)>,
+        vars: Vec<Option<u32>>,
+        total: u64,
+        k: u64,
+    },
+}
+
+struct LoopCtx {
+    stmt: u32,
+    kind: LoopKind,
+    saved_brk: Cond,
+    saved_ret: Cond,
+    saved_brk_ctl: Option<Ctl>,
+    saved_cont_ctl: Option<Ctl>,
+    /// The paths that were live when the loop began: after it, those that did not return.
+    live_entry: Cond,
+    /// The paths that were live when the current iteration began.
+    iter_live: Cond,
+    /// The call depth of the loop: a `break` must find a loop of its own subroutine.
+    depth: usize,
+}
+
+struct CallFrame {
+    node: u32,
+    sub: u32,
+    live: Cond,
+    brk: Cond,
+    /// The `State::ret` of the caller.
+    ret_live: Cond,
+    brk_ctl: Option<Ctl>,
+    cont_ctl: Option<Ctl>,
+    ret: Option<u32>,
+    /// The output and inout arguments: the variable of the subroutine and the expression of
+    /// the caller that receives it.
+    outs: Vec<(u32, u32)>,
+    span: Span,
+}
+
+/// How an expression reads the variables: the state first, then the world outside.
+struct Env<'a> {
+    /// A variable that counts as assigned on every path where it has a segment: the result of
+    /// a function whose paths all returned.
+    assumed: Option<u32>,
+    ext: &'a mut dyn Reads,
+    st: &'a State,
+    fx: &'a BTreeMap<u32, ValueId>,
+    ext_reads: &'a mut BTreeSet<u32>,
+    undef: &'a mut Vec<Undef>,
+    local_x: bool,
+}
+
+fn var_at<'m>(cx: &Cx<'m>, var: u32) -> R<&'m crate::exchange::model::Var> {
+    cx.md.vars.get(var as usize).ok_or_else(|| {
+        Diagnostic::error(INDEX_RANGE, format!("variable {var} is not in the module"))
+    })
+}
+
+fn four_state(cx: &Cx<'_>, var: u32) -> bool {
+    var_at(cx, var)
+        .ok()
+        .and_then(|v| cx.ex.types.get(v.ty as usize))
+        .is_some_and(|t| {
+            matches!(
+                t,
+                Type::Bits {
+                    four_state: true,
+                    ..
+                }
+            )
+        })
+}
+
+impl Env<'_> {
+    /// The value of bits `[a, b)` of `var` that the state does not hold: a local variable reads
+    /// its default, any other variable reads outside the procedure.
+    fn outside(&mut self, cx: &mut Cx<'_>, var: u32, a: u32, b: u32, span: &Span) -> R<ValueId> {
+        if var_at(cx, var)?.kind == VarKind::Local {
+            self.undef.push(Undef {
+                var,
+                lo: a,
+                hi: b,
+                span: *span,
+            });
+            if four_state(cx, var) {
+                self.local_x = true;
+                emit_op(cx, OpSpec::DontCare { width: b - a }, span)
+            } else {
+                const_value(cx, b - a, 0, span)
+            }
+        } else {
+            self.ext_reads.insert(var);
+            self.ext.read(cx, var, a, b - a, span)
+        }
+    }
+}
+
+impl Reads for Env<'_> {
+    fn read(&mut self, cx: &mut Cx<'_>, var: u32, lo: u32, width: u32, span: &Span) -> R<ValueId> {
+        let hi = lo + width;
+        let st = self.st;
+        let segs: &[Seg] = st.cur.get(&var).map_or(&[], Vec::as_slice);
+        let mut parts: Vec<ValueId> = Vec::new();
+        let mut pos = lo;
+        for s in segs {
+            if s.hi <= lo {
+                continue;
+            }
+            if s.lo >= hi {
+                break;
+            }
+            let (a, b) = (s.lo.max(lo), s.hi.min(hi));
+            if pos < a {
+                parts.push(self.outside(cx, var, pos, a, span)?);
+            }
+            let v = slice_value(cx, s.value, a - s.lo, b - a, span)?;
+            // Bits that were assigned under the paths that are live now, or under paths that
+            // contain them, are assigned.
+            let asg = match s.asg {
+                Cond::Val(c) if self.assumed == Some(var) || implied(cx, c, st.live) => {
+                    Cond::Always
+                }
+                other => other,
+            };
+            parts.push(match asg {
+                Cond::Always => v,
+                Cond::Never => self.outside(cx, var, a, b, span)?,
+                Cond::Val(c) => {
+                    let o = self.outside(cx, var, a, b, span)?;
+                    emit_op(cx, OpSpec::Mux { sel: c, t: v, f: o }, span)?
+                }
+            });
+            pos = b;
+        }
+        if pos < hi {
+            parts.push(self.outside(cx, var, pos, hi, span)?);
+        }
+        parts.reverse();
+        match parts.as_slice() {
+            [one] => Ok(*one),
+            _ => emit_op(
+                cx,
+                OpSpec::Nary {
+                    kind: OpKind::Concat,
+                    args: &parts,
+                },
+                span,
+            ),
+        }
+    }
+
+    fn unknown(&mut self) -> bool {
+        let x = std::mem::take(&mut self.local_x);
+        self.ext.unknown() | x
+    }
+
+    fn effect(&mut self, node: u32) -> Option<ValueId> {
+        self.fx.get(&node).copied()
+    }
+}
+
+/// The statement `i` of the module of `cx`.
+fn stmt_at<'m>(cx: &Cx<'m>, i: u32) -> R<&'m Stmt> {
+    cx.md.stmts.get(i as usize).ok_or_else(|| {
+        Diagnostic::error(INDEX_RANGE, format!("statement {i} is not in the module"))
+    })
+}
+
+fn stmt_span(s: &Stmt) -> Span {
+    match s {
+        Stmt::Empty { span }
+        | Stmt::Block { span, .. }
+        | Stmt::Expr { span, .. }
+        | Stmt::Local { span, .. }
+        | Stmt::If { span, .. }
+        | Stmt::Case { span, .. }
+        | Stmt::For { span, .. }
+        | Stmt::Repeat { span, .. }
+        | Stmt::While { span, .. }
+        | Stmt::DoWhile { span, .. }
+        | Stmt::Foreach { span, .. }
+        | Stmt::Break { span }
+        | Stmt::Continue { span }
+        | Stmt::Return { span, .. }
+        | Stmt::Unsupported { span, .. } => *span,
+    }
+}
+
+fn error(cx: &Cx<'_>, code: sc_api::diag::Code, span: &Span, msg: impl Into<String>) -> Diagnostic {
+    Diagnostic::error(code, msg).at(super::location(cx.ex, span))
+}
+
+/// The calls and assignments inside expression `root`, in evaluation order: operands before the
+/// node that holds them, and the root last.
+///
+/// A call or assignment runs before the expression, so it must not be in an operand that may
+/// not run (an arm of `?:`, the right side of `&&`, `||` and `->`) unless it is a call of a
+/// function that has no side effect.
+///
+/// # Errors
+/// `RTL0239` for a side effect in an operand that may not run, and a diagnostic when the exchange
+/// is malformed.
+pub(crate) fn effects(cx: &Cx<'_>, root: u32) -> R<Vec<u32>> {
+    enum Step {
+        Enter(u32, bool),
+        Exit(u32, bool),
+    }
+    let mut out = Vec::new();
+    let mut steps = vec![Step::Enter(root, false)];
+    while let Some(s) = steps.pop() {
+        match s {
+            Step::Enter(i, cond) => {
+                let e = expr_node(cx, i)?;
+                steps.push(Step::Exit(i, cond));
+                let kids = expr_kids(e);
+                // The operands that may not run.
+                let from = match e {
+                    Expr::Cond { .. }
+                    | Expr::Binary {
+                        op: BinOp::Land | BinOp::Lor | BinOp::Limp,
+                        ..
+                    } => 1,
+                    _ => kids.len(),
+                };
+                steps.extend(
+                    kids.into_iter()
+                        .enumerate()
+                        .rev()
+                        .map(|(k, c)| Step::Enter(c, cond || k >= from)),
+                );
+            }
+            Step::Exit(i, cond) => {
+                let e = expr_node(cx, i)?;
+                match e {
+                    Expr::Assign { span, .. } => {
+                        if cond {
+                            return Err(error(
+                                cx,
+                                RTL0239,
+                                span,
+                                "an assignment is an operand that may not run",
+                            ));
+                        }
+                        out.push(i);
+                    }
+                    Expr::Call { sub, span, .. } => {
+                        if cond && super::proc::has_side_effects(cx, *sub)? {
+                            let name = cx
+                                .md
+                                .subs
+                                .get(*sub as usize)
+                                .map_or("a subroutine", |s| s.name.as_str());
+                            return Err(error(
+                                cx,
+                                RTL0239,
+                                span,
+                                format!(
+                                    "the call of `{name}` writes a variable that is not its own, and it is an operand that may not run"
+                                ),
+                            ));
+                        }
+                        out.push(i);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The variables that expression `root` reads.
+fn refs(cx: &Cx<'_>, root: u32) -> R<Vec<u32>> {
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(i) = stack.pop() {
+        let e = expr_node(cx, i)?;
+        if let Expr::Ref { var, .. } = e {
+            out.push(*var);
+        }
+        stack.extend(expr_kids(e));
+    }
+    Ok(out)
+}
+
+/// Runs statements.
+pub(crate) struct Exec<'e> {
+    ext: &'e mut dyn Reads,
+    layouts: &'e Layouts,
+    st: State,
+    fx: BTreeMap<u32, ValueId>,
+    tasks: Vec<Task>,
+    sels: Vec<SelFrame>,
+    frames: Vec<CallFrame>,
+    loops: Vec<LoopCtx>,
+    cache: BTreeMap<u32, Rc<Vec<u32>>>,
+    ext_reads: BTreeSet<u32>,
+    undef: Vec<Undef>,
+    /// The writes that fell outside their variable and did nothing.
+    outside_writes: Vec<(u32, Span)>,
+    /// The writes of which only some bits were inside their variable.
+    partial_writes: Vec<(u32, Span)>,
+    iters: u64,
+    calls: u64,
+    limit: u64,
+    /// The run is a continuous context: it may write local variables only.
+    value_mode: bool,
+    out: Option<ValueId>,
+}
+
+impl<'e> Exec<'e> {
+    /// A machine that reads variables outside the procedure through `ext`. `limit` is
+    /// `frontend.unroll_limit`.
+    pub(crate) fn new(
+        ext: &'e mut dyn Reads,
+        layouts: &'e Layouts,
+        limit: u64,
+        value_mode: bool,
+    ) -> Exec<'e> {
+        Exec {
+            ext,
+            layouts,
+            st: State::new(),
+            fx: BTreeMap::new(),
+            tasks: Vec::new(),
+            sels: Vec::new(),
+            frames: Vec::new(),
+            loops: Vec::new(),
+            cache: BTreeMap::new(),
+            ext_reads: BTreeSet::new(),
+            undef: Vec::new(),
+            outside_writes: Vec::new(),
+            partial_writes: Vec::new(),
+            iters: 0,
+            calls: 0,
+            limit,
+            value_mode,
+            out: None,
+        }
+    }
+
+    /// Runs statement `body` and applies the nonblocking assignments.
+    ///
+    /// # Errors
+    /// The first error of the statements.
+    pub(crate) fn run(&mut self, cx: &mut Cx<'_>, body: u32) -> R<()> {
+        self.tasks.push(Task::Stmt(body));
+        self.drain(cx)?;
+        self.apply_nba(cx)
+    }
+
+    /// What the run left.
+    pub(crate) fn finish(self) -> Done {
+        Done {
+            st: self.st,
+            ext_reads: self.ext_reads,
+            undef: self.undef,
+            outside_writes: self.outside_writes,
+            partial_writes: self.partial_writes,
+        }
+    }
+
+    fn drain(&mut self, cx: &mut Cx<'_>) -> R<()> {
+        while let Some(t) = self.tasks.pop() {
+            self.step(cx, t)?;
+        }
+        Ok(())
+    }
+
+    fn apply_nba(&mut self, cx: &mut Cx<'_>) -> R<()> {
+        let nba = std::mem::take(&mut self.st.nba);
+        for (var, segs) in nba {
+            for s in segs {
+                let span = cx.md.span;
+                write_map(
+                    cx,
+                    &mut self.st.cur,
+                    var,
+                    (s.lo, s.hi),
+                    s.value,
+                    s.asg,
+                    &span,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn var_width(&self, cx: &Cx<'_>, var: u32) -> R<u32> {
+        let v = var_at(cx, var)?;
+        self.layouts.width_of(cx.ex, v.ty, &v.name, &v.span)
+    }
+
+    // ----- expressions -----
+
+    /// Schedules the effects of `roots`, then `sink`.
+    fn eval(&mut self, cx: &Cx<'_>, roots: Vec<u32>, sink: Sink) -> R<()> {
+        let mut fxs: Vec<u32> = Vec::new();
+        for r in &roots {
+            let list = if let Some(l) = self.cache.get(r) {
+                Rc::clone(l)
+            } else {
+                let l = Rc::new(effects(cx, *r)?);
+                self.cache.insert(*r, Rc::clone(&l));
+                l
+            };
+            fxs.extend(list.iter().copied());
+        }
+        self.tasks.push(Task::Sink(sink, roots));
+        self.tasks.extend(fxs.into_iter().rev().map(Task::Fx));
+        Ok(())
+    }
+
+    /// The variables of `roots` that are known constants on the live paths, for the next
+    /// lowering.
+    fn set_known(&self, cx: &mut Cx<'_>, roots: &[u32]) -> R<()> {
+        cx.known.clear();
+        if self.st.ctl.is_empty() {
+            return Ok(());
+        }
+        for r in roots {
+            for var in refs(cx, *r)? {
+                if let Some(k) = self.st.ctl.get(&var) {
+                    cx.known.insert(var, *k);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn env(&mut self) -> Env<'_> {
+        Env {
+            assumed: None,
+            ext: &mut *self.ext,
+            st: &self.st,
+            fx: &self.fx,
+            ext_reads: &mut self.ext_reads,
+            undef: &mut self.undef,
+            local_x: false,
+        }
+    }
+
+    /// Lowers expression `e` with the values of the effects that ran.
+    fn lower_expr(&mut self, cx: &mut Cx<'_>, e: u32) -> R<ValueId> {
+        self.set_known(cx, &[e])?;
+        let r = {
+            let mut env = self.env();
+            expr(cx, &mut env, e)
+        };
+        cx.known.clear();
+        r
+    }
+
+    /// The value of `e`, as a constant op when the expression is constant.
+    fn lower_value(&mut self, cx: &mut Cx<'_>, e: u32) -> R<ValueId> {
+        self.set_known(cx, &[e])?;
+        let k = kval(cx, e);
+        cx.known.clear();
+        if let Some(k) = k? {
+            let span = expr_span(expr_node(cx, e)?);
+            return const_value(cx, k.width, k.bits, &span);
+        }
+        self.lower_expr(cx, e)
+    }
+
+    /// The truth of expression `e` as a condition.
+    fn cond_of(&mut self, cx: &mut Cx<'_>, e: u32) -> R<Cond> {
+        self.set_known(cx, &[e])?;
+        let k = kval(cx, e);
+        cx.known.clear();
+        if let Some(k) = k? {
+            return Ok(if k.bits != 0 {
+                Cond::Always
+            } else {
+                Cond::Never
+            });
+        }
+        let span = expr_span(expr_node(cx, e)?);
+        let v = self.lower_expr(cx, e)?;
+        let t = truth_value(cx, v, &span)?;
+        Ok(Cond::of(cx, t))
+    }
+
+    /// The bits of variable `var`, as the state and the world outside give them.
+    fn read_var(
+        &mut self,
+        cx: &mut Cx<'_>,
+        var: u32,
+        lo: u32,
+        width: u32,
+        span: &Span,
+    ) -> R<ValueId> {
+        let mut env = self.env();
+        env.read(cx, var, lo, width, span)
+    }
+
+    // ----- writes -----
+
+    /// Removes a variable from the state, as the entry of a scope does.
+    fn forget(&mut self, var: u32) {
+        self.st.cur.remove(&var);
+        self.st.nba.remove(&var);
+        self.st.ctl.remove(&var);
+    }
+
+    /// Writes `value` to bits `[lo, hi)` of `var` on the paths where `guard` holds, and
+    /// updates what is known: a variable that is written whole with a constant is a known
+    /// constant on the live paths, any other write makes it unknown. A nonblocking write
+    /// changes no value that a read sees.
+    #[allow(clippy::too_many_arguments, reason = "a write has these parts")]
+    fn write(
+        &mut self,
+        cx: &mut Cx<'_>,
+        nonblocking: bool,
+        var: u32,
+        range: (u32, u32),
+        value: ValueId,
+        guard: Cond,
+        span: &Span,
+    ) -> R<()> {
+        let map = if nonblocking {
+            &mut self.st.nba
+        } else {
+            &mut self.st.cur
+        };
+        write_map(cx, map, var, range, value, guard, span)?;
+        if !nonblocking {
+            let whole = range == (0, self.var_width(cx, var)?);
+            match const_of(cx, value) {
+                Some((width, bits)) if whole => {
+                    self.st.ctl.insert(var, super::KnownVal { width, bits });
+                }
+                _ => {
+                    self.st.ctl.remove(&var);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_writable(&self, cx: &Cx<'_>, var: u32, span: &Span) -> R<()> {
+        let v = var_at(cx, var)?;
+        if self.value_mode && v.kind != VarKind::Local {
+            let what = self
+                .frames
+                .last()
+                .and_then(|f| cx.md.subs.get(f.sub as usize))
+                .map_or("a subroutine", |s| s.name.as_str());
+            return Err(error(
+                cx,
+                RTL0234,
+                span,
+                format!(
+                    "`{what}` writes `{}`, which is not its own variable, and it is called from a continuous context",
+                    v.name
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Writes `value` to the targets of the left side `lhs`, most significant part first.
+    fn store(
+        &mut self,
+        cx: &mut Cx<'_>,
+        lhs: u32,
+        value: ValueId,
+        nonblocking: bool,
+        span: &Span,
+    ) -> R<()> {
+        self.set_known(cx, &[lhs])?;
+        let parts = {
+            let mut env = self.env();
+            targets_lenient(cx, &mut env, lhs)
+        };
+        cx.known.clear();
+        let parts = parts?;
+        let total: u32 = parts.iter().map(|p| p.1).sum();
+        let have = value_width(cx, value);
+        if have != total {
+            return Err(error(
+                cx,
+                WIDTH_RULE,
+                span,
+                format!("the assignment gives {have} bits to a target of {total} bits"),
+            ));
+        }
+        let mut pos = total;
+        for (t, w) in parts {
+            pos -= w;
+            let part = slice_value(cx, value, pos, w, span)?;
+            self.write_target(cx, t, part, nonblocking, span)?;
+        }
+        Ok(())
+    }
+
+    fn write_target(
+        &mut self,
+        cx: &mut Cx<'_>,
+        t: Target,
+        part: ValueId,
+        nonblocking: bool,
+        span: &Span,
+    ) -> R<()> {
+        let guard = self.st.live;
+        match t {
+            Target::Outside { var } => {
+                self.check_writable(cx, var, span)?;
+                self.outside_writes.push((var, *span));
+                Ok(())
+            }
+            Target::Fixed { var, lo, width } => {
+                self.check_writable(cx, var, span)?;
+                self.write(cx, nonblocking, var, (lo, lo + width), part, guard, span)
+            }
+            Target::Clipped {
+                var,
+                lo,
+                width,
+                skip,
+            } => {
+                self.check_writable(cx, var, span)?;
+                self.partial_writes.push((var, *span));
+                let sub = slice_value(cx, part, skip, width, span)?;
+                self.write(cx, nonblocking, var, (lo, lo + width), sub, guard, span)
+            }
+            Target::Dynamic { var, offset, width } => {
+                self.check_writable(cx, var, span)?;
+                let total = self.var_width(cx, var)?;
+                if let Some((ow, raw)) = const_cone(cx, offset) {
+                    // A start that is a constant after all. The offset is a signed number (a
+                    // start before the variable is negative): the bits of the window that are
+                    // inside the variable are written, and nothing else (IEEE 1800-2023 11.5.1).
+                    let p = sx(raw, ow);
+                    let (lo, hi) = (p.max(0), (p + i128::from(width)).min(i128::from(total)));
+                    if lo >= hi {
+                        self.outside_writes.push((var, *span));
+                        return Ok(());
+                    }
+                    if (lo, hi) != (p, p + i128::from(width)) {
+                        self.partial_writes.push((var, *span));
+                    }
+                    let (lo, hi) = (
+                        u32::try_from(lo).unwrap_or(0),
+                        u32::try_from(hi).unwrap_or(0),
+                    );
+                    let skip = u32::try_from(i128::from(lo) - p).unwrap_or(0);
+                    let sub = slice_value(cx, part, skip, hi - lo, span)?;
+                    return self.write(cx, nonblocking, var, (lo, hi), sub, guard, span);
+                }
+                self.write_dynamic(cx, var, (offset, width), part, nonblocking, span)
+            }
+        }
+    }
+
+    /// A write of `width` bits at a computed offset: bit `b` of the variable takes bit `b - p`
+    /// of the value when the offset is `p`, for every `p` that covers it, and the paths where
+    /// no offset covers it do not write it.
+    fn write_dynamic(
+        &mut self,
+        cx: &mut Cx<'_>,
+        var: u32,
+        (offset, width): (ValueId, u32),
+        value: ValueId,
+        nonblocking: bool,
+        span: &Span,
+    ) -> R<()> {
+        let total = self.var_width(cx, var)?;
+        let ops = u64::from(total) * u64::from(width);
+        if ops > MAX_DYNAMIC_OPS {
+            return Err(error(
+                cx,
+                RTL0237,
+                span,
+                format!(
+                    "a write to `{}` with a computed index needs {ops} ops, above the limit of {MAX_DYNAMIC_OPS}",
+                    var_at(cx, var)?.name
+                ),
+            ));
+        }
+        // The offsets that put a bit of the window into the variable run from `1 - width` to
+        // `total - 1`; the offset is a signed number.
+        let ow = value_width(cx, offset);
+        let first_p = 1 - i128::from(width);
+        let n_pos = total + width - 1;
+        let mut eq: Vec<ValueId> = Vec::with_capacity(n_pos as usize);
+        for k in 0..n_pos {
+            let p = first_p + i128::from(k);
+            let c = const_value(cx, ow, p.cast_unsigned(), span)?;
+            eq.push(emit_op(
+                cx,
+                OpSpec::Icmp {
+                    pred: sc_word::Pred::Eq,
+                    a: offset,
+                    b: c,
+                },
+                span,
+            )?);
+        }
+        let mut vbit: Vec<ValueId> = Vec::with_capacity(width as usize);
+        for j in 0..width {
+            vbit.push(slice_value(cx, value, j, 1, span)?);
+        }
+        let mut per_bit: Vec<(ValueId, Cond)> = Vec::with_capacity(total as usize);
+        for b in 0..total {
+            // Bit `j` of the value goes to bit `b` when the offset is `b - j`.
+            let cands: Vec<u32> = (0..width).map(|j| b + width - 1 - j).collect();
+            let at = |k: u32| (k as usize, (b + width - 1 - k) as usize);
+            let (_, j0) = at(cands[cands.len() - 1]);
+            let mut val = vbit[j0];
+            for k in cands.iter().rev().skip(1) {
+                let (ki, ji) = at(*k);
+                val = emit_op(
+                    cx,
+                    OpSpec::Mux {
+                        sel: eq[ki],
+                        t: vbit[ji],
+                        f: val,
+                    },
+                    span,
+                )?;
+            }
+            let hit = if let [one] = cands.as_slice() {
+                eq[*one as usize]
+            } else {
+                let terms: Vec<ValueId> = cands.iter().map(|k| eq[*k as usize]).collect();
+                emit_op(
+                    cx,
+                    OpSpec::Nary {
+                        kind: OpKind::Or,
+                        args: &terms,
+                    },
+                    span,
+                )?
+            };
+            per_bit.push((val, Cond::Val(hit)));
+        }
+        let guard = self.st.live;
+        let map = if nonblocking {
+            &mut self.st.nba
+        } else {
+            &mut self.st.cur
+        };
+        write_bits(cx, map, var, &per_bit, guard, span)?;
+        if !nonblocking {
+            self.st.ctl.remove(&var);
+        }
+        Ok(())
+    }
+
+    // ----- one step -----
+
+    #[allow(clippy::too_many_lines, reason = "one arm per task")]
+    fn step(&mut self, cx: &mut Cx<'_>, t: Task) -> R<()> {
+        match t {
+            Task::Stmt(s) => self.stmt(cx, s),
+            Task::Fx(n) => self.fx(cx, n),
+            Task::Sink(sink, roots) => self.sink(cx, sink, &roots),
+            Task::CallExit => self.call_exit(cx),
+            Task::SelNext => {
+                let Some(f) = self.sels.last_mut() else {
+                    return Ok(());
+                };
+                if f.next >= f.entries.len() {
+                    return Ok(());
+                }
+                let k = f.next;
+                f.next += 1;
+                let body = f.entries[k].1;
+                self.st = f.base.clone();
+                self.tasks.push(Task::SelNext);
+                self.tasks.push(Task::SelDone);
+                if let Some(b) = body {
+                    self.tasks.push(Task::Stmt(b));
+                }
+                Ok(())
+            }
+            Task::SelDone => {
+                let st = std::mem::replace(&mut self.st, State::new());
+                if let Some(f) = self.sels.last_mut() {
+                    f.results.push(st);
+                }
+                Ok(())
+            }
+            Task::SelMerge => self.sel_merge(cx),
+            Task::LoopTop => self.loop_top(cx),
+            Task::LoopIterEnd => self.loop_iter_end(cx),
+            Task::LoopExit => {
+                let Some(c) = self.loops.pop() else {
+                    return Ok(());
+                };
+                let span = cx.md.span;
+                // Every path that was live at the start and did not return comes out: the
+                // paths that left through a `break` and those that ran the loop to its end.
+                let returned = self.st.ret;
+                self.st.live = if returned == Cond::Never {
+                    c.live_entry
+                } else {
+                    let not = returned.not(cx, &span)?;
+                    c.live_entry.and(not, cx, &span)?
+                };
+                self.st.ret = c.saved_ret.or(returned, cx, &span)?;
+                if let Some(b) = self.st.brk_ctl.take() {
+                    self.st.ctl = meet(&self.st.ctl, &b);
+                }
+                self.st.brk = c.saved_brk;
+                self.st.brk_ctl = c.saved_brk_ctl;
+                self.st.cont_ctl = c.saved_cont_ctl;
+                Ok(())
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_lines, reason = "one arm per statement")]
+    fn stmt(&mut self, cx: &mut Cx<'_>, s: u32) -> R<()> {
+        if self.st.live == Cond::Never {
+            return Ok(());
+        }
+        let node = stmt_at(cx, s)?;
+        let span = stmt_span(node);
+        match node {
+            Stmt::Empty { .. } | Stmt::Unsupported { .. } => Ok(()),
+            Stmt::Block { items, .. } => {
+                self.tasks
+                    .extend(items.iter().rev().map(|i| Task::Stmt(*i)));
+                Ok(())
+            }
+            Stmt::Expr { e, .. } => self.eval(cx, vec![*e], Sink::Discard),
+            Stmt::Local { var, init, .. } => {
+                self.forget(*var);
+                match init {
+                    Some(i) => self.eval(cx, vec![*i], Sink::Local(s)),
+                    None => Ok(()),
+                }
+            }
+            Stmt::If { cond, check, .. } => match check {
+                Check::Unique | Check::Unique0 => {
+                    let (conds, ..) = chain(cx, s)?;
+                    self.eval(cx, conds, Sink::UniqueIf(s))
+                }
+                Check::None | Check::Priority => self.eval(cx, vec![*cond], Sink::If(s)),
+            },
+            Stmt::Case { sel, items, .. } => {
+                let mut roots = vec![*sel];
+                for it in items {
+                    roots.extend(it.matches.iter().copied());
+                }
+                self.eval(cx, roots, Sink::Case(s))
+            }
+            Stmt::For { init, .. } => {
+                self.begin_loop(s, LoopKind::For);
+                self.tasks.push(Task::LoopTop);
+                self.tasks.extend(init.iter().rev().map(|i| Task::Stmt(*i)));
+                Ok(())
+            }
+            Stmt::While { .. } => {
+                self.begin_loop(s, LoopKind::While);
+                self.tasks.push(Task::LoopTop);
+                Ok(())
+            }
+            Stmt::DoWhile { .. } => {
+                self.begin_loop(s, LoopKind::DoWhile);
+                self.tasks.push(Task::LoopTop);
+                Ok(())
+            }
+            Stmt::Repeat { count, .. } => self.eval(cx, vec![*count], Sink::Repeat(s)),
+            Stmt::Foreach { array, vars, .. } => {
+                let (dims, total) = Self::foreach_dims(cx, *array, vars.len(), &span)?;
+                self.check_iterations(cx, total, &span, "`foreach` loop")?;
+                self.begin_loop(
+                    s,
+                    LoopKind::Foreach {
+                        dims,
+                        vars: vars.clone(),
+                        total: u64::try_from(total).unwrap_or(u64::MAX),
+                        k: 0,
+                    },
+                );
+                self.tasks.push(Task::LoopTop);
+                Ok(())
+            }
+            Stmt::Break { .. } | Stmt::Continue { .. } => {
+                let is_break = matches!(node, Stmt::Break { .. });
+                if self
+                    .loops
+                    .last()
+                    .is_none_or(|l| l.depth != self.frames.len())
+                {
+                    return Err(error(
+                        cx,
+                        JUMP_OUTSIDE,
+                        &span,
+                        format!(
+                            "`{}` is not inside a loop",
+                            if is_break { "break" } else { "continue" }
+                        ),
+                    ));
+                }
+                let live = self.st.live;
+                let snap = Some(self.st.ctl.clone());
+                if is_break {
+                    self.st.brk = self.st.brk.or(live, cx, &span)?;
+                    self.st.brk_ctl = meet_opt(self.st.brk_ctl.take(), snap);
+                } else {
+                    self.st.cont_ctl = meet_opt(self.st.cont_ctl.take(), snap);
+                }
+                self.st.live = Cond::Never;
+                Ok(())
+            }
+            Stmt::Return { e, .. } => {
+                if self.frames.is_empty() {
+                    return Err(error(
+                        cx,
+                        JUMP_OUTSIDE,
+                        &span,
+                        "`return` is not inside a subroutine",
+                    ));
+                }
+                if let Some(e) = e {
+                    self.eval(cx, vec![*e], Sink::Return(s))
+                } else {
+                    self.st.ret_ctl = meet_opt(self.st.ret_ctl.take(), Some(self.st.ctl.clone()));
+                    self.st.ret = self.st.ret.or(self.st.live, cx, &span)?;
+                    self.st.live = Cond::Never;
+                    Ok(())
+                }
+            }
+        }
+    }
+
+    // ----- the effects of expressions: assignments and calls -----
+
+    fn fx(&mut self, cx: &mut Cx<'_>, n: u32) -> R<()> {
+        // Dead paths run nothing.
+        if self.st.live == Cond::Never {
+            return Ok(());
+        }
+        match expr_node(cx, n)? {
+            Expr::Assign {
+                lhs,
+                rhs,
+                nonblocking,
+                op,
+                span,
+                ..
+            } => {
+                // An assignment of the continuous context itself is not a value.
+                if self.value_mode && self.frames.is_empty() {
+                    return Err(error(
+                        cx,
+                        RTL0223,
+                        span,
+                        "an assignment is not a value here",
+                    ));
+                }
+                self.assign(cx, n, (*lhs, *rhs), (*nonblocking, *op), span)
+            }
+            Expr::Call {
+                sub, args, span, ..
+            } => self.call(cx, n, *sub, args, span),
+            _ => Ok(()),
+        }
+    }
+
+    fn assign(
+        &mut self,
+        cx: &mut Cx<'_>,
+        n: u32,
+        (lhs, rhs): (u32, u32),
+        (nonblocking, op): (bool, Option<BinOp>),
+        span: &Span,
+    ) -> R<()> {
+        let r = self.lower_value(cx, rhs)?;
+        let value = match op {
+            None => r,
+            Some(bop) => {
+                let cur = self.lower_value(cx, lhs)?;
+                let lt = packed_type(cx, lhs)?;
+                let rs = packed_type(cx, rhs)?.signed;
+                compound(cx, bop, (cur, lt), (r, rs), span)?
+            }
+        };
+        self.store(cx, lhs, value, nonblocking, span)?;
+        self.fx.insert(n, value);
+        Ok(())
+    }
+
+    fn call(&mut self, cx: &mut Cx<'_>, n: u32, sub: u32, args: &[u32], span: &Span) -> R<()> {
+        let md = cx.md;
+        let sd = md.subs.get(sub as usize).ok_or_else(|| {
+            Diagnostic::error(
+                INDEX_RANGE,
+                format!("subroutine {sub} is not in the module"),
+            )
+        })?;
+        if self.frames.iter().any(|f| f.sub == sub) {
+            return Err(error(
+                cx,
+                RTL0211,
+                span,
+                format!(
+                    "subroutine `{}` calls itself, directly or through others",
+                    sd.name
+                ),
+            ));
+        }
+        self.calls += 1;
+        if self.calls > self.limit {
+            return Err(error(
+                cx,
+                RTL0238,
+                span,
+                format!(
+                    "the procedure inlines more than {} subroutine calls (`frontend.unroll_limit`)",
+                    self.limit
+                ),
+            ));
+        }
+        // The input values come from the state of the caller, before the scope of the callee
+        // starts.
+        let mut ins: Vec<(u32, ValueId)> = Vec::new();
+        let mut outs: Vec<(u32, u32)> = Vec::new();
+        for (a, actual) in sd.args.iter().zip(args) {
+            if a.dir != PortDir::Out {
+                let v = self.lower_value(cx, *actual)?;
+                let want = self.var_width(cx, a.var)?;
+                if value_width(cx, v) != want {
+                    return Err(error(
+                        cx,
+                        WIDTH_RULE,
+                        span,
+                        format!(
+                            "an argument of `{}` has {} bits and its formal has {want}",
+                            sd.name,
+                            value_width(cx, v)
+                        ),
+                    ));
+                }
+                ins.push((a.var, v));
+            }
+            if a.dir != PortDir::In {
+                outs.push((a.var, *actual));
+            }
+        }
+        for a in &sd.args {
+            self.forget(a.var);
+        }
+        if let Some(r) = sd.ret {
+            self.forget(r);
+        }
+        for (var, v) in ins {
+            let w = self.var_width(cx, var)?;
+            self.write(cx, false, var, (0, w), v, Cond::Always, span)?;
+        }
+        self.frames.push(CallFrame {
+            node: n,
+            sub,
+            live: self.st.live,
+            brk: self.st.brk,
+            ret_live: self.st.ret,
+            brk_ctl: self.st.brk_ctl.take(),
+            cont_ctl: self.st.cont_ctl.take(),
+            ret: sd.ret,
+            outs,
+            span: *span,
+        });
+        self.st.brk = Cond::Never;
+        self.st.ret = Cond::Never;
+        self.st.ret_ctl = None;
+        self.tasks.push(Task::CallExit);
+        self.tasks.push(Task::Stmt(sd.body));
+        Ok(())
+    }
+
+    fn call_exit(&mut self, cx: &mut Cx<'_>) -> R<()> {
+        let Some(f) = self.frames.pop() else {
+            return Ok(());
+        };
+        // The paths that returned come back: only what was known on them too is still known.
+        // When no path reached the end of the body, every path returned a value, which the
+        // `return` statements assigned.
+        let all_returned = self.st.live == Cond::Never && self.st.ret_ctl.is_some();
+        if let Some(r) = self.st.ret_ctl.take() {
+            self.st.ctl = meet(&self.st.ctl, &r);
+        }
+        self.st.live = f.live;
+        self.st.brk = f.brk;
+        self.st.ret = f.ret_live;
+        self.st.brk_ctl = f.brk_ctl;
+        self.st.cont_ctl = f.cont_ctl;
+        for (var, actual) in &f.outs {
+            let w = self.var_width(cx, *var)?;
+            let v = self.read_var(cx, *var, 0, w, &f.span)?;
+            self.store(cx, *actual, v, false, &f.span)?;
+        }
+        if let Some(r) = f.ret {
+            let w = self.var_width(cx, r)?;
+            let v = {
+                let mut env = self.env();
+                env.assumed = all_returned.then_some(r);
+                env.read(cx, r, 0, w, &f.span)?
+            };
+            self.fx.insert(f.node, v);
+        }
+        Ok(())
+    }
+
+    // ----- what consumes the values -----
+
+    #[allow(clippy::too_many_lines, reason = "one arm per sink")]
+    fn sink(&mut self, cx: &mut Cx<'_>, sink: Sink, roots: &[u32]) -> R<()> {
+        match sink {
+            Sink::Discard => Ok(()),
+            Sink::Value => {
+                let v = self.lower_expr(cx, roots[0])?;
+                self.out = Some(v);
+                Ok(())
+            }
+            Sink::Local(s) => {
+                if self.st.live == Cond::Never {
+                    return Ok(());
+                }
+                let Stmt::Local { var, span, .. } = stmt_at(cx, s)? else {
+                    return Ok(());
+                };
+                let v = self.lower_value(cx, roots[0])?;
+                let w = self.var_width(cx, *var)?;
+                if value_width(cx, v) != w {
+                    return Err(error(
+                        cx,
+                        WIDTH_RULE,
+                        span,
+                        format!(
+                            "an initial value of {} bits for a variable of {w} bits",
+                            value_width(cx, v)
+                        ),
+                    ));
+                }
+                self.write(cx, false, *var, (0, w), v, Cond::Always, span)
+            }
+            Sink::If(s) => {
+                let Stmt::If {
+                    then_, else_, span, ..
+                } = stmt_at(cx, s)?
+                else {
+                    return Ok(());
+                };
+                let c = self.cond_of(cx, roots[0])?;
+                match c {
+                    Cond::Always => self.tasks.push(Task::Stmt(*then_)),
+                    Cond::Never => {
+                        if let Some(e) = else_ {
+                            self.tasks.push(Task::Stmt(*e));
+                        }
+                    }
+                    Cond::Val(_) => {
+                        self.start_selection(
+                            vec![(c, Some(*then_)), (Cond::Always, *else_)],
+                            false,
+                            *span,
+                        );
+                    }
+                }
+                Ok(())
+            }
+            Sink::UniqueIf(s) => {
+                let (_, bodies, tail, check, span) = chain(cx, s)?;
+                let mut hits = Vec::with_capacity(roots.len());
+                for r in roots {
+                    hits.push(self.cond_of(cx, *r)?);
+                }
+                self.select(cx, hits, bodies, tail, check, &span)
+            }
+            Sink::Case(s) => self.sink_case(cx, s, roots),
+            Sink::LoopCond => {
+                let go = self.loop_condition(cx, roots[0])?;
+                let Some(ctx) = self.loops.last() else {
+                    return Ok(());
+                };
+                if go {
+                    let body = match stmt_at(cx, ctx.stmt)? {
+                        Stmt::For { body, span, .. } | Stmt::While { body, span, .. } => {
+                            (*body, *span)
+                        }
+                        _ => return Ok(()),
+                    };
+                    self.iterate(cx, body.0, &body.1)
+                } else {
+                    self.tasks.push(Task::LoopExit);
+                    Ok(())
+                }
+            }
+            Sink::DoCond => {
+                if self.loop_condition(cx, roots[0])? {
+                    self.tasks.push(Task::LoopTop);
+                } else {
+                    self.tasks.push(Task::LoopExit);
+                }
+                Ok(())
+            }
+            Sink::Repeat(s) => {
+                let Stmt::Repeat { span, .. } = stmt_at(cx, s)? else {
+                    return Ok(());
+                };
+                self.set_known(cx, &[roots[0]])?;
+                let k = kval(cx, roots[0]);
+                cx.known.clear();
+                let Some(k) = k? else {
+                    return Err(error(
+                        cx,
+                        RTL0210,
+                        span,
+                        "the count of this `repeat` loop is not a constant after constant propagation",
+                    ));
+                };
+                // A negative count runs no iteration (IEEE 1800-2023 12.7.2).
+                let n = u64::try_from(k.as_int().max(0)).unwrap_or(u64::MAX);
+                self.check_iterations(cx, u128::from(n), span, "`repeat` loop")?;
+                self.begin_loop(s, LoopKind::Repeat(n));
+                self.tasks.push(Task::LoopTop);
+                Ok(())
+            }
+            Sink::Return(s) => {
+                let Stmt::Return { span, .. } = stmt_at(cx, s)? else {
+                    return Ok(());
+                };
+                let ret = self.frames.last().and_then(|f| f.ret);
+                let Some(r) = ret else {
+                    return Err(error(
+                        cx,
+                        JUMP_OUTSIDE,
+                        span,
+                        "`return` with a value is not inside a function that returns one",
+                    ));
+                };
+                let v = self.lower_value(cx, roots[0])?;
+                let w = self.var_width(cx, r)?;
+                if value_width(cx, v) != w {
+                    return Err(error(
+                        cx,
+                        WIDTH_RULE,
+                        span,
+                        format!(
+                            "a return value of {} bits for a function of {w} bits",
+                            value_width(cx, v)
+                        ),
+                    ));
+                }
+                let guard = self.st.live;
+                self.write(cx, false, r, (0, w), v, guard, span)?;
+                self.st.ret_ctl = meet_opt(self.st.ret_ctl.take(), Some(self.st.ctl.clone()));
+                self.st.ret = self.st.ret.or(guard, cx, span)?;
+                self.st.live = Cond::Never;
+                Ok(())
+            }
+        }
+    }
+
+    fn sink_case(&mut self, cx: &mut Cx<'_>, s: u32, roots: &[u32]) -> R<()> {
+        let Stmt::Case {
+            kind,
+            check,
+            sel,
+            items,
+            default,
+            span,
+        } = stmt_at(cx, s)?
+        else {
+            return Ok(());
+        };
+        let mut sel_value: Option<ValueId> = None;
+        let mut hits: Vec<Cond> = Vec::with_capacity(items.len());
+        let mut bodies: Vec<u32> = Vec::with_capacity(items.len());
+        for it in items {
+            let mut item_hit = Cond::Never;
+            for m in &it.matches {
+                self.set_known(cx, &[*sel, *m])?;
+                let st = static_hit(cx, *kind, *sel, *m);
+                cx.known.clear();
+                let hit = match st? {
+                    Some(true) => Cond::Always,
+                    Some(false) => Cond::Never,
+                    None => {
+                        let sv = if let Some(v) = sel_value {
+                            v
+                        } else {
+                            let v = self.lower_expr(cx, roots[0])?;
+                            sel_value = Some(v);
+                            v
+                        };
+                        self.set_known(cx, &[*m])?;
+                        let r = {
+                            let mut env = self.env();
+                            case_hit(cx, &mut env, *kind, (sv, *sel), *m, span)
+                        };
+                        cx.known.clear();
+                        Cond::of(cx, r?)
+                    }
+                };
+                item_hit = item_hit.or(hit, cx, span)?;
+            }
+            hits.push(item_hit);
+            bodies.push(it.body);
+        }
+        self.select(cx, hits, bodies, *default, *check, span)
+    }
+
+    /// Sets up the run of a selection with the conditions `hits` of its items: prunes what the
+    /// constants decide, then runs the bodies and merges.
+    fn select(
+        &mut self,
+        cx: &mut Cx<'_>,
+        hits: Vec<Cond>,
+        bodies: Vec<u32>,
+        default: Option<u32>,
+        check: Check,
+        span: &Span,
+    ) -> R<()> {
+        let onehot = matches!(check, Check::Unique | Check::Unique0);
+        let mut kept: Vec<(Cond, u32)> = Vec::new();
+        let mut decided: Option<u32> = None;
+        for (h, b) in hits.into_iter().zip(bodies) {
+            match h {
+                Cond::Never => {}
+                Cond::Always => {
+                    // The first item that always matches wins; a one-hot selection has no
+                    // other item then.
+                    if onehot {
+                        kept.clear();
+                    }
+                    kept.push((h, b));
+                    decided = Some(b);
+                    break;
+                }
+                Cond::Val(_) => kept.push((h, b)),
+            }
+        }
+        if let Some(b) = decided
+            && kept.len() == 1
+        {
+            self.tasks.push(Task::Stmt(b));
+            return Ok(());
+        }
+        if kept.is_empty() {
+            if let Some(d) = default {
+                self.tasks.push(Task::Stmt(d));
+            }
+            return Ok(());
+        }
+        let mut entries: Vec<(Cond, Option<u32>)> =
+            kept.iter().map(|(h, b)| (*h, Some(*b))).collect();
+        if decided.is_none() {
+            if onehot {
+                // The paths that match no item: the default, or, for `unique0`, no body. A
+                // `unique` selection without a default has no such path.
+                if default.is_some() || check == Check::Unique0 {
+                    let mut any = Cond::Never;
+                    for (h, _) in &kept {
+                        any = any.or(*h, cx, span)?;
+                    }
+                    entries.push((any.not(cx, span)?, default));
+                }
+                if entries.len() == 1 {
+                    if let Some(b) = entries[0].1 {
+                        self.tasks.push(Task::Stmt(b));
+                    }
+                    return Ok(());
+                }
+            } else {
+                entries.push((Cond::Always, default));
+            }
+        }
+        self.start_selection(entries, onehot, *span);
+        Ok(())
+    }
+
+    fn start_selection(&mut self, entries: Vec<(Cond, Option<u32>)>, onehot: bool, span: Span) {
+        self.sels.push(SelFrame {
+            base: self.st.clone(),
+            entries,
+            results: Vec::new(),
+            next: 0,
+            onehot,
+            span,
+        });
+        self.tasks.push(Task::SelMerge);
+        self.tasks.push(Task::SelNext);
+    }
+
+    fn sel_merge(&mut self, cx: &mut Cx<'_>) -> R<()> {
+        let Some(f) = self.sels.pop() else {
+            return Ok(());
+        };
+        let SelFrame {
+            entries,
+            mut results,
+            onehot: one,
+            span,
+            ..
+        } = f;
+        self.st = if one {
+            let mut hits = Vec::with_capacity(entries.len());
+            for (c, _) in &entries {
+                hits.push(c.value(cx, &span)?);
+            }
+            onehot(cx, &hits, &results, &span)?
+        } else {
+            let Some(mut acc) = results.pop() else {
+                return Ok(());
+            };
+            while let Some(st) = results.pop() {
+                let c = entries[results.len()].0;
+                acc = merge2(cx, c, st, acc, &span)?;
+            }
+            acc
+        };
+        Ok(())
+    }
+
+    // ----- loops -----
+
+    fn begin_loop(&mut self, stmt: u32, kind: LoopKind) {
+        self.loops.push(LoopCtx {
+            stmt,
+            kind,
+            saved_brk: self.st.brk,
+            saved_ret: self.st.ret,
+            saved_brk_ctl: self.st.brk_ctl.take(),
+            saved_cont_ctl: self.st.cont_ctl.take(),
+            live_entry: self.st.live,
+            iter_live: self.st.live,
+            depth: self.frames.len(),
+        });
+        self.st.brk = Cond::Never;
+        self.st.ret = Cond::Never;
+    }
+
+    /// Fails when `n` more iterations would pass the limit.
+    fn check_iterations(&self, cx: &Cx<'_>, n: u128, span: &Span, what: &str) -> R<()> {
+        if u128::from(self.iters) + n > u128::from(self.limit) {
+            return Err(error(
+                cx,
+                RTL0209,
+                span,
+                format!(
+                    "the procedure unrolls more than {} loop iterations (`frontend.unroll_limit`); this {what} adds {n} to {}",
+                    self.limit, self.iters
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn iterate(&mut self, cx: &Cx<'_>, body: u32, span: &Span) -> R<()> {
+        self.check_iterations(cx, 1, span, "iteration")?;
+        self.iters += 1;
+        let live = self.st.live;
+        if let Some(ctx) = self.loops.last_mut() {
+            ctx.iter_live = live;
+        }
+        self.tasks.push(Task::LoopIterEnd);
+        self.tasks.push(Task::Stmt(body));
+        Ok(())
+    }
+
+    /// The value of a loop condition, which must be a constant.
+    fn loop_condition(&mut self, cx: &mut Cx<'_>, e: u32) -> R<bool> {
+        let c = self.cond_of(cx, e)?;
+        match c {
+            Cond::Always => Ok(true),
+            Cond::Never => Ok(false),
+            Cond::Val(_) => {
+                let span = expr_span(expr_node(cx, e)?);
+                let which = self
+                    .loops
+                    .last()
+                    .and_then(|l| stmt_at(cx, l.stmt).ok())
+                    .map_or("loop", |s| match s {
+                        Stmt::For { .. } => "`for` loop",
+                        Stmt::While { .. } => "`while` loop",
+                        _ => "`do while` loop",
+                    });
+                Err(error(
+                    cx,
+                    RTL0210,
+                    &span,
+                    format!(
+                        "the condition of this {which} is not a constant after constant propagation"
+                    ),
+                ))
+            }
+        }
+    }
+
+    fn loop_top(&mut self, cx: &mut Cx<'_>) -> R<()> {
+        if self.st.live == Cond::Never {
+            self.tasks.push(Task::LoopExit);
+            return Ok(());
+        }
+        let Some(ctx) = self.loops.last_mut() else {
+            return Ok(());
+        };
+        let stmt = ctx.stmt;
+        let node = stmt_at(cx, stmt)?;
+        let span = stmt_span(node);
+        match (&mut ctx.kind, node) {
+            (LoopKind::For, Stmt::For { cond, body, .. }) => match cond {
+                None => self.iterate(cx, *body, &span),
+                Some(c) => self.eval(cx, vec![*c], Sink::LoopCond),
+            },
+            (LoopKind::While, Stmt::While { cond, .. }) => {
+                self.eval(cx, vec![*cond], Sink::LoopCond)
+            }
+            (LoopKind::DoWhile, Stmt::DoWhile { body, .. }) => self.iterate(cx, *body, &span),
+            (LoopKind::Repeat(n), Stmt::Repeat { body, .. }) => {
+                if *n == 0 {
+                    self.tasks.push(Task::LoopExit);
+                    Ok(())
+                } else {
+                    *n -= 1;
+                    self.iterate(cx, *body, &span)
+                }
+            }
+            (
+                LoopKind::Foreach {
+                    dims,
+                    vars,
+                    total,
+                    k,
+                },
+                Stmt::Foreach { body, .. },
+            ) => {
+                if *k >= *total {
+                    self.tasks.push(Task::LoopExit);
+                    return Ok(());
+                }
+                // The last dimension runs fastest.
+                let mut rest = *k;
+                *k += 1;
+                let mut idx: Vec<i64> = vec![0; dims.len()];
+                for j in (0..dims.len()).rev() {
+                    let (l, r) = dims[j];
+                    let count = (i64::from(l) - i64::from(r)).unsigned_abs() + 1;
+                    let at = i64::try_from(rest % count).unwrap_or(0);
+                    rest /= count;
+                    let step = if l <= r { 1 } else { -1 };
+                    idx[j] = i64::from(l) + step * at;
+                }
+                let vars = vars.clone();
+                let body = *body;
+                for (j, v) in vars.iter().enumerate() {
+                    if let Some(var) = v {
+                        let w = self.var_width(cx, *var)?;
+                        let c = const_value(cx, w, i128::from(idx[j]).cast_unsigned(), &span)?;
+                        self.write(cx, false, *var, (0, w), c, Cond::Always, &span)?;
+                    }
+                }
+                self.iterate(cx, body, &span)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn loop_iter_end(&mut self, cx: &mut Cx<'_>) -> R<()> {
+        let span = cx.md.span;
+        let Some(ctx) = self.loops.last() else {
+            return Ok(());
+        };
+        // The paths of the next iteration: those that began this one, less the ones that
+        // broke or returned. The paths that went to the end through a `continue` are among
+        // them.
+        let mut live = ctx.iter_live;
+        for gone in [self.st.brk, self.st.ret] {
+            if gone != Cond::Never {
+                let not = gone.not(cx, &span)?;
+                live = live.and(not, cx, &span)?;
+            }
+        }
+        self.st.live = live;
+        if let Some(c) = self.st.cont_ctl.take() {
+            self.st.ctl = meet(&self.st.ctl, &c);
+        }
+        let Some(ctx) = self.loops.last() else {
+            return Ok(());
+        };
+        match (&ctx.kind, stmt_at(cx, ctx.stmt)?) {
+            (LoopKind::For, Stmt::For { step, .. }) => {
+                self.tasks.push(Task::LoopTop);
+                for e in step.iter().rev() {
+                    self.eval(cx, vec![*e], Sink::Discard)?;
+                }
+                Ok(())
+            }
+            (LoopKind::DoWhile, Stmt::DoWhile { cond, .. }) => {
+                if self.st.live == Cond::Never {
+                    self.tasks.push(Task::LoopExit);
+                    Ok(())
+                } else {
+                    self.eval(cx, vec![*cond], Sink::DoCond)
+                }
+            }
+            _ => {
+                self.tasks.push(Task::LoopTop);
+                Ok(())
+            }
+        }
+    }
+
+    /// The unpacked dimensions that a `foreach` iterates, and the number of iterations.
+    fn foreach_dims(
+        cx: &Cx<'_>,
+        array: u32,
+        vars: usize,
+        span: &Span,
+    ) -> R<(Vec<(i32, i32)>, u128)> {
+        let mut dims: Vec<(i32, i32)> = Vec::new();
+        let mut t = expr_ty(expr_node(cx, array)?);
+        while let Some(Type::Array { elem, left, right }) = cx.ex.types.get(t as usize) {
+            dims.push((*left, *right));
+            t = *elem;
+        }
+        if dims.is_empty() || vars > dims.len() {
+            return Err(error(
+                cx,
+                RTL0236,
+                span,
+                format!(
+                    "this `foreach` has {vars} loop variables and its array has {} unpacked dimensions",
+                    dims.len()
+                ),
+            ));
+        }
+        dims.truncate(vars);
+        let total = dims.iter().fold(1u128, |p, (l, r)| {
+            p.saturating_mul(u128::from(
+                (i64::from(*l) - i64::from(*r)).unsigned_abs() + 1,
+            ))
+        });
+        Ok((dims, total))
+    }
+}
+
+/// An `if` chain: the conditions, the bodies, the last else, the check and the span.
+type Chain = (Vec<u32>, Vec<u32>, Option<u32>, Check, Span);
+
+/// The `if` chain that starts at `s`: `else if` with no check of its own joins the chain.
+fn chain(cx: &Cx<'_>, s: u32) -> R<Chain> {
+    let Stmt::If {
+        cond,
+        then_,
+        else_,
+        check,
+        span,
+    } = stmt_at(cx, s)?
+    else {
+        return Err(Diagnostic::error(INDEX_RANGE, "the statement is not an if"));
+    };
+    let (mut conds, mut bodies) = (vec![*cond], vec![*then_]);
+    let mut tail = *else_;
+    while let Some(t) = tail {
+        match stmt_at(cx, t)? {
+            Stmt::If {
+                cond,
+                then_,
+                else_,
+                check: Check::None,
+                ..
+            } => {
+                conds.push(*cond);
+                bodies.push(*then_);
+                tail = *else_;
+            }
+            _ => break,
+        }
+    }
+    Ok((conds, bodies, tail, *check, *span))
+}
+
+/// Writes bit by bit: bit `b` of `var` takes `bits[b].0` on the paths where `base` and
+/// `bits[b].1` hold. One pass over the segments that the variable has.
+fn write_bits(
+    cx: &mut Cx<'_>,
+    map: &mut super::state::VarMap,
+    var: u32,
+    bits: &[(ValueId, Cond)],
+    base: Cond,
+    span: &Span,
+) -> R<()> {
+    let old = map.remove(&var).unwrap_or_default();
+    let mut out: Vec<Seg> = Vec::with_capacity(bits.len());
+    let mut at = 0usize;
+    for (b, (val, g)) in (0u32..).zip(bits) {
+        while at < old.len() && old[at].hi <= b {
+            at += 1;
+        }
+        let o = old.get(at).filter(|s| s.lo <= b);
+        let guard = base.and(*g, cx, span)?;
+        let keep = match o {
+            Some(s) => Some(Seg {
+                lo: b,
+                hi: b + 1,
+                value: slice_value(cx, s.value, b - s.lo, 1, span)?,
+                asg: s.asg,
+            }),
+            None => None,
+        };
+        let seg = match (guard, keep) {
+            (Cond::Never, k) => k,
+            (Cond::Always, _) => Some(Seg {
+                lo: b,
+                hi: b + 1,
+                value: *val,
+                asg: Cond::Always,
+            }),
+            (Cond::Val(gv), Some(k)) => Some(Seg {
+                lo: b,
+                hi: b + 1,
+                value: emit_op(
+                    cx,
+                    OpSpec::Mux {
+                        sel: gv,
+                        t: *val,
+                        f: k.value,
+                    },
+                    span,
+                )?,
+                asg: k.asg.or(guard, cx, span)?,
+            }),
+            (Cond::Val(_), None) => Some(Seg {
+                lo: b,
+                hi: b + 1,
+                value: *val,
+                asg: guard,
+            }),
+        };
+        if let Some(s) = seg {
+            out.push(s);
+        }
+    }
+    // Bits above the ones written stay.
+    let width = u32::try_from(bits.len()).unwrap_or(u32::MAX);
+    for s in &old {
+        if s.hi > width {
+            let lo = s.lo.max(width);
+            out.push(Seg {
+                lo,
+                hi: s.hi,
+                value: slice_value(cx, s.value, lo - s.lo, s.hi - lo, span)?,
+                asg: s.asg,
+            });
+        }
+    }
+    map.insert(var, glue(cx, out, span)?);
+    Ok(())
+}
+
+/// Joins adjacent segments that are assigned on the same paths into one segment with a
+/// `concat`, so that a write of many bits is a few segments.
+fn glue(cx: &mut Cx<'_>, segs: Vec<Seg>, span: &Span) -> R<Vec<Seg>> {
+    let mut out: Vec<Seg> = Vec::with_capacity(segs.len());
+    let mut run: Vec<Seg> = Vec::new();
+    let flush = |cx: &mut Cx<'_>, run: &mut Vec<Seg>, out: &mut Vec<Seg>| -> R<()> {
+        match run.as_slice() {
+            [] => {}
+            [one] => out.push(*one),
+            many => {
+                let parts: Vec<ValueId> = many.iter().rev().map(|s| s.value).collect();
+                let value = emit_op(
+                    cx,
+                    OpSpec::Nary {
+                        kind: OpKind::Concat,
+                        args: &parts,
+                    },
+                    span,
+                )?;
+                out.push(Seg {
+                    lo: many[0].lo,
+                    hi: many[many.len() - 1].hi,
+                    value,
+                    asg: many[0].asg,
+                });
+            }
+        }
+        run.clear();
+        Ok(())
+    };
+    for s in segs {
+        let joins = run.last().is_some_and(|l| l.hi == s.lo && l.asg == s.asg);
+        if !joins {
+            flush(cx, &mut run, &mut out)?;
+        }
+        run.push(s);
+    }
+    flush(cx, &mut run, &mut out)?;
+    Ok(out)
+}
+
+/// Lowers expression `e`, which may hold calls and assignments, as the value of a continuous
+/// context: the subroutines that it calls may write their own variables only.
+///
+/// # Errors
+/// The errors of the statements of the subroutines, `RTL0234` for a write to a variable that is
+/// not the subroutine's own, and the errors of the expression.
+pub(crate) fn value(cx: &mut Cx<'_>, ext: &mut dyn Reads, layouts: &Layouts, e: u32) -> R<ValueId> {
+    let limit = cx.opts.unroll_limit;
+    let mut ex = Exec::new(ext, layouts, limit, true);
+    ex.eval(cx, vec![e], Sink::Value)?;
+    ex.drain(cx)?;
+    let v = ex.out.take();
+    let done = ex.finish();
+    super::proc::undefined_reads(cx, &done.undef);
+    super::proc::outside_writes(cx, &done.outside_writes, &done.partial_writes);
+    v.ok_or_else(|| Diagnostic::error(INDEX_RANGE, "the expression gave no value"))
+}

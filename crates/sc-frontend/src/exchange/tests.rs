@@ -2095,3 +2095,101 @@ fn response_passes_exchange_errors_through() {
         .unwrap_or_else(|| panic!("accepted"));
     assert_eq!(d.code, codes::EXCHANGE_INVALID);
 }
+
+/// A valid exchange with one `always_comb` whose body is `for (;;) break;` followed by
+/// `y = l` of a declared local `l`, and a case statement.
+fn statements_base() -> Exchange {
+    use super::model::{CaseItem, CaseKind, Check, InsideItem, Stmt};
+    let mut b = ExBuilder::new();
+    let (t1, t4) = (b.bits(1, false, false), b.bits(4, false, false));
+    let mut m = b.module("top");
+    let a = m.input("a", t4);
+    let y = m.output("y", t4);
+    let l = m.var("l", VarKind::Local, t4);
+    let brk = m.stmt(Stmt::Break { span: span() });
+    let lp = m.stmt(Stmt::For {
+        init: vec![],
+        cond: None,
+        step: vec![],
+        body: brk,
+        span: span(),
+    });
+    let (rl, ry) = (m.refv(l), m.refv(y));
+    let set = m.stmt_assign(ry, rl, false);
+    let (lo, hi, ra) = (m.konst(t4, "1"), m.konst(t4, "2"), m.refv(a));
+    let member = m.expr(Expr::Inside {
+        a: ra,
+        items: vec![InsideItem { lo, hi }],
+        ty: t1,
+        span: span(),
+    });
+    let sel = m.refv(a);
+    let empty = m.stmt(Stmt::Empty { span: span() });
+    let case = m.stmt(Stmt::Case {
+        kind: CaseKind::Case,
+        check: Check::None,
+        sel,
+        items: vec![CaseItem {
+            matches: vec![member],
+            body: empty,
+        }],
+        default: None,
+        span: span(),
+    });
+    let body = m.stmt_block(&[lp, set, case]);
+    m.proc_comb(body);
+    m.done();
+    b.finish(&[0])
+}
+
+#[test]
+fn statement_rules_are_checked() {
+    use super::model::{CaseKind, Stmt};
+    let ok = statements_base();
+    assert!(read(&write(&ok)).is_ok());
+    let find = |e: &Exchange, f: fn(&Stmt) -> bool| e.modules[0].stmts.iter().position(f).unwrap();
+    // A `break` outside a loop.
+    let mut e = ok.clone();
+    let lp = find(&e, |s| matches!(s, Stmt::For { .. }));
+    let brk = find(&e, |s| matches!(s, Stmt::Break { .. }));
+    e.modules[0].stmts[lp] = Stmt::Block {
+        items: vec![u32::try_from(brk).unwrap()],
+        span: span(),
+    };
+    rule(
+        &write(&e),
+        &codes::JUMP_OUTSIDE,
+        "`break` is not inside a loop of its body",
+    );
+    // A `return` in a procedure.
+    let mut e = ok.clone();
+    e.modules[0].stmts[brk] = Stmt::Return {
+        e: None,
+        span: span(),
+    };
+    rule(
+        &write(&e),
+        &codes::JUMP_OUTSIDE,
+        "`return` is not inside a subroutine",
+    );
+    // An `inside` expression as an item of `case inside`.
+    let mut e = ok.clone();
+    let case = find(&e, |s| matches!(s, Stmt::Case { .. }));
+    if let Stmt::Case { kind, .. } = &mut e.modules[0].stmts[case] {
+        *kind = CaseKind::Inside;
+    }
+    rule(
+        &write(&e),
+        &codes::CASE_INSIDE_ITEM,
+        "an item of a `case inside` is an `inside` expression",
+    );
+    // A local variable with no declaration.
+    let mut e = ok.clone();
+    let decl = find(&e, |s| matches!(s, Stmt::Local { .. }));
+    e.modules[0].stmts[decl] = Stmt::Empty { span: span() };
+    rule(
+        &write(&e),
+        &codes::LOCAL_UNDECLARED,
+        "the local variable `l` is used with no `local` statement in scope",
+    );
+}

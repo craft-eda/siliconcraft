@@ -16,14 +16,14 @@ use sc_db::libset::LibSet;
 use sc_word::{OpSpec, SrcSpan, ValueId, WModuleId, WordIr};
 
 use super::driver::{Drivers, OutConn, declaration_assigns};
-use super::expr::expr;
 use super::lvalue::{Target, targets};
 use super::name::{Layouts, Leaf, module_names};
+use super::proc::{ProcUnit, lower_proc, register_inits, remove_dead_ops, unit as proc_unit};
 use super::split::split_cycles;
-use super::{Cx, file_path, location};
+use super::stmt::{effects, value};
+use super::{Cx, LowerOptions, file_path, location};
 use crate::codes::{
-    INDEX_FORWARD, RTL0216, RTL0223, RTL0226, RTL0227, RTL0228, RTL0229, RTL0231, RTL0232,
-    WIDTH_RULE,
+    INDEX_FORWARD, RTL0216, RTL0223, RTL0226, RTL0227, RTL0229, RTL0231, RTL0232, WIDTH_RULE,
 };
 use crate::exchange::model::{Exchange, Inst, Module, PortDir, Span};
 use crate::fold::Fold;
@@ -86,6 +86,7 @@ fn function_pins(f: &Function) -> Vec<usize> {
 /// The errors of every module that fails and the notes and warnings of the run, sorted by place.
 pub(crate) fn lower_modules(
     ex: &Exchange,
+    opts: &LowerOptions,
     libs: Option<&LibSet>,
     fold: &mut Fold,
     diags: &mut Vec<Diagnostic>,
@@ -121,6 +122,7 @@ pub(crate) fn lower_modules(
         let name = names.get(mi).map_or("", String::as_str);
         let mut run = Run {
             ex,
+            opts,
             libs,
             layouts: &layouts,
             callees: &callees,
@@ -158,6 +160,7 @@ pub(crate) fn lower_modules(
 /// What the lowering of one module uses from the run.
 struct Run<'r> {
     ex: &'r Exchange,
+    opts: &'r LowerOptions,
     libs: Option<&'r LibSet>,
     layouts: &'r Layouts,
     callees: &'r [Option<Callee>],
@@ -178,19 +181,6 @@ impl Run<'_> {
     fn module(&mut self, md: &Module, name: &str) -> Result<Callee, Errors> {
         let ex = self.ex;
         let mut errs: Errors = Vec::new();
-        if let Some(p) = md.procs.first() {
-            errs.push(
-                Diagnostic::error(
-                    RTL0228,
-                    format!(
-                        "module `{}` has {} procedures and procedures are not lowered",
-                        md.def,
-                        md.procs.len()
-                    ),
-                )
-                .at(location(ex, &p.span)),
-            );
-        }
         // The ports of this module, as its instances see them.
         let mut callee_ports = Vec::with_capacity(md.ports.len());
         let mut leaves = Vec::with_capacity(md.ports.len());
@@ -242,21 +232,31 @@ impl Run<'_> {
             m,
             fold: &mut *self.fold,
             diags: &mut *self.diags,
+            opts: self.opts,
+            known: std::collections::BTreeMap::new(),
         };
-        let (mut drivers, mut errs) = Drivers::plan(&mut cx, self.layouts, &outs);
+        let units: Vec<ProcUnit> = md.procs.iter().map(|p| proc_unit(&cx, p)).collect();
+        let (mut drivers, mut errs) = Drivers::plan(&mut cx, self.layouts, &units, &outs);
         input_ports(&mut cx, &mut drivers, &leaves, &mut errs);
         for (var, init) in declaration_assigns(md) {
-            if let Err(e) = declaration(&mut cx, &mut drivers, var, init) {
+            if let Err(e) = declaration(&mut cx, &mut drivers, self.layouts, var, init) {
                 errs.push(e);
             }
         }
         for a in &md.assigns {
-            if let Err(e) = assign(&mut cx, &mut drivers, a.lhs, a.rhs, &a.span) {
+            if let Err(e) = assign(&mut cx, &mut drivers, self.layouts, (a.lhs, a.rhs), &a.span) {
                 errs.push(e);
             }
         }
+        let mut regs = std::collections::BTreeSet::new();
+        for (p, u) in md.procs.iter().zip(&units) {
+            if let Err(e) = lower_proc(&mut cx, &mut drivers, self.layouts, p, u, &mut regs) {
+                errs.push(e);
+            }
+        }
+        register_inits(&mut cx, &regs);
         for (inst, call) in md.insts.iter().zip(&calls) {
-            if let Err(e) = instance(&mut cx, &mut drivers, inst, call) {
+            if let Err(e) = instance(&mut cx, &mut drivers, self.layouts, inst, call) {
                 errs.push(e);
             }
         }
@@ -265,6 +265,10 @@ impl Run<'_> {
             if let Err(mut e) = drivers.resolve(&mut cx) {
                 errs.append(&mut e);
             } else if let Err(e) = split_cycles(&mut cx) {
+                errs.push(e);
+            } else if (!md.procs.is_empty() || !md.subs.is_empty())
+                && let Err(e) = remove_dead_ops(&mut cx)
+            {
                 errs.push(e);
             }
         }
@@ -510,15 +514,30 @@ fn output_ports(
     }
 }
 
+/// The value of an expression of a continuous context. An expression with calls runs the
+/// subroutines that it calls (see `stmt::value`); any other expression is lowered as it is.
+fn lower_value(
+    cx: &mut Cx<'_>,
+    d: &mut Drivers<'_>,
+    layouts: &Layouts,
+    e: u32,
+) -> Result<ValueId, Diagnostic> {
+    if effects(cx, e)?.is_empty() {
+        super::expr::expr(cx, d, e)
+    } else {
+        value(cx, d, layouts, e)
+    }
+}
+
 /// A continuous assignment: the right side drives the targets of the left side.
 fn assign(
     cx: &mut Cx<'_>,
     d: &mut Drivers<'_>,
-    lhs: u32,
-    rhs: u32,
+    layouts: &Layouts,
+    (lhs, rhs): (u32, u32),
     span: &Span,
 ) -> Result<(), Diagnostic> {
-    let v = expr(cx, d, rhs)?;
+    let v = lower_value(cx, d, layouts, rhs)?;
     let target = targets(cx, d, lhs)?;
     drive_parts(cx, d, &target, v, span, "the assignment")
 }
@@ -527,11 +546,12 @@ fn assign(
 fn declaration(
     cx: &mut Cx<'_>,
     d: &mut Drivers<'_>,
+    layouts: &Layouts,
     var: u32,
     init: u32,
 ) -> Result<(), Diagnostic> {
     let span = cx.md.vars[var as usize].span;
-    let v = expr(cx, d, init)?;
+    let v = lower_value(cx, d, layouts, init)?;
     let total = d.width(cx, var)?;
     d.drive(cx, var, 0, total, v, &span)
 }
@@ -572,6 +592,16 @@ fn drive_parts(
         };
         match t {
             Target::Fixed { var, lo, width } => d.drive(cx, *var, *lo, *width, part, span)?,
+            Target::Outside { var } | Target::Clipped { var, .. } => {
+                return Err(Diagnostic::error(
+                    crate::codes::RANGE_SELECT,
+                    format!(
+                        "{what} writes `{}` outside its bits",
+                        cx.md.vars[*var as usize].name
+                    ),
+                )
+                .at(location(cx.ex, span)));
+            }
             Target::Dynamic { var, .. } => {
                 return Err(Diagnostic::error(
                     RTL0229,
@@ -591,6 +621,7 @@ fn drive_parts(
 fn instance(
     cx: &mut Cx<'_>,
     d: &mut Drivers<'_>,
+    layouts: &Layouts,
     inst: &Inst,
     call: &Call,
 ) -> Result<(), Diagnostic> {
@@ -602,7 +633,7 @@ fn instance(
         }
         match conn {
             Some(e) if port.widths.len() == 1 => {
-                let v = expr(cx, d, *e)?;
+                let v = lower_value(cx, d, layouts, *e)?;
                 let have = cx.ir.value_width(v);
                 if have != port.widths[0] {
                     return Err(Diagnostic::error(

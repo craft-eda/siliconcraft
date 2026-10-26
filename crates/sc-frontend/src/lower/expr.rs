@@ -31,12 +31,14 @@ use crate::exchange::model::{
 
 type R<T> = Result<T, Diagnostic>;
 
+pub(crate) mod support;
+
 /// A packed type.
-#[derive(Clone, Copy)]
-struct Ty {
-    width: u32,
-    signed: bool,
-    four: bool,
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Ty {
+    pub(crate) width: u32,
+    pub(crate) signed: bool,
+    pub(crate) four: bool,
 }
 
 // ----- plumbing -----
@@ -801,7 +803,11 @@ fn start_of(cx: &Cx<'_>, start: u32, delta: i128) -> R<Start> {
     Ok(match cval(cx, start)? {
         Some(c) if c.has_xz() => Start::Const(None),
         Some(c) => Start::Const(Some(c.as_int() + delta)),
-        None => Start::Dyn(start),
+        // A start that is constant once the constants of the loop variables are known.
+        None => match support::kval(cx, start)? {
+            Some(k) => Start::Const(Some(k.as_int() + delta)),
+            None => Start::Dyn(start),
+        },
     })
 }
 
@@ -1376,17 +1382,23 @@ fn plan(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Plan> {
                 "an assignment pattern is not a packed value here",
             ));
         }
-        Expr::Call { span, .. } => {
-            return Err(err(
-                cx,
-                RTL0223,
-                span,
-                "a subroutine call is not a value here",
-            ));
-        }
-        Expr::Assign { span, .. } => {
-            return Err(err(cx, RTL0223, span, "an assignment is not a value here"));
-        }
+        Expr::Call { span, .. } => match rd.effect(i) {
+            Some(v) => Plan::Leaf(v),
+            None => {
+                return Err(err(
+                    cx,
+                    RTL0223,
+                    span,
+                    "a subroutine call is not a value here",
+                ));
+            }
+        },
+        Expr::Assign { span, .. } => match rd.effect(i) {
+            Some(v) => Plan::Leaf(v),
+            None => {
+                return Err(err(cx, RTL0223, span, "an assignment is not a value here"));
+            }
+        },
         Expr::Unsupported { use_, .. } => return Err(unsupported(cx, *use_)),
     })
 }
@@ -1831,6 +1843,56 @@ pub(super) fn fixed_target(cx: &Cx<'_>, i: u32) -> R<Option<Fixed>> {
         lo,
         width: t.width,
     }))
+}
+
+/// The part of a constant select that is inside its variable, when the select sticks out of it.
+pub(super) struct Clipped {
+    pub var: u32,
+    /// The lowest bit of the variable that is written.
+    pub lo: u32,
+    /// The number of bits of the variable that are written; 0 when the select is outside.
+    pub width: u32,
+    /// The bit of the selected value that goes to bit `lo`.
+    pub skip: u32,
+}
+
+/// A constant select of a window of a packed variable that is partly or wholly outside the
+/// variable: the bits that are inside (IEEE 1800-2023 11.5.1: a write affects only those). `None`
+/// for any other form, and for a select that is inside.
+///
+/// # Errors
+/// The errors of the types.
+pub(super) fn clipped_target(cx: &Cx<'_>, i: u32) -> R<Option<Clipped>> {
+    let e = node(cx, i)?;
+    let Some(s) = sel_of(cx, e)? else {
+        return Ok(None);
+    };
+    let Start::Const(Some(first)) = s.start else {
+        return Ok(None);
+    };
+    if !is_bits(cx, s.base) {
+        return Ok(None);
+    }
+    let Some(base) = window(cx, s.base)? else {
+        return Ok(None);
+    };
+    let full = u64::from(s.n) * u64::from(s.elem);
+    let to_u32 = |v: u64| u32::try_from(v).map_err(|_| range_err(cx, span_of(e)));
+    Ok(match const_seg(first, s.n, s.elem, s.left, s.right) {
+        None => Some(Clipped {
+            var: base.var,
+            lo: 0,
+            width: 0,
+            skip: 0,
+        }),
+        Some((0, _, len)) if len == full => None,
+        Some((pos, low, len)) => Some(Clipped {
+            var: base.var,
+            lo: to_u32(base.lo + low)?,
+            width: to_u32(len)?,
+            skip: to_u32(pos)?,
+        }),
+    })
 }
 
 /// A target whose start is computed.

@@ -1,0 +1,1349 @@
+//! Procedures to logic and registers.
+//!
+//! A procedure is one driver of the bits that it writes (`driver::DriverKind`). [`unit()`] finds
+//! those bits without running the procedure: every assignment and every call that the
+//! statements hold, with the subroutines that they call. [`lower_proc()`] runs the statements
+//! (`stmt::Exec`) and drives each written range with its final value.
+//!
+//! - `always_comb`, and `always` with an implicit or a level-sensitive event list, are
+//!   combinational: a range that is not assigned on every path becomes a `latch` whose
+//!   enable is the condition under which it was assigned, with the warning `RTL0204`.
+//!   `always_latch` makes the same latches without the warning. A level-sensitive list that
+//!   misses a variable that the body reads gives `RTL0208`.
+//! - `always_ff`, and `always` with edge events, make registers. One event is the clock,
+//!   the event whose signal the outer `if` of the body does not test. A second event is an
+//!   asynchronous reset: the outer `if` tests it with the polarity of its edge, its first
+//!   branch is straight-line constant assignments, and the variables that it assigns are
+//!   registers with that reset; the variables that only the other branch assigns hold their
+//!   value while the reset is active. Synchronous resets and enables stay as muxes in front
+//!   of the register input.
+
+#![allow(
+    clippy::many_single_char_names,
+    reason = "bits a and b, a value v and a select c, as in the IR rules"
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use sc_api::diag::Diagnostic;
+use sc_word::{Bits, OpKind, OpSpec, Reset, ResetKind, ValueId};
+
+use super::Cx;
+use super::driver::{DriverKind, Drivers};
+use super::expr::expr;
+use super::expr::support::{expr_kids, expr_node, kval, value_width};
+use super::lvalue::{Written, written};
+use super::name::Layouts;
+use super::state::{Cond, Seg, VarMap};
+use super::stmt::{Exec, Undef, effects};
+use crate::codes::{
+    INDEX_RANGE, RTL0204, RTL0205, RTL0206, RTL0207, RTL0208, RTL0215, RTL0218, RTL0219, RTL0220,
+    RTL0221, RTL0235, RTL0240, RTL0241, RTL0242, RTL0243, RTL0244, WIDTH_RULE,
+};
+use crate::exchange::model::{
+    BinOp, Edge, Event, Expr, Proc, ProcKind, Span, Stmt, Timing, UnaryOp, VarKind,
+};
+
+type R<T> = Result<T, Diagnostic>;
+
+/// A stretch of a variable between two cuts: its bounds, and the segment of the reset and of the
+/// next state that hold it, if any.
+type Stretch = (u32, u32, Option<Seg>, Option<Seg>);
+
+/// What the plan of the drivers needs to know of a procedure.
+pub(crate) struct ProcUnit {
+    /// The kind of driver.
+    pub kind: DriverKind,
+    /// Where the procedure is.
+    pub span: Span,
+    /// The words that name it in a message.
+    pub what: String,
+    /// The writes of the procedure, or the error of a left side.
+    pub written: R<Vec<Written>>,
+}
+
+/// How a procedure is lowered.
+enum Mode {
+    Comb {
+        /// `always_latch`: latches are no warning.
+        latch: bool,
+        /// The variables of a level-sensitive event list: the list is checked.
+        listed: Option<BTreeSet<u32>>,
+    },
+    Ff {
+        events: Vec<Event>,
+    },
+}
+
+fn stmt_at<'m>(cx: &Cx<'m>, i: u32) -> R<&'m Stmt> {
+    cx.md.stmts.get(i as usize).ok_or_else(|| {
+        Diagnostic::error(INDEX_RANGE, format!("statement {i} is not in the module"))
+    })
+}
+
+fn err(cx: &Cx<'_>, code: sc_api::diag::Code, span: &Span, msg: impl Into<String>) -> Diagnostic {
+    Diagnostic::error(code, msg).at(super::location(cx.ex, span))
+}
+
+fn var_name(cx: &Cx<'_>, var: u32) -> String {
+    cx.md
+        .vars
+        .get(var as usize)
+        .map_or_else(|| format!("variable {var}"), |v| v.name.clone())
+}
+
+/// The variables that expression `root` reads.
+fn refs(cx: &Cx<'_>, root: u32) -> R<BTreeSet<u32>> {
+    let mut out = BTreeSet::new();
+    let mut stack = vec![root];
+    while let Some(i) = stack.pop() {
+        let e = expr_node(cx, i)?;
+        if let Expr::Ref { var, .. } = e {
+            out.insert(*var);
+        }
+        stack.extend(expr_kids(e));
+    }
+    Ok(out)
+}
+
+fn kind_word(k: ProcKind) -> &'static str {
+    match k {
+        ProcKind::AlwaysComb => "always_comb",
+        ProcKind::AlwaysFf => "always_ff",
+        ProcKind::AlwaysLatch => "always_latch",
+        ProcKind::Always => "always",
+    }
+}
+
+// ----- the writes of a procedure -----
+
+/// The bits that the statements under `body` write, with the subroutines that they call.
+fn collect_writes(cx: &Cx<'_>, body: u32) -> R<Vec<Written>> {
+    let mut out: Vec<Written> = Vec::new();
+    let mut stmts = vec![body];
+    let mut seen: BTreeSet<u32> = BTreeSet::new();
+    while let Some(s) = stmts.pop() {
+        let mut roots: Vec<u32> = Vec::new();
+        match stmt_at(cx, s)? {
+            Stmt::Empty { .. }
+            | Stmt::Break { .. }
+            | Stmt::Continue { .. }
+            | Stmt::Unsupported { .. } => {}
+            Stmt::Block { items, .. } => stmts.extend(items.iter().rev()),
+            Stmt::Expr { e, .. } => roots.push(*e),
+            Stmt::Local { init, .. } => roots.extend(init),
+            Stmt::If {
+                cond, then_, else_, ..
+            } => {
+                roots.push(*cond);
+                stmts.push(*then_);
+                stmts.extend(else_);
+            }
+            Stmt::Case {
+                sel,
+                items,
+                default,
+                ..
+            } => {
+                roots.push(*sel);
+                for it in items {
+                    roots.extend(it.matches.iter().copied());
+                    stmts.push(it.body);
+                }
+                stmts.extend(default);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+                ..
+            } => {
+                stmts.extend(init.iter().rev());
+                roots.extend(cond);
+                roots.extend(step.iter().copied());
+                stmts.push(*body);
+            }
+            Stmt::Repeat { count, body, .. } => {
+                roots.push(*count);
+                stmts.push(*body);
+            }
+            Stmt::While { cond, body, .. } | Stmt::DoWhile { body, cond, .. } => {
+                roots.push(*cond);
+                stmts.push(*body);
+            }
+            Stmt::Foreach { array, body, .. } => {
+                roots.push(*array);
+                stmts.push(*body);
+            }
+            Stmt::Return { e, .. } => roots.extend(e),
+        }
+        for r in roots {
+            scan_expr(cx, r, &mut out, &mut stmts, &mut seen)?;
+        }
+    }
+    Ok(out)
+}
+
+/// The writes inside expression `root`: assignments, output arguments of calls, and the bodies
+/// of the subroutines that it calls, which go to `stmts`.
+fn scan_expr(
+    cx: &Cx<'_>,
+    root: u32,
+    out: &mut Vec<Written>,
+    stmts: &mut Vec<u32>,
+    seen: &mut BTreeSet<u32>,
+) -> R<()> {
+    let mut stack = vec![root];
+    let keep = |cx: &Cx<'_>, w: Written| {
+        cx.md
+            .vars
+            .get(w.var as usize)
+            .is_some_and(|v| v.kind != VarKind::Local)
+    };
+    while let Some(i) = stack.pop() {
+        let e = expr_node(cx, i)?;
+        match e {
+            Expr::Assign { lhs, .. } => {
+                for w in written(cx, *lhs)? {
+                    if keep(cx, w) {
+                        out.push(w);
+                    }
+                }
+            }
+            Expr::Call { sub, args, .. } => {
+                let Some(sd) = cx.md.subs.get(*sub as usize) else {
+                    continue;
+                };
+                if seen.insert(*sub) {
+                    stmts.push(sd.body);
+                }
+                for (a, actual) in sd.args.iter().zip(args) {
+                    if a.dir != crate::exchange::model::PortDir::In {
+                        for w in written(cx, *actual)? {
+                            if keep(cx, w) {
+                                out.push(w);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        stack.extend(expr_kids(e));
+    }
+    Ok(())
+}
+
+/// Whether calling subroutine `sub` writes a variable that is not its own: an output or inout
+/// argument, or a variable of the module.
+///
+/// # Errors
+/// The errors of the left sides of the subroutine.
+pub(crate) fn has_side_effects(cx: &Cx<'_>, sub: u32) -> R<bool> {
+    let Some(sd) = cx.md.subs.get(sub as usize) else {
+        return Ok(false);
+    };
+    if sd
+        .args
+        .iter()
+        .any(|a| a.dir != crate::exchange::model::PortDir::In)
+    {
+        return Ok(true);
+    }
+    Ok(!collect_writes(cx, sd.body)?.is_empty())
+}
+
+/// How a procedure drives, for the plan of the drivers. A procedure that cannot be classified
+/// is planned as combinational; the lowering reports its error.
+pub(crate) fn unit(cx: &Cx<'_>, p: &Proc) -> ProcUnit {
+    let kind = match classify(cx, p) {
+        Ok(Mode::Ff { .. }) => DriverKind::Ff,
+        Ok(Mode::Comb { latch: true, .. }) => DriverKind::Latch,
+        _ => {
+            if p.kind == ProcKind::AlwaysLatch {
+                DriverKind::Latch
+            } else {
+                DriverKind::Comb
+            }
+        }
+    };
+    ProcUnit {
+        kind,
+        span: p.span,
+        what: format!("the `{}` procedure", kind_word(p.kind)),
+        written: collect_writes(cx, p.body),
+    }
+}
+
+// ----- classification -----
+
+fn classify(cx: &Cx<'_>, p: &Proc) -> R<Mode> {
+    let events_mode = |events: &[Event], always_ff: bool| -> R<Mode> {
+        let edges = events.iter().filter(|e| e.edge != Edge::Any).count();
+        if edges == 0 && !always_ff {
+            let mut listed = BTreeSet::new();
+            for e in events {
+                listed.extend(refs(cx, e.expr)?);
+            }
+            return Ok(Mode::Comb {
+                latch: false,
+                listed: Some(listed),
+            });
+        }
+        if let Some(bad) = events.iter().find(|e| e.edge == Edge::Any) {
+            let name = refs(cx, bad.expr)?.into_iter().next().map_or_else(
+                || "an expression".to_owned(),
+                |v| format!("`{}`", var_name(cx, v)),
+            );
+            let at = crate::lower::expr::support::expr_span(expr_node(cx, bad.expr)?);
+            return Err(err(
+                cx,
+                RTL0219,
+                &at,
+                format!(
+                    "the event list mixes edge events with the event on {name}, which has no edge; a register has one clock and, if any, one asynchronous control, all with `posedge` or `negedge`"
+                ),
+            ));
+        }
+        Ok(Mode::Ff {
+            events: events.to_vec(),
+        })
+    };
+    match (p.kind, &p.timing) {
+        (ProcKind::AlwaysComb, _) | (ProcKind::Always, Timing::Implicit) => Ok(Mode::Comb {
+            latch: false,
+            listed: None,
+        }),
+        (ProcKind::AlwaysLatch, _) => Ok(Mode::Comb {
+            latch: true,
+            listed: None,
+        }),
+        (ProcKind::AlwaysFf, Timing::Events { events }) if !events.is_empty() => {
+            events_mode(events, true)
+        }
+        (ProcKind::AlwaysFf, _) => Err(err(
+            cx,
+            RTL0243,
+            &p.span,
+            "this `always_ff` has no event list, so it has no clock",
+        )),
+        (ProcKind::Always, Timing::None) => Err(err(
+            cx,
+            RTL0218,
+            &p.span,
+            "this `always` has no event control at the top; its body holds its own timing controls",
+        )),
+        (ProcKind::Always, Timing::Events { events }) => {
+            if events.is_empty() {
+                return Err(err(
+                    cx,
+                    RTL0243,
+                    &p.span,
+                    "this `always` has an empty event list",
+                ));
+            }
+            let edges = events.iter().filter(|e| e.edge != Edge::Any).count();
+            if edges != 0 && edges != events.len() {
+                return Err(err(
+                    cx,
+                    RTL0219,
+                    &p.span,
+                    "the event list of this `always` mixes edge events with events that have no edge; a register has one clock and, if any, one asynchronous control, all with `posedge` or `negedge`",
+                ));
+            }
+            events_mode(events, false)
+        }
+    }
+}
+
+// ----- lowering -----
+
+/// The warnings for reads of local variables that were not assigned: one per variable.
+pub(crate) fn undefined_reads(cx: &mut Cx<'_>, undef: &[Undef]) {
+    let mut by_var: BTreeMap<u32, (Span, Vec<(u32, u32)>)> = BTreeMap::new();
+    for u in undef {
+        let e = by_var.entry(u.var).or_insert((u.span, Vec::new()));
+        if !e.1.contains(&(u.lo, u.hi)) {
+            e.1.push((u.lo, u.hi));
+        }
+    }
+    for (var, (span, ranges)) in by_var {
+        let name = var_name(cx, var);
+        let text: Vec<String> = ranges
+            .iter()
+            .map(|(lo, hi)| format!("[{}:{lo}]", hi - 1))
+            .collect();
+        let d = Diagnostic::warning(
+            RTL0235,
+            format!(
+                "bits {} of the local variable `{name}` are read before they are assigned on some path; they read as the default of IEEE 1800-2023 Table 6-7",
+                text.join(", ")
+            ),
+        )
+        .at(super::location(cx.ex, &span))
+        .with_payload(serde_json::json!({
+            "variable": name,
+            "ranges": ranges.iter().map(|r| [r.0, r.1]).collect::<Vec<_>>(),
+        }));
+        cx.diags.push(d);
+    }
+}
+
+/// The note for writes of which only some bits were inside their variable: one per variable.
+fn partial_writes(cx: &mut Cx<'_>, writes: &[(u32, Span)]) {
+    let mut by_var: BTreeMap<u32, (Span, u64)> = BTreeMap::new();
+    for (var, span) in writes {
+        let e = by_var.entry(*var).or_insert((*span, 0));
+        e.1 += 1;
+    }
+    for (var, (span, count)) in by_var {
+        let name = var_name(cx, var);
+        let d = Diagnostic::note(
+            RTL0244,
+            format!(
+                "{} to `{name}` {} bits outside it, which are not written (IEEE 1800-2023 11.5.1)",
+                sc_api::coverage::times(count).replace("time", "write"),
+                if count == 1 { "has" } else { "have" }
+            ),
+        )
+        .at(super::location(cx.ex, &span))
+        .with_payload(serde_json::json!({ "variable": name, "count": count }));
+        cx.diags.push(d);
+    }
+}
+
+/// The note for writes that fell outside their variable and did nothing: one per variable.
+pub(crate) fn outside_writes(cx: &mut Cx<'_>, writes: &[(u32, Span)], partial: &[(u32, Span)]) {
+    partial_writes(cx, partial);
+    let mut by_var: BTreeMap<u32, (Span, u64)> = BTreeMap::new();
+    for (var, span) in writes {
+        let e = by_var.entry(*var).or_insert((*span, 0));
+        e.1 += 1;
+    }
+    for (var, (span, count)) in by_var {
+        let name = var_name(cx, var);
+        let d = Diagnostic::note(
+            RTL0240,
+            format!(
+                "{} to `{name}` {} outside its bits and do nothing (IEEE 1800-2023 7.4.5)",
+                sc_api::coverage::times(count).replace("time", "write"),
+                if count == 1 { "is" } else { "are" }
+            ),
+        )
+        .at(super::location(cx.ex, &span))
+        .with_payload(serde_json::json!({ "variable": name, "count": count }));
+        cx.diags.push(d);
+    }
+}
+
+/// The segments of `map` for `var` over `[lo, hi)`, with gaps as `None`.
+fn pieces(map: &VarMap, var: u32, lo: u32, hi: u32) -> Vec<(u32, u32, Option<Seg>)> {
+    let segs: &[Seg] = map.get(&var).map_or(&[], Vec::as_slice);
+    let mut out = Vec::new();
+    let mut pos = lo;
+    for s in segs {
+        if s.hi <= lo {
+            continue;
+        }
+        if s.lo >= hi {
+            break;
+        }
+        let (a, b) = (s.lo.max(lo), s.hi.min(hi));
+        if pos < a {
+            out.push((pos, a, None));
+        }
+        out.push((a, b, Some(*s)));
+        pos = b;
+    }
+    if pos < hi {
+        out.push((pos, hi, None));
+    }
+    out
+}
+
+fn op(cx: &mut Cx<'_>, spec: OpSpec<'_>, span: &Span) -> R<ValueId> {
+    crate::lower::expr::support::emit_op(cx, spec, span)
+}
+
+fn cut(cx: &mut Cx<'_>, s: &Seg, a: u32, b: u32, span: &Span) -> R<ValueId> {
+    crate::lower::expr::support::slice_value(cx, s.value, a - s.lo, b - a, span)
+}
+
+fn concat(cx: &mut Cx<'_>, parts_lsb_first: &[ValueId], span: &Span) -> R<ValueId> {
+    let rev: Vec<ValueId> = parts_lsb_first.iter().rev().copied().collect();
+    match rev.as_slice() {
+        [one] => Ok(*one),
+        _ => op(
+            cx,
+            OpSpec::Nary {
+                kind: OpKind::Concat,
+                args: &rev,
+            },
+            span,
+        ),
+    }
+}
+
+/// Lowers procedure `p` and drives the bits that it writes. A variable with an initial value
+/// that a register drives goes to `regs`.
+///
+/// # Errors
+/// The errors of the procedure, with the codes of its kind.
+pub(crate) fn lower_proc(
+    cx: &mut Cx<'_>,
+    d: &mut Drivers<'_>,
+    layouts: &Layouts,
+    p: &Proc,
+    unit: &ProcUnit,
+    regs: &mut BTreeSet<u32>,
+) -> R<()> {
+    let Ok(list) = &unit.written else {
+        return Ok(());
+    };
+    let ivs = d.merge_writes(cx, list)?;
+    match classify(cx, p)? {
+        Mode::Comb { latch, listed } => comb(cx, d, layouts, p, (latch, listed), &ivs),
+        Mode::Ff { events } => ff(cx, d, layouts, p, &events, &ivs, regs),
+    }
+}
+
+fn comb(
+    cx: &mut Cx<'_>,
+    d: &mut Drivers<'_>,
+    layouts: &Layouts,
+    p: &Proc,
+    (latch_kind, listed): (bool, Option<BTreeSet<u32>>),
+    ivs: &[(u32, u32, u32)],
+) -> R<()> {
+    let span = p.span;
+    let limit = cx.opts.unroll_limit;
+    let mut ex = Exec::new(&mut *d, layouts, limit, false);
+    ex.run(cx, p.body)?;
+    let done = ex.finish();
+    undefined_reads(cx, &done.undef);
+    outside_writes(cx, &done.outside_writes, &done.partial_writes);
+    if let Some(listed) = listed {
+        let missing: Vec<u32> = done
+            .ext_reads
+            .iter()
+            .filter(|v| !listed.contains(v))
+            .copied()
+            .collect();
+        if !missing.is_empty() {
+            let names: Vec<String> = missing.iter().map(|v| var_name(cx, *v)).collect();
+            let list: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+            let diag = Diagnostic::warning(
+                RTL0208,
+                format!(
+                    "the event list of this `always` does not name {}, which the body reads; it is lowered as combinational logic",
+                    list.join(", ")
+                ),
+            )
+            .at(super::location(cx.ex, &span))
+            .with_payload(serde_json::json!({ "missing": names }));
+            cx.diags.push(diag);
+        }
+    }
+    let mut latched: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
+    for &(var, lo, hi) in ivs {
+        // Neighbours that are assigned on the same paths are one range, so that bits written
+        // one by one are one latch.
+        let mut runs: Vec<(u32, u32, Option<Cond>, Vec<ValueId>)> = Vec::new();
+        for (a, b, seg) in pieces(&done.st.cur, var, lo, hi) {
+            let (v, asg) = match seg {
+                Some(s) => (cut(cx, &s, a, b, &span)?, Some(s.asg)),
+                None => (op(cx, OpSpec::DontCare { width: b - a }, &span)?, None),
+            };
+            match runs.last_mut() {
+                Some(r) if r.2 == asg => {
+                    r.1 = b;
+                    r.3.push(v);
+                }
+                _ => runs.push((a, b, asg, vec![v])),
+            }
+        }
+        let mut parts: Vec<ValueId> = Vec::new();
+        for (a, b, asg, vals) in runs {
+            let v = concat(cx, &vals, &span)?;
+            if asg == Some(Cond::Always) {
+                parts.push(v);
+            } else {
+                let en = asg.unwrap_or(Cond::Never).value(cx, &span)?;
+                parts.push(op(cx, OpSpec::Latch { en, d: v }, &span)?);
+                latched.entry(var).or_default().push((a, b));
+            }
+        }
+        let whole = concat(cx, &parts, &span)?;
+        d.drive(cx, var, lo, hi - lo, whole, &span)?;
+    }
+    if !latch_kind {
+        for (var, ranges) in latched {
+            let name = var_name(cx, var);
+            let text: Vec<String> = ranges
+                .iter()
+                .map(|(lo, hi)| format!("[{}:{lo}]", hi - 1))
+                .collect();
+            let diag = Diagnostic::warning(
+                RTL0204,
+                format!(
+                    "this combinational procedure does not assign bits {} of `{name}` on every path, so they become a latch",
+                    text.join(", ")
+                ),
+            )
+            .at(super::location(cx.ex, &span))
+            .with_payload(serde_json::json!({
+                "variable": name,
+                "ranges": ranges.iter().map(|r| [r.0, r.1]).collect::<Vec<_>>(),
+            }));
+            cx.diags.push(diag);
+        }
+    }
+    Ok(())
+}
+
+// ----- registers -----
+
+/// The statement that `s` is once blocks that hold one statement are looked through.
+fn unwrap_block(cx: &Cx<'_>, s: u32) -> R<u32> {
+    let mut cur = s;
+    loop {
+        match stmt_at(cx, cur)? {
+            Stmt::Block { items, .. } => {
+                let mut real = Vec::new();
+                for i in items {
+                    if !matches!(stmt_at(cx, *i)?, Stmt::Empty { .. }) {
+                        real.push(*i);
+                    }
+                }
+                match real.as_slice() {
+                    [one] => cur = *one,
+                    _ => return Ok(cur),
+                }
+            }
+            _ => return Ok(cur),
+        }
+    }
+}
+
+/// The `if` chain at the top of a body: the conditions, and the first `if`.
+fn outer_chain(cx: &Cx<'_>, body: u32) -> R<Option<(Vec<u32>, u32)>> {
+    let first = unwrap_block(cx, body)?;
+    let mut conds = Vec::new();
+    let mut cur = first;
+    while let Stmt::If { cond, else_, .. } = stmt_at(cx, cur)? {
+        conds.push(*cond);
+        let Some(e) = else_ else {
+            break;
+        };
+        let u = unwrap_block(cx, *e)?;
+        if !matches!(stmt_at(cx, u)?, Stmt::If { .. }) {
+            break;
+        }
+        cur = u;
+    }
+    Ok(if conds.is_empty() {
+        None
+    } else {
+        Some((conds, first))
+    })
+}
+
+/// The variable that expression `e` is, looking through conversions.
+fn ref_of(cx: &Cx<'_>, e: u32) -> R<Option<u32>> {
+    let mut cur = e;
+    loop {
+        match expr_node(cx, cur)? {
+            Expr::Ref { var, .. } => return Ok(Some(*var)),
+            Expr::Conv { a, .. } => cur = *a,
+            _ => return Ok(None),
+        }
+    }
+}
+
+/// The level of `var` at which condition `e` is true: `Some(true)` for high, `Some(false)` for
+/// low, `None` for a form that is not a plain test of the one-bit variable.
+fn level(cx: &Cx<'_>, e: u32, var: u32) -> R<Option<bool>> {
+    let one_bit = cx
+        .md
+        .vars
+        .get(var as usize)
+        .and_then(|v| cx.ex.types.get(v.ty as usize))
+        .is_some_and(|t| matches!(t, crate::exchange::model::Type::Bits { width: 1, .. }));
+    if !one_bit {
+        return Ok(None);
+    }
+    let mut neg = false;
+    let mut cur = e;
+    loop {
+        match expr_node(cx, cur)? {
+            Expr::Ref { var: v, .. } => return Ok((*v == var).then_some(!neg)),
+            Expr::Unary {
+                op: UnaryOp::Lnot | UnaryOp::Not,
+                a,
+                ..
+            } => {
+                neg = !neg;
+                cur = *a;
+            }
+            Expr::Conv { a, .. } => cur = *a,
+            Expr::Binary {
+                op: op @ (BinOp::Eq | BinOp::Ne),
+                a,
+                b,
+                ..
+            } => {
+                let k = if ref_of(cx, *a)? == Some(var) {
+                    *b
+                } else if ref_of(cx, *b)? == Some(var) {
+                    *a
+                } else {
+                    return Ok(None);
+                };
+                let Some(c) = kval(cx, k)? else {
+                    return Ok(None);
+                };
+                // `v == c` is true at the level `c`; `!=` is the other.
+                let high = (c.bits != 0) == (*op == BinOp::Eq);
+                return Ok(Some(high != neg));
+            }
+            _ => return Ok(None),
+        }
+    }
+}
+
+/// Checks that the reset branch `s` is straight-line plain assignments.
+fn check_reset_branch(cx: &Cx<'_>, s: u32) -> R<()> {
+    let mut stack = vec![s];
+    while let Some(i) = stack.pop() {
+        let node = stmt_at(cx, i)?;
+        let (span, what): (Span, &str) = match node {
+            // An ignored construct is skipped, with its note, as everywhere else.
+            Stmt::Empty { .. } | Stmt::Unsupported { .. } => continue,
+            Stmt::Block { items, .. } => {
+                stack.extend(items.iter().rev());
+                continue;
+            }
+            Stmt::Expr { e, span } => match expr_node(cx, *e)? {
+                Expr::Assign { lhs, op: None, .. } if effects(cx, *e)?.len() == 1 => {
+                    if written(cx, *lhs)?.iter().any(|w| w.range.is_none()) {
+                        (*span, "an assignment with a computed index")
+                    } else {
+                        continue;
+                    }
+                }
+                Expr::Assign { op: Some(_), .. } => (*span, "a compound assignment"),
+                Expr::Call { .. } => (*span, "a subroutine call"),
+                _ => (*span, "an expression that is not a plain assignment"),
+            },
+            Stmt::Local { span, .. } => (*span, "a declaration"),
+            Stmt::If { span, .. } => (*span, "an `if`"),
+            Stmt::Case { span, .. } => (*span, "a `case`"),
+            Stmt::For { span, .. }
+            | Stmt::Repeat { span, .. }
+            | Stmt::While { span, .. }
+            | Stmt::DoWhile { span, .. }
+            | Stmt::Foreach { span, .. } => (*span, "a loop"),
+            Stmt::Break { span } | Stmt::Continue { span } | Stmt::Return { span, .. } => {
+                (*span, "a `break`, `continue` or `return`")
+            }
+        };
+        return Err(err(
+            cx,
+            RTL0221,
+            &span,
+            format!(
+                "the reset branch holds {what}; it must be plain assignments of constants to variables"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The value of `v` as bits when it is a constant op or a concatenation, replication,
+/// extension or slice of constants.
+fn fold_bits(cx: &Cx<'_>, v: ValueId) -> Option<Bits> {
+    enum Step {
+        Enter(ValueId),
+        Exit(ValueId),
+    }
+    let ir = &*cx.ir;
+    let mut steps = vec![Step::Enter(v)];
+    let mut vals: BTreeMap<ValueId, Bits> = BTreeMap::new();
+    while let Some(s) = steps.pop() {
+        match s {
+            Step::Enter(x) => {
+                if vals.contains_key(&x) {
+                    continue;
+                }
+                let o = ir.value_op(x);
+                match ir.op_kind(o) {
+                    OpKind::Const => {
+                        vals.insert(x, ir.const_bits(o));
+                    }
+                    OpKind::Concat
+                    | OpKind::Replicate
+                    | OpKind::Zext
+                    | OpKind::Sext
+                    | OpKind::Slice => {
+                        steps.push(Step::Exit(x));
+                        steps.extend(ir.op_args(o).into_iter().map(Step::Enter));
+                    }
+                    _ => return None,
+                }
+            }
+            Step::Exit(x) => {
+                let o = ir.value_op(x);
+                let args = ir.op_args(o);
+                let w = ir.value_width(x);
+                let attr = ir.op_attr(o);
+                let get = |i: usize| vals.get(&args[i]);
+                let bits_of =
+                    |b: &Bits| -> Vec<bool> { (0..b.width()).map(|i| b.bit(i)).collect() };
+                let out: Vec<bool> = match ir.op_kind(o) {
+                    OpKind::Concat => {
+                        let mut lsb_first: Vec<bool> = Vec::new();
+                        for a in args.iter().rev() {
+                            lsb_first.extend(bits_of(vals.get(a)?));
+                        }
+                        lsb_first
+                    }
+                    OpKind::Replicate => {
+                        let one = bits_of(get(0)?);
+                        (0..attr[0]).flat_map(|_| one.clone()).collect()
+                    }
+                    OpKind::Zext | OpKind::Sext => {
+                        let mut b = bits_of(get(0)?);
+                        let fill =
+                            ir.op_kind(o) == OpKind::Sext && b.last().copied().unwrap_or(false);
+                        b.resize(w as usize, fill);
+                        b
+                    }
+                    _ => {
+                        let b = bits_of(get(0)?);
+                        b.iter()
+                            .skip(attr[0] as usize)
+                            .take(w as usize)
+                            .copied()
+                            .collect()
+                    }
+                };
+                vals.insert(x, bits_from(&out)?);
+            }
+        }
+    }
+    vals.remove(&v)
+}
+
+/// `Bits` from bits, least significant first.
+fn bits_from(b: &[bool]) -> Option<Bits> {
+    let mut words = vec![0u32; b.len().div_ceil(32)];
+    for (i, bit) in b.iter().enumerate() {
+        if *bit {
+            words[i / 32] |= 1 << (i % 32);
+        }
+    }
+    Bits::from_words(u32::try_from(b.len()).ok()?, &words).ok()
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "the register inference is one sequence of rules"
+)]
+fn ff(
+    cx: &mut Cx<'_>,
+    d: &mut Drivers<'_>,
+    layouts: &Layouts,
+    p: &Proc,
+    events: &[Event],
+    ivs: &[(u32, u32, u32)],
+    regs: &mut BTreeSet<u32>,
+) -> R<()> {
+    let span = p.span;
+    let bare_name = |cx: &Cx<'_>, e: &Event| -> R<String> {
+        Ok(match refs(cx, e.expr)?.into_iter().next() {
+            Some(v) => var_name(cx, v),
+            None => "an expression".to_owned(),
+        })
+    };
+    let event_name =
+        |cx: &Cx<'_>, e: &Event| -> R<String> { Ok(format!("`{}`", bare_name(cx, e)?)) };
+    if events.len() > 2 {
+        let mut names = Vec::new();
+        for e in events {
+            names.push(event_name(cx, e)?);
+        }
+        return Err(err(
+            cx,
+            RTL0205,
+            &span,
+            format!(
+                "the event list has {} events ({}): one clock and {} asynchronous controls; a register has one asynchronous control",
+                events.len(),
+                names.join(", "),
+                events.len() - 1
+            ),
+        ));
+    }
+    // Which event is the clock, and the branches of the reset.
+    let chain = if events.len() == 2 {
+        outer_chain(cx, p.body)?
+    } else {
+        None
+    };
+    let (clock, asynch, reset_stmt, other): (Event, Option<Event>, Option<u32>, Option<u32>) =
+        if events.len() == 1 {
+            (events[0].clone(), None, None, Some(p.body))
+        } else {
+            let mut tested: BTreeSet<u32> = BTreeSet::new();
+            if let Some((conds, _)) = &chain {
+                for c in conds {
+                    tested.extend(refs(cx, *c)?);
+                }
+            }
+            let mut candidates = Vec::new();
+            for (k, e) in events.iter().enumerate() {
+                if refs(cx, e.expr)?.is_disjoint(&tested) {
+                    candidates.push(k);
+                }
+            }
+            match candidates.as_slice() {
+                [] => {
+                    let mut names = Vec::new();
+                    for e in events {
+                        names.push(event_name(cx, e)?);
+                    }
+                    return Err(err(
+                        cx,
+                        RTL0207,
+                        &span,
+                        format!(
+                            "every event ({}) is tested by the outer `if`, so none is the clock",
+                            names.join(", ")
+                        ),
+                    ));
+                }
+                [one] => {
+                    let a = events[1 - one].clone();
+                    let c = events[*one].clone();
+                    let Some((conds, first)) = chain else {
+                        return Err(err(cx, RTL0220, &span, "the outer `if` is missing"));
+                    };
+                    let Stmt::If { then_, else_, .. } = stmt_at(cx, first)? else {
+                        return Err(err(cx, RTL0220, &span, "the outer `if` is missing"));
+                    };
+                    let aname = event_name(cx, &a)?;
+                    let vars = refs(cx, a.expr)?;
+                    let var = match vars.iter().next() {
+                        Some(v) if vars.len() == 1 => *v,
+                        _ => {
+                            return Err(err(
+                                cx,
+                                RTL0242,
+                                &span,
+                                if vars.is_empty() {
+                                    format!("the asynchronous event on {aname} reads no variable")
+                                } else {
+                                    let all: Vec<String> = vars
+                                        .iter()
+                                        .map(|v| format!("`{}`", var_name(cx, *v)))
+                                        .collect();
+                                    format!(
+                                        "the asynchronous event reads {}, not one signal",
+                                        all.join(", ")
+                                    )
+                                },
+                            ));
+                        }
+                    };
+                    let want = a.edge == Edge::Pos;
+                    match level(cx, conds[0], var)? {
+                        Some(l) if l == want => {}
+                        found => {
+                            let edge = if want { "posedge" } else { "negedge" };
+                            let wants = if want { "high" } else { "low" };
+                            let raw = bare_name(cx, &a)?;
+                            let got = match found {
+                                Some(true) => "tests it high",
+                                Some(false) => "tests it low",
+                                None => "does not test it as a plain one-bit signal",
+                            };
+                            return Err(err(
+                                cx,
+                                RTL0220,
+                                &span,
+                                format!(
+                                    "the outer `if` {got}, and the event is `{edge}` on {aname}, which needs the test `{}` ({wants} is the reset level)",
+                                    if want { raw } else { format!("!{raw}") }
+                                ),
+                            ));
+                        }
+                    }
+                    (c, Some(a), Some(*then_), *else_)
+                }
+                _ => {
+                    let mut names = Vec::new();
+                    for e in events {
+                        names.push(event_name(cx, e)?);
+                    }
+                    return Err(err(
+                        cx,
+                        RTL0241,
+                        &span,
+                        format!(
+                            "the outer `if` tests none of the events ({}) as a reset, so either could be the clock",
+                            names.join(", ")
+                        ),
+                    ));
+                }
+            }
+        };
+    // The reset branch: straight-line constant assignments, run on an empty state.
+    let limit = cx.opts.unroll_limit;
+    let mut reset_state = None;
+    if let Some(rs) = reset_stmt {
+        check_reset_branch(cx, rs)?;
+        let mut ex = Exec::new(&mut *d, layouts, limit, false);
+        ex.run(cx, rs)?;
+        let done = ex.finish();
+        undefined_reads(cx, &done.undef);
+        outside_writes(cx, &done.outside_writes, &done.partial_writes);
+        // Every variable of the branch gets a constant.
+        for (var, segs) in &done.st.cur {
+            for s in segs {
+                if s.asg != Cond::Always || fold_bits(cx, s.value).is_none() {
+                    return Err(err(
+                        cx,
+                        RTL0206,
+                        &span,
+                        format!(
+                            "the reset branch assigns bits [{}:{}] of `{}` a value that is not a constant",
+                            s.hi - 1,
+                            s.lo,
+                            var_name(cx, *var)
+                        ),
+                    ));
+                }
+            }
+        }
+        reset_state = Some(done.st.cur);
+    }
+    let next_state = match other {
+        Some(o) => {
+            let mut ex = Exec::new(&mut *d, layouts, limit, false);
+            ex.run(cx, o)?;
+            let done = ex.finish();
+            undefined_reads(cx, &done.undef);
+            outside_writes(cx, &done.outside_writes, &done.partial_writes);
+            done.st.cur
+        }
+        None => VarMap::new(),
+    };
+    // The clock and the reset signal.
+    let one_bit = |cx: &mut Cx<'_>, d: &mut Drivers<'_>, e: &Event, what: &str| -> R<ValueId> {
+        let v = expr(cx, d, e.expr)?;
+        let w = value_width(cx, v);
+        if w != 1 {
+            return Err(err(
+                cx,
+                WIDTH_RULE,
+                &span,
+                format!("the {what} of this register has {w} bits, not 1"),
+            ));
+        }
+        if e.edge == Edge::Neg {
+            op(
+                cx,
+                OpSpec::Nary {
+                    kind: OpKind::Not,
+                    args: &[v],
+                },
+                &span,
+            )
+        } else {
+            Ok(v)
+        }
+    };
+    let clk = one_bit(cx, d, &clock, "clock")?;
+    let rst = match &asynch {
+        Some(a) => Some(one_bit(cx, d, a, "asynchronous control")?),
+        None => None,
+    };
+    let empty = VarMap::new();
+    let reset_map = reset_state.as_ref().unwrap_or(&empty);
+    let mut used: BTreeSet<ValueId> = BTreeSet::new();
+    for &(var, lo, hi) in ivs {
+        // The ends of every range of the reset and of the next state cut the variable.
+        let mut bs: Vec<u32> = vec![lo, hi];
+        for m in [reset_map, &next_state] {
+            for s in m.get(&var).map_or(&[][..], Vec::as_slice) {
+                bs.extend([s.lo, s.hi].into_iter().filter(|b| *b > lo && *b < hi));
+            }
+        }
+        bs.sort_unstable();
+        bs.dedup();
+        // What each stretch between two cuts holds: the reset segment and the next-state
+        // segment, if any.
+        let mut parts: Vec<Stretch> = Vec::new();
+        for w in bs.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let r = pieces(reset_map, var, a, b)
+                .into_iter()
+                .next()
+                .and_then(|x| x.2);
+            let n = pieces(&next_state, var, a, b)
+                .into_iter()
+                .next()
+                .and_then(|x| x.2);
+            parts.push((a, b, r.filter(|_| rst.is_some()), n));
+        }
+        // Neighbours with the same kind of register are one register: both reset or both not,
+        // and the next state assigned on the same paths.
+        let mut groups: Vec<Vec<Stretch>> = Vec::new();
+        for p in parts {
+            let same = groups.last().and_then(|g| g.last()).is_some_and(|q| {
+                q.2.is_some() == p.2.is_some() && q.3.map(|s| s.asg) == p.3.map(|s| s.asg)
+            });
+            if same {
+                if let Some(g) = groups.last_mut() {
+                    g.push(p);
+                }
+            } else {
+                groups.push(vec![p]);
+            }
+        }
+        let mut outs: Vec<ValueId> = Vec::new();
+        for g in groups {
+            let (ga, gb) = (g[0].0, g[g.len() - 1].1);
+            // The output of the register, as the next state or the hold of a register reads it.
+            let mut q: Option<ValueId> = None;
+            let mut old = |cx: &mut Cx<'_>, d: &mut Drivers<'_>| -> R<ValueId> {
+                if let Some(v) = q {
+                    Ok(v)
+                } else {
+                    let v = d.placeholder(cx, var, ga, gb - ga, &span)?;
+                    q = Some(v);
+                    Ok(v)
+                }
+            };
+            let next = match g[0].3 {
+                None => old(cx, d)?,
+                Some(first) => {
+                    let mut vals = Vec::with_capacity(g.len());
+                    for (a, b, _, n) in &g {
+                        if let Some(sg) = n {
+                            vals.push(cut(cx, sg, *a, *b, &span)?);
+                        }
+                    }
+                    let v = concat(cx, &vals, &span)?;
+                    match first.asg {
+                        Cond::Val(c) => {
+                            let o = old(cx, d)?;
+                            op(cx, OpSpec::Mux { sel: c, t: v, f: o }, &span)?
+                        }
+                        _ => v,
+                    }
+                }
+            };
+            let (din, reset) = match (rst, g[0].2.is_some()) {
+                (Some(r), true) => {
+                    // The constant of the reset branch is the reset value when it is the whole
+                    // range; otherwise the constants of the stretches make a new one.
+                    let one = &g[0];
+                    let reuse = match one.2 {
+                        Some(sg)
+                            if g.len() == 1
+                                && (one.0, one.1) == (sg.lo, sg.hi)
+                                && cx.ir.op_kind(cx.ir.value_op(sg.value)) == OpKind::Const =>
+                        {
+                            Some(sg.value)
+                        }
+                        _ => None,
+                    };
+                    let value = if let Some(v) = reuse {
+                        used.insert(v);
+                        v
+                    } else {
+                        let mut bits: Vec<bool> = Vec::new();
+                        for (a, b, rs, _) in &g {
+                            let Some(sg) = rs else {
+                                continue;
+                            };
+                            let whole = fold_bits(cx, sg.value).ok_or_else(|| {
+                                err(cx, RTL0206, &span, "the reset value is not a constant")
+                            })?;
+                            bits.extend((a - sg.lo..b - sg.lo).map(|i| whole.bit(i)));
+                        }
+                        let bits = bits_from(&bits).ok_or_else(|| {
+                            err(cx, RTL0206, &span, "the reset value is not a constant")
+                        })?;
+                        op(cx, OpSpec::Const(&bits), &span)?
+                    };
+                    (
+                        next,
+                        Some(Reset {
+                            kind: ResetKind::Async,
+                            signal: r,
+                            value,
+                        }),
+                    )
+                }
+                (Some(r), false) => {
+                    // The register holds while the reset is active.
+                    let o = old(cx, d)?;
+                    let held = if next == o {
+                        o
+                    } else {
+                        op(
+                            cx,
+                            OpSpec::Mux {
+                                sel: r,
+                                t: o,
+                                f: next,
+                            },
+                            &span,
+                        )?
+                    };
+                    (held, None)
+                }
+                (None, _) => (next, None),
+            };
+            outs.push(op(
+                cx,
+                OpSpec::Reg {
+                    clk,
+                    d: din,
+                    en: None,
+                    reset,
+                },
+                &span,
+            )?);
+        }
+        let whole = concat(cx, &outs, &span)?;
+        d.drive(cx, var, lo, hi - lo, whole, &span)?;
+        if cx
+            .md
+            .vars
+            .get(var as usize)
+            .is_some_and(|v| v.init.is_some() && v.kind == VarKind::Variable)
+        {
+            regs.insert(var);
+        }
+    }
+    // The constants of the reset branch that no register took as its reset value are dead.
+    let dead: Vec<sc_word::OpId> = reset_map
+        .values()
+        .flatten()
+        .filter(|s| !used.contains(&s.value))
+        .map(|s| cx.ir.value_op(s.value))
+        .filter(|o| cx.ir.op_kind(*o) == OpKind::Const)
+        .collect();
+    if !dead.is_empty() {
+        cx.ir.kill_ops(&dead)?;
+    }
+    Ok(())
+}
+
+/// Whether an op has no effect besides its values, so that it can go when nothing reads them.
+fn pure_op(kind: OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::Const
+            | OpKind::DontCare
+            | OpKind::Add
+            | OpKind::Sub
+            | OpKind::Mul
+            | OpKind::DivU
+            | OpKind::DivS
+            | OpKind::ModU
+            | OpKind::ModS
+            | OpKind::Neg
+            | OpKind::And
+            | OpKind::Or
+            | OpKind::Xor
+            | OpKind::Not
+            | OpKind::AndR
+            | OpKind::OrR
+            | OpKind::XorR
+            | OpKind::Icmp
+            | OpKind::Shl
+            | OpKind::ShrU
+            | OpKind::ShrS
+            | OpKind::Slice
+            | OpKind::Concat
+            | OpKind::Replicate
+            | OpKind::Zext
+            | OpKind::Sext
+            | OpKind::Mux
+            | OpKind::OnehotMux
+    )
+}
+
+/// Kills the ops of the module that nothing reads: the constants of unrolled loop variables, the
+/// values that a later write replaced. Ports, instances, registers and latches stay. One pass
+/// over the ops, and a worklist for the ops whose last reader went.
+///
+/// # Errors
+/// The errors of the kill, which do not occur for ops that nothing reads.
+pub(crate) fn remove_dead_ops(cx: &mut Cx<'_>) -> R<()> {
+    let ops = cx.ir.ops_of(cx.m);
+    let mut users = vec![0u32; cx.ir.value_count() as usize];
+    for o in &ops {
+        for a in cx.ir.op_args(*o) {
+            users[a.raw() as usize] += 1;
+        }
+    }
+    let unused = |cx: &Cx<'_>, users: &[u32], o: sc_word::OpId| {
+        pure_op(cx.ir.op_kind(o)) && cx.ir.op_results(o).all(|v| users[v as usize] == 0)
+    };
+    let mut work: Vec<sc_word::OpId> = ops
+        .iter()
+        .copied()
+        .filter(|o| unused(cx, &users, *o))
+        .collect();
+    let mut dead: Vec<sc_word::OpId> = Vec::new();
+    let mut gone: BTreeSet<u32> = BTreeSet::new();
+    while let Some(o) = work.pop() {
+        if !gone.insert(o.raw()) {
+            continue;
+        }
+        dead.push(o);
+        for a in cx.ir.op_args(o) {
+            let slot = &mut users[a.raw() as usize];
+            *slot = slot.saturating_sub(1);
+            let p = cx.ir.value_op(a);
+            if *slot == 0 && unused(cx, &users, p) {
+                work.push(p);
+            }
+        }
+    }
+    if !dead.is_empty() {
+        cx.ir.kill_ops(&dead)?;
+    }
+    Ok(())
+}
+
+/// The note for the initial values of registers that are ignored: one per module.
+pub(crate) fn register_inits(cx: &mut Cx<'_>, regs: &BTreeSet<u32>) {
+    let Some(first) = regs.iter().next() else {
+        return;
+    };
+    let names: Vec<String> = regs.iter().map(|v| var_name(cx, *v)).collect();
+    let list: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+    let at = cx.md.vars.get(*first as usize).map(|v| v.span);
+    let mut d = Diagnostic::note(
+        RTL0215,
+        format!(
+            "the initial value of {} is ignored: a register without reset starts unknown in the netlist",
+            list.join(", ")
+        ),
+    )
+    .with_payload(serde_json::json!({ "variables": names }));
+    if let Some(s) = at {
+        d = d.at(super::location(cx.ex, &s));
+    }
+    cx.diags.push(d);
+}
+
+#[cfg(test)]
+mod tests;

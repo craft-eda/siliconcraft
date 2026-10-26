@@ -10,7 +10,8 @@ use sc_api::diag::Diagnostic;
 use sc_word::ValueId;
 
 use super::expr::{
-    Dynamic, Fixed, dynamic_target, fixed_target, packed_width, target_error, target_var,
+    Dynamic, Fixed, clipped_target, dynamic_target, fixed_target, packed_width, target_error,
+    target_var,
 };
 use super::{Cx, Reads};
 use crate::exchange::model::Expr;
@@ -36,6 +37,25 @@ pub(crate) enum Target {
         offset: ValueId,
         /// The number of bits.
         width: u32,
+    },
+    /// A constant select outside its variable: the write does nothing (IEEE 1800-2023 7.4.5).
+    /// Only [`targets_lenient`] gives it.
+    Outside {
+        /// The variable.
+        var: u32,
+    },
+    /// A constant select that sticks out of its variable: only the bits that are inside are
+    /// written (IEEE 1800-2023 11.5.1). Bit `skip` of the value goes to bit `lo`. Only
+    /// [`targets_lenient`] gives it.
+    Clipped {
+        /// The variable.
+        var: u32,
+        /// The lowest bit written.
+        lo: u32,
+        /// The number of bits written.
+        width: u32,
+        /// The bit of the value that goes to bit `lo`.
+        skip: u32,
     },
 }
 
@@ -102,15 +122,76 @@ pub(crate) fn targets(
     rd: &mut dyn Reads,
     lhs: u32,
 ) -> Result<Vec<(Target, u32)>, Diagnostic> {
+    targets_with(cx, rd, lhs, false)
+}
+
+/// Like [`targets`], but a constant select that is outside its variable is a
+/// [`Target::Outside`] and not an error, because the write does nothing (IEEE 1800-2023 7.4.5).
+/// The statements of a procedure take this form, where loop propagation makes the index a
+/// constant.
+///
+/// # Errors
+/// As [`targets`], except `RTL0116` for a select that is outside its variable.
+pub(crate) fn targets_lenient(
+    cx: &mut Cx<'_>,
+    rd: &mut dyn Reads,
+    lhs: u32,
+) -> Result<Vec<(Target, u32)>, Diagnostic> {
+    targets_with(cx, rd, lhs, true)
+}
+
+fn targets_with(
+    cx: &mut Cx<'_>,
+    rd: &mut dyn Reads,
+    lhs: u32,
+    lenient: bool,
+) -> Result<Vec<(Target, u32)>, Diagnostic> {
     let mut out = Vec::new();
     for leaf in leaves(cx, lhs)? {
         let w = packed_width(cx, leaf)?;
-        if let Some(Fixed { var, lo, width }) = fixed_target(cx, leaf)? {
+        if lenient && let Some(c) = clipped_target(cx, leaf)? {
+            out.push((
+                if c.width == 0 {
+                    Target::Outside { var: c.var }
+                } else {
+                    Target::Clipped {
+                        var: c.var,
+                        lo: c.lo,
+                        width: c.width,
+                        skip: c.skip,
+                    }
+                },
+                w,
+            ));
+            continue;
+        }
+        let outside = |cx: &Cx<'_>, e: &Diagnostic| -> Result<Option<Target>, Diagnostic> {
+            if lenient && e.code == crate::codes::RANGE_SELECT {
+                Ok(target_var(cx, leaf)?.map(|var| Target::Outside { var }))
+            } else {
+                Ok(None)
+            }
+        };
+        let fixed = match fixed_target(cx, leaf) {
+            Ok(f) => f,
+            Err(e) => match outside(cx, &e)? {
+                Some(t) => {
+                    out.push((t, w));
+                    continue;
+                }
+                None => return Err(e),
+            },
+        };
+        if let Some(Fixed { var, lo, width }) = fixed {
             out.push((Target::Fixed { var, lo, width }, w));
         } else if let Some(Dynamic { var, offset, width }) = dynamic_target(cx, rd, leaf)? {
             out.push((Target::Dynamic { var, offset, width }, w));
         } else {
-            return Err(target_error(cx, leaf));
+            let e = target_error(cx, leaf);
+            match outside(cx, &e)? {
+                Some(t) => out.push((t, w)),
+                None => return Err(e),
+            }
         }
     }
     Ok(out)
@@ -130,6 +211,7 @@ mod tests {
     use crate::exchange::build::{ExBuilder, ModBuilder, span};
     use crate::exchange::model::{Exchange, PartDir, Span, VarKind};
     use crate::fold::Fold;
+    use crate::lower::eval::OPTS;
     use crate::lower::eval::{Built, Dc, eval};
 
     /// Reads variable 0, the index `i`, as the input value `v`.
@@ -202,6 +284,8 @@ mod tests {
             m,
             fold: &mut fold,
             diags: &mut diags,
+            opts: &OPTS,
+            known: std::collections::BTreeMap::new(),
         };
         let parts = targets(&mut cx, &mut Index(i), e)?;
         for (k, (t, _)) in parts.iter().enumerate() {

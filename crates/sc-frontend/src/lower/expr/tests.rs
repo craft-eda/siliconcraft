@@ -17,7 +17,7 @@
 use sc_api::diag::Diagnostic;
 use sc_word::{OpKind, Pred};
 
-use super::super::eval::{Built, Dc, build, eval, signed};
+use super::super::eval::{Built, Dc, OPTS, build, eval, signed};
 use crate::codes::{CALL_ARGS, RTL0201, RTL0213, RTL0223, RTL0224, RTL0225, RTL0302, SYS_NAME};
 use crate::exchange::build::{ExBuilder, ModBuilder, span};
 use crate::exchange::model::{BinOp, ConvKind, Exchange, Expr, InsideItem, PartDir, Span, UnaryOp};
@@ -1870,6 +1870,8 @@ fn resize_and_truth_carry_the_span_of_their_operand() {
         m,
         fold: &mut fold,
         diags: &mut diags,
+        opts: &OPTS,
+        known: std::collections::BTreeMap::new(),
     };
     let wide = resize(&mut cx, a, 8, true);
     let narrow = resize(&mut cx, a, 2, false);

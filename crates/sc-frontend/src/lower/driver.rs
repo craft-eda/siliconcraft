@@ -26,18 +26,15 @@ use sc_api::diag::Diagnostic;
 use sc_word::{Bits, OpId, OpSpec, SrcSpan, ValueId};
 
 use super::expr::expr;
-use super::lvalue::written;
+use super::lvalue::{Written, written};
 use super::name::Layouts;
+use super::proc::ProcUnit;
 use super::{Cx, Reads, file_path, location, needed_error};
 use crate::codes::{RANGE_SELECT, RTL0202, RTL0203, RTL0217, RTL0230, WIDTH_RULE};
 use crate::exchange::model::{Exchange, Module, PortDir, Span, Var, VarKind};
 
 /// What drives some bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "the procedure kinds are named by the plan; no procedure is lowered yet"
-)]
 pub(crate) enum DriverKind {
     /// An input port.
     Port,
@@ -164,7 +161,9 @@ fn src<'s>(ex: &'s Exchange, span: &Span) -> SrcSpan<'s> {
 
 impl<'a> Drivers<'a> {
     /// Pass 1: the writes of every unit of the module of `cx`. The units are the input
-    /// ports, the continuous assignments and `outs`, the output connections of instances.
+    /// ports, the continuous assignments, the procedures `procs` and `outs`, the output
+    /// connections of instances. A procedure writes the union of the bits that its statements
+    /// write, so two assignments of one procedure to the same bits are no conflict.
     ///
     /// Returns the drivers and the errors of the plan: `RTL0202` for each pair of writers of
     /// the same bits, `RTL0222` for a variable with too much storage, `RTL0302` for an `inout`
@@ -173,6 +172,7 @@ impl<'a> Drivers<'a> {
     pub(crate) fn plan(
         cx: &mut Cx<'_>,
         layouts: &'a Layouts,
+        procs: &[ProcUnit],
         outs: &[OutConn],
     ) -> (Drivers<'a>, Vec<Diagnostic>) {
         let md = cx.md;
@@ -241,6 +241,18 @@ impl<'a> Drivers<'a> {
             );
             d.add_writes(cx, a.lhs, u, &mut writes, &mut errors);
         }
+        for pu in procs {
+            let u = unit(&mut d, pu.kind, &pu.span, pu.what.clone());
+            match pu
+                .written
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|w| d.merge_writes(cx, w))
+            {
+                Ok(ivs) => writes.extend(ivs.into_iter().map(|(var, lo, hi)| (var, lo, hi, u))),
+                Err(e) => errors.push(e),
+            }
+        }
         for o in outs {
             let u = unit(
                 &mut d,
@@ -254,6 +266,34 @@ impl<'a> Drivers<'a> {
         d.overlaps(cx, &writes, &mut errors);
         d.cut(&writes);
         (d, errors)
+    }
+
+    /// The bits that a procedure writes as disjoint ranges, ascending by variable and bit:
+    /// the ranges of `written`, a whole variable where the start is computed, merged where they
+    /// overlap or touch.
+    ///
+    /// # Errors
+    /// `RTL0222` for a variable with too much storage.
+    pub(crate) fn merge_writes(
+        &mut self,
+        cx: &Cx<'_>,
+        written: &[Written],
+    ) -> Result<Vec<(u32, u32, u32)>, Diagnostic> {
+        let mut all: Vec<(u32, u32, u32)> = Vec::with_capacity(written.len());
+        for w in written {
+            let total = self.state(cx, w.var)?.total;
+            let (lo, hi) = w.range.unwrap_or((0, total));
+            all.push((w.var, lo, hi));
+        }
+        all.sort_unstable();
+        let mut out: Vec<(u32, u32, u32)> = Vec::with_capacity(all.len());
+        for (var, lo, hi) in all {
+            match out.last_mut() {
+                Some((v, _, h)) if *v == var && lo <= *h => *h = (*h).max(hi),
+                _ => out.push((var, lo, hi)),
+            }
+        }
+        Ok(out)
     }
 
     /// The writes of the left side `lhs`, or the error that says why it is not a target.

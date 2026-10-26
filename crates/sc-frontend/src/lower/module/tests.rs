@@ -13,21 +13,21 @@ use sc_api::diag::{Diagnostic, Location, Severity};
 use sc_db::Design;
 use sc_word::{OpKind, Report, VerifyOptions};
 
-use super::super::eval::{Built, Dc, eval};
+use super::super::eval::{Built, Dc, OPTS, eval};
 use super::super::{Lowered, lower};
 use crate::codes::{
-    RTL0202, RTL0203, RTL0216, RTL0217, RTL0222, RTL0223, RTL0225, RTL0226, RTL0227, RTL0228,
-    RTL0229, RTL0230, RTL0232, RTL0233, WIDTH_RULE,
+    RTL0202, RTL0203, RTL0216, RTL0217, RTL0222, RTL0223, RTL0225, RTL0226, RTL0227, RTL0229,
+    RTL0230, RTL0232, RTL0233, WIDTH_RULE,
 };
 use crate::exchange::build::{ExBuilder, ModBuilder, span};
 use crate::exchange::model::{BinOp, ConvKind, Exchange, Expr, Span, UnaryOp, VarKind};
 
 fn lowered(ex: &Exchange) -> Lowered {
-    lower(ex, None).unwrap_or_else(|d| panic!("lowering failed: {d:#?}"))
+    lower(ex, &OPTS, None).unwrap_or_else(|d| panic!("lowering failed: {d:#?}"))
 }
 
 fn errors(ex: &Exchange) -> Vec<Diagnostic> {
-    match lower(ex, None) {
+    match lower(ex, &OPTS, None) {
         Ok(l) => panic!("lowering worked:\n{}", text(&l)),
         Err(d) => d,
     }
@@ -1074,7 +1074,7 @@ fn gate_top(pins: &[&str]) -> Exchange {
 }
 
 fn lower_with(ex: &Exchange, libs: &LibSet) -> Result<Lowered, Vec<Diagnostic>> {
-    lower(ex, Some(libs))
+    lower(ex, &OPTS, Some(libs))
 }
 
 const ICG_TEXT: &str = "sc.word 1\nlibrary \"ICG\" {\n  %0 = input \"CLK\" : i1\n  \
@@ -1130,7 +1130,7 @@ fn two_instances_share_one_library_module() {
 fn undefined_module_that_is_no_cell_is_rtl0226() {
     let ex = gate_top(&["CLK", "GATE", "GCLK"]);
     // No library set is loaded.
-    let d = lower(&ex, None).unwrap_err();
+    let d = lower(&ex, &OPTS, None).unwrap_err();
     assert_eq!(d.len(), 1, "{d:#?}");
     assert_eq!(d[0].code, RTL0226);
     assert_eq!(d[0].severity, Severity::Error);
@@ -1261,25 +1261,6 @@ fn instance_array_expanded_per_element() {
 }
 
 // ----- errors of the lowering -----
-
-#[test]
-fn procedure_is_rtl0228() {
-    let mut b = ExBuilder::new();
-    let t = b.bits(4, false, false);
-    let mut m = b.module("t");
-    let (a, y) = (m.input("a", t), m.output("y", t));
-    let (ly, ra) = (m.refv(y), m.refv(a));
-    let asg = m.stmt_assign(ly, ra, false);
-    m.proc_comb(asg);
-    m.done();
-    let d = errors(&b.finish(&[0]));
-    assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, RTL0228);
-    assert_eq!(
-        d[0].message,
-        "module `t` has 1 procedures and procedures are not lowered"
-    );
-}
 
 #[test]
 fn inout_port_is_the_construct_error() {
@@ -1939,9 +1920,9 @@ fn cycle_above_the_limit_is_kept_with_a_note() {
     assert_eq!(note.len(), 1, "{:#?}", l.diags);
     assert_eq!(note[0].severity, Severity::Note);
     assert!(
-        note[0]
-            .message
-            .contains("is not split bit by bit because it is above the limit of 1048576"),
+        note[0].message.contains(
+            "is not split bit by bit because it is above the limit of 1048576 result bits"
+        ),
         "{}",
         note[0].message
     );
@@ -2158,6 +2139,68 @@ fn shifts_by_a_constant_split_like_selects() {
                 let got = run(&l, &[("x", x), ("cin", cin)])["y"];
                 assert_eq!(got, want, "{shift:?}: x={x:#x} cin={cin}");
             }
+        }
+    }
+}
+
+#[test]
+fn arithmetic_shift_by_a_constant_splits_exhaustively() {
+    // v[4] = cin; v[3:0] = ((v >>> 2) ^ x)[3:0] with a signed v: bit i takes bit i + 2, and the
+    // bits above the top take the sign bit v[4]. The word-level `shrs` reads the bits that it
+    // writes, so the cycle is split by bit, with no `shrs` left.
+    let mut b = ExBuilder::new();
+    let (t1, t4) = (b.bits(1, false, false), b.bits(4, false, false));
+    let (t5, t5s) = (b.bits(5, false, false), b.bits(5, true, false));
+    let mut m = b.module("t");
+    let (x, cin) = (m.input("x", t5), m.input("cin", t1));
+    let y = m.output("y", t5);
+    let v = m.var("v", VarKind::Wire, t5s);
+    let (l4, rc) = (bit(&mut m, v, 5, 4, false), m.refv(cin));
+    m.assign(l4, rc);
+    let (rv, one) = (m.refv(v), m.konst(t5, "2"));
+    let shifted = m.expr(Expr::Binary {
+        op: BinOp::Ashr,
+        a: rv,
+        b: one,
+        ty: t5s,
+        span: span(),
+    });
+    let rx = m.refv(x);
+    let xored = m.binary(BinOp::Xor, shifted, rx);
+    let low = m.expr(Expr::Conv {
+        kind: ConvKind::Resize,
+        a: xored,
+        ty: t4,
+        span: span(),
+    });
+    let lhs = part(&mut m, v, 5, 3, 0);
+    m.assign(lhs, low);
+    copy(&mut m, y, v);
+    m.done();
+    let ex = b.finish(&[0]);
+    let l = lowered(&ex);
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    let kinds: Vec<OpKind> =
+        l.ir.ops_of(l.tops[0])
+            .into_iter()
+            .map(|o| l.ir.op_kind(o))
+            .collect();
+    assert!(!kinds.contains(&OpKind::ShrS), "{kinds:?}");
+    for x in 0..32u128 {
+        for cin in 0..2u128 {
+            let mut bits = [0u128; 5];
+            bits[4] = cin;
+            for i in (0..4).rev() {
+                let src = if i + 2 <= 4 { bits[i + 2] } else { bits[4] };
+                bits[i] = src ^ ((x >> i) & 1);
+            }
+            let want: u128 = bits.iter().enumerate().map(|(i, b)| b << i).sum();
+            assert_eq!(
+                run(&l, &[("x", x), ("cin", cin)])["y"],
+                want,
+                "x={x:#x} cin={cin}"
+            );
         }
     }
 }

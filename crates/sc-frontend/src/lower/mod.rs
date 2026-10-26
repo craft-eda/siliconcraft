@@ -10,10 +10,11 @@
 //! 6-7. The left side of an assignment is split into targets by `lvalue`. The expressions and
 //! constants are lowered by `expr`, which walks an expression with an explicit stack, so the
 //! depth of an expression never reaches the call stack; a variable is read through the `Reads`
-//! trait, which the drivers implement. Procedures are not lowered yet: a module with one is
-//! `RTL0228`.
+//! trait, which the drivers implement. A procedure is one driver of the bits it writes
+//! (`proc`): `stmt` runs its statements on a `state` by symbolic execution and `proc` makes the
+//! logic, latches and registers of the final values.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::{Diagnostic, Location, Severity};
 use sc_db::LibSet;
@@ -31,7 +32,20 @@ pub(crate) mod expr;
 mod lvalue;
 mod module;
 mod name;
+mod proc;
 mod split;
+mod state;
+mod stmt;
+
+/// The options of lowering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LowerOptions {
+    /// The array storage above which lowering warns, in bits (`frontend.array_warn_bits`).
+    pub array_warn_bits: u64,
+    /// The most loop iterations, and the most subroutine calls, that one procedure unrolls
+    /// (`frontend.unroll_limit`).
+    pub unroll_limit: u64,
+}
 
 /// The result of lowering.
 #[derive(Debug)]
@@ -42,6 +56,15 @@ pub struct Lowered {
     pub tops: Vec<WModuleId>,
     /// Notes and warnings.
     pub diags: Vec<Diagnostic>,
+}
+
+/// A variable whose value is a known constant while an expression is lowered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct KnownVal {
+    /// The width in bits, at most 128.
+    pub width: u32,
+    /// The bits.
+    pub bits: u128,
 }
 
 /// What lowering of one module works on.
@@ -58,6 +81,12 @@ pub(crate) struct Cx<'a> {
     pub fold: &'a mut Fold,
     /// The diagnostics of the run.
     pub diags: &'a mut Vec<Diagnostic>,
+    /// The options.
+    pub opts: &'a LowerOptions,
+    /// The variables that are known constants for the expression that is being lowered, with
+    /// their values: loop variables and other variables that statements have set to a constant.
+    /// Empty outside a procedure. A select with an index made of them is a constant window.
+    pub known: BTreeMap<u32, KnownVal>,
 }
 
 /// How the lowering of an expression reads a variable.
@@ -81,6 +110,13 @@ pub(crate) trait Reads {
     /// cannot return such bits keeps the default, `false`.
     fn unknown(&mut self) -> bool {
         false
+    }
+
+    /// The value of a call or an assignment that was executed before the expression is
+    /// lowered, by the node index of the expression. A reader that does not execute them
+    /// keeps the default, `None`, and the expression lowering reports the form (`RTL0223`).
+    fn effect(&mut self, _node: u32) -> Option<ValueId> {
+        None
     }
 }
 
@@ -186,13 +222,17 @@ fn classify(ex: &Exchange) -> Vec<Diagnostic> {
 /// `RTL0302` for a construct that is not supported, `RTL0303` for a record that the construct
 /// table does not know or marks as supported, and the lowering codes (`RTL0202`, `RTL0217`,
 /// `RTL0226` to `RTL0229` and the codes of expressions) for the module that fails first.
-pub fn lower(ex: &Exchange, libs: Option<&LibSet>) -> Result<Lowered, Vec<Diagnostic>> {
+pub fn lower(
+    ex: &Exchange,
+    opts: &LowerOptions,
+    libs: Option<&LibSet>,
+) -> Result<Lowered, Vec<Diagnostic>> {
     let mut diags = classify(ex);
     if diags.iter().any(|d| d.severity == Severity::Error) {
         return Err(diags);
     }
     let mut fold = Fold::default();
-    let lowered = module::lower_modules(ex, libs, &mut fold, &mut diags);
+    let lowered = module::lower_modules(ex, opts, libs, &mut fold, &mut diags);
     match lowered {
         Ok((ir, tops)) => {
             diags.extend(fold.finish());
@@ -232,6 +272,11 @@ mod tests {
     use crate::codes::{RTL0301, RTL0302};
     use crate::exchange::build::{ExBuilder, span};
 
+    const OPTS: LowerOptions = LowerOptions {
+        array_warn_bits: 4096,
+        unroll_limit: 65536,
+    };
+
     fn with_construct(context: &str, name: &str) -> Exchange {
         let mut b = ExBuilder::new();
         b.construct(context, name, span());
@@ -241,7 +286,7 @@ mod tests {
 
     #[test]
     fn ignored_construct_is_a_note() {
-        let l = lower(&with_construct("procedure", "initial"), None).unwrap();
+        let l = lower(&with_construct("procedure", "initial"), &OPTS, None).unwrap();
         assert_eq!(l.diags.len(), 1);
         assert_eq!(l.diags[0].code, RTL0301);
         assert_eq!(l.diags[0].severity, Severity::Note);
@@ -249,7 +294,7 @@ mod tests {
 
     #[test]
     fn error_construct_fails_before_building() {
-        let d = lower(&with_construct("expression", "==="), None).unwrap_err();
+        let d = lower(&with_construct("expression", "==="), &OPTS, None).unwrap_err();
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].code, RTL0302);
         assert!(
@@ -262,14 +307,19 @@ mod tests {
 
     #[test]
     fn unknown_and_supported_records_are_rtl0303() {
-        let d = lower(&with_construct("expression", "no such construct"), None).unwrap_err();
+        let d = lower(
+            &with_construct("expression", "no such construct"),
+            &OPTS,
+            None,
+        )
+        .unwrap_err();
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].code, RTL0303);
         assert_eq!(
             d[0].message,
             "`no such construct` in `expression` is not in the construct table"
         );
-        let d = lower(&with_construct("expression", "+"), None).unwrap_err();
+        let d = lower(&with_construct("expression", "+"), &OPTS, None).unwrap_err();
         assert_eq!(d[0].code, RTL0303);
         assert_eq!(
             d[0].message,

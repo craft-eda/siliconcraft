@@ -11,13 +11,16 @@
 //!   the construct records first and fails with all errors before it builds anything. Then it
 //!   makes one Word module per exchange module, callees first, with the input and output
 //!   ports (an unpacked array or struct port is split into one port per element or field),
-//!   the continuous assignments and the instances. Modules that differ in parameters get
+//!   the continuous assignments, the procedures and the instances. Modules that differ in parameters get
 //!   names `<def>`, `<def>__1`, and so on. An instance of a module that the RTL does not
 //!   define calls a library module, named after the cell of the loaded library set. The
 //!   drivers of every bit are planned first: bits with two drivers are `RTL0202`, bits that
 //!   nothing drives read as the default of IEEE 1800-2023 Table 6-7 (`RTL0203`), and
-//!   assignments in a loop with no logic are `RTL0217`. Procedures are not lowered yet
-//!   (`RTL0228`). The expressions and constants are lowered by `lower::expr`.
+//!   assignments in a loop with no logic are `RTL0217`. The expressions and constants are
+//!   lowered by `lower::expr`. A procedure is lowered by symbolic execution of its statements
+//!   (`lower::stmt`, `lower::state`): `if` and `case` merge, loops unroll up to
+//!   `frontend.unroll_limit` ([`knobs::FrontendKnobs`]), calls inline, and each written range
+//!   becomes logic, a latch or a register (`lower::proc`).
 
 pub mod codes;
 pub mod constructs;
@@ -26,9 +29,11 @@ pub(crate) mod fold;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub mod fuzz;
+pub mod knobs;
 pub mod lower;
 pub mod rtl;
 pub mod slang;
 
 pub use codes::CODES;
 pub use constructs::{CONSTRUCTS, INVENTORY, VERSIONS, lookup};
+pub use knobs::FrontendKnobs;

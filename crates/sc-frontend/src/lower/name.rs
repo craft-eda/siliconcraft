@@ -101,6 +101,39 @@ impl Layouts {
         Layouts { bits }
     }
 
+    /// The bits of storage of type `ty`.
+    ///
+    /// # Errors
+    /// `RTL0222` when the storage is more than the Word IR holds in one value.
+    pub(crate) fn width_of(
+        &self,
+        ex: &Exchange,
+        ty: u32,
+        what: &str,
+        span: &Span,
+    ) -> Result<u32, Diagnostic> {
+        let total = usize::try_from(ty)
+            .ok()
+            .and_then(|i| self.bits.get(i))
+            .copied()
+            .unwrap_or(u64::MAX);
+        match u32::try_from(total) {
+            Ok(w) if w <= MAX_WIDTH => Ok(w),
+            _ => Err(Diagnostic::error(
+                RTL0222,
+                format!(
+                    "`{what}` has {} bits of storage, more than the {MAX_WIDTH} bits of one Word IR value",
+                    if total == u64::MAX {
+                        "more than 2^64".to_owned()
+                    } else {
+                        total.to_string()
+                    }
+                ),
+            )
+            .at(location(ex, span))),
+        }
+    }
+
     /// The leaves of a variable of type `ty`, in declaration order: array elements from the
     /// left bound to the right bound, struct fields in order. A packed type is one leaf. The
     /// first leaf holds the lowest bits of the storage.

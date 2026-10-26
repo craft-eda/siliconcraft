@@ -8,7 +8,8 @@
 //! and rewrites each set bit by bit: a bit of a bitwise op is a one-bit op of the same bits of
 //! its operands, and a bit of a `slice`, `concat`, `replicate`, extension or shift by a constant is the
 //! bit it selects, with no op. A set that nothing outside it reads is dead and is killed. A set
-//! of more than [`MAX_SPLIT_OPS`] bits is not split (note `RTL0233`). If the bit-level graph still has a cycle, the set is left as it is and
+//! whose results have more than [`MAX_SPLIT_BITS`] bits together is not split (note `RTL0233`).
+//! If the bit-level graph still has a cycle, the set is left as it is and
 //! the verifier reports the cycle (`WRD0104`). A cycle through another op (an `add`, a shift, a
 //! register) is not touched. Every walk uses an explicit stack.
 
@@ -25,10 +26,10 @@ use sc_word::{Bits, OpId, OpKind, OpSpec, SrcSpan, ValueId, WordIr};
 use super::Cx;
 use crate::codes::RTL0233;
 
-/// The most one-bit ops that the split of one set may make, counted as the bits of all results
-/// of the set (proposed, 2^20: the work of a split is bounded by a constant, and a set above it
-/// is kept for the verifier; to be measured on the corpus).
-pub(super) const MAX_SPLIT_OPS: u64 = 1 << 20;
+/// The most result bits that the ops of one set may have together (proposed, 2^20). The split
+/// makes at most one one-bit op per result bit, so the work of a split is bounded by a constant;
+/// a set above the limit is kept for the verifier. To be measured on the corpus.
+pub(super) const MAX_SPLIT_BITS: u64 = 1 << 20;
 
 /// Whether an op is a bitwise op for the split: a bit of its result is a bit of its operands.
 fn bitwise(ir: &WordIr, op: OpId) -> bool {
@@ -423,7 +424,7 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
             .flat_map(|o| cx.ir.op_results(*o))
             .map(|v| u64::from(cx.ir.value_width(ValueId::new(v))))
             .sum();
-        if bits_of_set > MAX_SPLIT_OPS {
+        if bits_of_set > MAX_SPLIT_BITS {
             let at = cx
                 .ir
                 .op_span(set_ops[0])
@@ -435,10 +436,10 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
             let mut note = Diagnostic::note(
                 RTL0233,
                 format!(
-                    "a cycle of {bits_of_set} bits of bitwise ops is not split bit by bit because it is above the limit of {MAX_SPLIT_OPS}; the verifier reports it as a cycle"
+                    "a cycle of bitwise ops with {bits_of_set} result bits is not split bit by bit because it is above the limit of {MAX_SPLIT_BITS} result bits; the verifier reports it as a cycle"
                 ),
             )
-            .with_payload(serde_json::json!({"bits": bits_of_set, "limit": MAX_SPLIT_OPS}));
+            .with_payload(serde_json::json!({"bits": bits_of_set, "limit": MAX_SPLIT_BITS}));
             if let Some(at) = at {
                 note = note.at(at);
             }

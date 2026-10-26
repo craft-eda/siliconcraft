@@ -61,6 +61,12 @@ pub const INST_CONN_NAMES: Code = Code::new("RTL0125");
 pub const LIB_CELL_DEFINED: Code = Code::new("RTL0126");
 /// A connection to a library cell has no pin name.
 pub const POSITIONAL_CONN: Code = Code::new("RTL0127");
+/// A `break`, `continue` or `return` is outside its construct.
+pub const JUMP_OUTSIDE: Code = Code::new("RTL0128");
+/// An item of a `case inside` is an `inside` expression.
+pub const CASE_INSIDE_ITEM: Code = Code::new("RTL0129");
+/// A local variable is used with no declaration in scope.
+pub const LOCAL_UNDECLARED: Code = Code::new("RTL0130");
 /// The slang worker failed.
 pub const SLANG_FAILED: Code = Code::new("RTL0110");
 /// A `sys` node names a function that the exchange does not carry.
@@ -71,12 +77,38 @@ pub const RTL0201: Code = Code::new("RTL0201");
 pub const RTL0202: Code = Code::new("RTL0202");
 /// Bits are read and never driven.
 pub const RTL0203: Code = Code::new("RTL0203");
+/// A combinational procedure infers a latch.
+pub const RTL0204: Code = Code::new("RTL0204");
+/// An edge-sensitive procedure has more than one asynchronous control.
+pub const RTL0205: Code = Code::new("RTL0205");
+/// An asynchronous reset value is not constant.
+pub const RTL0206: Code = Code::new("RTL0206");
+/// An edge-sensitive procedure has no clock event.
+pub const RTL0207: Code = Code::new("RTL0207");
+/// The event list of a level-sensitive `always` misses a variable that the body reads.
+pub const RTL0208: Code = Code::new("RTL0208");
+/// A procedure unrolls or inlines more than `frontend.unroll_limit`.
+pub const RTL0209: Code = Code::new("RTL0209");
+/// A loop bound is not constant.
+pub const RTL0210: Code = Code::new("RTL0210");
+/// A subroutine calls itself.
+pub const RTL0211: Code = Code::new("RTL0211");
 /// An operand must be constant here.
 pub const RTL0213: Code = Code::new("RTL0213");
+/// The initial value of a register is ignored.
+pub const RTL0215: Code = Code::new("RTL0215");
 /// An input port of an instance is not connected.
 pub const RTL0216: Code = Code::new("RTL0216");
 /// A combinational loop through assignments only.
 pub const RTL0217: Code = Code::new("RTL0217");
+/// An `always` procedure has no event control at its top.
+pub const RTL0218: Code = Code::new("RTL0218");
+/// An event list is not a clock plus asynchronous controls.
+pub const RTL0219: Code = Code::new("RTL0219");
+/// The reset test does not match the edge of the asynchronous control.
+pub const RTL0220: Code = Code::new("RTL0220");
+/// A reset branch is not straight-line constant assignments.
+pub const RTL0221: Code = Code::new("RTL0221");
 /// A variable has more storage than one Word IR value holds.
 pub const RTL0222: Code = Code::new("RTL0222");
 /// An expression is not a packed value that the expression lowering accepts.
@@ -89,8 +121,6 @@ pub const RTL0225: Code = Code::new("RTL0225");
 pub const RTL0226: Code = Code::new("RTL0226");
 /// The connections of a library cell instance do not match the ports of the cell.
 pub const RTL0227: Code = Code::new("RTL0227");
-/// A module has procedures, which are not lowered.
-pub const RTL0228: Code = Code::new("RTL0228");
 /// The index of a continuous assignment target is not constant.
 pub const RTL0229: Code = Code::new("RTL0229");
 /// The initial value of a variable is not constant.
@@ -101,6 +131,28 @@ pub const RTL0231: Code = Code::new("RTL0231");
 pub const RTL0232: Code = Code::new("RTL0232");
 /// A cycle that exists by width only is above the limit of the bit split.
 pub const RTL0233: Code = Code::new("RTL0233");
+/// A subroutine called from a continuous context writes a variable.
+pub const RTL0234: Code = Code::new("RTL0234");
+/// A local variable is read before it is assigned.
+pub const RTL0235: Code = Code::new("RTL0235");
+/// A `foreach` does not iterate an unpacked array.
+pub const RTL0236: Code = Code::new("RTL0236");
+/// A write with a computed index needs more ops than the limit.
+pub const RTL0237: Code = Code::new("RTL0237");
+/// A procedure inlines more subroutine calls than `frontend.unroll_limit`.
+pub const RTL0238: Code = Code::new("RTL0238");
+/// A call or assignment with a side effect is in an operand that may not run.
+pub const RTL0239: Code = Code::new("RTL0239");
+/// A write outside the variable does nothing.
+pub const RTL0240: Code = Code::new("RTL0240");
+/// No event of a register can be told from the clock.
+pub const RTL0241: Code = Code::new("RTL0241");
+/// A reset event is not one signal.
+pub const RTL0242: Code = Code::new("RTL0242");
+/// An `always_ff` has no event list.
+pub const RTL0243: Code = Code::new("RTL0243");
+/// A write has bits outside the variable.
+pub const RTL0244: Code = Code::new("RTL0244");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::new("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -333,6 +385,21 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "An instance in the slang exchange names a library cell with the name of a module of the exchange. A module that the RTL defines is an instance of that module, never of a library cell. The message names the cell. Severity: error.",
     },
     CodeInfo {
+        code: JUMP_OUTSIDE,
+        summary: "break, continue or return outside its construct",
+        explanation: "A `break` or `continue` is not inside a loop of its own procedure or subroutine, or a `return` is not inside a subroutine. The checker finds it in the statements of a procedure or subroutine. slang does not accept such code, so this is a bug of the worker. The message names the statement. Severity: error.",
+    },
+    CodeInfo {
+        code: CASE_INSIDE_ITEM,
+        summary: "case inside item is an inside expression",
+        explanation: "An item of a `case inside` statement is an `inside` expression. A parenthesised `inside` expression used as an item is rejected too: it is a one-bit value that the selector would be compared with, which is not what a range item such as `[4:7]` means. The exchange has no form for a range item, so the worker writes a construct record `case inside range item` for the statement instead. This is a bug of the worker. Severity: error.",
+    },
+    CodeInfo {
+        code: LOCAL_UNDECLARED,
+        summary: "local variable used with no declaration in scope",
+        explanation: "An expression of a procedure or subroutine uses a variable of kind `local` that no `local` statement declares in an enclosing scope, and that is not an argument, the result or a `foreach` variable of its subroutine. The exchange holds one `local` statement for each declaration of a local variable, so this is a bug of the worker. The message names the variable. Severity: error.",
+    },
+    CodeInfo {
         code: POSITIONAL_CONN,
         summary: "exchange connection to a library cell has no pin name",
         explanation: "A connection name of an instance of a library cell in the slang exchange is empty. The worker does not know the pins of an undefined module, so it can emit only connections by name, and it reports a positional connection to an undefined module as an error. The message names the instance and the connection. Severity: error.",
@@ -360,9 +427,54 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Bits of a variable or net are read and no source drives them. A net reads as z (IEEE 1800-2023 6.6), a variable reads as the initial value of its declaration if it has one, else as the default of Table 6-7 (0 for a two-state type, x for a four-state type). The Word IR has no z or x, so z and x are a don't-care. The message names the variable and the bits, says what each range reads as, and the location is the first read. There is one warning per variable. Drive the bits, or declare an initial value. Severity: warning.",
     },
     CodeInfo {
+        code: RTL0204,
+        summary: "latch inferred in a combinational procedure",
+        explanation: "A combinational procedure (`always_comb`, or an `always` with an implicit or level-sensitive event list) does not assign some bits on every path, so those bits keep their old value (IEEE 1800-2023 9.2.2.2). They become a latch (`word.latch`) whose enable is the condition under which the bits are assigned. The message names the variable and the bits. Assign the bits on every path, or write `always_latch` if a latch is meant. Severity: warning.",
+    },
+    CodeInfo {
+        code: RTL0205,
+        summary: "more than one asynchronous control",
+        explanation: "The event list of an edge-sensitive procedure has the clock and two or more other events. A Word IR register has one asynchronous reset, so a second asynchronous control cannot be lowered. The message names the events. Use one asynchronous control, and make any other reset synchronous. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0206,
+        summary: "asynchronous reset value not constant",
+        explanation: "The reset branch of an edge-sensitive procedure assigns a value that is not a constant. The asynchronous reset of a Word IR register has a constant value, so the value must be known when the register is built. The message names the variable. Assign a constant in the reset branch, or make the reset synchronous. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0207,
+        summary: "no clock event",
+        explanation: "An edge-sensitive procedure has no event that is its clock: the outer `if` of its body tests every event as an asynchronous control. The clock is the event whose signal the outer `if` does not test. The message names the events. Add the clock to the event list, or test the clock signal only in the logic. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0208,
+        summary: "event list misses a variable that the body reads",
+        explanation: "An `always` procedure with a level-sensitive event list (no `posedge` or `negedge`) reads a variable that its list does not name. The procedure is lowered as combinational logic, so the missing name does not change the result, but a simulation would not run the body when that variable changes, and simulation and synthesis would differ. The message names the variables. Add them to the list, or write `@*` or `always_comb`. Severity: warning.",
+    },
+    CodeInfo {
+        code: RTL0209,
+        summary: "loop iterations above the limit",
+        explanation: "A procedure unrolls more loop iterations than `frontend.unroll_limit` (proposed 65536). The count covers the whole procedure, with its nested loops and the loops of the subroutines that it calls. The reset branch of a register is plain assignments, so it has no loop. The limit bounds the work and the size of the lowered logic. The message names the limit. Reduce the loop, or raise the knob. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0210,
+        summary: "loop bound not constant",
+        explanation: "The condition or the count of a loop is not a constant after the lowering has propagated the constants of the loop variables, so the loop cannot be unrolled. The message names the loop. Make the bound depend only on constants and on loop variables that the loop itself updates with constants. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0211,
+        summary: "recursive subroutine call",
+        explanation: "A subroutine calls itself, directly or through other subroutines. Calls are inlined, so a recursion has no end. The message names the subroutine. Write the recursion as a loop. Severity: error.",
+    },
+    CodeInfo {
         code: RTL0213,
         summary: "operand must be constant here",
         explanation: "An operator needs a constant operand where the RTL gives a computed one: the right side of `==?` and `!=?`, and the exponent of `**` unless the base is the constant 2 and the exponent is unsigned. The message names the operator and what is missing. Rewrite the expression so that the operand is a constant, or shift by the exponent. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0215,
+        summary: "initial value of a register ignored",
+        explanation: "A variable that an edge-sensitive procedure writes (a register) has an initial value in its declaration. A register without reset starts unknown in the netlist, so the value has no effect (see the construct table, `variable declaration assignment`). The note is folded: one per module, naming the variables. Reset the register if a start value is needed. Severity: note.",
     },
     CodeInfo {
         code: RTL0216,
@@ -375,6 +487,26 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Continuous assignments drive variables from each other in a loop and no logic is in it, as in `assign a = b; assign b = a;`. There is no value that the loop can take from an operator or a port. A loop that has logic in it is left in the Word IR and the verifier reports it as a combinational cycle. The message names the variables of the loop. Break the loop. Severity: error.",
     },
     CodeInfo {
+        code: RTL0218,
+        summary: "always without event control",
+        explanation: "An `always` procedure has no event control at the top: its body holds its own timing controls (a delay, a wait or an event control inside), which describes simulation behaviour and not logic. The message names the procedure. Put one event control at the top (`always @(...)`), or use `always_comb` or `always_ff`. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0219,
+        summary: "event list is not a clock plus asynchronous controls",
+        explanation: "The event list of a procedure mixes edge events (`posedge`, `negedge`) with plain events, or an `always_ff` has an event without an edge (`edge` or a plain signal). A register needs edge events only: one clock and, if any, one asynchronous control. The message names the event. Write the list with `posedge` and `negedge`, or use a combinational procedure for the plain events. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0220,
+        summary: "reset test does not match the asynchronous control",
+        explanation: "A register has an asynchronous control in its event list, and the outer `if` of the body does not test that signal as a plain test with the level of its edge. `negedge rst_n` needs `if (!rst_n)` or `if (rst_n == 0)`, and `posedge rst` needs `if (rst)`. The message says what the test does. Write the reset test first, with the level of the edge. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0221,
+        summary: "reset branch is not straight-line constant assignments",
+        explanation: "The reset branch of a register (the first branch of its outer `if`) holds something other than assignments of values to variables or constant selects of them: an `if`, a `case`, a loop, a call, a compound assignment or a computed index. The asynchronous reset of a Word IR register has a fixed value per bit, so the branch must be a list of plain assignments. The message names the construct. Write the reset branch as plain assignments, and move the logic to the other branch. Severity: error.",
+    },
+    CodeInfo {
         code: RTL0222,
         summary: "storage above the Word IR value width",
         explanation: "A variable of an unpacked array or struct type has more storage than the largest Word IR value, 16777216 bits. It is stored as one packed leaf per element or field, and the leaves together must fit one value. The message names the variable and its bits. Use a smaller array. Severity: error.",
@@ -382,7 +514,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0223,
         summary: "expression is not a packed value",
-        explanation: "The expression lowering got a form that is not a packed value: an assignment pattern, a struct field or an unpacked array element. It also gets, in an expression position, an assignment or a subroutine call, which the expression lowering does not lower. The message names the form. Severity: error.",
+        explanation: "The expression lowering got a form that is not a packed value: an assignment pattern, a struct field or an unpacked array element. It also gets an assignment, or a call of a subroutine that returns nothing, where a value is needed. The message names the form. Severity: error.",
     },
     CodeInfo {
         code: RTL0224,
@@ -403,11 +535,6 @@ pub const CODES: &[CodeInfo] = &[
         code: RTL0227,
         summary: "library cell connections do not match its ports",
         explanation: "An instance of a library cell connects a name that is not a signal port of the cell (a pin that does not exist, or a power, ground, analog, bidirectional or internal pin), or connects a port twice. The message names the instance, the cell and the port. Connect the signal pins of the cell by name. Severity: error.",
-    },
-    CodeInfo {
-        code: RTL0228,
-        summary: "procedures are not lowered",
-        explanation: "A module has procedures (`always_comb`, `always_ff`, `always_latch` or `always`). The lowering handles continuous assignments, instances and ports, and has no code for procedures. The message names the module and the number of procedures. Write the logic as continuous assignments. Severity: error.",
     },
     CodeInfo {
         code: RTL0229,
@@ -432,7 +559,62 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0233,
         summary: "cycle not split because of the limit",
-        explanation: "A cycle of bitwise ops that exists only by the width of a vector (for example a ripple written as one vector assignment) is rewritten bit by bit, which makes one op per bit. This one has more bits than the limit of 1048576 (proposed), so it was not rewritten and stays in the Word IR, where the verifier reports it as a combinational cycle (`WRD0104`). The message gives the bits and the limit. Write the logic in smaller vectors. Severity: note.",
+        explanation: "A cycle of bitwise ops that exists only by the width of a vector (for example a ripple written as one vector assignment) is rewritten bit by bit, which makes one op per result bit. The ops of this cycle have more result bits together than the limit of 1048576 (proposed), so it was not rewritten and stays in the Word IR, where the verifier reports it as a combinational cycle (`WRD0104`). The message gives the result bits and the limit. Write the logic in smaller vectors. Severity: note.",
+    },
+    CodeInfo {
+        code: RTL0234,
+        summary: "subroutine called from a continuous context writes a variable",
+        explanation: "A function that is called from a continuous assignment, a net declaration assignment or an instance connection writes a variable that is not its own (an output argument, or a variable of the module). A continuous context has no process that holds the write, so the call can only compute a value. The message names the variable and the subroutine. Return the value instead, or call the subroutine from a procedure. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0235,
+        summary: "local variable read before it is assigned",
+        explanation: "A variable that is local to a procedure, a block or a subroutine is read on a path where it was not assigned. It reads as the default of IEEE 1800-2023 Table 6-7 (0 for a two-state type and x, which is a don't care here, for a four-state type). The message names the variable and the bits. There is one warning per variable and procedure. Assign the variable before the read. Severity: warning.",
+    },
+    CodeInfo {
+        code: RTL0236,
+        summary: "foreach does not iterate an unpacked array",
+        explanation: "A `foreach` names an array that has no unpacked dimension for each loop variable: the exchange carries packed dimensions as one vector, so their bounds are not known. The message names the number of variables and of dimensions. Use a `for` loop over the packed bits. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0237,
+        summary: "write with a computed index above the limit",
+        explanation: "A procedure writes a variable with an index that is computed, and the logic that selects the written bits would need more than 4194304 ops (the product of the width of the variable and the width of the select, proposed). The message gives the numbers. Narrow the select, or write the bits with constant indices in a loop. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0238,
+        summary: "subroutine calls above the limit",
+        explanation: "A procedure inlines more subroutine calls than `frontend.unroll_limit` (proposed 65536). The count covers the whole procedure, with the calls inside the subroutines that it calls, and a continuous assignment with calls counts as one. The limit bounds the work and the size of the lowered logic. The message names the limit. Raise the knob, or call the subroutine fewer times. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0239,
+        summary: "side effect in an operand that may not run",
+        explanation: "An assignment, or a call of a subroutine that writes a variable that is not its own (an output or inout argument, or a variable of the module), is the right operand of `&&`, `||` or `->`, or an arm of `?:`. The lowering runs a call or an assignment of an expression before the expression, so the write would happen on every path and not only where the operand runs. The message names the form. Move the call or assignment to a statement of its own under an `if`. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0240,
+        summary: "write outside the variable does nothing",
+        explanation: "A procedure writes a select that lies wholly outside the variable, with an index that the loop propagation folded to a constant: a write of `c[8]` to `logic [7:0] c`. The write does nothing (IEEE 1800-2023 7.4.5 and 11.5.1), so the lowering drops it. The note is folded: one per variable and procedure, with the number of writes and the first location. Severity: note.",
+    },
+    CodeInfo {
+        code: RTL0244,
+        summary: "bits outside the variable are not written",
+        explanation: "A procedure writes a select of which only some bits are inside the variable, with an index that is a constant after loop propagation: the last step of `c[i + 1 +: 2]` over `logic [7:0] c` writes `c[8:7]`. A write affects only the bits that are in range (IEEE 1800-2023 11.5.1), so the lowering writes those and drops the others. The note is folded: one per variable and procedure, with the number of writes and the first location. Severity: note.",
+    },
+    CodeInfo {
+        code: RTL0241,
+        summary: "clock cannot be told from a reset",
+        explanation: "An edge-sensitive procedure has two events and the outer `if` of its body tests neither of them as a reset, so either could be the clock. The message names the events. Test the reset signal in the outer `if`. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0242,
+        summary: "reset event is not one signal",
+        explanation: "The asynchronous event of a register is an expression that reads no variable or several variables, so the outer `if` cannot test it as a reset. The message names the event. Use one signal as the asynchronous control. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0243,
+        summary: "always_ff without an event list",
+        explanation: "An `always_ff` procedure has no event list, or an `always` has an empty one, so it has no clock. slang does not accept this, so it is a bug of the worker. Severity: error.",
     },
     CodeInfo {
         code: RTL0301,
@@ -527,24 +709,50 @@ mod tests {
             (INST_CONN_NAMES, "error"),
             (LIB_CELL_DEFINED, "error"),
             (POSITIONAL_CONN, "error"),
+            (JUMP_OUTSIDE, "error"),
+            (CASE_INSIDE_ITEM, "error"),
+            (LOCAL_UNDECLARED, "error"),
             (RTL0201, "error"),
             (RTL0202, "error"),
             (RTL0203, "warning"),
+            (RTL0204, "warning"),
+            (RTL0205, "error"),
+            (RTL0206, "error"),
+            (RTL0207, "error"),
+            (RTL0208, "warning"),
+            (RTL0209, "error"),
+            (RTL0210, "error"),
+            (RTL0211, "error"),
             (RTL0213, "error"),
+            (RTL0215, "note"),
             (RTL0216, "warning"),
             (RTL0217, "error"),
+            (RTL0218, "error"),
+            (RTL0219, "error"),
+            (RTL0220, "error"),
+            (RTL0221, "error"),
             (RTL0222, "error"),
             (RTL0223, "error"),
             (RTL0224, "error"),
             (RTL0225, "note"),
             (RTL0226, "error"),
             (RTL0227, "error"),
-            (RTL0228, "error"),
             (RTL0229, "error"),
             (RTL0230, "error"),
             (RTL0231, "note"),
             (RTL0232, "error"),
             (RTL0233, "note"),
+            (RTL0234, "error"),
+            (RTL0235, "warning"),
+            (RTL0236, "error"),
+            (RTL0237, "error"),
+            (RTL0238, "error"),
+            (RTL0239, "error"),
+            (RTL0240, "note"),
+            (RTL0241, "error"),
+            (RTL0242, "error"),
+            (RTL0243, "error"),
+            (RTL0244, "note"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),

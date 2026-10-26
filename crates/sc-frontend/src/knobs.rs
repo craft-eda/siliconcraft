@@ -1,0 +1,81 @@
+//! The knobs of the RTL frontend.
+
+use sc_api::diag::{Code, Diagnostic};
+use sc_api::knob::{KnobValues, Knobs};
+
+use crate::lower::LowerOptions;
+
+sc_api::knobs! {
+    /// Knobs of the RTL frontend.
+    pub struct FrontendKnobs in "frontend" {
+        /// The storage of an unpacked array above which lowering warns, in bits.
+        array_warn_bits: i64 = 4096, range(0, i64::MAX), proposed, experimental, semantic;
+        /// The most loop iterations, and the most inlined subroutine calls, that one procedure
+        /// unrolls. The loops of a procedure count together, nested loops included, and so do
+        /// the loops of the subroutines that it calls.
+        unroll_limit: i64 = 65536, range(1, i64::MAX), proposed, experimental, semantic;
+    }
+}
+
+impl LowerOptions {
+    /// The options of lowering from resolved knob values.
+    ///
+    /// # Errors
+    /// `API0003` when a value is missing, has the wrong type or is negative.
+    pub fn from_knobs(v: &KnobValues) -> Result<LowerOptions, Diagnostic> {
+        let k = FrontendKnobs::from_values(v)?;
+        let nonneg = |name: &str, x: i64| {
+            u64::try_from(x).map_err(|_| {
+                Diagnostic::error(
+                    Code::new("API0003"),
+                    format!("knob `frontend.{name}` is negative"),
+                )
+            })
+        };
+        Ok(LowerOptions {
+            array_warn_bits: nonneg("array_warn_bits", k.array_warn_bits)?,
+            unroll_limit: nonneg("unroll_limit", k.unroll_limit)?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_api::knob::{KnobClass, KnobValue, Provenance};
+
+    use super::*;
+
+    #[test]
+    fn knob_defaults_match_spec() {
+        let defs = FrontendKnobs::defs();
+        assert_eq!(defs.len(), 2);
+        assert_eq!(defs[0].name, "frontend.array_warn_bits");
+        assert_eq!(defs[0].default, KnobValue::Int(4096));
+        assert_eq!(defs[0].class, KnobClass::Semantic);
+        assert_eq!(defs[1].name, "frontend.unroll_limit");
+        assert_eq!(defs[1].default, KnobValue::Int(65536));
+        assert_eq!(defs[1].class, KnobClass::Semantic);
+        for d in &defs {
+            assert_eq!(d.provenance, Provenance::Proposed, "{}", d.name);
+        }
+        let k = FrontendKnobs::default();
+        assert_eq!((k.array_warn_bits, k.unroll_limit), (4096, 65536));
+    }
+
+    fn values(array: i64, unroll: i64) -> KnobValues {
+        let mut v = KnobValues::new();
+        v.insert("frontend.array_warn_bits".into(), KnobValue::Int(array));
+        v.insert("frontend.unroll_limit".into(), KnobValue::Int(unroll));
+        v
+    }
+
+    #[test]
+    fn options_come_from_knob_values() {
+        let o = LowerOptions::from_knobs(&values(100, 7)).unwrap();
+        assert_eq!((o.array_warn_bits, o.unroll_limit), (100, 7));
+        let e = LowerOptions::from_knobs(&values(-1, 7)).unwrap_err();
+        assert_eq!(e.message, "knob `frontend.array_warn_bits` is negative");
+        let e = LowerOptions::from_knobs(&KnobValues::new()).unwrap_err();
+        assert_eq!(e.message, "knob `frontend.array_warn_bits` has no value");
+    }
+}

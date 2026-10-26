@@ -5,7 +5,7 @@
 use sc_api::diag::Severity;
 use sc_db::{Design, LibSet};
 use sc_frontend::exchange::build::ExBuilder;
-use sc_frontend::lower::lower;
+use sc_frontend::lower::{LowerOptions, lower};
 use sc_libbuild::{LibInputs, SourceFile, build};
 
 fn file(path: &std::path::Path) -> SourceFile {
@@ -33,6 +33,14 @@ fn sky130(dir: &std::path::Path) -> LibSet {
     let path = dir.join("hd.sclib");
     std::fs::write(&path, &built.bytes).unwrap();
     LibSet::load("tt", &[path.display().to_string()]).unwrap()
+}
+
+/// The options of lowering.
+fn opts() -> LowerOptions {
+    LowerOptions {
+        array_warn_bits: 4096,
+        unroll_limit: 65536,
+    }
 }
 
 /// The library set, built once.
@@ -63,7 +71,7 @@ fn library_cell_instance_lowers_to_library_module() {
     );
     m.done();
     let ex = b.finish(&[0]);
-    let l = lower(&ex, Some(libs)).unwrap_or_else(|d| panic!("{d:#?}"));
+    let l = lower(&ex, &opts(), Some(libs)).unwrap_or_else(|d| panic!("{d:#?}"));
     assert!(
         l.diags.iter().all(|d| d.severity != Severity::Error),
         "{:?}",
@@ -97,7 +105,7 @@ fn library_cell_instance_lowers_to_library_module() {
     assert!(report.diags.is_empty(), "{:?}", report.diags);
 
     // Without the library set, the same RTL is an error: the module is undefined.
-    let d = lower(&ex, None).unwrap_err();
+    let d = lower(&ex, &opts(), None).unwrap_err();
     assert_eq!(d.len(), 1, "{d:#?}");
     assert_eq!(d[0].code.as_str(), "RTL0226");
 }
@@ -111,7 +119,7 @@ fn verify_codes(
     let mut m = b.module("top");
     build(&mut m, t1);
     m.done();
-    let l = lower(&b.finish(&[0]), Some(libs())).unwrap_or_else(|d| panic!("{d:#?}"));
+    let l = lower(&b.finish(&[0]), &opts(), Some(libs())).unwrap_or_else(|d| panic!("{d:#?}"));
     let r = sc_word::verify(
         &l.ir,
         &Design::new().dp_regions,
