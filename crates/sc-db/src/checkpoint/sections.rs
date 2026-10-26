@@ -595,6 +595,7 @@ pub(crate) fn region_kind_code(k: RegionKind) -> u8 {
         RegionKind::Fence => 0,
         RegionKind::Guide => 1,
         RegionKind::Plain => 2,
+        RegionKind::Inclusive => 3,
     }
 }
 
@@ -605,6 +606,7 @@ pub(crate) fn region_kind_from_code(c: u8) -> Option<RegionKind> {
         0 => RegionKind::Fence,
         1 => RegionKind::Guide,
         2 => RegionKind::Plain,
+        3 => RegionKind::Inclusive,
         _ => return None,
     })
 }
@@ -1831,11 +1833,26 @@ fn check_logic_refs(d: &Design) -> Result<(), CheckpointError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::design::Design;
     use crate::tables::{MasterRef, PlaceStatus};
     use sc_core::geom::{Orient, Point};
     use sc_core::id::{ModuleId, NameId, NetId};
     use std::sync::Arc;
+
+    #[test]
+    fn region_kind_codes_are_pinned() {
+        for (k, c) in [
+            (RegionKind::Fence, 0),
+            (RegionKind::Guide, 1),
+            (RegionKind::Plain, 2),
+            (RegionKind::Inclusive, 3),
+        ] {
+            assert_eq!(region_kind_code(k), c);
+            assert_eq!(region_kind_from_code(c), Some(k));
+        }
+        assert_eq!(region_kind_from_code(4), None);
+    }
 
     #[test]
     fn sections_table_is_sorted() {

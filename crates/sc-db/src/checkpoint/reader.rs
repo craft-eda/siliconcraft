@@ -1385,7 +1385,7 @@ mod tests {
             (
                 "regions.kind",
                 "not allowed",
-                mutated(base(), "regions.kind", bytes_at(0, vec![3])),
+                mutated(base(), "regions.kind", bytes_at(0, vec![4])),
             ),
         ];
         expect_physical_error(cases, |_| db.high_water());

@@ -90,6 +90,8 @@ pub enum RegionKind {
     Guide,
     /// A named set of rectangles with no placement rule.
     Plain,
+    /// Its groups must be inside, and other instances may be too.
+    Inclusive,
 }
 
 /// True when `r.lo` is not above or right of `r.hi`. Rectangles in the database are
