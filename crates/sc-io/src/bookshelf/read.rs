@@ -326,7 +326,7 @@ pub fn read_aux(src: &[u8], file: &str) -> ReadResult<Aux> {
             }
             let key = rd.text(t[0])?;
             if !key.eq_ignore_ascii_case("RowBasedPlacement") {
-                rd.unknown(key, t[0].span());
+                rd.ignored("aux_key", t[0].span());
             }
             for &f in &t[2..] {
                 let name = rd.name(f)?;
@@ -432,7 +432,8 @@ fn node_line(rd: &mut Rd<'_>, t: &[Tok]) -> Step<Node> {
         } else if rd.is(k, "terminal_NI") {
             kind = NodeKind::TerminalNi;
         } else {
-            rd.ignored("node_type_word", k.span());
+            let word = rd.text(k)?;
+            rd.unknown(word, k.span());
         }
     }
     Ok(Node { name, size, kind })
@@ -707,11 +708,11 @@ pub fn read_scl(src: &[u8], file: &str) -> ReadResult<Vec<SclRow>> {
                 return Ok(());
             }
             if rd.is(t[0], "CoreRow") {
+                seen += 1;
                 if open.is_some() {
                     open = None;
                     return Err(rd.fail(BKS0001, "a CoreRow inside a CoreRow", t[0].span()));
                 }
-                seen += 1;
                 open = Some(OpenRow {
                     start: t[0].span().start as usize,
                     skip: true,
@@ -1123,9 +1124,10 @@ mod tests {
     }
 
     #[test]
-    fn aux_unknown_key_warns() {
+    fn aux_other_key_is_noted() {
         let (a, d) = read_aux(b"Design : a.nodes b.aux\n", "a.aux").unwrap();
-        assert_eq!(codes(&d), ["BKS0004", "BKS0003"]);
+        assert_eq!(codes(&d), ["BKS0003", "BKS0003"]);
+        assert_eq!(d[0].payload["construct"], "aux_key");
         assert_eq!(a.files.len(), 1);
     }
 
@@ -1219,11 +1221,26 @@ mod tests {
     }
 
     #[test]
+    fn a_malformed_row_adds_no_row_count_warning() {
+        let src =
+            "UCLA scl 1.0\nNumRows : 2\nCoreRow Horizontal\n Height : 3\nCoreRow Horizontal\n";
+        let diags = read_scl(src.as_bytes(), "a").unwrap_err();
+        assert_eq!(codes(&diags), ["BKS0001"]);
+    }
+
+    #[test]
+    fn pins_of_a_rejected_net_still_count() {
+        let src = "UCLA nets 1.0\nNumNets : 1\nNumPins : 2\nNetDegree : x n\n a I\n b I\n";
+        let diags = read_nets(src.as_bytes(), "a").unwrap_err();
+        assert_eq!(codes(&diags), ["BKS0005"]);
+    }
+
+    #[test]
     fn unknown_keywords_warn_once() {
         let src = "UCLA nodes 1.0\nNumFoo : 3\nNumFoo : 4\na 1 1 weird\n";
         let (_, d) = read_nodes(src.as_bytes(), "a.nodes").unwrap();
-        // The free fourth field is a note, not an unknown keyword.
-        assert_eq!(codes(&d), ["BKS0004", "BKS0003"]);
+        // A fourth word other than terminal and terminal_NI is an unknown keyword.
+        assert_eq!(codes(&d), ["BKS0004", "BKS0004"]);
         assert_eq!(d[0].payload["count"], 2);
         let src = "UCLA scl 1.0\nNumRows : 0\nFoo : 3\n";
         let (_, d) = read_scl(src.as_bytes(), "a.scl").unwrap();

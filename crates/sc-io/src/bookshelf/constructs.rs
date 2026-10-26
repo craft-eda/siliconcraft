@@ -14,13 +14,15 @@ use crate::coverage::{Construct, Support, construct_table};
 /// Every construct the reader knows, by (context, name). Anything else in a position where a
 /// keyword is expected is unknown (`BKS0004`).
 pub const CONSTRUCTS: &[Construct] = construct_table! {
-    Supported("aux", ""; "RowBasedPlacement", ".nodes", ".nets", ".wts", ".pl", ".scl");
+    Supported("aux", "any other design key is ignored with a note"; "RowBasedPlacement");
+    Supported("aux", ""; ".nodes", ".nets", ".wts", ".pl", ".scl");
+    Ignored("aux", "aux key ignored"; "aux_key");
     Ignored("aux", "the extension names the file being read, not a file kind"; "aux");
     Ignored("aux", "the routing grid and capacities are lost"; ".route");
     Error("aux", "non-rectangular nodes need obstruction shapes that the synthetic library does not make"; ".shapes");
     Supported("nodes", ""; "UCLA nodes", "NumNodes", "NumTerminals", "node_line", "terminal",
         "terminal_NI");
-    Ignored("nodes", "the type word is not stored"; "node_type_word");
+    Ignored("nodes", "a fourth word other than terminal is warned about as an unknown keyword and not stored"; "node_type_word");
     Supported("nets", ""; "UCLA nets", "NumNets", "NumPins", "NetDegree", "pin_line", "I", "O",
         "B");
     Error("nets", "a net needs a name"; "NetDegree without name");

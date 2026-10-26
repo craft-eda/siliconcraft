@@ -5,8 +5,9 @@
 # reference: `Limbo BookshelfParser.yy <rule>` or `Limbo BookshelfScanner.ll <token>` at commit 6c115bfb1d4dca3a92044d505ee00456aac2bd45 (github.com/limbo018/Limbo, MIT, `nix build .#limbo-src`). The scanner matches every keyword without regard to case.
 # note: a remark about the entry.
 name	context	version	reference	note
-RowBasedPlacement	aux	extra	the design key of the aux line in benchmark files, the grammar takes any string	
-aux	aux	extra	scanner token, unused by any rule	
+RowBasedPlacement	aux	extra	the design key of the aux line in benchmark files, the grammar takes any string	any other key is ignored with a note
+aux	aux	extra	scanner token, unused by any rule	a `.aux` file name in an aux entry is ignored with a note
+aux_key	aux	extra	the grammar takes any string as the design key	the key is not stored
 .nodes	aux	Limbo	Limbo BookshelfDriver.cc read	file kind chosen by the file suffix
 .nets	aux	Limbo	Limbo BookshelfDriver.cc read	file kind chosen by the file suffix
 .wts	aux	Limbo	Limbo BookshelfDriver.cc read	file kind chosen by the file suffix
@@ -18,7 +19,7 @@ UCLA nodes	nodes	Limbo	Limbo BookshelfParser.yy nodes_header
 NumNodes	nodes	Limbo	Limbo BookshelfScanner.ll NumNodes	rule nodes_number
 NumTerminals	nodes	Limbo	Limbo BookshelfScanner.ll NumTerminals	rule nodes_number
 node_line	nodes	Limbo	Limbo BookshelfParser.yy nodes_node_entry	
-node_type_word	nodes	Limbo	Limbo BookshelfParser.yy nodes_node_entry	free fourth field, passed to a callback that ignores it
+node_type_word	nodes	Limbo	Limbo BookshelfParser.yy nodes_node_entry	free fourth field; Limbo ignores it, the reader warns about a word that is not terminal
 terminal	nodes	Limbo	Limbo BookshelfScanner.ll terminal	
 terminal_NI	nodes	Limbo	Limbo BookshelfScanner.ll terminal_NI	
 UCLA nets	nets	Limbo	Limbo BookshelfParser.yy nets_header	
