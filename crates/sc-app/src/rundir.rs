@@ -23,7 +23,10 @@ pub const LAYOUT: &[(&str, &str)] = &[
         "The events of the run, one JSON object per line.",
     ),
     ("metrics.parquet", "The metrics of the run."),
-    ("checkpoints", "One checkpoint file per step."),
+    (
+        "checkpoints",
+        "One checkpoint file per step; a query step has a small alias file.",
+    ),
     ("report", "Reports of the run."),
     (
         "work",

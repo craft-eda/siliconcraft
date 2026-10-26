@@ -20,7 +20,7 @@ A resume from another working directory with relative library paths therefore gi
 
 ## Evidence
 
-- Libraries are megabytes: the `.sclib` that `lib_load_sky130` builds from the sky130_fd_sc_hd tt_025C_1v80 Liberty file (12,841,637 bytes), the nom technology LEF (18,167 bytes) and the 437 cell LEFs is 3,535,601 bytes. A run writes one checkpoint per step. Storing the library in each checkpoint would copy it every step. The body digest is the identity of a library (page "Library identity"), so a path and a digest are enough to find the same library again and to know when it is not the same.
+- Libraries are megabytes: the `.sclib` that `lib_load_sky130` builds from the sky130_fd_sc_hd tt_025C_1v80 Liberty file (12,841,637 bytes), the nom technology LEF (18,167 bytes) and the 437 cell LEFs is 3,535,601 bytes. A run writes one checkpoint per step, except that a query step writes a small alias file that names the checkpoint holding its design. Storing the library in each checkpoint would copy it every step. The body digest is the identity of a library (page "Library identity"), so a path and a digest are enough to find the same library again and to know when it is not the same.
 - The step hash already covers the `.sclib` body digest of the input of `lib.load`, so a changed library changes the hash of every later step. The digest check at load time catches a file that was changed after the checkpoint was written, which the hash cannot.
 - Equal layer and site lists make `LayerId` and `SiteId` plain indices. Without that rule, every use of a layer would need the library it belongs to.
 

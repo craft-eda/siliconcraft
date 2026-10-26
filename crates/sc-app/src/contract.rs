@@ -36,6 +36,22 @@ fn metas<'a>(
         .filter_map(|p| reg.command(p.command).map(|c| (p.command, c.meta())))
 }
 
+/// True if the step is a query: its command and every hook are registered queries, and no
+/// hook is Python (Python can change the design). A query does not change the design, so its
+/// output is its input.
+pub(crate) fn is_query(reg: &Registry, step: &Step) -> bool {
+    let python = step
+        .pre
+        .iter()
+        .chain(&step.post)
+        .any(|h| matches!(h, crate::flow::Hook::Python { .. }));
+    !python
+        && parts(step).into_iter().all(|p| {
+            reg.command(p.command)
+                .is_some_and(|c| c.meta().kind == sc_api::command::CommandKind::Query)
+        })
+}
+
 /// Runs the contracts of one step over `before`: for each of its pre hooks, its command
 /// and its post hooks, in order, the `requires` must hold, then `provides` is added and
 /// `invalidates` is removed.
@@ -194,6 +210,29 @@ mod tests {
     #[derive(Deserialize, schemars::JsonSchema)]
     struct NoParams {}
 
+    /// A query: it provides and invalidates nothing.
+    struct Ask;
+
+    impl Command<Ctx> for Ask {
+        type Params = NoParams;
+        type Output = ();
+
+        fn meta(&self) -> CommandMeta {
+            CommandMeta::new(
+                "t.ask",
+                "A test query.",
+                CommandKind::Query,
+                Stability::Experimental,
+                &[],
+                &[],
+            )
+        }
+
+        fn run(&self, _: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+            Ok(())
+        }
+    }
+
     struct Cmd {
         id: &'static str,
         requires: &'static [Fact],
@@ -240,7 +279,22 @@ mod tests {
         r.add(c("t.drop", &[], &[], &[Netlist]));
         r.add(c("t.report", &[], &[], &[]));
         r.add(c("t.write", &[Legal], &[], &[]));
+        r.add(Box::new(Ask));
         r.finish().unwrap()
+    }
+
+    #[test]
+    fn python_hook_makes_a_query_step_a_mutation() {
+        let reg = reg();
+        let is_query = |extra: &str| {
+            let flow = Flow::parse(&step("s", "t.ask", extra), "f.toml", &reg).unwrap();
+            is_query(&reg, &flow.steps[0])
+        };
+        assert!(is_query(""));
+        assert!(is_query("pre = [{ command = \"t.ask\" }]"));
+        assert!(!is_query("pre = [{ python = \"x = 1\" }]"));
+        assert!(!is_query("post = [{ python = \"x = 1\" }]"));
+        assert!(!is_query("post = [{ command = \"t.load\" }]"));
     }
 
     fn step(path: &str, cmd: &str, extra: &str) -> String {

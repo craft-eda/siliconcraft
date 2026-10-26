@@ -108,6 +108,8 @@ pub(crate) const STORE_MISSING: Code = Code::new("APP0601");
 pub(crate) const STORE_HASH: Code = Code::new("APP0602");
 /// The stored checkpoint was written by another build.
 pub(crate) const STORE_BUILD: Code = Code::new("APP0603");
+/// The alias file of a query step is damaged.
+pub(crate) const STORE_ALIAS: Code = Code::new("APP0604");
 
 /// A step requires a fact that does not hold.
 pub(crate) const FACT_MISSING: Code = Code::new("APP0701");
@@ -165,6 +167,11 @@ pub const CODES: &[CodeInfo] = &[
         code: STORE_BUILD,
         summary: "the stored checkpoint was written by another build",
         explanation: "The stored checkpoint, copied from a run directory, was written by a build with another tool version than the running one. Results may differ between builds. With `--hermetic` this is an error: run the earlier steps again with this build. Without it this is a note and the run goes on. Severity: note.",
+    },
+    CodeInfo {
+        code: STORE_ALIAS,
+        summary: "the alias file of a query step is damaged",
+        explanation: "A query step does not change the design, so its entry in `checkpoints/` is a small `<step>.alias` file that names the earlier step holding the design and the hash of both. The file is missing a line, has a bad hash or step name, or is larger than an alias can be. Run the flow again from the step that wrote it. The message names the step. Severity: error.",
     },
     CodeInfo {
         code: COMMAND_ID,

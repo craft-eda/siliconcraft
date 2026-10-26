@@ -357,6 +357,11 @@ impl Command<Ctx> for Warn {
 
 /// The registry with the test commands.
 pub fn registry() -> Arc<Registry> {
+    registry_with(|_| {})
+}
+
+/// The registry with the test commands and those `extra` adds.
+pub fn registry_with(extra: impl FnOnce(&mut Registry)) -> Arc<Registry> {
     let mut r = Registry::new();
     for krate in registered() {
         for table in krate.codes {
@@ -377,6 +382,7 @@ pub fn registry() -> Arc<Registry> {
     r.add(Box::new(Warn));
     r.add(Box::new(SeeEnv));
     r.add(Box::new(Level));
+    extra(&mut r);
     Arc::new(r.finish().unwrap())
 }
 

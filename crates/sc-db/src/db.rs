@@ -42,6 +42,12 @@ impl SnapshotSource {
             .clone()
     }
 
+    /// True if `other` reads the same database, not just an equal one.
+    #[must_use]
+    pub fn same_db(&self, other: &SnapshotSource) -> bool {
+        Arc::ptr_eq(&self.current, &other.current)
+    }
+
     fn publish(&self, snap: Snapshot) {
         let mut guard = self.current.write().unwrap_or_else(PoisonError::into_inner);
         let old = std::mem::replace(&mut *guard, snap);
@@ -245,6 +251,12 @@ impl Db {
     pub fn set_undo_limit(&mut self, groups: usize) {
         self.undo_limit = groups;
         self.trim();
+    }
+
+    /// How many names the database holds, including names added by dropped transactions.
+    #[must_use]
+    pub fn name_count(&self) -> usize {
+        self.interner.len()
     }
 
     /// The text of a name. Names are never removed.

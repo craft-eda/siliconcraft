@@ -329,6 +329,23 @@ fn out_of(
     }
 }
 
+/// The state of the database that a query step must leave as it was.
+struct Marker {
+    source: sc_db::SnapshotSource,
+    epoch: sc_db::Epoch,
+    hwm: sc_db::HighWater,
+    names: usize,
+}
+
+impl Marker {
+    fn same_as(&self, other: &Marker) -> bool {
+        self.source.same_db(&other.source)
+            && self.epoch == other.epoch
+            && self.hwm == other.hwm
+            && self.names == other.names
+    }
+}
+
 impl Session {
     /// A session with an empty database and a store in a temporary folder.
     ///
@@ -570,13 +587,27 @@ impl Session {
             .install(|| span.in_scope(|| run_parts(&reg, ctx, step)))
     }
 
-    /// Records the facts of a step and saves its output.
+    /// What a query step must leave unchanged: the database itself (a command can swap
+    /// `ctx.db`), the epoch, the high-water marks and the number of names (a dropped
+    /// transaction still adds names).
+    fn marker(&self) -> Marker {
+        Marker {
+            source: self.ctx.db.source(),
+            epoch: self.ctx.db.snapshot().epoch,
+            hwm: self.ctx.db.high_water(),
+            names: self.ctx.db.name_count(),
+        }
+    }
+
+    /// Records the facts of a step and saves its output. A step that passes its input
+    /// through (`pass`) is recorded as an alias of its input if the store can.
     fn save(
         &mut self,
         flow: &Flow,
         p: &Prepared,
         i: usize,
         in_facts: FactSet,
+        pass: bool,
     ) -> Result<(), Diagnostic> {
         let step = &flow.steps[i];
         let facts = if step.enabled {
@@ -594,6 +625,17 @@ impl Session {
                     facts_text(contract_of(p, flow, i)?)
                 ),
             ));
+        }
+        if pass
+            && let Some(j) = step.input
+            && self.store.alias(
+                &step.path,
+                hash_of(p, flow, i)?,
+                &flow.steps[j].path,
+                hash_of(p, flow, j)?,
+            )?
+        {
+            return Ok(());
         }
         self.store
             .save(&step.path, hash_of(p, flow, i)?, facts, &self.ctx.db)
@@ -656,6 +698,7 @@ impl Session {
             }
         };
         self.ctx.db.start_step();
+        let before = (step.enabled && contract::is_query(&self.reg, step)).then(|| self.marker());
         self.ctx.env = Env {
             job: Job::new(scx.budget),
             knobs,
@@ -696,7 +739,8 @@ impl Session {
             })
             .collect();
         failed |= diags.iter().any(|x| x.2.severity == Severity::Error);
-        if !failed && let Err(d) = self.save(flow, p, i, in_facts) {
+        let pass = before.is_some_and(|b| b.same_as(&self.marker()));
+        if !failed && let Err(d) = self.save(flow, p, i, in_facts, pass) {
             push_late(&mut diags, d, path);
             failed = true;
         }
