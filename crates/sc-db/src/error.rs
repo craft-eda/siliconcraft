@@ -44,6 +44,8 @@ pub const DB0016: Code = Code::new("DB0016");
 pub const DB0017: Code = Code::new("DB0017");
 /// Code `DB0018`: datapath region merged into itself.
 pub const DB0018: Code = Code::new("DB0018");
+/// Code `DB0019`: datapath regions lie in different modules.
+pub const DB0019: Code = Code::new("DB0019");
 
 /// Code `DB0201`: cell defined in two libraries.
 pub const DB0201: Code = Code::new("DB0201");
@@ -144,6 +146,15 @@ pub enum DbError {
     /// A datapath region cannot be merged into itself.
     #[error("{0} cannot be merged into itself")]
     SameDpRegion(DpRegionId),
+    /// Two datapath regions have tagged instances in different modules, so they cannot be
+    /// merged. A region belongs to one module.
+    #[error("{from} cannot be merged into {into}: their instances lie in different modules")]
+    DpRegionsInDifferentModules {
+        /// The region that would absorb the other.
+        into: DpRegionId,
+        /// The region that would be absorbed.
+        from: DpRegionId,
+    },
 }
 
 /// The rule a shape value broke. The message names the rule.
@@ -196,6 +207,7 @@ impl From<DbError> for Diagnostic {
             DbError::BadConstraint(_) => DB0014,
             DbError::DpRegionTagged { .. } => DB0015,
             DbError::SameDpRegion(_) => DB0018,
+            DbError::DpRegionsInDifferentModules { .. } => DB0019,
             DbError::LibsLoaded => DB0205,
             DbError::NoTop => DB0013,
         };
@@ -214,6 +226,10 @@ impl From<DbError> for Diagnostic {
             }),
             DbError::SameDpRegion(r) => d.at(Location::Object {
                 obj: ObjRef::DpRegion(r),
+                at: None,
+            }),
+            DbError::DpRegionsInDifferentModules { from, .. } => d.at(Location::Object {
+                obj: ObjRef::DpRegion(from),
                 at: None,
             }),
             DbError::IoPinNotOnTop(port) => d.at(Location::Object {
@@ -327,6 +343,11 @@ pub const CODES: &[CodeInfo] = &[
         code: DB0018,
         summary: "datapath region merged into itself",
         explanation: "A database call merged a datapath region into itself. The call had no effect. Give two different regions. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0019,
+        summary: "datapath regions lie in different modules",
+        explanation: "A database call merged two datapath regions whose tagged instances lie in different modules. A datapath region belongs to one module, so the merge is refused and the call had no effect. Merge regions of one module, or leave them apart. Severity: error.",
     },
     CodeInfo {
         code: DB0101,
@@ -495,6 +516,10 @@ mod tests {
                 dp_region: DpRegionId::new(0),
             },
             DbError::SameDpRegion(DpRegionId::new(0)),
+            DbError::DpRegionsInDifferentModules {
+                into: DpRegionId::new(0),
+                from: DpRegionId::new(1),
+            },
         ];
         let notes = [
             crate::dp_region::dissolved_note(&[], DpRegionId::new(0), "r"),

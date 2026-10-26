@@ -1096,6 +1096,8 @@ impl<'a> Txn<'a> {
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when either region is not live.
     /// [`DbError::SameDpRegion`] when `into == from`.
+    /// [`DbError::DpRegionsInDifferentModules`] when the tagged instances of the two regions
+    /// do not all lie in one module.
     pub fn merge_dp_regions(
         &mut self,
         into: DpRegionId,
@@ -1107,6 +1109,17 @@ impl<'a> Txn<'a> {
             return Err(DbError::SameDpRegion(into));
         }
         let insts = self.dp_region_insts(from);
+        let parent = &self.design.insts.parent;
+        let mut modules = self
+            .dp_region_insts(into)
+            .into_iter()
+            .chain(insts.iter().copied())
+            .map(|i| *parent.get(i.raw()));
+        if let Some(first) = modules.next()
+            && modules.any(|m| m != first)
+        {
+            return Err(DbError::DpRegionsInDifferentModules { into, from });
+        }
         for i in &insts {
             self.design.insts.dp_region.set(i.raw(), Some(into));
         }
@@ -2654,6 +2667,44 @@ mod tests {
             let ch = t.commit("merge");
             assert_eq!(ch.dirty.insts, vec![u1, u2]);
             assert_eq!(ch.dirty.dp_regions, vec![r, s]);
+        }
+
+        #[test]
+        fn merge_dp_regions_refuses_different_modules() {
+            let mut db = Db::new();
+            let mut txn = db.begin();
+            let top = txn.add_module("top");
+            let sub = txn.add_module("sub");
+            let u0 = txn.add_inst("u0", top, M(top)).unwrap();
+            let u1 = txn.add_inst("u1", sub, M(sub)).unwrap();
+            let mac0 = txn.add_dp_region("mac_0");
+            let mac1 = txn.add_dp_region("mac_1");
+            let empty = txn.add_dp_region("none");
+            txn.set_inst_dp_region(u0, Some(mac0)).unwrap();
+            txn.set_inst_dp_region(u1, Some(mac1)).unwrap();
+            let _ = txn.commit("tag");
+            let before = db.snapshot().design;
+            let mut txn = db.begin();
+            for (into, from) in [(mac0, mac1), (mac1, mac0)] {
+                let err = txn.merge_dp_regions(into, from).unwrap_err();
+                let diag = Diagnostic::from(err);
+                assert_eq!(diag.code, Code::new("DB0019"));
+                assert_eq!(diag.severity, Severity::Error);
+                let want = format!(
+                    "{from} cannot be merged into {into}: their instances lie in different modules"
+                );
+                assert_eq!(diag.message, want);
+            }
+            assert!(
+                before.content_eq(txn.design()),
+                "a refused merge changes nothing"
+            );
+            assert!(txn.design().dp_regions.is_alive(mac1));
+            // A region without instances has no module and merges anywhere.
+            txn.merge_dp_regions(mac0, empty).unwrap();
+            let ch = txn.commit("merge");
+            assert_eq!(ch.dirty.insts, Vec::<InstId>::new());
+            assert_eq!(ch.dirty.dp_regions, vec![mac0, empty]);
         }
 
         #[test]
