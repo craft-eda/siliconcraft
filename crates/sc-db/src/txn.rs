@@ -13,7 +13,9 @@ use crate::db::{Change, Db};
 use crate::design::Design;
 use crate::error::DbError;
 use crate::journal::Op;
-use crate::tables::{BusKind, MasterRef, NO_BIT, NO_LAYER, PlaceStatus, PortDir, TrackDir};
+use crate::tables::{
+    BusKind, MasterRef, NO_BIT, NO_LAYER, PlaceStatus, PortDir, TrackDir, is_normalised,
+};
 
 /// A pending set of changes. It works on a copy of the design, so readers never see it.
 ///
@@ -511,10 +513,17 @@ impl<'a> Txn<'a> {
     }
 
     /// Sets the die area, or clears it with `None`.
-    pub fn set_die(&mut self, die: Option<Rect>) {
+    ///
+    /// # Errors
+    /// [`DbError::BadRect`] when the corners of `die` are not in order.
+    pub fn set_die(&mut self, die: Option<Rect>) -> Result<(), DbError> {
+        if let Some(r) = die.filter(|r| !is_normalised(r)) {
+            return Err(DbError::BadRect(r));
+        }
         let prev = self.design.die;
         self.design.die = die;
         self.ops.push(Op::SetDie { die, prev });
+        Ok(())
     }
 
     /// Adds a placement row named `name` with `count` sites of `site`, the first at `origin`
@@ -561,10 +570,10 @@ impl<'a> Txn<'a> {
     /// before.
     ///
     /// # Errors
-    /// None for now: the library set does not know its layers yet, so any layer is accepted.
+    /// Never fails: any layer is accepted.
     #[allow(
         clippy::unnecessary_wraps,
-        reason = "a layer check against the library set will make it fail"
+        reason = "the signature is shared with the other fallible add calls"
     )]
     pub fn add_track(
         &mut self,
@@ -625,6 +634,7 @@ impl<'a> Txn<'a> {
     ///
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `pin` is not live.
+    /// [`DbError::BadRect`] when the corners of `shape` are not in order.
     pub fn set_io_pin_shape(
         &mut self,
         pin: IoPinId,
@@ -632,6 +642,9 @@ impl<'a> Txn<'a> {
         shape: Rect,
     ) -> Result<(), DbError> {
         self.check_io_pin(pin)?;
+        if !is_normalised(&shape) {
+            return Err(DbError::BadRect(shape));
+        }
         let t = &mut self.design.io_pins;
         t.layer.set(pin.raw(), layer.map_or(NO_LAYER, LayerId::raw));
         t.shape.set(pin.raw(), shape);
@@ -1162,6 +1175,34 @@ mod tests {
         }
 
         #[test]
+        fn inverted_rect_rejected() {
+            let mut db = Db::new();
+            let (_, [a, ..]) = with_ports(&mut db);
+            let mut t = db.begin();
+            let bad = Rect {
+                lo: pt(5, 0),
+                hi: pt(0, 5),
+            };
+            let e = t.set_die(Some(bad)).unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                "rectangle (5, 0) to (0, 5) is not normalised"
+            );
+            assert_eq!(code(e), Code::new("DB0011"));
+            assert_eq!(t.design().die, None);
+            let pin = t.add_io_pin(a).unwrap();
+            let e = t.set_io_pin_shape(pin, None, bad).unwrap_err();
+            assert_eq!(code(e), Code::new("DB0011"));
+            // A flat rectangle is normalised.
+            let flat = Rect {
+                lo: pt(1, 1),
+                hi: pt(1, 1),
+            };
+            t.set_die(Some(flat)).unwrap();
+            t.set_io_pin_shape(pin, None, flat).unwrap();
+        }
+
+        #[test]
         fn delete_row_tombstones() {
             let mut db = Db::new();
             let mut t = db.begin();
@@ -1215,7 +1256,7 @@ mod tests {
             assert!(!flag(&mut db, &|t| {
                 t.add_module("m");
             }));
-            assert!(flag(&mut db, &|t| t.set_die(Some(r))));
+            assert!(flag(&mut db, &|t| t.set_die(Some(r)).unwrap()));
             assert!(flag(&mut db, &|t| {
                 t.add_row("r", "core", pt(0, 0), Orient::N, 1, pt(1, 0));
             }));
@@ -1256,7 +1297,7 @@ mod tests {
             let (_, [a, ..]) = with_ports(&mut db);
             let before = db.snapshot().design;
             let mut t = db.begin();
-            t.set_die(Some(Rect::new(pt(0, 0), pt(100, 100))));
+            t.set_die(Some(Rect::new(pt(0, 0), pt(100, 100)))).unwrap();
             t.add_row("r", "core", pt(0, 0), Orient::N, 5, pt(10, 0));
             t.add_track(LayerId::new(2), TrackDir::Y, 3, 4, 5).unwrap();
             let p = t.add_io_pin(a).unwrap();

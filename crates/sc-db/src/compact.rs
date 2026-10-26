@@ -397,7 +397,7 @@ mod tests {
         let pt = |x, y| Point { x, y };
         let mut db = Db::new();
         {
-            // A dropped transaction leaves a dead module behind, so the port IDs shift.
+            // A dropped transaction leaves a dead module behind, so the module IDs shift.
             let mut t = db.begin();
             t.add_module("junk");
         }
@@ -407,7 +407,7 @@ mod tests {
         let pb = t.add_port(top, "b", None, PortDir::Output).unwrap();
         t.set_top(Some(top)).unwrap();
         let die = Rect::new(pt(0, 0), pt(10, 10));
-        t.set_die(Some(die));
+        t.set_die(Some(die)).unwrap();
         let r0 = t.add_row("r0", "core", pt(0, 0), Orient::N, 1, pt(1, 0));
         let r1 = t.add_row("r1", "core", pt(0, 1), Orient::FS, 2, pt(1, 0));
         t.delete_row(r0).unwrap();
@@ -435,8 +435,16 @@ mod tests {
         assert_eq!(d.rows.len(), 1);
         assert_eq!(d.name(*d.rows.name.get(0)), "r1");
         assert_eq!(*d.rows.orient.get(0), Orient::FS);
+        assert_eq!(d.name(*d.rows.site.get(0)), "core");
+        assert_eq!(*d.rows.origin.get(0), pt(0, 1));
+        assert_eq!(*d.rows.count.get(0), 2);
+        assert_eq!(*d.rows.step.get(0), pt(1, 0));
         assert_eq!(d.tracks.len(), 1);
         assert_eq!(*d.tracks.start.get(0), 3);
+        assert_eq!(*d.tracks.layer.get(0), LayerId::new(2));
+        assert_eq!(*d.tracks.dir.get(0), TrackDir::Y);
+        assert_eq!(*d.tracks.count.get(0), 4);
+        assert_eq!(*d.tracks.step.get(0), 5);
         assert_eq!(d.io_pins.len(), 1);
         let new_port = remap.ports[pb.index()].unwrap();
         assert_eq!(*d.io_pins.port.get(0), new_port);
@@ -444,6 +452,8 @@ mod tests {
         assert_eq!(d.io_pins.layer_of(pin), Some(LayerId::new(3)));
         assert_eq!(*d.io_pins.shape.get(0), die);
         assert_eq!(*d.io_pins.at.get(0), pt(2, 3));
+        assert_eq!(*d.io_pins.orient.get(0), Orient::E);
+        assert_eq!(*d.io_pins.status.get(0), crate::tables::PlaceStatus::Fixed);
         assert_eq!(d.io_pins_of(new_port), vec![pin]);
         let hwm = db.high_water();
         assert_eq!((hwm.rows, hwm.tracks, hwm.iopins), (1, 1, 1));

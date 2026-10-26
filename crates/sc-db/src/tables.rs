@@ -62,6 +62,12 @@ pub(crate) const NO_NET: u32 = u32::MAX;
 /// The in-memory value of "no layer" in a column of layer IDs.
 pub(crate) const NO_LAYER: u32 = u32::MAX;
 
+/// True when `r.lo` is not above or right of `r.hi`. Rectangles in the database are
+/// normalised.
+pub(crate) fn is_normalised(r: &Rect) -> bool {
+    r.lo.x <= r.hi.x && r.lo.y <= r.hi.y
+}
+
 /// The direction along which a track pattern runs.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
 pub enum TrackDir {

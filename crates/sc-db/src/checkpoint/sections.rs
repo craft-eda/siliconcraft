@@ -13,7 +13,7 @@ use crate::column::Column;
 use crate::design::Design;
 use crate::tables::{
     BusKind, BusTable, InstTable, IoPinTable, MasterRef, ModuleTable, NetTable, PinTable,
-    PlaceStatus, PortDir, PortTable, RowTable, TrackDir, TrackTable,
+    PlaceStatus, PortDir, PortTable, RowTable, TrackDir, TrackTable, is_normalised,
 };
 
 /// One section of the format, for the generated documentation.
@@ -103,8 +103,16 @@ pub const SECTIONS: &[SectionDoc] = &[
         ElemKind::U8,
         "How firmly each instance is placed: 0 unplaced, 1 placed, 2 fixed.",
     ),
-    sd("insts.x", ElemKind::I32, "The X of each instance origin."),
-    sd("insts.y", ElemKind::I32, "The Y of each instance origin."),
+    sd(
+        "insts.x",
+        ElemKind::I32,
+        "The X of the lower-left corner of the bounding box of each instance after orientation.",
+    ),
+    sd(
+        "insts.y",
+        ElemKind::I32,
+        "The Y of the lower-left corner of the bounding box of each instance after orientation.",
+    ),
     sd(
         "iopins.alive",
         ElemKind::U8,
@@ -978,6 +986,12 @@ fn load_pins(r: &Reader, size: Sizes) -> Result<(PinTable, u32), CheckpointError
     Ok((pins, len))
 }
 
+/// A point stored as two `i32`.
+#[allow(clippy::unnecessary_wraps, reason = "the shape `load` expects")]
+fn point(v: [i32; 2]) -> Option<Point> {
+    Some(Point { x: v[0], y: v[1] })
+}
+
 /// The die area, track patterns and I/O pins of a checkpoint.
 struct Floorplan {
     die: Option<Rect>,
@@ -988,15 +1002,20 @@ struct Floorplan {
 /// Reads the die, track and I/O pin sections. The ports of the I/O pins are checked later,
 /// by [`check_io_pin_refs`], because dead rows may hold any port.
 fn load_floorplan(r: &Reader) -> Result<Floorplan, CheckpointError> {
-    let point = |v: [i32; 2]| Some(Point { x: v[0], y: v[1] });
     let alive = |section: &str| load(r, section, flag);
     let corners = load(r, "design.die", point)?;
     let die = match corners.len() {
         0 => None,
-        2 => Some(Rect {
-            lo: *corners.get(0),
-            hi: *corners.get(1),
-        }),
+        2 => {
+            let die = Rect {
+                lo: *corners.get(0),
+                hi: *corners.get(1),
+            };
+            if !is_normalised(&die) {
+                return Err(bad("design.die", "is not a normalised rectangle"));
+            }
+            Some(die)
+        }
         _ => return Err(bad("design.die", "does not have 0 or 2 rows")),
     };
     let tracks = TrackTable {
@@ -1057,6 +1076,9 @@ fn check_io_pin_refs(d: &Design) -> Result<(), CheckpointError> {
     let t = &d.io_pins;
     for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
         let port = *t.port.get(i);
+        if !is_normalised(t.shape.get(i)) {
+            return Err(bad("iopins.shape", "is not a normalised rectangle"));
+        }
         if port.raw() >= d.ports.len() {
             return Err(bad("iopins.port", "is out of range"));
         }
@@ -1103,7 +1125,6 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
     let (pins, pl) = load_pins(r, size)?;
     let logic = load_logic(r, size)?;
 
-    let point = |v: [i32; 2]| Some(Point { x: v[0], y: v[1] });
     let rows = RowTable {
         name: id("rows.name")?,
         site: id("rows.site")?,

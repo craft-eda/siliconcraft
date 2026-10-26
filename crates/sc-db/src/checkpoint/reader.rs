@@ -740,6 +740,20 @@ mod tests {
         secs
     }
 
+    /// Gives `name` `rows` rows of 8 bytes: the first rows of the old chunk, padded with zeros.
+    fn resized<'a>(mut secs: Vec<RawSection<'a>>, name: &str, rows: u64) -> Vec<RawSection<'a>> {
+        let s = secs.iter_mut().find(|s| s.name == name).unwrap();
+        let old = std::mem::replace(&mut s.chunk, Box::new(|_| Vec::new()));
+        let len = usize::try_from(rows * 8).unwrap();
+        s.rows = rows;
+        s.chunk = Box::new(move |i| {
+            let mut b = old(i);
+            b.resize(len, 0);
+            b
+        });
+        secs
+    }
+
     /// The section a malformed case must name in its error.
     fn expected_section(what: &str) -> &str {
         match what {
@@ -989,7 +1003,7 @@ mod tests {
         let y = t.add_port(top, "y", None, PortDir::Output).unwrap();
         t.add_port(sub, "s", None, PortDir::Input).unwrap();
         t.set_top(Some(top)).unwrap();
-        t.set_die(Some(Rect::new(pt(0, 0), pt(1000, 800))));
+        t.set_die(Some(Rect::new(pt(0, 0), pt(1000, 800)))).unwrap();
         t.add_row("row0", "core", pt(0, 0), Orient::N, 10, pt(100, 0));
         t.add_row("row1", "core", pt(0, 100), Orient::FS, 10, pt(100, 0));
         t.add_row("col0", "core", pt(5, 0), Orient::N, 4, pt(0, 100));
@@ -1076,6 +1090,36 @@ mod tests {
                 "iopins.port",
                 "outside the top module",
                 mutated(base(), "iopins.port", set(0, 2u32.to_le_bytes().to_vec())),
+            ),
+            (
+                "design.die",
+                "is not a normalised rectangle",
+                mutated(base(), "design.die", set(0, 5000i32.to_le_bytes().to_vec())),
+            ),
+            (
+                "iopins.shape",
+                "is not a normalised rectangle",
+                // Live pin 0: shape_lo.x above shape_hi.x.
+                mutated(
+                    base(),
+                    "iopins.shape_lo",
+                    set(0, 100i32.to_le_bytes().to_vec()),
+                ),
+            ),
+            (
+                "design.die",
+                "does not have 0 or 2 rows",
+                resized(base(), "design.die", 1),
+            ),
+            (
+                "design.die",
+                "does not have 0 or 2 rows",
+                resized(base(), "design.die", 3),
+            ),
+            (
+                "iopins.shape_hi",
+                "has a different row count",
+                resized(base(), "iopins.shape_hi", 1),
             ),
             (
                 "iopins.status",

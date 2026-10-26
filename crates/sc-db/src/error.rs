@@ -1,6 +1,7 @@
 //! Database errors and their diagnostics.
 
 use sc_api::diag::{Code, CodeInfo, Diagnostic, Location, ObjRef};
+use sc_core::geom::Rect;
 use sc_core::id::{IoPinId, ModuleId, PortId};
 
 use crate::checkpoint::error::{DB0101, DB0102, DB0103, DB0104, DB0105, DB0106};
@@ -25,6 +26,8 @@ pub const DB0008: Code = Code::new("DB0008");
 pub const DB0009: Code = Code::new("DB0009");
 /// Code `DB0010`: layer not in the library set.
 pub const DB0010: Code = Code::new("DB0010");
+/// Code `DB0011`: rectangle is not normalised.
+pub const DB0011: Code = Code::new("DB0011");
 
 /// Why a database call failed. A failing call has no effect.
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
@@ -77,6 +80,9 @@ pub enum DbError {
     /// A layer is not in the library set.
     #[error("{0} is not a layer of the library set")]
     UnknownLayer(sc_core::id::LayerId),
+    /// A rectangle has its lower-left corner above or right of its upper-right corner.
+    #[error("rectangle ({}, {}) to ({}, {}) is not normalised", .0.lo.x, .0.lo.y, .0.hi.x, .0.hi.y)]
+    BadRect(Rect),
 }
 
 impl From<DbError> for Diagnostic {
@@ -92,12 +98,21 @@ impl From<DbError> for Diagnostic {
             DbError::BitRange => DB0008,
             DbError::IoPinNotOnTop(_) | DbError::TopHasIoPins(_) => DB0009,
             DbError::UnknownLayer(_) => DB0010,
+            DbError::BadRect(_) => DB0011,
         };
         let d = Diagnostic::error(code, e.to_string());
         match e {
             DbError::Dead(obj) | DbError::OutOfRange(obj) | DbError::WrongModule { obj, .. } => {
                 d.at(Location::Object { obj, at: None })
             }
+            DbError::IoPinNotOnTop(port) => d.at(Location::Object {
+                obj: ObjRef::Port(port),
+                at: None,
+            }),
+            DbError::TopHasIoPins(pin) => d.at(Location::Object {
+                obj: ObjRef::IoPin(pin),
+                at: None,
+            }),
             _ => d,
         }
     }
@@ -156,6 +171,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A database call named a layer that the library set does not have. The call had no effect. Use a layer of the library set. Severity: error.",
     },
     CodeInfo {
+        code: DB0011,
+        summary: "rectangle is not normalised",
+        explanation: "A database call gave a rectangle whose lower-left corner is above or to the right of its upper-right corner, or a checkpoint holds such a rectangle. The call had no effect. Give the lower-left corner first. Severity: error.",
+    },
+    CodeInfo {
         code: DB0101,
         summary: "cannot access checkpoint",
         explanation: "An operating-system call on a checkpoint file failed. The message names the path and the system error. Check that the file exists and can be read or written. Severity: error.",
@@ -195,6 +215,27 @@ mod tests {
     use crate::checkpoint::error::CheckpointError;
 
     #[test]
+    fn io_pin_errors_name_their_object() {
+        let at = |e: DbError| Diagnostic::from(e).locations;
+        let port = sc_core::id::PortId::new(2);
+        let pin = IoPinId::new(1);
+        assert_eq!(
+            at(DbError::IoPinNotOnTop(port)),
+            vec![Location::Object {
+                obj: ObjRef::Port(port),
+                at: None
+            }]
+        );
+        assert_eq!(
+            at(DbError::TopHasIoPins(pin)),
+            vec![Location::Object {
+                obj: ObjRef::IoPin(pin),
+                at: None
+            }]
+        );
+    }
+
+    #[test]
     fn db_codes_match_errors() {
         let obj = ObjRef::Inst(InstId::new(0));
         let db = [
@@ -217,6 +258,10 @@ mod tests {
             DbError::BitRange,
             DbError::IoPinNotOnTop(sc_core::id::PortId::new(0)),
             DbError::UnknownLayer(sc_core::id::LayerId::new(0)),
+            DbError::BadRect(Rect {
+                lo: sc_core::geom::Point { x: 1, y: 0 },
+                hi: sc_core::geom::Point { x: 0, y: 0 },
+            }),
         ];
         let p = || "x.sccp".to_string();
         let cp = [
