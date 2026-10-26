@@ -1,5 +1,6 @@
 //! Differential oracles: compare our readers with the reference parsers.
 
+use std::io::BufRead;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -19,7 +20,8 @@ const SHOWN: usize = 10;
 #[derive(Subcommand)]
 pub enum Format {
     /// Compare the Bookshelf reader with the Limbo parser on the ISPD 2005 benchmarks.
-    /// Needs `SC_ISPD2005` (run inside `nix develop .#bench`).
+    /// Needs `SC_ISPD2005` (run inside `nix develop .#bench`). Limbo stores node sizes and
+    /// row fields as int, so a fractional value in a file shows as a difference.
     Bookshelf {
         /// Only this benchmark, for example `adaptec1`.
         #[arg(long)]
@@ -82,9 +84,12 @@ fn num(field: &str, line: &str) -> Result<f64> {
         .with_context(|| format!("bad number `{field}` in dump line `{line}`"))
 }
 
-fn parse_dump(text: &str) -> Result<Dump> {
-    let mut d = Dump::default();
-    for line in text.lines().filter(|l| !l.is_empty()) {
+/// Adds one dumper line to `d`.
+fn parse_line(d: &mut Dump, line: &str) -> Result<()> {
+    if line.is_empty() {
+        return Ok(());
+    }
+    {
         let f: Vec<&str> = line.split('\t').collect();
         match f.as_slice() {
             ["node", name, width, height, kind] => d.nodes.push(DumpNode {
@@ -128,6 +133,16 @@ fn parse_dump(text: &str) -> Result<Dump> {
             }),
             _ => bail!("unknown dump line `{line}`"),
         }
+    }
+    Ok(())
+}
+
+/// Parses a whole dump held in memory (the run streams instead).
+#[cfg(test)]
+fn parse_dump(text: &str) -> Result<Dump> {
+    let mut d = Dump::default();
+    for line in text.lines() {
+        parse_line(&mut d, line)?;
     }
     Ok(d)
 }
@@ -302,6 +317,34 @@ fn read_ours(dir: &Path, name: &str) -> Result<Bookshelf> {
     }
 }
 
+/// Runs the dumper on `aux` and parses its output line by line as it arrives.
+fn run_dumper(dumper: &str, aux: &str) -> Result<Dump> {
+    let mut child = std::process::Command::new(dumper)
+        .arg(aux)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .with_context(|| format!("cannot start `{dumper}`"))?;
+    let stdout = child.stdout.take().context("no dumper output")?;
+    let mut d = Dump::default();
+    let mut parsed = Ok(());
+    for line in std::io::BufReader::new(stdout).lines() {
+        let line = line.context("cannot read the dumper output")?;
+        parsed = parse_line(&mut d, &line);
+        if parsed.is_err() {
+            break;
+        }
+    }
+    if parsed.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait().context("cannot wait for the dumper")?;
+    parsed?;
+    if !status.success() {
+        bail!("`{dumper} {aux}` failed with {status}");
+    }
+    Ok(d)
+}
+
 fn run_bookshelf(root: &Path, bench: Option<&str>) -> Result<()> {
     let names: Vec<&str> = match bench {
         Some(b) if BENCHMARKS.contains(&b) => vec![b],
@@ -326,15 +369,18 @@ fn run_bookshelf(root: &Path, bench: Option<&str>) -> Result<()> {
             .join(format!("{name}.aux"))
             .to_string_lossy()
             .into_owned();
-        let theirs = parse_dump(&cmd::output(&dumper, &[&aux])?)
-            .with_context(|| format!("{name}: cannot read the dumper output"))?;
+        let theirs = run_dumper(&dumper, &aux).with_context(|| format!("{name}: dumper failed"))?;
         let ours = from_model(&read_ours(&dir, name)?);
         let diffs = compare(&ours, &theirs);
         println!(
-            "{name}: nodes {} nets {} pins {} rows {}: {} differences",
+            "{name}: nodes {}/{} nets {}/{} pins {}/{} rows {}/{} (ours/limbo): {} differences",
+            ours.nodes.len(),
             theirs.nodes.len(),
+            ours.nets.len(),
             theirs.nets.len(),
+            ours.pins.len(),
             theirs.pins.len(),
+            ours.rows.len(),
             theirs.rows.len(),
             diffs.len()
         );
@@ -388,9 +434,99 @@ row\t459\t12\t1\t1\t459\t10692\n";
         ours.places[1].at = (5.0, 8.0);
         let diffs = compare(&ours, &theirs);
         assert_eq!(diffs.len(), 1);
-        assert!(diffs[0].contains('p'), "{diffs:?}");
+        assert!(diffs[0].starts_with("pl #1 p:"), "{diffs:?}");
         let mut ours = theirs.clone();
         ours.pins.pop();
-        assert_ne!(compare(&ours, &theirs), Vec::<String>::new());
+        assert_eq!(
+            compare(&ours, &theirs),
+            vec!["pin count: ours 1, limbo 2".to_owned()]
+        );
+    }
+
+    #[test]
+    fn parse_errors_are_reported() {
+        let bad_number = parse_dump("node\ta\tx\t12\tmovable\n").unwrap_err();
+        assert!(bad_number.to_string().contains("bad number `x`"));
+        let unknown = parse_dump("wire\ta\n").unwrap_err();
+        assert!(unknown.to_string().contains("unknown dump line"));
+        let bad_dir = parse_dump("pin\tn\ta\tIO\t0\t0\n").unwrap_err();
+        assert!(bad_dir.to_string().contains("bad direction"));
+    }
+
+    fn span<T>(value: T) -> sc_io::Spanned<T> {
+        sc_io::Spanned {
+            value,
+            span: sc_io::Span::from_range(0, 0),
+        }
+    }
+
+    #[test]
+    fn model_maps_to_dump_words() {
+        use sc_io::bookshelf::{Net, NetPin, Node, Place};
+        let orients = [
+            (BsOrient::N, "N"),
+            (BsOrient::S, "S"),
+            (BsOrient::E, "E"),
+            (BsOrient::W, "W"),
+            (BsOrient::FN, "FN"),
+            (BsOrient::FS, "FS"),
+            (BsOrient::FE, "FE"),
+            (BsOrient::FW, "FW"),
+        ];
+        let fixed = [
+            (Fixed::No, ""),
+            (Fixed::Fixed, "FIXED"),
+            (Fixed::FixedNi, "FIXED_NI"),
+        ];
+        let kinds = [
+            (NodeKind::Movable, "movable"),
+            (NodeKind::Terminal, "terminal"),
+            (NodeKind::TerminalNi, "terminal_NI"),
+        ];
+        let dirs = [(PinDir::In, 'I'), (PinDir::Out, 'O'), (PinDir::Both, 'B')];
+        let design = Bookshelf {
+            nodes: kinds
+                .iter()
+                .map(|(kind, _)| Node {
+                    name: span("n".to_owned()),
+                    size: (1.0, 2.0),
+                    kind: *kind,
+                })
+                .collect(),
+            nets: vec![Net {
+                name: span("net".to_owned()),
+                pins: dirs
+                    .iter()
+                    .map(|(dir, _)| NetPin {
+                        node: span("n".to_owned()),
+                        dir: *dir,
+                        offset: None,
+                    })
+                    .collect(),
+            }],
+            places: orients
+                .iter()
+                .zip(fixed.iter().cycle())
+                .map(|((orient, _), (fix, _))| Place {
+                    node: span("n".to_owned()),
+                    at: (0.0, 0.0),
+                    orient: *orient,
+                    fixed: *fix,
+                })
+                .collect(),
+            rows: Vec::new(),
+        };
+        let d = from_model(&design);
+        for (node, (_, word)) in d.nodes.iter().zip(&kinds) {
+            assert_eq!(node.kind, *word);
+        }
+        for (pin, (_, ch)) in d.pins.iter().zip(&dirs) {
+            assert_eq!(pin.dir, *ch);
+            assert_eq!(pin.offset, (0.0, 0.0));
+        }
+        for ((pl, (_, word)), (_, fix)) in d.places.iter().zip(&orients).zip(fixed.iter().cycle()) {
+            assert_eq!(pl.orient, *word);
+            assert_eq!(pl.fixed, *fix);
+        }
     }
 }
