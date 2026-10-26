@@ -110,11 +110,18 @@ fn rel_dir(dir: &Path) -> PathBuf {
 
 /// The last [`STDERR_TAIL`] bytes of the file, with the paths under `scratch` made relative.
 /// The scrub runs before the cut, so a path that straddles the cut is still scrubbed: the
-/// read takes extra bytes for that.
+/// read takes extra bytes for that. When the read did not start at the beginning of the file,
+/// the first line is partial and may hold the end of a path that depends on the machine, so
+/// the text up to the first line break is dropped.
 fn stderr_tail(path: &Path, scratch: &Path) -> String {
     let margin = scratch.as_os_str().len() * 2 + 2;
-    let text = String::from_utf8_lossy(&read_tail(path, STDERR_TAIL + margin)).into_owned();
-    let text = scrub(&text, scratch);
+    let (bytes, partial) = read_tail(path, STDERR_TAIL + margin);
+    let text = scrub(&String::from_utf8_lossy(&bytes), scratch);
+    let text = if partial {
+        text.split_once('\n').map_or("", |(_, rest)| rest)
+    } else {
+        &text
+    };
     let mut from = text.len().saturating_sub(STDERR_TAIL);
     while !text.is_char_boundary(from) {
         from += 1;
@@ -122,22 +129,22 @@ fn stderr_tail(path: &Path, scratch: &Path) -> String {
     text[from..].to_owned()
 }
 
-/// The last `n` bytes of a file, or nothing when it cannot be read.
-fn read_tail(path: &Path, n: usize) -> Vec<u8> {
+/// The last `n` bytes of a file, or nothing when it cannot be read. The flag is true when the
+/// bytes do not start at the beginning of the file.
+fn read_tail(path: &Path, n: usize) -> (Vec<u8>, bool) {
     let Ok(mut f) = File::open(path) else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
     let Ok(len) = f.metadata().map(|m| m.len()) else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
-    if f.seek(SeekFrom::Start(len.saturating_sub(n as u64)))
-        .is_err()
-    {
-        return Vec::new();
+    let start = len.saturating_sub(n as u64);
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return (Vec::new(), false);
     }
     let mut buf = Vec::new();
     let _ = f.take(n as u64).read_to_end(&mut buf);
-    buf
+    (buf, start > 0)
 }
 
 /// `text` with the scratch directory and a trailing separator removed, so paths under it
@@ -383,15 +390,30 @@ mod tests {
         let file = dir.path().join("stderr");
         // The cut falls 4 bytes before the end of `<scratch>/`.
         let text = format!(
-            "{}{}/{}",
+            "{}\n{}/{}",
             "z".repeat(50),
             scratch.display(),
             "a".repeat(STDERR_TAIL - 4)
         );
         std::fs::write(&file, text).unwrap();
-        assert_eq!(
-            stderr_tail(&file, &scratch),
-            format!("zzzz{}", "a".repeat(STDERR_TAIL - 4))
-        );
+        assert_eq!(stderr_tail(&file, &scratch), "a".repeat(STDERR_TAIL - 4));
+    }
+
+    #[test]
+    fn partial_first_line_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = dir.path().join("scratch");
+        std::fs::create_dir(&scratch).unwrap();
+        let file = dir.path().join("stderr");
+        // The read window starts 3 bytes into a very long first line that begins with the
+        // scratch path, which a scrub cannot match. The text after it is short, so the
+        // fragment would survive the cut to 4096 bytes.
+        let root = scratch.display().to_string();
+        let window = STDERR_TAIL + scratch.as_os_str().len() * 2 + 2;
+        let rest = "b".repeat(100);
+        let long = "c".repeat(window + 3 - rest.len() - root.len() - "/\n".len());
+        std::fs::write(&file, format!("{root}/{long}\n{rest}")).unwrap();
+        let got = stderr_tail(&file, &scratch);
+        assert_eq!(got, rest);
     }
 }
