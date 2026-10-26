@@ -6,12 +6,12 @@ title: Worker processes
 
 Solvers and front ends run as separate processes (workers), started by `sc-worker`. A worker is a pinned binary, and a job is one process.
 
-- **Pins.** The worker manifest `workers.json` (named by `SC_WORKERS`) lists each worker with an absolute path, a version and a blake3 digest. Unknown fields, a relative path, a digest that is not 64 lower-case hex digits and a format other than 1 are `WRK0002`. A worker that is not listed is `WRK0001`. The digest of a binary is checked once per `Workers` set, before its first start; a mismatch is `WRK0003` and the worker does not start. An unreadable path is `WRK0101`. The identity lists `<version> blake3:<hex>` per worker, and the worker pins are part of the identity tuple.
-- **Exchange.** An `Exchange` builds the request (arguments, standard input, files, declared outputs) and reads the response (exit code, standard output and error, output files). The runner makes a job directory `<scratch>/<worker>-<task>` and writes the files there. Standard input comes from a file, and standard output and error go to files, so the runner needs no reader threads and cannot block on a full pipe. Names of tasks, files and outputs are limited to `A-Za-z0-9._-`, not `.` or `..`, and files may not be called `stdin`, `stdout` or `stderr` (`WRK0106`). An existing job directory is `WRK0105`.
+- **Pins.** The worker manifest `workers.json` (named by `SC_WORKERS`) lists each worker with an absolute path, a version and a blake3 digest. Worker names use only `A-Za-z0-9._-` and are not `.` or `..`. Unknown fields, a relative path, a digest that is not 64 lower-case hex digits and a format other than 1 are `WRK0002`. A worker that is not listed is `WRK0001`. The digest of a binary is checked once per `Workers` set, before its first start; a mismatch is `WRK0003` and the worker does not start. An unreadable path is `WRK0101`. The identity lists `<version> blake3:<hex>` per worker, and the worker pins are part of the identity tuple.
+- **Exchange.** An `Exchange` builds the request (arguments, standard input, files, declared outputs) and reads the response (exit code, standard output and error, output files). The runner makes a job directory `<scratch>/<worker>-<task>` and writes the files there. Standard input comes from a file, and standard output and error go to files, so the runner needs no reader threads and cannot block on a full pipe. Names of tasks, files and outputs are limited to `A-Za-z0-9._-`, not `.` or `..`, files may not be called `stdin`, `stdout` or `stderr`, and a name may not appear twice or be both an input file and an output (`WRK0106`). An existing job directory is `WRK0105`.
 - **Environment.** The worker starts with a cleared environment plus `LC_ALL=C` and `TZ=UTC`, and the job directory as working directory. The same request gives the same response.
 - **Budgets are semantic.** The exchange places the budgets in the request (arguments, or recipe text). `sc-worker` never invents one. Running out of a budget is a result, `Outcome::Exhausted`, not an error, so the same input exhausts at the same point on every machine.
 - **The hang guard is not semantic.** `worker.hang_guard` (default 3600 s, non-semantic) is a wall-clock limit. Reaching it kills the worker and fails the step with `WRK0103`. It is the only use of wall-clock time in the crate, and it never reaches a result.
-- **Cancellation by polling.** The runner polls the worker every 10 ms. On `Job::is_cancelled` it kills the worker with SIGKILL, reaps it and returns `KRN0003`. A cancelled job does not start a worker.
+- **Cancellation by polling.** The runner polls the worker every 10 ms. On `Job::is_cancelled` it kills the worker's process group with SIGKILL (the worker runs in its own group, so its children die too), reaps the worker and returns `KRN0003`. A cancelled job does not start a worker.
 - **Failures keep the directory.** A signal exit is `WRK0102`, a missing declared output is `WRK0104`. A failure carries the last 4 096 bytes of standard error and the job directory in its payload and keeps the directory. Success removes it.
 
 ## Evidence
@@ -21,5 +21,6 @@ Solvers and front ends run as separate processes (workers), started by `sc-worke
 
 ## Revisit when
 
-- A worker starts child processes that must be killed as a group.
+- A worker starts a child that leaves the process group.
 - A job needs a streaming exchange instead of files.
+- The runner itself can die while a worker runs. The worker would keep running; `PR_SET_PDEATHSIG` would end it.

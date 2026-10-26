@@ -158,11 +158,7 @@ impl Workers {
     /// The pin of `name`, after the digest of its binary was checked (once per set).
     pub(crate) fn verified_pin(&self, name: &str) -> Result<&WorkerPin, Diagnostic> {
         let pin = self.pin(name)?;
-        let mut done = self
-            .verified
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if done.contains(name) {
+        if self.is_verified(name) {
             return Ok(pin);
         }
         let bytes = std::fs::read(&pin.path).map_err(|e| {
@@ -183,7 +179,17 @@ impl Workers {
                 ),
             ));
         }
-        done.insert(name.to_owned());
+        self.verified
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(name.to_owned());
         Ok(pin)
+    }
+
+    fn is_verified(&self, name: &str) -> bool {
+        self.verified
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(name)
     }
 }

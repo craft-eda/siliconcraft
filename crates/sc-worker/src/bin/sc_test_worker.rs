@@ -30,6 +30,25 @@ fn main() -> ExitCode {
                 std::thread::sleep(std::time::Duration::from_secs(3600));
             }
         }
+        Some("sleep") => loop {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        },
+        Some("hang-child") => {
+            let Ok(exe) = std::env::current_exe() else {
+                return ExitCode::from(2);
+            };
+            let Ok(child) = std::process::Command::new(exe).arg("sleep").spawn() else {
+                return ExitCode::from(2);
+            };
+            if std::fs::write("child.txt", child.id().to_string()).is_err()
+                || std::fs::write("pid.txt", std::process::id().to_string()).is_err()
+            {
+                return ExitCode::from(2);
+            }
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            }
+        }
         Some("crash") => {
             eprintln!("worker is about to crash");
             std::process::abort();

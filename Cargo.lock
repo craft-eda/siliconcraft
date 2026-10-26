@@ -1141,6 +1141,7 @@ name = "sc-worker"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "rustix",
  "sc-api",
  "sc-kernel",
  "serde",

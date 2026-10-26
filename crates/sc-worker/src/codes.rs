@@ -39,8 +39,8 @@ pub const CODES: &[CodeInfo] = &[
         summary: "worker manifest not valid",
         explanation: "The worker manifest cannot be read or is not valid. It must be a JSON \
                       object with `format` 1 and a `workers` table. Each worker has an absolute \
-                      `path`, a `version` and a 64 digit lower-case hex `blake3`. Unknown fields \
-                      are not allowed. Fix the manifest. Severity: error.",
+                      `path`, a `version` and a 64 digit lower-case hex `blake3`. Worker names use only `A-Z a-z 0-9 . _ -` and \
+                      are not `.` or `..`. Unknown fields are not allowed. Fix the manifest. Severity: error.",
     },
     CodeInfo {
         code: DIGEST_MISMATCH,
@@ -89,7 +89,8 @@ pub const CODES: &[CodeInfo] = &[
         summary: "request file or task name not valid",
         explanation: "A task, input file or output name is empty, is `.` or `..`, has a \
                       character outside `A-Z a-z 0-9 . _ -`, or is `stdin`, `stdout` or \
-                      `stderr` used as a file. Nothing was started. Rename it. Severity: error.",
+                      `stderr` used as a file; or a file or output name is used twice, or an output has \
+                      the name of an input file. Nothing was started. Rename it. Severity: error.",
     },
 ];
 

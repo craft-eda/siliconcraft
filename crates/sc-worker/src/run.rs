@@ -1,8 +1,10 @@
 //! Running one worker job in its own process.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fs::File;
-use std::os::unix::process::ExitStatusExt;
+use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
@@ -39,7 +41,8 @@ impl Limits {
     pub fn from_knobs(v: &KnobValues) -> Result<Limits, Diagnostic> {
         let k = WorkerKnobs::from_values(v)?;
         Ok(Limits {
-            hang_guard: Duration::from_secs(u64::try_from(k.hang_guard).unwrap_or(1)),
+            // The knob range is 1 to 1 000 000, so the conversion is exact.
+            hang_guard: Duration::from_secs(k.hang_guard.unsigned_abs()),
         })
     }
 }
@@ -60,7 +63,9 @@ pub struct WorkerEnv<'a> {
 fn bad_name(what: &str, name: &str) -> Diagnostic {
     Diagnostic::error(
         crate::codes::BAD_NAME,
-        format!("{what} `{name}` is not valid: use A-Z a-z 0-9 . _ - and not `.` or `..`"),
+        format!(
+            "{what} `{name}` is not valid: use A-Z a-z 0-9 . _ - and not `.` or `..`, and each name once"
+        ),
     )
 }
 
@@ -69,14 +74,25 @@ fn check_names(task: &str, req: &Request) -> Result<(), Diagnostic> {
         return Err(bad_name("task name", task));
     }
     let reserved = |n: &str| matches!(n, "stdin" | "stdout" | "stderr");
+    let mut inputs = BTreeSet::new();
     for (n, _) in &req.files {
         if !valid_name(n) || reserved(n) {
             return Err(bad_name("file name", n));
         }
+        if !inputs.insert(n.as_str()) {
+            return Err(bad_name("duplicate file name", n));
+        }
     }
+    let mut outputs = BTreeSet::new();
     for n in &req.outputs {
         if !valid_name(n) || reserved(n) {
             return Err(bad_name("output name", n));
+        }
+        if !outputs.insert(n.as_str()) {
+            return Err(bad_name("duplicate output name", n));
+        }
+        if inputs.contains(n.as_str()) {
+            return Err(bad_name("output name that is also an input file", n));
         }
     }
     Ok(())
@@ -91,9 +107,27 @@ fn tail_text(stderr: &[u8]) -> String {
     String::from_utf8_lossy(&stderr[from..]).into_owned()
 }
 
+/// The last [`STDERR_TAIL`] bytes of a file, or nothing when it cannot be read.
+fn read_tail(path: &Path) -> Vec<u8> {
+    let Ok(mut f) = File::open(path) else {
+        return Vec::new();
+    };
+    let Ok(len) = f.metadata().map(|m| m.len()) else {
+        return Vec::new();
+    };
+    if f.seek(SeekFrom::Start(len.saturating_sub(STDERR_TAIL as u64)))
+        .is_err()
+    {
+        return Vec::new();
+    }
+    let mut buf = Vec::new();
+    let _ = f.take(STDERR_TAIL as u64).read_to_end(&mut buf);
+    buf
+}
+
 /// Adds the stderr tail and the job directory to a failure.
 fn with_context(d: Diagnostic, dir: &Path) -> Diagnostic {
-    let stderr = std::fs::read(dir.join("stderr")).unwrap_or_default();
+    let stderr = read_tail(&dir.join("stderr"));
     let mut payload = match d.payload.clone() {
         serde_json::Value::Object(m) => m,
         _ => serde_json::Map::new(),
@@ -111,7 +145,7 @@ fn with_context(d: Diagnostic, dir: &Path) -> Diagnostic {
     clippy::disallowed_methods,
     reason = "hang guard: wall-clock time fails the step and never reaches results"
 )]
-fn wait(child: &mut Child, env: &WorkerEnv<'_>, name: &str) -> Result<ExitStatus, Diagnostic> {
+fn wait(running: &mut Running, env: &WorkerEnv<'_>, name: &str) -> Result<ExitStatus, Diagnostic> {
     let start = std::time::Instant::now();
     let io = |e: std::io::Error| {
         Diagnostic::error(
@@ -120,15 +154,16 @@ fn wait(child: &mut Child, env: &WorkerEnv<'_>, name: &str) -> Result<ExitStatus
         )
     };
     loop {
-        if let Some(status) = child.try_wait().map_err(io)? {
+        if let Some(status) = running.child.try_wait().map_err(io)? {
+            running.ended = true;
             return Ok(status);
         }
         if let Err(cancelled) = env.job.check() {
-            kill(child);
+            running.kill();
             return Err(cancelled);
         }
         if start.elapsed() >= env.limits.hang_guard {
-            kill(child);
+            running.kill();
             return Err(Diagnostic::error(
                 codes::HANG_GUARD,
                 format!(
@@ -141,13 +176,38 @@ fn wait(child: &mut Child, env: &WorkerEnv<'_>, name: &str) -> Result<ExitStatus
     }
 }
 
-/// Sends SIGKILL and reaps the child, so no process is left behind.
-fn kill(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
+/// Owns the worker process. Dropping it kills the worker's whole process group and reaps
+/// the worker, unless it already ended. This covers early returns and panics.
+struct Running {
+    child: Child,
+    ended: bool,
 }
 
-fn spawn(pin_path: &Path, name: &str, args: &[String], dir: &Path) -> Result<Child, Diagnostic> {
+impl Running {
+    /// Sends SIGKILL to the process group (the worker and its children) and reaps the worker.
+    fn kill(&mut self) {
+        if self.ended {
+            return;
+        }
+        if let Some(pid) = i32::try_from(self.child.id())
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+        {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.ended = true;
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+fn spawn(pin_path: &Path, name: &str, args: &[String], dir: &Path) -> Result<Running, Diagnostic> {
     let open = |e: std::io::Error, p: PathBuf| dir_error("job file", &p, &e);
     let stdin = File::open(dir.join("stdin")).map_err(|e| open(e, dir.join("stdin")))?;
     let stdout = File::create(dir.join("stdout")).map_err(|e| open(e, dir.join("stdout")))?;
@@ -155,6 +215,7 @@ fn spawn(pin_path: &Path, name: &str, args: &[String], dir: &Path) -> Result<Chi
     Command::new(pin_path)
         .args(args)
         .current_dir(dir)
+        .process_group(0)
         .env_clear()
         .env("LC_ALL", "C")
         .env("TZ", "UTC")
@@ -162,6 +223,10 @@ fn spawn(pin_path: &Path, name: &str, args: &[String], dir: &Path) -> Result<Chi
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr))
         .spawn()
+        .map(|child| Running {
+            child,
+            ended: false,
+        })
         .map_err(|e| {
             Diagnostic::error(
                 codes::CANNOT_START,
@@ -261,8 +326,8 @@ fn run_in<E: Exchange>(
         put(file, bytes)?;
     }
     put("stdin", &req.stdin)?;
-    let mut child = spawn(pin_path, name, &req.args, dir)?;
-    let status = wait(&mut child, env, name)?;
+    let mut running = spawn(pin_path, name, &req.args, dir)?;
+    let status = wait(&mut running, env, name)?;
     if let Some(sig) = status.signal() {
         return Err(Diagnostic::error(
             codes::CRASHED,

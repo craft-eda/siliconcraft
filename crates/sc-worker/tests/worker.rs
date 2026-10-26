@@ -182,6 +182,7 @@ fn hang_guard_fails_the_step() {
     let w = good_workers(d.path());
     let err = go(&w, &Job::default(), d.path(), 1000, req(&["hang"]), "t1").unwrap_err();
     assert_eq!(err.code.as_str(), "WRK0103");
+    wait_for_pid(&d.path().join("test-t1"));
     assert_pid_gone(&d.path().join("test-t1"));
 }
 
@@ -470,4 +471,124 @@ fn same_request_same_response() {
     let first = go(&w, &Job::default(), d.path(), 10_000, r.clone(), "a").unwrap();
     let second = go(&w, &Job::default(), d.path(), 10_000, r, "b").unwrap();
     assert_eq!(first, second);
+}
+
+/// True when the process is gone, or only a zombie that init has not reaped yet.
+fn is_dead(pid: u32) -> bool {
+    for _ in 0..1000 {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Err(_) => return true,
+            Ok(t) if t.rsplit(") ").next().is_some_and(|r| r.starts_with('Z')) => return true,
+            Ok(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    false
+}
+
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test cancels from a second thread"
+)]
+fn cancel_kills_children_too() {
+    let d = tempfile::tempdir().unwrap();
+    let w = good_workers(d.path());
+    let job = Job::default();
+    let job_dir = d.path().join("test-t1");
+    let err = std::thread::scope(|s| {
+        let j = job.clone();
+        let dir = job_dir.clone();
+        s.spawn(move || {
+            wait_for_pid(&dir);
+            j.cancel();
+        });
+        go(&w, &job, d.path(), 60_000, req(&["hang-child"]), "t1").unwrap_err()
+    });
+    assert_eq!(err.code.as_str(), "KRN0003");
+    assert_pid_gone(&job_dir);
+    let child: u32 = std::fs::read_to_string(job_dir.join("child.txt"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(is_dead(child), "child {child} is still running");
+}
+
+#[test]
+fn duplicate_names_are_wrk0106() {
+    let d = tempfile::tempdir().unwrap();
+    let w = good_workers(d.path());
+    let file = |n: &str| (n.to_owned(), Vec::new());
+    let out = |n: &str| n.to_owned();
+    let cases = [
+        (vec![file("a"), file("a")], vec![]),
+        (vec![], vec![out("o"), out("o")]),
+        (vec![file("a")], vec![out("a")]),
+    ];
+    for (files, outputs) in cases {
+        let mut r = req(&["version"]);
+        r.files = files;
+        r.outputs = outputs;
+        assert_eq!(
+            code(go(&w, &Job::default(), d.path(), 10_000, r, "t1")),
+            "WRK0106"
+        );
+    }
+    assert!(!d.path().join("test-t1").exists());
+}
+
+#[test]
+fn digest_is_checked_once_per_set() {
+    let d = tempfile::tempdir().unwrap();
+    let copy = d.path().join("worker-copy");
+    std::fs::copy(BIN, &copy).unwrap();
+    let digest = digest_of(&copy);
+    let w = workers_for(d.path(), copy.to_str().unwrap(), &digest);
+    go(
+        &w,
+        &Job::default(),
+        d.path(),
+        10_000,
+        req(&["version"]),
+        "a",
+    )
+    .unwrap();
+    // Trailing bytes change the digest and leave the program runnable.
+    let mut bytes = std::fs::read(&copy).unwrap();
+    bytes.push(0);
+    std::fs::write(&copy, bytes).unwrap();
+    go(
+        &w,
+        &Job::default(),
+        d.path(),
+        10_000,
+        req(&["version"]),
+        "b",
+    )
+    .unwrap();
+    let fresh = Workers::from_manifest(&d.path().join("workers.json")).unwrap();
+    assert_eq!(
+        code(go(
+            &fresh,
+            &Job::default(),
+            d.path(),
+            10_000,
+            req(&["version"]),
+            "c"
+        )),
+        "WRK0003"
+    );
+}
+
+#[test]
+fn limits_from_default_knobs() {
+    use sc_api::knob::{KnobValues, Knobs};
+    let mut v = KnobValues::new();
+    for def in sc_worker::WorkerKnobs::defs() {
+        v.insert(def.name, def.default);
+    }
+    assert_eq!(
+        Limits::from_knobs(&v).unwrap().hang_guard,
+        Duration::from_secs(3600)
+    );
 }
