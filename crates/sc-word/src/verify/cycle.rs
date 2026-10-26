@@ -156,61 +156,85 @@ impl Graph {
                 .ok()
                 .and_then(|i| u32::try_from(i).ok())
         };
-        let mut edges: Vec<(u32, u32)> = Vec::new();
-        for &o in ops {
-            let kind = *ir.ops_kind.get(o);
-            let Some(args) = ctx.args_of(o) else {
-                continue;
-            };
-            let res = ctx.results_of(o);
-            if kind == OpKind::Inst {
-                let callee = ir.ops_attr.get(o)[0];
-                let Some(Some(s)) = summaries.get(callee as usize) else {
+        // The edges are produced twice, so that no list of pairs and no global sort is needed:
+        // the first pass counts the edges of each source, the second places each target in
+        // the row of its source. A row is then sorted and deduplicated on its own.
+        let edges = |emit: &mut dyn FnMut(u32, u32)| {
+            // The node of each result of the op, looked up once and not once per edge.
+            let mut dsts: Vec<Option<u32>> = Vec::new();
+            for &o in ops {
+                let kind = *ir.ops_kind.get(o);
+                let Some(args) = ctx.args_of(o) else {
                     continue;
                 };
-                if s.len() != args.len() {
-                    continue;
-                }
-                for (a, outs) in args.iter().zip(s) {
-                    let Some(src) = node(*a) else { continue };
-                    for j in outs {
-                        let r = res.start.saturating_add(*j);
-                        if r < res.end
-                            && let Some(dst) = node(r)
-                        {
-                            edges.push((src, dst));
+                let res = ctx.results_of(o);
+                if kind == OpKind::Inst {
+                    let callee = ir.ops_attr.get(o)[0];
+                    let Some(Some(s)) = summaries.get(callee as usize) else {
+                        continue;
+                    };
+                    if s.len() != args.len() {
+                        continue;
+                    }
+                    dsts.clear();
+                    dsts.extend(res.map(node));
+                    for (a, outs) in args.iter().zip(s) {
+                        let Some(src) = node(*a) else { continue };
+                        for j in outs {
+                            if let Some(Some(dst)) = dsts.get(*j as usize) {
+                                emit(src, *dst);
+                            }
                         }
                     }
-                }
-                continue;
-            }
-            for (i, a) in args.iter().enumerate() {
-                let keep = match kind {
-                    OpKind::Reg | OpKind::Latch => false,
-                    OpKind::ClockGate => i == 0,
-                    _ => true,
-                };
-                if !keep {
                     continue;
                 }
-                let Some(src) = node(*a) else { continue };
-                for r in res.clone() {
-                    if let Some(dst) = node(r) {
-                        edges.push((src, dst));
+                dsts.clear();
+                dsts.extend(res.map(node));
+                for (i, a) in args.iter().enumerate() {
+                    let keep = match kind {
+                        OpKind::Reg | OpKind::Latch => false,
+                        OpKind::ClockGate => i == 0,
+                        _ => true,
+                    };
+                    if !keep {
+                        continue;
+                    }
+                    let Some(src) = node(*a) else { continue };
+                    for dst in dsts.iter().flatten() {
+                        emit(src, *dst);
                     }
                 }
             }
-        }
-        edges.sort_unstable();
-        edges.dedup();
+        };
         let mut offsets = vec![0usize; vals.len() + 1];
-        for (s, _) in &edges {
-            offsets[*s as usize + 1] += 1;
-        }
+        edges(&mut |s, _| offsets[s as usize + 1] += 1);
         for i in 0..vals.len() {
             offsets[i + 1] += offsets[i];
         }
-        let targets = edges.iter().map(|e| e.1).collect();
+        let mut targets = vec![0u32; offsets[vals.len()]];
+        let mut fill = offsets.clone();
+        edges(&mut |s, d| {
+            targets[fill[s as usize]] = d;
+            fill[s as usize] += 1;
+        });
+        // Sort and deduplicate each row, and close the gaps the duplicates leave.
+        let mut end = 0usize;
+        for n in 0..vals.len() {
+            let (lo, hi) = (offsets[n], offsets[n + 1]);
+            targets[lo..hi].sort_unstable();
+            offsets[n] = end;
+            let mut last = None;
+            for k in lo..hi {
+                let t = targets[k];
+                if last != Some(t) {
+                    targets[end] = t;
+                    end += 1;
+                    last = Some(t);
+                }
+            }
+        }
+        offsets[vals.len()] = end;
+        targets.truncate(end);
         Graph {
             vals,
             offsets,

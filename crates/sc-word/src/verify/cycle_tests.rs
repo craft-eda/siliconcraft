@@ -9,7 +9,7 @@
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed, TestRunner};
 
-use super::{Ctx, Graph, Sink, Summary, run};
+use super::{Ctx, Graph, Sink, Summary, hierarchy, run};
 use crate::{OpId, OpKind, OpSpec, ValueId, WModuleId, WordIr};
 
 /// The summaries of every module and the number of cycle diagnostics, by the bitset pass or,
@@ -304,4 +304,107 @@ fn summaries_equal_reference() {
         covered * 4 >= cases,
         "only {covered} of {cases} cases have a cycle and a summary"
     );
+}
+
+/// The graph as it was built before the edges were placed by source: all pairs in one list,
+/// sorted and deduplicated.
+fn build_reference(ctx: &Ctx<'_>, m: u32, summaries: &[Option<Summary>]) -> Graph {
+    let ir = ctx.ir;
+    let ops = &ctx.ops_by_module[m as usize];
+    let mut vals: Vec<u32> = ops.iter().flat_map(|o| ctx.results_of(*o)).collect();
+    vals.sort_unstable();
+    vals.dedup();
+    let node = |v: u32| {
+        vals.binary_search(&v)
+            .ok()
+            .and_then(|i| u32::try_from(i).ok())
+    };
+    let mut edges: Vec<(u32, u32)> = Vec::new();
+    for &o in ops {
+        let kind = *ir.ops_kind.get(o);
+        let Some(args) = ctx.args_of(o) else {
+            continue;
+        };
+        let res = ctx.results_of(o);
+        if kind == OpKind::Inst {
+            let callee = ir.ops_attr.get(o)[0];
+            let Some(Some(s)) = summaries.get(callee as usize) else {
+                continue;
+            };
+            if s.len() != args.len() {
+                continue;
+            }
+            for (a, outs) in args.iter().zip(s) {
+                let Some(src) = node(*a) else { continue };
+                for j in outs {
+                    let r = res.start.saturating_add(*j);
+                    if r < res.end
+                        && let Some(dst) = node(r)
+                    {
+                        edges.push((src, dst));
+                    }
+                }
+            }
+            continue;
+        }
+        for (i, a) in args.iter().enumerate() {
+            let keep = match kind {
+                OpKind::Reg | OpKind::Latch => false,
+                OpKind::ClockGate => i == 0,
+                _ => true,
+            };
+            if !keep {
+                continue;
+            }
+            let Some(src) = node(*a) else { continue };
+            for r in res.clone() {
+                if let Some(dst) = node(r) {
+                    edges.push((src, dst));
+                }
+            }
+        }
+    }
+    edges.sort_unstable();
+    edges.dedup();
+    let mut offsets = vec![0usize; vals.len() + 1];
+    for (s, _) in &edges {
+        offsets[*s as usize + 1] += 1;
+    }
+    for i in 0..vals.len() {
+        offsets[i + 1] += offsets[i];
+    }
+    let targets = edges.iter().map(|e| e.1).collect();
+    Graph {
+        vals,
+        offsets,
+        targets,
+    }
+}
+
+/// The graph of every module, built by the counting pass, equals the graph of the pair list:
+/// the same values, offsets and targets, so the same rows in the same order.
+#[test]
+fn graph_equals_pair_list_reference() {
+    let mut runner = TestRunner::new(Config {
+        cases: 256,
+        rng_seed: RngSeed::Fixed(0x0174_0b17),
+        ..Config::default()
+    });
+    runner
+        .run(&proptest::collection::vec(spec(), 3), |specs| {
+            let ir = build(&specs);
+            let ctx = Ctx::new(&ir);
+            let (order, _) = hierarchy(&ctx, &mut Sink::default());
+            let mut summaries: Vec<Option<Summary>> = vec![None; ctx.mods as usize];
+            for m in order {
+                let new = Graph::build(&ctx, m, &summaries);
+                let old = build_reference(&ctx, m, &summaries);
+                prop_assert_eq!(&new.vals, &old.vals);
+                prop_assert_eq!(&new.offsets, &old.offsets);
+                prop_assert_eq!(&new.targets, &old.targets);
+                summaries[m as usize] = Some(new.summary(&ctx, m));
+            }
+            Ok(())
+        })
+        .unwrap();
 }
