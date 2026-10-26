@@ -72,14 +72,7 @@ fn check(formats: &[Format]) -> Result<()> {
         let items = f.items()?;
         let r = report(f.table, &items);
         print!("{}", text(f.name, items.len(), &r));
-        for i in items.iter().filter(|i| i.version != sc_io::coverage::EXTRA) {
-            if !f.versions.contains(&i.version) {
-                problems.push(format!(
-                    "{}: {} cites version {}",
-                    f.name, i.name, i.version
-                ));
-            }
-        }
+        problems.extend(version_problems(f, &items));
         problems.extend(r.problems().into_iter().map(|p| format!("{}: {p}", f.name)));
     }
     if problems.is_empty() {
@@ -89,6 +82,20 @@ fn check(formats: &[Format]) -> Result<()> {
         eprintln!("{p}");
     }
     bail!("{} coverage problems", problems.len())
+}
+
+/// The inventory entries that cite a version the format does not list.
+fn version_problems(f: &Format, items: &[Item<'_>]) -> Vec<String> {
+    items
+        .iter()
+        .filter(|i| i.version != sc_io::coverage::EXTRA && !f.versions.contains(&i.version))
+        .map(|i| {
+            format!(
+                "{}: {}: {} cites version {}",
+                f.name, i.context, i.name, i.version
+            )
+        })
+        .collect()
 }
 
 fn counts_cells(c: &Counts) -> String {
@@ -232,8 +239,12 @@ mod tests {
         assert!(check(&[fixture("A\ttop\t1\tp\t\nB\ttop\t1\tp\t\n")]).is_err());
         assert!(check(&[fixture("C\ttop\t1\tp\t\n")]).is_err());
         assert!(check(&[fixture("A\ttop\n")]).is_err());
-        // The fixture allows version 1 only.
-        assert!(check(&[fixture("A\ttop\t2\tp\t\n")]).is_err());
+        let other = fixture("A\ttop\t2\tp\t\n");
+        assert!(check(std::slice::from_ref(&other)).is_err());
+        assert_eq!(
+            version_problems(&other, &other.items().unwrap()),
+            ["T: top: A cites version 2"]
+        );
     }
 
     #[test]

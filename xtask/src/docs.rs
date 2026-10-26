@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Arg, Command, Subcommand};
 use sc_api::knob::KnobType;
 use sc_app::{BuildId, Registry};
@@ -71,23 +71,16 @@ fn site_dir(root: &Path) -> PathBuf {
     root.join("docs/site")
 }
 
-/// The file names of the pages that are not coverage pages, in the order `generate` builds them.
-const FIXED_PAGES: [&str; 14] = [
-    "glossary.md",
-    "xtask.md",
-    "sc.md",
-    "knobs.md",
-    "flow-file.md",
-    "config-files.md",
-    "events.md",
-    "metrics.md",
-    "sarif.md",
-    "run-directory.md",
-    "labels.md",
-    "checkpoint-format.md",
-    "sclib.md",
-    "codes.md",
-];
+/// Fails if two pages have the same file name.
+fn check_unique(pages: &[(&str, String)]) -> Result<()> {
+    let mut seen = std::collections::BTreeSet::new();
+    for (name, _) in pages {
+        if !seen.insert(*name) {
+            bail!("two generated pages are named {name}");
+        }
+    }
+    Ok(())
+}
 
 fn generate(root: &Path, cli: &Command) -> Result<()> {
     let out = site_dir(root).join("src/content/docs/reference");
@@ -99,24 +92,24 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
     let reg =
         Registry::standard(&build).map_err(|d| anyhow!("{}: {}", d.code.as_str(), d.message))?;
     let sc = sc_cli::args::command(&reg, &build);
-    let texts = [
-        glossary_page(&read("GLOSSARY.md")?),
-        commands_page(cli),
-        sc_page(&sc),
-        knobs_page(&reg),
-        flow_page(),
-        config_page(),
-        events_page(),
-        metrics_page(),
-        sarif_page(),
-        run_dir_page(),
-        labels_page(&read(".github/labels.tsv")?)?,
-        checkpoint_page(),
-        sclib_page(),
-        codes_page(),
+    let mut pages: Vec<(&str, String)> = vec![
+        ("glossary.md", glossary_page(&read("GLOSSARY.md")?)),
+        ("xtask.md", commands_page(cli)),
+        ("sc.md", sc_page(&sc)),
+        ("knobs.md", knobs_page(&reg)),
+        ("flow-file.md", flow_page()),
+        ("config-files.md", config_page()),
+        ("events.md", events_page()),
+        ("metrics.md", metrics_page()),
+        ("sarif.md", sarif_page()),
+        ("run-directory.md", run_dir_page()),
+        ("labels.md", labels_page(&read(".github/labels.tsv")?)?),
+        ("checkpoint-format.md", checkpoint_page()),
+        ("sclib.md", sclib_page()),
+        ("codes.md", codes_page()),
     ];
-    let mut pages: Vec<(&str, String)> = FIXED_PAGES.into_iter().zip(texts).collect();
     pages.extend(format_pages()?);
+    check_unique(&pages)?;
     let keep: Vec<&str> = pages.iter().map(|(n, _)| *n).collect();
     remove_stale(&out, &keep)?;
     for (name, text) in pages {
@@ -1241,19 +1234,22 @@ mod tests {
     }
 
     #[test]
-    fn every_format_has_a_page() {
+    fn format_pages_follow_formats() {
         let pages = format_pages().unwrap();
         let names: Vec<&str> = pages.iter().map(|(n, _)| *n).collect();
         let want: Vec<&str> = coverage::FORMATS.iter().map(|f| f.page).collect();
         assert_eq!(names, want);
-        let mut all: Vec<&str> = names.iter().chain(&FIXED_PAGES).copied().collect();
-        all.sort_unstable();
-        let total = all.len();
-        all.dedup();
-        assert_eq!(all.len(), total, "page names must be unique");
+        check_unique(&pages).unwrap();
         for ((_, text), f) in pages.iter().zip(coverage::FORMATS) {
             assert_eq!(f.title, format!("{} coverage", f.name));
             assert!(text.starts_with(&format!("---\ntitle: {} coverage\n---\n", f.name)));
         }
+    }
+
+    #[test]
+    fn duplicate_page_names_are_refused() {
+        let page = |n| (n, String::new());
+        assert!(check_unique(&[page("a.md"), page("b.md")]).is_ok());
+        assert!(check_unique(&[page("a.md"), page("b.md"), page("a.md")]).is_err());
     }
 }
