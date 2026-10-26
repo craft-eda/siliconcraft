@@ -1066,13 +1066,30 @@ impl BitIr {
         }
     }
 
+    /// Writes a slot and, for an operand, sorts its row again.
     fn write(&mut self, s: Slot, v: u32) {
+        self.write_raw(s, v);
+        if let Slot::Fanin(i, _) = s {
+            self.sort_fanin(i);
+        }
+    }
+
+    /// Operands stay sorted, so an edit and a build give the same node.
+    fn sort_fanin(&mut self, i: u32) {
+        let mut f = *self.nodes.fanin.get(i);
+        if f[0] > f[1] {
+            f.swap(0, 1);
+            self.nodes.fanin.set(i, f);
+        }
+    }
+
+    /// Writes a slot without sorting, so a caller that rewrites both operands of a row can
+    /// sort once at the end.
+    fn write_raw(&mut self, s: Slot, v: u32) {
         match s {
             Slot::Fanin(i, k) => {
                 let mut f = *self.nodes.fanin.get(i);
                 f[k] = v;
-                // Operands stay sorted, so an edit and a build give the same node.
-                f.sort_unstable();
                 self.nodes.fanin.set(i, f);
             }
             Slot::SeqCtrl(i, k) => {
@@ -1161,9 +1178,18 @@ impl BitIr {
             .filter(|&s| self.uses(s, o) && !own.is_some_and(|w| self.owns(w, s)))
             .collect();
         let count = u32::try_from(hits.len()).unwrap_or(NONE);
+        // Slots were found before any write. Rewrite them in place and sort each touched
+        // operand row once at the end, so the second operand of a row is not misplaced.
+        let mut rows = Vec::new();
         for s in hits {
             let u = self.read(s);
-            self.write(s, new.raw() ^ ((u ^ old.raw()) & 1));
+            self.write_raw(s, new.raw() ^ ((u ^ old.raw()) & 1));
+            if let Slot::Fanin(i, _) = s {
+                rows.push(i);
+            }
+        }
+        for i in rows {
+            self.sort_fanin(i);
         }
         Ok(count)
     }

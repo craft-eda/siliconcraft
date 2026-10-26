@@ -412,6 +412,82 @@ fn set_fanin_keeps_fanins_sorted() {
 }
 
 #[test]
+fn replace_uses_handles_both_operands_of_a_row() {
+    let (mut ir, m, [a, b, _]) = base();
+    let old = ir.and(m, a, b, None).unwrap();
+    // `new` has a higher node number than `old`, so rewritten operands change order.
+    let nn = ir.add_input(m, "n", 0).unwrap();
+    assert!(nn.node() > old.node());
+    let rows = [
+        ir.and(m, old, old, None).unwrap(),
+        ir.and(m, old, old.not(), None).unwrap(),
+        ir.xor(m, old, old, None).unwrap(),
+        ir.xor(m, old, old.not(), None).unwrap(),
+    ];
+    // The xor builder stores uncomplemented operands, so build complemented ones by edit.
+    ir.set_fanin(rows[3].node(), 1, old.not()).unwrap();
+    assert_eq!(ir.replace_uses(old, nn).unwrap(), 8);
+    assert_eq!(ir.fanins(rows[0].node()), [nn, nn]);
+    assert_eq!(ir.fanins(rows[1].node()), [nn, nn.not()]);
+    assert_eq!(ir.fanins(rows[2].node()), [nn, nn]);
+    assert_eq!(ir.fanins(rows[3].node()), [nn, nn.not()]);
+    for n in ir.nodes_of(m) {
+        if matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor) {
+            assert!(ir.fanins(n).iter().all(|l| l.node() != old.node()));
+        }
+    }
+    // With a complemented `new` as well.
+    let (mut ir, m, [a, b, _]) = base();
+    let old = ir.and(m, a, b, None).unwrap();
+    let nn = ir.add_input(m, "n", 0).unwrap();
+    let y = ir.and(m, old, old.not(), None).unwrap();
+    assert_eq!(ir.replace_uses(old, nn.not()).unwrap(), 2);
+    assert_eq!(ir.fanins(y.node()), [nn, nn.not()]);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn replace_uses_rewrites_each_operand_once(
+        rows in proptest::collection::vec((0usize..16, any::<bool>(), 0usize..16, any::<bool>(), any::<bool>()), 1..12),
+        old_at in 0usize..16,
+        new_at in 0usize..16,
+        new_neg in any::<bool>(),
+    ) {
+        let (mut ir, m, _) = base();
+        let mut lits: Vec<Lit> = (1..4).map(|i| Lit::new(NodeId::new(i), false)).collect();
+        let mut made = Vec::new();
+        for (x, xn, y, yn, is_xor) in rows {
+            let (p, q) = (lits[x % lits.len()], lits[y % lits.len()]);
+            let (p, q) = (if xn { p.not() } else { p }, if yn { q.not() } else { q });
+            let l = if is_xor { ir.xor(m, p, q, None) } else { ir.and(m, p, q, None) }.unwrap();
+            made.push(l.node());
+            lits.push(Lit::new(l.node(), false));
+        }
+        let old = lits[old_at % lits.len()];
+        // Take `new` among the inputs, which no operand row owns and which cannot loop.
+        let new = Lit::new(NodeId::new(1 + u32::try_from(new_at % 3).unwrap()), new_neg);
+        prop_assume!(old.node() != new.node() && old.node().raw() != 0);
+        let before: Vec<(NodeId, [Lit; 2])> = made.iter().map(|&n| (n, ir.fanins(n))).collect();
+        let want_uses: usize = before.iter()
+            .map(|(_, f)| f.iter().filter(|l| l.node() == old.node()).count())
+            .sum();
+        let n = ir.replace_uses(old, new).unwrap();
+        prop_assert_eq!(n as usize, want_uses);
+        for (node, f) in before {
+            let mut want = f.map(|l| {
+                if l.node() == old.node() {
+                    Lit::from_raw(new.raw() ^ ((l.raw() ^ old.raw()) & 1))
+                } else { l }
+            });
+            want.sort_unstable();
+            prop_assert_eq!(ir.fanins(node), want);
+        }
+    }
+}
+
+#[test]
 fn replace_uses_sorts_fanins() {
     let (mut ir, m, [a, b, c]) = base();
     let y = ir.and(m, a, b, None).unwrap();
