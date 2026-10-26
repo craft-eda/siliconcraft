@@ -99,13 +99,12 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("NETS", "net data is lost"; "SHIELDNET", "VPIN", "SUBNET", "XTALK", "NONDEFAULTRULE",
         "SOURCE", "FIXEDBUMP", "FREQUENCY", "ORIGINAL", "PATTERN", "ESTCAP", "WEIGHT", "PROPERTY",
         "SYNTHESIZED");
-    Ignored("NETS", "routes are not read from DEF"; "COVER", "FIXED", "ROUTED");
+    Ignored("NETS", "routes are not read from DEF"; "COVER", "FIXED", "ROUTED", "NOSHIELD");
     Error("NETS", "must-join nets are not supported"; "MUSTJOIN");
     Error("NETS", "a wildcard connection is not supported"; "(* pin)");
     Ignored("NETS PATTERN", "the net routing pattern is lost"; "BALANCED", "STEINER", "TRUNK",
         "WIREDLOGIC");
-    Ignored("NETS wiring", "routes are not read from DEF"; "NEW", "NOSHIELD", "TAPER", "TAPERRULE",
-        "STYLE", "MASK", "RECT", "VIRTUAL", "WIDTH", "SHIELD", "PROPERTY");
+    Ignored("NETS wiring", "routes are not read from DEF"; "NEW", "TAPER", "TAPERRULE", "STYLE", "MASK", "RECT", "VIRTUAL", "WIDTH", "SHIELD", "PROPERTY");
     Ignored("SPECIALNETS", "special nets are lost; routes are not read from DEF"; "VOLTAGE",
         "SOURCE", "FIXEDBUMP", "ORIGINAL", "USE", "PATTERN", "ESTCAP", "WEIGHT", "PROPERTY",
         "SYNTHESIZED", "COVER", "FIXED", "ROUTED", "SHIELD");
@@ -128,6 +127,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("GROUPS", ""; "REGION", "COMPONENTS");
     Ignored("GROUPS", "group data is lost"; "SOFT", "PROPERTY", "POWERDOMAIN");
     Error("GROUPS", "hierarchical groups are not supported"; "GROUPS", "HINSTS");
+    Error("GROUPS", "a region given as a rectangle is not supported; define it in REGIONS";
+        "REGION rect");
     Ignored("GROUPS SOFT", "soft group limits are lost"; "MAXHALFPERIMETER", "MAXX", "MAXY");
     Ignored("VIAS", "via definitions are lost"; "PROPERTY", "VIARULE", "CUTSIZE", "LAYERS",
         "CUTSPACING", "ENCLOSURE", "ROWCOL", "ORIGIN", "OFFSET", "PATTERN", "PATTERNNAME", "RECT",
@@ -161,7 +162,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "MAX", "PINS");
     Ignored("COMPONENTS", "obsolete component data is lost"; "FOREIGN", "GENERATE");
     Ignored("DEFAULTCAP", "obsolete pin capacitance is lost"; "MINPINS", "WIRECAP");
-    Error("COMPONENTS HALO", "component halos are not supported"; "SOFT");
     Supported("NETS USE", ""; "ANALOG", "CLOCK", "GROUND", "POWER", "RESET", "SCAN", "SIGNAL",
         "TIEOFF");
     Supported("PINS USE", ""; "ANALOG", "CLOCK", "GROUND", "POWER", "RESET", "SCAN", "SIGNAL",
@@ -278,12 +278,7 @@ const INTRODUCED: &[(&str, &str, Version, Option<Version>)] = &[
         Version::V5_7,
         Some(Version::V6_0),
     ),
-    (
-        "NETS wiring",
-        "NOSHIELD",
-        Version::V5_7,
-        Some(Version::V6_0),
-    ),
+    ("NETS", "NOSHIELD", Version::V5_7, Some(Version::V6_0)),
     ("NETS wiring", "TAPER", Version::V5_7, Some(Version::V6_0)),
     (
         "NETS wiring",

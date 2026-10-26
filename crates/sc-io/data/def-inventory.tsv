@@ -139,7 +139,7 @@ STEINER	NETS PATTERN	5.8	LEF/DEF 5.8 p561, Nets
 TRUNK	NETS PATTERN	5.8	LEF/DEF 5.8 p561, Nets	
 WIREDLOGIC	NETS PATTERN	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
 NEW	NETS wiring	5.8	LEF/DEF 5.8 p568, Regular Wiring Statement	
-NOSHIELD	NETS wiring	5.8	LEF/DEF 5.8 p568, Regular Wiring Statement	removed in 6.0
+NOSHIELD	NETS	5.8	LEF/DEF 5.8 p568, Regular Wiring Statement	removed in 6.0
 TAPER	NETS wiring	5.8	LEF/DEF 5.8 p568, Regular Wiring Statement	removed in 6.0
 TAPERRULE	NETS wiring	5.8	LEF/DEF 5.8 p568, Regular Wiring Statement	removed in 6.0
 STYLE	NETS wiring	5.8	LEF/DEF 5.8 p568, Regular Wiring Statement	removed in 6.0
@@ -210,6 +210,7 @@ PROPERTY	REGIONS	5.8	LEF/DEF 5.8 p603, Regions
 FENCE	REGIONS TYPE	5.8	LEF/DEF 5.8 p603, Regions	
 GUIDE	REGIONS TYPE	5.8	LEF/DEF 5.8 p603, Regions	
 REGION	GROUPS	5.8	LEF/DEF 5.8 p560, Groups	
+REGION rect	GROUPS	5.8	Si2 def.y 5.8, rule group_region	parser only
 COMPONENTS	GROUPS	6.0	LEF/DEF 6.0 p566, Groups	new in 6.0
 SOFT	GROUPS	5.8	Si2 def.y 5.8, rule group_option, halo_soft, placement_comp_rule	parser only
 PROPERTY	GROUPS	5.8	LEF/DEF 5.8 p560, Groups	
@@ -348,7 +349,6 @@ FOREIGN	COMPONENTS	5.8	Si2 def.y 5.8, rule comp_foreign	parser only
 GENERATE	COMPONENTS	5.8	Si2 def.y 5.8, rule comp_generate	parser only
 MINPINS	DEFAULTCAP	5.8	Si2 def.y 5.8, rule pin_cap	parser only
 WIRECAP	DEFAULTCAP	5.8	Si2 def.y 5.8, rule pin_cap	parser only
-SOFT	COMPONENTS HALO	5.8	LEF/DEF 5.8 p545, Components	
 ANALOG	NETS USE	5.8	LEF/DEF 5.8 p561, Nets	
 CLOCK	NETS USE	5.8	LEF/DEF 5.8 p561, Nets	
 GROUND	NETS USE	5.8	LEF/DEF 5.8 p561, Nets	

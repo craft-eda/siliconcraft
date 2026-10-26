@@ -1,0 +1,309 @@
+//! The DEF model. Coordinates are in DEF database units, as written in the file; the loader
+//! scales them. Names are unescaped. The model uses format-local types only.
+
+use crate::Spanned;
+use crate::def::Version;
+
+/// The `DIVIDERCHAR` when the statement is absent (LEF/DEF 5.8 p535).
+pub const DEFAULT_DIVIDERCHAR: char = '/';
+
+/// The `BUSBITCHARS` when the statement is absent (LEF/DEF 5.8 p535).
+pub const DEFAULT_BUSBITCHARS: (char, char) = ('[', ']');
+
+/// A point in DEF database units.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pt {
+    /// X coordinate.
+    pub x: i32,
+    /// Y coordinate.
+    pub y: i32,
+}
+
+/// An orientation (LEF/DEF 5.8 p551).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefOrient {
+    /// `N`.
+    N,
+    /// `S`.
+    S,
+    /// `E`.
+    E,
+    /// `W`.
+    W,
+    /// `FN`.
+    Fn,
+    /// `FS`.
+    Fs,
+    /// `FE`.
+    Fe,
+    /// `FW`.
+    Fw,
+}
+
+/// A pin direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefDir {
+    /// `INPUT`.
+    Input,
+    /// `OUTPUT`.
+    Output,
+    /// `INOUT`.
+    Inout,
+    /// `FEEDTHRU`.
+    Feedthru,
+}
+
+/// The direction of a `TRACKS` statement: `X` makes vertical lines, `Y` horizontal lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefTrackDir {
+    /// `X`.
+    X,
+    /// `Y`.
+    Y,
+}
+
+/// The kind of a blockage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefBlockageKind {
+    /// A blockage on a layer (`- LAYER`).
+    Layer,
+    /// A hard placement blockage (`- PLACEMENT`).
+    Placement,
+    /// A placement blockage that only the initial placement respects (`+ SOFT`).
+    Soft,
+    /// A placement blockage that allows some density (`+ PARTIAL`).
+    Partial,
+}
+
+/// The kind of a region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefRegionKind {
+    /// `TYPE FENCE`: exclusive to its instances.
+    Fence,
+    /// `TYPE GUIDE`: a preference for its instances.
+    Guide,
+    /// No `TYPE`: the published default (LEF/DEF 5.8 p603), where the assigned instances are
+    /// placed inside the region and other cells may be inside too.
+    Untyped,
+}
+
+/// A name with an optional bus bit: `a[3]` is name `a`, bit 3.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameBit {
+    /// The unescaped name without the bit suffix.
+    pub name: String,
+    /// The bus bit, if the name ends in an unescaped bus bit suffix.
+    pub bit: Option<i32>,
+}
+
+/// A placement status with its location.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placement {
+    /// `UNPLACED`, or no status.
+    Unplaced,
+    /// `PLACED`.
+    Placed(Pt, DefOrient),
+    /// `FIXED`.
+    Fixed(Pt, DefOrient),
+    /// `COVER`.
+    Cover(Pt, DefOrient),
+}
+
+/// The use of a net or pin (`USE`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NetUse {
+    /// `SIGNAL`.
+    Signal,
+    /// `CLOCK`.
+    Clock,
+    /// `GROUND`.
+    Ground,
+    /// `POWER`.
+    Power,
+    /// `ANALOG`, `RESET`, `SCAN` or `TIEOFF`, as written.
+    Other(String),
+}
+
+/// A `ROW` statement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    /// The row name.
+    pub name: Spanned<String>,
+    /// The LEF site.
+    pub site: Spanned<String>,
+    /// The location of the first site.
+    pub origin: Pt,
+    /// The orientation of the sites.
+    pub orient: DefOrient,
+    /// `DO numX`; 1 when the row has no `DO` (LEF/DEF 5.8 p605).
+    pub do_x: u32,
+    /// `BY numY`; 1 when the row has no `DO` (LEF/DEF 5.8 p605).
+    pub do_y: u32,
+    /// `STEP`, if given.
+    pub step: Option<Pt>,
+}
+
+/// A `TRACKS` statement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tracks {
+    /// `X` or `Y`.
+    pub dir: DefTrackDir,
+    /// The coordinate of the first track.
+    pub start: i32,
+    /// `DO numTracks`.
+    pub count: u32,
+    /// `STEP space`.
+    pub step: i32,
+    /// `LAYER`, the layers that use the tracks.
+    pub layers: Vec<Spanned<String>>,
+}
+
+/// A component in `COMPONENTS`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Component {
+    /// The instance name.
+    pub name: Spanned<String>,
+    /// The LEF macro.
+    pub master: Spanned<String>,
+    /// Where it is.
+    pub place: Placement,
+}
+
+/// A pin in `PINS`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pin {
+    /// The pin name.
+    pub name: Spanned<NameBit>,
+    /// The net it connects to.
+    pub net: Spanned<NameBit>,
+    /// `DIRECTION`.
+    pub dir: Option<DefDir>,
+    /// `USE`.
+    pub use_: Option<NetUse>,
+    /// `+ SPECIAL`.
+    pub special: bool,
+    /// The one `LAYER` shape: layer and the two corners, relative to the placement of the pin.
+    /// A DEF 6.0 pin writes absolute shapes and no point; the reader gives such a pin the
+    /// placement point `(0, 0)` with orientation `N`, which is the same shape.
+    pub layer: Option<(Spanned<String>, Pt, Pt)>,
+    /// `PLACED`, `FIXED` or `COVER`.
+    pub place: Placement,
+}
+
+/// A connection of a net.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NetConn {
+    /// `( comp pin )`.
+    Comp {
+        /// The component name.
+        comp: Spanned<String>,
+        /// The pin name of the component's master.
+        pin: Spanned<String>,
+    },
+    /// `( PIN pin )`.
+    Pin(Spanned<NameBit>),
+}
+
+/// A net in `NETS`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Net {
+    /// The net name.
+    pub name: Spanned<NameBit>,
+    /// The connections, in file order.
+    pub conns: Vec<NetConn>,
+    /// `USE`.
+    pub use_: Option<NetUse>,
+    /// True when `SPECIALNETS` also declares a net of this name.
+    pub special: bool,
+}
+
+/// A blockage in `BLOCKAGES`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Blockage {
+    /// The kind.
+    pub kind: DefBlockageKind,
+    /// The layer of a layer blockage.
+    pub layer: Option<Spanned<String>>,
+    /// The share of the blockage area, in percent, that cells may use: the value of `PARTIAL`
+    /// (or of `SOFT` in DEF 6.0), else 0.
+    pub max_density: f64,
+    /// The rectangles, as two corners each.
+    pub rects: Vec<(Pt, Pt)>,
+}
+
+/// A region in `REGIONS`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Region {
+    /// The region name.
+    pub name: Spanned<String>,
+    /// The kind.
+    pub kind: DefRegionKind,
+    /// The rectangles, as two corners each.
+    pub rects: Vec<(Pt, Pt)>,
+}
+
+/// A group in `GROUPS`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    /// The group name.
+    pub name: Spanned<String>,
+    /// The members as written: patterns with `*` and `%`, escapes kept, so that `\*` is a
+    /// literal star.
+    pub members: Vec<Spanned<String>>,
+    /// `+ REGION`.
+    pub region: Option<Spanned<String>>,
+}
+
+/// A DEF file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Def {
+    /// The declared `VERSION`, if it is one of the checked versions.
+    pub version: Option<Spanned<Version>>,
+    /// `DIVIDERCHAR`, or the published default.
+    pub divider: char,
+    /// `BUSBITCHARS`, or the published default.
+    pub busbits: (char, char),
+    /// `DESIGN`.
+    pub design: Spanned<String>,
+    /// `UNITS DISTANCE MICRONS`.
+    pub dbu: Option<Spanned<u32>>,
+    /// `DIEAREA`, as two corners.
+    pub die: Option<Spanned<(Pt, Pt)>>,
+    /// `ROW` statements.
+    pub rows: Vec<Row>,
+    /// `TRACKS` statements.
+    pub tracks: Vec<Tracks>,
+    /// `COMPONENTS`.
+    pub components: Vec<Component>,
+    /// `PINS`.
+    pub pins: Vec<Pin>,
+    /// `NETS`; `None` when the file has no `NETS` section.
+    pub nets: Option<Vec<Net>>,
+    /// `BLOCKAGES`.
+    pub blockages: Vec<Blockage>,
+    /// `REGIONS`.
+    pub regions: Vec<Region>,
+    /// `GROUPS`.
+    pub groups: Vec<Group>,
+}
+
+impl Def {
+    pub(crate) fn new(design: Spanned<String>) -> Self {
+        Self {
+            version: None,
+            divider: DEFAULT_DIVIDERCHAR,
+            busbits: DEFAULT_BUSBITCHARS,
+            design,
+            dbu: None,
+            die: None,
+            rows: Vec::new(),
+            tracks: Vec::new(),
+            components: Vec::new(),
+            pins: Vec::new(),
+            nets: None,
+            blockages: Vec::new(),
+            regions: Vec::new(),
+            groups: Vec::new(),
+        }
+    }
+}

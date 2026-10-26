@@ -1,0 +1,2697 @@
+//! The typed DEF reader.
+//!
+//! The reader is a loop over statements. A section is `NAME n ;`, a list of `- item ... ;`
+//! entries and `END NAME`. An entry is collected up to its `;` and split at its `+` markers
+//! into option groups; each group is classified by the construct table. The reader never
+//! allocates from a declared count.
+
+use std::collections::{BTreeMap, HashSet};
+use std::ops::Range;
+
+use sc_api::diag::{Code, Diagnostic, Severity};
+
+use crate::codes::{
+    DEF0001, DEF0002, DEF0003, DEF0004, DEF0005, DEF0007, DEF0008, DEF0009, DEF0010,
+};
+use crate::coverage::{Support, Tally};
+use crate::def::constructs::{self, Version, introduced};
+use crate::def::model::{
+    Blockage, Component, Def, DefBlockageKind, DefDir, DefOrient, DefRegionKind, DefTrackDir,
+    Group, NameBit, Net, NetConn, NetUse, Pin, Placement, Pt, Region, Row, Tracks,
+};
+use crate::def::scan::{Kind, Scanner, Tok};
+use crate::{ReadResult, Span, Spanned, check_len, num};
+
+/// The longest construct name kept in a folded warning.
+const MAX_NAME: usize = 64;
+
+/// Sections that end with `END name` and are skipped as a whole.
+const SKIPPED_SECTIONS: &[&str] = &[
+    "VIAS",
+    "STYLES",
+    "NONDEFAULTRULES",
+    "PINPROPERTIES",
+    "SLOTS",
+    "FILLS",
+    "SPECIALNETS",
+    "SCANCHAINS",
+    "ASSERTIONS",
+    "CONSTRAINTS",
+    "IOTIMINGS",
+    "FLOORPLANCONSTRAINTS",
+    "TIMINGDISABLES",
+    "PARTITIONS",
+    "DEFAULTCAP",
+    "PROPERTYDEFINITIONS",
+];
+
+/// Sections of the skipped list whose entries do not start with `-`.
+const UNDASHED_SECTIONS: &[&str] = &["DEFAULTCAP", "PROPERTYDEFINITIONS"];
+
+/// The reader stopped at a syntax error (already reported).
+struct Halt;
+
+type Flow = Result<(), Halt>;
+
+/// A problem with one statement.
+struct Bad {
+    code: Code,
+    why: String,
+    span: Span,
+}
+
+fn bad(why: impl Into<String>, span: Span) -> Bad {
+    Bad {
+        code: DEF0005,
+        why: why.into(),
+        span,
+    }
+}
+
+fn unsupported(why: impl Into<String>, span: Span) -> Bad {
+    Bad {
+        code: DEF0002,
+        why: why.into(),
+        span,
+    }
+}
+
+fn short(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).chars().take(MAX_NAME).collect()
+}
+
+/// Removes the backslash escapes of a name.
+fn unescape(b: &[u8]) -> String {
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() {
+            i += 1;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Splits the bus bit off a name. `Err` when the bit does not fit `i32`.
+fn name_bit(raw: &[u8], bits: (char, char)) -> Result<NameBit, ()> {
+    let mut chars = Vec::with_capacity(raw.len());
+    let mut esc = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        let escaped = raw[i] == b'\\' && i + 1 < raw.len();
+        if escaped {
+            i += 1;
+        }
+        chars.push(raw[i]);
+        esc.push(escaped);
+        i += 1;
+    }
+    let plain = |end: usize| String::from_utf8_lossy(&chars[..end]).into_owned();
+    let (open, close) = (bits.0 as u8, bits.1 as u8);
+    let n = chars.len();
+    if n >= 3 && chars[n - 1] == close && !esc[n - 1] {
+        let mut j = n - 1;
+        while j > 0 && chars[j - 1].is_ascii_digit() && !esc[j - 1] {
+            j -= 1;
+        }
+        if j < n - 1 && j >= 2 && chars[j - 1] == open && !esc[j - 1] {
+            let digits = std::str::from_utf8(&chars[j..n - 1]).map_err(|_| ())?;
+            let bit: i32 = digits.parse().map_err(|_| ())?;
+            return Ok(NameBit {
+                name: plain(j - 1),
+                bit: Some(bit),
+            });
+        }
+    }
+    Ok(NameBit {
+        name: plain(n),
+        bit: None,
+    })
+}
+
+/// Folded notes and warnings, one diagnostic per (code, context, name).
+#[derive(Default)]
+struct Folds {
+    rows: BTreeMap<(String, String, String), Fold>,
+}
+
+struct Fold {
+    code: Code,
+    severity: Severity,
+    first: Span,
+    count: u64,
+    msg: String,
+}
+
+impl Folds {
+    fn add(
+        &mut self,
+        code: Code,
+        severity: Severity,
+        context: &str,
+        name: &str,
+        span: Span,
+        msg: impl FnOnce() -> String,
+    ) {
+        let key = (
+            code.as_str().to_owned(),
+            context.to_owned(),
+            name.to_owned(),
+        );
+        self.rows
+            .entry(key)
+            .and_modify(|f| f.count += 1)
+            .or_insert_with(|| Fold {
+                code,
+                severity,
+                first: span,
+                count: 1,
+                msg: msg(),
+            });
+    }
+
+    fn finish(self, file: &str) -> Vec<Diagnostic> {
+        let mut rows: Vec<_> = self.rows.into_iter().collect();
+        rows.sort_by_key(|(_, f)| (f.first.start, f.first.end));
+        rows.into_iter()
+            .map(|((_, context, name), f)| {
+                let msg = format!("{} ({} times)", f.msg, f.count);
+                let d = match f.severity {
+                    Severity::Warning => Diagnostic::warning(f.code, msg),
+                    _ => Diagnostic::note(f.code, msg),
+                };
+                d.at(f.first.loc(file)).with_payload(serde_json::json!({
+                    "count": f.count,
+                    "context": context,
+                    "construct": name,
+                }))
+            })
+            .collect()
+    }
+}
+
+/// A cursor over the tokens of one statement or option group.
+struct Cur<'t> {
+    src: &'t [u8],
+    toks: &'t [Tok],
+    i: usize,
+    /// The span used when the tokens run out.
+    whole: Span,
+}
+
+impl<'t> Cur<'t> {
+    fn new(src: &'t [u8], toks: &'t [Tok], whole: Span) -> Self {
+        Self {
+            src,
+            toks,
+            i: 0,
+            whole,
+        }
+    }
+
+    fn peek(&self) -> Option<Tok> {
+        self.toks.get(self.i).copied()
+    }
+
+    fn next(&mut self) -> Option<Tok> {
+        let t = self.toks.get(self.i).copied();
+        self.i += usize::from(t.is_some());
+        t
+    }
+
+    fn text(&self, t: Tok) -> &'t [u8] {
+        match t.kind {
+            Kind::Str => &self.src[t.start + 1..t.end - 1],
+            _ => &self.src[t.start..t.end],
+        }
+    }
+
+    fn is(&self, t: Tok, s: &str) -> bool {
+        t.kind == Kind::Word && self.text(t) == s.as_bytes()
+    }
+
+    fn at(&self, s: &str) -> bool {
+        self.peek().is_some_and(|t| self.is(t, s))
+    }
+
+    fn end_span(&self) -> Span {
+        self.toks.last().map_or(self.whole, |t| t.span())
+    }
+
+    /// The span from `t` to the last token.
+    fn span_from(&self, t: Tok) -> Span {
+        Span {
+            start: t.span().start,
+            end: self.end_span().end,
+        }
+    }
+
+    fn word(&mut self, what: &str) -> Result<Tok, Bad> {
+        match self.next() {
+            Some(t) if t.kind == Kind::Word => Ok(t),
+            Some(t) => Err(bad(format!("expected {what}, found a string"), t.span())),
+            None => Err(bad(format!("expected {what}"), self.end_span())),
+        }
+    }
+
+    fn expect(&mut self, s: &str) -> Result<Tok, Bad> {
+        match self.next() {
+            Some(t) if self.is(t, s) => Ok(t),
+            Some(t) => Err(bad(
+                format!("expected `{s}`, found `{}`", short(self.text(t))),
+                t.span(),
+            )),
+            None => Err(bad(format!("expected `{s}`"), self.end_span())),
+        }
+    }
+
+    fn name(&mut self, what: &str) -> Result<Spanned<String>, Bad> {
+        let t = self.word(what)?;
+        Ok(Spanned {
+            value: unescape(self.text(t)),
+            span: t.span(),
+        })
+    }
+
+    /// A name token as written, with its escapes.
+    fn raw_name(&mut self, what: &str) -> Result<Spanned<String>, Bad> {
+        let t = self.word(what)?;
+        Ok(Spanned {
+            value: String::from_utf8_lossy(self.text(t)).into_owned(),
+            span: t.span(),
+        })
+    }
+
+    fn int_of(&self, t: Tok, what: &str) -> Result<i32, Bad> {
+        std::str::from_utf8(self.text(t))
+            .ok()
+            .filter(|_| t.kind == Kind::Word)
+            .and_then(|s| s.parse::<i32>().ok())
+            .ok_or_else(|| {
+                bad(
+                    format!(
+                        "{what} must be an integer that fits 32 bits, found `{}`",
+                        short(self.text(t))
+                    ),
+                    t.span(),
+                )
+            })
+    }
+
+    fn int(&mut self, what: &str) -> Result<i32, Bad> {
+        let t = self
+            .next()
+            .ok_or_else(|| bad(format!("expected {what}"), self.end_span()))?;
+        self.int_of(t, what)
+    }
+
+    fn uint(&mut self, what: &str) -> Result<u32, Bad> {
+        let t = self
+            .next()
+            .ok_or_else(|| bad(format!("expected {what}"), self.end_span()))?;
+        std::str::from_utf8(self.text(t))
+            .ok()
+            .filter(|_| t.kind == Kind::Word)
+            .and_then(|s| s.parse::<u32>().ok())
+            .ok_or_else(|| {
+                bad(
+                    format!(
+                        "{what} must be a non-negative integer that fits 32 bits, found `{}`",
+                        short(self.text(t))
+                    ),
+                    t.span(),
+                )
+            })
+    }
+
+    fn float(&mut self, what: &str) -> Result<f64, Bad> {
+        let t = self
+            .next()
+            .ok_or_else(|| bad(format!("expected {what}"), self.end_span()))?;
+        std::str::from_utf8(self.text(t))
+            .ok()
+            .filter(|_| t.kind == Kind::Word)
+            .and_then(num::parse_f64)
+            .ok_or_else(|| {
+                bad(
+                    format!("{what} must be a number, found `{}`", short(self.text(t))),
+                    t.span(),
+                )
+            })
+    }
+
+    /// `( x y )`.
+    fn point(&mut self) -> Result<Pt, Bad> {
+        self.expect("(")?;
+        let x = self.int("a coordinate")?;
+        let y = self.int("a coordinate")?;
+        self.expect(")")?;
+        Ok(Pt { x, y })
+    }
+
+    fn orient(&mut self) -> Result<DefOrient, Bad> {
+        let t = self.word("an orientation")?;
+        Ok(match self.text(t) {
+            b"N" => DefOrient::N,
+            b"S" => DefOrient::S,
+            b"E" => DefOrient::E,
+            b"W" => DefOrient::W,
+            b"FN" => DefOrient::Fn,
+            b"FS" => DefOrient::Fs,
+            b"FE" => DefOrient::Fe,
+            b"FW" => DefOrient::Fw,
+            other => {
+                return Err(bad(
+                    format!("`{}` is not an orientation", short(other)),
+                    t.span(),
+                ));
+            }
+        })
+    }
+
+    fn finish(&self) -> Result<(), Bad> {
+        match self.peek() {
+            None => Ok(()),
+            Some(t) => Err(bad(
+                format!("unexpected `{}`", short(self.text(t))),
+                self.span_from(t),
+            )),
+        }
+    }
+}
+
+/// One option group of an entry: the tokens `start..end` of the entry, the first being the
+/// keyword.
+struct Grp {
+    start: usize,
+    end: usize,
+}
+
+impl Grp {
+    fn range(&self) -> Range<usize> {
+        self.start + 1..self.end
+    }
+}
+
+struct Reader<'a> {
+    sc: Scanner<'a>,
+    src: &'a [u8],
+    file: &'a str,
+    diags: Vec<Diagnostic>,
+    tally: Tally,
+    folds: Folds,
+    /// The declared version, when it is one of the checked versions.
+    checked: Option<Spanned<Version>>,
+    version_seen: bool,
+    divider: Option<char>,
+    busbits: Option<(char, char)>,
+    design: Option<Spanned<String>>,
+    dbu: Option<Spanned<u32>>,
+    die: Option<Spanned<(Pt, Pt)>>,
+    rows: Vec<Row>,
+    tracks: Vec<Tracks>,
+    components: Vec<Component>,
+    pins: Vec<Pin>,
+    nets: Option<Vec<Net>>,
+    blockages: Vec<Blockage>,
+    regions: Vec<Region>,
+    groups: Vec<Group>,
+    special: HashSet<String>,
+    sections: HashSet<&'static str>,
+    done: bool,
+}
+
+/// The parts of a pin while its option groups are read.
+#[derive(Default)]
+struct PinParts {
+    net: Option<Spanned<NameBit>>,
+    dir: Option<DefDir>,
+    use_: Option<NetUse>,
+    special: bool,
+    layer: Option<(Spanned<String>, Pt, Pt)>,
+    place: Option<Placement>,
+}
+
+/// The parts of a blockage while its option groups are read.
+struct BlockageParts {
+    kind: DefBlockageKind,
+    density: f64,
+    shaped: bool,
+    rects: Vec<(Pt, Pt)>,
+}
+
+/// What a classified construct is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Supported,
+    Ignored,
+    Error,
+    Unknown,
+}
+
+impl<'a> Reader<'a> {
+    fn new(src: &'a [u8], file: &'a str) -> Self {
+        Self {
+            sc: Scanner::new(src, file),
+            src,
+            file,
+            diags: Vec::new(),
+            tally: Tally::new(),
+            folds: Folds::default(),
+            checked: None,
+            version_seen: false,
+            divider: None,
+            busbits: None,
+            design: None,
+            dbu: None,
+            die: None,
+            rows: Vec::new(),
+            tracks: Vec::new(),
+            components: Vec::new(),
+            pins: Vec::new(),
+            nets: None,
+            blockages: Vec::new(),
+            regions: Vec::new(),
+            groups: Vec::new(),
+            special: HashSet::new(),
+            sections: HashSet::new(),
+            done: false,
+        }
+    }
+
+    fn report(&mut self, b: Bad) {
+        self.diags
+            .push(Diagnostic::error(b.code, b.why).at(b.span.loc(self.file)));
+    }
+
+    fn syntax(&mut self, why: impl Into<String>, span: Span) -> Halt {
+        self.diags
+            .push(Diagnostic::error(DEF0001, why).at(span.loc(self.file)));
+        Halt
+    }
+
+    fn next(&mut self) -> Result<Option<Tok>, Halt> {
+        self.sc.next_tok().map_err(|d| {
+            self.diags.push(d);
+            Halt
+        })
+    }
+
+    fn peek(&mut self) -> Result<Option<Tok>, Halt> {
+        self.sc.peek().map_err(|d| {
+            self.diags.push(d);
+            Halt
+        })
+    }
+
+    fn word_is(&self, t: Tok, s: &str) -> bool {
+        t.kind == Kind::Word && self.sc.bytes(t) == s.as_bytes()
+    }
+
+    fn run(&mut self) -> Flow {
+        while !self.done {
+            let Some(k) = self.next()? else {
+                return Err(self.syntax("missing `END DESIGN`", Span::from_range(0, self.sc.len())));
+            };
+            self.top(k)?;
+        }
+        if let Some(t) = self.next()? {
+            return Err(self.syntax("text after `END DESIGN`", t.span()));
+        }
+        Ok(())
+    }
+
+    // ----- classification -----
+
+    fn version_check(&mut self, ctx: &str, kw: &str, span: Span) {
+        let Some(declared) = self.checked.as_ref().map(|v| v.value) else {
+            return;
+        };
+        let Some((first, removed)) = introduced(ctx, kw) else {
+            return;
+        };
+        if declared < first {
+            self.folds
+                .add(DEF0008, Severity::Warning, ctx, kw, span, || {
+                    format!(
+                        "`{kw}` in `{ctx}` is defined from DEF {} but the file declares VERSION {}",
+                        first.as_str(),
+                        declared.as_str()
+                    )
+                });
+        } else if let Some(r) = removed.filter(|r| declared >= *r) {
+            self.folds
+                .add(DEF0008, Severity::Warning, ctx, kw, span, || {
+                    format!(
+                        "`{kw}` in `{ctx}` is removed in DEF {} but the file declares VERSION {}",
+                        r.as_str(),
+                        declared.as_str()
+                    )
+                });
+        }
+    }
+
+    /// Looks the construct up, checks it against the declared version and records an ignored,
+    /// rejected or unknown construct.
+    fn classify(&mut self, ctx: &'static str, kw: &str, span: Span) -> Class {
+        self.version_check(ctx, kw, span);
+        let Some(row) = constructs::find(ctx, kw) else {
+            self.tally
+                .unknown(DEF0004, ctx, &short(kw.as_bytes()), span);
+            return Class::Unknown;
+        };
+        match row.support {
+            Support::Supported => Class::Supported,
+            Support::Ignored | Support::Warned => {
+                self.tally.ignored(DEF0003, ctx, kw, span, row.note);
+                Class::Ignored
+            }
+            Support::Error => {
+                self.diags.push(
+                    Diagnostic::error(DEF0002, format!("`{kw}` in `{ctx}`: {}", row.note))
+                        .at(span.loc(self.file)),
+                );
+                Class::Error
+            }
+        }
+    }
+
+    /// The keyword text of a token.
+    fn kw(&self, t: Tok) -> String {
+        short(self.sc.bytes(t))
+    }
+
+    fn default_note(&mut self, name: &'static str, span: Span, msg: String) {
+        self.folds
+            .add(DEF0003, Severity::Note, "top", name, span, || msg);
+    }
+
+    // ----- statements -----
+
+    /// The tokens of a statement up to `;`.
+    fn collect(&mut self, k: Tok) -> Result<(Vec<Tok>, Tok), Halt> {
+        let mut toks = Vec::new();
+        loop {
+            match self.next()? {
+                Some(t) if t.kind == Kind::Semi => return Ok((toks, t)),
+                Some(t) if self.word_is(t, "-") => {
+                    return Err(self.syntax(
+                        format!("`{}` is missing its `;` before this token", self.kw(k)),
+                        t.span(),
+                    ));
+                }
+                Some(t) => toks.push(t),
+                None => return Err(self.unclosed(k)),
+            }
+        }
+    }
+
+    fn unclosed(&mut self, k: Tok) -> Halt {
+        self.syntax(
+            "statement is not closed by `;`",
+            Span::from_range(k.start, self.sc.len()),
+        )
+    }
+
+    /// Skips the tokens of a statement up to `;`.
+    fn skip_stmt(&mut self, k: Tok) -> Result<Tok, Halt> {
+        loop {
+            match self.next()? {
+                Some(t) if t.kind == Kind::Semi => return Ok(t),
+                Some(_) => {}
+                None => return Err(self.unclosed(k)),
+            }
+        }
+    }
+
+    fn top(&mut self, k: Tok) -> Flow {
+        let raw = self.sc.bytes(k);
+        let word = std::str::from_utf8(raw)
+            .ok()
+            .filter(|_| k.kind == Kind::Word);
+        let Some(kw) = word.map(str::to_owned) else {
+            self.tally.unknown(DEF0004, "top", &short(raw), k.span());
+            return self.skip_stmt(k).map(|_| ());
+        };
+        if kw == "END" {
+            return self.end_design(k);
+        }
+        let ctx = "top";
+        match constructs::find(ctx, &kw).map(|r| r.support) {
+            Some(Support::Supported) => {
+                self.version_check(ctx, &kw, k.span());
+                match kw.as_str() {
+                    "VERSION" => self.version_stmt(k),
+                    "DIVIDERCHAR" => self.dividerchar(k),
+                    "BUSBITCHARS" => self.busbitchars(k),
+                    "DESIGN" => self.design_stmt(k),
+                    "UNITS" => self.units(k),
+                    "DIEAREA" => self.diearea(k),
+                    "ROW" => self.row(k),
+                    "TRACKS" => self.tracks_stmt(k),
+                    "COMPONENTS" => self.section(k, "COMPONENTS", Self::component),
+                    "PINS" => self.section(k, "PINS", Self::pin),
+                    "NETS" => self.section(k, "NETS", Self::net),
+                    "BLOCKAGES" => self.section(k, "BLOCKAGES", Self::blockage),
+                    "REGIONS" => self.section(k, "REGIONS", Self::region),
+                    "GROUPS" => self.section(k, "GROUPS", Self::group),
+                    _ => self.skip_stmt(k).map(|_| ()),
+                }
+            }
+            Some(Support::Ignored | Support::Warned | Support::Error) => self.skipped(k, &kw),
+            None => self.unknown_top(k),
+        }
+    }
+
+    /// A top level construct that is ignored or rejected: skip its text.
+    fn skipped(&mut self, k: Tok, kw: &str) -> Flow {
+        let span = k.span();
+        if kw == "&ALIAS" {
+            self.classify("top", kw, span);
+            return Err(Halt);
+        }
+        if SKIPPED_SECTIONS.contains(&kw) {
+            self.version_check("top", kw, span);
+            return self.skip_section(k, kw);
+        }
+        match kw {
+            "BEGINEXT" => {
+                self.classify("top", kw, span);
+                if self.sc.skip_to_endext().is_none() {
+                    return Err(self.syntax(
+                        "`BEGINEXT` is missing its `ENDEXT`",
+                        Span::from_range(k.start, self.sc.len()),
+                    ));
+                }
+                Ok(())
+            }
+            "HISTORY" => {
+                self.classify("top", kw, span);
+                if self.sc.skip_to_semi().is_none() {
+                    return Err(self.unclosed(k));
+                }
+                Ok(())
+            }
+            _ => {
+                let semi = self.skip_stmt(k)?;
+                self.classify("top", kw, Span::from_range(k.start, semi.end));
+                Ok(())
+            }
+        }
+    }
+
+    /// An unknown keyword at the top level: a section `NAME n ;` is skipped up to its `END`.
+    fn unknown_top(&mut self, k: Tok) -> Flow {
+        let name = self.kw(k);
+        let (toks, semi) = self.collect(k)?;
+        self.classify("top", &name, Span::from_range(k.start, semi.end));
+        let numeric = toks.len() == 1
+            && toks[0].kind == Kind::Word
+            && self.sc.bytes(toks[0]).iter().all(u8::is_ascii_digit);
+        if numeric {
+            self.skip_section_body(k, &name, &mut 0)?;
+        }
+        Ok(())
+    }
+
+    fn end_design(&mut self, k: Tok) -> Flow {
+        match self.next()? {
+            Some(t) if self.word_is(t, "DESIGN") => {
+                self.done = true;
+                Ok(())
+            }
+            Some(t) => Err(self.syntax(
+                format!("`END {}` does not close an open section", self.kw(t)),
+                Span::from_range(k.start, t.end),
+            )),
+            None => Err(self.syntax("`END` without a section name", k.span())),
+        }
+    }
+
+    /// Skips tokens up to `END name`, counting the entries that start with `-`.
+    fn skip_section_body(&mut self, k: Tok, name: &str, items: &mut u64) -> Flow {
+        let mut at_start = true;
+        let mut after_dash = false;
+        loop {
+            let Some(t) = self.next()? else {
+                return Err(self.syntax(
+                    format!("missing `END {name}`"),
+                    Span::from_range(k.start, self.sc.len()),
+                ));
+            };
+            if self.word_is(t, "END") && self.peek()?.is_some_and(|n| self.word_is(n, name)) {
+                self.next()?;
+                return Ok(());
+            }
+            if after_dash && name == "SPECIALNETS" && t.kind == Kind::Word {
+                self.special.insert(unescape(self.sc.bytes(t)));
+            }
+            after_dash = false;
+            if at_start && self.word_is(t, "-") {
+                *items += 1;
+                after_dash = true;
+            }
+            at_start = t.kind == Kind::Semi;
+        }
+    }
+
+    fn skip_section(&mut self, k: Tok, name: &str) -> Flow {
+        let mut declared = None;
+        let mut header = k.span();
+        let count = self
+            .peek()?
+            .filter(|t| t.kind == Kind::Word && self.sc.bytes(*t).iter().all(u8::is_ascii_digit));
+        if let Some(t) = count {
+            self.next()?;
+            declared = std::str::from_utf8(self.sc.bytes(t))
+                .ok()
+                .and_then(|s| s.parse::<u64>().ok());
+            header = Span::from_range(k.start, t.end);
+            if let Some(semi) = self.peek()?.filter(|s| s.kind == Kind::Semi) {
+                self.next()?;
+                header = Span::from_range(k.start, semi.end);
+            }
+        }
+        let mut items = 0;
+        self.skip_section_body(k, name, &mut items)?;
+        let times = if UNDASHED_SECTIONS.contains(&name) {
+            1
+        } else {
+            items
+        };
+        if let Some(row) = constructs::find("top", name) {
+            for _ in 0..times {
+                self.tally
+                    .ignored(DEF0003, "top", row.name, k.span(), row.note);
+            }
+        }
+        if !UNDASHED_SECTIONS.contains(&name) {
+            self.count_check(name, declared, items, header);
+        }
+        Ok(())
+    }
+
+    fn count_check(&mut self, name: &str, declared: Option<u64>, items: u64, span: Span) {
+        if let Some(n) = declared.filter(|n| *n != items) {
+            self.diags.push(
+                Diagnostic::warning(
+                    DEF0007,
+                    format!("`{name}` declares {n} entries but has {items}"),
+                )
+                .at(span.loc(self.file)),
+            );
+        }
+    }
+
+    fn version_stmt(&mut self, k: Tok) -> Flow {
+        let (toks, semi) = self.collect(k)?;
+        let span = Span::from_range(k.start, semi.end);
+        let mut c = Cur::new(self.src, &toks, span);
+        let r = (|| {
+            let t = c.word("a version number")?;
+            c.finish()?;
+            Ok::<_, Bad>(t)
+        })();
+        match r {
+            Ok(t) => {
+                let text = String::from_utf8_lossy(c.text(t)).into_owned();
+                if num::parse_f64(&text).is_none() {
+                    self.report(bad(
+                        format!(
+                            "VERSION must be a number, found `{}`",
+                            short(text.as_bytes())
+                        ),
+                        t.span(),
+                    ));
+                } else if self.version_seen {
+                    self.report(bad("VERSION is given twice", span));
+                } else {
+                    self.version_seen = true;
+                    match text.as_str() {
+                        "5.7" => self.set_version(Version::V5_7, span),
+                        "5.8" => self.set_version(Version::V5_8, span),
+                        "6.0" => self.set_version(Version::V6_0, span),
+                        _ => {
+                            self.diags.push(
+                                Diagnostic::warning(
+                                    DEF0008,
+                                    format!(
+                                        "VERSION {text} is not one of the checked versions (5.7, 5.8, 6.0); constructs are not checked against it"
+                                    ),
+                                )
+                                .at(span.loc(self.file)),
+                            );
+                        }
+                    }
+                }
+            }
+            Err(b) => self.report(b),
+        }
+        Ok(())
+    }
+
+    fn set_version(&mut self, v: Version, span: Span) {
+        self.checked = Some(Spanned { value: v, span });
+    }
+
+    fn dividerchar(&mut self, k: Tok) -> Flow {
+        let (toks, semi) = self.collect(k)?;
+        let span = Span::from_range(k.start, semi.end);
+        let mut c = Cur::new(self.src, &toks, span);
+        let r = match c.next() {
+            Some(t) if t.kind == Kind::Str => match unescape(c.text(t)).as_bytes() {
+                [b] if b.is_ascii_graphic() => Ok(char::from(*b)),
+                _ => Err(bad(
+                    "DIVIDERCHAR must be one printable ASCII character",
+                    t.span(),
+                )),
+            },
+            _ => Err(bad("DIVIDERCHAR needs a quoted character", span)),
+        }
+        .and_then(|ch| c.finish().map(|()| ch));
+        match r {
+            Ok(ch) => self.divider = Some(ch),
+            Err(b) => self.report(b),
+        }
+        Ok(())
+    }
+
+    fn busbitchars(&mut self, k: Tok) -> Flow {
+        let (toks, semi) = self.collect(k)?;
+        let span = Span::from_range(k.start, semi.end);
+        let mut cur = Cur::new(self.src, &toks, span);
+        let r = match cur.next() {
+            Some(t) if t.kind == Kind::Str => match unescape(cur.text(t)).as_bytes() {
+                [open, close] if open.is_ascii_graphic() && close.is_ascii_graphic() => {
+                    Ok((char::from(*open), char::from(*close)))
+                }
+                _ => Err(bad(
+                    "BUSBITCHARS must be two printable ASCII characters",
+                    t.span(),
+                )),
+            },
+            _ => Err(bad("BUSBITCHARS needs a quoted pair of characters", span)),
+        }
+        .and_then(|p| cur.finish().map(|()| p));
+        match r {
+            Ok(p) => self.busbits = Some(p),
+            Err(b) => self.report(b),
+        }
+        Ok(())
+    }
+
+    fn design_stmt(&mut self, k: Tok) -> Flow {
+        let (toks, semi) = self.collect(k)?;
+        let span = Span::from_range(k.start, semi.end);
+        let mut c = Cur::new(self.src, &toks, span);
+        let r = c.name("a design name").and_then(|n| c.finish().map(|()| n));
+        match r {
+            Ok(n) if self.design.is_none() => {
+                self.design = Some(Spanned {
+                    value: n.value,
+                    span,
+                });
+            }
+            Ok(_) => self.report(bad("DESIGN is given twice", span)),
+            Err(b) => self.report(b),
+        }
+        Ok(())
+    }
+
+    fn units(&mut self, k: Tok) -> Flow {
+        let (toks, semi) = self.collect(k)?;
+        let span = Span::from_range(k.start, semi.end);
+        let mut cur = Cur::new(self.src, &toks, span);
+        let r = (|| {
+            cur.expect("DISTANCE")?;
+            cur.expect("MICRONS")?;
+            let t = cur
+                .next()
+                .ok_or_else(|| bad("expected the database units", span))?;
+            let text = cur.text(t);
+            let value = std::str::from_utf8(text)
+                .ok()
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|v| *v > 0)
+                .ok_or_else(|| {
+                    bad(
+                        format!(
+                            "database units per micron must be a positive integer, found `{}`",
+                            short(text)
+                        ),
+                        t.span(),
+                    )
+                })?;
+            cur.finish()?;
+            Ok::<_, Bad>(value)
+        })();
+        match r {
+            Ok(_) if self.dbu.is_some() => self.report(bad("UNITS is given twice", span)),
+            Ok(value) => self.dbu = Some(Spanned { value, span }),
+            Err(b) => self.report(b),
+        }
+        Ok(())
+    }
+
+    fn diearea(&mut self, k: Tok) -> Flow {
+        let (toks, semi) = self.collect(k)?;
+        let span = Span::from_range(k.start, semi.end);
+        let mut c = Cur::new(self.src, &toks, span);
+        let r = (|| {
+            let a = c.point()?;
+            let b = c.point()?;
+            if c.peek().is_some() {
+                return Err(unsupported(
+                    "`DIEAREA` with more than two points (a polygon) is not supported",
+                    span,
+                ));
+            }
+            Ok::<_, Bad>((a, b))
+        })();
+        match r {
+            Ok(_) if self.die.is_some() => self.report(bad("DIEAREA is given twice", span)),
+            Ok(value) => self.die = Some(Spanned { value, span }),
+            Err(b) => self.report(b),
+        }
+        Ok(())
+    }
+
+    fn row(&mut self, k: Tok) -> Flow {
+        let (toks, semi) = self.collect(k)?;
+        let span = Span::from_range(k.start, semi.end);
+        let (head, groups) = match split(self.src, &toks, &[]) {
+            Ok(x) => x,
+            Err(b) => {
+                self.report(b);
+                return Ok(());
+            }
+        };
+        let r = self.parse_row(&toks[..head], span);
+        for g in &groups {
+            let kw = self.kw(toks[g.start]);
+            self.classify("ROW", &kw, group_span(&toks, g));
+        }
+        match r {
+            Ok(row) => self.rows.push(row),
+            Err(b) => self.report(b),
+        }
+        Ok(())
+    }
+
+    fn parse_row(&mut self, toks: &[Tok], span: Span) -> Result<Row, Bad> {
+        let mut c = Cur::new(self.src, toks, span);
+        let name = c.name("a row name")?;
+        let site = c.name("a site name")?;
+        let x = c.int("a coordinate")?;
+        let y = c.int("a coordinate")?;
+        let orient = c.orient()?;
+        let (mut do_x, mut do_y, mut step) = (1, 1, None);
+        if c.at("DO") {
+            c.next();
+            do_x = c.uint("the site count")?;
+            c.expect("BY")?;
+            do_y = c.uint("the site count")?;
+            if do_x == 0 || do_y == 0 {
+                return Err(bad("the site counts of DO must be at least 1", span));
+            }
+            if c.at("STEP") {
+                c.next();
+                let sx = c.int("a step")?;
+                let sy = c.int("a step")?;
+                step = Some(Pt { x: sx, y: sy });
+            }
+        } else {
+            self.folds
+                .add(DEF0003, Severity::Note, "ROW", "DO", span, || {
+                    "ROW without DO uses the published default of one site (LEF/DEF 5.8 p605)"
+                        .to_owned()
+                });
+        }
+        c.finish()?;
+        Ok(Row {
+            name,
+            site,
+            origin: Pt { x, y },
+            orient,
+            do_x,
+            do_y,
+            step,
+        })
+    }
+
+    fn tracks_stmt(&mut self, k: Tok) -> Flow {
+        let (toks, semi) = self.collect(k)?;
+        let span = Span::from_range(k.start, semi.end);
+        match self.parse_tracks(&toks, span) {
+            Ok(t) => self.tracks.push(t),
+            Err(b) => self.report(b),
+        }
+        Ok(())
+    }
+
+    fn parse_tracks(&mut self, toks: &[Tok], span: Span) -> Result<Tracks, Bad> {
+        let mut c = Cur::new(self.src, toks, span);
+        let d = c.word("`X` or `Y`")?;
+        let dir = match c.text(d) {
+            b"X" => DefTrackDir::X,
+            b"Y" => DefTrackDir::Y,
+            other => {
+                return Err(bad(
+                    format!("expected `X` or `Y`, found `{}`", short(other)),
+                    d.span(),
+                ));
+            }
+        };
+        let start = c.int("a coordinate")?;
+        c.expect("DO")?;
+        let count = c.uint("the track count")?;
+        c.expect("STEP")?;
+        let step = c.int("the track step")?;
+        let mut layers = Vec::new();
+        while let Some(t) = c.next() {
+            let kw = String::from_utf8_lossy(c.text(t)).into_owned();
+            let at = c.span_from(t);
+            match self.classify("TRACKS", &kw, at) {
+                Class::Supported => {
+                    // `LAYER` is the only supported option; it takes the layer names up to the
+                    // next option keyword.
+                    while let Some(n) = c.peek() {
+                        let w = String::from_utf8_lossy(c.text(n)).into_owned();
+                        if constructs::find("TRACKS", &w).is_some() {
+                            break;
+                        }
+                        layers.push(c.name("a layer name")?);
+                    }
+                }
+                Class::Ignored | Class::Unknown => {
+                    while let Some(n) = c.peek() {
+                        let w = String::from_utf8_lossy(c.text(n)).into_owned();
+                        if constructs::find("TRACKS", &w).is_some() {
+                            break;
+                        }
+                        c.next();
+                    }
+                }
+                Class::Error => {
+                    return Err(bad("unsupported option", t.span()));
+                }
+            }
+        }
+        Ok(Tracks {
+            dir,
+            start,
+            count,
+            step,
+            layers,
+        })
+    }
+
+    // ----- sections -----
+
+    /// A section with a count, entries that start with `-`, and `END name`.
+    fn section(&mut self, k: Tok, name: &'static str, item: fn(&mut Self, Tok) -> Flow) -> Flow {
+        let (toks, semi) = self.collect(k)?;
+        let header = Span::from_range(k.start, semi.end);
+        let declared = {
+            let mut c = Cur::new(self.src, &toks, header);
+            let r = c
+                .next()
+                .and_then(|t| std::str::from_utf8(c.text(t)).ok()?.parse::<u64>().ok());
+            if r.is_none() || toks.len() != 1 {
+                self.report(bad(
+                    format!("`{name}` needs the number of entries before `;`"),
+                    header,
+                ));
+            }
+            r
+        };
+        if !self.sections.insert(name) {
+            self.report(bad(format!("`{name}` is given twice"), header));
+        }
+        if name == "NETS" && self.nets.is_none() {
+            self.nets = Some(Vec::new());
+        }
+        let mut items = 0_u64;
+        loop {
+            let Some(t) = self.next()? else {
+                return Err(self.syntax(
+                    format!("missing `END {name}`"),
+                    Span::from_range(k.start, self.sc.len()),
+                ));
+            };
+            if self.word_is(t, "-") {
+                items += 1;
+                item(self, t)?;
+            } else if self.word_is(t, "END") {
+                match self.next()? {
+                    Some(n) if self.word_is(n, name) => break,
+                    Some(n) => {
+                        return Err(self.syntax(
+                            format!("`END {}` does not close `{name}`", self.kw(n)),
+                            Span::from_range(t.start, n.end),
+                        ));
+                    }
+                    None => return Err(self.syntax("`END` without a section name", t.span())),
+                }
+            } else {
+                return Err(self.syntax(
+                    format!("expected `-` or `END {name}`, found `{}`", self.kw(t)),
+                    t.span(),
+                ));
+            }
+        }
+        self.count_check(name, declared, items, header);
+        Ok(())
+    }
+
+    /// Reports a bad entry.
+    fn entry<T>(&mut self, r: Result<T, Bad>) -> Option<T> {
+        match r {
+            Ok(v) => Some(v),
+            Err(b) => {
+                self.report(b);
+                None
+            }
+        }
+    }
+
+    fn placement(kw: &str, c: &mut Cur<'_>) -> Result<Placement, Bad> {
+        if kw == "UNPLACED" {
+            c.finish()?;
+            return Ok(Placement::Unplaced);
+        }
+        let (pt, orient) = if c.peek().is_some() {
+            let pt = c.point()?;
+            (pt, c.orient()?)
+        } else {
+            // DEF 6.0 writes the status without a point; the shapes are absolute, which is the
+            // origin with orientation N.
+            (Pt::default(), DefOrient::N)
+        };
+        c.finish()?;
+        Ok(match kw {
+            "PLACED" => Placement::Placed(pt, orient),
+            "FIXED" => Placement::Fixed(pt, orient),
+            _ => Placement::Cover(pt, orient),
+        })
+    }
+
+    fn component(&mut self, dash: Tok) -> Flow {
+        let (toks, semi) = self.collect(dash)?;
+        let span = Span::from_range(dash.start, semi.end);
+        let src = self.src;
+        let r = (|| {
+            let mut c = Cur::new(src, &toks, span);
+            let name = c.name("a component name")?;
+            let master = c.name("a master name")?;
+            let rest = &toks[c.i..];
+            let (head, groups) = split(src, rest, &[])?;
+            if head > 0 {
+                return Err(bad(
+                    format!("unexpected `{}`", short(c.text(rest[0]))),
+                    rest[0].span(),
+                ));
+            }
+            Ok((name, master, rest.to_vec(), groups))
+        })();
+        let Some((name, master, rest, groups)) = self.entry(r) else {
+            return Ok(());
+        };
+        let mut place: Option<Placement> = None;
+        let mut failed = false;
+        for g in &groups {
+            let kw = self.kw(rest[g.start]);
+            let gspan = group_span(&rest, g);
+            match self.classify("COMPONENTS", &kw, gspan) {
+                Class::Supported => {
+                    let mut c = Cur::new(src, &rest[g.range()], gspan);
+                    let r = Self::placement(&kw, &mut c);
+                    match self.entry(r) {
+                        Some(_) if place.is_some() => {
+                            self.report(bad("a component has one placement status", gspan));
+                            failed = true;
+                        }
+                        Some(p) => {
+                            if kw == "COVER" {
+                                self.folds.add(
+                                    DEF0003,
+                                    Severity::Note,
+                                    "COMPONENTS",
+                                    "COVER",
+                                    gspan,
+                                    || {
+                                        "`COVER` placement in `COMPONENTS` is read as fixed"
+                                            .to_owned()
+                                    },
+                                );
+                            }
+                            place = Some(p);
+                        }
+                        None => failed = true,
+                    }
+                }
+                Class::Error => failed = true,
+                _ => {}
+            }
+        }
+        if !failed {
+            self.components.push(Component {
+                name,
+                master,
+                place: place.unwrap_or(Placement::Unplaced),
+            });
+        }
+        Ok(())
+    }
+
+    fn name_bit_of(&self, span: Span, raw: &[u8]) -> Result<Spanned<NameBit>, Bad> {
+        let bits = self
+            .busbits
+            .unwrap_or(crate::def::model::DEFAULT_BUSBITCHARS);
+        match name_bit(raw, bits) {
+            Ok(value) => Ok(Spanned { value, span }),
+            Err(()) => Err(bad("the bus bit does not fit 32 bits", span)),
+        }
+    }
+
+    /// A name token as a name with a bus bit.
+    fn bit_name(&self, c: &mut Cur<'_>, what: &str) -> Result<Spanned<NameBit>, Bad> {
+        let t = c.word(what)?;
+        self.name_bit_of(t.span(), c.text(t))
+    }
+
+    fn use_value(c: &mut Cur<'_>, ctx: &str) -> Result<NetUse, Bad> {
+        let t = c.word("a use")?;
+        let text = String::from_utf8_lossy(c.text(t)).into_owned();
+        if constructs::find(ctx, &text).is_none() {
+            return Err(bad(
+                format!("`{}` is not a use", short(text.as_bytes())),
+                t.span(),
+            ));
+        }
+        c.finish()?;
+        Ok(match text.as_str() {
+            "SIGNAL" => NetUse::Signal,
+            "CLOCK" => NetUse::Clock,
+            "GROUND" => NetUse::Ground,
+            "POWER" => NetUse::Power,
+            _ => NetUse::Other(text),
+        })
+    }
+
+    fn pin(&mut self, dash: Tok) -> Flow {
+        let (toks, semi) = self.collect(dash)?;
+        let span = Span::from_range(dash.start, semi.end);
+        let src = self.src;
+        let mut cur = Cur::new(src, &toks, span);
+        let r = (|| {
+            let n = cur.word("a pin name")?;
+            let (head, groups) = split(src, &toks[1..], &[])?;
+            if head > 0 {
+                return Err(bad(
+                    format!("unexpected `{}`", short(cur.text(toks[1]))),
+                    toks[1].span(),
+                ));
+            }
+            Ok((n, groups))
+        })();
+        let Some((n, groups)) = self.entry(r) else {
+            return Ok(());
+        };
+        let rest = &toks[1..];
+        let name = self.name_bit_of(n.span(), cur.text(n));
+        let name = self.entry(name);
+        let mut parts = PinParts::default();
+        let mut failed = name.is_none();
+        let mut port_seen = false;
+        let mut extra_port = false;
+        for g in &groups {
+            let kw = self.kw(rest[g.start]);
+            let gspan = group_span(rest, g);
+            let ctx: &'static str = match kw.as_str() {
+                "PORT" if port_seen => {
+                    extra_port = true;
+                    "PINS PORT"
+                }
+                "PORT" => {
+                    port_seen = true;
+                    "PINS"
+                }
+                // The shapes of a rejected port are not read.
+                "LAYER" | "POLYGON" | "VIA" | "PLACED" | "FIXED" | "COVER" if extra_port => {
+                    continue;
+                }
+                "LAYER" | "POLYGON" | "VIA" | "PLACED" | "FIXED" | "COVER" => "PINS PORT",
+                _ => "PINS",
+            };
+            match self.classify(ctx, &kw, gspan) {
+                Class::Error => failed = true,
+                Class::Supported => {
+                    let mut gc = Cur::new(src, &rest[g.range()], gspan);
+                    if let Err(b) = self.pin_option(&kw, &mut gc, gspan, &mut parts) {
+                        self.report(b);
+                        failed = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(net) = parts.net else {
+            if !failed {
+                self.report(bad("a pin needs `+ NET`", span));
+            }
+            return Ok(());
+        };
+        if let (false, Some(name)) = (failed, name) {
+            self.pins.push(Pin {
+                name,
+                net,
+                dir: parts.dir,
+                use_: parts.use_,
+                special: parts.special,
+                layer: parts.layer,
+                place: parts.place.unwrap_or(Placement::Unplaced),
+            });
+        }
+        Ok(())
+    }
+
+    /// One supported option group of a pin.
+    fn pin_option(
+        &mut self,
+        kw: &str,
+        gc: &mut Cur<'_>,
+        gspan: Span,
+        parts: &mut PinParts,
+    ) -> Result<(), Bad> {
+        match kw {
+            "NET" => {
+                if parts.net.is_some() {
+                    return Err(bad("a pin has one NET", gspan));
+                }
+                parts.net = Some(self.bit_name(gc, "a net name")?);
+                gc.finish()?;
+            }
+            "SPECIAL" => {
+                gc.finish()?;
+                parts.special = true;
+            }
+            "DIRECTION" => {
+                let t = gc.word("a direction")?;
+                parts.dir = Some(match gc.text(t) {
+                    b"INPUT" => DefDir::Input,
+                    b"OUTPUT" => DefDir::Output,
+                    b"INOUT" => DefDir::Inout,
+                    b"FEEDTHRU" => DefDir::Feedthru,
+                    other => {
+                        return Err(bad(
+                            format!("`{}` is not a direction", short(other)),
+                            t.span(),
+                        ));
+                    }
+                });
+                gc.finish()?;
+            }
+            "USE" => parts.use_ = Some(Self::use_value(gc, "PINS USE")?),
+            "PORT" => gc.finish()?,
+            "LAYER" => {
+                if parts.layer.is_some() {
+                    return Err(unsupported(
+                        "a pin with more than one `LAYER` is not supported",
+                        gspan,
+                    ));
+                }
+                parts.layer = Some(self.pin_layer(gc)?);
+            }
+            _ => {
+                if parts.place.is_some() {
+                    return Err(bad("a pin has one placement status", gspan));
+                }
+                parts.place = Some(Self::placement(kw, gc)?);
+            }
+        }
+        Ok(())
+    }
+
+    /// `LAYER name [MASK n] [SPACING n | DESIGNRULEWIDTH n] [PROPERTY name value] pt pt`.
+    fn pin_layer(&mut self, c: &mut Cur<'_>) -> Result<(Spanned<String>, Pt, Pt), Bad> {
+        let layer = c.name("a layer name")?;
+        while let Some(t) = c.peek() {
+            if c.is(t, "(") {
+                break;
+            }
+            c.next();
+            let kw = String::from_utf8_lossy(c.text(t)).into_owned();
+            let args = match kw.as_str() {
+                "MASK" | "SPACING" | "DESIGNRULEWIDTH" => 1,
+                "PROPERTY" => 2,
+                _ => 0,
+            };
+            self.classify("PINS PORT", &kw, t.span());
+            for _ in 0..args {
+                c.word("a value")?;
+            }
+        }
+        let a = c.point()?;
+        let b = c.point()?;
+        c.finish()?;
+        Ok((layer, a, b))
+    }
+
+    fn net(&mut self, dash: Tok) -> Flow {
+        let (toks, semi) = self.collect(dash)?;
+        let span = Span::from_range(dash.start, semi.end);
+        let src = self.src;
+        let (head, groups) = match split(src, &toks, &[]) {
+            Ok(x) => x,
+            Err(b) => {
+                self.report(b);
+                return Ok(());
+            }
+        };
+        let mut c = Cur::new(src, &toks[..head], span);
+        let mut failed = false;
+        let name = match c.word("a net name") {
+            Ok(t) if c.is(t, "MUSTJOIN") => {
+                self.classify("NETS", "MUSTJOIN", span);
+                return Ok(());
+            }
+            Ok(t) => self.name_bit_of(t.span(), c.text(t)),
+            Err(b) => Err(b),
+        };
+        let name = self.entry(name);
+        failed |= name.is_none();
+        let mut conns = Vec::new();
+        while c.peek().is_some() {
+            let r = self.net_conn(&mut c);
+            match self.entry(r) {
+                Some(Some(conn)) => conns.push(conn),
+                Some(None) | None => failed = true,
+            }
+        }
+        let mut use_ = None;
+        for g in &groups {
+            let kw = self.kw(toks[g.start]);
+            let gspan = group_span(&toks, g);
+            let class = self.classify("NETS", &kw, gspan);
+            match class {
+                Class::Error => failed = true,
+                Class::Supported => {
+                    let mut gc = Cur::new(src, &toks[g.range()], gspan);
+                    let r = Self::use_value(&mut gc, "NETS USE");
+                    match self.entry(r) {
+                        Some(u) if use_.is_none() => use_ = Some(u),
+                        Some(_) => {
+                            self.report(bad("a net has one USE", gspan));
+                            failed = true;
+                        }
+                        None => failed = true,
+                    }
+                }
+                Class::Ignored
+                    if matches!(kw.as_str(), "COVER" | "FIXED" | "ROUTED" | "NOSHIELD") =>
+                {
+                    self.wiring_versions("NETS wiring", &toks[g.range()]);
+                }
+                _ => {}
+            }
+        }
+        if let (false, Some(name)) = (failed, name) {
+            let special = self.special.contains(&name.value.name);
+            if let Some(nets) = self.nets.as_mut() {
+                nets.push(Net {
+                    name,
+                    conns,
+                    use_,
+                    special,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks the words of skipped wiring against the declared version.
+    fn wiring_versions(&mut self, ctx: &'static str, toks: &[Tok]) {
+        if self.checked.is_none() {
+            return;
+        }
+        for t in toks {
+            if t.kind != Kind::Word {
+                continue;
+            }
+            let b = self.sc.bytes(*t);
+            if b.first().is_some_and(u8::is_ascii_uppercase) {
+                let w = short(b);
+                self.version_check(ctx, &w, t.span());
+            }
+        }
+    }
+
+    /// `( comp pin [+ SYNTHESIZED] )`, `( PIN pin )`. `Ok(None)` for a rejected connection.
+    fn net_conn(&mut self, c: &mut Cur<'_>) -> Result<Option<NetConn>, Bad> {
+        let open = c.expect("(")?;
+        let first = c.word("a component name")?;
+        let second = c.word("a pin name")?;
+        let mut synthesized = None;
+        let mut close = None;
+        while let Some(t) = c.next() {
+            if c.is(t, ")") {
+                close = Some(t);
+                break;
+            }
+            if c.is(t, "+") {
+                synthesized = Some(t);
+            }
+        }
+        let Some(close) = close else {
+            return Err(bad("a connection is missing its `)`", open.span()));
+        };
+        let span = Span::from_range(open.start, close.end);
+        if let Some(s) = synthesized {
+            self.classify(
+                "NETS",
+                "SYNTHESIZED",
+                Span::from_range(s.start, close.start),
+            );
+        }
+        if c.is(first, "*") {
+            self.classify("NETS", "(* pin)", span);
+            return Ok(None);
+        }
+        if c.is(first, "PIN") {
+            let v = self.name_bit_of(second.span(), c.text(second))?;
+            return Ok(Some(NetConn::Pin(v)));
+        }
+        Ok(Some(NetConn::Comp {
+            comp: Spanned {
+                value: unescape(c.text(first)),
+                span: first.span(),
+            },
+            pin: Spanned {
+                value: unescape(c.text(second)),
+                span: second.span(),
+            },
+        }))
+    }
+
+    fn blockage(&mut self, dash: Tok) -> Flow {
+        let (toks, semi) = self.collect(dash)?;
+        let span = Span::from_range(dash.start, semi.end);
+        let src = self.src;
+        let (head, groups) = match split(src, &toks, &["RECT", "POLYGON"]) {
+            Ok(x) => x,
+            Err(b) => {
+                self.report(b);
+                return Ok(());
+            }
+        };
+        let mut cur = Cur::new(src, &toks[..head], span);
+        let (kind, layer) = match Self::blockage_head(&mut cur) {
+            Ok(x) => x,
+            Err(b) => {
+                self.report(b);
+                return Ok(());
+            }
+        };
+        let mut parts = BlockageParts {
+            kind,
+            density: 0.0,
+            shaped: false,
+            rects: Vec::new(),
+        };
+        let mut failed = false;
+        for g in &groups {
+            let kw = self.kw(toks[g.start]);
+            let gspan = group_span(&toks, g);
+            match self.classify("BLOCKAGES", &kw, gspan) {
+                Class::Error => failed = true,
+                Class::Supported => {
+                    let mut gc = Cur::new(src, &toks[g.range()], gspan);
+                    if let Err(b) = self.blockage_option(&kw, &mut gc, gspan, &mut parts) {
+                        self.report(b);
+                        failed = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if parts.rects.is_empty() && !failed {
+            self.report(bad("a blockage needs at least one `RECT`", span));
+            failed = true;
+        }
+        if !failed {
+            self.blockages.push(Blockage {
+                kind: parts.kind,
+                layer,
+                max_density: parts.density,
+                rects: parts.rects,
+            });
+        }
+        Ok(())
+    }
+
+    /// `LAYER name` or `PLACEMENT`.
+    fn blockage_head(c: &mut Cur<'_>) -> Result<(DefBlockageKind, Option<Spanned<String>>), Bad> {
+        let t = c.word("`LAYER` or `PLACEMENT`")?;
+        let head = if c.is(t, "LAYER") {
+            (DefBlockageKind::Layer, Some(c.name("a layer name")?))
+        } else if c.is(t, "PLACEMENT") {
+            (DefBlockageKind::Placement, None)
+        } else {
+            return Err(bad(
+                format!(
+                    "expected `LAYER` or `PLACEMENT`, found `{}`",
+                    short(c.text(t))
+                ),
+                t.span(),
+            ));
+        };
+        c.finish()?;
+        Ok(head)
+    }
+
+    /// One supported option or shape group of a blockage.
+    fn blockage_option(
+        &mut self,
+        kw: &str,
+        gc: &mut Cur<'_>,
+        gspan: Span,
+        parts: &mut BlockageParts,
+    ) -> Result<(), Bad> {
+        if kw == "RECT" {
+            let first = gc.point()?;
+            let second = gc.point()?;
+            gc.finish()?;
+            parts.rects.push((first, second));
+            return Ok(());
+        }
+        // `SOFT` and `PARTIAL`; the table has no other supported option.
+        if parts.kind == DefBlockageKind::Layer {
+            return Err(if kw == "PARTIAL" {
+                unsupported("`PARTIAL` on a layer blockage is not supported", gspan)
+            } else {
+                bad("`SOFT` is only defined for a `PLACEMENT` blockage", gspan)
+            });
+        }
+        if parts.shaped {
+            return Err(bad("a blockage has one of SOFT and PARTIAL", gspan));
+        }
+        parts.shaped = true;
+        parts.kind = if kw == "SOFT" {
+            DefBlockageKind::Soft
+        } else {
+            DefBlockageKind::Partial
+        };
+        if gc.peek().is_some() {
+            parts.density = gc.float("a density")?;
+            if !(0.0..=100.0).contains(&parts.density) {
+                return Err(bad("a density must be between 0 and 100", gspan));
+            }
+        } else if kw == "PARTIAL" {
+            return Err(bad("PARTIAL needs a density", gspan));
+        }
+        // DEF 6.0: `PARTIAL density [NOFLOPS]`.
+        if let Some(t) = gc.next() {
+            let word = String::from_utf8_lossy(gc.text(t)).into_owned();
+            self.classify("BLOCKAGES", &word, t.span());
+            gc.finish()?;
+        }
+        Ok(())
+    }
+
+    fn region(&mut self, dash: Tok) -> Flow {
+        let (toks, semi) = self.collect(dash)?;
+        let span = Span::from_range(dash.start, semi.end);
+        let src = self.src;
+        let (head, groups) = match split(src, &toks, &[]) {
+            Ok(x) => x,
+            Err(b) => {
+                self.report(b);
+                return Ok(());
+            }
+        };
+        let mut c = Cur::new(src, &toks[..head], span);
+        let r = (|| {
+            let name = c.name("a region name")?;
+            let mut rects = Vec::new();
+            while c.peek().is_some() {
+                let a = c.point()?;
+                let b = c.point()?;
+                rects.push((a, b));
+            }
+            if rects.is_empty() {
+                return Err(bad("a region needs at least one rectangle", span));
+            }
+            Ok((name, rects))
+        })();
+        let mut failed = false;
+        let mut kind = None;
+        for g in &groups {
+            let kw = self.kw(toks[g.start]);
+            let gspan = group_span(&toks, g);
+            match self.classify("REGIONS", &kw, gspan) {
+                Class::Supported => {
+                    let mut gc = Cur::new(src, &toks[g.range()], gspan);
+                    let res = gc.word("`FENCE` or `GUIDE`").and_then(|t| {
+                        let k = match gc.text(t) {
+                            b"FENCE" => DefRegionKind::Fence,
+                            b"GUIDE" => DefRegionKind::Guide,
+                            other => {
+                                return Err(bad(
+                                    format!("`{}` is not a region type", short(other)),
+                                    t.span(),
+                                ));
+                            }
+                        };
+                        gc.finish()?;
+                        Ok(k)
+                    });
+                    match self.entry(res) {
+                        Some(k) => kind = Some(k),
+                        None => failed = true,
+                    }
+                }
+                Class::Error => failed = true,
+                _ => {}
+            }
+        }
+        let Some((name, rects)) = self.entry(r) else {
+            return Ok(());
+        };
+        if kind.is_none() {
+            self.folds
+                .add(DEF0003, Severity::Note, "REGIONS", "TYPE", span, || {
+                    "region without TYPE uses the published default (LEF/DEF 5.8 p603)".to_owned()
+                });
+        }
+        if !failed {
+            self.regions.push(Region {
+                name,
+                kind: kind.unwrap_or(DefRegionKind::Untyped),
+                rects,
+            });
+        }
+        Ok(())
+    }
+
+    fn group(&mut self, dash: Tok) -> Flow {
+        let (toks, semi) = self.collect(dash)?;
+        let span = Span::from_range(dash.start, semi.end);
+        let src = self.src;
+        let (head, groups) = match split(src, &toks, &[]) {
+            Ok(x) => x,
+            Err(b) => {
+                self.report(b);
+                return Ok(());
+            }
+        };
+        let mut c = Cur::new(src, &toks[..head], span);
+        let r = (|| {
+            let name = c.name("a group name")?;
+            let mut members = Vec::new();
+            while c.peek().is_some() {
+                members.push(c.raw_name("a component pattern")?);
+            }
+            Ok((name, members))
+        })();
+        let Some((name, mut members)) = self.entry(r) else {
+            return Ok(());
+        };
+        let mut region = None;
+        let mut failed = false;
+        for g in &groups {
+            let kw = self.kw(toks[g.start]);
+            let gspan = group_span(&toks, g);
+            match self.classify("GROUPS", &kw, gspan) {
+                Class::Supported => {
+                    let mut gc = Cur::new(src, &toks[g.range()], gspan);
+                    if kw == "REGION" {
+                        if gc.at("(") {
+                            self.classify("GROUPS", "REGION rect", gspan);
+                            failed = true;
+                            continue;
+                        }
+                        let res = gc.name("a region name").and_then(|n| {
+                            gc.finish()?;
+                            Ok(n)
+                        });
+                        match self.entry(res) {
+                            Some(n) => region = Some(n),
+                            None => failed = true,
+                        }
+                    } else {
+                        // DEF 6.0 `+ COMPONENTS comp ...`.
+                        while gc.peek().is_some() {
+                            match gc.raw_name("a component name") {
+                                Ok(n) => members.push(n),
+                                Err(b) => {
+                                    self.report(b);
+                                    failed = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                Class::Error => failed = true,
+                _ => {}
+            }
+        }
+        if !failed {
+            self.groups.push(Group {
+                name,
+                members,
+                region,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The span of an option group, from its keyword to its last token.
+fn group_span(toks: &[Tok], g: &Grp) -> Span {
+    Span::from_range(toks[g.start].start, toks[g.end - 1].end)
+}
+
+/// Splits the tokens of an entry at its `+` markers, ignoring those inside parentheses. A word
+/// in `also` at depth 0 starts a group without a `+`. Returns the number of tokens before the
+/// first group and the groups.
+fn split(src: &[u8], toks: &[Tok], also: &[&str]) -> Result<(usize, Vec<Grp>), Bad> {
+    let word = |t: Tok| (t.kind == Kind::Word).then(|| &src[t.start..t.end]);
+    let mut depth = 0_u32;
+    let mut starts: Vec<usize> = Vec::new();
+    let mut head = None;
+    let mut i = 0;
+    while i < toks.len() {
+        let t = toks[i];
+        match word(t) {
+            Some(b"(") => depth += 1,
+            Some(b")") => depth = depth.saturating_sub(1),
+            Some(b"+") if depth == 0 => {
+                head.get_or_insert(i);
+                if toks.get(i + 1).is_none() || word(toks[i + 1]) == Some(b"+") {
+                    return Err(bad("`+` needs a keyword", t.span()));
+                }
+                starts.push(i + 1);
+                i += 1;
+            }
+            Some(w) if depth == 0 && also.iter().any(|a| a.as_bytes() == w) => {
+                head.get_or_insert(i);
+                starts.push(i);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let head = head.unwrap_or(toks.len());
+    let groups = starts
+        .iter()
+        .enumerate()
+        .map(|(n, &s)| {
+            let next = starts.get(n + 1).copied().unwrap_or(toks.len());
+            // The end excludes the `+` that starts the next group.
+            let end = if next > s && word(toks[next - 1]) == Some(b"+") {
+                next - 1
+            } else {
+                next
+            };
+            Grp { start: s, end }
+        })
+        .collect();
+    Ok((head, groups))
+}
+
+/// Reads `src` as DEF. `file` names the input in diagnostics.
+///
+/// # Errors
+///
+/// All diagnostics, with at least one error, when the text breaks the syntax, uses a construct
+/// that the reader cannot represent, or lacks `UNITS` or `DESIGN`.
+pub fn read(src: &[u8], file: &str) -> ReadResult<Def> {
+    if let Err(d) = check_len(src, file) {
+        return Err(vec![d]);
+    }
+    let mut r = Reader::new(src, file);
+    let halted = r.run().is_err();
+    let mut diags = std::mem::take(&mut r.diags);
+    let def = if halted { None } else { r.finish(&mut diags) };
+    diags.extend(std::mem::take(&mut r.tally).finish(file));
+    diags.extend(std::mem::take(&mut r.folds).finish(file));
+    match def {
+        Some(def) if !diags.iter().any(|d| d.severity == Severity::Error) => Ok((def, diags)),
+        _ => Err(diags),
+    }
+}
+
+impl Reader<'_> {
+    /// Checks what the file must have and builds the model.
+    fn finish(&mut self, diags: &mut Vec<Diagnostic>) -> Option<Def> {
+        let Some(design) = self.design.take() else {
+            diags.push(
+                Diagnostic::error(DEF0001, "the file has no `DESIGN` statement")
+                    .at(Span::from_range(0, self.sc.len()).loc(self.file)),
+            );
+            return None;
+        };
+        let at = design.span.loc(self.file);
+        if !self.version_seen {
+            diags.push(
+                Diagnostic::warning(
+                    DEF0009,
+                    "no `VERSION` statement; constructs are not checked against a version",
+                )
+                .at(at.clone()),
+            );
+        }
+        if self.dbu.is_none() {
+            diags.push(
+                Diagnostic::error(DEF0010, "no `UNITS DISTANCE MICRONS` statement").at(at.clone()),
+            );
+        }
+        if self.divider.is_none() {
+            self.default_note(
+                "DIVIDERCHAR",
+                design.span,
+                "no DIVIDERCHAR statement; the published default `/` is used (LEF/DEF 5.8 p535)"
+                    .to_owned(),
+            );
+        }
+        if self.busbits.is_none() {
+            self.default_note(
+                "BUSBITCHARS",
+                design.span,
+                "no BUSBITCHARS statement; the published default `[]` is used (LEF/DEF 5.8 p535)"
+                    .to_owned(),
+            );
+        }
+        let mut def = Def::new(design);
+        def.version.clone_from(&self.checked);
+        def.divider = self
+            .divider
+            .unwrap_or(crate::def::model::DEFAULT_DIVIDERCHAR);
+        def.busbits = self
+            .busbits
+            .unwrap_or(crate::def::model::DEFAULT_BUSBITCHARS);
+        def.dbu = self.dbu.take();
+        def.die = self.die.take();
+        def.rows = std::mem::take(&mut self.rows);
+        def.tracks = std::mem::take(&mut self.tracks);
+        def.components = std::mem::take(&mut self.components);
+        def.pins = std::mem::take(&mut self.pins);
+        def.nets = self.nets.take();
+        def.blockages = std::mem::take(&mut self.blockages);
+        def.regions = std::mem::take(&mut self.regions);
+        def.groups = std::mem::take(&mut self.groups);
+        Some(def)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_api::diag::{Location, Severity};
+
+    use super::*;
+    use crate::codes::{DEF0001, DEF0002, DEF0003, DEF0004, DEF0005, DEF0007, DEF0008};
+    use crate::def::constructs::CONSTRUCTS;
+
+    const HEAD: &str = "VERSION 5.8 ;\nDIVIDERCHAR \"/\" ;\nBUSBITCHARS \"[]\" ;\nDESIGN top ;\nUNITS DISTANCE MICRONS 1000 ;\n";
+
+    fn def(body: &str) -> String {
+        format!("{HEAD}{body}END DESIGN\n")
+    }
+
+    fn ok(src: &str) -> (Def, Vec<Diagnostic>) {
+        read(src.as_bytes(), "t.def").unwrap_or_else(|d| panic!("{d:#?}"))
+    }
+
+    fn err(src: &str) -> Vec<Diagnostic> {
+        match read(src.as_bytes(), "t.def") {
+            Ok((_, d)) => panic!("expected errors, got {d:#?}"),
+            Err(d) => d,
+        }
+    }
+
+    fn with_code<'d>(d: &'d [Diagnostic], code: &Code) -> Vec<&'d Diagnostic> {
+        d.iter().filter(|x| x.code == *code).collect()
+    }
+
+    fn span_of(d: &Diagnostic) -> (usize, usize) {
+        match &d.locations[0] {
+            Location::Span { start, end, .. } => (*start as usize, *end as usize),
+            Location::Object { .. } => panic!("not a span"),
+        }
+    }
+
+    fn text<'s>(src: &'s str, d: &Diagnostic) -> &'s str {
+        let (a, b) = span_of(d);
+        &src[a..b]
+    }
+
+    fn folded(d: &[Diagnostic], code: &Code, construct: &str) -> u64 {
+        let rows: Vec<_> = d
+            .iter()
+            .filter(|x| x.code == *code && x.payload["construct"] == construct)
+            .collect();
+        assert_eq!(rows.len(), 1, "{construct}: {d:#?}");
+        rows[0].payload["count"].as_u64().unwrap_or(0)
+    }
+
+    const FULL: &str = "
+DIEAREA ( 0 0 ) ( 20000 10000 ) ;
+ROW row0 unit 0 0 N DO 10 BY 1 STEP 460 0 ;
+ROW row1 unit 0 2720 FS DO 1 BY 4 ;
+TRACKS X 230 DO 40 STEP 460 LAYER met1 met2 ;
+TRACKS Y 170 DO 30 STEP 340 LAYER met1 ;
+COMPONENTS 4 ;
+ - u1 BUF + PLACED ( 1000 2000 ) N ;
+ - u2 BUF + FIXED ( 3000 2000 ) FS ;
+ - u3 BUF + COVER ( 0 0 ) E ;
+ - u4 BUF + UNPLACED ;
+END COMPONENTS
+PINS 2 ;
+ - a + NET n1 + DIRECTION INPUT + USE SIGNAL + LAYER met2 ( 0 0 ) ( 100 100 ) + PLACED ( 500 0 ) N ;
+ - vdd + NET vdd + SPECIAL + DIRECTION INOUT + USE POWER + FIXED ( 0 0 ) N ;
+END PINS
+NETS 2 ;
+ - n1 ( PIN a ) ( u1 A ) + USE SIGNAL ;
+ - n2 ( u1 Y ) ( u2 A ) ( u3 A ) + USE CLOCK ;
+END NETS
+BLOCKAGES 4 ;
+ - LAYER met1 RECT ( 0 0 ) ( 10 10 ) ;
+ - PLACEMENT + SOFT RECT ( 0 0 ) ( 10 10 ) RECT ( 20 20 ) ( 30 30 ) ;
+ - PLACEMENT + PARTIAL 60 RECT ( 0 0 ) ( 5 5 ) ;
+ - PLACEMENT RECT ( 1 1 ) ( 2 2 ) ;
+END BLOCKAGES
+REGIONS 2 ;
+ - r1 ( 0 0 ) ( 100 100 ) + TYPE FENCE ;
+ - r2 ( 0 0 ) ( 100 100 ) ( 200 200 ) ( 300 300 ) + TYPE GUIDE ;
+END REGIONS
+GROUPS 1 ;
+ - g1 u1 u2* + REGION r1 ;
+END GROUPS
+";
+
+    #[test]
+    fn reads_every_supported_section() {
+        let (d, diags) = ok(&def(FULL));
+        assert_eq!(d.version.map(|v| v.value), Some(Version::V5_8));
+        assert_eq!((d.divider, d.busbits), ('/', ('[', ']')));
+        assert_eq!(d.design.value, "top");
+        assert_eq!(d.dbu.map(|v| v.value), Some(1000));
+        assert_eq!(
+            d.die.map(|v| v.value),
+            Some((Pt { x: 0, y: 0 }, Pt { x: 20000, y: 10000 }))
+        );
+        assert_eq!(d.rows.len(), 2);
+        assert_eq!(d.rows[0].name.value, "row0");
+        assert_eq!(d.rows[0].site.value, "unit");
+        assert_eq!((d.rows[0].do_x, d.rows[0].do_y), (10, 1));
+        assert_eq!(d.rows[0].step, Some(Pt { x: 460, y: 0 }));
+        assert_eq!(d.rows[1].orient, DefOrient::Fs);
+        assert_eq!(
+            (d.rows[1].do_x, d.rows[1].do_y, d.rows[1].step),
+            (1, 4, None)
+        );
+        assert_eq!(d.tracks.len(), 2);
+        assert_eq!(d.tracks[0].dir, DefTrackDir::X);
+        assert_eq!(
+            (d.tracks[0].start, d.tracks[0].count, d.tracks[0].step),
+            (230, 40, 460)
+        );
+        let layers: Vec<_> = d.tracks[0]
+            .layers
+            .iter()
+            .map(|l| l.value.as_str())
+            .collect();
+        assert_eq!(layers, ["met1", "met2"]);
+        let pl: Vec<_> = d.components.iter().map(|c| c.place).collect();
+        assert_eq!(
+            pl,
+            [
+                Placement::Placed(Pt { x: 1000, y: 2000 }, DefOrient::N),
+                Placement::Fixed(Pt { x: 3000, y: 2000 }, DefOrient::Fs),
+                Placement::Cover(Pt { x: 0, y: 0 }, DefOrient::E),
+                Placement::Unplaced,
+            ]
+        );
+        assert_eq!(d.components[0].master.value, "BUF");
+        assert_eq!(d.pins.len(), 2);
+        let pin_a = &d.pins[0];
+        assert_eq!(pin_a.name.value.name, "a");
+        assert_eq!(pin_a.net.value.name, "n1");
+        assert_eq!(
+            (pin_a.dir, pin_a.use_.clone(), pin_a.special),
+            (Some(DefDir::Input), Some(NetUse::Signal), false)
+        );
+        let (layer, p0, p1) = pin_a.layer.clone().unwrap();
+        assert_eq!(
+            (layer.value.as_str(), p0, p1),
+            ("met2", Pt { x: 0, y: 0 }, Pt { x: 100, y: 100 })
+        );
+        assert_eq!(
+            pin_a.place,
+            Placement::Placed(Pt { x: 500, y: 0 }, DefOrient::N)
+        );
+        assert!(d.pins[1].special);
+        assert_eq!(d.pins[1].use_, Some(NetUse::Power));
+        assert_eq!(d.pins[1].layer, None);
+        assert_eq!(folded(&diags, &DEF0003, "COVER"), 1);
+        assert!(
+            diags.iter().all(|x| x.severity != Severity::Error),
+            "{diags:#?}"
+        );
+    }
+
+    #[test]
+    fn reads_nets_blockages_regions_and_groups() {
+        let (d, _) = ok(&def(FULL));
+        let nets = d.nets.unwrap();
+        assert_eq!(nets.len(), 2);
+        assert_eq!(nets[0].conns.len(), 2);
+        assert!(matches!(&nets[0].conns[0], NetConn::Pin(p) if p.value.name == "a"));
+        assert!(
+            matches!(&nets[0].conns[1], NetConn::Comp { comp, pin } if comp.value == "u1" && pin.value == "A")
+        );
+        assert_eq!(nets[1].use_, Some(NetUse::Clock));
+        let blocks: Vec<_> = d
+            .blockages
+            .iter()
+            .map(|b| {
+                (
+                    b.kind,
+                    b.layer.as_ref().map(|l| l.value.clone()),
+                    b.max_density,
+                    b.rects.len(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            blocks,
+            [
+                (DefBlockageKind::Layer, Some("met1".to_owned()), 0.0, 1),
+                (DefBlockageKind::Soft, None, 0.0, 2),
+                (DefBlockageKind::Partial, None, 60.0, 1),
+                (DefBlockageKind::Placement, None, 0.0, 1),
+            ]
+        );
+        assert_eq!(d.regions[0].kind, DefRegionKind::Fence);
+        assert_eq!(d.regions[1].kind, DefRegionKind::Guide);
+        assert_eq!(d.regions[1].rects.len(), 2);
+        assert_eq!(d.groups[0].name.value, "g1");
+        let members: Vec<_> = d.groups[0]
+            .members
+            .iter()
+            .map(|m| m.value.as_str())
+            .collect();
+        assert_eq!(members, ["u1", "u2*"]);
+        assert_eq!(
+            d.groups[0].region.as_ref().map(|r| r.value.as_str()),
+            Some("r1")
+        );
+    }
+
+    #[test]
+    fn no_nets_section_is_none() {
+        let (d, _) = ok(&def(""));
+        assert!(d.nets.is_none());
+        let (d, _) = ok(&def("NETS 0 ;\nEND NETS\n"));
+        assert_eq!(d.nets.map(|n| n.len()), Some(0));
+    }
+
+    #[test]
+    fn bus_bits_and_escapes() {
+        let src = def(
+            "NETS 4 ;\n - a[0] ( PIN a[0] ) ;\n - a\\[0\\] ;\n - b[1] ;\n - c[2147483648] ;\nEND NETS\n",
+        );
+        let e = err(&src);
+        // The last net has a bit that does not fit 32 bits.
+        assert_eq!(with_code(&e, &DEF0005).len(), 1, "{e:#?}");
+        let src = def("NETS 3 ;\n - a[0] ( PIN a[0] ) ;\n - a\\[0\\] ;\n - [3] ;\nEND NETS\n");
+        let (d, _) = ok(&src);
+        let n = d.nets.unwrap();
+        assert_eq!(
+            (n[0].name.value.name.as_str(), n[0].name.value.bit),
+            ("a", Some(0))
+        );
+        assert!(
+            matches!(&n[0].conns[0], NetConn::Pin(p) if p.value.name == "a" && p.value.bit == Some(0))
+        );
+        assert_eq!(
+            (n[1].name.value.name.as_str(), n[1].name.value.bit),
+            ("a[0]", None)
+        );
+        assert_eq!(
+            (n[2].name.value.name.as_str(), n[2].name.value.bit),
+            ("[3]", None)
+        );
+        let src = "VERSION 5.8 ;\nBUSBITCHARS \"<>\" ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nNETS 2 ;\n - a<1> ;\n - a[1] ;\nEND NETS\nEND DESIGN\n";
+        let (d, _) = ok(src);
+        assert_eq!(d.busbits, ('<', '>'));
+        let n = d.nets.unwrap();
+        assert_eq!(
+            (n[0].name.value.name.as_str(), n[0].name.value.bit),
+            ("a", Some(1))
+        );
+        assert_eq!(
+            (n[1].name.value.name.as_str(), n[1].name.value.bit),
+            ("a[1]", None)
+        );
+        // Component names never have a bit; pin names do.
+        let src = def(
+            "COMPONENTS 1 ;\n - u[1] BUF ;\nEND COMPONENTS\nPINS 1 ;\n - p[2] + NET n ;\nEND PINS\n",
+        );
+        let (d, _) = ok(&src);
+        assert_eq!(d.components[0].name.value, "u[1]");
+        assert_eq!(
+            (d.pins[0].name.value.name.as_str(), d.pins[0].name.value.bit),
+            ("p", Some(2))
+        );
+    }
+
+    #[test]
+    fn defaults_noted() {
+        let src = "VERSION 5.8 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nEND DESIGN\n";
+        let (d, diags) = ok(src);
+        assert_eq!((d.divider, d.busbits), ('/', ('[', ']')));
+        assert_eq!(folded(&diags, &DEF0003, "DIVIDERCHAR"), 1);
+        assert_eq!(folded(&diags, &DEF0003, "BUSBITCHARS"), 1);
+        let n = diags
+            .iter()
+            .find(|x| x.payload["construct"] == "DIVIDERCHAR")
+            .unwrap();
+        assert!(
+            n.message.contains("`/`") && n.message.contains("p535"),
+            "{}",
+            n.message
+        );
+        let n = diags
+            .iter()
+            .find(|x| x.payload["construct"] == "BUSBITCHARS")
+            .unwrap();
+        assert!(
+            n.message.contains("`[]`") && n.message.contains("p535"),
+            "{}",
+            n.message
+        );
+        // A row without DO and a region without TYPE use published defaults too.
+        let (d, diags) = ok(&def(
+            "ROW r unit 0 0 N ;\nREGIONS 1 ;\n - r ( 0 0 ) ( 1 1 ) ;\nEND REGIONS\n",
+        ));
+        assert_eq!((d.rows[0].do_x, d.rows[0].do_y), (1, 1));
+        assert_eq!(d.regions[0].kind, DefRegionKind::Untyped);
+        assert_eq!(folded(&diags, &DEF0003, "DO"), 1);
+        assert_eq!(folded(&diags, &DEF0003, "TYPE"), 1);
+    }
+
+    #[test]
+    fn missing_version_warns() {
+        let src = "DESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nEND DESIGN\n";
+        let (d, diags) = ok(src);
+        assert!(d.version.is_none());
+        let w = with_code(&diags, &crate::codes::DEF0009);
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].severity, Severity::Warning);
+        // No version checks without a version.
+        let src =
+            "DESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nCOMPONENTMASKSHIFT M1 ;\nEND DESIGN\n";
+        let (_, diags) = ok(src);
+        assert_eq!(with_code(&diags, &DEF0008).len(), 0);
+    }
+
+    #[test]
+    fn missing_units() {
+        let src = "VERSION 5.8 ;\nDESIGN t ;\nEND DESIGN\n";
+        let e = err(src);
+        let d = with_code(&e, &crate::codes::DEF0010);
+        assert_eq!(d.len(), 1);
+        assert_eq!(text(src, d[0]), "DESIGN t ;");
+    }
+
+    #[test]
+    fn version_checks() {
+        let src = "VERSION 5.7 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nCOMPONENTMASKSHIFT M1 ;\nCOMPONENTS 1 ;\n - u BUF + MASKSHIFT 1 ;\nEND COMPONENTS\nEND DESIGN\n";
+        let (_, diags) = ok(src);
+        let w = with_code(&diags, &DEF0008);
+        assert_eq!(w.len(), 2, "{diags:#?}");
+        assert!(
+            w.iter()
+                .all(|x| x.message.contains("5.8") && x.message.contains("5.7"))
+        );
+        assert!(w.iter().all(|x| x.severity == Severity::Warning));
+        // A 5.8 file is fine with them; a 6.0 file may not use what 6.0 removed.
+        let ok58 = src.replace("5.7", "5.8");
+        assert_eq!(with_code(&ok(&ok58).1, &DEF0008).len(), 0);
+        let src = "VERSION 6.0 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nSLOTS 0 ;\nEND SLOTS\nCOMPONENTS 1 ;\n - u BUF + SOURCE DIST ;\nEND COMPONENTS\nEND DESIGN\n";
+        let (_, diags) = ok(src);
+        let w = with_code(&diags, &DEF0008);
+        assert_eq!(w.len(), 2, "{diags:#?}");
+        assert!(w.iter().all(|x| x.message.contains("removed in DEF 6.0")));
+        // A 5.8 file that uses a 6.0 construct.
+        let src = "VERSION 5.8 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nCOMPONENTS 1 ;\n - u BUF + PHYSICAL ;\nEND COMPONENTS\nEND DESIGN\n";
+        let (_, diags) = ok(src);
+        let w = with_code(&diags, &DEF0008);
+        assert_eq!(w.len(), 1);
+        assert!(w[0].message.contains("6.0") && w[0].message.contains("5.8"));
+        // A version outside the checked ones is reported once and not checked.
+        let src = "VERSION 5.6 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nEND DESIGN\n";
+        let (d, diags) = ok(src);
+        assert!(d.version.is_none());
+        assert_eq!(with_code(&diags, &DEF0008).len(), 1);
+    }
+
+    #[test]
+    fn ignored_sections_fold() {
+        let body = "
+SPECIALNETS 2 ;
+ - VDD ( * VDD ) + USE POWER + ROUTED met1 100 ( 0 0 ) ( 100 0 ) ;
+ - vss ( * VSS ) + USE GROUND ;
+END SPECIALNETS
+VIAS 1 ;
+ - v1 + RECT met1 ( 0 0 ) ( 1 1 ) ;
+END VIAS
+PROPERTYDEFINITIONS
+ COMPONENT p STRING ;
+END PROPERTYDEFINITIONS
+COMPONENTS 2 ;
+ - u1 BUF + PROPERTY a 1 + PROPERTY b 2 ;
+ - u2 BUF + PROPERTY a 3 ;
+END COMPONENTS
+NETS 2 ;
+ - n1 ( u1 Y ) + ROUTED met1 ( 0 0 ) ( 10 0 ) NEW met2 ( 10 0 ) ( 10 10 ) ;
+ - vdd ( u2 A ) + FIXED met1 ( 0 0 ) ( 1 0 ) + USE POWER ;
+END NETS
+";
+        let (d, diags) = ok(&def(body));
+        assert_eq!(folded(&diags, &DEF0003, "SPECIALNETS"), 2);
+        assert_eq!(folded(&diags, &DEF0003, "VIAS"), 1);
+        assert_eq!(folded(&diags, &DEF0003, "PROPERTYDEFINITIONS"), 1);
+        assert_eq!(folded(&diags, &DEF0003, "PROPERTY"), 3);
+        assert_eq!(folded(&diags, &DEF0003, "ROUTED"), 1);
+        assert_eq!(folded(&diags, &DEF0003, "FIXED"), 1);
+        // Routes are not in the model; the net is.
+        let n = d.nets.unwrap();
+        assert_eq!(n[0].conns.len(), 1);
+        assert_eq!(n[1].use_, Some(NetUse::Power));
+        // A net that SPECIALNETS also declares is marked.
+        let body = "SPECIALNETS 1 ;\n - vdd ( * VDD ) ;\nEND SPECIALNETS\nNETS 2 ;\n - vdd ( u1 A ) ;\n - n ( u1 Y ) ;\nEND NETS\n";
+        let n = ok(&def(body)).0.nets.unwrap();
+        assert!(n[0].special && !n[1].special);
+    }
+
+    #[test]
+    fn count_mismatch_warns() {
+        let src = def(
+            "COMPONENTS 5 ;\n - u BUF ;\nEND COMPONENTS\nSPECIALNETS 3 ;\n - v ;\nEND SPECIALNETS\n",
+        );
+        let (_, diags) = ok(&src);
+        let w = with_code(&diags, &DEF0007);
+        assert_eq!(w.len(), 2, "{diags:#?}");
+        assert!(w.iter().all(|x| x.severity == Severity::Warning));
+        assert!(w[0].message.contains('5') && w[0].message.contains('1'));
+    }
+
+    /// One snippet per Error row of the construct table: the snippet and the text of the span
+    /// that the `DEF0002` diagnostic must have.
+    fn error_snippet(context: &str, name: &str) -> Option<(&'static str, &'static str)> {
+        Some(match (context, name) {
+            ("top", "CANNOTOCCUPY") => (
+                "CANNOTOCCUPY u 0 0 N DO 1 BY 1 STEP 1 1 ;",
+                "CANNOTOCCUPY u 0 0 N DO 1 BY 1 STEP 1 1 ;",
+            ),
+            ("top", "&ALIAS") => ("&ALIAS &&a = x &ENDALIAS", "&ALIAS"),
+            ("COMPONENTS", "HALO") => (
+                "COMPONENTS 1 ;\n - u BUF + HALO 1 1 1 1 ;\nEND COMPONENTS\n",
+                "HALO 1 1 1 1",
+            ),
+            ("COMPONENTS", "REGION") => (
+                "COMPONENTS 1 ;\n - u BUF + REGION r ;\nEND COMPONENTS\n",
+                "REGION r",
+            ),
+            ("COMPONENTS", "SOFTFIXED") => (
+                "COMPONENTS 1 ;\n - u BUF + SOFTFIXED ( 0 0 ) N ;\nEND COMPONENTS\n",
+                "SOFTFIXED ( 0 0 ) N",
+            ),
+            ("PINS PORT", "PORT") => (
+                "PINS 1 ;\n - p + NET n + PORT + LAYER m ( 0 0 ) ( 1 1 ) + PLACED ( 0 0 ) N + PORT ;\nEND PINS\n",
+                "PORT",
+            ),
+            ("PINS PORT", "POLYGON") => (
+                "PINS 1 ;\n - p + NET n + POLYGON m ( 0 0 ) ( 0 1 ) ( 1 1 ) ;\nEND PINS\n",
+                "POLYGON m ( 0 0 ) ( 0 1 ) ( 1 1 )",
+            ),
+            ("PINS PORT", "VIA") => (
+                "PINS 1 ;\n - p + NET n + VIA v ( 0 0 ) ;\nEND PINS\n",
+                "VIA v ( 0 0 )",
+            ),
+            ("NETS", "MUSTJOIN") => (
+                "NETS 1 ;\n - MUSTJOIN ( u A ) ;\nEND NETS\n",
+                "- MUSTJOIN ( u A ) ;",
+            ),
+            ("NETS", "(* pin)") => ("NETS 1 ;\n - n ( * A ) ;\nEND NETS\n", "( * A )"),
+            ("BLOCKAGES", "POLYGON") => (
+                "BLOCKAGES 1 ;\n - LAYER m POLYGON ( 0 0 ) ( 0 1 ) ( 1 1 ) ;\nEND BLOCKAGES\n",
+                "POLYGON ( 0 0 ) ( 0 1 ) ( 1 1 )",
+            ),
+            ("BLOCKAGES", "COMPONENT") => (
+                "BLOCKAGES 1 ;\n - LAYER m + COMPONENT u RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\n",
+                "COMPONENT u",
+            ),
+            ("BLOCKAGES", "ONLYPGNET") => (
+                "BLOCKAGES 1 ;\n - LAYER m + ONLYPGNET RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\n",
+                "ONLYPGNET",
+            ),
+            ("BLOCKAGES", "ONLYBLOCKS") => (
+                "BLOCKAGES 1 ;\n - PLACEMENT + ONLYBLOCKS RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\n",
+                "ONLYBLOCKS",
+            ),
+            ("BLOCKAGES", "NOFLOPS") => (
+                "BLOCKAGES 1 ;\n - PLACEMENT + PARTIAL 50 NOFLOPS RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\n",
+                "NOFLOPS",
+            ),
+            ("GROUPS", "GROUPS") => ("GROUPS 1 ;\n - g + GROUPS h ;\nEND GROUPS\n", "GROUPS h"),
+            ("GROUPS", "HINSTS") => ("GROUPS 1 ;\n - g + HINSTS h ;\nEND GROUPS\n", "HINSTS h"),
+            ("GROUPS", "REGION rect") => (
+                "GROUPS 1 ;\n - g u + REGION ( 0 0 ) ( 1 1 ) ;\nEND GROUPS\n",
+                "REGION ( 0 0 ) ( 1 1 )",
+            ),
+            _ => return None,
+        })
+    }
+
+    #[test]
+    fn errors_have_spans() {
+        for c in CONSTRUCTS.iter().filter(|c| c.support == Support::Error) {
+            let (body, want) = error_snippet(c.context, c.name)
+                .unwrap_or_else(|| panic!("add a snippet for {}: {}", c.context, c.name));
+            let src = def(body);
+            let e = err(&src);
+            let hits = with_code(&e, &DEF0002);
+            assert_eq!(hits.len(), 1, "{}: {}: {e:#?}", c.context, c.name);
+            assert_eq!(text(&src, hits[0]), want, "{}: {}", c.context, c.name);
+            assert_eq!(hits[0].severity, Severity::Error);
+        }
+    }
+
+    #[test]
+    fn pin_with_two_layers_rejected() {
+        let src = def(
+            "PINS 1 ;\n - p + NET n + LAYER m1 ( 0 0 ) ( 1 1 ) + LAYER m2 ( 0 0 ) ( 1 1 ) ;\nEND PINS\n",
+        );
+        let e = err(&src);
+        let hits = with_code(&e, &DEF0002);
+        assert_eq!(hits.len(), 1, "{e:#?}");
+        assert_eq!(text(&src, hits[0]), "LAYER m2 ( 0 0 ) ( 1 1 )");
+    }
+
+    #[test]
+    fn diearea_polygon() {
+        let src = def("DIEAREA ( 0 0 ) ( 0 10 ) ( 10 10 ) ( 10 0 ) ;\n");
+        let e = err(&src);
+        let hits = with_code(&e, &DEF0002);
+        assert_eq!(hits.len(), 1);
+        assert!(text(&src, hits[0]).starts_with("DIEAREA"));
+    }
+
+    #[test]
+    fn row_shapes_are_read_as_written() {
+        let (d, _) = ok(&def("ROW r unit 0 0 N DO 4 BY 3 STEP 10 20 ;\n"));
+        assert_eq!((d.rows[0].do_x, d.rows[0].do_y), (4, 3));
+        let e = err(&def("ROW r unit 0 0 N DO 0 BY 1 ;\n"));
+        assert_eq!(with_code(&e, &DEF0005).len(), 1);
+    }
+
+    #[test]
+    fn pins_in_the_6_0_form() {
+        let src = "VERSION 6.0 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nPINS 2 ;\n - p + NET n + PORT + LAYER m ( 1000 1000 ) ( 1030 1135 ) + FIXED ;\n - q + NET n + LAYER m PROPERTY a b ( 0 0 ) ( 1 1 ) + COVER ;\nEND PINS\nEND DESIGN\n";
+        let (d, _) = ok(src);
+        assert_eq!(
+            d.pins[0].place,
+            Placement::Fixed(Pt::default(), DefOrient::N)
+        );
+        assert_eq!(
+            d.pins[1].place,
+            Placement::Cover(Pt::default(), DefOrient::N)
+        );
+        let (_, p, q) = d.pins[0].layer.clone().unwrap();
+        assert_eq!((p, q), (Pt { x: 1000, y: 1000 }, Pt { x: 1030, y: 1135 }));
+    }
+
+    #[test]
+    fn blockage_6_0_densities() {
+        let src = "VERSION 6.0 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nBLOCKAGES 2 ;\n - PLACEMENT + NAME b + SOFT 40 RECT ( 0 0 ) ( 1 1 ) ;\n - PLACEMENT + PARTIAL 25 RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\nEND DESIGN\n";
+        let (d, _) = ok(src);
+        assert_eq!(
+            (d.blockages[0].kind, d.blockages[0].max_density),
+            (DefBlockageKind::Soft, 40.0)
+        );
+        assert_eq!(
+            (d.blockages[1].kind, d.blockages[1].max_density),
+            (DefBlockageKind::Partial, 25.0)
+        );
+        let e = err(&def(
+            "BLOCKAGES 1 ;\n - LAYER m + SOFT RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\n",
+        ));
+        assert_eq!(with_code(&e, &DEF0005).len(), 1);
+        let e = err(&def(
+            "BLOCKAGES 1 ;\n - PLACEMENT + PARTIAL 150 RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\n",
+        ));
+        assert_eq!(with_code(&e, &DEF0005).len(), 1);
+        let e = err(&def("BLOCKAGES 1 ;\n - PLACEMENT ;\nEND BLOCKAGES\n"));
+        assert_eq!(with_code(&e, &DEF0005).len(), 1);
+    }
+
+    #[test]
+    fn unknown_constructs_warn_and_unknown_sections_are_skipped() {
+        let (d, diags) = ok(&def(
+            "FROBNICATE 7 ;\n - a ;\n - b ;\nEND FROBNICATE\nFOO x ;\nCOMPONENTS 1 ;\n - u BUF + WIGGLE 3 ;\nEND COMPONENTS\n",
+        ));
+        assert_eq!(d.components.len(), 1);
+        assert_eq!(folded(&diags, &DEF0004, "FROBNICATE"), 1);
+        assert_eq!(folded(&diags, &DEF0004, "FOO"), 1);
+        assert_eq!(folded(&diags, &DEF0004, "WIGGLE"), 1);
+        assert!(
+            diags
+                .iter()
+                .filter(|x| x.code == DEF0004)
+                .all(|x| x.severity == Severity::Warning)
+        );
+    }
+
+    #[test]
+    fn value_errors_have_spans() {
+        for (body, want) in [
+            ("DIEAREA ( 0 0 ) ( 1.5 1 ) ;\n", "1.5"),
+            ("ROW r unit 0 0 Q ;\n", "Q"),
+            (
+                "COMPONENTS 1 ;\n - u BUF + PLACED ( 1 2 ) ;\nEND COMPONENTS\n",
+                "PLACED ( 1 2 ) ;",
+            ),
+            ("NETS 1 ;\n - n + USE FOO ;\nEND NETS\n", "FOO"),
+            ("TRACKS Z 0 DO 1 STEP 1 ;\n", "Z"),
+        ] {
+            let src = def(body);
+            let e = err(&src);
+            let hit = with_code(&e, &DEF0005);
+            assert_eq!(hit.len(), 1, "{body}: {e:#?}");
+            let t = text(&src, hit[0]);
+            assert!(want.contains(t) || t.contains(want), "{body}: {t}");
+        }
+    }
+
+    #[test]
+    fn syntax_errors_halt_with_spans() {
+        for (src, want) in [
+            (
+                "DESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nCOMPONENTS 1 ;\n - u BUF\n",
+                "statement is not closed",
+            ),
+            (
+                "DESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nCOMPONENTS 1 ;\n - u BUF\n - v BUF ;\nEND COMPONENTS\nEND DESIGN\n",
+                "missing its `;`",
+            ),
+            (
+                "DESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nCOMPONENTS 1 ;\n - u BUF ;\n",
+                "missing `END COMPONENTS`",
+            ),
+            (
+                "DESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nCOMPONENTS 1 ;\n - u BUF ;\nEND NETS\n",
+                "does not close",
+            ),
+            (
+                "DESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\n",
+                "missing `END DESIGN`",
+            ),
+            ("UNITS DISTANCE MICRONS 1000 ;\nEND DESIGN\n", "no `DESIGN`"),
+            (
+                "DESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nEND DESIGN\nDESIGN u ;\n",
+                "after `END DESIGN`",
+            ),
+            (
+                "DESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nCOMPONENTS 1 ;\n u BUF ;\nEND COMPONENTS\nEND DESIGN\n",
+                "expected `-`",
+            ),
+        ] {
+            let e = err(src);
+            let hit = with_code(&e, &DEF0001);
+            assert_eq!(hit.len(), 1, "{src}: {e:#?}");
+            assert!(hit[0].message.contains(want), "{}: {want}", hit[0].message);
+            let (a, b) = span_of(hit[0]);
+            assert!(a <= b && b <= src.len());
+        }
+    }
+
+    #[test]
+    fn history_and_extensions_are_skipped_raw() {
+        let body = "HISTORY a \"quote ; still history ;\nBEGINEXT \"tag\"\n text with \" a quote\nENDEXT\nCOMPONENTS 0 ;\nEND COMPONENTS\n";
+        let (d, diags) = ok(&def(body));
+        assert_eq!(d.components.len(), 0);
+        assert_eq!(folded(&diags, &DEF0003, "HISTORY"), 1);
+        assert_eq!(folded(&diags, &DEF0003, "BEGINEXT"), 1);
+    }
+
+    #[test]
+    fn tracks_options_are_classified() {
+        let (d, diags) = ok(&def(
+            "TRACKS Y 560 DO 72 STEP 1120 MASK 1 SAMEMASK LAYER M1 M2 WIDTH 2400 ;\n",
+        ));
+        assert_eq!(d.tracks[0].layers.len(), 2);
+        assert_eq!(folded(&diags, &DEF0003, "MASK"), 1);
+        assert_eq!(folded(&diags, &DEF0003, "SAMEMASK"), 1);
+        assert_eq!(folded(&diags, &DEF0003, "WIDTH"), 1);
+    }
+
+    #[test]
+    fn duplicate_statements_and_sections_are_errors() {
+        for body in [
+            "UNITS DISTANCE MICRONS 2000 ;\n",
+            "DIEAREA ( 0 0 ) ( 1 1 ) ;\nDIEAREA ( 0 0 ) ( 1 1 ) ;\n",
+            "COMPONENTS 0 ;\nEND COMPONENTS\nCOMPONENTS 0 ;\nEND COMPONENTS\n",
+            "VERSION 5.8 ;\n",
+        ] {
+            let e = err(&def(body));
+            assert_eq!(with_code(&e, &DEF0005).len(), 1, "{body}: {e:#?}");
+        }
+    }
+
+    #[test]
+    fn invalid_statements_are_reported_and_reading_goes_on() {
+        let src = def(
+            "DIVIDERCHAR \"//\" ;\nBUSBITCHARS \"[\" ;\nDESIGN ;\nUNITS DISTANCE MICRONS 0 ;\nCOMPONENTS x ;\nEND COMPONENTS\nPINS 1 ;\n - p ;\nEND PINS\n",
+        );
+        let e = err(&src);
+        assert_eq!(with_code(&e, &DEF0005).len(), 6, "{e:#?}");
+    }
+
+    #[test]
+    fn spans_are_in_bounds_for_every_diagnostic() {
+        let src = def("FOO ;\nCOMPONENTS 2 ;\n - u BUF + HALO 1 ;\nEND COMPONENTS\n");
+        let e = err(&src);
+        for d in &e {
+            let (a, b) = span_of(d);
+            assert!(a <= b && b <= src.len(), "{d:#?}");
+        }
+        assert_eq!(with_code(&e, &DEF0001).len(), 0);
+    }
+}

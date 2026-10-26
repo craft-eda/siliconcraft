@@ -216,6 +216,26 @@ pub const VLG0206: Code = Code::new("VLG0206");
 pub const VLG0207: Code = Code::new("VLG0207");
 /// A connection to a net that is not a live net of the module.
 pub const VLG0208: Code = Code::new("VLG0208");
+/// DEF syntax error, including an unclosed string and a missing `;` or `END`.
+pub const DEF0001: Code = Code::new("DEF0001");
+/// A DEF construct the reader rejects (error).
+pub const DEF0002: Code = Code::new("DEF0002");
+/// A DEF construct the reader ignores, or a published default the reader uses (note, folded).
+pub const DEF0003: Code = Code::new("DEF0003");
+/// A DEF construct that is not in the published references (warning, folded per construct).
+pub const DEF0004: Code = Code::new("DEF0004");
+/// A DEF value of the wrong type, arity or range.
+pub const DEF0005: Code = Code::new("DEF0005");
+/// DEF units that cannot be converted exactly to the library units.
+pub const DEF0006: Code = Code::new("DEF0006");
+/// A declared section count that differs from the items read (warning).
+pub const DEF0007: Code = Code::new("DEF0007");
+/// A DEF construct that the declared `VERSION` does not define (warning, folded).
+pub const DEF0008: Code = Code::new("DEF0008");
+/// A DEF file without a `VERSION` statement (warning).
+pub const DEF0009: Code = Code::new("DEF0009");
+/// A DEF file without a `UNITS DISTANCE MICRONS` statement (error).
+pub const DEF0010: Code = Code::new("DEF0010");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -979,6 +999,86 @@ pub const CODES: &[CodeInfo] = &[
                       another module, so the writer cannot name it. Severity: error. \
                       Connect the pin to a net of its module.",
     },
+    CodeInfo {
+        code: DEF0001,
+        summary: "DEF syntax error",
+        explanation: "The DEF text breaks the syntax: an unclosed string, a statement without \
+                      its `;`, a section without its `END`, or a token where a statement or \
+                      item must start. The location is the byte range of the problem. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0002,
+        summary: "DEF construct not supported",
+        explanation: "The DEF file uses a construct of the published references that the \
+                      reader cannot represent without losing connectivity or placement, such \
+                      as a polygon die area, a pin with several ports or a blockage that \
+                      moves with a component. The message names the construct and its \
+                      context. Severity: error. Rewrite the construct in a supported form.",
+    },
+    CodeInfo {
+        code: DEF0003,
+        summary: "DEF construct ignored or default used",
+        explanation: "The DEF file uses a construct of the published references that the \
+                      reader skips because the design database does not store it, such as \
+                      routes, or the file leaves out a statement that has a published \
+                      default and the reader uses the default. The note says what is lost \
+                      or which default is used. One note per construct and context, with a \
+                      count. Severity: note. The reader coverage page lists every construct.",
+    },
+    CodeInfo {
+        code: DEF0004,
+        summary: "unknown DEF construct",
+        explanation: "The DEF file uses a keyword that is in none of the supported DEF \
+                      versions (5.7, 5.8 and 6.0). The reader skips it. One warning per \
+                      construct and context, with a count. Severity: warning. Check the \
+                      spelling.",
+    },
+    CodeInfo {
+        code: DEF0005,
+        summary: "DEF value of the wrong type, arity or range",
+        explanation: "A DEF statement has a value that is not of the required type, such as a \
+                      coordinate that is not an integer or does not fit 32 bits, or has too \
+                      few or too many values. The message names the statement. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: DEF0006,
+        summary: "DEF units cannot be converted exactly",
+        explanation: "The DEF database units per micron are not a divisor of the library \
+                      database units per micron, so a DEF coordinate would not convert to a \
+                      whole number of library units. Severity: error. Export the DEF with \
+                      units that divide the library units.",
+    },
+    CodeInfo {
+        code: DEF0007,
+        summary: "DEF section count differs from its items",
+        explanation: "A section such as `COMPONENTS 12 ;` declares a count that differs from \
+                      the number of items in the section. The reader uses the items it read \
+                      and never allocates from the declared count. Severity: warning.",
+    },
+    CodeInfo {
+        code: DEF0008,
+        summary: "DEF construct not defined for the declared version",
+        explanation: "The DEF file declares a `VERSION` and uses a construct that this \
+                      version does not define: one that a later version adds, or one that \
+                      6.0 removes. The reader reads or skips the construct as usual. One \
+                      warning per construct and context, with a count. Severity: warning.",
+    },
+    CodeInfo {
+        code: DEF0009,
+        summary: "DEF file without VERSION",
+        explanation: "The DEF file has no `VERSION` statement. The published reference gives \
+                      no default version, so the reader makes no version checks. Severity: \
+                      warning. Add `VERSION 5.8 ;` or the version the writer used.",
+    },
+    CodeInfo {
+        code: DEF0010,
+        summary: "DEF file without UNITS",
+        explanation: "The DEF file has no `UNITS DISTANCE MICRONS` statement. The published \
+                      reference gives no default, so the reader cannot scale coordinates. \
+                      Severity: error. Add the statement.",
+    },
 ];
 
 #[cfg(test)]
@@ -998,11 +1098,13 @@ mod tests {
                     || s.starts_with("LIB")
                     || s.starts_with("SDC")
                     || s.starts_with("VLG")
+                    || s.starts_with("DEF")
             );
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 104);
+        assert_eq!(CODES.len(), 52);
+        assert_eq!(CODES.len(), 27);
     }
 }
