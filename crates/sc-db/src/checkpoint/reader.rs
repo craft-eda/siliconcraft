@@ -1566,6 +1566,78 @@ mod tests {
     }
 
     #[test]
+    fn crafted_constraints_rejected() {
+        use crate::constraints::{Cmd, Constraint, Constraints, SrcSpan};
+        let clock = |period: f64, file: u32| Constraint {
+            file,
+            at: SrcSpan { start: 0, end: 3 },
+            cmd: Cmd::CreateClock {
+                name: None,
+                period,
+                waveform: None,
+                sources: Vec::new(),
+                add: false,
+            },
+        };
+        let db = small_db();
+        let snap = db.snapshot();
+        let ok = Constraints {
+            files: vec!["a.sdc".into()],
+            cmds: vec![clock(1.0, 0)],
+        };
+        let good = ok.to_bytes().unwrap();
+        // The section `constraints.bytes` holding exactly `bytes`.
+        let with_bytes = |bytes: Vec<u8>| {
+            let mut secs = design_sections(&snap.design, db.names_column()).unwrap();
+            let s = secs
+                .iter_mut()
+                .find(|s| s.name == "constraints.bytes")
+                .unwrap();
+            s.rows = bytes.len() as u64;
+            s.chunk = Box::new(move |i| if i == 0 { bytes.clone() } else { Vec::new() });
+            secs
+        };
+        let mut trailing = good.clone();
+        trailing.push(0);
+        let nan = Constraints {
+            cmds: vec![clock(f64::NAN, 0)],
+            ..ok.clone()
+        };
+        let no_file = Constraints {
+            cmds: vec![clock(1.0, 1)],
+            ..ok.clone()
+        };
+        let cases: Vec<(&str, &str, Vec<RawSection<'_>>)> = vec![
+            (
+                "constraints.bytes",
+                "does not decode",
+                with_bytes(Vec::new()),
+            ),
+            (
+                "constraints.bytes",
+                "does not decode",
+                with_bytes(good[..good.len() - 1].to_vec()),
+            ),
+            (
+                "constraints.bytes",
+                "after the constraints",
+                with_bytes(trailing),
+            ),
+            (
+                "constraints.bytes",
+                "not finite",
+                with_bytes(nan.to_bytes().unwrap()),
+            ),
+            (
+                "constraints.bytes",
+                "file that does not exist",
+                with_bytes(no_file.to_bytes().unwrap()),
+            ),
+        ];
+        expect_physical_error(cases, |_| db.high_water());
+    }
+
+    #[test]
     fn crafted_physical_hwm_rejected() {
         let db = physical_db();
         let snap = db.snapshot();

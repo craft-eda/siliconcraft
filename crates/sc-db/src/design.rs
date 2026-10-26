@@ -7,6 +7,7 @@ use sc_core::id::{InstId, IoPinId, LayerId, ModuleId, NameId, PinId, PortId, Seg
 use sc_core::names::NameLookup;
 
 use crate::column::Column;
+use crate::constraints::Constraints;
 use crate::csr::Csr;
 use crate::libset::LibSet;
 use crate::tables::{
@@ -81,6 +82,8 @@ pub struct Design {
     pub segs: SegTable,
     /// The library set the design uses, if one is loaded. See [`LibSet`].
     pub libs: Option<Arc<LibSet>>,
+    /// The timing constraints, as typed commands. See [`Constraints`].
+    pub constraints: Arc<Constraints>,
 }
 
 impl NameLookup for Design {
@@ -308,6 +311,7 @@ impl Design {
             && col_eq_live(&au.kind, &bu.kind, &au.alive)
             && a.top == b.top
             && a.libs == b.libs
+            && a.constraints == b.constraints
     }
 
     /// Compares two name columns as text for rows where `live` is true.
@@ -814,6 +818,15 @@ mod tests {
             (
                 "segs.layer",
                 Box::new(|d| d.segs.layer.set(0, LayerId::new(2))),
+            ),
+            (
+                "constraints",
+                Box::new(|d| {
+                    d.constraints = Arc::new(Constraints {
+                        files: vec!["a.sdc".to_owned()],
+                        cmds: Vec::new(),
+                    });
+                }),
             ),
             (
                 "libs",

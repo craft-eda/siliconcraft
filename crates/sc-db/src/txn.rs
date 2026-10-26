@@ -11,6 +11,7 @@ use sc_core::id::{
 };
 
 use crate::column::Column;
+use crate::constraints::Constraint;
 use crate::db::{Change, Db};
 use crate::design::Design;
 use crate::error::{DbError, ShapeRule};
@@ -1072,6 +1073,47 @@ impl<'a> Txn<'a> {
         self.design.libs = Some(Arc::clone(&libs));
         self.ops.push(Op::SetLibs { libs });
         Ok(())
+    }
+
+    /// Adds the commands of one constraint file after the ones already there.
+    ///
+    /// Sets the `file` of each command to the index of the new file and returns it.
+    /// Undo removes the file and its commands.
+    ///
+    /// # Errors
+    /// [`DbError::NotFinite`] when a command holds a number that is NaN or infinite.
+    /// [`DbError::LengthMismatch`] when the files or the commands would outnumber what a
+    /// 32-bit index can count.
+    pub fn add_constraints(
+        &mut self,
+        file: &str,
+        mut cmds: Vec<Constraint>,
+    ) -> Result<u32, DbError> {
+        if !cmds.iter().all(|c| c.cmd.is_finite()) {
+            return Err(DbError::NotFinite);
+        }
+        let too_many = |got: usize| DbError::LengthMismatch {
+            expected: u32::MAX,
+            got: u32::try_from(got).unwrap_or(u32::MAX),
+        };
+        let files = self.design.constraints.files.len();
+        let index = u32::try_from(files).map_err(|_| too_many(files))?;
+        let count = u32::try_from(cmds.len()).map_err(|_| too_many(cmds.len()))?;
+        let total = self
+            .design
+            .constraints
+            .cmds
+            .len()
+            .saturating_add(cmds.len());
+        u32::try_from(total).map_err(|_| too_many(total))?;
+        for c in &mut cmds {
+            c.file = index;
+        }
+        let set = Arc::make_mut(&mut self.design.constraints);
+        set.files.push(file.to_owned());
+        set.cmds.extend(cmds);
+        self.ops.push(Op::AddConstraints { file: index, count });
+        Ok(index)
     }
 
     /// Replaces the placement columns of all instances at once.

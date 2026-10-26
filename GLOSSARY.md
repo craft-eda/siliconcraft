@@ -25,6 +25,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Command | A registered operation with typed parameters and output. It is either a query (read-only) or a mutation (one journal group). | `api::Command` |
 | Compiled library | The immutable binary library produced by `sc lib build` from Liberty and LEF. It has two hashes. The input hash is the build cache key: it covers the input files, the build knobs and the tool build id. The body digest is the identity of the library, used by designs and checkpoint hashes: it is the blake3 of the body, so identical output keeps its identity across tool builds. The format version is 1; the format is not yet stable. File extension `.sclib`. | `db::library` |
 | Constant net | A net tied to logic 0 or 1, either the shared net `<const0>` or `<const1>` of a module or a named net that an assignment ties. | `db::NetTable::constant` |
+| Constraint set | The timing constraints of a design: the constraint file names and the commands in file order, as typed data with object queries unresolved. | `db::Constraints` |
 | `config.local` | The non-semantic knob values of a run. Not hashed. | |
 | `config.lock` | The semantic knob values of a run, the per-step knobs, hashes and input digests, and the identity. Not stored in checkpoints; each step's checkpoint hash covers its own part. | |
 | Context | The state a command runs with: the database plus an environment of resolved knobs, job, step path, seed and event buffer. | `kernel::Ctx` |
@@ -63,6 +64,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Manifest | The table at the end of a checkpoint that lists every section with one blake3 hash per chunk, and whose own hash in the header identifies the checkpoint content. | `db::checkpoint::Manifest` |
 | Metric | A named numeric value recorded per step or per iteration in `metrics.parquet`. | `api::event::Metric` |
 | Non-semantic knob | A knob that cannot change results (threads, budgets, UI, tracing). Stored in `config.local`, never hashed. | |
+| Object query | An unresolved selection of design objects in a constraint command, such as `get_ports` with its patterns and flags, or a bare name. The timing step resolves it. | `db::constraints::Query` |
 | Ordered commit | Proposals made in parallel and applied in (priority, ID) order; on conflict the lowest key wins and the losers retry in the next round. | `kernel::commit_round` |
 | Port | A connection point of a module, with a name, an optional bit index, a direction and the net inside the module. Ports of a module in ascending ID order are the positional connection order. | `db::PortTable` |
 | Provenance | Where a knob default comes from: `literature:<citation>`, `measured:<benchmark>` or `proposed`. | `api::knob::Provenance` |

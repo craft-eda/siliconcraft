@@ -385,10 +385,14 @@ mod tests {
         let path = tmp.path().join("e");
         write(&Db::new(), hash(), "t", FactSet::new(), &path).unwrap();
         let (_, man) = manifest_of(&file_bytes(&path));
-        assert_eq!(man.sections.len(), 83);
+        assert_eq!(man.sections.len(), 84);
         for s in &man.sections {
             if s.name == "names.offsets" || s.name == "design.top" {
                 assert_eq!(s.rows, 1);
+                assert_eq!(s.chunks.len(), 1);
+            } else if s.name == "constraints.bytes" {
+                // No files and no commands: two zero lengths.
+                assert_eq!(s.rows, 2);
                 assert_eq!(s.chunks.len(), 1);
             } else {
                 assert_eq!(s.rows, 0, "{}", s.name);
@@ -483,6 +487,7 @@ mod tests {
             )
             .unwrap(),
         ));
+        design.constraints = Arc::new(golden_constraints());
         let hwm = HighWater {
             modules: 1,
             insts: 1,
@@ -502,7 +507,25 @@ mod tests {
         Db::from_parts(design, names, hwm)
     }
 
-    const GOLDEN: &str = "04e80642ab359806ac3e7139039e65757cc6bfee4926c93b067c1b4d5a284694";
+    fn golden_constraints() -> crate::constraints::Constraints {
+        use crate::constraints::{Cmd, Constraint, Constraints, SrcSpan};
+        Constraints {
+            files: vec!["a.sdc".to_owned()],
+            cmds: vec![Constraint {
+                file: 0,
+                at: SrcSpan { start: 0, end: 20 },
+                cmd: Cmd::CreateClock {
+                    name: Some("clk".to_owned()),
+                    period: 10.0,
+                    waveform: Some(vec![0.0, 5.0]),
+                    sources: Vec::new(),
+                    add: false,
+                },
+            }],
+        }
+    }
+
+    const GOLDEN: &str = "c629585b8000aab18a87b356841d70ffa0c04fd824cef31609a02727d9914717";
 
     #[test]
     fn golden_file_bytes() {

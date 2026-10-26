@@ -1,5 +1,7 @@
 //! Compaction: drop tombstones and renumber the live rows.
 
+use std::sync::Arc;
+
 use sc_api::diag::ObjRef;
 use sc_core::id::{
     BlockageId, BusId, GroupId, InstId, IoPinId, ModuleId, NetId, PinId, PortId, RegionId, RowId,
@@ -222,6 +224,7 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
         names: old.names.clone(),
         die: old.die,
         libs: old.libs.clone(),
+        constraints: Arc::clone(&old.constraints),
         ..Design::default()
     };
     for i in (0..old.modules.len()).filter(|&i| mm[i as usize].is_some()) {
@@ -399,6 +402,24 @@ mod tests {
         assert_eq!(*d.pins.inst.get(1), InstId::new(1));
         assert_eq!(d.name(*d.insts.name.get(1)), "c");
         assert_eq!(before.design.generation, 0);
+    }
+
+    #[test]
+    fn compact_keeps_constraints() {
+        use crate::constraints::{Cmd, Constraint, SrcSpan};
+        let mut db = Db::new();
+        let [_, b, _] = three(&mut db);
+        let mut t = db.begin();
+        let cmd = Cmd::CurrentDesign { name: "top".into() };
+        let at = SrcSpan { start: 0, end: 4 };
+        t.add_constraints("a.sdc", vec![Constraint { file: 0, at, cmd }])
+            .unwrap();
+        t.delete_inst(b).unwrap();
+        let _ = t.commit("sdc");
+        let before = db.snapshot().design.constraints.clone();
+        db.compact().unwrap();
+        assert_eq!(db.snapshot().design.constraints, before);
+        assert_eq!(before.cmds.len(), 1);
     }
 
     #[test]

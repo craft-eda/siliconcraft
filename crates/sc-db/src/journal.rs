@@ -331,6 +331,13 @@ pub enum Op {
         /// The net it belonged to.
         net: NetId,
     },
+    /// `add_constraints`.
+    AddConstraints {
+        /// The index of the new file.
+        file: u32,
+        /// The number of commands added.
+        count: u32,
+    },
     /// `set_libs`.
     SetLibs {
         /// The library set now loaded.
@@ -361,6 +368,8 @@ pub struct Dirty {
     /// True when the die area, a row, a track pattern, an I/O pin, a blockage or a region
     /// changed.
     pub floorplan: bool,
+    /// True when constraint commands were added.
+    pub constraints: bool,
 }
 
 /// The operations of one committed transaction. Undo and redo apply it as a unit.
@@ -414,6 +423,7 @@ impl Group {
                 | Op::AddRegion { .. }
                 | Op::AddRegionRect { .. }
                 | Op::DeleteRegion { .. } => d.floorplan = true,
+                Op::AddConstraints { .. } => d.constraints = true,
                 Op::DeleteGroup { members, .. } => d.insts.extend(members),
                 Op::AddInst { id, .. } => d.insts.push(*id),
                 Op::AddNet { id, .. } => d.nets.push(*id),

@@ -4,6 +4,7 @@
 pub mod checkpoint;
 pub mod column;
 pub mod compact;
+pub mod constraints;
 pub mod csr;
 pub mod db;
 pub mod design;
@@ -20,6 +21,7 @@ pub mod uniquify;
 
 pub use column::{Column, ColumnError};
 pub use compact::Remap;
+pub use constraints::Constraints;
 pub use csr::Csr;
 pub use db::{Change, Db, HighWater, Snapshot, SnapshotSource};
 pub use design::{Design, SegsByLayer};

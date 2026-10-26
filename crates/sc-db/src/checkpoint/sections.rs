@@ -10,6 +10,7 @@ use super::error::CheckpointError;
 use super::format::{CHUNK_ROWS, ElemKind};
 use super::reader::Reader;
 use crate::column::Column;
+use crate::constraints::Constraints;
 use crate::design::Design;
 use crate::libset::{LibSet, finish_lib, open_lib};
 use crate::tables::{
@@ -94,6 +95,11 @@ pub const SECTIONS: &[SectionDoc] = &[
         "buses.name",
         ElemKind::U32,
         "The name of each vector, as a name ID.",
+    ),
+    sd(
+        "constraints.bytes",
+        ElemKind::U8,
+        "The constraints of the design: the postcard encoding of the constraint files and commands, in order. The reader checks that the bytes decode to exactly one value and that every number is finite.",
     ),
     sd(
         "design.die",
@@ -757,6 +763,15 @@ pub(crate) fn design_sections<'a>(
         rows: 1,
         chunk: Box::new(move |i| if i == 0 { le(&[top]) } else { Vec::new() }),
     };
+    let constraints = owned(
+        "constraints.bytes",
+        U8,
+        d.constraints
+            .to_bytes()
+            .map_err(|e| CheckpointError::Malformed {
+                what: format!("constraints do not encode: {e}"),
+            })?,
+    );
     let pt = |c: &[Point]| mapped(c, |q| [q.x, q.y]);
     let (offsets, bytes) = name_sections(names)?;
     let [lib_corner, lib_digest, lib_path] = libset_sections(d, names)?;
@@ -785,6 +800,7 @@ pub(crate) fn design_sections<'a>(
         }),
         col("buses.msb", I32, &buses.msb, le),
         col("buses.name", U32, &buses.name, id),
+        constraints,
         die,
         top,
         col("groups.alive", U8, &groups.alive, alive),
@@ -1088,6 +1104,16 @@ fn check_high_water(marks: &[(&str, u32, u32)]) -> Result<(), CheckpointError> {
         }
     }
     Ok(())
+}
+
+/// Reads `constraints.bytes`. The bytes must decode to exactly one value with finite
+/// numbers and file indices of files it lists.
+fn load_constraints(r: &Reader) -> Result<Arc<Constraints>, CheckpointError> {
+    let col = load(r, "constraints.bytes", Some::<u8>)?;
+    let bytes: Vec<u8> = col.iter().copied().collect();
+    Constraints::from_bytes(&bytes)
+        .map(Arc::new)
+        .map_err(|e| bad("constraints.bytes", &e))
 }
 
 /// Reads the library set sections, reopens each library file and checks its digest.
@@ -1741,6 +1767,7 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
         ("hwm.segs", physical.segs.len(), hwm.segs),
     ])?;
     let libs = load_libs(r, &names)?;
+    let constraints = load_constraints(r)?;
     let mut design = Design {
         generation: 0,
         names,
@@ -1761,6 +1788,7 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
         groups: physical.groups,
         segs: physical.segs,
         libs,
+        constraints,
     };
     check_logic_refs(&design)?;
     check_io_pin_refs(&design)?;
@@ -1812,7 +1840,7 @@ mod tests {
     #[test]
     fn sections_table_is_sorted() {
         assert!(SECTIONS.windows(2).all(|w| w[0].name < w[1].name));
-        assert_eq!(SECTIONS.len(), 83);
+        assert_eq!(SECTIONS.len(), 84);
     }
 
     #[test]
