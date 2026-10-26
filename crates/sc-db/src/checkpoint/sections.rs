@@ -708,8 +708,10 @@ fn libset_sections(
                 what: format!("library set name {w} is not in the name store"),
             })
         });
-        // `wanted` is never empty: it starts with the corner.
-        corner.push(ids.next().expect("the corner")?);
+        // The first name is the corner, the rest are the paths.
+        if let Some(id) = ids.next() {
+            corner.push(id?);
+        }
         for (l, id) in libs.libs.iter().zip(ids) {
             path.push(id?);
             digest.extend_from_slice(&l.digest);
