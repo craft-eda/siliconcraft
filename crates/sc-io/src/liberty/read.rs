@@ -2,7 +2,9 @@
 
 use sc_api::diag::{Code, Diagnostic};
 
-use crate::codes::{LIB0001, LIB0004, LIB0005, LIB0006, LIB0007, LIB0009, LIB0010};
+use crate::codes::{
+    LIB0001, LIB0004, LIB0005, LIB0006, LIB0007, LIB0009, LIB0010, LIB0011, LIB0012,
+};
 use crate::coverage::{Support, Tally};
 use crate::liberty::constructs;
 use crate::liberty::model::{
@@ -194,7 +196,7 @@ fn library_attr(l: &mut Library, name: &str, stmt: &Stmt<'_, '_>, span: Span) ->
             l.delay_model = Some(m);
             if !ok {
                 return Err(Problem {
-                    code: LIB0004,
+                    code: LIB0012,
                     why: "only `delay_model : table_lookup` is supported".to_owned(),
                 });
             }
@@ -511,6 +513,18 @@ impl<'f> Reader<'f> {
         }
         let Some(parent) = self.stack.last_mut() else {
             if let Frame::Library(l) = frame {
+                if l.delay_model.is_none() {
+                    // Reference Manual R-2020.09, p24, delay_model: absent means table_lookup.
+                    self.diags.push(
+                        Diagnostic::note(
+                            LIB0011,
+                            "no `delay_model` attribute: `table_lookup` applies, the default of \
+                             the Liberty Reference Manual R-2020.09 (p24)"
+                                .to_owned(),
+                        )
+                        .at(l.span.loc(self.file)),
+                    );
+                }
                 self.lib = Some(l);
             }
             return;
@@ -750,7 +764,7 @@ library (tiny) {
 
     #[test]
     fn unknown_construct_warns_once() {
-        let src = "library (l) { foo : 1 ; foo : 2 ; }";
+        let src = "library (l) { delay_model : table_lookup; foo : 1 ; foo : 2 ; }";
         let (_, d) = read(src.as_bytes(), "t.lib").unwrap();
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].code, LIB0006);
@@ -760,7 +774,7 @@ library (tiny) {
 
     #[test]
     fn ignored_group_is_skipped_and_statetable_recorded() {
-        let src = "library (l) { default_foo : 1; cell (c) { statetable (\"a\", \"b\") { table : \"x\"; } leakage_power () { value : 1; } } }";
+        let src = "library (l) { delay_model : table_lookup; default_foo : 1; cell (c) { statetable (\"a\", \"b\") { table : \"x\"; } leakage_power () { value : 1; } } }";
         let (lib, d) = read(src.as_bytes(), "t.lib").unwrap();
         assert!(lib.cells[0].has_statetable);
         assert!(d.iter().all(|d| d.code == LIB0005), "{d:?}");
@@ -768,10 +782,62 @@ library (tiny) {
     }
 
     #[test]
+    fn explicit_table_lookup_reads_without_a_note() {
+        let src = "library (l) { delay_model : table_lookup; }";
+        let (lib, d) = read(src.as_bytes(), "t.lib").unwrap();
+        assert_eq!(lib.delay_model.unwrap().value, "table_lookup");
+        assert!(d.is_empty(), "{d:?}");
+    }
+
+    #[test]
+    fn missing_delay_model_notes_the_published_default() {
+        let src = "library (l) { cell (c) { area : 1; } }";
+        let (lib, d) = read(src.as_bytes(), "t.lib").unwrap();
+        assert!(lib.delay_model.is_none());
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].code, LIB0011);
+        assert_eq!(d[0].severity, Severity::Note);
+        assert!(
+            d[0].message.contains("`table_lookup` applies") && d[0].message.contains("p24"),
+            "{}",
+            d[0].message
+        );
+    }
+
+    #[test]
     fn non_table_lookup_delay_model_is_an_error() {
-        let src = "library (l) { delay_model : generic_cmos; }";
-        let d = read(src.as_bytes(), "t.lib").err().unwrap();
-        assert!(d.iter().any(|d| d.code == LIB0004));
+        for model in ["generic_cmos", "polynomial", "piecewise_cmos"] {
+            let src = format!("library (l) {{ delay_model : {model}; }}");
+            let d = read(src.as_bytes(), "t.lib").err().unwrap();
+            let e: Vec<_> = d.iter().filter(|d| d.severity == Severity::Error).collect();
+            assert_eq!(e.len(), 1, "{model}: {d:?}");
+            assert_eq!(e[0].code, LIB0012, "{model}");
+            assert!(
+                e[0].message
+                    .contains("only `delay_model : table_lookup` is supported"),
+                "{}",
+                e[0].message
+            );
+        }
+    }
+
+    #[test]
+    fn propagation_tables_are_errors_not_ignored() {
+        for g in ["rise_propagation", "fall_propagation"] {
+            let src = format!(
+                "library (l) {{ delay_model : table_lookup; cell (c) {{ pin (y) {{ timing () {{ \
+                 {g} (t) {{ values (\"1, 2\"); }} }} }} }} }}"
+            );
+            let d = read(src.as_bytes(), "t.lib").err().unwrap();
+            let e: Vec<_> = d.iter().filter(|d| d.severity == Severity::Error).collect();
+            assert_eq!(e.len(), 1, "{g}: {d:?}");
+            assert_eq!(e[0].code, LIB0004);
+            assert!(
+                e[0].message.contains(g) && e[0].message.contains("carry the arc delay"),
+                "{}",
+                e[0].message
+            );
+        }
     }
 
     #[test]
@@ -847,7 +913,7 @@ library (tiny) {
 
     #[test]
     fn constructs_new_to_the_inventory_are_ignored_with_a_note() {
-        let src = "library (l) { altitude_unit : 1km; soft_error_rate_confidence : 0.5; \
+        let src = "library (l) { delay_model : table_lookup; altitude_unit : 1km; soft_error_rate_confidence : 0.5; \
             default_soft_error_rate (t) { } \
             cell (c) { physical_variant_cells : \"a b\"; soft_error_rate (t) { } \
             pin (p) { is_unconnected : true; pull_up_function : \"!A\"; \
@@ -877,7 +943,7 @@ library (tiny) {
 
     #[test]
     fn char_when_attributes_in_a_timing_group_are_ignored_not_unknown() {
-        let src = "library (l) { cell (c) { pin (p) { timing () { char_when : \"A\"; \
+        let src = "library (l) { delay_model : table_lookup; cell (c) { pin (p) { timing () { char_when : \"A\"; \
             char_when_rise : \"A\"; char_when_fall : \"!A\"; } } } }";
         let (_, d) = read(src.as_bytes(), "t.lib").unwrap();
         assert!(d.iter().all(|d| d.code == LIB0005), "{d:?}");
@@ -977,7 +1043,7 @@ library (tiny) {
 
     #[test]
     fn noise_and_power_constructs_of_the_user_guides_are_ignored_with_a_note() {
-        let src = "library (l) { power_supply () { default_power_rail : VDD; \
+        let src = "library (l) { delay_model : table_lookup; power_supply () { default_power_rail : VDD; \
             power_rail (VDD, 1.0); } k_volt_nochange_rise : 0.0; \
             cell (c) { is_decap_cell : true; memory () { type : ram; } \
             pin (p) { min_input_noise_width : 0.0; max_input_noise_width : 1.0; \

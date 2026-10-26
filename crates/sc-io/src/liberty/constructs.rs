@@ -10,7 +10,8 @@ use crate::coverage::{Construct, construct_table};
 /// name with that prefix. Anything not listed is unknown (`LIB0006`).
 pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("library", ""; "time_unit", "capacitive_load_unit", "lu_table_template", "cell");
-    Supported("library", "only `table_lookup` is supported"; "delay_model");
+    Supported("library", "only `table_lookup` is supported, and it is the default when absent";
+        "delay_model");
     Supported("lu_table_template", ""; "variable_1", "variable_2", "index_1", "index_2");
     Supported("cell", ""; "area", "cell_footprint", "dont_use", "pin", "pg_pin", "ff", "latch");
     Supported("pg_pin", ""; "pg_type");
@@ -118,7 +119,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "sdf_edges", "active_input_ccb", "active_output_ccb", "function", "mode",
         "pin_name_map", "propagating_ccb", "reference_input", "wave_rise", "wave_fall",
         "wave_rise_time_interval", "wave_fall_time_interval", "cell_degradation",
-        "fall_propagation", "sensitization_master", "when_end", "when_start",
+        "sensitization_master", "when_end", "when_start",
         "wave_rise_sampling_index", "wave_fall_sampling_index");
     Ignored("timing", "current model lost"; "output_current_rise", "output_current_fall",
         "ccs_retain_rise", "ccs_retain_fall", "compact_ccs_retain_rise", "compact_ccs_retain_fall",
@@ -357,10 +358,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "ocv_std_dev_rise_constraint", "ocv_std_dev_fall_constraint", "ocv_std_dev_retaining_rise",
         "ocv_std_dev_retaining_fall", "ocv_std_dev_retain_rise_slew",
         "ocv_std_dev_retain_fall_slew");
-    Ignored("timing", "timing table lost"; "retaining_fall", "retaining_rise", "rise_propagation");
+    Ignored("timing", "timing table lost"; "retaining_fall", "retaining_rise");
     Ignored("timing", "threshold setting lost"; "retain_fall_slew", "retain_rise_slew");
-    Ignored("fall_propagation", "data of a dropped group lost"; "index_1", "index_2", "index_3",
-        "values");
     Ignored("table", "table attribute lost"; "intermediate_values");
     Ignored("pin", "variation data lost"; "pin_based_variation");
     Ignored("pin", "pin attribute lost"; "min_transition", "ground_input_voltage_range",
@@ -373,8 +372,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "values");
     Ignored("retaining_rise", "data of a dropped group lost"; "index_1", "index_2", "index_3",
         "values");
-    Ignored("rise_propagation", "data of a dropped group lost"; "index_1", "index_2", "index_3",
-        "values", "fall_propagation");
     Ignored("tlatch", "data of a dropped group lost"; "edge_type", "tdisable");
     Ignored("dc_current", "data of a dropped group lost"; "related_switch_pin");
     Ignored("dc_current", "power data lost"; "related_internal_pg_pin");
@@ -680,6 +677,15 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("timing", "linear and piecewise delay models are not supported, only table_lookup is";
         "intrinsic_rise", "intrinsic_fall", "rise_delay_intercept", "fall_delay_intercept",
         "rise_pin_resistance", "fall_pin_resistance");
+    // `rise_propagation` and `fall_propagation` are delay tables of the arc (UG1 p237, Method 2:
+    // transition delay as a term of the total cell delay) and take the place of `cell_rise` and
+    // `cell_fall`; skipping them would drop the arc delay.
+    Error("timing", "propagation tables carry the arc delay in place of cell_rise and cell_fall, \
+        which the reader does not support"; "rise_propagation", "fall_propagation");
+    Error("rise_propagation", "propagation tables are not supported"; "fall_propagation", "index_1", "index_2",
+        "index_3", "values");
+    Error("fall_propagation", "propagation tables are not supported"; "index_1", "index_2",
+        "index_3", "values");
     Error("table", "polynomial tables are not supported, only table_lookup is"; "orders", "coefs",
         "variable_*");
     Ignored("timing", "timing attribute lost"; "wave_rise_timing_interval",

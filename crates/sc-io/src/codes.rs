@@ -247,6 +247,10 @@ pub const LIB0008: Code = Code::new("LIB0008");
 pub const LIB0009: Code = Code::new("LIB0009");
 /// A physical library group (`phys_library`) where a `library` group is expected (error).
 pub const LIB0010: Code = Code::new("LIB0010");
+/// A Liberty library without `delay_model`: the published default `table_lookup` applies (note).
+pub const LIB0011: Code = Code::new("LIB0011");
+/// A Liberty `delay_model` other than `table_lookup` (error).
+pub const LIB0012: Code = Code::new("LIB0012");
 
 /// SDC syntax error: an unclosed brace, quote or bracket.
 pub const SDC0001: Code = Code::new("SDC0001");
@@ -1097,6 +1101,23 @@ pub const CODES: &[CodeInfo] = &[
                       file. Severity: error.",
     },
     CodeInfo {
+        code: LIB0011,
+        summary: "Liberty library without delay_model",
+        explanation: "The `library` group has no `delay_model` attribute. The Liberty \
+                      Reference Manual (R-2020.09, p24) gives `table_lookup` as the default, \
+                      and the reader applies it. One note per library. Severity: note.",
+    },
+    CodeInfo {
+        code: LIB0012,
+        summary: "Liberty delay model is not table lookup",
+        explanation: "The `delay_model` attribute names a model other than `table_lookup`, \
+                      such as `generic_cmos`, `cmos2`, `piecewise_cmos`, `dcm` or `polynomial` (the list of \
+                      User Guide Volume 1 R-2020.09, p27, Example 1). The \
+                      delay data of these models (coefficients, intrinsic delays and \
+                      resistances) has no representation in the compiled library, so the \
+                      reader rejects the library instead of dropping it. Severity: error.",
+    },
+    CodeInfo {
         code: SDC0001,
         summary: "SDC syntax error",
         explanation: "The SDC text breaks the syntax: an unclosed brace, quote or bracket, \
@@ -1534,6 +1555,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 171);
+        assert_eq!(CODES.len(), 173);
     }
 }
