@@ -64,6 +64,10 @@ pub struct TableOnly {
     pub title: &'static str,
     /// The Rust path of the construct table, named on the page.
     pub source: &'static str,
+    /// The published reference that has no inventory yet, named on the page.
+    pub reference: &'static str,
+    /// The issue that tracks the missing inventory.
+    pub issue: u32,
     /// The `(context, name)` of the Supported rows that the writer of the format emits.
     pub writes: &'static [(&'static str, &'static str)],
 }
@@ -75,6 +79,8 @@ pub const TABLE_ONLY: &[TableOnly] = &[TableOnly {
     page: "verilog.md",
     title: "Verilog coverage",
     source: "sc_io::verilog::CONSTRUCTS",
+    reference: "IEEE 1800-2023",
+    issue: 136,
     writes: sc_io::verilog::WRITTEN,
 }];
 
@@ -139,10 +145,42 @@ impl Format {
 /// no inventory entry.
 pub fn run() -> Result<()> {
     check(FORMATS)?;
+    let mut problems = Vec::new();
     for t in TABLE_ONLY {
         print!("{}", table_text(t));
+        problems.extend(table_only_problems(t));
     }
-    Ok(())
+    if problems.is_empty() {
+        return Ok(());
+    }
+    for p in &problems {
+        eprintln!("{p}");
+    }
+    bail!("{} coverage problems", problems.len())
+}
+
+/// The problems of a table-only format: a repeated row, and a written construct that is not a
+/// Supported row.
+fn table_only_problems(t: &TableOnly) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for r in t.table {
+        if !seen.insert((r.context, r.name)) {
+            problems.push(format!(
+                "{}: {} {} is a repeated row",
+                t.name, r.context, r.name
+            ));
+        }
+    }
+    for (ctx, name) in t.writes {
+        let supported = t.table.iter().any(|r| {
+            r.context == *ctx && r.name == *name && r.support == sc_io::coverage::Support::Supported
+        });
+        if !supported {
+            problems.push(format!("{}: {ctx} {name} is not a Supported row", t.name));
+        }
+    }
+    problems
 }
 
 fn check(formats: &[Format]) -> Result<()> {
@@ -340,14 +378,42 @@ mod tests {
     }
 
     #[test]
-    fn table_only_written_rows_are_supported() {
-        for t in TABLE_ONLY {
-            for (ctx, name) in t.writes {
-                assert!(t.table.iter().any(|r| r.context == *ctx
-                    && r.name == *name
-                    && r.support == sc_io::coverage::Support::Supported));
-            }
-        }
+    fn table_only_problems_find_repeats_and_unsupported_writes() {
+        assert!(table_only_problems(&TABLE_ONLY[0]).is_empty());
+        static TABLE: [Construct; 3] = [
+            Construct {
+                context: "c",
+                name: "a",
+                support: sc_io::coverage::Support::Supported,
+                note: "",
+            },
+            Construct {
+                context: "c",
+                name: "a",
+                support: sc_io::coverage::Support::Supported,
+                note: "",
+            },
+            Construct {
+                context: "c",
+                name: "b",
+                support: sc_io::coverage::Support::Error,
+                note: "n",
+            },
+        ];
+        let t = TableOnly {
+            name: "T",
+            table: &TABLE,
+            page: "t.md",
+            title: "T coverage",
+            source: "t",
+            reference: "R",
+            issue: 1,
+            writes: &[("c", "b"), ("c", "a")],
+        };
+        assert_eq!(
+            table_only_problems(&t),
+            ["T: c a is a repeated row", "T: c b is not a Supported row"]
+        );
     }
 
     #[test]

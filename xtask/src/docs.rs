@@ -351,12 +351,13 @@ pub(crate) fn table_only_page(
     constructs: &[Construct],
     writes: &[(&str, &str)],
     reference: &str,
+    issue: u32,
 ) -> String {
     let mut out = header(title, source);
     let _ = writeln!(
         out,
         "Not checked against a reference. These rows come from the reader's construct table alone \
-and may be incomplete. {reference} was not available for an inventory (#136).\n"
+and may be incomplete. {reference} was not available for an inventory (#{issue}).\n"
     );
     out.push_str("An ignored construct gives one note with a count.\n\n");
     out.push_str("## Numbers\n\n");
@@ -435,7 +436,7 @@ fn format_pages() -> Result<Vec<(&'static str, String)>> {
         })
         .collect::<Result<Vec<_>>>()?;
     pages.extend(coverage::TABLE_ONLY.iter().map(|t| {
-        let text = table_only_page(t.title, t.source, t.table, t.writes, "IEEE 1800-2023");
+        let text = table_only_page(t.title, t.source, t.table, t.writes, t.reference, t.issue);
         (t.page, text)
     }));
     Ok(pages)
@@ -1310,9 +1311,11 @@ mod tests {
         let pages = format_pages().unwrap();
         let (_, text) = pages.iter().find(|(n, _)| *n == "verilog.md").unwrap();
         assert!(text.starts_with("---\ntitle: Verilog coverage\n---\n"));
-        assert!(text.contains(
-            "Not checked against a reference. These rows come from the reader's construct table alone and may be incomplete. IEEE 1800-2023 was not available for an inventory (#136)."
-        ));
+        let t = &coverage::TABLE_ONLY[0];
+        assert!(text.contains(&format!(
+            "Not checked against a reference. These rows come from the reader's construct table alone and may be incomplete. {} was not available for an inventory (#{}).",
+            t.reference, t.issue
+        )));
         assert!(!text.contains("Reference |"));
         assert!(!text.contains("| Version |"));
         assert!(text.contains("| `always` | error |"));
