@@ -18,7 +18,30 @@ const BLACK: u8 = 2;
 /// For each input of a module, the outputs it reaches combinationally, by output position.
 type Summary = Vec<Vec<u32>>;
 
+/// The components of the graph reached from the inputs of a module.
+struct Components {
+    /// The component of each node, `u32::MAX` for a node that is not reached.
+    comp: Vec<u32>,
+    /// The number of edges and inputs that read each node.
+    readers: Vec<u32>,
+    /// The nodes grouped by component, in component order.
+    grouped: Vec<u32>,
+    /// Where each group starts, and the length of `grouped` last.
+    starts: Vec<usize>,
+}
+
 pub(super) fn check(ctx: &Ctx<'_>, sink: &mut Sink) {
+    run(ctx, sink, false, Graph::summary);
+}
+
+/// The cycle search over all modules, callee first. Returns the summaries of the called
+/// modules, or of every module with `all`; `summarize` makes one.
+fn run(
+    ctx: &Ctx<'_>,
+    sink: &mut Sink,
+    all: bool,
+    summarize: fn(&Graph, &Ctx<'_>, u32) -> Summary,
+) -> Vec<Option<Summary>> {
     let (order, is_callee) = hierarchy(ctx, sink);
     let mut summaries: Vec<Option<Summary>> = vec![None; ctx.mods as usize];
     for m in order {
@@ -46,10 +69,11 @@ pub(super) fn check(ctx: &Ctx<'_>, sink: &mut Sink) {
             }));
             sink.push(Obj::Op, ops[0], d);
         }
-        if is_callee[m as usize] {
-            summaries[m as usize] = Some(graph.summary(ctx, m));
+        if all || is_callee[m as usize] {
+            summaries[m as usize] = Some(summarize(&graph, ctx, m));
         }
     }
+    summaries
 }
 
 /// The modules callee first, and which modules are called. Reports each recursion once at
@@ -231,26 +255,202 @@ impl Graph {
         None
     }
 
-    /// The outputs each input reaches.
+    /// The outputs each input reaches, by output position.
+    ///
+    /// Every node gets the set of outputs that it reaches, as a bitset, and a node takes the
+    /// union of the sets of its successors. This is the standard dataflow equation of a union
+    /// problem; on an acyclic graph one visit in reverse topological order solves it (Aho,
+    /// Lam, Sethi and Ullman, "Compilers: Principles, Techniques, and Tools", 2nd ed.,
+    /// Pearson, 2006, chapter 9). A module with a combinational cycle is not acyclic and is
+    /// still summarised, so the nodes are grouped into strongly connected components first
+    /// (R. Tarjan, "Depth-First Search and Linear Graph Algorithms", SIAM J. Comput. 1(2),
+    /// 1972). Tarjan's algorithm finishes a component after every component it reaches, so
+    /// that order is the reverse topological order of the condensation, and all nodes of one
+    /// component share one set.
+    ///
+    /// Two passes, both from the input nodes. The first numbers the components and counts,
+    /// per node, the edges that read it. The second takes the components in order, forms each
+    /// set from its own outputs and the sets of its successors, and drops a set after its
+    /// last reading edge or input, so only the sets that are still to be read are alive. The
+    /// cost is a visit per node and edge plus a union of `outputs / 64` words per edge
+    /// between components. The graph is the one of the cycle search: a register or latch has
+    /// no edge from its operands, a clock gate has one from its clock only, and an instance
+    /// has the edges of the summary of its callee. Its nodes are values, so the granularity
+    /// is the word, as before. The value of an output is its driver, or its own result in a
+    /// library module.
     fn summary(&self, ctx: &Ctx<'_>, m: u32) -> Summary {
-        let node = |v: u32| {
-            self.vals
-                .binary_search(&v)
-                .ok()
-                .and_then(|i| u32::try_from(i).ok())
+        let words = ctx.outputs[m as usize].len().div_ceil(64);
+        // The outputs that sit on a node, sorted by node.
+        let mut own: Vec<(u32, u32)> = Vec::new();
+        for (j, o) in (0u32..).zip(&ctx.outputs[m as usize]) {
+            if let Some(n) = self.output_node(ctx, m, *o) {
+                own.push((n, j));
+            }
+        }
+        own.sort_unstable();
+        let roots: Vec<Option<u32>> = ctx.inputs[m as usize]
+            .iter()
+            .map(|inp| {
+                let r = ctx.results_of(*inp);
+                (!r.is_empty()).then(|| self.node(r.start)).flatten()
+            })
+            .collect();
+
+        let Components {
+            comp,
+            readers,
+            grouped,
+            starts,
+        } = self.components(&roots);
+        // Per component: the reads that are still to come, and its set while it is needed.
+        let mut left = vec![0u32; starts.len() - 1];
+        let mut sets: Vec<Vec<u64>> = vec![Vec::new(); starts.len() - 1];
+        let mut pool: Vec<Vec<u64>> = Vec::new();
+        for c in 0..left.len() {
+            let members = &grouped[starts[c]..starts[c + 1]];
+            left[c] = members.iter().map(|&x| readers[x as usize]).sum();
+            let mut set = pool.pop().unwrap_or_default();
+            set.clear();
+            set.resize(words, 0);
+            for &x in members {
+                let lo = own.partition_point(|e| e.0 < x);
+                for e in own[lo..].iter().take_while(|e| e.0 == x) {
+                    set[e.1 as usize / 64] |= 1 << (e.1 % 64);
+                }
+                for &t in self.succ(x) {
+                    let from = comp[t as usize] as usize;
+                    if from != c {
+                        for (w, &bits) in set.iter_mut().zip(&sets[from]) {
+                            *w |= bits;
+                        }
+                    }
+                    left[from] -= 1;
+                    if left[from] == 0 && from != c {
+                        pool.push(std::mem::take(&mut sets[from]));
+                    }
+                }
+            }
+            sets[c] = set;
+        }
+        let mut summary = Vec::with_capacity(roots.len());
+        for root in &roots {
+            let mut reached = Vec::new();
+            if let Some(r) = root {
+                let c = comp[*r as usize] as usize;
+                for (w, &bits) in (0u32..).zip(&sets[c]) {
+                    let mut bits = bits;
+                    while bits != 0 {
+                        reached.push(w * 64 + bits.trailing_zeros());
+                        bits &= bits - 1;
+                    }
+                }
+                left[c] -= 1;
+                if left[c] == 0 {
+                    sets[c] = Vec::new();
+                }
+            }
+            summary.push(reached);
+        }
+        summary
+    }
+
+    /// Numbers the strongly connected components reachable from the input nodes, by Tarjan's
+    /// algorithm with an explicit stack, and counts the edges that read each node.
+    fn components(&self, roots: &[Option<u32>]) -> Components {
+        let n = self.vals.len();
+        let mut tindex = vec![0u32; n];
+        let mut tlow = vec![0u32; n];
+        let mut comp = vec![u32::MAX; n];
+        let mut readers = vec![0u32; n];
+        // The nodes grouped by component, in component order, and where each group starts.
+        let mut grouped: Vec<u32> = Vec::new();
+        let mut starts: Vec<usize> = Vec::new();
+        let mut counter = 0u32;
+        // The nodes that are not yet in a component, in visiting order.
+        let mut open: Vec<u32> = Vec::new();
+        // A frame: the node and the next successor to visit.
+        let mut stack: Vec<(u32, usize)> = Vec::new();
+        for &root in roots.iter().flatten() {
+            readers[root as usize] += 1;
+            if tindex[root as usize] != 0 {
+                continue;
+            }
+            counter += 1;
+            tindex[root as usize] = counter;
+            tlow[root as usize] = counter;
+            open.push(root);
+            stack.push((root, 0));
+            while let Some(top) = stack.last_mut() {
+                let x = top.0;
+                if let Some(&t) = self.succ(x).get(top.1) {
+                    top.1 += 1;
+                    readers[t as usize] += 1;
+                    if tindex[t as usize] == 0 {
+                        counter += 1;
+                        tindex[t as usize] = counter;
+                        tlow[t as usize] = counter;
+                        open.push(t);
+                        stack.push((t, 0));
+                    } else if comp[t as usize] == u32::MAX {
+                        // On the open stack: part of the component of `x` or below it.
+                        tlow[x as usize] = tlow[x as usize].min(tindex[t as usize]);
+                    }
+                    continue;
+                }
+                stack.pop();
+                if let Some(parent) = stack.last() {
+                    let low = tlow[parent.0 as usize].min(tlow[x as usize]);
+                    tlow[parent.0 as usize] = low;
+                }
+                if tlow[x as usize] != tindex[x as usize] {
+                    continue;
+                }
+                // `x` closes a component. Everything it reaches is in a finished one.
+                let id = u32::try_from(starts.len()).unwrap_or(u32::MAX);
+                starts.push(grouped.len());
+                while let Some(y) = open.pop() {
+                    comp[y as usize] = id;
+                    grouped.push(y);
+                    if y == x {
+                        break;
+                    }
+                }
+            }
+        }
+        starts.push(grouped.len());
+        Components {
+            comp,
+            readers,
+            grouped,
+            starts,
+        }
+    }
+
+    /// The node of a value, if it is one.
+    fn node(&self, v: u32) -> Option<u32> {
+        self.vals
+            .binary_search(&v)
+            .ok()
+            .and_then(|i| u32::try_from(i).ok())
+    }
+
+    /// The node of the value of an output: its driver, or its own result in a library module.
+    fn output_node(&self, ctx: &Ctx<'_>, m: u32, o: u32) -> Option<u32> {
+        let value = if ctx.is_library(m) {
+            let r = ctx.results_of(o);
+            (!r.is_empty()).then_some(r.start)
+        } else {
+            ctx.args_of(o).and_then(|a| a.first().copied())
         };
+        value.and_then(|v| self.node(v))
+    }
+
+    /// The summary as it was before the bitset pass: one search per input.
+    #[cfg(test)]
+    fn reference_summary(&self, ctx: &Ctx<'_>, m: u32) -> Summary {
         let out_nodes: Vec<Option<u32>> = ctx.outputs[m as usize]
             .iter()
-            .map(|o| {
-                // The value of an output: its driver, or its own result in a library module.
-                let value = if ctx.is_library(m) {
-                    let r = ctx.results_of(*o);
-                    (!r.is_empty()).then_some(r.start)
-                } else {
-                    ctx.args_of(*o).and_then(|a| a.first().copied())
-                };
-                value.and_then(node)
-            })
+            .map(|o| self.output_node(ctx, m, *o))
             .collect();
         let mut seen = vec![0u32; self.vals.len()];
         let mut stack: Vec<u32> = Vec::new();
@@ -258,7 +458,7 @@ impl Graph {
         for (k, inp) in ctx.inputs[m as usize].iter().enumerate() {
             let stamp = u32::try_from(k).unwrap_or(u32::MAX - 1) + 1;
             let r = ctx.results_of(*inp);
-            if let Some(start) = (!r.is_empty()).then(|| node(r.start)).flatten() {
+            if let Some(start) = (!r.is_empty()).then(|| self.node(r.start)).flatten() {
                 seen[start as usize] = stamp;
                 stack.push(start);
             }
@@ -281,3 +481,7 @@ impl Graph {
         summary
     }
 }
+
+#[cfg(test)]
+#[path = "cycle_tests.rs"]
+mod tests;

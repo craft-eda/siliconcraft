@@ -1175,6 +1175,7 @@ dependencies = [
 name = "sc-word"
 version = "0.0.0"
 dependencies = [
+ "divan",
  "proptest",
  "sc-api",
  "sc-core",
