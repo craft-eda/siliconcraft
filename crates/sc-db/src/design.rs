@@ -11,8 +11,8 @@ use crate::constraints::Constraints;
 use crate::csr::Csr;
 use crate::libset::LibSet;
 use crate::tables::{
-    BlockageTable, BusTable, GroupTable, InstTable, IoPinTable, ModuleTable, NO_PIN, NetTable,
-    PinTable, PortTable, RegionRectTable, RegionTable, RowTable, SegTable, TrackTable,
+    BlockageTable, BusTable, DpRegionTable, GroupTable, InstTable, IoPinTable, ModuleTable, NO_PIN,
+    NetTable, PinTable, PortTable, RegionRectTable, RegionTable, RowTable, SegTable, TrackTable,
 };
 
 /// Live route segments grouped by layer. See [`Design::segs_by_layer`].
@@ -78,6 +78,8 @@ pub struct Design {
     pub region_rects: RegionRectTable,
     /// Groups of instances.
     pub groups: GroupTable,
+    /// Datapath regions.
+    pub dp_regions: DpRegionTable,
     /// Route segments.
     pub segs: SegTable,
     /// The library set the design uses, if one is loaded. See [`LibSet`].
@@ -234,6 +236,7 @@ impl Design {
         let (ag, bg) = (&a.regions, &b.regions);
         let (ax, bx) = (&a.region_rects, &b.region_rects);
         let (aq, bq) = (&a.groups, &b.groups);
+        let (ad, bd) = (&a.dp_regions, &b.dp_regions);
         let (asg, bsg) = (&a.segs, &b.segs);
         col_eq(&am.alive, &bm.alive)
             && self.names_eq(other, &am.name, &bm.name, |i| *am.alive.get(i))
@@ -246,6 +249,7 @@ impl Design {
             && col_eq_live(&ai.orient, &bi.orient, &ai.alive)
             && col_eq_live(&ai.status, &bi.status, &ai.alive)
             && col_eq_live(&ai.group, &bi.group, &ai.alive)
+            && col_eq_live(&ai.dp_region, &bi.dp_region, &ai.alive)
             && col_eq(&an.alive, &bn.alive)
             && self.names_eq(other, &an.name, &bn.name, |i| *an.alive.get(i))
             && col_eq(&an.parent, &bn.parent)
@@ -290,6 +294,8 @@ impl Design {
             && col_eq(&aq.alive, &bq.alive)
             && self.names_eq(other, &aq.name, &bq.name, |i| *aq.alive.get(i))
             && col_eq_live(&aq.region, &bq.region, &aq.alive)
+            && col_eq(&ad.alive, &bd.alive)
+            && self.names_eq(other, &ad.name, &bd.name, |i| *ad.alive.get(i))
             && col_eq(&asg.alive, &bsg.alive)
             && col_eq_live(&asg.net, &bsg.net, &asg.alive)
             && col_eq_live(&asg.layer, &bsg.layer, &asg.alive)
@@ -347,8 +353,8 @@ mod tests {
     use crate::tables::{BlockageKind, BusKind, MasterRef, PlaceStatus, PortDir, RegionKind};
     use sc_core::geom::{Orient, Point, Rect};
     use sc_core::id::{
-        BlockageId, BusId, GroupId, InstId, IoPinId, LayerId, LibCellId, ModuleId, NetId, PinId,
-        PortId, RegionId, RowId, SegId, TrackId,
+        BlockageId, BusId, DpRegionId, GroupId, InstId, IoPinId, LayerId, LibCellId, ModuleId,
+        NetId, PinId, PortId, RegionId, RowId, SegId, TrackId,
     };
 
     fn intern(d: &mut Design, s: &str) -> NameId {
@@ -496,6 +502,9 @@ mod tests {
         d.region_rects.push(region, box0);
         let group = d.groups.push(group_name, Some(region));
         d.insts.group.set(0, group.raw());
+        let dp_name = intern(&mut d, "mac_0");
+        let dp = d.dp_regions.push(dp_name);
+        d.insts.dp_region.set(0, Some(dp));
         d.segs.push(
             NetId::new(0),
             LayerId::new(1),
@@ -721,6 +730,35 @@ mod tests {
                 Box::new(|d| d.insts.group.set(0, u32::MAX)),
             ),
             ("insts.group set", Box::new(|d| d.insts.group.set(1, 0))),
+            (
+                "insts.dp_region",
+                Box::new(|d| d.insts.dp_region.set(0, Some(DpRegionId::new(1)))),
+            ),
+            (
+                "insts.dp_region none",
+                Box::new(|d| d.insts.dp_region.set(0, None)),
+            ),
+            (
+                "insts.dp_region set",
+                Box::new(|d| d.insts.dp_region.set(1, Some(DpRegionId::new(0)))),
+            ),
+            (
+                "dp_regions.alive",
+                Box::new(|d| d.dp_regions.kill(DpRegionId::new(0))),
+            ),
+            (
+                "dp_regions.name",
+                Box::new(|d| {
+                    let n = d.dp_regions.name.get(0).raw();
+                    d.names.set(n, Arc::from("x"));
+                }),
+            ),
+            (
+                "dp_regions.len",
+                Box::new(|d| {
+                    d.dp_regions.push(NameId::new(0));
+                }),
+            ),
             (
                 "blockages.alive",
                 Box::new(|d| d.blockages.kill(BlockageId::new(0))),

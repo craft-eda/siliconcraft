@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{
-    BlockageId, BusId, Epoch, GroupId, InstId, IoPinId, LayerId, ModuleId, NetId, PinId, PortId,
-    RegionId, RowId, SegId, TrackId,
+    BlockageId, BusId, DpRegionId, Epoch, GroupId, InstId, IoPinId, LayerId, ModuleId, NetId,
+    PinId, PortId, RegionId, RowId, SegId, TrackId,
 };
 
 use crate::column::Column;
@@ -309,6 +309,36 @@ pub enum Op {
         /// The instances that were in the group, which the call took out of it.
         members: Vec<InstId>,
     },
+    /// `add_dp_region`.
+    AddDpRegion {
+        /// The name text.
+        name: String,
+        /// The new region.
+        id: DpRegionId,
+    },
+    /// `set_inst_dp_region`.
+    SetInstDpRegion {
+        /// The instance.
+        inst: InstId,
+        /// The region it has now.
+        dp_region: Option<DpRegionId>,
+    },
+    /// `dissolve_dp_region`.
+    DissolveDpRegion {
+        /// The region.
+        dp_region: DpRegionId,
+        /// The instances that had the region, which the call untagged.
+        insts: Vec<InstId>,
+    },
+    /// `merge_dp_regions`.
+    MergeDpRegions {
+        /// The region that stays.
+        into: DpRegionId,
+        /// The region that is merged away.
+        from: DpRegionId,
+        /// The instances of `from`, which the call retagged to `into`.
+        insts: Vec<InstId>,
+    },
     /// `add_seg`.
     AddSeg {
         /// The net.
@@ -363,6 +393,8 @@ pub struct Dirty {
     pub insts: Vec<InstId>,
     /// Changed nets.
     pub nets: Vec<NetId>,
+    /// Changed datapath regions: added, dissolved or merged ones.
+    pub dp_regions: Vec<DpRegionId>,
     /// True when a bulk operation changed placement of any number of instances.
     pub all_placement: bool,
     /// True when the die area, a row, a track pattern, an I/O pin, a blockage or a region
@@ -425,12 +457,22 @@ impl Group {
                 | Op::DeleteRegion { .. } => d.floorplan = true,
                 Op::AddConstraints { .. } => d.constraints = true,
                 Op::DeleteGroup { members, .. } => d.insts.extend(members),
+                Op::AddDpRegion { id, .. } => d.dp_regions.push(*id),
+                Op::DissolveDpRegion { dp_region, insts } => {
+                    d.dp_regions.push(*dp_region);
+                    d.insts.extend(insts);
+                }
+                Op::MergeDpRegions { into, from, insts } => {
+                    d.dp_regions.extend([*into, *from]);
+                    d.insts.extend(insts);
+                }
                 Op::AddInst { id, .. } => d.insts.push(*id),
                 Op::AddNet { id, .. } => d.nets.push(*id),
                 Op::AddPin { inst, .. }
                 | Op::Place { inst, .. }
                 | Op::SetInstGroup { inst, .. }
-                | Op::SetMaster { inst, .. } => d.insts.push(*inst),
+                | Op::SetMaster { inst, .. }
+                | Op::SetInstDpRegion { inst, .. } => d.insts.push(*inst),
                 Op::Connect {
                     inst, net, prev, ..
                 } => {
@@ -448,6 +490,8 @@ impl Group {
         d.insts.dedup();
         d.nets.sort_unstable();
         d.nets.dedup();
+        d.dp_regions.sort_unstable();
+        d.dp_regions.dedup();
         d
     }
 }

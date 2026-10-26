@@ -78,6 +78,10 @@ impl Db {
     /// and redo history is cleared: compaction cannot be undone. Names are kept. The new
     /// design is published at a new epoch.
     ///
+    /// The datapath region table is kept as it is, dead rows included, and so is its
+    /// high-water mark: a region ID is never issued twice. Each instance keeps its
+    /// datapath region.
+    ///
     /// # Errors
     /// [`DbError::Dead`] when a live row refers to a dead one. The database is unchanged.
     pub fn compact(&mut self) -> Result<Remap, DbError> {
@@ -98,6 +102,8 @@ impl Db {
             region_rects: new.region_rects.len(),
             groups: new.groups.len(),
             segs: new.segs.len(),
+            // The datapath region table is kept whole, so the mark stays.
+            dp_regions: self.hwm.dp_regions,
         };
         self.install_compacted(new);
         Ok(remap)
@@ -222,6 +228,7 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
     let mut new = Design {
         generation: old.generation + 1,
         names: old.names.clone(),
+        dp_regions: old.dp_regions.clone(),
         die: old.die,
         libs: old.libs.clone(),
         constraints: Arc::clone(&old.constraints),
@@ -248,6 +255,9 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
             *t.orient.get(i),
             *t.status.get(i),
         );
+        new.insts
+            .dp_region
+            .set(id.raw(), t.dp_region_of(InstId::new(i)));
         if let Some(g) = t.group_of(InstId::new(i)) {
             let g = live(&gm, g.raw(), GroupId::new, ObjRef::Group(g))?;
             new.insts.group.set(id.raw(), g.raw());
@@ -725,5 +735,44 @@ mod tests {
             snap.resolve_module(snap.tag(ModuleId::new(5))),
             Err(DbError::OutOfRange(ObjRef::Module(ModuleId::new(5))))
         );
+    }
+
+    #[test]
+    fn compaction_keeps_dp_region_tags() {
+        use sc_core::id::DpRegionId;
+        let mut db = Db::new();
+        let [first, second, third] = three(&mut db);
+        let mut t = db.begin();
+        let ra = t.add_dp_region("r");
+        let rb = t.add_dp_region("s");
+        let dead = t.add_dp_region("dead");
+        t.dissolve_dp_region(dead).unwrap();
+        t.set_inst_dp_region(first, Some(ra)).unwrap();
+        t.set_inst_dp_region(second, Some(rb)).unwrap();
+        t.set_inst_dp_region(third, Some(rb)).unwrap();
+        t.delete_inst(second).unwrap();
+        let _ = t.commit("tag");
+        let before = db.snapshot().design;
+        let remap = db.compact().unwrap();
+        let after = db.snapshot().design;
+        let (n1, n3) = (
+            remap.insts[first.index()].unwrap(),
+            remap.insts[third.index()].unwrap(),
+        );
+        assert_eq!(after.insts.len(), 2);
+        assert_eq!(after.insts.dp_region_of(n1), Some(ra));
+        assert_eq!(after.insts.dp_region_of(n3), Some(rb));
+        assert_eq!(after.dp_regions.len(), before.dp_regions.len());
+        for i in 0..3 {
+            let id = DpRegionId::new(i);
+            assert_eq!(
+                after.dp_regions.is_alive(id),
+                before.dp_regions.is_alive(id)
+            );
+        }
+        assert_eq!(after.name(*after.dp_regions.name.get(0)), "r");
+        assert_eq!(db.high_water().dp_regions, 3);
+        let mut t = db.begin();
+        assert_eq!(t.add_dp_region("next"), DpRegionId::new(3));
     }
 }

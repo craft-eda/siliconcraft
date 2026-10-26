@@ -2,7 +2,7 @@
 
 use sc_api::diag::{Code, CodeInfo, Diagnostic, Location, ObjRef};
 use sc_core::geom::Rect;
-use sc_core::id::{GroupId, IoPinId, ModuleId, PortId, RegionId};
+use sc_core::id::{DpRegionId, GroupId, InstId, IoPinId, ModuleId, PortId, RegionId};
 
 use crate::checkpoint::error::{DB0101, DB0102, DB0103, DB0104, DB0105, DB0106, DB0107};
 use crate::constraints::ConstraintRule;
@@ -35,6 +35,15 @@ pub const DB0012: Code = Code::new("DB0012");
 pub const DB0013: Code = Code::new("DB0013");
 /// Code `DB0014`: constraint not allowed.
 pub const DB0014: Code = Code::new("DB0014");
+
+/// Code `DB0015`: datapath region tag is already set.
+pub const DB0015: Code = Code::new("DB0015");
+/// Code `DB0016`: datapath region dissolved.
+pub const DB0016: Code = Code::new("DB0016");
+/// Code `DB0017`: datapath regions merged.
+pub const DB0017: Code = Code::new("DB0017");
+/// Code `DB0018`: datapath region merged into itself.
+pub const DB0018: Code = Code::new("DB0018");
 
 /// Code `DB0201`: cell defined in two libraries.
 pub const DB0201: Code = Code::new("DB0201");
@@ -120,6 +129,18 @@ pub enum DbError {
     /// A constraint command breaks a rule.
     #[error("{0}")]
     BadConstraint(ConstraintRule),
+    /// An instance has a datapath region tag already. Only a dissolve or a merge of the
+    /// region changes it.
+    #[error("{inst} already has the datapath region {dp_region}")]
+    DpRegionTagged {
+        /// The instance.
+        inst: InstId,
+        /// The region it has.
+        dp_region: DpRegionId,
+    },
+    /// A datapath region cannot be merged into itself.
+    #[error("{0} cannot be merged into itself")]
+    SameDpRegion(DpRegionId),
 }
 
 /// The rule a shape value broke. The message names the rule.
@@ -170,6 +191,8 @@ impl From<DbError> for Diagnostic {
             DbError::BadShape(_) => DB0011,
             DbError::RegionInUse { .. } => DB0012,
             DbError::BadConstraint(_) => DB0014,
+            DbError::DpRegionTagged { .. } => DB0015,
+            DbError::SameDpRegion(_) => DB0018,
             DbError::LibsLoaded => DB0205,
             DbError::NoTop => DB0013,
         };
@@ -180,6 +203,14 @@ impl From<DbError> for Diagnostic {
             }
             DbError::RegionInUse { region, .. } => d.at(Location::Object {
                 obj: ObjRef::Region(region),
+                at: None,
+            }),
+            DbError::DpRegionTagged { inst, .. } => d.at(Location::Object {
+                obj: ObjRef::Inst(inst),
+                at: None,
+            }),
+            DbError::SameDpRegion(r) => d.at(Location::Object {
+                obj: ObjRef::DpRegion(r),
                 at: None,
             }),
             DbError::IoPinNotOnTop(port) => d.at(Location::Object {
@@ -275,6 +306,26 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A constraint command given to the database breaks a rule. The message names the rule: a number that is NaN or infinite, such as a clock period or a delay; a source span that ends before it starts; or more constraint files or commands than a 32-bit index can count. The call had no effect. Constraint values are finite numbers in the units of the constraint file. Severity: error.",
     },
     CodeInfo {
+        code: DB0015,
+        summary: "datapath region tag is already set",
+        explanation: "A database call gave an instance a datapath region, or took it out of one, while the instance already has another region. The tag stays on the instance until its region is dissolved or merged. The call had no effect. Dissolve or merge the region instead. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0016,
+        summary: "datapath region dissolved",
+        explanation: "A datapath region was dissolved: the instances made from it lost their tag and the region is dead. The message names the region and every level that changed (the netlist, the word level, the bit level). Later steps no longer see these cells as one datapath. Severity: note.",
+    },
+    CodeInfo {
+        code: DB0017,
+        summary: "datapath regions merged",
+        explanation: "Two datapath regions were merged: the instances of the second now carry the first and the second is dead. The message names both regions and every level that changed (the netlist, the word level, the bit level). Severity: note.",
+    },
+    CodeInfo {
+        code: DB0018,
+        summary: "datapath region merged into itself",
+        explanation: "A database call merged a datapath region into itself. The call had no effect. Give two different regions. Severity: error.",
+    },
+    CodeInfo {
         code: DB0101,
         summary: "cannot access checkpoint",
         explanation: "An operating-system call on a checkpoint file failed. The message names the path and the system error. Check that the file exists and can be read or written. Severity: error.",
@@ -343,7 +394,7 @@ pub const CODES: &[CodeInfo] = &[
 
 #[cfg(test)]
 mod tests {
-    use sc_core::id::InstId;
+    use sc_core::id::{DpRegionId, InstId};
 
     use super::*;
     use crate::checkpoint::error::CheckpointError;
@@ -371,6 +422,28 @@ mod tests {
     }
 
     #[test]
+    fn dp_region_codes() {
+        let d = |e: DbError| Diagnostic::from(e);
+        let tagged = d(DbError::DpRegionTagged {
+            inst: InstId::new(2),
+            dp_region: DpRegionId::new(1),
+        });
+        assert_eq!(tagged.code, DB0015);
+        assert_eq!(tagged.severity, sc_api::diag::Severity::Error);
+        assert!(tagged.message.contains("dp_region#1"), "{}", tagged.message);
+        let same = d(DbError::SameDpRegion(DpRegionId::new(4)));
+        assert_eq!(same.code, DB0018);
+        assert_eq!(
+            same.locations,
+            vec![Location::Object {
+                obj: ObjRef::DpRegion(DpRegionId::new(4)),
+                at: None
+            }]
+        );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "a table of every error")]
     fn db_codes_match_errors() {
         let obj = ObjRef::Inst(InstId::new(0));
         let db = [
@@ -404,6 +477,21 @@ mod tests {
             DbError::LibsLoaded,
             DbError::NoTop,
             DbError::BadConstraint(ConstraintRule::TooMany),
+            DbError::DpRegionTagged {
+                inst: InstId::new(0),
+                dp_region: DpRegionId::new(0),
+            },
+            DbError::SameDpRegion(DpRegionId::new(0)),
+        ];
+        let notes = [
+            crate::dp_region::dissolved_note(&["netlist"], DpRegionId::new(0), "r"),
+            crate::dp_region::merged_note(
+                &["netlist"],
+                DpRegionId::new(0),
+                "r",
+                DpRegionId::new(1),
+                "s",
+            ),
         ];
         let p = || "x.sccp".to_string();
         let cp = [
@@ -457,6 +545,7 @@ mod tests {
             },
         ];
         let mut got: Vec<Code> = db.into_iter().map(|e| Diagnostic::from(e).code).collect();
+        got.extend(notes.into_iter().map(|d| d.code));
         got.extend(cp.into_iter().map(|e| Diagnostic::from(e).code));
         got.extend(lib.into_iter().map(|e| Diagnostic::from(e).code));
         // DB0205 (`LibsLoaded`) is in the first list, so compare as sets.

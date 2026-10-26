@@ -6,8 +6,8 @@
 
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{
-    BlockageId, BusId, GroupId, InstId, IoPinId, LayerId, LibCellId, ModuleId, NameId, NetId,
-    PinId, PortId, RegionId, RowId, SegId, TrackId,
+    BlockageId, BusId, DpRegionId, GroupId, InstId, IoPinId, LayerId, LibCellId, ModuleId, NameId,
+    NetId, PinId, PortId, RegionId, RowId, SegId, TrackId,
 };
 
 use crate::column::Column;
@@ -194,6 +194,9 @@ pub struct InstTable {
     /// The group the instance belongs to, or `u32::MAX` for none. See
     /// [`InstTable::group_of`].
     pub group: Column<u32>,
+    /// The datapath region the instance was made from, or `None`. Set once; only a
+    /// dissolve or a merge of the region changes it. See [`InstTable::dp_region_of`].
+    pub dp_region: Column<Option<DpRegionId>>,
 }
 
 impl InstTable {
@@ -221,7 +224,14 @@ impl InstTable {
         self.status.push(PlaceStatus::Unplaced);
         self.last_pin.push(NO_PIN);
         self.group.push(NO_GROUP);
+        self.dp_region.push(None);
         id
+    }
+
+    /// The datapath region of the instance, if it has one.
+    #[must_use]
+    pub fn dp_region_of(&self, id: InstId) -> Option<DpRegionId> {
+        *self.dp_region.get(id.raw())
     }
 
     /// The group of the instance, if it has one.
@@ -1015,6 +1025,56 @@ impl GroupTable {
     pub fn region_of(&self, id: GroupId) -> Option<RegionId> {
         let raw = *self.region.get(id.raw());
         (raw != NO_REGION).then(|| RegionId::new(raw))
+    }
+}
+
+/// Datapath regions: groups of Word IR ops kept identifiable through the later levels.
+/// An instance carries the region it was made from in `InstTable.dp_region`. This is not
+/// the placement [`RegionTable`].
+#[derive(Clone, Debug, Default)]
+pub struct DpRegionTable {
+    /// Region name.
+    pub name: Column<NameId>,
+    /// False for dissolved or merged rows.
+    pub alive: Column<bool>,
+}
+
+impl DpRegionTable {
+    /// The number of rows, including dead ones.
+    #[must_use]
+    pub fn len(&self) -> u32 {
+        self.name.len()
+    }
+
+    /// True when there are no rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.name.is_empty()
+    }
+
+    /// Appends a live region.
+    pub(crate) fn push(&mut self, name: NameId) -> DpRegionId {
+        let id = DpRegionId::new(self.name.push(name));
+        self.alive.push(true);
+        id
+    }
+
+    /// Appends a dead padding row.
+    pub(crate) fn push_tombstone(&mut self) -> DpRegionId {
+        let id = self.push(PAD_NAME);
+        self.kill(id);
+        id
+    }
+
+    /// Marks a region dead.
+    pub(crate) fn kill(&mut self, id: DpRegionId) {
+        self.alive.set(id.raw(), false);
+    }
+
+    /// True when the region is live.
+    #[must_use]
+    pub fn is_alive(&self, id: DpRegionId) -> bool {
+        *self.alive.get(id.raw())
     }
 }
 

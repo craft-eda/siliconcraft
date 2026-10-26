@@ -31,6 +31,8 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Conflict budget | The semantic limit of SAT conflicts per call or job. Exhausting it is a result, not an error. | `sc_worker::Budgets` |
 | Context | The state a command runs with: the database plus an environment of resolved knobs, job, step path, seed and event buffer. | `kernel::Ctx` |
 | Database unit (DBU) | The integer unit of length in the database. All stored coordinates are integer DBU. | `core::Dbu` |
+| Datapath region | A group of Word IR ops, and the Bit IR nodes and netlist instances made from them, kept identifiable so it can be re-lowered. | `db::DpRegionTable` |
+| Datapath region tag | The region ID on a Word IR op, Bit IR node or netlist instance. Only a dissolve or a merge of the region removes or changes it, and each gives a note. | `db::InstTable::dp_region` |
 | Design fact | A named property of a design that a step can rely on, such as `netlist`, `word`, `placed` or `legal`. Recorded in each checkpoint. | `api::Fact` |
 | Determinism opt-out | A semantic knob that lets one kernel give up the determinism guarantee. `--hermetic` rejects it. | `api::knob::KnobClass` |
 | Deterministic sink | An output with no wall-clock time, progress or host data: `events.jsonl`, `metrics.parquet` and `report/`. | |

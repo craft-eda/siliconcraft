@@ -8,6 +8,7 @@ pub mod constraints;
 pub mod csr;
 pub mod db;
 pub mod design;
+pub mod dp_region;
 pub mod error;
 pub mod journal;
 pub mod library;
@@ -30,9 +31,9 @@ pub use journal::{Dirty, Group, Op};
 pub use libset::{LibSet, LibSetError, LoadedLib};
 pub use sc_core::id::Epoch;
 pub use tables::{
-    BlockageKind, BlockageTable, BusKind, BusTable, GroupTable, InstTable, IoPinTable, MasterRef,
-    ModuleTable, NetTable, PinTable, PlaceStatus, PortDir, PortTable, RegionKind, RegionRectTable,
-    RegionTable, RowTable, SegTable, TrackDir, TrackTable,
+    BlockageKind, BlockageTable, BusKind, BusTable, DpRegionTable, GroupTable, InstTable,
+    IoPinTable, MasterRef, ModuleTable, NetTable, PinTable, PlaceStatus, PortDir, PortTable,
+    RegionKind, RegionRectTable, RegionTable, RowTable, SegTable, TrackDir, TrackTable,
 };
 pub use txn::Txn;
 pub use uniquify::uniquify;

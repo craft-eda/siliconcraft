@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use bytemuck::Pod;
 use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{GroupId, InstId, LayerId, LibCellId, ModuleId, NameId, NetId, PortId, RegionId};
+use sc_core::id::{
+    DpRegionId, GroupId, InstId, LayerId, LibCellId, ModuleId, NameId, NetId, PortId, RegionId,
+};
 
 use super::error::CheckpointError;
 use super::format::{CHUNK_ROWS, ElemKind};
@@ -14,9 +16,10 @@ use crate::constraints::Constraints;
 use crate::design::Design;
 use crate::libset::{LibSet, finish_lib, open_lib};
 use crate::tables::{
-    BlockageKind, BlockageTable, BusKind, BusTable, GroupTable, InstTable, IoPinTable, MasterRef,
-    ModuleTable, NO_LAYER, NetTable, PinTable, PlaceStatus, PortDir, PortTable, RegionKind,
-    RegionRectTable, RegionTable, RowTable, SegTable, TrackDir, TrackTable, is_normalised,
+    BlockageKind, BlockageTable, BusKind, BusTable, DpRegionTable, GroupTable, InstTable,
+    IoPinTable, MasterRef, ModuleTable, NO_LAYER, NetTable, PinTable, PlaceStatus, PortDir,
+    PortTable, RegionKind, RegionRectTable, RegionTable, RowTable, SegTable, TrackDir, TrackTable,
+    is_normalised,
 };
 
 /// One section of the format, for the generated documentation.
@@ -112,6 +115,16 @@ pub const SECTIONS: &[SectionDoc] = &[
         "One row: the top module of the netlist, or 4294967295 for none.",
     ),
     sd(
+        "dp_regions.alive",
+        ElemKind::U8,
+        "Tells live regions from dissolved or merged ones.",
+    ),
+    sd(
+        "dp_regions.name",
+        ElemKind::U32,
+        "The name of each region, as a name ID.",
+    ),
+    sd(
         "groups.alive",
         ElemKind::U8,
         "Tells live groups from deleted rows.",
@@ -130,6 +143,11 @@ pub const SECTIONS: &[SectionDoc] = &[
         "insts.alive",
         ElemKind::U8,
         "Tells live instances from deleted rows, so IDs stay stable.",
+    ),
+    sd(
+        "insts.dp_region",
+        ElemKind::U32,
+        "The datapath region of each instance, or 4294967295 for none.",
     ),
     sd(
         "insts.group",
@@ -747,7 +765,7 @@ pub(crate) fn design_sections<'a>(
     let (ports, buses) = (&d.ports, &d.buses);
     let (tracks, io_pins) = (&d.tracks, &d.io_pins);
     let (blockages, regions, region_rects) = (&d.blockages, &d.regions, &d.region_rects);
-    let (groups, segs) = (&d.groups, &d.segs);
+    let (groups, segs, dp_regions) = (&d.groups, &d.segs, &d.dp_regions);
     let die = d.die;
     let die = RawSection {
         name: "design.die",
@@ -805,10 +823,15 @@ pub(crate) fn design_sections<'a>(
         constraints,
         die,
         top,
+        col("dp_regions.alive", U8, &dp_regions.alive, alive),
+        col("dp_regions.name", U32, &dp_regions.name, id),
         col("groups.alive", U8, &groups.alive, alive),
         col("groups.name", U32, &groups.name, id),
         col("groups.region", U32, &groups.region, le),
         col("insts.alive", U8, &insts.alive, alive),
+        col("insts.dp_region", U32, &insts.dp_region, |c| {
+            mapped(c, |r| r.map_or(u32::MAX, DpRegionId::raw))
+        }),
         col("insts.group", U32, &insts.group, le),
         col("insts.master", U32x2, &insts.master, |c| {
             mapped(c, |m| master(*m))
@@ -1272,6 +1295,10 @@ fn load_insts(r: &Reader, size: Sizes) -> Result<(InstTable, u32), CheckpointErr
         status: load(r, "insts.status", status_from_code)?,
         last_pin: Column::new(),
         group: load(r, "insts.group", Some::<u32>)?,
+        dp_region: load(r, "insts.dp_region", |v: u32| match v {
+            u32::MAX => Some(None),
+            v => Some(Some(DpRegionId::new(v))),
+        })?,
     };
     let len = table_len(&[
         ("insts.name", insts.name.len()),
@@ -1283,6 +1310,7 @@ fn load_insts(r: &Reader, size: Sizes) -> Result<(InstTable, u32), CheckpointErr
         ("insts.orient", insts.orient.len()),
         ("insts.status", insts.status.len()),
         ("insts.group", insts.group.len()),
+        ("insts.dp_region", insts.dp_region.len()),
     ])?;
     Ok((insts, len))
 }
@@ -1439,12 +1467,13 @@ fn load_floorplan(r: &Reader) -> Result<Floorplan, CheckpointError> {
     })
 }
 
-/// The blockages, regions, groups and route segments of a checkpoint.
+/// The blockages, regions, groups, datapath regions and route segments of a checkpoint.
 struct Physical {
     blockages: BlockageTable,
     regions: RegionTable,
     region_rects: RegionRectTable,
     groups: GroupTable,
+    dp_regions: DpRegionTable,
     segs: SegTable,
 }
 
@@ -1497,6 +1526,14 @@ fn load_physical(r: &Reader, names: u32) -> Result<Physical, CheckpointError> {
         ("groups.region", groups.region.len()),
         ("groups.alive", groups.alive.len()),
     ])?;
+    let dp_regions = DpRegionTable {
+        name: id("dp_regions.name")?,
+        alive: alive("dp_regions.alive")?,
+    };
+    table_len(&[
+        ("dp_regions.name", dp_regions.name.len()),
+        ("dp_regions.alive", dp_regions.alive.len()),
+    ])?;
     let segs = SegTable {
         net: load(r, "segs.net", |v: u32| Some(NetId::new(v)))?,
         layer: load(r, "segs.layer", |v: u32| Some(LayerId::new(v)))?,
@@ -1518,6 +1555,7 @@ fn load_physical(r: &Reader, names: u32) -> Result<Physical, CheckpointError> {
         regions,
         region_rects,
         groups,
+        dp_regions,
         segs,
     })
 }
@@ -1585,6 +1623,16 @@ fn check_physical_refs(d: &Design) -> Result<(), CheckpointError> {
             }
             if !d.groups.is_alive(group) {
                 return Err(bad("insts.group", "names a deleted group"));
+            }
+        }
+    }
+    for i in (0..d.insts.len()).filter(|&i| *d.insts.alive.get(i)) {
+        if let Some(r) = d.insts.dp_region_of(InstId::new(i)) {
+            if r.raw() >= d.dp_regions.len() {
+                return Err(bad("insts.dp_region", "is out of range"));
+            }
+            if !d.dp_regions.is_alive(r) {
+                return Err(bad("insts.dp_region", "names a dissolved region"));
             }
         }
     }
@@ -1767,6 +1815,7 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
         ),
         ("hwm.groups", physical.groups.len(), hwm.groups),
         ("hwm.segs", physical.segs.len(), hwm.segs),
+        ("hwm.dp_regions", physical.dp_regions.len(), hwm.dp_regions),
     ])?;
     let libs = load_libs(r, &names)?;
     let constraints = load_constraints(r)?;
@@ -1788,6 +1837,7 @@ pub(crate) fn to_design(r: &Reader) -> Result<Design, CheckpointError> {
         regions: physical.regions,
         region_rects: physical.region_rects,
         groups: physical.groups,
+        dp_regions: physical.dp_regions,
         segs: physical.segs,
         libs,
         constraints,
@@ -1857,7 +1907,10 @@ mod tests {
     #[test]
     fn sections_table_is_sorted() {
         assert!(SECTIONS.windows(2).all(|w| w[0].name < w[1].name));
-        assert_eq!(SECTIONS.len(), 84);
+        let new = ["dp_regions.alive", "dp_regions.name", "insts.dp_region"];
+        let before = SECTIONS.iter().filter(|s| !new.contains(&s.name)).count();
+        assert_eq!(SECTIONS.len(), before + 3);
+        assert!(new.iter().all(|n| SECTIONS.iter().any(|s| s.name == *n)));
     }
 
     #[test]

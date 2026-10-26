@@ -410,6 +410,7 @@ mod tests {
             region_rects: 0,
             groups: 0,
             segs: 0,
+            dp_regions: 0,
         };
         Db::from_parts(design, col, hwm)
     }
@@ -1563,6 +1564,97 @@ mod tests {
             ]
         );
         assert_eq!(by.of(big), [sc_core::id::SegId::new(0)]);
+    }
+
+    /// Instances `u0` (untagged) and `u1` (tagged `r`), regions `r` and a dissolved `gone`.
+    fn dp_region_db() -> Db {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        t.add_inst("u0", top, MasterRef::Module(top)).unwrap();
+        let u1 = t.add_inst("u1", top, MasterRef::Module(top)).unwrap();
+        let r = t.add_dp_region("r");
+        let gone = t.add_dp_region("gone");
+        t.dissolve_dp_region(gone).unwrap();
+        t.set_inst_dp_region(u1, Some(r)).unwrap();
+        let _ = t.commit("dp");
+        db
+    }
+
+    #[test]
+    fn dp_region_sections_round_trip() {
+        let db = dp_region_db();
+        let snap = db.snapshot();
+        let secs = design_sections(&snap.design, db.names_column()).unwrap();
+        let chunk = |name: &str| (secs.iter().find(|s| s.name == name).unwrap().chunk)(0);
+        let want: Vec<u8> = [u32::MAX, 0]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        // u0 has no region and u1 has region 0.
+        assert_eq!(chunk("insts.dp_region"), want);
+        assert_eq!(chunk("dp_regions.alive"), [1, 0]);
+        let tmp = dir();
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
+        let (loaded, _) = read_owned(&written.file).unwrap();
+        assert!(snap.design.content_eq(&loaded.snapshot().design));
+        assert_eq!(loaded.high_water().dp_regions, 2);
+        assert_eq!(loaded.high_water(), db.high_water());
+        let again = write(
+            &loaded,
+            hash(),
+            "t",
+            FactSet::new(),
+            &tmp.path().join("b.sccp"),
+        )
+        .unwrap();
+        assert_eq!(bytes(written.file.path()), bytes(again.file.path()));
+    }
+
+    #[test]
+    fn dp_region_value_out_of_range_is_malformed() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        t.add_inst("u0", top, MasterRef::Module(top)).unwrap();
+        t.add_dp_region("r");
+        let _ = t.commit("dp");
+        let snap = db.snapshot();
+        let base = || design_sections(&snap.design, db.names_column()).unwrap();
+        let cases: Vec<(&str, &str, Vec<RawSection<'_>>)> = vec![
+            (
+                "insts.dp_region",
+                "is out of range",
+                mutated(base(), "insts.dp_region", word_at(0, 5)),
+            ),
+            (
+                "insts.dp_region",
+                "names a dissolved region",
+                mutated(
+                    mutated(base(), "insts.dp_region", word_at(0, 0)),
+                    "dp_regions.alive",
+                    bytes_at(0, vec![0]),
+                ),
+            ),
+            (
+                "dp_regions.alive",
+                "has a value that is not allowed",
+                mutated(base(), "dp_regions.alive", bytes_at(0, vec![2])),
+            ),
+            (
+                "dp_regions.name",
+                "has a value that is not allowed",
+                mutated(base(), "dp_regions.name", word_at(0, 999)),
+            ),
+        ];
+        expect_physical_error(cases, |_| db.high_water());
+        let hwm = db.high_water();
+        let cases: Vec<(&str, &str, Vec<RawSection<'_>>)> =
+            vec![("hwm.dp_regions", "below the row count", base())];
+        expect_physical_error(cases, |_| HighWater {
+            dp_regions: hwm.dp_regions - 1,
+            ..hwm
+        });
     }
 
     #[test]

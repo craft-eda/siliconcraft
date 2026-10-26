@@ -330,6 +330,7 @@ mod tests {
                 region_rects: 0,
                 groups: 0,
                 segs: 0,
+                dp_regions: 0,
             },
         )
     }
@@ -385,7 +386,10 @@ mod tests {
         let path = tmp.path().join("e");
         write(&Db::new(), hash(), "t", FactSet::new(), &path).unwrap();
         let (_, man) = manifest_of(&file_bytes(&path));
-        assert_eq!(man.sections.len(), 84);
+        assert_eq!(
+            man.sections.len(),
+            crate::checkpoint::sections::SECTIONS.len()
+        );
         for s in &man.sections {
             if s.name == "names.offsets" || s.name == "design.top" {
                 assert_eq!(s.rows, 1);
@@ -469,6 +473,8 @@ mod tests {
         design.region_rects.push(region, r);
         let group = design.groups.push(NameId::new(1), Some(region));
         design.insts.group.set(u0.raw(), group.raw());
+        let dp = design.dp_regions.push(NameId::new(1));
+        design.insts.dp_region.set(u0.raw(), Some(dp));
         design.segs.push(
             n,
             LayerId::new(1),
@@ -503,6 +509,7 @@ mod tests {
             region_rects: 1,
             groups: 1,
             segs: 1,
+            dp_regions: 1,
         };
         Db::from_parts(design, names, hwm)
     }
@@ -525,7 +532,7 @@ mod tests {
         }
     }
 
-    const GOLDEN: &str = "146334a9dc7c6037056c42da3e880f4d0dbe154f07da852d604930b6de7b28e2";
+    const GOLDEN: &str = "aa14494028b7aaf5d1976b5a3778e51c7c8a8e30dcac04ab1d03eb30b518cad5";
 
     #[test]
     fn golden_file_bytes() {

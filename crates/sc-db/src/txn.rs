@@ -3,17 +3,18 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use sc_api::diag::ObjRef;
+use sc_api::diag::{Diagnostic, ObjRef};
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{
-    BlockageId, BusId, GroupId, InstId, IoPinId, LayerId, LibCellId, ModuleId, NetId, PinId,
-    PortId, RegionId, RowId, SegId, TrackId,
+    BlockageId, BusId, DpRegionId, GroupId, InstId, IoPinId, LayerId, LibCellId, ModuleId, NetId,
+    PinId, PortId, RegionId, RowId, SegId, TrackId,
 };
 
 use crate::column::Column;
 use crate::constraints::{Constraint, ConstraintRule};
 use crate::db::{Change, Db};
 use crate::design::Design;
+use crate::dp_region::{dissolved_note, merged_note};
 use crate::error::{DbError, ShapeRule};
 use crate::journal::Op;
 use crate::libset::LibSet;
@@ -153,6 +154,11 @@ impl<'a> Txn<'a> {
     fn check_group(&self, id: GroupId) -> Result<(), DbError> {
         let t = &self.design.groups;
         check(t.len(), || t.is_alive(id), id.raw(), ObjRef::Group(id))
+    }
+
+    fn check_dp_region(&self, id: DpRegionId) -> Result<(), DbError> {
+        let t = &self.design.dp_regions;
+        check(t.len(), || t.is_alive(id), id.raw(), ObjRef::DpRegion(id))
     }
 
     fn check_seg(&self, id: SegId) -> Result<(), DbError> {
@@ -963,6 +969,114 @@ impl<'a> Txn<'a> {
         self.design.groups.kill(group);
         self.ops.push(Op::DeleteGroup { group, members });
         Ok(())
+    }
+
+    /// Adds a datapath region with no instances.
+    pub fn add_dp_region(&mut self, name: &str) -> DpRegionId {
+        let n = self.db.intern(name);
+        while self.design.dp_regions.len() < self.db.hwm.dp_regions {
+            self.design.dp_regions.push_tombstone();
+        }
+        let id = self.design.dp_regions.push(n);
+        self.db.hwm.dp_regions = id.raw() + 1;
+        self.ops.push(Op::AddDpRegion {
+            name: name.to_owned(),
+            id,
+        });
+        id
+    }
+
+    /// Gives an instance its datapath region. A tag is set once: it stays until the
+    /// region is dissolved or merged. Setting the same value again is allowed.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `inst`, or `dp_region` if given,
+    /// is not live. [`DbError::DpRegionTagged`] when the instance has a region and
+    /// `dp_region` is another value, `None` included.
+    pub fn set_inst_dp_region(
+        &mut self,
+        inst: InstId,
+        dp_region: Option<DpRegionId>,
+    ) -> Result<(), DbError> {
+        self.check_inst(inst)?;
+        if let Some(r) = dp_region {
+            self.check_dp_region(r)?;
+        }
+        if let Some(have) = self.design.insts.dp_region_of(inst)
+            && dp_region != Some(have)
+        {
+            return Err(DbError::DpRegionTagged {
+                inst,
+                dp_region: have,
+            });
+        }
+        self.design.insts.dp_region.set(inst.raw(), dp_region);
+        self.ops.push(Op::SetInstDpRegion { inst, dp_region });
+        Ok(())
+    }
+
+    /// The live instances tagged `dp_region`, in ID order.
+    fn dp_region_insts(&self, dp_region: DpRegionId) -> Vec<InstId> {
+        let t = &self.design.insts;
+        (0..t.len())
+            .filter(|&i| *t.alive.get(i) && *t.dp_region.get(i) == Some(dp_region))
+            .map(InstId::new)
+            .collect()
+    }
+
+    fn dp_region_name(&self, id: DpRegionId) -> &str {
+        let name = *self.design.dp_regions.name.get(id.raw());
+        self.db.names_column().get(name.raw())
+    }
+
+    /// Dissolves a datapath region: its instances lose their tag and the region is dead.
+    /// Returns the note `DB0016`, which names the netlist; a caller that also changed
+    /// other levels builds its own note with [`dissolved_note`].
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `dp_region` is not live.
+    pub fn dissolve_dp_region(&mut self, dp_region: DpRegionId) -> Result<Diagnostic, DbError> {
+        self.check_dp_region(dp_region)?;
+        let insts = self.dp_region_insts(dp_region);
+        for i in &insts {
+            self.design.insts.dp_region.set(i.raw(), None);
+        }
+        self.design.dp_regions.kill(dp_region);
+        let note = dissolved_note(&["netlist"], dp_region, self.dp_region_name(dp_region));
+        self.ops.push(Op::DissolveDpRegion { dp_region, insts });
+        Ok(note)
+    }
+
+    /// Merges `from` into `into`: the instances of `from` carry `into` and `from` is dead.
+    /// Returns the note `DB0017`, which names the netlist.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when either region is not live.
+    /// [`DbError::SameDpRegion`] when `into == from`.
+    pub fn merge_dp_regions(
+        &mut self,
+        into: DpRegionId,
+        from: DpRegionId,
+    ) -> Result<Diagnostic, DbError> {
+        self.check_dp_region(into)?;
+        self.check_dp_region(from)?;
+        if into == from {
+            return Err(DbError::SameDpRegion(into));
+        }
+        let insts = self.dp_region_insts(from);
+        for i in &insts {
+            self.design.insts.dp_region.set(i.raw(), Some(into));
+        }
+        self.design.dp_regions.kill(from);
+        let note = merged_note(
+            &["netlist"],
+            into,
+            self.dp_region_name(into),
+            from,
+            self.dp_region_name(from),
+        );
+        self.ops.push(Op::MergeDpRegions { into, from, insts });
+        Ok(note)
     }
 
     /// Adds a route segment of `net` on `layer` from `a` to `b`, `width` wide. With no
@@ -2344,7 +2458,214 @@ mod tests {
         }
     }
 
+    mod dp_regions {
+        use super::*;
+        use sc_api::diag::Severity;
+        use sc_core::id::DpRegionId;
+
+        /// Module `top` with instances `u0`, `u1`, `u2`.
+        fn three(db: &mut Db) -> [InstId; 3] {
+            let mut t = db.begin();
+            let top = t.add_module("top");
+            let ids = ["u0", "u1", "u2"].map(|n| t.add_inst(n, top, M(top)).unwrap());
+            let _ = t.commit("insts");
+            ids
+        }
+
+        #[test]
+        fn add_dp_region_allocates_ids() {
+            let mut db = Db::new();
+            let mut t = db.begin();
+            assert_eq!(t.add_dp_region("a"), DpRegionId::new(0));
+            let _ = t.commit("a");
+            {
+                let mut t = db.begin();
+                assert_eq!(t.add_dp_region("dropped"), DpRegionId::new(1));
+            }
+            let mut t = db.begin();
+            assert_eq!(t.add_dp_region("b"), DpRegionId::new(2));
+            let _ = t.commit("b");
+            let d = db.snapshot().design;
+            assert_eq!(db.high_water().dp_regions, 3);
+            assert_eq!(d.dp_regions.len(), 3);
+            assert!(d.dp_regions.is_alive(DpRegionId::new(0)));
+            assert!(!d.dp_regions.is_alive(DpRegionId::new(1)));
+            assert!(d.dp_regions.is_alive(DpRegionId::new(2)));
+            assert_eq!(d.name(*d.dp_regions.name.get(2)), "b");
+        }
+
+        #[test]
+        fn set_inst_dp_region_tags_once() {
+            let mut db = Db::new();
+            let [u0, ..] = three(&mut db);
+            let mut t = db.begin();
+            let r = t.add_dp_region("r");
+            let s = t.add_dp_region("s");
+            let dead = t.add_dp_region("dead");
+            t.dissolve_dp_region(dead).unwrap();
+            assert_eq!(t.design().insts.dp_region_of(u0), None);
+            t.set_inst_dp_region(u0, Some(r)).unwrap();
+            assert_eq!(t.design().insts.dp_region_of(u0), Some(r));
+            t.set_inst_dp_region(u0, Some(r)).unwrap();
+            let e = t.set_inst_dp_region(u0, Some(s)).unwrap_err();
+            assert_eq!(
+                e,
+                DbError::DpRegionTagged {
+                    inst: u0,
+                    dp_region: r
+                }
+            );
+            assert_eq!(code(e), Code::new("DB0015"));
+            let e = t.set_inst_dp_region(u0, None).unwrap_err();
+            assert_eq!(code(e), Code::new("DB0015"));
+            assert_eq!(t.design().insts.dp_region_of(u0), Some(r));
+            let e = t
+                .set_inst_dp_region(InstId::new(1), Some(dead))
+                .unwrap_err();
+            assert_eq!(code(e), DB0001);
+            let e = t
+                .set_inst_dp_region(InstId::new(1), Some(DpRegionId::new(99)))
+                .unwrap_err();
+            assert_eq!(code(e), DB0002);
+            let e = t.set_inst_dp_region(InstId::new(99), Some(r)).unwrap_err();
+            assert_eq!(code(e), DB0002);
+            t.set_inst_dp_region(InstId::new(1), None).unwrap();
+        }
+
+        #[test]
+        fn dissolve_dp_region_clears_tags_and_notes() {
+            let mut db = Db::new();
+            let [u0, u1, u2] = three(&mut db);
+            let mut t = db.begin();
+            let r = t.add_dp_region("mac_0");
+            let s = t.add_dp_region("mac_1");
+            t.set_inst_dp_region(u0, Some(r)).unwrap();
+            t.set_inst_dp_region(u1, Some(r)).unwrap();
+            t.set_inst_dp_region(u2, Some(s)).unwrap();
+            let _ = t.commit("tag");
+            let mut t = db.begin();
+            let note = t.dissolve_dp_region(r).unwrap();
+            assert_eq!(note.code, Code::new("DB0016"));
+            assert_eq!(note.severity, Severity::Note);
+            assert!(note.message.contains("mac_0") && note.message.contains("dp_region#0"));
+            assert_eq!(t.design().insts.dp_region_of(u0), None);
+            assert_eq!(t.design().insts.dp_region_of(u1), None);
+            assert_eq!(t.design().insts.dp_region_of(u2), Some(s));
+            assert!(!t.design().dp_regions.is_alive(r));
+            assert_eq!(
+                t.dissolve_dp_region(r).map_err(code),
+                Err(DB0001),
+                "dissolving twice"
+            );
+            let ch = t.commit("dissolve");
+            assert_eq!(ch.dirty.insts, vec![u0, u1]);
+            assert_eq!(ch.dirty.dp_regions, vec![r]);
+        }
+
+        #[test]
+        fn merge_dp_regions_retags() {
+            let mut db = Db::new();
+            let [u0, u1, u2] = three(&mut db);
+            let mut t = db.begin();
+            let r = t.add_dp_region("mac_0");
+            let s = t.add_dp_region("mac_1");
+            t.set_inst_dp_region(u0, Some(r)).unwrap();
+            t.set_inst_dp_region(u1, Some(s)).unwrap();
+            t.set_inst_dp_region(u2, Some(s)).unwrap();
+            let _ = t.commit("tag");
+            let mut t = db.begin();
+            assert_eq!(
+                code(t.merge_dp_regions(r, r).unwrap_err()),
+                Code::new("DB0018")
+            );
+            let note = t.merge_dp_regions(r, s).unwrap();
+            assert_eq!(note.code, Code::new("DB0017"));
+            assert_eq!(note.severity, Severity::Note);
+            for want in ["mac_0", "mac_1", "dp_region#0", "dp_region#1"] {
+                assert!(note.message.contains(want), "{}", note.message);
+            }
+            let d = t.design();
+            assert_eq!(d.insts.dp_region_of(u0), Some(r));
+            assert_eq!(d.insts.dp_region_of(u1), Some(r));
+            assert_eq!(d.insts.dp_region_of(u2), Some(r));
+            assert!(d.dp_regions.is_alive(r) && !d.dp_regions.is_alive(s));
+            assert_eq!(t.merge_dp_regions(r, s).map_err(code), Err(DB0001));
+            let ch = t.commit("merge");
+            assert_eq!(ch.dirty.insts, vec![u1, u2]);
+            assert_eq!(ch.dirty.dp_regions, vec![r, s]);
+        }
+
+        #[test]
+        fn undo_restores_dp_region_tags() {
+            let mut db = Db::new();
+            let [u0, u1, _] = three(&mut db);
+            let mut t = db.begin();
+            let r = t.add_dp_region("r");
+            t.set_inst_dp_region(u0, Some(r)).unwrap();
+            t.set_inst_dp_region(u1, Some(r)).unwrap();
+            let _ = t.commit("tag");
+            let before = db.snapshot().design;
+            let mut t = db.begin();
+            t.dissolve_dp_region(r).unwrap();
+            let _ = t.commit("dissolve");
+            assert_eq!(db.snapshot().design.insts.dp_region_of(u0), None);
+            db.undo().unwrap();
+            let d = db.snapshot().design;
+            assert!(before.content_eq(&d));
+            assert_eq!(d.insts.dp_region_of(u0), Some(r));
+            assert_eq!(d.insts.dp_region_of(u1), Some(r));
+            assert!(d.dp_regions.is_alive(r));
+            assert_eq!(db.high_water().dp_regions, 1);
+        }
+
+        #[test]
+        fn tags_survive_other_edits() {
+            let mut db = Db::new();
+            let [u0, ..] = three(&mut db);
+            let mut t = db.begin();
+            let r = t.add_dp_region("r");
+            t.set_inst_dp_region(u0, Some(r)).unwrap();
+            t.place(
+                u0,
+                sc_core::geom::Point { x: 3, y: 4 },
+                sc_core::geom::Orient::N,
+                crate::tables::PlaceStatus::Placed,
+            )
+            .unwrap();
+            let p = t.add_pin(u0, "a").unwrap();
+            t.connect(p, None).unwrap();
+            let _ = t.commit("edits");
+            assert_eq!(db.snapshot().design.insts.dp_region_of(u0), Some(r));
+        }
+    }
+
     proptest! {
+        #[test]
+        fn dp_region_tags_name_live_regions(tail in arb_ops(60)) {
+            let mut ops = vec![
+                TestOp::Module(0),
+                TestOp::Inst(0),
+                TestOp::Inst(1),
+                TestOp::Inst(2),
+                TestOp::DpRegion(0),
+                TestOp::DpRegion(1),
+                TestOp::Commit,
+            ];
+            ops.extend(tail);
+            for k in 1..=ops.len() {
+                let mut db = Db::new();
+                run(&mut db, &ops[..k]);
+                let d = db.snapshot().design;
+                for i in 0..d.insts.len() {
+                    let id = InstId::new(i);
+                    if let Some(r) = d.insts.dp_region_of(id).filter(|_| d.insts.is_alive(id)) {
+                        prop_assert!(d.dp_regions.is_alive(r));
+                    }
+                }
+                prop_assert!(db.high_water().dp_regions >= d.dp_regions.len());
+            }
+        }
+
         #[test]
         fn pins_of_matches_scan(tail in arb_ops(40)) {
             // A fixed start gives instances several pins in several commits.

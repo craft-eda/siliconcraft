@@ -2,7 +2,7 @@
 
 use proptest::prelude::*;
 use sc_core::geom::{Orient, Point};
-use sc_core::id::{InstId, ModuleId, NetId, PinId};
+use sc_core::id::{DpRegionId, InstId, ModuleId, NetId, PinId};
 
 use crate::db::Db;
 use crate::tables::{MasterRef, PlaceStatus};
@@ -18,6 +18,10 @@ pub(crate) enum Op {
     Connect(u32, Option<u32>),
     Place(u32, i32, i32),
     Delete(u32),
+    DpRegion(u32),
+    TagDpRegion(u32, Option<u32>),
+    DissolveDpRegion(u32),
+    MergeDpRegions(u32, u32),
     Commit,
     Drop,
     Undo,
@@ -34,6 +38,10 @@ pub(crate) fn arb_op() -> impl Strategy<Value = Op> {
         (any::<u32>(), proptest::option::of(any::<u32>())).prop_map(|(a, b)| Op::Connect(a, b)),
         (any::<u32>(), -50..50, -50..50).prop_map(|(a, x, y)| Op::Place(a, x, y)),
         any::<u32>().prop_map(Op::Delete),
+        any::<u32>().prop_map(Op::DpRegion),
+        (any::<u32>(), proptest::option::of(any::<u32>())).prop_map(|(a, b)| Op::TagDpRegion(a, b)),
+        any::<u32>().prop_map(Op::DissolveDpRegion),
+        (any::<u32>(), any::<u32>()).prop_map(|(a, b)| Op::MergeDpRegions(a, b)),
         Just(Op::Commit),
         Just(Op::Drop),
         Just(Op::Undo),
@@ -66,11 +74,12 @@ fn line<T: std::fmt::Display, E: std::fmt::Display>(r: Result<T, E>) -> String {
 /// Applies one pending op to the transaction and logs the result.
 fn apply(txn: &mut Txn<'_>, op: &Op, log: &mut Vec<String>) {
     let design = txn.design();
-    let (modules, insts, nets, pins) = (
+    let (modules, insts, nets, pins, dp_regions) = (
         design.modules.len(),
         design.insts.len(),
         design.nets.len(),
         design.pins.len(),
+        design.dp_regions.len(),
     );
     match *op {
         Op::Module(k) => log.push(txn.add_module(&name(k)).to_string()),
@@ -112,6 +121,28 @@ fn apply(txn: &mut Txn<'_>, op: &Op, log: &mut Vec<String>) {
             if let Some(i) = pick(k, insts) {
                 let res = txn.delete_inst(InstId::new(i));
                 log.push(line(res.map(|()| "delete")));
+            }
+        }
+        Op::DpRegion(k) => log.push(txn.add_dp_region(&name(k)).to_string()),
+        Op::TagDpRegion(k, region) => {
+            if let Some(i) = pick(k, insts) {
+                let region = region
+                    .and_then(|r| pick(r, dp_regions))
+                    .map(DpRegionId::new);
+                let res = txn.set_inst_dp_region(InstId::new(i), region);
+                log.push(line(res.map(|()| "tag")));
+            }
+        }
+        Op::DissolveDpRegion(k) => {
+            if let Some(r) = pick(k, dp_regions) {
+                let res = txn.dissolve_dp_region(DpRegionId::new(r));
+                log.push(line(res.map(|note| note.message)));
+            }
+        }
+        Op::MergeDpRegions(k, j) => {
+            if let (Some(into), Some(from)) = (pick(k, dp_regions), pick(j, dp_regions)) {
+                let res = txn.merge_dp_regions(DpRegionId::new(into), DpRegionId::new(from));
+                log.push(line(res.map(|note| note.message)));
             }
         }
         _ => {}

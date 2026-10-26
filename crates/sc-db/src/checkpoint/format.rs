@@ -228,6 +228,7 @@ impl Manifest {
             self.hwm.region_rects,
             self.hwm.groups,
             self.hwm.segs,
+            self.hwm.dp_regions,
         ] {
             o.extend_from_slice(&v.to_le_bytes());
         }
@@ -270,6 +271,7 @@ impl Manifest {
             region_rects: r.u32()?,
             groups: r.u32()?,
             segs: r.u32()?,
+            dp_regions: r.u32()?,
         };
         if r.u32()? != CHUNK_ROWS {
             return Err(malformed("unsupported chunk size"));
@@ -501,6 +503,7 @@ pub const MANIFEST_FIELDS: &[FieldDoc] = &[
     ),
     f("hwm_groups", "u32", "The next free group ID."),
     f("hwm_segs", "u32", "The next free route segment ID."),
+    f("hwm_dp_regions", "u32", "The next free datapath region ID."),
     f(
         "chunk_rows",
         "u32",
@@ -567,6 +570,7 @@ mod tests {
                 region_rects: 12,
                 groups: 13,
                 segs: 14,
+                dp_regions: 15,
             },
             facts: 0b1_0010,
             sections: vec![
@@ -647,6 +651,22 @@ mod tests {
     fn manifest_roundtrip() {
         let m = sample();
         assert_eq!(Manifest::decode(&m.encode().unwrap()).unwrap(), m);
+    }
+
+    #[test]
+    fn manifest_round_trips_hwm_dp_regions() {
+        let m = sample();
+        let back = Manifest::decode(&m.encode().unwrap()).unwrap();
+        assert_eq!(back.hwm.dp_regions, 15);
+        // The mark is the last of the high-water fields, just before the chunk size.
+        let b = m.encode().unwrap();
+        let at = 32 + 2 + "0.1.0".len() + std::mem::size_of::<HighWater>() - 4;
+        assert_eq!(&b[at..at + 4], &15u32.to_le_bytes());
+        assert_eq!(&b[at + 4..at + 8], &CHUNK_ROWS.to_le_bytes());
+        assert!(MANIFEST_FIELDS.iter().any(|f| f.name == "hwm_dp_regions"));
+        let names: Vec<_> = MANIFEST_FIELDS.iter().map(|f| f.name).collect();
+        let seg = names.iter().position(|n| *n == "hwm_segs").unwrap();
+        assert_eq!(names[seg + 1], "hwm_dp_regions");
     }
 
     #[test]

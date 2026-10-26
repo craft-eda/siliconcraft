@@ -89,6 +89,8 @@ pub struct HighWater {
     pub groups: u32,
     /// The next free route segment ID.
     pub segs: u32,
+    /// The next free datapath region ID.
+    pub dp_regions: u32,
 }
 
 /// The database: the current design, the name store and the journal. One writer.
@@ -430,6 +432,7 @@ mod tests {
                 region_rects: 0,
                 groups: 0,
                 segs: 0,
+                dp_regions: 0,
             }
         );
     }
@@ -516,6 +519,7 @@ mod tests {
                 region_rects: d.region_rects.len(),
                 groups: d.groups.len(),
                 segs: d.segs.len(),
+                dp_regions: d.dp_regions.len(),
             }
         );
         assert_eq!(db.high_water().insts, 1);
