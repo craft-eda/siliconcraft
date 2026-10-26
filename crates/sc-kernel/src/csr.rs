@@ -1,43 +1,12 @@
-//! Deterministic CSR builder.
+//! Deterministic parallel CSR builder. The table type is [`sc_db::Csr`].
 
 use rayon::prelude::*;
 use sc_api::diag::Diagnostic;
+use sc_db::Csr;
 
 use crate::codes;
 use crate::scan::exclusive_scan;
 use crate::sort::sort_by_key;
-
-/// Rows of items in one flat array.
-///
-/// Row `i` is `items[offsets[i]..offsets[i + 1]]`. `offsets` has one more entry than
-/// there are rows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Csr<T> {
-    /// Start of each row in `items`, plus the end of the last row.
-    pub offsets: Vec<u32>,
-    /// All items, grouped by row.
-    pub items: Vec<T>,
-}
-
-impl<T> Csr<T> {
-    /// The items of row `i`.
-    ///
-    /// # Panics
-    ///
-    /// When `i` is not a row of this table.
-    #[must_use]
-    pub fn row(&self, i: usize) -> &[T] {
-        let start = self.offsets[i] as usize;
-        let end = self.offsets[i + 1] as usize;
-        &self.items[start..end]
-    }
-
-    /// The number of rows.
-    #[must_use]
-    pub fn rows(&self) -> usize {
-        self.offsets.len().saturating_sub(1)
-    }
-}
 
 /// Builds a table of `rows` rows from `(row, item)` pairs.
 ///
@@ -123,7 +92,7 @@ mod tests {
             .filter_map(|p| design.pins.net.get(p).map(|n| (n.raw(), PinId::new(p))))
             .collect();
         let want = design.net_pins();
-        let got = csr_from_pairs(design.nets.len() as usize, &pairs).unwrap();
+        let got: sc_db::Csr<PinId> = csr_from_pairs(design.nets.len() as usize, &pairs).unwrap();
         assert_eq!(got.rows(), want.rows());
         assert_eq!(got.rows(), 2);
         for r in 0..want.rows() {
