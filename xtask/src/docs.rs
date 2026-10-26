@@ -235,6 +235,25 @@ fn escape(text: &str) -> String {
     text.replace('|', "\\|").replace('<', "&lt;")
 }
 
+/// A code span for a table cell: `|` is escaped, and the fence is one backtick longer than the
+/// longest run of backticks in the text (with a space inside when the text starts or ends with
+/// one).
+fn code_span(text: &str) -> String {
+    let mut longest = 0;
+    let mut run = 0;
+    for c in text.chars() {
+        run = if c == '`' { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    let fence = "`".repeat(longest + 1);
+    let pad = if text.starts_with('`') || text.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{}{pad}{fence}", text.replace('|', "\\|"))
+}
+
 /// The label table with a colour swatch per row.
 fn labels_page(text: &str) -> Result<String> {
     let mut out = header("Labels", ".github/labels.tsv");
@@ -414,7 +433,12 @@ fn construct_tables(
                 Support::Warned => "warned (optimistic)",
                 Support::Error => "error",
             };
-            let _ = write!(out, "| `{}` | {support} | {} |", c.name, escape(c.note));
+            let _ = write!(
+                out,
+                "| {} | {support} | {} |",
+                code_span(c.name),
+                escape(c.note)
+            );
             let (version, reference) = coverage::sources(constructs, items, c);
             let _ = write!(out, " {} | {} |", escape(&version), escape(&reference));
             if written {
@@ -1170,6 +1194,37 @@ mod tests {
         assert!(page.contains("## Master\n"));
         assert!(page.contains("The footprint class of this cell."));
         assert!(!page.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn coverage_names_with_bars_and_backticks_are_escaped() {
+        const TABLE: &[Construct] = &[
+            Construct {
+                context: "verification",
+                name: "|->",
+                support: Support::Ignored,
+                note: "",
+            },
+            Construct {
+                context: "directive",
+                name: "`resetall",
+                support: Support::Ignored,
+                note: "",
+            },
+            Construct {
+                context: "directive",
+                name: "plain",
+                support: Support::Ignored,
+                note: "",
+            },
+        ];
+        let page = coverage_page("T", "src", TABLE, &[], &[], "");
+        assert!(page.contains("| `\\|->` | ignored (note) |"), "{page}");
+        assert!(
+            page.contains("| `` `resetall `` | ignored (note) |"),
+            "{page}"
+        );
+        assert!(page.contains("| `plain` | ignored (note) |"), "{page}");
     }
 
     #[test]

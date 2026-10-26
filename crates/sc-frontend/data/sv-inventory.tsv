@@ -575,7 +575,7 @@ interface task or function	interface	1800-2023	1800-2023 25.7
 parameterized interface	interface	1800-2023	1800-2023 25.8	
 virtual interface	interface	1800-2023	1800-2023 25.9	
 clocking block in modport	interface	1800-2023	1800-2023 25.5.5	
-extern forkjoin	interface	1800-2023	1800-2023 25.7.3	
+extern forkjoin	interface	1800-2023	1800-2023 25.7.4	
 immediate assert	verification	1800-2023	1800-2023 16.3	
 immediate assume	verification	1800-2023	1800-2023 16.3	
 immediate cover	verification	1800-2023	1800-2023 16.3	

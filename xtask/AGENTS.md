@@ -20,5 +20,5 @@ Repository tooling, run as `cargo xtask <command>`. It is not a platform crate, 
 ## Recurring mistakes
 
 - A new crate with codes needs its prefix in the table in `src/codes.rs` and an entry in `sc_app::codes::registered()`.
-- A new reader needs `Format` entries in both `xtask/src/coverage.rs` and `crates/sc-io/tests/keywords.rs`. Every reader has an inventory; one that cannot get one must not be added.
+- A new reader needs a `Format` entry in `xtask/src/coverage.rs`, and for the sc-io readers also one in `crates/sc-io/tests/keywords.rs`. The `SystemVerilog` inventory of `sc-frontend` is checked by that crate's own tests and by xtask (`coverage`, `frontend cite-check`), not by `sc-io/tests/keywords.rs`. Every reader has an inventory; one that cannot get one must not be added.
 - Do not weaken a check to make a change pass. Fix the change, or record the decision.

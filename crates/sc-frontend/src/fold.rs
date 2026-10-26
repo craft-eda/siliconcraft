@@ -100,6 +100,15 @@ mod tests {
     }
 
     #[test]
+    fn fold_skips_supported_rows() {
+        let supported = crate::lookup("expression", "+").unwrap();
+        assert_eq!(supported.support, sc_api::coverage::Support::Supported);
+        let mut f = Fold::default();
+        f.use_construct(supported, at(1));
+        assert_eq!(f.finish(), Vec::new());
+    }
+
+    #[test]
     fn fold_counts_and_orders() {
         let ignored = crate::lookup("procedure", "initial").unwrap();
         let error = crate::lookup("expression", "===").unwrap();

@@ -22,7 +22,7 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Supported("lexical", "Operators are classified in context expression."; "operator token");
     Supported("lexical", "System names are classified in context system."; "system name");
     Supported("lexical", "Compiler directives are classified in context directive."; "compiler directive");
-    Ignored("lexical", "Attributes have no effect on the synthesised logic."; "attribute");
+    Ignored("lexical", "Attributes, including full_case and parallel_case, are ignored so that the logic follows the RTL as simulated."; "attribute");
     Error("lexical", "Built-in methods act on strings, enums, arrays and classes, which are not in the exchange schema of version 1."; "built-in method call");
     Ignored("directive", "Resets directive state of the preprocessor; no effect on the logic."; "`resetall");
     Supported("directive", "Resolved by the preprocessor."; "`include", "`define", "`undef", "`undefineall");
@@ -108,9 +108,9 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Supported("expression", "Rewritten as the plain assignment of the operator."; "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "<<<=", ">>>=");
     Supported("expression", "Rewritten as the assignment of x plus or minus one."; "++", "--");
     Supported("expression", "Binary and unary operators of the arithmetic group; signed and unsigned forms are separate ops."; "+", "-", "*", "/", "%", "unary +", "unary -");
-    Supported("expression", "Power with a constant exponent only; a non-constant exponent is an error."; "**");
+    Supported("expression", "A non-constant exponent is lowered only as 2 ** e with an unsigned e (to shl); any other base is an error."; "**");
     Supported("expression", "Signed and unsigned compares are separate ops."; "<", "<=", ">", ">=");
-    Supported("expression", "Logical equality with 2-state compare; an x or z operand bit is a do not care."; "==", "!=");
+    Supported("expression", "An x or z operand bit gives a dontcare result; only ==? masks bits."; "==", "!=");
     Error("expression", "Case equality compares x and z bits; simulation only, no 4-state data in the Word IR."; "===", "!==");
     Supported("expression", "Wildcard equality with a constant right side."; "==?", "!=?");
     Supported("expression", "Logical operators on the truth value of a vector."; "!", "&&", "||");
@@ -224,8 +224,7 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Error("system", "The type name is a string."; "$typename");
     Supported("system", "Folded to a constant by the elaborator."; "$bits");
     Error("system", "The unbounded test is for queues and constraints."; "$isunbounded");
-    Supported("system", "Array query folded to a constant by the elaborator."; "$dimensions", "$unpacked_dimensions", "$left", "$right", "$low", "$high", "$increment", "$size");
-    Supported("system", "Ceiling of the base 2 logarithm; folded to a constant by the elaborator."; "$clog2");
+    Error("system", "Constant uses are folded by the elaborator."; "$dimensions", "$unpacked_dimensions", "$left", "$right", "$low", "$high", "$increment", "$size", "$clog2");
     Error("system", "Real math functions are not in the Word IR."; "$ln", "$log10", "$exp", "$sqrt", "$pow", "$floor", "$ceil", "$sin", "$cos", "$tan", "$asin", "$acos", "$atan", "$atan2", "$hypot", "$sinh", "$cosh", "$tanh", "$asinh", "$acosh", "$atanh");
     Supported("system", "Lowered as an adder tree of bits; $onehot and $onehot0 compare its sum."; "$countones", "$onehot", "$onehot0");
     Error("system", "Counting bits by value is not lowered."; "$countbits");
@@ -263,9 +262,9 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Supported("hierarchy", "A named port connection with an empty expression leaves the port open."; "empty named port connection");
     Supported("hierarchy", "Ports connected by implicit name."; "implicit named port connection");
     Supported("hierarchy", "Ports connected by a wildcard."; "wildcard port connection");
-    Error("hierarchy", "Arrays of instances are not lowered in P2."; "instance array");
+    Error("hierarchy", "Arrays of instances are lowered once Task 8 expands them to one instance per element."; "instance array");
     Error("hierarchy", "Interface ports are not lowered in P2."; "interface port connection");
-    Supported("hierarchy", "An instance of a module that RTL does not define but a loaded library has as a cell, matched by cell name."; "library cell instance");
+    Error("hierarchy", "An instance of a library cell matched by cell name needs the library module of Task 8."; "library cell instance");
     Supported("hierarchy", "Parameter values assigned by ordered list."; "ordered parameter assignment");
     Supported("hierarchy", "Parameter values assigned by name."; "named parameter assignment");
     Error("hierarchy", "Defparam overrides a parameter from outside the instance."; "defparam");
@@ -460,6 +459,18 @@ mod tests {
             .collect();
         for clause in (5..=31).chain(33..=35) {
             assert!(top.contains(&clause), "clause {clause} is not cited");
+        }
+    }
+
+    #[test]
+    fn context_name_pairs_are_unique() {
+        let mut rows = std::collections::BTreeSet::new();
+        for c in CONSTRUCTS {
+            assert!(rows.insert((c.context, c.name)), "{} {}", c.context, c.name);
+        }
+        let mut entries = std::collections::BTreeSet::new();
+        for (name, ctx, _, _) in items() {
+            assert!(entries.insert((ctx, name)), "{ctx} {name}");
         }
     }
 
