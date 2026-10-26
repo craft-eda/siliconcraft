@@ -191,7 +191,8 @@ impl Db {
     ///
     /// # Errors
     /// `Corrupt` when a chunk does not match its hash, `Malformed` when a value or a
-    /// reference is not allowed or a name appears twice.
+    /// reference is not allowed or a name appears twice. `Library` (DB0107) when a library
+    /// file of the recorded library set cannot be read or has another digest.
     pub fn from_checkpoint(r: &Reader) -> Result<Db, CheckpointError> {
         let design = to_design(r)?;
         let mut db = Db::new();

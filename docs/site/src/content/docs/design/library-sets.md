@@ -4,7 +4,7 @@ title: Library sets
 
 ## Decision
 
-A design holds at most one library set, `Design::libs: Option<Arc<LibSet>>`. A `LibSet` has one corner name and a list of compiled libraries (`.sclib` files), each with the path it was read from, its body digest and the decoded `Library`. `Txn::set_libs` loads it (`DB0205` when one is loaded already) and logs `Op::SetLibs`, so undo unloads it. M1a has one corner per set.
+A design holds at most one library set, `Design::libs: Option<Arc<LibSet>>`. A `LibSet` has one corner name and a list of compiled libraries (`.sclib` files), each with the path it was read from, its body digest and the decoded `Library`. `Txn::set_libs` loads it (`DB0205` when one is loaded already) and logs `Op::SetLibs`, so undo unloads it. A set has one corner.
 
 `LibCellId` numbering: the masters of `libs[0]`, then those of `libs[1]`, and so on, each library in its own name order. `LibSet::cell` finds a cell by name, `lib_of` maps an ID back to the library and the index inside it.
 
@@ -20,7 +20,7 @@ A resume from another working directory with relative library paths therefore gi
 
 ## Evidence
 
-- Libraries are megabytes, and a run writes one checkpoint per step. Storing the library in each checkpoint would copy it every step. The body digest is the identity of a library (page "Library identity"), so a path and a digest are enough to find the same library again and to know when it is not the same.
+- Libraries are megabytes: the `.sclib` that `lib_load_sky130` builds from the sky130_fd_sc_hd tt_025C_1v80 Liberty file (12,841,637 bytes), the nom technology LEF (18,167 bytes) and the 437 cell LEFs is 3,535,601 bytes. A run writes one checkpoint per step. Storing the library in each checkpoint would copy it every step. The body digest is the identity of a library (page "Library identity"), so a path and a digest are enough to find the same library again and to know when it is not the same.
 - The step hash already covers the `.sclib` body digest of the input of `lib.load`, so a changed library changes the hash of every later step. The digest check at load time catches a file that was changed after the checkpoint was written, which the hash cannot.
 - Equal layer and site lists make `LayerId` and `SiteId` plain indices. Without that rule, every use of a layer would need the library it belongs to.
 

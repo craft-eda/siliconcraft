@@ -318,7 +318,9 @@ impl Reader {
 /// Loads a checkpoint this process wrote.
 ///
 /// # Errors
-/// As [`Reader::open_owned`], plus `Corrupt` or `Malformed` for bad contents.
+/// As [`Reader::open_owned`], plus `Corrupt` or `Malformed` for bad contents, and `Library`
+/// (DB0107) when a library file of the recorded library set cannot be read or has another
+/// digest.
 pub fn read_owned(file: &OwnedCheckpoint) -> Result<(Db, CheckpointHash), CheckpointError> {
     let r = Reader::open_owned(file)?;
     Ok((Db::from_checkpoint(&r)?, r.hash()))
@@ -327,7 +329,9 @@ pub fn read_owned(file: &OwnedCheckpoint) -> Result<(Db, CheckpointHash), Checkp
 /// Copies the file at `path` into `scratch` and loads the copy.
 ///
 /// # Errors
-/// As [`Reader::open_copy`], plus `Corrupt` or `Malformed` for bad contents.
+/// As [`Reader::open_copy`], plus `Corrupt` or `Malformed` for bad contents, and `Library`
+/// (DB0107) when a library file of the recorded library set cannot be read or has another
+/// digest.
 pub fn read(path: &Path, scratch: &Path) -> Result<(Db, CheckpointHash), CheckpointError> {
     let r = Reader::open_copy(path, scratch)?;
     Ok((Db::from_checkpoint(&r)?, r.hash()))

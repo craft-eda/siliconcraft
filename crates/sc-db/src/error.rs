@@ -237,7 +237,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DB0011,
         summary: "shape value not allowed",
-        explanation: "A database call gave a shape value that breaks a rule, or a checkpoint holds such a value. The message names the rule: a rectangle whose lower-left corner is above or to the right of its upper-right corner, a blockage density that is not a number from 0 to 100 or is set for a kind without density, a routing blockage without a layer, a placement blockage with a layer, a route segment that is not horizontal or vertical, a layer that is the reserved no-layer value, or a route segment narrower than 1. The call had no effect. Change the value to follow the rule. Severity: error.",
+        explanation: "A database call gave a shape value that breaks a rule. The message names the rule: a rectangle whose lower-left corner is above or to the right of its upper-right corner, a blockage density that is not a number from 0 to 100 or is set for a kind without density, a routing blockage without a layer, a placement blockage with a layer, a route segment that is not horizontal or vertical, a layer that is the reserved no-layer value, or a route segment narrower than 1. The call had no effect. Change the value to follow the rule. Severity: error.",
     },
     CodeInfo {
         code: DB0012,

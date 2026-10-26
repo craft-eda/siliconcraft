@@ -4,13 +4,11 @@ title: Route segments
 
 ## Decision
 
-Route segments live in one table, `SegTable`, with a `layer` column: `net`, `layer`, two end points `a` and `b`, and `width`. A segment is horizontal or vertical (`a` and `b` share an X or a Y) and at least 1 DBU wide and on a layer other than `u32::MAX`, which the tables use for "no layer"; `Txn::add_seg` and the checkpoint reader both enforce this with `DB0011`. With a library set loaded, a segment must also be on a layer of the set: `Txn::add_seg` gives `DB0010` and the checkpoint reader `DB0106` (see Library sets). Without a library set, any other layer is accepted. Segments refer to nets only, so deleting an instance does not touch them.
+Route segments live in one table, `SegTable`, with a `layer` column: `net`, `layer`, two end points `a` and `b`, and `width`. A segment is horizontal or vertical (`a` and `b` share an X or a Y) and at least 1 DBU wide and on a layer other than `u32::MAX`, which the tables use for "no layer"; `Txn::add_seg` rejects a bad shape with `DB0011`; the checkpoint reader reports the same shapes as `DB0106`. With a library set loaded, a segment must also be on a layer of the set: `Txn::add_seg` gives `DB0010` and the checkpoint reader `DB0106` (see Library sets). Without a library set, any other layer is accepted. Segments refer to nets only, so deleting an instance does not touch them.
 
 The per-layer segment array is derived. `Design::segs_by_layer` returns `SegsByLayer`: the distinct layers that have a live segment, ascending, and a `Csr` with one row per listed layer holding live segment IDs in ID order. `SegsByLayer::of(layer)` looks a layer up and gives an empty slice when it has none. The memory depends on the number of segments, never on the layer value, so a checkpoint with a huge layer number cannot force a large allocation. It is rebuilt on every call and is not stored or checkpointed.
 
 Vias are not stored. Nothing writes or reads them until routing exists.
-
-Blockages, regions, groups and the group of each instance share the same table pattern: tombstones padded to the high-water mark, one journal operation per call, sentinel `u32::MAX` columns for optional references, and rank-based compaction. A region cannot be deleted while a live group is bound to it (`DB0012`); deleting a region deletes its rectangles, and deleting a group takes its members out of it.
 
 ## Evidence
 
@@ -20,5 +18,5 @@ Blockages, regions, groups and the group of each instance share the same table p
 
 ## Revisit when
 
-- Routing (M6) needs vias, or needs to keep route topology beyond straight pieces.
+- Routing needs vias, or needs to keep route topology beyond straight pieces.
 - A measurement shows that rebuilding the per-layer array on each call, or reading one layer from a table that holds all layers, is slow enough to matter.
