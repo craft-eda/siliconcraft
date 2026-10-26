@@ -18,3 +18,10 @@ pub fn sky130_hd() -> PathBuf {
 /// A small netlist of sky130 high-density cells: two modules, vector ports, constant ties and
 /// escaped names.
 pub const SKY130_SMALL_V: &str = include_str!("../testdata/verilog/sky130_small.v");
+
+/// The directory of the tiny Bookshelf design (`tiny.aux`, `.nodes`, `.nets`, `.wts`, `.pl`,
+/// `.scl`): 10 nodes, 2 of them terminals, 8 nets, 5 rows.
+#[must_use]
+pub fn bookshelf_tiny() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/bookshelf/tiny")
+}

@@ -1,0 +1,16 @@
+UCLA nodes 1.0
+# A tiny design for tests
+
+NumNodes : 10
+NumTerminals : 2
+
+	a0	4	2
+	a1	4	2
+	a2	6	2
+	a3	6	2
+	a4	4	2
+	a5	2	2
+	a6	2	2
+	a7	4	2
+	p0	2	2	terminal
+	p1	2	2	terminal

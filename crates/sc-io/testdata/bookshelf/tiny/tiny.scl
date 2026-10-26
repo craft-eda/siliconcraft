@@ -1,0 +1,49 @@
+UCLA scl 1.0
+
+NumRows : 5
+
+CoreRow Horizontal
+  Coordinate    :   0
+  Height        :   2
+  Sitewidth     :   1
+  Sitespacing   :   1
+  Siteorient    :   1
+  Sitesymmetry  :   1
+  SubrowOrigin  :   0	NumSites  :  20
+End
+CoreRow Horizontal
+  Coordinate    :   2
+  Height        :   2
+  Sitewidth     :   1
+  Sitespacing   :   1
+  Siteorient    :   1
+  Sitesymmetry  :   1
+  SubrowOrigin  :   0	NumSites  :  20
+End
+CoreRow Horizontal
+  Coordinate    :   4
+  Height        :   2
+  Sitewidth     :   1
+  Sitespacing   :   1
+  Siteorient    :   1
+  Sitesymmetry  :   1
+  SubrowOrigin  :   0	NumSites  :  20
+End
+CoreRow Horizontal
+  Coordinate    :   6
+  Height        :   2
+  Sitewidth     :   1
+  Sitespacing   :   1
+  Siteorient    :   1
+  Sitesymmetry  :   1
+  SubrowOrigin  :   0	NumSites  :  20
+End
+CoreRow Horizontal
+  Coordinate    :   8
+  Height        :   2
+  Sitewidth     :   1
+  Sitespacing   :   1
+  Siteorient    :   1
+  Sitesymmetry  :   1
+  SubrowOrigin  :   0	NumSites  :  20
+End

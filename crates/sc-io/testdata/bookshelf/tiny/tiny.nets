@@ -1,0 +1,32 @@
+UCLA nets 1.0
+
+NumNets : 8
+NumPins : 19
+
+NetDegree : 3 n0
+	p0 O : 0 0
+	a0 I : -1 0
+	a1 I : -1 0
+NetDegree : 2 n1
+	a0 O : 1 0
+	a2 I : -2 0
+NetDegree : 2 n2
+	a1 O : 1 0
+	a3 I : -2 0
+NetDegree : 3 n3
+	a2 O : 2 0
+	a4 I : -1 0
+	a5 I : 0 0
+NetDegree : 2 n4
+	a3 O : 2 0
+	a6 I : 0 0
+NetDegree : 2 n5
+	a4 O : 1 0
+	a7 I : -1 0
+NetDegree : 2 n6
+	a5 O : 0 0
+	a7 I : 1 0
+NetDegree : 3 n7
+	a6 O : 0 0
+	a7 I : 0 0
+	p1 I : 0 0

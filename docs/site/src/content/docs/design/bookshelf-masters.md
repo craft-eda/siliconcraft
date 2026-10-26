@@ -12,7 +12,7 @@ A Bookshelf design has no cell library: each node has its own size and each net 
 - Kinds map to classes: a movable node is `Core` with the core site; `terminal` is `Block` and `terminal_NI` is `Cover`, both without a site.
 - One Bookshelf unit is one micron. Knobs `lib.synthetic.scale` (database units per Bookshelf unit, from 1, default 1) and `lib.synthetic.unit_delay_ps` (default 1.0 ps) are hashed into the `.sclib` input hash. `scale` has provenance `measured:ispd2005` and `unit_delay_ps` is `proposed`. A pin position or size that is not a whole number of database units at the chosen scale is `LB0002`; the message names `lib.synthetic.scale`, its value and the scale to use. A node name listed twice in `.nodes` is `BKS0111`, and more than `u32::MAX` masters is `BKS0112`.
 
-A library set built from this source lives in memory only: it has no `.sclib` file, so a checkpoint of a design that uses it cannot be reloaded (`DB0107`; see "Library sets"). Issue #143 tracks that. This page does not solve it.
+`sc_io::bookshelf::load` takes a library set built in memory (`LibSet::from_libraries`), which has no file, so a checkpoint of a design loaded that way cannot be reloaded (`DB0107`; see "Library sets" and issue #143). The command `io.read_bookshelf` avoids this: it writes the library to its `sclib` parameter and records that path and the body digest in the set. A resume reopens the file and checks the digest, so a missing or changed file is `DB0107`, never a stale library. The path is stored as given; a resume from another working directory with a relative path fails the same way.
 
 ## Evidence
 
@@ -34,14 +34,20 @@ A library set built from this source lives in memory only: it has no `.sclib` fi
 
 ## Loading
 
-The loader (`sc_io::bookshelf::load`) stores one instance per node, in `.nodes` order, under one module with no ports. A net pin finds its library pin by the name `p<i>`, because the library sorts pins by name. The die is the bounding box of the rows; fixed nodes that do not lie inside it are counted in one note (`BKS0113`) and the die does not grow. The library set lives in memory only, so a checkpoint of the loaded design cannot be resumed yet (#143).
+The loader (`sc_io::bookshelf::load`) stores one instance per node, in `.nodes` order, under one module with no ports. A net pin finds its library pin by the name `p<i>`, because the library sorts pins by name. The die is the bounding box of the rows; fixed nodes that do not lie inside it are counted in one note (`BKS0113`) and the die does not grow.
 
 ## Writing
 
 The writer (`sc_io::bookshelf::write`) takes a flat design and gives the `.aux`, `.nodes`, `.nets`, `.pl` and `.scl` text; there is no `.wts`. Lengths are exact decimals in microns, which needs a DBU per micron of the form 2^a 5^b (`BKS0201`). A node is a `terminal` for a `Block` master, a `terminal_NI` for a `Cover` master and movable otherwise. A pin offset is the centre of the bounding box of the master pin's shapes, relative to the cell centre. The pins of one node are written in the numeric order of their `p<i>` names, so reading the output back gives the same masters and the same library digest. A pin on a constant net is an error (`BKS0205`): the net needs a tie cell. A constant net without pins is skipped. An unplaced movable instance is written at its stored position and counted in one note (`BKS0206`); the file has no unplaced status, so it reads back as placed. A `Block` or `Cover` instance that is not fixed is an error (`BKS0207`). Writing a loaded design, reading it, grouping masters, building the library and loading gives a design that is `content_eq` to the first, for designs without unplaced instances.
 
+## Commands
+
+`io.read_bookshelf` reads `.nodes`, `.nets`, `.pl`, `.scl` and an optional `.wts` (the `.aux` file is not read), groups the masters, builds the synthetic library with the `lib.synthetic` knobs, writes it to `sclib` and loads the design in one transaction. The top module is named after the file stem of `.nodes`. It provides the facts `library`, `netlist`, `floorplan` and `placed`. The files are declared inputs and `sclib` an output, and the `lib.synthetic` knobs are declared, so the step hash covers all of them. An error of any stage, including the loader, commits nothing and writes no `.sclib`. Notes of the reader and the loader are diagnostics of the step. Without rows the placement site is 1 by 1.
+
+`io.write_bookshelf` requires `netlist` and `floorplan` and writes `.aux`, `.nodes`, `.nets`, `.pl` and `.scl`. The five files must share one directory (`BKS0203`), because the `.aux` file lists base names; directories are compared after making them absolute and dropping `.` components. Notes of the writer, such as `BKS0206`, are diagnostics of the step.
+
 ## Revisit when
 
 - A placer needs per-node pin names or per-instance offsets: masters then lose the grouping or the loader keeps a side table.
 - The unit delay is measured or taken from a publication.
-- Checkpoints of designs with in-memory library sets can reload (#143).
+- Checkpoints of designs with in-memory library sets can reload (#143); the command then no longer needs to write the file for resume.
