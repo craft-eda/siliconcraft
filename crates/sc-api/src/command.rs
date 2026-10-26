@@ -51,17 +51,22 @@ pub struct CommandMeta {
     /// `&["place.global", "kernel.backend.place_density"]`. Only these knobs,
     /// plus `run.seed` and `diag`, go into the step's checkpoint hash.
     pub knobs: &'static [&'static str],
-    /// The top-level params that are paths of files the command reads. Each names a
-    /// `string`, optional `string` or array-of-`string` property of the params schema.
-    /// Other types, and params with a `$ref`, `anyOf` or `flatten` schema, are not supported.
+    /// The params that are paths of files the command reads, as field paths. A field path
+    /// is a top-level param name (`path`), or field names joined by `.` into an object
+    /// (`design.sdc`), where `[]` after a field name stands for every element of a list of
+    /// objects (`libs[].path`; the last field has no `[]`). The last field is a `string`,
+    /// optional `string` or array-of-`string` property of the params schema. A param that
+    /// holds a string below a map, a tuple, a list of lists, an enum with fields or a
+    /// recursive type is refused (`APP0019`). A top-level param with a
+    /// `$ref` is not a path.
     pub inputs: &'static [&'static str],
-    /// The top-level params that are paths of files the command writes. Same forms as
-    /// `inputs`.
+    /// The params that are paths of files the command writes. Same forms as `inputs`.
     pub outputs: &'static [&'static str],
-    /// The top-level `string`, optional `string` or array-of-`string` params that are
-    /// not file paths, for example a module name. The registry requires every such
-    /// param to be in `inputs`, `outputs` or here, so a file param cannot be left out
-    /// of the step hash by mistake.
+    /// The `string`, optional `string` or array-of-`string` params that are not file
+    /// paths, for example a module name. Same field paths as `inputs`. The registry
+    /// requires every such param, at the top level (`APP0017`) and inside objects and lists
+    /// of objects (`APP0018`), to be in `inputs`, `outputs` or here, so a file param cannot
+    /// be left out of the step hash by mistake.
     pub plain_strings: &'static [&'static str],
     /// The design facts that must hold before the command runs.
     pub requires: &'static [Fact],
@@ -83,7 +88,8 @@ impl CommandMeta {
     /// - `outputs`, `plain_strings`, `requires`, `provides` and `invalidates` are
     ///   empty: the command writes no files, and has no string param that is not a
     ///   file. The registry rejects a string param that is in none of `inputs`,
-    ///   `outputs` and `plain_strings` (`APP0017`).
+    ///   `outputs` and `plain_strings` (`APP0017`; `APP0018` for a string inside an object
+    ///   or a list of objects, `APP0019` for a param shape that cannot be classified).
     /// - the step contract is empty: it has no required, provided or invalidated fact.
     #[must_use]
     pub const fn new(

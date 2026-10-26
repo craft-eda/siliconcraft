@@ -11,6 +11,7 @@ use sc_kernel::Ctx;
 use crate::buildid::BuildId;
 use crate::codes::{self, registered};
 use crate::knobs::{DiagKnobs, RunKnobs};
+use crate::param_path::{is_file_param, is_path, nested_strings};
 use sc_frontend::FrontendKnobs;
 use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
 use sc_word::WordKnobs;
@@ -104,7 +105,7 @@ impl Registry {
             let meta = cmd.meta();
             let schema = cmd.params_schema();
             for name in meta.inputs.iter().chain(meta.outputs) {
-                if !is_path(&schema["properties"][*name]) {
+                if !is_file_param(&schema, name) {
                     return Some(err(
                         codes::IO_PARAM,
                         format!(
@@ -115,26 +116,8 @@ impl Registry {
             }
         }
         for (id, cmd) in &self.commands {
-            let meta = cmd.meta();
-            let schema = cmd.params_schema();
-            let listed = |n: &str| {
-                [meta.inputs, meta.outputs, meta.plain_strings]
-                    .iter()
-                    .any(|l| l.contains(&n))
-            };
-            for (name, prop) in schema["properties"]
-                .as_object()
-                .into_iter()
-                .flat_map(|p| p.iter())
-            {
-                if is_path(prop) && !listed(name) {
-                    return Some(err(
-                        codes::PARAM_UNCLASSIFIED,
-                        format!(
-                            "command `{id}` has a string parameter `{name}` that is in none of `inputs`, `outputs` and `plain_strings`"
-                        ),
-                    ));
-                }
+            if let Some(d) = check_classified(id, cmd.as_ref()) {
+                return Some(d);
             }
         }
         for (id, cmd) in &self.commands {
@@ -347,16 +330,54 @@ fn longer_key<'a, V>(map: &'a BTreeMap<String, V>, key: &str) -> Option<&'a str>
         .filter(|k| k.starts_with(&prefix))
 }
 
-/// True if a property schema is a string, an optional string or a list of strings.
-/// Params with a `$ref`, `anyOf` or `flatten` schema are not supported and are not paths.
-fn is_path(prop: &serde_json::Value) -> bool {
-    let has = |v: &serde_json::Value, t: &str| match v {
-        serde_json::Value::String(s) => s == t,
-        serde_json::Value::Array(a) => a.iter().any(|x| x == t),
-        _ => false,
+/// Checks that every string param of `cmd`, nested ones included, is in `inputs`,
+/// `outputs` or `plain_strings`.
+fn check_classified(id: &str, cmd: &dyn ErasedCommand<Ctx>) -> Option<Diagnostic> {
+    let meta = cmd.meta();
+    let schema = cmd.params_schema();
+    let listed = |n: &str| {
+        [meta.inputs, meta.outputs, meta.plain_strings]
+            .iter()
+            .any(|l| l.contains(&n))
     };
-    let ty = &prop["type"];
-    has(ty, "string") || (has(ty, "array") && has(&prop["items"]["type"], "string"))
+    for (name, prop) in schema["properties"]
+        .as_object()
+        .into_iter()
+        .flat_map(|p| p.iter())
+    {
+        if is_path(prop) && !listed(name) {
+            return Some(err(
+                codes::PARAM_UNCLASSIFIED,
+                format!(
+                    "command `{id}` has a string parameter `{name}` that is in none of `inputs`, `outputs` and `plain_strings`"
+                ),
+            ));
+        }
+    }
+    let nested = match nested_strings(&schema) {
+        Ok(n) => n,
+        Err(u) => {
+            let field = if u.field.is_empty() {
+                "the top level".to_owned()
+            } else {
+                format!("`{}`", u.field)
+            };
+            return Some(err(
+                codes::SHAPE_UNSUPPORTED,
+                format!(
+                    "command `{id}` has {field} with a shape the registry cannot classify: {}",
+                    u.why
+                ),
+            ));
+        }
+    };
+    let field = nested.into_iter().find(|f| !listed(f))?;
+    Some(err(
+        codes::NESTED_UNCLASSIFIED,
+        format!(
+            "command `{id}` has a nested string parameter `{field}` that is in none of `inputs`, `outputs` and `plain_strings`"
+        ),
+    ))
 }
 
 #[cfg(test)]
@@ -375,11 +396,20 @@ mod tests {
         opt: Option<String>,
         list: Vec<String>,
         nested: Inner,
+        libs: Vec<Lib>,
+        maybe: Option<Inner>,
     }
 
     #[derive(Deserialize, JsonSchema)]
     struct Inner {
         x: String,
+    }
+
+    #[derive(Deserialize, JsonSchema)]
+    struct Lib {
+        path: String,
+        corners: Vec<String>,
+        count: usize,
     }
 
     struct Cmd(CommandMeta);
@@ -394,8 +424,17 @@ mod tests {
 
         fn run(&self, _: &mut Ctx, p: P) -> Result<String, Diagnostic> {
             Ok(format!(
-                "{} {} {:?} {:?} {}",
-                p.file, p.count, p.opt, p.list, p.nested.x
+                "{} {} {:?} {:?} {} {} {:?}",
+                p.file,
+                p.count,
+                p.opt,
+                p.list,
+                p.nested.x,
+                p.libs
+                    .iter()
+                    .map(|l| l.count + l.path.len() + l.corners.len())
+                    .sum::<usize>(),
+                p.maybe.map(|m| m.x)
             ))
         }
     }
@@ -409,7 +448,15 @@ mod tests {
             &[],
             &[],
         )
-        .with_plain_strings(&["file", "opt", "list"])
+        .with_plain_strings(&[
+            "file",
+            "opt",
+            "list",
+            "nested.x",
+            "libs[].path",
+            "libs[].corners",
+            "maybe.x",
+        ])
     }
 
     fn knob(name: &str, default: KnobValue) -> KnobDef {
@@ -618,25 +665,345 @@ mod tests {
     }
 
     #[test]
+    fn nested_input_paths() {
+        let with_inputs = |inputs: &'static [&'static str]| {
+            let mut m = meta("a.b");
+            m.inputs = inputs;
+            code_of(with(vec![m]))
+        };
+        assert_eq!(with_inputs(&["nested.x"]), "");
+        assert_eq!(with_inputs(&["maybe.x"]), "");
+        assert_eq!(with_inputs(&["libs[].path"]), "");
+        assert_eq!(with_inputs(&["libs[].corners"]), "");
+        // Not strings, not fields, or a wrong form.
+        assert_eq!(with_inputs(&["libs[].count"]), "APP0012");
+        assert_eq!(with_inputs(&["libs[].nope"]), "APP0012");
+        assert_eq!(with_inputs(&["libs.path"]), "APP0012");
+        assert_eq!(with_inputs(&["nested[].x"]), "APP0012");
+        assert_eq!(with_inputs(&["nested.x[]"]), "APP0012");
+        assert_eq!(with_inputs(&["libs[]"]), "APP0012");
+        assert_eq!(with_inputs(&["libs"]), "APP0012");
+        assert_eq!(with_inputs(&["nested..x"]), "APP0012");
+        let mut m = meta("a.b");
+        m.outputs = &["libs[].path"];
+        assert!(with(vec![m]).is_ok());
+    }
+
+    const ALL: [&str; 7] = [
+        "file",
+        "opt",
+        "list",
+        "nested.x",
+        "libs[].path",
+        "libs[].corners",
+        "maybe.x",
+    ];
+
+    fn plain(list: &'static [&'static str]) -> Result<Registry, Diagnostic> {
+        let mut m = meta("a.b");
+        m.plain_strings = list;
+        with(vec![m])
+    }
+
+    #[test]
     fn unclassified_string_param_rejected() {
         let code = |f: fn(CommandMeta) -> CommandMeta| code_of(with(vec![f(meta("a.b"))]));
         // `file`, `opt` and `list` are strings; each must be an input, an output or plain.
-        let bare = |m: CommandMeta| m.with_plain_strings(&[]);
-        assert_eq!(code(bare), "APP0017");
+        assert_eq!(code(|m| m.with_plain_strings(&[])), "APP0017");
+        // Only `file` is unclassified.
         assert_eq!(
-            code(|m| m
-                .with_plain_strings(&["opt", "list"])
-                .with_outputs(&["file"])),
-            ""
+            code(|m| m.with_plain_strings(&[
+                "opt",
+                "list",
+                "nested.x",
+                "libs[].path",
+                "libs[].corners",
+                "maybe.x"
+            ])),
+            "APP0017"
         );
-        assert_eq!(code(|m| m.with_plain_strings(&["opt", "list"])), "APP0017");
-        assert_eq!(code(|m| m.with_plain_strings(&["file", "opt", "list"])), "");
-        let e = with(vec![bare(meta("a.b"))]).err().unwrap();
+        // All are classified, plain or as a file.
+        assert!(plain(&ALL).is_ok());
+        let mut m = meta("a.b").with_plain_strings(&["opt", "list", "nested.x", "maybe.x"]);
+        m.inputs = &["libs[].path", "libs[].corners"];
+        m.outputs = &["file"];
+        assert!(with(vec![m]).is_ok());
+        let e = plain(&[]).err().unwrap();
         assert!(
             e.message.contains("`a.b`") && e.message.contains("`file`"),
             "{}",
             e.message
         );
+    }
+
+    #[test]
+    fn unclassified_nested_string_rejected() {
+        let cases: [(&'static [&'static str], &str); 4] = [
+            (
+                &[
+                    "file",
+                    "opt",
+                    "list",
+                    "libs[].path",
+                    "libs[].corners",
+                    "maybe.x",
+                ],
+                "nested.x",
+            ),
+            (
+                &[
+                    "file",
+                    "opt",
+                    "list",
+                    "nested.x",
+                    "libs[].corners",
+                    "maybe.x",
+                ],
+                "libs[].path",
+            ),
+            (
+                &["file", "opt", "list", "nested.x", "libs[].path", "maybe.x"],
+                "libs[].corners",
+            ),
+            (
+                &[
+                    "file",
+                    "opt",
+                    "list",
+                    "nested.x",
+                    "libs[].path",
+                    "libs[].corners",
+                ],
+                "maybe.x",
+            ),
+        ];
+        for (list, field) in cases {
+            let e = plain(list).err().unwrap();
+            assert_eq!(e.code.as_str(), "APP0018", "{field}");
+            assert!(
+                e.message.contains("`a.b`") && e.message.contains(&format!("`{field}`")),
+                "{}",
+                e.message
+            );
+        }
+        // A listed top-level name does not classify a nested field of the same name.
+        let e = plain(&["file", "opt", "list", "nested", "libs", "maybe"])
+            .err()
+            .unwrap();
+        assert_eq!(e.code.as_str(), "APP0018");
+    }
+
+    /// A command whose only param is `T`, with no declared files.
+    struct Shaped<T>(std::marker::PhantomData<fn() -> T>);
+
+    impl<T: serde::de::DeserializeOwned + JsonSchema + 'static> Command<Ctx> for Shaped<T> {
+        type Params = T;
+        type Output = ();
+
+        fn meta(&self) -> CommandMeta {
+            CommandMeta::new(
+                "a.shaped",
+                "A test command.",
+                CommandKind::Query,
+                Stability::Experimental,
+                &[],
+                &[],
+            )
+        }
+
+        fn run(&self, _: &mut Ctx, _: T) -> Result<(), Diagnostic> {
+            Ok(())
+        }
+    }
+
+    fn shaped<T: serde::de::DeserializeOwned + JsonSchema + 'static>()
+    -> Result<Registry, Diagnostic> {
+        let mut reg = Registry::new();
+        reg.add(Box::new(Shaped::<T>(std::marker::PhantomData)));
+        reg.finish()
+    }
+
+    #[expect(dead_code, reason = "only the schemas are read")]
+    mod shapes {
+        use super::*;
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct Item {
+            path: String,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct OptList {
+            libs: Option<Vec<Item>>,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct ListOfOpt {
+            libs: Vec<Option<Item>>,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct ListOfList {
+            libs: Vec<Vec<Item>>,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct MapParam {
+            by_name: std::collections::BTreeMap<String, String>,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct MapOfObjects {
+            by_name: std::collections::BTreeMap<String, Item>,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct TupleParam {
+            pair: (String, u32),
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub enum Choice {
+            Unit,
+            Fields { path: String },
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct EnumParam {
+            choice: Choice,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct Flat {
+            #[serde(flatten)]
+            extra: std::collections::BTreeMap<String, String>,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct Tree {
+            label: String,
+            children: Vec<Tree>,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct TreeParam {
+            root: Tree,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct L7 {
+            s: String,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct L6 {
+            n: L7,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct L5 {
+            n: L6,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct L4 {
+            n: L5,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct L3 {
+            n: L4,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct L2 {
+            n: L3,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct L1 {
+            n: L2,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct L0 {
+            n: L1,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct Deep {
+            n: L0,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct NoStrings {
+            counts: std::collections::BTreeMap<String, u32>,
+            pair: (u32, u32),
+            grid: Vec<Vec<u32>>,
+            mode: Mode,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub enum Mode {
+            A,
+            B,
+        }
+    }
+
+    use shapes::*;
+
+    #[test]
+    fn optional_and_listed_objects_are_walked() {
+        // `Option<Vec<_>>` has the schema type `["array","null"]`; it must be walked.
+        for e in [shaped::<OptList>(), shaped::<ListOfOpt>()] {
+            let e = e.err().unwrap();
+            assert_eq!(e.code.as_str(), "APP0018");
+            assert!(e.message.contains("`libs[].path`"), "{}", e.message);
+        }
+        // A declared path through them resolves; a list of lists has no such path.
+        let value = |s: schemars::Schema| s.to_value();
+        assert!(is_file_param(
+            &value(schemars::schema_for!(OptList)),
+            "libs[].path"
+        ));
+        assert!(is_file_param(
+            &value(schemars::schema_for!(ListOfOpt)),
+            "libs[].path"
+        ));
+        assert!(!is_file_param(
+            &value(schemars::schema_for!(ListOfList)),
+            "libs[].path"
+        ));
+    }
+
+    #[test]
+    fn shapes_that_hold_strings_are_refused() {
+        let cases = [
+            (shaped::<MapParam>(), "by_name", "a map"),
+            (shaped::<MapOfObjects>(), "by_name", "a map"),
+            (shaped::<TupleParam>(), "pair", "a tuple"),
+            (shaped::<EnumParam>(), "choice", "an enum with fields"),
+            (shaped::<ListOfList>(), "libs", "a list of lists"),
+            (shaped::<TreeParam>(), "root.children", "a recursive type"),
+            (shaped::<Deep>(), "n.n.n.n.n.n.n.n", "too deeply"),
+        ];
+        for (r, field, why) in cases {
+            let e = r.err().unwrap();
+            assert_eq!(e.code.as_str(), "APP0019", "{field}: {}", e.message);
+            assert!(
+                e.message.contains("`a.shaped`")
+                    && e.message.contains(&format!("`{field}`"))
+                    && e.message.contains(why),
+                "{field}: {}",
+                e.message
+            );
+        }
+        // A flattened map is a map at the top level.
+        let e = shaped::<Flat>().err().unwrap();
+        assert_eq!(e.code.as_str(), "APP0019");
+        assert!(e.message.contains("the top level"), "{}", e.message);
+        // Shapes without strings need no classification.
+        assert!(shaped::<NoStrings>().is_ok());
     }
 
     use sc_api::fact::Fact;

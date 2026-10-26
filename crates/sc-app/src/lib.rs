@@ -14,6 +14,7 @@ pub mod contract;
 pub mod flow;
 pub(crate) mod io;
 pub mod knobs;
+pub(crate) mod param_path;
 pub mod policy;
 pub mod prepare;
 pub mod registry;

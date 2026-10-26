@@ -15,6 +15,8 @@ The hash of a step covers:
 
 The declared semantic knobs are those in the namespaces that the command and its hook commands list. The step key is hashed as canonical JSON (sorted keys), so the order of keys in a flow file does not matter.
 
+A command declares its input and output files as field paths into its params: `path` for a top-level param, `design.sdc` into an object, `libs[].path` for the `path` of every element of a list of objects. An optional object or list (`Option<Vec<Lib>>`) and a list of optional objects are walked the same way. The last field is a string, an optional string or a list of strings. Supported shapes below a top-level param are exactly: objects, lists of objects, and strings or lists of strings in them, to a depth of eight. The registry checks that each declared path leads to such a field (`APP0012`), and that every string in the params, nested ones included, is an input, an output or a plain string (`APP0017` at the top level, `APP0018` inside objects and lists of objects). A param that holds a string below any other shape is refused with `APP0019`, so a file cannot be left out of the hash: a map (also a flattened one), a tuple, a list of lists, an enum with fields, a type that contains itself, and a type nested deeper than eight levels. Enums without fields, numbers and booleans are not strings and are ignored. A nested input enters the key as `<where>.<field path>`, for example `step.libs[].path`, with one digest per element in params order. An empty list gives an empty array, a missing or `null` list gives no entry, and the params are part of the key, so the order of elements is fixed by the flow file and a reorder changes the hash.
+
 Input files are digested by content. A `.sclib` file enters the key as its body digest (`blake3:<hex>`, read from the file header), so a rebuild that gives the same library changes nothing. Any other file enters as the blake3 of its bytes.
 
 A file that an enabled step on the input chain of the reader declares as an output is not read. It enters the key as `step:<producer path>:<producer hash>`, because the hash of the producer already covers it. The chain is the same whether or not the producer is selected, so a resumed run and the continuous run agree. If an enabled step on another branch declares the same output path, the flow is an error (`APP0303`): the file could hold either result.
@@ -35,7 +37,7 @@ Not hashed: non-semantic knobs and the tool version. A file path is a param, so 
 
 - Spec sections 5 and 7.4.
 - `StepKey` has one `input` hash, so a step works on one database.
-- Tests in `sc-app` (`config.rs`): `params_key_order_keeps_hash`, `unrelated_knob_keeps_step_hash`, `input_file_changes_hash`, `producer_rule`, `disabled_step_passes_input_through` and `sclib_input_uses_body_digest`. The knob schema hash is pinned by `schema_hash_golden`.
+- Tests in `sc-app` (`config.rs`): `params_key_order_keeps_hash`, `unrelated_knob_keeps_step_hash`, `input_file_changes_hash`, `nested_input_files_change_hash`, `nested_output_is_seen_by_the_producer_rule`, `producer_rule`, `disabled_step_passes_input_through` and `sclib_input_uses_body_digest`. The knob schema hash is pinned by `schema_hash_golden`.
 
 ## Revisit when
 

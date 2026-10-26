@@ -36,6 +36,10 @@ pub(crate) const FACT_DUPLICATE: Code = Code::new("APP0015");
 pub(crate) const PARAM_RESERVED: Code = Code::new("APP0016");
 /// A string parameter is not classified as a file or as a plain string.
 pub(crate) const PARAM_UNCLASSIFIED: Code = Code::new("APP0017");
+/// A string inside a nested parameter is not classified as a file or as a plain string.
+pub(crate) const NESTED_UNCLASSIFIED: Code = Code::new("APP0018");
+/// A parameter has a shape that holds strings and cannot be classified.
+pub(crate) const SHAPE_UNSUPPORTED: Code = Code::new("APP0019");
 
 /// A flow file cannot be read.
 pub(crate) const FLOW_READ: Code = Code::new("APP0101");
@@ -231,7 +235,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: IO_PARAM,
         summary: "a command declares an input or output that is not a path parameter",
-        explanation: "A command lists a name in its `inputs` or `outputs` that is no top-level parameter, or whose type is not a string, an optional string or a list of strings. Fix the list or the parameter type. Severity: error.",
+        explanation: "A command lists a name in its `inputs` or `outputs` that is no parameter, or whose type is not a string, an optional string or a list of strings. The name is a top-level parameter, or a field path into objects (`design.sdc`) and lists of objects (`libs[].path`; the last field has no `[]`). Fix the list or the parameter type. Severity: error.",
     },
     CodeInfo {
         code: FACT_CONFLICT,
@@ -256,7 +260,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: PARAM_UNCLASSIFIED,
         summary: "string parameter is not an input, an output or a plain string",
-        explanation: "A command has a top-level parameter that is a string, an optional string or a list of strings, and its name is in none of `inputs`, `outputs` and `plain_strings`. If it is the path of a file the command reads or writes, add it to `inputs` or `outputs`, so the step hash covers the file. Otherwise add it to `plain_strings` with `with_plain_strings`. Severity: error.",
+        explanation: "A command has a top-level parameter that is a string, an optional string or a list of strings, and its name is in none of `inputs`, `outputs` and `plain_strings`. If it is the path of a file the command reads or writes, add it to `inputs` or `outputs`, so the step hash covers the file. Otherwise add it to `plain_strings` with `with_plain_strings`. A string inside an object or a list of objects is `APP0018`. Severity: error.",
+    },
+    CodeInfo {
+        code: NESTED_UNCLASSIFIED,
+        summary: "nested string parameter is not an input, an output or a plain string",
+        explanation: "A command has a parameter that is an object or a list of objects, and a string, an optional string or a list of strings inside it is named in none of `inputs`, `outputs` and `plain_strings`. The name is a field path such as `design.sdc` or `libs[].path`. If it is the path of a file the command reads or writes, add the field path to `inputs` or `outputs`, so the step hash covers the file. Otherwise add it to `plain_strings`. Severity: error.",
+    },
+    CodeInfo {
+        code: SHAPE_UNSUPPORTED,
+        summary: "parameter shape the registry cannot classify",
+        explanation: "A command has a parameter below which a string can be reached, but that is not a string, a list of strings, or an object or list of objects with such fields. Examples are a map, a tuple, a list of lists, an enum with fields, a type that contains itself and a type nested more than eight levels. The step hash could not tell which of its strings are files, so the registry refuses it instead of leaving them out. The message names the field and the shape. Change the parameter to a supported shape, or take the strings out of it. Severity: error.",
     },
     CodeInfo {
         code: FLOW_READ,

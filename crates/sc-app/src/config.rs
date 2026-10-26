@@ -19,6 +19,7 @@ use serde_json::{Map, Value, json};
 use crate::buildid::BuildId;
 use crate::codes;
 use crate::flow::{Flow, Hook, Step};
+use crate::param_path::values;
 use crate::registry::Registry;
 use crate::resolve::{Resolution, namespaces, readable};
 use sc_db::checkpoint::{CheckpointHash, StepKey};
@@ -129,21 +130,12 @@ pub(crate) fn parts(step: &Step) -> Vec<Part<'_>> {
     out
 }
 
-/// The strings of a path param: one for a string, all for an array, none if absent.
-fn paths(v: Option<&Value>) -> Vec<&str> {
-    match v {
-        Some(Value::String(s)) => vec![s.as_str()],
-        Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).collect(),
-        _ => Vec::new(),
-    }
-}
-
 /// The paths of the declared output params of one command run.
 fn part_outputs<'a>(reg: &Registry, part: &Part<'a>) -> Vec<&'a str> {
     let mut out = Vec::new();
     if let Some(cmd) = reg.command(part.command) {
         for name in cmd.meta().outputs {
-            out.extend(paths(part.param(name)));
+            out.extend(values(part.params, name).map(|d| d.0).unwrap_or_default());
         }
     }
     out
@@ -312,12 +304,11 @@ fn input_refs(reg: &Registry, flow: &Flow, i: usize) -> Result<Vec<InputRef>, Di
             continue;
         };
         for param in cmd.meta().inputs {
-            let value = part.param(param);
-            if !matches!(value, Some(Value::String(_) | Value::Array(_))) {
+            let Some((found, list)) = values(part.params, param) else {
                 continue;
-            }
+            };
             let mut items = Vec::new();
-            for path in paths(value) {
+            for path in found {
                 let writer = all[..k]
                     .iter()
                     .rev()
@@ -334,7 +325,7 @@ fn input_refs(reg: &Registry, flow: &Flow, i: usize) -> Result<Vec<InputRef>, Di
             refs.push(InputRef {
                 key: format!("{}.{param}", part.place),
                 param: (*param).to_owned(),
-                list: matches!(value, Some(Value::Array(_))),
+                list,
                 items,
             });
         }
@@ -668,8 +659,66 @@ mod tests {
         }
     }
 
+    #[derive(Deserialize, schemars::JsonSchema)]
+    struct Design {
+        sdc: Option<String>,
+    }
+
+    #[derive(Deserialize, schemars::JsonSchema)]
+    struct Lib {
+        path: String,
+        corner: String,
+    }
+
+    #[derive(Deserialize, schemars::JsonSchema)]
+    struct Dump {
+        path: String,
+    }
+
+    #[derive(Deserialize, schemars::JsonSchema)]
+    struct NestedParams {
+        design: Option<Design>,
+        libs: Option<Vec<Lib>>,
+        dumps: Vec<Dump>,
+    }
+
+    /// Reads `design.sdc` and `libs[].path`, writes `dumps[].path`.
+    struct NestedCmd;
+
+    impl Command<Ctx> for NestedCmd {
+        type Params = NestedParams;
+        type Output = ();
+
+        fn meta(&self) -> CommandMeta {
+            CommandMeta::new(
+                "t.nested",
+                "A test command with nested file params.",
+                CommandKind::Query,
+                Stability::Experimental,
+                &[],
+                &["design.sdc", "libs[].path"],
+            )
+            .with_outputs(&["dumps[].path"])
+            .with_plain_strings(&["libs[].corner"])
+        }
+
+        fn run(&self, _: &mut Ctx, p: NestedParams) -> Result<(), Diagnostic> {
+            drop((
+                p.design.map(|d| d.sdc),
+                p.libs
+                    .iter()
+                    .flatten()
+                    .map(|l| l.path.len() + l.corner.len())
+                    .sum::<usize>(),
+                p.dumps.iter().map(|d| d.path.len()).sum::<usize>(),
+            ));
+            Ok(())
+        }
+    }
+
     fn reg() -> Registry {
         let mut r = Registry::new();
+        r.add(Box::new(NestedCmd));
         r.add_knobs(RunKnobs::defs());
         r.add_knobs(DiagKnobs::defs());
         r.add_knobs(DemoKnobs::defs());
@@ -1035,6 +1084,140 @@ mod tests {
             code(step_hashes(&r3.reg, &r3.flow, &r3.res, &[1])),
             "APP0301"
         );
+    }
+
+    fn nested_flow(sdc: &Path, libs: &[&Path]) -> String {
+        use std::fmt::Write as _;
+        let mut items = String::new();
+        for (k, l) in libs.iter().enumerate() {
+            let p = l.display().to_string();
+            let _ = write!(items, "{{ path = {p:?}, corner = \"c{k}\" }}, ");
+        }
+        format!(
+            "[[step]]\npath = \"n\"\ncommand = \"t.nested\"\n\
+             params = {{ design = {{ sdc = {:?} }}, libs = [{items}], dumps = [] }}\n",
+            sdc.display().to_string()
+        )
+    }
+
+    #[test]
+    fn nested_input_files_change_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sdc, ss, ff) = (
+            dir.path().join("a.sdc"),
+            dir.path().join("ss.lib"),
+            dir.path().join("ff.lib"),
+        );
+        for f in [&sdc, &ss, &ff] {
+            fs::write(f, b"v1").unwrap();
+        }
+        let text = nested_flow(&sdc, &[&ss, &ff]);
+        let base = run_with(&text, &[]);
+        let h0 = base.hash(0);
+        assert_eq!(h0, run_with(&text, &[]).hash(0));
+        // One digest per file, keyed by the field path, in params order.
+        let entries = base.hashes().inputs[0].clone().unwrap();
+        let obj = entries.as_object().unwrap();
+        assert_eq!(obj.len(), 2, "{entries}");
+        assert!(
+            obj["step.design.sdc"]
+                .as_str()
+                .unwrap()
+                .starts_with("blake3:")
+        );
+        assert_eq!(obj["step.libs[].path"].as_array().unwrap().len(), 2);
+        // Each nested file changes the hash on its own.
+        for f in [&sdc, &ss, &ff] {
+            fs::write(f, b"v2").unwrap();
+            let h = run_with(&text, &[]).hash(0);
+            assert_ne!(h, h0, "{}", f.display());
+            fs::write(f, b"v1").unwrap();
+            assert_eq!(run_with(&text, &[]).hash(0), h0);
+        }
+        // A missing nested file is `APP0301`.
+        fs::remove_file(&ff).unwrap();
+        let r = run_with(&text, &[]);
+        let e = step_hashes(&r.reg, &r.flow, &r.res, &[0]).unwrap_err();
+        assert_eq!(e.code.as_str(), "APP0301");
+        assert!(
+            e.message.contains("ff.lib") && e.message.contains("libs[].path"),
+            "{}",
+            e.message
+        );
+    }
+
+    #[test]
+    fn nested_output_is_seen_by_the_producer_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let made = dir.path().join("made.txt").display().to_string();
+        let flow = format!(
+            "[[step]]\npath = \"w\"\ncommand = \"t.nested\"\n\
+             params = {{ libs = [], dumps = [{{ path = {made:?} }}] }}\n\
+             [[step]]\npath = \"r\"\ncommand = \"t.read\"\nparams = {{ path = {made:?} }}\n"
+        );
+        // The file is never read: `r` hashes the hash of `w`, so it need not exist.
+        let r = run_with(&flow, &[]);
+        let h = r.hashes();
+        assert_eq!(
+            h.inputs[1].as_ref().unwrap()["step.path"],
+            Value::String(format!("step:w:{}", h.hashes[0].unwrap()))
+        );
+    }
+
+    #[test]
+    fn nested_list_order_and_presence_are_in_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sdc, ss, ff) = (
+            dir.path().join("a.sdc"),
+            dir.path().join("ss.lib"),
+            dir.path().join("ff.lib"),
+        );
+        fs::write(&sdc, b"sdc").unwrap();
+        fs::write(&ss, b"slow").unwrap();
+        fs::write(&ff, b"fast").unwrap();
+        let key = "step.libs[].path";
+        let digests = |r: &Run| r.hashes().inputs[0].clone().unwrap()[key].clone();
+        // Reordering the elements reorders the digests and changes the hash.
+        let a = run_with(&nested_flow(&sdc, &[&ss, &ff]), &[]);
+        let b = run_with(&nested_flow(&sdc, &[&ff, &ss]), &[]);
+        let (da, mut db) = (digests(&a), digests(&b).as_array().unwrap().clone());
+        db.reverse();
+        assert_eq!(da.as_array().unwrap(), &db);
+        assert_ne!(da, digests(&b));
+        assert_ne!(a.hash(0), b.hash(0));
+        // An empty list has an empty entry; a missing list has no entry; the hashes differ.
+        let empty = run_with(&nested_flow(&sdc, &[]), &[]);
+        let missing = run_with(
+            &format!(
+                "[[step]]\npath = \"n\"\ncommand = \"t.nested\"\n\
+                 params = {{ design = {{ sdc = {:?} }}, dumps = [] }}\n",
+                sdc.display().to_string()
+            ),
+            &[],
+        );
+        assert_eq!(digests(&empty), json!([]));
+        let none = missing.hashes().inputs[0].clone().unwrap();
+        assert!(!none.as_object().unwrap().contains_key(key), "{none}");
+        assert!(none.as_object().unwrap().contains_key("step.design.sdc"));
+        assert_ne!(empty.hash(0), missing.hash(0));
+    }
+
+    #[test]
+    fn nested_output_rewriting_a_read_file_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("x.lib");
+        fs::write(&p, b"x").unwrap();
+        let p = p.display().to_string();
+        // A step reads a file; a later step on its chain writes it through a nested output.
+        let flow = format!(
+            "[[step]]\npath = \"r\"\ncommand = \"t.read\"\nparams = {{ path = {p:?} }}\n\
+             [[step]]\npath = \"w\"\ncommand = \"t.nested\"\n\
+             params = {{ libs = [], dumps = [{{ path = {p:?} }}] }}\n"
+        );
+        let r = run_with(&flow, &[]);
+        let e = step_hashes(&r.reg, &r.flow, &r.res, &[0]).unwrap_err();
+        assert_eq!(e.code.as_str(), "APP0305");
+        assert_eq!(e.step.as_deref(), Some("r"));
     }
 
     #[test]
