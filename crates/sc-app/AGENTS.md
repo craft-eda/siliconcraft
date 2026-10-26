@@ -2,37 +2,28 @@
 
 ## Purpose
 
-Layer 4. Owns the concrete command registry (`registry.rs`, `builtin.rs`, `io/`), the app knobs, flows and their step hashes and contracts (`flow.rs`, `config.rs`, `contract.rs`, `prepare.rs`, `resolve.rs`), the session and flow runner (`session.rs`, `run.rs`), the step store and run directory (`store.rs`, `rundir.rs`), the diagnostic sinks (`sink/`), the severity policy, the build id and the code tables (`codes.rs`).
+Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.rs`, `builtin.rs`, `io/`), the app knobs, flows with their step hashes and contracts (`flow.rs`, `config.rs`, `contract.rs`, `prepare.rs`, `resolve.rs`), the session and flow runner (`session.rs`, `run.rs`), the step store and run directory (`store.rs`, `rundir.rs`), the diagnostic sinks (`sink/`), the severity policy, the build id and the code tables (`codes.rs`).
 
-- May depend on `sc-api`, `sc-db`, `sc-io`, `sc-kernel` and `sc-libbuild`.
-- May not depend on `sc-cli`. Nothing here reads the command line.
-- Its codes use the prefix `APP`. `codes::registered()` lists the codes of every crate.
-- Features: `parquet` (default) is the `metrics.parquet` sink; `tracy` is profiling. Both must keep building (`cargo xtask ci` checks `--no-default-features` and `--features tracy`).
+- Nothing here reads the command line; `sc-cli` does.
+- Codes use the prefix `APP`. `codes::registered()` lists the codes of every crate that has codes.
+- Features: `parquet` (default) is the `metrics.parquet` sink; `tracy` is profiling. The gate checks `--no-default-features` and `--features tracy`.
+- Design pages: `flows-and-step-hashes.md`, `step-contracts.md`, `run-directory-and-resume.md`.
 
 ## Invariants
 
-- The registry is the single table of commands. The CLI, the docs and bindings are generated from it. A bad registration gives `APP0001` to `APP0015` and is not registered.
+- The registry is the single table of commands. The CLI and the docs are generated from it. A bad registration gives `APP0001` to `APP0016` and is not registered.
 - A step's checkpoint hash covers the knobs of the namespaces its command declares, `run.seed`, `diag.*`, params, hooks and digests of the declared input files. Not the tool version.
-- `prepare` checks the facts of the whole flow before any step runs (`APP0701`, `APP0702`). The tests are in `contract.rs`.
-- Resume checks the stored hash, build and facts (`APP0602`, `APP0603`, `APP0704`). `--hermetic` makes an unknown build id `APP0302`.
+- `prepare` checks the facts of the whole flow before any step runs (`APP0701`, `APP0702`). Tests are in `contract.rs`.
+- Resume checks the stored hash, build and facts (`APP0602`, `APP0603`, `APP0704`). Under `--hermetic`, an unknown build id is `APP0302`.
 - Deterministic sinks (`events.jsonl`, `metrics.parquet`, `report/`) carry no wall-clock time, progress or host data.
-- Explanations of `APP` codes end with `Severity: <error|warning|note>.` `xtask/src/codes.rs` checks it, the prefixes and that each code is registered once.
-- Severity policy changes warnings and notes only; errors stay errors.
+- The severity policy changes warnings and notes only; errors stay errors.
+- `xtask/src/codes.rs` checks that every code constant is registered once, the prefixes and the severity line.
 
 ## Recurring mistakes
 
-- Command `meta` and contracts (`knobs`, `inputs`, `outputs`, `requires`, `provides`, `invalidates`) match what the command does. Input and output files and semantic knobs are declared, so the step hash covers them. Tests in `config.rs` (`input_file_changes_hash`) show how to prove it.
-- Diagnostics from a command reach the step with their codes and spans. Notes are folded.
-- `APP0801` (`LIB_BUILD_SILENT`) is only for a command that failed without an error diagnostic. Never use it to wrap a diagnostic that exists.
-- A failed command leaves the design untouched. Checks run before the first `Txn` call; on `Err` the transaction is dropped, never committed. Tests assert the epoch and undo, not only `content_eq`.
-- `Txn::design()` names are stale until commit (#140). Read names interned in the same transaction from the `Db`.
-- No silent defaults or silent changes. A value not given is `None` or a published default with a note.
-- One meaning per diagnostic code. Add a code instead of widening an explanation.
-- Algorithms and defaults cite a publication or our own measurement (`literature:`, `measured:`, `proposed`).
-- Determinism: no `HashMap` iteration order in any output; use `BTreeMap` or sorted keys.
-- Tests must be able to fail. Write them first and see them fail, or prove them with a mutation. Assert codes and message details.
-
-## Commands
-
-- Tests: `nix develop -c cargo nextest run -p sc-app`
-- Full gate: `nix develop -c cargo xtask ci`
+- Command `meta` and contracts (`knobs`, `inputs`, `outputs`, `requires`, `provides`, `invalidates`) match what the command does. Declare input and output files and semantic knobs, so the step hash covers them. `input_file_changes_hash` in `config.rs` shows the proof.
+- Diagnostics from a command reach the step with codes and spans. Notes are folded.
+- `APP0801` (`LIB_BUILD_SILENT`) is only for a command that failed without an error diagnostic.
+- A failed command leaves the design untouched. Checks run before the first `Txn` call; on `Err` drop the transaction, never commit. Tests assert the epoch and undo, not only `content_eq`.
+- On `Txn::design()`, looking up a name interned in the open transaction can panic (#140). Use `Db::name`.
+- Use `BTreeMap` or sorted keys for any output.

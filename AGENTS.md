@@ -18,7 +18,11 @@ Rust-first platform for physical-aware synthesis, growing into place-and-route.
 - Tools come from `nix develop`. CI runs `cargo xtask ci`.
 - Prefer agent-driven implementation. Give each job to the cheapest agent that can do it.
 - Short, simple technical language everywhere.
-- Each crate (and `xtask/`) carries its own `AGENTS.md` with crate rules and a one-line `CLAUDE.md` that imports it. A new crate gets both.
+- Each crate (and `xtask/`) carries its own `AGENTS.md` with crate rules and a one-line `CLAUDE.md` that imports it. A new crate gets both. Run a crate's tests with `nix develop -c cargo nextest run -p <crate>`.
+- Tests must be able to fail. Write them first and see them fail, or prove them with a mutation. Assert codes and message details; a test that only counts diagnostics is not a test.
+- One meaning per diagnostic code. Never widen a code's explanation to cover a new case; add a code. Explanations end with `Severity: <error|warning|note>.` (checked for `APP`, `DB` and `LB` codes).
+- Determinism: no `HashMap` iteration order in any output, IDs in creation order, floats written exactly, `-0.0` normalised, canonical encodings only.
+- Readers and checkpoint loaders never panic on file content and never allocate by a count read from the file.
 
 ## Agent skills
 
