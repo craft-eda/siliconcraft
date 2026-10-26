@@ -65,20 +65,35 @@ fn codes(r: &Report) -> Vec<String> {
     r.diags.iter().map(|d| d.code.as_str().to_owned()).collect()
 }
 
-fn has(r: &Report, code: &str) -> bool {
-    r.diags.iter().any(|d| d.code.as_str() == code)
-}
-
 fn ok(ir: &WordIr) -> Report {
     let r = run(ir, &table(0));
     assert!(r.diags.is_empty(), "{:?}", r.diags);
     r
 }
 
-fn bad(ir: &WordIr, code: &str) {
+/// Asserts an error of `code` about `op` whose message contains `text`.
+fn bad(ir: &WordIr, code: &str, op: OpId, text: &str) {
     let r = run(ir, &table(0));
     assert!(!r.is_ok(), "{:?}", r.diags);
-    assert!(has(&r, code), "want {code}, got {:?}", codes(&r));
+    expect(&r, code, op, text);
+}
+
+fn expect(r: &Report, code: &str, op: OpId, text: &str) {
+    let found = r.diags.iter().any(|d| {
+        d.code.as_str() == code && d.payload["op"] == op.raw() && d.message.contains(text)
+    });
+    assert!(
+        found,
+        "want {code} on {op} with {text:?}, got {:?}",
+        r.diags
+            .iter()
+            .map(|d| (d.code.as_str(), d.payload["op"].clone(), d.message.clone()))
+            .collect::<Vec<_>>()
+    );
+}
+
+fn count(r: &Report, code: &str) -> usize {
+    r.diags.iter().filter(|d| d.code.as_str() == code).count()
 }
 
 /// The index in the operand pool of operand `i` of `op`.
@@ -96,7 +111,7 @@ fn width_mismatch_is_wrd0101() {
     let add = nary(&mut ir, m, OpKind::Add, &[a, b]);
     ok(&ir);
     ir.args_value.set(slot(&ir, add, 1), c.raw());
-    bad(&ir, "WRD0101");
+    bad(&ir, "WRD0101", add, "operand widths [8, 4], result width 8");
 }
 
 #[test]
@@ -112,7 +127,7 @@ fn operand_count_is_wrd0102() {
     let [start, _] = *ir.ops_args.get(mul.raw());
     ir.args_value.push(a.raw());
     ir.ops_args.set(mul.raw(), [start, 3]);
-    bad(&ir, "WRD0102");
+    bad(&ir, "WRD0102", mul, "word.mul takes exactly 2 operands");
 }
 
 #[test]
@@ -122,10 +137,10 @@ fn dead_operand_is_wrd0103() {
     let a = input(&mut ir, m, "a", 8);
     let n = nary(&mut ir, m, OpKind::Not, &[a]);
     let nv = val(&ir, n);
-    output(&mut ir, m, "y", nv);
+    let out = output(&mut ir, m, "y", nv);
     ok(&ir);
     ir.ops_alive.set(n.raw(), false);
-    bad(&ir, "WRD0103");
+    bad(&ir, "WRD0103", out, "belongs to a missing or killed op");
 }
 
 #[test]
@@ -138,7 +153,7 @@ fn operand_of_another_module_is_wrd0103() {
     let not = nary(&mut ir, m, OpKind::Not, &[a]);
     ok(&ir);
     ir.args_value.set(slot(&ir, not, 0), b.raw());
-    bad(&ir, "WRD0103");
+    bad(&ir, "WRD0103", not, "belongs to wmod#1, not to wmod#0");
 }
 
 #[test]
@@ -148,17 +163,23 @@ fn duplicate_output_port_is_wrd0105() {
     let a = input(&mut ir, m, "a", 8);
     output(&mut ir, m, "y", a);
     ok(&ir);
-    output(&mut ir, m, "y", a);
-    bad(&ir, "WRD0105");
+    let second = output(&mut ir, m, "y", a);
+    bad(&ir, "WRD0105", second, "port name \"y\"");
 }
 
 #[test]
 fn duplicate_input_port_is_wrd0105() {
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
-    input(&mut ir, m, "a", 8);
-    input(&mut ir, m, "a", 4);
-    bad(&ir, "WRD0105");
+    let first = input(&mut ir, m, "a", 8);
+    let second = input(&mut ir, m, "a", 4);
+    let (first, second) = (ir.value_op(first), ir.value_op(second));
+    bad(
+        &ir,
+        "WRD0105",
+        second,
+        &format!("already the name of {first}"),
+    );
 }
 
 #[test]
@@ -168,10 +189,10 @@ fn two_drivers_is_wrd0113() {
     let a = input(&mut ir, m, "a", 8);
     let b = input(&mut ir, m, "b", 8);
     ok(&ir);
+    let (oa, ob) = (ir.value_op(a), ir.value_op(b));
     // The value of `b` claims `a`'s op as its driver.
-    ir.values_op.set(b.raw(), ir.value_op(a).raw());
-    let r = run(&ir, &table(0));
-    assert!(has(&r, "WRD0113"), "{:?}", codes(&r));
+    ir.values_op.set(b.raw(), oa.raw());
+    bad(&ir, "WRD0113", ob, &format!("but its op is {oa}"));
 }
 
 #[test]
@@ -180,8 +201,10 @@ fn value_without_driver_is_wrd0113() {
     let m = ir.add_module("top").unwrap();
     let a = input(&mut ir, m, "a", 8);
     // The op makes no result any more, while its value still names it.
-    ir.ops_results.set(ir.value_op(a).raw(), [a.raw(), 0]);
-    bad(&ir, "WRD0113");
+    let op = ir.value_op(a);
+    ir.ops_results.set(op.raw(), [a.raw(), 0]);
+    bad(&ir, "WRD0113", op, "in the results of 0 live ops");
+    bad(&ir, "WRD0116", op, "word.input has 0 results, not 1");
 }
 
 #[test]
@@ -190,7 +213,19 @@ fn duplicate_module_name_is_wrd0112() {
     ir.add_module("top").unwrap();
     ok(&ir);
     ir.add_module("top").unwrap();
-    bad(&ir, "WRD0112");
+    let r = run(&ir, &table(0));
+    assert!(!r.is_ok());
+    let d = r
+        .diags
+        .iter()
+        .find(|d| d.code.as_str() == "WRD0112")
+        .unwrap();
+    assert_eq!(d.payload["module"], "top");
+    assert!(
+        d.message.contains("wmod#1 has the name \"top\" of wmod#0"),
+        "{}",
+        d.message
+    );
 }
 
 #[test]
@@ -220,33 +255,25 @@ fn recursive_hierarchy_is_wrd0114() {
             None,
         )
         .unwrap();
-    ir.add_op(
-        b,
-        OpSpec::Inst {
-            callee: a,
-            name: "ib",
-            args: &[],
-        },
-        None,
-        None,
-    )
-    .unwrap();
+    let ib = ir
+        .add_op(
+            b,
+            OpSpec::Inst {
+                callee: a,
+                name: "ib",
+                args: &[],
+            },
+            None,
+            None,
+        )
+        .unwrap();
     ok(&ir);
     // `a` now instantiates `b`, which instantiates `a`.
     ir.ops_attr.set(ia.raw(), [b.raw(), ir.op_attr(ia)[1]]);
     let r = run(&ir, &table(0));
-    assert!(has(&r, "WRD0114"), "{:?}", codes(&r));
-    assert!(!has(&r, "WRD0106"));
-    let d = r
-        .diags
-        .iter()
-        .find(|d| d.code.as_str() == "WRD0114")
-        .unwrap();
-    assert!(
-        d.message.contains('a') && d.message.contains('b'),
-        "{}",
-        d.message
-    );
+    assert_eq!(count(&r, "WRD0114"), 1, "{:?}", codes(&r));
+    assert_eq!(count(&r, "WRD0106"), 0);
+    expect(&r, "WRD0114", ib, "recursive hierarchy: a -> b -> a");
 }
 
 #[test]
@@ -267,7 +294,7 @@ fn self_instance_is_wrd0114() {
         )
         .unwrap();
     ir.ops_attr.set(i.raw(), [a.raw(), ir.op_attr(i)[1]]);
-    bad(&ir, "WRD0114");
+    bad(&ir, "WRD0114", i, "recursive hierarchy: a -> a");
 }
 
 #[test]
@@ -292,17 +319,37 @@ fn instance_mismatch_is_wrd0106() {
         .unwrap();
     ok(&ir);
     // The callee input is now 4 bits wide.
-    let w = ir.value_width(ca);
-    assert_eq!(w, 8);
+    assert_eq!(ir.value_width(ca), 8);
     ir.values_width.set(ca.raw(), 4);
     let r = run(&ir, &table(0));
-    assert!(has(&r, "WRD0106"), "{:?}", codes(&r));
+    expect(
+        &r,
+        "WRD0106",
+        i,
+        "argument 0 has width 8, the input of c has width 4",
+    );
+    expect(
+        &r,
+        "WRD0106",
+        i,
+        "result 0 has width 8, the output of c has width 4",
+    );
     ir.values_width.set(ca.raw(), 8);
+    // One argument too many.
+    let [start, _] = *ir.ops_args.get(i.raw());
+    ir.args_value.push(x.raw());
+    ir.ops_args.set(i.raw(), [start, 2]);
+    bad(&ir, "WRD0106", i, "has 2 arguments, c has 1 inputs");
+    ir.ops_args.set(i.raw(), [start, 1]);
+    // One result too many.
+    let [first, _] = *ir.ops_results.get(i.raw());
+    ir.ops_results.set(i.raw(), [first, 2]);
+    bad(&ir, "WRD0106", i, "has 2 results, c has 1 outputs");
+    ir.ops_results.set(i.raw(), [first, 1]);
+    ok(&ir);
     // A dead callee.
     ir.modules_alive.set(c.raw(), false);
-    let r = run(&ir, &table(0));
-    assert!(has(&r, "WRD0106"), "{:?}", codes(&r));
-    let _ = i;
+    bad(&ir, "WRD0106", i, "is not live");
 }
 
 #[test]
@@ -334,7 +381,12 @@ fn async_reset_value_not_const_is_wrd0109() {
     ok(&ir);
     // Operands: clk, d, rst, value.
     ir.args_value.set(slot(&ir, reg, 3), other.raw());
-    bad(&ir, "WRD0109");
+    bad(
+        &ir,
+        "WRD0109",
+        reg,
+        "the asynchronous reset value wval#3 of wop#5 is not the result of a word.const op",
+    );
 }
 
 #[test]
@@ -383,10 +435,13 @@ fn reset_flag_bits_not_valid_is_wrd0109() {
         )
         .unwrap();
     ok(&ir);
-    for flags in [4, 8, 1 << 31] {
+    for (flags, text) in [
+        (4, "an asynchronous reset without a reset"),
+        (8, "set a bit above bit 2"),
+        (1 << 31, "set a bit above bit 2"),
+    ] {
         ir.ops_attr.set(reg.raw(), [flags, 0]);
-        let r = run(&ir, &table(0));
-        assert!(has(&r, "WRD0109"), "{flags}: {:?}", codes(&r));
+        bad(&ir, "WRD0109", reg, text);
     }
 }
 
@@ -399,10 +454,15 @@ fn constant_pool_is_checked() {
     let op = ir.value_op(c);
     let [start, _] = ir.op_attr(op);
     ir.consts_words.set(start, 0xf5);
-    bad(&ir, "WRD0109");
+    bad(&ir, "WRD0109", op, "a bit set above its width of 4");
     ir.consts_words.set(start, 5);
     ir.ops_attr.set(op.raw(), [start, 7]);
-    bad(&ir, "WRD0109");
+    bad(
+        &ir,
+        "WRD0109",
+        op,
+        "constant words 0+7 of wop#0 are outside the pool",
+    );
 }
 
 #[test]
@@ -430,6 +490,10 @@ fn comb_cycle_is_wrd0104() {
         d[0].message
     );
     assert_eq!(d[0].severity, Severity::Error);
+    assert_eq!(d[0].payload["op"], x);
+    assert_eq!(d[0].payload["module"], "top");
+    assert_eq!(d[0].payload["ops"], serde_json::json!([x, y]));
+    assert!(d[0].message.starts_with("combinational cycle in top: "));
 }
 
 #[test]
@@ -439,7 +503,12 @@ fn self_loop_is_wrd0104() {
     let a = input(&mut ir, m, "a", 8);
     let n = nary(&mut ir, m, OpKind::Not, &[a]);
     ir.set_arg(n, 0, val(&ir, n)).unwrap();
-    bad(&ir, "WRD0104");
+    bad(
+        &ir,
+        "WRD0104",
+        n,
+        &format!("combinational cycle in top: {n}"),
+    );
 }
 
 #[test]
@@ -496,7 +565,12 @@ fn clock_gate_enable_cuts_cycle() {
     ok(&ir);
     // The clock operand is a combinational path.
     ir.set_arg(cg, 0, q).unwrap();
-    bad(&ir, "WRD0104");
+    bad(
+        &ir,
+        "WRD0104",
+        cg,
+        &format!("combinational cycle in top: {cg}"),
+    );
 }
 
 /// A callee `c` with inputs `a`, `b` and outputs `y0 = not a`, `y1 = not b`, or with a
@@ -560,7 +634,12 @@ fn inst_summary_cycle_is_wrd0104() {
     let m = ir.op_module(i);
     let n = nary(&mut ir, m, OpKind::Not, &[y0]);
     ir.set_arg(i, 1, val(&ir, n)).unwrap();
-    bad(&ir, "WRD0104");
+    bad(
+        &ir,
+        "WRD0104",
+        i,
+        &format!("combinational cycle in top: {i}, {n}"),
+    );
 }
 
 #[test]
@@ -587,7 +666,12 @@ fn inst_summary_is_per_port() {
     ok(&ir);
     // Feeding y1 into `b` is one.
     ir.set_arg(i, 2, val(&ir, n)).unwrap();
-    bad(&ir, "WRD0104");
+    bad(
+        &ir,
+        "WRD0104",
+        i,
+        &format!("combinational cycle in top: {i}, {n}"),
+    );
 }
 
 fn tagged(ir: &mut WordIr, m: WModuleId, r: u32) -> OpId {
@@ -609,7 +693,7 @@ fn dead_dp_region_is_wrd0107() {
     let _ = t.commit("regions");
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
-    tagged(&mut ir, m, 0);
+    let op = tagged(&mut ir, m, 0);
     let t0 = db.snapshot().design.dp_regions.clone();
     assert_eq!(run(&ir, &t0).diags.len(), 0);
     let mut t = db.begin();
@@ -617,23 +701,25 @@ fn dead_dp_region_is_wrd0107() {
     let _ = t.commit("dissolve");
     let t1 = db.snapshot().design.dp_regions.clone();
     let r = run(&ir, &t1);
-    assert!(has(&r, "WRD0107"), "{:?}", codes(&r));
+    expect(&r, "WRD0107", op, "dp_region#0 of wop#0 is dissolved");
+    assert_eq!(count(&r, "WRD0107"), 1);
 }
 
 #[test]
 fn dp_region_out_of_range_is_wrd0107() {
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
-    tagged(&mut ir, m, 3);
+    let op = tagged(&mut ir, m, 3);
     let t = table(2);
-    assert!(has(&run(&ir, &t), "WRD0107"));
-    assert!(has(&run(&ir.golden(), &t), "WRD0107"));
+    let text = "dp_region#3 of wop#0 is outside the region table of 2 rows";
+    expect(&run(&ir, &t), "WRD0107", op, text);
+    expect(&run(&ir.golden(), &t), "WRD0107", op, text);
     // A killed op is still checked for range.
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
     let op = tagged(&mut ir, m, 3);
     ir.kill_op(op).unwrap();
-    assert!(has(&run(&ir, &t), "WRD0107"));
+    expect(&run(&ir, &t), "WRD0107", op, text);
 }
 
 #[test]
@@ -659,10 +745,16 @@ fn dp_region_across_modules_is_wrd0107() {
     let m = ir.add_module("a").unwrap();
     let n = ir.add_module("b").unwrap();
     tagged(&mut ir, m, 0);
-    tagged(&mut ir, n, 0);
+    let second = tagged(&mut ir, n, 0);
     let t = table(1);
-    assert!(has(&run(&ir, &t), "WRD0107"));
-    assert!(has(&run(&ir.golden(), &t), "WRD0107"));
+    expect(
+        &run(&ir, &t),
+        "WRD0107",
+        second,
+        "dp_region#0 has ops in wmod#0 and in wmod#1",
+    );
+    // A golden value is checked for range only.
+    assert_eq!(codes(&run(&ir.golden(), &t)), Vec::<String>::new());
 }
 
 #[test]
@@ -677,7 +769,12 @@ fn results_out_of_order_is_wrd0108() {
     ir.ops_results.set(ob.raw(), [0, 1]);
     ir.values_op.set(0, ob.raw());
     ir.values_op.set(1, oa.raw());
-    bad(&ir, "WRD0108");
+    bad(
+        &ir,
+        "WRD0108",
+        oa,
+        "results of wop#0 start at wval#1, the next free value is wval#0",
+    );
 }
 
 #[test]
@@ -691,7 +788,12 @@ fn port_index_gap_is_wrd0108() {
     let ob = ir.value_op(b);
     let [name, _] = ir.op_attr(ob);
     ir.ops_attr.set(ob.raw(), [name, 5]);
-    bad(&ir, "WRD0108");
+    bad(
+        &ir,
+        "WRD0108",
+        ob,
+        "wop#1 has port index 5, its place in the order of its direction is 1",
+    );
     ir.ops_attr.set(ob.raw(), [name, 1]);
     ok(&ir);
     // Indices are per direction: the output is output 0, not port 2.
@@ -699,7 +801,12 @@ fn port_index_gap_is_wrd0108() {
     let [yn, yi] = ir.op_attr(y);
     assert_eq!(yi, 0);
     ir.ops_attr.set(y.raw(), [yn, 2]);
-    bad(&ir, "WRD0108");
+    bad(
+        &ir,
+        "WRD0108",
+        y,
+        "wop#2 has port index 2, its place in the order of its direction is 0",
+    );
 }
 
 #[test]
@@ -746,6 +853,7 @@ fn onehot_unknown_select_noted() {
     assert_eq!(codes(&r), ["WRD0110"]);
     assert_eq!(r.diags[0].severity, Severity::Note);
     assert_eq!(r.assumed, [op]);
+    assert_eq!(r.diags[0].payload["op"], op.raw());
     assert!(r.is_ok());
 }
 
@@ -757,14 +865,15 @@ fn onehot_const_two_hot_warns() {
     assert_eq!(r.diags[0].severity, Severity::Warning);
     assert_eq!(r.assumed.len(), 0);
     assert!(r.is_ok());
-    let _ = op;
+    expect(&r, "WRD0111", op, "is never one-hot");
 }
 
 #[test]
 fn onehot_const_zero_warns() {
-    let (ir, _) = onehot_with_select(2, Some(0));
+    let (ir, op) = onehot_with_select(2, Some(0));
     let r = run(&ir, &table(0));
     assert_eq!(codes(&r), ["WRD0111"]);
+    expect(&r, "WRD0111", op, "is never one-hot");
 }
 
 #[test]
@@ -1099,4 +1208,74 @@ proptest! {
         let g = run(&ir.golden(), &regions);
         prop_assert!(g.is_ok());
     }
+}
+
+#[test]
+fn wrong_result_count_is_wrd0116() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    let n = nary(&mut ir, m, OpKind::Not, &[a]);
+    ok(&ir);
+    let [first, _] = *ir.ops_results.get(n.raw());
+    ir.ops_results.set(n.raw(), [first, 2]);
+    bad(&ir, "WRD0116", n, "word.not has 2 results, not 1");
+    let r = run(&ir, &table(0));
+    assert_eq!(count(&r, "WRD0101"), 0, "{:?}", codes(&r));
+}
+
+#[test]
+fn string_out_of_range_is_wrd0117() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    let op = ir.value_op(a);
+    let [_, index] = ir.op_attr(op);
+    ir.ops_attr.set(op.raw(), [999, index]);
+    bad(&ir, "WRD0117", op, "the port name of wop#0 is wstr#999");
+    let r = run(&ir, &table(0));
+    assert_eq!(count(&r, "WRD0117"), 1, "{:?}", codes(&r));
+    assert_eq!(count(&r, "WRD0105"), 0);
+}
+
+#[test]
+fn module_name_out_of_range_is_wrd0117() {
+    let mut ir = WordIr::new();
+    let a = ir.add_module("a").unwrap();
+    let b = ir.add_module("b").unwrap();
+    ir.modules_name.set(a.raw(), 999);
+    ir.modules_name.set(b.raw(), 999);
+    let r = run(&ir, &table(0));
+    assert_eq!(count(&r, "WRD0117"), 2, "{:?}", codes(&r));
+    assert_eq!(count(&r, "WRD0112"), 0);
+    let d = &r.diags[0];
+    assert_eq!(d.payload["module"], a.raw());
+    assert!(d.message.contains("wmod#0 is wstr#999"), "{}", d.message);
+}
+
+#[test]
+fn result_range_overflow_does_not_panic() {
+    let mut ir = WordIr::new();
+    let c = callee(&mut ir, false);
+    let (i, _, _) = parent(&mut ir, c);
+    ir.ops_results.set(i.raw(), [u32::MAX, 2]);
+    let r = run(&ir, &table(0));
+    expect(&r, "WRD0113", i, "results 4294967295+2 outside");
+}
+
+#[test]
+fn value_level_diagnostics_name_the_op() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    let op = ir.value_op(a);
+    ir.ops_results.set(op.raw(), [a.raw(), 0]);
+    let r = run(&ir, &table(0));
+    let d = r
+        .diags
+        .iter()
+        .find(|d| d.code.as_str() == "WRD0113" && d.message.starts_with("wval#"))
+        .unwrap();
+    assert_eq!(d.payload["op"], op.raw());
+    assert_eq!(d.payload["module"], "top");
 }

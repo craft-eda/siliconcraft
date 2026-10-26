@@ -12,6 +12,7 @@ use sc_db::tables::DpRegionTable;
 
 use crate::codes::{
     WRD0101, WRD0102, WRD0103, WRD0105, WRD0106, WRD0107, WRD0108, WRD0109, WRD0112, WRD0113,
+    WRD0116, WRD0117,
 };
 use crate::ids::{MAX_WIDTH, OpId, StrId};
 use crate::ir::{Role, WordIr, check_reg_flags};
@@ -137,17 +138,20 @@ impl<'a> Ctx<'a> {
         m < self.mods && *self.ir.modules_alive.get(m)
     }
 
-    /// The name of a module, `?` when its name is not a string.
-    pub(crate) fn module_name(&self, m: u32) -> String {
+    /// The name of a module, or `None` when `m` or its name is out of range.
+    fn valid_module_name(&self, m: u32) -> Option<&'a str> {
         if m >= self.mods {
-            return "?".to_owned();
+            return None;
         }
         let s = *self.ir.modules_name.get(m);
-        if s < self.ir.strings.len() {
-            self.ir.str(StrId::new(s)).to_owned()
-        } else {
-            "?".to_owned()
-        }
+        (s < self.ir.strings.len()).then(|| self.ir.str(StrId::new(s)))
+    }
+
+    /// The name of a module for a message: its ID when it has no valid name (`check_modules`
+    /// reports that).
+    pub(crate) fn module_name(&self, m: u32) -> String {
+        self.valid_module_name(m)
+            .map_or_else(|| format!("wmod#{m}"), str::to_owned)
     }
 
     /// The operands of an op, or `None` when its range leaves the pool.
@@ -249,14 +253,35 @@ pub fn verify(ir: &WordIr, dp_regions: &DpRegionTable, opts: &VerifyOptions<'_>)
     }
 }
 
-/// Live module names are unique.
+/// The `StrId` a module holds as its name.
+fn ir_name_id(ctx: &Ctx<'_>, m: u32) -> u32 {
+    *ctx.ir.modules_name.get(m)
+}
+
+/// Live module names are valid strings and unique.
 fn check_modules(ctx: &Ctx<'_>, sink: &mut Sink) {
     let mut seen: BTreeMap<String, u32> = BTreeMap::new();
     for m in 0..ctx.mods {
         if !ctx.module_alive(m) {
             continue;
         }
-        let name = ctx.module_name(m);
+        let Some(name) = ctx.valid_module_name(m) else {
+            sink.push(
+                Obj::Module,
+                m,
+                Diagnostic::error(
+                    WRD0117,
+                    format!(
+                        "the name of wmod#{m} is wstr#{}, outside the {} strings",
+                        ir_name_id(ctx, m),
+                        ctx.ir.strings.len()
+                    ),
+                )
+                .with_payload(serde_json::json!({"module": m})),
+            );
+            continue;
+        };
+        let name = name.to_owned();
         if let Some(first) = seen.get(&name) {
             sink.push(
                 Obj::Module,
@@ -323,9 +348,12 @@ fn check_drivers(ctx: &Ctx<'_>, sink: &mut Sink) {
             sink.push(
                 Obj::Value,
                 v,
-                Diagnostic::error(
-                    WRD0113,
-                    format!("wval#{v} is in the results of {n} live ops, not one"),
+                ctx.about_op(
+                    Diagnostic::error(
+                        WRD0113,
+                        format!("wval#{v} is in the results of {n} live ops, not one"),
+                    ),
+                    op,
                 ),
             );
         }
@@ -402,7 +430,7 @@ fn check_ports(ctx: &Ctx<'_>, sink: &mut Sink) {
         for o in ports {
             let s = ir.ops_attr.get(o)[0];
             if s >= ir.strings.len() {
-                ctx.fault(sink, o, WRD0105, format!("wop#{o} has no valid port name"));
+                // check_op reports the string.
                 continue;
             }
             let name = ir.str(StrId::new(s));
@@ -446,6 +474,9 @@ fn check_regions(ctx: &Ctx<'_>, table: &DpRegionTable, sink: &mut Sink) {
         }
         if ir.role() == Role::Working && !table.is_alive(r) {
             ctx.fault(sink, o, WRD0107, format!("{r} of wop#{o} is dissolved"));
+        }
+        if ir.role() == Role::Golden {
+            continue;
         }
         let m = *ir.ops_module.get(o);
         match home.get(&r.raw()) {
@@ -570,8 +601,7 @@ fn check_op(ctx: &Ctx<'_>, sink: &mut Sink, o: u32) {
             }
         })
         .collect();
-    let opt_widths = widths;
-    let widths: Option<Vec<u32>> = opt_widths.iter().copied().collect();
+    let all_widths: Option<Vec<u32>> = widths.iter().copied().collect();
 
     // The results.
     let res = ctx.results_of(o);
@@ -588,7 +618,7 @@ fn check_op(ctx: &Ctx<'_>, sink: &mut Sink, o: u32) {
             ctx.fault(
                 sink,
                 o,
-                WRD0101,
+                WRD0116,
                 format!("{} has {result_count} results, not {want}", kind.name()),
             );
         } else if want == 1 && !res.is_empty() {
@@ -614,15 +644,24 @@ fn check_op(ctx: &Ctx<'_>, sink: &mut Sink, o: u32) {
     // Attributes that need no operand.
     match kind {
         OpKind::Input | OpKind::Output if attr[0] >= ir.strings.len() => {
-            ctx.fault(sink, o, WRD0105, format!("wop#{o} has no valid port name"));
+            ctx.fault(
+                sink,
+                o,
+                WRD0117,
+                format!(
+                    "the port name of wop#{o} is wstr#{}, outside the {} strings",
+                    attr[0],
+                    ir.strings.len()
+                ),
+            );
         }
         OpKind::Const => check_const(ctx, sink, o, rw),
-        OpKind::Inst => check_inst(ctx, sink, o, &args, &opt_widths),
+        OpKind::Inst => check_inst(ctx, sink, o, &args, &widths),
         _ => {}
     }
 
     // The width rules.
-    let Some(w) = widths else {
+    let Some(w) = all_widths else {
         return;
     };
     let name = kind.name();
@@ -893,7 +932,7 @@ fn check_inst(ctx: &Ctx<'_>, sink: &mut Sink, o: u32, args: &[u32], widths: &[Op
             ),
         );
     }
-    let [first, count] = *ir.ops_results.get(o);
+    let [_, count] = *ir.ops_results.get(o);
     if count as usize != outputs.len() {
         ctx.fault(
             sink,
@@ -906,12 +945,11 @@ fn check_inst(ctx: &Ctx<'_>, sink: &mut Sink, o: u32, args: &[u32], widths: &[Op
         );
         return;
     }
-    for (j, out) in outputs.iter().enumerate() {
+    for (j, (r, out)) in ctx.results_of(o).zip(outputs).enumerate() {
         let Some(src) = ctx.args_of(*out).and_then(|a| a.first().copied()) else {
             continue;
         };
-        let r = first + u32::try_from(j).unwrap_or(0);
-        if src < ctx.values && r < ctx.values {
+        if src < ctx.values {
             let want = *ir.values_width.get(src);
             let got = *ir.values_width.get(r);
             if got != want {

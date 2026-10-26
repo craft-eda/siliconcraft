@@ -41,6 +41,10 @@ pub const WRD0113: Code = Code::new("WRD0113");
 pub const WRD0114: Code = Code::new("WRD0114");
 /// A constant does not fit its width.
 pub const WRD0115: Code = Code::new("WRD0115");
+/// An op has the wrong number of results.
+pub const WRD0116: Code = Code::new("WRD0116");
+/// A string reference is out of range.
+pub const WRD0117: Code = Code::new("WRD0117");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -68,9 +72,9 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WRD0101,
         summary: "width rule violated",
-        explanation: "The widths of the operands or the result break the rule of the op, a \
-                      width is zero or above the maximum, or an op has the wrong number of \
-                      results. The message names the rule. Severity: error.",
+        explanation: "The widths of the operands or the result break the rule of the op, or a \
+                      width is zero or above the maximum. The message names the rule. \
+                      Severity: error.",
     },
     CodeInfo {
         code: WRD0102,
@@ -93,14 +97,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WRD0105,
         summary: "port rule violated",
-        explanation: "Two ports of one module have the same name, or a port op has no valid name. The message names the module and the port. Severity: error.",
+        explanation: "Two live ports of one module have the same name, as inputs or outputs. \
+                      The message names the two ops. Severity: error.",
     },
     CodeInfo {
         code: WRD0106,
         summary: "instance does not match its module",
-        explanation: "An instance has another number of arguments than the callee has inputs, \
-                      or an argument has another width than the input. The message names the \
-                      instance and the port. Severity: error.",
+        explanation: "An instance does not match the ports of its module: the callee is not \
+                      live, the number of arguments differs from the number of inputs, an \
+                      argument has another width than its input, the number of results differs \
+                      from the number of outputs, or a result has another width than its \
+                      output. The message names the instance and the port. Severity: error.",
     },
     CodeInfo {
         code: WRD0107,
@@ -152,6 +159,20 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A constant has a bit set above its width. The message gives the value \
                       and the width. Widen the constant or reduce the value. Severity: error.",
     },
+    CodeInfo {
+        code: WRD0116,
+        summary: "op has the wrong number of results",
+        explanation: "An op other than an instance has a number of results that its kind does \
+                      not make: none for `word.output`, one for every other kind. The message \
+                      names the op and the counts. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0117,
+        summary: "string reference out of range",
+        explanation: "The name of a module or of a port is the ID of a string that is not in \
+                      the string table. The message names the object and the ID. Severity: \
+                      error.",
+    },
 ];
 
 #[cfg(test)]
@@ -172,6 +193,6 @@ mod tests {
                 c.code.as_str()
             );
         }
-        assert_eq!(seen.len(), 18);
+        assert_eq!(seen.len(), 20);
     }
 }
