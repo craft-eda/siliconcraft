@@ -80,13 +80,12 @@ pub const VLG0112: Code = Code::new("VLG0112");
 pub const VLG0113: Code = Code::new("VLG0113");
 /// An `x` or `z` constant left unconnected (note, folded per module).
 pub const VLG0114: Code = Code::new("VLG0114");
+/// A Verilog select that is out of range, against the declared direction, or on a scalar.
+pub const VLG0115: Code = Code::new("VLG0115");
 /// A stub module replaced by a library cell (note).
 pub const VLG0116: Code = Code::new("VLG0116");
 /// A module with the name of a library cell.
 pub const VLG0117: Code = Code::new("VLG0117");
-
-/// A Verilog select that is out of range, against the declared direction, or on a scalar.
-pub const VLG0115: Code = Code::new("VLG0115");
 /// A net, port or instance connection that uses a reserved net name.
 pub const VLG0118: Code = Code::new("VLG0118");
 /// A net tied to both 0 and 1.
@@ -392,6 +391,13 @@ pub const CODES: &[CodeInfo] = &[
                       Severity: note.",
     },
     CodeInfo {
+        code: VLG0115,
+        summary: "bad select",
+        explanation: "A select names a bit that the net does not have, a part select that \
+                      runs against the declared direction of the net, or a select on a \
+                      scalar net. Severity: error. Fix the select.",
+    },
+    CodeInfo {
         code: VLG0116,
         summary: "stub module replaced by a library cell",
         explanation: "A module has the name of a library cell and no instances, assigns or \
@@ -404,13 +410,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A module with instances, assigns or wires has the name of a library \
                       cell, so an instance of that name would be ambiguous. Severity: error. \
                       Rename the module.",
-    },
-    CodeInfo {
-        code: VLG0115,
-        summary: "bad select",
-        explanation: "A select names a bit that the net does not have, a part select that \
-                      runs against the declared direction of the net, or a select on a \
-                      scalar net. Severity: error. Fix the select.",
     },
     CodeInfo {
         code: VLG0118,
