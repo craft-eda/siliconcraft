@@ -9,7 +9,7 @@ use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
 use sc_db::{LibSet, LoadedLib};
 use sc_io::bookshelf::{
-    BKS0005, BKS0106, BKS0115, BKS0203, FileNames, Files, load, masters, read, site_size, write,
+    BKS0106, BKS0115, BKS0117, BKS0203, FileNames, Files, load, masters, read, site_size, write,
 };
 use sc_kernel::Ctx;
 use sc_libbuild::{LibSyntheticKnobs, SourceFile, build_synthetic, source};
@@ -126,7 +126,7 @@ impl Command<Ctx> for ReadBookshelfCmd {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
                 Diagnostic::error(
-                    BKS0005,
+                    BKS0117,
                     format!("`{}` has no file stem to name the top module", p.nodes),
                 )
             })?
@@ -590,6 +590,19 @@ mod tests {
         assert_eq!(before.epoch, after.epoch);
         assert!(before.design.content_eq(&after.design));
         assert!(!dir.path().join("b.sclib").exists());
+    }
+
+    #[test]
+    fn nodes_path_without_a_file_stem_is_bks0117() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        copy_tiny(dir.path());
+        let mut p = read_params(dir.path(), "a.sclib");
+        p["nodes"] = json!("..");
+        let mut ctx = ctx();
+        let e = run(&reg, "io.read_bookshelf", &mut ctx, p).unwrap_err();
+        assert_eq!(e.code.as_str(), "BKS0117");
+        assert!(e.message.contains("`..` has no file stem"), "{}", e.message);
     }
 
     #[test]

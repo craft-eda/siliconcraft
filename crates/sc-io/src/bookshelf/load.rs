@@ -22,8 +22,8 @@ use sc_db::{DbError, LibSet, MasterRef, PlaceStatus, Txn};
 use crate::bookshelf::masters::Masters;
 use crate::bookshelf::model::{Bookshelf, BsOrient, Fixed, NodeKind};
 use crate::codes::{
-    BKS0005, BKS0101, BKS0102, BKS0103, BKS0104, BKS0105, BKS0106, BKS0107, BKS0108, BKS0109,
-    BKS0113, BKS0114,
+    BKS0101, BKS0102, BKS0103, BKS0104, BKS0105, BKS0106, BKS0107, BKS0108, BKS0109, BKS0113,
+    BKS0114, BKS0116,
 };
 
 /// Errors shown per code; the rest are counted.
@@ -86,7 +86,7 @@ fn short(s: &str) -> String {
 fn count(n: usize, what: &str) -> Result<u32, Diagnostic> {
     u32::try_from(n).map_err(|_| {
         Diagnostic::error(
-            BKS0005,
+            BKS0116,
             format!("the design has {n} {what}, more than 4294967295"),
         )
     })
@@ -146,9 +146,9 @@ pub fn scale_advice(dbu: DbuPerMicron, v: f64, e: &UnitError) -> String {
     }
     match dbu.exact_scale(v, MAX_SCALE) {
         Some(s) => format!("; lib.synthetic.scale is {have}, use {s} or a multiple of it"),
-        None => format!(
-            "; lib.synthetic.scale is {have} and no scale up to {MAX_SCALE} makes it exact"
-        ),
+        None => {
+            format!("; lib.synthetic.scale is {have} and no scale up to {MAX_SCALE} makes it exact")
+        }
     }
 }
 
@@ -670,4 +670,19 @@ pub fn load(
     let (plan, mut notes) = validate(b, m, &libs, txn)?;
     notes.extend(apply(b, m, libs, top, txn, &plan)?);
     Ok((plan.summary, notes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn a_count_above_32_bits_is_bks0116() {
+        assert_eq!(count(7, "nodes").unwrap(), 7);
+        let n = usize::try_from(u64::from(u32::MAX) + 1).unwrap();
+        let e = count(n, "net pins").unwrap_err();
+        assert_eq!(e.code.as_str(), "BKS0116");
+        assert!(e.message.contains("4294967296 net pins"), "{}", e.message);
+    }
 }

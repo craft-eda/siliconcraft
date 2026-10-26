@@ -11,7 +11,7 @@ use crate::bookshelf::model::{
     Aux, Bookshelf, BsOrient, FileKind, Fixed, Net, NetPin, Node, NodeKind, PinDir, Place, SclRow,
 };
 use crate::bookshelf::scan::{Kind, Scanner, Tok};
-use crate::codes::{BKS0001, BKS0002, BKS0003, BKS0004, BKS0005, BKS0006, BKS0007};
+use crate::codes::{BKS0001, BKS0002, BKS0003, BKS0004, BKS0005, BKS0006, BKS0007, BKS0118};
 use crate::coverage::{Tally, lookup};
 use crate::{ReadResult, Span, Spanned, check_len, num};
 
@@ -84,11 +84,12 @@ impl<'a> Rd<'a> {
         if self.errors < MAX_ERRORS {
             return Ok(());
         }
-        let at = Span::from_range(0, 0);
-        Err(self.fail(
-            BKS0001,
-            format!("more than {MAX_ERRORS} errors, giving up"),
-            at,
+        Err(Diagnostic::error(
+            BKS0118,
+            format!(
+                "`{}` has more than {MAX_ERRORS} errors, giving up",
+                self.file
+            ),
         ))
     }
 
@@ -1322,6 +1323,19 @@ mod tests {
         }
         let diags = read_nodes(&src, "a").unwrap_err();
         assert!(diags.len() <= 101, "{}", diags.len());
+        let last = diags.last().unwrap();
+        assert_eq!(last.code.as_str(), "BKS0118");
+        assert!(last.locations.is_empty());
+        assert!(
+            last.message.contains("more than 100 errors"),
+            "{}",
+            last.message
+        );
+        assert!(
+            diags[..diags.len() - 1]
+                .iter()
+                .all(|d| d.code.as_str() == "BKS0001")
+        );
     }
 
     #[test]

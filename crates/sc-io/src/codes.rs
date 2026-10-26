@@ -46,6 +46,12 @@ pub const BKS0113: Code = Code::new("BKS0113");
 pub const BKS0114: Code = Code::new("BKS0114");
 /// A Bookshelf design without rows: the site defaults to 1 by 1 and there is no die (note).
 pub const BKS0115: Code = Code::new("BKS0115");
+/// A Bookshelf design with more nodes, nets, pins, terminals or rows than 32 bits count.
+pub const BKS0116: Code = Code::new("BKS0116");
+/// A `.nodes` path with no file stem to name the top module.
+pub const BKS0117: Code = Code::new("BKS0117");
+/// A Bookshelf file with more errors than the reader reports.
+pub const BKS0118: Code = Code::new("BKS0118");
 /// The database units per micron are not exact in decimal.
 pub const BKS0201: Code = Code::new("BKS0201");
 /// A connected master pin has no shapes, so it has no offset.
@@ -68,6 +74,8 @@ pub const BKS0209: Code = Code::new("BKS0209");
 pub const BKS0210: Code = Code::new("BKS0210");
 /// A name that Bookshelf cannot hold.
 pub const BKS0211: Code = Code::new("BKS0211");
+/// A row orientation or pin direction written as the nearest Bookshelf form (note).
+pub const BKS0212: Code = Code::new("BKS0212");
 
 /// The input is longer than `u32::MAX` bytes, so spans cannot address it.
 pub const IO0001: Code = Code::new("IO0001");
@@ -352,8 +360,8 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The masters or the library set do not belong to the design: a \
                       master has no library cell `m<k>`, a cell has other pins or \
                       another size than the master, the library site is not `core` or \
-                      differs from the rows, the design repeats a node name, or the \
-                      counts of `Masters` differ from the design. Severity: error.",
+                      differs from the rows, or the masters were made from another design \
+                      (for example one that repeats a node name). Severity: error.",
     },
     CodeInfo {
         code: BKS0115,
@@ -361,6 +369,27 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The `.scl` file has no rows, so the design has no die and the \
                       synthetic library uses a placement site of 1 by 1 Bookshelf units. \
                       Severity: note.",
+    },
+    CodeInfo {
+        code: BKS0116,
+        summary: "Bookshelf design count does not fit 32 bits",
+        explanation: "The design has more nodes, nets, net pins, terminals or rows than \
+                      4294967295, which the database cannot number. The message names the \
+                      count. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0117,
+        summary: "nodes path has no file stem",
+        explanation: "The top module is named after the file stem of the `.nodes` path, \
+                      and the path has none, such as `..` or an empty path. Severity: \
+                      error. Give a path that ends in a file name.",
+    },
+    CodeInfo {
+        code: BKS0118,
+        summary: "too many Bookshelf errors",
+        explanation: "A Bookshelf file has more errors than the reader reports, so it \
+                      stopped reading. The error has no location. Severity: error. Fix \
+                      the errors above and read again.",
     },
     CodeInfo {
         code: BKS0201,
@@ -432,6 +461,15 @@ pub const CODES: &[CodeInfo] = &[
         summary: "name cannot be written in Bookshelf",
         explanation: "An instance or net name is empty or has white space, a control \
                       character, `#` or `:`, so a Bookshelf file cannot hold it. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0212,
+        summary: "row orientation or pin direction written as the nearest Bookshelf form",
+        explanation: "The design has rows with an orientation other than N, or pins with \
+                      the direction internal. A Bookshelf file has no row orientation, so \
+                      the writer writes `Siteorient : 1`, and no internal pin direction, \
+                      so it writes `B`. One note per write, with the counts. Severity: \
+                      note.",
     },
     CodeInfo {
         code: IO0001,
@@ -963,6 +1001,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 100);
+        assert_eq!(CODES.len(), 104);
     }
 }

@@ -142,7 +142,10 @@ mod tests {
         assert_eq!(one.exact_scale(0.3333333, 1_000_000), None);
         // The limit is part of the answer.
         assert_eq!(one.exact_scale(0.125, 4), None);
-        assert_eq!(DbuPerMicron::new(3).unwrap().exact_scale(0.5, 1_000_000), Some(6));
+        assert_eq!(
+            DbuPerMicron::new(3).unwrap().exact_scale(0.5, 1_000_000),
+            Some(6)
+        );
     }
 
     #[test]

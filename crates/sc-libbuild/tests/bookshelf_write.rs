@@ -377,6 +377,74 @@ fn unplaced_instances_give_one_note() {
 }
 
 #[test]
+fn rows_and_pins_without_a_bookshelf_form_give_one_note() {
+    // A row that is not N: the file has no row orientation.
+    let d = edited(|t, _, set| {
+        let site = set.sites()[0].name.clone();
+        t.add_row(
+            "r2",
+            &site,
+            Point { x: 0, y: 32 },
+            Orient::FS,
+            24,
+            Point { x: 1, y: 0 },
+        );
+    });
+    let w = write(&d, &files()).unwrap();
+    assert_eq!(w.notes.len(), 1, "{:?}", w.notes);
+    assert_eq!(w.notes[0].code.as_str(), "BKS0212");
+    assert_eq!(w.notes[0].severity, sc_api::diag::Severity::Note);
+    assert!(
+        w.notes[0]
+            .message
+            .starts_with("1 row with an orientation other than N"),
+        "{}",
+        w.notes[0].message
+    );
+    assert!(
+        !w.notes[0].message.contains("pin"),
+        "{}",
+        w.notes[0].message
+    );
+    // Internal pins: written as B, counted per net pin.
+    let b = tiny();
+    let m = masters(&b).unwrap();
+    let mut src = source("b", &m, site_size(&b).unwrap().unwrap());
+    for master in &mut src.masters {
+        for p in &mut master.pins {
+            p.direction = sc_db::library::model::PinDirection::Internal;
+        }
+    }
+    let built = build_synthetic(&src, &[], &SyntheticKnobs::default(), "t").unwrap();
+    let l = LibSet::from_libraries(
+        "tt",
+        vec![LoadedLib {
+            path: "b.sclib".to_owned(),
+            digest: built.digest,
+            library: Arc::new(built.library),
+        }],
+    )
+    .unwrap();
+    let mut db = Db::new();
+    let mut t = db.begin();
+    load(&b, &m, l, "top", &mut t).unwrap();
+    let _ = t.commit("load");
+    let w = write(&db.snapshot().design, &files()).unwrap();
+    assert_eq!(w.notes.len(), 1, "{:?}", w.notes);
+    assert_eq!(w.notes[0].code.as_str(), "BKS0212");
+    assert!(
+        w.notes[0]
+            .message
+            .starts_with("5 net pins with direction internal"),
+        "{}",
+        w.notes[0].message
+    );
+    // Neither: no note.
+    let w = write(&loaded(&tiny(), 1), &files()).unwrap();
+    assert_eq!(w.notes, Vec::new());
+}
+
+#[test]
 fn fixed_kinds_need_fixed_status() {
     // p0 is a terminal (instance 2), p1 a terminal_NI (instance 3).
     for (i, status) in [

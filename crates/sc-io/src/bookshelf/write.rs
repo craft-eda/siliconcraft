@@ -23,6 +23,7 @@ use sc_db::{Design, LibSet, MasterRef, PlaceStatus};
 
 use crate::codes::{
     BKS0201, BKS0202, BKS0204, BKS0205, BKS0206, BKS0207, BKS0208, BKS0209, BKS0210, BKS0211,
+    BKS0212,
 };
 
 /// The Supported constructs of the construct table that the writer emits, as
@@ -344,6 +345,7 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
     let by_net = d.net_pins();
     let mut nets_body = String::new();
     let (mut n_nets, mut n_pins) = (0usize, 0usize);
+    let mut internal_pins = 0_usize;
     for n in 0..d.nets.len() {
         let net = NetId::new(n);
         if !*d.nets.alive.get(n) {
@@ -402,7 +404,11 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
             let dir = match mp.direction {
                 PinDirection::Input => "I",
                 PinDirection::Output => "O",
-                PinDirection::Inout | PinDirection::Internal => "B",
+                PinDirection::Inout => "B",
+                PinDirection::Internal => {
+                    internal_pins += 1;
+                    "B"
+                }
             };
             let _ = writeln!(
                 nets_body,
@@ -415,6 +421,7 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
     let nets_txt = format!("UCLA nets 1.0\nNumNets : {n_nets}\nNumPins : {n_pins}\n{nets_body}");
 
     // .scl
+    let mut turned_rows = 0_usize;
     let rows: Vec<u32> = (0..d.rows.len())
         .filter(|&i| *d.rows.alive.get(i))
         .collect();
@@ -427,6 +434,9 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
                 format!("row {i} uses site `{site_name}`, which the library set does not have"),
             ));
         };
+        if *d.rows.orient.get(i) != Orient::N {
+            turned_rows += 1;
+        }
         let origin = *d.rows.origin.get(i);
         let step = *d.rows.step.get(i);
         if step.x == 0 {
@@ -472,6 +482,22 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
                 }
             ),
         ));
+    }
+    let mut forms = Vec::new();
+    if turned_rows > 0 {
+        forms.push(format!(
+            "{turned_rows} {} with an orientation other than N written as N",
+            if turned_rows == 1 { "row" } else { "rows" }
+        ));
+    }
+    if internal_pins > 0 {
+        forms.push(format!(
+            "{internal_pins} net {} with direction internal written as B",
+            if internal_pins == 1 { "pin" } else { "pins" }
+        ));
+    }
+    if !forms.is_empty() {
+        out_notes.push(Diagnostic::note(BKS0212, forms.join("; ")));
     }
     Ok(Written {
         aux,
