@@ -361,8 +361,12 @@ pub(crate) fn coverage_page(
     constructs: &[Construct],
     items: &[Item<'_>],
     writes: &[(&str, &str)],
+    reference: &str,
 ) -> String {
     let mut out = header(title, source);
+    if !reference.is_empty() {
+        let _ = writeln!(out, "Reference: {reference}\n");
+    }
     out.push_str("An ignored construct gives one note with a count. An unknown construct gives one warning with a count.\n\n");
     if items.iter().any(|i| i.note == "parser only") {
         out.push_str("Entries marked parser only cite the Si2 parser grammar, because the Language References do not describe them.\n\n");
@@ -468,7 +472,14 @@ fn format_pages() -> Result<Vec<(&'static str, String)>> {
     let mut pages = coverage::FORMATS
         .iter()
         .map(|f| {
-            let text = coverage_page(f.title, f.source, f.table, &f.items()?, f.writes);
+            let text = coverage_page(
+                f.title,
+                f.source,
+                f.table,
+                &f.items()?,
+                f.writes,
+                f.reference,
+            );
             Ok((f.page, text))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -1082,7 +1093,7 @@ mod tests {
             "cell\tlibrary\t5.7\tp1, Cell\tcontext not in reference\nx\tlibrary\t6.0\tp2, X\t\n",
         )
         .unwrap();
-        let page = coverage_page("Demo coverage", "src", &table, &items, &[]);
+        let page = coverage_page("Demo coverage", "src", &table, &items, &[], "");
         assert!(page.contains("| `cell` | supported | a \\| b | 5.7 | p1, Cell |"));
         assert!(page.contains("| `x` | ignored (note) |  | 6.0 | p2, X |"));
         assert!(page.contains("1 entries have a context that the reference does not show"));
@@ -1095,7 +1106,7 @@ mod tests {
         assert!(!page.contains("parser only"));
         let items =
             sc_io::coverage::parse_inventory("x\tlibrary\t6.0\tlef.y, x\tparser only\n").unwrap();
-        let page = coverage_page("Demo coverage", "src", &table, &items, &[]);
+        let page = coverage_page("Demo coverage", "src", &table, &items, &[], "");
         assert!(page.contains("Entries marked parser only cite the Si2 parser grammar"));
     }
 
@@ -1180,7 +1191,7 @@ mod tests {
                 note: "",
             },
         ];
-        let page = coverage_page("T", "src", &table, &[], &[]);
+        let page = coverage_page("T", "src", &table, &[], &[], "");
         let z = page.find("### zeta").unwrap_or(usize::MAX);
         let a = page.find("### alpha").unwrap_or(0);
         assert!(z < a);
@@ -1412,8 +1423,8 @@ mod tests {
     #[test]
     fn table_only_page_has_the_banner_and_no_reference_column() {
         let pages = format_pages().unwrap();
-        let (_, text) = pages.iter().find(|(n, _)| *n == "verilog.md").unwrap();
-        assert!(text.starts_with("---\ntitle: Verilog coverage\n---\n"));
+        let (_, text) = pages.iter().find(|(n, _)| *n == "sdc.md").unwrap();
+        assert!(text.starts_with("---\ntitle: SDC coverage\n---\n"));
         let t = &coverage::TABLE_ONLY[0];
         assert!(text.contains(&format!(
             "Not checked against a reference. These rows come from the reader's construct table alone and may be incomplete. {} was not available for an inventory (#{}).",
@@ -1421,6 +1432,24 @@ mod tests {
         )));
         assert!(!text.contains("Reference |"));
         assert!(!text.contains("| Version |"));
-        assert!(text.contains("| `always` | error |"));
+        assert!(text.contains("### set_false_path"));
+    }
+
+    #[test]
+    fn the_pages_of_liberty_and_verilog_name_the_edition_they_cite() {
+        let pages = format_pages().unwrap();
+        let page = |n: &str| &pages.iter().find(|(f, _)| *f == n).unwrap().1;
+        let lib = page("liberty.md");
+        assert!(
+            lib.contains("Reference: Liberty User Guides and Reference Manual Suite R-2020.09.")
+        );
+        assert!(lib.contains("| `altitude_unit` | ignored (note) | soft error rate data lost | 2020.09 | RM p21, altitude_unit Simple Attribute |"));
+        assert!(!lib.contains("2017.06"));
+        let vlg = page("verilog.md");
+        assert!(vlg.contains("Reference: IEEE Std 1800-2023."));
+        assert!(vlg.contains(
+            "| `module` | supported |  | 1800-2023 | cl. 23.2 p728, Module definitions |"
+        ));
+        assert!(!vlg.contains("Not checked against a reference"));
     }
 }

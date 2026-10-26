@@ -18,3 +18,9 @@ pub use load::{LoadSummary, load};
 pub use model::{Assign, Bit, Conns, Decl, DeclKind, Expr, Instance, Module, Netlist, Sel};
 pub use read::read;
 pub use write::{WRITTEN, write, write_counted};
+
+/// The inventory of IEEE Std 1800-2023: one line per construct (see the file header).
+pub const INVENTORY: &str = include_str!("../../data/verilog-inventory.tsv");
+
+/// The versions of the published reference that inventory entries cite.
+pub const VERSIONS: &[&str] = &["1800-2023"];

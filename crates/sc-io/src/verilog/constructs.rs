@@ -7,8 +7,9 @@
 //! case). The reader has no preprocessor, so every directive except the ones listed as
 //! supported or ignored is an error; preprocess the netlist first.
 //!
-//! The table is not checked against an inventory of the reference, so it may be incomplete;
-//! the coverage page says so.
+//! The inventory in `data/verilog-inventory.tsv` cites each row by clause and page of IEEE Std
+//! 1800-2023. It lists all 248 reserved keywords of Annex B and all compiler directives of
+//! clause 22, so no reserved word is unknown. The syntax forms are the ones the reader names.
 
 use crate::coverage::{Construct, construct_table};
 

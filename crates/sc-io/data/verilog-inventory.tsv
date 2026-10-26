@@ -1,0 +1,310 @@
+# Verilog inventory: the constructs of IEEE Std 1800-2023 that the structural Verilog reader uses, drops or rejects, one per line, tab separated.
+# name: a reserved keyword, a compiler directive with its backtick, or a syntax form. A syntax form has a snake case name chosen by the reader and cites the clause that defines the form.
+# context: keyword, directive or syntax, as in the construct table (sc_io::verilog::CONSTRUCTS).
+# version: 1800-2023, or `extra` for a row the table keeps on purpose.
+# reference: cl. is the clause number, p is the printed page where the clause starts, then the clause title. The keyword rows are the 248 reserved keywords of Annex B, Table B.1 (pages 1219 and 1220). The directive rows are the compiler directives of clause 22.
+# note: a note that starts with `context` is counted as a context not shown in the reference.
+name	context	version	reference	note
+module	keyword	1800-2023	cl. 23.2 p728, Module definitions	
+macromodule	keyword	1800-2023	cl. 23.2 p728, Module definitions	
+endmodule	keyword	1800-2023	cl. 23.2 p728, Module definitions	
+input	keyword	1800-2023	cl. 23.2.2 p730, Port declarations	
+output	keyword	1800-2023	cl. 23.2.2 p730, Port declarations	
+inout	keyword	1800-2023	cl. 23.2.2 p730, Port declarations	
+wire	keyword	1800-2023	cl. 6.6.1 p92, Wire and tri nets	
+tri	keyword	1800-2023	cl. 6.6.1 p92, Wire and tri nets	
+supply0	keyword	1800-2023	cl. 6.6.6 p97, Supply nets	
+supply1	keyword	1800-2023	cl. 6.6.6 p97, Supply nets	
+assign	keyword	1800-2023	cl. 10.3.2 p249, The continuous assignment statement	
+parameter	keyword	1800-2023	cl. 6.20.1 p125, Parameter declaration syntax	
+localparam	keyword	1800-2023	cl. 6.20.4 p128, Local parameters (localparam)	
+`default_nettype	directive	1800-2023	cl. 22.8 p718, `default_nettype	
+escaped_identifier	syntax	1800-2023	cl. 5.6.1 p74, Escaped identifiers	
+line_comment	syntax	1800-2023	cl. 5.4 p73, Comments	
+block_comment	syntax	1800-2023	cl. 5.4 p73, Comments	
+sized_literal	syntax	1800-2023	cl. 5.7.1 p77, Integer literal constants	
+unsized_literal	syntax	1800-2023	cl. 5.7.1 p77, Integer literal constants	
+bit_select	syntax	1800-2023	cl. 11.5.1 p295, Vector bit-select and part-select addressing	
+part_select	syntax	1800-2023	cl. 11.5.1 p295, Vector bit-select and part-select addressing	
+concatenation	syntax	1800-2023	cl. 11.4.12 p286, Concatenation operators	
+replication	syntax	1800-2023	cl. 11.4.12.1 p287, Replication operator	
+named_connection	syntax	1800-2023	cl. 23.3.2.2 p743, Connecting module instance ports by name	
+ordered_connection	syntax	1800-2023	cl. 23.3.2.1 p742, Connecting module instance ports by ordered list	
+ansi_port_list	syntax	1800-2023	cl. 23.2.2.2 p733, ANSI style list of port declarations	
+non_ansi_port_list	syntax	1800-2023	cl. 23.2.2.1 p730, Non-ANSI style port declarations	
+implicit_net	syntax	1800-2023	cl. 6.10 p108, Implicit declarations	
+empty_named_connection	syntax	1800-2023	cl. 23.3.2.2 p743, Connecting module instance ports by name	
+typed_parameter	syntax	1800-2023	cl. 6.20.2 p126, Value parameters	
+net_decl_assignment	syntax	1800-2023	cl. 10.3.1 p248, The net declaration assignment	
+signed	keyword	1800-2023	cl. 6.11.3 p110, Signed and unsigned integer types	
+unsigned	keyword	1800-2023	cl. 6.11.3 p110, Signed and unsigned integer types	
+specify	keyword	1800-2023	cl. 30.3 p871, Specify block declaration	
+endspecify	keyword	1800-2023	cl. 30.3 p871, Specify block declaration	
+`timescale	directive	1800-2023	cl. 22.7 p716, `timescale	
+`celldefine	directive	1800-2023	cl. 22.10 p718, `celldefine and `endcelldefine	
+`endcelldefine	directive	1800-2023	cl. 22.10 p718, `celldefine and `endcelldefine	
+`resetall	directive	1800-2023	cl. 22.3 p705, `resetall	
+attribute_instance	syntax	1800-2023	cl. 5.12 p85, Attributes	
+delay_control	syntax	1800-2023	cl. 10.3.3 p250, Continuous assignment delays	
+always	keyword	1800-2023	cl. 9.2.2.1 p221, General purpose always procedure	
+always_comb	keyword	1800-2023	cl. 9.2.2.2 p222, Combinational logic always_comb procedure	
+always_ff	keyword	1800-2023	cl. 9.2.2.4 p223, Sequential logic always_ff procedure	
+always_latch	keyword	1800-2023	cl. 9.2.2.3 p223, Latched logic always_latch procedure	
+initial	keyword	1800-2023	cl. 9.2.1 p221, Initial procedures	
+final	keyword	1800-2023	cl. 9.2.3 p224, Final procedures	
+begin	keyword	1800-2023	cl. 9.3.1 p225, Sequential blocks	
+end	keyword	1800-2023	cl. 9.3.1 p225, Sequential blocks	
+if	keyword	1800-2023	cl. 12.4 p315, Conditional if-else statement	
+else	keyword	1800-2023	cl. 12.4 p315, Conditional if-else statement	
+case	keyword	1800-2023	cl. 12.5 p320, Case statement	
+casex	keyword	1800-2023	cl. 12.5 p320, Case statement	
+casez	keyword	1800-2023	cl. 12.5 p320, Case statement	
+endcase	keyword	1800-2023	cl. 12.5 p320, Case statement	
+default	keyword	1800-2023	cl. 12.5 p320, Case statement	
+for	keyword	1800-2023	cl. 12.7.1 p330, The for-loop	
+foreach	keyword	1800-2023	cl. 12.7.3 p331, The foreach-loop	
+forever	keyword	1800-2023	cl. 12.7.6 p333, The forever-loop	
+repeat	keyword	1800-2023	cl. 12.7.2 p331, The repeat loop	
+while	keyword	1800-2023	cl. 12.7.4 p333, The while-loop	
+do	keyword	1800-2023	cl. 12.7.5 p333, The do...while-loop	
+break	keyword	1800-2023	cl. 12.8 p334, Jump statements	
+continue	keyword	1800-2023	cl. 12.8 p334, Jump statements	
+return	keyword	1800-2023	cl. 12.8 p334, Jump statements	
+fork	keyword	1800-2023	cl. 9.3.2 p226, Parallel blocks	
+join	keyword	1800-2023	cl. 9.3.2 p226, Parallel blocks	
+join_any	keyword	1800-2023	cl. 9.3.2 p226, Parallel blocks	
+join_none	keyword	1800-2023	cl. 9.3.2 p226, Parallel blocks	
+disable	keyword	1800-2023	cl. 9.6.2 p241, Disable statement	
+wait	keyword	1800-2023	cl. 9.4.3 p236, Level-sensitive event control	
+wait_order	keyword	1800-2023	cl. 15.5.4 p379, Event sequencing: wait_order()	
+force	keyword	1800-2023	cl. 10.6.2 p257, The force and release procedural statements	
+release	keyword	1800-2023	cl. 10.6.2 p257, The force and release procedural statements	
+deassign	keyword	1800-2023	cl. 10.6.1 p257, The assign and deassign procedural statements	
+forkjoin	keyword	1800-2023	cl. 25.7 p793, Tasks and functions in interfaces	
+randcase	keyword	1800-2023	cl. 18.16 p564, Random weighted case: randcase	
+randsequence	keyword	1800-2023	cl. 18.17 p565, Random sequence generation: randsequence	
+unique	keyword	1800-2023	cl. 12.4.2 p317, unique-if, unique0-if, and priority-if	
+unique0	keyword	1800-2023	cl. 12.4.2 p317, unique-if, unique0-if, and priority-if	
+priority	keyword	1800-2023	cl. 12.4.2 p317, unique-if, unique0-if, and priority-if	
+iff	keyword	1800-2023	cl. 9.4.2 p232, Event control	
+posedge	keyword	1800-2023	cl. 9.4.2 p232, Event control	
+negedge	keyword	1800-2023	cl. 9.4.2 p232, Event control	
+edge	keyword	1800-2023	cl. 9.4.2 p232, Event control	
+generate	keyword	1800-2023	cl. 27.3 p818, Generate construct syntax	
+endgenerate	keyword	1800-2023	cl. 27.3 p818, Generate construct syntax	
+genvar	keyword	1800-2023	cl. 27.4 p820, Loop generate constructs	
+function	keyword	1800-2023	cl. 13.4 p340, Functions	
+endfunction	keyword	1800-2023	cl. 13.4 p340, Functions	
+task	keyword	1800-2023	cl. 13.3 p335, Tasks	
+endtask	keyword	1800-2023	cl. 13.3 p335, Tasks	
+automatic	keyword	1800-2023	cl. 6.21 p132, Scope and lifetime	
+static	keyword	1800-2023	cl. 6.21 p132, Scope and lifetime	
+extern	keyword	1800-2023	cl. 23.5 p752, Extern modules; cl. 8.24 p202, Out-of-block declarations	
+export	keyword	1800-2023	cl. 26.6 p815, Exporting imported names from packages; cl. 35.7 p982, Exported functions	
+import	keyword	1800-2023	cl. 26.3 p808, Referencing data in packages; cl. 35.5 p973, Imported tasks and functions	
+pure	keyword	1800-2023	cl. 8.21 p198, Abstract classes and pure virtual methods	
+virtual	keyword	1800-2023	cl. 8.20 p195, Virtual methods; cl. 25.9 p801, Virtual interfaces	
+void	keyword	1800-2023	cl. 13.4.1 p342, Return values and void functions	
+class	keyword	1800-2023	cl. 8.3 p180, Syntax	
+endclass	keyword	1800-2023	cl. 8.3 p180, Syntax	
+extends	keyword	1800-2023	cl. 8.13 p189, Inheritance and subclasses; cl. 8.26.2 p208, Extends versus implements	
+implements	keyword	1800-2023	cl. 8.26.2 p208, Extends versus implements	
+new	keyword	1800-2023	cl. 8.7 p184, Constructors	
+this	keyword	1800-2023	cl. 8.11 p187, This	
+super	keyword	1800-2023	cl. 8.15 p191, Super	
+null	keyword	1800-2023	cl. 8.4 p181, Objects (class instance)	
+local	keyword	1800-2023	cl. 8.18 p194, Data hiding and encapsulation	
+protected	keyword	1800-2023	cl. 8.18 p194, Data hiding and encapsulation	
+rand	keyword	1800-2023	cl. 18.4 p525, Random variables	
+randc	keyword	1800-2023	cl. 18.4 p525, Random variables	
+constraint	keyword	1800-2023	cl. 18.5 p528, Constraint blocks	
+solve	keyword	1800-2023	cl. 18.5 p528, Constraint blocks	
+before	keyword	1800-2023	cl. 18.5 p528, Constraint blocks	
+soft	keyword	1800-2023	cl. 18.5 p528, Constraint blocks	
+interface	keyword	1800-2023	cl. 25.3 p781, Interface syntax	
+endinterface	keyword	1800-2023	cl. 25.3 p781, Interface syntax	
+modport	keyword	1800-2023	cl. 25.5 p786, Modports	
+package	keyword	1800-2023	cl. 26.2 p807, Package declarations	
+endpackage	keyword	1800-2023	cl. 26.2 p807, Package declarations	
+program	keyword	1800-2023	cl. 24.3 p774, The program construct	
+endprogram	keyword	1800-2023	cl. 24.3 p774, The program construct	
+clocking	keyword	1800-2023	cl. 14.3 p354, Clocking block declaration	
+endclocking	keyword	1800-2023	cl. 14.3 p354, Clocking block declaration	
+checker	keyword	1800-2023	cl. 17.2 p503, Checker declaration	
+endchecker	keyword	1800-2023	cl. 17.2 p503, Checker declaration	
+bind	keyword	1800-2023	cl. 23.11 p771, Binding auxiliary code to scopes or instances	
+config	keyword	1800-2023	cl. 33.4 p937, Configurations	
+endconfig	keyword	1800-2023	cl. 33.4 p937, Configurations	
+design	keyword	1800-2023	cl. 33.4 p937, Configurations	
+instance	keyword	1800-2023	cl. 33.4 p937, Configurations	
+cell	keyword	1800-2023	cl. 33.4 p937, Configurations	
+liblist	keyword	1800-2023	cl. 33.4 p937, Configurations	
+library	keyword	1800-2023	cl. 33.3 p935, Libraries	
+use	keyword	1800-2023	cl. 33.4 p937, Configurations	
+incdir	keyword	1800-2023	cl. 33.3 p935, Libraries	
+include	keyword	1800-2023	cl. 33.3 p935, Libraries	
+global	keyword	1800-2023	cl. 14.14 p363, Global clocking	
+let	keyword	1800-2023	cl. 11.12 p307, Let construct	
+alias	keyword	1800-2023	cl. 10.11 p267, Net aliasing	
+assert	keyword	1800-2023	cl. 16.3 p383, Immediate assertions; cl. 16.14 p475, Concurrent assertions	
+assume	keyword	1800-2023	cl. 16.3 p383, Immediate assertions; cl. 16.14 p475, Concurrent assertions	
+cover	keyword	1800-2023	cl. 16.3 p383, Immediate assertions; cl. 16.14 p475, Concurrent assertions	
+restrict	keyword	1800-2023	cl. 16.14 p475, Concurrent assertions	
+expect	keyword	1800-2023	cl. 16.17 p500, Expect statement	
+property	keyword	1800-2023	cl. 16.12 p439, Declaring properties	
+endproperty	keyword	1800-2023	cl. 16.12 p439, Declaring properties	
+sequence	keyword	1800-2023	cl. 16.8 p402, Declaring sequences	
+endsequence	keyword	1800-2023	cl. 16.8 p402, Declaring sequences	
+covergroup	keyword	1800-2023	cl. 19.3 p576, Defining the coverage model: covergroup	
+endgroup	keyword	1800-2023	cl. 19.3 p576, Defining the coverage model: covergroup	
+coverpoint	keyword	1800-2023	cl. 19.5 p582, Defining coverage points	
+cross	keyword	1800-2023	cl. 19.6 p597, Defining cross coverage	
+bins	keyword	1800-2023	cl. 19.5 p582, Defining coverage points	
+binsof	keyword	1800-2023	cl. 19.6 p597, Defining cross coverage	
+ignore_bins	keyword	1800-2023	cl. 19.5 p582, Defining coverage points	
+illegal_bins	keyword	1800-2023	cl. 19.5 p582, Defining coverage points	
+wildcard	keyword	1800-2023	cl. 19.5 p582, Defining coverage points	
+dist	keyword	1800-2023	cl. 18.5 p528, Constraint blocks	
+first_match	keyword	1800-2023	cl. 16.9.8 p427, First_match operation	
+intersect	keyword	1800-2023	cl. 16.9 p410, Sequence operations; cl. 19.6 p597, Defining cross coverage	
+throughout	keyword	1800-2023	cl. 16.9 p410, Sequence operations	
+within	keyword	1800-2023	cl. 16.9 p410, Sequence operations	
+matches	keyword	1800-2023	cl. 12.6 p325, Pattern matching conditional statements	
+with	keyword	1800-2023	cl. 7.12 p173, Array manipulation methods; cl. 18.7 p552, Inline constraints: randomize() with	
+inside	keyword	1800-2023	cl. 11.4.13 p288, Set membership operator	
+tagged	keyword	1800-2023	cl. 7.3.2 p151, Tagged unions; cl. 12.6 p325, Pattern matching conditional statements	
+accept_on	keyword	1800-2023	cl. 16.12.14 p456, Abort properties	
+reject_on	keyword	1800-2023	cl. 16.12.14 p456, Abort properties	
+sync_accept_on	keyword	1800-2023	cl. 16.12.14 p456, Abort properties	
+sync_reject_on	keyword	1800-2023	cl. 16.12.14 p456, Abort properties	
+eventually	keyword	1800-2023	cl. 16.12 p439, Declaring properties	
+nexttime	keyword	1800-2023	cl. 16.12 p439, Declaring properties	
+s_always	keyword	1800-2023	cl. 16.12 p439, Declaring properties	
+s_eventually	keyword	1800-2023	cl. 16.12 p439, Declaring properties	
+s_nexttime	keyword	1800-2023	cl. 16.12 p439, Declaring properties	
+s_until	keyword	1800-2023	cl. 16.12 p439, Declaring properties	
+s_until_with	keyword	1800-2023	cl. 16.12 p439, Declaring properties	
+until	keyword	1800-2023	cl. 16.12 p439, Declaring properties	
+until_with	keyword	1800-2023	cl. 16.12 p439, Declaring properties	
+strong	keyword	1800-2023	cl. 16.12 p439, Declaring properties	
+weak	keyword	1800-2023	cl. 16.12 p439, Declaring properties	
+implies	keyword	1800-2023	cl. 16.12 p439, Declaring properties	
+and	keyword	1800-2023	cl. 28.4 p835, and, nand, nor, or, xor, and xnor gates	
+nand	keyword	1800-2023	cl. 28.4 p835, and, nand, nor, or, xor, and xnor gates	
+or	keyword	1800-2023	cl. 28.4 p835, and, nand, nor, or, xor, and xnor gates	
+nor	keyword	1800-2023	cl. 28.4 p835, and, nand, nor, or, xor, and xnor gates	
+xor	keyword	1800-2023	cl. 28.4 p835, and, nand, nor, or, xor, and xnor gates	
+xnor	keyword	1800-2023	cl. 28.4 p835, and, nand, nor, or, xor, and xnor gates	
+not	keyword	1800-2023	cl. 28.5 p836, buf and not gates	
+buf	keyword	1800-2023	cl. 28.5 p836, buf and not gates	
+bufif0	keyword	1800-2023	cl. 28.6 p837, bufif1, bufif0, notif1, and notif0 gates	
+bufif1	keyword	1800-2023	cl. 28.6 p837, bufif1, bufif0, notif1, and notif0 gates	
+notif0	keyword	1800-2023	cl. 28.6 p837, bufif1, bufif0, notif1, and notif0 gates	
+notif1	keyword	1800-2023	cl. 28.6 p837, bufif1, bufif0, notif1, and notif0 gates	
+nmos	keyword	1800-2023	cl. 28.7 p838, MOS switches	
+pmos	keyword	1800-2023	cl. 28.7 p838, MOS switches	
+rnmos	keyword	1800-2023	cl. 28.7 p838, MOS switches	
+rpmos	keyword	1800-2023	cl. 28.7 p838, MOS switches	
+cmos	keyword	1800-2023	cl. 28.9 p840, CMOS switches	
+rcmos	keyword	1800-2023	cl. 28.9 p840, CMOS switches	
+tran	keyword	1800-2023	cl. 28.8 p839, Bidirectional pass switches	
+tranif0	keyword	1800-2023	cl. 28.8 p839, Bidirectional pass switches	
+tranif1	keyword	1800-2023	cl. 28.8 p839, Bidirectional pass switches	
+rtran	keyword	1800-2023	cl. 28.8 p839, Bidirectional pass switches	
+rtranif0	keyword	1800-2023	cl. 28.8 p839, Bidirectional pass switches	
+rtranif1	keyword	1800-2023	cl. 28.8 p839, Bidirectional pass switches	
+pulldown	keyword	1800-2023	cl. 28.10 p841, pullup and pulldown sources	
+pullup	keyword	1800-2023	cl. 28.10 p841, pullup and pulldown sources	
+primitive	keyword	1800-2023	cl. 29.3 p860, UDP definition	
+endprimitive	keyword	1800-2023	cl. 29.3 p860, UDP definition	
+table	keyword	1800-2023	cl. 29.3 p860, UDP definition	
+endtable	keyword	1800-2023	cl. 29.3 p860, UDP definition	
+wand	keyword	1800-2023	cl. 6.6.3 p92, Wired nets	
+wor	keyword	1800-2023	cl. 6.6.3 p92, Wired nets	
+triand	keyword	1800-2023	cl. 6.6.3 p92, Wired nets	
+trior	keyword	1800-2023	cl. 6.6.3 p92, Wired nets	
+tri0	keyword	1800-2023	cl. 6.6.5 p96, Tri0 and tri1 nets	
+tri1	keyword	1800-2023	cl. 6.6.5 p96, Tri0 and tri1 nets	
+trireg	keyword	1800-2023	cl. 6.6.4 p93, Trireg net	
+uwire	keyword	1800-2023	cl. 6.6.2 p92, Unresolved nets	
+interconnect	keyword	1800-2023	cl. 6.6.8 p99, Generic interconnect	
+nettype	keyword	1800-2023	cl. 6.6.7 p97, User-defined nettypes	
+reg	keyword	1800-2023	cl. 6.8 p105, Variable declarations	
+logic	keyword	1800-2023	cl. 6.8 p105, Variable declarations	
+bit	keyword	1800-2023	cl. 6.11 p109, Integer data types	
+byte	keyword	1800-2023	cl. 6.11 p109, Integer data types	
+shortint	keyword	1800-2023	cl. 6.11 p109, Integer data types	
+int	keyword	1800-2023	cl. 6.11 p109, Integer data types	
+longint	keyword	1800-2023	cl. 6.11 p109, Integer data types	
+integer	keyword	1800-2023	cl. 6.11 p109, Integer data types	
+time	keyword	1800-2023	cl. 6.11 p109, Integer data types	
+real	keyword	1800-2023	cl. 6.12 p110, Real, shortreal, and realtime data types	
+realtime	keyword	1800-2023	cl. 6.12 p110, Real, shortreal, and realtime data types	
+shortreal	keyword	1800-2023	cl. 6.12 p110, Real, shortreal, and realtime data types	
+string	keyword	1800-2023	cl. 6.16 p112, String data type	
+chandle	keyword	1800-2023	cl. 6.14 p111, Chandle data type	
+event	keyword	1800-2023	cl. 6.17 p117, Event data type	
+enum	keyword	1800-2023	cl. 6.19 p119, Enumerations	
+struct	keyword	1800-2023	cl. 7.2 p146, Structures	
+union	keyword	1800-2023	cl. 7.3 p148, Unions	
+packed	keyword	1800-2023	cl. 7.2 p146, Structures	
+type	keyword	1800-2023	cl. 6.23 p138, Type operator	
+typedef	keyword	1800-2023	cl. 6.18 p117, User-defined types	
+var	keyword	1800-2023	cl. 6.8 p105, Variable declarations	
+const	keyword	1800-2023	cl. 6.20.6 p130, Const constants	
+context	keyword	1800-2023	cl. 35.5 p973, Imported tasks and functions	
+ref	keyword	1800-2023	cl. 13.5.2 p348, Pass by reference	
+untyped	keyword	1800-2023	cl. 16.8 p402, Declaring sequences	
+defparam	keyword	1800-2023	cl. 23.10.1 p764, defparam statement	
+specparam	keyword	1800-2023	cl. 6.20.5 p129, Specify parameters	
+highz0	keyword	1800-2023	cl. 28.11 p842, Logic strength modeling	
+highz1	keyword	1800-2023	cl. 28.11 p842, Logic strength modeling	
+pull0	keyword	1800-2023	cl. 28.11 p842, Logic strength modeling	
+pull1	keyword	1800-2023	cl. 28.11 p842, Logic strength modeling	
+strong0	keyword	1800-2023	cl. 28.11 p842, Logic strength modeling	
+strong1	keyword	1800-2023	cl. 28.11 p842, Logic strength modeling	
+weak0	keyword	1800-2023	cl. 28.11 p842, Logic strength modeling	
+weak1	keyword	1800-2023	cl. 28.11 p842, Logic strength modeling	
+small	keyword	1800-2023	cl. 6.6.4 p93, Trireg net	
+medium	keyword	1800-2023	cl. 6.6.4 p93, Trireg net	
+large	keyword	1800-2023	cl. 6.6.4 p93, Trireg net	
+scalared	keyword	1800-2023	cl. 6.9.2 p108, Vector net accessibility	
+vectored	keyword	1800-2023	cl. 6.9.2 p108, Vector net accessibility	
+pulsestyle_ondetect	keyword	1800-2023	cl. 30.7.4 p888, Detailed pulse control capabilities	
+pulsestyle_onevent	keyword	1800-2023	cl. 30.7.4 p888, Detailed pulse control capabilities	
+showcancelled	keyword	1800-2023	cl. 30.7.4 p888, Detailed pulse control capabilities	
+noshowcancelled	keyword	1800-2023	cl. 30.7.4 p888, Detailed pulse control capabilities	
+ifnone	keyword	1800-2023	cl. 30.4.4 p875, State-dependent paths	
+timeunit	keyword	1800-2023	cl. 3.14.2.2 p60, The timeunit and timeprecision keywords	
+timeprecision	keyword	1800-2023	cl. 3.14.2.2 p60, The timeunit and timeprecision keywords	
+`include	directive	1800-2023	cl. 22.4 p705, `include	
+`define	directive	1800-2023	cl. 22.5 p706, `define, `undef, and `undefineall	
+`undef	directive	1800-2023	cl. 22.5 p706, `define, `undef, and `undefineall	
+`undefineall	directive	1800-2023	cl. 22.5 p706, `define, `undef, and `undefineall	
+`ifdef	directive	1800-2023	cl. 22.6 p712, `ifdef, `else, `elsif, `endif, `ifndef	
+`ifndef	directive	1800-2023	cl. 22.6 p712, `ifdef, `else, `elsif, `endif, `ifndef	
+`else	directive	1800-2023	cl. 22.6 p712, `ifdef, `else, `elsif, `endif, `ifndef	
+`elsif	directive	1800-2023	cl. 22.6 p712, `ifdef, `else, `elsif, `endif, `ifndef	
+`endif	directive	1800-2023	cl. 22.6 p712, `ifdef, `else, `elsif, `endif, `ifndef	
+`line	directive	1800-2023	cl. 22.12 p719, `line	
+`pragma	directive	1800-2023	cl. 22.11 p718, `pragma	
+`begin_keywords	directive	1800-2023	cl. 22.14 p721, `begin_keywords, `end_keywords	
+`end_keywords	directive	1800-2023	cl. 22.14 p721, `begin_keywords, `end_keywords	
+`unconnected_drive	directive	1800-2023	cl. 22.9 p718, `unconnected_drive and `nounconnected_drive	
+`nounconnected_drive	directive	1800-2023	cl. 22.9 p718, `unconnected_drive and `nounconnected_drive	
+`__FILE__	directive	1800-2023	cl. 22.13 p720, `__FILE__ and `__LINE__	
+`__LINE__	directive	1800-2023	cl. 22.13 p720, `__FILE__ and `__LINE__	
+parameter_value_assignment	syntax	1800-2023	cl. 23.10.2 p766, Module instance parameter value assignment	
+indexed_part_select	syntax	1800-2023	cl. 11.5.1 p295, Vector bit-select and part-select addressing	
+implicit_named_connection	syntax	1800-2023	cl. 23.3.2.3 p744, Connecting module instance using implicit named port connections (.name)	
+wildcard_connection	syntax	1800-2023	cl. 23.3.2.4 p745, Connecting module instances using wildcard named port connections ( .*)	
+hierarchical_reference	syntax	1800-2023	cl. 23.6 p753, Hierarchical names	
+real_literal	syntax	1800-2023	cl. 5.7.2 p79, Real literal constants	
+string_literal	syntax	1800-2023	cl. 5.9 p80, String literals	
+unsized_literal_in_connection	syntax	1800-2023	cl. 5.7.1 p77, Integer literal constants	
+unbased_unsized_literal	syntax	1800-2023	cl. 5.7.1 p77, Integer literal constants	
+net_delay	syntax	1800-2023	cl. 6.7 p102, Net declarations; cl. 28.16 p856, Gate and net delays	
+drive_strength	syntax	1800-2023	cl. 10.3.4 p251, Continuous assignment strengths; cl. 28.3.2 p831, The drive strength specification	
+end_label	syntax	1800-2023	cl. A.1.2 p1173, SystemVerilog source text (module_declaration)	
+instance_array	syntax	1800-2023	cl. 23.3.2 p740, Module instantiation syntax; cl. 28.3.5 p832, The range specification	
+operator	syntax	1800-2023	cl. 11.4 p275, Operator descriptions	

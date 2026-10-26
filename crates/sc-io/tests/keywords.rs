@@ -38,6 +38,13 @@ const FORMATS: &[Format] = &[
         versions: sc_io::bookshelf::VERSIONS,
     },
     Format {
+        name: "Verilog",
+        table: sc_io::verilog::CONSTRUCTS,
+        inventory: sc_io::verilog::INVENTORY,
+        min_entries: 300,
+        versions: sc_io::verilog::VERSIONS,
+    },
+    Format {
         name: "DEF",
         table: sc_io::def::CONSTRUCTS,
         inventory: sc_io::def::INVENTORY,
@@ -150,4 +157,64 @@ fn the_inventory_keeps_every_key_of_the_previous_one() {
         checked += 1;
     }
     assert_eq!(checked, 995);
+}
+
+/// True if `s` is `prefix`, a page number `p<digits>` and `, ` followed by a title.
+fn cites_page(s: &str, prefix: &str) -> bool {
+    let Some(rest) = s.strip_prefix(prefix) else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix('p') else {
+        return false;
+    };
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    digits > 0 && rest[digits..].starts_with(", ") && rest.len() > digits + 2
+}
+
+#[test]
+fn liberty_entries_cite_a_printed_page_of_the_reference_manual_or_user_guide() {
+    let mut cited = 0;
+    for item in parse_inventory(sc_io::liberty::INVENTORY).unwrap() {
+        if item.version == EXTRA {
+            continue;
+        }
+        for part in item.reference.split("; ") {
+            assert!(
+                cites_page(part, "RM ") || cites_page(part, "UG1 "),
+                "no page in {item:?}"
+            );
+        }
+        assert_eq!(item.version, "2020.09", "{item:?}");
+        cited += 1;
+    }
+    assert!(cited >= 1100, "{cited}");
+}
+
+#[test]
+fn verilog_entries_cite_a_clause_and_a_page() {
+    let items = parse_inventory(sc_io::verilog::INVENTORY).unwrap();
+    for item in &items {
+        for part in item.reference.split("; ") {
+            let rest = part
+                .strip_prefix("cl. ")
+                .unwrap_or_else(|| panic!("no clause in {item:?}"));
+            let (num, rest) = rest.split_once(' ').unwrap();
+            let first = num.chars().next().unwrap();
+            assert!(
+                (first.is_ascii_digit() || first == 'A')
+                    && num.split('.').all(|p| !p.is_empty())
+                    && cites_page(rest, ""),
+                "bad clause or page in {item:?}"
+            );
+        }
+        assert_eq!(item.version, "1800-2023", "{item:?}");
+    }
+    // Annex B, Table B.1 lists 248 reserved keywords; clause 22 has 22 compiler directives
+    // in the table (`celldefine and `endcelldefine share a clause).
+    let count = |ctx: &str| items.iter().filter(|i| i.context == ctx).count();
+    assert_eq!(count("keyword"), 248);
+    assert_eq!(count("directive"), 22);
+    for item in items.iter().filter(|i| i.context == "directive") {
+        assert!(item.reference.starts_with("cl. 22."), "{item:?}");
+    }
 }

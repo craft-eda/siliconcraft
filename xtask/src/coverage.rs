@@ -25,6 +25,9 @@ pub struct Format {
     /// The `(context, name)` of the Supported rows that the writer of the format emits. Empty
     /// for a read-only format. The page marks these rows in a "Written" column.
     pub writes: &'static [(&'static str, &'static str)],
+    /// The edition of the reference that the inventory cites, named on the page. Empty if the
+    /// version column says it.
+    pub reference: &'static str,
 }
 
 /// The formats with a reader, in output order.
@@ -38,6 +41,7 @@ pub const FORMATS: &[Format] = &[
         source: "sc_io::liberty::CONSTRUCTS",
         versions: sc_io::liberty::VERSIONS,
         writes: &[],
+        reference: "Liberty User Guides and Reference Manual Suite R-2020.09. RM is the Reference Manual and UG1 is User Guide Volume 1; pages are the printed page numbers.",
     },
     Format {
         name: "LEF",
@@ -48,6 +52,7 @@ pub const FORMATS: &[Format] = &[
         source: "sc_io::lef::CONSTRUCTS",
         versions: sc_io::lef::VERSIONS,
         writes: &[],
+        reference: "",
     },
     Format {
         name: "Bookshelf",
@@ -58,6 +63,7 @@ pub const FORMATS: &[Format] = &[
         source: "sc_io::bookshelf::CONSTRUCTS",
         versions: sc_io::bookshelf::VERSIONS,
         writes: sc_io::bookshelf::WRITTEN,
+        reference: "",
     },
     Format {
         name: "DEF",
@@ -68,6 +74,18 @@ pub const FORMATS: &[Format] = &[
         source: "sc_io::def::CONSTRUCTS",
         versions: sc_io::def::VERSIONS,
         writes: sc_io::def::WRITTEN,
+        reference: "",
+    },
+    Format {
+        name: "Verilog",
+        table: sc_io::verilog::CONSTRUCTS,
+        inventory: sc_io::verilog::INVENTORY,
+        page: "verilog.md",
+        title: "Verilog coverage",
+        source: "sc_io::verilog::CONSTRUCTS",
+        versions: sc_io::verilog::VERSIONS,
+        writes: sc_io::verilog::WRITTEN,
+        reference: "IEEE Std 1800-2023. Clauses are cited as cl. with the printed page p. Every reserved keyword of Annex B, Table B.1 and every compiler directive of clause 22 has a row.",
     },
     Format {
         name: "AIGER",
@@ -78,6 +96,7 @@ pub const FORMATS: &[Format] = &[
         source: "sc_bit::aiger::CONSTRUCTS",
         versions: sc_bit::aiger::VERSIONS,
         writes: sc_bit::aiger::WRITES,
+        reference: "",
     },
 ];
 
@@ -103,28 +122,16 @@ pub struct TableOnly {
 }
 
 /// The readers without an inventory, in output order.
-pub const TABLE_ONLY: &[TableOnly] = &[
-    TableOnly {
-        name: "Verilog",
-        table: sc_io::verilog::CONSTRUCTS,
-        page: "verilog.md",
-        title: "Verilog coverage",
-        source: "sc_io::verilog::CONSTRUCTS",
-        reference: "IEEE 1800-2023",
-        issue: 136,
-        writes: sc_io::verilog::WRITTEN,
-    },
-    TableOnly {
-        name: "SDC",
-        table: sc_io::sdc::CONSTRUCTS,
-        page: "sdc.md",
-        title: "SDC coverage",
-        source: "sc_io::sdc::CONSTRUCTS",
-        reference: "SDC 2.1",
-        issue: 135,
-        writes: &[],
-    },
-];
+pub const TABLE_ONLY: &[TableOnly] = &[TableOnly {
+    name: "SDC",
+    table: sc_io::sdc::CONSTRUCTS,
+    page: "sdc.md",
+    title: "SDC coverage",
+    source: "sc_io::sdc::CONSTRUCTS",
+    reference: "SDC 2.1",
+    issue: 135,
+    writes: &[],
+}];
 
 /// Rows per class: all, and per context in table order.
 pub fn table_counts(table: &[Construct]) -> (Counts, Vec<(&'static str, Counts)>) {
@@ -399,6 +406,7 @@ mod tests {
             source: "TABLE",
             versions: &["1"],
             writes: &[],
+            reference: "",
         };
         assert!(check(&[fixture("A\ttop\t1\tp\t\n")]).is_ok());
         assert!(check(&[fixture("A\ttop\t1\tp\t\nB\ttop\t1\tp\t\n")]).is_err());
@@ -448,8 +456,8 @@ mod tests {
     #[test]
     fn table_only_text_counts_rows() {
         let t = table_text(&TABLE_ONLY[0]);
-        assert!(t.starts_with("Verilog: "));
-        assert!(t.contains("  keyword"));
+        assert!(t.starts_with("SDC: "));
+        assert!(t.contains("  set_false_path"));
         let (all, ctxs) = table_counts(TABLE_ONLY[0].table);
         assert_eq!(all.total(), TABLE_ONLY[0].table.len());
         assert_eq!(
@@ -546,14 +554,14 @@ mod tests {
                 note: "",
             },
         ];
-        let with = crate::docs::coverage_page("T", "src", TABLE, &[], &[("top", "A")]);
+        let with = crate::docs::coverage_page("T", "src", TABLE, &[], &[("top", "A")], "");
         assert!(with.contains("| Written |"));
         assert!(with.contains("| `A` | supported |"));
         let a = with.lines().find(|l| l.starts_with("| `A`")).unwrap();
         let b = with.lines().find(|l| l.starts_with("| `B`")).unwrap();
         assert!(a.contains("| yes |"));
         assert!(!b.contains("| yes |"));
-        let without = crate::docs::coverage_page("T", "src", TABLE, &[], &[]);
+        let without = crate::docs::coverage_page("T", "src", TABLE, &[], &[], "");
         assert!(!without.contains("Written"));
     }
 }
