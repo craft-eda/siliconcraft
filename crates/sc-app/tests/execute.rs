@@ -21,8 +21,8 @@ use sc_app::flow::Flow;
 use sc_app::prepare::RunOptions;
 use sc_app::run::{Invocation, execute};
 use sc_app::session::RunReport;
+use sc_db::Db;
 use sc_db::checkpoint::{self, Reader};
-use sc_db::{Db, SectionRegistry};
 
 const STEPS: [&str; 5] = ["grow", "shuffle", "side", "off", "tail"];
 
@@ -347,7 +347,7 @@ fn rewrite_facts(run: &Path, step: &str, facts: FactSet) {
     let (db, hash, tool) = {
         let r = Reader::open_copy(&path, scratch.path()).unwrap();
         (
-            Db::from_checkpoint(&r, &SectionRegistry::core()).unwrap(),
+            Db::from_checkpoint(&r, &sc_app::sections::section_registry()).unwrap(),
             r.hash(),
             r.tool_version().to_owned(),
         )
@@ -355,6 +355,32 @@ fn rewrite_facts(run: &Path, step: &str, facts: FactSet) {
     let new = path.with_extension("new");
     checkpoint::write(&db, hash, &tool, facts, &new).unwrap();
     std::fs::rename(new, path).unwrap();
+}
+
+#[test]
+fn session_step_round_trips_word_and_bit() {
+    let c = Case::new();
+    let flow = flow_of(&[("ir", "t.ir", "")]);
+    assert!(c.go("a", &flow, None, None).unwrap().ok);
+    let path = c.dir("a").join("checkpoints/ir.sckpt");
+    let scratch = tempfile::tempdir().unwrap();
+    let r = Reader::open_copy(&path, scratch.path()).unwrap();
+    let db = Db::from_checkpoint(&r, &sc_app::sections::section_registry()).unwrap();
+    let design = db.snapshot().design;
+    let (word, bit) = common::sample_irs();
+    assert!(
+        design
+            .ext::<sc_word::WordIr>(&sc_word::WORD)
+            .unwrap()
+            .content_eq(&word)
+    );
+    assert!(
+        design
+            .ext::<sc_bit::BitIr>(&sc_bit::BIT)
+            .unwrap()
+            .content_eq(&bit)
+    );
+    assert!(!design.extensions.contains_key("word.golden"));
 }
 
 #[test]

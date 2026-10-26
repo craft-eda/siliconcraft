@@ -858,7 +858,7 @@ mod tests {
         )
         .unwrap();
         let (db, _) =
-            sc_db::checkpoint::read_owned(&cp.file, &sc_db::ext::SectionRegistry::core()).unwrap();
+            sc_db::checkpoint::read_owned(&cp.file, &crate::sections::section_registry()).unwrap();
         assert!(db.snapshot().design.content_eq(&ctx.db.snapshot().design));
         // The file under the recorded path changed: a named error, never a stale library.
         let mut other = self::ctx();
@@ -874,7 +874,7 @@ mod tests {
         )
         .unwrap();
         std::fs::copy(dir.path().join("c.sclib"), dir.path().join("b.sclib")).unwrap();
-        let e = sc_db::checkpoint::read_owned(&cp.file, &sc_db::ext::SectionRegistry::core())
+        let e = sc_db::checkpoint::read_owned(&cp.file, &crate::sections::section_registry())
             .err()
             .unwrap();
         assert_eq!(Diagnostic::from(e).code.as_str(), "DB0107");

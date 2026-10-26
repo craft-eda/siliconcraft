@@ -216,7 +216,7 @@ mod tests {
         )
         .unwrap();
         let (db, _) =
-            sc_db::checkpoint::read(&cp, dir.path(), &sc_db::ext::SectionRegistry::core()).unwrap();
+            sc_db::checkpoint::read(&cp, dir.path(), &crate::sections::section_registry()).unwrap();
         let set = db.snapshot().design.constraints.clone();
         assert_eq!(set.files, [a, b]);
         assert_eq!(set.cmds.len(), 2);

@@ -394,12 +394,7 @@ mod tests {
         s.save(&step(), hash("a"), facts(), &db).unwrap();
         let l = s.load(&step(), hash("a")).unwrap();
         assert!(l.db.snapshot().design.content_eq(&db.snapshot().design));
-        let (old, new) = (db.snapshot(), l.db.snapshot());
-        for def in [&sc_word::WORD, &sc_bit::BIT] {
-            let want = old.design.extensions.get(def.name).unwrap();
-            let got = new.design.extensions.get(def.name).unwrap();
-            assert!(got.content_eq(&**want), "{}", def.name);
-        }
+        let new = l.db.snapshot();
         assert!(!new.design.extensions.contains_key("word.golden"));
     }
 

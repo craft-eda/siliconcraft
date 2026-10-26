@@ -243,6 +243,44 @@ impl Command<Ctx> for Level {
     }
 }
 
+/// The Word IR and the Bit IR that `t.ir` sets, with one op, node and tag each.
+pub fn sample_irs() -> (sc_word::WordIr, sc_bit::BitIr) {
+    let region = Some(sc_core::id::DpRegionId::new(0));
+    let mut word = sc_word::WordIr::new();
+    let wm = word.add_module("top").unwrap();
+    word.add_op(wm, sc_word::OpSpec::DontCare { width: 3 }, region, None)
+        .unwrap();
+    let mut bit = sc_bit::BitIr::new();
+    let bm = bit.add_module("top");
+    let a = bit.add_input(bm, "a", 0).unwrap();
+    let b = bit.add_input(bm, "b", 0).unwrap();
+    let and = bit.and(bm, a, b, region).unwrap();
+    bit.add_output(bm, "y", 0, and).unwrap();
+    (word, bit)
+}
+
+/// Adds a datapath region and sets a Word IR and a Bit IR that use it.
+struct SetIr;
+
+impl Command<Ctx> for SetIr {
+    type Params = NoParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.ir", &[], &[], &[], &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+        let (word, bit) = sample_irs();
+        let mut t = ctx.db.begin();
+        t.add_dp_region("mac");
+        t.set_extension(Arc::new(word))?;
+        t.set_extension(Arc::new(bit))?;
+        let _ = t.commit("ir");
+        Ok(())
+    }
+}
+
 /// Commits one instance, then panics.
 struct Panic;
 
@@ -298,6 +336,7 @@ pub fn registry() -> Arc<Registry> {
     r.add(Box::new(Read));
     r.add(Box::new(Charge));
     r.add(Box::new(Panic));
+    r.add(Box::new(SetIr));
     r.add(Box::new(Warn));
     r.add(Box::new(Level));
     Arc::new(r.finish().unwrap())
