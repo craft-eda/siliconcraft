@@ -46,7 +46,7 @@ sc_api::knobs! {
     /// [`LibSyntheticKnobs::synthetic_knobs`] converts them to [`SyntheticKnobs`].
     pub struct LibSyntheticKnobs in "lib.synthetic" {
         /// Database units per Bookshelf unit, from 1 to 1,000,000.
-        scale: i64 = 1, range(1, 1_000_000), measured("ispd2005"), experimental, semantic;
+        scale: i64 = 1, range(1, i64::from(sc_core::units::MAX_SCALE)), measured("ispd2005"), experimental, semantic;
         /// The delay of every arc, in ps.
         unit_delay_ps: f64 = 1.0, any, proposed, experimental, semantic;
     }
@@ -69,6 +69,18 @@ mod tests {
     use sc_api::knob::{KnobValues, Knobs};
 
     use super::*;
+
+    #[test]
+    fn synthetic_scale_upper_bound_is_the_shared_constant() {
+        let d = LibSyntheticKnobs::defs()
+            .into_iter()
+            .find(|d| d.name == "lib.synthetic.scale")
+            .unwrap();
+        assert_eq!(
+            d.ty.range_text(),
+            Some(format!("1 to {}", sc_core::units::MAX_SCALE))
+        );
+    }
 
     #[test]
     fn lib_fit_defaults_match() {

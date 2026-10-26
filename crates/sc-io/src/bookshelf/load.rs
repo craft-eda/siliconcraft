@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use sc_api::diag::{Code, Diagnostic};
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{LibCellId, PinId};
-use sc_core::units::{DbuPerMicron, UnitError};
+use sc_core::units::{DbuPerMicron, MAX_SCALE, UnitError};
 use sc_db::library::Site;
 use sc_db::{DbError, LibSet, MasterRef, PlaceStatus, Txn};
 
@@ -132,9 +132,6 @@ fn orient(o: BsOrient) -> Orient {
 fn is_sideways(o: Orient) -> bool {
     matches!(o, Orient::E | Orient::W | Orient::FE | Orient::FW)
 }
-
-/// The largest value of the knob `lib.synthetic.scale`.
-pub const MAX_SCALE: u32 = 1_000_000;
 
 /// What to do about a length that is not whole DBU: the scale to use, or that none up to
 /// [`MAX_SCALE`] works. Empty for an error that a scale cannot fix. Starts with `; `.

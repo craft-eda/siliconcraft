@@ -79,6 +79,10 @@ impl std::error::Error for UnitError {}
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
 pub struct DbuPerMicron(u32);
 
+/// The largest database-units-per-Bookshelf-unit scale: the upper bound of the knob
+/// `lib.synthetic.scale` and of the search in [`DbuPerMicron::exact_scale`].
+pub const MAX_SCALE: u32 = 1_000_000;
+
 impl DbuPerMicron {
     /// Wraps a non-zero count.
     ///
