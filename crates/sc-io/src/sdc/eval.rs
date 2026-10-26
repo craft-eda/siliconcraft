@@ -328,7 +328,10 @@ impl Eval<'_> {
         };
         let args: Vec<Value> = it.collect();
         if QUERIES.iter().any(|(q, _)| *q == name.value) {
-            let msg = format!("`{}` is an object query, not a command", name.value);
+            let msg = format!(
+                "`{}` is an object query and only works inside brackets",
+                name.value
+            );
             return Err(self.err_at(SDC0002, msg, name.span));
         }
         if name.value == "expr" {

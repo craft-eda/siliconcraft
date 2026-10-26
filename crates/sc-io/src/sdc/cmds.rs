@@ -22,8 +22,8 @@ use crate::num::Num;
 use crate::{Span, Spanned};
 use sc_api::diag::{Code, Diagnostic};
 use sc_db::constraints::{
-    ClockSel, Cmd, EarlyLate, GroupKind, IoDir, LoadKind, MinMax, ObjSpec, PathSpec, RiseFall,
-    SetupHold, SrcSpan, StartEnd, Unit,
+    ClockSel, Cmd, EarlyLate, GroupKind, IoDir, LoadKind, MinMax, ObjSpec, PathSpec, QueryKind,
+    RiseFall, SetupHold, SrcSpan, StartEnd, Unit,
 };
 
 /// A problem was reported; the command is dropped.
@@ -136,15 +136,36 @@ impl Cx<'_> {
         Ok(o)
     }
 
-    fn one_object(&mut self, v: &Value, what: &str) -> Res<ObjSpec> {
-        let mut o = self.objects(v)?;
+    /// A non-empty list of clock names or clock queries. Any other object is `SDC0005` at
+    /// its span.
+    fn clock_objects(&mut self, v: &Value, what: &str) -> Res<Vec<ObjSpec>> {
+        let o = self.some_objects(v, what)?;
+        for x in &o {
+            let (ok, at) = match x {
+                ObjSpec::Name { at, .. } => (true, *at),
+                ObjSpec::Query(q) => (q.kind == QueryKind::Clocks, q.at),
+            };
+            if !ok {
+                let m = format!("{what} takes clocks, not other objects");
+                return self.fail(
+                    SDC0005,
+                    m,
+                    Span {
+                        start: at.start,
+                        end: at.end,
+                    },
+                );
+            }
+        }
+        Ok(o)
+    }
+
+    /// Exactly one clock.
+    fn one_clock(&mut self, v: &Value, what: &str) -> Res<ObjSpec> {
+        let mut o = self.clock_objects(v, what)?;
         let many = matches!(o.as_slice(), [ObjSpec::Query(q)] if q.patterns.len() > 1);
         if o.len() != 1 || many {
-            return self.fail(
-                SDC0005,
-                format!("{what} needs exactly one object"),
-                v.span(),
-            );
+            return self.fail(SDC0005, format!("{what} needs exactly one clock"), v.span());
         }
         Ok(o.remove(0))
     }
@@ -220,13 +241,14 @@ struct Args<'v> {
     pos: Vec<&'v Value>,
 }
 
-/// True for a word that is an option: it starts with `-` and is not a number.
+/// True for a word that is an option: it starts with `-` and the next character is not a
+/// digit or a point, so `-1e999` is a (bad) value, not an option.
 fn is_option(v: &Value) -> Option<&Spanned<String>> {
     match v {
         Value::Str(s)
             if s.value.len() > 1
                 && s.value.starts_with('-')
-                && Num::parse(s.value.trim()).is_none() =>
+                && !matches!(s.value.as_bytes()[1], b'0'..=b'9' | b'.') =>
         {
             Some(s)
         }
@@ -348,7 +370,8 @@ impl<'v> Args<'v> {
     fn exclude(&self, cx: &mut Cx<'_>, a: &str, b: &str) -> Res<()> {
         if self.has(a) && self.has(b) {
             let m = format!("`{a}` and `{b}` exclude each other");
-            return cx.fail(SDC0011, m, self.span(b));
+            let (sa, sb) = (self.span(a), self.span(b));
+            return cx.fail(SDC0011, m, if sa.start > sb.start { sa } else { sb });
         }
         Ok(())
     }
@@ -413,8 +436,16 @@ fn create_clock(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
     let waveform = match a.val("-waveform") {
         Some(w) => {
             let e = cx.numbers(w, "the waveform")?;
-            if e.len() < 2 || e.len() % 2 != 0 || e.windows(2).any(|p| p[0] >= p[1]) {
-                let m = "the waveform needs an even number of rising edge times, at least two";
+            // The bounds follow common practice; check them against the reference (#135).
+            let first = e.first().copied().unwrap_or(0.0);
+            let bad = e.len() < 2
+                || e.len() % 2 != 0
+                || first < 0.0
+                || e.windows(2).any(|p| p[0] >= p[1])
+                || e.iter().any(|x| *x >= first + period);
+            if bad {
+                let m = "the waveform needs an even number of increasing edge times (rise, fall, ...), \
+                         at least two, the first not negative and all within one period of it";
                 return cx.fail(SDC0005, m, w.span());
             }
             Some(e)
@@ -430,7 +461,7 @@ fn create_clock(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
     }
     if a.has("-add") && name.is_none() {
         let m = "`-add` needs `-name`";
-        return cx.fail(SDC0011, m, a.span("-add"));
+        return cx.fail(SDC0010, m, a.span("-add"));
     }
     Ok(Cmd::CreateClock {
         name,
@@ -455,13 +486,17 @@ fn create_generated_clock(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
         let t = a.need(cx, 0, "the pins or ports of the clock")?;
         cx.some_objects(t, "the target list")?
     };
+    if !(a.has("-divide_by") || a.has("-multiply_by") || a.has("-edges")) {
+        let m = "`create_generated_clock` needs one of `-divide_by`, `-multiply_by` and `-edges`";
+        return cx.fail(SDC0010, m, c.at);
+    }
     let name = a.name(cx, "-name")?;
     if a.has("-add") && name.is_none() {
-        return cx.fail(SDC0011, "`-add` needs `-name`", a.span("-add"));
+        return cx.fail(SDC0010, "`-add` needs `-name`", a.span("-add"));
     }
     let master = a
         .val("-master_clock")
-        .map(|v| cx.one_object(v, "`-master_clock`"))
+        .map(|v| cx.one_clock(v, "`-master_clock`"))
         .transpose()?;
     let divide_by = a
         .val("-divide_by")
@@ -475,8 +510,8 @@ fn create_generated_clock(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
         Some(v) => {
             let e = cx.uints(v, "`-edges`")?;
             if e.len() < 3 || e.len() % 2 == 0 || e.windows(2).any(|p| p[0] >= p[1]) {
-                let m = "`-edges` needs an odd number of rising edge numbers, at least three";
-                return cx.fail(SDC0011, m, v.span());
+                let m = "`-edges` needs an odd number of increasing edge numbers, at least three";
+                return cx.fail(SDC0005, m, v.span());
             }
             Some(e)
         }
@@ -514,7 +549,7 @@ fn set_clock_latency(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
         cx.some_objects(v, "the object list")?
     };
     let clocks = match a.val("-clock") {
-        Some(v) => cx.some_objects(v, "`-clock`")?,
+        Some(v) => cx.clock_objects(v, "`-clock`")?,
         None => Vec::new(),
     };
     Ok(Cmd::SetClockLatency {
@@ -541,7 +576,7 @@ fn clock_sel(cx: &mut Cx<'_>, a: &Args<'_>, names: [&str; 3]) -> Res<Option<Cloc
         .zip([RiseFall::Both, RiseFall::Rise, RiseFall::Fall])
     {
         if let Some(v) = a.val(name) {
-            let clocks = cx.some_objects(v, name)?;
+            let clocks = cx.clock_objects(v, name)?;
             return Ok(Some(ClockSel { edge, clocks }));
         }
     }
@@ -625,7 +660,7 @@ fn set_clock_groups(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
     };
     let mut groups = Vec::new();
     for g in a.all("-group") {
-        groups.push(cx.some_objects(g, "a clock group")?);
+        groups.push(cx.clock_objects(g, "a clock group")?);
     }
     if groups.is_empty() {
         return cx.fail(
@@ -665,10 +700,13 @@ fn io_delay(cx: &mut Cx<'_>, c: &Command, dir: IoDir) -> Res<Cmd> {
         let v = a.need(cx, 1, "the ports")?;
         cx.some_objects(v, "the port list")?
     };
-    let clock = a
-        .val("-clock")
-        .map(|v| cx.one_object(v, "`-clock`"))
-        .transpose()?;
+    // Until the timer defines I/O delays without a clock, a missing `-clock` is an error:
+    // the delay would otherwise be left unchecked without a word.
+    let Some(clock) = a.val("-clock") else {
+        let m = format!("`{}` needs `-clock`", c.name.value);
+        return cx.fail(SDC0010, m, c.at);
+    };
+    let clock = Some(cx.one_clock(clock, "`-clock`")?);
     Ok(Cmd::SetIoDelay {
         dir,
         value,
@@ -687,7 +725,7 @@ fn set_load(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
     a.exclude(cx, "-pin_load", "-wire_load")?;
     let value = {
         let v = a.need(cx, 0, "a capacitance")?;
-        cx.number(v, "the capacitance")?
+        non_negative(cx, v, "the capacitance")?
     };
     let objects = {
         let v = a.need(cx, 1, "the ports or nets")?;
@@ -708,8 +746,8 @@ fn set_load(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
     })
 }
 
-/// A transition time: finite and not negative.
-fn transition(cx: &mut Cx<'_>, v: &Value, what: &str) -> Res<f64> {
+/// A finite number that is not negative.
+fn non_negative(cx: &mut Cx<'_>, v: &Value, what: &str) -> Res<f64> {
     let x = cx.number(v, what)?;
     if x < 0.0 {
         return cx.fail(SDC0005, format!("{what} must not be negative"), v.span());
@@ -730,11 +768,11 @@ fn set_driving_cell(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
     };
     let rise = a
         .val("-input_transition_rise")
-        .map(|v| transition(cx, v, "`-input_transition_rise`"))
+        .map(|v| non_negative(cx, v, "`-input_transition_rise`"))
         .transpose()?;
     let fall = a
         .val("-input_transition_fall")
-        .map(|v| transition(cx, v, "`-input_transition_fall`"))
+        .map(|v| non_negative(cx, v, "`-input_transition_fall`"))
         .transpose()?;
     Ok(Cmd::SetDrivingCell {
         lib_cell,
@@ -753,7 +791,7 @@ fn set_input_transition(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
     let a = scan(cx, c, &["-rise", "-fall", "-min", "-max"], &[])?;
     a.at_most(cx, 2)?;
     let v = a.need(cx, 0, "a transition time")?;
-    let value = transition(cx, v, "the transition time")?;
+    let value = non_negative(cx, v, "the transition time")?;
     let ports = {
         let v = a.need(cx, 1, "the ports")?;
         cx.some_objects(v, "the port list")?
@@ -890,9 +928,14 @@ fn unit(cx: &mut Cx<'_>, a: &Args<'_>, opt: &str, base: &str) -> Res<Option<Unit
             s.span,
         );
     }
-    let ok = name.bytes().all(|c| c.is_ascii_alphabetic()) && name.ends_with(base);
+    // The prefix list and the spelling of `Ohm` follow common practice (#135).
+    let ok = name
+        .strip_suffix(base)
+        .is_some_and(|p| ["", "f", "p", "n", "u", "m", "k", "M", "G"].contains(&p));
     if !ok {
-        let m = format!("`{opt}` needs a unit that ends in `{base}`, such as `1{base}`");
+        let m = format!(
+            "`{opt}` needs a unit that is a prefix (f, p, n, u, m, k, M or G) and `{base}`"
+        );
         return cx.fail(SDC0005, m, s.span);
     }
     Ok(Some(Unit {

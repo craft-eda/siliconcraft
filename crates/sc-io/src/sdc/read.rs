@@ -5,16 +5,13 @@
 //! and an error row is an error.
 
 use super::cmds::{Cx, PARSERS};
-use super::constructs::find;
+use super::constructs::{EVALUATED, find};
 use super::eval::{Command, eval};
 use crate::codes::{SDC0002, SDC0003, SDC0004};
 use crate::coverage::{Support, Tally};
 use crate::{ReadResult, Span};
 use sc_api::diag::{Diagnostic, Location, Severity};
 use sc_db::constraints::{Constraint, SrcSpan};
-
-/// What a query gives up with `-quiet`.
-const QUIET_NOTE: &str = "queries never print";
 
 /// The span of a diagnostic location.
 fn span_of(d: &Diagnostic) -> Option<Span> {
@@ -50,7 +47,10 @@ pub fn read(src: &[u8], file: &str) -> ReadResult<Vec<Constraint>> {
             })
             .flatten();
         match folded {
-            Some((ctx, name, at)) => cx.tally.ignored(SDC0003, &ctx, &name, at, QUIET_NOTE),
+            Some((ctx, name, at)) => {
+                let note = find(&ctx, &name).map_or("", |r| r.note);
+                cx.tally.ignored(SDC0003, &ctx, &name, at, note);
+            }
             None => cx.diags.push(d),
         }
     }
@@ -69,6 +69,11 @@ pub fn read(src: &[u8], file: &str) -> ReadResult<Vec<Constraint>> {
     }
     let mut diags = cx.diags;
     diags.extend(cx.tally.finish(file));
+    // Source order; the sort is stable, so diagnostics at one place keep their order.
+    diags.sort_by_key(|d| match d.locations.first() {
+        Some(Location::Span { start, .. }) => *start,
+        _ => 0,
+    });
     if diags.iter().any(|d| d.severity == Severity::Error) {
         Err(diags)
     } else {
@@ -102,9 +107,17 @@ fn command(cx: &mut Cx<'_>, c: &Command) -> Option<sc_db::constraints::Cmd> {
             None
         }
         Support::Supported => {
-            let Some((_, parse)) = PARSERS.iter().find(|(n, _)| *n == name) else {
-                error(cx, SDC0002, format!("`{name}` has no reader"));
+            if EVALUATED.contains(&name) {
+                // The evaluator runs these itself, so one only arrives here by mistake.
+                let msg =
+                    format!("`{name}` is an object query or `expr` and only works inside brackets");
+                error(cx, SDC0002, msg);
                 return None;
+            }
+            let Some((_, parse)) = PARSERS.iter().find(|(n, _)| *n == name) else {
+                unreachable!(
+                    "`{name}` is a supported command without a parser; `parsers_cover_parsed` checks this"
+                );
             };
             parse(cx, c).ok()
         }
@@ -234,7 +247,7 @@ mod tests {
         assert_eq!(codes(&d), [SDC0005.as_str()]);
         let src = "create_clock -period 10 -add [get_ports clk]";
         let d = errs(src);
-        assert_eq!(codes(&d), ["SDC0011"]);
+        assert_eq!(codes(&d), ["SDC0010"]);
         assert_eq!(text(src, &d[0]), "-add");
     }
 
@@ -263,13 +276,21 @@ mod tests {
                 add: false,
             }
         );
-        for bad in ["{0}", "{0 1 2}", "{3 1}", "{a b}", "{}"] {
+        for bad in [
+            "{0}",
+            "{0 1 2}",
+            "{3 1}",
+            "{a b}",
+            "{-1 2}",
+            "{0 4}",
+            "{1 5}",
+            "{0 1 2 9}",
+        ] {
             let d = errs(&format!("create_clock -name c -period 4 -waveform {bad}"));
-            assert!(
-                codes(&d).iter().all(|c| *c == "SDC0005" || *c == "SDC0010"),
-                "{bad}: {d:?}"
-            );
+            assert_eq!(codes(&d), ["SDC0005"], "{bad}: {d:?}");
         }
+        let d = errs("create_clock -name c -period 4 -waveform {}");
+        assert_eq!(codes(&d), ["SDC0005"], "{d:?}");
     }
 
     #[test]
@@ -300,19 +321,37 @@ mod tests {
             "create_generated_clock -source clk -master_clock c -edges {1 3 5} -multiply_by 2 q";
         let d = errs(src);
         assert_eq!(codes(&d), ["SDC0011"]);
+        assert_eq!(text(src, &d[0]), "-multiply_by");
         let base = "create_generated_clock -source clk ";
-        for opts in [
-            "-divide_by 2 -multiply_by 3",
-            "-divide_by 2 -edges {1 3 5}",
-            "-edges {1 3}",
-            "-edges {1 3 5 7}",
-            "-edges {1 5 3}",
+        for (opts, at) in [
+            ("-divide_by 2 -multiply_by 3", "-multiply_by"),
+            ("-divide_by 2 -edges {1 3 5}", "-edges"),
         ] {
-            let d = errs(&format!("{base}{opts} q"));
+            let src = format!("{base}{opts} q");
+            let d = errs(&src);
             assert_eq!(codes(&d), ["SDC0011"], "{opts}");
+            assert_eq!(text(&src, &d[0]), at, "{opts}");
         }
-        let d = errs(&format!("{base}-add q"));
-        assert_eq!(codes(&d), ["SDC0011"]);
+        for (opts, at) in [
+            ("-edges {1 3}", "{1 3}"),
+            ("-edges {1 3 5 7}", "{1 3 5 7}"),
+            ("-edges {1 5 3}", "{1 5 3}"),
+        ] {
+            let src = format!("{base}{opts} q");
+            let d = errs(&src);
+            assert_eq!(codes(&d), ["SDC0005"], "{opts}");
+            assert_eq!(text(&src, &d[0]), at, "{opts}");
+        }
+        let src = format!("{base}-divide_by 2 -add q");
+        let d = errs(&src);
+        assert_eq!(codes(&d), ["SDC0010"]);
+        assert_eq!(text(&src, &d[0]), "-add");
+        let src = format!("{base}q");
+        let d = errs(&src);
+        assert_eq!(codes(&d), ["SDC0010"]);
+        for o in ["-divide_by", "-multiply_by", "-edges"] {
+            assert!(d[0].message.contains(o), "{}", d[0].message);
+        }
         let c = one(&format!("{base}-edges {{1 3 5}} q"));
         assert!(matches!(c, Cmd::CreateGeneratedClock { edges: Some(e), .. } if e == [1, 3, 5]));
         for (opt, note) in [
@@ -472,6 +511,14 @@ mod tests {
             }
         );
         assert_eq!(codes(&errs("set_input_delay 1")), ["SDC0010"]);
+        let src = "set_input_delay 1 [get_ports a]";
+        let d = errs(src);
+        assert_eq!(codes(&d), ["SDC0010"]);
+        assert!(d[0].message.contains("-clock"), "{}", d[0].message);
+        assert_eq!(
+            codes(&errs("set_output_delay 1 [get_ports a]")),
+            ["SDC0010"]
+        );
         assert_eq!(codes(&errs("set_input_delay -clock")), ["SDC0010"]);
         assert_eq!(
             codes(&errs("set_input_delay -clock c x [get_ports a]")),
@@ -895,33 +942,138 @@ mod tests {
     }
 
     #[test]
+    fn clock_options_take_only_clocks() {
+        let site = |src: &str| {
+            let d = errs(src);
+            assert_eq!(codes(&d), ["SDC0005"], "{src}");
+            assert_eq!(text(src, &d[0]), "[get_ports x]", "{src}");
+        };
+        site("create_generated_clock -source clk -master_clock [get_ports x] -divide_by 2 q");
+        site("set_clock_latency -clock [get_ports x] 1 p");
+        site("set_clock_uncertainty -from [get_ports x] -to c 0.1");
+        site("set_clock_uncertainty -from c -to [get_ports x] 0.1");
+        site("set_clock_groups -asynchronous -group [get_ports x]");
+        site("set_input_delay -clock [get_ports x] 1 p");
+        site("set_output_delay -clock [get_ports x] 1 p");
+        for src in [
+            "create_generated_clock -source clk -master_clock {} -divide_by 2 q",
+            "set_clock_latency -clock {} 1 p",
+            "set_clock_uncertainty -from {} -to c 0.1",
+            "set_clock_groups -asynchronous -group {}",
+            "set_input_delay -clock {} 1 p",
+        ] {
+            assert_eq!(codes(&errs(src)), ["SDC0010"], "{src}");
+        }
+        // Names and clock queries are accepted at every site.
+        cmds("set_clock_latency -clock [get_clocks {a b}] 1 p");
+        cmds("set_clock_groups -asynchronous -group {a b} -group [get_clocks c]");
+    }
+
+    #[test]
+    fn units_need_a_known_prefix() {
+        for (src, at) in [
+            ("set_units -time Ens", "Ens"),
+            ("set_units -time xs", "xs"),
+            ("set_units -resistance kohm", "kohm"),
+            // The reference may accept this spelling (#135).
+            ("set_units -resistance ohm", "ohm"),
+        ] {
+            let d = errs(src);
+            assert_eq!(codes(&d), ["SDC0005"], "{src}");
+            assert_eq!(text(src, &d[0]), at, "{src}");
+        }
+        for u in ["s", "fs", "ps", "ns", "us", "ms", "ks", "Ms", "Gs"] {
+            cmds(&format!("set_units -time {u}"));
+        }
+        cmds("set_units -resistance kOhm -capacitance fF -power uW");
+    }
+
+    #[test]
+    fn code_meanings() {
+        let d = errs("set_clock_latency -1e999 p");
+        assert_eq!(codes(&d), ["SDC0005"]);
+        assert_eq!(codes(&errs("set_load -1 p")), ["SDC0005"]);
+        let c = one("set_load 0 p");
+        assert!(matches!(c, Cmd::SetLoad { .. }));
+    }
+
+    #[test]
+    fn query_inside_a_variable_is_one_object() {
+        let src = "set p [get_ports {a b}]\nset_input_delay 1 -clock clk $p";
+        assert_eq!(
+            one(src),
+            Cmd::SetIoDelay {
+                dir: IoDir::Input,
+                value: 1.0,
+                clock: Some(nm(src, "-clock ", "clk")),
+                clock_fall: false,
+                add_delay: false,
+                rf: RiseFall::Both,
+                mm: MinMax::Both,
+                ports: vec![ports(src, "[get_ports {a b}]", &["a", "b"])],
+            }
+        );
+    }
+
+    #[test]
+    fn top_level_query_has_its_own_message() {
+        let d = errs("get_ports x");
+        assert_eq!(codes(&d), ["SDC0002"]);
+        // The evaluator rejects it first; the message names the rule.
+        assert!(d[0].message.contains("object query"), "{}", d[0].message);
+        assert!(d[0].message.contains("brackets"), "{}", d[0].message);
+        let d = errs("expr 1");
+        assert_eq!(codes(&d), ["SDC0002"]);
+    }
+
+    #[test]
+    fn diagnostics_come_in_source_order() {
+        let src = "current_design\nbogus\ncreate_clock -period $nope\nset_max_fanout 1 a\ncurrent_design a b";
+        let d = errs(src);
+        assert_eq!(
+            codes(&d),
+            ["SDC0010", "SDC0004", "SDC0007", "SDC0003", "SDC0014"]
+        );
+        let starts: Vec<u32> = d.iter().filter_map(span_start).collect();
+        assert!(starts.windows(2).all(|w| w[0] <= w[1]), "{starts:?}");
+    }
+
+    fn span_start(d: &Diagnostic) -> Option<u32> {
+        match d.locations.first() {
+            Some(Location::Span { start, .. }) => Some(*start),
+            _ => None,
+        }
+    }
+
+    #[test]
     fn example_file_reads_clean() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/sdc/example.sdc");
         let src = std::fs::read_to_string(path).unwrap();
         let (c, d) = run(&src).unwrap();
         assert!(d.is_empty(), "{d:?}");
         assert!(c.len() > 10);
-        // Every supported command and option appears in the file.
+        // Every supported (command, option) pair appears on one line of the file.
         for row in CONSTRUCTS
             .iter()
             .filter(|r| r.support == Support::Supported)
         {
             let cmd = row.context.strip_suffix(" argument").unwrap_or(row.context);
+            if !PARSED.contains(&cmd) {
+                continue;
+            }
             if row.context == "top" {
-                if PARSED.contains(&row.name) {
-                    assert!(
-                        src.lines().any(|l| l.trim_start().starts_with(row.name)),
-                        "{}",
-                        row.name
-                    );
-                }
-            } else if PARSED.contains(&cmd) && row.name.starts_with('-') {
                 assert!(
-                    src.split_whitespace().any(|w| w == row.name),
-                    "{} {}",
-                    row.context,
+                    src.lines()
+                        .any(|l| l.split_whitespace().next() == Some(row.name)),
+                    "{}",
                     row.name
                 );
+            } else if row.name.starts_with('-') {
+                let found = src.lines().any(|l| {
+                    let mut w = l.split_whitespace();
+                    w.next() == Some(cmd) && w.any(|w| w == row.name)
+                });
+                assert!(found, "{} {}", row.context, row.name);
             }
         }
         let kinds: BTreeSet<&str> = c

@@ -24,3 +24,4 @@ The checkpoint has one section, `constraints.bytes`: a format byte (1), then the
 
 - Multi-mode constraints land (M5): a design then holds one `Constraints` per mode.
 - A constraint set grows to millions of commands: one section chunks by row, and a single byte section is read whole.
+- The timer defines I/O delays without a clock: the SDC reader gives `SDC0010` for `set_input_delay` and `set_output_delay` without `-clock`, so `SetIoDelay::clock` is always set by the reader until then.

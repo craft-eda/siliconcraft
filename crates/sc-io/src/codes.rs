@@ -555,11 +555,13 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SDC0005,
-        summary: "SDC value of the wrong type",
+        summary: "SDC value of the wrong type or range",
         explanation: "A value is not what the command or option needs: an object query where \
                       text fits, a query used as a pattern, a query that is not `get_clocks` \
-                      or that carries flags where clock names are needed, or a name that is \
-                      not text. The message names the argument. Severity: error.",
+                      or that carries flags where clock names are needed, a name that is not \
+                      text, or a number outside what the option takes (finite, sign, \
+                      bounds, whole number, a list of the wrong shape or a unit that is not \
+                      known). The message names the argument. Severity: error.",
     },
     CodeInfo {
         code: SDC0006,
@@ -596,7 +598,8 @@ pub const CODES: &[CodeInfo] = &[
         summary: "SDC required argument or option missing",
         explanation: "A command or option is missing something it requires, such as the \
                       pattern of `get_ports`, the value of `-clock`, a clock name list that \
-                      is empty, or the value of `set`. The message names it. Severity: \
+                      is empty, the value of `set`, `-name` with `-add`, or the clock of an \
+                      I/O delay. The message names it. Severity: \
                       error.",
     },
     CodeInfo {
@@ -625,8 +628,8 @@ pub const CODES: &[CodeInfo] = &[
         code: SDC0014,
         summary: "SDC unexpected argument",
         explanation: "A command or option has an argument it does not take, such as a pattern \
-                      for `all_inputs` or a third word for `set`. The message names it. \
-                      Severity: error.",
+                      for `all_inputs` or a third word for `set`, or an option that is given twice. The \
+                      message names it. Severity: error.",
     },
 ];
 
