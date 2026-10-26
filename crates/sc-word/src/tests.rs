@@ -704,7 +704,7 @@ fn db_with(values: Vec<Arc<dyn Extension>>, regions: u32) -> Db {
         t.add_dp_region(&format!("r{i}"));
     }
     for v in values {
-        t.set_extension(v);
+        t.set_extension(v).unwrap();
     }
     let _ = t.commit("word");
     db
@@ -902,6 +902,30 @@ fn word_load_rejects_bad_constants() {
     }
 }
 
+/// A Word IR that hides its tags from `Txn::set_extension`, to write a file with a bad tag.
+#[derive(Debug)]
+struct Unchecked(WordIr);
+
+impl Extension for Unchecked {
+    fn def(&self) -> &'static sc_db::ExtensionDef {
+        self.0.def()
+    }
+
+    fn sections(
+        &self,
+    ) -> Result<Vec<sc_db::checkpoint::RawSection<'_>>, sc_db::checkpoint::CheckpointError> {
+        self.0.sections()
+    }
+
+    fn content_eq(&self, other: &dyn Extension) -> bool {
+        Extension::content_eq(&self.0, other)
+    }
+
+    fn retag(&self, _: DpRegionId, _: Option<DpRegionId>) -> Option<Arc<dyn Extension>> {
+        None
+    }
+}
+
 #[test]
 fn word_load_rejects_dp_region_out_of_range() {
     for golden in [false, true] {
@@ -914,11 +938,12 @@ fn word_load_rejects_dp_region_out_of_range() {
             None,
         )
         .unwrap();
-        let (value, section): (Arc<dyn Extension>, _) = if golden {
-            (Arc::new(ir.golden()), "word.golden.ops.dp_region")
+        let (inner, section) = if golden {
+            (ir.golden(), "word.golden.ops.dp_region")
         } else {
-            (Arc::new(ir), "word.ops.dp_region")
+            (ir, "word.ops.dp_region")
         };
+        let value: Arc<dyn Extension> = Arc::new(Unchecked(inner));
         let db = db_with(vec![value], 1);
         let dir = tempfile::tempdir().unwrap();
         let w = write_db(&db, &dir.path().join("a"));
@@ -1206,4 +1231,61 @@ fn loaded_value_survives_edits() {
     let late_value = input(&mut ir, top, "late", 4);
     let late = ir.value_op(late_value);
     assert_eq!(ir.op_attr(late)[1], 5);
+}
+
+#[test]
+fn merge_refuses_regions_in_different_word_modules() {
+    let dc = OpSpec::DontCare { width: 1 };
+    let (r0, r1) = (DpRegionId::new(0), DpRegionId::new(1));
+    let mut ir = WordIr::new();
+    let (m0, m1) = (ir.add_module("a").unwrap(), ir.add_module("b").unwrap());
+    ir.add_op(m0, dc, Some(r0), None).unwrap();
+    ir.add_op(m1, dc, Some(r1), None).unwrap();
+    // No netlist instance carries a tag, so only the Word IR can refuse.
+    let mut db = db_with(vec![Arc::new(ir.clone()), Arc::new(ir.golden())], 2);
+    let before = db.snapshot().design;
+    let mut t = db.begin();
+    let diag = Diagnostic::from(t.merge_dp_regions(r0, r1).unwrap_err());
+    assert_eq!(diag.code.as_str(), "DB0019");
+    assert_eq!(
+        diag.message,
+        "dp_region#1 cannot be merged into dp_region#0: their instances lie in different modules"
+    );
+    assert!(
+        before.content_eq(t.design()),
+        "a refused merge changes nothing"
+    );
+    drop(t);
+
+    // Two regions of one module merge, and the golden copy does not hold them back.
+    let mut ok = WordIr::new();
+    let m = ok.add_module("a").unwrap();
+    ok.add_op(m, dc, Some(r0), None).unwrap();
+    ok.add_op(m, dc, Some(r1), None).unwrap();
+    let golden = ir.golden();
+    let mut db = db_with(vec![Arc::new(ok), Arc::new(golden)], 2);
+    let mut t = db.begin();
+    t.merge_dp_regions(r0, r1).unwrap();
+}
+
+#[test]
+fn set_extension_refuses_tags_outside_the_region_table() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("a").unwrap();
+    ir.add_op(
+        m,
+        OpSpec::DontCare { width: 1 },
+        Some(DpRegionId::new(5)),
+        None,
+    )
+    .unwrap();
+    let mut db = Db::new();
+    let mut t = db.begin();
+    let diag = Diagnostic::from(t.set_extension(Arc::new(ir)).unwrap_err());
+    assert_eq!(diag.code.as_str(), "DB0020");
+    assert_eq!(
+        diag.message,
+        "extension \"word\" tags datapath regions below 6, but the region table has 0 rows"
+    );
+    assert!(!t.design().extensions.contains_key("word"));
 }

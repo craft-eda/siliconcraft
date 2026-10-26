@@ -63,9 +63,9 @@ mod tests {
         let a = bit.add_input(bm, "a", 0).unwrap();
         let b = bit.add_input(bm, "b", 0).unwrap();
         let and = bit.and(bm, a, b, Some(r0)).unwrap();
-        t.set_extension(Arc::new(word));
-        t.set_extension(Arc::new(golden));
-        t.set_extension(Arc::new(bit));
+        t.set_extension(Arc::new(word)).unwrap();
+        t.set_extension(Arc::new(golden)).unwrap();
+        t.set_extension(Arc::new(bit)).unwrap();
         let _ = t.commit("setup");
         let before = db.snapshot();
 

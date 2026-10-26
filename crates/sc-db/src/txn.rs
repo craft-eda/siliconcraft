@@ -1035,7 +1035,26 @@ impl<'a> Txn<'a> {
     /// Sets the value of an extension, replacing the one the design has.
     ///
     /// The key is `value.def().name`. The journal keeps the replaced value.
-    pub fn set_extension(&mut self, value: Arc<dyn Extension>) {
+    ///
+    /// # Errors
+    /// [`DbError::ExtensionTagOutOfRange`] when a row of the value has a datapath region tag
+    /// at or past the length of the region table. A checkpoint of such a value could not be
+    /// read back. The call has no effect.
+    pub fn set_extension(&mut self, value: Arc<dyn Extension>) -> Result<(), DbError> {
+        let end = value.dp_region_tag_end();
+        let len = self.design.dp_regions.len();
+        if end > len {
+            return Err(DbError::ExtensionTagOutOfRange {
+                name: value.def().name,
+                end,
+                len,
+            });
+        }
+        self.put_extension(value);
+        Ok(())
+    }
+
+    fn put_extension(&mut self, value: Arc<dyn Extension>) {
         let name = value.def().name;
         let prev = self.design.extensions.insert(name, Arc::clone(&value));
         self.ops.push(Op::SetExtension { name, value, prev });
@@ -1062,7 +1081,7 @@ impl<'a> Txn<'a> {
             .collect();
         let names = changed.iter().map(|e| e.def().name).collect();
         for e in changed {
-            self.set_extension(e);
+            self.put_extension(e);
         }
         names
     }
@@ -1097,7 +1116,7 @@ impl<'a> Txn<'a> {
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when either region is not live.
     /// [`DbError::SameDpRegion`] when `into == from`.
     /// [`DbError::DpRegionsInDifferentModules`] when the tagged instances of the two regions
-    /// do not all lie in one module.
+    /// do not all lie in one module, in the netlist or in any extension.
     pub fn merge_dp_regions(
         &mut self,
         into: DpRegionId,
@@ -1115,9 +1134,18 @@ impl<'a> Txn<'a> {
             .into_iter()
             .chain(insts.iter().copied())
             .map(|i| *parent.get(i.raw()));
-        if let Some(first) = modules.next()
-            && modules.any(|m| m != first)
-        {
+        let mut split = modules
+            .next()
+            .is_some_and(|first| modules.any(|m| m != first));
+        // Each extension has its own module IDs, so each is checked on its own.
+        for e in self.design.extensions.values() {
+            let mut ms = e.dp_region_modules(into);
+            ms.extend(e.dp_region_modules(from));
+            ms.sort_unstable();
+            ms.dedup();
+            split |= ms.len() > 1;
+        }
+        if split {
             return Err(DbError::DpRegionsInDifferentModules { into, from });
         }
         for i in &insts {

@@ -387,8 +387,8 @@ mod tests {
         let a = bit.add_input(bm, "a", 0).unwrap();
         bit.add_output(bm, "y", 0, a.not()).unwrap();
         let mut t = db.begin();
-        t.set_extension(Arc::new(word));
-        t.set_extension(Arc::new(bit));
+        t.set_extension(Arc::new(word)).unwrap();
+        t.set_extension(Arc::new(bit)).unwrap();
         let _ = t.commit("ir");
         let mut s = CheckpointStore::temp(&build(), &Workers::default()).unwrap();
         s.save(&step(), hash("a"), facts(), &db).unwrap();

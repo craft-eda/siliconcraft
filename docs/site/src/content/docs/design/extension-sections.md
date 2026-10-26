@@ -21,7 +21,7 @@ The writer merges the core sections and the extension sections and sorts them by
 
 Loaders read region tags with `ExtReader::dp_region_tags(section)` and write them with `RawSection::dp_region_tags`. One `u32` per row, `u32::MAX` for no tag. The reader checks every tag against the row count of the region table (`ExtReader::dp_region_count`), and a tag at or above it is malformed (`DB0106`, naming the section). A dead region is allowed, because a frozen copy may name a dissolved one. Extension IDs are row indexes in the extension's own tables; dead rows stay, so IDs are not reused within a value. Compaction copies extensions unchanged and keeps the region high-water mark.
 
-The region table and `insts.dp_region` are core sections, because the tags live at every level. `Txn::dissolve_dp_region` and `Txn::merge_dp_regions` call `Extension::retag` on every extension and set each returned value in the same transaction, so no level keeps a tag that another level dropped. The note names the netlist first, then each extension that changed in name order. An extension that returns `None` from `retag` is not named. A region belongs to one module: `merge_dp_regions` refuses two regions whose tagged instances lie in different modules (`DB0019`) and changes nothing.
+The region table and `insts.dp_region` are core sections, because the tags live at every level. `Txn::dissolve_dp_region` and `Txn::merge_dp_regions` call `Extension::retag` on every extension and set each returned value in the same transaction, so no level keeps a tag that another level dropped. The note names the netlist first, then each extension that changed in name order. An extension that returns `None` from `retag` is not named. A region belongs to one module: `merge_dp_regions` refuses two regions whose tagged rows lie in different modules, in the netlist or in any extension (`Extension::dp_region_modules`, `DB0019`), and changes nothing. `Txn::set_extension` refuses a value with a region tag at or past the length of the region table (`Extension::dp_region_tag_end`, `DB0020`), so every checkpoint it writes can be read back.
 
 Extensions are journalled by whole-value replacement. A value is built over copy-on-write columns, so a changed value shares every untouched chunk with the old one, as `replace_place_columns` does. The journal op keeps the replaced value, and undo restores the design from the group, so it restores every extension as well.
 
@@ -29,7 +29,7 @@ Extensions are journalled by whole-value replacement. A value is built over copy
 
 - `crates/sc-db/src/ext.rs` tests: `register_rejects_bad_defs`, `extension_round_trips` (70 000 rows, two chunks, second write byte-identical), `unregistered_extension_section_is_db0108`, `incomplete_extension_is_malformed`, `extension_chunk_corruption_detected`, `extension_region_out_of_range_is_malformed`, `extension_undo_redo`, `compaction_keeps_extensions`, `dissolve_retags_extensions`.
 - Chunk sharing, measured by `extension_edit_shares_chunks`: after a change to row 69 999 of a 70 000-row column, chunk 0 is the same allocation in the old and the new value and chunk 1 is not.
-- The core file layout does not change: the schema version stays 1 and the golden checkpoint hash is the same.
+- A design without extensions writes no extension section, so its checkpoint holds the core sections only. The schema version stays 1.
 
 ## Revisit when
 

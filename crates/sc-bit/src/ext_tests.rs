@@ -87,7 +87,7 @@ fn db_with(ir: &BitIr, regions: u32) -> Db {
     for i in 0..regions {
         t.add_dp_region(&format!("r{i}"));
     }
-    t.set_extension(Arc::new(ir.clone()));
+    t.set_extension(Arc::new(ir.clone())).unwrap();
     let _ = t.commit("bit");
     db
 }
@@ -239,7 +239,8 @@ fn load_tampered_in(
         ir: ir.clone(),
         name,
         bytes,
-    }));
+    }))
+    .unwrap();
     let _ = t.commit("bit");
     let w = write(
         &db,
@@ -534,4 +535,59 @@ fn bit_unregistered_section_is_db0108() {
     let w = write_to(&db, &dir.path().join("a"));
     let e = read_owned(&w.file, &SectionRegistry::core()).unwrap_err();
     assert_eq!(Diagnostic::from(e).code.as_str(), "DB0108");
+}
+
+#[test]
+fn merge_refuses_regions_in_different_bit_modules() {
+    let (r0, r1) = (DpRegionId::new(0), DpRegionId::new(1));
+    let mut ir = BitIr::new();
+    for (name, region) in [("a", r0), ("b", r1)] {
+        let m = ir.add_module(name);
+        let x = ir.add_input(m, "x", 0).unwrap();
+        let y = ir.add_input(m, "y", 0).unwrap();
+        ir.and(m, x, y, Some(region)).unwrap();
+    }
+    // No netlist instance carries a tag, so only the Bit IR can refuse.
+    let mut db = db_with(&ir, 2);
+    let before = db.snapshot().design;
+    let mut t = db.begin();
+    let diag = Diagnostic::from(t.merge_dp_regions(r0, r1).unwrap_err());
+    assert_eq!(diag.code.as_str(), "DB0019");
+    assert_eq!(
+        diag.message,
+        "dp_region#1 cannot be merged into dp_region#0: their instances lie in different modules"
+    );
+    assert!(
+        before.content_eq(t.design()),
+        "a refused merge changes nothing"
+    );
+    drop(t);
+
+    let mut one = BitIr::new();
+    let m = one.add_module("a");
+    let x = one.add_input(m, "x", 0).unwrap();
+    let y = one.add_input(m, "y", 0).unwrap();
+    one.and(m, x, y, Some(r0)).unwrap();
+    one.and(m, x, y.not(), Some(r1)).unwrap();
+    let mut db = db_with(&one, 2);
+    let mut t = db.begin();
+    t.merge_dp_regions(r0, r1).unwrap();
+}
+
+#[test]
+fn set_extension_refuses_tags_outside_the_region_table() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("a");
+    let x = ir.add_input(m, "x", 0).unwrap();
+    let y = ir.add_input(m, "y", 0).unwrap();
+    ir.and(m, x, y, region(2)).unwrap();
+    let mut db = Db::new();
+    let mut t = db.begin();
+    let diag = Diagnostic::from(t.set_extension(Arc::new(ir)).unwrap_err());
+    assert_eq!(diag.code.as_str(), "DB0020");
+    assert_eq!(
+        diag.message,
+        "extension \"bit\" tags datapath regions below 3, but the region table has 0 rows"
+    );
+    assert!(!t.design().extensions.contains_key("bit"));
 }

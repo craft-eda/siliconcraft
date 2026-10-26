@@ -46,6 +46,8 @@ pub const DB0017: Code = Code::new("DB0017");
 pub const DB0018: Code = Code::new("DB0018");
 /// Code `DB0019`: datapath regions lie in different modules.
 pub const DB0019: Code = Code::new("DB0019");
+/// Code `DB0020`: extension tag outside the region table.
+pub const DB0020: Code = Code::new("DB0020");
 
 /// Code `DB0201`: cell defined in two libraries.
 pub const DB0201: Code = Code::new("DB0201");
@@ -155,6 +157,18 @@ pub enum DbError {
         /// The region that would be absorbed.
         from: DpRegionId,
     },
+    /// An extension value has a datapath region tag outside the region table.
+    #[error(
+        "extension \"{name}\" tags datapath regions below {end}, but the region table has {len} rows"
+    )]
+    ExtensionTagOutOfRange {
+        /// The extension.
+        name: &'static str,
+        /// One past the largest tag the value has.
+        end: u32,
+        /// The number of rows of the region table.
+        len: u32,
+    },
 }
 
 /// The rule a shape value broke. The message names the rule.
@@ -208,6 +222,7 @@ impl From<DbError> for Diagnostic {
             DbError::DpRegionTagged { .. } => DB0015,
             DbError::SameDpRegion(_) => DB0018,
             DbError::DpRegionsInDifferentModules { .. } => DB0019,
+            DbError::ExtensionTagOutOfRange { .. } => DB0020,
             DbError::LibsLoaded => DB0205,
             DbError::NoTop => DB0013,
         };
@@ -350,6 +365,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A database call merged two datapath regions whose tagged instances lie in different modules. A datapath region belongs to one module, so the merge is refused and the call had no effect. Merge regions of one module, or leave them apart. Severity: error.",
     },
     CodeInfo {
+        code: DB0020,
+        summary: "extension tag outside the region table",
+        explanation: "A database call set an extension value, such as a Word IR or a Bit IR, that has a datapath region tag at or past the number of rows of the region table. A checkpoint of it could not be read back, so the value is refused and the call had no effect. Add the region first, or give the value tags of regions that exist. Severity: error.",
+    },
+    CodeInfo {
         code: DB0101,
         summary: "cannot access checkpoint",
         explanation: "An operating-system call on a checkpoint file failed. The message names the path and the system error. Check that the file exists and can be read or written. Severity: error.",
@@ -422,7 +442,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DB0301,
         summary: "invalid extension definition",
-        explanation: "A crate registered an extension definition that breaks a rule of the section registry. The message names the rule: a name that is not lower-case segments joined by '.', a name that is already registered or is a core table prefix, a section that does not start with the extension name, sections that are unsorted or repeated, a section that a core table or another extension already owns, or no sections at all. The registry is unchanged. This is a bug in the crate that defines the extension. Severity: error.",
+        explanation: "A crate registered an extension definition that breaks a rule of the section registry. The message names the rule: a name that is not lower-case segments joined by '.' (each segment is a lower-case letter followed by lower-case letters, digits and '_'; section names follow the same rule), a name that is already registered or is a core table prefix, a section that does not start with the extension name, sections that are unsorted or repeated, a section that a core table or another extension already owns, a string pool whose `.offsets` and `.bytes` sections do not come in pairs with the same prefix, or no sections at all. The registry is unchanged. This is a bug in the crate that defines the extension. Severity: error.",
     },
 ];
 
@@ -519,6 +539,11 @@ mod tests {
             DbError::DpRegionsInDifferentModules {
                 into: DpRegionId::new(0),
                 from: DpRegionId::new(1),
+            },
+            DbError::ExtensionTagOutOfRange {
+                name: "x",
+                end: 6,
+                len: 0,
             },
         ];
         let notes = [

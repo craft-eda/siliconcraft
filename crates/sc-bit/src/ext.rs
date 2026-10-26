@@ -637,4 +637,33 @@ impl Extension for BitIr {
         };
         Some(Arc::new(out))
     }
+
+    /// Live nodes and cells only, as the verifier counts them.
+    fn dp_region_modules(&self, region: DpRegionId) -> Vec<u32> {
+        let nodes = &self.nodes;
+        let cells = &self.cells;
+        let mut out: Vec<u32> = (0..nodes.dp_region.len())
+            .filter(|&i| *nodes.alive.get(i) && *nodes.dp_region.get(i) == Some(region))
+            .map(|i| *nodes.module.get(i))
+            .chain(
+                (0..cells.dp_region.len())
+                    .filter(|&i| *cells.alive.get(i) && *cells.dp_region.get(i) == Some(region))
+                    .map(|i| *cells.module.get(i)),
+            )
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    fn dp_region_tag_end(&self) -> u32 {
+        self.nodes
+            .dp_region
+            .iter()
+            .chain(self.cells.dp_region.iter())
+            .flatten()
+            .map(|r| r.raw() + 1)
+            .max()
+            .unwrap_or(0)
+    }
 }

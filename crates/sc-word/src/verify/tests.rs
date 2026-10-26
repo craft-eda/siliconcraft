@@ -915,8 +915,8 @@ fn golden_verifies_after_dissolve() {
     let a = tagged(&mut ir, m, 0);
     let golden = ir.golden();
     let mut t = db.begin();
-    t.set_extension(Arc::new(ir));
-    t.set_extension(Arc::new(golden));
+    t.set_extension(Arc::new(ir)).unwrap();
+    t.set_extension(Arc::new(golden)).unwrap();
     let _ = t.commit("word");
     let mut t = db.begin();
     t.dissolve_dp_region(r0).unwrap();

@@ -386,4 +386,28 @@ impl Extension for WordIr {
         };
         Some(Arc::new(out))
     }
+
+    /// Live ops only, as the verifier counts them. A golden value keeps its tags through a
+    /// merge, so it has no say.
+    fn dp_region_modules(&self, region: DpRegionId) -> Vec<u32> {
+        if self.role == Role::Golden {
+            return Vec::new();
+        }
+        let mut out: Vec<u32> = (0..self.ops_dp_region.len())
+            .filter(|&i| *self.ops_alive.get(i) && *self.ops_dp_region.get(i) == Some(region))
+            .map(|i| *self.ops_module.get(i))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    fn dp_region_tag_end(&self) -> u32 {
+        self.ops_dp_region
+            .iter()
+            .flatten()
+            .map(|r| r.raw() + 1)
+            .max()
+            .unwrap_or(0)
+    }
 }

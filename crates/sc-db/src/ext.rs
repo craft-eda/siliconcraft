@@ -44,6 +44,19 @@ pub trait Extension: Any + Send + Sync + std::fmt::Debug {
     /// `None` when this value is unchanged (no tag `from`, or a frozen copy that keeps its
     /// tags).
     fn retag(&self, from: DpRegionId, to: Option<DpRegionId>) -> Option<Arc<dyn Extension>>;
+
+    /// The raw IDs of the modules of this value that have a live row tagged `region`, sorted
+    /// and without repeats. A value without modules, or a frozen copy whose tags a merge does
+    /// not change, returns none.
+    fn dp_region_modules(&self, _region: DpRegionId) -> Vec<u32> {
+        Vec::new()
+    }
+
+    /// One past the largest datapath region tag of any row, live or dead, or 0 when no row has
+    /// a tag. The database refuses a value whose tags reach past its region table.
+    fn dp_region_tag_end(&self) -> u32 {
+        0
+    }
 }
 
 impl dyn Extension {
@@ -487,7 +500,8 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         for v in values {
-            t.set_extension(Arc::clone(v) as Arc<dyn Extension>);
+            t.set_extension(Arc::clone(v) as Arc<dyn Extension>)
+                .unwrap();
         }
         let _ = t.commit("ext");
         db
@@ -719,7 +733,7 @@ mod tests {
         let mut db = Db::new();
         let mut txn = db.begin();
         txn.add_dp_region("only");
-        txn.set_extension(Arc::new(val));
+        txn.set_extension(Arc::new(val)).unwrap();
         let _ = txn.commit("x");
         let dir = tempfile::tempdir().unwrap();
         let written = write_to(&db, &dir.path().join("a"));
@@ -733,7 +747,7 @@ mod tests {
         let mut txn = db.begin();
         let region = txn.add_dp_region("only");
         txn.dissolve_dp_region(region).unwrap();
-        txn.set_extension(Arc::new(val.clone()));
+        txn.set_extension(Arc::new(val.clone())).unwrap();
         let _ = txn.commit("x");
         let written = write_to(&db, &dir.path().join("b"));
         let (loaded, _) = read_owned(&written.file, &reg()).unwrap();
@@ -745,11 +759,11 @@ mod tests {
         let (v1, v2) = (value(&TEST, 2), value(&TEST, 5));
         let mut db = Db::new();
         let mut t = db.begin();
-        t.set_extension(v1.clone());
+        t.set_extension(v1.clone()).unwrap();
         let c = t.commit("v1");
         assert_eq!(c.dirty.extensions, ["test"]);
         let mut t = db.begin();
-        t.set_extension(v2.clone());
+        t.set_extension(v2.clone()).unwrap();
         let c = t.commit("v2");
         assert_eq!(c.dirty.extensions, ["test"]);
         assert!(same(&db, &TEST, &v2));
@@ -777,7 +791,7 @@ mod tests {
         let mut new = (*old).clone();
         new.a.set(69_999, 7);
         let mut t = db.begin();
-        t.set_extension(Arc::new(new));
+        t.set_extension(Arc::new(new)).unwrap();
         let _ = t.commit("edit");
         let now = ext_of(&db, &TEST);
         let now = now.downcast_ref::<TestExt>().unwrap();
@@ -796,7 +810,7 @@ mod tests {
         t.add_inst("u1", top, MasterRef::Module(top)).unwrap();
         t.add_dp_region("r0");
         t.add_dp_region("r1");
-        t.set_extension(v.clone());
+        t.set_extension(v.clone()).unwrap();
         let _ = t.commit("x");
         let mut t = db.begin();
         t.delete_inst(u0).unwrap();
@@ -827,7 +841,8 @@ mod tests {
         let all = [tagged(&TEST), tagged(&TEST2), tagged(&GOLDEN)];
         let defs = [&TEST, &TEST2, &GOLDEN];
         for v in &all {
-            txn.set_extension(Arc::clone(v) as Arc<dyn Extension>);
+            txn.set_extension(Arc::clone(v) as Arc<dyn Extension>)
+                .unwrap();
         }
         let _ = txn.commit("tags");
         let tags = |db: &Db, def: &ExtensionDef| -> Vec<Option<DpRegionId>> {
@@ -921,7 +936,7 @@ mod tests {
         val.tag.set(0, Some(r1));
         val.tag.set(2, Some(r0));
         let val = Arc::new(val);
-        txn.set_extension(val.clone());
+        txn.set_extension(val.clone()).unwrap();
         let _ = txn.commit("x");
         let dir = tempfile::tempdir().unwrap();
         let written = write_to(&db, &dir.path().join("a"));
