@@ -165,6 +165,9 @@ pub fn scan(src: &[u8], file: &str) -> Result<Scanned, Diagnostic> {
                     while i < src.len() && src[i] != b'\n' {
                         if src[i] == b'\\' && i + 1 < src.len() {
                             i += 1;
+                            if src[i] == b'\r' && src.get(i + 1) == Some(&b'\n') {
+                                i += 1;
+                            }
                         }
                         i += 1;
                     }
@@ -336,6 +339,13 @@ mod tests {
         let t = kinds("`timescale 1ns/1ps\nmodule");
         assert_eq!(t[0], (Kind::Directive, "`timescale 1ns/1ps"));
         assert_eq!(t.len(), 2);
+    }
+
+    #[test]
+    fn crlf_continues_a_directive_line() {
+        let t = kinds("`timescale 1ns \\\r\n/1ps\r\nmodule");
+        assert_eq!(t.len(), 2, "{t:?}");
+        assert_eq!(t[1], (Kind::Ident, "module"));
     }
 
     #[test]

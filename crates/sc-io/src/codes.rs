@@ -209,10 +209,11 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: VLG0005,
         summary: "Verilog number or range not valid",
-        explanation: "A number in the Verilog file has a digit that its base does not allow, a \
-                      size of zero, a value that does not fit its size (a non-zero digit \
-                      would be cut off), or an operation that overflows or divides by zero, or a range bound or select outside the 32-bit \
-                      integers. Severity: error.",
+        explanation: "A number in the Verilog file has a digit that its base does not allow, \
+                      a size of zero, a value that does not fit its size (a 0 or 1 digit \
+                      that differs from the extension digit would be cut off), an operation \
+                      that overflows or divides by zero, or a range bound or select outside \
+                      the 32-bit integers. Severity: error.",
     },
     CodeInfo {
         code: VLG0006,

@@ -944,7 +944,8 @@ impl<'a> Parser<'a> {
     }
 
     /// The `size` bits, most significant first, of `digits` in `base` (`b`, `o`, `d` or `h`).
-    /// A non-zero digit that would be cut off is `VLG0005`.
+    /// Cutting a 0 or 1 digit that differs from the extension digit is `VLG0005`; cutting `x` or
+    /// `z` digits is allowed.
     fn digit_bits(
         &self,
         base: u8,
@@ -1015,7 +1016,14 @@ impl<'a> Parser<'a> {
             }
             if bits.len() > size {
                 let cut = bits.len() - size;
-                if bits[..cut].iter().any(|b| *b != Bit::Zero) {
+                let pad = match bits.first() {
+                    Some(b @ (Bit::X | Bit::Z)) => *b,
+                    _ => Bit::Zero,
+                };
+                if bits[..cut]
+                    .iter()
+                    .any(|b| matches!(b, Bit::Zero | Bit::One) && *b != pad)
+                {
                     return Err(
                         self.value_err(span, format!("the value does not fit in {size} bits"))
                     );
@@ -1546,11 +1554,26 @@ mod tests {
             "module m; c u (.A(8'd256)); endmodule",
             "module m; c u (.A(2'b100)); endmodule",
             "module m; c u (.A(3'o17)); endmodule",
-            "module m; c u (.A(2'bx11)); endmodule",
+            "module m; c u (.A(2'bx011)); endmodule",
         ] {
             assert_eq!(fail_code(src), VLG0005, "{src}");
         }
         ok("module m; c u (.A(4'h0F), .B(8'd255), .C(2'b001)); endmodule");
+    }
+
+    #[test]
+    fn cutting_x_and_z_digits_is_allowed() {
+        let m = module("module m; c u (.A(1'hx), .B(2'bx11), .C(1'hz)); endmodule");
+        let Conns::Named(c) = &m.insts[0].conns else {
+            panic!()
+        };
+        let bits = |i: usize| match c[i].1.as_ref().unwrap() {
+            Expr::Const(b) => b.value.clone(),
+            _ => panic!(),
+        };
+        assert_eq!(bits(0), [Bit::X]);
+        assert_eq!(bits(1), [Bit::One, Bit::One]);
+        assert_eq!(bits(2), [Bit::Z]);
     }
 
     #[test]
