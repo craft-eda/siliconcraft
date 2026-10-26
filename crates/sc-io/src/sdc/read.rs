@@ -1129,11 +1129,31 @@ mod tests {
         let src = format!("set_load 1 [get_ports {{{}}}]", "a ".repeat((1 << 20) + 1));
         let d = errs(&src);
         assert_eq!(codes(&d), ["SDC0009"]);
+        let (start, end) = match &d[0].locations[..] {
+            [Location::Span { start, end, .. }] => (*start as usize, *end as usize),
+            other => panic!("{other:?}"),
+        };
+        assert!(start < end && end <= src.len(), "{start}..{end}");
 
-        // Invalid UTF-8 in a pattern.
-        let r = read(b"set_load 1 [get_ports {a\xff}]", "t.sdc");
-        let Err(d) = r else { panic!("no error") };
+        // Exactly the limit is fine.
+        let src = format!("set_load 1 [get_ports {{{}}}]", "a ".repeat(1 << 20));
+        let (c, d) = run(&src).unwrap();
+        assert!(d.is_empty() && c.len() == 1);
+
+        // Invalid UTF-8 in a pattern: the span is the bad byte.
+        let src = b"set_load 1 [get_ports {a\xff}]";
+        let Err(d) = read(src, "t.sdc") else {
+            panic!("no error")
+        };
         assert_eq!(codes(&d), ["SDC0001"]);
+        assert!(matches!(
+            &d[0].locations[..],
+            [Location::Span {
+                start: 24,
+                end: 25,
+                ..
+            }]
+        ));
     }
 
     #[test]

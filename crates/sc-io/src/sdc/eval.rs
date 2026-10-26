@@ -37,12 +37,6 @@ const QUERIES: [(&str, QueryKind); 8] = [
     ("all_registers", QueryKind::AllRegisters),
 ];
 
-/// Whether a word is an option: `-` then something other than a digit or `.` (so `-1` and
-/// `-.5` are values). The command parsers apply the same rule.
-fn is_option_text(s: &str) -> bool {
-    s.len() > 1 && s.starts_with('-') && !matches!(s.as_bytes()[1], b'0'..=b'9' | b'.')
-}
-
 /// An evaluated word.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -627,7 +621,7 @@ impl Eval<'_> {
         let mut it = args.iter();
         while let Some(arg) = it.next() {
             ok &= match arg {
-                Value::Str(w) if is_option_text(&w.value) => {
+                Value::Str(w) if super::cmds::is_option_text(&w.value) => {
                     self.option(&mut out, name, w, &mut it, &mut result_opt)
                 }
                 _ => self.pattern(arg, name, is_get, &mut out.patterns),

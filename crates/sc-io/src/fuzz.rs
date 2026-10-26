@@ -265,6 +265,11 @@ set_multicycle_path 1 -hold -end -rise_to [get_pins r1/D] -through [get_cells u1
 set_max_delay 3.0 -from [all_registers -clock clk -data_pins] -to [all_registers -output_pins]
 set_max_delay 3.0 -fall_to [get_pins r2/D] -through [all_registers -cells] -through [all_registers -clock_pins]
 set_max_delay 1.0 -from [get_ports -regexp -nocase -hierarchical -quiet {a.*}] -to [get_pins -quiet {u*/Z}]
+set_output_delay -clock clk -clock_fall -max 0.5 [get_ports y]
+set_multicycle_path 1 -setup -fall_to [get_pins r2/D]
+set_max_delay 2.0 -rise_to [get_pins r1/D]
+set_max_delay 2.0 -from [get_pins -regexp -nocase -hierarchical {u.*/Z}] -to [get_cells -regexp -nocase -hierarchical {r.*}]
+set_max_delay 2.0 -from [get_nets -regexp -nocase -hierarchical {n.*}] -to [get_clocks -regexp -nocase -hierarchical {c.*}]
 set_max_fanout 4 [get_ports a]
 ",
 ];
@@ -615,23 +620,58 @@ mod tests {
         }
     }
 
-    /// As [`assert_covered`], but a positional argument row (`<command> argument`) is covered
+    /// The part of `line` that belongs to `ctx`: for a query, its bracket; for a command, the
+    /// line without its brackets.
+    fn segments(line: &str, ctx: &str) -> Vec<String> {
+        let query = ctx.starts_with("get_") || ctx.starts_with("all_");
+        if query {
+            let mut out = Vec::new();
+            let mut rest = line;
+            while let Some(i) = rest.find(&format!("[{ctx}")) {
+                let tail = &rest[i..];
+                let end = tail.find(']').unwrap_or(tail.len());
+                out.push(tail[..end].to_owned());
+                rest = &tail[end..];
+            }
+            out
+        } else if line.split_whitespace().next() == Some(ctx) {
+            let mut text = String::new();
+            let mut depth = 0;
+            for ch in line.chars() {
+                match ch {
+                    '[' => depth += 1,
+                    ']' => depth -= 1,
+                    _ if depth == 0 => text.push(ch),
+                    _ => {}
+                }
+            }
+            vec![text]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// As [`assert_covered`], but contexts count: an option row is covered when a seed uses the
+    /// option on its own command or query, and a positional argument row (`<command> argument`)
     /// when a seed uses the command, because the argument has no spelling of its own.
     fn assert_sdc_covered() {
         for c in sdc::constructs::CONSTRUCTS
             .iter()
             .filter(|c| c.support == Support::Supported)
         {
-            let name = match c.context.strip_suffix(" argument") {
-                Some(cmd) => cmd,
-                None => c.name,
-            };
-            assert!(
-                SEEDS_SDC.iter().any(|s| s.contains(name)),
-                "no seed uses {} {}",
-                c.context,
-                c.name
-            );
+            let covered = SEEDS_SDC.iter().flat_map(|s| s.lines()).any(|line| {
+                if let Some(cmd) = c.context.strip_suffix(" argument") {
+                    !segments(line, cmd).is_empty()
+                } else if c.context == "top" {
+                    // Queries appear inside brackets, commands at the start of a line.
+                    !segments(line, c.name).is_empty() || line.contains(&format!("[{}", c.name))
+                } else {
+                    segments(line, c.context)
+                        .iter()
+                        .any(|seg| seg.split_whitespace().any(|w| w == c.name))
+                }
+            });
+            assert!(covered, "no seed uses {} {}", c.context, c.name);
         }
     }
 

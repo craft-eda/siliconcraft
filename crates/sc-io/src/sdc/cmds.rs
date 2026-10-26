@@ -241,17 +241,17 @@ struct Args<'v> {
     pos: Vec<&'v Value>,
 }
 
-/// True for a word that is an option: it starts with `-` and the next character is not a
-/// digit or a point, so `-1e999` is a (bad) value, not an option.
+/// True for text that is an option: it starts with `-` and the next character is not a digit
+/// or a point, so `-1e999` is a (bad) value, not an option. The evaluator uses this rule for
+/// query arguments too.
+pub(super) fn is_option_text(s: &str) -> bool {
+    s.len() > 1 && s.starts_with('-') && !matches!(s.as_bytes()[1], b'0'..=b'9' | b'.')
+}
+
+/// The word as an option, when it is one.
 fn is_option(v: &Value) -> Option<&Spanned<String>> {
     match v {
-        Value::Str(s)
-            if s.value.len() > 1
-                && s.value.starts_with('-')
-                && !matches!(s.value.as_bytes()[1], b'0'..=b'9' | b'.') =>
-        {
-            Some(s)
-        }
+        Value::Str(s) if is_option_text(&s.value) => Some(s),
         _ => None,
     }
 }
