@@ -1,6 +1,7 @@
 //! Repository helpers. Every helper lives here so that no shell or Python
 //! scripts are needed: `cargo xtask <command>`.
 
+mod bench;
 mod cache;
 mod ci;
 mod cmd;
@@ -70,6 +71,11 @@ enum Command {
     /// Print masters, pin-list sharing and the exact scale of the ISPD 2005 benchmarks.
     /// Needs `SC_ISPD2005` (run inside `nix develop .#bench`).
     Ispd2005Stats,
+    /// Run a benchmark suite: check the inputs and the pinned reference table, optionally load them.
+    Bench {
+        #[command(subcommand)]
+        suite: bench::Suite,
+    },
     /// Show build-cache statistics.
     Cache {
         /// Delete the cargo target directory. sccache refills it quickly.
@@ -97,6 +103,7 @@ fn main() -> Result<()> {
         ),
         Command::Oracle { format } => oracle::run(&workspace_root(), &format),
         Command::Ispd2005Stats => stats::run(),
+        Command::Bench { suite } => bench::run(&workspace_root(), &suite),
         Command::Cache {
             clean_target,
             gcroots,
