@@ -669,8 +669,9 @@ impl Constraints {
     /// not end before they start, and file indices must name a listed file.
     ///
     /// Memory use is bounded by the input: a count read from the bytes does not size an
-    /// allocation. Decoded values can take about 24 times the input when it holds many
-    /// empty lists.
+    /// allocation. Decoded values can take about 40 times the input when it holds many
+    /// empty lists: a [`Constraint`] is 208 bytes in memory (`size_of`) and a command with
+    /// empty lists takes about 5 bytes encoded.
     ///
     /// # Errors
     /// A message saying what is wrong with the bytes.
@@ -1291,4 +1292,242 @@ mod tests {
             assert!(e.contains("ends before it starts"), "{name}: {e}");
         }
     }
+
+    /// Lists every value of an enum once. The match fails to compile when the enum gains
+    /// a variant that is not listed, so the variety golden cannot miss one.
+    macro_rules! all_of {
+        ($name:ident, $t:ident, $($v:ident),+) => {
+            fn $name() -> Vec<$t> {
+                #[allow(dead_code, reason = "only the exhaustive match matters")]
+                fn exhaustive(e: $t) {
+                    match e {
+                        $($t::$v => {}),+
+                    }
+                }
+                vec![$($t::$v),+]
+            }
+        };
+    }
+
+    all_of!(
+        query_kinds,
+        QueryKind,
+        Ports,
+        Pins,
+        Cells,
+        Nets,
+        Clocks,
+        AllInputs,
+        AllOutputs,
+        AllRegisters
+    );
+    all_of!(
+        register_results,
+        RegisterResult,
+        Cells,
+        DataPins,
+        ClockPins,
+        OutputPins
+    );
+    all_of!(min_maxes, MinMax, Both, Min, Max);
+    all_of!(rise_falls, RiseFall, Both, Rise, Fall);
+    all_of!(setup_holds, SetupHold, Both, Setup, Hold);
+    all_of!(early_lates, EarlyLate, Both, Early, Late);
+    all_of!(start_ends, StartEnd, Start, End);
+    all_of!(io_dirs, IoDir, Input, Output);
+    all_of!(load_kinds, LoadKind, Total, Pin, Wire);
+    all_of!(
+        group_kinds,
+        GroupKind,
+        Asynchronous,
+        LogicallyExclusive,
+        PhysicallyExclusive
+    );
+
+    fn no_path() -> PathSpec {
+        PathSpec {
+            from: vec![],
+            to: vec![],
+            through: vec![],
+        }
+    }
+
+    /// Commands that carry every enum value at least once and the empty side of every
+    /// optional field.
+    #[allow(clippy::too_many_lines, reason = "one command per option field")]
+    fn variety_cmds() -> Vec<Cmd> {
+        let mut out = Vec::new();
+        // Every query kind and register result, and a register query with no result.
+        let mut queries: Vec<ObjSpec> = Vec::new();
+        for k in query_kinds() {
+            for r in register_results().into_iter().map(Some).chain([None]) {
+                queries.push(ObjSpec::Query(Query {
+                    kind: k,
+                    patterns: vec![],
+                    regexp: false,
+                    nocase: false,
+                    hierarchical: false,
+                    reg_clocks: vec![],
+                    reg_result: r,
+                    at: at(0, 0),
+                }));
+            }
+        }
+        out.push(Cmd::SetFalsePath {
+            sh: SetupHold::Both,
+            rf: RiseFall::Both,
+            path: PathSpec {
+                from: queries,
+                to: vec![],
+                through: vec![],
+            },
+        });
+        for (i, el) in early_lates().into_iter().enumerate() {
+            let rf = rise_falls()[i % 3];
+            let mm = min_maxes()[i % 3];
+            out.push(Cmd::SetClockLatency {
+                value: 0.0,
+                source: false,
+                rf,
+                mm,
+                el,
+                clocks: vec![],
+                objects: vec![],
+            });
+        }
+        for sh in setup_holds() {
+            for rf in rise_falls() {
+                out.push(Cmd::SetClockUncertainty {
+                    value: 0.0,
+                    sh,
+                    from: None,
+                    to: None,
+                    objects: vec![],
+                });
+                out.push(Cmd::SetMaxDelay {
+                    value: 0.0,
+                    rf,
+                    path: no_path(),
+                });
+            }
+        }
+        for reference in start_ends().into_iter().map(Some).chain([None]) {
+            out.push(Cmd::SetMulticyclePath {
+                multiplier: 0,
+                sh: None,
+                rf: RiseFall::Both,
+                reference,
+                path: no_path(),
+            });
+        }
+        for sh in setup_holds() {
+            out.push(Cmd::SetMulticyclePath {
+                multiplier: 1,
+                sh: Some(sh),
+                rf: RiseFall::Rise,
+                reference: None,
+                path: no_path(),
+            });
+        }
+        for dir in io_dirs() {
+            for mm in min_maxes() {
+                out.push(Cmd::SetIoDelay {
+                    dir,
+                    value: 0.0,
+                    clock: None,
+                    clock_fall: false,
+                    add_delay: false,
+                    rf: RiseFall::Both,
+                    mm,
+                    ports: vec![],
+                });
+            }
+        }
+        for kind in load_kinds() {
+            out.push(Cmd::SetLoad {
+                value: 0.0,
+                mm: MinMax::Both,
+                kind,
+                objects: vec![],
+            });
+        }
+        for kind in group_kinds() {
+            out.push(Cmd::SetClockGroups {
+                name: None,
+                kind,
+                groups: vec![],
+                allow_paths: false,
+            });
+        }
+        // The empty side of every optional field.
+        out.push(Cmd::SetUnits {
+            time: None,
+            capacitance: None,
+            resistance: None,
+            voltage: None,
+            current: None,
+            power: None,
+        });
+        out.push(Cmd::CreateClock {
+            name: None,
+            period: 1.0,
+            waveform: None,
+            sources: vec![],
+            add: false,
+        });
+        out.push(Cmd::CreateGeneratedClock {
+            name: None,
+            source: vec![],
+            master: None,
+            divide_by: None,
+            multiply_by: None,
+            edges: None,
+            invert: false,
+            add: false,
+            targets: vec![],
+        });
+        out.push(Cmd::SetDrivingCell {
+            lib_cell: "c".into(),
+            library: None,
+            pin: None,
+            from_pin: None,
+            rf: RiseFall::Both,
+            mm: MinMax::Both,
+            input_transition_rise: None,
+            input_transition_fall: None,
+            ports: vec![],
+        });
+        out.push(Cmd::SetInputTransition {
+            value: 0.0,
+            rf: RiseFall::Fall,
+            mm: MinMax::Max,
+            ports: vec![],
+        });
+        out
+    }
+
+    #[test]
+    fn variety_golden_bytes() {
+        let set = Constraints {
+            files: vec!["a.sdc".to_owned()],
+            cmds: variety_cmds()
+                .into_iter()
+                .map(|cmd| Constraint {
+                    file: 0,
+                    at: at(0, 1),
+                    cmd,
+                })
+                .collect(),
+        };
+        let bytes = set.to_bytes().unwrap();
+        let hex = bytes.iter().fold(String::new(), |mut out, b| {
+            use std::fmt::Write;
+            let _ = write!(out, "{b:02x}");
+            out
+        });
+        assert_eq!(hex, VARIETY_HEX);
+        assert_eq!(Constraints::from_bytes(&bytes).unwrap(), set);
+    }
+
+    const VARIETY_HEX: &str = "010105612e7364632d0000010b0000280000000000000001000000000000000000000101000000000000000000010200000000000000000001030000000000000000000000000001000000000001000000000100000000000101000000010000000000010200000001000000000001030000000100000000000000000002000000000001000000000200000000000101000000020000000000010200000002000000000001030000000200000000000000000003000000000001000000000300000000000101000000030000000000010200000003000000000001030000000300000000000000000004000000000001000000000400000000000101000000040000000000010200000004000000000001030000000400000000000000000005000000000001000000000500000000000101000000050000000000010200000005000000000001030000000500000000000000000006000000000001000000000600000000000101000000060000000000010200000006000000000001030000000600000000000000000007000000000001000000000700000000000101000000070000000000010200000007000000000001030000000700000000000000000000000001040000000000000000000000000000000001040000000000000000000101010000000001040000000000000000000202020000000001050000000000000000000000000000010d000000000000000000000000000001050000000000000000000000000000010d000000000000000001000000000001050000000000000000000000000000010d000000000000000002000000000001050000000000000000010000000000010d000000000000000000000000000001050000000000000000010000000000010d000000000000000001000000000001050000000000000000010000000000010d000000000000000002000000000001050000000000000000020000000000010d000000000000000000000000000001050000000000000000020000000000010d000000000000000001000000000001050000000000000000020000000000010d0000000000000000020000000000010c00000001000000000000010c00000001010000000000010c000000000000000000010c01010001000000000000010c01010101000000000000010c0101020100000000000001070000000000000000000000000000000000010700000000000000000000000000010000000107000000000000000000000000000200000001070100000000000000000000000000000000010701000000000000000000000000010000000107010000000000000000000000000200000001080000000000000000000000000001080000000000000000000100000001080000000000000000000200000001060000000000000106000100000000010600020000000001010000000000000000010200000000000000f03f0000000000010300000000000000000000000109016300000000000000000000010a0000000000000000020200";
 }
