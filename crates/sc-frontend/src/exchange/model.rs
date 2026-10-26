@@ -354,7 +354,8 @@ pub struct SubArg {
     pub var: u32,
 }
 
-/// A bound of an `inside` item; a single value has `lo == hi`.
+/// A bound of an `inside` item. A single value is written as two equal nodes: `lo` and `hi`
+/// are separate subtrees with equal content, never one index twice.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct InsideItem {
@@ -544,7 +545,7 @@ pub enum Expr {
     Inside {
         /// The tested value.
         a: u32,
-        /// The items; a single value has `lo == hi`.
+        /// The items; a single value has two equal nodes as `lo` and `hi`.
         items: Vec<InsideItem>,
         /// The result type.
         ty: u32,

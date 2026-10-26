@@ -18,7 +18,10 @@ use crate::fold::Fold;
 
 #[cfg(test)]
 mod eval;
-#[cfg_attr(not(test), allow(dead_code, reason = "the module builder calls it"))]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "used by module lowering (plan Task 8)")
+)]
 pub(crate) mod expr;
 
 /// The options of lowering.
@@ -42,10 +45,7 @@ pub struct Lowered {
 }
 
 /// What lowering of one module works on.
-#[allow(
-    dead_code,
-    reason = "the module builders of Tasks 8 to 10 read every field"
-)]
+#[allow(dead_code, reason = "used by module lowering (plan Task 8)")]
 pub(crate) struct Cx<'a> {
     /// The exchange.
     pub ex: &'a Exchange,
@@ -64,7 +64,7 @@ pub(crate) struct Cx<'a> {
 }
 
 /// How the lowering of an expression reads a variable.
-#[allow(dead_code, reason = "the module builder of Task 8 implements it")]
+#[allow(dead_code, reason = "used by module lowering (plan Task 8)")]
 pub(crate) trait Reads {
     /// The value of bits `lo` to `lo + width` of variable `var`.
     ///
@@ -171,11 +171,11 @@ fn classify(ex: &Exchange) -> Vec<Diagnostic> {
     out
 }
 
-/// Lowers an exchange to the Word IR.
+/// Classifies the construct records of an exchange against the construct table.
 ///
-/// Every construct record is classified first. The run fails with all errors, and nothing is
-/// built, when one is an error. The modules are built by the module builder; this function
-/// returns the notes of the classification and an empty Word IR until then.
+/// The run fails with all errors when one is an error. Otherwise it returns the notes of the
+/// classification and an empty Word IR with no modules: expressions are lowered by `expr`,
+/// and module lowering does not exist yet.
 ///
 /// # Errors
 /// `RTL0302` for a construct that is not supported, and `RTL0303` for a record that the

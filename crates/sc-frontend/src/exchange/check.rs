@@ -24,7 +24,7 @@ use super::model::{
 use crate::codes::{
     CALL_ARGS, CONCAT_WIDTH, EXCHANGE_VERSION, FIELD_SELECT, INDEX_FORWARD, INDEX_RANGE,
     INDEX_SELECT, INST_CONNS, LOCAL_INIT, MEMBER_SELECT, MODULE_UNREACHABLE, RANGE_SELECT,
-    SHARED_NODE, SPAN_ORDER, TYPE_WIDTH, WIDTH_RULE,
+    SHARED_NODE, SPAN_ORDER, SYS_NAME, TYPE_WIDTH, WIDTH_RULE,
 };
 
 /// Checks the rules of version 1 on a parsed exchange.
@@ -629,6 +629,10 @@ fn spans(ex: &Exchange) -> Result<(), Diagnostic> {
     })
 }
 
+/// The system functions that a `sys` node may name.
+pub(crate) const SYS_NAMES: [&str; 5] =
+    ["$signed", "$unsigned", "$countones", "$onehot", "$onehot0"];
+
 fn rule_err(code: Code, site: &Site, msg: &str) -> Diagnostic {
     Diagnostic::error(code, format!("{}: {msg}", site.describe()))
         .with_payload(json!({"site": site.kind, "site_index": site.index}))
@@ -1035,6 +1039,26 @@ fn expr_rules(ex: &Exchange, module: &Module, site: &Site, e: &Expr) -> Result<(
                         "the result type {ty} is not the type {} of field {index}",
                         field.ty
                     ),
+                ));
+            }
+            Ok(())
+        }
+        Expr::Sys { name, args, .. } => {
+            if !SYS_NAMES.contains(&name.as_str()) {
+                return Err(rule_err(
+                    SYS_NAME,
+                    site,
+                    &format!(
+                        "`{}` is not a system function of the exchange",
+                        name.escape_debug()
+                    ),
+                ));
+            }
+            if args.len() != 1 {
+                return Err(rule_err(
+                    CALL_ARGS,
+                    site,
+                    &format!("`{name}` takes 1 argument, not {}", args.len()),
                 ));
             }
             Ok(())

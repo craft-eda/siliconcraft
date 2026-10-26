@@ -15,12 +15,17 @@
     reason = "operands are a, b and c, and widths are w, as in the IR rules"
 )]
 
-use sc_api::diag::Diagnostic;
+use std::fmt::Write;
+
+use sc_api::diag::{Diagnostic, Location};
 use sc_word::{Bits, OpKind, OpSpec, Pred, SrcSpan, ValueId};
 
 use super::{Cx, Reads, file_path, location, needed_error};
-use crate::codes::{INDEX_RANGE, RANGE_SELECT, RTL0201, RTL0213, RTL0223, RTL0224, WIDTH_RULE};
-use crate::exchange::check::expr_ty;
+use crate::codes::{
+    CALL_ARGS, INDEX_RANGE, RANGE_SELECT, RTL0201, RTL0213, RTL0223, RTL0224, RTL0225, SYS_NAME,
+    WIDTH_RULE,
+};
+use crate::exchange::check::{SYS_NAMES, expr_ty};
 use crate::exchange::model::{
     BinOp, ConvKind, Exchange, Expr, InsideItem, PartDir, Span, Type, UnaryOp,
 };
@@ -329,7 +334,10 @@ fn span_of_value(cx: &Cx<'_>, v: ValueId) -> Option<(String, u32, u32)> {
 /// Zero-extends, sign-extends or slices `v` to `width` bits. The ops carry the span of the
 /// op that made `v`. An error cannot happen for a value of this module; it is added to the
 /// diagnostics and `v` is returned.
-#[cfg_attr(not(test), allow(dead_code, reason = "the module builders call it"))]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "used by module lowering (plan Task 8)")
+)]
 pub(crate) fn resize(cx: &mut Cx<'_>, v: ValueId, width: u32, signed: bool) -> ValueId {
     let owned = span_of_value(cx, v);
     let sp = owned.as_ref().map(|(f, s, e)| SrcSpan {
@@ -348,7 +356,10 @@ pub(crate) fn resize(cx: &mut Cx<'_>, v: ValueId, width: u32, signed: bool) -> V
 
 /// The truth value of `v` as one bit: `or_r`, unless `v` has one bit already. The op carries
 /// the span of the op that made `v`; an error is handled as in [`resize`].
-#[cfg_attr(not(test), allow(dead_code, reason = "the module builders call it"))]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "used by module lowering (plan Task 8)")
+)]
 pub(crate) fn truth(cx: &mut Cx<'_>, v: ValueId) -> ValueId {
     if width(cx, v) == 1 {
         return v;
@@ -457,29 +468,54 @@ pub(crate) fn konst(
     let v = parse_hex(value, width).ok_or_else(|| bad_const(cx, span, "value"))?;
     let xs = parse_hex(x, width).ok_or_else(|| bad_const(cx, span, "x mask"))?;
     let zs = parse_hex(z, width).ok_or_else(|| bad_const(cx, span, "z mask"))?;
-    if any_set(&zs) {
-        let mask = z.trim_start_matches('0');
+    emit_words(cx, &v, &xs, &zs, width, span)
+}
+
+/// The hex text of little-endian words, without leading zeros.
+fn hex_of(words: &[u32]) -> String {
+    let mut out = String::new();
+    for w in words.iter().rev() {
+        let _ = write!(out, "{w:08x}");
+    }
+    let t = out.trim_start_matches('0');
+    if t.is_empty() {
+        "0".to_owned()
+    } else {
+        t.to_owned()
+    }
+}
+
+/// A constant from its words; see [`konst`].
+fn emit_words(
+    cx: &mut Cx<'_>,
+    v: &[u32],
+    xs: &[u32],
+    zs: &[u32],
+    width: u32,
+    span: &Span,
+) -> R<ValueId> {
+    if any_set(zs) {
         return Err(err(
             cx,
             RTL0201,
             span,
             format!(
                 "a constant has z bits (mask 0x{}) outside a tri-state driver",
-                if mask.is_empty() { "0" } else { mask }
+                hex_of(zs)
             ),
         ));
     }
-    if !any_set(&xs) {
-        let bits = Bits::from_words(width, &v)?;
+    if !any_set(xs) {
+        let bits = Bits::from_words(width, v)?;
         return emit(cx, OpSpec::Const(&bits), span);
     }
     // Runs of bits of one kind, most significant first.
     let mut parts = Vec::new();
     let mut hi = width;
     while hi > 0 {
-        let is_x = word_get(&xs, hi - 1);
+        let is_x = word_get(xs, hi - 1);
         let mut lo = hi - 1;
-        while lo > 0 && word_get(&xs, lo - 1) == is_x {
+        while lo > 0 && word_get(xs, lo - 1) == is_x {
             lo -= 1;
         }
         let len = hi - lo;
@@ -488,7 +524,7 @@ pub(crate) fn konst(
         } else {
             let mut w = vec![0u32; (len as usize).div_ceil(32)];
             for b in 0..len {
-                word_put(&mut w, b, word_get(&v, lo + b));
+                word_put(&mut w, b, word_get(v, lo + b));
             }
             let bits = Bits::from_words(len, &w)?;
             emit(cx, OpSpec::Const(&bits), span)?
@@ -510,6 +546,13 @@ struct CVal {
 impl CVal {
     fn has_xz(&self) -> bool {
         any_set(&self.x) || any_set(&self.z)
+    }
+
+    /// The constant in a two-state type: x and z bits are 0 (IEEE 1800-2023 6.11.2).
+    fn into_two_state(mut self) -> CVal {
+        self.x.fill(0);
+        self.z.fill(0);
+        self
     }
 
     /// The value as an integer; one that does not fit 64 bits saturates far outside every
@@ -570,7 +613,9 @@ impl CVal {
 /// The constant that expression `e` is, looking through conversions; `None` when it is not
 /// a constant.
 fn cval(cx: &Cx<'_>, e: u32) -> R<Option<CVal>> {
-    let mut chain: Vec<(Ty, bool)> = Vec::new();
+    // The conversions from the constant outwards: target type, and the signedness and
+    // state of the operand.
+    let mut chain: Vec<(Ty, bool, bool)> = Vec::new();
     let mut cur = e;
     let mut c = loop {
         match node(cx, cur)? {
@@ -585,13 +630,14 @@ fn cval(cx: &Cx<'_>, e: u32) -> R<Option<CVal>> {
                 let v = parse_hex(value, t.width).ok_or_else(|| bad_const(cx, span, "value"))?;
                 let xs = parse_hex(x, t.width).ok_or_else(|| bad_const(cx, span, "x mask"))?;
                 let zs = parse_hex(z, t.width).ok_or_else(|| bad_const(cx, span, "z mask"))?;
-                break CVal {
+                let c = CVal {
                     width: t.width,
                     signed: t.signed,
                     v,
                     x: xs,
                     z: zs,
                 };
+                break if t.four { c } else { c.into_two_state() };
             }
             Expr::Conv {
                 kind, a, ty, span, ..
@@ -606,20 +652,36 @@ fn cval(cx: &Cx<'_>, e: u32) -> R<Option<CVal>> {
                         four: to.four,
                     },
                     from.signed,
+                    from.four,
                 ));
                 cur = *a;
             }
             _ => return Ok(None),
         }
     };
-    while let Some((to, from_signed)) = chain.pop() {
+    while let Some((to, from_signed, from_four)) = chain.pop() {
         c = c.resized(to.width, from_signed, to.signed);
+        if from_four && !to.four {
+            c = c.into_two_state();
+        }
     }
     Ok(Some(c))
 }
 
 fn has_xz(cx: &Cx<'_>, e: u32) -> R<bool> {
     Ok(cval(cx, e)?.is_some_and(|c| c.has_xz()))
+}
+
+/// For `==` and `!=`: the operand that is not a constant with x or z bits, and the constant,
+/// when one operand is such a constant.
+fn xz_operand(cx: &Cx<'_>, a: u32, b: u32) -> R<Option<(u32, u32)>> {
+    Ok(if has_xz(cx, b)? {
+        Some((a, b))
+    } else if has_xz(cx, a)? {
+        Some((b, a))
+    } else {
+        None
+    })
 }
 
 // ----- selects -----
@@ -808,11 +870,6 @@ fn window(cx: &Cx<'_>, i: u32) -> R<Option<Window>> {
     }
 }
 
-/// The value of the pad bits of a select: x for a four-state type, else 0.
-fn pad(cx: &mut Cx<'_>, t: Ty, w: u32, span: &Span) -> R<ValueId> {
-    unknown(cx, t, w, span)
-}
-
 fn range_err(cx: &Cx<'_>, span: &Span) -> Diagnostic {
     err(
         cx,
@@ -838,13 +895,13 @@ fn build_select(cx: &mut Cx<'_>, s: &Sel<'_>, args: &[ValueId]) -> R<ValueId> {
     let n_bits = u64::from(s.n) * u64::from(s.elem);
     let n_w = u32::try_from(n_bits).map_err(|_| range_err(cx, span))?;
     let first = match s.start {
-        Start::Const(None) => return pad(cx, t, n_w, span),
+        Start::Const(None) => return unknown(cx, t, n_w, span),
         Start::Const(Some(f)) => f,
         Start::Dyn(_) => 0,
     };
     if let Start::Const(_) = s.start {
         let Some((pos, low, len)) = const_seg(first, s.n, s.elem, s.left, s.right) else {
-            return pad(cx, t, n_w, span);
+            return unknown(cx, t, n_w, span);
         };
         if low + len > u64::from(b_w) || pos + len > n_bits {
             return Err(range_err(cx, span));
@@ -856,11 +913,11 @@ fn build_select(cx: &mut Cx<'_>, s: &Sel<'_>, args: &[ValueId]) -> R<ValueId> {
         );
         let mut parts = Vec::new();
         if pos + len < n_w {
-            parts.push(pad(cx, t, n_w - pos - len, span)?);
+            parts.push(unknown(cx, t, n_w - pos - len, span)?);
         }
         parts.push(slice(cx, base, low, len, span)?);
         if pos > 0 {
-            parts.push(pad(cx, t, pos, span)?);
+            parts.push(unknown(cx, t, pos, span)?);
         }
         return concat(cx, &parts, span);
     }
@@ -878,8 +935,8 @@ fn build_select(cx: &mut Cx<'_>, s: &Sel<'_>, args: &[ValueId]) -> R<ValueId> {
     let pad_w =
         u32::try_from((u64::from(s.n) - 1) * u64::from(s.elem)).map_err(|_| range_err(cx, span))?;
     let padded = if pad_w > 0 {
-        let hi = pad(cx, t, pad_w, span)?;
-        let lo = pad(cx, t, pad_w, span)?;
+        let hi = unknown(cx, t, pad_w, span)?;
+        let lo = unknown(cx, t, pad_w, span)?;
         concat(cx, &[hi, base, lo], span)?
     } else {
         base
@@ -900,7 +957,7 @@ fn build_select(cx: &mut Cx<'_>, s: &Sel<'_>, args: &[ValueId]) -> R<ValueId> {
     }
     let k = int_const(cx, wc, hi_w, span)?;
     conds.push(icmp(cx, Pred::Sle, s_ext, k, span)?);
-    let inwin = concat_and(cx, &conds, span)?;
+    let inwin = and_all(cx, &conds, span)?;
     // The offset in elements is modular arithmetic in `wp` bits, exact inside the window.
     let wp = bit_len(u64::from(b_w) + 2 * n_bits + 2) + 2;
     let modk = |k: i128| k.rem_euclid(1i128 << wp);
@@ -933,11 +990,11 @@ fn build_select(cx: &mut Cx<'_>, s: &Sel<'_>, args: &[ValueId]) -> R<ValueId> {
     };
     let shifted = shift(cx, OpKind::ShrU, padded, amt, span)?;
     let picked = slice(cx, shifted, 0, n_w, span)?;
-    let out_of_window = pad(cx, t, n_w, span)?;
+    let out_of_window = unknown(cx, t, n_w, span)?;
     mux(cx, inwin, picked, out_of_window, span)
 }
 
-fn concat_and(cx: &mut Cx<'_>, conds: &[ValueId], span: &Span) -> R<ValueId> {
+fn and_all(cx: &mut Cx<'_>, conds: &[ValueId], span: &Span) -> R<ValueId> {
     match conds {
         [one] => Ok(*one),
         _ => nary(cx, OpKind::And, conds, span),
@@ -983,6 +1040,7 @@ fn is_const_two(cx: &Cx<'_>, a: u32) -> R<bool> {
 }
 
 /// `a ** n` for a constant exponent (11.4.3, Table 11-4).
+/// `t` is the result type, with the signedness of the base.
 fn pow_const(cx: &mut Cx<'_>, a: ValueId, c: &CVal, t: Ty, span: &Span) -> R<ValueId> {
     let w = width(cx, a);
     let neg = c.signed && word_get(&c.v, c.width - 1);
@@ -1023,20 +1081,16 @@ fn pow_const(cx: &mut Cx<'_>, a: ValueId, c: &CVal, t: Ty, span: &Span) -> R<Val
     // A negative exponent: base 0 is x, base 1 is 1, base -1 is 1 or -1 by the parity of
     // the exponent, and every other base is 0.
     let odd = word_get(&c.v, 0);
-    let base_signed = {
-        // The base is the operand of the caller; its signedness is the result type's.
-        t.signed
-    };
     let zero = int_const(cx, w, 0, span)?;
     let one = int_const(cx, w, 1, span)?;
     let mut r = zero;
-    if base_signed {
+    if t.signed {
         let m1 = int_const(cx, w, -1, span)?;
         let is_m1 = icmp(cx, Pred::Eq, a, m1, span)?;
         let val = if odd { m1 } else { one };
         r = mux(cx, is_m1, val, r, span)?;
     }
-    if !(base_signed && w == 1) {
+    if !(t.signed && w == 1) {
         let is1 = icmp(cx, Pred::Eq, a, one, span)?;
         r = mux(cx, is1, one, r, span)?;
     }
@@ -1062,7 +1116,8 @@ enum Item {
 fn inside_items(cx: &Cx<'_>, items: &[InsideItem]) -> R<Vec<Item>> {
     let mut out = Vec::with_capacity(items.len());
     for it in items {
-        if it.lo == it.hi || same_tree(cx, it.lo, it.hi) {
+        // A single value is two equal nodes (the format forbids one index twice).
+        if same_tree(cx, it.lo, it.hi) {
             out.push(match cval(cx, it.lo)? {
                 Some(c) if c.has_xz() => Item::Wild(c),
                 _ => Item::Single(it.lo),
@@ -1158,27 +1213,79 @@ pub(crate) fn expr(cx: &mut Cx<'_>, rd: &mut dyn Reads, e: u32) -> R<ValueId> {
     }
     let mut steps = vec![Step::Enter(e)];
     let mut vals: Vec<ValueId> = Vec::new();
+    // Whether each value may be x: a `dontcare` or a division by zero is in its cone.
+    let mut maybe_x: Vec<bool> = Vec::new();
     while let Some(step) = steps.pop() {
         match step {
-            Step::Enter(i) => match plan(cx, rd, i)? {
-                Plan::Leaf(v) => vals.push(v),
-                Plan::Kids(kids) => {
-                    steps.push(Step::Exit(i, kids.len()));
-                    steps.extend(kids.into_iter().rev().map(Step::Enter));
+            Step::Enter(i) => {
+                let before = cx.ir.op_count();
+                match plan(cx, rd, i)? {
+                    Plan::Leaf(v) => {
+                        vals.push(v);
+                        maybe_x.push(made_dontcare(cx, before));
+                    }
+                    Plan::Kids(kids) => {
+                        steps.push(Step::Exit(i, kids.len()));
+                        steps.extend(kids.into_iter().rev().map(Step::Enter));
+                    }
                 }
-            },
+            }
             Step::Exit(i, n) => {
                 let at = vals
                     .len()
                     .checked_sub(n)
                     .ok_or_else(|| Diagnostic::error(INDEX_RANGE, "the operand stack is short"))?;
                 let args = vals.split_off(at);
-                vals.push(build(cx, i, &args)?);
+                let arg_x = maybe_x.split_off(at);
+                let before = cx.ir.op_count();
+                let mut zero_div = false;
+                let v = build(cx, i, &args, arg_x.iter().any(|x| *x), &mut zero_div)?;
+                vals.push(v);
+                maybe_x.push(arg_x.contains(&true) || zero_div || made_dontcare(cx, before));
             }
         }
     }
     vals.pop()
         .ok_or_else(|| Diagnostic::error(INDEX_RANGE, "the expression gave no value"))
+}
+
+/// Whether an op that `build` or `plan` made, from op `before` on, is a `dontcare`.
+fn made_dontcare(cx: &Cx<'_>, before: u32) -> bool {
+    (before..cx.ir.op_count()).any(|o| cx.ir.op_kind(sc_word::OpId::new(o)) == OpKind::DontCare)
+}
+
+/// Notes that an unknown value reaches a two-state conversion (`RTL0225`). The note is
+/// folded: one per run, with the count and the earliest location.
+fn note_unknown_to_two_state(cx: &mut Cx<'_>, span: &Span) {
+    let loc = location(cx.ex, span);
+    let key = |l: &Location| match l {
+        Location::Span { file, start, end } => (file.clone(), *start, *end),
+        Location::Object { .. } => (String::new(), 0, 0),
+    };
+    if let Some(d) = cx.diags.iter_mut().find(|d| d.code == RTL0225) {
+        let count = d.payload["count"].as_u64().unwrap_or(0) + 1;
+        d.payload = serde_json::json!({ "count": count });
+        d.message = unknown_message(count);
+        if d.locations
+            .first()
+            .is_none_or(|first| key(&loc) < key(first))
+        {
+            d.locations = vec![loc];
+        }
+    } else {
+        cx.diags.push(
+            Diagnostic::note(RTL0225, unknown_message(1))
+                .at(loc)
+                .with_payload(serde_json::json!({ "count": 1 })),
+        );
+    }
+}
+
+fn unknown_message(count: u64) -> String {
+    format!(
+        "an unknown value reaches a 2-state conversion and is treated as don't care ({})",
+        sc_api::coverage::times(count)
+    )
 }
 
 /// The error of a construct record that an `unsupported` expression points to.
@@ -1207,13 +1314,25 @@ fn plan(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Plan> {
             span,
         } => {
             let t = ty_info(cx, *ty, span)?;
+            // In a two-state type the x and z bits are 0 (IEEE 1800-2023 6.11.2).
+            let (x, z) = if t.four {
+                (x.as_str(), z.as_str())
+            } else {
+                ("0", "0")
+            };
             Plan::Leaf(konst(cx, value, x, z, t.width, span)?)
         }
         Expr::Ref { var, ty, span } => {
             let t = ty_info(cx, *ty, span)?;
             Plan::Leaf(rd.read(cx, *var, 0, t.width, span)?)
         }
-        Expr::Unary { a, .. } | Expr::Repl { a, .. } | Expr::Conv { a, .. } => Plan::Kids(vec![*a]),
+        Expr::Conv { a, span, .. } => match cval(cx, i)? {
+            // A conversion of a constant is a constant; x and z bits become 0 in a two-state
+            // type.
+            Some(c) => Plan::Leaf(emit_words(cx, &c.v, &c.x, &c.z, c.width, span)?),
+            None => Plan::Kids(vec![*a]),
+        },
+        Expr::Unary { a, .. } | Expr::Repl { a, .. } => Plan::Kids(vec![*a]),
         Expr::Binary { op, a, b, span, .. } => bin_plan(cx, *op, *a, *b, span)?,
         Expr::Cond { c, a, b, .. } => Plan::Kids(vec![*c, *a, *b]),
         Expr::Inside { a, items, .. } => {
@@ -1234,18 +1353,25 @@ fn plan(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Plan> {
         Expr::Sys {
             name, args, span, ..
         } => match name.as_str() {
-            "$signed" | "$unsigned" | "$countones" | "$onehot" | "$onehot0" => {
+            n if SYS_NAMES.contains(&n) => {
                 if args.len() != 1 {
                     return Err(err(
                         cx,
-                        RTL0223,
+                        CALL_ARGS,
                         span,
                         format!("`{name}` takes 1 argument, not {}", args.len()),
                     ));
                 }
                 Plan::Kids(args.clone())
             }
-            _ => return Err(needed_error("system", name, location(cx.ex, span))),
+            _ => {
+                return Err(err(
+                    cx,
+                    SYS_NAME,
+                    span,
+                    format!("`{name}` is not a system function of the exchange"),
+                ));
+            }
         },
         Expr::Field { span, .. } => {
             return Err(err(
@@ -1320,7 +1446,12 @@ fn bin_plan(cx: &Cx<'_>, op: BinOp, a: u32, b: u32, span: &Span) -> R<Plan> {
             let name = if op == BinOp::Ceq { "===" } else { "!==" };
             return Err(needed_error("expression", name, location(cx.ex, span)));
         }
-        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+        BinOp::Eq | BinOp::Ne => match xz_operand(cx, a, b)? {
+            // Only the bits that the constant knows are compared.
+            Some((value, _)) => Plan::Kids(vec![value]),
+            None => Plan::Kids(vec![a, b]),
+        },
+        BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
             if has_xz(cx, a)? || has_xz(cx, b)? {
                 // The result is x. It needs no value, so it is made when the node is built.
                 Plan::Kids(Vec::new())
@@ -1368,7 +1499,13 @@ fn bin_plan(cx: &Cx<'_>, op: BinOp, a: u32, b: u32, span: &Span) -> R<Plan> {
 }
 
 #[allow(clippy::too_many_lines, reason = "one arm per kind of expression")]
-fn build(cx: &mut Cx<'_>, i: u32, args: &[ValueId]) -> R<ValueId> {
+fn build(
+    cx: &mut Cx<'_>,
+    i: u32,
+    args: &[ValueId],
+    arg_x: bool,
+    zero_div: &mut bool,
+) -> R<ValueId> {
     let e = node(cx, i)?;
     let span = span_of(e);
     match e {
@@ -1396,7 +1533,9 @@ fn build(cx: &mut Cx<'_>, i: u32, args: &[ValueId]) -> R<ValueId> {
                 }
             }
         }
-        Expr::Binary { op, a, b, ty, .. } => build_binary(cx, *op, *a, *b, *ty, span, args),
+        Expr::Binary { op, a, b, ty, .. } => {
+            build_binary(cx, *op, (*a, *b), *ty, span, args, zero_div)
+        }
         Expr::Cond { .. } => {
             let sel = truth_at(cx, args[0], span)?;
             mux(cx, sel, args[1], args[2], span)
@@ -1420,6 +1559,10 @@ fn build(cx: &mut Cx<'_>, i: u32, args: &[ValueId]) -> R<ValueId> {
         Expr::Conv { kind, a, ty, .. } => {
             let from = ty_of(cx, *a)?;
             let to = ty_info(cx, *ty, span)?;
+            if from.four && !to.four && arg_x {
+                // The value stays a don't care; IEEE 1800-2023 6.11.2 says 0.
+                note_unknown_to_two_state(cx, span);
+            }
             match kind {
                 ConvKind::Keep if width(cx, args[0]) == to.width => Ok(args[0]),
                 _ => resize_at(cx, args[0], to.width, from.signed, span),
@@ -1462,13 +1605,7 @@ fn build(cx: &mut Cx<'_>, i: u32, args: &[ValueId]) -> R<ValueId> {
                 }
             }
         }
-        // `plan` refuses every other form.
-        _ => Err(err(
-            cx,
-            RTL0223,
-            span,
-            "this expression has no packed value here",
-        )),
+        _ => unreachable!("plan refuses every form that has no packed value"),
     }
 }
 
@@ -1476,23 +1613,37 @@ fn build(cx: &mut Cx<'_>, i: u32, args: &[ValueId]) -> R<ValueId> {
 fn build_binary(
     cx: &mut Cx<'_>,
     op: BinOp,
-    a: u32,
-    b: u32,
+    (a, b): (u32, u32),
     ty: u32,
     span: &Span,
     args: &[ValueId],
+    zero_div: &mut bool,
 ) -> R<ValueId> {
     let rt = ty_info(cx, ty, span)?;
     match op {
-        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+        BinOp::Eq | BinOp::Ne => {
+            if let Some((value, konst)) = xz_operand(cx, a, b)? {
+                // IEEE 1800-2023 11.4.5: the result is 0 (or 1 for `!=`) when a bit that the
+                // constant knows differs, and x otherwise.
+                let Some(c) = cval(cx, konst)? else {
+                    return Err(range_err(cx, span));
+                };
+                let sv = ty_of(cx, value)?.signed;
+                let known = wild_compare(cx, args[0], sv, &c, false, span)?;
+                let x = unknown(cx, rt, rt.width, span)?;
+                let other = int_const(cx, rt.width, i128::from(op == BinOp::Ne), span)?;
+                return mux(cx, known, x, other, span);
+            }
+            let pred = if op == BinOp::Eq { Pred::Eq } else { Pred::Ne };
+            icmp(cx, pred, args[0], args[1], span)
+        }
+        BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
             if args.is_empty() {
                 // An operand with x bits.
                 return unknown(cx, rt, rt.width, span);
             }
             let both = ty_of(cx, a)?.signed && ty_of(cx, b)?.signed;
             let pred = match (op, both) {
-                (BinOp::Eq, _) => Pred::Eq,
-                (BinOp::Ne, _) => Pred::Ne,
                 (BinOp::Lt, true) => Pred::Slt,
                 (BinOp::Le, true) => Pred::Sle,
                 (BinOp::Gt, true) => Pred::Sgt,
@@ -1537,6 +1688,7 @@ fn build_binary(
             let q = nary(cx, kind, args, span)?;
             if rt.four {
                 // The op is x for a zero divisor.
+                *zero_div = true;
                 return Ok(q);
             }
             let w = width(cx, args[1]);
@@ -1585,7 +1737,7 @@ fn build_binary(
             };
             shift(cx, kind, args[0], args[1], span)
         }
-        BinOp::Ceq | BinOp::Cne => Err(err(cx, RTL0223, span, "case equality has no packed value")),
+        BinOp::Ceq | BinOp::Cne => unreachable!("plan refuses case equality"),
     }
 }
 
@@ -1598,34 +1750,37 @@ fn build_inside(
     args: &[ValueId],
 ) -> R<ValueId> {
     let rt = ty_info(cx, ty, span)?;
+    // IEEE 1800-2023 11.4.13: the value and every item take the width of the widest, and
+    // are signed only when all of them are.
     let ta = ty_of(cx, a)?;
-    let av = args[0];
+    let (mut w, mut sgn) = (ta.width, ta.signed);
+    for it in items {
+        for e in [it.lo, it.hi] {
+            let t = ty_of(cx, e)?;
+            w = w.max(t.width);
+            sgn &= t.signed;
+        }
+    }
+    let av = resize_at(cx, args[0], w, sgn, span)?;
     let mut vals = args[1..].iter().copied();
     let mut terms = Vec::new();
     for item in inside_items(cx, items)? {
         let term = match item {
-            Item::Wild(c) => wild_compare(cx, av, ta.signed, &c, false, span)?,
-            Item::Unknown => unknown(cx, rt, 1, span)?,
-            Item::Single(lo) => {
-                let v = vals.next().ok_or_else(|| range_err(cx, span))?;
-                let ti = ty_of(cx, lo)?;
-                let w = width(cx, av).max(width(cx, v));
-                let sgn = ta.signed && ti.signed;
-                let (x, y) = (
-                    resize_at(cx, av, w, sgn, span)?,
-                    resize_at(cx, v, w, sgn, span)?,
-                );
-                icmp(cx, Pred::Eq, x, y, span)?
+            Item::Wild(c) => {
+                let c = c.resized(w, sgn, sgn);
+                wild_compare(cx, av, sgn, &c, false, span)?
             }
-            Item::Range(lo, hi) => {
+            Item::Unknown => unknown(cx, rt, 1, span)?,
+            Item::Single(_) => {
+                let v = vals.next().ok_or_else(|| range_err(cx, span))?;
+                let y = resize_at(cx, v, w, sgn, span)?;
+                icmp(cx, Pred::Eq, av, y, span)?
+            }
+            Item::Range(..) => {
                 let (l, h) = (
                     vals.next().ok_or_else(|| range_err(cx, span))?,
                     vals.next().ok_or_else(|| range_err(cx, span))?,
                 );
-                let (tl, th) = (ty_of(cx, lo)?, ty_of(cx, hi)?);
-                let w = width(cx, av).max(width(cx, l)).max(width(cx, h));
-                let sgn = ta.signed && tl.signed && th.signed;
-                let x = resize_at(cx, av, w, sgn, span)?;
                 let (l, h) = (
                     resize_at(cx, l, w, sgn, span)?,
                     resize_at(cx, h, w, sgn, span)?,
@@ -1635,8 +1790,8 @@ fn build_inside(
                 } else {
                     (Pred::Uge, Pred::Ule)
                 };
-                let c1 = icmp(cx, ge, x, l, span)?;
-                let c2 = icmp(cx, le, x, h, span)?;
+                let c1 = icmp(cx, ge, av, l, span)?;
+                let c2 = icmp(cx, le, av, h, span)?;
                 nary(cx, OpKind::And, &[c1, c2], span)?
             }
         };

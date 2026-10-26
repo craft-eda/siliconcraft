@@ -55,7 +55,7 @@ the size of the exchange and none recurses on depth.
 | 4 | Every expression and statement has at most one parent. | `RTL0111` |
 | 5 | Every span starts at or before its end. | `RTL0119` |
 | 6 | A `bits` type has a width from 1 to 16777216. | `RTL0112` |
-| 7 | Expressions follow the rules below, in table order of the module; then the instances. | `RTL0106`, `RTL0113` to `RTL0118`, `RTL0120`, `RTL0121` |
+| 7 | Expressions follow the rules below, in table order of the module; then the instances. | `RTL0106`, `RTL0113` to `RTL0118`, `RTL0120` to `RTL0122` |
 | 8 | Every module is a top module or reachable from one. | `RTL0109` |
 
 Rule 4 makes every module body a forest: a parent is any expression, statement, variable
@@ -82,6 +82,8 @@ only when no earlier rule has failed.
 | `index` | A packed base gives a result of width `elem`. An unpacked array base gives a result whose type is the element type of the array. Any other base is an error. | `RTL0120` |
 | `field` | The base has an unpacked struct type, `index` is below its field count, and the result type is the declared type of the field. | `RTL0114` |
 | `call` | The argument count is the subroutine's argument count, and each argument that is packed has the width of its formal. | `RTL0118` |
+| `sys` | The name is `$signed`, `$unsigned`, `$countones`, `$onehot` or `$onehot0` (`RTL0122`), and there is exactly one argument (`RTL0118`). | `RTL0118`, `RTL0122` |
+| `inside` item | A single value is written as two equal nodes, `lo` and `hi`: two separate subtrees with equal content, never one index twice (rule 4). A range has different bounds. | `RTL0111` |
 | `var` | A variable of kind `local` has `init` null; its initial value is the `init` of its `local` statement. | `RTL0121` |
 | `inst` | The number of connections is the number of ports of the callee. | `RTL0113` |
 

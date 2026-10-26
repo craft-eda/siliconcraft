@@ -1524,6 +1524,39 @@ fn hostile_exchanges() {
         &codes::CALL_ARGS,
         "argument 0 has width 4, but the formal has width 8",
     );
+    // System functions: the name and the argument count.
+    let sys = |name: &'static str, n: usize| {
+        mutated(|e| {
+            let args = (0..n).map(|_| rd(e, 1, I4)).collect();
+            push(
+                e,
+                Expr::Sys {
+                    name: name.into(),
+                    args,
+                    ty: I4,
+                    span: span(),
+                },
+            );
+        })
+    };
+    for name in ["$signed", "$unsigned", "$countones", "$onehot", "$onehot0"] {
+        assert!(read(&sys(name, 1)).is_ok(), "{name}");
+    }
+    rule(
+        &sys("$signed", 2),
+        &codes::CALL_ARGS,
+        "`$signed` takes 1 argument, not 2",
+    );
+    rule(
+        &sys("$countones", 0),
+        &codes::CALL_ARGS,
+        "`$countones` takes 1 argument, not 0",
+    );
+    rule(
+        &sys("$random", 1),
+        &codes::SYS_NAME,
+        "`$random` is not a system function of the exchange",
+    );
     // A span that starts after its end.
     let bad = mutated(|e| {
         e.modules[0].span = Span {

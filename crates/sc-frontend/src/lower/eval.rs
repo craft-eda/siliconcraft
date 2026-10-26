@@ -40,6 +40,8 @@ pub(crate) struct Built {
     pub m: WModuleId,
     /// The reads the expressions made through `Reads`: variable, low bit and width.
     pub reads: ReadLog,
+    /// The notes that the lowering of the expressions made.
+    pub diags: Vec<Diagnostic>,
 }
 
 impl Built {
@@ -187,6 +189,7 @@ pub(crate) fn build(ex: &Exchange, midx: usize) -> Result<Built, Vec<Diagnostic>
         ir,
         m,
         reads: inputs.log,
+        diags,
     })
 }
 

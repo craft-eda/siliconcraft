@@ -7,12 +7,37 @@ use sc_api::diag::{Diagnostic, Location};
 
 use crate::codes::{RTL0301, RTL0302};
 
-struct Entry {
-    construct: &'static Construct,
+/// The uses of one kind: how many, and the earliest.
+struct Slot {
     first: Location,
     count: u64,
-    /// True when one use needs the value of the construct, so an ignored row is an error.
-    forced: bool,
+}
+
+impl Slot {
+    fn add(slot: &mut Option<Slot>, loc: Location) {
+        match slot {
+            Some(s) => {
+                s.count += 1;
+                if order(&loc) < order(&s.first) {
+                    s.first = loc;
+                }
+            }
+            None => {
+                *slot = Some(Slot {
+                    first: loc,
+                    count: 1,
+                });
+            }
+        }
+    }
+}
+
+struct Entry {
+    construct: &'static Construct,
+    /// Uses that are errors or notes by the row.
+    plain: Option<Slot>,
+    /// Uses of an ignored row that need the value, so they are errors.
+    forced: Option<Slot>,
 }
 
 /// Counts the uses of constructs that are ignored or not supported.
@@ -45,66 +70,67 @@ impl Fold {
         if c.support == Support::Supported {
             return;
         }
-        self.entries
-            .entry((c.context, c.name))
-            .and_modify(|e| {
-                e.count += 1;
-                e.forced |= forced;
-                if order(&loc) < order(&e.first) {
-                    e.first = loc.clone();
-                }
-            })
-            .or_insert(Entry {
-                construct: c,
-                first: loc,
-                count: 1,
-                forced,
-            });
+        let e = self.entries.entry((c.context, c.name)).or_insert(Entry {
+            construct: c,
+            plain: None,
+            forced: None,
+        });
+        if forced && c.support == Support::Ignored {
+            Slot::add(&mut e.forced, loc);
+        } else {
+            Slot::add(&mut e.plain, loc);
+        }
     }
 
-    /// One diagnostic per (context, name), sorted by first location: a note (`RTL0301`) for
-    /// an ignored construct, an error (`RTL0302`) for one that is not supported or whose value
-    /// is needed. The payload
-    /// is `{"count", "context", "construct", "note"}`.
+    /// The diagnostics, sorted by first location. Per (context, name): an error (`RTL0302`)
+    /// for the uses of a row that is not supported, an error at the earliest use that needs
+    /// the value of an ignored row, and a note (`RTL0301`) for the other uses of an ignored
+    /// row. The payload is `{"count", "context", "construct", "note"}`.
     pub(crate) fn finish(self) -> Vec<Diagnostic> {
-        let mut rows: Vec<Entry> = self.entries.into_values().collect();
-        rows.sort_by(|a, b| order(&a.first).cmp(&order(&b.first)));
-        rows.into_iter()
-            .map(|e| {
-                let c = e.construct;
-                let d = if c.support == Support::Ignored && e.forced {
-                    Diagnostic::error(
-                        RTL0302,
-                        format!(
-                            "`{}` in `{}` is not supported where its value is needed ({}): {}",
-                            c.name,
-                            c.context,
-                            times(e.count),
-                            c.note
-                        ),
-                    )
-                } else if c.support == Support::Error {
+        let mut out: Vec<(Location, Diagnostic)> = Vec::new();
+        for e in self.entries.into_values() {
+            let c = e.construct;
+            let payload = |count: u64| {
+                serde_json::json!({
+                    "count": count,
+                    "context": c.context,
+                    "construct": c.name,
+                    "note": c.note,
+                })
+            };
+            if let Some(Slot { first, count }) = e.forced {
+                let d = Diagnostic::error(
+                    RTL0302,
+                    format!(
+                        "`{}` in `{}` is not supported where its value is needed ({}): {}",
+                        c.name,
+                        c.context,
+                        times(count),
+                        c.note
+                    ),
+                );
+                out.push((first.clone(), d.at(first).with_payload(payload(count))));
+            }
+            if let Some(Slot { first, count }) = e.plain {
+                let d = if c.support == Support::Error {
                     Diagnostic::error(
                         RTL0302,
                         format!(
                             "`{}` in `{}` is not supported ({}): {}",
                             c.name,
                             c.context,
-                            times(e.count),
+                            times(count),
                             c.note
                         ),
                     )
                 } else {
-                    Diagnostic::note(RTL0301, ignored_message(c.name, c.context, e.count, c.note))
+                    Diagnostic::note(RTL0301, ignored_message(c.name, c.context, count, c.note))
                 };
-                d.at(e.first).with_payload(serde_json::json!({
-                    "count": e.count,
-                    "context": c.context,
-                    "construct": c.name,
-                    "note": c.note,
-                }))
-            })
-            .collect()
+                out.push((first.clone(), d.at(first).with_payload(payload(count))));
+            }
+        }
+        out.sort_by(|a, b| order(&a.0).cmp(&order(&b.0)));
+        out.into_iter().map(|(_, d)| d).collect()
     }
 }
 
@@ -170,20 +196,40 @@ mod tests {
     fn forced_use_of_an_ignored_row_is_an_error() {
         let ignored = crate::lookup("system", "$display").unwrap();
         assert_eq!(ignored.support, sc_api::coverage::Support::Ignored);
+        // A statement at 20 and a use that needs the value at 30: the statement stays a
+        // note, the value is an error at its own place.
         let mut f = Fold::default();
-        f.use_construct(ignored, at(30));
-        f.use_forced(ignored, at(20));
+        f.use_construct(ignored, at(20));
+        f.use_forced(ignored, at(30));
+        f.use_forced(ignored, at(40));
         let d = f.finish();
-        assert_eq!(d.len(), 1);
-        assert_eq!(d[0].code, RTL0302);
-        assert_eq!(d[0].severity, Severity::Error);
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[0].code, RTL0301);
+        assert_eq!(d[0].severity, Severity::Note);
+        assert_eq!(d[0].locations, vec![at(20)]);
+        assert_eq!(d[0].payload["count"], 1);
+        assert_eq!(d[1].code, RTL0302);
+        assert_eq!(d[1].severity, Severity::Error);
         assert_eq!(
-            d[0].message,
+            d[1].message,
             format!(
                 "`$display` in `system` is not supported where its value is needed (2 times): {}",
                 ignored.note
             )
         );
-        assert_eq!(d[0].locations, vec![at(20)]);
+        assert_eq!(d[1].locations, vec![at(30)]);
+        assert_eq!(d[1].payload["count"], 2);
+    }
+
+    #[test]
+    fn forced_use_of_an_error_row_counts_with_the_others() {
+        let error = crate::lookup("expression", "===").unwrap();
+        let mut f = Fold::default();
+        f.use_construct(error, at(50));
+        f.use_forced(error, at(10));
+        let d = f.finish();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].payload["count"], 2);
+        assert_eq!(d[0].locations, vec![at(10)]);
     }
 }

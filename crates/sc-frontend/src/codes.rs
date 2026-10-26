@@ -45,6 +45,8 @@ pub const INDEX_SELECT: Code = Code::new("RTL0120");
 pub const LOCAL_INIT: Code = Code::new("RTL0121");
 /// The slang worker failed.
 pub const SLANG_FAILED: Code = Code::new("RTL0110");
+/// A `sys` node names a function that the exchange does not carry.
+pub const SYS_NAME: Code = Code::new("RTL0122");
 /// A z value outside a tri-state driver.
 pub const RTL0201: Code = Code::new("RTL0201");
 /// An operand must be constant here.
@@ -53,6 +55,8 @@ pub const RTL0213: Code = Code::new("RTL0213");
 pub const RTL0223: Code = Code::new("RTL0223");
 /// A constant exponent is too large to lower.
 pub const RTL0224: Code = Code::new("RTL0224");
+/// An unknown value reaches a two-state conversion.
+pub const RTL0225: Code = Code::new("RTL0225");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::new("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -199,8 +203,17 @@ pub const CODES: &[CodeInfo] = &[
         summary: "exchange call does not match its subroutine",
         explanation: "A `call` expression of the slang exchange has a different number of \
                       arguments than the subroutine has, or an argument whose packed width \
-                      differs from the formal. The message names the subroutine and the \
+                      differs from the formal; or a `sys` expression does not have exactly \
+                      one argument. The message names the subroutine or function and the \
                       argument. Severity: error.",
+    },
+    CodeInfo {
+        code: SYS_NAME,
+        summary: "exchange names an unknown system function",
+        explanation: "A `sys` expression of the slang exchange names a function other than \
+                      `$signed`, `$unsigned`, `$countones`, `$onehot` and `$onehot0`. Every \
+                      other system function is a construct record. The worker and this \
+                      program disagree on the format. Severity: error.",
     },
     CodeInfo {
         code: SPAN_ORDER,
@@ -245,12 +258,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0223,
         summary: "expression is not a packed value",
-        explanation: "The expression lowering got a form that has no packed value in this place: an assignment, a subroutine call, an assignment pattern, a struct field or an unpacked array element, or a system function with the wrong number of arguments. The message names the form. Severity: error.",
+        explanation: "The expression lowering got a form that is not a packed value: an assignment pattern, a struct field or an unpacked array element. It also gets, in an expression position, an assignment or a subroutine call, which the expression lowering does not lower. The message names the form. Severity: error.",
     },
     CodeInfo {
         code: RTL0224,
         summary: "constant exponent too large",
         explanation: "The exponent of `**` is a constant that needs more than 64 bits, so the repeated multiplication that lowers it would not end. The message gives the width of the exponent. Use a smaller exponent. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0225,
+        summary: "unknown value reaches a 2-state conversion",
+        explanation: "A value that can be x, such as a division by zero or an index out of range of a four-state type, is converted to a two-state type. IEEE 1800-2023 6.11.2 turns x into 0 there, but the Word IR has no x: the value stays a don't-care, which optimisation may pick freely. The note is folded: one per run, with the number of conversions and the first location. Make the value defined before the conversion if 0 is meant. Severity: note.",
     },
     CodeInfo {
         code: RTL0301,
@@ -336,10 +354,12 @@ mod tests {
             (INDEX_SELECT, "error"),
             (LOCAL_INIT, "error"),
             (SLANG_FAILED, "error"),
+            (SYS_NAME, "error"),
             (RTL0201, "error"),
             (RTL0213, "error"),
             (RTL0223, "error"),
             (RTL0224, "error"),
+            (RTL0225, "note"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),

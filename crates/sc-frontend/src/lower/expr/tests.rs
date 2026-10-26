@@ -18,7 +18,7 @@ use sc_api::diag::Diagnostic;
 use sc_word::{OpKind, Pred};
 
 use super::super::eval::{Built, Dc, build, eval, signed};
-use crate::codes::{RTL0201, RTL0213, RTL0223, RTL0224, RTL0302, RTL0303};
+use crate::codes::{CALL_ARGS, RTL0201, RTL0213, RTL0223, RTL0224, RTL0225, RTL0302, SYS_NAME};
 use crate::exchange::build::{ExBuilder, ModBuilder, span};
 use crate::exchange::model::{BinOp, ConvKind, Exchange, Expr, InsideItem, PartDir, Span, UnaryOp};
 
@@ -26,6 +26,17 @@ use crate::exchange::model::{BinOp, ConvKind, Exchange, Expr, InsideItem, PartDi
 type Ty = (u32, bool, bool);
 
 const U1: Ty = (1, false, false);
+
+/// A one-bit 4-state result type.
+const U1_4: Ty = (1, false, true);
+
+impl ModBuilder<'_> {
+    /// The type of the variable `var`, for tests.
+    fn expr_ty_of_input(&mut self, var: u32) -> u32 {
+        let r = self.refv(var);
+        self.ty_of(r)
+    }
+}
 
 /// An exchange with module `t`: the inputs `ins`, an output `y` of type `out`, and
 /// `assign y = f(...)`. `f` gets the variables of the inputs and the type index of `y`, and
@@ -261,32 +272,48 @@ fn div_by_zero_by_type() {
 }
 
 #[test]
-fn time_type_is_64_bit_two_state() {
-    // The type of `time` is unsigned and 64 bits wide. The table row says 4-state, as
-    // IEEE 1800-2023 Table 6-8 does; the lowering follows the flag of the exchange type in
-    // both cases, so a division by zero shows which one it got.
-    for four in [false, true] {
-        let ex = binary(
-            BinOp::Div,
-            (64, false, four),
-            (64, false, four),
-            (64, false, four),
-        );
-        let b = lower_ok(&ex);
-        assert!(b.text().contains(": i64"), "{}", b.text());
-        let big = 0xdead_beef_0000_0001u128;
-        assert_eq!(run(&b, &[("a", big), ("b", 2)], Dc::Zero), big / 2);
-        let at_zero = run(&b, &[("a", big), ("b", 0)], Dc::Ones);
-        assert_eq!(at_zero, if four { u128::from(u64::MAX) } else { 0 });
-        assert_eq!(b.count(OpKind::Mux), usize::from(!four));
-    }
-    let ex = binary(
-        BinOp::Add,
-        (64, false, false),
-        (64, false, false),
-        (64, false, false),
+fn time_type_is_64_bit() {
+    // `time` is an unsigned 4-state integral type of 64 bits (IEEE 1800-2023 6.11, Table
+    // 6-8).
+    let row = crate::lookup("type", "time").unwrap();
+    assert!(row.note.contains("64-bit unsigned 4-state"), "{}", row.note);
+    // An x literal of type `time` lowers its x bits to dontcare.
+    let lit = |four: bool| {
+        one_out(&[], (64, false, four), |m, _, ty| {
+            m.xconst(ty, "ff00", "ff", "0")
+        })
+    };
+    let b = lower_ok(&lit(true));
+    assert_eq!(b.count(OpKind::DontCare), 1, "{}", b.text());
+    assert_eq!(b.count(OpKind::Concat), 1);
+    assert!(b.text().contains("dontcare : i8"), "{}", b.text());
+    assert_eq!(run(&b, &[], Dc::Zero), 0xff00);
+    assert_eq!(run(&b, &[], Dc::Ones), 0xffff);
+    // The state flag decides: the same literal in a 2-state type has its x bits at 0.
+    let b = lower_ok(&lit(false));
+    assert_eq!(b.count(OpKind::DontCare), 0, "{}", b.text());
+    assert_eq!(run(&b, &[], Dc::Ones), 0xff00);
+    // A division by zero of `time` values is a dontcare, without the 2-state mux.
+    let b = lower_ok(&binary(
+        BinOp::Div,
+        (64, false, true),
+        (64, false, true),
+        (64, false, true),
+    ));
+    assert!(b.text().contains(": i64"), "{}", b.text());
+    let big = 0xdead_beef_0000_0001u128;
+    assert_eq!(run(&b, &[("a", big), ("b", 2)], Dc::Zero), big / 2);
+    assert_eq!(
+        run(&b, &[("a", big), ("b", 0)], Dc::Ones),
+        u128::from(u64::MAX)
     );
-    let b = lower_ok(&ex);
+    assert_eq!(b.count(OpKind::Mux), 0);
+    let b = lower_ok(&binary(
+        BinOp::Add,
+        (64, false, true),
+        (64, false, true),
+        (64, false, true),
+    ));
     assert_eq!(
         run(&b, &[("a", u128::from(u64::MAX)), ("b", 2)], Dc::Zero),
         1
@@ -356,68 +383,86 @@ fn signed_compare_predicates() {
     assert_eq!(seen.len(), 10, "every predicate is used");
 }
 
+/// The bit type that `bit y = ...` converts to.
+const BIT: Ty = (1, false, false);
+
+/// `y = <op>(a, k)` or `(k, a)` for a four-state `a` and a constant `k` with x and z masks,
+/// typed as slang types it: four-state operands and a four-state one-bit result.
+fn with_x_const(op: BinOp, k_first: bool, x: &'static str, z: &'static str) -> Exchange {
+    one_out(&[("a", (4, false, true))], U1_4, |m, v, ty| {
+        let ra = m.refv(v[0]);
+        let t = m.bits(4, false, true);
+        let k = m.xconst(t, "8", x, z);
+        if k_first {
+            bin(m, op, k, ra, ty)
+        } else {
+            bin(m, op, ra, k, ty)
+        }
+    })
+}
+
 #[test]
 fn compare_with_x_const() {
-    for (op, c_x, c_z) in [
-        (BinOp::Eq, "2", "0"),
-        (BinOp::Ne, "0", "4"),
-        (BinOp::Lt, "1", "0"),
-        (BinOp::Ge, "0", "8"),
-    ] {
-        for rhs_const in [true, false] {
-            // 4-state result: dontcare; the operands are not lowered.
-            let ex = one_out(&[("a", (4, false, true))], U1_4, |m, v, ty| {
-                let ra = m.refv(v[0]);
-                let t = m.expr_ty_of_input(v[0]);
-                let k = m.xconst(t, "0", c_x, c_z);
-                if rhs_const {
-                    bin(m, op, ra, k, ty)
-                } else {
-                    bin(m, op, k, ra, ty)
-                }
-            });
-            let b = lower_ok(&ex);
-            assert_eq!(b.count(OpKind::Icmp), 0, "{op:?}: {}", b.text());
-            assert_eq!(b.count(OpKind::DontCare), 1);
-            assert_eq!(run(&b, &[("a", 3)], Dc::Zero), 0);
-            assert_eq!(run(&b, &[("a", 3)], Dc::Ones), 1);
-            // 2-state result: 0.
-            let ex = one_out(&[("a", (4, false, true))], U1, |m, v, ty| {
-                let ra = m.refv(v[0]);
-                let t = m.expr_ty_of_input(v[0]);
-                let k = m.xconst(t, "0", c_x, c_z);
-                if rhs_const {
-                    bin(m, op, ra, k, ty)
-                } else {
-                    bin(m, op, k, ra, ty)
-                }
-            });
-            let b = lower_ok(&ex);
-            assert_eq!(b.count(OpKind::DontCare), 0);
-            for dc in [Dc::Zero, Dc::Ones] {
-                assert_eq!(run(&b, &[("a", 3)], dc), 0);
+    // A relational compare with an x or z bit is x: a dontcare, and no compare is lowered.
+    for op in [BinOp::Lt, BinOp::Le, BinOp::Gt, BinOp::Ge] {
+        for (x, z) in [("1", "0"), ("0", "4")] {
+            for k_first in [false, true] {
+                let b = lower_ok(&with_x_const(op, k_first, x, z));
+                assert_eq!(b.count(OpKind::Icmp), 0, "{op:?}: {}", b.text());
+                assert_eq!(b.count(OpKind::DontCare), 1);
+                assert_eq!(run(&b, &[("a", 3)], Dc::Zero), 0);
+                assert_eq!(run(&b, &[("a", 3)], Dc::Ones), 1);
             }
         }
     }
-    // `a == 4'b10x0` with the literal as in the source.
-    let ex = one_out(&[("a", (4, false, true))], U1_4, |m, v, ty| {
+    // Slang gives the result of a compare of four-state operands a four-state type; a
+    // `bit` target converts it afterwards, and the dontcare stays (with a note).
+    let ex = one_out(&[("a", (4, false, true))], BIT, |m, v, ty| {
         let ra = m.refv(v[0]);
-        let t = m.expr_ty_of_input(v[0]);
-        let k = m.xconst(t, "8", "2", "0");
-        bin(m, BinOp::Eq, ra, k, ty)
+        let t = m.bits(4, false, true);
+        let k = m.xconst(t, "0", "1", "0");
+        let t1 = m.bits(1, false, true);
+        let lt = bin(m, BinOp::Lt, ra, k, t1);
+        m.expr(Expr::Conv {
+            kind: ConvKind::Keep,
+            a: lt,
+            ty,
+            span: span(),
+        })
     });
-    assert_eq!(lower_ok(&ex).count(OpKind::DontCare), 1);
+    let b = lower_ok(&ex);
+    assert_eq!(b.count(OpKind::DontCare), 1);
+    assert_eq!(run(&b, &[("a", 3)], Dc::Ones), 1);
+    assert_eq!(b.diags.len(), 1);
+    assert_eq!(b.diags[0].code, RTL0225);
 }
 
-/// A one-bit 4-state result type.
-const U1_4: Ty = (1, false, true);
-
-impl ModBuilder<'_> {
-    /// The type of the variable `var`, for tests.
-    fn expr_ty_of_input(&mut self, var: u32) -> u32 {
-        let r = self.refv(var);
-        self.ty_of(r)
+#[test]
+fn eq_with_x_const_compares_the_known_bits() {
+    // a == 4'b10x0, and with a z bit: the known bits are 0b1101, and their value 0b1000.
+    for (x, z) in [("2", "0"), ("0", "2")] {
+        for k_first in [false, true] {
+            for (op, differs) in [(BinOp::Eq, 0u128), (BinOp::Ne, 1)] {
+                let b = lower_ok(&with_x_const(op, k_first, x, z));
+                for a in 0..16u128 {
+                    let agree = a & 0b1101 == 0b1000;
+                    for (dc, dc_bit) in [(Dc::Zero, 0), (Dc::Ones, 1)] {
+                        let want = if agree { dc_bit } else { differs };
+                        assert_eq!(
+                            run(&b, &[("a", a)], dc),
+                            want,
+                            "{op:?} k_first={k_first} a={a:#b} {dc:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
+    // The case from the source, `a == 4'b10x0`: a known bit that differs is 0.
+    let b = lower_ok(&with_x_const(BinOp::Eq, false, "2", "0"));
+    assert_eq!(run(&b, &[("a", 0b0000)], Dc::Ones), 0);
+    assert_eq!(run(&b, &[("a", 0b1010)], Dc::Zero), 0);
+    assert_eq!(run(&b, &[("a", 0b1010)], Dc::Ones), 1);
 }
 
 #[test]
@@ -643,7 +688,7 @@ fn pow_forms() {
         for (n, hex) in [(1u32, "ffffffff"), (2, "fffffffe"), (3, "fffffffd")] {
             let ex = one_out(&[("a", (4, sgn, four))], (4, sgn, four), |m, v, ty| {
                 let a = m.refv(v[0]);
-                let t = m.bits_of(32, true, false);
+                let t = m.bits(32, true, false);
                 let k = m.konst(t, hex);
                 bin(m, BinOp::Pow, a, k, ty)
             });
@@ -709,7 +754,7 @@ fn pow_forms() {
         (4, false, false),
         |m, v, ty| {
             let a = m.refv(v[0]);
-            let t = m.bits_of(72, false, false);
+            let t = m.bits(72, false, false);
             let k = m.konst(t, "10000000000000000");
             bin(m, BinOp::Pow, a, k, ty)
         },
@@ -723,19 +768,12 @@ fn pow_forms() {
     // An exponent with x bits is x.
     let ex = one_out(&[("a", (4, false, true))], (4, false, true), |m, v, ty| {
         let a = m.refv(v[0]);
-        let t = m.bits_of(4, false, true);
+        let t = m.bits(4, false, true);
         let k = m.xconst(t, "0", "1", "0");
         bin(m, BinOp::Pow, a, k, ty)
     });
     let b = lower_ok(&ex);
     assert_eq!(b.count(OpKind::DontCare), 1);
-}
-
-impl ModBuilder<'_> {
-    /// The index of a packed type, for tests.
-    fn bits_of(&mut self, w: u32, s: bool, f: bool) -> u32 {
-        self.bits(w, s, f)
-    }
 }
 
 #[test]
@@ -1072,56 +1110,42 @@ fn unsupported_expression_is_an_error_whatever_the_row_says() {
 }
 
 #[test]
-fn system_functions_outside_the_five_are_classified() {
-    let sys = |name: &str| {
-        let name = name.to_owned();
-        one_out(
-            &[("a", (4, false, false))],
-            (4, false, false),
-            move |m, v, ty| {
-                let a = m.refv(v[0]);
-                m.expr(Expr::Sys {
-                    name,
-                    args: vec![a],
-                    ty,
-                    span: span(),
-                })
-            },
-        )
-    };
-    // An error row.
-    let d = one_err(&sys("$random"));
-    assert_eq!(d.code, RTL0302);
-    assert!(
-        d.message
-            .starts_with("`$random` in `system` is not supported")
-    );
-    // A name that the table does not know.
-    let d = one_err(&sys("$nosuch"));
-    assert_eq!(d.code, RTL0303);
-    assert_eq!(
-        d.message,
-        "`$nosuch` in `system` is not in the construct table"
-    );
-    // A supported row that the elaborator folds.
-    let d = one_err(&sys("$bits"));
-    assert_eq!(d.code, RTL0303);
-    assert_eq!(
-        d.message,
-        "`$bits` in `system` is a supported construct and has no construct record"
-    );
-    // The wrong number of arguments.
-    let ex = one_out(&[("a", (4, false, false))], (4, true, false), |m, v, ty| {
-        let (a, b) = (m.refv(v[0]), m.refv(v[0]));
+fn a_malformed_sys_node_is_refused_without_panic() {
+    // The checker refuses these exchanges; lowering must still not panic on one that was
+    // changed after the check.
+    let valid = one_out(&[("a", (4, false, false))], (4, true, false), |m, v, ty| {
+        let a = m.refv(v[0]);
         m.expr(Expr::Sys {
             name: "$signed".to_owned(),
-            args: vec![a, b],
+            args: vec![a],
             ty,
             span: span(),
         })
     });
+    let sys_at = |ex: &Exchange| {
+        ex.modules[0]
+            .exprs
+            .iter()
+            .position(|e| matches!(e, Expr::Sys { .. }))
+            .unwrap()
+    };
+    let mut ex = valid.clone();
+    let i = sys_at(&ex);
+    if let Expr::Sys { name, .. } = &mut ex.modules[0].exprs[i] {
+        "$nosuch".clone_into(name);
+    }
     let d = one_err(&ex);
-    assert_eq!(d.code, RTL0223);
+    assert_eq!(d.code, SYS_NAME);
+    assert_eq!(
+        d.message,
+        "`$nosuch` is not a system function of the exchange"
+    );
+    let mut ex = valid;
+    if let Expr::Sys { args, .. } = &mut ex.modules[0].exprs[i] {
+        args.push(0);
+    }
+    let d = one_err(&ex);
+    assert_eq!(d.code, CALL_ARGS);
     assert_eq!(d.message, "`$signed` takes 1 argument, not 2");
 }
 
@@ -1164,7 +1188,7 @@ fn window_reads_selected_bits() {
             (1, false, true),
             Box::new(|m, v, ty| {
                 let base = m.refv(v);
-                let t = m.bits_of(32, true, false);
+                let t = m.bits(32, true, false);
                 let i = m.konst(t, "3");
                 m.expr(Expr::Index {
                     base,
@@ -1203,7 +1227,7 @@ fn window_reads_selected_bits() {
             (3, false, true),
             Box::new(|m, v, ty| {
                 let base = m.refv(v);
-                let t = m.bits_of(32, true, false);
+                let t = m.bits(32, true, false);
                 let i = m.konst(t, "6");
                 m.expr(Expr::Part {
                     base,
@@ -1225,7 +1249,7 @@ fn window_reads_selected_bits() {
             (1, false, true),
             Box::new(|m, v, ty| {
                 let base = m.refv(v);
-                let t4 = m.bits_of(4, false, true);
+                let t4 = m.bits(4, false, true);
                 let r = m.expr(Expr::Range {
                     base,
                     msb: 5,
@@ -1236,7 +1260,7 @@ fn window_reads_selected_bits() {
                     ty: t4,
                     span: span(),
                 });
-                let t = m.bits_of(32, true, false);
+                let t = m.bits(32, true, false);
                 let i = m.konst(t, "1");
                 m.expr(Expr::Index {
                     base: r,
@@ -1264,7 +1288,7 @@ fn window_reads_selected_bits() {
         (1, false, false),
         |m, v, ty| {
             let base = m.refv(v[0]);
-            let t = m.bits_of(32, true, false);
+            let t = m.bits(32, true, false);
             let i = m.konst(t, "9");
             m.expr(Expr::Index {
                 base,
@@ -1532,7 +1556,7 @@ fn partial_part_select_per_bit() {
     // A constant start gives the same bits without arithmetic.
     let ex = one_out(&[("a", (4, false, true))], (4, false, true), |m, v, ty| {
         let base = m.refv(v[0]);
-        let t = m.bits_of(32, true, false);
+        let t = m.bits(32, true, false);
         let start = m.konst(t, "2");
         m.expr(Expr::Part {
             base,
@@ -1565,7 +1589,7 @@ fn inside_wildcard_items() {
             U1,
             move |m, v, ty| {
                 let a = m.refv(v[0]);
-                let t = m.bits_of(4, false, true);
+                let t = m.bits(4, false, true);
                 let mut list = Vec::new();
                 for kind in items {
                     // The worker writes a fresh node for each use, so a single value is two
@@ -1616,7 +1640,7 @@ fn inside_ranges() {
     let range = |a: Ty, lo: &'static str, hi: &'static str, bound: Ty| {
         one_out(&[("a", a)], U1, move |m, v, ty| {
             let ra = m.refv(v[0]);
-            let t = m.bits_of(bound.0, bound.1, bound.2);
+            let t = m.bits(bound.0, bound.1, bound.2);
             let (l, h) = (m.konst(t, lo), m.konst(t, hi));
             m.expr(Expr::Inside {
                 a: ra,
@@ -1668,7 +1692,7 @@ fn inside_ranges() {
     // A bound with x bits makes the term x.
     let ex = one_out(&[("a", (4, false, true))], U1_4, |m, v, ty| {
         let ra = m.refv(v[0]);
-        let t = m.bits_of(4, false, true);
+        let t = m.bits(4, false, true);
         let (l, h) = (m.xconst(t, "0", "1", "0"), m.konst(t, "6"));
         m.expr(Expr::Inside {
             a: ra,
@@ -1873,4 +1897,209 @@ fn resize_and_truth_carry_the_span_of_their_operand() {
         kinds,
         vec![(OpKind::Sext, 8), (OpKind::Slice, 2), (OpKind::OrR, 1)]
     );
+}
+
+fn keep(m: &mut ModBuilder<'_>, a: u32, ty: u32) -> u32 {
+    m.expr(Expr::Conv {
+        kind: ConvKind::Keep,
+        a,
+        ty,
+        span: span(),
+    })
+}
+
+#[test]
+fn four_state_constants_in_two_state_conversions_are_zero() {
+    // bit [3:0] y = 4'b1x0x; gives 4'b1000 (IEEE 1800-2023 6.11.2).
+    let ex = one_out(&[], (4, false, false), |m, _, ty| {
+        let t = m.bits(4, false, true);
+        let k = m.xconst(t, "8", "5", "0");
+        keep(m, k, ty)
+    });
+    let b = lower_ok(&ex);
+    assert_eq!(b.count(OpKind::DontCare), 0, "{}", b.text());
+    assert_eq!(run(&b, &[], Dc::Ones), 8);
+    assert_eq!(run(&b, &[], Dc::Zero), 8);
+    assert_eq!(b.diags.len(), 0, "{:?}", b.diags);
+    // A z bit is 0 as well, and is not a tri-state driver.
+    let ex = one_out(&[], (4, false, false), |m, _, ty| {
+        let t = m.bits(4, false, true);
+        let k = m.xconst(t, "8", "0", "2");
+        keep(m, k, ty)
+    });
+    assert_eq!(run(&lower_ok(&ex), &[], Dc::Ones), 8);
+    // bit y = (a == 4'b10x0); the known bits decide when they differ, otherwise x stays a
+    // dontcare, with a note.
+    let ex = one_out(&[("a", (4, false, true))], BIT, |m, v, ty| {
+        let ra = m.refv(v[0]);
+        let t = m.bits(4, false, true);
+        let k = m.xconst(t, "8", "2", "0");
+        let t1 = m.bits(1, false, true);
+        let eq = bin(m, BinOp::Eq, ra, k, t1);
+        keep(m, eq, ty)
+    });
+    let b = lower_ok(&ex);
+    assert_eq!(run(&b, &[("a", 0b0000)], Dc::Ones), 0);
+    assert_eq!(run(&b, &[("a", 0b1000)], Dc::Zero), 0);
+    assert_eq!(run(&b, &[("a", 0b1000)], Dc::Ones), 1);
+    assert_eq!(b.diags.len(), 1);
+    assert_eq!(b.diags[0].code, RTL0225);
+    // a ==? bit'(4'b1x0x): bit 0 is 0, so no bit is a wildcard.
+    let ex = one_out(&[("a", (4, false, true))], U1, |m, v, ty| {
+        let ra = m.refv(v[0]);
+        let t = m.bits(4, false, true);
+        let k = m.xconst(t, "8", "5", "0");
+        let t2 = m.bits(4, false, false);
+        let k2 = keep(m, k, t2);
+        bin(m, BinOp::Weq, ra, k2, ty)
+    });
+    let b = lower_ok(&ex);
+    assert_eq!(b.count(OpKind::And), 0, "{}", b.text());
+    for a in 0..16u128 {
+        assert_eq!(run(&b, &[("a", a)], Dc::Zero), u128::from(a == 8), "{a}");
+    }
+}
+
+#[test]
+fn unknown_values_in_two_state_conversions_stay_dontcare_with_a_folded_note() {
+    // Division by zero and an index out of range, converted to bit types.
+    let div = |m: &mut ModBuilder<'_>, v: &[u32]| {
+        let (a, b) = (m.refv(v[0]), m.refv(v[1]));
+        let t = m.bits(4, false, true);
+        bin(m, BinOp::Div, a, b, t)
+    };
+    let ex = one_out(
+        &[("a", (4, false, true)), ("b", (4, false, true))],
+        (4, false, false),
+        |m, v, ty| {
+            let d = div(m, v);
+            keep(m, d, ty)
+        },
+    );
+    let b = lower_ok(&ex);
+    assert_eq!(run(&b, &[("a", 5), ("b", 0)], Dc::Ones), 15);
+    assert_eq!(run(&b, &[("a", 5), ("b", 0)], Dc::Zero), 0);
+    assert_eq!(run(&b, &[("a", 9), ("b", 3)], Dc::Ones), 3);
+    assert_eq!(b.diags.len(), 1);
+    let d = &b.diags[0];
+    assert_eq!(d.code, RTL0225);
+    assert_eq!(d.severity, sc_api::diag::Severity::Note);
+    assert_eq!(
+        d.message,
+        "an unknown value reaches a 2-state conversion and is treated as don't care (1 time)"
+    );
+    // Two conversions fold into one note with the count; the out-of-range read stays a
+    // dontcare.
+    let ex = one_out(
+        &[
+            ("a", (4, false, true)),
+            ("b", (4, false, true)),
+            ("i", (32, true, false)),
+        ],
+        (5, false, false),
+        |m, v, ty| {
+            let d = div(m, v);
+            let t4 = m.bits(4, false, false);
+            let c1 = keep(m, d, t4);
+            let (base, index) = (m.refv(v[0]), m.refv(v[2]));
+            let t1 = m.bits(1, false, true);
+            let sel = m.expr(Expr::Index {
+                base,
+                index,
+                left: 3,
+                right: 0,
+                elem: 1,
+                ty: t1,
+                span: span(),
+            });
+            let t1b = m.bits(1, false, false);
+            let c2 = keep(m, sel, t1b);
+            m.expr(Expr::Concat {
+                items: vec![c1, c2],
+                ty,
+                span: span(),
+            })
+        },
+    );
+    let b = lower_ok(&ex);
+    assert_eq!(b.diags.len(), 1, "{:?}", b.diags);
+    assert_eq!(b.diags[0].payload["count"], 2);
+    assert_eq!(
+        b.diags[0].message,
+        "an unknown value reaches a 2-state conversion and is treated as don't care (2 times)"
+    );
+    let ins = [("a", 0xf), ("b", 1), ("i", 7)];
+    assert_eq!(run(&b, &ins, Dc::Zero) >> 1, 15, "a / b is 15");
+    assert_eq!(
+        run(&b, &ins, Dc::Ones) & 1,
+        1,
+        "the bit read out of range is dontcare"
+    );
+    // A variable that cannot be x is converted without a note.
+    let ex = one_out(&[("a", (4, false, true))], (4, false, false), |m, v, ty| {
+        let a = m.refv(v[0]);
+        keep(m, a, ty)
+    });
+    assert_eq!(lower_ok(&ex).diags.len(), 0);
+}
+
+#[test]
+fn inside_extends_to_the_common_width_and_sign_of_the_set() {
+    // Signed 4-bit `a` with the items 8'sd-1 and 8'd3: the set is not all signed, so it is
+    // unsigned 8 bits wide, and a = -1 (0xf) is 15, not 255.
+    let ex = one_out(&[("a", (4, true, false))], U1, |m, v, ty| {
+        let a = m.refv(v[0]);
+        let ts = m.bits(8, true, false);
+        let tu = m.bits(8, false, false);
+        let mut items = Vec::new();
+        for (t, val) in [(ts, "ff"), (tu, "3")] {
+            // A single value is two equal nodes.
+            let (lo, hi) = (m.konst(t, val), m.konst(t, val));
+            items.push(InsideItem { lo, hi });
+        }
+        m.expr(Expr::Inside {
+            a,
+            items,
+            ty,
+            span: span(),
+        })
+    });
+    let b = lower_ok(&ex);
+    assert_eq!(b.count(OpKind::Sext), 0, "{}", b.text());
+    for a in 0..16u128 {
+        assert_eq!(run(&b, &[("a", a)], Dc::Zero), u128::from(a == 3), "a={a}");
+    }
+    // All signed: -1 is -1 at every width.
+    let ex = one_out(&[("a", (4, true, false))], U1, |m, v, ty| {
+        let a = m.refv(v[0]);
+        let ts = m.bits(8, true, false);
+        let (lo, hi) = (m.konst(ts, "ff"), m.konst(ts, "ff"));
+        m.expr(Expr::Inside {
+            a,
+            items: vec![InsideItem { lo, hi }],
+            ty,
+            span: span(),
+        })
+    });
+    let b = lower_ok(&ex);
+    for a in 0..16u128 {
+        assert_eq!(run(&b, &[("a", a)], Dc::Zero), u128::from(a == 15), "a={a}");
+    }
+    // The common width also holds for ranges and wildcard items.
+    let ex = one_out(&[("a", (8, false, false))], U1, |m, v, ty| {
+        let a = m.refv(v[0]);
+        let t = m.bits(4, true, false);
+        let (lo, hi) = (m.konst(t, "e"), m.konst(t, "3"));
+        m.expr(Expr::Inside {
+            a,
+            items: vec![InsideItem { lo, hi }],
+            ty,
+            span: span(),
+        })
+    });
+    let b = lower_ok(&ex);
+    for a in 0..256u128 {
+        // Unsigned set: the bound 0xe is 14, and 3 is below it, so nothing is inside.
+        assert_eq!(run(&b, &[("a", a)], Dc::Zero), 0, "a={a}");
+    }
 }
