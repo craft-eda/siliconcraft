@@ -958,10 +958,10 @@ mod tests {
             let err = read_owned(&written.file)
                 .err()
                 .unwrap_or_else(|| panic!("{k} loaded"));
-            assert!(
-                matches!(err, CheckpointError::Malformed { .. }),
-                "{k}: {err:?}"
-            );
+            let CheckpointError::Malformed { what } = &err else {
+                panic!("{k}: {err:?}");
+            };
+            assert!(what.contains(want), "{k}: {what}");
             assert_eq!(Diagnostic::from(err).code.as_str(), "DB0106", "{k} {want}");
         }
     }

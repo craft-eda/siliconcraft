@@ -174,6 +174,11 @@ impl<'a> Txn<'a> {
         }
         let id = self.design.nets.push_bit(n, bit, parent);
         self.db.hwm.nets = id.raw() + 1;
+        if self.const_indexed && (name == "<const0>" || name == "<const1>") {
+            self.const_nets
+                .entry((parent, name == "<const1>"))
+                .or_insert(id);
+        }
         self.ops.push(Op::AddNet {
             name: name.to_owned(),
             bit,
@@ -669,6 +674,21 @@ mod tests {
         assert_eq!(t.add_const_net(a, true).unwrap(), a_one);
         assert_ne!(a_one, b_one);
         assert_eq!(t.const_scans, 1);
+    }
+
+    #[test]
+    fn add_net_named_const_joins_the_index() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let m = t.add_module("m");
+        let other = t.add_const_net(m, true).unwrap();
+        // The index exists now. A plain net with a constant name is found, not duplicated.
+        let named = t.add_net("<const0>", m).unwrap();
+        assert_eq!(t.add_const_net(m, false).unwrap(), named);
+        assert_eq!(t.design().nets.constant_of(named), Some(false));
+        assert_eq!(t.add_const_net(m, true).unwrap(), other);
+        assert_eq!(t.const_scans, 1);
+        assert_eq!(t.design().nets.len(), 2);
     }
 
     #[test]
