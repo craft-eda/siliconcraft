@@ -875,7 +875,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0133,
         summary: "DEF group patterns need too much matching",
-        explanation: "Matching the wildcard members (`*` or `%`) of the `GROUPS` section against the component names took more than 2^32 glob steps. A step is one pass of the matching loop, a backtrack included. The load stops at the member that ran out. Severity: error. Name the components, or use fewer or simpler patterns.",
+        explanation: "Matching the wildcard members (`*` or `%`) of the `GROUPS` section against the component names took more than 2^32 glob steps. A match costs one step per call, one per pass of the matching loop (a backtrack included) and one per pattern item left at the end. The load stops at the member that ran out. Severity: error. Name the components, or use fewer or simpler patterns.",
     },
     CodeInfo {
         code: DEF0201,
