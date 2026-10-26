@@ -8,7 +8,9 @@ use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
 use sc_db::{LibSet, LoadedLib};
-use sc_io::bookshelf::{BKS0005, BKS0203, FileNames, Files, load, masters, read, site_size, write};
+use sc_io::bookshelf::{
+    BKS0005, BKS0106, BKS0115, BKS0203, FileNames, Files, load, masters, read, site_size, write,
+};
 use sc_kernel::Ctx;
 use sc_libbuild::{LibSyntheticKnobs, SourceFile, build_synthetic, source};
 use schemars::JsonSchema;
@@ -89,7 +91,7 @@ impl Command<Ctx> for ReadBookshelfCmd {
     fn meta(&self) -> CommandMeta {
         CommandMeta {
             id: "io.read_bookshelf",
-            doc: "Reads a Bookshelf design (`.nodes`, `.nets`, `.pl`, `.scl` and an optional `.wts`) into an empty design. The `.aux` file is not read. A Bookshelf design has no cell library, so the command groups the nodes into masters, builds a synthetic library from their sizes and pin offsets (knobs `lib.synthetic`; one Bookshelf unit is one micron), writes it to `sclib` and loads it as the library set of corner `bookshelf`. The top module is named after the file stem of `nodes`. Without rows the placement site is 1 by 1. A checkpoint records the `sclib` path and the library digest: a resume reopens the file and fails with `DB0107` when it is missing or changed. A design takes one library set and one netlist, so a read into a design that has either is an error (`BKS0106`) and changes nothing.",
+            doc: "Reads a Bookshelf design (`.nodes`, `.nets`, `.pl`, `.scl` and an optional `.wts`) into an empty design. The `.aux` file is not read. A Bookshelf design has no cell library, so the command groups the nodes into masters, builds a synthetic library from their sizes and pin offsets (knobs `lib.synthetic`; one Bookshelf unit is one micron), writes it to `sclib` and loads it as the library set of corner `bookshelf`. The top module is named after the file stem of `nodes`. Without rows the placement site is 1 by 1 and the design has no die (note `BKS0115`). A checkpoint records the `sclib` path and the library digest: a resume reopens the file and fails with `DB0107` when it is missing or changed. The library identity covers the bytes of the input files. A design takes one library set and one netlist, so a read into a design that has either is an error (`BKS0106`) and changes nothing.",
             kind: CommandKind::Mutation,
             undoable: true,
             cancellable: false,
@@ -109,6 +111,15 @@ impl Command<Ctx> for ReadBookshelfCmd {
     )]
     fn run(&self, ctx: &mut Ctx, p: ReadBookshelfParams) -> Result<BookshelfRead, Diagnostic> {
         let knobs = LibSyntheticKnobs::from_values(&ctx.env.knobs)?.synthetic_knobs();
+        // The loader checks this too; failing here saves building the library.
+        let design = ctx.db.snapshot().design;
+        if design.libs.is_some() || design.top.is_some() || !design.modules.is_empty() {
+            return Err(Diagnostic::error(
+                BKS0106,
+                "the design already has a netlist or a library set".to_owned(),
+            ));
+        }
+        drop(design);
         let top = Path::new(&p.nodes)
             .file_stem()
             .and_then(|s| s.to_str())
@@ -144,7 +155,15 @@ impl Command<Ctx> for ReadBookshelfCmd {
         };
         let grouped =
             masters(&design).map_err(|d| fail(ctx, d, "grouping the Bookshelf masters"))?;
-        let site = site_size(&design)?.unwrap_or((1.0, 1.0));
+        let site = if let Some(site) = site_size(&design)? {
+            site
+        } else {
+            ctx.env.emit(Diagnostic::note(
+                BKS0115,
+                "no rows: the placement site defaults to 1 by 1 and the design has no die",
+            ));
+            (1.0, 1.0)
+        };
 
         let mut inputs = vec![nodes, nets, pl, scl];
         inputs.extend(wts);
@@ -571,6 +590,59 @@ mod tests {
         assert_eq!(before.epoch, after.epoch);
         assert!(before.design.content_eq(&after.design));
         assert!(!dir.path().join("b.sclib").exists());
+    }
+
+    #[test]
+    fn rowless_design_gets_the_bks0115_note() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        copy_tiny(dir.path());
+        std::fs::write(dir.path().join("tiny.scl"), "UCLA scl 1.0\n\nNumRows : 0\n").unwrap();
+        let mut ctx = ctx();
+        let r = run(
+            &reg,
+            "io.read_bookshelf",
+            &mut ctx,
+            read_params(dir.path(), "b.sclib"),
+        )
+        .unwrap();
+        assert_eq!(r["rows"], 0);
+        let found = diags(&mut ctx);
+        let note = found.iter().find(|d| d.code.as_str() == "BKS0115").unwrap();
+        assert_eq!(note.severity, Severity::Note);
+        assert_eq!(codes(&found).iter().filter(|c| **c == "BKS0115").count(), 1);
+        assert!(ctx.db.snapshot().design.die.is_none());
+        // A design with rows has no such note.
+        let mut with_rows = self::ctx();
+        let other = tempfile::tempdir().unwrap();
+        copy_tiny(other.path());
+        run(
+            &reg,
+            "io.read_bookshelf",
+            &mut with_rows,
+            read_params(other.path(), "b.sclib"),
+        )
+        .unwrap();
+        assert!(!codes(&diags(&mut with_rows)).contains(&"BKS0115"));
+    }
+
+    #[test]
+    fn second_read_fails_before_reading_any_file() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        copy_tiny(dir.path());
+        let mut ctx = ctx();
+        run(
+            &reg,
+            "io.read_bookshelf",
+            &mut ctx,
+            read_params(dir.path(), "a.sclib"),
+        )
+        .unwrap();
+        let mut p = read_params(dir.path(), "b.sclib");
+        p["nodes"] = json!("/nonexistent/x.nodes");
+        let e = run(&reg, "io.read_bookshelf", &mut ctx, p).unwrap_err();
+        assert_eq!(e.code.as_str(), "BKS0106");
     }
 
     #[test]

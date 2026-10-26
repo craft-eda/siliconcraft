@@ -44,6 +44,8 @@ pub const BKS0112: Code = Code::new("BKS0112");
 pub const BKS0113: Code = Code::new("BKS0113");
 /// The masters or the library set do not match the Bookshelf design.
 pub const BKS0114: Code = Code::new("BKS0114");
+/// A Bookshelf design without rows: the site defaults to 1 by 1 and there is no die (note).
+pub const BKS0115: Code = Code::new("BKS0115");
 /// The database units per micron are not exact in decimal.
 pub const BKS0201: Code = Code::new("BKS0201");
 /// A connected master pin has no shapes, so it has no offset.
@@ -351,6 +353,13 @@ pub const CODES: &[CodeInfo] = &[
                       another size than the master, the library site is not `core` or \
                       differs from the rows, the design repeats a node name, or the \
                       counts of `Masters` differ from the design. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0115,
+        summary: "no rows: the placement site defaults to 1 by 1 and the design has no die",
+        explanation: "The `.scl` file has no rows, so the design has no die and the \
+                      synthetic library uses a placement site of 1 by 1 Bookshelf units. \
+                      Severity: note.",
     },
     CodeInfo {
         code: BKS0201,
@@ -953,6 +962,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 99);
+        assert_eq!(CODES.len(), 100);
     }
 }
