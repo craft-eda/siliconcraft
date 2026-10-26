@@ -7,6 +7,7 @@ Layer 2, see `xtask/layers.toml`; may use `sc-kernel` and `sc-worker`, its same-
 - Depends on `sc-api`, `sc-core`, `sc-db` (the library set that library cells come from, and the extension trait), `sc-word` (the Word IR, `NONE`) and `sc-worker` (the exchange trait). The `testing` feature exposes the exchange builder (`exchange::build`) and the fuzz entry point (`fuzz`) to other crates' tests and to `fuzz/`.
 - Codes use the prefix `RTL`, in `CODES` (`src/codes.rs`).
 - The `rtl` checkpoint extension (`rtl.rs`) holds the RTL source texts. `slang::elaborate` runs the worker on them. `sc-fake-slang` (`src/bin`) is the worker for CI: a header `sc-fake/exchange.json` is its answer, `sc-fake/mode` is `crash` or `exit3`.
+- The commands that use this crate, `rtl.read` and `synth.elaborate`, are in `sc-app` (`synth/`); `rtl.read` raises `RTL0001`, `RTL0003`, `RTL0007` and (through `Rtl::new`) `RTL0002` and `RTL0004` to `RTL0006`, `synth.elaborate` raises `RTL0008` to `RTL0010`.
 - Test: `nix develop -c cargo nextest run -p sc-frontend`.
 
 ## Invariants

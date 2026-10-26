@@ -3,7 +3,7 @@
 use sc_db::SectionRegistry;
 
 /// The registry of every checkpoint section this build reads: the core sections and the
-/// extensions `bit`, `word` and `word.golden`.
+/// extensions `rtl`, `bit`, `word` and `word.golden`.
 ///
 /// Every checkpoint read and `db.migrate` use it, so a checkpoint with Word or Bit IR
 /// sections loads, and one with a section no build here knows is `DB0108`.

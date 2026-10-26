@@ -1,0 +1,1021 @@
+//! `rtl.read` and `synth.elaborate`: contracts, error codes, logical paths and the run through
+//! the fake slang worker.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    clippy::manual_assert_eq,
+    reason = "test code; `assert_eq!` on checkpoint bytes would print megabytes"
+)]
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use sc_api::command::{CommandKind, Stability};
+use sc_api::diag::Diagnostic;
+use sc_api::fact::{Fact, SYNTH_CONTRACTS};
+use sc_api::knob::{KnobValue, KnobValues};
+use sc_app::flow::Flow;
+use sc_app::prepare::RunOptions;
+use sc_app::run::{Invocation, execute};
+use sc_app::{BuildId, Registry};
+use sc_db::checkpoint::Reader;
+use sc_db::{Db, Design};
+use sc_frontend::exchange::build::ExBuilder;
+use sc_frontend::exchange::bundle::CompilationUnit;
+use sc_frontend::exchange::model::{Edge, Exchange, ProcKind, UnaryOp};
+use sc_frontend::exchange::write;
+use sc_frontend::rtl::{FileKind, RTL, Rtl};
+use sc_kernel::Ctx;
+use sc_word::{WORD, WordIr};
+use serde_json::{Value, json};
+
+const FAKE: &str = env!("CARGO_BIN_EXE_sc-app-fake-slang");
+const SV: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rtl/ff_async_reset.sv");
+const GOLDEN: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../sc-frontend/tests/word/built/ff_async_reset.word"
+);
+
+fn build() -> BuildId {
+    BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false)
+}
+
+fn registry() -> Arc<Registry> {
+    Arc::new(Registry::standard(&build()).unwrap())
+}
+
+/// The workers file that pins the fake slang worker.
+fn workers(dir: &Path) -> sc_worker::Workers {
+    let digest = blake3::hash(&std::fs::read(FAKE).unwrap())
+        .to_hex()
+        .to_string();
+    let manifest = dir.join("workers.json");
+    let text = json!({
+        "format": 1,
+        "workers": {"slang": {"path": FAKE, "version": "fake", "blake3": digest}}
+    });
+    std::fs::write(&manifest, text.to_string()).unwrap();
+    sc_worker::Workers::from_manifest(&manifest).unwrap()
+}
+
+/// A context with the default knob values, and the workers and a scratch folder if given.
+fn ctx(reg: &Registry, with: Option<(&sc_worker::Workers, &Path)>) -> Ctx {
+    let mut c = Ctx::new(Db::new());
+    let mut knobs = KnobValues::new();
+    for k in reg.knobs() {
+        knobs.insert(k.name.clone(), k.default.clone());
+    }
+    c.env.knobs = knobs;
+    if let Some((w, scratch)) = with {
+        c.env.workers = Some(Arc::new(w.clone()));
+        c.env.scratch = Some(scratch.to_path_buf());
+    }
+    c
+}
+
+fn call(reg: &Registry, ctx: &mut Ctx, id: &str, params: Value) -> Result<Value, Diagnostic> {
+    reg.command(id).unwrap().run_json(ctx, params)
+}
+
+fn design(ctx: &Ctx) -> Design {
+    ctx.db.snapshot().design
+}
+
+fn rtl_of(ctx: &Ctx) -> Option<Rtl> {
+    design(ctx).ext::<Rtl>(&RTL).cloned()
+}
+
+/// The diagnostics that a command emitted besides its returned error.
+fn emitted(ctx: &mut Ctx) -> Vec<Diagnostic> {
+    ctx.env
+        .events
+        .take_sorted()
+        .0
+        .into_iter()
+        .map(|(_, _, d)| d)
+        .collect()
+}
+
+/// A temporary folder with `rtl/a.sv`.
+fn tree() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("rtl")).unwrap();
+    let a = dir.path().join("rtl/a.sv");
+    std::fs::write(&a, "module a; endmodule\n").unwrap();
+    (dir, a)
+}
+
+/// Params that read `sources`, which all lie in one folder that is the root `R`.
+fn read_params(sources: &[&Path]) -> Value {
+    let root = format!("R={}", sources[0].parent().unwrap().display());
+    json!({"sources": sources, "roots": [root], "compilation_unit": "single"})
+}
+
+// ----- contracts -----
+
+#[test]
+fn rtl_read_contract() {
+    let reg = registry();
+    let m = reg.command("rtl.read").unwrap().meta();
+    let row = SYNTH_CONTRACTS
+        .iter()
+        .find(|r| r.command == "rtl.read")
+        .unwrap();
+    assert_eq!(m.requires, row.requires);
+    assert_eq!(m.provides, row.provides);
+    assert_eq!(m.invalidates, row.invalidates);
+    assert_eq!(m.provides, [Fact::Rtl]);
+    assert_eq!(m.kind, CommandKind::Mutation);
+    assert!(m.undoable && !m.cancellable);
+    assert_eq!(m.stability, Stability::Experimental);
+    assert_eq!(m.knobs, <[&str; 0]>::default());
+    assert_eq!(m.inputs, ["sources", "headers"]);
+    let schema = reg.command("rtl.read").unwrap().params_schema();
+    let props = schema["properties"].as_object().unwrap();
+    let names: Vec<&str> = props.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        [
+            "compilation_unit",
+            "defines",
+            "headers",
+            "include_dirs",
+            "roots",
+            "sources"
+        ]
+    );
+    let required: Vec<&str> = schema["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(required, ["sources", "compilation_unit"]);
+}
+
+#[test]
+fn elaborate_contract() {
+    let reg = registry();
+    let m = reg.command("synth.elaborate").unwrap().meta();
+    let row = SYNTH_CONTRACTS
+        .iter()
+        .find(|r| r.command == "synth.elaborate")
+        .unwrap();
+    assert_eq!(m.requires, row.requires);
+    assert_eq!(m.provides, row.provides);
+    assert_eq!(m.invalidates, row.invalidates);
+    assert_eq!(m.requires, [Fact::Rtl]);
+    assert_eq!(m.provides, [Fact::Word]);
+    assert_eq!(m.kind, CommandKind::Mutation);
+    assert!(m.undoable && m.cancellable);
+    assert_eq!(m.stability, Stability::Experimental);
+    assert_eq!(m.knobs, ["frontend", "worker", "word"]);
+    assert!(m.inputs.is_empty() && m.outputs.is_empty());
+    let schema = reg.command("synth.elaborate").unwrap().params_schema();
+    let names: Vec<&str> = schema["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(names, ["parameters", "top"]);
+}
+
+#[test]
+fn frontend_knobs_are_registered() {
+    let reg = registry();
+    let unroll = reg.knob("frontend.unroll_limit").unwrap();
+    assert_eq!(unroll.default, KnobValue::Int(65536));
+    let array = reg.knob("frontend.array_warn_bits").unwrap();
+    assert_eq!(array.default, KnobValue::Int(4096));
+}
+
+// ----- rtl.read -----
+
+#[test]
+fn rtl_read_stores_the_sources() {
+    let reg = registry();
+    let mut c = ctx(&reg, None);
+    let dir = tempfile::tempdir().unwrap();
+    for (n, t) in [
+        ("a.sv", "module a; endmodule\n"),
+        ("b.svh", "`define W 8\n"),
+    ] {
+        std::fs::write(dir.path().join(n), t).unwrap();
+    }
+    let root = format!("W={}", dir.path().display());
+    let out = call(
+        &reg,
+        &mut c,
+        "rtl.read",
+        json!({
+            "sources": [dir.path().join("a.sv")],
+            "headers": [dir.path().join("b.svh")],
+            "include_dirs": [dir.path()],
+            "defines": ["SYNTH", "WIDTH=8"],
+            "roots": [root],
+            "compilation_unit": "per_file",
+        }),
+    )
+    .unwrap();
+    assert_eq!(out, json!({"sources": 1, "headers": 1, "bytes": 32}));
+    let rtl = rtl_of(&c).unwrap();
+    assert_eq!(
+        rtl.files(),
+        vec![
+            (FileKind::Source, "W/a.sv", "module a; endmodule\n"),
+            (FileKind::Header, "W/b.svh", "`define W 8\n"),
+        ]
+    );
+    assert_eq!(rtl.include_dirs(), ["W"]);
+    assert_eq!(rtl.defines(), vec![("SYNTH", None), ("WIDTH", Some("8"))]);
+    assert_eq!(rtl.unit(), CompilationUnit::PerFile);
+    // One undo removes the extension.
+    c.db.undo().unwrap();
+    assert!(rtl_of(&c).is_none());
+}
+
+#[test]
+fn rtl_read_twice_is_rtl0003() {
+    let reg = registry();
+    let mut c = ctx(&reg, None);
+    let (_dir, a) = tree();
+    call(&reg, &mut c, "rtl.read", read_params(&[&a])).unwrap();
+    let before = c.db.snapshot().epoch;
+    let e = call(&reg, &mut c, "rtl.read", read_params(&[&a])).unwrap_err();
+    assert_eq!(e.code.as_str(), "RTL0003");
+    assert_eq!(e.message, "the design already holds RTL sources");
+    assert_eq!(c.db.snapshot().epoch, before);
+    // The first read is the one that stays.
+    assert_eq!(rtl_of(&c).unwrap().files().len(), 1);
+}
+
+#[test]
+fn rtl_read_non_utf8_is_rtl0001() {
+    let reg = registry();
+    let (dir, a) = tree();
+    let bad = dir.path().join("rtl/bad.sv");
+    std::fs::write(&bad, b"module \xff;").unwrap();
+    let hdr = dir.path().join("rtl/bad.svh");
+    std::fs::write(&hdr, b"ab\xc3").unwrap();
+    let root = format!("R={}", dir.path().display());
+    let mut c = ctx(&reg, None);
+    let before = c.db.snapshot().epoch;
+    let e = call(
+        &reg,
+        &mut c,
+        "rtl.read",
+        json!({"sources": [a, bad], "headers": [hdr], "roots": [root],
+               "compilation_unit": "single"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code.as_str(), "RTL0001");
+    assert_eq!(
+        e.message,
+        "`R/rtl/bad.sv` is not UTF-8: the first invalid byte is at offset 7"
+    );
+    // The other file is reported too, and the design is untouched.
+    let more = emitted(&mut c);
+    assert_eq!(more.len(), 1, "{more:?}");
+    assert_eq!(more[0].code.as_str(), "RTL0001");
+    assert_eq!(
+        more[0].message,
+        "`R/rtl/bad.svh` is not UTF-8: the first invalid byte is at offset 2"
+    );
+    assert_eq!(c.db.snapshot().epoch, before);
+    assert!(rtl_of(&c).is_none());
+    assert!(c.db.undo().is_err());
+}
+
+#[test]
+fn rtl_read_unreadable_is_io0002_and_big_is_io0001() {
+    let reg = registry();
+    let (dir, a) = tree();
+    let root = format!("R={}", dir.path().display());
+    let mut c = ctx(&reg, None);
+    let before = c.db.snapshot().epoch;
+    let e = call(
+        &reg,
+        &mut c,
+        "rtl.read",
+        json!({"sources": [a, dir.path().join("rtl/none.sv")], "roots": [root.clone()],
+               "compilation_unit": "single"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code.as_str(), "IO0002");
+    assert!(
+        e.message.starts_with("cannot read `R/rtl/none.sv`: "),
+        "{}",
+        e.message
+    );
+    assert!(
+        !e.message.contains(dir.path().to_str().unwrap()),
+        "{}",
+        e.message
+    );
+    assert_eq!(c.db.snapshot().epoch, before);
+
+    // A file above u32::MAX bytes is refused before it is read.
+    let big = dir.path().join("rtl/big.sv");
+    let f = std::fs::File::create(&big).unwrap();
+    f.set_len(u64::from(u32::MAX) + 1).unwrap();
+    let e = call(
+        &reg,
+        &mut c,
+        "rtl.read",
+        json!({"sources": [big], "roots": [root], "compilation_unit": "single"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code.as_str(), "IO0001");
+    assert_eq!(e.message, "`R/rtl/big.sv` is longer than 4294967295 bytes");
+    assert_eq!(c.db.snapshot().epoch, before);
+}
+
+#[test]
+fn rtl_read_roots() {
+    let reg = registry();
+    let (dir, a) = tree();
+    let root = format!("IBEX={}", dir.path().display());
+    let mut c = ctx(&reg, None);
+    // An absolute file under the root `IBEX=/x` is `IBEX/rtl/a.sv`.
+    call(
+        &reg,
+        &mut c,
+        "rtl.read",
+        json!({"sources": [&a], "roots": [root.clone()], "compilation_unit": "single"}),
+    )
+    .unwrap();
+    let rtl = rtl_of(&c).unwrap();
+    assert_eq!(rtl.files()[0].1, "IBEX/rtl/a.sv");
+
+    // The first matching root wins, and the root itself is a directory `NAME`.
+    let mut c = ctx(&reg, None);
+    let inner = format!("INNER={}", dir.path().join("rtl").display());
+    call(
+        &reg,
+        &mut c,
+        "rtl.read",
+        json!({"sources": [&a], "include_dirs": [dir.path().join("rtl")],
+               "roots": [inner, root.clone()], "compilation_unit": "single"}),
+    )
+    .unwrap();
+    let rtl = rtl_of(&c).unwrap();
+    assert_eq!(rtl.files()[0].1, "INNER/a.sv");
+    assert_eq!(rtl.include_dirs(), ["INNER"]);
+
+    // A relative path is kept as given: the missing file is named by it.
+    let mut c = ctx(&reg, None);
+    let e = call(
+        &reg,
+        &mut c,
+        "rtl.read",
+        json!({"sources": ["no/such/dir/x.sv"], "roots": [root.clone()],
+               "compilation_unit": "single"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code.as_str(), "IO0002");
+    assert!(
+        e.message.starts_with("cannot read `no/such/dir/x.sv`: "),
+        "{}",
+        e.message
+    );
+
+    // An absolute file outside every root is RTL0005 and names only its last segment.
+    let other = tempfile::tempdir().unwrap();
+    let outside = other.path().join("b.sv");
+    std::fs::write(&outside, "module b; endmodule\n").unwrap();
+    let mut c = ctx(&reg, None);
+    let before = c.db.snapshot().epoch;
+    let e = call(
+        &reg,
+        &mut c,
+        "rtl.read",
+        json!({"sources": [&outside], "roots": [root.clone()], "compilation_unit": "single"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code.as_str(), "RTL0005");
+    assert!(
+        e.message.starts_with("`b.sv` is not a logical path"),
+        "{}",
+        e.message
+    );
+    assert!(
+        !e.message.contains(other.path().to_str().unwrap()),
+        "{}",
+        e.message
+    );
+    assert_eq!(c.db.snapshot().epoch, before);
+
+    // `..` under a root is RTL0005 as well.
+    let dotted = format!("{}/rtl/../rtl/a.sv", dir.path().display());
+    let e = call(
+        &reg,
+        &mut c,
+        "rtl.read",
+        json!({"sources": [dotted], "roots": [root], "compilation_unit": "single"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code.as_str(), "RTL0005");
+    assert!(
+        !e.message.contains(dir.path().to_str().unwrap()),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn rtl_read_bad_roots_are_rtl0007() {
+    let reg = registry();
+    let (dir, a) = tree();
+    let d = dir.path().display();
+    for (spec, why) in [
+        (format!("{d}"), "no ="),
+        (format!("={d}"), "empty name"),
+        (format!("A/B={d}"), "slash in name"),
+        (format!("..={d}"), "dot dot"),
+        ("NAME=".to_owned(), "empty dir"),
+    ] {
+        let mut c = ctx(&reg, None);
+        let e = call(
+            &reg,
+            &mut c,
+            "rtl.read",
+            json!({"sources": [&a], "roots": ["OK=/nowhere", spec], "compilation_unit": "single"}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code.as_str(), "RTL0007", "{why}");
+        assert!(
+            e.message.starts_with("root 2 is not `NAME=DIR`"),
+            "{why}: {}",
+            e.message
+        );
+        assert!(
+            !e.message.contains(dir.path().to_str().unwrap()),
+            "{why}: {}",
+            e.message
+        );
+        assert!(rtl_of(&c).is_none());
+    }
+}
+
+#[test]
+fn rtl_read_bad_define_and_duplicate_path() {
+    let reg = registry();
+    let (_dir, a) = tree();
+    let mut c = ctx(&reg, None);
+    let e = call(
+        &reg,
+        &mut c,
+        "rtl.read",
+        json!({"sources": [&a], "defines": ["1X=3"],
+               "roots": [format!("R={}", a.parent().unwrap().display())],
+               "compilation_unit": "single"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code.as_str(), "RTL0004");
+    assert!(e.message.contains("`1X`"), "{}", e.message);
+    let e = call(
+        &reg,
+        &mut c,
+        "rtl.read",
+        json!({"sources": [&a, &a], "roots": [format!("R={}", a.parent().unwrap().display())],
+               "compilation_unit": "single"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code.as_str(), "RTL0002");
+    assert!(e.message.contains("`R/a.sv`"), "{}", e.message);
+    assert!(rtl_of(&c).is_none());
+}
+
+// ----- synth.elaborate -----
+
+/// `ff` of `tests/rtl/ff_async_reset.sv`, as the exchange that the worker would send.
+fn ff_exchange() -> Exchange {
+    let mut b = ExBuilder::new();
+    let (t1, t4) = (b.bits(1, false, false), b.bits(4, false, false));
+    let mut m = b.module("ff");
+    let clk = m.input("clk", t1);
+    let rst_n = m.input("rst_n", t1);
+    let d = m.input("d", t4);
+    let q = m.output("q", t4);
+    let r = m.refv(rst_n);
+    let not = m.unary(UnaryOp::Lnot, r);
+    let zero = m.konst(t4, "0");
+    let lq = m.refv(q);
+    let reset = m.stmt_assign(lq, zero, true);
+    let rd = m.refv(d);
+    let lq = m.refv(q);
+    let next = m.stmt_assign(lq, rd, true);
+    let body = m.stmt_if(not, reset, Some(next));
+    let (ck, rs) = (m.refv(clk), m.refv(rst_n));
+    m.proc_events(
+        ProcKind::AlwaysFf,
+        &[(Edge::Pos, ck), (Edge::Neg, rs)],
+        body,
+    );
+    m.done();
+    b.finish(&[0])
+}
+
+/// Writes the exchange `bytes` under `dir/fake/exchange.json`.
+fn exchange_file(dir: &Path, bytes: &[u8]) -> PathBuf {
+    std::fs::create_dir_all(dir.join("fake")).unwrap();
+    let p = dir.join("fake/exchange.json");
+    std::fs::write(&p, bytes).unwrap();
+    p
+}
+
+/// The params of `rtl.read` for the register and an exchange `bytes` served by the fake worker.
+fn fake_read(dir: &Path, bytes: &[u8]) -> Value {
+    let ex = exchange_file(dir, bytes);
+    json!({
+        "sources": [SV],
+        "headers": [ex],
+        "roots": [
+            format!("sc-fake={}", dir.join("fake").display()),
+            format!("src={}", Path::new(SV).parent().unwrap().display()),
+        ],
+        "compilation_unit": "single",
+    })
+}
+
+fn word_of(d: &Design) -> &WordIr {
+    d.ext::<WordIr>(&WORD).unwrap()
+}
+
+#[test]
+fn elaborate_through_fake_worker() {
+    let reg = registry();
+    let dir = tempfile::tempdir().unwrap();
+    let w = workers(dir.path());
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    let mut c = ctx(&reg, Some((&w, &scratch)));
+    call(
+        &reg,
+        &mut c,
+        "rtl.read",
+        fake_read(dir.path(), &write(&ff_exchange())),
+    )
+    .unwrap();
+    let out = call(
+        &reg,
+        &mut c,
+        "synth.elaborate",
+        json!({"top": ["ff"], "parameters": []}),
+    )
+    .unwrap();
+    assert_eq!(out["modules"], 1);
+    assert_eq!(out["tops"], json!(["ff"]));
+    assert_eq!(out["ops"], 7);
+    let d = design(&c);
+    let printed = sc_word::print(word_of(&d), &d);
+    let golden = std::fs::read_to_string(GOLDEN).unwrap();
+    assert_eq!(printed, golden);
+    assert!(
+        !printed.contains(dir.path().to_str().unwrap()),
+        "an absolute path reached the Word IR"
+    );
+    // One undo removes the word IR and leaves the RTL.
+    c.db.undo().unwrap();
+    assert!(design(&c).ext::<WordIr>(&WORD).is_none());
+    assert!(rtl_of(&c).is_some());
+}
+
+#[test]
+fn failed_elaborate_leaves_design_untouched() {
+    let reg = registry();
+    let dir = tempfile::tempdir().unwrap();
+    let w = workers(dir.path());
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    let mut c = ctx(&reg, Some((&w, &scratch)));
+    let mut bytes = write(&ff_exchange());
+    bytes.insert(1, b' ');
+    call(&reg, &mut c, "rtl.read", fake_read(dir.path(), &bytes)).unwrap();
+    let before = c.db.snapshot().epoch;
+    let e = call(
+        &reg,
+        &mut c,
+        "synth.elaborate",
+        json!({"top": ["ff"], "parameters": []}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code.as_str(), "RTL0103");
+    assert_eq!(c.db.snapshot().epoch, before);
+    assert!(design(&c).ext::<WordIr>(&WORD).is_none());
+    // The only undoable group is the read.
+    c.db.undo().unwrap();
+    assert!(c.db.undo().is_err());
+}
+
+#[test]
+fn lowering_errors_fail_with_their_codes() {
+    // An exchange that lowers to RTL0302 (`wait`) fails the command with that code and
+    // leaves the design as it was.
+    let mut b = ExBuilder::new();
+    b.construct("statement", "wait", sc_frontend::exchange::build::span());
+    b.module("ff").done();
+    let ex = b.finish(&[0]);
+    let reg = registry();
+    let dir = tempfile::tempdir().unwrap();
+    let w = workers(dir.path());
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    let mut c = ctx(&reg, Some((&w, &scratch)));
+    call(&reg, &mut c, "rtl.read", fake_read(dir.path(), &write(&ex))).unwrap();
+    let before = c.db.snapshot().epoch;
+    let e = call(
+        &reg,
+        &mut c,
+        "synth.elaborate",
+        json!({"top": ["ff"], "parameters": []}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code.as_str(), "RTL0302");
+    assert!(
+        e.message
+            .starts_with("`wait` in `statement` is not supported"),
+        "{}",
+        e.message
+    );
+    assert_eq!(c.db.snapshot().epoch, before);
+    assert!(design(&c).ext::<WordIr>(&WORD).is_none());
+}
+
+#[test]
+fn elaborate_without_workers_is_wrk0001() {
+    let reg = registry();
+    let (_dir, a) = tree();
+    let mut c = ctx(&reg, None);
+    call(&reg, &mut c, "rtl.read", read_params(&[&a])).unwrap();
+    let before = c.db.snapshot().epoch;
+    let e = call(
+        &reg,
+        &mut c,
+        "synth.elaborate",
+        json!({"top": ["a"], "parameters": []}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code.as_str(), "WRK0001");
+    assert_eq!(c.db.snapshot().epoch, before);
+}
+
+#[test]
+fn elaborate_without_rtl_and_without_workers_is_rtl0010() {
+    let reg = registry();
+    let mut c = ctx(&reg, None);
+    let e = call(
+        &reg,
+        &mut c,
+        "synth.elaborate",
+        json!({"top": ["ff"], "parameters": []}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code.as_str(), "RTL0010");
+}
+
+#[test]
+fn elaborate_without_rtl_top_or_bad_parameter() {
+    let reg = registry();
+    let dir = tempfile::tempdir().unwrap();
+    let w = workers(dir.path());
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    let mut c = ctx(&reg, Some((&w, &scratch)));
+    let e = call(
+        &reg,
+        &mut c,
+        "synth.elaborate",
+        json!({"top": ["ff"], "parameters": []}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code.as_str(), "RTL0010");
+    assert_eq!(
+        e.message,
+        "the design holds no RTL sources: run `rtl.read` first"
+    );
+
+    call(
+        &reg,
+        &mut c,
+        "rtl.read",
+        fake_read(dir.path(), &write(&ff_exchange())),
+    )
+    .unwrap();
+    let e = call(
+        &reg,
+        &mut c,
+        "synth.elaborate",
+        json!({"top": [], "parameters": []}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code.as_str(), "RTL0008");
+    assert_eq!(
+        e.message,
+        "no top module is given: name at least one in `top`"
+    );
+    let e = call(
+        &reg,
+        &mut c,
+        "synth.elaborate",
+        json!({"top": [""], "parameters": []}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code.as_str(), "RTL0008");
+    assert_eq!(e.message, "a top module name is empty");
+    for bad in ["W", "=3", "1W=3"] {
+        let e = call(
+            &reg,
+            &mut c,
+            "synth.elaborate",
+            json!({"top": ["ff"], "parameters": [bad]}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code.as_str(), "RTL0009", "{bad}");
+        assert!(
+            e.message
+                .starts_with(&format!("parameter override `{bad}` is not `NAME=VALUE`")),
+            "{}",
+            e.message
+        );
+    }
+    assert!(design(&c).ext::<WordIr>(&WORD).is_none());
+}
+
+#[test]
+fn elaborate_warnings_and_notes_are_emitted() {
+    // A `$display` is ignored with the note RTL0301, which reaches the step.
+    let mut b = ExBuilder::new();
+    b.construct("system", "$display", sc_frontend::exchange::build::span());
+    b.module("ff").done();
+    let ex = b.finish(&[0]);
+    let reg = registry();
+    let dir = tempfile::tempdir().unwrap();
+    let w = workers(dir.path());
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    let mut c = ctx(&reg, Some((&w, &scratch)));
+    call(&reg, &mut c, "rtl.read", fake_read(dir.path(), &write(&ex))).unwrap();
+    call(
+        &reg,
+        &mut c,
+        "synth.elaborate",
+        json!({"top": ["ff"], "parameters": []}),
+    )
+    .unwrap();
+    let got = emitted(&mut c);
+    let codes: Vec<&str> = got.iter().map(|d| d.code.as_str()).collect();
+    assert_eq!(codes, ["RTL0301"]);
+}
+
+/// The exchange of a module `gated` that instantiates the clock-gating cell by name.
+fn gated_exchange() -> Exchange {
+    let mut b = ExBuilder::new();
+    let t1 = b.bits(1, false, false);
+    let mut m = b.module("gated");
+    let clk = m.input("clk", t1);
+    let en = m.input("en", t1);
+    let gclk = m.output("gclk", t1);
+    let (rc, re, rg) = (m.refv(clk), m.refv(en), m.refv(gclk));
+    m.inst_library(
+        "icg",
+        "sky130_fd_sc_hd__dlclkp_1",
+        &[("CLK", Some(rc)), ("GATE", Some(re)), ("GCLK", Some(rg))],
+    );
+    m.done();
+    b.finish(&[0])
+}
+
+/// The sky130 high-density library as a library set, built from the fetched files.
+fn sky130(dir: &Path) -> sc_db::LibSet {
+    use sc_libbuild::{LibInputs, SourceFile, build};
+    let file = |p: &Path| SourceFile {
+        bytes: std::fs::read(p).unwrap(),
+        path: p.display().to_string(),
+    };
+    let hd = sc_io::testdata::sky130_hd();
+    let mut cells: Vec<_> = std::fs::read_dir(hd.join("cells"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+        .collect();
+    cells.sort();
+    let inputs = LibInputs {
+        liberty: file(&hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib")),
+        tech_lef: file(&hd.join("sky130_fd_sc_hd__nom.tlef")),
+        cell_lefs: cells.iter().map(|p| file(p)).collect(),
+    };
+    let built = build(&inputs, "test").unwrap();
+    let path = dir.join("hd.sclib");
+    std::fs::write(&path, &built.bytes).unwrap();
+    sc_db::LibSet::load("tt", &[path.display().to_string()]).unwrap()
+}
+
+#[test]
+fn library_cells_resolve_through_the_design_libs() {
+    let reg = registry();
+    let dir = tempfile::tempdir().unwrap();
+    let w = workers(dir.path());
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    let mut c = ctx(&reg, Some((&w, &scratch)));
+    call(
+        &reg,
+        &mut c,
+        "rtl.read",
+        fake_read(dir.path(), &write(&gated_exchange())),
+    )
+    .unwrap();
+    let params = json!({"top": ["gated"], "parameters": []});
+    // Without a library set, the cell is an undefined module.
+    let e = call(&reg, &mut c, "synth.elaborate", params.clone()).unwrap_err();
+    assert_eq!(e.code.as_str(), "RTL0226");
+    assert!(design(&c).ext::<WordIr>(&WORD).is_none());
+
+    // With the library set of the design, the cell is a library module.
+    let libs = sky130(dir.path());
+    let mut t = c.db.begin();
+    t.set_libs(libs).unwrap();
+    let _ = t.commit("libs");
+    let out = call(&reg, &mut c, "synth.elaborate", params).unwrap();
+    assert_eq!(out["modules"], 2);
+    assert_eq!(out["tops"], json!(["gated"]));
+    let d = design(&c);
+    let ir = word_of(&d);
+    let flags: Vec<bool> = ir.modules().iter().map(|m| ir.is_library(*m)).collect();
+    assert_eq!(flags, [true, false]);
+}
+
+// ----- flows -----
+
+fn step(path: &str, command: &str, params: &Value) -> String {
+    let params = toml::Value::try_from(params).unwrap();
+    format!("[[step]]\npath = \"{path}\"\ncommand = \"{command}\"\nparams = {params}\n")
+}
+
+fn run_flow(
+    dir: &Path,
+    name: &str,
+    flow: &str,
+    w: &sc_worker::Workers,
+    from: Option<&str>,
+    input: Option<&str>,
+) -> (sc_app::session::RunReport, PathBuf) {
+    let reg = registry();
+    let run = dir.join(name);
+    let r = execute(
+        reg.clone(),
+        Invocation {
+            flow: Flow::parse(flow, "flow.toml", &reg).unwrap(),
+            opts: RunOptions {
+                from: from.map(str::to_owned),
+                to: None,
+                set: Vec::new(),
+                hermetic: false,
+                python: false,
+                build: build(),
+                workers: w.clone(),
+            },
+            run_dir: Some(run.clone()),
+            input_run: input.map(|i| dir.join(i)),
+            sarif: None,
+            terminal: None,
+            notes: Vec::new(),
+        },
+    )
+    .unwrap();
+    (r, run)
+}
+
+fn flow_for(dir: &Path, exchange: &[u8]) -> String {
+    [
+        step("read", "rtl.read", &fake_read(dir, exchange)),
+        step(
+            "elaborate",
+            "synth.elaborate",
+            &json!({"top": ["ff"], "parameters": []}),
+        ),
+    ]
+    .concat()
+}
+
+fn checkpoint_design(run: &Path, step: &str) -> (Db, sc_api::fact::FactSet) {
+    let scratch = tempfile::tempdir().unwrap();
+    let r = Reader::open_copy(
+        &run.join(format!("checkpoints/{step}.sckpt")),
+        scratch.path(),
+    )
+    .unwrap();
+    let db = Db::from_checkpoint(&r, &sc_app::sections::section_registry()).unwrap();
+    (db, r.facts())
+}
+
+#[test]
+fn elaborate_is_deterministic() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = workers(dir.path());
+    let flow = flow_for(dir.path(), &write(&ff_exchange()));
+    let (a, ra) = run_flow(dir.path(), "a", &flow, &w, None, None);
+    let (b, rb) = run_flow(dir.path(), "b", &flow, &w, None, None);
+    assert!(a.ok && b.ok, "{a:?} {b:?}");
+    for f in [
+        "checkpoints/read.sckpt",
+        "checkpoints/elaborate.sckpt",
+        "events.jsonl",
+    ] {
+        assert!(
+            std::fs::read(ra.join(f)).unwrap() == std::fs::read(rb.join(f)).unwrap(),
+            "{f}"
+        );
+    }
+    // Fact `word` holds after the step, and `rtl` still does.
+    let (db, facts) = checkpoint_design(&ra, "elaborate");
+    assert!(facts.contains(Fact::Word) && facts.contains(Fact::Rtl));
+    assert!(db.snapshot().design.ext::<WordIr>(&WORD).is_some());
+    let (_, facts) = checkpoint_design(&ra, "read");
+    assert!(facts.contains(Fact::Rtl) && !facts.contains(Fact::Word));
+    // The step output is in the report.
+    assert_eq!(
+        a.outputs[1].1,
+        json!({"modules": 1, "ops": 7, "tops": ["ff"]})
+    );
+    assert_eq!(a.outputs[0].1["sources"], 1);
+}
+
+#[test]
+fn resume_after_elaborate() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = workers(dir.path());
+    let flow = flow_for(dir.path(), &write(&ff_exchange()));
+    let (a, ra) = run_flow(dir.path(), "a", &flow, &w, None, None);
+    assert!(a.ok, "{a:?}");
+    // Resume at the elaborate step from the stored read checkpoint: `rtl` is reloaded from it.
+    let (b, rb) = run_flow(dir.path(), "b", &flow, &w, Some("elaborate"), Some("a"));
+    assert!(b.ok, "{b:?}");
+    let ran: Vec<&str> = b.steps.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(ran, ["elaborate"], "resume must not rerun `read`");
+    assert!(
+        std::fs::read(ra.join("checkpoints/elaborate.sckpt")).unwrap()
+            == std::fs::read(rb.join("checkpoints/elaborate.sckpt")).unwrap()
+    );
+    let (da, _) = checkpoint_design(&ra, "elaborate");
+    let (db, _) = checkpoint_design(&rb, "elaborate");
+    let (sa, sb) = (da.snapshot().design, db.snapshot().design);
+    let rtl_a = sa.ext::<Rtl>(&RTL).unwrap();
+    assert!(rtl_a.content_eq(sb.ext::<Rtl>(&RTL).unwrap()));
+    assert!(word_of(&sa).content_eq(word_of(&sb)));
+    // Loading the stored checkpoints gives the design that the step made.
+    assert!(sa.content_eq(&sb));
+}
+
+#[test]
+fn events_hold_no_absolute_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = workers(dir.path());
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("a.sv"), "module a; endmodule\n").unwrap();
+    // The file under the root is read; the file outside every root fails with RTL0005.
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("b.sv"), "module b; endmodule\n").unwrap();
+    let ok = step(
+        "read",
+        "rtl.read",
+        &json!({"sources": [root.path().join("a.sv")],
+                "roots": [format!("IBEX={}", root.path().display())],
+                "compilation_unit": "single"}),
+    );
+    let (r, run) = run_flow(dir.path(), "ok", &ok, &w, None, None);
+    assert!(r.ok, "{r:?}");
+    let (db, _) = checkpoint_design(&run, "read");
+    let rtl = db.snapshot().design.ext::<Rtl>(&RTL).unwrap().clone();
+    assert_eq!(rtl.files()[0].1, "IBEX/a.sv");
+
+    let bad = step(
+        "read",
+        "rtl.read",
+        &json!({"sources": [outside.path().join("b.sv")],
+                "roots": [format!("IBEX={}", root.path().display())],
+                "compilation_unit": "single"}),
+    );
+    let (r, run) = run_flow(dir.path(), "bad", &bad, &w, None, None);
+    assert!(!r.ok);
+    let events = std::fs::read_to_string(run.join("events.jsonl")).unwrap();
+    assert!(events.contains("RTL0005"), "{events}");
+    for p in [root.path(), outside.path(), dir.path()] {
+        assert!(
+            !events.contains(p.to_str().unwrap()),
+            "{} in {events}",
+            p.display()
+        );
+    }
+}
+
+#[test]
+fn section_registry_has_rtl() {
+    let reg = sc_app::sections::section_registry();
+    let names: Vec<_> = reg.extensions().iter().map(|d| d.name).collect();
+    assert_eq!(names, ["bit", "rtl", "word", "word.golden"]);
+}

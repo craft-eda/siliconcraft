@@ -8,6 +8,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[[bin]]
+name = "sc-app-fake-slang"
+path = "../sc-frontend/src/bin/sc_fake_slang.rs"
+
 [features]
 default = ["parquet"]
 # The `metrics.parquet` sink. Engine development can build without it.

@@ -80,6 +80,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Registry | The single table of all commands (interface in `api`, the table in `app`), from which the CLI, Python bindings, RPC/MCP tools, GUI menus and docs are generated. | `app::Registry` |
 | Resident view | A view kept in device memory across iterations and updated from dirty sets. | `kernel::Resident` |
 | Retention budget | The memory limit shared by held epochs and undo history. It evicts only unpinned epochs and undo history; pinned epochs are never freed, and exceeding the limit because of pins gives a diagnostic. | |
+| Root | A named host directory of `rtl.read` (`NAME=DIR`). A file under it has the logical path `NAME/<path relative to DIR>`, so no host directory is stored. | `sc_app` `rtl.read` |
 | Route segment | A straight, horizontal or vertical wire piece of one net on one layer, with a width. | `db::SegTable` |
 | Row | A line of placement sites with a name, a site name, an origin, an orientation, a site count and a step. A vertical row has a step with X equal to 0. | `db::RowTable` |
 | RTL sources | The source and header texts with their include directories, defines and compilation-unit mode, stored in the design as the extension `rtl`. | `sc_frontend::rtl::Rtl` |
@@ -102,6 +103,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Track | A pattern of parallel routing lines on one layer: a direction, a start, a count and a step. | `db::TrackTable` |
 | Transaction (Txn) | The writer's pending set of changes. Committing it publishes a new epoch and one journal group. | `db::Txn` |
 | Tri-state port node | A Bit IR node that binds an output port driver, its enable and its data to a library tri-state or pad cell. Optimisation does not look inside it. | `sc_bit::TriId` |
+| Uniquified module | One Word IR module per distinct definition and parameter values; the first keeps the name of the definition, later ones are named `<def>__<k>`. | `sc_frontend::lower` |
 | Uniquify | Copying shared modules so that every module reached from the top has exactly one instance. The instance with the lowest ID keeps the original. | `db::uniquify` |
 | Unroll limit | The most loop iterations, and the most inlined subroutine calls, that the lowering of one procedure makes (`frontend.unroll_limit`). A procedure above it is an error. | `sc_frontend::lower::LowerOptions` |
 | View | An immutable struct-of-arrays export of a snapshot, cut to what one kernel needs. | `kernel::View` |

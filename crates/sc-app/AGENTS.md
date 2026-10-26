@@ -2,12 +2,13 @@
 
 ## Purpose
 
-Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.rs`, `builtin.rs`, `io/`, with `io.read_bookshelf`, `io.write_bookshelf` and the Verilog commands), the app knobs, flows with their step hashes and contracts (`flow.rs`, `config.rs`, `contract.rs`, `prepare.rs`, `resolve.rs`), the session and flow runner (`session.rs`, `run.rs`), the step store and run directory (`store.rs`, `rundir.rs`), the diagnostic sinks (`sink/`), the severity policy, the build id, the code tables (`codes.rs`) and the section registry of the IR extensions (`sections.rs`: `bit`, `rtl`, `word`, `word.golden`).
+Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.rs`, `builtin.rs`, `io/`, with `io.read_bookshelf`, `io.write_bookshelf` and the Verilog commands, and `synth/` with `rtl.read` and `synth.elaborate`), the app knobs, flows with their step hashes and contracts (`flow.rs`, `config.rs`, `contract.rs`, `prepare.rs`, `resolve.rs`), the session and flow runner (`session.rs`, `run.rs`), the step store and run directory (`store.rs`, `rundir.rs`), the diagnostic sinks (`sink/`), the severity policy, the build id, the code tables (`codes.rs`) and the section registry of the IR extensions (`sections.rs`: `bit`, `rtl`, `word`, `word.golden`).
 
 - Nothing here reads the command line; `sc-cli` does.
 - Codes use the prefix `APP`. `codes::registered()` lists the codes of every crate that has codes.
 - Features: `parquet` (default) is the `metrics.parquet` sink; `tracy` is profiling. The gate checks `--no-default-features` and `--features tracy`.
-- Design pages: `flows-and-step-hashes.md`, `step-contracts.md`, `run-directory-and-resume.md`, `bookshelf-masters.md`, `def-import.md`.
+- The binary `sc-app-fake-slang` is the source of `sc-fake-slang`, built here because `CARGO_BIN_EXE_*` names only the binaries of the test's own package; the tests of `rtl.read` and `synth.elaborate` pin it as `slang`.
+- Design pages: `rtl-frontend.md`, `flows-and-step-hashes.md`, `step-contracts.md`, `run-directory-and-resume.md`, `bookshelf-masters.md`, `def-import.md`.
 
 ## Invariants
 
@@ -20,6 +21,7 @@ Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.
 - Deterministic sinks (`events.jsonl`, `metrics.parquet`, `report/`) carry no wall-clock time, progress or host data.
 - The severity policy changes warnings and notes only; errors stay errors.
 - `xtask/src/codes.rs` checks that every code constant is registered once, the prefixes and the severity line.
+- `rtl.read` stores logical paths only (a named root `NAME=DIR` maps a path under `DIR` to `NAME/<rest>`); every message names the logical path, never a host path.
 
 ## Recurring mistakes
 

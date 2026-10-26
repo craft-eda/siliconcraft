@@ -5,14 +5,26 @@
 
 use sc_api::diag::{Code, CodeInfo};
 
+/// An RTL file is not UTF-8.
+pub const SOURCE_NOT_UTF8: Code = Code::new("RTL0001");
 /// A logical path is given twice.
 pub const PATH_TWICE: Code = Code::new("RTL0002");
+/// The design already holds RTL sources.
+pub const RTL_ALREADY_READ: Code = Code::new("RTL0003");
 /// A define name is not valid.
 pub const DEFINE_NAME: Code = Code::new("RTL0004");
 /// A path is absolute, or has a `..` or `.` segment.
 pub const PATH_OUTSIDE_ROOTS: Code = Code::new("RTL0005");
 /// A logical path has an empty segment.
 pub const PATH_EMPTY_SEGMENT: Code = Code::new("RTL0006");
+/// A root is not written `NAME=DIR`.
+pub const ROOT_SPEC: Code = Code::new("RTL0007");
+/// An elaboration names no top module, or a top module with an empty name.
+pub const NO_TOP: Code = Code::new("RTL0008");
+/// A parameter override is not written `NAME=VALUE`.
+pub const PARAM_OVERRIDE: Code = Code::new("RTL0009");
+/// The design holds no RTL sources to elaborate.
+pub const NO_RTL: Code = Code::new("RTL0010");
 /// The exchange is not valid JSON of the schema.
 pub const EXCHANGE_INVALID: Code = Code::new("RTL0101");
 /// The exchange format or version is not supported.
@@ -174,11 +186,24 @@ pub const SLANG_NOTE: Code = Code::new("RTL0403");
 /// severity.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
+        code: SOURCE_NOT_UTF8,
+        summary: "source is not UTF-8",
+        explanation: "A source or header file that was read as RTL is not valid UTF-8 text. \
+                      The message names the file by its logical path and the byte offset of \
+                      the first invalid byte. Convert the file to UTF-8. Severity: error.",
+    },
+    CodeInfo {
         code: PATH_TWICE,
         summary: "logical path given twice",
         explanation: "Two RTL files, sources or headers, have the same logical path. The \
                       message names the path. The worker finds a file by its logical path, so \
                       each path must name one file. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL_ALREADY_READ,
+        summary: "RTL already read",
+        explanation: "The design already holds RTL sources. Reading RTL replaces nothing: \
+                      start from a design without them. Severity: error.",
     },
     CodeInfo {
         code: DEFINE_NAME,
@@ -190,10 +215,12 @@ pub const CODES: &[CodeInfo] = &[
         code: PATH_OUTSIDE_ROOTS,
         summary: "logical path is not relative",
         explanation: "The logical path of an RTL file or include directory is absolute, or it \
-                      contains a `..` or `.` segment. The message names only the last segment \
-                      of the path, or `the path` when that segment is empty, `.` or `..`, \
-                      never a host directory. Give a relative path without `..` and `.` \
-                      segments. Severity: error.",
+                      contains a `..` or `.` segment. A path under a named root of `rtl.read` \
+                      is made relative to it first, so an absolute path here is under no root. \
+                      The message names only the last segment of the path, or `the path` when \
+                      that segment is empty, `.` or `..`, never a host directory. Give a \
+                      relative path without `..` and `.` segments, or name a root that holds \
+                      it. Severity: error.",
     },
     CodeInfo {
         code: PATH_EMPTY_SEGMENT,
@@ -202,6 +229,34 @@ pub const CODES: &[CodeInfo] = &[
                       empty segment, as in `a//b` or `a/`. The message names the path. Give \
                       a path of non-empty segments separated by single slashes. Severity: \
                       error.",
+    },
+    CodeInfo {
+        code: ROOT_SPEC,
+        summary: "root is not NAME=DIR",
+        explanation: "A root of `rtl.read` is not written `NAME=DIR`: it has no `=`, its name \
+                      is empty, is `.` or `..`, or has a character other than `A-Z a-z 0-9 . _ \
+                      -`, or its directory is empty. The message gives the number of the \
+                      root in the list, never its text, because the directory is a host path. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: NO_TOP,
+        summary: "no top module given, or an empty name",
+        explanation: "`synth.elaborate` has an empty list of top modules, or a top module \
+                      whose name is empty. Name at least one top module. Severity: error.",
+    },
+    CodeInfo {
+        code: PARAM_OVERRIDE,
+        summary: "parameter override is not NAME=VALUE",
+        explanation: "A parameter override of `synth.elaborate` is not written `NAME=VALUE` \
+                      with an identifier as the name. The message names the override. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: NO_RTL,
+        summary: "no RTL sources",
+        explanation: "`synth.elaborate` ran on a design that holds no RTL sources. Run \
+                      `rtl.read` first. Severity: error.",
     },
     CodeInfo {
         code: EXCHANGE_INVALID,
@@ -694,6 +749,12 @@ mod tests {
     #[test]
     fn exchange_codes_are_registered_with_their_severity() {
         let want = [
+            (SOURCE_NOT_UTF8, "error"),
+            (RTL_ALREADY_READ, "error"),
+            (ROOT_SPEC, "error"),
+            (NO_TOP, "error"),
+            (PARAM_OVERRIDE, "error"),
+            (NO_RTL, "error"),
             (PATH_TWICE, "error"),
             (DEFINE_NAME, "error"),
             (PATH_OUTSIDE_ROOTS, "error"),

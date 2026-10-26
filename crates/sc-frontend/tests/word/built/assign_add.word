@@ -1,0 +1,7 @@
+sc.word 1
+module "add" {
+  %0 = input "a" : i8 loc "test.sv" 0..0
+  %1 = input "b" : i8 loc "test.sv" 0..0
+  %2 = add %0, %1 : i8 loc "test.sv" 0..0
+  output "y" %2 loc "test.sv" 0..0
+}

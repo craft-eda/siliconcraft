@@ -24,6 +24,7 @@ pub mod sections;
 pub mod session;
 pub mod sink;
 pub mod store;
+pub(crate) mod synth;
 pub mod trace;
 
 pub use buildid::BuildId;

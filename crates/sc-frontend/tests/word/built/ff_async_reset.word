@@ -1,0 +1,10 @@
+sc.word 1
+module "ff" {
+  %0 = input "clk" : i1 loc "test.sv" 0..0
+  %1 = input "rst_n" : i1 loc "test.sv" 0..0
+  %2 = input "d" : i4 loc "test.sv" 0..0
+  %3 = const 0x0 : i4 loc "test.sv" 0..0
+  %4 = not %1 : i1 loc "test.sv" 0..0
+  %5 = reg %0, %2 rst async %4, %3 : i4 loc "test.sv" 0..0
+  output "q" %5 loc "test.sv" 0..0
+}

@@ -11,6 +11,7 @@ use sc_kernel::Ctx;
 use crate::buildid::BuildId;
 use crate::codes::{self, registered};
 use crate::knobs::{DiagKnobs, RunKnobs};
+use sc_frontend::FrontendKnobs;
 use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
 use sc_word::WordKnobs;
 use sc_worker::WorkerKnobs;
@@ -69,8 +70,10 @@ impl Registry {
         sc_api::command::Registry::add_knobs(&mut reg, LibSyntheticKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, WordKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, WorkerKnobs::defs());
+        sc_api::command::Registry::add_knobs(&mut reg, FrontendKnobs::defs());
         crate::builtin::add_all(&mut reg, build);
         crate::io::add_all(&mut reg, build);
+        crate::synth::add_all(&mut reg);
         reg.finish()
     }
 
