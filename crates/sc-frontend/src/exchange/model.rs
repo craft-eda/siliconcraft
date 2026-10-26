@@ -462,6 +462,17 @@ pub enum PartDir {
     Down,
 }
 
+/// The kind of a conversion. Both need a packed operand and a packed result.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConvKind {
+    /// A size cast or an implicit extension or truncation: the result has the width of `ty`.
+    Resize,
+    /// A sign cast, or a change of signedness or of state that keeps the width: the result
+    /// has the width of the operand.
+    Keep,
+}
+
 /// An expression. Every variant has the result type `ty` (an index in `types`) and a `span`.
 /// Operands are indices into `Module.exprs` below the node's own index.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
@@ -562,6 +573,8 @@ pub enum Expr {
     },
     /// A conversion, implicit or explicit; the result type is `ty`.
     Conv {
+        /// The kind of conversion.
+        kind: ConvKind,
         /// The operand.
         a: u32,
         /// The result type.

@@ -39,6 +39,8 @@ pub const CONCAT_WIDTH: Code = Code::new("RTL0117");
 pub const CALL_ARGS: Code = Code::new("RTL0118");
 /// A span starts after its end.
 pub const SPAN_ORDER: Code = Code::new("RTL0119");
+/// An element select does not match its base.
+pub const INDEX_SELECT: Code = Code::new("RTL0120");
 /// The slang worker failed.
 pub const SLANG_FAILED: Code = Code::new("RTL0110");
 /// An error reported by slang.
@@ -149,8 +151,9 @@ pub const CODES: &[CodeInfo] = &[
         code: FIELD_SELECT,
         summary: "exchange field select does not fit its base",
         explanation: "A `field` expression of the slang exchange has a base that is not an \
-                      unpacked struct, or a field position past the last field. The message \
-                      names the expression. Severity: error.",
+                      unpacked struct, a field position past the last field, or a result \
+                      type that is not the declared type of the field. The message names \
+                      the expression. Severity: error.",
     },
     CodeInfo {
         code: MEMBER_SELECT,
@@ -188,6 +191,15 @@ pub const CODES: &[CodeInfo] = &[
         summary: "exchange span starts after its end",
         explanation: "A span in the slang exchange has a start offset above its end \
                       offset. The message gives both offsets. Severity: error.",
+    },
+    CodeInfo {
+        code: INDEX_SELECT,
+        summary: "exchange element select does not match its base",
+        explanation: "An `index` expression of the slang exchange has a base that is neither \
+                      a packed vector nor an unpacked array, a packed select whose result \
+                      width differs from its element width, or an array select whose result \
+                      type is not the element type of the array. The message names the \
+                      types. Severity: error.",
     },
     CodeInfo {
         code: SLANG_FAILED,
@@ -262,6 +274,7 @@ mod tests {
             (CONCAT_WIDTH, "error"),
             (CALL_ARGS, "error"),
             (SPAN_ORDER, "error"),
+            (INDEX_SELECT, "error"),
             (SLANG_FAILED, "error"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),

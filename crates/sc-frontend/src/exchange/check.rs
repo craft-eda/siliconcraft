@@ -18,11 +18,13 @@ use sc_api::diag::{Code, Diagnostic};
 use sc_word::MAX_WIDTH;
 use serde_json::{Value, json};
 
-use super::model::{BinOp, Exchange, Expr, FORMAT, Module, Span, Stmt, Type, UnaryOp, VERSION};
+use super::model::{
+    BinOp, ConvKind, Exchange, Expr, FORMAT, Module, Span, Stmt, Type, UnaryOp, VERSION,
+};
 use crate::codes::{
     CALL_ARGS, CONCAT_WIDTH, EXCHANGE_VERSION, FIELD_SELECT, INDEX_FORWARD, INDEX_RANGE,
-    INST_CONNS, MEMBER_SELECT, MODULE_UNREACHABLE, RANGE_SELECT, SHARED_NODE, SPAN_ORDER,
-    TYPE_WIDTH, WIDTH_RULE,
+    INDEX_SELECT, INST_CONNS, MEMBER_SELECT, MODULE_UNREACHABLE, RANGE_SELECT, SHARED_NODE,
+    SPAN_ORDER, TYPE_WIDTH, WIDTH_RULE,
 };
 
 /// Checks the rules of version 1 on a parsed exchange.
@@ -291,7 +293,7 @@ fn walk_expr<E>(site: &Site, own: u32, e: &Expr, f: Visit<'_, E>) -> Result<(), 
             span_ref(site, span, f)
         }
         Expr::Unary { a, ty, span, .. }
-        | Expr::Conv { a, ty, span }
+        | Expr::Conv { a, ty, span, .. }
         | Expr::Repl { a, ty, span, .. } => {
             f(site, op("a", *a))?;
             f(site, r(Tab::Type, "ty", *ty))?;
@@ -806,6 +808,56 @@ fn expr_rules(ex: &Exchange, module: &Module, site: &Site, e: &Expr) -> Result<(
             }
             Ok(())
         }
+        Expr::Conv { kind, a, ty, .. } => {
+            let wa = operand_width(ex, module, site, &w, "a", *a)?;
+            let wr = result_width(ex, site, &w, *ty)?;
+            if *kind == ConvKind::Keep && wa != wr {
+                return Err(width_err(
+                    site,
+                    &format!(
+                        "a width-preserving conversion has operand width {wa} and result width {wr}"
+                    ),
+                ));
+            }
+            Ok(())
+        }
+        Expr::Index { base, elem, ty, .. } => {
+            let c = INDEX_SELECT;
+            let base_ty = expr_of(module, *base).map(expr_ty);
+            let base_type = base_ty.and_then(|t| ex.types.get(usize::try_from(t).ok()?));
+            let result = ex.types.get(usize::try_from(*ty).unwrap_or(usize::MAX));
+            match (base_type, result) {
+                (Some(Type::Bits { .. }), Some(Type::Bits { width, .. })) => {
+                    if width != elem {
+                        return Err(rule_err(
+                            c,
+                            site,
+                            &format!("a select of element width {elem} has result width {width}"),
+                        ));
+                    }
+                }
+                (Some(Type::Array { elem: et, .. }), Some(res)) => {
+                    let declared = ex.types.get(usize::try_from(*et).unwrap_or(usize::MAX));
+                    if declared != Some(res) {
+                        return Err(rule_err(
+                            c,
+                            site,
+                            &format!(
+                                "the result type {ty} is not the element type {et} of the base array"
+                            ),
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(rule_err(
+                        c,
+                        site,
+                        "the base is not a packed vector or an unpacked array, or the result does not fit it",
+                    ));
+                }
+            }
+            Ok(())
+        }
         Expr::Inside { a, ty, .. } => {
             operand_width(ex, module, site, &w, "a", *a)?;
             let wr = result_width(ex, site, &w, *ty)?;
@@ -925,23 +977,40 @@ fn expr_rules(ex: &Exchange, module: &Module, site: &Site, e: &Expr) -> Result<(
             }
             Ok(())
         }
-        Expr::Field { base, index, .. } => {
+        Expr::Field {
+            base, index, ty, ..
+        } => {
             let c = FIELD_SELECT;
             let base_ty = expr_of(module, *base).map(expr_ty);
             let fields = base_ty
                 .and_then(|t| ex.types.get(usize::try_from(t).ok()?))
                 .and_then(|t| match t {
-                    Type::Struct { fields } => Some(fields.len()),
+                    Type::Struct { fields } => Some(fields),
                     _ => None,
                 });
-            let Some(n) = fields else {
+            let Some(fields) = fields else {
                 return Err(rule_err(c, site, "the base is not an unpacked struct"));
             };
-            if usize::try_from(*index).map_or(true, |i| i >= n) {
+            let n = fields.len();
+            let Some(field) = usize::try_from(*index).ok().and_then(|i| fields.get(i)) else {
                 return Err(rule_err(
                     c,
                     site,
                     &format!("field {index} is out of range for a struct of {n} fields"),
+                ));
+            };
+            let declared = ex
+                .types
+                .get(usize::try_from(field.ty).unwrap_or(usize::MAX));
+            let result = ex.types.get(usize::try_from(*ty).unwrap_or(usize::MAX));
+            if declared != result {
+                return Err(rule_err(
+                    c,
+                    site,
+                    &format!(
+                        "the result type {ty} is not the type {} of field {index}",
+                        field.ty
+                    ),
                 ));
             }
             Ok(())

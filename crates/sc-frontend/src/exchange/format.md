@@ -55,7 +55,7 @@ the size of the exchange and none recurses on depth.
 | 4 | Every expression and statement has at most one parent. | `RTL0111` |
 | 5 | Every span starts at or before its end. | `RTL0119` |
 | 6 | A `bits` type has a width from 1 to 16777216. | `RTL0112` |
-| 7 | Expressions follow the rules below, in table order of the module; then the instances. | `RTL0106`, `RTL0113` to `RTL0118` |
+| 7 | Expressions follow the rules below, in table order of the module; then the instances. | `RTL0106`, `RTL0113` to `RTL0118`, `RTL0120` |
 | 8 | Every module is a top module or reachable from one. | `RTL0109` |
 
 Rule 4 makes every module body a forest: a parent is any expression, statement, variable
@@ -78,7 +78,9 @@ only when no earlier rule has failed.
 | `range` | The base and result are packed, and `|msb - lsb| + 1` times `elem` is the width of the result. | `RTL0116` |
 | `part` | The base and result are packed, `width` is at least 1, and `width` times `elem` is the width of the result. | `RTL0116` |
 | `member` | The base and result are packed. `width` is at least 1, `lo + width` does not overflow and is at most the width of the base, and `width` is the width of the result. | `RTL0115` |
-| `field` | The base has an unpacked struct type and `index` is below its field count. | `RTL0114` |
+| `conv` | The operand and result are packed. `kind` `resize` (size casts, implicit extension and truncation): the result has the width of `ty`, any width. `kind` `keep` (sign casts, changes of signedness or of state): the result has the width of the operand. | `RTL0106` |
+| `index` | A packed base gives a result of width `elem`. An unpacked array base gives a result whose type is the element type of the array. Any other base is an error. | `RTL0120` |
+| `field` | The base has an unpacked struct type, `index` is below its field count, and the result type is the declared type of the field. | `RTL0114` |
 | `call` | The argument count is the subroutine's argument count, and each argument that is packed has the width of its formal. | `RTL0118` |
 | `inst` | The number of connections is the number of ports of the callee. | `RTL0113` |
 
@@ -102,7 +104,10 @@ the same values.
 | `max_generate_steps` | `maxGenerateSteps` | 131072 |
 | `max_constexpr_depth` | `maxConstexprDepth` | 128 |
 | `max_constexpr_steps` | `maxConstexprSteps` | 1000000 |
+| `max_constant_size` | `maxConstantSize` | 8388608 |
 | `max_defparam_steps` | `maxDefParamSteps` | 128 |
 | `max_defparam_blocks` | `maxDefParamBlocks` | 4294967295 |
 | `max_instance_array` | `maxInstanceArray` | 65535 |
+| `max_enum_values` | `maxEnumValues` | 65535 |
+| `max_recursive_class_specialization` | `maxRecursiveClassSpecialization` | 8 |
 | `error_limit` | `errorLimit` | 64 |

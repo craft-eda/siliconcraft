@@ -36,12 +36,20 @@ pub struct SlangLimits {
     pub max_constexpr_depth: u32,
     /// The most steps of constant function evaluation (`maxConstexprSteps`).
     pub max_constexpr_steps: u32,
+    /// The most bits one constant value can occupy in constant evaluation
+    /// (`maxConstantSize`).
+    pub max_constant_size: u64,
     /// The most iterations of defparam resolution (`maxDefParamSteps`).
     pub max_defparam_steps: u32,
     /// The most blocks allowed in defparam resolution (`maxDefParamBlocks`).
     pub max_defparam_blocks: u32,
     /// The largest instance array (`maxInstanceArray`).
     pub max_instance_array: u32,
+    /// The most members of one enum declaration (`maxEnumValues`).
+    pub max_enum_values: u32,
+    /// The deepest recursive generic class specialization
+    /// (`maxRecursiveClassSpecialization`).
+    pub max_recursive_class_specialization: u32,
     /// The most errors before slang stops walking the tree (`errorLimit`).
     pub error_limit: u32,
 }
@@ -55,9 +63,12 @@ pub const SLANG_LIMITS: SlangLimits = SlangLimits {
     max_generate_steps: 131_072,
     max_constexpr_depth: 128,
     max_constexpr_steps: 1_000_000,
+    max_constant_size: 8 * 1024 * 1024,
     max_defparam_steps: 128,
     max_defparam_blocks: u32::MAX,
     max_instance_array: 65_535,
+    max_enum_values: 65_535,
+    max_recursive_class_specialization: 8,
     error_limit: 64,
 };
 

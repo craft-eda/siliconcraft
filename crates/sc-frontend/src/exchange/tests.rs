@@ -352,6 +352,7 @@ fn every_kind() -> Exchange {
     });
     let a = t.r0();
     t.e(Expr::Conv {
+        kind: ConvKind::Resize,
         a,
         ty: T1,
         span: sp,
@@ -1146,7 +1147,7 @@ fn hostile_exchanges() {
     }
 
     // Selects: field.
-    let field = |index: u32, base_var: u32, base_ty: u32| {
+    let field_r = |index: u32, base_var: u32, base_ty: u32, res: u32| {
         mutated(|e| {
             e.types.push(Type::Struct {
                 fields: vec![Field {
@@ -1172,12 +1173,13 @@ fn hostile_exchanges() {
                 Expr::Field {
                     base,
                     index,
-                    ty: I8,
+                    ty: res,
                     span: span(),
                 },
             );
         })
     };
+    let field = |i: u32, v: u32, ty: u32| field_r(i, v, ty, I8);
     assert!(read(&field(0, 3, 0)).is_ok());
     rule(
         &field(1, 3, 0),
@@ -1188,6 +1190,129 @@ fn hostile_exchanges() {
         &field(0, 0, I8),
         &codes::FIELD_SELECT,
         "the base is not an unpacked struct",
+    );
+    // A field result must have the declared field type.
+    rule(
+        &field_r(0, 3, 0, I4),
+        &codes::FIELD_SELECT,
+        "the result type 1 is not the type 0 of field 0",
+    );
+    // Element selects: packed and array.
+    let sel = |elem: u32, ty: u32| {
+        mutated(|e| {
+            e.types.push(Type::Bits {
+                width: 1,
+                signed: false,
+                four_state: false,
+            });
+            let (base, index) = (rd(e, 0, I8), rd(e, 0, I8));
+            push(
+                e,
+                Expr::Index {
+                    base,
+                    index,
+                    left: 7,
+                    right: 0,
+                    elem,
+                    ty,
+                    span: span(),
+                },
+            );
+        })
+    };
+    assert!(read(&sel(1, 2)).is_ok());
+    assert!(read(&sel(4, I4)).is_ok());
+    rule(
+        &sel(1, I4),
+        &codes::INDEX_SELECT,
+        "element width 1 has result width 4",
+    );
+    let arr = |ty: u32, base_var: u32| {
+        mutated(|e| {
+            // Types 2: array of i8; 3: i4 array element mismatch target.
+            e.types.push(Type::Array {
+                elem: I8,
+                left: 0,
+                right: 3,
+            });
+            e.modules[0].vars.push(Var {
+                name: "m".into(),
+                kind: VarKind::Variable,
+                ty: 2,
+                init: None,
+                span: span(),
+            });
+            let base = rd(e, base_var, if base_var == 3 { 2 } else { I8 });
+            let index = rd(e, 0, I8);
+            push(
+                e,
+                Expr::Index {
+                    base,
+                    index,
+                    left: 0,
+                    right: 3,
+                    elem: 8,
+                    ty,
+                    span: span(),
+                },
+            );
+        })
+    };
+    assert!(read(&arr(I8, 3)).is_ok());
+    rule(
+        &arr(I4, 3),
+        &codes::INDEX_SELECT,
+        "the result type 1 is not the element type 0 of the base array",
+    );
+    let nonbase = mutated(|e| {
+        e.types.push(Type::Struct { fields: vec![] });
+        e.modules[0].vars.push(Var {
+            name: "s".into(),
+            kind: VarKind::Variable,
+            ty: 2,
+            init: None,
+            span: span(),
+        });
+        let (base, index) = (rd(e, 3, 2), rd(e, 0, I8));
+        push(
+            e,
+            Expr::Index {
+                base,
+                index,
+                left: 0,
+                right: 0,
+                elem: 8,
+                ty: I8,
+                span: span(),
+            },
+        );
+    });
+    rule(
+        &nonbase,
+        &codes::INDEX_SELECT,
+        "the base is not a packed vector or an unpacked array",
+    );
+    // Conversions: a size cast may change the width, a keeping one may not.
+    let cast = |kind: ConvKind, ty: u32| {
+        mutated(|e| {
+            let a = rd(e, 0, I8);
+            push(
+                e,
+                Expr::Conv {
+                    kind,
+                    a,
+                    ty,
+                    span: span(),
+                },
+            );
+        })
+    };
+    assert!(read(&cast(ConvKind::Resize, I4)).is_ok());
+    assert!(read(&cast(ConvKind::Keep, I8)).is_ok());
+    rule(
+        &cast(ConvKind::Keep, I4),
+        &codes::WIDTH_RULE,
+        "width-preserving conversion has operand width 8 and result width 4",
     );
     // Member.
     let member = |lo: u32, width: u32, ty: u32| {
@@ -1661,8 +1786,9 @@ fn bundle_is_canonical() {
         r#""defines":[{"name":"X","value":null},{"name":"Y","value":"1\"2"}],"top":["a"],"params":[],"#,
         r#""limits":{"max_hierarchy_depth":128,"max_checker_instance_depth":64,"#,
         r#""max_generate_steps":131072,"max_constexpr_depth":128,"max_constexpr_steps":1000000,"#,
-        r#""max_defparam_steps":128,"max_defparam_blocks":4294967295,"max_instance_array":65535,"#,
-        r#""error_limit":64}}"#
+        r#""max_constant_size":8388608,"max_defparam_steps":128,"max_defparam_blocks":4294967295,"#,
+        r#""max_instance_array":65535,"max_enum_values":65535,"#,
+        r#""max_recursive_class_specialization":8,"error_limit":64}}"#
     );
     assert_eq!(String::from_utf8(bundle(&input)).unwrap_or_default(), want);
     assert_eq!(bundle(&input), bundle(&input));
