@@ -120,7 +120,7 @@ pub const SDC0003: Code = Code::new("SDC0003");
 pub const SDC0004: Code = Code::new("SDC0004");
 /// An SDC value of the wrong type or range.
 pub const SDC0005: Code = Code::new("SDC0005");
-/// An unknown option of an object query (error).
+/// An unknown option of a known command (error).
 pub const SDC0006: Code = Code::new("SDC0006");
 /// A variable that is not defined.
 pub const SDC0007: Code = Code::new("SDC0007");
@@ -561,10 +561,11 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SDC0006,
-        summary: "unknown option of an object query",
-        explanation: "An object query such as `get_ports` or `all_registers` has an option \
-                      the reader does not support. Queries are kept as data and never run, \
-                      so options that filter or print are not accepted. Severity: error.",
+        summary: "unknown option of a known command",
+        explanation: "A command the reader knows has an option that it does not list, such as \
+                      an unknown option of `create_clock`, or an option of an object query \
+                      such as `get_ports` that filters or prints. Queries are kept as data \
+                      and never run. Severity: error.",
     },
     CodeInfo {
         code: SDC0007,

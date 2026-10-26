@@ -331,6 +331,10 @@ impl Eval<'_> {
             let msg = format!("`{}` is an object query, not a command", name.value);
             return Err(self.err_at(SDC0002, msg, name.span));
         }
+        if name.value == "expr" {
+            let msg = "`expr` is only allowed inside brackets";
+            return Err(self.err_at(SDC0002, msg, name.span));
+        }
         if name.value == "set" {
             self.set(&args, raw)?;
             return Ok(None);
@@ -1129,6 +1133,28 @@ mod tests {
         assert_eq!(codes(&d), ["SDC0002", "SDC0002"]);
         assert_eq!(at(src, &d[0]), "get_ports");
         assert_eq!(names(&c), ["ok"]);
+    }
+
+    #[test]
+    fn top_level_expr_rejected() {
+        let src = "expr 1+2\nok [expr 1+2]";
+        let (c, d) = run(src);
+        assert_eq!(codes(&d), ["SDC0002"]);
+        assert_eq!(at(src, &d[0]), "expr");
+        assert_eq!(names(&c), ["ok"]);
+    }
+
+    #[test]
+    fn queries_match_the_table() {
+        let mut a: Vec<&str> = QUERIES.iter().map(|q| q.0).collect();
+        let mut b: Vec<&str> = crate::sdc::EVALUATED
+            .iter()
+            .copied()
+            .filter(|n| *n != "set" && *n != "expr")
+            .collect();
+        a.sort_unstable();
+        b.sort_unstable();
+        assert_eq!(a, b);
     }
 
     #[test]
