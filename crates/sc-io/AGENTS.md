@@ -28,3 +28,4 @@ Layer 2, see `xtask/layers.toml`. Owns the readers and writers for external form
 - A writer states its round-trip guarantee and lists the supported constructs it emits (`WRITTEN`); a test checks the list.
 - The DEF writer's folded notes are `DEF0211` to `DEF0217`: what DEF cannot carry (constant nets without connections, bus declarations, unplaced locations, the 6.0 pin split, one-site row steps). Writing 5.8 and reading it back gives an equal design; 6.0 does so only for pins at orientation `N` with a shape from (0, 0) (see `def-import.md`).
 - Design pages: `names-and-buses.md`, `verilog-netlists.md`, `sdc-reader.md`, `constraint-model.md`, `bookshelf-masters.md`, `def-import.md`.
+- A `Tally` lists at most `MAX_DISTINCT` (1024) distinct (context, name) pairs per file, in order of first sight; later new pairs fold into one `IO0003` warning with their count. Keep it: a hostile file must not grow the tally or the output without bound.

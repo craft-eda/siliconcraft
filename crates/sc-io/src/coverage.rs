@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use sc_api::diag::{Code, Diagnostic, Severity};
 
 use crate::Span;
+use crate::codes::IO0003;
 
 pub(crate) use sc_api::construct_table;
 pub use sc_api::coverage::{Construct, Support, ignored_message, times};
@@ -210,10 +211,25 @@ struct Entry {
     severity: Severity,
 }
 
-/// Folds repeated ignored or unknown constructs into one diagnostic per (context, name).
+/// The most distinct (context, name) pairs a [`Tally`] lists. The largest inventory (Liberty)
+/// has about 1500 entries and a real file shows a fraction of them, so a valid input stays
+/// below the cap; a hostile one with endless distinct unknown words does not. Later pairs
+/// fold into one overflow warning.
+pub const MAX_DISTINCT: usize = 1024;
+
+/// Occurrences past [`MAX_DISTINCT`]: the first span and the count.
+struct Overflow {
+    first: Span,
+    count: u64,
+}
+
+/// Folds repeated ignored or unknown constructs into one diagnostic per (context, name), for
+/// at most [`MAX_DISTINCT`] pairs in order of first sight. Later new pairs fold into one
+/// [`IO0003`] warning that counts their occurrences.
 #[derive(Default)]
 pub struct Tally {
     entries: BTreeMap<(String, String), Entry>,
+    overflow: Option<Overflow>,
 }
 
 impl Tally {
@@ -263,40 +279,65 @@ impl Tally {
         note: &'static str,
         severity: Severity,
     ) {
-        self.entries
-            .entry((context.to_owned(), name.to_owned()))
-            .and_modify(|e| e.count += 1)
-            .or_insert(Entry {
-                code,
-                first: span,
-                count: 1,
-                note,
-                severity,
-            });
+        let full = self.entries.len() >= MAX_DISTINCT;
+        let key = (context.to_owned(), name.to_owned());
+        if let Some(e) = self.entries.get_mut(&key) {
+            e.count += 1;
+        } else if full {
+            self.overflow
+                .get_or_insert(Overflow {
+                    first: span,
+                    count: 0,
+                })
+                .count += 1;
+        } else {
+            self.entries.insert(
+                key,
+                Entry {
+                    code,
+                    first: span,
+                    count: 1,
+                    note,
+                    severity,
+                },
+            );
+        }
     }
 
     /// One diagnostic per recorded pair, sorted by first span: a note for an ignored
     /// construct, a warning for an unknown one. The payload is
-    /// `{"count", "context", "construct", "note"}` and the location is the first span.
+    /// `{"count", "context", "construct", "note"}` and the location is the first span. Past
+    /// [`MAX_DISTINCT`] pairs, one last [`IO0003`] warning counts the rest (payload
+    /// `{"count", "cap"}`).
     #[must_use]
     pub fn finish(self, file: &str) -> Vec<Diagnostic> {
+        let overflow = self.overflow.map(|o| {
+            Diagnostic::warning(
+                IO0003,
+                format!(
+                    "{} not listed: more than {MAX_DISTINCT} distinct constructs",
+                    times(o.count)
+                ),
+            )
+            .at(o.first.loc(file))
+            .with_payload(serde_json::json!({ "count": o.count, "cap": MAX_DISTINCT }))
+        });
         let mut rows: Vec<_> = self.entries.into_iter().collect();
         rows.sort_by_key(|(_, e)| (e.first.start, e.first.end));
-        rows.into_iter()
-            .map(|((context, name), e)| {
-                let msg = ignored_message(&name, &context, e.count, e.note);
-                let d = match e.severity {
-                    Severity::Warning => Diagnostic::warning(e.code, msg),
-                    _ => Diagnostic::note(e.code, msg),
-                };
-                d.at(e.first.loc(file)).with_payload(serde_json::json!({
-                    "count": e.count,
-                    "context": context,
-                    "construct": name,
-                    "note": e.note,
-                }))
-            })
-            .collect()
+        let listed = rows.into_iter().map(|((context, name), e)| {
+            let msg = ignored_message(&name, &context, e.count, e.note);
+            let d = match e.severity {
+                Severity::Warning => Diagnostic::warning(e.code, msg),
+                _ => Diagnostic::note(e.code, msg),
+            };
+            d.at(e.first.loc(file)).with_payload(serde_json::json!({
+                "count": e.count,
+                "context": context,
+                "construct": name,
+                "note": e.note,
+            }))
+        });
+        listed.chain(overflow).collect()
     }
 }
 
@@ -334,6 +375,89 @@ mod tests {
                 start: 10,
                 end: 20
             }]
+        );
+    }
+
+    #[test]
+    fn tally_caps_distinct_keys_and_folds_the_rest() {
+        let mut t = Tally::new();
+        let total = MAX_DISTINCT * 4;
+        for i in 0..total {
+            let start = u32::try_from(i).unwrap();
+            let span = Span {
+                start,
+                end: start + 1,
+            };
+            t.unknown(LIB0100, "top", &format!("k{i}"), span);
+            assert!(t.entries.len() <= MAX_DISTINCT);
+        }
+        // A key that is already listed still counts after the cap.
+        t.unknown(
+            LIB0100,
+            "top",
+            "k0",
+            Span {
+                start: 9000,
+                end: 9001,
+            },
+        );
+        let d = t.finish("a.lib");
+        assert_eq!(d.len(), MAX_DISTINCT + 1);
+        // The first keys in file order, then the overflow.
+        assert_eq!(d[0].payload["construct"], "k0");
+        assert_eq!(d[0].payload["count"], 2);
+        assert_eq!(
+            d[MAX_DISTINCT - 1].payload["construct"],
+            format!("k{}", MAX_DISTINCT - 1)
+        );
+        let last = &d[MAX_DISTINCT];
+        assert_eq!(last.code, IO0003);
+        assert_eq!(last.severity, Severity::Warning);
+        assert_eq!(last.payload["count"], total - MAX_DISTINCT);
+        assert_eq!(last.payload["cap"], MAX_DISTINCT);
+        assert_eq!(
+            last.message,
+            "3072 times not listed: more than 1024 distinct constructs"
+        );
+        assert_eq!(
+            last.locations,
+            vec![Location::Span {
+                file: "a.lib".into(),
+                start: u32::try_from(MAX_DISTINCT).unwrap(),
+                end: u32::try_from(MAX_DISTINCT).unwrap() + 1
+            }]
+        );
+    }
+
+    #[test]
+    fn tally_cap_counts_ignored_and_warned_too() {
+        let mut t = Tally::new();
+        let total = MAX_DISTINCT + 5;
+        for i in 0..total {
+            let start = u32::try_from(i).unwrap();
+            let span = Span {
+                start,
+                end: start + 1,
+            };
+            let name = format!("k{i}");
+            if i % 2 == 0 {
+                t.ignored(LIB0100, "top", &name, span, "lost");
+            } else {
+                t.warned(LIB0100, "top", &name, span, "optimistic");
+            }
+            assert!(t.entries.len() <= MAX_DISTINCT);
+        }
+        let d = t.finish("a.lib");
+        assert_eq!(d.len(), MAX_DISTINCT + 1);
+        assert_eq!(d[0].severity, Severity::Note);
+        assert_eq!(d[1].severity, Severity::Warning);
+        let last = &d[MAX_DISTINCT];
+        assert_eq!(last.code, IO0003);
+        assert_eq!(last.severity, Severity::Warning);
+        assert_eq!(last.payload["count"], 5);
+        assert_eq!(
+            last.message,
+            "5 times not listed: more than 1024 distinct constructs"
         );
     }
 

@@ -213,6 +213,8 @@ pub const DEF0217: Code = Code::new("DEF0217");
 pub const IO0001: Code = Code::new("IO0001");
 /// A file could not be read or written.
 pub const IO0002: Code = Code::new("IO0002");
+/// A reader coverage tally past its cap of distinct constructs (warning, once per file).
+pub const IO0003: Code = Code::new("IO0003");
 
 /// LEF syntax error, including a block opener in the wrong context.
 pub const LEF0001: Code = Code::new("LEF0001");
@@ -1007,6 +1009,15 @@ pub const CODES: &[CodeInfo] = &[
                       path and the cause. Check the path and the permissions. Severity: error.",
     },
     CodeInfo {
+        code: IO0003,
+        summary: "reader coverage tally full",
+        explanation: "A reader lists each distinct ignored or unknown construct once, with a \
+                      count, up to a fixed cap per file. Constructs past the cap are not \
+                      listed; this one warning counts their occurrences and keeps the \
+                      location of the first. Remove the unknown constructs the earlier \
+                      diagnostics name. Severity: warning.",
+    },
+    CodeInfo {
         code: LEF0001,
         summary: "LEF syntax error",
         explanation: "The LEF text breaks the syntax: an unclosed string, a missing `;`, a \
@@ -1571,6 +1582,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 173);
+        assert_eq!(CODES.len(), 174);
     }
 }
