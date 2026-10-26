@@ -308,10 +308,7 @@ pub(crate) fn open_lib(path: &str) -> Result<(std::fs::File, [u8; 32]), LibSetEr
         message: "not a regular file".to_owned(),
     };
     // The first check does not open the path, so a pipe cannot block it.
-    if !std::fs::metadata(path)
-        .map_err(|e| read_err(&e))?
-        .is_file()
-    {
+    if !std::fs::metadata(path).map_err(|e| read_err(&e))?.is_file() {
         return Err(not_file());
     }
     let mut file = std::fs::File::open(path).map_err(|e| read_err(&e))?;

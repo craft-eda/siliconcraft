@@ -27,7 +27,8 @@ pub use journal::{Dirty, Group, Op};
 pub use libset::{LibSet, LibSetError, LoadedLib};
 pub use sc_core::id::Epoch;
 pub use tables::{
-    BusKind, BusTable, InstTable, MasterRef, ModuleTable, NetTable, PinTable, PlaceStatus, PortDir,
-    PortTable, RowTable,
+    BlockageKind, BlockageTable, BusKind, BusTable, GroupTable, InstTable, IoPinTable, MasterRef,
+    ModuleTable, NetTable, PinTable, PlaceStatus, PortDir, PortTable, RegionKind, RegionRectTable,
+    RegionTable, RowTable, SegTable, TrackDir, TrackTable,
 };
 pub use txn::Txn;
