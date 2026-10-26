@@ -15,7 +15,7 @@ Layer 1, see `xtask/layers.toml`; may use `sc-mmap`, its same-layer exception. O
 - Checkpoint bytes are canonical. The `GOLDEN` hashes in `checkpoint/writer.rs` and `checkpoint/hash.rs` pin them.
 - `Design::content_eq` sees every column. `content_eq_sees_every_column` in `design.rs` has one edit per column.
 - Compaction (`compact.rs`) carries and remaps every table. The `compact_remaps_*` tests cover them.
-- Table columns do not hold `Option<Id>`. An optional reference is a sentinel (`u32::MAX`, such as `NO_NET`, `NO_LAYER`).
+- A table column holds `Option<Id>` for a per-row optional value that the checkpoint stores as `u32::MAX` for none: `InstTable.dp_region`, `PinTable.net`, `NetTable.constant`. A column of the older tables, and any reference in a table that other code indexes by, is a sentinel (`u32::MAX`, such as `NO_NET`, `NO_LAYER`). A new optional value picks the `Option` form unless it needs a sentinel for that reason.
 - Malformed checkpoint values are `DB0106`, naming the section.
 - `Txn::add_constraints` checks every command before it changes anything, sets `Constraint::file` itself, and stores `-0.0` as `0.0`. Constraint numbers are finite and spans do not end before they start, in the call and in the checkpoint reader.
 - The checkpoint section `constraints.bytes` starts with the `FORMAT` byte (`constraints.rs`), then postcard bytes that must be canonical. A change of the layout of an existing field or variant bumps `FORMAT`.
