@@ -380,16 +380,16 @@ pub const CODES: &[CodeInfo] = &[
         code: BKS0003,
         summary: "Bookshelf construct ignored",
         explanation: "The Bookshelf input uses a construct that the reader skips because the \
-                      design does not store it, such as net weights or the routing grid. The \
-                      note says what is lost. One note per construct and file kind, with a \
-                      count. Severity: note. The reader coverage page lists every construct.",
+                      design does not store it, such as net weights or the routing grid. The note \
+                      says what is lost. One note per construct and file kind, with a count. The \
+                      reader coverage page lists every construct. Severity: note.",
     },
     CodeInfo {
         code: BKS0004,
         summary: "unknown Bookshelf keyword",
         explanation: "The Bookshelf input has a keyword that is not in the Limbo grammar \
-                      inventory. The reader skips it. One warning per keyword and file kind, \
-                      with a count. Severity: warning. Check the spelling.",
+                      inventory. The reader skips it. One warning per keyword and file kind, with \
+                      a count. Check the spelling. Severity: warning.",
     },
     CodeInfo {
         code: BKS0005,
@@ -410,7 +410,7 @@ pub const CODES: &[CodeInfo] = &[
         code: BKS0007,
         summary: "Bookshelf file kind given twice",
         explanation: "The `.aux` file lists two files of the same kind, such as two `.nodes` \
-                      files. Severity: error. Keep one.",
+                      files. Keep one. Severity: error.",
     },
     CodeInfo {
         code: BKS0101,
@@ -428,8 +428,8 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BKS0103,
         summary: "Bookshelf net name used twice",
-        explanation: "Two nets have the same name. Severity: error. A node name used \
-                      twice is BKS0111.",
+        explanation: "Two nets have the same name. A node name used twice is BKS0111. \
+                      Severity: error.",
     },
     CodeInfo {
         code: BKS0104,
@@ -452,8 +452,8 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BKS0107,
         summary: "Bookshelf rows read as orientation N",
-        explanation: "The reader ignores `Siteorient`, so every row is stored with \
-                      orientation `N`. Severity: warning, once per load.",
+        explanation: "The reader ignores `Siteorient`, so every row is stored with orientation \
+                      `N`. The reader says so once per load. Severity: warning.",
     },
     CodeInfo {
         code: BKS0108,
@@ -524,16 +524,16 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BKS0117,
         summary: "nodes path has no file stem",
-        explanation: "The top module is named after the file stem of the `.nodes` path, \
-                      and the path has none, such as `..` or an empty path. Severity: \
-                      error. Give a path that ends in a file name.",
+        explanation: "The top module is named after the file stem of the `.nodes` path, and the \
+                      path has none, such as `..` or an empty path. Give a path that ends in a \
+                      file name. Severity: error.",
     },
     CodeInfo {
         code: BKS0118,
         summary: "too many Bookshelf errors",
-        explanation: "A Bookshelf file has more than 100 errors, so the reader stopped \
-                      reading. The error has no location. Severity: error. Fix \
-                      the errors above and read again.",
+        explanation: "A Bookshelf file has more than 100 errors, so the reader stopped reading. \
+                      The error has no location. Fix the errors above and read again. \
+                      Severity: error.",
     },
     CodeInfo {
         code: BKS0201,
@@ -626,28 +626,26 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0002,
         summary: "DEF construct not supported",
-        explanation: "The DEF file uses a construct of the published references that the \
-                      reader cannot represent without losing connectivity or placement, such \
-                      as a polygon die area, a pin with several ports or a blockage that \
-                      moves with a component. The message names the construct and its \
-                      context. Severity: error. Rewrite the construct in a supported form.",
+        explanation: "The DEF file uses a construct of the published references that the reader \
+                      cannot represent without losing connectivity or placement, such as a polygon \
+                      die area, a pin with several ports or a blockage that moves with a \
+                      component. The message names the construct and its context. Rewrite the \
+                      construct in a supported form. Severity: error.",
     },
     CodeInfo {
         code: DEF0003,
         summary: "DEF construct ignored",
-        explanation: "The DEF file uses a construct of the published references that the \
-                      reader skips because the design database does not store it, such as \
-                      routes. The note says what is lost. One note per construct and \
-                      context, with a count. Severity: note. The reader coverage page lists \
-                      every construct.",
+        explanation: "The DEF file uses a construct of the published references that the reader \
+                      skips because the design database does not store it, such as routes. The \
+                      note says what is lost. One note per construct and context, with a count. \
+                      The reader coverage page lists every construct. Severity: note.",
     },
     CodeInfo {
         code: DEF0004,
         summary: "unknown DEF construct",
-        explanation: "The DEF file uses a keyword that is in none of the supported DEF \
-                      versions (5.7, 5.8 and 6.0). The reader skips it. One warning per \
-                      construct and context, with a count. Severity: warning. Check the \
-                      spelling.",
+        explanation: "The DEF file uses a keyword that is in none of the supported DEF versions \
+                      (5.7, 5.8 and 6.0). The reader skips it. One warning per construct and \
+                      context, with a count. Check the spelling. Severity: warning.",
     },
     CodeInfo {
         code: DEF0005,
@@ -660,10 +658,10 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0006,
         summary: "DEF units cannot be converted exactly",
-        explanation: "The DEF database units per micron are not a divisor of the library \
-                      database units per micron, so a DEF coordinate would not convert to a \
-                      whole number of library units. Severity: error. Export the DEF with \
-                      units that divide the library units.",
+        explanation: "The DEF database units per micron are not a divisor of the library database \
+                      units per micron, so a DEF coordinate would not convert to a whole number of \
+                      library units. Export the DEF with units that divide the library units. \
+                      Severity: error.",
     },
     CodeInfo {
         code: DEF0007,
@@ -683,16 +681,16 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0009,
         summary: "DEF file without VERSION",
-        explanation: "The DEF file has no `VERSION` statement. The published reference gives \
-                      no default version, so the reader makes no version checks. Severity: \
-                      warning. Add `VERSION 5.8 ;` or the version the writer used.",
+        explanation: "The DEF file has no `VERSION` statement. The published reference gives no \
+                      default version, so the reader makes no version checks. Add `VERSION 5.8 ;` \
+                      or the version the writer used. Severity: warning.",
     },
     CodeInfo {
         code: DEF0010,
         summary: "DEF file without UNITS",
         explanation: "The DEF file has no `UNITS DISTANCE MICRONS` statement. The published \
-                      reference gives no default, so the reader cannot scale coordinates. \
-                      Severity: error. Add the statement.",
+                      reference gives no default, so the reader cannot scale coordinates. Add the \
+                      statement. Severity: error.",
     },
     CodeInfo {
         code: DEF0011,
@@ -725,7 +723,9 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0101,
         summary: "DEF component master not in the library set",
-        explanation: "A `COMPONENTS` entry names a master that is not a cell of the design's library set, so the instance cannot be made. The message names the component and the master. Severity: error. Load the library that has the cell.",
+        explanation: "A `COMPONENTS` entry names a master that is not a cell of the design's \
+                      library set, so the instance cannot be made. The message names the component \
+                      and the master. Load the library that has the cell. Severity: error.",
     },
     CodeInfo {
         code: DEF0102,
@@ -750,22 +750,26 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0106,
         summary: "DEF without DIEAREA",
-        explanation: "The DEF file is loaded into a design without a floorplan and has no `DIEAREA` statement. Severity: error. Add the statement.",
+        explanation: "The DEF file is loaded into a design without a floorplan and has no \
+                      `DIEAREA` statement. Add the statement. Severity: error.",
     },
     CodeInfo {
         code: DEF0107,
         summary: "DEF without ROW",
-        explanation: "The DEF file is loaded into a design without a floorplan and has no `ROW` statement. Severity: error. Add the rows.",
+        explanation: "The DEF file is loaded into a design without a floorplan and has no `ROW` \
+                      statement. Add the rows. Severity: error.",
     },
     CodeInfo {
         code: DEF0108,
         summary: "DEF row site not in the library set",
-        explanation: "A `ROW` names a site that the library set does not have. Severity: error. Load the technology that defines the site.",
+        explanation: "A `ROW` names a site that the library set does not have. Load the technology \
+                      that defines the site. Severity: error.",
     },
     CodeInfo {
         code: DEF0109,
         summary: "DEF layer not in the library set",
-        explanation: "A `TRACKS`, `PINS` or `BLOCKAGES` entry names a layer that the library set does not have. Severity: error. Load the technology that defines the layer.",
+        explanation: "A `TRACKS`, `PINS` or `BLOCKAGES` entry names a layer that the library set \
+                      does not have. Load the technology that defines the layer. Severity: error.",
     },
     CodeInfo {
         code: DEF0110,
@@ -785,7 +789,8 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0113,
         summary: "design without a library set",
-        explanation: "A DEF file needs the library set of the design to check masters, sites and layers and to convert units. Severity: error. Load the libraries first.",
+        explanation: "A DEF file needs the library set of the design to check masters, sites and \
+                      layers and to convert units. Load the libraries first. Severity: error.",
     },
     CodeInfo {
         code: DEF0114,
@@ -825,7 +830,9 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0121,
         summary: "design already has a floorplan",
-        explanation: "The DEF file would set the die area, rows and I/O pins of a design that has a die area, a live row or a live I/O pin already. Severity: error. Load the DEF into a design without a floorplan.",
+        explanation: "The DEF file would set the die area, rows and I/O pins of a design that has \
+                      a die area, a live row or a live I/O pin already. Load the DEF into a design \
+                      without a floorplan. Severity: error.",
     },
     CodeInfo {
         code: DEF0122,
@@ -885,22 +892,33 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0133,
         summary: "DEF group patterns need too much matching",
-        explanation: "Matching the wildcard members (`*` or `%`) of the `GROUPS` section against the component names took more than 2^32 glob steps. A match costs one step per call, one per pass of the matching loop (a backtrack included) and one per pattern item left at the end. The load stops at the member that ran out. Severity: error. Name the components, or use fewer or simpler patterns.",
+        explanation: "Matching the wildcard members (`*` or `%`) of the `GROUPS` section against \
+                      the component names took more than 2^32 glob steps. A match costs one step \
+                      per call, one per pass of the matching loop (a backtrack included) and one \
+                      per pattern item left at the end. The load stops at the member that ran out. \
+                      Name the components, or use fewer or simpler patterns. Severity: error.",
     },
     CodeInfo {
         code: DEF0201,
         summary: "design is not flat, cannot write DEF",
-        explanation: "The DEF writer writes one flat top module whose instances are all library cells. The design has another live module or an instance of a module. The message names it. Severity: error. Flatten the design first.",
+        explanation: "The DEF writer writes one flat top module whose instances are all library \
+                      cells. The design has another live module or an instance of a module. The \
+                      message names it. Flatten the design first. Severity: error.",
     },
     CodeInfo {
         code: DEF0202,
         summary: "design has no die area, cannot write DEF",
-        explanation: "The DEF writer needs a die area for `DIEAREA`, and the design has none. Severity: error. Set the die area first.",
+        explanation: "The DEF writer needs a die area for `DIEAREA`, and the design has none. Set \
+                      the die area first. Severity: error.",
     },
     CodeInfo {
         code: DEF0203,
         summary: "name cannot be written to DEF",
-        explanation: "A name that the writer must write is empty or has a character other than a printable ASCII character (white space, a control character and non-ASCII text are not), or contains `;`. No escape makes these safe in DEF. The message names the kind of object and the name. Severity: error. Rename the object.",
+        explanation: "A name that the writer must write is empty or has a character other than a \
+                      printable ASCII character (white space, a control character and non-ASCII \
+                      text are not), or contains `;`. No escape makes these safe in DEF. The \
+                      message names the kind of object and the name. Rename the object. \
+                      Severity: error.",
     },
     CodeInfo {
         code: DEF0204,
@@ -910,7 +928,11 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0205,
         summary: "pin or port on a constant net needs a tie cell",
-        explanation: "A live instance pin or a top port is connected to a net that is tied to a logic constant. DEF has no logic constants, and the writer does not make tie cells, so the connection cannot be written. The message names the net. Severity: error. Insert a tie cell for the constant first. A constant net without connections is not an error, see DEF0211.",
+        explanation: "A live instance pin or a top port is connected to a net that is tied to a \
+                      logic constant. DEF has no logic constants, and the writer does not make tie \
+                      cells, so the connection cannot be written. The message names the net. \
+                      Insert a tie cell for the constant first. A constant net without connections \
+                      is not an error, see DEF0211. Severity: error.",
     },
     CodeInfo {
         code: DEF0206,
@@ -976,14 +998,13 @@ pub const CODES: &[CodeInfo] = &[
         code: IO0001,
         summary: "input longer than u32::MAX bytes",
         explanation: "Spans store byte offsets as `u32`, so a reader cannot address an input \
-                      longer than `u32::MAX` bytes. Severity: error. Split the input.",
+                      longer than `u32::MAX` bytes. Split the input. Severity: error.",
     },
     CodeInfo {
         code: IO0002,
         summary: "file could not be read or written",
-        explanation: "The operating system refused to read or write a file. The message names \
-                      the path and the cause. Severity: error. Check the path and the \
-                      permissions.",
+        explanation: "The operating system refused to read or write a file. The message names the \
+                      path and the cause. Check the path and the permissions. Severity: error.",
     },
     CodeInfo {
         code: LEF0001,
@@ -995,26 +1016,25 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: LEF0002,
         summary: "LEF construct not supported",
-        explanation: "The LEF file uses a construct of the published reference that the \
-                      reader cannot represent without losing meaning, such as a `PATH` or an \
-                      iterated shape. The message names the construct and its context. \
-                      Severity: error. Rewrite the shape with rectangles.",
+        explanation: "The LEF file uses a construct of the published reference that the reader \
+                      cannot represent without losing meaning, such as a `PATH` or an iterated \
+                      shape. The message names the construct and its context. Rewrite the shape \
+                      with rectangles. Severity: error.",
     },
     CodeInfo {
         code: LEF0003,
         summary: "LEF construct ignored",
-        explanation: "The LEF file uses a construct of the published reference that the \
-                      reader skips because the compiled library does not store it. The \
-                      note says what is lost. One note per construct and context, with a \
-                      count. Severity: note. The reader coverage page lists every construct.",
+        explanation: "The LEF file uses a construct of the published reference that the reader \
+                      skips because the compiled library does not store it. The note says what is \
+                      lost. One note per construct and context, with a count. The reader coverage \
+                      page lists every construct. Severity: note.",
     },
     CodeInfo {
         code: LEF0004,
         summary: "unknown LEF construct",
-        explanation: "The LEF file uses a keyword that is in none of the supported LEF \
-                      versions (5.7, 5.8 and 6.0). The reader skips it. One warning per \
-                      construct and context, with a count. Severity: warning. Check the \
-                      spelling.",
+        explanation: "The LEF file uses a keyword that is in none of the supported LEF versions \
+                      (5.7, 5.8 and 6.0). The reader skips it. One warning per construct and \
+                      context, with a count. Check the spelling. Severity: warning.",
     },
     CodeInfo {
         code: LEF0005,
@@ -1059,17 +1079,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: LIB0005,
         summary: "Liberty construct ignored",
-        explanation: "The Liberty file uses a construct of the published reference that the \
-                      reader skips because the compiled library does not store it. The note \
-                      says what is lost. One note per construct and context, with a count. \
-                      Severity: note. The reader coverage page lists every construct.",
+        explanation: "The Liberty file uses a construct of the published reference that the reader \
+                      skips because the compiled library does not store it. The note says what is \
+                      lost. One note per construct and context, with a count. The reader coverage \
+                      page lists every construct. Severity: note.",
     },
     CodeInfo {
         code: LIB0006,
         summary: "unknown Liberty construct",
         explanation: "The Liberty file uses a name that is not in the published reference \
-                      inventory. The reader skips it. One warning per construct and context, \
-                      with a count. Severity: warning. Check the spelling.",
+                      inventory. The reader skips it. One warning per construct and context, with \
+                      a count. Check the spelling. Severity: warning.",
     },
     CodeInfo {
         code: LIB0007,
@@ -1089,8 +1109,8 @@ pub const CODES: &[CodeInfo] = &[
         code: LIB0009,
         summary: "Liberty table values do not match its indexes",
         explanation: "The number of `values` in a table is not the product of its own index \
-                      lengths. Severity: error. A table with indexes from its template is \
-                      checked later, by the lib build.",
+                      lengths. A table with indexes from its template is checked later, by the lib \
+                      build. Severity: error.",
     },
     CodeInfo {
         code: LIB0010,
@@ -1280,26 +1300,25 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: VLG0002,
         summary: "Verilog construct not supported",
-        explanation: "The Verilog file uses a construct that is not part of the structural \
-                      subset, such as behavioural code, `generate`, a primitive gate, a \
-                      parameter override, `.*` or an operator. The message names the construct \
-                      and says why. Severity: error. Rewrite the netlist in the structural \
-                      subset.",
+        explanation: "The Verilog file uses a construct that is not part of the structural subset, \
+                      such as behavioural code, `generate`, a primitive gate, a parameter \
+                      override, `.*` or an operator. The message names the construct and says why. \
+                      Rewrite the netlist in the structural subset. Severity: error.",
     },
     CodeInfo {
         code: VLG0003,
         summary: "Verilog construct ignored",
-        explanation: "The Verilog file uses a construct that does not change connectivity, \
-                      such as `timescale`, an attribute or a `specify` block, and the reader \
-                      skips it. The note says what is lost. One note per construct, with a \
-                      count. Severity: note. The reader coverage page lists every construct.",
+        explanation: "The Verilog file uses a construct that does not change connectivity, such as \
+                      `timescale`, an attribute or a `specify` block, and the reader skips it. The \
+                      note says what is lost. One note per construct, with a count. The reader \
+                      coverage page lists every construct. Severity: note.",
     },
     CodeInfo {
         code: VLG0004,
         summary: "undefined macro or unknown Verilog directive",
-        explanation: "The Verilog file uses a backtick name that the reader does not know. \
-                      Nothing is preprocessed, so a macro use is never defined. Severity: \
-                      error. Preprocess the netlist first.",
+        explanation: "The Verilog file uses a backtick name that the reader does not know. Nothing \
+                      is preprocessed, so a macro use is never defined. Preprocess the netlist \
+                      first. Severity: error.",
     },
     CodeInfo {
         code: VLG0005,
@@ -1324,84 +1343,81 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: VLG0101,
         summary: "master is not a module or a library cell",
-        explanation: "An instance names a master that is no module of the loaded files and \
-                      no cell of the library set. The message names the instance and the \
-                      master. Severity: error. Read the file that defines the module, or \
-                      load the library that has the cell.",
+        explanation: "An instance names a master that is no module of the loaded files and no cell \
+                      of the library set. The message names the instance and the master. Read the \
+                      file that defines the module, or load the library that has the cell. \
+                      Severity: error.",
     },
     CodeInfo {
         code: VLG0102,
         summary: "pin or position not on the master",
-        explanation: "A named connection uses a pin or port name that the master does not \
-                      have, or an ordered connection has more positions than the module \
-                      has ports. Severity: error. Check the pin names against the module \
-                      or the library cell.",
+        explanation: "A named connection uses a pin or port name that the master does not have, or \
+                      an ordered connection has more positions than the module has ports. Check \
+                      the pin names against the module or the library cell. Severity: error.",
     },
     CodeInfo {
         code: VLG0103,
         summary: "identifier or port not declared",
-        explanation: "An identifier is not declared in the module: under `default_nettype \
-                      none` a connection uses an undeclared name; elsewhere an undeclared \
-                      name is used where only a declared net is allowed, such as the right \
-                      side of an `assign`. A port without a direction declaration, or a \
-                      direction declaration of a name that is not a port, is also reported \
-                      here. Severity: error. Declare the name.",
+        explanation: "An identifier is not declared in the module: under `default_nettype none` a \
+                      connection uses an undeclared name; elsewhere an undeclared name is used \
+                      where only a declared net is allowed, such as the right side of an `assign`. \
+                      A port without a direction declaration, or a direction declaration of a name \
+                      that is not a port, is also reported here. Declare the name. \
+                      Severity: error.",
     },
     CodeInfo {
         code: VLG0104,
         summary: "width does not match",
-        explanation: "A connection has another width than the port it connects to, or the \
-                      two sides of an `assign` differ in width. Widths must match exactly: \
-                      the padding and truncation of the language standard are not applied. \
-                      Library cell pins are one bit wide. Severity: error. Fix the \
-                      connection.",
+        explanation: "A connection has another width than the port it connects to, or the two \
+                      sides of an `assign` differ in width. Widths must match exactly: the padding \
+                      and truncation of the language standard are not applied. Library cell pins \
+                      are one bit wide. Fix the connection. Severity: error.",
     },
     CodeInfo {
         code: VLG0105,
         summary: "ordered connection to a library cell",
-        explanation: "An instance of a library cell connects by position. The library \
-                      formats define no pin order, so positions have no meaning. Severity: \
-                      error. Connect by name.",
+        explanation: "An instance of a library cell connects by position. The library formats \
+                      define no pin order, so positions have no meaning. Connect by name. \
+                      Severity: error.",
     },
     CodeInfo {
         code: VLG0106,
         summary: "top module missing or ambiguous",
-        explanation: "The named top module is not in the loaded files, or no name was given \
-                      and the files do not have exactly one module that no other module \
-                      instantiates. The message lists the candidates. Severity: error. Name \
-                      the top module.",
+        explanation: "The named top module is not in the loaded files, or no name was given and \
+                      the files do not have exactly one module that no other module instantiates. \
+                      The message lists the candidates. Name the top module. Severity: error.",
     },
     CodeInfo {
         code: VLG0107,
         summary: "name declared twice",
         explanation: "A module name is defined twice in the loaded files, or a port, net or \
-                      instance name is declared twice in a module. Nets and instances share \
-                      one namespace. A port may get one net declaration, with the same \
-                      range. Severity: error. Rename one of them.",
+                      instance name is declared twice in a module. Nets and instances share one \
+                      namespace. A port may get one net declaration, with the same range. Rename \
+                      one of them. Severity: error.",
     },
     CodeInfo {
         code: VLG0108,
         summary: "module instantiates itself",
-        explanation: "A module contains an instance of itself, directly or through other \
-                      modules. Severity: error. Break the cycle.",
+        explanation: "A module contains an instance of itself, directly or through other modules. \
+                      Break the cycle. Severity: error.",
     },
     CodeInfo {
         code: VLG0109,
         summary: "design already has a netlist",
-        explanation: "The loader needs an empty netlist and the design has a module already. \
-                      Severity: error. Load into a new design.",
+        explanation: "The loader needs an empty netlist and the design has a module already. Load \
+                      into a new design. Severity: error.",
     },
     CodeInfo {
         code: VLG0110,
         summary: "assign left side is not a net",
-        explanation: "The left side of an `assign` is a constant or a replication, so the \
-                      `assign` drives no net. Severity: error. Drive a net.",
+        explanation: "The left side of an `assign` is a constant or a replication, so the `assign` \
+                      drives no net. Drive a net. Severity: error.",
     },
     CodeInfo {
         code: VLG0111,
         summary: "design has no library set",
-        explanation: "A netlist needs the cells of a library set to resolve its instances \
-                      and the design has none. Severity: error. Load the library set first.",
+        explanation: "A netlist needs the cells of a library set to resolve its instances and the \
+                      design has none. Load the library set first. Severity: error.",
     },
     CodeInfo {
         code: VLG0112,
@@ -1429,9 +1445,9 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: VLG0115,
         summary: "bad select",
-        explanation: "A select names a bit that the net does not have, a part select that \
-                      runs against the declared direction of the net, or a select on a \
-                      scalar net. Severity: error. Fix the select.",
+        explanation: "A select names a bit that the net does not have, a part select that runs \
+                      against the declared direction of the net, or a select on a scalar net. Fix \
+                      the select. Severity: error.",
     },
     CodeInfo {
         code: VLG0116,
@@ -1443,92 +1459,92 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: VLG0117,
         summary: "module has the name of a library cell",
-        explanation: "A module with instances, assigns or wires has the name of a library \
-                      cell, so an instance of that name would be ambiguous. Severity: error. \
-                      Rename the module.",
+        explanation: "A module with instances, assigns or wires has the name of a library cell, so \
+                      an instance of that name would be ambiguous. Rename the module. \
+                      Severity: error.",
     },
     CodeInfo {
         code: VLG0118,
         summary: "reserved net name",
         explanation: "A net, port or connection uses the name `<const0>` or `<const1>`. The \
-                      database uses these names for its constant nets. Severity: error. \
-                      Rename the net.",
+                      database uses these names for its constant nets. Rename the net. \
+                      Severity: error.",
     },
     CodeInfo {
         code: VLG0119,
         summary: "net tied to both constants",
-        explanation: "A net is tied to 0 and to 1, by `supply0`, `supply1` or `assign`, \
-                      directly or through nets joined by `assign`. Severity: error. Tie the \
-                      net to one value.",
+        explanation: "A net is tied to 0 and to 1, by `supply0`, `supply1` or `assign`, directly \
+                      or through nets joined by `assign`. Tie the net to one value. \
+                      Severity: error.",
     },
     CodeInfo {
         code: VLG0120,
         summary: "pin connected twice",
-        explanation: "A named connection list of one instance connects the same pin twice. \
-                      Severity: error. Remove one connection.",
+        explanation: "A named connection list of one instance connects the same pin twice. Remove \
+                      one connection. Severity: error.",
     },
     CodeInfo {
         code: VLG0121,
         summary: "internal error of the Verilog loader",
-        explanation: "The loader could not make a row that its checks should have allowed. \
-                      This is a bug of the tool, not of the netlist. Severity: error. Report \
-                      it with the netlist.",
+        explanation: "The loader could not make a row that its checks should have allowed. This is \
+                      a bug of the tool, not of the netlist. Report it with the netlist. \
+                      Severity: error.",
     },
     CodeInfo {
         code: VLG0201,
         summary: "design has no top module",
-        explanation: "The Verilog writer writes the modules the top module reaches first, \
-                      so it needs a top module. The design has none. Severity: error. Set \
-                      the top module.",
+        explanation: "The Verilog writer writes the modules the top module reaches first, so it \
+                      needs a top module. The design has none. Set the top module. \
+                      Severity: error.",
     },
     CodeInfo {
         code: VLG0202,
         summary: "name cannot be written as an identifier",
-        explanation: "A module, port, net, instance or pin name is empty or has ASCII white \
-                      space. An escaped identifier ends at white space, so the name cannot \
-                      be written. Severity: error. Rename the object.",
+        explanation: "A module, port, net, instance or pin name is empty or has ASCII white space. \
+                      An escaped identifier ends at white space, so the name cannot be written. \
+                      Rename the object. Severity: error.",
     },
     CodeInfo {
         code: VLG0203,
         summary: "port rows are not in the order of one range",
-        explanation: "The rows of one port name do not step by one in port order, repeat \
-                      after another port, or disagree with the bus row of the port, so no \
-                      single range declares them. Severity: error. Add the ports in order \
-                      of the declared range.",
+        explanation: "The rows of one port name do not step by one in port order, repeat after \
+                      another port, or disagree with the bus row of the port, so no single range \
+                      declares them. Add the ports in order of the declared range. \
+                      Severity: error.",
     },
     CodeInfo {
         code: VLG0204,
         summary: "cell not in the library set",
-        explanation: "An instance names a library cell that is not in the library set of \
-                      the design, or the design has no library set. Severity: error. Load \
-                      the library that has the cell.",
+        explanation: "An instance names a library cell that is not in the library set of the \
+                      design, or the design has no library set. Load the library that has the \
+                      cell. Severity: error.",
     },
     CodeInfo {
         code: VLG0205,
         summary: "port rows have different directions",
-        explanation: "The rows of one port name have more than one direction. Severity: \
-                      error. Give the rows one direction.",
+        explanation: "The rows of one port name have more than one direction. Give the rows one \
+                      direction. Severity: error.",
     },
     CodeInfo {
         code: VLG0206,
         summary: "port name shared by a scalar and another row",
-        explanation: "A port name is used by a scalar row and by another row, or by two \
-                      scalar rows. Severity: error. Rename one of the ports.",
+        explanation: "A port name is used by a scalar row and by another row, or by two scalar \
+                      rows. Rename one of the ports. Severity: error.",
     },
     CodeInfo {
         code: VLG0207,
         summary: "constant net has the wrong value",
-        explanation: "A connection uses a net named `<const0>` or `<const1>` whose constant \
-                      value is missing or is the other one. The writer would tie the \
-                      connection to a different value than the net has. Severity: error. Set \
-                      the constant on the net.",
+        explanation: "A connection uses a net named `<const0>` or `<const1>` whose constant value \
+                      is missing or is the other one. The writer would tie the connection to a \
+                      different value than the net has. Set the constant on the net. \
+                      Severity: error.",
     },
     CodeInfo {
         code: VLG0208,
         summary: "connection to a net that is not in the module",
-        explanation: "A pin or port is connected to a net that is dead or belongs to \
-                      another module, so the writer cannot name it. Severity: error. \
-                      Connect the pin to a net of its module.",
+        explanation: "A pin or port is connected to a net that is dead or belongs to another \
+                      module, so the writer cannot name it. Connect the pin to a net of its \
+                      module. Severity: error.",
     },
 ];
 

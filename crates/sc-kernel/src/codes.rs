@@ -32,41 +32,42 @@ pub const CODES: &[CodeInfo] = &[
         code: BUDGET,
         summary: "work budget exhausted",
         explanation: "The job used more work units than its budget allows. Budgets count work \
-                      units, not time, so the same input fails at the same point on every \
-                      machine. Raise the budget knob or reduce the input.",
+                      units, not time, so the same input fails at the same point on every machine. \
+                      Raise the budget knob or reduce the input. Severity: error.",
     },
     CodeInfo {
         code: CANCELLED,
         summary: "job cancelled",
-        explanation: "The job was cancelled, and a step that checks the job stopped with \
-                      this code. Run it again if the result is still needed.",
+        explanation: "The job was cancelled, and a step that checks the job stopped with this \
+                      code. Run it again if the result is still needed. Severity: error.",
     },
     CodeInfo {
         code: PANICKED,
         summary: "command panicked",
         explanation: "A command panicked, and the guard around it turned the panic into this \
                       diagnostic. The message carries the panic text. This is a bug in the \
-                      command.",
+                      command. Severity: error.",
     },
     CodeInfo {
         code: POOL,
         summary: "thread pool could not be created",
-        explanation: "The operating system refused to start the worker threads. Lower the \
-                      thread count knob or raise the process thread limit.",
+        explanation: "The operating system refused to start the worker threads. Lower the thread \
+                      count knob or raise the process thread limit. Severity: error.",
     },
     CodeInfo {
         code: INVALID,
         summary: "invalid input to a building block",
-        explanation: "Reported by a kernel building block that got input it cannot process, \
-                      such as lengths that do not match or a value outside its range. The \
-                      message names the argument. This is a bug in the caller.",
+        explanation: "Reported by a kernel building block that got input it cannot process, such \
+                      as lengths that do not match or a value outside its range. The message names \
+                      the argument. This is a bug in the caller. Severity: error.",
     },
     CodeInfo {
         code: LIMIT,
         summary: "a size limit is exceeded",
-        explanation: "Reported by a kernel building block when valid input is too large for \
-                      its data layout, such as more than `u32::MAX` items where offsets are \
-                      `u32`. The message names the limit. Split the input or reduce its size.",
+        explanation: "Reported by a kernel building block when valid input is too large for its \
+                      data layout, such as more than `u32::MAX` items where offsets are `u32`. The \
+                      message names the limit. Split the input or reduce its size. \
+                      Severity: error.",
     },
 ];
 

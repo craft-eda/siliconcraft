@@ -68,35 +68,35 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: Code::new("API0001"),
         summary: "parameters do not match the schema",
-        explanation: "The JSON parameters of a command could not be read into its parameter \
-                      type. Check them against the command's parameter schema.",
+        explanation: "The JSON parameters of a command could not be read into its parameter type. \
+                      Check them against the command's parameter schema. Severity: error.",
     },
     CodeInfo {
         code: Code::new("API0002"),
         summary: "output could not be serialised",
-        explanation: "The output of a command could not be turned into JSON. This is a bug in \
-                      the command.",
+        explanation: "The output of a command could not be turned into JSON. This is a bug in the \
+                      command. Severity: error.",
     },
     CodeInfo {
         code: Code::new("API0003"),
         summary: "a resolved knob value is missing or has the wrong type",
-        explanation: "A typed knob set was read from resolved values, and a value was missing \
-                      or had the wrong type. Knob resolution should have caught this, so it is \
-                      a bug in the knob schema or the resolver.",
+        explanation: "A typed knob set was read from resolved values, and a value was missing or \
+                      had the wrong type. Knob resolution should have caught this, so it is a bug \
+                      in the knob schema or the resolver. Severity: error.",
     },
     CodeInfo {
         code: Code::new("API0004"),
         summary: "a knob value has the wrong type, is out of range or is not an allowed choice",
-        explanation: "A value set for a knob does not fit the knob's type. The message names \
-                      the knob and the allowed type, range or choices. Change the value in the \
-                      flow file, config or command line.",
+        explanation: "A value set for a knob does not fit the knob's type. The message names the \
+                      knob and the allowed type, range or choices. Change the value in the flow \
+                      file, config or command line. Severity: error.",
     },
     CodeInfo {
         code: Code::new("API0005"),
         summary: "metric value not finite",
-        explanation: "A step tried to record a metric whose value is NaN or infinite. The \
-                      value was not recorded. The payload names the metric. The step is the \
-                      step of the event.",
+        explanation: "A step tried to record a metric whose value is NaN or infinite. The value \
+                      was not recorded. The payload names the metric. The step is the step of the \
+                      event. Severity: warning.",
     },
 ];
 

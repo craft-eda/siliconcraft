@@ -67,27 +67,27 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SCL0001,
         summary: "not a .sclib file",
-        explanation: "The file does not start with the `.sclib` magic bytes. Severity: error. \
-                      Check that the path names a compiled library.",
+        explanation: "The file does not start with the `.sclib` magic bytes. Check that the path \
+                      names a compiled library. Severity: error.",
     },
     CodeInfo {
         code: SCL0002,
         summary: "unsupported .sclib format version",
-        explanation: "The format version in the header is not the version this tool reads. \
-                      The message names both versions. Severity: error. Rebuild the library \
-                      with this tool.",
+        explanation: "The format version in the header is not the version this tool reads. The \
+                      message names both versions. Rebuild the library with this tool. \
+                      Severity: error.",
     },
     CodeInfo {
         code: SCL0003,
         summary: ".sclib file truncated",
-        explanation: "The file is shorter than its header says. Severity: error. The copy or \
-                      the download is probably incomplete.",
+        explanation: "The file is shorter than its header says. The copy or the download is \
+                      probably incomplete. Severity: error.",
     },
     CodeInfo {
         code: SCL0004,
         summary: ".sclib body does not match its hash",
-        explanation: "The blake3 of the body bytes differs from the hash in the header. The \
-                      file is damaged. Severity: error. Rebuild or fetch the library again.",
+        explanation: "The blake3 of the body bytes differs from the hash in the header. The file \
+                      is damaged. Rebuild or fetch the library again. Severity: error.",
     },
     CodeInfo {
         code: SCL0005,
@@ -112,8 +112,8 @@ pub const CODES: &[CodeInfo] = &[
         code: SCL0008,
         summary: "library breaks a structural rule",
         explanation: "The library breaks a rule such as a sort order, an index range, a table \
-                      shape, a function shape, `-0.0` or a fit range. The message names the \
-                      rule. Severity: error. This is a bug in the writer or a damaged file.",
+                      shape, a function shape, `-0.0` or a fit range. The message names the rule. \
+                      This is a bug in the writer or a damaged file. Severity: error.",
     },
 ];
 

@@ -126,35 +126,61 @@ mod tests {
         }
     }
 
+    /// Codes raised with more than one severity. Their explanation cannot end with a single
+    /// severity, so they are the only ones the check skips. Each needs a ruling (#156).
+    const MIXED_SEVERITY: &[&str] = &["KRN0001"];
+
+    /// Checks that an explanation ends with `Severity: <error|warning|note>.` as its last
+    /// sentence and names a severity nowhere else. Returns the severity.
+    fn check_severity(explanation: &str) -> Result<&'static str, String> {
+        let text = explanation.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (head, last) = text
+            .rsplit_once(". ")
+            .map_or(("", text.as_str()), |(h, l)| (h, l));
+        let sev = match last.strip_prefix("Severity: ") {
+            Some("error.") => "error",
+            Some("warning.") => "warning",
+            Some("note.") => "note",
+            _ => return Err(format!("the last sentence is not a severity: {last:?}")),
+        };
+        if head.contains("Severity:") {
+            return Err("a severity sentence is not the last sentence".to_owned());
+        }
+        Ok(sev)
+    }
+
     #[test]
     fn explanations_end_with_severity() {
+        let mut bad = Vec::new();
         for krate in registered() {
             for c in krate.codes.iter().flat_map(|t| t.iter()) {
-                let s = c.code.as_str();
-                // The older tables (API, KRN, IO and the format readers, 78 codes) have no
-                // severity line yet (#156); only the prefixes below are checked.
-                if !["APP", "DB", "WRD", "BIT", "WRK", "RTL"]
-                    .iter()
-                    .any(|p| s.starts_with(p))
-                {
+                if MIXED_SEVERITY.contains(&c.code.as_str()) {
                     continue;
                 }
-                let text = c
-                    .explanation
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let last = text
-                    .rsplit_once(". ")
-                    .map_or(text.as_str(), |(_, last)| last);
-                let sev = last
-                    .strip_prefix("Severity: ")
-                    .and_then(|r| r.strip_suffix('.'));
-                assert!(
-                    matches!(sev, Some("error" | "warning" | "note")),
-                    "{s}: {last}"
-                );
+                if let Err(why) = check_severity(c.explanation) {
+                    bad.push(format!("{}: {why}", c.code.as_str()));
+                }
             }
         }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn severity_check_catches_each_failure() {
+        assert_eq!(
+            check_severity("It broke. Fix it.\n    Severity: error."),
+            Ok("error")
+        );
+        assert_eq!(check_severity("Severity: note."), Ok("note"));
+        // Missing.
+        assert!(check_severity("It broke. Fix it.").is_err());
+        // Misplaced: advice after the severity.
+        assert!(check_severity("It broke. Severity: error. Fix it.").is_err());
+        // Said twice.
+        assert!(check_severity("Severity: error. It broke. Severity: error.").is_err());
+        // Not a severity.
+        assert!(check_severity("It broke. Severity: fatal.").is_err());
+        assert!(check_severity("It broke. Severity: error").is_err());
+        assert!(check_severity("It broke, severity: error.").is_err());
     }
 }
