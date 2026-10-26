@@ -182,6 +182,70 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "OXIDE29", "OXIDE30", "OXIDE31", "OXIDE32");
 };
 
+/// The Supported rows (context, name) that [`crate::def::write()`] emits. A test reads back the
+/// output of a design that uses every feature and checks that the rows the reader meets are
+/// exactly these. The coverage page marks them. The writer leaves out `COVER` (the database
+/// has no cover status), `SPECIAL`, `PORT` and `USE` (the database has none) and the
+/// `FEEDTHRU` direction (stored as `INOUT`). `compNamePattern` is the DEF 5.8 form of a group's
+/// member list and `COMPONENTS` its DEF 6.0 form; a version writes one of them.
+pub const WRITTEN: &[(&str, &str)] = &[
+    ("top", "VERSION"),
+    ("top", "DIVIDERCHAR"),
+    ("top", "BUSBITCHARS"),
+    ("top", "DESIGN"),
+    ("top", "UNITS"),
+    ("top", "DIEAREA"),
+    ("top", "ROW"),
+    ("top", "TRACKS"),
+    ("top", "COMPONENTS"),
+    ("top", "PINS"),
+    ("top", "NETS"),
+    ("top", "BLOCKAGES"),
+    ("top", "REGIONS"),
+    ("top", "GROUPS"),
+    ("UNITS", "DISTANCE"),
+    ("UNITS", "MICRONS"),
+    ("ROW", "DO"),
+    ("ROW", "BY"),
+    ("ROW", "STEP"),
+    ("TRACKS", "X"),
+    ("TRACKS", "Y"),
+    ("TRACKS", "DO"),
+    ("TRACKS", "STEP"),
+    ("TRACKS", "LAYER"),
+    ("COMPONENTS", "PLACED"),
+    ("COMPONENTS", "FIXED"),
+    ("COMPONENTS", "UNPLACED"),
+    ("PINS", "NET"),
+    ("PINS", "DIRECTION"),
+    ("PINS PORT", "LAYER"),
+    ("PINS PORT", "PLACED"),
+    ("PINS PORT", "FIXED"),
+    ("PINS DIRECTION", "INPUT"),
+    ("PINS DIRECTION", "OUTPUT"),
+    ("PINS DIRECTION", "INOUT"),
+    ("NETS", "PIN"),
+    ("BLOCKAGES", "LAYER"),
+    ("BLOCKAGES", "PLACEMENT"),
+    ("BLOCKAGES", "SOFT"),
+    ("BLOCKAGES", "PARTIAL"),
+    ("BLOCKAGES", "RECT"),
+    ("REGIONS", "TYPE"),
+    ("REGIONS TYPE", "FENCE"),
+    ("REGIONS TYPE", "GUIDE"),
+    ("GROUPS", "REGION"),
+    ("GROUPS", "COMPONENTS"),
+    ("GROUPS", "compNamePattern"),
+    ("ORIENT", "N"),
+    ("ORIENT", "S"),
+    ("ORIENT", "E"),
+    ("ORIENT", "W"),
+    ("ORIENT", "FN"),
+    ("ORIENT", "FS"),
+    ("ORIENT", "FE"),
+    ("ORIENT", "FW"),
+];
+
 /// Constructs that a version adds or removes: (context, name, first version, version that
 /// removes it). A construct that is not listed exists in every checked version. The first
 /// version `V5_7` means "in 5.7 already", as the 5.8 What's New lists only what 5.8 adds.

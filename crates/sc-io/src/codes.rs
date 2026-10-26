@@ -307,6 +307,19 @@ pub const DEF0130: Code = Code::new("DEF0130");
 /// A netlist with two nets of the same name (error).
 pub const DEF0131: Code = Code::new("DEF0131");
 
+/// A design that is not flat cannot be written as DEF (error).
+pub const DEF0201: Code = Code::new("DEF0201");
+/// A design without a die area cannot be written as DEF (error).
+pub const DEF0202: Code = Code::new("DEF0202");
+/// A name that DEF cannot carry (error).
+pub const DEF0203: Code = Code::new("DEF0203");
+/// A DEF version the writer cannot write (error).
+pub const DEF0204: Code = Code::new("DEF0204");
+/// A pin or port on a constant net, which needs a tie cell (error).
+pub const DEF0205: Code = Code::new("DEF0205");
+/// Database content that DEF cannot express (error).
+pub const DEF0206: Code = Code::new("DEF0206");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1326,6 +1339,36 @@ pub const CODES: &[CodeInfo] = &[
         summary: "netlist has two nets with the same name",
         explanation: "In annotate mode, with `NETS` in the file, the top module of the netlist has two live nets with the same name and bit, so the nets cannot be matched by name. The message names the net. Severity: error.",
     },
+    CodeInfo {
+        code: DEF0201,
+        summary: "design is not flat, cannot write DEF",
+        explanation: "The DEF writer writes one flat top module whose instances are all library cells. The design has another live module or an instance of a module. The message names it. Severity: error. Flatten the design first.",
+    },
+    CodeInfo {
+        code: DEF0202,
+        summary: "design has no die area, cannot write DEF",
+        explanation: "The DEF writer needs a die area for `DIEAREA`, and the design has none. Severity: error. Set the die area first.",
+    },
+    CodeInfo {
+        code: DEF0203,
+        summary: "name cannot be written to DEF",
+        explanation: "A name that the writer must write is empty or contains white space, a control character or `;`, which no escape makes safe in DEF. The message names the kind of object and the name. Severity: error. Rename the object.",
+    },
+    CodeInfo {
+        code: DEF0204,
+        summary: "DEF version cannot be written",
+        explanation: "The writer writes DEF 5.8 and 6.0. It does not write 5.7 and older versions. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0205,
+        summary: "pin or port on a constant net needs a tie cell",
+        explanation: "A live instance pin or a top port is connected to a net that is tied to a logic constant. DEF has no logic constants, and the writer does not make tie cells, so the connection cannot be written. The message names the net. Severity: error. Insert a tie cell for the constant first. A constant net without connections is not written.",
+    },
+    CodeInfo {
+        code: DEF0206,
+        summary: "database content that DEF cannot express",
+        explanation: "The design holds something that the requested DEF version cannot say exactly, such as a region with no placement rule, a row whose step is not along the row, an I/O pin without a layer shape in DEF 6.0 (whose placed pins are given by their shapes), a port without a net, a route segment, a name used twice, or a library set that is missing. The writer stops instead of changing it. The message names the object and what is wrong. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -1351,6 +1394,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 61);
+        assert_eq!(CODES.len(), 67);
     }
 }

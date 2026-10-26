@@ -1,4 +1,4 @@
-//! The DEF reader: a construct table and an inventory of the published references.
+//! The DEF reader and writer: a construct table and an inventory of the published references.
 
 mod annotate;
 pub mod constructs;
@@ -6,11 +6,12 @@ pub mod load;
 pub mod model;
 pub mod read;
 pub mod scan;
+pub mod write;
 
 pub use crate::codes::{
     DEF0001, DEF0002, DEF0003, DEF0004, DEF0005, DEF0006, DEF0007, DEF0008, DEF0009, DEF0010,
 };
-pub use constructs::{CONSTRUCTS, Version, introduced};
+pub use constructs::{CONSTRUCTS, Version, WRITTEN, introduced};
 pub use load::{DefSummary, LoadOptions, Mode, load};
 pub use model::{
     Blockage, Component, DEFAULT_BUSBITCHARS, DEFAULT_DIVIDERCHAR, Def, DefBlockageKind, DefDir,
@@ -18,6 +19,7 @@ pub use model::{
     Pt, Region, Row, Tracks,
 };
 pub use read::read;
+pub use write::write;
 
 /// The inventory of the DEF references: one line per construct (see the file header).
 pub const INVENTORY: &str = include_str!("../../data/def-inventory.tsv");

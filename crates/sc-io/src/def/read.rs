@@ -5,7 +5,7 @@
 //! into option groups; each group is classified by the construct table. The reader never
 //! allocates from a declared count.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 
 use sc_api::diag::{Code, Diagnostic, Severity};
@@ -429,6 +429,8 @@ struct Reader<'a> {
     groups: Vec<Group>,
     special: HashSet<(String, Option<i32>)>,
     sections: HashSet<&'static str>,
+    /// The Supported rows of the construct table that the text used, as (context, name).
+    met: BTreeSet<(&'static str, &'static str)>,
     done: bool,
 }
 
@@ -488,6 +490,7 @@ impl<'a> Reader<'a> {
             groups: Vec::new(),
             special: HashSet::new(),
             sections: HashSet::new(),
+            met: BTreeSet::new(),
             done: false,
         }
     }
@@ -574,7 +577,10 @@ impl<'a> Reader<'a> {
             return Class::Unknown;
         };
         match row.support {
-            Support::Supported => Class::Supported,
+            Support::Supported => {
+                self.met.insert((row.context, row.name));
+                Class::Supported
+            }
             Support::Ignored | Support::Warned => {
                 self.tally.ignored(DEF0003, ctx, kw, span, row.note);
                 Class::Ignored
@@ -586,6 +592,13 @@ impl<'a> Reader<'a> {
                 );
                 Class::Error
             }
+        }
+    }
+
+    /// Records that the text used the Supported row `name` of `ctx`.
+    fn meet(&mut self, ctx: &'static str, name: &str) {
+        if let Some(row) = constructs::find(ctx, name).filter(|r| r.support == Support::Supported) {
+            self.met.insert((row.context, row.name));
         }
     }
 
@@ -657,6 +670,7 @@ impl<'a> Reader<'a> {
         match constructs::find(ctx, &kw).map(|r| r.support) {
             Some(Support::Supported) => {
                 self.version_check(ctx, &kw, k.span());
+                self.meet(ctx, &kw);
                 match kw.as_str() {
                     "VERSION" => self.version_stmt(k),
                     "DIVIDERCHAR" => self.dividerchar(k),
@@ -969,7 +983,11 @@ impl<'a> Reader<'a> {
         })();
         match r {
             Ok(_) if self.dbu.is_some() => self.report(dup("UNITS is given twice", span)),
-            Ok(value) => self.dbu = Some(Spanned { value, span }),
+            Ok(value) => {
+                self.meet("UNITS", "DISTANCE");
+                self.meet("UNITS", "MICRONS");
+                self.dbu = Some(Spanned { value, span });
+            }
             Err(b) => self.report(b),
         }
         Ok(())
@@ -1033,6 +1051,8 @@ impl<'a> Reader<'a> {
             do_x = c.uint("the site count")?;
             c.expect("BY")?;
             do_y = c.uint("the site count")?;
+            self.meet("ROW", "DO");
+            self.meet("ROW", "BY");
             if do_x == 0 || do_y == 0 {
                 return Err(bad("the site counts of DO must be at least 1", span));
             }
@@ -1041,6 +1061,7 @@ impl<'a> Reader<'a> {
                 let sx = c.int("a step")?;
                 let sy = c.int("a step")?;
                 step = Some(Pt { x: sx, y: sy });
+                self.meet("ROW", "STEP");
             }
         } else {
             self.folds
@@ -1075,8 +1096,14 @@ impl<'a> Reader<'a> {
         let mut c = Cur::new(self.src, toks, span);
         let d = c.word("`X` or `Y`")?;
         let dir = match c.text(d) {
-            b"X" => DefTrackDir::X,
-            b"Y" => DefTrackDir::Y,
+            b"X" => {
+                self.meet("TRACKS", "X");
+                DefTrackDir::X
+            }
+            b"Y" => {
+                self.meet("TRACKS", "Y");
+                DefTrackDir::Y
+            }
             other => {
                 return Err(bad(
                     format!("expected `X` or `Y`, found `{}`", short(other)),
@@ -1095,6 +1122,8 @@ impl<'a> Reader<'a> {
         }
         c.expect("STEP")?;
         let step = c.int("the track step")?;
+        self.meet("TRACKS", "DO");
+        self.meet("TRACKS", "STEP");
         let mut layers = Vec::new();
         while let Some(t) = c.next() {
             let kw = String::from_utf8_lossy(c.text(t)).into_owned();
@@ -1484,6 +1513,7 @@ impl<'a> Reader<'a> {
             }
             "DIRECTION" => {
                 let t = gc.word("a direction")?;
+                self.meet("PINS DIRECTION", &short(gc.text(t)));
                 parts.dir = Some(match gc.text(t) {
                     b"INPUT" => DefDir::Input,
                     b"OUTPUT" => DefDir::Output,
@@ -1689,6 +1719,7 @@ impl<'a> Reader<'a> {
             return Ok(None);
         }
         if c.is(first, "PIN") {
+            self.meet("NETS", "PIN");
             let v = self.name_bit_of(second.span(), c.text(second))?;
             return Ok(Some(NetConn::Pin(v)));
         }
@@ -1723,6 +1754,14 @@ impl<'a> Reader<'a> {
                 return Ok(());
             }
         };
+        self.meet(
+            "BLOCKAGES",
+            if kind == DefBlockageKind::Layer {
+                "LAYER"
+            } else {
+                "PLACEMENT"
+            },
+        );
         let mut parts = BlockageParts {
             kind,
             density: 0.0,
@@ -1868,6 +1907,7 @@ impl<'a> Reader<'a> {
                 Class::Supported => {
                     let mut gc = Cur::new(src, &toks[g.range()], gspan);
                     let res = gc.word("`FENCE` or `GUIDE`").and_then(|t| {
+                        self.meet("REGIONS TYPE", &short(gc.text(t)));
                         let k = match gc.text(t) {
                             b"FENCE" => DefRegionKind::Fence,
                             b"GUIDE" => DefRegionKind::Guide,
@@ -1934,6 +1974,7 @@ impl<'a> Reader<'a> {
         };
         if let Some(first) = members.first() {
             self.version_check("GROUPS", "compNamePattern", first.span);
+            self.meet("GROUPS", "compNamePattern");
         }
         let mut region = None;
         let mut failed = false;
@@ -2046,8 +2087,16 @@ fn split(src: &[u8], toks: &[Tok], also: &[&str]) -> Result<(usize, Vec<Grp>), B
 /// All diagnostics, with at least one error, when the text breaks the syntax, uses a construct
 /// that the reader cannot represent, or lacks `UNITS` or `DESIGN`.
 pub fn read(src: &[u8], file: &str) -> ReadResult<Def> {
+    read_with(src, file).0
+}
+
+/// The Supported rows of the construct table that a read used, as (context, name).
+pub(crate) type Met = BTreeSet<(&'static str, &'static str)>;
+
+/// Like [`read`], and also returns the Supported rows the text used.
+pub(crate) fn read_with(src: &[u8], file: &str) -> (ReadResult<Def>, Met) {
     if let Err(d) = check_len(src, file) {
-        return Err(vec![d]);
+        return (Err(vec![d]), Met::new());
     }
     let mut r = Reader::new(src, file);
     let halted = r.run().is_err();
@@ -2055,13 +2104,39 @@ pub fn read(src: &[u8], file: &str) -> ReadResult<Def> {
     let def = if halted { None } else { r.finish(&mut diags) };
     diags.extend(std::mem::take(&mut r.tally).finish(file));
     diags.extend(std::mem::take(&mut r.folds).finish(file));
-    match def {
+    let met = std::mem::take(&mut r.met);
+    let result = match def {
         Some(def) if !diags.iter().any(|d| d.severity == Severity::Error) => Ok((def, diags)),
         _ => Err(diags),
-    }
+    };
+    (result, met)
 }
 
 impl Reader<'_> {
+    /// Records the orientations that rows, components and pins use.
+    fn meet_orients(&mut self) {
+        let name = |o: DefOrient| match o {
+            DefOrient::N => "N",
+            DefOrient::S => "S",
+            DefOrient::E => "E",
+            DefOrient::W => "W",
+            DefOrient::Fn => "FN",
+            DefOrient::Fs => "FS",
+            DefOrient::Fe => "FE",
+            DefOrient::Fw => "FW",
+        };
+        let place = |p: Placement| match p {
+            Placement::Unplaced => None,
+            Placement::Placed(_, o) | Placement::Fixed(_, o) | Placement::Cover(_, o) => Some(o),
+        };
+        let mut used: Vec<DefOrient> = self.rows.iter().map(|r| r.orient).collect();
+        used.extend(self.components.iter().filter_map(|c| place(c.place)));
+        used.extend(self.pins.iter().filter_map(|p| place(p.place)));
+        for o in used {
+            self.meet("ORIENT", name(o));
+        }
+    }
+
     /// Checks what the file must have and builds the model.
     fn finish(&mut self, diags: &mut Vec<Diagnostic>) -> Option<Def> {
         let Some(design) = self.design.take() else {
@@ -2103,6 +2178,7 @@ impl Reader<'_> {
             );
         }
         let mut def = Def::new(design, self.file);
+        self.meet_orients();
         def.version.clone_from(&self.checked);
         def.divider = self
             .divider

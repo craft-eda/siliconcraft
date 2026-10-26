@@ -67,7 +67,7 @@ pub const FORMATS: &[Format] = &[
         title: "DEF coverage",
         source: "sc_io::def::CONSTRUCTS",
         versions: sc_io::def::VERSIONS,
-        writes: &[],
+        writes: sc_io::def::WRITTEN,
     },
 ];
 
