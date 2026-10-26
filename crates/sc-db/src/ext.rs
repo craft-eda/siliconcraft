@@ -119,7 +119,8 @@ impl SectionRegistry {
     /// # Errors
     /// `DB0301` when the name is not lower-case segments joined by `.`, is already
     /// registered, or equals a core table prefix; when a section does not start with
-    /// `<name>.`, the sections are unsorted or repeat a name, or a section is a core section
+    /// `<name>.` or is not lower-case segments, a `.offsets` section has no `.bytes` section of
+    /// the same prefix (or the reverse), the sections are unsorted or repeat a name, or a section is a core section
     /// or a section of another registered definition; or when the list of sections is empty.
     /// Nested names (`word` and `word.golden`) are allowed.
     pub fn register(&mut self, def: &'static ExtensionDef) -> Result<(), Diagnostic> {
@@ -144,6 +145,15 @@ impl SectionRegistry {
                     &format!("section {} does not start with {prefix}", s.name),
                 ));
             }
+            if !valid_name(s.name) {
+                return Err(invalid(
+                    name,
+                    &format!(
+                        "section {} must be lower-case segments [a-z][a-z0-9_]* joined by '.'",
+                        s.name
+                    ),
+                ));
+            }
         }
         if let Some(w) = def.sections.windows(2).find(|w| w[0].name >= w[1].name) {
             return Err(invalid(
@@ -152,6 +162,20 @@ impl SectionRegistry {
                     "sections must be sorted and unique, but {} comes before {}",
                     w[0].name, w[1].name
                 ),
+            ));
+        }
+        let pools = |suffix: &str| -> BTreeSet<&str> {
+            def.sections
+                .iter()
+                .filter_map(|s| s.name.rsplit_once('.'))
+                .filter(|(_, last)| *last == suffix)
+                .map(|(p, _)| p)
+                .collect()
+        };
+        if pools("offsets") != pools("bytes") {
+            return Err(invalid(
+                name,
+                "a string pool is <p>.offsets and <p>.bytes with the same prefix <p>",
             ));
         }
         for s in def.sections {
@@ -256,17 +280,29 @@ impl<'a> ExtReader<'a> {
         table_len(cols)
     }
 
-    /// Row count of a core table, to range-check references into it. Only `"dp_regions"` is
-    /// offered: it is the one table that every level tags.
+    /// Reads a section of datapath region tags: one `u32` per row, `u32::MAX` for no tag.
+    /// A tag must be below [`ExtReader::dp_region_count`]; a dead region is allowed, because
+    /// a frozen copy may name a dissolved one.
     ///
-    /// # Panics
-    /// Panics for any other `table`, which is a mistake in the loader.
+    /// # Errors
+    /// `Malformed` (naming `section`) when `section` is not in the definition or a tag is at
+    /// or above the region count, `Corrupt` when a chunk does not match its hash.
+    pub fn dp_region_tags(
+        &self,
+        section: &str,
+    ) -> Result<Column<Option<DpRegionId>>, CheckpointError> {
+        let count = self.dp_regions;
+        self.column(section, |v: u32| match v {
+            u32::MAX => Some(None),
+            v if v < count => Some(Some(DpRegionId::new(v))),
+            _ => None,
+        })
+    }
+
+    /// The number of rows of the core region table, live and dead.
     #[must_use]
-    pub fn core_len(&self, table: &str) -> u32 {
-        match table {
-            "dp_regions" => self.dp_regions,
-            other => panic!("core_len: unknown core table {other}"),
-        }
+    pub fn dp_region_count(&self) -> u32 {
+        self.dp_regions
     }
 
     /// A `Malformed` error that names `section`.
@@ -292,9 +328,6 @@ mod tests {
     use crate::db::{Db, HighWater};
     use crate::tables::MasterRef;
 
-    /// No region tag.
-    const NONE: u32 = u32::MAX;
-
     const fn doc(name: &'static str, kind: ElemKind) -> SectionDoc {
         SectionDoc {
             name,
@@ -316,6 +349,19 @@ mod tests {
         load: load_test,
     };
 
+    /// The same shape as `TEST` under another name, so a note can list two extensions.
+    static TEST2: ExtensionDef = ExtensionDef {
+        name: "test2",
+        about: "A second test extension.",
+        sections: &[
+            doc("test2.a", ElemKind::U32),
+            doc("test2.strings.bytes", ElemKind::U8),
+            doc("test2.strings.offsets", ElemKind::U64),
+            doc("test2.tag", ElemKind::U32),
+        ],
+        load: load_test2,
+    };
+
     /// The same shape under a nested name. Its values are frozen: `retag` keeps the tags.
     static GOLDEN: ExtensionDef = ExtensionDef {
         name: "test.golden",
@@ -333,7 +379,7 @@ mod tests {
     struct TestExt {
         def: &'static ExtensionDef,
         a: Column<u32>,
-        tag: Column<u32>,
+        tag: Column<Option<DpRegionId>>,
         strings: Column<Arc<str>>,
     }
 
@@ -342,13 +388,10 @@ mod tests {
         def: &'static ExtensionDef,
     ) -> Result<Arc<dyn Extension>, CheckpointError> {
         let [a, bytes, offsets, tag] = [0, 1, 2, 3].map(|i| def.sections[i].name);
-        let regions = r.core_len("dp_regions");
         let a_col = r.column(a, Some::<u32>)?;
-        let tag_col = r.column(tag, |v: u32| (v == NONE || v < regions).then_some(v))?;
+        let tag_col = r.dp_region_tags(tag)?;
         let strings = r.strings(offsets, bytes)?;
         r.same_len(&[(a, a_col.len()), (tag, tag_col.len())])?;
-        // A loader that reads a section the definition does not list is refused.
-        assert!(r.column(def.sections[0].name, Some::<u8>).is_err());
         Ok(Arc::new(TestExt {
             def,
             a: a_col,
@@ -359,6 +402,10 @@ mod tests {
 
     fn load_test(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         load_with(r, &TEST)
+    }
+
+    fn load_test2(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
+        load_with(r, &TEST2)
     }
 
     fn load_golden(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
@@ -377,7 +424,7 @@ mod tests {
                 RawSection::pod(s[0].name, ElemKind::U32, &self.a),
                 bytes,
                 offsets,
-                RawSection::mapped(s[3].name, ElemKind::U32, &self.tag, |v| *v),
+                RawSection::dp_region_tags(s[3].name, &self.tag),
             ])
         }
 
@@ -394,12 +441,11 @@ mod tests {
             if self.def.name == GOLDEN.name {
                 return None;
             }
-            let new = to.map_or(NONE, DpRegionId::raw);
             let mut out = self.clone();
             let mut changed = false;
             for i in 0..self.tag.len() {
-                if *self.tag.get(i) == from.raw() {
-                    out.tag.set(i, new);
+                if *self.tag.get(i) == Some(from) {
+                    out.tag.set(i, to);
                     changed = true;
                 }
             }
@@ -421,7 +467,7 @@ mod tests {
         let mut tag = Column::new();
         for i in 0..rows {
             a.push(i);
-            tag.push(NONE);
+            tag.push(None);
         }
         Arc::new(TestExt {
             def,
@@ -494,6 +540,16 @@ mod tests {
         rejected(&mut r, leak("t", vec!["t.b", "t.a"]), "sorted and unique");
         rejected(&mut r, leak("t", vec!["t.a", "t.a"]), "sorted and unique");
         rejected(&mut r, leak("t", vec![]), "no sections");
+        for bad in ["t.", "t..x", "t.A B"] {
+            rejected(&mut r, leak("t", vec![bad]), "lower-case segments");
+        }
+        rejected(
+            &mut r,
+            leak("t", vec!["t.a.offsets", "t.b.bytes"]),
+            "same prefix",
+        );
+        rejected(&mut r, leak("t", vec!["t.a.offsets"]), "same prefix");
+        rejected(&mut r, leak("t", vec!["t.a.bytes"]), "same prefix");
         // The core section check comes before the name check, so it names the section.
         rejected(
             &mut r,
@@ -659,7 +715,7 @@ mod tests {
     #[test]
     fn extension_region_out_of_range_is_malformed() {
         let mut val = (*value(&TEST, 2)).clone();
-        val.tag.set(1, 9);
+        val.tag.set(1, Some(DpRegionId::new(9)));
         let mut db = Db::new();
         let mut txn = db.begin();
         txn.add_dp_region("only");
@@ -672,7 +728,7 @@ mod tests {
         assert!(diag.message.contains("not allowed"), "{}", diag.message);
         // A tag below the row count loads, even when the region is dead.
         let mut val = (*value(&TEST, 2)).clone();
-        val.tag.set(1, 0);
+        val.tag.set(1, Some(DpRegionId::new(0)));
         let mut db = Db::new();
         let mut txn = db.begin();
         let region = txn.add_dp_region("only");
@@ -764,15 +820,17 @@ mod tests {
         txn.set_inst_dp_region(u0, Some(r0)).unwrap();
         let tagged = |def| {
             let mut val = (*value(def, 3)).clone();
-            val.tag.set(0, r0.raw());
-            val.tag.set(2, r0.raw());
+            val.tag.set(0, Some(r0));
+            val.tag.set(2, Some(r0));
             Arc::new(val)
         };
-        let (test, golden) = (tagged(&TEST), tagged(&GOLDEN));
-        txn.set_extension(test.clone());
-        txn.set_extension(golden.clone());
+        let all = [tagged(&TEST), tagged(&TEST2), tagged(&GOLDEN)];
+        let defs = [&TEST, &TEST2, &GOLDEN];
+        for v in &all {
+            txn.set_extension(Arc::clone(v) as Arc<dyn Extension>);
+        }
         let _ = txn.commit("tags");
-        let tags = |db: &Db, def: &ExtensionDef| -> Vec<u32> {
+        let tags = |db: &Db, def: &ExtensionDef| -> Vec<Option<DpRegionId>> {
             let ext = ext_of(db, def);
             ext.downcast_ref::<TestExt>()
                 .unwrap()
@@ -782,37 +840,65 @@ mod tests {
                 .collect()
         };
         let inst_tag = |db: &Db| db.snapshot().design.insts.dp_region_of(u0);
+        let all_same = |db: &Db| defs.iter().zip(&all).all(|(d, v)| same(db, d, v));
+        let (r0t, r1t) = (
+            |t| if t { Some(r0) } else { None },
+            |t| if t { Some(r1) } else { None },
+        );
+        let pattern = |f: &dyn Fn(bool) -> Option<DpRegionId>| vec![f(true), None, f(true)];
+        let before = |db: &Db| {
+            assert_eq!(inst_tag(db), Some(r0));
+            assert!(all_same(db));
+        };
 
+        // The note names the netlist first, then the extensions that changed in name order.
+        // The frozen copy keeps its tags and is not named.
         let mut txn = db.begin();
         let note = txn.dissolve_dp_region(r0).unwrap();
         let chg = txn.commit("dissolve");
         assert!(
-            note.message.ends_with("dissolved in the netlist and test"),
+            note.message
+                .ends_with("dissolved in the netlist, test and test2"),
             "{}",
             note.message
         );
-        assert_eq!(chg.dirty.extensions, ["test"]);
+        assert_eq!(chg.dirty.extensions, ["test", "test2"]);
         assert_eq!(inst_tag(&db), None);
-        assert_eq!(tags(&db, &TEST), [NONE; 3]);
-        assert_eq!(tags(&db, &GOLDEN), [r0.raw(), NONE, r0.raw()]);
+        assert_eq!(tags(&db, &TEST), vec![None; 3]);
+        assert_eq!(tags(&db, &TEST2), vec![None; 3]);
+        assert_eq!(tags(&db, &GOLDEN), pattern(&r0t));
+        let dissolved: Vec<_> = defs.iter().map(|d| ext_of(&db, d)).collect();
         db.undo().unwrap();
-        assert_eq!(inst_tag(&db), Some(r0));
-        assert!(same(&db, &TEST, &test));
-        assert!(same(&db, &GOLDEN, &golden));
+        before(&db);
+        db.redo().unwrap();
+        assert_eq!(inst_tag(&db), None);
+        for (d, want) in defs.iter().zip(&dissolved) {
+            assert!(ext_of(&db, d).content_eq(&**want));
+        }
+        db.undo().unwrap();
 
         let mut txn = db.begin();
         let note = txn.merge_dp_regions(r1, r0).unwrap();
         let _ = txn.commit("merge");
         assert!(
-            note.message.ends_with("in the netlist and test"),
+            note.message.ends_with("in the netlist, test and test2"),
             "{}",
             note.message
         );
         assert_eq!(inst_tag(&db), Some(r1));
-        assert_eq!(tags(&db, &TEST), [r1.raw(), NONE, r1.raw()]);
-        assert_eq!(tags(&db, &GOLDEN), [r0.raw(), NONE, r0.raw()]);
+        assert_eq!(tags(&db, &TEST), pattern(&r1t));
+        assert_eq!(tags(&db, &TEST2), pattern(&r1t));
+        assert_eq!(tags(&db, &GOLDEN), pattern(&r0t));
+        let merged: Vec<_> = defs.iter().map(|d| ext_of(&db, d)).collect();
         db.undo().unwrap();
-        assert!(same(&db, &TEST, &test));
+        before(&db);
+        db.redo().unwrap();
+        assert_eq!(inst_tag(&db), Some(r1));
+        for (d, want) in defs.iter().zip(&merged) {
+            assert!(ext_of(&db, d).content_eq(&**want));
+        }
+        db.undo().unwrap();
+        before(&db);
 
         // Nothing to retag: the note names only the netlist.
         let mut txn = db.begin();
@@ -823,5 +909,52 @@ mod tests {
             "{}",
             note.message
         );
+    }
+
+    #[test]
+    fn region_tags_round_trip() {
+        let mut db = Db::new();
+        let mut txn = db.begin();
+        let r0 = txn.add_dp_region("a");
+        let r1 = txn.add_dp_region("b");
+        let mut val = (*value(&TEST, 3)).clone();
+        val.tag.set(0, Some(r1));
+        val.tag.set(2, Some(r0));
+        let val = Arc::new(val);
+        txn.set_extension(val.clone());
+        let _ = txn.commit("x");
+        let dir = tempfile::tempdir().unwrap();
+        let written = write_to(&db, &dir.path().join("a"));
+        let (loaded, _) = read_owned(&written.file, &reg()).unwrap();
+        assert!(same(&loaded, &TEST, &val));
+        let r = Reader::open_owned(&written.file).unwrap();
+        assert_eq!(ExtReader::new(&r, &TEST, 2).dp_region_count(), 2);
+    }
+
+    #[test]
+    fn reader_refuses_sections_outside_the_def() {
+        let dir = tempfile::tempdir().unwrap();
+        let written = write_to(&db_with(&[value(&TEST, 3)]), &dir.path().join("a"));
+        let r = Reader::open_owned(&written.file).unwrap();
+        let er = ExtReader::new(&r, &TEST, 0);
+        let errs = [
+            er.column("insts.x", Some::<u32>).err(),
+            er.column("test.golden.a", Some::<u32>).err(),
+            er.strings("names.offsets", "names.bytes").err(),
+            er.dp_region_tags("insts.dp_region").err(),
+        ];
+        for e in errs {
+            match e {
+                Some(CheckpointError::Malformed { what }) => {
+                    assert!(
+                        what.contains("is not a section of extension test"),
+                        "{what}"
+                    );
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        // A section of the definition reads.
+        assert!(er.column("test.a", Some::<u32>).is_ok());
     }
 }

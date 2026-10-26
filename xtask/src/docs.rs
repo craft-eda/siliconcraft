@@ -285,10 +285,11 @@ Crates above the database store their data in extension sections, such as `word.
 Each extension has a name and lists its sections; every section is named `<name>.<rest>`. The \
 reader is given the list of extensions it knows. A section that is neither a core section nor \
 listed by a known extension is an error. An extension is present when any of its sections is, and \
-then all of them must be; an extension with no section in the file is absent. Extension string \
-pools are named `<name>.strings.offsets` and `<name>.strings.bytes`, and a section whose name ends \
-in `.bytes` or `.offsets` may be as long as the core name pool. A reference from an extension \
-into a core table must be below the row count of that table. Extension sections are listed after \
+then all of them must be; an extension with no section in the file is absent. A string pool is a section \
+`<p>.offsets` plus a section `<p>.bytes` with the same prefix `<p>`, for example \
+`<name>.strings.offsets` and `<name>.strings.bytes`; a section whose name ends in `.bytes` or \
+`.offsets` may be as long as the core name pool. A datapath region tag in an extension must be \
+below the row count of the region table. Extension sections are listed after \
 the core sections.\n\n"
     );
     fields_table(&mut out, "Header", HEADER_FIELDS);

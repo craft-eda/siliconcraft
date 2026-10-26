@@ -657,6 +657,15 @@ pub struct RawSection<'a> {
 }
 
 impl<'a> RawSection<'a> {
+    /// A section of datapath region tags: one `u32` per row, `u32::MAX` for no tag. This is
+    /// the encoding that `ExtReader::dp_region_tags` reads.
+    #[must_use]
+    pub fn dp_region_tags(name: &'static str, c: &'a Column<Option<DpRegionId>>) -> RawSection<'a> {
+        RawSection::mapped(name, ElemKind::U32, c, |t| {
+            t.map_or(u32::MAX, DpRegionId::raw)
+        })
+    }
+
     /// A section that holds the values of `c` as they are. `T` must be `kind.size()` bytes.
     #[must_use]
     pub fn pod<T: Pod>(name: &'static str, kind: ElemKind, c: &'a Column<T>) -> RawSection<'a> {
@@ -680,8 +689,8 @@ impl<'a> RawSection<'a> {
     /// strings before it.
     ///
     /// # Errors
-    /// `Malformed` when `offsets` does not end in `.offsets`, `bytes` does not end in
-    /// `.bytes` (the reader sets the row limit of a section from its suffix), or the text
+    /// `Malformed` when the names are not `<p>.offsets` and `<p>.bytes` with the same
+    /// prefix `<p>` (the reader sets the row limit of a section from its suffix), or the text
     /// is larger than `u64::MAX` bytes.
     pub fn strings(
         offsets: &'static str,
@@ -1034,7 +1043,7 @@ fn string_sections<'a>(
 ) -> Result<(RawSection<'a>, RawSection<'a>), CheckpointError> {
     check_pool_names(offsets_name, bytes_name)?;
     let too_big = || CheckpointError::Malformed {
-        what: "names are too large".into(),
+        what: format!("{offsets_name} and {bytes_name} are too large"),
     };
     let len = names.len();
     // Offset value at the first element of each offsets chunk.
@@ -1101,24 +1110,16 @@ fn string_sections<'a>(
     Ok((offsets, bytes))
 }
 
-/// A string pool must be named so that the row limit by suffix applies to it.
+/// A string pool is `<p>.offsets` plus `<p>.bytes` with the same prefix `<p>`, so the row
+/// limit by suffix applies to it.
 pub(crate) fn check_pool_names(offsets: &str, bytes: &str) -> Result<(), CheckpointError> {
-    if offsets
-        .rsplit_once('.')
-        .is_none_or(|(_, ext)| ext != "offsets")
-    {
-        return Err(bad(
+    match (offsets.rsplit_once('.'), bytes.rsplit_once('.')) {
+        (Some((p, "offsets")), Some((q, "bytes"))) if p == q => Ok(()),
+        _ => Err(bad(
             offsets,
-            "is a string offsets section and must end in .offsets",
-        ));
+            &format!("and {bytes} must be <p>.offsets and <p>.bytes with the same <p>"),
+        )),
     }
-    if bytes.rsplit_once('.').is_none_or(|(_, ext)| ext != "bytes") {
-        return Err(bad(
-            bytes,
-            "is a string bytes section and must end in .bytes",
-        ));
-    }
-    Ok(())
 }
 
 pub(crate) fn bad(section: &str, what: &str) -> CheckpointError {

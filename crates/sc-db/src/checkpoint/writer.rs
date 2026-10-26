@@ -48,8 +48,8 @@ pub struct Written {
 ///
 /// Tables come from the latest snapshot. Names and high-water marks come from the
 /// database itself, so IDs and names used by dropped transactions are kept. Nothing is
-/// compacted. The file holds every extension of the design, sections sorted by name. `facts` are the design facts that hold; they go into the manifest but not
-/// into `hash`. `path` should be in the session's run directory.
+/// compacted. The file holds every extension of the design, sections sorted by name. `facts`
+/// are the design facts that hold; they go into the manifest but not into `hash`. `path` should be in the session's run directory.
 ///
 /// # Errors
 /// `Io` when the file cannot be written, `Malformed` when the design does not fit the format.

@@ -886,12 +886,14 @@ mod tests {
             };
             let want = expected_section(what);
             let r = read_owned(&written.file, &SectionRegistry::core());
+            if what == "extra" {
+                let section = want.to_owned();
+                assert_eq!(r.err(), Some(CheckpointError::UnknownSection { section }));
+                continue;
+            }
             match &r {
                 Err(CheckpointError::Malformed { what: msg }) => {
                     assert!(msg.contains(want), "{what}: {msg}");
-                }
-                Err(CheckpointError::UnknownSection { section }) if what == "extra" => {
-                    assert_eq!(section, want);
                 }
                 other => panic!("{what}: {other:?}"),
             }
