@@ -382,6 +382,39 @@ mod tests {
         );
     }
 
+    static WARNED_TABLE: [Construct; 2] = [
+        Construct {
+            context: "top",
+            name: "a",
+            support: sc_io::coverage::Support::Supported,
+            note: "",
+        },
+        Construct {
+            context: "top",
+            name: "w",
+            support: sc_io::coverage::Support::Warned,
+            note: "gap (#1)",
+        },
+    ];
+
+    #[test]
+    fn warned_rows_have_their_own_column() {
+        let (all, ctxs) = table_counts(&WARNED_TABLE);
+        assert_eq!(
+            (all.supported, all.ignored, all.warned, all.error),
+            (1, 0, 1, 0)
+        );
+        assert_eq!(ctxs[0].1.warned, 1);
+        assert_eq!(counts_cells(&all), "1 | 0 | 1 | 0 | 2");
+        let page = crate::docs::table_only_page("T coverage", "t", &WARNED_TABLE, &[], "R", 1);
+        assert!(
+            page.contains("| `w` | warned (optimistic) | gap (#1) |"),
+            "{page}"
+        );
+        assert!(page.contains("| Supported | Ignored (note) | Warned | Error | Total |"));
+        assert!(page.contains("| All | 1 | 0 | 1 | 0 | 2 |"), "{page}");
+    }
+
     #[test]
     fn table_only_text_counts_rows() {
         let t = table_text(&TABLE_ONLY[0]);

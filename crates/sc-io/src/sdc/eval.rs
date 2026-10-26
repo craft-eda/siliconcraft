@@ -455,7 +455,10 @@ impl Eval<'_> {
                         i = next;
                         continue;
                     }
-                    if matches!(self.src[i + 1], b'x' | b'u' | b'U' | b'0'..=b'7') {
+                    if matches!(
+                        self.src[i + 1],
+                        b'a' | b'b' | b'f' | b'v' | b'x' | b'u' | b'U' | b'0'..=b'7'
+                    ) {
                         let msg = format!(
                             "the escape `\\{}` is not supported; write the character itself",
                             self.src[i + 1] as char
@@ -1363,6 +1366,17 @@ mod tests {
             assert_eq!(at(src, d), w);
         }
         assert_eq!(names(&c), ["f"]);
+    }
+
+    #[test]
+    fn control_character_escapes_are_syntax_errors() {
+        let src = "a \"\\a\"\nb \"\\b\"\nc \"\\f\"\nd \"\\v\"\ne \"\\q\"";
+        let (c, d) = run(src);
+        assert_eq!(codes(&d), ["SDC0001"; 4]);
+        for (d, w) in d.iter().zip(["\\a", "\\b", "\\f", "\\v"]) {
+            assert_eq!(at(src, d), w);
+        }
+        assert_eq!(names(&c), ["e"]);
     }
 
     #[test]

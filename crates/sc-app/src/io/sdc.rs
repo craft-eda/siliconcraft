@@ -28,8 +28,11 @@ pub struct ReadSdcParams {
 pub struct SdcRead {
     /// The number of constraint commands stored.
     pub commands: u32,
-    /// The number of uses of constructs the reader ignores.
+    /// The number of uses of constructs the reader ignores with a note.
     pub ignored: u32,
+    /// The number of uses of commands the reader skips with a warning because skipping them
+    /// can make timing optimistic.
+    pub warned: u32,
 }
 
 struct ReadSdcCmd;
@@ -65,6 +68,7 @@ impl Command<Ctx> for ReadSdcCmd {
         let mut t = ctx.db.begin();
         let mut commands = 0_u32;
         let mut ignored = 0_u64;
+        let mut warned = 0_u64;
         let mut notes = Vec::new();
         let mut failure = None;
         for file in &p.files {
@@ -81,8 +85,11 @@ impl Command<Ctx> for ReadSdcCmd {
             match sdc::read(&src, file) {
                 Ok((cmds, diags)) => {
                     for d in &diags {
+                        let count = d.payload["count"].as_u64().unwrap_or(1);
                         if d.code == sc_io::codes::SDC0003 {
-                            ignored += d.payload["count"].as_u64().unwrap_or(1);
+                            ignored += count;
+                        } else if d.code == sc_io::codes::SDC0015 {
+                            warned += count;
                         }
                     }
                     notes.extend(diags);
@@ -115,6 +122,7 @@ impl Command<Ctx> for ReadSdcCmd {
         Ok(SdcRead {
             commands,
             ignored: u32::try_from(ignored).unwrap_or(u32::MAX),
+            warned: u32::try_from(warned).unwrap_or(u32::MAX),
         })
     }
 }
@@ -344,6 +352,28 @@ mod tests {
                 .iter()
                 .any(|(_, _, d)| d.code == sc_io::codes::SDC0003)
         );
+    }
+
+    #[test]
+    fn read_sdc_counts_warned_uses() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let f = write_file(
+            dir.path(),
+            "w.sdc",
+            "set_propagated_clock [get_clocks c]\nset_propagated_clock [get_clocks d]\nset_clock_transition 0.1 [get_clocks c]\ncreate_clock -name c -period 10 [get_ports clk -quiet]\n",
+        );
+        let mut ctx = Ctx::new(Db::new());
+        let r = run(&reg, &mut ctx, json!({"files": [f]})).unwrap();
+        assert_eq!(r["commands"], 1);
+        assert_eq!(r["ignored"], 1);
+        assert_eq!(r["warned"], 3);
+        let (events, _) = ctx.env.events.take_sorted();
+        let warns = events
+            .iter()
+            .filter(|(_, _, d)| d.code == sc_io::codes::SDC0015)
+            .count();
+        assert_eq!(warns, 2, "one folded warning per command");
     }
 
     #[test]

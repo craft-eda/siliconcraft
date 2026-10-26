@@ -528,16 +528,20 @@ pub const CODES: &[CodeInfo] = &[
         code: SDC0001,
         summary: "SDC syntax error",
         explanation: "The SDC text breaks the syntax: an unclosed brace, quote or bracket, \
-                      text after a closing brace or quote, or a file that is not valid UTF-8. \
-                      The location is the byte range of the problem. Severity: error.",
+                      text after a closing brace or quote, a file that is not valid UTF-8, or a \
+                      backslash escape the reader does not support: `\\a`, `\\b`, `\\f`, `\\v`, \
+                      `\\x`, `\\u`, `\\U` and octal escapes, which Tcl turns into other \
+                      characters. The location is the byte range of the problem. Severity: \
+                      error.",
     },
     CodeInfo {
         code: SDC0002,
         summary: "SDC command or option not supported",
         explanation: "The SDC file uses a command or option that the reader knows and does \
                       not support, such as an object query used as a command, or an option \
-                      whose result would make timing optimistic. The message names it and the \
-                      tracked issue where there is one. Severity: error.",
+                      whose result would make timing optimistic, or a variable with a namespace \
+                      (`$::x`, `$ns::x`, #141). The message names it and the tracked issue \
+                      where there is one. Severity: error.",
     },
     CodeInfo {
         code: SDC0003,
@@ -584,8 +588,9 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SDC0008,
         summary: "SDC expression is not a finite number",
-        explanation: "An `expr` has an operand that is not a number, divides by zero, or \
-                      gives a result that is not finite, such as `1e999`. Only numbers, \
+        explanation: "An `expr` has an operand that is not a number, divides by zero, \
+                      divides two integers and the quotient is not whole (Tcl truncates; write \
+                      `10.0/4`), or gives a result that is not finite, such as `1e999`. Only numbers, \
                       `$name` numbers, unary and binary `+ - * /` and parentheses are \
                       accepted. Severity: error.",
     },
