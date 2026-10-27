@@ -830,7 +830,8 @@ fn a_struct_field_initial_value_that_slang_cannot_evaluate_has_its_record() {
         rows,
         [
             ("type", "struct field initial value"),
-            ("declaration", "static")
+            ("declaration", "static"),
+            ("type", "struct field initial value"),
         ]
     );
 }
@@ -872,7 +873,16 @@ fn struct_member_initial_values_are_carried() {
             _ => None,
         })
         .collect();
-    assert_eq!(got, [vec![init("5a", "0"), init("c3", "0"), None, None]]);
+    assert_eq!(
+        got,
+        [vec![
+            init("5a", "0"),
+            init("c3", "0"),
+            None,
+            None,
+            init("2211", "0")
+        ]]
+    );
 }
 
 /// Variable names in generate blocks are unique and say which iteration they belong to; an

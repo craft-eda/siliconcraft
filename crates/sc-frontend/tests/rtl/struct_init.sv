@@ -1,4 +1,4 @@
-// A struct field with an initial value cannot be dropped.
+// A struct field with an initial value: the exchange carries it.
 module struct_init (
     input  logic [3:0] a,
     output logic [3:0] y

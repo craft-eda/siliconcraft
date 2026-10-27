@@ -1,6 +1,6 @@
 sc.word 1
 module "struct_init" {
-  %0 = input "a" : i4 loc "struct_init.sv" 103..104
-  %1 = const 0x0 : i1 loc "struct_init.sv" 249..253
-  output "y" %0 loc "struct_init.sv" 129..130
+  %0 = input "a" : i4 loc "struct_init.sv" 110..111
+  %1 = const 0x0 : i1 loc "struct_init.sv" 256..260
+  output "y" %0 loc "struct_init.sv" 136..137
 }

@@ -11,23 +11,28 @@ module struct_member_init (
     output logic [7:0] d_out,
     output bit   [7:0] ua_out,
     output logic [7:0] ub_out,
-    output bit   [7:0] uc_out
+    output bit   [7:0] uc_out,
+    output bit   [7:0] e0_out,
+    output bit   [7:0] e1_out
 );
   typedef struct {
     bit   [7:0] a = 8'h5a;
     logic [7:0] b = 8'hc3;
     bit   [7:0] c;
     logic [7:0] d;
+    bit   [7:0] e[0:1] = '{8'h11, 8'h22};
   } entry_t;
 
   entry_t mem[0:1];
-  assign mem[0] = '{a: wd, b: wd, c: wd, d: wd};
-  assign mem[1] = '{a: ~wd, b: ~wd, c: ~wd, d: ~wd};
+  assign mem[0] = '{a: wd, b: wd, c: wd, d: wd, e: '{wd, wd}};
+  assign mem[1] = '{a: ~wd, b: ~wd, c: ~wd, d: ~wd, e: '{~wd, ~wd}};
 
   assign a_out = mem[ri].a;
   assign b_out = mem[ri].b;
   assign c_out = mem[ri].c;
   assign d_out = mem[ri].d;
+  assign e0_out = mem[ri].e[0];
+  assign e1_out = mem[ri].e[1];
 
   // Only `c` is driven: `a` and `b` read their initial values.
   entry_t u;

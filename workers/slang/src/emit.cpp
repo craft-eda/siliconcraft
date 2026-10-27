@@ -2083,7 +2083,8 @@ uint32_t Emitter::registerVar(const Symbol& s, const std::string& name, bool mod
                     // Without an initial value it is sent as a local and listed in `statics`
                     // of its subroutine; the lowering refuses a read before a write in a call.
                     // An initial value is set once, not at each call: that is the record.
-                    if (v->getInitializer() || hasFieldInit(v->getType()))
+                    if (v->getInitializer() ||
+                        (hasFieldInit(v->getType()) && s.kind != SymbolKind::FormalArgument))
                         addConstruct("declaration", "static", sp);
                     else
                         m_.staticsOf[&sc->asSymbol()].push_back(idx);
@@ -2219,6 +2220,10 @@ void Emitter::emitSubBody(const SubroutineSymbol& s, uint32_t index) {
     std::optional<uint32_t> ret;
     if (s.returnValVar) {
         if (auto v = varFor(*s.returnValVar)) ret = v;
+        // The result starts with the member initial values of its type (7.2.2); a subroutine
+        // variable has no initial value in the exchange, so this is not carried.
+        if (hasFieldInit(s.returnValVar->getType()))
+            addConstruct("type", "struct field initial value", spanOfSym(*s.returnValVar));
     }
     struct Arg {
         const char* dir;
@@ -2228,6 +2233,8 @@ void Emitter::emitSubBody(const SubroutineSymbol& s, uint32_t index) {
     for (auto* a : s.getArguments()) {
         if (a->direction == ArgumentDirection::Ref) addConstruct("subroutine", "ref", spanOfSym(*a));
         varFor(*a);
+        if (a->direction == ArgumentDirection::Out && hasFieldInit(a->getType()))
+            addConstruct("type", "struct field initial value", spanOfSym(*a));
         args.push_back({dirName(a->direction), m_.varOf.at(a)});
     }
     uint32_t body = stmt(s.getBody());

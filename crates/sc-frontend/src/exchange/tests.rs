@@ -1792,7 +1792,6 @@ fn struct_member_initial_values_are_checked_against_the_member() {
     let ok = with("a5", "0", "0");
     assert_eq!(write(&read(&ok).unwrap()), ok);
     let ok = with("a0", "5", "0");
-    assert!(read(&with("a0", "5", "0")).is_ok());
     assert_eq!(write(&read(&ok).unwrap()), ok);
     for (bytes, detail) in [
         (

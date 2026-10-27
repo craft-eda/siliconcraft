@@ -5,7 +5,8 @@
 module struct_init_unsupported (
     input  logic [3:0] in,
     output logic [3:0] y,
-    output logic [3:0] z
+    output logic [3:0] z,
+    output logic [3:0] w
 );
   typedef struct {
     logic [3:0] f = in;
@@ -24,4 +25,11 @@ module struct_init_unsupported (
     return t.g;
   endfunction
   assign z = get(in);
+
+  // A result or an output argument starts with the member values; not carried. An input
+  // argument is written by the caller and is fine.
+  function automatic good_t mk(input logic c, input good_t v);
+    if (c) mk.g = v.g;
+  endfunction
+  assign w = mk(in[0], '{g: in}).g;
 endmodule

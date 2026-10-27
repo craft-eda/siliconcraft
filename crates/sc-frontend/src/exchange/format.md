@@ -156,8 +156,9 @@ walk is explicit and linear.
   type, with no initial value of its own, has the default value of the type as its `init`: a
   `pattern` of `const` nodes, with the member values and the values of Table 6-7 for the other
   members (IEEE 1800-2023 7.2.2, page 148). An initial value of the variable replaces it. A
-  net and an input port get none. A static variable of a subroutine whose type has such members
-  is the construct record `static`.
+  net and an input port get none. A static variable of a subroutine (not an argument) whose
+  type has such members is the construct record `static`; the result and an output argument
+  of such a type are the record `struct field initial value`.
 - A port with no internal symbol (an explicit port `.p()`) and a port that joins several
   internal ports (`.p({a, b})`) are construct records. The port is left out of the ports of
   the module and of the connections of every instance, so the two sides agree.
