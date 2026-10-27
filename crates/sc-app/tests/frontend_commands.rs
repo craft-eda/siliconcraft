@@ -1019,3 +1019,141 @@ fn section_registry_has_rtl() {
     let names: Vec<_> = reg.extensions().iter().map(|d| d.name).collect();
     assert_eq!(names, ["bit", "rtl", "word", "word.golden"]);
 }
+
+// ----- the step hash of `rtl.read` covers the bundle it reads (#177) -----
+
+/// A flow of `read` and `elaborate` where `read` also takes the header `inc/defs.svh` under
+/// the include directory `inc`, a root `INC` for it, and the exchange of the fake worker.
+/// `base` is the folder that holds `inc/` and `fake/`.
+fn bundle_flow(base: &Path, extra_header: Option<&Path>) -> String {
+    std::fs::create_dir_all(base.join("inc")).unwrap();
+    let defs = base.join("inc/defs.svh");
+    if !defs.exists() {
+        std::fs::write(&defs, "`define W 4\n").unwrap();
+    }
+    let mut read = fake_read(base, &write(&ff_exchange()));
+    let headers = read["headers"].as_array_mut().unwrap();
+    headers.push(json!(defs));
+    if let Some(h) = extra_header {
+        headers.push(json!(h));
+    }
+    read["include_dirs"] = json!([base.join("inc")]);
+    read["roots"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(format!("INC={}", base.join("inc").display())));
+    [
+        step("read", "rtl.read", &read),
+        step(
+            "elaborate",
+            "synth.elaborate",
+            &json!({"top": ["ff"], "parameters": []}),
+        ),
+    ]
+    .concat()
+}
+
+/// Resumes at `elaborate` from the run `a`; `Err` holds the code of a refusal.
+fn resume_elaborate(
+    dir: &Path,
+    name: &str,
+    flow: &str,
+    w: &sc_worker::Workers,
+) -> Result<(), String> {
+    let reg = registry();
+    let r = execute(
+        reg.clone(),
+        Invocation {
+            flow: Flow::parse(flow, "flow.toml", &reg).unwrap(),
+            opts: RunOptions {
+                from: Some("elaborate".to_owned()),
+                to: None,
+                set: Vec::new(),
+                hermetic: false,
+                python: false,
+                build: build(),
+                workers: w.clone(),
+            },
+            run_dir: Some(dir.join(name)),
+            input_run: Some(dir.join("a")),
+            sarif: None,
+            terminal: None,
+            notes: Vec::new(),
+        },
+    );
+    match r {
+        Ok(r) if r.ok => Ok(()),
+        Ok(r) => Err(format!("{r:?}")),
+        Err(e) => Err(e.code.as_str().to_owned()),
+    }
+}
+
+#[test]
+fn changed_header_refuses_resume_after_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = workers(dir.path());
+    let flow = bundle_flow(dir.path(), None);
+    let (a, _) = run_flow(dir.path(), "a", &flow, &w, None, None);
+    assert!(a.ok, "{a:?}");
+    resume_elaborate(dir.path(), "same", &flow, &w).unwrap();
+    // The header is in an include directory and in `headers`: its content is in the key.
+    std::fs::write(dir.path().join("inc/defs.svh"), "`define W 8\n").unwrap();
+    assert_eq!(
+        resume_elaborate(dir.path(), "stale", &flow, &w).unwrap_err(),
+        "APP0602"
+    );
+    assert!(!dir.path().join("stale").exists());
+}
+
+#[test]
+fn new_unlisted_file_under_include_dir_is_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = workers(dir.path());
+    let flow = bundle_flow(dir.path(), None);
+    let (a, ra) = run_flow(dir.path(), "a", &flow, &w, None, None);
+    assert!(a.ok, "{a:?}");
+    // `rtl.read` stores what `sources` and `headers` list; the include directories are
+    // logical names. A file in neither is not in the bundle, so adding one keeps the key.
+    let extra = dir.path().join("inc/extra.svh");
+    std::fs::write(&extra, "`define X 1\n").unwrap();
+    resume_elaborate(dir.path(), "same", &flow, &w).unwrap();
+    let (db, _) = checkpoint_design(&ra, "read");
+    let snap = db.snapshot().design;
+    let rtl = snap.ext::<Rtl>(&RTL).unwrap();
+    assert!(rtl.files().iter().all(|(_, l, _)| !l.contains("extra")));
+    // Listing it puts it in the bundle: the flow changes, so the stored run is stale.
+    let listed = bundle_flow(dir.path(), Some(&extra));
+    assert_eq!(
+        resume_elaborate(dir.path(), "stale", &listed, &w).unwrap_err(),
+        "APP0602"
+    );
+}
+
+/// The input digests of the `read` step in `config.lock`.
+fn read_digests(run: &Path) -> Value {
+    let text = std::fs::read_to_string(run.join("config.lock")).unwrap();
+    let lock: Value = serde_json::from_str(&text).unwrap();
+    lock["steps"]["read"]["inputs"].clone()
+}
+
+#[test]
+fn bundle_content_does_not_depend_on_the_checkout_path() {
+    let top = tempfile::tempdir().unwrap();
+    let w = workers(top.path());
+    let mut seen = Vec::new();
+    for name in ["one", "two/deeper"] {
+        let base = top.path().join(name);
+        std::fs::create_dir_all(&base).unwrap();
+        let flow = bundle_flow(&base, None);
+        let (r, run) = run_flow(&base, "a", &flow, &w, None, None);
+        assert!(r.ok, "{r:?}");
+        let (db, _) = checkpoint_design(&run, "read");
+        let rtl = db.snapshot().design.ext::<Rtl>(&RTL).unwrap().clone();
+        seen.push((rtl, read_digests(&run)));
+    }
+    // The stored bundle holds logical names, and the input digests are of content, so no
+    // checkout path is in them. (The step hash also covers the param strings, which are the
+    // paths as written in the flow: the same flow text gives the same hash.)
+    assert!(seen[0].0.content_eq(&seen[1].0));
+    assert_eq!(seen[0].1, seen[1].1);
+}

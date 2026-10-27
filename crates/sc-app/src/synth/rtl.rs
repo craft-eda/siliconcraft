@@ -31,7 +31,8 @@ pub(super) fn add(reg: &mut Registry) {
 pub struct RtlReadParams {
     /// The source files, in compilation order.
     pub sources: Vec<String>,
-    /// The headers that `` `include `` can reach.
+    /// The headers that `` `include `` can reach. Only the files listed here and in `sources`
+    /// are read; a file that is only under an include directory or root is not.
     #[serde(default)]
     pub headers: Vec<String>,
     /// The directories searched for includes, in order.

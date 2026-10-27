@@ -33,6 +33,8 @@ Not hashed: non-semantic knobs and the tool version. A file path is a param, so 
 
 `config.lock` records the semantic knobs of the run, the identity (tool, architecture, instruction set level and worker pins: name to `<version> blake3:<hex>`, empty without a manifest), the schema hash and, for each enabled step, its hash, knobs and input digests. `config.local` records the non-semantic knobs. The hash of the knob schema is the blake3 of the canonical JSON of all knob definitions in name order.
 
+A command that only stores a directory name (`rtl.read` `include_dirs` and `roots`) declares it as a plain string: the string is in the key, the files under it are not, because the command does not read them. A file that a command reads must be a declared input. `rtl.read` reads exactly its `sources` and `headers`, so those are inputs (see RTL frontend).
+
 ## Evidence
 
 - Spec sections 5 and 7.4.
