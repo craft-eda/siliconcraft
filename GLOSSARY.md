@@ -95,7 +95,9 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Severity policy | The per-code setting `allow`, `warn` or `deny` that drops or changes warnings and notes; errors stay errors. | `app::Policy` |
 | Slang exchange | The versioned canonical JSON that the slang worker writes: the elaborated design in flat tables, with construct records for anything outside the schema. | `sc_frontend::exchange` |
 | Slang worker | The pinned C++ binary `sc-slang-worker` that elaborates a request bundle with slang and writes a slang exchange. It is built by nix from slang v12.1 and run only as a worker process. | `workers/slang` |
+| Slew threshold | The fractions of the supply swing between which a Liberty slew is measured: lower (default 20 percent) and upper (default 80 percent), for rise and fall. The library stores them with the input and output delay thresholds and the slew derate (`db::library::Thresholds`). | `db::library::Thresholds` |
 | Snapshot | An immutable, consistent read view of the database at one epoch. | `db::Snapshot` |
+| Source units | The time and capacitance units of the Liberty source, stored in ps and fF in the library. | `db::library::SourceUnits` |
 | Stability tier | Whether a knob or command is `stable` or `experimental`. | |
 | Step | A node in a flow: a command, knob overrides and an enable switch, with checkpoint inputs and outputs. | `app::Step` |
 | Step contract | The design facts a command requires, provides and invalidates. `prepare` checks them across the flow before any step runs. | `api::command::CommandMeta` |
