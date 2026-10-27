@@ -6,7 +6,7 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stabilit
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::knob::Knobs;
 use sc_frontend::codes::{NO_RTL, NO_TOP, PARAM_OVERRIDE};
-use sc_frontend::lower::{LowerOptions, lower};
+use sc_frontend::lower::{LowerOptions, lower_checked};
 use sc_frontend::rtl::{RTL, Rtl};
 use sc_frontend::slang;
 use sc_kernel::Ctx;
@@ -105,57 +105,73 @@ impl Command<Ctx> for ElaborateCmd {
             ));
         };
         let wenv = WorkerEnv::of(&ctx.env)?;
-        let opts = LowerOptions::from_knobs(&ctx.env.knobs)?;
-        let word = WordKnobs::from_values(&ctx.env.knobs)?;
-        let onehot = u64::try_from(word.onehot_conflicts).unwrap_or(0);
         let done = slang::elaborate(&wenv, rtl, &p.top, &params);
-        let mut diags = Vec::new();
         let done = match done {
             Ok(d) => d,
             Err(d) => return Err(fail(ctx, d, "elaborating")),
         };
-        diags.extend(done.diags);
-        let lowered = match lower(&done.exchange, &opts, design.libs.as_deref()) {
-            Ok(l) => l,
-            Err(mut d) => {
-                diags.append(&mut d);
-                return Err(fail(ctx, diags, "elaborating"));
-            }
-        };
-        diags.extend(lowered.diags);
-        let report = verify(
-            &lowered.ir,
-            &design.dp_regions,
-            &VerifyOptions::structural(onehot),
-        );
-        diags.extend(report.diags);
-        if diags.iter().any(|d| d.severity() == Severity::Error) {
+        let job = ctx.env.job.clone();
+        finish(ctx, done, &|| job.check())
+    }
+}
+
+/// Lowers and verifies the exchange of `done` and sets the `word` extension. `check` is the
+/// cancellation of the job: it runs before the lowering, before each module and before the
+/// commit, and a failed check returns its diagnostic and commits nothing.
+fn finish(
+    ctx: &mut Ctx,
+    done: slang::Elaborated,
+    check: &dyn Fn() -> Result<(), Diagnostic>,
+) -> Result<Elaborated, Diagnostic> {
+    let snap = ctx.db.snapshot();
+    let design = &snap.design;
+    let opts = LowerOptions::from_knobs(&ctx.env.knobs)?;
+    let word = WordKnobs::from_values(&ctx.env.knobs)?;
+    let onehot = u64::try_from(word.onehot_conflicts).unwrap_or(0);
+    let mut diags = done.diags;
+    let lowered = match lower_checked(&done.exchange, &opts, design.libs.as_deref(), check) {
+        Ok(l) => l,
+        Err(mut d) => {
+            // A cancel is the only diagnostic of the lowering, and the worker's are no error.
+            diags.append(&mut d);
             return Err(fail(ctx, diags, "elaborating"));
         }
-        let ir = lowered.ir;
-        let modules = ir.modules();
-        let op_total: usize = modules.iter().map(|m| ir.ops_of(*m).len()).sum();
-        let tops = lowered
-            .tops
-            .iter()
-            .map(|m| ir.module_name(*m).to_owned())
-            .collect();
-        let out = Elaborated {
-            modules: u32::try_from(modules.len()).unwrap_or(u32::MAX),
-            ops: u32::try_from(op_total).unwrap_or(u32::MAX),
-            tops,
-        };
-        let mut t = ctx.db.begin();
-        if let Err(e) = t.set_extension(Arc::new(ir)) {
-            drop(t);
-            return Err(Diagnostic::from(e));
-        }
-        let _ = t.commit("synth.elaborate");
-        for d in diags {
-            ctx.env.emit(d);
-        }
-        Ok(out)
+    };
+    diags.extend(lowered.diags);
+    check()?;
+    let report = verify(
+        &lowered.ir,
+        &design.dp_regions,
+        &VerifyOptions::structural(onehot),
+    );
+    diags.extend(report.diags);
+    if diags.iter().any(|d| d.severity() == Severity::Error) {
+        return Err(fail(ctx, diags, "elaborating"));
     }
+    check()?;
+    let ir = lowered.ir;
+    let modules = ir.modules();
+    let op_total: usize = modules.iter().map(|m| ir.ops_of(*m).len()).sum();
+    let tops = lowered
+        .tops
+        .iter()
+        .map(|m| ir.module_name(*m).to_owned())
+        .collect();
+    let out = Elaborated {
+        modules: u32::try_from(modules.len()).unwrap_or(u32::MAX),
+        ops: u32::try_from(op_total).unwrap_or(u32::MAX),
+        tops,
+    };
+    let mut t = ctx.db.begin();
+    if let Err(e) = t.set_extension(Arc::new(ir)) {
+        drop(t);
+        return Err(Diagnostic::from(e));
+    }
+    let _ = t.commit("synth.elaborate");
+    for d in diags {
+        ctx.env.emit(d);
+    }
+    Ok(out)
 }
 
 /// Whether `name` is an identifier: `[A-Za-z_][A-Za-z0-9_$]*`.
@@ -165,4 +181,83 @@ fn is_identifier(name: &str) -> bool {
         .next()
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use sc_db::Db;
+    use sc_frontend::FrontendKnobs;
+    use sc_frontend::exchange::build::ExBuilder;
+    use sc_kernel::{Ctx, Job};
+    use sc_word::{WORD, WordIr, WordKnobs};
+
+    use super::*;
+
+    /// A context with the knobs of the frontend and the Word IR at their defaults.
+    fn ctx() -> Ctx {
+        let mut c = Ctx::new(Db::new());
+        for d in FrontendKnobs::defs().into_iter().chain(WordKnobs::defs()) {
+            c.env.knobs.insert(d.name, d.default);
+        }
+        c
+    }
+
+    /// What the worker would answer: two modules, `a` and its caller `top`.
+    fn done() -> slang::Elaborated {
+        let mut ex = ExBuilder::new();
+        let bit = ex.bits(1, false, false);
+        let mut leaf = ex.module("a");
+        let (inp, out) = (leaf.input("x", bit), leaf.output("y", bit));
+        let (lhs, rhs) = (leaf.refv(out), leaf.refv(inp));
+        leaf.assign(lhs, rhs);
+        let callee = leaf.done();
+        let mut top = ex.module("top");
+        let (inp, out) = (top.input("x", bit), top.output("y", bit));
+        let (rin, rout) = (top.refv(inp), top.refv(out));
+        top.inst("u", callee, &[Some(rin), Some(rout)]);
+        top.done();
+        slang::Elaborated {
+            exchange: ex.finish(&[1]),
+            diags: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn cancel_during_lowering_gives_the_cancel_code_and_commits_nothing() {
+        // The checks run before the lowering, before each module, assignment, procedure,
+        // instance and resolve, after the modules, before the verifier and before the commit: a
+        // cancel at any of them fails the command with `KRN0003`.
+        let total = Cell::new(0u32);
+        finish(&mut ctx(), done(), &|| {
+            total.set(total.get() + 1);
+            Ok(())
+        })
+        .unwrap();
+        // 1 + (module, assignment, resolve) + (module, instance, resolve) + 1 + 2.
+        assert_eq!(total.get(), 10);
+        for at in 1..=total.get() {
+            let mut c = ctx();
+            let job = Job::default();
+            let calls = Cell::new(0u32);
+            let check = || {
+                calls.set(calls.get() + 1);
+                if calls.get() == at {
+                    job.cancel();
+                }
+                job.check()
+            };
+            let d = finish(&mut c, done(), &check).unwrap_err();
+            assert_eq!(d.code().as_str(), "KRN0003", "cancel at check {at}");
+            assert_eq!(calls.get(), at, "the command went on after the cancel");
+            assert!(c.db.snapshot().design.ext::<WordIr>(&WORD).is_none());
+            assert!(c.db.undo().is_err(), "a cancelled elaboration committed");
+        }
+        // Without a cancel the same exchange commits the Word IR.
+        let mut c = ctx();
+        let out = finish(&mut c, done(), &|| Ok(())).unwrap();
+        assert_eq!(out.tops, ["top"]);
+        assert!(c.db.snapshot().design.ext::<WordIr>(&WORD).is_some());
+    }
 }

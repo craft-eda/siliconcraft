@@ -89,6 +89,8 @@ fn function_pins(f: &Function) -> Vec<usize> {
 /// A module that fails gives its errors and the run goes on with the next one; a module that
 /// instantiates a module that failed is skipped, with one note.
 ///
+/// `check` runs before each module; when it fails, its diagnostic alone is the error.
+///
 /// # Errors
 /// The errors of every module that fails and the notes and warnings of the run, sorted by place.
 pub(crate) fn lower_modules(
@@ -97,6 +99,7 @@ pub(crate) fn lower_modules(
     libs: Option<&LibSet>,
     fold: &mut Fold,
     diags: &mut Vec<Diagnostic>,
+    check: &dyn Fn() -> Result<(), Diagnostic>,
 ) -> Result<(WordIr, Vec<WModuleId>), Errors> {
     let names = module_names(ex);
     let layouts = Layouts::new(ex);
@@ -106,6 +109,7 @@ pub(crate) fn lower_modules(
     let mut cells: BTreeMap<String, Callee> = BTreeMap::new();
     let mut errors: Errors = Vec::new();
     for (mi, md) in ex.modules.iter().enumerate() {
+        check().map_err(|d| vec![d])?;
         let failed = md
             .insts
             .iter()
@@ -137,6 +141,7 @@ pub(crate) fn lower_modules(
             cells: &mut cells,
             fold: &mut *fold,
             diags: &mut *diags,
+            check,
         };
         match run.module(md, name) {
             Ok(c) => callees.push(Some(c)),
@@ -175,6 +180,9 @@ struct Run<'r> {
     cells: &'r mut BTreeMap<String, Callee>,
     fold: &'r mut Fold,
     diags: &'r mut Vec<Diagnostic>,
+    /// The cancellation check, run before each assignment, procedure and instance and before
+    /// the drivers are resolved.
+    check: &'r dyn Fn() -> Result<(), Diagnostic>,
 }
 
 /// An instance with its callee and its connections, one per port of the callee.
@@ -270,6 +278,7 @@ impl Run<'_> {
             }
         }
         for (k, a) in md.assigns.iter().enumerate() {
+            (self.check)().map_err(|d| vec![d])?;
             drivers.at_assign(k);
             if let Err(e) = assign(&mut cx, &mut drivers, self.layouts, (a.lhs, a.rhs), &a.span) {
                 errs.push(e);
@@ -277,18 +286,21 @@ impl Run<'_> {
         }
         let mut regs = std::collections::BTreeSet::new();
         for (p, u) in md.procs.iter().zip(&units) {
+            (self.check)().map_err(|d| vec![d])?;
             if let Err(e) = lower_proc(&mut cx, &mut drivers, self.layouts, p, u, &mut regs) {
                 errs.push(e);
             }
         }
         register_inits(&mut cx, &regs);
         for (inst, call) in md.insts.iter().zip(&calls) {
+            (self.check)().map_err(|d| vec![d])?;
             if let Err(e) = instance(&mut cx, &mut drivers, self.layouts, inst, call) {
                 errs.push(e);
             }
         }
         output_ports(&mut cx, &mut drivers, &leaves, &mut errs);
         let merged = drivers.take_merged_ops();
+        (self.check)().map_err(|d| vec![d])?;
         if errs.is_empty() {
             if let Err(mut e) = drivers.resolve(&mut cx) {
                 errs.append(&mut e);

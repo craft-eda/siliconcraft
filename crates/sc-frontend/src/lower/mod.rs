@@ -239,12 +239,41 @@ pub fn lower(
     opts: &LowerOptions,
     libs: Option<&LibSet>,
 ) -> Result<Lowered, Vec<Diagnostic>> {
+    lower_checked(ex, opts, libs, &|| Ok(()))
+}
+
+/// [`lower`] that calls `check` before each module, for cancellation. When `check` fails, the
+/// run stops and its diagnostic is the only one returned.
+///
+/// # Errors
+/// The diagnostic of `check`, else as [`lower`].
+pub fn lower_checked(
+    ex: &Exchange,
+    opts: &LowerOptions,
+    libs: Option<&LibSet>,
+    check: &dyn Fn() -> Result<(), Diagnostic>,
+) -> Result<Lowered, Vec<Diagnostic>> {
+    check().map_err(|d| vec![d])?;
     let mut diags = classify(ex);
     if diags.iter().any(|d| d.severity() == Severity::Error) {
         return Err(diags);
     }
     let mut fold = Fold::default();
-    let lowered = module::lower_modules(ex, opts, libs, &mut fold, &mut diags);
+    let stopped = std::cell::RefCell::new(None);
+    let module_check = || {
+        // After a failed check the run only unwinds: the check is not asked again.
+        if let Some(d) = stopped.borrow().clone() {
+            return Err(d);
+        }
+        check().inspect_err(|d| {
+            stopped.replace(Some(d.clone()));
+        })
+    };
+    let lowered = module::lower_modules(ex, opts, libs, &mut fold, &mut diags, &module_check);
+    if let Some(d) = stopped.take() {
+        return Err(vec![d]);
+    }
+    check().map_err(|d| vec![d])?;
     match lowered {
         Ok((ir, tops)) => {
             let peaks = fold.peaks();
@@ -300,6 +329,50 @@ mod tests {
         b.construct(context, name, span());
         b.module("t").done();
         b.finish(&[0])
+    }
+
+    #[test]
+    fn a_failed_check_stops_the_run_with_its_diagnostic_only() {
+        // Three modules; the job is cancelled at each check in turn.
+        let mut b = ExBuilder::new();
+        let t = b.bits(1, false, false);
+        for name in ["a", "b", "c"] {
+            let mut m = b.module(name);
+            let (inp, out) = (m.input("x", t), m.output("y", t));
+            let (ly, rx) = (m.refv(out), m.refv(inp));
+            m.assign(ly, rx);
+            m.done();
+        }
+        let ex = b.finish(&[0, 1, 2]);
+        // Checks: one before the run, before each module, assignment and resolve, and one
+        // after the modules: 1 + 3 * 3 + 1.
+        let total = std::cell::Cell::new(0u32);
+        lower_checked(&ex, &OPTS, None, &|| {
+            total.set(total.get() + 1);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(total.get(), 11);
+        for at in 1..=total.get() {
+            let job = sc_kernel::Job::default();
+            let calls = std::cell::Cell::new(0u32);
+            let check = || {
+                calls.set(calls.get() + 1);
+                if calls.get() == at {
+                    job.cancel();
+                }
+                job.check()
+            };
+            let d = lower_checked(&ex, &OPTS, None, &check)
+                .err()
+                .unwrap_or_else(|| panic!("check {at} did not stop the run"));
+            assert_eq!(calls.get(), at, "the run went on after the failed check");
+            assert_eq!(d.len(), 1, "{d:#?}");
+            assert_eq!(d[0].code().as_str(), "KRN0003");
+        }
+        // Without a cancel the run lowers all three.
+        let l = lower_checked(&ex, &OPTS, None, &|| Ok(())).unwrap();
+        assert_eq!(l.tops.len(), 3);
     }
 
     #[test]
