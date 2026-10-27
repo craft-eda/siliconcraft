@@ -277,8 +277,9 @@ pub const CODES: &[CodeInfo] = &[
         summary: "clock without waveform",
         explanation: "`create_clock` has no `-waveform`. The clock rises at 0 and falls at half \
                       its period (50 percent duty cycle). SDC 2.2 gives only the syntax \
-                      `[-waveform edge_list]` (p17), so this default is an owner decision. The message names the clock. Add `-waveform` to \
-                      state the edges. Severity: note.",
+                      `[-waveform edge_list]` (p17) and no default; this default is the \
+                      timer's own. The message names the clock. Add `-waveform` to state the \
+                      edges. Severity: note.",
     },
     CodeInfo {
         code: WRONG_KIND,

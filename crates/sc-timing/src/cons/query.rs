@@ -122,14 +122,21 @@ impl Cx<'_> {
         );
     }
 
-    /// `find` on the source, with a spent budget reported as `TIM0107` at `at`.
+    /// `find` on the source, with a spent budget reported as `TIM0107` at `at`. Any other
+    /// error of the source is kept as it is.
     fn find(&mut self, kind: QueryKind, text: &str, file: u32, at: SrcSpan) -> Option<Vec<ObjRef>> {
         let pat = Pattern::parse(text);
-        let found = self.src.find(kind, &pat, &mut self.budget).ok();
-        if found.is_none() {
-            self.budget_spent(text, file, at);
+        match self.src.find(kind, &pat, &mut self.budget) {
+            Ok(found) => Some(found),
+            Err(e) if e.code().as_str() == LOOKUP_BUDGET.as_str() => {
+                self.budget_spent(text, file, at);
+                None
+            }
+            Err(e) => {
+                self.diags.push(e);
+                None
+            }
         }
-        found
     }
 
     /// The objects of `want` whose name matches the pattern `text`.

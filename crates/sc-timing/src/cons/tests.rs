@@ -845,7 +845,7 @@ fn contradicting_latency_options_are_tim0219() {
 }
 
 #[test]
-fn generated_clock_before_task_13_is_tim0203() {
+fn generated_clock_before_issue_201_is_tim0203() {
     let fx = design();
     let text = format!(
         "{U}{CLK}create_generated_clock -name g -source [get_ports clk] -divide_by 2 [get_pins u1/g/Y]\n"
@@ -975,8 +975,8 @@ fn a_spent_lookup_budget_is_tim0107_with_the_query_span() {
     let (g, _) = Graph::build(&input, &lib, &Job::new(None), src.names()).unwrap();
     let text = format!("{U}create_clock -name c -period 10 [get_pins u1*]\n");
     let cons = parse(&[("t.sdc", &text)]);
-    // A source that answers every lookup with a spent budget.
-    struct Broke<'a>(&'a dyn crate::source::ObjectIndex);
+    // A source that answers every lookup with the error of code `.1`.
+    struct Broke<'a>(&'a dyn crate::source::ObjectIndex, sc_api::diag::Code);
     impl crate::source::ObjectIndex for Broke<'_> {
         fn kinds(&self) -> crate::source::ObjKinds {
             self.0.kinds()
@@ -988,7 +988,7 @@ fn a_spent_lookup_budget_is_tim0107_with_the_query_span() {
             _: &mut u64,
         ) -> Result<Vec<ObjRef>, Diagnostic> {
             Err(Diagnostic::new(
-                LOOKUP_BUDGET,
+                self.1.clone(),
                 format!(
                     "matching the pattern `{}` took more steps than the budget of the lookup allows",
                     p.as_str()
@@ -1008,11 +1008,20 @@ fn a_spent_lookup_budget_is_tim0107_with_the_query_span() {
             self.0.lib_cell(c)
         }
     }
-    let broke = Broke(src.objects());
+    let broke = Broke(src.objects(), LOOKUP_BUDGET);
     let d = resolve(&cons, &broke, &g, &lib, None).unwrap_err();
     let hit = only(&d, LOOKUP_BUDGET.as_str());
     assert_eq!(span_text(&text, &hit), "[get_pins u1*]");
     assert!(hit.message.contains("`u1*`"));
+    // Any other error of the source is kept as it is, never reported as a spent budget.
+    let broke = Broke(src.objects(), INVARIANT);
+    let d = resolve(&cons, &broke, &g, &lib, None).unwrap_err();
+    let hit = only(&d, INVARIANT.as_str());
+    assert!(hit.message.contains("`u1*`"));
+    assert!(
+        !d.iter()
+            .any(|x| x.code().as_str() == LOOKUP_BUDGET.as_str())
+    );
 }
 
 /// `design()` with a flop `r_reg` added to the top module.
