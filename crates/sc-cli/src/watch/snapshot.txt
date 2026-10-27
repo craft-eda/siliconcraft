@@ -1,0 +1,18 @@
+┌ sc watch out/run1 ───────────────────────────────────────────────────┐
+│steps: 1 ok, 0 failed, 0 disabled, 1 running                          │
+│diagnostics: 1 errors, 1 warnings, 0 notes   lines: 6 (1 malformed)   │
+└──────────────────────────────────────────────────────────────────────┘
+┌ steps ───────────────────────────────────────────────────────────────┐
+│ok       load     lib.load                                            │
+│running  place    place.run  E1 W1 N0                                 │
+│                                                                      │
+│                                                                      │
+└──────────────────────────────────────────────────────────────────────┘
+┌ diagnostics: all (3/3, following) ───────────────────────────────────┐
+│[W] API0005 place: metric value not finite                            │
+│[E] API0001 place: second                                             │
+│[W] watch: line 6 is longer than the limit and was skipped            │
+│                                                                      │
+│                                                                      │
+└──────────────────────────────────────────────────────────────────────┘
+q quit   f filter   up/down/PgUp/PgDn scroll   End follow

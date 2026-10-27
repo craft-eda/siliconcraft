@@ -19,9 +19,14 @@ path = "src/main.rs"
 [features]
 # Tracy profiling of the step spans. Off by default: it builds the Tracy C++ client.
 tracy = ["sc-app/tracy"]
+# `sc watch`: a terminal dashboard that follows a run directory. Off by default: it pulls in ratatui.
+tui = ["dep:ratatui"]
 
 [dependencies]
 clap = { version = "4.6.7", features = ["string"] }
+ratatui = { version = "0.30.2", default-features = false, features = [
+  "crossterm",
+], optional = true }
 sc-api = { path = "../sc-api" }
 sc-app = { path = "../sc-app" }
 sc-io = { path = "../sc-io" }

@@ -5,7 +5,7 @@
 Layer 5, see `xtask/layers.toml`. Owns the `sc` command line: the clap command tree generated from the registry (`args.rs`), output and exit codes, `sc explain` and the flow entry point (`lib.rs`, `main.rs`).
 
 - It holds no engine or command logic. A command is added to the registry in `sc-app`, and the CLI picks it up.
-- Design pages: `flows-and-step-hashes.md`, `run-directory-and-resume.md`.
+- Design pages: `flows-and-step-hashes.md`, `run-directory-and-resume.md`, `terminal-dashboard.md`.
 
 ## Invariants
 
@@ -14,6 +14,7 @@ Layer 5, see `xtask/layers.toml`. Owns the `sc` command line: the clap command t
 - An unknown code given to `sc explain` is an error (`explain_unknown`).
 - `--hermetic` rejects Python hooks (`hermetic_rejects_python_hook` in `tests/cli.rs`).
 - `tests/sky130.rs` needs `SC_SKY130_HD`, which `nix develop` sets.
+- `sc watch` (`src/watch/`, feature `tui`, off by default) is display only: it opens `events.jsonl` read-only, never writes into the run directory, uses no thread and no clock. Reading is capped (line, poll, lists, text); a bad line is a row in the list, never a panic. Keep the model and `tail.rs` free of terminal code. Run its tests with `--features tui`; `cargo xtask ci` does.
 
 ## Recurring mistakes
 

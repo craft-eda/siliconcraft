@@ -55,6 +55,20 @@ pub fn run() -> Result<()> {
         "cargo",
         &["check", "-p", "sc-cli", "--features", "tracy", "--locked"],
     )?;
+    // `sc watch` is behind the `tui` feature. The clippy run above covers it (all features);
+    // the workspace tests below do not.
+    cmd::run(
+        "cargo",
+        &[
+            "nextest",
+            "run",
+            "-p",
+            "sc-cli",
+            "--features",
+            "tui",
+            "--locked",
+        ],
+    )?;
     cmd::run_with(
         "cargo",
         &[

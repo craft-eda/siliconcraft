@@ -255,6 +255,26 @@ fn explain_unknown() {
     assert!(err.contains("APP0401"), "{err}");
 }
 
+/// The test harness has no terminal, so `sc watch` refuses with `APP0405` before it touches
+/// the run directory.
+#[cfg(feature = "tui")]
+#[test]
+fn watch_without_terminal_is_app0405() {
+    let d = tempfile::tempdir().unwrap();
+    let (code, out, err) = go(&["watch", d.path().to_str().unwrap()]);
+    assert_eq!(code, 1, "{err}");
+    assert!(out.is_empty(), "{out}");
+    assert!(err.contains("APP0405"), "{err}");
+    assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
+}
+
+#[cfg(feature = "tui")]
+#[test]
+fn watch_needs_a_run_argument() {
+    let (code, _, err) = go(&["watch"]);
+    assert_eq!(code, 2, "{err}");
+}
+
 #[test]
 fn flow_run_writes_run_dir() {
     let d = tempfile::tempdir().unwrap();

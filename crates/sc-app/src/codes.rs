@@ -95,6 +95,8 @@ pub(crate) const HERMETIC_OPT_OUT: Code = Code::error("APP0402");
 pub(crate) const HERMETIC_PYTHON: Code = Code::error("APP0403");
 /// A Python hook needs the Python front-end.
 pub(crate) const PYTHON_FRONT_END: Code = Code::error("APP0404");
+/// `sc watch` needs a terminal on standard input and output.
+pub const WATCH_NO_TERMINAL: Code = Code::error("APP0405");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -414,6 +416,11 @@ pub const CODES: &[CodeInfo] = &[
         code: PYTHON_FRONT_END,
         summary: "a Python hook needs the Python front-end",
         explanation: "A selected step has a hook that runs Python code, and this front-end cannot run Python. Run the flow from the Python front-end or replace the hook with a command hook. The message names the step. Severity: error.",
+    },
+    CodeInfo {
+        code: WATCH_NO_TERMINAL,
+        summary: "sc watch needs a terminal",
+        explanation: "`sc watch` draws a dashboard, so standard input and standard output must both be a terminal. It was started with one of them redirected, for example in a pipe or a CI job. Run it in an interactive terminal, or read `events.jsonl` of the run directory directly. Severity: error.",
     },
     CodeInfo {
         code: FACT_MISSING,

@@ -5,6 +5,8 @@
 //! all of them.
 
 pub mod args;
+#[cfg(feature = "tui")]
+mod watch;
 
 use std::ffi::{OsStr, OsString};
 use std::io::{IsTerminal, Write};
@@ -182,6 +184,17 @@ pub fn run(
             io.print(n);
         }
         return explain(&reg, leaf, &mut io);
+    }
+    #[cfg(feature = "tui")]
+    if path == ["watch"] {
+        for n in notes {
+            io.print(n);
+        }
+        let run = required(leaf, "run");
+        return match watch::watch(std::path::Path::new(&run)) {
+            Ok(()) => 0,
+            Err(d) => io.fail(d),
+        };
     }
     let target = if path == ["flow", "run"] {
         Target::File(required(leaf, "file"))

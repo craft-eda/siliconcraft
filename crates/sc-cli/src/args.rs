@@ -296,8 +296,8 @@ fn flow_command() -> Command {
         )
 }
 
-/// The `sc` command tree: the built-ins `flow run` and `explain`, and one subcommand per
-/// registry command.
+/// The `sc` command tree: the built-ins `flow run`, `explain` and (with the `tui` feature)
+/// `watch`, and one subcommand per registry command.
 #[must_use]
 pub fn command(reg: &Registry, build: &BuildId) -> Command {
     let mut tree = BTreeMap::new();
@@ -365,6 +365,24 @@ pub fn command(reg: &Registry, build: &BuildId) -> Command {
                         .required(true),
                 ),
         );
+    #[cfg(feature = "tui")]
+    {
+        root = root.subcommand(
+            Command::new("watch")
+                .about("Show a dashboard of a run: steps, diagnostics and malformed lines")
+                .long_about(
+                    "Follow `events.jsonl` of a run directory in a terminal dashboard. It only \
+                     reads the run directory and never slows the run.",
+                )
+                .arg(
+                    Arg::new("run")
+                        .value_name("RUN")
+                        .value_hint(ValueHint::DirPath)
+                        .required(true)
+                        .help("The run directory"),
+                ),
+        );
+    }
     for (n, node) in &tree {
         root = root.subcommand(node_command(n, n, node));
     }
