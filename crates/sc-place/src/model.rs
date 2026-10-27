@@ -18,7 +18,8 @@ use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Orient, Point, Rect};
-use sc_core::id::{InstId, LibCellId, ModuleId, PortId};
+use sc_core::id::{InstId, LibCellId, PortId};
+use sc_db::hier::{join_nets, module_prefixes};
 use sc_db::library::model::MasterClass;
 use sc_db::{BlockageKind, Csr, MasterRef, PlaceStatus, RegionKind, Snapshot};
 use sc_kernel::Job;
@@ -357,125 +358,6 @@ fn centre2(mut it: impl Iterator<Item = Rect>) -> Option<[i32; 2]> {
     ])
 }
 
-/// Net classes: nets that a module boundary joins. The lowest net ID is the class.
-struct NetClasses {
-    parent: Vec<u32>,
-}
-
-impl NetClasses {
-    fn new(n: usize) -> Self {
-        NetClasses {
-            parent: (0..to_u32(n)).collect(),
-        }
-    }
-
-    fn find(&mut self, mut a: u32) -> u32 {
-        while self.parent[a as usize] != a {
-            let up = self.parent[a as usize];
-            self.parent[a as usize] = self.parent[up as usize];
-            a = self.parent[a as usize];
-        }
-        a
-    }
-
-    fn join(&mut self, a: u32, b: u32) {
-        let (a, b) = (self.find(a), self.find(b));
-        self.parent[a.max(b) as usize] = a.min(b);
-    }
-}
-
-/// The modules below the top module, with the path prefix of each (`""` for the top module,
-/// `"u1/"` for the module of instance `u1`), or the shared module that makes the hierarchy not
-/// a tree.
-fn walk_hierarchy(snap: &Snapshot) -> Result<Vec<Option<String>>, Diagnostic> {
-    let d = &snap.design;
-    let mut prefix: Vec<Option<String>> = vec![None; d.modules.len() as usize];
-    let Some(top) = d.top else {
-        return Ok(prefix);
-    };
-    let mut by_module: Vec<Vec<u32>> = vec![Vec::new(); d.modules.len() as usize];
-    for i in 0..d.insts.len() {
-        if d.insts.is_alive(InstId::new(i)) {
-            by_module[d.insts.parent.get(i).index()].push(i);
-        }
-    }
-    prefix[top.index()] = Some(String::new());
-    let mut stack = vec![top];
-    let mut shared: Option<(String, String, u32)> = None;
-    while let Some(m) = stack.pop() {
-        let base = prefix[m.index()].clone().unwrap_or_default();
-        for &i in &by_module[m.index()] {
-            let MasterRef::Module(sub) = *d.insts.master.get(i) else {
-                continue;
-            };
-            let name = d.names.get(d.insts.name.get(i).raw());
-            if prefix[sub.index()].is_some() {
-                let module = d.names.get(d.modules.name.get(sub.raw()).raw());
-                shared = Some(match shared {
-                    None => (format!("{base}{name}"), module.to_string(), 1),
-                    Some((f, mo, n)) => (f, mo, n + 1),
-                });
-            } else {
-                prefix[sub.index()] = Some(format!("{base}{name}/"));
-                stack.push(sub);
-            }
-        }
-    }
-    if let Some((inst, module, n)) = shared {
-        return Err(Diagnostic::new(
-            HIERARCHICAL,
-            format!(
-                "instance `{inst}` is a second instance of module `{module}`, or an instance inside it ({n} in all); run design.uniquify"
-            ),
-        ));
-    }
-    Ok(prefix)
-}
-
-/// Joins the nets on the two sides of every module instance: a pin of the instance and the
-/// port of its module with the same name and bit.
-fn join_nets(snap: &Snapshot, prefix: &[Option<String>]) -> NetClasses {
-    let d = &snap.design;
-    let mut classes = NetClasses::new(d.nets.len() as usize);
-    let mut ports: HashMap<(ModuleId, u32, i32), u32> = HashMap::new();
-    for p in 0..d.ports.len() {
-        let id = PortId::new(p);
-        let module = *d.ports.module.get(p);
-        if d.ports.is_alive(id)
-            && prefix[module.index()].is_some()
-            && let Some(net) = d.ports.net_of(id)
-        {
-            let bit = d.ports.bit_of(id).unwrap_or(i32::MIN);
-            ports
-                .entry((module, d.ports.name.get(p).raw(), bit))
-                .or_insert(net.raw());
-        }
-    }
-    if ports.is_empty() {
-        return classes;
-    }
-    for p in 0..d.pins.len() {
-        let inst = *d.pins.inst.get(p);
-        let MasterRef::Module(sub) = *d.insts.master.get(inst.raw()) else {
-            continue;
-        };
-        if !*d.pins.alive.get(p) || !d.insts.is_alive(inst) || prefix[sub.index()].is_none() {
-            continue;
-        }
-        let Some(outer) = *d.pins.net.get(p) else {
-            continue;
-        };
-        let bit = d
-            .pins
-            .bit_of(sc_core::id::PinId::new(p))
-            .unwrap_or(i32::MIN);
-        if let Some(&inner) = ports.get(&(sub, d.pins.port.get(p).raw(), bit)) {
-            classes.join(outer.raw(), inner);
-        }
-    }
-    classes
-}
-
 impl PlaceModel {
     /// Builds the model of `snap`.
     ///
@@ -500,8 +382,16 @@ impl PlaceModel {
         let rows = read_rows(snap)?;
         let libs = d.libs.as_ref();
         let top = d.top;
-        let prefix = walk_hierarchy(snap)?;
-        let mut classes = join_nets(snap, &prefix);
+        let prefix = module_prefixes(d).map_err(|s| {
+            Diagnostic::new(
+                HIERARCHICAL,
+                format!(
+                    "instance `{}` is a second instance of module `{}`, or an instance inside it ({} in all); run design.uniquify",
+                    s.inst, s.module, s.count
+                ),
+            )
+        })?;
+        let mut classes = join_nets(d, &prefix);
 
         // Regions with members.
         let mut region: Option<(String, String, u32)> = None;

@@ -14,6 +14,7 @@ pub mod ext;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub mod fuzz;
+pub mod hier;
 pub mod journal;
 pub mod library;
 pub mod libset;
