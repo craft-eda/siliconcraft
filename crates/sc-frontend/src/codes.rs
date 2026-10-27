@@ -181,6 +181,8 @@ pub const RTL0248: Code = Code::error("RTL0248");
 pub const RTL0249: Code = Code::error("RTL0249");
 /// A constant table read with a computed index has more bits than `frontend.array_warn_bits`.
 pub const RTL0250: Code = Code::warning("RTL0250");
+/// The check for a temporary shared by plain `always` procedures stopped.
+pub const RTL0251: Code = Code::note("RTL0251");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::note("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -717,6 +719,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "One of several tri-state drivers of a net has data that reads a net that can be z: a net with undriven bits, a tri-state driver, or an assignment that reads such a net. Where that driver is enabled it drives z, which Table 6-2 of IEEE 1800-2023 treats as no driver, and the two-state data of the merge cannot say so. The message names the driver, the net it drives and the net it reads. Drive the data from a net that is never z, or read it through a variable. Severity: error.",
     },
     CodeInfo {
+        code: RTL0251,
+        summary: "check of a shared temporary stopped",
+        explanation: "Several plain `always` procedures write one variable. It would be a temporary of each of them, with no driver, if each assigns all of it before it reads it, but the check of one of the procedures that name it stopped before it could tell: it needs more steps than the limit of 4194304 (proposed), or a subroutine that the procedure calls calls itself. The variable keeps its drivers, so its writers are reported as `RTL0202`. The message names the variable, the procedure and the reason. Call fewer nested subroutines from the procedure, or give the variable to one procedure. Severity: note.",
+    },
+    CodeInfo {
         code: RTL0241,
         summary: "clock cannot be told from a reset",
         explanation: "An edge-sensitive procedure has two events and the outer `if` of its body tests neither of them as a reset, so either could be the clock. The message names the events. Test the reset signal in the outer `if`. Severity: error.",
@@ -930,6 +937,7 @@ mod tests {
             (RTL0248, "error"),
             (RTL0249, "error"),
             (RTL0250, "warning"),
+            (RTL0251, "note"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),

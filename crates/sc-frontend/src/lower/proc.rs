@@ -60,6 +60,8 @@ pub(crate) struct ProcUnit {
     pub what: String,
     /// The writes of the procedure, or the error of a left side.
     pub written: R<Vec<Written>>,
+    /// Whether it is a general purpose `always` that classifies without error.
+    pub plain: bool,
 }
 
 /// How a procedure is lowered.
@@ -75,7 +77,7 @@ enum Mode {
     },
 }
 
-fn stmt_at<'m>(cx: &Cx<'m>, i: u32) -> R<&'m Stmt> {
+pub(crate) fn stmt_at<'m>(cx: &Cx<'m>, i: u32) -> R<&'m Stmt> {
     cx.md
         .stmts
         .get(i as usize)
@@ -258,7 +260,9 @@ pub(crate) fn has_side_effects(cx: &Cx<'_>, sub: u32) -> R<bool> {
 /// How a procedure drives, for the plan of the drivers. A procedure that cannot be classified
 /// is planned as combinational; the lowering reports its error.
 pub(crate) fn unit(cx: &Cx<'_>, p: &Proc) -> ProcUnit {
-    let kind = match classify(cx, p) {
+    let mode = classify(cx, p);
+    let plain = p.kind == ProcKind::Always && mode.is_ok();
+    let kind = match mode {
         Ok(Mode::Ff { .. }) => DriverKind::Ff,
         Ok(Mode::Comb { latch: true, .. }) => DriverKind::Latch,
         _ => {
@@ -274,6 +278,7 @@ pub(crate) fn unit(cx: &Cx<'_>, p: &Proc) -> ProcUnit {
         span: p.span,
         what: format!("the `{}` procedure", kind_word(p.kind)),
         written: collect_writes(cx, p.body),
+        plain,
     }
 }
 

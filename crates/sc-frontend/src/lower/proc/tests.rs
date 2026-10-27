@@ -30,6 +30,8 @@ use crate::exchange::model::{
     UnaryOp, VarKind,
 };
 
+mod shared;
+
 fn lowered(ex: &Exchange) -> Lowered {
     lowered_with(ex, &OPTS)
 }

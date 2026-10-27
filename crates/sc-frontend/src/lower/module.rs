@@ -258,7 +258,8 @@ impl Run<'_> {
             layouts: self.layouts,
             known: std::collections::BTreeMap::new(),
         };
-        let units: Vec<ProcUnit> = md.procs.iter().map(|p| proc_unit(&cx, p)).collect();
+        let mut units: Vec<ProcUnit> = md.procs.iter().map(|p| proc_unit(&cx, p)).collect();
+        super::temp::share(&mut cx, &md.procs, &mut units);
         let (mut drivers, mut errs) = Drivers::plan(&mut cx, self.layouts, &units, &outs);
         input_ports(&mut cx, &mut drivers, &leaves, &mut errs);
         for (k, (var, init)) in declaration_assigns(md).into_iter().enumerate() {

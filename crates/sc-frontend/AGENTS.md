@@ -17,7 +17,7 @@ Layer 2, see `xtask/layers.toml`; may use `sc-kernel` and `sc-worker`, its same-
 - Lowering writes nothing to the design when it fails.
 - No `HashMap` iteration order reaches an output.
 - Lowering never panics on a checked exchange and never recurses on expression depth or hierarchy: `lower::expr::expr`, the left sides (`lower::lvalue`), the type leaves (`lower::name`) and the placeholder chains (`lower::driver`) walk with explicit stacks or loops.
-- Every bit of a module has at most one driver (`RTL0202`); a read goes through a placeholder that `Drivers::resolve` replaces in one `replace_uses_map` and one `kill_ops`, so the cost is linear in the module.
+- Every bit of a module has at most one driver (`RTL0202`); a read goes through a placeholder that `Drivers::resolve` replaces in one `replace_uses_map` and one `kill_ops`, so the cost is linear in the module. A variable that only plain `always` procedures write, each assigning all of it before reading it, is a temporary of each and no driver (`lower::temp`).
 - The `init` of a net is a driver (IEEE 1800-2023 10.3.1); the `init` of a variable is a default for undriven bits.
 - A module reports the errors of both passes and the run goes on; a module whose callee failed is skipped with one note (`RTL0231`). Diagnostics are sorted by place, code and message, without repeats.
 - A cycle of bitwise ops that exists only by width is rewritten bit by bit (`lower::split`); a loop between bits stays for the verifier.

@@ -42,6 +42,7 @@ mod proc;
 mod split;
 mod state;
 mod stmt;
+mod temp;
 mod tristate;
 
 /// The options of lowering.
