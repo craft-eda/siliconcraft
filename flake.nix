@@ -25,6 +25,10 @@
         ibex-src = pkgs.callPackage ./nix/ibex-src.nix { };
         epfl = pkgs.callPackage ./nix/epfl.nix { };
         sv-tests = pkgs.callPackage ./nix/sv-tests.nix { };
+        # External timing references (GPL-3.0 OpenSTA, BSD-3-Clause OpenROAD). Only the
+        # `ref` shell uses them, as processes run by `cargo xtask bench`.
+        opensta = pkgs.callPackage ./nix/opensta.nix { };
+        openroad = pkgs.callPackage ./nix/openroad.nix { };
         # slang v12.1 and the worker that links it. Only the `synth` shell and the nightly
         # job use them; the default shell and CI never build slang.
         slang = pkgs.callPackage ./nix/slang.nix { };
@@ -66,6 +70,12 @@
         # The default shell plus the ISPD 2005 benchmarks (large downloads).
         bench = default.overrideAttrs (_: {
           SC_ISPD2005 = self.packages.${pkgs.stdenv.hostPlatform.system}.ispd2005;
+        });
+        # The default shell plus the external timing references OpenSTA and OpenROAD (a long
+        # build), which `cargo xtask bench ref-tools` runs as processes. Linux only.
+        ref = default.overrideAttrs (_: {
+          SC_OPENSTA = self.packages.${pkgs.stdenv.hostPlatform.system}.opensta;
+          SC_OPENROAD = self.packages.${pkgs.stdenv.hostPlatform.system}.openroad;
         });
         # The default shell plus the pinned workers (slang): `SC_WORKERS` is the manifest. The
         # RTL corpus is `SC_IBEX`, `SC_EPFL` and `SC_SV_TESTS`.

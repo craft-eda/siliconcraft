@@ -30,6 +30,10 @@ const BENCH_PACKAGES: [(&str, &str); 3] = [
     (".#limbo-bookshelf-dump", "limbo-bookshelf-dump"),
 ];
 
+/// The packages that only `nix develop .#ref` needs: the external timing references
+/// (`OpenSTA`, `OpenROAD`).
+const REF_PACKAGES: [(&str, &str); 2] = [(".#opensta", "opensta"), (".#openroad", "openroad")];
+
 /// The packages that only `nix develop .#synth` needs: the pinned workers (slang) and the RTL
 /// corpus (Ibex, the EPFL suite and sv-tests).
 const SYNTH_PACKAGES: [(&str, &str); 4] = [
@@ -42,7 +46,7 @@ const SYNTH_PACKAGES: [(&str, &str); 4] = [
 /// The packages that `--gcroots` roots: those of CI, with `bench` also those of the
 /// benchmarks and with `synth` also the pinned workers. CI must not fetch the benchmarks or
 /// build slang.
-fn gcroot_packages(bench: bool, synth: bool) -> Vec<(&'static str, &'static str)> {
+fn gcroot_packages(bench: bool, synth: bool, reference: bool) -> Vec<(&'static str, &'static str)> {
     let mut v = CI_PACKAGES.to_vec();
     if bench {
         v.extend(BENCH_PACKAGES);
@@ -50,16 +54,19 @@ fn gcroot_packages(bench: bool, synth: bool) -> Vec<(&'static str, &'static str)
     if synth {
         v.extend(SYNTH_PACKAGES);
     }
+    if reference {
+        v.extend(REF_PACKAGES);
+    }
     v
 }
 
 /// Builds the packages of [`gcroot_packages`] with out-links in the GC-root directory, so
 /// the runner's nix garbage collection keeps the files between runs.
-pub fn gcroots(bench: bool, synth: bool) -> Result<()> {
+pub fn gcroots(bench: bool, synth: bool, reference: bool) -> Result<()> {
     let home = std::env::var_os("HOME").context("HOME is not set")?;
     let dir = gcroots_dir(Path::new(&home));
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    for (attr, name) in gcroot_packages(bench, synth) {
+    for (attr, name) in gcroot_packages(bench, synth, reference) {
         let link = dir.join(name);
         let link = link.to_string_lossy();
         cmd::run("nix", &["build", attr, "--out-link", &link])?;
@@ -85,8 +92,12 @@ mod tests {
 
     #[test]
     fn ci_roots_do_not_include_the_benchmarks() {
-        let names =
-            |bench| -> Vec<&str> { gcroot_packages(bench, false).iter().map(|p| p.1).collect() };
+        let names = |bench| -> Vec<&str> {
+            gcroot_packages(bench, false, false)
+                .iter()
+                .map(|p| p.1)
+                .collect()
+        };
         assert_eq!(names(false), ["sky130-hd"]);
         assert_eq!(
             names(true),
@@ -96,11 +107,23 @@ mod tests {
 
     #[test]
     fn synth_roots_the_workers_and_the_corpus_and_nothing_else_changes() {
-        let names: Vec<&str> = gcroot_packages(false, true).iter().map(|p| p.1).collect();
+        let names: Vec<&str> = gcroot_packages(false, true, false)
+            .iter()
+            .map(|p| p.1)
+            .collect();
         assert_eq!(
             names,
             ["sky130-hd", "sc-workers", "ibex-src", "epfl", "sv-tests"]
         );
+    }
+
+    #[test]
+    fn ref_roots_the_timing_references_and_nothing_else_changes() {
+        let names: Vec<&str> = gcroot_packages(false, false, true)
+            .iter()
+            .map(|p| p.1)
+            .collect();
+        assert_eq!(names, ["sky130-hd", "opensta", "openroad"]);
     }
 
     #[test]

@@ -35,6 +35,10 @@ pub enum Suite {
         #[arg(long)]
         only: Option<String>,
     },
+    /// Smoke test of the external timing references: `OpenSTA` and `OpenROAD` read the sky130
+    /// Liberty file, time one buffer and must agree on the slack. Needs `SC_OPENSTA` and
+    /// `SC_OPENROAD` (run inside `nix develop .#ref`).
+    RefTools,
 }
 
 /// Where the reference numbers come from.
@@ -228,7 +232,10 @@ fn selected(only: Option<&str>) -> Result<Vec<&'static str>> {
 }
 
 pub fn run(root: &Path, suite: &Suite) -> Result<()> {
-    let Suite::Ispd2005 { load, only } = suite;
+    let (load, only) = match suite {
+        Suite::Ispd2005 { load, only } => (load, only),
+        Suite::RefTools => return crate::reference::run(),
+    };
     let names = selected(only.as_deref())?;
     let dir = find_benchmarks(root)?;
     let reference = load_reference(root)?;

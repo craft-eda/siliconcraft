@@ -17,6 +17,7 @@ mod labels;
 mod layers;
 mod lints;
 mod oracle;
+mod reference;
 mod runner;
 mod sat_budget;
 mod stats;
@@ -119,6 +120,10 @@ enum Command {
         /// `nix develop .#synth` needs. CI does not use it.
         #[arg(long, requires = "gcroots")]
         synth: bool,
+        /// With `--gcroots`, also root `OpenSTA` and `OpenROAD`, which only
+        /// `nix develop .#ref` needs. CI does not use it.
+        #[arg(long = "ref", requires = "gcroots")]
+        reference: bool,
     },
 }
 
@@ -150,9 +155,10 @@ fn main() -> Result<()> {
             gcroots,
             bench,
             synth,
+            reference,
         } => {
             if gcroots {
-                return cache::gcroots(bench, synth);
+                return cache::gcroots(bench, synth, reference);
             }
             if clean_target {
                 cache::clean_target(&workspace_root())?;
