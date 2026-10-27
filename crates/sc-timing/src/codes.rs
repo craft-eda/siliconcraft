@@ -64,6 +64,12 @@ pub const DRIVING_PIN_UNCLEAR: Code = Code::error("TIM0218");
 pub const OPTIONS_CONTRADICT: Code = Code::error("TIM0219");
 /// A port has a direction the command does not fit.
 pub const PORT_DIRECTION: Code = Code::error("TIM0220");
+/// A query needs the library set and none was given.
+pub const LIBS_REQUIRED: Code = Code::error("TIM0221");
+/// A register cell has no library cell.
+pub const REGISTER_NO_LIB_CELL: Code = Code::error("TIM0222");
+/// A second `set_units` in one file names another unit.
+pub const UNITS_CONFLICT: Code = Code::error("TIM0223");
 
 /// Arcs with a delay table but no delay fit read their tables in estimate mode.
 pub const NO_FIT: Code = Code::note("TIM0302");
@@ -270,9 +276,9 @@ pub const CODES: &[CodeInfo] = &[
         code: CLOCK_NO_WAVEFORM,
         summary: "clock without waveform",
         explanation: "`create_clock` has no `-waveform`. The clock rises at 0 and falls at half \
-                      its period, which is the usual reading; SDC 2.2 does not publish a \
-                      default. The message names the clock. Add `-waveform` to state the \
-                      edges. Severity: note.",
+                      its period (50 percent duty cycle). SDC 2.2 gives only the syntax \
+                      `[-waveform edge_list]` (p17), so this default is an owner decision. The message names the clock. Add `-waveform` to \
+                      state the edges. Severity: note.",
     },
     CodeInfo {
         code: WRONG_KIND,
@@ -311,6 +317,29 @@ pub const CODES: &[CodeInfo] = &[
                       delay or a driving cell on an output port, or an output delay or a load \
                       on an input port. The message names the port and the command. \
                       Severity: error.",
+    },
+    CodeInfo {
+        code: LIBS_REQUIRED,
+        summary: "query needs the library set",
+        explanation: "An `all_registers` query that asks for pins reads the `Sequential` \
+                      record of the library cells, and no library set was given to the \
+                      resolution. The message names the query. Load the library set the design \
+                      was read with. Severity: error.",
+    },
+    CodeInfo {
+        code: REGISTER_NO_LIB_CELL,
+        summary: "register cell without library cell",
+        explanation: "An `all_registers` query asks for the pins of a register, and the timing \
+                      source has no library cell for it, so its pins cannot be read from the \
+                      library. The message names the cell. Severity: error.",
+    },
+    CodeInfo {
+        code: UNITS_CONFLICT,
+        summary: "set_units conflicts with an earlier one in the file",
+        explanation: "A constraint file declares the time or capacitance unit twice with \
+                      different units. Values before the second command would change meaning, \
+                      so the timer does not guess. The message names the file and both units. \
+                      Declare the units once, at the top of the file. Severity: error.",
     },
     CodeInfo {
         code: NO_FIT,
@@ -393,7 +422,8 @@ mod tests {
                 "TIM0106", "TIM0107", "TIM0108", "TIM0201", "TIM0202", "TIM0203", "TIM0204",
                 "TIM0205", "TIM0207", "TIM0208", "TIM0209", "TIM0210", "TIM0211", "TIM0212",
                 "TIM0213", "TIM0214", "TIM0215", "TIM0216", "TIM0217", "TIM0218", "TIM0219",
-                "TIM0220", "TIM0302", "TIM0303", "TIM0304", "TIM0305", "TIM0306", "TIM0402"
+                "TIM0220", "TIM0221", "TIM0222", "TIM0223", "TIM0302", "TIM0303", "TIM0304",
+                "TIM0305", "TIM0306", "TIM0402"
             ]
         );
     }

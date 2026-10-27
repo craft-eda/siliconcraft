@@ -13,9 +13,9 @@ use sc_kernel::Job;
 use super::{Resolved, Target, resolve};
 use crate::codes::{
     CLOCK_NO_WAVEFORM, CLOCK_TWICE, CMD_NOT_YET, DRIVE_NO_SLEW, DRIVING_CELL_UNKNOWN,
-    DRIVING_PIN_UNCLEAR, LOAD_NOT_PIN, LOOKUP_BUDGET, NAME_AMBIGUOUS, OPTIONS_CONTRADICT,
-    PORT_DIRECTION, PORT_NO_LOAD, PORT_NO_SLEW, QUERY_EMPTY, QUERY_FLAG, UNIT_NAME,
-    UNITS_FROM_LIBRARY, UNITS_UNKNOWN, WRONG_KIND,
+    DRIVING_PIN_UNCLEAR, INVARIANT, LIBS_REQUIRED, LOAD_NOT_PIN, LOOKUP_BUDGET, NAME_AMBIGUOUS,
+    OPTIONS_CONTRADICT, PORT_DIRECTION, PORT_NO_LOAD, PORT_NO_SLEW, QUERY_EMPTY, QUERY_FLAG,
+    REGISTER_NO_LIB_CELL, UNIT_NAME, UNITS_CONFLICT, UNITS_FROM_LIBRARY, UNITS_UNKNOWN, WRONG_KIND,
 };
 use crate::delay::testlib::{a_y, library, master, set};
 use crate::graph::Graph;
@@ -220,8 +220,7 @@ fn bare_name_port_and_clock_is_tim0204() {
     );
 }
 
-fn sources_of(r: &Resolved, fx: &Fixture) -> Vec<VertexId> {
-    let _ = fx;
+fn sources_of(r: &Resolved) -> Vec<VertexId> {
     r.clocks[0].sources.clone()
 }
 
@@ -234,7 +233,7 @@ fn star_matches_across_levels_as_text() {
         &format!("{U}create_clock -name c -period 10 [get_pins u1*]\n"),
     ));
     assert_eq!(
-        sources_of(&r, &fx),
+        sources_of(&r),
         [vertex(&fx, "u1/g/A"), vertex(&fx, "u1/g/Y")]
     );
     // A pattern that is not a prefix of the flat name matches nothing, however it would read
@@ -246,7 +245,7 @@ fn star_matches_across_levels_as_text() {
         &fx,
         &format!("{U}create_clock -name c -period 10 [get_pins u1?g?A]\n"),
     ));
-    assert_eq!(sources_of(&r, &fx), [vertex(&fx, "u1/g/A")]);
+    assert_eq!(sources_of(&r), [vertex(&fx, "u1/g/A")]);
 }
 
 #[test]
@@ -260,7 +259,7 @@ fn hierarchical_flag_matches_any_level() {
         &fx,
         &format!("{U}create_clock -name c -period 10 [get_pins -hierarchical A]\n"),
     ));
-    assert_eq!(sources_of(&r, &fx), [vertex(&fx, "u1/g/A")]);
+    assert_eq!(sources_of(&r), [vertex(&fx, "u1/g/A")]);
     // The pattern is matched against the last level only: `u1*` is not a last level.
     let text = format!("{U}create_clock -name c -period 10 [get_pins -hierarchical u1*]\n");
     assert_eq!(codes(&err(run(&fx, &text))), [QUERY_EMPTY.as_str()]);
@@ -270,7 +269,7 @@ fn hierarchical_flag_matches_any_level() {
         &format!("{U}create_clock -name c -period 10 [get_pins -hierarchical ?]\n"),
     ));
     assert_eq!(
-        sources_of(&r, &fx),
+        sources_of(&r),
         [vertex(&fx, "u1/g/A"), vertex(&fx, "u1/g/Y")]
     );
 }
@@ -634,22 +633,56 @@ fn driving_cell_unknown_is_tim0205() {
 #[test]
 fn driving_cell_pin_not_determined_is_tim0218() {
     let fx = design();
-    // The flop has one output, `Q`, but two inputs with arcs to it? No: CK only has the arc.
-    // The pad has two ports and no arc: no arc to its output is TIM0205; `PAD` with two
-    // outputs is not available, so the latch has arcs to Q from D and G.
+    // The latch has arcs to Q from D and G.
     let d = err(run(
         &fx,
         &format!("{U}set_driving_cell -lib_cell LAT [get_ports i]\n"),
     ));
     assert_eq!(codes(&d), [DRIVING_PIN_UNCLEAR.as_str()]);
     assert!(d[0].message.contains("D, G"), "{}", d[0].message);
-    // Two outputs: the pad has Y and IO as an inout; `IO` is not an output, so `Y` is the one
-    // output and it has no arc.
+}
+
+#[test]
+fn driving_cell_without_an_arc_is_tim0205() {
+    let fx = design();
+    // The pad has the one output `Y` and no arc to it.
     let d = err(run(
         &fx,
         &format!("{U}set_driving_cell -lib_cell PAD [get_ports i]\n"),
     ));
     assert_eq!(codes(&d), [DRIVING_CELL_UNKNOWN.as_str()]);
+    assert!(d[0].message.contains("no arc to `Y`"), "{}", d[0].message);
+}
+
+#[test]
+fn driving_cell_wins_over_input_transition_on_the_same_port() {
+    let fx = design();
+    let i = vertex(&fx, "i");
+    let drive = "set_driving_cell -lib_cell BUF -input_transition_rise 1 -input_transition_fall 1 -max -rise [get_ports i]\n";
+    let slew = "set_input_transition 9 [get_ports i]\n";
+    // Either order: the late rise edge comes from the cell, the other three from the slew.
+    for text in [format!("{U}{slew}{drive}"), format!("{U}{drive}{slew}")] {
+        let (r, _) = ok(run(&fx, &text));
+        assert_eq!(r.port_drive.len(), 1);
+        assert_eq!(
+            (r.port_drive[0].rf, r.port_drive[0].el),
+            (Rf::Rise, El::Late)
+        );
+        let of_i: Vec<_> = r
+            .port_slew
+            .iter()
+            .filter(|s| s.port == i)
+            .map(|s| (s.rf, s.el, s.value))
+            .collect();
+        assert_eq!(
+            of_i,
+            [
+                (Rf::Rise, El::Early, 9.0),
+                (Rf::Fall, El::Early, 9.0),
+                (Rf::Fall, El::Late, 9.0),
+            ]
+        );
+    }
 }
 
 #[test]
@@ -820,7 +853,7 @@ fn generated_clock_before_task_13_is_tim0203() {
     let d = err(run(&fx, &text));
     assert_eq!(codes(&d), [CMD_NOT_YET.as_str()]);
     assert!(
-        d[0].message.contains("create_generated_clock") && d[0].message.contains("Task 13"),
+        d[0].message.contains("create_generated_clock") && d[0].message.contains("#201"),
         "{}",
         d[0].message
     );
@@ -833,22 +866,22 @@ fn generated_clock_before_task_13_is_tim0203() {
         (
             "set_false_path -from [get_ports i]",
             "set_false_path",
-            "Task 12",
+            "#200",
         ),
         (
             "set_multicycle_path 2 -setup -from [get_ports i]",
             "set_multicycle_path",
-            "Task 12",
+            "#200",
         ),
         (
             "set_max_delay 3 -from [get_ports i]",
             "set_max_delay",
-            "Task 12",
+            "#200",
         ),
         (
             "set_clock_groups -asynchronous -group [get_clocks clk] -group [get_clocks clk]",
             "set_clock_groups",
-            "Task 13",
+            "#201",
         ),
     ] {
         let d = err(run(&fx, &format!("{U}{CLK}{cmd}\n")));
@@ -881,7 +914,7 @@ fn all_registers_with_flags_resolves_through_the_sequential_record() {
             &fx,
             &format!("{U}create_clock -name c -period 10 [all_registers {flag}]\n"),
         ));
-        assert_eq!(sources_of(&r, &fx), [vertex(&fx, pin)], "{flag}");
+        assert_eq!(sources_of(&r), [vertex(&fx, pin)], "{flag}");
     }
     // The cells are not a clock source.
     let d = err(run(
@@ -980,6 +1013,132 @@ fn a_spent_lookup_budget_is_tim0107_with_the_query_span() {
     let hit = only(&d, LOOKUP_BUDGET.as_str());
     assert_eq!(span_text(&text, &hit), "[get_pins u1*]");
     assert!(hit.message.contains("`u1*`"));
+}
+
+/// `design()` with a flop `r_reg` added to the top module.
+fn with_flop() -> Fixture {
+    let mut fx = design();
+    let dff = fx.cell("DFF");
+    let top = fx.top;
+    fx.edit(|t| {
+        let d = t.add_net("d", top).unwrap();
+        let q = t.add_net("q", top).unwrap();
+        let ck = t.add_net("ck", top).unwrap();
+        leaf(t, top, "r_reg", dff, &[("D", d), ("CK", ck), ("Q", q)]);
+    });
+    fx
+}
+
+#[test]
+fn register_pins_without_a_library_set_are_tim0221() {
+    let fx = with_flop();
+    let text = format!("{U}create_clock -name c -period 10 [all_registers -clock_pins]\n");
+    let d = err(run_with(&fx, &parse(&[("t.sdc", &text)]), None));
+    assert_eq!(codes(&d), [LIBS_REQUIRED.as_str()]);
+    assert!(d[0].message.contains("all_registers"), "{}", d[0].message);
+    assert_eq!(span_text(&text, &d[0]), "[all_registers -clock_pins]");
+    // The cells need no library set.
+    let text = format!("{U}set_load 1 [all_registers]\n");
+    let d = err(run_with(&fx, &parse(&[("t.sdc", &text)]), None));
+    assert_eq!(codes(&d), [WRONG_KIND.as_str()]);
+}
+
+/// A source whose cells have no library cell.
+struct NoLibCell<'a>(&'a dyn crate::source::ObjectIndex);
+
+impl crate::source::ObjectIndex for NoLibCell<'_> {
+    fn kinds(&self) -> crate::source::ObjKinds {
+        self.0.kinds()
+    }
+    fn find(
+        &self,
+        kind: crate::source::QueryKind,
+        p: &sc_io::glob::Pattern,
+        budget: &mut u64,
+    ) -> Result<Vec<ObjRef>, Diagnostic> {
+        self.0.find(kind, p, budget)
+    }
+    fn name(&self, o: ObjRef) -> String {
+        self.0.name(o)
+    }
+    fn all_names(&self, o: ObjRef) -> Vec<String> {
+        self.0.all_names(o)
+    }
+    fn port_kind(&self, p: crate::source::SrcPin) -> Option<crate::source::PinKind> {
+        self.0.port_kind(p)
+    }
+    fn lib_cell(&self, _: u32) -> Option<sc_core::id::LibCellId> {
+        None
+    }
+}
+
+#[test]
+fn register_without_a_library_cell_is_tim0222() {
+    let fx = with_flop();
+    let snap = fx.snap();
+    let src = NetlistSource::new(&snap).unwrap();
+    let lib = packed();
+    let input = src.input(&lib, &Job::new(None)).unwrap();
+    let (g, _) = Graph::build(&input, &lib, &Job::new(None), src.names()).unwrap();
+    let text = format!("{U}create_clock -name c -period 10 [all_registers -data_pins]\n");
+    let cons = parse(&[("t.sdc", &text)]);
+    let libs = snap.design.libs.clone();
+    let d = resolve(&cons, &NoLibCell(src.objects()), &g, &lib, libs.as_deref()).unwrap_err();
+    let d: Vec<_> = d
+        .into_iter()
+        .filter(|d| d.severity() == Severity::Error)
+        .collect();
+    assert_eq!(codes(&d), [REGISTER_NO_LIB_CELL.as_str()]);
+    assert!(d[0].message.contains("`r_reg`"), "{}", d[0].message);
+}
+
+#[test]
+fn conflicting_set_units_in_one_file_is_tim0223() {
+    let fx = design();
+    let text = "set_units -time ns\nset_units -time ps\n\
+                create_clock -name c -period 2 -waveform {0 1}\n";
+    let d = err(run(&fx, text));
+    assert_eq!(codes(&d), [UNITS_CONFLICT.as_str()]);
+    let m = &d[0].message;
+    assert!(
+        m.contains("`t.sdc`") && m.contains("1000 ps") && m.contains("then as 1 ps"),
+        "{m}"
+    );
+    assert_eq!(span_text(text, &d[0]), "set_units -time ps");
+    // The same unit twice is fine, and the other quantity is independent.
+    let text = "set_units -time ns\nset_units -time ns -capacitance pF\n\
+                create_clock -name c -period 2 -waveform {0 1}\n";
+    let (r, _) = ok(run(&fx, text));
+    assert_eq!(r.clocks[0].period.to_bits(), 2000.0_f64.to_bits());
+    // Another file may use other units.
+    let cons = parse(&[
+        (
+            "a.sdc",
+            "set_units -time ns\ncreate_clock -name a -period 1 -waveform {0 0.5}\n",
+        ),
+        (
+            "b.sdc",
+            "set_units -time ps\ncreate_clock -name b -period 1 -waveform {0 0.5}\n",
+        ),
+    ]);
+    ok(run_with(&fx, &cons, None));
+}
+
+#[test]
+fn io_delay_without_a_clock_in_the_model_is_an_invariant_break() {
+    let fx = design();
+    let mut cons = parse(&[(
+        "t.sdc",
+        &format!("{U}{CLK}set_input_delay 1 -clock clk i\n"),
+    )]);
+    for k in &mut cons.cmds {
+        if let Cmd::SetIoDelay { clock, .. } = &mut k.cmd {
+            *clock = None;
+        }
+    }
+    let d = err(run_with(&fx, &cons, None));
+    assert_eq!(codes(&d), [INVARIANT.as_str()]);
+    assert!(d[0].message.contains("set_input_delay") && d[0].message.contains("SDC0010"));
 }
 
 #[test]

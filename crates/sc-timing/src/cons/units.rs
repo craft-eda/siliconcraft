@@ -10,7 +10,7 @@ use sc_api::diag::Diagnostic;
 use sc_db::constraints::{Cmd, Constraints, SrcSpan, Unit};
 
 use super::Cx;
-use crate::codes::{UNIT_NAME, UNITS_FROM_LIBRARY, UNITS_UNKNOWN};
+use crate::codes::{UNIT_NAME, UNITS_CONFLICT, UNITS_FROM_LIBRARY, UNITS_UNKNOWN};
 
 /// Which quantity a value is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,10 +96,29 @@ impl Units {
             for (q, u) in [(Quantity::Time, time), (Quantity::Cap, capacitance)] {
                 let Some(u) = u else { continue };
                 match factor(q, u) {
-                    Some(f) if f > 0.0 && f.is_finite() => match q {
-                        Quantity::Time => slot.time_ps = Some(f),
-                        Quantity::Cap => slot.cap_ff = Some(f),
-                    },
+                    Some(f) if f > 0.0 && f.is_finite() => {
+                        let cur = match q {
+                            Quantity::Time => &mut slot.time_ps,
+                            Quantity::Cap => &mut slot.cap_ff,
+                        };
+                        match *cur {
+                            Some(first) if first.to_bits() != f.to_bits() => diags.push(
+                                Diagnostic::new(
+                                    UNITS_CONFLICT,
+                                    format!(
+                                        "`{}` declares the {} unit as {first} {} and then as \
+                                         {f} {}",
+                                        cons.files.get(k.file as usize).map_or("", String::as_str),
+                                        q.word(),
+                                        q.base(),
+                                        q.base()
+                                    ),
+                                )
+                                .at(span(cons, k.file, k.at)),
+                            ),
+                            _ => *cur = Some(f),
+                        }
+                    }
                     _ => diags.push(
                         Diagnostic::new(
                             UNIT_NAME,

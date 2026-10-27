@@ -364,7 +364,7 @@ impl ObjectIndex for NetlistSource {
 
     fn port_kind(&self, pin: SrcPin) -> Option<PinKind> {
         let p = pin.0.checked_sub(self.pin_base)?;
-        if !self.ports.contains(&p) {
+        if self.ports.binary_search(&p).is_err() {
             return None;
         }
         Some(match *self.d.ports.dir.get(p) {

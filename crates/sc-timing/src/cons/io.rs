@@ -2,7 +2,7 @@
 //!
 //! Without `-add_delay` a new I/O delay replaces the earlier ones of the same port, direction,
 //! minimum or maximum, and rise or fall; with it, delays of other clocks or clock edges stay
-//! next to it (timing spec section 6; `-add_delay` is in SDC 2.2 p21 and p23).
+//! next to it (`-add_delay` is in SDC 2.2 p21 and p23).
 //! `-clock_fall` refers the delay to the falling edge of the clock.
 
 use std::collections::BTreeMap;
@@ -17,7 +17,7 @@ use super::query::{Obj, Want};
 use super::units::span;
 use super::{Cx, IoDelay, PortDrive, PortSlew, Resolved, els, rfs};
 use crate::codes::{
-    CMD_NOT_YET, DRIVE_NO_SLEW, DRIVING_CELL_UNKNOWN, DRIVING_PIN_UNCLEAR, INVARIANT, LOAD_NOT_PIN,
+    DRIVE_NO_SLEW, DRIVING_CELL_UNKNOWN, DRIVING_PIN_UNCLEAR, INVARIANT, LOAD_NOT_PIN,
     PORT_DIRECTION, PORT_NO_LOAD, PORT_NO_SLEW,
 };
 use crate::delay::PackedLib;
@@ -245,8 +245,8 @@ impl Cx<'_> {
         let Some(clock) = clock else {
             self.diags.push(
                 Diagnostic::new(
-                    CMD_NOT_YET,
-                    format!("{cmd} without `-clock` is not resolved"),
+                    INVARIANT,
+                    format!("{cmd} has no clock; the SDC reader refuses that (SDC0010)"),
                 )
                 .at(span(self.cons, k.file, k.at)),
             );
@@ -306,11 +306,8 @@ impl Cx<'_> {
         };
         for o in objs {
             match o {
-                Obj::Src(ObjRef::Net(_)) => {
-                    let name = self.src.name(match o {
-                        Obj::Src(r) => r,
-                        Obj::Clock(_) => continue,
-                    });
+                Obj::Src(net @ ObjRef::Net(_)) => {
+                    let name = self.src.name(net);
                     self.diags.push(
                         Diagnostic::new(
                             LOAD_NOT_PIN,
@@ -322,16 +319,13 @@ impl Cx<'_> {
                         .at(span(self.cons, k.file, k.at)),
                     );
                 }
-                Obj::Src(ObjRef::Port(_)) => {
+                Obj::Src(port @ ObjRef::Port(_)) => {
                     let Some(v) = self.port_vertex(o, Need::Output, "set_load", k.file, k.at)
                     else {
                         continue;
                     };
                     if kind == LoadKind::Wire {
-                        let name = self.src.name(match o {
-                            Obj::Src(r) => r,
-                            Obj::Clock(_) => continue,
-                        });
+                        let name = self.src.name(port);
                         self.diags.push(
                             Diagnostic::new(
                                 LOAD_NOT_PIN,
@@ -535,9 +529,12 @@ impl Cx<'_> {
                 value,
             })
             .collect();
+        // A driving cell wins over an input transition on the same port, edge and analysis
+        // kind: the slew of the port then comes from the cell.
         let slew = io
             .slew
             .into_iter()
+            .filter(|(key, _)| !io.drive.contains_key(key))
             .map(|((port, rf, el), value)| PortSlew {
                 port,
                 rf,

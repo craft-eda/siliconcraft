@@ -37,7 +37,7 @@ use query::{Obj, Want};
 /// resolution to a few seconds; it is a limit on hostile patterns, not a default of the model.
 const LOOKUP_STEPS: u64 = 1 << 30;
 
-/// How a generated clock derives from its master. Filled by Task 13.
+/// How a generated clock derives from its master. Filled by #201.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GenSpec {
     /// The division factor.
@@ -61,7 +61,7 @@ pub struct Clock {
     pub edges: Vec<f64>,
     /// The vertices the clock is defined on; empty for a virtual clock.
     pub sources: Vec<VertexId>,
-    /// The master clock and the derivation of a generated clock. Task 13.
+    /// The master clock and the derivation of a generated clock (#201).
     pub master: Option<(ClockId, GenSpec)>,
 }
 
@@ -179,11 +179,11 @@ pub struct Uncertainty {
     pub pairs: Vec<UncertaintyPair>,
 }
 
-/// Clock groups. Filled by Task 13.
+/// Clock groups. Filled by #201.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClockGroups;
 
-/// A timing exception. Filled by Task 12.
+/// A timing exception. Filled by #200.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Exception;
 
@@ -207,9 +207,9 @@ pub struct Resolved {
     pub uncertainty: Uncertainty,
     /// The clock latencies.
     pub latency: Vec<Latency>,
-    /// The clock groups. Task 13.
+    /// The clock groups (#201).
     pub groups: Vec<ClockGroups>,
-    /// The exceptions. Task 12.
+    /// The exceptions (#200).
     pub exceptions: Vec<Exception>,
 }
 
@@ -315,11 +315,11 @@ impl Cx<'_> {
         units::span(self.cons, k.file, k.at)
     }
 
-    fn not_yet(&mut self, k: &Constraint, cmd: &str, task: &str) {
+    fn not_yet(&mut self, k: &Constraint, cmd: &str, issue: &str) {
         self.diags.push(
             Diagnostic::new(
                 CMD_NOT_YET,
-                format!("`{cmd}` is not resolved yet; {task} adds it"),
+                format!("`{cmd}` is not resolved yet; issue {issue} adds it"),
             )
             .at(self.loc_of(k)),
         );
@@ -344,12 +344,12 @@ impl Cx<'_> {
                 *add,
             ),
             Cmd::CreateGeneratedClock { .. } => {
-                self.not_yet(k, "create_generated_clock", "Task 13");
+                self.not_yet(k, "create_generated_clock", "#201");
             }
-            Cmd::SetClockGroups { .. } => self.not_yet(k, "set_clock_groups", "Task 13"),
-            Cmd::SetFalsePath { .. } => self.not_yet(k, "set_false_path", "Task 12"),
-            Cmd::SetMulticyclePath { .. } => self.not_yet(k, "set_multicycle_path", "Task 12"),
-            Cmd::SetMaxDelay { .. } => self.not_yet(k, "set_max_delay", "Task 12"),
+            Cmd::SetClockGroups { .. } => self.not_yet(k, "set_clock_groups", "#201"),
+            Cmd::SetFalsePath { .. } => self.not_yet(k, "set_false_path", "#200"),
+            Cmd::SetMulticyclePath { .. } => self.not_yet(k, "set_multicycle_path", "#200"),
+            Cmd::SetMaxDelay { .. } => self.not_yet(k, "set_max_delay", "#200"),
             Cmd::SetClockLatency {
                 value,
                 source,

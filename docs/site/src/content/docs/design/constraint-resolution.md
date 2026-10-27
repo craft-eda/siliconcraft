@@ -6,11 +6,11 @@ title: Constraint resolution
 
 `sc_timing::cons::resolve(constraints, source objects, graph, packed library, library set)` turns the stored commands of `sc_db::constraints` into `Resolved`: clocks, clock source vertices, I/O delays, port slews, port drives, output loads, clock uncertainty and latency. Every value is in ps and fF. The commands are walked in file order, so a clock must be defined before a command that names it, and clock IDs follow command order. All diagnostics of a run come back together: `Ok` with the notes, or `Err` with every diagnostic when one is an error.
 
-A command or form that is not resolved yet is `TIM0203` and names the command and the task that adds it: generated clocks and clock groups (Task 13), false paths, multicycle paths and maximum delays (Task 12). It is never ignored. `Resolved::groups` and `Resolved::exceptions` stay empty until then.
+A command or form that is not resolved yet is `TIM0203` and names the command and the issue that adds it: generated clocks and clock groups (#201), false paths, multicycle paths and maximum delays (#200). It is never ignored. `Resolved::groups` and `Resolved::exceptions` stay empty until then.
 
 ### Units
 
-A `set_units` applies to the file it is in. A file that has values in time or capacitance and no `set_units` for them takes the unit of the Liberty source recorded in the libraries (`Library::source_units`), with the note `TIM0207` naming the file and the unit. SDC 2.2 (p9 and p15) names `set_units` and publishes no default. Libraries without a record are left out; if the rest disagree, or none has a record, the file cannot be read and it is `TIM0212`, naming the libraries and their units. A unit name the timer does not know is `TIM0213`. Time units are s, ms, us, ns, ps and fs; capacitance units are F, mF, uF, nF, pF and fF.
+A `set_units` applies to the file it is in. A file that has values in time or capacitance and no `set_units` for them takes the unit of the Liberty source recorded in the libraries (`Library::source_units`), with the note `TIM0207` naming the file and the unit. SDC 2.2 (p9 and p15) names `set_units` and publishes no default. Libraries without a record are left out; if the rest disagree, or none has a record, the file cannot be read and it is `TIM0212`, naming the libraries and their units. A second `set_units` in a file that names another unit for the same quantity is `TIM0223` (the same unit again is fine), because values before it would change meaning. A unit name the timer does not know is `TIM0213`. Time units are s, ms, us, ns, ps and fs; capacitance units are F, mF, uF, nF, pF and fF.
 
 ### Queries
 
@@ -28,11 +28,11 @@ A bare name is read by the kinds the command takes, in tiers. The kinds of one t
 | clock sources | port or pin |
 | objects of a latency or an uncertainty | clock, port or pin |
 
-`all_inputs` and `all_outputs` are the ports by direction (a bidirectional port is in both). `all_registers` is the flops and latches of the source. With `-cells`, `-data_pins`, `-clock_pins` or `-output_pins` the pins come from the `Sequential` record of the library cell: the pins of `clocked_on`, of `next_state`, and the output pins. A clock filter (`-clock`, `-rise_clock`, `-fall_clock`) needs the clock network and is `TIM0203` until Task 13.
+`all_inputs` and `all_outputs` are the ports by direction (a bidirectional port is in both). `all_registers` is the flops and latches of the source. With `-cells`, `-data_pins`, `-clock_pins` or `-output_pins` the pins come from the `Sequential` record of the library cell: the pins of `clocked_on`, of `next_state`, and the output pins. A pin query without a library set is `TIM0221`, and a register cell that the source has no library cell for is `TIM0222`. A clock filter (`-clock`, `-rise_clock`, `-fall_clock`) needs the clock network and is `TIM0203` until #201 lands.
 
 ### Clocks
 
-`create_clock` makes a `Clock` with the period and the edges (rise, fall, and so on) in ps and the source vertices; a clock with no source is virtual and has none. A clock without `-waveform` rises at 0 and falls at half the period, with the note `TIM0215`; SDC 2.2 does not publish this default. A name used twice, or a second clock on a source without `-add`, is `TIM0214`: the timer does not replace clocks.
+`create_clock` makes a `Clock` with the period and the edges (rise, fall, and so on) in ps and the source vertices; a clock with no source is virtual and has none. A clock without `-waveform` rises at 0 and falls at half the period, with the note `TIM0215`. This default is an owner decision: SDC 2.2 gives only the syntax `[-waveform edge_list]` (p17) and no default. A name used twice, or a second clock on a source without `-add`, is `TIM0214`: the timer does not replace clocks.
 
 ### I/O delays
 
@@ -40,13 +40,13 @@ Without `-add_delay`, a new delay replaces the earlier ones of the same port, di
 
 ### Loads and drives
 
-Port drive is a driving cell, else an input transition, else slew 0. A driving cell gives the arc `-from_pin` to `-pin` of a library cell; without `-pin` the cell must have one output and without `-from_pin` one input pin with an arc to it, else `TIM0218`. A cell, library, pin or arc that the libraries lack is `TIM0205`. The input slew of the driving cell comes from `-input_transition_rise` and `-input_transition_fall`, else 0 with `TIM0208`. An input port with neither a driving cell nor an input transition has slew 0 and is counted in one `TIM0209` note. A later command of the same kind on the same port, edge and analysis kind replaces the earlier.
+Port drive is a driving cell, else an input transition, else slew 0. A driving cell gives the arc `-from_pin` to `-pin` of a library cell; without `-pin` the cell must have one output and without `-from_pin` one input pin with an arc to it, else `TIM0218`. A cell, library, pin or arc that the libraries lack is `TIM0205`. The input slew of the driving cell comes from `-input_transition_rise` and `-input_transition_fall`, else 0 with `TIM0208`. An input port with neither a driving cell nor an input transition has slew 0 and is counted in one `TIM0209` note. A later command of the same kind on the same port, edge and analysis kind replaces the earlier. When a port has both a driving cell and an input transition for an edge and analysis kind, the driving cell wins, whatever the order of the commands, and `port_slew` has no entry for that key.
 
 `Resolved::out_load` has the `[min, max]` load of every output port, which the wire model adds to the pin capacitance of the net. A later `set_load` replaces the value. A port without a load for the minimum or the maximum has 0 for it and is counted in one `TIM0210` note. A `set_load` on a net, or `-wire_load` on a port, is `TIM0211`: the wire model owns the capacitance of wires.
 
 ## Evidence
 
-Sources: SDC 2.2 application note p9 and p15 (`set_units`), p12 (wildcards, hierarchy, default pattern), p16 and p17 (Table 4, the query flags), p21 and p23 (`-add_delay` in the I/O delay commands). The replacement rule of I/O delays is section 6 of the timing spec.
+Sources: SDC 2.2 application note p9 and p15 (`set_units`), p12 (wildcards, hierarchy, default pattern), p16 and p17 (Table 4, the query flags), p21 and p23 (`-add_delay` in the I/O delay commands).
 
 Own tests (`cons/tests.rs`):
 
@@ -62,7 +62,7 @@ The step budget of one run (`1 << 30` steps) limits hostile patterns; it is not 
 
 ## Revisit when
 
-- Task 13 adds generated clocks, clock groups and the clock network: `TIM0203` for those commands and for the `all_registers` clock filter then goes.
-- Task 12 adds the exceptions.
+- Issue #201 adds generated clocks, clock groups and the clock network: `TIM0203` for those commands and for the `all_registers` clock filter then goes.
+- Issue #200 adds the exceptions.
 - SDC 2.2 or a later version publishes the search of `-hierarchical`, a default waveform or default units: the rules above then follow it.
 - Real constraint files need `create_clock` to replace a clock (`TIM0214`) or a latency on a pin to be an error.

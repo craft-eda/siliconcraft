@@ -10,6 +10,7 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::LibCellId;
+use sc_db::LibSet;
 use sc_db::constraints::{ObjSpec, Query, QueryKind as Qk, RegisterResult, SrcSpan};
 use sc_db::library::{FnVar, Function, PinDirection};
 use sc_io::glob::Pattern;
@@ -17,8 +18,8 @@ use sc_io::glob::Pattern;
 use super::Cx;
 use super::units::span;
 use crate::codes::{
-    CMD_NOT_YET, KIND_UNSUPPORTED, LOOKUP_BUDGET, NAME_AMBIGUOUS, QUERY_EMPTY, QUERY_FLAG,
-    WRONG_KIND,
+    CMD_NOT_YET, KIND_UNSUPPORTED, LIBS_REQUIRED, LOOKUP_BUDGET, NAME_AMBIGUOUS, QUERY_EMPTY,
+    QUERY_FLAG, REGISTER_NO_LIB_CELL, WRONG_KIND,
 };
 use crate::source::PinKind::{InOutPort, InPort, OutPort};
 use crate::source::{ObjRef, QueryKind};
@@ -106,18 +107,29 @@ impl Cx<'_> {
         span(self.cons, file, at)
     }
 
+    /// Reports a spent lookup budget (`TIM0107`) for the pattern `text` at `at`.
+    fn budget_spent(&mut self, text: &str, file: u32, at: SrcSpan) {
+        let loc = self.loc(file, at);
+        self.diags.push(
+            Diagnostic::new(
+                LOOKUP_BUDGET,
+                format!(
+                    "matching the pattern `{text}` took more steps than the budget of the \
+                     lookup allows"
+                ),
+            )
+            .at(loc),
+        );
+    }
+
     /// `find` on the source, with a spent budget reported as `TIM0107` at `at`.
     fn find(&mut self, kind: QueryKind, text: &str, file: u32, at: SrcSpan) -> Option<Vec<ObjRef>> {
         let pat = Pattern::parse(text);
-        match self.src.find(kind, &pat, &mut self.budget) {
-            Ok(v) => Some(v),
-            Err(d) => {
-                debug_assert_eq!(d.code().as_str(), LOOKUP_BUDGET.as_str());
-                let loc = self.loc(file, at);
-                self.diags.push(d.at(loc));
-                None
-            }
+        let found = self.src.find(kind, &pat, &mut self.budget).ok();
+        if found.is_none() {
+            self.budget_spent(text, file, at);
         }
+        found
     }
 
     /// The objects of `want` whose name matches the pattern `text`.
@@ -152,17 +164,7 @@ impl Cx<'_> {
                             }
                             Some(false) => {}
                             None => {
-                                let loc = self.loc(file, at);
-                                self.diags.push(
-                                    Diagnostic::new(
-                                        LOOKUP_BUDGET,
-                                        format!(
-                                            "matching the pattern `{text}` took more steps than \
-                                             the budget of the lookup allows"
-                                        ),
-                                    )
-                                    .at(loc),
-                                );
+                                self.budget_spent(text, file, at);
                                 return None;
                             }
                         }
@@ -185,17 +187,7 @@ impl Cx<'_> {
                 Some(true) => out.push(Obj::Clock(ClockId(u32::try_from(i).ok()?))),
                 Some(false) => {}
                 None => {
-                    let loc = self.loc(file, at);
-                    self.diags.push(
-                        Diagnostic::new(
-                            LOOKUP_BUDGET,
-                            format!(
-                                "matching the pattern `{text}` took more steps than the budget \
-                                 of the lookup allows"
-                            ),
-                        )
-                        .at(loc),
-                    );
+                    self.budget_spent(text, file, at);
                     return None;
                 }
             }
@@ -439,18 +431,37 @@ impl Cx<'_> {
                     CMD_NOT_YET,
                     format!(
                         "{what}: `all_registers` with a clock filter needs the clock network, \
-                         which Task 13 adds"
+                         which issue #201 adds"
                     ),
                 )
                 .at(loc),
             );
             return None;
         }
-        let cells = self.find(QueryKind::Register, "*", file, q.at)?;
         let result = q.reg_result.unwrap_or(RegisterResult::Cells);
-        if result == RegisterResult::Cells {
+        let libs = if result == RegisterResult::Cells {
+            None
+        } else if let Some(libs) = self.libs {
+            Some(libs)
+        } else {
+            let loc = self.loc(file, q.at);
+            self.diags.push(
+                Diagnostic::new(
+                    LIBS_REQUIRED,
+                    format!(
+                        "{what}: `{}` reads the pins of the library cells and no library set \
+                         was given",
+                        describe(q)
+                    ),
+                )
+                .at(loc),
+            );
+            return None;
+        };
+        let cells = self.find(QueryKind::Register, "*", file, q.at)?;
+        let Some(libs) = libs else {
             return Some(cells.into_iter().map(Obj::Src).collect());
-        }
+        };
         let mut out = Vec::new();
         for c in cells {
             let ObjRef::Cell(idx) = c else { continue };
@@ -459,14 +470,14 @@ impl Cx<'_> {
                 let loc = self.loc(file, q.at);
                 self.diags.push(
                     Diagnostic::new(
-                        KIND_UNSUPPORTED,
+                        REGISTER_NO_LIB_CELL,
                         format!("{what}: cell `{cell_name}` has no library cell for its pins"),
                     )
                     .at(loc),
                 );
                 return None;
             };
-            for pin in self.register_pins(id, result)? {
+            for pin in register_pins(libs, id, result) {
                 let name = format!("{cell_name}/{pin}");
                 let hits = self.find(QueryKind::Pin, &escape(&name), file, q.at)?;
                 out.extend(hits.into_iter().map(Obj::Src));
@@ -476,36 +487,33 @@ impl Cx<'_> {
         out.dedup();
         Some(out)
     }
+}
 
-    /// The names of the pins of `id` that `result` asks for, from the `Sequential` record.
-    fn register_pins(&mut self, id: LibCellId, result: RegisterResult) -> Option<Vec<String>> {
-        let libs = self.libs?;
-        let m = libs.master(id);
-        let idx: Vec<u16> = match result {
-            RegisterResult::Cells => Vec::new(),
-            RegisterResult::ClockPins => m
-                .seq
-                .as_ref()
-                .and_then(|s| s.clocked_on.as_ref())
-                .map(fn_pins)
-                .unwrap_or_default(),
-            RegisterResult::DataPins => m
-                .seq
-                .as_ref()
-                .and_then(|s| s.next_state.as_ref())
-                .map(fn_pins)
-                .unwrap_or_default(),
-            RegisterResult::OutputPins => (0..m.pins.len())
-                .filter(|&i| m.pins[i].direction == PinDirection::Output)
-                .filter_map(|i| u16::try_from(i).ok())
-                .collect(),
-        };
-        Some(
-            idx.into_iter()
-                .filter_map(|i| m.pins.get(usize::from(i)).map(|p| p.name.clone()))
-                .collect(),
-        )
-    }
+/// The names of the pins of `id` that `result` asks for, from the `Sequential` record.
+fn register_pins(libs: &LibSet, id: LibCellId, result: RegisterResult) -> Vec<String> {
+    let m = libs.master(id);
+    let idx: Vec<u16> = match result {
+        RegisterResult::Cells => Vec::new(),
+        RegisterResult::ClockPins => m
+            .seq
+            .as_ref()
+            .and_then(|s| s.clocked_on.as_ref())
+            .map(fn_pins)
+            .unwrap_or_default(),
+        RegisterResult::DataPins => m
+            .seq
+            .as_ref()
+            .and_then(|s| s.next_state.as_ref())
+            .map(fn_pins)
+            .unwrap_or_default(),
+        RegisterResult::OutputPins => (0..m.pins.len())
+            .filter(|&i| m.pins[i].direction == PinDirection::Output)
+            .filter_map(|i| u16::try_from(i).ok())
+            .collect(),
+    };
+    idx.into_iter()
+        .filter_map(|i| m.pins.get(usize::from(i)).map(|p| p.name.clone()))
+        .collect()
 }
 
 /// The query as it reads in a message.
