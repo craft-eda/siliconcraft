@@ -150,6 +150,25 @@ pub const LB0042: Code = Code::new("LB0042");
 /// ps, and the number of guard refits (note).
 pub const LB0043: Code = Code::new("LB0043");
 
+/// The `clock_gating_integrated_cell` value of a cell is not `generic` and not the published form.
+pub const LB0044: Code = Code::new("LB0044");
+
+/// The roles of an integrated clock-gating cell are inconsistent or incomplete.
+pub const LB0045: Code = Code::new("LB0045");
+
+/// A `generic` integrated clock-gating cell is not stored as a clock gate (warning, folded).
+pub const LB0046: Code = Code::new("LB0046");
+
+/// A non-integrated clock-gating attribute is not stored (note, folded).
+pub const LB0047: Code = Code::new("LB0047");
+
+/// The test or observability pin tag of a clock-gating cell disagrees with its value (warning,
+/// folded).
+pub const LB0048: Code = Code::new("LB0048");
+
+/// A clock-gating role is on a pin of the wrong direction.
+pub const LB0049: Code = Code::new("LB0049");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -468,6 +487,72 @@ pub const CODES: &[CodeInfo] = &[
                       and the number of edges refitted by the guard. The same numbers are \
                       in the payload and in `Built::fit_summary`. Severity: note.",
     },
+    CodeInfo {
+        code: LB0044,
+        summary: "unknown clock_gating_integrated_cell value",
+        explanation: "The `clock_gating_integrated_cell` value of a cell is not `generic` \
+                      and does not follow the published form: `latch` or `none`, then \
+                      `posedge` or `negedge`, then optionally `precontrol` or \
+                      `postcontrol` (after `latch`) or `control` (after `none`), then \
+                      optionally `obs` (only after the third string), joined by `_` \
+                      (Liberty RM R-2020.09 p103). The message names the value and the \
+                      string that does not fit. The cell is not stored as a clock gate and gets \
+                      no sequential data. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0045,
+        summary: "clock-gating roles missing or repeated",
+        explanation: "A cell with a `clock_gating_integrated_cell` value has no pin with \
+                      `clock_gate_clock_pin`, `clock_gate_enable_pin` or \
+                      `clock_gate_out_pin : true`, which the reference requires (Liberty \
+                      RM R-2020.09 p105, p234 to p235), or a role is on more than one pin, \
+                      or one pin has two roles. The message names the role. The cell is \
+                      not stored as a clock gate and gets no sequential data. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: LB0046,
+        summary: "generic clock-gating cell not stored",
+        explanation: "The `clock_gating_integrated_cell` value is `generic`, which tells \
+                      the clock-gating tool to read the roles from the state table and \
+                      state functions of the cell (Liberty RM R-2020.09 p103). The build \
+                      does not read state tables, so the cell is not stored as a clock \
+                      gate and gets no sequential data; its `clock_gate_*_pin` attributes are \
+                      not stored. One warning, with a count. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0047,
+        summary: "non-integrated clock-gating attributes not stored",
+        explanation: "A cell has `is_clock_gating_cell : true` or a `clock_gate_*_pin : \
+                      true` pin, but no `clock_gating_integrated_cell` value. The \
+                      reference allows `is_clock_gating_cell` only on 2-input AND, NAND, \
+                      OR and NOR gates, inverters, buffers and 2-input D latches (Liberty \
+                      RM R-2020.09 p113), and the enable pin of such a cell is marked with \
+                      `clock_gate_enable_pin` (p234). The compiled library stores only \
+                      integrated clock-gating cells, so the cell is stored as ordinary \
+                      logic and the attributes are not stored. One note, with a count. \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: LB0048,
+        summary: "clock-gating pin tags disagree with the value",
+        explanation: "The test or observability pin tag of an integrated clock-gating \
+                      cell does not match its `clock_gating_integrated_cell` value: a pin \
+                      has `clock_gate_test_pin` or `clock_gate_obs_pin : true` and the \
+                      value names no such logic, or the value names the logic and no pin \
+                      has the tag. The reference makes these pins optional (Liberty RM \
+                      R-2020.09 p105). The cell is stored with the pins as tagged. One \
+                      warning per attribute, with a count. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0049,
+        summary: "clock-gating role on a pin of the wrong direction",
+        explanation: "A clock-gating role is on a pin of the wrong direction: clock, \
+                      enable and test pins are inputs, out and observability pins are \
+                      outputs (Liberty RM R-2020.09 p234 to p235). The message names the \
+                      role and the pin. The cell is not stored as a clock gate and gets no \
+                      sequential data. Severity: error.",
+    },
 ];
 
 /// The severity of a lib build code.
@@ -479,14 +564,13 @@ pub const CODES: &[CodeInfo] = &[
 pub fn severity(code: &Code) -> Severity {
     match code.as_str() {
         "LB0008" | "LB0009" | "LB0010" | "LB0011" | "LB0019" | "LB0021" | "LB0031" | "LB0034"
-        | "LB0038" => Severity::Warning,
+        | "LB0038" | "LB0046" | "LB0048" => Severity::Warning,
         "LB0012" | "LB0020" | "LB0027" | "LB0028" | "LB0033" | "LB0035" | "LB0036" | "LB0037"
-        | "LB0039" | "LB0043" => Severity::Note,
+        | "LB0039" | "LB0043" | "LB0047" => Severity::Note,
         "LB0001" | "LB0002" | "LB0003" | "LB0004" | "LB0005" | "LB0006" | "LB0007" | "LB0013"
         | "LB0014" | "LB0015" | "LB0016" | "LB0017" | "LB0018" | "LB0022" | "LB0023" | "LB0024"
-        | "LB0025" | "LB0026" | "LB0029" | "LB0030" | "LB0032" | "LB0040" | "LB0041" | "LB0042" => {
-            Severity::Error
-        }
+        | "LB0025" | "LB0026" | "LB0029" | "LB0030" | "LB0032" | "LB0040" | "LB0041" | "LB0042"
+        | "LB0044" | "LB0045" | "LB0049" => Severity::Error,
         other => panic!("{other} is not a lib build code"),
     }
 }
@@ -518,9 +602,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0043 with no gap.
-        assert_eq!(CODES.len(), 43);
-        for n in 1..=43 {
+        // LB0001 to LB0049 with no gap.
+        assert_eq!(CODES.len(), 49);
+        for n in 1..=49 {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

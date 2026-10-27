@@ -7,10 +7,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
+use sc_api::diag::{Code, Diagnostic};
 use sc_db::library::{
-    ArcKind, FnVar, Function, Master, MasterPin, Nldm, PinDirection, PinUse, Sense, SeqKind,
-    Sequential, Table, TableVar, TimingArc,
+    ArcKind, ClockGate, FnVar, Function, GateEdge, GateTest, Master, MasterPin, Nldm, PinDirection,
+    PinUse, Sense, SeqKind, Sequential, Table, TableVar, TimingArc,
 };
 use sc_io::liberty::{Cell, Library, Pin, SeqKind as LibSeqKind, TableKind, Timing};
 use sc_io::liberty::{Table as LibTable, Template, expr};
@@ -19,7 +19,8 @@ use sc_io::{Span, Spanned};
 
 use crate::codes::{
     LB0007, LB0008, LB0010, LB0015, LB0016, LB0017, LB0018, LB0019, LB0020, LB0021, LB0022, LB0023,
-    LB0024, LB0025, LB0026, LB0030, LB0039, LB0040, LB0041,
+    LB0024, LB0025, LB0026, LB0030, LB0039, LB0040, LB0041, LB0044, LB0045, LB0046, LB0047, LB0048,
+    LB0049,
 };
 use crate::ctx::Ctx;
 use crate::function::{self, Unate};
@@ -321,6 +322,232 @@ fn functions(
         mp.three_state = ts;
     }
     m.seq = seq;
+    clock_gate(env, cell, pins, index, m, ctx);
+}
+
+/// The parts of a `clock_gating_integrated_cell` value (Liberty RM R-2020.09 p103): latch-based,
+/// the edge, the place of the test control logic and observability logic.
+fn parse_gate(v: &str) -> Result<(bool, GateEdge, GateTest, bool), String> {
+    let parts: Vec<&str> = v.split('_').collect();
+    let latch = match parts[0] {
+        "latch" => true,
+        "none" => false,
+        o => return Err(format!("`{o}` is not `latch` or `none`")),
+    };
+    let edge = match parts.get(1).copied() {
+        Some("posedge") => GateEdge::Rising,
+        Some("negedge") => GateEdge::Falling,
+        Some(o) => return Err(format!("`{o}` is not `posedge` or `negedge`")),
+        None => return Err("the edge string is missing".to_owned()),
+    };
+    let test = match (parts.get(2).copied(), latch) {
+        (None, _) => GateTest::Absent,
+        (Some("precontrol"), true) => GateTest::BeforeLatch,
+        (Some("postcontrol"), true) => GateTest::AfterLatch,
+        (Some("control"), false) => GateTest::Control,
+        (Some(o), true) => return Err(format!("`{o}` is not `precontrol` or `postcontrol`")),
+        (Some(o), false) => return Err(format!("`{o}` is not `control`")),
+    };
+    let obs = match parts.get(3).copied() {
+        None => false,
+        Some("obs") if test != GateTest::Absent => true,
+        Some(o) => return Err(format!("`{o}` is not `obs` after a test control string")),
+    };
+    if parts.len() > 4 {
+        return Err("more than four strings".to_owned());
+    }
+    Ok((latch, edge, test, obs))
+}
+
+/// Reads one role flag of a pin.
+type RoleFlag = fn(&Pin) -> Option<bool>;
+
+/// The five role attributes of an integrated clock-gating pin (Liberty RM R-2020.09 p234 to
+/// p235), in the order of [`ClockGate`]: clock, enable, out, test, observability.
+const GATE_ROLES: [(&str, RoleFlag); 5] = [
+    ("clock_gate_clock_pin", |p| p.clock_gate_clock_pin),
+    ("clock_gate_enable_pin", |p| p.clock_gate_enable_pin),
+    ("clock_gate_out_pin", |p| p.clock_gate_out_pin),
+    ("clock_gate_test_pin", |p| p.clock_gate_test_pin),
+    ("clock_gate_obs_pin", |p| p.clock_gate_obs_pin),
+];
+
+/// The pins of an integrated clock-gating cell.
+struct GatePins {
+    clock: u16,
+    enable: u16,
+    out: u16,
+    test: Option<u16>,
+    obs: Option<u16>,
+}
+
+/// The pin index of each role of an integrated clock-gating cell, or the errors found.
+///
+/// `named` holds the pins that carry each role. Clock, enable and out are required (Liberty RM
+/// R-2020.09 p105, p234); a role is on one pin only; clock, enable and test are inputs and out
+/// and observability are outputs (p234 to p235). A role pin that the LEF macro lacks is
+/// `LB0004`; it gives no error here and no clock gate (an empty list).
+fn gate_pins(
+    named: &[Vec<&Pin>],
+    index: &HashMap<String, u16>,
+    m: &Master,
+) -> Result<GatePins, Vec<(Code, String)>> {
+    let mut bad: Vec<(Code, String)> = Vec::new();
+    let mut found: [Option<u16>; 5] = [None; 5];
+    let mut unresolved = false;
+    let dirs = [
+        PinDirection::Input,
+        PinDirection::Input,
+        PinDirection::Output,
+        PinDirection::Input,
+        PinDirection::Output,
+    ];
+    for (k, (name, _)) in GATE_ROLES.iter().enumerate() {
+        match named[k].as_slice() {
+            [] if k < 3 => bad.push((LB0045, format!("no pin has {name}"))),
+            [] => {}
+            [p] => match index.get(&p.name) {
+                Some(&i) if m.pins[usize::from(i)].direction == dirs[k] => found[k] = Some(i),
+                Some(_) => bad.push((
+                    LB0049,
+                    format!("{name} is on pin `{}` of the wrong direction", p.name),
+                )),
+                None => unresolved = true,
+            },
+            more => bad.push((LB0045, format!("{name} is on {} pins", more.len()))),
+        }
+    }
+    let used: Vec<u16> = found.iter().flatten().copied().collect();
+    if used.iter().enumerate().any(|(a, x)| used[..a].contains(x)) {
+        bad.push((LB0045, "a pin has two roles".to_owned()));
+    }
+    let (Some(clock), Some(enable), Some(out)) = (found[0], found[1], found[2]) else {
+        return Err(bad);
+    };
+    if !bad.is_empty() || unresolved {
+        return Err(bad);
+    }
+    let (test, obs) = (found[3], found[4]);
+    Ok(GatePins {
+        clock,
+        enable,
+        out,
+        test,
+        obs,
+    })
+}
+
+/// Reads the integrated clock-gating declaration of a cell into `m.seq`.
+///
+/// The roles come from the `clock_gate_*_pin` attributes (Liberty RM R-2020.09 p105, p234 to
+/// p235). A cell with an `ff` or `latch` group keeps that group's functions; one without has
+/// none. A cell whose declaration is not stored as a clock gate (`LB0044`, `LB0045`, `LB0046`,
+/// `LB0049`) gets no `Sequential`, not the flop or latch of its group.
+fn clock_gate(
+    env: &Env<'_>,
+    cell: &Cell,
+    pins: &[&Pin],
+    index: &HashMap<String, u16>,
+    m: &mut Master,
+    ctx: &mut Ctx,
+) {
+    let named: Vec<Vec<&Pin>> = GATE_ROLES
+        .iter()
+        .map(|(_, f)| {
+            pins.iter()
+                .copied()
+                .filter(|p| f(p) == Some(true))
+                .collect()
+        })
+        .collect();
+    let Some(attr) = &cell.clock_gating_integrated_cell else {
+        if cell.is_clock_gating_cell == Some(true) || named.iter().any(|v| !v.is_empty()) {
+            ctx.fold(
+                LB0047,
+                "non-integrated clock gate",
+                "clock-gating attributes without clock_gating_integrated_cell; the cell is stored as ordinary logic",
+                Some(cell.span.loc(env.file)),
+            );
+        }
+        return;
+    };
+    let value = attr.value.trim();
+    let loc = Some(attr.span.loc(env.file));
+    // From here the cell is a declared clock gate: it is stored as one or not at all.
+    let group = m.seq.take();
+    if value == "generic" {
+        ctx.fold(
+            LB0046,
+            "generic clock gate",
+            "clock_gating_integrated_cell is generic; the cell is not stored as a clock gate",
+            loc,
+        );
+        return;
+    }
+    let (latch_based, edge, test, observability) = match parse_gate(value) {
+        Ok(v) => v,
+        Err(why) => {
+            ctx.emit(
+                LB0044,
+                format!(
+                    "cell {}: clock_gating_integrated_cell `{value}`: {why}",
+                    cell.name
+                ),
+                loc,
+            );
+            return;
+        }
+    };
+    let pins = match gate_pins(&named, index, m) {
+        Ok(f) => f,
+        Err(bad) => {
+            for (code, why) in bad {
+                ctx.emit(code, format!("cell {}: {why}", cell.name), loc.clone());
+            }
+            return;
+        }
+    };
+    // A group that failed to read leaves no clock gate (its error is already reported).
+    if cell.seq.is_some() && group.is_none() {
+        return;
+    }
+    for (name, tagged, named_by_value) in [
+        ("clock_gate_test_pin", pins.test, test != GateTest::Absent),
+        ("clock_gate_obs_pin", pins.obs, observability),
+    ] {
+        if tagged.is_some() != named_by_value {
+            ctx.fold(
+                LB0048,
+                name,
+                &format!(
+                    "{name} and the clock_gating_integrated_cell value disagree; the pin tags are stored"
+                ),
+                loc.clone(),
+            );
+        }
+    }
+    let (clocked_on, next_state, clear, preset) = match group {
+        Some(g) => (g.clocked_on, g.next_state, g.clear, g.preset),
+        None => (None, None, None, None),
+    };
+    m.seq = Some(Sequential {
+        kind: SeqKind::ClockGate,
+        clocked_on,
+        next_state,
+        clear,
+        preset,
+        clock_gate: Some(ClockGate {
+            latch_based,
+            edge,
+            test,
+            observability,
+            clock: pins.clock,
+            enable: pins.enable,
+            out: pins.out,
+            test_pin: pins.test,
+            obs_pin: pins.obs,
+        }),
+    });
 }
 
 fn sequential(
@@ -358,10 +585,11 @@ fn sequential(
             LibSeqKind::Ff => SeqKind::Flop,
             LibSeqKind::Latch => SeqKind::Latch,
         },
-        clocked_on: clocked_on?,
-        next_state: next_state?,
+        clocked_on: Some(clocked_on?),
+        next_state: Some(next_state?),
         clear,
         preset,
+        clock_gate: None,
     })
 }
 
@@ -1371,10 +1599,10 @@ pub(crate) mod tests {
         );
         assert_eq!(
             s.clocked_on,
-            Function::TruthTable {
+            Some(Function::TruthTable {
                 vars: vec![FnVar::Pin(1)],
                 bits: 0b10
-            }
+            })
         );
     }
 
@@ -1384,6 +1612,435 @@ pub(crate) mod tests {
         let (m, d) = run(NS_PF, cell, INV_LEF);
         assert_eq!(codes(&d), ["LB0018"]);
         assert!(m[0].seq.is_none());
+    }
+
+    const ICG_LEF: &str = "MACRO icg\n CLASS CORE ;\n SIZE 1 BY 2 ;\n PIN CLK\n DIRECTION INPUT ;\n USE CLOCK ;\n END CLK\n PIN EN\n DIRECTION INPUT ;\n USE SIGNAL ;\n END EN\n PIN GCLK\n DIRECTION OUTPUT ;\n USE CLOCK ;\n END GCLK\n PIN OBS\n DIRECTION OUTPUT ;\n USE SIGNAL ;\n END OBS\n PIN TE\n DIRECTION INPUT ;\n USE SIGNAL ;\n END TE\nEND icg\n";
+
+    /// Role flags written on `CLK`, `EN`, `GCLK`, `TE` and `OBS`, in that order. An empty string
+    /// writes no flag.
+    type Roles = [&'static str; 5];
+
+    const PLAIN_ROLES: Roles = ["true", "true", "true", "", ""];
+
+    /// An integrated clock-gating cell on the pins of `ICG_LEF`. `cell_attrs` goes in the cell.
+    fn icg(cell_attrs: &str, roles: Roles) -> String {
+        let pin = |name: &str, dir: &str, role: &str, role_attr: &str| {
+            let flag = if role.is_empty() {
+                String::new()
+            } else {
+                format!("{role_attr} : {role}; ")
+            };
+            format!("pin ({name}) {{ direction : {dir}; capacitance : 1; {flag}}} ")
+        };
+        format!(
+            "cell (icg) {{ {cell_attrs} statetable (\"CLK EN\", \"M0\") {{ table : \"H H : - : H\"; }} {}{}{}{}{}}}",
+            pin("CLK", "input", roles[0], "clock_gate_clock_pin"),
+            pin("EN", "input", roles[1], "clock_gate_enable_pin"),
+            pin("GCLK", "output", roles[2], "clock_gate_out_pin"),
+            pin("OBS", "output", roles[4], "clock_gate_obs_pin"),
+            pin("TE", "input", roles[3], "clock_gate_test_pin"),
+        )
+    }
+
+    #[test]
+    fn clock_gate_is_stored() {
+        let cell = icg(
+            "clock_gating_integrated_cell : \"latch_posedge\";",
+            PLAIN_ROLES,
+        );
+        let (m, d) = run(NS_PF, &cell, ICG_LEF);
+        // Only the statetable warning: every role is classified.
+        assert_eq!(codes(&d), ["LB0008"]);
+        let s = m[0].seq.as_ref().unwrap();
+        assert_eq!(s.kind, SeqKind::ClockGate);
+        // Pins sort by name: CLK 0, EN 1, GCLK 2, OBS 3, TE 4.
+        assert_eq!(
+            s.clock_gate,
+            Some(ClockGate {
+                latch_based: true,
+                edge: GateEdge::Rising,
+                test: GateTest::Absent,
+                observability: false,
+                clock: 0,
+                enable: 1,
+                out: 2,
+                test_pin: None,
+                obs_pin: None,
+            })
+        );
+        // No group, so no functions.
+        assert!(s.clocked_on.is_none() && s.next_state.is_none());
+        assert!(s.clear.is_none() && s.preset.is_none());
+    }
+
+    #[test]
+    fn clock_gate_with_test_and_observability() {
+        let all: Roles = ["true"; 5];
+        let cell = icg(
+            "clock_gating_integrated_cell : \"latch_negedge_precontrol_obs\"; is_clock_gating_cell : true;",
+            all,
+        );
+        let (m, d) = run(NS_PF, &cell, ICG_LEF);
+        assert_eq!(codes(&d), ["LB0008"]);
+        let g = m[0].seq.as_ref().unwrap().clock_gate.unwrap();
+        assert!(g.latch_based && g.observability);
+        assert_eq!(g.edge, GateEdge::Falling);
+        assert_eq!(g.test, GateTest::BeforeLatch);
+        assert_eq!((g.test_pin, g.obs_pin), (Some(4), Some(3)));
+        // A latch-free cell with test control and observability.
+        let cell = icg(
+            "clock_gating_integrated_cell : \"none_posedge_control_obs\";",
+            all,
+        );
+        let (m, _) = run(NS_PF, &cell, ICG_LEF);
+        let g = m[0].seq.as_ref().unwrap().clock_gate.unwrap();
+        assert!(!g.latch_based && g.observability);
+        assert_eq!(g.test, GateTest::Control);
+    }
+
+    #[test]
+    fn false_roles_are_no_role() {
+        let cell = icg(
+            "clock_gating_integrated_cell : \"latch_posedge\";",
+            ["true", "true", "true", "false", "false"],
+        );
+        let (m, d) = run(NS_PF, &cell, ICG_LEF);
+        assert_eq!(codes(&d), ["LB0008"]);
+        let g = m[0].seq.as_ref().unwrap().clock_gate.unwrap();
+        assert_eq!((g.test_pin, g.obs_pin), (None, None));
+    }
+
+    #[test]
+    fn gate_value_grammar() {
+        let ok = |v: &str| parse_gate(v).unwrap();
+        assert_eq!(
+            ok("latch_posedge_postcontrol"),
+            (true, GateEdge::Rising, GateTest::AfterLatch, false)
+        );
+        assert_eq!(
+            ok("none_negedge"),
+            (false, GateEdge::Falling, GateTest::Absent, false)
+        );
+        assert_eq!(
+            ok("latch_posedge_precontrol_obs"),
+            (true, GateEdge::Rising, GateTest::BeforeLatch, true)
+        );
+        for (v, why) in [
+            ("flop_posedge", "`flop` is not `latch` or `none`"),
+            ("latch", "the edge string is missing"),
+            ("latch_rising", "`rising` is not `posedge` or `negedge`"),
+            (
+                "latch_posedge_control",
+                "`control` is not `precontrol` or `postcontrol`",
+            ),
+            ("none_posedge_precontrol", "`precontrol` is not `control`"),
+            (
+                "latch_posedge_obs",
+                "`obs` is not `precontrol` or `postcontrol`",
+            ),
+            ("none_posedge_obs", "`obs` is not `control`"),
+            (
+                "latch_posedge_precontrol_xyz",
+                "`xyz` is not `obs` after a test control string",
+            ),
+            ("latch_posedge_precontrol_obs_x", "more than four strings"),
+            ("", "`` is not `latch` or `none`"),
+        ] {
+            let e = parse_gate(v).unwrap_err();
+            assert_eq!(e, why, "{v}");
+        }
+    }
+
+    #[test]
+    fn unknown_gate_value_is_error() {
+        let cell = icg(
+            "clock_gating_integrated_cell : \"latch_rising\";",
+            PLAIN_ROLES,
+        );
+        let (m, d) = run(NS_PF, &cell, ICG_LEF);
+        assert_eq!(codes(&d), ["LB0044", "LB0008"]);
+        assert_eq!(
+            d[0].message,
+            "cell icg: clock_gating_integrated_cell `latch_rising`: `rising` is not `posedge` or `negedge`"
+        );
+        assert!(m[0].seq.is_none());
+    }
+
+    /// The diagnostics of `code` for the cell, as `(severity, message)`.
+    fn of_code(d: &[Diagnostic], code: &str) -> Vec<(Severity, String)> {
+        d.iter()
+            .filter(|d| d.code.as_str() == code)
+            .map(|d| (d.severity, d.message.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn missing_required_roles_are_errors() {
+        let attr = "clock_gating_integrated_cell : \"latch_posedge\";";
+        for (roles, why) in [
+            (
+                ["", "true", "true", "", ""],
+                "no pin has clock_gate_clock_pin",
+            ),
+            (
+                ["true", "", "true", "", ""],
+                "no pin has clock_gate_enable_pin",
+            ),
+            (
+                ["true", "true", "", "", ""],
+                "no pin has clock_gate_out_pin",
+            ),
+        ] {
+            let (m, d) = run(NS_PF, &icg(attr, roles), ICG_LEF);
+            assert_eq!(
+                of_code(&d, "LB0045"),
+                [(Severity::Error, format!("cell icg: {why}"))]
+            );
+            assert!(m[0].seq.is_none());
+        }
+    }
+
+    #[test]
+    fn repeated_roles_are_errors() {
+        let attr = "clock_gating_integrated_cell : \"latch_posedge\";";
+        // A second pin with the clock role.
+        let cell = icg(attr, PLAIN_ROLES).replace(
+            "pin (EN) { direction : input; capacitance : 1; clock_gate_enable_pin : true; }",
+            "pin (EN) { direction : input; capacitance : 1; clock_gate_enable_pin : true; clock_gate_clock_pin : true; }",
+        );
+        let (m, d) = run(NS_PF, &cell, ICG_LEF);
+        assert_eq!(
+            of_code(&d, "LB0045"),
+            [(
+                Severity::Error,
+                "cell icg: clock_gate_clock_pin is on 2 pins".to_owned()
+            )]
+        );
+        assert!(m[0].seq.is_none());
+        // One pin with two roles.
+        let cell = icg(attr, ["true", "", "true", "", ""]).replace(
+            "pin (CLK) { direction : input; capacitance : 1; clock_gate_clock_pin : true; }",
+            "pin (CLK) { direction : input; capacitance : 1; clock_gate_clock_pin : true; clock_gate_enable_pin : true; }",
+        );
+        let (m, d) = run(NS_PF, &cell, ICG_LEF);
+        assert_eq!(
+            of_code(&d, "LB0045"),
+            [(Severity::Error, "cell icg: a pin has two roles".to_owned())]
+        );
+        assert!(m[0].seq.is_none());
+    }
+
+    #[test]
+    fn role_on_a_pin_of_the_wrong_direction_is_error() {
+        let attr = "clock_gating_integrated_cell : \"latch_posedge\";";
+        for (roles, from, to, why) in [
+            (
+                ["", "true", "true", "", ""],
+                "clock_gate_out_pin : true; }",
+                "clock_gate_out_pin : true; clock_gate_clock_pin : true; }",
+                "clock_gate_clock_pin is on pin `GCLK` of the wrong direction",
+            ),
+            (
+                ["true", "true", "", "", ""],
+                "pin (CLK) { direction : input; capacitance : 1; clock_gate_clock_pin : true; }",
+                "pin (CLK) { direction : input; capacitance : 1; clock_gate_clock_pin : true; clock_gate_out_pin : true; }",
+                "clock_gate_out_pin is on pin `CLK` of the wrong direction",
+            ),
+        ] {
+            let cell = icg(attr, roles).replacen(from, to, 1);
+            let (m, d) = run(NS_PF, &cell, ICG_LEF);
+            assert_eq!(
+                of_code(&d, "LB0049"),
+                [(Severity::Error, format!("cell icg: {why}"))]
+            );
+            assert!(m[0].seq.is_none());
+        }
+    }
+
+    #[test]
+    fn test_and_observability_tags_disagreeing_with_the_value_are_warnings() {
+        let attr = "clock_gating_integrated_cell : \"latch_posedge\";";
+        let pre = "clock_gating_integrated_cell : \"latch_posedge_precontrol\";";
+        let pre_obs = "clock_gating_integrated_cell : \"latch_posedge_precontrol_obs\";";
+        let msg = |name: &str| {
+            format!(
+                "{name} and the clock_gating_integrated_cell value disagree; the pin tags are stored"
+            )
+        };
+        for (cell_attrs, roles, name, tags) in [
+            (
+                attr,
+                ["true", "true", "true", "true", ""],
+                "clock_gate_test_pin",
+                (Some(4), None),
+            ),
+            (
+                attr,
+                ["true", "true", "true", "", "true"],
+                "clock_gate_obs_pin",
+                (None, Some(3)),
+            ),
+            (pre, PLAIN_ROLES, "clock_gate_test_pin", (None, None)),
+            (
+                pre_obs,
+                ["true", "true", "true", "true", ""],
+                "clock_gate_obs_pin",
+                (Some(4), None),
+            ),
+        ] {
+            let (m, d) = run(NS_PF, &icg(cell_attrs, roles), ICG_LEF);
+            assert_eq!(of_code(&d, "LB0048"), [(Severity::Warning, msg(name))]);
+            let g = m[0].seq.as_ref().unwrap().clock_gate.unwrap();
+            assert_eq!((g.test_pin, g.obs_pin), tags, "{name}");
+        }
+    }
+
+    #[test]
+    fn is_clock_gating_cell_false_on_an_integrated_cell_is_no_error() {
+        let cell = icg(
+            "clock_gating_integrated_cell : \"latch_posedge\"; is_clock_gating_cell : false;",
+            PLAIN_ROLES,
+        );
+        let (m, d) = run(NS_PF, &cell, ICG_LEF);
+        assert_eq!(codes(&d), ["LB0008"]);
+        assert_eq!(m[0].seq.as_ref().unwrap().kind, SeqKind::ClockGate);
+    }
+
+    #[test]
+    fn role_on_a_pin_missing_from_the_macro_gives_no_clock_gate() {
+        let cell = icg(
+            "clock_gating_integrated_cell : \"latch_posedge\";",
+            ["true", "", "true", "", ""],
+        );
+        let cell = cell.replacen(
+            "pin (EN) { direction : input; capacitance : 1; }",
+            "pin (ZZ) { direction : input; capacitance : 1; clock_gate_enable_pin : true; }",
+            1,
+        );
+        let (m, d) = run(NS_PF, &cell, ICG_LEF);
+        // The merge step reports the pin (LB0004); this step adds nothing.
+        assert_eq!(codes(&d), ["LB0008"]);
+        assert!(m[0].seq.is_none());
+    }
+
+    #[test]
+    fn a_failed_clock_gate_has_no_flop_or_latch() {
+        let group = "latch (IQ, IQN) { enable : \"!CLK\"; data_in : \"EN\"; }";
+        let no_statetable = |c: String| {
+            c.replace(
+                "statetable (\"CLK EN\", \"M0\") { table : \"H H : - : H\"; } ",
+                "",
+            )
+        };
+        for (attr, code) in [
+            ("clock_gating_integrated_cell : \"latch_rising\";", "LB0044"),
+            ("clock_gating_integrated_cell : generic;", "LB0046"),
+        ] {
+            let cell = no_statetable(icg(&format!("{attr} {group}"), PLAIN_ROLES));
+            let (m, d) = run(NS_PF, &cell, ICG_LEF);
+            assert_eq!(of_code(&d, code).len(), 1, "{code}");
+            assert!(m[0].seq.is_none(), "{code}");
+        }
+        // Missing roles.
+        let cell = no_statetable(icg(
+            &format!("clock_gating_integrated_cell : \"latch_posedge\"; {group}"),
+            ["", "true", "true", "", ""],
+        ));
+        let (m, d) = run(NS_PF, &cell, ICG_LEF);
+        assert_eq!(of_code(&d, "LB0045").len(), 1);
+        assert!(m[0].seq.is_none());
+        // A group that did not read is no clock gate either.
+        let cell = no_statetable(icg(
+            "clock_gating_integrated_cell : \"latch_posedge\"; latch (IQ, IQN) { data_in : \"EN\"; }",
+            PLAIN_ROLES,
+        ));
+        let (m, d) = run(NS_PF, &cell, ICG_LEF);
+        assert_eq!(codes(&d), ["LB0018"]);
+        assert!(m[0].seq.is_none());
+    }
+
+    #[test]
+    fn generic_gate_is_a_warning_and_not_stored() {
+        let cell = icg("clock_gating_integrated_cell : generic;", PLAIN_ROLES);
+        let (m, d) = run(NS_PF, &cell, ICG_LEF);
+        assert_eq!(codes(&d), ["LB0008", "LB0046"]);
+        assert_eq!(d[1].severity, Severity::Warning);
+        assert!(m[0].seq.is_none());
+    }
+
+    #[test]
+    fn non_integrated_gate_is_a_note_and_not_stored() {
+        for (cell_attrs, roles) in [
+            ("is_clock_gating_cell : true;", ["", "", "", "", ""]),
+            ("", PLAIN_ROLES),
+        ] {
+            let (m, d) = run(NS_PF, &icg(cell_attrs, roles), ICG_LEF);
+            assert_eq!(codes(&d), ["LB0008", "LB0047"], "{cell_attrs}");
+            assert_eq!(d[1].severity, Severity::Note);
+            assert!(m[0].seq.is_none());
+        }
+        // Roles set to false and no attribute: nothing to report.
+        let (_, d) = run(NS_PF, &icg("", ["false"; 5]), ICG_LEF);
+        assert_eq!(codes(&d), ["LB0008"]);
+    }
+
+    #[test]
+    fn clock_gate_keeps_the_functions_of_its_group() {
+        let cell = icg(
+            "clock_gating_integrated_cell : \"latch_posedge\"; latch (IQ, IQN) { enable : \"!CLK\"; data_in : \"EN\"; }",
+            PLAIN_ROLES,
+        )
+        .replace(
+            "statetable (\"CLK EN\", \"M0\") { table : \"H H : - : H\"; } ",
+            "",
+        );
+        let (m, d) = run(NS_PF, &cell, ICG_LEF);
+        assert!(d.is_empty(), "{d:?}");
+        let s = m[0].seq.as_ref().unwrap();
+        assert_eq!(s.kind, SeqKind::ClockGate);
+        // `!CLK`, not the bare clock pin.
+        assert_eq!(
+            s.clocked_on,
+            Some(Function::TruthTable {
+                vars: vec![FnVar::Pin(0)],
+                bits: 0b01
+            })
+        );
+    }
+
+    #[test]
+    fn sky130_clock_gates() {
+        let (ms, _) = sky130();
+        let pin = |m: &Master, n: &str| {
+            u16::try_from(m.pins.iter().position(|p| p.name == n).unwrap()).unwrap()
+        };
+        let m = master(ms, "sky130_fd_sc_hd__dlclkp_1");
+        let s = m.seq.as_ref().unwrap();
+        assert_eq!(s.kind, SeqKind::ClockGate);
+        assert_eq!(
+            s.clock_gate,
+            Some(ClockGate {
+                latch_based: true,
+                edge: GateEdge::Rising,
+                test: GateTest::Absent,
+                observability: false,
+                clock: pin(m, "CLK"),
+                enable: pin(m, "GATE"),
+                out: pin(m, "GCLK"),
+                test_pin: None,
+                obs_pin: None,
+            })
+        );
+        let m = master(ms, "sky130_fd_sc_hd__sdlclkp_4");
+        let g = m.seq.as_ref().unwrap().clock_gate.unwrap();
+        assert!(g.latch_based);
+        assert_eq!(g.test, GateTest::BeforeLatch);
+        assert_eq!(g.test_pin, Some(pin(m, "SCE")));
+        let n = ms
+            .iter()
+            .filter(|m| m.seq.as_ref().is_some_and(|s| s.kind == SeqKind::ClockGate))
+            .count();
+        assert_eq!(n, 6);
     }
 
     /// Masters and diagnostics of the whole sky130 build, computed once.

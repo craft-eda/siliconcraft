@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use sc_core::id::{FamilyId, FootprintId, LibCellId};
 use sc_db::library::{
-    Family, FnVar, Footprint, Function, Master, MasterPin, PinDirection, PinUse, SeqKind,
+    ClockGate, Family, FnVar, Footprint, Function, Master, MasterPin, PinDirection, PinUse, SeqKind,
 };
 
 use crate::codes::LB0028;
@@ -21,8 +21,9 @@ struct FamilyKey {
     pins: Vec<(String, u8, u8)>,
     /// Per output or inout signal pin: `(name, function, three_state)`.
     outputs: Vec<(String, Table, Table)>,
-    /// The sequential kind and the simulated `clocked_on`, `next_state`, `clear`, `preset`.
-    seq: Option<(u8, Vec<Table>)>,
+    /// The sequential kind, the simulated `clocked_on`, `next_state`, `clear`, `preset` and the
+    /// clock-gating description.
+    seq: Option<(u8, Vec<Table>, Option<ClockGate>)>,
 }
 
 /// A shape as `(layer, lo, hi)`.
@@ -141,16 +142,17 @@ fn family_key(m: &Master) -> Result<Option<FamilyKey>, NoFamily> {
                 }
             };
             let tables = vec![
-                Some(table(&s.clocked_on)?),
-                Some(table(&s.next_state)?),
+                opt(&s.clocked_on)?,
+                opt(&s.next_state)?,
                 opt(&s.clear)?,
                 opt(&s.preset)?,
             ];
             let kind = match s.kind {
                 SeqKind::Flop => 0,
                 SeqKind::Latch => 1,
+                SeqKind::ClockGate => 2,
             };
-            Some((kind, tables))
+            Some((kind, tables, s.clock_gate))
         }
         None => None,
     };
@@ -266,7 +268,9 @@ mod tests {
     use sc_core::id::{FootprintId, LayerId, LibCellId, SiteId};
     use sc_db::library::PinDirection::{Input, Output};
     use sc_db::library::PinUse::{Ground, Power, Signal};
-    use sc_db::library::{FnVar, Function, MasterClass, MasterPin, Shape, Symmetry};
+    use sc_db::library::{
+        FnVar, Function, GateEdge, GateTest, MasterClass, MasterPin, Sequential, Shape, Symmetry,
+    };
 
     use super::*;
 
@@ -340,6 +344,45 @@ mod tests {
             bits: 0b0111,
         });
         m
+    }
+
+    /// A clock gate on the pins of `nand2`: clock `A`, enable `B`, out `Y`, with a function on `Y`.
+    fn clock_gate(name: &str, edge: GateEdge) -> Master {
+        let mut m = nand2(name);
+        m.seq = Some(Sequential {
+            kind: SeqKind::ClockGate,
+            clocked_on: None,
+            next_state: None,
+            clear: None,
+            preset: None,
+            clock_gate: Some(ClockGate {
+                latch_based: false,
+                edge,
+                test: GateTest::Absent,
+                observability: false,
+                clock: 0,
+                enable: 1,
+                out: 2,
+                test_pin: None,
+                obs_pin: None,
+            }),
+        });
+        m
+    }
+
+    #[test]
+    fn clock_gates_differing_in_the_edge_are_not_one_family() {
+        let mut ms = vec![
+            clock_gate("g_pos_1", GateEdge::Rising),
+            clock_gate("g_pos_2", GateEdge::Rising),
+            clock_gate("g_neg_1", GateEdge::Falling),
+        ];
+        let (fams, _, skipped) = assign(&mut ms);
+        assert!(skipped.is_empty(), "{skipped:?}");
+        assert_eq!(ms[0].family, ms[1].family);
+        assert!(ms[0].family.is_some());
+        assert_ne!(ms[0].family, ms[2].family);
+        assert_eq!(fams.len(), 2);
     }
 
     #[test]

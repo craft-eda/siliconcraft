@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use super::intern::ArcInterner;
 use super::model::{
-    Aig, DelayKind, Fit, FnVar, Function, InputRole, Library, Master, Nldm, Sequential, Shape,
-    Table,
+    Aig, ClockGate, DelayKind, Fit, FnVar, Function, GateTest, InputRole, Library, Master,
+    MasterPin, Nldm, PinDirection, SeqKind, Sequential, Shape, Table,
 };
 
 /// The format version. The format is not yet stable and stays at 1.
@@ -335,15 +335,68 @@ fn check_opt_function(
     f.map_or(Ok(()), |f| check_function(f, pins, has_seq, field))
 }
 
-fn check_seq(s: &Sequential, pins: usize, field: Arguments<'_>) -> Result<(), LibraryError> {
-    check_function(
-        &s.clocked_on,
+fn check_clock_gate(
+    g: &ClockGate,
+    pins: &[MasterPin],
+    field: Arguments<'_>,
+) -> Result<(), LibraryError> {
+    let roles = [
+        (Some(g.clock), PinDirection::Input, "clock"),
+        (Some(g.enable), PinDirection::Input, "enable"),
+        (Some(g.out), PinDirection::Output, "out"),
+        (g.test_pin, PinDirection::Input, "test_pin"),
+        (g.obs_pin, PinDirection::Output, "obs_pin"),
+    ];
+    let mut used: Vec<u16> = Vec::new();
+    for (pin, dir, name) in roles {
+        let Some(i) = pin else { continue };
+        let Some(p) = pins.get(usize::from(i)) else {
+            return Err(invalid(format!("{field}.{name}: pin index out of range")));
+        };
+        if p.direction != dir {
+            return Err(invalid(format!("{field}.{name}: wrong pin direction")));
+        }
+        if used.contains(&i) {
+            return Err(invalid(format!("{field}.{name}: pin has two roles")));
+        }
+        used.push(i);
+    }
+    if g.observability && g.test == GateTest::Absent {
+        return Err(invalid(format!(
+            "{field}: observability logic without test control"
+        )));
+    }
+    if (g.test == GateTest::Control) == g.latch_based && g.test != GateTest::Absent {
+        return Err(invalid(format!(
+            "{field}: `control` needs a latch-free cell, `precontrol` and `postcontrol` a latch"
+        )));
+    }
+    Ok(())
+}
+
+fn check_seq(s: &Sequential, pins: &[MasterPin], field: Arguments<'_>) -> Result<(), LibraryError> {
+    if (s.kind == SeqKind::ClockGate) != s.clock_gate.is_some() {
+        return Err(invalid(format!(
+            "{field}: clock gate description and kind disagree"
+        )));
+    }
+    if let Some(g) = &s.clock_gate {
+        check_clock_gate(g, pins, format_args!("{field}.clock_gate"))?;
+    }
+    let pins = pins.len();
+    if s.kind != SeqKind::ClockGate && (s.clocked_on.is_none() || s.next_state.is_none()) {
+        return Err(invalid(format!(
+            "{field}: a flop or latch needs clocked_on and next_state"
+        )));
+    }
+    check_opt_function(
+        s.clocked_on.as_ref(),
         pins,
         true,
         format_args!("{field}.clocked_on"),
     )?;
-    check_function(
-        &s.next_state,
+    check_opt_function(
+        s.next_state.as_ref(),
         pins,
         true,
         format_args!("{field}.next_state"),
@@ -451,7 +504,7 @@ fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
         format_args!("{field}.obstructions"),
     )?;
     if let Some(s) = &m.seq {
-        check_seq(s, pins, format_args!("{field}.seq"))?;
+        check_seq(s, &m.pins, format_args!("{field}.seq"))?;
     }
     for (i, a) in m.arcs.iter().enumerate() {
         let af = format_args!("{field}.arcs[{i}]");
@@ -1426,6 +1479,150 @@ mod tests {
             decode(&raw_file(&l)).unwrap_err(),
             LibraryError::Invalid { .. }
         ));
+    }
+
+    /// `lib()` with a clock gate on master 0: clock `A`, out `Y`, enable `YA`, test `YB` and
+    /// observability `YC`. `YD` (input, 5) and `YE` (output, 6) have no role.
+    fn gate_lib() -> Library {
+        let mut l = lib();
+        let m = &mut l.masters[0];
+        m.pins.push(pin("YA", PinDirection::Input, None));
+        m.pins.push(pin("YB", PinDirection::Input, None));
+        m.pins.push(pin("YC", PinDirection::Output, None));
+        // Unused pins, one input and one output, so a wrong role is not also a repeated pin.
+        m.pins.push(pin("YD", PinDirection::Input, None));
+        m.pins.push(pin("YE", PinDirection::Output, None));
+        let var = |p| Function::TruthTable {
+            vars: vec![FnVar::Pin(p)],
+            bits: 0b10,
+        };
+        m.seq = Some(Sequential {
+            kind: SeqKind::ClockGate,
+            clocked_on: Some(var(0)),
+            next_state: Some(var(2)),
+            clear: None,
+            preset: None,
+            clock_gate: Some(ClockGate {
+                latch_based: true,
+                edge: GateEdge::Rising,
+                test: GateTest::BeforeLatch,
+                observability: true,
+                clock: 0,
+                enable: 2,
+                out: 1,
+                test_pin: Some(3),
+                obs_pin: Some(4),
+            }),
+        });
+        l
+    }
+
+    #[test]
+    fn clock_gate_round_trips() {
+        let l = gate_lib();
+        let bytes = encode(&l, [7; 32], &meta()).unwrap();
+        let (back, _, _) = decode(&bytes).unwrap();
+        assert_eq!(back.masters[0].seq, l.masters[0].seq);
+    }
+
+    #[test]
+    fn validate_rejects_bad_clock_gates() {
+        type Mutation = (&'static str, fn(&mut ClockGate), &'static str);
+        let cases: Vec<Mutation> = vec![
+            (
+                "clock range",
+                |g| g.clock = 9,
+                "clock: pin index out of range",
+            ),
+            (
+                "enable range",
+                |g| g.enable = 9,
+                "enable: pin index out of range",
+            ),
+            ("out on an input", |g| g.out = 5, "out: wrong pin direction"),
+            (
+                "clock on an output",
+                |g| g.clock = 6,
+                "clock: wrong pin direction",
+            ),
+            (
+                "enable on an output",
+                |g| g.enable = 6,
+                "enable: wrong pin direction",
+            ),
+            (
+                "obs on an input",
+                |g| g.obs_pin = Some(5),
+                "obs_pin: wrong pin direction",
+            ),
+            (
+                "test on an output",
+                |g| g.test_pin = Some(6),
+                "test_pin: wrong pin direction",
+            ),
+            ("two roles", |g| g.enable = 0, "enable: pin has two roles"),
+            (
+                "control with a latch",
+                |g| g.test = GateTest::Control,
+                "`control` needs a latch-free cell, `precontrol` and `postcontrol` a latch",
+            ),
+            (
+                "precontrol without a latch",
+                |g| g.latch_based = false,
+                "`control` needs a latch-free cell, `precontrol` and `postcontrol` a latch",
+            ),
+            (
+                "observability without test",
+                |g| g.test = GateTest::Absent,
+                "observability logic without test control",
+            ),
+        ];
+        for (name, f, tail) in cases {
+            let mut l = gate_lib();
+            f(l.masters[0]
+                .seq
+                .as_mut()
+                .unwrap()
+                .clock_gate
+                .as_mut()
+                .unwrap());
+            let want = invalid(format!(
+                "master {}.seq.clock_gate{}{tail}",
+                l.masters[0].name,
+                if tail.contains(':') { "." } else { ": " }
+            ));
+            let enc = encode(&l, [7; 32], &meta());
+            let dec = decode(&raw_file(&l));
+            assert_eq!(enc.unwrap_err(), want, "{name}: encode");
+            assert_eq!(dec.unwrap_err(), want, "{name}: decode");
+        }
+        // The kind and the description go together.
+        let want = invalid(format!(
+            "master {}.seq: clock gate description and kind disagree",
+            gate_lib().masters[0].name
+        ));
+        let mut l = gate_lib();
+        l.masters[0].seq.as_mut().unwrap().clock_gate = None;
+        assert_eq!(encode(&l, [7; 32], &meta()).unwrap_err(), want);
+        let mut l = gate_lib();
+        l.masters[0].seq.as_mut().unwrap().kind = SeqKind::Latch;
+        assert_eq!(encode(&l, [7; 32], &meta()).unwrap_err(), want);
+        // A flop or latch has both functions; a clock gate may have none.
+        let mut l = gate_lib();
+        let q = l.masters[0].seq.as_mut().unwrap();
+        q.clocked_on = None;
+        q.next_state = None;
+        assert!(encode(&l, [7; 32], &meta()).is_ok());
+        let q = l.masters[0].seq.as_mut().unwrap();
+        q.kind = SeqKind::Latch;
+        q.clock_gate = None;
+        assert_eq!(
+            encode(&l, [7; 32], &meta()).unwrap_err(),
+            invalid(format!(
+                "master {}.seq: a flop or latch needs clocked_on and next_state",
+                l.masters[0].name
+            ))
+        );
     }
 
     #[test]

@@ -346,14 +346,67 @@ pub struct Aig {
 pub struct Sequential {
     /// Flop or latch.
     pub kind: SeqKind,
-    /// The clock (flop) or enable (latch) condition.
-    pub clocked_on: Function,
-    /// The value stored on the next active edge.
-    pub next_state: Function,
+    /// The clock (flop) or enable (latch) condition. `None` only for a clock gate without an
+    /// `ff` or `latch` group.
+    pub clocked_on: Option<Function>,
+    /// The value stored on the next active edge. `None` only for a clock gate without an `ff` or
+    /// `latch` group.
+    pub next_state: Option<Function>,
     /// Asynchronous clear condition, if any.
     pub clear: Option<Function>,
     /// Asynchronous preset condition, if any.
     pub preset: Option<Function>,
+    /// The clock-gating description. `Some` exactly when `kind` is [`SeqKind::ClockGate`].
+    pub clock_gate: Option<ClockGate>,
+}
+
+/// An integrated clock-gating cell: the `clock_gating_integrated_cell` value and the pin roles
+/// (Liberty RM R-2020.09 p103 to p105 and p234 to p235).
+///
+/// The pin indices name the pins that carry the role attributes. The test and observability pins
+/// are the tagged pins even when the value string does not announce them.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ClockGate {
+    /// Latch-based gating logic (`latch_*`); false for latch-free logic (`none_*`).
+    pub latch_based: bool,
+    /// The clock edge of the registers the cell suits (`posedge` or `negedge`).
+    pub edge: GateEdge,
+    /// Where the test control logic is.
+    pub test: GateTest,
+    /// The cell has observability logic (`obs`).
+    pub observability: bool,
+    /// Index of the `clock_gate_clock_pin` pin.
+    pub clock: u16,
+    /// Index of the `clock_gate_enable_pin` pin.
+    pub enable: u16,
+    /// Index of the `clock_gate_out_pin` pin.
+    pub out: u16,
+    /// Index of the `clock_gate_test_pin` pin, if any.
+    pub test_pin: Option<u16>,
+    /// Index of the `clock_gate_obs_pin` pin, if any.
+    pub obs_pin: Option<u16>,
+}
+
+/// The clock edge a clock-gating cell suits.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GateEdge {
+    /// `posedge`: rising-edge-triggered registers.
+    Rising,
+    /// `negedge`: falling-edge-triggered registers.
+    Falling,
+}
+
+/// Where the test control logic of a clock-gating cell is.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GateTest {
+    /// No test control logic.
+    Absent,
+    /// `precontrol`: before the latch.
+    BeforeLatch,
+    /// `postcontrol`: after the latch.
+    AfterLatch,
+    /// `control`: test control logic in a latch-free cell.
+    Control,
 }
 
 /// The kind of sequential cell.
@@ -363,6 +416,8 @@ pub enum SeqKind {
     Flop,
     /// Level-sensitive.
     Latch,
+    /// Integrated clock gate.
+    ClockGate,
 }
 
 /// A timing arc between two pins of a master.

@@ -101,6 +101,16 @@ library (seq) {
       preset : "!S";
     }
   }
+  cell (ICG) {
+    area : 10;
+    clock_gating_integrated_cell : "latch_posedge_precontrol_obs";
+    is_clock_gating_cell : true;
+    pin (CLK) { direction : input; capacitance : 1; clock_gate_clock_pin : true; }
+    pin (EN) { direction : input; capacitance : 1; clock_gate_enable_pin : true; }
+    pin (TE) { direction : input; capacitance : 1; clock_gate_test_pin : true; }
+    pin (OBS) { direction : output; clock_gate_obs_pin : true; }
+    pin (GCLK) { direction : output; clock_gate_out_pin : true; }
+  }
 }
 "#,
 ];

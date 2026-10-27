@@ -220,6 +220,10 @@ fn cell_attr(c: &mut Cell, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
         "area" => c.area = Some(num(simple(stmt)?)?),
         "cell_footprint" => c.footprint = Some(text(simple(stmt)?)?),
         "dont_use" => c.dont_use = boolean(simple(stmt)?)?,
+        "clock_gating_integrated_cell" => {
+            c.clock_gating_integrated_cell = Some(spanned(simple(stmt)?)?);
+        }
+        "is_clock_gating_cell" => c.is_clock_gating_cell = Some(boolean(simple(stmt)?)?),
         _ => return Err(Problem::bad("unexpected statement shape")),
     }
     Ok(())
@@ -247,6 +251,11 @@ fn pin_attr(p: &mut Pin, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
         "max_transition" => p.max_transition = Some(num(v)?),
         "max_capacitance" => p.max_capacitance = Some(num(v)?),
         "clock" => p.clock = boolean(v)?,
+        "clock_gate_clock_pin" => p.clock_gate_clock_pin = Some(boolean(v)?),
+        "clock_gate_enable_pin" => p.clock_gate_enable_pin = Some(boolean(v)?),
+        "clock_gate_test_pin" => p.clock_gate_test_pin = Some(boolean(v)?),
+        "clock_gate_obs_pin" => p.clock_gate_obs_pin = Some(boolean(v)?),
+        "clock_gate_out_pin" => p.clock_gate_out_pin = Some(boolean(v)?),
         "function" => p.function = Some(spanned(v)?),
         "three_state" => p.three_state = Some(spanned(v)?),
         _ => return Err(Problem::bad("unexpected statement shape")),
@@ -320,6 +329,11 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
         max_transition: None,
         max_capacitance: None,
         clock: false,
+        clock_gate_clock_pin: None,
+        clock_gate_enable_pin: None,
+        clock_gate_test_pin: None,
+        clock_gate_obs_pin: None,
+        clock_gate_out_pin: None,
         function: None,
         three_state: None,
         timing: Vec::new(),
@@ -337,6 +351,8 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             area: None,
             footprint: None,
             dont_use: false,
+            clock_gating_integrated_cell: None,
+            is_clock_gating_cell: None,
             pins: Vec::new(),
             pg_pins: Vec::new(),
             seq: None,
@@ -838,6 +854,35 @@ library (tiny) {
                 e[0].message
             );
         }
+    }
+
+    #[test]
+    fn clock_gating_attributes_are_read() {
+        let src = "library (l) { delay_model : table_lookup; cell (c) { clock_gating_integrated_cell : \"latch_posedge\"; is_clock_gating_cell : true; pin (a) { clock_gate_clock_pin : true; clock_gate_enable_pin : false; clock_gate_test_pin : true; clock_gate_obs_pin : false; clock_gate_out_pin : true; } pin (b) { } } }";
+        let (lib, d) = read(src.as_bytes(), "t.lib").unwrap();
+        assert!(d.is_empty(), "{d:?}");
+        let c = &lib.cells[0];
+        assert_eq!(
+            c.clock_gating_integrated_cell.as_ref().unwrap().value,
+            "latch_posedge"
+        );
+        assert_eq!(c.is_clock_gating_cell, Some(true));
+        let a = &c.pins[0];
+        assert_eq!(
+            [
+                a.clock_gate_clock_pin,
+                a.clock_gate_enable_pin,
+                a.clock_gate_test_pin,
+                a.clock_gate_obs_pin,
+                a.clock_gate_out_pin
+            ],
+            [Some(true), Some(false), Some(true), Some(false), Some(true)]
+        );
+        // A pin that does not say anything has no role flags, not false ones.
+        assert_eq!(c.pins[1].clock_gate_clock_pin, None);
+        let bad = "library (l) { cell (c) { is_clock_gating_cell : maybe; } }";
+        let d = read(bad.as_bytes(), "t.lib").err().unwrap();
+        assert!(d.iter().any(|d| d.code == LIB0007), "{d:?}");
     }
 
     #[test]

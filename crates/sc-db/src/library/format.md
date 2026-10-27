@@ -72,6 +72,34 @@ Time is `f64` ps, capacitance `f64` fF, resistance `f64` kOhm. Per-length values
 `r_kohm_per_um` and `c_ff_per_um`. Coordinates are `i32` DBU. Every stored `f64` is
 finite and `-0.0` is stored as `0.0`.
 
+# Sequential cells
+
+A master with `seq` is a flop (`ff` group), a latch (`latch` group) or an integrated clock gate.
+A flop or latch always has `clocked_on` and `next_state`. A clock gate has them only when its cell
+has an `ff` or `latch` group; otherwise both are `None`.
+
+The lib build reads Liberty `clock_gating_integrated_cell` into the kind `ClockGate` and a
+`ClockGate` record (Liberty RM R-2020.09 p103 to p105 and p234 to p235):
+
+- `latch_based`, `edge`, `test` and `observability` come from the strings of the value:
+  `latch` or `none`, `posedge` or `negedge`, `precontrol`, `postcontrol` or `control`, and
+  `obs`.
+- `clock`, `enable`, `out`, `test_pin` and `obs_pin` are the pins that carry
+  `clock_gate_clock_pin`, `clock_gate_enable_pin`, `clock_gate_out_pin`,
+  `clock_gate_test_pin` and `clock_gate_obs_pin`. Clock, enable and out are required. The test
+  and observability pins are the tagged pins; a tag that disagrees with the value is `LB0048`.
+
+A cell whose declaration is not stored as a clock gate has no `seq`: the value `generic`
+(`LB0046`), a malformed value (`LB0044`), a missing or repeated role (`LB0045`) or a role on a pin
+of the wrong direction (`LB0049`). Clock-gating attributes without the value, the non-integrated
+gates of the reference, are not stored and the cell keeps its ordinary logic (`LB0047`).
+
+`validate` checks that `kind` is `ClockGate` exactly when `clock_gate` is present, that a flop or
+latch has both functions, that the pin indices are in range, distinct and of the right direction
+(inputs for clock, enable and test; outputs for out and observability), that `control` goes with
+a latch-free cell and `precontrol` and `postcontrol` with a latch, and that observability logic
+comes with test control.
+
 # Fitted delay model
 
 Each arc can carry a fit per output edge. The decision and its evidence are on the design page

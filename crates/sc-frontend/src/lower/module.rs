@@ -448,7 +448,8 @@ impl Run<'_> {
         let storage: BTreeSet<usize> = master
             .seq
             .iter()
-            .flat_map(|q| function_pins(&q.next_state))
+            .filter_map(|q| q.next_state.as_ref())
+            .flat_map(function_pins)
             .collect();
         let mut ports = Vec::new();
         for (k, pin) in master.pins.iter().enumerate() {

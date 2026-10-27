@@ -13,12 +13,15 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("library", "only `table_lookup` is supported, and it is the default when absent";
         "delay_model");
     Supported("lu_table_template", ""; "variable_1", "variable_2", "index_1", "index_2");
-    Supported("cell", ""; "area", "cell_footprint", "dont_use", "pin", "pg_pin", "ff", "latch");
+    Supported("cell", ""; "area", "cell_footprint", "dont_use", "pin", "pg_pin", "ff", "latch",
+        "clock_gating_integrated_cell", "is_clock_gating_cell");
     Supported("pg_pin", ""; "pg_type");
     Supported("ff", ""; "clocked_on", "next_state", "clear", "preset");
     Supported("latch", ""; "enable", "data_in", "clear", "preset");
     Supported("pin", ""; "direction", "capacitance", "rise_capacitance", "fall_capacitance",
-        "max_transition", "max_capacitance", "clock", "function", "three_state", "timing");
+        "max_transition", "max_capacitance", "clock", "function", "three_state", "timing",
+        "clock_gate_clock_pin", "clock_gate_enable_pin", "clock_gate_test_pin",
+        "clock_gate_obs_pin", "clock_gate_out_pin");
     Supported("timing", ""; "related_pin", "timing_type", "timing_sense", "when", "cell_rise",
         "cell_fall", "rise_transition", "fall_transition", "rise_constraint",
         "fall_constraint");
@@ -60,10 +63,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "ocv_derate", "ocv_arc_depth", "va_parameters");
     Ignored("cell", "cell attribute lost"; "statetable", "is_level_shifter", "level_shifter_type",
         "is_isolation_cell", "always_on", "switch_cell_type", "dont_touch",
-        "clock_gating_integrated_cell", "driver_waveform_rise", "driver_waveform_fall",
+        "driver_waveform_rise", "driver_waveform_fall",
         "antenna_diode_type", "auxiliary_pad_cell", "base_name", "bus_naming_style",
         "contention_condition", "dont_fault", "driver_type", "driver_waveform", "fpga_cell_type",
-        "fpga_isd", "interface_timing", "io_type", "is_pad", "is_pll_cell", "is_clock_gating_cell",
+        "fpga_isd", "interface_timing", "io_type", "is_pad", "is_pll_cell",
         "is_clock_isolation_cell", "is_soi", "map_only", "pad_cell", "pad_type", "preferred",
         "retention_cell", "sensitization_master", "single_bit_degenerate", "timing_model_type",
         "use_for_size_only", "physical_variant_cells", "pin_equal", "pin_name_map",
@@ -88,10 +91,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("pin", "pin attribute lost"; "related_ground_pin", "related_bias_pin", "signal_type",
         "nextstate_type", "input_signal_level", "isolation_cell_data_pin",
         "isolation_cell_enable_pin", "level_shifter_data_pin", "fanout_load", "max_fanout",
-        "min_capacitance", "always_on", "internal_node", "state_function", "clock_gate_clock_pin",
-        "clock_gate_enable_pin", "clock_gate_out_pin", "antenna_diode_related_ground_pins",
+        "min_capacitance", "always_on", "internal_node", "state_function",
+        "antenna_diode_related_ground_pins",
         "antenna_diode_type", "bit_width", "clamp_0_function", "clamp_1_function",
-        "clamp_z_function", "clamp_latch_function", "clock_gate_obs_pin",
+        "clamp_z_function", "clamp_latch_function",
         "clock_isolation_cell_clock_pin", "complementary_pin", "connection_class", "data_in_type",
         "dont_fault", "driver_type", "driver_waveform", "fault_model", "has_builtin_pad",
         "has_pass_gate", "hysteresis", "illegal_clamp_condition", "input_map", "inverted_output",
@@ -111,7 +114,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "resistive_function", "resistive_0_function", "resistive_1_function");
     Error("pin", "the reference names this group without describing it"; "input_signal_swing",
         "output_signal_swing", "pin_capacitance");
-    Ignored("pin", "test data lost"; "clock_gate_test_pin", "test_output_only");
+    Ignored("pin", "test data lost"; "test_output_only");
     Ignored("timing", "timing attribute lost"; "sdf_cond", "sim_opt",
         "violation_delay_degrade_pct", "related_output_pin", "clock_gating_flag",
         "default_timing", "fpga_arc_condition", "interdependence_id",

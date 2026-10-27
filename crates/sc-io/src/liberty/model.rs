@@ -46,6 +46,10 @@ pub struct Cell {
     pub footprint: Option<String>,
     /// `dont_use`.
     pub dont_use: bool,
+    /// `clock_gating_integrated_cell`, the value text.
+    pub clock_gating_integrated_cell: Option<Spanned<String>>,
+    /// `is_clock_gating_cell`.
+    pub is_clock_gating_cell: Option<bool>,
     /// The pins.
     pub pins: Vec<Pin>,
     /// The power and ground pins.
@@ -117,6 +121,16 @@ pub struct Pin {
     pub max_capacitance: Option<Num>,
     /// `clock`.
     pub clock: bool,
+    /// `clock_gate_clock_pin`.
+    pub clock_gate_clock_pin: Option<bool>,
+    /// `clock_gate_enable_pin`.
+    pub clock_gate_enable_pin: Option<bool>,
+    /// `clock_gate_test_pin`.
+    pub clock_gate_test_pin: Option<bool>,
+    /// `clock_gate_obs_pin`.
+    pub clock_gate_obs_pin: Option<bool>,
+    /// `clock_gate_out_pin`.
+    pub clock_gate_out_pin: Option<bool>,
     /// `function`.
     pub function: Option<Spanned<String>>,
     /// `three_state`.

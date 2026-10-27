@@ -880,8 +880,9 @@ fn concat_left_side_targets() {
 use sc_core::geom::Point;
 use sc_core::id::{FootprintId, LibCellId, SiteId};
 use sc_db::library::{
-    ArcKind, DelayKind, FnVar, Footprint, Function, Library, Master, MasterClass, MasterPin, Nldm,
-    PinDirection, PinUse, Sense, SeqKind, Sequential, Site, SiteClass, Symmetry, TimingArc,
+    ArcKind, ClockGate, DelayKind, FnVar, Footprint, Function, GateEdge, GateTest, Library, Master,
+    MasterClass, MasterPin, Nldm, PinDirection, PinUse, Sense, SeqKind, Sequential, Site,
+    SiteClass, Symmetry, TimingArc,
 };
 use sc_db::{LibSet, LoadedLib};
 
@@ -932,6 +933,14 @@ fn icg_set() -> LibSet {
                 pin("A", Input, Signal),
                 pin("B", Input, Signal),
                 pin("Y", Output, Signal),
+            ],
+        ),
+        (
+            "NGT",
+            vec![
+                pin("CLK", Input, Clock),
+                pin("EN", Input, Signal),
+                pin("GCLK", Output, Signal),
             ],
         ),
         (
@@ -987,14 +996,41 @@ fn icg_set() -> LibSet {
         };
         lat.seq = Some(Sequential {
             kind: SeqKind::Latch,
-            clocked_on: pins(0),
-            next_state: pins(1),
+            clocked_on: Some(pins(0)),
+            next_state: Some(pins(1)),
             clear: None,
             preset: None,
+            clock_gate: None,
         });
         lat.arcs = vec![
             arc(1, ArcKind::Combinational),
             arc(0, ArcKind::Combinational),
+        ];
+    }
+    // `NGT`: a latch-free clock gate. It has no `ff` or `latch` group, so no storage, and its
+    // enable reaches `GCLK` through a combinational arc.
+    if let Some(ngt) = masters.iter_mut().find(|m| m.name == "NGT") {
+        ngt.seq = Some(Sequential {
+            kind: SeqKind::ClockGate,
+            clocked_on: None,
+            next_state: None,
+            clear: None,
+            preset: None,
+            clock_gate: Some(ClockGate {
+                latch_based: false,
+                edge: GateEdge::Rising,
+                test: GateTest::Absent,
+                observability: false,
+                clock: 0,
+                enable: 1,
+                out: 2,
+                test_pin: None,
+                obs_pin: None,
+            }),
+        });
+        ngt.arcs = vec![
+            arc(0, ArcKind::Combinational),
+            arc(1, ArcKind::Combinational),
         ];
     }
     let members = (0..masters.len())
@@ -1873,6 +1909,41 @@ fn storage_cell_keeps_its_other_combinational_arcs() {
     };
     assert_eq!(codes(&through_clk), ["WRD0104"]);
     assert_eq!(codes(&build("D")), Vec::<String>::new());
+}
+
+#[test]
+fn latch_free_clock_gate_keeps_the_enable_arc() {
+    // `NGT` has no storage group, so nothing cuts `EN -> GCLK`. Feeding `GCLK` back into `EN`
+    // is a combinational loop; feeding it back into nothing is not.
+    let set = icg_set();
+    let build = |feed_enable: bool| {
+        let mut b = ExBuilder::new();
+        let t1 = b.bits(1, false, false);
+        let mut m = b.module("top");
+        let x = m.input("x", t1);
+        let y = m.input("y", t1);
+        let q = m.output("q", t1);
+        let w = m.var("w", VarKind::Wire, t1);
+        let (rx, ry, rw, rw2) = (m.refv(x), m.refv(y), m.refv(w), m.refv(w));
+        let en = if feed_enable { rw } else { ry };
+        m.inst_library(
+            "u",
+            "NGT",
+            &[("CLK", Some(rx)), ("EN", Some(en)), ("GCLK", Some(rw2))],
+        );
+        copy(&mut m, q, w);
+        m.done();
+        lower_with(&b.finish(&[0]), &set).unwrap()
+    };
+    let codes = |l: &Lowered| -> Vec<String> {
+        verify(l)
+            .diags
+            .iter()
+            .map(|d| d.code.as_str().to_owned())
+            .collect()
+    };
+    assert_eq!(codes(&build(true)), ["WRD0104"]);
+    assert_eq!(codes(&build(false)), Vec::<String>::new());
 }
 
 #[test]
