@@ -1,0 +1,408 @@
+//! `place.legalize`: Abacus legalisation of the committed placement.
+
+use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::diag::Diagnostic;
+use sc_api::fact::Fact;
+use sc_db::PlaceStatus;
+use sc_kernel::Ctx;
+use sc_place::{ObjSrc, PlaceModel, Scope, hpwl, legalize};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::registry::Registry;
+
+pub(super) fn add(reg: &mut Registry) {
+    reg.add(Box::new(PlaceLegalizeCmd));
+}
+
+/// Which cells `place.legalize` places.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LegalizeScope {
+    /// Every movable cell that is not taller than a row.
+    All,
+    /// Only the cells that are not legal; the legal ones stay as obstacles.
+    Illegal,
+}
+
+/// The parameters of `place.legalize`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlaceLegalizeParams {
+    /// Which cells to place. There is no default.
+    pub scope: LegalizeScope,
+}
+
+/// The output of `place.legalize`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PlaceLegalized {
+    /// The number of cells that were placed.
+    pub cells: u64,
+    /// The mean Euclidean movement of those cells in database units.
+    pub mean_disp_dbu: f64,
+    /// The largest Euclidean movement in database units.
+    pub max_disp_dbu: f64,
+    /// The half-perimeter wirelength after legalisation, in database units.
+    pub hpwl_dbu: f64,
+}
+
+struct PlaceLegalizeCmd;
+
+impl Command<Ctx> for PlaceLegalizeCmd {
+    type Params = PlaceLegalizeParams;
+    type Output = PlaceLegalized;
+
+    fn meta(&self) -> CommandMeta {
+        const DOC: &str = "Legalises the committed placement: every movable cell goes to a site of a row, in the orientation of the row, with no overlap, by Abacus (Spindler, Schlichtmann, Johannes, ISPD 2008). Cells are taken in order of x (then object order) and each goes to the row segment where its own squared movement is least, with the cells already in that row moved to their best positions; the run is serial, so the result depends only on the input. The required parameter `scope` is `all` (every movable cell that is not taller than a row) or `illegal` (only the cells that are not legal; the legal ones stay as obstacles). A movable object taller than a row that is already legal stays and splits the segments; any other is `PLC0602`. A cell that fits no segment is `PLC0601`. The metrics are `place.lg.disp.mean` and `place.lg.disp.max` (database units) and `place.hpwl.dbu`. Movable cells are committed with status `Placed`. The result is checked before it is committed (`PLC0604`). A failed run changes nothing.";
+        CommandMeta::new(
+            "place.legalize",
+            DOC,
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_undoable(true)
+        .with_cancellable(true)
+        .with_facts(
+            &[Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Placed],
+            &[Fact::Legal],
+            &[Fact::Parasitics],
+        )
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: PlaceLegalizeParams) -> Result<PlaceLegalized, Diagnostic> {
+        let snap = ctx.db.snapshot();
+        let (model, notes) = PlaceModel::build(&snap, &ctx.env.job)?;
+        for n in notes {
+            ctx.env.emit(n);
+        }
+        let scope = match p.scope {
+            LegalizeScope::All => Scope::All,
+            LegalizeScope::Illegal => Scope::Illegal,
+        };
+        let (pos, orient, stats) = legalize(&model, &model.objs.at, scope, &ctx.env.job)?;
+        let wire = hpwl(&model, &pos, &orient);
+        ctx.env.job.charge(model.net_count() as u64)?;
+
+        if model.objs.movable.iter().any(|&m| m) {
+            let mut t = ctx.db.begin();
+            let applied = (|| {
+                for (i, src) in model.objs.src.iter().enumerate() {
+                    if let (ObjSrc::Inst(inst), true) = (src, model.objs.movable[i]) {
+                        t.place(*inst, pos[i], orient[i], PlaceStatus::Placed)?;
+                    }
+                }
+                Ok::<(), sc_db::DbError>(())
+            })();
+            if let Err(e) = applied {
+                drop(t);
+                return Err(Diagnostic::from(e));
+            }
+            let _ = t.commit("place.legalize");
+        }
+
+        let mut metric = |name: &str, v: f64| ctx.env.events.metric(None, name, v);
+        metric("place.lg.disp.mean", stats.mean_disp);
+        metric("place.lg.disp.max", stats.max_disp);
+        metric("place.hpwl.dbu", wire.dbu());
+        Ok(PlaceLegalized {
+            cells: stats.cells,
+            mean_disp_dbu: stats.mean_disp,
+            max_disp_dbu: stats.max_disp,
+            hpwl_dbu: wire.dbu(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_api::command::CommandKind;
+    use sc_api::diag::Diagnostic;
+    use sc_api::fact::Fact;
+    use sc_api::knob::Knobs;
+    use sc_core::geom::{Orient, Point};
+    use sc_core::id::InstId;
+    use sc_db::{Db, PlaceStatus};
+    use sc_kernel::Ctx;
+    use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
+    use serde_json::{Value, json};
+
+    use crate::{BuildId, Registry};
+
+    fn standard() -> Registry {
+        Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
+    }
+
+    fn ctx() -> Ctx {
+        let mut ctx = Ctx::new(Db::new());
+        for d in LibFitKnobs::defs()
+            .into_iter()
+            .chain(LibSyntheticKnobs::defs())
+        {
+            ctx.env.knobs.insert(d.name, d.default);
+        }
+        ctx
+    }
+
+    fn run(reg: &Registry, id: &str, ctx: &mut Ctx, p: Value) -> Result<Value, Diagnostic> {
+        reg.command(id).unwrap().run_json(ctx, p)
+    }
+
+    /// The tiny Bookshelf design, loaded into a fresh context.
+    fn loaded(reg: &Registry) -> (Ctx, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = ctx();
+        let f = |ext: &str| {
+            sc_io::testdata::bookshelf_tiny()
+                .join(format!("tiny.{ext}"))
+                .display()
+                .to_string()
+        };
+        run(
+            reg,
+            "io.read_bookshelf",
+            &mut ctx,
+            json!({
+                "nodes": f("nodes"), "nets": f("nets"), "pl": f("pl"), "scl": f("scl"),
+                "wts": f("wts"), "sclib": dir.path().join("t.sclib").display().to_string(),
+            }),
+        )
+        .unwrap();
+        let _ = ctx.env.events.take_sorted();
+        (ctx, dir)
+    }
+
+    fn inst(ctx: &Ctx, name: &str) -> InstId {
+        let snap = ctx.db.snapshot();
+        let d = &snap.design;
+        (0..d.insts.len())
+            .find(|&i| &**d.names.get(d.insts.name.get(i).raw()) == name)
+            .map(InstId::new)
+            .unwrap()
+    }
+
+    fn at(ctx: &Ctx, name: &str) -> (Point, Orient, PlaceStatus) {
+        let i = inst(ctx, name).raw();
+        let snap = ctx.db.snapshot();
+        let d = &snap.design;
+        (
+            Point {
+                x: *d.insts.x.get(i),
+                y: *d.insts.y.get(i),
+            },
+            *d.insts.orient.get(i),
+            *d.insts.status.get(i),
+        )
+    }
+
+    fn events(ctx: &mut Ctx) -> (Vec<Diagnostic>, Vec<(String, f64)>) {
+        let (d, m) = ctx.env.events.take_sorted();
+        (
+            d.into_iter().map(|(_, _, d)| d).collect(),
+            m.into_iter().map(|m| (m.name, m.value)).collect(),
+        )
+    }
+
+    fn metric(all: &[(String, f64)], name: &str) -> f64 {
+        all.iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("no metric {name} in {all:?}"))
+            .1
+    }
+
+    /// The tiny design with `n` more legal cells (2 by 2) on new rows of 20 sites.
+    fn crowded(reg: &Registry, n: i32) -> (Ctx, tempfile::TempDir) {
+        let (mut ctx, dir) = loaded(reg);
+        let snap = ctx.db.snapshot();
+        let master = *snap.design.insts.master.get(inst(&ctx, "a5").raw());
+        let mut t = ctx.db.begin();
+        let top = t.design().top.unwrap();
+        for r in 0..n / 10 {
+            t.add_row(
+                &format!("x{r}"),
+                "core",
+                Point {
+                    x: 0,
+                    y: 100 + 2 * r,
+                },
+                Orient::N,
+                20,
+                Point { x: 1, y: 0 },
+            );
+        }
+        for i in 0..n {
+            let c = t.add_inst(&format!("s{i}"), top, master).unwrap();
+            let at = Point {
+                x: (i % 10) * 2,
+                y: 100 + 2 * (i / 10),
+            };
+            t.place(c, at, Orient::N, PlaceStatus::Placed).unwrap();
+        }
+        let _ = t.commit("cells");
+        let _ = events(&mut ctx);
+        (ctx, dir)
+    }
+
+    #[test]
+    fn legalize_contract() {
+        let reg = standard();
+        let cmd = reg.command("place.legalize").unwrap();
+        let m = cmd.meta();
+        assert_eq!(m.kind, CommandKind::Mutation);
+        assert!(m.undoable && m.cancellable);
+        assert!(m.knobs.is_empty() && m.inputs.is_empty() && m.outputs.is_empty());
+        assert_eq!(
+            m.requires,
+            [Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Placed]
+        );
+        assert_eq!(m.provides, [Fact::Legal]);
+        assert_eq!(m.invalidates, [Fact::Parasitics]);
+        assert_eq!(cmd.params_schema()["required"], json!(["scope"]));
+
+        let (mut ctx, _dir) = loaded(&reg);
+        // `scope` has no default and is a closed set.
+        for bad in [json!({}), json!({"scope": "some"}), json!({"scope": null})] {
+            let e = run(&reg, "place.legalize", &mut ctx, bad).unwrap_err();
+            assert_eq!(e.code().as_str(), "API0001");
+        }
+        // The tiny design has one violation: a5 is `FS` in a north row.
+        let before = run(&reg, "place.check", &mut ctx, json!({"require": "report"})).unwrap();
+        assert_eq!(before["violations"][0]["code"], "PLC0105");
+        let _ = events(&mut ctx);
+
+        let out = run(&reg, "place.legalize", &mut ctx, json!({"scope": "all"})).unwrap();
+        let (diags, m) = events(&mut ctx);
+        assert!(diags.is_empty(), "{diags:?}");
+        assert_eq!(out["cells"], 8);
+        let mean = metric(&m, "place.lg.disp.mean");
+        let max = metric(&m, "place.lg.disp.max");
+        assert_eq!(out["mean_disp_dbu"], mean);
+        assert_eq!(out["max_disp_dbu"], max);
+        assert!(max >= mean && mean >= 0.0);
+        assert_eq!(
+            metric(&m, "place.hpwl.dbu"),
+            out["hpwl_dbu"].as_f64().unwrap()
+        );
+        assert_eq!(m.len(), 3);
+        // The result passes the checker; every movable cell is placed, a5 is north.
+        let after = run(&reg, "place.check", &mut ctx, json!({"require": "legal"})).unwrap();
+        assert_eq!(after["violations"], json!([]));
+        let (_, orient, status) = at(&ctx, "a5");
+        assert_eq!(orient, Orient::N);
+        assert_eq!(status, PlaceStatus::Placed);
+        // Legal cells did not move: a second run in the incremental scope places nothing.
+        let again = run(
+            &reg,
+            "place.legalize",
+            &mut ctx,
+            json!({"scope": "illegal"}),
+        )
+        .unwrap();
+        assert_eq!(again["cells"], 0);
+        assert_eq!(again["max_disp_dbu"], 0.0);
+    }
+
+    #[test]
+    fn cancel_leaves_epoch() {
+        let reg = standard();
+        let (mut ctx, _dir) = loaded(&reg);
+        let before = ctx.db.snapshot();
+        ctx.env.job.cancel();
+        let e = run(&reg, "place.legalize", &mut ctx, json!({"scope": "all"})).unwrap_err();
+        assert_eq!(e.code().as_str(), "KRN0003");
+        let after = ctx.db.snapshot();
+        assert_eq!(before.epoch, after.epoch);
+        assert!(before.design.content_eq(&after.design));
+    }
+
+    #[test]
+    fn budget_spent_after_the_first_batch_leaves_epoch() {
+        // The first charge (4096 cells) passes a budget of 4096, the second (4 cells) does not.
+        let reg = standard();
+        let (mut ctx, _dir) = crowded(&reg, 4100);
+        let before = ctx.db.snapshot();
+        ctx.env.job = sc_kernel::Job::new(Some(4096));
+        let e = run(&reg, "place.legalize", &mut ctx, json!({"scope": "all"})).unwrap_err();
+        assert_eq!(e.code().as_str(), "KRN0002");
+        // The first batch was charged, then the rest was refused.
+        assert_eq!(ctx.env.job.progress().done, 4108);
+        let after = ctx.db.snapshot();
+        assert_eq!(before.epoch, after.epoch);
+        assert!(before.design.content_eq(&after.design));
+        assert_eq!(events(&mut ctx).1, []);
+        // With room in the budget the same design legalises.
+        ctx.env.job = sc_kernel::Job::new(None);
+        let out = run(&reg, "place.legalize", &mut ctx, json!({"scope": "all"})).unwrap();
+        assert_eq!(out["cells"], 4108);
+    }
+
+    #[test]
+    fn overlapping_rows_are_plc0603_and_leave_epoch() {
+        let reg = standard();
+        let (mut ctx, _dir) = loaded(&reg);
+        let mut t = ctx.db.begin();
+        t.add_row(
+            "over",
+            "core",
+            Point { x: 5, y: 0 },
+            Orient::N,
+            10,
+            Point { x: 1, y: 0 },
+        );
+        let _ = t.commit("overlap");
+        let before = ctx.db.snapshot();
+        for scope in ["all", "illegal"] {
+            let e = run(&reg, "place.legalize", &mut ctx, json!({"scope": scope})).unwrap_err();
+            assert_eq!(e.code().as_str(), "PLC0603");
+            assert!(e.message.contains("y 0, x [0, 20)"), "{}", e.message);
+            assert!(e.message.contains("y 0, x [5, 15)"), "{}", e.message);
+        }
+        let after = ctx.db.snapshot();
+        assert_eq!(before.epoch, after.epoch);
+        assert!(before.design.content_eq(&after.design));
+        assert_eq!(events(&mut ctx).1, []);
+    }
+
+    #[test]
+    fn failed_run_leaves_epoch() {
+        // A cell wider than any row: PLC0601, nothing committed.
+        let reg = standard();
+        let (mut ctx, _dir) = loaded(&reg);
+        let snap = ctx.db.snapshot();
+        let master = *snap.design.insts.master.get(inst(&ctx, "a5").raw());
+        let mut t = ctx.db.begin();
+        let top = t.design().top.unwrap();
+        for i in 0..400 {
+            let c = t.add_inst(&format!("s{i}"), top, master).unwrap();
+            t.place(c, Point { x: 0, y: 0 }, Orient::N, PlaceStatus::Placed)
+                .unwrap();
+        }
+        let _ = t.commit("too many");
+        let before = ctx.db.snapshot();
+        let e = run(&reg, "place.legalize", &mut ctx, json!({"scope": "all"})).unwrap_err();
+        assert_eq!(e.code().as_str(), "PLC0601");
+        assert!(e.message.contains("`s48`"), "{}", e.message);
+        let after = ctx.db.snapshot();
+        assert_eq!(before.epoch, after.epoch);
+        assert!(before.design.content_eq(&after.design));
+    }
+
+    #[test]
+    fn undo_restores_columns() {
+        let reg = standard();
+        let (mut ctx, _dir) = loaded(&reg);
+        let before = ctx.db.snapshot();
+        run(&reg, "place.legalize", &mut ctx, json!({"scope": "all"})).unwrap();
+        let done = ctx.db.snapshot();
+        assert_ne!(before.epoch, done.epoch);
+        assert!(!before.design.content_eq(&done.design));
+        ctx.db.undo().unwrap();
+        let back = ctx.db.snapshot();
+        assert!(before.design.content_eq(&back.design));
+        // a5 is `FS` again, as the file had it.
+        assert_eq!(at(&ctx, "a5").1, Orient::FS);
+        // And the command can run again on the restored design.
+        run(&reg, "place.legalize", &mut ctx, json!({"scope": "all"})).unwrap();
+    }
+}

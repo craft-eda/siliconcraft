@@ -204,6 +204,57 @@ pub fn check_capped(
     orient: &[Orient],
     cap: u64,
 ) -> (CheckReport, u64) {
+    let mut flags = vec![false; m.objs.len()];
+    check_flagged(m, pos, orient, cap, &mut flags)
+}
+
+/// The objects that [`check`] reports: for each object, whether it is part of a violation (an
+/// overlap counts for both objects of the pair). Fixed objects are marked when they moved or
+/// when a movable object overlaps them.
+///
+/// The overlap search stops at [`OVERLAP_PAIR_CAP`] pairs, so a placement with more overlaps
+/// than that has unknown pairs: then every movable object is marked.
+///
+/// # Panics
+/// Panics when `pos` or `orient` does not have one entry per object.
+#[must_use]
+pub fn violating_objects(m: &PlaceModel, pos: &[Point], orient: &[Orient]) -> Vec<bool> {
+    violating_objects_capped(m, pos, orient, OVERLAP_PAIR_CAP)
+}
+
+/// [`violating_objects`] with another pair cap, which tests use to reach the cap.
+///
+/// # Panics
+/// Panics when `pos` or `orient` does not have one entry per object.
+#[must_use]
+pub fn violating_objects_capped(
+    m: &PlaceModel,
+    pos: &[Point],
+    orient: &[Orient],
+    cap: u64,
+) -> Vec<bool> {
+    let mut flags = vec![false; m.objs.len()];
+    let (report, _) = check_flagged(m, pos, orient, cap, &mut flags);
+    if report.get(&OVERLAP).is_some_and(|v| v.truncated) {
+        for (f, &mv) in flags.iter_mut().zip(&m.objs.movable) {
+            *f |= mv;
+        }
+    }
+    flags
+}
+
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "one pass per kind, in the order of the codes; coordinates"
+)]
+fn check_flagged(
+    m: &PlaceModel,
+    pos: &[Point],
+    orient: &[Orient],
+    cap: u64,
+    flags: &mut [bool],
+) -> (CheckReport, u64) {
     let n = m.objs.len();
     assert!(pos.len() == n && orient.len() == n, "one entry per object");
     let objs = &m.objs;
@@ -223,6 +274,7 @@ pub fn check_capped(
     for i in 0..n {
         if !objs.movable[i] {
             if pos[i] != objs.at[i] || orient[i] != objs.orient[i] {
+                flags[i] = true;
                 moved.add(|| {
                     format!(
                         "{} moved from ({}, {}) {:?} to ({}, {}) {:?}",
@@ -242,6 +294,7 @@ pub fn check_capped(
         let (x0, y0) = (i64::from(pos[i].x), i64::from(pos[i].y));
         let (x1, y1) = (x0 + w.max(1), y0 + h.max(1));
         let Some(k) = covering_slab(&slabs, row_h, (x0, x1), (y0, y1)) else {
+            flags[i] = true;
             outside.add(|| {
                 format!(
                     "{} at ({x0}, {y0}) size {w} by {h} is not inside the rows",
@@ -254,6 +307,7 @@ pub fn check_capped(
         let r = m.rows.rows[s.rows.clone()].partition_point(|r| i64::from(r.x_lo) <= x0);
         let row = r.checked_sub(1).map(|r| m.rows.rows[s.rows.start + r]);
         if y0 != s.y {
+            flags[i] = true;
             grid.add(|| {
                 format!(
                     "{} at ({x0}, {y0}) is not on a row boundary (row at y {})",
@@ -261,6 +315,7 @@ pub fn check_capped(
                 )
             });
         } else if h > row_h && h % row_h != 0 {
+            flags[i] = true;
             grid.add(|| {
                 format!(
                     "{} at ({x0}, {y0}) is {h} tall on rows of {row_h}: its top edge {y1} is not on a row boundary",
@@ -270,6 +325,7 @@ pub fn check_capped(
         } else if let Some(row) = row {
             let pitch = i64::from(row.site_w);
             if (x0 - i64::from(row.x_lo)).rem_euclid(pitch) != 0 {
+                flags[i] = true;
                 grid.add(|| {
                     format!(
                         "{} at ({x0}, {y0}) is not on a site (row starts at x {}, pitch {pitch})",
@@ -281,6 +337,7 @@ pub fn check_capped(
         if let Some(row) = row
             && row.orient != orient[i]
         {
+            flags[i] = true;
             turned.add(|| {
                 format!(
                     "{} is {:?}, the row at y {} is {:?}",
@@ -320,7 +377,14 @@ pub fn check_capped(
         }
     }
     let mut overlap = Fold::default();
-    let (truncated, reads) = sweep(&mut items, row_h, cap, &mut overlap, |a, b| {
+    let mut mark = |a: u32, b: u32| {
+        for id in [a, b] {
+            if let Some(f) = flags.get_mut(id as usize) {
+                *f = true;
+            }
+        }
+    };
+    let (truncated, reads) = sweep(&mut items, row_h, cap, &mut overlap, &mut mark, |a, b| {
         let name = |it: &Item| {
             let id = it.id as usize;
             if id < n {
@@ -368,6 +432,7 @@ fn sweep(
     row_h: i64,
     cap: u64,
     out: &mut Fold,
+    mark: &mut dyn FnMut(u32, u32),
     describe: impl Fn(&Item, &Item) -> String,
 ) -> (bool, u64) {
     let mut reads = 0_u64;
@@ -400,6 +465,7 @@ fn sweep(
                     if out.count >= cap {
                         return (true, reads);
                     }
+                    mark(o.id, it.id);
                     out.add(|| describe(o, it));
                 }
             }

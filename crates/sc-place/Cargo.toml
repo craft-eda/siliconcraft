@@ -19,3 +19,4 @@ rustfft = "=6.4.1"
 [dev-dependencies]
 sc-io = { path = "../sc-io" }
 sc-libbuild = { path = "../sc-libbuild" }
+proptest = "1.12.0"

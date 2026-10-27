@@ -1,8 +1,8 @@
 //! The diagnostic codes of this crate. Ranges: `PLC00xx` model, `PLC01xx` legality checker,
 //! `PLC020x` wirelength model,
-//! `PLC030x` spectral transforms, `PLC031x` density model.
+//! `PLC030x` spectral transforms, `PLC031x` density model, `PLC06xx` legalisation.
 //! Later work adds its own ranges (solver 04xx,
-//! mixed size 05xx, legalisation 06xx, detailed placement 07xx, timing weights 08xx).
+//! mixed size 05xx, more legalisation 06xx, detailed placement 07xx, timing weights 08xx).
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -52,6 +52,14 @@ pub const NON_FINITE_WL: Code = Code::error("PLC0201");
 pub const BAD_GAMMA: Code = Code::error("PLC0202");
 /// A position given to the wirelength model is not finite.
 pub const NON_FINITE_POS: Code = Code::error("PLC0203");
+/// A movable cell fits in no segment.
+pub const NO_SEGMENT: Code = Code::error("PLC0601");
+/// A movable object taller than a row is not legal.
+pub const MULTI_ROW_NOT_LEGAL: Code = Code::error("PLC0602");
+/// Rows overlap, or are less than a row height apart.
+pub const ROWS_OVERLAP: Code = Code::error("PLC0603");
+/// The legalised placement is not legal.
+pub const ILLEGAL_RESULT: Code = Code::error("PLC0604");
 
 /// The bin count of the spectral transforms is not a power of two in range.
 pub const BAD_BINS: Code = Code::error("PLC0301");
@@ -210,6 +218,26 @@ pub const CODES: &[CodeInfo] = &[
         code: NON_FINITE_POS,
         summary: "object position is not finite",
         explanation: "A position given to the weighted-average wirelength is NaN or infinite. It is refused for every object, also one without a live net. The message names the lowest such object and its position. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_SEGMENT,
+        summary: "movable cell fits in no row segment",
+        explanation: "Legalisation found no row segment with enough free sites for a movable cell: it is wider than every segment, or the space that is left in each segment is smaller than the cell. A cell takes whole sites. The message names the cell and its width in DBU. Add rows, lower the utilisation or remove obstacles. Severity: error.",
+    },
+    CodeInfo {
+        code: MULTI_ROW_NOT_LEGAL,
+        summary: "movable object taller than a row is not legal",
+        explanation: "A movable object taller than a row is not on a row boundary and a site, not inside the rows, or overlaps a fixed object, a blockage or another such object. Row legalisation keeps a legal one as an obstacle and does not move it. The message names the object and its location. Legalise such objects before this step. Severity: error.",
+    },
+    CodeInfo {
+        code: ROWS_OVERLAP,
+        summary: "rows overlap or are less than a row height apart",
+        explanation: "Two placement rows at one y share x, or two rows less than one row height apart in y share x. Legalisation needs rows that are disjoint and on row boundaries. The message names the two rows by y and x range. Severity: error.",
+    },
+    CodeInfo {
+        code: ILLEGAL_RESULT,
+        summary: "legalised placement is not legal",
+        explanation: "The legality check of the result of legalisation reports violations, which the algorithm should never leave. Nothing is committed. The message gives the count of each kind and the first one. Report it with the input design. Severity: error.",
     },
     CodeInfo {
         code: BAD_BINS,

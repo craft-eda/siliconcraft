@@ -1718,6 +1718,7 @@ name = "sc-place"
 version = "0.0.0"
 dependencies = [
  "libm",
+ "proptest",
  "rustfft",
  "sc-api",
  "sc-core",

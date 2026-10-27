@@ -83,3 +83,7 @@ pub struct DpKnobs;
 /// Knobs of timing-driven net weights (namespace `place.timing`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TimingKnobs;
+
+/// Knobs of `place.legalize` (namespace `place.lg`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LgKnobs;

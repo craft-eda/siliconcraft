@@ -1,0 +1,670 @@
+//! Abacus legalisation: hand-computed clusters, segments, orientation, scopes, errors and a
+//! property test against the checker.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::many_single_char_names,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "tests"
+)]
+
+mod common;
+
+use common::{Parts, design, model, nets as nets_text, nodes, obj, pl, scl};
+use proptest::prelude::*;
+use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+use sc_core::geom::{Orient, Point};
+use sc_db::Db;
+use sc_kernel::Job;
+use sc_place::{LG_CHARGE_BATCH, PlaceModel, Scope, check, legalize};
+
+/// A net through every node, so the design is a design.
+fn net_of(names: &[&str]) -> String {
+    let pins: Vec<(&str, f64, f64)> = names.iter().map(|&n| (n, 0.0, 0.0)).collect();
+    nets_text(&[&pins])
+}
+
+/// Movable cells `(name, width, x, y)`, 4 high, and fixed blocks `(name, width, height, x, y)`
+/// on rows `rows`.
+fn parts(
+    cells: &[(&str, i32, i32, i32)],
+    fixed: &[(&str, i32, i32, i32, i32)],
+    rows: &[(i32, u32)],
+) -> Parts {
+    let mut n: Vec<(&str, i32, i32, bool)> = cells.iter().map(|c| (c.0, c.1, 4, false)).collect();
+    n.extend(fixed.iter().map(|f| (f.0, f.1, f.2, true)));
+    let mut p: Vec<(&str, i32, i32, bool)> = cells.iter().map(|c| (c.0, c.2, c.3, false)).collect();
+    p.extend(fixed.iter().map(|f| (f.0, f.3, f.4, true)));
+    let names: Vec<&str> = n.iter().map(|x| x.0).collect();
+    Parts {
+        nodes: nodes(&n),
+        nets: net_of(&names),
+        pl: pl(&p),
+        scl: scl(&rows
+            .iter()
+            .map(|&(y, k)| (y, 4, 1, 0, k))
+            .collect::<Vec<_>>()),
+    }
+}
+
+fn run(m: &PlaceModel, scope: Scope) -> (Vec<Point>, Vec<Orient>, sc_place::LgStats) {
+    legalize(m, &m.objs.at, scope, &Job::new(None)).unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+fn at(m: &PlaceModel, pos: &[Point], name: &str) -> (i32, i32) {
+    let p = pos[obj(m, name)];
+    (p.x, p.y)
+}
+
+fn assert_legal(m: &PlaceModel, pos: &[Point], orient: &[Orient]) {
+    let r = check(m, pos, orient);
+    assert!(r.is_legal(), "{r:?}");
+}
+
+#[test]
+fn abacus_hand_example() {
+    // One row of 20 sites. Cells a, b, c, d of widths 4, 2, 4, 2 at x' = 5, 7, 8, 11, all
+    // weight 1. Eq. (3) to (5) of Abacus08 by hand, with the cluster position rounded to the
+    // nearest site:
+    //   a: e=1, q=5, w=4                          x = 5
+    //   b: overlaps, q=5+(7-4)=8, e=2, w=6        x = 4      (a 4, b 8)
+    //   c: overlaps, q=8+(8-6)=10, e=3, w=10      x = 10/3 -> 3
+    //   d: overlaps, q=10+(11-10)=11, e=4, w=12   x = 11/4 -> 3
+    // so a=3, b=7, c=9, d=13.
+    let p = parts(
+        &[
+            ("a", 4, 5, 0),
+            ("b", 2, 7, 0),
+            ("c", 4, 8, 0),
+            ("d", 2, 11, 0),
+        ],
+        &[],
+        &[(0, 20)],
+    );
+    let (m, _) = model(&design(&p));
+    let (pos, orient, stats) = run(&m, Scope::All);
+    assert_eq!(at(&m, &pos, "a"), (3, 0));
+    assert_eq!(at(&m, &pos, "b"), (7, 0));
+    assert_eq!(at(&m, &pos, "c"), (9, 0));
+    assert_eq!(at(&m, &pos, "d"), (13, 0));
+    // Movements 2, 0, 1, 2.
+    assert_eq!(stats.cells, 4);
+    assert_eq!(stats.max_disp, 2.0);
+    assert_eq!(stats.mean_disp, 1.25);
+    assert_legal(&m, &pos, &orient);
+}
+
+#[test]
+fn cluster_merge_moves_left() {
+    // a is placed first at its own x' = 10. b at the same x' joins its cluster:
+    // q = 10 + (10 - 4) = 16, e = 2, x = 8. a moves left from 10 to 8, which a Tetris-like
+    // greedy that never moves a placed cell would not do.
+    let p = parts(&[("a", 4, 10, 0), ("b", 4, 10, 0)], &[], &[(0, 30)]);
+    let (m, _) = model(&design(&p));
+    let (pos, orient, stats) = run(&m, Scope::All);
+    assert_eq!(at(&m, &pos, "a"), (8, 0));
+    assert_eq!(at(&m, &pos, "b"), (12, 0));
+    assert_eq!((stats.max_disp, stats.mean_disp), (2.0, 2.0));
+    assert_legal(&m, &pos, &orient);
+}
+
+#[test]
+fn clusters_are_clamped_to_the_segment_ends() {
+    // A new cluster at x' = 19 would end at 23 in a row that ends at 20; and a cluster that
+    // wants x < 0 is held at 0.
+    let p = parts(
+        &[("a", 4, 19, 0), ("b", 4, -3, 4)],
+        &[],
+        &[(0, 20), (4, 20)],
+    );
+    let (m, _) = model(&design(&p));
+    let (pos, orient, _) = run(&m, Scope::All);
+    assert_eq!(at(&m, &pos, "a"), (16, 0));
+    assert_eq!(at(&m, &pos, "b"), (0, 4));
+    assert_legal(&m, &pos, &orient);
+}
+
+#[test]
+fn segment_split_by_macro() {
+    // A fixed block covers x 8 to 12 of the row. a at x' = 9: right of the block at 12 costs
+    // 3^2, left at 4 costs 5^2. b then wants the same place: its cost beside a is
+    // (16 - 9)^2 = 49 on the right, 5^2 = 25 on the left.
+    let p = parts(
+        &[("a", 4, 9, 0), ("b", 4, 9, 0)],
+        &[("fx", 4, 4, 8, 0)],
+        &[(0, 20)],
+    );
+    let (m, _) = model(&design(&p));
+    assert_eq!(m.rows.segments.len(), 2);
+    let (pos, orient, _) = run(&m, Scope::All);
+    assert_eq!(at(&m, &pos, "a"), (12, 0));
+    assert_eq!(at(&m, &pos, "b"), (4, 0));
+    assert_eq!(at(&m, &pos, "fx"), (8, 0));
+    assert_legal(&m, &pos, &orient);
+}
+
+/// `parts` with the rows turned to the orientations `orients` from the bottom.
+fn turned(p: &Parts, ys: &[i32], orients: &[Orient], count: u32) -> Db {
+    turned_with(p, ys, orients, count, 1, 0)
+}
+
+/// [`turned`] with another site pitch and row origin.
+fn turned_with(p: &Parts, ys: &[i32], orients: &[Orient], count: u32, pitch: i32, x0: i32) -> Db {
+    let mut db = design(p);
+    let mut t = db.begin();
+    for (i, &o) in orients.iter().enumerate() {
+        t.delete_row(sc_core::id::RowId::new(u32::try_from(i).unwrap()))
+            .unwrap();
+        t.add_row(
+            &format!("r{i}"),
+            "core",
+            Point { x: x0, y: ys[i] },
+            o,
+            count,
+            Point { x: pitch, y: 0 },
+        );
+    }
+    let _ = t.commit("rows");
+    db
+}
+
+#[test]
+fn orientation_follows_row() {
+    let p = parts(
+        &[("a", 4, 0, 0), ("b", 4, 0, 4), ("c", 4, 10, 4)],
+        &[],
+        &[(0, 20), (4, 20)],
+    );
+    let db = turned(&p, &[0, 4], &[Orient::N, Orient::FS], 20);
+    let (m, _) = model(&db);
+    // The snapshot has every cell north, so b and c are wrong for their row.
+    assert!(!check(&m, &m.objs.at, &m.objs.orient).is_legal());
+    let (pos, orient, _) = run(&m, Scope::All);
+    assert_eq!(orient[obj(&m, "a")], Orient::N);
+    assert_eq!(orient[obj(&m, "b")], Orient::FS);
+    assert_eq!(orient[obj(&m, "c")], Orient::FS);
+    assert_legal(&m, &pos, &orient);
+}
+
+#[test]
+fn illegal_scope_keeps_cells_that_pass_check() {
+    // z is legal far away. a is legal at 5 and d (x' = 6) overlaps it: check flags the pair, so
+    // both are placed again, to the same result as Scope::All (q = 5 + (6 - 4) = 7, e = 2,
+    // x = 3.5 -> 4). z stays.
+    let p = parts(
+        &[("a", 4, 5, 0), ("d", 4, 6, 0), ("z", 4, 20, 0)],
+        &[],
+        &[(0, 30)],
+    );
+    let (m, _) = model(&design(&p));
+    assert!(!check(&m, &m.objs.at, &m.objs.orient).is_legal());
+    let (pos, orient, stats) = run(&m, Scope::Illegal);
+    assert_eq!(at(&m, &pos, "a"), (4, 0));
+    assert_eq!(at(&m, &pos, "d"), (8, 0));
+    assert_eq!(at(&m, &pos, "z"), (20, 0));
+    assert_eq!(stats.cells, 2);
+    assert_eq!((stats.max_disp, stats.mean_disp), (2.0, 1.5));
+    assert_legal(&m, &pos, &orient);
+
+    // Scope::All places z as well (it stays where it is, being legal and alone).
+    let (pos, _, stats) = run(&m, Scope::All);
+    assert_eq!(at(&m, &pos, "a"), (4, 0));
+    assert_eq!(at(&m, &pos, "d"), (8, 0));
+    assert_eq!(stats.cells, 3);
+}
+
+#[test]
+fn illegal_scope_moves_cells_that_are_off_the_row_and_the_legal_cells_they_overlap() {
+    // a is half a cell above the row, so illegal. c is legal at (0, 0) but a overlaps it, so
+    // check flags it too. b is legal and alone.
+    let p = parts(
+        &[("a", 4, 0, 2), ("b", 4, 20, 0), ("c", 4, 0, 0)],
+        &[],
+        &[(0, 30)],
+    );
+    let (m, _) = model(&design(&p));
+    let (pos, orient, stats) = run(&m, Scope::Illegal);
+    assert_eq!(at(&m, &pos, "b"), (20, 0));
+    assert_eq!(stats.cells, 2);
+    assert_legal(&m, &pos, &orient);
+    // a and c end side by side at the left end.
+    let (xa, xc) = (at(&m, &pos, "a").0, at(&m, &pos, "c").0);
+    assert_eq!(xa.min(xc), 0);
+    assert_eq!(xa.max(xc), 4);
+}
+
+#[test]
+fn nearest_row_is_chosen_and_full_rows_are_skipped() {
+    let rows = [(0, 20), (4, 20), (8, 20)];
+    // x' = 3, y' = 5: row 4 is nearest (dy 1).
+    let p = parts(&[("a", 4, 3, 5)], &[], &rows);
+    let (m, _) = model(&design(&p));
+    let (pos, ..) = run(&m, Scope::All);
+    assert_eq!(at(&m, &pos, "a"), (3, 4));
+    // A block fills row 4. Going up costs dy 3, going down dy 5: up wins.
+    let p = parts(&[("a", 4, 3, 5)], &[("fx", 20, 4, 0, 4)], &rows);
+    let (m, _) = model(&design(&p));
+    let (pos, ..) = run(&m, Scope::All);
+    assert_eq!(at(&m, &pos, "a"), (3, 8));
+    // At y' = 3 going down (dy 3) beats going up (dy 5).
+    let p = parts(&[("a", 4, 3, 3)], &[("fx", 20, 4, 0, 4)], &rows);
+    let (m, _) = model(&design(&p));
+    let (pos, ..) = run(&m, Scope::All);
+    assert_eq!(at(&m, &pos, "a"), (3, 0));
+}
+
+#[test]
+fn a_farther_row_wins_when_the_nearest_row_is_far_in_x() {
+    // Row 0 is free only from x = 16: for a at (2, 1) that costs 14^2 + 1^2 = 197. Row 4 costs
+    // 0 + 3^2 = 9, and row 8 costs 0 + 7^2 = 49. The search must go past the nearest row.
+    let p = parts(
+        &[("a", 4, 2, 1)],
+        &[("fx", 16, 4, 0, 0)],
+        &[(0, 20), (4, 20), (8, 20)],
+    );
+    let (m, _) = model(&design(&p));
+    let (pos, orient, _) = run(&m, Scope::All);
+    assert_eq!(at(&m, &pos, "a"), (2, 4));
+    assert_legal(&m, &pos, &orient);
+}
+
+#[test]
+fn the_row_stop_bound_is_the_vertical_distance_squared() {
+    // Row 0 is free from x = 6: for a at (2, 1) it costs 4^2 + 1^2 = 17. Row 4 has dy = 3, so
+    // its bound is 9 and its cost 9; the stop rule must not cut it off. A bound four times too
+    // large (36 >= 17) would stop the search at row 0.
+    let p = parts(
+        &[("a", 4, 2, 1)],
+        &[("fx", 6, 4, 0, 0)],
+        &[(0, 20), (4, 20), (8, 20)],
+    );
+    let (m, _) = model(&design(&p));
+    let (pos, orient, _) = run(&m, Scope::All);
+    assert_eq!(at(&m, &pos, "a"), (2, 4));
+    assert_legal(&m, &pos, &orient);
+}
+
+/// A tall block `m` of two rows of 4 and a cell `s`.
+fn tall_design(m_at: (i32, i32)) -> Parts {
+    Parts {
+        nodes: nodes(&[("m", 4, 8, false), ("s", 4, 4, false), ("t", 4, 4, false)]),
+        nets: net_of(&["m", "s", "t"]),
+        pl: pl(&[
+            ("m", m_at.0, m_at.1, false),
+            ("s", 9, 0, false),
+            ("t", 9, 4, false),
+        ]),
+        scl: scl(&[(0, 4, 1, 0, 30), (4, 4, 1, 0, 30)]),
+    }
+}
+
+#[test]
+fn legal_multi_row_is_obstacle() {
+    let (m, _) = model(&design(&tall_design((8, 0))));
+    assert!(m.objs.multi_row[obj(&m, "m")]);
+    let (pos, orient, stats) = run(&m, Scope::All);
+    // The block stays where it is; each cell goes to the nearer side of it (right: 12).
+    assert_eq!(at(&m, &pos, "m"), (8, 0));
+    assert_eq!(orient[obj(&m, "m")], m.objs.orient[obj(&m, "m")]);
+    assert_eq!(at(&m, &pos, "s"), (12, 0));
+    assert_eq!(at(&m, &pos, "t"), (12, 4));
+    assert_eq!(stats.cells, 2);
+    assert_legal(&m, &pos, &orient);
+}
+
+#[test]
+fn unlegalised_multi_row_is_plc0602() {
+    // Off the row boundary.
+    let (m, _) = model(&design(&tall_design((3, 2))));
+    let e = legalize(&m, &m.objs.at, Scope::All, &Job::new(None)).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0602");
+    assert!(e.message.contains("`m`"), "{}", e.message);
+    assert!(e.message.contains("(3, 2)"), "{}", e.message);
+    // On a row and a site but over a fixed block.
+    let mut p = tall_design((8, 0));
+    p.nodes = nodes(&[
+        ("m", 4, 8, false),
+        ("s", 4, 4, false),
+        ("t", 4, 4, false),
+        ("fx", 4, 4, true),
+    ]);
+    p.nets = net_of(&["m", "s", "t", "fx"]);
+    p.pl = pl(&[
+        ("m", 8, 0, false),
+        ("s", 9, 0, false),
+        ("t", 9, 4, false),
+        ("fx", 10, 4, true),
+    ]);
+    let (m, _) = model(&design(&p));
+    let e = legalize(&m, &m.objs.at, Scope::All, &Job::new(None)).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0602");
+    assert!(e.message.contains("`m`"), "{}", e.message);
+}
+
+#[test]
+fn cell_fits_no_segment_is_plc0601() {
+    // Wider than the row.
+    let p = parts(&[("big", 30, 0, 0)], &[], &[(0, 20)]);
+    let (m, _) = model(&design(&p));
+    let e = legalize(&m, &m.objs.at, Scope::All, &Job::new(None)).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0601");
+    assert!(e.message.contains("`big`"), "{}", e.message);
+    assert!(e.message.contains("width 30"), "{}", e.message);
+
+    // Room for one of two cells of 12 in a row of 20: the second, in order, has none.
+    let p = parts(&[("a", 12, 0, 0), ("b", 12, 5, 0)], &[], &[(0, 20)]);
+    let (m, _) = model(&design(&p));
+    let e = legalize(&m, &m.objs.at, Scope::All, &Job::new(None)).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0601");
+    assert!(e.message.contains("`b`"), "{}", e.message);
+    assert!(e.message.contains("width 12"), "{}", e.message);
+}
+
+#[test]
+fn wide_cells_take_whole_sites() {
+    // Sites of 4: a cell 6 wide takes 8, so three of them need 24 and fit in 6 sites, not in 5.
+    let mk = |sites: u32| Parts {
+        nodes: nodes(&[("a", 6, 4, false), ("b", 6, 4, false), ("c", 6, 4, false)]),
+        nets: net_of(&["a", "b", "c"]),
+        pl: pl(&[("a", 0, 0, false), ("b", 0, 0, false), ("c", 0, 0, false)]),
+        scl: scl(&[(0, 4, 4, 0, sites)]),
+    };
+    let (m, _) = model(&design(&mk(6)));
+    let (pos, orient, _) = run(&m, Scope::All);
+    assert_eq!(at(&m, &pos, "a"), (0, 0));
+    assert_eq!(at(&m, &pos, "b"), (8, 0));
+    assert_eq!(at(&m, &pos, "c"), (16, 0));
+    assert_legal(&m, &pos, &orient);
+    let (m, _) = model(&design(&mk(5)));
+    let e = legalize(&m, &m.objs.at, Scope::All, &Job::new(None)).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0601");
+}
+
+/// `n` legal cells of width 2 on 100 rows of 200 sites.
+fn many(n: usize) -> Db {
+    let names: Vec<String> = (0..n).map(|i| format!("c{i}")).collect();
+    let cells: Vec<(&str, i32, i32, i32)> = names
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.as_str(), 2, (i % 100) as i32 * 2, (i / 100) as i32 * 4))
+        .collect();
+    let rows: Vec<(i32, u32)> = (0..100).map(|r| (r * 4, 200)).collect();
+    design(&parts(&cells, &[], &rows))
+}
+
+/// Legalises with a budget and returns the error code (or "ok") and the units charged.
+fn charged(db: &Db, budget: u64) -> (String, u64) {
+    let (m, _) = model(db);
+    let job = Job::new(Some(budget));
+    let r = legalize(&m, &m.objs.at, Scope::All, &job);
+    let code = r.map_or_else(|e| e.code().as_str().to_owned(), |_| "ok".to_owned());
+    (code, job.progress().done)
+}
+
+#[test]
+fn work_is_charged_in_batches() {
+    assert_eq!(LG_CHARGE_BATCH, 4096);
+    // A charge adds its units before it is refused, so the units charged show where the first
+    // refused charge was. 5000 cells: the first charge is at cell 4096.
+    assert_eq!(charged(&many(5000), 100), ("KRN0002".to_owned(), 4096));
+    // Fewer cells than a batch: one charge at the end.
+    assert_eq!(charged(&many(4095), 100), ("KRN0002".to_owned(), 4095));
+    // 10000 cells: charges of 4096, 4096 and 1808. A budget of two batches refuses the third.
+    assert_eq!(charged(&many(10000), 8192), ("KRN0002".to_owned(), 10000));
+    // Two whole batches and no rest: exactly two charges, none for an empty remainder.
+    assert_eq!(charged(&many(8192), 8192), ("ok".to_owned(), 8192));
+    assert_eq!(charged(&many(8193), 8192), ("KRN0002".to_owned(), 8193));
+    // A cancelled job stops it.
+    let (m, _) = model(&many(10));
+    let job = Job::new(None);
+    job.cancel();
+    let e = legalize(&m, &m.objs.at, Scope::All, &job).unwrap_err();
+    assert_eq!(e.code().as_str(), "KRN0003");
+}
+
+#[test]
+fn overlapping_or_unstacked_rows_are_plc0603() {
+    let two = |rows: &[(i32, i32, i32, i32, u32)]| Parts {
+        nodes: nodes(&[("a", 4, 4, false), ("b", 4, 4, false)]),
+        nets: net_of(&["a", "b"]),
+        pl: pl(&[("a", 60, 0, false), ("b", 60, 0, false)]),
+        scl: scl(rows),
+    };
+    // Two rows at one y that share x 50 to 100.
+    let (m, _) = model(&design(&two(&[(0, 4, 1, 0, 100), (0, 4, 1, 50, 100)])));
+    let e = legalize(&m, &m.objs.at, Scope::All, &Job::new(None)).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0603");
+    assert!(e.message.contains("y 0, x [0, 100)"), "{}", e.message);
+    assert!(e.message.contains("y 0, x [50, 150)"), "{}", e.message);
+    // Rows less than a row height apart that share x.
+    let (m, _) = model(&design(&two(&[(0, 4, 1, 0, 100), (2, 4, 1, 10, 20)])));
+    let e = legalize(&m, &m.objs.at, Scope::All, &Job::new(None)).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0603");
+    assert!(e.message.contains("y 0, x [0, 100)"), "{}", e.message);
+    assert!(e.message.contains("y 2, x [10, 30)"), "{}", e.message);
+    // Rows side by side at one y, and rows a whole height apart, are fine.
+    let (m, _) = model(&design(&two(&[
+        (0, 4, 1, 0, 50),
+        (0, 4, 1, 50, 50),
+        (4, 4, 1, 0, 100),
+    ])));
+    let (pos, orient, _) = run(&m, Scope::All);
+    assert_legal(&m, &pos, &orient);
+}
+
+#[test]
+fn a_result_that_is_not_legal_is_plc0604() {
+    let p = parts(&[("a", 4, 0, 0), ("b", 4, 2, 0)], &[], &[(0, 30)]);
+    let (m, _) = model(&design(&p));
+    let (pos, orient, _) = run(&m, Scope::All);
+    sc_place::lg::verify(&m, &pos, &orient).unwrap();
+    // b moved onto a: one overlap.
+    let mut bad = pos.clone();
+    bad[obj(&m, "b")] = bad[obj(&m, "a")];
+    let e = sc_place::lg::verify(&m, &bad, &orient).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0604");
+    assert!(e.message.contains("overlap 1"), "{}", e.message);
+    assert!(e.message.contains("a and b"), "{}", e.message);
+}
+
+#[test]
+fn height_is_decided_from_the_row_orientation() {
+    // w is 8 wide and 4 tall in the north orientation. Placed east it is 4 wide and 8 tall,
+    // which the model calls multi-row; legalisation turns it north in a row, where it is one row
+    // tall, so it is a cell and not an obstacle.
+    let mk = |w: i32, h: i32| {
+        let p = Parts {
+            nodes: nodes(&[("w", w, h, false), ("s", 4, 4, false)]),
+            nets: net_of(&["w", "s"]),
+            pl: pl(&[("w", 0, 0, false), ("s", 20, 0, false)]),
+            scl: scl(&[(0, 4, 1, 0, 40), (4, 4, 1, 0, 40), (8, 4, 1, 0, 40)]),
+        };
+        let mut db = design(&p);
+        let w = common::inst(&db, "w");
+        let mut t = db.begin();
+        t.place(
+            w,
+            Point { x: 0, y: 0 },
+            Orient::E,
+            sc_db::PlaceStatus::Placed,
+        )
+        .unwrap();
+        let _ = t.commit("turn");
+        model(&db).0
+    };
+    let m = mk(8, 4);
+    assert!(m.objs.multi_row[obj(&m, "w")]);
+    let (pos, orient, stats) = run(&m, Scope::All);
+    assert_eq!(orient[obj(&m, "w")], Orient::N);
+    assert_eq!(stats.cells, 2);
+    assert_legal(&m, &pos, &orient);
+
+    // v is 4 wide and 8 tall north, so two rows tall; placed east it is 8 wide and 4 tall and
+    // the model calls it one row tall. It cannot be a cell, and east is not the orientation of
+    // its row, so it is not a legal obstacle.
+    let m = mk(4, 8);
+    assert!(!m.objs.multi_row[obj(&m, "w")]);
+    let e = legalize(&m, &m.objs.at, Scope::All, &Job::new(None)).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0602");
+    assert!(e.message.contains("`w`"), "{}", e.message);
+}
+
+/// A random design, as numbers.
+#[derive(Debug)]
+struct Spec {
+    pitch: i32,
+    x0: i32,
+    sites: u32,
+    /// The orientation of the bottom row is `FS`; the rows alternate.
+    first_fs: bool,
+    /// `(width / 2, tall, x, row)` of each fixed block.
+    blocks: Vec<(i32, bool, i32, i32)>,
+    /// `(width / 2, x, y)` of each movable cell.
+    cells: Vec<(i32, i32, i32)>,
+    /// A legal tall movable object: the choice of row and site.
+    tall: Option<(bool, i32)>,
+}
+
+fn random_spec() -> impl Strategy<Value = Spec> {
+    (
+        2..5i32,
+        0..3i32,
+        30..45u32,
+        prop::bool::ANY,
+        prop::option::of((prop::bool::ANY, 0..4i32)),
+    )
+        .prop_flat_map(|(pitch, x0, sites, first_fs, tall)| {
+            let lo = if tall.is_some() { 30 } else { 0 };
+            (
+                prop::collection::vec((1..5i32, prop::bool::ANY, lo..70i32, 0..4i32), 0..4),
+                prop::collection::vec((1..4i32, -5..90i32, -3..20i32), 1..17),
+            )
+                .prop_map(move |(blocks, cells)| Spec {
+                    pitch,
+                    x0: x0 * 2 + 1,
+                    sites,
+                    first_fs,
+                    blocks,
+                    cells,
+                    tall,
+                })
+        })
+}
+
+/// The database of a spec: rows of pitch `pitch` that start at an odd x, alternate `N` and
+/// `FS`, fixed blocks at odd places, cells at random places and perhaps a legal tall object.
+fn build(sp: &Spec) -> Db {
+    let names: Vec<String> = (0..sp.cells.len()).map(|i| format!("c{i}")).collect();
+    let bnames: Vec<String> = (0..sp.blocks.len()).map(|i| format!("f{i}")).collect();
+    let mut n: Vec<(&str, i32, i32, bool)> = Vec::new();
+    let mut p: Vec<(&str, i32, i32, bool)> = Vec::new();
+    for (name, &(w, x, y)) in names.iter().zip(&sp.cells) {
+        n.push((name, w * 2, 4, false));
+        p.push((name, x, y, false));
+    }
+    for (name, &(w, tall, x, r)) in bnames.iter().zip(&sp.blocks) {
+        let (h, r) = if tall { (8, r.min(2)) } else { (4, r) };
+        n.push((name, w * 2, h, true));
+        p.push((name, x, r * 4, true));
+    }
+    // The bottom row of the tall object is a north row with a row above it.
+    let tall_row = sp.tall.map(|(upper, _)| {
+        if sp.first_fs {
+            1
+        } else if upper {
+            2
+        } else {
+            0
+        }
+    });
+    if let Some((row, (_, k))) = tall_row.zip(sp.tall) {
+        n.push(("m", 4, 8, false));
+        p.push(("m", sp.x0 + k * sp.pitch, row * 4, false));
+    }
+    let all: Vec<&str> = n.iter().map(|t| t.0).collect();
+    let parts = Parts {
+        nodes: nodes(&n),
+        nets: net_of(&all),
+        pl: pl(&p),
+        scl: scl(&(0..4)
+            .map(|r| (r * 4, 4, sp.pitch, sp.x0, sp.sites))
+            .collect::<Vec<_>>()),
+    };
+    let orients: Vec<Orient> = (0..4)
+        .map(|r| {
+            if (r % 2 == 1) ^ sp.first_fs {
+                Orient::FS
+            } else {
+                Orient::N
+            }
+        })
+        .collect();
+    turned_with(&parts, &[0, 4, 8, 12], &orients, sp.sites, sp.pitch, sp.x0)
+}
+
+#[test]
+fn result_passes_checker() {
+    let config = Config {
+        cases: 64,
+        ..Config::default()
+    };
+    let mut runner =
+        TestRunner::new_with_rng(config, TestRng::deterministic_rng(RngAlgorithm::ChaCha));
+    let tall_seen = std::cell::Cell::new(0_u32);
+    runner
+        .run(&random_spec(), |sp| {
+            let db = build(&sp);
+            let (m, _) = model(&db);
+            tall_seen.set(tall_seen.get() + u32::from(sp.tall.is_some()));
+            for scope in [Scope::All, Scope::Illegal] {
+                let (pos, orient, stats) = legalize(&m, &m.objs.at, scope, &Job::new(None))
+                    .map_err(|e| TestCaseError::fail(format!("{e:?}")))?;
+                let r = check(&m, &pos, &orient);
+                prop_assert!(r.is_legal(), "{scope:?}: {r:?}");
+                prop_assert!(stats.cells <= m.objs.movable.iter().filter(|&&b| b).count() as u64);
+                // Serial and deterministic: the same input gives the same bits.
+                let again = legalize(&m, &m.objs.at, scope, &Job::new(None)).unwrap();
+                prop_assert_eq!(&again.0, &pos);
+                prop_assert_eq!(&again.1, &orient);
+            }
+            Ok(())
+        })
+        .unwrap();
+    // The generator must reach the tall object, or the case proves little.
+    assert!(tall_seen.get() >= 10, "{}", tall_seen.get());
+}
+
+#[test]
+fn violating_objects_marks_every_movable_cell_at_the_pair_cap() {
+    // a, b and c lie on one spot: three overlapping pairs. z is legal and alone.
+    let p = parts(
+        &[
+            ("a", 4, 0, 0),
+            ("b", 4, 0, 0),
+            ("c", 4, 0, 0),
+            ("z", 4, 20, 0),
+        ],
+        &[],
+        &[(0, 30)],
+    );
+    let (m, _) = model(&design(&p));
+    let z = obj(&m, "z");
+    let flags = |cap| sc_place::violating_objects_capped(&m, &m.objs.at, &m.objs.orient, cap);
+    // Exactly the cap is not truncated: the pairs are known, z is not part of one.
+    for cap in [3, 4, 100] {
+        let f = flags(cap);
+        assert_eq!(
+            [f[obj(&m, "a")], f[obj(&m, "b")], f[obj(&m, "c")], f[z]],
+            [true, true, true, false],
+            "cap {cap}"
+        );
+    }
+    // Below it the search stops with a pair unseen, so every movable cell is marked.
+    for cap in [1, 2] {
+        assert!(flags(cap).iter().all(|&f| f), "cap {cap}");
+    }
+}

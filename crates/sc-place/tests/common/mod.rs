@@ -23,6 +23,7 @@ use sc_libbuild::{SyntheticKnobs, build_synthetic, source};
 use sc_place::PlaceModel;
 
 /// The four Bookshelf files of a design.
+#[derive(Debug)]
 pub struct Parts {
     pub nodes: String,
     pub nets: String,
