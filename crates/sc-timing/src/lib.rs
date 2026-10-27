@@ -3,10 +3,12 @@
 //! - `types`: IDs, early/late and rise/fall indices and the scenario.
 //! - `knobs`: [`TimingKnobs`].
 //! - `codes`: the `TIM` diagnostic codes.
+//! - `delay`: the packed library and the estimate and correlate delay modes.
 //!
 //! Results are bit-identical at any thread count. Values are `f64` in ps, fF and kOhm.
 
 pub mod codes;
+pub mod delay;
 pub mod knobs;
 pub mod types;
 
