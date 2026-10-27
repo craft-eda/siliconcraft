@@ -8,6 +8,7 @@ Rust-first platform for physical-aware synthesis, growing into place-and-route.
 - Conventional Commits: `type(scope): summary`, scope = area (`db`, `place`, ...).
 - No AI attribution in commits or files. No em dashes.
 - Algorithms and defaults from published sources only. Nothing derived from reverse engineering of commercial tools. No vendor product names or proprietary terms; use `GLOSSARY.md`.
+- Before adding a new concept (solver, optimiser, data structure, format), check for a good maintained Rust crate first: licence (must pass cargo-deny), last release, maintenance, fit. Record the choice and why on the design page.
 - Docs describe the current state only: no history, no plans. Git is the history. Outstanding work and roadmap live in GitHub issues and milestones. Working specs and plans stay in `.scratch/` (ignored).
 - Generate docs from schemas and code where possible; write prose for the rest.
 - Record design decisions in `docs/site/src/content/docs/design/`: the decision, its evidence (published sources, our measurements with inputs and key numbers) and what would change it. Rewrite in place.
