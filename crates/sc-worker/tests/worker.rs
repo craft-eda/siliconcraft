@@ -65,6 +65,7 @@ fn req(args: &[&str]) -> Request {
         stdin: Vec::new(),
         files: Vec::new(),
         outputs: Vec::new(),
+        max_output_bytes: 1 << 20,
     }
 }
 
@@ -152,6 +153,42 @@ fn echo_round_trips_stdin_and_files() {
     assert_eq!(resp.stdout, b"abc");
     assert_eq!(resp.files["out.txt"], b"xyz");
     assert!(!d.path().join("test-t1").exists());
+}
+
+#[test]
+fn outputs_above_the_cap_are_not_read() {
+    // The cap is 10 bytes: an output of 10 bytes is read, one of 11 is only measured.
+    let d = tempfile::tempdir().unwrap();
+    let w = good_workers(d.path());
+    for (n, task) in [(10usize, "at"), (11, "above")] {
+        let mut r = req(&["echo"]);
+        r.files = vec![("in.txt".into(), vec![b'x'; n])];
+        r.outputs = vec!["out.txt".into()];
+        r.max_output_bytes = 10;
+        let resp = go(&w, &Job::default(), d.path(), 10_000, r, task).unwrap();
+        if n == 10 {
+            assert_eq!(resp.files["out.txt"], vec![b'x'; 10]);
+            assert!(resp.too_large.is_empty());
+        } else {
+            assert!(resp.files.is_empty());
+            assert_eq!(resp.too_large["out.txt"], 11);
+        }
+    }
+}
+
+#[test]
+fn standard_output_keeps_its_last_bytes() {
+    // One byte more than the limit on standard output: the first byte is dropped.
+    let d = tempfile::tempdir().unwrap();
+    let w = good_workers(d.path());
+    let n = usize::try_from(sc_worker::STREAM_LIMIT).unwrap();
+    let mut r = req(&["echo"]);
+    let mut stdin = vec![b'a'];
+    stdin.extend(std::iter::repeat_n(b'b', n));
+    r.stdin = stdin;
+    let resp = go(&w, &Job::default(), d.path(), 10_000, r, "big").unwrap();
+    assert_eq!(resp.stdout.len(), n);
+    assert!(resp.stdout.iter().all(|b| *b == b'b'));
 }
 
 #[test]

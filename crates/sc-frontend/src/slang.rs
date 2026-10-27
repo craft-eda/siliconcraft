@@ -9,9 +9,10 @@ use crate::codes::{
     CELL_NO_PINS, CELL_PARAMS, INCLUDE_CHAIN, INCLUDE_OUTSIDE, NO_SANDBOX, SLANG_CUT, SLANG_ERROR,
     SLANG_FAILED, SLANG_NOTE, SLANG_WARNING, WORKER_CANNOT,
 };
+use crate::exchange::MAX_EXCHANGE_BYTES;
 use crate::exchange::bundle::{BundleInput, SLANG_LIMITS, bundle};
 use crate::exchange::model::{DiagSeverity, Exchange};
-use crate::exchange::read::read;
+use crate::exchange::read::{read, too_large};
 use crate::rtl::{FileKind, Rtl};
 
 /// The name of the request file in the job directory.
@@ -59,6 +60,7 @@ impl sc_worker::Exchange for SlangExchange {
             stdin: Vec::new(),
             files: vec![(BUNDLE_FILE.to_owned(), input.bundle.clone())],
             outputs: vec![EXCHANGE_FILE.to_owned()],
+            max_output_bytes: MAX_EXCHANGE_BYTES,
         })
     }
 
@@ -83,14 +85,12 @@ impl sc_worker::Exchange for SlangExchange {
                 "slang worker failed",
             ));
         }
-        let Some(bytes) = resp.files.get(EXCHANGE_FILE) else {
-            return Err(failed(
-                SLANG_FAILED,
-                0,
-                &resp.stderr,
-                "slang worker wrote no exchange file",
-            ));
-        };
+        if let Some(size) = resp.too_large.get(EXCHANGE_FILE) {
+            return Err(too_large(*size, MAX_EXCHANGE_BYTES));
+        }
+        // The runner gives every declared output, or fails with `WRK0104` when the worker
+        // wrote none, so an absent file is read as empty (`RTL0101`).
+        let bytes = resp.files.get(EXCHANGE_FILE).map_or(&[][..], Vec::as_slice);
         let exchange = read(bytes)?;
         let diags = exchange
             .diags

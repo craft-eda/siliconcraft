@@ -29,6 +29,7 @@ serde_json = { workspace = true }
 [dev-dependencies]
 blake3 = "1.8.7"
 proptest = "1.12.0"
+sc-alloc-probe = { path = "../sc-alloc-probe" }
 sc-frontend = { path = ".", features = ["testing"] }
 sc-kernel = { path = "../sc-kernel" }
 tempfile = "3.27.0"

@@ -9,6 +9,8 @@
 //!   is 3.
 //! - `sc-fake/mode` with the text `exit4`: the exit code is 4, as when the worker cannot deny
 //!   itself file access.
+//! - `sc-fake/mode` with the text `oversize <n>`: the exchange is a sparse file of `n` zero
+//!   bytes, which takes no disk space, and the exit code is 0.
 //!
 //! With none of these, it exits with code 2 and writes nothing.
 
@@ -57,6 +59,15 @@ fn main() -> ExitCode {
             let _ = std::fs::write("exchange.json", "");
             eprintln!("sc-fake-slang: exit4 mode");
             ExitCode::from(4)
+        }
+        Some(m) if m.starts_with("oversize ") => {
+            let Ok(n) = m["oversize ".len()..].parse::<u64>() else {
+                return ExitCode::from(2);
+            };
+            match std::fs::File::create("exchange.json").and_then(|f| f.set_len(n)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::from(2),
+            }
         }
         _ => {
             eprintln!("sc-fake-slang: no exchange header and no mode header");

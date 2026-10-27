@@ -18,7 +18,7 @@ pub mod pin;
 pub mod run;
 
 pub use codes::CODES;
-pub use exchange::{BudgetKind, Budgets, Exchange, Outcome, Request, Response};
+pub use exchange::{BudgetKind, Budgets, Exchange, Outcome, Request, Response, STREAM_LIMIT};
 pub use knobs::WorkerKnobs;
 pub use pin::{WorkerPin, Workers};
 pub use run::{Limits, WorkerEnv, run};

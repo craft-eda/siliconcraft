@@ -32,7 +32,7 @@ pub enum Outcome<T> {
 }
 
 /// What to send to a worker.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     /// The command line arguments.
     pub args: Vec<String>,
@@ -42,6 +42,10 @@ pub struct Request {
     pub files: Vec<(String, Vec<u8>)>,
     /// Names of files the worker must write to the job directory.
     pub outputs: Vec<String>,
+    /// The most bytes the runner reads of one declared output. The runner takes the size of
+    /// the file before it reads it, and a larger file is not read: it is in
+    /// [`Response::too_large`] instead of [`Response::files`].
+    pub max_output_bytes: u64,
 }
 
 /// What a worker returned.
@@ -49,13 +53,20 @@ pub struct Request {
 pub struct Response {
     /// The exit code.
     pub exit: i32,
-    /// The bytes written to standard output.
+    /// The last bytes written to standard output, at most [`STREAM_LIMIT`].
     pub stdout: Vec<u8>,
-    /// The bytes written to standard error.
+    /// The last bytes written to standard error, at most [`STREAM_LIMIT`].
     pub stderr: Vec<u8>,
-    /// The declared output files by name.
+    /// The declared output files by name, each at most [`Request::max_output_bytes`].
     pub files: BTreeMap<String, Vec<u8>>,
+    /// The declared output files above [`Request::max_output_bytes`], by name, with their
+    /// sizes in bytes. They were not read.
+    pub too_large: BTreeMap<String, u64>,
 }
+
+/// The most bytes of standard output and of standard error that the runner reads: the last
+/// 1 MiB of each. A worker sends a large answer in an output file.
+pub const STREAM_LIMIT: u64 = 1 << 20;
 
 /// A kind of worker job: how to build the request and how to read the response.
 pub trait Exchange {

@@ -1855,10 +1855,11 @@ fn the_first_failing_rule_wins() {
 
 #[test]
 fn too_large_is_rtl0107() {
-    assert_eq!(MAX_EXCHANGE_BYTES, 1 << 30);
+    assert_eq!(MAX_EXCHANGE_BYTES, 1 << 32);
     let good = write(&base());
-    assert!(read_limited(&good, good.len()).is_ok());
-    let Err(d) = read_limited(&good, good.len() - 1) else {
+    let len = u64::try_from(good.len()).unwrap();
+    assert!(read_limited(&good, len).is_ok());
+    let Err(d) = read_limited(&good, len - 1) else {
         panic!("accepted")
     };
     assert_eq!(d.code(), codes::EXCHANGE_TOO_LARGE);
@@ -2106,13 +2107,13 @@ fn response_exit_code_is_rtl0110() {
         "{}",
         d.message.len()
     );
-    // Exit 0 without the file is a failure too.
+    // Exit 0 without the file: the runner reports `WRK0104` first, so the exchange reads an
+    // empty file.
     let d = SlangExchange
         .response(&input, Response::default())
         .err()
         .unwrap_or_else(|| panic!("accepted"));
-    assert_eq!(d.code(), codes::SLANG_FAILED);
-    assert!(d.message.contains("no exchange file"), "{}", d.message);
+    assert_eq!(d.code(), codes::EXCHANGE_INVALID);
 }
 
 #[test]

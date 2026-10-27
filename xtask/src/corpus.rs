@@ -1200,10 +1200,14 @@ fn run_sv_tests(
 // ---------------------------------------------------------------------------------------
 // The command
 
+/// How many times the largest corpus exchange `MAX_EXCHANGE_BYTES` must hold.
+const EXCHANGE_MARGIN: u64 = 16;
+
 /// Checks the limits against the corpus. `array_warn_bits` is `measured`: its default must equal
 /// the value the rule gives for the largest array of the manifest designs. The others are
 /// `proposed`: the corpus peak must stay below the limit (`all` holds the peaks of every design
-/// run), and the rule's value is printed as evidence only.
+/// run), and the rule's value is printed as evidence only; `MAX_EXCHANGE_BYTES` must hold
+/// [`EXCHANGE_MARGIN`] times the largest exchange.
 pub(crate) fn check_limits(all: &Largest, array_derived: u64, opts: &LowerOptions) -> Result<()> {
     let mut wrong = Vec::new();
     let unroll_peak = all.iterations.0.max(all.calls.0);
@@ -1219,9 +1223,9 @@ pub(crate) fn check_limits(all: &Largest, array_derived: u64, opts: &LowerOption
             all.split_bits.0
         ));
     }
-    if all.exchange_bytes.0 >= MAX_EXCHANGE_BYTES as u64 {
+    if all.exchange_bytes.0.saturating_mul(EXCHANGE_MARGIN) > MAX_EXCHANGE_BYTES {
         wrong.push(format!(
-            "MAX_EXCHANGE_BYTES {MAX_EXCHANGE_BYTES} is not above the corpus peak {}",
+            "MAX_EXCHANGE_BYTES {MAX_EXCHANGE_BYTES} is below {EXCHANGE_MARGIN} times the corpus peak {}",
             all.exchange_bytes.0
         ));
     }
@@ -1464,9 +1468,17 @@ mod tests {
                 .contains("frontend.array_warn_bits defaults to"),
             "{e}"
         );
+        // The exchange limit holds 16 times the peak, and not one byte more.
+        all.exchange_bytes = (MAX_EXCHANGE_BYTES / 16, "y".to_owned());
+        assert!(check_limits(&all, opts.array_warn_bits, &opts).is_ok());
+        all.exchange_bytes.0 += 1;
+        let e = check_limits(&all, opts.array_warn_bits, &opts)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("is below 16 times the corpus peak"), "{e}");
         // The constants are checked against their peaks.
         all.split_bits = (MAX_SPLIT_BITS, "x".to_owned());
-        all.exchange_bytes = (MAX_EXCHANGE_BYTES as u64, "y".to_owned());
+        all.exchange_bytes = (MAX_EXCHANGE_BYTES, "y".to_owned());
         let e = check_limits(&all, opts.array_warn_bits, &opts)
             .unwrap_err()
             .to_string();

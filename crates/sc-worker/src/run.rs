@@ -15,7 +15,7 @@ use sc_api::knob::Knobs;
 use sc_kernel::{Env, Job};
 
 use crate::codes;
-use crate::exchange::{Budgets, Exchange, Outcome, Request, Response};
+use crate::exchange::{Budgets, Exchange, Outcome, Request, Response, STREAM_LIMIT};
 use crate::knobs::WorkerKnobs;
 use crate::pin::{Workers, base, valid_name};
 
@@ -310,18 +310,54 @@ fn spawn(pin_path: &Path, name: &str, args: &[String], dir: &Path) -> Result<Run
         })
 }
 
-/// Reads the files of a finished job into a response.
-fn collect(dir: &Path, status: ExitStatus, outputs: &[String]) -> Result<Response, Diagnostic> {
-    let read = |name: &str| std::fs::read(dir.join(name));
+/// What [`read_capped`] found.
+enum Capped {
+    /// The bytes of the file.
+    Bytes(Vec<u8>),
+    /// The file is larger than the cap: its size, unread.
+    TooLarge(u64),
+}
+
+/// Reads a whole file of at most `cap` bytes. The size comes from the metadata before
+/// anything is read, and the read stops one byte past the cap, so a file above it, or one
+/// that grows past it, never makes the runner allocate more than `cap + 1` bytes.
+fn read_capped(path: &Path, cap: u64) -> std::io::Result<Capped> {
+    let f = File::open(path)?;
+    let len = f.metadata()?.len();
+    if len > cap {
+        return Ok(Capped::TooLarge(len));
+    }
+    let mut buf = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+    f.take(cap.saturating_add(1)).read_to_end(&mut buf)?;
+    if buf.len() as u64 > cap {
+        return Ok(Capped::TooLarge(buf.len() as u64));
+    }
+    Ok(Capped::Bytes(buf))
+}
+
+/// Reads the files of a finished job into a response: the last [`STREAM_LIMIT`] bytes of
+/// standard output and standard error, and the declared outputs up to the cap of the request.
+fn collect(dir: &Path, status: ExitStatus, req: &Request) -> Result<Response, Diagnostic> {
     let job_file =
         |name: &str, e: &std::io::Error| dir_error("cannot read", &rel_dir(dir).join(name), e);
-    let stdout = read("stdout").map_err(|e| job_file("stdout", &e))?;
-    let stderr = read("stderr").map_err(|e| job_file("stderr", &e))?;
+    let stream = |name: &str| -> Result<Vec<u8>, Diagnostic> {
+        let n = usize::try_from(STREAM_LIMIT).unwrap_or(usize::MAX);
+        let path = dir.join(name);
+        // `read_tail` reads nothing for a file that it cannot open, so check that first.
+        File::open(&path).map_err(|e| job_file(name, &e))?;
+        Ok(read_tail(&path, n).0)
+    };
+    let stdout = stream("stdout")?;
+    let stderr = stream("stderr")?;
     let mut files = BTreeMap::new();
-    for name in outputs {
-        match read(name) {
-            Ok(bytes) => {
+    let mut too_large = BTreeMap::new();
+    for name in &req.outputs {
+        match read_capped(&dir.join(name), req.max_output_bytes) {
+            Ok(Capped::Bytes(bytes)) => {
                 files.insert(name.clone(), bytes);
+            }
+            Ok(Capped::TooLarge(size)) => {
+                too_large.insert(name.clone(), size);
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Err(Diagnostic::new(
@@ -337,6 +373,7 @@ fn collect(dir: &Path, status: ExitStatus, outputs: &[String]) -> Result<Respons
         stdout,
         stderr,
         files,
+        too_large,
     })
 }
 
@@ -410,7 +447,7 @@ fn run_in<E: Exchange>(
         )
         .with_payload(serde_json::json!({ "signal": sig })));
     }
-    let resp = collect(dir, status, &req.outputs)?;
+    let resp = collect(dir, status, req)?;
     ex.response(input, resp)
 }
 

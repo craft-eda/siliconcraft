@@ -356,10 +356,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EXCHANGE_TOO_LARGE,
         summary: "exchange too large",
-        explanation: "The slang exchange is larger than the limit of 1 GiB (a proposed \
-                      value). Reading holds the input, the parsed tables and one copy for \
-                      the canonical check, about three times the input. The message gives \
-                      the size and the limit. Severity: error.",
+        explanation: "The slang exchange is larger than the limit of 4 GiB (a proposed \
+                      value, 16 times the largest exchange of the corpus rounded up to a \
+                      power of two). The size is taken before the file is read, so a larger \
+                      file is not read. Reading holds the input, the parsed tables and one \
+                      copy for the canonical check, about three times the input. The \
+                      message gives the size and the limit. Severity: error.",
     },
     CodeInfo {
         code: MODULE_UNREACHABLE,
@@ -506,9 +508,10 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SLANG_FAILED,
         summary: "slang worker failed",
-        explanation: "The slang worker ended with a non-zero exit code, or with exit code 0 \
-                      and no exchange file. The message gives the exit code and the end of \
-                      the standard error text. Severity: error.",
+        explanation: "The slang worker ended with a non-zero exit code other than 4 (which \
+                      is `RTL0409`). The message gives the exit code and the end of the \
+                      standard error text. A worker that ends with 0 and writes no exchange \
+                      is the runner error `WRK0104`. Severity: error.",
     },
     CodeInfo {
         code: RTL0201,

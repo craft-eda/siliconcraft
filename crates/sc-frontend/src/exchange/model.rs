@@ -12,11 +12,12 @@ use serde::{Deserialize, Serialize};
 pub const FORMAT: &str = "sc-slang-exchange";
 /// The `version` member of every exchange.
 pub const VERSION: u32 = 1;
-/// The largest exchange that is read, in bytes: 1 GiB (proposed). Reading holds the input,
-/// the parsed tree and one re-serialisation for the canonical check, so peak memory is about
-/// three times the input. The corpus run measures the largest real exchange; the limit
-/// should stay at least 16 times that.
-pub const MAX_EXCHANGE_BYTES: usize = 1 << 30;
+/// The largest exchange that is read, in bytes: 4 GiB (proposed), the power of two at or
+/// above 16 times the largest exchange of the corpus (`cargo xtask frontend corpus` checks the
+/// margin). The runner takes the size of the file before it reads it, so a larger file is
+/// never read. Reading holds the input, the parsed tree and one re-serialisation for the
+/// canonical check, so peak memory is about three times the input.
+pub const MAX_EXCHANGE_BYTES: u64 = 1 << 32;
 
 /// A slang exchange: the elaborated design in flat tables.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]

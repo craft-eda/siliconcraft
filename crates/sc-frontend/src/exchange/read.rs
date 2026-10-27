@@ -28,17 +28,20 @@ pub fn read(bytes: &[u8]) -> Result<Exchange, Diagnostic> {
     read_limited(bytes, MAX_EXCHANGE_BYTES)
 }
 
+/// `RTL0107` for an exchange of `size` bytes, above the limit `max`.
+pub(crate) fn too_large(size: u64, max: u64) -> Diagnostic {
+    Diagnostic::new(
+        EXCHANGE_TOO_LARGE,
+        format!("exchange is {size} bytes, above the limit of {max}"),
+    )
+    .with_payload(json!({"size": size, "limit": max}))
+}
+
 /// [`read`] with an explicit size limit.
-pub(crate) fn read_limited(bytes: &[u8], max: usize) -> Result<Exchange, Diagnostic> {
-    if bytes.len() > max {
-        return Err(Diagnostic::new(
-            EXCHANGE_TOO_LARGE,
-            format!(
-                "exchange is {} bytes, above the limit of {max}",
-                bytes.len()
-            ),
-        )
-        .with_payload(json!({"size": bytes.len(), "limit": max})));
+pub(crate) fn read_limited(bytes: &[u8], max: u64) -> Result<Exchange, Diagnostic> {
+    let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if size > max {
+        return Err(too_large(size, max));
     }
     let head: Header = serde_json::from_slice(bytes).map_err(|e| {
         Diagnostic::new(
