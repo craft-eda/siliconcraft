@@ -5,7 +5,7 @@ use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_kernel::Ctx;
 use sc_place::check::OVERLAP_PAIR_CAP;
-use sc_place::codes::{KINDS, OVERLAP, OVERLAP_TRUNCATED};
+use sc_place::codes::{KINDS, NOT_LEGAL_YET, OVERLAP, OVERLAP_TRUNCATED};
 use sc_place::{PlaceModel, Violation, check, hpwl};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -16,10 +16,25 @@ pub(super) fn add(reg: &mut Registry) {
     reg.add(Box::new(PlaceCheckCmd));
 }
 
-/// The parameters of `place.check`: none.
-#[derive(Debug, Default, Deserialize, JsonSchema)]
+/// What `place.check` requires of the placement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Require {
+    /// The placement must be legal: each kind of violation is an error.
+    Legal,
+    /// The placement may be illegal (an intermediate one): one note with the counts, and the
+    /// step succeeds.
+    Report,
+}
+
+/// The parameters of `place.check`.
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct PlaceCheckParams {}
+pub struct PlaceCheckParams {
+    /// Whether violations fail the step (`legal`) or are only reported (`report`). There is no
+    /// default.
+    pub require: Require,
+}
 
 /// One kind of violation, folded.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -71,7 +86,7 @@ impl Command<Ctx> for PlaceCheckCmd {
     type Output = PlaceChecked;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Measures the half-perimeter wirelength of the committed placement and checks its legality. Each kind of violation is one error diagnostic with its count and the first names, so an illegal placement fails the step: a fixed object that moved (`PLC0101`), a movable object outside the rows (`PLC0102`), not on a row boundary or a site (`PLC0103`), an overlap (`PLC0104`) and an orientation that is not the row's (`PLC0105`). An overlap count cut short at the pair cap is a note (`PLC0106`). The metrics are `place.hpwl.dbu`, `place.hpwl.um`, `place.violations.<kind>` for `fixed_moved`, `outside_rows`, `off_grid`, `overlap` and `orientation`, and `place.violations.truncated`. It changes no design state. A design the placement model cannot read (no rows, a shared module, regions) is an error.";
+        const DOC: &str = "Measures the half-perimeter wirelength of the committed placement and checks its legality. The required parameter `require` is `legal` or `report`. With `legal`, each kind of violation is one error diagnostic with its count and the first names, so an illegal placement fails the step: a fixed object that moved (`PLC0101`), a movable object outside the rows (`PLC0102`), not on a row boundary or a site (`PLC0103`), an overlap (`PLC0104`) and an orientation that is not the row's (`PLC0105`). With `report`, the kinds are not errors: an illegal placement raises one note `PLC0107` (placement not legal yet) with the count of each kind, and the step succeeds; a legal placement raises none. An overlap count cut short at the pair cap is a note (`PLC0106`) in both modes. The metrics are `place.hpwl.dbu`, `place.hpwl.um`, `place.violations.<kind>` for `fixed_moved`, `outside_rows`, `off_grid`, `overlap` and `orientation`, and `place.violations.truncated`. It changes no design state. A design the placement model cannot read (no rows, a shared module, regions) is an error.";
         CommandMeta::new(
             "place.check",
             DOC,
@@ -83,7 +98,7 @@ impl Command<Ctx> for PlaceCheckCmd {
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[])
     }
 
-    fn run(&self, ctx: &mut Ctx, _: PlaceCheckParams) -> Result<PlaceChecked, Diagnostic> {
+    fn run(&self, ctx: &mut Ctx, p: PlaceCheckParams) -> Result<PlaceChecked, Diagnostic> {
         let snap = ctx.db.snapshot();
         let (model, notes) = PlaceModel::build(&snap, &ctx.env.job)?;
         for n in notes {
@@ -105,20 +120,40 @@ impl Command<Ctx> for PlaceCheckCmd {
         }
         let truncated = report.get(&OVERLAP).is_some_and(|v| v.truncated);
         metric("place.violations.truncated", f64::from(u8::from(truncated)));
-        for kind in &KINDS {
-            let Some(v) = report.get(&kind.code) else {
-                continue;
-            };
-            let at_least = if v.truncated { "at least " } else { "" };
-            ctx.env.emit(Diagnostic::new(
-                v.code.clone(),
-                format!(
-                    "{}: {at_least}{} found; first: {}",
-                    kind.name,
-                    v.count,
-                    v.first.join("; ")
-                ),
-            ));
+        match p.require {
+            Require::Legal => {
+                for kind in &KINDS {
+                    let Some(v) = report.get(&kind.code) else {
+                        continue;
+                    };
+                    let at_least = if v.truncated { "at least " } else { "" };
+                    ctx.env.emit(Diagnostic::new(
+                        v.code.clone(),
+                        format!(
+                            "{}: {at_least}{} found; first: {}",
+                            kind.name,
+                            v.count,
+                            v.first.join("; ")
+                        ),
+                    ));
+                }
+            }
+            Require::Report => {
+                let counts: Vec<String> = KINDS
+                    .iter()
+                    .filter_map(|kind| {
+                        let v = report.get(&kind.code)?;
+                        let at_least = if v.truncated { "at least " } else { "" };
+                        Some(format!("{} {at_least}{}", kind.name, v.count))
+                    })
+                    .collect();
+                if !counts.is_empty() {
+                    ctx.env.emit(Diagnostic::new(
+                        NOT_LEGAL_YET,
+                        format!("placement not legal yet: {}", counts.join(", ")),
+                    ));
+                }
+            }
         }
         if truncated {
             ctx.env.emit(Diagnostic::new(
@@ -231,7 +266,7 @@ mod tests {
     fn place_check_metrics() {
         let reg = standard();
         let (mut ctx, _dir) = loaded(&reg);
-        let out = run(&reg, "place.check", &mut ctx, json!({})).unwrap();
+        let out = run(&reg, "place.check", &mut ctx, json!({"require": "legal"})).unwrap();
         // The tiny design has HPWL 53 (worked out by hand from the `.nets` and `.pl` files:
         // 10 + 4 + 4 + 4 + 6 + 10 + 4 + 11) and one violation: a5 is placed `FS` in a north row.
         assert_eq!(out["hpwl_dbu"], 53.0);
@@ -281,7 +316,7 @@ mod tests {
         let reg = standard();
         let (mut ctx, _dir) = loaded(&reg);
         legalise(&mut ctx);
-        let out = run(&reg, "place.check", &mut ctx, json!({})).unwrap();
+        let out = run(&reg, "place.check", &mut ctx, json!({"require": "legal"})).unwrap();
         assert_eq!(out["violations"].as_array().unwrap().len(), 0);
         let (diags, m) = events(&mut ctx);
         assert!(diags.is_empty(), "{diags:?}");
@@ -304,7 +339,7 @@ mod tests {
         t.place(a0, Point { x: 2, y: 2 }, Orient::N, PlaceStatus::Placed)
             .unwrap();
         let _ = t.commit("edit");
-        let out = run(&reg, "place.check", &mut ctx, json!({})).unwrap();
+        let out = run(&reg, "place.check", &mut ctx, json!({"require": "legal"})).unwrap();
         let v = out["violations"].as_array().unwrap();
         assert_eq!(v.len(), 1);
         assert_eq!(v[0]["code"], "PLC0104");
@@ -341,7 +376,7 @@ mod tests {
                 .unwrap();
         }
         let _ = t.commit("stack");
-        let out = run(&reg, "place.check", &mut ctx, json!({})).unwrap();
+        let out = run(&reg, "place.check", &mut ctx, json!({"require": "legal"})).unwrap();
         let v = &out["violations"][0];
         assert_eq!(v["code"], "PLC0104");
         assert_eq!(v["truncated"], true);
@@ -371,6 +406,94 @@ mod tests {
     }
 
     #[test]
+    fn report_mode_gives_one_note_with_counts_and_the_same_metrics() {
+        let reg = standard();
+        // The tiny design has one orientation violation (a5).
+        let (mut ctx, _dir) = loaded(&reg);
+        let out = run(&reg, "place.check", &mut ctx, json!({"require": "report"})).unwrap();
+        assert_eq!(out["violations"][0]["code"], "PLC0105");
+        let (diags, m) = events(&mut ctx);
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert_eq!(diags[0].code().as_str(), "PLC0107");
+        assert_eq!(diags[0].severity(), Severity::Note);
+        assert_eq!(diags[0].message, "placement not legal yet: orientation 1");
+        assert_eq!(metric(&m, "place.hpwl.dbu"), 53.0);
+        assert_eq!(metric(&m, "place.violations.orientation"), 1.0);
+        assert_eq!(m.len(), 8);
+
+        // Legal mode on the same placement fails with the error and no summary note.
+        let (mut ctx2, _dir2) = loaded(&reg);
+        run(&reg, "place.check", &mut ctx2, json!({"require": "legal"})).unwrap();
+        let (diags, m2) = events(&mut ctx2);
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code().as_str(), "PLC0105");
+        assert_eq!(diags[0].severity(), Severity::Error);
+        assert_eq!(m, m2);
+    }
+
+    #[test]
+    fn report_mode_counts_every_violated_kind() {
+        let reg = standard();
+        let (mut ctx, _dir) = loaded(&reg);
+        legalise(&mut ctx);
+        let a0 = inst(&ctx, "a0");
+        let mut t = ctx.db.begin();
+        t.place(a0, Point { x: 2, y: 2 }, Orient::N, PlaceStatus::Placed)
+            .unwrap();
+        let _ = t.commit("edit");
+        run(&reg, "place.check", &mut ctx, json!({"require": "report"})).unwrap();
+        let (diags, _) = events(&mut ctx);
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].message, "placement not legal yet: overlap 1");
+    }
+
+    #[test]
+    fn report_mode_on_a_legal_placement_has_no_note() {
+        let reg = standard();
+        let (mut ctx, _dir) = loaded(&reg);
+        legalise(&mut ctx);
+        let out = run(&reg, "place.check", &mut ctx, json!({"require": "report"})).unwrap();
+        assert_eq!(out["violations"].as_array().unwrap().len(), 0);
+        let (diags, m) = events(&mut ctx);
+        assert!(diags.is_empty(), "{diags:?}");
+        assert_eq!(metric(&m, "place.hpwl.dbu"), 53.0);
+    }
+
+    #[test]
+    fn report_mode_still_reports_a_truncated_count() {
+        let reg = standard();
+        let (mut ctx, _dir) = loaded(&reg);
+        legalise(&mut ctx);
+        let snap = ctx.db.snapshot();
+        let master = *snap.design.insts.master.get(inst(&ctx, "a5").raw());
+        let mut t = ctx.db.begin();
+        let top = t.design().top.unwrap();
+        for i in 0..3000 {
+            let c = t.add_inst(&format!("s{i}"), top, master).unwrap();
+            t.place(c, Point { x: 0, y: 6 }, Orient::N, PlaceStatus::Placed)
+                .unwrap();
+        }
+        let _ = t.commit("stack");
+        run(&reg, "place.check", &mut ctx, json!({"require": "report"})).unwrap();
+        let (diags, m) = events(&mut ctx);
+        let codes: Vec<&str> = diags.iter().map(|d| d.code().as_str()).collect();
+        assert_eq!(codes.len(), 2, "{codes:?}");
+        assert!(
+            codes.contains(&"PLC0106") && codes.contains(&"PLC0107"),
+            "{codes:?}"
+        );
+        let note = diags
+            .iter()
+            .find(|d| d.code().as_str() == "PLC0107")
+            .unwrap();
+        assert_eq!(
+            note.message,
+            "placement not legal yet: overlap at least 4194304"
+        );
+        assert_eq!(metric(&m, "place.violations.truncated"), 1.0);
+    }
+
+    #[test]
     fn a_shared_module_is_plc0003_until_design_uniquify() {
         let reg = standard();
         let (mut ctx, _dir) = loaded(&reg);
@@ -394,7 +517,7 @@ mod tests {
             t.connect(pin, Some(sc_core::id::NetId::new(0))).unwrap();
         }
         let _ = t.commit("hierarchy");
-        let err = run(&reg, "place.check", &mut ctx, json!({})).unwrap_err();
+        let err = run(&reg, "place.check", &mut ctx, json!({"require": "legal"})).unwrap_err();
         assert_eq!(err.code().as_str(), "PLC0003");
         assert!(err.message.contains("design.uniquify"), "{}", err.message);
 
@@ -415,7 +538,7 @@ mod tests {
         }
         let _ = t.commit("place leaves");
         let _ = events(&mut ctx);
-        let out = run(&reg, "place.check", &mut ctx, json!({})).unwrap();
+        let out = run(&reg, "place.check", &mut ctx, json!({"require": "legal"})).unwrap();
         assert_eq!(out["violations"].as_array().unwrap().len(), 0);
         // Ten cells of the tiny design and the two leaves.
         assert_eq!(out["objects"], 12);
@@ -428,7 +551,7 @@ mod tests {
         let reg = standard();
         let (mut ctx, _dir) = loaded(&reg);
         let before = ctx.env.job.progress().done;
-        run(&reg, "place.check", &mut ctx, json!({})).unwrap();
+        run(&reg, "place.check", &mut ctx, json!({"require": "legal"})).unwrap();
         // 8 nets after the wirelength, 10 objects after the check.
         assert_eq!(ctx.env.job.progress().done - before, 18);
 
@@ -436,7 +559,7 @@ mod tests {
         // KRN0002 and records no metric.
         let (mut ctx, _dir) = loaded(&reg);
         ctx.env.job = Job::new(Some(17));
-        let e = run(&reg, "place.check", &mut ctx, json!({})).unwrap_err();
+        let e = run(&reg, "place.check", &mut ctx, json!({"require": "legal"})).unwrap_err();
         assert_eq!(e.code().as_str(), "KRN0002");
         assert_eq!(events(&mut ctx).1, []);
     }
@@ -450,7 +573,7 @@ mod tests {
             t.delete_row(sc_core::id::RowId::new(r)).unwrap();
         }
         let _ = t.commit("no rows");
-        let e = run(&reg, "place.check", &mut ctx, json!({})).unwrap_err();
+        let e = run(&reg, "place.check", &mut ctx, json!({"require": "legal"})).unwrap_err();
         assert_eq!(e.code().as_str(), "PLC0001");
         assert_eq!(events(&mut ctx).1, []);
         drop(dir);
@@ -467,18 +590,28 @@ mod tests {
         assert!(m.knobs.is_empty() && m.inputs.is_empty() && m.outputs.is_empty());
         assert_eq!(m.requires, [Fact::Library, Fact::Netlist, Fact::Floorplan]);
         assert!(m.provides.is_empty() && m.invalidates.is_empty());
-        // No parameter at all, so nothing to classify; the registry (`APP0017` to `APP0019`)
-        // accepted the command, and the schema holds no string.
+        // `require` is a closed enum with no default: it is required, and nothing else is a
+        // string to classify.
         let schema = cmd.params_schema();
-        assert!(
-            schema["properties"]
-                .as_object()
-                .is_none_or(serde_json::Map::is_empty)
-        );
+        assert_eq!(schema["required"], json!(["require"]));
         assert_eq!(m.plain_strings, [] as [&str; 0]);
-        // A parameter is refused: the schema forbids unknown fields.
         let (mut ctx, _dir) = loaded(&reg);
-        let e = run(&reg, "place.check", &mut ctx, json!({"path": "x"})).unwrap_err();
+        for bad in [
+            json!({}),
+            json!({"require": "maybe"}),
+            json!({"require": null}),
+        ] {
+            let e = run(&reg, "place.check", &mut ctx, bad).unwrap_err();
+            assert_eq!(e.code().as_str(), "API0001");
+        }
+        // An unknown field is refused: the schema forbids unknown fields.
+        let e = run(
+            &reg,
+            "place.check",
+            &mut ctx,
+            json!({"require": "legal", "path": "x"}),
+        )
+        .unwrap_err();
         assert_eq!(e.code().as_str(), "API0001");
     }
 }

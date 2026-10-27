@@ -41,6 +41,8 @@ pub const OVERLAP: Code = Code::error("PLC0104");
 pub const ORIENTATION: Code = Code::error("PLC0105");
 /// The overlap count is a lower bound.
 pub const OVERLAP_TRUNCATED: Code = Code::note("PLC0106");
+/// The placement is not legal yet, reported by `place.check` with `require: report`.
+pub const NOT_LEGAL_YET: Code = Code::note("PLC0107");
 
 /// A kind of violation: its code and the name used in metrics (`place.violations.<name>`).
 pub struct Kind {
@@ -165,6 +167,11 @@ pub const CODES: &[CodeInfo] = &[
         code: OVERLAP_TRUNCATED,
         summary: "overlap count is a lower bound",
         explanation: "The overlap search stopped at its pair cap, so the number of overlaps is at least the reported count. Severity: note.",
+    },
+    CodeInfo {
+        code: NOT_LEGAL_YET,
+        summary: "placement not legal yet",
+        explanation: "`place.check` ran with `require: report` on a placement with violations, as for an intermediate placement before legalisation. The message gives the count of each kind of violation that was found, and a lower bound where the overlap search stopped at its pair cap. The step succeeds. With `require: legal` the same violations are the errors `PLC0101` to `PLC0105`. Severity: note.",
     },
 ];
 

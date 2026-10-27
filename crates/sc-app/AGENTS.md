@@ -37,4 +37,5 @@ Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.
 - A string param is classified in `inputs`, `outputs` or `plain_strings`, also behind a `$ref` (a newtype). A string enum is exempt. A `serde_json::Value` param is refused (`APP0019`); give the command a typed param instead.
 - `synth.insert_ties` picks the tie cell by function (`tie_pin` in `synth/tie.rs`), never by name. It checks everything on the snapshot first and commits only if there is work, so a second run changes nothing.
 - On `Txn::design()`, looking up a name interned in the open transaction can panic (#140). Use `Db::name`.
+- `place.check` has a required param `require: legal | report`, a closed enum with no default. `legal` raises one error per violation kind (`PLC0101` to `PLC0105`); `report` raises one note `PLC0107` with the counts per kind and succeeds. The truncation note `PLC0106` and the metrics are the same in both modes. Every caller passes `require`.
 - `floorplan.init` plans in `sc-floorplan` on the snapshot and opens its transaction only when the plan exists. It has no parameter defaults.
