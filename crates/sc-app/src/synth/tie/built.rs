@@ -229,7 +229,12 @@ fn built(masters: Vec<Master>) -> Built {
 impl Built {
     /// Adds a `load` cell instance whose pin `A` is on the constant net of `module`.
     fn load(&mut self, module: ModuleId, name: &str, value: bool) {
-        let cell = self.libs.cell("load").unwrap();
+        self.load_of("load", module, name, value);
+    }
+
+    /// Adds an instance of the cell `cell`, whose pin `A` is on the constant net of `module`.
+    fn load_of(&mut self, cell: &str, module: ModuleId, name: &str, value: bool) {
+        let cell = self.libs.cell(cell).unwrap();
         let mut t = self.ctx.db.begin();
         let net = t.add_const_net(module, value).unwrap();
         let inst = t.add_inst(name, module, MasterRef::LibCell(cell)).unwrap();
@@ -281,7 +286,8 @@ fn modules_are_named_and_tied_separately() {
     assert_eq!(out["ties_low"], 1);
     assert_eq!(out["loads"], 4);
     assert_eq!(b.ties(top), ["tie_hi_0"]);
-    assert_eq!(b.ties(sub), ["tie_lo_0", "tie_hi_0"]);
+    assert_eq!(b.ties(sub), ["tie_both_0"]);
+    assert_eq!(out["ties_both"], 1);
     // Loads of one module and value share a net, others do not.
     assert_eq!(b.net_of("l0"), b.net_of("l1"));
     assert_ne!(b.net_of("l0"), b.net_of("m0"));
@@ -438,4 +444,285 @@ fn every_tie_cell_entry_is_checked_also_when_unused() {
     set_cells(&mut b, &[("zero_only", "low"), ("tie2", "high")]);
     let out = b.run().unwrap();
     assert_eq!(out["ties_low"], 0);
+}
+
+/// The names of the tie instances and their cells in `module`, as `(instance, cell)`.
+fn tie_cells(b: &Built, module: ModuleId) -> Vec<(String, String)> {
+    let snap = b.ctx.db.snapshot();
+    let d = &snap.design;
+    b.ties(module)
+        .into_iter()
+        .map(|n| {
+            let i = (0..d.insts.len())
+                .find(|&i| b.ctx.db.name(*d.insts.name.get(i)) == n)
+                .unwrap();
+            let MasterRef::LibCell(c) = *d.insts.master.get(i) else {
+                panic!("not a library cell");
+            };
+            (n, b.libs.master(c).name.clone())
+        })
+        .collect()
+}
+
+#[test]
+fn one_two_output_cell_serves_both_values() {
+    let mut b = built(vec![tie("conb", 2.0), load_cell("load")]);
+    let top = b.top;
+    b.load(top, "l0", true);
+    b.load(top, "l1", false);
+    b.load(top, "l2", true);
+    let out = b.run().unwrap();
+    assert_eq!(out["ties_low"], 1);
+    assert_eq!(out["ties_high"], 1);
+    assert_eq!(out["ties_both"], 1);
+    assert_eq!(out["loads"], 3);
+    assert_eq!(out["cell_low"], "conb");
+    assert_eq!(out["cell_high"], "conb");
+    assert_eq!(
+        tie_cells(&b, top),
+        [("tie_both_0".to_owned(), "conb".to_owned())]
+    );
+    assert_eq!(b.net_of("l0"), b.net_of("l2"));
+    assert_ne!(b.net_of("l0"), b.net_of("l1"));
+    // The outputs `Z1` and `Z0` of the one instance drive the two nets.
+    let snap = b.ctx.db.snapshot();
+    let d = &snap.design;
+    let pins = d.net_pins();
+    let drivers = |net: NetId| -> Vec<String> {
+        pins.row(net.raw() as usize)
+            .iter()
+            .filter(|p| {
+                b.ctx
+                    .db
+                    .name(*d.insts.name.get(d.pins.inst.get(p.raw()).raw()))
+                    == "tie_both_0"
+            })
+            .map(|p| b.ctx.db.name(*d.pins.port.get(p.raw())).to_owned())
+            .collect()
+    };
+    assert_eq!(drivers(b.net_of("l0")), ["Z1"]);
+    assert_eq!(drivers(b.net_of("l1")), ["Z0"]);
+    assert_eq!(
+        b.ctx.db.name(*d.nets.name.get(b.net_of("l0").raw())),
+        "tie_both_0_hi_net"
+    );
+    assert_eq!(
+        b.ctx.db.name(*d.nets.name.get(b.net_of("l1").raw())),
+        "tie_both_0_lo_net"
+    );
+}
+
+/// A tie cell with the limit 3.0 fF on both outputs, and loads of 2.0 fF.
+fn limited_masters() -> Vec<Master> {
+    let mut limited = tie("conb", 2.0);
+    for p in &mut limited.pins {
+        p.max_cap_ff = Some(3.0);
+    }
+    vec![
+        limited,
+        master("big", 1.0, vec![pin("A", PinDirection::Input, None, 2.0)]),
+        load_cell("load"),
+    ]
+}
+
+#[test]
+fn a_value_over_the_limit_splits_and_the_rest_shares() {
+    let mut b = built(limited_masters());
+    let top = b.top;
+    // Two 2 fF loads of constant 1 do not fit one output; one load of constant 0 does.
+    b.load_of("big", top, "h0", true);
+    b.load_of("big", top, "h1", true);
+    b.load_of("big", top, "z0", false);
+    let out = b.run().unwrap();
+    assert_eq!(out["ties_low"], 1);
+    assert_eq!(out["ties_high"], 2);
+    assert_eq!(out["ties_both"], 1);
+    assert_eq!(out["loads"], 3);
+    assert_eq!(
+        tie_cells(&b, top),
+        [
+            ("tie_both_0".to_owned(), "conb".to_owned()),
+            ("tie_hi_0".to_owned(), "conb".to_owned()),
+        ]
+    );
+    assert_ne!(b.net_of("h0"), b.net_of("h1"));
+    assert_ne!(b.net_of("h0"), b.net_of("z0"));
+    assert_ne!(b.net_of("h1"), b.net_of("z0"));
+}
+
+#[test]
+fn both_values_over_the_limit_make_two_shared_cells() {
+    let mut b = built(limited_masters());
+    let top = b.top;
+    for (n, v) in [("h0", true), ("h1", true), ("z0", false), ("z1", false)] {
+        b.load_of("big", top, n, v);
+    }
+    let out = b.run().unwrap();
+    assert_eq!(out["ties_both"], 2);
+    assert_eq!(out["ties_low"], 2);
+    assert_eq!(out["ties_high"], 2);
+    let names: Vec<String> = tie_cells(&b, top).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, ["tie_both_0", "tie_both_1"]);
+}
+
+#[test]
+fn two_single_output_cells_chosen_by_tie_cell_do_not_merge() {
+    let mut zero_only = tie("zero_only", 1.0);
+    zero_only.pins.retain(|p| p.name == "Z0");
+    let mut one_only = tie("one_only", 1.0);
+    one_only.pins.retain(|p| p.name == "Z1");
+    let mut b = built(vec![
+        tie("conb", 5.0),
+        zero_only,
+        one_only,
+        load_cell("load"),
+    ]);
+    let top = b.top;
+    b.load(top, "l0", true);
+    b.load(top, "l1", false);
+    // By function the two small cells win, and they are two cells.
+    let out = b.run().unwrap();
+    assert_eq!(out["ties_both"], 0);
+    assert_eq!(
+        tie_cells(&b, top),
+        [
+            ("tie_lo_0".to_owned(), "zero_only".to_owned()),
+            ("tie_hi_0".to_owned(), "one_only".to_owned()),
+        ]
+    );
+    // Named by `tie.cell`, they stay two cells.
+    let mut b = built(vec![
+        tie("conb", 5.0),
+        {
+            let mut m = tie("zero_only", 9.0);
+            m.pins.retain(|p| p.name == "Z0");
+            m
+        },
+        {
+            let mut m = tie("one_only", 9.0);
+            m.pins.retain(|p| p.name == "Z1");
+            m
+        },
+        load_cell("load"),
+    ]);
+    let top = b.top;
+    b.load(top, "l0", true);
+    b.load(top, "l1", false);
+    set_cells(&mut b, &[("zero_only", "low"), ("one_only", "high")]);
+    let out = b.run().unwrap();
+    assert_eq!(out["ties_both"], 0);
+    assert_eq!(out["ties_low"], 1);
+    assert_eq!(out["ties_high"], 1);
+    assert_eq!(
+        tie_cells(&b, top),
+        [
+            ("tie_lo_0".to_owned(), "zero_only".to_owned()),
+            ("tie_hi_0".to_owned(), "one_only".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn tie_cell_both_merges_even_where_two_small_cells_exist() {
+    let single = |name: &str, keep: &str| {
+        let mut m = tie(name, 1.0);
+        m.pins.retain(|p| p.name == keep);
+        m
+    };
+    let mut b = built(vec![
+        tie("conb", 5.0),
+        single("zero_only", "Z0"),
+        single("one_only", "Z1"),
+        load_cell("load"),
+    ]);
+    let top = b.top;
+    b.load(top, "l0", true);
+    b.load(top, "l1", false);
+    set_cells(&mut b, &[("conb", "both")]);
+    let out = b.run().unwrap();
+    assert_eq!(out["ties_both"], 1);
+    assert_eq!(
+        tie_cells(&b, top),
+        [("tie_both_0".to_owned(), "conb".to_owned())]
+    );
+}
+
+#[test]
+fn shared_cells_are_deterministic_and_idempotent() {
+    let make = || {
+        let mut b = built(limited_masters());
+        let (top, sub) = (b.top, b.sub);
+        for (n, v) in [("h0", true), ("h1", true), ("z0", false)] {
+            b.load_of("big", top, n, v);
+        }
+        b.load_of("big", sub, "m0", false);
+        b.load_of("big", sub, "m1", true);
+        b
+    };
+    let (mut a, mut c) = (make(), make());
+    let first = a.run().unwrap();
+    assert_eq!(first, c.run().unwrap());
+    assert!(
+        a.ctx
+            .db
+            .snapshot()
+            .design
+            .content_eq(&c.ctx.db.snapshot().design)
+    );
+    assert_eq!(a.ties(a.top), c.ties(c.top));
+    assert_eq!(first["ties_both"], 2);
+    // A second run does nothing and does not commit.
+    let before = a.ctx.db.snapshot();
+    let again = a.run().unwrap();
+    assert_eq!(again["ties_low"], 0);
+    assert_eq!(again["ties_high"], 0);
+    assert_eq!(again["ties_both"], 0);
+    assert_eq!(again["loads"], 0);
+    let after = a.ctx.db.snapshot();
+    assert_eq!(before.epoch, after.epoch);
+    assert!(before.design.content_eq(&after.design));
+}
+
+#[test]
+fn every_load_net_is_driven_by_the_pin_of_its_value() {
+    // (high loads, low loads); each 2 fF load fills the 3 fF limit alone, so every load gets
+    // its own group and the counts of the groups are the counts of the loads.
+    for (hi, lo) in [(1, 3), (3, 1), (2, 2), (4, 1), (1, 4), (0, 3), (3, 0)] {
+        let mut b = built(limited_masters());
+        let top = b.top;
+        let mut loads = Vec::new();
+        for i in 0..hi {
+            loads.push((format!("h{i}"), true));
+        }
+        for i in 0..lo {
+            loads.push((format!("z{i}"), false));
+        }
+        for (n, v) in &loads {
+            b.load_of("big", top, n, *v);
+        }
+        let out = b.run().unwrap();
+        let case = format!("({hi}, {lo})");
+        assert_eq!(out["ties_high"], hi, "{case}");
+        assert_eq!(out["ties_low"], lo, "{case}");
+        assert_eq!(out["ties_both"], hi.min(lo), "{case}");
+        assert_eq!(out["loads"], hi + lo, "{case}");
+        let snap = b.ctx.db.snapshot();
+        let d = &snap.design;
+        let pins = d.net_pins();
+        let mut seen = std::collections::BTreeSet::new();
+        for (n, v) in &loads {
+            let net = b.net_of(n);
+            assert!(seen.insert(net), "{case}: net of {n} is shared");
+            let drivers: Vec<String> = pins
+                .row(net.raw() as usize)
+                .iter()
+                .filter(|p| {
+                    let inst = *d.insts.name.get(d.pins.inst.get(p.raw()).raw());
+                    b.ctx.db.name(inst).starts_with("tie_")
+                })
+                .map(|p| b.ctx.db.name(*d.pins.port.get(p.raw())).to_owned())
+                .collect();
+            assert_eq!(drivers, [if *v { "Z1" } else { "Z0" }], "{case}: {n}");
+        }
+    }
 }

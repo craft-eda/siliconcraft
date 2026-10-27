@@ -172,6 +172,7 @@ fn verilog_constants_reach_def() {
         json!({
             "ties_low": 1,
             "ties_high": 1,
+            "ties_both": 1,
             "loads": 4,
             "cell_low": "sky130_fd_sc_hd__conb_1",
             "cell_high": "sky130_fd_sc_hd__conb_1",
@@ -182,26 +183,27 @@ fn verilog_constants_reach_def() {
 
     let text = write_def(&reg, &mut ctx, &def).unwrap();
     assert!(!text.contains("<const"), "{text}");
+    // One `conb_1` serves both values.
     assert!(
-        text.contains("- tie_lo_0 sky130_fd_sc_hd__conb_1"),
+        text.contains("- tie_both_0 sky130_fd_sc_hd__conb_1"),
         "{text}"
     );
     assert!(
-        text.contains("- tie_hi_0 sky130_fd_sc_hd__conb_1"),
+        !text.contains("tie_lo_") && !text.contains("tie_hi_"),
         "{text}"
     );
-    assert!(!text.contains("tie_hi_1"), "{text}");
-    // One low tie drives `u2`; one high tie drives the three high loads.
+    assert!(!text.contains("tie_both_1"), "{text}");
+    // The low output drives `u2`; the high output drives the three high loads.
     assert!(
-        text.contains("- tie_lo_0_net ( u2 B ) ( tie_lo_0 LO ) ;"),
+        text.contains("- tie_both_0_lo_net ( u2 B ) ( tie_both_0 LO ) ;"),
         "{text}"
     );
     assert!(
-        text.contains("- tie_hi_0_net ( u1 B ) ( u3 A ) ( u3 B ) ( tie_hi_0 HI ) ;"),
+        text.contains("- tie_both_0_hi_net ( u1 B ) ( u3 A ) ( u3 B ) ( tie_both_0 HI ) ;"),
         "{text}"
     );
-    // The new cells are unplaced.
-    assert!(text.contains("- tie_lo_0 sky130_fd_sc_hd__conb_1 + UNPLACED"));
+    // The new cell is unplaced.
+    assert!(text.contains("- tie_both_0 sky130_fd_sc_hd__conb_1 + UNPLACED"));
 }
 
 #[test]
@@ -225,8 +227,8 @@ fn verilog_constants_reach_bookshelf() {
     run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap();
     run(&reg, "io.write_bookshelf", &mut ctx, args).unwrap();
     let nodes = std::fs::read_to_string(p("nodes")).unwrap();
-    // 3 logic cells and 2 tie cells.
-    assert!(nodes.contains("NumNodes : 5"), "{nodes}");
+    // 3 logic cells and 1 tie cell.
+    assert!(nodes.contains("NumNodes : 4"), "{nodes}");
 }
 
 #[test]
@@ -263,7 +265,7 @@ fn second_run_changes_nothing() {
     assert_eq!(
         out,
         json!({
-            "ties_low": 0, "ties_high": 0, "loads": 0, "cell_low": null, "cell_high": null,
+            "ties_low": 0, "ties_high": 0, "ties_both": 0, "loads": 0, "cell_low": null, "cell_high": null,
         })
     );
     let second = ctx.db.snapshot();
@@ -413,7 +415,7 @@ fn a_placed_or_fixed_design_gets_a_note() {
         assert_eq!(ev[0].code().as_str(), "APP0904");
         assert_eq!(ev[0].severity(), Severity::Note);
         assert!(
-            ev[0].message.starts_with("2 tie cells"),
+            ev[0].message.starts_with("1 tie cells"),
             "{}",
             ev[0].message
         );

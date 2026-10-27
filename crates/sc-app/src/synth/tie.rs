@@ -2,8 +2,9 @@
 //!
 //! A constant net (`<const0>`, `<const1>`, or a net marked by an `assign`) has no form in DEF
 //! or Bookshelf. This command moves the loads of such nets onto tie cells of the loaded
-//! library: one tie cell per constant value per module, split where the library's
-//! `max_capacitance` of the tie output pin (or `tie.max_fanout`) demands it.
+//! library: one tie cell per constant value per module (one cell for both values when the
+//! chosen cell has an output for each), split where the library's `max_capacitance` of the tie
+//! output pin (or `tie.max_fanout`) demands it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -53,6 +54,9 @@ pub struct TiesInserted {
     pub ties_low: u32,
     /// The number of tie cells added for constant 1.
     pub ties_high: u32,
+    /// The number of tie cells that serve both constants (counted in `ties_low` and
+    /// `ties_high` too).
+    pub ties_both: u32,
     /// The number of loads (instance pins and module ports) moved off a constant net.
     pub loads: u32,
     /// The tie cell used for constant 0, if any was added.
@@ -68,7 +72,7 @@ impl Command<Ctx> for InsertTiesCmd {
     type Output = TiesInserted;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Moves the loads of each constant net onto the output of a tie cell of the loaded library. The cell is chosen by function: a cell with no signal input and an output that is constant 0 or constant 1, the smallest area first; `tie.cell` names cells instead. Each constant value of each module gets one tie cell, and a new one starts where the sum of the load pin capacitances would pass `max_capacitance` of the tie output pin (or `tie.max_fanout` loads). New cells are unplaced. Names are `tie_lo_<k>` and `tie_hi_<k>` per module. A constant net with a driver is an error, and so is a missing tie cell. Running it again changes nothing.";
+        const DOC: &str = "Moves the loads of each constant net onto the output of a tie cell of the loaded library. The cell is chosen by function: a cell with no signal input and an output that is constant 0 or constant 1, the smallest area first; `tie.cell` names cells instead. Each constant value of each module gets one tie cell, except that one cell serves both values of a module when the chosen cell gives both from two outputs, and a new one starts where the sum of the load pin capacitances would pass `max_capacitance` of the tie output pin (or `tie.max_fanout` loads). New cells are unplaced. Names are `tie_lo_<k>` and `tie_hi_<k>` per module, and `tie_both_<k>` for a cell that serves both values, with nets `tie_both_<k>_lo_net` and `tie_both_<k>_hi_net`. A constant net with a driver is an error, and so is a missing tie cell. Running it again changes nothing.";
         CommandMeta::new(
             "synth.insert_ties",
             DOC,
@@ -100,8 +104,9 @@ impl Command<Ctx> for InsertTiesCmd {
         let out = TiesInserted {
             ties_low: plan.count(false),
             ties_high: plan.count(true),
-            loads: plan.groups.iter().fold(0, |n, g| {
-                n.saturating_add(u32::try_from(g.loads.len()).unwrap_or(u32::MAX))
+            ties_both: plan.shared(),
+            loads: plan.groups.iter().flat_map(|g| &g.outs).fold(0, |n, o| {
+                n.saturating_add(u32::try_from(o.loads.len()).unwrap_or(u32::MAX))
             }),
             cell_low: plan.cell_name(design, false),
             cell_high: plan.cell_name(design, true),
@@ -125,7 +130,7 @@ impl Command<Ctx> for InsertTiesCmd {
                 TIE_UNPLACED,
                 format!(
                     "{} tie cells are unplaced in a placed design",
-                    out.ties_low + out.ties_high
+                    out.ties_low + out.ties_high - out.ties_both
                 ),
             ));
         }
@@ -140,11 +145,26 @@ enum Load {
     Port(PortId),
 }
 
-/// The loads that one tie cell drives.
+/// The loads that one output of a tie cell drives.
+struct Out {
+    value: bool,
+    /// The index of the output pin in the master.
+    pin: usize,
+    loads: Vec<Load>,
+}
+
+/// One tie cell to add: one output for one value, or one output per value when a cell serves
+/// both constants of a module.
 struct Group {
     module: ModuleId,
-    value: bool,
-    loads: Vec<Load>,
+    cell: LibCellId,
+    outs: Vec<Out>,
+}
+
+impl Group {
+    fn serves(&self, value: bool) -> bool {
+        self.outs.iter().any(|o| o.value == value)
+    }
 }
 
 /// The tie cell for one value: the cell and the index of its output pin.
@@ -162,7 +182,13 @@ struct Plan {
 
 impl Plan {
     fn count(&self, value: bool) -> u32 {
-        let n = self.groups.iter().filter(|g| g.value == value).count();
+        let n = self.groups.iter().filter(|g| g.serves(value)).count();
+        u32::try_from(n).unwrap_or(u32::MAX)
+    }
+
+    /// The number of tie cells that serve both constants.
+    fn shared(&self) -> u32 {
+        let n = self.groups.iter().filter(|g| g.outs.len() > 1).count();
         u32::try_from(n).unwrap_or(u32::MAX)
     }
 
@@ -497,6 +523,88 @@ fn split(
     groups
 }
 
+impl Plan {
+    /// Adds the groups of one module: `loads` by value (0 first). One cell serves both
+    /// constants when the choices for 0 and 1 are the same cell; the k-th groups of the two
+    /// values then share an instance.
+    fn add_module(
+        &mut self,
+        d: &Design,
+        libs: &LibSet,
+        module: ModuleId,
+        loads: &[Vec<Load>; 2],
+        max_fanout: usize,
+    ) {
+        let plan = self;
+        let shared = match (plan.low, plan.high) {
+            (Some(l), Some(h)) if l.cell == h.cell => Some((l, h)),
+            _ => None,
+        };
+        let mut chunks: [Vec<Vec<Load>>; 2] = [Vec::new(), Vec::new()];
+        for value in [false, true] {
+            let Some(choice) = plan.choice(value) else {
+                continue;
+            };
+            let limit = libs.master(choice.cell).pins[choice.pin].max_cap_ff;
+            chunks[usize::from(value)] =
+                split(d, libs, &loads[usize::from(value)], limit, max_fanout);
+        }
+        let [low, high] = chunks;
+        let (mut low, mut high) = (low.into_iter(), high.into_iter());
+        let mut rest: Vec<(bool, Vec<Load>)> = Vec::new();
+        loop {
+            match (low.next(), high.next()) {
+                (Some(l), Some(h)) => {
+                    if let Some((lc, hc)) = shared {
+                        plan.groups.push(Group {
+                            module,
+                            cell: lc.cell,
+                            outs: vec![
+                                Out {
+                                    value: false,
+                                    pin: lc.pin,
+                                    loads: l,
+                                },
+                                Out {
+                                    value: true,
+                                    pin: hc.pin,
+                                    loads: h,
+                                },
+                            ],
+                        });
+                    } else {
+                        rest.push((false, l));
+                        rest.push((true, h));
+                    }
+                }
+                (l, h) => {
+                    rest.extend(l.map(|l| (false, l)));
+                    rest.extend(h.map(|h| (true, h)));
+                    rest.extend(low.by_ref().map(|l| (false, l)));
+                    rest.extend(high.by_ref().map(|h| (true, h)));
+                    break;
+                }
+            }
+        }
+        // Unpaired loads, constant 0 first.
+        rest.sort_by_key(|(v, _)| *v);
+        for (value, chunk) in rest {
+            let Some(c) = plan.choice(value) else {
+                continue;
+            };
+            plan.groups.push(Group {
+                module,
+                cell: c.cell,
+                outs: vec![Out {
+                    value,
+                    pin: c.pin,
+                    loads: chunk,
+                }],
+            });
+        }
+    }
+}
+
 /// Checks everything and lists the groups to make. Nothing changes the design.
 fn plan(
     d: &Design,
@@ -532,25 +640,12 @@ fn plan(
     let Some(libs) = libs else {
         return Ok(plan);
     };
-    let mut by_module: BTreeMap<(u32, bool), Vec<Load>> = BTreeMap::new();
+    let mut by_module: BTreeMap<u32, [Vec<Load>; 2]> = BTreeMap::new();
     for (value, module, load) in loads {
-        by_module
-            .entry((module.raw(), value))
-            .or_default()
-            .push(load);
+        by_module.entry(module.raw()).or_default()[usize::from(value)].push(load);
     }
-    for ((module, value), loads) in by_module {
-        let Some(choice) = plan.choice(value) else {
-            continue;
-        };
-        let limit = libs.master(choice.cell).pins[choice.pin].max_cap_ff;
-        for chunk in split(d, libs, &loads, limit, max_fanout) {
-            plan.groups.push(Group {
-                module: ModuleId::new(module),
-                value,
-                loads: chunk,
-            });
-        }
+    for (module, loads) in by_module {
+        plan.add_module(d, libs, ModuleId::new(module), &loads, max_fanout);
     }
     Ok(plan)
 }
@@ -578,35 +673,46 @@ fn apply(
     plan: &Plan,
 ) -> Result<(), sc_db::DbError> {
     let mut used: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
-    let mut counters: BTreeMap<(u32, bool), u32> = BTreeMap::new();
+    let mut counters: BTreeMap<(u32, &str), u32> = BTreeMap::new();
     for g in &plan.groups {
-        let Some(choice) = plan.choice(g.value) else {
-            continue;
-        };
         let names = used
             .entry(g.module.raw())
             .or_insert_with(|| used_names(d, g.module));
-        let stem = if g.value { "tie_hi" } else { "tie_lo" };
-        let k = counters.entry((g.module.raw(), g.value)).or_insert(0);
-        let (inst_name, net_name) = loop {
+        let stem = match g.outs.as_slice() {
+            [o] if o.value => "tie_hi",
+            [_] => "tie_lo",
+            _ => "tie_both",
+        };
+        let k = counters.entry((g.module.raw(), stem)).or_insert(0);
+        let (inst_name, net_names) = loop {
             let inst_name = format!("{stem}_{k}");
-            let net_name = format!("{inst_name}_net");
+            let net_names: Vec<String> = g
+                .outs
+                .iter()
+                .map(|o| match (g.outs.len(), o.value) {
+                    (1, _) => format!("{inst_name}_net"),
+                    (_, true) => format!("{inst_name}_hi_net"),
+                    (_, false) => format!("{inst_name}_lo_net"),
+                })
+                .collect();
             *k += 1;
-            if !names.contains(&inst_name) && !names.contains(&net_name) {
-                break (inst_name, net_name);
+            if !names.contains(&inst_name) && !net_names.iter().any(|n| names.contains(n)) {
+                break (inst_name, net_names);
             }
         };
         names.insert(inst_name.clone());
-        names.insert(net_name.clone());
-        let inst = t.add_inst(&inst_name, g.module, MasterRef::LibCell(choice.cell))?;
-        let pin_name = libs.master(choice.cell).pins[choice.pin].name.clone();
-        let tie_pin = t.add_pin(inst, &pin_name)?;
-        let net = t.add_net(&net_name, g.module)?;
-        t.connect(tie_pin, Some(net))?;
-        for load in &g.loads {
-            match *load {
-                Load::Pin(p) => t.connect(p, Some(net))?,
-                Load::Port(p) => t.connect_port(p, Some(net))?,
+        names.extend(net_names.iter().cloned());
+        let inst = t.add_inst(&inst_name, g.module, MasterRef::LibCell(g.cell))?;
+        for (o, net_name) in g.outs.iter().zip(&net_names) {
+            let pin_name = libs.master(g.cell).pins[o.pin].name.clone();
+            let tie_pin = t.add_pin(inst, &pin_name)?;
+            let net = t.add_net(net_name, g.module)?;
+            t.connect(tie_pin, Some(net))?;
+            for load in &o.loads {
+                match *load {
+                    Load::Pin(p) => t.connect(p, Some(net))?,
+                    Load::Port(p) => t.connect_port(p, Some(net))?,
+                }
             }
         }
     }

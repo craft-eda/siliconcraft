@@ -100,7 +100,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Step store | Where the runner keeps each step's output design, so later steps and resumed runs can start from it. | `app::StepStore` |
 | Synthetic library | A library made from a Bookshelf input: geometry only, unit delays. | `db::library` |
 | Task key | The stable key of a parallel work item, used for ordering and random streams. | `api::event::TaskKey` (re-exported as `kernel::TaskKey`) |
-| Tie cell | A library cell with no signal input and an output that is constant 0 or constant 1. `synth.insert_ties` gives each load of a constant net one. | `app::synth::tie` |
+| Tie cell | A library cell with no signal input and an output that is constant 0 or constant 1. `synth.insert_ties` moves each load of a constant net onto one; a cell with a constant 0 and a constant 1 output can serve both values of a module. | `app::synth::tie` |
 | Tombstone | The marker left in a table row when an object is deleted. IDs are never reused. | |
 | Top module | The module a netlist is rooted at; at most one per design. | `db::Design::top` |
 | Track | A pattern of parallel routing lines on one layer: a direction, a start, a count and a step. | `db::TrackTable` |
