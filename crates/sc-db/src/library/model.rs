@@ -623,18 +623,21 @@ pub enum TableVar {
     ConstrainedSlewPs,
 }
 
-/// The fitted delay and output slew of an arc, for both output edges.
+/// The fitted delay and output slew of an arc, for its output edges.
+///
+/// An arc has at least one edge. An asynchronous clear or preset arc has a delay table for one
+/// output edge only; the other edge is `None`, and so is its slew fit.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
 pub struct FittedDelay {
-    /// Delay fit for a rising output.
-    pub rise: Fit,
-    /// Delay fit for a falling output.
-    pub fall: Fit,
+    /// Delay fit for a rising output. `None` when the arc has no `cell_rise` table.
+    pub rise: Option<Fit>,
+    /// Delay fit for a falling output. `None` when the arc has no `cell_fall` table.
+    pub fall: Option<Fit>,
     /// Output slew fit for a rising output. `None` when the arc has no usable
-    /// `rise_transition` table.
+    /// `rise_transition` table or no rising edge.
     pub rise_slew: Option<SlewFit>,
     /// Output slew fit for a falling output. `None` when the arc has no usable
-    /// `fall_transition` table.
+    /// `fall_transition` table or no falling edge.
     pub fall_slew: Option<SlewFit>,
 }
 

@@ -149,8 +149,8 @@ impl Shared {
         Self {
             tables: Arc::new(Nldm::default()),
             fit: Arc::new(FittedDelay {
-                rise: fit.clone(),
-                fall: fit,
+                rise: Some(fit.clone()),
+                fall: Some(fit),
                 rise_slew: Some(slew.clone()),
                 fall_slew: Some(slew),
             }),
@@ -574,9 +574,10 @@ mod tests {
         assert_eq!(arc.sense, Sense::Non);
         assert_eq!(*arc.tables, Nldm::default());
         let fit = arc.fit.as_ref().unwrap();
-        assert_eq!(fit.rise.a_ps.to_bits(), 1.0f64.to_bits());
-        assert_eq!(fit.fall.b_ps.to_bits(), 0.0f64.to_bits());
-        for e in [&fit.rise, &fit.fall] {
+        let (rise, fall) = (fit.rise.as_ref().unwrap(), fit.fall.as_ref().unwrap());
+        assert_eq!(rise.a_ps.to_bits(), 1.0f64.to_bits());
+        assert_eq!(fall.b_ps.to_bits(), 0.0f64.to_bits());
+        for e in [rise, fall] {
             assert_eq!((e.c.to_bits(), e.e_ps.to_bits()), (0, 0));
             assert!(!e.log_term);
             assert_eq!(e.samples, 0);

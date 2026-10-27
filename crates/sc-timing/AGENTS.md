@@ -19,7 +19,7 @@ Layer 3, see `xtask/layers.toml`. Owns the core types of the timer (`types.rs`: 
 - Every endpoint the timer does not check is reported, never silently left out of WNS and TNS.
 - `Scenario(0)` is the only scenario.
 - A table lookup extrapolates linearly and never clips. The estimate clamps the gain to the fit range and marks the result `clamped`; the caller counts them for `TIM0303`.
-- An arc without a fit reads its tables in estimate mode (`PackedLib::estimate_fallback_note`, `TIM0302`). `DelayCalc::arc` and `check` return `None` for an edge without a table: never invent a value.
+- An arc without a usable fit reads its tables in estimate mode (`PackedLib::estimate_fallback_note`, `TIM0302`). `DelayCalc::arc` and `check` return `None` for an edge without a table: never invent a value.
 - The packed library is read-only after `PackedLib::build`; arcs keep `.sclib` order.
 
 ## Recurring mistakes

@@ -256,7 +256,13 @@ impl PackedLib {
         // A fit scales the load by the capacitance of the `from` pin, so it needs one. The
         // library build makes no fit without it; an arc that has one anyway reads its tables.
         let fit = match &arc.fit {
-            Some(f) if from_cap_ff > 0.0 || f.rise.samples == 0 => {
+            Some(f)
+                if from_cap_ff > 0.0
+                    || f.rise
+                        .as_ref()
+                        .or(f.fall.as_ref())
+                        .is_some_and(|e| e.samples == 0) =>
+            {
                 let key = std::sync::Arc::as_ptr(f);
                 if let Some(i) = fits.get(&key) {
                     Some(*i)
@@ -437,14 +443,15 @@ impl PackedLib {
 
     /// The line `d = p + g*h` of arc `a` and output edge `out` at input slew `in_slew`, for
     /// sizing loops: the plane of the fit reduced to a fixed slew (`Fit::at_slew`). `None`
-    /// when the arc has no fit.
+    /// when the arc has no fit or no fit for that edge.
     #[must_use]
     pub fn line_at_slew(&self, a: &ArcRec, out: Rf, in_slew: f64) -> Option<Line> {
         let f = self.fit_of(a)?;
-        Some(match out {
-            Rf::Rise => f.rise.at_slew(in_slew),
-            Rf::Fall => f.fall.at_slew(in_slew),
-        })
+        match out {
+            Rf::Rise => f.rise.as_ref(),
+            Rf::Fall => f.fall.as_ref(),
+        }
+        .map(|e| e.at_slew(in_slew))
     }
 
     /// The `TIM0302` note for estimate mode: the arcs that have a delay table but no usable fit

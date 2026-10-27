@@ -373,7 +373,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: LB0027,
         summary: "arc without a fitted delay model",
-        explanation: "An arc has no delay fit. The reasons are a missing `cell_rise` or \
+        explanation: "An arc has no delay fit. The reasons are no `cell_rise` and no \
                       `cell_fall`, a constant table, a table without a load axis, or a \
                       delay table that is all zero. The arc keeps its tables. One note per \
                       reason, with the first arc named. Severity: note.",

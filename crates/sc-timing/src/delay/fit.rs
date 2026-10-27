@@ -36,14 +36,17 @@ impl DelayCalc for Estimate {
             return table_arc(lib, a, in_slew, load_ff, out);
         }
         let Some(f) = lib.fit_of(a) else {
-            // No fit (for example a table for one output edge only): read the tables. The
+            // No fit (for example a fit that cannot be used): read the tables. The
             // packed library reports the count as `TIM0302`.
             return table_arc(lib, a, in_slew, load_ff, out);
         };
         let (fit, slew) = match out {
-            Rf::Rise => (&f.rise, f.rise_slew.as_ref()),
-            Rf::Fall => (&f.fall, f.fall_slew.as_ref()),
+            Rf::Rise => (f.rise.as_ref(), f.rise_slew.as_ref()),
+            Rf::Fall => (f.fall.as_ref(), f.fall_slew.as_ref()),
         };
+        // An arc with a table for one output edge only has a fit for that edge only; the other
+        // edge has no delay, as in the tables.
+        let fit = fit?;
         let h_raw = if a.from_cap_ff > 0.0 {
             load_ff / a.from_cap_ff
         } else {

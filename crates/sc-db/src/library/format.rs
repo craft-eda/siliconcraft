@@ -641,11 +641,24 @@ fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
         }
         check_nldm(&a.tables, format_args!("{af}.tables"))?;
         if let Some(fit) = &a.fit {
+            if fit.rise.is_none() && fit.fall.is_none() {
+                return Err(invalid(format!(
+                    "{af}.fit has neither a rise nor a fall fit"
+                )));
+            }
             for (f, e, sl) in [
                 (&fit.rise, "rise", &fit.rise_slew),
                 (&fit.fall, "fall", &fit.fall_slew),
             ] {
-                check_fit(f, format_args!("{af}.fit.{e}"))?;
+                match f {
+                    Some(f) => check_fit(f, format_args!("{af}.fit.{e}"))?,
+                    None if sl.is_some() => {
+                        return Err(invalid(format!(
+                            "{af}.fit.{e}_slew is set without a {e} fit"
+                        )));
+                    }
+                    None => {}
+                }
                 if let Some(sl) = sl {
                     let sf = format_args!("{af}.fit.{e}_slew");
                     num(sl.f_ps, format_args!("{sf}.f_ps"))?;
@@ -1114,8 +1127,8 @@ mod tests {
                     ..Nldm::default()
                 }),
                 fit: Some(Arc::new(FittedDelay {
-                    rise: fit(),
-                    fall: fit(),
+                    rise: Some(fit()),
+                    fall: Some(fit()),
                     rise_slew: Some(SlewFit {
                         f_ps: 2.0,
                         g_ps: 1.0,
@@ -1399,6 +1412,8 @@ mod tests {
         let mut l = lib();
         Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap())
             .fall
+            .as_mut()
+            .unwrap()
             .a_ps = f64::NAN;
         assert_eq!(
             field(&l),
@@ -1500,42 +1515,62 @@ mod tests {
             ("fit rms negative", |l| {
                 Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap())
                     .rise
+                    .as_mut()
+                    .unwrap()
                     .rms_ps = -1.0;
             }),
             ("fit max below rms", |l| {
                 Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap())
                     .rise
+                    .as_mut()
+                    .unwrap()
                     .max_ps = 0.1;
             }),
             ("fit slew range", |l| {
                 Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap())
                     .fall
+                    .as_mut()
+                    .unwrap()
                     .slew_lo_ps = 99.0;
             }),
             ("log term with slew_lo 0", |l| {
-                let f = &mut Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap()).rise;
+                let f = Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap())
+                    .rise
+                    .as_mut()
+                    .unwrap();
                 f.slew_lo_ps = 0.0;
             }),
             ("slew terms without a slew axis", |l| {
-                let f = &mut Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap()).rise;
+                let f = Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap())
+                    .rise
+                    .as_mut()
+                    .unwrap();
                 f.log_term = false;
                 f.e_ps = 0.0;
                 f.slew_lo_ps = 0.0;
                 f.slew_hi_ps = 0.0;
             }),
             ("negative slew_lo", |l| {
-                let f = &mut Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap()).rise;
+                let f = Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap())
+                    .rise
+                    .as_mut()
+                    .unwrap();
                 f.log_term = false;
                 f.e_ps = 0.0;
                 f.slew_lo_ps = -1.0;
             }),
             ("e without log term", |l| {
-                let f = &mut Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap()).rise;
+                let f = Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap())
+                    .rise
+                    .as_mut()
+                    .unwrap();
                 f.log_term = false;
             }),
             ("fit not finite", |l| {
                 Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap())
                     .fall
+                    .as_mut()
+                    .unwrap()
                     .c = f64::NAN;
             }),
             ("slew fit rms", |l| {
@@ -1544,6 +1579,17 @@ mod tests {
                     .as_mut()
                     .unwrap()
                     .rms_ps = -1.0;
+            }),
+            ("fit without an edge", |l| {
+                let f = Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap());
+                f.rise = None;
+                f.fall = None;
+                f.rise_slew = None;
+            }),
+            ("slew fit without its edge", |l| {
+                let f = Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap());
+                f.fall = None;
+                f.fall_slew = f.rise_slew.clone();
             }),
             ("ref slew", |l| l.ref_slew.as_mut().unwrap().ps = 0.0),
             ("arc from", |l| l.masters[0].arcs[0].from = 2),
@@ -1924,16 +1970,57 @@ mod tests {
     }
 
     #[test]
+    fn validate_accepts_exactly_one_missing_edge() {
+        let name = lib().masters[0].name.clone();
+        // Rise only, and fall only: valid, and they survive an encode and decode.
+        for drop_rise in [false, true] {
+            let mut l = lib();
+            let f = Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap());
+            if drop_rise {
+                f.rise = None;
+                f.rise_slew = None;
+            } else {
+                f.fall = None;
+                f.fall_slew = None;
+            }
+            l.validate().unwrap();
+            let bytes = encode(&l, [7; 32], &meta()).unwrap();
+            assert_eq!(decode(&bytes).unwrap().0, l);
+        }
+        // Neither edge: rejected, and the message names the arc.
+        let mut l = lib();
+        let f = Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap());
+        (f.rise, f.fall, f.rise_slew, f.fall_slew) = (None, None, None, None);
+        assert_eq!(
+            l.validate().unwrap_err(),
+            LibraryError::Invalid {
+                what: format!("master {name}.arcs[0].fit has neither a rise nor a fall fit")
+            }
+        );
+        // A slew fit for an edge without a delay fit.
+        let mut l = lib();
+        let f = Arc::make_mut(l.masters[0].arcs[0].fit.as_mut().unwrap());
+        f.fall = None;
+        f.fall_slew = f.rise_slew.clone();
+        assert_eq!(
+            l.validate().unwrap_err(),
+            LibraryError::Invalid {
+                what: format!("master {name}.arcs[0].fit.fall_slew is set without a fall fit")
+            }
+        );
+    }
+
+    #[test]
     fn golden_bytes() {
         let bytes = encode(&lib(), [7; 32], &meta()).unwrap();
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "185a2062bb7f68b2777fd41cce9f54082acd6740d321ab42ced663fe018ce8b6"
+            "a64ac24fa14339872ba42cf2692c091e7199be7fa9031236056c6c4ea28748af"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "49476e510a444c2ce18349ddd6dea4cdbeed03be0c001dacf08f13ad43d28d2c"
+            "7a0bb83941eb19b7d59f4b1e4dfa508a3e37a76929d6bc8f18dbc190a657efe4"
         );
     }
 

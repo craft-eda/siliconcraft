@@ -82,7 +82,6 @@ fn sky130_diagnostics() {
         ("LB0012", Note, 1),
         ("LB0019", Warning, 1),
         ("LB0020", Note, 1),
-        ("LB0027", Note, 1),
         ("LB0028", Note, 1),
         ("LB0033", Note, 1),
         ("LB0034", Warning, 1),
@@ -303,7 +302,7 @@ fn sky130_thresholds_and_units_are_read() {
 /// The body digest for the default knobs and the tool version `test`. It changes when the
 /// fits, the readers or the model change in any bit, including a different `ln` or `pow` on
 /// another host. Update it only after checking why the output changed.
-const SKY130_BODY_DIGEST: &str = "024cc58e991c588c1a4dbf1f512265c0ff4621d40f57fb28323380a02ecc3ce2";
+const SKY130_BODY_DIGEST: &str = "d7e213d1e64f010d8927dc3a0f7cfe977d102ba7e3e06920956ea68a4accdbd4";
 
 #[test]
 fn sky130_body_digest_is_pinned() {
@@ -370,12 +369,12 @@ fn build_is_identical_with_1_and_8_threads() {
 #[test]
 fn fit_summary_of_sky130() {
     let s = &built().fit_summary;
-    // 1321 fitted arcs, two edges each.
-    assert_eq!(s.edges, 2642);
-    assert!((s.rms_median_ps - 2.76).abs() < 0.005, "{s:?}");
-    assert!((s.rms_p90_ps - 5.91).abs() < 0.005, "{s:?}");
+    // 1363 fitted arcs: 1321 with two edges and 42 asynchronous clear and preset arcs with one.
+    assert_eq!(s.edges, 2684);
+    assert!((s.rms_median_ps - 2.74).abs() < 0.005, "{s:?}");
+    assert!((s.rms_p90_ps - 5.89).abs() < 0.005, "{s:?}");
     assert!((s.rms_max_ps - 11.82).abs() < 0.005, "{s:?}");
-    assert!((s.share_max_within_5ps - 0.292).abs() < 0.0005, "{s:?}");
+    assert!((s.share_max_within_5ps - 0.299).abs() < 0.0005, "{s:?}");
     assert_eq!(s.guard_refits, 93);
     let notes: Vec<_> = built()
         .diags
@@ -384,6 +383,6 @@ fn fit_summary_of_sky130() {
         .collect();
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].severity(), Severity::Note);
-    assert_eq!(notes[0].payload["edges"], 2642);
+    assert_eq!(notes[0].payload["edges"], 2684);
     assert_eq!(notes[0].payload["guard_refits"], 93);
 }

@@ -34,7 +34,7 @@ The Liberty User Guide Vol. 1 R-2020.09 (p244) says, about the tables of the tra
 
 The gain is `h = C_load / C_in`, where `C_in` is the plain capacitance of the `from` pin, the value the fit was sampled with. The fit clips the slew to its range but not the gain, so the estimate clamps `h` to `[gain_lo, gain_hi]` before it evaluates both the delay plane and the slew line. This follows spec section 4; the error of the fit outside the sampled gain has not been measured. A query whose gain or slew lies outside the range is marked `clamped` in the result; the caller counts them and reports one `TIM0303` note with the count. A synthetic fit (`samples == 0`, the Bookshelf library) has no sampled range and is never clamped. If the fit has no slew line, the transition table is read at the evaluated load.
 
-An arc that has a delay table but no usable fit reads its tables in estimate mode, with extrapolation and no clamping. A fit needs tables for both output edges and a `from` pin with capacitance. `PackedLib::estimate_fallback_note` gives one `TIM0302` note with the count and the first three arcs. `line_at_slew` is `None` for these arcs. An arc has no model for an output edge when its table for that edge is missing (a non-unate arc with a `cell_fall` table only): `DelayCalc::arc` returns `None` and no value is invented.
+An arc that has a delay table but no usable fit reads its tables in estimate mode, with extrapolation and no clamping. A fit needs at least one delay table and a `from` pin with capacitance; an arc with a table for one output edge only has a fit for that edge. `PackedLib::estimate_fallback_note` gives one `TIM0302` note with the count and the first three arcs. `line_at_slew` is `None` for these arcs. An arc has no model for an output edge when its table and its fit for that edge are missing (an asynchronous clear arc with a `cell_fall` table only): `DelayCalc::arc` returns `None` in both modes and no value is invented.
 
 `PackedLib::line_at_slew` returns the logical-effort line `d = p + g*h` of an arc at a fixed input slew, for sizing loops.
 
@@ -59,7 +59,7 @@ Source: Liberty User Guide Vol. 1 R-2020.09 p244 (linear interpolation and extra
 Measured on sky130 `sky130_fd_sc_hd`, corner `tt_025C_1v80` (437 cells, 1363 arcs with delay tables):
 
 - At every grid point of 20 combinational arcs, both rise and fall, `lookup` and the correlate calculator return the stored delay bit for bit (test `sky130_correlate_equals_table_at_grid_points`).
-- 42 arcs with delay tables have no fit, so estimate mode reads their tables and reports one `TIM0302` note. All 42 are asynchronous clear and preset arcs with a table for one output edge only; the fit needs both edges.
+- Every arc with a delay table has a fit, so `TIM0302` is not reported (count 0). The 42 asynchronous clear and preset arcs have a table for one output edge only and a fit for that edge only.
 - The library has 29 + 15 recovery arcs, 29 + 15 removal arcs, 12 + 12 non-sequential arcs and 113 minimum pulse width arcs, which give seven `TIM0304` notes.
 
 The `timing.delay_calc` knob is `proposed`; not measured. The default `estimate` is the mode the spec names for placement and optimisation loops.
@@ -67,7 +67,6 @@ The `timing.delay_calc` knob is `proposed`; not measured. The default `estimate`
 ## Revisit when
 
 - the correlation shows a default other than `estimate` is better for the optimisation loops;
-- the one-edge arcs matter for accuracy in estimate mode (a one-edge fit in the library build);
 - extrapolation far beyond a table shows errors that a clip or a quadratic continuation avoids, or negative results (`negative_results`) turn out to be frequent;
 - a sizing loop needs gains beyond the fit range;
 - derating (#122) or case analysis (#127) changes the merge of `when` arcs.

@@ -35,8 +35,9 @@
 //!
 //! # Outcomes, none of them silent
 //!
-//! - Both `cell_rise` and `cell_fall` have exactly one `LoadFf` axis and `C_in > 0`: the arc
-//!   gets a fit.
+//! - Every delay table the arc has (`cell_rise`, `cell_fall` or both) has exactly one `LoadFf`
+//!   axis and `C_in > 0`: the arc gets a fit for each of those edges. An arc with one table
+//!   (asynchronous clear and preset) has a fit for that edge only.
 //! - Fewer than 2 distinct sampled loads: `b = 0` and a folded `LB0009` warning.
 //! - A library whose delay tables all lack a slew axis has no reference slew (`ref_slew` is
 //!   `None`); its arcs get `a + b*h` and the slew range `[0, 0]`.
@@ -46,7 +47,7 @@
 //! - A missing or unusable transition table: no output slew fit for that edge, folded note
 //!   `LB0035`.
 //! - `C_in <= 0`: no fit, folded `LB0010` warning.
-//! - A constant table, a table without a `LoadFf` axis, or a missing `cell_rise` or
+//! - A constant table, a table without a `LoadFf` axis, or no `cell_rise` and no
 //!   `cell_fall`: no fit and a folded `LB0027` note that names the reason.
 //! - Arc kinds other than `Combinational`, `RisingEdge`, `FallingEdge`, `ThreeStateEnable`,
 //!   `ThreeStateDisable`, `Clear` and `Preset` (checks, pulse width) are not fitted.
@@ -978,28 +979,17 @@ fn fit_arc(
     if !is_fitted_kind(arc.kind) {
         return None;
     }
-    let (rise_t, fall_t) = match (&arc.tables.cell_rise, &arc.tables.cell_fall) {
-        (Some(r), Some(f)) => (r, f),
-        (None, None) => {
-            no_fit(
-                ctx,
-                "no tables",
-                "the arc has neither cell_rise nor cell_fall",
-                name,
-            );
-            return None;
-        }
-        _ => {
-            no_fit(
-                ctx,
-                "one table",
-                "the arc has only one of cell_rise and cell_fall",
-                name,
-            );
-            return None;
-        }
-    };
-    if loads(rise_t).is_none() || loads(fall_t).is_none() {
+    let (rise_t, fall_t) = (arc.tables.cell_rise.as_ref(), arc.tables.cell_fall.as_ref());
+    if rise_t.is_none() && fall_t.is_none() {
+        no_fit(
+            ctx,
+            "no tables",
+            "the arc has neither cell_rise nor cell_fall",
+            name,
+        );
+        return None;
+    }
+    if rise_t.is_some_and(|t| loads(t).is_none()) || fall_t.is_some_and(|t| loads(t).is_none()) {
         no_fit(
             ctx,
             "no load axis",
@@ -1022,26 +1012,18 @@ fn fit_arc(
         );
         return None;
     }
-    let (rise, rise_slew, rise_guard) = fit_edge(
-        "rise",
-        rise_t,
-        arc.tables.rise_transition.as_ref(),
-        c_in_ff,
-        su,
-        name,
-        ctx,
-    )?;
-    let (fall, fall_slew, fall_guard) = fit_edge(
-        "fall",
-        fall_t,
-        arc.tables.fall_transition.as_ref(),
-        c_in_ff,
-        su,
-        name,
-        ctx,
-    )?;
-    stats.add(&rise, rise_guard);
-    stats.add(&fall, fall_guard);
+    let mut one = |edge: &str, delay: Option<&Table>, trans: Option<&Table>| match delay {
+        Some(t) => fit_edge(edge, t, trans, c_in_ff, su, name, ctx)
+            .map(|(fit, slew, guard)| (Some(fit), slew, guard)),
+        None => Some((None, None, false)),
+    };
+    let (rise, rise_slew, rise_guard) = one("rise", rise_t, arc.tables.rise_transition.as_ref())?;
+    let (fall, fall_slew, fall_guard) = one("fall", fall_t, arc.tables.fall_transition.as_ref())?;
+    for (fit, guard) in [(&rise, rise_guard), (&fall, fall_guard)] {
+        if let Some(fit) = fit {
+            stats.add(fit, guard);
+        }
+    }
     Some(FittedDelay {
         rise,
         fall,
@@ -1436,7 +1418,7 @@ mod tests {
     fn plane_recovers_exact_model() {
         let t = on_samples(2.0, plane);
         let (f, d) = run(&arc_with(t.clone(), t), 2.0);
-        let f = f.unwrap().rise;
+        let f = f.unwrap().rise.unwrap();
         assert!(near_rel(f.a_ps, 10.0), "{f:?}");
         assert!(near_rel(f.b_ps, 3.0), "{f:?}");
         assert!(near_rel(f.c, 0.2), "{f:?}");
@@ -1464,8 +1446,9 @@ mod tests {
         let ok = on_samples(2.0, plane);
         let (f, d) = run(&arc_with(falling, ok), 2.0);
         let f = f.unwrap();
-        assert!(!f.rise.log_term && f.rise.e_ps.to_bits() == 0.0_f64.to_bits());
-        assert!(f.fall.log_term);
+        let (rise, fall) = (f.rise.unwrap(), f.fall.unwrap());
+        assert!(!rise.log_term && rise.e_ps.to_bits() == 0.0_f64.to_bits());
+        assert!(fall.log_term);
         let notes: Vec<_> = d.iter().filter(|d| d.code().as_str() == "LB0033").collect();
         assert_eq!(notes.len(), 1, "{d:?}");
         assert_eq!(notes[0].severity(), Severity::Note);
@@ -1479,7 +1462,11 @@ mod tests {
         let t = on_samples(2.0, |h, s| 500.0 - 2.0 * h - 0.5 * s);
         let (f, d) = run(&arc_with(t.clone(), t), 2.0);
         let f = f.unwrap();
-        assert!(f.rise.b_ps < 0.0 && f.rise.c < 0.0 && !f.rise.log_term);
+        assert!(
+            f.rise.as_ref().unwrap().b_ps < 0.0
+                && f.rise.as_ref().unwrap().c < 0.0
+                && !f.rise.as_ref().unwrap().log_term
+        );
         let warn: Vec<_> = d.iter().filter(|d| d.code().as_str() == "LB0034").collect();
         assert_eq!(warn.len(), 2, "{d:?}");
         assert!(warn.iter().all(|d| d.severity() == Severity::Warning));
@@ -1524,7 +1511,7 @@ mod tests {
             20.0 + 3.0 * l + 0.05 * s
         });
         let (f, _) = run(&arc_with(t.clone(), t), 2.0);
-        let f = f.unwrap().rise;
+        let f = f.unwrap().rise.unwrap();
         assert_eq!(f.samples, 144);
         assert_eq!(f.clamped, 9 * 9);
         assert!(near_rel(f.gain_hi, 2.0), "{f:?}");
@@ -1535,9 +1522,9 @@ mod tests {
         let t = table(&[10.0, 20.0, 40.0], &[2.0], |s, _| 10.0 + 0.1 * s);
         let (f, d) = run(&arc_with(t.clone(), t), 2.0);
         let f = f.unwrap();
-        assert!(near_rel(f.rise.b_ps, 0.0));
-        assert_eq!(f.rise.b_ps.to_bits(), 0.0_f64.to_bits());
-        assert!(f.rise.rms_ps < 1e-9);
+        assert!(near_rel(f.rise.as_ref().unwrap().b_ps, 0.0));
+        assert_eq!(f.rise.as_ref().unwrap().b_ps.to_bits(), 0.0_f64.to_bits());
+        assert!(f.rise.as_ref().unwrap().rms_ps < 1e-9);
         let lb9: Vec<_> = d.iter().filter(|d| d.code().as_str() == "LB0009").collect();
         assert_eq!(lb9.len(), 2);
         assert!(lb9[0].message.contains("cell_rise") && lb9[0].message.contains("cell c"));
@@ -1554,7 +1541,7 @@ mod tests {
             values: vec![10.0, 16.0, 28.0, 52.0],
         };
         let (f, d) = run(&arc_with(t.clone(), t), 2.0);
-        let f = f.unwrap().rise;
+        let f = f.unwrap().rise.unwrap();
         assert!(f.c == 0.0 && f.e_ps == 0.0 && !f.log_term);
         assert!(
             near_rel(f.b_ps, 6.0 * 2.0) && near_rel(f.a_ps, 4.0),
@@ -1580,13 +1567,64 @@ mod tests {
     }
 
     #[test]
-    fn one_edge_table_gives_no_fit_and_a_note() {
+    fn one_edge_table_gets_a_fit_for_that_edge() {
+        let t = on_samples(2.0, plane);
+        let both = arc_with(t.clone(), t.clone());
+        let (two, _) = run(&both, 2.0);
+        let two = two.unwrap();
+        // Only cell_fall: the fall edge is fitted, the rise edge is absent.
+        let mut a = both.clone();
+        Arc::make_mut(&mut a.tables).cell_rise = None;
+        let (f, d) = run(&a, 2.0);
+        let f = f.unwrap();
+        assert!(f.rise.is_none() && f.rise_slew.is_none());
+        // The edge is the same fit as in the arc with both tables.
+        assert_eq!(f.fall, two.fall);
+        assert!(f.fall.as_ref().unwrap().rms_ps < 1e-9);
+        // No LB0027; only the missing transition table of the fitted edge is reported.
+        assert_eq!(codes(&d), ["LB0035"]);
+        assert!(d[0].message.contains("fall_transition"), "{d:?}");
+        // Only cell_rise: the other way round.
+        let mut a = both;
+        Arc::make_mut(&mut a.tables).cell_fall = None;
+        let (f, _) = run(&a, 2.0);
+        let f = f.unwrap();
+        assert!(f.fall.is_none() && f.fall_slew.is_none());
+        assert_eq!(f.rise, two.rise);
+    }
+
+    #[test]
+    fn one_edge_table_counts_one_edge_in_the_stats() {
         let t = on_samples(2.0, plane);
         let mut a = arc_with(t.clone(), t);
         Arc::make_mut(&mut a.tables).cell_fall = None;
+        let mut ctx = Ctx::new();
+        let name = Name {
+            cell: "c",
+            from: "A",
+            to: "Y",
+        };
+        let knobs = FitKnobs::default();
+        let su = Setup {
+            knobs: &knobs,
+            slews: knobs.slews(S_REF),
+        };
+        let mut stats = Stats::default();
+        fit_arc(&a, 2.0, &su, &name, &mut stats, &mut ctx).unwrap();
+        assert_eq!(stats.rms.len(), 1);
+    }
+
+    #[test]
+    fn no_delay_table_gives_no_fit_and_a_note() {
+        let t = on_samples(2.0, plane);
+        let mut a = arc_with(t.clone(), t);
+        let tables = Arc::make_mut(&mut a.tables);
+        tables.cell_rise = None;
+        tables.cell_fall = None;
         let (f, d) = run(&a, 2.0);
         assert!(f.is_none());
         assert_eq!(codes(&d), ["LB0027"]);
+        assert!(d[0].message.contains("neither cell_rise nor cell_fall"));
     }
 
     #[test]
@@ -1767,7 +1805,7 @@ mod tests {
         let ok = on_samples(2.0, plane);
         let (f, d) = run(&arc_with(low, ok), 2.0);
         let f = f.unwrap();
-        assert!(!f.rise.log_term && f.fall.log_term);
+        assert!(!f.rise.as_ref().unwrap().log_term && f.fall.as_ref().unwrap().log_term);
         assert_eq!(
             d.iter().filter(|d| d.code().as_str() == "LB0033").count(),
             1
@@ -1782,7 +1820,11 @@ mod tests {
         });
         let (f, d) = run(&arc_with(zero.clone(), zero), 2.0);
         let f = f.unwrap();
-        assert!(f.rise.log_term && f.rise.rms_ps < 1e-9, "{:?}", f.rise);
+        assert!(
+            f.rise.as_ref().unwrap().log_term && f.rise.as_ref().unwrap().rms_ps < 1e-9,
+            "{:?}",
+            f.rise
+        );
         assert!(!d.iter().any(|d| d.code().as_str() == "LB0033"), "{d:?}");
     }
 
@@ -1842,12 +1884,22 @@ mod tests {
         assert!(d.iter().all(|d| d.severity() != Severity::Error), "{d:?}");
         assert!(d.iter().any(|d| d.code().as_str() == "LB0036"), "{d:?}");
         let f = lib.masters[0].arcs[0].fit.as_ref().unwrap();
-        assert!(f.rise.b_ps > 0.0 && f.rise.c == 0.0 && f.rise.e_ps == 0.0);
-        assert!(!f.rise.log_term && f.rise.rms_ps < 1e-9);
-        assert_eq!((f.rise.slew_lo_ps, f.rise.slew_hi_ps), (0.0, 0.0));
+        assert!(
+            f.rise.as_ref().unwrap().b_ps > 0.0
+                && f.rise.as_ref().unwrap().c == 0.0
+                && f.rise.as_ref().unwrap().e_ps == 0.0
+        );
+        assert!(!f.rise.as_ref().unwrap().log_term && f.rise.as_ref().unwrap().rms_ps < 1e-9);
+        assert_eq!(
+            (
+                f.rise.as_ref().unwrap().slew_lo_ps,
+                f.rise.as_ref().unwrap().slew_hi_ps
+            ),
+            (0.0, 0.0)
+        );
         let g = f.rise_slew.as_ref().unwrap();
         assert!(g.g_ps > 0.0);
-        assert!(f.rise.in_range(1.0, 1e6));
+        assert!(f.rise.as_ref().unwrap().in_range(1.0, 1e6));
     }
 
     #[test]
@@ -1987,7 +2039,7 @@ mod tests {
                     .as_ref()
                     .unwrap_or_else(|| panic!("{} has an unfitted arc", m.name));
                 assert!(f.rise_slew.is_some() && f.fall_slew.is_some(), "{}", m.name);
-                for e in [&f.rise, &f.fall] {
+                for e in [f.rise.as_ref().unwrap(), f.fall.as_ref().unwrap()] {
                     assert!(e.b_ps > 0.0, "{}: {e:?}", m.name);
                     assert_eq!(e.samples, 144, "{}", m.name);
                     assert!(e.max_ps >= e.rms_ps);
@@ -1998,10 +2050,27 @@ mod tests {
         let mut got: Vec<&str> = codes(&d);
         got.sort_unstable();
         assert_eq!(got, EXPECTED_SKY130_CODES, "{d:?}");
-        let lb27 = d.iter().find(|d| d.code().as_str() == "LB0027").unwrap();
-        // The 42 asynchronous clear and preset arcs with one edge table.
-        assert_eq!(lb27.payload["count"], 42);
-        assert!(lb27.message.contains("only one of cell_rise and cell_fall"));
+        // The 42 asynchronous clear and preset arcs with one edge table are fitted: no arc
+        // is left without a fit.
+        assert!(!d.iter().any(|d| d.code().as_str() == "LB0027"), "{d:?}");
+        let mut with_fit = 0;
+        let mut one_edge = 0;
+        for a in lib.masters.iter().flat_map(|m| &m.arcs) {
+            let t = &a.tables;
+            let want = usize::from(t.cell_rise.is_some()) + usize::from(t.cell_fall.is_some());
+            if want == 0 || !is_fitted_kind(a.kind) {
+                continue;
+            }
+            let f = a.fit.as_ref().expect("an arc with a delay table has a fit");
+            let got = usize::from(f.rise.is_some()) + usize::from(f.fall.is_some());
+            assert_eq!(got, want);
+            assert_eq!(f.rise.is_some(), t.cell_rise.is_some());
+            assert_eq!(f.fall.is_some(), t.cell_fall.is_some());
+            with_fit += 1;
+            one_edge += usize::from(want == 1);
+        }
+        assert_eq!(one_edge, 42);
+        assert!(with_fit > 1300, "{with_fit}");
         // Edges refitted by the guard, and the three-state enable arcs with constant
         // transition tables.
         let count = |c: &str| -> u64 {
@@ -2015,8 +2084,7 @@ mod tests {
         assert_eq!(count("LB0034"), 9);
     }
 
-    const EXPECTED_SKY130_CODES: [&str; 6] =
-        ["LB0027", "LB0033", "LB0034", "LB0035", "LB0035", "LB0043"];
+    const EXPECTED_SKY130_CODES: [&str; 5] = ["LB0033", "LB0034", "LB0035", "LB0035", "LB0043"];
 
     #[test]
     fn sky130_fit_quality() {
@@ -2028,9 +2096,9 @@ mod tests {
         for a in lib.masters.iter().flat_map(|m| &m.arcs) {
             let Some(f) = &a.fit else { continue };
             arcs += 1;
-            rms.push(f.rise.rms_ps);
-            rms.push(f.fall.rms_ps);
-            let n = usize::from(!f.rise.log_term) + usize::from(!f.fall.log_term);
+            let edges_of = [&f.rise, &f.fall].map(|e| e.as_ref());
+            rms.extend(edges_of.iter().flatten().map(|e| e.rms_ps));
+            let n = edges_of.iter().flatten().filter(|e| !e.log_term).count();
             edges += n;
             refitted += usize::from(n > 0);
         }

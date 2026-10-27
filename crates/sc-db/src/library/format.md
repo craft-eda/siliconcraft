@@ -164,13 +164,18 @@ without the log term (note `LB0033`). A final fit with `b < 0`, or `c < 0` witho
 is kept and reported (warning `LB0034`). An edge with no transition table gets no output slew
 fit (note `LB0035`). Too few distinct sampled slews drop the slew terms or the log term (note
 `LB0036`). One load point gives `b = 0` (warning `LB0009`). `C_in <= 0` gives no fit
-(`LB0010`). A constant table, a table without a load axis or a missing `cell_rise` or
-`cell_fall` gives no fit (note `LB0027`). A table value or axis point that is not finite (`LB0007`), above 1e9 in magnitude
+(`LB0010`). A constant table, a table without a load axis, or no `cell_rise` and no
+`cell_fall` gives no fit (note `LB0027`). An arc with one of the two tables gets a fit for that
+edge only. A table value or axis point that is not finite (`LB0007`), above 1e9 in magnitude
 (`LB0030`) or a malformed table (`LB0015`) gives an error and no fit; no value is replaced by 0. A
 delay table that is all zero gives no fit (note `LB0027`). Arcs between the same pins with
 different conditions or senses are separate arcs and are all fitted. Every build ends with one
 note `LB0043` with the fit quality: the number of fitted edges, the median, 90th percentile and
 largest `rms_ps`, the share of edges with `max_ps <= 5` and the number of guard refits.
+
+`FittedDelay.rise` and `.fall` are optional. `validate` checks that an arc's fit has at least one
+of them (exactly one is valid, for an arc with one delay table) and that a slew fit
+(`rise_slew`, `fall_slew`) is set only when the delay fit of its edge is.
 
 Queries on `Fit`:
 

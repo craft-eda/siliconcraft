@@ -295,8 +295,8 @@ pub(crate) mod testlib {
             rms_ps: 0.0,
         };
         Arc::new(FittedDelay {
-            rise: f.clone(),
-            fall: f,
+            rise: Some(f.clone()),
+            fall: Some(f),
             rise_slew: Some(s.clone()),
             fall_slew: Some(s),
         })
@@ -686,6 +686,41 @@ mod tests {
         // The falling edge keeps its slew line (0 + 0 * h).
         let r = e.arc(&p, a, 20.0, 2.0, Rf::Fall).unwrap();
         assert!(near(r.slew, 0.0), "{r:?}");
+    }
+
+    #[test]
+    fn one_edge_fit_gives_no_value_for_the_other_edge() {
+        // A clear arc: a fall delay table, both transition tables, and a fit for the fall edge
+        // only. The rise transition table is present but the arc has no rise delay.
+        let mut fd = (*fitted(fit(10.0, 3.0, 0.0, 0.5, 4.25), 1.0, 1.0)).clone();
+        fd.rise = None;
+        fd.rise_slew = None;
+        let slew = table(S, &[10.0, 30.0], L, &[1.0, 4.0], &[2.0, 5.0, 4.0, 7.0]);
+        let mut n = nldm(constant(1.0), slew);
+        n.cell_rise = None;
+        let m = master(
+            "ONE",
+            a_y(2.0),
+            vec![arc(Sense::Positive, None, n, Some(std::sync::Arc::new(fd)))],
+        );
+        let set = one(vec![m]);
+        let (p, notes) = PackedLib::build(&set).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(p.estimate_fallback_note().is_none());
+        let a = &p.arcs_of(id(&set, "ONE"))[0];
+        assert!(p.fit_of(a).is_some());
+        for mode in [DelayMode::Estimate, DelayMode::Correlate] {
+            assert!(
+                calc(mode).arc(&p, a, 20.0, 2.0, Rf::Rise).is_none(),
+                "{mode:?}"
+            );
+            assert!(
+                calc(mode).arc(&p, a, 20.0, 2.0, Rf::Fall).is_some(),
+                "{mode:?}"
+            );
+        }
+        assert!(p.line_at_slew(a, Rf::Rise, 20.0).is_none());
+        assert!(p.line_at_slew(a, Rf::Fall, 20.0).is_some());
     }
 
     #[test]

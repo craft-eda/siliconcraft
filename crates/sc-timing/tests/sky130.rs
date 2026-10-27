@@ -130,56 +130,60 @@ fn sky130_packs_with_the_fit_of_each_arc() {
     assert!(!packed.fits.is_empty() && packed.fits.len() <= packed.arcs.len());
 }
 
-/// The arcs without a fit on sky130 are the 42 with a delay table for one output edge only (the
-/// fit needs both): asynchronous clear and preset to output. Estimate mode reads their tables.
+/// The 42 arcs with a delay table for one output edge only (asynchronous clear and preset to
+/// output) have a fit for that edge. Estimate mode follows the fit there and has no delay for the
+/// other edge, as the tables have none. No arc with a delay table is left without a fit, so
+/// there is no `TIM0302` note.
 #[test]
-fn sky130_arcs_without_a_fit_are_one_edge_arcs() {
+fn sky130_one_edge_arcs_have_a_fit_for_their_edge() {
     let set = set();
     let (packed, _) = PackedLib::build(set).unwrap();
-    let without: Vec<_> = packed
+    assert!(
+        packed
+            .arcs
+            .iter()
+            .all(|a| a.fit.is_some() || (a.delay[0].is_none() && a.delay[1].is_none())),
+        "an arc with a delay table has no fit"
+    );
+    assert!(packed.estimate_fallback_note().is_none());
+    let one_edge: Vec<_> = packed
         .arcs
         .iter()
-        .filter(|a| a.fit.is_none() && (a.delay[0].is_some() || a.delay[1].is_some()))
+        .filter(|a| a.fit.is_some() && (a.delay[0].is_some() != a.delay[1].is_some()))
         .collect();
-    for a in &without {
-        assert!(a.delay[0].is_some() != a.delay[1].is_some(), "{:?}", a.kind);
+    assert_eq!(one_edge.len(), 42);
+    for a in &one_edge {
         assert!(
             matches!(a.kind, ArcKind::Clear | ArcKind::Preset),
             "{:?}",
             a.kind
         );
-        let out = if a.delay[0].is_some() {
-            Rf::Rise
+        let (out, other) = if a.delay[0].is_some() {
+            (Rf::Rise, Rf::Fall)
         } else {
-            Rf::Fall
+            (Rf::Fall, Rf::Rise)
         };
+        let f = packed.fit_of(a).unwrap();
+        assert_eq!(f.rise.is_some(), out == Rf::Rise);
+        assert_eq!(f.fall.is_some(), out == Rf::Fall);
+        assert!(packed.line_at_slew(a, out, 80.0).is_some());
+        assert!(packed.line_at_slew(a, other, 80.0).is_none());
         let e = calc(DelayMode::Estimate)
             .arc(&packed, a, 80.0, 6.0, out)
             .unwrap();
         let c = calc(DelayMode::Correlate)
             .arc(&packed, a, 80.0, 6.0, out)
             .unwrap();
-        assert_eq!(e.delay.to_bits(), c.delay.to_bits());
-        assert!(!e.clamped);
+        // The fit is not the table, but close to it.
+        assert_ne!(e.delay.to_bits(), c.delay.to_bits());
+        assert!(
+            (e.delay - c.delay).abs() < 0.25 * c.delay.abs() + 10.0,
+            "{e:?} {c:?}"
+        );
         assert!(
             calc(DelayMode::Estimate)
-                .arc(
-                    &packed,
-                    a,
-                    80.0,
-                    6.0,
-                    if out == Rf::Rise { Rf::Fall } else { Rf::Rise }
-                )
+                .arc(&packed, a, 80.0, 6.0, other)
                 .is_none()
         );
     }
-    assert_eq!(without.len(), 42);
-    let note = packed.estimate_fallback_note().unwrap();
-    assert_eq!(note.code().as_str(), "TIM0302");
-    assert!(
-        note.message
-            .starts_with("42 arcs have a delay table but no delay fit, so estimate mode reads their tables (first: "),
-        "{}",
-        note.message
-    );
 }

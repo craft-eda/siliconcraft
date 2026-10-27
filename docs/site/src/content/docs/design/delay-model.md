@@ -15,6 +15,8 @@ d = a + b*h + c*s + e*ln(s)
 
 The output slew is stored as the line `s_out = f + g*h`.
 
+An arc with a delay table for one output edge only (an asynchronous clear or preset arc, such as `RESET_B -> Q`) gets a plane for that edge. The other edge is absent in `FittedDelay` (`rise` or `fall` is `None`, and so is its slew fit). The `.sclib` validator accepts exactly one edge missing, never both. The method is the same as for two edges; only the set of edges changes.
+
 The fit is least squares on 16 gains (0.5 to 4.25, step 0.25) times 9 log-spaced slews (0.25x to 8x the reference slew). The values come from bilinear interpolation of the NLDM tables. Points outside a table are clipped to it and counted.
 
 The reference slew is the fixed point of the smallest inverter driving 4x its input capacitance (FO4).
@@ -84,7 +86,9 @@ Alternatives measured and rejected:
 
 ## Implementation check
 
-On sky130 the lib build reproduces the FO4 slew (68.04 ps with `inv_1`). The build fits all 1321 arcs that have delay tables, not only the 1178 combinational ones. Every build ends with one note (`LB0043`) that summarises the fit quality. For sky130 it reads: 2642 fitted edges; rms residual over the 144 samples: median 2.76 ps, 90th percentile 5.91 ps, maximum 11.82 ps; 29.2 % of the edges have a largest residual of at most 5 ps; the guard refits 93 edges (3.5 %).
+On sky130 the lib build reproduces the FO4 slew (68.04 ps with `inv_1`). The build fits all 1363 arcs that have delay tables, not only the 1178 combinational ones: 1321 with two edges and 42 asynchronous clear and preset arcs with one. Every build ends with one note (`LB0043`) that summarises the fit quality. For sky130 it reads: 2684 fitted edges; rms residual over the 144 samples: median 2.74 ps, 90th percentile 5.89 ps, maximum 11.82 ps; 29.9 % of the edges have a largest residual of at most 5 ps; the guard refits 93 edges (3.5 %).
+
+One-edge arcs: the 42 sky130 arcs (asynchronous clear and preset) were measured with the error metric above, on the chosen model, in the three regions. Pooled over the 42 edges, the median is 1.2 / 1.6 / 1.6 ps (near / table / 8x); the same measurement over the 2356 combinational edges of the 1178 combinational arcs gives 1.7 / 2.3 / 2.7 ps, against 1.6 / 2.7 / 2.6 ps in the chosen-model row above. The pooling is the same (combinational edges); the measurement was redone on the lib build output, so it includes the guard refits (93 edges) and the table region uses 9 log-spaced slews over each arc's own range. The experiment script behind the row above is not kept, so I did not isolate which of these causes the difference. The table-range figure differs most. The 90th percentile of the one-edge arcs is 3.6 ps near and 3.5 ps at 8x, and the largest error 7.0 ps near and 8.9 ps at 8x. Over the full table range the 90th percentile is 234 ps, from slews far above 8x where the fit is not meant to hold (two-edge arcs: 74 ps). The one-edge arcs are not worse than the two-edge ones.
 
 A few three-state enable arcs keep a negative slew slope after the refit (warning `LB0034`): their Liberty tables themselves fall with input slew, and the fit follows the table.
 
