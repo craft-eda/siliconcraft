@@ -111,8 +111,6 @@ pub const RTL0211: Code = Code::error("RTL0211");
 pub const RTL0212: Code = Code::warning("RTL0212");
 /// An operand must be constant here.
 pub const RTL0213: Code = Code::error("RTL0213");
-/// Bits have more than one tri-state driver.
-pub const RTL0214: Code = Code::error("RTL0214");
 /// The initial value of a register is ignored.
 pub const RTL0215: Code = Code::note("RTL0215");
 /// An input port of an instance is not connected.
@@ -171,6 +169,16 @@ pub const RTL0242: Code = Code::error("RTL0242");
 pub const RTL0243: Code = Code::error("RTL0243");
 /// A write has bits outside the variable.
 pub const RTL0244: Code = Code::note("RTL0244");
+/// Tri-state drivers of a net cover different bits.
+pub const RTL0245: Code = Code::error("RTL0245");
+/// A tri-state output of an instance is one of several drivers.
+pub const RTL0246: Code = Code::error("RTL0246");
+/// Several tri-state drivers of a net are merged.
+pub const RTL0247: Code = Code::note("RTL0247");
+/// Several tri-state drivers of a `uwire` net or of a variable.
+pub const RTL0248: Code = Code::error("RTL0248");
+/// The data of a merged tri-state driver reads a net that can be z.
+pub const RTL0249: Code = Code::error("RTL0249");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::note("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -552,11 +560,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "An operator needs a constant operand where the RTL gives a computed one: the right side of `==?` and `!=?`, and the exponent of `**` unless the base is the constant 2 and the exponent is unsigned. The message names the operator and what is missing. Rewrite the expression so that the operand is a constant, or shift by the exponent. Severity: error.",
     },
     CodeInfo {
-        code: RTL0214,
-        summary: "more than one tri-state driver",
-        explanation: "Two or more tri-state drivers (`assign y = en ? d : 'z;`) write the same bits of a net. The Word IR has one driver per value and does not resolve a bus, so the drivers are not merged. The message names the net, the bits and both drivers with their locations. Drive the net with one tri-state driver, or select the data with a mux and enable it once. Severity: error.",
-    },
-    CodeInfo {
         code: RTL0215,
         summary: "initial value of a register ignored",
         explanation: "A variable that an edge-sensitive procedure writes (a register) has an initial value in its declaration. A register without reset starts unknown in the netlist, so the value has no effect (see the construct table, `variable declaration assignment`). The note is folded: one per module, naming the variables. Reset the register if a start value is needed. Severity: note.",
@@ -685,6 +688,31 @@ pub const CODES: &[CodeInfo] = &[
         code: RTL0244,
         summary: "bits outside the variable are not written",
         explanation: "A procedure writes a select of which only some bits are inside the variable, with an index that is a constant after loop propagation: the last step of `c[i + 1 +: 2]` over `logic [7:0] c` writes `c[8:7]`. A write affects only the bits that are in range (IEEE 1800-2023 11.5.1), so the lowering writes those and drops the others. The note is folded: one per variable and procedure, with the number of writes and the first location. Severity: note.",
+    },
+    CodeInfo {
+        code: RTL0245,
+        summary: "tri-state drivers of a net cover different bits",
+        explanation: "Two tri-state drivers write bits of one `wire` or `tri` net, and the bits they write overlap without being the same range: `y[3:0]` and `y[5:2]`. Only drivers of the same bits are merged into one resolved value (see `RTL0247`), so the lowering does not choose how to resolve the overlap. The message names the net, the overlapping bits and both drivers with their locations. Drive the same range from every driver, or split the net. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0246,
+        summary: "tri-state output of an instance among several drivers",
+        explanation: "A tri-state output of an instance (an output port that a tri-state driver drives inside the module) drives the same bits as another tri-state driver. The enable of the driver is inside the instance and is not visible to the net, so the drivers cannot be merged into one resolved value. The message names the net, the bits and both drivers with their locations. Drive the net with assignments in this module, which are merged (see `RTL0247`), or with one instance. Several instances on one bus are tracked in issue #180. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0247,
+        summary: "tri-state drivers merged",
+        explanation: "Two or more tri-state drivers (`assign y = en ? d : 'z;`) write the same bits of a `wire` or `tri` net. The net takes one value: the data of the first driver, in the order of the drivers, whose enable is set, and a don't care when no enable is set; the drivers are merged into one `word.tristate` whose enable is the `or` of the enables and whose data is a priority `mux`. IEEE 1800-2023 6.6.1 (Table 6-2) gives x for two enabled drivers with different data, a don't care in the two-state Word IR, so the priority is one choice of it; two enabled drivers with the same data give that data. The note is folded: one per merged range, with the net, the bits and the driver count. Severity: note.",
+    },
+    CodeInfo {
+        code: RTL0248,
+        summary: "more than one tri-state driver of a uwire net or a variable",
+        explanation: "Two or more tri-state drivers (`assign y = en ? d : 'z;`) write the same bits of a `uwire` net, which allows one driver (IEEE 1800-2023 6.6.2), or of a variable, which a continuous assignment drives once. The drivers are not merged. The message names the net, the bits and both drivers with their locations. Declare the net `wire` or `tri` to merge the drivers, or drive it once. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0249,
+        summary: "tri-state driver reads a net that can be z",
+        explanation: "One of several tri-state drivers of a net has data that reads a net that can be z: a net with undriven bits, a tri-state driver, or an assignment that reads such a net. Where that driver is enabled it drives z, which Table 6-2 of IEEE 1800-2023 treats as no driver, and the two-state data of the merge cannot say so. The message names the driver, the net it drives and the net it reads. Drive the data from a net that is never z, or read it through a variable. Severity: error.",
     },
     CodeInfo {
         code: RTL0241,
@@ -860,7 +888,6 @@ mod tests {
             (RTL0211, "error"),
             (RTL0212, "warning"),
             (RTL0213, "error"),
-            (RTL0214, "error"),
             (RTL0215, "note"),
             (RTL0216, "warning"),
             (RTL0217, "error"),
@@ -890,6 +917,11 @@ mod tests {
             (RTL0242, "error"),
             (RTL0243, "error"),
             (RTL0244, "note"),
+            (RTL0245, "error"),
+            (RTL0246, "error"),
+            (RTL0247, "note"),
+            (RTL0248, "error"),
+            (RTL0249, "error"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),

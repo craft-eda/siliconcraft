@@ -261,12 +261,14 @@ impl Run<'_> {
         let units: Vec<ProcUnit> = md.procs.iter().map(|p| proc_unit(&cx, p)).collect();
         let (mut drivers, mut errs) = Drivers::plan(&mut cx, self.layouts, &units, &outs);
         input_ports(&mut cx, &mut drivers, &leaves, &mut errs);
-        for (var, init) in declaration_assigns(md) {
+        for (k, (var, init)) in declaration_assigns(md).into_iter().enumerate() {
+            drivers.at_declaration(k);
             if let Err(e) = declaration(&mut cx, &mut drivers, self.layouts, var, init) {
                 errs.push(e);
             }
         }
-        for a in &md.assigns {
+        for (k, a) in md.assigns.iter().enumerate() {
+            drivers.at_assign(k);
             if let Err(e) = assign(&mut cx, &mut drivers, self.layouts, (a.lhs, a.rhs), &a.span) {
                 errs.push(e);
             }
@@ -284,6 +286,7 @@ impl Run<'_> {
             }
         }
         output_ports(&mut cx, &mut drivers, &leaves, &mut errs);
+        let merged = drivers.take_merged_ops();
         if errs.is_empty() {
             if let Err(mut e) = drivers.resolve(&mut cx) {
                 errs.append(&mut e);
@@ -292,6 +295,8 @@ impl Run<'_> {
             } else if (!md.procs.is_empty() || !md.subs.is_empty())
                 && let Err(e) = remove_dead_ops(&mut cx)
             {
+                errs.push(e);
+            } else if let Err(e) = tristate::remove_merged(&mut cx, &merged) {
                 errs.push(e);
             }
         }

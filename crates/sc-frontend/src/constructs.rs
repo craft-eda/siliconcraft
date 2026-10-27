@@ -67,8 +67,8 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Supported("type", "The type operator names the type of an expression."; "type operator");
     Supported("type", "Type compatibility is checked by the elaborator."; "type compatibility");
     Supported("type", "Parameterized types are resolved by the elaborator."; "parameterized data type");
-    Supported("type", "A wire with one driver."; "wire");
-    Supported("type", "A net lowered like a wire. A tri-state driver `assign y = en ? d : 'z;` is word.tristate; two drivers of the same bits are RTL0214."; "tri");
+    Supported("type", "A net. Several tri-state drivers of the same bits are merged into one (RTL0247); any other second driver is RTL0202."; "wire");
+    Supported("type", "A net lowered like a wire. A tri-state driver `assign y = en ? d : 'z;` is word.tristate."; "tri");
     Error("type", "Wired logic nets resolve several drivers by AND or OR; not lowered in P2."; "wand", "triand", "wor", "trior");
     Error("type", "A charge-storing net is an analog effect."; "trireg");
     Error("type", "Pull values on nets are not lowered in P2."; "tri0", "tri1");
