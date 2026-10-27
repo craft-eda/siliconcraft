@@ -2,14 +2,14 @@
 
 ## Purpose
 
-Layer 3, see `xtask/layers.toml`. Owns the core types of the timer (`types.rs`: IDs, `El`, `Rf`, `Scenario`), its knobs (`knobs.rs`, `TimingKnobs`), its codes (`codes.rs`), the delay calculation (`delay/`: the packed library, table lookup, the fitted estimate), the Steiner trees of net wiring (`wire/steiner`), the source of a graph (`source/`: the `TimingSource` contract and the netlist source) and the levelised graph (`graph/`: build, levels, loops, value arrays). It has no propagation or command yet.
+Layer 3, see `xtask/layers.toml`. Owns the core types of the timer (`types.rs`: IDs, `El`, `Rf`, `Scenario`), its knobs (`knobs.rs`, `TimingKnobs`), its codes (`codes.rs`), the delay calculation (`delay/`: the packed library, table lookup, the fitted estimate), the Steiner trees of net wiring (`wire/steiner`), the source of a graph (`source/`: the `TimingSource` contract and the netlist source) the levelised graph (`graph/`: build, levels, loops, value arrays) and the resolution of the stored constraints (`cons/`: units, queries, clocks, I/O delays, loads and drives). It has no propagation or command yet.
 
 - Depends on `sc-api`, `sc-core`, `sc-db`, `sc-io` (the wildcard matcher `sc_io::glob`) and `sc-kernel`. It depends on no engine and no engine depends on it. `sc-app` registers its codes and knobs.
-- Codes use the prefix `TIM`, in `CODES`. `TIM00xx` is the crate and the timer, `TIM01xx` the graph and its sources; `TIM0402` is a malformed FLUTE table.
+- Codes use the prefix `TIM`, in `CODES`. `TIM00xx` is the crate and the timer, `TIM01xx` the graph and its sources, `TIM02xx` the resolution of constraints (`TIM0206` is not used: `TIM0107` is the code for a spent lookup budget); `TIM0402` is a malformed FLUTE table.
 - `build.rs` embeds the FLUTE tables `POWV9.dat` and `POST9.dat` from the folder `SC_FLUTE_TABLES`, which `nix develop` sets (`nix/flute-tables.nix`). A build outside `nix develop` fails with a message, so start the editor and `rust-analyzer` through `nix develop` or direnv. The tables are never committed. `THIRD_PARTY.md` holds their notice.
 - `wire/steiner`: `steiner()` builds a FLUTE tree up to `timing.pd_degree` pins and a Prim-Dijkstra tree above; `bi1s.rs` is the test oracle. The measurements behind `timing.pd_degree` and `timing.pd_alpha` are the ignored tests of `wire/steiner/measure.rs` (`nix develop .#bench`).
 - `kernel.backend.sta` is registered in `sc-app`; no command reads it yet.
-- Design pages: `timing-engine.md`, `timing-graph.md`, `delay-model.md`, `delay-calculation.md`, `steiner-trees.md`, `timing-correlation.md`.
+- Design pages: `timing-engine.md`, `timing-graph.md`, `constraint-resolution.md`, `delay-model.md`, `delay-calculation.md`, `steiner-trees.md`, `timing-correlation.md`.
 - Test: `nix develop -c cargo nextest run -p sc-timing`.
 
 ## Invariants
@@ -25,6 +25,7 @@ Layer 3, see `xtask/layers.toml`. Owns the core types of the timer (`types.rs`: 
 - The packed library is read-only after `PackedLib::build`; arcs keep `.sclib` order.
 - The core reads a design only through `TimingSource`; `graph/` never reads the design tables. The netlist source requires a uniquified design (`TIM0101`) and reads the hierarchy with `sc_db::hier`, as placement does.
 - `Graph::build` is deterministic: arcs are made in source order, vertices are numbered by `(level, source pin ID)`, fan-in and fan-out are in arc ID order, and a loop is broken at the arc with the lowest `(start pin ID, arc ID)`. Clock-to-output arcs and latch data-to-output arcs are cut from the levels; checks and disabled arcs never count.
+- `cons::resolve` walks the commands in file order and never ignores one: a form it does not resolve is `TIM0203`. Every query or bare name must find something (`TIM0201`); a bare name that two kinds of one priority match is `TIM0204`. A net is found by the flat name of every joined member and listed once. Values leave in ps and fF; a file without `set_units` takes the library units with `TIM0207`. Output order is the order of the keys (port, edge, analysis kind, clock), never hash order.
 - Arrays of values (`graph::Values`) are allocated with the graph; a value not computed is NaN.
 
 ## Recurring mistakes

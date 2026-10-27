@@ -2,7 +2,7 @@
 //!
 //! Without `-add_delay` a new I/O delay replaces the earlier ones of the same port, direction,
 //! minimum or maximum, and rise or fall; with it, delays of other clocks or clock edges stay
-//! next to it (timing spec section 6; `-add_delay` is in SDC 2.2 Table 6, p20 and p22).
+//! next to it (timing spec section 6; `-add_delay` is in SDC 2.2 p21 and p23).
 //! `-clock_fall` refers the delay to the falling edge of the clock.
 
 use std::collections::BTreeMap;

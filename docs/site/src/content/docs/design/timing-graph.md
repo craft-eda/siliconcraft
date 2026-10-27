@@ -11,7 +11,7 @@ The timer builds one levelised pin graph from a `TimingSource`. The core never r
 `TimingSource` has four methods:
 
 - `input(lib, job)` gives `GraphInput`: pins (`SrcPinRec`: ID, kind, cell, pin number in the cell), nets (`SrcNet`: name key, driver, sinks in ascending ID order, constant) and cells (`SrcCell`: a library cell, or arcs the source gives itself as `ArcModel`). Pin IDs are strictly ascending. `SrcPin` is an opaque number to the core.
-- `objects()` is an `ObjectIndex` for the constraint resolver: `find(kind, pattern, budget)` returns the objects of a `QueryKind` whose flat name matches a wildcard pattern, in index order, and charges every matching step to the budget (`TIM0107` when it runs out, naming the pattern). `kinds()` says which kinds the source answers; the Bit IR source answers ports and registers only.
+- `objects()` is an `ObjectIndex` for the constraint resolver: `find(kind, pattern, budget)` returns the objects of a `QueryKind` whose flat name matches a wildcard pattern, in index order, and charges every matching step to the budget (`TIM0107` when it runs out, naming the pattern). `kinds()` says which kinds the source answers; the Bit IR source answers ports and registers only. `name(obj)` is the name of an object, `all_names(obj)` every name it is found by (a joined net has one per member net), `port_kind(pin)` the direction of a port and `lib_cell(cell)` the library cell of a cell, for `all_inputs`, `all_outputs` and the pins of `all_registers`.
 - `names()` gives `Names` for messages (a pin name and a net name).
 - `location(pin)` gives the pin position in DBU, or `None` when it is not placed.
 
@@ -21,7 +21,7 @@ The timer builds one levelised pin graph from a `TimingSource`. The core never r
 
 `NetlistSource::new(&Snapshot)` flattens the design from `design.top`. A leaf instance is an instance of a library cell. The timer requires a uniquified design: a module with a second instance, or an instance inside it, is `TIM0101`, and the fix is `design.uniquify`. No top module is `TIM0102`. The walk and the net joining are `sc_db::hier`, the code that placement uses; the nets on the two sides of a module boundary are joined with a union-find whose root is the lowest net ID, so the joined net is named after its lowest-numbered member (with the path of its module) and the choice does not depend on the order the instances were read in.
 
-Flat names join the levels with `/` (`u1/g/A` is pin `A` of instance `g` in instance `u1`; a bus bit is `name[3]`). A source pin is the `PinId` of a leaf pin, or the number of pin rows plus the `PortId` of a port of the top module, so pins are in ascending order. The pins of module instances are not pins of the source. Name lookup matches the canonical name of a net only; a net that a module boundary joins is found by the name of its lowest-numbered member. A register for `all_registers` is a flop or a latch; clock gates are not.
+Flat names join the levels with `/` (`u1/g/A` is pin `A` of instance `g` in instance `u1`; a bus bit is `name[3]`). A source pin is the `PinId` of a leaf pin, or the number of pin rows plus the `PortId` of a port of the top module, so pins are in ascending order. The pins of module instances are not pins of the source. A net that a module boundary joins is found by the flat name of every member net and listed once, under its own name (that of the lowest-numbered member). A register for `all_registers` is a flop or a latch; clock gates are not.
 
 A pin whose name is not a signal pin of its cell is `TIM0106`. A net with two drivers that drive whatever else is on the net (cell outputs, input ports) is `TIM0104`. A bidirectional pin or port (`inout`) drives its net only when no such pin does, and then the one with the lowest ID drives and the others are sinks; otherwise every bidirectional pin is a sink. A model of tri-state buses is #198, and until it lands the timer does not see contention between bidirectional drivers. A design with library cell instances and no library set is `TIM0108`. A net with sinks and no driver is one folded `TIM0105` note: its sinks are unconstrained startpoints.
 
@@ -85,5 +85,4 @@ No crate gives a levelised CSR with arrays of values (see "Timing engine crate")
 - the speed task measures more than the budget per pin, or a level pass is not balanced (level sizes are in `level_start`);
 - tri-state buses get a model (#198; `TIM0104` and the rule for bidirectional pins then change);
 - case analysis (#127) disables arcs: `disabled` is the hook, and levels would have to be rebuilt;
-- a net that a module boundary joins must be found by the name of any member, not only its lowest-numbered one;
 - the shared-module error is lifted by flattening shared modules in the timer.
