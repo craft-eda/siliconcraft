@@ -68,6 +68,8 @@ pub struct NetlistSource {
     pin_base: u32,
     /// Exact names by kind, built on the first literal lookup.
     literal: [OnceLock<HashMap<String, Vec<ObjRef>>>; 5],
+    /// The live design nets of each flat net, ascending, built on the first use.
+    members: OnceLock<Vec<Vec<u32>>>,
 }
 
 fn count(n: usize) -> u32 {
@@ -159,6 +161,7 @@ impl NetlistSource {
             port_io,
             pin_base,
             literal: Default::default(),
+            members: OnceLock::new(),
         })
     }
 
@@ -239,6 +242,19 @@ impl NetlistSource {
         }
     }
 
+    /// The objects of `kind` with every name they are found by. A net has the flat name of each
+    /// design net that joined into it, so it appears once per member.
+    fn named_objects(&self, kind: QueryKind) -> Box<dyn Iterator<Item = (String, ObjRef)> + '_> {
+        if kind == QueryKind::Net {
+            return Box::new(
+                (0..self.d.nets.len())
+                    .filter(|&n| self.flat_net[n as usize] != NONE)
+                    .map(|n| (Names::net(self, n), ObjRef::Net(self.flat_net[n as usize]))),
+            );
+        }
+        Box::new(self.objects_of(kind).map(|o| (self.name(o), o)))
+    }
+
     /// `at` plus half of `off2`, rounded down.
     fn shifted(at: Point, off2: [i64; 2]) -> Option<Point> {
         let f = |a: Dbu, o: i64| Dbu::try_from(i64::from(a) + o.div_euclid(2)).ok();
@@ -294,21 +310,27 @@ impl ObjectIndex for NetlistSource {
             let slot = &self.literal[kind as usize];
             let map = slot.get_or_init(|| {
                 let mut m = HashMap::new();
-                for o in self.objects_of(kind) {
-                    m.entry(self.name(o)).or_insert_with(Vec::new).push(o);
+                for (name, o) in self.named_objects(kind) {
+                    m.entry(name).or_insert_with(Vec::new).push(o);
                 }
                 m
             });
-            return Ok(map.get(&lit).cloned().unwrap_or_default());
+            let mut hits = map.get(&lit).cloned().unwrap_or_default();
+            hits.sort_unstable();
+            hits.dedup();
+            return Ok(hits);
         }
         let mut hits = Vec::new();
-        for o in self.objects_of(kind) {
-            match pattern.matches(&self.name(o), budget) {
+        for (name, o) in self.named_objects(kind) {
+            match pattern.matches(&name, budget) {
                 Some(true) => hits.push(o),
                 Some(false) => {}
                 None => return Err(out_of_steps()),
             }
         }
+        // A net found by several member names is reported once.
+        hits.sort_unstable();
+        hits.dedup();
         Ok(hits)
     }
 
@@ -318,6 +340,43 @@ impl ObjectIndex for NetlistSource {
             ObjRef::Cell(c) => self.inst_name(self.cell_inst[c as usize]),
             ObjRef::Net(n) => Names::net(self, self.net_root[n as usize]),
         }
+    }
+
+    fn all_names(&self, obj: ObjRef) -> Vec<String> {
+        let ObjRef::Net(n) = obj else {
+            return vec![self.name(obj)];
+        };
+        let members = self.members.get_or_init(|| {
+            let mut m = vec![Vec::new(); self.net_root.len()];
+            for d in 0..self.d.nets.len() {
+                let f = self.flat_net[d as usize];
+                if f != NONE {
+                    m[f as usize].push(d);
+                }
+            }
+            m
+        });
+        members
+            .get(n as usize)
+            .map(|v| v.iter().map(|&d| Names::net(self, d)).collect())
+            .unwrap_or_default()
+    }
+
+    fn port_kind(&self, pin: SrcPin) -> Option<PinKind> {
+        let p = pin.0.checked_sub(self.pin_base)?;
+        if !self.ports.contains(&p) {
+            return None;
+        }
+        Some(match *self.d.ports.dir.get(p) {
+            PortDir::Input => PinKind::InPort,
+            PortDir::Inout => PinKind::InOutPort,
+            PortDir::Output => PinKind::OutPort,
+        })
+    }
+
+    fn lib_cell(&self, cell: u32) -> Option<LibCellId> {
+        let inst = *self.cell_inst.get(cell as usize)?;
+        self.master_of(inst).map(|(id, _)| id)
     }
 }
 

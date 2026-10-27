@@ -479,3 +479,24 @@ fn a_literal_name_finds_every_object_that_has_it() {
     // The pattern path agrees.
     assert_eq!(find(&src, QueryKind::Net, "a[?]"), literal);
 }
+
+#[test]
+fn a_joined_net_is_found_by_every_member_name_and_listed_once() {
+    // `a` and `u1/n` are one net, and so are `b` and `u1/m`; the roots are `a` and `b`.
+    let (fx, _) = hierarchy(false);
+    let src = NetlistSource::new(&fx.snap()).unwrap();
+    assert_eq!(find(&src, QueryKind::Net, "a"), ["a"]);
+    assert_eq!(find(&src, QueryKind::Net, "u1/n"), ["a"]);
+    assert_eq!(find(&src, QueryKind::Net, "u1/?"), ["a", "b"]);
+    assert_eq!(find(&src, QueryKind::Net, "*"), ["a", "b"]);
+    assert_eq!(find(&src, QueryKind::Net, "u1*"), ["a", "b"]);
+    // The member names of the first net.
+    let mut budget = u64::MAX;
+    let objs = src
+        .objects()
+        .find(QueryKind::Net, &Pattern::parse("a"), &mut budget)
+        .unwrap();
+    assert_eq!(src.objects().all_names(objs[0]), ["a", "u1/n"]);
+    // A cell has its one name.
+    assert_eq!(src.objects().all_names(ObjRef::Cell(0)), ["u1/g"]);
+}

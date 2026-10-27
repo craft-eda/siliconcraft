@@ -26,6 +26,45 @@ pub const LOOKUP_BUDGET: Code = Code::error("TIM0107");
 /// The design has library cell instances and no library set.
 pub const NO_LIBRARY: Code = Code::error("TIM0108");
 
+/// A constraint query or name resolves to nothing.
+pub const QUERY_EMPTY: Code = Code::error("TIM0201");
+/// A query uses `-regexp` or `-nocase`.
+pub const QUERY_FLAG: Code = Code::error("TIM0202");
+/// A constraint command that the timer does not resolve yet.
+pub const CMD_NOT_YET: Code = Code::error("TIM0203");
+/// A bare name matches objects of two kinds that the command accepts.
+pub const NAME_AMBIGUOUS: Code = Code::error("TIM0204");
+/// A driving cell, or a pin of it, is not in the library.
+pub const DRIVING_CELL_UNKNOWN: Code = Code::error("TIM0205");
+/// A file without `set_units` takes the units of the libraries.
+pub const UNITS_FROM_LIBRARY: Code = Code::note("TIM0207");
+/// A driving cell has no input transition.
+pub const DRIVE_NO_SLEW: Code = Code::note("TIM0208");
+/// Input ports have neither a driving cell nor an input transition.
+pub const PORT_NO_SLEW: Code = Code::note("TIM0209");
+/// Output ports have no load.
+pub const PORT_NO_LOAD: Code = Code::note("TIM0210");
+/// A load on a net, or a wire load on a port.
+pub const LOAD_NOT_PIN: Code = Code::error("TIM0211");
+/// The units of a file cannot be known.
+pub const UNITS_UNKNOWN: Code = Code::error("TIM0212");
+/// A `set_units` names a unit the timer does not know.
+pub const UNIT_NAME: Code = Code::error("TIM0213");
+/// A clock is defined twice.
+pub const CLOCK_TWICE: Code = Code::error("TIM0214");
+/// A clock has no waveform.
+pub const CLOCK_NO_WAVEFORM: Code = Code::note("TIM0215");
+/// A query returns objects of a kind the command does not accept.
+pub const WRONG_KIND: Code = Code::error("TIM0216");
+/// The source cannot answer a kind of query.
+pub const KIND_UNSUPPORTED: Code = Code::error("TIM0217");
+/// A driving cell does not determine its output pin or input pin.
+pub const DRIVING_PIN_UNCLEAR: Code = Code::error("TIM0218");
+/// The options of a command contradict each other.
+pub const OPTIONS_CONTRADICT: Code = Code::error("TIM0219");
+/// A port has a direction the command does not fit.
+pub const PORT_DIRECTION: Code = Code::error("TIM0220");
+
 /// Arcs with a delay table but no delay fit read their tables in estimate mode.
 pub const NO_FIT: Code = Code::note("TIM0302");
 /// Delay queries lay outside the fit range of their arc.
@@ -122,6 +161,158 @@ pub const CODES: &[CodeInfo] = &[
                       netlist was read with. Severity: error.",
     },
     CodeInfo {
+        code: QUERY_EMPTY,
+        summary: "constraint query resolves to nothing",
+        explanation: "An object query (`get_ports`, `get_pins`, `get_cells`, `get_nets`, \
+                      `get_clocks`, `all_inputs`, `all_outputs`, `all_registers`) or a bare \
+                      name in a constraint file matches no object of the kind the command \
+                      takes. The timer never reads an empty set as a silent no-op. The \
+                      message names the pattern; the location is the query in the file. \
+                      Correct the name or the pattern. Severity: error.",
+    },
+    CodeInfo {
+        code: QUERY_FLAG,
+        summary: "query with -regexp or -nocase",
+        explanation: "A query uses `-regexp` or `-nocase`. The timer matches the wildcards `*` \
+                      and `?` only, in the case of the name. Write the names with wildcards. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: CMD_NOT_YET,
+        summary: "constraint command not resolved yet",
+        explanation: "The constraint file has a command or an argument form that the timer \
+                      does not resolve yet: generated clocks and clock groups, and false \
+                      paths, multicycle paths and maximum delays. The message names the \
+                      command and the work that adds it. The command is never ignored. \
+                      Remove it to time the rest. Severity: error.",
+    },
+    CodeInfo {
+        code: NAME_AMBIGUOUS,
+        summary: "bare name matches two kinds of object",
+        explanation: "A bare name in an object list matches objects of two kinds that the \
+                      command accepts at the same priority, such as a port and a clock. The \
+                      timer does not pick one. The message names both kinds. Use \
+                      `get_ports` or `get_clocks` to say which is meant. Severity: error.",
+    },
+    CodeInfo {
+        code: DRIVING_CELL_UNKNOWN,
+        summary: "driving cell or pin not in the library",
+        explanation: "`set_driving_cell` names a library cell, a library, a pin or an arc that \
+                      the loaded libraries do not have. The message names what is missing. \
+                      Correct the name or load the library. Severity: error.",
+    },
+    CodeInfo {
+        code: UNITS_FROM_LIBRARY,
+        summary: "constraint file without units takes the library units",
+        explanation: "A constraint file has values in time or capacitance and no `set_units` \
+                      for it. SDC 2.2 publishes no default, so the timer takes the units of \
+                      the Liberty source recorded in the libraries. The message names the \
+                      file, the quantity and the unit. Add `set_units` to the file to state \
+                      the units. Severity: note.",
+    },
+    CodeInfo {
+        code: DRIVE_NO_SLEW,
+        summary: "driving cell without input transition",
+        explanation: "`set_driving_cell` has no `-input_transition_rise` or \
+                      `-input_transition_fall` for an input edge, so the slew at the input of \
+                      the driving cell is 0. The message names the command location and the \
+                      edges. Add the input transition to state the slew. Severity: note.",
+    },
+    CodeInfo {
+        code: PORT_NO_SLEW,
+        summary: "input ports without driving cell or input transition",
+        explanation: "Some input ports have neither `set_driving_cell` nor \
+                      `set_input_transition` for an edge and analysis kind, so their slew is \
+                      0. The message gives the count and names the first ports. Constrain \
+                      the ports to state the slew. Severity: note.",
+    },
+    CodeInfo {
+        code: PORT_NO_LOAD,
+        summary: "output ports without load",
+        explanation: "Some output ports have no `set_load` for the minimum or the maximum, so \
+                      that load is 0. The message gives the count and names the first ports. \
+                      Constrain the ports to state the load. Severity: note.",
+    },
+    CodeInfo {
+        code: LOAD_NOT_PIN,
+        summary: "load on a net or a wire load on a port",
+        explanation: "`set_load` is on a net, or on a port with `-wire_load`. The wire model \
+                      owns the capacitance of wires, so the timer takes the load of a port \
+                      only as a total or pin load. Set the load on the port without \
+                      `-wire_load`. Severity: error.",
+    },
+    CodeInfo {
+        code: UNITS_UNKNOWN,
+        summary: "units of a constraint file cannot be known",
+        explanation: "A constraint file has values in time or capacitance without \
+                      `set_units`, and the libraries cannot give the unit: none of them \
+                      records the units of its Liberty source, or two of them record \
+                      different ones. The message names the libraries. Add `set_units` to \
+                      the file. Severity: error.",
+    },
+    CodeInfo {
+        code: UNIT_NAME,
+        summary: "unit name not known",
+        explanation: "`set_units` gives a time or capacitance unit that the timer does not \
+                      know. Time units are s, ms, us, ns, ps and fs; capacitance units are F, \
+                      mF, uF, nF, pF and fF. The message names the unit. Severity: error.",
+    },
+    CodeInfo {
+        code: CLOCK_TWICE,
+        summary: "clock defined twice",
+        explanation: "A `create_clock` reuses the name of an earlier clock, or puts a clock on \
+                      a source that already has one without `-add`. The timer does not replace \
+                      clocks. The message names the clock and the earlier definition. Give the \
+                      clock a new name and `-add`, or remove the earlier command. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: CLOCK_NO_WAVEFORM,
+        summary: "clock without waveform",
+        explanation: "`create_clock` has no `-waveform`. The clock rises at 0 and falls at half \
+                      its period, which is the usual reading; SDC 2.2 does not publish a \
+                      default. The message names the clock. Add `-waveform` to state the \
+                      edges. Severity: note.",
+    },
+    CodeInfo {
+        code: WRONG_KIND,
+        summary: "query returns objects the command does not accept",
+        explanation: "An object query returns objects of a kind that the command does not \
+                      take, such as `get_cells` as the port of `set_input_delay`. The \
+                      message names the command argument and the kind. Use the query for the \
+                      kind the command takes. Severity: error.",
+    },
+    CodeInfo {
+        code: KIND_UNSUPPORTED,
+        summary: "source cannot answer this kind of query",
+        explanation: "The timing source names no objects of the kind that the query asks for, \
+                      so it cannot be resolved. A source for the Bit IR names ports and \
+                      registers only. The message names the kind. Severity: error.",
+    },
+    CodeInfo {
+        code: DRIVING_PIN_UNCLEAR,
+        summary: "driving cell pin not determined",
+        explanation: "`set_driving_cell` gives no `-pin` and the cell does not have exactly \
+                      one output, or gives no `-from_pin` and more than one input pin has an \
+                      arc to the output. The timer does not pick one. The message names the \
+                      cell and the candidates. Add `-pin` or `-from_pin`. Severity: error.",
+    },
+    CodeInfo {
+        code: OPTIONS_CONTRADICT,
+        summary: "options of a command contradict each other",
+        explanation: "A command selects early and late with two options that have no value in \
+                      common, such as `-min` with `-late`. The message names the command. \
+                      Remove one option. Severity: error.",
+    },
+    CodeInfo {
+        code: PORT_DIRECTION,
+        summary: "port direction does not fit the command",
+        explanation: "A port is the object of a command that needs another direction: an input \
+                      delay or a driving cell on an output port, or an output delay or a load \
+                      on an input port. The message names the port and the command. \
+                      Severity: error.",
+    },
+    CodeInfo {
         code: NO_FIT,
         summary: "arcs without a delay fit read their tables",
         explanation: "Some arcs have a delay table but no delay fit, for example an arc with a \
@@ -199,8 +390,10 @@ mod tests {
             seen.into_iter().collect::<Vec<_>>(),
             [
                 "TIM0001", "TIM0002", "TIM0101", "TIM0102", "TIM0103", "TIM0104", "TIM0105",
-                "TIM0106", "TIM0107", "TIM0108", "TIM0302", "TIM0303", "TIM0304", "TIM0305",
-                "TIM0306", "TIM0402"
+                "TIM0106", "TIM0107", "TIM0108", "TIM0201", "TIM0202", "TIM0203", "TIM0204",
+                "TIM0205", "TIM0207", "TIM0208", "TIM0209", "TIM0210", "TIM0211", "TIM0212",
+                "TIM0213", "TIM0214", "TIM0215", "TIM0216", "TIM0217", "TIM0218", "TIM0219",
+                "TIM0220", "TIM0302", "TIM0303", "TIM0304", "TIM0305", "TIM0306", "TIM0402"
             ]
         );
     }

@@ -202,6 +202,18 @@ pub trait ObjectIndex: Send + Sync {
 
     /// The name of an object, with `/` between the levels of the hierarchy.
     fn name(&self, obj: ObjRef) -> String;
+
+    /// Every name that [`ObjectIndex::find`] matches the object by. A net joined from several
+    /// nets of a hierarchy has the flat name of each member; every other object has its
+    /// [`ObjectIndex::name`] only.
+    fn all_names(&self, obj: ObjRef) -> Vec<String>;
+
+    /// The kind of a port: [`PinKind::InPort`], [`PinKind::OutPort`] or [`PinKind::InOutPort`].
+    /// `None` for a pin that is not a port of the design.
+    fn port_kind(&self, pin: SrcPin) -> Option<PinKind>;
+
+    /// The library cell of the cell at this index of [`GraphInput::cells`], if it is one.
+    fn lib_cell(&self, cell: u32) -> Option<LibCellId>;
 }
 
 /// A source of timing graphs.

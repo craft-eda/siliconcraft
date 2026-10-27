@@ -67,6 +67,22 @@ impl ObjectIndex for ToySource {
             ObjRef::Net(n) => format!("n{n}"),
         }
     }
+
+    fn all_names(&self, obj: ObjRef) -> Vec<String> {
+        vec![self.name(obj)]
+    }
+
+    fn port_kind(&self, pin: SrcPin) -> Option<PinKind> {
+        match pin.0 {
+            0 => Some(PinKind::InPort),
+            p if p == self.last() => Some(PinKind::OutPort),
+            _ => None,
+        }
+    }
+
+    fn lib_cell(&self, _cell: u32) -> Option<sc_core::id::LibCellId> {
+        None
+    }
 }
 
 impl TimingSource for ToySource {

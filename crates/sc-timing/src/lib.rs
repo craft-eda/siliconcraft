@@ -7,10 +7,13 @@
 //! - `wire`: net wiring; `wire::steiner` builds Steiner trees (FLUTE and Prim-Dijkstra).
 //! - `source`: the [`TimingSource`] contract and the netlist source.
 //! - `graph`: the levelised pin graph and the arrays of values.
+//! - `cons`: the stored constraints resolved against a source: clocks, I/O delays, loads and
+//!   drives.
 //!
 //! Results are bit-identical at any thread count. Values are `f64` in ps, fF and kOhm.
 
 pub mod codes;
+pub mod cons;
 pub mod delay;
 pub mod graph;
 pub mod knobs;

@@ -1,0 +1,706 @@
+//! Resolution of the stored constraints: clocks, I/O delays, loads, drives, latencies and
+//! uncertainties, against the names of a timing source and the vertices of its graph.
+//!
+//! The constraint model (`sc_db::constraints`) keeps commands in file order with unresolved
+//! queries. [`resolve`] walks them in that order, so a clock must be defined before a command
+//! that names it. All values come out in ps and fF.
+//!
+//! - `units`: the time and capacitance units of each file.
+//! - `query`: object queries and bare names.
+//! - `io`: I/O delays, loads, driving cells and input transitions.
+//!
+//! A command that the timer does not resolve yet (generated clocks and clock groups, and the
+//! exceptions) is `TIM0203`, never ignored. See the design page `constraint-resolution`.
+
+use sc_api::diag::{Diagnostic, Severity};
+use sc_core::id::LibCellId;
+use sc_db::LibSet;
+use sc_db::constraints::{
+    Cmd, Constraint, Constraints, EarlyLate, IoDir, MinMax, ObjSpec, RiseFall, SetupHold,
+};
+
+use crate::codes::{CLOCK_NO_WAVEFORM, CLOCK_TWICE, CMD_NOT_YET, INVARIANT, OPTIONS_CONTRADICT};
+use crate::delay::PackedLib;
+use crate::graph::Graph;
+use crate::source::{ObjRef, ObjectIndex};
+use crate::types::{ClockId, El, Rf, VertexId};
+
+mod io;
+mod query;
+#[cfg(test)]
+mod tests;
+mod units;
+
+use query::{Obj, Want};
+
+/// Glob steps one resolution may spend in all. A step is a few nanoseconds, so this bounds a
+/// resolution to a few seconds; it is a limit on hostile patterns, not a default of the model.
+const LOOKUP_STEPS: u64 = 1 << 30;
+
+/// How a generated clock derives from its master. Filled by Task 13.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GenSpec {
+    /// The division factor.
+    pub divide_by: Option<u32>,
+    /// The multiplication factor.
+    pub multiply_by: Option<u32>,
+    /// The edges of the master clock that make the edges of this clock.
+    pub edges: Option<Vec<u32>>,
+    /// The clock is inverted.
+    pub invert: bool,
+}
+
+/// A clock of the constraints.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clock {
+    /// The name.
+    pub name: String,
+    /// The period in ps.
+    pub period: f64,
+    /// The edge times in ps within the period: rise, fall, and so on.
+    pub edges: Vec<f64>,
+    /// The vertices the clock is defined on; empty for a virtual clock.
+    pub sources: Vec<VertexId>,
+    /// The master clock and the derivation of a generated clock. Task 13.
+    pub master: Option<(ClockId, GenSpec)>,
+}
+
+/// An input or output delay of one port, for one clock edge and one analysis kind.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IoDelay {
+    /// Input or output.
+    pub dir: IoDir,
+    /// The port.
+    pub port: VertexId,
+    /// The reference clock.
+    pub clock: ClockId,
+    /// The delay is relative to the falling edge of the clock.
+    pub clock_fall: bool,
+    /// Early (minimum) or late (maximum).
+    pub el: El,
+    /// The edge of the data at the port.
+    pub rf: Rf,
+    /// The delay in ps.
+    pub value: f64,
+}
+
+/// The slew at an input port, in ps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PortSlew {
+    /// The port.
+    pub port: VertexId,
+    /// The edge at the port.
+    pub rf: Rf,
+    /// Early (minimum) or late (maximum).
+    pub el: El,
+    /// The slew in ps.
+    pub value: f64,
+}
+
+/// A driving cell of an input port: the arc `from_pin` to `to_pin` of `cell` drives the port.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PortDrive {
+    /// The port.
+    pub port: VertexId,
+    /// The edge at the port (the output edge of the arc).
+    pub rf: Rf,
+    /// Early (minimum) or late (maximum).
+    pub el: El,
+    /// The library cell.
+    pub cell: LibCellId,
+    /// The pin index of the input of the arc in the cell.
+    pub from_pin: u16,
+    /// The pin index of the output of the arc in the cell.
+    pub to_pin: u16,
+    /// The slew in ps at `from_pin` for a rising and a falling input edge (`Rf` index).
+    pub in_slew: [f64; 2],
+}
+
+/// What a latency or an uncertainty is set on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// A clock.
+    Clock(ClockId),
+    /// A pin or port.
+    Pin(VertexId),
+}
+
+/// A clock latency in ps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Latency {
+    /// What the latency is on.
+    pub target: Target,
+    /// The clock that the latency is restricted to (`-clock`).
+    pub clock: Option<ClockId>,
+    /// A source latency; otherwise a network latency.
+    pub source: bool,
+    /// The edge.
+    pub rf: Rf,
+    /// Early or late.
+    pub el: El,
+    /// The latency in ps.
+    pub value: f64,
+}
+
+/// A clock uncertainty on a clock or a pin, in ps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UncertaintySimple {
+    /// What it is on.
+    pub target: Target,
+    /// The check.
+    pub sh: SetupHold,
+    /// The uncertainty in ps.
+    pub value: f64,
+}
+
+/// An inter-clock uncertainty in ps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UncertaintyPair {
+    /// The launch clock.
+    pub from: ClockId,
+    /// The edge of the launch clock.
+    pub from_edge: RiseFall,
+    /// The capture clock.
+    pub to: ClockId,
+    /// The edge of the capture clock.
+    pub to_edge: RiseFall,
+    /// The check.
+    pub sh: SetupHold,
+    /// The uncertainty in ps.
+    pub value: f64,
+}
+
+/// All clock uncertainties, in command order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Uncertainty {
+    /// Uncertainties on one clock or pin.
+    pub simple: Vec<UncertaintySimple>,
+    /// Uncertainties between two clocks.
+    pub pairs: Vec<UncertaintyPair>,
+}
+
+/// Clock groups. Filled by Task 13.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClockGroups;
+
+/// A timing exception. Filled by Task 12.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exception;
+
+/// The constraints resolved against a design, in ps and fF.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Resolved {
+    /// The clocks, in command order: `ClockId(i)` is `clocks[i]`.
+    pub clocks: Vec<Clock>,
+    /// The source vertices of the clocks with the clock on each.
+    pub clock_sources: Vec<(VertexId, ClockId)>,
+    /// The I/O delays, ordered by direction, port, early/late, rise/fall, clock and clock edge.
+    pub io_delays: Vec<IoDelay>,
+    /// The slew of every input port that no driving cell sets, ordered by port.
+    pub port_slew: Vec<PortSlew>,
+    /// The driving cells of input ports, ordered by port.
+    pub port_drive: Vec<PortDrive>,
+    /// The `[min, max]` load in fF of every output port, ordered by port. It is added to the
+    /// pin capacitance of the net; ports only.
+    pub out_load: Vec<(VertexId, [f64; 2])>,
+    /// The clock uncertainties.
+    pub uncertainty: Uncertainty,
+    /// The clock latencies.
+    pub latency: Vec<Latency>,
+    /// The clock groups. Task 13.
+    pub groups: Vec<ClockGroups>,
+    /// The exceptions. Task 12.
+    pub exceptions: Vec<Exception>,
+}
+
+/// The state of one resolution.
+pub(crate) struct Cx<'a> {
+    cons: &'a Constraints,
+    src: &'a dyn ObjectIndex,
+    g: &'a Graph,
+    lib: &'a PackedLib,
+    libs: Option<&'a LibSet>,
+    budget: u64,
+    diags: Vec<Diagnostic>,
+    clocks: Vec<Clock>,
+    units: units::Units,
+    io: io::IoState,
+}
+
+/// The edges a `-rise`/`-fall` selection stands for.
+pub(crate) fn rfs(rf: RiseFall) -> &'static [Rf] {
+    match rf {
+        RiseFall::Both => &Rf::ALL,
+        RiseFall::Rise => &[Rf::Rise],
+        RiseFall::Fall => &[Rf::Fall],
+    }
+}
+
+/// The analysis kinds a `-min`/`-max` selection stands for.
+pub(crate) fn els(mm: MinMax) -> &'static [El] {
+    match mm {
+        MinMax::Both => &El::ALL,
+        MinMax::Min => &[El::Early],
+        MinMax::Max => &[El::Late],
+    }
+}
+
+fn els_of(el: EarlyLate) -> &'static [El] {
+    match el {
+        EarlyLate::Both => &El::ALL,
+        EarlyLate::Early => &[El::Early],
+        EarlyLate::Late => &[El::Late],
+    }
+}
+
+/// Resolves the stored constraints.
+///
+/// `src` names the objects, `g` is the graph of the same source (its vertices are the values of
+/// [`VertexId`]), `lib` the packed library and `libs` the library set it was packed from; the
+/// set gives the units of a file without `set_units` and the cells of driving cells. All
+/// diagnostics come back with `Ok`, notes among them; with an error in any command the result
+/// is `Err` with every diagnostic, so one run reports every problem.
+///
+/// # Errors
+/// All diagnostics, when at least one is an error: `TIM0107`, `TIM0201` to `TIM0205`,
+/// `TIM0211` to `TIM0220`.
+pub fn resolve(
+    cons: &Constraints,
+    src: &dyn ObjectIndex,
+    g: &Graph,
+    lib: &PackedLib,
+    libs: Option<&LibSet>,
+) -> Result<(Resolved, Vec<Diagnostic>), Vec<Diagnostic>> {
+    let mut diags = Vec::new();
+    let units = units::Units::scan(cons, &mut diags);
+    let mut cx = Cx {
+        cons,
+        src,
+        g,
+        lib,
+        libs,
+        budget: LOOKUP_STEPS,
+        diags,
+        clocks: Vec::new(),
+        units,
+        io: io::IoState::default(),
+    };
+    let mut r = Resolved::default();
+    for k in &cons.cmds {
+        cx.command(k, &mut r);
+    }
+    cx.port_defaults();
+    cx.take_io(&mut r);
+    r.clock_sources = cx
+        .clocks
+        .iter()
+        .enumerate()
+        .flat_map(|(i, c)| {
+            c.sources
+                .iter()
+                .map(move |&v| (v, ClockId(u32::try_from(i).unwrap_or(u32::MAX))))
+        })
+        .collect();
+    r.clocks = cx.clocks;
+    let failed = cx.diags.iter().any(|d| d.severity() == Severity::Error);
+    if failed {
+        Err(cx.diags)
+    } else {
+        Ok((r, cx.diags))
+    }
+}
+
+impl Cx<'_> {
+    fn loc_of(&self, k: &Constraint) -> sc_api::diag::Location {
+        units::span(self.cons, k.file, k.at)
+    }
+
+    fn not_yet(&mut self, k: &Constraint, cmd: &str, task: &str) {
+        self.diags.push(
+            Diagnostic::new(
+                CMD_NOT_YET,
+                format!("`{cmd}` is not resolved yet; {task} adds it"),
+            )
+            .at(self.loc_of(k)),
+        );
+    }
+
+    #[allow(clippy::too_many_lines, reason = "one arm per command")]
+    fn command(&mut self, k: &Constraint, r: &mut Resolved) {
+        match &k.cmd {
+            Cmd::CurrentDesign { .. } | Cmd::SetUnits { .. } => {}
+            Cmd::CreateClock {
+                name,
+                period,
+                waveform,
+                sources,
+                add,
+            } => self.create_clock(
+                k,
+                name.as_deref(),
+                *period,
+                waveform.as_deref(),
+                sources,
+                *add,
+            ),
+            Cmd::CreateGeneratedClock { .. } => {
+                self.not_yet(k, "create_generated_clock", "Task 13");
+            }
+            Cmd::SetClockGroups { .. } => self.not_yet(k, "set_clock_groups", "Task 13"),
+            Cmd::SetFalsePath { .. } => self.not_yet(k, "set_false_path", "Task 12"),
+            Cmd::SetMulticyclePath { .. } => self.not_yet(k, "set_multicycle_path", "Task 12"),
+            Cmd::SetMaxDelay { .. } => self.not_yet(k, "set_max_delay", "Task 12"),
+            Cmd::SetClockLatency {
+                value,
+                source,
+                rf,
+                mm,
+                el,
+                clocks,
+                objects,
+            } => self.latency(k, r, *value, *source, *rf, *mm, *el, clocks, objects),
+            Cmd::SetClockUncertainty {
+                value,
+                sh,
+                from,
+                to,
+                objects,
+            } => self.uncertainty(k, r, *value, *sh, from.as_ref(), to.as_ref(), objects),
+            Cmd::SetIoDelay {
+                dir,
+                value,
+                clock,
+                clock_fall,
+                add_delay,
+                rf,
+                mm,
+                ports,
+            } => self.io_delay(
+                k,
+                *dir,
+                *value,
+                clock.as_ref(),
+                *clock_fall,
+                *add_delay,
+                *rf,
+                *mm,
+                ports,
+            ),
+            Cmd::SetLoad {
+                value,
+                mm,
+                kind,
+                objects,
+            } => self.set_load(k, *value, *mm, *kind, objects),
+            Cmd::SetDrivingCell {
+                lib_cell,
+                library,
+                pin,
+                from_pin,
+                rf,
+                mm,
+                input_transition_rise,
+                input_transition_fall,
+                ports,
+            } => self.driving_cell(
+                k,
+                &io::DrivingCell {
+                    lib_cell,
+                    library: library.as_deref(),
+                    pin: pin.as_deref(),
+                    from_pin: from_pin.as_deref(),
+                },
+                *rf,
+                *mm,
+                *input_transition_rise,
+                *input_transition_fall,
+                ports,
+            ),
+            Cmd::SetInputTransition {
+                value,
+                rf,
+                mm,
+                ports,
+            } => self.input_transition(k, *value, *rf, *mm, ports),
+        }
+    }
+
+    /// The vertex of a port or pin object.
+    fn vertex_of(&mut self, o: Obj, k: &Constraint) -> Option<VertexId> {
+        let Obj::Src(ObjRef::Port(p) | ObjRef::Pin(p)) = o else {
+            return None;
+        };
+        let Some(v) = self.g.vertex(p) else {
+            let name = self.src.name(ObjRef::Pin(p));
+            self.diags.push(
+                Diagnostic::new(
+                    INVARIANT,
+                    format!("pin `{name}` has no vertex in the graph"),
+                )
+                .at(self.loc_of(k)),
+            );
+            return None;
+        };
+        Some(VertexId(v))
+    }
+
+    /// The target of a latency or an uncertainty: a clock, or the vertex of a pin or port.
+    fn target_of(&mut self, o: Obj, k: &Constraint) -> Option<Target> {
+        match o {
+            Obj::Clock(c) => Some(Target::Clock(c)),
+            Obj::Src(_) => self.vertex_of(o, k).map(Target::Pin),
+        }
+    }
+
+    fn create_clock(
+        &mut self,
+        k: &Constraint,
+        name: Option<&str>,
+        period: f64,
+        waveform: Option<&[f64]>,
+        sources: &[ObjSpec],
+        add: bool,
+    ) {
+        let period_ps = self.ps(period, k.file, k.at);
+        let objs = if sources.is_empty() {
+            Some(Vec::new())
+        } else {
+            self.object_list(
+                sources,
+                k.file,
+                "create_clock source list",
+                &[&[Want::Port, Want::Pin]],
+            )
+        };
+        let (Some(period_ps), Some(objs)) = (period_ps, objs) else {
+            return;
+        };
+        let mut verts = Vec::new();
+        for &o in &objs {
+            match self.vertex_of(o, k) {
+                Some(v) => verts.push(v),
+                None => return,
+            }
+        }
+        let name = match (name, objs.first()) {
+            (Some(n), _) => n.to_owned(),
+            (None, Some(Obj::Src(first))) => self.src.name(*first),
+            (None, _) => {
+                self.diags.push(
+                    Diagnostic::new(INVARIANT, "a clock has neither a name nor a source")
+                        .at(self.loc_of(k)),
+                );
+                return;
+            }
+        };
+        if let Some(i) = self.clocks.iter().position(|c| c.name == name) {
+            self.diags.push(
+                Diagnostic::new(
+                    CLOCK_TWICE,
+                    format!("clock `{name}` is already defined (clock {i} of the file order)"),
+                )
+                .at(self.loc_of(k)),
+            );
+            return;
+        }
+        if !add
+            && let Some(c) = self
+                .clocks
+                .iter()
+                .find(|c| c.sources.iter().any(|s| verts.contains(s)))
+        {
+            let other = c.name.clone();
+            self.diags.push(
+                Diagnostic::new(
+                    CLOCK_TWICE,
+                    format!(
+                        "clock `{name}` is on a source that clock `{other}` is on, and has no \
+                         `-add`"
+                    ),
+                )
+                .at(self.loc_of(k)),
+            );
+            return;
+        }
+        let edges = if let Some(w) = waveform {
+            let mut edges = Vec::with_capacity(w.len());
+            for &t in w {
+                let Some(ps) = self.ps(t, k.file, k.at) else {
+                    return;
+                };
+                edges.push(ps);
+            }
+            edges
+        } else {
+            self.diags.push(
+                Diagnostic::new(
+                    CLOCK_NO_WAVEFORM,
+                    format!(
+                        "clock `{name}` has no `-waveform`; it rises at 0 and falls at half its \
+                         period"
+                    ),
+                )
+                .at(self.loc_of(k)),
+            );
+            vec![0.0, period_ps / 2.0]
+        };
+        self.clocks.push(Clock {
+            name,
+            period: period_ps,
+            edges,
+            sources: verts,
+            master: None,
+        });
+    }
+
+    /// The analysis kinds of `-min`/`-max` and `-early`/`-late` together.
+    fn el_set(&mut self, k: &Constraint, cmd: &str, mm: MinMax, el: EarlyLate) -> Option<Vec<El>> {
+        let both: Vec<El> = els(mm)
+            .iter()
+            .copied()
+            .filter(|e| els_of(el).contains(e))
+            .collect();
+        if both.is_empty() {
+            self.diags.push(
+                Diagnostic::new(
+                    OPTIONS_CONTRADICT,
+                    format!("{cmd}: the minimum or maximum option and the early or late option have no analysis kind in common"),
+                )
+                .at(self.loc_of(k)),
+            );
+            return None;
+        }
+        Some(both)
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "the fields of one command")]
+    fn latency(
+        &mut self,
+        k: &Constraint,
+        r: &mut Resolved,
+        value: f64,
+        source: bool,
+        rf: RiseFall,
+        mm: MinMax,
+        el: EarlyLate,
+        clocks: &[ObjSpec],
+        objects: &[ObjSpec],
+    ) {
+        let ps = self.ps(value, k.file, k.at);
+        let kinds = self.el_set(k, "set_clock_latency", mm, el);
+        let filter = if clocks.is_empty() {
+            Some(vec![None])
+        } else {
+            self.object_list(
+                clocks,
+                k.file,
+                "set_clock_latency -clock",
+                &[&[Want::Clock]],
+            )
+            .map(|v| {
+                v.into_iter()
+                    .map(|o| match o {
+                        Obj::Clock(c) => Some(c),
+                        Obj::Src(_) => None,
+                    })
+                    .collect()
+            })
+        };
+        let targets = self.object_list(
+            objects,
+            k.file,
+            "set_clock_latency object list",
+            &[&[Want::Clock, Want::Port, Want::Pin]],
+        );
+        let (Some(ps), Some(kinds), Some(filter), Some(targets)) = (ps, kinds, filter, targets)
+        else {
+            return;
+        };
+        for t in targets {
+            let Some(target) = self.target_of(t, k) else {
+                return;
+            };
+            for &clock in &filter {
+                for &rf in rfs(rf) {
+                    for &el in &kinds {
+                        r.latency.push(Latency {
+                            target,
+                            clock,
+                            source,
+                            rf,
+                            el,
+                            value: ps,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "the fields of one command")]
+    fn uncertainty(
+        &mut self,
+        k: &Constraint,
+        r: &mut Resolved,
+        value: f64,
+        sh: SetupHold,
+        from: Option<&sc_db::constraints::ClockSel>,
+        to: Option<&sc_db::constraints::ClockSel>,
+        objects: &[ObjSpec],
+    ) {
+        let Some(ps) = self.ps(value, k.file, k.at) else {
+            return;
+        };
+        if let (Some(from), Some(to)) = (from, to) {
+            let launch = self.object_list(
+                &from.clocks,
+                k.file,
+                "set_clock_uncertainty -from",
+                &[&[Want::Clock]],
+            );
+            let capture = self.object_list(
+                &to.clocks,
+                k.file,
+                "set_clock_uncertainty -to",
+                &[&[Want::Clock]],
+            );
+            let (Some(launch), Some(capture)) = (launch, capture) else {
+                return;
+            };
+            for lc in &launch {
+                for cc in &capture {
+                    let (Obj::Clock(lc), Obj::Clock(cc)) = (*lc, *cc) else {
+                        continue;
+                    };
+                    r.uncertainty.pairs.push(UncertaintyPair {
+                        from: lc,
+                        from_edge: from.edge,
+                        to: cc,
+                        to_edge: to.edge,
+                        sh,
+                        value: ps,
+                    });
+                }
+            }
+            return;
+        }
+        let Some(targets) = self.object_list(
+            objects,
+            k.file,
+            "set_clock_uncertainty object list",
+            &[&[Want::Clock, Want::Port, Want::Pin]],
+        ) else {
+            return;
+        };
+        for t in targets {
+            let Some(target) = self.target_of(t, k) else {
+                return;
+            };
+            r.uncertainty.simple.push(UncertaintySimple {
+                target,
+                sh,
+                value: ps,
+            });
+        }
+    }
+}

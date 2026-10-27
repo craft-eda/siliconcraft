@@ -1,0 +1,994 @@
+//! Tests of constraint resolution: SDC text through `sc_io::sdc::read` into a small design.
+
+#![allow(
+    clippy::many_single_char_names,
+    reason = "short names for ports and nets in resolution tests"
+)]
+
+use sc_api::diag::{Diagnostic, Location, Severity};
+use sc_db::constraints::{Cmd, Constraint, Constraints, SrcSpan, Unit};
+use sc_db::{LibSet, MasterRef, PortDir};
+use sc_kernel::Job;
+
+use super::{Resolved, Target, resolve};
+use crate::codes::{
+    CLOCK_NO_WAVEFORM, CLOCK_TWICE, CMD_NOT_YET, DRIVE_NO_SLEW, DRIVING_CELL_UNKNOWN,
+    DRIVING_PIN_UNCLEAR, LOAD_NOT_PIN, LOOKUP_BUDGET, NAME_AMBIGUOUS, OPTIONS_CONTRADICT,
+    PORT_DIRECTION, PORT_NO_LOAD, PORT_NO_SLEW, QUERY_EMPTY, QUERY_FLAG, UNIT_NAME,
+    UNITS_FROM_LIBRARY, UNITS_UNKNOWN, WRONG_KIND,
+};
+use crate::delay::testlib::{a_y, library, master, set};
+use crate::graph::Graph;
+use crate::source::netlist::NetlistSource;
+use crate::source::{ObjRef, TimingSource};
+use crate::testdb::{Fixture, leaf, libs, packed};
+use crate::types::{ClockId, El, Rf, VertexId};
+
+/// Units of 1 ps and 1 fF, so that numbers read as they are written.
+const U: &str = "set_units -time ps -capacitance fF\n";
+
+/// `top` with the input ports `i` (net `a`) and `clk` (net `clkn`), the output port `o` (net
+/// `b`) and an instance `u1` of the module `sub` with an inverter `g` from `a` to `b`.
+fn design() -> Fixture {
+    let mut fx = Fixture::new();
+    let inv = fx.cell("INV");
+    let top = fx.top;
+    fx.edit(|t| {
+        let sub = t.add_module("sub");
+        let n = t.add_net("n", sub).unwrap();
+        let m = t.add_net("m", sub).unwrap();
+        let p = t.add_port(sub, "p", None, PortDir::Input).unwrap();
+        let q = t.add_port(sub, "q", None, PortDir::Output).unwrap();
+        t.connect_port(p, Some(n)).unwrap();
+        t.connect_port(q, Some(m)).unwrap();
+        leaf(t, sub, "g", inv, &[("A", n), ("Y", m)]);
+        let a = t.add_net("a", top).unwrap();
+        let b = t.add_net("b", top).unwrap();
+        let clkn = t.add_net("clkn", top).unwrap();
+        let i = t.add_port(top, "i", None, PortDir::Input).unwrap();
+        let clk = t.add_port(top, "clk", None, PortDir::Input).unwrap();
+        let o = t.add_port(top, "o", None, PortDir::Output).unwrap();
+        t.connect_port(i, Some(a)).unwrap();
+        t.connect_port(clk, Some(clkn)).unwrap();
+        t.connect_port(o, Some(b)).unwrap();
+        let u1 = t.add_inst("u1", top, MasterRef::Module(sub)).unwrap();
+        for (port, net) in [("p", a), ("q", b)] {
+            let pin = t.add_pin(u1, port).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+    });
+    fx
+}
+
+/// The constraints of the files, as `Txn::add_constraints` would store them.
+fn parse(files: &[(&str, &str)]) -> Constraints {
+    let mut c = Constraints::default();
+    for (i, (name, text)) in files.iter().enumerate() {
+        let (cmds, _) = sc_io::sdc::read(text.as_bytes(), name)
+            .unwrap_or_else(|d| panic!("{name} does not read: {d:?}"));
+        c.files.push((*name).to_owned());
+        for mut k in cmds {
+            k.file = u32::try_from(i).unwrap();
+            c.cmds.push(k);
+        }
+    }
+    c
+}
+
+type Out = Result<(Resolved, Vec<Diagnostic>), Vec<Diagnostic>>;
+
+fn run_with(fx: &Fixture, cons: &Constraints, libs: Option<&LibSet>) -> Out {
+    let snap = fx.snap();
+    let src = NetlistSource::new(&snap).unwrap();
+    let lib = packed();
+    let input = src.input(&lib, &Job::new(None)).unwrap();
+    let (g, _) = Graph::build(&input, &lib, &Job::new(None), src.names()).unwrap();
+    resolve(cons, src.objects(), &g, &lib, libs)
+}
+
+/// Resolves SDC `text` in the library set of the design.
+fn run(fx: &Fixture, text: &str) -> Out {
+    let libs = fx.snap().design.libs.clone();
+    run_with(fx, &parse(&[("t.sdc", text)]), libs.as_deref())
+}
+
+fn ok(out: Out) -> (Resolved, Vec<Diagnostic>) {
+    out.unwrap_or_else(|d| panic!("resolution failed: {d:#?}"))
+}
+
+fn err(out: Out) -> Vec<Diagnostic> {
+    match out {
+        Ok((_, d)) => panic!("resolution passed with {d:#?}"),
+        // The notes that ride along with the errors are checked where they matter.
+        Err(d) => d
+            .into_iter()
+            .filter(|d| d.severity() == Severity::Error)
+            .collect(),
+    }
+}
+
+fn codes(d: &[Diagnostic]) -> Vec<&str> {
+    d.iter().map(|d| d.code().as_str()).collect()
+}
+
+fn only(d: &[Diagnostic], code: &str) -> Diagnostic {
+    let hits: Vec<_> = d.iter().filter(|d| d.code().as_str() == code).collect();
+    assert_eq!(hits.len(), 1, "{code} in {d:#?}");
+    hits[0].clone()
+}
+
+/// The vertex of the pin or port named `name`.
+fn vertex(fx: &Fixture, name: &str) -> VertexId {
+    let snap = fx.snap();
+    let src = NetlistSource::new(&snap).unwrap();
+    let lib = packed();
+    let input = src.input(&lib, &Job::new(None)).unwrap();
+    let (g, _) = Graph::build(&input, &lib, &Job::new(None), src.names()).unwrap();
+    let pin = g
+        .vertex_src
+        .iter()
+        .copied()
+        .find(|&p| src.names().pin(p) == name)
+        .unwrap_or_else(|| panic!("no pin {name}"));
+    VertexId(g.vertex(pin).unwrap())
+}
+
+fn span_text<'a>(src: &'a str, d: &Diagnostic) -> &'a str {
+    match &d.locations[..] {
+        [Location::Span { start, end, .. }] => &src[*start as usize..*end as usize],
+        other => panic!("expected one span, got {other:?}"),
+    }
+}
+
+const CLK: &str = "create_clock -name clk -period 10 -waveform {0 5} [get_ports clk]\n";
+
+#[test]
+fn query_resolving_to_nothing_is_tim0201() {
+    let fx = design();
+    let text = format!("{U}{CLK}set_input_delay 1 -clock clk [get_ports nope]\n");
+    let d = err(run(&fx, &text));
+    assert_eq!(codes(&d), [QUERY_EMPTY.as_str()]);
+    // The span is the query of the file.
+    let (cmds, _) = sc_io::sdc::read(text.as_bytes(), "t.sdc").unwrap();
+    let Cmd::SetIoDelay { ports, .. } = &cmds[2].cmd else {
+        panic!("not an I/O delay: {:?}", cmds[2].cmd);
+    };
+    let sc_db::constraints::ObjSpec::Query(q) = &ports[0] else {
+        panic!("not a query");
+    };
+    let Location::Span { start, end, .. } = d[0].locations[0] else {
+        panic!("no span");
+    };
+    assert_eq!((start, end), (q.at.start, q.at.end));
+    assert!(span_text(&text, &d[0]).contains("get_ports nope"));
+    assert!(d[0].message.contains("`nope`"), "{}", d[0].message);
+}
+
+#[test]
+fn bare_name_that_is_nothing_is_tim0201() {
+    let fx = design();
+    let text = format!("{U}{CLK}set_input_delay 1 -clock nope i\n");
+    let d = err(run(&fx, &text));
+    assert_eq!(codes(&d), [QUERY_EMPTY.as_str()]);
+    assert_eq!(span_text(&text, &d[0]), "nope");
+}
+
+#[test]
+fn every_pattern_of_a_query_must_match() {
+    let fx = design();
+    let text = format!("{U}{CLK}set_input_delay 1 -clock clk [get_ports {{i nope}}]\n");
+    let d = err(run(&fx, &text));
+    assert_eq!(codes(&d), [QUERY_EMPTY.as_str()]);
+    assert!(d[0].message.contains("`nope`"), "{}", d[0].message);
+}
+
+#[test]
+fn regexp_is_tim0202() {
+    let fx = design();
+    for flag in ["-regexp", "-nocase"] {
+        let text = format!("{U}{CLK}set_input_delay 1 -clock clk [get_ports {flag} {{i}}]\n");
+        let d = err(run(&fx, &text));
+        assert_eq!(codes(&d), [QUERY_FLAG.as_str()], "{flag}");
+        assert!(d[0].message.contains(flag), "{}", d[0].message);
+        assert!(span_text(&text, &d[0]).contains("get_ports"));
+    }
+}
+
+#[test]
+fn bare_name_port_and_clock_is_tim0204() {
+    let fx = design();
+    // `clk` is the port and the clock.
+    let text = format!("{U}{CLK}set_clock_uncertainty 1 clk\n");
+    let d = err(run(&fx, &text));
+    assert_eq!(codes(&d), [NAME_AMBIGUOUS.as_str()]);
+    assert!(
+        d[0].message.contains("both a clock and a port"),
+        "{}",
+        d[0].message
+    );
+    assert_eq!(span_text(&text, &d[0]), "clk");
+    // The queries say which is meant.
+    let text = format!("{U}{CLK}set_clock_uncertainty 1 [get_clocks clk]\n");
+    let (r, _) = ok(run(&fx, &text));
+    assert_eq!(r.uncertainty.simple.len(), 1);
+    assert_eq!(r.uncertainty.simple[0].target, Target::Clock(ClockId(0)));
+    let text = format!("{U}{CLK}set_clock_uncertainty 1 [get_ports clk]\n");
+    let (r, _) = ok(run(&fx, &text));
+    assert_eq!(
+        r.uncertainty.simple[0].target,
+        Target::Pin(vertex(&fx, "clk"))
+    );
+}
+
+fn sources_of(r: &Resolved, fx: &Fixture) -> Vec<VertexId> {
+    let _ = fx;
+    r.clocks[0].sources.clone()
+}
+
+#[test]
+fn star_matches_across_levels_as_text() {
+    let fx = design();
+    // `u1*` is plain text against the flat name `u1/g/A`: it spans the levels.
+    let (r, _) = ok(run(
+        &fx,
+        &format!("{U}create_clock -name c -period 10 [get_pins u1*]\n"),
+    ));
+    assert_eq!(
+        sources_of(&r, &fx),
+        [vertex(&fx, "u1/g/A"), vertex(&fx, "u1/g/Y")]
+    );
+    // A pattern that is not a prefix of the flat name matches nothing, however it would read
+    // level by level.
+    let text = format!("{U}create_clock -name c -period 10 [get_pins g/*]\n");
+    assert_eq!(codes(&err(run(&fx, &text))), [QUERY_EMPTY.as_str()]);
+    // `?` is one character, and it does not stop at `/` either.
+    let (r, _) = ok(run(
+        &fx,
+        &format!("{U}create_clock -name c -period 10 [get_pins u1?g?A]\n"),
+    ));
+    assert_eq!(sources_of(&r, &fx), [vertex(&fx, "u1/g/A")]);
+}
+
+#[test]
+fn hierarchical_flag_matches_any_level() {
+    let fx = design();
+    // Without the flag `A` is the full name, which no pin has.
+    let text = format!("{U}create_clock -name c -period 10 [get_pins A]\n");
+    assert_eq!(codes(&err(run(&fx, &text))), [QUERY_EMPTY.as_str()]);
+    // With it, the last level of `u1/g/A` is `A`.
+    let (r, _) = ok(run(
+        &fx,
+        &format!("{U}create_clock -name c -period 10 [get_pins -hierarchical A]\n"),
+    ));
+    assert_eq!(sources_of(&r, &fx), [vertex(&fx, "u1/g/A")]);
+    // The pattern is matched against the last level only: `u1*` is not a last level.
+    let text = format!("{U}create_clock -name c -period 10 [get_pins -hierarchical u1*]\n");
+    assert_eq!(codes(&err(run(&fx, &text))), [QUERY_EMPTY.as_str()]);
+    // A wildcard works on the last level.
+    let (r, _) = ok(run(
+        &fx,
+        &format!("{U}create_clock -name c -period 10 [get_pins -hierarchical ?]\n"),
+    ));
+    assert_eq!(
+        sources_of(&r, &fx),
+        [vertex(&fx, "u1/g/A"), vertex(&fx, "u1/g/Y")]
+    );
+}
+
+#[test]
+fn a_joined_net_is_found_by_any_member_name_and_reported_once() {
+    let fx = design();
+    // Nets `a` and `u1/n` are one net, named after the lower ID, `u1/n`.
+    for pat in ["u1/n", "a", "-hierarchical n", "{*/n}", "-hierarchical a"] {
+        let text = format!("{U}set_load 1 [get_nets {pat}]\n");
+        let d = err(run(&fx, &text));
+        assert_eq!(codes(&d), [LOAD_NOT_PIN.as_str()], "{pat}");
+        assert!(
+            d[0].message.contains("net `u1/n`"),
+            "{pat}: {}",
+            d[0].message
+        );
+    }
+    // All nets of the design once each, whatever the number of members.
+    let d = err(run(&fx, &format!("{U}set_load 1 [get_nets *]\n")));
+    let mut names: Vec<_> = d
+        .iter()
+        .map(|d| d.message.split('`').nth(1).unwrap().to_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["clkn", "u1/m", "u1/n"]);
+}
+
+#[test]
+fn virtual_clock_has_no_sources() {
+    let fx = design();
+    let (r, _) = ok(run(
+        &fx,
+        &format!("{U}create_clock -name v -period 4 -waveform {{1 3}}\n"),
+    ));
+    assert_eq!(r.clocks.len(), 1);
+    assert_eq!(r.clocks[0].name, "v");
+    assert_eq!(r.clocks[0].sources, Vec::<VertexId>::new());
+    assert_eq!(r.clock_sources, []);
+    assert_eq!(r.clocks[0].period.to_bits(), 4.0_f64.to_bits());
+    assert_eq!(r.clocks[0].edges, [1.0, 3.0]);
+}
+
+#[test]
+fn real_clock_has_sources_and_ids_follow_command_order() {
+    let fx = design();
+    let text = format!(
+        "{U}create_clock -name b -period 4 -waveform {{0 2}} [get_ports clk]\n\
+         create_clock -name a -period 8 -waveform {{0 4}} -add [get_ports clk]\n"
+    );
+    let (r, _) = ok(run(&fx, &text));
+    let clk = vertex(&fx, "clk");
+    assert_eq!(r.clocks[0].name, "b");
+    assert_eq!(r.clocks[1].name, "a");
+    assert_eq!(r.clock_sources, [(clk, ClockId(0)), (clk, ClockId(1))]);
+}
+
+#[test]
+fn clock_twice_is_tim0214() {
+    let fx = design();
+    let text = format!("{U}{CLK}create_clock -name clk -period 20 -waveform {{0 10}}\n");
+    let d = err(run(&fx, &text));
+    assert_eq!(codes(&d), [CLOCK_TWICE.as_str()]);
+    assert!(d[0].message.contains("`clk`"));
+    // A second clock on the same source without -add.
+    let text =
+        format!("{U}{CLK}create_clock -name other -period 20 -waveform {{0 10}} [get_ports clk]\n");
+    let d = err(run(&fx, &text));
+    assert_eq!(codes(&d), [CLOCK_TWICE.as_str()]);
+    assert!(d[0].message.contains("`other`") && d[0].message.contains("`clk`"));
+}
+
+#[test]
+fn clock_without_waveform_gets_half_period_with_a_note() {
+    let fx = design();
+    let (r, d) = ok(run(
+        &fx,
+        &format!("{U}create_clock -name c -period 10 [get_ports clk]\n"),
+    ));
+    assert_eq!(r.clocks[0].edges, [0.0, 5.0]);
+    let n = only(&d, CLOCK_NO_WAVEFORM.as_str());
+    assert_eq!(n.severity(), Severity::Note);
+    assert!(n.message.contains("`c`"));
+}
+
+#[test]
+fn set_units_ns_converts_to_ps() {
+    let fx = design();
+    let text = "set_units -time ns -capacitance pF\n\
+                create_clock -name clk -period 2 -waveform {0.5 1.5} [get_ports clk]\n\
+                set_input_delay 0.25 -clock clk [get_ports i]\n\
+                set_load 0.5 [get_ports o]\n";
+    let (r, d) = ok(run(&fx, text));
+    assert!(!codes(&d).contains(&UNITS_FROM_LIBRARY.as_str()), "{d:?}");
+    assert_eq!(r.clocks[0].period.to_bits(), 2000.0_f64.to_bits());
+    assert_eq!(r.clocks[0].edges, [500.0, 1500.0]);
+    assert!(
+        r.io_delays
+            .iter()
+            .all(|x| x.value.to_bits() == 250.0_f64.to_bits())
+    );
+    assert_eq!(r.io_delays.len(), 4);
+    assert_eq!(r.out_load, [(vertex(&fx, "o"), [500.0, 500.0])]);
+}
+
+#[test]
+fn units_apply_to_the_file_they_are_in() {
+    let fx = design();
+    let a =
+        "set_units -time ns -capacitance pF\ncreate_clock -name a -period 1 -waveform {0 0.5}\n";
+    let b =
+        "set_units -time ps -capacitance fF\ncreate_clock -name b -period 1 -waveform {0 0.5}\n";
+    let cons = parse(&[("a.sdc", a), ("b.sdc", b)]);
+    let libs = fx.snap().design.libs.clone();
+    let (r, _) = ok(run_with(&fx, &cons, libs.as_deref()));
+    assert_eq!(r.clocks[0].period.to_bits(), 1000.0_f64.to_bits());
+    assert_eq!(r.clocks[1].period.to_bits(), 1.0_f64.to_bits());
+}
+
+/// The test libraries with the given source units.
+fn libs_with_units(time_ps: f64, cap_ff: f64) -> LibSet {
+    let mut l = (*libs().libs[0].library).clone();
+    l.source_units = Some(sc_db::library::SourceUnits { time_ps, cap_ff });
+    set(vec![l])
+}
+
+#[test]
+fn missing_units_take_library_units_tim0207() {
+    let fx = design();
+    let text = "create_clock -name clk -period 3 -waveform {0 1} [get_ports clk]\n\
+                set_load 2 [get_ports o]\n";
+    let libs = libs_with_units(1000.0, 1000.0);
+    let (r, d) = ok(run_with(&fx, &parse(&[("t.sdc", text)]), Some(&libs)));
+    assert_eq!(r.clocks[0].period.to_bits(), 3000.0_f64.to_bits());
+    assert_eq!(r.out_load[0].1, [2000.0, 2000.0]);
+    // One note per quantity and file, naming the file and the unit.
+    let notes: Vec<_> = d
+        .iter()
+        .filter(|d| d.code().as_str() == UNITS_FROM_LIBRARY.as_str())
+        .collect();
+    assert_eq!(notes.len(), 2, "{d:#?}");
+    assert_eq!(notes[0].severity(), Severity::Note);
+    assert!(notes[0].message.contains("`t.sdc`") && notes[0].message.contains("time"));
+    assert!(notes[0].message.contains("1000 ps"), "{}", notes[0].message);
+    assert!(notes[1].message.contains("capacitance") && notes[1].message.contains("1000 fF"));
+}
+
+#[test]
+fn libraries_disagree_on_units_is_tim0212() {
+    let fx = design();
+    let mut a = library(
+        "liba",
+        sc_db::library::DelayKind::Liberty,
+        sc_db::library::Thresholds::default(),
+        vec![master("AA", a_y(1.0), vec![])],
+    );
+    a.source_units = Some(sc_db::library::SourceUnits {
+        time_ps: 1000.0,
+        cap_ff: 1.0,
+    });
+    let mut b = a.clone();
+    b.name = "libb".to_owned();
+    b.masters[0].name = "BB".to_owned();
+    b.source_units = Some(sc_db::library::SourceUnits {
+        time_ps: 1.0,
+        cap_ff: 1.0,
+    });
+    let libs = set(vec![a, b]);
+    let text = "create_clock -name clk -period 3 [get_ports clk]\n";
+    let d = err(run_with(&fx, &parse(&[("t.sdc", text)]), Some(&libs)));
+    assert_eq!(codes(&d), [UNITS_UNKNOWN.as_str()]);
+    let m = &d[0].message;
+    assert!(m.contains("`liba`") && m.contains("`libb`"), "{m}");
+    assert!(m.contains("1000 ps") && m.contains("1 ps"), "{m}");
+    // The capacitance agrees, so a file that gives its time units resolves.
+    let text = "set_units -time ps\ncreate_clock -name clk -period 3 -waveform {0 1} [get_ports clk]\n\
+                set_load 2 [get_ports o]\n";
+    let (r, _) = ok(run_with(&fx, &parse(&[("t.sdc", text)]), Some(&libs)));
+    assert_eq!(r.out_load[0].1, [2.0, 2.0]);
+}
+
+#[test]
+fn no_library_with_units_is_tim0212() {
+    let fx = design();
+    // The test libraries record no units.
+    let text = "create_clock -name clk -period 3 [get_ports clk]\n";
+    let d = err(run(&fx, text));
+    assert_eq!(codes(&d), [UNITS_UNKNOWN.as_str()]);
+    assert!(
+        d[0].message.contains("no library records"),
+        "{}",
+        d[0].message
+    );
+    assert!(d[0].message.contains("`t.sdc`"));
+    // No library set at all.
+    let d = err(run_with(&fx, &parse(&[("t.sdc", text)]), None));
+    assert_eq!(codes(&d), [UNITS_UNKNOWN.as_str()]);
+}
+
+#[test]
+fn unknown_unit_name_is_tim0213() {
+    let fx = design();
+    let mut cons = Constraints::default();
+    cons.files.push("t.sdc".to_owned());
+    cons.cmds.push(Constraint {
+        file: 0,
+        at: SrcSpan { start: 0, end: 20 },
+        cmd: Cmd::SetUnits {
+            time: Some(Unit {
+                multiplier: 1.0,
+                unit: "fortnight".to_owned(),
+            }),
+            capacitance: None,
+            resistance: None,
+            voltage: None,
+            current: None,
+            power: None,
+        },
+    });
+    let d = err(run_with(&fx, &cons, None));
+    assert_eq!(codes(&d), [UNIT_NAME.as_str()]);
+    assert!(d[0].message.contains("fortnight"));
+}
+
+fn delays(r: &Resolved) -> Vec<(El, Rf, u32, bool, f64)> {
+    r.io_delays
+        .iter()
+        .map(|x| (x.el, x.rf, x.clock.0, x.clock_fall, x.value))
+        .collect()
+}
+
+const TWO_CLOCKS: &str = "create_clock -name c0 -period 10 -waveform {0 5} [get_ports clk]\n\
+                          create_clock -name c1 -period 20 -waveform {0 10}\n";
+
+#[test]
+fn input_delay_without_add_replaces() {
+    let fx = design();
+    let text = format!(
+        "{U}{TWO_CLOCKS}set_input_delay 1 -clock c0 [get_ports i]\n\
+         set_input_delay 2 -clock c1 -max -rise [get_ports i]\n"
+    );
+    let (r, _) = ok(run(&fx, &text));
+    // The second command replaces the late rise delay of c0 only; the other three stay.
+    assert_eq!(
+        delays(&r),
+        [
+            (El::Early, Rf::Rise, 0, false, 1.0),
+            (El::Early, Rf::Fall, 0, false, 1.0),
+            (El::Late, Rf::Rise, 1, false, 2.0),
+            (El::Late, Rf::Fall, 0, false, 1.0),
+        ]
+    );
+    assert!(r.io_delays.iter().all(|x| x.port == vertex(&fx, "i")));
+}
+
+#[test]
+fn add_delay_keeps_both() {
+    let fx = design();
+    let text = format!(
+        "{U}{TWO_CLOCKS}set_input_delay 1 -clock c0 [get_ports i]\n\
+         set_input_delay 2 -clock c1 -max -rise -add_delay [get_ports i]\n\
+         set_input_delay 3 -clock c0 -clock_fall -max -rise -add_delay [get_ports i]\n"
+    );
+    let (r, _) = ok(run(&fx, &text));
+    assert_eq!(
+        delays(&r),
+        [
+            (El::Early, Rf::Rise, 0, false, 1.0),
+            (El::Early, Rf::Fall, 0, false, 1.0),
+            (El::Late, Rf::Rise, 0, false, 1.0),
+            (El::Late, Rf::Rise, 0, true, 3.0),
+            (El::Late, Rf::Rise, 1, false, 2.0),
+            (El::Late, Rf::Fall, 0, false, 1.0),
+        ]
+    );
+    // The same clock and edge with -add_delay replaces that delay.
+    let text = format!(
+        "{U}{TWO_CLOCKS}set_input_delay 1 -clock c0 -max -rise [get_ports i]\n\
+         set_input_delay 5 -clock c0 -max -rise -add_delay [get_ports i]\n"
+    );
+    let (r, _) = ok(run(&fx, &text));
+    assert_eq!(delays(&r), [(El::Late, Rf::Rise, 0, false, 5.0)]);
+}
+
+#[test]
+fn output_delay_is_kept_apart_from_input_delay() {
+    let fx = design();
+    let text = format!(
+        "{U}{TWO_CLOCKS}set_output_delay 4 -clock c0 [get_ports o]\n\
+         set_input_delay 1 -clock c0 [get_ports i]\n"
+    );
+    let (r, _) = ok(run(&fx, &text));
+    assert_eq!(r.io_delays.len(), 8);
+    let out: Vec<_> = r
+        .io_delays
+        .iter()
+        .filter(|x| x.dir == sc_db::constraints::IoDir::Output)
+        .collect();
+    assert_eq!(out.len(), 4);
+    assert!(
+        out.iter()
+            .all(|x| x.port == vertex(&fx, "o") && x.value.to_bits() == 4.0_f64.to_bits())
+    );
+}
+
+#[test]
+fn io_delay_on_the_wrong_direction_is_tim0220() {
+    let fx = design();
+    let text = format!("{U}{TWO_CLOCKS}set_input_delay 1 -clock c0 [get_ports o]\n");
+    let d = err(run(&fx, &text));
+    assert_eq!(codes(&d), [PORT_DIRECTION.as_str()]);
+    assert!(d[0].message.contains("`o`") && d[0].message.contains("output port"));
+}
+
+#[test]
+fn wrong_kind_is_tim0216() {
+    let fx = design();
+    let text = format!("{U}{TWO_CLOCKS}set_input_delay 1 -clock c0 [get_cells u1/g]\n");
+    let d = err(run(&fx, &text));
+    assert_eq!(codes(&d), [WRONG_KIND.as_str()]);
+    assert!(d[0].message.contains("cells"), "{}", d[0].message);
+}
+
+#[test]
+fn driving_cell_unknown_is_tim0205() {
+    let fx = design();
+    for (cmd, what) in [
+        (
+            "set_driving_cell -lib_cell NOPE [get_ports i]",
+            "no library cell `NOPE`",
+        ),
+        (
+            "set_driving_cell -lib_cell BUF -pin Z [get_ports i]",
+            "no pin `Z`",
+        ),
+        (
+            "set_driving_cell -lib_cell BUF -from_pin Y -pin Y [get_ports i]",
+            "no arc from `Y` to `Y`",
+        ),
+        (
+            "set_driving_cell -lib_cell BUF -library other [get_ports i]",
+            "not in `other`",
+        ),
+    ] {
+        let d = err(run(&fx, &format!("{U}{cmd}\n")));
+        assert_eq!(codes(&d), [DRIVING_CELL_UNKNOWN.as_str()], "{cmd}");
+        assert!(d[0].message.contains(what), "{cmd}: {}", d[0].message);
+    }
+    // No libraries at all.
+    let d = err(run_with(
+        &fx,
+        &parse(&[(
+            "t.sdc",
+            &format!("{U}set_driving_cell -lib_cell BUF [get_ports i]\n"),
+        )]),
+        None,
+    ));
+    assert_eq!(codes(&d), [DRIVING_CELL_UNKNOWN.as_str()]);
+}
+
+#[test]
+fn driving_cell_pin_not_determined_is_tim0218() {
+    let fx = design();
+    // The flop has one output, `Q`, but two inputs with arcs to it? No: CK only has the arc.
+    // The pad has two ports and no arc: no arc to its output is TIM0205; `PAD` with two
+    // outputs is not available, so the latch has arcs to Q from D and G.
+    let d = err(run(
+        &fx,
+        &format!("{U}set_driving_cell -lib_cell LAT [get_ports i]\n"),
+    ));
+    assert_eq!(codes(&d), [DRIVING_PIN_UNCLEAR.as_str()]);
+    assert!(d[0].message.contains("D, G"), "{}", d[0].message);
+    // Two outputs: the pad has Y and IO as an inout; `IO` is not an output, so `Y` is the one
+    // output and it has no arc.
+    let d = err(run(
+        &fx,
+        &format!("{U}set_driving_cell -lib_cell PAD [get_ports i]\n"),
+    ));
+    assert_eq!(codes(&d), [DRIVING_CELL_UNKNOWN.as_str()]);
+}
+
+#[test]
+fn driving_cell_resolves_the_arc_and_notes_the_missing_slew() {
+    let fx = design();
+    let text =
+        format!("{U}set_driving_cell -lib_cell BUF -input_transition_rise 12 [get_ports i]\n");
+    let (r, d) = ok(run(&fx, &text));
+    let buf = fx.cell("BUF");
+    let i = vertex(&fx, "i");
+    assert_eq!(r.port_drive.len(), 4);
+    for p in &r.port_drive {
+        assert_eq!(p.port, i);
+        assert_eq!(p.cell, buf);
+        // BUF has pins A and Y.
+        assert_eq!((p.from_pin, p.to_pin), (0, 1));
+        assert_eq!(p.in_slew, [12.0, 0.0]);
+    }
+    let n = only(&d, DRIVE_NO_SLEW.as_str());
+    assert_eq!(n.severity(), Severity::Note);
+    assert!(n.message.contains("for fall"), "{}", n.message);
+    // The port with a driving cell has no default slew; the clock port has.
+    assert!(r.port_slew.iter().all(|s| s.port == vertex(&fx, "clk")));
+}
+
+#[test]
+fn no_input_transition_is_zero_with_tim0209() {
+    let fx = design();
+    let (r, d) = ok(run(
+        &fx,
+        &format!("{U}set_input_transition 7 -max -rise [get_ports i]\n"),
+    ));
+    // `i` has the late rise slew; its other three and all four of `clk` are 0.
+    let of = |name: &str| -> Vec<(Rf, El, f64)> {
+        let v = vertex(&fx, name);
+        r.port_slew
+            .iter()
+            .filter(|s| s.port == v)
+            .map(|s| (s.rf, s.el, s.value))
+            .collect()
+    };
+    assert_eq!(
+        of("i"),
+        [
+            (Rf::Rise, El::Early, 0.0),
+            (Rf::Rise, El::Late, 7.0),
+            (Rf::Fall, El::Early, 0.0),
+            (Rf::Fall, El::Late, 0.0),
+        ]
+    );
+    assert_eq!(of("clk").len(), 4);
+    let n = only(&d, PORT_NO_SLEW.as_str());
+    assert_eq!(n.severity(), Severity::Note);
+    assert!(n.message.starts_with("2 input ports"), "{}", n.message);
+    assert!(n.message.contains("clk") && n.message.contains('i'));
+}
+
+#[test]
+fn constrained_inputs_have_no_tim0209() {
+    let fx = design();
+    let (_, d) = ok(run(
+        &fx,
+        &format!("{U}set_input_transition 7 [get_ports {{i clk}}]\n"),
+    ));
+    assert!(!codes(&d).contains(&PORT_NO_SLEW.as_str()), "{d:?}");
+}
+
+#[test]
+fn output_without_load_is_zero_with_tim0210() {
+    let fx = design();
+    let (r, d) = ok(run(&fx, ""));
+    assert_eq!(r.out_load, [(vertex(&fx, "o"), [0.0, 0.0])]);
+    let n = only(&d, PORT_NO_LOAD.as_str());
+    assert_eq!(n.severity(), Severity::Note);
+    assert!(n.message.starts_with("1 output ports"), "{}", n.message);
+    // A load on the minimum only leaves the maximum unset.
+    let (r, d) = ok(run(&fx, &format!("{U}set_load 3 -min [get_ports o]\n")));
+    assert_eq!(r.out_load[0].1, [3.0, 0.0]);
+    assert!(codes(&d).contains(&PORT_NO_LOAD.as_str()));
+    // A load for both: no note, and a later command replaces the value.
+    let (r, d) = ok(run(
+        &fx,
+        &format!("{U}set_load 3 [get_ports o]\nset_load 4 -pin_load [get_ports o]\n"),
+    ));
+    assert_eq!(r.out_load[0].1, [4.0, 4.0]);
+    assert!(!codes(&d).contains(&PORT_NO_LOAD.as_str()), "{d:?}");
+}
+
+#[test]
+fn set_load_on_net_is_tim0211() {
+    let fx = design();
+    let text = format!("{U}set_load 3 [get_nets u1/m]\n");
+    let d = err(run(&fx, &text));
+    assert_eq!(codes(&d), [LOAD_NOT_PIN.as_str()]);
+    assert!(d[0].message.contains("net `u1/m`"), "{}", d[0].message);
+    assert_eq!(span_text(&text, &d[0]), "set_load 3 [get_nets u1/m]");
+    // The wire of a port is the wire model's.
+    let d = err(run(
+        &fx,
+        &format!("{U}set_load 3 -wire_load [get_ports o]\n"),
+    ));
+    assert_eq!(codes(&d), [LOAD_NOT_PIN.as_str()]);
+    assert!(d[0].message.contains("port `o`"), "{}", d[0].message);
+    // A total or pin load on a port is fine.
+    let (r, _) = ok(run(
+        &fx,
+        &format!("{U}set_load 3 -pin_load [get_ports o]\n"),
+    ));
+    assert_eq!(r.out_load[0].1, [3.0, 3.0]);
+}
+
+#[test]
+fn bare_name_port_is_read_before_net() {
+    let fx = design();
+    // `o` is a port, and no net is called `o`; `b` is a net and no port.
+    let (r, _) = ok(run(&fx, &format!("{U}set_load 3 o\n")));
+    assert_eq!(r.out_load[0].1, [3.0, 3.0]);
+    let d = err(run(&fx, &format!("{U}set_load 3 b\n")));
+    assert_eq!(codes(&d), [LOAD_NOT_PIN.as_str()]);
+}
+
+#[test]
+fn latency_and_uncertainty_resolve_to_ps() {
+    let fx = design();
+    let text = "set_units -time ns -capacitance fF\n\
+                create_clock -name c0 -period 10 -waveform {0 5} [get_ports clk]\n\
+                create_clock -name c1 -period 10 -waveform {0 5}\n\
+                set_clock_latency 0.5 -source -rise -late [get_clocks c0]\n\
+                set_clock_uncertainty 0.1 -setup [get_clocks c0]\n\
+                set_clock_uncertainty 0.2 -from [get_clocks c0] -to [get_clocks c1]\n";
+    let (r, _) = ok(run(&fx, text));
+    assert_eq!(r.latency.len(), 1);
+    let l = &r.latency[0];
+    assert_eq!(
+        (l.target, l.source, l.rf, l.el, l.value.to_bits()),
+        (
+            Target::Clock(ClockId(0)),
+            true,
+            Rf::Rise,
+            El::Late,
+            500.0_f64.to_bits()
+        )
+    );
+    assert_eq!(r.uncertainty.simple.len(), 1);
+    assert_eq!(r.uncertainty.simple[0].value.to_bits(), 100.0_f64.to_bits());
+    assert_eq!(r.uncertainty.pairs.len(), 1);
+    let p = &r.uncertainty.pairs[0];
+    assert_eq!(
+        (p.from, p.to, p.value.to_bits()),
+        (ClockId(0), ClockId(1), 200.0_f64.to_bits())
+    );
+}
+
+#[test]
+fn contradicting_latency_options_are_tim0219() {
+    let fx = design();
+    let text = format!("{U}{CLK}set_clock_latency 1 -min -late [get_clocks clk]\n");
+    let d = err(run(&fx, &text));
+    assert_eq!(codes(&d), [OPTIONS_CONTRADICT.as_str()]);
+}
+
+#[test]
+fn generated_clock_before_task_13_is_tim0203() {
+    let fx = design();
+    let text = format!(
+        "{U}{CLK}create_generated_clock -name g -source [get_ports clk] -divide_by 2 [get_pins u1/g/Y]\n"
+    );
+    let d = err(run(&fx, &text));
+    assert_eq!(codes(&d), [CMD_NOT_YET.as_str()]);
+    assert!(
+        d[0].message.contains("create_generated_clock") && d[0].message.contains("Task 13"),
+        "{}",
+        d[0].message
+    );
+    assert_eq!(
+        span_text(&text, &d[0]).split_whitespace().next(),
+        Some("create_generated_clock")
+    );
+    // Each command that Tasks 12 and 13 add is refused by name, never ignored.
+    for (cmd, name, task) in [
+        (
+            "set_false_path -from [get_ports i]",
+            "set_false_path",
+            "Task 12",
+        ),
+        (
+            "set_multicycle_path 2 -setup -from [get_ports i]",
+            "set_multicycle_path",
+            "Task 12",
+        ),
+        (
+            "set_max_delay 3 -from [get_ports i]",
+            "set_max_delay",
+            "Task 12",
+        ),
+        (
+            "set_clock_groups -asynchronous -group [get_clocks clk] -group [get_clocks clk]",
+            "set_clock_groups",
+            "Task 13",
+        ),
+    ] {
+        let d = err(run(&fx, &format!("{U}{CLK}{cmd}\n")));
+        assert_eq!(codes(&d), [CMD_NOT_YET.as_str()], "{cmd}");
+        assert!(
+            d[0].message.contains(name) && d[0].message.contains(task),
+            "{}",
+            d[0].message
+        );
+    }
+}
+
+#[test]
+fn all_registers_with_flags_resolves_through_the_sequential_record() {
+    let mut fx = design();
+    let dff = fx.cell("DFF");
+    let top = fx.top;
+    fx.edit(|t| {
+        let d = t.add_net("d", top).unwrap();
+        let q = t.add_net("q", top).unwrap();
+        let ck = t.add_net("ck", top).unwrap();
+        leaf(t, top, "r_reg", dff, &[("D", d), ("CK", ck), ("Q", q)]);
+    });
+    for (flag, pin) in [
+        ("-clock_pins", "r_reg/CK"),
+        ("-data_pins", "r_reg/D"),
+        ("-output_pins", "r_reg/Q"),
+    ] {
+        let (r, _) = ok(run(
+            &fx,
+            &format!("{U}create_clock -name c -period 10 [all_registers {flag}]\n"),
+        ));
+        assert_eq!(sources_of(&r, &fx), [vertex(&fx, pin)], "{flag}");
+    }
+    // The cells are not a clock source.
+    let d = err(run(
+        &fx,
+        &format!("{U}create_clock -name c -period 10 [all_registers]\n"),
+    ));
+    assert_eq!(codes(&d), [WRONG_KIND.as_str()]);
+    // A clock filter needs the clock network.
+    let d = err(run(
+        &fx,
+        &format!(
+            "{U}{CLK}create_clock -name c2 -period 10 [all_registers -clock clk -clock_pins]\n"
+        ),
+    ));
+    assert_eq!(codes(&d), [CMD_NOT_YET.as_str()]);
+}
+
+#[test]
+fn all_inputs_and_outputs_follow_the_port_direction() {
+    let fx = design();
+    let (r, _) = ok(run(
+        &fx,
+        &format!(
+            "{U}{TWO_CLOCKS}set_input_delay 1 -clock c0 [all_inputs]\nset_output_delay 2 -clock c0 [all_outputs]\n"
+        ),
+    ));
+    let ports_in: std::collections::BTreeSet<_> = r
+        .io_delays
+        .iter()
+        .filter(|x| x.dir == sc_db::constraints::IoDir::Input)
+        .map(|x| x.port)
+        .collect();
+    assert_eq!(ports_in.into_iter().collect::<Vec<_>>(), {
+        let mut v = vec![vertex(&fx, "i"), vertex(&fx, "clk")];
+        v.sort();
+        v
+    });
+    let out: Vec<_> = r
+        .io_delays
+        .iter()
+        .filter(|x| x.dir == sc_db::constraints::IoDir::Output)
+        .map(|x| x.port)
+        .collect();
+    assert!(out.iter().all(|&p| p == vertex(&fx, "o")) && out.len() == 4);
+}
+
+#[test]
+#[allow(
+    clippy::items_after_statements,
+    reason = "the stub source is used by this test only"
+)]
+fn a_spent_lookup_budget_is_tim0107_with_the_query_span() {
+    let fx = design();
+    let snap = fx.snap();
+    let src = NetlistSource::new(&snap).unwrap();
+    let lib = packed();
+    let input = src.input(&lib, &Job::new(None)).unwrap();
+    let (g, _) = Graph::build(&input, &lib, &Job::new(None), src.names()).unwrap();
+    let text = format!("{U}create_clock -name c -period 10 [get_pins u1*]\n");
+    let cons = parse(&[("t.sdc", &text)]);
+    // A source that answers every lookup with a spent budget.
+    struct Broke<'a>(&'a dyn crate::source::ObjectIndex);
+    impl crate::source::ObjectIndex for Broke<'_> {
+        fn kinds(&self) -> crate::source::ObjKinds {
+            self.0.kinds()
+        }
+        fn find(
+            &self,
+            _: crate::source::QueryKind,
+            p: &sc_io::glob::Pattern,
+            _: &mut u64,
+        ) -> Result<Vec<ObjRef>, Diagnostic> {
+            Err(Diagnostic::new(
+                LOOKUP_BUDGET,
+                format!(
+                    "matching the pattern `{}` took more steps than the budget of the lookup allows",
+                    p.as_str()
+                ),
+            ))
+        }
+        fn name(&self, o: ObjRef) -> String {
+            self.0.name(o)
+        }
+        fn all_names(&self, o: ObjRef) -> Vec<String> {
+            self.0.all_names(o)
+        }
+        fn port_kind(&self, p: crate::source::SrcPin) -> Option<crate::source::PinKind> {
+            self.0.port_kind(p)
+        }
+        fn lib_cell(&self, c: u32) -> Option<sc_core::id::LibCellId> {
+            self.0.lib_cell(c)
+        }
+    }
+    let broke = Broke(src.objects());
+    let d = resolve(&cons, &broke, &g, &lib, None).unwrap_err();
+    let hit = only(&d, LOOKUP_BUDGET.as_str());
+    assert_eq!(span_text(&text, &hit), "[get_pins u1*]");
+    assert!(hit.message.contains("`u1*`"));
+}
+
+#[test]
+fn resolution_is_deterministic() {
+    let fx = design();
+    let text = format!(
+        "{U}{TWO_CLOCKS}set_input_delay 1 -clock c0 [all_inputs]\nset_input_transition 2 [all_inputs]\nset_load 3 [all_outputs]\n"
+    );
+    let a = ok(run(&fx, &text)).0;
+    let b = ok(run(&fx, &text)).0;
+    assert_eq!(a, b);
+}
