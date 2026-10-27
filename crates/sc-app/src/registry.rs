@@ -14,7 +14,7 @@ use crate::knobs::{DiagKnobs, RunKnobs};
 use crate::param_path::{classified_strings, is_file_param};
 use sc_frontend::FrontendKnobs;
 use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
-use sc_timing::TimingKnobs;
+use sc_timing::{TimingKnobs, WireKnobs};
 use sc_word::WordKnobs;
 use sc_worker::WorkerKnobs;
 
@@ -74,6 +74,7 @@ impl Registry {
         sc_api::command::Registry::add_knobs(&mut reg, WorkerKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, FrontendKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, TimingKnobs::defs());
+        sc_api::command::Registry::add_knobs(&mut reg, WireKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, vec![sc_kernel::backend_knob("sta")]);
         crate::builtin::add_all(&mut reg, build);
         crate::io::add_all(&mut reg, build);

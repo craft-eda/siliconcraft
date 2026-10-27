@@ -17,6 +17,25 @@ sc_api::knobs! {
         /// The Prim-Dijkstra weight of the path length from the driver, 0 for a minimum spanning tree and 1 for a shortest-path tree.
         /// Provisional, like `pd_degree`.
         pd_alpha: f64 = 0.45, range(0.0, 1.0), proposed, experimental, semantic;
+        /// What the driver of a net sees: `lumped` the total capacitance, `ceff` the effective
+        /// capacitance of the pi model of the net.
+        net_model: String = "ceff", one_of("lumped", "ceff"), literature("Dartu, Menezes, Pileggi, IEEE TCAD 15(5), 1996; OpenSTA default delay calculator"), experimental, semantic;
+        /// The steps of the effective-capacitance solve. Every solve runs exactly this
+        /// many, with no early exit. Proposed; measured against a converged solve, see the
+        /// design page.
+        ceff_iterations: i64 = 8, range(1, 100), proposed, experimental, semantic;
+        /// The wire model: `none` has no wire, `steiner` builds Steiner trees with unit RC and
+        /// needs a placed design.
+        wire: String = "none", one_of("none", "steiner"), proposed, experimental, semantic;
+    }
+}
+
+sc_api::knobs! {
+    /// Knobs of the wire model.
+    pub struct WireKnobs in "wire" {
+        /// The unit resistance and capacitance are the mean over the lowest this many routing
+        /// layers; 0 uses all of them. Proposed; set by the correlation.
+        layers: i64 = 0, range(0, i64::MAX), proposed, experimental, semantic;
     }
 }
 

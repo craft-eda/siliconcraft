@@ -135,12 +135,14 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | AIG | And-inverter graph: a logic network of two-input ANDs and inverted edges. |
 | Arrival time, required time | The latest (or earliest) time a signal reaches a pin, and the time by which it must arrive. |
 | BI1S | Batched Iterated 1-Steiner: a heuristic that adds Hanan grid points to a net while they shorten its minimum spanning tree (Kahng and Robins, 1992). It is the length oracle for FLUTE. |
+| Ceff | Effective capacitance: the single capacitance that makes a gate model produce the same output waveform as its RC load. We solve it with the Thevenin gate model of Dartu, Menezes and Pileggi (1996) on the pi model of the net. | `sc_timing::wire::ceff` |
 | Complemented edge | An edge that inverts the signal it carries, written as the low bit of a literal. |
 | CSR | Compressed sparse row: an offsets array plus an index array, used for adjacency such as net→pins. |
 | CTS | Clock tree synthesis. |
 | Cut | A set of nodes that separates a logic node from the primary inputs. Mapping covers the network with cuts. |
 | DEF | Design Exchange Format: placed and routed design data. |
 | DME | Deferred-merge embedding: a zero- or bounded-skew clock-tree construction method. |
+| Elmore delay | The first moment of the impulse response of a node of an RC tree, `sum_k R_ki C_k`; the time constant of its one-pole approximation. | `sc_timing::wire::elmore` |
 | Endpoint | A timing path end: a register data pin or a primary output. |
 | FFT density | Placement density modelled as an electrostatic field and solved with fast Fourier transforms (ePlace family). |
 | FLUTE | A lookup-table rectilinear Steiner tree algorithm (Chu and Wong, 2008): optimal up to degree 9, with net breaking above. |
@@ -157,11 +159,13 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Net breaking | FLUTE's way to solve a net with more than 9 pins: it splits the net at a pin or at a corner point into two smaller nets, solves them and joins the trees. |
 | NLDM | Non-linear delay model: Liberty lookup tables of delay and slew against input slew and load. |
 | PDK | Process design kit. |
+| Pi model | A reduced load of a net: a capacitor `C2` at the driver, a resistor `R` and a capacitor `C1` behind it, matching the first three terms of the driving-point admittance (O'Brien and Savarino, 1989). | `sc_timing::wire::pi` |
 | POWV, POST | A potentially optimal wirelength vector of a FLUTE group of nets with the same relative pin positions, and the potentially optimal Steiner tree that gives it. |
 | Prim-Dijkstra | A spanning tree that adds the pin and tree node that minimise `alpha * path length + distance`: Prim's tree at `alpha = 0`, Dijkstra's shortest-path tree at `alpha = 1`. |
 | SDC | Constraint format for clocks, I/O delays and exceptions. It uses Tcl syntax, but we parse it as data. |
 | Slack, WNS, TNS | Required minus arrival time for setup (arrival minus required for hold); the worst negative slack; the total of negative slacks over endpoints. |
 | Steiner tree | A minimum interconnect tree that may add branch points; used to estimate wirelength. |
+| Unit RC | The mean resistance and capacitance per micron of the horizontal and of the vertical routing layers, which the wire model applies to every tree edge. | `sc_timing::wire::unit_rc` |
 | Useful skew | Deliberately skewing clock arrivals to borrow time between pipeline stages. |
 | Utilisation | The sum of the cell instance areas over the core area; `floorplan.init` sizes the core from it. |
 | Weighted-average wirelength | A smooth approximation of HPWL used for gradient-based placement (Hsu et al., 2011). |

@@ -6,8 +6,27 @@ use sc_api::diag::{Code, CodeInfo};
 pub const INVARIANT: Code = Code::error("TIM0001");
 /// The timer state belongs to another design generation.
 pub const STALE: Code = Code::error("TIM0002");
+/// A pin of a net has no location under `timing.wire = steiner`.
+pub const PIN_UNPLACED: Code = Code::error("TIM0401");
 /// A FLUTE lookup table file is missing data or malformed.
 pub const LUT_DATA: Code = Code::error("TIM0402");
+/// A routing layer in use has no resistance, no capacitance or no direction.
+pub const LAYER_NO_RC: Code = Code::error("TIM0403");
+/// `timing.wire = steiner` was set and the design is not placed.
+pub const WIRE_NOT_PLACED: Code = Code::error("TIM0404");
+/// Nets whose pi model was not usable were timed as lumped capacitance.
+pub const PI_FALLBACK: Code = Code::note("TIM0405");
+/// Nets whose effective-capacitance solve did not give a usable value were timed as lumped
+/// capacitance.
+pub const CEFF_FALLBACK: Code = Code::note("TIM0406");
+/// Sinks whose waveform solve did not give a usable value were timed at their Elmore delay.
+pub const SINK_FALLBACK: Code = Code::note("TIM0407");
+/// The routing layers in use have no layer of one direction.
+pub const NO_DIRECTION_LAYER: Code = Code::error("TIM0408");
+/// The effective-capacitance solve of some nets did not converge in the configured steps.
+pub const CEFF_NO_CONVERGE: Code = Code::note("TIM0409");
+/// The delay table has no value at a load of the effective-capacitance solve.
+pub const CEFF_NO_TABLE: Code = Code::note("TIM0410");
 
 /// A module has more than one instance, so the flat netlist is not unique.
 pub const SHARED_MODULE: Code = Code::error("TIM0101");
@@ -384,6 +403,86 @@ pub const CODES: &[CodeInfo] = &[
                       variable. Correct the template in the library. Severity: error.",
     },
     CodeInfo {
+        code: PIN_UNPLACED,
+        summary: "pin without a location under the steiner wire model",
+        explanation: "`timing.wire = steiner` builds a tree from the pin locations of each net \
+                      and a pin of the net has none: its instance or port is not placed. The \
+                      message names the pin and the net. Place the design, or set \
+                      `timing.wire = none`. Severity: error.",
+    },
+    CodeInfo {
+        code: LAYER_NO_RC,
+        summary: "routing layer without resistance, capacitance or direction",
+        explanation: "The unit resistance and capacitance of a direction are the mean over the \
+                      routing layers in use (`wire.layers`). A layer in use has no resistance \
+                      per micron, no capacitance per micron, or a direction that is neither \
+                      horizontal nor vertical. The message names the layer and what is \
+                      missing. Add the values to the technology file, or lower `wire.layers` \
+                      below the layer. Severity: error.",
+    },
+    CodeInfo {
+        code: WIRE_NOT_PLACED,
+        summary: "steiner wire model needs a placed design",
+        explanation: "`timing.wire = steiner` reads the pin locations, and the design does not \
+                      have the fact `placed`. The message names the fact. Place the design, or \
+                      set `timing.wire = none`. Severity: error.",
+    },
+    CodeInfo {
+        code: PI_FALLBACK,
+        summary: "nets timed as lumped capacitance: pi model not usable",
+        explanation: "The pi model of a net comes from the first three moments of its driving \
+                      point admittance. For these nets the moments gave a pi with a negative or \
+                      non-finite element, so the driver sees the total capacitance of the net, \
+                      as with `timing.net_model = lumped`. The message gives the count and \
+                      names the first nets. Severity: note.",
+    },
+    CodeInfo {
+        code: CEFF_FALLBACK,
+        summary: "nets timed as lumped capacitance: effective capacitance not usable",
+        explanation: "The solve for the effective capacitance of these nets met a value that is \
+                      not finite, or the Jacobian of the inner solve of the driver ramp was \
+                      singular, so the driver sees the total capacitance of the net. The \
+                      message gives the count and names the first nets. Severity: note.",
+    },
+    CodeInfo {
+        code: CEFF_NO_CONVERGE,
+        summary: "effective capacitance solve did not converge",
+        explanation: "The safeguarded iteration for the effective capacitance of these nets \
+                      ended after `timing.ceff_iterations` steps with a residual above the \
+                      tolerance, or found no root between the near capacitance and the total; \
+                      the best iterate (the smallest residual) is the effective capacitance. \
+                      Or the inner solve of the driver ramp did not reach its bound, and the \
+                      driver sees the total capacitance. The driver delay and slew of these \
+                      nets are less certain. The message gives the count and names the first \
+                      nets, with the residual in fF for the first case. Raise \
+                      `timing.ceff_iterations`, or report the nets. Severity: note.",
+    },
+    CodeInfo {
+        code: CEFF_NO_TABLE,
+        summary: "delay table has no value at a load of the effective capacitance solve",
+        explanation: "The solve for the effective capacitance of these nets needs the delay \
+                      and slew of the driver arc at loads between the near capacitance and \
+                      the total of the net, and the arc has no table for the output edge at \
+                      one of them. The driver sees the total capacitance of the net. The \
+                      message gives the count and names the first nets. Severity: note.",
+    },
+    CodeInfo {
+        code: SINK_FALLBACK,
+        summary: "sinks timed at their Elmore delay: waveform solve not usable",
+        explanation: "The one-pole response of a sink to the driver waveform gave a crossing \
+                      time that is not finite. The wire delay of the sink is its Elmore delay \
+                      and its slew is the driver slew. The message gives the count and names \
+                      the first nets. Severity: note.",
+    },
+    CodeInfo {
+        code: NO_DIRECTION_LAYER,
+        summary: "no routing layer of a direction",
+        explanation: "The routing layers in use (`wire.layers`) have no horizontal layer or no \
+                      vertical layer, so one unit resistance and capacitance cannot be \
+                      formed. The message names the direction. Raise `wire.layers`, or add the \
+                      layers to the technology file. Severity: error.",
+    },
+    CodeInfo {
         code: LUT_DATA,
         summary: "FLUTE lookup table data missing or malformed",
         explanation: "A FLUTE lookup table file (`POWV9.dat` or `POST9.dat`) ends early, lacks a \
@@ -424,7 +523,8 @@ mod tests {
                 "TIM0205", "TIM0207", "TIM0208", "TIM0209", "TIM0210", "TIM0211", "TIM0212",
                 "TIM0213", "TIM0214", "TIM0215", "TIM0216", "TIM0217", "TIM0218", "TIM0219",
                 "TIM0220", "TIM0221", "TIM0222", "TIM0223", "TIM0302", "TIM0303", "TIM0304",
-                "TIM0305", "TIM0306", "TIM0402"
+                "TIM0305", "TIM0306", "TIM0401", "TIM0402", "TIM0403", "TIM0404", "TIM0405",
+                "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410"
             ]
         );
     }

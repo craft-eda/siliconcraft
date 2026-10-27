@@ -1,3 +1,268 @@
-//! Net wiring: the trees that the wire model measures.
+//! Net wiring: the trees that the wire model measures and the models built on them.
+//!
+//! - `steiner`: Steiner trees (FLUTE and Prim-Dijkstra).
+//! - `unit_rc`: the unit resistance and capacitance of the two routing directions.
+//! - `elmore`: the RC tree of a net and its Elmore delays.
+//! - `pi`: the pi model of the driving-point admittance of an RC tree.
+//! - `ceff`: the effective capacitance a driver sees.
+//! - `sink`: the delay and slew at a sink.
+//! - `cache`: the per-net results.
+//!
+//! The design page "Delay calculation" gives the decisions and their evidence.
 
+pub mod cache;
+pub mod ceff;
+pub mod elmore;
+pub mod pi;
+pub mod sink;
 pub mod steiner;
+pub mod unit_rc;
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::Point;
+
+use crate::codes::{
+    CEFF_FALLBACK, CEFF_NO_CONVERGE, CEFF_NO_TABLE, PI_FALLBACK, PIN_UNPLACED, SINK_FALLBACK,
+    WIRE_NOT_PLACED,
+};
+
+/// Why a simpler model stood in for the one that was asked for. Each reason has its own note
+/// code; the caller counts them with a [`FallbackLog`] and reports them at the end of a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fallback {
+    /// The moments gave a pi with a negative or non-finite element: the driver sees the total
+    /// capacitance (`TIM0405`).
+    Pi = 0,
+    /// A value of the effective-capacitance solve was not finite, or the Jacobian of its inner
+    /// solve was singular: the driver sees the total capacitance (`TIM0406`).
+    Ceff = 1,
+    /// A sink waveform crossing was not finite: Elmore delay and driver slew (`TIM0407`).
+    Sink = 2,
+    /// The effective-capacitance iteration ended above its tolerance (the best iterate is
+    /// used), or its inner solve did not converge (the total capacitance is used) (`TIM0409`).
+    CeffNoConverge = 3,
+    /// The delay table has no value at a load of the solve: the driver sees the total
+    /// capacitance (`TIM0410`).
+    CeffNoTable = 4,
+}
+
+impl Fallback {
+    const ALL: [Fallback; 5] = [
+        Fallback::Pi,
+        Fallback::Ceff,
+        Fallback::Sink,
+        Fallback::CeffNoConverge,
+        Fallback::CeffNoTable,
+    ];
+
+    fn idx(self) -> usize {
+        self as usize
+    }
+}
+
+/// The nets that fell back to a simpler model during one run, per reason.
+///
+/// Record in net order so the first nets named are the same on every run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FallbackLog {
+    counts: [u64; 5],
+    first: [Vec<String>; 5],
+}
+
+/// How many net names a note carries.
+const NAMED: usize = 3;
+
+impl FallbackLog {
+    /// Records that `net` fell back for `why`.
+    pub fn record(&mut self, why: Fallback, net: &str) {
+        self.record_with(why, net, None);
+    }
+
+    /// Records that `net` fell back for `why`, with a detail (the residual of a solve) that
+    /// the note shows after the net name.
+    pub fn record_with(&mut self, why: Fallback, net: &str, detail: Option<&str>) {
+        let i = why.idx();
+        self.counts[i] += 1;
+        if self.first[i].len() < NAMED {
+            self.first[i].push(match detail {
+                Some(d) => format!("{net} ({d})"),
+                None => net.to_owned(),
+            });
+        }
+    }
+
+    /// The count of nets that fell back for `why`.
+    #[must_use]
+    pub fn count(&self, why: Fallback) -> u64 {
+        self.counts[why.idx()]
+    }
+
+    /// One note per reason that occurred, in the order pi, Ceff, sink, Ceff not converged, Ceff no table.
+    #[must_use]
+    pub fn notes(&self) -> Vec<Diagnostic> {
+        Fallback::ALL
+            .iter()
+            .filter(|w| self.counts[w.idx()] > 0)
+            .map(|&w| {
+                let (code, what) = match w {
+                    Fallback::Pi => (
+                        PI_FALLBACK,
+                        "nets have a pi model that is not usable and were timed as lumped capacitance",
+                    ),
+                    Fallback::Ceff => (
+                        CEFF_FALLBACK,
+                        "nets have an effective capacitance that is not usable and were timed as lumped capacitance",
+                    ),
+                    Fallback::CeffNoConverge => (
+                        CEFF_NO_CONVERGE,
+                        "nets have an effective capacitance solve that did not converge in the configured steps",
+                    ),
+                    Fallback::CeffNoTable => (
+                        CEFF_NO_TABLE,
+                        "nets have a driver arc with no table value at a load of the effective capacitance solve and were timed as lumped capacitance",
+                    ),
+                    Fallback::Sink => (
+                        SINK_FALLBACK,
+                        "nets have a sink waveform that is not usable and were timed at their Elmore delay",
+                    ),
+                };
+                Diagnostic::new(
+                    code,
+                    format!(
+                        "{} {what}; first: {}",
+                        self.counts[w.idx()],
+                        self.first[w.idx()].join(", ")
+                    ),
+                )
+            })
+            .collect()
+    }
+}
+
+/// A pin of a net for the tree builder: its location if placed, its ID and its name.
+#[derive(Clone, Debug)]
+pub struct NetPin {
+    /// The location, `None` for a pin that is not placed.
+    pub at: Option<Point>,
+    /// The pin ID, the tie-break of the tree builder.
+    pub id: u32,
+    /// The pin name, for messages.
+    pub name: String,
+}
+
+/// `timing.wire = steiner` needs the fact `placed`.
+///
+/// # Errors
+/// `TIM0404` naming the fact when `placed` is false.
+pub fn require_placed(placed: bool) -> Result<(), Diagnostic> {
+    if placed {
+        Ok(())
+    } else {
+        Err(Diagnostic::new(
+            WIRE_NOT_PLACED,
+            "`timing.wire = steiner` needs the fact `placed` and the design does not have it",
+        ))
+    }
+}
+
+/// The located pins of net `net` for [`steiner::steiner`], the driver first.
+///
+/// # Errors
+/// `TIM0401` naming the first pin without a location.
+pub fn located_pins(net: &str, pins: &[NetPin]) -> Result<Vec<(Point, u32)>, Diagnostic> {
+    pins.iter()
+        .map(|p| {
+            p.at.map(|at| (at, p.id)).ok_or_else(|| {
+                Diagnostic::new(
+                    PIN_UNPLACED,
+                    format!("pin `{}` of net `{net}` has no location", p.name),
+                )
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steiner_without_placed_is_tim0404() {
+        assert!(require_placed(true).is_ok());
+        let e = require_placed(false).unwrap_err();
+        assert_eq!(*e.code(), WIRE_NOT_PLACED);
+        assert!(e.message.contains("`placed`"), "{}", e.message);
+    }
+
+    #[test]
+    fn unplaced_pin_under_steiner_is_tim0401() {
+        let pin = |at: Option<(i32, i32)>, id, name: &str| NetPin {
+            at: at.map(|(x, y)| Point { x, y }),
+            id,
+            name: name.to_owned(),
+        };
+        let ok = located_pins(
+            "n1",
+            &[pin(Some((1, 2)), 7, "u1/Y"), pin(Some((3, 4)), 8, "u2/A")],
+        );
+        assert_eq!(
+            ok.unwrap(),
+            vec![(Point { x: 1, y: 2 }, 7), (Point { x: 3, y: 4 }, 8)]
+        );
+        let e = located_pins(
+            "n1",
+            &[
+                pin(Some((1, 2)), 7, "u1/Y"),
+                pin(None, 8, "u2/A"),
+                pin(None, 9, "u3/A"),
+            ],
+        )
+        .unwrap_err();
+        assert_eq!(*e.code(), PIN_UNPLACED);
+        assert_eq!(e.message, "pin `u2/A` of net `n1` has no location");
+    }
+
+    #[test]
+    fn a_solve_that_did_not_converge_has_its_own_note_with_the_residual() {
+        let mut log = FallbackLog::default();
+        log.record_with(Fallback::CeffNoConverge, "n7", Some("residual 0.87 fF"));
+        log.record_with(Fallback::CeffNoConverge, "n9", Some("residual 2.1 fF"));
+        let notes = log.notes();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(*notes[0].code(), crate::codes::CEFF_NO_CONVERGE);
+        assert_eq!(
+            notes[0].message,
+            "2 nets have an effective capacitance solve that did not converge in the configured \
+             steps; first: n7 (residual 0.87 fF), n9 (residual 2.1 fF)"
+        );
+        // It is not the note of a solve that could not run.
+        assert_eq!(log.count(Fallback::Ceff), 0);
+    }
+
+    #[test]
+    fn fallback_notes_count_per_reason_and_name_the_first_nets() {
+        let mut log = FallbackLog::default();
+        assert_eq!(log.notes().len(), 0);
+        for n in ["a", "b", "c", "d"] {
+            log.record(Fallback::Ceff, n);
+        }
+        log.record(Fallback::Pi, "z");
+        assert_eq!(log.count(Fallback::Ceff), 4);
+        let notes = log.notes();
+        assert_eq!(notes.len(), 2);
+        assert_eq!(*notes[0].code(), PI_FALLBACK);
+        assert!(notes[0].message.starts_with("1 nets have a pi model"));
+        assert!(notes[0].message.ends_with("first: z"));
+        assert_eq!(*notes[1].code(), CEFF_FALLBACK);
+        assert!(
+            notes[1].message.starts_with("4 nets"),
+            "{}",
+            notes[1].message
+        );
+        assert!(
+            notes[1].message.ends_with("first: a, b, c"),
+            "{}",
+            notes[1].message
+        );
+    }
+}
