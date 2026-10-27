@@ -5,7 +5,9 @@
 //! Yosys (ISC, `SC_YOSYS`) runs as a separate process from `nix develop .#ref`, never linked.
 //! The smoke design is synthesised twice; the two netlists must be byte-identical and the
 //! area and the cell count must be the expected ones. kepler-formal (`SC_KEPLER`) then checks
-//! the two netlists against each other, which proves that the pinned binary runs.
+//! the two netlists against each other, which proves that the pinned binary runs. Last, the
+//! golden form of the RTL (`bench/reference/golden.ys`) is checked against the netlist with the
+//! sequential check (`-v sec`), with a negative control.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -16,6 +18,11 @@ use serde::Deserialize;
 
 /// The script, relative to the workspace root.
 const SCRIPT: &str = "bench/reference/synth.ys";
+/// The script of the golden form of the RTL and its gate map, relative to the workspace root.
+const GOLDEN: &str = "bench/reference/golden.ys";
+const GOLDEN_MAP: &str = "bench/reference/golden_map.v";
+/// The reset of the sequential check: the port and the active level.
+const SEC_RESET: &str = "rst_n=0";
 /// The library and design entries, relative to the workspace root.
 const CONFIG: &str = "bench/reference/synth.toml";
 /// The design of the smoke test.
@@ -62,6 +69,7 @@ pub struct Paths<'a> {
     pub lib: &'a Path,
     pub constr_file: &'a Path,
     pub out: &'a Path,
+    pub golden_map: &'a Path,
 }
 
 /// The text of the constraint file of `abc -constr`.
@@ -98,6 +106,7 @@ pub fn fill(template: &str, design: &Design, lib: &Library, paths: &Paths) -> Re
         ("tielo_cell", lib.tielo.cell.clone()),
         ("tielo_pin", lib.tielo.pin.clone()),
         ("out", paths.out.display().to_string()),
+        ("golden_map", paths.golden_map.display().to_string()),
     ];
     // Comment lines document the script and may name fields; only commands are filled.
     let mut text = String::new();
@@ -158,16 +167,19 @@ fn yosys(bin: &Path, args: &[&str]) -> Result<String> {
     Ok(text)
 }
 
-/// Synthesises `design` into `out` and returns the cell count and the area of the netlist.
-fn synthesise(
+/// Runs the script `script_rel` for design `name` into `out` and returns the design and the
+/// path of its Liberty file.
+#[allow(clippy::too_many_arguments)]
+fn run_script<'a>(
     root: &Path,
     bin: &Path,
-    cfg: &Config,
+    cfg: &'a Config,
     name: &str,
+    script_rel: &str,
     lib_root: &Path,
     dir: &Path,
     out: &Path,
-) -> Result<(u64, String)> {
+) -> Result<(&'a Design, PathBuf)> {
     let design = cfg
         .design
         .get(name)
@@ -183,8 +195,9 @@ fn synthesise(
     let constr = dir.join("constr.txt");
     std::fs::write(&constr, constr_text(lib))?;
     let sources: Vec<PathBuf> = design.sources.iter().map(|s| root.join(s)).collect();
-    let template = std::fs::read_to_string(root.join(SCRIPT))
-        .with_context(|| format!("cannot read {SCRIPT}"))?;
+    let template = std::fs::read_to_string(root.join(script_rel))
+        .with_context(|| format!("cannot read {script_rel}"))?;
+    let golden_map = root.join(GOLDEN_MAP);
     let script = fill(
         &template,
         design,
@@ -194,11 +207,26 @@ fn synthesise(
             lib: &lib_file,
             constr_file: &constr,
             out,
+            golden_map: &golden_map,
         },
     )?;
     let script_file = dir.join("synth.ys");
     std::fs::write(&script_file, script)?;
     yosys(bin, &["-q", "-s", &script_file.display().to_string()])?;
+    Ok((design, lib_file))
+}
+
+/// Synthesises `design` into `out` and returns the cell count and the area of the netlist.
+fn synthesise(
+    root: &Path,
+    bin: &Path,
+    cfg: &Config,
+    name: &str,
+    lib_root: &Path,
+    dir: &Path,
+    out: &Path,
+) -> Result<(u64, String)> {
+    let (design, lib_file) = run_script(root, bin, cfg, name, SCRIPT, lib_root, dir, out)?;
     let stat = format!(
         "read_liberty -lib {lib}; read_verilog {out}; hierarchy -top {top}; stat -liberty {lib}",
         lib = lib_file.display(),
@@ -227,6 +255,26 @@ fn kepler(bin: &Path, dir: &Path, a: &Path, b: &Path, lib: &Path) -> Result<Stri
     if !out.status.success() {
         bail!("kepler-formal exited with {}:\n{text}", out.status);
     }
+    Ok(text)
+}
+
+/// Runs kepler-formal sequential equivalence (`-v sec`) of the golden netlist `a` against the
+/// netlist `b`, with one reset cycle on `rst_n`, and returns its combined output.
+fn kepler_sec(bin: &Path, dir: &Path, a: &Path, b: &Path, lib: &Path) -> Result<String> {
+    let out = Command::new(bin)
+        .current_dir(dir)
+        .args(["-verilog", "-v", "sec", "--sec-reset-cycles", "1"])
+        .args(["--sec-reset-port", SEC_RESET])
+        .args([a, b, lib])
+        .output()
+        .with_context(|| format!("cannot run {}", bin.display()))?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Unlike `-v lec`, the sequential check exits with 3 when it finds a difference, so the
+    // verdict is matched in the text only.
     Ok(text)
 }
 
@@ -319,6 +367,53 @@ pub fn run(root: &Path) -> Result<()> {
         "kepler-formal (netlist of run 1 against run 2): {}",
         verdict.rsplit("] ").next().unwrap_or(verdict)
     );
+    let tools = Tools {
+        root,
+        yosys: &bin,
+        kepler: &kbin,
+        cfg: &cfg,
+        lib_root: Path::new(&hd),
+        lib: &lib,
+    };
+    golden_sec(&tools, tmp.path(), &netlist_files[0], &bad_file)
+}
+
+/// The tools and inputs of the sequential check.
+struct Tools<'a> {
+    root: &'a Path,
+    yosys: &'a Path,
+    kepler: &'a Path,
+    cfg: &'a Config,
+    lib_root: &'a Path,
+    lib: &'a Path,
+}
+
+/// Sequential equivalence of the golden form of the RTL against `netlist` and, as the
+/// negative control, against `bad`, the netlist with one swapped cell.
+fn golden_sec(t: &Tools, tmp: &Path, netlist: &Path, bad: &Path) -> Result<()> {
+    let gdir = tmp.join("golden");
+    std::fs::create_dir(&gdir)?;
+    let golden = gdir.join("golden.v");
+    let (root, bin, cfg, lib_root) = (t.root, t.yosys, t.cfg, t.lib_root);
+    run_script(root, bin, cfg, SMOKE, GOLDEN, lib_root, &gdir, &golden)?;
+    let (kbin, lib) = (t.kepler, t.lib);
+    let sec = kepler_sec(kbin, tmp, &golden, netlist, lib)?;
+    let proof = sec
+        .lines()
+        .find(|l| l.contains("No binary-defined difference was found"))
+        .with_context(|| format!("kepler-formal did not prove the golden form:\n{sec}"))?;
+    let bad_sec = kepler_sec(kbin, tmp, &golden, bad, lib)?;
+    if !bad_sec.contains("] Difference was found") {
+        bail!("kepler-formal sec did not find the swapped cell:\n{bad_sec}");
+    }
+    println!(
+        "kepler-formal sec (golden RTL against netlist, negative control with one xor2_1 \
+         swapped for or2_1): Difference was found."
+    );
+    println!(
+        "kepler-formal sec (golden RTL against netlist): {}",
+        proof.rsplit("] ").next().unwrap_or(proof)
+    );
     Ok(())
 }
 
@@ -343,6 +438,7 @@ mod tests {
                 lib: Path::new("/l/x.lib"),
                 constr_file: Path::new("/c.txt"),
                 out: Path::new("/o.v"),
+                golden_map: Path::new("/m.v"),
             },
         )
     }
@@ -364,6 +460,28 @@ mod tests {
         assert!(text.contains("hilomap -singleton -hicell sky130_fd_sc_hd__conb_1 HI -locell sky130_fd_sc_hd__conb_1 LO\n"), "{text}");
         assert!(text.ends_with("write_verilog -noattr /o.v\n"), "{text}");
         assert!(!text.contains('#'));
+    }
+
+    #[test]
+    fn golden_script_fills_completely() {
+        let text = filled(include_str!("../../bench/reference/golden.ys")).unwrap();
+        assert!(
+            text.contains("abc -g AND,NAND,OR,NOR,XOR,XNOR,ANDNOT,ORNOT,MUX\n"),
+            "{text}"
+        );
+        assert!(text.contains("techmap -map /m.v\n"), "{text}");
+        assert!(!text.contains("-booth"), "{text}");
+        assert!(text.ends_with("write_verilog -noattr /o.v\n"), "{text}");
+    }
+
+    #[test]
+    fn golden_map_covers_every_generic_gate_of_the_script() {
+        let map = include_str!("../../bench/reference/golden_map.v");
+        for g in [
+            "NOT", "AND", "NAND", "OR", "NOR", "XOR", "XNOR", "ANDNOT", "ORNOT", "MUX",
+        ] {
+            assert!(map.contains(&format!("module \\$_{g}_ ")), "{g}");
+        }
     }
 
     #[test]

@@ -1,0 +1,20 @@
+# The golden form of the RTL for the equivalence check against the reference netlist (issue
+# #194). `cargo xtask bench ref-synth` fills every {field} and runs it with the pinned Yosys.
+#
+# kepler-formal reads the golden side with the Naja Verilog parser, which accepts neither
+# `reg [11:0] acc;` (what `write_verilog` writes for a flop after `proc; flatten`) nor
+# `assign` expressions. It does accept cell instances of the Liberty library. So the golden
+# form is a bit-level netlist of 1:1 cells: the generic gate set of `abc -g` (no timing, no
+# area recovery, no Booth, no carry-save tree) and the flops of `dfflibmap`, each gate
+# mapped to one sky130 cell by bench/reference/golden_map.v. It is structurally far from the
+# optimised reference netlist, so the sequential check has real work.
+read_slang {sources} --top {top} {parameters}
+hierarchy -check -top {top}
+synth -flatten -noabc -top {top}
+dfflibmap -liberty {lib} {dont_use_flags}
+abc -g AND,NAND,OR,NOR,XOR,XNOR,ANDNOT,ORNOT,MUX
+setundef -zero
+techmap -map {golden_map}
+hilomap -singleton -hicell {tiehi_cell} {tiehi_pin} -locell {tielo_cell} {tielo_pin}
+opt_clean -purge
+write_verilog -noattr {out}

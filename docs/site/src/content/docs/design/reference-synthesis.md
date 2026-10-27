@@ -26,7 +26,42 @@ opt_clean -purge
 write_verilog -noattr {out}
 ```
 
-`cargo xtask bench ref-synth` is the smoke test. It synthesises `bench/reference/smoke/mac4.sv` (a 4 by 4 multiplier that accumulates into a 12 bit register) with the sky130 hd typical library twice, requires byte-identical netlists, prints the cell count and the chip area from `stat -liberty`, and requires the expected 123 cells and 1182.384000 um^2. It then runs kepler-formal on the netlist of the first run against the netlist of the second, with the Liberty file as cell library, and requires its verdict `No difference was found.` A negative control then swaps one `xor2_1` for an `or2_1` (same pins) and requires the verdict `Difference was found.`; the tool exits with 0 in both cases, so the text is matched. That proves that the pinned binary runs and reads the netlists; it is not yet an equivalence check against the RTL. It is not part of CI.
+`cargo xtask bench ref-synth` is the smoke test. It synthesises `bench/reference/smoke/mac4.sv` (a 4 by 4 multiplier that accumulates into a 12 bit register) with the sky130 hd typical library twice, requires byte-identical netlists, prints the cell count and the chip area from `stat -liberty`, and requires the expected 123 cells and 1182.384000 um^2. It then runs kepler-formal on the netlist of the first run against the netlist of the second, with the Liberty file as cell library, and requires its verdict `No difference was found.` A negative control then swaps one `xor2_1` for an `or2_1` (same pins) and requires the verdict `Difference was found.`; the tool exits with 0 in both cases, so the text is matched. Then the sequential check runs on the golden form of the RTL against the netlist of run 1 (next section). It is not part of CI.
+
+### Golden form and sequential equivalence
+
+kepler-formal reads the golden side with the Naja Verilog parser. Two forms fail:
+
+- `write_verilog -noattr` after `proc; flatten` writes `reg [11:0] acc;`, and Naja rejects it.
+- Gate expressions (`assign x = a & b;`, from `abc -g` and `write_verilog`) fail with `Failed to match: &`.
+
+With `-sv` both designs must be SystemVerilog, and the sky130 cells cannot be given to that side. So the check uses `-verilog` and a golden form that is a structural netlist of library cells, which Naja accepts. `bench/reference/golden.ys` builds it from the same RTL:
+
+```
+read_slang {sources} --top {top} {parameters}
+hierarchy -check -top {top}
+synth -flatten -noabc -top {top}
+dfflibmap -liberty {lib} {dont_use_flags}
+abc -g AND,NAND,OR,NOR,XOR,XNOR,ANDNOT,ORNOT,MUX
+setundef -zero
+techmap -map {golden_map}
+hilomap -singleton -hicell {tiehi_cell} {tiehi_pin} -locell {tielo_cell} {tielo_pin}
+opt_clean -purge
+write_verilog -noattr {out}
+```
+
+`bench/reference/golden_map.v` maps each generic gate of `abc -g` to one sky130 cell (`and2_1`, `nand2_1`, `or2_1`, `nor2_1`, `xor2_1`, `xnor2_1`, `and2b_1`, `or2b_1`, `mux2_1`, `inv_1`). The golden form has no timing or area optimisation, no Booth multiplier and no carry-save tree, so it is structurally far from the reference netlist. The flops of both forms are `dfrtp_1` (same `dfflibmap`), so the check does not test the flop mapping. The golden form is not a source-level golden: it is the RTL as Yosys elaborates it.
+
+The command, run in a temporary folder (kepler writes `miter_log_N.txt` into its working folder):
+
+```
+kepler-formal -verilog -v sec --sec-reset-cycles 1 --sec-reset-port rst_n=0 \
+    golden.v netlist.v sky130_fd_sc_hd__tt_025C_1v80.lib
+```
+
+The options are those of `kepler-formal --help` at the pinned commit. Result on `mac4`: `SEC checked-output coverage: 100.00% (12/12 ...)` and `No binary-defined difference was found. SEC proved equivalence under the dual-rail steady-state abstraction at k = 5.` The negative control (the same netlist with one `xor2_1` swapped for an `or2_1`) prints `Difference was found.` with a counterexample trace. The sequential check exits with 3 on a difference (the combinational one exits with 0), so the run matches the text of both verdicts.
+
+The proof is under kepler's dual-rail steady-state abstraction after one reset cycle with `rst_n` low; it is not a proof from an arbitrary power-on state.
 
 Where the entries come from:
 
