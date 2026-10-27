@@ -110,9 +110,80 @@ pub enum Orient {
     FW,
 }
 
+/// Maps a point about the origin for orientation `o` (LEF/DEF 5.8: `W` is `R90`, `E` is `R270`,
+/// `FN` is `MY`, `FS` is `MX`, `FW` is `MX90` and `FE` is `MY90`).
+fn rot(p: [i64; 2], o: Orient) -> [i64; 2] {
+    let [x, y] = p;
+    match o {
+        Orient::N => [x, y],
+        Orient::S => [-x, -y],
+        Orient::W => [-y, x],
+        Orient::E => [y, -x],
+        Orient::FN => [-x, y],
+        Orient::FS => [x, -y],
+        Orient::FW => [y, x],
+        Orient::FE => [-y, -x],
+    }
+}
+
+/// Twice the centre of the bounding box of some rectangles, or `None` without one or when it
+/// does not fit 32 bits.
+#[must_use]
+pub fn centre2(mut it: impl Iterator<Item = Rect>) -> Option<[i32; 2]> {
+    let first = it.next()?;
+    let r = it.fold(first, |a, b| a.union(&b));
+    Some([
+        i32::try_from(i64::from(r.lo.x) + i64::from(r.hi.x)).ok()?,
+        i32::try_from(i64::from(r.lo.y) + i64::from(r.hi.y)).ok()?,
+    ])
+}
+
+/// True when the orientation swaps width and height.
+#[must_use]
+pub fn sideways(o: Orient) -> bool {
+    matches!(o, Orient::E | Orient::W | Orient::FE | Orient::FW)
+}
+
+/// Twice the position of a point from the lower-left corner of a `size` box after orientation
+/// `o`. `c2` is twice the point in the north orientation, from the lower-left corner. The point
+/// and the box are mapped about the origin and measured from the lower-left corner of the
+/// mapped box, so the result is exact.
+#[must_use]
+pub fn oriented2(c2: [i32; 2], size: [Dbu; 2], o: Orient) -> [i64; 2] {
+    let corner = rot([i64::from(size[0]), i64::from(size[1])], o);
+    let p = rot([i64::from(c2[0]), i64::from(c2[1])], o);
+    [p[0] - 2 * corner[0].min(0), p[1] - 2 * corner[1].min(0)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oriented2_maps_a_pin_with_the_box() {
+        // A 10 x 20 cell with a pin at (1, 2), doubled.
+        let (c2, size) = ([2, 4], [10, 20]);
+        assert_eq!(oriented2(c2, size, Orient::N), [2, 4]);
+        // West turns the cell by 90 degrees: a 20 x 10 box with the pin at (18, 1).
+        assert_eq!(oriented2(c2, size, Orient::W), [36, 2]);
+        // Flipped north mirrors about the Y axis: the pin is at (9, 2).
+        assert_eq!(oriented2(c2, size, Orient::FN), [18, 4]);
+        assert!(sideways(Orient::W) && sideways(Orient::FE));
+        assert!(!sideways(Orient::S) && !sideways(Orient::FN));
+    }
+
+    #[test]
+    fn centre2_is_the_doubled_centre_of_the_union() {
+        let r = |x0, y0, x1, y1| Rect::new(Point { x: x0, y: y0 }, Point { x: x1, y: y1 });
+        assert_eq!(centre2(std::iter::empty()), None);
+        assert_eq!(centre2([r(0, 0, 10, 20)].into_iter()), Some([10, 20]));
+        assert_eq!(
+            centre2([r(0, 0, 2, 2), r(8, 4, 10, 6)].into_iter()),
+            Some([10, 6])
+        );
+        let big = r(i32::MAX - 1, 0, i32::MAX, 1);
+        assert_eq!(centre2([big].into_iter()), None);
+    }
 
     #[test]
     fn rect_new_normalises() {

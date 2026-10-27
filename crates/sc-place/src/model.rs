@@ -154,38 +154,7 @@ pub struct PlaceModel {
 
 const NONE: u32 = u32::MAX;
 
-/// Maps a point about the origin for orientation `o` (LEF/DEF 5.8: `W` is `R90`, `E` is `R270`,
-/// `FN` is `MY`, `FS` is `MX`, `FW` is `MX90` and `FE` is `MY90`).
-fn rot(p: [i64; 2], o: Orient) -> [i64; 2] {
-    let [x, y] = p;
-    match o {
-        Orient::N => [x, y],
-        Orient::S => [-x, -y],
-        Orient::W => [-y, x],
-        Orient::E => [y, -x],
-        Orient::FN => [-x, y],
-        Orient::FS => [x, -y],
-        Orient::FW => [y, x],
-        Orient::FE => [-y, -x],
-    }
-}
-
-/// True when the orientation swaps width and height.
-#[must_use]
-pub fn sideways(o: Orient) -> bool {
-    matches!(o, Orient::E | Orient::W | Orient::FE | Orient::FW)
-}
-
-/// Twice the position of a point from the lower-left corner of a `size` box after orientation
-/// `o`. `c2` is twice the point in the north orientation, from the lower-left corner. The point
-/// and the box are mapped about the origin and measured from the lower-left corner of the
-/// mapped box, so the result is exact.
-#[must_use]
-pub fn oriented2(c2: [i32; 2], size: [Dbu; 2], o: Orient) -> [i64; 2] {
-    let corner = rot([i64::from(size[0]), i64::from(size[1])], o);
-    let p = rot([i64::from(c2[0]), i64::from(c2[1])], o);
-    [p[0] - 2 * corner[0].min(0), p[1] - 2 * corner[1].min(0)]
-}
+use sc_core::geom::{centre2, oriented2, sideways};
 
 fn to_u32(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(NONE)
@@ -346,18 +315,6 @@ fn fixed_class(c: MasterClass) -> bool {
         MasterClass::Block | MasterClass::Pad | MasterClass::Cover | MasterClass::Ring
     )
 }
-
-/// Twice the centre of the bounding box of some rectangles, or `None` without one or when it
-/// does not fit 32 bits.
-fn centre2(mut it: impl Iterator<Item = Rect>) -> Option<[i32; 2]> {
-    let first = it.next()?;
-    let r = it.fold(first, |a, b| a.union(&b));
-    Some([
-        i32::try_from(i64::from(r.lo.x) + i64::from(r.hi.x)).ok()?,
-        i32::try_from(i64::from(r.lo.y) + i64::from(r.hi.y)).ok()?,
-    ])
-}
-
 impl PlaceModel {
     /// Builds the model of `snap`.
     ///
