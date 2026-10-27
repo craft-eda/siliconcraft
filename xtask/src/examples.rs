@@ -486,11 +486,31 @@ fn page(root: &Path, path: &Path, bless: bool) -> Result<(usize, Vec<String>)> {
 
 /// Checks the examples of the guide pages (all, or `only` and what it requires), or rewrites
 /// their output blocks with `bless`.
+/// The pages call `target/debug/sc`. When `CARGO_TARGET_DIR` puts the build elsewhere (the CI
+/// runner keeps it outside the checkout), that path becomes a link to the built binary.
+fn link_binary(root: &Path) -> Result<()> {
+    let Some(dir) = std::env::var_os("CARGO_TARGET_DIR") else {
+        return Ok(());
+    };
+    let built = root.join(dir).join("debug").join("sc");
+    let page = root.join("target").join("debug").join("sc");
+    if built == page {
+        return Ok(());
+    }
+    if page.symlink_metadata().is_ok() {
+        std::fs::remove_file(&page)?;
+    }
+    std::fs::create_dir_all(page.parent().expect("has a parent"))?;
+    std::os::unix::fs::symlink(&built, &page)
+        .with_context(|| format!("cannot link {} to {}", page.display(), built.display()))
+}
+
 pub fn run(root: &Path, bless: bool, only: Option<&str>) -> Result<()> {
     if std::env::var_os("SC_SKY130_HD").is_none() {
         bail!("SC_SKY130_HD is not set: run inside `nix develop`");
     }
     cmd::run("cargo", &["build", "-p", "sc-cli", "--locked"])?;
+    link_binary(root)?;
     let out = root.join("out");
     if out.exists() {
         std::fs::remove_dir_all(&out)?;
