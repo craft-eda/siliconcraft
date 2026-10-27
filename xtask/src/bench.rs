@@ -2,6 +2,7 @@
 //! and optionally load every benchmark through `io.read_bookshelf`.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -34,6 +35,12 @@ pub enum Suite {
         /// Only this benchmark, for example `bigblue4`. Gives the peak memory of that one load.
         #[arg(long)]
         only: Option<String>,
+        /// Run the contest script `hpwl.pl` on the benchmark's own `.pl` and on the result of
+        /// `io.read_bookshelf` then `io.write_bookshelf`, and check that both numbers are
+        /// equal. Prints the number and its ratio to the reference table. Needs
+        /// `SC_ISPD2005_SCRIPTS` (run inside `nix develop .#bench`).
+        #[arg(long, value_name = "BENCHMARK", conflicts_with_all = ["load", "only"])]
+        contest_check: Option<String>,
     },
     /// Smoke test of the external timing references: `OpenSTA` and `OpenROAD` read the sky130
     /// Liberty file, time one buffer and must agree on the slack. Needs `SC_OPENSTA` and
@@ -54,6 +61,8 @@ pub struct Source {
     pub table: String,
     pub metric: String,
     pub unit: String,
+    /// The number `hpwl.pl` prints divided by the table value.
+    pub scale: f64,
 }
 
 /// The reference value of one benchmark.
@@ -97,6 +106,9 @@ fn parse_reference(text: &str) -> Result<Reference> {
     }
     if let Some(extra) = r.benchmark.keys().find(|k| !NAMES.contains(&k.as_str())) {
         bail!("reference table: unknown benchmark {extra}");
+    }
+    if !(s.scale.is_finite() && s.scale > 0.0) {
+        bail!("reference table: source.scale {} is not positive", s.scale);
     }
     Ok(r)
 }
@@ -184,16 +196,8 @@ fn with_ext<'a>(files: &'a [PathBuf], ext: &str) -> Result<&'a Path> {
         .with_context(|| format!("the aux file names no .{ext} file"))
 }
 
-/// Loads the benchmark `name` through `io.read_bookshelf` and prints its counts and load time.
-/// The input paths are the ones the `.aux` file names.
-fn load_one(reg: &Registry, dir: &Path, name: &str) -> Result<()> {
-    let files = benchmark_files(dir, name)?;
-    let tmp = tempfile::tempdir().context("cannot make a temporary directory")?;
-    let f = |ext: &str| with_ext(&files, ext);
-    let params = json!({
-        "nodes": f("nodes")?, "nets": f("nets")?, "pl": f("pl")?, "scl": f("scl")?,
-        "wts": f("wts")?, "sclib": tmp.path().join(format!("{name}.sclib")),
-    });
+/// A context with the library knobs at their defaults.
+fn bench_ctx() -> Ctx {
     let mut ctx = Ctx::new(Db::new());
     for d in LibFitKnobs::defs()
         .into_iter()
@@ -201,16 +205,43 @@ fn load_one(reg: &Registry, dir: &Path, name: &str) -> Result<()> {
     {
         ctx.env.knobs.insert(d.name, d.default);
     }
+    ctx
+}
+
+/// Runs `io.read_bookshelf` on the benchmark `name`, with the placement from `pl` instead of the
+/// benchmark's own `.pl`. The input paths are the ones the `.aux` file names; `scratch` gets the
+/// compiled library.
+fn read_benchmark(
+    reg: &Registry,
+    ctx: &mut Ctx,
+    files: &[PathBuf],
+    name: &str,
+    pl: &Path,
+    scratch: &Path,
+) -> Result<serde_json::Value> {
+    let f = |ext: &str| with_ext(files, ext);
+    let params = json!({
+        "nodes": f("nodes")?, "nets": f("nets")?, "pl": pl, "scl": f("scl")?,
+        "wts": f("wts")?, "sclib": scratch.join(format!("{name}.sclib")),
+    });
+    reg.command("io.read_bookshelf")
+        .context("io.read_bookshelf is not registered")?
+        .run_json(ctx, params)
+        .map_err(|d| anyhow::anyhow!("{name}: {}", d.message))
+}
+
+/// Loads the benchmark `name` through `io.read_bookshelf` and prints its counts and load time.
+fn load_one(reg: &Registry, dir: &Path, name: &str) -> Result<()> {
+    let files = benchmark_files(dir, name)?;
+    let tmp = tempfile::tempdir().context("cannot make a temporary directory")?;
+    let mut ctx = bench_ctx();
     #[allow(
         clippy::disallowed_methods,
         reason = "the load time is a printed measurement, not a result"
     )]
     let start = Instant::now();
-    let out = reg
-        .command("io.read_bookshelf")
-        .context("io.read_bookshelf is not registered")?
-        .run_json(&mut ctx, params)
-        .map_err(|d| anyhow::anyhow!("{name}: {}", d.message))?;
+    let pl = with_ext(&files, "pl")?;
+    let out = read_benchmark(reg, &mut ctx, &files, name, pl, tmp.path())?;
     let secs = start.elapsed().as_secs_f64();
     let c: Counts = serde_json::from_value(out)
         .with_context(|| format!("{name}: unexpected io.read_bookshelf output"))?;
@@ -218,6 +249,143 @@ fn load_one(reg: &Registry, dir: &Path, name: &str) -> Result<()> {
         "{name}: nodes {} terminals {} nets {} pins {} rows {} load {secs:.2} s",
         c.nodes, c.terminals, c.nets, c.pins, c.rows,
     );
+    Ok(())
+}
+
+/// The core area of an `.scl` file as `(x_lo, y_lo, x_hi, y_hi)`: the union of its rows.
+fn core_area(scl: &str) -> Result<(u64, u64, u64, u64)> {
+    let (mut x_lo, mut y_lo, mut x_hi, mut y_hi) = (u64::MAX, u64::MAX, 0, 0);
+    let (mut coord, mut height, mut spacing) = (0, 0, 1);
+    for line in scl.lines() {
+        let t: Vec<&str> = line
+            .split(|c: char| c == ':' || c.is_whitespace())
+            .filter(|w| !w.is_empty())
+            .collect();
+        let num = |i: usize| t.get(i).and_then(|w| w.parse::<u64>().ok());
+        match t.first().copied() {
+            Some("Coordinate") => coord = num(1).context("bad Coordinate")?,
+            Some("Height") => height = num(1).context("bad Height")?,
+            Some("Sitespacing") => spacing = num(1).context("bad Sitespacing")?,
+            Some("SubrowOrigin") => {
+                let origin = num(1).context("bad SubrowOrigin")?;
+                let sites = num(3).context("bad NumSites")?;
+                x_lo = x_lo.min(origin);
+                x_hi = x_hi.max(origin + sites * spacing);
+                y_lo = y_lo.min(coord);
+                y_hi = y_hi.max(coord + height);
+            }
+            _ => {}
+        }
+    }
+    if x_lo >= x_hi || y_lo >= y_hi {
+        bail!("the .scl file has no rows");
+    }
+    Ok((x_lo, y_lo, x_hi, y_hi))
+}
+
+/// The splitmix64 generator (Steele, Lea, Flood, OOPSLA 2014) at `index`.
+fn splitmix64(index: u64) -> u64 {
+    let mut z = index.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// A deterministic non-trivial `.pl`: every movable entry of `pl` goes to an integer position
+/// inside `area`, taken from `splitmix64` of its index; the other lines are kept.
+fn derive_pl(pl: &str, area: (u64, u64, u64, u64)) -> String {
+    let (x_lo, y_lo, x_hi, y_hi) = area;
+    let mut out = String::new();
+    let mut index = 0_u64;
+    for line in pl.lines() {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        if w.len() < 3 || w[0].starts_with('#') || w[0] == "UCLA" || line.contains("/FIXED") {
+            out.push_str(line);
+        } else {
+            let h = splitmix64(index);
+            index += 1;
+            let x = x_lo + (h >> 32) % (x_hi - x_lo);
+            let y = y_lo + (h & 0xFFFF_FFFF) % (y_hi - y_lo);
+            let _ = write!(out, "{} {x} {y} : N", w[0]);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Reads the benchmark `name` with the placement `pl`, writes it with `io.write_bookshelf` and
+/// returns `hpwl.pl` of `pl` and of the written `.pl`.
+fn round_trip(reg: &Registry, dir: &Path, name: &str, pl: &Path) -> Result<(f64, f64)> {
+    let files = benchmark_files(dir, name)?;
+    let tmp = tempfile::tempdir().context("cannot make a temporary directory")?;
+    let mut ctx = bench_ctx();
+    read_benchmark(reg, &mut ctx, &files, name, pl, tmp.path())?;
+    let out = tmp.path().join("out");
+    std::fs::create_dir(&out).context("cannot make the output folder")?;
+    let g = |ext: &str| out.join(format!("{name}.{ext}"));
+    reg.command("io.write_bookshelf")
+        .context("io.write_bookshelf is not registered")?
+        .run_json(
+            &mut ctx,
+            json!({
+                "aux": g("aux"), "nodes": g("nodes"), "nets": g("nets"), "pl": g("pl"),
+                "scl": g("scl"),
+            }),
+        )
+        .map_err(|d| anyhow::anyhow!("{name}: io.write_bookshelf: {}", d.message))?;
+    let bench = dir.join(name);
+    Ok((
+        crate::place::contest::hpwl(&bench, pl)?,
+        crate::place::contest::hpwl(&bench, &g("pl"))?,
+    ))
+}
+
+/// Runs `hpwl.pl` before and after the `io.read_bookshelf`, `io.write_bookshelf` round trip,
+/// on the benchmark's own `.pl` and on a derived non-trivial one (the original places every
+/// movable cell at the origin). Fails when a pair differs or when the derived number equals the
+/// original one, so the writer keeps the contest convention and the check is not vacuous.
+fn contest_check(
+    reg: &Registry,
+    dir: &Path,
+    name: &str,
+    reference: Option<&Reference>,
+) -> Result<()> {
+    let files = benchmark_files(dir, name)?;
+    let original_pl = with_ext(&files, "pl")?;
+    let area = core_area(&std::fs::read_to_string(with_ext(&files, "scl")?)?)?;
+    let derived_text = derive_pl(&std::fs::read_to_string(original_pl)?, area);
+    let tmp = tempfile::tempdir().context("cannot make a temporary directory")?;
+    let derived_pl = tmp.path().join(format!("{name}.pl"));
+    std::fs::write(&derived_pl, derived_text).context("cannot write the derived .pl")?;
+    let mut numbers = Vec::new();
+    for (label, pl) in [("original", original_pl), ("derived", derived_pl.as_path())] {
+        let (before, after) = round_trip(reg, dir, name, pl)?;
+        println!("{name}: hpwl.pl on the {label} .pl {before}, after the round trip {after}");
+        if before.to_bits() != after.to_bits() {
+            bail!("{name}: the round trip of the {label} .pl changed the hpwl.pl number");
+        }
+        numbers.push(before);
+    }
+    if numbers[0].to_bits() == numbers[1].to_bits() {
+        bail!(
+            "{name}: the derived .pl gives the hpwl.pl number of the original; the check is vacuous"
+        );
+    }
+    println!("{name}: the round trip keeps the hpwl.pl number");
+    let report = crate::place::contest::legal(&dir.join(name), original_pl)?;
+    println!(
+        "{name}: legal2.pl on the original .pl, errors by type 0..3: {:?} (legal: {})",
+        report.errors_by_type,
+        report.is_legal()
+    );
+    if let (Some(r), Some(e)) = (reference, reference.and_then(|r| r.benchmark.get(name))) {
+        println!(
+            "{name}: table value {}; hpwl.pl of the original .pl / scale {} = {:.2} (not a placement result)",
+            e.hpwl,
+            r.source.scale,
+            numbers[0] / r.source.scale
+        );
+    }
     Ok(())
 }
 
@@ -236,11 +404,23 @@ fn selected(only: Option<&str>) -> Result<Vec<&'static str>> {
 }
 
 pub fn run(root: &Path, suite: &Suite) -> Result<()> {
-    let (load, only) = match suite {
-        Suite::Ispd2005 { load, only } => (load, only),
+    let (load, only, contest) = match suite {
+        Suite::Ispd2005 {
+            load,
+            only,
+            contest_check,
+        } => (load, only, contest_check),
         Suite::RefTools => return crate::reference::run(),
         Suite::RefSynth => return crate::ref_synth::run(root),
     };
+    if let Some(name) = contest {
+        let name = selected(Some(name))?[0];
+        let dir = find_benchmarks(root)?;
+        let reg = Registry::standard(&BuildId::from_parts("0.0.0", None, false))
+            .map_err(|d| anyhow::anyhow!("registry: {}", d.message))?;
+        let reference = load_reference(root)?;
+        return contest_check(&reg, &dir, name, reference.as_ref());
+    }
     let names = selected(only.as_deref())?;
     let dir = find_benchmarks(root)?;
     let reference = load_reference(root)?;
@@ -295,11 +475,10 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fmt::Write as _;
 
     fn sample() -> String {
         let mut s = String::from(
-            "[source]\ncitation = \"c\"\ndoi = \"d\"\ntable = \"t\"\nmetric = \"m\"\nunit = \"u\"\n",
+            "[source]\ncitation = \"c\"\ndoi = \"d\"\ntable = \"t\"\nmetric = \"m\"\nunit = \"u\"\nscale = 1e6\n",
         );
         for n in NAMES {
             let _ = writeln!(s, "[benchmark.{n}]\nhpwl = 1.5");
@@ -341,6 +520,8 @@ mod tests {
         assert!(msg(&neg).contains("adaptec1 hpwl -1 is not positive"));
         let nan = sample().replacen("hpwl = 1.5", "hpwl = nan", 1);
         assert!(msg(&nan).contains("adaptec1 hpwl NaN is not positive"));
+        let bad_scale = sample().replace("scale = 1e6", "scale = 0.0");
+        assert!(msg(&bad_scale).contains("source.scale 0 is not positive"));
         let extra = format!("{}[benchmark.other]\nhpwl = 1.0\n", sample());
         assert!(msg(&extra).contains("unknown benchmark other"));
     }
@@ -358,6 +539,7 @@ mod tests {
             .unwrap()
             .expect("the table is checked in");
         assert_eq!(r.benchmark.len(), 8);
+        assert!((r.source.scale - 1e6).abs() < 1e-3);
         assert!((r.benchmark["adaptec1"].hpwl - 73.30).abs() < 1e-9);
         assert!((r.benchmark["bigblue4"].hpwl - 743.75).abs() < 1e-9);
     }

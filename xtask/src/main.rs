@@ -17,6 +17,7 @@ mod labels;
 mod layers;
 mod lints;
 mod oracle;
+mod place;
 mod ref_synth;
 mod reference;
 mod runner;
@@ -113,8 +114,8 @@ enum Command {
         /// `~/.cache/siliconcraft/gcroots`, so nix garbage collection keeps them.
         #[arg(long)]
         gcroots: bool,
-        /// With `--gcroots`, also root the ISPD 2005 benchmarks and Limbo, which only
-        /// `nix develop .#bench` needs. CI does not use it.
+        /// With `--gcroots`, also root the ISPD 2005 benchmarks, the contest scripts and Limbo,
+        /// which only `nix develop .#bench` needs. CI does not use it.
         #[arg(long, requires = "gcroots")]
         bench: bool,
         /// With `--gcroots`, also root the pinned workers (slang), which only

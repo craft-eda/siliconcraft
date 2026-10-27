@@ -21,6 +21,8 @@
           limbo-src = self.packages.${pkgs.stdenv.hostPlatform.system}.limbo-src;
         };
         ispd2005 = pkgs.callPackage ./nix/ispd2005.nix { };
+        # The ISPD 2005 contest scripts (hpwl.pl, legal2.pl); run only by `cargo xtask`.
+        ispd2005-scripts = pkgs.callPackage ./nix/ispd2005-scripts.nix { };
         # The RTL frontend corpus: Ibex, the EPFL suite and sv-tests (`bench/frontend`).
         ibex-src = pkgs.callPackage ./nix/ibex-src.nix { };
         epfl = pkgs.callPackage ./nix/epfl.nix { };
@@ -72,9 +74,12 @@
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
         };
-        # The default shell plus the ISPD 2005 benchmarks (large downloads).
-        bench = default.overrideAttrs (_: {
+        # The default shell plus the ISPD 2005 benchmarks (large downloads) and the contest
+        # scripts with the `perl` that runs them.
+        bench = default.overrideAttrs (old: {
+          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.perl ];
           SC_ISPD2005 = self.packages.${pkgs.stdenv.hostPlatform.system}.ispd2005;
+          SC_ISPD2005_SCRIPTS = self.packages.${pkgs.stdenv.hostPlatform.system}.ispd2005-scripts;
         });
         # The default shell plus the external references OpenSTA, OpenROAD, Yosys and
         # kepler-formal (a long build), which `cargo xtask bench ref-tools` and `ref-synth` run

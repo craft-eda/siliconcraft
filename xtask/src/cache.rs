@@ -23,9 +23,11 @@ fn gcroots_dir(home: &Path) -> PathBuf {
 /// The packages `cargo xtask ci` needs, each as `(flake attribute, out-link name)`.
 const CI_PACKAGES: [(&str, &str); 1] = [(".#sky130-hd", "sky130-hd")];
 
-/// The packages that only `nix develop .#bench` needs: the ISPD 2005 benchmarks and Limbo.
-const BENCH_PACKAGES: [(&str, &str); 3] = [
+/// The packages that only `nix develop .#bench` needs: the ISPD 2005 benchmarks, the contest
+/// scripts and Limbo.
+const BENCH_PACKAGES: [(&str, &str); 4] = [
     (".#ispd2005", "ispd2005"),
+    (".#ispd2005-scripts", "ispd2005-scripts"),
     (".#limbo-src", "limbo-src"),
     (".#limbo-bookshelf-dump", "limbo-bookshelf-dump"),
 ];
@@ -106,7 +108,13 @@ mod tests {
         assert_eq!(names(false), ["sky130-hd"]);
         assert_eq!(
             names(true),
-            ["sky130-hd", "ispd2005", "limbo-src", "limbo-bookshelf-dump"]
+            [
+                "sky130-hd",
+                "ispd2005",
+                "ispd2005-scripts",
+                "limbo-src",
+                "limbo-bookshelf-dump"
+            ]
         );
     }
 
