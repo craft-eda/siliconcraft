@@ -1,0 +1,497 @@
+//! Tests of the graph: levels, order, loops, nets and determinism.
+
+#![allow(
+    clippy::many_single_char_names,
+    reason = "short names for pins in graph tests"
+)]
+
+use sc_api::diag::{Diagnostic, Severity};
+use sc_kernel::{Job, run_at};
+
+use super::{ArcKind, Graph, NONE};
+use crate::codes::{FLOATING_NET, LOOP_BROKEN};
+use crate::delay::PackedLib;
+use crate::source::netlist::NetlistSource;
+use crate::source::{GraphInput, Names, PinKind, SrcPin, TimingSource};
+use crate::testdb::{Fixture, LINE, Toy, leaf, packed};
+
+fn build_toy(toy: &Toy) -> (Graph, Vec<Diagnostic>) {
+    Graph::build(&toy.input, &PackedLib::default(), &Job::new(None), toy).unwrap()
+}
+
+/// The level of every vertex, from `level_start`.
+fn levels(g: &Graph) -> Vec<usize> {
+    let mut out = vec![0; g.vertices()];
+    for l in 0..g.levels() {
+        for v in g.level_range(l) {
+            out[v as usize] = l;
+        }
+    }
+    out
+}
+
+/// The level of the pin with this name.
+fn level_of(g: &Graph, lv: &[usize], names: &dyn Names, name: &str) -> usize {
+    let pin = g
+        .vertex_src
+        .iter()
+        .copied()
+        .find(|&p| names.pin(p) == name)
+        .unwrap_or_else(|| panic!("no pin {name}"));
+    lv[g.vertex(pin).unwrap() as usize]
+}
+
+/// An input port, `n` inverters in a chain and an output port. Pins are numbered in that order.
+fn chain(n: usize) -> Toy {
+    let mut t = Toy::default();
+    let inp = t.in_port("in");
+    let mut prev = inp;
+    let mut ends = Vec::new();
+    for i in 0..n {
+        let (a, y) = t.inv(&format!("i{i}"));
+        ends.push((prev, a));
+        prev = y;
+    }
+    let out = t.out_port("out");
+    for (i, (d, s)) in ends.into_iter().enumerate() {
+        t.add_net(&format!("n{i}"), Some(d), &[s]);
+    }
+    t.add_net("nout", Some(prev), &[out]);
+    t
+}
+
+#[test]
+fn chain_levels_are_contiguous() {
+    let t = chain(5);
+    let (g, diags) = build_toy(&t);
+    assert!(diags.is_empty(), "{diags:?}");
+    // in, then A and Y of each inverter, then out: 12 pins on 12 levels, one on each.
+    assert_eq!(g.level_start, (0..=12).collect::<Vec<u32>>());
+    assert_eq!(g.vertex_src, (0..12).map(SrcPin).collect::<Vec<_>>());
+    // Every counting arc goes up exactly one level here.
+    let lv = levels(&g);
+    for a in 0..g.arcs.len() {
+        assert_eq!(
+            lv[g.arcs.to[a] as usize],
+            lv[g.arcs.from[a] as usize] + 1,
+            "arc {a}"
+        );
+    }
+    assert_eq!(g.arcs.len(), 11);
+}
+
+#[test]
+fn vertex_order_is_level_then_source_id() {
+    // Pins are numbered from the end of the path: out 0, A 1, Y 2, in 3, and a lone port 4.
+    let mut t = Toy::default();
+    let out = t.out_port("out");
+    let (a, y) = t.inv("i");
+    let inp = t.in_port("in");
+    let lone = t.in_port("lone");
+    t.add_net("n0", Some(inp), &[a]);
+    t.add_net("n1", Some(y), &[out]);
+    let (g, _) = build_toy(&t);
+    assert_eq!(g.level_start, [0, 2, 3, 4, 5]);
+    assert_eq!(g.vertex_src, [inp, lone, a, y, out]);
+    assert_eq!(g.vertex(out), Some(4));
+    assert_eq!(g.vertex(inp), Some(0));
+    assert_eq!(g.vertex(SrcPin(99)), None);
+    assert_eq!(g.src_vertex, [4, 2, 3, 0, 1]);
+}
+
+#[test]
+fn fanin_sorted_by_arc_then_pin() {
+    // A cell whose arcs are listed from pin 1 first: arc 0 is B to Y, arc 1 is A to Y.
+    let mut t = Toy::default();
+    let c = t.cell(vec![(1, 2, LINE), (0, 2, LINE)]);
+    let a = t.add_pin("g/A", PinKind::CellIn, Some((c, 0)));
+    let b = t.add_pin("g/B", PinKind::CellIn, Some((c, 1)));
+    let y = t.add_pin("g/Y", PinKind::CellOut, Some((c, 2)));
+    let (ia, _) = t.inv("i");
+    let inp = t.in_port("in");
+    t.add_net("na", Some(inp), &[a, ia]);
+    t.add_net("nb", None, &[b]);
+    let (g, _) = build_toy(&t);
+    let vy = g.vertex(y).unwrap() as usize;
+    let fanin: Vec<u32> = g.fanin.row(vy).iter().map(|a| a.0).collect();
+    assert_eq!(fanin, [0, 1]);
+    // Arc 0 starts at B, which has the higher pin number.
+    let from: Vec<SrcPin> = fanin
+        .iter()
+        .map(|&a| g.vertex_src[g.arcs.from[a as usize] as usize])
+        .collect();
+    assert_eq!(from, [b, a]);
+    // The fan-out of the net driver is in arc order too, and no list is out of order.
+    for v in 0..g.vertices() {
+        for row in [g.fanin.row(v), g.fanout.row(v)] {
+            assert!(row.windows(2).all(|w| w[0] < w[1]), "vertex {v}: {row:?}");
+        }
+    }
+    // The port drives two sinks, by arcs 3 and 4 in the order the net lists them.
+    let vin = g.vertex(inp).unwrap() as usize;
+    let out: Vec<u32> = g.fanout.row(vin).iter().map(|a| a.0).collect();
+    assert_eq!(out, [3, 4]);
+}
+
+/// A ring of three inverters. `y_first` numbers the output pin of each inverter before its
+/// input pin.
+fn ring(y_first: bool) -> Toy {
+    let mut t = Toy::default();
+    let mut ins = Vec::new();
+    let mut outs = Vec::new();
+    for i in 0..3 {
+        let c = t.cell(vec![(0, 1, LINE)]);
+        let (a, y) = if y_first {
+            let y = t.add_pin(&format!("i{i}/Y"), PinKind::CellOut, Some((c, 1)));
+            (
+                t.add_pin(&format!("i{i}/A"), PinKind::CellIn, Some((c, 0))),
+                y,
+            )
+        } else {
+            let a = t.add_pin(&format!("i{i}/A"), PinKind::CellIn, Some((c, 0)));
+            (
+                a,
+                t.add_pin(&format!("i{i}/Y"), PinKind::CellOut, Some((c, 1))),
+            )
+        };
+        ins.push(a);
+        outs.push(y);
+    }
+    for i in 0..3 {
+        t.add_net(&format!("n{i}"), Some(outs[i]), &[ins[(i + 1) % 3]]);
+    }
+    t
+}
+
+fn loop_warnings(diags: &[Diagnostic]) -> Vec<&Diagnostic> {
+    diags.iter().filter(|d| d.code() == LOOP_BROKEN).collect()
+}
+
+#[test]
+fn loop_broken_at_lowest_arc_tim0103() {
+    let t = ring(false);
+    let (g, diags) = build_toy(&t);
+    let w = loop_warnings(&diags);
+    assert_eq!(w.len(), 1, "{diags:?}");
+    assert_eq!(w[0].severity(), Severity::Warning);
+    assert_eq!(
+        w[0].message,
+        "combinational loop through 6 pins: i0/A -> i0/Y -> i1/A -> i1/Y -> i2/A -> i2/Y \
+         -> i0/A; broken at the arc from `i0/A` to `i0/Y`"
+    );
+    // Exactly one arc is disabled: the cell arc of i0, which is arc 0.
+    let off: Vec<usize> = (0..g.arcs.len()).filter(|&a| g.arcs.disabled[a]).collect();
+    assert_eq!(off, [0]);
+    // With it gone the pins are on six levels, starting after the broken arc.
+    assert_eq!(g.level_start, (0..=6).collect::<Vec<u32>>());
+    assert_eq!(g.vertex_src[0], SrcPin(1));
+}
+
+#[test]
+fn loop_break_uses_the_lowest_start_pin_before_the_arc_id() {
+    // Pin 0 is `i0/Y`, so the arc to break starts there. It is a net arc, whose ID is higher
+    // than that of every cell arc.
+    let t = ring(true);
+    let (g, diags) = build_toy(&t);
+    let w = loop_warnings(&diags);
+    assert_eq!(w.len(), 1, "{diags:?}");
+    assert!(
+        w[0].message
+            .ends_with("broken at the arc from `i0/Y` to `i1/A`"),
+        "{}",
+        w[0].message
+    );
+    let off: Vec<usize> = (0..g.arcs.len()).filter(|&a| g.arcs.disabled[a]).collect();
+    assert_eq!(off.len(), 1);
+    assert!(matches!(g.arcs.kind[off[0]], ArcKind::Net(_)));
+}
+
+#[test]
+fn self_loop_reported() {
+    let mut t = Toy::default();
+    let c = t.cell(vec![(0, 0, LINE)]);
+    let a = t.add_pin("u/A", PinKind::CellIn, Some((c, 0)));
+    t.add_net("n", None, &[a]);
+    let (g, diags) = build_toy(&t);
+    let w = loop_warnings(&diags);
+    assert_eq!(w.len(), 1, "{diags:?}");
+    assert_eq!(
+        w[0].message,
+        "combinational loop through 1 pin: u/A -> u/A; broken at the arc from `u/A` to `u/A`"
+    );
+    assert!(g.arcs.disabled[0]);
+    assert_eq!(g.level_start, [0, 1]);
+}
+
+#[test]
+fn two_loops_through_one_pin_are_both_broken() {
+    // Pins 0 and 1 of one cell feed each other, and pin 1 also feeds pin 2, which feeds pin 1:
+    // one component, two cycles. Breaking one arc leaves the other, found in the next pass.
+    let mut t = Toy::default();
+    let c = t.cell(vec![(0, 1, LINE), (1, 0, LINE), (1, 2, LINE), (2, 1, LINE)]);
+    for k in 0..3 {
+        t.add_pin(&format!("p{k}"), PinKind::CellIn, Some((c, k)));
+    }
+    let (g, diags) = build_toy(&t);
+    let w = loop_warnings(&diags);
+    // The first break is arc 0, the lowest arc out of pin 0. Then `p1` and `p2` still feed each
+    // other, and the lowest arc out of the lowest pin of that loop is arc 2.
+    let msgs: Vec<&str> = w.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "combinational loop through 2 pins: p0 -> p1 -> p0; broken at the arc from `p0` to `p1`",
+            "combinational loop through 2 pins: p1 -> p2 -> p1; broken at the arc from `p1` to `p2`",
+        ]
+    );
+    let off: Vec<usize> = (0..4).filter(|&a| g.arcs.disabled[a]).collect();
+    assert_eq!(off, [0, 2]);
+    assert_eq!(g.vertices(), 3);
+}
+
+#[test]
+fn flop_cuts_clock_to_q() {
+    // The port `clk` goes through two buffers to the flop `f`, whose Q goes through an
+    // inverter back to its own D.
+    let mut fx = Fixture::new();
+    let (dff, inv, buf) = (fx.cell("DFF"), fx.cell("INV"), fx.cell("BUF"));
+    let top = fx.top;
+    fx.edit(|t| {
+        let [clk, c1, c2, q, nq] =
+            ["clk", "c1", "c2", "q", "nq"].map(|n| t.add_net(n, top).unwrap());
+        let p = t.add_port(top, "clk", None, sc_db::PortDir::Input).unwrap();
+        t.connect_port(p, Some(clk)).unwrap();
+        leaf(t, top, "b1", buf, &[("A", clk), ("Y", c1)]);
+        leaf(t, top, "b2", buf, &[("A", c1), ("Y", c2)]);
+        leaf(t, top, "f", dff, &[("D", nq), ("CK", c2), ("Q", q)]);
+        leaf(t, top, "i", inv, &[("A", q), ("Y", nq)]);
+    });
+    let snap = fx.snap();
+    let src = NetlistSource::new(&snap).unwrap();
+    let lib = packed();
+    let input = src.input(&lib, &Job::new(None)).unwrap();
+    let (g, diags) = Graph::build(&input, &lib, &Job::new(None), src.names()).unwrap();
+    assert!(diags.iter().all(|d| d.code() != LOOP_BROKEN), "{diags:?}");
+    let lv = levels(&g);
+    let at = |name: &str| level_of(&g, &lv, src.names(), name);
+    // The clock path: port, then a net, a buffer, a net, a buffer and a net.
+    assert_eq!(at("clk"), 0);
+    assert_eq!(at("b2/Y"), 4);
+    assert_eq!(at("f/CK"), 5);
+    // Q starts a path: level 0, although CK is five levels up.
+    assert_eq!(at("f/Q"), 0);
+    assert_eq!(at("i/A"), 1);
+    assert_eq!(at("i/Y"), 2);
+    // The checks from CK to D are not counted: D follows the inverter, not the clock.
+    assert_eq!(at("f/D"), 3);
+    let cuts: Vec<usize> = (0..g.arcs.len()).filter(|&a| g.arcs.cut[a]).collect();
+    assert_eq!(cuts.len(), 1);
+    let checks = g
+        .arcs
+        .kind
+        .iter()
+        .filter(|k| matches!(k, ArcKind::Check(_)))
+        .count();
+    assert_eq!(checks, 2);
+    assert!(g.arcs.disabled.iter().all(|&d| !d));
+}
+
+#[test]
+fn latch_data_to_output_is_cut_too() {
+    let mut fx = Fixture::new();
+    let (lat, inv) = (fx.cell("LAT"), fx.cell("INV"));
+    let top = fx.top;
+    fx.edit(|t| {
+        let g = t.add_net("g", top).unwrap();
+        let q = t.add_net("q", top).unwrap();
+        let nq = t.add_net("nq", top).unwrap();
+        leaf(t, top, "l", lat, &[("D", nq), ("G", g), ("Q", q)]);
+        leaf(t, top, "i", inv, &[("A", q), ("Y", nq)]);
+    });
+    let snap = fx.snap();
+    let src = NetlistSource::new(&snap).unwrap();
+    let lib = packed();
+    let input = src.input(&lib, &Job::new(None)).unwrap();
+    let (g, diags) = Graph::build(&input, &lib, &Job::new(None), src.names()).unwrap();
+    // D to Q and G to Q are both cut, so the feedback through the inverter is no loop.
+    assert!(diags.iter().all(|d| d.code() != LOOP_BROKEN), "{diags:?}");
+    let name = |v: u32| src.names().pin(g.vertex_src[v as usize]);
+    let mut cut: Vec<(String, String)> = (0..g.arcs.len())
+        .filter(|&a| g.arcs.cut[a])
+        .map(|a| (name(g.arcs.from[a]), name(g.arcs.to[a])))
+        .collect();
+    cut.sort();
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    assert_eq!(cut, [pair("l/D", "l/Q"), pair("l/G", "l/Q")]);
+}
+
+#[test]
+fn floating_net_note_tim0105() {
+    let mut t = Toy::default();
+    let (a, y) = t.inv("i");
+    let out = t.out_port("out");
+    t.add_net("loose", None, &[a]);
+    t.add_net("n", Some(y), &[out]);
+    t.add_net("empty", None, &[]);
+    let (g, diags) = build_toy(&t);
+    let notes: Vec<_> = diags.iter().filter(|d| d.code() == FLOATING_NET).collect();
+    assert_eq!(notes.len(), 1, "{diags:?}");
+    assert_eq!(notes[0].severity(), Severity::Note);
+    assert_eq!(
+        notes[0].message,
+        "1 nets have sinks and no driver, for example `loose`; their sinks are unconstrained \
+         startpoints"
+    );
+    // The sink is a startpoint at level 0.
+    assert_eq!(g.nets.driver[0], NONE);
+    assert_eq!(levels(&g)[g.vertex(a).unwrap() as usize], 0);
+}
+
+#[test]
+fn tied_net_without_driver_has_no_tim0105() {
+    let mut t = Toy::default();
+    let (a, _) = t.inv("tied");
+    let (b, _) = t.inv("loose");
+    t.add_net("zero", None, &[a]);
+    t.input.nets[0].constant = Some(false);
+    t.add_net("floating", None, &[b]);
+    let (_, diags) = build_toy(&t);
+    let notes: Vec<_> = diags.iter().filter(|d| d.code() == FLOATING_NET).collect();
+    assert_eq!(notes.len(), 1, "{diags:?}");
+    assert!(
+        notes[0]
+            .message
+            .starts_with("1 nets have sinks and no driver, for example `floating`;"),
+        "{}",
+        notes[0].message
+    );
+}
+
+#[test]
+fn net_table_has_sinks_in_vertex_order() {
+    let mut t = Toy::default();
+    // Pin `x` (number 1) is reached by the net and by a cell arc behind an inverter, so it is
+    // on a higher level than the port `y` (number 2), which only the net reaches. The sinks are
+    // in ascending pin number, x then y; the table has them by vertex, y then x.
+    let c = t.cell(vec![(0, 1, LINE)]);
+    let p0 = t.add_pin("c/P", PinKind::CellIn, Some((c, 0)));
+    let x = t.add_pin("c/X", PinKind::CellIn, Some((c, 1)));
+    let y = t.out_port("y");
+    let inp = t.in_port("in");
+    let (a, iy) = t.inv("i");
+    t.add_net("n", Some(inp), &[x, y, a]);
+    t.add_net("m", Some(iy), &[p0]);
+    let (g, _) = build_toy(&t);
+    let (vx, vy) = (g.vertex(x).unwrap(), g.vertex(y).unwrap());
+    assert!(vy < vx);
+    assert_eq!(g.nets.sinks.row(0), [vy, g.vertex(a).unwrap(), vx]);
+    assert_eq!(g.nets.driver[0], g.vertex(inp).unwrap());
+    assert_eq!(g.nets.name_id, [0, 1]);
+}
+
+#[test]
+fn input_that_breaks_its_contract_is_tim0001() {
+    let mut t = Toy::default();
+    let (a, _) = t.inv("i");
+    t.add_net("n", Some(a), &[SrcPin(77)]);
+    let e = Graph::build(&t.input, &PackedLib::default(), &Job::new(None), &t).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0001");
+    assert!(e.message.contains("77"), "{}", e.message);
+
+    let mut t = Toy::default();
+    t.in_port("a");
+    t.in_port("b");
+    t.input.pins.swap(0, 1);
+    let e = Graph::build(&t.input, &PackedLib::default(), &Job::new(None), &t).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0001");
+    assert!(e.message.contains("ascending"), "{}", e.message);
+}
+
+fn splitmix(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// A random DAG of about 50 000 pins: 2000 input ports and 16 000 two-input gates, each input
+/// pin driven by an earlier output or a port.
+fn random_dag(seed: u64) -> Toy {
+    let mut s = seed;
+    let mut t = Toy::default();
+    let mut drivers: Vec<SrcPin> = (0..2000).map(|i| t.in_port(&format!("in{i}"))).collect();
+    let mut sinks: Vec<Vec<SrcPin>> = vec![Vec::new(); drivers.len()];
+    for g in 0..16_000 {
+        let c = t.cell(vec![(0, 2, LINE), (1, 2, LINE)]);
+        let a = t.add_pin(&format!("g{g}/A"), PinKind::CellIn, Some((c, 0)));
+        let b = t.add_pin(&format!("g{g}/B"), PinKind::CellIn, Some((c, 1)));
+        let y = t.add_pin(&format!("g{g}/Y"), PinKind::CellOut, Some((c, 2)));
+        for pin in [a, b] {
+            // Prefer recent drivers so that the graph is deep.
+            let n = drivers.len() as u64;
+            let back = splitmix(&mut s) % n.min(64) + 1;
+            let d = usize::try_from(n - back).unwrap();
+            sinks[d].push(pin);
+        }
+        drivers.push(y);
+        sinks.push(Vec::new());
+    }
+    for (i, (d, ss)) in drivers.iter().zip(&sinks).enumerate() {
+        t.add_net(&format!("n{i}"), Some(*d), ss);
+    }
+    t
+}
+
+#[test]
+fn build_is_deterministic() {
+    let t = random_dag(0x5EED_2026);
+    assert!(t.input.pins.len() >= 50_000, "{}", t.input.pins.len());
+    let build = || {
+        let job = Job::new(None);
+        Graph::build(&t.input, &PackedLib::default(), &job, &t).unwrap()
+    };
+    let (base, base_diags) = run_at(1, build).unwrap();
+    assert!(base.levels() > 50, "only {} levels", base.levels());
+    for threads in [8, 16] {
+        let (g, diags) = run_at(threads, build).unwrap();
+        assert!(g == base, "graph differs at {threads} threads");
+        assert_eq!(diags, base_diags);
+    }
+    // The levels are a valid order: every counting arc goes up.
+    let lv = levels(&base);
+    for a in 0..base.arcs.len() {
+        assert!(
+            lv[base.arcs.to[a] as usize] > lv[base.arcs.from[a] as usize],
+            "arc {a}"
+        );
+    }
+    // Inside a level the vertices are in source order.
+    for l in 0..base.levels() {
+        let r = base.level_range(l);
+        let ids: Vec<SrcPin> = r.map(|v| base.vertex_src[v as usize]).collect();
+        assert!(ids.windows(2).all(|w| w[0] < w[1]), "level {l}");
+    }
+}
+
+#[test]
+fn cancelled_job_stops_the_build() {
+    let t = chain(3);
+    let job = Job::new(None);
+    job.cancel();
+    let e = Graph::build(&t.input, &PackedLib::default(), &job, &t).unwrap_err();
+    assert_eq!(e.code().as_str(), "KRN0003");
+}
+
+#[test]
+fn empty_input_has_no_levels() {
+    let (g, diags) = Graph::build(
+        &GraphInput::default(),
+        &PackedLib::default(),
+        &Job::new(None),
+        &Toy::default(),
+    )
+    .unwrap();
+    assert_eq!(diags, []);
+    assert_eq!((g.vertices(), g.levels()), (0, 0));
+}

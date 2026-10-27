@@ -1,0 +1,258 @@
+//! The source of a timing graph: the contract between the design and the timer core.
+//!
+//! A [`TimingSource`] gives the core flat pins, nets and cells in its own ID order
+//! ([`GraphInput`]), the names the constraints can refer to ([`ObjectIndex`]) and the location
+//! of a pin. The core never reads the database, so a source that is not a database can feed it:
+//! the test source of `tests/source_trait.rs` and, later, the Bit IR and Word IR of M2 (#117).
+//!
+//! [`netlist::NetlistSource`] is the source for a design in the database.
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::Point;
+use sc_core::id::LibCellId;
+use sc_io::glob::Pattern;
+use sc_kernel::Job;
+
+use crate::delay::{ArcModel, PackedLib};
+
+pub mod netlist;
+#[cfg(test)]
+mod netlist_tests;
+
+/// A pin of a source. The core treats the number as an opaque key; sources number their pins
+/// in ascending order of it, and the graph orders vertices of one level by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SrcPin(pub u32);
+
+/// What a source pin is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinKind {
+    /// An input port of the design: it drives its net.
+    InPort,
+    /// An output port of the design: a sink of its net.
+    OutPort,
+    /// An input pin of a cell.
+    CellIn,
+    /// An output pin of a cell.
+    CellOut,
+    /// A bidirectional pin of a cell. It drives its net only when no other pin does; otherwise
+    /// it is a sink.
+    CellInOut,
+    /// A bidirectional port of the design. Like [`PinKind::CellInOut`], it drives its net only
+    /// when no other pin does.
+    InOutPort,
+}
+
+impl PinKind {
+    /// Whether a pin of this kind drives its net whatever else is on it: an input port or a
+    /// cell output. Two of these on one net are `TIM0104`.
+    #[must_use]
+    pub fn drives(self) -> bool {
+        matches!(self, PinKind::InPort | PinKind::CellOut)
+    }
+
+    /// Whether a pin of this kind drives its net only when no pin that [`PinKind::drives`] is
+    /// on it, and is a sink otherwise. Of several such pins on a net with no other driver, the
+    /// one with the lowest ID drives.
+    #[must_use]
+    pub fn drives_if_alone(self) -> bool {
+        matches!(self, PinKind::CellInOut | PinKind::InOutPort)
+    }
+}
+
+/// A pin of a source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SrcPinRec {
+    /// The ID of the pin.
+    pub id: SrcPin,
+    /// What the pin is.
+    pub kind: PinKind,
+    /// The index of the cell in [`GraphInput::cells`]; `None` for a port.
+    pub cell: Option<u32>,
+    /// The index of the pin in its cell: the pin position in the library master for a
+    /// [`CellModel::Lib`] cell, the pin number the arcs use for a [`CellModel::Arcs`] cell.
+    pub lib_pin: Option<u16>,
+}
+
+/// A net of a source: one driver and its sinks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SrcNet {
+    /// The source's key for the name of the net. The core passes it back to
+    /// [`Names::net`].
+    pub name_id: u32,
+    /// The pin that drives the net, if any.
+    pub driver: Option<SrcPin>,
+    /// The pins that read the net, in ascending ID order.
+    pub sinks: Vec<SrcPin>,
+    /// `Some(v)` for a net tied to the constant `v`.
+    pub constant: Option<bool>,
+}
+
+/// How a cell times its pins.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CellModel {
+    /// A cell of the library: its arcs are those of the [`PackedLib`] record of the cell.
+    Lib(LibCellId),
+    /// Combinational arcs given by the source: `(from pin, to pin, model)` with pin numbers as
+    /// in [`SrcPinRec::lib_pin`].
+    Arcs(Vec<(u16, u16, ArcModel)>),
+}
+
+/// A cell of a source.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SrcCell {
+    /// How the cell times its pins.
+    pub model: CellModel,
+}
+
+/// Flat pins, nets and cells in source ID order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GraphInput {
+    /// All pins, in strictly ascending order of ID.
+    pub pins: Vec<SrcPinRec>,
+    /// All nets.
+    pub nets: Vec<SrcNet>,
+    /// All cells.
+    pub cells: Vec<SrcCell>,
+}
+
+/// Names for messages.
+pub trait Names: Send + Sync {
+    /// The name of a pin, with `/` between the levels of the hierarchy.
+    fn pin(&self, pin: SrcPin) -> String;
+    /// The name of the net with this [`SrcNet::name_id`].
+    fn net(&self, name_id: u32) -> String;
+}
+
+/// The kinds of object a query can ask for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum QueryKind {
+    /// Ports of the design (`get_ports`).
+    Port,
+    /// Pins of cells (`get_pins`).
+    Pin,
+    /// Cells (`get_cells`).
+    Cell,
+    /// Nets (`get_nets`).
+    Net,
+    /// Sequential cells (`all_registers`).
+    Register,
+}
+
+impl QueryKind {
+    const fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
+/// The set of [`QueryKind`]s a source can answer. A source for the Bit IR of M2 answers ports
+/// and registers only (spec section 6).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ObjKinds(u8);
+
+impl ObjKinds {
+    /// The empty set.
+    #[must_use]
+    pub const fn none() -> Self {
+        ObjKinds(0)
+    }
+
+    /// The set with `kind` added.
+    #[must_use]
+    pub const fn with(self, kind: QueryKind) -> Self {
+        ObjKinds(self.0 | kind.bit())
+    }
+
+    /// Whether `kind` is in the set.
+    #[must_use]
+    pub const fn contains(self, kind: QueryKind) -> bool {
+        self.0 & kind.bit() != 0
+    }
+}
+
+/// An object a query found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ObjRef {
+    /// A port of the design, by the ID of its pin.
+    Port(SrcPin),
+    /// A pin of a cell.
+    Pin(SrcPin),
+    /// The cell at this index of [`GraphInput::cells`].
+    Cell(u32),
+    /// The net at this index of [`GraphInput::nets`].
+    Net(u32),
+}
+
+/// Name lookup for constraint resolution, limited to what the source names.
+pub trait ObjectIndex: Send + Sync {
+    /// The kinds of object the source can answer.
+    fn kinds(&self) -> ObjKinds;
+
+    /// The objects of `kind` whose name matches `pattern`, in ascending order of their index.
+    /// Every matching step comes out of `budget`.
+    ///
+    /// # Errors
+    /// `TIM0107` when the budget runs out.
+    fn find(
+        &self,
+        kind: QueryKind,
+        pattern: &Pattern,
+        budget: &mut u64,
+    ) -> Result<Vec<ObjRef>, Diagnostic>;
+
+    /// The name of an object, with `/` between the levels of the hierarchy.
+    fn name(&self, obj: ObjRef) -> String;
+}
+
+/// A source of timing graphs.
+pub trait TimingSource: Send + Sync {
+    /// Flat pins, nets and cells, in source ID order. `lib` is the packed library that the
+    /// [`CellModel::Lib`] cells refer to.
+    ///
+    /// # Errors
+    /// A diagnostic for a source that cannot be timed, such as a net with two drivers
+    /// (`TIM0104`). `KRN0003` when `job` is cancelled.
+    fn input(&self, lib: &PackedLib, job: &Job) -> Result<GraphInput, Diagnostic>;
+
+    /// Name lookup for constraint resolution, limited to what this source names.
+    fn objects(&self) -> &dyn ObjectIndex;
+
+    /// Names for messages.
+    fn names(&self) -> &dyn Names;
+
+    /// The location of a pin in DBU, or `None` when the pin is not placed (the wire model then
+    /// has no length to use).
+    fn location(&self, pin: SrcPin) -> Option<Point>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn obj_kinds_is_a_set() {
+        let k = ObjKinds::none()
+            .with(QueryKind::Port)
+            .with(QueryKind::Register);
+        assert!(k.contains(QueryKind::Port) && k.contains(QueryKind::Register));
+        assert!(!k.contains(QueryKind::Pin) && !k.contains(QueryKind::Cell));
+        assert!(!k.contains(QueryKind::Net));
+        assert!(!ObjKinds::none().contains(QueryKind::Port));
+    }
+
+    #[test]
+    fn drive_rules_by_kind() {
+        let all = [
+            PinKind::InPort,
+            PinKind::OutPort,
+            PinKind::CellIn,
+            PinKind::CellOut,
+            PinKind::CellInOut,
+            PinKind::InOutPort,
+        ];
+        let strong: Vec<_> = all.into_iter().filter(|k| k.drives()).collect();
+        assert_eq!(strong, [PinKind::InPort, PinKind::CellOut]);
+        let weak: Vec<_> = all.into_iter().filter(|k| k.drives_if_alone()).collect();
+        assert_eq!(weak, [PinKind::CellInOut, PinKind::InOutPort]);
+    }
+}

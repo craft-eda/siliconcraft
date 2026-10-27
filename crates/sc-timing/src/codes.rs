@@ -9,6 +9,23 @@ pub const STALE: Code = Code::error("TIM0002");
 /// A FLUTE lookup table file is missing data or malformed.
 pub const LUT_DATA: Code = Code::error("TIM0402");
 
+/// A module has more than one instance, so the flat netlist is not unique.
+pub const SHARED_MODULE: Code = Code::error("TIM0101");
+/// The design has no top module.
+pub const NO_TOP: Code = Code::error("TIM0102");
+/// A combinational loop was broken at one arc.
+pub const LOOP_BROKEN: Code = Code::warning("TIM0103");
+/// A net has more than one driver.
+pub const MULTI_DRIVER: Code = Code::error("TIM0104");
+/// Nets with sinks have no driver.
+pub const FLOATING_NET: Code = Code::note("TIM0105");
+/// A pin of an instance is not a signal pin of its cell.
+pub const PIN_NOT_IN_CELL: Code = Code::error("TIM0106");
+/// A name lookup used up its step budget.
+pub const LOOKUP_BUDGET: Code = Code::error("TIM0107");
+/// The design has library cell instances and no library set.
+pub const NO_LIBRARY: Code = Code::error("TIM0108");
+
 /// Arcs with a delay table but no delay fit read their tables in estimate mode.
 pub const NO_FIT: Code = Code::note("TIM0302");
 /// Delay queries lay outside the fit range of their arc.
@@ -36,6 +53,73 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The timer was built for one version of the design and was asked to answer \
                       for another, for example after a compaction renumbered the IDs. Rebuild \
                       the timer from the current design. Severity: error.",
+    },
+    CodeInfo {
+        code: SHARED_MODULE,
+        summary: "module with more than one instance",
+        explanation: "The timer reads the netlist as one flat tree of instances and needs every \
+                      module to have one instance, so that a flat name is unique. A module is \
+                      instantiated twice, or an instance sits inside a module that is also its \
+                      own ancestor. The message names the first such instance and the module. \
+                      Run design.uniquify and time again. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_TOP,
+        summary: "design has no top module",
+        explanation: "The timer starts from the top module of the design and the design has \
+                      none. Set the top module, for example by reading a netlist with a top \
+                      module. Severity: error.",
+    },
+    CodeInfo {
+        code: LOOP_BROKEN,
+        summary: "combinational loop broken",
+        explanation: "A set of pins feeds itself through combinational arcs, so it has no \
+                      level order. The timer disables the arc with the lowest source pin ID \
+                      (and the lowest arc ID among its arcs) in the loop, so that the rest is \
+                      timed. The message lists the pins of the loop in order and the arc that \
+                      was disabled. Paths through the disabled arc are not timed. \
+                      Severity: warning.",
+    },
+    CodeInfo {
+        code: MULTI_DRIVER,
+        summary: "net with more than one driver",
+        explanation: "Two pins that drive a net whatever else is on it, a cell output or an \
+                      input port, are on the same net. The timer has no model for contention or \
+                      for a three-state bus yet (#198). A bidirectional pin or port drives its \
+                      net only when no such pin does, so it does not raise this error. The \
+                      message names the net and the first two drivers. Remove or merge the \
+                      drivers. Severity: error.",
+    },
+    CodeInfo {
+        code: FLOATING_NET,
+        summary: "nets with sinks and no driver",
+        explanation: "Some nets have input pins or output ports but no driver. Their sinks are \
+                      unconstrained startpoints: they have no arrival time and no check reads \
+                      them. The message gives the count and names the first nets. \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: PIN_NOT_IN_CELL,
+        summary: "pin is not a signal pin of its cell",
+        explanation: "An instance has a pin whose name is not a pin of its library cell, or \
+                      is an internal pin of it. The timer cannot place such a pin in the \
+                      timing graph. The message names the pin and the cell. Correct the \
+                      netlist. Severity: error.",
+    },
+    CodeInfo {
+        code: LOOKUP_BUDGET,
+        summary: "name lookup ran out of steps",
+        explanation: "Matching a wildcard pattern against the names of the design took more \
+                      matching steps than the budget of the lookup allows. The message names \
+                      the pattern. Use a pattern that is more specific, or raise the budget. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: NO_LIBRARY,
+        summary: "design has cells and no library set",
+        explanation: "The design has instances of library cells, but no library set is loaded, \
+                      so the timer has no timing data for them. Load the library set the \
+                      netlist was read with. Severity: error.",
     },
     CodeInfo {
         code: NO_FIT,
@@ -114,8 +198,9 @@ mod tests {
         assert_eq!(
             seen.into_iter().collect::<Vec<_>>(),
             [
-                "TIM0001", "TIM0002", "TIM0302", "TIM0303", "TIM0304", "TIM0305", "TIM0306",
-                "TIM0402"
+                "TIM0001", "TIM0002", "TIM0101", "TIM0102", "TIM0103", "TIM0104", "TIM0105",
+                "TIM0106", "TIM0107", "TIM0108", "TIM0302", "TIM0303", "TIM0304", "TIM0305",
+                "TIM0306", "TIM0402"
             ]
         );
     }

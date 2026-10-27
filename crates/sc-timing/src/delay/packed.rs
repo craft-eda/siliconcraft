@@ -15,8 +15,8 @@ use sc_api::diag::Diagnostic;
 use sc_core::id::LibCellId;
 use sc_db::LibSet;
 use sc_db::library::{
-    ArcKind, DelayKind, FittedDelay, Line, Master, Nldm, PinThresholds, Sense, Table, TableVar,
-    Thresholds, TimingArc,
+    ArcKind, DelayKind, FittedDelay, Line, Master, Nldm, PinThresholds, Sense, SeqKind, Table,
+    TableVar, Thresholds, TimingArc,
 };
 
 use crate::codes::{
@@ -100,6 +100,9 @@ pub struct CellRec {
     pub arcs: Range<u32>,
     /// The pins of the cell in pin order, as a range of [`PackedLib::pins`].
     pub pins: Range<u32>,
+    /// Whether the cell is a latch (`SeqKind::Latch`). The graph cuts the data-to-output arcs of
+    /// a latch from its levels.
+    pub latch: bool,
 }
 
 /// A timing arc of a packed library.
@@ -218,6 +221,7 @@ impl PackedLib {
                     name: m.name.clone(),
                     arcs: arc_start..to_u32(p.arcs.len())?,
                     pins: pin_start..to_u32(p.pins.len())?,
+                    latch: m.seq.as_ref().is_some_and(|s| s.kind == SeqKind::Latch),
                 });
             }
         }

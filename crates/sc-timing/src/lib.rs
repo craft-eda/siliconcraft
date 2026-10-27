@@ -5,15 +5,23 @@
 //! - `codes`: the `TIM` diagnostic codes.
 //! - `delay`: the packed library and the estimate and correlate delay modes.
 //! - `wire`: net wiring; `wire::steiner` builds Steiner trees (FLUTE and Prim-Dijkstra).
+//! - `source`: the [`TimingSource`] contract and the netlist source.
+//! - `graph`: the levelised pin graph and the arrays of values.
 //!
 //! Results are bit-identical at any thread count. Values are `f64` in ps, fF and kOhm.
 
 pub mod codes;
 pub mod delay;
+pub mod graph;
 pub mod knobs;
+pub mod source;
+#[cfg(test)]
+mod testdb;
 pub mod types;
 pub mod wire;
 
 pub use codes::CODES;
+pub use graph::Graph;
 pub use knobs::TimingKnobs;
+pub use source::TimingSource;
 pub use types::{ArcId, ClockId, El, NetIdx, Rf, Scenario, TagId, VertexId};

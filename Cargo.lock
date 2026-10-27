@@ -1712,6 +1712,7 @@ dependencies = [
  "sc-core",
  "sc-db",
  "sc-io",
+ "sc-kernel",
  "sc-libbuild",
 ]
 

@@ -31,6 +31,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Conflict budget | The semantic limit of SAT conflicts per call or job. Exhausting it is a result, not an error. | `sc_sat::Budget`, `sc_worker::Budgets` |
 | Construct record | An entry of the slang exchange for a construct outside its schema. It is classified against the construct table: ignored with a note, or an error. | `sc_frontend::CONSTRUCTS` |
 | Context | The state a command runs with: the database plus an environment of resolved knobs, job, step path, seed and event buffer. | `kernel::Ctx` |
+| Cut arc | A timing arc that starts a path instead of continuing one, so the timer leaves it out of the levels: the clock-to-output arc of a register and the data-to-output arc of a latch. It is still timed. | `sc_timing::graph::ArcTable::cut` |
 | Database unit (DBU) | The integer unit of length in the database. All stored coordinates are integer DBU. | `core::Dbu` |
 | Datapath region | A group of Word IR ops, and the Bit IR nodes and netlist instances made from them, kept identifiable so it can be re-lowered. | `db::DpRegionTable` |
 | Datapath region tag | The region ID on a Word IR op, Bit IR node or netlist instance. Only a dissolve or a merge of the region removes or changes it, and each gives a note. | `db::InstTable::dp_region` |
@@ -111,7 +112,8 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Tag | The launch clock, edge and exception state carried with an arrival in the timer. | `sc_timing::TagId` |
 | Task key | The stable key of a parallel work item, used for ordering and random streams. | `api::event::TaskKey` (re-exported as `kernel::TaskKey`) |
 | Tie cell | A library cell with no signal input and an output that is constant 0 or constant 1. `synth.insert_ties` moves each load of a constant net onto one; a cell with a constant 0 and a constant 1 output can serve both values of a module. | `app::synth::tie` |
-| Timing graph | The graph the timer propagates over: pins are vertices, cell and net arcs are edges. | |
+| Timing graph | The graph the timer propagates over: pins are vertices, cell, net and check arcs are edges, and vertices are numbered by level. | `sc_timing::Graph` |
+| Timing source | What the timer reads a design through: flat pins, nets and cells in its own ID order, name lookup for constraints and pin locations. The netlist in the database is one; a test source is another. | `sc_timing::TimingSource` |
 | Tombstone | The marker left in a table row when an object is deleted. IDs are never reused. | |
 | Top module | The module a netlist is rooted at; at most one per design. | `db::Design::top` |
 | Track | A pattern of parallel routing lines on one layer: a direction, a start, a count and a step. | `db::TrackTable` |
