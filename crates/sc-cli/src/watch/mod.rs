@@ -8,14 +8,13 @@ mod model;
 mod tail;
 mod ui;
 
-use std::io::IsTerminal;
 use std::path::Path;
 use std::time::Duration;
 
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use sc_api::diag::Diagnostic;
-use sc_app::codes::WATCH_NO_TERMINAL;
+use sc_app::codes::NO_TERMINAL;
 
 use model::State;
 use tail::{MAX_PER_POLL, Poll, Tail};
@@ -31,12 +30,12 @@ fn io_error(what: &str, e: &std::io::Error) -> Diagnostic {
 ///
 /// # Errors
 ///
-/// `APP0405` if standard input or output is not a terminal, `IO0002` if `run` is not a
+/// `APP0405` if standard input or output is not a terminal (`interactive` is false), `IO0002` if `run` is not a
 /// directory or the terminal fails.
-pub fn watch(run: &Path) -> Result<(), Diagnostic> {
-    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+pub fn watch(run: &Path, interactive: bool) -> Result<(), Diagnostic> {
+    if !interactive {
         return Err(Diagnostic::new(
-            WATCH_NO_TERMINAL,
+            NO_TERMINAL,
             "`sc watch` needs a terminal on standard input and output",
         ));
     }

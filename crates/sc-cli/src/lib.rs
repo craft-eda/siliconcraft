@@ -5,6 +5,8 @@
 //! all of them.
 
 pub mod args;
+#[cfg(feature = "shell")]
+mod shell;
 #[cfg(feature = "tui")]
 mod watch;
 
@@ -128,6 +130,10 @@ fn color_in_args(args: &[OsString]) -> Option<String> {
 ///
 /// `color_auto` is what `--color auto` means. Standard output never carries colour except
 /// for help and usage text, which follow `--color`.
+///
+/// This entry point never starts an interactive command: `sc watch` and `sc shell` fail with
+/// `APP0405`, so a test does not depend on the terminal it runs in. [`main_with`] asks the
+/// real terminal.
 #[must_use]
 pub fn run(
     reg: Registry,
@@ -138,6 +144,36 @@ pub fn run(
     out: Box<dyn Write + Send>,
     err: Box<dyn Write + Send>,
 ) -> i32 {
+    let host = Host {
+        color_auto,
+        interactive: false,
+    };
+    run_on(reg, build, workers, host, args, out, err)
+}
+
+/// What the program knows about the terminal it runs in.
+#[derive(Debug, Clone, Copy)]
+struct Host {
+    /// What `--color auto` means.
+    color_auto: bool,
+    /// True if standard input and output are a terminal, so `sc watch` and `sc shell` may run.
+    #[cfg_attr(
+        not(any(feature = "tui", feature = "shell")),
+        allow(dead_code, reason = "only the interactive commands read it")
+    )]
+    interactive: bool,
+}
+
+fn run_on(
+    reg: Registry,
+    build: BuildId,
+    workers: Result<Workers, Diagnostic>,
+    host: Host,
+    args: Vec<OsString>,
+    out: Box<dyn Write + Send>,
+    err: Box<dyn Write + Send>,
+) -> i32 {
+    let color_auto = host.color_auto;
     let mut io = Io {
         out,
         err: Shared(Arc::new(Mutex::new(err))),
@@ -191,7 +227,29 @@ pub fn run(
             io.print(n);
         }
         let run = required(leaf, "run");
-        return match watch::watch(std::path::Path::new(&run)) {
+        return match watch::watch(std::path::Path::new(&run), host.interactive) {
+            Ok(()) => 0,
+            Err(d) => io.fail(d),
+        };
+    }
+    #[cfg(feature = "shell")]
+    if path == ["shell"] {
+        for n in notes {
+            io.print(n);
+        }
+        if let Some(d) = shell_option(leaf) {
+            return io.fail(d);
+        }
+        let workers = match workers {
+            Ok(w) => w,
+            Err(d) => return io.fail(d),
+        };
+        let history = match (text(leaf, "history"), leaf.get_flag("no_history")) {
+            (_, true) => shell::History::Off,
+            (Some(f), false) => shell::History::File(PathBuf::from(f)),
+            (None, false) => shell::History::Default,
+        };
+        return match shell::shell(reg, build, workers, &mut io, &history, host.interactive) {
             Ok(()) => 0,
             Err(d) => io.fail(d),
         };
@@ -202,6 +260,22 @@ pub fn run(
         Target::Command(path.join("."))
     };
     run_flow(reg, build, workers, leaf, &target, notes, &mut io)
+}
+
+/// The error for an option of `sc` that `sc shell` would ignore: it has no run directory,
+/// no sink and no hermetic mode, so the option is refused instead.
+#[cfg(feature = "shell")]
+fn shell_option(m: &ArgMatches) -> Option<Diagnostic> {
+    use clap::parser::ValueSource;
+    ["hermetic", "set", "run_dir", "sarif"]
+        .into_iter()
+        .find(|id| m.value_source(id) == Some(ValueSource::CommandLine))
+        .map(|id| {
+            Diagnostic::new(
+                sc_app::codes::SHELL_OPTION,
+                format!("`--{}` does not apply to `sc shell`", id.replace('_', "-")),
+            )
+        })
 }
 
 /// What to run: a registry command as a one-step flow, or a flow file.
@@ -345,7 +419,13 @@ pub fn main_with(
         std::env::var_os("NO_COLOR").as_deref(),
     );
     match Registry::standard(&build) {
-        Ok(reg) => run(reg, build, workers, auto, args, out, err),
+        Ok(reg) => {
+            let host = Host {
+                color_auto: auto,
+                interactive: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+            };
+            run_on(reg, build, workers, host, args, out, err)
+        }
         Err(d) => {
             let io = Io {
                 out,

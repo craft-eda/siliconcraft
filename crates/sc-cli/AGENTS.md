@@ -5,7 +5,7 @@
 Layer 5, see `xtask/layers.toml`. Owns the `sc` command line: the clap command tree generated from the registry (`args.rs`), output and exit codes, `sc explain` and the flow entry point (`lib.rs`, `main.rs`).
 
 - It holds no engine or command logic. A command is added to the registry in `sc-app`, and the CLI picks it up.
-- Design pages: `flows-and-step-hashes.md`, `run-directory-and-resume.md`, `terminal-dashboard.md`.
+- Design pages: `flows-and-step-hashes.md`, `run-directory-and-resume.md`, `terminal-dashboard.md`, `interactive-shell.md`.
 
 ## Invariants
 
@@ -15,6 +15,7 @@ Layer 5, see `xtask/layers.toml`. Owns the `sc` command line: the clap command t
 - `--hermetic` rejects Python hooks (`hermetic_rejects_python_hook` in `tests/cli.rs`).
 - `tests/sky130.rs` needs `SC_SKY130_HD`, which `nix develop` sets.
 - `sc watch` (`src/watch/`, feature `tui`, off by default) is display only: it opens `events.jsonl` read-only, never writes into the run directory, uses no thread and no clock. Reading is capped (line, poll, lists, text); a bad line is a row in the list, never a panic. Keep the model and `tail.rs` free of terminal code. Run its tests with `--features tui`; `cargo xtask ci` does.
+- `sc shell` (`src/shell/`, feature `shell`, off by default) is display only: it writes no run directory of the user and no event log; its checkpoints are in one temporary folder, removed on exit, SIGTERM and SIGHUP (`signals.rs`), and at most 200 lines are kept. A line is one registry command parsed by the clap tree of `args.rs` (no hand-written options, no scripting), appended as step `sN` of a growing flow and run alone by `Session::run_flow`; a failed step is dropped. `undo` and `redo` move steps between the flow and a stack; `save` writes `Flow::to_toml` through a temporary file and never replaces a file; path params are made absolute when the line is accepted. A bad line is `APP0406`, never a panic; `sc shell` refuses `--hermetic`, `--set`, `--run-dir` and `--sarif` (`APP0413`). `run` never starts `sc watch` or `sc shell` (`APP0405`); `main_with` passes the real terminal state, so tests are hermetic. Only `term.rs` uses reedline; keep the lexer, parser, catalog, completer and engine free of terminal code. History is outside any run directory (`mod.rs`). Run its tests with `--features shell`; `cargo xtask ci` does (`--features tui,shell`).
 
 ## Recurring mistakes
 

@@ -268,6 +268,42 @@ fn watch_without_terminal_is_app0405() {
     assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
 }
 
+/// The test harness has no terminal, so `sc shell` refuses with `APP0405`.
+#[cfg(feature = "shell")]
+#[test]
+fn shell_without_terminal_is_app0406() {
+    let (code, out, err) = go(&["shell"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(out.is_empty(), "{out}");
+    assert!(err.contains("APP0405"), "{err}");
+}
+
+/// `sc shell` refuses the options of `sc` that it would ignore, with `APP0413`, before it
+/// looks at the terminal.
+#[cfg(feature = "shell")]
+#[test]
+fn shell_refuses_options_it_would_ignore() {
+    for args in [
+        &["--hermetic", "shell"][..],
+        &["--set", "run.seed=1", "shell"],
+        &["--run-dir", "x", "shell"],
+        &["--sarif", "x", "shell"],
+    ] {
+        let (code, out, err) = go(args);
+        assert_eq!(code, 1, "{args:?}: {err}");
+        assert!(out.is_empty(), "{out}");
+        assert!(err.contains("APP0413"), "{args:?}: {err}");
+        assert!(!err.contains("APP0405"), "{err}");
+    }
+}
+
+#[cfg(feature = "shell")]
+#[test]
+fn shell_history_options_conflict() {
+    let (code, _, err) = go(&["shell", "--no-history", "--history", "x"]);
+    assert_eq!(code, 2, "{err}");
+}
+
 #[cfg(feature = "tui")]
 #[test]
 fn watch_needs_a_run_argument() {

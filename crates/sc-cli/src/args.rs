@@ -296,8 +296,34 @@ fn flow_command() -> Command {
         )
 }
 
+/// `sc shell`, the interactive console.
+#[cfg(feature = "shell")]
+fn shell_command() -> Command {
+    Command::new("shell")
+        .about("Run registry commands one line at a time in an interactive console")
+        .long_about(
+            "An interactive console on a checkpoint-backed session. Each line is a \
+             registry command with its options; `undo`, `redo` and `save FILE` \
+             (a flow file for `sc flow run`) are built in. It needs a terminal.",
+        )
+        .arg(
+            Arg::new("history")
+                .long("history")
+                .value_name("FILE")
+                .value_hint(ValueHint::FilePath)
+                .conflicts_with("no_history")
+                .help("Keep the line history in this file"),
+        )
+        .arg(
+            Arg::new("no_history")
+                .long("no-history")
+                .action(ArgAction::SetTrue)
+                .help("Keep no line history"),
+        )
+}
+
 /// The `sc` command tree: the built-ins `flow run`, `explain` and (with the `tui` feature)
-/// `watch`, and one subcommand per registry command.
+/// `watch` and `shell`, and one subcommand per registry command.
 #[must_use]
 pub fn command(reg: &Registry, build: &BuildId) -> Command {
     let mut tree = BTreeMap::new();
@@ -382,6 +408,10 @@ pub fn command(reg: &Registry, build: &BuildId) -> Command {
                         .help("The run directory"),
                 ),
         );
+    }
+    #[cfg(feature = "shell")]
+    {
+        root = root.subcommand(shell_command());
     }
     for (n, node) in &tree {
         root = root.subcommand(node_command(n, n, node));

@@ -95,8 +95,24 @@ pub(crate) const HERMETIC_OPT_OUT: Code = Code::error("APP0402");
 pub(crate) const HERMETIC_PYTHON: Code = Code::error("APP0403");
 /// A Python hook needs the Python front-end.
 pub(crate) const PYTHON_FRONT_END: Code = Code::error("APP0404");
-/// `sc watch` needs a terminal on standard input and output.
-pub const WATCH_NO_TERMINAL: Code = Code::error("APP0405");
+/// An interactive command (`sc watch`, `sc shell`) needs a terminal.
+pub const NO_TERMINAL: Code = Code::error("APP0405");
+/// A line typed in `sc shell` cannot be run.
+pub const SHELL_LINE: Code = Code::error("APP0406");
+/// `undo` in `sc shell` with no line to take back.
+pub const SHELL_NOTHING_TO_UNDO: Code = Code::error("APP0407");
+/// `redo` in `sc shell` with no line that `undo` took back.
+pub const SHELL_NOTHING_TO_REDO: Code = Code::error("APP0408");
+/// `save` in `sc shell` would overwrite a file.
+pub const SHELL_SAVE_EXISTS: Code = Code::error("APP0409");
+/// `unset` in `sc shell` names a knob that is not set there.
+pub const SHELL_KNOB_NOT_SET: Code = Code::error("APP0410");
+/// `save` in `sc shell` with no line that ran.
+pub const SHELL_NOTHING_TO_SAVE: Code = Code::error("APP0411");
+/// `sc shell` holds the most lines it keeps.
+pub const SHELL_LINE_LIMIT: Code = Code::error("APP0412");
+/// An option of `sc` does not apply to `sc shell`.
+pub const SHELL_OPTION: Code = Code::error("APP0413");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -418,9 +434,49 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A selected step has a hook that runs Python code, and this front-end cannot run Python. Run the flow from the Python front-end or replace the hook with a command hook. The message names the step. Severity: error.",
     },
     CodeInfo {
-        code: WATCH_NO_TERMINAL,
-        summary: "sc watch needs a terminal",
-        explanation: "`sc watch` draws a dashboard, so standard input and standard output must both be a terminal. It was started with one of them redirected, for example in a pipe or a CI job. Run it in an interactive terminal, or read `events.jsonl` of the run directory directly. Severity: error.",
+        code: NO_TERMINAL,
+        summary: "an interactive command needs a terminal",
+        explanation: "`sc watch` draws a dashboard and `sc shell` reads lines with a line editor, so standard input and standard output must both be a terminal. The command was started with one of them redirected, for example in a pipe or a CI job. Run it in an interactive terminal. Instead of `sc watch`, read `events.jsonl` of the run directory; instead of `sc shell`, run the commands with `sc <command>` or a flow file with `sc flow run`. Severity: error.",
+    },
+    CodeInfo {
+        code: SHELL_LINE,
+        summary: "a line of sc shell cannot be run",
+        explanation: "The line typed in `sc shell` is not a built-in or a registry command with valid options: a name is unknown (a command, or the topic of `help`), a quote is not closed, an option is unknown, missing or has a value of the wrong type, or the line uses an option of `sc` that does not apply in the shell (`--set`, `--hermetic`, `--run-dir`, `--sarif`). The message says which, and `help <command>` shows the options. The session is unchanged. Severity: error.",
+    },
+    CodeInfo {
+        code: SHELL_NOTHING_TO_UNDO,
+        summary: "sc shell has no line to undo",
+        explanation: "`undo` takes back the last line that ran, and no line that ran is left. Lines that failed are not kept, so they cannot be undone. Severity: error.",
+    },
+    CodeInfo {
+        code: SHELL_NOTHING_TO_REDO,
+        summary: "sc shell has no line to redo",
+        explanation: "`redo` puts back the line that `undo` took back last. Nothing was undone, or a new line ran after the `undo` and cleared what could be redone. Severity: error.",
+    },
+    CodeInfo {
+        code: SHELL_SAVE_EXISTS,
+        summary: "sc shell save would overwrite a file",
+        explanation: "`save <file>` writes the lines of the session as a flow file and does not replace a file that exists. Give another name or remove the file. Severity: error.",
+    },
+    CodeInfo {
+        code: SHELL_KNOB_NOT_SET,
+        summary: "sc shell unset names a knob that is not set",
+        explanation: "`unset <name>` drops a knob that `set` gave in this shell. The knob was not set, or was unset before. `knobs` marks the knobs that are set. Severity: error.",
+    },
+    CodeInfo {
+        code: SHELL_NOTHING_TO_SAVE,
+        summary: "sc shell save has no line to write",
+        explanation: "`save <file>` writes the lines that ran as a flow file, and no line has run (or all were undone). A flow file with no step is not written. Severity: error.",
+    },
+    CodeInfo {
+        code: SHELL_LINE_LIMIT,
+        summary: "sc shell holds the most lines it keeps",
+        explanation: "Each line that ran keeps a checkpoint of the design in a temporary folder, so the number of lines is limited (200). The line was not run. `save <file>` writes the session, and a new `sc shell` starts without the checkpoints. Severity: error.",
+    },
+    CodeInfo {
+        code: SHELL_OPTION,
+        summary: "an option of sc does not apply to sc shell",
+        explanation: "`sc shell` was started with `--hermetic`, `--set`, `--run-dir` or `--sarif`. The shell has no run directory and no sink, and it runs every line as a step with the default checks, so these options would have no effect. Use `set NAME=VALUE` inside the shell for a knob, or run a flow file with `sc flow run` for the others. Severity: error.",
     },
     CodeInfo {
         code: FACT_MISSING,

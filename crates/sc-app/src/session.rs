@@ -38,8 +38,62 @@ pub struct RunReport {
     pub ok: bool,
 }
 
+/// Lets another thread cancel the command that a session is running.
+///
+/// Give a clone to [`Session::with_cancel`]. [`CancelHandle::request`] cancels the job of
+/// the running step (see [`Job::cancel`]); a command stops only if it checks its job. A
+/// request made before the next step starts cancels that step as soon as its job exists,
+/// until [`CancelHandle::clear`].
+#[derive(Debug, Clone, Default)]
+pub struct CancelHandle(Arc<std::sync::Mutex<CancelState>>);
+
+#[derive(Debug, Default)]
+struct CancelState {
+    job: Option<Job>,
+    requested: bool,
+}
+
+impl CancelHandle {
+    fn state(&self) -> std::sync::MutexGuard<'_, CancelState> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Cancels the running job, or the next one if none runs.
+    pub fn request(&self) {
+        let mut s = self.state();
+        s.requested = true;
+        if let Some(j) = &s.job {
+            j.cancel();
+        }
+    }
+
+    /// True after [`CancelHandle::request`] and before [`CancelHandle::clear`].
+    #[must_use]
+    pub fn requested(&self) -> bool {
+        self.state().requested
+    }
+
+    /// Forgets the request and the job of the last step.
+    pub fn clear(&self) {
+        let mut s = self.state();
+        s.requested = false;
+        s.job = None;
+    }
+
+    fn attach(&self, job: &Job) {
+        let mut s = self.state();
+        if s.requested {
+            job.cancel();
+        }
+        s.job = Some(job.clone());
+    }
+}
+
 /// A command context, a step store and the registry they work with.
 pub struct Session {
+    cancel: Option<CancelHandle>,
     reg: Arc<Registry>,
     ctx: Ctx,
     store: Box<dyn StepStore>,
@@ -359,6 +413,7 @@ impl Session {
         workers: &Workers,
     ) -> Result<Session, Diagnostic> {
         Ok(Session {
+            cancel: None,
             reg,
             ctx: Ctx::new(Db::new()),
             store: Box::new(CheckpointStore::temp(&build, workers)?),
@@ -373,6 +428,15 @@ impl Session {
     pub fn with_work_dir(self, dir: PathBuf) -> Session {
         Session {
             scratch: Scratch::Dir(dir),
+            ..self
+        }
+    }
+
+    /// The same session whose running step can be cancelled through `cancel`.
+    #[must_use]
+    pub fn with_cancel(self, cancel: CancelHandle) -> Session {
+        Session {
+            cancel: Some(cancel),
             ..self
         }
     }
@@ -695,8 +759,12 @@ impl Session {
         };
         self.ctx.db.start_step();
         let before = (step.enabled && contract::is_query(&self.reg, step)).then(|| self.marker());
+        let job = Job::new(scx.budget);
+        if let Some(c) = &self.cancel {
+            c.attach(&job);
+        }
         self.ctx.env = Env {
-            job: Job::new(scx.budget),
+            job,
             knobs,
             step: path.to_owned(),
             seed: scx.seed,
@@ -757,6 +825,25 @@ mod tests {
 
     fn diag(msg: &str) -> Diagnostic {
         Diagnostic::new(sc_api::diag::API0001, msg)
+    }
+
+    #[test]
+    fn cancel_handle_cancels_the_running_and_the_next_job() {
+        let c = CancelHandle::default();
+        let running = Job::new(None);
+        c.attach(&running);
+        assert!(!running.is_cancelled());
+        c.request();
+        assert!(running.is_cancelled());
+        // A request that arrives between two steps cancels the next one at once.
+        let next = Job::new(None);
+        c.attach(&next);
+        assert!(next.is_cancelled());
+        // After clear, a new job is not cancelled and the old one is forgotten.
+        c.clear();
+        let later = Job::new(None);
+        c.attach(&later);
+        assert!(!later.is_cancelled());
     }
 
     #[test]
