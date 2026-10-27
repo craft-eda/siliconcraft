@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::ValueEnum;
@@ -445,10 +446,25 @@ pub(crate) struct Measure {
     pub peaks: Peaks,
     /// The storage of every array, as `(name, bits)`.
     pub arrays: Vec<(String, u64)>,
+    /// The best of three lowering times, with `--time`. Never part of the report.
+    pub lower_time: Option<Duration>,
+}
+
+/// The best of three runs of `lower` on `ex`. A timing report for `--time`, not a result.
+#[allow(clippy::disallowed_methods, reason = "a timing report, not a result")]
+fn best_of_three(ex: &sc_frontend::exchange::Exchange, opts: &LowerOptions) -> Duration {
+    (0..3)
+        .map(|_| {
+            let t = Instant::now();
+            let _ = lower(ex, opts, None);
+            t.elapsed()
+        })
+        .min()
+        .unwrap_or_default()
 }
 
 /// Elaborates and lowers the request of `rtl` on the second path.
-fn measure(worker: &Worker, rtl: &Rtl, job: &Job) -> Result<Measure> {
+fn measure(worker: &Worker, rtl: &Rtl, job: &Job, time: bool) -> Result<Measure> {
     let params: Vec<(String, String)> = job
         .parameters
         .iter()
@@ -468,6 +484,7 @@ fn measure(worker: &Worker, rtl: &Rtl, job: &Job) -> Result<Measure> {
             first_error(&d).unwrap_or_else(|| "failed".into())
         )
     })?;
+    let lower_time = time.then(|| best_of_three(&ex, &opts));
     let mut arrays = Vec::new();
     for d in &lowered.diags {
         if d.code().as_str() != "RTL0212" {
@@ -489,6 +506,7 @@ fn measure(worker: &Worker, rtl: &Rtl, job: &Job) -> Result<Measure> {
         exchange_bytes: bytes.len() as u64,
         peaks: lowered.peaks,
         arrays,
+        lower_time,
     })
 }
 
@@ -659,6 +677,7 @@ fn run_manifest(
     root: &Path,
     bench: &Path,
     file: &str,
+    time: bool,
 ) -> Result<Vec<DesignResult>> {
     let text =
         std::fs::read_to_string(bench.join(file)).with_context(|| format!("reading {file}"))?;
@@ -715,7 +734,7 @@ fn run_manifest(
         if second.diags != first.diags {
             failures.push(format!("{id}: two runs give different diagnostics"));
         }
-        let measure = measure(worker, rtl, &job).with_context(|| id.clone())?;
+        let measure = measure(worker, rtl, &job, time).with_context(|| id.clone())?;
         results.push(DesignResult {
             id,
             summary: word.summary,
@@ -1094,6 +1113,7 @@ fn run_sv_tests(
     root: &Path,
     bench: &Path,
     bless: bool,
+    time: bool,
 ) -> Result<(Vec<TestOutcome>, Largest)> {
     let tests = select_tests(root)?;
     let mut outcomes = Vec::new();
@@ -1106,7 +1126,7 @@ fn run_sv_tests(
             Some(code) => (code, None),
             None if run.ok => {
                 let m = match &run.rtl {
-                    Some(rtl) => match measure(worker, rtl, &job) {
+                    Some(rtl) => match measure(worker, rtl, &job, time) {
                         Ok(m) => Some(m),
                         Err(e) => {
                             measure_errors.push(format!("{}: measuring: {e:#}", t.path));
@@ -1249,8 +1269,22 @@ fn input_dir(var: &str) -> Result<PathBuf> {
         .with_context(|| format!("{var} is not set; run inside `nix develop .#synth`"))
 }
 
+/// Prints the lowering times (`--time`) after the report, with the load average. This is the
+/// only output that holds wall-clock time; the report above it stays deterministic.
+fn print_times(times: &str) {
+    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    let load = load
+        .split_whitespace()
+        .take(3)
+        .collect::<Vec<_>>()
+        .join(" ");
+    println!("\ntime: lowering only, best of 3, release build advised; load average {load}");
+    println!("time: design\tms");
+    print!("{times}");
+}
+
 /// Runs the corpus: the selected design or all, and prints the report.
-pub fn run(root: &Path, only: Option<Design>, bless: bool) -> Result<()> {
+pub fn run(root: &Path, only: Option<Design>, bless: bool, time: bool) -> Result<()> {
     if bless && only != Some(Design::SvTests) {
         bail!("--bless needs --design sv-tests");
     }
@@ -1261,6 +1295,7 @@ pub fn run(root: &Path, only: Option<Design>, bless: bool) -> Result<()> {
     let mut largest = Largest::default();
     let mut array_rule = Largest::default();
     let mut report = String::new();
+    let mut times = String::new();
     for (design, var, file) in [
         (Design::Ibex, "SC_IBEX", "ibex.toml"),
         (Design::Epfl, "SC_EPFL", "epfl.toml"),
@@ -1268,17 +1303,37 @@ pub fn run(root: &Path, only: Option<Design>, bless: bool) -> Result<()> {
         if !want(design) {
             continue;
         }
-        let results = run_manifest(&runner, &worker, &input_dir(var)?, &bench, file)?;
+        let results = run_manifest(&runner, &worker, &input_dir(var)?, &bench, file, time)?;
         report.push_str(&design_report(&results));
         for r in &results {
             largest.take(&r.id, &r.measure);
             array_rule.take(&r.id, &r.measure);
+            if let Some(t) = r.measure.lower_time {
+                let _ = writeln!(times, "{}\t{:.3}", r.id, t.as_secs_f64() * 1e3);
+            }
         }
     }
     if want(Design::SvTests) {
-        let (outcomes, svl) =
-            run_sv_tests(&runner, &worker, &input_dir("SC_SV_TESTS")?, &bench, bless)?;
+        let (outcomes, svl) = run_sv_tests(
+            &runner,
+            &worker,
+            &input_dir("SC_SV_TESTS")?,
+            &bench,
+            bless,
+            time,
+        )?;
         report.push_str(&sv_report(&outcomes));
+        if time {
+            let (n, total) = outcomes
+                .iter()
+                .filter_map(|o| o.measure.as_ref()?.lower_time)
+                .fold((0_u32, Duration::ZERO), |(n, s), t| (n + 1, s + t));
+            let _ = writeln!(
+                times,
+                "sv-tests ({n} lowered tests, sum of the best of three)\t{:.3}",
+                total.as_secs_f64() * 1e3
+            );
+        }
         for o in &outcomes {
             if let Some(m) = &o.measure {
                 largest.take(&o.test, m);
@@ -1295,6 +1350,9 @@ pub fn run(root: &Path, only: Option<Design>, bless: bool) -> Result<()> {
         "evidence: the rule for unroll_limit (largest unroll times 4, rounded up to a power of two) gives {unroll_rule}; the default is proposed. array_warn_bits {array} (largest array of the manifest designs times 2, rounded up to a power of two) is the measured default.",
     );
     print!("{report}");
+    if time {
+        print_times(&times);
+    }
     if only.is_none() {
         check_limits(&largest, array, &LowerOptions::defaults())?;
         println!(
@@ -1517,6 +1575,7 @@ mod tests {
                     split_bits: 0,
                 },
                 arrays,
+                lower_time: None,
             },
             notes,
             warnings: BTreeMap::from([("RTL0212".to_owned(), 1)]),

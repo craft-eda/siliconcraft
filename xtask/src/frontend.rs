@@ -58,6 +58,10 @@ pub enum Action {
         /// `--design sv-tests`.
         #[arg(long)]
         bless: bool,
+        /// After the report, print the best of three lowering times per design (and the sum
+        /// for sv-tests) with the load average. Use `--release`.
+        #[arg(long)]
+        time: bool,
     },
 }
 
@@ -82,7 +86,11 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
         Action::Kinds => kinds(root),
         Action::Record { case } => record(root, case.as_deref()),
         Action::Check => check(root),
-        Action::Corpus { design, bless } => crate::corpus::run(root, *design, *bless),
+        Action::Corpus {
+            design,
+            bless,
+            time,
+        } => crate::corpus::run(root, *design, *bless, *time),
     }
 }
 
