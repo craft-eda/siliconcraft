@@ -50,7 +50,7 @@ stdenv.mkDerivation {
   src = fetchFromGitHub {
     owner = "The-OpenROAD-Project";
     repo = "OpenROAD";
-    rev = "6556255d82c707820dd400e9b8cf331b378b735e";
+    rev = import ./openroad-rev.nix;
     hash = "sha256-L7BlcaFo2g/XNr821HJJSDBe88x2/H1glKSjDqdXKys=";
     fetchSubmodules = true;
   };
@@ -104,7 +104,7 @@ stdenv.mkDerivation {
   '';
   cmakeFlags = [
     "-DUSE_SYSTEM_BOOST=ON"
-    "-DOPENROAD_VERSION=6556255d82c707820dd400e9b8cf331b378b735e"
+    "-DOPENROAD_VERSION=${import ./openroad-rev.nix}"
     "-DSLANG_USE_SYSTEM_FMT=ON"
     "-DSLANG_USE_SYSTEM_BOOST=ON"
     "-DSLANG_USE_SYSTEM_TOMLPLUSPLUS=ON"
