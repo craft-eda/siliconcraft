@@ -6,7 +6,7 @@ Layer 3, see `xtask/layers.toml`. Owns the core types of the timer (`types.rs`: 
 
 - Depends on `sc-api`, `sc-core`, `sc-db`, `sc-io` (the wildcard matcher `sc_io::glob`) and `sc-kernel`. It depends on no engine and no engine depends on it. `sc-app` registers its codes and knobs.
 - Codes use the prefix `TIM`, in `CODES`. `TIM00xx` is the crate and the timer, `TIM01xx` the graph and its sources, `TIM02xx` the resolution of constraints (`TIM0206` is not used: `TIM0107` is the code for a spent lookup budget); `TIM0402` is a malformed FLUTE table.
-- `build.rs` embeds the FLUTE tables `POWV9.dat` and `POST9.dat` from the folder `SC_FLUTE_TABLES`, which `nix develop` sets (`nix/flute-tables.nix`). A build outside `nix develop` fails with a message, so start the editor and `rust-analyzer` through `nix develop` or direnv. The tables are never committed. `THIRD_PARTY.md` holds their notice.
+- The FLUTE tables `POWV9.dat` and `POST9.dat` are in `data/flute/` with their licence and origin (`README.md`), and `wire/steiner/lut.rs` embeds them with `include_bytes!`. A build needs no nix and no environment variable. `.gitattributes` marks them `-text`, and the test `embedded_tables_are_unchanged` pins their length and blake3 hash. `THIRD_PARTY.md` holds their notice.
 - `wire/steiner`: `steiner()` builds a FLUTE tree up to `timing.pd_degree` pins and a Prim-Dijkstra tree above; `bi1s.rs` is the test oracle. The measurements behind `timing.pd_degree` and `timing.pd_alpha` are the ignored tests of `wire/steiner/measure.rs` (`nix develop .#bench`).
 - `kernel.backend.sta` is registered in `sc-app`; no command reads it yet.
 - Design pages: `timing-engine.md`, `timing-graph.md`, `constraint-resolution.md`, `delay-model.md`, `delay-calculation.md`, `steiner-trees.md`, `timing-correlation.md`.
@@ -33,5 +33,5 @@ Layer 3, see `xtask/layers.toml`. Owns the core types of the timer (`types.rs`: 
 - Do not add a unit newtype or a second ID scheme for the same object.
 - Do not widen a code. A new case gets a new code in the range of its change.
 - Add a new term to `GLOSSARY.md` where it is introduced.
-- Do not commit the FLUTE tables. `lookup` in `wire/steiner/flute.rs` follows OpenROAD `flute.cpp`, function `flutes_low_degree` (BSD-3-Clause), for the table conventions (gap and node numbering, the swap of the top pair); the net breaking, the refinement and Prim-Dijkstra are from the papers. Do not read more of the OpenROAD source than that.
+- Do not edit the FLUTE tables by hand; they are OpenROAD files byte for byte. `lookup` in `wire/steiner/flute.rs` follows OpenROAD `flute.cpp`, function `flutes_low_degree` (BSD-3-Clause), for the table conventions (gap and node numbering, the swap of the top pair); the net breaking, the refinement and Prim-Dijkstra are from the papers. Do not read more of the OpenROAD source than that.
 - A tree test that uses FLUTE for every degree must set `pd_degree` high; the knob default sends nets of 12 pins and more to Prim-Dijkstra.

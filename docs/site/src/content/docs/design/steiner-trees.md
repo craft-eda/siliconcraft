@@ -17,11 +17,10 @@ title: Steiner trees
 
 ### The FLUTE tables
 
-`POWV9.dat` (2.9 MB) and `POST9.dat` (6.6 MB) hold the potentially optimal wirelength vectors and Steiner trees of every group of nets up to degree 9 (FLUTE08 sections II to IV). They are BSD-3-Clause files of OpenROAD (`src/stt/src/flt/etc`, from FLUTE 3.1 as received in FastRoute 4.1). They are not in the repository.
+`POWV9.dat` (2.9 MB) and `POST9.dat` (6.6 MB) hold the potentially optimal wirelength vectors and Steiner trees of every group of nets up to degree 9 (FLUTE08 sections II to IV). They are BSD-3-Clause files of OpenROAD (`src/stt/src/flt/etc` at commit `6556255d82c707820dd400e9b8cf331b378b735e`, from FLUTE 3.1 as received in FastRoute 4.1). They are in the repository, byte for byte, at `crates/sc-timing/data/flute/`, with a `LICENSE` and a `README.md` that gives the origin and the sha256 of each file.
 
-- `nix/flute-tables.nix` fetches both files from the OpenROAD commit of `nix/openroad-rev.nix` (the commit that `nix/openroad.nix` builds) with `fetchurl` and a hash each, so the fetch is fixed-output.
-- The default dev shell sets `SC_FLUTE_TABLES` to that output, as it does for `SC_SKY130_HD`. CI runs `nix develop -c cargo xtask ci` in the default shell, so it has the files; `cargo xtask cache --gcroots` roots the package with the sky130 files.
-- `crates/sc-timing/build.rs` reads `SC_FLUTE_TABLES`, fails the build with a message if the variable or a file is missing or empty, and passes the two paths to `include_bytes!`. A build outside `nix develop` fails; there are never empty tables. An editor and `rust-analyzer` must be started through `nix develop` or direnv.
+- `wire/steiner/lut.rs` embeds both files with `include_bytes!`. A build needs no nix and no environment variable, and `rust-analyzer` needs no direnv.
+- `.gitattributes` marks the files `-text`, so line endings are never changed. The test `embedded_tables_are_unchanged` pins the length and the blake3 hash of both, so an edit fails.
 - `Lut::load()` parses the embedded bytes once (`OnceLock`) into flat arrays. A fault in the data is `TIM0402` with the file, the line and the byte offset. The parser checks every value that the lookup indexes with, so it never panics on the data.
 - `THIRD_PARTY.md` credits FLUTE and OpenROAD and holds the OpenROAD and Iowa State University licence texts, because the binary embeds the tables.
 - Provenance of the code: `lookup` in `flute.rs` follows OpenROAD `src/stt/src/flt/flute.cpp` (BSD-3-Clause), function `flutes_low_degree` (`flutes_LD` in FLUTE 3.1). That function defines how the tables are read: the group index, the horizontal flip, the numbering of the gaps and nodes, and the swap of the neighbours of the top pair and the bottom pair. The net breaking, the refinement and the Prim-Dijkstra tree are written from the papers.

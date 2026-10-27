@@ -21,10 +21,7 @@ fn gcroots_dir(home: &Path) -> PathBuf {
 }
 
 /// The packages `cargo xtask ci` needs, each as `(flake attribute, out-link name)`.
-const CI_PACKAGES: [(&str, &str); 2] = [
-    (".#sky130-hd", "sky130-hd"),
-    (".#flute-tables", "flute-tables"),
-];
+const CI_PACKAGES: [(&str, &str); 1] = [(".#sky130-hd", "sky130-hd")];
 
 /// The packages that only `nix develop .#bench` needs: the ISPD 2005 benchmarks, the contest
 /// scripts and Limbo.
@@ -108,12 +105,11 @@ mod tests {
                 .map(|p| p.1)
                 .collect()
         };
-        assert_eq!(names(false), ["sky130-hd", "flute-tables"]);
+        assert_eq!(names(false), ["sky130-hd"]);
         assert_eq!(
             names(true),
             [
                 "sky130-hd",
-                "flute-tables",
                 "ispd2005",
                 "ispd2005-scripts",
                 "limbo-src",
@@ -130,14 +126,7 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            [
-                "sky130-hd",
-                "flute-tables",
-                "sc-workers",
-                "ibex-src",
-                "epfl",
-                "sv-tests"
-            ]
+            ["sky130-hd", "sc-workers", "ibex-src", "epfl", "sv-tests"]
         );
     }
 
@@ -149,14 +138,7 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            [
-                "sky130-hd",
-                "flute-tables",
-                "opensta",
-                "openroad",
-                "yosys",
-                "kepler-formal"
-            ]
+            ["sky130-hd", "opensta", "openroad", "yosys", "kepler-formal"]
         );
     }
 

@@ -31,9 +31,6 @@
         # `ref` shell uses them, as processes run by `cargo xtask bench`.
         opensta = pkgs.callPackage ./nix/opensta.nix { };
         openroad = pkgs.callPackage ./nix/openroad.nix { };
-        # The FLUTE lookup tables (BSD-3-Clause, OpenROAD at the same commit). The default
-        # shell sets `SC_FLUTE_TABLES`; `crates/sc-timing/build.rs` embeds them.
-        flute-tables = pkgs.callPackage ./nix/flute-tables.nix { };
         # The reference synthesis tools (ISC Yosys, Apache-2.0 kepler-formal), also only
         # processes run by `cargo xtask bench`. Yosys 0.70 is the nixpkgs package; it has the
         # SystemVerilog frontend built in and its own copy of ABC.
@@ -71,8 +68,6 @@
           ];
           # The sky130_fd_sc_hd Liberty file, tech LEF and per-cell LEF files.
           SC_SKY130_HD = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-hd;
-          # POWV9.dat and POST9.dat, embedded into `sc-timing` by its build script.
-          SC_FLUTE_TABLES = self.packages.${pkgs.stdenv.hostPlatform.system}.flute-tables;
           # Every build goes through sccache; the cache directory and size come
           # from the environment (CI sets them in the runner unit).
           RUSTC_WRAPPER = "sccache";

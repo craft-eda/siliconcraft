@@ -389,8 +389,8 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A FLUTE lookup table file (`POWV9.dat` or `POST9.dat`) ends early, lacks a \
                       section or holds a value the format does not allow. The message names the \
                       file, the line and the byte offset of the first fault. The files come \
-                      from the pinned fetch in `nix/flute-tables.nix`; rebuild inside `nix \
-                      develop` and report the message if they are unchanged. Severity: error.",
+                      from `crates/sc-timing/data/flute`; the test `embedded_tables_are_unchanged` \
+                      pins them, so report the message if that test passes. Severity: error.",
     },
 ];
 

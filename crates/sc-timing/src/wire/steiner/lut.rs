@@ -4,8 +4,8 @@
 //! `n!/4` groups of nets with the same relative pin positions, the potentially optimal
 //! wirelength vectors (POWVs) and one potentially optimal Steiner tree (POST) per POWV
 //! (FLUTE08 sections II to IV, preprint pp2-5). They come from `OpenROAD`
-//! (`src/stt/src/flt/etc`, BSD-3-Clause) through nix and are embedded at build time
-//! (`build.rs`, `nix/flute-tables.nix`); see `THIRD_PARTY.md`.
+//! (`src/stt/src/flt/etc`, BSD-3-Clause), are stored in `crates/sc-timing/data/flute` and are
+//! embedded with `include_bytes!`; see `THIRD_PARTY.md`.
 //!
 //! # File format
 //!
@@ -44,8 +44,8 @@ const POWV_NAME: &str = "POWV9.dat";
 /// The file name used in diagnostics for the Steiner trees.
 const POST_NAME: &str = "POST9.dat";
 
-static POWV: &[u8] = include_bytes!(env!("SC_FLUTE_POWV_PATH"));
-static POST: &[u8] = include_bytes!(env!("SC_FLUTE_POST_PATH"));
+static POWV: &[u8] = include_bytes!("../../../data/flute/POWV9.dat");
+static POST: &[u8] = include_bytes!("../../../data/flute/POST9.dat");
 
 /// `d!/4`, the number of stored groups of degree `d` (FLUTE08 Lemma 8, preprint p5).
 #[must_use]
@@ -360,5 +360,25 @@ fn read_segments(
             .checked_add(1)
             .ok_or_else(|| a.fault("too many segments"))?;
         segs.push(v);
+    }
+}
+
+#[cfg(test)]
+mod table_tests {
+    use super::{POST, POWV};
+
+    /// Length and blake3 hash of `POWV9.dat` and `POST9.dat` (sha256 in `data/flute/README.md`).
+    #[test]
+    fn embedded_tables_are_unchanged() {
+        assert_eq!(POWV.len(), 2_879_334);
+        assert_eq!(POST.len(), 6_562_490);
+        assert_eq!(
+            blake3::hash(POWV).to_hex().as_str(),
+            "5e8943a435191cd6143a1ff100181ca956987499984b75a33f3369a39a034d64"
+        );
+        assert_eq!(
+            blake3::hash(POST).to_hex().as_str(),
+            "0727c092ef5d24799457b37c48f952cd3d381ea355b5b2d5bce8d09950f59bbe"
+        );
     }
 }
