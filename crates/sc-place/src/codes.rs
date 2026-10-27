@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Ranges: `PLC00xx` model, `PLC01xx` legality checker,
 //! `PLC020x` wirelength model,
-//! `PLC030x` spectral transforms.
-//! Later work adds its own ranges (density 031x, solver 04xx,
+//! `PLC030x` spectral transforms, `PLC031x` density model.
+//! Later work adds its own ranges (solver 04xx,
 //! mixed size 05xx, legalisation 06xx, detailed placement 07xx, timing weights 08xx).
 
 use sc_api::diag::{Code, CodeInfo};
@@ -55,6 +55,17 @@ pub const NON_FINITE_POS: Code = Code::error("PLC0203");
 
 /// The bin count of the spectral transforms is not a power of two in range.
 pub const BAD_BINS: Code = Code::error("PLC0301");
+
+/// The movable area is more than the target density times the whitespace.
+pub const OVER_CAPACITY: Code = Code::error("PLC0311");
+/// A density knob is out of range.
+pub const BAD_DENSITY_KNOB: Code = Code::error("PLC0312");
+/// A position given to the density model is not finite.
+pub const NON_FINITE_DENSITY_POS: Code = Code::error("PLC0313");
+/// The objects and fillers are more than the charge map can add.
+pub const TOO_MANY_CHARGES: Code = Code::error("PLC0314");
+/// The filler count is above the bound tied to the input.
+pub const TOO_MANY_FILLERS: Code = Code::error("PLC0315");
 
 /// A kind of violation: its code and the name used in metrics (`place.violations.<name>`).
 pub struct Kind {
@@ -204,6 +215,31 @@ pub const CODES: &[CodeInfo] = &[
         code: BAD_BINS,
         summary: "bin count is not a power of two in range",
         explanation: "The bin count of the electrostatic grid, the side of the map the cosine transforms work on, is not a power of two from 2 to 4096. The message gives the count. Choose a power of two in that range. Severity: error.",
+    },
+    CodeInfo {
+        code: OVER_CAPACITY,
+        summary: "movable area is over the capacity of the whitespace",
+        explanation: "The total area of the movable objects is larger than the target density times the whitespace (the row space free of fixed objects and blockages), so no placement can meet the target density and no filler area is left. The message gives the movable area, the whitespace, the target density and their product, all in square DBU. Lower the utilisation, or raise the target density. Severity: error.",
+    },
+    CodeInfo {
+        code: BAD_DENSITY_KNOB,
+        summary: "density knob out of range",
+        explanation: "A density knob is outside its range: the target density must be above 0 and at most 1, the filler trim must be from 0 up to but not including 0.5, and the bin cap `bins_max` must be a power of two from 2 to 4096; none may be NaN. The message names the knob and its value. Severity: error.",
+    },
+    CodeInfo {
+        code: NON_FINITE_DENSITY_POS,
+        summary: "density model position is not finite",
+        explanation: "A position given to the density model is NaN or infinite, so its bins cannot be found. The message names the lowest such object and its position. Severity: error.",
+    },
+    CodeInfo {
+        code: TOO_MANY_CHARGES,
+        summary: "too many charged objects for the fixed-point map",
+        explanation: "The movable objects and the fillers are more than the charge map can add without overflow in fixed point. The message gives the count and the limit. Severity: error.",
+    },
+    CodeInfo {
+        code: TOO_MANY_FILLERS,
+        summary: "filler count is above its bound",
+        explanation: "Filling the whitespace to the target density takes more fillers of the average cell size than the memory guard allows, 64 per object of the design (movable and fixed). The message gives the number requested, the filler size, the whitespace in square DBU, the target density and the bound. Check the rows (a core far larger than the design, or sites of the wrong size) and the cell sizes. Severity: error.",
     },
 ];
 

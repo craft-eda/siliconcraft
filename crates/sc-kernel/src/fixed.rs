@@ -16,7 +16,7 @@ pub struct FixedScale {
 impl FixedScale {
     /// The scale `2^frac_bits`. `None` above 62 bits.
     #[must_use]
-    pub fn new(frac_bits: u32) -> Option<FixedScale> {
+    pub const fn new(frac_bits: u32) -> Option<FixedScale> {
         if frac_bits > 62 {
             return None;
         }

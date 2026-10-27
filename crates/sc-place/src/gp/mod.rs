@@ -4,8 +4,12 @@
 //!   potential and field.
 //! - [`mod@wa`]: the weighted-average wirelength and its gradient, the wirelength term of the
 //!   objective.
+//! - [`density`]: the electrostatic density model: bins, charges, potential, field, overflow.
+//! - [`filler`]: the fillers that fill the whitespace to the target density.
 //! - [`GpState`]: the positions the optimiser moves.
 
+pub mod density;
+pub mod filler;
 pub mod spectral;
 pub mod wa;
 
@@ -13,6 +17,8 @@ use std::ops::Range;
 
 use crate::model::PlaceModel;
 
+pub use density::Density;
+pub use filler::FillerPlan;
 pub use wa::wa;
 
 /// The state of global placement: the lower-left corner of every object, as `f64`.

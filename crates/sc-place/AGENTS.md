@@ -2,10 +2,10 @@
 
 ## Purpose
 
-Layer 3, see `xtask/layers.toml`. Owns the placement engines. Today: the placement model (`model.rs`), exact HPWL (`hpwl.rs`), the legality checker (`check.rs`), the spectral transforms of the electrostatic solver (`gp/spectral.rs`), the weighted-average wirelength and its gradient (`gp/wa.rs`), the global placement state (`gp/mod.rs`), the codes (`codes.rs`) and the empty knob structs per namespace (`knobs.rs`). The commands that call it live in `sc-app` (`place/`).
+Layer 3, see `xtask/layers.toml`. Owns the placement engines. Today: the placement model (`model.rs`), exact HPWL (`hpwl.rs`), the legality checker (`check.rs`), the spectral transforms of the electrostatic solver (`gp/spectral.rs`), the weighted-average wirelength and its gradient (`gp/wa.rs`), the electrostatic density model (`gp/density.rs`), the fillers (`gp/filler.rs`), the global placement state (`gp/mod.rs`), the codes (`codes.rs`) and the knob structs per namespace (`knobs.rs`; only `place.global` has fields, the density ones). The commands that call it live in `sc-app` (`place/`).
 
 - Depends on `sc-api`, `sc-core`, `sc-db` and `sc-kernel`, and `rustfft` (pinned) and `libm` for the transforms. `sc-io` and `sc-libbuild` are dev-dependencies of the tests (Bookshelf fixtures).
-- Codes use the prefix `PLC`, in `CODES`. Ranges: `PLC00xx` model, `PLC01xx` checker, `PLC0201` to `PLC0203` wirelength, `PLC0301` spectral (bin count); later work takes `031x` density, `04xx` solver, `05xx` mixed size, `06xx` legalisation, `070x` swap and reordering, `075x` matching, `08xx` timing weights.
+- Codes use the prefix `PLC`, in `CODES`. Ranges: `PLC00xx` model, `PLC01xx` checker, `PLC0201` to `PLC0203` wirelength, `PLC0301` spectral (bin count), `PLC0311` to `PLC0315` density; later work takes `04xx` solver, `05xx` mixed size, `06xx` legalisation, `070x` swap and reordering, `075x` matching, `08xx` timing weights.
 - Design pages: `placement-model.md`, `global-placement.md`. Test: `nix develop -c cargo nextest run -p sc-place`.
 
 ## Invariants
@@ -19,6 +19,9 @@ Layer 3, see `xtask/layers.toml`. Owns the placement engines. Today: the placeme
 - No `HashMap` iteration reaches output (the pin tables are lookups only).
 - The WA wirelength subtracts the net maximum and minimum before `exp` (`libm::exp`). Partials are per pin, gathered per object in `obj_pins` order, and the total is summed in net order, so bits do not depend on threads or `grain`. A non-finite net is `PLC0201`, never skipped.
 - The spectral transforms use `FftPlannerScalar` (no vector kernels) and `libm` twiddles, so their bits do not depend on the thread count or the vector kernels (`rustfft`'s internal twiddles use the platform maths library, so bits can differ across platforms); one row per `for_chunks_mut` task. `idct2(dct2(a)) == a` with no factor left to the caller.
+- The density charge map is fixed point (`CHARGE_SCALE`, a bin's area is 1), added into one `FixedAccum` by every task, so its bits do not depend on threads. The field is gathered per object in bin order. Frequencies are physical (`pi u / (m bin_w)`, `pi v / (m bin_h)`): bins are rectangular when the core is not square, and `Spectral` itself is per bin. The gradient is the field averaged over the object (ePlace15 Eq. 16), not the exact slope of the energy.
+- Fixed objects, hard blockages and gaps between rows are one fixed charge: the part of the core that no row segment covers, scaled by `rho_t`; a movable macro (taller than a row) is scaled the same way, and the fillers' count accounts for it. The overflow uses the unsmoothed area. It relies on the segments excluding fixed objects and hard blockages; a change to the segments changes it.
+- `PLC0311` (movable area over capacity), `PLC0312` (density knob range), `PLC0313` (position not finite in the density model) and `PLC0314` (too many charges for fixed point) and `PLC0315` (filler count over the 64 per object guard) each mean one thing; `bins_max` out of range is `PLC0312`, not the spectral `PLC0301`; `PLC0203` is the wirelength's position code.
 
 ## Recurring mistakes
 
