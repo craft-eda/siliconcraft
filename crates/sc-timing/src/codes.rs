@@ -6,6 +6,8 @@ use sc_api::diag::{Code, CodeInfo};
 pub const INVARIANT: Code = Code::error("TIM0001");
 /// The timer state belongs to another design generation.
 pub const STALE: Code = Code::error("TIM0002");
+/// A FLUTE lookup table file is missing data or malformed.
+pub const LUT_DATA: Code = Code::error("TIM0402");
 
 /// Arcs with a delay table but no delay fit read their tables in estimate mode.
 pub const NO_FIT: Code = Code::note("TIM0302");
@@ -76,6 +78,15 @@ pub const CODES: &[CodeInfo] = &[
                       transition. The message names the cell, the arc, the table and the \
                       variable. Correct the template in the library. Severity: error.",
     },
+    CodeInfo {
+        code: LUT_DATA,
+        summary: "FLUTE lookup table data missing or malformed",
+        explanation: "A FLUTE lookup table file (`POWV9.dat` or `POST9.dat`) ends early, lacks a \
+                      section or holds a value the format does not allow. The message names the \
+                      file, the line and the byte offset of the first fault. The files come \
+                      from the pinned fetch in `nix/flute-tables.nix`; rebuild inside `nix \
+                      develop` and report the message if they are unchanged. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -103,7 +114,8 @@ mod tests {
         assert_eq!(
             seen.into_iter().collect::<Vec<_>>(),
             [
-                "TIM0001", "TIM0002", "TIM0302", "TIM0303", "TIM0304", "TIM0305", "TIM0306"
+                "TIM0001", "TIM0002", "TIM0302", "TIM0303", "TIM0304", "TIM0305", "TIM0306",
+                "TIM0402"
             ]
         );
     }

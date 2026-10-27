@@ -11,6 +11,12 @@ sc_api::knobs! {
         /// reads the NLDM tables, with linear extrapolation outside them, for correlation and
         /// reports. Proposed; not measured.
         delay_calc: String = "estimate", one_of("estimate", "correlate"), proposed, experimental, semantic;
+        /// Nets with more pins than this get a Prim-Dijkstra tree; smaller nets get a FLUTE tree.
+        /// Provisional: set from a stand-in placement with our own decision rule, see the design page.
+        pd_degree: i64 = 11, range(2, i64::MAX), proposed, experimental, semantic;
+        /// The Prim-Dijkstra weight of the path length from the driver, 0 for a minimum spanning tree and 1 for a shortest-path tree.
+        /// Provisional, like `pd_degree`.
+        pd_alpha: f64 = 0.45, range(0.0, 1.0), proposed, experimental, semantic;
     }
 }
 
@@ -27,6 +33,24 @@ mod tests {
         assert_eq!(defs[0].default, KnobValue::Int(1024));
         assert_eq!(defs[0].class, KnobClass::NonSemantic);
         assert_eq!(TimingKnobs::default().grain, 1024);
+    }
+
+    #[test]
+    fn steiner_knob_defaults_are_proposed() {
+        use sc_api::knob::Provenance;
+        let defs = TimingKnobs::defs();
+        let get = |n: &str| defs.iter().find(|d| d.name == n).unwrap();
+        let (d, a) = (get("timing.pd_degree"), get("timing.pd_alpha"));
+        assert_eq!(d.default, KnobValue::Int(11));
+        assert_eq!(a.default, KnobValue::Float(0.45));
+        // Not `measured` until a real placement and an approved rule back them.
+        assert_eq!(d.provenance, Provenance::Proposed);
+        assert_eq!(a.provenance, Provenance::Proposed);
+        assert_eq!(d.class, KnobClass::Semantic);
+        let k = TimingKnobs::default();
+        assert_eq!((k.pd_degree, k.pd_alpha), (11, 0.45));
+        assert!(d.check(&KnobValue::Int(1)).is_err());
+        assert!(a.check(&KnobValue::Float(1.5)).is_err());
     }
 
     #[test]

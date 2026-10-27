@@ -11,6 +11,7 @@ Published sources that the code cites as a reference. No source text is copied i
 | OpenROAD (commit `6556255d82c707820dd400e9b8cf331b378b735e`, pinned in `nix/openroad.nix`) | BSD-3-Clause | External timing reference, used like OpenSTA. Its `src/sta` copy of OpenSTA is GPL-3.0 and its submodules keep their own licences. Never linked into or shipped with the tool. |
 | Yosys 0.70 (tag `v0.70`, nixpkgs package `yosys`), with the ABC copy it carries (`YosysHQ/abc`, commit `6c5104934c90eb3cdef9ea063318f7588908a185`) | ISC (Yosys), University of California permissive licence (ABC) | Reference synthesis flow (`bench/reference/synth.ys`). Built by nix, available only in `nix develop .#ref`, and only run as a separate process by `cargo xtask bench`. Never linked into or shipped with the tool. |
 | kepler-formal (commit `48498cc5af5c42602d821ffb05d3f11a54a583e9`, pinned in `nix/kepler-formal.nix`) | Apache-2.0 | External equivalence oracle of the benchmarks, used like Yosys. Its vendored solvers and libraries keep their own licences (CaDiCaL and Kissat MIT, Glucose MIT, Naja Apache-2.0, yaml-cpp MIT); GPL-3.0-only applies only to benchmark data under `regress/`, which the fetch deletes (`postFetch` in `nix/kepler-formal.nix`). The licences of its vendored Naja submodules and its slang copy have not been audited here. Never linked into or shipped with the tool. |
+| FLUTE lookup tables `POWV9.dat` and `POST9.dat` (FLUTE 3.1 as received in FastRoute 4.1, from OpenROAD `src/stt/src/flt/etc` at commit `6556255d82c707820dd400e9b8cf331b378b735e`, pinned in `nix/flute-tables.nix`), and the FLUTE algorithm (C. Chu and Y.-C. Wong, IEEE TCAD 27(1):70-83, 2008) | BSD-3-Clause | Data of the Steiner tree builder in `sc-timing` (`wire/steiner`). Fetched by nix, never stored in this repository, and embedded into the binary at build time by `crates/sc-timing/build.rs`, so the two notices below ship with it. The table lookup (`lookup` in `wire/steiner/flute.rs`) follows OpenROAD `src/stt/src/flt/flute.cpp` (BSD-3-Clause), function `flutes_low_degree` (`flutes_LD` in FLUTE 3.1), for the table conventions: gap numbering, node numbering and the swap of the top pair. The net breaking, the refinement and the Prim-Dijkstra tree are written from the papers. |
 | Code compiled into the slang worker through the slang v12.1 source: `external/expected.hpp` (expected lite) and `external/boost_unordered.hpp`, `external/boost_concurrent.hpp`, `external/boost_regex.hpp`; Boost 1.91.0 through `SLANG_USE_SYSTEM_BOOST` | BSL-1.0 | Headers and libraries of the slang worker only. Never linked into the tool. |
 | Ibex (lowRISC/ibex, commit `a896ef22777a40ad3f5a2a3b97fecd5116480c4c`, `nix/ibex-src.nix`), EPFL combinational benchmarks (lsils/benchmarks, commit `82d8cc6910419298e713a46644ed59fd3df53038`, `nix/epfl.nix`), sv-tests (chipsalliance/sv-tests, commit `db159ad8e9cbbd62036569d240153f753258f640`, `nix/sv-tests.nix`) | Apache-2.0, MIT, ISC (per file header) | Test inputs of the RTL frontend corpus (`bench/frontend`). Fetched by nix into the `synth` shell, never stored in this repository and never linked. |
 | ISPD 2005 placement contest benchmarks (`nix/ispd2005.nix`) and scripts `hpwl.pl`, `legal2.pl` (`nix/ispd2005-scripts.nix`), from the contest page www.ispd.cc/contests/05 | None stated | Test inputs and reference checkers of the placement benchmarks. Fetched by nix into the `bench` shell, run only as processes by `cargo xtask bench`, never stored in this repository, never linked or shipped. |
@@ -41,3 +42,56 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## OpenROAD notice (FLUTE tables)
+
+BSD 3-Clause License
+
+Copyright (c) 2018-2025, The OpenROAD Authors.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+1.  Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+
+2.  Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+
+3.  Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+The tables come from FLUTE 3.1, as received in FastRoute 4.1 from yuexu@iastate.edu on June 15, 2019, under the BSD-3 licence of the FastRoute website (`src/stt/src/flt/README.md` of OpenROAD; `AUTHORS` of OpenROAD lists Iowa State University). OpenROAD ships no copy of that licence text. The text below is the licence section of the FastRoute page `https://home.engineering.iastate.edu/~cnchu/FastRoute.html`, from the Internet Archive capture of 2020-07-21, fetched 2026-10-27.
+
+## Iowa State University notice (FLUTE tables, FastRoute)
+
+BSD 3-Clause License 
+
+Copyright (c) 2018, Iowa State University
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+* Redistributions of source code must retain the above copyright notice,
+this list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+* Neither the name of the copyright holder nor the names of its
+contributors may be used to endorse or promote products derived from this
+software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
+IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

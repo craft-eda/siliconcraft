@@ -1707,6 +1707,7 @@ dependencies = [
 name = "sc-timing"
 version = "0.0.0"
 dependencies = [
+ "proptest",
  "sc-api",
  "sc-core",
  "sc-db",

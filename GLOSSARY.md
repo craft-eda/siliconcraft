@@ -132,6 +132,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Abacus | A row-based legalisation algorithm that takes cells in x order, tries each one in nearby rows and places each row optimally by merging clusters, minimising quadratic displacement (Spindler et al., 2008). |
 | AIG | And-inverter graph: a logic network of two-input ANDs and inverted edges. |
 | Arrival time, required time | The latest (or earliest) time a signal reaches a pin, and the time by which it must arrive. |
+| BI1S | Batched Iterated 1-Steiner: a heuristic that adds Hanan grid points to a net while they shorten its minimum spanning tree (Kahng and Robins, 1992). It is the length oracle for FLUTE. |
 | Complemented edge | An edge that inverts the signal it carries, written as the low bit of a literal. |
 | CSR | Compressed sparse row: an offsets array plus an index array, used for adjacency such as net→pins. |
 | CTS | Clock tree synthesis. |
@@ -140,8 +141,10 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | DME | Deferred-merge embedding: a zero- or bounded-skew clock-tree construction method. |
 | Endpoint | A timing path end: a register data pin or a primary output. |
 | FFT density | Placement density modelled as an electrostatic field and solved with fast Fourier transforms (ePlace family). |
+| FLUTE | A lookup-table rectilinear Steiner tree algorithm (Chu and Wong, 2008): optimal up to degree 9, with net breaking above. |
 | GBA / PBA | Graph-based analysis (worst arrival and slew merged per pin) versus path-based analysis (each path re-timed with its own slews). |
 | GCell | A cell of the global-routing grid, with per-layer track capacity. |
+| Hanan grid | The grid of the horizontal and vertical lines through the pins of a net. An optimal rectilinear Steiner tree needs branch points on it only. |
 | HPWL | Half-perimeter wirelength: the half-perimeter of a net's bounding box. A net with fewer than two pins has length 0. The ISPD 2005 contest script computes it in floating Bookshelf units; `place::hpwl` keeps every coordinate doubled in 64-bit integers, so a pin on a half unit is exact. |
 | LEF | Library Exchange Format: technology layers and abstract cell geometry. |
 | Legalisation | Snapping a global placement to rows and sites without overlap. |
@@ -149,8 +152,11 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Logical effort | A delay model `d = p + g·h` (parasitic delay plus logical effort times electrical effort, Sutherland and Sproull). Our fitted delay model uses its linear form per timing arc. |
 | MIG | Majority-inverter graph. |
 | Nesterov's method | An accelerated gradient method used by modern analytic placers. |
+| Net breaking | FLUTE's way to solve a net with more than 9 pins: it splits the net at a pin or at a corner point into two smaller nets, solves them and joins the trees. |
 | NLDM | Non-linear delay model: Liberty lookup tables of delay and slew against input slew and load. |
 | PDK | Process design kit. |
+| POWV, POST | A potentially optimal wirelength vector of a FLUTE group of nets with the same relative pin positions, and the potentially optimal Steiner tree that gives it. |
+| Prim-Dijkstra | A spanning tree that adds the pin and tree node that minimise `alpha * path length + distance`: Prim's tree at `alpha = 0`, Dijkstra's shortest-path tree at `alpha = 1`. |
 | SDC | Constraint format for clocks, I/O delays and exceptions. It uses Tcl syntax, but we parse it as data. |
 | Slack, WNS, TNS | Required minus arrival time for setup (arrival minus required for hold); the worst negative slack; the total of negative slacks over endpoints. |
 | Steiner tree | A minimum interconnect tree that may add branch points; used to estimate wirelength. |

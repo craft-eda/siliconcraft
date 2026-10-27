@@ -16,3 +16,4 @@ sc-db = { path = "../sc-db" }
 [dev-dependencies]
 sc-io = { path = "../sc-io", features = ["testing"] }
 sc-libbuild = { path = "../sc-libbuild" }
+proptest = "1.12.0"
