@@ -79,6 +79,7 @@ impl Registry {
         crate::io::add_all(&mut reg, build);
         crate::synth::add_all(&mut reg);
         crate::floorplan::add(&mut reg);
+        crate::place::add_all(&mut reg);
         reg.finish()
     }
 

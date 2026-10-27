@@ -605,6 +605,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_frontend::CODES],
         },
         CrateCodes {
+            krate: "sc-place",
+            about: "Placement (`PLC`).",
+            codes: &[sc_place::CODES],
+        },
+        CrateCodes {
             krate: "sc-floorplan",
             about: "The floorplan (`FLP`).",
             codes: &[sc_floorplan::CODES],

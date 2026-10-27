@@ -1522,6 +1522,7 @@ dependencies = [
  "sc-io",
  "sc-kernel",
  "sc-libbuild",
+ "sc-place",
  "sc-sat",
  "sc-timing",
  "sc-word",
@@ -1678,6 +1679,18 @@ version = "0.0.0"
 dependencies = [
  "memmap2",
  "tempfile",
+]
+
+[[package]]
+name = "sc-place"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-core",
+ "sc-db",
+ "sc-io",
+ "sc-kernel",
+ "sc-libbuild",
 ]
 
 [[package]]

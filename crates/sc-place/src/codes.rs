@@ -1,0 +1,206 @@
+//! The diagnostic codes of this crate. Ranges: `PLC00xx` model, `PLC01xx` legality checker.
+//! Later work adds its own ranges (wirelength 02xx, spectral 030x, density 031x, solver 04xx,
+//! mixed size 05xx, legalisation 06xx, detailed placement 07xx, timing weights 08xx).
+
+use sc_api::diag::{Code, CodeInfo};
+
+/// The design has no placement rows.
+pub const NO_ROWS: Code = Code::error("PLC0001");
+/// An instance whose master is fixed by nature is not placed.
+pub const UNPLACED_FIXED: Code = Code::error("PLC0002");
+/// A module is instantiated more than once.
+pub const HIERARCHICAL: Code = Code::error("PLC0003");
+/// A fence, guide or inclusive region has members.
+pub const REGION_MEMBERS: Code = Code::error("PLC0004");
+/// Rows differ in site, height or pitch.
+pub const MIXED_ROWS: Code = Code::error("PLC0005");
+/// Ports without a placed I/O pin are left out.
+pub const PORT_NO_IO_PIN: Code = Code::note("PLC0006");
+/// A placement blockage that is not hard is ignored.
+pub const BLOCKAGE_IGNORED: Code = Code::note("PLC0007");
+/// The design has no movable object.
+pub const NO_MOVABLE: Code = Code::note("PLC0009");
+/// A row is not a left-to-right horizontal row in range.
+pub const ROW_SHAPE: Code = Code::error("PLC0010");
+/// The site of a row is not in the library.
+pub const ROW_SITE: Code = Code::error("PLC0011");
+/// A pin has no usable position.
+pub const PIN_POSITION: Code = Code::error("PLC0012");
+/// The site of a row has no positive size.
+pub const SITE_SIZE: Code = Code::error("PLC0013");
+
+/// A fixed object moved.
+pub const FIXED_MOVED: Code = Code::error("PLC0101");
+/// A movable object is outside the rows.
+pub const OUTSIDE_ROWS: Code = Code::error("PLC0102");
+/// A movable object is not on a row or not on a site.
+pub const OFF_GRID: Code = Code::error("PLC0103");
+/// Two objects overlap, or an object overlaps a blockage.
+pub const OVERLAP: Code = Code::error("PLC0104");
+/// A movable object does not have the orientation of its row.
+pub const ORIENTATION: Code = Code::error("PLC0105");
+/// The overlap count is a lower bound.
+pub const OVERLAP_TRUNCATED: Code = Code::note("PLC0106");
+
+/// A kind of violation: its code and the name used in metrics (`place.violations.<name>`).
+pub struct Kind {
+    /// The code, `PLC0101` to `PLC0105`.
+    pub code: Code,
+    /// The metric name.
+    pub name: &'static str,
+}
+
+/// The kinds of violation of the checker, in the order of the codes.
+pub static KINDS: [Kind; 5] = [
+    Kind {
+        code: FIXED_MOVED,
+        name: "fixed_moved",
+    },
+    Kind {
+        code: OUTSIDE_ROWS,
+        name: "outside_rows",
+    },
+    Kind {
+        code: OFF_GRID,
+        name: "off_grid",
+    },
+    Kind {
+        code: OVERLAP,
+        name: "overlap",
+    },
+    Kind {
+        code: ORIENTATION,
+        name: "orientation",
+    },
+];
+
+/// The codes of this crate.
+pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: NO_ROWS,
+        summary: "no placement rows",
+        explanation: "The design has no placement row with a site, so there is nowhere to place a cell. Add rows with `floorplan.init` or read a design that has them. Severity: error.",
+    },
+    CodeInfo {
+        code: UNPLACED_FIXED,
+        summary: "fixed-class instance is not placed",
+        explanation: "An instance of a block, pad, cover or ring master has no location. Placement does not place these; give each a fixed location before placing. The message names the first one and the total. Severity: error.",
+    },
+    CodeInfo {
+        code: HIERARCHICAL,
+        summary: "a module is instantiated more than once",
+        explanation: "A module below the top module has more than one instance, or an instance of it lies inside it. Placement walks a hierarchy in which every module has one instance and joins the nets across the module ports. Run `design.uniquify` to copy the shared modules. The message names the instance and the module. Severity: error.",
+    },
+    CodeInfo {
+        code: REGION_MEMBERS,
+        summary: "region with members is not supported",
+        explanation: "A fence, guide or inclusive region has member instances. Placement does not support regions yet, so the result would break the region. Remove the group binding or the region. The message names the region and a member. Severity: error.",
+    },
+    CodeInfo {
+        code: MIXED_ROWS,
+        summary: "rows differ in site, height or pitch",
+        explanation: "Two rows use different sites, heights or site pitches. Placement supports rows of one height and one site only. The message names the two rows. Severity: error.",
+    },
+    CodeInfo {
+        code: PORT_NO_IO_PIN,
+        summary: "ports without a placed I/O pin are left out",
+        explanation: "Some top-module ports that are connected to a net have no I/O pin with a location. They are left out of the wirelength. The message gives the count. Place the I/O pins to include them. Severity: note.",
+    },
+    CodeInfo {
+        code: BLOCKAGE_IGNORED,
+        summary: "placement blockage that is not hard is ignored",
+        explanation: "A soft or partial placement blockage does not remove row space. Placement ignores it. The message names the kind and the count. Severity: note.",
+    },
+    CodeInfo {
+        code: NO_MOVABLE,
+        summary: "no movable object",
+        explanation: "Every object of the design is fixed, so there is nothing to place. A placement command commits nothing. Severity: note.",
+    },
+    CodeInfo {
+        code: ROW_SHAPE,
+        summary: "row is not horizontal, to the right and in range",
+        explanation: "A row runs vertically, runs right to left, or ends beyond the coordinate range. Placement supports horizontal rows that run to the right. The message names the row. Severity: error.",
+    },
+    CodeInfo {
+        code: ROW_SITE,
+        summary: "row site is not in the library",
+        explanation: "The site named by a row is not a site of the loaded library set, so the row height is unknown. The message names the row and the site. Severity: error.",
+    },
+    CodeInfo {
+        code: PIN_POSITION,
+        summary: "pin has no usable position",
+        explanation: "A pin that is connected to a net has no position: the port is not on the master, the master pin has no shape, or the position is outside the 32-bit range. For a port the position is the centre of its I/O pin shape. The message names the instance and the port, or the port. Severity: error.",
+    },
+    CodeInfo {
+        code: SITE_SIZE,
+        summary: "row site has no positive size",
+        explanation: "The site of a row has a width or a height that is zero or negative, so the row height and the site pitch are unknown. The message names the row and the site. Severity: error.",
+    },
+    CodeInfo {
+        code: FIXED_MOVED,
+        summary: "fixed object moved",
+        explanation: "A fixed object is not at its fixed location, or has another orientation. The orientation test is ours; the contest script tests the location only. The report gives the count and the first ten names. Severity: error.",
+    },
+    CodeInfo {
+        code: OUTSIDE_ROWS,
+        summary: "movable object outside the rows",
+        explanation: "Part of a movable object lies outside the rows: beyond a row end, or on a row that does not exist. The report gives the count and the first ten names. Severity: error.",
+    },
+    CodeInfo {
+        code: OFF_GRID,
+        summary: "movable object not on a row or not on a site",
+        explanation: "The lower edge of a movable object is not on a row boundary, or the upper edge of an object taller than a row is not on a row boundary, or its left edge is not on a site of the row. The site test is ours; the contest script tests the row boundaries only. The report gives the count and the first ten names. Severity: error.",
+    },
+    CodeInfo {
+        code: OVERLAP,
+        summary: "objects overlap, or an object overlaps a blockage",
+        explanation: "A movable object overlaps another object or a hard placement blockage with positive area. Two fixed objects are not compared. The report gives the count and the first ten pairs. Severity: error.",
+    },
+    CodeInfo {
+        code: ORIENTATION,
+        summary: "orientation is not the orientation of the row",
+        explanation: "A movable object does not have the orientation of its row. An object taller than a row takes the orientation of its bottom row. This test is ours; the contest script has none. The report gives the count and the first ten names. Severity: error.",
+    },
+    CodeInfo {
+        code: OVERLAP_TRUNCATED,
+        summary: "overlap count is a lower bound",
+        explanation: "The overlap search stopped at its pair cap, so the number of overlaps is at least the reported count. Severity: note.",
+    },
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_code_is_valid_and_matches_its_severity_sentence() {
+        for c in CODES {
+            assert!(c.code.is_valid(), "{}", c.code.as_str());
+            assert!(c.code.as_str().starts_with("PLC"));
+            let sev = c.code.severity().expect("constant has a severity");
+            let want = format!("Severity: {}.", format!("{sev:?}").to_lowercase());
+            assert!(c.explanation.ends_with(&want), "{}", c.code.as_str());
+        }
+    }
+
+    #[test]
+    fn codes_are_unique() {
+        let mut seen: Vec<&str> = CODES.iter().map(|c| c.code.as_str()).collect();
+        let n = seen.len();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), n);
+    }
+
+    #[test]
+    fn kinds_are_the_checker_codes_in_order() {
+        let codes: Vec<&str> = KINDS.iter().map(|k| k.code.as_str()).collect();
+        assert_eq!(
+            codes,
+            ["PLC0101", "PLC0102", "PLC0103", "PLC0104", "PLC0105"]
+        );
+        for k in &KINDS {
+            assert_eq!(k.code.severity(), Some(sc_api::diag::Severity::Error));
+        }
+    }
+}

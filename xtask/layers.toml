@@ -19,6 +19,7 @@
 "sc-sat" = 3
 "sc-timing" = 3
 "sc-floorplan" = 3
+"sc-place" = 3
 "sc-app" = 4
 "sc-cli" = 5
 

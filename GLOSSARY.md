@@ -75,6 +75,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Non-semantic knob | A knob that cannot change results (threads, budgets, UI, tracing). Stored in `config.local`, never hashed. | |
 | Object query | An unresolved selection of design objects in a constraint command, such as `get_ports` with its patterns and flags, or a bare name. The timing step resolves it. | `db::constraints::Query` |
 | Ordered commit | Proposals made in parallel and applied in (priority, ID) order; on conflict the lowest key wins and the losers retry in the next round. | `kernel::commit_round` |
+| Placement model | The engine-private view of a snapshot that placement works on: objects with sizes, the net hypergraph with pin offsets from the lower-left corner of each object, and the row segments. Built per command. | `place::PlaceModel` |
 | Port | A connection point of a module, with a name, an optional bit index, a direction and the net inside the module. Ports of a module in ascending ID order are the positional connection order. | `db::PortTable` |
 | Provenance | Where a knob default comes from: `literature:<citation>`, `measured:<benchmark>` or `proposed`. | `api::knob::Provenance` |
 | Region | A named set of rectangles: a fence, a guide, an inclusive region (members inside, other cells allowed) or a plain region. Groups can be bound to a region. | `db::RegionTable` |
@@ -84,6 +85,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Root | A named host directory of `rtl.read` (`NAME=DIR`). A file under it has the logical path `NAME/<path relative to DIR>`, so no host directory is stored. | `sc_app` `rtl.read` |
 | Route segment | A straight, horizontal or vertical wire piece of one net on one layer, with a width. | `db::SegTable` |
 | Row | A line of placement sites with a name, a site name, an origin, an orientation, a site count and a step. A vertical row has a step with X equal to 0. | `db::RowTable` |
+| Row segment | A run of sites of one row that is free of fixed objects and hard placement blockages, starting and ending on a site. | `place::Segment` |
 | RTL sources | The source and header texts with their include directories, defines and compilation-unit mode, stored in the design as the extension `rtl`. | `sc_frontend::rtl::Rtl` |
 | Run directory | The output directory of one run: `config.lock`, `config.local`, `checkpoints/`, `events.jsonl`, `metrics.parquet`, `report/`. Profiling traces go next to it, not inside. | |
 | SAT solver | An engine behind the `SatSolver` trait: clauses added once, many solves under assumptions. A call gives a model, a core of assumptions, or an exhausted result. | `sc_sat::SatSolver` |
@@ -138,7 +140,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | FFT density | Placement density modelled as an electrostatic field and solved with fast Fourier transforms (ePlace family). |
 | GBA / PBA | Graph-based analysis (worst arrival and slew merged per pin) versus path-based analysis (each path re-timed with its own slews). |
 | GCell | A cell of the global-routing grid, with per-layer track capacity. |
-| HPWL | Half-perimeter wirelength: the half-perimeter of a net's bounding box. |
+| HPWL | Half-perimeter wirelength: the half-perimeter of a net's bounding box. A net with fewer than two pins has length 0. The ISPD 2005 contest script computes it in floating Bookshelf units; `place::hpwl` keeps every coordinate doubled in 64-bit integers, so a pin on a half unit is exact. |
 | LEF | Library Exchange Format: technology layers and abstract cell geometry. |
 | Legalisation | Snapping a global placement to rows and sites without overlap. |
 | Liberty | The text format for cell timing, power and function characterisation (`.lib`). |

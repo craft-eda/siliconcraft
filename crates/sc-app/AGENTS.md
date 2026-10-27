@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.rs`, `builtin.rs`, `io/`, with `io.read_bookshelf`, `io.write_bookshelf` and the Verilog commands, and `synth/` with `rtl.read`, `synth.elaborate` and `synth.insert_ties`, and `floorplan.rs` with `floorplan.init`), the app knobs, flows with their step hashes and contracts (`flow.rs`, `config.rs`, `contract.rs`, `prepare.rs`, `resolve.rs`), the session and flow runner (`session.rs`, `run.rs`), the step store and run directory (`store.rs`, `rundir.rs`), the diagnostic sinks (`sink/`), the severity policy, the build id, the code tables (`codes.rs`) and the section registry of the IR extensions (`sections.rs`: `bit`, `rtl`, `word`, `word.golden`).
+Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.rs`, `builtin.rs`, `io/`, with `io.read_bookshelf`, `io.write_bookshelf` and the Verilog commands, and `synth/` with `rtl.read`, `synth.elaborate` and `synth.insert_ties`, `floorplan.rs` with `floorplan.init`, and `place/` with `place.check`), the app knobs, flows with their step hashes and contracts (`flow.rs`, `config.rs`, `contract.rs`, `prepare.rs`, `resolve.rs`), the session and flow runner (`session.rs`, `run.rs`), the step store and run directory (`store.rs`, `rundir.rs`), the diagnostic sinks (`sink/`), the severity policy, the build id, the code tables (`codes.rs`) and the section registry of the IR extensions (`sections.rs`: `bit`, `rtl`, `word`, `word.golden`).
 
 - Nothing here reads the command line; `sc-cli` does.
 - Codes use the prefix `APP`. `codes::registered()` lists the codes of every crate that has codes.

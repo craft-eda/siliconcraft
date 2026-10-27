@@ -29,6 +29,7 @@ sc-bit = { path = "../sc-bit" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
 sc-floorplan = { path = "../sc-floorplan" }
+sc-place = { path = "../sc-place" }
 sc-frontend = { path = "../sc-frontend" }
 sc-io = { path = "../sc-io" }
 sc-kernel = { path = "../sc-kernel" }

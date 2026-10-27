@@ -16,6 +16,7 @@ pub mod flow;
 pub(crate) mod io;
 pub mod knobs;
 pub(crate) mod param_path;
+pub(crate) mod place;
 pub mod policy;
 pub mod prepare;
 pub mod registry;
