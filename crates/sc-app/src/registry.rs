@@ -11,7 +11,7 @@ use sc_kernel::Ctx;
 use crate::buildid::BuildId;
 use crate::codes::{self, registered};
 use crate::knobs::{DiagKnobs, RunKnobs};
-use crate::param_path::{is_file_param, is_path, nested_strings};
+use crate::param_path::{classified_strings, is_file_param};
 use sc_frontend::FrontendKnobs;
 use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
 use sc_word::WordKnobs;
@@ -340,21 +340,7 @@ fn check_classified(id: &str, cmd: &dyn ErasedCommand<Ctx>) -> Option<Diagnostic
             .iter()
             .any(|l| l.contains(&n))
     };
-    for (name, prop) in schema["properties"]
-        .as_object()
-        .into_iter()
-        .flat_map(|p| p.iter())
-    {
-        if is_path(prop) && !listed(name) {
-            return Some(err(
-                codes::PARAM_UNCLASSIFIED,
-                format!(
-                    "command `{id}` has a string parameter `{name}` that is in none of `inputs`, `outputs` and `plain_strings`"
-                ),
-            ));
-        }
-    }
-    let nested = match nested_strings(&schema) {
+    let strings = match classified_strings(&schema) {
         Ok(n) => n,
         Err(u) => {
             let field = if u.field.is_empty() {
@@ -371,11 +357,25 @@ fn check_classified(id: &str, cmd: &dyn ErasedCommand<Ctx>) -> Option<Diagnostic
             ));
         }
     };
-    let field = nested.into_iter().find(|f| !listed(f))?;
+    // A fixed order: shapes (`APP0019`, above), then top-level strings (`APP0017`), then
+    // nested ones (`APP0018`), each in field order.
+    let nested = |f: &String| f.contains(['.', '[']);
+    let field = strings
+        .iter()
+        .find(|f| !listed(f) && !nested(f))
+        .or_else(|| strings.iter().find(|f| !listed(f)))?;
+    if nested(field) {
+        return Some(err(
+            codes::NESTED_UNCLASSIFIED,
+            format!(
+                "command `{id}` has a nested string parameter `{field}` that is in none of `inputs`, `outputs` and `plain_strings`"
+            ),
+        ));
+    }
     Some(err(
-        codes::NESTED_UNCLASSIFIED,
+        codes::PARAM_UNCLASSIFIED,
         format!(
-            "command `{id}` has a nested string parameter `{field}` that is in none of `inputs`, `outputs` and `plain_strings`"
+            "command `{id}` has a string parameter `{field}` that is in none of `inputs`, `outputs` and `plain_strings`"
         ),
     ))
 }
@@ -816,6 +816,54 @@ mod tests {
         }
     }
 
+    /// Like `Shaped`, with a given meta.
+    struct MetaShaped<T>(CommandMeta, std::marker::PhantomData<fn() -> T>);
+
+    impl<T: serde::de::DeserializeOwned + JsonSchema + 'static> Command<Ctx> for MetaShaped<T> {
+        type Params = T;
+        type Output = ();
+
+        fn meta(&self) -> CommandMeta {
+            self.0
+        }
+
+        fn run(&self, _: &mut Ctx, _: T) -> Result<(), Diagnostic> {
+            Ok(())
+        }
+    }
+
+    /// Like `Shaped`, with `plain_strings` declared.
+    struct PlainShaped<T>(std::marker::PhantomData<fn() -> T>, &'static [&'static str]);
+
+    impl<T: serde::de::DeserializeOwned + JsonSchema + 'static> Command<Ctx> for PlainShaped<T> {
+        type Params = T;
+        type Output = ();
+
+        fn meta(&self) -> CommandMeta {
+            CommandMeta::new(
+                "a.plain",
+                "A test command.",
+                CommandKind::Query,
+                Stability::Experimental,
+                &[],
+                &[],
+            )
+            .with_plain_strings(self.1)
+        }
+
+        fn run(&self, _: &mut Ctx, _: T) -> Result<(), Diagnostic> {
+            Ok(())
+        }
+    }
+
+    fn plain_shaped<T: serde::de::DeserializeOwned + JsonSchema + 'static>(
+        plain: &'static [&'static str],
+    ) -> Result<Registry, Diagnostic> {
+        let mut reg = Registry::new();
+        reg.add(Box::new(PlainShaped::<T>(std::marker::PhantomData, plain)));
+        reg.finish()
+    }
+
     fn shaped<T: serde::de::DeserializeOwned + JsonSchema + 'static>()
     -> Result<Registry, Diagnostic> {
         let mut reg = Registry::new();
@@ -1004,6 +1052,242 @@ mod tests {
         assert!(e.message.contains("the top level"), "{}", e.message);
         // Shapes without strings need no classification.
         assert!(shaped::<NoStrings>().is_ok());
+    }
+
+    #[expect(dead_code, reason = "only the schemas are read")]
+    mod refs {
+        use super::*;
+
+        /// A newtype: a string behind a `$ref`.
+        #[derive(Deserialize, JsonSchema)]
+        pub struct Name(String);
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct TopName {
+            name: Name,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct TopOptName {
+            name: Option<Name>,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct TopNames {
+            names: Vec<Name>,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct Inner {
+            name: Name,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct NestedName {
+            inner: Inner,
+        }
+
+        /// Without doc comments: `{"type": "string", "enum": [...]}`.
+        #[derive(Deserialize, JsonSchema)]
+        pub enum Plain {
+            A,
+            B,
+        }
+
+        /// With doc comments: a `oneOf` of constants.
+        #[derive(Deserialize, JsonSchema)]
+        pub enum Documented {
+            /// The first.
+            A,
+            /// The second.
+            B,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct Enums {
+            plain: Plain,
+            documented: Documented,
+            maybe: Option<Plain>,
+            list: Vec<Documented>,
+            inner: EnumInner,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct EnumInner {
+            mode: Plain,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct TopValue {
+            any: serde_json::Value,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct TopOptValue {
+            any: Option<serde_json::Value>,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct ListValue {
+            any: Vec<serde_json::Value>,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct ValueInside {
+            n: ValueField,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct ValueField {
+            any: serde_json::Value,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct ValueInList {
+            items: Vec<ValueField>,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct NestedFirst {
+            a: Inner,
+            z: String,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct StringThenValue {
+            a: String,
+            z: serde_json::Value,
+        }
+
+        #[derive(Deserialize, JsonSchema)]
+        pub struct ValueMap {
+            any: std::collections::BTreeMap<String, serde_json::Value>,
+        }
+    }
+
+    #[test]
+    fn top_level_ref_strings_are_classified_like_nested_ones() {
+        use refs::*;
+        // A newtype or a list of newtypes at the top level is a string param: `APP0017`.
+        for r in [
+            shaped::<TopName>(),
+            shaped::<TopOptName>(),
+            shaped::<TopNames>(),
+        ] {
+            let e = r.err().unwrap();
+            assert_eq!(e.code.as_str(), "APP0017", "{}", e.message);
+        }
+        // A newtype below an object is nested: `APP0018`.
+        let e = shaped::<NestedName>().err().unwrap();
+        assert_eq!(e.code.as_str(), "APP0018");
+        assert!(e.message.contains("`inner.name`"), "{}", e.message);
+        // A declared path reaches a newtype, so it can be an input or an output.
+        let value = |s: schemars::Schema| s.to_value();
+        assert!(is_file_param(
+            &value(schemars::schema_for!(TopName)),
+            "name"
+        ));
+        assert!(is_file_param(
+            &value(schemars::schema_for!(TopOptName)),
+            "name"
+        ));
+        assert!(is_file_param(
+            &value(schemars::schema_for!(TopNames)),
+            "names"
+        ));
+        assert!(is_file_param(
+            &value(schemars::schema_for!(NestedName)),
+            "inner.name"
+        ));
+        // Declared plain, they register.
+        assert!(plain_shaped::<TopName>(&["name"]).is_ok());
+        assert!(plain_shaped::<TopNames>(&["names"]).is_ok());
+        assert!(plain_shaped::<NestedName>(&["inner.name"]).is_ok());
+    }
+
+    #[test]
+    fn closed_enums_need_no_classification() {
+        // A closed set of values cannot be a file path, in either form schemars emits, as
+        // an option, as a list, and below an object.
+        assert!(shaped::<refs::Enums>().is_ok());
+    }
+
+    #[test]
+    fn open_schemas_are_refused() {
+        use refs::*;
+        let cases = [
+            (shaped::<TopValue>(), "any"),
+            (shaped::<TopOptValue>(), "any"),
+            (shaped::<ListValue>(), "any"),
+            (shaped::<ValueInside>(), "n.any"),
+            (shaped::<ValueInList>(), "items[].any"),
+        ];
+        for (r, field) in cases {
+            let e = r.err().unwrap();
+            assert_eq!(e.code.as_str(), "APP0019", "{field}: {}", e.message);
+            assert!(
+                e.message.contains(&format!("`{field}`"))
+                    && e.message.contains("serde_json::Value"),
+                "{field}: {}",
+                e.message
+            );
+        }
+        // A map of values is a map.
+        let e = shaped::<ValueMap>().err().unwrap();
+        assert_eq!(e.code.as_str(), "APP0019");
+        assert!(e.message.contains("a map"), "{}", e.message);
+        // An open schema at the root, as the whole params type.
+        for r in [
+            shaped::<serde_json::Value>(),
+            shaped::<Option<serde_json::Value>>(),
+            shaped::<Vec<serde_json::Value>>(),
+        ] {
+            let e = r.err().unwrap();
+            assert_eq!(e.code.as_str(), "APP0019", "{}", e.message);
+            assert!(
+                e.message.contains("the top level") && e.message.contains("serde_json::Value"),
+                "{}",
+                e.message
+            );
+        }
+    }
+
+    #[test]
+    fn classification_errors_have_a_fixed_order() {
+        use refs::*;
+        // A top-level string (`APP0017`) comes before a nested one (`APP0018`), whatever the
+        // field order.
+        let e = shaped::<NestedFirst>().err().unwrap();
+        assert_eq!(e.code.as_str(), "APP0017");
+        assert!(e.message.contains("`z`"), "{}", e.message);
+        // A shape error (`APP0019`) comes before an unclassified string.
+        let e = shaped::<StringThenValue>().err().unwrap();
+        assert_eq!(e.code.as_str(), "APP0019");
+        assert!(e.message.contains("`z`"), "{}", e.message);
+    }
+
+    #[test]
+    fn enum_is_not_an_input() {
+        // A closed enum is not a file, so declaring it as an input is `APP0012`.
+        let code = |f: fn(CommandMeta) -> CommandMeta| {
+            let mut reg = Registry::new();
+            let m = f(CommandMeta::new(
+                "a.enums",
+                "A test command.",
+                CommandKind::Query,
+                Stability::Experimental,
+                &[],
+                &[],
+            ));
+            reg.add(Box::new(MetaShaped::<refs::Enums>(
+                m,
+                std::marker::PhantomData,
+            )));
+            code_of(reg.finish())
+        };
+        assert_eq!(code(|m| m.with_outputs(&["plain"])), "APP0012");
+        assert_eq!(code(|m| m.with_outputs(&["documented"])), "APP0012");
+        assert_eq!(code(|m| m.with_outputs(&["inner.mode"])), "APP0012");
     }
 
     use sc_api::fact::Fact;

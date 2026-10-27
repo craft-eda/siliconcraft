@@ -56,9 +56,9 @@ pub struct CommandMeta {
     /// (`design.sdc`), where `[]` after a field name stands for every element of a list of
     /// objects (`libs[].path`; the last field has no `[]`). The last field is a `string`,
     /// optional `string` or array-of-`string` property of the params schema. A param that
-    /// holds a string below a map, a tuple, a list of lists, an enum with fields or a
-    /// recursive type is refused (`APP0019`). A top-level param with a
-    /// `$ref` is not a path.
+    /// holds a string below a map, a tuple, a list of lists, an enum with fields, a
+    /// recursive type or an open schema (`serde_json::Value`) is refused (`APP0019`). A string
+    /// behind a `$ref` (a newtype) is a string and can be a path.
     pub inputs: &'static [&'static str],
     /// The params that are paths of files the command writes. Same forms as `inputs`.
     pub outputs: &'static [&'static str],
@@ -66,7 +66,8 @@ pub struct CommandMeta {
     /// paths, for example a module name. Same field paths as `inputs`. The registry
     /// requires every such param, at the top level (`APP0017`) and inside objects and lists
     /// of objects (`APP0018`), to be in `inputs`, `outputs` or here, so a file param cannot
-    /// be left out of the step hash by mistake.
+    /// be left out of the step hash by mistake. A string behind a `$ref` counts. An enum with
+    /// a closed set of values does not: it cannot be a file path.
     pub plain_strings: &'static [&'static str],
     /// The design facts that must hold before the command runs.
     pub requires: &'static [Fact],

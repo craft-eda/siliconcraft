@@ -260,7 +260,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: PARAM_UNCLASSIFIED,
         summary: "string parameter is not an input, an output or a plain string",
-        explanation: "A command has a top-level parameter that is a string, an optional string or a list of strings, and its name is in none of `inputs`, `outputs` and `plain_strings`. If it is the path of a file the command reads or writes, add it to `inputs` or `outputs`, so the step hash covers the file. Otherwise add it to `plain_strings` with `with_plain_strings`. A string inside an object or a list of objects is `APP0018`. Severity: error.",
+        explanation: "A command has a top-level parameter that is a string, an optional string or a list of strings, also behind a `$ref` such as a newtype, and its name is in none of `inputs`, `outputs` and `plain_strings`. If it is the path of a file the command reads or writes, add it to `inputs` or `outputs`, so the step hash covers the file. Otherwise add it to `plain_strings` with `with_plain_strings`. A string inside an object or a list of objects is `APP0018`. Severity: error.",
     },
     CodeInfo {
         code: NESTED_UNCLASSIFIED,
@@ -270,7 +270,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SHAPE_UNSUPPORTED,
         summary: "parameter shape the registry cannot classify",
-        explanation: "A command has a parameter below which a string can be reached, but that is not a string, a list of strings, or an object or list of objects with such fields. Examples are a map, a tuple, a list of lists, an enum with fields, a type that contains itself and a type nested more than eight levels. The step hash could not tell which of its strings are files, so the registry refuses it instead of leaving them out. The message names the field and the shape. Change the parameter to a supported shape, or take the strings out of it. Severity: error.",
+        explanation: "A command has a parameter below which a string can be reached, but that is not a string, a list of strings, or an object or list of objects with such fields. Examples are a map, a tuple, a list of lists, an enum with fields, a type that contains itself, a type nested more than eight levels and a `serde_json::Value`, which can hold a file path. The step hash could not tell which of its strings are files, so the registry refuses it instead of leaving them out. The message names the field and the shape. Change the parameter to a supported shape, or take the strings out of it. Severity: error.",
     },
     CodeInfo {
         code: FLOW_READ,

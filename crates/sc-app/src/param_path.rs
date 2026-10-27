@@ -5,13 +5,18 @@
 //! (`design.sdc`). A field that holds a list of objects is written with `[]` (`libs[].path`),
 //! which stands for every element. The last field is never written with `[]`; it is a
 //! `string`, an optional `string` or an array of `string`. A param that holds a string
-//! below a map, a tuple, a list of lists, an enum with fields or a recursive type is refused
-//! (`nested_strings`), not skipped.
+//! below a map, a tuple, a list of lists, an enum with fields, a recursive type or an open
+//! schema (`serde_json::Value`) is refused (`classified_strings`), not skipped. A string
+//! behind a `$ref` (a newtype) is a string. An enum with a closed set of values is not
+//! one: it cannot be a file path.
 
 use serde_json::{Map, Value};
 
 /// How deep the schema walk goes. A deeper type is refused.
 const MAX_DEPTH: usize = 8;
+
+/// The reason for an open schema.
+const OPEN: &str = "a value of any type (`serde_json::Value`)";
 
 /// One field of a field path.
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
@@ -42,9 +47,11 @@ fn has_type(node: &Value, t: &str) -> bool {
     }
 }
 
-/// True if a schema property is a `string`, an optional `string` or an array of `string`.
-pub(crate) fn is_path(prop: &Value) -> bool {
-    has_type(prop, "string") || (has_type(prop, "array") && has_type(&prop["items"], "string"))
+/// True if a schema property is a `string`, an optional `string` or an array of `string`
+/// that is not a closed enum,
+/// with a `$ref` (a newtype) followed to the string and to the items.
+fn is_path(root: &Value, prop: &Value) -> bool {
+    is_string_like(root, resolve(root, prop))
 }
 
 /// A param shape the field paths cannot describe.
@@ -108,7 +115,7 @@ pub(crate) fn is_file_param(schema: &Value, spec: &str) -> bool {
     for (i, seg) in segs.iter().enumerate() {
         let prop = &node["properties"][seg.name];
         if i + 1 == segs.len() {
-            return is_path(prop);
+            return is_path(schema, prop);
         }
         let mut next = resolve(schema, prop);
         if seg.each {
@@ -124,7 +131,7 @@ pub(crate) fn is_file_param(schema: &Value, spec: &str) -> bool {
 
 /// True if a string can be reached below `node`. Cycles and deep schemas count as yes.
 fn holds_string(root: &Value, node: &Value, depth: usize) -> bool {
-    if depth >= MAX_DEPTH * 2 || has_type(node, "string") {
+    if depth >= MAX_DEPTH * 2 || has_type(node, "string") || is_open(node) {
         return true;
     }
     let deeper = |n: &Value| holds_string(root, n, depth + 1);
@@ -147,28 +154,65 @@ fn holds_string(root: &Value, node: &Value, depth: usize) -> bool {
         || node["additionalProperties"] == true
 }
 
-/// True if every arm of an `anyOf` or `oneOf` is one constant: an enum without fields.
-fn is_unit_enum(node: &Value) -> bool {
-    ["anyOf", "oneOf"].iter().any(|k| {
-        node[*k]
-            .as_array()
-            .is_some_and(|a| !a.is_empty() && a.iter().all(|x| x.get("const").is_some()))
-    })
+/// True if `node` is a closed set of values: an `enum` list, or an `anyOf` or `oneOf` whose
+/// every arm is one constant (an enum without fields). Its values are fixed in the type, so
+/// it cannot be the path of a file and needs no classification.
+fn is_closed_enum(node: &Value) -> bool {
+    node["enum"].as_array().is_some_and(|a| !a.is_empty())
+        || node.get("const").is_some()
+        || ["anyOf", "oneOf"].iter().any(|k| {
+            node[*k]
+                .as_array()
+                .is_some_and(|a| !a.is_empty() && a.iter().all(|x| x.get("const").is_some()))
+        })
 }
 
-/// The field paths of the nested string params of `schema`: every string, optional string
-/// or array of strings below a top-level object or list of objects, in schema order.
+/// True if `node` is an open schema, `true` or an object with no constraint: the schema of
+/// `serde_json::Value`. Any value fits, a file path among them.
+fn is_open(node: &Value) -> bool {
+    node == &Value::Bool(true)
+        || node.as_object().is_some_and(|o| {
+            o.keys().all(|k| {
+                matches!(
+                    k.as_str(),
+                    "$schema" | "title" | "description" | "default" | "examples" | "deprecated"
+                )
+            })
+        })
+}
+
+/// True if the resolved `node` is a string, an optional string or an array of strings, and
+/// not a closed enum.
+fn is_string_like(root: &Value, node: &Value) -> bool {
+    let item = resolve(root, &node["items"]);
+    !is_closed_enum(node)
+        && (has_type(node, "string")
+            || (has_type(node, "array") && has_type(item, "string") && !is_closed_enum(item)))
+}
+
+/// The field paths of the string params of `schema` that need a classification: every
+/// string, optional string or array of strings at the top level and below a top-level
+/// object or list of objects, in schema order. A string behind a `$ref` (a newtype) counts;
+/// a closed enum does not. A path with a `.` is nested.
 ///
 /// # Errors
 /// A param below which a string is reachable but that is none of those: a map, a tuple, a
-/// list of lists, an enum with fields, a recursive type or one nested too deeply.
-pub(crate) fn nested_strings(schema: &Value) -> Result<Vec<String>, Unsupported> {
+/// list of lists, an enum with fields, a recursive type, one nested too deeply, or an open
+/// schema (`serde_json::Value`).
+pub(crate) fn classified_strings(schema: &Value) -> Result<Vec<String>, Unsupported> {
     let mut out = Vec::new();
     let mut refs = Vec::new();
     let root = resolve_tracked(schema, schema, &mut refs).map_err(|why| Unsupported {
         field: String::new(),
         why,
     })?;
+    let item = resolve(schema, &root["items"]);
+    if is_open(root) || (has_type(root, "array") && is_open(item)) {
+        return Err(Unsupported {
+            field: String::new(),
+            why: OPEN,
+        });
+    }
     walk_schema(schema, root, "", &mut refs, &mut out)?;
     Ok(out)
 }
@@ -194,39 +238,38 @@ fn walk_schema(
     };
     for (name, prop) in props {
         let field = format!("{prefix}{name}");
-        if is_path(prop) {
-            if !prefix.is_empty() {
-                out.push(field);
-            }
-            continue;
-        }
         let depth = refs.len();
         let inner = resolve_tracked(root, prop, refs).map_err(|why| Unsupported {
             field: field.clone(),
             why,
         })?;
-        if inner["properties"].is_object() {
+        if is_open(inner) {
+            return bad(field, OPEN);
+        } else if is_closed_enum(inner) {
+            // A closed set of values cannot be a file path.
+        } else if is_string_like(root, inner) {
+            // A string, also one behind a `$ref` such as a name in a wrapper type.
+            out.push(field);
+        } else if inner["properties"].is_object() {
             walk_schema(root, inner, &format!("{field}."), refs, out)?;
-        } else if is_path(inner) {
-            // A string behind a `$ref`, for example a name in a wrapper type: it is
-            // classified like any other string. At the top level `APP0017` leaves it out.
-            if !prefix.is_empty() {
-                out.push(field);
-            }
         } else if has_type(inner, "array") && inner.get("prefixItems").is_none() {
             let item = resolve_tracked(root, &inner["items"], refs).map_err(|why| Unsupported {
                 field: field.clone(),
                 why,
             })?;
-            if item["properties"].is_object() {
+            if is_open(item) {
+                return bad(field, OPEN);
+            } else if item["properties"].is_object() {
                 walk_schema(root, item, &format!("{field}[]."), refs, out)?;
-            } else if holds_string(root, item, 0) && !is_unit_enum(item) {
+            } else if holds_string(root, item, 0) && !is_closed_enum(item) {
                 return bad(field, "a list of lists, or of a type that is not an object");
             }
-        } else if holds_string(root, inner, 0) && !is_unit_enum(inner) {
+        } else if holds_string(root, inner, 0) {
             let why = if inner.get("prefixItems").is_some() {
                 "a tuple"
-            } else if inner["additionalProperties"].is_object() {
+            } else if inner["additionalProperties"].is_object()
+                || inner["additionalProperties"] == true
+            {
                 "a map"
             } else {
                 "an enum with fields, or another shape that holds strings"
@@ -327,6 +370,30 @@ mod tests {
         ] {
             assert_eq!(parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn closed_enums_are_not_paths() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "plain": { "type": "string" },
+                "mode": { "$ref": "#/$defs/Mode" },
+                "one": { "$ref": "#/$defs/One" },
+                "bare": { "type": "string", "const": "A" },
+                "modes": { "type": "array", "items": { "$ref": "#/$defs/Mode" } }
+            },
+            "$defs": {
+                "Mode": { "type": "string", "enum": ["a", "b"] },
+                "One": { "oneOf": [{ "type": "string", "const": "A" }] }
+            }
+        });
+        assert!(is_file_param(&schema, "plain"));
+        for name in ["mode", "one", "bare", "modes"] {
+            assert!(!is_file_param(&schema, name), "{name}");
+        }
+        // Nothing is left to classify but `plain`.
+        assert_eq!(classified_strings(&schema).unwrap(), vec!["plain"]);
     }
 
     #[test]

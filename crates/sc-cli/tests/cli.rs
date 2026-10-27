@@ -86,17 +86,22 @@ impl Command<Ctx> for FilesCmd {
         Ok(p.files)
     }
 }
+/// A typed object param. A `serde_json::Value` param is refused (`APP0019`).
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct Cfg {
+    a: u32,
+}
 
 #[derive(Deserialize, JsonSchema)]
 struct JsonParams {
-    cfg: serde_json::Value,
+    cfg: Cfg,
     n: Option<u32>,
     on: Option<bool>,
 }
 
 #[derive(Serialize, JsonSchema)]
 struct JsonOut {
-    cfg: serde_json::Value,
+    cfg: Cfg,
     n: Option<u32>,
     on: Option<bool>,
 }

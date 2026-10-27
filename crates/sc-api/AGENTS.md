@@ -14,7 +14,7 @@ Layer 0, see `xtask/layers.toml`; may use `sc-core`, its same-layer exception. O
 - The `Fact` vocabulary is fixed here. The registry in `sc-app` checks contracts (`APP0013` to `APP0015`).
 - Every knob has a `Provenance`: `literature:<citation>`, `measured:<benchmark>` or `proposed`. Parsing rejects anything else.
 - Declare a command with `CommandMeta::new(id, doc, kind, stability, knobs, inputs)`. The knobs and inputs are required because the step hash covers them. `undoable` and `cancellable` start false, and `outputs` and the facts start empty; set them with `with_undoable`, `with_cancellable`, `with_outputs` and `with_facts`. Do not build the struct by field.
-- Command `inputs`, `outputs` and `plain_strings` name params by field path: `path`, `design.sdc`, `libs[].path` (see `CommandMeta`). The last field is a string, an optional string or a list of strings. A param that holds a string below a map, a tuple, a list of lists, an enum with fields or a recursive type is refused (`APP0019`).
+- Command `inputs`, `outputs` and `plain_strings` name params by field path: `path`, `design.sdc`, `libs[].path` (see `CommandMeta`). The last field is a string, an optional string or a list of strings. A param that holds a string below a map, a tuple, a list of lists, an enum with fields, a recursive type or an open schema (`serde_json::Value`) is refused (`APP0019`). A string behind a `$ref` (a newtype) is a string to classify; a string enum is not.
 
 ## Recurring mistakes
 

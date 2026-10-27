@@ -33,4 +33,5 @@ Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.
 - A failed command leaves the design untouched. Checks run before the first `Txn` call; on `Err` drop the transaction, never commit. Tests assert the epoch and undo, not only `content_eq`.
 - `io/def.rs` has `io.read_def`, `io.read_placed_def` and `io.write_def`. Contracts are static, so `placed` needs its own command (`io.read_placed_def`); the file cannot change what a command provides.
 - A parameter cannot have the name of a global option (`APP0016`), so `io.write_def` takes `def_version`, not `version`.
+- A string param is classified in `inputs`, `outputs` or `plain_strings`, also behind a `$ref` (a newtype). A string enum is exempt. A `serde_json::Value` param is refused (`APP0019`); give the command a typed param instead.
 - On `Txn::design()`, looking up a name interned in the open transaction can panic (#140). Use `Db::name`.
