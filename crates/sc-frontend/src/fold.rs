@@ -47,6 +47,19 @@ pub(crate) struct Fold {
     entries: BTreeMap<(&'static str, &'static str), Entry>,
     /// Unknown values that reach a 2-state conversion (`RTL0225`).
     unknown: Option<Slot>,
+    /// The largest sizes that the run met.
+    peaks: Peaks,
+}
+
+/// The largest sizes that a lowering met, for measuring the limits of the frontend.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Peaks {
+    /// The most loop iterations that one procedure unrolled.
+    pub iterations: u64,
+    /// The most subroutine calls that one procedure inlined.
+    pub calls: u64,
+    /// The most result bits of one cycle of bitwise ops that bit splitting looked at.
+    pub split_bits: u64,
 }
 
 /// The sort key of a location: file, then byte offsets. Other locations sort last.
@@ -66,6 +79,22 @@ fn unknown_message(count: u64) -> String {
 }
 
 impl Fold {
+    /// Records the iterations and calls of one procedure run.
+    pub(crate) fn peak_run(&mut self, iterations: u64, calls: u64) {
+        self.peaks.iterations = self.peaks.iterations.max(iterations);
+        self.peaks.calls = self.peaks.calls.max(calls);
+    }
+
+    /// Records the result bits of one cycle of bitwise ops.
+    pub(crate) fn peak_split(&mut self, bits: u64) {
+        self.peaks.split_bits = self.peaks.split_bits.max(bits);
+    }
+
+    /// The largest sizes recorded so far.
+    pub(crate) fn peaks(&self) -> Peaks {
+        self.peaks
+    }
+
     /// Records one use of `c` at `loc`. A supported row is not recorded.
     pub(crate) fn use_construct(&mut self, c: &'static Construct, loc: Location) {
         self.record(c, loc, false);

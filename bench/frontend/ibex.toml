@@ -1,0 +1,88 @@
+# The `small` configuration of Ibex (ibex_configs.yaml of the pinned commit), elaborated from
+# `ibex_top`. The files come from `$SC_IBEX` (`nix/ibex-src.nix`); a path that starts with
+# `BENCH/` is under `bench/frontend`. `prim_clock_gating` is a behavioural stand-in for the
+# library clock gate cell.
+root = "SC_IBEX"
+tier = "gate"
+
+[rtl]
+format = "sv"
+top = ["ibex_top"]
+compilation_unit = "single"
+defines = ["SYNTHESIS"]
+include_dirs = ["vendor/lowrisc_ip/ip/prim/rtl", "vendor/lowrisc_ip/dv/sv/dv_utils"]
+headers = [
+  "vendor/lowrisc_ip/dv/sv/dv_utils/dv_fcov_macros.svh",
+  "vendor/lowrisc_ip/ip/prim/rtl/prim_assert.sv",
+  "vendor/lowrisc_ip/ip/prim/rtl/prim_assert_dummy_macros.svh",
+  "vendor/lowrisc_ip/ip/prim/rtl/prim_assert_sec_cm.svh",
+  "vendor/lowrisc_ip/ip/prim/rtl/prim_assert_standard_macros.svh",
+  "vendor/lowrisc_ip/ip/prim/rtl/prim_assert_yosys_macros.svh",
+  "vendor/lowrisc_ip/ip/prim/rtl/prim_flop_macros.sv",
+  "vendor/lowrisc_ip/ip/prim/rtl/prim_util_memload.svh",
+  "vendor/lowrisc_ip/ip/prim/rtl/prim_fifo_assert.svh",
+  "vendor/lowrisc_ip/ip/prim/rtl/prim_secded_inc.svh",
+]
+
+[rtl.parameters]
+BaseIsa = "ibex_pkg::BaseIsaRV32I"
+RV32E = "0"
+RV32M = "ibex_pkg::RV32MFast"
+RV32B = "ibex_pkg::RV32BNone"
+RV32ZC = "ibex_pkg::RV32Zca"
+RegFile = "ibex_pkg::RegFileFF"
+BranchTargetALU = "0"
+WritebackStage = "0"
+ICache = "0"
+ICacheECC = "0"
+ICacheScramble = "0"
+BranchPredictor = "0"
+DbgTriggerEn = "0"
+SecureIbex = "0"
+PMPEnable = "0"
+PMPGranularity = "0"
+PMPNumRegions = "4"
+MHPMCounterNum = "0"
+MHPMCounterWidth = "40"
+
+[[design]]
+id = "ibex-small"
+tags = ["cpu", "riscv", "rtl"]
+sources = [
+  "vendor/lowrisc_ip/ip/prim/rtl/prim_util_pkg.sv",
+  "vendor/lowrisc_ip/ip/prim/rtl/prim_secded_pkg.sv",
+  "vendor/lowrisc_ip/ip/prim/rtl/prim_mubi_pkg.sv",
+  "vendor/lowrisc_ip/ip/prim/rtl/prim_count_pkg.sv",
+  "vendor/lowrisc_ip/ip/prim_generic/rtl/prim_ram_1p_pkg.sv",
+  "rtl/ibex_pkg.sv",
+  "rtl/ibex_cheriot_pkg.sv",
+  "vendor/lowrisc_ip/ip/prim_generic/rtl/prim_buf.sv",
+  "vendor/lowrisc_ip/ip/prim_generic/rtl/prim_flop.sv",
+  "vendor/lowrisc_ip/ip/prim_generic/rtl/prim_and2.sv",
+  "vendor/lowrisc_ip/ip/prim_generic/rtl/prim_clock_mux2.sv",
+  "BENCH/ibex/prim_clock_gating.sv",
+  "rtl/ibex_alu.sv",
+  "rtl/ibex_branch_predict.sv",
+  "rtl/ibex_cheriot_ex.sv",
+  "rtl/ibex_compressed_decoder.sv",
+  "rtl/ibex_controller.sv",
+  "rtl/ibex_core.sv",
+  "rtl/ibex_counter.sv",
+  "rtl/ibex_cs_registers.sv",
+  "rtl/ibex_csr.sv",
+  "rtl/ibex_decoder.sv",
+  "rtl/ibex_dummy_instr.sv",
+  "rtl/ibex_ex_block.sv",
+  "rtl/ibex_fetch_fifo.sv",
+  "rtl/ibex_icache.sv",
+  "rtl/ibex_id_stage.sv",
+  "rtl/ibex_if_stage.sv",
+  "rtl/ibex_load_store_unit.sv",
+  "rtl/ibex_multdiv_fast.sv",
+  "rtl/ibex_multdiv_slow.sv",
+  "rtl/ibex_pmp.sv",
+  "rtl/ibex_prefetch_buffer.sv",
+  "rtl/ibex_register_file_ff.sv",
+  "rtl/ibex_wb_stage.sv",
+  "rtl/ibex_top.sv",
+]

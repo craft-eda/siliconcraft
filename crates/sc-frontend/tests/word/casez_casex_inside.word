@@ -1,0 +1,70 @@
+sc.word 1
+module "casez_casex_inside" {
+  %0 = input "a" : i4 loc "casez_casex_inside.sv" 140..141
+  %1 = const 0x1 : i4 loc "casez_casex_inside.sv" 796..800
+  %2 = const 0x2 : i4 loc "casez_casex_inside.sv" 802..806
+  %3 = const 0x4 : i4 loc "casez_casex_inside.sv" 808..812
+  %4 = icmp eq %0, %1 : i1 loc "casez_casex_inside.sv" 786..813
+  %5 = icmp eq %0, %2 : i1 loc "casez_casex_inside.sv" 786..813
+  %6 = icmp eq %0, %3 : i1 loc "casez_casex_inside.sv" 786..813
+  %7 = or %4, %5, %6 : i1 loc "casez_casex_inside.sv" 786..813
+  %8 = const 0x3 : i4 loc "casez_casex_inside.sv" 846..850
+  %9 = const 0x6 : i4 loc "casez_casex_inside.sv" 853..857
+  %10 = const 0xc : i4 loc "casez_casex_inside.sv" 860..865
+  %11 = icmp uge %0, %8 : i1 loc "casez_casex_inside.sv" 835..866
+  %12 = icmp ule %0, %9 : i1 loc "casez_casex_inside.sv" 835..866
+  %13 = and %11, %12 : i1 loc "casez_casex_inside.sv" 835..866
+  %14 = icmp eq %0, %10 : i1 loc "casez_casex_inside.sv" 835..866
+  %15 = or %13, %14 : i1 loc "casez_casex_inside.sv" 835..866
+  %16 = const 0x8 : i4 loc "casez_casex_inside.sv" 326..463
+  %17 = and %0, %16 : i4 loc "casez_casex_inside.sv" 326..463
+  %18 = const 0x8 : i4 loc "casez_casex_inside.sv" 326..463
+  %19 = icmp eq %17, %18 : i1 loc "casez_casex_inside.sv" 326..463
+  %20 = const 0xc : i4 loc "casez_casex_inside.sv" 326..463
+  %21 = and %0, %20 : i4 loc "casez_casex_inside.sv" 326..463
+  %22 = const 0x4 : i4 loc "casez_casex_inside.sv" 326..463
+  %23 = icmp eq %21, %22 : i1 loc "casez_casex_inside.sv" 326..463
+  %24 = const 0xe : i4 loc "casez_casex_inside.sv" 326..463
+  %25 = and %0, %24 : i4 loc "casez_casex_inside.sv" 326..463
+  %26 = const 0x2 : i4 loc "casez_casex_inside.sv" 326..463
+  %27 = icmp eq %25, %26 : i1 loc "casez_casex_inside.sv" 326..463
+  %28 = const 0x3 : i2 loc "casez_casex_inside.sv" 359..363
+  %29 = const 0x2 : i2 loc "casez_casex_inside.sv" 388..392
+  %30 = const 0x1 : i2 loc "casez_casex_inside.sv" 417..421
+  %31 = const 0x0 : i2 loc "casez_casex_inside.sv" 446..450
+  %32 = mux %27, %30, %31 : i2 loc "casez_casex_inside.sv" 326..463
+  %33 = mux %23, %29, %32 : i2 loc "casez_casex_inside.sv" 326..463
+  %34 = mux %19, %28, %33 : i2 loc "casez_casex_inside.sv" 326..463
+  %35 = const 0x8 : i4 loc "casez_casex_inside.sv" 495..603
+  %36 = and %0, %35 : i4 loc "casez_casex_inside.sv" 495..603
+  %37 = const 0x8 : i4 loc "casez_casex_inside.sv" 495..603
+  %38 = icmp eq %36, %37 : i1 loc "casez_casex_inside.sv" 495..603
+  %39 = const 0xc : i4 loc "casez_casex_inside.sv" 495..603
+  %40 = and %0, %39 : i4 loc "casez_casex_inside.sv" 495..603
+  %41 = const 0x4 : i4 loc "casez_casex_inside.sv" 495..603
+  %42 = icmp eq %40, %41 : i1 loc "casez_casex_inside.sv" 495..603
+  %43 = const 0x3 : i2 loc "casez_casex_inside.sv" 528..532
+  %44 = const 0x2 : i2 loc "casez_casex_inside.sv" 557..561
+  %45 = const 0x0 : i2 loc "casez_casex_inside.sv" 586..590
+  %46 = mux %42, %44, %45 : i2 loc "casez_casex_inside.sv" 495..603
+  %47 = mux %38, %43, %46 : i2 loc "casez_casex_inside.sv" 495..603
+  %48 = const 0xd : i4 loc "casez_casex_inside.sv" 635..759
+  %49 = and %0, %48 : i4 loc "casez_casex_inside.sv" 635..759
+  %50 = const 0x0 : i4 loc "casez_casex_inside.sv" 635..759
+  %51 = icmp eq %49, %50 : i1 loc "casez_casex_inside.sv" 635..759
+  %52 = const 0x9 : i4 loc "casez_casex_inside.sv" 635..759
+  %53 = icmp eq %0, %52 : i1 loc "casez_casex_inside.sv" 635..759
+  %54 = const 0xb : i4 loc "casez_casex_inside.sv" 635..759
+  %55 = icmp eq %0, %54 : i1 loc "casez_casex_inside.sv" 635..759
+  %56 = or %53, %55 : i1 loc "casez_casex_inside.sv" 635..759
+  %57 = const 0x1 : i1 loc "casez_casex_inside.sv" 676..680
+  %58 = const 0x1 : i1 loc "casez_casex_inside.sv" 711..715
+  %59 = const 0x0 : i1 loc "casez_casex_inside.sv" 742..746
+  %60 = mux %56, %58, %59 : i1 loc "casez_casex_inside.sv" 635..759
+  %61 = mux %51, %57, %60 : i1 loc "casez_casex_inside.sv" 635..759
+  output "z_enc" %34 loc "casez_casex_inside.sv" 166..171
+  output "x_enc" %47 loc "casez_casex_inside.sv" 196..201
+  output "in_case" %61 loc "casez_casex_inside.sv" 226..233
+  output "in_expr" %7 loc "casez_casex_inside.sv" 258..265
+  output "in_range" %15 loc "casez_casex_inside.sv" 290..298
+}

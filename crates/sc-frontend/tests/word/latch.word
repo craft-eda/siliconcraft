@@ -1,0 +1,13 @@
+sc.word 1
+module "latch" {
+  %0 = input "en" : i1 loc "latch.sv" 101..103
+  %1 = input "clr" : i1 loc "latch.sv" 128..131
+  %2 = input "d" : i4 loc "latch.sv" 156..157
+  %3 = latch %0, %2 : i4 loc "latch.sv" 219..262
+  %4 = const 0x0 : i4 loc "latch.sv" 306..310
+  %5 = or %1, %0 : i1 loc "latch.sv" 289..339
+  %6 = mux %1, %4, %2 : i4 loc "latch.sv" 289..339
+  %7 = latch %5, %6 : i4 loc "latch.sv" 266..345
+  output "q" %3 loc "latch.sv" 182..183
+  output "q_clr" %7 loc "latch.sv" 208..213
+}

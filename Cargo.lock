@@ -1878,6 +1878,8 @@ dependencies = [
  "sc-kernel",
  "sc-libbuild",
  "sc-sat",
+ "sc-word",
+ "sc-worker",
  "schemars",
  "serde",
  "serde_json",

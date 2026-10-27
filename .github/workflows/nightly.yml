@@ -26,3 +26,4 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: nix develop .#synth -c cargo xtask frontend check
+      - run: nix develop .#synth -c cargo xtask frontend corpus

@@ -140,11 +140,39 @@ fn error_code(name: &str) -> sc_api::diag::Code {
     }
 }
 
+/// The canonical bytes of the request bundle for `rtl`: the sources and headers, the include
+/// directories, the defines, the unit mode, the tops `top`, the parameter overrides `params`
+/// as (name, value text) and the fixed limits [`SLANG_LIMITS`].
+#[must_use]
+pub fn request(rtl: &Rtl, top: &[String], params: &[(String, String)]) -> Vec<u8> {
+    let files = rtl.files();
+    let of_kind = |kind| -> Vec<(&str, &str)> {
+        files
+            .iter()
+            .filter(|(k, _, _)| *k == kind)
+            .map(|(_, path, text)| (*path, *text))
+            .collect()
+    };
+    let sources = of_kind(FileKind::Source);
+    let headers = of_kind(FileKind::Header);
+    let include_dirs = rtl.include_dirs();
+    let defines = rtl.defines();
+    bundle(&BundleInput {
+        sources: &sources,
+        headers: &headers,
+        include_dirs: &include_dirs,
+        defines: &defines,
+        unit: rtl.unit(),
+        top,
+        params,
+        limits: &SLANG_LIMITS,
+    })
+}
+
 /// Elaborates `rtl` with the slang worker.
 ///
-/// The request is the bundle of `rtl` with the fixed limits [`SLANG_LIMITS`], the tops
-/// `top` and the parameter overrides `params` as (name, value text). The job runs under the
-/// task name `elaborate`.
+/// The request is [`request`] for `rtl`, `top` and `params`. The job runs under the task name
+/// `elaborate`.
 ///
 /// # Errors
 ///
@@ -158,28 +186,7 @@ pub fn elaborate(
     top: &[String],
     params: &[(String, String)],
 ) -> Result<Elaborated, Vec<Diagnostic>> {
-    let files = rtl.files();
-    let of_kind = |kind| -> Vec<(&str, &str)> {
-        files
-            .iter()
-            .filter(|(k, _, _)| *k == kind)
-            .map(|(_, path, text)| (*path, *text))
-            .collect()
-    };
-    let sources = of_kind(FileKind::Source);
-    let headers = of_kind(FileKind::Header);
-    let include_dirs = rtl.include_dirs();
-    let defines = rtl.defines();
-    let bytes = bundle(&BundleInput {
-        sources: &sources,
-        headers: &headers,
-        include_dirs: &include_dirs,
-        defines: &defines,
-        unit: rtl.unit(),
-        top,
-        params,
-        limits: &SLANG_LIMITS,
-    });
+    let bytes = request(rtl, top, params);
     let input = SlangInput { bundle: bytes };
     let budgets = Budgets { conflicts: 0 };
     match sc_worker::run(env, &SlangExchange, &input, budgets, "elaborate") {

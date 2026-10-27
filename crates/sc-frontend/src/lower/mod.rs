@@ -26,7 +26,9 @@ use crate::codes::RTL0303;
 use crate::constructs::lookup;
 use crate::exchange::model::{Exchange, Expr, Module, Span};
 use crate::fold::Fold;
+pub use crate::fold::Peaks;
 use name::Layouts;
+pub use split::MAX_SPLIT_BITS;
 
 mod array;
 mod driver;
@@ -61,6 +63,8 @@ pub struct Lowered {
     pub tops: Vec<WModuleId>,
     /// Notes and warnings.
     pub diags: Vec<Diagnostic>,
+    /// The largest sizes that the run met.
+    pub peaks: Peaks,
 }
 
 /// A variable whose value is a known constant while an expression is lowered.
@@ -242,9 +246,15 @@ pub fn lower(
     let lowered = module::lower_modules(ex, opts, libs, &mut fold, &mut diags);
     match lowered {
         Ok((ir, tops)) => {
+            let peaks = fold.peaks();
             diags.extend(fold.finish());
             sort_diags(&mut diags);
-            Ok(Lowered { ir, tops, diags })
+            Ok(Lowered {
+                ir,
+                tops,
+                diags,
+                peaks,
+            })
         }
         Err(mut all) => {
             all.extend(fold.finish());

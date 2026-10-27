@@ -80,6 +80,10 @@ pub(crate) struct Done {
     pub outside_writes: Vec<(u32, Span)>,
     /// The writes of which only some bits were inside the variable: variable and place.
     pub partial_writes: Vec<(u32, Span)>,
+    /// The loop iterations that were unrolled.
+    pub iters: u64,
+    /// The subroutine calls that were inlined.
+    pub calls: u64,
 }
 
 /// What consumes the value of the expressions of a statement, after their effects ran.
@@ -501,6 +505,8 @@ impl<'e> Exec<'e> {
             undef: self.undef,
             outside_writes: self.outside_writes,
             partial_writes: self.partial_writes,
+            iters: self.iters,
+            calls: self.calls,
         }
     }
 
@@ -2131,6 +2137,7 @@ pub(crate) fn value(cx: &mut Cx<'_>, ext: &mut dyn Reads, layouts: &Layouts, e: 
     ex.drain(cx)?;
     let v = ex.out.take();
     let done = ex.finish();
+    cx.fold.peak_run(done.iters, done.calls);
     super::proc::undefined_reads(cx, &done.undef);
     super::proc::outside_writes(cx, &done.outside_writes, &done.partial_writes);
     v.ok_or_else(|| Diagnostic::new(INDEX_RANGE, "the expression gave no value"))

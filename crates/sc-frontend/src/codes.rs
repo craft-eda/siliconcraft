@@ -544,7 +544,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0212,
         summary: "array above the size warning",
-        explanation: "A variable of an unpacked array type has more storage than `frontend.array_warn_bits` bits (proposed 4096). An array is stored as registers, latches or wires, one per element, with a mux tree for every read with a computed index, so a large memory gives a very large netlist. The message names the variable, its bits and the knob. Raise the knob if the size is meant, or use a memory macro. Severity: warning.",
+        explanation: "A variable of an unpacked array type has more storage than `frontend.array_warn_bits` bits (default 4096). An array is stored as registers, latches or wires, one per element, with a mux tree for every read with a computed index, so a large memory gives a very large netlist. The message names the variable, its bits and the knob. Raise the knob if the size is meant, or use a memory macro. Severity: warning.",
     },
     CodeInfo {
         code: RTL0213,

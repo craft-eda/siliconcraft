@@ -522,6 +522,7 @@ fn comb(
     let mut ex = Exec::new(&mut *d, layouts, limit, false);
     ex.run(cx, p.body)?;
     let done = ex.finish();
+    cx.fold.peak_run(done.iters, done.calls);
     undefined_reads(cx, &done.undef);
     outside_writes(cx, &done.outside_writes, &done.partial_writes);
     if let Some(listed) = listed {
@@ -1007,6 +1008,7 @@ fn ff(
         let mut ex = Exec::new(&mut *d, layouts, limit, false);
         ex.run(cx, rs)?;
         let done = ex.finish();
+        cx.fold.peak_run(done.iters, done.calls);
         undefined_reads(cx, &done.undef);
         outside_writes(cx, &done.outside_writes, &done.partial_writes);
         // Every variable of the branch gets a constant.
@@ -1034,6 +1036,7 @@ fn ff(
             let mut ex = Exec::new(&mut *d, layouts, limit, false);
             ex.run(cx, o)?;
             let done = ex.finish();
+            cx.fold.peak_run(done.iters, done.calls);
             undefined_reads(cx, &done.undef);
             outside_writes(cx, &done.outside_writes, &done.partial_writes);
             done.st.cur

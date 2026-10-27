@@ -1,0 +1,49 @@
+sc.word 1
+module "functions" {
+  %0 = input "a" : i8 loc "functions.sv" 156..157
+  %1 = input "b" : i8 loc "functions.sv" 182..183
+  %2 = icmp ugt %0, %1 : i1 loc "functions.sv" 396..401
+  %3 = not %2 : i1 loc "functions.sv" 392..412
+  %4 = mux %3, %1, %0 : i8 loc "functions.sv" 417..426
+  %5 = const 0x0 : i4 loc "functions.sv" 533..537
+  %6 = const 0x0 : i3 loc "functions.sv" 580..584
+  %7 = slice %0, 0 : i1 loc "functions.sv" 586..590
+  %8 = concat %6, %7 : i4 loc "functions.sv" 579..591
+  %9 = add %5, %8 : i4 loc "functions.sv" 575..591
+  %10 = const 0x0 : i3 loc "functions.sv" 580..584
+  %11 = slice %0, 1 : i1 loc "functions.sv" 586..590
+  %12 = concat %10, %11 : i4 loc "functions.sv" 579..591
+  %13 = add %9, %12 : i4 loc "functions.sv" 575..591
+  %14 = const 0x0 : i3 loc "functions.sv" 580..584
+  %15 = slice %0, 2 : i1 loc "functions.sv" 586..590
+  %16 = concat %14, %15 : i4 loc "functions.sv" 579..591
+  %17 = add %13, %16 : i4 loc "functions.sv" 575..591
+  %18 = const 0x0 : i3 loc "functions.sv" 580..584
+  %19 = slice %0, 3 : i1 loc "functions.sv" 586..590
+  %20 = concat %18, %19 : i4 loc "functions.sv" 579..591
+  %21 = add %17, %20 : i4 loc "functions.sv" 575..591
+  %22 = const 0x0 : i3 loc "functions.sv" 580..584
+  %23 = slice %0, 4 : i1 loc "functions.sv" 586..590
+  %24 = concat %22, %23 : i4 loc "functions.sv" 579..591
+  %25 = add %21, %24 : i4 loc "functions.sv" 575..591
+  %26 = const 0x0 : i3 loc "functions.sv" 580..584
+  %27 = slice %0, 5 : i1 loc "functions.sv" 586..590
+  %28 = concat %26, %27 : i4 loc "functions.sv" 579..591
+  %29 = add %25, %28 : i4 loc "functions.sv" 575..591
+  %30 = const 0x0 : i3 loc "functions.sv" 580..584
+  %31 = slice %0, 6 : i1 loc "functions.sv" 586..590
+  %32 = concat %30, %31 : i4 loc "functions.sv" 579..591
+  %33 = add %29, %32 : i4 loc "functions.sv" 575..591
+  %34 = const 0x0 : i3 loc "functions.sv" 580..584
+  %35 = slice %0, 7 : i1 loc "functions.sv" 586..590
+  %36 = concat %34, %35 : i4 loc "functions.sv" 579..591
+  %37 = add %33, %36 : i4 loc "functions.sv" 575..591
+  %38 = concat %41, %40 : i8 loc "functions.sv" 1029..1035
+  %39 = const 0x8 : i8 loc "functions.sv" 1056..1064
+  %40 = slice %0, 4 : i4 loc "functions.sv" 731..737
+  %41 = slice %0, 0 : i4 loc "functions.sv" 748..754
+  output "big" %4 loc "functions.sv" 208..211
+  output "pop" %37 loc "functions.sv" 236..239
+  output "swapped" %38 loc "functions.sv" 264..271
+  output "tab_sel" %39 loc "functions.sv" 296..303
+}

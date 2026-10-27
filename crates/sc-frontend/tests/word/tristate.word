@@ -1,0 +1,8 @@
+sc.word 1
+module "tristate" {
+  %0 = input "en" : i1 loc "tristate.sv" 79..81
+  %1 = input "a" : i4 loc "tristate.sv" 106..107
+  %2 = tristate %0, %1 : i4 loc "tristate.sv" 181..197
+  output "bus" %2 loc "tristate.sv" 132..135
+  output "rd" %2 loc "tristate.sv" 160..162
+}

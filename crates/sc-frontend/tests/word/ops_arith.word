@@ -1,0 +1,39 @@
+sc.word 1
+module "ops_arith" {
+  %0 = input "a" : i8 loc "ops_arith.sv" 172..173
+  %1 = input "b" : i8 loc "ops_arith.sv" 205..206
+  %2 = input "sa" : i8 loc "ops_arith.sv" 238..240
+  %3 = input "sb" : i8 loc "ops_arith.sv" 272..274
+  %4 = add %0, %1 : i8 loc "ops_arith.sv" 754..759
+  %5 = sub %0, %1 : i8 loc "ops_arith.sv" 777..782
+  %6 = mul %0, %1 : i8 loc "ops_arith.sv" 800..805
+  %7 = divu %0, %1 : i8 loc "ops_arith.sv" 822..827
+  %8 = modu %0, %1 : i8 loc "ops_arith.sv" 844..849
+  %9 = sext %2 : i9 loc "ops_arith.sv" 867..869
+  %10 = sext %3 : i9 loc "ops_arith.sv" 872..874
+  %11 = add %9, %10 : i9 loc "ops_arith.sv" 867..874
+  %12 = mul %2, %3 : i8 loc "ops_arith.sv" 893..900
+  %13 = neg %0 : i8 loc "ops_arith.sv" 917..919
+  %14 = zext %0 : i16 loc "ops_arith.sv" 957..958
+  %15 = zext %1 : i16 loc "ops_arith.sv" 961..962
+  %16 = mul %14, %15 : i16 loc "ops_arith.sv" 957..962
+  %17 = const 0x3 : i16 loc "ops_arith.sv" 965..970
+  %18 = add %16, %17 : i16 loc "ops_arith.sv" 957..970
+  %19 = mul %0, %0 : i8 loc "ops_arith.sv" 986..992
+  %20 = sext %0 : i9 loc "ops_arith.sv" 1009..1019
+  %21 = sext %1 : i9 loc "ops_arith.sv" 1022..1032
+  %22 = add %20, %21 : i9 loc "ops_arith.sv" 1009..1032
+  output "sum" %4 loc "ops_arith.sv" 306..309
+  output "diff" %5 loc "ops_arith.sv" 341..345
+  output "prod" %6 loc "ops_arith.sv" 377..381
+  output "quo" %7 loc "ops_arith.sv" 413..416
+  output "rem" %8 loc "ops_arith.sv" 448..451
+  output "ssum" %11 loc "ops_arith.sv" 483..487
+  output "sprod" %12 loc "ops_arith.sv" 519..524
+  output "neg" %13 loc "ops_arith.sv" 556..559
+  output "plus" %0 loc "ops_arith.sv" 591..595
+  output "wide" %18 loc "ops_arith.sv" 627..631
+  output "pw" %19 loc "ops_arith.sv" 663..665
+  output "sgn" %22 loc "ops_arith.sv" 697..700
+  output "uns" %2 loc "ops_arith.sv" 732..735
+}

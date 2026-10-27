@@ -1,0 +1,28 @@
+sc.word 1
+module "packages_structs" {
+  %0 = input "raw" : i8 loc "packages_structs.sv" 579..582
+  %1 = slice %21, 0 : i6 loc "packages_structs.sv" 907..912
+  %2 = const 0x5 : i6 loc "packages_structs.sv" 916..925
+  %3 = icmp eq %1, %2 : i1 loc "packages_structs.sv" 907..925
+  %4 = slice %0, 0 : i4 loc "packages_structs.sv" 945..953
+  %5 = slice %0, 4 : i4 loc "packages_structs.sv" 955..963
+  %6 = concat %4, %5 : i8 loc "packages_structs.sv" 944..964
+  %7 = slice %0, 6 : i2 loc "packages_structs.sv" 776..784
+  %8 = const 0x0 : i2 loc "packages_structs.sv" 788..792
+  %9 = icmp eq %7, %8 : i1 loc "packages_structs.sv" 776..792
+  %10 = const 0x0 : i2 loc "packages_structs.sv" 796..800
+  %11 = slice %0, 6 : i2 loc "packages_structs.sv" 804..812
+  %12 = const 0x1 : i2 loc "packages_structs.sv" 816..820
+  %13 = icmp eq %11, %12 : i1 loc "packages_structs.sv" 804..820
+  %14 = const 0x1 : i2 loc "packages_structs.sv" 824..827
+  %15 = const 0x2 : i2 loc "packages_structs.sv" 830..834
+  %16 = mux %13, %14, %15 : i2 loc "packages_structs.sv" 803..834
+  %17 = mux %9, %10, %16 : i2 loc "packages_structs.sv" 775..834
+  %18 = slice %0, 0 : i6 loc "packages_structs.sv" 853..861
+  %19 = const 0x1 : i6 loc "packages_structs.sv" 488..492
+  %20 = add %18, %19 : i6 loc "packages_structs.sv" 484..492
+  %21 = concat %17, %20 : i8 loc "packages_structs.sv" 746..869
+  output "st" %21 loc "packages_structs.sv" 617..619
+  output "at_limit" %3 loc "packages_structs.sv" 654..662
+  output "twice" %6 loc "packages_structs.sv" 701..706
+}

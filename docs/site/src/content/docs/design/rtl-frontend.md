@@ -18,7 +18,31 @@ RTL reaches the Word IR in two commands, with the elaboration in a separate proc
 
 - IEEE 1800-2023 3.12.1 (compilation units), 23.3 (module instantiation), and the lowering clauses cited in `rtl-lowering.md`.
 - Tests in `crates/sc-app/tests/frontend_commands.rs`: `rtl_read_contract`, `elaborate_contract`, `frontend_knobs_are_registered`, `rtl_read_stores_the_sources`, `rtl_read_twice_is_rtl0003`, `rtl_read_non_utf8_is_rtl0001`, `rtl_read_unreadable_is_io0002_and_big_is_io0001`, `rtl_read_roots`, `rtl_read_bad_roots_are_rtl0007`, `rtl_read_bad_define_and_duplicate_path`, `elaborate_through_fake_worker`, `failed_elaborate_leaves_design_untouched`, `lowering_errors_fail_with_their_codes`, `elaborate_without_workers_is_wrk0001`, `elaborate_without_rtl_and_without_workers_is_rtl0010`, `elaborate_without_rtl_top_or_bad_parameter`, `elaborate_warnings_and_notes_are_emitted`, `library_cells_resolve_through_the_design_libs`, `elaborate_is_deterministic`, `resume_after_elaborate`, `changed_header_refuses_resume_after_read`, `new_unlisted_file_under_include_dir_is_not_read`, `bundle_content_does_not_depend_on_the_checkout_path`, `events_hold_no_absolute_path` and `section_registry_has_rtl`.
-- Tests in `crates/sc-frontend/tests/lower.rs`: `built_cases_lower_to_golden` (goldens in `tests/word/built`) and `unsupported_mix_fails_with_codes_and_notes`.
+- Tests in `crates/sc-frontend/tests/lower.rs`: `built_cases_lower_to_golden` (goldens in `tests/word/built`), `recorded_cases_lower_to_golden` (the exchanges that the pinned worker wrote, goldens in `tests/word`, written by `cargo xtask frontend record`; a case that does not lower has no golden and is listed with its first error code), `recorded_cases_without_golden_fail_as_listed`, `recorded_unsupported_mix_gives_rtl0302_and_rtl0301`, `peaks_record_the_largest_unroll` and `unsupported_mix_fails_with_codes_and_notes`.
+
+### Corpus
+
+`cargo xtask frontend corpus [--design ibex|epfl|sv-tests]` (shell `.#synth`, nightly job) runs the corpus of `bench/frontend` through `rtl.read` and `synth.elaborate` with the pinned worker. Every input is pinned by nix: Ibex at `a896ef2` (`nix/ibex-src.nix`), the EPFL suite at `82d8cc6` (`nix/epfl.nix`) and sv-tests at `db159ad` (`nix/sv-tests.nix`); the shell sets `SC_IBEX`, `SC_EPFL` and `SC_SV_TESTS`. The files are read with the roots `IBEX=$SC_IBEX` and `BENCH=<repo>/bench/frontend`, so every logical path is the same on every machine.
+
+- **Ibex** (`ibex.toml`): the `small` configuration of `ibex_configs.yaml`, top `ibex_top`, one compilation unit, `SYNTHESIS` defined. The corpus does not instantiate the library clock gate cell, so `bench/frontend/ibex/prim_clock_gating.sv` (an `always_latch` for the enable and a bitwise `&` with the clock) replaces `prim_clock_gating`; the report names it.
+- **EPFL** (`epfl.toml`): the 20 Verilog circuits (10 arithmetic, 10 random and control), each from its own top.
+- **sv-tests** (`sv-tests.tsv`): the selection rule is every `.sv` or `.v` file anywhere below the directory of chapters 5, 6, 7, 9, 10, 11, 12, 13, 22, 23 and 26 that declares a module and that no other file of the chapter includes by name (the included files are helpers, given to every test of the chapter as headers). The top is `:top_module:`, else `top`, else the first module. The command recomputes the set and requires it to equal the file, row by row. A row is `ok` or the first error code. A test marked `:should_fail_because:` must not be accepted.
+- Ibex and every EPFL circuit must elaborate, verify without an error and give byte-identical encoded `word` sections over two runs, and Ibex and EPFL raise no warning of the frontend (slang's own warnings, `RTL0402`, are printed: 143 for Ibex). The report is deterministic: no time and no path. A full run also fails when a knob default differs from the value derived below.
+
+Result at the pins: 464 sv-tests, 294 `ok`, 134 `RTL0302` (28 constructs, all `Error` rows of the construct table: `queue` 29 tests, `string` 29, `dynamic array` 27, `associative array` 19, `tagged union` 10, built-in method calls 8, string literals 7, `real` 5, and the rest 4 or fewer), 29 `RTL0401` (slang errors, 28 of them tests marked `:should_fail_because:`), one each of `RTL0131`, `RTL0405` (an include outside the bundle) and `RTL0218` (`always #5`), 2 `RTL0201` (z constants in `casex` and `casez` net initialisers) and 2 `RTL0202` (multiple drivers, marked should-fail). Each error is the documented behaviour.
+
+## Limits measured on the corpus
+
+`cargo xtask frontend corpus` reads each size from the lowering of the exchange of the same request (`Lowered::peaks`, `frontend.array_warn_bits` 0 so that every array is listed). Inputs: Ibex `small` (29 modules, 11626 ops, 112 registers), 20 EPFL circuits (up to 484066 ops) and 464 sv-tests.
+
+| Limit | Value | Provenance | Measured | Load |
+|---|---|---|---|---|
+| `frontend.unroll_limit` | 65536 | proposed | 61 loop iterations in one procedure (Ibex); 1 inlined call; 4 iterations in the sv-tests subset (`foreach-synth`); EPFL none. The rule (largest unroll times 4, rounded up to a power of two) gives 256 | the default is 1000 times the peak; it stays until a corpus with more loop-heavy designs exists |
+| `frontend.array_warn_bits` | 4096 | the largest array of Ibex and EPFL times 2, rounded up to a power of two | 2048 bits (`mhpmcounter`), 1024 bits for the register file `rf_reg`; EPFL has no array; the sv-tests subset reaches 65536 bits (`chapter-7/arrays/multidimensional/multi.sv`) | 2048 x 2 = 4096, so Ibex and EPFL give no `RTL0212`; the sv-tests cases above it give the warning |
+| `MAX_SPLIT_BITS` | 2^20 result bits | proposed | 0 bits: no cycle of bitwise ops that exists only by width in any corpus design | the value is not exercised by the corpus; it bounds the work of one split and stays proposed |
+| `MAX_EXCHANGE_BYTES` | 1 GiB | proposed | 135029061 bytes for `epfl-hyp` (484066 ops), 1848780 bytes for Ibex, 4418 bytes for the largest sv-test | the largest design is 12.6 percent of the limit |
+
+A loop of more than 65536 iterations in one procedure is `RTL0209`, and more than 65536 inlined calls `RTL0238`; the knob changes the limit. `cargo xtask frontend corpus` fails when a corpus peak reaches a proposed limit (`unroll_limit`, `MAX_SPLIT_BITS`, `MAX_EXCHANGE_BYTES`) or when `array_warn_bits` differs from its rule, and prints the peaks and the rule values as evidence.
 
 ## Revisit when
 
@@ -27,4 +51,4 @@ RTL reaches the Word IR in two commands, with the elaboration in a separate proc
 - The slang pin moves: the recorded exchanges and their goldens are written again.
 - A design needs an `inout` port, interfaces, or `onehot_mux` from `unique`.
 - A design instantiates a library cell whose ports differ from the names in the connections.
-- `frontend.unroll_limit` and `frontend.array_warn_bits` are measured on the corpus: both are `proposed` today.
+- A corpus with more loop-heavy designs than Ibex, EPFL and sv-tests exists: `unroll_limit` is then set by its rule over the peaks. The same holds for a design that makes `MAX_SPLIT_BITS` or `MAX_EXCHANGE_BYTES` matter, or an array above 4096 bits that should not warn.

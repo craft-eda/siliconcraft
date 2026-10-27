@@ -1,0 +1,36 @@
+sc.word 1
+module "ops_compare" {
+  %0 = input "a" : i8 loc "ops_compare.sv" 138..139
+  %1 = input "b" : i8 loc "ops_compare.sv" 171..172
+  %2 = input "sa" : i8 loc "ops_compare.sv" 204..206
+  %3 = input "sb" : i8 loc "ops_compare.sv" 238..240
+  %4 = icmp eq %0, %1 : i1 loc "ops_compare.sv" 638..644
+  %5 = icmp ne %0, %1 : i1 loc "ops_compare.sv" 660..666
+  %6 = icmp ult %0, %1 : i1 loc "ops_compare.sv" 682..687
+  %7 = icmp ule %0, %1 : i1 loc "ops_compare.sv" 703..709
+  %8 = icmp ugt %0, %1 : i1 loc "ops_compare.sv" 725..730
+  %9 = icmp uge %0, %1 : i1 loc "ops_compare.sv" 746..752
+  %10 = icmp slt %2, %3 : i1 loc "ops_compare.sv" 769..776
+  %11 = icmp sge %2, %3 : i1 loc "ops_compare.sv" 793..801
+  %12 = const 0xf3 : i8 loc "ops_compare.sv" 818..836
+  %13 = and %0, %12 : i8 loc "ops_compare.sv" 818..836
+  %14 = const 0xa0 : i8 loc "ops_compare.sv" 818..836
+  %15 = icmp eq %13, %14 : i1 loc "ops_compare.sv" 818..836
+  %16 = const 0xcf : i8 loc "ops_compare.sv" 853..871
+  %17 = and %0, %16 : i8 loc "ops_compare.sv" 853..871
+  %18 = const 0x4f : i8 loc "ops_compare.sv" 853..871
+  %19 = icmp ne %17, %18 : i1 loc "ops_compare.sv" 853..871
+  %20 = icmp ugt %0, %1 : i1 loc "ops_compare.sv" 890..895
+  %21 = mux %20, %0, %1 : i8 loc "ops_compare.sv" 889..904
+  output "eq" %4 loc "ops_compare.sv" 272..274
+  output "ne" %5 loc "ops_compare.sv" 306..308
+  output "lt" %6 loc "ops_compare.sv" 340..342
+  output "le" %7 loc "ops_compare.sv" 374..376
+  output "gt" %8 loc "ops_compare.sv" 408..410
+  output "ge" %9 loc "ops_compare.sv" 442..444
+  output "slt" %10 loc "ops_compare.sv" 476..479
+  output "sge" %11 loc "ops_compare.sv" 511..514
+  output "weq" %15 loc "ops_compare.sv" 546..549
+  output "wne" %19 loc "ops_compare.sv" 581..584
+  output "pick" %21 loc "ops_compare.sv" 616..620
+}

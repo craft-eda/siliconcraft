@@ -7,6 +7,7 @@ mod ci;
 mod cmd;
 #[cfg(test)]
 mod codes;
+mod corpus;
 mod coverage;
 mod docs;
 mod examples;

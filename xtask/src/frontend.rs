@@ -6,7 +6,6 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
@@ -20,6 +19,8 @@ const WORKER_DIR: &str = "workers/slang";
 const RTL_DIR: &str = "crates/sc-frontend/tests/rtl";
 /// The exchanges that the pinned worker wrote for the cases.
 const EXCHANGE_DIR: &str = "crates/sc-frontend/tests/exchange";
+/// The Word IR text that lowering the recorded exchanges gives.
+const WORD_DIR: &str = "crates/sc-frontend/tests/word";
 
 #[derive(Subcommand)]
 pub enum Action {
@@ -33,7 +34,8 @@ pub enum Action {
     },
     /// Write `workers/slang/src/kinds.inc` from `workers/slang/kinds.tsv`.
     Kinds,
-    /// Run the pinned worker on the RTL cases and write their exchanges. Needs
+    /// Run the pinned worker on the RTL cases and write their exchanges and the Word IR text
+    /// of their lowering (`tests/word/<case>.word`; none for a case that does not lower). Needs
     /// `nix develop .#synth`.
     Record {
         /// Only this case.
@@ -45,17 +47,17 @@ pub enum Action {
     /// bytes; require `--list-kinds` and `--version` to match their files. Needs
     /// `nix develop .#synth`.
     Check,
-    /// Elaborate a directory of RTL with the pinned worker and print the size, the time and
-    /// the counts of the exchange. Needs `nix develop .#synth`.
+    /// Run the corpus of `bench/frontend` (Ibex, the EPFL suite and the sv-tests subset)
+    /// through `rtl.read` and `synth.elaborate` with the pinned worker and print the report.
+    /// Needs `nix develop .#synth`.
     Corpus {
-        /// The directory; every `.sv`, `.v` and `.svh` file below it is read, sorted by path.
-        dir: PathBuf,
-        /// The top module; repeat for several. Empty lets slang choose.
+        /// Only this design.
         #[arg(long)]
-        top: Vec<String>,
-        /// A directory below `dir` that `include` searches; repeat for several.
+        design: Option<crate::corpus::Design>,
+        /// Write `sv-tests.tsv` from the outcomes instead of comparing with it. Needs
+        /// `--design sv-tests`.
         #[arg(long)]
-        include_dir: Vec<String>,
+        bless: bool,
     },
 }
 
@@ -80,11 +82,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
         Action::Kinds => kinds(root),
         Action::Record { case } => record(root, case.as_deref()),
         Action::Check => check(root),
-        Action::Corpus {
-            dir,
-            top,
-            include_dir,
-        } => corpus(dir, top, include_dir),
+        Action::Corpus { design, bless } => crate::corpus::run(root, *design, *bless),
     }
 }
 
@@ -152,13 +150,13 @@ fn kinds(root: &Path) -> Result<()> {
 // The pinned worker
 
 /// The slang worker named by the manifest in `SC_WORKERS`.
-struct Worker {
+pub(crate) struct Worker {
     path: PathBuf,
     version: String,
 }
 
 impl Worker {
-    fn from_env() -> Result<Worker> {
+    pub(crate) fn from_env() -> Result<Worker> {
         let manifest = std::env::var_os("SC_WORKERS")
             .context("SC_WORKERS is not set; run inside `nix develop .#synth`")?;
         let text = std::fs::read_to_string(&manifest)
@@ -190,7 +188,7 @@ impl Worker {
     }
 
     /// The exchange bytes for the request `bundle`.
-    fn elaborate(&self, bundle: &[u8]) -> Result<Vec<u8>> {
+    pub(crate) fn elaborate(&self, bundle: &[u8]) -> Result<Vec<u8>> {
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join("bundle.json"), bundle)?;
         // A file that an include of `Cargo.toml` would find if the worker could read the
@@ -318,16 +316,78 @@ fn case_bundle(case: &Case, reverse: bool) -> Vec<u8> {
 fn record(root: &Path, only: Option<&str>) -> Result<()> {
     let worker = Worker::from_env()?;
     let out_dir = root.join(EXCHANGE_DIR);
+    let word_dir = root.join(WORD_DIR);
     std::fs::create_dir_all(&out_dir)?;
+    std::fs::create_dir_all(&word_dir)?;
     for case in load_cases(root, only)? {
         let bytes = worker
             .elaborate(&case_bundle(&case, false))
             .with_context(|| format!("case {}", case.name))?;
         let path = out_dir.join(format!("{}.json", case.name));
         std::fs::write(&path, &bytes).with_context(|| format!("writing {}", path.display()))?;
-        println!("record: {} ({} bytes)", case.name, bytes.len());
+        let word = word_dir.join(format!("{}.word", case.name));
+        let note = match word_text(&bytes) {
+            Ok(text) => {
+                std::fs::write(&word, text)
+                    .with_context(|| format!("writing {}", word.display()))?;
+                "word written".to_owned()
+            }
+            Err(why) => {
+                if word.exists() {
+                    std::fs::remove_file(&word)?;
+                }
+                format!("no word: {why}")
+            }
+        };
+        println!("record: {} ({} bytes, {note})", case.name, bytes.len());
     }
     Ok(())
+}
+
+/// The Word IR text of lowering the exchange `bytes` with the knob defaults, or the reason why
+/// there is none: the first error code of the exchange reader, of lowering or of the verifier.
+fn word_text(bytes: &[u8]) -> std::result::Result<String, String> {
+    let first_error = |d: &[sc_api::diag::Diagnostic]| {
+        d.iter()
+            .find(|d| d.severity() == sc_api::diag::Severity::Error)
+            .map_or_else(
+                || "an error".to_owned(),
+                |d| format!("{} {}", d.code().as_str(), d.message),
+            )
+    };
+    let ex = sc_frontend::exchange::read(bytes)
+        .map_err(|d| format!("{} {}", d.code().as_str(), d.message))?;
+    if ex
+        .diags
+        .iter()
+        .any(|d| d.severity == sc_frontend::exchange::model::DiagSeverity::Error)
+    {
+        return Err("the exchange holds an error diagnostic".to_owned());
+    }
+    let lowered =
+        sc_frontend::lower::lower(&ex, &sc_frontend::lower::LowerOptions::defaults(), None)
+            .map_err(|d| first_error(&d))?;
+    if lowered
+        .diags
+        .iter()
+        .any(|d| d.severity() == sc_api::diag::Severity::Error)
+    {
+        return Err(first_error(&lowered.diags));
+    }
+    let design = sc_db::Design::new();
+    let report = sc_word::verify(
+        &lowered.ir,
+        &design.dp_regions,
+        &sc_word::VerifyOptions::structural(0),
+    );
+    if report
+        .diags
+        .iter()
+        .any(|d| d.severity() == sc_api::diag::Severity::Error)
+    {
+        return Err(first_error(&report.diags));
+    }
+    Ok(sc_word::print(&lowered.ir, &design))
 }
 
 /// The offset of the first byte that differs, or `None` for equal bytes.
@@ -404,90 +464,6 @@ fn check(root: &Path) -> Result<()> {
         eprintln!("check: {f}");
     }
     bail!("{} checks failed", failures.len())
-}
-
-fn corpus(dir: &Path, top: &[String], include_dirs: &[String]) -> Result<()> {
-    let worker = Worker::from_env()?;
-    let mut files = Vec::new();
-    collect(dir, dir, &mut files)?;
-    files.sort();
-    let mut sources = Vec::new();
-    let mut headers = Vec::new();
-    for rel in &files {
-        let text =
-            std::fs::read_to_string(dir.join(rel)).with_context(|| format!("reading {rel}"))?;
-        if has_ext(rel, "svh") || has_ext(rel, "vh") {
-            headers.push((rel.clone(), text));
-        } else {
-            sources.push((rel.clone(), text));
-        }
-    }
-    let s: Vec<(&str, &str)> = sources
-        .iter()
-        .map(|(p, t)| (p.as_str(), t.as_str()))
-        .collect();
-    let h: Vec<(&str, &str)> = headers
-        .iter()
-        .map(|(p, t)| (p.as_str(), t.as_str()))
-        .collect();
-    let inc: Vec<&str> = include_dirs.iter().map(String::as_str).collect();
-    let req = bundle(&BundleInput {
-        sources: &s,
-        headers: &h,
-        include_dirs: &inc,
-        defines: &[],
-        unit: CompilationUnit::Single,
-        top,
-        params: &[],
-        limits: &SLANG_LIMITS,
-    });
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "the elapsed time is a printed measurement, not a result"
-    )]
-    let start = Instant::now();
-    let bytes = worker.elaborate(&req)?;
-    let elapsed = start.elapsed();
-    let ex = sc_frontend::exchange::read(&bytes)
-        .map_err(|d| anyhow::anyhow!("{}: {}", d.code().as_str(), d.message))?;
-    let errors = ex
-        .diags
-        .iter()
-        .filter(|d| d.severity == sc_frontend::exchange::model::DiagSeverity::Error)
-        .count();
-    println!(
-        "corpus: {} files, {} bytes of exchange, {} modules, {} types, {} constructs, {} diagnostics ({errors} errors), {:.2} s",
-        files.len(),
-        bytes.len(),
-        ex.modules.len(),
-        ex.types.len(),
-        ex.constructs.len(),
-        ex.diags.len(),
-        elapsed.as_secs_f64()
-    );
-    Ok(())
-}
-
-/// The paths below `dir` of the RTL files, relative to `base`, as `/` separated strings.
-fn collect(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
-    for e in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
-        let p = e?.path();
-        if p.is_dir() {
-            collect(base, &p, out)?;
-        } else if p
-            .extension()
-            .is_some_and(|x| matches!(x.to_str(), Some("sv" | "v" | "svh" | "vh")))
-        {
-            let rel = p.strip_prefix(base)?;
-            out.push(
-                rel.components()
-                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                    .collect::<Vec<_>>()
-                    .join("/"),
-            );
-        }
-    }
-    Ok(())
 }
 
 /// The headings of `text` as `(clause, line index)`, first occurrence of each clause.

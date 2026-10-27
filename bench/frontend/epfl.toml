@@ -1,0 +1,112 @@
+# The 20 Verilog circuits of the EPFL combinational benchmark suite, each elaborated from its
+# module `top` unless the design names its own. The files come from `$SC_EPFL` (`nix/epfl.nix`).
+root = "SC_EPFL"
+tier = "gate"
+
+[rtl]
+format = "verilog"
+top = ["top"]
+compilation_unit = "single"
+
+[[design]]
+id = "epfl-adder"
+tags = ["epfl", "arithmetic"]
+sources = ["arithmetic/adder.v"]
+
+[[design]]
+id = "epfl-bar"
+tags = ["epfl", "arithmetic"]
+sources = ["arithmetic/bar.v"]
+
+[[design]]
+id = "epfl-div"
+tags = ["epfl", "arithmetic"]
+sources = ["arithmetic/div.v"]
+
+[[design]]
+id = "epfl-hyp"
+tags = ["epfl", "arithmetic"]
+sources = ["arithmetic/hyp.v"]
+
+[[design]]
+id = "epfl-log2"
+tags = ["epfl", "arithmetic"]
+sources = ["arithmetic/log2.v"]
+
+[[design]]
+id = "epfl-max"
+tags = ["epfl", "arithmetic"]
+sources = ["arithmetic/max.v"]
+
+[[design]]
+id = "epfl-multiplier"
+tags = ["epfl", "arithmetic"]
+sources = ["arithmetic/multiplier.v"]
+
+[[design]]
+id = "epfl-sin"
+tags = ["epfl", "arithmetic"]
+sources = ["arithmetic/sin.v"]
+
+[[design]]
+id = "epfl-sqrt"
+tags = ["epfl", "arithmetic"]
+sources = ["arithmetic/sqrt.v"]
+
+[[design]]
+id = "epfl-square"
+tags = ["epfl", "arithmetic"]
+sources = ["arithmetic/square.v"]
+
+[[design]]
+id = "epfl-arbiter"
+tags = ["epfl", "random_control"]
+sources = ["random_control/arbiter.v"]
+
+[[design]]
+id = "epfl-cavlc"
+tags = ["epfl", "random_control"]
+sources = ["random_control/cavlc.v"]
+
+[[design]]
+id = "epfl-ctrl"
+tags = ["epfl", "random_control"]
+sources = ["random_control/ctrl.v"]
+
+[[design]]
+id = "epfl-dec"
+tags = ["epfl", "random_control"]
+top = ["dec"]
+sources = ["random_control/dec.v"]
+
+[[design]]
+id = "epfl-i2c"
+tags = ["epfl", "random_control"]
+top = ["i2c"]
+sources = ["random_control/i2c.v"]
+
+[[design]]
+id = "epfl-int2float"
+tags = ["epfl", "random_control"]
+sources = ["random_control/int2float.v"]
+
+[[design]]
+id = "epfl-mem_ctrl"
+tags = ["epfl", "random_control"]
+top = ["mem_ctrl"]
+sources = ["random_control/mem_ctrl.v"]
+
+[[design]]
+id = "epfl-priority"
+tags = ["epfl", "random_control"]
+sources = ["random_control/priority.v"]
+
+[[design]]
+id = "epfl-router"
+tags = ["epfl", "random_control"]
+sources = ["random_control/router.v"]
+
+[[design]]
+id = "epfl-voter"
+tags = ["epfl", "random_control"]
+sources = ["random_control/voter.v"]

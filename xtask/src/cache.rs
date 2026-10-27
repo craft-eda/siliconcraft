@@ -30,8 +30,14 @@ const BENCH_PACKAGES: [(&str, &str); 3] = [
     (".#limbo-bookshelf-dump", "limbo-bookshelf-dump"),
 ];
 
-/// The packages that only `nix develop .#synth` needs: the pinned workers (slang).
-const SYNTH_PACKAGES: [(&str, &str); 1] = [(".#sc-workers", "sc-workers")];
+/// The packages that only `nix develop .#synth` needs: the pinned workers (slang) and the RTL
+/// corpus (Ibex, the EPFL suite and sv-tests).
+const SYNTH_PACKAGES: [(&str, &str); 4] = [
+    (".#sc-workers", "sc-workers"),
+    (".#ibex-src", "ibex-src"),
+    (".#epfl", "epfl"),
+    (".#sv-tests", "sv-tests"),
+];
 
 /// The packages that `--gcroots` roots: those of CI, with `bench` also those of the
 /// benchmarks and with `synth` also the pinned workers. CI must not fetch the benchmarks or
@@ -89,9 +95,12 @@ mod tests {
     }
 
     #[test]
-    fn synth_roots_the_workers_and_nothing_else_changes() {
+    fn synth_roots_the_workers_and_the_corpus_and_nothing_else_changes() {
         let names: Vec<&str> = gcroot_packages(false, true).iter().map(|p| p.1).collect();
-        assert_eq!(names, ["sky130-hd", "sc-workers"]);
+        assert_eq!(
+            names,
+            ["sky130-hd", "sc-workers", "ibex-src", "epfl", "sv-tests"]
+        );
     }
 
     #[test]

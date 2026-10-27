@@ -1,0 +1,22 @@
+sc.word 1
+module "concat_repl" {
+  %0 = input "a" : i4 loc "concat_repl.sv" 106..107
+  %1 = input "b" : i4 loc "concat_repl.sv" 133..134
+  %2 = input "c" : i1 loc "concat_repl.sv" 160..161
+  %3 = concat %0, %1 : i8 loc "concat_repl.sv" 334..340
+  %4 = concat %2, %0, %1 : i9 loc "concat_repl.sv" 358..367
+  %5 = replicate %0, 4 : i16 loc "concat_repl.sv" 385..391
+  %6 = concat %2, %0 : i5 loc "concat_repl.sv" 413..419
+  %7 = replicate %6, 2 : i10 loc "concat_repl.sv" 411..420
+  %8 = const 0x1 : i2 loc "concat_repl.sv" 422..427
+  %9 = concat %7, %8 : i12 loc "concat_repl.sv" 410..428
+  %10 = replicate %2, 2 : i2 loc "concat_repl.sv" 449..455
+  %11 = slice %0, 0 : i2 loc "concat_repl.sv" 458..464
+  %12 = concat %11, %1 : i6 loc "concat_repl.sv" 457..473
+  %13 = concat %10, %12 : i8 loc "concat_repl.sv" 448..474
+  output "cat2" %3 loc "concat_repl.sv" 187..191
+  output "cat3" %4 loc "concat_repl.sv" 217..221
+  output "repl" %5 loc "concat_repl.sv" 247..251
+  output "mixed" %9 loc "concat_repl.sv" 277..282
+  output "nested" %13 loc "concat_repl.sv" 308..314
+}

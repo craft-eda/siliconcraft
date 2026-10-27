@@ -1,0 +1,5 @@
+sc.word 1
+module "zero_repl" {
+  %0 = input "a" : i4 loc "zero_repl.sv" 238..239
+  output "y" %0 loc "zero_repl.sv" 266..267
+}

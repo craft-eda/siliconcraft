@@ -1,0 +1,11 @@
+sc.word 1
+module "increment_stmt" {
+  %0 = input "a" : i4 loc "increment_stmt.sv" 131..132
+  %1 = const 0x1 : i4 loc "increment_stmt.sv" 219..222
+  %2 = add %0, %1 : i4 loc "increment_stmt.sv" 219..222
+  %3 = const 0x1 : i4 loc "increment_stmt.sv" 228..231
+  %4 = sub %2, %3 : i4 loc "increment_stmt.sv" 228..231
+  %5 = const 0x2 : i4 loc "increment_stmt.sv" 242..246
+  %6 = add %4, %5 : i4 loc "increment_stmt.sv" 237..246
+  output "y" %6 loc "increment_stmt.sv" 157..158
+}

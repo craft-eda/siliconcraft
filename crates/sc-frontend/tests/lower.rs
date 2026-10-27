@@ -21,10 +21,102 @@ use sc_frontend::exchange::read;
 use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
-const OPTS: LowerOptions = LowerOptions {
-    array_warn_bits: 4096,
-    unroll_limit: 65536,
-};
+/// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
+const RECORDED: [&str; 55] = [
+    "arrays",
+    "casez_casex_inside",
+    "clog2_runtime",
+    "comb_if_case",
+    "concat_repl",
+    "const_xz",
+    "dpi",
+    "ff_async_reset",
+    "ff_sync_reset",
+    "functions",
+    "gen_names",
+    "hier_uniquify",
+    "include_abs",
+    "include_abs_here",
+    "include_abs_nope",
+    "include_chain_deep",
+    "include_cwd_bundle",
+    "include_cwd_cargo",
+    "include_define",
+    "include_dev_zero",
+    "include_dotdot",
+    "include_escape",
+    "include_loop_dot",
+    "include_loop_dotdot",
+    "include_macro_abs",
+    "include_missing",
+    "increment_stmt",
+    "increment_value",
+    "inside_tolerance",
+    "instance_array",
+    "invalid_node",
+    "latch",
+    "library_cell",
+    "library_params",
+    "loops",
+    "ops_arith",
+    "ops_compare",
+    "ops_logic",
+    "ops_shift",
+    "packages_structs",
+    "params_generate",
+    "positional_cell",
+    "recursive_instance",
+    "rom_param",
+    "selects",
+    "static_generate",
+    "static_local",
+    "struct_init",
+    "too_many_errors",
+    "tristate",
+    "unsupported_mix",
+    "unsupported_ports",
+    "unsupported_range",
+    "unsupported_rows",
+    "zero_repl",
+];
+
+/// The recorded cases without a golden, with the first error code of their lowering, or
+/// `exchange:<name>` for a case whose exchange holds an error diagnostic, which the commands
+/// refuse before lowering; `<name>` is the slang name of the first one.
+const NO_GOLDEN: [(&str, &str); 29] = [
+    ("clog2_runtime", "RTL0302"),
+    ("const_xz", "RTL0201"),
+    ("dpi", "RTL0302"),
+    ("include_abs", "exchange:IncludeOutsideBundle"),
+    ("include_abs_here", "exchange:IncludeOutsideBundle"),
+    ("include_abs_nope", "exchange:IncludeOutsideBundle"),
+    ("include_chain_deep", "exchange:IncludeChainTooDeep"),
+    ("include_cwd_bundle", "exchange:CouldNotOpenIncludeFile"),
+    ("include_cwd_cargo", "exchange:CouldNotOpenIncludeFile"),
+    ("include_dev_zero", "exchange:IncludeOutsideBundle"),
+    ("include_escape", "exchange:IncludeOutsideBundle"),
+    ("include_loop_dot", "exchange:ExceededMaxIncludeDepth"),
+    ("include_loop_dotdot", "exchange:ExceededMaxIncludeDepth"),
+    ("include_macro_abs", "exchange:IncludeOutsideBundle"),
+    ("include_missing", "exchange:CouldNotOpenIncludeFile"),
+    ("increment_value", "RTL0302"),
+    ("inside_tolerance", "RTL0302"),
+    ("invalid_node", "exchange:UndeclaredIdentifier"),
+    ("library_cell", "RTL0226"),
+    ("library_params", "exchange:ParameterOnLibraryCell"),
+    (
+        "positional_cell",
+        "exchange:PositionalConnectionToUndefinedModule",
+    ),
+    ("recursive_instance", "exchange:MaxInstanceDepthExceeded"),
+    ("rom_param", "RTL0302"),
+    ("struct_init", "RTL0302"),
+    ("too_many_errors", "exchange:UndeclaredIdentifier"),
+    ("unsupported_mix", "RTL0302"),
+    ("unsupported_ports", "RTL0302"),
+    ("unsupported_range", "RTL0302"),
+    ("unsupported_rows", "RTL0302"),
+];
 
 fn dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")
@@ -89,9 +181,14 @@ fn ff_async_reset() -> Exchange {
     b.finish(&[0])
 }
 
-/// The Word IR text of a lowering that must verify clean.
-fn lowered_text(ex: &Exchange) -> String {
-    let l = lower(ex, &OPTS, None).unwrap_or_else(|d| panic!("{d:#?}"));
+/// The recorded cases whose Word IR makes the verifier raise a diagnostic, with its code. Every
+/// other golden case verifies with no diagnostic at all.
+const VERIFIER_DIAGS: &[(&str, &str)] = &[("comb_if_case", "WRD0110")];
+
+/// The Word IR text of a lowering that must verify clean, except for the verifier diagnostics
+/// with the codes in `allowed`.
+fn lowered_text(ex: &Exchange, allowed: &[&str]) -> String {
+    let l = lower(ex, &LowerOptions::defaults(), None).unwrap_or_else(|d| panic!("{d:#?}"));
     assert!(
         l.diags.iter().all(|d| d.severity() != Severity::Error),
         "{:?}",
@@ -102,7 +199,10 @@ fn lowered_text(ex: &Exchange) -> String {
         &Design::new().dp_regions,
         &VerifyOptions::structural(0),
     );
-    assert!(report.diags.is_empty(), "{:?}", report.diags);
+    let mut codes: Vec<&str> = report.diags.iter().map(|d| d.code().as_str()).collect();
+    codes.sort_unstable();
+    codes.dedup();
+    assert_eq!(codes, allowed, "{:?}", report.diags);
     print(&l.ir, &Design::new())
 }
 
@@ -119,31 +219,139 @@ fn built_cases_lower_to_golden() {
     ];
     for (name, ex) in cases {
         let path = dir().join(format!("word/built/{name}.word"));
-        assert_eq!(lowered_text(&ex), golden(&path), "{name}");
+        assert_eq!(lowered_text(&ex, &[]), golden(&path), "{name}");
+    }
+}
+
+/// The recorded exchange of `name`.
+fn recorded(name: &str) -> Exchange {
+    let bytes = std::fs::read(dir().join(format!("exchange/{name}.json"))).unwrap();
+    read(&bytes).unwrap_or_else(|d| panic!("{name}: {d:?}"))
+}
+
+/// The sorted file stems of `sub` below `tests` with the extension `ext`.
+fn stems(sub: &str, ext: &str) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir().join(sub))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == ext))
+        .map(|p| p.file_stem().unwrap().to_str().unwrap().to_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn recorded_cases_lower_to_golden() {
+    assert_eq!(
+        stems("exchange", "json"),
+        RECORDED,
+        "the recorded cases changed: run `cargo xtask frontend record` and update RECORDED"
+    );
+    let with_golden: Vec<&str> = RECORDED
+        .iter()
+        .copied()
+        .filter(|n| !NO_GOLDEN.iter().any(|(c, _)| c == n))
+        .collect();
+    // No golden without an exchange, and none for a case that does not lower.
+    assert_eq!(
+        stems("word", "word"),
+        with_golden,
+        "orphan or missing goldens"
+    );
+    for name in with_golden {
+        let path = dir().join(format!("word/{name}.word"));
+        let allowed: Vec<&str> = VERIFIER_DIAGS
+            .iter()
+            .filter(|(c, _)| *c == name)
+            .map(|(_, code)| *code)
+            .collect();
+        assert_eq!(
+            lowered_text(&recorded(name), &allowed),
+            golden(&path),
+            "{name}"
+        );
     }
 }
 
 #[test]
-#[ignore = "needs recorded exchanges"]
-fn recorded_cases_lower_to_golden() {
-    let Ok(entries) = std::fs::read_dir(dir().join("exchange")) else {
-        return;
-    };
-    let mut names: Vec<String> = entries
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "json"))
-        .map(|p| p.file_stem().unwrap().to_str().unwrap().to_owned())
-        .collect();
-    names.sort();
-    for name in names {
-        if name == "unsupported_mix" {
+fn recorded_cases_without_golden_fail_as_listed() {
+    for (name, why) in NO_GOLDEN {
+        let ex = recorded(name);
+        if let Some(want) = why.strip_prefix("exchange:") {
+            let first = ex
+                .diags
+                .iter()
+                .find(|d| d.severity == sc_frontend::exchange::model::DiagSeverity::Error)
+                .unwrap_or_else(|| panic!("{name}: the exchange holds no error diagnostic"));
+            assert_eq!(first.name, want, "{name}: {}", first.msg);
             continue;
         }
-        let bytes = std::fs::read(dir().join(format!("exchange/{name}.json"))).unwrap();
-        let ex = read(&bytes).unwrap_or_else(|d| panic!("{name}: {d:?}"));
-        let path = dir().join(format!("word/{name}.word"));
-        assert_eq!(lowered_text(&ex), golden(&path), "{name}");
+        let errs = lower(&ex, &LowerOptions::defaults(), None).unwrap_err();
+        let first = errs
+            .iter()
+            .find(|d| d.severity() == Severity::Error)
+            .unwrap_or_else(|| panic!("{name}: no error in {errs:?}"));
+        assert_eq!(first.code().as_str(), why, "{name}: {}", first.message);
     }
+}
+
+#[test]
+fn recorded_unsupported_mix_gives_rtl0302_and_rtl0301() {
+    let d = lower(
+        &recorded("unsupported_mix"),
+        &LowerOptions::defaults(),
+        None,
+    )
+    .unwrap_err();
+    let got: Vec<(&str, Severity, &str)> = d
+        .iter()
+        .map(|d| (d.code().as_str(), d.severity(), d.message.as_str()))
+        .collect();
+    let has = |code: &str, sev: Severity, text: &str| {
+        got.iter()
+            .any(|(c, s, m)| *c == code && *s == sev && m.starts_with(text))
+    };
+    assert!(
+        has(
+            "RTL0302",
+            Severity::Error,
+            "`class` in `class` is not supported"
+        ),
+        "{got:?}"
+    );
+    assert!(
+        has(
+            "RTL0302",
+            Severity::Error,
+            "`wait` in `statement` is not supported"
+        ),
+        "{got:?}"
+    );
+    assert!(has("RTL0301", Severity::Note, "ignored `"), "{got:?}");
+}
+
+#[test]
+fn peaks_record_the_largest_unroll() {
+    let l = lower(&recorded("loops"), &LowerOptions::defaults(), None).unwrap();
+    assert!(l.peaks.iterations > 0, "{:?}", l.peaks);
+    let none = lower(&recorded("ops_arith"), &LowerOptions::defaults(), None).unwrap();
+    assert_eq!(none.peaks.iterations, 0);
+    // A limit of exactly the peak still lowers; one below it is RTL0209.
+    let at = LowerOptions {
+        unroll_limit: l.peaks.iterations.max(l.peaks.calls),
+        ..LowerOptions::defaults()
+    };
+    assert!(lower(&recorded("loops"), &at, None).is_ok());
+    let below = LowerOptions {
+        unroll_limit: l.peaks.iterations - 1,
+        ..LowerOptions::defaults()
+    };
+    let errs = lower(&recorded("loops"), &below, None).unwrap_err();
+    assert!(
+        errs.iter().any(|d| d.code().as_str() == "RTL0209"),
+        "{errs:?}"
+    );
 }
 
 #[test]
@@ -154,7 +362,7 @@ fn unsupported_mix_fails_with_codes_and_notes() {
     b.construct("system", "$display", span());
     b.module("top").done();
     let ex = b.finish(&[0]);
-    let d = lower(&ex, &OPTS, None).unwrap_err();
+    let d = lower(&ex, &LowerOptions::defaults(), None).unwrap_err();
     let got: Vec<(&str, &str)> = d
         .iter()
         .map(|d| (d.code().as_str(), d.message.as_str()))

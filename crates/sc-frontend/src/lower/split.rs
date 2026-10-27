@@ -29,7 +29,7 @@ use crate::codes::RTL0233;
 /// The most result bits that the ops of one set may have together (proposed, 2^20). The split
 /// makes at most one one-bit op per result bit, so the work of a split is bounded by a constant;
 /// a set above the limit is kept for the verifier. To be measured on the corpus.
-pub(super) const MAX_SPLIT_BITS: u64 = 1 << 20;
+pub const MAX_SPLIT_BITS: u64 = 1 << 20;
 
 /// Whether an op is a bitwise op for the split: a bit of its result is a bit of its operands.
 fn bitwise(ir: &WordIr, op: OpId) -> bool {
@@ -424,6 +424,7 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
             .flat_map(|o| cx.ir.op_results(*o))
             .map(|v| u64::from(cx.ir.value_width(ValueId::new(v))))
             .sum();
+        cx.fold.peak_split(bits_of_set);
         if bits_of_set > MAX_SPLIT_BITS {
             let at = cx
                 .ir

@@ -21,6 +21,10 @@
           limbo-src = self.packages.${pkgs.stdenv.hostPlatform.system}.limbo-src;
         };
         ispd2005 = pkgs.callPackage ./nix/ispd2005.nix { };
+        # The RTL frontend corpus: Ibex, the EPFL suite and sv-tests (`bench/frontend`).
+        ibex-src = pkgs.callPackage ./nix/ibex-src.nix { };
+        epfl = pkgs.callPackage ./nix/epfl.nix { };
+        sv-tests = pkgs.callPackage ./nix/sv-tests.nix { };
         # slang v12.1 and the worker that links it. Only the `synth` shell and the nightly
         # job use them; the default shell and CI never build slang.
         slang = pkgs.callPackage ./nix/slang.nix { };
@@ -63,8 +67,12 @@
         bench = default.overrideAttrs (_: {
           SC_ISPD2005 = self.packages.${pkgs.stdenv.hostPlatform.system}.ispd2005;
         });
-        # The default shell plus the pinned workers (slang): `SC_WORKERS` is the manifest.
+        # The default shell plus the pinned workers (slang): `SC_WORKERS` is the manifest. The
+        # RTL corpus is `SC_IBEX`, `SC_EPFL` and `SC_SV_TESTS`.
         synth = default.overrideAttrs (_: {
+          SC_IBEX = self.packages.${pkgs.stdenv.hostPlatform.system}.ibex-src;
+          SC_EPFL = self.packages.${pkgs.stdenv.hostPlatform.system}.epfl;
+          SC_SV_TESTS = self.packages.${pkgs.stdenv.hostPlatform.system}.sv-tests;
           SC_WORKERS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.sc-workers}/workers.json";
         });
       });

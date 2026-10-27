@@ -1,0 +1,48 @@
+sc.word 1
+module "ops_shift" {
+  %0 = input "a" : i8 loc "ops_shift.sv" 114..115
+  %1 = input "sa" : i8 loc "ops_shift.sv" 147..149
+  %2 = input "n" : i3 loc "ops_shift.sv" 181..182
+  %3 = const 0x2 : i32 loc "ops_shift.sv" 470..471
+  %4 = slice %3, 0 : i8 loc "ops_shift.sv" 465..471
+  %5 = slice %3, 8 : i24 loc "ops_shift.sv" 465..471
+  %6 = or_r %5 : i1 loc "ops_shift.sv" 465..471
+  %7 = shl %0, %4 : i8 loc "ops_shift.sv" 465..471
+  %8 = const 0x0 : i8 loc "ops_shift.sv" 465..471
+  %9 = mux %6, %8, %7 : i8 loc "ops_shift.sv" 465..471
+  %10 = const 0x3 : i32 loc "ops_shift.sv" 495..496
+  %11 = slice %10, 0 : i8 loc "ops_shift.sv" 490..496
+  %12 = slice %10, 8 : i24 loc "ops_shift.sv" 490..496
+  %13 = or_r %12 : i1 loc "ops_shift.sv" 490..496
+  %14 = shru %0, %11 : i8 loc "ops_shift.sv" 490..496
+  %15 = const 0x0 : i8 loc "ops_shift.sv" 490..496
+  %16 = mux %13, %15, %14 : i8 loc "ops_shift.sv" 490..496
+  %17 = zext %2 : i8 loc "ops_shift.sv" 515..521
+  %18 = shl %0, %17 : i8 loc "ops_shift.sv" 515..521
+  %19 = zext %2 : i8 loc "ops_shift.sv" 540..546
+  %20 = shru %0, %19 : i8 loc "ops_shift.sv" 540..546
+  %21 = const 0x1 : i32 loc "ops_shift.sv" 573..574
+  %22 = slice %21, 0 : i8 loc "ops_shift.sv" 566..574
+  %23 = slice %21, 8 : i24 loc "ops_shift.sv" 566..574
+  %24 = or_r %23 : i1 loc "ops_shift.sv" 566..574
+  %25 = shl %1, %22 : i8 loc "ops_shift.sv" 566..574
+  %26 = const 0x0 : i8 loc "ops_shift.sv" 566..574
+  %27 = mux %24, %26, %25 : i8 loc "ops_shift.sv" 566..574
+  %28 = const 0x2 : i32 loc "ops_shift.sv" 601..602
+  %29 = slice %28, 0 : i8 loc "ops_shift.sv" 594..602
+  %30 = slice %28, 8 : i24 loc "ops_shift.sv" 594..602
+  %31 = or_r %30 : i1 loc "ops_shift.sv" 594..602
+  %32 = shrs %1, %29 : i8 loc "ops_shift.sv" 594..602
+  %33 = slice %1, 7 : i1 loc "ops_shift.sv" 594..602
+  %34 = replicate %33, 8 : i8 loc "ops_shift.sv" 594..602
+  %35 = mux %31, %34, %32 : i8 loc "ops_shift.sv" 594..602
+  %36 = zext %2 : i8 loc "ops_shift.sv" 622..630
+  %37 = shrs %1, %36 : i8 loc "ops_shift.sv" 622..630
+  output "shl_c" %9 loc "ops_shift.sv" 214..219
+  output "shr_c" %16 loc "ops_shift.sv" 251..256
+  output "shl_v" %18 loc "ops_shift.sv" 288..293
+  output "shr_v" %20 loc "ops_shift.sv" 325..330
+  output "ashl_c" %27 loc "ops_shift.sv" 362..368
+  output "ashr_c" %35 loc "ops_shift.sv" 400..406
+  output "ashr_v" %37 loc "ops_shift.sv" 438..444
+}

@@ -1,0 +1,5 @@
+sc.word 1
+module "include_define" {
+  %0 = input "a" : i5 loc "include_define.sv" 205..206
+  output "y" %0 loc "include_define.sv" 242..243
+}

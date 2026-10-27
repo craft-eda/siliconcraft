@@ -9,7 +9,7 @@ sc_api::knobs! {
     /// Knobs of the RTL frontend.
     pub struct FrontendKnobs in "frontend" {
         /// The storage of an unpacked array above which lowering warns, in bits.
-        array_warn_bits: i64 = 4096, range(0, i64::MAX), proposed, experimental, semantic;
+        array_warn_bits: i64 = 4096, range(0, i64::MAX), measured("Ibex and EPFL, docs/design/rtl-frontend"), experimental, semantic;
         /// The most loop iterations, and the most inlined subroutine calls, that one procedure
         /// unrolls. The loops of a procedure count together, nested loops included, and so do
         /// the loops of the subroutines that it calls.
@@ -18,6 +18,23 @@ sc_api::knobs! {
 }
 
 impl LowerOptions {
+    /// The options at the default value of every knob.
+    ///
+    /// # Panics
+    /// Never: the defaults are in range, which a test checks.
+    #[must_use]
+    #[allow(
+        clippy::expect_used,
+        reason = "the defaults of the knobs are in range, which a test checks"
+    )]
+    pub fn defaults() -> LowerOptions {
+        let mut v = KnobValues::new();
+        for d in FrontendKnobs::defs() {
+            v.insert(d.name.clone(), d.default.clone());
+        }
+        LowerOptions::from_knobs(&v).expect("the knob defaults are valid")
+    }
+
     /// The options of lowering from resolved knob values.
     ///
     /// # Errors
@@ -55,11 +72,12 @@ mod tests {
         assert_eq!(defs[1].name, "frontend.unroll_limit");
         assert_eq!(defs[1].default, KnobValue::Int(65536));
         assert_eq!(defs[1].class, KnobClass::Semantic);
-        for d in &defs {
-            assert_eq!(d.provenance, Provenance::Proposed, "{}", d.name);
-        }
+        assert!(matches!(defs[0].provenance, Provenance::Measured(_)));
+        assert_eq!(defs[1].provenance, Provenance::Proposed);
         let k = FrontendKnobs::default();
         assert_eq!((k.array_warn_bits, k.unroll_limit), (4096, 65536));
+        let o = LowerOptions::defaults();
+        assert_eq!((o.array_warn_bits, o.unroll_limit), (4096, 65536));
     }
 
     fn values(array: i64, unroll: i64) -> KnobValues {
