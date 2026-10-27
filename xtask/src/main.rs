@@ -17,6 +17,7 @@ mod layers;
 mod lints;
 mod oracle;
 mod runner;
+mod sat_budget;
 mod stats;
 
 use std::path::PathBuf;
@@ -93,6 +94,13 @@ enum Command {
         #[command(subcommand)]
         suite: bench::Suite,
     },
+    /// Measure the in-process SAT conflict budget on the generated query set.
+    SatBudget {
+        /// The folder for the raw results. Default: `.scratch/experiments/sat-budget` in the
+        /// workspace root.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Show build-cache statistics.
     Cache {
         /// Delete the cargo target directory. sccache refills it quickly.
@@ -133,6 +141,9 @@ fn main() -> Result<()> {
         Command::Oracle { format } => oracle::run(&workspace_root(), &format),
         Command::Ispd2005Stats => stats::run(),
         Command::Bench { suite } => bench::run(&workspace_root(), &suite),
+        Command::SatBudget { out } => sat_budget::run(
+            &out.unwrap_or_else(|| workspace_root().join(".scratch/experiments/sat-budget")),
+        ),
         Command::Cache {
             clean_target,
             gcroots,

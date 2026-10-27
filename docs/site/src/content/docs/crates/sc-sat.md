@@ -1,0 +1,19 @@
+---
+title: sc-sat
+description: SAT solving behind one trait, with conflict budgets and cancellation.
+---
+
+Layer 3. It may use any crate of a lower layer.
+
+`sc-sat` owns SAT solving. It holds:
+
+- the `SatSolver` trait: clauses added once, many solves under assumptions, a result of model, core or exhausted,
+- `BatSolver`, the in-process engine,
+- the literal, variable and model types,
+- the budget default (`SatKnobs`, not registered yet),
+- the codes (prefix `SAT`),
+- the generated query sets that the budget default is measured on.
+
+It depends on `sc-api`, `sc-kernel` and `batsat`.
+
+Design page: [SAT solving](/design/sat-solving/).

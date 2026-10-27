@@ -19,7 +19,7 @@ pub struct Progress {
 
 #[derive(Debug)]
 struct Inner {
-    cancelled: AtomicBool,
+    cancelled: Arc<AtomicBool>,
     budget: Option<u64>,
     done: AtomicU64,
     total: AtomicU64,
@@ -45,14 +45,30 @@ impl Job {
     #[must_use]
     pub fn new(budget: Option<u64>) -> Self {
         Self(Arc::new(Inner {
-            cancelled: AtomicBool::new(false),
+            cancelled: Arc::new(AtomicBool::new(false)),
             budget,
             done: AtomicU64::new(0),
             total: AtomicU64::new(0),
         }))
     }
 
-    /// Cancels the job and every clone of it.
+    /// A job for one task: it has its own budget and counters but shares this job's
+    /// cancellation, so cancelling the parent (or any child) stops every child.
+    ///
+    /// Give each parallel task its own child. The work a task is charged then depends only
+    /// on that task, so it is the same at any thread count. The caller sums the children's
+    /// [`Job::progress`] at a serial point if it needs a total.
+    #[must_use]
+    pub fn child(&self, budget: Option<u64>) -> Self {
+        Self(Arc::new(Inner {
+            cancelled: Arc::clone(&self.0.cancelled),
+            budget,
+            done: AtomicU64::new(0),
+            total: AtomicU64::new(0),
+        }))
+    }
+
+    /// Cancels the job, every clone of it, its parent and its other children.
     pub fn cancel(&self) {
         self.0.cancelled.store(true, Ordering::Relaxed);
     }
@@ -104,6 +120,17 @@ impl Job {
         }
     }
 
+    /// The work units left before the budget is exceeded, or `None` without a budget.
+    ///
+    /// A charge of at most this many units succeeds. Engines use it to stop a search the
+    /// moment its work would exceed the budget, instead of checking after the fact.
+    #[must_use]
+    pub fn remaining(&self) -> Option<u64> {
+        self.0
+            .budget
+            .map(|b| b.saturating_sub(self.0.done.load(Ordering::Relaxed)))
+    }
+
     /// The work charged so far and the expected total.
     #[must_use]
     pub fn progress(&self) -> Progress {
@@ -151,6 +178,41 @@ mod tests {
         assert!(job.is_cancelled());
         assert_eq!(job.charge(1).unwrap_err().code.as_str(), "KRN0003");
         assert_eq!(job.check().unwrap_err().code.as_str(), "KRN0003");
+    }
+
+    #[test]
+    fn child_has_its_own_budget_and_shares_cancellation() {
+        let parent = Job::new(Some(10));
+        let a = parent.child(Some(3));
+        let b = parent.child(None);
+        a.charge(3).unwrap();
+        assert_eq!(a.charge(1).unwrap_err().code.as_str(), "KRN0002");
+        b.charge(1_000).unwrap();
+        assert_eq!(parent.progress().done, 0);
+        assert_eq!(parent.remaining(), Some(10));
+        parent.cancel();
+        assert!(a.is_cancelled() && b.is_cancelled());
+        assert_eq!(b.charge(1).unwrap_err().code.as_str(), "KRN0003");
+    }
+
+    #[test]
+    fn cancelling_a_child_cancels_the_parent() {
+        let parent = Job::default();
+        parent.child(None).cancel();
+        assert!(parent.is_cancelled());
+    }
+
+    #[test]
+    fn remaining_counts_down_to_zero() {
+        assert_eq!(Job::default().remaining(), None);
+        let job = Job::new(Some(10));
+        assert_eq!(job.remaining(), Some(10));
+        job.charge(4).unwrap();
+        assert_eq!(job.remaining(), Some(6));
+        job.charge(6).unwrap();
+        assert_eq!(job.remaining(), Some(0));
+        job.charge(1).unwrap_err();
+        assert_eq!(job.remaining(), Some(0));
     }
 
     #[test]

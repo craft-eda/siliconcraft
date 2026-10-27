@@ -28,7 +28,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Constraint set | The timing constraints of a design: the constraint file names and the commands in file order, as typed data with object queries unresolved. | `db::Constraints` |
 | `config.local` | The non-semantic knob values of a run. Not hashed. | |
 | `config.lock` | The semantic knob values of a run, the per-step knobs, hashes and input digests, and the identity. Not stored in checkpoints; each step's checkpoint hash covers its own part. | |
-| Conflict budget | The semantic limit of SAT conflicts per call or job. Exhausting it is a result, not an error. | `sc_worker::Budgets` |
+| Conflict budget | The semantic limit of SAT conflicts per call or job. Exhausting it is a result, not an error. | `sc_sat::Budget`, `sc_worker::Budgets` |
 | Construct record | An entry of the slang exchange for a construct outside its schema. It is classified against the construct table: ignored with a note, or an error. | `sc_frontend::CONSTRUCTS` |
 | Context | The state a command runs with: the database plus an environment of resolved knobs, job, step path, seed and event buffer. | `kernel::Ctx` |
 | Database unit (DBU) | The integer unit of length in the database. All stored coordinates are integer DBU. | `core::Dbu` |
@@ -85,6 +85,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Row | A line of placement sites with a name, a site name, an origin, an orientation, a site count and a step. A vertical row has a step with X equal to 0. | `db::RowTable` |
 | RTL sources | The source and header texts with their include directories, defines and compilation-unit mode, stored in the design as the extension `rtl`. | `sc_frontend::rtl::Rtl` |
 | Run directory | The output directory of one run: `config.lock`, `config.local`, `checkpoints/`, `events.jsonl`, `metrics.parquet`, `report/`. Profiling traces go next to it, not inside. | |
+| SAT solver | An engine behind the `SatSolver` trait: clauses added once, many solves under assumptions. A call gives a model, a core of assumptions, or an exhausted result. | `sc_sat::SatSolver` |
 | Section | One column stored in a checkpoint as an aligned little-endian plain array. | `db::checkpoint::SectionEntry` |
 | Section registry | The list of extension definitions a build reads. A checkpoint section that is neither a core section nor listed by a registered extension is an error. | `db::ext::SectionRegistry` |
 | Semantic knob | A knob that can change results. Recorded in `config.lock` and in the checkpoint hash. | |

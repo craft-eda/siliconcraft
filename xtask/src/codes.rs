@@ -105,6 +105,7 @@ mod tests {
             ("sc-word", vec!["WRD"]),
             ("sc-bit", vec!["BIT"]),
             ("sc-worker", vec!["WRK"]),
+            ("sc-sat", vec!["SAT"]),
             ("sc-frontend", vec!["RTL"]),
             ("sc-app", vec!["APP"]),
         ];

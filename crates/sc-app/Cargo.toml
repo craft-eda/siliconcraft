@@ -31,6 +31,7 @@ sc-frontend = { path = "../sc-frontend" }
 sc-io = { path = "../sc-io" }
 sc-kernel = { path = "../sc-kernel" }
 sc-libbuild = { path = "../sc-libbuild" }
+sc-sat = { path = "../sc-sat" }
 sc-word = { path = "../sc-word" }
 sc-worker = { path = "../sc-worker" }
 schemars = "1.2.3"

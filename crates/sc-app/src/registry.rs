@@ -497,7 +497,7 @@ mod tests {
         }
         for c in [
             "API0001", "DB0001", "DB0106", "SCL0001", "LB0030", "KRN0001", "APP0001", "WRD0101",
-            "BIT0201", "WRK0103",
+            "BIT0201", "WRK0103", "SAT0001",
         ] {
             assert!(reg.codes().any(|i| i.code.as_str() == c), "{c}");
         }
