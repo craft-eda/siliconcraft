@@ -41,7 +41,7 @@ use super::expr::support::{
 use super::expr::{BitSel, Level};
 use super::lvalue::{Target, targets_lenient};
 use super::name::Layouts;
-use super::state::{Cond, Ctl, Seg, State, implied, meet, meet_opt, merge2, onehot, write_map};
+use super::state::{Cond, Ctl, Seg, State, implied, meet_opt, merge2, onehot, write_map};
 use crate::codes::{
     INDEX_RANGE, JUMP_OUTSIDE, RTL0209, RTL0210, RTL0211, RTL0223, RTL0234, RTL0236, RTL0237,
     RTL0238, RTL0239, WIDTH_RULE,
@@ -246,16 +246,11 @@ impl Reads for Env<'_> {
     fn read(&mut self, cx: &mut Cx<'_>, var: u32, lo: u32, width: u32, span: &Span) -> R<ValueId> {
         let hi = lo + width;
         let st = self.st;
-        let segs: &[Seg] = st.cur.get(&var).map_or(&[], Vec::as_slice);
+        let segs: Vec<Seg> = st.cur.overlap(var, lo, hi);
         let mut parts: Vec<ValueId> = Vec::new();
         let mut pos = lo;
-        for s in segs {
-            if s.hi <= lo {
-                continue;
-            }
-            if s.lo >= hi {
-                break;
-            }
+        // `overlap` gives the segments that have bits in the range, ascending.
+        for s in &segs {
             let (a, b) = (s.lo.max(lo), s.hi.min(hi));
             if pos < a {
                 parts.push(self.outside(cx, var, pos, a, span)?);
@@ -519,19 +514,17 @@ impl<'e> Exec<'e> {
 
     fn apply_nba(&mut self, cx: &mut Cx<'_>) -> R<()> {
         let nba = std::mem::take(&mut self.st.nba);
-        for (var, segs) in nba {
-            for s in segs {
-                let span = cx.md.span;
-                write_map(
-                    cx,
-                    &mut self.st.cur,
-                    var,
-                    (s.lo, s.hi),
-                    s.value,
-                    s.asg,
-                    &span,
-                )?;
-            }
+        for (var, s) in nba.iter() {
+            let span = cx.md.span;
+            write_map(
+                cx,
+                &mut self.st.cur,
+                var,
+                (s.lo, s.hi),
+                s.value,
+                s.asg,
+                &span,
+            )?;
         }
         Ok(())
     }
@@ -570,7 +563,7 @@ impl<'e> Exec<'e> {
         }
         for r in roots {
             for var in refs(cx, *r)? {
-                if let Some(k) = self.st.ctl.get(&var) {
+                if let Some(k) = self.st.ctl.get(var) {
                     cx.known.insert(var, *k);
                 }
             }
@@ -648,9 +641,9 @@ impl<'e> Exec<'e> {
 
     /// Removes a variable from the state, as the entry of a scope does.
     fn forget(&mut self, var: u32) {
-        self.st.cur.remove(&var);
-        self.st.nba.remove(&var);
-        self.st.ctl.remove(&var);
+        self.st.cur.remove_var(var);
+        self.st.nba.remove_var(var);
+        self.st.ctl.remove(var);
     }
 
     /// Writes `value` to bits `[lo, hi)` of `var` on the paths where `guard` holds, and
@@ -681,7 +674,7 @@ impl<'e> Exec<'e> {
                     self.st.ctl.insert(var, super::KnownVal { width, bits });
                 }
                 _ => {
-                    self.st.ctl.remove(&var);
+                    self.st.ctl.remove(var);
                 }
             }
         }
@@ -960,7 +953,7 @@ impl<'e> Exec<'e> {
             }
         }
         if !nonblocking {
-            self.st.ctl.remove(&var);
+            self.st.ctl.remove(var);
         }
         Ok(())
     }
@@ -1059,7 +1052,7 @@ impl<'e> Exec<'e> {
         };
         write_bits(cx, map, var, rlo, &per_bit, guard, span)?;
         if !nonblocking {
-            self.st.ctl.remove(&var);
+            self.st.ctl.remove(var);
         }
         Ok(())
     }
@@ -1083,7 +1076,7 @@ impl<'e> Exec<'e> {
                 let k = f.next;
                 f.next += 1;
                 let body = f.entries[k].1;
-                self.st = f.base.clone();
+                self.st = f.base.fork();
                 self.tasks.push(Task::SelNext);
                 self.tasks.push(Task::SelDone);
                 if let Some(b) = body {
@@ -1117,7 +1110,7 @@ impl<'e> Exec<'e> {
                 };
                 self.st.ret = c.saved_ret.or(returned, cx, &span)?;
                 if let Some(b) = self.st.brk_ctl.take() {
-                    self.st.ctl = meet(&self.st.ctl, &b);
+                    self.st.ctl = self.st.ctl.meet(&b);
                 }
                 self.st.brk = c.saved_brk;
                 self.st.brk_ctl = c.saved_brk_ctl;
@@ -1213,7 +1206,7 @@ impl<'e> Exec<'e> {
                     ));
                 }
                 let live = self.st.live;
-                let snap = Some(self.st.ctl.clone());
+                let snap = Some(self.st.ctl.fork());
                 if is_break {
                     self.st.brk = self.st.brk.or(live, cx, &span)?;
                     self.st.brk_ctl = meet_opt(self.st.brk_ctl.take(), snap);
@@ -1235,7 +1228,7 @@ impl<'e> Exec<'e> {
                 if let Some(e) = e {
                     self.eval(cx, vec![*e], Sink::Return(s))
                 } else {
-                    self.st.ret_ctl = meet_opt(self.st.ret_ctl.take(), Some(self.st.ctl.clone()));
+                    self.st.ret_ctl = meet_opt(self.st.ret_ctl.take(), Some(self.st.ctl.fork()));
                     self.st.ret = self.st.ret.or(self.st.live, cx, &span)?;
                     self.st.live = Cond::Never;
                     Ok(())
@@ -1397,7 +1390,7 @@ impl<'e> Exec<'e> {
         // `return` statements assigned.
         let all_returned = self.st.live == Cond::Never && self.st.ret_ctl.is_some();
         if let Some(r) = self.st.ret_ctl.take() {
-            self.st.ctl = meet(&self.st.ctl, &r);
+            self.st.ctl = self.st.ctl.meet(&r);
         }
         self.st.live = f.live;
         self.st.brk = f.brk;
@@ -1564,7 +1557,7 @@ impl<'e> Exec<'e> {
                 }
                 let guard = self.st.live;
                 self.write(cx, false, r, (0, w), v, guard, span)?;
-                self.st.ret_ctl = meet_opt(self.st.ret_ctl.take(), Some(self.st.ctl.clone()));
+                self.st.ret_ctl = meet_opt(self.st.ret_ctl.take(), Some(self.st.ctl.fork()));
                 self.st.ret = self.st.ret.or(guard, cx, span)?;
                 self.st.live = Cond::Never;
                 Ok(())
@@ -1692,7 +1685,7 @@ impl<'e> Exec<'e> {
 
     fn start_selection(&mut self, entries: Vec<(Cond, Option<u32>)>, onehot: bool, span: Span) {
         self.sels.push(SelFrame {
-            base: self.st.clone(),
+            base: std::mem::replace(&mut self.st, State::new()),
             entries,
             results: Vec::new(),
             next: 0,
@@ -1708,13 +1701,14 @@ impl<'e> Exec<'e> {
             return Ok(());
         };
         let SelFrame {
+            base,
             entries,
             mut results,
             onehot: one,
             span,
             ..
         } = f;
-        self.st = if one {
+        let merged = if one {
             let mut hits = Vec::with_capacity(entries.len());
             for (c, _) in &entries {
                 hits.push(c.value(cx, &span)?);
@@ -1722,6 +1716,7 @@ impl<'e> Exec<'e> {
             onehot(cx, &hits, &results, &span)?
         } else {
             let Some(mut acc) = results.pop() else {
+                self.st = base;
                 return Ok(());
             };
             while let Some(st) = results.pop() {
@@ -1730,6 +1725,7 @@ impl<'e> Exec<'e> {
             }
             acc
         };
+        self.st = merged.rebase(base);
         Ok(())
     }
 
@@ -1894,7 +1890,7 @@ impl<'e> Exec<'e> {
         }
         self.st.live = live;
         if let Some(c) = self.st.cont_ctl.take() {
-            self.st.ctl = meet(&self.st.ctl, &c);
+            self.st.ctl = self.st.ctl.meet(&c);
         }
         let Some(ctx) = self.loops.last() else {
             return Ok(());
@@ -2003,7 +1999,7 @@ fn write_bits(
     base: Cond,
     span: &Span,
 ) -> R<()> {
-    let old = map.remove(&var).unwrap_or_default();
+    let old = map.segs(var);
     let mut out: Vec<Seg> = Vec::with_capacity(bits.len());
     // Bits below the ones written stay.
     for s in &old {
@@ -2079,7 +2075,8 @@ fn write_bits(
             });
         }
     }
-    map.insert(var, glue(cx, out, span)?);
+    let new = glue(cx, out, span)?;
+    map.splice(var, &old, new);
     Ok(())
 }
 

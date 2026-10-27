@@ -30,13 +30,13 @@
     reason = "bits a and b, a value v and a select c, as in the IR rules"
 )]
 
-use std::collections::BTreeMap;
+mod map;
 
 use sc_api::diag::Diagnostic;
 use sc_word::{OpKind, OpSpec, ValueId};
 
+use super::Cx;
 use super::expr::support::{const_of, const_value, emit_op, slice_value, value_width};
-use super::{Cx, KnownVal};
 use crate::exchange::model::Span;
 
 type R<T> = Result<T, Diagnostic>;
@@ -220,24 +220,12 @@ pub(crate) struct Seg {
     pub asg: Cond,
 }
 
-/// The segments of each variable, ascending and disjoint.
-pub(crate) type VarMap = BTreeMap<u32, Vec<Seg>>;
-
-/// The variables that are known constants on the live paths.
-pub(crate) type Ctl = BTreeMap<u32, KnownVal>;
-
-/// What is known on both of two sets of paths.
-pub(crate) fn meet(a: &Ctl, b: &Ctl) -> Ctl {
-    a.iter()
-        .filter(|(k, v)| b.get(k) == Some(v))
-        .map(|(k, v)| (*k, *v))
-        .collect()
-}
+pub(crate) use map::{Ctl, VarMap};
 
 /// What is known on the paths that `a` and `b` describe, where `None` is no path at all.
 pub(crate) fn meet_opt(a: Option<Ctl>, b: Option<Ctl>) -> Option<Ctl> {
     match (a, b) {
-        (Some(a), Some(b)) => Some(meet(&a, &b)),
+        (Some(a), Some(b)) => Some(a.meet(&b)),
         (x, None) | (None, x) => x,
     }
 }
@@ -282,6 +270,32 @@ impl State {
     }
 }
 
+impl State {
+    /// A copy for a branch: it shares the maps and records what the branch changes.
+    pub(crate) fn fork(&self) -> State {
+        State {
+            cur: self.cur.fork(),
+            nba: self.nba.fork(),
+            live: self.live,
+            brk: self.brk,
+            ret: self.ret,
+            ctl: self.ctl.fork(),
+            brk_ctl: self.brk_ctl.clone(),
+            cont_ctl: self.cont_ctl.clone(),
+            ret_ctl: self.ret_ctl.clone(),
+        }
+    }
+
+    /// The state after a merge of branches that were forked from `base`: the changes of the
+    /// branches are changes since the fork of the enclosing branch too.
+    pub(crate) fn rebase(mut self, base: State) -> State {
+        self.cur = self.cur.rebase(base.cur);
+        self.nba = self.nba.rebase(base.nba);
+        self.ctl = self.ctl.rebase(base.ctl);
+        self
+    }
+}
+
 /// A segment cut to bits `[a, b)`.
 fn cut(cx: &mut Cx<'_>, s: &Seg, a: u32, b: u32, span: &Span) -> R<ValueId> {
     slice_value(cx, s.value, a - s.lo, b - a, span)
@@ -313,28 +327,12 @@ pub(crate) fn write_map(
         )
         .at(super::location(cx.ex, span)));
     }
-    let old = map.remove(&var).unwrap_or_default();
+    let old = map.overlap(var, lo, hi);
     let mut out: Vec<Seg> = Vec::with_capacity(old.len() + 2);
     let mut pos = lo;
     let new = |cx: &mut Cx<'_>, a: u32, b: u32| slice_value(cx, value, a - lo, b - a, span);
-    for s in old {
-        if s.hi <= lo {
-            out.push(s);
-            continue;
-        }
-        if s.lo >= hi {
-            if pos < hi {
-                out.push(Seg {
-                    lo: pos,
-                    hi,
-                    value: new(cx, pos, hi)?,
-                    asg: guard,
-                });
-                pos = hi;
-            }
-            out.push(s);
-            continue;
-        }
+    // `old` holds only the segments that have bits in `[lo, hi)`; the others stay in the map.
+    for &s in &old {
         if s.lo < lo {
             out.push(Seg {
                 lo: s.lo,
@@ -395,7 +393,7 @@ pub(crate) fn write_map(
             asg: guard,
         });
     }
-    map.insert(var, out);
+    map.splice(var, &old, out);
     Ok(())
 }
 
@@ -460,42 +458,10 @@ fn merge_segs(cx: &mut Cx<'_>, sel: ValueId, t: &[Seg], f: &[Seg], span: &Span) 
     Ok(out)
 }
 
-fn merge_maps(cx: &mut Cx<'_>, sel: ValueId, t: VarMap, f: VarMap, span: &Span) -> R<VarMap> {
-    let mut out = VarMap::new();
-    let mut t = t.into_iter().peekable();
-    let mut f = f.into_iter().peekable();
-    loop {
-        let var = match (t.peek(), f.peek()) {
-            (None, None) => break,
-            (Some((a, _)), None) => *a,
-            (None, Some((b, _))) => *b,
-            (Some((a, _)), Some((b, _))) => *a.min(b),
-        };
-        let ts = if t.peek().is_some_and(|(k, _)| *k == var) {
-            t.next().map(|(_, v)| v)
-        } else {
-            None
-        };
-        let fs = if f.peek().is_some_and(|(k, _)| *k == var) {
-            f.next().map(|(_, v)| v)
-        } else {
-            None
-        };
-        let merged = match (ts, fs) {
-            (Some(a), Some(b)) if a == b => a,
-            (a, b) => merge_segs(
-                cx,
-                sel,
-                a.as_deref().unwrap_or(&[]),
-                b.as_deref().unwrap_or(&[]),
-                span,
-            )?,
-        };
-        if !merged.is_empty() {
-            out.insert(var, merged);
-        }
-    }
-    Ok(out)
+fn merge_maps(cx: &mut Cx<'_>, sel: ValueId, t: &VarMap, f: &VarMap, span: &Span) -> R<VarMap> {
+    VarMap::combine(&[t, f], |_, lists| {
+        merge_segs(cx, sel, &lists[0], &lists[1], span)
+    })
 }
 
 /// The state after `if c then t else f`: the state of the branch that the paths take.
@@ -512,9 +478,9 @@ pub(crate) fn merge2(cx: &mut Cx<'_>, c: Cond, t: State, f: State, span: &Span) 
         live: Cond::mux(sel, t.live, f.live, cx, span)?,
         brk: Cond::mux(sel, t.brk, f.brk, cx, span)?,
         ret: Cond::mux(sel, t.ret, f.ret, cx, span)?,
-        cur: merge_maps(cx, sel, t.cur, f.cur, span)?,
-        nba: merge_maps(cx, sel, t.nba, f.nba, span)?,
-        ctl: meet(&t.ctl, &f.ctl),
+        cur: merge_maps(cx, sel, &t.cur, &f.cur, span)?,
+        nba: merge_maps(cx, sel, &t.nba, &f.nba, span)?,
+        ctl: Ctl::meet_forks(&[&t.ctl, &f.ctl]),
         brk_ctl: meet_opt(t.brk_ctl, f.brk_ctl),
         cont_ctl: meet_opt(t.cont_ctl, f.cont_ctl),
         ret_ctl: meet_opt(t.ret_ctl, f.ret_ctl),
@@ -571,26 +537,10 @@ fn onehot_segs(cx: &mut Cx<'_>, sels: ValueId, lists: &[&[Seg]], span: &Span) ->
 }
 
 fn onehot_maps(cx: &mut Cx<'_>, sels: ValueId, maps: &[&VarMap], span: &Span) -> R<VarMap> {
-    let mut vars: Vec<u32> = maps.iter().flat_map(|m| m.keys().copied()).collect();
-    vars.sort_unstable();
-    vars.dedup();
-    let mut out = VarMap::new();
-    for var in vars {
-        let lists: Vec<&[Seg]> = maps
-            .iter()
-            .map(|m| m.get(&var).map_or(&[][..], Vec::as_slice))
-            .collect();
-        let first = lists[0];
-        let merged = if lists.iter().all(|l| *l == first) {
-            first.to_vec()
-        } else {
-            onehot_segs(cx, sels, &lists, span)?
-        };
-        if !merged.is_empty() {
-            out.insert(var, merged);
-        }
-    }
-    Ok(out)
+    VarMap::combine(maps, |_, lists| {
+        let refs: Vec<&[Seg]> = lists.iter().map(Vec::as_slice).collect();
+        onehot_segs(cx, sels, &refs, span)
+    })
 }
 
 /// The state after a `unique` selection: the paths take the state of the one item that
@@ -616,10 +566,8 @@ pub(crate) fn onehot(cx: &mut Cx<'_>, hits: &[ValueId], states: &[State], span: 
     let ret = Cond::onehot(sels, &conds(|s| s.ret), cx, span)?;
     let cur_maps: Vec<&VarMap> = states.iter().map(|s| &s.cur).collect();
     let nba_maps: Vec<&VarMap> = states.iter().map(|s| &s.nba).collect();
-    let ctl = states
-        .iter()
-        .skip(1)
-        .fold(states[0].ctl.clone(), |acc, s| meet(&acc, &s.ctl));
+    let ctls: Vec<&Ctl> = states.iter().map(|s| &s.ctl).collect();
+    let ctl = Ctl::meet_forks(&ctls);
     let opt = |f: fn(&State) -> &Option<Ctl>| {
         states
             .iter()

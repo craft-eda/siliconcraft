@@ -440,16 +440,10 @@ pub(crate) fn outside_writes(cx: &mut Cx<'_>, writes: &[(u32, Span)], partial: &
 
 /// The segments of `map` for `var` over `[lo, hi)`, with gaps as `None`.
 fn pieces(map: &VarMap, var: u32, lo: u32, hi: u32) -> Vec<(u32, u32, Option<Seg>)> {
-    let segs: &[Seg] = map.get(&var).map_or(&[], Vec::as_slice);
+    let segs = map.overlap(var, lo, hi);
     let mut out = Vec::new();
     let mut pos = lo;
-    for s in segs {
-        if s.hi <= lo {
-            continue;
-        }
-        if s.lo >= hi {
-            break;
-        }
+    for s in &segs {
         let (a, b) = (s.lo.max(lo), s.hi.min(hi));
         if pos < a {
             out.push((pos, a, None));
@@ -1012,21 +1006,19 @@ fn ff(
         undefined_reads(cx, &done.undef);
         outside_writes(cx, &done.outside_writes, &done.partial_writes);
         // Every variable of the branch gets a constant.
-        for (var, segs) in &done.st.cur {
-            for s in segs {
-                if s.asg != Cond::Always || fold_bits(cx, s.value).is_none() {
-                    return Err(err(
-                        cx,
-                        RTL0206,
-                        &span,
-                        format!(
-                            "the reset branch assigns bits [{}:{}] of `{}` a value that is not a constant",
-                            s.hi - 1,
-                            s.lo,
-                            var_name(cx, *var)
-                        ),
-                    ));
-                }
+        for (var, s) in done.st.cur.iter() {
+            if s.asg != Cond::Always || fold_bits(cx, s.value).is_none() {
+                return Err(err(
+                    cx,
+                    RTL0206,
+                    &span,
+                    format!(
+                        "the reset branch assigns bits [{}:{}] of `{}` a value that is not a constant",
+                        s.hi - 1,
+                        s.lo,
+                        var_name(cx, var)
+                    ),
+                ));
             }
         }
         reset_state = Some(done.st.cur);
@@ -1080,7 +1072,7 @@ fn ff(
         // The ends of every range of the reset and of the next state cut the variable.
         let mut bs: Vec<u32> = vec![lo, hi];
         for m in [reset_map, &next_state] {
-            for s in m.get(&var).map_or(&[][..], Vec::as_slice) {
+            for s in &m.segs(var) {
                 bs.extend([s.lo, s.hi].into_iter().filter(|b| *b > lo && *b < hi));
             }
         }
@@ -1236,8 +1228,8 @@ fn ff(
     }
     // The constants of the reset branch that no register took as its reset value are dead.
     let dead: Vec<sc_word::OpId> = reset_map
-        .values()
-        .flatten()
+        .iter()
+        .map(|(_, s)| s)
         .filter(|s| !used.contains(&s.value))
         .map(|s| cx.ir.value_op(s.value))
         .filter(|o| cx.ir.op_kind(*o) == OpKind::Const)
@@ -1351,3 +1343,6 @@ pub(crate) fn register_inits(cx: &mut Cx<'_>, regs: &BTreeSet<u32>) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod scaling;

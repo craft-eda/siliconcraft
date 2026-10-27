@@ -4437,3 +4437,203 @@ fn offset_that_folds_to_a_constant_by_its_ops_is_clipped() {
     }
     assert_eq!(of(&l.diags, &RTL0244).len(), 1, "{:#?}", l.diags);
 }
+
+// ----- the pin of the state propagation -----
+
+/// The left side of a write to `var` (a 4-bit variable): the whole variable, a part select, a
+/// bit with a constant index, or a bit with a computed index (`y[a]`, `y[i]`). Also the width.
+fn partial_lhs(m: &mut ModBuilder<'_>, v: &Vars, var: u32, rng: &mut Rng) -> (u32, u32) {
+    let base = rd(m, var);
+    match rng.below(4) {
+        0 => (base, 4),
+        1 => {
+            let lsb = rng.small(4);
+            let msb = lsb + rng.small(4 - u64::from(lsb));
+            let w = u32::from(msb - lsb) + 1;
+            let ty = m.bits(w, false, false);
+            let e = m.expr(Expr::Range {
+                base,
+                msb: i64::from(msb),
+                lsb: i64::from(lsb),
+                left: 3,
+                right: 0,
+                elem: 1,
+                ty,
+                span: span(),
+            });
+            (e, w)
+        }
+        _ => {
+            let index = match rng.below(3) {
+                0 => rd(m, v.a),
+                1 => rd(m, v.i),
+                _ => kw(m, 4, &format!("{:x}", rng.small(4))),
+            };
+            let ty = m.bits(1, false, false);
+            let e = m.expr(Expr::Index {
+                base,
+                index,
+                left: 3,
+                right: 0,
+                elem: 1,
+                ty,
+                span: span(),
+            });
+            (e, 1)
+        }
+    }
+}
+
+/// A value of `w` bits: the expression itself for 4 bits, else a part of `a` or `b`.
+fn partial_rhs(m: &mut ModBuilder<'_>, v: &Vars, e: &Ex, w: u32, rng: &mut Rng) -> u32 {
+    if w == 4 {
+        return build_ex(m, v, e);
+    }
+    let src = if rng.below(2) == 0 { v.a } else { v.b };
+    let base = rd(m, src);
+    let lsb = rng.small(u64::from(5 - w));
+    let ty = m.bits(w, false, false);
+    m.expr(Expr::Range {
+        base,
+        msb: i64::from(lsb) + i64::from(w) - 1,
+        lsb: i64::from(lsb),
+        left: 3,
+        right: 0,
+        elem: 1,
+        ty,
+        span: span(),
+    })
+}
+
+/// Like `build_st`, but a write is whole, a part select, or a bit select with a constant or a
+/// computed index, so that the branches of `if`, `case` and `unique` write overlapping parts.
+fn partial_st(m: &mut ModBuilder<'_>, v: &Vars, s: &St, rng: &mut Rng) -> u32 {
+    match s {
+        St::Set(var, e, nb) => {
+            let (l, w) = partial_lhs(m, v, v.of(*var), rng);
+            let r = partial_rhs(m, v, e, w, rng);
+            m.stmt_assign(l, r, *nb)
+        }
+        St::If(c, t, e) => {
+            let c = build_cn(m, v, c);
+            let t = partial_st(m, v, t, rng);
+            let e = e.as_ref().map(|e| partial_st(m, v, e, rng));
+            m.stmt_if(c, t, e)
+        }
+        St::Case {
+            kind,
+            check,
+            items,
+            default,
+        } => {
+            let base = rd(m, v.a);
+            let ty = m.bits(2, false, false);
+            let sel = m.expr(Expr::Range {
+                base,
+                msb: 1,
+                lsb: 0,
+                left: 3,
+                right: 0,
+                elem: 1,
+                ty,
+                span: span(),
+            });
+            let keys: Vec<u32> = (0..items.len())
+                .map(|k| kw(m, 2, &format!("{k:x}")))
+                .collect();
+            let bodies: Vec<u32> = items.iter().map(|b| partial_st(m, v, b, rng)).collect();
+            let default = default.as_ref().map(|d| partial_st(m, v, d, rng));
+            let list: Vec<(&[u32], u32)> =
+                (0..keys.len()).map(|k| (&keys[k..=k], bodies[k])).collect();
+            stmt_case(m, *kind, *check, sel, &list, default)
+        }
+        St::For(var, n, body) => {
+            let body = partial_st(m, v, body, rng);
+            for_loop(m, v.of(*var), 4, &format!("{n:x}"), body)
+        }
+        St::Block(items) => {
+            let items: Vec<u32> = items.iter().map(|b| partial_st(m, v, b, rng)).collect();
+            m.stmt_block(&items)
+        }
+        other => build_st(m, v, other),
+    }
+}
+
+/// The lowering of `ex`, as one entry of the pin text.
+fn pin_entry(out: &mut String, name: &str, ex: &Exchange) {
+    use std::fmt::Write as _;
+    match lower(ex, &OPTS, None) {
+        Ok(l) => writeln!(out, "== {name} ok\n{}", text(&l).trim_end()).unwrap(),
+        Err(d) => writeln!(
+            out,
+            "== {name} err {:?}",
+            d.iter()
+                .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
+                .collect::<Vec<_>>()
+        )
+        .unwrap(),
+    }
+}
+
+/// The Word IR of random procedures, and of the scaling shapes, as the lowering wrote it when
+/// the state was a plain map that was copied at each branch and merged in full: 500 procedures
+/// with whole-variable writes, 300 with partial writes (part selects, bits with a constant or a
+/// computed index) nested up to depth 6 in `if`, `case` and `unique`, and the shapes of
+/// `scaling`. A change of the state that does not change the IR leaves this digest as it is.
+/// When the lowering changes on purpose, write the text with `SC_DUMP=<file>`, review the diff
+/// and put the new digest here.
+const DIGEST: &str = "afb580c87e65b7df60edbc922d43288d49edd2b5b73e361d17e5cabe5a7feeca";
+
+#[test]
+fn state_propagation_keeps_the_ir() {
+    let mut out = String::new();
+    let mut rng = Rng(0xdead_beef_0bad_f00d);
+    for round in 0..500 {
+        let kind = round % 3;
+        let func = Gen {
+            rng: &mut rng,
+            ff: false,
+            checks: true,
+            in_fn: true,
+        }
+        .st(3, 0);
+        let st = Gen {
+            rng: &mut rng,
+            ff: kind == 2,
+            checks: true,
+            in_fn: false,
+        }
+        .st(5, 0);
+        let ex = program(kind, &func, |m, v| build_st(m, v, &st));
+        pin_entry(&mut out, &format!("whole {round}"), &ex);
+    }
+    let mut rng = Rng(0x1234_5678_9abc_def1);
+    let mut brng = Rng(0x0fed_cba9_8765_4321);
+    for round in 0..300 {
+        let kind = round % 3;
+        let func = Gen {
+            rng: &mut rng,
+            ff: false,
+            checks: true,
+            in_fn: true,
+        }
+        .st(3, 0);
+        let st = Gen {
+            rng: &mut rng,
+            ff: kind == 2,
+            checks: true,
+            in_fn: false,
+        }
+        .st(6, 0);
+        let ex = program(kind, &func, |m, v| partial_st(m, v, &st, &mut brng));
+        pin_entry(&mut out, &format!("partial {round}"), &ex);
+    }
+    for n in 1..40 {
+        pin_entry(&mut out, &format!("vars {n}"), &super::scaling::vars(n));
+        pin_entry(&mut out, &format!("bits {n}"), &super::scaling::bits(n));
+    }
+    if let Ok(path) = std::env::var("SC_DUMP") {
+        std::fs::write(path, &out).unwrap();
+    }
+    assert_eq!(blake3::hash(out.as_bytes()).to_hex().as_str(), DIGEST);
+}

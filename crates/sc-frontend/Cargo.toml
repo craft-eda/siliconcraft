@@ -21,6 +21,7 @@ sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
 sc-word = { path = "../sc-word" }
 sc-worker = { path = "../sc-worker" }
+rpds = "1.2.1"
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }
