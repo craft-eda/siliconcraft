@@ -39,6 +39,10 @@ pub enum Suite {
     /// Liberty file, time one buffer and must agree on the slack. Needs `SC_OPENSTA` and
     /// `SC_OPENROAD` (run inside `nix develop .#ref`).
     RefTools,
+    /// Runs the reference synthesis script (`bench/reference/synth.ys`) with Yosys on a small
+    /// sky130 design twice and reports cell count and area. The netlists must be identical.
+    /// Needs `SC_YOSYS` (run inside `nix develop .#ref`).
+    RefSynth,
 }
 
 /// Where the reference numbers come from.
@@ -235,6 +239,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
     let (load, only) = match suite {
         Suite::Ispd2005 { load, only } => (load, only),
         Suite::RefTools => return crate::reference::run(),
+        Suite::RefSynth => return crate::ref_synth::run(root),
     };
     let names = selected(only.as_deref())?;
     let dir = find_benchmarks(root)?;

@@ -1,0 +1,61 @@
+# Inputs of the reference synthesis script `synth.ys`: the library entries and the designs.
+# `cargo xtask bench ref-synth` fills the {fields} of the script from them.
+
+# sky130_fd_sc_hd, typical corner. The Liberty file is relative to SC_SKY130_HD.
+[library.sky130_hd]
+liberty = "sky130_fd_sc_hd__tt_025C_1v80.lib"
+# DONT_USE_CELLS of flow/platforms/sky130hd/config.mk in
+# The-OpenROAD-Project/OpenROAD-flow-scripts, commit 64939f3717ad7c694199ba04cb98924b98022868,
+# copied exactly (the probe cells and the multi-power-domain lpflow cells).
+dont_use = [
+  "sky130_fd_sc_hd__probe_p_8",
+  "sky130_fd_sc_hd__probec_p_8",
+  "sky130_fd_sc_hd__lpflow_bleeder_1",
+  "sky130_fd_sc_hd__lpflow_clkbufkapwr_1",
+  "sky130_fd_sc_hd__lpflow_clkbufkapwr_16",
+  "sky130_fd_sc_hd__lpflow_clkbufkapwr_2",
+  "sky130_fd_sc_hd__lpflow_clkbufkapwr_4",
+  "sky130_fd_sc_hd__lpflow_clkbufkapwr_8",
+  "sky130_fd_sc_hd__lpflow_clkinvkapwr_1",
+  "sky130_fd_sc_hd__lpflow_clkinvkapwr_16",
+  "sky130_fd_sc_hd__lpflow_clkinvkapwr_2",
+  "sky130_fd_sc_hd__lpflow_clkinvkapwr_4",
+  "sky130_fd_sc_hd__lpflow_clkinvkapwr_8",
+  "sky130_fd_sc_hd__lpflow_decapkapwr_12",
+  "sky130_fd_sc_hd__lpflow_decapkapwr_3",
+  "sky130_fd_sc_hd__lpflow_decapkapwr_4",
+  "sky130_fd_sc_hd__lpflow_decapkapwr_6",
+  "sky130_fd_sc_hd__lpflow_decapkapwr_8",
+  "sky130_fd_sc_hd__lpflow_inputiso0n_1",
+  "sky130_fd_sc_hd__lpflow_inputiso0p_1",
+  "sky130_fd_sc_hd__lpflow_inputiso1n_1",
+  "sky130_fd_sc_hd__lpflow_inputiso1p_1",
+  "sky130_fd_sc_hd__lpflow_inputisolatch_1",
+  "sky130_fd_sc_hd__lpflow_isobufsrc_1",
+  "sky130_fd_sc_hd__lpflow_isobufsrc_16",
+  "sky130_fd_sc_hd__lpflow_isobufsrc_2",
+  "sky130_fd_sc_hd__lpflow_isobufsrc_4",
+  "sky130_fd_sc_hd__lpflow_isobufsrc_8",
+  "sky130_fd_sc_hd__lpflow_isobufsrckapwr_16",
+  "sky130_fd_sc_hd__lpflow_lsbuf_lh_hl_isowell_tap_1",
+  "sky130_fd_sc_hd__lpflow_lsbuf_lh_hl_isowell_tap_2",
+  "sky130_fd_sc_hd__lpflow_lsbuf_lh_hl_isowell_tap_4",
+  "sky130_fd_sc_hd__lpflow_lsbuf_lh_isowell_4",
+  "sky130_fd_sc_hd__lpflow_lsbuf_lh_isowell_tap_1",
+  "sky130_fd_sc_hd__lpflow_lsbuf_lh_isowell_tap_2",
+  "sky130_fd_sc_hd__lpflow_lsbuf_lh_isowell_tap_4",
+]
+tiehi = { cell = "sky130_fd_sc_hd__conb_1", pin = "HI" }
+tielo = { cell = "sky130_fd_sc_hd__conb_1", pin = "LO" }
+# The constraint file of `abc -constr`: the cell that drives the inputs and the load of the
+# outputs in fF. Proposed placeholders until a design SDC exists.
+driving_cell = "sky130_fd_sc_hd__buf_2"
+load_ff = 10.0
+
+# Source paths are relative to the workspace root.
+[design.mac4]
+library = "sky130_hd"
+sources = ["bench/reference/smoke/mac4.sv"]
+top = "mac4"
+parameters = []
+target_ps = 2000

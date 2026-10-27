@@ -31,8 +31,13 @@ const BENCH_PACKAGES: [(&str, &str); 3] = [
 ];
 
 /// The packages that only `nix develop .#ref` needs: the external timing references
-/// (`OpenSTA`, `OpenROAD`).
-const REF_PACKAGES: [(&str, &str); 2] = [(".#opensta", "opensta"), (".#openroad", "openroad")];
+/// (`OpenSTA`, `OpenROAD`) and the reference synthesis tools (Yosys, kepler-formal).
+const REF_PACKAGES: [(&str, &str); 4] = [
+    (".#opensta", "opensta"),
+    (".#openroad", "openroad"),
+    (".#yosys", "yosys"),
+    (".#kepler-formal", "kepler-formal"),
+];
 
 /// The packages that only `nix develop .#synth` needs: the pinned workers (slang) and the RTL
 /// corpus (Ibex, the EPFL suite and sv-tests).
@@ -118,12 +123,15 @@ mod tests {
     }
 
     #[test]
-    fn ref_roots_the_timing_references_and_nothing_else_changes() {
+    fn ref_roots_the_reference_tools_and_nothing_else_changes() {
         let names: Vec<&str> = gcroot_packages(false, false, true)
             .iter()
             .map(|p| p.1)
             .collect();
-        assert_eq!(names, ["sky130-hd", "opensta", "openroad"]);
+        assert_eq!(
+            names,
+            ["sky130-hd", "opensta", "openroad", "yosys", "kepler-formal"]
+        );
     }
 
     #[test]

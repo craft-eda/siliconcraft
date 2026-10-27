@@ -17,6 +17,7 @@ mod labels;
 mod layers;
 mod lints;
 mod oracle;
+mod ref_synth;
 mod reference;
 mod runner;
 mod sat_budget;
@@ -120,7 +121,7 @@ enum Command {
         /// `nix develop .#synth` needs. CI does not use it.
         #[arg(long, requires = "gcroots")]
         synth: bool,
-        /// With `--gcroots`, also root `OpenSTA` and `OpenROAD`, which only
+        /// With `--gcroots`, also root `OpenSTA`, `OpenROAD`, Yosys and kepler-formal, which only
         /// `nix develop .#ref` needs. CI does not use it.
         #[arg(long = "ref", requires = "gcroots")]
         reference: bool,

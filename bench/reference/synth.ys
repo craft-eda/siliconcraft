@@ -1,0 +1,24 @@
+# The reference synthesis script of the benchmarks (issue #118, design section 10.3).
+# `cargo xtask bench ref-synth` replaces every {field} from bench/reference/synth.toml and
+# runs it with the pinned Yosys (`.#ref` shell). Yosys 0.70 reads SystemVerilog with its
+# built-in slang frontend (`read_slang`), so no `plugin -i slang` line is needed.
+#
+# Sources of the choices:
+#  - `abc -D <ps> -constr <file> -liberty <lib>` selects the script that ends in
+#    `buffer; upsize {D}; dnsize {D}; stime -p` (`help abc` of Yosys 0.70). Without
+#    `-constr` the script ends at `&nf {D}; &put`.
+#  - `synth -booth -arith_tree` runs the Booth multiplier mapping and the carry-save adder
+#    tree extraction (`help synth` of Yosys 0.70). `-noabc` leaves the mapping to the
+#    explicit `abc` call below.
+#  - `-dont_use` takes cell names with simple glob patterns, for `dfflibmap` and `abc`.
+#  - The constraint file holds the two lines `set_driving_cell <cell>` and
+#    `set_load <fF>` (`help abc` of Yosys 0.70).
+read_slang {sources} --top {top} {parameters}
+hierarchy -check -top {top}
+synth -flatten -booth -arith_tree -noabc -top {top}
+dfflibmap -liberty {lib} {dont_use_flags}
+abc -D {target_ps} -constr {constr_file} -liberty {lib} {dont_use_flags}
+setundef -zero
+hilomap -singleton -hicell {tiehi_cell} {tiehi_pin} -locell {tielo_cell} {tielo_pin}
+opt_clean -purge
+write_verilog -noattr {out}

@@ -1,0 +1,49 @@
+---
+title: Reference synthesis
+---
+
+## Decision
+
+The synthesis benchmarks compare our flow with an open reference: Yosys with ABC, driven by one checked-in script. Both tools, and the equivalence checker for the results, are pinned in the flake and available only in `nix develop .#ref` (Linux only):
+
+- **Yosys 0.70**, tag `v0.70` (commit `28ba3cb926fe376fa05ebfc1b921747d011d4557`), the nixpkgs package (`.#yosys`) of nixpkgs revision `3ec636362e1816bc2f0888fa0fa2c69f1bc9e504` (`flake.lock`); a `nix flake update` that moves it can change the result of the smoke test. Environment variable `SC_YOSYS`; the binary is `$SC_YOSYS/bin/yosys`. ISC. It reads SystemVerilog with its built-in slang frontend (`read_slang`).
+- **ABC** is the copy that Yosys 0.70 carries as a submodule, commit `6c5104934c90eb3cdef9ea063318f7588908a185` of `YosysHQ/abc`, built into Yosys and also installed as `yosys-abc`. It has no separate pin. Its licence is the permissive University of California licence in its `copyright.txt`.
+- **kepler-formal**, commit `48498cc5af5c42602d821ffb05d3f11a54a583e9` (version 0.5.0), in `nix/kepler-formal.nix` (`.#kepler-formal`). Environment variable `SC_KEPLER`; the binary is `$SC_KEPLER/bin/kepler-formal`. Apache-2.0. nixpkgs does not package it, so the derivation uses the build recipe of its own `nix/package.nix` at that commit, with the source and its submodules fetched by hash. The fetch deletes `regress/`, whose benchmark data is GPL-3.0-only, so it is not in the source closure.
+
+The tools are only run as separate processes by `cargo xtask bench`, never linked. They are not in the default shell, so `cargo xtask ci` never builds them. `cargo xtask cache --gcroots --ref` keeps them in the nix store.
+
+The reference script is `bench/reference/synth.ys`. Its inputs, the library entries (Liberty file, dont_use patterns, tie cells, driving cell and output load for the constraint file) and the design entries (sources, top, parameters, delay target in ps), are in `bench/reference/synth.toml`. `cargo xtask bench ref-synth` fills the `{fields}` of the script, writes the constraint file and runs Yosys. The script:
+
+```
+read_slang {sources} --top {top} {parameters}
+hierarchy -check -top {top}
+synth -flatten -booth -arith_tree -noabc -top {top}
+dfflibmap -liberty {lib} {dont_use_flags}
+abc -D {target_ps} -constr {constr_file} -liberty {lib} {dont_use_flags}
+setundef -zero
+hilomap -singleton -hicell {tiehi_cell} {tiehi_pin} -locell {tielo_cell} {tielo_pin}
+opt_clean -purge
+write_verilog -noattr {out}
+```
+
+`cargo xtask bench ref-synth` is the smoke test. It synthesises `bench/reference/smoke/mac4.sv` (a 4 by 4 multiplier that accumulates into a 12 bit register) with the sky130 hd typical library twice, requires byte-identical netlists, prints the cell count and the chip area from `stat -liberty`, and requires the expected 123 cells and 1182.384000 um^2. It then runs kepler-formal on the netlist of the first run against the netlist of the second, with the Liberty file as cell library, and requires its verdict `No difference was found.` A negative control then swaps one `xor2_1` for an `or2_1` (same pins) and requires the verdict `Difference was found.`; the tool exits with 0 in both cases, so the text is matched. That proves that the pinned binary runs and reads the netlists; it is not yet an equivalence check against the RTL. It is not part of CI.
+
+Where the entries come from:
+
+- **dont_use list.** The 36 cells of `DONT_USE_CELLS` in `flow/platforms/sky130hd/config.mk` of `The-OpenROAD-Project/OpenROAD-flow-scripts`, commit `64939f3717ad7c694199ba04cb98924b98022868` (the probe cells and the multi-power-domain `lpflow` cells), copied exactly into `bench/reference/synth.toml`. The tie cell `sky130_fd_sc_hd__conb_1` with pins `HI` and `LO` is the `TIEHI_CELL_AND_PORT` and `TIELO_CELL_AND_PORT` of the same file.
+- **Driving cell and output load** (`sky130_fd_sc_hd__buf_2`, 10 fF): `proposed` placeholders until a design SDC exists. The same file sets `ABC_DRIVER_CELL = sky130_fd_sc_hd__buf_1` and `ABC_LOAD_IN_FF = 5` for its own ABC call; they are not adopted.
+
+## Evidence
+
+- `-constr` selects the ABC script that ends in `buffer; upsize {D}; dnsize {D}; stime -p`. In `passes/techmap/abc.cc` at `v0.70`, `ABC_COMMAND_CTR` (with the constraint file) has that tail; `ABC_COMMAND_LIB` (without) ends at `&nf {D}; &put`. The smoke run shows the `upsize -D 2000` and `stime -p` commands in the ABC log.
+- The constraint file holds `set_driving_cell <cell>` and `set_load <fF>` (`help abc`); the load is in femtofarads.
+- `synth -booth -arith_tree` and `-dont_use` with glob patterns for `abc` and `dfflibmap` exist in Yosys 0.70 (`help synth`, `help abc`, `help dfflibmap`).
+- The yosys-slang plugin (renamed sv-elab upstream) is part of Yosys since v0.67. The plugin repository lists Yosys 0.59 to 0.66 as the versions it builds against, so a separate plugin pin does not fit Yosys 0.70. `read_slang` of the nixpkgs build works without `plugin -i slang`; the script has no such line.
+- kepler-formal: the LICENSES folder of the commit also holds GPL-3.0-only text. The REUSE file applies it only to generated benchmark data under `regress/`, which the build does not use.
+- nixpkgs at the locked revision packages Yosys 0.70, so no derivation of ours is needed for it.
+- The kepler-formal command line `kepler-formal -verilog -v lec <netlist1> <netlist2> <liberty>` is the first form of its `--help` text at the pinned commit. The Liberty reader warns that it leaves the truth table of latch-like clock gate cells uninitialised; the smoke design uses none.
+- Smoke result: Yosys 0.70 maps `mac4` to 123 cells, 1182.384000 um^2 (300.288 um^2 sequential), identical over two runs.
+
+## Revisit when
+
+The benchmark set needs another Yosys version, nixpkgs moves past 0.70 in a way that changes the result, or kepler-formal is packaged in nixpkgs.

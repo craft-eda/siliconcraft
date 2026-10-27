@@ -1,0 +1,409 @@
+//! `cargo xtask bench ref-synth`: runs the reference synthesis script on a sky130 design and
+//! reports area and cell count.
+//!
+//! The script is `bench/reference/synth.ys`, its inputs are in `bench/reference/synth.toml`.
+//! Yosys (ISC, `SC_YOSYS`) runs as a separate process from `nix develop .#ref`, never linked.
+//! The smoke design is synthesised twice; the two netlists must be byte-identical and the
+//! area and the cell count must be the expected ones. kepler-formal (`SC_KEPLER`) then checks
+//! the two netlists against each other, which proves that the pinned binary runs.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+
+/// The script, relative to the workspace root.
+const SCRIPT: &str = "bench/reference/synth.ys";
+/// The library and design entries, relative to the workspace root.
+const CONFIG: &str = "bench/reference/synth.toml";
+/// The design of the smoke test.
+const SMOKE: &str = "mac4";
+/// Cell count and area (um^2) of the smoke design as the pinned Yosys 0.70 maps it with the
+/// pinned sky130 Liberty file. They change only with the pinned tools, library or script.
+const EXPECTED_CELLS: u64 = 123;
+const EXPECTED_AREA: &str = "1182.384000";
+
+#[derive(Debug, Deserialize)]
+pub struct Cell {
+    pub cell: String,
+    pub pin: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Library {
+    pub liberty: String,
+    pub dont_use: Vec<String>,
+    pub tiehi: Cell,
+    pub tielo: Cell,
+    pub driving_cell: String,
+    pub load_ff: f64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Design {
+    pub library: String,
+    pub sources: Vec<String>,
+    pub top: String,
+    pub parameters: Vec<String>,
+    pub target_ps: u64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Config {
+    pub library: BTreeMap<String, Library>,
+    pub design: BTreeMap<String, Design>,
+}
+
+/// The files and paths that fill the fields of the script.
+pub struct Paths<'a> {
+    pub sources: &'a [PathBuf],
+    pub lib: &'a Path,
+    pub constr_file: &'a Path,
+    pub out: &'a Path,
+}
+
+/// The text of the constraint file of `abc -constr`.
+pub fn constr_text(lib: &Library) -> String {
+    format!(
+        "set_driving_cell {}\nset_load {}\n",
+        lib.driving_cell, lib.load_ff
+    )
+}
+
+/// The script with every `{field}` replaced. A field left over is an error.
+pub fn fill(template: &str, design: &Design, lib: &Library, paths: &Paths) -> Result<String> {
+    let join = |v: &[String]| v.join(" ");
+    let sources: Vec<String> = paths
+        .sources
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    let dont_use: Vec<String> = lib
+        .dont_use
+        .iter()
+        .map(|c| format!("-dont_use {c}"))
+        .collect();
+    let fields = [
+        ("sources", join(&sources)),
+        ("top", design.top.clone()),
+        ("parameters", join(&design.parameters)),
+        ("lib", paths.lib.display().to_string()),
+        ("dont_use_flags", join(&dont_use)),
+        ("target_ps", design.target_ps.to_string()),
+        ("constr_file", paths.constr_file.display().to_string()),
+        ("tiehi_cell", lib.tiehi.cell.clone()),
+        ("tiehi_pin", lib.tiehi.pin.clone()),
+        ("tielo_cell", lib.tielo.cell.clone()),
+        ("tielo_pin", lib.tielo.pin.clone()),
+        ("out", paths.out.display().to_string()),
+    ];
+    // Comment lines document the script and may name fields; only commands are filled.
+    let mut text = String::new();
+    for line in template.lines() {
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        let mut l = line.to_owned();
+        for (name, value) in &fields {
+            l = l.replace(&format!("{{{name}}}"), value);
+        }
+        if let Some(i) = l.find('{') {
+            bail!("unfilled field in the script near `{}`", &l[i..]);
+        }
+        text.push_str(&l);
+        text.push('\n');
+    }
+    Ok(text)
+}
+
+/// The cell count and the chip area as printed by `stat -liberty` for the top module.
+pub fn parse_stat(report: &str) -> Option<(u64, String)> {
+    let mut cells = None;
+    let mut area = None;
+    for l in report.lines() {
+        let t = l.trim();
+        // `123 1.18E+03 cells`: the count, the area in scientific form, `cells`.
+        if t.ends_with(" cells")
+            && let Some(first) = t.split_whitespace().next()
+            && let Ok(n) = first.parse::<u64>()
+        {
+            cells = Some(n);
+        }
+        if let Some(rest) = t.strip_prefix("Chip area for module")
+            && let Some((_, a)) = rest.rsplit_once(':')
+            && a.trim().parse::<f64>().is_ok()
+        {
+            area = Some(a.trim().to_owned());
+        }
+    }
+    Some((cells?, area?))
+}
+
+/// Runs `yosys -q -p <script>` and returns the standard output.
+fn yosys(bin: &Path, args: &[&str]) -> Result<String> {
+    let out = Command::new(bin)
+        .args(args)
+        .output()
+        .with_context(|| format!("cannot run {}", bin.display()))?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    if !out.status.success() {
+        bail!(
+            "yosys exited with {}:\n{text}{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(text)
+}
+
+/// Synthesises `design` into `out` and returns the cell count and the area of the netlist.
+fn synthesise(
+    root: &Path,
+    bin: &Path,
+    cfg: &Config,
+    name: &str,
+    lib_root: &Path,
+    dir: &Path,
+    out: &Path,
+) -> Result<(u64, String)> {
+    let design = cfg
+        .design
+        .get(name)
+        .with_context(|| format!("{CONFIG}: no design `{name}`"))?;
+    let lib = cfg
+        .library
+        .get(&design.library)
+        .with_context(|| format!("{CONFIG}: no library `{}`", design.library))?;
+    let lib_file = lib_root.join(&lib.liberty);
+    if !lib_file.is_file() {
+        bail!("{} does not exist", lib_file.display());
+    }
+    let constr = dir.join("constr.txt");
+    std::fs::write(&constr, constr_text(lib))?;
+    let sources: Vec<PathBuf> = design.sources.iter().map(|s| root.join(s)).collect();
+    let template = std::fs::read_to_string(root.join(SCRIPT))
+        .with_context(|| format!("cannot read {SCRIPT}"))?;
+    let script = fill(
+        &template,
+        design,
+        lib,
+        &Paths {
+            sources: &sources,
+            lib: &lib_file,
+            constr_file: &constr,
+            out,
+        },
+    )?;
+    let script_file = dir.join("synth.ys");
+    std::fs::write(&script_file, script)?;
+    yosys(bin, &["-q", "-s", &script_file.display().to_string()])?;
+    let stat = format!(
+        "read_liberty -lib {lib}; read_verilog {out}; hierarchy -top {top}; stat -liberty {lib}",
+        lib = lib_file.display(),
+        out = out.display(),
+        top = design.top
+    );
+    let report = yosys(bin, &["-p", &stat])?;
+    parse_stat(&report).with_context(|| format!("no area in the stat report:\n{report}"))
+}
+
+/// Runs kepler-formal (combinational check, `-v lec`) of netlist `a` against netlist `b` with
+/// the Liberty file as cell library and returns its combined output.
+fn kepler(bin: &Path, dir: &Path, a: &Path, b: &Path, lib: &Path) -> Result<String> {
+    // The tool writes miter logs into its working folder.
+    let out = Command::new(bin)
+        .current_dir(dir)
+        .args(["-verilog", "-v", "lec"])
+        .args([a, b, lib])
+        .output()
+        .with_context(|| format!("cannot run {}", bin.display()))?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    if !out.status.success() {
+        bail!("kepler-formal exited with {}:\n{text}", out.status);
+    }
+    Ok(text)
+}
+
+/// The netlist with its first `xor2_1` cell replaced by an `or2_1`, which has the same pins.
+pub fn perturb(netlist: &str) -> Result<String> {
+    const XOR: &str = "sky130_fd_sc_hd__xor2_1 ";
+    if !netlist.contains(XOR) {
+        bail!("the netlist has no {XOR}cell to swap");
+    }
+    Ok(netlist.replacen(XOR, "sky130_fd_sc_hd__or2_1 ", 1))
+}
+
+/// Runs the reference script twice on the smoke design, prints area and cell count, and
+/// checks that both netlists are identical and match the expected result.
+pub fn run(root: &Path) -> Result<()> {
+    let hd = std::env::var_os("SC_SKY130_HD")
+        .context("SC_SKY130_HD is not set (run inside `nix develop .#ref`)")?;
+    let yroot = std::env::var_os("SC_YOSYS")
+        .context("SC_YOSYS is not set (run inside `nix develop .#ref`)")?;
+    let bin = Path::new(&yroot).join("bin/yosys");
+    if !bin.is_file() {
+        bail!("{} does not exist", bin.display());
+    }
+    let cfg: Config = toml::from_str(
+        &std::fs::read_to_string(root.join(CONFIG))
+            .with_context(|| format!("cannot read {CONFIG}"))?,
+    )
+    .with_context(|| format!("bad {CONFIG}"))?;
+    let version = yosys(&bin, &["-V"])?;
+    println!("{}", version.trim());
+    let tmp = tempfile::tempdir().context("cannot create a temporary folder")?;
+    let mut netlists = Vec::new();
+    let mut netlist_files = Vec::new();
+    let mut result = None;
+    for run in 0..2 {
+        let dir = tmp.path().join(run.to_string());
+        std::fs::create_dir(&dir)?;
+        let out = dir.join("netlist.v");
+        let stat = synthesise(root, &bin, &cfg, SMOKE, Path::new(&hd), &dir, &out)?;
+        netlists.push(std::fs::read(&out)?);
+        netlist_files.push(out);
+        result = Some(stat);
+    }
+    if netlists[0] != netlists[1] {
+        bail!("two runs of the reference script wrote different netlists");
+    }
+    let (cells, area) = result.context("no run")?;
+    println!("{SMOKE} (sky130_hd, 2 runs identical): {cells} cells, area {area} um^2");
+    if cells != EXPECTED_CELLS || area != EXPECTED_AREA {
+        bail!(
+            "{SMOKE}: {cells} cells, area {area}, expected {EXPECTED_CELLS} cells, area \
+             {EXPECTED_AREA}\n{}\nA nixpkgs bump (a new Yosys or ABC) is the likely cause; \
+             check the pinned revision on the design page",
+            version.trim()
+        );
+    }
+    let kroot = std::env::var_os("SC_KEPLER")
+        .context("SC_KEPLER is not set (run inside `nix develop .#ref`)")?;
+    let kbin = Path::new(&kroot).join("bin/kepler-formal");
+    if !kbin.is_file() {
+        bail!("{} does not exist", kbin.display());
+    }
+    let lib = Path::new(&hd).join(&cfg.library[&cfg.design[SMOKE].library].liberty);
+    let text = kepler(
+        &kbin,
+        tmp.path(),
+        &netlist_files[0],
+        &netlist_files[1],
+        &lib,
+    )?;
+    // The tool prints "No difference was found." for equivalent designs.
+    let verdict = text
+        .lines()
+        .find(|l| l.contains("No difference was found"))
+        .with_context(|| format!("kepler-formal found no equivalence verdict:\n{text}"))?;
+    // Negative control: one `xor2_1` replaced by an `or2_1` (same pins) must be found.
+    // The tool exits with 0 either way, so the verdict is matched in its text.
+    let good = std::fs::read_to_string(&netlist_files[0])?;
+    let bad = perturb(&good)?;
+    let bad_file = tmp.path().join("perturbed.v");
+    std::fs::write(&bad_file, bad)?;
+    let bad_text = kepler(&kbin, tmp.path(), &netlist_files[0], &bad_file, &lib)?;
+    if !bad_text.contains("] Difference was found") {
+        bail!("kepler-formal did not find the swapped cell:\n{bad_text}");
+    }
+    println!(
+        "kepler-formal (negative control, one xor2_1 swapped for or2_1): Difference was found."
+    );
+    println!(
+        "kepler-formal (netlist of run 1 against run 2): {}",
+        verdict.rsplit("] ").next().unwrap_or(verdict)
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> Config {
+        toml::from_str(include_str!("../../bench/reference/synth.toml")).unwrap()
+    }
+
+    fn filled(template: &str) -> Result<String> {
+        let cfg = config();
+        let d = &cfg.design[SMOKE];
+        let l = &cfg.library[&d.library];
+        fill(
+            template,
+            d,
+            l,
+            &Paths {
+                sources: &[PathBuf::from("/s/a.sv")],
+                lib: Path::new("/l/x.lib"),
+                constr_file: Path::new("/c.txt"),
+                out: Path::new("/o.v"),
+            },
+        )
+    }
+
+    #[test]
+    fn checked_in_script_fills_completely() {
+        let text = filled(include_str!("../../bench/reference/synth.ys")).unwrap();
+        assert!(text.contains("read_slang /s/a.sv --top mac4 \n"), "{text}");
+        assert!(
+            text.contains(
+                "abc -D 2000 -constr /c.txt -liberty /l/x.lib -dont_use sky130_fd_sc_hd__probe_p_8"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("-dont_use sky130_fd_sc_hd__lpflow_bleeder_1 "),
+            "{text}"
+        );
+        assert!(text.contains("hilomap -singleton -hicell sky130_fd_sc_hd__conb_1 HI -locell sky130_fd_sc_hd__conb_1 LO\n"), "{text}");
+        assert!(text.ends_with("write_verilog -noattr /o.v\n"), "{text}");
+        assert!(!text.contains('#'));
+    }
+
+    #[test]
+    fn perturbation_swaps_only_the_first_xor() {
+        let n = "a sky130_fd_sc_hd__xor2_1 u1 (); sky130_fd_sc_hd__xor2_1 u2 ();";
+        assert_eq!(
+            perturb(n).unwrap(),
+            "a sky130_fd_sc_hd__or2_1 u1 (); sky130_fd_sc_hd__xor2_1 u2 ();"
+        );
+        assert!(perturb("none").is_err());
+    }
+
+    #[test]
+    fn unknown_field_is_an_error() {
+        let e = filled("read {nope}\n").unwrap_err().to_string();
+        assert!(e.contains("unfilled field") && e.contains("{nope}"), "{e}");
+    }
+
+    #[test]
+    fn constraint_file_has_the_two_lines() {
+        let cfg = config();
+        assert_eq!(
+            constr_text(&cfg.library["sky130_hd"]),
+            "set_driving_cell sky130_fd_sc_hd__buf_2\nset_load 10\n"
+        );
+    }
+
+    #[test]
+    fn stat_is_read_from_a_report() {
+        let r = "      106        - wires\n      123 1.18E+03 cells\n   Chip area for module '\\mac4': 1182.384000\n";
+        assert_eq!(parse_stat(r), Some((123, "1182.384000".to_owned())));
+        assert_eq!(parse_stat("no stat\n"), None);
+    }
+
+    #[test]
+    fn missing_variable_is_named() {
+        // SC_YOSYS is not set in the unit test environment of CI.
+        if std::env::var_os("SC_YOSYS").is_none() {
+            let e = run(Path::new(".")).unwrap_err().to_string();
+            assert!(e.contains("is not set"), "{e}");
+        }
+    }
+}
