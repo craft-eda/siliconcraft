@@ -4,6 +4,7 @@
 //!   objects, the net hypergraph with pin offsets, and the row segments.
 //! - [`mod@hpwl`]: exact half-perimeter wirelength, the convention of the ISPD 2005 contest.
 //! - [`mod@check`]: the legality checker.
+//! - [`gp`]: global placement; today the spectral transforms of the electrostatic solver.
 //! - [`codes`]: the diagnostic codes (`PLC`).
 //! - [`knobs`]: the knob namespaces, empty for now.
 //!
@@ -11,6 +12,7 @@
 
 pub mod check;
 pub mod codes;
+pub mod gp;
 pub mod hpwl;
 pub mod knobs;
 pub mod model;

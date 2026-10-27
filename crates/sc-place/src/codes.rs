@@ -1,5 +1,6 @@
-//! The diagnostic codes of this crate. Ranges: `PLC00xx` model, `PLC01xx` legality checker.
-//! Later work adds its own ranges (wirelength 02xx, spectral 030x, density 031x, solver 04xx,
+//! The diagnostic codes of this crate. Ranges: `PLC00xx` model, `PLC01xx` legality checker,
+//! `PLC030x` spectral transforms.
+//! Later work adds its own ranges (wirelength 02xx, density 031x, solver 04xx,
 //! mixed size 05xx, legalisation 06xx, detailed placement 07xx, timing weights 08xx).
 
 use sc_api::diag::{Code, CodeInfo};
@@ -43,6 +44,9 @@ pub const ORIENTATION: Code = Code::error("PLC0105");
 pub const OVERLAP_TRUNCATED: Code = Code::note("PLC0106");
 /// The placement is not legal yet, reported by `place.check` with `require: report`.
 pub const NOT_LEGAL_YET: Code = Code::note("PLC0107");
+
+/// The bin count of the spectral transforms is not a power of two in range.
+pub const BAD_BINS: Code = Code::error("PLC0301");
 
 /// A kind of violation: its code and the name used in metrics (`place.violations.<name>`).
 pub struct Kind {
@@ -172,6 +176,11 @@ pub const CODES: &[CodeInfo] = &[
         code: NOT_LEGAL_YET,
         summary: "placement not legal yet",
         explanation: "`place.check` ran with `require: report` on a placement with violations, as for an intermediate placement before legalisation. The message gives the count of each kind of violation that was found, and a lower bound where the overlap search stopped at its pair cap. The step succeeds. With `require: legal` the same violations are the errors `PLC0101` to `PLC0105`. Severity: note.",
+    },
+    CodeInfo {
+        code: BAD_BINS,
+        summary: "bin count is not a power of two in range",
+        explanation: "The bin count of the electrostatic grid, the side of the map the cosine transforms work on, is not a power of two from 2 to 4096. The message gives the count. Choose a power of two in that range. Severity: error.",
     },
 ];
 

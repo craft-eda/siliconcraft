@@ -13,6 +13,8 @@ sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
 sc-kernel = { path = "../sc-kernel" }
+libm = { workspace = true }
+rustfft = "=6.4.1"
 
 [dev-dependencies]
 sc-io = { path = "../sc-io" }

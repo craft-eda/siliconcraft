@@ -2,11 +2,11 @@
 
 ## Purpose
 
-Layer 3, see `xtask/layers.toml`. Owns the placement engines. Today: the placement model (`model.rs`), exact HPWL (`hpwl.rs`), the legality checker (`check.rs`), the codes (`codes.rs`) and the empty knob structs per namespace (`knobs.rs`). The commands that call it live in `sc-app` (`place/`).
+Layer 3, see `xtask/layers.toml`. Owns the placement engines. Today: the placement model (`model.rs`), exact HPWL (`hpwl.rs`), the legality checker (`check.rs`), the spectral transforms of the electrostatic solver (`gp/spectral.rs`), the codes (`codes.rs`) and the empty knob structs per namespace (`knobs.rs`). The commands that call it live in `sc-app` (`place/`).
 
-- Depends on `sc-api`, `sc-core`, `sc-db` and `sc-kernel`. `sc-io` and `sc-libbuild` are dev-dependencies of the tests (Bookshelf fixtures).
-- Codes use the prefix `PLC`, in `CODES`. Ranges: `PLC00xx` model, `PLC01xx` checker; later work takes `02xx` wirelength, `030x` spectral, `031x` density, `04xx` solver, `05xx` mixed size, `06xx` legalisation, `070x` swap and reordering, `075x` matching, `08xx` timing weights.
-- Design page: `placement-model.md`. Test: `nix develop -c cargo nextest run -p sc-place`.
+- Depends on `sc-api`, `sc-core`, `sc-db` and `sc-kernel`, and `rustfft` (pinned) and `libm` for the transforms. `sc-io` and `sc-libbuild` are dev-dependencies of the tests (Bookshelf fixtures).
+- Codes use the prefix `PLC`, in `CODES`. Ranges: `PLC00xx` model, `PLC01xx` checker, `PLC0301` spectral (bin count); later work takes `02xx` wirelength, `031x` density, `04xx` solver, `05xx` mixed size, `06xx` legalisation, `070x` swap and reordering, `075x` matching, `08xx` timing weights.
+- Design pages: `placement-model.md`, `global-placement.md`. Test: `nix develop -c cargo nextest run -p sc-place`.
 
 ## Invariants
 
@@ -17,6 +17,7 @@ Layer 3, see `xtask/layers.toml`. Owns the placement engines. Today: the placeme
 - The model walks a hierarchy in which every module has one instance (`design.uniquify`) with `sc_db::hier`; a shared module is `PLC0003`.
 - Parallel work uses only `sc-kernel` building blocks. Float sums are fixed point (`hpwl_f64`).
 - No `HashMap` iteration reaches output (the pin tables are lookups only).
+- The spectral transforms use `FftPlannerScalar` (no vector kernels) and `libm` twiddles, so their bits do not depend on the thread count or the vector kernels (`rustfft`'s internal twiddles use the platform maths library, so bits can differ across platforms); one row per `for_chunks_mut` task. `idct2(dct2(a)) == a` with no factor left to the caller.
 
 ## Recurring mistakes
 
