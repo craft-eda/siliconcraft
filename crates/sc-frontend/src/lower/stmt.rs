@@ -35,8 +35,9 @@ use super::Cx;
 use super::Reads;
 use super::expr::expr;
 use super::expr::support::{
-    case_hit, compound, const_cone, const_of, const_value, emit_op, expr_kids, expr_node,
-    expr_span, kval, packed_type, slice_value, static_hit, sx, truth_value, value_width,
+    case_hit, compound, const_cone, const_of, const_value, covers_all, emit_op, expr_kids,
+    expr_node, expr_span, four_state_sel, kval, packed_type, slice_value, static_hit, sx,
+    truth_value, value_width,
 };
 use super::expr::{BitSel, Level};
 use super::lvalue::{Target, targets};
@@ -80,6 +81,9 @@ pub(crate) struct Done {
     pub outside_writes: Vec<(u32, Span)>,
     /// The writes of which only some bits were inside the variable: variable and place.
     pub partial_writes: Vec<(u32, Span)>,
+    /// The `case` statements whose items cover every two-state value of a four-state selector
+    /// and that have no `default`: only an x or z selector takes their no-match path.
+    pub xz_cases: Vec<Span>,
     /// The loop iterations that were unrolled.
     pub iters: u64,
     /// The subroutine calls that were inlined.
@@ -443,6 +447,7 @@ pub(crate) struct Exec<'e> {
     outside_writes: Vec<(u32, Span)>,
     /// The writes of which only some bits were inside their variable.
     partial_writes: Vec<(u32, Span)>,
+    xz_cases: Vec<Span>,
     iters: u64,
     calls: u64,
     limit: u64,
@@ -474,6 +479,7 @@ impl<'e> Exec<'e> {
             undef: Vec::new(),
             outside_writes: Vec::new(),
             partial_writes: Vec::new(),
+            xz_cases: Vec::new(),
             iters: 0,
             calls: 0,
             limit,
@@ -500,6 +506,7 @@ impl<'e> Exec<'e> {
             undef: self.undef,
             outside_writes: self.outside_writes,
             partial_writes: self.partial_writes,
+            xz_cases: self.xz_cases,
             iters: self.iters,
             calls: self.calls,
         }
@@ -1476,7 +1483,7 @@ impl<'e> Exec<'e> {
                 for r in roots {
                     hits.push(self.cond_of(cx, *r)?);
                 }
-                self.select(cx, hits, bodies, tail, check, &span)
+                self.select(cx, hits, bodies, tail, check, &span, false)
             }
             Sink::Case(s) => self.sink_case(cx, s, roots),
             Sink::LoopCond => {
@@ -1609,11 +1616,27 @@ impl<'e> Exec<'e> {
             hits.push(item_hit);
             bodies.push(it.body);
         }
-        self.select(cx, hits, bodies, *default, *check, span)
+        // Items that match every two-state value leave a two-state selector no path that
+        // matches none (IEEE 1800-2023 12.5); a four-state one takes it only when it is x or z.
+        let all: Vec<u32> = items
+            .iter()
+            .flat_map(|it| it.matches.iter().copied())
+            .collect();
+        let covered = covers_all(cx, *kind, *sel, &all)?;
+        let four = four_state_sel(cx, *sel)?;
+        if covered && four && default.is_none() {
+            self.xz_cases.push(*span);
+        }
+        self.select(cx, hits, bodies, *default, *check, span, covered && !four)
     }
 
     /// Sets up the run of a selection with the conditions `hits` of its items: prunes what the
-    /// constants decide, then runs the bodies and merges.
+    /// constants decide, then runs the bodies and merges. `full` says that some item always
+    /// matches, so there is no path that matches none.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parts of one selection statement, as the case and if chains give them"
+    )]
     fn select(
         &mut self,
         cx: &mut Cx<'_>,
@@ -1622,6 +1645,7 @@ impl<'e> Exec<'e> {
         default: Option<u32>,
         check: Check,
         span: &Span,
+        full: bool,
     ) -> R<()> {
         let onehot = matches!(check, Check::Unique | Check::Unique0);
         let mut kept: Vec<(Cond, u32)> = Vec::new();
@@ -1660,7 +1684,7 @@ impl<'e> Exec<'e> {
             if onehot {
                 // The paths that match no item: the default, or, for `unique0`, no body. A
                 // `unique` selection without a default has no such path.
-                if default.is_some() || check == Check::Unique0 {
+                if !full && (default.is_some() || check == Check::Unique0) {
                     let mut any = Cond::Never;
                     for (h, _) in &kept {
                         any = any.or(*h, cx, span)?;
@@ -1672,6 +1696,11 @@ impl<'e> Exec<'e> {
                         self.tasks.push(Task::Stmt(b));
                     }
                     return Ok(());
+                }
+            } else if full {
+                // The last item matches whenever the others do not.
+                if let Some(last) = entries.last_mut() {
+                    last.0 = Cond::Always;
                 }
             } else {
                 entries.push((Cond::Always, default));
@@ -2133,7 +2162,7 @@ pub(crate) fn value(cx: &mut Cx<'_>, ext: &mut dyn Reads, layouts: &Layouts, e: 
     let v = ex.out.take();
     let done = ex.finish();
     cx.fold.peak_run(done.iters, done.calls);
-    super::proc::undefined_reads(cx, &done.undef);
+    super::proc::undefined_reads(cx, &done.undef, &done.xz_cases);
     super::proc::outside_writes(cx, &done.outside_writes, &done.partial_writes);
     v.ok_or_else(|| Diagnostic::new(RTL0252, "the expression gave no value"))
 }

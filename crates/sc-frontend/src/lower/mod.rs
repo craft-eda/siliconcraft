@@ -279,6 +279,10 @@ pub fn lower_checked(
             let peaks = fold.peaks();
             diags.extend(fold.finish());
             sort_diags(&mut diags);
+            // An error that a module reports with its notes (`RTL0258`) fails the run too.
+            if diags.iter().any(|d| d.severity() == Severity::Error) {
+                return Err(diags);
+            }
             Ok(Lowered {
                 ir,
                 tops,

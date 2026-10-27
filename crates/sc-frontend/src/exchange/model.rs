@@ -348,6 +348,10 @@ pub struct Sub {
     pub args: Vec<SubArg>,
     /// The body, a statement.
     pub body: u32,
+    /// The static variables of the subroutine (IEEE 1800-2023 13.3.1 and 13.4.2), ascending:
+    /// arguments, the result and local variables that keep their value from one call to the
+    /// next. Each is of kind `local` and has no initial value.
+    pub statics: Vec<u32>,
     /// Where it appears.
     pub span: Span,
 }

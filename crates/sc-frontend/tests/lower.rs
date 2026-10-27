@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 57] = [
+const RECORDED: [&str; 67] = [
     "arrays",
     "casez_casex_inside",
     "clog2_runtime",
@@ -66,12 +66,22 @@ const RECORDED: [&str; 57] = [
     "params_generate",
     "positional_cell",
     "recursive_instance",
+    "redefinition",
     "rom_param",
     "rom_param_big",
     "rom_param_shapes",
     "selects",
+    "static_case_decoder",
+    "static_case_xz",
     "static_generate",
+    "static_init",
     "static_local",
+    "static_output_path",
+    "static_read_first",
+    "static_result_path",
+    "static_subroutines",
+    "static_three_contexts",
+    "static_two_calls",
     "struct_init",
     "too_many_errors",
     "tristate",
@@ -85,7 +95,7 @@ const RECORDED: [&str; 57] = [
 /// The recorded cases without a golden, with the first error code of their lowering, or
 /// `exchange:<name>` for a case whose exchange holds an error diagnostic, which the commands
 /// refuse before lowering; `<name>` is the slang name of the first one.
-const NO_GOLDEN: [(&str, &str); 29] = [
+const NO_GOLDEN: [(&str, &str); 36] = [
     ("clog2_runtime", "RTL0302"),
     ("const_xz", "RTL0201"),
     ("dpi", "RTL0302"),
@@ -111,7 +121,14 @@ const NO_GOLDEN: [(&str, &str); 29] = [
         "exchange:PositionalConnectionToUndefinedModule",
     ),
     ("recursive_instance", "exchange:MaxInstanceDepthExceeded"),
+    ("redefinition", "exchange:Redefinition"),
     ("rom_param_big", "exchange:ConstEvalExceededMaxSize"),
+    ("static_case_xz", "RTL0258"),
+    ("static_init", "RTL0302"),
+    ("static_output_path", "RTL0258"),
+    ("static_read_first", "RTL0258"),
+    ("static_result_path", "RTL0258"),
+    ("static_two_calls", "RTL0258"),
     ("struct_init", "RTL0302"),
     ("too_many_errors", "exchange:UndeclaredIdentifier"),
     ("unsupported_mix", "RTL0302"),
@@ -296,6 +313,23 @@ fn recorded_cases_without_golden_fail_as_listed() {
             .unwrap_or_else(|| panic!("{name}: no error in {errs:?}"));
         assert_eq!(first.code().as_str(), why, "{name}: {}", first.message);
     }
+}
+
+#[test]
+fn static_reads_name_the_x_or_z_path_of_a_case_only_when_there_is_one() {
+    // A four-state selector whose items cover every two-state value: only x or z matches none.
+    let msg = |name: &str| {
+        let errs = lower(&recorded(name), &LowerOptions::defaults(), None).unwrap_err();
+        assert_eq!(errs.len(), 1, "{name}: {errs:#?}");
+        assert_eq!(errs[0].code().as_str(), "RTL0258");
+        errs[0].message.clone()
+    };
+    assert_eq!(
+        msg("static_case_xz"),
+        "bits [3:0] of `dec`, a static variable of subroutine `dec`, are read before the call writes them, so they would hold the value of an earlier call (IEEE 1800-2023 13.3.2); the path where the selector of the `case` at static_case_xz.sv:316..444 is x or z matches no item and leaves them unwritten; declare the subroutine `automatic` or assign them first"
+    );
+    // A function without a `case` has no such path to name.
+    assert!(!msg("static_two_calls").contains("x or z"));
 }
 
 #[test]

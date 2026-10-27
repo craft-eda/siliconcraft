@@ -195,6 +195,8 @@ pub const RTL0255: Code = Code::error("RTL0255");
 pub const RTL0256: Code = Code::error("RTL0256");
 /// A constant select sticks out of an element that a computed index selects.
 pub const RTL0257: Code = Code::error("RTL0257");
+/// A static variable of a subroutine is read before the call writes it.
+pub const RTL0258: Code = Code::error("RTL0258");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::note("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -769,6 +771,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Several plain `always` procedures write one variable. It would be a temporary of each of them, with no driver, if each assigns all of it before it reads it, but the check of one of the procedures that name it stopped before it could tell: it needs more steps than the limit of 4194304 (proposed), or a subroutine that the procedure calls calls itself. The variable keeps its drivers, so its writers are reported as `RTL0202`. The message names the variable, the procedure and the reason. Call fewer nested subroutines from the procedure, or give the variable to one procedure. Severity: note.",
     },
     CodeInfo {
+        code: RTL0258,
+        summary: "static variable of a subroutine read before the call writes it",
+        explanation: "A subroutine that is not `automatic` has static arguments, result and local variables (IEEE 1800-2023 13.3.1, page 339, and 13.4.2, page 344), which keep their values from one call to the next (13.3.2, page 339). A call is inlined with fresh variables, as for an `automatic` subroutine; that gives the same values only when the call writes each static variable before it reads it. This call reads bits of one on a path where the call has not written them, so it would see the value of an earlier call: an argument or a local read before it is assigned, an output argument that a path does not assign, or a result that a path does not assign. A `case` whose constant items cover every value of a two-state selector has no path that matches no item (12.5, page 320); with a four-state selector and no `default`, an x or z selector matches no item, and when the run has such a `case` the message says that its no-match path leaves the variable unwritten. The message names the variable, the subroutine and the bits. Assign the variable on every path before the read, or declare the subroutine `automatic`. Severity: error.",
+    },
+    CodeInfo {
         code: RTL0241,
         summary: "clock cannot be told from a reset",
         explanation: "An edge-sensitive procedure has two events and the outer `if` of its body tests neither of them as a reset, so either could be the clock. The message names the events. Test the reset signal in the outer `if`. Severity: error.",
@@ -989,6 +996,7 @@ mod tests {
             (RTL0255, "error"),
             (RTL0256, "error"),
             (RTL0257, "error"),
+            (RTL0258, "error"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),

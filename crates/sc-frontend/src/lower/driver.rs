@@ -181,7 +181,7 @@ pub(crate) struct Drivers<'a> {
 }
 
 /// The text of a span for a message: `file:start..end`.
-fn at(cx: &Cx<'_>, span: &Span) -> String {
+pub(crate) fn at(cx: &Cx<'_>, span: &Span) -> String {
     format!("{}:{}..{}", file_path(cx.ex, span), span.start, span.end)
 }
 

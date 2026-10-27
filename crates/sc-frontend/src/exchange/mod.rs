@@ -487,6 +487,7 @@ pub mod build {
                     })
                     .collect(),
                 body,
+                statics: Vec::new(),
                 span: span(),
             });
             idx(self.m.subs.len() - 1)

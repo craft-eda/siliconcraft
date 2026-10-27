@@ -282,6 +282,9 @@ fn walk_module<E>(m: u32, module: &Module, f: Visit<'_, E>) -> Result<(), E> {
             f(&s, r(Tab::Var, "args.var", a.var))?;
         }
         f(&s, r(Tab::Stmt, "body", sub.body))?;
+        for v in &sub.statics {
+            f(&s, r(Tab::Var, "statics", *v))?;
+        }
         span_ref(&s, &sub.span, f)?;
     }
     Ok(())

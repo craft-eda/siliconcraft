@@ -305,7 +305,7 @@ tests/chapter-6/6.24.3--bitstream_cast.sv	ok
 tests/chapter-6/6.5--variable_assignment.sv	ok
 tests/chapter-6/6.5--variable_mixed_assignments.sv	RTL0202
 tests/chapter-6/6.5--variable_multiple_assignments.sv	RTL0202
-tests/chapter-6/6.5--variable_redeclare.sv	RTL0131
+tests/chapter-6/6.5--variable_redeclare.sv	RTL0401
 tests/chapter-6/6.6.7--nettype.sv	RTL0302
 tests/chapter-6/6.6.7--nettype_resolution_fn.sv	RTL0302
 tests/chapter-6/6.6.8--interconnect.sv	RTL0302

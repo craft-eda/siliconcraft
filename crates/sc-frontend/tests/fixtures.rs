@@ -14,7 +14,7 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 57] = [
+const CASES: [&str; 67] = [
     "arrays",
     "casez_casex_inside",
     "clog2_runtime",
@@ -58,12 +58,22 @@ const CASES: [&str; 57] = [
     "params_generate",
     "positional_cell",
     "recursive_instance",
+    "redefinition",
     "rom_param",
     "rom_param_big",
     "rom_param_shapes",
     "selects",
+    "static_case_decoder",
+    "static_case_xz",
     "static_generate",
+    "static_init",
     "static_local",
+    "static_output_path",
+    "static_read_first",
+    "static_result_path",
+    "static_subroutines",
+    "static_three_contexts",
+    "static_two_calls",
     "struct_init",
     "too_many_errors",
     "tristate",
@@ -75,7 +85,7 @@ const CASES: [&str; 57] = [
 ];
 
 /// The cases whose exchange holds an error diagnostic.
-const ERROR_CASES: [&str; 18] = [
+const ERROR_CASES: [&str; 19] = [
     "include_abs",
     "include_abs_here",
     "include_abs_nope",
@@ -92,6 +102,7 @@ const ERROR_CASES: [&str; 18] = [
     "library_params",
     "positional_cell",
     "recursive_instance",
+    "redefinition",
     "rom_param_big",
     "too_many_errors",
 ];
@@ -285,6 +296,24 @@ fn unsupported_range_has_its_own_records() {
             .iter()
             .any(|e| matches!(e, Expr::Unsupported { use_, .. } if *use_ as usize == slice))
     );
+}
+
+/// A name declared twice in one scope is slang's `Redefinition`, an error of the exchange
+/// (`RTL0401`), and the second declaration has a name of its own, so the exchange reads
+/// without the worker error `RTL0131`.
+#[test]
+fn redefinition_is_an_error_and_names_stay_unique() {
+    use sc_frontend::exchange::model::DiagSeverity;
+    let bytes = fs::read(crate_dir().join("tests/exchange/redefinition.json")).expect("fixture");
+    let ex = read(&bytes).expect("the exchange reads");
+    let d: Vec<_> = ex
+        .diags
+        .iter()
+        .map(|d| (d.severity, d.name.as_str()))
+        .collect();
+    assert_eq!(d, [(DiagSeverity::Error, "Redefinition")]);
+    let names: Vec<&str> = ex.modules[0].vars.iter().map(|v| v.name.as_str()).collect();
+    assert_eq!(names, ["a", "y", "v", "v$redefined1"]);
 }
 
 /// Placeholders stand for invalid nodes only when slang reports an error, so a consumer

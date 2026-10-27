@@ -1,0 +1,9 @@
+sc.word 1
+module "static_subroutines" {
+  %0 = input "x" : i4 loc "static_subroutines.sv" 242..243
+  %1 = not %0 : i4 loc "static_subroutines.sv" 414..416
+  %2 = const 0x1 : i4 loc "static_subroutines.sv" 517..521
+  %3 = add %0, %2 : i4 loc "static_subroutines.sv" 513..521
+  output "y" %1 loc "static_subroutines.sv" 268..269
+  output "z" %3 loc "static_subroutines.sv" 294..295
+}

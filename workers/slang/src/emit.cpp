@@ -52,6 +52,7 @@
 #include "slang/ast/types/NetType.h"
 #include "slang/diagnostics/DiagnosticEngine.h"
 #include "slang/diagnostics/Diagnostics.h"
+#include "slang/diagnostics/LookupDiags.h"
 #include "slang/diagnostics/PreprocessorDiags.h"
 #include "slang/parsing/KnownSystemName.h"
 #include "slang/syntax/AllSyntax.h"
@@ -230,10 +231,14 @@ struct Mod {
     std::vector<std::string> insts;
     std::vector<std::string> subs;
     std::unordered_map<const Symbol*, uint32_t> varOf;
+    // The names of the variables that are not local.
+    std::unordered_set<std::string> moduleNames;
     // Symbols that the schema cannot hold, and the record of the construct.
     std::unordered_map<const Symbol*, uint32_t> unsupSym;
     std::unordered_map<const SubroutineSymbol*, uint32_t> subOf;
     std::unordered_map<const SubroutineSymbol*, uint32_t> dpiOf;
+    // The static variables of each subroutine without an initial value, in registration order.
+    std::unordered_map<const Symbol*, std::vector<uint32_t>> staticsOf;
     std::vector<const SubroutineSymbol*> subQueue;
     size_t subDone = 0;
     std::unordered_map<const Expression*, bool> constMemo;
@@ -1974,7 +1979,14 @@ uint32_t Emitter::registerVar(const Symbol& s, const std::string& name, bool mod
         if (auto* v = s.as_if<VariableSymbol>(); v && v->lifetime == VariableLifetime::Static) {
             for (const Scope* sc = s.getParentScope(); sc; sc = sc->asSymbol().getParentScope()) {
                 if (sc->asSymbol().kind == SymbolKind::Subroutine) {
-                    addConstruct("declaration", "static", sp);
+                    // A static variable keeps its value between calls (IEEE 1800-2023 13.3.2).
+                    // Without an initial value it is sent as a local and listed in `statics`
+                    // of its subroutine; the lowering refuses a read before a write in a call.
+                    // An initial value is set once, not at each call: that is the record.
+                    if (v->getInitializer())
+                        addConstruct("declaration", "static", sp);
+                    else
+                        m_.staticsOf[&sc->asSymbol()].push_back(idx);
                     break;
                 }
                 if (sc->asSymbol().kind == SymbolKind::InstanceBody) break;
@@ -1983,6 +1995,14 @@ uint32_t Emitter::registerVar(const Symbol& s, const std::string& name, bool mod
     }
     VarRec rec;
     rec.name = name;
+    if (moduleLevel) {
+        // A name is its block path with escaped identifiers, so two declarations get one name
+        // only when one scope declares the name twice, which slang reports as `Redefinition`
+        // (an error here). The second declaration gets a name of its own, so the exchange never
+        // holds two variables of one name.
+        for (int k = 1; !m_.moduleNames.insert(rec.name).second; ++k)
+            rec.name = name + "$redefined" + std::to_string(k);
+    }
     rec.span = sp;
     rec.kind = moduleLevel ? "variable" : "local";
     const Type* type = nullptr;
@@ -2129,6 +2149,18 @@ void Emitter::emitSubBody(const SubroutineSymbol& s, uint32_t index) {
     w.endArray();
     w.key("body");
     w.u64(body);
+    std::vector<uint32_t> statics;
+    if (auto it = m_.staticsOf.find(&s); it != m_.staticsOf.end()) statics = it->second;
+    // slang gives the result variable an automatic lifetime; in a static subroutine it is
+    // static like the arguments (IEEE 1800-2023 13.4.2).
+    if (ret && s.defaultLifetime == VariableLifetime::Static &&
+        std::find(statics.begin(), statics.end(), *ret) == statics.end())
+        statics.push_back(*ret);
+    std::sort(statics.begin(), statics.end());
+    w.key("statics");
+    w.beginArray();
+    for (uint32_t v : statics) w.u64(v);
+    w.endArray();
     putSpan(w, sp);
     w.endObject();
     m_.subs[index] = w.take();
@@ -2651,6 +2683,10 @@ void Emitter::collectDiags() {
         x.sev = sev == DiagnosticSeverity::Note ? "note"
                 : sev == DiagnosticSeverity::Warning ? "warning"
                                                      : "error";
+        // A name declared twice in one scope (`reg v; wire v;`) would give two variables of one
+        // name, so it is an error here whatever slang's severity is.
+        if (d.code == diag::Redefinition || d.code == diag::RedefinitionDifferentType)
+            x.sev = "error";
         x.name = std::string(toString(d.code));
         x.msg = engine.formatMessage(d);
         if (d.location.valid()) {

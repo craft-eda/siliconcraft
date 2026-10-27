@@ -646,11 +646,12 @@ fn unique0_case_without_a_match_keeps_the_old_value() {
 
 #[test]
 fn priority_case_is_priority_mux() {
-    // priority case: a chain of mux in source order, no onehot_mux.
+    // priority case: a chain of mux in source order, no onehot_mux. The four items cover every
+    // value of the two-state selector, so the last item is the end of the chain: 3 muxes.
     let l = lowered(&four_way(CaseKind::Case, Check::Priority, true));
     assert_eq!(l.diags, Vec::new());
     assert_eq!(count(&l, OpKind::OnehotMux), 0, "{}", text(&l));
-    assert_eq!(count(&l, OpKind::Mux), 4, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::Mux), 3, "{}", text(&l));
     assert_clean(&l);
     for s in 0..4u128 {
         let got = run(&l, &[("s", s), ("a", 1), ("b", 2), ("c", 4), ("d", 8)])["y"];

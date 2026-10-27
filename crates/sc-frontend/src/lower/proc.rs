@@ -38,7 +38,7 @@ use super::state::{Cond, Seg, VarMap};
 use super::stmt::{Exec, Undef, effects};
 use crate::codes::{
     RTL0204, RTL0205, RTL0206, RTL0207, RTL0208, RTL0215, RTL0218, RTL0219, RTL0220, RTL0221,
-    RTL0235, RTL0240, RTL0241, RTL0242, RTL0243, RTL0244, RTL0252, WIDTH_RULE,
+    RTL0235, RTL0240, RTL0241, RTL0242, RTL0243, RTL0244, RTL0252, RTL0258, WIDTH_RULE,
 };
 use crate::exchange::model::{
     BinOp, Edge, Event, Expr, Proc, ProcKind, Span, Stmt, Timing, UnaryOp, VarKind,
@@ -365,8 +365,11 @@ fn classify(cx: &Cx<'_>, p: &Proc) -> R<Mode> {
 
 // ----- lowering -----
 
-/// The warnings for reads of local variables that were not assigned: one per variable.
-pub(crate) fn undefined_reads(cx: &mut Cx<'_>, undef: &[Undef]) {
+/// The warnings for reads of local variables that were not assigned: one per variable. A static
+/// variable of a subroutine is the error `RTL0258` instead; `xz_cases` are the `case`
+/// statements of the run whose only no-match path is an x or z selector, which the message
+/// names.
+pub(crate) fn undefined_reads(cx: &mut Cx<'_>, undef: &[Undef], xz_cases: &[Span]) {
     let mut by_var: BTreeMap<u32, (Span, Vec<(u32, u32)>)> = BTreeMap::new();
     for u in undef {
         let e = by_var.entry(u.var).or_insert((u.span, Vec::new()));
@@ -380,6 +383,31 @@ pub(crate) fn undefined_reads(cx: &mut Cx<'_>, undef: &[Undef]) {
             .iter()
             .map(|(lo, hi)| format!("[{}:{lo}]", hi - 1))
             .collect();
+        // A static variable of a subroutine would read the value of an earlier call.
+        if let Some(sub) = cx.md.subs.iter().find(|s| s.statics.contains(&var)) {
+            let xz = xz_cases.first().map_or_else(String::new, |c| {
+                format!(
+                    "; the path where the selector of the `case` at {} is x or z matches no item and leaves them unwritten",
+                    super::driver::at(cx, c)
+                )
+            });
+            let d = Diagnostic::new(
+                RTL0258,
+                format!(
+                    "bits {} of `{name}`, a static variable of subroutine `{}`, are read before the call writes them, so they would hold the value of an earlier call (IEEE 1800-2023 13.3.2){xz}; declare the subroutine `automatic` or assign them first",
+                    text.join(", "),
+                    sub.name
+                ),
+            )
+            .at(super::location(cx.ex, &span))
+            .with_payload(serde_json::json!({
+                "variable": name,
+                "subroutine": sub.name,
+                "ranges": ranges.iter().map(|r| [r.0, r.1]).collect::<Vec<_>>(),
+            }));
+            cx.diags.push(d);
+            continue;
+        }
         let d = Diagnostic::new(
             RTL0235,
             format!(
@@ -522,7 +550,7 @@ fn comb(
     ex.run(cx, p.body)?;
     let done = ex.finish();
     cx.fold.peak_run(done.iters, done.calls);
-    undefined_reads(cx, &done.undef);
+    undefined_reads(cx, &done.undef, &done.xz_cases);
     outside_writes(cx, &done.outside_writes, &done.partial_writes);
     if let Some(listed) = listed {
         let missing: Vec<u32> = done
@@ -1008,7 +1036,7 @@ fn ff(
         ex.run(cx, rs)?;
         let done = ex.finish();
         cx.fold.peak_run(done.iters, done.calls);
-        undefined_reads(cx, &done.undef);
+        undefined_reads(cx, &done.undef, &done.xz_cases);
         outside_writes(cx, &done.outside_writes, &done.partial_writes);
         // Every variable of the branch gets a constant.
         for (var, s) in done.st.cur.iter() {
@@ -1034,7 +1062,7 @@ fn ff(
             ex.run(cx, o)?;
             let done = ex.finish();
             cx.fold.peak_run(done.iters, done.calls);
-            undefined_reads(cx, &done.undef);
+            undefined_reads(cx, &done.undef, &done.xz_cases);
             outside_writes(cx, &done.outside_writes, &done.partial_writes);
             done.st.cur
         }

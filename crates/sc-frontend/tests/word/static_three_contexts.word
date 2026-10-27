@@ -1,0 +1,15 @@
+sc.word 1
+module "static_three_contexts" {
+  %0 = input "clk" : i1 loc "static_three_contexts.sv" 207..210
+  %1 = input "a" : i4 loc "static_three_contexts.sv" 235..236
+  %2 = const 0x1 : i4 loc "static_three_contexts.sv" 381..385
+  %3 = add %5, %2 : i4 loc "static_three_contexts.sv" 377..385
+  %4 = const 0x1 : i4 loc "static_three_contexts.sv" 381..385
+  %5 = add %1, %4 : i4 loc "static_three_contexts.sv" 377..385
+  %6 = const 0x1 : i4 loc "static_three_contexts.sv" 381..385
+  %7 = add %8, %6 : i4 loc "static_three_contexts.sv" 377..385
+  %8 = reg %0, %7 : i4 loc "static_three_contexts.sv" 430..467
+  output "p" %5 loc "static_three_contexts.sv" 261..262
+  output "q" %8 loc "static_three_contexts.sv" 287..288
+  output "r" %3 loc "static_three_contexts.sv" 313..314
+}

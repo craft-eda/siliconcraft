@@ -581,6 +581,7 @@ fn every_kind() -> Exchange {
                 var: 0,
             }],
             body: ret,
+            statics: vec![],
             span: sp,
         }],
     };
@@ -1536,6 +1537,7 @@ fn hostile_exchanges() {
                     var: 0,
                 }],
                 body: 0,
+                statics: vec![],
                 span: span(),
             });
             let args = args(e);

@@ -407,6 +407,57 @@ pub(crate) fn static_hit(cx: &Cx<'_>, kind: CaseKind, sel: u32, item: u32) -> R<
     Ok(Some(match_const(kind, &cval_of(&s), &c)))
 }
 
+/// The widest selector whose values [`covers_all`] enumerates, in bits.
+const COVER_WIDTH: u32 = 16;
+/// The most selector values times item constants that [`covers_all`] compares.
+const COVER_WORK: u64 = 1 << 22;
+
+/// Whether the constant items `matches` match every two-state value of the selector `sel`, so
+/// that a two-state selector always matches an item (IEEE 1800-2023 12.5). `false` when an item
+/// is not a constant, or when the selector is wider than 16 bits or the values times the items
+/// are above 2^22, which bounds the work.
+///
+/// # Errors
+/// A diagnostic when the exchange is malformed.
+pub(crate) fn covers_all(cx: &Cx<'_>, kind: CaseKind, sel: u32, matches: &[u32]) -> R<bool> {
+    let t = ty_of(cx, sel)?;
+    if t.width > COVER_WIDTH || matches.is_empty() {
+        return Ok(false);
+    }
+    let values = 1u64 << t.width;
+    if values.saturating_mul(matches.len() as u64) > COVER_WORK {
+        return Ok(false);
+    }
+    let mut items = Vec::with_capacity(matches.len());
+    for m in matches {
+        match cval(cx, *m)? {
+            Some(c) => items.push(c),
+            None => return Ok(false),
+        }
+    }
+    for v in 0..values {
+        let s = CVal {
+            width: t.width,
+            signed: t.signed,
+            v: vec![u32::try_from(v).unwrap_or(0)],
+            x: vec![0],
+            z: vec![0],
+        };
+        if !items.iter().any(|c| match_const(kind, &s, c)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the selector `sel` has a four-state type, so that it can be x or z.
+///
+/// # Errors
+/// A diagnostic when the exchange is malformed.
+pub(crate) fn four_state_sel(cx: &Cx<'_>, sel: u32) -> R<bool> {
+    Ok(ty_of(cx, sel)?.four)
+}
+
 /// The one-bit match of item `item` against the lowered selector `sel`, which is the value of
 /// expression `sel_e`. A constant item is compared by its bits as `match_const` says; any
 /// other item is compared for equality, because two-state data has no x or z to match.
