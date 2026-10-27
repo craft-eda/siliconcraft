@@ -10,7 +10,8 @@
 //!   significant, with the value of an invalid index (IEEE 1800-2023 7.4.5, Table 7-1) at the
 //!   leaves that no element fills and where a compare finds the index outside the dimension:
 //!   0 for a two-state element and `word.dontcare` for a four-state one, leaf by leaf for a
-//!   struct.
+//!   struct, except a member with an initial assignment, which reads that value (Table 7-1,
+//!   7.2.2).
 //! - [`position`] gives the element position that a write compares with each element number.
 //! - [`warn_table`] warns for a constant table (an unpacked parameter) that a computed index
 //!   reads and that is above `frontend.array_warn_bits` (`RTL0250`).
@@ -24,12 +25,12 @@ use sc_api::diag::Diagnostic;
 use sc_word::{OpKind, OpSpec, Pred, ValueId};
 
 use super::expr::{
-    and_all, concat, icmp, int_const, mux, nary, resize_at, slice, width as value_width,
+    and_all, concat, icmp, int_const, konst, mux, nary, resize_at, slice, width as value_width,
 };
 use super::name::Layouts;
 use super::{Cx, location};
 use crate::codes::{RTL0212, RTL0222, RTL0250};
-use crate::exchange::model::{Exchange, Module, Span};
+use crate::exchange::model::{Exchange, FieldInit, Module, Span, Type};
 
 type R<T> = Result<T, Diagnostic>;
 
@@ -81,20 +82,77 @@ pub(super) enum Index {
     Dyn(ValueId, bool),
 }
 
-/// The value of an invalid index for type `ty`: the default of Table 6-7, 0 for the two-state
-/// leaves and `word.dontcare` for the four-state ones.
+/// A part of the value of an invalid index, from the lowest bits up.
+enum Seg<'a> {
+    /// Leaves of one kind with no initial assignment: the width and whether it is four-state.
+    Run(u32, bool),
+    /// The initial assignment of a struct member (IEEE 1800-2023 7.2.2) over `width` bits.
+    Lit(&'a FieldInit, u32),
+}
+
+/// The parts of the value of an invalid index into an array of `ty` (Table 7-1), from the
+/// lowest bits up. Adjacent leaves of one kind are one run. The storage of `ty` must have been
+/// checked against the Word IR width: the walk is linear in the number of leaves, which is at
+/// most the number of bits.
+fn default_segments<'a>(ex: &'a Exchange, layouts: &Layouts, ty: u32) -> Vec<Seg<'a>> {
+    enum Task<'a> {
+        Ty(u32),
+        Lit(&'a FieldInit, u32),
+    }
+    let mut out: Vec<Seg<'a>> = Vec::new();
+    let mut stack = vec![Task::Ty(ty)];
+    while let Some(t) = stack.pop() {
+        match t {
+            Task::Lit(init, width) => out.push(Seg::Lit(init, width)),
+            Task::Ty(t) => match usize::try_from(t).ok().and_then(|i| ex.types.get(i)) {
+                Some(Type::Bits {
+                    width, four_state, ..
+                }) => match out.last_mut() {
+                    Some(Seg::Run(w, f)) if *f == *four_state => *w += *width,
+                    _ => out.push(Seg::Run(*width, *four_state)),
+                },
+                Some(Type::Array { elem, left, right }) => {
+                    let count = (i64::from(*left) - i64::from(*right)).unsigned_abs() + 1;
+                    for _ in 0..count {
+                        stack.push(Task::Ty(*elem));
+                    }
+                }
+                Some(Type::Struct { fields }) => {
+                    for f in fields.iter().rev() {
+                        match &f.init {
+                            Some(init) => {
+                                let w = layouts
+                                    .storage(f.ty)
+                                    .and_then(|b| u32::try_from(b).ok())
+                                    .unwrap_or(u32::MAX);
+                                stack.push(Task::Lit(init, w));
+                            }
+                            None => stack.push(Task::Ty(f.ty)),
+                        }
+                    }
+                }
+                None => {}
+            },
+        }
+    }
+    out
+}
+
+/// The value of an invalid index for type `ty` (IEEE 1800-2023 7.4.5, Table 7-1): 0 for the
+/// two-state leaves and `word.dontcare` for the four-state ones, except a struct member with
+/// an initial assignment (7.2.2), which reads that value.
 ///
 /// # Errors
-/// The errors of the ops.
+/// The errors of the ops; `RTL0201` when an initial assignment has z bits.
 pub(super) fn default_value(cx: &mut Cx<'_>, ty: u32, span: &Span) -> R<ValueId> {
-    let runs = Layouts::runs(cx.ex, ty);
-    let mut parts = Vec::with_capacity(runs.len());
-    // The runs go from the lowest bits up; a `concat` lists the most significant first.
-    for (w, four) in runs.into_iter().rev() {
-        parts.push(if four {
-            super::expr::emit(cx, OpSpec::DontCare { width: w }, span)?
-        } else {
-            int_const(cx, w, 0, span)?
+    let segs = default_segments(cx.ex, cx.layouts, ty);
+    let mut parts = Vec::with_capacity(segs.len());
+    // The parts go from the lowest bits up; a `concat` lists the most significant first.
+    for seg in segs.into_iter().rev() {
+        parts.push(match seg {
+            Seg::Run(w, true) => super::expr::emit(cx, OpSpec::DontCare { width: w }, span)?,
+            Seg::Run(w, false) => int_const(cx, w, 0, span)?,
+            Seg::Lit(init, w) => konst(cx, &init.value, &init.x, &init.z, w, span)?,
         });
     }
     concat(cx, &parts, span)

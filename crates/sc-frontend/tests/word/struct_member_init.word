@@ -1,0 +1,93 @@
+sc.word 1
+module "struct_member_init" {
+  %0 = input "ri" : i2 loc "struct_member_init.sv" 388..390
+  %1 = input "wd" : i8 loc "struct_member_init.sv" 415..417
+  %2 = concat %1, %1, %1, %1 : i32 loc "struct_member_init.sv" 797..826
+  %3 = slice %2, 0 : i8 loc "struct_member_init.sv" 788..826
+  %4 = slice %2, 8 : i8 loc "struct_member_init.sv" 788..826
+  %5 = slice %2, 16 : i8 loc "struct_member_init.sv" 788..826
+  %6 = slice %2, 24 : i8 loc "struct_member_init.sv" 788..826
+  %7 = not %1 : i8 loc "struct_member_init.sv" 851..854
+  %8 = not %1 : i8 loc "struct_member_init.sv" 859..862
+  %9 = not %1 : i8 loc "struct_member_init.sv" 867..870
+  %10 = not %1 : i8 loc "struct_member_init.sv" 875..878
+  %11 = concat %10, %9, %8, %7 : i32 loc "struct_member_init.sv" 846..879
+  %12 = slice %11, 0 : i8 loc "struct_member_init.sv" 837..879
+  %13 = slice %11, 8 : i8 loc "struct_member_init.sv" 837..879
+  %14 = slice %11, 16 : i8 loc "struct_member_init.sv" 837..879
+  %15 = slice %11, 24 : i8 loc "struct_member_init.sv" 837..879
+  %16 = concat %15, %14, %13, %12, %6, %5, %4, %3 : i64 loc "struct_member_init.sv" 899..902
+  %17 = slice %16, 0 : i32 loc "struct_member_init.sv" 899..906
+  %18 = slice %16, 32 : i32 loc "struct_member_init.sv" 899..906
+  %19 = slice %0, 0 : i1 loc "struct_member_init.sv" 899..906
+  %20 = mux %19, %18, %17 : i32 loc "struct_member_init.sv" 899..906
+  %21 = zext %0 : i34 loc "struct_member_init.sv" 899..906
+  %22 = const 0x1 : i34 loc "struct_member_init.sv" 899..906
+  %23 = icmp sle %21, %22 : i1 loc "struct_member_init.sv" 899..906
+  %24 = dontcare : i8 loc "struct_member_init.sv" 899..906
+  %25 = const 0x0 : i8 loc "struct_member_init.sv" 899..906
+  %26 = const 0xc3 : i8 loc "struct_member_init.sv" 899..906
+  %27 = const 0x5a : i8 loc "struct_member_init.sv" 899..906
+  %28 = concat %24, %25, %26, %27 : i32 loc "struct_member_init.sv" 899..906
+  %29 = mux %23, %20, %28 : i32 loc "struct_member_init.sv" 899..906
+  %30 = slice %29, 0 : i8 loc "struct_member_init.sv" 899..908
+  %31 = concat %15, %14, %13, %12, %6, %5, %4, %3 : i64 loc "struct_member_init.sv" 927..930
+  %32 = slice %31, 0 : i32 loc "struct_member_init.sv" 927..934
+  %33 = slice %31, 32 : i32 loc "struct_member_init.sv" 927..934
+  %34 = slice %0, 0 : i1 loc "struct_member_init.sv" 927..934
+  %35 = mux %34, %33, %32 : i32 loc "struct_member_init.sv" 927..934
+  %36 = zext %0 : i34 loc "struct_member_init.sv" 927..934
+  %37 = const 0x1 : i34 loc "struct_member_init.sv" 927..934
+  %38 = icmp sle %36, %37 : i1 loc "struct_member_init.sv" 927..934
+  %39 = dontcare : i8 loc "struct_member_init.sv" 927..934
+  %40 = const 0x0 : i8 loc "struct_member_init.sv" 927..934
+  %41 = const 0xc3 : i8 loc "struct_member_init.sv" 927..934
+  %42 = const 0x5a : i8 loc "struct_member_init.sv" 927..934
+  %43 = concat %39, %40, %41, %42 : i32 loc "struct_member_init.sv" 927..934
+  %44 = mux %38, %35, %43 : i32 loc "struct_member_init.sv" 927..934
+  %45 = slice %44, 8 : i8 loc "struct_member_init.sv" 927..936
+  %46 = concat %15, %14, %13, %12, %6, %5, %4, %3 : i64 loc "struct_member_init.sv" 955..958
+  %47 = slice %46, 0 : i32 loc "struct_member_init.sv" 955..962
+  %48 = slice %46, 32 : i32 loc "struct_member_init.sv" 955..962
+  %49 = slice %0, 0 : i1 loc "struct_member_init.sv" 955..962
+  %50 = mux %49, %48, %47 : i32 loc "struct_member_init.sv" 955..962
+  %51 = zext %0 : i34 loc "struct_member_init.sv" 955..962
+  %52 = const 0x1 : i34 loc "struct_member_init.sv" 955..962
+  %53 = icmp sle %51, %52 : i1 loc "struct_member_init.sv" 955..962
+  %54 = dontcare : i8 loc "struct_member_init.sv" 955..962
+  %55 = const 0x0 : i8 loc "struct_member_init.sv" 955..962
+  %56 = const 0xc3 : i8 loc "struct_member_init.sv" 955..962
+  %57 = const 0x5a : i8 loc "struct_member_init.sv" 955..962
+  %58 = concat %54, %55, %56, %57 : i32 loc "struct_member_init.sv" 955..962
+  %59 = mux %53, %50, %58 : i32 loc "struct_member_init.sv" 955..962
+  %60 = slice %59, 16 : i8 loc "struct_member_init.sv" 955..964
+  %61 = concat %15, %14, %13, %12, %6, %5, %4, %3 : i64 loc "struct_member_init.sv" 983..986
+  %62 = slice %61, 0 : i32 loc "struct_member_init.sv" 983..990
+  %63 = slice %61, 32 : i32 loc "struct_member_init.sv" 983..990
+  %64 = slice %0, 0 : i1 loc "struct_member_init.sv" 983..990
+  %65 = mux %64, %63, %62 : i32 loc "struct_member_init.sv" 983..990
+  %66 = zext %0 : i34 loc "struct_member_init.sv" 983..990
+  %67 = const 0x1 : i34 loc "struct_member_init.sv" 983..990
+  %68 = icmp sle %66, %67 : i1 loc "struct_member_init.sv" 983..990
+  %69 = dontcare : i8 loc "struct_member_init.sv" 983..990
+  %70 = const 0x0 : i8 loc "struct_member_init.sv" 983..990
+  %71 = const 0xc3 : i8 loc "struct_member_init.sv" 983..990
+  %72 = const 0x5a : i8 loc "struct_member_init.sv" 983..990
+  %73 = concat %69, %70, %71, %72 : i32 loc "struct_member_init.sv" 983..990
+  %74 = mux %68, %65, %73 : i32 loc "struct_member_init.sv" 983..990
+  %75 = slice %74, 24 : i8 loc "struct_member_init.sv" 983..992
+  %76 = const 0x5a : i8 loc "struct_member_init.sv" 1069..1070
+  %77 = const 0xc3 : i8 loc "struct_member_init.sv" 1069..1070
+  %78 = const 0x0 : i8 loc "struct_member_init.sv" 1069..1070
+  %79 = dontcare : i8 loc "struct_member_init.sv" 1069..1070
+  %80 = concat %79, %78, %77, %76 : i32 loc "struct_member_init.sv" 1069..1070
+  %81 = slice %80, 0 : i8 loc "struct_member_init.sv" 1109..1112
+  %82 = slice %80, 8 : i8 loc "struct_member_init.sv" 1132..1135
+  output "a_out" %30 loc "struct_member_init.sv" 442..447
+  output "b_out" %45 loc "struct_member_init.sv" 472..477
+  output "c_out" %60 loc "struct_member_init.sv" 502..507
+  output "d_out" %75 loc "struct_member_init.sv" 532..537
+  output "ua_out" %81 loc "struct_member_init.sv" 562..568
+  output "ub_out" %82 loc "struct_member_init.sv" 593..599
+  output "uc_out" %1 loc "struct_member_init.sv" 624..630
+}

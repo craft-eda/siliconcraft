@@ -113,6 +113,33 @@ pub mod build {
                     .map(|(n, t)| super::model::Field {
                         name: (*n).to_owned(),
                         ty: *t,
+                        init: None,
+                    })
+                    .collect(),
+            });
+            idx(self.ex.types.len() - 1)
+        }
+
+        /// An unpacked struct type with the fields `(name, type, initial value)` in order. An
+        /// initial value is `(value, x, z)` in hex, as in a `const` node.
+        ///
+        /// # Panics
+        /// Panics when there are more than `u32::MAX` types.
+        pub fn struct_type_init(
+            &mut self,
+            fields: &[(&str, u32, Option<(&str, &str, &str)>)],
+        ) -> u32 {
+            self.ex.types.push(Type::Struct {
+                fields: fields
+                    .iter()
+                    .map(|(n, t, i)| super::model::Field {
+                        name: (*n).to_owned(),
+                        ty: *t,
+                        init: i.map(|(v, x, z)| super::model::FieldInit {
+                            value: v.to_owned(),
+                            x: x.to_owned(),
+                            z: z.to_owned(),
+                        }),
                     })
                     .collect(),
             });

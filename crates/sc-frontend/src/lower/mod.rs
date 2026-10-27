@@ -27,7 +27,7 @@ use crate::constructs::lookup;
 use crate::exchange::model::{Exchange, Expr, Module, Span};
 use crate::fold::Fold;
 pub use crate::fold::Peaks;
-use name::Layouts;
+pub(crate) use name::Layouts;
 pub use split::MAX_SPLIT_BITS;
 
 mod array;

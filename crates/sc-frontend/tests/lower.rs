@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 67] = [
+const RECORDED: [&str; 69] = [
     "arrays",
     "casez_casex_inside",
     "clog2_runtime",
@@ -83,6 +83,8 @@ const RECORDED: [&str; 67] = [
     "static_three_contexts",
     "static_two_calls",
     "struct_init",
+    "struct_init_unsupported",
+    "struct_member_init",
     "too_many_errors",
     "tristate",
     "unsupported_mix",
@@ -129,7 +131,10 @@ const NO_GOLDEN: [(&str, &str); 36] = [
     ("static_read_first", "RTL0258"),
     ("static_result_path", "RTL0258"),
     ("static_two_calls", "RTL0258"),
-    ("struct_init", "RTL0302"),
+    (
+        "struct_init_unsupported",
+        "exchange:ConstEvalNonConstVariable",
+    ),
     ("too_many_errors", "exchange:UndeclaredIdentifier"),
     ("unsupported_mix", "RTL0302"),
     ("unsupported_ports", "RTL0302"),

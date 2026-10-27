@@ -68,7 +68,7 @@ the size of the exchange and none recurses on depth.
 | 3 | Operands, children, callees and element types point backwards. | `RTL0105` |
 | 4 | Every expression and statement has at most one parent. | `RTL0111` |
 | 5 | Every span starts at or before its end. | `RTL0119` |
-| 6 | A `bits` type has a width from 1 to 16777216, and a struct type has at least one field. | `RTL0112`, `RTL0124` |
+| 6 | A `bits` type has a width from 1 to 16777216, a struct type has at least one field, and the `init` of a field is well formed and fits the field. | `RTL0112`, `RTL0124`, `RTL0132` |
 | 7 | Expressions follow the rules below, in table order of the module; then the instances. | `RTL0106`, `RTL0113` to `RTL0118`, `RTL0120` to `RTL0123` |
 | 8 | Statements follow the rules below. | `RTL0128` to `RTL0130` |
 | 9 | Every module is a top module or reachable from one. | `RTL0109` |
@@ -143,7 +143,21 @@ walk is explicit and linear.
 - An assignment, `++` or `--` is an `assign` only as a statement, or as an initialiser or a
   step of a `for` loop. Where its value is used (`y = x++;`, `z = (w = a) + 1;`) the worker
   writes the construct record `increment or assignment used as a value`.
-- A struct type with a field that has an initial value is outside the schema, because the exchange has no initial value for a field and dropping it would change the meaning. The worker writes the construct record `struct field initial value` (#172).
+- A field of an unpacked struct type has `init`, the initial assignment of the member in the
+  declaration (IEEE 1800-2023 7.2.2, page 148), or `null`. It is `{"value","x","z"}`: the bits of
+  the value over the storage of the field type, hex without leading zeros as in a `const` node,
+  the first leaf of an aggregate field (the left element of an array, the first field of a
+  struct) in the lowest bits. The masks are disjoint, the value bits under them are 0, and no
+  string is longer than the storage (`RTL0132`). A field of a struct type has `init` only when
+  the declaration assigns the whole field; the members of the inner type keep their own. An
+  assignment that slang cannot evaluate is the construct record `struct field initial value`,
+  and the type is not sent, because a type that drops the value would change the meaning.
+- A variable of a struct type whose members have initial assignments, or of an array of such a
+  type, with no initial value of its own, has the default value of the type as its `init`: a
+  `pattern` of `const` nodes, with the member values and the values of Table 6-7 for the other
+  members (IEEE 1800-2023 7.2.2, page 148). An initial value of the variable replaces it. A
+  net and an input port get none. A static variable of a subroutine whose type has such members
+  is the construct record `static`.
 - A port with no internal symbol (an explicit port `.p()`) and a port that joins several
   internal ports (`.p({a, b})`) are construct records. The port is left out of the ports of
   the module and of the connections of every instance, so the two sides agree.

@@ -364,6 +364,14 @@ private:
     uint32_t bitsType(uint32_t width, bool isSigned, bool fourState);
     uint32_t placeholderType() { return bitsType(1, false, false); }
     uint32_t tyOrPlaceholder(const Type& t) { return typeOf(t).value_or(placeholderType()); }
+    // The bits of a constant over the storage of its type, as three masks.
+    struct FieldBits {
+        std::vector<bool> val, x, z;
+    };
+    bool flattenConst(const ConstantValue& cv, const Type& t, FieldBits& out);
+    std::optional<FieldBits> fieldBits(const Expression& init, const Type& t);
+    bool hasFieldInit(const Type& t);
+    std::optional<uint32_t> typeInit(const Type& t, const Sp& sp);
     std::optional<std::string_view> unmappableAttr(const Type& t);
     std::optional<uint32_t> useTypeAttr(const Type& t, const Sp& sp);
     uint32_t errorPlaceholder(const Expression& e);
@@ -575,7 +583,7 @@ std::optional<std::string_view> Emitter::unmappableAttr(const Type& t) {
     case SymbolKind::UnpackedStructType:
         for (auto* f : c.as<UnpackedStructType>().fields)
             if (!typeOf(f->getType())) return inAggregate(f->getType());
-        // The type is fine and a field has an initial value (#172).
+        // The types are fine, so a field has an initial value that slang could not evaluate.
         return "type:struct initial value";
     case SymbolKind::DynamicArrayType: return "type:dynamic array";
     case SymbolKind::DPIOpenArrayType: return "type:dpi open array";
@@ -600,6 +608,75 @@ std::optional<std::string_view> Emitter::unmappableAttr(const Type& t) {
     default:
         throw std::logic_error("no construct row for the type " + std::string(c.toString()));
     }
+}
+
+// Appends the bits of the constant `cv` of type `t`: leaf by leaf, the first leaf (the left
+// element of an array, the first field of a struct) in the lowest bits, as lowering stores a
+// variable. The depth of the recursion is the nesting of the type.
+bool Emitter::flattenConst(const ConstantValue& cv, const Type& t, FieldBits& out) {
+    const Type& c = t.getCanonicalType();
+    if (c.isIntegral()) {
+        if (!cv.isInteger()) return false;
+        SVInt v = cv.integer();
+        uint32_t w = static_cast<uint32_t>(c.getBitWidth());
+        if (v.getBitWidth() != w) v = v.resize(w);
+        for (uint32_t i = 0; i < w; i++) {
+            logic_t b = v[static_cast<int32_t>(i)];
+            out.val.push_back(b.value != logic_t::X_VALUE && b.value != logic_t::Z_VALUE && b.value != 0);
+            out.x.push_back(b.value == logic_t::X_VALUE);
+            out.z.push_back(b.value == logic_t::Z_VALUE);
+        }
+        return true;
+    }
+    if (!cv.isUnpacked()) return false;
+    auto els = cv.elements();
+    if (c.kind == SymbolKind::FixedSizeUnpackedArrayType) {
+        auto& elem = c.as<FixedSizeUnpackedArrayType>().elementType;
+        for (auto& e : els)
+            if (!flattenConst(e, elem, out)) return false;
+        return true;
+    }
+    if (c.kind == SymbolKind::UnpackedStructType) {
+        auto& fs = c.as<UnpackedStructType>().fields;
+        if (fs.size() != els.size()) return false;
+        for (size_t i = 0; i < fs.size(); i++)
+            if (!flattenConst(els[i], fs[i]->getType(), out)) return false;
+        return true;
+    }
+    return false;
+}
+
+// The bits of the value of the initial assignment `init` of a member of type `t`, or nothing
+// when slang could not evaluate it (it has reported the error).
+std::optional<Emitter::FieldBits> Emitter::fieldBits(const Expression& init, const Type& t) {
+    EvalContext ec(*ctx_);
+    ConstantValue cv = init.getConstant() ? *init.getConstant() : init.eval(ec);
+    if (cv.bad()) return std::nullopt;
+    FieldBits bits;
+    if (!flattenConst(cv, t, bits)) return std::nullopt;
+    return bits;
+}
+
+// Whether a struct in the type, or in the element type of an array, has a member with an
+// initial assignment (IEEE 1800-2023 7.2.2).
+bool Emitter::hasFieldInit(const Type& t) {
+    const Type& c = t.getCanonicalType();
+    if (c.kind == SymbolKind::FixedSizeUnpackedArrayType)
+        return hasFieldInit(c.as<FixedSizeUnpackedArrayType>().elementType);
+    if (c.kind != SymbolKind::UnpackedStructType) return false;
+    for (auto* f : c.as<UnpackedStructType>().fields)
+        if (f->getInitializer() || hasFieldInit(f->getType())) return true;
+    return false;
+}
+
+// The initial value that the declaration of a variable of type `t` without an initial value
+// has when the type has member initial assignments (IEEE 1800-2023 7.2.2): the default value
+// of the type, a `pattern` of constants. Nothing when the type has none.
+std::optional<uint32_t> Emitter::typeInit(const Type& t, const Sp& sp) {
+    if (!hasFieldInit(t)) return std::nullopt;
+    ConstantValue cv = t.getDefaultValue();
+    if (cv.bad()) return std::nullopt;
+    return constTable(cv, t, sp);
 }
 
 // The record of the type `t`, or nothing when slang has reported the type as an error.
@@ -653,13 +730,20 @@ std::optional<uint32_t> Emitter::typeOf(const Type& t) {
         auto& s = c.as<UnpackedStructType>();
         std::vector<std::pair<std::string, uint32_t>> fields;
         if (s.fields.empty()) return std::nullopt;
+        std::vector<std::optional<FieldBits>> inits;
         for (auto* f : s.fields) {
             auto ft = typeOf(f->getType());
             if (!ft) return std::nullopt;
-            // The exchange has no initial value for a field (#172), and dropping it would
-            // change the meaning, so the type is outside the schema.
-            if (f->getInitializer()) return std::nullopt;
+            // The initial assignment of a member (IEEE 1800-2023 7.2.2) is carried as the bits
+            // of its value. One that slang cannot evaluate to a value of the member type
+            // keeps the type outside the schema (the record `struct field initial value`).
+            std::optional<FieldBits> bits;
+            if (auto* init = f->getInitializer()) {
+                bits = fieldBits(*init, f->getType());
+                if (!bits) return std::nullopt;
+            }
             fields.emplace_back(std::string(f->name), *ft);
+            inits.push_back(std::move(bits));
         }
         JsonWriter w;
         w.beginObject();
@@ -667,12 +751,26 @@ std::optional<uint32_t> Emitter::typeOf(const Type& t) {
         w.str("struct");
         w.key("fields");
         w.beginArray();
-        for (auto& [n, ty] : fields) {
+        for (size_t i = 0; i < fields.size(); i++) {
+            auto& [n, ty] = fields[i];
             w.beginObject();
             w.key("name");
             w.str(n);
             w.key("ty");
             w.u64(ty);
+            w.key("init");
+            if (inits[i]) {
+                w.beginObject();
+                w.key("value");
+                w.str(hexOf(inits[i]->val));
+                w.key("x");
+                w.str(hexOf(inits[i]->x));
+                w.key("z");
+                w.str(hexOf(inits[i]->z));
+                w.endObject();
+            } else {
+                w.null();
+            }
             w.endObject();
         }
         w.endArray();
@@ -1698,10 +1796,12 @@ uint32_t Emitter::stmt(const Statement& s) {
             // A static variable of a block lives in the module: its initial value is the
             // value of the variable before any write.
             if (auto* i = d.symbol.getInitializer()) m_.vars[*var].init = exprRoot(*i);
+            else if (auto t = typeInit(d.symbol.getType(), sp)) m_.vars[*var].init = *t;
             return pushStmt(mkStmt("empty", sp, nullptr, putSpan));
         }
         std::optional<uint32_t> init;
         if (auto* i = d.symbol.getInitializer()) init = exprRoot(*i);
+        else init = typeInit(d.symbol.getType(), sp);
         return pushStmt(mkStmt("local", sp,
                                [&](JsonWriter& w) {
                                    w.key("var");
@@ -1983,7 +2083,7 @@ uint32_t Emitter::registerVar(const Symbol& s, const std::string& name, bool mod
                     // Without an initial value it is sent as a local and listed in `statics`
                     // of its subroutine; the lowering refuses a read before a write in a call.
                     // An initial value is set once, not at each call: that is the record.
-                    if (v->getInitializer())
+                    if (v->getInitializer() || hasFieldInit(v->getType()))
                         addConstruct("declaration", "static", sp);
                     else
                         m_.staticsOf[&sc->asSymbol()].push_back(idx);
@@ -2573,7 +2673,19 @@ std::string Emitter::emitModule(uint32_t index) {
         // A net declaration assignment is the `init` of the net.
         const Expression* init = s->kind == SymbolKind::Variable ? s->as<VariableSymbol>().getInitializer()
                                                                 : s->as<NetSymbol>().getInitializer();
-        if (init) m_.vars[m_.varOf.at(s)].init = exprRoot(*init);
+        if (init) {
+            m_.vars[m_.varOf.at(s)].init = exprRoot(*init);
+        } else if (s->kind == SymbolKind::Variable) {
+            // A variable of a struct type with member initial assignments starts with them
+            // (IEEE 1800-2023 7.2.2). The value of an input port comes from outside.
+            auto& v = s->as<VariableSymbol>();
+            bool input = false;
+            for (auto* b = v.getFirstPortBackref(); b; b = b->getNextBackreference())
+                if (b->port->direction == ArgumentDirection::In) input = true;
+            if (!input) {
+                if (auto t = typeInit(v.getType(), spanOfSym(*s))) m_.vars[m_.varOf.at(s)].init = *t;
+            }
+        }
     }
     drainSubs();
 

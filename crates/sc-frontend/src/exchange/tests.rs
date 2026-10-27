@@ -619,6 +619,11 @@ fn every_kind() -> Exchange {
                 fields: vec![Field {
                     name: "f".into(),
                     ty: 0,
+                    init: Some(FieldInit {
+                        value: "a5".into(),
+                        x: "0".into(),
+                        z: "0".into(),
+                    }),
                 }],
             },
             Type::Bits {
@@ -1155,6 +1160,7 @@ fn hostile_exchanges() {
                 fields: vec![Field {
                     name: "f".into(),
                     ty: I8,
+                    init: None,
                 }],
             });
             e.modules[0].vars.push(Var {
@@ -1271,6 +1277,7 @@ fn hostile_exchanges() {
             fields: vec![Field {
                 name: "x".into(),
                 ty: I8,
+                init: None,
             }],
         });
         e.modules[0].vars.push(Var {
@@ -1761,6 +1768,56 @@ fn empty_aggregates_are_rejected_before_anything_is_built() {
         &codes::EMPTY_AGGREGATE,
         "an unpacked struct without fields has no storage",
     );
+}
+
+#[test]
+fn struct_member_initial_values_are_checked_against_the_member() {
+    // The member is 8 bits wide (type 0).
+    let with = |value: &str, x: &str, z: &str| {
+        let mut e = base();
+        e.types.push(Type::Struct {
+            fields: vec![Field {
+                name: "f".into(),
+                ty: I8,
+                init: Some(FieldInit {
+                    value: value.to_owned(),
+                    x: x.to_owned(),
+                    z: z.to_owned(),
+                }),
+            }],
+        });
+        write(&e)
+    };
+    // A value that fits is read back as written.
+    let ok = with("a5", "0", "0");
+    assert_eq!(write(&read(&ok).unwrap()), ok);
+    let ok = with("a0", "5", "0");
+    assert!(read(&with("a0", "5", "0")).is_ok());
+    assert_eq!(write(&read(&ok).unwrap()), ok);
+    for (bytes, detail) in [
+        (
+            with("1ff", "0", "0"),
+            "the initial value of field `f`: constant `value` needs 9 bits but the type has width 8",
+        ),
+        (
+            with("0", "100", "0"),
+            "the initial value of field `f`: constant `x` needs 9 bits but the type has width 8",
+        ),
+        (
+            with("01", "0", "0"),
+            "the initial value of field `f`: constant `value` is not lower-case hex without leading zeros",
+        ),
+        (
+            with("0", "f", "8"),
+            "the initial value of field `f`: constant masks `x` and `z` overlap",
+        ),
+        (
+            with("1", "1", "0"),
+            "the initial value of field `f`: constant has value bits set under the `x` or `z` mask",
+        ),
+    ] {
+        rule(&bytes, &codes::FIELD_INIT, detail);
+    }
 }
 
 #[test]

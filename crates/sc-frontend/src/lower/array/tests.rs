@@ -2001,3 +2001,183 @@ fn constant_select_sticking_out_of_an_element_is_rtl0257() {
         "a select of an element with a computed index must be inside the element"
     );
 }
+
+/// The types of the table of `table_member_read`.
+struct InitTypes {
+    t4: u32,
+    t4f: u32,
+    inner: u32,
+    st: u32,
+    at: u32,
+}
+
+/// An array of two structs with the members `a` (two-state, initial value 5), `b` (four-state,
+/// initial value `4'b010x`), `c` (two-state), `d` (four-state) and `n`, a struct whose member
+/// `p` has the initial value 9 and whose member `q` has none (IEEE 1800-2023 7.2.2).
+fn init_types(b: &mut ExBuilder) -> InitTypes {
+    let (t4, t4f) = (b.bits(4, false, false), b.bits(4, false, true));
+    let inner = b.struct_type_init(&[("p", t4, Some(("9", "0", "0"))), ("q", t4, None)]);
+    let st = b.struct_type_init(&[
+        ("a", t4, Some(("5", "0", "0"))),
+        ("b", t4f, Some(("4", "1", "0"))),
+        ("c", t4, None),
+        ("d", t4f, None),
+        ("n", inner, None),
+    ]);
+    let at = b.array(st, 0, 1);
+    InitTypes {
+        t4,
+        t4f,
+        inner,
+        st,
+        at,
+    }
+}
+
+/// `assign <out> = TABLE[i].<path>` where element `k` of TABLE holds `k + 1`, `k + 2`, `k + 3`,
+/// `k + 4`, and `k + 6`, `k + 7` in `n`; `path` is the member, or the member of `n`.
+fn table_member_read(m: &mut ModBuilder<'_>, t: &InitTypes, i: u32, out: u32, path: &[u32]) {
+    let mut elems = Vec::new();
+    for k in 0..2u32 {
+        let mut c = |ty: u32, n: u32| m.konst(ty, &format!("{:x}", k + n));
+        let (a, b, cc, d) = (c(t.t4, 1), c(t.t4f, 2), c(t.t4, 3), c(t.t4f, 4));
+        let (p, q) = (c(t.t4, 6), c(t.t4, 7));
+        let n = m.expr(Expr::Pattern {
+            items: vec![p, q],
+            ty: t.inner,
+            span: span(),
+        });
+        elems.push(m.expr(Expr::Pattern {
+            items: vec![a, b, cc, d, n],
+            ty: t.st,
+            span: span(),
+        }));
+    }
+    let tab = m.expr(Expr::Pattern {
+        items: elems,
+        ty: t.at,
+        span: span(),
+    });
+    let ri = m.refv(i);
+    let mut e = m.expr(Expr::Index {
+        base: tab,
+        index: ri,
+        left: 0,
+        right: 1,
+        elem: 24,
+        ty: t.st,
+        span: span(),
+    });
+    for (depth, f) in path.iter().enumerate() {
+        let ty = match (depth, path.len()) {
+            (0, 2) => t.inner,
+            (0, _) if *f == 1 || *f == 3 => t.t4f,
+            _ => t.t4,
+        };
+        e = m.expr(Expr::Field {
+            base: e,
+            index: *f,
+            ty,
+            span: span(),
+        });
+    }
+    let l = m.refv(out);
+    m.assign(l, e);
+}
+
+#[test]
+fn invalid_index_reads_the_initial_values_of_struct_members() {
+    // IEEE 1800-2023 Table 7-1, page 157: a struct read with an invalid index has the value of
+    // the initial assignment (7.2.2, page 148) for a member that has one, and the value of
+    // Table 7-1 for its type for the others: 0 for a two-state member and x for a four-state
+    // one (here dontcare, so 0 or all ones by the evaluation mode). A member that is a struct
+    // applies the rule to its own members.
+    let mut b = ExBuilder::new();
+    let t = init_types(&mut b);
+    let t2 = b.bits(2, false, false);
+    let mut m = b.module("t");
+    let i = m.input("i", t2);
+    let names = ["ya", "yb", "yc", "yd", "yp", "yq"];
+    let tys = [t.t4, t.t4f, t.t4, t.t4f, t.t4, t.t4];
+    let paths: [&[u32]; 6] = [&[0], &[1], &[2], &[3], &[4, 0], &[4, 1]];
+    for ((n, ty), path) in names.iter().zip(tys).zip(paths) {
+        let o = m.output(n, ty);
+        table_member_read(&mut m, &t, i, o, path);
+    }
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    for dc in [Dc::Zero, Dc::Ones] {
+        let ones = dc == Dc::Ones;
+        // Valid indices read the elements.
+        for k in 0..2u128 {
+            let o = run_dc(&l, &[inp("i", k)], dc);
+            let got: Vec<u128> = names.iter().map(|n| o[*n]).collect();
+            let want: Vec<u128> = [1, 2, 3, 4, 6, 7].iter().map(|n| n + k).collect();
+            assert_eq!(got, want, "valid index {k} {dc:?}");
+        }
+        // Invalid indices: a = 5, b = 4'b010x, c = 0, d = x, n.p = 9, n.q = 0.
+        for k in 2..4u128 {
+            let o = run_dc(&l, &[inp("i", k)], dc);
+            let got: Vec<u128> = names.iter().map(|n| o[*n]).collect();
+            let want = [
+                5,
+                if ones { 5 } else { 4 },
+                0,
+                if ones { 15 } else { 0 },
+                9,
+                0,
+            ];
+            assert_eq!(got, want, "invalid index {k} {dc:?}");
+        }
+    }
+}
+
+#[test]
+fn a_member_initial_value_with_z_bits_is_rtl0201() {
+    // A z bit has no value in the Word IR, so an invalid read that would produce one is an
+    // error, as a constant with z bits is anywhere else.
+    let mut b = ExBuilder::new();
+    let t4f = b.bits(4, false, true);
+    let st = b.struct_type_init(&[("a", t4f, Some(("0", "0", "2")))]);
+    let at = b.array(st, 0, 1);
+    let t2 = b.bits(2, false, false);
+    let mut m = b.module("t");
+    let i = m.input("i", t2);
+    let y = m.output("y", t4f);
+    let mut elems = Vec::new();
+    for v in ["1", "2"] {
+        let a = m.konst(t4f, v);
+        elems.push(m.expr(Expr::Pattern {
+            items: vec![a],
+            ty: st,
+            span: span(),
+        }));
+    }
+    let tab = m.expr(Expr::Pattern {
+        items: elems,
+        ty: at,
+        span: span(),
+    });
+    let ri = m.refv(i);
+    let el = m.expr(Expr::Index {
+        base: tab,
+        index: ri,
+        left: 0,
+        right: 1,
+        elem: 4,
+        ty: st,
+        span: span(),
+    });
+    let f = m.expr(Expr::Field {
+        base: el,
+        index: 0,
+        ty: t4f,
+        span: span(),
+    });
+    let l = m.refv(y);
+    m.assign(l, f);
+    m.done();
+    let d = errors(&b.finish(&[0]));
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code().as_str(), "RTL0201");
+}

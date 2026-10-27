@@ -81,6 +81,8 @@ pub const CASE_INSIDE_ITEM: Code = Code::error("RTL0129");
 pub const LOCAL_UNDECLARED: Code = Code::error("RTL0130");
 /// Two variables of a module that are not local have one name.
 pub const DUP_VAR_NAME: Code = Code::error("RTL0131");
+/// The initial value of a struct member does not fit the member.
+pub const FIELD_INIT: Code = Code::error("RTL0132");
 /// The slang worker failed.
 pub const SLANG_FAILED: Code = Code::error("RTL0110");
 /// A `sys` node names a function that the exchange does not carry.
@@ -874,6 +876,11 @@ pub const CODES: &[CodeInfo] = &[
         summary: "two variables of a module have one name",
         explanation: "Two variables of a module that are not of kind `local` have the same name, so a name would stand for two different things. The worker names a variable by the path of its blocks and escapes the characters of an identifier that could be mistaken for the path, so this is a bug of the worker. The message names the variable. Severity: error.",
     },
+    CodeInfo {
+        code: FIELD_INIT,
+        summary: "exchange struct member initial value does not fit the member",
+        explanation: "The initial value of a member of an unpacked struct in the slang exchange (`init` of a field, IEEE 1800-2023 7.2.2) is not lower-case hex without leading zeros, needs more bits than the storage of the member type, has x and z masks that overlap, or has value bits under a mask. The message names the type and the field. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -1008,6 +1015,7 @@ mod tests {
             (NO_SANDBOX, "error"),
             (INCLUDE_CHAIN, "error"),
             (DUP_VAR_NAME, "error"),
+            (FIELD_INIT, "error"),
         ];
         for (code, sev) in want {
             let info = CODES

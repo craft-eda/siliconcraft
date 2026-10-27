@@ -14,7 +14,7 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 67] = [
+const CASES: [&str; 69] = [
     "arrays",
     "casez_casex_inside",
     "clog2_runtime",
@@ -75,6 +75,8 @@ const CASES: [&str; 67] = [
     "static_three_contexts",
     "static_two_calls",
     "struct_init",
+    "struct_init_unsupported",
+    "struct_member_init",
     "too_many_errors",
     "tristate",
     "unsupported_mix",
@@ -85,7 +87,7 @@ const CASES: [&str; 67] = [
 ];
 
 /// The cases whose exchange holds an error diagnostic.
-const ERROR_CASES: [&str; 19] = [
+const ERROR_CASES: [&str; 20] = [
     "include_abs",
     "include_abs_here",
     "include_abs_nope",
@@ -104,6 +106,7 @@ const ERROR_CASES: [&str; 19] = [
     "recursive_instance",
     "redefinition",
     "rom_param_big",
+    "struct_init_unsupported",
     "too_many_errors",
 ];
 
@@ -814,14 +817,62 @@ fn dpi_imports_and_exports_have_a_record_each() {
 }
 
 #[test]
-fn a_struct_field_initial_value_has_its_record() {
-    let ex = fixture("struct_init");
+fn a_struct_field_initial_value_that_slang_cannot_evaluate_has_its_record() {
+    // A non-constant initial value is slang's error and keeps the type out of the schema; a
+    // static variable of a subroutine with a type that has initial values is the record `static`.
+    let ex = fixture("struct_init_unsupported");
     let rows: Vec<_> = ex
         .constructs
         .iter()
         .map(|c| (c.context.as_str(), c.name.as_str()))
         .collect();
-    assert_eq!(rows, [("type", "struct field initial value")]);
+    assert_eq!(
+        rows,
+        [
+            ("type", "struct field initial value"),
+            ("declaration", "static")
+        ]
+    );
+}
+
+#[test]
+fn struct_member_initial_values_are_carried() {
+    use sc_frontend::exchange::model::{FieldInit, Type};
+    let init = |v: &str, x: &str| {
+        Some(FieldInit {
+            value: v.to_owned(),
+            x: x.to_owned(),
+            z: "0".to_owned(),
+        })
+    };
+    // `struct_init`: `f = 4'd5` and a member with none.
+    let ex = fixture("struct_init");
+    assert!(ex.constructs.is_empty(), "{:?}", ex.constructs);
+    let got: Vec<_> = ex
+        .types
+        .iter()
+        .filter_map(|t| match t {
+            Type::Struct { fields } => {
+                Some(fields.iter().map(|f| f.init.clone()).collect::<Vec<_>>())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(got, [vec![init("5", "0"), None]]);
+    // `struct_member_init`: 8'h5a and 8'hc3 for the members `a` and `b`, none for `c` and `d`.
+    let ex = fixture("struct_member_init");
+    assert!(ex.constructs.is_empty(), "{:?}", ex.constructs);
+    let got: Vec<_> = ex
+        .types
+        .iter()
+        .filter_map(|t| match t {
+            Type::Struct { fields } => {
+                Some(fields.iter().map(|f| f.init.clone()).collect::<Vec<_>>())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(got, [vec![init("5a", "0"), init("c3", "0"), None, None]]);
 }
 
 /// Variable names in generate blocks are unique and say which iteration they belong to; an

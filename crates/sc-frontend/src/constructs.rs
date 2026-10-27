@@ -54,7 +54,7 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Supported("type", "A typedef names a type; the elaborator resolves it."; "typedef");
     Supported("type", "An enum is an integral type with named constants."; "enum");
     Supported("type", "Packed structure, a vector of its members."; "packed struct");
-    Supported("type", "Stored as one packed leaf per field, the first field in the lowest bits; a port is split into one port per field and connects leaf by leaf. A field select is a constant slice. The exchange has no initial value for a member, so an invalid index into an array of structs reads the default of the leaf types (0 or dontcare), not the member initialisers of IEEE 1800-2023 Table 7-1."; "unpacked struct");
+    Supported("type", "Stored as one packed leaf per field, the first field in the lowest bits; a port is split into one port per field and connects leaf by leaf. A field select is a constant slice. A member with an initial assignment (IEEE 1800-2023 7.2.2, page 148) carries it in the exchange. An invalid index into an array of structs reads that value for the member and the default of its type for the others (Table 7-1, page 157), and a variable of the type that has no initial value of its own starts with the member values."; "unpacked struct");
     Supported("type", "Packed union with members of one width."; "packed union");
     Error("type", "Unpacked unions overlay storage; not in the exchange schema of version 1."; "unpacked union");
     Error("type", "Tagged unions are not in the exchange schema of version 1."; "tagged union");
@@ -94,7 +94,7 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Error("declaration", "A specify parameter feeds specify blocks only, which carry timing and no logic; the exchange has no form for it."; "specparam");
     Error("declaration", "Const variables have no form in the exchange schema of version 1."; "const");
     Supported("declaration", "A subroutine declared automatic has fresh variables at each call."; "automatic");
-    Error("declaration", "A static variable of a subroutine with an initial value: the value is set once, not at each call (IEEE 1800-2023 13.3.2). A static variable without one lowers with its subroutine, or is RTL0258 when a call reads it before writing it."; "static");
+    Error("declaration", "A static variable of a subroutine with an initial value, or of a structure type whose members have initial values (7.2.2): the value is set once, not at each call (IEEE 1800-2023 13.3.2). A static variable without one lowers with its subroutine, or is RTL0258 when a call reads it before writing it."; "static");
     Supported("expression", "Sized, unsized and based integer literals, with underscores."; "integer literal");
     Supported("expression", "Unbased unsized literals fill the width of the context; x becomes word.dontcare."; "unbased unsized literal");
     Supported("expression", "A literal with x bits lowers those bits to word.dontcare."; "literal with x bits");
@@ -399,7 +399,7 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Error("dpi", "Context imported tasks and functions link to foreign code."; "context");
     Error("dpi", "Open arrays are arguments of foreign code."; "open array");
     Error("dpi", "Disabling imported tasks links to foreign code."; "disable dpi task");
-    Error("type", "The initial value of a field of an unpacked structure (`struct { int a = 1; }`) is not in the exchange schema of version 1, and a type that drops it would change the meaning; #172 tracks it."; "struct field initial value");
+    Error("type", "The initial value of a field of an unpacked structure (`struct { int a = 1; }`) that slang cannot evaluate to a value (it is not constant, and slang reports the error): the type is not in the exchange, because a type that drops the value would change the meaning."; "struct field initial value");
     Error("expression", "The value of an assignment, `++` or `--` is used inside a larger expression, as in `y = x++;`. The exchange holds an assignment as a statement only, and the order of a read and a write in one expression is not lowered."; "increment or assignment used as a value");
     Error("expression", "Concatenation of unpacked arrays (an unpacked array concatenation) is not in the exchange schema of version 1."; "unpacked concatenation");
     Error("expression", "A cast of an unpacked array or structure, or an implicit conversion between two unpacked types, is a bit-stream cast, which is not in the exchange schema of version 1."; "cast of an unpacked value");

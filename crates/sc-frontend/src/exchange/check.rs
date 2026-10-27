@@ -22,15 +22,17 @@ use sc_word::MAX_WIDTH;
 use serde_json::{Value, json};
 
 use super::model::{
-    BinOp, ConvKind, Exchange, Expr, FORMAT, Module, Span, Stmt, Type, UnaryOp, VERSION, VarKind,
+    BinOp, ConvKind, Exchange, Expr, FORMAT, Field, Module, Span, Stmt, Type, UnaryOp, VERSION,
+    VarKind,
 };
 use crate::codes::{
     CALL_ARGS, CASE_INSIDE_ITEM, CONCAT_WIDTH, DUP_VAR_NAME, EMPTY_AGGREGATE, EXCHANGE_VERSION,
-    FIELD_SELECT, INDEX_FORWARD, INDEX_RANGE, INDEX_SELECT, INST_CALLEE, INST_CONN_NAMES,
-    INST_CONNS, JUMP_OUTSIDE, LIB_CELL_DEFINED, LOCAL_INIT, LOCAL_UNDECLARED, MEMBER_SELECT,
-    MODULE_UNREACHABLE, POSITIONAL_CONN, RANGE_SELECT, SHARED_NODE, SPAN_ORDER, SYS_NAME,
-    TYPE_WIDTH, WIDTH_RULE,
+    FIELD_INIT, FIELD_SELECT, INDEX_FORWARD, INDEX_RANGE, INDEX_SELECT, INST_CALLEE,
+    INST_CONN_NAMES, INST_CONNS, JUMP_OUTSIDE, LIB_CELL_DEFINED, LOCAL_INIT, LOCAL_UNDECLARED,
+    MEMBER_SELECT, MODULE_UNREACHABLE, POSITIONAL_CONN, RANGE_SELECT, SHARED_NODE, SPAN_ORDER,
+    SYS_NAME, TYPE_WIDTH, WIDTH_RULE,
 };
+use crate::lower::Layouts;
 
 /// Checks the rules of version 1 on a parsed exchange.
 ///
@@ -661,8 +663,38 @@ fn bits_width(ex: &Exchange, ty: u32) -> Option<u32> {
     }
 }
 
+/// The initial values of the fields of struct type `ty` (IEEE 1800-2023 7.2.2): well formed
+/// masks that fit the storage of the field type.
+fn field_inits(layouts: &Layouts, ty: u32, fields: &[Field]) -> Result<(), Diagnostic> {
+    let site = Site {
+        kind: "type",
+        module: NO_MODULE,
+        index: ty,
+    };
+    for f in fields {
+        let Some(init) = &f.init else { continue };
+        // The storage is saturated in 64 bits, and no hex string is longer than 32 bits of
+        // length, so a saturated width is no limit.
+        let width = layouts
+            .storage(f.ty)
+            .map_or(u32::MAX, |b| u32::try_from(b).unwrap_or(u32::MAX));
+        constant_text(width, &init.value, &init.x, &init.z).map_err(|m| {
+            rule_err(
+                FIELD_INIT,
+                &site,
+                &format!("the initial value of field `{}`: {m}", f.name),
+            )
+        })?;
+    }
+    Ok(())
+}
+
 fn widths(ex: &Exchange) -> Result<(), Diagnostic> {
+    let layouts = Layouts::new(ex);
     for (i, t) in (0u32..).zip(&ex.types) {
+        if let Type::Struct { fields } = t {
+            field_inits(&layouts, i, fields)?;
+        }
         if let Type::Struct { fields } = t
             && fields.is_empty()
         {
@@ -1313,17 +1345,19 @@ fn nibble(s: &str, i: usize) -> u32 {
 }
 
 fn constant(site: &Site, width: u32, value: &str, x: &str, z: &str) -> Result<(), Diagnostic> {
+    constant_text(width, value, x, z).map_err(|m| width_err(site, &m))
+}
+
+/// The rules of the `value`, `x` and `z` of a constant of `width` bits; the error is the
+/// message.
+fn constant_text(width: u32, value: &str, x: &str, z: &str) -> Result<(), String> {
     for (name, text) in [("value", value), ("x", x), ("z", z)] {
         let bits = hex_bits(text).ok_or_else(|| {
-            width_err(
-                site,
-                &format!("constant `{name}` is not lower-case hex without leading zeros"),
-            )
+            format!("constant `{name}` is not lower-case hex without leading zeros")
         })?;
         if bits > width {
-            return Err(width_err(
-                site,
-                &format!("constant `{name}` needs {bits} bits but the type has width {width}"),
+            return Err(format!(
+                "constant `{name}` needs {bits} bits but the type has width {width}"
             ));
         }
     }
@@ -1331,13 +1365,10 @@ fn constant(site: &Site, width: u32, value: &str, x: &str, z: &str) -> Result<()
     for i in 0..digits {
         let (v, xn, zn) = (nibble(value, i), nibble(x, i), nibble(z, i));
         if xn & zn != 0 {
-            return Err(width_err(site, "constant masks `x` and `z` overlap"));
+            return Err("constant masks `x` and `z` overlap".to_owned());
         }
         if v & (xn | zn) != 0 {
-            return Err(width_err(
-                site,
-                "constant has value bits set under the `x` or `z` mask",
-            ));
+            return Err("constant has value bits set under the `x` or `z` mask".to_owned());
         }
     }
     Ok(())

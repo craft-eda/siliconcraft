@@ -139,6 +139,25 @@ pub struct Field {
     pub name: String,
     /// The type, earlier in the list.
     pub ty: u32,
+    /// The initial assignment of the member in the struct declaration (IEEE 1800-2023 7.2.2),
+    /// or `null` when it has none.
+    pub init: Option<FieldInit>,
+}
+
+/// The initial assignment of a struct member: the bits of its value over the storage of the
+/// member type. The first leaf of an aggregate member (the left element of an array, the
+/// first field of a struct) is in the lowest bits, as in the storage of a variable. `value`,
+/// `x` and `z` are lower-case hex without leading zeros, `"0"` for zero; the masks are
+/// disjoint and the value bits under them are 0, as for a `const` node.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FieldInit {
+    /// The value bits.
+    pub value: String,
+    /// The mask of the x bits.
+    pub x: String,
+    /// The mask of the z bits.
+    pub z: String,
 }
 
 /// An elaborated module: one instance shape, with its own tables.

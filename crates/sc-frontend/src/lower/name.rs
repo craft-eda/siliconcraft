@@ -148,36 +148,6 @@ impl Layouts {
             .unwrap_or(false)
     }
 
-    /// The runs of leaves of one kind of type `ty`, from the lowest bits up: the width and
-    /// whether the run is four-state. Adjacent leaves of one kind are one run. The storage of
-    /// `ty` must have been checked against the Word IR width (`width_of`): the walk is
-    /// linear in the number of leaves, which is at most the number of bits.
-    pub(crate) fn runs(ex: &Exchange, ty: u32) -> Vec<(u32, bool)> {
-        let mut out: Vec<(u32, bool)> = Vec::new();
-        let mut stack = vec![ty];
-        while let Some(t) = stack.pop() {
-            match usize::try_from(t).ok().and_then(|i| ex.types.get(i)) {
-                Some(Type::Bits {
-                    width, four_state, ..
-                }) => match out.last_mut() {
-                    Some(r) if r.1 == *four_state => r.0 += *width,
-                    _ => out.push((*width, *four_state)),
-                },
-                Some(Type::Array { elem, left, right }) => {
-                    let count = (i64::from(*left) - i64::from(*right)).unsigned_abs() + 1;
-                    for _ in 0..count {
-                        stack.push(*elem);
-                    }
-                }
-                Some(Type::Struct { fields }) => {
-                    stack.extend(fields.iter().rev().map(|f| f.ty));
-                }
-                None => {}
-            }
-        }
-        out
-    }
-
     /// The bit offset of field `index` of the struct type `ty`: the storage of the fields
     /// before it. The first field holds the lowest bits.
     pub(crate) fn field_offset(&self, ex: &Exchange, ty: u32, index: u32) -> Option<u64> {
@@ -403,10 +373,12 @@ mod tests {
                 Field {
                     name: "x".into(),
                     ty: 0,
+                    init: None,
                 },
                 Field {
                     name: "y".into(),
                     ty: 2,
+                    init: None,
                 },
             ],
         });
