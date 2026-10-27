@@ -32,10 +32,10 @@ use sc_word::{WORD, WordIr};
 use serde_json::{Value, json};
 
 const FAKE: &str = env!("CARGO_BIN_EXE_sc-app-fake-slang");
-const SV: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rtl/ff_async_reset.sv");
-const GOLDEN: &str = concat!(
+const FRONTEND_TESTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../sc-frontend/tests");
+const SV: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../sc-frontend/tests/word/built/ff_async_reset.word"
+    "/../sc-frontend/tests/rtl/ff_async_reset.sv"
 );
 
 fn build() -> BuildId {
@@ -48,13 +48,18 @@ fn registry() -> Arc<Registry> {
 
 /// The workers file that pins the fake slang worker.
 fn workers(dir: &Path) -> sc_worker::Workers {
-    let digest = blake3::hash(&std::fs::read(FAKE).unwrap())
+    workers_at(dir, FAKE)
+}
+
+/// The workers file that pins the executable `bin` as `slang`.
+fn workers_at(dir: &Path, bin: &str) -> sc_worker::Workers {
+    let digest = blake3::hash(&std::fs::read(bin).unwrap())
         .to_hex()
         .to_string();
     let manifest = dir.join("workers.json");
     let text = json!({
         "format": 1,
-        "workers": {"slang": {"path": FAKE, "version": "fake", "blake3": digest}}
+        "workers": {"slang": {"path": bin, "version": "fake", "blake3": digest}}
     });
     std::fs::write(&manifest, text.to_string()).unwrap();
     sc_worker::Workers::from_manifest(&manifest).unwrap()
@@ -491,7 +496,7 @@ fn rtl_read_bad_define_and_duplicate_path() {
 
 // ----- synth.elaborate -----
 
-/// `ff` of `tests/rtl/ff_async_reset.sv`, as the exchange that the worker would send.
+/// A 4-bit register `ff`, as the exchange that the worker would send.
 fn ff_exchange() -> Exchange {
     let mut b = ExBuilder::new();
     let (t1, t4) = (b.bits(1, false, false), b.bits(4, false, false));
@@ -553,26 +558,23 @@ fn elaborate_through_fake_worker() {
     let scratch = dir.path().join("scratch");
     std::fs::create_dir(&scratch).unwrap();
     let mut c = ctx(&reg, Some((&w, &scratch)));
-    call(
-        &reg,
-        &mut c,
-        "rtl.read",
-        fake_read(dir.path(), &write(&ff_exchange())),
-    )
-    .unwrap();
+    // The exchange and the golden are the ones that `cargo xtask frontend record` wrote.
+    let recorded = std::fs::read(format!("{FRONTEND_TESTS}/exchange/ff_async_reset.json")).unwrap();
+    call(&reg, &mut c, "rtl.read", fake_read(dir.path(), &recorded)).unwrap();
     let out = call(
         &reg,
         &mut c,
         "synth.elaborate",
-        json!({"top": ["ff"], "parameters": []}),
+        json!({"top": ["ff_async_reset"], "parameters": []}),
     )
     .unwrap();
+    let golden =
+        std::fs::read_to_string(format!("{FRONTEND_TESTS}/word/ff_async_reset.word")).unwrap();
     assert_eq!(out["modules"], 1);
-    assert_eq!(out["tops"], json!(["ff"]));
-    assert_eq!(out["ops"], 7);
+    assert_eq!(out["tops"], json!(["ff_async_reset"]));
+    assert_eq!(out["ops"], 13);
     let d = design(&c);
     let printed = sc_word::print(word_of(&d), &d);
-    let golden = std::fs::read_to_string(GOLDEN).unwrap();
     assert_eq!(printed, golden);
     assert!(
         !printed.contains(dir.path().to_str().unwrap()),
@@ -582,6 +584,60 @@ fn elaborate_through_fake_worker() {
     c.db.undo().unwrap();
     assert!(design(&c).ext::<WordIr>(&WORD).is_none());
     assert!(rtl_of(&c).is_some());
+}
+
+/// The overrides of `synth.elaborate` reach the request bundle of the worker, in order. A probe
+/// worker prints the `params` of its bundle to stderr and exits with code 3; the error message
+/// of `RTL0110` carries that text.
+#[test]
+fn parameter_overrides_reach_the_worker_bundle() {
+    use std::os::unix::fs::PermissionsExt;
+    let reg = registry();
+    let dir = tempfile::tempdir().unwrap();
+    let probe = dir.path().join("probe.sh");
+    std::fs::write(
+        &probe,
+        "#!/bin/sh\ngrep -o '\"params\":\\[[^]]*\\]' bundle.json >&2\n: > exchange.json\nexit 3\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let w = workers_at(dir.path(), probe.to_str().unwrap());
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    let mut c = ctx(&reg, Some((&w, &scratch)));
+    call(
+        &reg,
+        &mut c,
+        "rtl.read",
+        fake_read(dir.path(), &write(&ff_exchange())),
+    )
+    .unwrap();
+    let e = call(
+        &reg,
+        &mut c,
+        "synth.elaborate",
+        json!({"top": ["ff"], "parameters": ["W=8", "MODE=\"fast\""]}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "RTL0110");
+    assert!(
+        e.message
+            .contains(r#""params":[{"name":"W","value":"8"},{"name":"MODE","value":"\"fast\""}]"#),
+        "{}",
+        e.message
+    );
+    // Without overrides the bundle holds none.
+    let scratch = dir.path().join("scratch2");
+    std::fs::create_dir(&scratch).unwrap();
+    c.env.scratch = Some(scratch);
+    let e = call(
+        &reg,
+        &mut c,
+        "synth.elaborate",
+        json!({"top": ["ff"], "parameters": []}),
+    )
+    .unwrap_err();
+    assert!(e.message.contains(r#""params":[]"#), "{}", e.message);
 }
 
 #[test]
