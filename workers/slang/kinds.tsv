@@ -460,9 +460,8 @@ UnaryOperator	Postdecrement	expression	--	yes
 UnaryOperator	Postincrement	expression	++	yes
 UnaryOperator	Predecrement	expression	--	yes
 UnaryOperator	Preincrement	expression	++	yes
-attribute	array:slice	expression	unpacked array slice	no
+attribute	array:indexed slice	expression	unpacked array indexed slice	no
 attribute	block:fork	statement	fork	no
-attribute	case:inside range	statement	case inside range item	no
 attribute	cast:unpacked	expression	cast of an unpacked value	no
 attribute	charge:large	type	large	no
 attribute	charge:medium	type	medium	no

@@ -333,7 +333,10 @@ fn every_kind() -> Exchange {
     let (a, lo, hi) = (t.r0(), t.r0(), t.r0());
     t.e(Expr::Inside {
         a,
-        items: vec![InsideItem { lo, hi }],
+        items: vec![InsideItem {
+            lo: Some(lo),
+            hi: Some(hi),
+        }],
         ty: T1,
         span: sp,
     });
@@ -458,6 +461,7 @@ fn every_kind() -> Exchange {
     let (sel, m, body, default) = (t.r0(), t.r0(), t.leaf(), Some(t.leaf()));
     let items = vec![CaseItem {
         matches: vec![m],
+        ranges: vec![],
         body,
     }];
     t.s(Stmt::Case {
@@ -1271,6 +1275,77 @@ fn hostile_exchanges() {
         &arr(I4, 3),
         &codes::INDEX_SELECT,
         "the result type 1 is not the element type 0 of the base array",
+    );
+    // A slice `m[1:2]` of an unpacked array: the result is an array of the element type of
+    // the base with the bounds of the slice.
+    let slice = |res: Type, msb: i64, lsb: i64| {
+        mutated(|e| {
+            e.types.push(Type::Array {
+                elem: I8,
+                left: 0,
+                right: 3,
+            });
+            e.types.push(res);
+            e.modules[0].vars.push(Var {
+                name: "m".into(),
+                kind: VarKind::Variable,
+                ty: 2,
+                init: None,
+                span: span(),
+            });
+            let base = rd(e, 3, 2);
+            push(
+                e,
+                Expr::Range {
+                    base,
+                    msb,
+                    lsb,
+                    left: 0,
+                    right: 3,
+                    elem: 8,
+                    ty: 3,
+                    span: span(),
+                },
+            );
+        })
+    };
+    let two = |elem: u32, left: i32, right: i32| Type::Array { elem, left, right };
+    assert!(read(&slice(two(I8, 1, 2), 1, 2)).is_ok());
+    assert!(read(&slice(two(I8, 2, 2), 2, 2)).is_ok());
+    rule(
+        &slice(two(I4, 1, 2), 1, 2),
+        &codes::SLICE_SELECT,
+        "the result has element type 1, the base has element type 0",
+    );
+    rule(
+        &slice(two(I8, 1, 3), 1, 2),
+        &codes::SLICE_SELECT,
+        "the result has bounds [1:3], the slice is [1:2]",
+    );
+    rule(
+        &slice(two(I8, 2, 1), 1, 2),
+        &codes::SLICE_SELECT,
+        "the result has bounds [2:1], the slice is [1:2]",
+    );
+    // A result that is not an array at all.
+    rule(
+        &slice(
+            Type::Bits {
+                width: 8,
+                signed: false,
+                four_state: false,
+            },
+            1,
+            2,
+        ),
+        &codes::SLICE_SELECT,
+        "the result type is not an unpacked array",
+    );
+    // A slice against the direction of the base dimension [0:3] is refused.
+    rule(
+        &slice(two(I8, 2, 1), 2, 1),
+        &codes::SLICE_SELECT,
+        "the slice [2:1] goes against the base dimension [0:3]",
     );
     let nonbase = mutated(|e| {
         e.types.push(Type::Struct {
@@ -2209,7 +2284,10 @@ fn statements_base() -> Exchange {
     let (lo, hi, ra) = (m.konst(t4, "1"), m.konst(t4, "2"), m.refv(a));
     let member = m.expr(Expr::Inside {
         a: ra,
-        items: vec![InsideItem { lo, hi }],
+        items: vec![InsideItem {
+            lo: Some(lo),
+            hi: Some(hi),
+        }],
         ty: t1,
         span: span(),
     });
@@ -2221,6 +2299,7 @@ fn statements_base() -> Exchange {
         sel,
         items: vec![CaseItem {
             matches: vec![member],
+            ranges: vec![],
             body: empty,
         }],
         default: None,
@@ -2273,6 +2352,23 @@ fn statement_rules_are_checked() {
         &codes::CASE_INSIDE_ITEM,
         "an item of a `case inside` is an `inside` expression",
     );
+    // A value range on an item of a plain `case`.
+    let mut e = ok.clone();
+    let case = find(&e, |s| matches!(s, Stmt::Case { .. }));
+    if let Stmt::Case { items, .. } = &mut e.modules[0].stmts[case] {
+        items[0].matches.clear();
+        items[0].ranges.push(InsideItem { lo: None, hi: None });
+    }
+    rule(
+        &write(&e),
+        &codes::CASE_RANGE_KIND,
+        "has value ranges and the case is not `inside`",
+    );
+    // The same item is well formed in a `case inside`: `$` bounds are null.
+    if let Stmt::Case { kind, .. } = &mut e.modules[0].stmts[case] {
+        *kind = CaseKind::Inside;
+    }
+    assert!(read(&write(&e)).is_ok());
     // A local variable with no declaration.
     let mut e = ok.clone();
     let decl = find(&e, |s| matches!(s, Stmt::Local { .. }));

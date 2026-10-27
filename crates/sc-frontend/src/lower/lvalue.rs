@@ -53,6 +53,8 @@ pub(crate) enum Target {
         lo: u32,
         /// The number of bits.
         width: u32,
+        /// The bit of the value that goes to the lowest bit written.
+        skip: u32,
         /// The computed indices, outermost array first.
         levels: Vec<Level>,
         /// A select with a computed start inside the element.
@@ -78,6 +80,8 @@ pub(crate) enum Target {
         skip: u32,
         /// The indices of the select that are inside, as written (left, right).
         indices: (i64, i64),
+        /// Whether it is a slice of an unpacked array.
+        unpacked: bool,
     },
 }
 
@@ -185,6 +189,7 @@ pub(crate) fn targets(
                         width: c.width,
                         skip: c.skip,
                         indices: c.indices,
+                        unpacked: c.unpacked,
                     }
                 },
                 w,
@@ -209,6 +214,7 @@ pub(crate) fn targets(
                         var: e.var,
                         lo: e.lo,
                         width: e.width,
+                        skip: e.skip,
                         levels: e.levels,
                         bit: e.bit,
                     },

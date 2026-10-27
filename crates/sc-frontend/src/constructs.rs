@@ -124,11 +124,12 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Supported("expression", "Concatenation of packed values."; "concatenation");
     Supported("expression", "Replication with a constant count."; "replication");
     Error("expression", "Strings are not in the exchange schema of version 1."; "string concatenation", "string replication");
-    Supported("expression", "Set membership: a wildcard compare per value, a range compare per range."; "inside");
+    Supported("expression", "Set membership: a wildcard compare per value, a range compare per range, unsigned or signed as the operands are. A bound `$` always holds, a range with a bound that has x or z bits is 0 where the other bound excludes the value and x elsewhere (our reading of 11.4.13 with 11.4.4 and 11.4.7), and a range with `lo > hi` is empty (IEEE 1800-2023 11.4.13). A tolerance range is a separate row."; "inside");
     Error("expression", "Streaming operators have no form in the exchange schema of version 1."; "streaming concatenation", "stream with clause");
     Supported("expression", "Constant and variable bit select."; "bit select");
     Supported("expression", "Constant part select."; "part select");
-    Error("expression", "A slice of an unpacked array is not in the exchange schema of version 1; a follow-up issue tracks it."; "unpacked array slice");
+    Supported("expression", "A slice `a[i:j]` of an unpacked array with constant bounds (IEEE 1800-2023 7.4.5): the elements are consecutive leaves, so a read inside the dimension is a constant slice of the array and a write is a write of those leaves. 7.4.5 defines only an invalid index; a slice that sticks out of the dimension is our reading, by analogy with 11.5.1 for packed vectors: an element outside reads the default value of its type (Table 7-1) and a write skips it, with the note `RTL0259` for a continuous target and `RTL0260` in a procedure."; "unpacked array slice");
+    Error("expression", "An indexed slice `a[i +: n]` or `a[i -: n]` of an unpacked array is not in the exchange schema of version 1."; "unpacked array indexed slice");
     Supported("expression", "Indexed part select with a constant width."; "indexed part select +:", "indexed part select -:");
     Supported("expression", "Element select of a packed array, or of an unpacked array: a constant index is a slice and a computed index is a mux tree; an invalid index reads the default of the element type and writes nothing. A write with a computed index drives only the window of its longest static prefix, and a bit or part select with a computed start inside an element with a computed index lowers too."; "array element select");
     Supported("expression", "Member select of a packed structure, a bit range, or of an unpacked structure, a field."; "structure member select");
@@ -159,8 +160,7 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Supported("statement", "Unique case lowers to word.onehot_mux (parallel meaning, assumed)."; "unique case", "unique0 case");
     Supported("statement", "Priority case lowers to a priority mux."; "priority case");
     Supported("statement", "The default item of a case statement."; "default");
-    Supported("statement", "Set membership case with single-value items; x and z bits of an item are do not care, as in ==?. A range item is an error (#166)."; "case inside");
-    Error("statement", "A range item of case inside has no form in the exchange yet (#166); the worker writes a record of this name for the statement."; "case inside range item");
+    Supported("statement", "Set membership case: x and z bits of an item are do not care, as in ==?, and a value range `[lo:hi]` is a compare per bound, as in the inside operator. A bound `$` always holds; a range with a bound that has x or z bits never matches, because an item matches only on 1'b1 (IEEE 1800-2023 12.5.4)."; "case inside");
     Error("statement", "Pattern matching works on tagged unions, which are not in the exchange schema of version 1."; "matches", "case matches", "if matches");
     Supported("statement", "For loop; unrolled up to the unroll limit."; "for");
     Supported("statement", "Repeat loop; unrolled up to the unroll limit."; "repeat");
@@ -403,7 +403,7 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Error("expression", "The value of an assignment, `++` or `--` is used inside a larger expression, as in `y = x++;`. The exchange holds an assignment as a statement only, and the order of a read and a write in one expression is not lowered."; "increment or assignment used as a value");
     Error("expression", "Concatenation of unpacked arrays (an unpacked array concatenation) is not in the exchange schema of version 1."; "unpacked concatenation");
     Error("expression", "A cast of an unpacked array or structure, or an implicit conversion between two unpacked types, is a bit-stream cast, which is not in the exchange schema of version 1."; "cast of an unpacked value");
-    Error("expression", "A tolerance range `[a +/- b]` or `[a +%- b]` in inside is not in the exchange schema of version 1."; "tolerance range in inside");
+    Error("expression", "A tolerance range `[a +/- b]` or `[a +%- b]` in inside or in case inside is not in the exchange schema of version 1. The clause defines the bounds through type casts of the tolerance, a real product for `+%-` that truncates, and a swap of the bounds, so it is not a plain compare."; "tolerance range in inside");
     Error("type", "Real values are not in the Word IR, also as an element of an unpacked array or a field of an unpacked structure."; "real type in an aggregate");
     Error("statement", "An event control in the middle of a body (`always @(a) begin @(b); ... end`) waits for a second event, which is simulation behaviour."; "event control inside an always body");
     Error("hierarchy", "A port whose expression joins several internal ports, as in `.p({a, b})`, has no single variable and is not in the exchange schema of version 1."; "port with several internal ports");

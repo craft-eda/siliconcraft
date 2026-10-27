@@ -234,8 +234,8 @@ fn slots(e: &mut Expr) -> Vec<&mut u32> {
         Expr::Inside { a, items, .. } => {
             let mut v = vec![a];
             for it in items {
-                v.push(&mut it.lo);
-                v.push(&mut it.hi);
+                v.extend(it.lo.as_mut());
+                v.extend(it.hi.as_mut());
             }
             v
         }
@@ -885,21 +885,32 @@ fn sel_of<'a>(cx: &Cx<'_>, e: &'a Expr) -> R<Option<Sel<'a>>> {
             ty,
             span,
         } => {
-            if !is_bits(cx, *base) {
-                return Ok(None);
-            }
+            // A slice of an unpacked array takes its geometry from the array type, like an
+            // element select; the first leaf is the left bound.
+            let arr = if is_bits(cx, *base) {
+                None
+            } else {
+                match unpacked_dim(cx, *base, span)? {
+                    Some(g) => Some(g),
+                    None => return Ok(None),
+                }
+            };
+            let (left, right, elem) = match &arr {
+                Some(g) => (g.right, g.left, g.ew),
+                None => (*left, *right, *elem),
+            };
             let n = (i128::from(*msb) - i128::from(*lsb)).unsigned_abs() + 1;
             Sel {
                 base: *base,
                 start: Start::Const(Some(i128::from((*msb).min(*lsb)))),
                 n: u32::try_from(n)
                     .map_err(|_| err(cx, RANGE_SELECT, span, "the range select is too wide"))?,
-                elem: *elem,
-                left: *left,
-                right: *right,
+                elem,
+                left,
+                right,
                 delta: 0,
                 ty: *ty,
-                arr: None,
+                arr,
                 span,
             }
         }
@@ -1269,26 +1280,48 @@ enum Item {
     Single(u32),
     /// A constant with x or z bits: those bits are wildcards.
     Wild(CVal),
-    /// A range `lo` to `hi`.
-    Range(u32, u32),
-    /// A range with a bound that has x or z bits: the term is x.
+    /// A range `lo` to `hi`; a bound written `$` is `None` and every value satisfies it.
+    Range(Option<u32>, Option<u32>),
+    /// A range with a bound that has x or z bits and no other bound that decides: the term
+    /// is x.
     Unknown,
+    /// A range of which one bound has x or z bits and the other is the expression `bound`
+    /// (`low` says that it is the low bound): the compare with the x bound is x, and `0 && x`
+    /// is 0 (IEEE 1800-2023 11.4.7, page 280), so the term is 0 where the known bound excludes
+    /// the value and x elsewhere (our reading of 11.4.13).
+    Half { low: bool, bound: u32 },
 }
 
 fn inside_items(cx: &Cx<'_>, items: &[InsideItem]) -> R<Vec<Item>> {
     let mut out = Vec::with_capacity(items.len());
     for it in items {
         // A single value is two equal nodes (the format forbids one index twice).
-        if same_tree(cx, it.lo, it.hi) {
-            out.push(match cval(cx, it.lo)? {
+        if let (Some(lo), Some(hi)) = (it.lo, it.hi)
+            && same_tree(cx, lo, hi)
+        {
+            out.push(match cval(cx, lo)? {
                 Some(c) if c.has_xz() => Item::Wild(c),
-                _ => Item::Single(it.lo),
+                _ => Item::Single(lo),
             });
-        } else if has_xz(cx, it.lo)? || has_xz(cx, it.hi)? {
-            out.push(Item::Unknown);
-        } else {
-            out.push(Item::Range(it.lo, it.hi));
+            continue;
         }
+        let bad = |b: Option<u32>| match b {
+            Some(b) => has_xz(cx, b),
+            None => Ok(false),
+        };
+        let (lo_bad, hi_bad) = (bad(it.lo)?, bad(it.hi)?);
+        out.push(match (lo_bad, hi_bad, it.lo, it.hi) {
+            (false, false, ..) => Item::Range(it.lo, it.hi),
+            (true, false, _, Some(h)) => Item::Half {
+                low: false,
+                bound: h,
+            },
+            (false, true, Some(l), _) => Item::Half {
+                low: true,
+                bound: l,
+            },
+            _ => Item::Unknown,
+        });
     }
     Ok(out)
 }
@@ -1478,7 +1511,8 @@ fn plan(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Plan> {
             for it in inside_items(cx, items)? {
                 match it {
                     Item::Single(v) => kids.push(v),
-                    Item::Range(l, h) => kids.extend([l, h]),
+                    Item::Range(l, h) => kids.extend(l.into_iter().chain(h)),
+                    Item::Half { bound, .. } => kids.push(bound),
                     Item::Wild(_) | Item::Unknown => {}
                 }
             }
@@ -1764,6 +1798,12 @@ fn build(
                 return Err(range_err(cx, span));
             };
             match s.arr {
+                Some(g) if matches!(e, Expr::Range { .. }) => {
+                    let Start::Const(Some(first)) = s.start else {
+                        return Err(range_err(cx, span));
+                    };
+                    array::read_slice(cx, &g, (args[0], s.ty), (first, s.n), span)
+                }
                 Some(g) => {
                     let idx = match s.start {
                         Start::Const(k) => Index::Const(k),
@@ -1954,6 +1994,39 @@ fn build_binary(
     }
 }
 
+/// `lo <= a <= hi` for the value `a`, which is `w` bits wide and signed when `sgn`; the bounds
+/// are extended to `w` bits. A bound written `$` is `None` and always holds (IEEE 1800-2023
+/// 11.4.13, page 289: it is the lowest or highest value of the type of `a`); with both
+/// `None` the result is 1. The signedness is the caller's, by 11.8.1 and 11.8.2. A range with
+/// `lo > hi` is empty and gives 0.
+pub(super) fn range_hit(
+    cx: &mut Cx<'_>,
+    a: ValueId,
+    (w, sgn): (u32, bool),
+    (lo, hi): (Option<ValueId>, Option<ValueId>),
+    span: &Span,
+) -> R<ValueId> {
+    let (ge, le) = if sgn {
+        (Pred::Sge, Pred::Sle)
+    } else {
+        (Pred::Uge, Pred::Ule)
+    };
+    let mut conds = Vec::with_capacity(2);
+    if let Some(l) = lo {
+        let l = resize_at(cx, l, w, sgn, span)?;
+        conds.push(icmp(cx, ge, a, l, span)?);
+    }
+    if let Some(h) = hi {
+        let h = resize_at(cx, h, w, sgn, span)?;
+        conds.push(icmp(cx, le, a, h, span)?);
+    }
+    match conds.as_slice() {
+        [] => int_const(cx, 1, 1, span),
+        [one] => Ok(*one),
+        _ => nary(cx, OpKind::And, &conds, span),
+    }
+}
+
 fn build_inside(
     cx: &mut Cx<'_>,
     a: u32,
@@ -1963,12 +2036,13 @@ fn build_inside(
     args: &[ValueId],
 ) -> R<ValueId> {
     let rt = ty_info(cx, ty, span)?;
-    // IEEE 1800-2023 11.4.13: the value and every item take the width of the widest, and
-    // are signed only when all of them are.
+    // The value and every bound take the width of the widest and are signed only when all of
+    // them are: the operands of the compares are context determined together (IEEE 1800-2023
+    // 11.8.1, page 302: any unsigned operand makes the type unsigned; 11.8.2 propagates it).
     let ta = ty_of(cx, a)?;
     let (mut w, mut sgn) = (ta.width, ta.signed);
     for it in items {
-        for e in [it.lo, it.hi] {
+        for e in [it.lo, it.hi].into_iter().flatten() {
             let t = ty_of(cx, e)?;
             w = w.max(t.width);
             sgn &= t.signed;
@@ -1984,28 +2058,35 @@ fn build_inside(
                 wild_compare(cx, av, sgn, &c, false, span)?
             }
             Item::Unknown => unknown(cx, rt, 1, span)?,
+            Item::Half { low, .. } => {
+                let v = vals.next().ok_or_else(|| range_err(cx, span))?;
+                let hit = if low {
+                    range_hit(cx, av, (w, sgn), (Some(v), None), span)?
+                } else {
+                    range_hit(cx, av, (w, sgn), (None, Some(v)), span)?
+                };
+                // x where the known bound holds, 0 where it excludes the value.
+                let x = unknown(cx, rt, 1, span)?;
+                let zero = int_const(cx, 1, 0, span)?;
+                mux(cx, hit, x, zero, span)?
+            }
             Item::Single(_) => {
                 let v = vals.next().ok_or_else(|| range_err(cx, span))?;
                 let y = resize_at(cx, v, w, sgn, span)?;
                 icmp(cx, Pred::Eq, av, y, span)?
             }
-            Item::Range(..) => {
-                let (l, h) = (
-                    vals.next().ok_or_else(|| range_err(cx, span))?,
-                    vals.next().ok_or_else(|| range_err(cx, span))?,
-                );
-                let (l, h) = (
-                    resize_at(cx, l, w, sgn, span)?,
-                    resize_at(cx, h, w, sgn, span)?,
-                );
-                let (ge, le) = if sgn {
-                    (Pred::Sge, Pred::Sle)
+            Item::Range(lo, hi) => {
+                let lo = if lo.is_some() {
+                    Some(vals.next().ok_or_else(|| range_err(cx, span))?)
                 } else {
-                    (Pred::Uge, Pred::Ule)
+                    None
                 };
-                let c1 = icmp(cx, ge, av, l, span)?;
-                let c2 = icmp(cx, le, av, h, span)?;
-                nary(cx, OpKind::And, &[c1, c2], span)?
+                let hi = if hi.is_some() {
+                    Some(vals.next().ok_or_else(|| range_err(cx, span))?)
+                } else {
+                    None
+                };
+                range_hit(cx, av, (w, sgn), (lo, hi), span)?
             }
         };
         terms.push(term);
@@ -2070,6 +2151,9 @@ pub(super) struct Clipped {
     /// The indices of the select that are inside, as written: the left and the right bound in
     /// the direction of the dimension, both included.
     pub indices: (i64, i64),
+    /// Whether the select is a slice of an unpacked array (`RTL0259`, `RTL0260`) and not a
+    /// part of a packed vector (`RTL0254`, `RTL0244`).
+    pub unpacked: bool,
 }
 
 /// A constant select of a window of a packed variable that is partly or wholly outside the
@@ -2098,6 +2182,7 @@ pub(super) fn clipped_target(cx: &Cx<'_>, i: u32) -> R<Option<Clipped>> {
             width: 0,
             skip: 0,
             indices: (0, 0),
+            unpacked: s.arr.is_some(),
         }),
         Some((0, _, len)) if len == full => None,
         Some((pos, low, len)) => {
@@ -2107,7 +2192,10 @@ pub(super) fn clipped_target(cx: &Cx<'_>, i: u32) -> R<Option<Clipped>> {
                 i128::from(s.left.max(s.right)),
             );
             let (a, b) = (first.max(lo_b), (first + i128::from(s.n) - 1).min(hi_b));
-            let (l, r) = if s.left >= s.right { (b, a) } else { (a, b) };
+            // `sel_of` swaps the bounds of an unpacked dimension, so its direction is the
+            // other way round.
+            let descending = (s.left >= s.right) != s.arr.is_some();
+            let (l, r) = if descending { (b, a) } else { (a, b) };
             let idx = |v: i128| i64::try_from(v).map_err(|_| range_err(cx, span_of(e)));
             Some(Clipped {
                 var: base.var,
@@ -2115,6 +2203,7 @@ pub(super) fn clipped_target(cx: &Cx<'_>, i: u32) -> R<Option<Clipped>> {
                 width: to_u32(len)?,
                 skip: to_u32(pos)?,
                 indices: (idx(l)?, idx(r)?),
+                unpacked: s.arr.is_some(),
             })
         }
     })
@@ -2277,6 +2366,9 @@ pub(super) struct Elem {
     pub lo: u32,
     /// The bits written.
     pub width: u32,
+    /// The bit of the value that goes to the lowest bit written: not 0 for a slice that sticks
+    /// out of the dimension, of which only the elements inside are written.
+    pub skip: u32,
     /// The computed indices, outermost array first.
     pub levels: Vec<Level>,
     /// A bit or part select with a computed start inside the element.
@@ -2351,7 +2443,8 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
         return Ok(None);
     }
     let top = node(cx, i)?;
-    let width = flat_info(cx, expr_ty(top), span_of(top))?.width;
+    let mut width = flat_info(cx, expr_ty(top), span_of(top))?.width;
+    let mut skip = 0u32;
     let mut lo: u64 = 0;
     let mut levels: Vec<Level> = Vec::new();
     let mut outside = false;
@@ -2398,6 +2491,13 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
                         match const_seg(first, s.n, s.elem, s.left, s.right) {
                             None => outside = true,
                             Some((0, low, len)) if len == full => lo += low,
+                            // A slice that sticks out of its dimension, as the top select:
+                            // only the elements inside are written.
+                            Some((pos, low, len)) if arr.is_some() && *c == i => {
+                                lo += low;
+                                skip = u32::try_from(pos).map_err(|_| range_err(cx, span))?;
+                                width = u32::try_from(len).map_err(|_| range_err(cx, span))?;
+                            }
                             Some(_) if arr.is_some() => outside = true,
                             Some(_) => {
                                 return Err(err(
@@ -2420,6 +2520,7 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
         var,
         lo: u32::try_from(lo).map_err(|_| range_err(cx, span_of(top)))?,
         width,
+        skip,
         levels,
         bit,
     })))
@@ -2507,7 +2608,9 @@ pub(super) fn invalid_select(cx: &Cx<'_>, i: u32) -> R<bool> {
                     match const_seg(first, s.n, s.elem, s.left, s.right) {
                         None => return Ok(true),
                         Some((0, _, len)) if len == full => {}
-                        Some(_) if s.arr.is_some() || cur != i => return Ok(true),
+                        // A slice that sticks out of the dimension as the top select is
+                        // clipped, by `clipped_target` or `elem_target`.
+                        Some(_) if cur != i => return Ok(true),
                         Some(_) => {}
                     }
                 }

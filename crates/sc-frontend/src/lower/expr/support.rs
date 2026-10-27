@@ -7,7 +7,8 @@
 //!   needs the ops: a variable that is not known, an operand with x or z bits, a division by
 //!   zero, and the forms that the lowering handles with care (`**`, `===`, `==?`).
 //! - [`static_hit`] and [`case_hit`] compare the selector of a `case` with one item: statically
-//!   when both are known, else with ops.
+//!   when both are known, else with ops. [`static_range_hit`] and [`case_range_hit`] do the same
+//!   for a value range `[lo:hi]` of a `case inside` item (IEEE 1800-2023 12.5.4, page 324).
 //! - [`compound`] is `a op= b` on values.
 //! - The small wrappers give the statement lowering the ops that it makes.
 
@@ -21,10 +22,10 @@ use sc_word::{Bits, OpKind, OpSpec, Pred, ValueId};
 
 use super::{
     BinOp, CVal, ConvKind, Expr, R, Ty, UnaryOp, any_set, cval, emit, err, expr, icmp, int_const,
-    nary, node, resize_at, shift, slice, truth_at, ty_of, wild_compare, word_get,
+    nary, node, range_hit, resize_at, shift, slice, truth_at, ty_of, wild_compare, word_get,
 };
 use crate::codes::RTL0252;
-use crate::exchange::model::{CaseKind, Span};
+use crate::exchange::model::{CaseKind, InsideItem, Span};
 use crate::lower::{Cx, Reads};
 
 /// The widest constant that [`kval`] holds.
@@ -147,6 +148,10 @@ pub(crate) fn kval(cx: &Cx<'_>, e: u32) -> R<Option<KConst>> {
                     None => return Ok(None),
                 },
                 Expr::Ref { var, .. } => {
+                    // An unpacked array or struct is stored as bits, but it is no constant.
+                    if !super::is_bits(cx, i) {
+                        return Ok(None);
+                    }
                     let t = ty_of(cx, i)?;
                     match cx.known.get(var) {
                         Some(k) if k.width == t.width => vals.push(KConst {
@@ -412,20 +417,92 @@ const COVER_WIDTH: u32 = 16;
 /// The most selector values times item constants that [`covers_all`] compares.
 const COVER_WORK: u64 = 1 << 22;
 
-/// Whether the constant items `matches` match every two-state value of the selector `sel`, so
-/// that a two-state selector always matches an item (IEEE 1800-2023 12.5). `false` when an item
-/// is not a constant, or when the selector is wider than 16 bits or the values times the items
-/// are above 2^22, which bounds the work.
+/// Whether `s` is inside the range `lo` to `hi` (IEEE 1800-2023 11.4.13, page 289): the value and
+/// the bounds take the width of the widest and are signed only when all are (11.8.1, page 302,
+/// and 11.8.2: one unsigned operand makes the compares unsigned); a bound `None` is
+/// `$` and holds. A range with `lo > hi` is empty.
+fn range_match(s: &KConst, lo: Option<&KConst>, hi: Option<&KConst>) -> bool {
+    let mut w = s.width;
+    let mut sgn = s.signed;
+    for k in [lo, hi].into_iter().flatten() {
+        w = w.max(k.width);
+        sgn &= k.signed;
+    }
+    let s = resized(s, w, sgn, sgn);
+    let le = |a: &KConst, b: &KConst| {
+        let (a, b) = (resized(a, w, sgn, sgn), resized(b, w, sgn, sgn));
+        if sgn {
+            sx(a.bits, w) <= sx(b.bits, w)
+        } else {
+            a.bits <= b.bits
+        }
+    };
+    lo.is_none_or(|l| le(l, &s)) && hi.is_none_or(|h| le(&s, h))
+}
+
+/// Whether bound `e` of a range has x or z bits, so that no value is inside the range: the
+/// comparison is x, and an item matches only on 1'b1 (IEEE 1800-2023 12.5.4, page 324).
+fn bound_xz(cx: &Cx<'_>, e: Option<u32>) -> R<bool> {
+    Ok(match e {
+        Some(e) => cval(cx, e)?.is_some_and(|c| c.has_xz()),
+        None => false,
+    })
+}
+
+/// Whether the range `lo` to `hi` of a `case inside` item matches selector `sel` when all are
+/// constants, `None` when one is not. A bound with x or z bits gives no match. A bound `None`
+/// is `$`.
 ///
 /// # Errors
 /// A diagnostic when the exchange is malformed.
-pub(crate) fn covers_all(cx: &Cx<'_>, kind: CaseKind, sel: u32, matches: &[u32]) -> R<bool> {
+pub(crate) fn static_range_hit(
+    cx: &Cx<'_>,
+    sel: u32,
+    (lo, hi): (Option<u32>, Option<u32>),
+) -> R<Option<bool>> {
+    if bound_xz(cx, lo)? || bound_xz(cx, hi)? {
+        return Ok(Some(false));
+    }
+    let Some(s) = kval(cx, sel)? else {
+        return Ok(None);
+    };
+    let mut bounds = [None, None];
+    for (slot, e) in bounds.iter_mut().zip([lo, hi]) {
+        if let Some(e) = e {
+            match kval(cx, e)? {
+                Some(k) => *slot = Some(k),
+                None => return Ok(None),
+            }
+        }
+    }
+    Ok(Some(range_match(
+        &s,
+        bounds[0].as_ref(),
+        bounds[1].as_ref(),
+    )))
+}
+
+/// Whether the items `matches` and the ranges `ranges` match every two-state value of the
+/// selector `sel`, so that a two-state selector always matches an item (IEEE 1800-2023 12.5).
+/// `false` when an item is not a constant, or when the selector is wider than 16 bits or the
+/// values times the items are above 2^22, which bounds the work. A range with a bound that has
+/// x or z bits matches nothing.
+///
+/// # Errors
+/// A diagnostic when the exchange is malformed.
+pub(crate) fn covers_all(
+    cx: &Cx<'_>,
+    kind: CaseKind,
+    sel: u32,
+    (matches, ranges): (&[u32], &[InsideItem]),
+) -> R<bool> {
     let t = ty_of(cx, sel)?;
-    if t.width > COVER_WIDTH || matches.is_empty() {
+    let count = matches.len() + ranges.len();
+    if t.width > COVER_WIDTH || count == 0 {
         return Ok(false);
     }
     let values = 1u64 << t.width;
-    if values.saturating_mul(matches.len() as u64) > COVER_WORK {
+    if values.saturating_mul(count as u64) > COVER_WORK {
         return Ok(false);
     }
     let mut items = Vec::with_capacity(matches.len());
@@ -435,6 +512,22 @@ pub(crate) fn covers_all(cx: &Cx<'_>, kind: CaseKind, sel: u32, matches: &[u32])
             None => return Ok(false),
         }
     }
+    let mut spans: Vec<(Option<KConst>, Option<KConst>)> = Vec::with_capacity(ranges.len());
+    for r in ranges {
+        if bound_xz(cx, r.lo)? || bound_xz(cx, r.hi)? {
+            continue;
+        }
+        let mut b = [None, None];
+        for (slot, e) in b.iter_mut().zip([r.lo, r.hi]) {
+            if let Some(e) = e {
+                match cval(cx, e)?.as_ref().and_then(from_cval) {
+                    Some(k) => *slot = Some(k),
+                    None => return Ok(false),
+                }
+            }
+        }
+        spans.push((b[0], b[1]));
+    }
     for v in 0..values {
         let s = CVal {
             width: t.width,
@@ -443,7 +536,16 @@ pub(crate) fn covers_all(cx: &Cx<'_>, kind: CaseKind, sel: u32, matches: &[u32])
             x: vec![0],
             z: vec![0],
         };
-        if !items.iter().any(|c| match_const(kind, &s, c)) {
+        let k = KConst {
+            width: t.width,
+            signed: t.signed,
+            bits: u128::from(v),
+        };
+        let hit = items.iter().any(|c| match_const(kind, &s, c))
+            || spans
+                .iter()
+                .any(|(lo, hi)| range_match(&k, lo.as_ref(), hi.as_ref()));
+        if !hit {
             return Ok(false);
         }
     }
@@ -473,16 +575,6 @@ pub(crate) fn case_hit(
     span: &Span,
 ) -> R<ValueId> {
     let sel_signed = ty_of(cx, sel_e)?.signed;
-    // A range item of `case inside` has no form in the exchange: the worker writes a construct
-    // record for the statement. An `inside` expression here would be a one-bit value that the
-    // selector is compared with.
-    if kind == CaseKind::Inside && matches!(node(cx, item)?, Expr::Inside { .. }) {
-        return Err(crate::lower::needed_error(
-            "statement",
-            "case inside range item",
-            crate::lower::location(cx.ex, span),
-        ));
-    }
     if let Some(c) = cval(cx, item)? {
         let (xs, zs) = (any_set(&c.x), any_set(&c.z));
         let never = match kind {
@@ -512,6 +604,44 @@ pub(crate) fn case_hit(
     let a = resize_at(cx, sel, w, sgn, span)?;
     let b = resize_at(cx, it, w, sgn, span)?;
     icmp(cx, Pred::Eq, a, b, span)
+}
+
+/// The one-bit match of the range `lo` to `hi` of a `case inside` item against the lowered
+/// selector `sel`, which is the value of expression `sel_e` (IEEE 1800-2023 12.5.4, page 324,
+/// with the range rules of 11.4.13, page 289). A bound with x or z bits gives no match, because
+/// an item matches only on 1'b1 and the term is 0 or x then (11.4.4, 11.4.7), which
+/// `static_range_hit` decides first, so no bound here has such a bit; a bound `None` is `$`
+/// and holds.
+///
+/// 12.5 (page 321) gives the case expression and every item expression one length and makes
+/// them unsigned if any is. The worker gets that from slang (`bindMembershipExpressions`),
+/// which gives every operand of the statement the statement-wide type, so the operands of an
+/// exchange from the worker already agree. Here width and sign are re-derived from the
+/// selector and the bounds of this one range (11.8.1, page 302, and 11.8.2), as `build_inside`
+/// does for a list of one range: a guard for an exchange that does not, which can differ from
+/// the statement-wide rule only for an item that mixes widths or signs.
+///
+/// # Errors
+/// The errors of lowering the bounds and of the ops.
+pub(crate) fn case_range_hit(
+    cx: &mut Cx<'_>,
+    rd: &mut dyn Reads,
+    (sel, sel_e): (ValueId, u32),
+    (lo, hi): (Option<u32>, Option<u32>),
+    span: &Span,
+) -> R<ValueId> {
+    // A bound with x or z bits is decided before, by `static_range_hit`.
+    let ts = ty_of(cx, sel_e)?;
+    let (mut w, mut sgn) = (super::width(cx, sel), ts.signed);
+    for e in [lo, hi].into_iter().flatten() {
+        let t = ty_of(cx, e)?;
+        w = w.max(t.width);
+        sgn &= t.signed;
+    }
+    let lo_v = lo.map(|e| expr(cx, rd, e)).transpose()?;
+    let hi_v = hi.map(|e| expr(cx, rd, e)).transpose()?;
+    let a = resize_at(cx, sel, w, sgn, span)?;
+    range_hit(cx, a, (w, sgn), (lo_v, hi_v), span)
 }
 
 // ----- compound assignment -----
@@ -849,8 +979,8 @@ pub(crate) fn expr_kids(e: &Expr) -> Vec<u32> {
         Expr::Inside { a, items, .. } => {
             let mut v = vec![*a];
             for it in items {
-                v.push(it.lo);
-                v.push(it.hi);
+                v.extend(it.lo);
+                v.extend(it.hi);
             }
             v
         }

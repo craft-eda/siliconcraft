@@ -113,9 +113,8 @@ const char* const kAttributes[] = {
     "intra:delay",
     "intra:event",
     "intra:repeat",
-    "array:slice",
+    "array:indexed slice",
     "block:fork",
-    "case:inside range",
     "cast:unpacked",
     "concat:unpacked",
     "event:inside body",
@@ -336,6 +335,30 @@ const char* dirName(ArgumentDirection d) {
     case ArgumentDirection::Out: return "out";
     default: return "in_out";
     }
+}
+
+// A bound pair of a value range `[lo:hi]` of `inside` or `case inside`; a bound written `$` is
+// absent (IEEE 1800-2023 11.4.13, page 289). A single value of `inside` has two fresh nodes.
+struct RangeItem {
+    std::optional<uint32_t> lo;
+    std::optional<uint32_t> hi;
+};
+
+bool isUnbounded(const Expression& e) {
+    return e.unwrapImplicitConversions().kind == ExpressionKind::UnboundedLiteral;
+}
+
+void putRanges(JsonWriter& w, const std::vector<RangeItem>& items) {
+    w.beginArray();
+    for (auto& it : items) {
+        w.beginObject();
+        w.key("lo");
+        if (it.lo) w.u64(*it.lo); else w.null();
+        w.key("hi");
+        if (it.hi) w.u64(*it.hi); else w.null();
+        w.endObject();
+    }
+    w.endArray();
 }
 
 class Emitter {
@@ -1067,20 +1090,23 @@ uint32_t Emitter::exprInner(const Expression& e) {
         auto ty = typeOf(*e.type);
         if (!ty) return unsupExpr(e, "ExpressionKind", "Inside");
         uint32_t a = expr(in.left());
-        std::vector<std::pair<uint32_t, uint32_t>> items;
+        std::vector<RangeItem> items;
         for (auto* r : in.rangeList()) {
             if (r->kind == ExpressionKind::ValueRange) {
                 auto& vr = r->as<ValueRangeExpression>();
                 if (vr.rangeKind != ValueRangeKind::Simple)
                     return pushUnsup(useAttr("inside:tolerance", sp), *ty, sp);
-                uint32_t lo = expr(vr.left());
-                uint32_t hi = expr(vr.right());
-                items.emplace_back(lo, hi);
+                // A bound written `$` is null (IEEE 1800-2023 11.4.13, page 289).
+                RangeItem it;
+                if (!isUnbounded(vr.left())) it.lo = expr(vr.left());
+                if (!isUnbounded(vr.right())) it.hi = expr(vr.right());
+                items.push_back(it);
             } else {
                 // A single value: the bounds are two fresh nodes.
-                uint32_t lo = expr(*r);
-                uint32_t hi = expr(*r);
-                items.emplace_back(lo, hi);
+                RangeItem it;
+                it.lo = expr(*r);
+                it.hi = expr(*r);
+                items.push_back(it);
             }
         }
         return push({Node::Plain,
@@ -1088,16 +1114,7 @@ uint32_t Emitter::exprInner(const Expression& e) {
                          w.key("a");
                          w.u64(a);
                          w.key("items");
-                         w.beginArray();
-                         for (auto& [lo, hi] : items) {
-                             w.beginObject();
-                             w.key("lo");
-                             w.u64(lo);
-                             w.key("hi");
-                             w.u64(hi);
-                             w.endObject();
-                         }
-                         w.endArray();
+                         putRanges(w, items);
                      }, *ty, sp),
                      *ty});
     }
@@ -1416,8 +1433,10 @@ uint32_t Emitter::emitSelect(const Expression& e) {
     bool unpackedArray = vt.kind == SymbolKind::FixedSizeUnpackedArrayType;
     const char* en = "ExpressionKind";
     std::string kind(toString(e.kind));
-    if (e.kind == ExpressionKind::RangeSelect && unpackedArray)
-        return pushUnsup(useAttr("array:slice", sp), tyOrPlaceholder(*e.type), sp);
+    // An indexed slice `a[i +: n]` of an unpacked array has no form in the exchange.
+    if (e.kind == ExpressionKind::RangeSelect && unpackedArray &&
+        e.as<RangeSelectExpression>().getSelectionKind() != RangeSelectionKind::Simple)
+        return pushUnsup(useAttr("array:indexed slice", sp), tyOrPlaceholder(*e.type), sp);
     if (!ty || (!packed && !unpackedArray)) {
         // Dynamic arrays, queues and associative arrays name their own type.
         if (!packed && !unpackedArray) {
@@ -1456,6 +1475,30 @@ uint32_t Emitter::emitSelect(const Expression& e) {
                      *ty});
     }
     auto& s = e.as<RangeSelectExpression>();
+    // A slice `a[i:j]` of an unpacked array is a `range` node with constant bounds; its type is
+    // the unpacked array type of the slice (IEEE 1800-2023 7.4.5, page 156).
+    if (unpackedArray && s.getSelectionKind() == RangeSelectionKind::Simple) {
+        auto msb = evalInt(s.left());
+        auto lsb = evalInt(s.right());
+        if (!msb || !lsb) return bail(e, "UnsupportedByWorker", "the bounds of a slice are not constants");
+        uint32_t base = expr(s.value());
+        return push({Node::Plain,
+                     simpleExpr("range", [&](JsonWriter& w) {
+                         w.key("base");
+                         w.u64(base);
+                         w.key("msb");
+                         w.i64(*msb);
+                         w.key("lsb");
+                         w.i64(*lsb);
+                         w.key("left");
+                         w.i64(range.left);
+                         w.key("right");
+                         w.i64(range.right);
+                         w.key("elem");
+                         w.u64(elemW);
+                     }, *ty, sp),
+                     *ty});
+    }
     if (!packed || !e.type->isIntegral())
         return bail(e, "UnsupportedByWorker", "a range select of a value that is not packed");
     if (elemW == 0) elemW = 1;
@@ -1705,6 +1748,7 @@ uint32_t Emitter::emitCaseStmt(const CaseStatement& c) {
     uint32_t sel = exprRoot(c.expr);
     struct Item {
         std::vector<uint32_t> matches;
+        std::vector<RangeItem> ranges;
         uint32_t body;
     };
     std::vector<Item> items;
@@ -1712,9 +1756,15 @@ uint32_t Emitter::emitCaseStmt(const CaseStatement& c) {
         Item it;
         for (auto* e : g.expressions) {
             if (e->kind == ExpressionKind::ValueRange) {
-                // A range item has no place in the schema; the case is a placeholder.
-                uint32_t use = useAttr("case:inside range", spanOf(e->sourceRange));
-                return unsupStmt(use, sp);
+                // A value range of `case inside` (IEEE 1800-2023 12.5.4, page 324).
+                auto& vr = e->as<ValueRangeExpression>();
+                if (vr.rangeKind != ValueRangeKind::Simple)
+                    return unsupStmt(useAttr("inside:tolerance", spanOf(e->sourceRange)), sp);
+                RangeItem r;
+                if (!isUnbounded(vr.left())) r.lo = exprRoot(vr.left());
+                if (!isUnbounded(vr.right())) r.hi = exprRoot(vr.right());
+                it.ranges.push_back(r);
+                continue;
             }
             it.matches.push_back(exprRoot(*e));
         }
@@ -1737,6 +1787,8 @@ uint32_t Emitter::emitCaseStmt(const CaseStatement& c) {
                                for (auto& it : items) {
                                    w.beginObject();
                                    putList(w, "matches", it.matches);
+                                   w.key("ranges");
+                                   putRanges(w, it.ranges);
                                    w.key("body");
                                    w.u64(it.body);
                                    w.endObject();

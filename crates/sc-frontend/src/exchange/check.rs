@@ -11,7 +11,7 @@
 //!    `RTL0118`, including the constant masks) and its instances (`RTL0113`, `RTL0123`,
 //!    `RTL0125` to `RTL0127`);
 //! 6. the rules of statements: jumps, `case inside` items and declared locals (`RTL0128` to
-//!    `RTL0130`);
+//!    `RTL0130`, `RTL0133`);
 //! 7. reachability from the top modules (`RTL0109`).
 //!
 //! Tables are flat, so every pass is a loop. No pass recurses on the depth of an expression,
@@ -26,11 +26,11 @@ use super::model::{
     VarKind,
 };
 use crate::codes::{
-    CALL_ARGS, CASE_INSIDE_ITEM, CONCAT_WIDTH, DUP_VAR_NAME, EMPTY_AGGREGATE, EXCHANGE_VERSION,
-    FIELD_INIT, FIELD_SELECT, INDEX_FORWARD, INDEX_RANGE, INDEX_SELECT, INST_CALLEE,
-    INST_CONN_NAMES, INST_CONNS, JUMP_OUTSIDE, LIB_CELL_DEFINED, LOCAL_INIT, LOCAL_UNDECLARED,
-    MEMBER_SELECT, MODULE_UNREACHABLE, POSITIONAL_CONN, RANGE_SELECT, SHARED_NODE, SPAN_ORDER,
-    SYS_NAME, TYPE_WIDTH, WIDTH_RULE,
+    CALL_ARGS, CASE_INSIDE_ITEM, CASE_RANGE_KIND, CONCAT_WIDTH, DUP_VAR_NAME, EMPTY_AGGREGATE,
+    EXCHANGE_VERSION, FIELD_INIT, FIELD_SELECT, INDEX_FORWARD, INDEX_RANGE, INDEX_SELECT,
+    INST_CALLEE, INST_CONN_NAMES, INST_CONNS, JUMP_OUTSIDE, LIB_CELL_DEFINED, LOCAL_INIT,
+    LOCAL_UNDECLARED, MEMBER_SELECT, MODULE_UNREACHABLE, POSITIONAL_CONN, RANGE_SELECT,
+    SHARED_NODE, SLICE_SELECT, SPAN_ORDER, SYS_NAME, TYPE_WIDTH, WIDTH_RULE,
 };
 use crate::lower::Layouts;
 
@@ -328,8 +328,12 @@ fn walk_expr<E>(site: &Site, own: u32, e: &Expr, f: Visit<'_, E>) -> Result<(), 
         Expr::Inside { a, items, ty, span } => {
             f(site, op("a", *a))?;
             for it in items {
-                f(site, op("items.lo", it.lo))?;
-                f(site, op("items.hi", it.hi))?;
+                if let Some(lo) = it.lo {
+                    f(site, op("items.lo", lo))?;
+                }
+                if let Some(hi) = it.hi {
+                    f(site, op("items.hi", hi))?;
+                }
             }
             f(site, r(Tab::Type, "ty", *ty))?;
             span_ref(site, span, f)
@@ -458,6 +462,14 @@ fn walk_stmt<E>(site: &Site, own: u32, s: &Stmt, f: Visit<'_, E>) -> Result<(), 
             for it in items {
                 for m in &it.matches {
                     f(site, ex("items.matches", *m))?;
+                }
+                for rg in &it.ranges {
+                    if let Some(lo) = rg.lo {
+                        f(site, ex("items.ranges.lo", lo))?;
+                    }
+                    if let Some(hi) = rg.hi {
+                        f(site, ex("items.ranges.hi", hi))?;
+                    }
                 }
                 f(site, child("items.body", it.body))?;
             }
@@ -1077,6 +1089,52 @@ fn expr_rules(ex: &Exchange, module: &Module, site: &Site, e: &Expr) -> Result<(
             ty,
             ..
         } => {
+            let base_type = expr_of(module, *base)
+                .map(expr_ty)
+                .and_then(|t| ex.types.get(usize::try_from(t).ok()?));
+            if let Some(Type::Array {
+                elem: be,
+                left: bl,
+                right: br,
+            }) = base_type
+            {
+                // The slice has the bounds `msb` and `lsb` and the element type of the base,
+                // and goes the way the base dimension goes (a slice against it is empty or
+                // reversed, and the lowering takes the leaves in the order of the base).
+                let same_way = msb == lsb || (*msb < *lsb) == (bl < br);
+                let why = match ex.types.get(usize::try_from(*ty).unwrap_or(usize::MAX)) {
+                    Some(Type::Array {
+                        elem: re,
+                        left,
+                        right,
+                    }) => {
+                        if re != be {
+                            Some(format!(
+                                "the result has element type {re}, the base has element type {be}"
+                            ))
+                        } else if i64::from(*left) != *msb || i64::from(*right) != *lsb {
+                            Some(format!(
+                                "the result has bounds [{left}:{right}], the slice is [{msb}:{lsb}]"
+                            ))
+                        } else if !same_way {
+                            Some(format!(
+                                "the slice [{msb}:{lsb}] goes against the base dimension [{bl}:{br}]"
+                            ))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => Some("the result type is not an unpacked array".to_owned()),
+                };
+                return match why {
+                    None => Ok(()),
+                    Some(why) => Err(rule_err(
+                        SLICE_SELECT,
+                        site,
+                        &format!("slice of an unpacked array: {why}"),
+                    )),
+                };
+            }
             let c = RANGE_SELECT;
             operand_width(ex, module, site, &c, "base", *base)?;
             let wr = result_width(ex, site, &c, *ty)?;
@@ -1586,6 +1644,19 @@ fn body_rules(
                     } => {
                         let mut reads = vec![*sel];
                         for it in items {
+                            if *kind != super::model::CaseKind::Inside && !it.ranges.is_empty() {
+                                return Err(Diagnostic::new(
+                                    CASE_RANGE_KIND,
+                                    format!(
+                                        "module {mi}: a `case` item has value ranges and the case is not `inside`"
+                                    ),
+                                )
+                                .at(loc(span)));
+                            }
+                            for rg in &it.ranges {
+                                reads.extend(rg.lo);
+                                reads.extend(rg.hi);
+                            }
                             for m in &it.matches {
                                 if *kind == super::model::CaseKind::Inside
                                     && matches!(

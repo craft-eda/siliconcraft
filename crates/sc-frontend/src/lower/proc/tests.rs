@@ -17,7 +17,7 @@ use sc_api::diag::{Diagnostic, Severity};
 use sc_db::Design;
 use sc_word::{OpKind, Report, VerifyOptions};
 
-use super::super::eval::{Built, Dc, OPTS, Storage, eval_state};
+use super::super::eval::{Built, Dc, OPTS, Storage, eval_state, signed};
 use super::super::{LowerOptions, Lowered, lower};
 use crate::codes::{
     JUMP_OUTSIDE, RTL0202, RTL0204, RTL0205, RTL0206, RTL0207, RTL0208, RTL0209, RTL0210, RTL0211,
@@ -26,8 +26,8 @@ use crate::codes::{
 };
 use crate::exchange::build::{ExBuilder, ModBuilder, span};
 use crate::exchange::model::{
-    BinOp, CaseItem, CaseKind, Check, Edge, Exchange, Expr, PortDir, ProcKind, Stmt, Timing,
-    UnaryOp, VarKind,
+    BinOp, CaseItem, CaseKind, Check, Edge, Exchange, Expr, InsideItem, PortDir, ProcKind, Stmt,
+    Timing, UnaryOp, VarKind,
 };
 
 mod shared;
@@ -241,6 +241,7 @@ fn stmt_case(
             .iter()
             .map(|(matches, body)| CaseItem {
                 matches: matches.to_vec(),
+                ranges: vec![],
                 body: *body,
             })
             .collect(),
@@ -4154,47 +4155,333 @@ fn write_outside_the_variable_is_a_note() {
     }
 }
 
-#[test]
-fn case_inside_item_that_is_an_inside_expression_is_an_error() {
-    // The checker refuses an `inside` expression as an item of `case inside`, and the lowering
-    // does not compare it as a one-bit value with the selector.
-    let ex = comb_module(|m, v| {
-        let (a, b, y) = (v[0], v[1], v[6]);
-        let t1 = m.bits(1, false, false);
-        let t4 = m.bits(4, false, false);
-        let (lo, hi, ra) = (m.konst(t4, "4"), m.konst(t4, "7"), rd(m, a));
-        let item = m.expr(Expr::Inside {
-            a: ra,
-            items: vec![crate::exchange::model::InsideItem { lo, hi }],
-            ty: t1,
-            span: span(),
-        });
-        let sel = rd(m, a);
-        let rb = rd(m, b);
-        let body = asg(m, y, rb);
-        stmt_case(
-            m,
-            CaseKind::Case,
-            Check::None,
-            sel,
-            &[(&[item], body)],
-            None,
-        )
+/// One value range `[lo:hi]` of a `case inside` item as hex digits; `None` is `$`.
+type Rg = (Option<&'static str>, Option<&'static str>);
+
+/// `case (a) inside` over a 4-bit selector with one item per entry of `items`; item `k` sets
+/// `y` to `k + 1`, the default (when `default`) to 0. `sel` and `bound` are the signedness and
+/// state of the selector and of the bounds; `xz` gives `(x, z)` hex masks for every bound.
+fn range_case(
+    sel: (bool, bool),
+    bound: (bool, bool),
+    items: &[&[Rg]],
+    default: bool,
+    xz: (&str, &str),
+) -> Exchange {
+    let mut b = ExBuilder::new();
+    let ts = b.bits(4, sel.0, sel.1);
+    let tb = b.bits(4, bound.0, bound.1);
+    let t4 = b.bits(4, false, false);
+    let mut m = b.module("t");
+    let a = m.input("a", ts);
+    let y = m.output("y", t4);
+    let mut cases = Vec::new();
+    for (k, item) in items.iter().enumerate() {
+        let mut ranges = Vec::new();
+        for (lo, hi) in *item {
+            let bound_node = |h: &str, m: &mut ModBuilder<'_>| {
+                if xz == ("0", "0") {
+                    m.konst(tb, h)
+                } else {
+                    // The value bits under the masks are 0.
+                    let mask = |t: &str| u32::from_str_radix(t, 16).unwrap();
+                    let v = u32::from_str_radix(h, 16).unwrap() & !(mask(xz.0) | mask(xz.1));
+                    m.xconst(tb, &format!("{v:x}"), xz.0, xz.1)
+                }
+            };
+            let lo = lo.map(|h| bound_node(h, &mut m));
+            let hi = hi.map(|h| bound_node(h, &mut m));
+            ranges.push(InsideItem { lo, hi });
+        }
+        let v = kw(&mut m, 4, &format!("{:x}", k + 1));
+        cases.push((ranges, asg(&mut m, y, v)));
+    }
+    let sel_e = rd(&mut m, a);
+    let dflt = default.then(|| {
+        let z = kw(&mut m, 4, "0");
+        asg(&mut m, y, z)
     });
-    // Valid as a plain case; turned into `case inside` it is not.
-    let mut ex = ex;
-    for st in &mut ex.modules[0].stmts {
-        if let Stmt::Case { kind, .. } = st {
-            *kind = CaseKind::Inside;
+    let body = m.stmt(Stmt::Case {
+        kind: CaseKind::Inside,
+        check: Check::None,
+        sel: sel_e,
+        items: cases
+            .into_iter()
+            .map(|(ranges, body)| CaseItem {
+                matches: vec![],
+                ranges,
+                body,
+            })
+            .collect(),
+        default: dflt,
+        span: span(),
+    });
+    m.proc_comb(body);
+    m.done();
+    b.finish(&[0])
+}
+
+#[test]
+fn case_inside_value_ranges_unsigned() {
+    // IEEE 1800-2023 12.5.4, page 324: an item matches when the inside operator gives 1; the
+    // first matching item wins. [2:4] and [9:$] are item 1, [$:1] is item 2, [8:5] is empty.
+    let ex = range_case(
+        (false, false),
+        (false, false),
+        &[
+            &[(Some("2"), Some("4")), (Some("9"), None)],
+            &[(None, Some("1"))],
+            &[(Some("8"), Some("5"))],
+        ],
+        true,
+        ("0", "0"),
+    );
+    let l = lowered(&ex);
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    for a in 0..16u128 {
+        let want = if (2..=4).contains(&a) || a >= 9 {
+            1
+        } else if a <= 1 {
+            2
+        } else {
+            0
+        };
+        assert_eq!(run(&l, &[("a", a)])["y"], want, "a={a}");
+    }
+}
+
+#[test]
+fn case_inside_value_ranges_signed() {
+    // A signed selector with signed bounds compares signed: [-2:1] holds the values e, f, 0,
+    // 1 of the four bits, and [$:-3] is everything below -2.
+    let ex = range_case(
+        (true, false),
+        (true, false),
+        &[&[(Some("e"), Some("1"))], &[(None, Some("d"))]],
+        true,
+        ("0", "0"),
+    );
+    let l = lowered(&ex);
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    for a in 0..16u128 {
+        let v = signed(a, 4);
+        let want = if (-2..=1).contains(&v) {
+            1
+        } else if v <= -3 {
+            2
+        } else {
+            0
+        };
+        assert_eq!(run(&l, &[("a", a)])["y"], want, "a={a}");
+    }
+    // A signed selector with an unsigned bound compares unsigned (11.8.1, page 302: one unsigned
+    // operand makes the compares unsigned): [$:2] holds 0, 1, 2 only, not the negative values.
+    let ex = range_case(
+        (true, false),
+        (false, false),
+        &[&[(None, Some("2"))]],
+        true,
+        ("0", "0"),
+    );
+    let l = lowered(&ex);
+    for a in 0..16u128 {
+        assert_eq!(run(&l, &[("a", a)])["y"], u128::from(a <= 2), "a={a}");
+    }
+}
+
+#[test]
+fn case_inside_range_with_x_or_z_bound_never_matches() {
+    // The compare with an x bound is x, and an item matches only on 1'b1 (12.5.4): the
+    // range matches nothing, whatever the selector is, and no x reaches the output.
+    for xz in [("1", "0"), ("0", "2")] {
+        let ex = range_case(
+            (false, true),
+            (false, true),
+            &[&[(Some("0"), Some("f"))], &[(Some("3"), Some("4"))]],
+            true,
+            xz,
+        );
+        let l = lowered(&ex);
+        assert_eq!(count(&l, OpKind::DontCare), 0, "{}", text(&l));
+        for a in 0..16u128 {
+            assert_eq!(run(&l, &[("a", a)])["y"], 0, "a={a} {xz:?}");
         }
     }
-    let d = one_error(&ex);
-    assert_eq!(d.code().as_str(), "RTL0302");
-    assert!(
-        d.message
-            .starts_with("`case inside range item` in `statement` is not supported"),
-        "{}",
-        d.message
+}
+
+#[test]
+fn case_inside_ranges_that_cover_every_value_leave_no_latch() {
+    // A two-state selector that the ranges cover has no path that matches no item (12.5), so
+    // a case with no default is no latch; one that leaves a value out is.
+    let cover = range_case(
+        (false, false),
+        (false, false),
+        &[&[(Some("0"), Some("7"))], &[(Some("8"), None)]],
+        false,
+        ("0", "0"),
+    );
+    let l = lowered(&cover);
+    assert_eq!(count(&l, OpKind::Latch), 0, "{}", text(&l));
+    assert_eq!(of(&l.diags, &RTL0204).len(), 0);
+    for a in 0..16u128 {
+        assert_eq!(
+            run(&l, &[("a", a)])["y"],
+            if a < 8 { 1 } else { 2 },
+            "a={a}"
+        );
+    }
+    let gap = range_case(
+        (false, false),
+        (false, false),
+        &[&[(Some("0"), Some("6"))], &[(Some("8"), None)]],
+        false,
+        ("0", "0"),
+    );
+    let l = lowered(&gap);
+    assert_eq!(count(&l, OpKind::Latch), 1, "{}", text(&l));
+    assert_eq!(of(&l.diags, &RTL0204).len(), 1);
+}
+
+#[test]
+fn case_inside_range_of_constants_is_decided_statically() {
+    // The selector is a constant, so no compare is made: the item that holds is the body.
+    let mut b = ExBuilder::new();
+    let t4 = b.bits(4, false, false);
+    let mut m = b.module("t");
+    let y = m.output("y", t4);
+    let sel = kw(&mut m, 4, "5");
+    let (lo, hi) = (kw(&mut m, 4, "3"), kw(&mut m, 4, "6"));
+    let (one, two) = (kw(&mut m, 4, "1"), kw(&mut m, 4, "2"));
+    let (s1, s2) = (asg(&mut m, y, one), asg(&mut m, y, two));
+    let body = m.stmt(Stmt::Case {
+        kind: CaseKind::Inside,
+        check: Check::None,
+        sel,
+        items: vec![CaseItem {
+            matches: vec![],
+            ranges: vec![InsideItem {
+                lo: Some(lo),
+                hi: Some(hi),
+            }],
+            body: s1,
+        }],
+        default: Some(s2),
+        span: span(),
+    });
+    m.proc_comb(body);
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    assert_eq!(count(&l, OpKind::Icmp), 0, "{}", text(&l));
+    assert_eq!(run(&l, &[])["y"], 1);
+}
+
+/// `case (sel) inside [lo:hi]: y = 1; default: y = 2;` with a constant selector `sel` of the
+/// type `ts` and bounds of the type `tb`, all 4 bits, given as hex digits.
+fn static_range_case(ts: (bool, bool), tb: (bool, bool), sel: &str, lo: &str, hi: &str) -> u128 {
+    let mut b = ExBuilder::new();
+    let t4 = b.bits(4, false, false);
+    let (tsel, tbnd) = (b.bits(4, ts.0, ts.1), b.bits(4, tb.0, tb.1));
+    let mut m = b.module("t");
+    let y = m.output("y", t4);
+    let s = m.konst(tsel, sel);
+    let (l, h) = (m.konst(tbnd, lo), m.konst(tbnd, hi));
+    let (one, two) = (kw(&mut m, 4, "1"), kw(&mut m, 4, "2"));
+    let (s1, s2) = (asg(&mut m, y, one), asg(&mut m, y, two));
+    let body = m.stmt(Stmt::Case {
+        kind: CaseKind::Inside,
+        check: Check::None,
+        sel: s,
+        items: vec![CaseItem {
+            matches: vec![],
+            ranges: vec![InsideItem {
+                lo: Some(l),
+                hi: Some(h),
+            }],
+            body: s1,
+        }],
+        default: Some(s2),
+        span: span(),
+    });
+    m.proc_comb(body);
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    assert_eq!(count(&l, OpKind::Icmp), 0, "{}", text(&l));
+    run(&l, &[])["y"]
+}
+
+#[test]
+fn case_inside_constant_range_sign_follows_the_whole_set() {
+    // 11.8.1, page 302: the compares are signed only when the selector and both bounds are.
+    // Signed -1 in the signed range [-2:1]: yes. A signed selector with unsigned bounds
+    // [1:15] compares unsigned, so 15 is inside; read as signed it would be -1, outside.
+    let sg = (true, false);
+    let un = (false, false);
+    assert_eq!(static_range_case(sg, sg, "f", "e", "1"), 1);
+    assert_eq!(static_range_case(sg, un, "f", "1", "f"), 1);
+    // Unsigned bounds [0:2] against signed -1 (15): outside.
+    assert_eq!(static_range_case(sg, un, "f", "0", "2"), 2);
+    // An unsigned selector with signed bounds [-2:1] is unsigned: 15 is above 1.
+    assert_eq!(static_range_case(un, sg, "f", "e", "1"), 2);
+    // All unsigned [14:1] is empty.
+    assert_eq!(static_range_case(un, un, "f", "e", "1"), 2);
+}
+
+#[test]
+fn case_inside_cover_check_uses_the_sign_of_the_whole_set() {
+    // The ranges cover every value of a 4-bit two-state selector only under the right sign.
+    // Signed selector and bounds, [-8:0] and [1:7]: the whole range, no latch. Signed
+    // selector with unsigned bounds [1:15] and [0:0]: unsigned, the whole range as well.
+    let lat = |ts: (bool, bool), tb: (bool, bool), r: &[Rg]| {
+        let mut b = ExBuilder::new();
+        let t4 = b.bits(4, false, false);
+        let (tsel, tbnd) = (b.bits(4, ts.0, ts.1), b.bits(4, tb.0, tb.1));
+        let mut m = b.module("t");
+        let a = m.input("a", tsel);
+        let y = m.output("y", t4);
+        let one = kw(&mut m, 4, "1");
+        let s1 = asg(&mut m, y, one);
+        let ranges = r
+            .iter()
+            .map(|(lo, hi)| InsideItem {
+                lo: lo.map(|h| m.konst(tbnd, h)),
+                hi: hi.map(|h| m.konst(tbnd, h)),
+            })
+            .collect();
+        let sel = rd(&mut m, a);
+        let body = m.stmt(Stmt::Case {
+            kind: CaseKind::Inside,
+            check: Check::None,
+            sel,
+            items: vec![CaseItem {
+                matches: vec![],
+                ranges,
+                body: s1,
+            }],
+            default: None,
+            span: span(),
+        });
+        m.proc_comb(body);
+        m.done();
+        count(&lowered(&b.finish(&[0])), OpKind::Latch)
+    };
+    let sg = (true, false);
+    let un = (false, false);
+    assert_eq!(
+        lat(sg, sg, &[(Some("8"), Some("0")), (Some("1"), Some("7"))]),
+        0
+    );
+    assert_eq!(
+        lat(sg, un, &[(Some("1"), Some("f")), (Some("0"), Some("0"))]),
+        0
+    );
+    // Not covering: signed [-8:-1] only.
+    assert_eq!(lat(sg, sg, &[(Some("8"), Some("f"))]), 1);
+    // Unsigned bounds [8:0] are empty, so the same bits do not cover under unsigned.
+    assert_eq!(
+        lat(un, un, &[(Some("8"), Some("0")), (Some("1"), Some("7"))]),
+        1
     );
 }
 

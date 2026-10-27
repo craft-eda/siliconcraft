@@ -83,6 +83,10 @@ pub const LOCAL_UNDECLARED: Code = Code::error("RTL0130");
 pub const DUP_VAR_NAME: Code = Code::error("RTL0131");
 /// The initial value of a struct member does not fit the member.
 pub const FIELD_INIT: Code = Code::error("RTL0132");
+/// A `case` item that is not of a `case inside` has value ranges.
+pub const CASE_RANGE_KIND: Code = Code::error("RTL0133");
+/// A `range` expression on an unpacked array does not match its base.
+pub const SLICE_SELECT: Code = Code::error("RTL0134");
 /// The slang worker failed.
 pub const SLANG_FAILED: Code = Code::error("RTL0110");
 /// A `sys` node names a function that the exchange does not carry.
@@ -199,6 +203,10 @@ pub const RTL0256: Code = Code::error("RTL0256");
 pub const RTL0257: Code = Code::error("RTL0257");
 /// A static variable of a subroutine is read before the call writes it.
 pub const RTL0258: Code = Code::error("RTL0258");
+/// A continuous target is a slice of an unpacked array that sticks out of the dimension.
+pub const RTL0259: Code = Code::note("RTL0259");
+/// A procedure writes a slice of an unpacked array that sticks out of the dimension.
+pub const RTL0260: Code = Code::note("RTL0260");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::note("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -497,7 +505,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: CASE_INSIDE_ITEM,
         summary: "case inside item is an inside expression",
-        explanation: "An item of a `case inside` statement is an `inside` expression. A parenthesised `inside` expression used as an item is rejected too: it is a one-bit value that the selector would be compared with, which is not what a range item such as `[4:7]` means. The exchange has no form for a range item, so the worker writes a construct record `case inside range item` for the statement instead. This is a bug of the worker. Severity: error.",
+        explanation: "An item of a `case inside` statement is an `inside` expression. A parenthesised `inside` expression used as an item is rejected too: it is a one-bit value that the selector would be compared with, which is not what a range item such as `[4:7]` means. A range item is in `ranges` of the item. This is a bug of the worker. Severity: error.",
     },
     CodeInfo {
         code: LOCAL_UNDECLARED,
@@ -778,6 +786,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A subroutine that is not `automatic` has static arguments, result and local variables (IEEE 1800-2023 13.3.1, page 339, and 13.4.2, page 344), which keep their values from one call to the next (13.3.2, page 339). A call is inlined with fresh variables, as for an `automatic` subroutine; that gives the same values only when the call writes each static variable before it reads it. This call reads bits of one on a path where the call has not written them, so it would see the value of an earlier call: an argument or a local read before it is assigned, an output argument that a path does not assign, or a result that a path does not assign. A `case` whose constant items cover every value of a two-state selector has no path that matches no item (12.5, page 320); with a four-state selector and no `default`, an x or z selector matches no item, and when the run has such a `case` the message says that its no-match path leaves the variable unwritten. The message names the variable, the subroutine and the bits. Assign the variable on every path before the read, or declare the subroutine `automatic`. Severity: error.",
     },
     CodeInfo {
+        code: RTL0259,
+        summary: "continuous slice of an unpacked array partly outside the dimension",
+        explanation: "A continuous assignment or an output connection of an instance writes a slice `a[i:j]` of an unpacked array with constant bounds, of which only some elements are inside the dimension: `assign mem[2:5] = src;` over `logic [7:0] mem [0:3]`. IEEE 1800-2023 7.4.5 (page 156) defines only an invalid index, not a slice that sticks out. The tool reads it by analogy with 11.5.1 for packed vectors: the elements inside are driven and the others of the value are dropped. This reading is ours. The message names the variable and the indices of the slice that it drives, as written and both included (`[2:3]` here); the payload has them as `left` and `right`. A packed part select that sticks out is `RTL0254`. Severity: note.",
+    },
+    CodeInfo {
+        code: RTL0260,
+        summary: "slice of an unpacked array partly outside the dimension is not written",
+        explanation: "A procedure writes a slice `a[i:j]` of an unpacked array with constant bounds, also below a computed index (`g[s][1:3]`), of which only some elements are inside the dimension. IEEE 1800-2023 7.4.5 (page 156) defines only an invalid index, not a slice that sticks out. The tool reads it by analogy with 11.5.1 for packed vectors: the elements inside are written and the others are dropped. This reading is ours. The note is folded: one per variable and procedure, with the number of writes and the first location. A packed part select that sticks out is `RTL0244`. Severity: note.",
+    },
+    CodeInfo {
         code: RTL0241,
         summary: "clock cannot be told from a reset",
         explanation: "An edge-sensitive procedure has two events and the outer `if` of its body tests neither of them as a reset, so either could be the clock. The message names the events. Test the reset signal in the outer `if`. Severity: error.",
@@ -880,6 +898,16 @@ pub const CODES: &[CodeInfo] = &[
         code: FIELD_INIT,
         summary: "exchange struct member initial value does not fit the member",
         explanation: "The initial value of a member of an unpacked struct in the slang exchange (`init` of a field, IEEE 1800-2023 7.2.2) is not lower-case hex without leading zeros, needs more bits than the storage of the member type, has x and z masks that overlap, or has value bits under a mask. The message names the type and the field. Severity: error.",
+    },
+    CodeInfo {
+        code: CASE_RANGE_KIND,
+        summary: "value ranges on a case item that is not of a case inside",
+        explanation: "An item of a `case`, `casez` or `casex` statement of the slang exchange has value ranges in `ranges`. Only an item of a `case inside` statement holds ranges (IEEE 1800-2023 12.5.4, page 324). This is a bug of the worker. The message names the module. Severity: error.",
+    },
+    CodeInfo {
+        code: SLICE_SELECT,
+        summary: "exchange slice of an unpacked array does not match its base",
+        explanation: "A `range` expression of the slang exchange has an unpacked array as its base, and its result is not an unpacked array of the element type of the base whose `left` equals `msb` and whose `right` equals `lsb`, so it has `|msb - lsb| + 1` elements, and that goes the way the base dimension goes (IEEE 1800-2023 7.4.5, page 156: a slice name of an unpacked array is an unpacked array; 7.6, page 160: elements correspond left to right). The message gives the numbers. Severity: error.",
     },
 ];
 
@@ -1004,6 +1032,8 @@ mod tests {
             (RTL0256, "error"),
             (RTL0257, "error"),
             (RTL0258, "error"),
+            (RTL0259, "note"),
+            (RTL0260, "note"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),
@@ -1016,6 +1046,8 @@ mod tests {
             (INCLUDE_CHAIN, "error"),
             (DUP_VAR_NAME, "error"),
             (FIELD_INIT, "error"),
+            (CASE_RANGE_KIND, "error"),
+            (SLICE_SELECT, "error"),
         ];
         for (code, sev) in want {
             let info = CODES

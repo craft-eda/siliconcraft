@@ -386,14 +386,16 @@ pub struct SubArg {
 }
 
 /// A bound of an `inside` item. A single value is written as two equal nodes: `lo` and `hi`
-/// are separate subtrees with equal content, never one index twice.
+/// are separate subtrees with equal content, never one index twice. A bound written `$` is
+/// `null`: the lowest (`lo`) or highest (`hi`) value of the type of the tested value (IEEE
+/// 1800-2023 11.4.13, page 289), which every value satisfies.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct InsideItem {
-    /// The low bound, an expression.
-    pub lo: u32,
-    /// The high bound, an expression.
-    pub hi: u32,
+    /// The low bound, an expression, or `null` for `$`.
+    pub lo: Option<u32>,
+    /// The high bound, an expression, or `null` for `$`.
+    pub hi: Option<u32>,
 }
 
 /// The operator of a unary expression.
@@ -787,6 +789,10 @@ pub enum Check {
 pub struct CaseItem {
     /// The match expressions.
     pub matches: Vec<u32>,
+    /// The value ranges `[lo:hi]` of a `case inside` item (IEEE 1800-2023 12.5.4, page 324);
+    /// empty for any other kind of `case`. The item matches when a match expression or a range
+    /// matches.
+    pub ranges: Vec<InsideItem>,
     /// The body, a statement.
     pub body: u32,
 }

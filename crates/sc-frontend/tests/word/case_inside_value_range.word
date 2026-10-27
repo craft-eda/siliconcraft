@@ -1,0 +1,115 @@
+sc.word 1
+module "case_inside_value_range" {
+  %0 = input "a" : i4 loc "case_inside_value_range.sv" 238..239
+  %1 = input "s" : i4 loc "case_inside_value_range.sv" 271..272
+  %2 = input "b" : i4 loc "case_inside_value_range.sv" 304..305
+  %3 = const 0x1 : i4 loc "case_inside_value_range.sv" 1887..1891
+  %4 = const 0xe : i4 loc "case_inside_value_range.sv" 1895..1900
+  %5 = icmp ule %0, %3 : i1 loc "case_inside_value_range.sv" 1872..1906
+  %6 = icmp uge %0, %4 : i1 loc "case_inside_value_range.sv" 1872..1906
+  %7 = or %5, %6 : i1 loc "case_inside_value_range.sv" 1872..1906
+  %8 = const 0xe : i4 loc "case_inside_value_range.sv" 1940..1946
+  %9 = const 0x2 : i4 loc "case_inside_value_range.sv" 1949..1954
+  %10 = icmp sge %1, %8 : i1 loc "case_inside_value_range.sv" 1929..1956
+  %11 = icmp sle %1, %9 : i1 loc "case_inside_value_range.sv" 1929..1956
+  %12 = and %10, %11 : i1 loc "case_inside_value_range.sv" 1929..1956
+  %13 = const 0x9 : i4 loc "case_inside_value_range.sv" 634..794
+  %14 = icmp eq %0, %13 : i1 loc "case_inside_value_range.sv" 634..794
+  %15 = const 0x0 : i4 loc "case_inside_value_range.sv" 657..661
+  %16 = const 0x3 : i4 loc "case_inside_value_range.sv" 664..668
+  %17 = icmp uge %0, %15 : i1 loc "case_inside_value_range.sv" 634..794
+  %18 = icmp ule %0, %16 : i1 loc "case_inside_value_range.sv" 634..794
+  %19 = and %17, %18 : i1 loc "case_inside_value_range.sv" 634..794
+  %20 = or %14, %19 : i1 loc "case_inside_value_range.sv" 634..794
+  %21 = const 0x4 : i4 loc "case_inside_value_range.sv" 696..700
+  %22 = const 0x7 : i4 loc "case_inside_value_range.sv" 703..707
+  %23 = icmp uge %0, %21 : i1 loc "case_inside_value_range.sv" 634..794
+  %24 = icmp ule %0, %22 : i1 loc "case_inside_value_range.sv" 634..794
+  %25 = and %23, %24 : i1 loc "case_inside_value_range.sv" 634..794
+  %26 = const 0xc : i4 loc "case_inside_value_range.sv" 729..734
+  %27 = const 0x8 : i4 loc "case_inside_value_range.sv" 737..741
+  %28 = icmp uge %0, %26 : i1 loc "case_inside_value_range.sv" 634..794
+  %29 = icmp ule %0, %27 : i1 loc "case_inside_value_range.sv" 634..794
+  %30 = and %28, %29 : i1 loc "case_inside_value_range.sv" 634..794
+  %31 = const 0x1 : i2 loc "case_inside_value_range.sv" 683..687
+  %32 = const 0x2 : i2 loc "case_inside_value_range.sv" 716..720
+  %33 = const 0x3 : i2 loc "case_inside_value_range.sv" 750..754
+  %34 = const 0x0 : i2 loc "case_inside_value_range.sv" 777..781
+  %35 = mux %30, %33, %34 : i2 loc "case_inside_value_range.sv" 634..794
+  %36 = mux %25, %32, %35 : i2 loc "case_inside_value_range.sv" 634..794
+  %37 = mux %20, %31, %36 : i2 loc "case_inside_value_range.sv" 634..794
+  %38 = const 0x2 : i4 loc "case_inside_value_range.sv" 853..857
+  %39 = icmp ule %0, %38 : i1 loc "case_inside_value_range.sv" 826..955
+  %40 = const 0x3 : i4 loc "case_inside_value_range.sv" 883..887
+  %41 = const 0x4 : i4 loc "case_inside_value_range.sv" 890..894
+  %42 = icmp uge %0, %40 : i1 loc "case_inside_value_range.sv" 826..955
+  %43 = icmp ule %0, %41 : i1 loc "case_inside_value_range.sv" 826..955
+  %44 = and %42, %43 : i1 loc "case_inside_value_range.sv" 826..955
+  %45 = const 0x1 : i2 loc "case_inside_value_range.sv" 870..874
+  %46 = const 0x2 : i2 loc "case_inside_value_range.sv" 907..911
+  %47 = const 0x0 : i2 loc "case_inside_value_range.sv" 938..942
+  %48 = mux %44, %46, %47 : i2 loc "case_inside_value_range.sv" 826..955
+  %49 = mux %39, %45, %48 : i2 loc "case_inside_value_range.sv" 826..955
+  %50 = const 0xd : i4 loc "case_inside_value_range.sv" 1010..1015
+  %51 = icmp uge %0, %50 : i1 loc "case_inside_value_range.sv" 987..1123
+  %52 = const 0x5 : i4 loc "case_inside_value_range.sv" 987..1123
+  %53 = icmp eq %0, %52 : i1 loc "case_inside_value_range.sv" 987..1123
+  %54 = const 0x6 : i4 loc "case_inside_value_range.sv" 1051..1055
+  %55 = const 0x7 : i4 loc "case_inside_value_range.sv" 1058..1062
+  %56 = icmp uge %0, %54 : i1 loc "case_inside_value_range.sv" 987..1123
+  %57 = icmp ule %0, %55 : i1 loc "case_inside_value_range.sv" 987..1123
+  %58 = and %56, %57 : i1 loc "case_inside_value_range.sv" 987..1123
+  %59 = or %53, %58 : i1 loc "case_inside_value_range.sv" 987..1123
+  %60 = const 0x1 : i2 loc "case_inside_value_range.sv" 1032..1036
+  %61 = const 0x2 : i2 loc "case_inside_value_range.sv" 1075..1079
+  %62 = const 0x0 : i2 loc "case_inside_value_range.sv" 1106..1110
+  %63 = mux %59, %61, %62 : i2 loc "case_inside_value_range.sv" 987..1123
+  %64 = mux %51, %60, %63 : i2 loc "case_inside_value_range.sv" 987..1123
+  %65 = const 0x8 : i4 loc "case_inside_value_range.sv" 1178..1184
+  %66 = const 0xc : i4 loc "case_inside_value_range.sv" 1187..1193
+  %67 = icmp sge %1, %65 : i1 loc "case_inside_value_range.sv" 1155..1313
+  %68 = icmp sle %1, %66 : i1 loc "case_inside_value_range.sv" 1155..1313
+  %69 = and %67, %68 : i1 loc "case_inside_value_range.sv" 1155..1313
+  %70 = const 0xd : i4 loc "case_inside_value_range.sv" 1215..1221
+  %71 = const 0x0 : i4 loc "case_inside_value_range.sv" 1224..1229
+  %72 = icmp sge %1, %70 : i1 loc "case_inside_value_range.sv" 1155..1313
+  %73 = icmp sle %1, %71 : i1 loc "case_inside_value_range.sv" 1155..1313
+  %74 = and %72, %73 : i1 loc "case_inside_value_range.sv" 1155..1313
+  %75 = const 0x5 : i4 loc "case_inside_value_range.sv" 1255..1260
+  %76 = icmp sle %1, %75 : i1 loc "case_inside_value_range.sv" 1155..1313
+  %77 = const 0x1 : i2 loc "case_inside_value_range.sv" 1202..1206
+  %78 = const 0x2 : i2 loc "case_inside_value_range.sv" 1238..1242
+  %79 = const 0x3 : i2 loc "case_inside_value_range.sv" 1269..1273
+  %80 = const 0x0 : i2 loc "case_inside_value_range.sv" 1296..1300
+  %81 = mux %76, %79, %80 : i2 loc "case_inside_value_range.sv" 1155..1313
+  %82 = mux %74, %78, %81 : i2 loc "case_inside_value_range.sv" 1155..1313
+  %83 = mux %69, %77, %82 : i2 loc "case_inside_value_range.sv" 1155..1313
+  %84 = const 0xe : i4 loc "case_inside_value_range.sv" 1539..1545
+  %85 = const 0x2 : i4 loc "case_inside_value_range.sv" 1548..1553
+  %86 = icmp uge %1, %84 : i1 loc "case_inside_value_range.sv" 1516..1636
+  %87 = icmp ule %1, %85 : i1 loc "case_inside_value_range.sv" 1516..1636
+  %88 = and %86, %87 : i1 loc "case_inside_value_range.sv" 1516..1636
+  %89 = const 0x9 : i4 loc "case_inside_value_range.sv" 1516..1636
+  %90 = icmp eq %1, %89 : i1 loc "case_inside_value_range.sv" 1516..1636
+  %91 = const 0x1 : i2 loc "case_inside_value_range.sv" 1564..1568
+  %92 = const 0x2 : i2 loc "case_inside_value_range.sv" 1590..1594
+  %93 = const 0x0 : i2 loc "case_inside_value_range.sv" 1619..1623
+  %94 = mux %90, %92, %93 : i2 loc "case_inside_value_range.sv" 1516..1636
+  %95 = mux %88, %91, %94 : i2 loc "case_inside_value_range.sv" 1516..1636
+  %96 = const 0x0 : i4 loc "case_inside_value_range.sv" 1772..1776
+  %97 = const 0x7 : i4 loc "case_inside_value_range.sv" 1779..1783
+  %98 = icmp uge %2, %96 : i1 loc "case_inside_value_range.sv" 1749..1845
+  %99 = icmp ule %2, %97 : i1 loc "case_inside_value_range.sv" 1749..1845
+  %100 = and %98, %99 : i1 loc "case_inside_value_range.sv" 1749..1845
+  %101 = const 0x1 : i2 loc "case_inside_value_range.sv" 1793..1797
+  %102 = const 0x2 : i2 loc "case_inside_value_range.sv" 1828..1832
+  %103 = mux %100, %101, %102 : i2 loc "case_inside_value_range.sv" 1749..1845
+  output "cls" %37 loc "case_inside_value_range.sv" 337..340
+  output "open_lo" %49 loc "case_inside_value_range.sv" 372..379
+  output "open_hi" %64 loc "case_inside_value_range.sv" 411..418
+  output "neg" %83 loc "case_inside_value_range.sv" 450..453
+  output "mixed" %95 loc "case_inside_value_range.sv" 485..490
+  output "full" %103 loc "case_inside_value_range.sv" 522..526
+  output "in_open" %7 loc "case_inside_value_range.sv" 558..565
+  output "in_signed" %12 loc "case_inside_value_range.sv" 597..606
+}

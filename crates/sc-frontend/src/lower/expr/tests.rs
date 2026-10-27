@@ -1600,7 +1600,10 @@ fn inside_wildcard_items() {
                         _ => m.refv(v[1]),
                     };
                     let (lo, hi) = (one(m), one(m));
-                    list.push(InsideItem { lo, hi });
+                    list.push(InsideItem {
+                        lo: Some(lo),
+                        hi: Some(hi),
+                    });
                 }
                 m.expr(Expr::Inside {
                     a,
@@ -1644,7 +1647,10 @@ fn inside_ranges() {
             let (l, h) = (m.konst(t, lo), m.konst(t, hi));
             m.expr(Expr::Inside {
                 a: ra,
-                items: vec![InsideItem { lo: l, hi: h }],
+                items: vec![InsideItem {
+                    lo: Some(l),
+                    hi: Some(h),
+                }],
                 ty,
                 span: span(),
             })
@@ -1689,21 +1695,116 @@ fn inside_ranges() {
             u128::from((3..=6).contains(&a))
         );
     }
-    // A bound with x bits makes the term x.
-    let ex = one_out(&[("a", (4, false, true))], U1_4, |m, v, ty| {
+    // A range with an x bound (IEEE 1800-2023 11.4.7: `0 && x` is 0; our reading of 11.4.13):
+    // [x:6] is 0 where the known bound excludes the value (a > 6) and x elsewhere; [6:x] is
+    // the mirror; two x bounds are x everywhere.
+    let xr = |lo: (&'static str, &'static str), hi: (&'static str, &'static str)| {
+        one_out(&[("a", (4, false, true))], U1_4, move |m, v, ty| {
+            let ra = m.refv(v[0]);
+            let t = m.bits(4, false, true);
+            let bound = |m: &mut ModBuilder<'_>, b: (&str, &str)| {
+                if b.1 == "0" {
+                    m.konst(t, b.0)
+                } else {
+                    m.xconst(t, "0", b.1, "0")
+                }
+            };
+            let (l, h) = (bound(m, lo), bound(m, hi));
+            m.expr(Expr::Inside {
+                a: ra,
+                items: vec![InsideItem {
+                    lo: Some(l),
+                    hi: Some(h),
+                }],
+                ty,
+                span: span(),
+            })
+        })
+    };
+    let b = lower_ok(&xr(("0", "1"), ("6", "0")));
+    for a in 0..16u128 {
+        let want = |dc| if a > 6 { 0 } else { dc };
+        assert_eq!(run(&b, &[("a", a)], Dc::Zero), want(0), "[x:6] a={a}");
+        assert_eq!(run(&b, &[("a", a)], Dc::Ones), want(1), "[x:6] a={a}");
+    }
+    let b = lower_ok(&xr(("9", "0"), ("0", "1")));
+    for a in 0..16u128 {
+        let want = |dc| if a < 9 { 0 } else { dc };
+        assert_eq!(run(&b, &[("a", a)], Dc::Zero), want(0), "[9:x] a={a}");
+        assert_eq!(run(&b, &[("a", a)], Dc::Ones), want(1), "[9:x] a={a}");
+    }
+    let b = lower_ok(&xr(("0", "1"), ("0", "3")));
+    assert_eq!(b.count(OpKind::Icmp), 0);
+    for a in 0..16u128 {
+        assert_eq!(run(&b, &[("a", a)], Dc::Ones), 1, "[x:x] a={a}");
+        assert_eq!(run(&b, &[("a", a)], Dc::Zero), 0, "[x:x] a={a}");
+    }
+}
+
+#[test]
+fn inside_dollar_bounds_always_hold() {
+    // IEEE 1800-2023 11.4.13, page 289: `$` is the lowest or highest value of the type of the
+    // tested value, so that side of the range always holds and costs no compare.
+    let open = |a: Ty, lo: Option<&'static str>, hi: Option<&'static str>| {
+        one_out(&[("a", a)], U1, move |m, v, ty| {
+            let ra = m.refv(v[0]);
+            let t = m.bits(a.0, a.1, a.2);
+            let lo = lo.map(|x| m.konst(t, x));
+            let hi = hi.map(|x| m.konst(t, x));
+            m.expr(Expr::Inside {
+                a: ra,
+                items: vec![InsideItem { lo, hi }],
+                ty,
+                span: span(),
+            })
+        })
+    };
+    // Unsigned [$:5] and [10:$].
+    let b = lower_ok(&open((4, false, false), None, Some("5")));
+    assert_eq!(b.count(OpKind::Icmp), 1);
+    for a in 0..16u128 {
+        assert_eq!(run(&b, &[("a", a)], Dc::Zero), u128::from(a <= 5), "{a}");
+    }
+    let b = lower_ok(&open((4, false, false), Some("a"), None));
+    assert_eq!(b.count(OpKind::Icmp), 1);
+    for a in 0..16u128 {
+        assert_eq!(run(&b, &[("a", a)], Dc::Zero), u128::from(a >= 10), "{a}");
+    }
+    // Signed [$:-2] compares signed: the lowest value is -8, not 0.
+    let b = lower_ok(&open((4, true, false), None, Some("e")));
+    for a in 0..16u128 {
+        assert_eq!(
+            run(&b, &[("a", a)], Dc::Zero),
+            u128::from(signed(a, 4) <= -2),
+            "{a}"
+        );
+    }
+    // Both bounds `$` hold for every value.
+    let b = lower_ok(&open((4, false, false), None, None));
+    assert_eq!(b.count(OpKind::Icmp), 0);
+    for a in 0..16u128 {
+        assert_eq!(run(&b, &[("a", a)], Dc::Zero), 1, "{a}");
+    }
+    // The bounds that are there decide the signedness: a signed value with an unsigned bound
+    // compares unsigned.
+    let ex = one_out(&[("a", (4, true, false))], U1, |m, v, ty| {
         let ra = m.refv(v[0]);
-        let t = m.bits(4, false, true);
-        let (l, h) = (m.xconst(t, "0", "1", "0"), m.konst(t, "6"));
+        let t = m.bits(4, false, false);
+        let hi = m.konst(t, "5");
         m.expr(Expr::Inside {
             a: ra,
-            items: vec![InsideItem { lo: l, hi: h }],
+            items: vec![InsideItem {
+                lo: None,
+                hi: Some(hi),
+            }],
             ty,
             span: span(),
         })
     });
     let b = lower_ok(&ex);
-    assert_eq!(b.count(OpKind::DontCare), 1);
-    assert_eq!(b.count(OpKind::Icmp), 0);
+    for a in 0..16u128 {
+        assert_eq!(run(&b, &[("a", a)], Dc::Zero), u128::from(a <= 5), "{a}");
+    }
 }
 
 #[test]
@@ -2057,7 +2158,10 @@ fn inside_extends_to_the_common_width_and_sign_of_the_set() {
         for (t, val) in [(ts, "ff"), (tu, "3")] {
             // A single value is two equal nodes.
             let (lo, hi) = (m.konst(t, val), m.konst(t, val));
-            items.push(InsideItem { lo, hi });
+            items.push(InsideItem {
+                lo: Some(lo),
+                hi: Some(hi),
+            });
         }
         m.expr(Expr::Inside {
             a,
@@ -2078,7 +2182,10 @@ fn inside_extends_to_the_common_width_and_sign_of_the_set() {
         let (lo, hi) = (m.konst(ts, "ff"), m.konst(ts, "ff"));
         m.expr(Expr::Inside {
             a,
-            items: vec![InsideItem { lo, hi }],
+            items: vec![InsideItem {
+                lo: Some(lo),
+                hi: Some(hi),
+            }],
             ty,
             span: span(),
         })
@@ -2094,7 +2201,10 @@ fn inside_extends_to_the_common_width_and_sign_of_the_set() {
         let (lo, hi) = (m.konst(t, "e"), m.konst(t, "3"));
         m.expr(Expr::Inside {
             a,
-            items: vec![InsideItem { lo, hi }],
+            items: vec![InsideItem {
+                lo: Some(lo),
+                hi: Some(hi),
+            }],
             ty,
             span: span(),
         })

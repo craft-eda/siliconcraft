@@ -242,7 +242,6 @@ unique0 case	statement	1800-2023	1800-2023 12.5.3
 priority case	statement	1800-2023	1800-2023 12.5.3	
 default	statement	1800-2023	1800-2023 12.5	
 case inside	statement	1800-2023	1800-2023 12.5.4	
-case inside range item	statement	1800-2023	1800-2023 12.5.4	
 matches	statement	1800-2023	1800-2023 12.6	
 case matches	statement	1800-2023	1800-2023 12.6	
 if matches	statement	1800-2023	1800-2023 12.6	
@@ -802,6 +801,7 @@ $psprintf	system	extra	a slang extension (a string-returning formatting function
 $static_assert	system	extra	slang's name for a static assertion task; not in IEEE 1800-2023	
 $deposit	system	extra	a legacy simulator task of IEEE 1364 that slang accepts; not in IEEE 1800-2023	
 unpacked array slice	expression	1800-2023	1800-2023 7.4.5	
+unpacked array indexed slice	expression	1800-2023	1800-2023 7.4.5	
 increment or assignment used as a value	expression	1800-2023	1800-2023 11.3.6	
 unpacked concatenation	expression	1800-2023	1800-2023 10.10	
 cast of an unpacked value	expression	1800-2023	1800-2023 6.24.3	

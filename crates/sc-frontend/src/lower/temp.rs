@@ -271,6 +271,10 @@ fn names(cx: &Cx<'_>, exprs: &[u32], stmts: &[u32]) -> Result<BTreeSet<u32>, Sto
                 es.push(*sel);
                 for it in items {
                     es.extend(it.matches.iter().copied());
+                    for r in &it.ranges {
+                        es.extend(r.lo);
+                        es.extend(r.hi);
+                    }
                     ss.push(it.body);
                 }
                 ss.extend(default);
@@ -579,8 +583,17 @@ impl<'a, 'm> Flow<'a, 'm> {
             self.def = f.pre.clone();
             self.tasks.push(Task::CaseAfter(s, k));
             self.tasks.push(Task::Stmt(it.body));
-            self.tasks
-                .extend(it.matches.iter().rev().map(|m| Task::Expr(*m)));
+            let bounds = it.ranges.iter().flat_map(|r| r.lo.into_iter().chain(r.hi));
+            self.tasks.extend(
+                it.matches
+                    .iter()
+                    .copied()
+                    .chain(bounds)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .map(Task::Expr),
+            );
         } else if let Some(b) = default {
             self.def = f.pre.clone();
             self.tasks.push(Task::CaseAfter(s, k));

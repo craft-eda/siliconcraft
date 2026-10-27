@@ -38,7 +38,7 @@ use super::state::{Cond, Seg, VarMap};
 use super::stmt::{Exec, Undef, effects};
 use crate::codes::{
     RTL0204, RTL0205, RTL0206, RTL0207, RTL0208, RTL0215, RTL0218, RTL0219, RTL0220, RTL0221,
-    RTL0235, RTL0240, RTL0241, RTL0242, RTL0243, RTL0244, RTL0252, RTL0258, WIDTH_RULE,
+    RTL0235, RTL0240, RTL0241, RTL0242, RTL0243, RTL0244, RTL0252, RTL0258, RTL0260, WIDTH_RULE,
 };
 use crate::exchange::model::{
     BinOp, Edge, Event, Expr, Proc, ProcKind, Span, Stmt, Timing, UnaryOp, VarKind,
@@ -151,6 +151,10 @@ fn collect_writes(cx: &Cx<'_>, body: u32) -> R<Vec<Written>> {
                 roots.push(*sel);
                 for it in items {
                     roots.extend(it.matches.iter().copied());
+                    for r in &it.ranges {
+                        roots.extend(r.lo);
+                        roots.extend(r.hi);
+                    }
                     stmts.push(it.body);
                 }
                 stmts.extend(default);
@@ -425,18 +429,25 @@ pub(crate) fn undefined_reads(cx: &mut Cx<'_>, undef: &[Undef], xz_cases: &[Span
 }
 
 /// The note for writes of which only some bits were inside their variable: one per variable.
-fn partial_writes(cx: &mut Cx<'_>, writes: &[(u32, Span)]) {
-    let mut by_var: BTreeMap<u32, (Span, u64)> = BTreeMap::new();
-    for (var, span) in writes {
-        let e = by_var.entry(*var).or_insert((*span, 0));
+fn partial_writes(cx: &mut Cx<'_>, writes: &[(u32, Span, bool)]) {
+    // The slices of unpacked arrays (`RTL0260`) are counted apart from the parts of packed
+    // vectors (`RTL0244`).
+    let mut by_var: BTreeMap<(u32, bool), (Span, u64)> = BTreeMap::new();
+    for (var, span, unpacked) in writes {
+        let e = by_var.entry((*var, *unpacked)).or_insert((*span, 0));
         e.1 += 1;
     }
-    for (var, (span, count)) in by_var {
+    for ((var, unpacked), (span, count)) in by_var {
         let name = var_name(cx, var);
+        let (code, what, rule) = if unpacked {
+            (RTL0260, "elements", "7.4.5, and 11.5.1 by analogy")
+        } else {
+            (RTL0244, "bits", "11.5.1")
+        };
         let d = Diagnostic::new(
-            RTL0244,
+            code,
             format!(
-                "{} to `{name}` {} bits outside it, which are not written (IEEE 1800-2023 11.5.1)",
+                "{} to `{name}` {} {what} outside it, which are not written (IEEE 1800-2023 {rule})",
                 sc_api::coverage::times(count).replace("time", "write"),
                 if count == 1 { "has" } else { "have" }
             ),
@@ -448,7 +459,11 @@ fn partial_writes(cx: &mut Cx<'_>, writes: &[(u32, Span)]) {
 }
 
 /// The note for writes that fell outside their variable and did nothing: one per variable.
-pub(crate) fn outside_writes(cx: &mut Cx<'_>, writes: &[(u32, Span)], partial: &[(u32, Span)]) {
+pub(crate) fn outside_writes(
+    cx: &mut Cx<'_>,
+    writes: &[(u32, Span)],
+    partial: &[(u32, Span, bool)],
+) {
     partial_writes(cx, partial);
     let mut by_var: BTreeMap<u32, (Span, u64)> = BTreeMap::new();
     for (var, span) in writes {

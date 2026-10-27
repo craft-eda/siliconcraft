@@ -24,7 +24,7 @@ use super::stmt::{effects, value};
 use super::{Cx, LowerOptions, file_path, location};
 use super::{array, tristate};
 use crate::codes::{
-    INDEX_FORWARD, RTL0216, RTL0226, RTL0227, RTL0229, RTL0231, RTL0232, RTL0253, RTL0254,
+    INDEX_FORWARD, RTL0216, RTL0226, RTL0227, RTL0229, RTL0231, RTL0232, RTL0253, RTL0254, RTL0259,
     WIDTH_RULE,
 };
 use crate::exchange::model::{Exchange, Inst, Module, PortDir, Span};
@@ -734,6 +734,7 @@ fn drive_parts(
                 width,
                 skip,
                 indices: (left, right),
+                unpacked,
             } => {
                 let inside = add(
                     cx,
@@ -746,10 +747,15 @@ fn drive_parts(
                 )?;
                 d.drive(cx, *var, *lo, *width, inside, span)?;
                 let name = &cx.md.vars[*var as usize].name;
+                let (code, rule) = if *unpacked {
+                    (RTL0259, "7.4.5, and 11.5.1 by analogy")
+                } else {
+                    (RTL0254, "11.5.1")
+                };
                 let note = Diagnostic::new(
-                    RTL0254,
+                    code,
                     format!(
-                        "{what} writes `{name}` partly outside its bits; it drives [{left}:{right}] of the select only (IEEE 1800-2023 11.5.1)"
+                        "{what} writes `{name}` partly outside its bits; it drives [{left}:{right}] of the select only (IEEE 1800-2023 {rule})"
                     ),
                 )
                 .at(location(cx.ex, span))

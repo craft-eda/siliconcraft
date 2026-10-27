@@ -459,9 +459,8 @@ UnaryOperator	Postdecrement
 UnaryOperator	Postincrement
 UnaryOperator	Predecrement
 UnaryOperator	Preincrement
-attribute	array:slice
+attribute	array:indexed slice
 attribute	block:fork
-attribute	case:inside range
 attribute	cast:unpacked
 attribute	charge:large
 attribute	charge:medium

@@ -306,6 +306,422 @@ fn array_read_out_of_range_constant_by_type() {
     }
 }
 
+/// `arr[msb:lsb]` of an unpacked array variable `arr` with the dimension `bounds`; the type of
+/// the slice is the array of `elem_ty` with the bounds of the slice.
+fn slice_of(
+    m: &mut ModBuilder<'_>,
+    arr: u32,
+    (msb, lsb): (i32, i32),
+    bounds: (i32, i32),
+    (ew, slice_ty): (u32, u32),
+) -> u32 {
+    let base = m.refv(arr);
+    m.expr(Expr::Range {
+        base,
+        msb: i64::from(msb),
+        lsb: i64::from(lsb),
+        left: bounds.0,
+        right: bounds.1,
+        elem: ew,
+        ty: slice_ty,
+        span: span(),
+    })
+}
+
+#[test]
+fn slice_read_const_bounds() {
+    // o = a[i:j] for every slice inside the dimension, in four dimensions: ascending,
+    // descending, offset and negative. The first leaf of the slice is the left bound `i`
+    // (IEEE 1800-2023 7.4.5, page 156), and the result is a constant slice of the array.
+    for (left, right) in [(0, 5), (5, 0), (2, 7), (-1, 4), (4, -1)] {
+        let all = indices(left, right);
+        for (x, i) in all.iter().enumerate() {
+            for j in &all[x..] {
+                let mut b = ExBuilder::new();
+                let t8 = b.bits(8, false, false);
+                let at = b.array(t8, left, right);
+                let st = b.array(t8, *i, *j);
+                let mut m = b.module("t");
+                let a = m.input("a", at);
+                let o = m.output("o", st);
+                let e = slice_of(&mut m, a, (*i, *j), (left, right), (8, st));
+                let l = m.refv(o);
+                m.assign(l, e);
+                m.done();
+                let l = lowered(&b.finish(&[0]));
+                assert_eq!(l.diags, Vec::new());
+                assert_eq!(built(&l).count(OpKind::Mux), 0);
+                let ins: Vec<(String, u128)> =
+                    all.iter().map(|k| (format!("a[{k}]"), data(*k))).collect();
+                let out = run_dc(&l, &ins, Dc::Zero);
+                let slice = indices(*i, *j);
+                assert_eq!(out.len(), slice.len());
+                for k in slice {
+                    assert_eq!(
+                        out[&format!("o[{k}]")],
+                        data(k),
+                        "a[{left}:{right}] slice [{i}:{j}] element {k}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn slice_read_elements_outside_read_the_default() {
+    // An element of a slice outside the dimension is an invalid index and reads 0 for a
+    // two-state element and dontcare for a four-state one (Table 7-1); the others are read.
+    // The dimension and the slice go the same way, up and down, and stick out at either end
+    // or wholly.
+    for four in [false, true] {
+        for ((left, right), (msb, lsb)) in [
+            ((0, 3), (2, 5)),
+            ((0, 3), (-2, 1)),
+            ((3, 0), (5, 2)),
+            ((3, 0), (1, -2)),
+            ((0, 3), (6, 7)),
+            ((3, 0), (-1, -3)),
+            ((0, 3), (-1, 4)),
+        ] {
+            let mut b = ExBuilder::new();
+            let te = b.bits(8, false, four);
+            let at = b.array(te, left, right);
+            let st = b.array(te, msb, lsb);
+            let mut m = b.module("t");
+            let a = m.input("a", at);
+            let o = m.output("o", st);
+            let e = slice_of(&mut m, a, (msb, lsb), (left, right), (8, st));
+            let l = m.refv(o);
+            m.assign(l, e);
+            m.done();
+            let l = lowered(&b.finish(&[0]));
+            let ins: Vec<(String, u128)> = indices(left, right)
+                .iter()
+                .map(|k| (format!("a[{k}]"), data(*k)))
+                .collect();
+            for dc in [Dc::Zero, Dc::Ones] {
+                let out = run_dc(&l, &ins, dc);
+                for k in indices(msb, lsb) {
+                    let want = if indices(left, right).contains(&k) {
+                        data(k)
+                    } else if four && dc == Dc::Ones {
+                        0xff
+                    } else {
+                        0
+                    };
+                    assert_eq!(
+                        out[&format!("o[{k}]")],
+                        want,
+                        "four={four} a[{left}:{right}] slice [{msb}:{lsb}] element {k} {dc:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn slice_write_const_bounds() {
+    // assign mem[i:j] = src; the leaves of the source go to the elements of the slice in order,
+    // left to right (7.6, page 160); the other elements are not driven and read 0.
+    for (left, right) in [(0, 3), (3, 0), (1, 4)] {
+        let all = indices(left, right);
+        for (x, i) in all.iter().enumerate() {
+            for j in &all[x..] {
+                let mut b = ExBuilder::new();
+                let t8 = b.bits(8, false, false);
+                let at = b.array(t8, left, right);
+                let slice_ty = b.array(t8, *i, *j);
+                let mut m = b.module("t");
+                let src = m.input("src", slice_ty);
+                let mem = m.output("mem", at);
+                let target = slice_of(&mut m, mem, (*i, *j), (left, right), (8, slice_ty));
+                let r = m.refv(src);
+                m.assign(target, r);
+                m.done();
+                let l = lowered(&b.finish(&[0]));
+                // Only the elements outside the slice are undriven (RTL0203).
+                assert!(
+                    l.diags.iter().all(|d| d.code() == crate::codes::RTL0203),
+                    "{:#?}",
+                    l.diags
+                );
+                let slice = indices(*i, *j);
+                let ins: Vec<(String, u128)> = slice
+                    .iter()
+                    .map(|k| (format!("src[{k}]"), data(*k) ^ 0x5a))
+                    .collect();
+                let out = run_dc(&l, &ins, Dc::Zero);
+                for k in &all {
+                    let want = if slice.contains(k) {
+                        data(*k) ^ 0x5a
+                    } else {
+                        0
+                    };
+                    assert_eq!(
+                        out[&format!("mem[{k}]")],
+                        want,
+                        "mem[{left}:{right}] slice [{i}:{j}] element {k}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn slice_write_that_sticks_out_drives_the_elements_inside() {
+    // assign mem[i:j] = src over a dimension that the slice sticks out of, at the high end,
+    // at the low end and in a descending dimension: the elements inside get their leaves of
+    // the source, and the note RTL0259 gives the indices that are driven as written, in the
+    // direction of the dimension (IEEE 1800-2023 7.4.5; our reading by analogy with 11.5.1).
+    for ((left, right), (msb, lsb), (l, r)) in [
+        ((0, 3), (2, 5), (2, 3)),
+        ((0, 3), (-1, 1), (0, 1)),
+        ((3, 0), (5, 2), (3, 2)),
+        ((3, 0), (1, -2), (1, 0)),
+    ] {
+        let mut b = ExBuilder::new();
+        let t8 = b.bits(8, false, false);
+        let at = b.array(t8, left, right);
+        let st = b.array(t8, msb, lsb);
+        let mut m = b.module("t");
+        let src = m.input("src", st);
+        let mem = m.output("mem", at);
+        let target = slice_of(&mut m, mem, (msb, lsb), (left, right), (8, st));
+        let rs = m.refv(src);
+        m.assign(target, rs);
+        m.done();
+        let low = lowered(&b.finish(&[0]));
+        let notes = of(&low.diags, &crate::codes::RTL0259);
+        assert_eq!(notes.len(), 1, "{:#?}", low.diags);
+        assert_eq!(of(&low.diags, &crate::codes::RTL0254).len(), 0);
+        assert!(
+            notes[0]
+                .message
+                .contains(&format!("it drives [{l}:{r}] of the select only")),
+            "{}",
+            notes[0].message
+        );
+        assert_eq!(notes[0].payload["left"], l);
+        assert_eq!(notes[0].payload["right"], r);
+        let ins: Vec<(String, u128)> = indices(msb, lsb)
+            .iter()
+            .map(|k| (format!("src[{k}]"), 0x40 + u128::from(k.unsigned_abs())))
+            .collect();
+        let out = run_dc(&low, &ins, Dc::Zero);
+        let inside = indices(l, r);
+        for k in indices(left, right) {
+            let want = if inside.contains(&k) {
+                0x40 + u128::from(k.unsigned_abs())
+            } else {
+                0
+            };
+            assert_eq!(
+                out[&format!("mem[{k}]")],
+                want,
+                "mem[{left}:{right}] slice [{msb}:{lsb}] element {k}"
+            );
+        }
+    }
+}
+
+#[test]
+fn slice_of_a_row_picked_by_a_computed_index() {
+    // y = g[s][1:2] over g [0:1][0:2]: the row is a mux tree, the slice a constant slice of it.
+    let mut b = ExBuilder::new();
+    let (t1, t8) = (b.bits(1, false, false), b.bits(8, false, false));
+    let row = b.array(t8, 0, 2);
+    let grid = b.array(row, 0, 1);
+    let pair = b.array(t8, 1, 2);
+    let mut m = b.module("t");
+    let g = m.input("g", grid);
+    let sel = m.input("s", t1);
+    let y = m.output("y", pair);
+    let gb = m.refv(g);
+    let rs = m.refv(sel);
+    let picked = m.expr(Expr::Index {
+        base: gb,
+        index: rs,
+        left: 0,
+        right: 1,
+        elem: 0,
+        ty: row,
+        span: span(),
+    });
+    let e = m.expr(Expr::Range {
+        base: picked,
+        msb: 1,
+        lsb: 2,
+        left: 0,
+        right: 2,
+        elem: 8,
+        ty: pair,
+        span: span(),
+    });
+    let l = m.refv(y);
+    m.assign(l, e);
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    let mut ins: Vec<(String, u128)> = Vec::new();
+    for r in 0..2 {
+        for c in 0..3 {
+            ins.push((format!("g[{r}][{c}]"), data(r * 3 + c)));
+        }
+    }
+    for s in 0..2i32 {
+        let mut with = ins.clone();
+        with.push(inp("s", u128::from(s.unsigned_abs())));
+        let out = run_dc(&l, &with, Dc::Zero);
+        assert_eq!(out["y[1]"], data(s * 3 + 1), "s={s}");
+        assert_eq!(out["y[2]"], data(s * 3 + 2), "s={s}");
+    }
+}
+
+#[test]
+fn slice_write_below_a_computed_index_that_sticks_out_is_clipped_per_element() {
+    // g = gin; g[s][msb:lsb] = v; over `g [0:1][row]`, with the slice sticking out at the high
+    // end, at the low end and in a descending row ([5:2] over [3:0]): the elements inside of
+    // the row that `s` picks get their leaves of `v`, and the note RTL0260 says that only
+    // those are written.
+    for ((rl, rr), (msb, lsb), inside) in [
+        ((0, 2), (1, 3), vec![1, 2]),
+        ((0, 2), (-1, 1), vec![0, 1]),
+        ((3, 0), (5, 2), vec![3, 2]),
+        ((3, 0), (1, -2), vec![1, 0]),
+    ] {
+        let mut b = ExBuilder::new();
+        let (t1, t8) = (b.bits(1, false, false), b.bits(8, false, false));
+        let row = b.array(t8, rl, rr);
+        let grid = b.array(row, 0, 1);
+        let sl = b.array(t8, msb, lsb);
+        let mut m = b.module("t");
+        let gin = m.input("gin", grid);
+        let v = m.input("v", sl);
+        let sel = m.input("s", t1);
+        let g = m.output("g", grid);
+        let (lg, rgin) = (m.refv(g), m.refv(gin));
+        let init = m.stmt_assign(lg, rgin, false);
+        let (gb, rs) = (m.refv(g), m.refv(sel));
+        let picked = m.expr(Expr::Index {
+            base: gb,
+            index: rs,
+            left: 0,
+            right: 1,
+            elem: 0,
+            ty: row,
+            span: span(),
+        });
+        let target = m.expr(Expr::Range {
+            base: picked,
+            msb: i64::from(msb),
+            lsb: i64::from(lsb),
+            left: rl,
+            right: rr,
+            elem: 8,
+            ty: sl,
+            span: span(),
+        });
+        let rv = m.refv(v);
+        let write = m.stmt_assign(target, rv, false);
+        let body = m.stmt_block(&[init, write]);
+        m.proc_comb(body);
+        m.done();
+        let l = lowered(&b.finish(&[0]));
+        let notes = of(&l.diags, &crate::codes::RTL0260);
+        assert_eq!(notes.len(), 1, "{:#?}", l.diags);
+        assert_eq!(of(&l.diags, &crate::codes::RTL0244).len(), 0);
+        assert_eq!(of(&l.diags, &crate::codes::RTL0240).len(), 0);
+        assert!(
+            notes[0].message.contains("elements outside it"),
+            "{}",
+            notes[0].message
+        );
+        let mut ins: Vec<(String, u128)> = Vec::new();
+        for r in 0..2 {
+            for c in indices(rl, rr) {
+                ins.push((format!("gin[{r}][{c}]"), data(r * 4 + c)));
+            }
+        }
+        for k in indices(msb, lsb) {
+            ins.push((format!("v[{k}]"), 0xa0 + u128::from(k.unsigned_abs())));
+        }
+        for s in 0..2i32 {
+            let mut with = ins.clone();
+            with.push(inp("s", u128::from(s.unsigned_abs())));
+            let out = run_dc(&l, &with, Dc::Zero);
+            for r in 0..2i32 {
+                for c in indices(rl, rr) {
+                    let want = if r == s && inside.contains(&c) {
+                        0xa0 + u128::from(c.unsigned_abs())
+                    } else {
+                        data(r * 4 + c)
+                    };
+                    assert_eq!(
+                        out[&format!("g[{r}][{c}]")],
+                        want,
+                        "slice [{msb}:{lsb}] over [{rl}:{rr}] s={s} g[{r}][{c}]"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn slice_write_in_a_procedure_with_constant_bounds_that_sticks_out() {
+    // always_comb mem[msb:lsb] = src; over mem [left:right]: the elements inside are written
+    // and the note is RTL0260 with one write, not the packed note RTL0244.
+    for ((left, right), (msb, lsb), inside) in [
+        ((0, 3), (2, 5), vec![2, 3]),
+        ((0, 3), (-1, 1), vec![0, 1]),
+        ((3, 0), (5, 2), vec![3, 2]),
+    ] {
+        let mut b = ExBuilder::new();
+        let t8 = b.bits(8, false, false);
+        let at = b.array(t8, left, right);
+        let st = b.array(t8, msb, lsb);
+        let mut m = b.module("t");
+        let src = m.input("src", st);
+        let mem = m.output("mem", at);
+        let target = slice_of(&mut m, mem, (msb, lsb), (left, right), (8, st));
+        let rs = m.refv(src);
+        let write = m.stmt_assign(target, rs, false);
+        m.proc_comb(write);
+        m.done();
+        let l = lowered(&b.finish(&[0]));
+        let notes = of(&l.diags, &crate::codes::RTL0260);
+        assert_eq!(notes.len(), 1, "{:#?}", l.diags);
+        assert_eq!(of(&l.diags, &crate::codes::RTL0244).len(), 0);
+        assert!(
+            notes[0]
+                .message
+                .starts_with("1 write to `mem` has elements outside it"),
+            "{}",
+            notes[0].message
+        );
+        assert_eq!(notes[0].payload["count"], 1);
+        let ins: Vec<(String, u128)> = indices(msb, lsb)
+            .iter()
+            .map(|k| (format!("src[{k}]"), 0x40 + u128::from(k.unsigned_abs())))
+            .collect();
+        let out = run_dc(&l, &ins, Dc::Zero);
+        for k in indices(left, right) {
+            let want = if inside.contains(&k) {
+                0x40 + u128::from(k.unsigned_abs())
+            } else {
+                0
+            };
+            assert_eq!(
+                out[&format!("mem[{k}]")],
+                want,
+                "[{left}:{right}] slice [{msb}:{lsb}] {k}"
+            );
+        }
+    }
+}
+
 /// A register file: `always_ff @(posedge clk) if (we) mem[wa] <= wd;` over `mem [0:3]` of 8 bits
 /// with a read port `q = mem[ra]`. `wa` and `ra` have `iw` bits.
 fn register_file(iw: u32) -> Exchange {

@@ -107,7 +107,7 @@ tests/chapter-12/12.5--case.sv	ok
 tests/chapter-12/12.5.1--casex.sv	RTL0201
 tests/chapter-12/12.5.1--casez.sv	RTL0201
 tests/chapter-12/12.5.2--case_const.sv	ok
-tests/chapter-12/12.5.4--case_set.sv	RTL0302
+tests/chapter-12/12.5.4--case_set.sv	ok
 tests/chapter-12/12.6.1--case_pattern.sv	RTL0302
 tests/chapter-12/12.6.1--casex_pattern.sv	RTL0302
 tests/chapter-12/12.6.1--casez_pattern.sv	RTL0302

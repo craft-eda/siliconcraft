@@ -1,0 +1,46 @@
+sc.word 1
+module "unpacked_array_slice" {
+  %0 = input "d0" : i8 loc "unpacked_array_slice.sv" 261..263
+  %1 = input "d1" : i8 loc "unpacked_array_slice.sv" 288..290
+  %2 = input "pick" : i1 loc "unpacked_array_slice.sv" 315..319
+  %3 = xor %0, %1 : i8 loc "unpacked_array_slice.sv" 867..874
+  %4 = concat %3, %1 : i16 loc "unpacked_array_slice.sv" 975..982
+  %5 = concat %1, %0 : i16 loc "unpacked_array_slice.sv" 996..1003
+  %6 = slice %4, 0 : i8 loc "unpacked_array_slice.sv" 1017..1024
+  %7 = slice %4, 8 : i8 loc "unpacked_array_slice.sv" 1038..1045
+  %8 = slice %5, 0 : i8 loc "unpacked_array_slice.sv" 1059..1067
+  %9 = slice %5, 8 : i8 loc "unpacked_array_slice.sv" 1081..1089
+  %10 = slice %4, 0 : i8 loc "unpacked_array_slice.sv" 805..1096
+  %11 = slice %4, 8 : i8 loc "unpacked_array_slice.sv" 805..1096
+  %12 = const 0x0 : i8 loc "unpacked_array_slice.sv" 1144..1148
+  %13 = const 0x0 : i8 loc "unpacked_array_slice.sv" 1144..1148
+  %14 = const 0x0 : i8 loc "unpacked_array_slice.sv" 1144..1148
+  %15 = const 0x0 : i8 loc "unpacked_array_slice.sv" 1144..1148
+  %16 = concat %15, %14, %13, %12 : i32 loc "unpacked_array_slice.sv" 1133..1149
+  %17 = concat %11, %10 : i16 loc "unpacked_array_slice.sv" 1166..1170
+  %18 = slice %16, 0 : i8 loc "unpacked_array_slice.sv" 1155..1170
+  %19 = slice %16, 24 : i8 loc "unpacked_array_slice.sv" 1155..1170
+  %20 = slice %17, 0 : i8 loc "unpacked_array_slice.sv" 1210..1216
+  %21 = slice %17, 8 : i8 loc "unpacked_array_slice.sv" 1233..1239
+  %22 = xor %0, %1 : i8 loc "unpacked_array_slice.sv" 1315..1322
+  %23 = concat %22, %1, %0 : i24 loc "unpacked_array_slice.sv" 1305..1323
+  %24 = and %0, %1 : i8 loc "unpacked_array_slice.sv" 1349..1356
+  %25 = concat %24, %0, %1 : i24 loc "unpacked_array_slice.sv" 1339..1357
+  %26 = concat %25, %23 : i48 loc "unpacked_array_slice.sv" 1373..1377
+  %27 = slice %26, 0 : i24 loc "unpacked_array_slice.sv" 1373..1383
+  %28 = slice %26, 24 : i24 loc "unpacked_array_slice.sv" 1373..1383
+  %29 = mux %2, %28, %27 : i24 loc "unpacked_array_slice.sv" 1373..1383
+  %30 = slice %29, 8 : i16 loc "unpacked_array_slice.sv" 1373..1388
+  %31 = slice %30, 0 : i8 loc "unpacked_array_slice.sv" 1404..1410
+  %32 = slice %30, 8 : i8 loc "unpacked_array_slice.sv" 1426..1432
+  output "up_lo" %6 loc "unpacked_array_slice.sv" 344..349
+  output "up_hi" %7 loc "unpacked_array_slice.sv" 374..379
+  output "dn_lo" %8 loc "unpacked_array_slice.sv" 404..409
+  output "dn_hi" %9 loc "unpacked_array_slice.sv" 434..439
+  output "wr0" %18 loc "unpacked_array_slice.sv" 464..467
+  output "wr1" %20 loc "unpacked_array_slice.sv" 492..495
+  output "wr2" %21 loc "unpacked_array_slice.sv" 520..523
+  output "wr3" %19 loc "unpacked_array_slice.sv" 548..551
+  output "row_a" %31 loc "unpacked_array_slice.sv" 576..581
+  output "row_b" %32 loc "unpacked_array_slice.sv" 606..611
+}

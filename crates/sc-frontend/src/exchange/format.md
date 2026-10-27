@@ -69,8 +69,8 @@ the size of the exchange and none recurses on depth.
 | 4 | Every expression and statement has at most one parent. | `RTL0111` |
 | 5 | Every span starts at or before its end. | `RTL0119` |
 | 6 | A `bits` type has a width from 1 to 16777216, a struct type has at least one field, and the `init` of a field is well formed and fits the field. | `RTL0112`, `RTL0124`, `RTL0132` |
-| 7 | Expressions follow the rules below, in table order of the module; then the instances. | `RTL0106`, `RTL0113` to `RTL0118`, `RTL0120` to `RTL0123` |
-| 8 | Statements follow the rules below. | `RTL0128` to `RTL0130` |
+| 7 | Expressions follow the rules below, in table order of the module; then the instances. | `RTL0106`, `RTL0113` to `RTL0118`, `RTL0120` to `RTL0123`, `RTL0134` |
+| 8 | Statements follow the rules below. | `RTL0128` to `RTL0130`, `RTL0133` |
 | 9 | Every module is a top module or reachable from one. | `RTL0109` |
 
 Rule 4 makes every module body a forest: a parent is any expression, statement, variable
@@ -90,7 +90,7 @@ only when no earlier rule has failed.
 | `inside` | The result has width 1. | `RTL0106` |
 | `concat` | The items are packed and their widths add up to the width of the result. | `RTL0117` |
 | `repl` | `count` times the width of `a` is the width of the result. | `RTL0117` |
-| `range` | The base and result are packed, and `|msb - lsb| + 1` times `elem` is the width of the result. | `RTL0116` |
+| `range` | A packed base: the base and result are packed, and `|msb - lsb| + 1` times `elem` is the width of the result (`RTL0116`). An unpacked array base, a slice (IEEE 1800-2023 7.4.5, page 156): the result is an array type of the element type of the base, with `left` equal to `msb`, `right` equal to `lsb` and so `|msb - lsb| + 1` elements (`RTL0134`). The geometry of the dimension (bounds and element storage) is read from the array type of the base, not from `left`, `right` and `elem`, as for `index`. | `RTL0116`, `RTL0134` |
 | `part` | The base and result are packed, `width` is at least 1, and `width` times `elem` is the width of the result. | `RTL0116` |
 | `member` | The base and result are packed. `width` is at least 1, `lo + width` does not overflow and is at most the width of the base, and `width` is the width of the result. | `RTL0115` |
 | `conv` | The operand and result are packed. `kind` `resize` (size casts, implicit extension and truncation): the result width differs from the operand width; a conversion that keeps the width is written `keep`. `kind` `keep` (sign casts, changes of signedness or of state): the result has the width of the operand. | `RTL0106` |
@@ -98,7 +98,7 @@ only when no earlier rule has failed.
 | `field` | The base has an unpacked struct type, `index` is below its field count, and the result type is the declared type of the field. | `RTL0114` |
 | `call` | The argument count is the subroutine's argument count, and each argument that is packed has the width of its formal. | `RTL0118` |
 | `sys` | The name is `$signed`, `$unsigned`, `$countones`, `$onehot` or `$onehot0` (`RTL0122`), and there is exactly one argument (`RTL0118`). | `RTL0118`, `RTL0122` |
-| `inside` item | A single value is written as two equal nodes, `lo` and `hi`: two separate subtrees with equal content, never one index twice (rule 4). A range has different bounds. | `RTL0111` |
+| `inside` item | A single value is written as two equal nodes, `lo` and `hi`: two separate subtrees with equal content, never one index twice (rule 4). A range has different bounds. A bound written `$` is `null`: the lowest (`lo`) or highest (`hi`) value of the type of the tested value, which every value satisfies (IEEE 1800-2023 11.4.13, page 289). | `RTL0111` |
 | `var` | A variable that is not of kind `local` has a name that no other such variable of the module has (`RTL0131`). A variable of kind `local` has `init` null; its initial value is the `init` of its `local` statement. | `RTL0121`, `RTL0131` |
 | `inst` | Exactly one of `module` and `library_cell` is set (`RTL0123`). An instance of a module has no `conn_names`, and its number of connections is the number of ports of the callee (`RTL0113`, `RTL0125`). An instance of a library cell has one `conn_names` entry per connection (`RTL0125`), every entry is a pin name and not empty (`RTL0127`), and the cell is not the name of a module of the exchange (`RTL0126`). | `RTL0113`, `RTL0123`, `RTL0125` to `RTL0127` |
 
@@ -109,11 +109,14 @@ walk is explicit and linear.
 
 - A `break` or `continue` is inside a loop of its own body, and a `return` is inside a
   subroutine (`RTL0128`).
-- An item of a `case` of kind `inside` is never an `inside` expression (`RTL0129`). The
-  exchange has no form for a range item such as `[4:7]`, so the worker writes a construct record
-  `case inside range item` (context `statement`) for the statement and a node `unsupported`
-  in its place; the record is an error of the construct table. Single values and values with
-  `x` or `z` bits are items as they are.
+- An item of a `case` of kind `inside` is never an `inside` expression (`RTL0129`). A range
+  item such as `[4:7]` is in `ranges` of the item, with the bounds of an `inside` item: `lo`
+  and `hi` are expressions, or `null` for `$` (IEEE 1800-2023 11.4.13, page 289, and 12.5.4,
+  page 324). A single value is in `matches` and not in `ranges`; the item matches when one of
+  its `matches` or `ranges` does. Only a `case` of kind `inside` has `ranges` (`RTL0133`). A
+  tolerance range `[a +/- b]` or `[a +%- b]` is the construct record `tolerance range in
+  inside` and a node `unsupported` in place of the statement. Single values and values with `x`
+  or `z` bits are items as they are.
 - A variable of kind `local` that an expression uses is declared (`RTL0130`). The exchange holds
   one `local` statement for each declaration of a local variable of a procedure or subroutine,
   in the scope of the declaration: the statement of a block is a declaration for the rest of the

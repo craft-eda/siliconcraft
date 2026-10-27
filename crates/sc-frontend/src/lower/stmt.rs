@@ -35,9 +35,9 @@ use super::Cx;
 use super::Reads;
 use super::expr::expr;
 use super::expr::support::{
-    case_hit, compound, const_cone, const_of, const_value, covers_all, emit_op, expr_kids,
-    expr_node, expr_span, four_state_sel, kval, packed_type, slice_value, static_hit, sx,
-    truth_value, value_width,
+    case_hit, case_range_hit, compound, const_cone, const_of, const_value, covers_all, emit_op,
+    expr_kids, expr_node, expr_span, four_state_sel, kval, packed_type, slice_value, static_hit,
+    static_range_hit, sx, truth_value, value_width,
 };
 use super::expr::{BitSel, Level};
 use super::lvalue::{Target, targets};
@@ -48,7 +48,7 @@ use crate::codes::{
     RTL0252, WIDTH_RULE,
 };
 use crate::exchange::check::expr_ty;
-use crate::exchange::model::{BinOp, Check, Expr, PortDir, Span, Stmt, Type, VarKind};
+use crate::exchange::model::{BinOp, Check, Expr, InsideItem, PortDir, Span, Stmt, Type, VarKind};
 
 type R<T> = Result<T, Diagnostic>;
 
@@ -80,7 +80,7 @@ pub(crate) struct Done {
     /// The writes outside their variable, which do nothing: variable and place.
     pub outside_writes: Vec<(u32, Span)>,
     /// The writes of which only some bits were inside the variable: variable and place.
-    pub partial_writes: Vec<(u32, Span)>,
+    pub partial_writes: Vec<(u32, Span, bool)>,
     /// The `case` statements whose items cover every two-state value of a four-state selector
     /// and that have no `default`: only an x or z selector takes their no-match path.
     pub xz_cases: Vec<Span>,
@@ -446,7 +446,7 @@ pub(crate) struct Exec<'e> {
     /// The writes that fell outside their variable and did nothing.
     outside_writes: Vec<(u32, Span)>,
     /// The writes of which only some bits were inside their variable.
-    partial_writes: Vec<(u32, Span)>,
+    partial_writes: Vec<(u32, Span, bool)>,
     xz_cases: Vec<Span>,
     iters: u64,
     calls: u64,
@@ -768,10 +768,11 @@ impl<'e> Exec<'e> {
                 lo,
                 width,
                 skip,
+                unpacked,
                 ..
             } => {
                 self.check_writable(cx, var, span)?;
-                self.partial_writes.push((var, *span));
+                self.partial_writes.push((var, *span, unpacked));
                 let sub = slice_value(cx, part, skip, width, span)?;
                 self.write(cx, nonblocking, var, (lo, lo + width), sub, guard, span)
             }
@@ -779,10 +780,17 @@ impl<'e> Exec<'e> {
                 var,
                 lo,
                 width,
+                skip,
                 levels,
                 bit,
             } => {
                 self.check_writable(cx, var, span)?;
+                let part = if skip > 0 || value_width(cx, part) != width {
+                    self.partial_writes.push((var, *span, true));
+                    slice_value(cx, part, skip, width, span)?
+                } else {
+                    part
+                };
                 self.write_elem(
                     cx,
                     (var, lo, width),
@@ -814,7 +822,7 @@ impl<'e> Exec<'e> {
                         return Ok(());
                     }
                     if (lo, hi) != (p, p + i128::from(width)) {
-                        self.partial_writes.push((var, *span));
+                        self.partial_writes.push((var, *span, false));
                     }
                     let (lo, hi) = (
                         u32::try_from(lo).unwrap_or(0),
@@ -1161,6 +1169,10 @@ impl<'e> Exec<'e> {
                 let mut roots = vec![*sel];
                 for it in items {
                     roots.extend(it.matches.iter().copied());
+                    for r in &it.ranges {
+                        roots.extend(r.lo);
+                        roots.extend(r.hi);
+                    }
                 }
                 self.eval(cx, roots, Sink::Case(s))
             }
@@ -1613,6 +1625,35 @@ impl<'e> Exec<'e> {
                 };
                 item_hit = item_hit.or(hit, cx, span)?;
             }
+            for rg in &it.ranges {
+                let bounds = (rg.lo, rg.hi);
+                let known: Vec<u32> = std::iter::once(*sel).chain(rg.lo).chain(rg.hi).collect();
+                self.set_known(cx, &known)?;
+                let st = static_range_hit(cx, *sel, bounds);
+                cx.known.clear();
+                let hit = match st? {
+                    Some(true) => Cond::Always,
+                    Some(false) => Cond::Never,
+                    None => {
+                        let sv = if let Some(v) = sel_value {
+                            v
+                        } else {
+                            let v = self.lower_expr(cx, roots[0])?;
+                            sel_value = Some(v);
+                            v
+                        };
+                        let edge: Vec<u32> = rg.lo.into_iter().chain(rg.hi).collect();
+                        self.set_known(cx, &edge)?;
+                        let r = {
+                            let mut env = self.env();
+                            case_range_hit(cx, &mut env, (sv, *sel), bounds, span)
+                        };
+                        cx.known.clear();
+                        Cond::of(cx, r?)
+                    }
+                };
+                item_hit = item_hit.or(hit, cx, span)?;
+            }
             hits.push(item_hit);
             bodies.push(it.body);
         }
@@ -1622,7 +1663,11 @@ impl<'e> Exec<'e> {
             .iter()
             .flat_map(|it| it.matches.iter().copied())
             .collect();
-        let covered = covers_all(cx, *kind, *sel, &all)?;
+        let all_ranges: Vec<InsideItem> = items
+            .iter()
+            .flat_map(|it| it.ranges.iter().cloned())
+            .collect();
+        let covered = covers_all(cx, *kind, *sel, (&all, &all_ranges))?;
         let four = four_state_sel(cx, *sel)?;
         if covered && four && default.is_none() {
             self.xz_cases.push(*span);

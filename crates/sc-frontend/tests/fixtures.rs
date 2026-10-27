@@ -14,8 +14,9 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 69] = [
+const CASES: [&str; 71] = [
     "arrays",
+    "case_inside_value_range",
     "casez_casex_inside",
     "clog2_runtime",
     "comb_if_case",
@@ -79,6 +80,7 @@ const CASES: [&str; 69] = [
     "struct_member_init",
     "too_many_errors",
     "tristate",
+    "unpacked_array_slice",
     "unsupported_mix",
     "unsupported_ports",
     "unsupported_range",
@@ -278,10 +280,14 @@ fn unsupported_range_has_its_own_records() {
         assert_eq!(lookup(ctx, name).expect("row").support, Support::Error);
         i
     };
-    let range = find("statement", "case inside range item");
-    let slice = find("expression", "unpacked array slice");
+    let range = find("expression", "tolerance range in inside");
+    let slice = find("expression", "unpacked array indexed slice");
     // Neither is sent as a record named after the supported construct it resembles.
-    for (ctx, name) in [("statement", "case inside"), ("expression", "part select")] {
+    for (ctx, name) in [
+        ("statement", "case inside"),
+        ("expression", "part select"),
+        ("expression", "unpacked array slice"),
+    ] {
         assert!(
             !ex.constructs
                 .iter()

@@ -1,5 +1,5 @@
-// Two forms that the exchange of version 1 cannot carry: a value range as an item of
-// case inside, and a slice of an unpacked array. Each is a construct record of its own.
+// Two forms that the exchange of version 1 cannot carry: a tolerance range as an item of
+// case inside, and an indexed slice of an unpacked array. Each is a construct record.
 module unsupported_range (
     input  logic [3:0] a,
     output logic       hit,
@@ -13,12 +13,12 @@ module unsupported_range (
 
   always_comb begin
     case (a) inside
-      [4'd2 : 4'd5]: hit = 1'b1;
+      [4'd4 +/- 4'd2]: hit = 1'b1;
       default: hit = 1'b0;
     endcase
   end
 
   logic [7:0] two [0:1];
-  assign two = mem[1:2];
+  assign two = mem[1 +: 2];
   assign pair = two[0] ^ two[1];
 endmodule

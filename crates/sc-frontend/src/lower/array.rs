@@ -12,6 +12,11 @@
 //!   0 for a two-state element and `word.dontcare` for a four-state one, leaf by leaf for a
 //!   struct, except a member with an initial assignment, which reads that value (Table 7-1,
 //!   7.2.2).
+//! - [`read_slice`] reads a slice `a[i:j]` with constant bounds: the elements are consecutive
+//!   leaves, so a slice inside the dimension is one constant `slice` of the array, and an
+//!   element of it outside the dimension reads the value of Table 7-1 (IEEE 1800-2023 7.4.5,
+//!   page 156 and 157). 7.4.5 defines only an invalid index; a slice that sticks out is our
+//!   reading, by analogy with 11.5.1 for packed vectors.
 //! - [`position`] gives the element position that a write compares with each element number.
 //! - [`warn_table`] warns for a constant table (an unpacked parameter) that a computed index
 //!   reads and that is above `frontend.array_warn_bits` (`RTL0250`).
@@ -154,6 +159,69 @@ pub(super) fn default_value(cx: &mut Cx<'_>, ty: u32, span: &Span) -> R<ValueId>
             Seg::Run(w, false) => int_const(cx, w, 0, span)?,
             Seg::Lit(init, w) => konst(cx, &init.value, &init.x, &init.z, w, span)?,
         });
+    }
+    concat(cx, &parts, span)
+}
+
+/// The slice of `n` elements of the array value `base` whose lowest index is `first` (IEEE
+/// 1800-2023 7.4.5, page 156: a slice name of an unpacked array is an unpacked array). The
+/// slice has the direction of the dimension, so its first leaf is the left bound `i` of
+/// `a[i:j]`. `ty` is the type of the slice. An element of the slice that is outside the
+/// dimension is an invalid index and reads the value that Table 7-1 gives for its type (page
+/// 156 and 157). That the elements outside read it, and that a write skips them, is our reading
+/// by analogy with 11.5.1 for packed vectors: 7.4.5 defines only an invalid index.
+///
+/// # Errors
+/// The errors of the ops, `RTL0222` when the slice is wider than the value.
+pub(super) fn read_slice(
+    cx: &mut Cx<'_>,
+    g: &Geom,
+    (base, ty): (ValueId, u32),
+    (first, n): (i128, u32),
+    span: &Span,
+) -> R<ValueId> {
+    let count = i128::from(n);
+    let last = first + count - 1;
+    let (lo_b, hi_b) = g.bounds();
+    // The leaves of the slice from the lowest bits: the lowest index first in an ascending
+    // dimension, the highest first in a descending one. Those inside the dimension are the
+    // leaves `j0..j1`.
+    let asc = g.left <= g.right;
+    let (j0, j1) = if asc {
+        ((lo_b - first).max(0), (hi_b - first + 1).min(count))
+    } else {
+        ((last - hi_b).max(0), (last - lo_b + 1).min(count))
+    };
+    if j0 >= j1 {
+        return default_value(cx, ty, span);
+    }
+    let first_in = if asc { first + j0 } else { last - j0 };
+    let p = g.position_of(first_in).ok_or_else(|| too_big(cx, span))?;
+    let ew = u64::from(g.ew);
+    let low = u32::try_from(p * ew).map_err(|_| too_big(cx, span))?;
+    let len = u32::try_from(u64::try_from(j1 - j0).map_err(|_| too_big(cx, span))? * ew)
+        .map_err(|_| too_big(cx, span))?;
+    if u64::from(low) + u64::from(len) > u64::from(value_width(cx, base)) {
+        return Err(too_big(cx, span));
+    }
+    let inside = slice(cx, base, low, len, span)?;
+    if j0 == 0 && j1 == count {
+        return Ok(inside);
+    }
+    // The leaves outside the dimension read the default of an element, most significant
+    // first in the `concat`.
+    let mut parts = Vec::new();
+    if j1 < count {
+        let d = default_value(cx, g.elem_ty, span)?;
+        parts.extend(std::iter::repeat_n(
+            d,
+            usize::try_from(count - j1).unwrap_or(0),
+        ));
+    }
+    parts.push(inside);
+    if j0 > 0 {
+        let d = default_value(cx, g.elem_ty, span)?;
+        parts.extend(std::iter::repeat_n(d, usize::try_from(j0).unwrap_or(0)));
     }
     concat(cx, &parts, span)
 }
