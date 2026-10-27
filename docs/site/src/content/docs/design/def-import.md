@@ -35,7 +35,7 @@ Rulings that the loader applies:
 - **6.0 pin shapes.** A DEF 6.0 pin shape is absolute, so the reader places the pin at the low corner of its shape with orientation `N`; an unplaced 6.0 pin keeps its absolute shape too.
 - **Units.** The DEF units per micron must divide the library units; the loader scales by the exact integer factor, else `DEF0006`.
 
-The writer needs a flat design. It never guesses: it fails on a name it cannot write, on a design that is not flat, and on content DEF cannot express. It drops what DEF has no place for and says so in folded notes that reach the step:
+The writer needs a flat design. A pin or port on a constant net is `DEF0205`; `synth.insert_ties` gives such a net tie cells first (see [tie cells](/design/tie-cells/)). It never guesses: it fails on a name it cannot write, on a design that is not flat, and on content DEF cannot express. It drops what DEF has no place for and says so in folded notes that reach the step:
 
 - a constant net without connections (`DEF0211`);
 - bus declarations: the bits are written as `name[bit]` (`DEF0212`);

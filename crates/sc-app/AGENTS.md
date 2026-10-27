@@ -2,13 +2,13 @@
 
 ## Purpose
 
-Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.rs`, `builtin.rs`, `io/`, with `io.read_bookshelf`, `io.write_bookshelf` and the Verilog commands, and `synth/` with `rtl.read` and `synth.elaborate`), the app knobs, flows with their step hashes and contracts (`flow.rs`, `config.rs`, `contract.rs`, `prepare.rs`, `resolve.rs`), the session and flow runner (`session.rs`, `run.rs`), the step store and run directory (`store.rs`, `rundir.rs`), the diagnostic sinks (`sink/`), the severity policy, the build id, the code tables (`codes.rs`) and the section registry of the IR extensions (`sections.rs`: `bit`, `rtl`, `word`, `word.golden`).
+Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.rs`, `builtin.rs`, `io/`, with `io.read_bookshelf`, `io.write_bookshelf` and the Verilog commands, and `synth/` with `rtl.read`, `synth.elaborate` and `synth.insert_ties`), the app knobs, flows with their step hashes and contracts (`flow.rs`, `config.rs`, `contract.rs`, `prepare.rs`, `resolve.rs`), the session and flow runner (`session.rs`, `run.rs`), the step store and run directory (`store.rs`, `rundir.rs`), the diagnostic sinks (`sink/`), the severity policy, the build id, the code tables (`codes.rs`) and the section registry of the IR extensions (`sections.rs`: `bit`, `rtl`, `word`, `word.golden`).
 
 - Nothing here reads the command line; `sc-cli` does.
 - Codes use the prefix `APP`. `codes::registered()` lists the codes of every crate that has codes.
 - Features: `parquet` (default) is the `metrics.parquet` sink; `tracy` is profiling. The gate checks `--no-default-features` and `--features tracy`.
 - The binary `sc-app-fake-slang` is the source of `sc-fake-slang`, built here because `CARGO_BIN_EXE_*` names only the binaries of the test's own package; the tests of `rtl.read` and `synth.elaborate` pin it as `slang`.
-- Design pages: `rtl-frontend.md`, `flows-and-step-hashes.md`, `step-contracts.md`, `run-directory-and-resume.md`, `bookshelf-masters.md`, `def-import.md`.
+- Design pages: `rtl-frontend.md`, `flows-and-step-hashes.md`, `step-contracts.md`, `run-directory-and-resume.md`, `bookshelf-masters.md`, `def-import.md`, `tie-cells.md`.
 
 ## Invariants
 
@@ -35,4 +35,5 @@ Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.
 - `io/def.rs` has `io.read_def`, `io.read_placed_def` and `io.write_def`. Contracts are static, so `placed` needs its own command (`io.read_placed_def`); the file cannot change what a command provides.
 - A parameter cannot have the name of a global option (`APP0016`), so `io.write_def` takes `def_version`, not `version`.
 - A string param is classified in `inputs`, `outputs` or `plain_strings`, also behind a `$ref` (a newtype). A string enum is exempt. A `serde_json::Value` param is refused (`APP0019`); give the command a typed param instead.
+- `synth.insert_ties` picks the tie cell by function (`tie_pin` in `synth/tie.rs`), never by name. It checks everything on the snapshot first and commits only if there is work, so a second run changes nothing.
 - On `Txn::design()`, looking up a name interned in the open transaction can panic (#140). Use `Db::name`.

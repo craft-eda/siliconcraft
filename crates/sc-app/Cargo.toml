@@ -26,6 +26,7 @@ parquet = { version = "60.0.0", default-features = false, optional = true }
 rayon = "1.12.0"
 sc-api = { path = "../sc-api" }
 sc-bit = { path = "../sc-bit" }
+sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
 sc-frontend = { path = "../sc-frontend" }
 sc-io = { path = "../sc-io" }
@@ -50,4 +51,3 @@ tracing-tracy = { version = "0.12.0", default-features = false, features = [
 [dev-dependencies]
 sc-frontend = { path = "../sc-frontend", features = ["testing"] }
 sc-io = { path = "../sc-io", features = ["testing"] }
-sc-core = { path = "../sc-core" }

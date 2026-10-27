@@ -1,0 +1,619 @@
+//! `synth.insert_ties`: tie cells for constant nets.
+//!
+//! A constant net (`<const0>`, `<const1>`, or a net marked by an `assign`) has no form in DEF
+//! or Bookshelf. This command moves the loads of such nets onto tie cells of the loaded
+//! library: one tie cell per constant value per module, split where the library's
+//! `max_capacitance` of the tie output pin (or `tie.max_fanout`) demands it.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::diag::Diagnostic;
+use sc_api::fact::Fact;
+use sc_api::knob::Knobs;
+use sc_core::id::{LibCellId, ModuleId, NetId, PinId, PortId};
+use sc_core::names::NameLookup;
+use sc_db::library::{Function, Master, MasterClass, PinDirection, PinUse};
+use sc_db::{Design, LibSet, MasterRef, PlaceStatus, PortDir};
+use sc_kernel::Ctx;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::builtin::fail;
+use crate::codes::{TIE_CELL_CHOICE, TIE_CONSTANT_DRIVEN, TIE_NO_CELL, TIE_UNPLACED};
+use crate::registry::Registry;
+
+sc_api::knobs! {
+    /// Knobs of tie insertion.
+    pub struct TieKnobs in "tie" {
+        /// Tie cells by name, each with the constants it is used for: `low`, `high` or `both`.
+        /// A constant with no entry takes the library cell chosen by function.
+        cell: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new(), one_of("low", "high", "both"), proposed, experimental, semantic;
+        /// The most loads one tie cell drives, on top of the library limit
+        /// (`max_capacitance` of the tie output pin). 0 sets no extra limit.
+        max_fanout: i64 = 0, range(0, 1_000_000), proposed, experimental, semantic;
+    }
+}
+
+pub(super) fn add(reg: &mut Registry) {
+    sc_api::command::Registry::add_knobs(reg, TieKnobs::defs());
+    reg.add(Box::new(InsertTiesCmd));
+}
+
+/// The parameters of `synth.insert_ties`: none. The knobs `tie.cell` and `tie.max_fanout`
+/// steer it.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InsertTiesParams {}
+
+/// The output of `synth.insert_ties`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TiesInserted {
+    /// The number of tie cells added for constant 0.
+    pub ties_low: u32,
+    /// The number of tie cells added for constant 1.
+    pub ties_high: u32,
+    /// The number of loads (instance pins and module ports) moved off a constant net.
+    pub loads: u32,
+    /// The tie cell used for constant 0, if any was added.
+    pub cell_low: Option<String>,
+    /// The tie cell used for constant 1, if any was added.
+    pub cell_high: Option<String>,
+}
+
+struct InsertTiesCmd;
+
+impl Command<Ctx> for InsertTiesCmd {
+    type Params = InsertTiesParams;
+    type Output = TiesInserted;
+
+    fn meta(&self) -> CommandMeta {
+        const DOC: &str = "Moves the loads of each constant net onto the output of a tie cell of the loaded library. The cell is chosen by function: a cell with no signal input and an output that is constant 0 or constant 1, the smallest area first; `tie.cell` names cells instead. Each constant value of each module gets one tie cell, and a new one starts where the sum of the load pin capacitances would pass `max_capacitance` of the tie output pin (or `tie.max_fanout` loads). New cells are unplaced. Names are `tie_lo_<k>` and `tie_hi_<k>` per module. A constant net with a driver is an error, and so is a missing tie cell. Running it again changes nothing.";
+        CommandMeta::new(
+            "synth.insert_ties",
+            DOC,
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &["tie"],
+            &[],
+        )
+        .with_undoable(true)
+        .with_facts(
+            &[Fact::Library, Fact::Netlist],
+            &[],
+            &[Fact::Placed, Fact::Legal, Fact::Parasitics],
+        )
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: InsertTiesParams) -> Result<TiesInserted, Diagnostic> {
+        let knobs = TieKnobs::from_values(&ctx.env.knobs)?;
+        let max_fanout = match usize::try_from(knobs.max_fanout) {
+            Ok(n) if n > 0 => n,
+            _ => usize::MAX,
+        };
+        let snap = ctx.db.snapshot();
+        let design = &snap.design;
+        let plan = match plan(design, &knobs.cell, max_fanout) {
+            Ok(plan) => plan,
+            Err(diags) => return Err(fail(ctx, diags, "inserting tie cells")),
+        };
+        let out = TiesInserted {
+            ties_low: plan.count(false),
+            ties_high: plan.count(true),
+            loads: plan.groups.iter().fold(0, |n, g| {
+                n.saturating_add(u32::try_from(g.loads.len()).unwrap_or(u32::MAX))
+            }),
+            cell_low: plan.cell_name(design, false),
+            cell_high: plan.cell_name(design, true),
+        };
+        // Groups exist only when the plan found a library.
+        let libs = design.libs.as_deref().filter(|_| !plan.groups.is_empty());
+        let Some(libs) = libs else {
+            return Ok(out);
+        };
+        let mut t = ctx.db.begin();
+        if let Err(e) = apply(&mut t, design, libs, &plan) {
+            drop(t);
+            return Err(Diagnostic::from(e));
+        }
+        let _ = t.commit("synth.insert_ties");
+        let placed = (0..design.insts.len()).any(|i| {
+            *design.insts.alive.get(i) && *design.insts.status.get(i) != PlaceStatus::Unplaced
+        });
+        if placed {
+            ctx.env.emit(Diagnostic::new(
+                TIE_UNPLACED,
+                format!(
+                    "{} tie cells are unplaced in a placed design",
+                    out.ties_low + out.ties_high
+                ),
+            ));
+        }
+        Ok(out)
+    }
+}
+
+/// A load on a constant net.
+#[derive(Clone, Copy)]
+enum Load {
+    Pin(PinId),
+    Port(PortId),
+}
+
+/// The loads that one tie cell drives.
+struct Group {
+    module: ModuleId,
+    value: bool,
+    loads: Vec<Load>,
+}
+
+/// The tie cell for one value: the cell and the index of its output pin.
+#[derive(Clone, Copy)]
+struct Choice {
+    cell: LibCellId,
+    pin: usize,
+}
+
+struct Plan {
+    low: Option<Choice>,
+    high: Option<Choice>,
+    groups: Vec<Group>,
+}
+
+impl Plan {
+    fn count(&self, value: bool) -> u32 {
+        let n = self.groups.iter().filter(|g| g.value == value).count();
+        u32::try_from(n).unwrap_or(u32::MAX)
+    }
+
+    fn choice(&self, value: bool) -> Option<Choice> {
+        if value { self.high } else { self.low }
+    }
+
+    fn cell_name(&self, d: &Design, value: bool) -> Option<String> {
+        let libs = d.libs.as_deref()?;
+        if self.count(value) == 0 {
+            return None;
+        }
+        Some(libs.master(self.choice(value)?.cell).name.clone())
+    }
+}
+
+/// The constant that a tie output pin gives, if its function is constant.
+fn constant_of(f: &Function) -> Option<bool> {
+    match f {
+        Function::TruthTable { vars, bits } if vars.is_empty() => Some(bits & 1 == 1),
+        _ => None,
+    }
+}
+
+/// The output pin of `m` that is constant `value`, when `m` has no signal input.
+fn tie_pin(m: &Master, value: bool) -> Option<usize> {
+    let has_input = m.pins.iter().any(|p| {
+        matches!(p.direction, PinDirection::Input | PinDirection::Inout)
+            && matches!(p.use_, PinUse::Signal | PinUse::Clock)
+    });
+    if has_input || m.seq.is_some() {
+        return None;
+    }
+    m.pins.iter().position(|p| {
+        p.direction == PinDirection::Output
+            && p.use_ == PinUse::Signal
+            && p.three_state.is_none()
+            && p.function.as_ref().and_then(constant_of) == Some(value)
+    })
+}
+
+/// The tie cell for `value` among `masters`, chosen by function: usable, smallest area, lowest
+/// ID.
+fn pick_from<'a>(
+    masters: impl Iterator<Item = (LibCellId, &'a Master)>,
+    value: bool,
+) -> Option<Choice> {
+    let mut best: Option<(f64, Choice)> = None;
+    for (id, m) in masters {
+        let usable = !m.dont_use
+            && matches!(
+                m.class,
+                MasterClass::Core | MasterClass::CoreTieHigh | MasterClass::CoreTieLow
+            );
+        let Some(pin) = tie_pin(m, value).filter(|_| usable) else {
+            continue;
+        };
+        let area = m.area_um2.unwrap_or(f64::INFINITY);
+        if best.is_none_or(|(a, _)| area.total_cmp(&a).is_lt()) {
+            best = Some((area, Choice { cell: id, pin }));
+        }
+    }
+    best.map(|(_, c)| c)
+}
+
+fn pick(libs: &LibSet, value: bool) -> Option<Choice> {
+    pick_from(
+        (0..libs.cell_count()).map(|i| (LibCellId::new(i), libs.master(LibCellId::new(i)))),
+        value,
+    )
+}
+
+/// The tie cell named by `tie.cell` for `value`.
+fn named(libs: &LibSet, name: &str, value: bool) -> Option<Choice> {
+    let id = libs.cell(name)?;
+    tie_pin(libs.master(id), value).map(|pin| Choice { cell: id, pin })
+}
+
+fn value_text(value: bool) -> &'static str {
+    if value { "1" } else { "0" }
+}
+
+/// The ports of the design by `(module, name, bit)`.
+type PortDirs = BTreeMap<(u32, u32, Option<i32>), PortDir>;
+
+fn port_dirs(d: &Design) -> PortDirs {
+    let t = &d.ports;
+    (0..t.len())
+        .filter(|&i| *t.alive.get(i))
+        .map(|i| {
+            let id = PortId::new(i);
+            (
+                (t.module.get(i).raw(), t.name.get(i).raw(), t.bit_of(id)),
+                *t.dir.get(i),
+            )
+        })
+        .collect()
+}
+
+/// Whether the pin drives its net (it is an output of its master).
+fn drives(d: &Design, libs: &LibSet, dirs: &PortDirs, pin: PinId) -> bool {
+    let t = &d.pins;
+    let name = *t.port.get(pin.raw());
+    match *d.insts.master.get(t.inst.get(pin.raw()).raw()) {
+        MasterRef::LibCell(c) => {
+            let text = d.name(name);
+            libs.master(c)
+                .pins
+                .iter()
+                .any(|p| p.name == text && p.direction == PinDirection::Output)
+        }
+        MasterRef::Module(m) => {
+            dirs.get(&(m.raw(), name.raw(), t.bit_of(pin))) == Some(&PortDir::Output)
+        }
+    }
+}
+
+/// The input capacitance in fF that a load puts on the tie output. A pin of a module
+/// instance and a port have none that the library knows.
+fn load_cap(d: &Design, libs: &LibSet, load: Load) -> f64 {
+    let Load::Pin(pin) = load else {
+        return 0.0;
+    };
+    let t = &d.pins;
+    let MasterRef::LibCell(c) = *d.insts.master.get(t.inst.get(pin.raw()).raw()) else {
+        return 0.0;
+    };
+    let text = d.name(*t.port.get(pin.raw()));
+    libs.master(c)
+        .pins
+        .iter()
+        .find(|p| p.name == text)
+        .map_or(0.0, |p| p.cap_ff)
+}
+
+/// The loads of the constant nets: `(value, module, load)` in net-ID order, pins before ports.
+/// A driver on a constant net is an error in `diags`.
+fn constant_loads(d: &Design, diags: &mut Vec<Diagnostic>) -> Vec<(bool, ModuleId, Load)> {
+    let pins = d.net_pins();
+    let mut ports: BTreeMap<u32, Vec<PortId>> = BTreeMap::new();
+    for i in 0..d.ports.len() {
+        let id = PortId::new(i);
+        if !*d.ports.alive.get(i) {
+            continue;
+        }
+        if let Some(n) = d.ports.net_of(id).filter(|n| d.nets.is_alive(*n))
+            && d.nets.constant_of(n).is_some()
+        {
+            ports.entry(n.raw()).or_default().push(id);
+        }
+    }
+    let libs = d.libs.as_deref();
+    let dirs = port_dirs(d);
+    let mut loads = Vec::new();
+    for n in 0..d.nets.len() {
+        let id = NetId::new(n);
+        let Some(value) = d.nets.constant_of(id).filter(|_| d.nets.is_alive(id)) else {
+            continue;
+        };
+        let module = *d.nets.parent.get(n);
+        let net_name = d.name(*d.nets.name.get(n));
+        for &p in pins.row(n as usize) {
+            if libs.is_some_and(|l| drives(d, l, &dirs, p)) {
+                diags.push(Diagnostic::new(
+                    TIE_CONSTANT_DRIVEN,
+                    format!(
+                        "net `{net_name}` is constant {} and pin `{}` of instance `{}` drives it",
+                        value_text(value),
+                        d.name(*d.pins.port.get(p.raw())),
+                        d.name(*d.insts.name.get(d.pins.inst.get(p.raw()).raw())),
+                    ),
+                ));
+            } else {
+                loads.push((value, module, Load::Pin(p)));
+            }
+        }
+        for &port in ports.get(&n).map_or(&[][..], Vec::as_slice) {
+            let pname = d.name(*d.ports.name.get(port.raw()));
+            if *d.ports.dir.get(port.raw()) == PortDir::Input {
+                diags.push(Diagnostic::new(
+                    TIE_CONSTANT_DRIVEN,
+                    format!(
+                        "net `{net_name}` is constant {} and input port `{pname}` drives it",
+                        value_text(value),
+                    ),
+                ));
+            } else {
+                loads.push((value, module, Load::Port(port)));
+            }
+        }
+    }
+    loads
+}
+
+/// The cell names that `tie.cell` gives to constant 0 and constant 1.
+fn named_cells(cells: &BTreeMap<String, String>, value: bool) -> Vec<&str> {
+    let which: &[&str] = if value {
+        &["high", "both"]
+    } else {
+        &["low", "both"]
+    };
+    cells
+        .iter()
+        .filter(|(_, w)| which.contains(&w.as_str()))
+        .map(|(n, _)| n.as_str())
+        .collect()
+}
+
+/// Checks every entry of `tie.cell`, also those for constants the design does not use: the
+/// cell exists, gives each constant it claims, and no constant has two cells.
+fn check_cells(
+    libs: Option<&LibSet>,
+    cells: &BTreeMap<String, String>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    for (name, which) in cells {
+        let claimed: &[bool] = match which.as_str() {
+            "low" => &[false],
+            "high" => &[true],
+            _ => &[false, true],
+        };
+        for &value in claimed {
+            if libs.is_none_or(|l| named(l, name, value).is_none()) {
+                diags.push(Diagnostic::new(
+                    TIE_CELL_CHOICE,
+                    format!(
+                        "cell `{name}` of `tie.cell` is not a library cell with no signal \
+                         input and a constant {} output",
+                        value_text(value)
+                    ),
+                ));
+            }
+        }
+    }
+    for value in [false, true] {
+        let names = named_cells(cells, value);
+        if names.len() > 1 {
+            diags.push(Diagnostic::new(
+                TIE_CELL_CHOICE,
+                format!(
+                    "`tie.cell` gives constant {} to more than one cell: {}",
+                    value_text(value),
+                    names.join(", ")
+                ),
+            ));
+        }
+    }
+}
+
+/// The tie cell for `value`, from `tie.cell` or by function. Problems go to `diags`.
+fn choose(
+    libs: Option<&LibSet>,
+    cells: &BTreeMap<String, String>,
+    value: bool,
+    diags: &mut Vec<Diagnostic>,
+) -> Option<Choice> {
+    let v = value_text(value);
+    let Some(libs) = libs else {
+        diags.push(Diagnostic::new(
+            TIE_NO_CELL,
+            format!("no library is loaded, so there is no tie cell for constant {v}"),
+        ));
+        return None;
+    };
+    match named_cells(cells, value).as_slice() {
+        [] => {
+            let c = pick(libs, value);
+            if c.is_none() {
+                diags.push(Diagnostic::new(
+                    TIE_NO_CELL,
+                    format!(
+                        "the library has no tie cell for constant {v}; a tie cell needs a \
+                         Liberty output function that is constant, and a LEF class alone is \
+                         not enough"
+                    ),
+                ));
+            }
+            c
+        }
+        [name] => {
+            let c = named(libs, name, value);
+            if c.is_none() {
+                diags.push(Diagnostic::new(
+                    TIE_CELL_CHOICE,
+                    format!(
+                        "cell `{name}` of `tie.cell` is not a library cell with no signal \
+                         input and a constant {v} output"
+                    ),
+                ));
+            }
+            c
+        }
+        names => {
+            diags.push(Diagnostic::new(
+                TIE_CELL_CHOICE,
+                format!(
+                    "`tie.cell` gives constant {v} to more than one cell: {}",
+                    names.join(", ")
+                ),
+            ));
+            None
+        }
+    }
+}
+
+/// Cuts the loads of one constant value of one module into groups: a new group starts when the
+/// load capacitances would pass `limit_ff` or the group would pass `max_fanout` loads. A load
+/// that is over the limit alone gets a group of its own.
+fn split(
+    d: &Design,
+    libs: &LibSet,
+    loads: &[Load],
+    limit_ff: Option<f64>,
+    max_fanout: usize,
+) -> Vec<Vec<Load>> {
+    let mut groups: Vec<Vec<Load>> = Vec::new();
+    let mut sum = 0.0;
+    for &load in loads {
+        let cap = load_cap(d, libs, load);
+        let full = groups
+            .last()
+            .is_none_or(|g| g.len() >= max_fanout || limit_ff.is_some_and(|max| sum + cap > max));
+        if full {
+            groups.push(Vec::new());
+            sum = 0.0;
+        }
+        if let Some(g) = groups.last_mut() {
+            g.push(load);
+        }
+        sum += cap;
+    }
+    groups
+}
+
+/// Checks everything and lists the groups to make. Nothing changes the design.
+fn plan(
+    d: &Design,
+    cells: &BTreeMap<String, String>,
+    max_fanout: usize,
+) -> Result<Plan, Vec<Diagnostic>> {
+    let mut diags = Vec::new();
+    let loads = constant_loads(d, &mut diags);
+    let libs = d.libs.as_deref();
+    check_cells(libs, cells, &mut diags);
+    if !diags.is_empty() {
+        return Err(diags);
+    }
+    let mut plan = Plan {
+        low: None,
+        high: None,
+        groups: Vec::new(),
+    };
+    for value in [false, true] {
+        if !loads.iter().any(|(v, _, _)| *v == value) {
+            continue;
+        }
+        let found = choose(libs, cells, value, &mut diags);
+        if value {
+            plan.high = found;
+        } else {
+            plan.low = found;
+        }
+    }
+    if !diags.is_empty() {
+        return Err(diags);
+    }
+    let Some(libs) = libs else {
+        return Ok(plan);
+    };
+    let mut by_module: BTreeMap<(u32, bool), Vec<Load>> = BTreeMap::new();
+    for (value, module, load) in loads {
+        by_module
+            .entry((module.raw(), value))
+            .or_default()
+            .push(load);
+    }
+    for ((module, value), loads) in by_module {
+        let Some(choice) = plan.choice(value) else {
+            continue;
+        };
+        let limit = libs.master(choice.cell).pins[choice.pin].max_cap_ff;
+        for chunk in split(d, libs, &loads, limit, max_fanout) {
+            plan.groups.push(Group {
+                module: ModuleId::new(module),
+                value,
+                loads: chunk,
+            });
+        }
+    }
+    Ok(plan)
+}
+
+/// The instance and net names of a module.
+fn used_names(d: &Design, module: ModuleId) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for i in 0..d.insts.len() {
+        if *d.insts.alive.get(i) && *d.insts.parent.get(i) == module {
+            out.insert(d.name(*d.insts.name.get(i)).to_owned());
+        }
+    }
+    for i in 0..d.nets.len() {
+        if *d.nets.alive.get(i) && *d.nets.parent.get(i) == module {
+            out.insert(d.name(*d.nets.name.get(i)).to_owned());
+        }
+    }
+    out
+}
+
+fn apply(
+    t: &mut sc_db::Txn<'_>,
+    d: &Design,
+    libs: &LibSet,
+    plan: &Plan,
+) -> Result<(), sc_db::DbError> {
+    let mut used: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
+    let mut counters: BTreeMap<(u32, bool), u32> = BTreeMap::new();
+    for g in &plan.groups {
+        let Some(choice) = plan.choice(g.value) else {
+            continue;
+        };
+        let names = used
+            .entry(g.module.raw())
+            .or_insert_with(|| used_names(d, g.module));
+        let stem = if g.value { "tie_hi" } else { "tie_lo" };
+        let k = counters.entry((g.module.raw(), g.value)).or_insert(0);
+        let (inst_name, net_name) = loop {
+            let inst_name = format!("{stem}_{k}");
+            let net_name = format!("{inst_name}_net");
+            *k += 1;
+            if !names.contains(&inst_name) && !names.contains(&net_name) {
+                break (inst_name, net_name);
+            }
+        };
+        names.insert(inst_name.clone());
+        names.insert(net_name.clone());
+        let inst = t.add_inst(&inst_name, g.module, MasterRef::LibCell(choice.cell))?;
+        let pin_name = libs.master(choice.cell).pins[choice.pin].name.clone();
+        let tie_pin = t.add_pin(inst, &pin_name)?;
+        let net = t.add_net(&net_name, g.module)?;
+        t.connect(tie_pin, Some(net))?;
+        for load in &g.loads {
+            match *load {
+                Load::Pin(p) => t.connect(p, Some(net))?,
+                Load::Port(p) => t.connect_port(p, Some(net))?,
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod built;
+#[cfg(test)]
+mod tests;

@@ -7,7 +7,7 @@ Layer 4.
 
 `sc-app` owns:
 
-- the concrete command registry, with the `io` commands (`io.read_bookshelf`, `io.write_bookshelf` and the Verilog commands) and the `synth` commands (`rtl.read` and `synth.elaborate`),
+- the concrete command registry, with the `io` commands (`io.read_bookshelf`, `io.write_bookshelf` and the Verilog commands) and the `synth` commands (`rtl.read`, `synth.elaborate` and `synth.insert_ties`),
 - the app knobs,
 - flows with their step hashes and contracts,
 - the session and the flow runner,
