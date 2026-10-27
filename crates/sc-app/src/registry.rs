@@ -14,6 +14,7 @@ use crate::knobs::{DiagKnobs, RunKnobs};
 use crate::param_path::{classified_strings, is_file_param};
 use sc_frontend::FrontendKnobs;
 use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
+use sc_timing::TimingKnobs;
 use sc_word::WordKnobs;
 use sc_worker::WorkerKnobs;
 
@@ -72,6 +73,8 @@ impl Registry {
         sc_api::command::Registry::add_knobs(&mut reg, WordKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, WorkerKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, FrontendKnobs::defs());
+        sc_api::command::Registry::add_knobs(&mut reg, TimingKnobs::defs());
+        sc_api::command::Registry::add_knobs(&mut reg, vec![sc_kernel::backend_knob("sta")]);
         crate::builtin::add_all(&mut reg, build);
         crate::io::add_all(&mut reg, build);
         crate::synth::add_all(&mut reg);
@@ -483,6 +486,18 @@ mod tests {
             reg.add(Box::new(Cmd(m)));
         }
         reg.finish()
+    }
+
+    #[test]
+    fn registry_has_timing_codes_and_sta_backend_knob() {
+        let reg = Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap();
+        for c in ["TIM0001", "TIM0002"] {
+            assert!(reg.codes().any(|i| i.code.as_str() == c), "{c}");
+        }
+        let backend = reg.knob("kernel.backend.sta").expect("sta backend knob");
+        assert_eq!(backend.default, KnobValue::Str("cpu".into()));
+        let grain = reg.knob("timing.grain").expect("grain knob");
+        assert_eq!(grain.default, KnobValue::Int(1024));
     }
 
     #[test]

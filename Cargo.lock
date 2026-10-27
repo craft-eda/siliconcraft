@@ -1522,6 +1522,7 @@ dependencies = [
  "sc-kernel",
  "sc-libbuild",
  "sc-sat",
+ "sc-timing",
  "sc-word",
  "sc-worker",
  "schemars",
@@ -1676,6 +1677,13 @@ dependencies = [
  "proptest",
  "sc-api",
  "sc-kernel",
+]
+
+[[package]]
+name = "sc-timing"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
 ]
 
 [[package]]

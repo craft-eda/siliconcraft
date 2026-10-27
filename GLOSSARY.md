@@ -86,6 +86,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | RTL sources | The source and header texts with their include directories, defines and compilation-unit mode, stored in the design as the extension `rtl`. | `sc_frontend::rtl::Rtl` |
 | Run directory | The output directory of one run: `config.lock`, `config.local`, `checkpoints/`, `events.jsonl`, `metrics.parquet`, `report/`. Profiling traces go next to it, not inside. | |
 | SAT solver | An engine behind the `SatSolver` trait: clauses added once, many solves under assumptions. A call gives a model, a core of assumptions, or an exhausted result. | `sc_sat::SatSolver` |
+| Scenario | A corner and a mode analysed together. M1a has one, `Scenario(0)`. | `sc_timing::Scenario` |
 | Section | One column stored in a checkpoint as an aligned little-endian plain array. | `db::checkpoint::SectionEntry` |
 | Section registry | The list of extension definitions a build reads. A checkpoint section that is neither a core section nor listed by a registered extension is an error. | `db::ext::SectionRegistry` |
 | Semantic knob | A knob that can change results. Recorded in `config.lock` and in the checkpoint hash. | |
@@ -99,8 +100,10 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Step path | The dotted name of a step, such as `place.global.initial`. | |
 | Step store | Where the runner keeps each step's output design, so later steps and resumed runs can start from it. | `app::StepStore` |
 | Synthetic library | A library made from a Bookshelf input: geometry only, unit delays. | `db::library` |
+| Tag | The launch clock, edge and exception state carried with an arrival in the timer. | `sc_timing::TagId` |
 | Task key | The stable key of a parallel work item, used for ordering and random streams. | `api::event::TaskKey` (re-exported as `kernel::TaskKey`) |
 | Tie cell | A library cell with no signal input and an output that is constant 0 or constant 1. `synth.insert_ties` moves each load of a constant net onto one; a cell with a constant 0 and a constant 1 output can serve both values of a module. | `app::synth::tie` |
+| Timing graph | The graph the timer propagates over: pins are vertices, cell and net arcs are edges. | |
 | Tombstone | The marker left in a table row when an object is deleted. IDs are never reused. | |
 | Top module | The module a netlist is rooted at; at most one per design. | `db::Design::top` |
 | Track | A pattern of parallel routing lines on one layer: a direction, a start, a count and a step. | `db::TrackTable` |

@@ -2,7 +2,7 @@
 //!
 //! - Jobs and pools: [`Job`] carries the work budget, progress and cancellation; [`pool()`]
 //!   and [`run_at()`] build and use thread pools.
-//! - Deterministic building blocks: [`try_map`], [`tree_reduce`], [`exclusive_scan`],
+//! - Deterministic building blocks: [`try_map`], [`for_chunks_mut`], [`tree_reduce`], [`exclusive_scan`],
 //!   [`sort_by`], [`csr_from_pairs`], [`fixed_add`] and [`FixedAccum`], [`commit_round`]
 //!   and the counter-based [`Rng`].
 //! - Views: [`View`] exports a snapshot as arrays cut to what one kernel needs.
@@ -27,6 +27,7 @@
 //!   time.
 
 pub mod backend;
+pub mod chunks;
 pub mod codes;
 pub mod commit;
 pub mod csr;
@@ -44,6 +45,7 @@ mod testing;
 pub mod view;
 
 pub use backend::{Backend, backend_knob, opt_out_knob, select_backend};
+pub use chunks::for_chunks_mut;
 pub use codes::CODES;
 pub use commit::{CommitKey, Round, commit_round};
 pub use csr::csr_from_pairs;
