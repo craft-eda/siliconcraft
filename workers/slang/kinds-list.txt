@@ -500,7 +500,6 @@ attribute	net:uwire
 attribute	net:wand
 attribute	net:wire
 attribute	net:wor
-attribute	param:unpacked array
 attribute	pattern:if
 attribute	port:multi
 attribute	port:no symbol

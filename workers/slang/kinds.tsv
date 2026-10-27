@@ -501,7 +501,6 @@ attribute	net:uwire	type	uwire	yes
 attribute	net:wand	type	wand	no
 attribute	net:wire	type	wire	yes
 attribute	net:wor	type	wor	no
-attribute	param:unpacked array	declaration	unpacked parameter array	no
 attribute	pattern:if	statement	if matches	no
 attribute	port:multi	hierarchy	port with several internal ports	no
 attribute	port:no symbol	hierarchy	port without an internal symbol	no

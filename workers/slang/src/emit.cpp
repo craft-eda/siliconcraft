@@ -120,7 +120,6 @@ const char* const kAttributes[] = {
     "event:inside body",
     "increment:value",
     "inside:tolerance",
-    "param:unpacked array",
     "port:multi",
     "port:no symbol",
     "pattern:if",
@@ -383,6 +382,7 @@ private:
     uint32_t emitSelect(const Expression& e);
     uint32_t emitMember(const MemberAccessExpression& m, const Expression& e);
     uint32_t emitNamed(const ValueExpressionBase& v, const Expression& e);
+    std::optional<uint32_t> constTable(const ConstantValue& cv, const Type& t, const Sp& sp);
     uint32_t emitConversion(const ConversionExpression& c, const Expression& e);
     std::string simpleExpr(const char* tag, const std::function<void(JsonWriter&)>& fields,
                            uint32_t ty, const Sp& sp);
@@ -1095,6 +1095,45 @@ uint32_t Emitter::exprInner(const Expression& e) {
     }
 }
 
+std::optional<uint32_t> Emitter::constTable(const ConstantValue& cv, const Type& t, const Sp& sp) {
+    // The depth of the recursion is the nesting of the type, not of any expression.
+    auto ty = typeOf(t);
+    if (!ty) return std::nullopt;
+    const Type& c = t.getCanonicalType();
+    if (c.isIntegral()) {
+        if (!cv.isInteger()) return std::nullopt;
+        SVInt v = cv.integer();
+        uint32_t w = static_cast<uint32_t>(c.getBitWidth());
+        if (v.getBitWidth() != w) v = v.resize(w);
+        return pushConst(v, *ty, sp);
+    }
+    if (!cv.isUnpacked()) return std::nullopt;
+    auto els = cv.elements();
+    std::vector<const Type*> tys;
+    if (c.kind == SymbolKind::FixedSizeUnpackedArrayType) {
+        tys.assign(els.size(), &c.as<FixedSizeUnpackedArrayType>().elementType);
+    } else if (c.kind == SymbolKind::UnpackedStructType) {
+        for (auto* f : c.as<UnpackedStructType>().fields) tys.push_back(&f->getType());
+    } else {
+        return std::nullopt;
+    }
+    if (tys.size() != els.size()) return std::nullopt;
+    std::vector<uint32_t> items;
+    for (size_t i = 0; i < els.size(); i++) {
+        auto it = constTable(els[i], *tys[i], sp);
+        if (!it) return std::nullopt;
+        items.push_back(*it);
+    }
+    return push({Node::Plain,
+                 simpleExpr("pattern", [&](JsonWriter& w) {
+                     w.key("items");
+                     w.beginArray();
+                     for (auto i : items) w.u64(i);
+                     w.endArray();
+                 }, *ty, sp),
+                 *ty});
+}
+
 uint32_t Emitter::emitNamed(const ValueExpressionBase& v, const Expression& e) {
     Sp sp = spanOf(e.sourceRange);
     const ValueSymbol& s = v.symbol;
@@ -1104,8 +1143,20 @@ uint32_t Emitter::emitNamed(const ValueExpressionBase& v, const Expression& e) {
         // A parameter that slang could not fold. A value of a type outside the schema names
         // that type; an unpacked table is the row of its own.
         if (!typeOf(*e.type)) return unsupExpr(e, "SymbolKind", toString(s.kind));
+        if (s.kind == SymbolKind::Parameter && !e.type->isIntegral()) {
+            // An unpacked parameter (IEEE 1800-2023 6.20.2, page 127) is a constant table: a
+            // `pattern` of constants, one item per element or field, nested for an aggregate.
+            // Slang folds a read with a constant index, so a table that reaches here is read
+            // whole or with a computed index.
+            const ConstantValue& cv = s.as<ParameterSymbol>().getValue();
+            // A value that slang could not evaluate (a table above `max_constant_size`) has
+            // its error in the diagnostics; the node is a placeholder, with no second error.
+            if (cv.bad()) return errorPlaceholder(e);
+            if (auto r = constTable(cv, *e.type, sp)) return *r;
+            return bail(e, "UnsupportedByWorker", "an unpacked parameter whose value slang could not evaluate");
+        }
         if (s.kind == SymbolKind::Parameter)
-            return pushUnsup(useAttr("param:unpacked array", sp), tyOrPlaceholder(*e.type), sp);
+            return bail(e, "UnsupportedByWorker", "a parameter that slang could not evaluate");
         return bail(e, "UnsupportedByWorker", "an enum value that slang could not evaluate");
     case SymbolKind::Specparam: return unsupExpr(e, "SymbolKind", "Specparam", true);
     case SymbolKind::Variable:

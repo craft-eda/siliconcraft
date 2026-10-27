@@ -14,7 +14,7 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 55] = [
+const CASES: [&str; 57] = [
     "arrays",
     "casez_casex_inside",
     "clog2_runtime",
@@ -59,6 +59,8 @@ const CASES: [&str; 55] = [
     "positional_cell",
     "recursive_instance",
     "rom_param",
+    "rom_param_big",
+    "rom_param_shapes",
     "selects",
     "static_generate",
     "static_local",
@@ -73,7 +75,7 @@ const CASES: [&str; 55] = [
 ];
 
 /// The cases whose exchange holds an error diagnostic.
-const ERROR_CASES: [&str; 17] = [
+const ERROR_CASES: [&str; 18] = [
     "include_abs",
     "include_abs_here",
     "include_abs_nope",
@@ -90,6 +92,7 @@ const ERROR_CASES: [&str; 17] = [
     "library_params",
     "positional_cell",
     "recursive_instance",
+    "rom_param_big",
     "too_many_errors",
 ];
 
@@ -572,14 +575,29 @@ fn only_called_subroutines_are_sent() {
 }
 
 #[test]
-fn the_rom_idiom_has_its_own_record() {
+fn the_rom_idiom_is_a_constant_pattern() {
     let ex = fixture("rom_param");
     let rows: Vec<_> = ex
         .constructs
         .iter()
         .map(|c| (c.context.as_str(), c.name.as_str()))
         .collect();
-    assert_eq!(rows, [("declaration", "unpacked parameter array")]);
+    // A supported row has no record; the table is a `pattern` of constants.
+    assert!(rows.is_empty(), "{rows:?}");
+    let m = &ex.modules[0];
+    let pat = m.exprs.iter().find_map(|e| match e {
+        sc_frontend::exchange::model::Expr::Pattern { items, .. } => Some(items.len()),
+        _ => None,
+    });
+    assert_eq!(pat, Some(16));
+}
+
+#[test]
+fn an_oversized_table_gives_only_the_error_of_slang() {
+    // No second error `UnsupportedByWorker` for the read of the table that slang refused.
+    let ex = fixture("rom_param_big");
+    let names: Vec<_> = ex.diags.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(names, ["ConstEvalExceededMaxSize"]);
 }
 
 #[test]

@@ -179,6 +179,8 @@ pub const RTL0247: Code = Code::note("RTL0247");
 pub const RTL0248: Code = Code::error("RTL0248");
 /// The data of a merged tri-state driver reads a net that can be z.
 pub const RTL0249: Code = Code::error("RTL0249");
+/// A constant table read with a computed index has more bits than `frontend.array_warn_bits`.
+pub const RTL0250: Code = Code::warning("RTL0250");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::note("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -730,6 +732,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "An `always_ff` procedure has no event list, or an `always` has an empty one, so it has no clock. slang does not accept this, so it is a bug of the worker. Severity: error.",
     },
     CodeInfo {
+        code: RTL0250,
+        summary: "constant table above the array size limit",
+        explanation: "A parameter or localparam of an unpacked array or structure type (a ROM or lookup table such as `localparam logic [7:0] ROM [0:15] = '{...}`) is read with an index that is not constant, and its value has more bits than `frontend.array_warn_bits`. The read is a tree of `mux` ops over the elements (IEEE 1800-2023 6.20.2, 7.4.5), so its size grows with the table. The message gives the bits and the knob. Raise the knob, or shrink the table. Severity: warning.",
+    },
+    CodeInfo {
         code: RTL0301,
         summary: "construct ignored",
         explanation: "The RTL uses a construct that has no effect on the synthesised logic, such as an `initial` block, a delay or a display task. The construct is skipped. There is one note per construct and context, with the number of uses and the first location. Severity: note.",
@@ -922,6 +929,7 @@ mod tests {
             (RTL0247, "note"),
             (RTL0248, "error"),
             (RTL0249, "error"),
+            (RTL0250, "warning"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),

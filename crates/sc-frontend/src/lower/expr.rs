@@ -54,6 +54,20 @@ pub(super) fn err(
     Diagnostic::new(code, msg).at(location(cx.ex, span))
 }
 
+/// The constant table that a select reads from: the `pattern` at the bottom of a chain of
+/// field, element and member selects, with its type and place.
+fn table_root(cx: &Cx<'_>, mut at: u32) -> Option<(u32, Span)> {
+    loop {
+        match node(cx, at).ok()? {
+            Expr::Pattern { ty, span, .. } => return Some((*ty, *span)),
+            Expr::Field { base, .. } | Expr::Index { base, .. } | Expr::Member { base, .. } => {
+                at = *base;
+            }
+            _ => return None,
+        }
+    }
+}
+
 fn node<'a>(cx: &Cx<'a>, i: u32) -> R<&'a Expr> {
     let md = cx.md;
     usize::try_from(i)
@@ -1754,6 +1768,11 @@ fn build(
                         Start::Const(k) => Index::Const(k),
                         Start::Dyn(x) => Index::Dyn(args[1], ty_of(cx, x)?.signed),
                     };
+                    if matches!(idx, Index::Dyn(..))
+                        && let Some((ty, at)) = table_root(cx, s.base)
+                    {
+                        array::warn_table(cx, ty, &at);
+                    }
                     array::read_element(cx, &g, args[0], idx, span)
                 }
                 None => build_select(cx, &s, args),

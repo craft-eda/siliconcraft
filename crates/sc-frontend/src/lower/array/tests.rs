@@ -16,7 +16,7 @@ use sc_api::diag::{Diagnostic, Severity};
 use sc_db::Design;
 use sc_word::{OpKind, VerifyOptions};
 
-use crate::codes::{RTL0212, RTL0222, RTL0240, RTL0244};
+use crate::codes::{RTL0212, RTL0222, RTL0240, RTL0244, RTL0250};
 use crate::exchange::build::{ExBuilder, ModBuilder, span};
 use crate::exchange::model::{Edge, Exchange, Expr, PartDir, Stmt, VarKind};
 use crate::lower::eval::{Built, Dc, OPTS, Storage, eval, eval_state};
@@ -1594,5 +1594,232 @@ fn computed_bit_that_sticks_out_does_not_reach_the_next_element() {
                 "j={jv} d={dv}"
             );
         }
+    }
+}
+
+/// `assign y = ROM[i]` where `ROM` is a constant table (the `pattern` of an unpacked
+/// parameter, IEEE 1800-2023 6.20.2) of `vals`, first item at the left bound.
+fn rom_read(vals: &[u8], bounds: (i32, i32), four: bool, idx: Option<(u32, bool)>) -> Exchange {
+    let mut b = ExBuilder::new();
+    let te = b.bits(8, false, four);
+    let at = b.array(te, bounds.0, bounds.1);
+    let (iw, isigned) = idx.unwrap_or((32, true));
+    let ti = b.bits(iw, isigned, false);
+    let mut m = b.module("t");
+    let i = m.input("i", ti);
+    let y = m.output("y", te);
+    let items: Vec<u32> = vals
+        .iter()
+        .map(|v| m.konst(te, &format!("{v:x}")))
+        .collect();
+    let rom = m.expr(Expr::Pattern {
+        items,
+        ty: at,
+        span: span(),
+    });
+    let index = if idx.is_some() {
+        m.refv(i)
+    } else {
+        kidx(&mut m, bounds.0)
+    };
+    let e = m.expr(Expr::Index {
+        base: rom,
+        index,
+        left: bounds.0,
+        right: bounds.1,
+        elem: 8,
+        ty: te,
+        span: span(),
+    });
+    let l = m.refv(y);
+    m.assign(l, e);
+    m.done();
+    b.finish(&[0])
+}
+
+#[test]
+fn constant_table_read_with_a_computed_index_is_a_mux_tree() {
+    let vals = [0x11u8, 0xa2, 0x33, 0xc4, 0x55];
+    for four in [false, true] {
+        for bounds in [(0, 4), (4, 0), (2, 6)] {
+            let l = lowered(&rom_read(&vals, bounds, four, Some((3, false))));
+            let b = built(&l);
+            assert!(b.count(OpKind::Mux) >= 4, "a mux tree over 5 elements");
+            let ks = indices(bounds.0, bounds.1);
+            for raw in 0..8i32 {
+                for dc in [Dc::Zero, Dc::Ones] {
+                    let y = run_dc(&l, &[inp("i", u128::try_from(raw).unwrap())], dc)["y"];
+                    if let Some(p) = ks.iter().position(|k| *k == raw) {
+                        assert_eq!(y, u128::from(vals[p]), "{bounds:?} index {raw}");
+                    } else {
+                        // IEEE 1800-2023 7.4.5: an out of range read is the default of the
+                        // type, 0 for two-state and dontcare for four-state.
+                        let want = if four && dc == Dc::Ones { 0xff } else { 0 };
+                        assert_eq!(y, want, "{bounds:?} four={four} invalid index {raw}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn constant_table_read_with_a_constant_index_is_the_element() {
+    let vals = [0x11u8, 0xa2, 0x33];
+    let l = lowered(&rom_read(&vals, (0, 2), false, None));
+    let b = built(&l);
+    assert_eq!(b.count(OpKind::Mux), 0, "no mux for a constant index");
+    assert_eq!(run_dc(&l, &[], Dc::Zero)["y"], 0x11);
+    assert!(of(&l.diags, &RTL0250).is_empty(), "{:#?}", l.diags);
+}
+
+#[test]
+fn constant_table_size_warning_rtl0250() {
+    let opts = LowerOptions {
+        array_warn_bits: 32,
+        unroll_limit: 65536,
+    };
+    // 5 x 8 = 40 bits with a computed index.
+    let ex = rom_read(&[1, 2, 3, 4, 5], (0, 4), false, Some((3, false)));
+    let l = lowered_with(&ex, &opts);
+    let w = of(&l.diags, &RTL0250);
+    assert_eq!(w.len(), 1, "{:#?}", l.diags);
+    assert_eq!(w[0].severity(), Severity::Warning);
+    assert_eq!(
+        w[0].message,
+        "a constant table of 40 bits is read with a computed index, above `frontend.array_warn_bits` (32)"
+    );
+    assert_eq!(w[0].payload, serde_json::json!({ "bits": 40, "limit": 32 }));
+    // At the limit, and with a constant index, there is no warning.
+    let at = LowerOptions {
+        array_warn_bits: 40,
+        unroll_limit: 65536,
+    };
+    let l = lowered_with(&ex, &at);
+    assert!(of(&l.diags, &RTL0250).is_empty(), "{:#?}", l.diags);
+    let ex = rom_read(&[1, 2, 3, 4, 5], (0, 4), false, None);
+    let l = lowered_with(&ex, &opts);
+    assert!(of(&l.diags, &RTL0250).is_empty(), "{:#?}", l.diags);
+}
+
+#[test]
+fn recorded_constant_tables_read_their_elements_and_defaults() {
+    // The worker's `rom_param_shapes`: an array of structs, a 2-D table, an x element, a
+    // descending range and a signed element, each read with a computed index. An index outside
+    // the range reads the default of the element type (IEEE 1800-2023 7.4.5): dontcare, so 0
+    // or all ones by the evaluation mode, for these four-state elements.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/exchange/rom_param_shapes.json");
+    let ex = crate::exchange::read(&std::fs::read(path).unwrap()).unwrap();
+    let l = lowered(&ex);
+    let run = |ins: &[(&str, u128)], dc: Dc| {
+        let given: Vec<(String, u128)> = ins.iter().map(|(n, v)| inp(n, *v)).collect();
+        run_dc(&l, &given, dc)
+    };
+    for dc in [Dc::Zero, Dc::Ones] {
+        let ones = dc == Dc::Ones;
+        let dflt = |w: u32| if ones { (1u128 << w) - 1 } else { 0 };
+        for (si, a, b) in [
+            (0u128, 0x10u128, 1u128),
+            (1, 0x20, 2),
+            (2, 0x30, 3),
+            (3, dflt(8), dflt(4)),
+        ] {
+            let o = run(&[("si", si)], dc);
+            assert_eq!((o["sa"], o["sb"]), (a, b), "ST[{si}] {dc:?}");
+        }
+        for (i, j) in [
+            (0u128, 0u128),
+            (0, 1),
+            (0, 2),
+            (1, 0),
+            (1, 1),
+            (1, 2),
+            (0, 3),
+            (1, 3),
+        ] {
+            let want = if j == 3 { dflt(4) } else { 1 + 3 * i + j };
+            assert_eq!(
+                run(&[("i", i), ("j", j)], dc)["t2"],
+                want,
+                "T2[{i}][{j}] {dc:?}"
+            );
+        }
+        // 4'b1x01: the x bit is the evaluation mode.
+        for (xi, want) in [
+            (0u128, 1u128),
+            (1, if ones { 0xd } else { 0x9 }),
+            (2, 3),
+            (3, dflt(4)),
+        ] {
+            assert_eq!(run(&[("xi", xi)], dc)["xv"], want, "X[{xi}] {dc:?}");
+        }
+        // D[3:0] = '{40, 30, 20, 10}: the first item is the left bound 3.
+        for di in 0..8u128 {
+            let want = if di < 4 { (di + 1) * 0x10 } else { dflt(8) };
+            assert_eq!(run(&[("di", di)], dc)["dv"], want, "D[{di}] {dc:?}");
+        }
+        // Signed elements -1, 2, -3, 4 extend to 12 bits.
+        for (gi, want) in [(0u128, 0xfffu128), (1, 2), (2, 0xffd), (3, 4)] {
+            assert_eq!(run(&[("gi", gi)], dc)["gv"], want, "SG[{gi}] {dc:?}");
+        }
+    }
+}
+
+#[test]
+fn constant_struct_table_with_an_array_member_warns() {
+    // S.a[i] with S = '{'{1, 2, 3}, 9}: 3 x 8 + 8 = 32 bits.
+    let opts = LowerOptions {
+        array_warn_bits: 16,
+        unroll_limit: 65536,
+    };
+    let mut b = ExBuilder::new();
+    let t8 = b.bits(8, false, false);
+    let ti = b.bits(2, false, false);
+    let at = b.array(t8, 0, 2);
+    let st = b.struct_type(&[("a", at), ("b", t8)]);
+    let mut m = b.module("t");
+    let i = m.input("i", ti);
+    let y = m.output("y", t8);
+    let items: Vec<u32> = [1u8, 2, 3]
+        .iter()
+        .map(|v| m.konst(t8, &format!("{v:x}")))
+        .collect();
+    let inner = m.expr(Expr::Pattern {
+        items,
+        ty: at,
+        span: span(),
+    });
+    let nine = m.konst(t8, "9");
+    let s = m.expr(Expr::Pattern {
+        items: vec![inner, nine],
+        ty: st,
+        span: span(),
+    });
+    let f = m.expr(Expr::Field {
+        base: s,
+        index: 0,
+        ty: at,
+        span: span(),
+    });
+    let ri = m.refv(i);
+    let e = m.expr(Expr::Index {
+        base: f,
+        index: ri,
+        left: 0,
+        right: 2,
+        elem: 8,
+        ty: t8,
+        span: span(),
+    });
+    let l = m.refv(y);
+    m.assign(l, e);
+    m.done();
+    let l = lowered_with(&b.finish(&[0]), &opts);
+    let w = of(&l.diags, &RTL0250);
+    assert_eq!(w.len(), 1, "{:#?}", l.diags);
+    assert_eq!(w[0].payload, serde_json::json!({ "bits": 32, "limit": 16 }));
+    for (iv, want) in [(0u128, 1u128), (1, 2), (2, 3), (3, 0)] {
+        assert_eq!(run_dc(&l, &[inp("i", iv)], Dc::Zero)["y"], want, "i={iv}");
     }
 }

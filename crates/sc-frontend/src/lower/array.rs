@@ -12,6 +12,8 @@
 //!   0 for a two-state element and `word.dontcare` for a four-state one, leaf by leaf for a
 //!   struct.
 //! - [`position`] gives the element position that a write compares with each element number.
+//! - [`warn_table`] warns for a constant table (an unpacked parameter) that a computed index
+//!   reads and that is above `frontend.array_warn_bits` (`RTL0250`).
 //! - [`check_sizes`] finds the variables whose storage is above the Word IR width (`RTL0222`)
 //!   and warns for an array above `frontend.array_warn_bits` (`RTL0212`).
 //!
@@ -26,7 +28,7 @@ use super::expr::{
 };
 use super::name::Layouts;
 use super::{Cx, location};
-use crate::codes::{RTL0212, RTL0222};
+use crate::codes::{RTL0212, RTL0222, RTL0250};
 use crate::exchange::model::{Exchange, Module, Span};
 
 type R<T> = Result<T, Diagnostic>;
@@ -247,6 +249,24 @@ pub(super) fn read_element(
             };
             mux(cx, inwin, tree, d, span)
         }
+    }
+}
+
+/// Warns when a constant table (the `pattern` of an unpacked parameter) of type `ty` is read
+/// with a computed index and has more bits than `frontend.array_warn_bits` (`RTL0250`).
+pub(super) fn warn_table(cx: &mut Cx<'_>, ty: u32, span: &Span) {
+    let limit = cx.opts.array_warn_bits;
+    let bits = cx.layouts.storage(ty).unwrap_or(0);
+    if bits > limit {
+        let d = Diagnostic::new(
+            RTL0250,
+            format!(
+                "a constant table of {bits} bits is read with a computed index, above `frontend.array_warn_bits` ({limit})"
+            ),
+        )
+        .at(location(cx.ex, span))
+        .with_payload(serde_json::json!({ "bits": bits, "limit": limit }));
+        cx.diags.push(d);
     }
 }
 

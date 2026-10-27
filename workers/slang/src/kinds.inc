@@ -501,7 +501,6 @@
 {"attribute", "net:wand", "type", "wand", false},
 {"attribute", "net:wire", "type", "wire", true},
 {"attribute", "net:wor", "type", "wor", false},
-{"attribute", "param:unpacked array", "declaration", "unpacked parameter array", false},
 {"attribute", "pattern:if", "statement", "if matches", false},
 {"attribute", "port:multi", "hierarchy", "port with several internal ports", false},
 {"attribute", "port:no symbol", "hierarchy", "port without an internal symbol", false},

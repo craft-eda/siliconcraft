@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 55] = [
+const RECORDED: [&str; 57] = [
     "arrays",
     "casez_casex_inside",
     "clog2_runtime",
@@ -67,6 +67,8 @@ const RECORDED: [&str; 55] = [
     "positional_cell",
     "recursive_instance",
     "rom_param",
+    "rom_param_big",
+    "rom_param_shapes",
     "selects",
     "static_generate",
     "static_local",
@@ -109,7 +111,7 @@ const NO_GOLDEN: [(&str, &str); 29] = [
         "exchange:PositionalConnectionToUndefinedModule",
     ),
     ("recursive_instance", "exchange:MaxInstanceDepthExceeded"),
-    ("rom_param", "RTL0302"),
+    ("rom_param_big", "exchange:ConstEvalExceededMaxSize"),
     ("struct_init", "RTL0302"),
     ("too_many_errors", "exchange:UndeclaredIdentifier"),
     ("unsupported_mix", "RTL0302"),

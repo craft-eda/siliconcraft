@@ -89,6 +89,7 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Supported("declaration", "The initial value of a procedural local is an assignment. A register ignores its initial value with RTL0215; an undriven variable reads it (RTL0203)."; "variable declaration assignment");
     Supported("declaration", "Value parameter with a default."; "parameter");
     Supported("declaration", "Local parameter."; "localparam");
+    Supported("declaration", "A parameter or localparam with unpacked dimensions or an unpacked structure type (a table such as `localparam logic [7:0] LUT [4] = '{...}`) is a constant `pattern` of its elements (IEEE 1800-2023 6.20.2, page 127). A read with a constant index folds in the worker; a read with a computed index is a `mux` tree over the elements, as for a variable, and a table above frontend.array_warn_bits is RTL0250."; "unpacked parameter array");
     Supported("declaration", "Type parameter."; "type parameter");
     Error("declaration", "A specify parameter feeds specify blocks only and is not lowered in P2."; "specparam");
     Error("declaration", "Const variables are not lowered in P2."; "const");
@@ -403,7 +404,6 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Error("expression", "Concatenation of unpacked arrays (an unpacked array concatenation) is not in the exchange schema of version 1."; "unpacked concatenation");
     Error("expression", "A cast of an unpacked array or structure, or an implicit conversion between two unpacked types, is a bit-stream cast, which is not in the exchange schema of version 1."; "cast of an unpacked value");
     Error("expression", "A tolerance range `[a +/- b]` or `[a +%- b]` in inside is not in the exchange schema of version 1."; "tolerance range in inside");
-    Error("declaration", "A parameter or localparam with unpacked dimensions or an unpacked structure type (a table such as `localparam logic [7:0] LUT [4] = '{...}`) whose value is read with a variable index is not in the exchange schema of version 1. A constant index folds."; "unpacked parameter array");
     Error("type", "Real values are not in the Word IR, also as an element of an unpacked array or a field of an unpacked structure."; "real type in an aggregate");
     Error("statement", "An event control in the middle of a body (`always @(a) begin @(b); ... end`) waits for a second event, which is simulation behaviour."; "event control inside an always body");
     Error("hierarchy", "A port whose expression joins several internal ports, as in `.p({a, b})`, has no single variable and is not in the exchange schema of version 1."; "port with several internal ports");

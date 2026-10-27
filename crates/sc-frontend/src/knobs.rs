@@ -8,7 +8,7 @@ use crate::lower::LowerOptions;
 sc_api::knobs! {
     /// Knobs of the RTL frontend.
     pub struct FrontendKnobs in "frontend" {
-        /// The storage of an unpacked array above which lowering warns, in bits.
+        /// The storage above which lowering warns, in bits: an unpacked array variable (`RTL0212`) and a constant table (an unpacked parameter) that a computed index reads (`RTL0250`). The measured default comes from variable arrays only.
         array_warn_bits: i64 = 4096, range(0, i64::MAX), measured("Ibex and EPFL, docs/design/rtl-frontend"), experimental, semantic;
         /// The most loop iterations, and the most inlined subroutine calls, that one procedure
         /// unrolls. The loops of a procedure count together, nested loops included, and so do

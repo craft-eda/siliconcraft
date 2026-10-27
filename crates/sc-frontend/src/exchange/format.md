@@ -141,7 +141,11 @@ walk is explicit and linear.
 - A replication with the count 0 inside a concatenation has the size 0 and is left out of the
   items (IEEE Std 1800-2023 11.4.12.1, page 287).
 - A pattern `'{...}` of a packed structure or array is a `concat` of its elements, the first
-  one in the most significant bits; a pattern of an unpacked type is a `pattern`.
+  one in the most significant bits; a pattern of an unpacked type is a `pattern`. A parameter or
+  localparam of an unpacked array or struct type (IEEE Std 1800-2023 6.20.2, page 127) is sent
+  as a `pattern` of `const` nodes, one per element or field and nested for an aggregate, at each
+  use that slang does not fold (a read with a computed index, or the whole table). A read with
+  a constant index is folded by slang and is a `const`.
 - A subroutine is sent when a call reaches it. A declaration that nothing calls is not sent and
   has no record. A DPI import or export is the exception: it has a construct record whether
   or not anything calls it.
