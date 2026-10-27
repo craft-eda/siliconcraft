@@ -1,6 +1,7 @@
 //! The diagnostic codes of this crate. Ranges: `PLC00xx` model, `PLC01xx` legality checker,
+//! `PLC020x` wirelength model,
 //! `PLC030x` spectral transforms.
-//! Later work adds its own ranges (wirelength 02xx, density 031x, solver 04xx,
+//! Later work adds its own ranges (density 031x, solver 04xx,
 //! mixed size 05xx, legalisation 06xx, detailed placement 07xx, timing weights 08xx).
 
 use sc_api::diag::{Code, CodeInfo};
@@ -44,6 +45,13 @@ pub const ORIENTATION: Code = Code::error("PLC0105");
 pub const OVERLAP_TRUNCATED: Code = Code::note("PLC0106");
 /// The placement is not legal yet, reported by `place.check` with `require: report`.
 pub const NOT_LEGAL_YET: Code = Code::note("PLC0107");
+
+/// The wirelength or gradient of a net is not finite.
+pub const NON_FINITE_WL: Code = Code::error("PLC0201");
+/// The smoothing parameter of the wirelength model is not positive and finite.
+pub const BAD_GAMMA: Code = Code::error("PLC0202");
+/// A position given to the wirelength model is not finite.
+pub const NON_FINITE_POS: Code = Code::error("PLC0203");
 
 /// The bin count of the spectral transforms is not a power of two in range.
 pub const BAD_BINS: Code = Code::error("PLC0301");
@@ -176,6 +184,21 @@ pub const CODES: &[CodeInfo] = &[
         code: NOT_LEGAL_YET,
         summary: "placement not legal yet",
         explanation: "`place.check` ran with `require: report` on a placement with violations, as for an intermediate placement before legalisation. The message gives the count of each kind of violation that was found, and a lower bound where the overlap search stopped at its pair cap. The step succeeds. With `require: legal` the same violations are the errors `PLC0101` to `PLC0105`. Severity: note.",
+    },
+    CodeInfo {
+        code: NON_FINITE_WL,
+        summary: "wirelength or gradient of a net is not finite",
+        explanation: "The weighted-average wirelength or its gradient is not finite for a net: the net weight is NaN or infinite, or a sum overflowed. Placement stops instead of continuing with it. The message names the lowest such net by its number, its pin count and the object of its first pin. Check the net weights and the coordinate range. Severity: error.",
+    },
+    CodeInfo {
+        code: BAD_GAMMA,
+        summary: "wirelength smoothing parameter is not positive and finite",
+        explanation: "The smoothing parameter of the weighted-average wirelength must be positive and finite. The message gives the value. Severity: error.",
+    },
+    CodeInfo {
+        code: NON_FINITE_POS,
+        summary: "object position is not finite",
+        explanation: "A position given to the weighted-average wirelength is NaN or infinite. It is refused for every object, also one without a live net. The message names the lowest such object and its position. Severity: error.",
     },
     CodeInfo {
         code: BAD_BINS,

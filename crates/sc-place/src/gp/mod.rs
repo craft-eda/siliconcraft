@@ -2,5 +2,59 @@
 //!
 //! - [`spectral`]: the 2-D cosine and sine-cosine transforms behind the electrostatic
 //!   potential and field.
+//! - [`mod@wa`]: the weighted-average wirelength and its gradient, the wirelength term of the
+//!   objective.
+//! - [`GpState`]: the positions the optimiser moves.
 
 pub mod spectral;
+pub mod wa;
+
+use std::ops::Range;
+
+use crate::model::PlaceModel;
+
+pub use wa::wa;
+
+/// The state of global placement: the lower-left corner of every object, as `f64`.
+///
+/// Indices `0..fillers.start` are the objects of the [`PlaceModel`], in model order; the
+/// `fillers` range follows them. Fillers have no pins. Movable objects are not one range of the
+/// model (a fixed instance can sit between two movable ones), so `movable` lists their indices
+/// in ascending order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GpState {
+    /// Lower-left `x` of every object and filler.
+    pub x: Vec<f64>,
+    /// Lower-left `y` of every object and filler.
+    pub y: Vec<f64>,
+    /// The fillers, after the objects. Empty when there are none.
+    pub fillers: Range<usize>,
+    /// The indices of the movable objects, ascending.
+    pub movable: Vec<usize>,
+}
+
+impl GpState {
+    /// The snapshot positions of the model, with `fillers` filler slots at the origin (the
+    /// caller sets their positions).
+    #[must_use]
+    pub fn new(m: &PlaceModel, fillers: usize) -> Self {
+        let n = m.objs.len();
+        let pad = std::iter::repeat_n(0.0, fillers);
+        Self {
+            x: m.objs
+                .at
+                .iter()
+                .map(|p| f64::from(p.x))
+                .chain(pad.clone())
+                .collect(),
+            y: m.objs
+                .at
+                .iter()
+                .map(|p| f64::from(p.y))
+                .chain(pad)
+                .collect(),
+            fillers: n..n + fillers,
+            movable: (0..n).filter(|&i| m.objs.movable[i]).collect(),
+        }
+    }
+}
