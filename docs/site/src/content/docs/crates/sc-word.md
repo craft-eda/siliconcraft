@@ -1,0 +1,18 @@
+---
+title: sc-word
+description: The Word IR, the word-level circuit of synthesis.
+---
+
+Layer 1. It may use `sc-db`, its same-layer exception.
+
+`sc-word` owns the Word IR, the word-level circuit of synthesis:
+
+- the model,
+- the checkpoint extension (values `WORD` and `WORD_GOLDEN`),
+- the verifier,
+- the text form,
+- the knobs.
+
+It depends on `sc-api`, `sc-core`, `sc-db` and `serde_json`. Codes use the prefix `WRD`.
+
+Design pages: [Word IR](/design/word-ir/) and [extension sections](/design/extension-sections/).

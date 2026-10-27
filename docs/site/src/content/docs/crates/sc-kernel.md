@@ -1,0 +1,17 @@
+---
+title: sc-kernel
+description: Compute kernels and their runtime.
+---
+
+Layer 2.
+
+`sc-kernel` owns the compute kernels and their runtime:
+
+- `Job`: a work budget, progress and cancellation,
+- thread pools,
+- the deterministic building blocks: `try_map`, `tree_reduce`, `exclusive_scan`, `sort_by`, `csr_from_pairs`, fixed-point sums, `commit_round` and the counter-based `Rng`,
+- `View`,
+- `Backend` selection,
+- `Ctx` and `Env`.
+
+The table type of `csr_from_pairs` is `sc_db::Csr`, re-exported. Codes use the prefix `KRN`.

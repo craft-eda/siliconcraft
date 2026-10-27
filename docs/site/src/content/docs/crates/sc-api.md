@@ -1,0 +1,19 @@
+---
+title: sc-api
+description: The typed interface shared by the registry and the command line.
+---
+
+Layer 0. It may use `sc-core`.
+
+`sc-api` owns the typed interface shared by the registry and the CLI:
+
+- `Command` and `CommandMeta`,
+- diagnostics and `Code`,
+- events,
+- design facts,
+- knob definitions and provenance,
+- the JSON helpers.
+
+It holds no command implementations and no registry table. The table is in [sc-app](/crates/sc-app/).
+
+Design page: [step contracts](/design/step-contracts/).

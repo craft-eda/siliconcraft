@@ -1,0 +1,19 @@
+---
+title: sc-frontend
+description: The RTL frontend.
+---
+
+Layer 2. It may use `sc-kernel` and `sc-worker`, its same-layer exceptions.
+
+`sc-frontend` owns the RTL frontend:
+
+- the `rtl` checkpoint extension, which holds the RTL source texts,
+- the slang exchange with the worker,
+- the construct table,
+- the lowering to the Word IR.
+
+It depends on `sc-api`, `sc-core`, `sc-db`, `sc-word` and `sc-worker`. Codes use the prefix `RTL`.
+
+The commands that use it, `rtl.read` and `synth.elaborate`, are in [sc-app](/crates/sc-app/).
+
+Design pages: [RTL frontend](/design/rtl-frontend/) and [RTL lowering](/design/rtl-lowering/). Format: [slang exchange](/reference/slang-exchange/).
