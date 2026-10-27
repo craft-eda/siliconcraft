@@ -20,12 +20,16 @@ difference). The form is:
 - An enum with data is an object whose first member is the tag `k`; a plain enum is a
   snake case string.
 
-The file is at most 1073741824 bytes, 1 GiB (`RTL0107`). The value is proposed. Reading holds
-the input, the parsed tables and one re-serialisation for the canonical check, so peak memory
-is about three times the input. The corpus run measures the largest real exchange, and the
-limit should stay at least 16 times that.
+The file is at most 4294967296 bytes, 4 GiB (`RTL0107`). The value is proposed: the power of
+two at or above 16 times the largest exchange of the corpus (135029062 bytes, `epfl-hyp`), and
+`cargo xtask frontend corpus` fails when the limit holds less than 16 times its largest
+exchange. The runner takes the size of the file before it reads it, so a larger file is never
+read. Reading holds the input, the parsed tables and one re-serialisation for the canonical
+check, so peak memory is about three times the input: about 12 GiB for an exchange at the
+limit.
 
-A reader looks at `format` and `version` first and ignores every other member, so a file of
+Until the first release, version 1 is the exchange of the pinned worker; members change with
+`worker-<n>`. A reader looks at `format` and `version` first and ignores every other member, so a file of
 another version gives `RTL0102` whatever else it holds. A missing required member, an unknown
 member and a duplicate member are `RTL0101`. A missing optional member is `RTL0103`.
 
@@ -117,9 +121,14 @@ walk is explicit and linear.
   `foreach` variables are declared by their subroutine or loop. A variable that a `local`
   statement declares starts afresh each time the statement runs, which is how a call gets new
   variables.
-- Variables of a subroutine are static in a module function unless it is declared `automatic`.
-  A static variable of a subroutine is the construct record `static`, an error, so the
-  variables that reach the lowering are automatic.
+- Variables of a subroutine are static unless the subroutine or the variable is declared
+  `automatic` (IEEE 1800-2023 13.3.1, page 339, and 13.4.2, page 344). A static variable
+  without an initial value is sent like an automatic one, kind `local`, and is listed in
+  `statics` of its subroutine, ascending: it keeps its value from one call to the next
+  (13.3.2), so the lowering refuses a read of it before the call writes it (`RTL0258`). A
+  static variable with an initial value is the construct record `static`, an error, because
+  the value is set once and not at each call. slang gives the result of a function an
+  automatic lifetime; the worker lists it when the subroutine is static.
 - A variable declared in a block of a procedure is static unless it is declared `automatic`
   (IEEE 1800-2023 6.21), so it keeps its value from one run of the procedure to the next. The
   worker sends a static block variable as a variable of the module, kind `variable`, so that
@@ -146,6 +155,10 @@ walk is explicit and linear.
   as a `pattern` of `const` nodes, one per element or field and nested for an aggregate, at each
   use that slang does not fold (a read with a computed index, or the whole table). A read with
   a constant index is folded by slang and is a `const`.
+- A name that one scope declares twice is slang's error `Redefinition` (or
+  `RedefinitionDifferentType`), whatever severity slang gives it. The second declaration is
+  sent as `<name>$redefined<k>`, with the smallest `k` that is free, so no two variables
+  share a name and the exchange still reads.
 - A subroutine is sent when a call reaches it. A declaration that nothing calls is not sent and
   has no record. A DPI import or export is the exception: it has a construct record whether
   or not anything calls it.

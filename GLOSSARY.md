@@ -70,6 +70,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Machine class | A set of machines that run with the same identity tuple. | |
 | Manifest | The table at the end of a checkpoint that lists every section with one blake3 hash per chunk, and whose own hash in the header identifies the checkpoint content. | `db::checkpoint::Manifest` |
 | Metric | A named numeric value recorded per step or per iteration in `metrics.parquet`. | `api::event::Metric` |
+| Module variant | One Word IR module per distinct definition and parameter values, made by the RTL lowering; instances with equal parameters share it. The first keeps the name of the definition, later ones are named `<def>__<k>`. Not a copy per instance: that is uniquify. | `sc_frontend::lower` |
 | Multi-output cell node | A Bit IR node that binds a full adder, half adder or 4:2 compressor to a library cell; its outputs are `cell_out` nodes. | `sc_bit::CellKind` |
 | Non-semantic knob | A knob that cannot change results (threads, budgets, UI, tracing). Stored in `config.local`, never hashed. | |
 | Object query | An unresolved selection of design objects in a constraint command, such as `get_ports` with its patterns and flags, or a bare name. The timing step resolves it. | `db::constraints::Query` |
@@ -92,6 +93,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Semantic knob | A knob that can change results. Recorded in `config.lock` and in the checkpoint hash. | |
 | Session | An open design with its single writer, its snapshots and its job system. | `app::Session` |
 | Severity policy | The per-code setting `allow`, `warn` or `deny` that drops or changes warnings and notes; errors stay errors. | `app::Policy` |
+| Slang exchange | The versioned canonical JSON that the slang worker writes: the elaborated design in flat tables, with construct records for anything outside the schema. | `sc_frontend::exchange` |
 | Slang worker | The pinned C++ binary `sc-slang-worker` that elaborates a request bundle with slang and writes a slang exchange. It is built by nix from slang v12.1 and run only as a worker process. | `workers/slang` |
 | Snapshot | An immutable, consistent read view of the database at one epoch. | `db::Snapshot` |
 | Stability tier | Whether a knob or command is `stable` or `experimental`. | |
@@ -109,7 +111,6 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Track | A pattern of parallel routing lines on one layer: a direction, a start, a count and a step. | `db::TrackTable` |
 | Transaction (Txn) | The writer's pending set of changes. Committing it publishes a new epoch and one journal group. | `db::Txn` |
 | Tri-state port node | A Bit IR node that binds an output port driver, its enable and its data to a library tri-state or pad cell. Optimisation does not look inside it. | `sc_bit::TriId` |
-| Uniquified module | One Word IR module per distinct definition and parameter values; the first keeps the name of the definition, later ones are named `<def>__<k>`. | `sc_frontend::lower` |
 | Uniquify | Copying shared modules so that every module reached from the top has exactly one instance. The instance with the lowest ID keeps the original. | `db::uniquify` |
 | Unroll limit | The most loop iterations, and the most inlined subroutine calls, that the lowering of one procedure makes (`frontend.unroll_limit`). A procedure above it is an error. | `sc_frontend::lower::LowerOptions` |
 | View | An immutable struct-of-arrays export of a snapshot, cut to what one kernel needs. | `kernel::View` |
@@ -146,7 +147,6 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | PDK | Process design kit. |
 | SDC | Constraint format for clocks, I/O delays and exceptions. It uses Tcl syntax, but we parse it as data. |
 | Slack, WNS, TNS | Required minus arrival time for setup (arrival minus required for hold); the worst negative slack; the total of negative slacks over endpoints. |
-| Slang exchange | The versioned canonical JSON that the slang worker writes: the elaborated design in flat tables, with construct records for anything outside the schema (`sc_frontend::exchange`). |
 | Steiner tree | A minimum interconnect tree that may add branch points; used to estimate wirelength. |
 | Useful skew | Deliberately skewing clock arrivals to borrow time between pipeline stages. |
 | Utilisation | The sum of the cell instance areas over the core area; `floorplan.init` sizes the core from it. |
