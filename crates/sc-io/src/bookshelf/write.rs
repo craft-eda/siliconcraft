@@ -16,7 +16,7 @@
 use std::fmt::Write as _;
 
 use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Rect};
+use sc_core::geom::{Orient, Point, Rect};
 use sc_core::id::{InstId, NetId, PinId};
 use sc_db::library::model::{MasterClass, PinDirection};
 use sc_db::{Design, LibSet, MasterRef, PlaceStatus};
@@ -438,7 +438,15 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
             turned_rows += 1;
         }
         let origin = *d.rows.origin.get(i);
-        let step = *d.rows.step.get(i);
+        // A row of one site stores no step; its spacing is the site width.
+        let step = if *d.rows.count.get(i) == 1 {
+            Point {
+                x: site.size.x,
+                y: 0,
+            }
+        } else {
+            *d.rows.step.get(i)
+        };
         if step.x == 0 {
             return Err(Diagnostic::error(BKS0209, format!("row {i} is vertical")));
         }

@@ -16,7 +16,7 @@ use sc_db::{BlockageKind, Design, LibSet, MasterRef, PlaceStatus, PortDir, Regio
 
 use crate::codes::{
     DEF0201, DEF0202, DEF0203, DEF0204, DEF0205, DEF0206, DEF0207, DEF0208, DEF0209, DEF0210,
-    DEF0211, DEF0212, DEF0213, DEF0214, DEF0215, DEF0216, DEF0217,
+    DEF0211, DEF0212, DEF0215, DEF0216,
 };
 use crate::def::{Version, constructs};
 
@@ -229,10 +229,9 @@ struct Writer<'a> {
 ///
 /// What the text does not carry is reported as folded notes in [`Written::notes`], each code
 /// with a count: a constant net without connections (`DEF0211`), bus declarations
-/// (`DEF0212`), the location of an unplaced instance (`DEF0213`) or I/O pin (`DEF0214`) when it
-/// is not (0, 0) with orientation `N`, the split of a 6.0 pin (`DEF0215`), the shape of an
-/// unplaced pin in 6.0 (`DEF0216`) and the step of a one-site row when it is not the site
-/// width (`DEF0217`).
+/// (`DEF0212`), the split of a 6.0 pin (`DEF0215`) and the shape of an unplaced pin in 6.0
+/// (`DEF0216`). An unplaced instance or I/O pin stores one position and a one-site row stores
+/// no step (the database sets them), so the text loses nothing there.
 ///
 /// What DEF 6.0 changes for the statements written here (6.0 What's New, "DEF Syntax
 /// Changes" and "Obsolete DEF Syntax"): a pin's `LAYER` shape is absolute and its status
@@ -406,15 +405,8 @@ impl Writer<'_> {
             let tail = if n == 0 {
                 return fail(DEF0210, format!("row `{raw}` has no sites"));
             } else if n == 1 {
-                // The reader gives a one-site row the site width as its step.
+                // A one-site row stores no step; the reader gives it the site width.
                 let width = self.libs.sites()[site_id.index()].size.x;
-                if step != (Point { x: width, y: 0 }) {
-                    self.notes.add(
-                        DEF0217,
-                        1,
-                        "the step of a one-site row is replaced by the site width",
-                    );
-                }
                 format!("DO 1 BY 1 STEP {width} 0")
             } else if step.y == 0 && step.x != 0 {
                 format!("DO {n} BY 1 STEP {} 0", step.x)
@@ -479,16 +471,7 @@ impl Writer<'_> {
             };
             let o = *t.orient.get(i);
             let place = match *t.status.get(i) {
-                PlaceStatus::Unplaced => {
-                    if (at, o) != HOME {
-                        self.notes.add(
-                            DEF0213,
-                            1,
-                            "the location and orientation of an unplaced instance are not written",
-                        );
-                    }
-                    "+ UNPLACED".to_owned()
-                }
+                PlaceStatus::Unplaced => "+ UNPLACED".to_owned(),
                 PlaceStatus::Placed => format!("+ PLACED {} {}", corner(at), orient(o)),
                 PlaceStatus::Fixed => format!("+ FIXED {} {}", corner(at), orient(o)),
             };
@@ -581,13 +564,6 @@ impl Writer<'_> {
         let layer = table.layer_of(io);
         let mut out = String::new();
         if status == PlaceStatus::Unplaced {
-            if (at, orientation) != HOME {
-                self.notes.add(
-                    DEF0214,
-                    1,
-                    "the location and orientation of an unplaced I/O pin are not written",
-                );
-            }
             if let Some(l) = layer {
                 if self.six {
                     self.notes.add(
@@ -1248,21 +1224,17 @@ END DESIGN
         assert_eq!(error(&db, Version::V6_0).code, DEF0205);
     }
 
+    /// #147: an unplaced instance and I/O pin store one position and a one-site row stores
+    /// no step, so the text loses nothing: no note, and reading it back gives an equal design.
     #[test]
-    fn notes_report_what_is_not_written() {
+    fn unplaced_objects_and_one_site_rows_round_trip() {
         let mut db = build(RICH);
         let d = design(&db);
-        let top = d.top.unwrap();
         let u4 = (0..d.insts.len())
             .find(|&i| db.name(*d.insts.name.get(i)) == "u4")
             .map(InstId::new)
             .unwrap();
         let mut txn = db.begin();
-        // A constant net without connections.
-        txn.add_const_net(top, false).unwrap();
-        // A bus declaration.
-        txn.add_bus(top, "d", 1, 0, BusKind::Net).unwrap();
-        // The location of an unplaced instance and of an unplaced pin.
         txn.place(u4, Point { x: 5, y: 5 }, Orient::S, PlaceStatus::Unplaced)
             .unwrap();
         txn.place_io_pin(
@@ -1272,7 +1244,6 @@ END DESIGN
             PlaceStatus::Unplaced,
         )
         .unwrap();
-        // A one-site row with a step other than the site width.
         txn.add_row(
             "one",
             "core",
@@ -1281,22 +1252,38 @@ END DESIGN
             1,
             Point { x: 5, y: 0 },
         );
+        let _ = txn.commit("unplaced");
+        let out = output(&db, Version::V5_8);
+        assert!(out.notes.is_empty(), "{:?}", out.notes);
+        assert!(
+            out.text
+                .contains("ROW one core 0 0 N DO 1 BY 1 STEP 460 0 ;"),
+            "{}",
+            out.text
+        );
+        let (_, back) = round(&db, Version::V5_8);
+        assert!(design(&db).content_eq(&design(&back)));
+        let b = design(&back);
+        assert_eq!((*b.insts.x.get(u4.raw()), *b.insts.y.get(u4.raw())), (0, 0));
+    }
+
+    #[test]
+    fn notes_report_what_is_not_written() {
+        let mut db = build(RICH);
+        let d = design(&db);
+        let top = d.top.unwrap();
+        let mut txn = db.begin();
+        // A constant net without connections.
+        txn.add_const_net(top, false).unwrap();
+        // A bus declaration.
+        txn.add_bus(top, "d", 1, 0, BusKind::Net).unwrap();
         let _ = txn.commit("notes");
         let out = output(&db, Version::V5_8);
         assert!(!out.text.contains("<const0>"), "{}", out.text);
-        assert!(
-            out.text
-                .contains("ROW one core 0 0 N DO 1 BY 1 STEP 460 0 ;")
-        );
         let codes: Vec<_> = out.notes.iter().map(|n| n.code.as_str()).collect();
-        assert_eq!(
-            codes,
-            ["DEF0211", "DEF0212", "DEF0213", "DEF0214", "DEF0217"]
-        );
+        assert_eq!(codes, ["DEF0211", "DEF0212"]);
         assert!(out.notes.iter().all(|n| n.payload["count"] == 1));
         assert!(out.notes.iter().all(|n| n.message.ends_with("(1 time)")));
-        let (text, _) = round(&db, Version::V5_8);
-        assert!(text.contains("ROW one core"));
     }
 
     #[test]

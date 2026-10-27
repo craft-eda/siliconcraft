@@ -39,11 +39,11 @@ The writer needs a flat design. It never guesses: it fails on a name it cannot w
 
 - a constant net without connections (`DEF0211`);
 - bus declarations: the bits are written as `name[bit]` (`DEF0212`);
-- the location of an unplaced instance or I/O pin, when it is not (0, 0) with orientation `N` (`DEF0213`, `DEF0214`);
-- in 6.0, the split of a pin into point, orientation and relative shape (`DEF0215`), and the shape of an unplaced pin (`DEF0216`);
-- the step of a one-site row, which is replaced by the site width (`DEF0217`).
+- in 6.0, the split of a pin into point, orientation and relative shape (`DEF0215`), and the shape of an unplaced pin (`DEF0216`).
 
-Reading the written file with the same libraries gives an equal design for 5.8. For 6.0 this holds when every placed pin has orientation `N` and a shape that starts at (0, 0). Issue #147 tracks storing one fixed position for unplaced objects, which removes the notes `DEF0213`, `DEF0214` and `DEF0217`.
+The database keeps one value where DEF has no place for one, so the writer has nothing to drop there. An unplaced instance or I/O pin stores (0, 0) with orientation `N`: `Txn::place`, `Txn::place_io_pin` and `Txn::replace_place_columns` set it whatever the caller passes, and the checkpoint loader sets it for a file that holds another value. A row of one site stores the step (0, 0), because a single site has no direction and no spacing; the site gives the width, and the reader and the writer take it from there. So `content_eq` and the checkpoint bytes never depend on values that have no meaning, and no note is needed.
+
+Reading the written file with the same libraries gives an equal design for 5.8. For 6.0 this holds when every placed pin has orientation `N` and a shape that starts at (0, 0).
 
 ## Evidence
 
@@ -61,4 +61,4 @@ Reading the written file with the same libraries gives an equal design for 5.8. 
 
 ## Revisit when
 
-A flow needs hierarchical DEF or the wiring of nets (routing, M6). A flow needs build mode on a design that already has a netlist. The database gets a density for soft blockages. Issue #147 is done. Issue #149 is done.
+A flow needs hierarchical DEF or the wiring of nets (routing, M6). A flow needs build mode on a design that already has a netlist. The database gets a density for soft blockages. Issue #149 is done.

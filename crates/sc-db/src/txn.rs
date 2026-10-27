@@ -22,7 +22,7 @@ use crate::journal::Op;
 use crate::libset::LibSet;
 use crate::tables::{
     BlockageKind, BusKind, MasterRef, NO_BIT, NO_GROUP, NO_LAYER, PlaceStatus, PortDir, RegionKind,
-    TrackDir, is_normalised,
+    TrackDir, canonical_place, canonical_step, is_normalised,
 };
 
 /// A pending set of changes. It works on a copy of the design, so readers never see it.
@@ -453,6 +453,7 @@ impl<'a> Txn<'a> {
         status: PlaceStatus,
     ) -> Result<(), DbError> {
         self.check_inst(inst)?;
+        let (at, orient) = canonical_place(at, orient, status);
         self.design.insts.place(inst, at, orient, status);
         self.ops.push(Op::Place {
             inst,
@@ -647,6 +648,7 @@ impl<'a> Txn<'a> {
         step: Point,
     ) -> RowId {
         let (n, s) = (self.intern(name), self.intern(site));
+        let step = canonical_step(count, step);
         while self.design.rows.len() < self.db.hwm.rows {
             self.design.rows.push_tombstone();
         }
@@ -774,6 +776,7 @@ impl<'a> Txn<'a> {
         status: PlaceStatus,
     ) -> Result<(), DbError> {
         self.check_io_pin(pin)?;
+        let (at, orient) = canonical_place(at, orient, status);
         let t = &mut self.design.io_pins;
         t.at.set(pin.raw(), at);
         t.orient.set(pin.raw(), orient);
@@ -1328,7 +1331,8 @@ impl<'a> Txn<'a> {
         Ok(index)
     }
 
-    /// Replaces the placement columns of all instances at once.
+    /// Replaces the placement columns of all instances at once. An unplaced instance keeps no
+    /// location: its row is set to (0, 0) with `N`, in the design and in the journal.
     ///
     /// Values in rows of dead instances are ignored: they are neither checked nor
     /// compared, and readers must not use them.
@@ -1348,10 +1352,13 @@ impl<'a> Txn<'a> {
                 return Err(DbError::LengthMismatch { expected, got });
             }
         }
-        self.design.insts.x = x.clone();
-        self.design.insts.y = y.clone();
-        self.design.insts.orient = orient.clone();
-        self.design.insts.status = status.clone();
+        self.design.insts.x = x;
+        self.design.insts.y = y;
+        self.design.insts.orient = orient;
+        self.design.insts.status = status;
+        self.design.insts.canonicalize_unplaced();
+        let t = &self.design.insts;
+        let (x, y, orient, status) = (t.x.clone(), t.y.clone(), t.orient.clone(), t.status.clone());
         self.ops.push(Op::ReplacePlaceColumns {
             x,
             y,
@@ -1383,6 +1390,119 @@ mod tests {
     use crate::test_ops::{Op as TestOp, arb_ops_cheap, run};
 
     const M: fn(ModuleId) -> MasterRef = MasterRef::Module;
+
+    /// #147: an unplaced instance or I/O pin has one stored position, (0, 0) with `N`, and a
+    /// one-site row has the step (0, 0), so `content_eq` and the checkpoint bytes do not see
+    /// values that have no meaning.
+    #[test]
+    fn unplaced_objects_and_one_site_rows_have_one_stored_value() {
+        use crate::tables::PlaceStatus;
+        use sc_core::geom::{Orient, Point};
+        let pt = |x, y| Point { x, y };
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let inst = t.add_inst("inst", top, M(top)).unwrap();
+        let port = t.add_port(top, "a", None, PortDir::Input).unwrap();
+        t.set_top(Some(top)).unwrap();
+        let io = t.add_io_pin(port).unwrap();
+        t.place(inst, pt(5, 6), Orient::S, PlaceStatus::Unplaced)
+            .unwrap();
+        t.place_io_pin(io, pt(7, 8), Orient::E, PlaceStatus::Unplaced)
+            .unwrap();
+        let one = t.add_row("one", "core", pt(0, 0), Orient::N, 1, pt(9, 0));
+        let two = t.add_row("two", "core", pt(0, 0), Orient::N, 2, pt(9, 0));
+        let d = t.design();
+        let at = |d: &Design| (*d.insts.x.get(0), *d.insts.y.get(0), *d.insts.orient.get(0));
+        assert_eq!(at(d), (0, 0, Orient::N));
+        assert_eq!(*d.io_pins.at.get(io.raw()), pt(0, 0));
+        assert_eq!(*d.io_pins.orient.get(io.raw()), Orient::N);
+        assert_eq!(*d.rows.step.get(one.raw()), pt(0, 0));
+        assert_eq!(*d.rows.step.get(two.raw()), pt(9, 0));
+        // A placed object keeps its values.
+        t.place(inst, pt(5, 6), Orient::S, PlaceStatus::Placed)
+            .unwrap();
+        t.place_io_pin(io, pt(7, 8), Orient::E, PlaceStatus::Fixed)
+            .unwrap();
+        assert_eq!(at(t.design()), (5, 6, Orient::S));
+        assert_eq!(*t.design().io_pins.at.get(io.raw()), pt(7, 8));
+        // Going back to unplaced resets them.
+        t.place(inst, pt(5, 6), Orient::S, PlaceStatus::Unplaced)
+            .unwrap();
+        assert_eq!(at(t.design()), (0, 0, Orient::N));
+        // The bulk call does the same.
+        let d = t.design().clone();
+        let mut xs = d.insts.x.clone();
+        xs.set(0, 3);
+        let mut ys = d.insts.y.clone();
+        ys.set(0, 4);
+        let mut os = d.insts.orient.clone();
+        os.set(0, Orient::W);
+        t.replace_place_columns(xs, ys, os, d.insts.status.clone())
+            .unwrap();
+        assert_eq!(at(t.design()), (0, 0, Orient::N));
+        // The journal holds what was stored, for every call that was made.
+        let (mut places, mut pins, mut rows, mut bulks) = (0, 0, 0, 0);
+        for op in &t.ops {
+            match op {
+                Op::Place {
+                    at,
+                    orient,
+                    status: PlaceStatus::Unplaced,
+                    ..
+                } => {
+                    assert_eq!((*at, *orient), (pt(0, 0), Orient::N));
+                    places += 1;
+                }
+                Op::PlaceIoPin {
+                    at,
+                    orient,
+                    status: PlaceStatus::Unplaced,
+                    ..
+                } => {
+                    assert_eq!((*at, *orient), (pt(0, 0), Orient::N));
+                    pins += 1;
+                }
+                Op::AddRow { count: 1, step, .. } => {
+                    assert_eq!(*step, pt(0, 0));
+                    rows += 1;
+                }
+                Op::ReplacePlaceColumns {
+                    x,
+                    y,
+                    orient,
+                    status,
+                } => {
+                    assert_eq!(
+                        (*x.get(0), *y.get(0), *orient.get(0), *status.get(0)),
+                        (0, 0, Orient::N, PlaceStatus::Unplaced)
+                    );
+                    bulks += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!((places, pins, rows, bulks), (2, 1, 1, 1));
+    }
+
+    /// #147: two designs that were given different values for unplaced objects are equal.
+    #[test]
+    fn unplaced_values_do_not_make_designs_differ() {
+        use crate::tables::PlaceStatus;
+        use sc_core::geom::{Orient, Point};
+        let build = |at: Point, orient: Orient| {
+            let mut db = Db::new();
+            let mut t = db.begin();
+            let top = t.add_module("top");
+            let i = t.add_inst("i", top, M(top)).unwrap();
+            t.place(i, at, orient, PlaceStatus::Unplaced).unwrap();
+            let _ = t.commit("c");
+            db.snapshot().design
+        };
+        let a = build(Point { x: 0, y: 0 }, Orient::N);
+        let b = build(Point { x: 9, y: -4 }, Orient::FW);
+        assert!(a.content_eq(&b));
+    }
 
     /// #140: names interned in the open transaction are visible through `Txn::design()`,
     /// for the calls that intern a name, and `content_eq` compares them.

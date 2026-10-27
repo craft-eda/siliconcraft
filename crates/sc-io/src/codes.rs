@@ -52,6 +52,8 @@ pub const BKS0116: Code = Code::new("BKS0116");
 pub const BKS0117: Code = Code::new("BKS0117");
 /// A Bookshelf file with more errors than the reader reports.
 pub const BKS0118: Code = Code::new("BKS0118");
+/// The `Sitespacing` of a row of one site differs from its `Sitewidth` and is not kept (note, folded).
+pub const BKS0119: Code = Code::new("BKS0119");
 /// The database units per micron are not exact in decimal.
 pub const BKS0201: Code = Code::new("BKS0201");
 /// A connected master pin has no shapes, so it has no offset.
@@ -198,16 +200,10 @@ pub const DEF0210: Code = Code::new("DEF0210");
 pub const DEF0211: Code = Code::new("DEF0211");
 /// Bus declarations are not written (note, folded).
 pub const DEF0212: Code = Code::new("DEF0212");
-/// The location and orientation of an unplaced instance are not written (note, folded).
-pub const DEF0213: Code = Code::new("DEF0213");
-/// The location and orientation of an unplaced I/O pin are not written (note, folded).
-pub const DEF0214: Code = Code::new("DEF0214");
 /// A DEF 6.0 pin does not keep its point, orientation and relative shape (note, folded).
 pub const DEF0215: Code = Code::new("DEF0215");
 /// The shape of an unplaced I/O pin is not written in DEF 6.0 (note, folded).
 pub const DEF0216: Code = Code::new("DEF0216");
-/// The step of a one-site row is replaced by the site width (note, folded).
-pub const DEF0217: Code = Code::new("DEF0217");
 
 /// The input is longer than `u32::MAX` bytes, so spans cannot address it.
 pub const IO0001: Code = Code::new("IO0001");
@@ -529,6 +525,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The top module is named after the file stem of the `.nodes` path, and the \
                       path has none, such as `..` or an empty path. Give a path that ends in a \
                       file name. Severity: error.",
+    },
+    CodeInfo {
+        code: BKS0119,
+        summary: "spacing of a one-site row not kept",
+        explanation: "A row of one site has a `Sitespacing` other than its `Sitewidth`. A single site has no spacing, so the database stores none and the row is one site width long. One note, with a count. Severity: note.",
     },
     CodeInfo {
         code: BKS0118,
@@ -972,16 +973,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The design declares bus ranges. DEF has no bus declaration, so the writer writes the bits only, as `name[bit]`. One note, with a count. Severity: note.",
     },
     CodeInfo {
-        code: DEF0213,
-        summary: "location of an unplaced instance not written",
-        explanation: "An unplaced instance has a location or orientation other than (0, 0) and N. DEF says `UNPLACED` and nothing else, so the writer drops them. One note, with a count. Severity: note.",
-    },
-    CodeInfo {
-        code: DEF0214,
-        summary: "location of an unplaced I/O pin not written",
-        explanation: "An unplaced I/O pin has a location or orientation other than (0, 0) and N. DEF gives a pin location only with a status, so the writer drops them. One note, with a count. Severity: note.",
-    },
-    CodeInfo {
         code: DEF0215,
         summary: "DEF 6.0 pin keeps the absolute shape only",
         explanation: "In DEF 6.0 a placed pin is given by its absolute shape, with no point and no orientation. The pin has an orientation other than N or a shape that does not start at (0, 0), so the reader will split it differently: the absolute shape is kept, the point, the orientation and the relative shape are not. One note, with a count. Severity: note.",
@@ -990,11 +981,6 @@ pub const CODES: &[CodeInfo] = &[
         code: DEF0216,
         summary: "shape of an unplaced I/O pin not written in DEF 6.0",
         explanation: "In DEF 6.0 the shape of a pin is absolute, and an unplaced pin has no location, so the writer leaves its layer shape out. One note, with a count. Severity: note.",
-    },
-    CodeInfo {
-        code: DEF0217,
-        summary: "step of a one-site row replaced",
-        explanation: "A row of one site has a stored step other than the site width. The writer writes the site width, which is what the reader gives such a row. One note, with a count. Severity: note.",
     },
     CodeInfo {
         code: IO0001,
@@ -1582,6 +1568,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 174);
+        assert_eq!(CODES.len(), 172);
     }
 }

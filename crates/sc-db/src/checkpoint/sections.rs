@@ -169,7 +169,7 @@ pub const SECTIONS: &[SectionDoc] = &[
     sd(
         "insts.orient",
         ElemKind::U8,
-        "The orientation of each instance: 0 N, 1 S, 2 E, 3 W, 4 FN, 5 FS, 6 FE, 7 FW.",
+        "The orientation of each instance: 0 N, 1 S, 2 E, 3 W, 4 FN, 5 FS, 6 FE, 7 FW. N for an unplaced instance; the reader rejects another value (DB0106).",
     ),
     sd(
         "insts.parent",
@@ -184,12 +184,12 @@ pub const SECTIONS: &[SectionDoc] = &[
     sd(
         "insts.x",
         ElemKind::I32,
-        "The X of the lower-left corner of the bounding box of each instance after orientation.",
+        "The X of the lower-left corner of the bounding box of each instance after orientation. 0 for an unplaced instance; the reader rejects another value (DB0106).",
     ),
     sd(
         "insts.y",
         ElemKind::I32,
-        "The Y of the lower-left corner of the bounding box of each instance after orientation.",
+        "The Y of the lower-left corner of the bounding box of each instance after orientation. 0 for an unplaced instance; the reader rejects another value (DB0106).",
     ),
     sd(
         "iopins.alive",
@@ -199,7 +199,7 @@ pub const SECTIONS: &[SectionDoc] = &[
     sd(
         "iopins.at",
         ElemKind::I32x2,
-        "The location of each I/O pin. The shape is relative to it.",
+        "The location of each I/O pin. The shape is relative to it. (0, 0) for an unplaced pin; the reader rejects another value (DB0106).",
     ),
     sd(
         "iopins.layer",
@@ -209,7 +209,7 @@ pub const SECTIONS: &[SectionDoc] = &[
     sd(
         "iopins.orient",
         ElemKind::U8,
-        "The orientation of each I/O pin, coded as insts.orient.",
+        "The orientation of each I/O pin, coded as insts.orient. N for an unplaced pin; the reader rejects another value (DB0106).",
     ),
     sd(
         "iopins.port",
@@ -414,7 +414,7 @@ pub const SECTIONS: &[SectionDoc] = &[
     sd(
         "rows.step",
         ElemKind::I32x2,
-        "The distance between sites in each row. A vertical row has an X of 0.",
+        "The distance between sites in each row. A vertical row has an X of 0. (0, 0) for a row of one site, which has no direction and no spacing; the reader rejects another value (DB0106).",
     ),
     sd("segs.a", ElemKind::I32x2, "One end of each route segment."),
     sd(
@@ -1455,7 +1455,66 @@ fn load_insts(r: &Reader, size: Sizes) -> Result<(InstTable, u32), CheckpointErr
         ("insts.group", insts.group.len()),
         ("insts.dp_region", insts.dp_region.len()),
     ])?;
+    check_unplaced_insts(&insts)?;
     Ok((insts, len))
+}
+
+/// `DB0106` for an unplaced instance, live or not, that stores a location or an orientation:
+/// the one stored value is (0, 0) with `N`.
+fn check_unplaced_insts(t: &InstTable) -> Result<(), CheckpointError> {
+    for i in 0..t.status.len() {
+        if *t.status.get(i) != PlaceStatus::Unplaced {
+            continue;
+        }
+        for (name, ok) in [
+            ("insts.x", *t.x.get(i) == 0),
+            ("insts.y", *t.y.get(i) == 0),
+            ("insts.orient", *t.orient.get(i) == Orient::N),
+        ] {
+            if !ok {
+                return Err(bad(
+                    name,
+                    &format!("row {i} is unplaced but stores a location"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `DB0106` for an unplaced I/O pin, live or not, that stores a location or an orientation.
+fn check_unplaced_io_pins(t: &IoPinTable) -> Result<(), CheckpointError> {
+    for i in 0..t.status.len() {
+        if *t.status.get(i) != PlaceStatus::Unplaced {
+            continue;
+        }
+        if *t.at.get(i) != Point::default() {
+            return Err(bad(
+                "iopins.at",
+                &format!("row {i} is unplaced but stores a location"),
+            ));
+        }
+        if *t.orient.get(i) != Orient::N {
+            return Err(bad(
+                "iopins.orient",
+                &format!("row {i} is unplaced but stores an orientation"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `DB0106` for a row of one site, live or not, that stores a step.
+fn check_one_site_rows(t: &RowTable) -> Result<(), CheckpointError> {
+    for i in 0..t.count.len() {
+        if *t.count.get(i) == 1 && *t.step.get(i) != Point::default() {
+            return Err(bad(
+                "rows.step",
+                &format!("row {i} has one site but stores a step"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Reads the nets sections and returns the table with its row count.
@@ -1603,6 +1662,7 @@ fn load_floorplan(r: &Reader) -> Result<Floorplan, CheckpointError> {
         ("iopins.status", io_pins.status.len()),
         ("iopins.alive", io_pins.alive.len()),
     ])?;
+    check_unplaced_io_pins(&io_pins)?;
     Ok(Floorplan {
         die,
         tracks,
@@ -1861,8 +1921,10 @@ fn check_region_ref(d: &Design, section: &str, region: RegionId) -> Result<(), C
     Ok(())
 }
 
-/// A live I/O pin must sit on a live port of the top module. Dead rows are not checked.
+/// A live I/O pin must sit on a live port of the top module. Dead rows are not checked for
+/// that; a row of one site, live or not, must store no step.
 fn check_io_pin_refs(d: &Design) -> Result<(), CheckpointError> {
+    check_one_site_rows(&d.rows)?;
     let t = &d.io_pins;
     for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
         let port = *t.port.get(i);

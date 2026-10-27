@@ -537,9 +537,10 @@ impl Loader<'_> {
         let n = a.max(b);
         let origin = self.pt(row.origin, span)?;
         let size = self.libs.sites()[site_ix].size;
-        // A row of one site is horizontal, whatever STEP says (LEF/DEF 5.8 p605).
+        // A row of one site is horizontal, whatever STEP says (LEF/DEF 5.8 p605), and the
+        // database stores no step for it: the site gives the width.
         let step = match row.step {
-            _ if n == 1 => Point { x: size.x, y: 0 },
+            _ if n == 1 => Point::default(),
             Some(given) => self.pt(given, span)?,
             None if vertical => Point { x: 0, y: size.y },
             None => Point { x: size.x, y: 0 },
@@ -1500,7 +1501,7 @@ pub(in crate::def) mod tests {
                 (4, Point { x: 0, y: 5440 }),
                 (3, Point { x: 460, y: 0 }),
                 (3, Point { x: 0, y: 2720 }),
-                (1, Point { x: 460, y: 0 }),
+                (1, Point { x: 0, y: 0 }),
             ]
         );
         let e = load_err(&src("ROW a core 0 0 N DO 2 BY 2 ;\n"));
@@ -2002,12 +2003,9 @@ pub(in crate::def) mod tests {
         let e = load_err(&src("ROW a core 0 0 N DO 3 BY 1 STEP 0 0 ;\n"));
         assert_eq!(codes(&e), ["DEF0002"]);
         assert!(e[0].message.contains("database"));
-        // A row of one site is horizontal, whatever STEP says.
+        // A row of one site is horizontal, whatever STEP says, and stores no step.
         let (db, _, _) = load_ok(&src("ROW a core 0 0 N DO 1 BY 1 STEP 0 5 ;\n"));
-        assert_eq!(
-            *db.snapshot().design.rows.step.get(0),
-            Point { x: 460, y: 0 }
-        );
+        assert_eq!(*db.snapshot().design.rows.step.get(0), Point { x: 0, y: 0 });
         let e = load_err(&src("ROW a core 0 0 N DO 4294967295 BY 1 STEP 1000 0 ;\n"));
         assert_eq!(codes(&e), ["DEF0005"]);
         let e = load_err(&body("TRACKS X 0 DO 4294967295 STEP 1000000 LAYER M1 ;\n"));

@@ -313,6 +313,95 @@ fn unwritable_rows() {
     fails(&row("nosuch", Point { x: 1, y: 0 }), "BKS0209", "nosuch");
 }
 
+/// #147: a row of one site stores no step, so a step that looks vertical still writes, and the
+/// spacing is the site width.
+#[test]
+fn one_site_row_spacing_is_the_site_width() {
+    let d = edited(|t, _, _| {
+        t.add_row(
+            "r",
+            "core",
+            Point { x: 0, y: 32 },
+            Orient::N,
+            1,
+            Point { x: 0, y: 1 },
+        );
+    });
+    let w = write(&d, &files()).unwrap();
+    let rows: Vec<_> = w.scl.match_indices("NumSites : 1\n").collect();
+    assert_eq!(rows.len(), 1, "{}", w.scl);
+    let width = w
+        .scl
+        .lines()
+        .rfind(|l| l.trim().starts_with("Sitewidth"))
+        .unwrap()
+        .split(':')
+        .nth(1)
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert!(
+        w.scl
+            .contains(&format!("Sitespacing : {width}\n Siteorient : 1\n Sitesymmetry : 1\n SubrowOrigin : 0 NumSites : 1")),
+        "{}",
+        w.scl
+    );
+}
+
+/// #147: the spacing of a one-site row is not kept. The loader says so in one folded note, the
+/// row is one site width long, and reading what the writer gives is `content_eq`.
+#[test]
+fn one_site_row_with_other_spacing_round_trips() {
+    let scl = "UCLA scl 1.0\nNumRows : 2\n\
+        CoreRow Horizontal\n Coordinate : 0\n Height : 16\n Sitewidth : 1\n Sitespacing : 1\n\
+        \x20SubrowOrigin : 0 NumSites : 24\nEnd\n\
+        CoreRow Horizontal\n Coordinate : 16\n Height : 16\n Sitewidth : 1\n Sitespacing : 2\n\
+        \x20SubrowOrigin : 0 NumSites : 1\nEnd\n";
+    let b = design(NODES, NETS, PL, scl);
+    let m = masters(&b).unwrap();
+    let mut db = Db::new();
+    let mut t = db.begin();
+    let (_, diags) = load(&b, &m, libs(&b, &m, 1), "top", &mut t).unwrap();
+    let _ = t.commit("load");
+    let notes: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code.as_str() == "BKS0119")
+        .collect();
+    assert_eq!(notes.len(), 1, "{diags:?}");
+    assert_eq!(notes[0].severity, sc_api::diag::Severity::Note);
+    assert!(
+        notes[0].message.starts_with("1 rows of one site"),
+        "{}",
+        notes[0].message
+    );
+    let d1 = db.snapshot().design;
+    assert_eq!(*d1.rows.step.get(1), Point { x: 0, y: 0 });
+    assert_eq!(
+        d1.die,
+        Some(Rect::new(Point { x: 0, y: 0 }, Point { x: 24, y: 32 }))
+    );
+    let w = write(&d1, &files()).unwrap();
+    assert!(
+        w.scl.contains(
+            "Sitespacing : 1\n Siteorient : 1\n Sitesymmetry : 1\n SubrowOrigin : 0 NumSites : 1"
+        ),
+        "{}",
+        w.scl
+    );
+    // No spacing differs now, so reading the output gives no note.
+    let b2 = parse(&w);
+    let m2 = masters(&b2).unwrap();
+    let mut db2 = Db::new();
+    let mut t2 = db2.begin();
+    let (_, diags2) = load(&b2, &m2, libs(&b2, &m2, 1), "top", &mut t2).unwrap();
+    let _ = t2.commit("load");
+    assert!(
+        diags2.iter().all(|d| d.code.as_str() != "BKS0119"),
+        "{diags2:?}"
+    );
+    assert!(d1.content_eq(&db2.snapshot().design));
+}
+
 #[test]
 fn pin_not_on_master() {
     let d = edited(|t, _, _| {
@@ -358,7 +447,8 @@ fn unplaced_instances_give_one_note() {
     assert_eq!(w.notes[0].code.as_str(), "BKS0206");
     assert_eq!(w.notes[0].severity, sc_api::diag::Severity::Note);
     assert!(w.notes[0].message.contains('2'), "{}", w.notes[0].message);
-    assert!(w.pl.contains("a0\t1\t2 : N\n"));
+    // The position of an unplaced instance is (0, 0) with N, whatever the call said.
+    assert!(w.pl.contains("a0\t0\t0 : N\n"), "{}", w.pl);
     // One instance reads in the singular.
     let d = edited(|t, _, _| {
         t.place(

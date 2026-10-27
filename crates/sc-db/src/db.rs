@@ -762,13 +762,11 @@ mod tests {
                 got: 0
             })
         );
-        t.replace_place_columns(
-            x,
-            d.insts.y.clone(),
-            d.insts.orient.clone(),
-            d.insts.status.clone(),
-        )
-        .unwrap();
+        // An unplaced instance would be set to (0, 0), so the new status is Placed.
+        let mut status = d.insts.status.clone();
+        status.set(0, crate::tables::PlaceStatus::Placed);
+        t.replace_place_columns(x, d.insts.y.clone(), d.insts.orient.clone(), status)
+            .unwrap();
         let _ = t.commit("bulk");
         assert!(db.history().last().unwrap().dirty().all_placement);
         assert_eq!(*db.snapshot().design.insts.x.get(0), 42);

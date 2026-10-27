@@ -257,6 +257,25 @@ impl InstTable {
         self.alive.set(id.raw(), false);
     }
 
+    /// Sets (0, 0) with `N` in every row that is unplaced, live or not. Used by the bulk
+    /// replace of the placement columns.
+    pub(crate) fn canonicalize_unplaced(&mut self) {
+        for i in 0..self.status.len() {
+            if *self.status.get(i) != PlaceStatus::Unplaced {
+                continue;
+            }
+            if *self.x.get(i) != 0 {
+                self.x.set(i, 0);
+            }
+            if *self.y.get(i) != 0 {
+                self.y.set(i, 0);
+            }
+            if *self.orient.get(i) != Orient::N {
+                self.orient.set(i, Orient::N);
+            }
+        }
+    }
+
     /// True when the instance is live.
     #[must_use]
     pub fn is_alive(&self, id: InstId) -> bool {
@@ -264,12 +283,36 @@ impl InstTable {
     }
 
     /// Sets location, orientation and status.
+    ///
+    /// An unplaced instance stores (0, 0) with `N`, whatever `at` and `orient` say: the values
+    /// have no meaning and no format can write them (see [`canonical_place`]).
     pub(crate) fn place(&mut self, id: InstId, at: Point, orient: Orient, status: PlaceStatus) {
+        let (at, orient) = canonical_place(at, orient, status);
         self.x.set(id.raw(), at.x);
         self.y.set(id.raw(), at.y);
         self.orient.set(id.raw(), orient);
         self.status.set(id.raw(), status);
     }
+}
+
+/// The location and orientation that are stored for an object with `status`: those given, or
+/// (0, 0) with `N` when the object is unplaced. An unplaced object has one stored position, so
+/// `content_eq` and the checkpoint bytes do not depend on values that have no meaning.
+#[must_use]
+pub(crate) fn canonical_place(at: Point, orient: Orient, status: PlaceStatus) -> (Point, Orient) {
+    if status == PlaceStatus::Unplaced {
+        (Point::default(), Orient::N)
+    } else {
+        (at, orient)
+    }
+}
+
+/// The step that is stored for a row of `count` sites: the one given, or (0, 0) for a row of
+/// one site. A single site has no direction and no spacing, and the site width is the
+/// library's to give, so a writer reads it from the site.
+#[must_use]
+pub(crate) fn canonical_step(count: u32, step: Point) -> Point {
+    if count == 1 { Point::default() } else { step }
 }
 
 /// Nets.
@@ -472,7 +515,7 @@ impl RowTable {
         self.origin.push(origin);
         self.orient.push(orient);
         self.count.push(count);
-        self.step.push(step);
+        self.step.push(canonical_step(count, step));
         self.alive.push(true);
         id
     }

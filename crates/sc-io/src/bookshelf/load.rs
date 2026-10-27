@@ -23,7 +23,7 @@ use crate::bookshelf::masters::Masters;
 use crate::bookshelf::model::{Bookshelf, BsOrient, Fixed, NodeKind};
 use crate::codes::{
     BKS0101, BKS0102, BKS0103, BKS0104, BKS0105, BKS0106, BKS0107, BKS0108, BKS0109, BKS0113,
-    BKS0114, BKS0116,
+    BKS0114, BKS0116, BKS0119,
 };
 
 /// Errors shown per code; the rest are counted.
@@ -277,12 +277,18 @@ fn check_rows(b: &Bookshelf, dbu: DbuPerMicron, errs: &mut Errors) -> (Vec<Row>,
         let y = conv(dbu, r.y, &w("coordinate"), errs);
         let h = conv(dbu, r.height, &w("height"), errs);
         let step = conv(dbu, r.site_spacing, &w("site spacing"), errs);
-        let (Some(x), Some(y), Some(h), Some(step)) = (x, y, h, step) else {
+        // A row of one site has no spacing: its extent is one site width.
+        let along = if r.sites == 1 {
+            conv(dbu, r.site_width, &w("site width"), errs)
+        } else {
+            step
+        };
+        let (Some(x), Some(y), Some(h), Some(step), Some(along)) = (x, y, h, step, along) else {
             continue;
         };
         let origin = Point { x, y };
         let (x, y, h) = (i64::from(x), i64::from(y), i64::from(h));
-        let x1 = x + i64::from(r.sites) * i64::from(step);
+        let x1 = x + i64::from(r.sites) * i64::from(along);
         let bb = (x.min(x1), y, x.max(x1), y + h);
         die = Some(die.map_or(bb, |d| {
             (d.0.min(bb.0), d.1.min(bb.1), d.2.max(bb.2), d.3.max(bb.3))
@@ -440,6 +446,19 @@ fn notes(b: &Bookshelf, no_offset: u64) -> Vec<Diagnostic> {
         out.push(Diagnostic::warning(
             BKS0107,
             "the reader ignores `Siteorient`: every row is stored with orientation N",
+        ));
+    }
+    let spaced = b
+        .rows
+        .iter()
+        .filter(|r| r.sites == 1 && r.site_spacing.to_bits() != r.site_width.to_bits())
+        .count();
+    if spaced > 0 {
+        out.push(Diagnostic::note(
+            BKS0119,
+            format!(
+                "{spaced} rows of one site have a `Sitespacing` other than the `Sitewidth`; the spacing is not kept"
+            ),
         ));
     }
     if no_offset > 0 {

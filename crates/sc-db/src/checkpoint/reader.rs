@@ -1048,6 +1048,78 @@ mod tests {
         db
     }
 
+    /// #147: an unplaced instance or I/O pin that stores a location or an orientation, and a
+    /// row of one site that stores a step, make the file malformed, dead rows included.
+    #[test]
+    fn crafted_unplaced_values_rejected() {
+        let phys = physical_db();
+        let flo = floorplan_db();
+        let (psnap, fsnap) = (phys.snapshot(), flo.snapshot());
+        let pbase = || design_sections(&psnap.design, phys.names_column()).unwrap();
+        let fbase = || design_sections(&fsnap.design, flo.names_column()).unwrap();
+        let dead = |secs, name: &str| mutated(secs, name, bytes_at(0, vec![0]));
+        let seven = || 7i32.to_le_bytes().to_vec();
+        let cases: Vec<(&str, Vec<RawSection<'_>>, &Db)> = vec![
+            ("insts.x", mutated(pbase(), "insts.x", word_at(4, 5)), &phys),
+            ("insts.y", mutated(pbase(), "insts.y", word_at(0, 5)), &phys),
+            (
+                "insts.orient",
+                mutated(pbase(), "insts.orient", bytes_at(2, vec![1])),
+                &phys,
+            ),
+            // A dead row counts too.
+            (
+                "insts.x",
+                dead(mutated(pbase(), "insts.x", word_at(0, 5)), "insts.alive"),
+                &phys,
+            ),
+            // Pin 1 is unplaced.
+            (
+                "iopins.at",
+                mutated(fbase(), "iopins.at", bytes_at(8, seven())),
+                &flo,
+            ),
+            (
+                "iopins.at",
+                mutated(fbase(), "iopins.at", bytes_at(12, seven())),
+                &flo,
+            ),
+            (
+                "iopins.orient",
+                mutated(fbase(), "iopins.orient", bytes_at(1, vec![2])),
+                &flo,
+            ),
+            (
+                "iopins.at",
+                dead(
+                    mutated(fbase(), "iopins.at", bytes_at(8, seven())),
+                    "iopins.alive",
+                ),
+                &flo,
+            ),
+            // Row 0 has ten sites and a step; one site and a step is not allowed.
+            (
+                "rows.step",
+                mutated(fbase(), "rows.count", word_at(0, 1)),
+                &flo,
+            ),
+        ];
+        let tmp = dir();
+        for (k, (want, secs, db)) in cases.into_iter().enumerate() {
+            let path = tmp.path().join(format!("u{k}.sccp"));
+            let written =
+                write_sections(&secs, hash(), "t", FactSet::new(), db.high_water(), &path).unwrap();
+            let err = read_owned(&written.file, &SectionRegistry::core())
+                .err()
+                .unwrap_or_else(|| panic!("{k} loaded"));
+            let CheckpointError::Malformed { what } = &err else {
+                panic!("{k}: {err:?}");
+            };
+            assert!(what.contains(want), "{k}: {what}");
+            assert_eq!(Diagnostic::from(err).code.as_str(), "DB0106", "{k} {want}");
+        }
+    }
+
     #[test]
     fn floorplan_round_trip_checkpoint() {
         use sc_core::geom::{Orient, Point, Rect};
