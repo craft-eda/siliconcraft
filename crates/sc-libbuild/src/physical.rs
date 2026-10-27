@@ -600,6 +600,7 @@ fn master(
             max_cap_ff: None,
             function: None,
             three_state: None,
+            thresholds: sc_db::library::PinThresholds::default(),
             shapes,
         });
     }

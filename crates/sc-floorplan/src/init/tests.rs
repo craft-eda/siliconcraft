@@ -81,6 +81,8 @@ fn library(sites: Vec<Site>, extra: Vec<Master>) -> Library {
         manufacturing_grid: 1,
         delay: DelayKind::Liberty,
         ref_slew: None,
+        thresholds: sc_db::library::Thresholds::default(),
+        source_units: None,
         inputs: Vec::new(),
         layers: vec![
             layer("met1", LayerKind::Routing, 0),

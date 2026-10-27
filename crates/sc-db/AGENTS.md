@@ -31,4 +31,5 @@ Layer 1, see `xtask/layers.toml`; may use `sc-mmap`, its same-layer exception. O
 - A `Txn` interns names only through `Txn::intern`, which refreshes `Txn::design().names`. A direct `db.intern` leaves the transaction view without the name and a lookup on it panics.
 - A new `Cmd` variant goes last, gets a row in `every_variant_golden_bytes` and updates the goldens in the same commit.
 - `RegionKind` is stored as a code in the checkpoint: `Fence` 0, `Guide` 1, `Plain` 2, `Inclusive` 3. `Inclusive` means its groups must be inside and other instances may be too (a DEF region with no `TYPE`). `Plain` has no placement rule and cannot be written to DEF. A new variant gets the next code; codes are never renumbered.
+- `Library.thresholds`, `Library.source_units` and `MasterPin.thresholds` are the last field of their structs. `Library::validate` checks percentages in (0, 100), lower slew threshold below upper and derate in (0, 1] as `SCL0009`, and an unordered pair as `SCL0010`.
 - Fits and queries use `libm`, so they give the same bits on every host.

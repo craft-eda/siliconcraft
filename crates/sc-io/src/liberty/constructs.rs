@@ -10,6 +10,11 @@ use crate::coverage::{Construct, construct_table};
 /// name with that prefix. Anything not listed is unknown (`LIB0006`).
 pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("library", ""; "time_unit", "capacitive_load_unit", "lu_table_template", "cell");
+    Supported("library", ""; "input_threshold_pct_rise", "input_threshold_pct_fall",
+        "output_threshold_pct_rise", "output_threshold_pct_fall",
+        "slew_lower_threshold_pct_rise", "slew_lower_threshold_pct_fall",
+        "slew_upper_threshold_pct_rise", "slew_upper_threshold_pct_fall",
+        "slew_derate_from_library");
     Supported("library", "only `table_lookup` is supported, and it is the default when absent";
         "delay_model");
     Supported("lu_table_template", ""; "variable_1", "variable_2", "index_1", "index_2");
@@ -21,7 +26,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("pin", ""; "direction", "capacitance", "rise_capacitance", "fall_capacitance",
         "max_transition", "max_capacitance", "clock", "function", "three_state", "timing",
         "clock_gate_clock_pin", "clock_gate_enable_pin", "clock_gate_test_pin",
-        "clock_gate_obs_pin", "clock_gate_out_pin");
+        "clock_gate_obs_pin", "clock_gate_out_pin", "input_threshold_pct_rise",
+        "input_threshold_pct_fall", "slew_lower_threshold_pct_rise",
+        "slew_lower_threshold_pct_fall", "slew_upper_threshold_pct_rise",
+        "slew_upper_threshold_pct_fall");
     Supported("timing", ""; "related_pin", "timing_type", "timing_sense", "when", "cell_rise",
         "cell_fall", "rise_transition", "fall_transition", "rise_constraint",
         "fall_constraint");
@@ -55,11 +63,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("library", "wire load data lost"; "wire_load", "wire_load_selection",
         "default_wire_load", "default_wire_load_mode", "wire_load_table", "k_process_wire_cap",
         "k_temp_rise_wire_resistance", "k_temp_wire_cap", "k_volt_wire_cap");
-    Ignored("library", "threshold setting lost"; "input_threshold_pct_rise",
-        "input_threshold_pct_fall", "output_threshold_pct_rise", "output_threshold_pct_fall",
-        "slew_lower_threshold_pct_rise", "slew_lower_threshold_pct_fall",
-        "slew_upper_threshold_pct_rise", "slew_upper_threshold_pct_fall");
-    Ignored("library", "variation data lost"; "slew_derate_from_library", "ocv_table_template",
+    Ignored("library", "variation data lost"; "ocv_table_template",
         "ocv_derate", "ocv_arc_depth", "va_parameters");
     Ignored("cell", "cell attribute lost"; "statetable", "is_level_shifter", "level_shifter_type",
         "is_isolation_cell", "always_on", "switch_cell_type", "dont_touch",
@@ -296,10 +300,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "fall_current_slope_before_threshold", "pulling_current",
         "rise_current_slope_after_threshold", "rise_current_slope_before_threshold");
     Ignored("pin", "threshold setting lost"; "fall_time_after_threshold",
-        "fall_time_before_threshold", "input_threshold_pct_fall", "input_threshold_pct_rise",
-        "rise_time_after_threshold", "rise_time_before_threshold", "slew_control",
-        "slew_lower_threshold_pct_fall", "slew_lower_threshold_pct_rise",
-        "slew_upper_threshold_pct_fall", "slew_upper_threshold_pct_rise");
+        "fall_time_before_threshold", "rise_time_after_threshold", "rise_time_before_threshold",
+        "slew_control");
     Ignored("pin", "operating point data lost"; "input_voltage", "output_voltage");
     Ignored("pin", "noise model lost"; "ccsn_first_stage", "ccsn_last_stage",
         "receiver_capacitance", "steady_state_resistance");

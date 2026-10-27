@@ -34,6 +34,86 @@ pub struct Library {
     pub families: Vec<Family>,
     /// Footprint classes, sorted by first member. A `FootprintId` is an index into this list.
     pub footprints: Vec<Footprint>,
+    /// The Liberty thresholds that define the slews and delays of the tables. They are
+    /// meaningful only for [`DelayKind::Liberty`]. A [`DelayKind::Unit`] library (Bookshelf) has
+    /// no slews and stores the published defaults.
+    pub thresholds: Thresholds,
+    /// The time and capacitance units of the Liberty source, in ps and fF. `None` for a
+    /// library without a Liberty source.
+    pub source_units: Option<SourceUnits>,
+}
+
+/// The Liberty thresholds of a library, in percent of the supply swing, and the slew derate.
+///
+/// Each field holds the value the library gives, or the default that the Liberty Reference
+/// Manual R-2020.09 publishes: 50 for the input and output thresholds (pp26 to 27, 29), 20 and
+/// 80 for the lower and upper slew thresholds (pp31, 32) and 1.0 for the derate (pp30 to 31).
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq)]
+pub struct Thresholds {
+    /// `input_threshold_pct_rise`.
+    pub input_rise_pct: f64,
+    /// `input_threshold_pct_fall`.
+    pub input_fall_pct: f64,
+    /// `output_threshold_pct_rise`.
+    pub output_rise_pct: f64,
+    /// `output_threshold_pct_fall`.
+    pub output_fall_pct: f64,
+    /// `slew_lower_threshold_pct_rise`.
+    pub slew_lower_rise_pct: f64,
+    /// `slew_lower_threshold_pct_fall`.
+    pub slew_lower_fall_pct: f64,
+    /// `slew_upper_threshold_pct_rise`.
+    pub slew_upper_rise_pct: f64,
+    /// `slew_upper_threshold_pct_fall`.
+    pub slew_upper_fall_pct: f64,
+    /// `slew_derate_from_library`.
+    pub slew_derate: f64,
+}
+
+impl Default for Thresholds {
+    /// The defaults of the Liberty Reference Manual R-2020.09 (pp26 to 32).
+    fn default() -> Self {
+        Self {
+            input_rise_pct: 50.0,
+            input_fall_pct: 50.0,
+            output_rise_pct: 50.0,
+            output_fall_pct: 50.0,
+            slew_lower_rise_pct: 20.0,
+            slew_lower_fall_pct: 20.0,
+            slew_upper_rise_pct: 80.0,
+            slew_upper_fall_pct: 80.0,
+            slew_derate: 1.0,
+        }
+    }
+}
+
+/// The pin-level thresholds a pin sets. Each set value overrides that attribute of the library
+/// only; the others come from [`Thresholds`]. The Liberty Reference Manual lists these six
+/// attributes at the pin level (pp253, 276 to 278).
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, Default, PartialEq)]
+pub struct PinThresholds {
+    /// `input_threshold_pct_rise` of the pin.
+    pub input_rise_pct: Option<f64>,
+    /// `input_threshold_pct_fall` of the pin.
+    pub input_fall_pct: Option<f64>,
+    /// `slew_lower_threshold_pct_rise` of the pin.
+    pub slew_lower_rise_pct: Option<f64>,
+    /// `slew_lower_threshold_pct_fall` of the pin.
+    pub slew_lower_fall_pct: Option<f64>,
+    /// `slew_upper_threshold_pct_rise` of the pin.
+    pub slew_upper_rise_pct: Option<f64>,
+    /// `slew_upper_threshold_pct_fall` of the pin.
+    pub slew_upper_fall_pct: Option<f64>,
+}
+
+/// The time and capacitance units of a Liberty source (`time_unit`, `capacitive_load_unit`),
+/// in the units of the library: ps and fF.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq)]
+pub struct SourceUnits {
+    /// One Liberty time unit in ps.
+    pub time_ps: f64,
+    /// One Liberty capacitance unit in fF.
+    pub cap_ff: f64,
 }
 
 /// How delays are computed for a library.
@@ -265,6 +345,8 @@ pub struct MasterPin {
     pub three_state: Option<Function>,
     /// Pin geometry, with the cell origin applied.
     pub shapes: Vec<Shape>,
+    /// The thresholds this pin sets, which override those of the library.
+    pub thresholds: PinThresholds,
 }
 
 /// The signal direction of a pin.

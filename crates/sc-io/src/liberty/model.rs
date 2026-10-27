@@ -14,12 +14,55 @@ pub struct Library {
     pub capacitive_load_unit: Option<Spanned<(Num, String)>>,
     /// `delay_model`.
     pub delay_model: Option<Spanned<String>>,
+    /// The threshold attributes and `slew_derate_from_library`.
+    pub thresholds: Thresholds,
     /// The `lu_table_template` groups.
     pub templates: Vec<Template>,
     /// The cells.
     pub cells: Vec<Cell>,
     /// The `library` group.
     pub span: Span,
+}
+
+/// The library-level threshold attributes, in percent of the supply swing, and
+/// `slew_derate_from_library`. A value not given is `None`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Thresholds {
+    /// `input_threshold_pct_rise`.
+    pub input_rise: Option<Spanned<Num>>,
+    /// `input_threshold_pct_fall`.
+    pub input_fall: Option<Spanned<Num>>,
+    /// `output_threshold_pct_rise`.
+    pub output_rise: Option<Spanned<Num>>,
+    /// `output_threshold_pct_fall`.
+    pub output_fall: Option<Spanned<Num>>,
+    /// `slew_lower_threshold_pct_rise`.
+    pub slew_lower_rise: Option<Spanned<Num>>,
+    /// `slew_lower_threshold_pct_fall`.
+    pub slew_lower_fall: Option<Spanned<Num>>,
+    /// `slew_upper_threshold_pct_rise`.
+    pub slew_upper_rise: Option<Spanned<Num>>,
+    /// `slew_upper_threshold_pct_fall`.
+    pub slew_upper_fall: Option<Spanned<Num>>,
+    /// `slew_derate_from_library`.
+    pub slew_derate: Option<Spanned<Num>>,
+}
+
+/// The pin-level threshold attributes. A value not given is `None`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PinThresholds {
+    /// `input_threshold_pct_rise`.
+    pub input_rise: Option<Spanned<Num>>,
+    /// `input_threshold_pct_fall`.
+    pub input_fall: Option<Spanned<Num>>,
+    /// `slew_lower_threshold_pct_rise`.
+    pub slew_lower_rise: Option<Spanned<Num>>,
+    /// `slew_lower_threshold_pct_fall`.
+    pub slew_lower_fall: Option<Spanned<Num>>,
+    /// `slew_upper_threshold_pct_rise`.
+    pub slew_upper_rise: Option<Spanned<Num>>,
+    /// `slew_upper_threshold_pct_fall`.
+    pub slew_upper_fall: Option<Spanned<Num>>,
 }
 
 /// A `lu_table_template` group.
@@ -135,6 +178,8 @@ pub struct Pin {
     pub function: Option<Spanned<String>>,
     /// `three_state`.
     pub three_state: Option<Spanned<String>>,
+    /// The pin-level threshold attributes.
+    pub thresholds: PinThresholds,
     /// The timing groups.
     pub timing: Vec<Timing>,
     /// The pin group.

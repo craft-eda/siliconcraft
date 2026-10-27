@@ -169,6 +169,15 @@ pub const LB0048: Code = Code::warning("LB0048");
 /// A clock-gating role is on a pin of the wrong direction.
 pub const LB0049: Code = Code::error("LB0049");
 
+/// A threshold or the slew derate is missing and the published default is used (note).
+pub const LB0050: Code = Code::note("LB0050");
+
+/// A threshold or the slew derate is out of range.
+pub const LB0051: Code = Code::error("LB0051");
+
+/// A lower slew threshold is not below the upper one of the same edge.
+pub const LB0052: Code = Code::error("LB0052");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -553,6 +562,36 @@ pub const CODES: &[CodeInfo] = &[
                       role and the pin. The cell is not stored as a clock gate and gets no \
                       sequential data. Severity: error.",
     },
+    CodeInfo {
+        code: LB0050,
+        summary: "threshold missing, published default used",
+        explanation: "The library does not set one of the threshold attributes or \
+                      `slew_derate_from_library`. The default of the Liberty Reference Manual \
+                      R-2020.09 is used: 50 percent for the input and output thresholds \
+                      (pp26 to 27, 29), 20 and 80 percent for the lower and upper slew \
+                      thresholds (pp31, 32) and 1.0 for the derate (pp30 to 31). The message names the \
+                      attribute, the value and the page. One note per attribute. \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: LB0051,
+        summary: "threshold out of range",
+        explanation: "A threshold of the library or of a pin is not strictly between 0 and 100 \
+                      percent, or `slew_derate_from_library` is not in (0, 1]. The range \
+                      ends are our reading of the Liberty Reference Manual R-2020.09, which \
+                      says \"between 0.0 and 100.0\" (pp26 to 32) and \"between 0.0 and 1.0\" \
+                      (p31) without naming the ends. The message names the attribute and the \
+                      value. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0052,
+        summary: "lower slew threshold not below the upper one",
+        explanation: "A lower slew threshold is equal to or above the upper slew threshold of \
+                      the same edge, so the slew window between them has no width. The \
+                      thresholds are those of the library or, for a pin, the pin values with \
+                      the library value for one the pin does not set. The message names both \
+                      attributes and values. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -568,9 +607,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0049 with no gap.
-        assert_eq!(CODES.len(), 49);
-        for n in 1..=49 {
+        // LB0001 to LB0052 with no gap.
+        assert_eq!(CODES.len(), 52);
+        for n in 1..=52 {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

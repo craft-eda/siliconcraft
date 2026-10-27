@@ -23,6 +23,18 @@ If the log term makes delay fall with slew inside the table range, that arc edge
 
 `Fit::at_slew(s)` reduces the plane to the logical-effort line `d = p + g*h` at a fixed slew. Sizing loops use that line. Timing uses the full plane with propagated slew.
 
+A slew in a Liberty table is the time between the lower and upper slew thresholds, and a delay is measured between the input and output thresholds. The library stores the thresholds, so a timer can relate its slews to the table slews (`Library.thresholds`):
+
+- `input_threshold_pct_rise`, `input_threshold_pct_fall`, `output_threshold_pct_rise` and `output_threshold_pct_fall` default to 50 percent (Liberty RM R-2020.09 pp26 to 27, 29).
+- `slew_lower_threshold_pct_rise` and `_fall` default to 20 percent, `slew_upper_threshold_pct_rise` and `_fall` to 80 percent (pp31, 32).
+- `slew_derate_from_library` defaults to 1.0 (pp30 to 31).
+
+A value the library does not set takes the default and gives note `LB0050` with the attribute and the page. Every percentage must lie strictly between 0 and 100 and the derate in (0, 1]; else `LB0051`. The lower slew threshold must be below the upper one for the same edge (equal is refused); else `LB0052`. The `.sclib` reader rejects the same as `SCL0009` and `SCL0010`. The reference says "between 0.0 and 100.0" and "between 0.0 and 1.0" without naming the ends; the open and closed ends above are our reading.
+
+A pin may set `input_threshold_pct_rise`, `input_threshold_pct_fall` and the four slew thresholds (pp253, 276 to 278). `MasterPin.thresholds` holds one optional value per attribute; a set value overrides that attribute only and the others come from the library. The lower and upper slew thresholds of a pin are checked against each other with the library value standing in for the one the pin does not set.
+
+`Library.source_units` holds the Liberty `time_unit` and `capacitive_load_unit` in ps and fF (for `1ns` and `1 pf`: 1000 and 1000). It is `None` for the synthetic library of a Bookshelf design, which has no Liberty source, no slews to which thresholds apply (its arcs are `DelayKind::Unit`) and the published defaults as thresholds, without a note.
+
 The knobs are hashed into the `.sclib` input hash. Their provenance is `measured`: they are the values this page's measurements chose.
 
 ## Evidence: sources

@@ -190,6 +190,7 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, shared: &Shared, ctx: &mut Ctx
             max_cap_ff: None,
             function: None,
             three_state: None,
+            thresholds: sc_db::library::PinThresholds::default(),
             shapes: vec![Shape {
                 layer: LayerId::new(0),
                 rect: Rect::new(at, at),
@@ -336,6 +337,8 @@ pub fn build_synthetic(
             delay_ps: knobs.unit_delay_ps,
         },
         ref_slew: None,
+        thresholds: sc_db::library::Thresholds::default(),
+        source_units: None,
         inputs: files
             .iter()
             .map(|f| InputDigest {
@@ -461,6 +464,27 @@ mod tests {
         assert_eq!(m.class, MasterClass::Core);
         assert!(!m.has_liberty);
         assert_eq!(b.library.dbu_per_micron, 2);
+    }
+
+    #[test]
+    fn synthetic_library_has_published_thresholds_and_no_source_units() {
+        let src = source(vec![cell(
+            (2.0, 2.0),
+            vec![pin("a", (0.0, 0.0), PinDirection::Input)],
+        )]);
+        let b = build_synthetic(&src, &[file(b"x")], &SyntheticKnobs::default(), "t").unwrap();
+        assert_eq!(b.library.thresholds, sc_db::library::Thresholds::default());
+        assert_eq!(b.library.source_units, None);
+        assert!(
+            b.diags.iter().all(|d| d.code().as_str() != "LB0050"),
+            "{:?}",
+            b.diags
+        );
+        for m in &b.library.masters {
+            for p in &m.pins {
+                assert_eq!(p.thresholds, sc_db::library::PinThresholds::default());
+            }
+        }
     }
 
     #[test]

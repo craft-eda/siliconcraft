@@ -33,6 +33,7 @@ fn pin(name: &str, dir: PinDirection, function: Option<bool>, cap_ff: f64) -> Ma
             bits: u64::from(v),
         }),
         three_state: None,
+        thresholds: sc_db::library::PinThresholds::default(),
         shapes: Vec::new(),
     }
 }
@@ -84,6 +85,8 @@ fn library(mut masters: Vec<Master>) -> Library {
         manufacturing_grid: 5,
         delay: DelayKind::Liberty,
         ref_slew: None,
+        thresholds: sc_db::library::Thresholds::default(),
+        source_units: None,
         inputs: Vec::new(),
         layers: Vec::new(),
         sites: Vec::new(),

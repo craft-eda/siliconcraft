@@ -1190,6 +1190,7 @@ pub(in crate::def) mod tests {
             max_cap_ff: None,
             function: None,
             three_state: None,
+            thresholds: sc_db::library::PinThresholds::default(),
             shapes: vec![],
         }
     }
@@ -1264,6 +1265,8 @@ pub(in crate::def) mod tests {
             manufacturing_grid: 5,
             delay: DelayKind::Unit { delay_ps: 1.0 },
             ref_slew: None,
+            thresholds: sc_db::library::Thresholds::default(),
+            source_units: None,
             inputs: vec![],
             layers: vec![layer("M1"), layer("M2")],
             sites: vec![Site {

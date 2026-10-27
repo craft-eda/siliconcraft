@@ -11,7 +11,10 @@ pub use crate::codes::{
     LIB0011, LIB0012,
 };
 pub use constructs::CONSTRUCTS;
-pub use model::{Cell, Library, PgPin, Pin, Seq, SeqKind, Table, TableKind, Template, Timing};
+pub use model::{
+    Cell, Library, PgPin, Pin, PinThresholds, Seq, SeqKind, Table, TableKind, Template, Thresholds,
+    Timing,
+};
 pub use read::read;
 
 /// The inventory of the Liberty references: one line per construct (see the file header).

@@ -12,6 +12,7 @@ pub use intern::ArcInterner;
 pub use model::{
     Aig, ArcKind, ClockGate, DelayKind, Direction, Family, Fit, FittedDelay, FnVar, Footprint,
     Function, GateEdge, GateTest, InputDigest, InputRole, Layer, LayerKind, Library, Line, Master,
-    MasterClass, MasterPin, Nldm, PinDirection, PinUse, RefSlew, RefSlewSource, Sense, SeqKind,
-    Sequential, Shape, Site, SiteClass, SlewFit, Symmetry, Table, TableVar, TimingArc,
+    MasterClass, MasterPin, Nldm, PinDirection, PinThresholds, PinUse, RefSlew, RefSlewSource,
+    Sense, SeqKind, Sequential, Shape, Site, SiteClass, SlewFit, SourceUnits, Symmetry, Table,
+    TableVar, Thresholds, TimingArc,
 };

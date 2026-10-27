@@ -1,9 +1,11 @@
 //! Liberty unit scaling: the decimal exponent that turns a Liberty number into ps or fF.
 
+use sc_db::library::{SourceUnits, Thresholds};
+use sc_io::Spanned;
 use sc_io::liberty::Library;
 use sc_io::num::Num;
 
-use crate::codes::{LB0001, LB0020};
+use crate::codes::{LB0001, LB0020, LB0050, LB0051, LB0052};
 use crate::ctx::Ctx;
 
 /// The largest magnitude a table axis point or value may have, in ps or fF. A value above it
@@ -32,6 +34,213 @@ pub(crate) fn from_liberty(lib: &Library, file: &str, ctx: &mut Ctx) -> Option<L
     Some(LibertyUnits {
         time_exp10: time?,
         cap_exp10: cap?,
+    })
+}
+
+/// `10^e` for the exponents `from_liberty` can return (time 0 to 3, capacitance -6 to 9). The
+/// values are literals, so they are exact.
+fn pow10(e: i32) -> Option<f64> {
+    const POW10: [f64; 16] = [
+        1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1, 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9,
+    ];
+    POW10.get(usize::try_from(e.checked_add(6)?).ok()?).copied()
+}
+
+/// One Liberty time and capacitance unit in ps and fF. `None` for an exponent outside the table,
+/// which `from_liberty` never returns.
+pub(crate) fn source_units(u: LibertyUnits) -> Option<SourceUnits> {
+    Some(SourceUnits {
+        time_ps: pow10(u.time_exp10)?,
+        cap_ff: pow10(u.cap_exp10)?,
+    })
+}
+
+/// A library-level threshold or the derate: the attribute name, the value the library gives, the
+/// published default, the Liberty RM R-2020.09 pages of the default and its range.
+///
+/// The range ends are our reading of the RM, which says "between 0.0 and 100.0" for a threshold
+/// and "between 0.0 and 1.0" for the derate without saying whether the ends belong to it. A
+/// threshold at 0 or 100 percent, or a derate of 0, has no meaning, so the lower end is always
+/// excluded; the derate may be 1.0, which is also its default, and a threshold may not be 100.
+struct Row<'a> {
+    name: &'static str,
+    given: &'a Option<Spanned<Num>>,
+    default: f64,
+    page: &'static str,
+    max: f64,
+    max_inclusive: bool,
+}
+
+impl Row<'_> {
+    fn in_range(&self, value: f64) -> bool {
+        value > 0.0
+            && if self.max_inclusive {
+                value <= self.max
+            } else {
+                value < self.max
+            }
+    }
+
+    /// The range as interval text, such as `(0, 100)`.
+    fn range(&self) -> String {
+        let close = if self.max_inclusive { ']' } else { ')' };
+        format!("(0, {}{close}", self.max)
+    }
+}
+
+/// The nine rows of the library-level thresholds and the derate, with the published defaults.
+fn rows(t: &sc_io::liberty::Thresholds) -> [Row<'_>; 9] {
+    let d = Thresholds::default();
+    let pct = |name, given, default, page| Row {
+        name,
+        given,
+        default,
+        page,
+        max: 100.0,
+        max_inclusive: false,
+    };
+    [
+        pct(
+            "input_threshold_pct_rise",
+            &t.input_rise,
+            d.input_rise_pct,
+            "pp26-27",
+        ),
+        pct(
+            "input_threshold_pct_fall",
+            &t.input_fall,
+            d.input_fall_pct,
+            "p26",
+        ),
+        pct(
+            "output_threshold_pct_rise",
+            &t.output_rise,
+            d.output_rise_pct,
+            "p29",
+        ),
+        pct(
+            "output_threshold_pct_fall",
+            &t.output_fall,
+            d.output_fall_pct,
+            "p29",
+        ),
+        pct(
+            "slew_lower_threshold_pct_rise",
+            &t.slew_lower_rise,
+            d.slew_lower_rise_pct,
+            "p31",
+        ),
+        pct(
+            "slew_lower_threshold_pct_fall",
+            &t.slew_lower_fall,
+            d.slew_lower_fall_pct,
+            "p31",
+        ),
+        pct(
+            "slew_upper_threshold_pct_rise",
+            &t.slew_upper_rise,
+            d.slew_upper_rise_pct,
+            "p32",
+        ),
+        pct(
+            "slew_upper_threshold_pct_fall",
+            &t.slew_upper_fall,
+            d.slew_upper_fall_pct,
+            "p32",
+        ),
+        Row {
+            name: "slew_derate_from_library",
+            given: &t.slew_derate,
+            default: d.slew_derate,
+            page: "pp30-31",
+            max: 1.0,
+            max_inclusive: true,
+        },
+    ]
+}
+
+/// Reads the thresholds and `slew_derate_from_library` of the library.
+///
+/// A missing one takes the published default and is `LB0050`. A percentage outside (0, 100) or a
+/// derate outside (0, 1] is `LB0051`; a lower slew threshold that is not below the upper one of
+/// the same edge is `LB0052`. Either gives `None`.
+pub(crate) fn thresholds(lib: &Library, file: &str, ctx: &mut Ctx) -> Option<Thresholds> {
+    let t = &lib.thresholds;
+    let mut ok = true;
+    let mut v = [0.0; 9];
+    for (r, out) in rows(t).iter().zip(&mut v) {
+        let Some(g) = r.given else {
+            ctx.emit(
+                LB0050,
+                format!(
+                    "no {}; using {} (Liberty RM R-2020.09 {})",
+                    r.name, r.default, r.page
+                ),
+                Some(lib.span.loc(file)),
+            );
+            *out = r.default;
+            continue;
+        };
+        *out = g.value.value;
+        if !r.in_range(*out) {
+            ctx.emit(
+                LB0051,
+                format!("{} is {}, outside {}", r.name, out, r.range()),
+                Some(g.span.loc(file)),
+            );
+            ok = false;
+        }
+    }
+    let [
+        input_rise_pct,
+        input_fall_pct,
+        output_rise_pct,
+        output_fall_pct,
+        slew_lower_rise_pct,
+        slew_lower_fall_pct,
+        slew_upper_rise_pct,
+        slew_upper_fall_pct,
+        slew_derate,
+    ] = v;
+    if !ok {
+        return None;
+    }
+    for (lower, upper, given, edge) in [
+        (
+            slew_lower_rise_pct,
+            slew_upper_rise_pct,
+            &t.slew_lower_rise,
+            "rise",
+        ),
+        (
+            slew_lower_fall_pct,
+            slew_upper_fall_pct,
+            &t.slew_lower_fall,
+            "fall",
+        ),
+    ] {
+        if lower >= upper {
+            let at = given.as_ref().map_or(lib.span, |g| g.span);
+            ctx.emit(
+                LB0052,
+                format!(
+                    "slew_lower_threshold_pct_{edge} {lower} is not below slew_upper_threshold_pct_{edge} {upper}"
+                ),
+                Some(at.loc(file)),
+            );
+            ok = false;
+        }
+    }
+    ok.then_some(Thresholds {
+        input_rise_pct,
+        input_fall_pct,
+        output_rise_pct,
+        output_fall_pct,
+        slew_lower_rise_pct,
+        slew_lower_fall_pct,
+        slew_upper_rise_pct,
+        slew_upper_fall_pct,
+        slew_derate,
     })
 }
 
@@ -172,5 +381,190 @@ mod tests {
         let (u, d) = run("capacitive_load_unit (1, pf);");
         assert_eq!(u.unwrap().time_exp10, 3);
         assert_eq!(d, ["LB0020"]);
+    }
+
+    fn thresholds_of(header: &str) -> (Option<Thresholds>, Vec<(String, String)>) {
+        let src = format!("library (t) {{\n{header}\n}}\n");
+        let lib = sc_io::liberty::read(src.as_bytes(), "t.lib").unwrap().0;
+        let mut ctx = Ctx::new();
+        let t = thresholds(&lib, "t.lib", &mut ctx);
+        let d = ctx
+            .finish()
+            .iter()
+            .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
+            .collect();
+        (t, d)
+    }
+
+    const ALL: &str = "input_threshold_pct_rise : 50; input_threshold_pct_fall : 50;\n\
+        output_threshold_pct_rise : 50; output_threshold_pct_fall : 50;\n\
+        slew_lower_threshold_pct_rise : 20; slew_lower_threshold_pct_fall : 20;\n\
+        slew_upper_threshold_pct_rise : 80; slew_upper_threshold_pct_fall : 80;\n\
+        slew_derate_from_library : 1.0;";
+
+    #[test]
+    fn thresholds_read_from_library_group() {
+        let h = ALL.replace(
+            "slew_lower_threshold_pct_rise : 20",
+            "slew_lower_threshold_pct_rise : 30",
+        );
+        let (t, d) = thresholds_of(&h);
+        let t = t.unwrap();
+        assert_eq!(t.slew_lower_rise_pct.to_bits(), 30.0_f64.to_bits());
+        assert_eq!(t.slew_lower_fall_pct.to_bits(), 20.0_f64.to_bits());
+        assert_eq!(t.slew_upper_rise_pct.to_bits(), 80.0_f64.to_bits());
+        assert!(d.is_empty(), "{d:?}");
+    }
+
+    #[test]
+    fn missing_thresholds_take_published_defaults_with_lb0050() {
+        let (t, d) = thresholds_of("");
+        assert_eq!(t, Some(Thresholds::default()));
+        assert_eq!(d.len(), 9, "{d:?}");
+        assert!(d.iter().all(|(c, _)| c == "LB0050"), "{d:?}");
+        let msg = |name: &str| {
+            &d.iter()
+                .find(|(_, m)| m.contains(name))
+                .unwrap_or_else(|| panic!("no note for {name}: {d:?}"))
+                .1
+        };
+        assert_eq!(
+            msg("slew_upper_threshold_pct_rise"),
+            "no slew_upper_threshold_pct_rise; using 80 (Liberty RM R-2020.09 p32)"
+        );
+        assert!(
+            msg("slew_lower_threshold_pct_fall").contains("using 20 (Liberty RM R-2020.09 p31)")
+        );
+        assert!(
+            msg("input_threshold_pct_rise").contains("using 50 (Liberty RM R-2020.09 pp26-27)")
+        );
+        assert!(msg("output_threshold_pct_fall").contains("using 50 (Liberty RM R-2020.09 p29)"));
+        assert!(msg("slew_derate_from_library").contains("using 1 (Liberty RM R-2020.09 pp30-31)"));
+    }
+
+    #[test]
+    fn one_missing_threshold_gives_one_note() {
+        let h = ALL.replace("slew_upper_threshold_pct_fall : 80;", "");
+        let (t, d) = thresholds_of(&h);
+        assert_eq!(t, Some(Thresholds::default()));
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].0, "LB0050");
+        assert!(
+            d[0].1.contains("slew_upper_threshold_pct_fall"),
+            "{}",
+            d[0].1
+        );
+    }
+
+    #[test]
+    fn lower_above_upper_is_lb0052() {
+        let h = ALL.replace(
+            "slew_lower_threshold_pct_fall : 20",
+            "slew_lower_threshold_pct_fall : 85",
+        );
+        let (t, d) = thresholds_of(&h);
+        assert_eq!(t, None);
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].0, "LB0052");
+        assert_eq!(
+            d[0].1,
+            "slew_lower_threshold_pct_fall 85 is not below slew_upper_threshold_pct_fall 80"
+        );
+    }
+
+    #[test]
+    fn lower_equal_to_upper_is_lb0052() {
+        // Equal thresholds give a zero-width slew window, so they are refused.
+        for edge in ["rise", "fall"] {
+            let h = ALL.replace(
+                &format!("slew_lower_threshold_pct_{edge} : 20"),
+                &format!("slew_lower_threshold_pct_{edge} : 80"),
+            );
+            let (t, d) = thresholds_of(&h);
+            assert_eq!(t, None, "{edge}");
+            assert_eq!(d.len(), 1, "{edge}: {d:?}");
+            assert_eq!(d[0].0, "LB0052", "{edge}");
+            assert_eq!(
+                d[0].1,
+                format!(
+                    "slew_lower_threshold_pct_{edge} 80 is not below slew_upper_threshold_pct_{edge} 80"
+                )
+            );
+        }
+        // One step below is fine.
+        let h = ALL.replace(
+            "slew_lower_threshold_pct_rise : 20",
+            "slew_lower_threshold_pct_rise : 79",
+        );
+        assert!(thresholds_of(&h).0.is_some());
+    }
+
+    #[test]
+    fn derate_of_one_is_allowed_and_a_threshold_of_100_is_not() {
+        assert!(thresholds_of(ALL).0.is_some());
+        let h = ALL.replace(
+            "slew_upper_threshold_pct_fall : 80",
+            "slew_upper_threshold_pct_fall : 100",
+        );
+        let (t, d) = thresholds_of(&h);
+        assert_eq!(t, None);
+        assert_eq!(
+            d[0].1,
+            "slew_upper_threshold_pct_fall is 100, outside (0, 100)"
+        );
+    }
+
+    #[test]
+    fn out_of_range_values_are_lb0051() {
+        for (from, to, name) in [
+            (
+                "input_threshold_pct_rise : 50",
+                "input_threshold_pct_rise : 0",
+                "input_threshold_pct_rise",
+            ),
+            (
+                "output_threshold_pct_fall : 50",
+                "output_threshold_pct_fall : 100",
+                "output_threshold_pct_fall",
+            ),
+            (
+                "slew_upper_threshold_pct_rise : 80",
+                "slew_upper_threshold_pct_rise : 120",
+                "slew_upper_threshold_pct_rise",
+            ),
+            (
+                "slew_derate_from_library : 1.0",
+                "slew_derate_from_library : 1.5",
+                "slew_derate_from_library",
+            ),
+            (
+                "slew_derate_from_library : 1.0",
+                "slew_derate_from_library : 0",
+                "slew_derate_from_library",
+            ),
+        ] {
+            let (t, d) = thresholds_of(&ALL.replace(from, to));
+            assert_eq!(t, None, "{to}");
+            assert_eq!(d.len(), 1, "{to}: {d:?}");
+            assert_eq!(d[0].0, "LB0051", "{to}");
+            assert!(d[0].1.starts_with(&format!("{name} is ")), "{}", d[0].1);
+        }
+    }
+
+    #[test]
+    fn source_units_recorded() {
+        for (t, c, ps, ff) in [
+            ("1ns", "1, pf", 1000.0, 1000.0),
+            ("1ps", "1, ff", 1.0, 1.0),
+            ("100ps", "0.1, pf", 100.0, 100.0),
+            ("10ps", "1e-3, pf", 10.0, 1.0),
+        ] {
+            let (u, _) = run(&format!(
+                "time_unit : \"{t}\";\ncapacitive_load_unit ({c});"
+            ));
+            let s = source_units(u.unwrap()).unwrap();
+            assert_eq!(s.time_ps.to_bits(), f64::to_bits(ps), "{t}");
+            assert_eq!(s.cap_ff.to_bits(), f64::to_bits(ff), "{c}");
+        }
     }
 }

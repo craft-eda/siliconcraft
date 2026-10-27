@@ -1387,6 +1387,8 @@ mod tests {
             manufacturing_grid: 1,
             delay: sc_db::library::DelayKind::Liberty,
             ref_slew: None,
+            thresholds: sc_db::library::Thresholds::default(),
+            source_units: None,
             inputs: vec![],
             layers: vec![],
             sites: vec![],

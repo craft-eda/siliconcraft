@@ -8,7 +8,8 @@ use crate::codes::{
 use crate::coverage::{Support, Tally};
 use crate::liberty::constructs;
 use crate::liberty::model::{
-    Cell, Library, PgPin, Pin, Seq, SeqKind, Table, TableKind, Template, Timing,
+    Cell, Library, PgPin, Pin, PinThresholds, Seq, SeqKind, Table, TableKind, Template, Thresholds,
+    Timing,
 };
 use crate::liberty::scan::{Event, Scanner, Value, ValueKind};
 use crate::num::Num;
@@ -156,6 +157,14 @@ fn nums(args: &[Value<'_>]) -> Res<Vec<Num>> {
     Ok(out)
 }
 
+/// The number of a simple attribute with the span of the statement.
+fn num_at(stmt: &Stmt<'_, '_>, span: Span) -> Res<Spanned<Num>> {
+    Ok(Spanned {
+        value: num(simple(stmt)?)?,
+        span,
+    })
+}
+
 fn simple<'v, 'a>(stmt: &Stmt<'v, 'a>) -> Res<&'v Value<'a>> {
     match stmt {
         Stmt::Simple(v) => Ok(v),
@@ -190,6 +199,23 @@ fn library_attr(l: &mut Library, name: &str, stmt: &Stmt<'_, '_>, span: Span) ->
                 span,
             });
         }
+        "input_threshold_pct_rise" => l.thresholds.input_rise = Some(num_at(stmt, span)?),
+        "input_threshold_pct_fall" => l.thresholds.input_fall = Some(num_at(stmt, span)?),
+        "output_threshold_pct_rise" => l.thresholds.output_rise = Some(num_at(stmt, span)?),
+        "output_threshold_pct_fall" => l.thresholds.output_fall = Some(num_at(stmt, span)?),
+        "slew_lower_threshold_pct_rise" => {
+            l.thresholds.slew_lower_rise = Some(num_at(stmt, span)?);
+        }
+        "slew_lower_threshold_pct_fall" => {
+            l.thresholds.slew_lower_fall = Some(num_at(stmt, span)?);
+        }
+        "slew_upper_threshold_pct_rise" => {
+            l.thresholds.slew_upper_rise = Some(num_at(stmt, span)?);
+        }
+        "slew_upper_threshold_pct_fall" => {
+            l.thresholds.slew_upper_fall = Some(num_at(stmt, span)?);
+        }
+        "slew_derate_from_library" => l.thresholds.slew_derate = Some(num_at(stmt, span)?),
         "delay_model" => {
             let m = spanned(simple(stmt)?)?;
             let ok = m.value == "table_lookup";
@@ -241,7 +267,7 @@ fn seq_attr(s: &mut Seq, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
     Ok(())
 }
 
-fn pin_attr(p: &mut Pin, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+fn pin_attr(p: &mut Pin, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
     let v = simple(stmt)?;
     match name {
         "direction" => p.direction = Some(text(v)?),
@@ -258,6 +284,20 @@ fn pin_attr(p: &mut Pin, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
         "clock_gate_out_pin" => p.clock_gate_out_pin = Some(boolean(v)?),
         "function" => p.function = Some(spanned(v)?),
         "three_state" => p.three_state = Some(spanned(v)?),
+        "input_threshold_pct_rise" => p.thresholds.input_rise = Some(num_at(stmt, span)?),
+        "input_threshold_pct_fall" => p.thresholds.input_fall = Some(num_at(stmt, span)?),
+        "slew_lower_threshold_pct_rise" => {
+            p.thresholds.slew_lower_rise = Some(num_at(stmt, span)?);
+        }
+        "slew_lower_threshold_pct_fall" => {
+            p.thresholds.slew_lower_fall = Some(num_at(stmt, span)?);
+        }
+        "slew_upper_threshold_pct_rise" => {
+            p.thresholds.slew_upper_rise = Some(num_at(stmt, span)?);
+        }
+        "slew_upper_threshold_pct_fall" => {
+            p.thresholds.slew_upper_fall = Some(num_at(stmt, span)?);
+        }
         _ => return Err(Problem::bad("unexpected statement shape")),
     }
     Ok(())
@@ -292,7 +332,7 @@ fn attr(f: &mut Frame, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
         Frame::Library(x) => library_attr(x, name, stmt, span),
         Frame::Template(x) => template_attr(x, name, stmt),
         Frame::Cell(x) => cell_attr(x, name, stmt),
-        Frame::Pin(x) => pin_attr(x, name, stmt),
+        Frame::Pin(x) => pin_attr(x, name, stmt, span),
         Frame::Seq(x) => seq_attr(x, name, stmt),
         Frame::Timing(x) => timing_attr(x, name, stmt),
         Frame::Table(_, x) => table_attr(x, name, stmt),
@@ -336,6 +376,7 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
         clock_gate_out_pin: None,
         function: None,
         three_state: None,
+        thresholds: PinThresholds::default(),
         timing: Vec::new(),
         span,
     };
@@ -465,6 +506,7 @@ impl<'f> Reader<'f> {
                         time_unit: None,
                         capacitive_load_unit: None,
                         delay_model: None,
+                        thresholds: Thresholds::default(),
                         templates: Vec::new(),
                         cells: Vec::new(),
                         span,
@@ -731,6 +773,46 @@ library (tiny) {
   }
 }
 "#;
+
+    #[test]
+    fn reads_threshold_attributes() {
+        let src = "library (l) {\n delay_model : table_lookup;\n input_threshold_pct_rise : 40;\n input_threshold_pct_fall : 60;\n \
+            output_threshold_pct_rise : 45;\n output_threshold_pct_fall : 55;\n \
+            slew_lower_threshold_pct_rise : 10;\n slew_lower_threshold_pct_fall : 12;\n \
+            slew_upper_threshold_pct_rise : 90;\n slew_upper_threshold_pct_fall : 88;\n \
+            slew_derate_from_library : 0.5;\n \
+            cell (c) { pin (a) { input_threshold_pct_rise : 30; slew_upper_threshold_pct_fall : 70; } } }";
+        let (lib, diags) = read(src.as_bytes(), "t.lib").unwrap();
+        assert!(diags.is_empty(), "{diags:?}");
+        let v = |n: &Option<Spanned<Num>>| n.as_ref().map(|n| n.value.value);
+        let t = &lib.thresholds;
+        assert_eq!(v(&t.input_rise), Some(40.0));
+        assert_eq!(v(&t.input_fall), Some(60.0));
+        assert_eq!(v(&t.output_rise), Some(45.0));
+        assert_eq!(v(&t.output_fall), Some(55.0));
+        assert_eq!(v(&t.slew_lower_rise), Some(10.0));
+        assert_eq!(v(&t.slew_lower_fall), Some(12.0));
+        assert_eq!(v(&t.slew_upper_rise), Some(90.0));
+        assert_eq!(v(&t.slew_upper_fall), Some(88.0));
+        assert_eq!(v(&t.slew_derate), Some(0.5));
+        let p = &lib.cells[0].pins[0].thresholds;
+        assert_eq!(v(&p.input_rise), Some(30.0));
+        assert_eq!(v(&p.slew_upper_fall), Some(70.0));
+        assert_eq!(v(&p.input_fall), None);
+        assert_eq!(v(&p.slew_lower_rise), None);
+    }
+
+    #[test]
+    fn threshold_that_is_not_a_number_is_lib0007() {
+        let src = "library (l) { slew_lower_threshold_pct_rise : high; }";
+        let d = read(src.as_bytes(), "t.lib").unwrap_err();
+        assert_eq!(d[0].code().as_str(), "LIB0007");
+        assert!(
+            d[0].message.contains("slew_lower_threshold_pct_rise"),
+            "{}",
+            d[0].message
+        );
+    }
 
     #[test]
     fn reads_minimal_cell() {

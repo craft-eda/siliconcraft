@@ -10,7 +10,7 @@ use std::sync::Arc;
 use sc_api::diag::{Code, Diagnostic};
 use sc_db::library::{
     ArcKind, ClockGate, FnVar, Function, GateEdge, GateTest, Master, MasterPin, Nldm, PinDirection,
-    PinUse, Sense, SeqKind, Sequential, Table, TableVar, TimingArc,
+    PinThresholds, PinUse, Sense, SeqKind, Sequential, Table, TableVar, Thresholds, TimingArc,
 };
 use sc_io::liberty::{Cell, Library, Pin, SeqKind as LibSeqKind, TableKind, Timing};
 use sc_io::liberty::{Table as LibTable, Template, expr};
@@ -20,7 +20,7 @@ use sc_io::{Span, Spanned};
 use crate::codes::{
     LB0007, LB0008, LB0010, LB0015, LB0016, LB0017, LB0018, LB0019, LB0020, LB0021, LB0022, LB0023,
     LB0024, LB0025, LB0026, LB0030, LB0039, LB0040, LB0041, LB0044, LB0045, LB0046, LB0047, LB0048,
-    LB0049,
+    LB0049, LB0051, LB0052,
 };
 use crate::ctx::Ctx;
 use crate::function::{self, Unate};
@@ -30,6 +30,7 @@ struct Env<'a> {
     lib: &'a Library,
     file: &'a str,
     units: LibertyUnits,
+    thresholds: &'a Thresholds,
 }
 
 /// Fills the electrical fields of `masters` from the cells of `lib`.
@@ -43,10 +44,16 @@ pub(crate) fn apply(
     lib: &Library,
     file: &str,
     units: LibertyUnits,
+    thresholds: &Thresholds,
     masters: &mut [Master],
     ctx: &mut Ctx,
 ) {
-    let env = Env { lib, file, units };
+    let env = Env {
+        lib,
+        file,
+        units,
+        thresholds,
+    };
     let mut seen: HashSet<&str> = HashSet::new();
     for cell in &lib.cells {
         if !seen.insert(cell.name.as_str()) {
@@ -217,6 +224,7 @@ fn pin_fields(env: &Env<'_>, cell: &Cell, p: &Pin, mp: &mut MasterPin, ctx: &mut
     mp.fall_cap_ff = get(&p.fall_capacitance, cap, "fall_capacitance");
     mp.max_transition_ps = get(&p.max_transition, time, "max_transition");
     mp.max_cap_ff = get(&p.max_capacitance, cap, "max_capacitance");
+    mp.thresholds = pin_thresholds(env, p, ctx);
     let derived = match (mp.rise_cap_ff, mp.fall_cap_ff) {
         (Some(r), Some(f)) => Some(r.max(f)),
         (r, f) => r.or(f),
@@ -238,6 +246,67 @@ fn pin_fields(env: &Env<'_>, cell: &Cell, p: &Pin, mp: &mut MasterPin, ctx: &mut
             Some(p.span.loc(env.file)),
         );
     }
+}
+
+/// The thresholds a pin sets. Each must be strictly between 0 and 100 percent, and the lower and
+/// upper slew thresholds of an edge, with the library value for the one the pin does not set,
+/// must be ordered; else `LB0051` and the pin keeps no override. A value the pin does not set
+/// stays `None`: the library value applies.
+fn pin_thresholds(env: &Env<'_>, p: &Pin, ctx: &mut Ctx) -> PinThresholds {
+    let t = &p.thresholds;
+    let mut ok = true;
+    let mut get = |g: &Option<Spanned<Num>>, name: &str| -> Option<f64> {
+        let g = g.as_ref()?;
+        let v = g.value.value;
+        if v > 0.0 && v < 100.0 {
+            Some(v)
+        } else {
+            ctx.emit(
+                LB0051,
+                format!("pin {} {name} is {v}, outside (0, 100)", p.name),
+                Some(g.span.loc(env.file)),
+            );
+            ok = false;
+            None
+        }
+    };
+    let out = PinThresholds {
+        input_rise_pct: get(&t.input_rise, "input_threshold_pct_rise"),
+        input_fall_pct: get(&t.input_fall, "input_threshold_pct_fall"),
+        slew_lower_rise_pct: get(&t.slew_lower_rise, "slew_lower_threshold_pct_rise"),
+        slew_lower_fall_pct: get(&t.slew_lower_fall, "slew_lower_threshold_pct_fall"),
+        slew_upper_rise_pct: get(&t.slew_upper_rise, "slew_upper_threshold_pct_rise"),
+        slew_upper_fall_pct: get(&t.slew_upper_fall, "slew_upper_threshold_pct_fall"),
+    };
+    if !ok {
+        return PinThresholds::default();
+    }
+    let lib = env.thresholds;
+    for (lo, hi, edge) in [
+        (
+            out.slew_lower_rise_pct.unwrap_or(lib.slew_lower_rise_pct),
+            out.slew_upper_rise_pct.unwrap_or(lib.slew_upper_rise_pct),
+            "rise",
+        ),
+        (
+            out.slew_lower_fall_pct.unwrap_or(lib.slew_lower_fall_pct),
+            out.slew_upper_fall_pct.unwrap_or(lib.slew_upper_fall_pct),
+            "fall",
+        ),
+    ] {
+        if lo >= hi {
+            ctx.emit(
+                LB0052,
+                format!(
+                    "pin {}: slew_lower_threshold_pct_{edge} {lo} is not below slew_upper_threshold_pct_{edge} {hi}",
+                    p.name
+                ),
+                Some(p.span.loc(env.file)),
+            );
+            return PinThresholds::default();
+        }
+    }
+    out
 }
 
 /// Parses and lowers one function text. An error is reported and gives `None`.
@@ -1078,9 +1147,22 @@ pub(crate) mod tests {
         let mut masters = masters_of(lef_src);
         let mut ctx = Ctx::new();
         if let Some(u) = units::from_liberty(&lib, "t.lib", &mut ctx) {
-            apply(&lib, "t.lib", u, &mut masters, &mut ctx);
+            let t = library_thresholds(&lib, "t.lib", &mut ctx);
+            apply(&lib, "t.lib", u, &t, &mut masters, &mut ctx);
         }
         (masters, ctx.finish())
+    }
+
+    /// The library thresholds, without the notes for the defaults (the fixtures leave them out).
+    fn library_thresholds(lib: &sc_io::liberty::Library, file: &str, ctx: &mut Ctx) -> Thresholds {
+        let mut scratch = Ctx::new();
+        let t = units::thresholds(lib, file, &mut scratch);
+        for d in scratch.finish() {
+            if d.code().as_str() != "LB0050" {
+                ctx.push(d);
+            }
+        }
+        t.unwrap_or_default()
     }
 
     fn codes(d: &[Diagnostic]) -> Vec<&str> {
@@ -1499,6 +1581,76 @@ pub(crate) mod tests {
         assert_eq!(m.pins[0].rise_cap_ff.unwrap().to_bits(), 3.0_f64.to_bits());
         assert_eq!(m.pins[1].direction, PinDirection::Output);
         assert_eq!(m.area_um2, Some(0.0));
+    }
+
+    const THRESHOLDS: &str = "slew_lower_threshold_pct_rise : 20; slew_lower_threshold_pct_fall : 20; slew_upper_threshold_pct_rise : 80; slew_upper_threshold_pct_fall : 80;";
+
+    fn header_with_thresholds() -> String {
+        format!("{NS_PF}\n{THRESHOLDS}")
+    }
+
+    #[test]
+    fn pin_threshold_overrides_library() {
+        let cell = "cell (inv) { pin (A) { direction : input; capacitance : 1; input_threshold_pct_rise : 40; slew_upper_threshold_pct_fall : 70; } pin (Y) { direction : output; } }";
+        let (m, d) = run(&header_with_thresholds(), cell, INV_LEF);
+        assert!(codes(&d).is_empty(), "{d:?}");
+        let t = m[0].pins[0].thresholds;
+        assert_eq!(t.input_rise_pct, Some(40.0));
+        assert_eq!(t.slew_upper_fall_pct, Some(70.0));
+        // Only the attributes the pin sets are overrides; the library supplies the rest.
+        assert_eq!(t.input_fall_pct, None);
+        assert_eq!(t.slew_lower_rise_pct, None);
+        assert_eq!(t.slew_lower_fall_pct, None);
+        assert_eq!(t.slew_upper_rise_pct, None);
+        assert_eq!(m[0].pins[1].thresholds, PinThresholds::default());
+    }
+
+    #[test]
+    fn pin_threshold_out_of_range_is_lb0051() {
+        let cell = "cell (inv) { pin (A) { direction : input; capacitance : 1; input_threshold_pct_fall : 100; } pin (Y) { direction : output; } }";
+        let (m, d) = run(&header_with_thresholds(), cell, INV_LEF);
+        assert_eq!(codes(&d), ["LB0051"]);
+        assert_eq!(d[0].severity(), Severity::Error);
+        assert_eq!(
+            d[0].message,
+            "pin A input_threshold_pct_fall is 100, outside (0, 100)"
+        );
+        assert_eq!(m[0].pins[0].thresholds, PinThresholds::default());
+    }
+
+    #[test]
+    fn pin_slew_thresholds_equal_to_the_library_value_are_lb0052() {
+        // The pin sets only the lower threshold, equal to the library upper threshold (80).
+        let eq = "cell (inv) { pin (A) { direction : input; capacitance : 1; slew_lower_threshold_pct_fall : 80; } pin (Y) { direction : output; } }";
+        let (m, d) = run(&header_with_thresholds(), eq, INV_LEF);
+        assert_eq!(codes(&d), ["LB0052"]);
+        assert_eq!(
+            d[0].message,
+            "pin A: slew_lower_threshold_pct_fall 80 is not below slew_upper_threshold_pct_fall 80"
+        );
+        assert_eq!(m[0].pins[0].thresholds, PinThresholds::default());
+        // The pin sets only the upper threshold, equal to the library lower threshold (20).
+        let eq = "cell (inv) { pin (A) { direction : input; capacitance : 1; slew_upper_threshold_pct_rise : 20; } pin (Y) { direction : output; } }";
+        let (_, d) = run(&header_with_thresholds(), eq, INV_LEF);
+        assert_eq!(codes(&d), ["LB0052"]);
+    }
+
+    #[test]
+    fn pin_slew_thresholds_are_ordered_against_the_library_value() {
+        // The pin sets only the lower threshold; the library upper threshold is 80.
+        let bad = "cell (inv) { pin (A) { direction : input; capacitance : 1; slew_lower_threshold_pct_rise : 85; } pin (Y) { direction : output; } }";
+        let (_, d) = run(&header_with_thresholds(), bad, INV_LEF);
+        assert_eq!(codes(&d), ["LB0052"]);
+        assert_eq!(
+            d[0].message,
+            "pin A: slew_lower_threshold_pct_rise 85 is not below slew_upper_threshold_pct_rise 80"
+        );
+        // With its own upper threshold the same lower value is fine.
+        let ok = "cell (inv) { pin (A) { direction : input; capacitance : 1; slew_lower_threshold_pct_rise : 85; slew_upper_threshold_pct_rise : 95; } pin (Y) { direction : output; } }";
+        let (m, d) = run(&header_with_thresholds(), ok, INV_LEF);
+        assert!(codes(&d).is_empty(), "{d:?}");
+        assert_eq!(m[0].pins[0].thresholds.slew_lower_rise_pct, Some(85.0));
+        assert_eq!(m[0].pins[0].thresholds.slew_upper_rise_pct, Some(95.0));
     }
 
     #[test]
@@ -2074,7 +2226,8 @@ pub(crate) mod tests {
             let mut masters = physical::masters(&lefs, dbu, &layers, &sites, &mut ctx);
             crate::merge::check(("sky.lib", &lib), &lefs, &mut ctx);
             let u = units::from_liberty(&lib, "sky.lib", &mut ctx).unwrap();
-            apply(&lib, "sky.lib", u, &mut masters, &mut ctx);
+            let t = library_thresholds(&lib, "sky.lib", &mut ctx);
+            apply(&lib, "sky.lib", u, &t, &mut masters, &mut ctx);
             (masters, ctx.finish())
         })
     }

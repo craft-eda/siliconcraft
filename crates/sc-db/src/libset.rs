@@ -404,6 +404,8 @@ pub(crate) mod testlib {
             manufacturing_grid: 5,
             delay: DelayKind::Unit { delay_ps: 1.0 },
             ref_slew: None,
+            thresholds: crate::library::Thresholds::default(),
+            source_units: None,
             inputs: vec![],
             layers: layers
                 .iter()

@@ -317,13 +317,16 @@ fn import(
     let mut masters = physical::masters(lefs, dbu, &layers, &sites, ctx);
     merge::check((lib_path, liberty), lefs, ctx);
     let u = units::from_liberty(liberty, lib_path, ctx)?;
-    electrical::apply(liberty, lib_path, u, &mut masters, ctx);
+    let thresholds = units::thresholds(liberty, lib_path, ctx)?;
+    electrical::apply(liberty, lib_path, u, &thresholds, &mut masters, ctx);
     let mut library = Library {
         name: liberty.name.clone(),
         dbu_per_micron: dbu.get(),
         manufacturing_grid: grid,
         delay: DelayKind::Liberty,
         ref_slew: None,
+        thresholds,
+        source_units: Some(units::source_units(u)?),
         inputs: Vec::new(),
         layers,
         sites,

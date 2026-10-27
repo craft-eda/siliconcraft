@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use super::intern::ArcInterner;
 use super::model::{
     Aig, ClockGate, DelayKind, Fit, FnVar, Function, GateTest, InputRole, Library, Master,
-    MasterPin, Nldm, PinDirection, SeqKind, Sequential, Shape, Table,
+    MasterPin, Nldm, PinDirection, PinThresholds, SeqKind, Sequential, Shape, Table, Thresholds,
 };
 
 /// The format version. The format is not yet stable and stays at 1.
@@ -62,6 +62,10 @@ pub const SCL0006: Code = Code::error("SCL0006");
 pub const SCL0007: Code = Code::error("SCL0007");
 /// The library breaks a structural rule.
 pub const SCL0008: Code = Code::error("SCL0008");
+/// A threshold or the slew derate of the library is out of range.
+pub const SCL0009: Code = Code::error("SCL0009");
+/// A lower slew threshold is not below the upper one of the same edge.
+pub const SCL0010: Code = Code::error("SCL0010");
 
 /// The codes of the `.sclib` reader and writer.
 pub const CODES: &[CodeInfo] = &[
@@ -116,6 +120,22 @@ pub const CODES: &[CodeInfo] = &[
                       shape, a function shape, `-0.0` or a fit range. The message names the rule. \
                       This is a bug in the writer or a damaged file. Severity: error.",
     },
+    CodeInfo {
+        code: SCL0009,
+        summary: "threshold out of range",
+        explanation: "A threshold of the library or of a pin is not strictly between 0 and 100 \
+                      percent, or the slew derate is not in (0, 1]. The message names the \
+                      attribute. This is a bug in the writer or a damaged file. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: SCL0010,
+        summary: "lower slew threshold not below the upper one",
+        explanation: "A lower slew threshold is equal to or above the upper slew threshold of \
+                      the same edge, in the library or in a pin (with the library value for \
+                      one the pin does not set). The message names both attributes and values. \
+                      This is a bug in the writer or a damaged file. Severity: error.",
+    },
 ];
 
 /// File metadata. It sits outside the hash: it is not part of the build input.
@@ -163,6 +183,18 @@ pub enum LibraryError {
         /// The rule that failed.
         what: String,
     },
+    /// A threshold or the slew derate is out of range.
+    #[error("threshold out of range: {what}")]
+    Threshold {
+        /// The attribute and the rule that failed.
+        what: String,
+    },
+    /// A lower slew threshold is not below the upper one.
+    #[error("slew thresholds out of order: {what}")]
+    ThresholdOrder {
+        /// The two attributes and their values.
+        what: String,
+    },
 }
 
 impl From<LibraryError> for Diagnostic {
@@ -176,6 +208,8 @@ impl From<LibraryError> for Diagnostic {
             LibraryError::NotCanonical => SCL0006,
             LibraryError::NonFinite { .. } => SCL0007,
             LibraryError::Invalid { .. } => SCL0008,
+            LibraryError::Threshold { .. } => SCL0009,
+            LibraryError::ThresholdOrder { .. } => SCL0010,
         };
         Diagnostic::new(code, e.to_string())
     }
@@ -196,6 +230,99 @@ fn num(v: f64, field: Arguments<'_>) -> Result<(), LibraryError> {
         return Err(invalid(format!("{field} is -0.0")));
     }
     Ok(())
+}
+
+fn threshold_error(what: impl Into<String>) -> LibraryError {
+    LibraryError::Threshold { what: what.into() }
+}
+
+/// Checks a percentage: finite and strictly between 0 and 100.
+fn pct(v: f64, field: Arguments<'_>) -> Result<(), LibraryError> {
+    num(v, format_args!("{field}"))?;
+    if v > 0.0 && v < 100.0 {
+        Ok(())
+    } else {
+        Err(threshold_error(format!(
+            "{field} is {v}, not between 0 and 100"
+        )))
+    }
+}
+
+fn lower_below_upper(
+    lower: f64,
+    upper: f64,
+    edge: &str,
+    field: Arguments<'_>,
+) -> Result<(), LibraryError> {
+    if lower < upper {
+        Ok(())
+    } else {
+        Err(LibraryError::ThresholdOrder {
+            what: format!(
+                "{field}: slew_lower_threshold_pct_{edge} {lower} is not below slew_upper_threshold_pct_{edge} {upper}"
+            ),
+        })
+    }
+}
+
+fn check_thresholds(t: &Thresholds) -> Result<(), LibraryError> {
+    for (v, name) in [
+        (t.input_rise_pct, "input_threshold_pct_rise"),
+        (t.input_fall_pct, "input_threshold_pct_fall"),
+        (t.output_rise_pct, "output_threshold_pct_rise"),
+        (t.output_fall_pct, "output_threshold_pct_fall"),
+        (t.slew_lower_rise_pct, "slew_lower_threshold_pct_rise"),
+        (t.slew_lower_fall_pct, "slew_lower_threshold_pct_fall"),
+        (t.slew_upper_rise_pct, "slew_upper_threshold_pct_rise"),
+        (t.slew_upper_fall_pct, "slew_upper_threshold_pct_fall"),
+    ] {
+        pct(v, format_args!("{name}"))?;
+    }
+    let field = format_args!("library");
+    lower_below_upper(t.slew_lower_rise_pct, t.slew_upper_rise_pct, "rise", field)?;
+    lower_below_upper(t.slew_lower_fall_pct, t.slew_upper_fall_pct, "fall", field)?;
+    num(t.slew_derate, format_args!("slew_derate_from_library"))?;
+    if t.slew_derate > 0.0 && t.slew_derate <= 1.0 {
+        Ok(())
+    } else {
+        Err(threshold_error(format!(
+            "slew_derate_from_library is {}, not in (0, 1]",
+            t.slew_derate
+        )))
+    }
+}
+
+/// Checks the thresholds a pin sets, and that its lower and upper slew thresholds, with the
+/// library values for the ones it does not set, stay ordered.
+fn check_pin_thresholds(
+    p: &PinThresholds,
+    lib: &Thresholds,
+    field: Arguments<'_>,
+) -> Result<(), LibraryError> {
+    for (v, name) in [
+        (p.input_rise_pct, "input_threshold_pct_rise"),
+        (p.input_fall_pct, "input_threshold_pct_fall"),
+        (p.slew_lower_rise_pct, "slew_lower_threshold_pct_rise"),
+        (p.slew_lower_fall_pct, "slew_lower_threshold_pct_fall"),
+        (p.slew_upper_rise_pct, "slew_upper_threshold_pct_rise"),
+        (p.slew_upper_fall_pct, "slew_upper_threshold_pct_fall"),
+    ] {
+        if let Some(v) = v {
+            pct(v, format_args!("{field}.{name}"))?;
+        }
+    }
+    lower_below_upper(
+        p.slew_lower_rise_pct.unwrap_or(lib.slew_lower_rise_pct),
+        p.slew_upper_rise_pct.unwrap_or(lib.slew_upper_rise_pct),
+        "rise",
+        field,
+    )?;
+    lower_below_upper(
+        p.slew_lower_fall_pct.unwrap_or(lib.slew_lower_fall_pct),
+        p.slew_upper_fall_pct.unwrap_or(lib.slew_upper_fall_pct),
+        "fall",
+        field,
+    )
 }
 
 fn opt_num(v: Option<f64>, field: Arguments<'_>) -> Result<(), LibraryError> {
@@ -497,6 +624,7 @@ fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
             format_args!("{pf}.three_state"),
         )?;
         check_shapes(&p.shapes, lib.layers.len(), pf)?;
+        check_pin_thresholds(&p.thresholds, &lib.thresholds, pf)?;
     }
     check_shapes(
         &m.obstructions,
@@ -625,6 +753,15 @@ impl Library {
             num(r.ps, format_args!("ref_slew.ps"))?;
             if r.ps <= 0.0 {
                 return Err(invalid("ref_slew.ps is not positive"));
+            }
+        }
+        check_thresholds(&self.thresholds)?;
+        if let Some(u) = &self.source_units {
+            for (v, name) in [(u.time_ps, "time_ps"), (u.cap_ff, "cap_ff")] {
+                num(v, format_args!("source_units.{name}"))?;
+                if v <= 0.0 {
+                    return Err(invalid(format!("source_units.{name} is not positive")));
+                }
             }
         }
         for l in &self.layers {
@@ -930,6 +1067,7 @@ mod tests {
             max_cap_ff: Some(100.0),
             function,
             three_state: None,
+            thresholds: PinThresholds::default(),
             shapes: vec![Shape {
                 layer: LayerId::new(0),
                 rect: Rect::new(Point { x: 0, y: 0 }, Point { x: 10, y: 10 }),
@@ -997,6 +1135,17 @@ mod tests {
             dbu_per_micron: 1000,
             manufacturing_grid: 5,
             delay: DelayKind::Liberty,
+            thresholds: Thresholds {
+                input_rise_pct: 40.0,
+                slew_lower_rise_pct: 10.0,
+                slew_upper_rise_pct: 90.0,
+                slew_derate: 0.5,
+                ..Thresholds::default()
+            },
+            source_units: Some(SourceUnits {
+                time_ps: 1000.0,
+                cap_ff: 1000.0,
+            }),
             ref_slew: Some(RefSlew {
                 ps: 68.0,
                 source: RefSlewSource::Fo4Inverter {
@@ -1103,9 +1252,10 @@ mod tests {
             assert!(seen.insert(c.code.as_str()), "duplicate");
             assert!(!c.summary.is_empty() && c.explanation.contains("Severity: error."));
         }
-        assert_eq!(CODES.len(), 8);
+        assert_eq!(CODES.len(), 10);
         let all = [
-            SCL0001, SCL0002, SCL0003, SCL0004, SCL0005, SCL0006, SCL0007, SCL0008,
+            SCL0001, SCL0002, SCL0003, SCL0004, SCL0005, SCL0006, SCL0007, SCL0008, SCL0009,
+            SCL0010,
         ];
         for code in all {
             assert_eq!(CODES.iter().filter(|c| c.code == code).count(), 1);
@@ -1626,16 +1776,164 @@ mod tests {
     }
 
     #[test]
+    fn thresholds_round_trip_sclib() {
+        let mut l = lib();
+        l.masters[0].pins[0].thresholds = PinThresholds {
+            input_fall_pct: Some(35.0),
+            slew_lower_fall_pct: Some(15.0),
+            slew_upper_fall_pct: Some(85.0),
+            ..PinThresholds::default()
+        };
+        let bytes = encode(&l, [7; 32], &meta()).unwrap();
+        let (back, _, _) = decode(&bytes).unwrap();
+        assert_eq!(back, l);
+        assert_eq!(back.thresholds.input_rise_pct.to_bits(), 40.0_f64.to_bits());
+        assert_eq!(back.thresholds.slew_derate.to_bits(), 0.5_f64.to_bits());
+        assert_eq!(
+            back.source_units,
+            Some(SourceUnits {
+                time_ps: 1000.0,
+                cap_ff: 1000.0
+            })
+        );
+        let t = back.masters[0].pins[0].thresholds;
+        assert_eq!(t.input_fall_pct, Some(35.0));
+        assert_eq!(t.input_rise_pct, None);
+        assert_eq!(t.slew_upper_fall_pct, Some(85.0));
+        // A library without a Liberty source stores no units.
+        let mut none = lib();
+        none.source_units = None;
+        let (back, _, _) = decode(&encode(&none, [7; 32], &meta()).unwrap()).unwrap();
+        assert_eq!(back.source_units, None);
+    }
+
+    #[test]
+    fn crafted_bad_threshold_rejected_scl0009() {
+        type Mutation = (&'static str, fn(&mut Library), &'static str);
+        let cases: Vec<Mutation> = vec![
+            (
+                "input rise zero",
+                |l| l.thresholds.input_rise_pct = 0.0,
+                "input_threshold_pct_rise is 0, not between 0 and 100",
+            ),
+            (
+                "output fall 100",
+                |l| l.thresholds.output_fall_pct = 100.0,
+                "output_threshold_pct_fall is 100, not between 0 and 100",
+            ),
+            (
+                "derate above one",
+                |l| l.thresholds.slew_derate = 1.5,
+                "slew_derate_from_library is 1.5, not in (0, 1]",
+            ),
+            (
+                "derate zero",
+                |l| l.thresholds.slew_derate = 0.0,
+                "slew_derate_from_library is 0, not in (0, 1]",
+            ),
+            (
+                "pin value out of range",
+                |l| l.masters[0].pins[0].thresholds.input_fall_pct = Some(120.0),
+                "input_threshold_pct_fall is 120, not between 0 and 100",
+            ),
+        ];
+        for (name, mutate, what) in cases {
+            let mut l = lib();
+            mutate(&mut l);
+            let e = l.validate().unwrap_err();
+            let LibraryError::Threshold { what: got } = &e else {
+                panic!("{name}: {e:?}");
+            };
+            assert!(got.contains(what), "{name}: {got}");
+            assert_eq!(Diagnostic::from(e.clone()).code(), SCL0009, "{name}");
+            // The writer refuses it, and so does the reader on a file with a correct hash.
+            assert_eq!(encode(&l, [7; 32], &meta()).unwrap_err(), e, "{name}");
+            assert_eq!(decode(&raw_file(&l)).unwrap_err(), e, "{name}");
+        }
+    }
+
+    #[test]
+    fn crafted_unordered_slew_thresholds_rejected_scl0010() {
+        type Mutation = (&'static str, fn(&mut Library), &'static str);
+        // `lib()` has lower 20 and upper 80 for fall, lower 10 and upper 90 for rise.
+        let cases: Vec<Mutation> = vec![
+            (
+                "lower above upper",
+                |l| l.thresholds.slew_lower_fall_pct = 85.0,
+                "slew_lower_threshold_pct_fall 85 is not below slew_upper_threshold_pct_fall 80",
+            ),
+            (
+                "lower equal to upper",
+                |l| l.thresholds.slew_lower_fall_pct = 80.0,
+                "slew_lower_threshold_pct_fall 80 is not below slew_upper_threshold_pct_fall 80",
+            ),
+            (
+                "lower equal to upper, rise",
+                |l| l.thresholds.slew_upper_rise_pct = 10.0,
+                "slew_lower_threshold_pct_rise 10 is not below slew_upper_threshold_pct_rise 10",
+            ),
+            (
+                "pin lower above library upper",
+                |l| l.masters[0].pins[0].thresholds.slew_lower_rise_pct = Some(95.0),
+                "slew_lower_threshold_pct_rise 95 is not below slew_upper_threshold_pct_rise 90",
+            ),
+            (
+                "pin lower equal to library upper",
+                |l| l.masters[0].pins[0].thresholds.slew_lower_rise_pct = Some(90.0),
+                "slew_lower_threshold_pct_rise 90 is not below slew_upper_threshold_pct_rise 90",
+            ),
+            (
+                "pin upper equal to library lower",
+                |l| l.masters[0].pins[0].thresholds.slew_upper_fall_pct = Some(20.0),
+                "slew_lower_threshold_pct_fall 20 is not below slew_upper_threshold_pct_fall 20",
+            ),
+        ];
+        for (name, mutate, what) in cases {
+            let mut l = lib();
+            mutate(&mut l);
+            let e = l.validate().unwrap_err();
+            let LibraryError::ThresholdOrder { what: got } = &e else {
+                panic!("{name}: {e:?}");
+            };
+            assert!(got.contains(what), "{name}: {got}");
+            assert_eq!(Diagnostic::from(e.clone()).code(), SCL0010, "{name}");
+            assert_eq!(encode(&l, [7; 32], &meta()).unwrap_err(), e, "{name}");
+            assert_eq!(decode(&raw_file(&l)).unwrap_err(), e, "{name}");
+        }
+        // Just below is valid.
+        let mut l = lib();
+        l.thresholds.slew_lower_fall_pct = 79.0;
+        l.validate().unwrap();
+    }
+
+    #[test]
+    fn non_finite_threshold_is_scl0007_not_scl0009() {
+        let mut l = lib();
+        l.thresholds.input_fall_pct = f64::NAN;
+        let e = l.validate().unwrap_err();
+        assert!(matches!(e, LibraryError::NonFinite { .. }), "{e:?}");
+        let mut l = lib();
+        l.source_units = Some(SourceUnits {
+            time_ps: 0.0,
+            cap_ff: 1.0,
+        });
+        assert!(matches!(
+            l.validate().unwrap_err(),
+            LibraryError::Invalid { .. }
+        ));
+    }
+
+    #[test]
     fn golden_bytes() {
         let bytes = encode(&lib(), [7; 32], &meta()).unwrap();
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "15f74d87ba9f743a44f182276dc4db9e1ba150fe40bbfe017b62afe85445cb1d"
+            "185a2062bb7f68b2777fd41cce9f54082acd6740d321ab42ced663fe018ce8b6"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "a563a8f99a0ba214a32919194e8dae51069bb5c90dbd29d2eef44282cd4fe1dc"
+            "49476e510a444c2ce18349ddd6dea4cdbeed03be0c001dacf08f13ad43d28d2c"
         );
     }
 

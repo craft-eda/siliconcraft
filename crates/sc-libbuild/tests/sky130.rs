@@ -89,7 +89,7 @@ fn sky130_diagnostics() {
         ("LB0035", Note, 2),
         ("LB0043", Note, 1),
         ("LEF0003", Note, 26),
-        ("LIB0005", Note, 75),
+        ("LIB0005", Note, 66),
     ]
     .map(|(c, s, n)| (c.to_owned(), s, n))
     .to_vec();
@@ -265,10 +265,45 @@ fn build_files_unwritable_output() {
     assert!(!out.exists());
 }
 
+/// The thresholds and units are the values in the file (`sky130_fd_sc_hd__tt_025C_1v80.lib`
+/// sets all nine library attributes, no pin sets one, `time_unit : "1ns"` and
+/// `capacitive_load_unit (1, pf)`), so there is no `LB0050`.
+#[test]
+fn sky130_thresholds_and_units_are_read() {
+    let b = built();
+    let t = &b.library.thresholds;
+    let got = [
+        t.input_rise_pct,
+        t.input_fall_pct,
+        t.output_rise_pct,
+        t.output_fall_pct,
+        t.slew_lower_rise_pct,
+        t.slew_lower_fall_pct,
+        t.slew_upper_rise_pct,
+        t.slew_upper_fall_pct,
+        t.slew_derate,
+    ];
+    assert_eq!(got, [50.0, 50.0, 50.0, 50.0, 20.0, 20.0, 80.0, 80.0, 1.0]);
+    let u = b.library.source_units.expect("source units");
+    assert_eq!(u.time_ps.to_bits(), 1000.0_f64.to_bits());
+    assert_eq!(u.cap_ff.to_bits(), 1000.0_f64.to_bits());
+    assert!(
+        b.library
+            .masters
+            .iter()
+            .flat_map(|m| &m.pins)
+            .all(|p| p.thresholds == sc_db::library::PinThresholds::default())
+    );
+    assert!(
+        b.diags.iter().all(|d| d.code().as_str() != "LB0050"),
+        "a threshold fell back to its default"
+    );
+}
+
 /// The body digest for the default knobs and the tool version `test`. It changes when the
 /// fits, the readers or the model change in any bit, including a different `ln` or `pow` on
 /// another host. Update it only after checking why the output changed.
-const SKY130_BODY_DIGEST: &str = "ecb9055042ac037e2b42d1ea49507acbef2a9d4fc5fb7a94fc218a21abae879e";
+const SKY130_BODY_DIGEST: &str = "024cc58e991c588c1a4dbf1f512265c0ff4621d40f57fb28323380a02ecc3ce2";
 
 #[test]
 fn sky130_body_digest_is_pinned() {

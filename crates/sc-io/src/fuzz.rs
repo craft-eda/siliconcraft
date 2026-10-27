@@ -16,6 +16,15 @@ library (tiny) {
   time_unit : "1ns";
   capacitive_load_unit (1, pf);
   delay_model : table_lookup;
+  input_threshold_pct_rise : 50;
+  input_threshold_pct_fall : 50;
+  output_threshold_pct_rise : 50;
+  output_threshold_pct_fall : 50;
+  slew_lower_threshold_pct_rise : 20;
+  slew_lower_threshold_pct_fall : 20;
+  slew_upper_threshold_pct_rise : 80;
+  slew_upper_threshold_pct_fall : 80;
+  slew_derate_from_library : 1.0;
   lu_table_template (tmpl_2x2) {
     variable_1 : input_net_transition;
     variable_2 : total_output_net_capacitance;
@@ -35,6 +44,12 @@ library (tiny) {
       rise_capacitance : 0.0024;
       fall_capacitance : 0.0022;
       max_transition : 1.5;
+      input_threshold_pct_rise : 45;
+      input_threshold_pct_fall : 55;
+      slew_lower_threshold_pct_rise : 25;
+      slew_lower_threshold_pct_fall : 25;
+      slew_upper_threshold_pct_rise : 75;
+      slew_upper_threshold_pct_fall : 75;
       clock : "false";
     }
     pin (Y) {

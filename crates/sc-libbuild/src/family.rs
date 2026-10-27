@@ -298,6 +298,7 @@ mod tests {
             max_cap_ff: None,
             function: f,
             three_state: None,
+            thresholds: sc_db::library::PinThresholds::default(),
             shapes: vec![shape(0)],
         }
     }

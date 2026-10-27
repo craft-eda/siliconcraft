@@ -28,6 +28,7 @@ fn pin(name: &str, dir: PinDirection) -> MasterPin {
         max_cap_ff: None,
         function: None,
         three_state: None,
+        thresholds: sc_db::library::PinThresholds::default(),
         shapes: vec![],
     }
 }
@@ -69,6 +70,8 @@ pub(crate) fn libset() -> LibSet {
         manufacturing_grid: 5,
         delay: DelayKind::Unit { delay_ps: 1.0 },
         ref_slew: None,
+        thresholds: sc_db::library::Thresholds::default(),
+        source_units: None,
         inputs: vec![],
         layers: vec![],
         sites: vec![Site {
