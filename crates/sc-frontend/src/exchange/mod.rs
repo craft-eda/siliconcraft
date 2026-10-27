@@ -28,6 +28,9 @@ pub mod build {
         ProcKind, Span, SrcFile, Stmt, Sub, SubArg, Timing, Type, UnaryOp, VERSION, Var, VarKind,
     };
 
+    /// The `(value, x, z)` hex text of the initial value of a struct member.
+    pub type InitText<'a> = (&'a str, &'a str, &'a str);
+
     /// Builds an [`Exchange`] with one source file, `test.sv` (file 0).
     #[derive(Debug)]
     pub struct ExBuilder {
@@ -125,10 +128,7 @@ pub mod build {
         ///
         /// # Panics
         /// Panics when there are more than `u32::MAX` types.
-        pub fn struct_type_init(
-            &mut self,
-            fields: &[(&str, u32, Option<(&str, &str, &str)>)],
-        ) -> u32 {
+        pub fn struct_type_init(&mut self, fields: &[(&str, u32, Option<InitText>)]) -> u32 {
             self.ex.types.push(Type::Struct {
                 fields: fields
                     .iter()
