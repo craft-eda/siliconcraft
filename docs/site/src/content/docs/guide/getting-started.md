@@ -18,7 +18,7 @@ cargo build -p sc-cli
 
 The binary is `target/debug/sc`. `sc --help` lists the command groups, and the [command reference](/reference/sc/) lists every command and option. The examples below write into `out/`:
 
-```sh
+```sh run
 mkdir -p out
 ```
 
@@ -26,7 +26,7 @@ mkdir -p out
 
 The flake provides the sky130 high-density files in `$SC_SKY130_HD`. `lib.build` turns the Liberty file, the technology LEF and the cell LEFs into a compiled library, a `.sclib` file:
 
-```sh
+```sh run
 HD=$SC_SKY130_HD
 target/debug/sc lib build \
   --liberty $HD/sky130_fd_sc_hd__tt_025C_1v80.lib \
@@ -35,21 +35,21 @@ target/debug/sc lib build \
   --out out/hd.sclib 2>out/lib-build.log
 ```
 
-```json
+```json out
 {
   "digest": "blake3:59294aa51bc2fead46589b6b425e9678161c84e2778252b9379d503b835ec3ab",
-  "input_hash": "blake3:5509d0123fbc48edab06cf9f821ca50034b8f6a0baee446458b5294d8e0a77c3",
+  "input_hash": "<hash>",
   "out": "out/hd.sclib"
 }
 ```
 
-The result goes to standard output. Diagnostics go to standard error, here to `out/lib-build.log`: notes about Liberty settings the reader ignores. The `digest` is the identity of the library; see [Concepts](/guide/concepts/#libraries).
+The `input_hash` covers the build id of the tool, so it differs between builds and the page shows `<hash>`. The result goes to standard output. Diagnostics go to standard error, here to `out/lib-build.log`: notes about Liberty settings the reader ignores. The `digest` is the identity of the library; see [Concepts](/guide/concepts/#libraries).
 
 ## Write a flow file
 
 A command that changes a design needs a design, and a design lives in one process. A single `sc` command starts with an empty design, so a sequence of commands is a flow: a TOML file with one `[[step]]` per command. This flow loads the library, reads a netlist, its placement and constraints, counts the design and writes it back:
 
-```toml
+```toml write title="out/flow.toml"
 [[step]]
 path = "load"
 command = "lib.load"
@@ -89,12 +89,11 @@ Save it as `out/flow.toml`. The fields are in the [flow file reference](/referen
 
 ## Run it
 
-```sh
+```sh run
 target/debug/sc flow run out/flow.toml --run-dir out/run1
 ```
 
-```
-note[APP0302]: build id unknown: this binary reports `0.0.0+unknown` because it was built without `SC_GIT_COMMIT`; `--hermetic` rejects it
+```text out
 step load
 step load: ok
 step netlist
@@ -114,11 +113,11 @@ step write_verilog: ok
 
 The run wrote `out/flat.def` and `out/flat.v`. `sc explain` shows what a code means:
 
-```sh
+```sh run
 target/debug/sc explain DEF0212
 ```
 
-```
+```text out
 DEF0212: bus declarations not written
 
 The design declares bus ranges. DEF has no bus declaration, so the writer writes the bits only, as `name[bit]`. One note, with a count. Severity: note.
@@ -126,19 +125,19 @@ The design declares bus ranges. DEF has no bus declaration, so the writer writes
 
 ## Look at the run directory
 
-```sh
+```sh run
 ls out/run1 out/run1/checkpoints
 ```
 
-```
+```text out
 out/run1:
 checkpoints
-report
-work
 config.local
 config.lock
 events.jsonl
 metrics.parquet
+report
+work
 
 out/run1/checkpoints:
 constraints.sckpt
@@ -161,12 +160,11 @@ The layout is in the [run directory reference](/reference/run-directory/), and t
 
 A run can start at any step from the checkpoint of an earlier run. This writes the two files again without reading the inputs:
 
-```sh
+```sh run
 target/debug/sc flow run out/flow.toml --from write_def --input-run out/run1 --run-dir out/run2
 ```
 
-```
-note[APP0302]: build id unknown: this binary reports `0.0.0+unknown` because it was built without `SC_GIT_COMMIT`; `--hermetic` rejects it
+```text out
 step write_def
 note[DEF0212]: bus declarations are not written, the bits are written as `name[bit]` (2 times)
 step write_def: ok
@@ -176,11 +174,11 @@ step write_verilog: ok
 
 `--to <step>` stops after a step. A resume is refused when something that the earlier steps depend on has changed. A new seed changes every step hash:
 
-```sh
+```sh run exit=1
 target/debug/sc flow run out/flow.toml --from write_def --input-run out/run1 --set run.seed=2 --run-dir out/run4
 ```
 
-```
+```text out
 error[APP0602]: the stored checkpoint for step `stats` has hash 012aae3383691a8393cddde1be38311870d90f1a391da7fe12192e13d17b70b0, expected e92d233b0ce4cc959b92029a78370c289f659e889c991074dc23918d77c9fa76: a knob, param, input file or the step path changed
 ```
 

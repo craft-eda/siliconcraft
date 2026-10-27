@@ -1,6 +1,7 @@
 ---
 title: Concepts
 description: Session, steps and flows, checkpoints and resume, codes and severities, libraries.
+requires: getting-started
 sidebar:
   order: 2
 ---
@@ -50,9 +51,9 @@ A resumed run gives the same design at every step as the continuous run. It alwa
 
 Every diagnostic has a stable code, a severity (`error`, `warning` or `note`), the step path and the epoch. The prefix names the area: `DEF`, `LIB`, `APP` and so on. `sc explain <code>` prints the explanation, and the [code reference](/reference/codes/) lists all of them. One code has one meaning, and the last sentence of its explanation is its severity.
 
-Two knobs change severities. `diag.deny_warnings` turns every warning into an error. `diag.policy` sets `allow`, `warn` or `deny` per code; errors stay errors. This flow file turns the note `DEF0212` into an error, and the run stops at `write_def`:
+Two knobs change severities. `diag.deny_warnings` turns every warning into an error. `diag.policy` sets `allow`, `warn` or `deny` per code; errors stay errors. This flow file turns the note `DEF0212` into an error, and the run stops at `write_def`.
 
-```toml
+```toml write title="out/policy.toml"
 [knobs]
 diag.policy = { DEF0212 = "deny" }
 
@@ -77,7 +78,19 @@ command = "io.write_def"
 params = { out = "out/p.def", def_version = "5.8" }
 ```
 
+Save it as `out/policy.toml` and run it. It uses `out/hd.sclib` from [Getting started](/guide/getting-started/):
+
+```sh run exit=1
+target/debug/sc flow run out/policy.toml --run-dir out/run-policy
 ```
+
+```text out
+step load
+step load: ok
+step netlist
+step netlist: ok
+step place
+step place: ok
 step write_def
 error[DEF0212]: bus declarations are not written, the bits are written as `name[bit]` (2 times)
 step write_def: failed

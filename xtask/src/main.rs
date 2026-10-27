@@ -9,6 +9,7 @@ mod cmd;
 mod codes;
 mod coverage;
 mod docs;
+mod examples;
 mod frontend;
 mod fuzz;
 mod labels;
@@ -69,6 +70,16 @@ enum Command {
         #[command(subcommand)]
         action: Option<docs::Action>,
     },
+    /// Run the examples of the guide pages and compare their output with the page. Needs
+    /// `SC_SKY130_HD` (run inside `nix develop`).
+    Examples {
+        /// Write the output blocks instead of failing on a difference.
+        #[arg(long)]
+        bless: bool,
+        /// Run only this guide page (its file stem) and the pages it requires.
+        #[arg(long)]
+        only: Option<String>,
+    },
     /// Compare a reader with the reference parser of its format.
     Oracle {
         #[command(subcommand)]
@@ -112,6 +123,9 @@ fn main() -> Result<()> {
             action.unwrap_or_default(),
             &Cli::command(),
         ),
+        Command::Examples { bless, only } => {
+            examples::run(&workspace_root(), bless, only.as_deref())
+        }
         Command::Oracle { format } => oracle::run(&workspace_root(), &format),
         Command::Ispd2005Stats => stats::run(),
         Command::Bench { suite } => bench::run(&workspace_root(), &suite),

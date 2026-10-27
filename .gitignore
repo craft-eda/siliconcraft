@@ -1,5 +1,8 @@
 /target
 /result
+
+# Output of the guide examples (cargo xtask examples).
+/out/
 # Working specs and plans; not part of the repository.
 /.scratch/
 

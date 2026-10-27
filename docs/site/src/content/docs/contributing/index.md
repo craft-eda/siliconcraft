@@ -35,4 +35,16 @@ cargo xtask docs serve
 
 `cargo xtask docs build` builds the static site into `docs/site/dist`.
 
+## Runnable examples
+
+The commands and outputs on the pages under `guide/` are run by `cargo xtask examples`, which is part of `cargo xtask ci`. A fenced block carries marker words after its language:
+
+- ` ```sh run ` is executed from the repository root. Standard output and standard error are merged. `exit=N` is the expected exit status (default 0); a page can show an error with `exit=1`.
+- ` ```text out ` (or `json out`) after it, with only blank lines between, is the expected output. It is generated: `cargo xtask examples --bless` rewrites it, and the check fails with a diff when it differs. An `out` block without a `run` block before it is an error.
+- ` ```toml write title="out/flow.toml" ` is written to that path before the next `run` block. The path must be below `out/`.
+
+Pages run in sidebar order in one folder, the ignored `out/`. A page that uses files of another says `requires: <page>` in its front matter. `--only <page>` runs one page and the pages it requires. The check needs `SC_SKY130_HD`, which `nix develop` sets.
+
+The check is a guard against accidents, not a security boundary. A `run` line must start with `target/debug/sc `, `mkdir -p out`, `ls out` or an assignment from an allowed variable; `;`, `|`, `&&`, backticks and `$(` are rejected; redirections may only write to `out/`; a block that runs longer than 120 s fails. The rules, and the filter that replaces unstable text in the output, are in the module documentation of `xtask/src/examples.rs`.
+
 The published site is [siliconcraft.doc.zaruba.email](https://siliconcraft.doc.zaruba.email), accessible on the home LAN or through Tailscale. Successful CI runs on `main` publish the generated files to the private `docs-site` branch. A signed webhook requests deployment to the private web server; an hourly sync also checks for updates. Pull requests do not publish, and GitHub Pages is disabled.

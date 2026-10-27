@@ -1,0 +1,20 @@
+---
+title: Formats
+description: What SiliconCraft reads and writes, per format.
+sidebar:
+  order: 0
+---
+
+One page per format. Each says what is read and written, whether a written file reads back to the same design, and where the coverage is.
+
+| Format | Read | Written |
+|---|---|---|
+| [Liberty](/formats/liberty/) | yes | no |
+| [LEF](/formats/lef/) | yes | no |
+| [DEF](/formats/def/) | yes | yes |
+| [Verilog netlist](/formats/verilog/) | yes | yes |
+| [SDC](/formats/sdc/) | yes | no |
+| [Bookshelf](/formats/bookshelf/) | yes | yes |
+| [RTL frontend](/formats/rtl/) | yes | no |
+
+The readers and writers are in [sc-io](/crates/sc-io/); the RTL frontend is in [sc-frontend](/crates/sc-frontend/). Every reader classifies each construct of its published reference as supported, ignored with a note, or error. The [coverage](/coverage/) pages are generated from those tables and are the list of what a reader accepts. The [code reference](/reference/codes/) lists every diagnostic.

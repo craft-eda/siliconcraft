@@ -12,6 +12,7 @@ export default defineConfig({
       sidebar: [
         { label: "Overview", items: [{ autogenerate: { directory: "overview" } }] },
         { label: "Guide", items: [{ autogenerate: { directory: "guide" } }] },
+        { label: "Formats", items: [{ autogenerate: { directory: "formats" } }] },
         { label: "Crates", items: [{ autogenerate: { directory: "crates" } }] },
         { label: "Design", items: [{ autogenerate: { directory: "design" } }] },
         { label: "Coverage", items: [{ autogenerate: { directory: "coverage" } }] },

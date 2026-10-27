@@ -1,4 +1,4 @@
-exclude = [".claude/**", "target/**", "**/node_modules/**", ".scratch/**"]
+exclude = [".claude/**", "target/**", "**/node_modules/**", ".scratch/**", "out/**"]
 
 [formatting]
 align_entries = false
