@@ -726,7 +726,7 @@ mod tests {
         std::fs::write(&bad, &d).unwrap();
         let err = Reader::open_copy(&bad, tmp.path()).err().unwrap();
         assert!(matches!(err, CheckpointError::Malformed { .. }), "{err:?}");
-        assert_eq!(Diagnostic::from(err).code.as_str(), "DB0106");
+        assert_eq!(Diagnostic::from(err).code().as_str(), "DB0106");
     }
 
     #[test]
@@ -1011,7 +1011,11 @@ mod tests {
                 panic!("{k}: {err:?}");
             };
             assert!(what.contains(want), "{k}: {what}");
-            assert_eq!(Diagnostic::from(err).code.as_str(), "DB0106", "{k} {want}");
+            assert_eq!(
+                Diagnostic::from(err).code().as_str(),
+                "DB0106",
+                "{k} {want}"
+            );
         }
     }
 
@@ -1116,7 +1120,11 @@ mod tests {
                 panic!("{k}: {err:?}");
             };
             assert!(what.contains(want), "{k}: {what}");
-            assert_eq!(Diagnostic::from(err).code.as_str(), "DB0106", "{k} {want}");
+            assert_eq!(
+                Diagnostic::from(err).code().as_str(),
+                "DB0106",
+                "{k} {want}"
+            );
         }
     }
 
@@ -1252,7 +1260,11 @@ mod tests {
                 panic!("{k}: {err:?}");
             };
             assert!(what.contains(want) && what.contains(why), "{k}: {what}");
-            assert_eq!(Diagnostic::from(err).code.as_str(), "DB0106", "{k} {want}");
+            assert_eq!(
+                Diagnostic::from(err).code().as_str(),
+                "DB0106",
+                "{k} {want}"
+            );
         }
     }
 
@@ -1373,7 +1385,11 @@ mod tests {
                 panic!("{k}: {err:?}");
             };
             assert!(what.contains(want) && what.contains(why), "{k}: {what}");
-            assert_eq!(Diagnostic::from(err).code.as_str(), "DB0106", "{k} {want}");
+            assert_eq!(
+                Diagnostic::from(err).code().as_str(),
+                "DB0106",
+                "{k} {want}"
+            );
         }
     }
 
@@ -2001,7 +2017,7 @@ mod tests {
             }
         );
         let d = Diagnostic::from(err);
-        assert_eq!(d.code.as_str(), "DB0107");
+        assert_eq!(d.code().as_str(), "DB0107");
         let hex = |x: [u8; 32]| format!("blake3:{}", crate::checkpoint::Digest(x));
         assert!(d.message.contains(&a), "{}", d.message);
         assert!(d.message.contains(&hex(digest)), "{}", d.message);
@@ -2026,7 +2042,7 @@ mod tests {
                 found: None
             }
         );
-        assert_eq!(Diagnostic::from(err).code.as_str(), "DB0107");
+        assert_eq!(Diagnostic::from(err).code().as_str(), "DB0107");
     }
 
     #[test]
@@ -2072,7 +2088,7 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(err, expect);
-        assert_eq!(Diagnostic::from(err).code.as_str(), "DB0107");
+        assert_eq!(Diagnostic::from(err).code().as_str(), "DB0107");
         // A pipe with no writer: opening it for reading would block.
         std::fs::remove_dir(&a).unwrap();
         let made = std::process::Command::new("mkfifo").arg(&a).status();

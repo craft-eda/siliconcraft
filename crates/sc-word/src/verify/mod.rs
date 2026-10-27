@@ -55,7 +55,7 @@ impl Report {
     /// Whether no diagnostic is an error.
     #[must_use]
     pub fn is_ok(&self) -> bool {
-        self.diags.iter().all(|d| d.severity != Severity::Error)
+        self.diags.iter().all(|d| d.severity() != Severity::Error)
     }
 }
 
@@ -81,9 +81,9 @@ impl Sink {
     /// Sorted by code, then object kind, then ID. The sort is stable.
     fn finish(mut self) -> Vec<Diagnostic> {
         self.items.sort_by(|a, b| {
-            a.2.code
+            a.2.code()
                 .as_str()
-                .cmp(b.2.code.as_str())
+                .cmp(b.2.code().as_str())
                 .then(a.0.cmp(&b.0))
                 .then(a.1.cmp(&b.1))
         });
@@ -214,7 +214,7 @@ impl<'a> Ctx<'a> {
     }
 
     fn fault(&self, sink: &mut Sink, o: u32, code: sc_api::diag::Code, msg: String) {
-        sink.push(Obj::Op, o, self.about_op(Diagnostic::error(code, msg), o));
+        sink.push(Obj::Op, o, self.about_op(Diagnostic::new(code, msg), o));
     }
 }
 
@@ -275,7 +275,7 @@ fn check_modules(ctx: &Ctx<'_>, sink: &mut Sink) {
             sink.push(
                 Obj::Module,
                 m,
-                Diagnostic::error(
+                Diagnostic::new(
                     WRD0117,
                     format!(
                         "the name of wmod#{m} is wstr#{}, outside the {} strings",
@@ -292,7 +292,7 @@ fn check_modules(ctx: &Ctx<'_>, sink: &mut Sink) {
             sink.push(
                 Obj::Module,
                 m,
-                Diagnostic::error(
+                Diagnostic::new(
                     WRD0112,
                     format!("wmod#{m} has the name {name:?} of wmod#{first}"),
                 )
@@ -347,7 +347,7 @@ fn check_drivers(ctx: &Ctx<'_>, sink: &mut Sink) {
             sink.push(
                 Obj::Value,
                 v,
-                Diagnostic::error(WRD0113, format!("wval#{v} names the missing op wop#{op}")),
+                Diagnostic::new(WRD0113, format!("wval#{v} names the missing op wop#{op}")),
             );
         } else if *ir.ops_alive.get(op) && covered[v as usize] != 1 {
             let n = covered[v as usize];
@@ -355,7 +355,7 @@ fn check_drivers(ctx: &Ctx<'_>, sink: &mut Sink) {
                 Obj::Value,
                 v,
                 ctx.about_op(
-                    Diagnostic::error(
+                    Diagnostic::new(
                         WRD0113,
                         format!("wval#{v} is in the results of {n} live ops, not one"),
                     ),
@@ -389,7 +389,7 @@ fn check_order(ctx: &Ctx<'_>, sink: &mut Sink) {
         sink.push(
             Obj::Value,
             ctx.values,
-            Diagnostic::error(
+            Diagnostic::new(
                 WRD0108,
                 format!(
                     "the results of the ops end at wval#{cursor}, there are {} values",

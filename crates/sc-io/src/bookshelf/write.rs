@@ -170,7 +170,7 @@ fn orient(o: Orient) -> &'static str {
 }
 
 fn not_flat(what: String) -> Diagnostic {
-    Diagnostic::error(BKS0204, what)
+    Diagnostic::new(BKS0204, what)
 }
 
 /// The sort key of a pin name: `p<i>` by number, then every other name by text.
@@ -195,7 +195,7 @@ fn bad_name(n: &str) -> bool {
 
 fn check_name(kind: &str, n: &str) -> Result<(), Diagnostic> {
     if bad_name(n) {
-        return Err(Diagnostic::error(
+        return Err(Diagnostic::new(
             BKS0211,
             format!(
                 "{kind} name `{}` is empty or has white space, a control character, `#` or `:`, so a \
@@ -210,7 +210,7 @@ fn check_name(kind: &str, n: &str) -> Result<(), Diagnostic> {
 /// The library set and the top module.
 fn check_libs(d: &Design) -> Result<(&LibSet, sc_core::id::ModuleId), Diagnostic> {
     let Some(libs) = d.libs.as_deref() else {
-        return Err(Diagnostic::error(BKS0208, "the design has no library set"));
+        return Err(Diagnostic::new(BKS0208, "the design has no library set"));
     };
     let Some(top) = d.top else {
         return Err(not_flat("the design has no top module".to_owned()));
@@ -270,7 +270,7 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
     }
     check_modules(d, top)?;
     let dec = Decimal::new(libs.dbu_per_micron()).ok_or_else(|| {
-        Diagnostic::error(
+        Diagnostic::new(
             BKS0201,
             format!(
                 "{} database units per micron is not exact in decimal: it has a prime factor \
@@ -290,7 +290,7 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
     for n in &nodes {
         let status = *d.insts.status.get(n.inst.raw());
         if kind(n) != 0 && status != PlaceStatus::Fixed {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 BKS0207,
                 format!(
                     "instance `{}` is a terminal but its status is {status:?}, not Fixed",
@@ -357,7 +357,7 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
             if pins.is_empty() {
                 continue;
             }
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 BKS0205,
                 format!("net `{net_name}` is tied to a constant and has pins: it needs a tie cell"),
             ));
@@ -380,7 +380,7 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
             let port = name(d, *d.pins.port.get(p.raw()));
             let inst_name = name(d, *d.insts.name.get(inst.raw()));
             let Some(mp) = m.pins.iter().find(|q| q.name == port) else {
-                return Err(Diagnostic::error(
+                return Err(Diagnostic::new(
                     BKS0210,
                     format!(
                         "net `{net_name}` connects pin name `{port}` on instance `{inst_name}`, which is not a pin of its library master `{}`",
@@ -390,7 +390,7 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
             };
             let mut shapes = mp.shapes.iter().map(|s| s.rect);
             let Some(first) = shapes.next() else {
-                return Err(Diagnostic::error(
+                return Err(Diagnostic::new(
                     BKS0202,
                     format!(
                         "pin `{port}` of master `{}` has no shapes, so it has no offset",
@@ -429,7 +429,7 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
     for i in rows {
         let site_name = name(d, *d.rows.site.get(i));
         let Some(site) = libs.sites().iter().find(|s| s.name == site_name) else {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 BKS0209,
                 format!("row {i} uses site `{site_name}`, which the library set does not have"),
             ));
@@ -448,10 +448,10 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
             *d.rows.step.get(i)
         };
         if step.x == 0 {
-            return Err(Diagnostic::error(BKS0209, format!("row {i} is vertical")));
+            return Err(Diagnostic::new(BKS0209, format!("row {i} is vertical")));
         }
         if step.x < 0 || step.y != 0 {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 BKS0209,
                 format!(
                     "row {i} has step ({}, {}): it must be positive in x and zero in y",
@@ -479,7 +479,7 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
     );
     let mut out_notes = Vec::new();
     if unplaced > 0 {
-        out_notes.push(Diagnostic::note(
+        out_notes.push(Diagnostic::new(
             BKS0206,
             format!(
                 "{unplaced} {} written as placed: the file has no unplaced status",
@@ -505,7 +505,7 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
         ));
     }
     if !forms.is_empty() {
-        out_notes.push(Diagnostic::note(BKS0212, forms.join("; ")));
+        out_notes.push(Diagnostic::new(BKS0212, forms.join("; ")));
     }
     Ok(Written {
         aux,

@@ -1,6 +1,6 @@
 //! The knobs of the RTL frontend.
 
-use sc_api::diag::{Code, Diagnostic};
+use sc_api::diag::Diagnostic;
 use sc_api::knob::{KnobValues, Knobs};
 
 use crate::lower::LowerOptions;
@@ -26,8 +26,8 @@ impl LowerOptions {
         let k = FrontendKnobs::from_values(v)?;
         let nonneg = |name: &str, x: i64| {
             u64::try_from(x).map_err(|_| {
-                Diagnostic::error(
-                    Code::new("API0003"),
+                Diagnostic::new(
+                    sc_api::diag::API0003,
                     format!("knob `frontend.{name}` is negative"),
                 )
             })

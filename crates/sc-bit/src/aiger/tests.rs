@@ -60,7 +60,7 @@ fn assert_spans(diags: &[Diagnostic], len: usize) {
 fn code_of(data: &[u8]) -> String {
     let d = read(data, "t.aig").unwrap_err();
     assert_spans(&d, data.len());
-    d[0].code.as_str().to_owned()
+    d[0].code().as_str().to_owned()
 }
 
 fn chain_bytes(n: u32) -> Vec<u8> {
@@ -232,7 +232,7 @@ fn reencode_orders_topologically() {
 #[test]
 fn write_binary_requires_binary_order() {
     let d = write(&ok(ENABLE_TOGGLE), Format::Binary).unwrap_err();
-    assert_eq!(d.code.as_str(), "BIT0301");
+    assert_eq!(d.code().as_str(), "BIT0301");
     assert!(write(&ok(ENABLE_TOGGLE).reencode(), Format::Binary).is_ok());
 }
 
@@ -247,20 +247,20 @@ fn write_rejects_unwritable_symbols() {
         let mut a = ok(AND_GATE);
         a.symbols.push(sym(SymKind::Input, 0, name));
         let d = write(&a, Format::Ascii).unwrap_err();
-        assert_eq!(d.code.as_str(), "BIT0304", "{name:?}");
+        assert_eq!(d.code().as_str(), "BIT0304", "{name:?}");
     }
     // A position out of range, and two symbols for one position.
     let mut a = ok(AND_GATE);
     a.symbols.push(sym(SymKind::Input, 2, "x"));
     assert_eq!(
-        write(&a, Format::Ascii).unwrap_err().code.as_str(),
+        write(&a, Format::Ascii).unwrap_err().code().as_str(),
         "BIT0304"
     );
     let mut a = ok(AND_GATE);
     a.symbols.push(sym(SymKind::Input, 0, "x"));
     a.symbols.push(sym(SymKind::Input, 0, "y"));
     let d = write(&a, Format::Ascii).unwrap_err();
-    assert_eq!(d.code.as_str(), "BIT0304");
+    assert_eq!(d.code().as_str(), "BIT0304");
     assert!(d.message.contains("i0"), "{}", d.message);
     // Symbols written out of order come out in (kind, pos) order.
     let mut a = ok(AND_GATE);
@@ -296,7 +296,7 @@ fn implicit_inputs_above_the_limit_are_bit0213() {
     let data = b"aig 2147483647 2147483647 0 0 0\n";
     let d = read(data, "t.aig").unwrap_err();
     assert_spans(&d, data.len());
-    assert_eq!(d[0].code.as_str(), "BIT0213");
+    assert_eq!(d[0].code().as_str(), "BIT0213");
     // 8 per byte plus 1024 for this 32 byte file is 1280.
     assert!(d[0].message.contains("1280"), "{}", d[0].message);
     assert_eq!(code_of(b"aig 1185 1185 0 0 0\n"), "BIT0213");
@@ -306,7 +306,7 @@ fn implicit_inputs_above_the_limit_are_bit0213() {
 #[test]
 fn input_over_4_gib_is_bit0214() {
     let d = super::read::check_len(1usize << 32, "t.aig").unwrap_err();
-    assert_eq!(d.code.as_str(), "BIT0214");
+    assert_eq!(d.code().as_str(), "BIT0214");
     assert!(d.message.contains("4294967296"), "{}", d.message);
     assert!(super::read::check_len(u32::MAX as usize, "t.aig").is_ok());
 }
@@ -340,7 +340,7 @@ fn first_error(data: &[u8]) -> (String, u32, u32, String) {
         panic!("no span")
     };
     (
-        d[0].code.as_str().to_owned(),
+        d[0].code().as_str().to_owned(),
         start,
         end,
         d[0].message.clone(),
@@ -449,7 +449,7 @@ fn comment_without_final_line_feed_is_bit0210() {
     let data = b"aag 0 0 0 0 0\nc\nno newline";
     let d = read(data, "t.aig").unwrap_err();
     assert_spans(&d, data.len());
-    assert_eq!(d[0].code.as_str(), "BIT0210");
+    assert_eq!(d[0].code().as_str(), "BIT0210");
     assert!(d[0].message.contains("comment"), "{}", d[0].message);
 }
 
@@ -772,11 +772,14 @@ fn sequential_module_not_convertible_is_bit0302() {
     };
     let (_, q) = ir.dff(m, spec, None).unwrap();
     ir.add_output(m, "q", 0, q).unwrap();
-    assert_eq!(module_to_aig(&ir, m).unwrap_err().code.as_str(), "BIT0302");
+    assert_eq!(
+        module_to_aig(&ir, m).unwrap_err().code().as_str(),
+        "BIT0302"
+    );
     for text in [TOGGLE, UNINIT, JUSTICE, ONE_BIT_COUNTER] {
         let mut ir = BitIr::new();
         let d = aig_to_module(&ok(text), &mut ir, "x").unwrap_err();
-        assert_eq!(d.code.as_str(), "BIT0302", "{text}");
+        assert_eq!(d.code().as_str(), "BIT0302", "{text}");
         assert_eq!(ir.modules().len(), 0);
     }
 }
@@ -791,8 +794,8 @@ fn missing_symbols_named_by_position_with_note() {
     );
     assert_eq!(names(&ir, m, BitPortDir::Out), [("o0".to_owned(), 0)]);
     assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].code.as_str(), "BIT0303");
-    assert_eq!(notes[0].severity, sc_api::diag::Severity::Note);
+    assert_eq!(notes[0].code().as_str(), "BIT0303");
+    assert_eq!(notes[0].severity(), sc_api::diag::Severity::Note);
     assert_eq!(notes[0].payload["inputs"], 2);
     assert_eq!(notes[0].payload["outputs"], 1);
     verified(&ir);
@@ -897,7 +900,7 @@ fn module_aig_module_keeps_port_order() {
 fn refused_without_a_trace(a: &Aig, what: &str) {
     let mut ir = BitIr::new();
     let d = aig_to_module(a, &mut ir, "bad").unwrap_err();
-    assert_eq!(d.code.as_str(), "BIT0302", "{what}");
+    assert_eq!(d.code().as_str(), "BIT0302", "{what}");
     assert_eq!(ir.modules().len(), 0, "{what}");
     assert_eq!(ir.node_count(), 1, "{what}");
 }
@@ -954,14 +957,14 @@ fn duplicate_port_names_are_a_diagnostic() {
     let a = ok("aag 2 2 0 0 0\n2\n4\ni0 a[0]\ni1 a\n");
     let mut ir = BitIr::new();
     let d = aig_to_module(&a, &mut ir, "p").unwrap_err();
-    assert_eq!(d.code.as_str(), "BIT0302");
+    assert_eq!(d.code().as_str(), "BIT0302");
     assert!(d.message.contains("a[0]"), "{}", d.message);
     assert_eq!(ir.modules().len(), 0);
     let a = ok("aag 2 1 0 2 1\n2\n4\n4\n4 2 2\no0 y\no1 y[0]\n");
     assert_eq!(
         aig_to_module(&a, &mut BitIr::new(), "p")
             .unwrap_err()
-            .code
+            .code()
             .as_str(),
         "BIT0302"
     );
@@ -992,7 +995,7 @@ fn write_refuses_a_comment_the_reader_would_refuse() {
     let mut a = ok(AND_GATE);
     a.comment = Some(b"no line feed".to_vec());
     let d = write(&a, Format::Ascii).unwrap_err();
-    assert_eq!(d.code.as_str(), "BIT0305");
+    assert_eq!(d.code().as_str(), "BIT0305");
     assert!(d.message.contains("line feed"), "{}", d.message);
     a.comment = Some(b"fine\n".to_vec());
     assert!(write(&a, Format::Ascii).is_ok());

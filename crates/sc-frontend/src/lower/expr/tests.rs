@@ -158,7 +158,7 @@ fn z_literal_is_rtl0201() {
         m.xconst(ty, "0", "0", "6")
     });
     let d = one_err(&ex);
-    assert_eq!(d.code, RTL0201);
+    assert_eq!(d.code(), RTL0201);
     assert_eq!(
         d.message,
         "a constant has z bits (mask 0x6) outside a tri-state driver"
@@ -167,7 +167,7 @@ fn z_literal_is_rtl0201() {
     let ex = one_out(&[], (4, false, true), |m, _, ty| {
         m.xconst(ty, "0", "1", "8")
     });
-    assert_eq!(one_err(&ex).code, RTL0201);
+    assert_eq!(one_err(&ex).code(), RTL0201);
 }
 
 fn div_ref(op: BinOp, a: u128, b: u128, signed_op: bool) -> u128 {
@@ -434,7 +434,7 @@ fn compare_with_x_const() {
     assert_eq!(b.count(OpKind::DontCare), 1);
     assert_eq!(run(&b, &[("a", 3)], Dc::Ones), 1);
     assert_eq!(b.diags.len(), 1);
-    assert_eq!(b.diags[0].code, RTL0225);
+    assert_eq!(b.diags[0].code(), RTL0225);
 }
 
 #[test]
@@ -512,7 +512,7 @@ fn weq_masks_x_bits() {
 fn weq_non_constant_is_rtl0213() {
     for op in [BinOp::Weq, BinOp::Wne] {
         let d = one_err(&binary(op, (4, false, true), (4, false, true), U1));
-        assert_eq!(d.code, RTL0213);
+        assert_eq!(d.code(), RTL0213);
         let tok = if op == BinOp::Weq { "==?" } else { "!=?" };
         assert_eq!(
             d.message,
@@ -721,7 +721,7 @@ fn pow_forms() {
         (4, false, false),
         (4, false, false),
     ));
-    assert_eq!(d.code, RTL0213);
+    assert_eq!(d.code(), RTL0213);
     assert_eq!(
         d.message,
         "`**` with a computed exponent needs the constant base 2; the base is not that constant"
@@ -732,7 +732,7 @@ fn pow_forms() {
         bin(m, BinOp::Pow, two, e, ty)
     });
     let d = one_err(&ex);
-    assert_eq!(d.code, RTL0213);
+    assert_eq!(d.code(), RTL0213);
     assert_eq!(
         d.message,
         "`**` with a computed exponent needs an unsigned exponent; this one is signed"
@@ -747,7 +747,7 @@ fn pow_forms() {
             bin(m, BinOp::Pow, three, e, ty)
         },
     );
-    assert_eq!(one_err(&ex).code, RTL0213);
+    assert_eq!(one_err(&ex).code(), RTL0213);
     // An exponent beyond 64 bits is RTL0224.
     let ex = one_out(
         &[("a", (4, false, false))],
@@ -760,7 +760,7 @@ fn pow_forms() {
         },
     );
     let d = one_err(&ex);
-    assert_eq!(d.code, RTL0224);
+    assert_eq!(d.code(), RTL0224);
     assert_eq!(
         d.message,
         "the constant exponent of `**` needs 65 bits; at most 64 are lowered"
@@ -1054,7 +1054,7 @@ fn case_equality_is_rtl0302() {
         m.done();
         let ex = b.finish(&[0]);
         let d = one_err(&ex);
-        assert_eq!(d.code, RTL0302);
+        assert_eq!(d.code(), RTL0302);
         assert!(
             d.message.starts_with(&format!(
                 "`{name}` in `expression` is not supported (1 time)"
@@ -1065,7 +1065,7 @@ fn case_equality_is_rtl0302() {
         // A binary node with the operator is refused the same way.
         let ex = binary(op, (4, false, true), (4, false, true), U1_4);
         let d = one_err(&ex);
-        assert_eq!(d.code, RTL0302, "{d:?}");
+        assert_eq!(d.code(), RTL0302, "{d:?}");
         assert!(
             d.message
                 .starts_with(&format!("`{name}` in `expression` is not supported")),
@@ -1093,7 +1093,7 @@ fn unsupported_expression_is_an_error_whatever_the_row_says() {
     m.done();
     let ex = b.finish(&[0]);
     let d = one_err(&ex);
-    assert_eq!(d.code, RTL0302);
+    assert_eq!(d.code(), RTL0302);
     assert!(
         d.message.starts_with(
             "`$display` in `system` is not supported where its value is needed (1 time)"
@@ -1135,7 +1135,7 @@ fn a_malformed_sys_node_is_refused_without_panic() {
         "$nosuch".clone_into(name);
     }
     let d = one_err(&ex);
-    assert_eq!(d.code, SYS_NAME);
+    assert_eq!(d.code(), SYS_NAME);
     assert_eq!(
         d.message,
         "`$nosuch` is not a system function of the exchange"
@@ -1145,7 +1145,7 @@ fn a_malformed_sys_node_is_refused_without_panic() {
         args.push(0);
     }
     let d = one_err(&ex);
-    assert_eq!(d.code, CALL_ARGS);
+    assert_eq!(d.code(), CALL_ARGS);
     assert_eq!(d.message, "`$signed` takes 1 argument, not 2");
 }
 
@@ -1168,7 +1168,7 @@ fn unpacked_and_procedural_forms_are_rtl0223() {
         },
     );
     let d = one_err(&ex);
-    assert_eq!(d.code, RTL0223);
+    assert_eq!(d.code(), RTL0223);
     assert_eq!(d.message, "an assignment is not a value here");
 }
 
@@ -1945,7 +1945,7 @@ fn four_state_constants_in_two_state_conversions_are_zero() {
     assert_eq!(run(&b, &[("a", 0b1000)], Dc::Zero), 0);
     assert_eq!(run(&b, &[("a", 0b1000)], Dc::Ones), 1);
     assert_eq!(b.diags.len(), 1);
-    assert_eq!(b.diags[0].code, RTL0225);
+    assert_eq!(b.diags[0].code(), RTL0225);
     // a ==? bit'(4'b1x0x): bit 0 is 0, so no bit is a wildcard.
     let ex = one_out(&[("a", (4, false, true))], U1, |m, v, ty| {
         let ra = m.refv(v[0]);
@@ -1984,8 +1984,8 @@ fn unknown_values_in_two_state_conversions_stay_dontcare_with_a_folded_note() {
     assert_eq!(run(&b, &[("a", 9), ("b", 3)], Dc::Ones), 3);
     assert_eq!(b.diags.len(), 1);
     let d = &b.diags[0];
-    assert_eq!(d.code, RTL0225);
-    assert_eq!(d.severity, sc_api::diag::Severity::Note);
+    assert_eq!(d.code(), RTL0225);
+    assert_eq!(d.severity(), sc_api::diag::Severity::Note);
     assert_eq!(
         d.message,
         "an unknown value reaches a 2-state conversion and is treated as don't care (1 time)"

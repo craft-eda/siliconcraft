@@ -1699,7 +1699,7 @@ mod tests {
     }
 
     fn code<E: Into<Diagnostic>>(e: E) -> Code {
-        e.into().code
+        e.into().code().clone()
     }
 
     #[test]
@@ -2021,7 +2021,7 @@ mod tests {
         use sc_core::geom::{Orient, Point, Rect};
         use sc_core::id::{IoPinId, LayerId, RowId, TrackId};
 
-        const DB0009: Code = Code::new("DB0009");
+        const DB0009: Code = Code::error("DB0009");
 
         fn pt(x: i32, y: i32) -> Point {
             Point { x, y }
@@ -2118,11 +2118,11 @@ mod tests {
                 e.to_string(),
                 "rectangle (5, 0) to (0, 5) is not normalised"
             );
-            assert_eq!(code(e), Code::new("DB0011"));
+            assert_eq!(code(e), Code::error("DB0011"));
             assert_eq!(t.design().die, None);
             let pin = t.add_io_pin(a).unwrap();
             let e = t.set_io_pin_shape(pin, None, bad).unwrap_err();
-            assert_eq!(code(e), Code::new("DB0011"));
+            assert_eq!(code(e), Code::error("DB0011"));
             // A flat rectangle is normalised.
             let flat = Rect {
                 lo: pt(1, 1),
@@ -2302,8 +2302,8 @@ mod tests {
         use sc_core::geom::{Orient, Point, Rect};
         use sc_core::id::{BlockageId, GroupId, LayerId, RegionId, SegId};
 
-        const DB0011: Code = Code::new("DB0011");
-        const DB0012: Code = Code::new("DB0012");
+        const DB0011: Code = Code::error("DB0011");
+        const DB0012: Code = Code::error("DB0012");
 
         fn pt(x: i32, y: i32) -> Point {
             Point { x, y }
@@ -2834,9 +2834,9 @@ mod tests {
                     dp_region: r
                 }
             );
-            assert_eq!(code(e), Code::new("DB0015"));
+            assert_eq!(code(e), Code::error("DB0015"));
             let e = t.set_inst_dp_region(u0, None).unwrap_err();
-            assert_eq!(code(e), Code::new("DB0015"));
+            assert_eq!(code(e), Code::error("DB0015"));
             assert_eq!(t.design().insts.dp_region_of(u0), Some(r));
             let e = t
                 .set_inst_dp_region(InstId::new(1), Some(dead))
@@ -2882,8 +2882,8 @@ mod tests {
             let _ = t.commit("tag");
             let mut t = db.begin();
             let note = t.dissolve_dp_region(r).unwrap();
-            assert_eq!(note.code, Code::new("DB0016"));
-            assert_eq!(note.severity, Severity::Note);
+            assert_eq!(note.code(), Code::note("DB0016"));
+            assert_eq!(note.severity(), Severity::Note);
             assert!(note.message.contains("mac_0") && note.message.contains("dp_region#0"));
             assert_eq!(t.design().insts.dp_region_of(u0), None);
             assert_eq!(t.design().insts.dp_region_of(u1), None);
@@ -2913,11 +2913,11 @@ mod tests {
             let mut t = db.begin();
             assert_eq!(
                 code(t.merge_dp_regions(r, r).unwrap_err()),
-                Code::new("DB0018")
+                Code::error("DB0018")
             );
             let note = t.merge_dp_regions(r, s).unwrap();
-            assert_eq!(note.code, Code::new("DB0017"));
-            assert_eq!(note.severity, Severity::Note);
+            assert_eq!(note.code(), Code::note("DB0017"));
+            assert_eq!(note.severity(), Severity::Note);
             for want in ["mac_0", "mac_1", "dp_region#0", "dp_region#1"] {
                 assert!(note.message.contains(want), "{}", note.message);
             }
@@ -2951,8 +2951,8 @@ mod tests {
             for (into, from) in [(mac0, mac1), (mac1, mac0)] {
                 let err = txn.merge_dp_regions(into, from).unwrap_err();
                 let diag = Diagnostic::from(err);
-                assert_eq!(diag.code, Code::new("DB0019"));
-                assert_eq!(diag.severity, Severity::Error);
+                assert_eq!(diag.code(), Code::error("DB0019"));
+                assert_eq!(diag.severity(), Severity::Error);
                 let want = format!(
                     "{from} cannot be merged into {into}: their rows in the netlist lie in different modules"
                 );

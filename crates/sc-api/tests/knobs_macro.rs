@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 
 use sc_api::command::{Stability, valid_id};
-use sc_api::diag::Code;
 use sc_api::knob::{KnobClass, KnobType, KnobValue, KnobValues, Knobs, Provenance};
 
 sc_api::knobs! {
@@ -140,7 +139,7 @@ fn from_values_reads() {
 #[test]
 fn from_values_missing() {
     let e = DemoKnobs::from_values(&KnobValues::new()).unwrap_err();
-    assert_eq!(e.code, Code::new("API0003"));
+    assert_eq!(e.code(), sc_api::diag::API0003);
 }
 
 #[test]
@@ -151,7 +150,7 @@ fn from_values_wrong_type() {
     }
     v.insert("demo.threads".into(), KnobValue::Str("x".into()));
     let e = DemoKnobs::from_values(&v).unwrap_err();
-    assert_eq!(e.code, Code::new("API0003"));
+    assert_eq!(e.code(), sc_api::diag::API0003);
     assert!(e.message.contains("demo.threads"));
 }
 
@@ -173,7 +172,7 @@ fn unsupported_pair_default_fails_check() {
         .unwrap();
     assert_eq!(d.ty, KnobType::Choice { values: vec![] });
     let e = d.check(&d.default).unwrap_err();
-    assert_eq!(e.code, Code::new("API0004"));
+    assert_eq!(e.code(), sc_api::diag::API0004);
     assert!(e.message.contains("odd.flag"));
     assert!(e.message.contains("does not fit"));
 }

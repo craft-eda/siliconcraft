@@ -307,7 +307,7 @@ pub(crate) fn write_map(
     }
     let have = value_width(cx, value);
     if have != hi - lo {
-        return Err(Diagnostic::error(
+        return Err(Diagnostic::new(
             crate::codes::WIDTH_RULE,
             format!("a value of {have} bits is written to {} bits", hi - lo),
         )

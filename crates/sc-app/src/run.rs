@@ -108,13 +108,13 @@ fn start_notes(
 ) -> Result<Vec<Event>, Diagnostic> {
     let mut notes = inv.notes.clone();
     if inv.input_run.is_some() && !resumed {
-        notes.push(Diagnostic::note(
+        notes.push(Diagnostic::new(
             codes::INPUT_RUN_UNUSED,
             "an input run was given, but the first selected step has no input step, so it is not read",
         ));
     }
     if cfg!(not(feature = "parquet")) {
-        notes.push(Diagnostic::note(
+        notes.push(Diagnostic::new(
             codes::PARQUET_OFF,
             "this build has no `parquet` feature, so `metrics.parquet` is not written",
         ));
@@ -122,7 +122,7 @@ fn start_notes(
     let policy = Policy::from_knobs(p.res.global(), reg)?;
     let mut events = Vec::new();
     for d in notes.into_iter().filter_map(|d| policy.apply(d)) {
-        if d.severity == Severity::Error {
+        if d.severity() == Severity::Error {
             return Err(d);
         }
         events.push(Event {
@@ -174,7 +174,7 @@ fn file_sinks(
 ///
 /// # Errors
 /// The errors of [`prepare`]; a run-start note that `diag.policy` denies; `APP0601` if the input run or its checkpoint is missing,
-/// `APP0602` if it was written for other knobs, params or input files, `APP0603` under
+/// `APP0602` if it was written for other knobs, params or input files, `APP0605` under
 /// `--hermetic` for another build, `APP0704` if it records other facts than the flow
 /// derives, and `KRN0005` for a bad `run.threads` (all of these before any file is
 /// created); `APP0501` if the run directory is in use; `IO0002` if a file cannot be

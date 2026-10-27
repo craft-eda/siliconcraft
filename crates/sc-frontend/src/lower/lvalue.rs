@@ -195,7 +195,7 @@ fn targets_with(
             continue;
         }
         let outside = |cx: &Cx<'_>, e: &Diagnostic| -> Result<Option<Target>, Diagnostic> {
-            if lenient && e.code == crate::codes::RANGE_SELECT {
+            if lenient && e.code() == crate::codes::RANGE_SELECT {
                 Ok(target_var(cx, leaf)?.map(|var| Target::Outside { var }))
             } else {
                 Ok(None)
@@ -559,7 +559,7 @@ mod tests {
             m.konst(t, "1")
         });
         let d = lowered(&ex, e).err().expect("the left side is no target");
-        assert_eq!(d.code, RTL0223);
+        assert_eq!(d.code(), RTL0223);
         assert_eq!(
             d.message,
             "this form is not a packed variable or a select of one, so it cannot be written here"
@@ -580,6 +580,6 @@ mod tests {
             })
         });
         let d = lowered(&ex, e).err().expect("the left side is no target");
-        assert_eq!(d.code, RANGE_SELECT);
+        assert_eq!(d.code(), RANGE_SELECT);
     }
 }

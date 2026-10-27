@@ -17,7 +17,7 @@ fn word_count(width: u32) -> usize {
 }
 
 fn overflow(what: &str, width: u32) -> Diagnostic {
-    Diagnostic::error(
+    Diagnostic::new(
         WRD0115,
         format!("constant {what} does not fit its width of {width} bits"),
     )
@@ -113,7 +113,7 @@ mod tests {
         assert_eq!(b.width(), 8);
         assert!(b.bit(1) && !b.bit(0) && !b.bit(8));
         let d = Bits::from_u64(4, 0x1f).unwrap_err();
-        assert_eq!(d.code.as_str(), "WRD0115");
+        assert_eq!(d.code().as_str(), "WRD0115");
         let w = Bits::from_u64(70, u64::MAX).unwrap();
         assert_eq!(w.words(), [u32::MAX, u32::MAX, 0]);
         assert_eq!(Bits::from_u64(64, u64::MAX).unwrap().words().len(), 2);
@@ -127,7 +127,7 @@ mod tests {
         assert_eq!(ok.words(), [1, 0, 0x3f]);
         assert!(ok.bit(0) && ok.bit(64) && ok.bit(69) && !ok.bit(70));
         let d = Bits::from_words(70, &[1, 0, 0x40]).unwrap_err();
-        assert_eq!(d.code.as_str(), "WRD0115");
+        assert_eq!(d.code().as_str(), "WRD0115");
         // A word past the width must be zero, and a short list is zero-extended.
         assert!(Bits::from_words(8, &[1, 1]).is_err());
         assert_eq!(Bits::from_words(8, &[1, 0]).unwrap().words(), [1]);

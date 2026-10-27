@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use sc_api::diag::{Code, Diagnostic};
+use sc_api::diag::Diagnostic;
 use sc_api::event::EventBuf;
 use sc_api::knob::{KnobValue, KnobValues};
 use sc_db::Db;
@@ -88,8 +88,8 @@ impl Env {
     pub fn backend(&mut self, kernel: &str, available: &[Backend]) -> Result<Backend, Diagnostic> {
         let name = format!("kernel.backend.{kernel}");
         let Some(KnobValue::Str(requested)) = self.knobs.get(&name) else {
-            return Err(Diagnostic::error(
-                Code::new("API0003"),
+            return Err(Diagnostic::new(
+                sc_api::diag::API0003,
                 format!("knob `{name}` is missing or not a string"),
             ));
         };
@@ -105,6 +105,8 @@ impl Env {
 
 #[cfg(test)]
 mod tests {
+    use sc_api::diag::Code;
+
     use super::*;
 
     fn assert_send<T: Send>() {}
@@ -141,7 +143,7 @@ mod tests {
         assert_eq!(b, Backend::Cpu);
         let (diags, _) = ctx.env.events.take_sorted();
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].2.code, Code::new("KRN0001"));
+        assert_eq!(diags[0].2.code(), Code::warning("KRN0001"));
         assert_eq!(ctx.env.backends["demo"], "cpu");
     }
 
@@ -149,7 +151,7 @@ mod tests {
     fn ctx_backend_missing_knob() {
         let mut ctx = Ctx::new(Db::new());
         let e = ctx.env.backend("demo", &[Backend::Cpu]).unwrap_err();
-        assert_eq!(e.code, Code::new("API0003"));
+        assert_eq!(e.code(), sc_api::diag::API0003);
     }
 
     #[test]
@@ -160,7 +162,7 @@ mod tests {
             .knobs
             .insert("kernel.backend.demo".into(), KnobValue::Str("tt".into()));
         let e = ctx.env.backend("demo", &[Backend::Cpu]).unwrap_err();
-        assert_eq!(e.code, Code::new("KRN0008"));
+        assert_eq!(e.code(), Code::error("KRN0008"));
         assert!(ctx.env.backends.is_empty());
     }
 
@@ -171,7 +173,7 @@ mod tests {
         let mut txn = ctx.db.begin();
         txn.add_module("top");
         ctx.env
-            .emit(Diagnostic::note(Code::new("TST0001"), "holding a txn"));
+            .emit(Diagnostic::new(Code::warning("TST0001"), "holding a txn"));
         let _ = ctx.env.rng(TaskKey(0)).next_u32();
         let _ = txn.commit("demo");
         let (diags, _) = ctx.env.events.take_sorted();

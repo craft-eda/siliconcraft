@@ -212,7 +212,7 @@ pub struct LibBuilt {
 /// error, everything is emitted and the failure is the internal error `APP0801`, which names
 /// `what`.
 pub(crate) fn fail(ctx: &mut Ctx, diags: Vec<Diagnostic>, what: &str) -> Diagnostic {
-    let first = diags.iter().position(|d| d.severity == Severity::Error);
+    let first = diags.iter().position(|d| d.severity() == Severity::Error);
     let mut failure = None;
     for (i, d) in diags.into_iter().enumerate() {
         if Some(i) == first {
@@ -222,7 +222,7 @@ pub(crate) fn fail(ctx: &mut Ctx, diags: Vec<Diagnostic>, what: &str) -> Diagnos
         }
     }
     failure.unwrap_or_else(|| {
-        Diagnostic::error(
+        Diagnostic::new(
             codes::SILENT_FAILURE,
             format!("{what} failed without an error diagnostic"),
         )
@@ -375,9 +375,9 @@ mod tests {
         let reg = standard();
         let mut ctx = Ctx::new(Db::new());
         let e = run(&reg, "design.uniquify", &mut ctx, json!({})).unwrap_err();
-        assert_eq!(e.code.as_str(), "DB0013");
+        assert_eq!(e.code().as_str(), "DB0013");
         let e = run(&reg, "design.uniquify", &mut ctx, json!({"x": 1})).unwrap_err();
-        assert_eq!(e.code.as_str(), "API0001");
+        assert_eq!(e.code().as_str(), "API0001");
         let mut t = ctx.db.begin();
         let leaf = t.add_module("leaf");
         let top = t.add_module("top");
@@ -429,7 +429,7 @@ mod tests {
         let reg = standard();
         let mut ctx = ctx_with_insts();
         let e = run(&reg, "db.stats", &mut ctx, json!({"x": 1})).unwrap_err();
-        assert_eq!(e.code.as_str(), "API0001");
+        assert_eq!(e.code().as_str(), "API0001");
     }
 
     #[test]
@@ -500,7 +500,7 @@ mod tests {
         let mut ctx = Ctx::new(Db::new());
         let e = run(&reg, "db.migrate", &mut ctx, json!({"path": bad})).unwrap_err();
         assert_eq!(std::fs::read(&bad).unwrap(), before);
-        assert_eq!(e.code.as_str(), "DB0102");
+        assert_eq!(e.code().as_str(), "DB0102");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
@@ -629,9 +629,10 @@ mod tests {
     #[test]
     fn fail_without_an_error_is_app0801() {
         let mut ctx = lib_ctx();
-        let warn = Diagnostic::warning(sc_io::IO0002, "w");
+        let warn =
+            Diagnostic::new(sc_io::IO0002, "w").with_severity(sc_api::diag::Severity::Warning);
         let e = super::fail(&mut ctx, vec![warn.clone()], "doing x");
-        assert_eq!(e.code.as_str(), "APP0801");
+        assert_eq!(e.code().as_str(), "APP0801");
         assert!(e.message.contains("doing x"), "{}", e.message);
         let (events, _) = ctx.env.events.take_sorted();
         assert_eq!(events.len(), 1);
@@ -665,7 +666,7 @@ mod tests {
         // The returned error is the first error and is not also an event.
         let first_error = expected
             .iter()
-            .find(|d| d.severity == sc_api::diag::Severity::Error)
+            .find(|d| d.severity() == sc_api::diag::Severity::Error)
             .unwrap();
         assert_eq!(&first, first_error);
         assert!(!std::path::Path::new(&f.path("o.sclib")).exists());

@@ -33,7 +33,7 @@ fn checked_symbols(aig: &Aig) -> Result<Vec<&Symbol>, Diagnostic> {
         } else {
             continue;
         };
-        return Err(Diagnostic::error(
+        return Err(Diagnostic::new(
             BIT0304,
             format!("symbol {id} cannot be written: {why}"),
         ));
@@ -91,7 +91,7 @@ pub(crate) fn encode_varint(out: &mut Vec<u8>, x: u32) {
 pub fn write(aig: &Aig, format: Format) -> Result<Vec<u8>, Diagnostic> {
     let binary = format == Format::Binary;
     if binary && !aig.is_binary_order() {
-        return Err(Diagnostic::error(
+        return Err(Diagnostic::new(
             BIT0301,
             "the AIG is not in binary order: inputs, then latches, then ANDs with `lhs > rhs0 >= rhs1`; reencode it first",
         ));
@@ -102,7 +102,7 @@ pub fn write(aig: &Aig, format: Format) -> Result<Vec<u8>, Diagnostic> {
         .as_ref()
         .is_some_and(|c| c.last().is_some_and(|&b| b != b'\n'))
     {
-        return Err(Diagnostic::error(
+        return Err(Diagnostic::new(
             BIT0305,
             "the comment does not end with a line feed, and the reader requires one",
         ));

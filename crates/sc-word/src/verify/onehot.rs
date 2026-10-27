@@ -79,14 +79,14 @@ pub(super) fn check(ctx: &Ctx<'_>, opts: &VerifyOptions<'_>, sink: &mut Sink) ->
                 OneHot::Proved => {}
                 OneHot::Unknown => {
                     assumed.push(op);
-                    let d = Diagnostic::note(
+                    let d = Diagnostic::new(
                         WRD0110,
                         format!("the select of wop#{o} is assumed one-hot"),
                     );
                     sink.push(Obj::Op, o, ctx.about_op(d, o));
                 }
                 OneHot::Refuted => {
-                    let d = Diagnostic::warning(
+                    let d = Diagnostic::new(
                         WRD0111,
                         format!(
                             "the select of wop#{o} is never one-hot, the result is a don't-care"

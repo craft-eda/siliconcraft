@@ -92,7 +92,7 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
     };
     let build = docs_build_id();
     let reg =
-        Registry::standard(&build).map_err(|d| anyhow!("{}: {}", d.code.as_str(), d.message))?;
+        Registry::standard(&build).map_err(|d| anyhow!("{}: {}", d.code().as_str(), d.message))?;
     let sc = sc_cli::args::command(&reg, &build);
     let pages: Vec<(&str, String)> = vec![
         ("glossary.md", glossary_page(&read("GLOSSARY.md")?)),

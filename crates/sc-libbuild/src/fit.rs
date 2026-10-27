@@ -698,7 +698,7 @@ pub(crate) fn reference_slew_ps(lib: &Library) -> Result<RefSlew, Diagnostic> {
     if r.ps.is_finite() && r.ps > 0.0 {
         Ok(r)
     } else {
-        Err(Diagnostic::error(
+        Err(Diagnostic::new(
             LB0032,
             format!(
                 "the reference slew is {} ps, it must be finite and positive ({})",
@@ -742,7 +742,7 @@ fn find_reference(lib: &Library) -> Result<RefSlew, Diagnostic> {
                 });
             }
             Some(Err(last)) => {
-                return Err(Diagnostic::error(
+                return Err(Diagnostic::new(
                     LB0032,
                     format!(
                         "the FO4 slew of {} does not converge in 20 iterations (last value {last} ps)",
@@ -775,7 +775,7 @@ fn find_reference(lib: &Library) -> Result<RefSlew, Diagnostic> {
             source: RefSlewSource::MedianSlewRow,
         })
         .ok_or_else(|| {
-            Diagnostic::error(
+            Diagnostic::new(
                 LB0032,
                 "no delay table has an input-slew axis, so there is no reference slew",
             )
@@ -1199,7 +1199,7 @@ impl FitSummary {
             100.0 * self.share_max_within_5ps,
             self.guard_refits
         );
-        Diagnostic::note(LB0043, msg).with_payload(serde_json::json!({
+        Diagnostic::new(LB0043, msg).with_payload(serde_json::json!({
             "edges": self.edges,
             "rms_median_ps": self.rms_median_ps,
             "rms_p90_ps": self.rms_p90_ps,
@@ -1363,7 +1363,7 @@ mod tests {
     }
 
     fn codes(d: &[Diagnostic]) -> Vec<&str> {
-        d.iter().map(|d| d.code.as_str()).collect()
+        d.iter().map(|d| d.code().as_str()).collect()
     }
 
     fn plane(h: f64, s: f64) -> f64 {
@@ -1421,9 +1421,9 @@ mod tests {
         let mut ctx = Ctx::new();
         apply(&mut lib, &FitKnobs::default(), &mut ctx);
         let d = ctx.finish();
-        let fallback: Vec<_> = d.iter().filter(|d| d.code.as_str() == "LB0031").collect();
+        let fallback: Vec<_> = d.iter().filter(|d| d.code().as_str() == "LB0031").collect();
         assert_eq!(fallback.len(), 1, "{d:?}");
-        assert_eq!(fallback[0].severity, Severity::Warning);
+        assert_eq!(fallback[0].severity(), Severity::Warning);
         assert_eq!(
             lib.ref_slew.as_ref().unwrap().source,
             RefSlewSource::MedianSlewRow
@@ -1464,9 +1464,9 @@ mod tests {
         let f = f.unwrap();
         assert!(!f.rise.log_term && f.rise.e_ps.to_bits() == 0.0_f64.to_bits());
         assert!(f.fall.log_term);
-        let notes: Vec<_> = d.iter().filter(|d| d.code.as_str() == "LB0033").collect();
+        let notes: Vec<_> = d.iter().filter(|d| d.code().as_str() == "LB0033").collect();
         assert_eq!(notes.len(), 1, "{d:?}");
-        assert_eq!(notes[0].severity, Severity::Note);
+        assert_eq!(notes[0].severity(), Severity::Note);
         assert_eq!(notes[0].payload["count"], 1);
         assert!(notes[0].message.contains("arc A -> Y"));
     }
@@ -1478,9 +1478,9 @@ mod tests {
         let (f, d) = run(&arc_with(t.clone(), t), 2.0);
         let f = f.unwrap();
         assert!(f.rise.b_ps < 0.0 && f.rise.c < 0.0 && !f.rise.log_term);
-        let warn: Vec<_> = d.iter().filter(|d| d.code.as_str() == "LB0034").collect();
+        let warn: Vec<_> = d.iter().filter(|d| d.code().as_str() == "LB0034").collect();
         assert_eq!(warn.len(), 2, "{d:?}");
-        assert!(warn.iter().all(|d| d.severity == Severity::Warning));
+        assert!(warn.iter().all(|d| d.severity() == Severity::Warning));
     }
 
     #[test]
@@ -1536,7 +1536,7 @@ mod tests {
         assert!(near_rel(f.rise.b_ps, 0.0));
         assert_eq!(f.rise.b_ps.to_bits(), 0.0_f64.to_bits());
         assert!(f.rise.rms_ps < 1e-9);
-        let lb9: Vec<_> = d.iter().filter(|d| d.code.as_str() == "LB0009").collect();
+        let lb9: Vec<_> = d.iter().filter(|d| d.code().as_str() == "LB0009").collect();
         assert_eq!(lb9.len(), 2);
         assert!(lb9[0].message.contains("cell_rise") && lb9[0].message.contains("cell c"));
         assert!(lb9[1].message.contains("cell_fall"));
@@ -1558,7 +1558,7 @@ mod tests {
             near_rel(f.b_ps, 6.0 * 2.0) && near_rel(f.a_ps, 4.0),
             "{f:?}"
         );
-        assert!(d.iter().any(|d| d.code.as_str() == "LB0036"), "{d:?}");
+        assert!(d.iter().any(|d| d.code().as_str() == "LB0036"), "{d:?}");
     }
 
     #[test]
@@ -1616,7 +1616,7 @@ mod tests {
             let (f, d) = run(&arc_with(with_value(v), good), 2.0);
             assert!(f.is_none(), "{v}");
             assert_eq!(codes(&d), ["LB0030"], "{v}");
-            assert_eq!(d[0].severity, Severity::Error);
+            assert_eq!(d[0].severity(), Severity::Error);
         }
         // An axis point that is huge is rejected too, and so is a transition table.
         let mut axis = on_samples(2.0, plane);
@@ -1638,7 +1638,7 @@ mod tests {
             let (f, d) = run(&arc_with(with_value(v), on_samples(2.0, plane)), 2.0);
             assert!(f.is_none(), "{v}");
             assert_eq!(codes(&d), ["LB0007"], "{v}");
-            assert_eq!(d[0].severity, Severity::Error);
+            assert_eq!(d[0].severity(), Severity::Error);
         }
         let mut a = arc_with(on_samples(2.0, plane), on_samples(2.0, plane));
         Arc::make_mut(&mut a.tables).fall_transition = Some(with_value(f64::NAN));
@@ -1656,7 +1656,7 @@ mod tests {
         let (f, d) = run(&arc_with(zero(&good), good.clone()), 2.0);
         assert!(f.is_none());
         assert_eq!(codes(&d), ["LB0027"]);
-        assert_eq!(d[0].severity, Severity::Note);
+        assert_eq!(d[0].severity(), Severity::Note);
         assert!(d[0].message.contains("all zero"), "{}", d[0].message);
         // Negative zero counts as zero.
         let negzero = Table {
@@ -1715,8 +1715,8 @@ mod tests {
         s.add(&fit_with(1.0, 5.0), false);
         assert_eq!(s.summary().share_max_within_5ps, 1.0);
         let note = sum.note();
-        assert_eq!(note.code.as_str(), "LB0043");
-        assert_eq!(note.severity, Severity::Note);
+        assert_eq!(note.code().as_str(), "LB0043");
+        assert_eq!(note.severity(), Severity::Note);
         assert_eq!(note.payload["edges"], 10);
         assert!(note.message.contains("10 edges") && note.message.contains("2 guard refits"));
     }
@@ -1766,7 +1766,10 @@ mod tests {
         let (f, d) = run(&arc_with(low, ok), 2.0);
         let f = f.unwrap();
         assert!(!f.rise.log_term && f.fall.log_term);
-        assert_eq!(d.iter().filter(|d| d.code.as_str() == "LB0033").count(), 1);
+        assert_eq!(
+            d.iter().filter(|d| d.code().as_str() == "LB0033").count(),
+            1
+        );
         // An axis that starts at 0 must not break the guard: e > 0 stays, no refit.
         let k = FitKnobs::default();
         let mut slews = vec![0.0];
@@ -1778,7 +1781,7 @@ mod tests {
         let (f, d) = run(&arc_with(zero.clone(), zero), 2.0);
         let f = f.unwrap();
         assert!(f.rise.log_term && f.rise.rms_ps < 1e-9, "{:?}", f.rise);
-        assert!(!d.iter().any(|d| d.code.as_str() == "LB0033"), "{d:?}");
+        assert!(!d.iter().any(|d| d.code().as_str() == "LB0033"), "{d:?}");
     }
 
     #[test]
@@ -1834,8 +1837,8 @@ mod tests {
         apply(&mut lib, &FitKnobs::default(), &mut ctx);
         let d = ctx.finish();
         assert!(lib.ref_slew.is_none());
-        assert!(d.iter().all(|d| d.severity != Severity::Error), "{d:?}");
-        assert!(d.iter().any(|d| d.code.as_str() == "LB0036"), "{d:?}");
+        assert!(d.iter().all(|d| d.severity() != Severity::Error), "{d:?}");
+        assert!(d.iter().any(|d| d.code().as_str() == "LB0036"), "{d:?}");
         let f = lib.masters[0].arcs[0].fit.as_ref().unwrap();
         assert!(f.rise.b_ps > 0.0 && f.rise.c == 0.0 && f.rise.e_ps == 0.0);
         assert!(!f.rise.log_term && f.rise.rms_ps < 1e-9);
@@ -1854,7 +1857,7 @@ mod tests {
         Arc::make_mut(&mut m.arcs[0].tables).fall_transition = Some(tr);
         let lib = lib_of(vec![m]);
         let e = reference_slew_ps(&lib).unwrap_err();
-        assert_eq!(e.code.as_str(), "LB0032");
+        assert_eq!(e.code().as_str(), "LB0032");
         assert!(
             e.message.contains("inv_1") && e.message.contains("converge"),
             "{e:?}"
@@ -1877,7 +1880,7 @@ mod tests {
         Arc::make_mut(&mut m.arcs[0].tables).cell_fall = Some(t);
         let lib = lib_of(vec![m]);
         let e = reference_slew_ps(&lib).unwrap_err();
-        assert_eq!(e.code.as_str(), "LB0032");
+        assert_eq!(e.code().as_str(), "LB0032");
         assert!(e.message.contains("finite and positive"), "{e:?}");
         // No slew axis anywhere and no fallback to take.
         let mut m = inverter();
@@ -1993,7 +1996,7 @@ mod tests {
         let mut got: Vec<&str> = codes(&d);
         got.sort_unstable();
         assert_eq!(got, EXPECTED_SKY130_CODES, "{d:?}");
-        let lb27 = d.iter().find(|d| d.code.as_str() == "LB0027").unwrap();
+        let lb27 = d.iter().find(|d| d.code().as_str() == "LB0027").unwrap();
         // The 42 asynchronous clear and preset arcs with one edge table.
         assert_eq!(lb27.payload["count"], 42);
         assert!(lb27.message.contains("only one of cell_rise and cell_fall"));
@@ -2001,7 +2004,7 @@ mod tests {
         // transition tables.
         let count = |c: &str| -> u64 {
             d.iter()
-                .filter(|d| d.code.as_str() == c)
+                .filter(|d| d.code().as_str() == c)
                 .map(|d| d.payload["count"].as_u64().unwrap())
                 .sum()
         };

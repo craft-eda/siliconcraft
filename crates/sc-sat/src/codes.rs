@@ -3,7 +3,7 @@
 use sc_api::diag::{Code, CodeInfo};
 
 /// A solver call used its conflict budget without an answer.
-pub const EXHAUSTED: Code = Code::new("SAT0001");
+pub const EXHAUSTED: Code = Code::warning("SAT0001");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[CodeInfo {

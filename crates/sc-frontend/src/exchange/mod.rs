@@ -168,7 +168,7 @@ pub mod build {
             if let Err(d) = check(&self.ex) {
                 panic!(
                     "the built exchange is not valid: {}: {}",
-                    d.code.as_str(),
+                    d.code().as_str(),
                     d.message
                 );
             }

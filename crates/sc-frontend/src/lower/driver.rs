@@ -361,7 +361,7 @@ impl<'a> Drivers<'a> {
             .map_or("?", |v| v.name.as_str());
         let (ua, ub) = (&self.units[a as usize], &self.units[b as usize]);
         if ua.tri && ub.tri {
-            return Diagnostic::error(
+            return Diagnostic::new(
                 RTL0214,
                 format!(
                     "bits [{}:{}] of `{name}` have more than one tri-state driver: {} at {} and {} at {}",
@@ -381,7 +381,7 @@ impl<'a> Drivers<'a> {
                 "high": bits.1,
             }));
         }
-        Diagnostic::error(
+        Diagnostic::new(
             RTL0202,
             format!(
                 "bits [{}:{}] of `{name}` have more than one driver: {} at {} and {} at {}",
@@ -454,7 +454,7 @@ impl<'a> Drivers<'a> {
     /// The state of a variable, made from its leaves when it is first needed.
     fn state(&mut self, cx: &Cx<'_>, var: u32) -> Result<&mut VarState, Diagnostic> {
         let slot = self.vars.get_mut(var as usize).ok_or_else(|| {
-            Diagnostic::error(RANGE_SELECT, format!("variable {var} is not in the module"))
+            Diagnostic::new(RANGE_SELECT, format!("variable {var} is not in the module"))
         })?;
         if slot.is_none() {
             let v = &cx.md.vars[var as usize];
@@ -478,7 +478,7 @@ impl<'a> Drivers<'a> {
             *slot = Some(VarState { total: lo, pieces });
         }
         slot.as_mut()
-            .ok_or_else(|| Diagnostic::error(RANGE_SELECT, "variable state is missing"))
+            .ok_or_else(|| Diagnostic::new(RANGE_SELECT, "variable state is missing"))
     }
 
     /// The number of bits of the storage of `var`.
@@ -505,7 +505,7 @@ impl<'a> Drivers<'a> {
         let hi = u64::from(lo) + u64::from(width);
         let st = self.state(cx, var)?;
         if hi > u64::from(st.total) || width == 0 {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 RANGE_SELECT,
                 format!(
                     "bits {lo}+{width} are outside the {} bits of `{}`",
@@ -584,7 +584,7 @@ impl<'a> Drivers<'a> {
     ) -> Result<ValueId, Diagnostic> {
         let piece = &mut self.vars[var as usize]
             .as_mut()
-            .ok_or_else(|| Diagnostic::error(RANGE_SELECT, "variable state is missing"))?
+            .ok_or_else(|| Diagnostic::new(RANGE_SELECT, "variable state is missing"))?
             .pieces[k];
         if let Some(ph) = piece.ph {
             return Ok(ph);
@@ -627,7 +627,7 @@ impl<'a> Drivers<'a> {
     ) -> Result<(), Diagnostic> {
         let have = cx.ir.value_width(value);
         if have != width {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 WIDTH_RULE,
                 format!(
                     "a value of {have} bits drives {width} bits of `{}`",
@@ -639,7 +639,7 @@ impl<'a> Drivers<'a> {
         let hi = u64::from(lo) + u64::from(width);
         let st = self.state(cx, var)?;
         if hi > u64::from(st.total) {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 RANGE_SELECT,
                 format!(
                     "bits {lo}+{width} are outside the {} bits of `{}`",
@@ -720,7 +720,7 @@ impl Reads for NoReads<'_> {
             .vars
             .get(var as usize)
             .map_or("?", |v| v.name.as_str());
-        Err(Diagnostic::error(
+        Err(Diagnostic::new(
             RTL0230,
             format!(
                 "the initial value of `{}` reads `{name}`; an initial value must be constant",
@@ -759,7 +759,7 @@ impl Drivers<'_> {
         let (lo, hi, four) = {
             let p = &self.vars[var as usize]
                 .as_ref()
-                .ok_or_else(|| Diagnostic::error(RANGE_SELECT, "variable state is missing"))?
+                .ok_or_else(|| Diagnostic::new(RANGE_SELECT, "variable state is missing"))?
                 .pieces[k];
             if let Some(v) = p.value {
                 return Ok(v);
@@ -801,7 +801,7 @@ impl Drivers<'_> {
             let have = cx.ir.value_width(whole);
             let total = self.vars[var as usize].as_ref().map(|s| s.total);
             if total != Some(have) {
-                return Err(Diagnostic::error(
+                return Err(Diagnostic::new(
                     WIDTH_RULE,
                     format!(
                         "the initial value of `{}` has {have} bits, the variable has {}",
@@ -957,7 +957,7 @@ impl Drivers<'_> {
                 .collect();
             parts.join("; ")
         };
-        Diagnostic::warning(
+        Diagnostic::new(
             RTL0203,
             format!(
                 "bits {} of `{}` are read and never driven; {reads}",
@@ -985,7 +985,7 @@ impl Drivers<'_> {
                 d_locs.push(location(cx.ex, &self.units[owner as usize].span));
             }
         }
-        let mut d = Diagnostic::error(
+        let mut d = Diagnostic::new(
             RTL0217,
             format!(
                 "assignments drive {} from each other and no logic is between them",

@@ -47,21 +47,21 @@ pub const HEADER_FIELDS: &[(&str, &str, &str)] = &[
 ];
 
 /// The file does not start with the `.sclib` magic.
-pub const SCL0001: Code = Code::new("SCL0001");
+pub const SCL0001: Code = Code::error("SCL0001");
 /// The file has an unsupported format version.
-pub const SCL0002: Code = Code::new("SCL0002");
+pub const SCL0002: Code = Code::error("SCL0002");
 /// The file is shorter than its header says.
-pub const SCL0003: Code = Code::new("SCL0003");
+pub const SCL0003: Code = Code::error("SCL0003");
 /// The body hash does not match the body.
-pub const SCL0004: Code = Code::new("SCL0004");
+pub const SCL0004: Code = Code::error("SCL0004");
 /// The body or metadata could not be decoded.
-pub const SCL0005: Code = Code::new("SCL0005");
+pub const SCL0005: Code = Code::error("SCL0005");
 /// The body is not the canonical encoding of the library it holds.
-pub const SCL0006: Code = Code::new("SCL0006");
+pub const SCL0006: Code = Code::error("SCL0006");
 /// A number in the library is not finite.
-pub const SCL0007: Code = Code::new("SCL0007");
+pub const SCL0007: Code = Code::error("SCL0007");
 /// The library breaks a structural rule.
-pub const SCL0008: Code = Code::new("SCL0008");
+pub const SCL0008: Code = Code::error("SCL0008");
 
 /// The codes of the `.sclib` reader and writer.
 pub const CODES: &[CodeInfo] = &[
@@ -177,7 +177,7 @@ impl From<LibraryError> for Diagnostic {
             LibraryError::NonFinite { .. } => SCL0007,
             LibraryError::Invalid { .. } => SCL0008,
         };
-        Diagnostic::error(code, e.to_string())
+        Diagnostic::new(code, e.to_string())
     }
 }
 

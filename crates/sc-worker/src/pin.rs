@@ -78,7 +78,7 @@ impl Workers {
     /// `A-Z a-z 0-9 . _ -` or a format other than 1.
     pub fn from_manifest(path: &Path) -> Result<Workers, Diagnostic> {
         let bad = |why: String| {
-            Diagnostic::error(
+            Diagnostic::new(
                 codes::MANIFEST_INVALID,
                 format!("worker manifest {}: {why}", base(path)),
             )
@@ -146,7 +146,7 @@ impl Workers {
                 Some(p) => format!("it is not listed in {}", base(p)),
                 None => "no worker manifest is loaded; set SC_WORKERS to a workers.json".to_owned(),
             };
-            Diagnostic::error(
+            Diagnostic::new(
                 codes::NOT_PINNED,
                 format!("worker `{name}` is not pinned: {why}"),
             )
@@ -169,7 +169,7 @@ impl Workers {
             return Ok(pin);
         }
         let bytes = std::fs::read(&pin.path).map_err(|e| {
-            Diagnostic::error(
+            Diagnostic::new(
                 codes::CANNOT_START,
                 format!(
                     "worker `{name}` cannot be read (binary {}): {e}",
@@ -178,7 +178,7 @@ impl Workers {
             )
         })?;
         if blake3::hash(&bytes).to_hex().as_str() != pin.blake3 {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 codes::DIGEST_MISMATCH,
                 format!(
                     "worker `{name}` (binary {}) does not match its pinned blake3 digest",

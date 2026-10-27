@@ -449,7 +449,7 @@ fn corpus(dir: &Path, top: &[String], include_dirs: &[String]) -> Result<()> {
     let bytes = worker.elaborate(&req)?;
     let elapsed = start.elapsed();
     let ex = sc_frontend::exchange::read(&bytes)
-        .map_err(|d| anyhow::anyhow!("{}: {}", d.code.as_str(), d.message))?;
+        .map_err(|d| anyhow::anyhow!("{}: {}", d.code().as_str(), d.message))?;
     let errors = ex
         .diags
         .iter()

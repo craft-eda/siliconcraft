@@ -71,7 +71,7 @@ pub(crate) fn ends_escaped(b: u8) -> bool {
 }
 
 fn err(file: &str, start: usize, end: usize, msg: &str) -> Diagnostic {
-    Diagnostic::error(VLG0001, msg).at(Span::from_range(start, end).loc(file))
+    Diagnostic::new(VLG0001, msg).at(Span::from_range(start, end).loc(file))
 }
 
 fn is_ident_start(b: u8) -> bool {
@@ -378,7 +378,7 @@ mod tests {
     fn unclosed_things_are_syntax_errors() {
         for src in ["/* x", "(* x", "\"x", "`", "\\ a", "4'b", "'"] {
             let d = scan(src.as_bytes(), "t.v").unwrap_err();
-            assert_eq!(d.code, VLG0001, "{src}");
+            assert_eq!(d.code(), VLG0001, "{src}");
         }
     }
 }

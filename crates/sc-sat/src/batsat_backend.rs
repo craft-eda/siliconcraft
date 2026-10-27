@@ -189,7 +189,7 @@ mod tests {
         let job = Job::default();
         s.inner.cb_mut().cancel_after = Some((20, job.clone()));
         let err = s.solve(&[], Budget::UNLIMITED, &job).unwrap_err();
-        assert_eq!(err.code.as_str(), "KRN0003");
+        assert_eq!(err.code().as_str(), "KRN0003");
         // The search ran, and stopped soon after the cancel.
         let used = s.stats().last_conflicts;
         assert!((20..200).contains(&used), "used {used} conflicts");
@@ -202,7 +202,7 @@ mod tests {
         let child = parent.child(Some(1_000_000));
         s.inner.cb_mut().cancel_after = Some((20, parent.clone()));
         let err = s.solve(&[], Budget::UNLIMITED, &child).unwrap_err();
-        assert_eq!(err.code.as_str(), "KRN0003");
+        assert_eq!(err.code().as_str(), "KRN0003");
         let used = s.stats().last_conflicts;
         assert!((20..200).contains(&used), "used {used} conflicts");
     }

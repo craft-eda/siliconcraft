@@ -135,7 +135,7 @@ impl<'a> Scanner<'a> {
                 let close = src[start + 1..].iter().position(|&c| c == b'"');
                 let Some(close) = close else {
                     self.pos = src.len();
-                    return Err(Diagnostic::error(LEF0001, "string is not closed")
+                    return Err(Diagnostic::new(LEF0001, "string is not closed")
                         .at(Span::from_range(start, src.len()).loc(self.file)));
                 };
                 self.pos = start + 1 + close + 1;
@@ -199,7 +199,7 @@ mod tests {
         let mut s = Scanner::new(src, "t.lef");
         s.next_tok().unwrap();
         let d = s.next_tok().unwrap_err();
-        assert_eq!(d.code, LEF0001);
+        assert_eq!(d.code(), LEF0001);
         assert_eq!(
             d.locations,
             vec![sc_api::diag::Location::Span {

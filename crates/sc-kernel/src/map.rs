@@ -35,7 +35,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         if *x == 4_000 || *x == 7_000 {
-            Err(Diagnostic::error(codes::INVALID, format!("item {i}")))
+            Err(Diagnostic::new(codes::INVALID, format!("item {i}")))
         } else {
             Ok(*x)
         }
@@ -46,7 +46,7 @@ mod tests {
         let items: Vec<usize> = (0..10_000).collect();
         let err = determinism_check(|| {
             let e = try_map(&items, fail_at).unwrap_err();
-            (e.code.as_str().to_owned(), e.message)
+            (e.code().as_str().to_owned(), e.message)
         });
         assert_eq!(err, ("KRN0006".to_owned(), "item 4000".to_owned()));
     }

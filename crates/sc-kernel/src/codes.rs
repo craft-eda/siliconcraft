@@ -3,21 +3,21 @@
 use sc_api::diag::{Code, CodeInfo};
 
 /// The requested backend is not available and the kernel falls back to `cpu`.
-pub(crate) const BACKEND: Code = Code::new("KRN0001");
+pub(crate) const BACKEND: Code = Code::warning("KRN0001");
 /// The requested backend is not available and no fallback is allowed.
-pub(crate) const NO_FALLBACK: Code = Code::new("KRN0008");
+pub(crate) const NO_FALLBACK: Code = Code::error("KRN0008");
 /// The work budget is exhausted.
-pub(crate) const BUDGET: Code = Code::new("KRN0002");
+pub(crate) const BUDGET: Code = Code::error("KRN0002");
 /// The job was cancelled.
-pub(crate) const CANCELLED: Code = Code::new("KRN0003");
+pub(crate) const CANCELLED: Code = Code::error("KRN0003");
 /// A command panicked.
-pub(crate) const PANICKED: Code = Code::new("KRN0004");
+pub(crate) const PANICKED: Code = Code::error("KRN0004");
 /// The thread pool could not be created.
-pub(crate) const POOL: Code = Code::new("KRN0005");
+pub const POOL: Code = Code::error("KRN0005");
 /// A building block got invalid input.
-pub(crate) const INVALID: Code = Code::new("KRN0006");
+pub(crate) const INVALID: Code = Code::error("KRN0006");
 /// A size limit is exceeded.
-pub(crate) const LIMIT: Code = Code::new("KRN0007");
+pub(crate) const LIMIT: Code = Code::error("KRN0007");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[

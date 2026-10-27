@@ -132,10 +132,10 @@ impl Command<Ctx> for InternName {
 
     fn run(&self, ctx: &mut Ctx, p: PathParams) -> Result<u32, Diagnostic> {
         let libs = LibSet::load("tt", &[p.path])
-            .map_err(|e| Diagnostic::error(sc_io::IO0002, e.to_string()))?;
+            .map_err(|e| Diagnostic::new(sc_io::IO0002, e.to_string()))?;
         let mut t = ctx.db.begin();
         t.set_libs(libs)
-            .map_err(|e| Diagnostic::error(sc_io::IO0002, e.to_string()))?;
+            .map_err(|e| Diagnostic::new(sc_io::IO0002, e.to_string()))?;
         drop(t);
         Ok(0)
     }
@@ -451,7 +451,7 @@ fn changed_query_knob_refuses_resume_after_it() {
         let e = c
             .go(name, &with_queries("tst.level = 5"), Some(from), Some("a"))
             .unwrap_err();
-        assert_eq!(e.code.as_str(), "APP0602", "{from}");
+        assert_eq!(e.code().as_str(), "APP0602", "{from}");
         assert!(!c.dir(name).exists(), "{from}");
     }
 }
@@ -472,7 +472,7 @@ fn damaged_alias_is_an_error_not_a_panic() {
         let e = c
             .go("b", &with_queries(""), Some("shuffle"), Some("a"))
             .unwrap_err();
-        assert_eq!(e.code.as_str(), "APP0604", "{bad:?}");
+        assert_eq!(e.code().as_str(), "APP0604", "{bad:?}");
         assert_eq!(e.step.as_deref(), Some("q1"));
         assert!(!c.dir("b").exists());
     }
@@ -487,7 +487,7 @@ fn alias_source_deleted_is_app0601_naming_the_query_step() {
     let e = c
         .go("b", &with_queries(""), Some("tail"), Some("a"))
         .unwrap_err();
-    assert_eq!(e.code.as_str(), "APP0601");
+    assert_eq!(e.code().as_str(), "APP0601");
     assert_eq!(e.step.as_deref(), Some("q2"));
     assert!(e.message.contains("`q2`"), "{}", e.message);
     assert!(
@@ -497,7 +497,7 @@ fn alias_source_deleted_is_app0601_naming_the_query_step() {
     );
     assert!(!c.dir("b").exists());
     let e = resolve_step(&c.dir("a"), &path_of("q2")).unwrap_err();
-    assert_eq!(e.code.as_str(), "APP0601");
+    assert_eq!(e.code().as_str(), "APP0601");
     assert_eq!(e.step.as_deref(), Some("q2"));
 }
 
@@ -511,7 +511,7 @@ fn alias_source_replaced_is_app0602_naming_the_query_step() {
     let e = c
         .go("b", &with_queries(""), Some("tail"), Some("a"))
         .unwrap_err();
-    assert_eq!(e.code.as_str(), "APP0602");
+    assert_eq!(e.code().as_str(), "APP0602");
     assert_eq!(e.step.as_deref(), Some("q2"));
     assert!(e.message.contains("`q2`"), "{}", e.message);
     assert!(
@@ -521,7 +521,7 @@ fn alias_source_replaced_is_app0602_naming_the_query_step() {
     );
     assert!(!c.dir("b").exists());
     let e = resolve_step(&c.dir("a"), &path_of("q2")).unwrap_err();
-    assert_eq!(e.code.as_str(), "APP0602");
+    assert_eq!(e.code().as_str(), "APP0602");
     assert_eq!(e.step.as_deref(), Some("q2"));
 }
 
@@ -543,7 +543,7 @@ fn resolve_step_follows_an_alias() {
         ckpt.join("tail.sckpt")
     );
     let e = resolve_step(&c.dir("a"), &path_of("nope")).unwrap_err();
-    assert_eq!(e.code.as_str(), "APP0601");
+    assert_eq!(e.code().as_str(), "APP0601");
     assert_eq!(e.step.as_deref(), Some("nope"));
     // A step opened through its alias is the design the next step started from.
     assert!(same_design(

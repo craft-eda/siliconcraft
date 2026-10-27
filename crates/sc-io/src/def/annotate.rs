@@ -605,7 +605,7 @@ impl Loader<'_> {
             _ => format!("net `{n}` of the netlist is not in NETS"),
         };
         self.diags.push(
-            Diagnostic::error(DEF0104, msg)
+            Diagnostic::new(DEF0104, msg)
                 .at(span.loc(self.file))
                 .with_payload(serde_json::json!({
                     "net": n,
@@ -745,7 +745,7 @@ mod tests {
     }
 
     fn notes<'a>(d: &'a [Diagnostic], code: &Code) -> Vec<&'a Diagnostic> {
-        d.iter().filter(|x| x.code == *code).collect()
+        d.iter().filter(|x| x.code() == *code).collect()
     }
 
     #[test]
@@ -760,7 +760,7 @@ mod tests {
                 unplaced: 1
             }
         );
-        assert!(diags.iter().all(|d| d.severity != Severity::Error));
+        assert!(diags.iter().all(|d| d.severity() != Severity::Error));
         let d = db.snapshot().design;
         // The netlist is as built.
         assert_eq!(
@@ -831,7 +831,7 @@ mod tests {
         let (db, s, diags) = annotate_ok(&body(rest));
         assert_eq!((s.components, s.unplaced), (1, 1));
         let n = notes(&diags, &DEF0117);
-        assert_eq!((n.len(), n[0].severity), (1, Severity::Note));
+        assert_eq!((n.len(), n[0].severity()), (1, Severity::Note));
         assert_eq!(n[0].payload["count"], 1);
         assert_eq!(
             *db.snapshot().design.insts.status.get(1),
@@ -933,7 +933,7 @@ mod tests {
         let (_, _, diags) = annotate_ok(&src);
         assert_eq!(has(&diags, &DEF0118), 0);
         let n = notes(&diags, &DEF0123);
-        assert!(n.iter().all(|x| x.severity == Severity::Note));
+        assert!(n.iter().all(|x| x.severity() == Severity::Note));
         let total: u64 = n.iter().map(|x| x.payload["count"].as_u64().unwrap()).sum();
         // VDD, VSS and sp from PINS and the net VDD.
         assert_eq!(total, 4);

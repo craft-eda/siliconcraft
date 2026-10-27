@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::{Code, Diagnostic, Severity};
+use sc_api::diag::{Code, Diagnostic};
 
 use crate::Span;
 use crate::codes::IO0003;
@@ -208,7 +208,6 @@ struct Entry {
     first: Span,
     count: u64,
     note: &'static str,
-    severity: Severity,
 }
 
 /// The most distinct (context, name) pairs a [`Tally`] lists. The largest inventory (Liberty)
@@ -239,13 +238,13 @@ impl Tally {
         Self::default()
     }
 
-    /// Records one unknown construct (a warning).
+    /// Records one unknown construct. The severity is that of `code`, a warning.
     pub fn unknown(&mut self, code: Code, context: &str, name: &str, span: Span) {
-        self.record(code, context, name, span, "", Severity::Warning);
+        self.record(code, context, name, span, "");
     }
 
-    /// Records one ignored construct (a note). `note` says what is lost; the first note of a
-    /// pair is kept and appended to the message.
+    /// Records one ignored construct. The severity is that of `code`, a note. `note` says
+    /// what is lost; the first note of a pair is kept and appended to the message.
     pub fn ignored(
         &mut self,
         code: Code,
@@ -254,11 +253,11 @@ impl Tally {
         span: Span,
         note: &'static str,
     ) {
-        self.record(code, context, name, span, note, Severity::Note);
+        self.record(code, context, name, span, note);
     }
 
-    /// Records one skipped construct whose gap can make results optimistic (a warning). `note`
-    /// names the gap and the issue that tracks it.
+    /// Records one skipped construct whose gap can make results optimistic. The severity is
+    /// that of `code`, a warning. `note` names the gap and the issue that tracks it.
     pub fn warned(
         &mut self,
         code: Code,
@@ -267,18 +266,10 @@ impl Tally {
         span: Span,
         note: &'static str,
     ) {
-        self.record(code, context, name, span, note, Severity::Warning);
+        self.record(code, context, name, span, note);
     }
 
-    fn record(
-        &mut self,
-        code: Code,
-        context: &str,
-        name: &str,
-        span: Span,
-        note: &'static str,
-        severity: Severity,
-    ) {
+    fn record(&mut self, code: Code, context: &str, name: &str, span: Span, note: &'static str) {
         let full = self.entries.len() >= MAX_DISTINCT;
         let key = (context.to_owned(), name.to_owned());
         if let Some(e) = self.entries.get_mut(&key) {
@@ -298,7 +289,6 @@ impl Tally {
                     first: span,
                     count: 1,
                     note,
-                    severity,
                 },
             );
         }
@@ -312,7 +302,7 @@ impl Tally {
     #[must_use]
     pub fn finish(self, file: &str) -> Vec<Diagnostic> {
         let overflow = self.overflow.map(|o| {
-            Diagnostic::warning(
+            Diagnostic::new(
                 IO0003,
                 format!(
                     "{} not listed: more than {MAX_DISTINCT} distinct constructs",
@@ -326,16 +316,14 @@ impl Tally {
         rows.sort_by_key(|(_, e)| (e.first.start, e.first.end));
         let listed = rows.into_iter().map(|((context, name), e)| {
             let msg = ignored_message(&name, &context, e.count, e.note);
-            let d = match e.severity {
-                Severity::Warning => Diagnostic::warning(e.code, msg),
-                _ => Diagnostic::note(e.code, msg),
-            };
-            d.at(e.first.loc(file)).with_payload(serde_json::json!({
-                "count": e.count,
-                "context": context,
-                "construct": name,
-                "note": e.note,
-            }))
+            Diagnostic::new(e.code, msg)
+                .at(e.first.loc(file))
+                .with_payload(serde_json::json!({
+                    "count": e.count,
+                    "context": context,
+                    "construct": name,
+                    "note": e.note,
+                }))
         });
         listed.chain(overflow).collect()
     }
@@ -347,27 +335,28 @@ mod tests {
 
     use super::*;
 
-    const LIB0100: Code = Code::new("LIB0100");
+    const NOTE: Code = Code::note("LIB0100");
+    const WARN: Code = Code::warning("LIB0101");
 
     #[test]
     fn tally_folds_repeats() {
         let mut t = Tally::new();
         for (start, end) in [(10, 20), (30, 40), (50, 60)] {
             t.ignored(
-                LIB0100,
+                NOTE,
                 "cell",
                 "leakage_power",
                 Span { start, end },
                 "power is lost",
             );
         }
-        t.unknown(LIB0100, "pin", "capacitance", Span { start: 1, end: 5 });
+        t.unknown(WARN, "pin", "capacitance", Span { start: 1, end: 5 });
         let d = t.finish("a.lib");
         assert_eq!(d.len(), 2);
         assert_eq!(d[0].payload["count"], 1);
         assert_eq!(d[1].payload["count"], 3);
-        assert_eq!(d[0].severity, Severity::Warning);
-        assert_eq!(d[1].severity, Severity::Note);
+        assert_eq!(d[0].severity(), Severity::Warning);
+        assert_eq!(d[1].severity(), Severity::Note);
         assert_eq!(
             d[1].locations,
             vec![Location::Span {
@@ -388,12 +377,12 @@ mod tests {
                 start,
                 end: start + 1,
             };
-            t.unknown(LIB0100, "top", &format!("k{i}"), span);
+            t.unknown(WARN, "top", &format!("k{i}"), span);
             assert!(t.entries.len() <= MAX_DISTINCT);
         }
         // A key that is already listed still counts after the cap.
         t.unknown(
-            LIB0100,
+            WARN,
             "top",
             "k0",
             Span {
@@ -411,8 +400,8 @@ mod tests {
             format!("k{}", MAX_DISTINCT - 1)
         );
         let last = &d[MAX_DISTINCT];
-        assert_eq!(last.code, IO0003);
-        assert_eq!(last.severity, Severity::Warning);
+        assert_eq!(last.code(), IO0003);
+        assert_eq!(last.severity(), Severity::Warning);
         assert_eq!(last.payload["count"], total - MAX_DISTINCT);
         assert_eq!(last.payload["cap"], MAX_DISTINCT);
         assert_eq!(
@@ -441,19 +430,19 @@ mod tests {
             };
             let name = format!("k{i}");
             if i % 2 == 0 {
-                t.ignored(LIB0100, "top", &name, span, "lost");
+                t.ignored(NOTE, "top", &name, span, "lost");
             } else {
-                t.warned(LIB0100, "top", &name, span, "optimistic");
+                t.warned(WARN, "top", &name, span, "optimistic");
             }
             assert!(t.entries.len() <= MAX_DISTINCT);
         }
         let d = t.finish("a.lib");
         assert_eq!(d.len(), MAX_DISTINCT + 1);
-        assert_eq!(d[0].severity, Severity::Note);
-        assert_eq!(d[1].severity, Severity::Warning);
+        assert_eq!(d[0].severity(), Severity::Note);
+        assert_eq!(d[1].severity(), Severity::Warning);
         let last = &d[MAX_DISTINCT];
-        assert_eq!(last.code, IO0003);
-        assert_eq!(last.severity, Severity::Warning);
+        assert_eq!(last.code(), IO0003);
+        assert_eq!(last.severity(), Severity::Warning);
         assert_eq!(last.payload["count"], 5);
         assert_eq!(
             last.message,

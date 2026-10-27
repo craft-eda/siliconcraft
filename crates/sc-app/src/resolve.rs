@@ -25,14 +25,14 @@ pub const RUN_SCOPED: &[&str] = &["run.threads"];
 /// array, a non-finite float or a table with values that are not strings.
 pub fn parse_set(arg: &str) -> Result<(String, KnobValue), Diagnostic> {
     let Some((name, text)) = arg.split_once('=') else {
-        return Err(Diagnostic::error(
+        return Err(Diagnostic::new(
             codes::SET_FORM,
             format!("`--set {arg}` has no `=`; write `--set name=value`"),
         ));
     };
     let name = name.trim();
     if name.is_empty() {
-        return Err(Diagnostic::error(
+        return Err(Diagnostic::new(
             codes::SET_FORM,
             format!("`--set {arg}` has an empty knob name; write `--set name=value`"),
         ));
@@ -51,7 +51,7 @@ pub fn parse_set(arg: &str) -> Result<(String, KnobValue), Diagnostic> {
 /// that are not strings.
 pub fn knob_value(name: &str, v: &toml::Value) -> Result<KnobValue, Diagnostic> {
     let bad = |what: &str| {
-        Err(Diagnostic::error(
+        Err(Diagnostic::new(
             codes::KNOB_VALUE,
             format!("knob `{name}` has {what}, which is not a knob value"),
         ))
@@ -93,7 +93,7 @@ fn flatten(
             format!("{prefix}.{k}")
         };
         let unknown = || {
-            Diagnostic::error(
+            Diagnostic::new(
                 codes::KNOB_UNKNOWN,
                 format!("unknown knob `{path}`; see the knobs reference page"),
             )
@@ -101,7 +101,7 @@ fn flatten(
         if let Some(def) = reg.knob(&path) {
             let value = def.check(&knob_value(&path, v)?)?;
             if out.insert(path.clone(), value).is_some() {
-                return Err(Diagnostic::error(
+                return Err(Diagnostic::new(
                     codes::KNOB_TWICE,
                     format!("knob `{path}` is set twice in one table"),
                 ));
@@ -143,10 +143,7 @@ pub(crate) fn readable(name: &str, namespaces: &[&str]) -> bool {
 }
 
 fn in_step(d: Diagnostic, step: &str) -> Diagnostic {
-    Diagnostic {
-        step: Some(step.to_owned()),
-        ..d
-    }
+    d.with_step(Some(step.to_owned()))
 }
 
 /// The resolved knobs of a flow.
@@ -189,7 +186,7 @@ pub fn resolve(
         flatten(reg, "", &st.knobs, &mut table).map_err(|d| in_step(d, step))?;
         if let Some(name) = RUN_SCOPED.iter().find(|n| table.contains_key(**n)) {
             return Err(in_step(
-                Diagnostic::error(
+                Diagnostic::new(
                     codes::KNOB_RUN_SCOPED,
                     format!(
                         "knob `{name}` applies to the whole run and cannot be set in step `{step}`; \
@@ -203,7 +200,7 @@ pub fn resolve(
         for name in table.keys() {
             if reg.knob(name).is_some_and(|d| d.class.is_semantic()) && !readable(name, &ns) {
                 return Err(in_step(
-                    Diagnostic::error(
+                    Diagnostic::new(
                         codes::KNOB_STEP_NAMESPACE,
                         format!(
                             "knob `{name}` is outside the knob namespaces of step `{step}` \
@@ -219,7 +216,7 @@ pub fn resolve(
     let mut chosen = BTreeMap::new();
     for (name, v) in set {
         let Some(def) = reg.knob(name) else {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 codes::KNOB_UNKNOWN,
                 format!("unknown knob `{name}` in `--set`; see the knobs reference page"),
             ));
@@ -366,7 +363,7 @@ mod tests {
     }
 
     fn code<T>(r: Result<T, Diagnostic>) -> String {
-        r.err().unwrap().code.as_str().to_owned()
+        r.err().unwrap().code().as_str().to_owned()
     }
 
     fn global(text: &str, set: &[&str]) -> KnobValues {
@@ -439,7 +436,7 @@ mod tests {
         let r = reg();
         let f = flow(&r, "[knobs]\ndemo.densty = 0.5\n");
         let d = resolve(&r, &f, &[]).unwrap_err();
-        assert_eq!(d.code.as_str(), "APP0201");
+        assert_eq!(d.code().as_str(), "APP0201");
         assert!(d.message.contains("demo.densty"), "{}", d.message);
         let set = [parse_set("demo.densty=0.5").unwrap()];
         let f = flow(&r, "");
@@ -479,7 +476,7 @@ mod tests {
             ),
         );
         let d = resolve(&r, &f, &[]).unwrap_err();
-        assert_eq!(d.code.as_str(), "APP0204");
+        assert_eq!(d.code().as_str(), "APP0204");
         assert_eq!(d.step.as_deref(), Some("a"));
     }
 
@@ -531,7 +528,7 @@ mod tests {
         );
         assert_eq!(code(parse_set("nope")), "APP0202");
         let d = parse_set("x={a=1}").unwrap_err();
-        assert_eq!(d.code.as_str(), "APP0203");
+        assert_eq!(d.code().as_str(), "APP0203");
         assert!(d.message.contains('x'), "{}", d.message);
         assert_eq!(code(parse_set("x=nan")), "APP0203");
         assert_eq!(code(parse_set("x=[1]")), "APP0203");
@@ -542,10 +539,10 @@ mod tests {
         let r = reg();
         let f = flow(&r, "[knobs]\n\"run.seed\" = 1979-05-27\n");
         let d = resolve(&r, &f, &[]).unwrap_err();
-        assert_eq!(d.code.as_str(), "APP0203");
+        assert_eq!(d.code().as_str(), "APP0203");
         assert!(d.message.contains("run.seed"), "{}", d.message);
         let d = parse_set("run.seed=1979-05-27").unwrap_err();
-        assert_eq!(d.code.as_str(), "APP0203");
+        assert_eq!(d.code().as_str(), "APP0203");
         assert!(d.message.contains("run.seed"), "{}", d.message);
     }
 
@@ -554,7 +551,7 @@ mod tests {
         let r = reg();
         let f = flow(&r, &step("a", "knobs = { \"run.threads\" = 4 }"));
         let d = resolve(&r, &f, &[]).unwrap_err();
-        assert_eq!(d.code.as_str(), "APP0205");
+        assert_eq!(d.code().as_str(), "APP0205");
         assert_eq!(d.step.as_deref(), Some("a"));
         let f = flow(&r, &step("a", "knobs = { run.threads = 4 }"));
         assert_eq!(code(resolve(&r, &f, &[])), "APP0205");
@@ -587,7 +584,7 @@ mod tests {
         let r = reg();
         let f = flow(&r, &step("a", "knobs = { \"other.x\" = 3 }"));
         let d = resolve(&r, &f, &[]).unwrap_err();
-        assert_eq!(d.code.as_str(), "APP0206");
+        assert_eq!(d.code().as_str(), "APP0206");
         assert_eq!(d.step.as_deref(), Some("a"));
         // Non-semantic, run.* and declared knobs are fine; so are flow and --set.
         let ok = step(
@@ -632,7 +629,7 @@ mod tests {
         let r = reg();
         let f = flow(&r, "[knobs]\ndemo.density = nan\n");
         let d = resolve(&r, &f, &[]).unwrap_err();
-        assert_eq!(d.code.as_str(), "APP0203");
+        assert_eq!(d.code().as_str(), "APP0203");
         assert!(d.message.contains("demo.density"), "{}", d.message);
     }
 
@@ -641,10 +638,16 @@ mod tests {
         let r = reg();
         let f = flow(&r, &step("a", "knobs = { \"demo.densty\" = 0.5 }"));
         let d = resolve(&r, &f, &[]).unwrap_err();
-        assert_eq!((d.code.as_str(), d.step.as_deref()), ("APP0201", Some("a")));
+        assert_eq!(
+            (d.code().as_str(), d.step.as_deref()),
+            ("APP0201", Some("a"))
+        );
         let f = flow(&r, &step("a", "knobs = { \"demo.density\" = 5.0 }"));
         let d = resolve(&r, &f, &[]).unwrap_err();
-        assert_eq!((d.code.as_str(), d.step.as_deref()), ("API0004", Some("a")));
+        assert_eq!(
+            (d.code().as_str(), d.step.as_deref()),
+            ("API0004", Some("a"))
+        );
     }
 
     #[test]

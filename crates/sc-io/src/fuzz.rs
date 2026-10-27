@@ -415,12 +415,12 @@ fn check(diags: &[Diagnostic], len: usize) {
     for d in diags {
         for loc in &d.locations {
             let Location::Span { start, end, .. } = loc else {
-                panic!("diagnostic {} has a non-span location", d.code.as_str());
+                panic!("diagnostic {} has a non-span location", d.code().as_str());
             };
             assert!(
                 start <= end && *end as usize <= len,
                 "diagnostic {} span {start}..{end} is out of bounds for length {len}",
-                d.code.as_str()
+                d.code().as_str()
             );
         }
     }
@@ -815,14 +815,14 @@ mod tests {
         for s in SEEDS_LIBERTY {
             let (_, diags) = liberty::read(s.as_bytes(), "s.lib").unwrap();
             assert!(
-                diags.iter().all(|d| d.code != crate::codes::LIB0006),
+                diags.iter().all(|d| d.code() != crate::codes::LIB0006),
                 "{diags:?}"
             );
         }
         for s in SEEDS_LEF {
             let (_, diags) = lef::read(s.as_bytes(), "s.lef").unwrap();
             assert!(
-                diags.iter().all(|d| d.code != crate::codes::LEF0004),
+                diags.iter().all(|d| d.code() != crate::codes::LEF0004),
                 "{diags:?}"
             );
         }
@@ -837,8 +837,8 @@ mod tests {
             assert!(
                 diags
                     .iter()
-                    .all(|d| d.severity == sc_api::diag::Severity::Note
-                        || d.code == crate::codes::SDC0015),
+                    .all(|d| d.severity() == sc_api::diag::Severity::Note
+                        || d.code() == crate::codes::SDC0015),
                 "{diags:?}"
             );
         }
@@ -849,9 +849,9 @@ mod tests {
         for s in SEEDS_DEF {
             let (_, diags) = def_reader::read(s.as_bytes(), "s.def").unwrap();
             assert!(
-                diags.iter().all(|d| d.code != crate::codes::DEF0004
-                    && d.code != crate::codes::DEF0008
-                    && d.code != crate::codes::DEF0009),
+                diags.iter().all(|d| d.code() != crate::codes::DEF0004
+                    && d.code() != crate::codes::DEF0008
+                    && d.code() != crate::codes::DEF0009),
                 "{diags:?}"
             );
         }

@@ -62,7 +62,10 @@ fn run(ir: &WordIr, regions: &DpRegionTable) -> Report {
 }
 
 fn codes(r: &Report) -> Vec<String> {
-    r.diags.iter().map(|d| d.code.as_str().to_owned()).collect()
+    r.diags
+        .iter()
+        .map(|d| d.code().as_str().to_owned())
+        .collect()
 }
 
 fn ok(ir: &WordIr) -> Report {
@@ -80,20 +83,24 @@ fn bad(ir: &WordIr, code: &str, op: OpId, text: &str) {
 
 fn expect(r: &Report, code: &str, op: OpId, text: &str) {
     let found = r.diags.iter().any(|d| {
-        d.code.as_str() == code && d.payload["op"] == op.raw() && d.message.contains(text)
+        d.code().as_str() == code && d.payload["op"] == op.raw() && d.message.contains(text)
     });
     assert!(
         found,
         "want {code} on {op} with {text:?}, got {:?}",
         r.diags
             .iter()
-            .map(|d| (d.code.as_str(), d.payload["op"].clone(), d.message.clone()))
+            .map(|d| (
+                d.code().as_str(),
+                d.payload["op"].clone(),
+                d.message.clone()
+            ))
             .collect::<Vec<_>>()
     );
 }
 
 fn count(r: &Report, code: &str) -> usize {
-    r.diags.iter().filter(|d| d.code.as_str() == code).count()
+    r.diags.iter().filter(|d| d.code().as_str() == code).count()
 }
 
 /// The index in the operand pool of operand `i` of `op`.
@@ -218,7 +225,7 @@ fn duplicate_module_name_is_wrd0112() {
     let d = r
         .diags
         .iter()
-        .find(|d| d.code.as_str() == "WRD0112")
+        .find(|d| d.code().as_str() == "WRD0112")
         .unwrap();
     assert_eq!(d.payload["module"], "top");
     assert!(
@@ -480,7 +487,7 @@ fn comb_cycle_is_wrd0104() {
     let d: Vec<_> = r
         .diags
         .iter()
-        .filter(|d| d.code.as_str() == "WRD0104")
+        .filter(|d| d.code().as_str() == "WRD0104")
         .collect();
     assert_eq!(d.len(), 1, "{:?}", codes(&r));
     let (x, y) = (add.raw(), not.raw());
@@ -489,7 +496,7 @@ fn comb_cycle_is_wrd0104() {
         "{}",
         d[0].message
     );
-    assert_eq!(d[0].severity, Severity::Error);
+    assert_eq!(d[0].severity(), Severity::Error);
     assert_eq!(d[0].payload["op"], x);
     assert_eq!(d[0].payload["module"], "top");
     assert_eq!(d[0].payload["ops"], serde_json::json!([x, y]));
@@ -803,7 +810,7 @@ fn library_output_form_is_wrd0119() {
     assert!(
         r.diags
             .iter()
-            .any(|d| d.code.as_str() == "WRD0119" && d.message.contains("ordinary module top")),
+            .any(|d| d.code().as_str() == "WRD0119" && d.message.contains("ordinary module top")),
         "{:?}",
         r.diags
     );
@@ -1050,7 +1057,7 @@ fn onehot_unknown_select_noted() {
     let (ir, op) = onehot_with_select(2, None);
     let r = run(&ir, &table(0));
     assert_eq!(codes(&r), ["WRD0110"]);
-    assert_eq!(r.diags[0].severity, Severity::Note);
+    assert_eq!(r.diags[0].severity(), Severity::Note);
     assert_eq!(r.assumed, [op]);
     assert_eq!(r.diags[0].payload["op"], op.raw());
     assert!(r.is_ok());
@@ -1061,7 +1068,7 @@ fn onehot_const_two_hot_warns() {
     let (ir, op) = onehot_with_select(2, Some(0b11));
     let r = run(&ir, &table(0));
     assert_eq!(codes(&r), ["WRD0111"]);
-    assert_eq!(r.diags[0].severity, Severity::Warning);
+    assert_eq!(r.diags[0].severity(), Severity::Warning);
     assert_eq!(r.assumed.len(), 0);
     assert!(r.is_ok());
     expect(&r, "WRD0111", op, "is never one-hot");
@@ -1473,7 +1480,7 @@ fn value_level_diagnostics_name_the_op() {
     let d = r
         .diags
         .iter()
-        .find(|d| d.code.as_str() == "WRD0113" && d.message.starts_with("wval#"))
+        .find(|d| d.code().as_str() == "WRD0113" && d.message.starts_with("wval#"))
         .unwrap();
     assert_eq!(d.payload["op"], op.raw());
     assert_eq!(d.payload["module"], "top");

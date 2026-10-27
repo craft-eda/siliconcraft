@@ -25,9 +25,9 @@ use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-const WARN: Code = Code::new("TST0001");
-const GREW: Code = Code::new("TST0002");
-const SHUFFLED: Code = Code::new("TST0003");
+const WARN: Code = Code::warning("TST0001");
+const GREW: Code = Code::note("TST0002");
+const SHUFFLED: Code = Code::note("TST0003");
 
 const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -113,7 +113,7 @@ impl Command<Ctx> for Grow {
             let mut b = EventBuf::default();
             b.diag(
                 Some(TaskKey(u64::from(i))),
-                Diagnostic::note(GREW, format!("added instance {i}")),
+                Diagnostic::new(GREW, format!("added instance {i}")),
             );
             if i % 4096 == 0 {
                 b.metric_in(
@@ -169,7 +169,7 @@ impl Command<Ctx> for Shuffle {
             let _ = t.commit("shuffle");
             let spread = if n == 0 { 0.0 } else { sum / f64::from(n) };
             ctx.env.events.metric(Some(iter), "spread", spread);
-            let mut note = Diagnostic::note(SHUFFLED, format!("iteration {iter}"));
+            let mut note = Diagnostic::new(SHUFFLED, format!("iteration {iter}"));
             note.epoch = Some(ctx.db.snapshot().epoch);
             ctx.env.emit(note);
         }
@@ -196,7 +196,7 @@ impl Command<Ctx> for Read {
 
     fn run(&self, _: &mut Ctx, p: ReadParams) -> Result<u64, Diagnostic> {
         let bytes = std::fs::read(&p.path).map_err(|e| {
-            Diagnostic::error(sc_io::IO0002, format!("cannot read `{}`: {e}", p.path))
+            Diagnostic::new(sc_io::IO0002, format!("cannot read `{}`: {e}", p.path))
         })?;
         Ok(u64::try_from(bytes.len()).unwrap())
     }
@@ -350,7 +350,7 @@ impl Command<Ctx> for Warn {
     }
 
     fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
-        ctx.env.emit(Diagnostic::warning(WARN, "careful"));
+        ctx.env.emit(Diagnostic::new(WARN, "careful"));
         Ok(())
     }
 }

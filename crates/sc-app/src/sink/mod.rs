@@ -13,7 +13,7 @@ use sc_api::event::{Event, Metric};
 
 /// An `IO0002` error for a file that cannot be created, read or written.
 pub(crate) fn io_error(what: &str, path: &Path, e: &std::io::Error) -> Diagnostic {
-    Diagnostic::error(
+    Diagnostic::new(
         sc_io::IO0002,
         format!("cannot {what} `{}`: {e}", path.display()),
     )

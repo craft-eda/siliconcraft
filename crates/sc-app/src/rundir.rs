@@ -41,7 +41,7 @@ pub struct RunDir {
 }
 
 fn in_use(path: &Path, why: &str) -> Diagnostic {
-    Diagnostic::error(
+    Diagnostic::new(
         RUN_DIR_IN_USE,
         format!("run directory `{}` is in use: {why}", path.display()),
     )
@@ -156,7 +156,7 @@ mod tests {
     use super::*;
 
     fn code(r: Result<RunDir, Diagnostic>) -> String {
-        r.unwrap_err().code.as_str().to_owned()
+        r.unwrap_err().code().as_str().to_owned()
     }
 
     #[test]
@@ -206,10 +206,10 @@ mod tests {
     fn claim_twice_and_with_existing_checkpoints() {
         let t = tempfile::tempdir().unwrap();
         claim(t.path()).unwrap();
-        assert_eq!(claim(t.path()).unwrap_err().code.as_str(), "APP0501");
+        assert_eq!(claim(t.path()).unwrap_err().code().as_str(), "APP0501");
         let u = tempfile::tempdir().unwrap();
         std::fs::create_dir(u.path().join("checkpoints")).unwrap();
-        assert_eq!(claim(u.path()).unwrap_err().code.as_str(), "APP0501");
+        assert_eq!(claim(u.path()).unwrap_err().code().as_str(), "APP0501");
     }
 
     #[test]
@@ -226,7 +226,7 @@ mod tests {
         });
         assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
         for r in results.into_iter().filter(Result::is_err) {
-            assert_eq!(r.unwrap_err().code.as_str(), "APP0501");
+            assert_eq!(r.unwrap_err().code().as_str(), "APP0501");
         }
     }
 }

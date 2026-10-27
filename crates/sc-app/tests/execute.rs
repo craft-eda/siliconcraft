@@ -265,7 +265,7 @@ fn resume_refuses_changed_knob() {
     let e = c
         .go("b", &level_flow("run.seed = 7"), Some("shuffle"), Some("a"))
         .unwrap_err();
-    assert_eq!(e.code.as_str(), "APP0602");
+    assert_eq!(e.code().as_str(), "APP0602");
     assert!(!c.dir("b").exists());
     // A semantic knob on the chain, and the policy knobs, are part of the hash.
     for (i, knobs) in ["chn.depth = 3", "diag.deny_warnings = true"]
@@ -276,13 +276,13 @@ fn resume_refuses_changed_knob() {
         let e = c
             .go(&name, &level_flow(knobs), Some("shuffle"), Some("a"))
             .unwrap_err();
-        assert_eq!(e.code.as_str(), "APP0602", "{knobs}");
+        assert_eq!(e.code().as_str(), "APP0602", "{knobs}");
         assert!(!c.dir(&name).exists(), "{knobs}");
     }
     // A changed param upstream of the input refuses too.
     let grown = level_flow("").replace("n = 70000", "n = 70001");
     let e = c.go("p", &grown, Some("shuffle"), Some("a")).unwrap_err();
-    assert_eq!(e.code.as_str(), "APP0602");
+    assert_eq!(e.code().as_str(), "APP0602");
     assert!(!c.dir("p").exists());
 }
 
@@ -336,7 +336,7 @@ fn resume_refuses_changed_input_file() {
     assert!(c.go("ok", &flow, Some("shuffle"), Some("a")).unwrap().ok);
     std::fs::write(&file, b"abcdeg").unwrap();
     let e = c.go("b", &flow, Some("shuffle"), Some("a")).unwrap_err();
-    assert_eq!(e.code.as_str(), "APP0602");
+    assert_eq!(e.code().as_str(), "APP0602");
     assert!(!c.dir("b").exists());
 }
 
@@ -391,7 +391,7 @@ fn from_uses_checkpoint_facts() {
     assert!(c.go("ok", &flow, Some("shuffle"), Some("a")).unwrap().ok);
     rewrite_facts(&c.dir("a"), "grow", FactSet::new());
     let e = c.go("b", &flow, Some("shuffle"), Some("a")).unwrap_err();
-    assert_eq!(e.code.as_str(), "APP0704");
+    assert_eq!(e.code().as_str(), "APP0704");
     assert!(
         !c.dir("b").exists(),
         "the facts are checked before the claim"
@@ -428,14 +428,14 @@ fn missing_input_is_an_error() {
     let c = Case::new();
     let flow = main_flow("");
     let e = c.go("b", &flow, Some("shuffle"), None).unwrap_err();
-    assert_eq!(e.code.as_str(), "APP0601");
+    assert_eq!(e.code().as_str(), "APP0601");
     assert!(!c.dir("b").exists());
     // An input run without the checkpoint is the same error.
     std::fs::create_dir_all(c.dir("empty/checkpoints")).unwrap();
     let e = c
         .go("b", &flow, Some("shuffle"), Some("empty"))
         .unwrap_err();
-    assert_eq!(e.code.as_str(), "APP0601");
+    assert_eq!(e.code().as_str(), "APP0601");
     assert!(!c.dir("b").exists());
 }
 
@@ -520,7 +520,7 @@ fn resume_with_other_worker_pins_is_app0603() {
             o.workers = two.clone();
         })
         .unwrap_err();
-    assert_eq!(e.code.as_str(), "APP0603");
+    assert_eq!(e.code().as_str(), "APP0605");
     assert!(e.message.contains("workers:"), "{}", e.message);
     assert!(!c.dir("h").exists());
     // No pins at all is also another set.
@@ -530,7 +530,7 @@ fn resume_with_other_worker_pins_is_app0603() {
             o.hermetic = true;
         })
         .unwrap_err();
-    assert_eq!(e.code.as_str(), "APP0603");
+    assert_eq!(e.code().as_str(), "APP0605");
 }
 
 #[test]
@@ -539,7 +539,7 @@ fn pre_claim_errors_create_no_run_dir() {
     let flow = main_flow("");
     c.go("a", &flow, None, None).unwrap();
     let e = c.go("b", &flow, Some("nope"), Some("a")).unwrap_err();
-    assert_eq!(e.code.as_str(), "APP0107");
+    assert_eq!(e.code().as_str(), "APP0107");
     assert!(!c.dir("b").exists());
     // `a` was written by another build, which `--hermetic` refuses.
     let other = BuildId::from_parts("0.0.0", Some("fedcba9876543210"), false);
@@ -550,7 +550,7 @@ fn pre_claim_errors_create_no_run_dir() {
             o.hermetic = true;
         })
         .unwrap_err();
-    assert_eq!(e.code.as_str(), "APP0603");
+    assert_eq!(e.code().as_str(), "APP0605");
     assert!(!c.dir("h").exists());
     // Without `--hermetic` the same resume works and says so.
     let r = c.go("n", &flow, Some("shuffle"), Some("o")).unwrap();
@@ -559,7 +559,7 @@ fn pre_claim_errors_create_no_run_dir() {
     let e = c
         .go("t", &main_flow("run.threads = 5000"), None, None)
         .unwrap_err();
-    assert!(!c.dir("t").exists(), "{}", e.code.as_str());
+    assert!(!c.dir("t").exists(), "{}", e.code().as_str());
 }
 
 #[test]
@@ -574,7 +574,7 @@ fn run_without_run_dir() {
     let (r, _) = c.go_temp(&flow, Some("shuffle"), Some("a"));
     assert!(r.unwrap().ok);
     let (r, _) = c.go_temp(&flow, Some("shuffle"), None);
-    assert_eq!(r.unwrap_err().code.as_str(), "APP0601");
+    assert_eq!(r.unwrap_err().code().as_str(), "APP0601");
 }
 
 #[test]
@@ -653,7 +653,7 @@ fn start_notes_follow_the_policy() {
     // `deny` refuses the run before the run directory exists.
     let deny = main_flow("diag.policy = { APP0502 = \"deny\" }");
     let e = c.go("d", &deny, None, Some("a")).unwrap_err();
-    assert_eq!(e.code.as_str(), "APP0502");
+    assert_eq!(e.code().as_str(), "APP0502");
     assert!(!c.dir("d").exists());
 }
 
@@ -692,7 +692,7 @@ fn in_place_migrate_only_alone() {
         step("")
     );
     let e = run("two", &two).unwrap_err();
-    assert_eq!(e.code.as_str(), "APP0306");
+    assert_eq!(e.code().as_str(), "APP0306");
     assert!(!c.dir("two").exists());
     // With `out` it is fine anywhere.
     let out = c.dir("out.sckpt");

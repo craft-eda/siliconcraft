@@ -3,76 +3,76 @@
 use sc_api::diag::{Code, CodeInfo};
 
 /// A node still has users.
-pub const BIT0001: Code = Code::new("BIT0001");
+pub const BIT0001: Code = Code::error("BIT0001");
 /// The node limit is reached.
-pub const BIT0002: Code = Code::new("BIT0002");
+pub const BIT0002: Code = Code::error("BIT0002");
 /// Node 0, the constant, cannot be removed.
-pub const BIT0003: Code = Code::new("BIT0003");
+pub const BIT0003: Code = Code::error("BIT0003");
 /// A fanin is not valid.
-pub const BIT0101: Code = Code::new("BIT0101");
+pub const BIT0101: Code = Code::error("BIT0101");
 /// An operand is not sorted, or another kind has a stray value.
-pub const BIT0102: Code = Code::new("BIT0102");
+pub const BIT0102: Code = Code::error("BIT0102");
 /// A loop through logic.
-pub const BIT0103: Code = Code::new("BIT0103");
+pub const BIT0103: Code = Code::error("BIT0103");
 /// A port is not valid.
-pub const BIT0104: Code = Code::new("BIT0104");
+pub const BIT0104: Code = Code::error("BIT0104");
 /// A sequential row is not valid.
-pub const BIT0105: Code = Code::new("BIT0105");
+pub const BIT0105: Code = Code::error("BIT0105");
 /// A cell does not have the pin counts of its kind.
-pub const BIT0106: Code = Code::new("BIT0106");
+pub const BIT0106: Code = Code::error("BIT0106");
 /// An instance does not match its module.
-pub const BIT0107: Code = Code::new("BIT0107");
+pub const BIT0107: Code = Code::error("BIT0107");
 /// A region tag is not valid.
-pub const BIT0108: Code = Code::new("BIT0108");
+pub const BIT0108: Code = Code::error("BIT0108");
 /// Cell or instance outputs are not in place.
-pub const BIT0109: Code = Code::new("BIT0109");
+pub const BIT0109: Code = Code::error("BIT0109");
 /// A tri-state row and its port disagree.
-pub const BIT0110: Code = Code::new("BIT0110");
+pub const BIT0110: Code = Code::error("BIT0110");
 /// The hierarchy is recursive.
-pub const BIT0111: Code = Code::new("BIT0111");
+pub const BIT0111: Code = Code::error("BIT0111");
 /// A module with a tri-state port is instantiated.
-pub const BIT0112: Code = Code::new("BIT0112");
+pub const BIT0112: Code = Code::error("BIT0112");
 /// The node table is not valid.
-pub const BIT0113: Code = Code::new("BIT0113");
+pub const BIT0113: Code = Code::error("BIT0113");
 
 /// The AIGER header is not valid.
-pub const BIT0201: Code = Code::new("BIT0201");
+pub const BIT0201: Code = Code::error("BIT0201");
 /// A count exceeds the input.
-pub const BIT0202: Code = Code::new("BIT0202");
+pub const BIT0202: Code = Code::error("BIT0202");
 /// A literal is not valid.
-pub const BIT0203: Code = Code::new("BIT0203");
+pub const BIT0203: Code = Code::error("BIT0203");
 /// A variable is defined twice.
-pub const BIT0204: Code = Code::new("BIT0204");
+pub const BIT0204: Code = Code::error("BIT0204");
 /// A literal is used but not defined.
-pub const BIT0205: Code = Code::new("BIT0205");
+pub const BIT0205: Code = Code::error("BIT0205");
 /// A combinational cycle among ANDs.
-pub const BIT0206: Code = Code::new("BIT0206");
+pub const BIT0206: Code = Code::error("BIT0206");
 /// A latch reset is not valid.
-pub const BIT0207: Code = Code::new("BIT0207");
+pub const BIT0207: Code = Code::error("BIT0207");
 /// A binary AND encoding is not valid.
-pub const BIT0208: Code = Code::new("BIT0208");
+pub const BIT0208: Code = Code::error("BIT0208");
 /// A symbol is not valid.
-pub const BIT0209: Code = Code::new("BIT0209");
+pub const BIT0209: Code = Code::error("BIT0209");
 /// The input ends early.
-pub const BIT0210: Code = Code::new("BIT0210");
+pub const BIT0210: Code = Code::error("BIT0210");
 /// A name is not UTF-8.
-pub const BIT0211: Code = Code::new("BIT0211");
+pub const BIT0211: Code = Code::error("BIT0211");
 /// A line is not in the required form.
-pub const BIT0212: Code = Code::new("BIT0212");
+pub const BIT0212: Code = Code::error("BIT0212");
 /// Implicit inputs are above the reader limit.
-pub const BIT0213: Code = Code::new("BIT0213");
+pub const BIT0213: Code = Code::error("BIT0213");
 /// The input is too large to address.
-pub const BIT0214: Code = Code::new("BIT0214");
+pub const BIT0214: Code = Code::error("BIT0214");
 /// The AIG is not in binary order.
-pub const BIT0301: Code = Code::new("BIT0301");
+pub const BIT0301: Code = Code::error("BIT0301");
 /// The circuit cannot be converted.
-pub const BIT0302: Code = Code::new("BIT0302");
+pub const BIT0302: Code = Code::error("BIT0302");
 /// Ports are named by position.
-pub const BIT0303: Code = Code::new("BIT0303");
+pub const BIT0303: Code = Code::note("BIT0303");
 /// A symbol cannot be written.
-pub const BIT0304: Code = Code::new("BIT0304");
+pub const BIT0304: Code = Code::error("BIT0304");
 /// The comment cannot be written.
-pub const BIT0305: Code = Code::new("BIT0305");
+pub const BIT0305: Code = Code::error("BIT0305");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[

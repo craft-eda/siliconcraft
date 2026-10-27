@@ -39,11 +39,11 @@ fn built() -> &'static Built {
 fn summary(diags: &[Diagnostic]) -> Vec<(String, Severity, usize)> {
     let mut out: Vec<(String, Severity, usize)> = Vec::new();
     for d in diags {
-        let c = d.code.as_str();
-        if let Some(e) = out.iter_mut().find(|e| e.0 == c && e.1 == d.severity) {
+        let c = d.code().as_str();
+        if let Some(e) = out.iter_mut().find(|e| e.0 == c && e.1 == d.severity()) {
             e.2 += 1;
         } else {
-            out.push((c.to_owned(), d.severity, 1));
+            out.push((c.to_owned(), d.severity(), 1));
         }
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -53,7 +53,7 @@ fn summary(diags: &[Diagnostic]) -> Vec<(String, Severity, usize)> {
 #[test]
 fn sky130_builds() {
     let b = built();
-    assert!(b.diags.iter().all(|d| d.severity != Severity::Error));
+    assert!(b.diags.iter().all(|d| d.severity() != Severity::Error));
     let lib = &b.library;
     assert_eq!(lib.masters.len(), 437);
     assert_eq!(lib.masters.iter().filter(|m| !m.has_liberty).count(), 9);
@@ -98,7 +98,7 @@ fn sky130_diagnostics() {
     let total: u64 = built()
         .diags
         .iter()
-        .filter(|d| d.code.as_str() == "LEF0003")
+        .filter(|d| d.code().as_str() == "LEF0003")
         .map(|d| d.payload["count"].as_u64().unwrap())
         .sum();
     assert_eq!(total, 3669);
@@ -121,7 +121,7 @@ fn sky130_reference_slew_and_knobs() {
     };
     assert_eq!(
         build_with(&inputs(), &bad, "test").unwrap_err()[0]
-            .code
+            .code()
             .as_str(),
         "LB0030"
     );
@@ -240,7 +240,7 @@ fn build_files_missing_input() {
     )
     .unwrap_err();
     assert_eq!(err.len(), 1);
-    assert_eq!(err[0].code, IO0002);
+    assert_eq!(err[0].code(), IO0002);
     assert!(err[0].message.contains(&missing.display().to_string()));
 }
 
@@ -260,7 +260,7 @@ fn build_files_unwritable_output() {
     )
     .unwrap_err();
     assert_eq!(err.len(), 1, "{err:?}");
-    assert_eq!(err[0].code, IO0002);
+    assert_eq!(err[0].code(), IO0002);
     assert!(err[0].message.contains("write"));
     assert!(!out.exists());
 }
@@ -345,10 +345,10 @@ fn fit_summary_of_sky130() {
     let notes: Vec<_> = built()
         .diags
         .iter()
-        .filter(|d| d.code.as_str() == "LB0043")
+        .filter(|d| d.code().as_str() == "LB0043")
         .collect();
     assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].severity, Severity::Note);
+    assert_eq!(notes[0].severity(), Severity::Note);
     assert_eq!(notes[0].payload["edges"], 2642);
     assert_eq!(notes[0].payload["guard_refits"], 93);
 }

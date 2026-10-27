@@ -79,7 +79,7 @@ impl Io {
             .write_all(bytes)
             .and_then(|()| self.out.flush())
             .map_err(|e| {
-                self.fail(Diagnostic::error(
+                self.fail(Diagnostic::new(
                     sc_io::IO0002,
                     format!("cannot write to standard output: {e}"),
                 ))
@@ -167,7 +167,7 @@ pub fn run(
     io.color = resolve_color(text(leaf, "color").as_deref(), color_auto);
     let mut notes = Vec::new();
     if !build.known {
-        notes.push(Diagnostic::note(
+        notes.push(Diagnostic::new(
             BUILD_ID_UNKNOWN,
             format!(
                 "build id unknown: this binary reports `{}` because it was built without \
@@ -211,7 +211,7 @@ fn explain(reg: &Registry, m: &ArgMatches, io: &mut Io) -> i32 {
         let msg = format!("{code}: {}\n\n{}\n", info.summary, info.explanation);
         return io.write_out(msg.as_bytes()).err().unwrap_or(0);
     }
-    io.fail(Diagnostic::error(
+    io.fail(Diagnostic::new(
         CODE_UNKNOWN,
         format!("unknown diagnostic code `{code}`"),
     ))
@@ -273,7 +273,7 @@ fn run_flow(
             let text = match std::fs::read_to_string(file) {
                 Ok(t) => t,
                 Err(e) => {
-                    return io.fail(Diagnostic::error(
+                    return io.fail(Diagnostic::new(
                         sc_io::IO0002,
                         format!("cannot read flow file `{file}`: {e}"),
                     ));

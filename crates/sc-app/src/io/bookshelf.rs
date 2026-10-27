@@ -31,7 +31,7 @@ pub(super) fn add(reg: &mut Registry, build: &BuildId) {
 }
 
 fn io_error(what: &str, path: &str, e: &std::io::Error) -> Diagnostic {
-    Diagnostic::error(sc_io::IO0002, format!("cannot {what} `{path}`: {e}"))
+    Diagnostic::new(sc_io::IO0002, format!("cannot {what} `{path}`: {e}"))
 }
 
 /// The parameters of `io.read_bookshelf`.
@@ -116,7 +116,7 @@ impl Command<Ctx> for ReadBookshelfCmd {
         // The loader checks this too; failing here saves building the library.
         let design = ctx.db.snapshot().design;
         if design.libs.is_some() || design.top.is_some() || !design.modules.is_empty() {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 BKS0106,
                 "the design already has a netlist or a library set".to_owned(),
             ));
@@ -127,7 +127,7 @@ impl Command<Ctx> for ReadBookshelfCmd {
             .and_then(|s| s.to_str())
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                Diagnostic::error(
+                Diagnostic::new(
                     BKS0117,
                     format!("`{}` has no file stem to name the top module", p.nodes),
                 )
@@ -160,7 +160,7 @@ impl Command<Ctx> for ReadBookshelfCmd {
         let site = if let Some(site) = site_size(&design)? {
             site
         } else {
-            ctx.env.emit(Diagnostic::note(
+            ctx.env.emit(Diagnostic::new(
                 BKS0115,
                 "no rows: the placement site defaults to 1 by 1 and the design has no die",
             ));
@@ -273,7 +273,7 @@ impl Command<Ctx> for WriteBookshelfCmd {
             ("scl", &p.scl),
         ] {
             if directory(path)? != dir {
-                return Err(Diagnostic::error(
+                return Err(Diagnostic::new(
                     BKS0203,
                     format!(
                         "the `.{kind}` file `{path}` is not in the directory of the `.aux` file `{}`",
@@ -372,7 +372,7 @@ mod tests {
     }
 
     fn codes(d: &[Diagnostic]) -> Vec<&str> {
-        d.iter().map(|d| d.code.as_str()).collect()
+        d.iter().map(|d| d.code().as_str()).collect()
     }
 
     fn body_digest(path: &Path) -> String {
@@ -555,7 +555,7 @@ mod tests {
             read_params(dir.path(), "b.sclib"),
         )
         .unwrap_err();
-        assert_eq!(e.code.as_str(), "BKS0101");
+        assert_eq!(e.code().as_str(), "BKS0101");
         let snap = ctx.db.snapshot();
         assert_eq!(snap.epoch, epoch);
         assert!(snap.design.libs.is_none() && snap.design.insts.is_empty());
@@ -584,7 +584,7 @@ mod tests {
             read_params(dir.path(), "b.sclib"),
         )
         .unwrap_err();
-        assert_eq!(e.code.as_str(), "BKS0106");
+        assert_eq!(e.code().as_str(), "BKS0106");
         let after = ctx.db.snapshot();
         assert_eq!(before.epoch, after.epoch);
         assert!(before.design.content_eq(&after.design));
@@ -600,7 +600,7 @@ mod tests {
         p["nodes"] = json!("..");
         let mut ctx = ctx();
         let e = run(&reg, "io.read_bookshelf", &mut ctx, p).unwrap_err();
-        assert_eq!(e.code.as_str(), "BKS0117");
+        assert_eq!(e.code().as_str(), "BKS0117");
         assert!(e.message.contains("`..` has no file stem"), "{}", e.message);
     }
 
@@ -620,8 +620,11 @@ mod tests {
         .unwrap();
         assert_eq!(r["rows"], 0);
         let found = diags(&mut ctx);
-        let note = found.iter().find(|d| d.code.as_str() == "BKS0115").unwrap();
-        assert_eq!(note.severity, Severity::Note);
+        let note = found
+            .iter()
+            .find(|d| d.code().as_str() == "BKS0115")
+            .unwrap();
+        assert_eq!(note.severity(), Severity::Note);
         assert_eq!(codes(&found).iter().filter(|c| **c == "BKS0115").count(), 1);
         assert!(ctx.db.snapshot().design.die.is_none());
         // A design with rows has no such note.
@@ -654,7 +657,7 @@ mod tests {
         let mut p = read_params(dir.path(), "b.sclib");
         p["nodes"] = json!("/nonexistent/x.nodes");
         let e = run(&reg, "io.read_bookshelf", &mut ctx, p).unwrap_err();
-        assert_eq!(e.code.as_str(), "BKS0106");
+        assert_eq!(e.code().as_str(), "BKS0106");
     }
 
     #[test]
@@ -671,7 +674,7 @@ mod tests {
             read_params(dir.path(), "b.sclib"),
         )
         .unwrap_err();
-        assert_eq!(e.code.as_str(), "IO0002");
+        assert_eq!(e.code().as_str(), "IO0002");
         assert!(ctx.db.snapshot().design.libs.is_none());
     }
 
@@ -774,7 +777,7 @@ mod tests {
             write_params(a.path(), b.path()),
         )
         .unwrap_err();
-        assert_eq!(e.code.as_str(), "BKS0203");
+        assert_eq!(e.code().as_str(), "BKS0203");
         assert_eq!(std::fs::read_dir(a.path()).unwrap().count(), 0);
         assert_eq!(std::fs::read_dir(b.path()).unwrap().count(), 0);
         // The same directory spelled differently is the same directory.
@@ -816,8 +819,8 @@ mod tests {
         )
         .unwrap();
         let d = diags(&mut ctx);
-        let note = d.iter().find(|d| d.code.as_str() == "BKS0206").unwrap();
-        assert_eq!(note.severity, Severity::Note);
+        let note = d.iter().find(|d| d.code().as_str() == "BKS0206").unwrap();
+        assert_eq!(note.severity(), Severity::Note);
     }
 
     #[test]
@@ -832,7 +835,7 @@ mod tests {
             write_params(out.path(), out.path()),
         )
         .unwrap_err();
-        assert_eq!(e.code.as_str(), "BKS0208");
+        assert_eq!(e.code().as_str(), "BKS0208");
     }
 
     #[test]
@@ -876,6 +879,6 @@ mod tests {
         let e = sc_db::checkpoint::read_owned(&cp.file, &crate::sections::section_registry())
             .err()
             .unwrap();
-        assert_eq!(Diagnostic::from(e).code.as_str(), "DB0107");
+        assert_eq!(Diagnostic::from(e).code().as_str(), "DB0107");
     }
 }

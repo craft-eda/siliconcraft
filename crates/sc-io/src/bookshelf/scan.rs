@@ -98,7 +98,7 @@ impl<'a> Scanner<'a> {
                         break;
                     }
                     if c < 0x20 || c == 0x7f {
-                        return Err(Diagnostic::error(
+                        return Err(Diagnostic::new(
                             BKS0001,
                             format!("control byte 0x{c:02x} in the input"),
                         )
@@ -161,7 +161,7 @@ mod tests {
     fn a_nul_byte_is_an_error_with_a_span() {
         let mut sc = Scanner::new(b"ab\0cd", "t");
         let d = sc.next_tok().unwrap_err();
-        assert_eq!(d.code, BKS0001);
+        assert_eq!(d.code(), BKS0001);
         assert_eq!(d.locations, vec![Span { start: 2, end: 3 }.loc("t")]);
     }
 }

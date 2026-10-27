@@ -240,7 +240,7 @@ impl Rtl {
                     } else {
                         format!("`{last}`")
                     };
-                    diags.push(Diagnostic::error(
+                    diags.push(Diagnostic::new(
                         PATH_OUTSIDE_ROOTS,
                         format!(
                             "{name} is not a logical path: it is absolute or contains a \
@@ -248,7 +248,7 @@ impl Rtl {
                         ),
                     ));
                 }
-                Some(PathFault::EmptySegment) => diags.push(Diagnostic::error(
+                Some(PathFault::EmptySegment) => diags.push(Diagnostic::new(
                     PATH_EMPTY_SEGMENT,
                     format!("logical path `{path}` is empty or has an empty segment"),
                 )),
@@ -257,7 +257,7 @@ impl Rtl {
         }
         for (path, _) in input.sources.iter().chain(&input.headers) {
             if !seen.insert(path.as_str()) {
-                diags.push(Diagnostic::error(
+                diags.push(Diagnostic::new(
                     PATH_TWICE,
                     format!("logical path `{path}` is given twice"),
                 ));
@@ -265,7 +265,7 @@ impl Rtl {
         }
         for (name, _) in &input.defines {
             if !valid_define(name) {
-                diags.push(Diagnostic::error(
+                diags.push(Diagnostic::new(
                     DEFINE_NAME,
                     format!("define name `{name}` is not valid: use [A-Za-z_][A-Za-z0-9_$]*"),
                 ));
@@ -595,7 +595,7 @@ mod tests {
         i.headers.push(s("rtl/top.sv", ""));
         let e = Rtl::new(i).unwrap_err();
         assert_eq!(e.len(), 1);
-        assert_eq!(e[0].code.as_str(), "RTL0002");
+        assert_eq!(e[0].code().as_str(), "RTL0002");
         assert!(e[0].message.contains("`rtl/top.sv`"), "{}", e[0].message);
         assert!(e[0].message.contains("twice"), "{}", e[0].message);
     }
@@ -619,7 +619,7 @@ mod tests {
             i.sources.push(s(bad, ""));
             let e = Rtl::new(i).unwrap_err();
             assert_eq!(e.len(), 1, "{bad}");
-            assert_eq!(e[0].code.as_str(), code, "{bad}");
+            assert_eq!(e[0].code().as_str(), code, "{bad}");
             assert!(!e[0].message.contains("/home"), "{}", e[0].message);
             if bad == "/" || bad == "a/.." {
                 assert!(e[0].message.starts_with("the path "), "{}", e[0].message);
@@ -627,7 +627,7 @@ mod tests {
             // Include directories follow the same rule.
             let mut i = input();
             i.include_dirs.push(bad.to_owned());
-            assert_eq!(Rtl::new(i).unwrap_err()[0].code.as_str(), code, "{bad}");
+            assert_eq!(Rtl::new(i).unwrap_err()[0].code().as_str(), code, "{bad}");
         }
     }
 
@@ -643,12 +643,12 @@ mod tests {
             let mut b = chunk_of(&other, "rtl.files.path");
             put_u32(&mut b, 0, bad_id);
             let d = load_tampered(&other, "rtl.files.path", b).unwrap_err();
-            assert_eq!(d.code.as_str(), "DB0106", "{bad}");
+            assert_eq!(d.code().as_str(), "DB0106", "{bad}");
             assert!(d.message.contains("rtl.files.path"), "{}", d.message);
             let mut b = chunk_of(&other, "rtl.include_dirs.path");
             put_u32(&mut b, 0, bad_id);
             let d = load_tampered(&other, "rtl.include_dirs.path", b).unwrap_err();
-            assert_eq!(d.code.as_str(), "DB0106", "{bad}");
+            assert_eq!(d.code().as_str(), "DB0106", "{bad}");
             assert!(d.message.contains("rtl.include_dirs.path"), "{}", d.message);
         }
     }
@@ -660,7 +660,7 @@ mod tests {
             i.defines.push((bad.to_owned(), None));
             let e = Rtl::new(i).unwrap_err();
             assert_eq!(e.len(), 1, "{bad}");
-            assert_eq!(e[0].code.as_str(), "RTL0004", "{bad}");
+            assert_eq!(e[0].code().as_str(), "RTL0004", "{bad}");
             assert!(
                 e[0].message.contains(&format!("`{bad}`")),
                 "{}",
@@ -749,11 +749,11 @@ mod tests {
         let mut kinds = chunk_of(&rtl, "rtl.files.kind");
         kinds[1] = 7;
         let d = load_tampered(&rtl, "rtl.files.kind", kinds).unwrap_err();
-        assert_eq!(d.code.as_str(), "DB0106");
+        assert_eq!(d.code().as_str(), "DB0106");
         assert!(d.message.contains("rtl.files.kind"), "{}", d.message);
 
         let d = load_tampered(&rtl, "rtl.unit.kind", vec![2]).unwrap_err();
-        assert_eq!(d.code.as_str(), "DB0106");
+        assert_eq!(d.code().as_str(), "DB0106");
         assert!(d.message.contains("rtl.unit.kind"), "{}", d.message);
 
         // The untouched value loads.
@@ -785,7 +785,7 @@ mod tests {
             let mut b = chunk_of(&rtl, name);
             put_u32(&mut b, 0, n_str);
             let d = load_tampered(&rtl, name, b).unwrap_err();
-            assert_eq!(d.code.as_str(), "DB0106", "{name}");
+            assert_eq!(d.code().as_str(), "DB0106", "{name}");
             assert!(d.message.contains(name), "{}", d.message);
         }
         // A define value of u32::MAX is the absent value and loads.
@@ -794,20 +794,20 @@ mod tests {
         assert!(load_tampered(&rtl, "rtl.defines.value", b).is_ok());
         // Two unit rows.
         let d = load_tampered(&rtl, "rtl.unit.kind", vec![0, 1]).unwrap_err();
-        assert_eq!(d.code.as_str(), "DB0106");
+        assert_eq!(d.code().as_str(), "DB0106");
         // A define name that is not an identifier (point it at a file text).
         let mut b = chunk_of(&rtl, "rtl.defines.name");
         let text = chunk_of(&rtl, "rtl.files.text");
         let first_text = u32::from_le_bytes(text[0..4].try_into().unwrap());
         put_u32(&mut b, 0, first_text);
         let d = load_tampered(&rtl, "rtl.defines.name", b).unwrap_err();
-        assert_eq!(d.code.as_str(), "DB0106");
+        assert_eq!(d.code().as_str(), "DB0106");
         // Two files with one path.
         let mut b = chunk_of(&rtl, "rtl.files.path");
         let p0 = u32::from_le_bytes(b[0..4].try_into().unwrap());
         put_u32(&mut b, 1, p0);
         let d = load_tampered(&rtl, "rtl.files.path", b).unwrap_err();
-        assert_eq!(d.code.as_str(), "DB0106");
+        assert_eq!(d.code().as_str(), "DB0106");
         assert!(d.message.contains("twice"), "{}", d.message);
     }
 
@@ -841,7 +841,7 @@ mod tests {
         .unwrap();
         let d = read_owned(&w.file, &reg()).map(|_| ()).unwrap_err();
         let d = Diagnostic::from(d);
-        assert_eq!(d.code.as_str(), "DB0106");
+        assert_eq!(d.code().as_str(), "DB0106");
         assert!(d.message.contains("twice"), "{}", d.message);
     }
 

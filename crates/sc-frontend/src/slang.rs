@@ -96,12 +96,13 @@ impl sc_worker::Exchange for SlangExchange {
             .diags
             .iter()
             .map(|d| {
-                let (code, mk): (_, fn(_, String) -> Diagnostic) = match d.severity {
-                    DiagSeverity::Error => (error_code(&d.name), Diagnostic::error),
-                    DiagSeverity::Warning => (SLANG_WARNING, Diagnostic::warning),
-                    DiagSeverity::Note => (SLANG_NOTE, Diagnostic::note),
+                let code = match d.severity {
+                    DiagSeverity::Error => error_code(&d.name),
+                    DiagSeverity::Warning => SLANG_WARNING,
+                    DiagSeverity::Note => SLANG_NOTE,
                 };
-                let mut diag = mk(code, d.msg.clone()).with_payload(json!({"slang": d.name}));
+                let mut diag =
+                    Diagnostic::new(code, d.msg.clone()).with_payload(json!({"slang": d.name}));
                 if let Some(s) = &d.span {
                     // `read` checked the file index.
                     let file = usize::try_from(s.file)
@@ -187,7 +188,7 @@ pub fn elaborate(
             if done
                 .diags
                 .iter()
-                .any(|d| d.severity == sc_api::diag::Severity::Error)
+                .any(|d| d.severity() == sc_api::diag::Severity::Error)
             {
                 Err(done.diags)
             } else {
@@ -208,6 +209,6 @@ fn failed(code: sc_api::diag::Code, exit: i32, stderr: &[u8], what: &str) -> Dia
     let start = stderr.len().saturating_sub(STDERR_TAIL);
     let tail = String::from_utf8_lossy(&stderr[start..]);
     let tail = tail.trim();
-    Diagnostic::error(code, format!("{what} (exit code {exit}): {tail}"))
+    Diagnostic::new(code, format!("{what} (exit code {exit}): {tail}"))
         .with_payload(json!({"exit": exit, "stderr": tail}))
 }

@@ -12,8 +12,8 @@ use sc_worker::Workers;
 
 use crate::buildid::BuildId;
 use crate::codes::{
-    CHECKPOINT_OUTSIDE_RUN, CHECKPOINT_UNRESOLVED, STORE_ALIAS, STORE_BUILD, STORE_HASH,
-    STORE_MISSING,
+    CHECKPOINT_OUTSIDE_RUN, CHECKPOINT_UNRESOLVED, STORE_ALIAS, STORE_BUILD, STORE_BUILD_HERMETIC,
+    STORE_HASH, STORE_MISSING,
 };
 use crate::flow::StepPath;
 use crate::rundir::{RunDir, checkpoints_in};
@@ -66,7 +66,7 @@ pub trait StepStore: Send {
     /// Loads the design a step starts from.
     ///
     /// # Errors
-    /// `APP0601` if there is none, `APP0602` if its hash is not `hash`, `APP0603` under
+    /// `APP0601` if there is none, `APP0602` if its hash is not `hash`, `APP0605` under
     /// `--hermetic` if another build wrote it, or a `DB01xx` code if the file is bad.
     fn load(&self, step: &StepPath, hash: CheckpointHash) -> Result<Loaded, Diagnostic>;
 
@@ -142,7 +142,7 @@ impl Alias {
 }
 
 fn damaged(step: &StepPath, why: &str) -> Diagnostic {
-    let mut d = Diagnostic::error(
+    let mut d = Diagnostic::new(
         STORE_ALIAS,
         format!(
             "the alias file for step `{}` is damaged: {why}",
@@ -180,7 +180,7 @@ fn read_alias(path: &Path, step: &StepPath) -> Result<Alias, Diagnostic> {
 }
 
 fn wrong_hash(step: &StepPath, got: CheckpointHash, want: CheckpointHash) -> Diagnostic {
-    let mut d = Diagnostic::error(
+    let mut d = Diagnostic::new(
         STORE_HASH,
         format!(
             "the stored checkpoint for step `{}` has hash {got}, expected {want}: a knob, param, \
@@ -227,7 +227,7 @@ fn load_in(
 
 /// The error for an alias whose source checkpoint is not there.
 fn source_missing(step: &StepPath, source: &StepPath) -> Diagnostic {
-    let mut d = Diagnostic::error(
+    let mut d = Diagnostic::new(
         STORE_MISSING,
         format!(
             "no stored checkpoint for step `{}`: its alias source `{}` is missing",
@@ -256,8 +256,8 @@ fn via(
             }
             Ok(l)
         }
-        Err(d) if d.code == STORE_HASH => {
-            let mut e = Diagnostic::error(
+        Err(d) if d.code() == STORE_HASH => {
+            let mut e = Diagnostic::new(
                 STORE_HASH,
                 format!(
                     "the alias source `{}` of query step `{name}` has changed: {}",
@@ -268,7 +268,7 @@ fn via(
             e.step = Some(name);
             Err(e)
         }
-        Err(d) if d.code == STORE_MISSING => Err(source_missing(step, source)),
+        Err(d) if d.code() == STORE_MISSING => Err(source_missing(step, source)),
         Err(d) => Err(d),
     }
 }
@@ -281,7 +281,7 @@ fn check_hash(r: &Reader, want: CheckpointHash, step: &StepPath) -> Result<(), D
     if r.hash() == want {
         return Ok(());
     }
-    let mut d = Diagnostic::error(
+    let mut d = Diagnostic::new(
         STORE_HASH,
         format!(
             "the stored checkpoint for step `{}` has hash {}, expected {want}: a knob, param, \
@@ -314,9 +314,9 @@ fn load_copy(
             r.tool_version(),
         );
         let mut d = if hermetic {
-            Diagnostic::error(STORE_BUILD, msg)
+            Diagnostic::new(STORE_BUILD_HERMETIC, msg)
         } else {
-            Diagnostic::note(STORE_BUILD, msg)
+            Diagnostic::new(STORE_BUILD, msg)
         };
         d.step = Some(step.as_str().to_owned());
         if hermetic {
@@ -333,7 +333,7 @@ fn load_copy(
 }
 
 fn missing(step: &StepPath, why: &str) -> Diagnostic {
-    let mut d = Diagnostic::error(
+    let mut d = Diagnostic::new(
         STORE_MISSING,
         format!("no stored checkpoint for step `{}`: {why}", step.as_str()),
     );
@@ -348,7 +348,7 @@ fn missing(step: &StepPath, why: &str) -> Diagnostic {
 /// exists.
 ///
 /// # Errors
-/// `APP0601` without an input run or file, `APP0602` for another hash, `APP0603` under
+/// `APP0601` without an input run or file, `APP0602` for another hash, `APP0605` under
 /// `hermetic` for another build or other worker pins (`tool` is [`tool_version`]), or a
 /// `DB01xx` code for a bad file.
 pub fn load_input(
@@ -498,7 +498,7 @@ impl CheckpointStore {
     /// The canonical `checkpoints` folder, checked as for [`CheckpointStore::owned_path`].
     fn owned_dir(&self, step: &StepPath) -> Result<PathBuf, Diagnostic> {
         let refuse = |why: String| {
-            let mut d = Diagnostic::error(
+            let mut d = Diagnostic::new(
                 CHECKPOINT_OUTSIDE_RUN,
                 format!(
                     "the checkpoint for step `{}` would be written outside the run directory: {why}",
@@ -510,7 +510,7 @@ impl CheckpointStore {
         };
         let real = |p: &Path, name: &str| {
             p.canonicalize().map_err(|e| {
-                let mut d = Diagnostic::error(
+                let mut d = Diagnostic::new(
                     CHECKPOINT_UNRESOLVED,
                     format!(
                         "the checkpoint for step `{}` cannot be written: the {name} cannot be resolved ({e})",
@@ -700,7 +700,7 @@ mod tests {
         let other = tool_version(&build(), &pinned("2"));
         let l = load_copy(&path, &step(), hash("a"), &other, false).unwrap();
         assert_eq!(l.notes.len(), 1);
-        assert_eq!(l.notes[0].code.as_str(), "APP0603");
+        assert_eq!(l.notes[0].code().as_str(), "APP0603");
         let msg = &l.notes[0].message;
         let written = tool_version(&build(), &pinned("1"));
         assert!(
@@ -710,7 +710,7 @@ mod tests {
             "{msg}"
         );
         let e = load_copy(&path, &step(), hash("a"), &other, true).unwrap_err();
-        assert_eq!(e.code.as_str(), "APP0603");
+        assert_eq!(e.code().as_str(), "APP0605");
         let same = tool_version(&build(), &pinned("1"));
         assert!(load_copy(&path, &step(), hash("a"), &same, true).is_ok());
     }
@@ -759,7 +759,7 @@ mod tests {
         let run = RunDir::create(&t.path().join("r")).unwrap();
         let s = CheckpointStore::new(&run, None, &build(), &Workers::default(), false);
         assert_eq!(
-            s.load(&step(), hash("a")).unwrap_err().code.as_str(),
+            s.load(&step(), hash("a")).unwrap_err().code().as_str(),
             "APP0601"
         );
         let s = CheckpointStore::new(
@@ -770,7 +770,7 @@ mod tests {
             false,
         );
         assert_eq!(
-            s.load(&step(), hash("a")).unwrap_err().code.as_str(),
+            s.load(&step(), hash("a")).unwrap_err().code().as_str(),
             "APP0601"
         );
     }
@@ -782,14 +782,14 @@ mod tests {
         let mut s = CheckpointStore::new(&run, None, &build(), &Workers::default(), false);
         s.save(&step(), hash("a"), facts(), &design()).unwrap();
         assert_eq!(
-            s.load(&step(), hash("b")).unwrap_err().code.as_str(),
+            s.load(&step(), hash("b")).unwrap_err().code().as_str(),
             "APP0602"
         );
         let (_t, input) = finished(&tool());
         assert_eq!(
             load_input(Some(&input), &step(), hash("b"), &tool(), false)
                 .unwrap_err()
-                .code
+                .code()
                 .as_str(),
             "APP0602"
         );
@@ -811,7 +811,11 @@ mod tests {
         truncate(&input.join("checkpoints/place.global.sckpt"));
         assert_eq!(insts(&l.db), 2);
         let e = s.load(&step(), hash("a")).unwrap_err();
-        assert!(e.code.as_str().starts_with("DB01"), "{}", e.code.as_str());
+        assert!(
+            e.code().as_str().starts_with("DB01"),
+            "{}",
+            e.code().as_str()
+        );
     }
 
     const OUTSIDE: &str = "would be written outside the run directory: the `checkpoints` folder is not the `checkpoints` folder of the run directory";
@@ -826,12 +830,12 @@ mod tests {
         std::os::unix::fs::symlink(&elsewhere, run.checkpoints()).unwrap();
         let mut s = CheckpointStore::new(&run, None, &build(), &Workers::default(), false);
         let e = s.save(&step(), hash("a"), facts(), &design()).unwrap_err();
-        assert_eq!(e.code.as_str(), "APP0504");
+        assert_eq!(e.code().as_str(), "APP0504");
         assert_eq!(e.step.as_deref(), Some("place.global"));
         assert!(e.message.ends_with(OUTSIDE), "{}", e.message);
         assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
         assert_eq!(
-            s.load(&step(), hash("a")).unwrap_err().code.as_str(),
+            s.load(&step(), hash("a")).unwrap_err().code().as_str(),
             "APP0601"
         );
     }
@@ -871,7 +875,7 @@ mod tests {
         std::fs::remove_dir(run.checkpoints()).unwrap();
         let mut s = CheckpointStore::new(&run, None, &build(), &Workers::default(), false);
         let e = s.save(&step(), hash("a"), facts(), &design()).unwrap_err();
-        assert_eq!(e.code.as_str(), "APP0505");
+        assert_eq!(e.code().as_str(), "APP0505");
         assert!(
             e.message
                 .contains("the `checkpoints` folder cannot be resolved ("),
@@ -901,7 +905,7 @@ mod tests {
         assert_eq!(insts(&l.db), 2);
         assert_eq!(l.facts, facts());
         let e = load_input(None, &step(), hash("a"), &tool(), false).unwrap_err();
-        assert_eq!(e.code.as_str(), "APP0601");
+        assert_eq!(e.code().as_str(), "APP0601");
     }
 
     #[test]
@@ -909,11 +913,11 @@ mod tests {
         let (_t, input) = finished("other");
         let l = load_input(Some(&input), &step(), hash("a"), &tool(), false).unwrap();
         assert_eq!(l.notes.len(), 1);
-        assert_eq!(l.notes[0].code.as_str(), "APP0603");
-        assert_eq!(l.notes[0].severity, sc_api::diag::Severity::Note);
+        assert_eq!(l.notes[0].code().as_str(), "APP0603");
+        assert_eq!(l.notes[0].severity(), sc_api::diag::Severity::Note);
         let e = load_input(Some(&input), &step(), hash("a"), &tool(), true).unwrap_err();
-        assert_eq!(e.code.as_str(), "APP0603");
-        assert_eq!(e.severity, sc_api::diag::Severity::Error);
+        assert_eq!(e.code().as_str(), "APP0605");
+        assert_eq!(e.severity(), sc_api::diag::Severity::Error);
     }
 
     #[test]
@@ -942,25 +946,25 @@ mod tests {
     fn load_notes_from_both_branches() {
         let (_a, s) = loading_store(Some(("other", "a")), None, false);
         let l = s.load(&step(), hash("a")).unwrap();
-        assert_eq!(l.notes[0].code.as_str(), "APP0603");
+        assert_eq!(l.notes[0].code().as_str(), "APP0603");
         let (_b, input) = finished("other");
         let (_c, s) = loading_store(None, Some(input), false);
         let l = s.load(&step(), hash("a")).unwrap();
-        assert_eq!(l.notes[0].code.as_str(), "APP0603");
+        assert_eq!(l.notes[0].code().as_str(), "APP0603");
     }
 
     #[test]
     fn load_passes_hermetic_on() {
         let (_a, s) = loading_store(Some(("other", "a")), None, true);
         assert_eq!(
-            s.load(&step(), hash("a")).unwrap_err().code.as_str(),
-            "APP0603"
+            s.load(&step(), hash("a")).unwrap_err().code().as_str(),
+            "APP0605"
         );
         let (_b, input) = finished("other");
         let (_c, s) = loading_store(None, Some(input), true);
         assert_eq!(
-            s.load(&step(), hash("a")).unwrap_err().code.as_str(),
-            "APP0603"
+            s.load(&step(), hash("a")).unwrap_err().code().as_str(),
+            "APP0605"
         );
     }
 
@@ -969,7 +973,7 @@ mod tests {
         let (_b, input) = finished(&tool());
         let (_a, s) = loading_store(Some((&tool(), "x")), Some(input), false);
         assert_eq!(
-            s.load(&step(), hash("a")).unwrap_err().code.as_str(),
+            s.load(&step(), hash("a")).unwrap_err().code().as_str(),
             "APP0602"
         );
     }
@@ -1010,13 +1014,16 @@ mod tests {
         let l = s.load(&q2, hash("c")).unwrap();
         assert_eq!(insts(&l.db), 2);
         assert_eq!(l.facts, facts());
-        assert_eq!(s.load(&q2, hash("x")).unwrap_err().code.as_str(), "APP0602");
+        assert_eq!(
+            s.load(&q2, hash("x")).unwrap_err().code().as_str(),
+            "APP0602"
+        );
         // A later run reads the files alone.
         let (_a, later) = loading_store(None, Some(run.root().to_path_buf()), false);
         let l = later.load(&q2, hash("c")).unwrap();
         assert_eq!(insts(&l.db), 2);
         let e = later.load(&q2, hash("x")).unwrap_err();
-        assert_eq!(e.code.as_str(), "APP0602");
+        assert_eq!(e.code().as_str(), "APP0602");
     }
 
     #[test]

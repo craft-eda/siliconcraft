@@ -148,7 +148,6 @@ pub(crate) struct Folds {
 
 struct Fold {
     code: Code,
-    severity: Severity,
     first: Span,
     count: u64,
     msg: String,
@@ -158,7 +157,6 @@ impl Folds {
     pub(crate) fn add(
         &mut self,
         code: Code,
-        severity: Severity,
         context: &str,
         name: &str,
         span: Span,
@@ -174,7 +172,6 @@ impl Folds {
             .and_modify(|f| f.count += 1)
             .or_insert_with(|| Fold {
                 code,
-                severity,
                 first: span,
                 count: 1,
                 msg: msg(),
@@ -187,15 +184,13 @@ impl Folds {
         rows.into_iter()
             .map(|((_, context, name), f)| {
                 let msg = format!("{} ({})", f.msg, crate::coverage::times(f.count));
-                let d = match f.severity {
-                    Severity::Warning => Diagnostic::warning(f.code, msg),
-                    _ => Diagnostic::note(f.code, msg),
-                };
-                d.at(f.first.loc(file)).with_payload(serde_json::json!({
-                    "count": f.count,
-                    "context": context,
-                    "construct": name,
-                }))
+                Diagnostic::new(f.code, msg)
+                    .at(f.first.loc(file))
+                    .with_payload(serde_json::json!({
+                        "count": f.count,
+                        "context": context,
+                        "construct": name,
+                    }))
             })
             .collect()
     }
@@ -497,12 +492,12 @@ impl<'a> Reader<'a> {
 
     fn report(&mut self, b: Bad) {
         self.diags
-            .push(Diagnostic::error(b.code, b.why).at(b.span.loc(self.file)));
+            .push(Diagnostic::new(b.code, b.why).at(b.span.loc(self.file)));
     }
 
     fn syntax(&mut self, why: impl Into<String>, span: Span) -> Halt {
         self.diags
-            .push(Diagnostic::error(DEF0001, why).at(span.loc(self.file)));
+            .push(Diagnostic::new(DEF0001, why).at(span.loc(self.file)));
         Halt
     }
 
@@ -547,23 +542,21 @@ impl<'a> Reader<'a> {
             return;
         };
         if declared < first {
-            self.folds
-                .add(DEF0008, Severity::Warning, ctx, kw, span, || {
-                    format!(
-                        "`{kw}` in `{ctx}` is defined from DEF {} but the file declares VERSION {}",
-                        first.as_str(),
-                        declared.as_str()
-                    )
-                });
+            self.folds.add(DEF0008, ctx, kw, span, || {
+                format!(
+                    "`{kw}` in `{ctx}` is defined from DEF {} but the file declares VERSION {}",
+                    first.as_str(),
+                    declared.as_str()
+                )
+            });
         } else if let Some(r) = removed.filter(|r| declared >= *r) {
-            self.folds
-                .add(DEF0008, Severity::Warning, ctx, kw, span, || {
-                    format!(
-                        "`{kw}` in `{ctx}` is removed in DEF {} but the file declares VERSION {}",
-                        r.as_str(),
-                        declared.as_str()
-                    )
-                });
+            self.folds.add(DEF0008, ctx, kw, span, || {
+                format!(
+                    "`{kw}` in `{ctx}` is removed in DEF {} but the file declares VERSION {}",
+                    r.as_str(),
+                    declared.as_str()
+                )
+            });
         }
     }
 
@@ -587,7 +580,7 @@ impl<'a> Reader<'a> {
             }
             Support::Error => {
                 self.diags.push(
-                    Diagnostic::error(DEF0002, format!("`{kw}` in `{ctx}`: {}", row.note))
+                    Diagnostic::new(DEF0002, format!("`{kw}` in `{ctx}`: {}", row.note))
                         .at(span.loc(self.file)),
                 );
                 Class::Error
@@ -608,8 +601,7 @@ impl<'a> Reader<'a> {
     }
 
     fn default_note(&mut self, name: &'static str, span: Span, msg: String) {
-        self.folds
-            .add(DEF0013, Severity::Note, "top", name, span, || msg);
+        self.folds.add(DEF0013, "top", name, span, || msg);
     }
 
     // ----- statements -----
@@ -830,7 +822,7 @@ impl<'a> Reader<'a> {
     fn count_check(&mut self, name: &str, declared: Option<u64>, items: u64, span: Span) {
         if let Some(n) = declared.filter(|n| *n != items) {
             self.diags.push(
-                Diagnostic::warning(
+                Diagnostic::new(
                     DEF0007,
                     format!("`{name}` declares {n} entries but has {items}"),
                 )
@@ -869,7 +861,7 @@ impl<'a> Reader<'a> {
                         "6.0" => self.set_version(Version::V6_0, span),
                         _ => {
                             self.diags.push(
-                                Diagnostic::warning(
+                                Diagnostic::new(
                                     DEF0011,
                                     format!(
                                         "VERSION {text} is not one of the checked versions (5.7, 5.8, 6.0); constructs are not checked against it"
@@ -1064,11 +1056,10 @@ impl<'a> Reader<'a> {
                 self.meet("ROW", "STEP");
             }
         } else {
-            self.folds
-                .add(DEF0013, Severity::Note, "ROW", "DO", span, || {
-                    "ROW without DO uses the published default of one site (LEF/DEF 5.8 p605)"
-                        .to_owned()
-                });
+            self.folds.add(DEF0013, "ROW", "DO", span, || {
+                "ROW without DO uses the published default of one site (LEF/DEF 5.8 p605)"
+                    .to_owned()
+            });
         }
         c.finish()?;
         Ok(Row {
@@ -1418,7 +1409,7 @@ impl<'a> Reader<'a> {
                     .is_some_and(|v| v.value >= Version::V6_0);
             if six_unplaced {
                 self.folds
-                    .add(DEF0014, Severity::Note, "PINS PORT", "LAYER", span, || {
+                    .add(DEF0014, "PINS PORT", "LAYER", span, || {
                         "the shape of an unplaced DEF 6.0 pin is absolute, and the pin has no location, so only its size is kept"
                             .to_owned()
                     });
@@ -1497,7 +1488,7 @@ impl<'a> Reader<'a> {
                 ("the DEF 6.0 form without a point", "6.0")
             };
             self.folds
-                .add(DEF0008, Severity::Warning, "PINS PORT", kw, span, || {
+                .add(DEF0008, "PINS PORT", kw, span, || {
                     format!(
                         "`{kw}` in `PINS PORT` has {form}, which is for DEF {want}, but the file declares VERSION {}",
                         declared.as_str()
@@ -1958,10 +1949,9 @@ impl<'a> Reader<'a> {
             return Ok(());
         };
         if kind.is_none() {
-            self.folds
-                .add(DEF0013, Severity::Note, "REGIONS", "TYPE", span, || {
-                    "region without TYPE uses the published default (LEF/DEF 5.8 p604)".to_owned()
-                });
+            self.folds.add(DEF0013, "REGIONS", "TYPE", span, || {
+                "region without TYPE uses the published default (LEF/DEF 5.8 p604)".to_owned()
+            });
         }
         if !failed {
             self.regions.push(Region {
@@ -2130,7 +2120,7 @@ pub(crate) fn read_with(src: &[u8], file: &str) -> (ReadResult<Def>, Met) {
     diags.extend(std::mem::take(&mut r.folds).finish(file));
     let met = std::mem::take(&mut r.met);
     let result = match def {
-        Some(def) if !diags.iter().any(|d| d.severity == Severity::Error) => Ok((def, diags)),
+        Some(def) if !diags.iter().any(|d| d.severity() == Severity::Error) => Ok((def, diags)),
         _ => Err(diags),
     };
     (result, met)
@@ -2165,7 +2155,7 @@ impl Reader<'_> {
     fn finish(&mut self, diags: &mut Vec<Diagnostic>) -> Option<Def> {
         let Some(design) = self.design.take() else {
             diags.push(
-                Diagnostic::error(DEF0001, "the file has no `DESIGN` statement")
+                Diagnostic::new(DEF0001, "the file has no `DESIGN` statement")
                     .at(Span::from_range(0, self.sc.len()).loc(self.file)),
             );
             return None;
@@ -2173,7 +2163,7 @@ impl Reader<'_> {
         let at = design.span.loc(self.file);
         if !self.version_seen {
             diags.push(
-                Diagnostic::warning(
+                Diagnostic::new(
                     DEF0009,
                     "no `VERSION` statement; constructs are not checked against a version",
                 )
@@ -2182,7 +2172,7 @@ impl Reader<'_> {
         }
         if self.dbu.is_none() {
             diags.push(
-                Diagnostic::error(DEF0010, "no `UNITS DISTANCE MICRONS` statement").at(at.clone()),
+                Diagnostic::new(DEF0010, "no `UNITS DISTANCE MICRONS` statement").at(at.clone()),
             );
         }
         if self.divider.is_none() {
@@ -2263,7 +2253,7 @@ mod tests {
     }
 
     fn with_code<'d>(d: &'d [Diagnostic], code: &Code) -> Vec<&'d Diagnostic> {
-        d.iter().filter(|x| x.code == *code).collect()
+        d.iter().filter(|x| x.code() == *code).collect()
     }
 
     fn span_of(d: &Diagnostic) -> (usize, usize) {
@@ -2281,7 +2271,7 @@ mod tests {
     fn folded(d: &[Diagnostic], code: &Code, construct: &str) -> u64 {
         let rows: Vec<_> = d
             .iter()
-            .filter(|x| x.code == *code && x.payload["construct"] == construct)
+            .filter(|x| x.code() == *code && x.payload["construct"] == construct)
             .collect();
         assert_eq!(rows.len(), 1, "{construct}: {d:#?}");
         rows[0].payload["count"].as_u64().unwrap_or(0)
@@ -2387,7 +2377,7 @@ END GROUPS
         assert_eq!(d.pins[1].use_, Some(NetUse::Power));
         assert_eq!(d.pins[1].layer, None);
         assert!(
-            diags.iter().all(|x| x.severity != Severity::Error),
+            diags.iter().all(|x| x.severity() != Severity::Error),
             "{diags:#?}"
         );
     }
@@ -2540,7 +2530,7 @@ END GROUPS
         assert!(d.version.is_none());
         let w = with_code(&diags, &crate::codes::DEF0009);
         assert_eq!(w.len(), 1);
-        assert_eq!(w[0].severity, Severity::Warning);
+        assert_eq!(w[0].severity(), Severity::Warning);
         // No version checks without a version.
         let src =
             "DESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nCOMPONENTMASKSHIFT M1 ;\nEND DESIGN\n";
@@ -2567,7 +2557,7 @@ END GROUPS
             w.iter()
                 .all(|x| x.message.contains("5.8") && x.message.contains("5.7"))
         );
-        assert!(w.iter().all(|x| x.severity == Severity::Warning));
+        assert!(w.iter().all(|x| x.severity() == Severity::Warning));
         // A 5.8 file is fine with them; a 6.0 file may not use what 6.0 removed.
         let ok58 = src.replace("5.7", "5.8");
         assert_eq!(with_code(&ok(&ok58).1, &DEF0008).len(), 0);
@@ -2735,7 +2725,7 @@ END NETS
         let (_, diags) = ok(&src);
         let w = with_code(&diags, &DEF0007);
         assert_eq!(w.len(), 2, "{diags:#?}");
-        assert!(w.iter().all(|x| x.severity == Severity::Warning));
+        assert!(w.iter().all(|x| x.severity() == Severity::Warning));
         assert!(w[0].message.contains('5') && w[0].message.contains('1'));
     }
 
@@ -2813,7 +2803,7 @@ END NETS
             let hits = with_code(&e, &DEF0002);
             assert_eq!(hits.len(), 1, "{}: {}: {e:#?}", c.context, c.name);
             assert_eq!(text(&src, hits[0]), want, "{}: {}", c.context, c.name);
-            assert_eq!(hits[0].severity, Severity::Error);
+            assert_eq!(hits[0].severity(), Severity::Error);
         }
     }
 
@@ -2887,7 +2877,7 @@ END NETS
         assert_eq!(
             diags
                 .iter()
-                .filter(|x| x.code.as_str() == "DEF0014")
+                .filter(|x| x.code().as_str() == "DEF0014")
                 .count(),
             1
         );
@@ -2943,8 +2933,8 @@ END NETS
         assert!(
             diags
                 .iter()
-                .filter(|x| x.code == DEF0004)
-                .all(|x| x.severity == Severity::Warning)
+                .filter(|x| x.code() == DEF0004)
+                .all(|x| x.severity() == Severity::Warning)
         );
     }
 

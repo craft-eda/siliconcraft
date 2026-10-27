@@ -37,7 +37,7 @@ struct BundleParams {
 
 fn size(path: &str) -> Result<u64, Diagnostic> {
     let bytes = std::fs::read(path)
-        .map_err(|e| Diagnostic::error(sc_io::IO0002, format!("cannot read `{path}`: {e}")))?;
+        .map_err(|e| Diagnostic::new(sc_io::IO0002, format!("cannot read `{path}`: {e}")))?;
     Ok(u64::try_from(bytes.len()).unwrap())
 }
 
@@ -105,7 +105,7 @@ impl Command<Ctx> for Make {
     fn run(&self, _: &mut Ctx, p: MakeParams) -> Result<(), Diagnostic> {
         for d in &p.dumps {
             std::fs::write(&d.path, b"made").map_err(|e| {
-                Diagnostic::error(sc_io::IO0002, format!("cannot write `{}`: {e}", d.path))
+                Diagnostic::new(sc_io::IO0002, format!("cannot write `{}`: {e}", d.path))
             })?;
         }
         Ok(())
@@ -202,7 +202,7 @@ fn resume_refuses_changed_nested_input_file() {
         std::fs::write(file, b"changed").unwrap();
         let name = format!("stale{k}");
         let e = go(root, &name, &flow, Some("second"), Some("a")).unwrap_err();
-        assert_eq!(e.code.as_str(), "APP0602", "{}", file.display());
+        assert_eq!(e.code().as_str(), "APP0602", "{}", file.display());
         assert!(!root.join(&name).exists());
         std::fs::write(file, if k == 0 { b"sdc1".as_slice() } else { b"lib1" }).unwrap();
     }
@@ -234,7 +234,7 @@ fn nested_output_feeds_a_later_reader() {
         made.to_str().unwrap()
     );
     let e = go(root, "b", &twice, None, None).unwrap_err();
-    assert_eq!(e.code.as_str(), "APP0303", "{}", e.message);
+    assert_eq!(e.code().as_str(), "APP0303", "{}", e.message);
     assert!(e.message.contains("`other`"), "{}", e.message);
 }
 
@@ -243,7 +243,7 @@ fn unclassified_nested_string_is_refused() {
     let mut r = Registry::new();
     r.add(Box::new(Forgetful));
     let e = r.finish().err().unwrap();
-    assert_eq!(e.code.as_str(), "APP0018");
+    assert_eq!(e.code().as_str(), "APP0018");
     assert!(
         e.message.contains("`t.forgetful`") && e.message.contains("`inner.note`"),
         "{}",

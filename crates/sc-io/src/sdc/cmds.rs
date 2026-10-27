@@ -82,7 +82,7 @@ enum Flat {
 impl Cx<'_> {
     fn fail<T>(&mut self, code: Code, msg: impl Into<String>, at: Span) -> Res<T> {
         self.diags
-            .push(Diagnostic::error(code, msg).at(at.loc(self.file)));
+            .push(Diagnostic::new(code, msg).at(at.loc(self.file)));
         Err(Failed)
     }
 

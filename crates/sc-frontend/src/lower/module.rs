@@ -113,7 +113,7 @@ pub(crate) fn lower_modules(
         if let Some(c) = failed {
             let callee = ex.modules.get(c as usize).map_or("?", |m| m.def.as_str());
             errors.push(
-                Diagnostic::note(
+                Diagnostic::new(
                     RTL0231,
                     format!(
                         "module `{}` is not lowered because module `{callee}`, which it instantiates, failed",
@@ -145,7 +145,7 @@ pub(crate) fn lower_modules(
             }
         }
     }
-    if errors.iter().any(|d| d.severity == Severity::Error) {
+    if errors.iter().any(|d| d.severity() == Severity::Error) {
         let mut all = std::mem::take(diags);
         all.append(&mut errors);
         return Err(all);
@@ -332,7 +332,7 @@ impl Run<'_> {
                 .get(c as usize)
                 .and_then(Option::as_ref)
                 .ok_or_else(|| {
-                    Diagnostic::error(
+                    Diagnostic::new(
                         INDEX_FORWARD,
                         format!("module {c} is not lowered before its instance"),
                     )
@@ -353,7 +353,7 @@ impl Run<'_> {
                 return Err(self.not_a_port(cell, name, inst));
             };
             if std::mem::replace(&mut seen[k], true) {
-                return Err(Diagnostic::error(
+                return Err(Diagnostic::new(
                     RTL0227,
                     format!(
                         "instance `{}` of library cell `{cell}` connects port `{name}` twice",
@@ -374,7 +374,7 @@ impl Run<'_> {
         let prefix = format!("{name}[");
         let bit = master.and_then(|m| m.pins.iter().find(|p| p.name.starts_with(&prefix)));
         if let Some(bit) = bit {
-            return Diagnostic::error(
+            return Diagnostic::new(
                 RTL0232,
                 format!(
                     "instance `{}` of library cell `{cell}` connects `{name}`, which the cell has as the bus of `{}`; bus pins are not supported",
@@ -387,7 +387,7 @@ impl Run<'_> {
             "the cell has no pin of this name",
             |_| "the pin is not a signal input or output (power, ground, analog, bidirectional or internal)",
         );
-        Diagnostic::error(
+        Diagnostic::new(
             RTL0227,
             format!(
                 "instance `{}` of library cell `{cell}` connects `{name}`, which is not a port: {why}",
@@ -404,7 +404,7 @@ impl Run<'_> {
         }
         let at = location(self.ex, span);
         let Some(libs) = self.libs else {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 RTL0226,
                 format!(
                     "module `{cell}` is instantiated and not defined, and no library set is loaded to take it from"
@@ -413,7 +413,7 @@ impl Run<'_> {
             .at(at));
         };
         let Some(id) = libs.cell(cell) else {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 RTL0226,
                 format!(
                     "module `{cell}` is instantiated and not defined, and it is not a cell of the loaded library set"
@@ -673,7 +673,7 @@ fn drive_parts(
     let total: u32 = parts.iter().map(|p| p.1).sum();
     let have = cx.ir.value_width(value);
     if have != total {
-        return Err(Diagnostic::error(
+        return Err(Diagnostic::new(
             WIDTH_RULE,
             format!("{what} gives {have} bits to a target of {total} bits"),
         )
@@ -698,7 +698,7 @@ fn drive_parts(
         match t {
             Target::Fixed { var, lo, width } => d.drive(cx, *var, *lo, *width, part, span)?,
             Target::Outside { var } | Target::Clipped { var, .. } => {
-                return Err(Diagnostic::error(
+                return Err(Diagnostic::new(
                     crate::codes::RANGE_SELECT,
                     format!(
                         "{what} writes `{}` outside its bits",
@@ -708,7 +708,7 @@ fn drive_parts(
                 .at(location(cx.ex, span)));
             }
             Target::Dynamic { var, .. } | Target::Elem { var, .. } => {
-                return Err(Diagnostic::error(
+                return Err(Diagnostic::new(
                     RTL0229,
                     format!(
                         "{what} writes `{}` at a computed index; the index of a continuous target must be constant",
@@ -747,7 +747,7 @@ fn instance(
             let have = cx.ir.value_width(v);
             let total: u32 = port.widths.iter().sum();
             if have != total {
-                return Err(Diagnostic::error(
+                return Err(Diagnostic::new(
                     WIDTH_RULE,
                     format!(
                         "port `{}` of instance `{}` has {total} bits and its connection has {have}",
@@ -775,7 +775,7 @@ fn instance(
             }
         } else {
             cx.diags.push(
-                    Diagnostic::warning(
+                    Diagnostic::new(
                         RTL0216,
                         format!(
                             "input port `{}` of instance `{}` of `{}` is not connected; it is a don't-care",

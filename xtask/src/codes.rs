@@ -7,11 +7,13 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
+    use sc_api::diag::Severity;
     use sc_app::codes::registered;
 
-    /// The code strings of every `const NAME: Code = Code::new("...")` in the sources under
-    /// `dir` that is `pub` or `pub(crate)`, with the file that defines it.
-    fn constants(dir: &Path, out: &mut Vec<(String, String)>) {
+    /// The code strings of every `pub` or `pub(crate)` `const NAME: Code = Code::error("...")`
+    /// (or `warning`, `note`) in the sources under `dir`, with the file that defines it and
+    /// the name.
+    fn constants(dir: &Path, out: &mut Vec<(String, String, String)>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
@@ -29,15 +31,22 @@ mod tests {
                     else {
                         continue;
                     };
-                    if !rest.contains(": Code = Code::new(\"") {
-                        continue;
-                    }
-                    let Some(start) = rest.find("Code::new(\"") else {
+                    let Some((_, after)) = rest.split_once(": Code = Code::") else {
                         continue;
                     };
-                    let tail = &rest[start + "Code::new(\"".len()..];
+                    let Some(tail) = ["error(\"", "warning(\"", "note(\""]
+                        .iter()
+                        .find_map(|w| after.strip_prefix(w))
+                    else {
+                        continue;
+                    };
                     if let Some(end) = tail.find('"') {
-                        out.push((tail[..end].to_owned(), path.display().to_string()));
+                        let name = rest.split(':').next().unwrap_or_default().trim();
+                        out.push((
+                            tail[..end].to_owned(),
+                            path.display().to_string(),
+                            name.to_owned(),
+                        ));
                     }
                 }
             }
@@ -55,7 +64,7 @@ mod tests {
 
         // No two constants share a string.
         let mut by_string: BTreeMap<&str, &str> = BTreeMap::new();
-        for (s, file) in &consts {
+        for (s, file, _) in &consts {
             if let Some(prev) = by_string.insert(s, file) {
                 panic!("code {s} is defined in {prev} and in {file}");
             }
@@ -78,14 +87,13 @@ mod tests {
             assert_eq!(*n, 1, "code {s} is registered {n} times");
         }
 
-        // Every constant is registered, and every registered code has a constant. The API
-        // codes are registered inline, so they have no constant.
+        // Every constant is registered, and every registered code has a constant.
         for s in by_string.keys() {
             assert!(registry.contains_key(s), "code {s} is not registered");
         }
         for s in registry.keys() {
             assert!(
-                by_string.contains_key(s) || s.starts_with("API"),
+                by_string.contains_key(s),
                 "registered code {s} has no constant"
             );
         }
@@ -176,5 +184,209 @@ mod tests {
         assert!(check_severity("It broke. Severity: fatal.").is_err());
         assert!(check_severity("It broke. Severity: error").is_err());
         assert!(check_severity("It broke, severity: error.").is_err());
+    }
+
+    #[test]
+    fn registered_severity_matches_the_explanation() {
+        let mut bad = Vec::new();
+        let mut n = 0;
+        for krate in registered() {
+            for c in krate.codes.iter().flat_map(|t| t.iter()) {
+                n += 1;
+                let stated = check_severity(c.explanation);
+                if stated != Ok(severity_word(c.severity())) {
+                    bad.push(format!(
+                        "{}: registered {:?}, explanation says {stated:?}",
+                        c.code.as_str(),
+                        c.severity()
+                    ));
+                }
+            }
+        }
+        assert!(n > 400, "found only {n} codes");
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    fn severity_word(s: Severity) -> &'static str {
+        match s {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+            Severity::Note => "note",
+        }
+    }
+
+    /// The numbered lines of `text` before its test module. The test module starts at a
+    /// `#[cfg(test)]` line in column 0 that is followed by a `mod` line; an indented
+    /// attribute on a field or a function, or one on another item, does not end the
+    /// production code. Tests raise real codes at any severity as sample data.
+    fn production_lines(text: &str) -> Vec<(usize, &str)> {
+        let lines: Vec<&str> = text.lines().collect();
+        let mut out = Vec::new();
+        for (n, line) in lines.iter().enumerate() {
+            let next = lines.get(n + 1).copied().unwrap_or_default();
+            if *line == "#[cfg(test)]" && next.contains("mod ") {
+                break;
+            }
+            out.push((n + 1, *line));
+        }
+        out
+    }
+
+    /// The `Code::<severity>("TEXT")` literals in `text`, up to its test module, with the
+    /// line of each.
+    fn code_literals(text: &str) -> Vec<(usize, Severity, String)> {
+        let mut out = Vec::new();
+        for (n, line) in production_lines(text) {
+            for (word, severity) in [
+                ("Code::error(\"", Severity::Error),
+                ("Code::warning(\"", Severity::Warning),
+                ("Code::note(\"", Severity::Note),
+            ] {
+                for (at, _) in line.match_indices(word) {
+                    let tail = &line[at + word.len()..];
+                    if let Some(end) = tail.find('"') {
+                        out.push((n, severity, tail[..end].to_owned()));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                rust_files(&path, out);
+            } else if path.extension().is_some_and(|x| x == "rs")
+                && path.file_name().is_some_and(|n| n != "tests.rs")
+            {
+                out.push(path);
+            }
+        }
+    }
+
+    /// A code carries its severity in its constant, and `Diagnostic::new` takes it from
+    /// there, so a raise site cannot choose one. The only way left to disagree is a second
+    /// literal of a registered code with another severity. This finds those.
+    #[test]
+    fn every_code_literal_has_the_registered_severity() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates");
+        let mut registry = BTreeMap::new();
+        let mut files = Vec::new();
+        for krate in registered() {
+            rust_files(&root.join(krate.krate).join("src"), &mut files);
+            for c in krate.codes.iter().flat_map(|t| t.iter()) {
+                registry.insert(c.code.as_str().to_owned(), c.severity());
+            }
+        }
+        let mut seen = 0;
+        let mut bad = Vec::new();
+        for path in &files {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            for (line, severity, code) in code_literals(&text) {
+                seen += 1;
+                match registry.get(&code) {
+                    Some(want) if *want == severity => {}
+                    Some(want) => bad.push(format!(
+                        "{}:{line}: {code} is {severity:?} here and registered as {want:?}",
+                        path.display()
+                    )),
+                    None => bad.push(format!(
+                        "{}:{line}: {code} is not registered",
+                        path.display()
+                    )),
+                }
+            }
+        }
+        // A code is written once, as its constant: one literal per registered code.
+        assert_eq!(seen, registry.len(), "{}", bad.join("\n"));
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn code_literals_are_found_on_synthetic_source() {
+        let src = "const A: Code = Code::error(\"AB0001\");\n\
+                   let b = (Code::warning(\"AB0002\"), Code::note(\"AB0003\"));\n\
+                   // Code::new(\"AB0004\") is not a literal.\n\
+                   #[cfg(test)]\n\
+                   mod tests;\n\
+                   const T: Code = Code::error(\"AB0005\");\n";
+        assert_eq!(
+            code_literals(src),
+            vec![
+                (1, Severity::Error, "AB0001".to_owned()),
+                (2, Severity::Warning, "AB0002".to_owned()),
+                (2, Severity::Note, "AB0003".to_owned()),
+            ]
+        );
+    }
+
+    /// The lines of `text` that call `.with_severity(`, up to its test module.
+    fn severity_changes(text: &str) -> Vec<usize> {
+        let mut out = Vec::new();
+        for (n, line) in production_lines(text) {
+            if line.contains(".with_severity(") {
+                out.push(n);
+            }
+        }
+        out
+    }
+
+    /// `Diagnostic::with_severity` is the one way to give a diagnostic another severity than
+    /// its code has. Only the severity policy may use it.
+    #[test]
+    fn only_the_policy_changes_a_severity() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates");
+        let mut files = Vec::new();
+        for krate in registered() {
+            rust_files(&root.join(krate.krate).join("src"), &mut files);
+        }
+        let mut hits = Vec::new();
+        for path in &files {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            for line in severity_changes(&text) {
+                hits.push(format!("{}:{line}", path.display()));
+            }
+        }
+        // `diag.rs` defines it (a doc comment names it), `policy.rs` calls it.
+        let allowed: Vec<_> = hits
+            .iter()
+            .filter(|h| {
+                !h.contains("/sc-app/src/policy.rs:") && !h.contains("/sc-api/src/diag.rs:")
+            })
+            .collect();
+        assert!(allowed.is_empty(), "{allowed:?}");
+        assert_eq!(
+            hits.iter()
+                .filter(|h| h.contains("/sc-app/src/policy.rs:"))
+                .count(),
+            1,
+            "{hits:?}"
+        );
+    }
+
+    #[test]
+    fn severity_changes_are_found_on_synthetic_source() {
+        let src = "let a = d.with_severity(s);\n\
+                   // not a call: with_severity\n\
+                   let b = d\n    .with_severity(s);\n\
+                   #[cfg(test)]\n\
+                   mod tests;\n\
+                   let c = d.with_severity(s);\n";
+        assert_eq!(severity_changes(src), vec![1, 4]);
+        // An indented attribute is not a test module.
+        let src = "struct A {\n    #[cfg(test)]\n    f: u8,\n}\n\
+                   fn g() { d.with_severity(s); }\n\
+                   #[cfg(test)]\n\
+                   fn helper() {}\n\
+                   fn h() { d.with_severity(s); }\n\
+                   #[cfg(test)]\n\
+                   mod tests {}\n\
+                   fn t() { d.with_severity(s); }\n";
+        assert_eq!(severity_changes(src), vec![5, 8]);
     }
 }

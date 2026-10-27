@@ -8,62 +8,62 @@ use crate::checkpoint::error::{DB0101, DB0102, DB0103, DB0104, DB0105, DB0106, D
 use crate::constraints::ConstraintRule;
 
 /// Code `DB0001`: object is deleted.
-pub const DB0001: Code = Code::new("DB0001");
+pub const DB0001: Code = Code::error("DB0001");
 /// Code `DB0002`: object ID out of range.
-pub const DB0002: Code = Code::new("DB0002");
+pub const DB0002: Code = Code::error("DB0002");
 /// Code `DB0003`: column length mismatch.
-pub const DB0003: Code = Code::new("DB0003");
+pub const DB0003: Code = Code::error("DB0003");
 /// Code `DB0004`: nothing to undo.
-pub const DB0004: Code = Code::new("DB0004");
+pub const DB0004: Code = Code::error("DB0004");
 /// Code `DB0005`: nothing to redo.
-pub const DB0005: Code = Code::new("DB0005");
+pub const DB0005: Code = Code::error("DB0005");
 /// Code `DB0006`: stale ID.
-pub const DB0006: Code = Code::new("DB0006");
+pub const DB0006: Code = Code::error("DB0006");
 /// Code `DB0007`: net or port in another module.
-pub const DB0007: Code = Code::new("DB0007");
+pub const DB0007: Code = Code::error("DB0007");
 /// Code `DB0008`: bit index is `i32::MIN`.
-pub const DB0008: Code = Code::new("DB0008");
+pub const DB0008: Code = Code::error("DB0008");
 /// Code `DB0009`: I/O pin and top module disagree.
-pub const DB0009: Code = Code::new("DB0009");
+pub const DB0009: Code = Code::error("DB0009");
 /// Code `DB0010`: layer not in the library set.
-pub const DB0010: Code = Code::new("DB0010");
+pub const DB0010: Code = Code::error("DB0010");
 /// Code `DB0011`: shape value not allowed.
-pub const DB0011: Code = Code::new("DB0011");
+pub const DB0011: Code = Code::error("DB0011");
 /// Code `DB0012`: region still used by a group.
-pub const DB0012: Code = Code::new("DB0012");
+pub const DB0012: Code = Code::error("DB0012");
 /// Code `DB0013`: the design has no top module.
-pub const DB0013: Code = Code::new("DB0013");
+pub const DB0013: Code = Code::error("DB0013");
 /// Code `DB0014`: constraint not allowed.
-pub const DB0014: Code = Code::new("DB0014");
+pub const DB0014: Code = Code::error("DB0014");
 
 /// Code `DB0015`: datapath region tag is already set.
-pub const DB0015: Code = Code::new("DB0015");
+pub const DB0015: Code = Code::error("DB0015");
 /// Code `DB0016`: datapath region dissolved.
-pub const DB0016: Code = Code::new("DB0016");
+pub const DB0016: Code = Code::note("DB0016");
 /// Code `DB0017`: datapath regions merged.
-pub const DB0017: Code = Code::new("DB0017");
+pub const DB0017: Code = Code::note("DB0017");
 /// Code `DB0018`: datapath region merged into itself.
-pub const DB0018: Code = Code::new("DB0018");
+pub const DB0018: Code = Code::error("DB0018");
 /// Code `DB0019`: datapath regions lie in different modules.
-pub const DB0019: Code = Code::new("DB0019");
+pub const DB0019: Code = Code::error("DB0019");
 /// Code `DB0020`: extension tag outside the region table.
-pub const DB0020: Code = Code::new("DB0020");
+pub const DB0020: Code = Code::error("DB0020");
 
 /// Code `DB0201`: cell defined in two libraries.
-pub const DB0201: Code = Code::new("DB0201");
+pub const DB0201: Code = Code::error("DB0201");
 /// Code `DB0202`: libraries differ in database units.
-pub const DB0202: Code = Code::new("DB0202");
+pub const DB0202: Code = Code::error("DB0202");
 /// Code `DB0203`: libraries differ in layers or sites.
-pub const DB0203: Code = Code::new("DB0203");
+pub const DB0203: Code = Code::error("DB0203");
 /// Code `DB0204`: no library given.
-pub const DB0204: Code = Code::new("DB0204");
+pub const DB0204: Code = Code::error("DB0204");
 /// Code `DB0205`: library set already loaded.
-pub const DB0205: Code = Code::new("DB0205");
+pub const DB0205: Code = Code::error("DB0205");
 /// Code `DB0206`: library file cannot be read.
-pub const DB0206: Code = Code::new("DB0206");
+pub const DB0206: Code = Code::error("DB0206");
 
 /// Code `DB0301`: invalid extension definition.
-pub const DB0301: Code = Code::new("DB0301");
+pub const DB0301: Code = Code::error("DB0301");
 
 /// Why a database call failed. A failing call has no effect.
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
@@ -231,7 +231,7 @@ impl From<DbError> for Diagnostic {
             DbError::LibsLoaded => DB0205,
             DbError::NoTop => DB0013,
         };
-        let d = Diagnostic::error(code, e.to_string());
+        let d = Diagnostic::new(code, e.to_string());
         match e {
             DbError::Dead(obj) | DbError::OutOfRange(obj) | DbError::WrongModule { obj, .. } => {
                 d.at(Location::Object { obj, at: None })
@@ -487,11 +487,11 @@ mod tests {
             inst: InstId::new(2),
             dp_region: DpRegionId::new(1),
         });
-        assert_eq!(tagged.code, DB0015);
-        assert_eq!(tagged.severity, sc_api::diag::Severity::Error);
+        assert_eq!(tagged.code(), DB0015);
+        assert_eq!(tagged.severity(), sc_api::diag::Severity::Error);
         assert!(tagged.message.contains("dp_region#1"), "{}", tagged.message);
         let same = d(DbError::SameDpRegion(DpRegionId::new(4)));
-        assert_eq!(same.code, DB0018);
+        assert_eq!(same.code(), DB0018);
         assert_eq!(
             same.locations,
             vec![Location::Object {
@@ -623,11 +623,14 @@ mod tests {
                 message: "m".into(),
             },
         ];
-        let mut got: Vec<Code> = db.into_iter().map(|e| Diagnostic::from(e).code).collect();
-        got.extend(notes.into_iter().map(|d| d.code));
-        got.extend(cp.into_iter().map(|e| Diagnostic::from(e).code));
-        got.extend(lib.into_iter().map(|e| Diagnostic::from(e).code));
-        got.extend(reg.into_iter().map(|d| d.code));
+        let mut got: Vec<Code> = db
+            .into_iter()
+            .map(|e| Diagnostic::from(e).code().clone())
+            .collect();
+        got.extend(notes.into_iter().map(|d| d.code().clone()));
+        got.extend(cp.into_iter().map(|e| Diagnostic::from(e).code().clone()));
+        got.extend(lib.into_iter().map(|e| Diagnostic::from(e).code().clone()));
+        got.extend(reg.into_iter().map(|d| d.code().clone()));
         // DB0205 (`LibsLoaded`) is in the first list, so compare as sets.
         let mut want: Vec<Code> = CODES.iter().map(|c| c.code.clone()).collect();
         let key = |c: &Code| c.as_str().to_owned();

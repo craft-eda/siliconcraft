@@ -11,6 +11,8 @@ Layer 0, see `xtask/layers.toml`; may use `sc-core`, its same-layer exception. O
 
 - Serialised enums use `snake_case` names.
 - A code is two to four upper-case letters and four digits (`Code::is_valid`). API codes use the prefix `API` and are registered in `diag::CODES`.
+- A `Code` made by `Code::error`, `Code::warning` or `Code::note` carries the severity it is raised with, and `CodeInfo::severity()` reads it. `Diagnostic::new(code, message)` takes its severity from the code and panics for a code read from JSON, which has none. No call site passes a severity. `Diagnostic::code` and `Diagnostic::severity` are private with getters, so a code cannot be swapped while its severity is kept; `with_severity` is for the severity policy in `sc-app` only (`xtask/src/codes.rs` checks that). The last sentence of an explanation states the same severity (checked in `xtask`).
+- The API codes are the constants `API0001` to `API0005` in `diag.rs`; raise them by constant, not by a new literal.
 - The `Fact` vocabulary is fixed here. The registry in `sc-app` checks contracts (`APP0013` to `APP0015`).
 - Every knob has a `Provenance`: `literature:<citation>`, `measured:<benchmark>` or `proposed`. Parsing rejects anything else.
 - Declare a command with `CommandMeta::new(id, doc, kind, stability, knobs, inputs)`. The knobs and inputs are required because the step hash covers them. `undoable` and `cancellable` start false, and `outputs` and the facts start empty; set them with `with_undoable`, `with_cancellable`, `with_outputs` and `with_facts`. Do not build the struct by field.

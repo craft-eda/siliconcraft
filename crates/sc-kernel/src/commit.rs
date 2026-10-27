@@ -47,7 +47,7 @@ pub fn commit_round<P>(
         let list = claims(&p);
         for &r in list {
             if r as usize >= resources {
-                return Err(Diagnostic::error(
+                return Err(Diagnostic::new(
                     codes::INVALID,
                     format!(
                         "proposal (priority {}, id {}) claims resource {r}, but there are only {resources}",
@@ -119,7 +119,7 @@ mod tests {
     #[test]
     fn bad_resource() {
         let e = commit_round(vec![(key(0, 0), (0, vec![5]))], 5, claims).unwrap_err();
-        assert_eq!(e.code.as_str(), "KRN0006");
+        assert_eq!(e.code().as_str(), "KRN0006");
     }
 
     /// Proposals with many equal priorities and many equal keys, so that the tie-break

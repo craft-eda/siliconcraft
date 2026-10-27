@@ -100,7 +100,7 @@ fn fake_crash_is_wrk0102() {
     )
     .unwrap_err();
     assert_eq!(e.len(), 1);
-    assert_eq!(e[0].code.as_str(), "WRK0102");
+    assert_eq!(e[0].code().as_str(), "WRK0102");
     let all = format!("{} {}", e[0].message, e[0].payload);
     assert!(
         !all.contains(keep.as_ref().unwrap().path().to_str().unwrap()),
@@ -117,7 +117,7 @@ fn fake_exit3_is_rtl0110() {
     )
     .unwrap_err();
     assert_eq!(e.len(), 1);
-    assert_eq!(e[0].code.as_str(), "RTL0110");
+    assert_eq!(e[0].code().as_str(), "RTL0110");
     assert_eq!(e[0].payload["exit"], 3);
     assert!(e[0].message.contains("exit code 3"), "{}", e[0].message);
     // The failed job directory is kept and named relative to the scratch folder.
@@ -135,7 +135,7 @@ fn missing_exchange_is_wrk0104() {
     let mut keep = None;
     let e = run(&rtl_with(None), &mut keep).unwrap_err();
     assert_eq!(e.len(), 1);
-    assert_eq!(e[0].code.as_str(), "WRK0104");
+    assert_eq!(e[0].code().as_str(), "WRK0104");
     assert!(e[0].message.contains("exchange.json"), "{}", e[0].message);
 }
 
@@ -147,7 +147,7 @@ fn non_canonical_exchange_is_rtl0103() {
     let mut keep = None;
     let e = run(&with_exchange(bytes), &mut keep).unwrap_err();
     assert_eq!(e.len(), 1);
-    assert_eq!(e[0].code.as_str(), "RTL0103");
+    assert_eq!(e[0].code().as_str(), "RTL0103");
 }
 
 #[test]
@@ -167,7 +167,7 @@ fn elaborate_errors_return_err() {
     });
     let mut keep = None;
     let e = run(&with_exchange(write(&ex)), &mut keep).unwrap_err();
-    let codes: Vec<_> = e.iter().map(|d| d.code.as_str()).collect();
+    let codes: Vec<_> = e.iter().map(|d| d.code().as_str()).collect();
     assert_eq!(codes, ["RTL0402", "RTL0401"]);
     assert_eq!(e[1].message, "unknown module 'q'");
     assert_eq!(e[1].payload["slang"], "UnknownModule");
@@ -184,7 +184,7 @@ fn elaborate_warning_is_ok_with_the_diagnostic() {
     });
     let mut keep = None;
     let got = run(&with_exchange(write(&ex)), &mut keep).unwrap();
-    let codes: Vec<_> = got.diags.iter().map(|d| d.code.as_str()).collect();
+    let codes: Vec<_> = got.diags.iter().map(|d| d.code().as_str()).collect();
     assert_eq!(codes, ["RTL0402"]);
 }
 
@@ -230,7 +230,7 @@ fn each_worker_diagnostic_has_its_own_code() {
         let mut keep = None;
         let e = run(&with_exchange(write(&ex)), &mut keep).unwrap_err();
         assert_eq!(e.len(), 1, "{name}");
-        assert_eq!(e[0].code.as_str(), code, "{name}");
+        assert_eq!(e[0].code().as_str(), code, "{name}");
         assert_eq!(e[0].payload["slang"], name);
     }
 }
@@ -244,7 +244,7 @@ fn a_worker_without_the_sandbox_is_rtl0409() {
     )
     .unwrap_err();
     assert_eq!(e.len(), 1);
-    assert_eq!(e[0].code.as_str(), "RTL0409");
+    assert_eq!(e[0].code().as_str(), "RTL0409");
     assert_eq!(e[0].payload["exit"], 4);
     assert!(e[0].message.contains("exit code 4"), "{}", e[0].message);
 }

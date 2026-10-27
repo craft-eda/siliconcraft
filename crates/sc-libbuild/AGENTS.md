@@ -12,7 +12,7 @@ Layer 2, see `xtask/layers.toml`; may use `sc-io`, its same-layer exception. Own
 - The input hash is the build cache key. It covers the input files, the fit knobs and the tool version. The body digest is the library identity and does not depend on the tool version or the input paths.
 - Cell LEF files are taken in order of the blake3 of their bytes, so file order changes nothing.
 - The fit uses `libm`, so fits are the same bits on every host.
-- `codes.rs` tests that every `LB` code is registered once, and `explanations_name_the_severity` checks that each explanation ends with the severity of its code.
+- `codes.rs` tests that every `LB` code is registered once. `xtask` checks that each explanation ends with the severity of its code.
 - `electrical.rs` stores an integrated clock-gating cell as `Sequential` of kind `ClockGate` (`clock_gate`, see the "Sequential cells" section of `sc-db`'s `format.md`). The codes are `LB0044` (bad value), `LB0045` (roles missing or repeated), `LB0046` (`generic`), `LB0047` (non-integrated attributes), `LB0048` (test or observability tag disagrees with the value) and `LB0049` (role on a pin of the wrong direction). A cell that is not stored as a clock gate gets no `Sequential`, never the flop or latch of its group.
 - `tests/sky130.rs` builds a real library and needs `SC_SKY130_HD`, which `nix develop` sets.
 

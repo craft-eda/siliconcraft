@@ -76,13 +76,14 @@ enum Mode {
 }
 
 fn stmt_at<'m>(cx: &Cx<'m>, i: u32) -> R<&'m Stmt> {
-    cx.md.stmts.get(i as usize).ok_or_else(|| {
-        Diagnostic::error(INDEX_RANGE, format!("statement {i} is not in the module"))
-    })
+    cx.md
+        .stmts
+        .get(i as usize)
+        .ok_or_else(|| Diagnostic::new(INDEX_RANGE, format!("statement {i} is not in the module")))
 }
 
 fn err(cx: &Cx<'_>, code: sc_api::diag::Code, span: &Span, msg: impl Into<String>) -> Diagnostic {
-    Diagnostic::error(code, msg).at(super::location(cx.ex, span))
+    Diagnostic::new(code, msg).at(super::location(cx.ex, span))
 }
 
 fn var_name(cx: &Cx<'_>, var: u32) -> String {
@@ -374,7 +375,7 @@ pub(crate) fn undefined_reads(cx: &mut Cx<'_>, undef: &[Undef]) {
             .iter()
             .map(|(lo, hi)| format!("[{}:{lo}]", hi - 1))
             .collect();
-        let d = Diagnostic::warning(
+        let d = Diagnostic::new(
             RTL0235,
             format!(
                 "bits {} of the local variable `{name}` are read before they are assigned on some path; they read as the default of IEEE 1800-2023 Table 6-7",
@@ -399,7 +400,7 @@ fn partial_writes(cx: &mut Cx<'_>, writes: &[(u32, Span)]) {
     }
     for (var, (span, count)) in by_var {
         let name = var_name(cx, var);
-        let d = Diagnostic::note(
+        let d = Diagnostic::new(
             RTL0244,
             format!(
                 "{} to `{name}` {} bits outside it, which are not written (IEEE 1800-2023 11.5.1)",
@@ -423,7 +424,7 @@ pub(crate) fn outside_writes(cx: &mut Cx<'_>, writes: &[(u32, Span)], partial: &
     }
     for (var, (span, count)) in by_var {
         let name = var_name(cx, var);
-        let d = Diagnostic::note(
+        let d = Diagnostic::new(
             RTL0240,
             format!(
                 "{} to `{name}` {} outside its bits and do nothing (IEEE 1800-2023 7.4.5)",
@@ -533,7 +534,7 @@ fn comb(
         if !missing.is_empty() {
             let names: Vec<String> = missing.iter().map(|v| var_name(cx, *v)).collect();
             let list: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
-            let diag = Diagnostic::warning(
+            let diag = Diagnostic::new(
                 RTL0208,
                 format!(
                     "the event list of this `always` does not name {}, which the body reads; it is lowered as combinational logic",
@@ -584,7 +585,7 @@ fn comb(
                 .iter()
                 .map(|(lo, hi)| format!("[{}:{lo}]", hi - 1))
                 .collect();
-            let diag = Diagnostic::warning(
+            let diag = Diagnostic::new(
                 RTL0204,
                 format!(
                     "this combinational procedure does not assign bits {} of `{name}` on every path, so they become a latch",
@@ -1331,7 +1332,7 @@ pub(crate) fn register_inits(cx: &mut Cx<'_>, regs: &BTreeSet<u32>) {
     let names: Vec<String> = regs.iter().map(|v| var_name(cx, *v)).collect();
     let list: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
     let at = cx.md.vars.get(*first as usize).map(|v| v.span);
-    let mut d = Diagnostic::note(
+    let mut d = Diagnostic::new(
         RTL0215,
         format!(
             "the initial value of {} is ignored: a register without reset starts unknown in the netlist",

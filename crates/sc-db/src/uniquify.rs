@@ -528,7 +528,7 @@ mod tests {
         let e = uniquify(&mut t).unwrap_err();
         assert_eq!(e, DbError::NoTop);
         assert!(t.design().content_eq(&before));
-        assert_eq!(sc_api::diag::Diagnostic::from(e).code, DB0013);
+        assert_eq!(sc_api::diag::Diagnostic::from(e).code(), DB0013);
     }
 
     #[test]

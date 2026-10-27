@@ -2,22 +2,12 @@
 
 use sc_api::diag::{Code, Diagnostic, Location, Severity};
 
-use crate::codes::severity;
-
 struct Folded {
     code: Code,
     key: String,
     msg: String,
     at: Option<Location>,
     count: u64,
-}
-
-fn diagnostic(code: Code, msg: String) -> Diagnostic {
-    match severity(&code) {
-        Severity::Error => Diagnostic::error(code, msg),
-        Severity::Warning => Diagnostic::warning(code, msg),
-        Severity::Note => Diagnostic::note(code, msg),
-    }
 }
 
 /// Collects diagnostics: pushed ones in order, repeated ones folded per `(code, key)`.
@@ -41,7 +31,7 @@ impl Ctx {
     /// Adds a diagnostic whose severity comes from the code's table, with one optional
     /// location.
     pub(crate) fn emit(&mut self, code: Code, msg: impl Into<String>, at: Option<Location>) {
-        let mut d = diagnostic(code, msg.into());
+        let mut d = Diagnostic::new(code, msg.into());
         d.locations.extend(at);
         self.push(d);
     }
@@ -67,11 +57,11 @@ impl Ctx {
 
     /// Whether an error was pushed.
     pub(crate) fn has_errors(&self) -> bool {
-        self.diags.iter().any(|d| d.severity == Severity::Error)
+        self.diags.iter().any(|d| d.severity() == Severity::Error)
             || self
                 .folded
                 .iter()
-                .any(|f| severity(&f.code) == Severity::Error)
+                .any(|f| f.code.severity() == Some(Severity::Error))
     }
 
     /// The pushed diagnostics in order, then the folded ones in first-seen order.
@@ -83,7 +73,7 @@ impl Ctx {
             } else {
                 format!("{} ({} occurrences)", f.msg, f.count)
             };
-            let mut d = diagnostic(f.code, msg);
+            let mut d = Diagnostic::new(f.code, msg);
             d.locations.extend(f.at);
             d.payload = serde_json::json!({ "count": f.count });
             out.push(d);

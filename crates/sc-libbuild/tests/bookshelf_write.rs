@@ -109,7 +109,7 @@ fn rich() -> Bookshelf {
 }
 
 fn code(r: Result<Written, sc_api::diag::Diagnostic>) -> String {
-    r.unwrap_err().code.as_str().to_owned()
+    r.unwrap_err().code().as_str().to_owned()
 }
 
 #[test]
@@ -222,7 +222,7 @@ fn constant_net_pins_rejected() {
         .unwrap();
     let _ = t.commit("tie");
     let e = write(&db.snapshot().design, &files()).unwrap_err();
-    assert_eq!(e.code.as_str(), "BKS0205");
+    assert_eq!(e.code().as_str(), "BKS0205");
     assert!(e.message.contains("n0") && e.message.contains("tie cell"));
 }
 
@@ -262,7 +262,7 @@ fn edited(f: impl FnOnce(&mut sc_db::Txn<'_>, sc_core::id::ModuleId, &LibSet)) -
 
 fn fails(d: &Design, want: &str, text: &str) {
     let e = write(d, &files()).unwrap_err();
-    assert_eq!(e.code.as_str(), want, "{}", e.message);
+    assert_eq!(e.code().as_str(), want, "{}", e.message);
     assert!(e.message.contains(text), "{}", e.message);
 }
 
@@ -365,10 +365,10 @@ fn one_site_row_with_other_spacing_round_trips() {
     let _ = t.commit("load");
     let notes: Vec<_> = diags
         .iter()
-        .filter(|d| d.code.as_str() == "BKS0119")
+        .filter(|d| d.code().as_str() == "BKS0119")
         .collect();
     assert_eq!(notes.len(), 1, "{diags:?}");
-    assert_eq!(notes[0].severity, sc_api::diag::Severity::Note);
+    assert_eq!(notes[0].severity(), sc_api::diag::Severity::Note);
     assert!(
         notes[0].message.starts_with("1 rows of one site"),
         "{}",
@@ -396,7 +396,7 @@ fn one_site_row_with_other_spacing_round_trips() {
     let (_, diags2) = load(&b2, &m2, libs(&b2, &m2, 1), "top", &mut t2).unwrap();
     let _ = t2.commit("load");
     assert!(
-        diags2.iter().all(|d| d.code.as_str() != "BKS0119"),
+        diags2.iter().all(|d| d.code().as_str() != "BKS0119"),
         "{diags2:?}"
     );
     assert!(d1.content_eq(&db2.snapshot().design));
@@ -444,8 +444,8 @@ fn unplaced_instances_give_one_note() {
     });
     let w = write(&d, &files()).unwrap();
     assert_eq!(w.notes.len(), 1);
-    assert_eq!(w.notes[0].code.as_str(), "BKS0206");
-    assert_eq!(w.notes[0].severity, sc_api::diag::Severity::Note);
+    assert_eq!(w.notes[0].code().as_str(), "BKS0206");
+    assert_eq!(w.notes[0].severity(), sc_api::diag::Severity::Note);
     assert!(w.notes[0].message.contains('2'), "{}", w.notes[0].message);
     // The position of an unplaced instance is (0, 0) with N, whatever the call said.
     assert!(w.pl.contains("a0\t0\t0 : N\n"), "{}", w.pl);
@@ -482,8 +482,8 @@ fn rows_and_pins_without_a_bookshelf_form_give_one_note() {
     });
     let w = write(&d, &files()).unwrap();
     assert_eq!(w.notes.len(), 1, "{:?}", w.notes);
-    assert_eq!(w.notes[0].code.as_str(), "BKS0212");
-    assert_eq!(w.notes[0].severity, sc_api::diag::Severity::Note);
+    assert_eq!(w.notes[0].code().as_str(), "BKS0212");
+    assert_eq!(w.notes[0].severity(), sc_api::diag::Severity::Note);
     assert!(
         w.notes[0]
             .message
@@ -521,7 +521,7 @@ fn rows_and_pins_without_a_bookshelf_form_give_one_note() {
     let _ = t.commit("load");
     let w = write(&db.snapshot().design, &files()).unwrap();
     assert_eq!(w.notes.len(), 1, "{:?}", w.notes);
-    assert_eq!(w.notes[0].code.as_str(), "BKS0212");
+    assert_eq!(w.notes[0].code().as_str(), "BKS0212");
     assert!(
         w.notes[0]
             .message
@@ -659,7 +659,7 @@ fn writes_lef_library_offsets() {
 fn pin_without_shapes_rejected() {
     let d = lef_like(vec![], vec![rect(0, 0, 1, 1)]);
     let e = write(&d, &files()).unwrap_err();
-    assert_eq!(e.code.as_str(), "BKS0202");
+    assert_eq!(e.code().as_str(), "BKS0202");
     assert!(e.message.contains("m0"));
 }
 

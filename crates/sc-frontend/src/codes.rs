@@ -6,197 +6,197 @@
 use sc_api::diag::{Code, CodeInfo};
 
 /// An RTL file is not UTF-8.
-pub const SOURCE_NOT_UTF8: Code = Code::new("RTL0001");
+pub const SOURCE_NOT_UTF8: Code = Code::error("RTL0001");
 /// A logical path is given twice.
-pub const PATH_TWICE: Code = Code::new("RTL0002");
+pub const PATH_TWICE: Code = Code::error("RTL0002");
 /// The design already holds RTL sources.
-pub const RTL_ALREADY_READ: Code = Code::new("RTL0003");
+pub const RTL_ALREADY_READ: Code = Code::error("RTL0003");
 /// A define name is not valid.
-pub const DEFINE_NAME: Code = Code::new("RTL0004");
+pub const DEFINE_NAME: Code = Code::error("RTL0004");
 /// A path is absolute, or has a `..` or `.` segment.
-pub const PATH_OUTSIDE_ROOTS: Code = Code::new("RTL0005");
+pub const PATH_OUTSIDE_ROOTS: Code = Code::error("RTL0005");
 /// A logical path has an empty segment.
-pub const PATH_EMPTY_SEGMENT: Code = Code::new("RTL0006");
+pub const PATH_EMPTY_SEGMENT: Code = Code::error("RTL0006");
 /// A root is not written `NAME=DIR`.
-pub const ROOT_SPEC: Code = Code::new("RTL0007");
+pub const ROOT_SPEC: Code = Code::error("RTL0007");
 /// An elaboration names no top module, or a top module with an empty name.
-pub const NO_TOP: Code = Code::new("RTL0008");
+pub const NO_TOP: Code = Code::error("RTL0008");
 /// A parameter override is not written `NAME=VALUE`.
-pub const PARAM_OVERRIDE: Code = Code::new("RTL0009");
+pub const PARAM_OVERRIDE: Code = Code::error("RTL0009");
 /// The design holds no RTL sources to elaborate.
-pub const NO_RTL: Code = Code::new("RTL0010");
+pub const NO_RTL: Code = Code::error("RTL0010");
 /// The exchange is not valid JSON of the schema.
-pub const EXCHANGE_INVALID: Code = Code::new("RTL0101");
+pub const EXCHANGE_INVALID: Code = Code::error("RTL0101");
 /// The exchange format or version is not supported.
-pub const EXCHANGE_VERSION: Code = Code::new("RTL0102");
+pub const EXCHANGE_VERSION: Code = Code::error("RTL0102");
 /// The exchange is not in canonical form.
-pub const EXCHANGE_NOT_CANONICAL: Code = Code::new("RTL0103");
+pub const EXCHANGE_NOT_CANONICAL: Code = Code::error("RTL0103");
 /// An index of the exchange is out of range.
-pub const INDEX_RANGE: Code = Code::new("RTL0104");
+pub const INDEX_RANGE: Code = Code::error("RTL0104");
 /// An index of the exchange does not point backwards.
-pub const INDEX_FORWARD: Code = Code::new("RTL0105");
+pub const INDEX_FORWARD: Code = Code::error("RTL0105");
 /// A width or constant rule of the exchange is violated.
-pub const WIDTH_RULE: Code = Code::new("RTL0106");
+pub const WIDTH_RULE: Code = Code::error("RTL0106");
 /// The exchange is too large.
-pub const EXCHANGE_TOO_LARGE: Code = Code::new("RTL0107");
+pub const EXCHANGE_TOO_LARGE: Code = Code::error("RTL0107");
 /// A module of the exchange is not reachable from a top module.
-pub const MODULE_UNREACHABLE: Code = Code::new("RTL0109");
+pub const MODULE_UNREACHABLE: Code = Code::error("RTL0109");
 /// An expression or statement has more than one parent.
-pub const SHARED_NODE: Code = Code::new("RTL0111");
+pub const SHARED_NODE: Code = Code::error("RTL0111");
 /// A type width is outside the allowed range.
-pub const TYPE_WIDTH: Code = Code::new("RTL0112");
+pub const TYPE_WIDTH: Code = Code::error("RTL0112");
 /// An instance has the wrong number of connections.
-pub const INST_CONNS: Code = Code::new("RTL0113");
+pub const INST_CONNS: Code = Code::error("RTL0113");
 /// A struct field select does not fit its base.
-pub const FIELD_SELECT: Code = Code::new("RTL0114");
+pub const FIELD_SELECT: Code = Code::error("RTL0114");
 /// A packed member select does not fit its base.
-pub const MEMBER_SELECT: Code = Code::new("RTL0115");
+pub const MEMBER_SELECT: Code = Code::error("RTL0115");
 /// A range or part select does not fit its type.
-pub const RANGE_SELECT: Code = Code::new("RTL0116");
+pub const RANGE_SELECT: Code = Code::error("RTL0116");
 /// A concatenation or replication does not match its result width.
-pub const CONCAT_WIDTH: Code = Code::new("RTL0117");
+pub const CONCAT_WIDTH: Code = Code::error("RTL0117");
 /// The arguments of a call do not match the subroutine.
-pub const CALL_ARGS: Code = Code::new("RTL0118");
+pub const CALL_ARGS: Code = Code::error("RTL0118");
 /// A span starts after its end.
-pub const SPAN_ORDER: Code = Code::new("RTL0119");
+pub const SPAN_ORDER: Code = Code::error("RTL0119");
 /// An element select does not match its base.
-pub const INDEX_SELECT: Code = Code::new("RTL0120");
+pub const INDEX_SELECT: Code = Code::error("RTL0120");
 /// A local variable has an initialiser in its declaration entry.
-pub const LOCAL_INIT: Code = Code::new("RTL0121");
+pub const LOCAL_INIT: Code = Code::error("RTL0121");
 /// An instance names both or neither of a module and a library cell.
-pub const INST_CALLEE: Code = Code::new("RTL0123");
+pub const INST_CALLEE: Code = Code::error("RTL0123");
 /// An aggregate type has no storage.
-pub const EMPTY_AGGREGATE: Code = Code::new("RTL0124");
+pub const EMPTY_AGGREGATE: Code = Code::error("RTL0124");
 /// The connection names of an instance do not fit its callee.
-pub const INST_CONN_NAMES: Code = Code::new("RTL0125");
+pub const INST_CONN_NAMES: Code = Code::error("RTL0125");
 /// A library cell has the name of a module of the exchange.
-pub const LIB_CELL_DEFINED: Code = Code::new("RTL0126");
+pub const LIB_CELL_DEFINED: Code = Code::error("RTL0126");
 /// A connection to a library cell has no pin name.
-pub const POSITIONAL_CONN: Code = Code::new("RTL0127");
+pub const POSITIONAL_CONN: Code = Code::error("RTL0127");
 /// A `break`, `continue` or `return` is outside its construct.
-pub const JUMP_OUTSIDE: Code = Code::new("RTL0128");
+pub const JUMP_OUTSIDE: Code = Code::error("RTL0128");
 /// An item of a `case inside` is an `inside` expression.
-pub const CASE_INSIDE_ITEM: Code = Code::new("RTL0129");
+pub const CASE_INSIDE_ITEM: Code = Code::error("RTL0129");
 /// A local variable is used with no declaration in scope.
-pub const LOCAL_UNDECLARED: Code = Code::new("RTL0130");
+pub const LOCAL_UNDECLARED: Code = Code::error("RTL0130");
 /// Two variables of a module that are not local have one name.
-pub const DUP_VAR_NAME: Code = Code::new("RTL0131");
+pub const DUP_VAR_NAME: Code = Code::error("RTL0131");
 /// The slang worker failed.
-pub const SLANG_FAILED: Code = Code::new("RTL0110");
+pub const SLANG_FAILED: Code = Code::error("RTL0110");
 /// A `sys` node names a function that the exchange does not carry.
-pub const SYS_NAME: Code = Code::new("RTL0122");
+pub const SYS_NAME: Code = Code::error("RTL0122");
 /// A constant has z bits, which are not lowered.
-pub const RTL0201: Code = Code::new("RTL0201");
+pub const RTL0201: Code = Code::error("RTL0201");
 /// Bits have more than one driver.
-pub const RTL0202: Code = Code::new("RTL0202");
+pub const RTL0202: Code = Code::error("RTL0202");
 /// Bits are read and never driven.
-pub const RTL0203: Code = Code::new("RTL0203");
+pub const RTL0203: Code = Code::warning("RTL0203");
 /// A combinational procedure infers a latch.
-pub const RTL0204: Code = Code::new("RTL0204");
+pub const RTL0204: Code = Code::warning("RTL0204");
 /// An edge-sensitive procedure has more than one asynchronous control.
-pub const RTL0205: Code = Code::new("RTL0205");
+pub const RTL0205: Code = Code::error("RTL0205");
 /// An asynchronous reset value is not constant.
-pub const RTL0206: Code = Code::new("RTL0206");
+pub const RTL0206: Code = Code::error("RTL0206");
 /// An edge-sensitive procedure has no clock event.
-pub const RTL0207: Code = Code::new("RTL0207");
+pub const RTL0207: Code = Code::error("RTL0207");
 /// The event list of a level-sensitive `always` misses a variable that the body reads.
-pub const RTL0208: Code = Code::new("RTL0208");
+pub const RTL0208: Code = Code::warning("RTL0208");
 /// A procedure unrolls or inlines more than `frontend.unroll_limit`.
-pub const RTL0209: Code = Code::new("RTL0209");
+pub const RTL0209: Code = Code::error("RTL0209");
 /// A loop bound is not constant.
-pub const RTL0210: Code = Code::new("RTL0210");
+pub const RTL0210: Code = Code::error("RTL0210");
 /// A subroutine calls itself.
-pub const RTL0211: Code = Code::new("RTL0211");
+pub const RTL0211: Code = Code::error("RTL0211");
 /// An array has more storage than `frontend.array_warn_bits`.
-pub const RTL0212: Code = Code::new("RTL0212");
+pub const RTL0212: Code = Code::warning("RTL0212");
 /// An operand must be constant here.
-pub const RTL0213: Code = Code::new("RTL0213");
+pub const RTL0213: Code = Code::error("RTL0213");
 /// Bits have more than one tri-state driver.
-pub const RTL0214: Code = Code::new("RTL0214");
+pub const RTL0214: Code = Code::error("RTL0214");
 /// The initial value of a register is ignored.
-pub const RTL0215: Code = Code::new("RTL0215");
+pub const RTL0215: Code = Code::note("RTL0215");
 /// An input port of an instance is not connected.
-pub const RTL0216: Code = Code::new("RTL0216");
+pub const RTL0216: Code = Code::warning("RTL0216");
 /// A combinational loop through assignments only.
-pub const RTL0217: Code = Code::new("RTL0217");
+pub const RTL0217: Code = Code::error("RTL0217");
 /// An `always` procedure has no event control at its top.
-pub const RTL0218: Code = Code::new("RTL0218");
+pub const RTL0218: Code = Code::error("RTL0218");
 /// An event list is not a clock plus asynchronous controls.
-pub const RTL0219: Code = Code::new("RTL0219");
+pub const RTL0219: Code = Code::error("RTL0219");
 /// The reset test does not match the edge of the asynchronous control.
-pub const RTL0220: Code = Code::new("RTL0220");
+pub const RTL0220: Code = Code::error("RTL0220");
 /// A reset branch is not straight-line constant assignments.
-pub const RTL0221: Code = Code::new("RTL0221");
+pub const RTL0221: Code = Code::error("RTL0221");
 /// A variable has more storage than one Word IR value holds.
-pub const RTL0222: Code = Code::new("RTL0222");
+pub const RTL0222: Code = Code::error("RTL0222");
 /// A form is not a value or a target that the expression lowering accepts.
-pub const RTL0223: Code = Code::new("RTL0223");
+pub const RTL0223: Code = Code::error("RTL0223");
 /// A constant exponent is too large to lower.
-pub const RTL0224: Code = Code::new("RTL0224");
+pub const RTL0224: Code = Code::error("RTL0224");
 /// An unknown value reaches a two-state conversion.
-pub const RTL0225: Code = Code::new("RTL0225");
+pub const RTL0225: Code = Code::note("RTL0225");
 /// An undefined module is not a cell of the loaded library set.
-pub const RTL0226: Code = Code::new("RTL0226");
+pub const RTL0226: Code = Code::error("RTL0226");
 /// The connections of a library cell instance do not match the ports of the cell.
-pub const RTL0227: Code = Code::new("RTL0227");
+pub const RTL0227: Code = Code::error("RTL0227");
 /// The index of a continuous assignment target is not constant.
-pub const RTL0229: Code = Code::new("RTL0229");
+pub const RTL0229: Code = Code::error("RTL0229");
 /// The initial value of a variable is not constant.
-pub const RTL0230: Code = Code::new("RTL0230");
+pub const RTL0230: Code = Code::error("RTL0230");
 /// A module is not lowered because a module that it instantiates failed.
-pub const RTL0231: Code = Code::new("RTL0231");
+pub const RTL0231: Code = Code::note("RTL0231");
 /// A library cell pin that the RTL connects by its bus name is a bus.
-pub const RTL0232: Code = Code::new("RTL0232");
+pub const RTL0232: Code = Code::error("RTL0232");
 /// A cycle that exists by width only is above the limit of the bit split.
-pub const RTL0233: Code = Code::new("RTL0233");
+pub const RTL0233: Code = Code::note("RTL0233");
 /// A subroutine called from a continuous context writes a variable.
-pub const RTL0234: Code = Code::new("RTL0234");
+pub const RTL0234: Code = Code::error("RTL0234");
 /// A local variable is read before it is assigned.
-pub const RTL0235: Code = Code::new("RTL0235");
+pub const RTL0235: Code = Code::warning("RTL0235");
 /// A `foreach` does not iterate an unpacked array.
-pub const RTL0236: Code = Code::new("RTL0236");
+pub const RTL0236: Code = Code::error("RTL0236");
 /// A write with a computed index needs more ops than the limit.
-pub const RTL0237: Code = Code::new("RTL0237");
+pub const RTL0237: Code = Code::error("RTL0237");
 /// A procedure inlines more subroutine calls than `frontend.unroll_limit`.
-pub const RTL0238: Code = Code::new("RTL0238");
+pub const RTL0238: Code = Code::error("RTL0238");
 /// A call or assignment with a side effect is in an operand that may not run.
-pub const RTL0239: Code = Code::new("RTL0239");
+pub const RTL0239: Code = Code::error("RTL0239");
 /// A write outside the variable does nothing.
-pub const RTL0240: Code = Code::new("RTL0240");
+pub const RTL0240: Code = Code::note("RTL0240");
 /// No event of a register can be told from the clock.
-pub const RTL0241: Code = Code::new("RTL0241");
+pub const RTL0241: Code = Code::error("RTL0241");
 /// A reset event is not one signal.
-pub const RTL0242: Code = Code::new("RTL0242");
+pub const RTL0242: Code = Code::error("RTL0242");
 /// An `always_ff` has no event list.
-pub const RTL0243: Code = Code::new("RTL0243");
+pub const RTL0243: Code = Code::error("RTL0243");
 /// A write has bits outside the variable.
-pub const RTL0244: Code = Code::new("RTL0244");
+pub const RTL0244: Code = Code::note("RTL0244");
 /// A construct is ignored, folded per construct.
-pub const RTL0301: Code = Code::new("RTL0301");
+pub const RTL0301: Code = Code::note("RTL0301");
 /// A construct is not supported, folded per construct.
-pub const RTL0302: Code = Code::new("RTL0302");
+pub const RTL0302: Code = Code::error("RTL0302");
 /// A construct record disagrees with the construct table.
-pub const RTL0303: Code = Code::new("RTL0303");
+pub const RTL0303: Code = Code::error("RTL0303");
 /// An error reported by slang.
-pub const SLANG_ERROR: Code = Code::new("RTL0401");
+pub const SLANG_ERROR: Code = Code::error("RTL0401");
 /// A warning reported by slang.
-pub const SLANG_WARNING: Code = Code::new("RTL0402");
+pub const SLANG_WARNING: Code = Code::warning("RTL0402");
 /// A note reported by slang.
-pub const SLANG_NOTE: Code = Code::new("RTL0403");
+pub const SLANG_NOTE: Code = Code::note("RTL0403");
 /// The list of slang diagnostics is incomplete.
-pub const SLANG_CUT: Code = Code::new("RTL0404");
+pub const SLANG_CUT: Code = Code::error("RTL0404");
 /// An include names a file that cannot be in the request.
-pub const INCLUDE_OUTSIDE: Code = Code::new("RTL0405");
+pub const INCLUDE_OUTSIDE: Code = Code::error("RTL0405");
 /// A connection to an undefined module has no pin name.
-pub const CELL_NO_PINS: Code = Code::new("RTL0406");
+pub const CELL_NO_PINS: Code = Code::error("RTL0406");
 /// A parameter is overridden on an undefined module.
-pub const CELL_PARAMS: Code = Code::new("RTL0407");
+pub const CELL_PARAMS: Code = Code::error("RTL0407");
 /// A node has no form in the exchange and no construct row.
-pub const WORKER_CANNOT: Code = Code::new("RTL0408");
+pub const WORKER_CANNOT: Code = Code::error("RTL0408");
 /// The worker cannot deny itself file access.
-pub const NO_SANDBOX: Code = Code::new("RTL0409");
+pub const NO_SANDBOX: Code = Code::error("RTL0409");
 /// A chain of includes is longer than the worker follows.
-pub const INCLUDE_CHAIN: Code = Code::new("RTL0410");
+pub const INCLUDE_CHAIN: Code = Code::error("RTL0410");
 
 /// Every code of this crate, each with a summary and an explanation that ends with its
 /// severity.

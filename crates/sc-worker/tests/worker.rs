@@ -124,7 +124,7 @@ fn go(
 }
 
 fn code(r: Result<Response, Diagnostic>) -> String {
-    r.unwrap_err().code.as_str().to_owned()
+    r.unwrap_err().code().as_str().to_owned()
 }
 
 fn assert_pid_gone(job_dir: &Path) {
@@ -181,7 +181,7 @@ fn hang_guard_fails_the_step() {
     let d = tempfile::tempdir().unwrap();
     let w = good_workers(d.path());
     let err = go(&w, &Job::default(), d.path(), 1000, req(&["hang"]), "t1").unwrap_err();
-    assert_eq!(err.code.as_str(), "WRK0103");
+    assert_eq!(err.code().as_str(), "WRK0103");
     wait_for_pid(&d.path().join("test-t1"));
     assert_pid_gone(&d.path().join("test-t1"));
 }
@@ -218,7 +218,7 @@ fn cancel_kills_worker() {
         });
         go(&w, &job, d.path(), 60_000, req(&["hang"]), "t1").unwrap_err()
     });
-    assert_eq!(err.code.as_str(), "KRN0003");
+    assert_eq!(err.code().as_str(), "KRN0003");
     assert_pid_gone(&job_dir);
 }
 
@@ -240,7 +240,7 @@ fn crash_is_wrk0102() {
     let d = tempfile::tempdir().unwrap();
     let w = good_workers(d.path());
     let err = go(&w, &Job::default(), d.path(), 10_000, req(&["crash"]), "t1").unwrap_err();
-    assert_eq!(err.code.as_str(), "WRK0102");
+    assert_eq!(err.code().as_str(), "WRK0102");
     let tail = err.payload["stderr_tail"].as_str().unwrap();
     assert!(tail.contains("about to crash"), "{tail}");
     assert!(d.path().join("test-t1").exists());
@@ -270,13 +270,13 @@ fn diagnostics_have_no_absolute_path() {
 
     // WRK0102 keeps the job directory name and stays relative.
     let err = go1(&w, 10_000, req(&["crash"]), "t1");
-    assert_eq!(err.code.as_str(), "WRK0102");
+    assert_eq!(err.code().as_str(), "WRK0102");
     assert_eq!(err.payload["job_dir"], "test-t1");
     assert_relative(&err, &prefixes, "WRK0102");
 
     // The stderr tail names paths under the scratch directory relative to it.
     let err = go1(&w, 10_000, req(&["paths-crash"]), "t9");
-    assert_eq!(err.code.as_str(), "WRK0102");
+    assert_eq!(err.code().as_str(), "WRK0102");
     let tail = err.payload["stderr_tail"].as_str().unwrap();
     assert!(tail.contains("cwd test-t9\n"), "{tail}");
     assert!(tail.contains("file test-t9/data.txt\n"), "{tail}");
@@ -284,7 +284,7 @@ fn diagnostics_have_no_absolute_path() {
 
     // WRK0103: the hang guard.
     let err = go1(&w, 300, req(&["hang"]), "t2");
-    assert_eq!(err.code.as_str(), "WRK0103");
+    assert_eq!(err.code().as_str(), "WRK0103");
     assert_eq!(err.payload["job_dir"], "test-t2");
     assert_relative(&err, &prefixes, "WRK0103");
 
@@ -292,19 +292,19 @@ fn diagnostics_have_no_absolute_path() {
     let mut r = req(&["version"]);
     r.outputs = vec!["nope.txt".into()];
     let err = go1(&w, 10_000, r, "t3");
-    assert_eq!(err.code.as_str(), "WRK0104");
+    assert_eq!(err.code().as_str(), "WRK0104");
     assert_relative(&err, &prefixes, "WRK0104");
 
     // WRK0105: the job directory exists. The message names it relative to the scratch.
     std::fs::create_dir(d.path().join("test-t4")).unwrap();
     let err = go1(&w, 10_000, req(&["version"]), "t4");
-    assert_eq!(err.code.as_str(), "WRK0105");
+    assert_eq!(err.code().as_str(), "WRK0105");
     assert!(err.message.contains("test-t4"), "{}", err.message);
     assert_relative(&err, &prefixes, "WRK0105");
 
     // WRK0001: not pinned, with and without a manifest.
     let err = w.pin("other").unwrap_err();
-    assert_eq!(err.code.as_str(), "WRK0001");
+    assert_eq!(err.code().as_str(), "WRK0001");
     assert!(err.message.contains("workers.json"), "{}", err.message);
     assert_relative(&err, &prefixes, "WRK0001");
 
@@ -312,17 +312,17 @@ fn diagnostics_have_no_absolute_path() {
     let bad = d.path().join("bad.json");
     std::fs::write(&bad, "not json").unwrap();
     let err = Workers::from_manifest(&bad).unwrap_err();
-    assert_eq!(err.code.as_str(), "WRK0002");
+    assert_eq!(err.code().as_str(), "WRK0002");
     assert!(err.message.contains("bad.json"), "{}", err.message);
     assert_relative(&err, &prefixes, "WRK0002");
     let err = Workers::from_manifest(&d.path().join("absent.json")).unwrap_err();
-    assert_eq!(err.code.as_str(), "WRK0002");
+    assert_eq!(err.code().as_str(), "WRK0002");
     assert_relative(&err, &prefixes, "WRK0002 absent");
 
     // WRK0003: digest mismatch, naming the worker and the binary file name.
     let w = workers_for(d.path(), BIN, &"0".repeat(64));
     let err = go1(&w, 10_000, req(&["version"]), "t5");
-    assert_eq!(err.code.as_str(), "WRK0003");
+    assert_eq!(err.code().as_str(), "WRK0003");
     assert!(err.message.contains("`test`"), "{}", err.message);
     assert!(err.message.contains("sc-test-worker"), "{}", err.message);
     assert_relative(&err, &prefixes, "WRK0003");
@@ -330,14 +330,14 @@ fn diagnostics_have_no_absolute_path() {
     // WRK0101: cannot be read, and cannot start (right digest, not executable).
     let w = workers_for(d.path(), "/nonexistent/sc-worker-test", &"0".repeat(64));
     let err = go1(&w, 10_000, req(&["version"]), "t6");
-    assert_eq!(err.code.as_str(), "WRK0101");
+    assert_eq!(err.code().as_str(), "WRK0101");
     assert!(err.message.contains("sc-worker-test"), "{}", err.message);
     assert_relative(&err, &prefixes, "WRK0101 read");
     let plain = d.path().join("plain-worker");
     std::fs::write(&plain, b"not executable").unwrap();
     let w = workers_for(d.path(), plain.to_str().unwrap(), &digest_of(&plain));
     let err = go1(&w, 10_000, req(&["version"]), "t7");
-    assert_eq!(err.code.as_str(), "WRK0101");
+    assert_eq!(err.code().as_str(), "WRK0101");
     assert!(err.message.contains("cannot start"), "{}", err.message);
     assert!(err.message.contains("plain-worker"), "{}", err.message);
     assert_relative(&err, &prefixes, "WRK0101 start");
@@ -346,7 +346,7 @@ fn diagnostics_have_no_absolute_path() {
     let mut r = req(&["version"]);
     r.files = vec![("a/b".into(), Vec::new())];
     let err = go1(&good_workers(d.path()), 10_000, r, "t8");
-    assert_eq!(err.code.as_str(), "WRK0106");
+    assert_eq!(err.code().as_str(), "WRK0106");
     assert_relative(&err, &prefixes, "WRK0106");
 }
 
@@ -439,7 +439,7 @@ fn missing_binary_is_wrk0101() {
         "t1",
     )
     .unwrap_err();
-    assert_eq!(err.code.as_str(), "WRK0101");
+    assert_eq!(err.code().as_str(), "WRK0101");
     assert!(err.message.contains("sc-worker-test"), "{}", err.message);
     assert!(!d.path().join("test-t1").exists());
 }
@@ -496,7 +496,7 @@ fn unknown_worker_is_wrk0001() {
     let d = tempfile::tempdir().unwrap();
     let w = Workers::default();
     let err = w.pin("test").unwrap_err();
-    assert_eq!(err.code.as_str(), "WRK0001");
+    assert_eq!(err.code().as_str(), "WRK0001");
     assert!(err.message.contains("SC_WORKERS"), "{}", err.message);
     assert_eq!(
         code(go(
@@ -511,7 +511,7 @@ fn unknown_worker_is_wrk0001() {
     );
     let loaded = good_workers(d.path());
     let err = loaded.pin("other").unwrap_err();
-    assert_eq!(err.code.as_str(), "WRK0001");
+    assert_eq!(err.code().as_str(), "WRK0001");
     assert!(err.message.contains("workers.json"), "{}", err.message);
 }
 
@@ -538,10 +538,10 @@ fn manifest_not_valid_is_wrk0002() {
         let p = d.path().join(format!("m{i}.json"));
         std::fs::write(&p, text).unwrap();
         let err = Workers::from_manifest(&p).unwrap_err();
-        assert_eq!(err.code.as_str(), "WRK0002", "case {i}: {text}");
+        assert_eq!(err.code().as_str(), "WRK0002", "case {i}: {text}");
     }
     let err = Workers::from_manifest(&d.path().join("absent.json")).unwrap_err();
-    assert_eq!(err.code.as_str(), "WRK0002");
+    assert_eq!(err.code().as_str(), "WRK0002");
     // A valid one loads.
     let p = d.path().join("ok.json");
     std::fs::write(&p, entry("", "/bin/x", &hex)).unwrap();
@@ -604,7 +604,7 @@ fn cancel_kills_children_too() {
         });
         go(&w, &job, d.path(), 60_000, req(&["hang-child"]), "t1").unwrap_err()
     });
-    assert_eq!(err.code.as_str(), "KRN0003");
+    assert_eq!(err.code().as_str(), "KRN0003");
     assert_pid_gone(&job_dir);
     let child: u32 = std::fs::read_to_string(job_dir.join("child.txt"))
         .unwrap()
@@ -717,24 +717,24 @@ fn worker_env_of_env() {
     // No workers: WRK0001 with the hint of `Workers::pin`.
     env.workers = None;
     let e = WorkerEnv::of(&env).unwrap_err();
-    assert_eq!(e.code.as_str(), "WRK0001");
+    assert_eq!(e.code().as_str(), "WRK0001");
     assert!(e.message.contains("SC_WORKERS"), "{}", e.message);
 
     // Another type in the slot.
     env.workers = Some(Arc::new(String::from("not workers")));
     let e = WorkerEnv::of(&env).unwrap_err();
-    assert_eq!(e.code.as_str(), "WRK0001");
+    assert_eq!(e.code().as_str(), "WRK0001");
     assert!(e.message.contains("SC_WORKERS"), "{}", e.message);
 
     // No scratch folder.
     env.workers = Some(Arc::new(workers));
     env.scratch = None;
     let e = WorkerEnv::of(&env).unwrap_err();
-    assert_eq!(e.code.as_str(), "WRK0107");
+    assert_eq!(e.code().as_str(), "WRK0107");
     assert!(e.message.contains("scratch"), "{}", e.message);
 
     // A missing knob is API0003, not a default.
     env.scratch = Some(d.path().to_path_buf());
     env.knobs = KnobValues::new();
-    assert_eq!(WorkerEnv::of(&env).unwrap_err().code.as_str(), "API0003");
+    assert_eq!(WorkerEnv::of(&env).unwrap_err().code().as_str(), "API0003");
 }

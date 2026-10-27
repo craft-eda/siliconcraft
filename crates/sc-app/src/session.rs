@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sc_api::diag::{Code, Diagnostic, Severity};
+use sc_api::diag::{Diagnostic, Severity};
 use sc_api::event::{Event, EventBody, Metric, SeqDiag, StepStatus};
 use sc_api::fact::FactSet;
 use sc_api::knob::{KnobValue, KnobValues};
@@ -99,7 +99,7 @@ struct StepCx {
 }
 
 fn knob_error(name: &str, why: &str) -> Diagnostic {
-    Diagnostic::error(Code::new("API0003"), format!("knob `{name}` {why}"))
+    Diagnostic::new(sc_api::diag::API0003, format!("knob `{name}` {why}"))
 }
 
 fn int_knob(v: &KnobValues, name: &str) -> Result<i64, Diagnostic> {
@@ -112,8 +112,8 @@ fn int_knob(v: &KnobValues, name: &str) -> Result<i64, Diagnostic> {
 impl RunCx {
     fn new(global: &KnobValues, hermetic: bool) -> Result<RunCx, Diagnostic> {
         let threads = usize::try_from(int_knob(global, "run.threads")?).map_err(|_| {
-            Diagnostic::error(
-                Code::new("KRN0005"),
+            Diagnostic::new(
+                sc_kernel::codes::POOL,
                 "knob `run.threads` does not fit the thread count",
             )
         })?;
@@ -162,7 +162,7 @@ fn facts_text(f: FactSet) -> String {
 /// The facts the contracts derive after step `j`.
 fn contract_of(p: &Prepared, flow: &Flow, j: usize) -> Result<FactSet, Diagnostic> {
     p.contracts.out.get(j).copied().flatten().ok_or_else(|| {
-        Diagnostic::error(
+        Diagnostic::new(
             codes::CONTRACT_MISSING,
             format!(
                 "the contracts hold no facts for step `{}`",
@@ -178,7 +178,7 @@ pub(crate) fn hash_of(
     j: usize,
 ) -> Result<sc_db::checkpoint::CheckpointHash, Diagnostic> {
     p.hashes.hashes.get(j).copied().flatten().ok_or_else(|| {
-        Diagnostic::error(
+        Diagnostic::new(
             codes::HASH_MISSING,
             format!(
                 "no checkpoint hash was computed for step `{}`",
@@ -204,18 +204,16 @@ pub(crate) fn check_resume_facts(
         return Ok(());
     }
     let input = flow.steps[j].path.as_str();
-    Err(Diagnostic {
-        step: Some(input.to_owned()),
-        ..Diagnostic::error(
-            codes::FACT_RESUME,
-            format!(
-                "the input checkpoint of step `{input}` records the facts [{}], \
+    Err(Diagnostic::new(
+        codes::FACT_RESUME,
+        format!(
+            "the input checkpoint of step `{input}` records the facts [{}], \
                  but the flow derives [{}]",
-                facts_text(recorded),
-                facts_text(want)
-            ),
-        )
-    })
+            facts_text(recorded),
+            facts_text(want)
+        ),
+    )
+    .with_step(Some(input.to_owned())))
 }
 
 /// Checks the run-scoped settings (`run.threads`) that `run_prepared` needs, so that a bad
@@ -234,7 +232,7 @@ fn run_command(
     params: Value,
 ) -> Result<Value, Diagnostic> {
     let Some(cmd) = reg.command(id) else {
-        return Err(Diagnostic::error(
+        return Err(Diagnostic::new(
             codes::STEP_COMMAND,
             format!("command `{id}` is not registered"),
         ));
@@ -247,7 +245,7 @@ fn run_hook(reg: &Registry, ctx: &mut Ctx, hook: &Hook) -> Result<(), Diagnostic
         Hook::Command { command, params } => {
             run_command(reg, ctx, command, Value::Object(params.clone())).map(drop)
         }
-        Hook::Python { .. } => Err(Diagnostic::error(
+        Hook::Python { .. } => Err(Diagnostic::new(
             codes::PYTHON_FRONT_END,
             "the flow runner cannot run Python hooks",
         )),
@@ -476,16 +474,14 @@ impl Session {
         {
             let step = &flow.steps[first];
             let Some(j) = step.input else {
-                return Err(Diagnostic {
-                    step: Some(step.path.as_str().to_owned()),
-                    ..Diagnostic::error(
-                        codes::START_ROOT,
-                        format!(
-                            "a start input was given, but step `{}` has no input step",
-                            step.path.as_str()
-                        ),
-                    )
-                });
+                return Err(Diagnostic::new(
+                    codes::START_ROOT,
+                    format!(
+                        "a start input was given, but step `{}` has no input step",
+                        step.path.as_str()
+                    ),
+                )
+                .with_step(Some(step.path.as_str().to_owned())));
             };
             check_resume_facts(p, flow, j, l.facts)?;
         }
@@ -524,7 +520,7 @@ impl Session {
         // The message names the folder relative to the root, so no absolute path reaches
         // the events.
         let fail = |what: &str, e: &std::io::Error| {
-            Diagnostic::error(
+            Diagnostic::new(
                 sc_io::IO0002,
                 format!("cannot {what} the scratch folder `{path}`: {e}"),
             )
@@ -562,7 +558,7 @@ impl Session {
             None => self.store.load(input, hash_of(p, flow, j)?)?,
         };
         if loaded.facts != want {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 codes::FACT_RECORDED,
                 format!(
                     "the stored input `{}` of step `{}` records the facts [{}], but the \
@@ -616,7 +612,7 @@ impl Session {
             in_facts
         };
         if facts != contract_of(p, flow, i)? {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 codes::FACT_RECORDED,
                 format!(
                     "step `{}` ended with the facts [{}], but the contracts derive [{}]",
@@ -730,15 +726,11 @@ impl Session {
             .filter_map(|(task, seq, d)| p.policies[k].apply(d).map(|d| (task, seq, d)))
             .map(|(task, seq, d)| {
                 let epoch = d.epoch.and_then(|e| self.ctx.db.step_epoch(e));
-                let d = Diagnostic {
-                    step: Some(path.to_owned()),
-                    epoch,
-                    ..d
-                };
+                let d = d.with_step(Some(path.to_owned())).with_epoch(epoch);
                 (task, seq, d)
             })
             .collect();
-        failed |= diags.iter().any(|x| x.2.severity == Severity::Error);
+        failed |= diags.iter().any(|x| x.2.severity() == Severity::Error);
         let pass = before.is_some_and(|b| b.same_as(&self.marker()));
         if !failed && let Err(d) = self.save(flow, p, i, in_facts, pass) {
             push_late(&mut diags, d, path);
@@ -763,26 +755,26 @@ impl Session {
 mod tests {
     use super::*;
 
-    fn note(msg: &str) -> Diagnostic {
-        Diagnostic::note(Code::new("API0001"), msg)
+    fn diag(msg: &str) -> Diagnostic {
+        Diagnostic::new(sc_api::diag::API0001, msg)
     }
 
     #[test]
     fn push_late_continues_after_the_largest_seq() {
         // The diagnostics with seq 0 and 1 were dropped by the policy.
         let mut diags: Vec<SeqDiag> = vec![
-            (None, 2, note("a")),
-            (None, 5, note("b")),
-            (Some(sc_api::event::TaskKey(0)), 0, note("c")),
+            (None, 2, diag("a")),
+            (None, 5, diag("b")),
+            (Some(sc_api::event::TaskKey(0)), 0, diag("c")),
         ];
-        push_late(&mut diags, note("late"), "s");
+        push_late(&mut diags, diag("late"), "s");
         assert_eq!(diags.len(), 4);
         assert_eq!(diags[2].0, None);
         assert_eq!(diags[2].1, 6);
         assert_eq!(diags[2].2.step.as_deref(), Some("s"));
         assert!(diags[3].0.is_some());
         let mut none: Vec<SeqDiag> = Vec::new();
-        push_late(&mut none, note("only"), "s");
+        push_late(&mut none, diag("only"), "s");
         assert_eq!(none[0].1, 0);
     }
 }

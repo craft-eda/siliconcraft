@@ -82,7 +82,7 @@ pub(crate) fn check_len(len: usize, file: &str) -> Result<(), Diagnostic> {
     if u32::try_from(len).is_ok() {
         return Ok(());
     }
-    Err(Diagnostic::error(
+    Err(Diagnostic::new(
         BIT0214,
         format!("the input has {len} bytes, more than {}", u32::MAX),
     )
@@ -132,7 +132,7 @@ impl<'a> Reader<'a> {
     fn err(&self, code: Code, span: Span, msg: impl Into<String>) -> Diagnostic {
         let end = span.end.min(self.data.len());
         let start = span.start.min(end);
-        Diagnostic::error(code, msg).at(Location::Span {
+        Diagnostic::new(code, msg).at(Location::Span {
             file: self.file.to_owned(),
             start: u32::try_from(start).unwrap_or(u32::MAX),
             end: u32::try_from(end).unwrap_or(u32::MAX),

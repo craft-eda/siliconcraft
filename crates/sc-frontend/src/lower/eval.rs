@@ -80,7 +80,7 @@ impl Reads for Inputs {
     ) -> Result<ValueId, Diagnostic> {
         self.log.push((var, lo, width));
         let v = *self.values.get(&var).ok_or_else(|| {
-            Diagnostic::error(
+            Diagnostic::new(
                 RTL0223,
                 format!("variable {var} is not an input of the harness"),
             )
@@ -153,7 +153,7 @@ pub(crate) fn build(ex: &Exchange, midx: usize) -> Result<Built, Vec<Diagnostic>
     let mut diags = Vec::new();
     for a in &md.assigns {
         let Some(Expr::Ref { var, .. }) = md.exprs.get(a.lhs as usize) else {
-            return Err(vec![Diagnostic::error(
+            return Err(vec![Diagnostic::new(
                 RTL0223,
                 "the harness needs a variable target",
             )]);

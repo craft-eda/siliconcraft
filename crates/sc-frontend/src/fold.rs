@@ -117,7 +117,7 @@ impl Fold {
                 })
             };
             if let Some(Slot { first, count }) = e.forced {
-                let d = Diagnostic::error(
+                let d = Diagnostic::new(
                     RTL0302,
                     format!(
                         "`{}` in `{}` is not supported where its value is needed ({}): {}",
@@ -131,7 +131,7 @@ impl Fold {
             }
             if let Some(Slot { first, count }) = e.plain {
                 let d = if c.support == Support::Error {
-                    Diagnostic::error(
+                    Diagnostic::new(
                         RTL0302,
                         format!(
                             "`{}` in `{}` is not supported ({}): {}",
@@ -142,13 +142,13 @@ impl Fold {
                         ),
                     )
                 } else {
-                    Diagnostic::note(RTL0301, ignored_message(c.name, c.context, count, c.note))
+                    Diagnostic::new(RTL0301, ignored_message(c.name, c.context, count, c.note))
                 };
                 out.push((first.clone(), d.at(first).with_payload(payload(count))));
             }
         }
         if let Some(Slot { first, count }) = self.unknown {
-            let d = Diagnostic::note(RTL0225, unknown_message(count))
+            let d = Diagnostic::new(RTL0225, unknown_message(count))
                 .at(first.clone())
                 .with_payload(serde_json::json!({ "count": count }));
             out.push((first, d));
@@ -193,8 +193,8 @@ mod tests {
         f.use_construct(ignored, at(60));
         let d = f.finish();
         assert_eq!(d.len(), 2);
-        assert_eq!(d[0].code, RTL0302);
-        assert_eq!(d[0].severity, Severity::Error);
+        assert_eq!(d[0].code(), RTL0302);
+        assert_eq!(d[0].severity(), Severity::Error);
         assert_eq!(
             d[0].message,
             format!(
@@ -203,8 +203,8 @@ mod tests {
             )
         );
         assert_eq!(d[0].locations, vec![at(10)]);
-        assert_eq!(d[1].code, RTL0301);
-        assert_eq!(d[1].severity, Severity::Note);
+        assert_eq!(d[1].code(), RTL0301);
+        assert_eq!(d[1].severity(), Severity::Note);
         assert_eq!(
             d[1].message,
             sc_api::coverage::ignored_message("initial", "procedure", 3, ignored.note)
@@ -228,12 +228,12 @@ mod tests {
         f.use_forced(ignored, at(40));
         let d = f.finish();
         assert_eq!(d.len(), 2);
-        assert_eq!(d[0].code, RTL0301);
-        assert_eq!(d[0].severity, Severity::Note);
+        assert_eq!(d[0].code(), RTL0301);
+        assert_eq!(d[0].severity(), Severity::Note);
         assert_eq!(d[0].locations, vec![at(20)]);
         assert_eq!(d[0].payload["count"], 1);
-        assert_eq!(d[1].code, RTL0302);
-        assert_eq!(d[1].severity, Severity::Error);
+        assert_eq!(d[1].code(), RTL0302);
+        assert_eq!(d[1].severity(), Severity::Error);
         assert_eq!(
             d[1].message,
             format!(
@@ -256,15 +256,15 @@ mod tests {
         let d = f.finish();
         assert_eq!(d.len(), 2);
         // Sorted by first location, like the construct notes.
-        assert_eq!(d[0].code, RTL0225);
-        assert_eq!(d[0].severity, Severity::Note);
+        assert_eq!(d[0].code(), RTL0225);
+        assert_eq!(d[0].severity(), Severity::Note);
         assert_eq!(
             d[0].message,
             "an unknown value reaches a 2-state conversion and is treated as don't care (3 times)"
         );
         assert_eq!(d[0].locations, vec![at(20)]);
         assert_eq!(d[0].payload["count"], 3);
-        assert_eq!(d[1].code, RTL0301);
+        assert_eq!(d[1].code(), RTL0301);
         // Without a use there is no note.
         assert_eq!(Fold::default().finish(), Vec::new());
     }

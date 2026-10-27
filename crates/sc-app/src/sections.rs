@@ -77,7 +77,7 @@ mod tests {
         let mut t = db.begin();
         let note = t.dissolve_dp_region(r0).unwrap();
         let change = t.commit("dissolve");
-        assert_eq!(note.code.as_str(), "DB0016");
+        assert_eq!(note.code().as_str(), "DB0016");
         assert!(
             note.message
                 .ends_with("dissolved in the netlist, bit and word"),

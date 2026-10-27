@@ -21,7 +21,7 @@ Rust-first platform for physical-aware synthesis, growing into place-and-route.
 - Short, simple technical language everywhere.
 - Each crate (and `xtask/`) carries its own `AGENTS.md` with crate rules and a one-line `CLAUDE.md` that imports it. A new crate gets both. Run a crate's tests with `nix develop -c cargo nextest run -p <crate>`.
 - Tests must be able to fail. Write them first and see them fail, or prove them with a mutation. Assert codes and message details; a test that only counts diagnostics is not a test.
-- One meaning per diagnostic code. Never widen a code's explanation to cover a new case; add a code. The last sentence of an explanation is `Severity: <error|warning|note>.`, and it appears nowhere else (checked for every code).
+- One meaning per diagnostic code. Never widen a code's explanation to cover a new case; add a code. A code constant carries its severity (`Code::error("X")`, `Code::warning(..)`, `Code::note(..)`), and `Diagnostic::new(CODE, ..)` takes the severity from it, so a raise site cannot choose one. The last sentence of the explanation is `Severity: <error|warning|note>.`, appears nowhere else and names the severity of the code (checked for every code). A case that needs another severity needs another code. Only the severity policy changes a severity.
 - Determinism: no `HashMap` iteration order in any output, IDs in creation order, floats written exactly, `-0.0` normalised, canonical encodings only.
 - Readers and checkpoint loaders never panic on file content and never allocate by a count read from the file.
 

@@ -284,7 +284,7 @@ impl sc_api::command::Registry<Ctx> for Registry {
 }
 
 fn err(code: sc_api::diag::Code, message: String) -> Diagnostic {
-    Diagnostic::error(code, message)
+    Diagnostic::new(code, message)
 }
 
 /// Checks the fact lists of one command.
@@ -473,7 +473,7 @@ mod tests {
 
     fn code_of(r: Result<Registry, Diagnostic>) -> String {
         r.err()
-            .map(|d| d.code.as_str().to_owned())
+            .map(|d| d.code().as_str().to_owned())
             .unwrap_or_default()
     }
 
@@ -637,7 +637,7 @@ mod tests {
     #[test]
     fn invalid_code_rejected() {
         let bad = [CodeInfo {
-            code: sc_api::diag::Code::new("x1"),
+            code: sc_api::diag::Code::error("x1"),
             summary: "s",
             explanation: "e",
         }];
@@ -779,7 +779,7 @@ mod tests {
         ];
         for (list, field) in cases {
             let e = plain(list).err().unwrap();
-            assert_eq!(e.code.as_str(), "APP0018", "{field}");
+            assert_eq!(e.code().as_str(), "APP0018", "{field}");
             assert!(
                 e.message.contains("`a.b`") && e.message.contains(&format!("`{field}`")),
                 "{}",
@@ -790,7 +790,7 @@ mod tests {
         let e = plain(&["file", "opt", "list", "nested", "libs", "maybe"])
             .err()
             .unwrap();
-        assert_eq!(e.code.as_str(), "APP0018");
+        assert_eq!(e.code().as_str(), "APP0018");
     }
 
     /// A command whose only param is `T`, with no declared files.
@@ -1005,7 +1005,7 @@ mod tests {
         // `Option<Vec<_>>` has the schema type `["array","null"]`; it must be walked.
         for e in [shaped::<OptList>(), shaped::<ListOfOpt>()] {
             let e = e.err().unwrap();
-            assert_eq!(e.code.as_str(), "APP0018");
+            assert_eq!(e.code().as_str(), "APP0018");
             assert!(e.message.contains("`libs[].path`"), "{}", e.message);
         }
         // A declared path through them resolves; a list of lists has no such path.
@@ -1037,7 +1037,7 @@ mod tests {
         ];
         for (r, field, why) in cases {
             let e = r.err().unwrap();
-            assert_eq!(e.code.as_str(), "APP0019", "{field}: {}", e.message);
+            assert_eq!(e.code().as_str(), "APP0019", "{field}: {}", e.message);
             assert!(
                 e.message.contains("`a.shaped`")
                     && e.message.contains(&format!("`{field}`"))
@@ -1048,7 +1048,7 @@ mod tests {
         }
         // A flattened map is a map at the top level.
         let e = shaped::<Flat>().err().unwrap();
-        assert_eq!(e.code.as_str(), "APP0019");
+        assert_eq!(e.code().as_str(), "APP0019");
         assert!(e.message.contains("the top level"), "{}", e.message);
         // Shapes without strings need no classification.
         assert!(shaped::<NoStrings>().is_ok());
@@ -1175,11 +1175,11 @@ mod tests {
             shaped::<TopNames>(),
         ] {
             let e = r.err().unwrap();
-            assert_eq!(e.code.as_str(), "APP0017", "{}", e.message);
+            assert_eq!(e.code().as_str(), "APP0017", "{}", e.message);
         }
         // A newtype below an object is nested: `APP0018`.
         let e = shaped::<NestedName>().err().unwrap();
-        assert_eq!(e.code.as_str(), "APP0018");
+        assert_eq!(e.code().as_str(), "APP0018");
         assert!(e.message.contains("`inner.name`"), "{}", e.message);
         // A declared path reaches a newtype, so it can be an input or an output.
         let value = |s: schemars::Schema| s.to_value();
@@ -1224,7 +1224,7 @@ mod tests {
         ];
         for (r, field) in cases {
             let e = r.err().unwrap();
-            assert_eq!(e.code.as_str(), "APP0019", "{field}: {}", e.message);
+            assert_eq!(e.code().as_str(), "APP0019", "{field}: {}", e.message);
             assert!(
                 e.message.contains(&format!("`{field}`"))
                     && e.message.contains("serde_json::Value"),
@@ -1234,7 +1234,7 @@ mod tests {
         }
         // A map of values is a map.
         let e = shaped::<ValueMap>().err().unwrap();
-        assert_eq!(e.code.as_str(), "APP0019");
+        assert_eq!(e.code().as_str(), "APP0019");
         assert!(e.message.contains("a map"), "{}", e.message);
         // An open schema at the root, as the whole params type.
         for r in [
@@ -1243,7 +1243,7 @@ mod tests {
             shaped::<Vec<serde_json::Value>>(),
         ] {
             let e = r.err().unwrap();
-            assert_eq!(e.code.as_str(), "APP0019", "{}", e.message);
+            assert_eq!(e.code().as_str(), "APP0019", "{}", e.message);
             assert!(
                 e.message.contains("the top level") && e.message.contains("serde_json::Value"),
                 "{}",
@@ -1258,11 +1258,11 @@ mod tests {
         // A top-level string (`APP0017`) comes before a nested one (`APP0018`), whatever the
         // field order.
         let e = shaped::<NestedFirst>().err().unwrap();
-        assert_eq!(e.code.as_str(), "APP0017");
+        assert_eq!(e.code().as_str(), "APP0017");
         assert!(e.message.contains("`z`"), "{}", e.message);
         // A shape error (`APP0019`) comes before an unclassified string.
         let e = shaped::<StringThenValue>().err().unwrap();
-        assert_eq!(e.code.as_str(), "APP0019");
+        assert_eq!(e.code().as_str(), "APP0019");
         assert!(e.message.contains("`z`"), "{}", e.message);
     }
 

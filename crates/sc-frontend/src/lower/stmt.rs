@@ -193,9 +193,10 @@ struct Env<'a> {
 }
 
 fn var_at<'m>(cx: &Cx<'m>, var: u32) -> R<&'m crate::exchange::model::Var> {
-    cx.md.vars.get(var as usize).ok_or_else(|| {
-        Diagnostic::error(INDEX_RANGE, format!("variable {var} is not in the module"))
-    })
+    cx.md
+        .vars
+        .get(var as usize)
+        .ok_or_else(|| Diagnostic::new(INDEX_RANGE, format!("variable {var} is not in the module")))
 }
 
 fn four_state(cx: &Cx<'_>, var: u32) -> bool {
@@ -303,9 +304,10 @@ impl Reads for Env<'_> {
 
 /// The statement `i` of the module of `cx`.
 fn stmt_at<'m>(cx: &Cx<'m>, i: u32) -> R<&'m Stmt> {
-    cx.md.stmts.get(i as usize).ok_or_else(|| {
-        Diagnostic::error(INDEX_RANGE, format!("statement {i} is not in the module"))
-    })
+    cx.md
+        .stmts
+        .get(i as usize)
+        .ok_or_else(|| Diagnostic::new(INDEX_RANGE, format!("statement {i} is not in the module")))
 }
 
 fn stmt_span(s: &Stmt) -> Span {
@@ -329,7 +331,7 @@ fn stmt_span(s: &Stmt) -> Span {
 }
 
 fn error(cx: &Cx<'_>, code: sc_api::diag::Code, span: &Span, msg: impl Into<String>) -> Diagnostic {
-    Diagnostic::error(code, msg).at(super::location(cx.ex, span))
+    Diagnostic::new(code, msg).at(super::location(cx.ex, span))
 }
 
 /// The calls and assignments inside expression `root`, in evaluation order: operands before the
@@ -1296,7 +1298,7 @@ impl<'e> Exec<'e> {
     fn call(&mut self, cx: &mut Cx<'_>, n: u32, sub: u32, args: &[u32], span: &Span) -> R<()> {
         let md = cx.md;
         let sd = md.subs.get(sub as usize).ok_or_else(|| {
-            Diagnostic::error(
+            Diagnostic::new(
                 INDEX_RANGE,
                 format!("subroutine {sub} is not in the module"),
             )
@@ -1961,7 +1963,7 @@ fn chain(cx: &Cx<'_>, s: u32) -> R<Chain> {
         span,
     } = stmt_at(cx, s)?
     else {
-        return Err(Diagnostic::error(INDEX_RANGE, "the statement is not an if"));
+        return Err(Diagnostic::new(INDEX_RANGE, "the statement is not an if"));
     };
     let (mut conds, mut bodies) = (vec![*cond], vec![*then_]);
     let mut tail = *else_;
@@ -2131,5 +2133,5 @@ pub(crate) fn value(cx: &mut Cx<'_>, ext: &mut dyn Reads, layouts: &Layouts, e: 
     let done = ex.finish();
     super::proc::undefined_reads(cx, &done.undef);
     super::proc::outside_writes(cx, &done.outside_writes, &done.partial_writes);
-    v.ok_or_else(|| Diagnostic::error(INDEX_RANGE, "the expression gave no value"))
+    v.ok_or_else(|| Diagnostic::new(INDEX_RANGE, "the expression gave no value"))
 }

@@ -65,7 +65,7 @@ impl Budget {
     fn charge(&mut self, n: u64, file: &str, span: Span) -> Result<(), Diagnostic> {
         self.used = self.used.saturating_add(n);
         if self.used > self.max {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 VLG0006,
                 format!(
                     "the design has more than {} net bits, port rows, pin rows and assign bits, the most a load accepts",
@@ -79,7 +79,7 @@ impl Budget {
 }
 
 fn error(code: sc_api::diag::Code, m: &Module, span: Span, msg: impl Into<String>) -> Diagnostic {
-    Diagnostic::error(code, msg).at(span.loc(&m.file))
+    Diagnostic::new(code, msg).at(span.loc(&m.file))
 }
 
 fn reserved_range_error(m: &Module, span: Span) -> Diagnostic {
@@ -118,7 +118,7 @@ impl Fold {
     fn note(&self, code: sc_api::diag::Code, m: &Module, what: &str) -> Option<Diagnostic> {
         let span = self.first?;
         Some(
-            Diagnostic::note(
+            Diagnostic::new(
                 code,
                 format!("{} {what} in module `{}`", self.count, m.name.value),
             )
@@ -230,7 +230,7 @@ impl From<Diagnostic> for Internal {
 
 impl From<Internal> for Diagnostic {
     fn from(e: Internal) -> Self {
-        Diagnostic::error(VLG0121, format!("internal error of the loader: {}", e.0))
+        Diagnostic::new(VLG0121, format!("internal error of the loader: {}", e.0))
     }
 }
 
@@ -780,7 +780,7 @@ impl<'a> ModPlan<'a> {
         }
         for a in &m.assigns {
             if let Err(e) = self.plan_assign(a, bud) {
-                if e.code == VLG0006 {
+                if e.code() == VLG0006 {
                     return Err(e);
                 }
                 errs.push(e);
@@ -996,13 +996,13 @@ fn load_with(
 ) -> Result<(LoadSummary, Diags), Diags> {
     let design = txn.design();
     let Some(libs) = design.libs.clone() else {
-        return Err(vec![Diagnostic::error(
+        return Err(vec![Diagnostic::new(
             VLG0111,
             "the design has no library set; load the libraries first",
         )]);
     };
     if design.top.is_some() || (0..design.modules.len()).any(|i| *design.modules.alive.get(i)) {
-        return Err(vec![Diagnostic::error(
+        return Err(vec![Diagnostic::new(
             VLG0109,
             "the design has a netlist already",
         )]);
@@ -1161,7 +1161,7 @@ impl<'a> Plan<'a> {
     }
 
     fn pick_top(&self, top: Option<&str>, instantiated: &[bool]) -> Result<usize, Diags> {
-        let fail = |msg: String| vec![Diagnostic::error(VLG0106, msg)];
+        let fail = |msg: String| vec![Diagnostic::new(VLG0106, msg)];
         if let Some(name) = top {
             return self
                 .ctx
@@ -1261,7 +1261,7 @@ fn select_modules<'a>(
                 .all(|d| matches!(d.kind, DeclKind::Input | DeclKind::Output | DeclKind::Inout));
         if stub {
             notes.push(
-                Diagnostic::note(
+                Diagnostic::new(
                     VLG0116,
                     format!("module `{name}` has no body; the library cell of that name is used"),
                 )

@@ -131,14 +131,14 @@ fn bit_checkpoint_round_trip() {
     // new port.
     assert_eq!(
         sc_api::diag::Diagnostic::clone(&got.add_input(m, "a", 7).unwrap_err())
-            .code
+            .code()
             .as_str(),
         "BIT0104"
     );
     let leaf = got.modules()[0];
     let x = got.nodes_of(leaf)[0];
     let err = got.add_input(leaf, "z", 0).unwrap_err();
-    assert_eq!(err.code.as_str(), "BIT0107");
+    assert_eq!(err.code().as_str(), "BIT0107");
     let err = got
         .add_tri_output(
             leaf,
@@ -149,7 +149,7 @@ fn bit_checkpoint_round_trip() {
             LibCellId::new(0),
         )
         .unwrap_err();
-    assert_eq!(err.code.as_str(), "BIT0112");
+    assert_eq!(err.code().as_str(), "BIT0112");
 }
 
 #[test]
@@ -275,18 +275,18 @@ fn bit_load_rejects_bad_codes() {
     let mut kinds = chunk_of(&ir, "bit.nodes.kind");
     kinds[1] = 9;
     let d = load_tampered(&ir, "bit.nodes.kind", kinds, 2).unwrap_err();
-    assert_eq!(d.code.as_str(), "DB0106");
+    assert_eq!(d.code().as_str(), "DB0106");
     assert!(d.message.contains("bit.nodes.kind"), "{}", d.message);
 
     let mut cells = chunk_of(&ir, "bit.cells.kind");
     cells[0] = 0;
     let d = load_tampered(&ir, "bit.cells.kind", cells, 2).unwrap_err();
-    assert_eq!(d.code.as_str(), "DB0106");
+    assert_eq!(d.code().as_str(), "DB0106");
 
     let mut dirs = chunk_of(&ir, "bit.ports.dir");
     dirs[0] = 3;
     let d = load_tampered(&ir, "bit.ports.dir", dirs, 2).unwrap_err();
-    assert_eq!(d.code.as_str(), "DB0106");
+    assert_eq!(d.code().as_str(), "DB0106");
 
     // The untouched value loads.
     let same = chunk_of(&ir, "bit.nodes.kind");
@@ -299,12 +299,12 @@ fn bit_load_rejects_dp_region_out_of_range() {
     let mut tags = chunk_of(&ir, "bit.nodes.dp_region");
     put_u32(&mut tags, 1, 9);
     let d = load_tampered(&ir, "bit.nodes.dp_region", tags, 1).unwrap_err();
-    assert_eq!(d.code.as_str(), "DB0106");
+    assert_eq!(d.code().as_str(), "DB0106");
     assert!(d.message.contains("bit.nodes.dp_region"), "{}", d.message);
     let mut tags = chunk_of(&ir, "bit.cells.dp_region");
     put_u32(&mut tags, 0, 2);
     let d = load_tampered(&ir, "bit.cells.dp_region", tags, 2).unwrap_err();
-    assert_eq!(d.code.as_str(), "DB0106");
+    assert_eq!(d.code().as_str(), "DB0106");
 }
 
 #[test]
@@ -329,7 +329,7 @@ fn bit_load_rejects_bad_references() {
         let mut bytes = chunk_of(&ir, name);
         put_u32(&mut bytes, at, v);
         let d = load_tampered(&ir, name, bytes, 2).unwrap_err();
-        assert_eq!(d.code.as_str(), "DB0106", "{name}");
+        assert_eq!(d.code().as_str(), "DB0106", "{name}");
         assert!(d.message.contains(name), "{name}: {}", d.message);
     }
 }
@@ -424,19 +424,22 @@ fn bit_load_rejects_input_port_mismatches() {
         load_tampered(&ir, "bit.ports.driver", b, 2)
     };
     assert!(driver(2 << 1).is_ok());
-    assert_eq!(driver((2 << 1) | 1).unwrap_err().code.as_str(), "DB0106");
-    assert_eq!(driver(3 << 1).unwrap_err().code.as_str(), "DB0106");
+    assert_eq!(driver((2 << 1) | 1).unwrap_err().code().as_str(), "DB0106");
+    assert_eq!(driver(3 << 1).unwrap_err().code().as_str(), "DB0106");
     let first_and = (0..ir.node_count())
         .find(|&i| ir.node_kind(NodeId::new(i)) == NodeKind::And)
         .unwrap();
-    assert_eq!(driver(first_and << 1).unwrap_err().code.as_str(), "DB0106");
+    assert_eq!(
+        driver(first_and << 1).unwrap_err().code().as_str(),
+        "DB0106"
+    );
     // The port of an input node must be an input of the same module.
     let mut dirs = chunk_of(&ir, "bit.ports.dir");
     dirs[2] = 1;
     assert_eq!(
         load_tampered(&ir, "bit.ports.dir", dirs, 2)
             .unwrap_err()
-            .code
+            .code()
             .as_str(),
         "DB0106"
     );
@@ -445,7 +448,7 @@ fn bit_load_rejects_input_port_mismatches() {
     assert_eq!(
         load_tampered(&ir, "bit.ports.module", modules, 2)
             .unwrap_err()
-            .code
+            .code()
             .as_str(),
         "DB0106"
     );
@@ -478,7 +481,7 @@ fn bit_load_rejects_bad_node_zero_and_inst_index() {
     );
     put_u32(&mut fanin, at, 1);
     let d = load_tampered(&ir, "bit.nodes.fanin", fanin, 2).unwrap_err();
-    assert_eq!(d.code.as_str(), "DB0106");
+    assert_eq!(d.code().as_str(), "DB0106");
 }
 
 #[test]
@@ -544,7 +547,7 @@ fn bit_unregistered_section_is_db0108() {
     let dir = tempfile::tempdir().unwrap();
     let w = write_to(&db, &dir.path().join("a"));
     let e = read_owned(&w.file, &SectionRegistry::core()).unwrap_err();
-    assert_eq!(Diagnostic::from(e).code.as_str(), "DB0108");
+    assert_eq!(Diagnostic::from(e).code().as_str(), "DB0108");
 }
 
 #[test]
@@ -562,7 +565,7 @@ fn merge_refuses_regions_in_different_bit_modules() {
     let before = db.snapshot().design;
     let mut t = db.begin();
     let diag = Diagnostic::from(t.merge_dp_regions(r0, r1).unwrap_err());
-    assert_eq!(diag.code.as_str(), "DB0019");
+    assert_eq!(diag.code().as_str(), "DB0019");
     assert_eq!(
         diag.message,
         "dp_region#1 cannot be merged into dp_region#0: their rows in the bit lie in different modules"
@@ -594,7 +597,7 @@ fn set_extension_refuses_tags_outside_the_region_table() {
     let mut db = Db::new();
     let mut t = db.begin();
     let diag = Diagnostic::from(t.set_extension(Arc::new(ir)).unwrap_err());
-    assert_eq!(diag.code.as_str(), "DB0020");
+    assert_eq!(diag.code().as_str(), "DB0020");
     assert_eq!(
         diag.message,
         "extension \"bit\" tags datapath regions below 3, but the region table has 0 rows"

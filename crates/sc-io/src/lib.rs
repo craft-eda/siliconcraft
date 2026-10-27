@@ -38,7 +38,7 @@ pub fn check_len(src: &[u8], file: &str) -> Result<(), Diagnostic> {
         return Ok(());
     }
     Err(
-        Diagnostic::error(IO0001, format!("input is longer than {} bytes", u32::MAX)).at(Span {
+        Diagnostic::new(IO0001, format!("input is longer than {} bytes", u32::MAX)).at(Span {
             start: 0,
             end: u32::MAX,
         }

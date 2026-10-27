@@ -438,7 +438,7 @@ impl<'f> Reader<'f> {
 
     fn error(&mut self, code: Code, msg: String, span: Span) {
         self.diags
-            .push(Diagnostic::error(code, msg).at(span.loc(self.file)));
+            .push(Diagnostic::new(code, msg).at(span.loc(self.file)));
     }
 
     fn problem(&mut self, name: &str, p: Problem, span: Span) {
@@ -532,7 +532,7 @@ impl<'f> Reader<'f> {
                 if l.delay_model.is_none() {
                     // Reference Manual R-2020.09, p24, delay_model: absent means table_lookup.
                     self.diags.push(
-                        Diagnostic::note(
+                        Diagnostic::new(
                             LIB0011,
                             "no `delay_model` attribute: `table_lookup` applies, the default of \
                              the Liberty Reference Manual R-2020.09 (p24)"
@@ -680,7 +680,7 @@ pub fn read(src: &[u8], file: &str) -> ReadResult<Library> {
         Some(l)
             if !diags
                 .iter()
-                .any(|d| d.severity == sc_api::diag::Severity::Error) =>
+                .any(|d| d.severity() == sc_api::diag::Severity::Error) =>
         {
             Ok((l, diags))
         }
@@ -775,7 +775,7 @@ library (tiny) {
     fn error_construct_fails() {
         let src = "library (l) { cell (c) { bus (x) { } } }";
         let d = read(src.as_bytes(), "t.lib").err().unwrap();
-        assert!(d.iter().any(|d| d.code == LIB0004), "{d:?}");
+        assert!(d.iter().any(|d| d.code() == LIB0004), "{d:?}");
     }
 
     #[test]
@@ -783,8 +783,8 @@ library (tiny) {
         let src = "library (l) { delay_model : table_lookup; foo : 1 ; foo : 2 ; }";
         let (_, d) = read(src.as_bytes(), "t.lib").unwrap();
         assert_eq!(d.len(), 1);
-        assert_eq!(d[0].code, LIB0006);
-        assert_eq!(d[0].severity, Severity::Warning);
+        assert_eq!(d[0].code(), LIB0006);
+        assert_eq!(d[0].severity(), Severity::Warning);
         assert_eq!(d[0].payload["count"], 2);
     }
 
@@ -793,7 +793,7 @@ library (tiny) {
         let src = "library (l) { delay_model : table_lookup; default_foo : 1; cell (c) { statetable (\"a\", \"b\") { table : \"x\"; } leakage_power () { value : 1; } } }";
         let (lib, d) = read(src.as_bytes(), "t.lib").unwrap();
         assert!(lib.cells[0].has_statetable);
-        assert!(d.iter().all(|d| d.code == LIB0005), "{d:?}");
+        assert!(d.iter().all(|d| d.code() == LIB0005), "{d:?}");
         assert_eq!(d.len(), 3);
     }
 
@@ -811,8 +811,8 @@ library (tiny) {
         let (lib, d) = read(src.as_bytes(), "t.lib").unwrap();
         assert!(lib.delay_model.is_none());
         assert_eq!(d.len(), 1, "{d:?}");
-        assert_eq!(d[0].code, LIB0011);
-        assert_eq!(d[0].severity, Severity::Note);
+        assert_eq!(d[0].code(), LIB0011);
+        assert_eq!(d[0].severity(), Severity::Note);
         assert!(
             d[0].message.contains("`table_lookup` applies") && d[0].message.contains("p24"),
             "{}",
@@ -825,9 +825,12 @@ library (tiny) {
         for model in ["generic_cmos", "polynomial", "piecewise_cmos"] {
             let src = format!("library (l) {{ delay_model : {model}; }}");
             let d = read(src.as_bytes(), "t.lib").err().unwrap();
-            let e: Vec<_> = d.iter().filter(|d| d.severity == Severity::Error).collect();
+            let e: Vec<_> = d
+                .iter()
+                .filter(|d| d.severity() == Severity::Error)
+                .collect();
             assert_eq!(e.len(), 1, "{model}: {d:?}");
-            assert_eq!(e[0].code, LIB0012, "{model}");
+            assert_eq!(e[0].code(), LIB0012, "{model}");
             assert!(
                 e[0].message
                     .contains("only `delay_model : table_lookup` is supported"),
@@ -845,9 +848,12 @@ library (tiny) {
                  {g} (t) {{ values (\"1, 2\"); }} }} }} }} }}"
             );
             let d = read(src.as_bytes(), "t.lib").err().unwrap();
-            let e: Vec<_> = d.iter().filter(|d| d.severity == Severity::Error).collect();
+            let e: Vec<_> = d
+                .iter()
+                .filter(|d| d.severity() == Severity::Error)
+                .collect();
             assert_eq!(e.len(), 1, "{g}: {d:?}");
-            assert_eq!(e[0].code, LIB0004);
+            assert_eq!(e[0].code(), LIB0004);
             assert!(
                 e[0].message.contains(g) && e[0].message.contains("carry the arc delay"),
                 "{}",
@@ -882,7 +888,7 @@ library (tiny) {
         assert_eq!(c.pins[1].clock_gate_clock_pin, None);
         let bad = "library (l) { cell (c) { is_clock_gating_cell : maybe; } }";
         let d = read(bad.as_bytes(), "t.lib").err().unwrap();
-        assert!(d.iter().any(|d| d.code == LIB0007), "{d:?}");
+        assert!(d.iter().any(|d| d.code() == LIB0007), "{d:?}");
     }
 
     #[test]
@@ -896,7 +902,7 @@ library (tiny) {
         ];
         for s in cases {
             let d = read(s.as_bytes(), "t.lib").err().unwrap();
-            assert!(d.iter().any(|d| d.code == LIB0007), "{s}: {d:?}");
+            assert!(d.iter().any(|d| d.code() == LIB0007), "{s}: {d:?}");
         }
     }
 
@@ -904,7 +910,7 @@ library (tiny) {
     fn table_value_count_is_checked_against_local_index() {
         let src = "library (l) { cell (c) { pin (p) { timing () { cell_rise (t) { index_1 (\"1,2\"); index_2 (\"1,2,3\"); values (\"1,2,3\", \"4,5,6\", \"7\"); } } } } }";
         let d = read(src.as_bytes(), "t.lib").err().unwrap();
-        assert!(d.iter().any(|d| d.code == LIB0009), "{d:?}");
+        assert!(d.iter().any(|d| d.code() == LIB0009), "{d:?}");
     }
 
     #[test]
@@ -967,8 +973,8 @@ library (tiny) {
             timing () { ocv_std_dev_cell_rise (t) { } \
             wave_rise_sampling_index : 2; } } } }";
         let (_, d) = read(src.as_bytes(), "t.lib").unwrap();
-        assert!(d.iter().all(|d| d.code == LIB0005), "{d:?}");
-        assert!(d.iter().all(|d| d.severity == Severity::Note), "{d:?}");
+        assert!(d.iter().all(|d| d.code() == LIB0005), "{d:?}");
+        assert!(d.iter().all(|d| d.severity() == Severity::Note), "{d:?}");
         let msgs: Vec<&str> = d.iter().map(|d| d.message.as_str()).collect();
         for want in [
             "ignored `altitude_unit` in `library` (1 time): soft error rate data lost",
@@ -991,7 +997,7 @@ library (tiny) {
         let src = "library (l) { delay_model : table_lookup; cell (c) { pin (p) { timing () { char_when : \"A\"; \
             char_when_rise : \"A\"; char_when_fall : \"!A\"; } } } }";
         let (_, d) = read(src.as_bytes(), "t.lib").unwrap();
-        assert!(d.iter().all(|d| d.code == LIB0005), "{d:?}");
+        assert!(d.iter().all(|d| d.code() == LIB0005), "{d:?}");
         let msgs: Vec<&str> = d.iter().map(|d| d.message.as_str()).collect();
         assert_eq!(
             msgs,
@@ -1007,7 +1013,7 @@ library (tiny) {
     fn a_model_group_is_an_error_because_it_holds_cells() {
         let src = "library (l) { model (m) { cell_name : \"c\"; } }";
         let d = read(src.as_bytes(), "t.lib").err().unwrap();
-        let e: Vec<_> = d.iter().filter(|d| d.code == LIB0004).collect();
+        let e: Vec<_> = d.iter().filter(|d| d.code() == LIB0004).collect();
         assert_eq!(e.len(), 1, "{d:?}");
         assert!(
             e[0].message.starts_with("`model` is not supported: "),
@@ -1025,7 +1031,7 @@ library (tiny) {
         ] {
             let src = format!("library (l) {{ cell (c) {{ pin (p) {{ {g} () {{ }} }} }} }}");
             let d = read(src.as_bytes(), "t.lib").err().unwrap();
-            let e: Vec<_> = d.iter().filter(|d| d.code == LIB0004).collect();
+            let e: Vec<_> = d.iter().filter(|d| d.code() == LIB0004).collect();
             assert_eq!(e.len(), 1, "{g}: {d:?}");
             assert!(
                 e[0].message
@@ -1050,7 +1056,7 @@ library (tiny) {
             let (lib, d) = read(src.as_bytes(), "t.lib").unwrap();
             assert_eq!(lib.cells.len(), 1);
             d.iter()
-                .map(|d| (d.code.clone(), d.severity, d.message.clone()))
+                .map(|d| (d.code().clone(), d.severity(), d.message.clone()))
                 .collect::<Vec<_>>()
         };
         let old = notes("2017.06");
@@ -1070,10 +1076,10 @@ library (tiny) {
         for g in ["phys_library", "physical_library"] {
             let src = format!("{g} (p) {{ time_unit : \"1ns\"; }}");
             let d = read(src.as_bytes(), "t.lib").err().unwrap();
-            let e: Vec<_> = d.iter().filter(|d| d.code == LIB0010).collect();
+            let e: Vec<_> = d.iter().filter(|d| d.code() == LIB0010).collect();
             assert_eq!(e.len(), 1, "{g}: {d:?}");
             assert!(e[0].message.contains(&format!("`{g}`")), "{d:?}");
-            assert!(d.iter().all(|d| d.code != LIB0001), "{g}: {d:?}");
+            assert!(d.iter().all(|d| d.code() != LIB0001), "{g}: {d:?}");
             for diag in &d {
                 for loc in &diag.locations {
                     crate::span::assert_location_in_bounds(loc, "t.lib", src.len());
@@ -1082,8 +1088,8 @@ library (tiny) {
         }
         // Any other unknown top level group is still a syntax error.
         let d = read(b"foo (p) { }", "t.lib").err().unwrap();
-        assert!(d.iter().any(|d| d.code == LIB0001), "{d:?}");
-        assert!(d.iter().all(|d| d.code != LIB0010), "{d:?}");
+        assert!(d.iter().any(|d| d.code() == LIB0001), "{d:?}");
+        assert!(d.iter().all(|d| d.code() != LIB0010), "{d:?}");
     }
 
     #[test]
@@ -1099,8 +1105,8 @@ library (tiny) {
             propagated_noise_peak_time_ratio_low (t) { orders (\"1\"); } \
             ccsn_first_stage () { is_needed : true; } } } } }";
         let (_, d) = read(src.as_bytes(), "t.lib").unwrap();
-        assert!(d.iter().all(|d| d.code == LIB0005), "{d:?}");
-        assert!(d.iter().all(|d| d.severity == Severity::Note), "{d:?}");
+        assert!(d.iter().all(|d| d.code() == LIB0005), "{d:?}");
+        assert!(d.iter().all(|d| d.severity() == Severity::Note), "{d:?}");
         let msgs: Vec<&str> = d.iter().map(|d| d.message.as_str()).collect();
         for want in [
             "ignored `power_supply` in `library` (1 time): operating point data lost",
@@ -1162,7 +1168,7 @@ library (tiny) {
             ),
         ] {
             let d = read(src.as_bytes(), "t.lib").err().unwrap();
-            let e: Vec<_> = d.iter().filter(|d| d.code == LIB0004).collect();
+            let e: Vec<_> = d.iter().filter(|d| d.code() == LIB0004).collect();
             assert_eq!(e.len(), 1, "{name}: {d:?}");
             assert!(
                 e[0].message
@@ -1180,11 +1186,11 @@ library (tiny) {
         let (lib, diags) = read(&src, "sky130.lib").unwrap();
         assert_eq!(lib.cells.len(), 428);
         assert!(
-            diags.iter().all(|d| d.code != LIB0006),
+            diags.iter().all(|d| d.code() != LIB0006),
             "{:?}",
             diags
                 .iter()
-                .filter(|d| d.code == LIB0006)
+                .filter(|d| d.code() == LIB0006)
                 .collect::<Vec<_>>()
         );
         assert_eq!(lib.cells.iter().filter(|c| c.has_statetable).count(), 6);

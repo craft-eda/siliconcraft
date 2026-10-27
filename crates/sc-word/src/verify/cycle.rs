@@ -54,7 +54,7 @@ fn run(
             ops.sort_unstable();
             ops.dedup();
             let list: Vec<String> = ops.iter().map(|o| OpId::new(*o).to_string()).collect();
-            let d = Diagnostic::error(
+            let d = Diagnostic::new(
                 WRD0104,
                 format!(
                     "combinational cycle in {}: {}",
@@ -121,7 +121,7 @@ fn hierarchy(ctx: &Ctx<'_>, sink: &mut Sink) -> (Vec<u32>, Vec<bool>) {
                     let mut names: Vec<String> =
                         stack[from..].iter().map(|s| ctx.module_name(s.0)).collect();
                     names.push(ctx.module_name(callee));
-                    let d = Diagnostic::error(
+                    let d = Diagnostic::new(
                         WRD0114,
                         format!("recursive hierarchy: {}", names.join(" -> ")),
                     );

@@ -31,7 +31,7 @@ pub fn read(bytes: &[u8]) -> Result<Exchange, Diagnostic> {
 /// [`read`] with an explicit size limit.
 pub(crate) fn read_limited(bytes: &[u8], max: usize) -> Result<Exchange, Diagnostic> {
     if bytes.len() > max {
-        return Err(Diagnostic::error(
+        return Err(Diagnostic::new(
             EXCHANGE_TOO_LARGE,
             format!(
                 "exchange is {} bytes, above the limit of {max}",
@@ -41,7 +41,7 @@ pub(crate) fn read_limited(bytes: &[u8], max: usize) -> Result<Exchange, Diagnos
         .with_payload(json!({"size": bytes.len(), "limit": max})));
     }
     let head: Header = serde_json::from_slice(bytes).map_err(|e| {
-        Diagnostic::error(
+        Diagnostic::new(
             EXCHANGE_INVALID,
             format!("exchange has no readable header (`format` and `version` are required): {e}"),
         )
@@ -52,7 +52,7 @@ pub(crate) fn read_limited(bytes: &[u8], max: usize) -> Result<Exchange, Diagnos
         return Err(version_error(&head.format, &head.version));
     }
     let ex: Exchange = serde_json::from_slice(bytes).map_err(|e| {
-        Diagnostic::error(
+        Diagnostic::new(
             EXCHANGE_INVALID,
             format!("exchange is not valid JSON of the schema: {e}"),
         )
@@ -65,7 +65,7 @@ pub(crate) fn read_limited(bytes: &[u8], max: usize) -> Result<Exchange, Diagnos
             .zip(bytes)
             .position(|(a, b)| a != b)
             .unwrap_or_else(|| canon.len().min(bytes.len()));
-        return Err(Diagnostic::error(
+        return Err(Diagnostic::new(
             EXCHANGE_NOT_CANONICAL,
             format!("exchange is not canonical: the first byte that differs is at offset {offset}"),
         )

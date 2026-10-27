@@ -155,12 +155,12 @@ pub(crate) fn row(
     loc: &Location,
 ) -> Result<&'static sc_api::coverage::Construct, Diagnostic> {
     match lookup(context, name) {
-        None => Err(Diagnostic::error(
+        None => Err(Diagnostic::new(
             RTL0303,
             format!("`{name}` in `{context}` is not in the construct table"),
         )
         .at(loc.clone())),
-        Some(c) if c.support == sc_api::coverage::Support::Supported => Err(Diagnostic::error(
+        Some(c) if c.support == sc_api::coverage::Support::Supported => Err(Diagnostic::new(
             RTL0303,
             format!("`{name}` in `{context}` is a supported construct and has no construct record"),
         )
@@ -178,7 +178,7 @@ pub(crate) fn needed_error(context: &str, name: &str, loc: Location) -> Diagnost
             let mut fold = Fold::default();
             fold.use_forced(c, loc);
             fold.finish().pop().unwrap_or_else(|| {
-                Diagnostic::error(RTL0303, format!("`{name}` in `{context}` was not recorded"))
+                Diagnostic::new(RTL0303, format!("`{name}` in `{context}` was not recorded"))
             })
         }
     }
@@ -235,7 +235,7 @@ pub fn lower(
     libs: Option<&LibSet>,
 ) -> Result<Lowered, Vec<Diagnostic>> {
     let mut diags = classify(ex);
-    if diags.iter().any(|d| d.severity == Severity::Error) {
+    if diags.iter().any(|d| d.severity() == Severity::Error) {
         return Err(diags);
     }
     let mut fold = Fold::default();
@@ -265,7 +265,7 @@ fn sort_diags(diags: &mut Vec<Diagnostic>) {
     diags.sort_by(|a, b| {
         place(a)
             .cmp(&place(b))
-            .then_with(|| a.code.as_str().cmp(b.code.as_str()))
+            .then_with(|| a.code().as_str().cmp(b.code().as_str()))
             .then_with(|| a.message.cmp(&b.message))
     });
     diags.dedup();
@@ -295,15 +295,15 @@ mod tests {
     fn ignored_construct_is_a_note() {
         let l = lower(&with_construct("procedure", "initial"), &OPTS, None).unwrap();
         assert_eq!(l.diags.len(), 1);
-        assert_eq!(l.diags[0].code, RTL0301);
-        assert_eq!(l.diags[0].severity, Severity::Note);
+        assert_eq!(l.diags[0].code(), RTL0301);
+        assert_eq!(l.diags[0].severity(), Severity::Note);
     }
 
     #[test]
     fn error_construct_fails_before_building() {
         let d = lower(&with_construct("expression", "==="), &OPTS, None).unwrap_err();
         assert_eq!(d.len(), 1);
-        assert_eq!(d[0].code, RTL0302);
+        assert_eq!(d[0].code(), RTL0302);
         assert!(
             d[0].message
                 .starts_with("`===` in `expression` is not supported"),
@@ -321,13 +321,13 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(d.len(), 1);
-        assert_eq!(d[0].code, RTL0303);
+        assert_eq!(d[0].code(), RTL0303);
         assert_eq!(
             d[0].message,
             "`no such construct` in `expression` is not in the construct table"
         );
         let d = lower(&with_construct("expression", "+"), &OPTS, None).unwrap_err();
-        assert_eq!(d[0].code, RTL0303);
+        assert_eq!(d[0].code(), RTL0303);
         assert_eq!(
             d[0].message,
             "`+` in `expression` is a supported construct and has no construct record"

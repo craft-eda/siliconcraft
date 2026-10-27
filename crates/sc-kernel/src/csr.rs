@@ -22,7 +22,7 @@ pub fn csr_from_pairs<T: Copy + Send + Sync>(
     pairs: &[(u32, T)],
 ) -> Result<Csr<T>, Diagnostic> {
     if u32::try_from(pairs.len()).is_err() {
-        return Err(Diagnostic::error(
+        return Err(Diagnostic::new(
             codes::LIMIT,
             format!("{} pairs do not fit the u32 offsets", pairs.len()),
         ));
@@ -31,7 +31,7 @@ pub fn csr_from_pairs<T: Copy + Send + Sync>(
         .par_iter()
         .position_first(|&(r, _)| r as usize >= rows)
     {
-        return Err(Diagnostic::error(
+        return Err(Diagnostic::new(
             codes::INVALID,
             format!(
                 "pair {i} names row {} but there are {rows} rows",
@@ -46,7 +46,7 @@ pub fn csr_from_pairs<T: Copy + Send + Sync>(
         counts[r as usize] += 1;
     }
     let offsets = exclusive_scan(&counts)
-        .ok_or_else(|| Diagnostic::error(codes::LIMIT, "row counts do not fit the u32 offsets"))?;
+        .ok_or_else(|| Diagnostic::new(codes::LIMIT, "row counts do not fit the u32 offsets"))?;
     let items = sorted.into_par_iter().map(|p| p.1).collect();
     Ok(Csr { offsets, items })
 }
@@ -104,7 +104,7 @@ mod tests {
     #[test]
     fn csr_bad_row() {
         let err = csr_from_pairs(5, &[(0_u32, 1_u8), (5, 2)]).unwrap_err();
-        assert_eq!(err.code.as_str(), "KRN0006");
+        assert_eq!(err.code().as_str(), "KRN0006");
         assert!(csr_from_pairs(6, &[(0_u32, 1_u8), (5, 2)]).is_ok());
     }
 

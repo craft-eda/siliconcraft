@@ -15,14 +15,15 @@ Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.
 - The registry is the single table of commands. The CLI and the docs are generated from it. A bad registration gives `APP0001` to `APP0019` and is not registered.
 - A step's checkpoint hash covers the knobs of the namespaces its command declares, `run.seed`, `diag.*`, params, hooks and digests of the declared input files, nested ones included (`param_path.rs` reads the field paths). Not the tool version.
 - `prepare` checks the facts of the whole flow before any step runs (`APP0701`, `APP0702`). Tests are in `contract.rs`.
-- Resume checks the stored hash, build, worker pins and facts (`APP0602`, `APP0603`, `APP0704`). The checkpoint `tool_version` is `store::tool_version(build, workers)`; `sc-cli` is the only reader of `SC_WORKERS`. Under `--hermetic`, an unknown build id is `APP0302`.
+- Resume checks the stored hash, build, worker pins and facts (`APP0602`, `APP0603`, `APP0605`, `APP0704`). The checkpoint `tool_version` is `store::tool_version(build, workers)`; `sc-cli` is the only reader of `SC_WORKERS`. Under `--hermetic`, an unknown build id is `APP0307` (`APP0302` is the note without it); another build is `APP0605` (`APP0603` is the note).
 - Owned checkpoints are written only inside the run directory: `CheckpointStore::save` requires the resolved `checkpoints` folder to be exactly `<run>/checkpoints` and writes to that resolved path (`APP0504`; `APP0505` if a path cannot be resolved). A link at the file path is replaced, not followed. Every other checkpoint is read by copy-then-map.
 - A query step (no Python hook) writes `<step>.alias`, not a checkpoint, if the database is unchanged (same database by pointer, epoch, high-water marks, name count) and its input is held by this run (`StepStore::alias`). A step has a checkpoint or an alias, never both. A damaged alias is `APP0604`. Tools that open a step use `store::resolve_step`. Tests are in `tests/query_steps.rs`.
 - Every checkpoint read and `db.migrate` use `sections::section_registry()`, never `SectionRegistry::core()`.
 - `Identity.workers` and the checkpoint tool version carry the worker pins. Absolute paths never reach `events.jsonl` or other run outputs.
 - Deterministic sinks (`events.jsonl`, `metrics.parquet`, `report/`) carry no wall-clock time, progress or host data.
-- The severity policy changes warnings and notes only; errors stay errors.
-- `xtask/src/codes.rs` checks that every code constant is registered once, the prefixes and the severity line.
+- The severity policy changes warnings and notes only; errors stay errors. It is the only caller of `Diagnostic::with_severity`: the code keeps its registered severity, and a diagnostic carries the policy's choice.
+- `xtask/src/codes.rs` checks that every code constant is registered once, the prefixes, that the last sentence of each explanation names the severity of the code, that every `Code::<severity>("X")` literal in non-test code has the registered severity, and that only the policy calls `with_severity`.
+- A code has one severity. A case that is raised at another severity gets its own code: `APP0302` and `APP0307`, `APP0603` and `APP0605` are the note and the `--hermetic` error of the same condition.
 - `rtl.read` stores logical paths only (a named root `NAME=DIR` maps a path under `DIR` to `NAME/<rest>`); every message names the logical path, never a host path.
 
 ## Recurring mistakes

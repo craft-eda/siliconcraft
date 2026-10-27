@@ -3,359 +3,359 @@
 use sc_api::diag::{Code, CodeInfo};
 
 /// Bookshelf syntax error.
-pub const BKS0001: Code = Code::new("BKS0001");
+pub const BKS0001: Code = Code::error("BKS0001");
 /// A Bookshelf construct the reader rejects (error).
-pub const BKS0002: Code = Code::new("BKS0002");
+pub const BKS0002: Code = Code::error("BKS0002");
 /// A Bookshelf construct the reader ignores (note, folded per construct).
-pub const BKS0003: Code = Code::new("BKS0003");
+pub const BKS0003: Code = Code::note("BKS0003");
 /// A Bookshelf keyword that is not in the Limbo grammar (warning, folded per keyword).
-pub const BKS0004: Code = Code::new("BKS0004");
+pub const BKS0004: Code = Code::warning("BKS0004");
 /// A Bookshelf value of the wrong type or range.
-pub const BKS0005: Code = Code::new("BKS0005");
+pub const BKS0005: Code = Code::error("BKS0005");
 /// A declared Bookshelf count that differs from what the file lists (warning).
-pub const BKS0006: Code = Code::new("BKS0006");
+pub const BKS0006: Code = Code::warning("BKS0006");
 /// A Bookshelf file kind given twice in the `.aux` file.
-pub const BKS0007: Code = Code::new("BKS0007");
+pub const BKS0007: Code = Code::error("BKS0007");
 /// A node in a Bookshelf `.nets` or `.pl` file that `.nodes` does not list.
-pub const BKS0101: Code = Code::new("BKS0101");
+pub const BKS0101: Code = Code::error("BKS0101");
 /// A Bookshelf node without a `.pl` line.
-pub const BKS0102: Code = Code::new("BKS0102");
+pub const BKS0102: Code = Code::error("BKS0102");
 /// A Bookshelf net name used twice.
-pub const BKS0103: Code = Code::new("BKS0103");
+pub const BKS0103: Code = Code::error("BKS0103");
 /// A Bookshelf `.pl` file that gives a node twice.
-pub const BKS0104: Code = Code::new("BKS0104");
+pub const BKS0104: Code = Code::error("BKS0104");
 /// Bookshelf rows that differ in height or site width.
-pub const BKS0105: Code = Code::new("BKS0105");
+pub const BKS0105: Code = Code::error("BKS0105");
 /// A Bookshelf load into a design that has a netlist or a library set.
-pub const BKS0106: Code = Code::new("BKS0106");
+pub const BKS0106: Code = Code::error("BKS0106");
 /// Bookshelf rows read as orientation `N` (warning, once).
-pub const BKS0107: Code = Code::new("BKS0107");
+pub const BKS0107: Code = Code::warning("BKS0107");
 /// A Bookshelf pin without an offset, placed at the node centre (note, folded).
-pub const BKS0108: Code = Code::new("BKS0108");
+pub const BKS0108: Code = Code::note("BKS0108");
 /// A Bookshelf length that is not a whole number of DBU or is out of range.
-pub const BKS0109: Code = Code::new("BKS0109");
+pub const BKS0109: Code = Code::error("BKS0109");
 /// A Bookshelf node with more than 65535 net pins.
-pub const BKS0110: Code = Code::new("BKS0110");
+pub const BKS0110: Code = Code::error("BKS0110");
 /// A node name listed twice in a Bookshelf `.nodes` file.
-pub const BKS0111: Code = Code::new("BKS0111");
+pub const BKS0111: Code = Code::error("BKS0111");
 /// A Bookshelf design with more masters than a `u32` numbers.
-pub const BKS0112: Code = Code::new("BKS0112");
+pub const BKS0112: Code = Code::error("BKS0112");
 /// Bookshelf fixed nodes that lie outside the die (note, folded).
-pub const BKS0113: Code = Code::new("BKS0113");
+pub const BKS0113: Code = Code::note("BKS0113");
 /// The masters or the library set do not match the Bookshelf design.
-pub const BKS0114: Code = Code::new("BKS0114");
+pub const BKS0114: Code = Code::error("BKS0114");
 /// A Bookshelf design without rows: the site defaults to 1 by 1 and there is no die (note).
-pub const BKS0115: Code = Code::new("BKS0115");
+pub const BKS0115: Code = Code::note("BKS0115");
 /// A Bookshelf design with more nodes, nets, pins, terminals or rows than 32 bits count.
-pub const BKS0116: Code = Code::new("BKS0116");
+pub const BKS0116: Code = Code::error("BKS0116");
 /// A `.nodes` path with no file stem to name the top module.
-pub const BKS0117: Code = Code::new("BKS0117");
+pub const BKS0117: Code = Code::error("BKS0117");
 /// A Bookshelf file with more errors than the reader reports.
-pub const BKS0118: Code = Code::new("BKS0118");
+pub const BKS0118: Code = Code::error("BKS0118");
 /// The `Sitespacing` of a row of one site differs from its `Sitewidth` and is not kept (note, folded).
-pub const BKS0119: Code = Code::new("BKS0119");
+pub const BKS0119: Code = Code::note("BKS0119");
 /// The database units per micron are not exact in decimal.
-pub const BKS0201: Code = Code::new("BKS0201");
+pub const BKS0201: Code = Code::error("BKS0201");
 /// A connected master pin has no shapes, so it has no offset.
-pub const BKS0202: Code = Code::new("BKS0202");
+pub const BKS0202: Code = Code::error("BKS0202");
 /// An output file is in another directory than the `.aux` file.
-pub const BKS0203: Code = Code::new("BKS0203");
+pub const BKS0203: Code = Code::error("BKS0203");
 /// The design cannot be written as Bookshelf files: it is not flat.
-pub const BKS0204: Code = Code::new("BKS0204");
+pub const BKS0204: Code = Code::error("BKS0204");
 /// A live pin sits on a net tied to a constant.
-pub const BKS0205: Code = Code::new("BKS0205");
+pub const BKS0205: Code = Code::error("BKS0205");
 /// Unplaced instances written as placed (note, folded).
-pub const BKS0206: Code = Code::new("BKS0206");
+pub const BKS0206: Code = Code::note("BKS0206");
 /// A fixed node kind with a status that is not fixed.
-pub const BKS0207: Code = Code::new("BKS0207");
+pub const BKS0207: Code = Code::error("BKS0207");
 /// The design has no library set.
-pub const BKS0208: Code = Code::new("BKS0208");
+pub const BKS0208: Code = Code::error("BKS0208");
 /// A placement row that cannot be written.
-pub const BKS0209: Code = Code::new("BKS0209");
+pub const BKS0209: Code = Code::error("BKS0209");
 /// A net pin that is not a pin of its master.
-pub const BKS0210: Code = Code::new("BKS0210");
+pub const BKS0210: Code = Code::error("BKS0210");
 /// A name that Bookshelf cannot hold.
-pub const BKS0211: Code = Code::new("BKS0211");
+pub const BKS0211: Code = Code::error("BKS0211");
 /// A row orientation or pin direction written as the nearest Bookshelf form (note).
-pub const BKS0212: Code = Code::new("BKS0212");
+pub const BKS0212: Code = Code::note("BKS0212");
 
 /// DEF syntax error, including an unclosed string and a missing `;` or `END`.
-pub const DEF0001: Code = Code::new("DEF0001");
+pub const DEF0001: Code = Code::error("DEF0001");
 /// A DEF construct the reader rejects (error).
-pub const DEF0002: Code = Code::new("DEF0002");
+pub const DEF0002: Code = Code::error("DEF0002");
 /// A DEF construct the reader ignores (note, folded per construct).
-pub const DEF0003: Code = Code::new("DEF0003");
+pub const DEF0003: Code = Code::note("DEF0003");
 /// A DEF construct that is not in the published references (warning, folded per construct).
-pub const DEF0004: Code = Code::new("DEF0004");
+pub const DEF0004: Code = Code::warning("DEF0004");
 /// A DEF value of the wrong type, arity or range.
-pub const DEF0005: Code = Code::new("DEF0005");
+pub const DEF0005: Code = Code::error("DEF0005");
 /// DEF units that cannot be converted exactly to the library units.
-pub const DEF0006: Code = Code::new("DEF0006");
+pub const DEF0006: Code = Code::error("DEF0006");
 /// A declared section count that differs from the items read (warning).
-pub const DEF0007: Code = Code::new("DEF0007");
+pub const DEF0007: Code = Code::warning("DEF0007");
 /// A DEF construct that the declared `VERSION` does not define (warning, folded).
-pub const DEF0008: Code = Code::new("DEF0008");
+pub const DEF0008: Code = Code::warning("DEF0008");
 /// A DEF file without a `VERSION` statement (warning).
-pub const DEF0009: Code = Code::new("DEF0009");
+pub const DEF0009: Code = Code::warning("DEF0009");
 /// A DEF file without a `UNITS DISTANCE MICRONS` statement (error).
-pub const DEF0010: Code = Code::new("DEF0010");
+pub const DEF0010: Code = Code::error("DEF0010");
 /// A `VERSION` that is not one of the checked versions (warning).
-pub const DEF0011: Code = Code::new("DEF0011");
+pub const DEF0011: Code = Code::warning("DEF0011");
 /// A DEF statement, section or option given twice (error).
-pub const DEF0012: Code = Code::new("DEF0012");
+pub const DEF0012: Code = Code::error("DEF0012");
 /// A published default that the reader uses for a missing DEF statement (note, folded).
-pub const DEF0013: Code = Code::new("DEF0013");
+pub const DEF0013: Code = Code::note("DEF0013");
 /// An unplaced DEF 6.0 pin keeps only the size of its absolute shape (note, folded).
-pub const DEF0014: Code = Code::new("DEF0014");
+pub const DEF0014: Code = Code::note("DEF0014");
 
 /// A DEF component whose master is not a cell of the library set.
-pub const DEF0101: Code = Code::new("DEF0101");
+pub const DEF0101: Code = Code::error("DEF0101");
 /// A DEF component that is not an instance of the netlist.
-pub const DEF0102: Code = Code::new("DEF0102");
+pub const DEF0102: Code = Code::error("DEF0102");
 /// A DEF component whose master differs from the netlist instance.
-pub const DEF0103: Code = Code::new("DEF0103");
+pub const DEF0103: Code = Code::error("DEF0103");
 /// A DEF net whose connections differ from the netlist.
-pub const DEF0104: Code = Code::new("DEF0104");
+pub const DEF0104: Code = Code::error("DEF0104");
 /// A net connection that names a pin the master does not have.
-pub const DEF0105: Code = Code::new("DEF0105");
+pub const DEF0105: Code = Code::error("DEF0105");
 /// A DEF file that builds a design but has no `DIEAREA`.
-pub const DEF0106: Code = Code::new("DEF0106");
+pub const DEF0106: Code = Code::error("DEF0106");
 /// A DEF file that builds a design but has no `ROW`.
-pub const DEF0107: Code = Code::new("DEF0107");
+pub const DEF0107: Code = Code::error("DEF0107");
 /// A `ROW` whose site is not in the library set.
-pub const DEF0108: Code = Code::new("DEF0108");
+pub const DEF0108: Code = Code::error("DEF0108");
 /// A layer that is not in the library set.
-pub const DEF0109: Code = Code::new("DEF0109");
+pub const DEF0109: Code = Code::error("DEF0109");
 /// A pin without `DIRECTION` when DEF builds the netlist.
-pub const DEF0110: Code = Code::new("DEF0110");
+pub const DEF0110: Code = Code::error("DEF0110");
 /// Instances that are not placed when the caller requires placement.
-pub const DEF0111: Code = Code::new("DEF0111");
+pub const DEF0111: Code = Code::error("DEF0111");
 /// A top port without a `PINS` entry (note, folded).
-pub const DEF0112: Code = Code::new("DEF0112");
+pub const DEF0112: Code = Code::note("DEF0112");
 /// A design without a library set.
-pub const DEF0113: Code = Code::new("DEF0113");
+pub const DEF0113: Code = Code::error("DEF0113");
 /// A name used twice in one section.
-pub const DEF0114: Code = Code::new("DEF0114");
+pub const DEF0114: Code = Code::error("DEF0114");
 /// A `DESIGN` name that differs from the top module.
-pub const DEF0115: Code = Code::new("DEF0115");
+pub const DEF0115: Code = Code::error("DEF0115");
 /// A netlist with a module instance in the top module, so it is not flat.
-pub const DEF0116: Code = Code::new("DEF0116");
+pub const DEF0116: Code = Code::error("DEF0116");
 /// A netlist instance that `COMPONENTS` does not list (note, folded).
-pub const DEF0117: Code = Code::new("DEF0117");
+pub const DEF0117: Code = Code::note("DEF0117");
 /// A `PINS` entry that is not a port of the top module.
-pub const DEF0118: Code = Code::new("DEF0118");
+pub const DEF0118: Code = Code::error("DEF0118");
 /// A group pattern that matches no component.
-pub const DEF0119: Code = Code::new("DEF0119");
+pub const DEF0119: Code = Code::warning("DEF0119");
 /// A `COVER` status read as fixed (note, folded).
-pub const DEF0120: Code = Code::new("DEF0120");
+pub const DEF0120: Code = Code::note("DEF0120");
 /// A design that has a floorplan already.
-pub const DEF0121: Code = Code::new("DEF0121");
+pub const DEF0121: Code = Code::error("DEF0121");
 /// A physical-only component added to the netlist (note, folded).
-pub const DEF0122: Code = Code::new("DEF0122");
+pub const DEF0122: Code = Code::note("DEF0122");
 /// A special item or supply pin skipped (note, folded).
-pub const DEF0123: Code = Code::new("DEF0123");
+pub const DEF0123: Code = Code::note("DEF0123");
 /// A `POWER` or `GROUND` net loaded as a plain net (note, folded).
-pub const DEF0124: Code = Code::new("DEF0124");
+pub const DEF0124: Code = Code::note("DEF0124");
 /// A net or group that names a component, pin or region the file does not declare.
-pub const DEF0125: Code = Code::new("DEF0125");
+pub const DEF0125: Code = Code::error("DEF0125");
 /// Two assignments that conflict: a pin on two nets or a component in two groups.
-pub const DEF0126: Code = Code::new("DEF0126");
+pub const DEF0126: Code = Code::error("DEF0126");
 
 /// A DEF construct that is stored in the nearest database form (note, folded).
-pub const DEF0127: Code = Code::new("DEF0127");
+pub const DEF0127: Code = Code::note("DEF0127");
 /// A `PINS` entry that disagrees with the netlist port.
-pub const DEF0128: Code = Code::new("DEF0128");
+pub const DEF0128: Code = Code::error("DEF0128");
 /// A netlist net without connections that `NETS` lacks (note, folded).
-pub const DEF0129: Code = Code::new("DEF0129");
+pub const DEF0129: Code = Code::note("DEF0129");
 /// A component that unplaces an instance the netlist had placed (note, folded).
-pub const DEF0130: Code = Code::new("DEF0130");
+pub const DEF0130: Code = Code::note("DEF0130");
 /// A netlist with two nets of the same name (error).
-pub const DEF0131: Code = Code::new("DEF0131");
+pub const DEF0131: Code = Code::error("DEF0131");
 /// A name that contains a divider other than `/`, which a build keeps as written (note, folded).
-pub const DEF0132: Code = Code::new("DEF0132");
+pub const DEF0132: Code = Code::note("DEF0132");
 /// The group patterns of a file need more matching work than the limit (error).
-pub const DEF0133: Code = Code::new("DEF0133");
+pub const DEF0133: Code = Code::error("DEF0133");
 
 /// A design that is not flat cannot be written as DEF (error).
-pub const DEF0201: Code = Code::new("DEF0201");
+pub const DEF0201: Code = Code::error("DEF0201");
 /// A design without a die area cannot be written as DEF (error).
-pub const DEF0202: Code = Code::new("DEF0202");
+pub const DEF0202: Code = Code::error("DEF0202");
 /// A name that DEF cannot carry (error).
-pub const DEF0203: Code = Code::new("DEF0203");
+pub const DEF0203: Code = Code::error("DEF0203");
 /// A DEF version the writer cannot write (error).
-pub const DEF0204: Code = Code::new("DEF0204");
+pub const DEF0204: Code = Code::error("DEF0204");
 /// A pin or port on a constant net, which needs a tie cell (error).
-pub const DEF0205: Code = Code::new("DEF0205");
+pub const DEF0205: Code = Code::error("DEF0205");
 /// Database content that DEF cannot express (error).
-pub const DEF0206: Code = Code::new("DEF0206");
+pub const DEF0206: Code = Code::error("DEF0206");
 /// A design that lacks a part DEF needs: the top module or the library set (error).
-pub const DEF0207: Code = Code::new("DEF0207");
+pub const DEF0207: Code = Code::error("DEF0207");
 /// Two objects of one kind that share a name (error).
-pub const DEF0208: Code = Code::new("DEF0208");
+pub const DEF0208: Code = Code::error("DEF0208");
 /// Content that this writer does not write (error).
-pub const DEF0209: Code = Code::new("DEF0209");
+pub const DEF0209: Code = Code::error("DEF0209");
 /// A design whose tables disagree with each other (error).
-pub const DEF0210: Code = Code::new("DEF0210");
+pub const DEF0210: Code = Code::error("DEF0210");
 /// A constant net without connections is not written (note, folded).
-pub const DEF0211: Code = Code::new("DEF0211");
+pub const DEF0211: Code = Code::note("DEF0211");
 /// Bus declarations are not written (note, folded).
-pub const DEF0212: Code = Code::new("DEF0212");
+pub const DEF0212: Code = Code::note("DEF0212");
 /// A DEF 6.0 pin does not keep its point, orientation and relative shape (note, folded).
-pub const DEF0215: Code = Code::new("DEF0215");
+pub const DEF0215: Code = Code::note("DEF0215");
 /// The shape of an unplaced I/O pin is not written in DEF 6.0 (note, folded).
-pub const DEF0216: Code = Code::new("DEF0216");
+pub const DEF0216: Code = Code::note("DEF0216");
 
 /// The input is longer than `u32::MAX` bytes, so spans cannot address it.
-pub const IO0001: Code = Code::new("IO0001");
+pub const IO0001: Code = Code::error("IO0001");
 /// A file could not be read or written.
-pub const IO0002: Code = Code::new("IO0002");
+pub const IO0002: Code = Code::error("IO0002");
 /// A reader coverage tally past its cap of distinct constructs (warning, once per file).
-pub const IO0003: Code = Code::new("IO0003");
+pub const IO0003: Code = Code::warning("IO0003");
 
 /// LEF syntax error, including a block opener in the wrong context.
-pub const LEF0001: Code = Code::new("LEF0001");
+pub const LEF0001: Code = Code::error("LEF0001");
 /// A LEF construct the reader rejects (error).
-pub const LEF0002: Code = Code::new("LEF0002");
+pub const LEF0002: Code = Code::error("LEF0002");
 /// A LEF construct the reader ignores (note, folded per construct).
-pub const LEF0003: Code = Code::new("LEF0003");
+pub const LEF0003: Code = Code::note("LEF0003");
 /// A LEF construct that is not in the published reference (warning, folded per construct).
-pub const LEF0004: Code = Code::new("LEF0004");
+pub const LEF0004: Code = Code::warning("LEF0004");
 /// A LEF value of the wrong type or arity.
-pub const LEF0005: Code = Code::new("LEF0005");
+pub const LEF0005: Code = Code::error("LEF0005");
 /// A LEF `UNITS` factor other than 1.
-pub const LEF0006: Code = Code::new("LEF0006");
+pub const LEF0006: Code = Code::error("LEF0006");
 
 /// Liberty syntax error.
-pub const LIB0001: Code = Code::new("LIB0001");
+pub const LIB0001: Code = Code::error("LIB0001");
 /// Liberty groups nested deeper than [`crate::MAX_DEPTH`].
-pub const LIB0002: Code = Code::new("LIB0002");
+pub const LIB0002: Code = Code::error("LIB0002");
 /// A Liberty number that is not finite.
-pub const LIB0003: Code = Code::new("LIB0003");
+pub const LIB0003: Code = Code::error("LIB0003");
 /// A Liberty construct the reader rejects (error).
-pub const LIB0004: Code = Code::new("LIB0004");
+pub const LIB0004: Code = Code::error("LIB0004");
 /// A Liberty construct the reader ignores (note, folded per construct).
-pub const LIB0005: Code = Code::new("LIB0005");
+pub const LIB0005: Code = Code::note("LIB0005");
 /// A Liberty construct that is not in the published reference (warning, folded per construct).
-pub const LIB0006: Code = Code::new("LIB0006");
+pub const LIB0006: Code = Code::warning("LIB0006");
 /// A Liberty value of the wrong type or arity.
-pub const LIB0007: Code = Code::new("LIB0007");
+pub const LIB0007: Code = Code::error("LIB0007");
 /// A bad Liberty function expression.
-pub const LIB0008: Code = Code::new("LIB0008");
+pub const LIB0008: Code = Code::error("LIB0008");
 /// A Liberty table whose `values` count is not the product of its local index lengths.
-pub const LIB0009: Code = Code::new("LIB0009");
+pub const LIB0009: Code = Code::error("LIB0009");
 /// A physical library group (`phys_library`) where a `library` group is expected (error).
-pub const LIB0010: Code = Code::new("LIB0010");
+pub const LIB0010: Code = Code::error("LIB0010");
 /// A Liberty library without `delay_model`: the published default `table_lookup` applies (note).
-pub const LIB0011: Code = Code::new("LIB0011");
+pub const LIB0011: Code = Code::note("LIB0011");
 /// A Liberty `delay_model` other than `table_lookup` (error).
-pub const LIB0012: Code = Code::new("LIB0012");
+pub const LIB0012: Code = Code::error("LIB0012");
 
 /// SDC syntax error: an unclosed brace, quote or bracket.
-pub const SDC0001: Code = Code::new("SDC0001");
+pub const SDC0001: Code = Code::error("SDC0001");
 /// An SDC command or option the reader does not support (error).
-pub const SDC0002: Code = Code::new("SDC0002");
+pub const SDC0002: Code = Code::error("SDC0002");
 /// An SDC command or option the reader ignores (note, folded per construct).
-pub const SDC0003: Code = Code::new("SDC0003");
+pub const SDC0003: Code = Code::note("SDC0003");
 /// An SDC command that is not known (error).
-pub const SDC0004: Code = Code::new("SDC0004");
+pub const SDC0004: Code = Code::error("SDC0004");
 /// An SDC value of the wrong type or range.
-pub const SDC0005: Code = Code::new("SDC0005");
+pub const SDC0005: Code = Code::error("SDC0005");
 /// An unknown option of a known command (error).
-pub const SDC0006: Code = Code::new("SDC0006");
+pub const SDC0006: Code = Code::error("SDC0006");
 /// A variable that is not defined.
-pub const SDC0007: Code = Code::new("SDC0007");
+pub const SDC0007: Code = Code::error("SDC0007");
 /// An `expr` that is not numeric, divides by zero or is not finite.
-pub const SDC0008: Code = Code::new("SDC0008");
+pub const SDC0008: Code = Code::error("SDC0008");
 /// SDC nesting, list or expansion limit exceeded.
-pub const SDC0009: Code = Code::new("SDC0009");
+pub const SDC0009: Code = Code::error("SDC0009");
 /// A required SDC argument or option is missing.
-pub const SDC0010: Code = Code::new("SDC0010");
+pub const SDC0010: Code = Code::error("SDC0010");
 /// Two SDC options that exclude each other.
-pub const SDC0011: Code = Code::new("SDC0011");
+pub const SDC0011: Code = Code::error("SDC0011");
 /// An unknown `sdc_version` (warning).
-pub const SDC0012: Code = Code::new("SDC0012");
+pub const SDC0012: Code = Code::warning("SDC0012");
 /// A bracket command that is not an object query or `expr`.
-pub const SDC0013: Code = Code::new("SDC0013");
+pub const SDC0013: Code = Code::error("SDC0013");
 /// An extra or unexpected SDC argument.
-pub const SDC0014: Code = Code::new("SDC0014");
+pub const SDC0014: Code = Code::error("SDC0014");
 /// A command the reader skips although skipping it can make timing optimistic (warning).
-pub const SDC0015: Code = Code::new("SDC0015");
+pub const SDC0015: Code = Code::warning("SDC0015");
 /// An object that cannot be resolved relative to the current instance (error).
-pub const SDC0016: Code = Code::new("SDC0016");
+pub const SDC0016: Code = Code::error("SDC0016");
 /// A name that depends on a hierarchy separator the model cannot hold (error).
-pub const SDC0017: Code = Code::new("SDC0017");
+pub const SDC0017: Code = Code::error("SDC0017");
 
 /// Verilog syntax error.
-pub const VLG0001: Code = Code::new("VLG0001");
+pub const VLG0001: Code = Code::error("VLG0001");
 /// A Verilog construct the reader rejects (error).
-pub const VLG0002: Code = Code::new("VLG0002");
+pub const VLG0002: Code = Code::error("VLG0002");
 /// A Verilog construct the reader ignores (note, folded per construct).
-pub const VLG0003: Code = Code::new("VLG0003");
+pub const VLG0003: Code = Code::note("VLG0003");
 /// An undefined macro or unknown directive in Verilog (error).
-pub const VLG0004: Code = Code::new("VLG0004");
+pub const VLG0004: Code = Code::error("VLG0004");
 /// A Verilog number or range value that is not valid or out of range.
-pub const VLG0005: Code = Code::new("VLG0005");
+pub const VLG0005: Code = Code::error("VLG0005");
 /// A Verilog limit exceeded (nesting depth, bit count, or rows and assign bits of the design).
-pub const VLG0006: Code = Code::new("VLG0006");
+pub const VLG0006: Code = Code::error("VLG0006");
 
 /// A Verilog instance whose master is neither a module nor a library cell.
-pub const VLG0101: Code = Code::new("VLG0101");
+pub const VLG0101: Code = Code::error("VLG0101");
 /// A Verilog connection to a pin the master does not have, or too many ordered connections.
-pub const VLG0102: Code = Code::new("VLG0102");
+pub const VLG0102: Code = Code::error("VLG0102");
 /// A Verilog identifier or port that is not declared.
-pub const VLG0103: Code = Code::new("VLG0103");
+pub const VLG0103: Code = Code::error("VLG0103");
 /// A Verilog connection or `assign` whose width differs from its other side.
-pub const VLG0104: Code = Code::new("VLG0104");
+pub const VLG0104: Code = Code::error("VLG0104");
 /// A Verilog ordered connection to a library cell.
-pub const VLG0105: Code = Code::new("VLG0105");
+pub const VLG0105: Code = Code::error("VLG0105");
 /// The top module is missing or ambiguous.
-pub const VLG0106: Code = Code::new("VLG0106");
+pub const VLG0106: Code = Code::error("VLG0106");
 /// A name declared twice.
-pub const VLG0107: Code = Code::new("VLG0107");
+pub const VLG0107: Code = Code::error("VLG0107");
 /// A module that instantiates itself, directly or not.
-pub const VLG0108: Code = Code::new("VLG0108");
+pub const VLG0108: Code = Code::error("VLG0108");
 /// The design already has a netlist.
-pub const VLG0109: Code = Code::new("VLG0109");
+pub const VLG0109: Code = Code::error("VLG0109");
 /// An `assign` whose left side is not a net.
-pub const VLG0110: Code = Code::new("VLG0110");
+pub const VLG0110: Code = Code::error("VLG0110");
 /// The design has no library set.
-pub const VLG0111: Code = Code::new("VLG0111");
+pub const VLG0111: Code = Code::error("VLG0111");
 /// An implicit net (note, folded per module).
-pub const VLG0112: Code = Code::new("VLG0112");
+pub const VLG0112: Code = Code::note("VLG0112");
 /// Net names joined by `assign` (note, folded per module).
-pub const VLG0113: Code = Code::new("VLG0113");
+pub const VLG0113: Code = Code::note("VLG0113");
 /// An `x` or `z` constant left unconnected (note, folded per module).
-pub const VLG0114: Code = Code::new("VLG0114");
+pub const VLG0114: Code = Code::note("VLG0114");
 /// A Verilog select that is out of range, against the declared direction, or on a scalar.
-pub const VLG0115: Code = Code::new("VLG0115");
+pub const VLG0115: Code = Code::error("VLG0115");
 /// A stub module replaced by a library cell (note).
-pub const VLG0116: Code = Code::new("VLG0116");
+pub const VLG0116: Code = Code::note("VLG0116");
 /// A module with the name of a library cell.
-pub const VLG0117: Code = Code::new("VLG0117");
+pub const VLG0117: Code = Code::error("VLG0117");
 /// A net, port or instance connection that uses a reserved net name.
-pub const VLG0118: Code = Code::new("VLG0118");
+pub const VLG0118: Code = Code::error("VLG0118");
 /// A net tied to both 0 and 1.
-pub const VLG0119: Code = Code::new("VLG0119");
+pub const VLG0119: Code = Code::error("VLG0119");
 /// A pin connected twice in one instance.
-pub const VLG0120: Code = Code::new("VLG0120");
+pub const VLG0120: Code = Code::error("VLG0120");
 /// An internal error of the Verilog loader (a bug).
-pub const VLG0121: Code = Code::new("VLG0121");
+pub const VLG0121: Code = Code::error("VLG0121");
 /// A design with no top module, which the Verilog writer needs.
-pub const VLG0201: Code = Code::new("VLG0201");
+pub const VLG0201: Code = Code::error("VLG0201");
 /// A name that cannot be written as a Verilog identifier.
-pub const VLG0202: Code = Code::new("VLG0202");
+pub const VLG0202: Code = Code::error("VLG0202");
 /// The rows of a port are not in the order of one range.
-pub const VLG0203: Code = Code::new("VLG0203");
+pub const VLG0203: Code = Code::error("VLG0203");
 /// An instance of a cell that is not in the library set, or no library set is loaded.
-pub const VLG0204: Code = Code::new("VLG0204");
+pub const VLG0204: Code = Code::error("VLG0204");
 /// The rows of one port name have different directions.
-pub const VLG0205: Code = Code::new("VLG0205");
+pub const VLG0205: Code = Code::error("VLG0205");
 /// A port name is used by a scalar and by another row.
-pub const VLG0206: Code = Code::new("VLG0206");
+pub const VLG0206: Code = Code::error("VLG0206");
 /// A constant net whose value is not the one its name says.
-pub const VLG0207: Code = Code::new("VLG0207");
+pub const VLG0207: Code = Code::error("VLG0207");
 /// A connection to a net that is not a live net of the module.
-pub const VLG0208: Code = Code::new("VLG0208");
+pub const VLG0208: Code = Code::error("VLG0208");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[

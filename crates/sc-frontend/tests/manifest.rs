@@ -114,5 +114,5 @@ fn a_digest_that_does_not_match_is_refused() {
     };
     let input = SlangInput { bundle: Vec::new() };
     let err = run(&env, &SlangExchange, &input, Budgets { conflicts: 0 }, "t").unwrap_err();
-    assert_eq!(err.code.as_str(), "WRK0003");
+    assert_eq!(err.code().as_str(), "WRK0003");
 }

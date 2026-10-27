@@ -6,25 +6,25 @@
 use sc_api::diag::{Code, CodeInfo};
 
 /// A worker is not pinned.
-pub const NOT_PINNED: Code = Code::new("WRK0001");
+pub const NOT_PINNED: Code = Code::error("WRK0001");
 /// The worker manifest is not valid.
-pub const MANIFEST_INVALID: Code = Code::new("WRK0002");
+pub const MANIFEST_INVALID: Code = Code::error("WRK0002");
 /// A worker binary does not match its pin.
-pub const DIGEST_MISMATCH: Code = Code::new("WRK0003");
+pub const DIGEST_MISMATCH: Code = Code::error("WRK0003");
 /// A worker cannot start.
-pub const CANNOT_START: Code = Code::new("WRK0101");
+pub const CANNOT_START: Code = Code::error("WRK0101");
 /// A worker crashed.
-pub const CRASHED: Code = Code::new("WRK0102");
+pub const CRASHED: Code = Code::error("WRK0102");
 /// The hang guard was reached.
-pub const HANG_GUARD: Code = Code::new("WRK0103");
+pub const HANG_GUARD: Code = Code::error("WRK0103");
 /// A declared output file is missing.
-pub const OUTPUT_MISSING: Code = Code::new("WRK0104");
+pub const OUTPUT_MISSING: Code = Code::error("WRK0104");
 /// The job directory cannot be created, read or removed.
-pub const JOB_DIR: Code = Code::new("WRK0105");
+pub const JOB_DIR: Code = Code::error("WRK0105");
 /// A request file or task name is not valid.
-pub const BAD_NAME: Code = Code::new("WRK0106");
+pub const BAD_NAME: Code = Code::error("WRK0106");
 /// A command ran without a scratch folder for worker jobs.
-pub const NO_SCRATCH: Code = Code::new("WRK0107");
+pub const NO_SCRATCH: Code = Code::error("WRK0107");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[

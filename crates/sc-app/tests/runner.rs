@@ -103,7 +103,7 @@ impl StepStore for Spy {
         db: &Db,
     ) -> Result<(), Diagnostic> {
         if self.fail_save.lock().unwrap().as_deref() == Some(step.as_str()) {
-            return Err(Diagnostic::error(sc_io::IO0002, "disk full"));
+            return Err(Diagnostic::new(sc_io::IO0002, "disk full"));
         }
         self.saved
             .lock()
@@ -115,7 +115,7 @@ impl StepStore for Spy {
     fn load(&self, step: &StepPath, hash: CheckpointHash) -> Result<Loaded, Diagnostic> {
         self.loads.fetch_add(1, Ordering::SeqCst);
         if self.fail_load.load(Ordering::SeqCst) {
-            return Err(Diagnostic::error(sc_io::IO0002, "cannot read"));
+            return Err(Diagnostic::new(sc_io::IO0002, "cannot read"));
         }
         let mut l = self.inner.load(step, hash)?;
         if self.alter.load(Ordering::SeqCst) {
@@ -256,7 +256,7 @@ fn panic_fails_step() {
     assert!(
         diag_events(&events)
             .iter()
-            .any(|d| d.code.as_str() == "KRN0004" && d.step.as_deref() == Some("b"))
+            .any(|d| d.code().as_str() == "KRN0004" && d.step.as_deref() == Some("b"))
     );
     assert!(events.iter().all(|e| e.step != "c"));
     // The panic committed an instance, but the database is at the input of `b`.
@@ -278,7 +278,7 @@ fn policy_applies() {
     let events = sink.events();
     let diags = diag_events(&events);
     assert_eq!(diags.len(), 1);
-    assert_eq!(diags[0].severity, Severity::Error);
+    assert_eq!(diags[0].severity(), Severity::Error);
     assert_eq!(diags[0].step.as_deref(), Some("w"));
 
     let allow = flow_of(&[(
@@ -374,7 +374,7 @@ fn fact_mismatch_is_a_bug() {
     assert!(
         diags
             .iter()
-            .any(|d| d.code.as_str() == "APP0703" && d.step.as_deref() == Some("side"))
+            .any(|d| d.code().as_str() == "APP0703" && d.step.as_deref() == Some("side"))
     );
 }
 
@@ -393,7 +393,7 @@ fn session_resume_checks_facts() {
     let e = s
         .run_flow(&f, &from_tail, &mut [Box::new(sink.clone())])
         .unwrap_err();
-    assert_eq!(e.code.as_str(), "APP0704");
+    assert_eq!(e.code().as_str(), "APP0704");
     assert!(sink.events().is_empty());
     assert_eq!(sink.finished(), 1);
 }
@@ -410,7 +410,7 @@ fn finish_runs_on_every_return_path() {
     let e = s
         .run_flow(&f, &bad_from, &mut [Box::new(sink.clone())])
         .unwrap_err();
-    assert_eq!(e.code.as_str(), "APP0107");
+    assert_eq!(e.code().as_str(), "APP0107");
     assert_eq!(sink.finished(), 1);
     // The store has no input for `tail`.
     let from_tail = sc_app::prepare::RunOptions {
@@ -420,7 +420,7 @@ fn finish_runs_on_every_return_path() {
     let e = s
         .run_flow(&f, &from_tail, &mut [Box::new(sink.clone())])
         .unwrap_err();
-    assert_eq!(e.code.as_str(), "APP0601");
+    assert_eq!(e.code().as_str(), "APP0601");
     assert_eq!(sink.finished(), 2);
     assert!(
         s.run_flow(&f, &opts(), &mut [Box::new(sink.clone())])
@@ -458,7 +458,7 @@ fn run_prepared_checks_start() {
             &mut [Box::new(sink.clone())],
         )
         .unwrap_err();
-    assert_eq!(e.code.as_str(), "APP0704");
+    assert_eq!(e.code().as_str(), "APP0704");
     assert!(sink.events().is_empty());
     assert_eq!(sink.finished(), 1);
     // The root step has no input, so a start input is a mistake.
@@ -466,7 +466,7 @@ fn run_prepared_checks_start() {
     let e = s
         .run_prepared(&f, &p, &opts(), Some(loaded(FactSet::new())), &mut [])
         .unwrap_err();
-    assert_eq!(e.code.as_str(), "APP0706");
+    assert_eq!(e.code().as_str(), "APP0706");
     assert_eq!(e.step.as_deref(), Some("grow"));
 }
 
@@ -492,7 +492,7 @@ fn restore_failure_keeps_the_failed_state() {
         .collect();
     let codes: Vec<_> = diag_events(&events)
         .iter()
-        .map(|d| d.code.as_str().to_owned())
+        .map(|d| d.code().as_str().to_owned())
         .collect();
     assert_eq!(codes, ["KRN0004", "IO0002"]);
     // The input could not be loaded again, so the database holds what `b` committed.
@@ -585,7 +585,7 @@ fn work_budget_zero_is_unlimited() {
     assert!(
         diag_events(&events)
             .iter()
-            .any(|d| d.code.as_str() == "KRN0002")
+            .any(|d| d.code().as_str() == "KRN0002")
     );
     let (_, r, _) = run(&text(0));
     assert!(r.ok);
@@ -675,7 +675,7 @@ fn scratch_failure_fails_the_step() {
     let events = sink.events();
     let d = diag_events(&events)
         .into_iter()
-        .find(|d| d.code.as_str() == "IO0002")
+        .find(|d| d.code().as_str() == "IO0002")
         .expect("IO0002");
     assert!(d.message.contains("scratch folder `a`"), "{}", d.message);
     assert!(

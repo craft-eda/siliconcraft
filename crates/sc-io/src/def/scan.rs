@@ -191,7 +191,7 @@ impl<'a> Scanner<'a> {
                 }
                 if i >= src.len() {
                     self.pos = src.len();
-                    return Err(Diagnostic::error(DEF0001, "string is not closed")
+                    return Err(Diagnostic::new(DEF0001, "string is not closed")
                         .at(Span::from_range(start, src.len()).loc(self.file)));
                 }
                 self.pos = i + 1;
@@ -270,7 +270,7 @@ mod tests {
         let mut s = Scanner::new(src, "t.def");
         s.next_tok().unwrap();
         let d = s.next_tok().unwrap_err();
-        assert_eq!(d.code, DEF0001);
+        assert_eq!(d.code(), DEF0001);
         assert_eq!(
             d.locations,
             vec![sc_api::diag::Location::Span {

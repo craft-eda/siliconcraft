@@ -167,7 +167,7 @@ pub(crate) fn kval(cx: &Cx<'_>, e: u32) -> R<Option<KConst>> {
             },
             Step::Exit(i, n) => {
                 let at = vals.len().checked_sub(n).ok_or_else(|| {
-                    Diagnostic::error(crate::codes::INDEX_RANGE, "the operand stack is short")
+                    Diagnostic::new(crate::codes::INDEX_RANGE, "the operand stack is short")
                 })?;
                 let args = vals.split_off(at);
                 match fold(cx, i, &args)? {

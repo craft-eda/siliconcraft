@@ -433,7 +433,7 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
                     start: s.start,
                     end: s.end,
                 });
-            let mut note = Diagnostic::note(
+            let mut note = Diagnostic::new(
                 RTL0233,
                 format!(
                     "a cycle of bitwise ops with {bits_of_set} result bits is not split bit by bit because it is above the limit of {MAX_SPLIT_BITS} result bits; the verifier reports it as a cycle"

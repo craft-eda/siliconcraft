@@ -159,12 +159,12 @@ impl<'a> Reader<'a> {
 
     fn report(&mut self, b: Bad) {
         self.diags
-            .push(Diagnostic::error(b.code, b.why).at(b.span.loc(self.file)));
+            .push(Diagnostic::new(b.code, b.why).at(b.span.loc(self.file)));
     }
 
     fn syntax(&mut self, why: impl Into<String>, span: Span) -> Halt {
         self.diags
-            .push(Diagnostic::error(LEF0001, why).at(span.loc(self.file)));
+            .push(Diagnostic::new(LEF0001, why).at(span.loc(self.file)));
         Halt
     }
 
@@ -278,7 +278,7 @@ impl<'a> Reader<'a> {
     fn not_supported(&mut self, ctx: &str, name: &str, span: Span) {
         let note = constructs::find(ctx, name).map_or("", |c| c.note);
         self.diags.push(
-            Diagnostic::error(LEF0002, format!("`{name}` in `{ctx}`: {note}"))
+            Diagnostic::new(LEF0002, format!("`{name}` in `{ctx}`: {note}"))
                 .at(span.loc(self.file)),
         );
     }
@@ -1009,7 +1009,7 @@ pub fn read(src: &[u8], file: &str) -> ReadResult<Lef> {
     diags.extend(r.tally.finish(file));
     if diags
         .iter()
-        .any(|d| d.severity == sc_api::diag::Severity::Error)
+        .any(|d| d.severity() == sc_api::diag::Severity::Error)
     {
         Err(diags)
     } else {
@@ -1029,7 +1029,7 @@ mod tests {
     }
 
     fn codes(d: &[Diagnostic]) -> Vec<&str> {
-        d.iter().map(|d| d.code.as_str()).collect()
+        d.iter().map(|d| d.code().as_str()).collect()
     }
 
     fn span_of(d: &Diagnostic) -> (u32, u32) {
@@ -1206,7 +1206,7 @@ END LIBRARY
             ("MACRO m\n CLASS CORE\nEND m\n", "END"),
         ] {
             let err = read(src.as_bytes(), "t.lef").unwrap_err();
-            let syn: Vec<_> = err.iter().filter(|d| d.code == LEF0001).collect();
+            let syn: Vec<_> = err.iter().filter(|d| d.code() == LEF0001).collect();
             assert_eq!(syn.len(), 1, "{src}");
             let (s, e) = span_of(syn[0]);
             assert_eq!(&src[s as usize..e as usize], at, "{src}");
@@ -1232,7 +1232,7 @@ END met1
 ";
         let (lef, diags) = read(src.as_bytes(), "t.lef").unwrap();
         assert_eq!(lef.layers.len(), 1);
-        assert!(diags.iter().all(|d| d.code == LEF0003), "{diags:?}");
+        assert!(diags.iter().all(|d| d.code() == LEF0003), "{diags:?}");
     }
 
     #[test]
@@ -1240,7 +1240,7 @@ END met1
         let src = format!("{} 1 ;\n", "X".repeat(5000));
         let (_, diags) = read(src.as_bytes(), "t.lef").unwrap();
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].code, LEF0004);
+        assert_eq!(diags[0].code(), LEF0004);
         assert!(diags[0].message.len() < 200, "{}", diags[0].message.len());
     }
 
@@ -1321,12 +1321,12 @@ END m
         assert_eq!(lef.macros[0].pins[0].shapes[0].layer, "met1");
         let mut got: Vec<_> = diags
             .iter()
-            .map(|d| (d.code.as_str(), d.message.clone()))
+            .map(|d| (d.code().as_str(), d.message.clone()))
             .collect();
         got.sort();
         assert_eq!(got.len(), 3, "{got:?}");
         assert!(got.iter().all(|(c, _)| *c == "LEF0003"));
-        assert!(diags.iter().all(|d| d.severity == Severity::Note));
+        assert!(diags.iter().all(|d| d.severity() == Severity::Note));
     }
 
     #[test]
@@ -1493,7 +1493,7 @@ END m
         for src in geometry("VIA 0 0 v1 ;") {
             let (_, d) = read(src.as_bytes(), "t.lef").unwrap();
             assert_eq!(codes(&d), vec!["LEF0003"]);
-            assert_eq!(d[0].severity, Severity::Note);
+            assert_eq!(d[0].severity(), Severity::Note);
         }
     }
 
@@ -1511,10 +1511,10 @@ END m
             let err = one_error(&layer(clause));
             let errors: Vec<_> = err
                 .iter()
-                .filter(|d| d.severity == Severity::Error)
+                .filter(|d| d.severity() == Severity::Error)
                 .collect();
             assert!(
-                errors.len() == 1 && errors[0].code == LEF0002,
+                errors.len() == 1 && errors[0].code() == LEF0002,
                 "{clause}: {err:?}"
             );
         }
@@ -1530,7 +1530,7 @@ END m
             assert_eq!(lef.macros[0].obs.len(), 1, "{clause}");
             assert!(
                 d.iter()
-                    .all(|d| d.code == LEF0003 && d.severity == Severity::Note)
+                    .all(|d| d.code() == LEF0003 && d.severity() == Severity::Note)
             );
             assert!(!d.is_empty(), "{clause}");
         }
@@ -1594,7 +1594,7 @@ END m
         assert_eq!(lef.macros.len(), 1);
         assert_eq!(lef.macros[0].class.as_deref(), Some("CORE"));
         assert_eq!(codes(&d), vec!["LEF0003"; 6]);
-        assert!(d.iter().all(|d| d.severity == Severity::Note));
+        assert!(d.iter().all(|d| d.severity() == Severity::Note));
     }
 
     #[test]
@@ -1635,7 +1635,7 @@ END m
         let src = std::fs::read(path).unwrap();
         let (lef, diags) = read(&src, "tech.tlef").unwrap();
         assert!(
-            !diags.iter().any(|d| d.code == LEF0004),
+            !diags.iter().any(|d| d.code() == LEF0004),
             "unknown constructs: {diags:?}"
         );
         assert_eq!(lef.dbu_per_micron.as_ref().unwrap().value, 1000);
@@ -1665,7 +1665,7 @@ END m
             let (lef, diags) =
                 read(&src, "cell.lef").unwrap_or_else(|d| panic!("{}: {d:?}", path.display()));
             assert!(
-                !diags.iter().any(|d| d.code == LEF0004),
+                !diags.iter().any(|d| d.code() == LEF0004),
                 "{}: {diags:?}",
                 path.display()
             );

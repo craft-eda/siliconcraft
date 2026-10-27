@@ -496,7 +496,7 @@ struct Resolved {
 }
 
 fn err(code: sc_api::diag::Code, span: Span, file: &str, msg: String) -> Diagnostic {
-    Diagnostic::error(code, msg).at(span.loc(file))
+    Diagnostic::new(code, msg).at(span.loc(file))
 }
 
 /// The little-endian words of the hex digits `hex` (no `0x`).

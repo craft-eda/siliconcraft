@@ -118,7 +118,7 @@ fn fold_reader(diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
     let mut out: Vec<Diagnostic> = Vec::new();
     let mut folded: Vec<Folded> = Vec::new();
     for d in diags {
-        if d.severity == Severity::Error {
+        if d.severity() == Severity::Error {
             out.push(d);
             continue;
         }
@@ -127,9 +127,9 @@ fn fold_reader(diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
             out.push(d);
             continue;
         };
-        let hit = folded
-            .iter_mut()
-            .find(|f| f.context == context && f.construct == construct && out[f.at].code == d.code);
+        let hit = folded.iter_mut().find(|f| {
+            f.context == context && f.construct == construct && out[f.at].code() == d.code()
+        });
         if let Some(f) = hit {
             f.count += count;
         } else {
@@ -270,7 +270,7 @@ pub fn build_with(
         Err(e) => unreachable!("reading a slice does not fail: {e}"),
     };
     let diags = ctx.finish();
-    if diags.iter().any(|d| d.severity == Severity::Error) {
+    if diags.iter().any(|d| d.severity() == Severity::Error) {
         return Err(diags);
     }
     Ok(Built {
@@ -342,7 +342,7 @@ fn import(
 }
 
 fn io_error(path: &Path, what: &str, e: &std::io::Error) -> Diagnostic {
-    Diagnostic::error(IO0002, format!("cannot {what} {}: {e}", path.display()))
+    Diagnostic::new(IO0002, format!("cannot {what} {}: {e}", path.display()))
 }
 
 fn source(path: &Path) -> Result<SourceFile, Diagnostic> {
@@ -397,8 +397,8 @@ mod tests {
 
     use super::*;
 
-    fn warn(code: &'static str, count: u64) -> Diagnostic {
-        Diagnostic::note(Code::new(code), "w").with_payload(serde_json::json!({
+    fn reader_note(code: &'static str, count: u64) -> Diagnostic {
+        Diagnostic::new(Code::note(code), "w").with_payload(serde_json::json!({
             "count": count, "context": "c", "construct": "k", "note": ""
         }))
     }
@@ -459,18 +459,18 @@ mod tests {
             ..FitKnobs::default()
         };
         let e = build_with(&dummy_inputs(), &k, "t").unwrap_err();
-        assert_eq!(e[0].code.as_str(), "LB0030");
+        assert_eq!(e[0].code().as_str(), "LB0030");
     }
 
     #[test]
     fn fold_sums_by_payload() {
         let out = fold_reader(vec![
-            warn("LEF0003", 2),
-            warn("LIB0005", 1),
-            warn("LEF0003", 3),
+            reader_note("LEF0003", 2),
+            reader_note("LIB0005", 1),
+            reader_note("LEF0003", 3),
         ]);
         assert_eq!(out.len(), 2);
-        assert_eq!(out[0].severity, Severity::Note);
+        assert_eq!(out[0].severity(), Severity::Note);
         assert_eq!(out[0].payload["count"], 5);
         assert_eq!(out[0].message, "ignored `k` in `c` (5 times)");
         assert_eq!(out[1].payload["count"], 1);
@@ -479,7 +479,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "without payload identity")]
     fn warning_without_identity_is_a_bug() {
-        let d = Diagnostic::note(Code::new("LEF0003"), "w");
+        let d = Diagnostic::new(Code::note("LEF0003"), "w");
         let _ = fold_reader(vec![d]);
     }
 }

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use clap::builder::{BoolishValueParser, PossibleValuesParser, ValueParser};
 use clap::{Arg, ArgAction, ArgMatches, Command, ValueHint, value_parser};
 use sc_api::command::ErasedCommand;
-use sc_api::diag::{Code, Diagnostic};
+use sc_api::diag::Diagnostic;
 use sc_app::{BuildId, Registry};
 use sc_kernel::Ctx;
 use serde_json::{Map, Value};
@@ -372,8 +372,8 @@ pub fn command(reg: &Registry, build: &BuildId) -> Command {
 }
 
 fn mismatch(name: &str) -> Diagnostic {
-    Diagnostic::error(
-        Code::new("API0001"),
+    Diagnostic::new(
+        sc_api::diag::API0001,
         format!("the command line value of `--{name}` does not match its parameter type"),
     )
 }

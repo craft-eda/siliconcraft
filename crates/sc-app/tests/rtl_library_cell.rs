@@ -73,7 +73,7 @@ fn library_cell_instance_lowers_to_library_module() {
     let ex = b.finish(&[0]);
     let l = lower(&ex, &opts(), Some(libs)).unwrap_or_else(|d| panic!("{d:#?}"));
     assert!(
-        l.diags.iter().all(|d| d.severity != Severity::Error),
+        l.diags.iter().all(|d| d.severity() != Severity::Error),
         "{:?}",
         l.diags
     );
@@ -107,7 +107,7 @@ fn library_cell_instance_lowers_to_library_module() {
     // Without the library set, the same RTL is an error: the module is undefined.
     let d = lower(&ex, &opts(), None).unwrap_err();
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code.as_str(), "RTL0226");
+    assert_eq!(d[0].code().as_str(), "RTL0226");
 }
 
 /// Lowers `top` with one instance `u` of `cell`, and returns the codes that the verifier finds.
@@ -125,7 +125,10 @@ fn verify_codes(
         &Design::new().dp_regions,
         &sc_word::VerifyOptions::structural(0),
     );
-    r.diags.iter().map(|d| d.code.as_str().to_owned()).collect()
+    r.diags
+        .iter()
+        .map(|d| d.code().as_str().to_owned())
+        .collect()
 }
 
 #[test]

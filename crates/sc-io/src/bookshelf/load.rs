@@ -54,13 +54,13 @@ struct Errors {
 
 impl Errors {
     fn push(&mut self, d: Diagnostic) {
-        let key = d.code.as_str().to_owned();
+        let key = d.code().as_str().to_owned();
         let n = self.shown.entry(key.clone()).or_insert(0);
         if *n < CAP {
             *n += 1;
             self.list.push(d);
         } else {
-            self.hidden.entry(key).or_insert((d.code, 0)).1 += 1;
+            self.hidden.entry(key).or_insert((d.code().clone(), 0)).1 += 1;
         }
     }
 
@@ -70,7 +70,7 @@ impl Errors {
 
     fn finish(mut self) -> Vec<Diagnostic> {
         for (code, n) in self.hidden.into_values() {
-            self.list.push(Diagnostic::error(
+            self.list.push(Diagnostic::new(
                 code,
                 format!("{n} more errors of this code are not shown"),
             ));
@@ -85,7 +85,7 @@ fn short(s: &str) -> String {
 
 fn count(n: usize, what: &str) -> Result<u32, Diagnostic> {
     u32::try_from(n).map_err(|_| {
-        Diagnostic::error(
+        Diagnostic::new(
             BKS0116,
             format!("the design has {n} {what}, more than 4294967295"),
         )
@@ -104,7 +104,7 @@ pub fn site_size(b: &Bookshelf) -> Result<Option<(f64, f64)>, Diagnostic> {
     let want = (first.site_width, first.height);
     for (i, r) in b.rows.iter().enumerate() {
         if (r.site_width, r.height) != want {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 BKS0105,
                 format!(
                     "row {i} has site width {} and height {}, row 0 has {} and {}",
@@ -154,7 +154,7 @@ fn conv(dbu: DbuPerMicron, v: f64, what: &str, errs: &mut Errors) -> Option<Dbu>
         Ok(d) => Some(d),
         Err(e) => {
             let advice = scale_advice(dbu, v, &e);
-            errs.push(Diagnostic::error(BKS0109, format!("{what}: {e}{advice}")));
+            errs.push(Diagnostic::new(BKS0109, format!("{what}: {e}{advice}")));
             None
         }
     }
@@ -224,7 +224,7 @@ fn check_library(
     for (k, nm) in m.masters.iter().enumerate() {
         let name = format!("m{k}");
         let Some(cell) = libs.cell(&name) else {
-            errs.push(Diagnostic::error(
+            errs.push(Diagnostic::new(
                 BKS0114,
                 format!("the library has no cell `{name}`"),
             ));
@@ -233,7 +233,7 @@ fn check_library(
         let lm = libs.master(cell);
         let names: Vec<&str> = lm.pins.iter().map(|p| p.name.as_str()).collect();
         let Some(order) = pin_numbers(&names).filter(|p| p.len() == nm.pins.len()) else {
-            errs.push(Diagnostic::error(
+            errs.push(Diagnostic::new(
                 BKS0114,
                 format!(
                     "the pins of library cell `{name}` are not p0 to p{}",
@@ -247,7 +247,7 @@ fn check_library(
         if let (Some(w), Some(h)) = (w, h)
             && (w, h) != (lm.size.x, lm.size.y)
         {
-            errs.push(Diagnostic::error(
+            errs.push(Diagnostic::new(
                 BKS0114,
                 format!(
                     "library cell `{name}` is {} x {} DBU, the node size is {w} x {h}",
@@ -309,7 +309,7 @@ fn check_rows(b: &Bookshelf, dbu: DbuPerMicron, errs: &mut Errors) -> (Vec<Row>,
         if let (Ok(x0), Ok(y0), Ok(x1), Ok(y1)) = corners {
             Some(Rect::new(Point { x: x0, y: y0 }, Point { x: x1, y: y1 }))
         } else {
-            errs.push(Diagnostic::error(
+            errs.push(Diagnostic::new(
                 BKS0109,
                 "the rows reach beyond the DBU range of the database",
             ));
@@ -334,7 +334,7 @@ fn check_places(
     for p in &b.places {
         let name = short(&p.node.value);
         let Some(&i) = node_ix.get(p.node.value.as_str()) else {
-            errs.push(Diagnostic::error(
+            errs.push(Diagnostic::new(
                 BKS0101,
                 format!("`.pl` places node `{name}`, which `.nodes` does not list"),
             ));
@@ -343,7 +343,7 @@ fn check_places(
         let x = conv(dbu, p.at.0, &format!("`.pl` x of node `{name}`"), errs);
         let y = conv(dbu, p.at.1, &format!("`.pl` y of node `{name}`"), errs);
         if placed[i].is_some() {
-            errs.push(Diagnostic::error(
+            errs.push(Diagnostic::new(
                 BKS0104,
                 format!("`.pl` gives node `{name}` twice"),
             ));
@@ -366,7 +366,7 @@ fn check_places(
     }
     for (n, p) in b.nodes.iter().zip(&placed) {
         if p.is_none() {
-            errs.push(Diagnostic::error(
+            errs.push(Diagnostic::new(
                 BKS0102,
                 format!("node `{}` has no `.pl` line", short(&n.name.value)),
             ));
@@ -386,7 +386,7 @@ fn check_site(b: &Bookshelf, site: &Site, dbu: DbuPerMicron, errs: &mut Errors) 
             if let (Some(sw), Some(sh)) = (sw, sh)
                 && (sw, sh) != (site.size.x, site.size.y)
             {
-                errs.push(Diagnostic::error(
+                errs.push(Diagnostic::new(
                     BKS0114,
                     format!(
                         "the library site is {} x {} DBU, the rows have {sw} x {sh}",
@@ -402,7 +402,7 @@ fn check_net_names(b: &Bookshelf, errs: &mut Errors) {
     let mut seen: HashSet<&str> = HashSet::with_capacity(b.nets.len());
     for n in &b.nets {
         if !seen.insert(n.name.value.as_str()) {
-            errs.push(Diagnostic::error(
+            errs.push(Diagnostic::new(
                 BKS0103,
                 format!("net name `{}` is used twice", short(&n.name.value)),
             ));
@@ -425,7 +425,7 @@ fn check_net_pins(
             if m.pin_of[n][t] == Masters::UNKNOWN_NODE
                 || !node_ix.contains_key(p.node.value.as_str())
             {
-                errs.push(Diagnostic::error(
+                errs.push(Diagnostic::new(
                     BKS0101,
                     format!(
                         "net `{}` has a pin on node `{}`, which `.nodes` does not list",
@@ -443,7 +443,7 @@ fn check_net_pins(
 fn notes(b: &Bookshelf, no_offset: u64) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     if !b.rows.is_empty() {
-        out.push(Diagnostic::warning(
+        out.push(Diagnostic::new(
             BKS0107,
             "the reader ignores `Siteorient`: every row is stored with orientation N",
         ));
@@ -454,7 +454,7 @@ fn notes(b: &Bookshelf, no_offset: u64) -> Vec<Diagnostic> {
         .filter(|r| r.sites == 1 && r.site_spacing.to_bits() != r.site_width.to_bits())
         .count();
     if spaced > 0 {
-        out.push(Diagnostic::note(
+        out.push(Diagnostic::new(
             BKS0119,
             format!(
                 "{spaced} rows of one site have a `Sitespacing` other than the `Sitewidth`; the spacing is not kept"
@@ -462,7 +462,7 @@ fn notes(b: &Bookshelf, no_offset: u64) -> Vec<Diagnostic> {
         ));
     }
     if no_offset > 0 {
-        out.push(Diagnostic::note(
+        out.push(Diagnostic::new(
             BKS0108,
             format!("{no_offset} pins have no offset and sit at the node centre"),
         ));
@@ -488,12 +488,12 @@ fn validate<'a>(
         || !d.insts.is_empty()
         || !d.nets.is_empty()
     {
-        return Err(vec![Diagnostic::error(
+        return Err(vec![Diagnostic::new(
             BKS0106,
             "the design already has a netlist or a library set",
         )]);
     }
-    let mismatch = |what: String| vec![Diagnostic::error(BKS0114, what)];
+    let mismatch = |what: String| vec![Diagnostic::new(BKS0114, what)];
     let n_nodes = count(b.nodes.len(), "nodes").map_err(|d| vec![d])?;
     let n_nets = count(b.nets.len(), "nets").map_err(|d| vec![d])?;
     let rows_n = count(b.rows.len(), "rows").map_err(|d| vec![d])?;
@@ -642,7 +642,7 @@ fn apply(
         txn.set_die(plan.die).map_err(|e| db(&e))?;
     }
     Ok((outside > 0).then(|| {
-        Diagnostic::note(
+        Diagnostic::new(
             BKS0113,
             format!(
                 "{outside} fixed nodes do not lie fully inside the die, the bounding box of the rows"
@@ -730,7 +730,7 @@ mod tests {
         assert_eq!(count(7, "nodes").unwrap(), 7);
         let n = usize::try_from(u64::from(u32::MAX) + 1).unwrap();
         let e = count(n, "net pins").unwrap_err();
-        assert_eq!(e.code.as_str(), "BKS0116");
+        assert_eq!(e.code().as_str(), "BKS0116");
         assert!(e.message.contains("4294967296 net pins"), "{}", e.message);
     }
 }

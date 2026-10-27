@@ -222,7 +222,7 @@ fn liberty_library_has_fixed_sclib_bytes() {
     let errors: Vec<_> = b
         .diags
         .iter()
-        .filter(|d| d.severity == sc_api::diag::Severity::Error)
+        .filter(|d| d.severity() == sc_api::diag::Severity::Error)
         .collect();
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(b.library.masters.len(), 4);

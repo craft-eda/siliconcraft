@@ -45,7 +45,7 @@ pub(crate) fn check(lib: (&str, &Library), lefs: &[(&str, &Lef)], ctx: &mut Ctx)
     for cell in &lib.cells {
         if !seen.insert(cell.name.as_str()) {
             ctx.push(
-                Diagnostic::error(LB0005, format!("duplicate cell `{}`", cell.name))
+                Diagnostic::new(LB0005, format!("duplicate cell `{}`", cell.name))
                     .at(cell.span.loc(lib_file)),
             );
             continue;
@@ -53,7 +53,7 @@ pub(crate) fn check(lib: (&str, &Library), lefs: &[(&str, &Lef)], ctx: &mut Ctx)
         match macros.get(cell.name.as_str()) {
             Some(&(lef_file, m)) => pins(cell, lib_file, m, lef_file, ctx),
             None => ctx.push(
-                Diagnostic::error(
+                Diagnostic::new(
                     LB0003,
                     format!("Liberty cell `{}` has no LEF macro", cell.name),
                 )
@@ -105,7 +105,7 @@ fn pins(cell: &Cell, lib_file: &str, m: &Macro, lef_file: &str, ctx: &mut Ctx) {
                 && !lib_dir.eq_ignore_ascii_case(lef_dir)
             {
                 ctx.push(
-                    Diagnostic::warning(
+                    Diagnostic::new(
                         LB0038,
                         format!(
                             "pin `{}` of `{}`: LEF DIRECTION is {} but Liberty direction is {}; \
@@ -123,7 +123,7 @@ fn pins(cell: &Cell, lib_file: &str, m: &Macro, lef_file: &str, ctx: &mut Ctx) {
         }
         if !lef_signal.contains(p.name.as_str()) {
             ctx.push(
-                Diagnostic::error(
+                Diagnostic::new(
                     LB0004,
                     format!(
                         "pin `{}` of `{}` is in Liberty but not in LEF",
@@ -138,7 +138,7 @@ fn pins(cell: &Cell, lib_file: &str, m: &Macro, lef_file: &str, ctx: &mut Ctx) {
     for p in &m.pins {
         if !is_power(p.use_.as_deref()) && !lib_signal.contains(p.name.as_str()) {
             ctx.push(
-                Diagnostic::error(
+                Diagnostic::new(
                     LB0004,
                     format!(
                         "pin `{}` of `{}` is in LEF but not in Liberty",
@@ -153,7 +153,7 @@ fn pins(cell: &Cell, lib_file: &str, m: &Macro, lef_file: &str, ctx: &mut Ctx) {
     for g in &cell.pg_pins {
         if !lef_power.contains(g.name.as_str()) {
             ctx.push(
-                Diagnostic::error(
+                Diagnostic::new(
                     LB0042,
                     format!(
                         "pg_pin `{}` of `{}` has no LEF POWER or GROUND pin",
@@ -191,7 +191,7 @@ mod tests {
     const BUF_LEF: &str = "MACRO buf\n CLASS CORE ;\n SIZE 1 BY 2 ;\n PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n END A\n PIN X\n DIRECTION OUTPUT ;\n USE SIGNAL ;\n END X\n PIN VPWR\n DIRECTION INOUT ;\n USE POWER ;\n END VPWR\nEND buf\n";
 
     fn codes(d: &[Diagnostic]) -> Vec<&str> {
-        d.iter().map(|d| d.code.as_str()).collect()
+        d.iter().map(|d| d.code().as_str()).collect()
     }
 
     #[test]
@@ -220,7 +220,7 @@ mod tests {
             BUF_LEF,
         );
         assert_eq!(codes(&d), ["LB0038"]);
-        assert_eq!(d[0].severity, sc_api::diag::Severity::Warning);
+        assert_eq!(d[0].severity(), sc_api::diag::Severity::Warning);
         let m = &d[0].message;
         assert!(m.contains("INPUT") && m.contains("output"), "{m}");
         assert!(m.contains("Liberty is used"), "{m}");
@@ -347,12 +347,12 @@ mod tests {
         assert!((li1.r_kohm_per_um.unwrap() - 12.8 / 0.17 / 1000.0).abs() < 1e-12);
         let errors: Vec<_> = d
             .iter()
-            .filter(|d| d.severity == sc_api::diag::Severity::Error)
+            .filter(|d| d.severity() == sc_api::diag::Severity::Error)
             .collect();
         assert_eq!(errors.len(), 0, "{errors:?}");
-        let all: Vec<_> = d.iter().map(|d| d.code.as_str()).collect();
+        let all: Vec<_> = d.iter().map(|d| d.code().as_str()).collect();
         assert_eq!(all, ["LB0012"]);
-        let note = d.iter().find(|d| d.code.as_str() == "LB0012").unwrap();
+        let note = d.iter().find(|d| d.code().as_str() == "LB0012").unwrap();
         assert_eq!(note.payload["count"], 9);
     }
 }

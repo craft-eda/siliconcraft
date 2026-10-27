@@ -23,7 +23,7 @@ use crate::def::{Version, constructs};
 type R<T> = Result<T, Diagnostic>;
 
 fn fail<T>(code: Code, msg: impl Into<String>) -> R<T> {
-    Err(Diagnostic::error(code, msg))
+    Err(Diagnostic::new(code, msg))
 }
 
 /// DEF text and the notes about what it leaves out.
@@ -53,7 +53,7 @@ impl Notes {
         self.0
             .into_values()
             .map(|(code, count, msg)| {
-                Diagnostic::note(code, format!("{msg} ({})", crate::coverage::times(count)))
+                Diagnostic::new(code, format!("{msg} ({})", crate::coverage::times(count)))
                     .with_payload(serde_json::json!({ "count": count }))
             })
             .collect()
@@ -945,7 +945,7 @@ END DESIGN
         output(db, v)
             .notes
             .iter()
-            .map(|n| n.code.as_str().to_owned())
+            .map(|n| n.code().as_str().to_owned())
             .collect()
     }
 
@@ -961,10 +961,10 @@ END DESIGN
         let _ = txn.commit("def");
         diags.extend(more);
         assert!(
-            diags.iter().all(|d| d.code != DEF0008),
+            diags.iter().all(|d| d.code() != DEF0008),
             "{diags:#?}\n{text}"
         );
-        let unexpected: Vec<_> = diags.iter().filter(|d| d.code != DEF0013).collect();
+        let unexpected: Vec<_> = diags.iter().filter(|d| d.code() != DEF0013).collect();
         assert!(unexpected.is_empty(), "{unexpected:#?}\n{text}");
         (text, db2)
     }
@@ -1181,14 +1181,14 @@ END DESIGN
         let mut txn = db.begin();
         txn.add_module("sub");
         let _ = txn.commit("sub");
-        assert_eq!(error(&db, Version::V5_8).code, DEF0201);
+        assert_eq!(error(&db, Version::V5_8).code(), DEF0201);
         // An instance of a module is not flat either, even when the module is the top.
         let mut db = build(RICH);
         let top = design(&db).top.unwrap();
         let mut txn = db.begin();
         txn.add_inst("h", top, MasterRef::Module(top)).unwrap();
         let _ = txn.commit("h");
-        assert_eq!(error(&db, Version::V5_8).code, DEF0201);
+        assert_eq!(error(&db, Version::V5_8).code(), DEF0201);
     }
 
     fn net_named(db: &Db, name: &str) -> NetId {
@@ -1207,7 +1207,7 @@ END DESIGN
         txn.set_net_constant(n3, Some(true)).unwrap();
         let _ = txn.commit("const");
         // A port is on the net.
-        assert_eq!(error(&db, Version::V5_8).code, DEF0205);
+        assert_eq!(error(&db, Version::V5_8).code(), DEF0205);
         // A live instance pin on a constant net.
         let mut db = build(RICH);
         let d = design(&db);
@@ -1221,7 +1221,7 @@ END DESIGN
         let pin = *txn.design().pins_of(u4).first().unwrap();
         txn.connect(pin, Some(c0)).unwrap();
         let _ = txn.commit("tie");
-        assert_eq!(error(&db, Version::V6_0).code, DEF0205);
+        assert_eq!(error(&db, Version::V6_0).code(), DEF0205);
     }
 
     /// #147: an unplaced instance and I/O pin store one position and a one-site row stores
@@ -1280,7 +1280,7 @@ END DESIGN
         let _ = txn.commit("notes");
         let out = output(&db, Version::V5_8);
         assert!(!out.text.contains("<const0>"), "{}", out.text);
-        let codes: Vec<_> = out.notes.iter().map(|n| n.code.as_str()).collect();
+        let codes: Vec<_> = out.notes.iter().map(|n| n.code().as_str()).collect();
         assert_eq!(codes, ["DEF0211", "DEF0212"]);
         assert!(out.notes.iter().all(|n| n.payload["count"] == 1));
         assert!(out.notes.iter().all(|n| n.message.ends_with("(1 time)")));
@@ -1290,7 +1290,7 @@ END DESIGN
     #[allow(clippy::too_many_lines, reason = "one case per error code")]
     fn errors() {
         let db = build(RICH);
-        assert_eq!(error(&db, Version::V5_7).code, DEF0204);
+        assert_eq!(error(&db, Version::V5_7).code(), DEF0204);
         let top = design(&db).top.unwrap();
         let edit = |f: &dyn Fn(&mut sc_db::Txn<'_>)| {
             let mut db = build(RICH);
@@ -1299,10 +1299,10 @@ END DESIGN
             let _ = txn.commit("edit");
             db
         };
-        let code = |db: &Db, v| error(db, v).code;
+        let code = |db: &Db, v| error(db, v).code().clone();
         // No top module, no die area.
         assert_eq!(
-            write(&Design::new(), Version::V5_8).unwrap_err().code,
+            write(&Design::new(), Version::V5_8).unwrap_err().code(),
             DEF0207
         );
         let d = edit(&|t| t.set_die(None).unwrap());
@@ -1724,7 +1724,7 @@ END DESIGN
                 // A placed pin without a shape has no DEF form in either version.
                 for v in [Version::V5_8, Version::V6_0] {
                     let e = write(&design(&db), v).unwrap_err();
-                    prop_assert_eq!(e.code, DEF0206);
+                    prop_assert_eq!(e.code(), DEF0206);
                 }
                 return Ok(());
             }

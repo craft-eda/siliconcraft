@@ -59,7 +59,6 @@ impl Sink for JsonlSink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_api::diag::Code;
     use sc_api::event::{EventBody, StepStatus, TaskKey};
     use std::collections::BTreeMap;
 
@@ -77,7 +76,10 @@ mod tests {
                 body: EventBody::Diagnostic {
                     task: Some(TaskKey(2)),
                     seq: 0,
-                    diagnostic: Box::new(Diagnostic::note(Code::new("API0001"), "hello")),
+                    diagnostic: Box::new(
+                        Diagnostic::new(sc_api::diag::API0001, "hello")
+                            .with_severity(sc_api::diag::Severity::Note),
+                    ),
                 },
             },
             Event {
@@ -108,6 +110,6 @@ mod tests {
     fn create_in_missing_dir_is_io_error() {
         let t = tempfile::tempdir().unwrap();
         let e = JsonlSink::create(&t.path().join("no/such/events.jsonl")).unwrap_err();
-        assert_eq!(e.code.as_str(), "IO0002");
+        assert_eq!(e.code().as_str(), "IO0002");
     }
 }

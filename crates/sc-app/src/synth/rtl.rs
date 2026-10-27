@@ -102,7 +102,7 @@ impl Command<Ctx> for RtlReadCmd {
 
     fn run(&self, ctx: &mut Ctx, p: RtlReadParams) -> Result<RtlRead, Diagnostic> {
         if ctx.db.snapshot().design.ext::<Rtl>(&RTL).is_some() {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 RTL_ALREADY_READ,
                 "the design already holds RTL sources",
             ));
@@ -212,7 +212,7 @@ fn parse_roots(specs: &[String]) -> Result<Vec<Root>, Vec<Diagnostic>> {
                 name: name.to_owned(),
                 dir: dir.to_owned(),
             }),
-            _ => diags.push(Diagnostic::error(
+            _ => diags.push(Diagnostic::new(
                 ROOT_SPEC,
                 format!(
                     "root {} is not `NAME=DIR`: NAME uses only A-Z a-z 0-9 . _ - and is not \
@@ -258,7 +258,7 @@ fn logical_files(files: &[String], roots: &[Root]) -> Vec<(String, String)> {
 fn read_file(host: &str, logical: &str, diags: &mut Vec<Diagnostic>) -> Option<String> {
     match std::fs::metadata(host) {
         Ok(m) if m.len() > u64::from(u32::MAX) => {
-            diags.push(Diagnostic::error(
+            diags.push(Diagnostic::new(
                 IO0001,
                 format!("`{logical}` is longer than {} bytes", u32::MAX),
             ));
@@ -266,7 +266,7 @@ fn read_file(host: &str, logical: &str, diags: &mut Vec<Diagnostic>) -> Option<S
         }
         Ok(_) => {}
         Err(e) => {
-            diags.push(Diagnostic::error(
+            diags.push(Diagnostic::new(
                 IO0002,
                 format!("cannot read `{logical}`: {e}"),
             ));
@@ -276,7 +276,7 @@ fn read_file(host: &str, logical: &str, diags: &mut Vec<Diagnostic>) -> Option<S
     let bytes = match std::fs::read(host) {
         Ok(b) => b,
         Err(e) => {
-            diags.push(Diagnostic::error(
+            diags.push(Diagnostic::new(
                 IO0002,
                 format!("cannot read `{logical}`: {e}"),
             ));
@@ -286,7 +286,7 @@ fn read_file(host: &str, logical: &str, diags: &mut Vec<Diagnostic>) -> Option<S
     match String::from_utf8(bytes) {
         Ok(t) => Some(t),
         Err(e) => {
-            diags.push(Diagnostic::error(
+            diags.push(Diagnostic::new(
                 SOURCE_NOT_UTF8,
                 format!(
                     "`{logical}` is not UTF-8: the first invalid byte is at offset {}",

@@ -93,7 +93,7 @@ pub struct SectionRegistry {
 }
 
 fn invalid(name: &str, rule: &str) -> Diagnostic {
-    Diagnostic::error(
+    Diagnostic::new(
         DB0301,
         format!("extension definition \"{name}\" is not valid: {rule}"),
     )
@@ -540,7 +540,7 @@ mod tests {
 
     fn rejected(reg: &mut SectionRegistry, def: &'static ExtensionDef, rule: &str) {
         let d = reg.register(def).unwrap_err();
-        assert_eq!(d.code.as_str(), "DB0301", "{}", def.name);
+        assert_eq!(d.code().as_str(), "DB0301", "{}", def.name);
         assert!(d.message.contains(rule), "{} not in {}", rule, d.message);
     }
 
@@ -649,7 +649,7 @@ mod tests {
                 section: "test.a".into()
             }
         );
-        assert_eq!(Diagnostic::from(e).code.as_str(), "DB0108");
+        assert_eq!(Diagnostic::from(e).code().as_str(), "DB0108");
     }
 
     /// Writes the core sections of an empty design and `extra`, sorted.
@@ -678,7 +678,7 @@ mod tests {
         let w = craft(&dir.path().join("a"), vec![only_a]);
         let e = read_owned(&w.file, &reg()).unwrap_err();
         let d = Diagnostic::from(e);
-        assert_eq!(d.code.as_str(), "DB0106");
+        assert_eq!(d.code().as_str(), "DB0106");
         assert!(d.message.contains("test.strings.bytes"), "{}", d.message);
     }
 
@@ -699,7 +699,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let w = craft(&dir.path().join("a"), secs);
         let d = Diagnostic::from(read_owned(&w.file, &reg()).unwrap_err());
-        assert_eq!(d.code.as_str(), "DB0106");
+        assert_eq!(d.code().as_str(), "DB0106");
         assert!(d.message.contains("test.a"), "{}", d.message);
         assert!(d.message.contains("wrong kind"), "{}", d.message);
     }
@@ -744,7 +744,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let written = write_to(&db, &dir.path().join("a"));
         let diag = Diagnostic::from(read_owned(&written.file, &reg()).unwrap_err());
-        assert_eq!(diag.code.as_str(), "DB0106");
+        assert_eq!(diag.code().as_str(), "DB0106");
         assert!(diag.message.contains("not allowed"), "{}", diag.message);
         // A tag below the row count loads, even when the region is dead.
         let mut val = (*value(&TEST, 2)).clone();

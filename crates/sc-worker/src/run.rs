@@ -75,14 +75,14 @@ impl<'a> WorkerEnv<'a> {
             .as_deref()
             .and_then(|w| w.downcast_ref::<Workers>())
             .ok_or_else(|| {
-                Diagnostic::error(
+                Diagnostic::new(
                     codes::NOT_PINNED,
                     "workers are not available to this command: no worker set is loaded; \
                      set SC_WORKERS to a workers.json",
                 )
             })?;
         let scratch = env.scratch.as_deref().ok_or_else(|| {
-            Diagnostic::error(
+            Diagnostic::new(
                 codes::NO_SCRATCH,
                 "no scratch folder for worker jobs: the command ran outside a session that gives one",
             )
@@ -97,7 +97,7 @@ impl<'a> WorkerEnv<'a> {
 }
 
 fn bad_name(what: &str, name: &str) -> Diagnostic {
-    Diagnostic::error(
+    Diagnostic::new(
         crate::codes::BAD_NAME,
         format!(
             "{what} `{name}` is not valid: use A-Z a-z 0-9 . _ - and not `.` or `..`, and each name once"
@@ -136,7 +136,7 @@ fn check_names(task: &str, req: &Request) -> Result<(), Diagnostic> {
 
 /// `path` is named relative to the scratch directory: the job directory name, then the file.
 fn dir_error(what: &str, path: &Path, e: &std::io::Error) -> Diagnostic {
-    Diagnostic::error(codes::JOB_DIR, format!("{what} {}: {e}", path.display()))
+    Diagnostic::new(codes::JOB_DIR, format!("{what} {}: {e}", path.display()))
 }
 
 /// The job directory `dir`, named relative to the scratch directory.
@@ -220,7 +220,7 @@ fn with_context(d: Diagnostic, dir: &Path, scratch: &Path) -> Diagnostic {
 fn wait(running: &mut Running, env: &WorkerEnv<'_>, name: &str) -> Result<ExitStatus, Diagnostic> {
     let start = std::time::Instant::now();
     let io = |e: std::io::Error| {
-        Diagnostic::error(
+        Diagnostic::new(
             codes::CANNOT_START,
             format!("worker `{name}` wait failed: {e}"),
         )
@@ -236,7 +236,7 @@ fn wait(running: &mut Running, env: &WorkerEnv<'_>, name: &str) -> Result<ExitSt
         }
         if start.elapsed() >= env.limits.hang_guard {
             running.kill();
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 codes::HANG_GUARD,
                 format!(
                     "worker `{name}` ran longer than the hang guard of {} s and was killed",
@@ -300,7 +300,7 @@ fn spawn(pin_path: &Path, name: &str, args: &[String], dir: &Path) -> Result<Run
             ended: false,
         })
         .map_err(|e| {
-            Diagnostic::error(
+            Diagnostic::new(
                 codes::CANNOT_START,
                 format!(
                     "worker `{name}` cannot start (binary {}): {e}",
@@ -324,7 +324,7 @@ fn collect(dir: &Path, status: ExitStatus, outputs: &[String]) -> Result<Respons
                 files.insert(name.clone(), bytes);
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(Diagnostic::error(
+                return Err(Diagnostic::new(
                     codes::OUTPUT_MISSING,
                     format!("worker did not write the declared output `{name}`"),
                 ));
@@ -404,7 +404,7 @@ fn run_in<E: Exchange>(
     let mut running = spawn(pin_path, name, &req.args, dir)?;
     let status = wait(&mut running, env, name)?;
     if let Some(sig) = status.signal() {
-        return Err(Diagnostic::error(
+        return Err(Diagnostic::new(
             codes::CRASHED,
             format!("worker `{name}` ended on signal {sig}"),
         )

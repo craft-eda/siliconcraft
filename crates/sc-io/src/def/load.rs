@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use sc_api::diag::{Code, Diagnostic, Severity};
+use sc_api::diag::{Code, Diagnostic};
 use sc_core::geom::{Orient, Point, Rect};
 use sc_core::id::{InstId, LayerId, LibCellId, NetId, PortId, RegionId};
 use sc_db::{
@@ -195,7 +195,7 @@ pub(super) struct Loader<'a> {
 impl Loader<'_> {
     pub(super) fn err(&mut self, code: Code, span: Span, msg: impl Into<String>) {
         self.diags
-            .push(Diagnostic::error(code, msg).at(span.loc(self.file)));
+            .push(Diagnostic::new(code, msg).at(span.loc(self.file)));
     }
 
     pub(super) fn fail<T>(&mut self, code: Code, span: Span, msg: impl Into<String>) -> Step<T> {
@@ -204,8 +204,7 @@ impl Loader<'_> {
     }
 
     pub(super) fn note(&mut self, code: Code, context: &str, name: &str, span: Span, msg: &str) {
-        self.folds
-            .add(code, Severity::Note, context, name, span, || msg.to_owned());
+        self.folds.add(code, context, name, span, || msg.to_owned());
     }
 
     /// Maps a database error to a diagnostic at `span`.
@@ -738,7 +737,7 @@ impl Loader<'_> {
                     bad = true;
                 } else if hits.is_empty() {
                     self.diags.push(
-                        Diagnostic::warning(
+                        Diagnostic::new(
                             DEF0119,
                             format!(
                                 "group `{}`: `{}` matches no component",
@@ -817,7 +816,7 @@ fn load_with(
 ) -> Result<(DefSummary, Vec<Diagnostic>), Vec<Diagnostic>> {
     let span = def.design.span;
     let fail =
-        |code: Code, msg: &str| Err(vec![Diagnostic::error(code, msg).at(span.loc(&def.file))]);
+        |code: Code, msg: &str| Err(vec![Diagnostic::new(code, msg).at(span.loc(&def.file))]);
     let Some(libs) = txn.design().libs.clone() else {
         return fail(DEF0113, "the design has no library set");
     };
@@ -837,7 +836,7 @@ fn load_with(
     };
     let Some(factor) = factor else {
         return Err(vec![
-            Diagnostic::error(
+            Diagnostic::new(
                 DEF0006,
                 format!(
                     "DEF units of {} per micron do not divide the library units of {lib_dbu}",
@@ -1164,6 +1163,7 @@ impl Loader<'_> {
 pub(in crate::def) mod tests {
     use std::sync::Arc;
 
+    use sc_api::diag::Severity;
     use sc_core::id::{FootprintId, SiteId};
     use sc_db::library::{
         DelayKind, Direction, Footprint, Layer, LayerKind, Library, Master, MasterClass, MasterPin,
@@ -1362,11 +1362,11 @@ pub(in crate::def) mod tests {
     }
 
     pub(in crate::def) fn codes(d: &[Diagnostic]) -> Vec<&str> {
-        d.iter().map(|x| x.code.as_str()).collect()
+        d.iter().map(|x| x.code().as_str()).collect()
     }
 
     pub(in crate::def) fn has(d: &[Diagnostic], code: &Code) -> usize {
-        d.iter().filter(|x| x.code == *code).count()
+        d.iter().filter(|x| x.code() == *code).count()
     }
 
     pub(in crate::def) const NETLIST: &str = "COMPONENTS 2 ;\n - u1 BUF + PLACED ( 1000 2000 ) FS ;\n - u2 INV + UNPLACED ;\nEND COMPONENTS\nPINS 2 ;\n - a + NET n1 + DIRECTION INPUT + LAYER M2 ( -50 0 ) ( 50 100 ) + PLACED ( 500 0 ) N ;\n - y + NET n2 + DIRECTION OUTPUT ;\nEND PINS\nNETS 3 ;\n - n1 ( PIN a ) ( u1 A ) ;\n - n2 ( u1 Y ) ( u2 A ) ( PIN y ) ;\n - n3 ( u2 Y ) ;\nEND NETS\n";
@@ -1383,7 +1383,7 @@ pub(in crate::def) mod tests {
                 unplaced: 1
             }
         );
-        assert!(diags.iter().all(|d| d.severity != Severity::Error));
+        assert!(diags.iter().all(|d| d.severity() != Severity::Error));
         let d = db.snapshot().design;
         let top = d.top.unwrap();
         assert_eq!(db.name(*d.modules.name.get(top.raw())), "top");
@@ -1740,7 +1740,7 @@ pub(in crate::def) mod tests {
         let d = db.snapshot().design;
         assert_eq!(d.nets.len(), 2);
         assert!((0..2).all(|i| d.nets.constant_of(sc_core::id::NetId::new(i)).is_none()));
-        let notes: Vec<_> = diags.iter().filter(|x| x.code == DEF0124).collect();
+        let notes: Vec<_> = diags.iter().filter(|x| x.code() == DEF0124).collect();
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].payload["count"], 2);
     }
@@ -1754,12 +1754,12 @@ pub(in crate::def) mod tests {
             PlaceStatus::Fixed
         );
         assert_eq!(has(&diags, &DEF0120), 1);
-        let n = diags.iter().find(|x| x.code == DEF0120).unwrap();
+        let n = diags.iter().find(|x| x.code() == DEF0120).unwrap();
         assert_eq!(n.payload["count"], 1);
         // A COVER pin and a COVER component are two uses of the same note.
         let rest = "COMPONENTS 1 ;\n - u1 BUF + COVER ( 0 0 ) N ;\nEND COMPONENTS\nPINS 1 ;\n - p + NET n + DIRECTION INPUT + COVER ( 0 0 ) N ;\nEND PINS\n";
         let (_, _, diags) = load_ok(&body(rest));
-        let n: Vec<_> = diags.iter().filter(|x| x.code == DEF0120).collect();
+        let n: Vec<_> = diags.iter().filter(|x| x.code() == DEF0120).collect();
         assert_eq!(n.len(), 2, "one note per context: {n:#?}");
         assert!(n.iter().all(|x| x.payload["count"] == 1));
     }
@@ -1790,7 +1790,7 @@ pub(in crate::def) mod tests {
         assert_eq!(txn.design().io_pins.len(), 2);
         let notes = l.folds.finish("t.def");
         assert_eq!(codes(&notes), ["DEF0112"]);
-        assert_eq!(notes[0].severity, Severity::Note);
+        assert_eq!(notes[0].severity(), Severity::Note);
         assert_eq!(notes[0].payload["count"], 1);
     }
 
@@ -1814,9 +1814,9 @@ pub(in crate::def) mod tests {
         let rest = "COMPONENTS 2 ;\n - h|u1 BUF + PLACED ( 0 0 ) N ;\n - u2 INV + PLACED ( 460 0 ) N ;\nEND COMPONENTS\nPINS 1 ;\n - p|q + NET m|n + DIRECTION INPUT ;\nEND PINS\nNETS 1 ;\n - m|n ( PIN p|q ) ( h|u1 A ) ;\nEND NETS\n";
         let src = body(rest).replace("DIVIDERCHAR \"/\"", "DIVIDERCHAR \"|\"");
         let (db, _, diags) = load_ok(&src);
-        let n: Vec<_> = diags.iter().filter(|x| x.code == DEF0132).collect();
+        let n: Vec<_> = diags.iter().filter(|x| x.code() == DEF0132).collect();
         assert_eq!(n.len(), 1, "{diags:#?}");
-        assert_eq!(n[0].severity, sc_api::diag::Severity::Note);
+        assert_eq!(n[0].severity(), sc_api::diag::Severity::Note);
         // The component, the pin and the net: three names with the divider.
         assert_eq!(n[0].payload["count"], 3);
         assert!(n[0].message.contains('|') && n[0].message.contains('/'));
@@ -1972,7 +1972,7 @@ pub(in crate::def) mod tests {
         let d = db.snapshot().design;
         assert_eq!(*d.blockages.kind.get(0), BlockageKind::PlacementSoft);
         assert_eq!(*d.blockages.max_density.get(0), 0.0);
-        let n: Vec<_> = diags.iter().filter(|x| x.code == DEF0127).collect();
+        let n: Vec<_> = diags.iter().filter(|x| x.code() == DEF0127).collect();
         assert_eq!(n.len(), 1);
         assert_eq!(n[0].payload["count"], 1);
         assert!(n[0].message.contains("6.0 p549"));
@@ -1983,8 +1983,8 @@ pub(in crate::def) mod tests {
         let rest = "PINS 1 ;\n - p + NET n + DIRECTION FEEDTHRU ;\nEND PINS\n";
         let (db, _, diags) = load_ok(&body(rest));
         assert_eq!(*db.snapshot().design.ports.dir.get(0), PortDir::Inout);
-        assert!(diags.iter().all(|x| x.code != crate::codes::DEF0003));
-        let n: Vec<_> = diags.iter().filter(|x| x.code == DEF0127).collect();
+        assert!(diags.iter().all(|x| x.code() != crate::codes::DEF0003));
+        let n: Vec<_> = diags.iter().filter(|x| x.code() == DEF0127).collect();
         assert_eq!((n.len(), n[0].payload["count"].clone()), (1, 1.into()));
     }
 
@@ -2019,9 +2019,9 @@ pub(in crate::def) mod tests {
         let (db, _, diags) = load_ok(&body(&format!(
             "{comps}GROUPS 1 ;\n - g w* ;\nEND GROUPS\n"
         )));
-        let w: Vec<_> = diags.iter().filter(|x| x.code == DEF0119).collect();
+        let w: Vec<_> = diags.iter().filter(|x| x.code() == DEF0119).collect();
         assert_eq!(w.len(), 1);
-        assert_eq!(w[0].severity, Severity::Warning);
+        assert_eq!(w[0].severity(), Severity::Warning);
         assert_eq!(db.snapshot().design.groups.len(), 1);
         // A literal name that is not a component is an error.
         let e = load_err(&body(&format!(

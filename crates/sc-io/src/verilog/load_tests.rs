@@ -135,11 +135,11 @@ fn fail(files: &[&str], top: Option<&str>) -> Vec<Diagnostic> {
 }
 
 fn codes(d: &[Diagnostic]) -> Vec<&str> {
-    d.iter().map(|d| d.code.as_str()).collect()
+    d.iter().map(|d| d.code().as_str()).collect()
 }
 
 fn count(d: &[Diagnostic], code: &str) -> usize {
-    d.iter().filter(|d| d.code.as_str() == code).count()
+    d.iter().filter(|d| d.code().as_str() == code).count()
 }
 
 fn module_names(d: &Design) -> Vec<String> {

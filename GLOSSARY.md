@@ -54,7 +54,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Grain | The default leaf size of a parallel reduction (4096 items), a data partition that does not depend on the thread count. | `kernel::GRAIN` |
 | Group | A set of instances that belong together, optionally bound to a region. An instance is in at most one group. | `db::GroupTable` |
 | Hang guard | The wall-clock limit of one worker job. Reaching it fails the step and never changes a result. | `worker.hang_guard` |
-| Hermetic mode | `--hermetic`: a run that rejects determinism opt-outs and Python hooks, and where a backend fallback becomes the error `KRN0008`, an unknown build id the error `APP0302` and a resume checkpoint from another build the error `APP0603`. Used in CI and Bazel. | |
+| Hermetic mode | `--hermetic`: a run that rejects determinism opt-outs and Python hooks, and where a backend fallback becomes the error `KRN0008`, an unknown build id the error `APP0307` and a resume checkpoint from another build the error `APP0605`. Used in CI and Bazel. | |
 | High-water mark | The next free ID of a table, which only grows, so IDs are never reused. | `db::HighWater` |
 | I/O pin | The physical pin of a top-module port: a layer, a shape relative to its location, the location, an orientation and a placement status. A port can have several. | `db::IoPinTable` |
 | Identity tuple | The tool version (the build id), the CPU architecture, the instruction set level and the worker pins. Together with inputs, semantic knobs and seed, it fixes a run's deterministic outputs. | `app::config::Identity` |

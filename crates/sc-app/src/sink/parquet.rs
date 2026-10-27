@@ -300,6 +300,6 @@ mod tests {
     fn create_in_missing_dir_is_io_error() {
         let t = tempfile::tempdir().unwrap();
         let e = ParquetSink::create(&t.path().join("no/such/m.parquet")).unwrap_err();
-        assert_eq!(e.code.as_str(), "IO0002");
+        assert_eq!(e.code().as_str(), "IO0002");
     }
 }

@@ -78,7 +78,7 @@ fn run(l: &Lowered, ins: &[(&str, u128)]) -> std::collections::BTreeMap<String, 
 
 /// The diagnostics of a code.
 fn of<'d>(diags: &'d [Diagnostic], code: &sc_api::diag::Code) -> Vec<&'d Diagnostic> {
-    diags.iter().filter(|d| d.code == *code).collect()
+    diags.iter().filter(|d| d.code() == *code).collect()
 }
 
 /// A span of `test.sv` that the test can find in a message.
@@ -221,8 +221,8 @@ fn overlapping_drivers_is_rtl0202() {
     set_assign_span(&mut ex, 0, 1, at(30, 40));
     let d = errors(&ex);
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, RTL0202);
-    assert_eq!(d[0].severity, Severity::Error);
+    assert_eq!(d[0].code(), RTL0202);
+    assert_eq!(d[0].severity(), Severity::Error);
     assert_eq!(
         d[0].message,
         "bits [2:2] of `y` have more than one driver: the continuous assignment at \
@@ -265,7 +265,7 @@ fn input_port_and_whole_variable_drivers_overlap() {
     set_assign_span(&mut ex, 0, 0, at(5, 9));
     let d = errors(&ex);
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, RTL0202);
+    assert_eq!(d[0].code(), RTL0202);
     assert!(
         d[0].message.starts_with(
             "bits [3:0] of `a` have more than one driver: the input port `a` at test.sv:0..0 and \
@@ -294,7 +294,7 @@ fn input_port_and_whole_variable_drivers_overlap() {
     m.done();
     let d = errors(&b.finish(&[0]));
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, RTL0202);
+    assert_eq!(d[0].code(), RTL0202);
     assert!(
         d[0].message
             .starts_with("bits [3:3] of `y` have more than one driver"),
@@ -377,7 +377,7 @@ fn undriven_read_by_type() {
     );
     let w: Vec<&Diagnostic> = of(&l.diags, &RTL0203);
     assert_eq!(w.len(), 3, "{:#?}", l.diags);
-    assert!(w.iter().all(|d| d.severity == Severity::Warning));
+    assert!(w.iter().all(|d| d.severity() == Severity::Warning));
     assert_eq!(
         w[0].message,
         "bits [3:0] of `u4` are read and never driven; they read as don't care, as x is \
@@ -501,8 +501,8 @@ fn assign_only_loop_is_rtl0217() {
     set_assign_span(&mut ex, 0, 1, at(30, 40));
     let d = errors(&ex);
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, RTL0217);
-    assert_eq!(d[0].severity, Severity::Error);
+    assert_eq!(d[0].code(), RTL0217);
+    assert_eq!(d[0].severity(), Severity::Error);
     assert_eq!(
         d[0].message,
         "assignments drive `b`, `a` from each other and no logic is between them"
@@ -518,7 +518,7 @@ fn assign_only_loop_is_rtl0217() {
     });
     let d = errors(&ex);
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, RTL0217);
+    assert_eq!(d[0].code(), RTL0217);
     assert_eq!(d[0].payload["variables"].as_array().unwrap().len(), 3);
 }
 
@@ -540,7 +540,7 @@ fn combinational_loop_reaches_verifier() {
     let cycles: Vec<&Diagnostic> = r
         .diags
         .iter()
-        .filter(|d| d.code.as_str() == "WRD0104")
+        .filter(|d| d.code().as_str() == "WRD0104")
         .collect();
     assert_eq!(cycles.len(), 1, "{:?}", r.diags);
     assert!(
@@ -689,7 +689,7 @@ fn shared_callee_built_first() {
     assert_eq!(module_names(&l), ["A", "B", "top"]);
     let r = verify(&l);
     assert!(r.diags.is_empty(), "{:?}", r.diags);
-    assert!(!r.diags.iter().any(|d| d.code.as_str() == "WRD0106"));
+    assert!(!r.diags.iter().any(|d| d.code().as_str() == "WRD0106"));
 }
 
 #[test]
@@ -811,7 +811,7 @@ fn unconnected_input_is_rtl0216() {
     let l = lowered(&ex);
     let w = of(&l.diags, &RTL0216);
     assert_eq!(w.len(), 1, "{:#?}", l.diags);
-    assert_eq!(w[0].severity, Severity::Warning);
+    assert_eq!(w[0].severity(), Severity::Warning);
     assert_eq!(
         w[0].message,
         "input port `b` of instance `u0` of `leaf` is not connected; it is a don't-care"
@@ -1149,8 +1149,8 @@ fn undefined_module_that_is_no_cell_is_rtl0226() {
     // No library set is loaded.
     let d = lower(&ex, &OPTS, None).unwrap_err();
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, RTL0226);
-    assert_eq!(d[0].severity, Severity::Error);
+    assert_eq!(d[0].code(), RTL0226);
+    assert_eq!(d[0].severity(), Severity::Error);
     assert_eq!(
         d[0].message,
         "module `ICG` is instantiated and not defined, and no library set is loaded to take it from"
@@ -1160,7 +1160,7 @@ fn undefined_module_that_is_no_cell_is_rtl0226() {
     ex.modules[0].insts[0].library_cell = Some("NOPE".to_owned());
     let d = lower_with(&ex, &icg_set()).unwrap_err();
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, RTL0226);
+    assert_eq!(d[0].code(), RTL0226);
     assert_eq!(
         d[0].message,
         "module `NOPE` is instantiated and not defined, and it is not a cell of the loaded library set"
@@ -1173,7 +1173,7 @@ fn library_port_mismatch_is_rtl0227() {
     let msg = |pins: &[&str]| {
         let d = lower_with(&gate_top(pins), &set).unwrap_err();
         assert_eq!(d.len(), 1, "{d:#?}");
-        assert_eq!(d[0].code, RTL0227, "{d:#?}");
+        assert_eq!(d[0].code(), RTL0227, "{d:#?}");
         d[0].message.clone()
     };
     assert_eq!(
@@ -1204,7 +1204,7 @@ fn library_port_mismatch_is_rtl0227() {
     m.done();
     let d = lower_with(&b.finish(&[0]), &set).unwrap_err();
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, WIDTH_RULE);
+    assert_eq!(d[0].code(), WIDTH_RULE);
     assert_eq!(
         d[0].message,
         "port `CLK` of instance `g` has 1 bits and its connection has 4"
@@ -1285,7 +1285,7 @@ fn inout_port_is_the_construct_error() {
     ex.modules[0].ports[0].dir = crate::exchange::model::PortDir::InOut;
     let d = errors(&ex);
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, crate::codes::RTL0302);
+    assert_eq!(d[0].code(), crate::codes::RTL0302);
     assert_eq!(
         d[0].message,
         "`inout` in `hierarchy` is not supported (1 time): The Word IR has no bidirectional port."
@@ -1302,7 +1302,7 @@ fn storage_above_the_word_width_is_rtl0222() {
     m.done();
     let d = errors(&b.finish(&[0]));
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, RTL0222);
+    assert_eq!(d[0].code(), RTL0222);
     assert_eq!(
         d[0].message,
         "`mem` has 16777224 bits of storage, more than the 16777216 bits of one Word IR value"
@@ -1316,7 +1316,7 @@ fn widths_must_agree() {
     ex.modules[0].assigns[0].span = at(3, 9);
     let d = errors(&ex);
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, WIDTH_RULE);
+    assert_eq!(d[0].code(), WIDTH_RULE);
     assert_eq!(
         d[0].message,
         "the assignment gives 4 bits to a target of 8 bits"
@@ -1335,7 +1335,7 @@ fn widths_must_agree() {
     top.done();
     let d = errors(&b.finish(&[1]));
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, WIDTH_RULE);
+    assert_eq!(d[0].code(), WIDTH_RULE);
     assert_eq!(
         d[0].message,
         "port `a` of instance `u` has 4 bits and its connection has 8"
@@ -1367,7 +1367,7 @@ fn computed_index_target_is_rtl0229() {
     m.done();
     let d = errors(&b.finish(&[0]));
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, RTL0229);
+    assert_eq!(d[0].code(), RTL0229);
     assert_eq!(
         d[0].message,
         "the assignment writes `y` at a computed index; the index of a continuous target must be constant"
@@ -1384,7 +1384,7 @@ fn constant_target_outside_the_variable_is_rtl0116() {
     });
     let d = errors(&ex);
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, crate::codes::RANGE_SELECT);
+    assert_eq!(d[0].code(), crate::codes::RANGE_SELECT);
     assert_eq!(
         d[0].message,
         "the select does not fit the value it selects from"
@@ -1404,7 +1404,7 @@ fn initial_value_that_reads_a_variable_is_rtl0230() {
     m.done();
     let d = errors(&b.finish(&[0]));
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, RTL0230);
+    assert_eq!(d[0].code(), RTL0230);
     assert_eq!(
         d[0].message,
         "the initial value of `v` reads `a`; an initial value must be constant"
@@ -1454,7 +1454,7 @@ fn unknown_undriven_read_reaches_a_two_state_conversion() {
     assert_eq!(w.len(), 2, "{:#?}", l.diags);
     let n = of(&l.diags, &RTL0225);
     assert_eq!(n.len(), 1, "{:#?}", l.diags);
-    assert_eq!(n[0].severity, Severity::Note);
+    assert_eq!(n[0].severity(), Severity::Note);
     assert_eq!(
         n[0].message,
         "an unknown value reaches a 2-state conversion and is treated as don't care (3 times)"
@@ -1520,7 +1520,7 @@ fn net_declaration_assignment_is_a_driver() {
     set_assign_span(&mut ex, 0, 0, at(20, 30));
     let d = errors(&ex);
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, RTL0202);
+    assert_eq!(d[0].code(), RTL0202);
     assert_eq!(
         d[0].message,
         "bits [0:0] of `w` have more than one driver: the net declaration assignment of `w` at \
@@ -1654,7 +1654,7 @@ fn errors_of_all_modules_are_reported_and_callers_are_skipped() {
     let d = errors(&ex);
     let got: Vec<(&str, &str)> = d
         .iter()
-        .map(|x| (x.code.as_str(), x.message.as_str()))
+        .map(|x| (x.code().as_str(), x.message.as_str()))
         .collect();
     let both = |a: u32, b: u32| {
         format!(
@@ -1678,7 +1678,7 @@ fn errors_of_all_modules_are_reported_and_callers_are_skipped() {
             ("RTL0231", skip),
         ]
     );
-    assert_eq!(d[4].severity, Severity::Note);
+    assert_eq!(d[4].severity(), Severity::Note);
     // The report is the same on every run.
     assert_eq!(errors(&ex), d);
 }
@@ -1695,7 +1695,7 @@ fn bus_pin_is_rtl0232() {
     m.done();
     let d = lower_with(&b.finish(&[0]), &set).unwrap_err();
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, RTL0232);
+    assert_eq!(d[0].code(), RTL0232);
     assert_eq!(
         d[0].message,
         "instance `r` of library cell `REG2` connects `D`, which the cell has as the bus of \
@@ -1825,7 +1825,7 @@ fn a_loop_between_bits_is_still_a_cycle() {
     let cycles = r
         .diags
         .iter()
-        .filter(|d| d.code.as_str() == "WRD0104")
+        .filter(|d| d.code().as_str() == "WRD0104")
         .count();
     assert_eq!(cycles, 1, "{:?}", r.diags);
 }
@@ -1863,7 +1863,7 @@ fn library_paths_come_from_the_combinational_arcs() {
         verify(l)
             .diags
             .iter()
-            .map(|d| d.code.as_str().to_owned())
+            .map(|d| d.code().as_str().to_owned())
             .collect()
     };
     assert_eq!(codes(&through_a), ["WRD0104"]);
@@ -1904,7 +1904,7 @@ fn storage_cell_keeps_its_other_combinational_arcs() {
         verify(l)
             .diags
             .iter()
-            .map(|d| d.code.as_str().to_owned())
+            .map(|d| d.code().as_str().to_owned())
             .collect()
     };
     assert_eq!(codes(&through_clk), ["WRD0104"]);
@@ -1939,7 +1939,7 @@ fn latch_free_clock_gate_keeps_the_enable_arc() {
         verify(l)
             .diags
             .iter()
-            .map(|d| d.code.as_str().to_owned())
+            .map(|d| d.code().as_str().to_owned())
             .collect()
     };
     assert_eq!(codes(&build(true)), ["WRD0104"]);
@@ -1970,7 +1970,7 @@ fn cycle_above_the_limit_is_kept_with_a_note() {
     let l = lowered(&ripple(1 << 21));
     let note = of(&l.diags, &RTL0233);
     assert_eq!(note.len(), 1, "{:#?}", l.diags);
-    assert_eq!(note[0].severity, Severity::Note);
+    assert_eq!(note[0].severity(), Severity::Note);
     assert!(
         note[0].message.contains(
             "is not split bit by bit because it is above the limit of 1048576 result bits"
@@ -1981,7 +1981,7 @@ fn cycle_above_the_limit_is_kept_with_a_note() {
     let codes: Vec<String> = verify(&l)
         .diags
         .iter()
-        .map(|d| d.code.as_str().to_owned())
+        .map(|d| d.code().as_str().to_owned())
         .collect();
     assert_eq!(codes, ["WRD0104"]);
 }

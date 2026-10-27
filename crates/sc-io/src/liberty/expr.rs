@@ -229,7 +229,7 @@ fn build(toks: &[Tok<'_>]) -> Result<Expr, &'static str> {
 /// Returns `LIB0008` located at `span` in `file`.
 pub fn parse(text: &str, span: Span, file: &str) -> Result<Expr, Diagnostic> {
     let fail = |why: String| {
-        Diagnostic::error(LIB0008, format!("bad function expression `{text}`: {why}"))
+        Diagnostic::new(LIB0008, format!("bad function expression `{text}`: {why}"))
             .at(span.loc(file))
     };
     let toks = lex(text).map_err(|c| fail(format!("unexpected character `{c}`")))?;
@@ -264,7 +264,7 @@ mod tests {
             p("A ^ B & C").unwrap(),
             Expr::And(Box::new(Expr::Xor(v("A"), v("B"))), v("C"))
         );
-        assert_eq!(p("(A").unwrap_err().code, LIB0008);
+        assert_eq!(p("(A").unwrap_err().code(), LIB0008);
     }
 
     #[test]
@@ -278,7 +278,7 @@ mod tests {
         assert_eq!(p("(A)(B)").unwrap(), Expr::And(v("A"), v("B")));
         assert_eq!(p("D[0] & D[1]").unwrap(), Expr::And(v("D[0]"), v("D[1]")));
         for bad in ["", "A |", "| A", "A)", "()", "A B )", "A # B", "'A"] {
-            assert_eq!(p(bad).unwrap_err().code, LIB0008, "{bad:?}");
+            assert_eq!(p(bad).unwrap_err().code(), LIB0008, "{bad:?}");
         }
     }
 
@@ -287,8 +287,8 @@ mod tests {
         let s = format!("{}A{}", "(".repeat(100_000), ")".repeat(100_000));
         assert!(p(&s).is_ok());
         let s = format!("{}A", "!".repeat(100_000));
-        assert_eq!(p(&s).unwrap_err().code, LIB0008);
+        assert_eq!(p(&s).unwrap_err().code(), LIB0008);
         let s = vec!["A"; 100_000].join("|");
-        assert_eq!(p(&s).unwrap_err().code, LIB0008);
+        assert_eq!(p(&s).unwrap_err().code(), LIB0008);
     }
 }

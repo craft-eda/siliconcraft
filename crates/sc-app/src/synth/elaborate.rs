@@ -73,7 +73,7 @@ impl Command<Ctx> for ElaborateCmd {
 
     fn run(&self, ctx: &mut Ctx, p: ElaborateParams) -> Result<Elaborated, Diagnostic> {
         if p.top.is_empty() || p.top.iter().any(String::is_empty) {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 NO_TOP,
                 if p.top.is_empty() {
                     "no top module is given: name at least one in `top`"
@@ -87,7 +87,7 @@ impl Command<Ctx> for ElaborateCmd {
             match o.split_once('=') {
                 Some((n, v)) if is_identifier(n) => params.push((n.to_owned(), v.to_owned())),
                 _ => {
-                    return Err(Diagnostic::error(
+                    return Err(Diagnostic::new(
                         PARAM_OVERRIDE,
                         format!(
                             "parameter override `{o}` is not `NAME=VALUE` with an identifier as NAME"
@@ -99,7 +99,7 @@ impl Command<Ctx> for ElaborateCmd {
         let snap = ctx.db.snapshot();
         let design = &snap.design;
         let Some(rtl) = design.ext::<Rtl>(&RTL) else {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 NO_RTL,
                 "the design holds no RTL sources: run `rtl.read` first",
             ));
@@ -129,7 +129,7 @@ impl Command<Ctx> for ElaborateCmd {
             &VerifyOptions::structural(onehot),
         );
         diags.extend(report.diags);
-        if diags.iter().any(|d| d.severity == Severity::Error) {
+        if diags.iter().any(|d| d.severity() == Severity::Error) {
             return Err(fail(ctx, diags, "elaborating"));
         }
         let ir = lowered.ir;

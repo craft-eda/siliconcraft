@@ -63,7 +63,7 @@ pub(crate) fn version_error(format: &Value, version: &Value) -> Diagnostic {
             t
         }
     };
-    Diagnostic::error(
+    Diagnostic::new(
         EXCHANGE_VERSION,
         format!(
             "exchange format {} version {} is not supported; this program reads `{FORMAT}` version {VERSION}",
@@ -535,7 +535,7 @@ fn in_range(ex: &Exchange, site: &Site, rf: Ref) -> Result<(), Diagnostic> {
     if usize::try_from(rf.idx).is_ok_and(|i| i < len) {
         return Ok(());
     }
-    Err(Diagnostic::error(
+    Err(Diagnostic::new(
         INDEX_RANGE,
         format!(
             "{}: `{}` is {} {}, but the table has {} entries",
@@ -554,7 +554,7 @@ fn in_range(ex: &Exchange, site: &Site, rf: Ref) -> Result<(), Diagnostic> {
 
 fn backwards(site: &Site, rf: Ref) -> Result<(), Diagnostic> {
     match rf.bound {
-        Some(own) if rf.idx >= own => Err(Diagnostic::error(
+        Some(own) if rf.idx >= own => Err(Diagnostic::new(
             INDEX_FORWARD,
             format!(
                 "{}: `{}` is {} {}, which is not below {}",
@@ -597,7 +597,7 @@ fn tree(ex: &Exchange) -> Result<(), Diagnostic> {
         };
         let slot = usize::try_from(rf.idx).ok().and_then(|i| table.get_mut(i));
         match slot {
-            Some(s) if *s => Err(Diagnostic::error(
+            Some(s) if *s => Err(Diagnostic::new(
                 SHARED_NODE,
                 format!(
                     "{}: `{}` is {} {}, which already has a parent",
@@ -623,7 +623,7 @@ fn tree(ex: &Exchange) -> Result<(), Diagnostic> {
 /// Every span ends at or after its start.
 fn spans(ex: &Exchange) -> Result<(), Diagnostic> {
     walk(ex, &mut |site, rf| match rf.offsets {
-        Some((start, end)) if start > end => Err(Diagnostic::error(
+        Some((start, end)) if start > end => Err(Diagnostic::new(
             SPAN_ORDER,
             format!(
                 "{}: span start {start} is after its end {end}",
@@ -642,7 +642,7 @@ pub(crate) const SYS_NAMES: [&str; 5] =
     ["$signed", "$unsigned", "$countones", "$onehot", "$onehot0"];
 
 fn rule_err(code: Code, site: &Site, msg: &str) -> Diagnostic {
-    Diagnostic::error(code, format!("{}: {msg}", site.describe()))
+    Diagnostic::new(code, format!("{}: {msg}", site.describe()))
         .with_payload(json!({"site": site.kind, "site_index": site.index}))
 }
 
@@ -1365,7 +1365,7 @@ fn reachable(ex: &Exchange) -> Result<(), Diagnostic> {
     }
     match seen.iter().position(|s| !s) {
         None => Ok(()),
-        Some(m) => Err(Diagnostic::error(
+        Some(m) => Err(Diagnostic::new(
             MODULE_UNREACHABLE,
             format!(
                 "module {m} (`{}`) is not reachable from a top module",
@@ -1480,7 +1480,7 @@ fn body_rules(
                         && v.kind == VarKind::Local
                         && !declared.contains_key(var)
                     {
-                        return Err(Diagnostic::error(
+                        return Err(Diagnostic::new(
                             LOCAL_UNDECLARED,
                             format!(
                                 "module {mi}: the local variable `{}` is used with no `local` statement in scope",
@@ -1507,7 +1507,7 @@ fn body_rules(
                             } else {
                                 "continue"
                             };
-                            return Err(Diagnostic::error(
+                            return Err(Diagnostic::new(
                                 JUMP_OUTSIDE,
                                 format!("module {mi}: `{what}` is not inside a loop of its body"),
                             )
@@ -1516,7 +1516,7 @@ fn body_rules(
                     }
                     Stmt::Return { e, span } => {
                         if sub.is_none() {
-                            return Err(Diagnostic::error(
+                            return Err(Diagnostic::new(
                                 JUMP_OUTSIDE,
                                 format!("module {mi}: `return` is not inside a subroutine"),
                             )
@@ -1559,7 +1559,7 @@ fn body_rules(
                                         Some(Expr::Inside { .. })
                                     )
                                 {
-                                    return Err(Diagnostic::error(
+                                    return Err(Diagnostic::new(
                                         CASE_INSIDE_ITEM,
                                         format!(
                                             "module {mi}: an item of a `case inside` is an `inside` expression; a range item is a construct record"

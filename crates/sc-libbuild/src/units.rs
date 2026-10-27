@@ -113,7 +113,7 @@ mod tests {
         let codes = ctx
             .finish()
             .iter()
-            .map(|d| d.code.as_str().to_owned())
+            .map(|d| d.code().as_str().to_owned())
             .collect();
         (u, codes)
     }

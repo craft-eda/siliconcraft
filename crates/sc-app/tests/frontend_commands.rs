@@ -245,7 +245,7 @@ fn rtl_read_twice_is_rtl0003() {
     call(&reg, &mut c, "rtl.read", read_params(&[&a])).unwrap();
     let before = c.db.snapshot().epoch;
     let e = call(&reg, &mut c, "rtl.read", read_params(&[&a])).unwrap_err();
-    assert_eq!(e.code.as_str(), "RTL0003");
+    assert_eq!(e.code().as_str(), "RTL0003");
     assert_eq!(e.message, "the design already holds RTL sources");
     assert_eq!(c.db.snapshot().epoch, before);
     // The first read is the one that stays.
@@ -271,7 +271,7 @@ fn rtl_read_non_utf8_is_rtl0001() {
                "compilation_unit": "single"}),
     )
     .unwrap_err();
-    assert_eq!(e.code.as_str(), "RTL0001");
+    assert_eq!(e.code().as_str(), "RTL0001");
     assert_eq!(
         e.message,
         "`R/rtl/bad.sv` is not UTF-8: the first invalid byte is at offset 7"
@@ -279,7 +279,7 @@ fn rtl_read_non_utf8_is_rtl0001() {
     // The other file is reported too, and the design is untouched.
     let more = emitted(&mut c);
     assert_eq!(more.len(), 1, "{more:?}");
-    assert_eq!(more[0].code.as_str(), "RTL0001");
+    assert_eq!(more[0].code().as_str(), "RTL0001");
     assert_eq!(
         more[0].message,
         "`R/rtl/bad.svh` is not UTF-8: the first invalid byte is at offset 2"
@@ -304,7 +304,7 @@ fn rtl_read_unreadable_is_io0002_and_big_is_io0001() {
                "compilation_unit": "single"}),
     )
     .unwrap_err();
-    assert_eq!(e.code.as_str(), "IO0002");
+    assert_eq!(e.code().as_str(), "IO0002");
     assert!(
         e.message.starts_with("cannot read `R/rtl/none.sv`: "),
         "{}",
@@ -328,7 +328,7 @@ fn rtl_read_unreadable_is_io0002_and_big_is_io0001() {
         json!({"sources": [big], "roots": [root], "compilation_unit": "single"}),
     )
     .unwrap_err();
-    assert_eq!(e.code.as_str(), "IO0001");
+    assert_eq!(e.code().as_str(), "IO0001");
     assert_eq!(e.message, "`R/rtl/big.sv` is longer than 4294967295 bytes");
     assert_eq!(c.db.snapshot().epoch, before);
 }
@@ -375,7 +375,7 @@ fn rtl_read_roots() {
                "compilation_unit": "single"}),
     )
     .unwrap_err();
-    assert_eq!(e.code.as_str(), "IO0002");
+    assert_eq!(e.code().as_str(), "IO0002");
     assert!(
         e.message.starts_with("cannot read `no/such/dir/x.sv`: "),
         "{}",
@@ -395,7 +395,7 @@ fn rtl_read_roots() {
         json!({"sources": [&outside], "roots": [root.clone()], "compilation_unit": "single"}),
     )
     .unwrap_err();
-    assert_eq!(e.code.as_str(), "RTL0005");
+    assert_eq!(e.code().as_str(), "RTL0005");
     assert!(
         e.message.starts_with("`b.sv` is not a logical path"),
         "{}",
@@ -417,7 +417,7 @@ fn rtl_read_roots() {
         json!({"sources": [dotted], "roots": [root], "compilation_unit": "single"}),
     )
     .unwrap_err();
-    assert_eq!(e.code.as_str(), "RTL0005");
+    assert_eq!(e.code().as_str(), "RTL0005");
     assert!(
         !e.message.contains(dir.path().to_str().unwrap()),
         "{}",
@@ -445,7 +445,7 @@ fn rtl_read_bad_roots_are_rtl0007() {
             json!({"sources": [&a], "roots": ["OK=/nowhere", spec], "compilation_unit": "single"}),
         )
         .unwrap_err();
-        assert_eq!(e.code.as_str(), "RTL0007", "{why}");
+        assert_eq!(e.code().as_str(), "RTL0007", "{why}");
         assert!(
             e.message.starts_with("root 2 is not `NAME=DIR`"),
             "{why}: {}",
@@ -474,7 +474,7 @@ fn rtl_read_bad_define_and_duplicate_path() {
                "compilation_unit": "single"}),
     )
     .unwrap_err();
-    assert_eq!(e.code.as_str(), "RTL0004");
+    assert_eq!(e.code().as_str(), "RTL0004");
     assert!(e.message.contains("`1X`"), "{}", e.message);
     let e = call(
         &reg,
@@ -484,7 +484,7 @@ fn rtl_read_bad_define_and_duplicate_path() {
                "compilation_unit": "single"}),
     )
     .unwrap_err();
-    assert_eq!(e.code.as_str(), "RTL0002");
+    assert_eq!(e.code().as_str(), "RTL0002");
     assert!(e.message.contains("`R/a.sv`"), "{}", e.message);
     assert!(rtl_of(&c).is_none());
 }
@@ -603,7 +603,7 @@ fn failed_elaborate_leaves_design_untouched() {
         json!({"top": ["ff"], "parameters": []}),
     )
     .unwrap_err();
-    assert_eq!(e.code.as_str(), "RTL0103");
+    assert_eq!(e.code().as_str(), "RTL0103");
     assert_eq!(c.db.snapshot().epoch, before);
     assert!(design(&c).ext::<WordIr>(&WORD).is_none());
     // The only undoable group is the read.
@@ -634,7 +634,7 @@ fn lowering_errors_fail_with_their_codes() {
         json!({"top": ["ff"], "parameters": []}),
     )
     .unwrap_err();
-    assert_eq!(e.code.as_str(), "RTL0302");
+    assert_eq!(e.code().as_str(), "RTL0302");
     assert!(
         e.message
             .starts_with("`wait` in `statement` is not supported"),
@@ -659,7 +659,7 @@ fn elaborate_without_workers_is_wrk0001() {
         json!({"top": ["a"], "parameters": []}),
     )
     .unwrap_err();
-    assert_eq!(e.code.as_str(), "WRK0001");
+    assert_eq!(e.code().as_str(), "WRK0001");
     assert_eq!(c.db.snapshot().epoch, before);
 }
 
@@ -674,7 +674,7 @@ fn elaborate_without_rtl_and_without_workers_is_rtl0010() {
         json!({"top": ["ff"], "parameters": []}),
     )
     .unwrap_err();
-    assert_eq!(e.code.as_str(), "RTL0010");
+    assert_eq!(e.code().as_str(), "RTL0010");
 }
 
 #[test]
@@ -692,7 +692,7 @@ fn elaborate_without_rtl_top_or_bad_parameter() {
         json!({"top": ["ff"], "parameters": []}),
     )
     .unwrap_err();
-    assert_eq!(e.code.as_str(), "RTL0010");
+    assert_eq!(e.code().as_str(), "RTL0010");
     assert_eq!(
         e.message,
         "the design holds no RTL sources: run `rtl.read` first"
@@ -712,7 +712,7 @@ fn elaborate_without_rtl_top_or_bad_parameter() {
         json!({"top": [], "parameters": []}),
     )
     .unwrap_err();
-    assert_eq!(e.code.as_str(), "RTL0008");
+    assert_eq!(e.code().as_str(), "RTL0008");
     assert_eq!(
         e.message,
         "no top module is given: name at least one in `top`"
@@ -724,7 +724,7 @@ fn elaborate_without_rtl_top_or_bad_parameter() {
         json!({"top": [""], "parameters": []}),
     )
     .unwrap_err();
-    assert_eq!(e.code.as_str(), "RTL0008");
+    assert_eq!(e.code().as_str(), "RTL0008");
     assert_eq!(e.message, "a top module name is empty");
     for bad in ["W", "=3", "1W=3"] {
         let e = call(
@@ -734,7 +734,7 @@ fn elaborate_without_rtl_top_or_bad_parameter() {
             json!({"top": ["ff"], "parameters": [bad]}),
         )
         .unwrap_err();
-        assert_eq!(e.code.as_str(), "RTL0009", "{bad}");
+        assert_eq!(e.code().as_str(), "RTL0009", "{bad}");
         assert!(
             e.message
                 .starts_with(&format!("parameter override `{bad}` is not `NAME=VALUE`")),
@@ -767,7 +767,7 @@ fn elaborate_warnings_and_notes_are_emitted() {
     )
     .unwrap();
     let got = emitted(&mut c);
-    let codes: Vec<&str> = got.iter().map(|d| d.code.as_str()).collect();
+    let codes: Vec<&str> = got.iter().map(|d| d.code().as_str()).collect();
     assert_eq!(codes, ["RTL0301"]);
 }
 
@@ -832,7 +832,7 @@ fn library_cells_resolve_through_the_design_libs() {
     let params = json!({"top": ["gated"], "parameters": []});
     // Without a library set, the cell is an undefined module.
     let e = call(&reg, &mut c, "synth.elaborate", params.clone()).unwrap_err();
-    assert_eq!(e.code.as_str(), "RTL0226");
+    assert_eq!(e.code().as_str(), "RTL0226");
     assert!(design(&c).ext::<WordIr>(&WORD).is_none());
 
     // With the library set of the design, the cell is a library module.
@@ -1084,7 +1084,7 @@ fn resume_elaborate(
     match r {
         Ok(r) if r.ok => Ok(()),
         Ok(r) => Err(format!("{r:?}")),
-        Err(e) => Err(e.code.as_str().to_owned()),
+        Err(e) => Err(e.code().as_str().to_owned()),
     }
 }
 

@@ -124,7 +124,7 @@ fn cell_electrical(env: &Env<'_>, cell: &Cell, m: &mut Master, ctx: &mut Ctx) {
             pins.push(p);
         } else {
             ctx.push(
-                Diagnostic::error(
+                Diagnostic::new(
                     LB0041,
                     format!("cell {}: duplicate pin `{}`", cell.name, p.name),
                 )
@@ -1043,7 +1043,7 @@ pub(crate) mod tests {
         let mut ctx = Ctx::new();
         let (dbu, _, layers, sites) = physical::tech(&tech_lef, "t.tlef", &mut ctx).unwrap();
         let m = physical::masters(&[("c.lef", &cells)], dbu, &layers, &sites, &mut ctx);
-        assert!(ctx.finish().iter().all(|d| d.severity != Severity::Error));
+        assert!(ctx.finish().iter().all(|d| d.severity() != Severity::Error));
         m
     }
 
@@ -1084,7 +1084,7 @@ pub(crate) mod tests {
     }
 
     fn codes(d: &[Diagnostic]) -> Vec<&str> {
-        d.iter().map(|d| d.code.as_str()).collect()
+        d.iter().map(|d| d.code().as_str()).collect()
     }
 
     #[test]
@@ -1201,7 +1201,7 @@ pub(crate) mod tests {
     fn missing_type_and_sense_are_reported_defaults() {
         let (m, d) = run(NS_PF, &one_timing("", OK_TABLE), INV_LEF);
         assert_eq!(codes(&d), ["LB0020", "LB0020"]);
-        assert!(d.iter().all(|d| d.severity == Severity::Note));
+        assert!(d.iter().all(|d| d.severity() == Severity::Note));
         assert_eq!(m[0].arcs[0].kind, ArcKind::Combinational);
         assert_eq!(m[0].arcs[0].sense, Sense::Non);
     }
@@ -1216,7 +1216,7 @@ pub(crate) mod tests {
                 INV_LEF,
             );
             assert!(
-                d.iter().all(|d| d.code != LB0017),
+                d.iter().all(|d| d.code() != LB0017),
                 "{ty} is a published timing_type: {d:?}"
             );
         }
@@ -1356,7 +1356,7 @@ pub(crate) mod tests {
         );
         let (m, d) = run(NS_PF, &cell, INV_LEF);
         assert_eq!(codes(&d), ["LB0021"]);
-        assert_eq!(d[0].severity, Severity::Warning);
+        assert_eq!(d[0].severity(), Severity::Warning);
         assert_eq!(d[0].payload["count"], 2);
         assert!(d[0].message.contains("skew_rising"));
         assert_eq!(m[0].arcs.len(), 0);
@@ -1386,7 +1386,7 @@ pub(crate) mod tests {
         assert_eq!(m[0].arcs.len(), 1);
         (
             m[0].arcs[0].sense,
-            d.iter().map(|d| d.code.as_str().to_owned()).collect(),
+            d.iter().map(|d| d.code().as_str().to_owned()).collect(),
         )
     }
 
@@ -1490,7 +1490,7 @@ pub(crate) mod tests {
         let (m, d) = run(NS_PF, cell, lef_clk);
         // The larger of rise and fall capacitance stands in for `capacitance`.
         assert_eq!(codes(&d), ["LB0039"]);
-        assert_eq!(d[0].severity, Severity::Note);
+        assert_eq!(d[0].severity(), Severity::Note);
         let m = &m[0];
         assert!(m.dont_use);
         assert_eq!(m.liberty_footprint.as_deref(), Some("fp"));
@@ -1506,7 +1506,7 @@ pub(crate) mod tests {
         let cell = "cell (inv) { pin (A) { direction : input; } pin (Y) { } }";
         let (m, d) = run(NS_PF, cell, INV_LEF);
         assert_eq!(codes(&d), ["LB0010", "LB0020"]);
-        assert_eq!(d[1].severity, Severity::Note);
+        assert_eq!(d[1].severity(), Severity::Note);
         assert!(d[1].message.contains("RM 3-12"), "{}", d[1].message);
         assert_eq!(m[0].pins[1].direction, PinDirection::Input);
     }
@@ -1769,8 +1769,8 @@ pub(crate) mod tests {
     /// The diagnostics of `code` for the cell, as `(severity, message)`.
     fn of_code(d: &[Diagnostic], code: &str) -> Vec<(Severity, String)> {
         d.iter()
-            .filter(|d| d.code.as_str() == code)
-            .map(|d| (d.severity, d.message.clone()))
+            .filter(|d| d.code().as_str() == code)
+            .map(|d| (d.severity(), d.message.clone()))
             .collect()
     }
 
@@ -1964,7 +1964,7 @@ pub(crate) mod tests {
         let cell = icg("clock_gating_integrated_cell : generic;", PLAIN_ROLES);
         let (m, d) = run(NS_PF, &cell, ICG_LEF);
         assert_eq!(codes(&d), ["LB0008", "LB0046"]);
-        assert_eq!(d[1].severity, Severity::Warning);
+        assert_eq!(d[1].severity(), Severity::Warning);
         assert!(m[0].seq.is_none());
     }
 
@@ -1976,7 +1976,7 @@ pub(crate) mod tests {
         ] {
             let (m, d) = run(NS_PF, &icg(cell_attrs, roles), ICG_LEF);
             assert_eq!(codes(&d), ["LB0008", "LB0047"], "{cell_attrs}");
-            assert_eq!(d[1].severity, Severity::Note);
+            assert_eq!(d[1].severity(), Severity::Note);
             assert!(m[0].seq.is_none());
         }
         // Roles set to false and no attribute: nothing to report.
@@ -2086,7 +2086,10 @@ pub(crate) mod tests {
     #[test]
     fn sky130_has_no_errors() {
         let (_, d) = sky130();
-        let errors: Vec<_> = d.iter().filter(|d| d.severity == Severity::Error).collect();
+        let errors: Vec<_> = d
+            .iter()
+            .filter(|d| d.severity() == Severity::Error)
+            .collect();
         assert!(errors.is_empty(), "{errors:?}");
     }
 

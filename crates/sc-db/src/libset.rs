@@ -122,7 +122,7 @@ impl From<LibSetError> for Diagnostic {
             LibSetError::Lists { .. } => DB0203,
             LibSetError::Empty => DB0204,
         };
-        Diagnostic::error(code, e.to_string())
+        Diagnostic::new(code, e.to_string())
     }
 }
 
@@ -463,7 +463,7 @@ mod tests {
     }
 
     fn code(e: LibSetError) -> String {
-        Diagnostic::from(e).code.as_str().to_owned()
+        Diagnostic::from(e).code().as_str().to_owned()
     }
 
     #[test]
@@ -581,7 +581,7 @@ mod tests {
         };
         let e = LibSet::from_libraries("tt", vec![loaded]).unwrap_err();
         assert!(matches!(&e, LibSetError::Library { path, .. } if path == "mem.sclib"));
-        assert!(Diagnostic::from(e).code.as_str().starts_with("SCL"));
+        assert!(Diagnostic::from(e).code().as_str().starts_with("SCL"));
     }
 
     #[test]
@@ -630,7 +630,11 @@ mod tests {
         let p = path.to_string_lossy().into_owned();
         let e = LibSet::load("tt", std::slice::from_ref(&p)).unwrap_err();
         let d = Diagnostic::from(e);
-        assert!(d.code.as_str().starts_with("SCL"), "{}", d.code.as_str());
+        assert!(
+            d.code().as_str().starts_with("SCL"),
+            "{}",
+            d.code().as_str()
+        );
         assert!(d.message.contains(&p));
     }
 
@@ -691,7 +695,7 @@ mod tests {
             let mut t = db.begin();
             let e = t.set_libs(two_libs(tmp.path())).unwrap_err();
             assert_eq!(e, DbError::LibsLoaded);
-            assert_eq!(Diagnostic::from(e).code.as_str(), "DB0205");
+            assert_eq!(Diagnostic::from(e).code().as_str(), "DB0205");
             let _ = t.commit("again");
             assert_eq!(db.snapshot().design.libs, before);
             assert_eq!(db.history().len(), 2);
@@ -717,7 +721,7 @@ mod tests {
             assert!(t.add_inst("last", top, cell(4)).is_ok());
             let e = t.add_inst("past", top, cell(5)).unwrap_err();
             assert_eq!(e, DbError::OutOfRange(ObjRef::LibCell(LibCellId::new(5))));
-            assert_eq!(Diagnostic::from(e).code.as_str(), "DB0002");
+            assert_eq!(Diagnostic::from(e).code().as_str(), "DB0002");
             // The failed call left no instance behind.
             assert_eq!(t.design().insts.len(), 1);
         }
@@ -754,7 +758,7 @@ mod tests {
             let l = LayerId::new;
             let unknown = |e: DbError, id: u32| {
                 assert_eq!(e, DbError::UnknownLayer(l(id)));
-                assert_eq!(Diagnostic::from(e).code.as_str(), "DB0010");
+                assert_eq!(Diagnostic::from(e).code().as_str(), "DB0010");
             };
             // Layers 0 and 1 exist; layer 2 does not.
             assert!(t.add_track(l(1), TrackDir::X, 0, 1, 1).is_ok());

@@ -95,13 +95,11 @@ impl HookDef {
     /// only with `command`. `step` names the step in messages.
     fn check(&self, step: &str, file: &str) -> Result<Hook, Diagnostic> {
         let bad = |why: &str| {
-            Err(Diagnostic {
-                step: Some(step.to_owned()),
-                ..Diagnostic::error(
-                    codes::FLOW_READ,
-                    format!("cannot read flow file {file}: a hook of step `{step}` {why}"),
-                )
-            })
+            Err(Diagnostic::new(
+                codes::FLOW_READ,
+                format!("cannot read flow file {file}: a hook of step `{step}` {why}"),
+            )
+            .with_step(Some(step.to_owned())))
         };
         match (&self.command, &self.python, &self.params) {
             (Some(_), Some(_), _) => bad("sets both `command` and `python`; set one"),
@@ -176,16 +174,14 @@ impl StepPath {
         if ok {
             Ok(StepPath(s.to_owned()))
         } else {
-            Err(Diagnostic {
-                step: Some(s.to_owned()),
-                ..Diagnostic::error(
-                    codes::STEP_PATH,
-                    format!(
-                        "step path `{s}` is not valid: use dot-separated segments of lower-case \
+            Err(Diagnostic::new(
+                codes::STEP_PATH,
+                format!(
+                    "step path `{s}` is not valid: use dot-separated segments of lower-case \
                          letters, digits and underscores, each starting with a letter"
-                    ),
-                )
-            })
+                ),
+            )
+            .with_step(Some(s.to_owned())))
         }
     }
 
@@ -227,10 +223,7 @@ pub struct Flow {
 }
 
 fn step_error(code: sc_api::diag::Code, step: &str, message: String) -> Diagnostic {
-    Diagnostic {
-        step: Some(step.to_owned()),
-        ..Diagnostic::error(code, message)
-    }
+    Diagnostic::new(code, message).with_step(Some(step.to_owned()))
 }
 
 /// Converts params to JSON. A date, a time or a non-finite float is an `APP0101` error.
@@ -350,7 +343,7 @@ impl Flow {
     /// `APP0101` to `APP0105`.
     pub fn parse(text: &str, file: &str, reg: &Registry) -> Result<Flow, Diagnostic> {
         let def: FlowFile = toml::from_str(text).map_err(|e| {
-            let mut d = Diagnostic::error(
+            let mut d = Diagnostic::new(
                 codes::FLOW_READ,
                 format!("cannot read flow file {file}: {}", e.message()),
             );
@@ -496,7 +489,7 @@ impl Flow {
             steps,
         };
         toml::to_string(&file).map_err(|e| {
-            Diagnostic::error(
+            Diagnostic::new(
                 codes::FLOW_WRITE,
                 format!("cannot write the flow as TOML: {e}"),
             )
@@ -518,7 +511,7 @@ impl Flow {
                 .iter()
                 .position(|s| s.path.as_str() == name)
                 .ok_or_else(|| {
-                    Diagnostic::error(
+                    Diagnostic::new(
                         codes::SELECT_UNKNOWN,
                         format!("`{flag} {name}` names no step of the flow"),
                     )
@@ -536,7 +529,7 @@ impl Flow {
             .filter(|&i| on_chain[i] && from_i.is_none_or(|s| self.chain(i).any(|j| j == s)))
             .collect();
         if kept.is_empty() {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 codes::SELECT_EMPTY,
                 format!(
                     "`--from {}` and `--to {}` select no step: the `--to` step does not depend on the `--from` step",
@@ -573,7 +566,7 @@ mod tests {
     }
 
     fn code(r: Result<Flow, Diagnostic>) -> String {
-        r.unwrap_err().code.as_str().to_owned()
+        r.unwrap_err().code().as_str().to_owned()
     }
 
     const EXAMPLE: &str = r#"
@@ -610,7 +603,7 @@ enabled = false
     #[test]
     fn toml_error_has_span() {
         let d = Flow::parse("[[step]\npath = 1", "my.toml", &reg()).unwrap_err();
-        assert_eq!(d.code.as_str(), "APP0101");
+        assert_eq!(d.code().as_str(), "APP0101");
         assert!(
             matches!(&d.locations[..], [Location::Span { file, .. }] if file == "my.toml"),
             "{:?}",
@@ -629,7 +622,7 @@ enabled = false
     fn datetime_param_rejected() {
         let text = "[[step]]\npath = \"a\"\ncommand = \"db.stats\"\nparams = { at = 1979-05-27 }\n";
         let d = Flow::parse(text, "f", &reg()).unwrap_err();
-        assert_eq!(d.code.as_str(), "APP0101");
+        assert_eq!(d.code().as_str(), "APP0101");
         assert!(
             d.message.contains("step `a`") && d.message.contains("`at`"),
             "{}",
@@ -648,7 +641,7 @@ enabled = false
                 "[[step]]\npath = \"a\"\ncommand = \"db.stats\"\nparams = {{ x = [{{ y = {v} }}] }}\n"
             );
             let d = Flow::parse(&text, "f", &reg()).unwrap_err();
-            assert_eq!(d.code.as_str(), "APP0101", "{v}");
+            assert_eq!(d.code().as_str(), "APP0101", "{v}");
             assert_eq!(d.step.as_deref(), Some("a"));
             assert!(d.message.contains("`y`"), "{}", d.message);
         }
@@ -659,7 +652,7 @@ enabled = false
         let text = "[[step]]\npath = \"a\"\ncommand = \"db.stats\"\n\
                     [[step.pre]]\ncommand = \"db.stats\"\nbogus = 1\n";
         let d = Flow::parse(text, "f", &reg()).unwrap_err();
-        assert_eq!(d.code.as_str(), "APP0101");
+        assert_eq!(d.code().as_str(), "APP0101");
         assert_eq!(d.step.as_deref(), Some("a"));
         assert!(d.message.contains("bogus"), "{}", d.message);
     }
@@ -676,7 +669,7 @@ enabled = false
             "params = { a = 1 }",
         ] {
             let d = Flow::parse(&hook(body), "my.toml", &reg()).unwrap_err();
-            assert_eq!(d.code.as_str(), "APP0101", "{body}");
+            assert_eq!(d.code().as_str(), "APP0101", "{body}");
             assert_eq!(d.step.as_deref(), Some("a"), "{body}");
             assert!(
                 d.message.contains("step `a`") && d.message.contains("my.toml"),
@@ -694,7 +687,7 @@ enabled = false
             "[[step]]\npath = \"b\"\ncommand = \"db.stats\"\nbogus = 1\n"
         );
         let d = Flow::parse(&text, "f", &reg()).unwrap_err();
-        assert_eq!(d.code.as_str(), "APP0101");
+        assert_eq!(d.code().as_str(), "APP0101");
         assert_eq!(d.step.as_deref(), Some("b"));
     }
 
@@ -703,7 +696,7 @@ enabled = false
         let ab = format!("{}{}", step("a", ""), step("b", ""));
         // A stray table after the steps names no step.
         let d = Flow::parse(&format!("{ab}[bogus]\nx = 1\n"), "f", &reg()).unwrap_err();
-        assert_eq!(d.code.as_str(), "APP0101");
+        assert_eq!(d.code().as_str(), "APP0101");
         assert_eq!(d.step, None);
         // A header with spaces still starts a step.
         let spaced = "[[step]]\npath = \"a\"\ncommand = \"db.stats\"\n\n\
@@ -730,14 +723,14 @@ enabled = false
         let text = format!("{}{}", step("a", ""), step("b", ""));
         let mut flow = Flow::parse(&text, "f", &reg()).unwrap();
         flow.steps[1].input = Some(1);
-        assert_eq!(flow.to_toml().unwrap_err().code.as_str(), "APP0106");
+        assert_eq!(flow.to_toml().unwrap_err().code().as_str(), "APP0106");
         flow.steps[1].input = Some(5);
-        assert_eq!(flow.to_toml().unwrap_err().code.as_str(), "APP0106");
+        assert_eq!(flow.to_toml().unwrap_err().code().as_str(), "APP0106");
         flow.steps[1].input = None;
-        assert_eq!(flow.to_toml().unwrap_err().code.as_str(), "APP0106");
+        assert_eq!(flow.to_toml().unwrap_err().code().as_str(), "APP0106");
         flow.steps[1].input = Some(0);
         flow.steps[0].input = Some(0);
-        assert_eq!(flow.to_toml().unwrap_err().code.as_str(), "APP0106");
+        assert_eq!(flow.to_toml().unwrap_err().code().as_str(), "APP0106");
     }
 
     #[test]
@@ -749,7 +742,7 @@ enabled = false
     #[test]
     fn bad_step_path() {
         let d = Flow::parse(&step("../x", ""), "f", &reg()).unwrap_err();
-        assert_eq!(d.code.as_str(), "APP0102");
+        assert_eq!(d.code().as_str(), "APP0102");
         assert_eq!(d.step.as_deref(), Some("../x"));
         assert!(d.message.contains("../x"));
     }
@@ -764,7 +757,7 @@ enabled = false
     fn unknown_command() {
         let text = "[[step]]\npath = \"a\"\ncommand = \"no.such\"\n";
         let d = Flow::parse(text, "f", &reg()).unwrap_err();
-        assert_eq!(d.code.as_str(), "APP0104");
+        assert_eq!(d.code().as_str(), "APP0104");
         assert_eq!(d.step.as_deref(), Some("a"));
         let hook = "[[step]]\npath = \"a\"\ncommand = \"db.stats\"\n\
                     [[step.post]]\ncommand = \"no.such\"\n";
@@ -791,7 +784,7 @@ enabled = false
         }
         for bad in ["A", "a..b", "a.", "../x", "", ".a", "a/b", "2a", "a b"] {
             let d = StepPath::parse(bad).unwrap_err();
-            assert_eq!(d.code.as_str(), "APP0102", "{bad}");
+            assert_eq!(d.code().as_str(), "APP0102", "{bad}");
         }
     }
 
@@ -820,7 +813,7 @@ enabled = false
         let mut flow = Flow::parse(&step("a", ""), "f", &reg()).unwrap();
         flow.steps[0].params = serde_json::json!({ "k": { "z": null } });
         let d = flow.to_toml().unwrap_err();
-        assert_eq!(d.code.as_str(), "APP0106");
+        assert_eq!(d.code().as_str(), "APP0106");
         assert_eq!(d.step.as_deref(), Some("a"));
     }
 
@@ -841,14 +834,14 @@ enabled = false
         assert_eq!(f.select(None, Some("d")).unwrap(), [0, 3]);
         assert_eq!(f.select(Some("b"), Some("c")).unwrap(), [1, 2]);
         let e = f.select(Some("b"), Some("d")).unwrap_err();
-        assert_eq!(e.code.as_str(), "APP0108");
+        assert_eq!(e.code().as_str(), "APP0108");
         assert!(e.message.contains("--from b") && e.message.contains("--to d"));
         assert_eq!(
-            f.select(Some("x"), None).unwrap_err().code.as_str(),
+            f.select(Some("x"), None).unwrap_err().code().as_str(),
             "APP0107"
         );
         assert_eq!(
-            f.select(None, Some("x")).unwrap_err().code.as_str(),
+            f.select(None, Some("x")).unwrap_err().code().as_str(),
             "APP0107"
         );
     }

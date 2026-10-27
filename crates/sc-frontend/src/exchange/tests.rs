@@ -721,7 +721,7 @@ const PINNED: &str = concat!(
 #[test]
 fn canonical_bytes_pinned() {
     let ex =
-        read(PINNED.as_bytes()).unwrap_or_else(|d| panic!("{}: {}", d.code.as_str(), d.message));
+        read(PINNED.as_bytes()).unwrap_or_else(|d| panic!("{}: {}", d.code().as_str(), d.message));
     assert_eq!(ex.modules[0].def, "l\u{1}af");
     assert_eq!(ex.modules[1].def, "é\"\\/");
     assert_eq!(ex.diags[1].span, None);
@@ -733,8 +733,8 @@ fn canonical_bytes_pinned() {
 /// Reads `bytes`, which must fail with `code` and a message that contains `detail`.
 fn rule(bytes: &[u8], code: &Code, detail: &str) {
     let d = err(bytes);
-    assert_eq!(d.code, *code, "{}", d.message);
-    assert_eq!(d.severity, Severity::Error);
+    assert_eq!(d.code(), *code, "{}", d.message);
+    assert_eq!(d.severity(), Severity::Error);
     assert!(
         d.message.contains(detail),
         "`{detail}` not in `{}`",
@@ -770,7 +770,7 @@ fn hostile_exchanges() {
 
     // Truncated.
     let d = err(&good[..good.len() - 5]);
-    assert_eq!(d.code, codes::EXCHANGE_INVALID);
+    assert_eq!(d.code(), codes::EXCHANGE_INVALID);
     assert!(d.message.contains("EOF while parsing"), "{}", d.message);
     assert_eq!(d.payload["line"], 1);
     assert_eq!(d.payload["column"], good.len() - 5);
@@ -824,25 +824,25 @@ fn hostile_exchanges() {
     let sp = s.replacen("\"version\":1", "\"version\": 1", 1);
     let at = s.find("\"version\":").unwrap_or(0) + "\"version\":".len();
     let d = err(sp.as_bytes());
-    assert_eq!(d.code, codes::EXCHANGE_NOT_CANONICAL);
+    assert_eq!(d.code(), codes::EXCHANGE_NOT_CANONICAL);
     assert_eq!(d.payload["offset"], at);
     assert!(d.message.contains(&format!("offset {at}")), "{}", d.message);
     // A non-canonical escape of a plain letter.
     let esc = s.replacen("slang-test", "sl\\u0061ng-test", 1);
     let at = s.find("slang-test").unwrap_or(0) + 2;
     let d = err(esc.as_bytes());
-    assert_eq!(d.code, codes::EXCHANGE_NOT_CANONICAL);
+    assert_eq!(d.code(), codes::EXCHANGE_NOT_CANONICAL);
     assert_eq!(d.payload["offset"], at);
     assert!(d.message.contains(&format!("offset {at}")), "{}", d.message);
     // An escaped slash and an upper-case hex escape are not canonical either.
     let slash = s.replacen("slang-test", "a\\/b", 1);
-    assert_eq!(err(slash.as_bytes()).code, codes::EXCHANGE_NOT_CANONICAL);
+    assert_eq!(err(slash.as_bytes()).code(), codes::EXCHANGE_NOT_CANONICAL);
     // A missing optional member is not canonical.
     let omit = s.replacen("\"init\":null,", "", 1);
     rule(omit.as_bytes(), &codes::EXCHANGE_NOT_CANONICAL, "offset");
     // Trailing bytes.
     let d = err(&[good.clone(), b"\n".to_vec()].concat());
-    assert_eq!(d.code, codes::EXCHANGE_NOT_CANONICAL);
+    assert_eq!(d.code(), codes::EXCHANGE_NOT_CANONICAL);
     assert_eq!(d.payload["offset"], good.len());
 
     // `top` out of range.
@@ -1814,7 +1814,7 @@ fn the_first_failing_rule_wins() {
             span: span(),
         });
     });
-    assert_eq!(err(&bytes).code, codes::INDEX_RANGE);
+    assert_eq!(err(&bytes).code(), codes::INDEX_RANGE);
     // A forward index and an unreachable module: the order pass runs first.
     let bytes = mutated(|e| {
         e.top = vec![];
@@ -1822,7 +1822,7 @@ fn the_first_failing_rule_wins() {
             *a = 2;
         }
     });
-    assert_eq!(err(&bytes).code, codes::INDEX_FORWARD);
+    assert_eq!(err(&bytes).code(), codes::INDEX_FORWARD);
     // A shared node and a width error: the tree pass runs before the width rules.
     let bytes = mutated(|e| {
         if let Expr::Binary { b, .. } = &mut e.modules[0].exprs[4] {
@@ -1834,7 +1834,7 @@ fn the_first_failing_rule_wins() {
             four_state: false,
         });
     });
-    assert_eq!(err(&bytes).code, codes::SHARED_NODE);
+    assert_eq!(err(&bytes).code(), codes::SHARED_NODE);
     // The constant masks are width rules (pass 5), after the tree rule.
     let bytes = mutated(|e| {
         e.modules[0].exprs.push(Expr::Const {
@@ -1850,7 +1850,7 @@ fn the_first_failing_rule_wins() {
             end: 1,
         };
     });
-    assert_eq!(err(&bytes).code, codes::SPAN_ORDER);
+    assert_eq!(err(&bytes).code(), codes::SPAN_ORDER);
 }
 
 #[test]
@@ -1861,7 +1861,7 @@ fn too_large_is_rtl0107() {
     let Err(d) = read_limited(&good, good.len() - 1) else {
         panic!("accepted")
     };
-    assert_eq!(d.code, codes::EXCHANGE_TOO_LARGE);
+    assert_eq!(d.code(), codes::EXCHANGE_TOO_LARGE);
     assert!(
         d.message.contains(&format!("{} bytes", good.len())),
         "{}",
@@ -1895,14 +1895,14 @@ fn deep_expression_chain() {
         });
     }
     let bytes = write(&ex);
-    let back = read(&bytes).unwrap_or_else(|d| panic!("{}: {}", d.code.as_str(), d.message));
+    let back = read(&bytes).unwrap_or_else(|d| panic!("{}: {}", d.code().as_str(), d.message));
     assert_eq!(back.modules[0].exprs.len(), 100_000);
     // One forward operand at the far end is still found.
     if let Expr::Unary { a, .. } = &mut ex.modules[0].exprs[99_999] {
         *a = 99_999;
     }
     let d = err(&write(&ex));
-    assert_eq!(d.code, codes::INDEX_FORWARD);
+    assert_eq!(d.code(), codes::INDEX_FORWARD);
     assert!(d.message.contains("expr 99999"), "{}", d.message);
 }
 
@@ -2046,7 +2046,7 @@ fn response_maps_diags() {
     let got: Vec<(&str, Severity)> = out
         .diags
         .iter()
-        .map(|d| (d.code.as_str(), d.severity))
+        .map(|d| (d.code().as_str(), d.severity()))
         .collect();
     assert_eq!(
         got,
@@ -2083,7 +2083,7 @@ fn response_exit_code_is_rtl0110() {
         .response(&input, resp)
         .err()
         .unwrap_or_else(|| panic!("accepted"));
-    assert_eq!(d.code, codes::SLANG_FAILED);
+    assert_eq!(d.code(), codes::SLANG_FAILED);
     assert!(
         d.message.contains("exit code 3") && d.message.contains("boom"),
         "{}",
@@ -2111,7 +2111,7 @@ fn response_exit_code_is_rtl0110() {
         .response(&input, Response::default())
         .err()
         .unwrap_or_else(|| panic!("accepted"));
-    assert_eq!(d.code, codes::SLANG_FAILED);
+    assert_eq!(d.code(), codes::SLANG_FAILED);
     assert!(d.message.contains("no exchange file"), "{}", d.message);
 }
 
@@ -2124,7 +2124,7 @@ fn response_passes_exchange_errors_through() {
         .response(&input, resp)
         .err()
         .unwrap_or_else(|| panic!("accepted"));
-    assert_eq!(d.code, codes::EXCHANGE_INVALID);
+    assert_eq!(d.code(), codes::EXCHANGE_INVALID);
 }
 
 /// A valid exchange with one `always_comb` whose body is `for (;;) break;` followed by

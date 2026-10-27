@@ -101,7 +101,7 @@ impl Job {
             .unwrap_or_else(|d| d);
         match self.0.budget {
             Some(budget) if before.saturating_add(units) > budget => {
-                Err(Diagnostic::error(codes::BUDGET, "work budget exhausted"))
+                Err(Diagnostic::new(codes::BUDGET, "work budget exhausted"))
             }
             _ => Ok(()),
         }
@@ -114,7 +114,7 @@ impl Job {
     /// `KRN0003` when the job is cancelled.
     pub fn check(&self) -> Result<(), Diagnostic> {
         if self.is_cancelled() {
-            Err(Diagnostic::error(codes::CANCELLED, "job cancelled"))
+            Err(Diagnostic::new(codes::CANCELLED, "job cancelled"))
         } else {
             Ok(())
         }
@@ -153,7 +153,7 @@ pub fn guard<T>(f: impl FnOnce() -> Result<T, Diagnostic>) -> Result<T, Diagnost
             .map(|s| (*s).to_owned())
             .or_else(|| payload.downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "non-string panic payload".to_owned());
-        Err(Diagnostic::error(
+        Err(Diagnostic::new(
             codes::PANICKED,
             format!("command panicked: {text}"),
         ))
@@ -168,7 +168,7 @@ mod tests {
     fn budget_exhausts() {
         let job = Job::new(Some(10));
         job.charge(6).unwrap();
-        assert_eq!(job.charge(5).unwrap_err().code.as_str(), "KRN0002");
+        assert_eq!(job.charge(5).unwrap_err().code().as_str(), "KRN0002");
     }
 
     #[test]
@@ -176,8 +176,8 @@ mod tests {
         let job = Job::default();
         job.clone().cancel();
         assert!(job.is_cancelled());
-        assert_eq!(job.charge(1).unwrap_err().code.as_str(), "KRN0003");
-        assert_eq!(job.check().unwrap_err().code.as_str(), "KRN0003");
+        assert_eq!(job.charge(1).unwrap_err().code().as_str(), "KRN0003");
+        assert_eq!(job.check().unwrap_err().code().as_str(), "KRN0003");
     }
 
     #[test]
@@ -186,13 +186,13 @@ mod tests {
         let a = parent.child(Some(3));
         let b = parent.child(None);
         a.charge(3).unwrap();
-        assert_eq!(a.charge(1).unwrap_err().code.as_str(), "KRN0002");
+        assert_eq!(a.charge(1).unwrap_err().code().as_str(), "KRN0002");
         b.charge(1_000).unwrap();
         assert_eq!(parent.progress().done, 0);
         assert_eq!(parent.remaining(), Some(10));
         parent.cancel();
         assert!(a.is_cancelled() && b.is_cancelled());
-        assert_eq!(b.charge(1).unwrap_err().code.as_str(), "KRN0003");
+        assert_eq!(b.charge(1).unwrap_err().code().as_str(), "KRN0003");
     }
 
     #[test]
@@ -232,7 +232,7 @@ mod tests {
     #[test]
     fn guard_catches_panic() {
         let err = guard(|| -> Result<(), Diagnostic> { panic!("boom") }).unwrap_err();
-        assert_eq!(err.code.as_str(), "KRN0004");
+        assert_eq!(err.code().as_str(), "KRN0004");
         assert!(err.message.contains("boom"));
     }
 

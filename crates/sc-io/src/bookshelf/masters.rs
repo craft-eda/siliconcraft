@@ -79,7 +79,7 @@ pub fn masters(b: &Bookshelf) -> Result<Masters, Vec<Diagnostic>> {
     let mut dups = Vec::new();
     for (i, n) in b.nodes.iter().enumerate() {
         if index.insert(n.name.value.as_str(), i).is_some() {
-            dups.push(Diagnostic::error(
+            dups.push(Diagnostic::new(
                 BKS0111,
                 format!(
                     "node name `{}` is listed twice",
@@ -120,7 +120,7 @@ pub fn masters(b: &Bookshelf) -> Result<Masters, Vec<Diagnostic>> {
         .enumerate()
         .filter(|(_, o)| **o)
         .map(|(i, _)| {
-            Diagnostic::error(
+            Diagnostic::new(
                 BKS0110,
                 format!(
                     "node `{}` has more than 65535 pins",
@@ -145,7 +145,7 @@ pub fn masters(b: &Bookshelf) -> Result<Masters, Vec<Diagnostic>> {
                 .collect(),
         );
         let Ok(next) = u32::try_from(out.len()) else {
-            return Err(vec![Diagnostic::error(
+            return Err(vec![Diagnostic::new(
                 BKS0112,
                 "the design has more than 4294967295 masters",
             )]);
@@ -301,7 +301,7 @@ mod tests {
         );
         let e = masters(&b).unwrap_err();
         assert_eq!(e.len(), 1);
-        assert_eq!(e[0].code.as_str(), "BKS0110");
+        assert_eq!(e[0].code().as_str(), "BKS0110");
         // 65535 pins is the limit.
         let pins: Vec<NetPin> = (0..65_535).map(|_| np("a", PinDir::In, None)).collect();
         let b = design(
@@ -380,6 +380,6 @@ mod tests {
         );
         let e = masters(&b).unwrap_err();
         assert_eq!(e.len(), 1);
-        assert_eq!(e[0].code.as_str(), "BKS0111");
+        assert_eq!(e[0].code().as_str(), "BKS0111");
     }
 }

@@ -20,7 +20,7 @@ pub fn pool(threads: usize) -> Result<rayon::ThreadPool, Diagnostic> {
         )]
         std::thread::available_parallelism()
             .map_err(|e| {
-                Diagnostic::error(
+                Diagnostic::new(
                     codes::POOL,
                     format!("available parallelism is unknown, set the thread count: {e}"),
                 )
@@ -33,7 +33,7 @@ pub fn pool(threads: usize) -> Result<rayon::ThreadPool, Diagnostic> {
         .num_threads(n)
         .build()
         .map_err(|e| {
-            Diagnostic::error(
+            Diagnostic::new(
                 codes::POOL,
                 format!("thread pool could not be created: {e}"),
             )

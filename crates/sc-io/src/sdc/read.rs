@@ -41,7 +41,7 @@ pub fn read(src: &[u8], file: &str) -> ReadResult<Vec<Constraint>> {
     };
     // The evaluator notes `-quiet` once per use; fold them with the other ignored constructs.
     for d in eval_diags {
-        let folded = (d.code == SDC0003)
+        let folded = (d.code() == SDC0003)
             .then(|| {
                 let ctx = d.payload["context"].as_str()?;
                 let name = d.payload["construct"].as_str()?;
@@ -77,7 +77,7 @@ pub fn read(src: &[u8], file: &str) -> ReadResult<Vec<Constraint>> {
         Some(Location::Span { start, .. }) => *start,
         _ => 0,
     });
-    if diags.iter().any(|d| d.severity == Severity::Error) {
+    if diags.iter().any(|d| d.severity() == Severity::Error) {
         Err(diags)
     } else {
         Ok((out, diags))
@@ -89,7 +89,7 @@ fn command(cx: &mut Cx<'_>, c: &Command) -> Option<sc_db::constraints::Cmd> {
     let name = c.name.value.as_str();
     let error = |cx: &mut Cx<'_>, code, msg: String| {
         cx.diags
-            .push(Diagnostic::error(code, msg).at(c.name.span.loc(cx.file)));
+            .push(Diagnostic::new(code, msg).at(c.name.span.loc(cx.file)));
     };
     let Some(row) = find("top", name) else {
         error(cx, SDC0004, format!("unknown command `{name}`"));
@@ -154,7 +154,7 @@ mod tests {
     fn cmds(src: &str) -> Vec<Cmd> {
         match run(src) {
             Ok((c, d)) => {
-                assert!(d.iter().all(|d| d.severity == Severity::Note), "{d:?}");
+                assert!(d.iter().all(|d| d.severity() == Severity::Note), "{d:?}");
                 for c in &c {
                     assert_eq!(c.file, 0);
                 }
@@ -178,7 +178,7 @@ mod tests {
     }
 
     fn codes(d: &[Diagnostic]) -> Vec<&str> {
-        d.iter().map(|d| d.code.as_str()).collect()
+        d.iter().map(|d| d.code().as_str()).collect()
     }
 
     fn text<'a>(src: &'a str, d: &Diagnostic) -> &'a str {
@@ -820,10 +820,10 @@ mod tests {
         assert_eq!(c.len(), 1);
         assert_eq!(codes(&d), ["SDC0003", "SDC0015"]);
         assert_eq!(d[0].payload["count"], 3);
-        assert_eq!(d[0].severity, Severity::Note);
+        assert_eq!(d[0].severity(), Severity::Note);
         assert_eq!(text(src, &d[0]), "set_max_fanout");
         assert_eq!(d[1].payload["count"], 1);
-        assert_eq!(d[1].severity, Severity::Warning);
+        assert_eq!(d[1].severity(), Severity::Warning);
         assert!(d[1].message.contains("#121"), "{}", d[1].message);
         assert_eq!(text(src, &d[1]), "set_propagated_clock");
     }
@@ -843,7 +843,7 @@ mod tests {
             let (c, d) = run(&format!("{src}\n{src}")).unwrap();
             assert!(c.is_empty(), "{src}");
             assert_eq!(codes(&d), ["SDC0015"], "{src}");
-            assert_eq!(d[0].severity, Severity::Warning, "{src}");
+            assert_eq!(d[0].severity(), Severity::Warning, "{src}");
             assert_eq!(d[0].payload["count"], 2, "{src}");
             assert!(d[0].message.contains(issue), "{src}: {}", d[0].message);
         }

@@ -26,7 +26,7 @@ fn summaries(ir: &WordIr, reference: bool) -> (Vec<Option<Summary>>, usize) {
     let cycles = sink
         .finish()
         .iter()
-        .filter(|d| d.code.as_str() == "WRD0104")
+        .filter(|d| d.code().as_str() == "WRD0104")
         .count();
     (s, cycles)
 }

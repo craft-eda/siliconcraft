@@ -209,7 +209,7 @@ impl Layouts {
             .unwrap_or(u64::MAX);
         match u32::try_from(total) {
             Ok(w) if w <= MAX_WIDTH => Ok(w),
-            _ => Err(Diagnostic::error(
+            _ => Err(Diagnostic::new(
                 RTL0222,
                 format!(
                     "`{what}` has {} bits of storage, more than the {MAX_WIDTH} bits of one Word IR value",
@@ -243,7 +243,7 @@ impl Layouts {
             .copied()
             .unwrap_or(u64::MAX);
         if total > u64::from(MAX_WIDTH) {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 RTL0222,
                 format!(
                     "`{what}` has {} bits of storage, more than the {MAX_WIDTH} bits of one Word IR value",
@@ -291,7 +291,7 @@ impl Layouts {
 }
 
 fn too_large(ex: &Exchange, what: &str, span: &Span) -> Diagnostic {
-    Diagnostic::error(
+    Diagnostic::new(
         RTL0222,
         format!("the type of `{what}` is not in the exchange or is too large"),
     )
@@ -481,13 +481,13 @@ mod tests {
         });
         let l = Layouts::new(&ex);
         let e = l.leaves(&ex, big - 1, "mem", &span()).unwrap_err();
-        assert_eq!(e.code, RTL0222);
+        assert_eq!(e.code(), RTL0222);
         assert_eq!(
             e.message,
             "`mem` has 16777224 bits of storage, more than the 16777216 bits of one Word IR value"
         );
         let e = l.leaves(&ex, big + 2, "mem", &span()).unwrap_err();
-        assert_eq!(e.code, RTL0222);
+        assert_eq!(e.code(), RTL0222);
         assert!(e.message.contains("more than 2^64"), "{}", e.message);
     }
 }

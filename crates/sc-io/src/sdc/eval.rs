@@ -146,7 +146,7 @@ pub fn split_list(
     word: &Spanned<String>,
     file: &str,
 ) -> Result<Vec<Spanned<String>>, Diagnostic> {
-    let at = |code: Code, msg: &str| Diagnostic::error(code, msg).at(word.span.loc(file));
+    let at = |code: Code, msg: &str| Diagnostic::new(code, msg).at(word.span.loc(file));
     // A word that starts with `{` is braced; if the text is the body unchanged, offsets map.
     let base = (src.get(word.span.start as usize) == Some(&b'{')
         && (word.span.end - word.span.start) as usize == word.value.len() + 2)
@@ -165,7 +165,7 @@ pub fn split_list(
         let (from, to, next) = match b[i] {
             b'{' => {
                 let end = braced_end(b, file, i, b.len(), 0)
-                    .map_err(|d| at(d.code.clone(), &d.message))?;
+                    .map_err(|d| at(d.code().clone(), &d.message))?;
                 (i + 1, end - 1, end)
             }
             b'"' => {
@@ -242,7 +242,7 @@ pub fn eval(src: &[u8], file: &str) -> (Vec<Command>, Vec<Diagnostic>) {
     }
     if let Err(e) = std::str::from_utf8(src) {
         let at = e.valid_up_to();
-        let d = Diagnostic::error(SDC0001, "the input is not valid UTF-8").at(sp(
+        let d = Diagnostic::new(SDC0001, "the input is not valid UTF-8").at(sp(
             at,
             at + e.error_len().unwrap_or(1),
         )
@@ -280,7 +280,7 @@ impl Eval<'_> {
 
     fn err(&mut self, code: Code, msg: impl Into<String>, start: usize, end: usize) -> Fail {
         self.diags
-            .push(Diagnostic::error(code, msg).at(sp(start, end).loc(self.file)));
+            .push(Diagnostic::new(code, msg).at(sp(start, end).loc(self.file)));
         Fail::Skip
     }
 
@@ -616,7 +616,7 @@ impl Eval<'_> {
                 v.value
             );
             self.diags
-                .push(Diagnostic::warning(SDC0012, msg).at(v.span.loc(self.file)));
+                .push(Diagnostic::new(SDC0012, msg).at(v.span.loc(self.file)));
         }
     }
 
@@ -925,7 +925,7 @@ impl Eval<'_> {
                 let msg = format!("option `-quiet` of `{name}` is ignored: queries never print");
                 let payload = serde_json::json!({"context": name, "construct": "-quiet"});
                 self.diags.push(
-                    Diagnostic::note(SDC0003, msg)
+                    Diagnostic::new(SDC0003, msg)
                         .at(opt.span.loc(self.file))
                         .with_payload(payload),
                 );
@@ -1441,7 +1441,7 @@ mod tests {
         (c, d)
     }
     fn codes(d: &[Diagnostic]) -> Vec<&str> {
-        d.iter().map(|d| d.code.as_str()).collect()
+        d.iter().map(|d| d.code().as_str()).collect()
     }
     /// The source text each diagnostic points at.
     fn at<'a>(src: &'a str, d: &Diagnostic) -> &'a str {
@@ -1784,7 +1784,7 @@ mod tests {
         }
         let (c, d) = run(&src);
         assert!(c.is_empty(), "{c:?}");
-        assert_eq!(d.last().map(|d| d.code.as_str()), Some("SDC0009"));
+        assert_eq!(d.last().map(|d| d.code().as_str()), Some("SDC0009"));
         assert!(d.len() < 80, "stopped early");
     }
 

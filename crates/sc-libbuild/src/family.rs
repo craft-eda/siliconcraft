@@ -445,7 +445,7 @@ mod tests {
         report(&ms, &skipped, &mut ctx);
         let d = ctx.finish();
         assert_eq!(d.len(), 1);
-        assert_eq!(d[0].code.as_str(), "LB0028");
+        assert_eq!(d[0].code().as_str(), "LB0028");
         assert!(d[0].message.contains("`st`"));
         assert!(ms.iter().all(|m| m.family.is_none()));
         assert_eq!(fams.len(), 0);

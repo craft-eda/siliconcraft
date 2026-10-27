@@ -61,8 +61,8 @@ fn location(l: &Location) -> Value {
 
 fn result(step: &str, d: &Diagnostic) -> Value {
     json!({
-        "ruleId": d.code.as_str(),
-        "level": level(d.severity),
+        "ruleId": d.code().as_str(),
+        "level": level(d.severity()),
         "message": { "text": d.message },
         "locations": d.locations.iter().map(location).collect::<Vec<_>>(),
         "properties": { "step": step },
@@ -80,7 +80,7 @@ pub fn sarif(events: &[Event], codes: &[CodeInfo], build: &BuildId) -> Value {
             _ => None,
         })
         .collect();
-    let used: BTreeSet<&str> = diags.iter().map(|(_, d)| d.code.as_str()).collect();
+    let used: BTreeSet<&str> = diags.iter().map(|(_, d)| d.code().as_str()).collect();
     let rules: Vec<Value> = used
         .iter()
         .map(|id| match codes.iter().find(|c| c.code.as_str() == *id) {
@@ -154,8 +154,8 @@ mod tests {
     use sc_api::diag::{Code, ObjRef};
     use sc_core::id::InstId;
 
-    const A: Code = Code::new("APP0001");
-    const B: Code = Code::new("DB0001");
+    const A: Code = Code::error("APP0001");
+    const B: Code = Code::warning("DB0001");
 
     fn infos() -> Vec<CodeInfo> {
         vec![
@@ -187,7 +187,7 @@ mod tests {
         vec![
             ev(
                 "a/b",
-                Diagnostic::error(A, "bad").at(Location::Span {
+                Diagnostic::new(A, "bad").at(Location::Span {
                     file: "x.lib".into(),
                     start: 10,
                     end: 25,
@@ -195,12 +195,12 @@ mod tests {
             ),
             ev(
                 "c",
-                Diagnostic::warning(B, "odd").at(Location::Object {
+                Diagnostic::new(B, "odd").at(Location::Object {
                     obj: ObjRef::Inst(InstId::new(3)),
                     at: None,
                 }),
             ),
-            ev("c", Diagnostic::warning(B, "again")),
+            ev("c", Diagnostic::new(B, "again")),
         ]
     }
 
@@ -290,6 +290,6 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let build = BuildId::from_parts("0.0.0", None, false);
         let e = SarifSink::create(&t.path().join("no/such/x.sarif"), vec![], build).unwrap_err();
-        assert_eq!(e.code.as_str(), "IO0002");
+        assert_eq!(e.code().as_str(), "IO0002");
     }
 }

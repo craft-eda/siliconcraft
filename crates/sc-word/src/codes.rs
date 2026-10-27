@@ -6,67 +6,67 @@
 use sc_api::diag::{Code, CodeInfo};
 
 /// An op still has users.
-pub const WRD0001: Code = Code::new("WRD0001");
+pub const WRD0001: Code = Code::error("WRD0001");
 /// An op kind does not fit the form of the op spec.
-pub const WRD0002: Code = Code::new("WRD0002");
+pub const WRD0002: Code = Code::error("WRD0002");
 /// The golden copy cannot be edited.
-pub const WRD0003: Code = Code::new("WRD0003");
+pub const WRD0003: Code = Code::error("WRD0003");
 /// A port op cannot be killed.
-pub const WRD0004: Code = Code::new("WRD0004");
+pub const WRD0004: Code = Code::error("WRD0004");
 /// A width rule is violated.
-pub const WRD0101: Code = Code::new("WRD0101");
+pub const WRD0101: Code = Code::error("WRD0101");
 /// An op has the wrong number of operands.
-pub const WRD0102: Code = Code::new("WRD0102");
+pub const WRD0102: Code = Code::error("WRD0102");
 /// A reference to a missing or dead object.
-pub const WRD0103: Code = Code::new("WRD0103");
+pub const WRD0103: Code = Code::error("WRD0103");
 /// A combinational cycle.
-pub const WRD0104: Code = Code::new("WRD0104");
+pub const WRD0104: Code = Code::error("WRD0104");
 /// A port rule is violated.
-pub const WRD0105: Code = Code::new("WRD0105");
+pub const WRD0105: Code = Code::error("WRD0105");
 /// An instance does not match its module.
-pub const WRD0106: Code = Code::new("WRD0106");
+pub const WRD0106: Code = Code::error("WRD0106");
 /// A region tag is not valid.
-pub const WRD0107: Code = Code::new("WRD0107");
+pub const WRD0107: Code = Code::error("WRD0107");
 /// The op order is not canonical.
-pub const WRD0108: Code = Code::new("WRD0108");
+pub const WRD0108: Code = Code::error("WRD0108");
 /// An attribute is not valid.
-pub const WRD0109: Code = Code::new("WRD0109");
+pub const WRD0109: Code = Code::error("WRD0109");
 /// A one-hot assumption is not proven.
-pub const WRD0110: Code = Code::new("WRD0110");
+pub const WRD0110: Code = Code::note("WRD0110");
 /// A one-hot select is not one-hot.
-pub const WRD0111: Code = Code::new("WRD0111");
+pub const WRD0111: Code = Code::warning("WRD0111");
 /// A module name is not unique.
-pub const WRD0112: Code = Code::new("WRD0112");
+pub const WRD0112: Code = Code::error("WRD0112");
 /// A value does not have exactly one driver.
-pub const WRD0113: Code = Code::new("WRD0113");
+pub const WRD0113: Code = Code::error("WRD0113");
 /// The hierarchy is recursive.
-pub const WRD0114: Code = Code::new("WRD0114");
+pub const WRD0114: Code = Code::error("WRD0114");
 /// A constant does not fit its width.
-pub const WRD0115: Code = Code::new("WRD0115");
+pub const WRD0115: Code = Code::error("WRD0115");
 /// An op has the wrong number of results.
-pub const WRD0116: Code = Code::new("WRD0116");
+pub const WRD0116: Code = Code::error("WRD0116");
 /// A string reference is out of range.
-pub const WRD0117: Code = Code::new("WRD0117");
+pub const WRD0117: Code = Code::error("WRD0117");
 /// A library module holds an op other than its ports.
-pub const WRD0118: Code = Code::new("WRD0118");
+pub const WRD0118: Code = Code::error("WRD0118");
 /// A port form does not fit the kind of its module.
-pub const WRD0119: Code = Code::new("WRD0119");
+pub const WRD0119: Code = Code::error("WRD0119");
 /// A port op is killed.
-pub const WRD0120: Code = Code::new("WRD0120");
+pub const WRD0120: Code = Code::error("WRD0120");
 /// A syntax error in the text form.
-pub const WRD0201: Code = Code::new("WRD0201");
+pub const WRD0201: Code = Code::error("WRD0201");
 /// A name in the text form is not defined.
-pub const WRD0202: Code = Code::new("WRD0202");
+pub const WRD0202: Code = Code::error("WRD0202");
 /// A name in the text form is defined twice.
-pub const WRD0203: Code = Code::new("WRD0203");
+pub const WRD0203: Code = Code::error("WRD0203");
 /// The header of the text form is missing or not supported.
-pub const WRD0204: Code = Code::new("WRD0204");
+pub const WRD0204: Code = Code::error("WRD0204");
 /// A budget of the text reader is exceeded.
-pub const WRD0205: Code = Code::new("WRD0205");
+pub const WRD0205: Code = Code::error("WRD0205");
 /// A type width in the text form is out of range.
-pub const WRD0206: Code = Code::new("WRD0206");
+pub const WRD0206: Code = Code::error("WRD0206");
 /// A region is declared in the text form and no op uses it.
-pub const WRD0207: Code = Code::new("WRD0207");
+pub const WRD0207: Code = Code::error("WRD0207");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[

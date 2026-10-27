@@ -51,7 +51,7 @@ impl SatResult {
     /// report it. `what` names the query.
     #[must_use]
     pub fn exhausted_diagnostic(what: &str) -> Diagnostic {
-        Diagnostic::warning(
+        Diagnostic::new(
             codes::EXHAUSTED,
             format!("conflict budget exhausted for {what}"),
         )

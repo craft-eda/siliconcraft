@@ -29,7 +29,7 @@ fn codes(ir: &BitIr) -> Vec<String> {
     verify(ir, &regions(4))
         .diags
         .iter()
-        .map(|d| d.code.as_str().to_owned())
+        .map(|d| d.code().as_str().to_owned())
         .collect()
 }
 
@@ -37,7 +37,7 @@ fn assert_only(ir: &BitIr, code: &str) {
     let r = verify(ir, &regions(4));
     assert!(!r.diags.is_empty(), "expected {code}, got nothing");
     for d in &r.diags {
-        assert_eq!(d.code.as_str(), code, "{}", d.message);
+        assert_eq!(d.code().as_str(), code, "{}", d.message);
     }
 }
 
@@ -465,7 +465,7 @@ fn dead_dp_region_is_bit0108() {
     t.alive.set(1, false);
     let r = verify(&ir, &t);
     assert_eq!(r.diags.len(), 1);
-    assert_eq!(r.diags[0].code.as_str(), "BIT0108");
+    assert_eq!(r.diags[0].code().as_str(), "BIT0108");
     // A dead row keeps its tag without a diagnostic.
     let (mut ir, m, [a, b, _]) = base();
     let g = ir.and(m, a, b, Some(DpRegionId::new(1))).unwrap();
@@ -667,7 +667,7 @@ fn diagnostics_are_sorted() {
         .iter()
         .map(|d| {
             (
-                d.code.as_str(),
+                d.code().as_str(),
                 d.message.split([':', ' ']).next().unwrap_or_default(),
             )
         })
@@ -980,6 +980,6 @@ proptest! {
         let mut r1 = new_run(m1, Some(m0), 2, true);
         for o in &ops1 { r1.apply(&mut ir, o); }
         let r = verify(&ir, &regions(4));
-        prop_assert!(r.is_ok(), "{:?}", r.diags.iter().map(|d| (d.code.as_str(), d.message.clone())).collect::<Vec<_>>());
+        prop_assert!(r.is_ok(), "{:?}", r.diags.iter().map(|d| (d.code().as_str(), d.message.clone())).collect::<Vec<_>>());
     }
 }

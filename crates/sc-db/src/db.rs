@@ -805,7 +805,7 @@ mod tests {
     #[test]
     fn errors_become_diagnostics() {
         let d: Diagnostic = DbError::Dead(ObjRef::Inst(InstId::new(1))).into();
-        assert_eq!(d.code.as_str(), "DB0001");
+        assert_eq!(d.code().as_str(), "DB0001");
         assert_eq!(d.locations.len(), 1);
         let codes: Vec<String> = [
             DbError::Dead(ObjRef::Net(NetId::new(0))),
@@ -822,7 +822,7 @@ mod tests {
             },
         ]
         .into_iter()
-        .map(|e| Diagnostic::from(e).code.as_str().to_owned())
+        .map(|e| Diagnostic::from(e).code().as_str().to_owned())
         .collect();
         assert_eq!(
             codes,

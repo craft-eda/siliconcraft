@@ -248,15 +248,15 @@ macro_rules! knobs {
                         $field: {
                             let name = ::core::concat!($prefix, ".", ::core::stringify!($field));
                             let value = v.get(name).ok_or_else(|| {
-                                $crate::diag::Diagnostic::error(
-                                    $crate::diag::Code::new("API0003"),
+                                $crate::diag::Diagnostic::new(
+                                    $crate::diag::API0003,
                                     ::std::format!("knob `{name}` has no value"),
                                 )
                             })?;
                             <$ty as $crate::knob_macro::KnobField>::from_value(value)
                                 .ok_or_else(|| {
-                                    $crate::diag::Diagnostic::error(
-                                        $crate::diag::Code::new("API0003"),
+                                    $crate::diag::Diagnostic::new(
+                                        $crate::diag::API0003,
                                         ::std::format!("knob `{name}` has a value of the wrong type"),
                                     )
                                 })?

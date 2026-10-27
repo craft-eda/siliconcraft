@@ -434,7 +434,7 @@ mod tests {
     fn codes(r: Result<Built, Vec<Diagnostic>>) -> Vec<String> {
         r.expect_err("expected an error")
             .iter()
-            .map(|d| d.code.as_str().to_owned())
+            .map(|d| d.code().as_str().to_owned())
             .collect()
     }
 
@@ -473,7 +473,7 @@ mod tests {
         assert_eq!(one.scale, 1);
         let e = build_synthetic(&src, &[], &one, "t").unwrap_err();
         assert_eq!(e.len(), 1);
-        assert_eq!(e[0].code.as_str(), "LB0002");
+        assert_eq!(e[0].code().as_str(), "LB0002");
         assert!(
             e[0].message.contains("lib.synthetic.scale is 1, use 2"),
             "{}",

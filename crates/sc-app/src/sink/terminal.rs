@@ -42,7 +42,7 @@ impl std::fmt::Debug for TerminalSink {
 }
 
 fn write_error(e: &std::io::Error) -> Diagnostic {
-    Diagnostic::error(sc_io::IO0002, format!("cannot write to the terminal: {e}"))
+    Diagnostic::new(sc_io::IO0002, format!("cannot write to the terminal: {e}"))
 }
 
 fn status_text(s: StepStatus) -> &'static str {
@@ -150,9 +150,9 @@ impl TerminalSink {
 
     fn diagnostic(&mut self, d: &Diagnostic) -> std::io::Result<()> {
         let mut buf = Vec::new();
-        let (sev, code) = (severity_text(d.severity), d.code.as_str());
+        let (sev, code) = (severity_text(d.severity()), d.code().as_str());
         if self.color {
-            let style = severity_style(d.severity);
+            let style = severity_style(d.severity());
             writeln!(
                 buf,
                 "{style}{sev}{RESET}{BOLD}[{code}]{RESET}: {}",
@@ -300,7 +300,7 @@ mod tests {
     #[test]
     fn terminal_plain() {
         let (mut s, b) = sink();
-        let d = Diagnostic::error(Code::new("DB0001"), "inst#1 is deleted")
+        let d = Diagnostic::new(Code::error("DB0001"), "inst#1 is deleted")
             .at(Location::Object {
                 obj: ObjRef::Inst(InstId::new(1)),
                 at: None,
@@ -316,8 +316,10 @@ mod tests {
         assert!(t.contains("  --> inst#3 at (1, 2)\n"), "{t}");
         let (mut s, b) = sink();
         s.events(&[
-            diag_event(Diagnostic::warning(Code::new("API0001"), "w")),
-            diag_event(Diagnostic::note(Code::new("API0001"), "n")),
+            diag_event(
+                Diagnostic::new(sc_api::diag::API0001, "w").with_severity(Severity::Warning),
+            ),
+            diag_event(Diagnostic::new(sc_api::diag::API0001, "n").with_severity(Severity::Note)),
         ])
         .unwrap();
         assert_eq!(b.text(), "warning[API0001]: w\nnote[API0001]: n\n");
@@ -328,9 +330,11 @@ mod tests {
         let b = Buf::default();
         let mut s = TerminalSink::new(Box::new(b.clone()), true);
         s.events(&[
-            diag_event(Diagnostic::error(Code::new("API0001"), "e")),
-            diag_event(Diagnostic::warning(Code::new("API0001"), "w")),
-            diag_event(Diagnostic::note(Code::new("API0001"), "n")),
+            diag_event(Diagnostic::new(sc_api::diag::API0001, "e")),
+            diag_event(
+                Diagnostic::new(sc_api::diag::API0001, "w").with_severity(Severity::Warning),
+            ),
+            diag_event(Diagnostic::new(sc_api::diag::API0001, "n").with_severity(Severity::Note)),
             Event {
                 step: "a".into(),
                 body: EventBody::StepEnd {
@@ -397,7 +401,7 @@ mod tests {
 
     fn span(file: &str, start: u32, end: u32) -> Event {
         diag_event(
-            Diagnostic::error(Code::new("LIB0001"), "bad").at(Location::Span {
+            Diagnostic::new(Code::error("LIB0001"), "bad").at(Location::Span {
                 file: file.into(),
                 start,
                 end,

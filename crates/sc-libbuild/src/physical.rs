@@ -527,7 +527,7 @@ pub(crate) fn masters(
         for m in &lef.macros {
             if !seen.insert(m.name.as_str()) {
                 ctx.push(
-                    Diagnostic::error(LB0005, format!("duplicate macro `{}`", m.name))
+                    Diagnostic::new(LB0005, format!("duplicate macro `{}`", m.name))
                         .at(m.span.loc(file)),
                 );
                 continue;
@@ -580,7 +580,7 @@ fn master(
     for p in &m.pins {
         if pins.iter().any(|q| q.name == p.name) {
             ctx.push(
-                Diagnostic::error(
+                Diagnostic::new(
                     LB0041,
                     format!("macro {}: duplicate pin `{}`", m.name, p.name),
                 )
@@ -691,7 +691,7 @@ END met2
     }
 
     fn codes(d: &[Diagnostic]) -> Vec<&str> {
-        d.iter().map(|d| d.code.as_str()).collect()
+        d.iter().map(|d| d.code().as_str()).collect()
     }
 
     fn tech_parts() -> (DbuPerMicron, Vec<Layer>, Vec<Site>) {
@@ -851,7 +851,7 @@ END met2
         let src = "MACRO m\n SIZE 1 BY 2 ;\nEND m\n";
         let (m, d) = build(src);
         assert_eq!(codes(&d), ["LB0020"]);
-        assert_eq!(d[0].severity, sc_api::diag::Severity::Note);
+        assert_eq!(d[0].severity(), sc_api::diag::Severity::Note);
         assert!(d[0].message.contains("CORE") && d[0].message.contains("p173"));
         assert_eq!(m[0].class, sc_db::library::MasterClass::Core);
     }
@@ -957,7 +957,7 @@ END met2
         let pin = |extra: &str| macro_lef(&format!(" PIN A\n {extra}\n END A"));
         let (m, d) = build(&pin("USE SIGNAL ;"));
         assert_eq!(codes(&d), ["LB0020"]);
-        assert_eq!(d[0].severity, sc_api::diag::Severity::Note);
+        assert_eq!(d[0].severity(), sc_api::diag::Severity::Note);
         assert!(d[0].message.contains("INPUT") && d[0].message.contains("p196"));
         assert_eq!(m[0].pins[0].direction, sc_db::library::PinDirection::Input);
         let (m, d) = build(&pin("DIRECTION INPUT ;"));
@@ -1043,7 +1043,7 @@ END met2
         for (class, want) in mapped {
             let (m, d) = build(&lef(class));
             assert_eq!(codes(&d), ["LB0037"], "{class}");
-            assert_eq!(d[0].severity, sc_api::diag::Severity::Note);
+            assert_eq!(d[0].severity(), sc_api::diag::Severity::Note);
             assert!(d[0].message.contains(class), "{}", d[0].message);
             assert_eq!(m[0].class, want, "{class}");
         }

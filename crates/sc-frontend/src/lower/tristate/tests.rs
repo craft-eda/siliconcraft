@@ -199,8 +199,8 @@ fn two_tristate_drivers_is_rtl0214() {
     ex.modules[0].assigns[1].span.end = 30;
     let d = errors(&ex);
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, RTL0214);
-    assert_eq!(d[0].severity, Severity::Error);
+    assert_eq!(d[0].code(), RTL0214);
+    assert_eq!(d[0].severity(), Severity::Error);
     assert_eq!(
         d[0].message,
         "bits [3:0] of `y` have more than one tri-state driver: the continuous assignment at test.sv:3..9 and the continuous assignment at test.sv:20..30"
@@ -260,7 +260,7 @@ fn tristate_and_plain_driver_is_rtl0202() {
     });
     let d = errors(&ex);
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, RTL0202);
+    assert_eq!(d[0].code(), RTL0202);
 }
 
 #[test]
@@ -274,7 +274,7 @@ fn z_outside_tristate_is_rtl0201() {
     });
     let d = errors(&ex);
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, RTL0201);
+    assert_eq!(d[0].code(), RTL0201);
     assert_eq!(
         d[0].message,
         "a constant has z bits (mask 0xf) outside a tri-state driver"
@@ -290,7 +290,7 @@ fn z_outside_tristate_is_rtl0201() {
     });
     let d = errors(&ex);
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, RTL0201);
+    assert_eq!(d[0].code(), RTL0201);
     assert_eq!(
         d[0].message,
         "a constant has z bits (mask 0x8) outside a tri-state driver"
@@ -304,7 +304,7 @@ fn z_outside_tristate_is_rtl0201() {
         let l = m.refv(y);
         m.assign(l, p);
     });
-    assert_eq!(errors(&ex)[0].code, RTL0201);
+    assert_eq!(errors(&ex)[0].code(), RTL0201);
     // Both arms z.
     let ex = tri_module(|m, en, _, y| {
         let t4 = m.bits(4, false, true);
@@ -314,7 +314,7 @@ fn z_outside_tristate_is_rtl0201() {
         let l = m.refv(y);
         m.assign(l, p);
     });
-    assert_eq!(errors(&ex)[0].code, RTL0201);
+    assert_eq!(errors(&ex)[0].code(), RTL0201);
     // A procedure has no tri-state driver.
     let ex = tri_module(|m, en, d, y| {
         let p = pattern(m, en, d, false);
@@ -323,7 +323,7 @@ fn z_outside_tristate_is_rtl0201() {
         m.proc_comb(s);
     });
     let d = errors(&ex);
-    assert_eq!(d[0].code, RTL0201, "{d:#?}");
+    assert_eq!(d[0].code(), RTL0201, "{d:#?}");
 }
 
 /// A net `w` of kind `kind` driven by `a & b` (by an `assign`, or by its declaration when
@@ -428,7 +428,7 @@ fn replicated_z_is_an_idle_arm() {
     });
     let d = errors(&ex);
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, RTL0201);
+    assert_eq!(d[0].code(), RTL0201);
 }
 
 /// A module `drv` with `y = en ? d : 'z` and a top with two instances on one net.
@@ -485,7 +485,7 @@ fn two_instances(tri_second: bool) -> Exchange {
 fn tristate_through_instances_is_rtl0214() {
     let d = errors(&two_instances(true));
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, RTL0214);
+    assert_eq!(d[0].code(), RTL0214);
     assert_eq!(
         d[0].message,
         "bits [3:0] of `y` have more than one tri-state driver: the instance `u0` at test.sv:5..9 and the instance `u1` at test.sv:11..15"
@@ -493,7 +493,7 @@ fn tristate_through_instances_is_rtl0214() {
     // A tri-state source and a plain one are an ordinary conflict.
     let d = errors(&two_instances(false));
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, RTL0202);
+    assert_eq!(d[0].code(), RTL0202);
 }
 
 /// A module `name` with `y = en ? d : 'z` written either as one assignment or as two halves
@@ -573,7 +573,7 @@ fn tristate_halves_and_levels_of_hierarchy_are_rtl0214() {
     let d = l.expect_err("two tri-state sources");
     assert_eq!(d.len(), 1, "{d:#?}");
     assert_eq!(
-        (d[0].code.clone(), d[0].message.as_str()),
+        (d[0].code().clone(), d[0].message.as_str()),
         (RTL0214, message)
     );
     // The tri-state driver is two levels down.
@@ -585,7 +585,7 @@ fn tristate_halves_and_levels_of_hierarchy_are_rtl0214() {
     let d = lower(&ex, &OPTS, None).expect_err("two tri-state sources");
     assert_eq!(d.len(), 1, "{d:#?}");
     assert_eq!(
-        (d[0].code.clone(), d[0].message.as_str()),
+        (d[0].code().clone(), d[0].message.as_str()),
         (RTL0214, message)
     );
 }

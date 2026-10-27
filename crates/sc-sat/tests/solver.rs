@@ -96,7 +96,7 @@ fn budget_exhaustion_is_a_result_with_its_own_code() {
     let used = s.stats().last_conflicts;
     assert!((100..200).contains(&used), "used {used} conflicts");
     let d = SatResult::exhausted_diagnostic("php-8");
-    assert_eq!(d.code.as_str(), "SAT0001");
+    assert_eq!(d.code().as_str(), "SAT0001");
     assert_eq!(d.message, "conflict budget exhausted for php-8");
     // An exhausted call leaves the solver sound: a bigger budget finishes the job.
     let again = s.solve(&[], Budget::UNLIMITED, &Job::default()).unwrap();
@@ -134,7 +134,7 @@ fn an_unlimited_call_is_bounded_by_the_job() {
     benchset::pigeonhole(8).load(&mut s);
     let job = Job::new(Some(50));
     let err = s.solve(&[], Budget::UNLIMITED, &job).unwrap_err();
-    assert_eq!(err.code.as_str(), "KRN0002");
+    assert_eq!(err.code().as_str(), "KRN0002");
     // The search stopped on the job's units, not after running to the end.
     let used = s.stats().last_conflicts;
     assert!((49..150).contains(&used), "used {used} conflicts");
@@ -158,7 +158,7 @@ fn a_cancelled_job_does_not_start_a_search() {
     let job = Job::default();
     job.cancel();
     let err = s.solve(&[], Budget::UNLIMITED, &job).unwrap_err();
-    assert_eq!(err.code.as_str(), "KRN0003");
+    assert_eq!(err.code().as_str(), "KRN0003");
     assert_eq!(s.stats().calls, 0);
 }
 

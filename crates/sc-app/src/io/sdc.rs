@@ -1,7 +1,7 @@
 //! `io.read_sdc`: reads SDC files into the constraint model.
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
-use sc_api::diag::{Code, Diagnostic};
+use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_io::sdc;
 use sc_kernel::Ctx;
@@ -57,8 +57,8 @@ impl Command<Ctx> for ReadSdcCmd {
 
     fn run(&self, ctx: &mut Ctx, p: ReadSdcParams) -> Result<SdcRead, Diagnostic> {
         if p.files.is_empty() {
-            return Err(Diagnostic::error(
-                Code::new("API0001"),
+            return Err(Diagnostic::new(
+                sc_api::diag::API0001,
                 "`files` names no SDC file",
             ));
         }
@@ -72,7 +72,7 @@ impl Command<Ctx> for ReadSdcCmd {
             let src = match std::fs::read(file) {
                 Ok(s) => s,
                 Err(e) => {
-                    failure = Some(vec![Diagnostic::error(
+                    failure = Some(vec![Diagnostic::new(
                         sc_io::IO0002,
                         format!("cannot read `{file}`: {e}"),
                     )]);
@@ -83,9 +83,9 @@ impl Command<Ctx> for ReadSdcCmd {
                 Ok((cmds, diags)) => {
                     for d in &diags {
                         let count = d.payload["count"].as_u64().unwrap_or(1);
-                        if d.code == sc_io::codes::SDC0003 {
+                        if d.code() == sc_io::codes::SDC0003 {
                             ignored += count;
-                        } else if d.code == sc_io::codes::SDC0015 {
+                        } else if d.code() == sc_io::codes::SDC0015 {
                             warned += count;
                         }
                     }
@@ -184,7 +184,7 @@ mod tests {
         assert!(expected.len() > 30);
         let ignored: u64 = diags
             .iter()
-            .filter(|d| d.code == sc_io::codes::SDC0003)
+            .filter(|d| d.code() == sc_io::codes::SDC0003)
             .map(|d| d.payload["count"].as_u64().unwrap())
             .sum();
         assert_eq!(r["ignored"], ignored);
@@ -233,7 +233,7 @@ mod tests {
         let _ = t.commit("setup");
         let before = ctx.db.snapshot().epoch;
         let e = run(&reg, &mut ctx, json!({"files": files})).unwrap_err();
-        assert_eq!(e.code.as_str(), code);
+        assert_eq!(e.code().as_str(), code);
         let snap = ctx.db.snapshot();
         assert_eq!(snap.epoch, before, "no commit on error");
         assert_eq!(snap.design.constraints.cmds.len(), 0);
@@ -273,7 +273,7 @@ mod tests {
         let mut ctx = Ctx::new(Db::new());
         let before = ctx.db.snapshot().epoch;
         let e = run(&reg, &mut ctx, json!({"files": [ok, bad.clone()]})).unwrap_err();
-        assert_eq!(e.code.as_str(), "SDC0004");
+        assert_eq!(e.code().as_str(), "SDC0004");
         match e.locations.first() {
             Some(sc_api::diag::Location::Span { file, .. }) => assert_eq!(file, &bad),
             other => panic!("no span: {other:?}"),
@@ -284,7 +284,7 @@ mod tests {
         assert_eq!(snap.design.constraints.files.len(), 0);
         // The note of the first file stays in the events; the error is only returned.
         let (events, _) = ctx.env.events.take_sorted();
-        let codes: Vec<_> = events.iter().map(|(_, _, d)| d.code.as_str()).collect();
+        let codes: Vec<_> = events.iter().map(|(_, _, d)| d.code().as_str()).collect();
         assert_eq!(codes, ["SDC0003"]);
     }
 
@@ -322,7 +322,7 @@ mod tests {
         let mut ctx = Ctx::new(Db::new());
         let before = ctx.db.snapshot().epoch;
         let e = run(&reg, &mut ctx, json!({"files": []})).unwrap_err();
-        assert_eq!(e.code.as_str(), "API0001");
+        assert_eq!(e.code().as_str(), "API0001");
         assert_eq!(ctx.db.snapshot().epoch, before);
     }
 
@@ -348,7 +348,7 @@ mod tests {
         assert!(
             emitted
                 .iter()
-                .any(|(_, _, d)| d.code == sc_io::codes::SDC0003)
+                .any(|(_, _, d)| d.code() == sc_io::codes::SDC0003)
         );
     }
 
@@ -369,7 +369,7 @@ mod tests {
         let (events, _) = ctx.env.events.take_sorted();
         let warns = events
             .iter()
-            .filter(|(_, _, d)| d.code == sc_io::codes::SDC0015)
+            .filter(|(_, _, d)| d.code() == sc_io::codes::SDC0015)
             .count();
         assert_eq!(warns, 2, "one folded warning per command");
     }
@@ -379,6 +379,6 @@ mod tests {
         let reg = standard();
         let mut ctx = Ctx::new(Db::new());
         let e = run(&reg, &mut ctx, json!({"files": [], "x": 1})).unwrap_err();
-        assert_eq!(e.code.as_str(), "API0001");
+        assert_eq!(e.code().as_str(), "API0001");
     }
 }

@@ -137,7 +137,7 @@ impl<'a> Parser<'a> {
     // Diagnostics.
 
     fn syntax(&self, span: Span, msg: impl Into<String>) -> Diagnostic {
-        Diagnostic::error(VLG0001, msg).at(span.loc(self.file))
+        Diagnostic::new(VLG0001, msg).at(span.loc(self.file))
     }
 
     fn here(&self) -> Span {
@@ -172,7 +172,7 @@ impl<'a> Parser<'a> {
         } else {
             format!("`{name}`")
         };
-        Diagnostic::error(VLG0002, format!("{label} is not supported: {note}"))
+        Diagnostic::new(VLG0002, format!("{label} is not supported: {note}"))
             .at(span.loc(self.file))
     }
 
@@ -182,11 +182,11 @@ impl<'a> Parser<'a> {
     }
 
     fn limit(&self, span: Span, what: &str) -> Diagnostic {
-        Diagnostic::error(VLG0006, what.to_owned()).at(span.loc(self.file))
+        Diagnostic::new(VLG0006, what.to_owned()).at(span.loc(self.file))
     }
 
     fn value_err(&self, span: Span, msg: impl Into<String>) -> Diagnostic {
-        Diagnostic::error(VLG0005, msg).at(span.loc(self.file))
+        Diagnostic::new(VLG0005, msg).at(span.loc(self.file))
     }
 
     fn enter(&mut self, span: Span) -> R<()> {
@@ -237,7 +237,7 @@ impl<'a> Parser<'a> {
                     Some(a) if self.is_kw(Some(a), "wire") => self.nettype_none = false,
                     Some(a) if self.is_kw(Some(a), "none") => self.nettype_none = true,
                     Some(a) => {
-                        return Err(Diagnostic::error(
+                        return Err(Diagnostic::new(
                             VLG0002,
                             "only `wire` and `none` are supported as the default net type",
                         )
@@ -276,7 +276,7 @@ impl<'a> Parser<'a> {
         if row("directive", name).is_some() {
             return self.unsupported("directive", name, nspan);
         }
-        Diagnostic::error(
+        Diagnostic::new(
             VLG0004,
             format!(
                 "`{}` is an undefined macro or an unknown directive; nothing is preprocessed",
@@ -1088,7 +1088,7 @@ impl<'a> Parser<'a> {
                 Kind::Punct(b'%' | b'&' | b'|' | b'^' | b'~' | b'!' | b'<' | b'>' | b'?')
             )
         }) {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 VLG0002,
                 "only `+ - * /` are supported in a parameter or range expression",
             )
@@ -1149,7 +1149,7 @@ impl<'a> Parser<'a> {
             Kind::Number => {
                 self.pos += 1;
                 if self.peek().is_some_and(|b| b.kind == Kind::Based) {
-                    return Err(Diagnostic::error(
+                    return Err(Diagnostic::new(
                         VLG0002,
                         "only decimal integers are supported in a parameter or range expression",
                     )
@@ -1165,7 +1165,7 @@ impl<'a> Parser<'a> {
                     self.value_err(n.span, format!("`{}` is not a parameter defined above", n.value))
                 })
             }
-            Kind::Based | Kind::Unbased | Kind::Real | Kind::Str => Err(Diagnostic::error(
+            Kind::Based | Kind::Unbased | Kind::Real | Kind::Str => Err(Diagnostic::new(
                 VLG0002,
                 "only decimal integers are supported in a parameter or range expression",
             )
@@ -1174,7 +1174,7 @@ impl<'a> Parser<'a> {
             Kind::Punct(b')' | b']' | b'}' | b',' | b';' | b':') => {
                 Err(self.expected("a number or a parameter"))
             }
-            Kind::Punct(_) => Err(Diagnostic::error(
+            Kind::Punct(_) => Err(Diagnostic::new(
                 VLG0002,
                 "only `+ - * /`, numbers and parameters are supported in a parameter or range expression",
             )
@@ -1211,7 +1211,7 @@ mod tests {
     }
 
     fn fail_code(src: &str) -> Code {
-        fail(src).code
+        fail(src).code().clone()
     }
 
     fn text<'a>(src: &'a str, d: &Diagnostic) -> &'a str {
@@ -1323,7 +1323,7 @@ mod tests {
         assert_eq!(bits(5), [Zero, Zero, Zero, One]);
         let src = "module m; c u (.A(1'b2)); endmodule";
         let d = fail(src);
-        assert_eq!(d.code, VLG0005);
+        assert_eq!(d.code(), VLG0005);
         assert_eq!(text(src, &d), "'b2");
         assert_eq!(fail_code("module m; c u (.A(0'b1)); endmodule"), VLG0005);
     }
@@ -1345,7 +1345,7 @@ mod tests {
         assert!(
             diags
                 .iter()
-                .all(|d| d.code == VLG0003 && d.severity == Severity::Note)
+                .all(|d| d.code() == VLG0003 && d.severity() == Severity::Note)
         );
         let by = |name: &str| {
             diags
@@ -1381,12 +1381,12 @@ mod tests {
             ("module m; assign y = ~a; endmodule", "~"),
         ] {
             let d = fail(src);
-            assert_eq!(d.code, VLG0002, "{src}: {d:?}");
+            assert_eq!(d.code(), VLG0002, "{src}: {d:?}");
             assert_eq!(text(src, &d), want, "{src}");
         }
         let src = "module m; assign y = `FOO; endmodule";
         let d = fail(src);
-        assert_eq!(d.code, VLG0004);
+        assert_eq!(d.code(), VLG0004);
         assert_eq!(text(src, &d), "`FOO");
     }
 
@@ -1512,7 +1512,7 @@ mod tests {
         let src = b"module m; wire \\\xff\xfe ; endmodule";
         let mut d = read(src, "t.v").expect_err("must fail");
         let d = d.remove(0);
-        assert_eq!(d.code, VLG0001);
+        assert_eq!(d.code(), VLG0001);
         crate::span::assert_location_in_bounds(&d.locations[0], "t.v", src.len());
     }
 
@@ -1597,7 +1597,7 @@ mod tests {
         ok("\u{feff}module m; endmodule");
         let src = "`define X \"unterminated\nmodule m; endmodule";
         let d = fail(src);
-        assert_eq!(d.code, VLG0002);
+        assert_eq!(d.code(), VLG0002);
         assert_eq!(text(src, &d), "`define");
         ok("(* a = \"*)\" *) module m; endmodule");
     }
@@ -1617,7 +1617,7 @@ mod tests {
             ("module m; endmodule : m", ": m"),
         ] {
             let d = fail(src);
-            assert_eq!(d.code, VLG0002, "{src}");
+            assert_eq!(d.code(), VLG0002, "{src}");
             assert_eq!(text(src, &d), want, "{src}");
         }
         let m = module(

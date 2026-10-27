@@ -251,7 +251,7 @@ pub(super) fn read_element(
 }
 
 fn too_big(cx: &Cx<'_>, span: &Span) -> Diagnostic {
-    Diagnostic::error(
+    Diagnostic::new(
         RTL0222,
         "the array has more elements than one Word IR value holds",
     )
@@ -280,7 +280,7 @@ pub(super) fn check_sizes(
         let bits = layouts.storage(v.ty).unwrap_or(0);
         if layouts.has_array(v.ty) && bits > array_warn_bits {
             diags.push(
-                Diagnostic::warning(
+                Diagnostic::new(
                     RTL0212,
                     format!(
                         "`{}` is an array of {bits} bits, above `frontend.array_warn_bits` ({array_warn_bits})",

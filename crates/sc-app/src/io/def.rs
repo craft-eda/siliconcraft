@@ -89,7 +89,7 @@ impl Command<Ctx> for ReadDefCmd {
     fn run(&self, ctx: &mut Ctx, p: ReadDefParams) -> Result<DefRead, Diagnostic> {
         let id = Command::meta(self).id;
         let bytes = std::fs::read(&p.def)
-            .map_err(|e| Diagnostic::error(IO0002, format!("cannot read {}: {e}", p.def)))?;
+            .map_err(|e| Diagnostic::new(IO0002, format!("cannot read {}: {e}", p.def)))?;
         let (model, mut diags) = match def::read(&bytes, &p.def) {
             Ok(r) => r,
             Err(d) => return Err(fail(ctx, d, "reading DEF")),
@@ -183,7 +183,7 @@ impl Command<Ctx> for WriteDefCmd {
         let snap = ctx.db.snapshot();
         let written = def::write(&snap.design, version)?;
         std::fs::write(&p.out, &written.text)
-            .map_err(|e| Diagnostic::error(IO0002, format!("cannot write {}: {e}", p.out)))?;
+            .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {}: {e}", p.out)))?;
         for note in written.notes {
             ctx.env.emit(note);
         }
@@ -419,7 +419,7 @@ mod tests {
         let before = ctx.db.snapshot().design;
         let epoch = ctx.db.snapshot().epoch;
         let e = run(&reg, "io.read_placed_def", &mut ctx, json!({"def": def})).unwrap_err();
-        assert_eq!(e.code.as_str(), "DEF0111");
+        assert_eq!(e.code().as_str(), "DEF0111");
         assert!(e.message.contains("2 instances"), "{}", e.message);
         // The message names the first of them.
         assert!(e.message.contains("`u4`") || e.message.contains("`u5`"));
@@ -458,7 +458,7 @@ mod tests {
         let before = ctx.db.snapshot().design;
         let epoch = ctx.db.snapshot().epoch;
         let e = run(&reg, "io.read_placed_def", &mut ctx, json!({"def": def})).unwrap_err();
-        assert_eq!(e.code.as_str(), "DEF0111");
+        assert_eq!(e.code().as_str(), "DEF0111");
         assert!(e.message.contains("1 instance is"), "{}", e.message);
         assert!(e.message.contains("`b3`"), "{}", e.message);
         assert!(before.content_eq(&ctx.db.snapshot().design));
@@ -490,8 +490,8 @@ mod tests {
         assert_eq!(d.io_pins.len(), 2);
         // The tie net of the file is skipped with a note that reaches the step.
         let ev = events(&mut ctx);
-        assert!(ev.iter().any(|e| e.code.as_str() == "DEF0123"), "{ev:#?}");
-        assert!(ev.iter().all(|e| e.severity != Severity::Error));
+        assert!(ev.iter().any(|e| e.code().as_str() == "DEF0123"), "{ev:#?}");
+        assert!(ev.iter().all(|e| e.severity() != Severity::Error));
     }
 
     #[test]
@@ -505,8 +505,8 @@ mod tests {
             let def = write_file(dir.path(), name, text);
             for cmd in ["io.read_def", "io.read_placed_def"] {
                 let e = run(&reg, cmd, &mut ctx, json!({"def": def})).unwrap_err();
-                assert_eq!(e.severity, Severity::Error);
-                assert_eq!(e.code.as_str(), code, "{e:?}");
+                assert_eq!(e.severity(), Severity::Error);
+                assert_eq!(e.code().as_str(), code, "{e:?}");
                 assert!(before.content_eq(&ctx.db.snapshot().design));
                 assert_eq!(ctx.db.snapshot().epoch, epoch);
             }
@@ -523,7 +523,7 @@ mod tests {
             json!({"def": dir.path().join("none.def").display().to_string()}),
         )
         .unwrap_err();
-        assert_eq!(e.code.as_str(), "IO0002");
+        assert_eq!(e.code().as_str(), "IO0002");
         assert!(before.content_eq(&ctx.db.snapshot().design));
         assert_eq!(ctx.db.snapshot().epoch, epoch);
         // Nothing was committed: the newest group is the Verilog read.
@@ -541,7 +541,7 @@ mod tests {
         let bad = sc_io::testdata::SKY130_SMALL_DEF.replace("buf_1 + PLACED", "nope_1 + PLACED");
         let def = write_file(dir.path(), "bad.def", &bad);
         let e = run(&reg, "io.read_def", &mut ctx, json!({"def": def})).unwrap_err();
-        assert_eq!(e.severity, Severity::Error);
+        assert_eq!(e.severity(), Severity::Error);
         assert!(before.content_eq(&ctx.db.snapshot().design));
         assert_eq!(ctx.db.snapshot().epoch, epoch);
         ctx.db.undo().unwrap();
@@ -562,7 +562,7 @@ mod tests {
         let before = ctx.db.snapshot().design;
         let epoch = ctx.db.snapshot().epoch;
         let e = run(&reg, "io.read_def", &mut ctx, json!({"def": def})).unwrap_err();
-        assert_eq!(e.code.as_str(), "DEF0121");
+        assert_eq!(e.code().as_str(), "DEF0121");
         assert!(before.content_eq(&ctx.db.snapshot().design));
         assert_eq!(ctx.db.snapshot().epoch, epoch);
     }
@@ -626,8 +626,8 @@ mod tests {
         // every pin. The note reaches the step with its count.
         let ev = events(&mut a);
         assert_eq!(ev.len(), 1, "{ev:#?}");
-        assert_eq!(ev[0].code.as_str(), "DEF0215");
-        assert_eq!(ev[0].severity, Severity::Note);
+        assert_eq!(ev[0].code().as_str(), "DEF0215");
+        assert_eq!(ev[0].severity(), Severity::Note);
         assert_eq!(ev[0].payload["count"], 7);
         let dir2 = tempfile::tempdir().unwrap();
         let mut b = session(&reg, dir2.path());
@@ -653,7 +653,7 @@ mod tests {
             json!({"out": out, "def_version": "5.8", "extra": 1}),
         ] {
             let e = run(&reg, "io.write_def", &mut ctx, p).unwrap_err();
-            assert_eq!(e.code.as_str(), "API0001", "{e:?}");
+            assert_eq!(e.code().as_str(), "API0001", "{e:?}");
         }
         assert!(!std::path::Path::new(&out).exists());
         // An unwritable path is IO0002.
@@ -664,7 +664,7 @@ mod tests {
             json!({"out": dir.path().join("no/dir/o.def").display().to_string(), "def_version": "5.8"}),
         )
         .unwrap_err();
-        assert_eq!(e.code.as_str(), "IO0002");
+        assert_eq!(e.code().as_str(), "IO0002");
         // A design without a netlist is a writer error.
         let mut empty = session(&reg, dir.path());
         let e = run(
@@ -674,6 +674,6 @@ mod tests {
             json!({"out": out, "def_version": "5.8"}),
         )
         .unwrap_err();
-        assert_eq!(e.code.as_str(), "DEF0207");
+        assert_eq!(e.code().as_str(), "DEF0207");
     }
 }

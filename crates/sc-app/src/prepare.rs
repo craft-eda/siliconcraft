@@ -71,16 +71,14 @@ pub fn check_hermetic(
     for name in opt_outs {
         let reject = |step: Option<&str>| {
             let place = step.map_or_else(String::new, |s| format!(" in step `{s}`"));
-            Diagnostic {
-                step: step.map(str::to_owned),
-                ..Diagnostic::error(
-                    codes::HERMETIC_OPT_OUT,
-                    format!(
-                        "`--hermetic` does not allow the determinism opt-out `{name}`{place}; \
+            Diagnostic::new(
+                codes::HERMETIC_OPT_OUT,
+                format!(
+                    "`--hermetic` does not allow the determinism opt-out `{name}`{place}; \
                          set it to false or run without `--hermetic`"
-                    ),
-                )
-            }
+                ),
+            )
+            .with_step(step.map(str::to_owned))
         };
         if res.global().get(name) == Some(&KnobValue::Bool(true)) {
             return Err(reject(None));
@@ -110,16 +108,14 @@ fn check_in_place(reg: &Registry, flow: &Flow, steps: &[usize]) -> Result<(), Di
                 && part.param("out").is_none_or(serde_json::Value::is_null);
             if in_place {
                 let name = step.path.as_str();
-                return Err(Diagnostic {
-                    step: Some(name.to_owned()),
-                    ..Diagnostic::error(
-                        codes::MIGRATE_IN_PLACE,
-                        format!(
-                            "step `{name}` runs `db.migrate` without `out`, which replaces its \
+                return Err(Diagnostic::new(
+                    codes::MIGRATE_IN_PLACE,
+                    format!(
+                        "step `{name}` runs `db.migrate` without `out`, which replaces its \
                              input file; set `out` to a new path"
-                        ),
-                    )
-                });
+                    ),
+                )
+                .with_step(Some(name.to_owned())));
             }
         }
     }
@@ -152,10 +148,10 @@ fn check_python(flow: &Flow, steps: &[usize], opts: &RunOptions) -> Result<(), D
         } else {
             continue;
         };
-        return Err(Diagnostic {
-            step: Some(name.to_owned()),
-            ..Diagnostic::error(code, format!("step `{name}` has a Python hook, but {why}"))
-        });
+        return Err(
+            Diagnostic::new(code, format!("step `{name}` has a Python hook, but {why}"))
+                .with_step(Some(name.to_owned())),
+        );
     }
     Ok(())
 }
@@ -167,7 +163,7 @@ fn check_python(flow: &Flow, steps: &[usize], opts: &RunOptions) -> Result<(), D
 ///
 /// # Errors
 /// The errors of [`Flow::select`], [`resolve`], [`Policy::from_knobs`] (for every selected
-/// step), `APP0403` and `APP0404` for Python hooks, [`check_hermetic`] and `APP0302` for an
+/// step), `APP0403` and `APP0404` for Python hooks, [`check_hermetic`] and `APP0307` for an
 /// unknown build id when hermetic, [`step_hashes`] and [`check_contracts`]. The contracts
 /// are derived from the root of the flow, also with `from`.
 pub fn prepare(reg: &Registry, flow: &Flow, opts: &RunOptions) -> Result<Prepared, Diagnostic> {
@@ -180,10 +176,7 @@ pub fn prepare(reg: &Registry, flow: &Flow, opts: &RunOptions) -> Result<Prepare
         // step only if the step sets it and `--set` does not override it.
         let p = Policy::from_knobs(&v, reg).map_err(|d| {
             if res.step_owns(i, "diag.policy") {
-                Diagnostic {
-                    step: Some(flow.steps[i].path.as_str().to_owned()),
-                    ..d
-                }
+                d.with_step(Some(flow.steps[i].path.as_str().to_owned()))
             } else {
                 d
             }
@@ -195,8 +188,8 @@ pub fn prepare(reg: &Registry, flow: &Flow, opts: &RunOptions) -> Result<Prepare
     if opts.hermetic {
         check_hermetic(reg, flow, &steps, &res)?;
         if !opts.build.known {
-            return Err(Diagnostic::error(
-                codes::BUILD_ID_UNKNOWN,
+            return Err(Diagnostic::new(
+                codes::BUILD_ID_UNKNOWN_HERMETIC,
                 format!(
                     "`--hermetic` needs a known build id, but the build id is `{}`; \
                      build with `cargo xtask`, which sets `SC_GIT_COMMIT`",
@@ -322,7 +315,7 @@ mod tests {
     }
 
     fn code(r: Result<Prepared, Diagnostic>) -> String {
-        r.err().unwrap().code.as_str().to_owned()
+        r.err().unwrap().code().as_str().to_owned()
     }
 
     fn step(path: &str, cmd: &str, extra: &str) -> String {
@@ -339,7 +332,7 @@ mod tests {
     #[test]
     fn prepare_checks_every_policy() {
         let p = go(&two(BAD_POLICY), &opts()).err().unwrap();
-        assert_eq!(p.code.as_str(), "APP0401");
+        assert_eq!(p.code().as_str(), "APP0401");
         assert_eq!(p.step.as_deref(), Some("b"));
     }
 
@@ -363,7 +356,7 @@ mod tests {
         assert_eq!(code(go(&two(""), &by_set)), "APP0402");
         let in_step = two("knobs = { kernel.nondeterministic.demo = true }");
         let d = go(&in_step, &hermetic).err().unwrap();
-        assert_eq!(d.code.as_str(), "APP0402");
+        assert_eq!(d.code().as_str(), "APP0402");
         assert_eq!(d.step.as_deref(), Some("b"));
     }
 
@@ -409,8 +402,8 @@ mod tests {
             ..opts()
         };
         let d = go(&two(""), &hermetic).err().unwrap();
-        assert_eq!(d.code.as_str(), "APP0302");
-        assert_eq!(d.severity, sc_api::diag::Severity::Error);
+        assert_eq!(d.code().as_str(), "APP0307");
+        assert_eq!(d.severity(), sc_api::diag::Severity::Error);
         let soft = RunOptions {
             build: unknown,
             workers: Workers::default(),
@@ -454,7 +447,7 @@ mod tests {
         };
         let t = [step("a", "demo.only", ""), step("b", "demo.only", "")].concat();
         let d = go(&t, &hermetic).err().unwrap();
-        assert_eq!(d.code.as_str(), "APP0402");
+        assert_eq!(d.code().as_str(), "APP0402");
         assert_eq!(d.step, None);
         let flow = ["[knobs]\n\"kernel.nondeterministic.demo\" = true\n", &t].concat();
         let h = RunOptions {
@@ -462,7 +455,7 @@ mod tests {
             ..opts()
         };
         let d = go(&flow, &h).err().unwrap();
-        assert_eq!(d.code.as_str(), "APP0402");
+        assert_eq!(d.code().as_str(), "APP0402");
         assert_eq!(d.step, None);
     }
 
@@ -472,14 +465,14 @@ mod tests {
         assert_eq!(d.step.as_deref(), Some("b"));
         let flow = ["[knobs]\ndiag.policy = { ZZ9999 = \"deny\" }\n", &two("")].concat();
         let d = go(&flow, &opts()).err().unwrap();
-        assert_eq!(d.code.as_str(), "APP0401");
+        assert_eq!(d.code().as_str(), "APP0401");
         assert_eq!(d.step, None);
         let by_set = RunOptions {
             set: vec![parse_set("diag.policy={ ZZ9999 = \"deny\" }").unwrap()],
             ..opts()
         };
         let d = go(&two(""), &by_set).err().unwrap();
-        assert_eq!(d.code.as_str(), "APP0401");
+        assert_eq!(d.code().as_str(), "APP0401");
         assert_eq!(d.step, None);
     }
 

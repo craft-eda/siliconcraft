@@ -75,7 +75,7 @@ fn is_simple(name: &str) -> bool {
 /// The name as a Verilog identifier: plain, or escaped with a trailing space.
 fn ident(name: &str) -> Res<String> {
     if name.is_empty() || name.bytes().any(ends_escaped) {
-        return Err(Diagnostic::error(
+        return Err(Diagnostic::new(
             VLG0202,
             format!("the name {name:?} is empty or has ASCII white space and cannot be written"),
         ));
@@ -194,7 +194,7 @@ struct ModView<'a> {
 }
 
 fn port_err(code: sc_api::diag::Code, m: &str, name: &str, why: &str) -> Diagnostic {
-    Diagnostic::error(code, format!("port `{name}` of module `{m}`: {why}"))
+    Diagnostic::new(code, format!("port `{name}` of module `{m}`: {why}"))
 }
 
 impl<'a> ModView<'a> {
@@ -320,7 +320,7 @@ impl<'a> ModView<'a> {
             || *d.nets.parent.get(n.raw()) != self.module
             || (bit.is_some() && range.is_none())
         {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 VLG0208,
                 format!(
                     "a connection in module `{}` uses net `{name}`, which is not a live net of the module",
@@ -331,7 +331,7 @@ impl<'a> ModView<'a> {
         if is_const_name(name) {
             let value = name == "<const1>";
             if d.nets.constant_of(n) != Some(value) {
-                return Err(Diagnostic::error(
+                return Err(Diagnostic::new(
                     VLG0207,
                     format!(
                         "net `{name}` of module `{}` is not tied to the value its name says",
@@ -473,14 +473,14 @@ fn master_name(d: &Design, m: MasterRef) -> Res<String> {
 fn lib_cell_name(d: &Design, c: LibCellId) -> Res<String> {
     match &d.libs {
         Some(l) if c.raw() < l.cell_count() => ident(&l.master(c).name),
-        Some(_) => Err(Diagnostic::error(
+        Some(_) => Err(Diagnostic::new(
             VLG0204,
             format!(
                 "library cell {} is not in the library set of the design",
                 c.raw()
             ),
         )),
-        None => Err(Diagnostic::error(
+        None => Err(Diagnostic::new(
             VLG0204,
             "an instance names a library cell and the design has no library set",
         )),
@@ -513,7 +513,7 @@ pub fn write(d: &Design) -> Result<String, Diagnostic> {
 /// The errors of [`write()`].
 pub fn write_counted(d: &Design) -> Result<(String, u32), Diagnostic> {
     let top = d.top.ok_or_else(|| {
-        Diagnostic::error(
+        Diagnostic::new(
             VLG0201,
             "the design has no top module, so there is nothing to write",
         )
@@ -853,7 +853,7 @@ endmodule
         d.insts
             .master
             .set(inst.raw(), MasterRef::LibCell(LibCellId::new(cells)));
-        assert_eq!(write(&d).unwrap_err().code.as_str(), VLG0204.as_str());
+        assert_eq!(write(&d).unwrap_err().code().as_str(), VLG0204.as_str());
     }
 
     /// A design with modules `top` and `other` and an instance of `other` in `top`. Its pin is
@@ -875,7 +875,7 @@ endmodule
     #[test]
     fn net_of_another_module_rejected() {
         let (d, _) = pin_net_design(false);
-        assert_eq!(write(&d).unwrap_err().code.as_str(), VLG0208.as_str());
+        assert_eq!(write(&d).unwrap_err().code().as_str(), VLG0208.as_str());
     }
 
     #[test]
@@ -884,14 +884,14 @@ endmodule
         assert!(write(&d).is_ok());
         let mut d = d;
         d.nets.alive.set(n.raw(), false);
-        assert_eq!(write(&d).unwrap_err().code.as_str(), VLG0208.as_str());
+        assert_eq!(write(&d).unwrap_err().code().as_str(), VLG0208.as_str());
     }
 
     #[test]
     fn library_cell_without_library_set_rejected() {
         let mut d = load_src(SRC);
         d.libs = None;
-        assert_eq!(write(&d).unwrap_err().code.as_str(), VLG0204.as_str());
+        assert_eq!(write(&d).unwrap_err().code().as_str(), VLG0204.as_str());
     }
 
     #[test]
@@ -902,7 +902,7 @@ endmodule
             t.add_port(m, "p", Some(0), PortDir::Output).unwrap();
             t.set_top(Some(m)).unwrap();
         });
-        assert_eq!(write(&d).unwrap_err().code.as_str(), VLG0205.as_str());
+        assert_eq!(write(&d).unwrap_err().code().as_str(), VLG0205.as_str());
     }
 
     #[test]
@@ -915,7 +915,7 @@ endmodule
                 }
                 t.set_top(Some(m)).unwrap();
             });
-            assert_eq!(write(&d).unwrap_err().code.as_str(), VLG0206.as_str());
+            assert_eq!(write(&d).unwrap_err().code().as_str(), VLG0206.as_str());
         }
     }
 
@@ -934,7 +934,7 @@ endmodule
         t.set_net_constant(id, None).unwrap();
         let _ = t.commit("clear");
         let err = write(&db.snapshot().design).unwrap_err();
-        assert_eq!(err.code.as_str(), VLG0207.as_str());
+        assert_eq!(err.code().as_str(), VLG0207.as_str());
     }
 
     fn txn_design(f: impl FnOnce(&mut sc_db::Txn)) -> Design {
@@ -952,7 +952,7 @@ endmodule
             t.add_net("a b", m).unwrap();
             t.set_top(Some(m)).unwrap();
         });
-        assert_eq!(write(&d).unwrap_err().code.as_str(), VLG0202.as_str());
+        assert_eq!(write(&d).unwrap_err().code().as_str(), VLG0202.as_str());
     }
 
     #[test]
@@ -960,7 +960,7 @@ endmodule
         let d = txn_design(|t| {
             t.add_module("m");
         });
-        assert_eq!(write(&d).unwrap_err().code.as_str(), VLG0201.as_str());
+        assert_eq!(write(&d).unwrap_err().code().as_str(), VLG0201.as_str());
     }
 
     #[test]
@@ -971,7 +971,7 @@ endmodule
             t.add_port(m, "p", Some(1), PortDir::Input).unwrap();
             t.set_top(Some(m)).unwrap();
         });
-        assert_eq!(write(&d).unwrap_err().code.as_str(), VLG0203.as_str());
+        assert_eq!(write(&d).unwrap_err().code().as_str(), VLG0203.as_str());
     }
 
     /// The Supported rows a written netlist uses, read from the text and the model.
@@ -1110,7 +1110,7 @@ endmodule
         assert!(
             notes
                 .iter()
-                .all(|d| d.severity != sc_api::diag::Severity::Error),
+                .all(|d| d.severity() != sc_api::diag::Severity::Error),
             "{notes:?}"
         );
         let want: BTreeSet<_> = WRITTEN.iter().copied().collect();

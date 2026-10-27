@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::diag::{Code, CodeInfo, Diagnostic};
+use crate::diag::{CodeInfo, Diagnostic};
 use crate::fact::Fact;
 use crate::knob::KnobDef;
 
@@ -221,10 +221,9 @@ impl<C, T: Command<C>> ErasedCommand<C> for T {
         params: serde_json::Value,
     ) -> Result<serde_json::Value, Diagnostic> {
         let params = serde_json::from_value(params)
-            .map_err(|e| Diagnostic::error(Code::new("API0001"), e.to_string()))?;
+            .map_err(|e| Diagnostic::new(crate::diag::API0001, e.to_string()))?;
         let out = self.run(ctx, params)?;
-        serde_json::to_value(out)
-            .map_err(|e| Diagnostic::error(Code::new("API0002"), e.to_string()))
+        serde_json::to_value(out).map_err(|e| Diagnostic::new(crate::diag::API0002, e.to_string()))
     }
 }
 
@@ -260,7 +259,7 @@ pub fn valid_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diag::{CODES, Code, CodeInfo};
+    use crate::diag::{CODES, CodeInfo};
     use crate::knob::KnobDef;
     use schemars::JsonSchema;
     use serde::Deserialize;
@@ -336,7 +335,7 @@ mod tests {
     fn run_json_bad_params() {
         let mut ctx = Counter(0);
         let err = Add.run_json(&mut ctx, json!({"by": "x"})).unwrap_err();
-        assert_eq!(err.code, Code::new("API0001"));
+        assert_eq!(err.code(), crate::diag::API0001);
         assert_eq!(ctx.0, 0);
     }
 

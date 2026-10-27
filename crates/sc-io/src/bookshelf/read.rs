@@ -69,12 +69,12 @@ impl<'a> Rd<'a> {
     }
 
     fn fail(&self, code: Code, why: impl Into<String>, span: Span) -> Diagnostic {
-        Diagnostic::error(code, why).at(span.loc(self.file))
+        Diagnostic::new(code, why).at(span.loc(self.file))
     }
 
     fn warn(&mut self, code: Code, why: impl Into<String>, span: Span) {
         self.diags
-            .push(Diagnostic::warning(code, why).at(span.loc(self.file)));
+            .push(Diagnostic::new(code, why).at(span.loc(self.file)));
     }
 
     /// Records an error of one line. Fails when there are too many.
@@ -84,7 +84,7 @@ impl<'a> Rd<'a> {
         if self.errors < MAX_ERRORS {
             return Ok(());
         }
-        Err(Diagnostic::error(
+        Err(Diagnostic::new(
             BKS0118,
             format!(
                 "`{}` has more than {MAX_ERRORS} errors, giving up",
@@ -954,14 +954,14 @@ mod tests {
         \x20 Sitespacing   :    1\n  SubrowOrigin  :    0\tNumSites  :  100\nEnd\n";
 
     fn codes(d: &[sc_api::diag::Diagnostic]) -> Vec<&str> {
-        d.iter().map(|d| d.code.as_str()).collect()
+        d.iter().map(|d| d.code().as_str()).collect()
     }
 
     fn err_codes<T: std::fmt::Debug>(r: ReadResult<T>) -> Vec<String> {
         r.unwrap_err()
             .iter()
-            .filter(|d| d.severity == Severity::Error)
-            .map(|d| d.code.as_str().to_owned())
+            .filter(|d| d.severity() == Severity::Error)
+            .map(|d| d.code().as_str().to_owned())
             .collect()
     }
 
@@ -1035,7 +1035,7 @@ mod tests {
         let src = "UCLA nodes 1.0\nNumNodes : 3\nNumTerminals : 1\na 4 4\nt 1 1 terminal\nio 1 1 terminal_NI\n";
         let (_, d) = read_nodes(src.as_bytes(), "a.nodes").unwrap();
         assert_eq!(d.len(), 1, "{d:?}");
-        assert_eq!(d[0].code.as_str(), "BKS0006");
+        assert_eq!(d[0].code().as_str(), "BKS0006");
         // A count of both kinds is silent.
         let src = src.replace("NumTerminals : 1", "NumTerminals : 2");
         let (_, d) = read_nodes(src.as_bytes(), "a.nodes").unwrap();
@@ -1077,7 +1077,7 @@ mod tests {
         let (n, d) = read_nodes(src.as_bytes(), "a.nodes").unwrap();
         assert_eq!(n.len(), 4);
         assert_eq!(codes(&d), ["BKS0006"]);
-        assert_eq!(d[0].severity, Severity::Warning);
+        assert_eq!(d[0].severity(), Severity::Warning);
         let src = NETS.replace("NetDegree : 2 n1", "NetDegree : 5 n1");
         let (_, d) = read_nets(src.as_bytes(), "a.nets").unwrap();
         assert_eq!(codes(&d), ["BKS0006"]);
@@ -1091,7 +1091,7 @@ mod tests {
         let src = "UCLA wts 1.0\n\nn0 1\nn1 2.5\nn2 1\n";
         let ((), d) = read_wts(src.as_bytes(), "a.wts").unwrap();
         assert_eq!(codes(&d), ["BKS0003"]);
-        assert_eq!(d[0].severity, Severity::Note);
+        assert_eq!(d[0].severity(), Severity::Note);
         assert_eq!(d[0].payload["count"], 3);
     }
 
@@ -1224,14 +1224,14 @@ mod tests {
         let all: Vec<_> = read_nodes(src.as_bytes(), "a")
             .unwrap_err()
             .iter()
-            .map(|d| d.code.as_str().to_owned())
+            .map(|d| d.code().as_str().to_owned())
             .collect();
         assert_eq!(all, ["BKS0005"]);
         let src = "UCLA nets 1.0\nNumNets : 1\nNumPins : 2\nNetDegree : 2 n\n a Q : 0 0\n b I\n";
         let all: Vec<_> = read_nets(src.as_bytes(), "a")
             .unwrap_err()
             .iter()
-            .map(|d| d.code.as_str().to_owned())
+            .map(|d| d.code().as_str().to_owned())
             .collect();
         assert_eq!(all, ["BKS0005"]);
     }
@@ -1274,7 +1274,7 @@ mod tests {
         assert!(row.note.contains("BKS0004"), "{}", row.note);
         let (_, d) = read_nodes(b"UCLA nodes 1.0\na 1 1 weird\n", "a.nodes").unwrap();
         assert_eq!(codes(&d), ["BKS0004"]);
-        assert_eq!(d[0].severity, sc_api::diag::Severity::Warning);
+        assert_eq!(d[0].severity(), sc_api::diag::Severity::Warning);
     }
 
     #[test]
@@ -1324,7 +1324,7 @@ mod tests {
         let diags = read_nodes(&src, "a").unwrap_err();
         assert!(diags.len() <= 101, "{}", diags.len());
         let last = diags.last().unwrap();
-        assert_eq!(last.code.as_str(), "BKS0118");
+        assert_eq!(last.code().as_str(), "BKS0118");
         assert_eq!(last.locations, vec![]);
         assert!(
             last.message.contains("more than 100 errors"),
@@ -1334,7 +1334,7 @@ mod tests {
         assert!(
             diags[..diags.len() - 1]
                 .iter()
-                .all(|d| d.code.as_str() == "BKS0001")
+                .all(|d| d.code().as_str() == "BKS0001")
         );
     }
 
@@ -1363,7 +1363,9 @@ mod tests {
             }
             .unwrap();
             assert!(
-                diags.iter().all(|d| d.code != BKS0004 && d.code != BKS0006),
+                diags
+                    .iter()
+                    .all(|d| d.code() != BKS0004 && d.code() != BKS0006),
                 "{kind}: {diags:?}"
             );
         }

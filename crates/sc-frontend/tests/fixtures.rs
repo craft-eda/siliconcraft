@@ -155,7 +155,7 @@ fn fixtures_read_and_match_version() {
         let path = crate_dir().join(format!("tests/exchange/{case}.json"));
         let bytes = fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let ex =
-            read(&bytes).unwrap_or_else(|d| panic!("{case}: {}: {}", d.code.as_str(), d.message));
+            read(&bytes).unwrap_or_else(|d| panic!("{case}: {}: {}", d.code().as_str(), d.message));
         assert_eq!(ex.slang, version, "{case}");
         assert!(!ex.modules.is_empty(), "{case} has no module");
         assert!(!ex.top.is_empty(), "{case} has no top");
@@ -357,35 +357,38 @@ fn elaborate_refuses_the_invalid_design() {
     let errs = run("invalid_node").unwrap_err();
     let errors: Vec<_> = errs
         .iter()
-        .filter(|d| d.severity == Severity::Error)
+        .filter(|d| d.severity() == Severity::Error)
         .collect();
     assert!(errors.len() >= 2, "{errs:?}");
-    assert!(errors.iter().all(|d| d.code.as_str() == "RTL0401"));
+    assert!(errors.iter().all(|d| d.code().as_str() == "RTL0401"));
     // The cut list ends with the code of the cut; the other errors are slang's.
     let cut = run("too_many_errors").unwrap_err();
-    assert_eq!(cut.last().map(|d| d.code.as_str()), Some("RTL0404"));
+    assert_eq!(cut.last().map(|d| d.code().as_str()), Some("RTL0404"));
     assert!(
         cut[..cut.len() - 1]
             .iter()
-            .all(|d| d.code.as_str() == "RTL0401")
+            .all(|d| d.code().as_str() == "RTL0401")
     );
     let stopped = run("recursive_instance").unwrap_err();
-    assert_eq!(stopped.last().map(|d| d.code.as_str()), Some("RTL0404"));
+    assert_eq!(stopped.last().map(|d| d.code().as_str()), Some("RTL0404"));
     let pos = run("positional_cell").unwrap_err();
-    assert!(pos.iter().any(|d| d.code.as_str() == "RTL0406"), "{pos:?}");
+    assert!(
+        pos.iter().any(|d| d.code().as_str() == "RTL0406"),
+        "{pos:?}"
+    );
     let params = run("library_params").unwrap_err();
     assert!(
-        params.iter().any(|d| d.code.as_str() == "RTL0407"),
+        params.iter().any(|d| d.code().as_str() == "RTL0407"),
         "{params:?}"
     );
     for case in ["include_abs", "include_abs_here", "include_escape"] {
         let inc = run(case).unwrap_err();
         assert_eq!(inc.len(), 1, "{case}");
-        assert_eq!(inc[0].code.as_str(), "RTL0405", "{case}");
+        assert_eq!(inc[0].code().as_str(), "RTL0405", "{case}");
     }
     let deep = run("include_chain_deep").unwrap_err();
     assert!(
-        deep.iter().any(|d| d.code.as_str() == "RTL0410"),
+        deep.iter().any(|d| d.code().as_str() == "RTL0410"),
         "{deep:?}"
     );
     assert!(run("library_cell").is_ok());

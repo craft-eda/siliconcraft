@@ -29,7 +29,7 @@ fn at(id: DpRegionId) -> Location {
 /// transaction.
 #[must_use]
 pub fn dissolved_note(extra: &[&str], dp_region: DpRegionId, name: &str) -> Diagnostic {
-    Diagnostic::note(
+    Diagnostic::new(
         DB0016,
         format!(
             "datapath region \"{name}\" ({dp_region}) dissolved in the {}",
@@ -49,7 +49,7 @@ pub fn merged_note(
     from: DpRegionId,
     from_name: &str,
 ) -> Diagnostic {
-    Diagnostic::note(
+    Diagnostic::new(
         DB0017,
         format!(
             "datapath region \"{from_name}\" ({from}) merged into \"{into_name}\" ({into}) in the {}",
@@ -73,7 +73,7 @@ mod tests {
             n.message,
             "datapath region \"mac_0\" (dp_region#3) dissolved in the netlist, word and bit"
         );
-        assert_eq!((n.code, n.severity), (DB0016, Severity::Note));
+        assert_eq!((n.code(), n.severity()), (&DB0016, Severity::Note));
         assert_eq!(n.locations, vec![at(r)]);
         let n = dissolved_note(&[], r, "mac_0");
         assert!(n.message.ends_with("dissolved in the netlist"));
@@ -89,7 +89,7 @@ mod tests {
             n.message,
             "datapath region \"mac_1\" (dp_region#1) merged into \"mac_0\" (dp_region#0) in the netlist and word"
         );
-        assert_eq!((n.code, n.severity), (DB0017, Severity::Note));
+        assert_eq!((n.code(), n.severity()), (&DB0017, Severity::Note));
         assert_eq!(n.locations, vec![at(r), at(s)]);
     }
 }

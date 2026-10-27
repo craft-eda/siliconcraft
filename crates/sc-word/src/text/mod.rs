@@ -78,7 +78,7 @@ pub(crate) struct TextError {
 
 impl TextError {
     pub(crate) fn diag(self, file: &str) -> Diagnostic {
-        Diagnostic::error(self.code, self.msg).at(self.span.loc(file))
+        Diagnostic::new(self.code, self.msg).at(self.span.loc(file))
     }
 }
 

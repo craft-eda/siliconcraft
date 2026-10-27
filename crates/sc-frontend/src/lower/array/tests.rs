@@ -91,7 +91,7 @@ fn regs(l: &Lowered) -> Vec<u32> {
 }
 
 fn of<'d>(diags: &'d [Diagnostic], code: &sc_api::diag::Code) -> Vec<&'d Diagnostic> {
-    diags.iter().filter(|d| d.code == *code).collect()
+    diags.iter().filter(|d| d.code() == *code).collect()
 }
 
 fn inp(name: &str, v: u128) -> (String, u128) {
@@ -431,7 +431,7 @@ fn array_constant_write_outside_is_a_note() {
     let l = lowered(&b.finish(&[0]));
     let notes = of(&l.diags, &RTL0240);
     assert_eq!(notes.len(), 1, "{:#?}", l.diags);
-    assert_eq!(notes[0].severity, Severity::Note);
+    assert_eq!(notes[0].severity(), Severity::Note);
     assert!(notes[0].message.contains("`mem`"), "{}", notes[0].message);
     let r = regs(&l);
     // Element 1 loads wd; the others hold, so they are registers with no logic in front.
@@ -532,7 +532,7 @@ fn array_size_warning_rtl0212() {
     let l = lowered_with(&module(9), &opts);
     let w = of(&l.diags, &RTL0212);
     assert_eq!(w.len(), 1, "{:#?}", l.diags);
-    assert_eq!(w[0].severity, Severity::Warning);
+    assert_eq!(w[0].severity(), Severity::Warning);
     assert_eq!(
         w[0].message,
         "`mem` is an array of 72 bits, above `frontend.array_warn_bits` (64)"
@@ -570,9 +570,12 @@ fn huge_array_is_rtl0222() {
     m.var("a", VarKind::Variable, at);
     m.done();
     let d = errors(&b.finish(&[0]));
-    let errs: Vec<&Diagnostic> = d.iter().filter(|d| d.severity == Severity::Error).collect();
+    let errs: Vec<&Diagnostic> = d
+        .iter()
+        .filter(|d| d.severity() == Severity::Error)
+        .collect();
     assert_eq!(errs.len(), 1, "{d:#?}");
-    assert_eq!(errs[0].code, RTL0222);
+    assert_eq!(errs[0].code(), RTL0222);
     assert_eq!(
         errs[0].message,
         "`a` has 68719476704 bits of storage, more than the 16777216 bits of one Word IR value"
@@ -991,7 +994,7 @@ fn continuous_write_with_a_computed_element_index_is_rtl0229() {
     m.done();
     let d = errors(&b.finish(&[0]));
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, crate::codes::RTL0229);
+    assert_eq!(d[0].code(), crate::codes::RTL0229);
     assert_eq!(
         d[0].message,
         "the assignment writes `a` at a computed index; the index of a continuous target must be constant"
@@ -1438,7 +1441,7 @@ fn constant_index_outside_the_inner_dimension_in_a_continuous_target() {
     m.done();
     let d = errors(&b.finish(&[0]));
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, crate::codes::RANGE_SELECT);
+    assert_eq!(d[0].code(), crate::codes::RANGE_SELECT);
     assert_eq!(d[0].message, "the assignment writes `m` outside its bits");
 }
 

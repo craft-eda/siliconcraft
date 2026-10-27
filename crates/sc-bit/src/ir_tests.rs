@@ -14,7 +14,7 @@ fn lc(n: u32) -> LibCellId {
 }
 
 fn code(d: &sc_api::diag::Diagnostic) -> &str {
-    d.code.as_str()
+    d.code().as_str()
 }
 
 /// A module with three inputs.

@@ -162,7 +162,7 @@ fn same<T: Clone + PartialEq>(a: &Column<T>, b: &Column<T>) -> bool {
 }
 
 fn bit0101(what: String) -> Diagnostic {
-    Diagnostic::error(BIT0101, what)
+    Diagnostic::new(BIT0101, what)
 }
 
 /// A bit-level circuit: modules of AND and XOR nodes with complemented edges, sequential
@@ -301,9 +301,9 @@ impl BitIr {
 
     fn check_module(&self, m: BModuleId) -> Result<(), Diagnostic> {
         if m.raw() >= self.modules.alive.len() {
-            Err(Diagnostic::error(DB0002, format!("{m} is out of range")))
+            Err(Diagnostic::new(DB0002, format!("{m} is out of range")))
         } else if !*self.modules.alive.get(m.raw()) {
-            Err(Diagnostic::error(DB0001, format!("{m} is deleted")))
+            Err(Diagnostic::new(DB0001, format!("{m} is deleted")))
         } else {
             Ok(())
         }
@@ -353,7 +353,7 @@ impl BitIr {
             return Ok(());
         };
         match self.port_bits.get(&(m.raw(), id, dir == BitPortDir::In)) {
-            Some(&last) if bit <= last => Err(Diagnostic::error(
+            Some(&last) if bit <= last => Err(Diagnostic::new(
                 BIT0104,
                 format!("bit {bit} of `{name}` in {m} is not above the last bit {last}"),
             )),
@@ -364,7 +364,7 @@ impl BitIr {
     /// A module with a live instance takes no new input or output port.
     fn check_not_instantiated(&self, m: BModuleId) -> Result<(), Diagnostic> {
         if self.mod_ports[m.index()][3] > 0 {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 BIT0107,
                 format!("{m} has a live instance, so its ports cannot change"),
             ));
@@ -380,7 +380,7 @@ impl BitIr {
         let limit = MAX_NODES;
         match self.nodes.alive.len().checked_add(n) {
             Some(total) if total <= limit => Ok(()),
-            _ => Err(Diagnostic::error(
+            _ => Err(Diagnostic::new(
                 BIT0002,
                 format!("a Bit IR holds at most {limit} nodes"),
             )),
@@ -495,7 +495,7 @@ impl BitIr {
     ) -> Result<TriId, Diagnostic> {
         self.check_module(m)?;
         if self.mod_ports[m.index()][3] > 0 {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 BIT0112,
                 format!("{m} has a live instance and cannot get a tri-state port"),
             ));
@@ -680,11 +680,11 @@ impl BitIr {
     /// is not valid in its module.
     pub fn set_seq_data(&mut self, seq: SeqId, d: Lit) -> Result<(), Diagnostic> {
         if seq.raw() >= self.seqs.node.len() {
-            return Err(Diagnostic::error(DB0002, format!("{seq} is out of range")));
+            return Err(Diagnostic::new(DB0002, format!("{seq} is out of range")));
         }
         let node = *self.seqs.node.get(seq.raw());
         if !*self.nodes.alive.get(node) {
-            return Err(Diagnostic::error(DB0001, format!("{seq} is deleted")));
+            return Err(Diagnostic::new(DB0001, format!("{seq} is deleted")));
         }
         let m = BModuleId::new(*self.nodes.module.get(node));
         self.check_lit(m, d)?;
@@ -709,7 +709,7 @@ impl BitIr {
     ) -> Result<(CellId, Vec<Lit>), Diagnostic> {
         self.check_module(m)?;
         if inputs.len() != kind.input_count() as usize {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 BIT0106,
                 format!(
                     "a {kind:?} cell has {} input pins, but {} were given",
@@ -757,26 +757,26 @@ impl BitIr {
     ) -> Result<(BInstId, Vec<Lit>), Diagnostic> {
         self.check_module(m)?;
         if callee == m {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 BIT0111,
                 format!("{m} cannot instantiate itself"),
             ));
         }
         if callee.raw() >= self.modules.alive.len() || !*self.modules.alive.get(callee.raw()) {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 BIT0107,
                 format!("{callee} is not a live module"),
             ));
         }
         let [n_in, n_out, n_tri, _] = self.mod_ports[callee.index()];
         if n_tri > 0 {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 BIT0112,
                 format!("{callee} has a tri-state port and cannot be instantiated"),
             ));
         }
         if inputs.len() != n_in as usize {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 BIT0107,
                 format!(
                     "{callee} has {n_in} input ports, but the instance has {} inputs",
@@ -1195,9 +1195,9 @@ impl BitIr {
 
     fn check_node(&self, n: NodeId) -> Result<(), Diagnostic> {
         if n.raw() >= self.nodes.alive.len() {
-            Err(Diagnostic::error(DB0002, format!("{n} is out of range")))
+            Err(Diagnostic::new(DB0002, format!("{n} is out of range")))
         } else if !*self.nodes.alive.get(n.raw()) {
-            Err(Diagnostic::error(DB0001, format!("{n} is deleted")))
+            Err(Diagnostic::new(DB0001, format!("{n} is deleted")))
         } else {
             Ok(())
         }
@@ -1313,23 +1313,23 @@ impl BitIr {
     /// live row still reads the node.
     pub fn kill_node(&mut self, node: NodeId) -> Result<(), Diagnostic> {
         if node.raw() >= self.nodes.alive.len() {
-            return Err(Diagnostic::error(DB0002, format!("{node} is out of range")));
+            return Err(Diagnostic::new(DB0002, format!("{node} is out of range")));
         }
         if node.raw() == 0 {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 BIT0003,
                 "node 0 is the constant and cannot be removed",
             ));
         }
         self.check_node(node)?;
         let Some(owner) = self.owner_of(node.raw()) else {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 BIT0001,
                 format!("{node} is an input node of its port and cannot be removed"),
             ));
         };
         if matches!(owner, Owner::Cell(_) | Owner::Inst(_)) {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 BIT0001,
                 format!("{node} is an output of a cell or instance; use kill_cell or kill_inst"),
             ));
@@ -1338,10 +1338,7 @@ impl BitIr {
             .slots()
             .any(|s| self.uses(s, node.raw()) && !self.owns(owner, s))
         {
-            return Err(Diagnostic::error(
-                BIT0001,
-                format!("{node} still has users"),
-            ));
+            return Err(Diagnostic::new(BIT0001, format!("{node} still has users")));
         }
         self.nodes.alive.set(node.raw(), false);
         Ok(())
@@ -1366,7 +1363,7 @@ impl BitIr {
             v != NONE && outs.binary_search(&(v >> 1)).is_ok() && !self.owns(owner, s)
         });
         if used {
-            return Err(Diagnostic::error(
+            return Err(Diagnostic::new(
                 BIT0001,
                 format!("an output of {what} still has users"),
             ));
@@ -1384,10 +1381,10 @@ impl BitIr {
     /// the cell still reads one of its outputs.
     pub fn kill_cell(&mut self, cell: CellId) -> Result<(), Diagnostic> {
         if cell.raw() >= self.cells.alive.len() {
-            return Err(Diagnostic::error(DB0002, format!("{cell} is out of range")));
+            return Err(Diagnostic::new(DB0002, format!("{cell} is out of range")));
         }
         if !*self.cells.alive.get(cell.raw()) {
-            return Err(Diagnostic::error(DB0001, format!("{cell} is deleted")));
+            return Err(Diagnostic::new(DB0001, format!("{cell} is deleted")));
         }
         let outs = self.outputs_of(NodeKind::CellOut, cell.raw());
         self.kill_outputs(Owner::Cell(cell.raw()), &cell.to_string(), &outs)?;
@@ -1402,10 +1399,10 @@ impl BitIr {
     /// outside the instance still reads one of its outputs.
     pub fn kill_inst(&mut self, inst: BInstId) -> Result<(), Diagnostic> {
         if inst.raw() >= self.insts.alive.len() {
-            return Err(Diagnostic::error(DB0002, format!("{inst} is out of range")));
+            return Err(Diagnostic::new(DB0002, format!("{inst} is out of range")));
         }
         if !*self.insts.alive.get(inst.raw()) {
-            return Err(Diagnostic::error(DB0001, format!("{inst} is deleted")));
+            return Err(Diagnostic::new(DB0001, format!("{inst} is deleted")));
         }
         let outs = self.outputs_of(NodeKind::InstOut, inst.raw());
         self.kill_outputs(Owner::Inst(inst.raw()), &inst.to_string(), &outs)?;

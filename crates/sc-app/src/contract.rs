@@ -63,18 +63,16 @@ pub fn apply(reg: &Registry, step: &Step, before: FactSet) -> Result<FactSet, Di
     let mut now = before;
     for (id, meta) in metas(reg, step) {
         if let Some(f) = meta.requires.iter().find(|f| !now.contains(**f)) {
-            return Err(Diagnostic {
-                step: Some(step.path.as_str().to_owned()),
-                ..Diagnostic::error(
-                    codes::FACT_MISSING,
-                    format!(
-                        "step `{}` runs `{id}`, which requires fact `{}`, but it does not hold",
-                        step.path.as_str(),
-                        f.name()
-                    ),
-                )
-                .with_payload(json!({ "fact": f.name() }))
-            });
+            return Err(Diagnostic::new(
+                codes::FACT_MISSING,
+                format!(
+                    "step `{}` runs `{id}`, which requires fact `{}`, but it does not hold",
+                    step.path.as_str(),
+                    f.name()
+                ),
+            )
+            .with_payload(json!({ "fact": f.name() }))
+            .with_step(Some(step.path.as_str().to_owned())));
         }
         for f in meta.provides {
             now.insert(*f);
@@ -127,17 +125,14 @@ fn explain(reg: &Registry, flow: &Flow, i: usize, d: &Diagnostic) -> Diagnostic 
         (provider && survives(reg, flow, &chain[..pos], fact)).then_some(j)
     }) {
         let off = flow.steps[j].path.as_str();
-        return Diagnostic {
-            step: Some(name.to_owned()),
-            ..Diagnostic::error(
+        return Diagnostic::new(
                 codes::FACT_DISABLED,
                 format!(
                     "step `{off}` is disabled but would provide fact `{}`, which step `{name}` requires",
                     fact.name()
                 ),
             )
-            .with_payload(json!({ "fact": fact.name(), "disabled": off }))
-        };
+            .with_payload(json!({ "fact": fact.name(), "disabled": off })).with_step(Some(name.to_owned()));
     }
     let near = chain
         .iter()
@@ -158,10 +153,7 @@ fn explain(reg: &Registry, flow: &Flow, i: usize, d: &Diagnostic) -> Diagnostic 
     } else {
         String::new()
     };
-    Diagnostic {
-        message: format!("{}{hint}", d.message),
-        ..d.clone()
-    }
+    d.clone().with_message(format!("{}{hint}", d.message))
 }
 
 /// Checks the contracts of the selected steps and every step on their input chains.
@@ -334,7 +326,7 @@ mod tests {
     #[test]
     fn missing_fact() {
         let d = err(&step("place", "t.place", ""));
-        assert_eq!(d.code.as_str(), "APP0701");
+        assert_eq!(d.code().as_str(), "APP0701");
         assert_eq!(d.step.as_deref(), Some("place"));
         assert!(d.message.contains("netlist"), "{}", d.message);
         assert!(d.message.contains("`place`"), "{}", d.message);
@@ -349,7 +341,7 @@ mod tests {
         ]
         .concat();
         let d = err(&t);
-        assert_eq!(d.code.as_str(), "APP0701");
+        assert_eq!(d.code().as_str(), "APP0701");
         assert_eq!(d.step.as_deref(), Some("place"));
         assert!(
             d.message.contains("provided by a step on another branch"),
@@ -366,7 +358,7 @@ mod tests {
         ]
         .concat();
         let d = err(&t);
-        assert_eq!(d.code.as_str(), "APP0702");
+        assert_eq!(d.code().as_str(), "APP0702");
         assert_eq!(d.step.as_deref(), Some("place"));
         for part in ["`load`", "`place`", "netlist"] {
             assert!(d.message.contains(part), "{part}: {}", d.message);
@@ -384,7 +376,7 @@ mod tests {
         ]
         .concat();
         let d = err(&t);
-        assert_eq!(d.code.as_str(), "APP0701");
+        assert_eq!(d.code().as_str(), "APP0701");
         assert_eq!(d.step.as_deref(), Some("place"));
         // An enabled step that provides the fact again after `drop` makes the disabled
         // provider irrelevant too, but a disabled provider after `drop` is blamed.
@@ -395,7 +387,7 @@ mod tests {
         ]
         .concat();
         let d = err(&t);
-        assert_eq!(d.code.as_str(), "APP0702");
+        assert_eq!(d.code().as_str(), "APP0702");
         assert!(d.message.contains("`load`"), "{}", d.message);
     }
 
@@ -404,7 +396,7 @@ mod tests {
         // `load` provides the netlist, but it runs after `place` and builds on it.
         let t = [step("place", "t.place", ""), step("load", "t.load", "")].concat();
         let d = err(&t);
-        assert_eq!(d.code.as_str(), "APP0701");
+        assert_eq!(d.code().as_str(), "APP0701");
         assert!(!d.message.contains("another branch"), "{}", d.message);
     }
 
@@ -420,7 +412,7 @@ mod tests {
         ]
         .concat();
         let d = err(&t);
-        assert_eq!(d.code.as_str(), "APP0702");
+        assert_eq!(d.code().as_str(), "APP0702");
         assert!(d.message.contains("`r`"), "{}", d.message);
     }
 
@@ -451,7 +443,7 @@ mod tests {
         ]
         .concat();
         let d = err(&t);
-        assert_eq!(d.code.as_str(), "APP0701");
+        assert_eq!(d.code().as_str(), "APP0701");
         assert_eq!(d.step.as_deref(), Some("legal2"));
         assert!(d.message.contains("placed"), "{}", d.message);
         let ok = [
@@ -495,7 +487,7 @@ mod tests {
         ]
         .concat();
         let d = err(&t);
-        assert_eq!(d.code.as_str(), "APP0701");
+        assert_eq!(d.code().as_str(), "APP0701");
         assert_eq!(d.step.as_deref(), Some("out"));
         assert!(d.message.contains("nearest step"), "{}", d.message);
         assert!(d.message.contains("`legal`"), "{}", d.message);
@@ -525,7 +517,7 @@ mod tests {
     fn hooks_run_in_order() {
         // A pre hook cannot use what the command provides; a post hook can.
         let pre = step("p", "t.load", "pre = [{ command = \"t.place\" }]");
-        assert_eq!(err(&pre).code.as_str(), "APP0701");
+        assert_eq!(err(&pre).code().as_str(), "APP0701");
         let post = step("p", "t.load", "post = [{ command = \"t.place\" }]");
         assert!(check(&post, None).is_ok());
     }

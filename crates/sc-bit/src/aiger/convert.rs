@@ -17,7 +17,7 @@ use crate::kind::{BitPortDir, NodeKind};
 use crate::lit::Lit;
 
 fn not_convertible(msg: impl Into<String>) -> Diagnostic {
-    Diagnostic::error(BIT0302, msg)
+    Diagnostic::new(BIT0302, msg)
 }
 
 /// The symbol text of a port bit.
@@ -399,7 +399,7 @@ pub fn aig_to_module(
     let mut notes = Vec::new();
     if unnamed_in + unnamed_out > 0 {
         notes.push(
-            Diagnostic::note(
+            Diagnostic::new(
                 BIT0303,
                 format!(
                     "{unnamed_in} inputs and {unnamed_out} outputs have no symbol and are named by position"

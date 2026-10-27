@@ -431,7 +431,7 @@ fn library_module_errors_have_spans() {
     );
     // A body op is a verifier error: `WRD0118`.
     let d = fails(&lib("  %0 = const 0x1 : i1\n"));
-    assert_eq!(d[0].code.as_str(), "WRD0118", "{d:?}");
+    assert_eq!(d[0].code().as_str(), "WRD0118", "{d:?}");
     assert!(d[0].message.contains("library module"), "{}", d[0].message);
     // An operand that is no input, or one that is not after the previous one, is `WRD0119`.
     for body in [
@@ -439,7 +439,7 @@ fn library_module_errors_have_spans() {
         "  %0 = input \"A\" : i1\n  %1 = input \"B\" : i1\n  %2 = output \"Y\" %1, %0 : i1\n",
     ] {
         let d = fails(&lib(body));
-        let bad = d.iter().find(|x| x.code.as_str() == "WRD0119");
+        let bad = d.iter().find(|x| x.code().as_str() == "WRD0119");
         let bad = bad.unwrap_or_else(|| panic!("{d:?}"));
         assert!(bad.message.contains("library module c"), "{}", bad.message);
     }
@@ -470,7 +470,7 @@ fn check(text: &str, code: &str, want: &str, msg: &str) {
         assert!(start <= end && *end as usize <= text.len(), "{d:?}");
     }
     let d = &diags[0];
-    assert_eq!(d.code.as_str(), code, "{text}\n{diags:#?}");
+    assert_eq!(d.code().as_str(), code, "{text}\n{diags:#?}");
     assert!(
         d.message.contains(msg),
         "{msg:?} not in {:?}\n{text}",
@@ -805,7 +805,7 @@ fn only_the_canonical_form_is_accepted() {
 #[test]
 fn empty_text_is_wrd0204() {
     let d = fails("");
-    assert_eq!(d[0].code.as_str(), "WRD0204");
+    assert_eq!(d[0].code().as_str(), "WRD0204");
     assert_eq!(
         d[0].locations[0],
         Location::Span {
@@ -821,7 +821,7 @@ fn parse_runs_verifier() {
     let text = module("  %0 = input \"a\" : i8\n  %1 = input \"b\" : i4\n  %2 = add %0, %1 : i8\n");
     let diags = fails(&text);
     assert_eq!(diags.len(), 1, "{diags:?}");
-    assert_eq!(diags[0].code.as_str(), "WRD0101");
+    assert_eq!(diags[0].code().as_str(), "WRD0101");
     assert!(
         diags[0].message.contains("word.add"),
         "{}",
@@ -841,8 +841,8 @@ fn success_returns_notes_and_warnings() {
     let mut t = db.begin();
     let (_, diags) = parse(&text, "t.wir", &mut t).unwrap();
     assert_eq!(diags.len(), 1, "{diags:?}");
-    assert_eq!(diags[0].code.as_str(), "WRD0110");
-    assert_eq!(diags[0].severity, Severity::Note);
+    assert_eq!(diags[0].code().as_str(), "WRD0110");
+    assert_eq!(diags[0].severity(), Severity::Note);
     // A constant select with no bit set: warning WRD0111.
     let text = module(&format!(
         "{SELECT}  %2 = const 0x0 : i2\n  %3 = onehot_mux %2, %0, %1 : i8\n"
@@ -850,8 +850,8 @@ fn success_returns_notes_and_warnings() {
     let mut t = db.begin();
     let (_, diags) = parse(&text, "t.wir", &mut t).unwrap();
     assert_eq!(diags.len(), 1, "{diags:?}");
-    assert_eq!(diags[0].code.as_str(), "WRD0111");
-    assert_eq!(diags[0].severity, Severity::Warning);
+    assert_eq!(diags[0].code().as_str(), "WRD0111");
+    assert_eq!(diags[0].severity(), Severity::Warning);
     // A clean text gives none.
     let mut t = db.begin();
     assert_eq!(parse(FORWARD, "t.wir", &mut t).unwrap().1, vec![]);
@@ -864,7 +864,7 @@ fn failure_returns_notes_too() {
     ));
     let codes: Vec<String> = fails(&text)
         .iter()
-        .map(|d| d.code.as_str().to_owned())
+        .map(|d| d.code().as_str().to_owned())
         .collect();
     assert_eq!(codes, ["WRD0101", "WRD0110"]);
 }
@@ -892,7 +892,7 @@ fn failed_parse_creates_no_regions() {
         let mut db = Db::new();
         let mut t = db.begin();
         let d = parse(&text, "t.wir", &mut t).unwrap_err();
-        assert_eq!(d[0].code.as_str(), code, "{d:?}");
+        assert_eq!(d[0].code().as_str(), code, "{d:?}");
         assert_eq!(t.design().dp_regions.len(), 0, "{code}");
     }
 }
@@ -955,11 +955,11 @@ fn limits_are_wrd0205() {
     }
     let d = fails(&module(&body));
     assert_eq!(d.len(), 1, "{d:?}");
-    assert_eq!(d[0].code.as_str(), "WRD0205");
+    assert_eq!(d[0].code().as_str(), "WRD0205");
     assert!(d[0].message.contains("words"), "{}", d[0].message);
     let long = " ".repeat(MAX_TEXT_BYTES + 1);
     let d = fails(&long);
-    assert_eq!(d[0].code.as_str(), "WRD0205");
+    assert_eq!(d[0].code().as_str(), "WRD0205");
     assert!(d[0].message.contains("bytes"), "{}", d[0].message);
 }
 

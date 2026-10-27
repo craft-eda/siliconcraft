@@ -1,173 +1,173 @@
 //! Diagnostic codes of the lib build.
 
-use sc_api::diag::{Code, CodeInfo, Severity};
+use sc_api::diag::{Code, CodeInfo};
 
 /// A unit is missing or not supported.
-pub const LB0001: Code = Code::new("LB0001");
+pub const LB0001: Code = Code::error("LB0001");
 
 /// A length (a LEF or Bookshelf coordinate) is not a whole number of DBU.
-pub const LB0002: Code = Code::new("LB0002");
+pub const LB0002: Code = Code::error("LB0002");
 
 /// A Liberty cell has no LEF macro.
-pub const LB0003: Code = Code::new("LB0003");
+pub const LB0003: Code = Code::error("LB0003");
 
 /// A signal pin is present in only one of Liberty and LEF.
-pub const LB0004: Code = Code::new("LB0004");
+pub const LB0004: Code = Code::error("LB0004");
 
 /// A cell or macro name appears twice.
-pub const LB0005: Code = Code::new("LB0005");
+pub const LB0005: Code = Code::error("LB0005");
 
 /// The tech LEF has no `DATABASE MICRONS`, or a cell LEF value does not divide it.
-pub const LB0006: Code = Code::new("LB0006");
+pub const LB0006: Code = Code::error("LB0006");
 
 /// A value is not finite.
-pub const LB0007: Code = Code::new("LB0007");
+pub const LB0007: Code = Code::error("LB0007");
 
 /// A cell has no logic function (statetable).
-pub const LB0008: Code = Code::new("LB0008");
+pub const LB0008: Code = Code::warning("LB0008");
 
 /// A delay fit is degenerate: one distinct sampled load (slope 0), or a singular least squares
 /// problem (no fit).
-pub const LB0009: Code = Code::new("LB0009");
+pub const LB0009: Code = Code::warning("LB0009");
 
 /// A pin has zero input capacitance.
-pub const LB0010: Code = Code::new("LB0010");
+pub const LB0010: Code = Code::warning("LB0010");
 
 /// A routing layer has no resistance or capacitance.
-pub const LB0011: Code = Code::new("LB0011");
+pub const LB0011: Code = Code::warning("LB0011");
 
 /// Macros exist in LEF only (fill and tap cells).
-pub const LB0012: Code = Code::new("LB0012");
+pub const LB0012: Code = Code::note("LB0012");
 
 /// A layer or site name is unknown.
-pub const LB0013: Code = Code::new("LB0013");
+pub const LB0013: Code = Code::error("LB0013");
 
 /// The Bookshelf scale is 0.
-pub const LB0014: Code = Code::new("LB0014");
+pub const LB0014: Code = Code::error("LB0014");
 
 /// A table is malformed: its `values` count does not match its index lengths, or an index is not
 /// strictly increasing.
-pub const LB0015: Code = Code::new("LB0015");
+pub const LB0015: Code = Code::error("LB0015");
 
 /// An enumerated value is unknown: a LEF `CLASS`, layer `TYPE`, `DIRECTION` or `USE`, or a
 /// Liberty pin `direction` or `timing_sense`.
-pub const LB0016: Code = Code::new("LB0016");
+pub const LB0016: Code = Code::error("LB0016");
 
 /// A `timing_type` is not a Liberty timing type.
-pub const LB0017: Code = Code::new("LB0017");
+pub const LB0017: Code = Code::error("LB0017");
 
 /// A required value is missing.
-pub const LB0018: Code = Code::new("LB0018");
+pub const LB0018: Code = Code::error("LB0018");
 
 /// A value is missing and an assumed value is used; the message names it.
-pub const LB0019: Code = Code::new("LB0019");
+pub const LB0019: Code = Code::warning("LB0019");
 
 /// A value is missing and the format reference publishes a default that is used; the message
 /// names the value and the reference page (note, folded per value).
-pub const LB0020: Code = Code::new("LB0020");
+pub const LB0020: Code = Code::note("LB0020");
 
 /// A timing group has a valid Liberty `timing_type` that the compiled library does not store; the
 /// group is skipped (folded per type).
-pub const LB0021: Code = Code::new("LB0021");
+pub const LB0021: Code = Code::warning("LB0021");
 
 /// A function uses a variable that is neither an input or inout pin nor a state name.
-pub const LB0022: Code = Code::new("LB0022");
+pub const LB0022: Code = Code::error("LB0022");
 
 /// A table names a template that does not exist.
-pub const LB0023: Code = Code::new("LB0023");
+pub const LB0023: Code = Code::error("LB0023");
 
 /// A table template has a number of variables that is not supported.
-pub const LB0024: Code = Code::new("LB0024");
+pub const LB0024: Code = Code::error("LB0024");
 
 /// A timing arc names a pin (`related_pin` or the pin holding the group) that is not a pin of the
 /// macro.
-pub const LB0025: Code = Code::new("LB0025");
+pub const LB0025: Code = Code::error("LB0025");
 
 /// A timing group repeats a table kind.
-pub const LB0026: Code = Code::new("LB0026");
+pub const LB0026: Code = Code::error("LB0026");
 
 /// An arc has no fitted delay model; the message names the reason (note, folded per reason).
-pub const LB0027: Code = Code::new("LB0027");
+pub const LB0027: Code = Code::note("LB0027");
 
 /// A Liberty cell gets no cell family; the message names the reason and the first cell (note,
 /// folded per reason).
-pub const LB0028: Code = Code::new("LB0028");
+pub const LB0028: Code = Code::note("LB0028");
 
 /// A count exceeds a format limit.
-pub const LB0029: Code = Code::new("LB0029");
+pub const LB0029: Code = Code::error("LB0029");
 
 /// A value is outside its allowed range.
-pub const LB0030: Code = Code::new("LB0030");
+pub const LB0030: Code = Code::error("LB0030");
 
 /// The smallest inverter is missing or has no usable transition tables, so the reference slew is
 /// the median input-slew axis value (warning).
-pub const LB0031: Code = Code::new("LB0031");
+pub const LB0031: Code = Code::warning("LB0031");
 
 /// The reference slew cannot be found: the FO4 iteration does not converge, no delay table has a
 /// slew axis for the fallback, or the slew found is not a finite positive number.
-pub const LB0032: Code = Code::new("LB0032");
+pub const LB0032: Code = Code::error("LB0032");
 
 /// A delay fit would fall with slew inside the table range, so the arc is refitted without the
 /// log term; the message names the first such arc (note, folded).
-pub const LB0033: Code = Code::new("LB0033");
+pub const LB0033: Code = Code::note("LB0033");
 
 /// A final delay fit has a negative slope in gain, or in slew without a log term; the fit is kept
 /// and the message names the first such arc (warning, folded per kind).
-pub const LB0034: Code = Code::new("LB0034");
+pub const LB0034: Code = Code::warning("LB0034");
 
 /// An arc edge has no output slew fit; the message names the reason (note, folded per reason).
-pub const LB0035: Code = Code::new("LB0035");
+pub const LB0035: Code = Code::note("LB0035");
 
 /// A delay fit has no slew terms, or no log term, because its samples hold too few distinct
 /// slews; a table without a slew axis has one (note, folded).
-pub const LB0036: Code = Code::new("LB0036");
+pub const LB0036: Code = Code::note("LB0036");
 
 /// A value is valid but has no exact counterpart in the compiled library, so the closest one is
 /// used; the message names both (note, folded per value). Examples are a LEF macro `CLASS BLOCK
 /// BLACKBOX` stored as a block and a pin `DIRECTION FEEDTHRU` stored as inout.
-pub const LB0037: Code = Code::new("LB0037");
+pub const LB0037: Code = Code::note("LB0037");
 
 /// The LEF `DIRECTION` and the Liberty `direction` of a pin disagree; the message names both
 /// values. Liberty wins, because it drives timing (warning).
-pub const LB0038: Code = Code::new("LB0038");
+pub const LB0038: Code = Code::warning("LB0038");
 
 /// A value is missing and is derived from other values; the message names them (note, folded per
 /// value). Example: a Liberty pin `capacitance` taken as the larger of `rise_capacitance` and
 /// `fall_capacitance`.
-pub const LB0039: Code = Code::new("LB0039");
+pub const LB0039: Code = Code::note("LB0039");
 
 /// A table uses a variable that the compiled library does not support.
-pub const LB0040: Code = Code::new("LB0040");
+pub const LB0040: Code = Code::error("LB0040");
 
 /// A pin name appears twice in a cell or macro.
-pub const LB0041: Code = Code::new("LB0041");
+pub const LB0041: Code = Code::error("LB0041");
 
 /// A Liberty `pg_pin` has no LEF `POWER` or `GROUND` pin.
-pub const LB0042: Code = Code::new("LB0042");
+pub const LB0042: Code = Code::error("LB0042");
 
 /// The fit quality summary of a build: the number of fitted edges, the median, 90th percentile
 /// and largest rms error of the delay fits, the share of edges with a largest error of at most 5
 /// ps, and the number of guard refits (note).
-pub const LB0043: Code = Code::new("LB0043");
+pub const LB0043: Code = Code::note("LB0043");
 
 /// The `clock_gating_integrated_cell` value of a cell is not `generic` and not the published form.
-pub const LB0044: Code = Code::new("LB0044");
+pub const LB0044: Code = Code::error("LB0044");
 
 /// The roles of an integrated clock-gating cell are inconsistent or incomplete.
-pub const LB0045: Code = Code::new("LB0045");
+pub const LB0045: Code = Code::error("LB0045");
 
 /// A `generic` integrated clock-gating cell is not stored as a clock gate (warning, folded).
-pub const LB0046: Code = Code::new("LB0046");
+pub const LB0046: Code = Code::warning("LB0046");
 
 /// A non-integrated clock-gating attribute is not stored (note, folded).
-pub const LB0047: Code = Code::new("LB0047");
+pub const LB0047: Code = Code::note("LB0047");
 
 /// The test or observability pin tag of a clock-gating cell disagrees with its value (warning,
 /// folded).
-pub const LB0048: Code = Code::new("LB0048");
+pub const LB0048: Code = Code::warning("LB0048");
 
 /// A clock-gating role is on a pin of the wrong direction.
-pub const LB0049: Code = Code::new("LB0049");
+pub const LB0049: Code = Code::error("LB0049");
 
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
@@ -555,43 +555,9 @@ pub const CODES: &[CodeInfo] = &[
     },
 ];
 
-/// The severity of a lib build code.
-///
-/// # Panics
-///
-/// Panics for a code that is not a lib build code.
-#[must_use]
-pub fn severity(code: &Code) -> Severity {
-    match code.as_str() {
-        "LB0008" | "LB0009" | "LB0010" | "LB0011" | "LB0019" | "LB0021" | "LB0031" | "LB0034"
-        | "LB0038" | "LB0046" | "LB0048" => Severity::Warning,
-        "LB0012" | "LB0020" | "LB0027" | "LB0028" | "LB0033" | "LB0035" | "LB0036" | "LB0037"
-        | "LB0039" | "LB0043" | "LB0047" => Severity::Note,
-        "LB0001" | "LB0002" | "LB0003" | "LB0004" | "LB0005" | "LB0006" | "LB0007" | "LB0013"
-        | "LB0014" | "LB0015" | "LB0016" | "LB0017" | "LB0018" | "LB0022" | "LB0023" | "LB0024"
-        | "LB0025" | "LB0026" | "LB0029" | "LB0030" | "LB0032" | "LB0040" | "LB0041" | "LB0042"
-        | "LB0044" | "LB0045" | "LB0049" => Severity::Error,
-        other => panic!("{other} is not a lib build code"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The severity named in the explanation is the severity of the code.
-    #[test]
-    fn explanations_name_the_severity() {
-        for c in CODES {
-            let want = match severity(&c.code) {
-                Severity::Error => "error",
-                Severity::Warning => "warning",
-                Severity::Note => "note",
-            };
-            let tail = format!("Severity: {want}.");
-            assert!(c.explanation.ends_with(&tail), "{}", c.code.as_str());
-        }
-    }
 
     #[test]
     fn lb_codes_are_registered_once() {

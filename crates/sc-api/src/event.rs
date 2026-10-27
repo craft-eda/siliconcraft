@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::diag::{Code, Diagnostic};
+use crate::diag::Diagnostic;
 
 /// The stable key of a parallel work item, used for ordering and random streams.
 #[derive(
@@ -142,7 +142,7 @@ impl EventBuf {
     /// Panics if one task key gets more than `u32::MAX` metrics.
     pub fn metric_in(&mut self, task: Option<TaskKey>, iter: Option<u32>, name: &str, value: f64) {
         if !value.is_finite() {
-            let d = Diagnostic::warning(Code::new("API0005"), "metric value not finite")
+            let d = Diagnostic::new(crate::diag::API0005, "metric value not finite")
                 .with_payload(serde_json::json!({ "metric": name, "iter": iter }));
             self.diag(task, d);
             return;
@@ -197,10 +197,9 @@ impl EventBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diag::Code;
 
     fn d(msg: &str) -> Diagnostic {
-        Diagnostic::note(Code::new("API0001"), msg)
+        Diagnostic::new(crate::diag::API0001, msg)
     }
 
     #[test]
@@ -352,8 +351,8 @@ mod tests {
         for (i, (task, seq, dg)) in diags.iter().enumerate() {
             assert_eq!(*task, None);
             assert_eq!(*seq as usize, i);
-            assert_eq!(dg.code.as_str(), "API0005");
-            assert_eq!(dg.severity, crate::diag::Severity::Warning);
+            assert_eq!(dg.code().as_str(), "API0005");
+            assert_eq!(dg.severity(), crate::diag::Severity::Warning);
         }
         assert_eq!(diags[0].2.payload["metric"], "a");
         assert_eq!(diags[0].2.payload["iter"], 2);

@@ -173,7 +173,7 @@ mod tests {
         let p = json!({"corner": "tt", "sclib": [out]});
         run(&reg, "lib.load", &mut ctx, p.clone()).unwrap();
         let e = run(&reg, "lib.load", &mut ctx, p).unwrap_err();
-        assert_eq!(e.code.as_str(), "DB0205");
+        assert_eq!(e.code().as_str(), "DB0205");
     }
 
     #[test]
@@ -182,7 +182,7 @@ mod tests {
         let mut ctx = ctx();
         let p = json!({"corner": "tt", "sclib": ["/nonexistent/x.sclib"]});
         let e = run(&reg, "lib.load", &mut ctx, p).unwrap_err();
-        assert_eq!(e.code.as_str(), "DB0206");
+        assert_eq!(e.code().as_str(), "DB0206");
         assert!(ctx.db.snapshot().design.libs.is_none());
     }
 
@@ -197,7 +197,7 @@ mod tests {
             json!({"corner": "tt", "sclib": []}),
         )
         .unwrap_err();
-        assert_eq!(e.code.as_str(), "DB0204");
+        assert_eq!(e.code().as_str(), "DB0204");
     }
 
     #[test]
@@ -206,6 +206,6 @@ mod tests {
         let mut ctx = ctx();
         let p = json!({"corner": "tt", "sclib": [], "x": 1});
         let e = run(&reg, "lib.load", &mut ctx, p).unwrap_err();
-        assert_eq!(e.code.as_str(), "API0001");
+        assert_eq!(e.code().as_str(), "API0001");
     }
 }

@@ -7,7 +7,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::command::Stability;
-use crate::diag::{Code, Diagnostic};
+use crate::diag::Diagnostic;
 
 /// A knob value. TOML and JSON read and write it as a plain value.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
@@ -218,8 +218,8 @@ impl KnobDef {
             _ => None,
         };
         ok.ok_or_else(|| {
-            Diagnostic::error(
-                Code::new("API0004"),
+            Diagnostic::new(
+                crate::diag::API0004,
                 format!(
                     "knob `{}` expects {}, got {}",
                     self.name,
@@ -359,16 +359,16 @@ mod tests {
         }
     }
 
-    fn code(r: Result<KnobValue, Diagnostic>) -> Code {
-        r.unwrap_err().code
+    fn code(r: Result<KnobValue, Diagnostic>) -> crate::diag::Code {
+        r.unwrap_err().code().clone()
     }
 
     #[test]
     fn int_check() {
         let d = def(KnobType::Int { min: 0, max: 10 }, KnobValue::Int(1));
         assert_eq!(d.check(&KnobValue::Int(5)).unwrap(), KnobValue::Int(5));
-        assert_eq!(code(d.check(&KnobValue::Int(11))), Code::new("API0004"));
-        assert_eq!(code(d.check(&KnobValue::Float(1.0))), Code::new("API0004"));
+        assert_eq!(code(d.check(&KnobValue::Int(11))), crate::diag::API0004);
+        assert_eq!(code(d.check(&KnobValue::Float(1.0))), crate::diag::API0004);
     }
 
     #[test]
@@ -380,10 +380,10 @@ mod tests {
         assert_eq!(d.check(&KnobValue::Int(1)).unwrap(), KnobValue::Float(1.0));
         assert_eq!(
             code(d.check(&KnobValue::Float(f64::NAN))),
-            Code::new("API0004")
+            crate::diag::API0004
         );
-        assert_eq!(code(d.check(&KnobValue::Float(1.5))), Code::new("API0004"));
-        assert_eq!(code(d.check(&KnobValue::Int(2))), Code::new("API0004"));
+        assert_eq!(code(d.check(&KnobValue::Float(1.5))), crate::diag::API0004);
+        assert_eq!(code(d.check(&KnobValue::Int(2))), crate::diag::API0004);
     }
 
     #[test]
@@ -396,7 +396,7 @@ mod tests {
             KnobValue::Float(0.0),
         );
         let big = (1_i64 << 53) + 1;
-        assert_eq!(code(d.check(&KnobValue::Int(big))), Code::new("API0004"));
+        assert_eq!(code(d.check(&KnobValue::Int(big))), crate::diag::API0004);
         assert!(d.check(&KnobValue::Int(1 << 53)).is_ok());
         let inf = def(
             KnobType::Float {
@@ -407,11 +407,11 @@ mod tests {
         );
         assert_eq!(
             code(inf.check(&KnobValue::Float(f64::INFINITY))),
-            Code::new("API0004")
+            crate::diag::API0004
         );
         assert_eq!(
             code(inf.check(&KnobValue::Float(f64::NAN))),
-            Code::new("API0004")
+            crate::diag::API0004
         );
         let KnobValue::Float(z) = inf.check(&KnobValue::Float(-0.0)).unwrap() else {
             panic!("not a float")
@@ -459,7 +459,7 @@ mod tests {
         );
         assert!(d.check(&KnobValue::Str("fast".into())).is_ok());
         let e = d.check(&KnobValue::Str("x".into())).unwrap_err();
-        assert_eq!(e.code, Code::new("API0004"));
+        assert_eq!(e.code(), crate::diag::API0004);
         assert!(e.message.contains("fast"));
         assert!(e.message.contains("test.knob"));
     }
@@ -475,14 +475,14 @@ mod tests {
         let ok = KnobValue::Map([("DB0001".to_owned(), "deny".to_owned())].into());
         let bad = KnobValue::Map([("DB0001".to_owned(), "x".to_owned())].into());
         assert!(d.check(&ok).is_ok());
-        assert_eq!(code(d.check(&bad)), Code::new("API0004"));
+        assert_eq!(code(d.check(&bad)), crate::diag::API0004);
     }
 
     #[test]
     fn bool_rejects_int() {
         let d = def(KnobType::Bool, KnobValue::Bool(false));
         assert!(d.check(&KnobValue::Bool(true)).is_ok());
-        assert_eq!(code(d.check(&KnobValue::Int(1))), Code::new("API0004"));
+        assert_eq!(code(d.check(&KnobValue::Int(1))), crate::diag::API0004);
     }
 
     #[test]

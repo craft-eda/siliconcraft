@@ -74,9 +74,9 @@ pub fn verify(ir: &BitIr, dp_regions: &DpRegionTable) -> Report {
     v.hierarchy();
     let mut found = v.found;
     found.sort_by(|a, b| {
-        a.2.code
+        a.2.code()
             .as_str()
-            .cmp(b.2.code.as_str())
+            .cmp(b.2.code().as_str())
             .then(a.0.cmp(&b.0))
             .then(a.1.cmp(&b.1))
     });
@@ -176,7 +176,7 @@ impl<'a> Verifier<'a> {
 
     /// Records a fault. `what` runs only here, so a valid value formats nothing.
     fn err(&mut self, code: Code, obj: Obj, id: u32, what: impl FnOnce() -> String) {
-        self.found.push((obj, id, Diagnostic::error(code, what())));
+        self.found.push((obj, id, Diagnostic::new(code, what())));
     }
 
     // ---- small accessors, all total ----
@@ -943,7 +943,7 @@ impl Loops {
                         1 if reported.insert(d) => self.found.push((
                             Obj::Node,
                             d,
-                            Diagnostic::error(
+                            Diagnostic::new(
                                 BIT0103,
                                 format!("{}: it is on a loop through logic", NodeId::new(d)),
                             ),

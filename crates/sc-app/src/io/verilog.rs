@@ -72,7 +72,7 @@ impl Command<Ctx> for ReadVerilogCmd {
                 Ok(bytes) => sources.push((f, bytes)),
                 Err(e) => {
                     unreadable = true;
-                    diags.push(Diagnostic::error(IO0002, format!("cannot read {f}: {e}")));
+                    diags.push(Diagnostic::new(IO0002, format!("cannot read {f}: {e}")));
                 }
             }
         }
@@ -166,7 +166,7 @@ impl Command<Ctx> for WriteVerilogCmd {
         let snap = ctx.db.snapshot();
         let (text, modules) = verilog::write_counted(&snap.design)?;
         std::fs::write(&p.out, &text)
-            .map_err(|e| Diagnostic::error(IO0002, format!("cannot write {}: {e}", p.out)))?;
+            .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {}: {e}", p.out)))?;
         let top = snap.design.top.map_or_else(String::new, |m| {
             ctx.db
                 .name(*snap.design.modules.name.get(m.raw()))
@@ -309,7 +309,7 @@ mod tests {
             workers: sc_worker::Workers::default(),
         };
         let e = prepare(&reg, &flow, &opts).err().unwrap();
-        assert_eq!(e.code.as_str(), "APP0701");
+        assert_eq!(e.code().as_str(), "APP0701");
         assert!(e.message.contains("library"), "{}", e.message);
     }
 
@@ -420,8 +420,8 @@ mod tests {
             json!({"files": [bad.display().to_string()]}),
         )
         .unwrap_err();
-        assert_eq!(e.severity, Severity::Error);
-        assert!(e.code.as_str().starts_with("VLG01"), "{e:?}");
+        assert_eq!(e.severity(), Severity::Error);
+        assert!(e.code().as_str().starts_with("VLG01"), "{e:?}");
         assert!(before.content_eq(&ctx.db.snapshot().design));
         assert_eq!(ctx.db.snapshot().epoch, epoch);
         // A syntax error is also a failed read.
@@ -433,7 +433,7 @@ mod tests {
             json!({"files": [bad.display().to_string()]}),
         )
         .unwrap_err();
-        assert_eq!(e.code.as_str(), "VLG0001");
+        assert_eq!(e.code().as_str(), "VLG0001");
         assert!(before.content_eq(&ctx.db.snapshot().design));
         assert_eq!(ctx.db.snapshot().epoch, epoch);
         // Nothing was committed, so the newest group is still `lib.load`: undo reverts it.
@@ -460,7 +460,7 @@ mod tests {
         run(&reg, "io.read_verilog", &mut ctx, p.clone()).unwrap();
         let before = ctx.db.snapshot().design;
         let e = run(&reg, "io.read_verilog", &mut ctx, p).unwrap_err();
-        assert_eq!(e.code.as_str(), "VLG0109");
+        assert_eq!(e.code().as_str(), "VLG0109");
         assert!(before.content_eq(&ctx.db.snapshot().design));
     }
 
@@ -470,10 +470,10 @@ mod tests {
         let mut ctx = ctx();
         let p = json!({"files": ["/nonexistent/a.v", "/nonexistent/b.v"]});
         let e = run(&reg, "io.read_verilog", &mut ctx, p).unwrap_err();
-        assert_eq!(e.code.as_str(), "IO0002");
+        assert_eq!(e.code().as_str(), "IO0002");
         let rest = events(&mut ctx);
         assert_eq!(rest.len(), 1);
-        assert_eq!(rest[0].code.as_str(), "IO0002");
+        assert_eq!(rest[0].code().as_str(), "IO0002");
     }
 
     #[test]
@@ -497,7 +497,7 @@ mod tests {
         let rest = events(&mut ctx);
         let errors: Vec<_> = std::iter::once(&first)
             .chain(rest.iter())
-            .filter(|d| d.severity == Severity::Error)
+            .filter(|d| d.severity() == Severity::Error)
             .collect();
         assert!(errors.len() >= 2, "{errors:?}");
         assert!(errors.iter().all(|d| !d.locations.is_empty()), "{errors:?}");
@@ -523,12 +523,15 @@ mod tests {
         )
         .unwrap();
         let got = events(&mut ctx);
-        assert!(got.iter().any(|d| d.severity == Severity::Note), "{got:?}");
         assert!(
-            got.iter().all(|d| d.code.as_str().starts_with("VLG")),
+            got.iter().any(|d| d.severity() == Severity::Note),
             "{got:?}"
         );
-        assert!(got.iter().all(|d| d.severity != Severity::Error));
+        assert!(
+            got.iter().all(|d| d.code().as_str().starts_with("VLG")),
+            "{got:?}"
+        );
+        assert!(got.iter().all(|d| d.severity() != Severity::Error));
         assert!(got.iter().all(|d| !d.locations.is_empty()), "{got:?}");
     }
 
@@ -552,7 +555,7 @@ mod tests {
             json!({"files": [], "x": 1}),
         )
         .unwrap_err();
-        assert_eq!(e.code.as_str(), "API0001");
+        assert_eq!(e.code().as_str(), "API0001");
     }
 
     #[test]
@@ -562,7 +565,7 @@ mod tests {
         let mut ctx = ctx();
         let out = dir.path().join("o.v").display().to_string();
         let e = run(&reg, "io.write_verilog", &mut ctx, json!({"out": out})).unwrap_err();
-        assert_eq!(e.code.as_str(), "VLG0201");
+        assert_eq!(e.code().as_str(), "VLG0201");
         assert!(!std::path::Path::new(&out).exists());
         let mut c = session(&reg, dir.path());
         run(
@@ -579,6 +582,6 @@ mod tests {
             json!({"out": "/nonexistent/dir/o.v"}),
         )
         .unwrap_err();
-        assert_eq!(e.code.as_str(), "IO0002");
+        assert_eq!(e.code().as_str(), "IO0002");
     }
 }

@@ -100,7 +100,7 @@ impl Shape<'_> {
 }
 
 fn err(code: sc_api::diag::Code, msg: impl Into<String>) -> Diagnostic {
-    Diagnostic::error(code, msg)
+    Diagnostic::new(code, msg)
 }
 
 /// Checks the flags of a register op.

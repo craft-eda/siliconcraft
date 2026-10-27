@@ -93,7 +93,7 @@ fn ff_async_reset() -> Exchange {
 fn lowered_text(ex: &Exchange) -> String {
     let l = lower(ex, &OPTS, None).unwrap_or_else(|d| panic!("{d:#?}"));
     assert!(
-        l.diags.iter().all(|d| d.severity != Severity::Error),
+        l.diags.iter().all(|d| d.severity() != Severity::Error),
         "{:?}",
         l.diags
     );
@@ -157,7 +157,7 @@ fn unsupported_mix_fails_with_codes_and_notes() {
     let d = lower(&ex, &OPTS, None).unwrap_err();
     let got: Vec<(&str, &str)> = d
         .iter()
-        .map(|d| (d.code.as_str(), d.message.as_str()))
+        .map(|d| (d.code().as_str(), d.message.as_str()))
         .collect();
     assert_eq!(got.len(), 3, "{got:?}");
     let has = |code: &str, text: &str| got.iter().any(|(c, m)| *c == code && m.starts_with(text));
@@ -172,8 +172,8 @@ fn unsupported_mix_fails_with_codes_and_notes() {
     assert!(has("RTL0301", "ignored `$display` in `system`"), "{got:?}");
     let sev: Vec<_> = d
         .iter()
-        .filter(|d| d.code.as_str() == "RTL0301")
-        .map(|d| d.severity)
+        .filter(|d| d.code().as_str() == "RTL0301")
+        .map(sc_api::diag::Diagnostic::severity)
         .collect();
     assert_eq!(sev, [Severity::Note]);
 }

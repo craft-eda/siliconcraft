@@ -47,7 +47,7 @@ fn nary(ir: &mut WordIr, m: WModuleId, kind: OpKind, args: &[ValueId]) -> Result
 }
 
 fn code<T: std::fmt::Debug>(r: Result<T, Diagnostic>) -> String {
-    r.unwrap_err().code.as_str().to_owned()
+    r.unwrap_err().code().as_str().to_owned()
 }
 
 #[test]
@@ -566,7 +566,7 @@ fn replace_uses_map_rejects_chain() {
     // `b` is a key and a value.
     let chain = BTreeMap::from([(a, b), (b, c)]);
     let e = ir.replace_uses_map(&chain).unwrap_err();
-    assert_eq!(e.code.as_str(), "WRD0103");
+    assert_eq!(e.code().as_str(), "WRD0103");
     assert!(e.message.contains("chain"), "{}", e.message);
     // A pair that maps a value to itself is a chain of length one.
     assert_eq!(
@@ -630,7 +630,7 @@ fn killing_a_port_is_wrd0004() {
     assert_eq!(code(ir.kill_op(oa)), "WRD0004");
     assert_eq!(code(ir.kill_op(out)), "WRD0004");
     let e = ir.kill_ops(&[oa, ob]).unwrap_err();
-    assert_eq!(e.code.as_str(), "WRD0004");
+    assert_eq!(e.code().as_str(), "WRD0004");
     assert!(ir.is_alive(oa) && ir.is_alive(ob) && ir.is_alive(out));
 }
 
@@ -647,7 +647,7 @@ fn kill_ops_checks_users() {
     let c = nary(&mut ir, m, OpKind::Not, &[v]).unwrap();
     // A user outside the set is `WRD0001`, and nothing is killed.
     let e = ir.kill_ops(&[n, c]).unwrap_err();
-    assert_eq!(e.code.as_str(), "WRD0001");
+    assert_eq!(e.code().as_str(), "WRD0001");
     assert!(e.message.contains(&neg.to_string()), "{}", e.message);
     assert!(ir.is_alive(n) && ir.is_alive(neg) && ir.is_alive(c));
     // The users may be in the set, in any order, and an op may be listed twice.
@@ -920,7 +920,7 @@ fn library_module_holds_only_ports() {
     let a = input(&mut ir, c, "extra", 4);
     assert_eq!(ir.op_count(), 4);
     let e = nary(&mut ir, c, OpKind::Not, &[a]).unwrap_err();
-    assert_eq!(e.code.as_str(), "WRD0118");
+    assert_eq!(e.code().as_str(), "WRD0118");
     assert!(e.message.contains("icg"), "{}", e.message);
     let b = bits(1, 1);
     assert_eq!(code(ir.add_op(c, OpSpec::Const(&b), None, None)), "WRD0118");
@@ -948,7 +948,7 @@ fn library_module_holds_only_ports() {
             None,
         )
         .unwrap_err();
-    assert_eq!(e.code.as_str(), "WRD0119");
+    assert_eq!(e.code().as_str(), "WRD0119");
     assert!(e.message.contains("top"), "{}", e.message);
     // A dependency is an input, each once and in input order.
     let (clk, gate) = (ValueId::new(0), ValueId::new(1));
@@ -959,7 +959,7 @@ fn library_module_holds_only_ports() {
     };
     for deps in [&[gate, clk][..], &[clk, clk], &[ValueId::new(2)]] {
         let e = ir.add_op(c, spec(deps), None, None).unwrap_err();
-        assert_eq!(e.code.as_str(), "WRD0119", "{deps:?}");
+        assert_eq!(e.code().as_str(), "WRD0119", "{deps:?}");
     }
     // A failing call changes nothing.
     assert_eq!(ir.op_count(), 4);
@@ -1127,7 +1127,7 @@ fn word_load_rejects_bad_library_shapes() {
         let dir = tempfile::tempdir().unwrap();
         let w = write_db(&db, &dir.path().join("a"));
         let d = Diagnostic::from(read_owned(&w.file, &registry()).unwrap_err());
-        assert_eq!(d.code.as_str(), "DB0106", "{section}");
+        assert_eq!(d.code().as_str(), "DB0106", "{section}");
         assert!(d.message.contains(section), "{section}: {}", d.message);
     }
 }
@@ -1319,12 +1319,12 @@ fn word_load_rejects_bad_codes() {
     ];
     for (section, kind, bytes) in cases {
         let d = load_error(ir.clone(), section, kind, bytes);
-        assert_eq!(d.code.as_str(), "DB0106", "{section}");
+        assert_eq!(d.code().as_str(), "DB0106", "{section}");
         assert!(d.message.contains(section), "{section}: {}", d.message);
     }
     // A column of another length than its table.
     let d = load_error(ir.clone(), "word.ops.attr", ElemKind::U32x2, u32s(&[0, 0]));
-    assert_eq!(d.code.as_str(), "DB0106");
+    assert_eq!(d.code().as_str(), "DB0106");
 }
 
 #[test]
@@ -1348,7 +1348,7 @@ fn word_load_rejects_bad_constants() {
             c
         };
         let d = load_error(crafted, "word.ops.attr", ElemKind::U32x2, attr);
-        assert_eq!(d.code.as_str(), "DB0106");
+        assert_eq!(d.code().as_str(), "DB0106");
     }
 }
 
@@ -1408,7 +1408,7 @@ fn word_load_rejects_dp_region_out_of_range() {
         let dir = tempfile::tempdir().unwrap();
         let w = write_db(&db, &dir.path().join("a"));
         let d = Diagnostic::from(read_owned(&w.file, &registry()).unwrap_err());
-        assert_eq!(d.code.as_str(), "DB0106");
+        assert_eq!(d.code().as_str(), "DB0106");
         assert!(d.message.contains(section), "{}", d.message);
     }
     // A tag below the row count loads.
@@ -1645,7 +1645,7 @@ fn word_load_rejects_bad_shapes() {
         let dir = tempfile::tempdir().unwrap();
         let w = write_db(&db, &dir.path().join("a"));
         let d = Diagnostic::from(read_owned(&w.file, &registry()).unwrap_err());
-        assert_eq!(d.code.as_str(), "DB0106", "{section}");
+        assert_eq!(d.code().as_str(), "DB0106", "{section}");
         assert!(d.message.contains(section), "{section}: {}", d.message);
     }
 }
@@ -1706,7 +1706,7 @@ fn merge_refuses_regions_in_different_word_modules() {
     let before = db.snapshot().design;
     let mut t = db.begin();
     let diag = Diagnostic::from(t.merge_dp_regions(r0, r1).unwrap_err());
-    assert_eq!(diag.code.as_str(), "DB0019");
+    assert_eq!(diag.code().as_str(), "DB0019");
     assert_eq!(
         diag.message,
         "dp_region#1 cannot be merged into dp_region#0: their rows in the word lie in different modules"
@@ -1742,7 +1742,7 @@ fn set_extension_refuses_tags_outside_the_region_table() {
     let mut db = Db::new();
     let mut t = db.begin();
     let diag = Diagnostic::from(t.set_extension(Arc::new(ir)).unwrap_err());
-    assert_eq!(diag.code.as_str(), "DB0020");
+    assert_eq!(diag.code().as_str(), "DB0020");
     assert_eq!(
         diag.message,
         "extension \"word\" tags datapath regions below 6, but the region table has 0 rows"

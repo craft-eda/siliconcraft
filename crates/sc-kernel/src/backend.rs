@@ -74,7 +74,7 @@ pub fn select_backend(
     }
     let msg = format!("backend `{requested}` is not available for kernel `{kernel}`");
     if hermetic {
-        return Err(Diagnostic::error(
+        return Err(Diagnostic::new(
             NO_FALLBACK,
             format!("{msg}, and `--hermetic` forbids a fallback"),
         ));
@@ -82,13 +82,13 @@ pub fn select_backend(
     if available.contains(&Backend::Cpu) {
         Ok((
             Backend::Cpu,
-            Some(Diagnostic::warning(
+            Some(Diagnostic::new(
                 BACKEND,
                 format!("{msg}; using `cpu` instead"),
             )),
         ))
     } else {
-        Err(Diagnostic::error(
+        Err(Diagnostic::new(
             NO_FALLBACK,
             format!("{msg}, and the kernel has no `cpu` backend to fall back to"),
         ))
@@ -112,22 +112,22 @@ mod tests {
         let (b, d) = select_backend("k", "gpu", &[Backend::Cpu], false).unwrap();
         assert_eq!(b, Backend::Cpu);
         let d = d.unwrap();
-        assert_eq!(d.code, BACKEND);
-        assert_eq!(d.severity, Severity::Warning);
+        assert_eq!(d.code(), BACKEND);
+        assert_eq!(d.severity(), Severity::Warning);
     }
 
     #[test]
     fn select_hermetic_errors() {
         let e = select_backend("k", "gpu", &[Backend::Cpu], true).unwrap_err();
-        assert_eq!(e.code, NO_FALLBACK);
-        assert_eq!(e.severity, Severity::Error);
+        assert_eq!(e.code(), NO_FALLBACK);
+        assert_eq!(e.severity(), Severity::Error);
     }
 
     #[test]
     fn select_no_cpu_errors() {
         let e = select_backend("k", "gpu", &[], false).unwrap_err();
-        assert_eq!(e.code, NO_FALLBACK);
-        assert_eq!(e.severity, Severity::Error);
+        assert_eq!(e.code(), NO_FALLBACK);
+        assert_eq!(e.severity(), Severity::Error);
         assert!(e.message.contains("cpu"));
     }
 

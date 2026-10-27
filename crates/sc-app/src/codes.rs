@@ -3,132 +3,136 @@
 use sc_api::diag::{Code, CodeInfo};
 
 /// Command ID is not valid.
-pub(crate) const COMMAND_ID: Code = Code::new("APP0001");
+pub(crate) const COMMAND_ID: Code = Code::error("APP0001");
 /// Command ID registered twice.
-pub(crate) const COMMAND_DUPLICATE: Code = Code::new("APP0002");
+pub(crate) const COMMAND_DUPLICATE: Code = Code::error("APP0002");
 /// Command ID starts with a reserved word.
-pub(crate) const COMMAND_RESERVED: Code = Code::new("APP0003");
+pub(crate) const COMMAND_RESERVED: Code = Code::error("APP0003");
 /// Command ID is a prefix of another command ID.
-pub(crate) const COMMAND_PREFIX: Code = Code::new("APP0004");
+pub(crate) const COMMAND_PREFIX: Code = Code::error("APP0004");
 /// Knob name is not valid.
-pub(crate) const KNOB_NAME: Code = Code::new("APP0005");
+pub(crate) const KNOB_NAME: Code = Code::error("APP0005");
 /// Knob registered twice.
-pub(crate) const KNOB_DUPLICATE: Code = Code::new("APP0006");
+pub(crate) const KNOB_DUPLICATE: Code = Code::error("APP0006");
 /// Knob name is a segment prefix of another knob name.
-pub(crate) const KNOB_PREFIX: Code = Code::new("APP0007");
+pub(crate) const KNOB_PREFIX: Code = Code::error("APP0007");
 /// A command declares a knob namespace that matches no knob.
-pub(crate) const NAMESPACE_UNKNOWN: Code = Code::new("APP0008");
+pub(crate) const NAMESPACE_UNKNOWN: Code = Code::error("APP0008");
 /// A knob default fails its own check.
-pub(crate) const KNOB_DEFAULT: Code = Code::new("APP0009");
+pub(crate) const KNOB_DEFAULT: Code = Code::error("APP0009");
 /// Diagnostic code is not valid.
-pub(crate) const CODE_INVALID: Code = Code::new("APP0010");
+pub(crate) const CODE_INVALID: Code = Code::error("APP0010");
 /// Diagnostic code registered twice.
-pub(crate) const CODE_DUPLICATE: Code = Code::new("APP0011");
+pub(crate) const CODE_DUPLICATE: Code = Code::error("APP0011");
 /// A command declares an input or output that is not a path parameter.
-pub(crate) const IO_PARAM: Code = Code::new("APP0012");
+pub(crate) const IO_PARAM: Code = Code::error("APP0012");
 /// A command provides and invalidates the same fact.
-pub(crate) const FACT_CONFLICT: Code = Code::new("APP0013");
+pub(crate) const FACT_CONFLICT: Code = Code::error("APP0013");
 /// A query command provides or invalidates a fact.
-pub(crate) const FACT_QUERY: Code = Code::new("APP0014");
+pub(crate) const FACT_QUERY: Code = Code::error("APP0014");
 /// A fact appears twice in one list of a command.
-pub(crate) const FACT_DUPLICATE: Code = Code::new("APP0015");
+pub(crate) const FACT_DUPLICATE: Code = Code::error("APP0015");
 /// A command parameter has the option name of a global CLI option.
-pub(crate) const PARAM_RESERVED: Code = Code::new("APP0016");
+pub(crate) const PARAM_RESERVED: Code = Code::error("APP0016");
 /// A string parameter is not classified as a file or as a plain string.
-pub(crate) const PARAM_UNCLASSIFIED: Code = Code::new("APP0017");
+pub(crate) const PARAM_UNCLASSIFIED: Code = Code::error("APP0017");
 /// A string inside a nested parameter is not classified as a file or as a plain string.
-pub(crate) const NESTED_UNCLASSIFIED: Code = Code::new("APP0018");
+pub(crate) const NESTED_UNCLASSIFIED: Code = Code::error("APP0018");
 /// A parameter has a shape that holds strings and cannot be classified.
-pub(crate) const SHAPE_UNSUPPORTED: Code = Code::new("APP0019");
+pub(crate) const SHAPE_UNSUPPORTED: Code = Code::error("APP0019");
 
 /// A flow file cannot be read.
-pub(crate) const FLOW_READ: Code = Code::new("APP0101");
+pub(crate) const FLOW_READ: Code = Code::error("APP0101");
 /// A step path is not valid.
-pub(crate) const STEP_PATH: Code = Code::new("APP0102");
+pub(crate) const STEP_PATH: Code = Code::error("APP0102");
 /// A step path is used twice.
-pub(crate) const STEP_DUPLICATE: Code = Code::new("APP0103");
+pub(crate) const STEP_DUPLICATE: Code = Code::error("APP0103");
 /// A step or hook names an unknown command.
-pub(crate) const STEP_COMMAND: Code = Code::new("APP0104");
+pub(crate) const STEP_COMMAND: Code = Code::error("APP0104");
 /// A step's `after` names no earlier step.
-pub(crate) const STEP_AFTER: Code = Code::new("APP0105");
+pub(crate) const STEP_AFTER: Code = Code::error("APP0105");
 /// A flow cannot be written as TOML.
-pub(crate) const FLOW_WRITE: Code = Code::new("APP0106");
+pub(crate) const FLOW_WRITE: Code = Code::error("APP0106");
 /// `--from` or `--to` names an unknown step.
-pub(crate) const SELECT_UNKNOWN: Code = Code::new("APP0107");
+pub(crate) const SELECT_UNKNOWN: Code = Code::error("APP0107");
 /// `--from` and `--to` select no step.
-pub(crate) const SELECT_EMPTY: Code = Code::new("APP0108");
+pub(crate) const SELECT_EMPTY: Code = Code::error("APP0108");
 
 /// A knob name is unknown.
-pub(crate) const KNOB_UNKNOWN: Code = Code::new("APP0201");
+pub(crate) const KNOB_UNKNOWN: Code = Code::error("APP0201");
 /// A `--set` argument has no `=`.
-pub(crate) const SET_FORM: Code = Code::new("APP0202");
+pub(crate) const SET_FORM: Code = Code::error("APP0202");
 /// A knob value cannot be parsed.
-pub(crate) const KNOB_VALUE: Code = Code::new("APP0203");
+pub(crate) const KNOB_VALUE: Code = Code::error("APP0203");
 /// One knob is set twice in one table.
-pub(crate) const KNOB_TWICE: Code = Code::new("APP0204");
+pub(crate) const KNOB_TWICE: Code = Code::error("APP0204");
 /// A run-scoped knob is set in a step.
-pub(crate) const KNOB_RUN_SCOPED: Code = Code::new("APP0205");
+pub(crate) const KNOB_RUN_SCOPED: Code = Code::error("APP0205");
 
 /// A step sets a semantic knob outside the namespaces of its commands.
-pub(crate) const KNOB_STEP_NAMESPACE: Code = Code::new("APP0206");
+pub(crate) const KNOB_STEP_NAMESPACE: Code = Code::error("APP0206");
 
 /// A declared input file does not exist.
-pub(crate) const INPUT_MISSING: Code = Code::new("APP0301");
+pub(crate) const INPUT_MISSING: Code = Code::error("APP0301");
 /// The build id is unknown.
-pub const BUILD_ID_UNKNOWN: Code = Code::new("APP0302");
+pub const BUILD_ID_UNKNOWN: Code = Code::note("APP0302");
 /// A step reads a file that a step on another branch writes.
-pub(crate) const INPUT_OTHER_BRANCH: Code = Code::new("APP0303");
+pub(crate) const INPUT_OTHER_BRANCH: Code = Code::error("APP0303");
 /// A step hash that is needed was not computed.
-pub(crate) const HASH_MISSING: Code = Code::new("APP0304");
+pub(crate) const HASH_MISSING: Code = Code::error("APP0304");
 /// A step reads a file that it or a later step on its chain also writes.
-pub(crate) const INPUT_REWRITTEN: Code = Code::new("APP0305");
+pub(crate) const INPUT_REWRITTEN: Code = Code::error("APP0305");
 /// `db.migrate` without `out` replaces its input file inside a flow of more than one step.
-pub(crate) const MIGRATE_IN_PLACE: Code = Code::new("APP0306");
+pub(crate) const MIGRATE_IN_PLACE: Code = Code::error("APP0306");
+/// The build id is unknown under `--hermetic`.
+pub(crate) const BUILD_ID_UNKNOWN_HERMETIC: Code = Code::error("APP0307");
 
 /// A diagnostic code is unknown.
-pub const CODE_UNKNOWN: Code = Code::new("APP0401");
+pub const CODE_UNKNOWN: Code = Code::error("APP0401");
 /// `--hermetic` rejects an enabled determinism opt-out.
-pub(crate) const HERMETIC_OPT_OUT: Code = Code::new("APP0402");
+pub(crate) const HERMETIC_OPT_OUT: Code = Code::error("APP0402");
 /// `--hermetic` rejects a Python hook.
-pub(crate) const HERMETIC_PYTHON: Code = Code::new("APP0403");
+pub(crate) const HERMETIC_PYTHON: Code = Code::error("APP0403");
 /// A Python hook needs the Python front-end.
-pub(crate) const PYTHON_FRONT_END: Code = Code::new("APP0404");
+pub(crate) const PYTHON_FRONT_END: Code = Code::error("APP0404");
 
 /// The run directory is in use.
-pub(crate) const RUN_DIR_IN_USE: Code = Code::new("APP0501");
+pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
 /// An input run was given but the run does not read it.
-pub(crate) const INPUT_RUN_UNUSED: Code = Code::new("APP0502");
+pub(crate) const INPUT_RUN_UNUSED: Code = Code::note("APP0502");
 /// The run does not write `metrics.parquet` because the `parquet` feature is off.
-pub(crate) const PARQUET_OFF: Code = Code::new("APP0503");
+pub(crate) const PARQUET_OFF: Code = Code::note("APP0503");
 /// An owned checkpoint would be written outside the run directory.
-pub(crate) const CHECKPOINT_OUTSIDE_RUN: Code = Code::new("APP0504");
+pub(crate) const CHECKPOINT_OUTSIDE_RUN: Code = Code::error("APP0504");
 
 /// The run directory or its `checkpoints` folder cannot be resolved before a save.
-pub(crate) const CHECKPOINT_UNRESOLVED: Code = Code::new("APP0505");
+pub(crate) const CHECKPOINT_UNRESOLVED: Code = Code::error("APP0505");
 
 /// A step input has no stored checkpoint.
-pub(crate) const STORE_MISSING: Code = Code::new("APP0601");
+pub(crate) const STORE_MISSING: Code = Code::error("APP0601");
 /// The stored checkpoint has another hash than the step expects.
-pub(crate) const STORE_HASH: Code = Code::new("APP0602");
+pub(crate) const STORE_HASH: Code = Code::error("APP0602");
 /// The stored checkpoint was written by another build.
-pub(crate) const STORE_BUILD: Code = Code::new("APP0603");
+pub(crate) const STORE_BUILD: Code = Code::note("APP0603");
 /// The alias file of a query step is damaged.
-pub(crate) const STORE_ALIAS: Code = Code::new("APP0604");
+pub(crate) const STORE_ALIAS: Code = Code::error("APP0604");
+/// The stored checkpoint was written by another build, under `--hermetic`.
+pub(crate) const STORE_BUILD_HERMETIC: Code = Code::error("APP0605");
 
 /// A step requires a fact that does not hold.
-pub(crate) const FACT_MISSING: Code = Code::new("APP0701");
+pub(crate) const FACT_MISSING: Code = Code::error("APP0701");
 /// A disabled step would provide a fact that a later step requires.
-pub(crate) const FACT_DISABLED: Code = Code::new("APP0702");
+pub(crate) const FACT_DISABLED: Code = Code::error("APP0702");
 /// The facts recorded for a step differ from its contract.
-pub(crate) const FACT_RECORDED: Code = Code::new("APP0703");
+pub(crate) const FACT_RECORDED: Code = Code::error("APP0703");
 /// The facts of a resume input differ from the facts derived from the flow.
-pub(crate) const FACT_RESUME: Code = Code::new("APP0704");
+pub(crate) const FACT_RESUME: Code = Code::error("APP0704");
 /// The contracts hold no facts for a step the runner needs.
-pub(crate) const CONTRACT_MISSING: Code = Code::new("APP0705");
+pub(crate) const CONTRACT_MISSING: Code = Code::error("APP0705");
 /// A start input was given for a first step that has no input step.
-pub(crate) const START_ROOT: Code = Code::new("APP0706");
+pub(crate) const START_ROOT: Code = Code::error("APP0706");
 /// A command failed and gave no error diagnostic.
-pub(crate) const SILENT_FAILURE: Code = Code::new("APP0801");
+pub(crate) const SILENT_FAILURE: Code = Code::error("APP0801");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -170,7 +174,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: STORE_BUILD,
         summary: "the stored checkpoint was written by another build",
-        explanation: "The stored checkpoint, copied from a run directory, was written by a build with another tool version than the running one. Results may differ between builds. With `--hermetic` this is an error: run the earlier steps again with this build. Without it this is a note and the run goes on. Severity: note.",
+        explanation: "The stored checkpoint, copied from a run directory, was written by a build with another tool version than the running one. Results may differ between builds. The run goes on. With `--hermetic` the error `APP0605` is raised instead. Severity: note.",
+    },
+    CodeInfo {
+        code: STORE_BUILD_HERMETIC,
+        summary: "the stored checkpoint was written by another build, under --hermetic",
+        explanation: "The stored checkpoint, copied from a run directory, was written by a build with another tool version than the running one, and the run is hermetic. A hermetic run does not mix builds, so it refuses the resume before it creates a run directory. Run the earlier steps again with this build. Without `--hermetic` the note `APP0603` is raised instead. Severity: error.",
     },
     CodeInfo {
         code: STORE_ALIAS,
@@ -350,7 +359,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BUILD_ID_UNKNOWN,
         summary: "build id unknown",
-        explanation: "The binary was built without `SC_GIT_COMMIT`, so its build id has no git commit and ends in `+unknown`. Results from it cannot be tied to a source version. Only the cargo commands that `cargo xtask` runs set `SC_GIT_COMMIT` and `SC_GIT_DIRTY`; a plain `cargo build` does not. Under `--hermetic` this is an error instead. Severity: note.",
+        explanation: "The binary was built without `SC_GIT_COMMIT`, so its build id has no git commit and ends in `+unknown`. Results from it cannot be tied to a source version. Only the cargo commands that `cargo xtask` runs set `SC_GIT_COMMIT` and `SC_GIT_DIRTY`; a plain `cargo build` does not. Under `--hermetic` the error `APP0307` is raised instead. Severity: note.",
+    },
+    CodeInfo {
+        code: BUILD_ID_UNKNOWN_HERMETIC,
+        summary: "build id unknown under --hermetic",
+        explanation: "The run is hermetic and the binary was built without `SC_GIT_COMMIT`, so its build id has no git commit and ends in `+unknown`. A hermetic run needs a build id that ties its results to a source version, so it is refused before it creates a run directory. Build with `cargo xtask`, which sets `SC_GIT_COMMIT`. Without `--hermetic` the note `APP0302` is raised instead. Severity: error.",
     },
     CodeInfo {
         code: INPUT_OTHER_BRANCH,

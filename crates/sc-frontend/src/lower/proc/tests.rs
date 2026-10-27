@@ -52,7 +52,10 @@ fn errors_with(ex: &Exchange, opts: &LowerOptions) -> Vec<Diagnostic> {
 /// The only error of a failing lowering.
 fn one_error(ex: &Exchange) -> Diagnostic {
     let d = errors(ex);
-    let errs: Vec<&Diagnostic> = d.iter().filter(|d| d.severity == Severity::Error).collect();
+    let errs: Vec<&Diagnostic> = d
+        .iter()
+        .filter(|d| d.severity() == Severity::Error)
+        .collect();
     assert_eq!(errs.len(), 1, "{d:#?}");
     errs[0].clone()
 }
@@ -129,7 +132,7 @@ fn storage(l: &Lowered, kind: OpKind) -> Vec<u32> {
 
 /// The diagnostics of a code.
 fn of<'d>(diags: &'d [Diagnostic], code: &sc_api::diag::Code) -> Vec<&'d Diagnostic> {
-    diags.iter().filter(|d| d.code == *code).collect()
+    diags.iter().filter(|d| d.code() == *code).collect()
 }
 
 fn kinds(l: &Lowered) -> Vec<OpKind> {
@@ -575,16 +578,16 @@ fn unique_case_is_onehot_mux() {
     let notes: Vec<_> = report
         .diags
         .iter()
-        .filter(|d| d.code.as_str() == "WRD0110")
+        .filter(|d| d.code().as_str() == "WRD0110")
         .collect();
     assert_eq!(notes.len(), 1, "{:?}", report.diags);
-    assert_eq!(notes[0].severity, Severity::Note);
+    assert_eq!(notes[0].severity(), Severity::Note);
     assert_eq!(report.assumed.len(), 1);
     assert_eq!(
         report
             .diags
             .iter()
-            .filter(|d| d.severity != Severity::Note)
+            .filter(|d| d.severity() != Severity::Note)
             .count(),
         0
     );
@@ -803,7 +806,7 @@ fn incomplete_comb_is_latch_rtl0204() {
     let l = lowered(&incomplete(ProcKind::AlwaysComb));
     let w = of(&l.diags, &RTL0204);
     assert_eq!(w.len(), 1, "{:#?}", l.diags);
-    assert_eq!(w[0].severity, Severity::Warning);
+    assert_eq!(w[0].severity(), Severity::Warning);
     assert_eq!(
         w[0].message,
         "this combinational procedure does not assign bits [3:0] of `y` on every path, so they become a latch"
@@ -875,7 +878,7 @@ fn sensitivity_list_missing_is_rtl0208() {
     let l = lowered(&build(&["a"]));
     let w = of(&l.diags, &RTL0208);
     assert_eq!(w.len(), 1, "{:#?}", l.diags);
-    assert_eq!(w[0].severity, Severity::Warning);
+    assert_eq!(w[0].severity(), Severity::Warning);
     assert_eq!(
         w[0].message,
         "the event list of this `always` does not name `b`, which the body reads; it is lowered as combinational logic"
@@ -1130,7 +1133,7 @@ fn reset_polarity_mismatch_is_rtl0220() {
     // negedge rst_n tested as `if (rst_n)`.
     let ex = async_ff(Edge::Neg, true, plain_of, q_reset_zero, q_next_d);
     let d = one_error(&ex);
-    assert_eq!(d.code, RTL0220);
+    assert_eq!(d.code(), RTL0220);
     assert_eq!(
         d.message,
         "the outer `if` tests it high, and the event is `negedge` on `rst_n`, which needs the test `!rst_n` (low is the reset level)"
@@ -1138,7 +1141,7 @@ fn reset_polarity_mismatch_is_rtl0220() {
     // posedge rst tested as `if (!rst)`.
     let ex = async_ff(Edge::Pos, false, not_of, q_reset_zero, q_next_d);
     let d = one_error(&ex);
-    assert_eq!(d.code, RTL0220);
+    assert_eq!(d.code(), RTL0220);
     assert_eq!(
         d.message,
         "the outer `if` tests it low, and the event is `posedge` on `rst`, which needs the test `rst` (high is the reset level)"
@@ -1158,7 +1161,7 @@ fn reset_polarity_mismatch_is_rtl0220() {
         );
     });
     let d = one_error(&ex);
-    assert_eq!(d.code, RTL0220);
+    assert_eq!(d.code(), RTL0220);
     assert!(
         d.message
             .contains("does not test it as a plain one-bit signal"),
@@ -1172,7 +1175,7 @@ fn reset_polarity_mismatch_is_rtl0220() {
         m.proc_events(ProcKind::AlwaysFf, &[(Edge::Pos, ck), (Edge::Neg, rn)], n);
     });
     let d = one_error(&ex);
-    assert_eq!(d.code, RTL0241);
+    assert_eq!(d.code(), RTL0241);
     assert_eq!(
         d.message,
         "the outer `if` tests none of the events (`clk`, `rst_n`) as a reset, so either could be the clock"
@@ -1195,7 +1198,7 @@ fn nested_if_in_reset_is_rtl0221() {
         q_next_d,
     );
     let d = one_error(&ex);
-    assert_eq!(d.code, RTL0221);
+    assert_eq!(d.code(), RTL0221);
     assert_eq!(
         d.message,
         "the reset branch holds an `if`; it must be plain assignments of constants to variables"
@@ -1222,7 +1225,7 @@ fn nested_if_in_reset_is_rtl0221() {
         q_next_d,
     );
     let d = one_error(&ex);
-    assert_eq!(d.code, RTL0221);
+    assert_eq!(d.code(), RTL0221);
     assert!(d.message.contains("a compound assignment"), "{}", d.message);
 }
 
@@ -1233,7 +1236,7 @@ fn always_without_event_is_rtl0218() {
         m.proc_with(ProcKind::Always, Timing::None, body);
     });
     let d = one_error(&ex);
-    assert_eq!(d.code, RTL0218);
+    assert_eq!(d.code(), RTL0218);
     assert_eq!(
         d.message,
         "this `always` has no event control at the top; its body holds its own timing controls"
@@ -1249,7 +1252,7 @@ fn mixed_events_is_rtl0219() {
         m.proc_events(ProcKind::Always, &[(Edge::Pos, ck), (Edge::Any, en)], body);
     });
     let d = one_error(&ex);
-    assert_eq!(d.code, RTL0219);
+    assert_eq!(d.code(), RTL0219);
     assert_eq!(
         d.message,
         "the event list of this `always` mixes edge events with events that have no edge; a register has one clock and, if any, one asynchronous control, all with `posedge` or `negedge`"
@@ -1261,7 +1264,7 @@ fn mixed_events_is_rtl0219() {
         m.proc_events(ProcKind::AlwaysFf, &[(Edge::Any, ck)], body);
     });
     let d = one_error(&ex);
-    assert_eq!(d.code, RTL0219);
+    assert_eq!(d.code(), RTL0219);
     assert_eq!(
         d.message,
         "the event list mixes edge events with the event on `clk`, which has no edge; a register has one clock and, if any, one asynchronous control, all with `posedge` or `negedge`"
@@ -1282,7 +1285,7 @@ fn edge_event_on_a_clock() {
         );
     });
     let d = one_error(&ex);
-    assert_eq!(d.code, RTL0219);
+    assert_eq!(d.code(), RTL0219);
     assert!(
         d.message.contains("`rst_n`, which has no edge"),
         "{}",
@@ -1306,7 +1309,7 @@ fn two_async_controls_is_rtl0205() {
         );
     });
     let d = one_error(&ex);
-    assert_eq!(d.code, RTL0205);
+    assert_eq!(d.code(), RTL0205);
     assert_eq!(
         d.message,
         "the event list has 3 events (`clk`, `rst_n`, `rst`): one clock and 2 asynchronous controls; a register has one asynchronous control"
@@ -1327,7 +1330,7 @@ fn async_value_not_const_is_rtl0206() {
         q_next_d,
     );
     let d = one_error(&ex);
-    assert_eq!(d.code, RTL0206);
+    assert_eq!(d.code(), RTL0206);
     assert_eq!(
         d.message,
         "the reset branch assigns bits [3:0] of `q` a value that is not a constant"
@@ -1354,7 +1357,7 @@ fn no_clock_is_rtl0207() {
         );
     });
     let d = one_error(&ex);
-    assert_eq!(d.code, RTL0207);
+    assert_eq!(d.code(), RTL0207);
     assert_eq!(
         d.message,
         "every event (`rst`, `rst_n`) is tested by the outer `if`, so none is the clock"
@@ -1365,7 +1368,7 @@ fn no_clock_is_rtl0207() {
         m.proc_with(ProcKind::AlwaysFf, Timing::None, body);
     });
     let d = one_error(&ex);
-    assert_eq!(d.code, RTL0243);
+    assert_eq!(d.code(), RTL0243);
     assert_eq!(
         d.message,
         "this `always_ff` has no event list, so it has no clock"
@@ -1465,7 +1468,7 @@ fn register_init_is_rtl0215() {
     let l = lowered(&b.finish(&[0]));
     let n = of(&l.diags, &RTL0215);
     assert_eq!(n.len(), 1, "{:#?}", l.diags);
-    assert_eq!(n[0].severity, Severity::Note);
+    assert_eq!(n[0].severity(), Severity::Note);
     assert_eq!(
         n[0].message,
         "the initial value of `q`, `r` is ignored: a register without reset starts unknown in the netlist"
@@ -1628,17 +1631,17 @@ fn loop_limit_is_rtl0209() {
     // A loop of 5 is over it.
     let d = errors_with(&loop_sum("5"), &limit(4));
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, RTL0209);
+    assert_eq!(d[0].code(), RTL0209);
     assert_eq!(
         d[0].message,
         "the procedure unrolls more than 4 loop iterations (`frontend.unroll_limit`); this iteration adds 1 to 4"
     );
     // Nested loops count every inner iteration: 3 outer and 3 x 2 inner make 9.
     let d = errors_with(&nested_loops("3", "2"), &limit(5));
-    assert_eq!(d[0].code, RTL0209);
+    assert_eq!(d[0].code(), RTL0209);
     assert_eq!(d.len(), 1, "{d:#?}");
     let d = errors_with(&nested_loops("3", "2"), &limit(8));
-    assert_eq!(d[0].code, RTL0209);
+    assert_eq!(d[0].code(), RTL0209);
     let l = lowered_with(&nested_loops("3", "2"), &limit(9));
     assert_eq!(run(&l, &[])["y"], 6);
     // The default limit is 65536.
@@ -1699,7 +1702,7 @@ fn non_constant_bound_is_rtl0210() {
         })
     });
     let d = one_error(&ex);
-    assert_eq!(d.code, RTL0210);
+    assert_eq!(d.code(), RTL0210);
     assert_eq!(
         d.message,
         "the condition of this `for` loop is not a constant after constant propagation"
@@ -1717,7 +1720,7 @@ fn non_constant_bound_is_rtl0210() {
         })
     });
     let d = one_error(&ex);
-    assert_eq!(d.code, RTL0210);
+    assert_eq!(d.code(), RTL0210);
     assert_eq!(
         d.message,
         "the condition of this `while` loop is not a constant after constant propagation"
@@ -1734,7 +1737,7 @@ fn non_constant_bound_is_rtl0210() {
         })
     });
     let d = one_error(&ex);
-    assert_eq!(d.code, RTL0210);
+    assert_eq!(d.code(), RTL0210);
     assert_eq!(
         d.message,
         "the count of this `repeat` loop is not a constant after constant propagation"
@@ -1936,7 +1939,7 @@ fn function_that_writes_a_module_variable_in_assign_is_rtl0234() {
     m.assign(ly, c);
     m.done();
     let d = one_error(&b.finish(&[0]));
-    assert_eq!(d.code, RTL0234);
+    assert_eq!(d.code(), RTL0234);
     assert_eq!(
         d.message,
         "`f` writes `g`, which is not its own variable, and it is called from a continuous context"
@@ -2118,7 +2121,7 @@ fn recursion_is_rtl0211() {
         asg(m, y, c)
     });
     let d = one_error(&ex);
-    assert_eq!(d.code, RTL0211);
+    assert_eq!(d.code(), RTL0211);
     assert_eq!(
         d.message,
         "subroutine `g` calls itself, directly or through others"
@@ -2141,7 +2144,7 @@ fn recursion_is_rtl0211() {
         asg(m, y, c)
     });
     let d = one_error(&ex);
-    assert_eq!(d.code, RTL0211);
+    assert_eq!(d.code(), RTL0211);
     assert_eq!(
         d.message,
         "subroutine `f` calls itself, directly or through others"
@@ -2167,7 +2170,7 @@ fn calls_above_the_limit_are_rtl0238() {
     });
     let d = errors_with(&ex, &limit(2));
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code, RTL0238);
+    assert_eq!(d[0].code(), RTL0238);
     assert_eq!(
         d[0].message,
         "the procedure inlines more than 2 subroutine calls (`frontend.unroll_limit`)"
@@ -2325,7 +2328,7 @@ fn side_effect_in_a_conditional_operand_is_rtl0239() {
         asg(m, y, pick)
     });
     let d = one_error(&ex);
-    assert_eq!(d.code, RTL0239);
+    assert_eq!(d.code(), RTL0239);
     assert_eq!(
         d.message,
         "the call of `g` writes a variable that is not its own, and it is an operand that may not run"
@@ -2347,7 +2350,7 @@ fn side_effect_in_a_conditional_operand_is_rtl0239() {
         stmt_expr(m, both)
     });
     let d = one_error(&ex);
-    assert_eq!(d.code, RTL0239);
+    assert_eq!(d.code(), RTL0239);
     assert_eq!(d.message, "an assignment is an operand that may not run");
 }
 
@@ -2584,7 +2587,7 @@ fn foreach_over_a_packed_vector_is_rtl0236() {
         })
     });
     let d = one_error(&ex);
-    assert_eq!(d.code, RTL0236);
+    assert_eq!(d.code(), RTL0236);
     assert_eq!(
         d.message,
         "this `foreach` has 1 loop variables and its array has 0 unpacked dimensions"
@@ -2659,7 +2662,7 @@ fn display_in_always_is_rtl0301() {
     let l = lowered(&b.finish(&[0]));
     let n = of(&l.diags, &RTL0301);
     assert_eq!(n.len(), 1, "{:#?}", l.diags);
-    assert_eq!(n[0].severity, Severity::Note);
+    assert_eq!(n[0].severity(), Severity::Note);
     assert_eq!(n[0].payload["construct"], "$display");
     assert_eq!(n[0].payload["count"], 1);
     assert_eq!(run(&l, &[("a", 9)])["y"], 9);
@@ -2683,7 +2686,7 @@ fn statement_that_is_an_error_construct_is_rtl0302() {
     m.done();
     let d = errors(&b.finish(&[0]));
     assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code.as_str(), "RTL0302");
+    assert_eq!(d[0].code().as_str(), "RTL0302");
 }
 
 /// A packed struct `s` of 8 bits with the fields `s.a = s[3:0]` and `s.b = s[7:4]`.
@@ -2757,7 +2760,7 @@ fn overlapping_procedures_are_rtl0202() {
     m.proc_comb(p2);
     m.done();
     let d = one_error(&b.finish(&[0]));
-    assert_eq!(d.code, RTL0202);
+    assert_eq!(d.code(), RTL0202);
     assert_eq!(
         d.message,
         "bits [1:0] of `y` have more than one driver: the `always_comb` procedure at test.sv:0..0 and the `always_comb` procedure at test.sv:0..0"
@@ -2779,7 +2782,7 @@ fn a_procedure_and_an_assign_are_rtl0202() {
     m.assign(ly, ra2);
     m.done();
     let d = one_error(&b.finish(&[0]));
-    assert_eq!(d.code, RTL0202);
+    assert_eq!(d.code(), RTL0202);
     assert_eq!(d.payload["drivers"], serde_json::json!(["assign", "comb"]));
 }
 
@@ -2881,7 +2884,7 @@ fn computed_index_write_above_the_limit_is_rtl0237() {
     m.proc_comb(body);
     m.done();
     let d = one_error(&b.finish(&[0]));
-    assert_eq!(d.code, RTL0237);
+    assert_eq!(d.code(), RTL0237);
     assert_eq!(
         d.message,
         "a write to `y` with a computed index needs 8392704 ops, above the limit of 4194304"
@@ -2961,7 +2964,7 @@ fn local_read_before_assignment_is_rtl0235() {
     let l = lowered(&ex);
     let w = of(&l.diags, &RTL0235);
     assert_eq!(w.len(), 1, "{:#?}", l.diags);
-    assert_eq!(w[0].severity, Severity::Warning);
+    assert_eq!(w[0].severity(), Severity::Warning);
     assert_eq!(
         w[0].message,
         "bits [3:0] of the local variable `t` are read before they are assigned on some path; they read as the default of IEEE 1800-2023 Table 6-7"
@@ -3019,7 +3022,7 @@ fn jump_outside_its_construct_is_refused_by_the_lowering_too() {
         span: span(),
     };
     let d = one_error(&ex);
-    assert_eq!(d.code, JUMP_OUTSIDE);
+    assert_eq!(d.code(), JUMP_OUTSIDE);
     assert_eq!(d.message, "`break` is not inside a loop");
     let mut ex = valid;
     ex.modules[0].stmts[brk] = Stmt::Return {
@@ -3027,7 +3030,7 @@ fn jump_outside_its_construct_is_refused_by_the_lowering_too() {
         span: span(),
     };
     let d = one_error(&ex);
-    assert_eq!(d.code, JUMP_OUTSIDE);
+    assert_eq!(d.code(), JUMP_OUTSIDE);
     assert_eq!(d.message, "`return` is not inside a subroutine");
 }
 
@@ -3212,7 +3215,7 @@ fn assignment_width_mismatch_is_rtl0106() {
         asg(m, y, lo)
     });
     let d = one_error(&ex);
-    assert_eq!(d.code, crate::codes::WIDTH_RULE);
+    assert_eq!(d.code(), crate::codes::WIDTH_RULE);
     assert_eq!(
         d.message,
         "the assignment gives 2 bits to a target of 4 bits"
@@ -3685,7 +3688,7 @@ fn random_procedures_never_panic_and_verify() {
             let r = verify(&l);
             for d in &r.diags {
                 assert!(
-                    d.code.as_str() == "WRD0104" || d.severity == Severity::Note,
+                    d.code().as_str() == "WRD0104" || d.severity() == Severity::Note,
                     "round {round}: {d:?}\n{func:#?}\n{st:#?}\n{}",
                     text(&l)
                 );
@@ -4126,7 +4129,7 @@ fn write_outside_the_variable_is_a_note() {
     let l = lowered(&b.finish(&[0]));
     let notes = of(&l.diags, &RTL0240);
     assert_eq!(notes.len(), 1, "{:#?}", l.diags);
-    assert_eq!(notes[0].severity, Severity::Note);
+    assert_eq!(notes[0].severity(), Severity::Note);
     assert_eq!(
         notes[0].message,
         "1 write to `c` is outside its bits and do nothing (IEEE 1800-2023 7.4.5)"
@@ -4183,7 +4186,7 @@ fn case_inside_item_that_is_an_inside_expression_is_an_error() {
         }
     }
     let d = one_error(&ex);
-    assert_eq!(d.code.as_str(), "RTL0302");
+    assert_eq!(d.code().as_str(), "RTL0302");
     assert!(
         d.message
             .starts_with("`case inside range item` in `statement` is not supported"),
@@ -4246,7 +4249,7 @@ fn reset_event_that_is_not_one_signal_is_rtl0242() {
         );
     });
     let d = one_error(&ex);
-    assert_eq!(d.code, RTL0242);
+    assert_eq!(d.code(), RTL0242);
     assert_eq!(
         d.message,
         "the asynchronous event reads `rst`, `rst_n`, not one signal"
@@ -4350,7 +4353,7 @@ fn write_that_sticks_out_writes_the_bits_inside() {
     assert_eq!(run(&l, &[])["y"], 0xfe);
     let notes = of(&l.diags, &RTL0244);
     assert_eq!(notes.len(), 1, "{:#?}", l.diags);
-    assert_eq!(notes[0].severity, Severity::Note);
+    assert_eq!(notes[0].severity(), Severity::Note);
     assert_eq!(
         notes[0].message,
         "1 write to `c` has bits outside it, which are not written (IEEE 1800-2023 11.5.1)"

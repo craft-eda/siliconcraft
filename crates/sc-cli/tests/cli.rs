@@ -440,8 +440,8 @@ fn unknown_build_prints_note() {
     // Under `--hermetic` the unknown build is an error and the note is not printed.
     let (code, _, err) = go_with(unknown(), &["--hermetic", "db", "stats"]);
     assert_eq!(code, 1);
-    assert!(err.contains("error[APP0302]"), "{err}");
-    assert!(!err.contains("note[APP0302]"), "{err}");
+    assert!(err.contains("error[APP0307]"), "{err}");
+    assert!(!err.contains("APP0302"), "{err}");
 }
 
 #[test]
@@ -811,7 +811,7 @@ fn command_prefix_is_a_registry_error() {
     reg.add(Box::new(FilesCmd));
     reg.add(Box::new(PrefixCmd));
     let e = reg.finish().err().unwrap();
-    assert_eq!(e.code.as_str(), "APP0004");
+    assert_eq!(e.code().as_str(), "APP0004");
 }
 
 #[test]
@@ -819,7 +819,7 @@ fn builtin_name_is_a_registry_error() {
     let mut reg = Registry::standard(&known()).unwrap();
     reg.add(Box::new(ReservedCmd));
     let e = reg.finish().err().unwrap();
-    assert_eq!(e.code.as_str(), "APP0003");
+    assert_eq!(e.code().as_str(), "APP0003");
 }
 
 #[test]
@@ -827,7 +827,7 @@ fn global_option_name_is_a_registry_error() {
     let mut reg = Registry::standard(&known()).unwrap();
     reg.add(Box::new(ClashCmd));
     let e = reg.finish().err().unwrap();
-    assert_eq!(e.code.as_str(), "APP0016");
+    assert_eq!(e.code().as_str(), "APP0016");
 }
 
 #[derive(Deserialize, JsonSchema)]

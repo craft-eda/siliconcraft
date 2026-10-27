@@ -65,7 +65,7 @@ fn is_blank(b: u8) -> bool {
 
 fn fail(file: &str, code: sc_api::diag::Code, msg: &str, start: usize, end: usize) -> Bad {
     Bad {
-        diag: Diagnostic::error(code, msg).at(Span::from_range(start, end).loc(file)),
+        diag: Diagnostic::new(code, msg).at(Span::from_range(start, end).loc(file)),
         at: start,
     }
 }

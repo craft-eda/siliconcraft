@@ -43,7 +43,7 @@ A checkpoint is a canonical, hashed, versioned serialisation of the design at on
 
 - The hash of the stored checkpoint equals the hash computed for the flow now (`APP0602`). A changed knob, parameter, input file or step path fails here.
 - The facts in the checkpoint equal the facts derived from the flow (`APP0704`).
-- A checkpoint from another tool build is a note, and an error under `--hermetic` (`APP0603`).
+- A checkpoint from another tool build is a note, and an error under `--hermetic` (note `APP0603`, error `APP0605`).
 
 A resumed run gives the same design at every step as the continuous run. It always writes a new run directory. See [run directory and resume](/design/run-directory-and-resume/) and the [checkpoint format](/reference/checkpoint-format/).
 

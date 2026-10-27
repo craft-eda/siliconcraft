@@ -1056,7 +1056,7 @@ mod tests {
                     let src = format!("x [{q} {opt} v]");
                     let (_, d) = crate::sdc::eval::eval(src.as_bytes(), "t.sdc");
                     !d.iter()
-                        .any(|d| matches!(d.code.as_str(), "SDC0006" | "SDC0002"))
+                        .any(|d| matches!(d.code().as_str(), "SDC0006" | "SDC0002"))
                 })
                 .collect();
             assert_eq!(accepted, in_table, "{q}");
@@ -1079,7 +1079,7 @@ mod tests {
             let (_, d) = crate::sdc::eval::eval(src.as_bytes(), "t.sdc");
             let got: Vec<(&str, &str)> = d
                 .iter()
-                .map(|d| (d.code.as_str(), d.message.as_str()))
+                .map(|d| (d.code().as_str(), d.message.as_str()))
                 .collect();
             // The stray `v` of a query that takes no patterns may add a second diagnostic.
             assert!(!got.is_empty(), "{src}");
@@ -1101,7 +1101,7 @@ mod tests {
             {
                 let src = format!("{cmd} {} 1 x", c.name);
                 let codes: Vec<String> = match crate::sdc::read(src.as_bytes(), "t.sdc") {
-                    Ok((_, d)) | Err(d) => d.iter().map(|d| d.code.as_str().to_owned()).collect(),
+                    Ok((_, d)) | Err(d) => d.iter().map(|d| d.code().as_str().to_owned()).collect(),
                 };
                 assert!(!codes.iter().any(|c| c == "SDC0006"), "{src}: {codes:?}");
                 if c.support == Support::Error {
@@ -1148,7 +1148,7 @@ mod tests {
         // A query the reader does not have is an unsupported command, not a bracket error.
         let (_, d) = crate::sdc::eval::eval(b"x [get_libs a]", "t.sdc");
         assert_eq!(d.len(), 1, "{d:?}");
-        assert_eq!(d[0].code.as_str(), "SDC0002");
+        assert_eq!(d[0].code().as_str(), "SDC0002");
         assert!(d[0].message.contains("library objects"), "{}", d[0].message);
     }
 }

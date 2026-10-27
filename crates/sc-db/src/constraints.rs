@@ -1138,7 +1138,7 @@ mod tests {
             };
             assert_eq!(err, DbError::BadConstraint(rule), "{cmd:?}");
             let diag = Diagnostic::from(err);
-            assert_eq!(diag.code.as_str(), "DB0014");
+            assert_eq!(diag.code().as_str(), "DB0014");
             assert_eq!(
                 diag.locations,
                 vec![Location::Span {
@@ -1283,7 +1283,7 @@ mod tests {
             let DbError::BadConstraint(ConstraintRule::BadSpan { .. }) = &e else {
                 panic!("{name}: {e:?}");
             };
-            assert_eq!(Diagnostic::from(e).code.as_str(), "DB0014");
+            assert_eq!(Diagnostic::from(e).code().as_str(), "DB0014");
             let set = Constraints {
                 files: vec!["a.sdc".into()],
                 cmds: vec![c],

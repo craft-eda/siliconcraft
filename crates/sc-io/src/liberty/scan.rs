@@ -170,7 +170,7 @@ impl<'a> Scanner<'a> {
     }
 
     fn fail(&self, code: Code, msg: &str, start: usize, end: usize) -> Diagnostic {
-        Diagnostic::error(code, msg).at(Span::from_range(start, end).loc(self.file))
+        Diagnostic::new(code, msg).at(Span::from_range(start, end).loc(self.file))
     }
 
     fn syntax(&self, msg: &str, start: usize) -> Diagnostic {
@@ -512,7 +512,7 @@ mod tests {
     fn unterminated_comment_is_error() {
         let src = "g () { /* never closed";
         let e = only_err(src);
-        assert_eq!(e.code, LIB0001);
+        assert_eq!(e.code(), LIB0001);
         assert_eq!(span_of(&e).1 as usize, src.len());
     }
 
@@ -520,7 +520,7 @@ mod tests {
     fn unterminated_string_is_error() {
         let src = "g () { a : \"never closed ;";
         let e = only_err(src);
-        assert_eq!(e.code, LIB0001);
+        assert_eq!(e.code(), LIB0001);
         assert_eq!(span_of(&e).1 as usize, src.len());
     }
 
@@ -528,7 +528,7 @@ mod tests {
     fn unclosed_group_is_error() {
         let src = "g () { a : 1 ;";
         let e = only_err(src);
-        assert_eq!(e.code, LIB0001);
+        assert_eq!(e.code(), LIB0001);
         assert_eq!(span_of(&e).1 as usize, src.len());
     }
 
@@ -547,7 +547,7 @@ mod tests {
             "\"",
         ] {
             let e = only_err(src);
-            assert_eq!(e.code, LIB0001, "{src:?}");
+            assert_eq!(e.code(), LIB0001, "{src:?}");
             let (a, b) = span_of(&e);
             assert!(a <= b && b as usize <= src.len(), "{src:?}");
         }
@@ -557,7 +557,7 @@ mod tests {
     fn deep_nesting_is_error() {
         let src = "g(){".repeat(100_000);
         let e = only_err(&src);
-        assert_eq!(e.code, LIB0002);
+        assert_eq!(e.code(), LIB0002);
         let (a, b) = span_of(&e);
         assert!(a <= b && b as usize <= src.len());
     }
@@ -567,7 +567,7 @@ mod tests {
         let ok_src = "g(){".repeat(crate::MAX_DEPTH) + &"}".repeat(crate::MAX_DEPTH);
         assert!(scan(&ok_src).iter().all(Result::is_ok));
         let bad = "g(){".repeat(crate::MAX_DEPTH + 1);
-        assert_eq!(only_err(&bad).code, LIB0002);
+        assert_eq!(only_err(&bad).code(), LIB0002);
     }
 
     #[test]
@@ -578,7 +578,7 @@ mod tests {
         };
         assert!(matches!(value.kind, ValueKind::Word(b"nan")));
         let e = only_err("x : 1e999 ;");
-        assert_eq!(e.code, LIB0003);
+        assert_eq!(e.code(), LIB0003);
     }
 
     #[test]

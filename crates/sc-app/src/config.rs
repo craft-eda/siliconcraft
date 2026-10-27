@@ -177,17 +177,15 @@ fn producer(
         if chain.contains(&j) {
             found = Some(j);
         } else if !ancestors(flow, j).contains(&i) {
-            return Err(Diagnostic {
-                step: Some(flow.steps[i].path.as_str().to_owned()),
-                ..Diagnostic::error(
-                    codes::INPUT_OTHER_BRANCH,
-                    format!(
-                        "step `{}` reads `{path}`, which step `{}` on another branch writes",
-                        flow.steps[i].path.as_str(),
-                        flow.steps[j].path.as_str()
-                    ),
-                )
-            });
+            return Err(Diagnostic::new(
+                codes::INPUT_OTHER_BRANCH,
+                format!(
+                    "step `{}` reads `{path}`, which step `{}` on another branch writes",
+                    flow.steps[i].path.as_str(),
+                    flow.steps[j].path.as_str()
+                ),
+            )
+            .with_step(Some(flow.steps[i].path.as_str().to_owned())));
         }
     }
     Ok(found)
@@ -204,13 +202,10 @@ fn blake3_text(bytes: &[u8]) -> String {
 /// The digest of one input file: the body digest of a `.sclib` (read from its header
 /// only), the blake3 of the bytes of any other file.
 fn file_digest(path: &str, step: &str, param: &str) -> Result<String, Diagnostic> {
-    let in_step = |d: Diagnostic| Diagnostic {
-        step: Some(step.to_owned()),
-        ..d
-    };
+    let in_step = |d: Diagnostic| d.with_step(Some(step.to_owned()));
     let mut file = File::open(path).map_err(|e| {
         in_step(if e.kind() == ErrorKind::NotFound {
-            Diagnostic::error(
+            Diagnostic::new(
                 codes::INPUT_MISSING,
                 format!("step `{step}`: input file `{path}` of param `{param}` does not exist"),
             )
@@ -235,7 +230,7 @@ fn file_digest(path: &str, step: &str, param: &str) -> Result<String, Diagnostic
 }
 
 fn read_error(path: &str, e: &std::io::Error) -> Diagnostic {
-    Diagnostic::error(sc_io::IO0002, format!("cannot read `{path}`: {e}"))
+    Diagnostic::new(sc_io::IO0002, format!("cannot read `{path}`: {e}"))
 }
 
 /// Where the content of an input path comes from.
@@ -273,13 +268,11 @@ fn check_not_rewritten(
         later.map(|j| flow.steps[j].path.as_str())
     };
     match writer {
-        Some(w) => Err(Diagnostic {
-            step: Some(name.to_owned()),
-            ..Diagnostic::error(
-                codes::INPUT_REWRITTEN,
-                format!("step `{name}` reads `{path}`, which step `{w}` also writes"),
-            )
-        }),
+        Some(w) => Err(Diagnostic::new(
+            codes::INPUT_REWRITTEN,
+            format!("step `{name}` reads `{path}`, which step `{w}` also writes"),
+        )
+        .with_step(Some(name.to_owned()))),
         None => Ok(()),
     }
 }
@@ -362,16 +355,14 @@ pub fn input_digests(
                 Source::SameStep(place) => format!("self:{place}"),
                 Source::Step(j) => {
                     let h = hashes.get(*j).copied().flatten().ok_or_else(|| {
-                        Diagnostic {
-                            step: Some(name.to_owned()),
-                            ..Diagnostic::error(
-                                codes::HASH_MISSING,
-                                format!(
-                                    "step `{name}` reads a file made by step `{}`, which has no hash",
-                                    flow.steps[*j].path.as_str()
-                                ),
-                            )
-                        }
+                        Diagnostic::new(
+                            codes::HASH_MISSING,
+                            format!(
+                                "step `{name}` reads a file made by step `{}`, which has no hash",
+                                flow.steps[*j].path.as_str()
+                            ),
+                        )
+                        .with_step(Some(name.to_owned()))
                     })?;
                     format!("step:{}:{h}", flow.steps[*j].path.as_str())
                 }
@@ -541,16 +532,14 @@ pub fn config_lock(
             continue;
         }
         let (Some(h), Some(inputs)) = (hashes.hashes[i], &hashes.inputs[i]) else {
-            return Err(Diagnostic {
-                step: Some(step.path.as_str().to_owned()),
-                ..Diagnostic::error(
-                    codes::HASH_MISSING,
-                    format!(
-                        "step `{}` is selected but has no hash for the lock",
-                        step.path.as_str()
-                    ),
-                )
-            });
+            return Err(Diagnostic::new(
+                codes::HASH_MISSING,
+                format!(
+                    "step `{}` is selected but has no hash for the lock",
+                    step.path.as_str()
+                ),
+            )
+            .with_step(Some(step.path.as_str().to_owned())));
         };
         lock.steps.insert(
             step.path.as_str().to_owned(),
@@ -781,7 +770,7 @@ mod tests {
     }
 
     fn code<T>(r: Result<T, Diagnostic>) -> String {
-        r.err().unwrap().code.as_str().to_owned()
+        r.err().unwrap().code().as_str().to_owned()
     }
 
     const TWO: &str = "[[step]]\npath = \"a\"\ncommand = \"demo.run\"\n\
@@ -957,7 +946,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let r = run_with(&read_flow(&dir.path().join("none.txt")), &[]);
         let e = step_hashes(&r.reg, &r.flow, &r.res, &[0]).unwrap_err();
-        assert_eq!(e.code.as_str(), "APP0301");
+        assert_eq!(e.code().as_str(), "APP0301");
         assert_eq!(e.step.as_deref(), Some("r"));
         assert!(e.message.contains("none.txt") && e.message.contains("path"));
     }
@@ -1138,7 +1127,7 @@ mod tests {
         fs::remove_file(&ff).unwrap();
         let r = run_with(&text, &[]);
         let e = step_hashes(&r.reg, &r.flow, &r.res, &[0]).unwrap_err();
-        assert_eq!(e.code.as_str(), "APP0301");
+        assert_eq!(e.code().as_str(), "APP0301");
         assert!(
             e.message.contains("ff.lib") && e.message.contains("libs[].path"),
             "{}",
@@ -1216,7 +1205,7 @@ mod tests {
         );
         let r = run_with(&flow, &[]);
         let e = step_hashes(&r.reg, &r.flow, &r.res, &[0]).unwrap_err();
-        assert_eq!(e.code.as_str(), "APP0305");
+        assert_eq!(e.code().as_str(), "APP0305");
         assert_eq!(e.step.as_deref(), Some("r"));
     }
 
@@ -1304,7 +1293,7 @@ mod tests {
         let r = run_with(&branch_flow(&p, "w1"), &[]);
         for needed in [vec![3], vec![0, 1, 2, 3]] {
             let e = step_hashes(&r.reg, &r.flow, &r.res, &needed).unwrap_err();
-            assert_eq!(e.code.as_str(), "APP0303");
+            assert_eq!(e.code().as_str(), "APP0303");
             assert_eq!(e.step.as_deref(), Some("r"));
             assert!(e.message.contains("w2"), "{}", e.message);
         }
@@ -1401,7 +1390,7 @@ mod tests {
         );
         let only_first = step_hashes(&r.reg, &r.flow, &r.res, &[0]).unwrap();
         let e = config_lock(&r.reg, &r.flow, &[0, 1], &r.res, &only_first, &id).unwrap_err();
-        assert_eq!(e.code.as_str(), "APP0304");
+        assert_eq!(e.code().as_str(), "APP0304");
         assert_eq!(e.step.as_deref(), Some("b"));
     }
 
@@ -1410,7 +1399,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let r = run_with(&producer_flow(dir.path(), ""), &[]);
         let e = input_digests(&r.reg, &r.flow, 1, &[None, None]).unwrap_err();
-        assert_eq!(e.code.as_str(), "APP0304");
+        assert_eq!(e.code().as_str(), "APP0304");
         assert_eq!(e.step.as_deref(), Some("r"));
     }
 
@@ -1424,7 +1413,7 @@ mod tests {
         );
         let r = run_with(&same, &[]);
         let e = step_hashes(&r.reg, &r.flow, &r.res, &[0]).unwrap_err();
-        assert_eq!(e.code.as_str(), "APP0305");
+        assert_eq!(e.code().as_str(), "APP0305");
         assert_eq!(e.step.as_deref(), Some("s"));
         // A later step on the chain writes a file the first step reads.
         let later = format!(
@@ -1444,7 +1433,7 @@ mod tests {
         let r = run_with(&branch, &[]);
         for needed in [vec![1], vec![0, 1, 2]] {
             let e = step_hashes(&r.reg, &r.flow, &r.res, &needed).unwrap_err();
-            assert_eq!(e.code.as_str(), "APP0303");
+            assert_eq!(e.code().as_str(), "APP0303");
             assert_eq!(e.step.as_deref(), Some("r"));
         }
     }
@@ -1461,7 +1450,7 @@ mod tests {
         );
         let r = run_with(&chain, &[]);
         let e = step_hashes(&r.reg, &r.flow, &r.res, &[0, 1, 2]).unwrap_err();
-        assert_eq!(e.code.as_str(), "APP0305");
+        assert_eq!(e.code().as_str(), "APP0305");
         assert_eq!(e.step.as_deref(), Some("r"));
         // The same on a branch of `p`.
         let branch = format!(
@@ -1471,7 +1460,7 @@ mod tests {
         );
         let r = run_with(&branch, &[]);
         let e = step_hashes(&r.reg, &r.flow, &r.res, &[0, 1, 2]).unwrap_err();
-        assert_eq!(e.code.as_str(), "APP0303");
+        assert_eq!(e.code().as_str(), "APP0303");
         assert_eq!(e.step.as_deref(), Some("r"));
         // Without the second writer the produced input is fine.
         let ok = chain.replace(

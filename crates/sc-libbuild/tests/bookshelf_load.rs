@@ -92,7 +92,7 @@ mod bookshelf {
             let d = match r {
                 Ok((_, d)) | Err(d) => d,
             };
-            d.iter().map(|d| d.code.as_str()).collect()
+            d.iter().map(|d| d.code().as_str()).collect()
         }
 
         fn small() -> Bookshelf {
@@ -114,7 +114,7 @@ mod bookshelf {
                 }
             );
             // The pins p0 and p1 have no offset: one folded note, the Bookshelf rows read as N.
-            let cs: Vec<_> = d.iter().map(|d| d.code.as_str()).collect();
+            let cs: Vec<_> = d.iter().map(|d| d.code().as_str()).collect();
             assert_eq!(cs, ["BKS0107", "BKS0108"], "{d:?}");
             let design = db.snapshot().design;
             assert_eq!(design.insts.len(), 4);
@@ -195,7 +195,7 @@ mod bookshelf {
                 "t",
             )
             .unwrap_err();
-            assert!(e.iter().any(|d| d.code.as_str() == "LB0002"), "{e:?}");
+            assert!(e.iter().any(|d| d.code().as_str() == "LB0002"), "{e:?}");
         }
 
         #[test]
@@ -293,7 +293,10 @@ mod bookshelf {
                 die,
                 Some(Rect::new(Point { x: 0, y: 0 }, Point { x: 24, y: 16 }))
             );
-            let notes: Vec<_> = d.iter().filter(|d| d.code.as_str() == "BKS0113").collect();
+            let notes: Vec<_> = d
+                .iter()
+                .filter(|d| d.code().as_str() == "BKS0113")
+                .collect();
             assert_eq!(notes.len(), 1, "{d:?}");
             assert!(notes[0].message.contains("1 fixed"), "{}", notes[0].message);
             // Two fixed nodes outside.
@@ -301,7 +304,10 @@ mod bookshelf {
             p0 -3 3 : N /FIXED\np1 30 3 : N /FIXED_NI\n";
             let mut db = Db::new();
             let (_, d) = run(&design(nodes, nets, pl, ROWS2), 1, &mut db).unwrap();
-            let notes: Vec<_> = d.iter().filter(|d| d.code.as_str() == "BKS0113").collect();
+            let notes: Vec<_> = d
+                .iter()
+                .filter(|d| d.code().as_str() == "BKS0113")
+                .collect();
             assert_eq!(notes.len(), 1);
             assert!(notes[0].message.contains("2 fixed"), "{}", notes[0].message);
             // The die did not grow.
@@ -315,13 +321,13 @@ mod bookshelf {
         fn mixed_rows_rejected() {
             let scl = ROWS2.replacen("Height : 8", "Height : 9", 1);
             let b = design(NODES, NETS, PL, &scl);
-            assert_eq!(site_size(&b).unwrap_err().code.as_str(), "BKS0105");
+            assert_eq!(site_size(&b).unwrap_err().code().as_str(), "BKS0105");
             let mut db = Db::new();
             let m = masters(&b).unwrap();
             let l = libs(&design(NODES, NETS, PL, SCL), &m, 1);
             let mut t = db.begin();
             let e = load(&b, &m, l, "top", &mut t).unwrap_err();
-            assert_eq!(e[0].code.as_str(), "BKS0105");
+            assert_eq!(e[0].code().as_str(), "BKS0105");
             assert_untouched(&t);
         }
 
@@ -338,7 +344,7 @@ mod bookshelf {
                 panic!("loaded")
             };
             assert_eq!(d.len(), 21, "{d:?}");
-            assert!(d.iter().all(|x| x.code.as_str() == "BKS0101"));
+            assert!(d.iter().all(|x| x.code().as_str() == "BKS0101"));
             assert!(d[20].message.contains("5 more"), "{}", d[20].message);
         }
 
@@ -352,7 +358,7 @@ mod bookshelf {
             let mut db = Db::new();
             let mut t = db.begin();
             let e = load(&dup, &m, libs(&b, &m, 1), "top", &mut t).unwrap_err();
-            assert_eq!(e[0].code.as_str(), "BKS0114", "{e:?}");
+            assert_eq!(e[0].code().as_str(), "BKS0114", "{e:?}");
             assert_untouched(&t);
         }
 
@@ -367,14 +373,14 @@ mod bookshelf {
             let mut db = Db::new();
             let mut t = db.begin();
             let e = load(&b, &m, libs(&other, &mo, 1), "top", &mut t).unwrap_err();
-            assert_eq!(e[0].code.as_str(), "BKS0114", "{e:?}");
+            assert_eq!(e[0].code().as_str(), "BKS0114", "{e:?}");
             assert!(e[0].message.contains("m0"), "{}", e[0].message);
             assert_untouched(&t);
             // Rows with another site width.
             let scl = SCL.replace("Sitewidth : 1", "Sitewidth : 2");
             let other = design(NODES, NETS, PL, &scl);
             let e = load(&b, &m, libs(&other, &m, 1), "top", &mut t).unwrap_err();
-            assert_eq!(e[0].code.as_str(), "BKS0114", "{e:?}");
+            assert_eq!(e[0].code().as_str(), "BKS0114", "{e:?}");
             assert!(e[0].message.contains("site"), "{}", e[0].message);
             assert_untouched(&t);
         }
@@ -390,7 +396,10 @@ mod bookshelf {
             let pl = "UCLA pl 1.0\ns 22 0 : N /FIXED\nr 0 0 : E /FIXED\nt 0 0 : N /FIXED\n";
             let mut db = Db::new();
             let (_, d) = run(&design(nodes, NO_NETS, pl, ROWS2), 1, &mut db).unwrap();
-            let notes: Vec<_> = d.iter().filter(|d| d.code.as_str() == "BKS0113").collect();
+            let notes: Vec<_> = d
+                .iter()
+                .filter(|d| d.code().as_str() == "BKS0113")
+                .collect();
             assert_eq!(notes.len(), 1, "{d:?}");
             assert!(notes[0].message.contains("2 fixed"), "{}", notes[0].message);
         }
@@ -418,7 +427,7 @@ mod bookshelf {
             let mut t = db.begin();
             load(&b, &m, libs(&b, &m, 1), "top", &mut t).unwrap();
             let e = load(&b, &m, libs(&b, &m, 1), "top", &mut t).unwrap_err();
-            assert_eq!(e[0].code.as_str(), "BKS0106");
+            assert_eq!(e[0].code().as_str(), "BKS0106");
         }
 
         fn status_mb(key: &str) -> u64 {
@@ -482,7 +491,7 @@ mod bookshelf {
                 status_mb("VmHWM")
             );
             for x in d {
-                println!("{}: {}", x.code.as_str(), x.message);
+                println!("{}: {}", x.code().as_str(), x.message);
             }
         }
 
@@ -500,7 +509,7 @@ mod bookshelf {
             let mut db = Db::new();
             let mut t = db.begin();
             let e = load(&b, &m, libs(&other, &mo, 1), "top", &mut t).unwrap_err();
-            assert_eq!(e[0].code.as_str(), "BKS0114");
+            assert_eq!(e[0].code().as_str(), "BKS0114");
         }
     }
 }

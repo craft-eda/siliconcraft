@@ -51,7 +51,7 @@ pub(super) fn err(
     span: &Span,
     msg: impl Into<String>,
 ) -> Diagnostic {
-    Diagnostic::error(code, msg).at(location(cx.ex, span))
+    Diagnostic::new(code, msg).at(location(cx.ex, span))
 }
 
 fn node<'a>(cx: &Cx<'a>, i: u32) -> R<&'a Expr> {
@@ -59,9 +59,7 @@ fn node<'a>(cx: &Cx<'a>, i: u32) -> R<&'a Expr> {
     usize::try_from(i)
         .ok()
         .and_then(|i| md.exprs.get(i))
-        .ok_or_else(|| {
-            Diagnostic::error(INDEX_RANGE, format!("expression {i} is not in the module"))
-        })
+        .ok_or_else(|| Diagnostic::new(INDEX_RANGE, format!("expression {i} is not in the module")))
 }
 
 fn ty_info(cx: &Cx<'_>, t: u32, span: &Span) -> R<Ty> {
@@ -1393,7 +1391,7 @@ pub(crate) fn expr(cx: &mut Cx<'_>, rd: &mut dyn Reads, e: u32) -> R<ValueId> {
                 let at = vals
                     .len()
                     .checked_sub(n)
-                    .ok_or_else(|| Diagnostic::error(INDEX_RANGE, "the operand stack is short"))?;
+                    .ok_or_else(|| Diagnostic::new(INDEX_RANGE, "the operand stack is short"))?;
                 let args = vals.split_off(at);
                 let arg_x = maybe_x.split_off(at);
                 let before = cx.ir.op_count();
@@ -1405,7 +1403,7 @@ pub(crate) fn expr(cx: &mut Cx<'_>, rd: &mut dyn Reads, e: u32) -> R<ValueId> {
         }
     }
     vals.pop()
-        .ok_or_else(|| Diagnostic::error(INDEX_RANGE, "the expression gave no value"))
+        .ok_or_else(|| Diagnostic::new(INDEX_RANGE, "the expression gave no value"))
 }
 
 /// Whether an op that `build` or `plan` made, from op `before` on, is a `dontcare`.
@@ -1420,7 +1418,7 @@ fn unsupported(cx: &Cx<'_>, use_: u32) -> Diagnostic {
         .and_then(|i| cx.ex.constructs.get(i))
     {
         Some(u) => needed_error(&u.context, &u.name, location(cx.ex, &u.span)),
-        None => Diagnostic::error(
+        None => Diagnostic::new(
             INDEX_RANGE,
             format!("construct record {use_} is not in the exchange"),
         ),
