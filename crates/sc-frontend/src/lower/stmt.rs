@@ -39,12 +39,12 @@ use super::expr::support::{
     expr_span, kval, packed_type, slice_value, static_hit, sx, truth_value, value_width,
 };
 use super::expr::{BitSel, Level};
-use super::lvalue::{Target, targets_lenient};
+use super::lvalue::{Target, targets};
 use super::name::Layouts;
 use super::state::{Cond, Ctl, Seg, State, implied, meet_opt, merge2, onehot, write_map};
 use crate::codes::{
-    INDEX_RANGE, JUMP_OUTSIDE, RTL0209, RTL0210, RTL0211, RTL0223, RTL0234, RTL0236, RTL0237,
-    RTL0238, RTL0239, WIDTH_RULE,
+    JUMP_OUTSIDE, RTL0209, RTL0210, RTL0211, RTL0223, RTL0234, RTL0236, RTL0237, RTL0238, RTL0239,
+    RTL0252, WIDTH_RULE,
 };
 use crate::exchange::check::expr_ty;
 use crate::exchange::model::{BinOp, Check, Expr, PortDir, Span, Stmt, Type, VarKind};
@@ -200,7 +200,7 @@ fn var_at<'m>(cx: &Cx<'m>, var: u32) -> R<&'m crate::exchange::model::Var> {
     cx.md
         .vars
         .get(var as usize)
-        .ok_or_else(|| Diagnostic::new(INDEX_RANGE, format!("variable {var} is not in the module")))
+        .ok_or_else(|| Diagnostic::new(RTL0252, format!("variable {var} is not in the module")))
 }
 
 fn four_state(cx: &Cx<'_>, var: u32) -> bool {
@@ -306,7 +306,7 @@ fn stmt_at<'m>(cx: &Cx<'m>, i: u32) -> R<&'m Stmt> {
     cx.md
         .stmts
         .get(i as usize)
-        .ok_or_else(|| Diagnostic::new(INDEX_RANGE, format!("statement {i} is not in the module")))
+        .ok_or_else(|| Diagnostic::new(RTL0252, format!("statement {i} is not in the module")))
 }
 
 fn stmt_span(s: &Stmt) -> Span {
@@ -714,7 +714,7 @@ impl<'e> Exec<'e> {
         self.set_known(cx, &[lhs])?;
         let parts = {
             let mut env = self.env();
-            targets_lenient(cx, &mut env, lhs)
+            targets(cx, &mut env, lhs)
         };
         cx.known.clear();
         let parts = parts?;
@@ -761,6 +761,7 @@ impl<'e> Exec<'e> {
                 lo,
                 width,
                 skip,
+                ..
             } => {
                 self.check_writable(cx, var, span)?;
                 self.partial_writes.push((var, *span));
@@ -1297,10 +1298,7 @@ impl<'e> Exec<'e> {
     fn call(&mut self, cx: &mut Cx<'_>, n: u32, sub: u32, args: &[u32], span: &Span) -> R<()> {
         let md = cx.md;
         let sd = md.subs.get(sub as usize).ok_or_else(|| {
-            Diagnostic::new(
-                INDEX_RANGE,
-                format!("subroutine {sub} is not in the module"),
-            )
+            Diagnostic::new(RTL0252, format!("subroutine {sub} is not in the module"))
         })?;
         if self.frames.iter().any(|f| f.sub == sub) {
             return Err(error(
@@ -1965,7 +1963,7 @@ fn chain(cx: &Cx<'_>, s: u32) -> R<Chain> {
         span,
     } = stmt_at(cx, s)?
     else {
-        return Err(Diagnostic::new(INDEX_RANGE, "the statement is not an if"));
+        return Err(Diagnostic::new(RTL0252, "the statement is not an if"));
     };
     let (mut conds, mut bodies) = (vec![*cond], vec![*then_]);
     let mut tail = *else_;
@@ -2137,5 +2135,5 @@ pub(crate) fn value(cx: &mut Cx<'_>, ext: &mut dyn Reads, layouts: &Layouts, e: 
     cx.fold.peak_run(done.iters, done.calls);
     super::proc::undefined_reads(cx, &done.undef);
     super::proc::outside_writes(cx, &done.outside_writes, &done.partial_writes);
-    v.ok_or_else(|| Diagnostic::new(INDEX_RANGE, "the expression gave no value"))
+    v.ok_or_else(|| Diagnostic::new(RTL0252, "the expression gave no value"))
 }

@@ -24,7 +24,7 @@ use sc_word::{OpId, OpKind, OpSpec, ValueId};
 use super::Cx;
 use super::expr::support::{emit_op, expr_kids, expr_node, slice_value, truth_value};
 use super::expr::z_const;
-use crate::codes::RANGE_SELECT;
+use crate::codes::RTL0252;
 use crate::exchange::model::{ConvKind, Expr, Span};
 
 type R<T> = Result<T, Diagnostic>;
@@ -108,7 +108,7 @@ pub(super) fn drive(cx: &mut Cx<'_>, d: &Driver, cond: ValueId, data: ValueId) -
 /// one, and the `tristate` op.
 ///
 /// # Errors
-/// `RTL0116` when the value is not made by a `tristate` op.
+/// `RTL0252` when the value is not made by a `tristate` op.
 pub(super) fn split(
     cx: &mut Cx<'_>,
     value: ValueId,
@@ -132,7 +132,7 @@ pub(super) fn split(
             Ok(((en, slice_value(cx, data, at, width, span)?), ops))
         }
         _ => Err(Diagnostic::new(
-            RANGE_SELECT,
+            RTL0252,
             "a tri-state driver does not give a tri-state value",
         )),
     }
@@ -141,7 +141,7 @@ pub(super) fn split(
 /// The variables that expression `root` reads, ascending.
 ///
 /// # Errors
-/// `RTL0104` when an expression is not in the module.
+/// `RTL0252` when an expression is not in the module.
 pub(super) fn reads(cx: &Cx<'_>, root: u32) -> R<Vec<u32>> {
     let mut out = BTreeSet::new();
     let mut stack = vec![root];
@@ -163,7 +163,7 @@ pub(super) fn reads(cx: &Cx<'_>, root: u32) -> R<Vec<u32>> {
 /// The errors of the ops.
 pub(super) fn merge(cx: &mut Cx<'_>, parts: &[(ValueId, ValueId)], span: &Span) -> R<ValueId> {
     let Some(((_, last), init)) = parts.split_last() else {
-        return Err(Diagnostic::new(RANGE_SELECT, "a merge has no driver"));
+        return Err(Diagnostic::new(RTL0252, "a merge has no driver"));
     };
     let mut data = *last;
     for (en, d) in init.iter().rev() {

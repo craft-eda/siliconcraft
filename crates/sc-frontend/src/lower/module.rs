@@ -24,7 +24,8 @@ use super::stmt::{effects, value};
 use super::{Cx, LowerOptions, file_path, location};
 use super::{array, tristate};
 use crate::codes::{
-    INDEX_FORWARD, RTL0216, RTL0226, RTL0227, RTL0229, RTL0231, RTL0232, WIDTH_RULE,
+    INDEX_FORWARD, RTL0216, RTL0226, RTL0227, RTL0229, RTL0231, RTL0232, RTL0253, RTL0254,
+    WIDTH_RULE,
 };
 use crate::exchange::model::{Exchange, Inst, Module, PortDir, Span};
 use crate::fold::Fold;
@@ -703,15 +704,49 @@ fn drive_parts(
         };
         match t {
             Target::Fixed { var, lo, width } => d.drive(cx, *var, *lo, *width, part, span)?,
-            Target::Outside { var } | Target::Clipped { var, .. } => {
-                return Err(Diagnostic::new(
-                    crate::codes::RANGE_SELECT,
+            Target::Outside { var } => {
+                let name = &cx.md.vars[*var as usize].name;
+                let note = Diagnostic::new(
+                    RTL0253,
                     format!(
-                        "{what} writes `{}` outside its bits",
-                        cx.md.vars[*var as usize].name
+                        "{what} writes `{name}` wholly outside its bits, so it drives nothing (IEEE 1800-2023 7.4.5, 11.5.1)"
                     ),
                 )
-                .at(location(cx.ex, span)));
+                .at(location(cx.ex, span))
+                .with_payload(serde_json::json!({ "variable": name }));
+                cx.diags.push(note);
+            }
+            Target::Clipped {
+                var,
+                lo,
+                width,
+                skip,
+                indices: (left, right),
+            } => {
+                let inside = add(
+                    cx,
+                    OpSpec::Slice {
+                        a: part,
+                        low: *skip,
+                        width: *width,
+                    },
+                    span,
+                )?;
+                d.drive(cx, *var, *lo, *width, inside, span)?;
+                let name = &cx.md.vars[*var as usize].name;
+                let note = Diagnostic::new(
+                    RTL0254,
+                    format!(
+                        "{what} writes `{name}` partly outside its bits; it drives [{left}:{right}] of the select only (IEEE 1800-2023 11.5.1)"
+                    ),
+                )
+                .at(location(cx.ex, span))
+                .with_payload(serde_json::json!({
+                    "variable": name,
+                    "left": left,
+                    "right": right,
+                }));
+                cx.diags.push(note);
             }
             Target::Dynamic { var, .. } | Target::Elem { var, .. } => {
                 return Err(Diagnostic::new(

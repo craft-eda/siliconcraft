@@ -37,8 +37,8 @@ use super::name::Layouts;
 use super::state::{Cond, Seg, VarMap};
 use super::stmt::{Exec, Undef, effects};
 use crate::codes::{
-    INDEX_RANGE, RTL0204, RTL0205, RTL0206, RTL0207, RTL0208, RTL0215, RTL0218, RTL0219, RTL0220,
-    RTL0221, RTL0235, RTL0240, RTL0241, RTL0242, RTL0243, RTL0244, WIDTH_RULE,
+    RTL0204, RTL0205, RTL0206, RTL0207, RTL0208, RTL0215, RTL0218, RTL0219, RTL0220, RTL0221,
+    RTL0235, RTL0240, RTL0241, RTL0242, RTL0243, RTL0244, RTL0252, WIDTH_RULE,
 };
 use crate::exchange::model::{
     BinOp, Edge, Event, Expr, Proc, ProcKind, Span, Stmt, Timing, UnaryOp, VarKind,
@@ -81,7 +81,7 @@ pub(crate) fn stmt_at<'m>(cx: &Cx<'m>, i: u32) -> R<&'m Stmt> {
     cx.md
         .stmts
         .get(i as usize)
-        .ok_or_else(|| Diagnostic::new(INDEX_RANGE, format!("statement {i} is not in the module")))
+        .ok_or_else(|| Diagnostic::new(RTL0252, format!("statement {i} is not in the module")))
 }
 
 fn err(cx: &Cx<'_>, code: sc_api::diag::Code, span: &Span, msg: impl Into<String>) -> Diagnostic {

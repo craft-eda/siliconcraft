@@ -32,7 +32,7 @@ use super::proc::ProcUnit;
 use super::tristate;
 use super::{Cx, Reads, file_path, location, needed_error};
 use crate::codes::{
-    RANGE_SELECT, RTL0202, RTL0203, RTL0217, RTL0230, RTL0245, RTL0246, RTL0247, RTL0248, RTL0249,
+    RTL0202, RTL0203, RTL0217, RTL0230, RTL0245, RTL0246, RTL0247, RTL0248, RTL0249, RTL0252,
     WIDTH_RULE,
 };
 use crate::exchange::model::{Exchange, Module, PortDir, Span, Var, VarKind};
@@ -741,7 +741,7 @@ impl<'a> Drivers<'a> {
     /// The state of a variable, made from its leaves when it is first needed.
     fn state(&mut self, cx: &Cx<'_>, var: u32) -> Result<&mut VarState, Diagnostic> {
         let slot = self.vars.get_mut(var as usize).ok_or_else(|| {
-            Diagnostic::new(RANGE_SELECT, format!("variable {var} is not in the module"))
+            Diagnostic::new(RTL0252, format!("variable {var} is not in the module"))
         })?;
         if slot.is_none() {
             let v = &cx.md.vars[var as usize];
@@ -767,7 +767,7 @@ impl<'a> Drivers<'a> {
             *slot = Some(VarState { total: lo, pieces });
         }
         slot.as_mut()
-            .ok_or_else(|| Diagnostic::new(RANGE_SELECT, "variable state is missing"))
+            .ok_or_else(|| Diagnostic::new(RTL0252, "variable state is missing"))
     }
 
     /// The number of bits of the storage of `var`.
@@ -782,7 +782,7 @@ impl<'a> Drivers<'a> {
     /// cover, joined by `concat`, and cut by `slice` at the ends.
     ///
     /// # Errors
-    /// `RTL0116` for bits outside the variable, and the errors of the ops.
+    /// `RTL0252` for bits outside the variable, and the errors of the ops.
     pub(crate) fn placeholder(
         &mut self,
         cx: &mut Cx<'_>,
@@ -795,7 +795,7 @@ impl<'a> Drivers<'a> {
         let st = self.state(cx, var)?;
         if hi > u64::from(st.total) || width == 0 {
             return Err(Diagnostic::new(
-                RANGE_SELECT,
+                RTL0252,
                 format!(
                     "bits {lo}+{width} are outside the {} bits of `{}`",
                     st.total, cx.md.vars[var as usize].name
@@ -873,7 +873,7 @@ impl<'a> Drivers<'a> {
     ) -> Result<ValueId, Diagnostic> {
         let piece = &mut self.vars[var as usize]
             .as_mut()
-            .ok_or_else(|| Diagnostic::new(RANGE_SELECT, "variable state is missing"))?
+            .ok_or_else(|| Diagnostic::new(RTL0252, "variable state is missing"))?
             .pieces[k];
         if let Some(ph) = piece.ph {
             return Ok(ph);
@@ -903,7 +903,7 @@ impl<'a> Drivers<'a> {
     /// the part of `value` that it covers.
     ///
     /// # Errors
-    /// `RTL0106` when `value` does not have `width` bits, and `RTL0116` for bits outside the
+    /// `RTL0106` when `value` does not have `width` bits, and `RTL0252` for bits outside the
     /// variable.
     pub(crate) fn drive(
         &mut self,
@@ -929,7 +929,7 @@ impl<'a> Drivers<'a> {
         let st = self.state(cx, var)?;
         if hi > u64::from(st.total) {
             return Err(Diagnostic::new(
-                RANGE_SELECT,
+                RTL0252,
                 format!(
                     "bits {lo}+{width} are outside the {} bits of `{}`",
                     st.total, cx.md.vars[var as usize].name
@@ -1062,13 +1062,13 @@ impl Drivers<'_> {
             .position(|u| *u == self.current);
         let piece = &mut self.vars[var as usize]
             .as_mut()
-            .ok_or_else(|| Diagnostic::new(RANGE_SELECT, "variable state is missing"))?
+            .ok_or_else(|| Diagnostic::new(RTL0252, "variable state is missing"))?
             .pieces[k];
         match slot.and_then(|i| piece.parts.get_mut(i)) {
             Some(s @ None) => *s = Some(part),
             _ => {
                 return Err(Diagnostic::new(
-                    RANGE_SELECT,
+                    RTL0252,
                     format!(
                         "a driver drives bits of `{}` that its merge does not expect from it",
                         cx.md.vars[var as usize].name
@@ -1139,7 +1139,7 @@ impl Drivers<'_> {
         let (lo, hi, four) = {
             let p = &self.vars[var as usize]
                 .as_ref()
-                .ok_or_else(|| Diagnostic::new(RANGE_SELECT, "variable state is missing"))?
+                .ok_or_else(|| Diagnostic::new(RTL0252, "variable state is missing"))?
                 .pieces[k];
             if let Some(v) = p.value {
                 return Ok(v);

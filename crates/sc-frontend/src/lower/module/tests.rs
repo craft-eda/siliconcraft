@@ -17,7 +17,7 @@ use super::super::eval::{Built, Dc, OPTS, eval};
 use super::super::{Lowered, lower};
 use crate::codes::{
     RTL0202, RTL0203, RTL0216, RTL0217, RTL0222, RTL0225, RTL0226, RTL0227, RTL0229, RTL0230,
-    RTL0232, RTL0233, WIDTH_RULE,
+    RTL0232, RTL0233, RTL0253, RTL0254, WIDTH_RULE,
 };
 use crate::exchange::build::{ExBuilder, ModBuilder, span};
 use crate::exchange::model::{BinOp, ConvKind, Exchange, Expr, Span, UnaryOp, VarKind};
@@ -606,7 +606,7 @@ fn module_names(l: &Lowered) -> Vec<String> {
 }
 
 #[test]
-fn uniquify_by_parameters() {
+fn one_variant_per_parameter_values() {
     // Two instances share the module of `W = 8`; the instance of `W = 16` is `adder__1`.
     let mut b = ExBuilder::new();
     let m8 = adder(&mut b, "adder", 8);
@@ -636,7 +636,7 @@ fn uniquify_by_parameters() {
 }
 
 #[test]
-fn uniquified_name_skips_user_module() {
+fn variant_name_skips_user_module() {
     // A module that the user named `adder__1` makes the second specialisation `adder__2`.
     let mut b = ExBuilder::new();
     let m8 = adder(&mut b, "adder", 8);
@@ -693,7 +693,7 @@ fn shared_callee_built_first() {
 }
 
 #[test]
-fn uniquified_names_are_stable() {
+fn variant_names_are_stable() {
     let mut b = ExBuilder::new();
     let m8 = adder(&mut b, "adder", 8);
     let m16 = adder(&mut b, "adder", 16);
@@ -1375,20 +1375,117 @@ fn computed_index_target_is_rtl0229() {
 }
 
 #[test]
-fn constant_target_outside_the_variable_is_rtl0116() {
-    // assign y[5] = a on a 4-bit y.
-    let ex = simple(&[("a", 1)], &[("y", 4)], &[], |m, v| {
-        let lhs = bit(m, v[1], 8, 5, false);
+fn constant_target_outside_the_variable_drives_nothing() {
+    // assign y[5] = a; assign y = b; on a 4-bit y: the first write does nothing (IEEE 1800-2023
+    // 7.4.5, 11.5.1), so it is no second driver of `y`.
+    let ex = simple(&[("a", 1), ("b", 4)], &[("y", 4)], &[], |m, v| {
+        let lhs = bit(m, v[2], 4, 5, false);
+        let ra = m.refv(v[0]);
+        m.assign(lhs, ra);
+        let (ly, rb) = (m.refv(v[2]), m.refv(v[1]));
+        m.assign(ly, rb);
+    });
+    let l = lowered(&ex);
+    assert_eq!(l.diags.len(), 1, "{:#?}", l.diags);
+    assert_eq!(l.diags[0].code(), RTL0253);
+    assert_eq!(
+        l.diags[0].message,
+        "the assignment writes `y` wholly outside its bits, so it drives nothing (IEEE 1800-2023 7.4.5, 11.5.1)"
+    );
+    assert_clean(&l);
+    for (a, bv) in [(0, 0x5), (1, 0xa), (1, 0x0)] {
+        assert_eq!(run(&l, &[("a", a), ("b", bv)])["y"], bv);
+    }
+}
+
+#[test]
+fn constant_target_partly_outside_drives_the_bits_inside() {
+    // assign y[5:2] = a; assign y[1:0] = b; on a 4-bit y: bits 3 and 2 get a[1:0], and a[3:2]
+    // is dropped (IEEE 1800-2023 11.5.1).
+    let ex = simple(&[("a", 4), ("b", 2)], &[("y", 4)], &[], |m, v| {
+        let lhs = part(m, v[2], 4, 5, 2);
+        let ra = m.refv(v[0]);
+        m.assign(lhs, ra);
+        let (lo, rb) = (part(m, v[2], 4, 1, 0), m.refv(v[1]));
+        m.assign(lo, rb);
+    });
+    let l = lowered(&ex);
+    assert_eq!(l.diags.len(), 1, "{:#?}", l.diags);
+    assert_eq!(l.diags[0].code(), RTL0254);
+    assert_eq!(
+        l.diags[0].message,
+        "the assignment writes `y` partly outside its bits; it drives [3:2] of the select only (IEEE 1800-2023 11.5.1)"
+    );
+    assert_clean(&l);
+    for a in 0..16u128 {
+        for bv in 0..4u128 {
+            let want = ((a & 3) << 2) | bv;
+            assert_eq!(run(&l, &[("a", a), ("b", bv)])["y"], want, "a={a} b={bv}");
+        }
+    }
+}
+
+#[test]
+fn partly_outside_note_names_the_indices_as_written() {
+    // assign y[9:6] = a; on `logic [7:4] y`: the indices inside are [7:6], which are storage
+    // bits 3 and 2; the note gives the indices.
+    let ex = simple(&[("a", 4)], &[("y", 4)], &[], |m, v| {
+        let base = m.refv(v[1]);
+        let ty = m.bits(4, false, false);
+        let lhs = m.expr(Expr::Range {
+            base,
+            msb: 9,
+            lsb: 6,
+            left: 7,
+            right: 4,
+            elem: 1,
+            ty,
+            span: span(),
+        });
         let ra = m.refv(v[0]);
         m.assign(lhs, ra);
     });
-    let d = errors(&ex);
-    assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code(), crate::codes::RANGE_SELECT);
+    let l = lowered(&ex);
+    let d = of(&l.diags, &RTL0254);
+    assert_eq!(d.len(), 1, "{:#?}", l.diags);
     assert_eq!(
         d[0].message,
-        "the select does not fit the value it selects from"
+        "the assignment writes `y` partly outside its bits; it drives [7:6] of the select only (IEEE 1800-2023 11.5.1)"
     );
+    assert_eq!(
+        d[0].payload,
+        serde_json::json!({ "variable": "y", "left": 7, "right": 6 })
+    );
+    // Bits a[1:0] reach y[7:6], the storage bits 3 and 2.
+    assert_eq!(run(&l, &[("a", 0b1110)])["y"] >> 2, 0b10);
+}
+
+#[test]
+fn output_connection_outside_the_variable_drives_nothing() {
+    // u(.o(y[5])) on a 4-bit y, and assign y = b: the connection writes nothing.
+    let mut b = ExBuilder::new();
+    let (t1, t4) = (b.bits(1, false, false), b.bits(4, false, false));
+    let mut c = b.module("c");
+    let (ci, co) = (c.input("i", t1), c.output("o", t1));
+    let (lo, ri) = (c.refv(co), c.refv(ci));
+    c.assign(lo, ri);
+    let callee = c.done();
+    let mut m = b.module("t");
+    let (a, bb, y) = (m.input("a", t1), m.input("b", t4), m.output("y", t4));
+    let ra = m.refv(a);
+    let target = bit(&mut m, y, 4, 5, false);
+    m.inst("u", callee, &[Some(ra), Some(target)]);
+    let (ly, rb) = (m.refv(y), m.refv(bb));
+    m.assign(ly, rb);
+    m.done();
+    let l = lowered(&b.finish(&[1]));
+    let notes = of(&l.diags, &RTL0253);
+    assert_eq!(notes.len(), 1, "{:#?}", l.diags);
+    assert_eq!(
+        notes[0].message,
+        "the connection of port `o` of instance `u` writes `y` wholly outside its bits, so it drives nothing (IEEE 1800-2023 7.4.5, 11.5.1)"
+    );
+    assert_eq!(run(&l, &[("a", 1), ("b", 0x6)])["y"], 0x6);
 }
 
 #[test]

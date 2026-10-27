@@ -101,7 +101,7 @@ pub const RTL0206: Code = Code::error("RTL0206");
 pub const RTL0207: Code = Code::error("RTL0207");
 /// The event list of a level-sensitive `always` misses a variable that the body reads.
 pub const RTL0208: Code = Code::warning("RTL0208");
-/// A procedure unrolls or inlines more than `frontend.unroll_limit`.
+/// A procedure unrolls more loop iterations than `frontend.unroll_limit`.
 pub const RTL0209: Code = Code::error("RTL0209");
 /// A loop bound is not constant.
 pub const RTL0210: Code = Code::error("RTL0210");
@@ -183,6 +183,18 @@ pub const RTL0249: Code = Code::error("RTL0249");
 pub const RTL0250: Code = Code::warning("RTL0250");
 /// The check for a temporary shared by plain `always` procedures stopped.
 pub const RTL0251: Code = Code::note("RTL0251");
+/// The lowering finds its own state inconsistent.
+pub const RTL0252: Code = Code::error("RTL0252");
+/// A continuous target is wholly outside its variable and drives nothing.
+pub const RTL0253: Code = Code::note("RTL0253");
+/// A continuous target is partly outside its variable; the bits outside are not driven.
+pub const RTL0254: Code = Code::note("RTL0254");
+/// A left side is not a variable or a select of one.
+pub const RTL0255: Code = Code::error("RTL0255");
+/// A select of a left side is above a select with a computed start.
+pub const RTL0256: Code = Code::error("RTL0256");
+/// A constant select sticks out of an element that a computed index selects.
+pub const RTL0257: Code = Code::error("RTL0257");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::note("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -605,8 +617,38 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: RTL0223,
-        summary: "form is not a value or target here",
-        explanation: "The expression lowering got a form that it cannot take as a value or as a target: an assignment, or a call of a subroutine that returns nothing, where a value is needed; a left side that is not a variable or a select of one; a select above a select with a computed start in the same left side (`x[i +: 4][1] = ...`); and a select of an element with a computed index that sticks out of the element, when that select is constant. The message names the form. Severity: error.",
+        summary: "expression is not a packed value",
+        explanation: "The expression lowering got a form that has no packed value in this place: an assignment or a call of a subroutine that returns nothing where a value is needed, an assignment pattern of a type that is not an unpacked array or struct, or an expression whose type is not packed where a packed value is needed. The message names the form. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0252,
+        summary: "lowering state is inconsistent",
+        explanation: "The lowering found its own state inconsistent: a variable, expression, statement, subroutine, construct record or type that the checked exchange does not hold, a variable without the state that the driver plan made for it, bits outside a variable that the plan checked, a tri-state merge without its drivers or its tri-state values, an operand stack that runs short, or an expression that gives no value; or it got a form that the worker never writes, a compound assignment with an operator that has no compound form. The exchange check rules each of these out, so it is a bug of the tool and not of the RTL. The message names what is missing. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0253,
+        summary: "continuous target outside its variable drives nothing",
+        explanation: "A continuous assignment or an output connection of an instance writes a constant select that lies wholly outside its variable: `assign y[5] = a;` on `logic [3:0] y`, or `assign m[4] = a;` on an array of four elements. A write with an invalid index does nothing (IEEE 1800-2023 7.4.5, page 156, for an array element; 11.5.1, page 296, for a part of a vector), so the target drives no bit and the value is dropped. The message names the variable. Severity: note.",
+    },
+    CodeInfo {
+        code: RTL0254,
+        summary: "continuous target partly outside its variable",
+        explanation: "A continuous assignment or an output connection of an instance writes a constant select of which only some bits are inside its variable: `assign y[5:2] = a;` on `logic [3:0] y`. A write affects only the bits that are in range (IEEE 1800-2023 11.5.1, page 296), so the target drives the bits inside the variable and the other bits of the value are dropped. The message names the variable and the indices of the select that it drives, as written and both included (`[3:2]` here); the payload has them as `left` and `right`. Severity: note.",
+    },
+    CodeInfo {
+        code: RTL0255,
+        summary: "left side is not a variable or a select of one",
+        explanation: "The left side of an assignment, an output or inout argument, or an output connection of an instance is a form that cannot be written: not a variable, a select of a variable, or a concatenation of those. The message names the form. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0256,
+        summary: "select above a select with a computed start",
+        explanation: "A left side selects from a select whose start is computed, as in `x[i +: 4][1] = d;` or `mem[i][j][0] <= d;` with `j` computed. The lowering writes a select with a computed start as one window, and does not follow a second select inside that window. The message names the select. Write the bits with one select from the variable or the element, such as `x[i + 1] = d;`. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0257,
+        summary: "constant select sticks out of an element with a computed index",
+        explanation: "A left side selects bits of an element of an unpacked array with a computed index, with a constant select that is partly outside the element, as in `mem[i][5:2] <= d;` on elements of `logic [3:0]`. The lowering writes such an element for each value of the index, and clips a select only when its start is computed. The message names the select. Select bits that are inside the element. Severity: error.",
     },
     CodeInfo {
         code: RTL0224,
@@ -805,7 +847,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WORKER_CANNOT,
         summary: "construct without a form in the exchange",
-        explanation: "The worker met a node that has no form in the exchange and no row in the construct table, such as a part select with a bound that is not a constant. The message names the node. Rewrite the RTL, or report the case, since the table should have a row for it. Severity: error.",
+        explanation: "The worker met a node that has no form in the exchange and no row in the construct table, and writes this error instead of a node that it cannot fill. Each node that the worker checks this way (a void value as an operand, a replication count that is not a constant, a part select whose bounds are not constants, and the like) is one that slang reports as an error of its own first, so a design that slang accepts is not known to reach it. The message names the node. Report the case, since the table should then have a row for it. Severity: error.",
     },
     CodeInfo {
         code: NO_SANDBOX,
@@ -938,6 +980,12 @@ mod tests {
             (RTL0249, "error"),
             (RTL0250, "warning"),
             (RTL0251, "note"),
+            (RTL0252, "error"),
+            (RTL0253, "note"),
+            (RTL0254, "note"),
+            (RTL0255, "error"),
+            (RTL0256, "error"),
+            (RTL0257, "error"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),

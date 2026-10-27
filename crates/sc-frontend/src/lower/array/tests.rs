@@ -433,17 +433,15 @@ fn array_constant_write_outside_is_a_note() {
     assert_eq!(notes.len(), 1, "{:#?}", l.diags);
     assert_eq!(notes[0].severity(), Severity::Note);
     assert!(notes[0].message.contains("`mem`"), "{}", notes[0].message);
+    // The procedure drives element 1 only: the write outside drives no bit (IEEE 1800-2023
+    // 11.5.3, its longest static prefix is itself), so no other element is a register.
     let r = regs(&l);
-    // Element 1 loads wd; the others hold, so they are registers with no logic in front.
+    assert_eq!(r.len(), 1);
     let mut state = Storage::new();
-    for (k, id) in r.iter().enumerate() {
-        state.insert(*id, 0x10 * (k as u128 + 1));
-    }
-    let (_, next) = run_state(&l, &[inp("wd", 0xab)], &state);
-    for (k, id) in r.iter().enumerate() {
-        let want = if k == 1 { 0xab } else { 0x10 * (k as u128 + 1) };
-        assert_eq!(next[id], want, "element {k}");
-    }
+    state.insert(r[0], 0x20);
+    let (out, next) = run_state(&l, &[inp("wd", 0xab)], &state);
+    assert_eq!(next[&r[0]], 0xab);
+    assert_eq!(out["q"], 0x20);
 }
 
 #[test]
@@ -1412,11 +1410,50 @@ fn async_reset_of_an_array_with_a_constant_pattern() {
 }
 
 #[test]
+fn computed_bit_of_an_element_outside_the_array_drives_nothing() {
+    // assign m[7][i] = a;  over `logic [3:0] m [0:3]`: the constant element index is outside,
+    // so the write does nothing for any `i` (IEEE 1800-2023 7.4.5); `m` stays undriven and is
+    // no driver of the procedure that writes it.
+    let mut b = ExBuilder::new();
+    let (t1, t2, t4) = (
+        b.bits(1, false, false),
+        b.bits(2, false, false),
+        b.bits(4, false, false),
+    );
+    let at = b.array(t4, 0, 3);
+    let mut m = b.module("t");
+    let (i, a) = (m.input("i", t2), m.input("a", t1));
+    let mem = m.var("m", VarKind::Variable, at);
+    let k7 = kidx(&mut m, 7);
+    let element = elem(&mut m, mem, k7, (0, 3), 4, t4);
+    let ri = m.refv(i);
+    let target = m.expr(Expr::Index {
+        base: element,
+        index: ri,
+        left: 3,
+        right: 0,
+        elem: 1,
+        ty: t1,
+        span: span(),
+    });
+    let ra = m.refv(a);
+    m.assign(target, ra);
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    let d = of(&l.diags, &crate::codes::RTL0253);
+    assert_eq!(d.len(), 1, "{:#?}", l.diags);
+    assert_eq!(
+        d[0].message,
+        "the assignment writes `m` wholly outside its bits, so it drives nothing (IEEE 1800-2023 7.4.5, 11.5.1)"
+    );
+}
+
+#[test]
 fn constant_index_outside_the_inner_dimension_in_a_continuous_target() {
     // assign m[i][5] = x;  over `m [0:1][0:2]`: the constant index is outside the inner
-    // dimension, so the write can never happen. A continuous driver that never writes is an
-    // error of the select (RTL0116) and not of the computed index (RTL0229): the outside index
-    // is found first.
+    // dimension, so the write does nothing for any `i` (IEEE 1800-2023 7.4.5), the note
+    // RTL0253, and not the error of the computed index (RTL0229): the outside index is found
+    // first.
     let mut b = ExBuilder::new();
     let (t1, t8) = (b.bits(1, false, false), b.bits(8, false, false));
     let row = b.array(t8, 0, 2);
@@ -1439,10 +1476,17 @@ fn constant_index_outside_the_inner_dimension_in_a_continuous_target() {
     let rx = m.refv(x);
     m.assign(target, rx);
     m.done();
-    let d = errors(&b.finish(&[0]));
-    assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code(), crate::codes::RANGE_SELECT);
-    assert_eq!(d[0].message, "the assignment writes `m` outside its bits");
+    let l = lowered(&b.finish(&[0]));
+    let d: Vec<_> = l
+        .diags
+        .iter()
+        .filter(|d| d.code() == crate::codes::RTL0253)
+        .collect();
+    assert_eq!(d.len(), 1, "{:#?}", l.diags);
+    assert_eq!(
+        d[0].message,
+        "the assignment writes `m` wholly outside its bits, so it drives nothing (IEEE 1800-2023 7.4.5, 11.5.1)"
+    );
 }
 
 #[test]
@@ -1822,4 +1866,138 @@ fn constant_struct_table_with_an_array_member_warns() {
     for (iv, want) in [(0u128, 1u128), (1, 2), (2, 3), (3, 0)] {
         assert_eq!(run_dc(&l, &[inp("i", iv)], Dc::Zero)["y"], want, "i={iv}");
     }
+}
+
+/// `always_ff @(posedge clk) <lhs> <= d;` over `logic [3:0] mem [0:1]` and `logic [7:0] x`,
+/// with `i` (1 bit), `j` (3 bits) and `d` (as wide as the left side) inputs; `lhs` builds the
+/// left side from `mem`, `x`, `i` and `j`.
+fn ff_target(
+    width: u32,
+    lhs: impl FnOnce(&mut ModBuilder<'_>, (u32, u32), (u32, u32)) -> u32,
+) -> Exchange {
+    let mut b = ExBuilder::new();
+    let (t1, t3, t4, t8) = (
+        b.bits(1, false, false),
+        b.bits(3, false, false),
+        b.bits(4, false, false),
+        b.bits(8, false, false),
+    );
+    let td = b.bits(width, false, false);
+    let at = b.array(t4, 0, 1);
+    let mut m = b.module("t");
+    let clk = m.input("clk", t1);
+    let (i, j) = (m.input("i", t1), m.input("j", t3));
+    let d = m.input("d", td);
+    let mem = m.var("mem", VarKind::Variable, at);
+    let x = m.var("x", VarKind::Variable, t8);
+    let target = lhs(&mut m, (mem, x), (i, j));
+    let rd = m.refv(d);
+    let body = m.stmt_assign(target, rd, true);
+    let rclk = m.refv(clk);
+    m.proc_ff(Edge::Pos, rclk, body);
+    m.done();
+    b.finish(&[0])
+}
+
+#[test]
+fn select_above_a_computed_part_in_an_element_is_rtl0256() {
+    // mem[i][j +: 2][0] <= d;
+    let ex = ff_target(1, |m, (mem, _), (i, j)| {
+        let (t1, t2, t4) = (
+            m.bits(1, false, false),
+            m.bits(2, false, false),
+            m.bits(4, false, false),
+        );
+        let ri = m.refv(i);
+        let element = elem(m, mem, ri, (0, 1), 4, t4);
+        let rj = m.refv(j);
+        let p = m.expr(Expr::Part {
+            base: element,
+            start: rj,
+            width: 2,
+            dir: PartDir::Up,
+            left: 3,
+            right: 0,
+            elem: 1,
+            ty: t2,
+            span: span(),
+        });
+        let k0 = kidx(m, 0);
+        m.expr(Expr::Index {
+            base: p,
+            index: k0,
+            left: 1,
+            right: 0,
+            elem: 1,
+            ty: t1,
+            span: span(),
+        })
+    });
+    let d = errors(&ex);
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code(), crate::codes::RTL0256);
+    assert_eq!(
+        d[0].message,
+        "a select above a select with a computed start is not lowered"
+    );
+}
+
+#[test]
+fn select_above_a_computed_part_of_a_vector_is_rtl0256() {
+    // x[j +: 4][1] <= d;
+    let ex = ff_target(1, |m, (_, x), (_, j)| {
+        let (t1, t4) = (m.bits(1, false, false), m.bits(4, false, false));
+        let (rx, rj) = (m.refv(x), m.refv(j));
+        let p = m.expr(Expr::Part {
+            base: rx,
+            start: rj,
+            width: 4,
+            dir: PartDir::Up,
+            left: 7,
+            right: 0,
+            elem: 1,
+            ty: t4,
+            span: span(),
+        });
+        let k1 = kidx(m, 1);
+        m.expr(Expr::Index {
+            base: p,
+            index: k1,
+            left: 3,
+            right: 0,
+            elem: 1,
+            ty: t1,
+            span: span(),
+        })
+    });
+    let d = errors(&ex);
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code(), crate::codes::RTL0256);
+}
+
+#[test]
+fn constant_select_sticking_out_of_an_element_is_rtl0257() {
+    // mem[i][5:2] <= d;  over elements of `logic [3:0]`.
+    let ex = ff_target(4, |m, (mem, _), (i, _)| {
+        let t4 = m.bits(4, false, false);
+        let ri = m.refv(i);
+        let element = elem(m, mem, ri, (0, 1), 4, t4);
+        m.expr(Expr::Range {
+            base: element,
+            msb: 5,
+            lsb: 2,
+            left: 3,
+            right: 0,
+            elem: 1,
+            ty: t4,
+            span: span(),
+        })
+    });
+    let d = errors(&ex);
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code(), crate::codes::RTL0257);
+    assert_eq!(
+        d[0].message,
+        "a select of an element with a computed index must be inside the element"
+    );
 }

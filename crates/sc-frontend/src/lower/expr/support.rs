@@ -23,7 +23,7 @@ use super::{
     BinOp, CVal, ConvKind, Expr, R, Ty, UnaryOp, any_set, cval, emit, err, expr, icmp, int_const,
     nary, node, resize_at, shift, slice, truth_at, ty_of, wild_compare, word_get,
 };
-use crate::codes::RTL0223;
+use crate::codes::RTL0252;
 use crate::exchange::model::{CaseKind, Span};
 use crate::lower::{Cx, Reads};
 
@@ -166,9 +166,10 @@ pub(crate) fn kval(cx: &Cx<'_>, e: u32) -> R<Option<KConst>> {
                 }
             },
             Step::Exit(i, n) => {
-                let at = vals.len().checked_sub(n).ok_or_else(|| {
-                    Diagnostic::new(crate::codes::INDEX_RANGE, "the operand stack is short")
-                })?;
+                let at = vals
+                    .len()
+                    .checked_sub(n)
+                    .ok_or_else(|| Diagnostic::new(RTL0252, "the operand stack is short"))?;
                 let args = vals.split_off(at);
                 match fold(cx, i, &args)? {
                     Some(k) => vals.push(k),
@@ -570,7 +571,7 @@ pub(crate) fn const_value(cx: &mut Cx<'_>, width: u32, v: u128, span: &Span) -> 
 /// 0 for a two-state `a` and a don't care for a four-state one. Two constants fold.
 ///
 /// # Errors
-/// `RTL0223` for an operator that has no compound form, and the errors of the ops.
+/// `RTL0252` for an operator that has no compound form, and the errors of the ops.
 pub(crate) fn compound(
     cx: &mut Cx<'_>,
     op: BinOp,
@@ -634,7 +635,7 @@ pub(crate) fn compound(
         _ => {
             return Err(err(
                 cx,
-                RTL0223,
+                RTL0252,
                 span,
                 "this operator has no compound assignment form",
             ));

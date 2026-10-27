@@ -24,7 +24,8 @@ use sc_word::{Bits, OpKind, OpSpec, Pred, SrcSpan, ValueId};
 use super::array::{self, Geom, Index};
 use super::{Cx, Reads, file_path, location, needed_error};
 use crate::codes::{
-    CALL_ARGS, INDEX_RANGE, RANGE_SELECT, RTL0201, RTL0213, RTL0223, RTL0224, SYS_NAME, WIDTH_RULE,
+    CALL_ARGS, RANGE_SELECT, RTL0201, RTL0213, RTL0223, RTL0224, RTL0252, RTL0255, RTL0256,
+    RTL0257, SYS_NAME, WIDTH_RULE,
 };
 use crate::exchange::check::{SYS_NAMES, expr_ty};
 use crate::exchange::model::{
@@ -73,7 +74,7 @@ fn node<'a>(cx: &Cx<'a>, i: u32) -> R<&'a Expr> {
     usize::try_from(i)
         .ok()
         .and_then(|i| md.exprs.get(i))
-        .ok_or_else(|| Diagnostic::new(INDEX_RANGE, format!("expression {i} is not in the module")))
+        .ok_or_else(|| Diagnostic::new(RTL0252, format!("expression {i} is not in the module")))
 }
 
 fn ty_info(cx: &Cx<'_>, t: u32, span: &Span) -> R<Ty> {
@@ -106,7 +107,7 @@ fn ty_of(cx: &Cx<'_>, i: u32) -> R<Ty> {
 /// which is the `concat` of its leaves. The width is the storage in bits.
 ///
 /// # Errors
-/// `RTL0222` when the storage is more than the Word IR holds, `RTL0223` for a type that is not
+/// `RTL0222` when the storage is more than the Word IR holds, `RTL0252` for a type that is not
 /// in the exchange.
 fn flat_info(cx: &Cx<'_>, t: u32, span: &Span) -> R<Ty> {
     match usize::try_from(t).ok().and_then(|i| cx.ex.types.get(i)) {
@@ -120,7 +121,7 @@ fn flat_info(cx: &Cx<'_>, t: u32, span: &Span) -> R<Ty> {
         }),
         None => Err(err(
             cx,
-            RTL0223,
+            RTL0252,
             span,
             "the type of this expression is not in the exchange",
         )),
@@ -1405,7 +1406,7 @@ pub(crate) fn expr(cx: &mut Cx<'_>, rd: &mut dyn Reads, e: u32) -> R<ValueId> {
                 let at = vals
                     .len()
                     .checked_sub(n)
-                    .ok_or_else(|| Diagnostic::new(INDEX_RANGE, "the operand stack is short"))?;
+                    .ok_or_else(|| Diagnostic::new(RTL0252, "the operand stack is short"))?;
                 let args = vals.split_off(at);
                 let arg_x = maybe_x.split_off(at);
                 let before = cx.ir.op_count();
@@ -1417,7 +1418,7 @@ pub(crate) fn expr(cx: &mut Cx<'_>, rd: &mut dyn Reads, e: u32) -> R<ValueId> {
         }
     }
     vals.pop()
-        .ok_or_else(|| Diagnostic::new(INDEX_RANGE, "the expression gave no value"))
+        .ok_or_else(|| Diagnostic::new(RTL0252, "the expression gave no value"))
 }
 
 /// Whether an op that `build` or `plan` made, from op `before` on, is a `dontcare`.
@@ -1433,7 +1434,7 @@ fn unsupported(cx: &Cx<'_>, use_: u32) -> Diagnostic {
     {
         Some(u) => needed_error(&u.context, &u.name, location(cx.ex, &u.span)),
         None => Diagnostic::new(
-            INDEX_RANGE,
+            RTL0252,
             format!("construct record {use_} is not in the exchange"),
         ),
     }
@@ -2066,6 +2067,9 @@ pub(super) struct Clipped {
     pub width: u32,
     /// The bit of the selected value that goes to bit `lo`.
     pub skip: u32,
+    /// The indices of the select that are inside, as written: the left and the right bound in
+    /// the direction of the dimension, both included.
+    pub indices: (i64, i64),
 }
 
 /// A constant select of a window of a packed variable that is partly or wholly outside the
@@ -2093,14 +2097,26 @@ pub(super) fn clipped_target(cx: &Cx<'_>, i: u32) -> R<Option<Clipped>> {
             lo: 0,
             width: 0,
             skip: 0,
+            indices: (0, 0),
         }),
         Some((0, _, len)) if len == full => None,
-        Some((pos, low, len)) => Some(Clipped {
-            var: base.var,
-            lo: to_u32(base.lo + low)?,
-            width: to_u32(len)?,
-            skip: to_u32(pos)?,
-        }),
+        Some((pos, low, len)) => {
+            // The indices of the dimension that the select keeps, in its direction.
+            let (lo_b, hi_b) = (
+                i128::from(s.left.min(s.right)),
+                i128::from(s.left.max(s.right)),
+            );
+            let (a, b) = (first.max(lo_b), (first + i128::from(s.n) - 1).min(hi_b));
+            let (l, r) = if s.left >= s.right { (b, a) } else { (a, b) };
+            let idx = |v: i128| i64::try_from(v).map_err(|_| range_err(cx, span_of(e)));
+            Some(Clipped {
+                var: base.var,
+                lo: to_u32(base.lo + low)?,
+                width: to_u32(len)?,
+                skip: to_u32(pos)?,
+                indices: (idx(l)?, idx(r)?),
+            })
+        }
     })
 }
 
@@ -2299,8 +2315,9 @@ pub(super) enum ElemTarget {
 /// the selects above the last array are inside one element and must be constant and fit it.
 ///
 /// # Errors
-/// The errors of lowering an index, `RTL0116` for a select that does not fit, and `RTL0223`
-/// for a select above a select with a computed start.
+/// The errors of lowering an index, `RTL0116` for a select that does not fit, `RTL0256` for a
+/// select above a select with a computed start, and `RTL0257` for a constant select that sticks
+/// out of the element.
 #[allow(clippy::too_many_lines, reason = "one arm per kind of select")]
 pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Option<ElemTarget>> {
     // The chain from the top select down to the variable.
@@ -2345,7 +2362,7 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
         if bit.is_some() {
             return Err(err(
                 cx,
-                RTL0223,
+                RTL0256,
                 span,
                 "a select above a select with a computed start is not lowered",
             ));
@@ -2385,7 +2402,7 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
                             Some(_) => {
                                 return Err(err(
                                     cx,
-                                    RTL0223,
+                                    RTL0257,
                                     span,
                                     "a select of an element with a computed index must be inside the element",
                                 ));
@@ -2408,31 +2425,98 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
     })))
 }
 
-/// Why expression `i` is not a target: `RTL0116` for a constant select that is outside its
-/// value, `RTL0223` for any other form.
+/// Why expression `i` is not a target: `RTL0256` for a select above a select with a computed
+/// start, `RTL0116` for a constant select that does not fit its value (`lvalue` finds an
+/// invalid index before, with [`invalid_select`]), and `RTL0255` for any other form.
 pub(super) fn target_error(cx: &Cx<'_>, i: u32) -> Diagnostic {
-    match node(cx, i) {
-        Err(d) => d,
-        Ok(e) => {
-            let span = span_of(e);
-            if matches!(
-                sel_of(cx, e),
-                Ok(Some(Sel {
-                    start: Start::Const(_),
-                    ..
-                }))
-            ) {
-                range_err(cx, span)
-            } else {
-                err(
-                    cx,
-                    RTL0223,
-                    span,
-                    "this form is not a packed variable or a select of one, so it cannot be written here",
-                )
+    let e = match node(cx, i) {
+        Err(d) => return d,
+        Ok(e) => e,
+    };
+    let span = span_of(e);
+    match below_dynamic(cx, i) {
+        Err(d) => return d,
+        Ok(true) => {
+            return err(
+                cx,
+                RTL0256,
+                span,
+                "a select above a select with a computed start is not lowered",
+            );
+        }
+        Ok(false) => {}
+    }
+    if matches!(
+        sel_of(cx, e),
+        Ok(Some(Sel {
+            start: Start::Const(_),
+            ..
+        }))
+    ) {
+        range_err(cx, span)
+    } else {
+        err(
+            cx,
+            RTL0255,
+            span,
+            "this form is not a packed variable or a select of one, so it cannot be written here",
+        )
+    }
+}
+
+/// The base of a select, member or field `e`; `None` for any other node.
+fn sel_base(e: &Expr) -> Option<u32> {
+    match e {
+        Expr::Index { base, .. }
+        | Expr::Range { base, .. }
+        | Expr::Part { base, .. }
+        | Expr::Member { base, .. }
+        | Expr::Field { base, .. } => Some(*base),
+        _ => None,
+    }
+}
+
+/// Whether a select below the top of the select chain `i` has a computed start.
+fn below_dynamic(cx: &Cx<'_>, i: u32) -> R<bool> {
+    let mut next = sel_base(node(cx, i)?);
+    while let Some(cur) = next {
+        let e = node(cx, cur)?;
+        if let Some(s) = sel_of(cx, e)?
+            && matches!(s.start, Start::Dyn(_))
+        {
+            return Ok(true);
+        }
+        next = sel_base(e);
+    }
+    Ok(false)
+}
+
+/// Whether a constant select of the select chain `i` is an invalid index: outside its
+/// dimension, with x bits, or a range that sticks out of an unpacked dimension or, below the
+/// top select, out of a packed one. A write through it does nothing (IEEE 1800-2023 7.4.5); a
+/// top select that sticks out of a packed variable is clipped instead (`clipped_target`).
+pub(super) fn invalid_select(cx: &Cx<'_>, i: u32) -> R<bool> {
+    let mut next = Some(i);
+    while let Some(cur) = next {
+        let e = node(cx, cur)?;
+        if let Some(s) = sel_of(cx, e)? {
+            match s.start {
+                Start::Const(None) => return Ok(true),
+                Start::Const(Some(first)) => {
+                    let full = u64::from(s.n) * u64::from(s.elem);
+                    match const_seg(first, s.n, s.elem, s.left, s.right) {
+                        None => return Ok(true),
+                        Some((0, _, len)) if len == full => {}
+                        Some(_) if s.arr.is_some() || cur != i => return Ok(true),
+                        Some(_) => {}
+                    }
+                }
+                Start::Dyn(_) => {}
             }
         }
+        next = sel_base(e);
     }
+    Ok(false)
 }
 
 #[cfg(test)]

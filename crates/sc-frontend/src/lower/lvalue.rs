@@ -11,7 +11,7 @@ use sc_word::ValueId;
 
 use super::expr::{
     BitSel, Dynamic, ElemTarget, Fixed, Level, clipped_target, dynamic_target, elem_target,
-    fixed_target, packed_width, static_prefix, target_error, target_var,
+    fixed_target, invalid_select, packed_width, static_prefix, target_error, target_var,
 };
 use super::{Cx, Reads};
 use crate::exchange::model::Expr;
@@ -59,14 +59,14 @@ pub(crate) enum Target {
         bit: Option<BitSel>,
     },
     /// A constant select outside its variable: the write does nothing (IEEE 1800-2023 7.4.5).
-    /// Only [`targets_lenient`] gives it.
+    /// Only [`targets`] gives it; [`written`] leaves it out.
     Outside {
         /// The variable.
         var: u32,
     },
     /// A constant select that sticks out of its variable: only the bits that are inside are
     /// written (IEEE 1800-2023 11.5.1). Bit `skip` of the value goes to bit `lo`. Only
-    /// [`targets_lenient`] gives it.
+    /// [`targets`] gives it.
     Clipped {
         /// The variable.
         var: u32,
@@ -76,6 +76,8 @@ pub(crate) enum Target {
         width: u32,
         /// The bit of the value that goes to bit `lo`.
         skip: u32,
+        /// The indices of the select that are inside, as written (left, right).
+        indices: (i64, i64),
     },
 }
 
@@ -112,14 +114,29 @@ pub(crate) struct Written {
 }
 
 /// The bits that the left side `lhs` drives, in the order of its leaves. A select with a
-/// computed index drives the window of its longest static prefix.
+/// computed index drives the window of its longest static prefix. A constant select that
+/// sticks out of its variable drives the bits inside it, and one that is an invalid index
+/// drives nothing, as [`targets`] gives them.
 ///
 /// # Errors
-/// `RTL0116` for a constant select outside its value, `RTL0223` for a left side that is not a
-/// variable or a select of one.
+/// `RTL0255` for a left side that is not a variable or a select of one.
 pub(crate) fn written(cx: &Cx<'_>, lhs: u32) -> Result<Vec<Written>, Diagnostic> {
     let mut out = Vec::new();
     for leaf in leaves(cx, lhs)? {
+        if let Some(c) = clipped_target(cx, leaf)? {
+            if c.width > 0 {
+                out.push(Written {
+                    var: c.var,
+                    range: Some((c.lo, c.lo + c.width)),
+                    exact: false,
+                });
+            }
+            continue;
+        }
+        if invalid_select(cx, leaf)? {
+            // An invalid index: the write does nothing (IEEE 1800-2023 7.4.5).
+            continue;
+        }
         if let Some(Fixed { var, lo, width }) = fixed_target(cx, leaf)? {
             out.push(Written {
                 var,
@@ -141,44 +158,23 @@ pub(crate) fn written(cx: &Cx<'_>, lhs: u32) -> Result<Vec<Written>, Diagnostic>
 }
 
 /// The targets of the left side `lhs`, each with the width of its part of the right side, most
-/// significant first (the first item of a concatenation first).
+/// significant first (the first item of a concatenation first). A constant select that is an
+/// invalid index is a [`Target::Outside`], because the write does nothing (IEEE 1800-2023
+/// 7.4.5), and one that sticks out of its variable is a [`Target::Clipped`] (11.5.1).
 ///
 /// # Errors
-/// `RTL0116` for a constant select outside its value, `RTL0223` for a left side that is not a
-/// variable or a select of one, and the errors of lowering a computed start.
+/// `RTL0255` for a left side that is not a variable or a select of one, `RTL0256` for a select
+/// above a select with a computed start, `RTL0257` for a constant select that sticks out of an
+/// element with a computed index, and the errors of lowering a computed start.
 pub(crate) fn targets(
     cx: &mut Cx<'_>,
     rd: &mut dyn Reads,
     lhs: u32,
 ) -> Result<Vec<(Target, u32)>, Diagnostic> {
-    targets_with(cx, rd, lhs, false)
-}
-
-/// Like [`targets`], but a constant select that is outside its variable is a
-/// [`Target::Outside`] and not an error, because the write does nothing (IEEE 1800-2023 7.4.5).
-/// The statements of a procedure take this form, where loop propagation makes the index a
-/// constant.
-///
-/// # Errors
-/// As [`targets`], except `RTL0116` for a select that is outside its variable.
-pub(crate) fn targets_lenient(
-    cx: &mut Cx<'_>,
-    rd: &mut dyn Reads,
-    lhs: u32,
-) -> Result<Vec<(Target, u32)>, Diagnostic> {
-    targets_with(cx, rd, lhs, true)
-}
-
-fn targets_with(
-    cx: &mut Cx<'_>,
-    rd: &mut dyn Reads,
-    lhs: u32,
-    lenient: bool,
-) -> Result<Vec<(Target, u32)>, Diagnostic> {
     let mut out = Vec::new();
     for leaf in leaves(cx, lhs)? {
         let w = packed_width(cx, leaf)?;
-        if lenient && let Some(c) = clipped_target(cx, leaf)? {
+        if let Some(c) = clipped_target(cx, leaf)? {
             out.push((
                 if c.width == 0 {
                     Target::Outside { var: c.var }
@@ -188,29 +184,22 @@ fn targets_with(
                         lo: c.lo,
                         width: c.width,
                         skip: c.skip,
+                        indices: c.indices,
                     }
                 },
                 w,
             ));
             continue;
         }
-        let outside = |cx: &Cx<'_>, e: &Diagnostic| -> Result<Option<Target>, Diagnostic> {
-            if lenient && e.code() == crate::codes::RANGE_SELECT {
-                Ok(target_var(cx, leaf)?.map(|var| Target::Outside { var }))
-            } else {
-                Ok(None)
+        if invalid_select(cx, leaf)? {
+            // An invalid index anywhere in the chain: the write does nothing (IEEE 1800-2023
+            // 7.4.5), whatever the other indices are.
+            if let Some(var) = target_var(cx, leaf)? {
+                out.push((Target::Outside { var }, w));
+                continue;
             }
-        };
-        let fixed = match fixed_target(cx, leaf) {
-            Ok(f) => f,
-            Err(e) => match outside(cx, &e)? {
-                Some(t) => {
-                    out.push((t, w));
-                    continue;
-                }
-                None => return Err(e),
-            },
-        };
+        }
+        let fixed = fixed_target(cx, leaf)?;
         if let Some(Fixed { var, lo, width }) = fixed {
             out.push((Target::Fixed { var, lo, width }, w));
         } else if let Some(t) = elem_target(cx, rd, leaf)? {
@@ -246,11 +235,7 @@ fn targets_with(
                 w,
             ));
         } else {
-            let e = target_error(cx, leaf);
-            match outside(cx, &e)? {
-                Some(t) => out.push((t, w)),
-                None => return Err(e),
-            }
+            return Err(target_error(cx, leaf));
         }
     }
     Ok(out)
@@ -266,7 +251,7 @@ mod tests {
     use sc_word::{OpSpec, SrcSpan, WordIr};
 
     use super::*;
-    use crate::codes::{RANGE_SELECT, RTL0223};
+    use crate::codes::RTL0255;
     use crate::exchange::build::{ExBuilder, ModBuilder, span};
     use crate::exchange::model::{Exchange, PartDir, Span, VarKind};
     use crate::fold::Fold;
@@ -553,13 +538,13 @@ mod tests {
 
     #[test]
     fn forms_that_are_no_target_are_errors() {
-        // A constant that is not a target, and a select outside the variable.
+        // A constant is not a target; a select outside the variable writes nothing.
         let (ex, e) = exchange(|m, _| {
             let t = m.bits(4, false, false);
             m.konst(t, "1")
         });
         let d = lowered(&ex, e).err().expect("the left side is no target");
-        assert_eq!(d.code(), RTL0223);
+        assert_eq!(d.code(), RTL0255);
         assert_eq!(
             d.message,
             "this form is not a packed variable or a select of one, so it cannot be written here"
@@ -579,7 +564,7 @@ mod tests {
                 span: span(),
             })
         });
-        let d = lowered(&ex, e).err().expect("the left side is no target");
-        assert_eq!(d.code(), RANGE_SELECT);
+        let (parts, _) = lowered(&ex, e).expect("an outside select is a target");
+        assert_eq!(parts, vec![(Target::Outside { var: 1 }, 1)]);
     }
 }

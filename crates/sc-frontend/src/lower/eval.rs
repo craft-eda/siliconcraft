@@ -22,7 +22,6 @@ use sc_db::Design;
 use sc_word::{OpKind, Pred, StrId, ValueId, VerifyOptions, WModuleId, WordIr};
 
 use super::{Cx, LowerOptions, Reads, expr::expr, lower};
-use crate::codes::RTL0223;
 use crate::exchange::model::{Exchange, Expr, Span, Type};
 use crate::fold::Fold;
 
@@ -79,12 +78,10 @@ impl Reads for Inputs {
         span: &Span,
     ) -> Result<ValueId, Diagnostic> {
         self.log.push((var, lo, width));
-        let v = *self.values.get(&var).ok_or_else(|| {
-            Diagnostic::new(
-                RTL0223,
-                format!("variable {var} is not an input of the harness"),
-            )
-        })?;
+        let v = *self
+            .values
+            .get(&var)
+            .unwrap_or_else(|| panic!("variable {var} is not an input of the harness"));
         if lo == 0 && cx.ir.value_width(v) == width {
             return Ok(v);
         }
@@ -153,10 +150,7 @@ pub(crate) fn build(ex: &Exchange, midx: usize) -> Result<Built, Vec<Diagnostic>
     let mut diags = Vec::new();
     for a in &md.assigns {
         let Some(Expr::Ref { var, .. }) = md.exprs.get(a.lhs as usize) else {
-            return Err(vec![Diagnostic::new(
-                RTL0223,
-                "the harness needs a variable target",
-            )]);
+            panic!("the harness needs a variable target");
         };
         let mut cx = Cx {
             ex,
