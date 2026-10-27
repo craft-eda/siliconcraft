@@ -32,6 +32,10 @@ jobs:
       # Keep the sky130 files between runs: the out-link is a GC root. CI does not fetch
       # the ISPD 2005 benchmarks; `cache --gcroots --bench` roots them for benchmark runs.
       - run: nix develop -c cargo xtask cache --gcroots
+      # rustdoc reuses its output folder, and a run that filled the disk can
+      # leave truncated files there that fail every later doc build. The doc
+      # build is cheap, so it starts from an empty folder.
+      - run: rm -rf "$CARGO_TARGET_DIR/doc"
       - run: nix develop -c cargo xtask ci
       - name: Upload documentation build
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
