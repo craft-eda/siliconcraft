@@ -412,7 +412,7 @@ tests/chapter-7/structures/packed/default-value.sv	RTL0401
 tests/chapter-7/structures/packed/signed.sv	ok
 tests/chapter-7/structures/packed/unsigned.sv	ok
 tests/chapter-7/structures/unpacked/basic.sv	ok
-tests/chapter-7/structures/unpacked/default-value.sv	RTL0302
+tests/chapter-7/structures/unpacked/default-value.sv	ok
 tests/chapter-7/unions/packed/basic.sv	ok
 tests/chapter-7/unions/tagged/basic.sv	RTL0302
 tests/chapter-7/unions/tagged/packed.sv	ok
