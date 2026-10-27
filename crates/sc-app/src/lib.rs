@@ -11,6 +11,7 @@ pub(crate) mod builtin;
 pub mod codes;
 pub mod config;
 pub mod contract;
+pub(crate) mod floorplan;
 pub mod flow;
 pub(crate) mod io;
 pub mod knobs;

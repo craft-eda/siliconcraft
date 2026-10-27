@@ -149,6 +149,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Slang exchange | The versioned canonical JSON that the slang worker writes: the elaborated design in flat tables, with construct records for anything outside the schema (`sc_frontend::exchange`). |
 | Steiner tree | A minimum interconnect tree that may add branch points; used to estimate wirelength. |
 | Useful skew | Deliberately skewing clock arrivals to borrow time between pipeline stages. |
+| Utilisation | The sum of the cell instance areas over the core area; `floorplan.init` sizes the core from it. |
 | Weighted-average wirelength | A smooth approximation of HPWL used for gradient-based placement (Hsu et al., 2011). |
 | XAG | XOR-and graph. |
 

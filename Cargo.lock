@@ -1517,6 +1517,7 @@ dependencies = [
  "sc-bit",
  "sc-core",
  "sc-db",
+ "sc-floorplan",
  "sc-frontend",
  "sc-io",
  "sc-kernel",
@@ -1600,6 +1601,15 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "sc-floorplan"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-core",
+ "sc-db",
 ]
 
 [[package]]

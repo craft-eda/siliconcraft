@@ -1,0 +1,508 @@
+//! `init`: die, core, rows and I/O pins from the cell area.
+//!
+//! Core area is the sum of the cell instance areas over the utilisation. The core is cut to
+//! the aspect ratio, rounded up to whole sites in x and whole rows in y; the die adds the
+//! margin on each side.
+//!
+//! Provenance. The row form follows the LEF/DEF 5.8 Language Reference (March 2020): the DEF
+//! `Rows` statement is on p. 604, where `origX origY` is "the location of the first site in
+//! the row". That the location is the lower-left corner of the first site is our inference
+//! from the `ROW` example of Figure 1-18 (p. 75), not a statement of the text. For horizontal
+//! standard cell rows the text says "Applications typically create only N (or FS for flipped)
+//! row orientations" (chapter 1, the lead-in before Example 1-6, p. 43). Starting the
+//! alternation with `N` on the bottom row is our convention, not a cited rule. Also our
+//! conventions, proposed and not published: the margin rounding up to whole sites and rows,
+//! the I/O pin spacing (see [`crate::io_pins`], to be measured on ISPD 2005), pin orientation
+//! `N`, a square pin shape of the layer width and the status `Placed`.
+
+use std::collections::BTreeMap;
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::{Dbu, Orient, Point, Rect};
+use sc_core::id::{LayerId, PortId};
+use sc_core::names::NameLookup;
+use sc_db::library::{LayerKind, MasterClass, Site, SiteClass};
+use sc_db::{Design, MasterRef, Snapshot};
+
+use crate::codes;
+use crate::io_pins::{Tracks, boundary_points};
+
+/// The parameters of [`init`]. None has a default: no published default exists.
+#[derive(Clone, Debug)]
+pub struct InitParams {
+    /// Sum of the cell instance areas over the core area, above 0 and at most 1. The core is
+    /// rounded up to whole sites and rows, so the built value is a little lower.
+    pub utilisation: f64,
+    /// Core height over core width, above 0.
+    pub aspect_ratio: f64,
+    /// Space between core and die edge in microns, 0 or more. It is rounded up to whole DBU and
+    /// then up to whole sites in x and whole rows in y, so it is never below the request.
+    pub core_margin_um: f64,
+    /// The row site. `None` takes the only `CORE` site of the library set.
+    pub site: Option<String>,
+    /// The routing layer of the I/O pins.
+    pub io_layer: String,
+}
+
+/// One placement row to add.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowSpec {
+    /// Row name.
+    pub name: String,
+    /// Site name.
+    pub site: String,
+    /// Lower-left corner of the first site.
+    pub origin: Point,
+    /// `N` or `FS`.
+    pub orient: Orient,
+    /// Number of sites.
+    pub count: u32,
+    /// Distance between sites.
+    pub step: Point,
+}
+
+/// One I/O pin to place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IoPlacement {
+    /// The top-module port.
+    pub port: PortId,
+    /// The pin location, on the core boundary.
+    pub at: Point,
+    /// The pin orientation.
+    pub orient: Orient,
+}
+
+/// The floorplan to apply.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    /// The die.
+    pub die: Rect,
+    /// The core: the area the rows cover.
+    pub core: Rect,
+    /// Rows from the bottom.
+    pub rows: Vec<RowSpec>,
+    /// The layer of every I/O pin.
+    pub io_layer: LayerId,
+    /// The shape of every I/O pin, relative to its location: a square of the layer width.
+    pub io_shape: Rect,
+    /// One placement per top port, in port ID order.
+    pub io: Vec<IoPlacement>,
+    /// The sum of the cell instance areas in square DBU.
+    pub cell_area_dbu2: i128,
+    /// Notes for the caller to report.
+    pub notes: Vec<Diagnostic>,
+}
+
+/// Plans the floorplan of the top module. Nothing changes the design.
+///
+/// # Errors
+/// `FLP0001` to `FLP0014`, see [`crate::codes::CODES`]. The checks run in the order of the
+/// codes' causes: parameters, library, top module, existing floorplan, site, layer,
+/// instances, size, pins.
+pub fn init(snap: &Snapshot, p: &InitParams) -> Result<Plan, Diagnostic> {
+    check_params(p)?;
+    let d = &snap.design;
+    let libs = d
+        .libs
+        .as_deref()
+        .ok_or_else(|| Diagnostic::new(codes::NO_LIBRARY, "the design has no library set"))?;
+    let top = d
+        .top
+        .ok_or_else(|| Diagnostic::new(codes::NO_TOP, "the design has no top module"))?;
+    check_empty(d)?;
+    let (site_name, site) = choose_site(libs.sites(), p.site.as_deref())?;
+    let (layer_id, layer) = choose_layer(libs, &p.io_layer)?;
+    let area = cell_area(d, libs, top)?;
+
+    let geo = Geometry::new(p, libs.dbu_per_micron(), site, site_name, area)?;
+    let ports = top_ports(d, top);
+    let tracks = Tracks {
+        pitch: layer.pitch,
+        offset: layer.offset,
+    };
+    let pins = boundary_points(geo.core, ports.len(), Some(tracks));
+    let points = pins.points;
+    let mut seen: BTreeMap<Point, PortId> = BTreeMap::new();
+    for (&port, &at) in ports.iter().zip(&points) {
+        if let Some(first) = seen.insert(at, port) {
+            return Err(Diagnostic::new(
+                codes::PIN_COLLISION,
+                format!(
+                    "ports {} and {} both land on ({}, {}); the core boundary has too little room for {} pins at this spacing on layer {}",
+                    port_label(d, first),
+                    port_label(d, port),
+                    at.x,
+                    at.y,
+                    ports.len(),
+                    layer.name,
+                ),
+            ));
+        }
+    }
+    let io = ports
+        .iter()
+        .zip(points)
+        .map(|(&port, at)| IoPlacement {
+            port,
+            at,
+            orient: Orient::N,
+        })
+        .collect();
+    let half = layer.width.max(0) / 2;
+    let mut notes = Vec::new();
+    if pins.no_track > 0 {
+        notes.push(Diagnostic::new(
+            codes::NO_TRACK,
+            format!(
+                "{} of {} I/O pins sit on a core edge with no track of layer {}; they keep the unsnapped location",
+                pins.no_track,
+                ports.len(),
+                layer.name,
+            ),
+        ));
+    }
+    Ok(Plan {
+        die: geo.die,
+        core: geo.core,
+        rows: geo.rows,
+        io_layer: layer_id,
+        io_shape: Rect {
+            lo: Point { x: -half, y: -half },
+            hi: Point {
+                x: layer.width.max(0) - half,
+                y: layer.width.max(0) - half,
+            },
+        },
+        io,
+        cell_area_dbu2: area,
+        notes,
+    })
+}
+
+/// Core, die and rows of a plan.
+struct Geometry {
+    core: Rect,
+    die: Rect,
+    rows: Vec<RowSpec>,
+}
+
+impl Geometry {
+    fn new(
+        p: &InitParams,
+        dbu_per_micron: u32,
+        site: &Site,
+        site_name: &str,
+        area: i128,
+    ) -> Result<Geometry, Diagnostic> {
+        let (site_w, site_h) = (i64::from(site.size.x), i64::from(site.size.y));
+        if site_w <= 0 || site_h <= 0 {
+            return Err(Diagnostic::new(
+                codes::SITE_SIZE,
+                format!(
+                    "site {site_name} has the size {site_w} by {site_h} DBU; a row needs a positive size"
+                ),
+            ));
+        }
+        let too_large = || {
+            Diagnostic::new(
+                codes::TOO_LARGE,
+                format!(
+                    "the die for a cell area of {area} square DBU at utilisation {} does not fit the coordinate range",
+                    p.utilisation
+                ),
+            )
+        };
+        let margin = margin_dbu(p.core_margin_um, dbu_per_micron).ok_or_else(|| {
+            Diagnostic::new(
+                codes::MARGIN_RANGE,
+                format!(
+                    "core_margin_um {} is more than the largest coordinate at {dbu_per_micron} DBU per micron",
+                    p.core_margin_um
+                ),
+            )
+        })?;
+        let (margin_x, margin_y) = (
+            (margin + site_w - 1) / site_w * site_w,
+            (margin + site_h - 1) / site_h * site_h,
+        );
+
+        // The core size is the only step through f64. An f64 keeps 53 bits, so an area above
+        // 2^53 square DBU is rounded to a relative error of 2^-53, about 1e-16, far below
+        // one site in any core that fits the coordinate range.
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "the relative error 2^-53 is far below one site"
+        )]
+        let core_area = area as f64 / p.utilisation;
+        let width = (core_area / p.aspect_ratio).sqrt();
+        let height = width * p.aspect_ratio;
+        // A positive width and height give at least one site and one row.
+        let sites = whole((width / f64::from(site.size.x)).ceil()).ok_or_else(too_large)?;
+        let rows = whole((height / f64::from(site.size.y)).ceil()).ok_or_else(too_large)?;
+        check_rows(rows, area, p.aspect_ratio, p.utilisation)?;
+        let (core_hi_x, core_hi_y) = (margin_x + sites * site_w, margin_y + rows * site_h);
+        let core = Rect {
+            lo: Point {
+                x: fit(margin_x).ok_or_else(too_large)?,
+                y: fit(margin_y).ok_or_else(too_large)?,
+            },
+            hi: Point {
+                x: fit(core_hi_x).ok_or_else(too_large)?,
+                y: fit(core_hi_y).ok_or_else(too_large)?,
+            },
+        };
+        let die = Rect {
+            lo: Point { x: 0, y: 0 },
+            hi: Point {
+                x: fit(core_hi_x + margin_x).ok_or_else(too_large)?,
+                y: fit(core_hi_y + margin_y).ok_or_else(too_large)?,
+            },
+        };
+        let count = u32::try_from(sites).map_err(|_| too_large())?;
+        let rows = (0..rows)
+            .map(|k| {
+                Ok(RowSpec {
+                    name: format!("ROW_{k}"),
+                    site: site_name.to_owned(),
+                    origin: Point {
+                        x: core.lo.x,
+                        y: fit(margin_y + k * site_h).ok_or_else(too_large)?,
+                    },
+                    orient: if k % 2 == 0 { Orient::N } else { Orient::FS },
+                    count,
+                    step: Point {
+                        x: site.size.x,
+                        y: 0,
+                    },
+                })
+            })
+            .collect::<Result<Vec<_>, Diagnostic>>()?;
+        Ok(Geometry { core, die, rows })
+    }
+}
+
+fn check_params(p: &InitParams) -> Result<(), Diagnostic> {
+    let bad = |name: &str, v: f64, want: &str| {
+        Err(Diagnostic::new(
+            codes::BAD_PARAM,
+            format!("parameter {name} is {v}; it must be {want}"),
+        ))
+    };
+    if !(p.utilisation > 0.0 && p.utilisation <= 1.0) {
+        return bad("utilisation", p.utilisation, "above 0 and at most 1");
+    }
+    if !(p.aspect_ratio > 0.0 && p.aspect_ratio.is_finite()) {
+        return bad("aspect_ratio", p.aspect_ratio, "a finite number above 0");
+    }
+    if !(p.core_margin_um >= 0.0 && p.core_margin_um.is_finite()) {
+        return bad(
+            "core_margin_um",
+            p.core_margin_um,
+            "a finite number, 0 or more",
+        );
+    }
+    Ok(())
+}
+
+/// The design has no die, no live row and no live I/O pin.
+fn check_empty(d: &Design) -> Result<(), Diagnostic> {
+    let rows = (0..d.rows.len()).filter(|&i| *d.rows.alive.get(i)).count();
+    let pins = (0..d.io_pins.len())
+        .filter(|&i| *d.io_pins.alive.get(i))
+        .count();
+    if d.die.is_some() || rows > 0 || pins > 0 {
+        return Err(Diagnostic::new(
+            codes::EXISTING,
+            format!(
+                "the design already has a floorplan (die: {}, rows: {rows}, I/O pins: {pins}); remove it first or skip this step",
+                if d.die.is_some() { "yes" } else { "no" },
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn choose_site<'a>(
+    sites: &'a [Site],
+    want: Option<&str>,
+) -> Result<(&'a str, &'a Site), Diagnostic> {
+    let core: Vec<&Site> = sites
+        .iter()
+        .filter(|s| s.class == SiteClass::Core)
+        .collect();
+    let list = || {
+        if core.is_empty() {
+            "none".to_owned()
+        } else {
+            core.iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    };
+    let found = match want {
+        Some(name) => core.iter().find(|s| s.name == name),
+        None if core.len() == 1 => core.first(),
+        None => None,
+    };
+    found.map(|s| (s.name.as_str(), *s)).ok_or_else(|| {
+        let why = match want {
+            Some(name) => format!("site {name} is not a CORE site of the library set"),
+            None => format!("{} CORE sites; name one in `site`", core.len()),
+        };
+        Diagnostic::new(codes::SITE, format!("{why}; CORE sites: {}", list()))
+    })
+}
+
+fn choose_layer<'a>(
+    libs: &'a sc_db::LibSet,
+    name: &str,
+) -> Result<(LayerId, &'a sc_db::library::Layer), Diagnostic> {
+    let routing = || {
+        libs.layers()
+            .iter()
+            .filter(|l| l.kind == LayerKind::Routing)
+            .map(|l| l.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let id = libs.layer(name).filter(|&id| {
+        libs.layers()
+            .get(id.raw() as usize)
+            .is_some_and(|l| l.kind == LayerKind::Routing)
+    });
+    match id {
+        Some(id) => Ok((id, &libs.layers()[id.raw() as usize])),
+        None => Err(Diagnostic::new(
+            codes::IO_LAYER,
+            format!(
+                "io_layer {name} is not a routing layer of the library set; routing layers: {}",
+                routing()
+            ),
+        )),
+    }
+}
+
+/// The sum of the cell instance areas of the top module in square DBU. An instance of a block,
+/// pad, cover or ring master, or of a module, is an error, so no area is left out.
+fn cell_area(
+    d: &Design,
+    libs: &sc_db::LibSet,
+    top: sc_core::id::ModuleId,
+) -> Result<i128, Diagnostic> {
+    let mut area: i128 = 0;
+    let mut cells = 0_u64;
+    let mut macros: Vec<String> = Vec::new();
+    let mut modules: Vec<String> = Vec::new();
+    for i in 0..d.insts.len() {
+        if !*d.insts.alive.get(i) || *d.insts.parent.get(i) != top {
+            continue;
+        }
+        let name = d.name(*d.insts.name.get(i));
+        match *d.insts.master.get(i) {
+            MasterRef::Module(_) => modules.push(name.to_owned()),
+            MasterRef::LibCell(c) => {
+                let m = libs.master(c);
+                if matches!(
+                    m.class,
+                    MasterClass::Block | MasterClass::Pad | MasterClass::Cover | MasterClass::Ring
+                ) {
+                    macros.push(format!("{name} ({}, {:?})", m.name, m.class));
+                } else {
+                    cells += 1;
+                    area += i128::from(m.size.x) * i128::from(m.size.y);
+                }
+            }
+        }
+    }
+    if let Some(first) = modules.first() {
+        return Err(Diagnostic::new(
+            codes::HIERARCHICAL,
+            format!(
+                "instance {first} is an instance of a module; {} such instances; flatten the design first",
+                modules.len()
+            ),
+        ));
+    }
+    if let Some(first) = macros.first() {
+        return Err(Diagnostic::new(
+            codes::MACRO,
+            format!(
+                "instance {first} is not a row-based standard cell; {} such instances; remove them from the netlist or floorplan the design in a flow that places them",
+                macros.len()
+            ),
+        ));
+    }
+    if cells == 0 || area <= 0 {
+        return Err(Diagnostic::new(
+            codes::NO_AREA,
+            "the top module has no cell instance with an area",
+        ));
+    }
+    Ok(area)
+}
+
+/// The live ports of the top module in port ID order.
+fn top_ports(d: &Design, top: sc_core::id::ModuleId) -> Vec<PortId> {
+    (0..d.ports.len())
+        .filter(|&i| *d.ports.alive.get(i) && *d.ports.module.get(i) == top)
+        .map(PortId::new)
+        .collect()
+}
+
+fn port_label(d: &Design, id: PortId) -> String {
+    let name = d.name(*d.ports.name.get(id.raw()));
+    match d.ports.bit_of(id) {
+        Some(b) => format!("{name}[{b}]"),
+        None => name.to_owned(),
+    }
+}
+
+/// The most rows a plan may have. See the design page for the memory per row and the largest
+/// real die this leaves room for.
+pub const MAX_ROWS: i64 = 100_000;
+
+fn check_rows(
+    rows: i64,
+    area: i128,
+    aspect_ratio: f64,
+    utilisation: f64,
+) -> Result<(), Diagnostic> {
+    if rows > MAX_ROWS {
+        return Err(Diagnostic::new(
+            codes::TOO_MANY_ROWS,
+            format!(
+                "the core would have {rows} rows, more than the cap of {MAX_ROWS} (cell area {area} square DBU, utilisation {utilisation}, aspect ratio {aspect_ratio}, height over width)"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The margin in whole DBU, rounded up so it is never below `um`. A product within
+/// `1e-9 * dbu_per_micron` of a whole number counts as that number, which absorbs the error of
+/// the multiplication (the tolerance of `DbuPerMicron::to_dbu`). `None` when above `i32::MAX`.
+fn margin_dbu(um: f64, dbu_per_micron: u32) -> Option<i64> {
+    let scale = f64::from(dbu_per_micron);
+    let raw = um * scale;
+    let near = raw.round_ties_even();
+    whole(if (raw - near).abs() <= 1e-9 * scale {
+        near
+    } else {
+        raw.ceil()
+    })
+}
+
+/// `v` as a whole number of DBU, or `None` when it is not finite or not below the `i32` range.
+#[allow(clippy::cast_possible_truncation, reason = "range checked just before")]
+fn whole(v: f64) -> Option<i64> {
+    let r = v.round_ties_even();
+    (r >= 0.0 && r <= f64::from(Dbu::MAX)).then_some(r as i64)
+}
+
+fn fit(v: i64) -> Option<Dbu> {
+    Dbu::try_from(v).ok()
+}
+
+#[cfg(test)]
+mod tests;

@@ -18,6 +18,7 @@
 # sc-synth (layer 3) will depend on sc-sat and list it under same-layer when it lands.
 "sc-sat" = 3
 "sc-timing" = 3
+"sc-floorplan" = 3
 "sc-app" = 4
 "sc-cli" = 5
 

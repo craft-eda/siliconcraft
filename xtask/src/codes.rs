@@ -115,6 +115,7 @@ mod tests {
             ("sc-worker", vec!["WRK"]),
             ("sc-sat", vec!["SAT"]),
             ("sc-timing", vec!["TIM"]),
+            ("sc-floorplan", vec!["FLP"]),
             ("sc-frontend", vec!["RTL"]),
             ("sc-app", vec!["APP"]),
         ];

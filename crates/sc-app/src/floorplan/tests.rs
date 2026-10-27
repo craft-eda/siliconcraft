@@ -1,0 +1,237 @@
+#![allow(clippy::unwrap_used, reason = "test code")]
+
+use sc_api::diag::Diagnostic;
+use sc_api::fact::Fact;
+use sc_api::knob::Knobs;
+use sc_core::geom::{Orient, Point};
+use sc_db::{Db, PlaceStatus};
+use sc_kernel::Ctx;
+use sc_libbuild::LibFitKnobs;
+use serde_json::json;
+
+use crate::{BuildId, Registry};
+
+fn standard() -> Registry {
+    Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
+}
+
+fn new_ctx() -> Ctx {
+    let mut ctx = Ctx::new(Db::new());
+    for d in LibFitKnobs::defs() {
+        ctx.env.knobs.insert(d.name, d.default);
+    }
+    ctx
+}
+
+fn run(
+    reg: &Registry,
+    id: &str,
+    ctx: &mut Ctx,
+    p: serde_json::Value,
+) -> Result<serde_json::Value, Diagnostic> {
+    reg.command(id).unwrap().run_json(ctx, p)
+}
+
+/// Builds the sky130 library into `dir/hd.sclib`.
+fn sclib(reg: &Registry, dir: &std::path::Path) -> String {
+    let hd = sc_io::testdata::sky130_hd();
+    let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+        .map(|p| p.display().to_string())
+        .collect();
+    cells.sort();
+    let out = dir.join("hd.sclib").display().to_string();
+    let p = json!({
+        "liberty": hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
+        "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
+        "cell_lefs": cells,
+        "out": out,
+    });
+    run(reg, "lib.build", &mut new_ctx(), p).unwrap();
+    out
+}
+
+/// A session with the library loaded and the flat sky130 netlist read: 21 cells and 10 top
+/// ports, no floorplan.
+fn netlist(reg: &Registry, dir: &std::path::Path) -> Ctx {
+    let lib = sclib(reg, dir);
+    let mut ctx = new_ctx();
+    run(
+        reg,
+        "lib.load",
+        &mut ctx,
+        json!({"corner": "tt", "sclib": [lib]}),
+    )
+    .unwrap();
+    let v = dir.join("n.v");
+    std::fs::write(&v, sc_io::testdata::SKY130_FLAT_V).unwrap();
+    run(reg, "io.read_verilog", &mut ctx, json!({"files": [v]})).unwrap();
+    let _ = ctx.env.events.take_sorted();
+    ctx
+}
+
+fn args() -> serde_json::Value {
+    json!({
+        "utilisation": 0.5,
+        "aspect_ratio": 1.0,
+        "core_margin_um": 2.0,
+        "site": "unithd",
+        "io_layer": "met2",
+    })
+}
+
+#[test]
+fn floorplan_init_contract() {
+    let reg = standard();
+    let m = reg.command("floorplan.init").unwrap().meta();
+    assert_eq!(m.requires, [Fact::Library, Fact::Netlist]);
+    assert_eq!(m.provides, [Fact::Floorplan]);
+    assert_eq!(m.invalidates, [Fact::Placed, Fact::Legal, Fact::Parasitics]);
+    assert_eq!(m.plain_strings, ["site", "io_layer"]);
+    assert!(m.undoable);
+    assert_eq!(m.knobs, [] as [&str; 0]);
+}
+
+#[test]
+fn utilisation_aspect_ratio_and_margin_are_required() {
+    let reg = standard();
+    let mut ctx = Ctx::new(Db::new());
+    for missing in ["utilisation", "aspect_ratio", "core_margin_um"] {
+        let mut p = args();
+        p.as_object_mut().unwrap().remove(missing);
+        let e = run(&reg, "floorplan.init", &mut ctx, p).unwrap_err();
+        assert!(e.message.contains(missing), "{missing}: {}", e.message);
+    }
+}
+
+#[test]
+fn failed_init_leaves_epoch() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = netlist(&reg, dir.path());
+    let before = ctx.db.snapshot();
+    let mut bad = args();
+    bad["utilisation"] = json!(1.5);
+    let e = run(&reg, "floorplan.init", &mut ctx, bad).unwrap_err();
+    assert_eq!(e.code().as_str(), "FLP0001", "{e:?}");
+    let mut bad = args();
+    bad["io_layer"] = json!("nope");
+    let e = run(&reg, "floorplan.init", &mut ctx, bad).unwrap_err();
+    assert_eq!(e.code().as_str(), "FLP0003", "{e:?}");
+    let after = ctx.db.snapshot();
+    assert_eq!(before.epoch, after.epoch);
+    assert!(before.design.content_eq(&after.design));
+}
+
+#[test]
+fn undo_restores() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = netlist(&reg, dir.path());
+    let before = ctx.db.snapshot();
+    run(&reg, "floorplan.init", &mut ctx, args()).unwrap();
+    let done = ctx.db.snapshot();
+    assert_ne!(before.epoch, done.epoch);
+    assert!(!before.design.content_eq(&done.design));
+    ctx.db.undo().unwrap();
+    let back = ctx.db.snapshot();
+    assert!(before.design.content_eq(&back.design));
+    assert!(back.design.die.is_none());
+    // And the command can run again on the restored design.
+    run(&reg, "floorplan.init", &mut ctx, args()).unwrap();
+}
+
+#[test]
+fn sky130_flat_netlist_gets_a_floorplan() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = netlist(&reg, dir.path());
+    let out = run(&reg, "floorplan.init", &mut ctx, args()).unwrap();
+    assert_eq!(out["site"], "unithd");
+    assert_eq!(out["io_pins"], 10);
+    assert_eq!(out["io_layer"], "met2");
+    // 2 um margin: 2000 DBU rounded up to 5 sites (2300) in x and 1 row (2720) in y.
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let die = d.die.unwrap();
+    assert_eq!((die.lo.x, die.lo.y), (0, 0));
+    let rows: Vec<u32> = (0..d.rows.len())
+        .filter(|&i| *d.rows.alive.get(i))
+        .collect();
+    assert_eq!(rows.len() as u64, out["rows"].as_u64().unwrap());
+    let origin = *d.rows.origin.get(rows[0]);
+    assert_eq!(origin, Point { x: 2300, y: 2720 });
+    let width = i64::from(*d.rows.count.get(rows[0])) * 460;
+    assert_eq!(i64::from(die.hi.x), 2300 + width + 2300);
+    let height = i64::try_from(rows.len()).unwrap() * 2720;
+    assert_eq!(i64::from(die.hi.y), 2720 + height + 2720);
+    for (k, &r) in rows.iter().enumerate() {
+        let want = if k % 2 == 0 { Orient::N } else { Orient::FS };
+        assert_eq!(*d.rows.orient.get(r), want, "row {k}");
+        assert_eq!(
+            d.rows.origin.get(r).y,
+            2720 + i32::try_from(k).unwrap() * 2720
+        );
+    }
+    // Utilisation as built is at most the request (the core only grows when rounded up) and
+    // within one site and one row of it.
+    let util = out["utilisation"].as_f64().unwrap();
+    assert!(util <= 0.5 && util > 0.4, "{util}");
+
+    // Ten pins in port order, on the core boundary, on met2, placed.
+    let core_lo = Point { x: 2300, y: 2720 };
+    let core_hi = Point {
+        x: i32::try_from(2300 + width).unwrap(),
+        y: i32::try_from(2720 + height).unwrap(),
+    };
+    let pins: Vec<u32> = (0..d.io_pins.len())
+        .filter(|&i| *d.io_pins.alive.get(i))
+        .collect();
+    assert_eq!(pins.len(), 10);
+    let layer = d.libs.as_deref().unwrap().layer("met2").unwrap();
+    let mut last_port = None;
+    for &pin in &pins {
+        let at = *d.io_pins.at.get(pin);
+        let on_edge =
+            at.x == core_lo.x || at.x == core_hi.x || at.y == core_lo.y || at.y == core_hi.y;
+        let inside =
+            (core_lo.x..=core_hi.x).contains(&at.x) && (core_lo.y..=core_hi.y).contains(&at.y);
+        assert!(on_edge && inside, "pin {pin} at {at:?}");
+        assert_eq!(
+            d.io_pins.layer_of(sc_core::id::IoPinId::new(pin)),
+            Some(layer)
+        );
+        assert_eq!(*d.io_pins.status.get(pin), PlaceStatus::Placed);
+        let port = d.io_pins.port.get(pin).raw();
+        assert!(last_port.is_none_or(|p| p < port), "port order");
+        last_port = Some(port);
+    }
+    // The first pin is on the bottom edge (counter-clockwise from the lower-left corner).
+    assert_eq!(d.io_pins.at.get(pins[0]).y, core_lo.y);
+
+    // A second run refuses to overwrite and changes nothing.
+    let epoch = snap.epoch;
+    let e = run(&reg, "floorplan.init", &mut ctx, args()).unwrap_err();
+    assert_eq!(e.code().as_str(), "FLP0004", "{e:?}");
+    assert_eq!(ctx.db.snapshot().epoch, epoch);
+}
+
+#[test]
+fn two_core_sites_need_a_named_site() {
+    // sky130 has the sites `unithd` and `unithddbl`, both CORE.
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = netlist(&reg, dir.path());
+    let before = ctx.db.snapshot();
+    let mut p = args();
+    p.as_object_mut().unwrap().remove("site");
+    let e = run(&reg, "floorplan.init", &mut ctx, p).unwrap_err();
+    assert_eq!(e.code().as_str(), "FLP0002", "{e:?}");
+    assert_eq!(
+        e.message,
+        "2 CORE sites; name one in `site`; CORE sites: unithd, unithddbl"
+    );
+    assert_eq!(before.epoch, ctx.db.snapshot().epoch);
+}

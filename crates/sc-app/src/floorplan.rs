@@ -1,0 +1,181 @@
+//! `floorplan.init`: die, rows and I/O pins from the cell area.
+//!
+//! The planning is in `sc-floorplan`; this command checks nothing itself. It applies the plan
+//! in one transaction, after the whole plan exists, so a failed run opens none.
+
+use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::diag::Diagnostic;
+use sc_api::fact::Fact;
+use sc_core::geom::Rect;
+use sc_db::PlaceStatus;
+use sc_floorplan::{InitParams, init};
+use sc_kernel::Ctx;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::registry::Registry;
+
+pub(crate) fn add(reg: &mut Registry) {
+    reg.add(Box::new(InitCmd));
+}
+
+/// The parameters of `floorplan.init`. The three numbers have no default: no published
+/// default exists, so the flow states them.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InitCmdParams {
+    /// Cell area over core area, above 0 and at most 1.
+    pub utilisation: f64,
+    /// Core height over core width, above 0.
+    pub aspect_ratio: f64,
+    /// Space between core and die edge in microns, 0 or more. Rounded up to whole sites in x
+    /// and whole rows in y.
+    pub core_margin_um: f64,
+    /// The row site. Required when the library set has more than one `CORE` site.
+    #[serde(default)]
+    pub site: Option<String>,
+    /// The routing layer of the I/O pins.
+    pub io_layer: String,
+}
+
+/// A rectangle in DBU.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BoxDbu {
+    /// Left edge.
+    pub x0: i32,
+    /// Bottom edge.
+    pub y0: i32,
+    /// Right edge.
+    pub x1: i32,
+    /// Top edge.
+    pub y1: i32,
+}
+
+impl From<Rect> for BoxDbu {
+    fn from(r: Rect) -> Self {
+        BoxDbu {
+            x0: r.lo.x,
+            y0: r.lo.y,
+            x1: r.hi.x,
+            y1: r.hi.y,
+        }
+    }
+}
+
+/// The output of `floorplan.init`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Floorplan {
+    /// The die in DBU.
+    pub die: BoxDbu,
+    /// The core in DBU: the area the rows cover.
+    pub core: BoxDbu,
+    /// The site of the rows.
+    pub site: String,
+    /// The number of rows.
+    pub rows: u32,
+    /// The number of sites in each row.
+    pub sites_per_row: u32,
+    /// The number of I/O pins, one per top port.
+    pub io_pins: u32,
+    /// The layer of the I/O pins.
+    pub io_layer: String,
+    /// The sum of the cell instance areas in square microns.
+    pub cell_area_um2: f64,
+    /// Cell area over core area as built. The core is rounded up to whole sites and rows, so
+    /// this is at most the requested utilisation.
+    pub utilisation: f64,
+}
+
+struct InitCmd;
+
+impl Command<Ctx> for InitCmd {
+    type Params = InitCmdParams;
+    type Output = Floorplan;
+
+    fn meta(&self) -> CommandMeta {
+        const DOC: &str = "Makes the die, the placement rows and the I/O pins of a netlist. The core area is the sum of the cell instance areas over `utilisation`, cut to `aspect_ratio` (height over width) and rounded up to whole sites and whole rows. The die adds `core_margin_um` on each side, rounded up to whole sites in x and whole rows in y. Rows alternate `N` and `FS` from the bottom. There is one I/O pin per top port, on the core boundary, evenly spaced in port ID order counter-clockwise from the lower-left corner (a proposed spacing), on `io_layer` and snapped to its track pitch. Utilisation, aspect ratio and margin have no default. The site is the only `CORE` site of the library set, or `site`. A design with a die, rows or I/O pins, with an instance of a block, pad, cover or ring master or of a module, or with more rows than the cap is an error, and so is a failed check: nothing changes.";
+        CommandMeta::new(
+            "floorplan.init",
+            DOC,
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_undoable(true)
+        .with_plain_strings(&["site", "io_layer"])
+        .with_facts(
+            &[Fact::Library, Fact::Netlist],
+            &[Fact::Floorplan],
+            &[Fact::Placed, Fact::Legal, Fact::Parasitics],
+        )
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: InitCmdParams) -> Result<Floorplan, Diagnostic> {
+        let snap = ctx.db.snapshot();
+        let params = InitParams {
+            utilisation: p.utilisation,
+            aspect_ratio: p.aspect_ratio,
+            core_margin_um: p.core_margin_um,
+            site: p.site,
+            io_layer: p.io_layer.clone(),
+        };
+        let plan = init(&snap, &params)?;
+        let mut t = ctx.db.begin();
+        let applied = (|| {
+            t.set_die(Some(plan.die))?;
+            for r in &plan.rows {
+                t.add_row(&r.name, &r.site, r.origin, r.orient, r.count, r.step);
+            }
+            for io in &plan.io {
+                let pin = t.add_io_pin(io.port)?;
+                t.set_io_pin_shape(pin, Some(plan.io_layer), plan.io_shape)?;
+                t.place_io_pin(pin, io.at, io.orient, PlaceStatus::Placed)?;
+            }
+            Ok::<(), sc_db::DbError>(())
+        })();
+        if let Err(e) = applied {
+            drop(t);
+            return Err(Diagnostic::from(e));
+        }
+        let _ = t.commit("floorplan.init");
+        for note in plan.notes {
+            ctx.env.emit(note);
+        }
+
+        let dbu = snap
+            .design
+            .libs
+            .as_deref()
+            .map_or(1, sc_db::LibSet::dbu_per_micron);
+        let per_um2 = f64::from(dbu) * f64::from(dbu);
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "an f64 keeps 53 bits: a relative error of 2^-53 in a ratio"
+        )]
+        let cell_dbu2 = plan.cell_area_dbu2 as f64;
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "an f64 keeps 53 bits: a relative error of 2^-53 in a ratio"
+        )]
+        let core_dbu2 = plan.core.area() as f64;
+        Ok(Floorplan {
+            die: plan.die.into(),
+            core: plan.core.into(),
+            site: plan
+                .rows
+                .first()
+                .map(|r| r.site.clone())
+                .unwrap_or_default(),
+            rows: u32::try_from(plan.rows.len()).unwrap_or(u32::MAX),
+            sites_per_row: plan.rows.first().map_or(0, |r| r.count),
+            io_pins: u32::try_from(plan.io.len()).unwrap_or(u32::MAX),
+            io_layer: p.io_layer,
+            cell_area_um2: cell_dbu2 / per_um2,
+            utilisation: cell_dbu2 / core_dbu2,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;
