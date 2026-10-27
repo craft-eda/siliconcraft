@@ -41,6 +41,16 @@ struct CPort {
     /// Whether an output of the module is driven by a tri-state driver, so that a net which
     /// instances of the module drive is a tri-state net.
     tri: bool,
+    /// Whether the module exports the enable of that output as one more output port
+    /// (`tristate::EN_SUFFIX`), so that instances can merge it with other drivers of a net.
+    en: Option<u32>,
+    /// Why an output that is tri-state has no exported enable.
+    why: Option<String>,
+    /// For an output: the input ports (positions in `Callee::ports`) that its data reads
+    /// through continuous assignments of the module (`Drivers::data_inputs`).
+    data: Vec<usize>,
+    /// For an output: whether it can be z in the module (`Drivers::can_be_z`).
+    z: bool,
 }
 
 /// A module that an instance can call.
@@ -51,6 +61,9 @@ struct Callee {
     ports: Vec<CPort>,
     /// Per `output` op of the module, in order: whether a tri-state driver drives it.
     tri_out: Vec<bool>,
+    /// Per `output` op of the module, in order: the position of the output that exports its
+    /// enable (`tristate::EN_SUFFIX`), if it does.
+    exports: Vec<Option<u32>>,
 }
 
 type Errors = Vec<Diagnostic>;
@@ -108,6 +121,15 @@ pub(crate) fn lower_modules(
     let mut callees: Vec<Option<Callee>> = Vec::with_capacity(ex.modules.len());
     let mut cells: BTreeMap<String, Callee> = BTreeMap::new();
     let mut errors: Errors = Vec::new();
+    // Per lowered module (by Word id): which outputs are tri-state, and the position of the
+    // output that exports the enable of each.
+    let mut tri_below: BTreeMap<u32, Vec<bool>> = BTreeMap::new();
+    let mut exports_below: BTreeMap<u32, Vec<Option<u32>>> = BTreeMap::new();
+    let used: BTreeSet<u32> = ex
+        .modules
+        .iter()
+        .flat_map(|m| m.insts.iter().filter_map(|i| i.module))
+        .collect();
     for (mi, md) in ex.modules.iter().enumerate() {
         check().map_err(|d| vec![d])?;
         let failed = md
@@ -137,6 +159,10 @@ pub(crate) fn lower_modules(
             libs,
             layouts: &layouts,
             callees: &callees,
+            tri_below: &tri_below,
+            exports_below: &exports_below,
+            instantiated: used.contains(&u32::try_from(mi).unwrap_or(u32::MAX)),
+            is_top: ex.top.contains(&u32::try_from(mi).unwrap_or(u32::MAX)),
             ir: &mut ir,
             cells: &mut cells,
             fold: &mut *fold,
@@ -144,7 +170,11 @@ pub(crate) fn lower_modules(
             check,
         };
         match run.module(md, name) {
-            Ok(c) => callees.push(Some(c)),
+            Ok(c) => {
+                tri_below.insert(c.word.raw(), c.tri_out.clone());
+                exports_below.insert(c.word.raw(), c.exports.clone());
+                callees.push(Some(c));
+            }
             Err(mut e) => {
                 errors.append(&mut e);
                 callees.push(None);
@@ -176,6 +206,14 @@ struct Run<'r> {
     libs: Option<&'r LibSet>,
     layouts: &'r Layouts,
     callees: &'r [Option<Callee>],
+    /// The tri-state outputs and the exported enables of the modules lowered so far.
+    tri_below: &'r BTreeMap<u32, Vec<bool>>,
+    exports_below: &'r BTreeMap<u32, Vec<Option<u32>>>,
+    /// Whether some module instantiates the module that is lowered, and whether it is a top.
+    /// Only a module that is instantiated and no top exports the enables of its tri-state
+    /// outputs.
+    instantiated: bool,
+    is_top: bool,
     ir: &'r mut WordIr,
     cells: &'r mut BTreeMap<String, Callee>,
     fold: &'r mut Fold,
@@ -227,6 +265,10 @@ impl Run<'_> {
                 input: p.dir == PortDir::In,
                 widths: l.iter().map(|x| x.width).collect(),
                 tri: false,
+                en: None,
+                why: None,
+                data: Vec::new(),
+                z: false,
             });
             leaves.push(l);
         }
@@ -249,6 +291,17 @@ impl Run<'_> {
                 if let (false, Some(lhs)) = (port.input, conn) {
                     outs.push(OutConn {
                         tri: port.tri,
+                        en: port.en,
+                        data: port
+                            .data
+                            .iter()
+                            .filter_map(|i| {
+                                let name = &call.callee.ports.get(*i)?.name;
+                                Some((name.clone(), (*call.conns.get(*i)?)?))
+                            })
+                            .collect(),
+                        z: port.z,
+                        why: port.why.clone(),
                         lhs: *lhs,
                         span: inst.span,
                         inst: inst.name.clone(),
@@ -269,7 +322,34 @@ impl Run<'_> {
         };
         let mut units: Vec<ProcUnit> = md.procs.iter().map(|p| proc_unit(&cx, p)).collect();
         super::temp::share(&mut cx, &md.procs, &mut units);
-        let (mut drivers, mut errs) = Drivers::plan(&mut cx, self.layouts, &units, &outs);
+        // The instances of a module need what its outputs read, also when it is a top.
+        let read = self.instantiated;
+        let (mut drivers, mut errs) = Drivers::plan(&mut cx, self.layouts, &units, &outs, read);
+        let z_fed = drivers.z_fed().clone();
+        // What each output reads and whether it can be z, for the instances of the module;
+        // only a module that some module instantiates needs it.
+        let in_ports: BTreeMap<u32, usize> = md
+            .ports
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.dir == PortDir::In)
+            .map(|(i, p)| (p.var, i))
+            .collect();
+        if read {
+            let outs: Vec<u32> = md
+                .ports
+                .iter()
+                .filter(|p| p.dir == PortDir::Out)
+                .map(|p| p.var)
+                .collect();
+            let mut data = drivers.data_inputs(&cx, &outs, &in_ports).into_iter();
+            for (p, cp) in md.ports.iter().zip(&mut callee_ports) {
+                if p.dir == PortDir::Out {
+                    cp.data = data.next().unwrap_or_default();
+                    cp.z = drivers.can_be_z(p.var);
+                }
+            }
+        }
         input_ports(&mut cx, &mut drivers, &leaves, &mut errs);
         for (k, (var, init)) in declaration_assigns(md).into_iter().enumerate() {
             drivers.at_declaration(k);
@@ -292,11 +372,20 @@ impl Run<'_> {
             }
         }
         register_inits(&mut cx, &regs);
+        let mut out_k = 0;
         for (inst, call) in md.insts.iter().zip(&calls) {
             (self.check)().map_err(|d| vec![d])?;
-            if let Err(e) = instance(&mut cx, &mut drivers, self.layouts, inst, call) {
+            if let Err(e) = instance(&mut cx, &mut drivers, self.layouts, (inst, call), out_k) {
                 errs.push(e);
             }
+            // The connected outputs of an instance count whether or not it lowered.
+            out_k += call
+                .callee
+                .ports
+                .iter()
+                .zip(&call.conns)
+                .filter(|(p, c)| !p.input && c.is_some())
+                .count();
         }
         output_ports(&mut cx, &mut drivers, &leaves, &mut errs);
         let merged = drivers.take_merged_ops();
@@ -318,28 +407,72 @@ impl Run<'_> {
             return Err(errs);
         }
         // An output port that a tri-state driver drives is a tri-state source of the instances.
-        let below: BTreeMap<u32, Vec<bool>> = self
-            .callees
-            .iter()
-            .flatten()
-            .map(|c| (c.word.raw(), c.tri_out.clone()))
-            .collect();
-        let outs_tri = tri_outputs(self.ir, m, &below);
+        let outs_tri = tri_outputs(self.ir, m, self.tri_below);
         let tri: BTreeSet<String> = outs_tri
             .iter()
             .filter(|(_, t)| *t)
             .map(|(n, _)| n.clone())
             .collect();
+        // Only a port of one leaf has a single enable, and not when its data can be z.
+        let single: BTreeSet<String> = md
+            .ports
+            .iter()
+            .zip(&leaves)
+            .filter(|(p, l)| p.dir == PortDir::Out && l.len() == 1 && !z_fed.contains(&p.var))
+            .map(|(p, l)| format!("{}{}", p.name, l[0].suffix))
+            .collect();
+        // A module that is instantiated exports the enable of each tri-state output that has
+        // one, as one more output port after the declared ones.
+        let (found, taken) = if self.instantiated && !self.is_top {
+            let tri1: BTreeSet<String> = tri.intersection(&single).cloned().collect();
+            export_enables(self.ir, m, &tri1, self.exports_below).map_err(one)?
+        } else {
+            (Vec::new(), BTreeSet::new())
+        };
+        let by_name: BTreeMap<&str, u32> = found.iter().map(|(n, j)| (n.as_str(), *j)).collect();
         for ((p, l), cp) in md.ports.iter().zip(&leaves).zip(&mut callee_ports) {
             cp.tri = p.dir == PortDir::Out
                 && l.iter()
                     .any(|leaf| tri.contains(&format!("{}{}", p.name, leaf.suffix)));
+            if !cp.tri {
+                continue;
+            }
+            let name = l.first().map(|leaf| format!("{}{}", p.name, leaf.suffix));
+            cp.en = match (&name, l.len()) {
+                (Some(n), 1) => by_name.get(n.as_str()).copied(),
+                _ => None,
+            };
+            if cp.en.is_none() {
+                cp.why = Some(if self.is_top {
+                    format!("module `{}` is also a top, so it exports no enable", md.def)
+                } else if l.len() != 1 {
+                    "the port has several leaves (an unpacked type), which have no single enable"
+                        .to_owned()
+                } else if z_fed.contains(&p.var) {
+                    "the data of its tri-state driver reads a net that can be z".to_owned()
+                } else if name.as_ref().is_some_and(|n| taken.contains(n)) {
+                    format!(
+                        "a port named `{}{}` already exists in its module",
+                        name.as_deref().unwrap_or(""),
+                        tristate::EN_SUFFIX
+                    )
+                } else {
+                    "it is not driven by one tri-state driver or one instance output that has an enable"
+                        .to_owned()
+                });
+            }
         }
+        let enable_at = |name: &str| by_name.get(name).copied();
+        let mut tri_out: Vec<bool> = outs_tri.iter().map(|(_, t)| *t).collect();
+        let mut exports: Vec<Option<u32>> = outs_tri.iter().map(|(n, _)| enable_at(n)).collect();
+        tri_out.resize(tri_out.len() + found.len(), false);
+        exports.resize(tri_out.len(), None);
         Ok(Callee {
             word: m,
             name: name.to_owned(),
             ports: callee_ports,
-            tri_out: outs_tri.iter().map(|(_, t)| *t).collect(),
+            tri_out,
+            exports,
         })
     }
 
@@ -508,6 +641,10 @@ impl Run<'_> {
                 input: pin.direction == PinDirection::Input,
                 widths: vec![1],
                 tri: false,
+                en: None,
+                why: None,
+                data: Vec::new(),
+                z: false,
             });
         }
         let callee = Callee {
@@ -515,6 +652,7 @@ impl Run<'_> {
             name: cell.to_owned(),
             ports,
             tri_out: Vec::new(),
+            exports: Vec::new(),
         };
         self.cells.insert(cell.to_owned(), callee.clone());
         Ok(callee)
@@ -561,6 +699,75 @@ fn tri_outputs(ir: &WordIr, m: WModuleId, below: &BTreeMap<u32, Vec<bool>>) -> V
             )
         })
         .collect()
+}
+
+/// The outputs that export an enable (name and output position) and the tri-state outputs that
+/// were skipped because the name of the enable port is taken.
+type Exported = (Vec<(String, u32)>, BTreeSet<String>);
+
+/// Adds to module `m` an output `<name>#en` for each tri-state output `name` of `tri` whose
+/// value has an enable (`tristate::enable_of`; `below` is the exports of the callees), after the
+/// existing outputs. A name that a port of the module already has is skipped. Returns the name
+/// and the output position of each new port, and the outputs that were skipped for the name.
+fn export_enables(
+    ir: &mut WordIr,
+    m: WModuleId,
+    tri: &BTreeSet<String>,
+    below: &BTreeMap<u32, Vec<Option<u32>>>,
+) -> Result<Exported, Diagnostic> {
+    use sc_word::OpKind;
+    let ports: Vec<_> = ir
+        .ops_of(m)
+        .into_iter()
+        .filter(|o| matches!(ir.op_kind(*o), OpKind::Output | OpKind::Input))
+        .collect();
+    // WRD0105: port names are unique across inputs and outputs.
+    let names: BTreeSet<String> = ports
+        .iter()
+        .map(|o| ir.str(sc_word::StrId::new(ir.op_attr(*o)[0])).to_owned())
+        .collect();
+    let mut at = u32::try_from(
+        ports
+            .iter()
+            .filter(|o| ir.op_kind(**o) == OpKind::Output)
+            .count(),
+    )
+    .unwrap_or(u32::MAX);
+    let mut found: Vec<(String, ValueId)> = Vec::new();
+    let mut taken = BTreeSet::new();
+    for o in ports.iter().filter(|o| ir.op_kind(**o) == OpKind::Output) {
+        let name = ir.str(sc_word::StrId::new(ir.op_attr(*o)[0])).to_owned();
+        if !tri.contains(&name) {
+            continue;
+        }
+        if names.contains(&format!("{name}{}", tristate::EN_SUFFIX)) {
+            taken.insert(name);
+            continue;
+        }
+        let en = ir
+            .op_args(*o)
+            .first()
+            .and_then(|v| tristate::enable_of(ir, *v, below));
+        if let Some(en) = en {
+            found.push((name, en));
+        }
+    }
+    let mut out = Vec::new();
+    for (name, en) in found {
+        let port = format!("{name}{}", tristate::EN_SUFFIX);
+        ir.add_op(
+            m,
+            OpSpec::Output {
+                name: &port,
+                value: en,
+            },
+            None,
+            None,
+        )?;
+        out.push((name, at));
+        at += 1;
+    }
+    Ok((out, taken))
 }
 
 /// The `input` ops of the input ports, one per leaf, and the drivers of their variables.
@@ -790,9 +997,10 @@ fn instance(
     cx: &mut Cx<'_>,
     d: &mut Drivers<'_>,
     layouts: &Layouts,
-    inst: &Inst,
-    call: &Call,
+    (inst, call): (&Inst, &Call),
+    out_k: usize,
 ) -> Result<(), Diagnostic> {
+    let mut done = 0;
     let span = &inst.span;
     let mut args: Vec<ValueId> = Vec::new();
     for (port, conn) in call.callee.ports.iter().zip(&call.conns) {
@@ -879,6 +1087,8 @@ fn instance(
         let Some(lhs) = conn else {
             continue;
         };
+        d.at_output(out_k + done);
+        done += 1;
         let value = if let [one] = leaves.as_slice() {
             ValueId::new(*one)
         } else {

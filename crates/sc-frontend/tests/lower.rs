@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 71] = [
+const RECORDED: [&str; 73] = [
     "arrays",
     "case_inside_value_range",
     "casez_casex_inside",
@@ -88,6 +88,8 @@ const RECORDED: [&str; 71] = [
     "struct_member_init",
     "too_many_errors",
     "tristate",
+    "tristate_var_output",
+    "tristate_var_plain",
     "unpacked_array_slice",
     "unsupported_mix",
     "unsupported_ports",
@@ -99,7 +101,7 @@ const RECORDED: [&str; 71] = [
 /// The recorded cases without a golden, with the first error code of their lowering, or
 /// `exchange:<name>` for a case whose exchange holds an error diagnostic, which the commands
 /// refuse before lowering; `<name>` is the slang name of the first one.
-const NO_GOLDEN: [(&str, &str); 36] = [
+const NO_GOLDEN: [(&str, &str); 37] = [
     ("clog2_runtime", "RTL0302"),
     ("const_xz", "RTL0201"),
     ("dpi", "RTL0302"),
@@ -138,6 +140,7 @@ const NO_GOLDEN: [(&str, &str); 36] = [
         "exchange:ConstEvalNonConstVariable",
     ),
     ("too_many_errors", "exchange:UndeclaredIdentifier"),
+    ("tristate_var_output", "RTL0261"),
     ("unsupported_mix", "RTL0302"),
     ("unsupported_ports", "RTL0302"),
     ("unsupported_range", "RTL0302"),
@@ -337,6 +340,41 @@ fn static_reads_name_the_x_or_z_path_of_a_case_only_when_there_is_one() {
     );
     // A function without a `case` has no such path to name.
     assert!(!msg("static_two_calls").contains("x or z"));
+}
+
+#[test]
+fn a_tristate_output_that_is_a_variable_carries_the_inputs_of_its_data() {
+    // `output logic y; assign y = en ? d : 'z;` twice on one bus, `d` of u0 an undriven net.
+    let errs = lower(
+        &recorded("tristate_var_output"),
+        &LowerOptions::defaults(),
+        None,
+    )
+    .unwrap_err();
+    let errs: Vec<_> = errs
+        .iter()
+        .filter(|d| d.severity() == Severity::Error)
+        .collect();
+    assert_eq!(errs.len(), 1, "{errs:#?}");
+    assert_eq!(errs[0].code().as_str(), "RTL0261");
+    assert_eq!(
+        errs[0].message,
+        "the data of the instance `u0` at tristate_var_output.sv:407..435, one of the tri-state drivers of `bus`, reads its input port `d`, whose connection reads `b`, which can be z"
+    );
+    // A plain output that is a variable is never z, whatever it reads: the drivers merge.
+    let l = lower(
+        &recorded("tristate_var_plain"),
+        &LowerOptions::defaults(),
+        None,
+    )
+    .unwrap();
+    assert!(
+        l.diags.iter().any(|d| d.code().as_str() == "RTL0247"
+            && d.message
+                .starts_with("bits [3:0] of `bus` have 2 tri-state drivers")),
+        "{:#?}",
+        l.diags
+    );
 }
 
 #[test]

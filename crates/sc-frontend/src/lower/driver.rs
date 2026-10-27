@@ -33,7 +33,7 @@ use super::tristate;
 use super::{Cx, Reads, file_path, location, needed_error};
 use crate::codes::{
     RTL0202, RTL0203, RTL0217, RTL0230, RTL0245, RTL0246, RTL0247, RTL0248, RTL0249, RTL0252,
-    WIDTH_RULE,
+    RTL0261, WIDTH_RULE,
 };
 use crate::exchange::model::{Exchange, Module, PortDir, Span, Var, VarKind};
 
@@ -76,6 +76,16 @@ struct Unit {
     what: String,
     /// Whether it is a tri-state driver.
     tri: bool,
+    /// For an instance output: the output of the callee that is its enable, if the callee
+    /// exports one.
+    en: Option<u32>,
+    /// For an instance output: the input ports (name and connection, an expression) that the
+    /// data of the output reads through continuous assignments of the callee.
+    data: Vec<(String, u32)>,
+    /// For an instance output: whether the callee output can be z by itself.
+    z: bool,
+    /// For an instance output without an enable: why the callee gives none.
+    why: Option<String>,
     /// The right side of a continuous assignment or a net declaration assignment.
     rhs: Option<u32>,
 }
@@ -119,6 +129,17 @@ struct VarState {
 pub(crate) struct OutConn {
     /// Whether the output is driven by a tri-state driver inside the instance.
     pub tri: bool,
+    /// The output of the callee that is the enable of that driver, if it has one
+    /// (`lower::tristate`).
+    pub en: Option<u32>,
+    /// The input ports that the data of the output reads through continuous assignments of
+    /// the callee: the name of each and its connection, an expression of the module. For a
+    /// tri-state output the enable is not data.
+    pub data: Vec<(String, u32)>,
+    /// Whether the output can be z inside the callee (`Drivers::can_be_z`).
+    pub z: bool,
+    /// Why the callee gives no enable, when the output is tri-state and has none.
+    pub why: Option<String>,
     /// The left side, an expression of the module.
     pub lhs: u32,
     /// Where the instance is.
@@ -174,6 +195,15 @@ pub(crate) struct Drivers<'a> {
     /// module, in the order of `declaration_assigns` and of `Module::assigns`.
     decl_units: Vec<u32>,
     assign_units: Vec<u32>,
+    /// The unit of each output connection of an instance, in the order of `outs` of `plan`.
+    out_units: Vec<u32>,
+    /// The variables whose tri-state driver has data that reads a net that can be z.
+    tainted: BTreeSet<u32>,
+    /// The nets that can be z (`z_nets`).
+    z: BTreeSet<u32>,
+    /// The nets that continuous assignments and instance outputs drive, with the variables
+    /// that their data reads: target -> sources (`edges`).
+    sources: BTreeMap<u32, Vec<u32>>,
     /// The unit whose value is being driven in pass 2.
     current: u32,
     /// The `tristate` ops of the drivers that were merged: nothing reads them any more.
@@ -202,12 +232,15 @@ impl<'a> Drivers<'a> {
     /// Returns the drivers and the errors of the plan: `RTL0202` for each pair of writers of
     /// the same bits, `RTL0222` for a variable with too much storage, `RTL0302` for an `inout`
     /// port, and the errors of the left sides. The drivers are usable when there are errors,
-    /// so that the second pass reports its own.
+    /// so that the second pass reports its own. `exports` says that instances of the module
+    /// need what its outputs read (`data_inputs`, `can_be_z`).
+    #[allow(clippy::too_many_lines, reason = "one sequence over the kinds of unit")]
     pub(crate) fn plan(
         cx: &mut Cx<'_>,
         layouts: &'a Layouts,
         procs: &[ProcUnit],
         outs: &[OutConn],
+        exports: bool,
     ) -> (Drivers<'a>, Vec<Diagnostic>) {
         let md = cx.md;
         let mut d = Drivers {
@@ -221,6 +254,10 @@ impl<'a> Drivers<'a> {
             merges: Vec::new(),
             decl_units: Vec::new(),
             assign_units: Vec::new(),
+            out_units: Vec::new(),
+            tainted: BTreeSet::new(),
+            z: BTreeSet::new(),
+            sources: BTreeMap::new(),
             current: 0,
             merged_ops: Vec::new(),
         };
@@ -233,6 +270,10 @@ impl<'a> Drivers<'a> {
                 span: *span,
                 what,
                 tri: false,
+                en: None,
+                data: Vec::new(),
+                z: false,
+                why: None,
                 rhs: None,
             });
             u32::try_from(d.units.len() - 1).unwrap_or(u32::MAX)
@@ -305,11 +346,22 @@ impl<'a> Drivers<'a> {
                 &o.span,
                 format!("the instance `{}`", o.inst),
             );
-            d.units[u as usize].tri = o.tri;
+            d.set_out(u, o);
             d.add_writes(cx, o.lhs, u, &mut writes, &mut errors);
         }
-        d.settle(cx, writes, &mut errors);
+        d.settle(cx, writes, exports, &mut errors);
         (d, errors)
+    }
+
+    /// Unit `u` is the output connection `o` of an instance.
+    fn set_out(&mut self, u: u32, o: &OutConn) {
+        let unit = &mut self.units[u as usize];
+        unit.tri = o.tri;
+        unit.en = o.en;
+        unit.data.clone_from(&o.data);
+        unit.z = o.z;
+        unit.why.clone_from(&o.why);
+        self.out_units.push(u);
     }
 
     /// Unit `u` is driven by expression `rhs`; it is a tri-state driver if that is one.
@@ -320,17 +372,22 @@ impl<'a> Drivers<'a> {
     }
 
     /// The end of the plan: groups the tri-state drivers, finds the overlaps and cuts the
-    /// variables at the ends of `writes`.
+    /// variables at the ends of `writes`. The nets that can be z and the sources of the nets
+    /// are found only when a merge or a tri-state driver needs them or when the module
+    /// `exports` what its outputs read.
     fn settle(
         &mut self,
         cx: &Cx<'_>,
         mut writes: Vec<(u32, u32, u32, u32)>,
+        exports: bool,
         errors: &mut Vec<Diagnostic>,
     ) {
         writes.sort_unstable();
         let all = writes.clone();
         self.group_tristate(cx, &mut writes, errors);
-        self.z_data(cx, &all, errors);
+        if exports || !self.merges.is_empty() || self.units.iter().any(|u| u.tri) {
+            self.z_data(cx, &all, errors);
+        }
         self.overlaps(cx, &writes, errors);
         self.cut(&writes);
         // A plan with errors drives every piece as a single driver would, so that pass 2 reports
@@ -400,7 +457,7 @@ impl<'a> Drivers<'a> {
     /// Finds the tri-state drivers that write exactly the same bits of a `wire` or `tri` net
     /// (IEEE 1800-2023 6.6.1) and keeps one write of each such group in `writes`, so that the
     /// group is one writer of its bits. A group with a tri-state output of an instance is
-    /// `RTL0246`, because its enable is not visible here.
+    /// `RTL0246` when the instance does not give the enable (`lower::tristate`).
     fn group_tristate(
         &mut self,
         cx: &Cx<'_>,
@@ -432,19 +489,21 @@ impl<'a> Drivers<'a> {
                 continue;
             }
             drop.extend(members[1..].iter().map(|u| (var, lo, hi, *u)));
-            let inst = members
-                .iter()
-                .copied()
-                .find(|u| self.units[*u as usize].kind == DriverKind::Inst);
+            // An instance output merges when its callee exports the enable.
+            let inst = members.iter().copied().find(|u| {
+                let un = &self.units[*u as usize];
+                un.kind == DriverKind::Inst && un.en.is_none()
+            });
             if let Some(i) = inst {
                 let other = members.iter().copied().find(|u| *u != i).unwrap_or(i);
-                errors.push(self.pair_error(
-                    cx,
-                    RTL0246,
-                    var,
-                    (lo, hi),
-                    (other.min(i), other.max(i)),
-                ));
+                let mut e =
+                    self.pair_error(cx, RTL0246, var, (lo, hi), (other.min(i), other.max(i)));
+                let un = &self.units[i as usize];
+                if let Some(why) = &un.why {
+                    use std::fmt::Write as _;
+                    let _ = write!(e.message, "; {} gives no enable because {why}", un.what);
+                }
+                errors.push(e);
             } else {
                 self.merges.push(Merge {
                     var,
@@ -493,68 +552,184 @@ impl<'a> Drivers<'a> {
         }
     }
 
-    /// `RTL0249` for each driver of a merge whose data reads a net that can be z. The driver
-    /// would count as x where it is enabled, and the priority mux would use its data instead of
-    /// leaving the net to the other drivers. A net can be z when some of its bits are undriven
-    /// or driven by a tri-state driver, or by an assignment that reads such a net. `all` is every
-    /// write of the module, sorted.
-    fn z_data(&mut self, cx: &Cx<'_>, all: &[(u32, u32, u32, u32)], errors: &mut Vec<Diagnostic>) {
-        if self.merges.is_empty() {
-            return;
+    /// Tells `drive` which output connection of an instance it drives for: connection `k`, in
+    /// the order of the instances and of their output ports.
+    pub(crate) fn at_output(&mut self, k: usize) {
+        if let Some(u) = self.out_units.get(k) {
+            self.current = *u;
         }
-        let z = self.z_nets(cx, all);
+    }
+
+    /// The variables that the data of each unit reads, by unit: for an assignment the reads of
+    /// its right side (of the data alone for a tri-state driver), for an instance output the
+    /// reads of the connections of the input ports that its data reads in the callee, with the
+    /// position of the port in `Unit::data`. The enable of a tri-state driver is not data.
+    fn data_reads(
+        &self,
+        cx: &Cx<'_>,
+        errors: &mut Vec<Diagnostic>,
+    ) -> Vec<Vec<(Option<usize>, u32)>> {
+        let mut out = Vec::with_capacity(self.units.len());
+        for un in &self.units {
+            let mut found: Vec<(Option<usize>, u32)> = Vec::new();
+            let mut add = |port: Option<usize>, e: u32| match tristate::reads(cx, e) {
+                Ok(r) => found.extend(r.into_iter().map(|v| (port, v))),
+                Err(d) => errors.push(d),
+            };
+            if let Some(rhs) = un.rhs {
+                // A pattern that fails to read is reported when the assignment is lowered; all
+                // of its reads are taken then.
+                match tristate::pattern(cx, rhs) {
+                    Ok(Some(driver)) => add(None, driver.data),
+                    _ => add(None, rhs),
+                }
+            }
+            for (k, (_, e)) in un.data.iter().enumerate() {
+                add(Some(k), *e);
+            }
+            out.push(found);
+        }
+        out
+    }
+
+    /// `RTL0249` for each assignment of a merge, and `RTL0261` for each instance output of a
+    /// merge, whose data reads a net that can be z. The driver would count as x where it is
+    /// enabled, and the priority mux would use its data instead of leaving the net to the other
+    /// drivers. Also records the variables that such a tri-state driver drives (`z_fed`), and the
+    /// sources of each net for `data_inputs`. `all` is every write of the module, sorted.
+    fn z_data(&mut self, cx: &Cx<'_>, all: &[(u32, u32, u32, u32)], errors: &mut Vec<Diagnostic>) {
+        let reads = self.data_reads(cx, errors);
+        self.z_nets(cx, all, &reads);
+        // The tri-state drivers whose data can be z, as unit -> the port and the variable read.
+        let mut bad: BTreeMap<u32, (Option<usize>, u32)> = BTreeMap::new();
+        for ((u, un), r) in (0u32..).zip(&self.units).zip(&reads) {
+            let checked = if un.kind == DriverKind::Inst {
+                un.tri && un.en.is_some()
+            } else {
+                un.tri
+            };
+            if !checked {
+                continue;
+            }
+            if let Some(&found) = r.iter().find(|(_, v)| self.z.contains(v)) {
+                bad.insert(u, found);
+            }
+        }
+        for &(var, _, _, unit) in all {
+            if bad.contains_key(&unit) {
+                self.tainted.insert(var);
+            }
+        }
+        let name = |v: u32| cx.md.vars.get(v as usize).map_or("?", |v| v.name.as_str());
         for m in &self.merges {
             for &u in &m.units {
+                let Some(&(port, read)) = bad.get(&u) else {
+                    continue;
+                };
                 let un = &self.units[u as usize];
-                let Some(rhs) = un.rhs else { continue };
-                let Ok(Some(driver)) = tristate::pattern(cx, rhs) else {
-                    continue;
-                };
-                let Ok(reads) = tristate::reads(cx, driver.data) else {
-                    continue;
-                };
-                let Some(bad) = reads.into_iter().find(|r| z.contains(r)) else {
-                    continue;
-                };
-                let (net, bad) = (
-                    cx.md
-                        .vars
-                        .get(m.var as usize)
-                        .map_or("?", |v| v.name.as_str()),
-                    cx.md
-                        .vars
-                        .get(bad as usize)
-                        .map_or("?", |v| v.name.as_str()),
-                );
-                errors.push(
-                    Diagnostic::new(
-                        RTL0249,
+                let (net, read) = (name(m.var), name(read));
+                let d = match port.and_then(|k| un.data.get(k)) {
+                    Some((port, _)) => Diagnostic::new(
+                        RTL0261,
                         format!(
-                            "the data of {} at {}, one of the tri-state drivers of `{net}`, reads `{bad}`, which can be z",
+                            "the data of {} at {}, one of the tri-state drivers of `{net}`, reads its input port `{port}`, whose connection reads `{read}`, which can be z",
                             un.what,
                             at(cx, &un.span)
                         ),
                     )
-                    .at(location(cx.ex, &un.span))
-                    .with_payload(serde_json::json!({ "variable": net, "reads": bad })),
-                );
+                    .with_payload(
+                        serde_json::json!({ "variable": net, "port": port, "reads": read }),
+                    ),
+                    None => Diagnostic::new(
+                        RTL0249,
+                        format!(
+                            "the data of {} at {}, one of the tri-state drivers of `{net}`, reads `{read}`, which can be z",
+                            un.what,
+                            at(cx, &un.span)
+                        ),
+                    )
+                    .with_payload(serde_json::json!({ "variable": net, "reads": read })),
+                };
+                errors.push(d.at(location(cx.ex, &un.span)));
             }
         }
     }
 
-    /// The nets that can be z: some of their bits are undriven or driven by a tri-state driver,
-    /// or by an assignment that reads such a net. `all` is every write of the module, sorted.
-    fn z_nets(&mut self, cx: &Cx<'_>, all: &[(u32, u32, u32, u32)]) -> BTreeSet<u32> {
+    /// The variables whose tri-state driver has data that reads a net that can be z. A module
+    /// exports no enable for an output among them (see `lower::tristate`).
+    pub(crate) fn z_fed(&self) -> &BTreeSet<u32> {
+        &self.tainted
+    }
+
+    /// Whether `var` is a net that can be z (`z_nets`).
+    pub(crate) fn can_be_z(&self, var: u32) -> bool {
+        self.z.contains(&var)
+    }
+
+    /// The input ports that the data of each of `outs` reads through continuous assignments and
+    /// instance outputs of the module: the values of `ports` (input port variable -> port) that
+    /// a walk back over the sources of nets reaches, sorted. The walk starts at the sources of
+    /// the output, a net or a variable that a tri-state driver drives (a plain variable is never
+    /// z, so its output reads nothing), and stops at a variable and at a procedure, like
+    /// `z_nets`; it leaves out the enable of a tri-state driver. The set of each net is found
+    /// once, by strongly connected component in reverse topological order (Tarjan, with an
+    /// explicit stack), so a cone that several outputs share is walked once and a loop of nets
+    /// gets the union of its members.
+    pub(crate) fn data_inputs(
+        &self,
+        cx: &Cx<'_>,
+        outs: &[u32],
+        ports: &BTreeMap<u32, usize>,
+    ) -> Vec<Vec<usize>> {
+        let succ = |v: u32| -> &[u32] {
+            if cx.md.vars.get(v as usize).is_some_and(|x| is_net(x.kind)) {
+                self.sources.get(&v).map_or(&[], Vec::as_slice)
+            } else {
+                &[]
+            }
+        };
+        let mut sccs = Sccs::default();
+        let mut out = Vec::with_capacity(outs.len());
+        for &o in outs {
+            let mut found: BTreeSet<usize> = BTreeSet::new();
+            for &s in self.sources.get(&o).into_iter().flatten() {
+                let c = sccs.visit(s, &succ, ports);
+                found.extend(sccs.sets[c].iter().copied());
+            }
+            out.push(found.into_iter().collect());
+        }
+        out
+    }
+
+    /// Finds the nets that can be z: some of their bits are undriven or driven by a tri-state
+    /// driver or by an instance output that can be z in its module, or the data of an assignment
+    /// or of an instance output that drives them reads such a net (`reads`, by unit). Keeps them
+    /// in `z`, and the sources of each net and of each variable that a tri-state driver drives
+    /// in `sources`. `all` is every write of the module, sorted.
+    fn z_nets(
+        &mut self,
+        cx: &Cx<'_>,
+        all: &[(u32, u32, u32, u32)],
+        reads: &[Vec<(Option<usize>, u32)>],
+    ) {
         let mut z: BTreeSet<u32> = BTreeSet::new();
         // The nets that assignments drive from other nets: reader -> the nets written.
         let mut feeds: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         let mut covered: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
         for &(var, lo, hi, unit) in all {
-            if !cx.md.vars.get(var as usize).is_some_and(|v| is_net(v.kind)) {
+            let net = cx.md.vars.get(var as usize).is_some_and(|v| is_net(v.kind));
+            let u = &self.units[unit as usize];
+            // A variable is never z, but the data of a tri-state driver of a variable is data
+            // of the output port that the variable is: its sources seed `data_inputs`.
+            if net || u.tri {
+                for &(_, r) in &reads[unit as usize] {
+                    self.sources.entry(var).or_default().push(r);
+                }
+            }
+            if !net {
                 continue;
             }
-            let u = &self.units[unit as usize];
-            if u.tri {
+            if u.tri || u.z {
                 z.insert(var);
             }
             // The sorted writes of a variable: the bits below `end` are covered.
@@ -566,10 +741,8 @@ impl<'a> Drivers<'a> {
                 z.insert(var);
                 c.1 = hi;
             }
-            if let Some(Ok(reads)) = u.rhs.map(|r| tristate::reads(cx, r)) {
-                for r in reads {
-                    feeds.entry(r).or_default().push(var);
-                }
+            for &(_, r) in &reads[unit as usize] {
+                feeds.entry(r).or_default().push(var);
             }
         }
         // Bits above the last write are undriven (those below the first are a gap above).
@@ -593,7 +766,7 @@ impl<'a> Drivers<'a> {
                 }
             }
         }
-        z
+        self.z = z;
     }
 
     /// `RTL0202` for each write that starts inside an earlier write of the same variable.
@@ -1054,7 +1227,13 @@ impl Drivers<'_> {
         (low, width): (u32, u32),
         span: &Span,
     ) -> Result<(), Diagnostic> {
-        let (part, ops) = tristate::split(cx, value, low, width, span)?;
+        let (part, ops) = tristate::split(
+            cx,
+            value,
+            (low, width),
+            self.units[self.current as usize].en,
+            span,
+        )?;
         self.merged_ops.extend(ops);
         let slot = self.merges[merge as usize]
             .units
@@ -1382,5 +1561,145 @@ impl Drivers<'_> {
                 .map(|c| cx.md.vars[self.phs[*c].1 as usize].name.clone())
                 .collect::<Vec<_>>(),
         }))
+    }
+}
+
+/// The strongly connected components of the graph of net sources that `Drivers::data_inputs`
+/// walks, each with the input ports that it reaches.
+#[derive(Default)]
+struct Sccs {
+    /// The Tarjan index and low link of each visited variable.
+    index: BTreeMap<u32, (u32, u32)>,
+    /// The component of each variable whose component is done.
+    comp: BTreeMap<u32, usize>,
+    /// The input ports that each component reaches.
+    sets: Vec<BTreeSet<usize>>,
+    stack: Vec<u32>,
+    next: u32,
+}
+
+impl Sccs {
+    /// The component of `root`, after finding the components that it reaches; `succ` gives the
+    /// sources of a variable. Iterative, so a long chain of nets does not recurse.
+    fn visit<'g>(
+        &mut self,
+        root: u32,
+        succ: &impl Fn(u32) -> &'g [u32],
+        ports: &BTreeMap<u32, usize>,
+    ) -> usize {
+        if let Some(c) = self.comp.get(&root) {
+            return *c;
+        }
+        // (variable, position of its next source)
+        let mut calls: Vec<(u32, usize)> = Vec::new();
+        self.open(root);
+        calls.push((root, 0));
+        while let Some(&(v, k)) = calls.last() {
+            if let Some(&w) = succ(v).get(k) {
+                if let Some(top) = calls.last_mut() {
+                    top.1 += 1;
+                }
+                if self.comp.contains_key(&w) {
+                    continue;
+                }
+                // Open and not done: on the stack, a loop.
+                if let Some(&(wi, _)) = self.index.get(&w) {
+                    self.lower(v, wi);
+                } else {
+                    self.open(w);
+                    calls.push((w, 0));
+                }
+                continue;
+            }
+            calls.pop();
+            let (vi, vl) = self.index.get(&v).copied().unwrap_or((0, 0));
+            if let Some(&(p, _)) = calls.last() {
+                self.lower(p, vl);
+            }
+            if vi == vl {
+                self.close(v, succ, ports);
+            }
+        }
+        self.comp.get(&root).copied().unwrap_or(0)
+    }
+
+    fn open(&mut self, v: u32) {
+        self.index.insert(v, (self.next, self.next));
+        self.next += 1;
+        self.stack.push(v);
+    }
+
+    fn lower(&mut self, v: u32, to: u32) {
+        if let Some(e) = self.index.get_mut(&v) {
+            e.1 = e.1.min(to);
+        }
+    }
+
+    /// Pops the component whose root is `v` and gives it the ports of its members and of the
+    /// components that they reach, which are done.
+    fn close<'g>(
+        &mut self,
+        v: u32,
+        succ: &impl Fn(u32) -> &'g [u32],
+        ports: &BTreeMap<u32, usize>,
+    ) {
+        let c = self.sets.len();
+        let mut members = Vec::new();
+        while let Some(w) = self.stack.pop() {
+            self.comp.insert(w, c);
+            members.push(w);
+            if w == v {
+                break;
+            }
+        }
+        let mut set = BTreeSet::new();
+        for &w in &members {
+            if let Some(p) = ports.get(&w) {
+                set.insert(*p);
+            }
+            for s in succ(w) {
+                if let Some(&d) = self.comp.get(s)
+                    && d != c
+                {
+                    set.extend(self.sets[d].iter().copied());
+                }
+            }
+        }
+        self.sets.push(set);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::Sccs;
+
+    #[test]
+    fn components_give_each_net_the_ports_it_reaches() {
+        // Sources: 10 <- 11 <- 12 <- 11 (a loop of 11 and 12), 12 <- 1 (port 0); 13 <- 12 and
+        // 2 (port 1), a cone shared with 10; 14 <- 15 <- 14, a loop that reaches no port.
+        let g: BTreeMap<u32, Vec<u32>> = BTreeMap::from([
+            (10, vec![11]),
+            (11, vec![12]),
+            (12, vec![11, 1]),
+            (13, vec![12, 2]),
+            (14, vec![15]),
+            (15, vec![14]),
+        ]);
+        let succ = |v: u32| -> &[u32] { g.get(&v).map_or(&[], Vec::as_slice) };
+        let ports = BTreeMap::from([(1, 0), (2, 1)]);
+        let mut s = Sccs::default();
+        let set = |s: &mut Sccs, v| {
+            let c = s.visit(v, &succ, &ports);
+            s.sets[c].iter().copied().collect::<Vec<usize>>()
+        };
+        assert_eq!(set(&mut s, 10), [0]);
+        assert_eq!(set(&mut s, 13), [0, 1]);
+        assert_eq!(set(&mut s, 12), [0]);
+        assert_eq!(s.comp[&11], s.comp[&12], "a loop is one component");
+        assert_eq!(set(&mut s, 14), [] as [usize; 0]);
+        // Each variable is visited once: 10, 11, 12, 1, 13, 2, 14, 15.
+        assert_eq!(s.next, 8);
     }
 }

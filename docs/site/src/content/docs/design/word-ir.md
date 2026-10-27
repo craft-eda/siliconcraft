@@ -48,7 +48,7 @@ The `reg` flags are bit 0 enable, bit 1 reset, bit 2 asynchronous reset. Bit 2 w
 - `mux` picks `t` when `sel` is 1.
 - `onehot_mux` gives `d_i` when exactly one bit `i` of `sel` is set. With zero, or two or more, bits set the value is a don't-care. Lowering uses the AND-OR value: the OR of `d_i` over the set bits `sel[i]`.
 - `dontcare` may take any value. Lowering picks the lowest-cost value, ties to 0.
-- `tristate` is `en ? data : dontcare` inside a module and a high-impedance driver at an output port. A value has one driver; how the frontend merges several RTL drivers of a net into one `tristate` is on the RTL lowering page.
+- `tristate` is `en ? data : dontcare` inside a module and a high-impedance driver at an output port. A value has one driver; how the frontend merges several RTL drivers of a net into one `tristate`, and how a module exports the enable of a tri-state output as the extra output port `<port>#en` so that instances can be merged, is on the RTL lowering page. That port is an ordinary output: it follows the declared outputs, and the operands of an `inst` are unchanged.
 - `reg` is rising-edge. Reset has priority over enable. A falling edge or an active-low control is a `not` on the operand. A register with no reset has an unknown initial value.
 - `latch` is transparent while `en` is 1.
 - `clock_gate` is `clk & latch(en | te)`, with the latch transparent while `clk` is 0. `te` is required: tie it to `const 0`.

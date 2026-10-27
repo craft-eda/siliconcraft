@@ -14,20 +14,56 @@
 //! don't care in the two-state Word IR, so the priority is one choice of it. The chain is not a
 //! `onehot_mux`: that op makes two or more enables a don't care, which would also free the case
 //! of enabled drivers that agree, and Table 6-2 gives their common value. The data of a driver
-//! may not read a net that can be z (`RTL0249`): a z there is no data. The drivers are collected
-//! in `driver`.
-use std::collections::BTreeSet;
+//! may not read a net that can be z (`RTL0249`, `RTL0261` for an instance output): a z there is
+//! no data. The drivers are collected in `driver`.
+//!
+//! An instance output can be one of the drivers. The enable of the driver is inside the callee,
+//! so a callee that some module instantiates exports it as one more `output` port, `<port>#en`
+//! (`EN_SUFFIX`), after its declared ports: the enable of the `tristate` that drives the output,
+//! or the enable that an instance below gives for it. An `inst` op then has the enable as one
+//! more result, and `split` reads the enable and the data of such an output like those of a
+//! `tristate` op. An output that has no single enable (a `concat` of tri-state parts, a port of
+//! several leaves) exports none and stays `RTL0246`. The declared ports and the operands of an
+//! `inst` op do not change, so instance operand `i` is still input port `i`. The data of an
+//! instance output reads only the connections of the input ports that the callee records for it
+//! (`Drivers::data_inputs`).
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
-use sc_word::{OpId, OpKind, OpSpec, ValueId};
+use sc_word::{OpId, OpKind, OpSpec, ValueId, WordIr};
 
-use super::Cx;
 use super::expr::support::{emit_op, expr_kids, expr_node, slice_value, truth_value};
 use super::expr::z_const;
+use super::{Cx, location};
 use crate::codes::RTL0252;
 use crate::exchange::model::{ConvKind, Expr, Span};
 
 type R<T> = Result<T, Diagnostic>;
+
+/// The end of the name of the output port that exports the enable of the tri-state output of
+/// the same name. A module with a port of that name exports none for the port.
+pub(super) const EN_SUFFIX: &str = "#en";
+
+/// The enable of the tri-state value `v` of a module: the enable of its `tristate` op, or the
+/// result of an `inst` op that is the enable port of the callee output that `v` is. `exports`
+/// holds, per module (by raw id), the position of the enable port of each output of the module.
+pub(super) fn enable_of(
+    ir: &WordIr,
+    v: ValueId,
+    exports: &BTreeMap<u32, Vec<Option<u32>>>,
+) -> Option<ValueId> {
+    let op = ir.value_op(v);
+    match ir.op_kind(op) {
+        OpKind::Tristate => ir.op_args(op).first().copied(),
+        OpKind::Inst => {
+            let start = ir.op_results(op).start;
+            let k = v.raw().checked_sub(start)? as usize;
+            let en = (*exports.get(&ir.op_attr(op)[0])?.get(k)?)?;
+            Some(ValueId::new(start + en))
+        }
+        _ => None,
+    }
+}
 
 /// The parts of a tri-state driver: `cond ? data : 'z`, or `cond ? 'z : data` when `inverted`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,17 +148,19 @@ pub(super) fn drive(cx: &mut Cx<'_>, d: &Driver, cond: ValueId, data: ValueId) -
 pub(super) fn split(
     cx: &mut Cx<'_>,
     value: ValueId,
-    low: u32,
-    width: u32,
+    (low, width): (u32, u32),
+    en_port: Option<u32>,
     span: &Span,
 ) -> R<((ValueId, ValueId), Vec<OpId>)> {
     let mut op = cx.ir.value_op(value);
+    let mut whole = value;
     let mut at = low;
     let mut ops = Vec::new();
     if cx.ir.op_kind(op) == OpKind::Slice {
         at += cx.ir.op_attr(op)[0];
         ops.push(op);
-        op = cx.ir.value_op(cx.ir.op_args(op)[0]);
+        whole = cx.ir.op_args(op)[0];
+        op = cx.ir.value_op(whole);
     }
     let args = cx.ir.op_args(op);
     match (cx.ir.op_kind(op), args.as_slice()) {
@@ -131,6 +169,16 @@ pub(super) fn split(
             ops.push(op);
             Ok(((en, slice_value(cx, data, at, width, span)?), ops))
         }
+        (OpKind::Inst, _) => match en_port {
+            Some(j) => {
+                let en = ValueId::new(cx.ir.op_results(op).start + j);
+                Ok(((en, slice_value(cx, whole, at, width, span)?), ops))
+            }
+            None => Err(
+                Diagnostic::new(RTL0252, "an instance output does not export its enable")
+                    .at(location(cx.ex, span)),
+            ),
+        },
         _ => Err(Diagnostic::new(
             RTL0252,
             "a tri-state driver does not give a tri-state value",

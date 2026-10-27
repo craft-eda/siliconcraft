@@ -1,0 +1,20 @@
+sc.word 1
+module "drv" {
+  %0 = input "en" : i1 loc "test.sv" 0..0
+  %1 = input "d" : i4 loc "test.sv" 0..0
+  %2 = tristate %0, %1 : i4 loc "test.sv" 0..0
+  output "y" %2 loc "test.sv" 0..0
+  output "y#en" %0
+}
+module "top" {
+  %0 = input "e0" : i1 loc "test.sv" 0..0
+  %1 = input "d0" : i4 loc "test.sv" 0..0
+  %2 = input "e1" : i1 loc "test.sv" 0..0
+  %3 = input "d1" : i4 loc "test.sv" 0..0
+  %4, %5 = inst "drv" "u0" (%0, %1) : i4, i1 loc "test.sv" 0..0
+  %6, %7 = inst "drv" "u1" (%2, %3) : i4, i1 loc "test.sv" 0..0
+  %8 = mux %5, %4, %6 : i4 loc "test.sv" 0..0
+  %9 = or %5, %7 : i1 loc "test.sv" 0..0
+  %10 = tristate %9, %8 : i4 loc "test.sv" 0..0
+  output "y" %10 loc "test.sv" 0..0
+}

@@ -12,9 +12,9 @@ use sc_api::diag::{Diagnostic, Severity};
 use sc_db::Design;
 use sc_word::{OpKind, VerifyOptions};
 
-use crate::codes::{RTL0201, RTL0202, RTL0245, RTL0246, RTL0247, RTL0248, RTL0249};
+use crate::codes::{RTL0201, RTL0202, RTL0245, RTL0246, RTL0247, RTL0248, RTL0249, RTL0261};
 use crate::exchange::build::{ExBuilder, ModBuilder, span};
-use crate::exchange::model::{BinOp, Exchange, Expr, VarKind};
+use crate::exchange::model::{BinOp, Edge, Exchange, Expr, VarKind};
 use crate::lower::eval::{Built, Dc, OPTS, eval};
 use crate::lower::{Lowered, lower};
 
@@ -691,14 +691,35 @@ fn two_instances(tri_second: bool) -> Exchange {
 }
 
 #[test]
-fn tristate_through_instances_is_rtl0246() {
-    let d = errors(&two_instances(true));
-    assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code(), RTL0246);
+fn two_instances_on_one_bus_merge() {
+    let l = lowered(&two_instances(true));
+    let b = built(&l);
+    // The callee exports its enable, the top merges the two instances like two assigns.
+    assert_eq!(b.count(OpKind::Inst), 2);
+    assert_eq!(b.count(OpKind::Tristate), 1);
+    assert_eq!(b.count(OpKind::Mux), 1);
+    assert_eq!(b.count(OpKind::Or), 1);
+    check_bus(&l, 2);
+    let notes = merge_notes(&l);
+    assert_eq!(notes.len(), 1, "{:#?}", l.diags);
     assert_eq!(
-        d[0].message,
-        "bits [3:0] of `y` have more than one tri-state driver: the instance `u0` at test.sv:5..9 and the instance `u1` at test.sv:11..15"
+        notes[0].message,
+        "bits [3:0] of `y` have 2 tri-state drivers; the first driver in this order whose enable is set drives them, and they are a don't care when no driver is enabled: the instance `u0` at test.sv:5..9, the instance `u1` at test.sv:11..15"
     );
+    // The top is not instantiated, so its output is the only one it has; the callee has the
+    // enable after its declared output.
+    let outs = |m| -> Vec<String> {
+        l.ir.ops_of(m)
+            .into_iter()
+            .filter(|o| l.ir.op_kind(*o) == OpKind::Output)
+            .map(|o| l.ir.str(sc_word::StrId::new(l.ir.op_attr(o)[0])).to_owned())
+            .collect()
+    };
+    assert_eq!(outs(l.tops[0]), ["y"]);
+    let inst = b.ops(OpKind::Inst)[0];
+    let callee = sc_word::WModuleId::new(l.ir.op_attr(inst)[0]);
+    assert_eq!(outs(callee), ["y", "y#en"]);
+    assert_eq!(l.ir.op_results(inst).len(), 2);
     // A tri-state source and a plain one are an ordinary conflict.
     let d = errors(&two_instances(false));
     assert_eq!(d.len(), 1, "{d:#?}");
@@ -752,18 +773,20 @@ fn driver_module(b: &mut ExBuilder, name: &str, how: Result<(), u32>, halves: bo
     m.done()
 }
 
-/// A top with two instances of `callee` on one net `y`.
-fn top_of_two(mut b: ExBuilder, callee: u32) -> Exchange {
+/// A top with `n` instances of `callee` on one net `y`, with the inputs `e0 ..` and `d0 ..`.
+fn top_of(mut b: ExBuilder, callee: u32, n: usize) -> Exchange {
     let (t1, t4) = (b.bits(1, false, true), b.bits(4, false, true));
     let mut top = b.module("top");
-    let (e0, e1, d0, d1) = (
-        top.input("e0", t1),
-        top.input("e1", t1),
-        top.input("d0", t4),
-        top.input("d1", t4),
-    );
+    let ins: Vec<(u32, u32)> = (0..n)
+        .map(|i| {
+            (
+                top.input(&format!("e{i}"), t1),
+                top.input(&format!("d{i}"), t4),
+            )
+        })
+        .collect();
     let y = top.output("y", t4);
-    for (n, (e, d)) in [(e0, d0), (e1, d1)].into_iter().enumerate() {
+    for (n, (e, d)) in ins.into_iter().enumerate() {
         let conns: Vec<Option<u32>> = [e, d, y].iter().map(|v| Some(top.refv(*v))).collect();
         top.inst(&format!("u{n}"), callee, &conns);
     }
@@ -771,27 +794,100 @@ fn top_of_two(mut b: ExBuilder, callee: u32) -> Exchange {
     b.finish(&[t])
 }
 
+fn top_of_two(b: ExBuilder, callee: u32) -> Exchange {
+    top_of(b, callee, 2)
+}
+
 #[test]
-fn tristate_halves_and_levels_of_hierarchy_are_rtl0246() {
-    let message = "bits [3:0] of `y` have more than one tri-state driver: the instance `u0` at test.sv:0..0 and the instance `u1` at test.sv:0..0";
-    // The output is a concat of two tri-state halves.
+fn three_instances_on_one_bus_merge() {
+    let mut b = ExBuilder::new();
+    let drv = driver_module(&mut b, "drv", Ok(()), false);
+    let l = lowered(&top_of(b, drv, 3));
+    let b = built(&l);
+    assert_eq!(b.count(OpKind::Inst), 3);
+    assert_eq!(b.count(OpKind::Tristate), 1);
+    assert_eq!(b.count(OpKind::Mux), 2, "a chain of two muxes");
+    let or = b.ops(OpKind::Or)[0];
+    assert_eq!(l.ir.op_args(or).len(), 3);
+    check_bus(&l, 3);
+    assert_eq!(merge_notes(&l).len(), 1);
+}
+
+#[test]
+fn two_instances_golden() {
+    let mut b = ExBuilder::new();
+    let drv = driver_module(&mut b, "drv", Ok(()), false);
+    let l = lowered(&top_of(b, drv, 2));
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/word/built/tristate_instances.word");
+    let want = std::fs::read_to_string(&path).unwrap_or_default();
+    assert_eq!(sc_word::print(&l.ir, &Design::new()), want);
+}
+
+#[test]
+fn instances_two_levels_down_merge() {
+    // top: two `outer` on y; outer -> mid -> drv, and every level passes the output up.
+    let mut b = ExBuilder::new();
+    let drv = driver_module(&mut b, "drv", Ok(()), false);
+    let mid = driver_module(&mut b, "mid", Err(drv), false);
+    let outer = driver_module(&mut b, "outer", Err(mid), false);
+    let l = lowered(&top_of(b, outer, 2));
+    let b = built(&l);
+    assert_eq!(b.count(OpKind::Tristate), 1);
+    check_bus(&l, 2);
+    // A middle level that merges two instances of its own exports the or of the enables.
+    let mut b = ExBuilder::new();
+    let drv = driver_module(&mut b, "drv", Ok(()), false);
+    let pair = {
+        let (t1, t4) = (b.bits(1, false, true), b.bits(4, false, true));
+        let mut m = b.module("pair");
+        let ins: Vec<(u32, u32)> = (0..2)
+            .map(|i| (m.input(&format!("e{i}"), t1), m.input(&format!("d{i}"), t4)))
+            .collect();
+        let y = m.output("y", t4);
+        for (n, (e, d)) in ins.into_iter().enumerate() {
+            let conns: Vec<Option<u32>> = [e, d, y].iter().map(|v| Some(m.refv(*v))).collect();
+            m.inst(&format!("i{n}"), drv, &conns);
+        }
+        m.done()
+    };
+    // top: pair p (e0,d0,e1,d1) and a drv q (e2,d2) on y.
+    let (t1, t4) = (b.bits(1, false, true), b.bits(4, false, true));
+    let mut top = b.module("top");
+    let ins: Vec<u32> = (0..3)
+        .flat_map(|i| {
+            [
+                top.input(&format!("e{i}"), t1),
+                top.input(&format!("d{i}"), t4),
+            ]
+        })
+        .collect();
+    let y = top.output("y", t4);
+    let c: Vec<Option<u32>> = [ins[0], ins[1], ins[2], ins[3], y]
+        .iter()
+        .map(|v| Some(top.refv(*v)))
+        .collect();
+    top.inst("p", pair, &c);
+    let c: Vec<Option<u32>> = [ins[4], ins[5], y]
+        .iter()
+        .map(|v| Some(top.refv(*v)))
+        .collect();
+    top.inst("q", drv, &c);
+    let t = top.done();
+    let l = lowered(&b.finish(&[t]));
+    assert_eq!(built(&l).count(OpKind::Tristate), 1);
+    check_bus(&l, 3);
+}
+
+#[test]
+fn tristate_halves_are_rtl0246() {
+    // The output is a concat of two tri-state halves with two enables: no single enable.
+    let message = "bits [3:0] of `y` have more than one tri-state driver: the instance `u0` at test.sv:0..0 and the instance `u1` at test.sv:0..0; the instance `u0` gives no enable because it is not driven by one tri-state driver or one instance output that has an enable";
     let mut b = ExBuilder::new();
     let halves = driver_module(&mut b, "halves", Ok(()), true);
     let ex = top_of_two(b, halves);
     let l = lower(&ex, &OPTS, None);
     let d = l.expect_err("two tri-state sources");
-    assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(
-        (d[0].code().clone(), d[0].message.as_str()),
-        (RTL0246, message)
-    );
-    // The tri-state driver is two levels down.
-    let mut b = ExBuilder::new();
-    let drv = driver_module(&mut b, "drv", Ok(()), false);
-    let mid = driver_module(&mut b, "mid", Err(drv), false);
-    let top = driver_module(&mut b, "outer", Err(mid), false);
-    let ex = top_of_two(b, top);
-    let d = lower(&ex, &OPTS, None).expect_err("two tri-state sources");
     assert_eq!(d.len(), 1, "{d:#?}");
     assert_eq!(
         (d[0].code().clone(), d[0].message.as_str()),
@@ -941,7 +1037,7 @@ fn tristate_data_that_reads_a_net_that_can_be_z_is_rtl0249() {
 }
 
 #[test]
-fn an_instance_and_an_assign_driving_one_bus_is_rtl0246() {
+fn an_instance_and_an_assign_driving_one_bus_merge() {
     // drv: y = en ? d : 'z;   top: drv u0 (.y(y)); assign y = e1 ? d1 : 'z;
     let mut b = ExBuilder::new();
     let (t1, t4) = (b.bits(1, false, true), b.bits(4, false, true));
@@ -966,13 +1062,29 @@ fn an_instance_and_an_assign_driving_one_bus_is_rtl0246() {
     ex.modules[t as usize].insts[0].span.end = 9;
     ex.modules[t as usize].assigns[0].span.start = 11;
     ex.modules[t as usize].assigns[0].span.end = 15;
-    let d = errors(&ex);
-    assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code(), RTL0246);
-    assert_eq!(
-        d[0].message,
-        "bits [3:0] of `y` have more than one tri-state driver: the continuous assignment at test.sv:11..15 and the instance `u0` at test.sv:5..9"
+    let l = lowered(&ex);
+    assert_eq!(built(&l).count(OpKind::Tristate), 1);
+    let notes = merge_notes(&l);
+    assert_eq!(notes.len(), 1, "{:#?}", l.diags);
+    // The assignment comes before the instance in the driver order.
+    assert!(
+        notes[0].message.ends_with(
+            "the continuous assignment at test.sv:11..15, the instance `u0` at test.sv:5..9"
+        ),
+        "{}",
+        notes[0].message
     );
+    for pat in 0..4u32 {
+        let (en0, en1) = (u128::from(pat & 1), u128::from(pat >> 1));
+        for dc in [Dc::Zero, Dc::Ones] {
+            let got = run(&l, &[("e0", en0), ("d0", 5), ("e1", en1), ("d1", 10)], dc)["y"];
+            assert_eq!(
+                got,
+                first_enabled(&[en1, en0], &[10, 5], dc),
+                "{en0} {en1} {dc:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1066,6 +1178,683 @@ fn one_assign_driving_a_range_twice_is_an_ordinary_conflict() {
             x.message.contains("have more than one driver"),
             "{}",
             x.message
+        );
+    }
+}
+
+fn outs_of(l: &Lowered, m: sc_word::WModuleId) -> Vec<String> {
+    l.ir.ops_of(m)
+        .into_iter()
+        .filter(|o| l.ir.op_kind(*o) == OpKind::Output)
+        .map(|o| l.ir.str(sc_word::StrId::new(l.ir.op_attr(o)[0])).to_owned())
+        .collect()
+}
+
+/// Two instances of `callee` on the net `y` of `top`, whose inputs per instance are `e<i>`,
+/// `d<i>` (4 bits) and `x<i>`. `conns` picks what each port of the callee connects to: 0 for
+/// `e`, 1 for `d`, 2 for `x`, 3 for the bus `y`, 4 for a private output `a<i>`, 5 for nothing.
+/// `other` is a second top.
+fn two_on_bus(mut b: ExBuilder, callee: u32, conns: &[u8], other: Option<u32>) -> Exchange {
+    let (t1, t4) = (b.bits(1, false, true), b.bits(4, false, true));
+    let mut top = b.module("top");
+    let ins: Vec<[u32; 3]> = (0..2)
+        .map(|i| {
+            [
+                top.input(&format!("e{i}"), t1),
+                top.input(&format!("d{i}"), t4),
+                top.input(&format!("x{i}"), t1),
+            ]
+        })
+        .collect();
+    let y = top.output("y", t4);
+    let outs: Vec<u32> = (0..2).map(|i| top.output(&format!("a{i}"), t4)).collect();
+    for (n, v) in ins.iter().enumerate() {
+        let c: Vec<Option<u32>> = conns
+            .iter()
+            .map(|k| match k {
+                0..=2 => Some(top.refv(v[usize::from(*k)])),
+                3 => Some(top.refv(y)),
+                4 => Some(top.refv(outs[n])),
+                _ => None,
+            })
+            .collect();
+        top.inst(&format!("u{n}"), callee, &c);
+    }
+    let t = top.done();
+    match other {
+        Some(o) => b.finish(&[t, o]),
+        None => b.finish(&[t]),
+    }
+}
+
+#[test]
+fn a_plain_output_before_the_tristate_output_merges() {
+    // drv: inputs en, d; outputs a = d (plain), y = en ? d : 'z.
+    let mut b = ExBuilder::new();
+    let (t1, t4) = (b.bits(1, false, true), b.bits(4, false, true));
+    let drv = {
+        let mut m = b.module("drv");
+        let (en, d) = (m.input("en", t1), m.input("d", t4));
+        let (a, y) = (m.output("a", t4), m.output("y", t4));
+        let (l, r) = (m.refv(a), m.refv(d));
+        m.assign(l, r);
+        let p = pattern(&mut m, en, d, false);
+        let l = m.refv(y);
+        m.assign(l, p);
+        m.done()
+    };
+    let l = lowered(&two_on_bus(b, drv, &[0, 1, 4, 3], None));
+    let bl = built(&l);
+    assert_eq!(bl.count(OpKind::Tristate), 1);
+    let callee = sc_word::WModuleId::new(l.ir.op_attr(bl.ops(OpKind::Inst)[0])[0]);
+    assert_eq!(outs_of(&l, callee), ["a", "y", "y#en"]);
+    let got = run(&l, &[("e0", 0), ("d0", 5), ("e1", 1), ("d1", 9)], Dc::Zero);
+    assert_eq!((got["a0"], got["a1"], got["y"]), (5, 9, 9));
+    let got = run(&l, &[("e0", 1), ("d0", 5), ("e1", 1), ("d1", 9)], Dc::Zero);
+    assert_eq!(got["y"], 5);
+}
+
+#[test]
+fn a_top_that_is_also_instantiated_exports_nothing() {
+    let mut b = ExBuilder::new();
+    let drv = driver_module(&mut b, "drv", Ok(()), false);
+    // The tops are `top` and `drv`; `top` instantiates `drv` twice on one bus.
+    let d = errors(&two_on_bus(b, drv, &[0, 1, 3], Some(drv)));
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code(), RTL0246);
+    // Raised in `top` (the instances u0 and u1 are its), not in `drv`.
+    assert_eq!(
+        d[0].message,
+        "bits [3:0] of `y` have more than one tri-state driver: the instance `u0` at test.sv:0..0 and the instance `u1` at test.sv:0..0; the instance `u0` gives no enable because module `drv` is also a top, so it exports no enable"
+    );
+    assert_eq!(d[0].payload["variable"], "y");
+}
+
+#[test]
+fn an_input_named_like_the_enable_port_blocks_the_export() {
+    // drv has an input `y#en`: a second port of that name would be WRD0105.
+    let mut b = ExBuilder::new();
+    let (t1, t4) = (b.bits(1, false, true), b.bits(4, false, true));
+    let drv = {
+        let mut m = b.module("drv");
+        let (en, _x, d) = (m.input("en", t1), m.input("y#en", t1), m.input("d", t4));
+        let y = m.output("y", t4);
+        let p = pattern(&mut m, en, d, false);
+        let l = m.refv(y);
+        m.assign(l, p);
+        m.done()
+    };
+    let d = errors(&two_on_bus(b, drv, &[0, 2, 1, 3], None));
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code(), RTL0246);
+    assert_eq!(
+        d[0].message,
+        "bits [3:0] of `y` have more than one tri-state driver: the instance `u0` at test.sv:0..0 and the instance `u1` at test.sv:0..0; the instance `u0` gives no enable because a port named `y#en` already exists in its module"
+    );
+}
+
+#[test]
+fn a_declared_output_named_like_the_enable_port_is_never_the_enable() {
+    // c has a declared output `y#en`, a copy of input x; its `y` exports nothing, and mid,
+    // which passes `y` up, must not take `y#en` for an enable.
+    let mut b = ExBuilder::new();
+    let (t1, t4) = (b.bits(1, false, true), b.bits(4, false, true));
+    let c = {
+        let mut m = b.module("c");
+        let (en, d, x) = (m.input("en", t1), m.input("d", t4), m.input("x", t1));
+        let (y, ye) = (m.output("y", t4), m.output("y#en", t1));
+        let p = pattern(&mut m, en, d, false);
+        let l = m.refv(y);
+        m.assign(l, p);
+        let (l, r) = (m.refv(ye), m.refv(x));
+        m.assign(l, r);
+        m.done()
+    };
+    let mid = {
+        let mut m = b.module("mid");
+        let (en, d, x) = (m.input("en", t1), m.input("d", t4), m.input("x", t1));
+        let y = m.output("y", t4);
+        let conns: Vec<Option<u32>> = [en, d, x, y]
+            .iter()
+            .map(|v| Some(m.refv(*v)))
+            .chain([None])
+            .collect();
+        m.inst("c0", c, &conns);
+        m.done()
+    };
+    let d = errors(&two_on_bus(b, mid, &[0, 1, 2, 3], None));
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code(), RTL0246);
+    // Raised in `top`, where the two `mid` instances meet; `mid` has one `c0` only.
+    assert_eq!(
+        d[0].message,
+        "bits [3:0] of `y` have more than one tri-state driver: the instance `u0` at test.sv:0..0 and the instance `u1` at test.sv:0..0; the instance `u0` gives no enable because it is not driven by one tri-state driver or one instance output that has an enable"
+    );
+}
+
+#[test]
+fn an_instance_whose_data_input_reads_a_z_net_is_rtl0261() {
+    // top: wire [3:0] b;  drv u0 (.en(e0), .d(b), .y(y));  drv u1 (.en(e1), .d(d1), .y(y));
+    let mut b = ExBuilder::new();
+    let drv = driver_module(&mut b, "drv", Ok(()), false);
+    let (t1, t4) = (b.bits(1, false, true), b.bits(4, false, true));
+    let mut top = b.module("top");
+    let (e0, e1, d1) = (
+        top.input("e0", t1),
+        top.input("e1", t1),
+        top.input("d1", t4),
+    );
+    let undriven = top.var("b", VarKind::Wire, t4);
+    let y = top.output("y", t4);
+    for (n, (e, d)) in [(e0, undriven), (e1, d1)].into_iter().enumerate() {
+        let c: Vec<Option<u32>> = [e, d, y].iter().map(|v| Some(top.refv(*v))).collect();
+        top.inst(&format!("u{n}"), drv, &c);
+    }
+    let t = top.done();
+    let d = errors(&b.finish(&[t]));
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code(), RTL0261);
+    assert_eq!(
+        d[0].message,
+        "the data of the instance `u0` at test.sv:0..0, one of the tri-state drivers of `y`, reads its input port `d`, whose connection reads `b`, which can be z"
+    );
+    assert_eq!(
+        d[0].payload,
+        serde_json::json!({ "variable": "y", "port": "d", "reads": "b" })
+    );
+}
+
+#[test]
+fn a_callee_whose_data_reads_a_z_net_exports_no_enable() {
+    // bad: wire [3:0] inner;  assign y = en ? inner : 'z;   two instances on one bus.
+    let mut b = ExBuilder::new();
+    let (t1, t4) = (b.bits(1, false, true), b.bits(4, false, true));
+    let bad = {
+        let mut m = b.module("bad");
+        let (en, _d) = (m.input("en", t1), m.input("d", t4));
+        let inner = m.var("inner", VarKind::Wire, t4);
+        let y = m.output("y", t4);
+        let p = pattern(&mut m, en, inner, false);
+        let l = m.refv(y);
+        m.assign(l, p);
+        m.done()
+    };
+    // The undriven `inner` also gives its warning (RTL0203); the error is the only error.
+    let d: Vec<Diagnostic> = errors(&two_on_bus(b, bad, &[0, 1, 3], None))
+        .into_iter()
+        .filter(|x| x.severity() == Severity::Error)
+        .collect();
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code(), RTL0246);
+    assert_eq!(
+        d[0].message,
+        "bits [3:0] of `y` have more than one tri-state driver: the instance `u0` at test.sv:0..0 and the instance `u1` at test.sv:0..0; the instance `u0` gives no enable because the data of its tri-state driver reads a net that can be z"
+    );
+}
+
+#[test]
+fn an_unpacked_tristate_port_is_rtl0246() {
+    // arr: output tri [3:0] a [0:1];  assign a[0] = e0 ? d : 'z;  assign a[1] = e1 ? d : 'z;
+    let mut b = ExBuilder::new();
+    let (t1, t4, t8) = (
+        b.bits(1, false, true),
+        b.bits(4, false, true),
+        b.bits(8, false, true),
+    );
+    let arr_ty = b.array(t4, 0, 1);
+    let arr = {
+        let mut m = b.module("arr");
+        let (e0, e1, d) = (m.input("e0", t1), m.input("e1", t1), m.input("d", t4));
+        let a = m.output("a", arr_ty);
+        let t32 = m.bits(32, true, false);
+        for (k, e) in [e0, e1].into_iter().enumerate() {
+            let p = pattern(&mut m, e, d, false);
+            let base = m.refv(a);
+            let index = m.konst(t32, &k.to_string());
+            let target = m.expr(Expr::Index {
+                base,
+                index,
+                left: 0,
+                right: 1,
+                elem: 4,
+                ty: t4,
+                span: span(),
+            });
+            m.assign(target, p);
+        }
+        m.done()
+    };
+    let mut top = b.module("top");
+    let ins: Vec<[u32; 3]> = (0..2)
+        .map(|i| {
+            [
+                top.input(&format!("p{i}"), t1),
+                top.input(&format!("q{i}"), t1),
+                top.input(&format!("d{i}"), t4),
+            ]
+        })
+        .collect();
+    let y = top.output("y", t8);
+    for (n, v) in ins.iter().enumerate() {
+        let c: Vec<Option<u32>> = [v[0], v[1], v[2], y]
+            .iter()
+            .map(|q| Some(top.refv(*q)))
+            .collect();
+        top.inst(&format!("u{n}"), arr, &c);
+    }
+    let t = top.done();
+    let d = errors(&b.finish(&[t]));
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code(), RTL0246);
+    assert_eq!(
+        d[0].message,
+        "bits [7:0] of `y` have more than one tri-state driver: the instance `u0` at test.sv:0..0 and the instance `u1` at test.sv:0..0; the instance `u0` gives no enable because the port has several leaves (an unpacked type), which have no single enable"
+    );
+}
+
+/// `two` has outputs `y0 = e0 ? d : 'z` and `y1 = e1 ? d : 'z`; a top has two instances, with
+/// the buses `p` (on `y0`) and `q` (on `y1`). With `lead`, `two` has a tri-state output `w`
+/// first, whose data reads an undriven net, so it exports no enable.
+fn two_outputs(lead: bool) -> Exchange {
+    let mut b = ExBuilder::new();
+    let (t1, t4) = (b.bits(1, false, true), b.bits(4, false, true));
+    let two = {
+        let mut m = b.module("two");
+        let (e0, e1, d) = (m.input("e0", t1), m.input("e1", t1), m.input("d", t4));
+        let w = lead.then(|| m.output("w", t4));
+        let (y0, y1) = (m.output("y0", t4), m.output("y1", t4));
+        if let Some(w) = w {
+            let inner = m.var("inner", VarKind::Wire, t4);
+            let p = pattern(&mut m, e0, inner, false);
+            let l = m.refv(w);
+            m.assign(l, p);
+        }
+        for (e, y) in [(e0, y0), (e1, y1)] {
+            let p = pattern(&mut m, e, d, false);
+            let l = m.refv(y);
+            m.assign(l, p);
+        }
+        m.done()
+    };
+    let mut top = b.module("top");
+    let ins: Vec<[u32; 3]> = (0..2)
+        .map(|i| {
+            [
+                top.input(&format!("e{i}"), t1),
+                top.input(&format!("f{i}"), t1),
+                top.input(&format!("d{i}"), t4),
+            ]
+        })
+        .collect();
+    let (p, q) = (top.output("p", t4), top.output("q", t4));
+    let side: Vec<u32> = (0..2).map(|i| top.output(&format!("w{i}"), t4)).collect();
+    for (n, v) in ins.iter().enumerate() {
+        let mut ports = vec![v[0], v[1], v[2]];
+        if lead {
+            ports.push(side[n]);
+        }
+        ports.extend([p, q]);
+        let c: Vec<Option<u32>> = ports.iter().map(|x| Some(top.refv(*x))).collect();
+        top.inst(&format!("u{n}"), two, &c);
+    }
+    let t = top.done();
+    b.finish(&[t])
+}
+
+#[test]
+fn a_callee_with_two_exported_outputs_merges_both() {
+    let l = lowered(&two_outputs(false));
+    let bl = built(&l);
+    assert_eq!(bl.count(OpKind::Tristate), 2);
+    let callee = sc_word::WModuleId::new(l.ir.op_attr(bl.ops(OpKind::Inst)[0])[0]);
+    assert_eq!(outs_of(&l, callee), ["y0", "y1", "y0#en", "y1#en"]);
+    assert_eq!(merge_notes(&l).len(), 2);
+    // p follows (e0, e1) and q follows (f0, f1): the enables are not swapped.
+    let ins = |e0, e1, f0, f1| {
+        [
+            ("e0", e0),
+            ("e1", e1),
+            ("f0", f0),
+            ("f1", f1),
+            ("d0", 5),
+            ("d1", 9),
+        ]
+    };
+    for (e0, e1, f0, f1, p, q) in [
+        (1, 0, 0, 1, 5, 9),
+        (0, 1, 1, 0, 9, 5),
+        (1, 1, 0, 0, 5, 0),
+        (0, 0, 1, 1, 0, 5),
+    ] {
+        let got = run(&l, &ins(e0, e1, f0, f1), Dc::Zero);
+        assert_eq!((got["p"], got["q"]), (p, q), "{e0}{e1}{f0}{f1}");
+    }
+}
+
+#[test]
+fn a_tristate_output_without_an_enable_before_an_exported_one() {
+    // The enable of `y0` is output 3 of `two` (after w, y0, y1), not exported port 0.
+    let l = lowered(&two_outputs(true));
+    let bl = built(&l);
+    let callee = sc_word::WModuleId::new(l.ir.op_attr(bl.ops(OpKind::Inst)[0])[0]);
+    assert_eq!(outs_of(&l, callee), ["w", "y0", "y1", "y0#en", "y1#en"]);
+    assert_eq!(merge_notes(&l).len(), 2);
+    for (e0, e1, f0, f1, p, q) in [(1, 0, 0, 1, 5, 9), (0, 1, 1, 0, 9, 5), (1, 1, 0, 0, 5, 0)] {
+        let got = run(
+            &l,
+            &[
+                ("e0", e0),
+                ("e1", e1),
+                ("f0", f0),
+                ("f1", f1),
+                ("d0", 5),
+                ("d1", 9),
+            ],
+            Dc::Zero,
+        );
+        assert_eq!((got["p"], got["q"]), (p, q), "{e0}{e1}{f0}{f1}");
+    }
+}
+
+/// `en ? d : 'z` for a `d` of type `ty`, `zmask` the hex z mask of its width.
+fn pattern_of(m: &mut ModBuilder<'_>, en: u32, d: u32, ty: u32, zmask: &str) -> u32 {
+    let z = m.xconst(ty, "0", "0", zmask);
+    let (c, rd) = (m.refv(en), m.refv(d));
+    m.cond(c, rd, z)
+}
+
+/// `module xcvr(input clk, oe, input [7:0] rx, output [7:0] tx); logic [7:0] q;
+/// always_ff @(posedge clk) q <= rx; assign tx = oe ? q : 'z; endmodule`.
+fn xcvr(b: &mut ExBuilder) -> u32 {
+    let (t1, t8) = (b.bits(1, false, true), b.bits(8, false, true));
+    let mut m = b.module("xcvr");
+    let (clk, oe, rx) = (m.input("clk", t1), m.input("oe", t1), m.input("rx", t8));
+    let tx = m.output("tx", t8);
+    let q = m.var("q", VarKind::Variable, t8);
+    let (lq, rrx) = (m.refv(q), m.refv(rx));
+    let body = m.stmt_assign(lq, rrx, true);
+    let rclk = m.refv(clk);
+    m.proc_ff(Edge::Pos, rclk, body);
+    let p = pattern_of(&mut m, oe, q, t8, "ff");
+    let l = m.refv(tx);
+    m.assign(l, p);
+    m.done()
+}
+
+#[test]
+fn transceivers_that_read_their_own_bus_merge() {
+    // top: wire [7:0] bus; xcvr a(.clk, .oe(ea), .rx(bus), .tx(bus)); xcvr b(.., .oe(eb), ..);
+    let mut b = ExBuilder::new();
+    let x = xcvr(&mut b);
+    let (t1, t8) = (b.bits(1, false, true), b.bits(8, false, true));
+    let mut top = b.module("top");
+    let (clk, ea, eb) = (
+        top.input("clk", t1),
+        top.input("ea", t1),
+        top.input("eb", t1),
+    );
+    let bus = top.output("bus", t8);
+    for (n, e) in [("a", ea), ("b", eb)] {
+        let c: Vec<Option<u32>> = [clk, e, bus, bus]
+            .iter()
+            .map(|v| Some(top.refv(*v)))
+            .collect();
+        top.inst(n, x, &c);
+    }
+    let t = top.done();
+    let l = lowered(&b.finish(&[t]));
+    let notes = merge_notes(&l);
+    assert_eq!(notes.len(), 1, "{:#?}", l.diags);
+    assert!(
+        notes[0]
+            .message
+            .starts_with("bits [7:0] of `bus` have 2 tri-state drivers;"),
+        "{}",
+        notes[0].message
+    );
+}
+
+#[test]
+fn an_open_drain_that_reads_its_own_bus_merges() {
+    // od(input drive_low, input sda_i, output sda_o); assign sda_o = drive_low ? 1'b0 : 'z;
+    // top: od u0(.drive_low(l0), .sda_i(sda), .sda_o(sda)); od u1(.drive_low(l1), ..);
+    let mut b = ExBuilder::new();
+    let t1 = b.bits(1, false, true);
+    let od = {
+        let mut m = b.module("od");
+        let (low, _sda_i) = (m.input("drive_low", t1), m.input("sda_i", t1));
+        let sda_o = m.output("sda_o", t1);
+        let (c, zero, z) = (m.refv(low), m.konst(t1, "0"), m.xconst(t1, "0", "0", "1"));
+        let p = m.cond(c, zero, z);
+        let l = m.refv(sda_o);
+        m.assign(l, p);
+        m.done()
+    };
+    let mut top = b.module("top");
+    let (l0, l1) = (top.input("l0", t1), top.input("l1", t1));
+    let sda = top.output("sda", t1);
+    for (n, low) in [("u0", l0), ("u1", l1)] {
+        let c: Vec<Option<u32>> = [low, sda, sda].iter().map(|v| Some(top.refv(*v))).collect();
+        top.inst(n, od, &c);
+    }
+    let t = top.done();
+    let l = lowered(&b.finish(&[t]));
+    assert_eq!(merge_notes(&l).len(), 1, "{:#?}", l.diags);
+    // The bus is one `tristate` whose enable is the `or` of the two exported enables.
+    let bl = built(&l);
+    assert_eq!(bl.count(OpKind::Tristate), 1);
+    let or = bl.ops(OpKind::Or)[0];
+    assert_eq!(l.ir.op_args(or).len(), 2);
+}
+
+#[test]
+fn an_enable_that_reads_a_net_that_can_be_z_merges() {
+    // top: wire w = e2 ? x : 'z;  drv u0(.en(w), .d(d0), .y(y));  drv u1(.en(e1), ..);
+    // The enable is not data: only the data of an output is checked.
+    let mut b = ExBuilder::new();
+    let drv = driver_module(&mut b, "drv", Ok(()), false);
+    let (t1, t4) = (b.bits(1, false, true), b.bits(4, false, true));
+    let mut top = b.module("top");
+    let (e1, e2, x) = (top.input("e1", t1), top.input("e2", t1), top.input("x", t1));
+    let (d0, d1) = (top.input("d0", t4), top.input("d1", t4));
+    let w = top.var("w", VarKind::Wire, t1);
+    let p = pattern_of(&mut top, e2, x, t1, "1");
+    top.set_init(w, p);
+    let y = top.output("y", t4);
+    for (n, (e, d)) in [(w, d0), (e1, d1)].into_iter().enumerate() {
+        let c: Vec<Option<u32>> = [e, d, y].iter().map(|v| Some(top.refv(*v))).collect();
+        top.inst(&format!("u{n}"), drv, &c);
+    }
+    let t = top.done();
+    let l = lowered(&b.finish(&[t]));
+    assert_eq!(merge_notes(&l).len(), 1, "{:#?}", l.diags);
+}
+
+/// `module dff8(input clk, input [7:0] d, output logic [7:0] q); always_ff @(posedge clk)
+/// q <= d;` and a top whose bus feeds `d` and that drives the bus from `q` and from `x`:
+/// `assign bus = ea ? q : 'z; assign bus = eb ? x : 'z;`. With `buffer`, `dff8` is
+/// `assign q = d` instead, and `q` a net.
+fn register_on_bus(buffer: bool) -> Exchange {
+    let mut b = ExBuilder::new();
+    let (t1, t8) = (b.bits(1, false, true), b.bits(8, false, true));
+    let (dff, q_var) = {
+        let mut m = b.module("dff8");
+        let (clk, d) = (m.input("clk", t1), m.input("d", t8));
+        let q = m.output("q", t8);
+        let (lq, rd) = (m.refv(q), m.refv(d));
+        if buffer {
+            m.assign(lq, rd);
+        } else {
+            let body = m.stmt_assign(lq, rd, true);
+            let rclk = m.refv(clk);
+            m.proc_ff(Edge::Pos, rclk, body);
+        }
+        (m.done(), q)
+    };
+    let mut top = b.module("top");
+    let (clk, ea, eb) = (
+        top.input("clk", t1),
+        top.input("ea", t1),
+        top.input("eb", t1),
+    );
+    let x = top.input("x", t8);
+    let bus = top.output("bus", t8);
+    let q = top.var("q", VarKind::Wire, t8);
+    let c: Vec<Option<u32>> = [clk, bus, q].iter().map(|v| Some(top.refv(*v))).collect();
+    top.inst("r", dff, &c);
+    for (e, d) in [(ea, q), (eb, x)] {
+        let p = pattern_of(&mut top, e, d, t8, "ff");
+        let l = top.refv(bus);
+        top.assign(l, p);
+    }
+    let t = top.done();
+    let mut ex = b.finish(&[t]);
+    if !buffer {
+        ex.modules[dff as usize].vars[q_var as usize].kind = VarKind::Variable;
+    }
+    ex
+}
+
+#[test]
+fn a_register_fed_from_the_bus_may_drive_it() {
+    let l = lowered(&register_on_bus(false));
+    assert_eq!(merge_notes(&l).len(), 1, "{:#?}", l.diags);
+    // Through a continuous assignment of the callee the z of the bus reaches `q`.
+    let d = errors(&register_on_bus(true));
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code(), RTL0249);
+    assert_eq!(
+        d[0].message,
+        "the data of the continuous assignment at test.sv:0..0, one of the tri-state drivers of `bus`, reads `q`, which can be z"
+    );
+}
+
+/// `module mid(input en, [input [3:0] d,] output [3:0] y); drv u(.en(en), .d(<d>), .y(y));`
+/// where `<d>` is the undriven `wire [3:0] fl` unless `pass`, then the input `d`.
+fn mid_over_drv(b: &mut ExBuilder, pass: bool) -> u32 {
+    let drv = driver_module(b, "drv", Ok(()), false);
+    let (t1, t4) = (b.bits(1, false, true), b.bits(4, false, true));
+    let mut m = b.module("mid");
+    let en = m.input("en", t1);
+    let d = if pass {
+        m.input("d", t4)
+    } else {
+        m.var("fl", VarKind::Wire, t4)
+    };
+    let y = m.output("y", t4);
+    let c: Vec<Option<u32>> = [en, d, y].iter().map(|v| Some(m.refv(*v))).collect();
+    m.inst("u", drv, &c);
+    m.done()
+}
+
+#[test]
+fn a_pass_up_whose_data_reads_a_z_net_exports_no_enable() {
+    let mut b = ExBuilder::new();
+    let mid = mid_over_drv(&mut b, false);
+    let d: Vec<Diagnostic> = errors(&two_on_bus(b, mid, &[0, 3], None))
+        .into_iter()
+        .filter(|x| x.severity() == Severity::Error)
+        .collect();
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code(), RTL0246);
+    assert_eq!(
+        d[0].message,
+        "bits [3:0] of `y` have more than one tri-state driver: the instance `u0` at test.sv:0..0 and the instance `u1` at test.sv:0..0; the instance `u0` gives no enable because the data of its tri-state driver reads a net that can be z"
+    );
+}
+
+#[test]
+fn a_pass_up_carries_the_inputs_that_its_data_reads() {
+    // mid passes its input `d` to the data of drv: a z net on `d` one level up is RTL0261,
+    // and a z net on `en` is no data.
+    let build = |z_on_data: bool| {
+        let mut b = ExBuilder::new();
+        let mid = mid_over_drv(&mut b, true);
+        let (t1, t4) = (b.bits(1, false, true), b.bits(4, false, true));
+        let mut top = b.module("top");
+        let (e0, e1) = (top.input("e0", t1), top.input("e1", t1));
+        let (d0, d1) = (top.input("d0", t4), top.input("d1", t4));
+        let (zb1, zb4) = (
+            top.var("zb1", VarKind::Wire, t1),
+            top.var("zb4", VarKind::Wire, t4),
+        );
+        let y = top.output("y", t4);
+        let first = if z_on_data { (e0, zb4) } else { (zb1, d0) };
+        for (n, (e, d)) in [first, (e1, d1)].into_iter().enumerate() {
+            let c: Vec<Option<u32>> = [e, d, y].iter().map(|v| Some(top.refv(*v))).collect();
+            top.inst(&format!("u{n}"), mid, &c);
+        }
+        let t = top.done();
+        b.finish(&[t])
+    };
+    let d: Vec<Diagnostic> = errors(&build(true))
+        .into_iter()
+        .filter(|x| x.severity() == Severity::Error)
+        .collect();
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code(), RTL0261);
+    assert_eq!(d[0].severity(), Severity::Error);
+    assert_eq!(
+        d[0].message,
+        "the data of the instance `u0` at test.sv:0..0, one of the tri-state drivers of `y`, reads its input port `d`, whose connection reads `zb4`, which can be z"
+    );
+    assert_eq!(
+        d[0].payload,
+        serde_json::json!({ "variable": "y", "port": "d", "reads": "zb4" })
+    );
+    let l = lowered(&build(false));
+    assert_eq!(merge_notes(&l).len(), 1, "{:#?}", l.diags);
+}
+
+#[test]
+fn a_top_that_is_also_instantiated_tells_its_parents_what_its_outputs_read() {
+    // m: output [3:0] y; wire [3:0] w; assign y = w;  (w undriven)
+    // top: m u(.y(n)); assign bus = e1 ? n : 'z; assign bus = e2 ? d : 'z;
+    // `m` gives no enable when it is a top, but its outputs still read what they read.
+    let build = |m_is_top: bool| {
+        let mut b = ExBuilder::new();
+        let t4 = b.bits(4, false, true);
+        let m = {
+            let mut m = b.module("m");
+            let y = m.output("y", t4);
+            let w = m.var("w", VarKind::Wire, t4);
+            let (l, r) = (m.refv(y), m.refv(w));
+            m.assign(l, r);
+            m.done()
+        };
+        let t1 = b.bits(1, false, true);
+        let mut top = b.module("top");
+        let (e1, e2, d) = (top.input("e1", t1), top.input("e2", t1), top.input("d", t4));
+        let bus = top.output("bus", t4);
+        let n = top.var("n", VarKind::Wire, t4);
+        let c = top.refv(n);
+        top.inst("u", m, &[Some(c)]);
+        for (e, x) in [(e1, n), (e2, d)] {
+            let p = pattern_of(&mut top, e, x, t4, "f");
+            let l = top.refv(bus);
+            top.assign(l, p);
+        }
+        let t = top.done();
+        if m_is_top {
+            b.finish(&[t, m])
+        } else {
+            b.finish(&[t])
+        }
+    };
+    for m_is_top in [false, true] {
+        let d: Vec<Diagnostic> = errors(&build(m_is_top))
+            .into_iter()
+            .filter(|x| x.severity() == Severity::Error)
+            .collect();
+        assert_eq!(d.len(), 1, "m_is_top={m_is_top}: {d:#?}");
+        assert_eq!(d[0].code(), RTL0249);
+        assert_eq!(
+            d[0].message,
+            "the data of the continuous assignment at test.sv:0..0, one of the tri-state drivers of `bus`, reads `n`, which can be z"
+        );
+        assert_eq!(
+            d[0].payload,
+            serde_json::json!({ "variable": "bus", "reads": "n" })
         );
     }
 }

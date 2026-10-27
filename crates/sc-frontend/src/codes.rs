@@ -177,7 +177,7 @@ pub const RTL0243: Code = Code::error("RTL0243");
 pub const RTL0244: Code = Code::note("RTL0244");
 /// Tri-state drivers of a net cover different bits.
 pub const RTL0245: Code = Code::error("RTL0245");
-/// A tri-state output of an instance is one of several drivers.
+/// A tri-state output of an instance with no single enable is one of several drivers.
 pub const RTL0246: Code = Code::error("RTL0246");
 /// Several tri-state drivers of a net are merged.
 pub const RTL0247: Code = Code::note("RTL0247");
@@ -207,6 +207,9 @@ pub const RTL0258: Code = Code::error("RTL0258");
 pub const RTL0259: Code = Code::note("RTL0259");
 /// A procedure writes a slice of an unpacked array that sticks out of the dimension.
 pub const RTL0260: Code = Code::note("RTL0260");
+/// The data of a tri-state output of an instance, merged with other drivers, reads an input
+/// port whose connection reads a net that can be z.
+pub const RTL0261: Code = Code::error("RTL0261");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::note("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -757,13 +760,13 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: RTL0246,
-        summary: "tri-state output of an instance among several drivers",
-        explanation: "A tri-state output of an instance (an output port that a tri-state driver drives inside the module) drives the same bits as another tri-state driver. The enable of the driver is inside the instance and is not visible to the net, so the drivers cannot be merged into one resolved value. The message names the net, the bits and both drivers with their locations. Drive the net with assignments in this module, which are merged (see `RTL0247`), or with one instance. Several instances on one bus are tracked in issue #180. Severity: error.",
+        summary: "tri-state output of an instance has no single enable",
+        explanation: "A tri-state output of an instance drives the same bits as another tri-state driver, and its module gives no enable for the output. A module that another module instantiates exports the enable of an output that one `word.tristate` (or one instance below) drives as one more output port, `<port>#en`, and the instances on a net are merged like assignments (see `RTL0247`). An output built from several tri-state parts with their own enables (a concatenation of tri-state drivers, such as `y[3:2]` and `y[1:0]` driven apart) and a tri-state port of an unpacked type (one Word port per leaf) have no such enable. A module also gives none when it is a top, even if another module instantiates it, when a port named `<port>#en` already exists, and when the data of its tri-state driver reads a net that can be z (the rule of `RTL0249`). The drivers then cannot be merged into one resolved value, and the message ends with the reason. The message names the net, the bits and both drivers with their locations. Drive the whole output from one tri-state driver in the callee, remove the cause named in the message, or drive the net with one instance. Severity: error.",
     },
     CodeInfo {
         code: RTL0247,
         summary: "tri-state drivers merged",
-        explanation: "Two or more tri-state drivers (`assign y = en ? d : 'z;`) write the same bits of a `wire` or `tri` net. The net takes one value: the data of the first driver, in the order of the drivers, whose enable is set, and a don't care when no enable is set; the drivers are merged into one `word.tristate` whose enable is the `or` of the enables and whose data is a priority `mux`. IEEE 1800-2023 6.6.1 (Table 6-2) gives x for two enabled drivers with different data, a don't care in the two-state Word IR, so the priority is one choice of it; two enabled drivers with the same data give that data. The note is folded: one per merged range, with the net, the bits and the driver count. Severity: note.",
+        explanation: "Two or more tri-state drivers (`assign y = en ? d : 'z;`, a net declaration assignment or an instance output that exports its enable, see `RTL0246`) write the same bits of a `wire` or `tri` net. The net takes one value: the data of the first driver, in the order of the drivers, whose enable is set, and a don't care when no enable is set; the drivers are merged into one `word.tristate` whose enable is the `or` of the enables and whose data is a priority `mux`. IEEE 1800-2023 6.6.1 (Table 6-2) gives x for two enabled drivers with different data, a don't care in the two-state Word IR, so the priority is one choice of it; two enabled drivers with the same data give that data. The note is folded: one per merged range, with the net, the bits and the driver count. Severity: note.",
     },
     CodeInfo {
         code: RTL0248,
@@ -794,6 +797,11 @@ pub const CODES: &[CodeInfo] = &[
         code: RTL0260,
         summary: "slice of an unpacked array partly outside the dimension is not written",
         explanation: "A procedure writes a slice `a[i:j]` of an unpacked array with constant bounds, also below a computed index (`g[s][1:3]`), of which only some elements are inside the dimension. IEEE 1800-2023 7.4.5 (page 156) defines only an invalid index, not a slice that sticks out. The tool reads it by analogy with 11.5.1 for packed vectors: the elements inside are written and the others are dropped. This reading is ours. The note is folded: one per variable and procedure, with the number of writes and the first location. A packed part select that sticks out is `RTL0244`. Severity: note.",
+    },
+    CodeInfo {
+        code: RTL0261,
+        summary: "data of a tri-state output of an instance reads a net that can be z",
+        explanation: "One of several tri-state drivers of a net is an output of an instance whose module exports its enable (see `RTL0246`), and the data of that output, through the continuous assignments of the module, reads an input port whose connection reads a net that can be z: a net with undriven bits, a tri-state driver, or an assignment that reads such a net. Where that driver is enabled it drives z, which Table 6-2 of IEEE 1800-2023 treats as no driver, and the two-state data of the merge cannot say so. The enable of the output and the inputs that reach the data only through a procedure or a variable are not checked. The message names the instance, the net it drives, the input port and the net that its connection reads. Connect the port to a net that is never z, or read it through a variable in the module. Severity: error.",
     },
     CodeInfo {
         code: RTL0241,
@@ -1034,6 +1042,7 @@ mod tests {
             (RTL0258, "error"),
             (RTL0259, "note"),
             (RTL0260, "note"),
+            (RTL0261, "error"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),
