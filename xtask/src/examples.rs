@@ -493,14 +493,15 @@ fn link_binary(root: &Path) -> Result<()> {
         return Ok(());
     };
     let built = root.join(dir).join("debug").join("sc");
-    let page = root.join("target").join("debug").join("sc");
+    let bin_dir = root.join("target").join("debug");
+    let page = bin_dir.join("sc");
     if built == page {
         return Ok(());
     }
     if page.symlink_metadata().is_ok() {
         std::fs::remove_file(&page)?;
     }
-    std::fs::create_dir_all(page.parent().expect("has a parent"))?;
+    std::fs::create_dir_all(&bin_dir)?;
     std::os::unix::fs::symlink(&built, &page)
         .with_context(|| format!("cannot link {} to {}", page.display(), built.display()))
 }
