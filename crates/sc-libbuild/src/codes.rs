@@ -178,6 +178,9 @@ pub const LB0051: Code = Code::error("LB0051");
 /// A lower slew threshold is not below the upper one of the same edge.
 pub const LB0052: Code = Code::error("LB0052");
 
+/// A table template variable the Liberty RM does not allow in this kind of table.
+pub const LB0053: Code = Code::error("LB0053");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -592,6 +595,18 @@ pub const CODES: &[CodeInfo] = &[
                       the library value for one the pin does not set. The message names both \
                       attributes and values. Severity: error.",
     },
+    CodeInfo {
+        code: LB0053,
+        summary: "table variable not allowed in this kind of table",
+        explanation: "A table template uses a variable that the Liberty Reference Manual \
+                      R-2020.09 (p67) does not allow for the kind of the table that uses it: \
+                      `related_pin_transition` or `constrained_pin_transition` in a delay or \
+                      transition table, or `input_net_transition` or \
+                      `total_output_net_capacitance` in a constraint table. The message names \
+                      the cell, the arc, the table and the variable. The table is skipped and \
+                      its arc is lost. A variable the build does not support at all is \
+                      LB0040. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -607,9 +622,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0052 with no gap.
-        assert_eq!(CODES.len(), 52);
-        for n in 1..=52 {
+        // LB0001 to LB0053 with no gap.
+        assert_eq!(CODES.len(), 53);
+        for n in 1..=53 {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

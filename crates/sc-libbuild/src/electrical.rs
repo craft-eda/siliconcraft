@@ -20,7 +20,7 @@ use sc_io::{Span, Spanned};
 use crate::codes::{
     LB0007, LB0008, LB0010, LB0015, LB0016, LB0017, LB0018, LB0019, LB0020, LB0021, LB0022, LB0023,
     LB0024, LB0025, LB0026, LB0030, LB0039, LB0040, LB0041, LB0044, LB0045, LB0046, LB0047, LB0048,
-    LB0049, LB0051, LB0052,
+    LB0049, LB0051, LB0052, LB0053,
 };
 use crate::ctx::Ctx;
 use crate::function::{self, Unate};
@@ -846,7 +846,13 @@ fn arcs(
         Kind::Bad => None,
     };
     let explicit = explicit_sense(env, t, ctx);
-    let tables = nldm(env, t, ctx).map(Arc::new);
+    let arc_label = format!(
+        "{} -> {} ({})",
+        t.related_pin.join(" "),
+        m.pins[usize::from(to)].name,
+        t.timing_type.as_deref().unwrap_or("combinational")
+    );
+    let tables = nldm(env, &cell.name, &arc_label, t, ctx).map(Arc::new);
     if t.related_pin.is_empty() {
         ctx.emit(
             LB0018,
@@ -896,7 +902,7 @@ fn arcs(
     }
 }
 
-fn nldm(env: &Env<'_>, t: &Timing, ctx: &mut Ctx) -> Option<Nldm> {
+fn nldm(env: &Env<'_>, cell: &str, arc: &str, t: &Timing, ctx: &mut Ctx) -> Option<Nldm> {
     let mut out = Nldm::default();
     let mut ok = true;
     for (kind, lt) in &t.tables {
@@ -917,12 +923,69 @@ fn nldm(env: &Env<'_>, t: &Timing, ctx: &mut Ctx) -> Option<Nldm> {
             ok = false;
             continue;
         }
+        if !table_vars_allowed(env, cell, arc, *kind, lt, ctx) {
+            ok = false;
+            continue;
+        }
         match table(env, lt, ctx) {
             Some(tab) => *slot = Some(tab),
             None => ok = false,
         }
     }
     ok.then_some(out)
+}
+
+/// The variables the Liberty RM allows in a table of this kind: Liberty RM R-2020.09 p67,
+/// "In Timing Delay Tables" for the delay and transition tables, "In Constraint Tables" for the
+/// constraint tables. Only the variables this build supports are listed; the others of the RM
+/// sets are reported as unsupported (`LB0040`) by `table`.
+fn allowed_vars(kind: TableKind) -> (&'static str, &'static [&'static str]) {
+    match kind {
+        TableKind::CellRise | TableKind::CellFall => (
+            "delay",
+            &["input_net_transition", "total_output_net_capacitance"],
+        ),
+        TableKind::RiseTransition | TableKind::FallTransition => (
+            "transition",
+            &["input_net_transition", "total_output_net_capacitance"],
+        ),
+        TableKind::RiseConstraint | TableKind::FallConstraint => (
+            "constraint",
+            &["related_pin_transition", "constrained_pin_transition"],
+        ),
+    }
+}
+
+/// Checks the template variables of a table against the set the Liberty RM allows for its kind
+/// (R-2020.09 p67). A variable this build knows but the RM does not allow in this kind is
+/// `LB0053`. Variables the build does not know are left to `table` (`LB0040`).
+fn table_vars_allowed(
+    env: &Env<'_>,
+    cell: &str,
+    arc: &str,
+    kind: TableKind,
+    t: &LibTable,
+    ctx: &mut Ctx,
+) -> bool {
+    let Some(tpl) = env.lib.templates.iter().find(|x| x.name == t.template) else {
+        return true;
+    };
+    let (class, allowed) = allowed_vars(kind);
+    let mut ok = true;
+    for name in &tpl.variables {
+        if table_var(name, env.units).is_some() && !allowed.contains(&name.as_str()) {
+            ctx.emit(
+                LB0053,
+                format!(
+                    "cell {cell}, arc {arc}: table {kind:?} (template `{}`) uses the variable `{name}`, which a {class} table may not use (Liberty RM R-2020.09 p67)",
+                    tpl.name
+                ),
+                Some(t.span.loc(env.file)),
+            );
+            ok = false;
+        }
+    }
+    ok
 }
 
 /// A table of the built-in `scalar` template: one value, no axes.
@@ -1392,6 +1455,82 @@ pub(crate) mod tests {
         );
         assert_eq!(codes(&d), ["LB0015"]);
         assert_eq!(m[0].arcs.len(), 0);
+    }
+
+    const CONSTRAINT_TPL: &str = "lu_table_template (con) { variable_1 : related_pin_transition; variable_2 : constrained_pin_transition; index_1 (\"0.1, 0.2\"); index_2 (\"0.1, 0.2\"); }";
+    const BAD_DELAY_TPL: &str = "lu_table_template (bad) { variable_1 : related_pin_transition; variable_2 : total_output_net_capacitance; index_1 (\"0.1, 0.2\"); index_2 (\"0.1, 0.2\"); }";
+    const BAD_CON_TPL: &str = "lu_table_template (badc) { variable_1 : input_net_transition; variable_2 : constrained_pin_transition; index_1 (\"0.1, 0.2\"); index_2 (\"0.1, 0.2\"); }";
+
+    fn table_var_case(tpl: &str, attrs: &str, table: &str) -> (Vec<Master>, Vec<Diagnostic>) {
+        run(
+            NS_PF,
+            &format!(
+                "{TPL}\n{CONSTRAINT_TPL}\n{tpl}\ncell (inv) {{ pin (A) {{ direction : input; capacitance : 0.002; }} pin (Y) {{ direction : output; timing () {{ related_pin : \"A\"; {attrs} {table} }} }} }}"
+            ),
+            INV_LEF,
+        )
+    }
+
+    fn assert_lb0053(d: &[Diagnostic], table: &str, var: &str) {
+        assert_eq!(codes(d)[0], "LB0053", "{d:?}");
+        let m = &d[0].message;
+        for want in ["cell inv", "A -> Y", table, var, "R-2020.09 p67"] {
+            assert!(m.contains(want), "{want} not in {m}");
+        }
+    }
+
+    #[test]
+    fn delay_table_with_related_pin_transition_is_error() {
+        let (m, d) = table_var_case(
+            BAD_DELAY_TPL,
+            "timing_type : combinational; timing_sense : non_unate;",
+            "cell_rise (bad) { values (\"1, 2\", \"3, 4\"); }",
+        );
+        assert_eq!(codes(&d), ["LB0053"]);
+        assert_lb0053(&d, "CellRise", "related_pin_transition");
+        assert_eq!(m[0].arcs.len(), 0);
+    }
+
+    #[test]
+    fn transition_table_with_constrained_pin_transition_is_error() {
+        let (_, d) = table_var_case(
+            CONSTRAINT_TPL,
+            "timing_type : combinational; timing_sense : non_unate;",
+            "rise_transition (con) { values (\"1, 2\", \"3, 4\"); }",
+        );
+        assert_eq!(codes(&d), ["LB0053", "LB0053"]);
+        assert_lb0053(&d, "RiseTransition", "related_pin_transition");
+    }
+
+    #[test]
+    fn constraint_table_with_input_net_transition_is_error() {
+        for ty in [
+            "setup_rising",
+            "hold_rising",
+            "recovery_rising",
+            "removal_rising",
+        ] {
+            let (m, d) = table_var_case(
+                BAD_CON_TPL,
+                &format!("timing_type : {ty};"),
+                "rise_constraint (badc) { values (\"1, 2\", \"3, 4\"); }",
+            );
+            assert_eq!(codes(&d), ["LB0053"]);
+            assert_lb0053(&d, "RiseConstraint", "input_net_transition");
+            assert!(d[0].message.contains(ty), "{}", d[0].message);
+            assert_eq!(m[0].arcs.len(), 0);
+        }
+    }
+
+    #[test]
+    fn constraint_table_with_constraint_variables_is_fine() {
+        let (m, d) = table_var_case(
+            CONSTRAINT_TPL,
+            "timing_type : setup_rising; timing_sense : non_unate;",
+            "rise_constraint (con) { values (\"1, 2\", \"3, 4\"); }",
+        );
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(m[0].arcs.len(), 1);
     }
 
     #[test]
