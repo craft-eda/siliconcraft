@@ -7,6 +7,7 @@ pub mod def;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub mod fuzz;
+pub mod glob;
 pub mod lef;
 pub mod liberty;
 pub mod num;

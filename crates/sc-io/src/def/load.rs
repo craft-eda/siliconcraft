@@ -27,6 +27,7 @@ use crate::def::model::{
     Placement, Pt,
 };
 use crate::def::read::Folds;
+use crate::glob::Pattern;
 
 /// The most glob steps the wildcard group members of one file may take in all. A step is one
 /// pass of the matching loop, a backtrack included, and one is a few nanoseconds, so the limit is
@@ -91,69 +92,6 @@ pub(super) struct At {
     pub(super) point: Point,
     pub(super) orient: Orient,
     pub(super) status: PlaceStatus,
-}
-
-/// One element of a compiled group pattern.
-enum Pat {
-    Lit(char),
-    One,
-    Any,
-}
-
-/// Compiles a group member as written: `*` matches any run and `%` any one character
-/// (LEF/DEF 5.8 p536); a backslash escapes.
-fn compile(raw: &str) -> Vec<Pat> {
-    let mut out = Vec::new();
-    let mut it = raw.chars();
-    while let Some(c) = it.next() {
-        out.push(match c {
-            '\\' => Pat::Lit(it.next().unwrap_or('\\')),
-            '*' => Pat::Any,
-            '%' => Pat::One,
-            c => Pat::Lit(c),
-        });
-    }
-    out
-}
-
-/// Matches `s` against a compiled pattern, with backtracking over the last `*` only. Every pass
-/// of the loop, a backtrack included, takes one step from `steps`, as does the call and the
-/// check of the rest of the pattern; `None` means the steps ran out.
-fn glob(pat: &[Pat], s: &[char], steps: &mut u64) -> Option<bool> {
-    let mut charge = |n: usize| {
-        *steps = steps.checked_sub(n as u64)?;
-        Some(())
-    };
-    charge(1)?;
-    let (mut p, mut i) = (0, 0);
-    let mut star: Option<(usize, usize)> = None;
-    while i < s.len() {
-        charge(1)?;
-        match pat.get(p) {
-            Some(Pat::Any) => {
-                star = Some((p, i));
-                p += 1;
-            }
-            Some(Pat::One) => {
-                p += 1;
-                i += 1;
-            }
-            Some(Pat::Lit(c)) if *c == s[i] => {
-                p += 1;
-                i += 1;
-            }
-            _ => match star {
-                Some((sp, si)) => {
-                    p = sp + 1;
-                    i = si + 1;
-                    star = Some((sp, si + 1));
-                }
-                None => return Some(false),
-            },
-        }
-    }
-    charge(pat.len() - p)?;
-    Some(pat[p..].iter().all(|x| matches!(x, Pat::Any)))
 }
 
 pub(super) type NetKey = (String, Option<i32>);
@@ -653,10 +591,15 @@ impl Loader<'_> {
 
     /// The components whose names match `pat`. Every step of the matching comes out of the
     /// shared budget; when it runs out the load fails with `DEF0133`.
-    fn wildcard_hits(&mut self, pat: &[Pat], names: &[Vec<char>], span: Span) -> Step<Vec<usize>> {
+    fn wildcard_hits(
+        &mut self,
+        pat: &Pattern,
+        names: &[Vec<char>],
+        span: Span,
+    ) -> Step<Vec<usize>> {
         let mut hits = Vec::new();
         for (i, name) in names.iter().enumerate() {
-            match glob(pat, name, &mut self.group_steps) {
+            match pat.matches_chars(name, &mut self.group_steps) {
                 Some(true) => hits.push(i),
                 Some(false) => {}
                 None => {
@@ -708,13 +651,10 @@ impl Loader<'_> {
                 bad = true;
             }
             for m in &g.members {
-                let pat = compile(&m.value);
-                let literal = pat.iter().all(|p| matches!(p, Pat::Lit(_)));
-                let hits: Vec<usize> = if literal {
-                    let lit: String = pat
-                        .iter()
-                        .map(|p| if let Pat::Lit(c) = p { *c } else { ' ' })
-                        .collect();
+                let pat = Pattern::parse_with(&m.value, '%');
+                let lit = pat.literal();
+                let literal = lit.is_some();
+                let hits: Vec<usize> = if let Some(lit) = lit {
                     comp_ix.get(lit.as_str()).copied().into_iter().collect()
                 } else {
                     let names = names.get_or_insert_with(|| {
@@ -1848,7 +1788,7 @@ pub(in crate::def) mod tests {
     /// The glob steps `pat` takes against `name`, or `None` when `budget` is too small.
     fn steps(pat: &str, name: &str, budget: u64) -> Option<(bool, u64)> {
         let mut left = budget;
-        let hit = glob(&compile(pat), &name.chars().collect::<Vec<_>>(), &mut left)?;
+        let hit = Pattern::parse_with(pat, '%').matches(name, &mut left)?;
         Some((hit, budget - left))
     }
 
@@ -2037,7 +1977,7 @@ pub(in crate::def) mod tests {
     fn glob_matches() {
         let m = |p: &str, s: &str| {
             let mut left = u64::MAX;
-            glob(&compile(p), &s.chars().collect::<Vec<_>>(), &mut left).unwrap()
+            Pattern::parse_with(p, '%').matches(s, &mut left).unwrap()
         };
         assert!(m("u*", "u1/x") && m("*", "") && m("a*b*c", "aXbYc") && m("u%", "u1"));
         assert!(!m("u%", "u") && !m("a*b", "ac") && !m("u", "uu"));

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 2, see `xtask/layers.toml`. Owns the readers and writers for external formats: the Liberty reader (`liberty/`), the LEF reader (`lef/`), the Verilog reader, loader and writer (`verilog/`), the DEF reader, loader and writer (`def/`), the SDC reader (`sdc/`), the Bookshelf reader, masters, loader and writer (`bookshelf/`), spans (`span.rs`), number parsing (`num.rs`), the construct tables and coverage report (`coverage.rs`) and the codes (`codes.rs`).
+Layer 2, see `xtask/layers.toml`. Owns the readers and writers for external formats: the Liberty reader (`liberty/`), the LEF reader (`lef/`), the Verilog reader, loader and writer (`verilog/`), the DEF reader, loader and writer (`def/`), the SDC reader (`sdc/`), the Bookshelf reader, masters, loader and writer (`bookshelf/`), the step-counted wildcard matcher shared with the timer (`glob.rs`, `*` plus one single-character wildcard: `?` in SDC, `%` in DEF), spans (`span.rs`), number parsing (`num.rs`), the construct tables and coverage report (`coverage.rs`) and the codes (`codes.rs`).
 
 - Depends on `sc-api`, `sc-core`, `sc-db`, `serde_json` and `winnow`. Loaders write into the database through `Txn`.
 - Codes use the prefixes `BKS`, `DEF`, `IO`, `LEF`, `LIB`, `SDC` and `VLG`, in `CODES`.
