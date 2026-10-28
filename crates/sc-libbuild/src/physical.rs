@@ -625,6 +625,7 @@ fn master(
         has_liberty: false,
         liberty_footprint: None,
         estimated: m.is_abstract(),
+        buses: Vec::new(),
         pins,
         obstructions,
         seq: None,

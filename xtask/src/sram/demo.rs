@@ -10,12 +10,12 @@
 //! 3. checks the result: the SRAM is placed on the row and site grid inside the core, the
 //!    report marks the estimated view, and the clock-to-q and setup arcs of the SRAM are in the
 //!    worst paths,
-//! 4. with OpenSTA (`SC_OPENSTA`): reads the generated Liberty next to the sky130 one and times
-//!    the same netlist, and compares the worst slacks with `sc` without wires; with OpenROAD
+//! 4. with `OpenSTA` (`SC_OPENSTA`): reads the generated Liberty next to the sky130 one and times
+//!    the same netlist, and compares the worst slacks with `sc` without wires; with `OpenROAD`
 //!    (`SC_OPENROAD`): reads the generated LEF, so that both external tools have read the
 //!    same bytes.
 //!
-//! Not part of CI (the OpenSTA and OpenROAD parts need `nix develop .#ref`).
+//! Not part of CI (the `OpenSTA` and `OpenROAD` parts need `nix develop .#ref`).
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -223,6 +223,11 @@ fn run_tool(bin: &Path, args: &[&str], script: &Path, log: &Path) -> Result<Stri
 /// # Errors
 /// A step fails or a check on the result does not hold.
 #[allow(clippy::too_many_lines, reason = "one block per step of the demo")]
+#[allow(
+    clippy::many_single_char_names,
+    clippy::cast_precision_loss,
+    reason = "x, y, w, h and microns for printing"
+)]
 pub fn run(root: &Path, out: &Path, opensta: bool) -> Result<()> {
     let hd = PathBuf::from(
         std::env::var_os("SC_SKY130_HD").context("SC_SKY130_HD is not set; use `nix develop`")?,

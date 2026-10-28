@@ -626,6 +626,14 @@ fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
         check_shapes(&p.shapes, lib.layers.len(), pf)?;
         check_pin_thresholds(&p.thresholds, &lib.thresholds, pf)?;
     }
+    for b in &m.buses {
+        if b.pins.iter().any(|&i| usize::from(i) >= pins) {
+            return Err(invalid(format!(
+                "{field}.{}: bus pin index out of range",
+                b.name
+            )));
+        }
+    }
     check_shapes(
         &m.obstructions,
         lib.layers.len(),
@@ -1104,6 +1112,7 @@ mod tests {
             has_liberty: true,
             liberty_footprint: Some("inv".into()),
             estimated: false,
+            buses: Vec::new(),
             pins: vec![
                 pin("A", PinDirection::Input, None),
                 pin(
@@ -2017,11 +2026,11 @@ mod tests {
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "0b0e52b0b25e3e8635d6c27283f283455109e2d55df347fa1ecd75a9b6c2439b"
+            "2d4a2e3a442bf1b02af083b9aaae8c8f97f68ea1f04b8044b0ca9bced4010447"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "8a0bea15f3eff90d2ed8d2a32359ab2400c72d88e4d9ae84603fd98265f26e45"
+            "5776b5e43f16ec3cf165ec3356f9080344d581aff2a46b05ddff796622d955f5"
         );
     }
 

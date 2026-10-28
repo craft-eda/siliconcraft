@@ -17,6 +17,12 @@ fn liberty_files_read_with_their_buses() {
             diags.iter().all(|d| d.severity() != Severity::Error),
             "{name}: {diags:?}"
         );
+        let unknown: Vec<&str> = diags
+            .iter()
+            .filter(|d| d.code().as_str() == "LIB0006")
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(unknown, Vec::<&str>::new(), "{name}: unknown constructs");
         assert_eq!(lib.types.len(), 3, "{name}");
         assert_eq!(lib.cells.len(), 1, "{name}");
         let cell = &lib.cells[0];

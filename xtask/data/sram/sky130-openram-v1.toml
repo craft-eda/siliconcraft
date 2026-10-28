@@ -8,12 +8,13 @@ data_licence = "Apache-2.0"
 data_source = "github.com/efabless/sky130_sram_macros@ebfbf5775c8cd433ad38a4d825e46c2275231511"
 
 [envelope]
+rule = "the range of the efabless rows widened by a factor of 4 each way (proposed)"
 words_min = 64
-words_max = 1024
-bits_min = 8
+words_max = 4096
+bits_min = 2
 bits_max = 128
-total_bits_min = 2816
-total_bits_max = 32768
+total_bits_min = 2048
+total_bits_max = 65536
 
 [tech]
 site = "unithd"
@@ -45,8 +46,10 @@ pulse_per_period = 0.5
 per_bit_mw = 0.0000011963451487382576
 
 [tables]
-slew_ns = [0.00125, 0.005, 0.04]
 load_pf = [0.0017224999999999999, 0.006889999999999999, 0.027559999999999998]
+input_threshold_pct = 50.0
+slew_lower_pct = 10.0
+slew_upper_pct = 90.0
 
 [[fit]]
 quantity = "area"
@@ -96,7 +99,7 @@ in_sample_max_pct = 0.0
 loo_max_pct = 0.0
 bound_pct = 10.0
 met = true
-note = "identical in the three macros of one release; the four older files give 0.165 ns, 60 percent more, so the constant holds for the current release only"
+note = "identical in the three macros, which are one OpenRAM release; no other release is known to give the same value"
 
 [[fit]]
 quantity = "hold"
@@ -106,7 +109,7 @@ in_sample_max_pct = 0.0
 loo_max_pct = 0.0
 bound_pct = 10.0
 met = true
-note = "identical in the three macros; the four older files give -0.052 ns"
+note = "identical in the three macros of one OpenRAM release"
 
 [[fit]]
 quantity = "input_cap"
@@ -116,7 +119,7 @@ in_sample_max_pct = 0.0
 loo_max_pct = 0.0
 bound_pct = 10.0
 met = true
-note = "identical in the three macros and in the four older files"
+note = "identical in the three macros"
 
 [[fit]]
 quantity = "load_slope"
@@ -136,7 +139,7 @@ in_sample_max_pct = 1.8
 loo_max_pct = 2.6
 bound_pct = 10.0
 met = true
-note = "three macros; the older files give unrelated values and are not used"
+note = "three macros of one OpenRAM release"
 
 [[efabless]]
 name = "sky130_sram_1kbyte_1rw1r_32x256_8"

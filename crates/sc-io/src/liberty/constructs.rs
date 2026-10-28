@@ -539,7 +539,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("pg_pin", "power pin attribute lost"; "std_cell_main_rail", "permit_power_down",
         "switch_function", "pg_function");
     Ignored("pin", "pin attribute lost"; "reference_input", "illegal_clamp_function");
-    Error("pin", "a pin outside a bus group has no bus type"; "bus_type");
+    Error("pin", "bus_type is an attribute of a bus group, not of a pin"; "bus_type");
     Ignored("pin", "operating point data lost"; "input_voltage_range", "output_voltage_range",
         "output_signal_voltage_low", "output_signal_voltage_high");
     Ignored("timing", "operating point data lost"; "output_signal_voltage_low",
@@ -696,6 +696,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "wave_fall_timing_interval");
     Ignored("receiver_capacitance1_fall", "data of a dropped group lost"; "index_1", "index_2");
     Ignored("memory", "data of a dropped group lost"; "type", "address_width", "word_width");
+    Ignored("library", "the resistance unit is not used"; "resistance_unit");
+    Ignored("bus", "memory model data lost"; "memory_write", "memory_read");
+    Ignored("memory_write", "data of a dropped group lost"; "address", "clocked_on");
+    Ignored("memory_read", "data of a dropped group lost"; "address");
     Ignored("gate_leakage", "data of a dropped group lost"; "one_value", "zero_value");
     Ignored("lut_values", "data of a dropped group lost"; "index_1", "values");
     Ignored("cell", "memory description lost"; "memory");
@@ -707,7 +711,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
 
 /// Finds the row for `name` inside `context`, honouring `prefix*` rows. A `bus` or `bundle`
 /// group takes every simple attribute and group of a `pin` group (Reference Manual R-2020.09,
-/// p129 and p138), so a name with no row of its own in those contexts takes the row of `pin`.
+/// p129-130 and p136-138), so a name with no row of its own in those contexts takes the row of `pin`.
 #[must_use]
 pub fn find(context: &str, name: &str) -> Option<&'static Construct> {
     crate::coverage::lookup(CONSTRUCTS, context, name).or_else(|| {

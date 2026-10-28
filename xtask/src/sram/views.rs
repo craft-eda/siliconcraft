@@ -1,7 +1,7 @@
 //! The generator: a spec and a profile in, a LEF and a Liberty file out.
 //!
-//! The views follow the OpenRAM sky130 macros (names, buses, sides, tables), see the design
-//! page `sram-abstract-views`. Everything is computed in integer database units or rounded to
+//! The views have the pin names and sides of the `OpenRAM` sky130 macros and are written from the
+//! LEF and Liberty references, see the design page `sram-abstract-views`. Everything is computed in integer database units or rounded to
 //! fixed decimals, so the same input gives the same bytes.
 
 use std::fmt::Write as _;
@@ -58,7 +58,7 @@ pub struct MacroSpec {
     pub bits: u32,
     /// Words per array row, a power of two that divides `words`. Without it the generator
     /// takes the smallest value whose array is at most `mux_max_aspect` times taller than
-    /// wide, the rule that the OpenRAM logs of the calibration macros show.
+    /// wide, the rule that the `OpenRAM` logs of the calibration macros show.
     #[serde(default)]
     pub mux: Option<u32>,
     /// The ports.
@@ -92,12 +92,12 @@ impl Tech {
         if lef.dbu_per_micron.as_ref().map(|d| d.value) != Some(1000) {
             bail!("the technology LEF must have DATABASE MICRONS 1000");
         }
+        #[allow(clippy::cast_possible_truncation, reason = "a rounded layer pitch")]
         let dbu = |v: f64| -> Result<i64> {
             let r = (v * 1000.0).round();
             if (r - v * 1000.0).abs() > 1e-6 {
                 bail!("{v} is not a whole number of database units");
             }
-            #[allow(clippy::cast_possible_truncation, reason = "a rounded layer pitch")]
             Ok(r as i64)
         };
         let site = lef
@@ -249,12 +249,12 @@ fn resolve(spec: &MacroSpec, p: &Profile, force: bool) -> Result<(u32, Vec<Strin
     for (what, v, lo, hi) in checks {
         if v < lo || v > hi {
             warnings.push(format!(
-                "{n}: extrapolated, {what} {v} is outside the fitted range {lo} to {hi}"
+                "{n}: extrapolated, {what} {v} is outside the envelope {lo} to {hi}"
             ));
         }
         if v * 2 < lo || v > hi * 2 {
             let why = format!(
-                "{n}: {what} {v} is more than a factor of two outside the fitted range {lo} to {hi}"
+                "{n}: {what} {v} is more than a factor of two outside the envelope {lo} to {hi}"
             );
             if !force {
                 bail!("{why}; pass --force to generate anyway");
@@ -289,6 +289,11 @@ fn ceil_div(a: i64, b: i64) -> i64 {
 }
 
 /// The size of the macro in DBU, snapped up to whole sites and whole rows.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "a macro is far below 2^52 database units"
+)]
 fn size(spec: &MacroSpec, mux: u32, p: &Profile, tech: &Tech) -> (i64, i64) {
     let rows = f64::from(spec.words / mux);
     let height_um = p.area.row_um * rows + p.area.base_um;
@@ -326,7 +331,7 @@ struct PinOut {
     rect: [i64; 4],
 }
 
-/// The signal pins of a macro: names of OpenRAM, on the sides of OpenRAM.
+/// The signal pins of a macro: names of `OpenRAM`, on the sides of `OpenRAM`.
 fn pin_groups(spec: &MacroSpec) -> Vec<(Side, Vec<(String, bool)>)> {
     let abits = spec.words.ilog2();
     let bus = |base: &str, n: u32, out: bool| -> Vec<(String, bool)> {
@@ -353,6 +358,11 @@ fn pin_groups(spec: &MacroSpec) -> Vec<(Side, Vec<(String, bool)>)> {
 }
 
 /// Places the pins on the tracks of their layer.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::many_single_char_names,
+    reason = "a margin in microns times 1000"
+)]
 fn place_pins(spec: &MacroSpec, w: i64, h: i64, p: &Profile, tech: &Tech) -> Result<Vec<PinOut>> {
     let margin = (p.tech.pin_margin_um * 1000.0).round() as i64;
     let stub_w = 380;
@@ -463,6 +473,7 @@ fn numbers(spec: &MacroSpec, p: &Profile) -> Numbers {
 /// # Errors
 /// The spec is invalid, is more than a factor of two outside the profile envelope (without
 /// `force`), or the pins do not fit on the edges.
+#[allow(clippy::cast_precision_loss, reason = "an area for printing")]
 pub fn generate(spec: &MacroSpec, p: &Profile, tech: &Tech, force: bool) -> Result<Views> {
     let (mux, mut warnings) = resolve(spec, p, force)?;
     let (w, h) = size(spec, mux, p, tech);
@@ -502,6 +513,7 @@ pub fn generate(spec: &MacroSpec, p: &Profile, tech: &Tech, force: bool) -> Resu
     })
 }
 
+#[allow(clippy::many_single_char_names, reason = "x, y, w, h in geometry code")]
 fn lef_text(spec: &MacroSpec, pins: &[PinOut], w: i64, h: i64, prop: &str, header: &str) -> String {
     let mut s = String::new();
     for line in header.lines() {
@@ -590,9 +602,69 @@ fn lef_text(spec: &MacroSpec, pins: &[PinOut], w: i64, h: i64, prop: &str, heade
     s
 }
 
+/// A writer of nested groups, two spaces per level.
+struct Out {
+    text: String,
+    depth: usize,
+}
+
+impl Out {
+    fn line(&mut self, t: &str) {
+        for _ in 0..self.depth {
+            self.text.push_str("  ");
+        }
+        self.text.push_str(t);
+        self.text.push('\n');
+    }
+
+    fn open(&mut self, head: &str) {
+        self.line(&format!("{head} {{"));
+        self.depth += 1;
+    }
+
+    fn close(&mut self) {
+        self.depth -= 1;
+        self.line("}");
+    }
+
+    fn attr(&mut self, name: &str, value: &str) {
+        self.line(&format!("{name} : {value} ;"));
+    }
+}
+
+/// One timing group with the `values` of its tables written by `tables`.
+fn timing(
+    o: &mut Out,
+    related: &str,
+    kind: &str,
+    sense: Option<&str>,
+    tables: &[(&str, &str, String)],
+) {
+    o.open("timing ()");
+    o.attr("related_pin", &format!("\"{related}\""));
+    o.attr("timing_type", kind);
+    if let Some(s) = sense {
+        o.attr("timing_sense", s);
+    }
+    for (group, template, values) in tables {
+        o.open(&format!("{group} ({template})"));
+        o.line(&format!("values (\"{values}\") ;"));
+        o.close();
+    }
+    o.close();
+}
+
+/// The Liberty file. Only the attributes the views need are written, with the units, the
+/// thresholds and the numbers of the profile; an attribute that the Liberty Reference Manual
+/// (R-2020.09) gives a default is left out. The layout is our own: one level of indentation per
+/// group, one attribute per line.
 #[allow(
     clippy::too_many_lines,
     reason = "the text of the Liberty file, in order"
+)]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "w and h are the size, o the writer"
 )]
 fn lib_text(spec: &MacroSpec, p: &Profile, n: &Numbers, w: i64, h: i64, header: &str) -> String {
     let t = &p.timing;
@@ -600,172 +672,162 @@ fn lib_text(spec: &MacroSpec, p: &Profile, n: &Numbers, w: i64, h: i64, header: 
     let abits = spec.words.ilog2();
     let area = format!("{}.{:06}", (w * h) / 1_000_000, (w * h) % 1_000_000);
     let area = area.trim_end_matches('0').trim_end_matches('.').to_owned();
-    let cap = dec(t.input_cap_pf, 6);
-    let slews = p.tables.slew_ns.map(|v| dec(v, 6)).join(", ");
     let loads = p.tables.load_pf.map(|v| dec(v, 7)).join(", ");
-    let table = |vals: [f64; 3], decimals: usize| -> String {
-        let row = vals.map(|v| dec(v, decimals)).join(", ");
-        let rows = [row.clone(), row.clone(), row];
-        format!(
-            "values(\"{}\",\\\n                   \"{}\",\\\n                   \"{}\");",
-            rows[0], rows[1], rows[2]
-        )
-    };
+    let by_load = |vals: [f64; 3]| vals.map(|v| dec(v, 4)).join(", ");
     let delay = [0, 1, 2]
         .map(|j| n.tcq + t.load_slope_ns_per_pf * (p.tables.load_pf[j] - p.tables.load_pf[0]));
-    let constraint = |v: f64| table([v, v, v], 4);
+    let (delay, transition) = (by_load(delay), by_load(t.transition_ns));
+    let (setup, hold) = (dec(t.setup_ns, 4), dec(t.hold_ns, 4));
+    let cap = dec(t.input_cap_pf, 6);
 
-    let mut s = String::new();
-    s.push_str("/*\n");
+    let mut o = Out {
+        text: String::new(),
+        depth: 0,
+    };
+    o.line("/*");
     for line in header.lines() {
-        let _ = writeln!(s, " * {line}");
+        o.line(&format!(" * {line}"));
     }
-    s.push_str(" */\n");
-    let _ = writeln!(
-        s,
-        "library ({}_{}_lib) {{",
-        spec.name,
-        p.profile.corner.to_uppercase()
-    );
-    s.push_str(
-        "    delay_model : \"table_lookup\";\n    time_unit : \"1ns\" ;\n    voltage_unit : \"1V\" ;\n    \
-         current_unit : \"1mA\" ;\n    resistance_unit : \"1kohm\" ;\n    capacitive_load_unit(1, pF) ;\n    \
-         leakage_power_unit : \"1mW\" ;\n    pulling_resistance_unit :\"1kohm\" ;\n",
-    );
-    s.push_str(
-        "    operating_conditions(OC) {\n    process : 1.0 ;\n    voltage : 1.8 ;\n    temperature : 25;\n    }\n\n",
-    );
-    s.push_str(
-        "    input_threshold_pct_fall       :  50.0 ;\n    output_threshold_pct_fall      :  50.0 ;\n    \
-         input_threshold_pct_rise       :  50.0 ;\n    output_threshold_pct_rise      :  50.0 ;\n    \
-         slew_lower_threshold_pct_fall  :  10.0 ;\n    slew_upper_threshold_pct_fall  :  90.0 ;\n    \
-         slew_lower_threshold_pct_rise  :  10.0 ;\n    slew_upper_threshold_pct_rise  :  90.0 ;\n\n",
-    );
-    s.push_str(
-        "    nom_voltage : 1.8;\n    nom_temperature : 25;\n    nom_process : 1.0;\n    \
-         default_cell_leakage_power    : 0.0 ;\n    default_leakage_power_density : 0.0 ;\n    \
-         default_input_pin_cap    : 1.0 ;\n    default_inout_pin_cap    : 1.0 ;\n    \
-         default_output_pin_cap   : 0.0 ;\n    default_max_transition   : 0.5 ;\n    \
-         default_fanout_load      : 1.0 ;\n    default_max_fanout   : 4.0 ;\n    \
-         default_connection_class : universal ;\n\n",
-    );
-    s.push_str("    voltage_map ( VCCD1, 1.8 );\n    voltage_map ( VSSD1, 0 );\n\n");
-    let _ = write!(
-        s,
-        "    lu_table_template(CELL_TABLE) {{\n        variable_1 : input_net_transition;\n        \
-         variable_2 : total_output_net_capacitance;\n        index_1(\"{slews}\");\n        \
-         index_2(\"{loads}\");\n    }}\n\n"
-    );
-    let _ = write!(
-        s,
-        "    lu_table_template(CONSTRAINT_TABLE) {{\n        variable_1 : related_pin_transition;\n        \
-         variable_2 : constrained_pin_transition;\n        index_1(\"{slews}\");\n        \
-         index_2(\"{slews}\");\n    }}\n\n    default_operating_conditions : OC;\n\n"
-    );
-    let ty = |name: &str, width: u32| {
-        format!(
-            "    type ({name}) {{\n    base_type : array;\n    data_type : bit;\n    bit_width : {width};\n    \
-             bit_from : {};\n    bit_to : 0;\n    }}\n\n",
-            width - 1
-        )
-    };
-    s.push_str(&ty("data", spec.bits));
-    s.push_str(&ty("addr", abits));
-    if nmask > 0 {
-        s.push_str(&ty("wmask", nmask));
+    o.line(" */");
+    o.open(&format!("library ({}_lib)", spec.name));
+    o.attr("delay_model", "table_lookup");
+    o.attr("time_unit", "\"1ns\"");
+    o.line("capacitive_load_unit (1, pf) ;");
+    o.attr("leakage_power_unit", "\"1mW\"");
+    for edge in ["rise", "fall"] {
+        o.attr(
+            &format!("input_threshold_pct_{edge}"),
+            &dec(p.tables.input_threshold_pct, 1),
+        );
+        o.attr(
+            &format!("output_threshold_pct_{edge}"),
+            &dec(p.tables.input_threshold_pct, 1),
+        );
+        o.attr(
+            &format!("slew_lower_threshold_pct_{edge}"),
+            &dec(p.tables.slew_lower_pct, 1),
+        );
+        o.attr(
+            &format!("slew_upper_threshold_pct_{edge}"),
+            &dec(p.tables.slew_upper_pct, 1),
+        );
     }
-    let _ = write!(
-        s,
-        "    cell ({}) {{\n    memory() {{\n    type : ram;\n    address_width : {abits};\n    word_width : {};\n    }}\n    \
-         interface_timing : true;\n    dont_use : true;\n    map_only : true;\n    dont_touch : true;\n    \
-         area : {area};\n\n    pg_pin(vccd1) {{\n         voltage_name : VCCD1;\n         pg_type : primary_power;\n    }}\n\n    \
-         pg_pin(vssd1) {{\n         voltage_name : VSSD1;\n         pg_type : primary_ground;\n    }}\n\n    \
-         leakage_power () {{\n      value : {};\n    }}\n    cell_leakage_power : {};\n",
-        spec.name,
-        spec.bits,
-        dec(n.leakage, 6),
-        dec(n.leakage, 6)
-    );
+    o.open("lu_table_template (by_load)");
+    o.attr("variable_1", "total_output_net_capacitance");
+    o.line(&format!("index_1 (\"{loads}\") ;"));
+    o.close();
+    let types: Vec<(&str, u32)> = [("data", spec.bits), ("addr", abits), ("wmask", nmask)]
+        .into_iter()
+        .filter(|t| t.1 > 0)
+        .collect();
+    for (name, width) in &types {
+        o.open(&format!("type ({name})"));
+        o.attr("base_type", "array");
+        o.attr("data_type", "bit");
+        o.attr("bit_width", &width.to_string());
+        o.attr("bit_from", &(width - 1).to_string());
+        o.attr("bit_to", "0");
+        o.close();
+    }
 
-    let setup_hold = |indent: &str| {
-        let body = format!(
-            "timing() {{\n    timing_type : setup_rising;\n    related_pin : \"CLK\";\n    rise_constraint(CONSTRAINT_TABLE) {{\n    {}\n    }}\n    \
-             fall_constraint(CONSTRAINT_TABLE) {{\n    {}\n    }}\n}}\ntiming() {{\n    timing_type : hold_rising;\n    related_pin : \"CLK\";\n    \
-             rise_constraint(CONSTRAINT_TABLE) {{\n    {}\n    }}\n    fall_constraint(CONSTRAINT_TABLE) {{\n    {}\n    }}\n}}\n",
-            constraint(t.setup_ns),
-            constraint(t.setup_ns),
-            constraint(t.hold_ns),
-            constraint(t.hold_ns)
-        );
-        body.lines().fold(String::new(), |mut acc, l| {
-            let _ = writeln!(acc, "{indent}{l}");
-            acc
-        })
+    o.open(&format!("cell ({})", spec.name));
+    o.attr("area", &area);
+    o.attr("dont_use", "true");
+    o.attr("interface_timing", "true");
+    o.attr("cell_leakage_power", &dec(n.leakage, 6));
+    o.open("pg_pin (vccd1)");
+    o.attr("pg_type", "primary_power");
+    o.close();
+    o.open("pg_pin (vssd1)");
+    o.attr("pg_type", "primary_ground");
+    o.close();
+
+    let setup_hold = |o: &mut Out, clk: &str| {
+        let scalar = |v: &str| {
+            vec![
+                ("rise_constraint", "scalar", v.to_owned()),
+                ("fall_constraint", "scalar", v.to_owned()),
+            ]
+        };
+        timing(o, clk, "setup_rising", None, &scalar(&setup));
+        timing(o, clk, "hold_rising", None, &scalar(&hold));
     };
-    let input_bus = |s: &mut String, name: &str, ty: &str, width: u32, clk: &str| {
-        let _ = write!(
-            s,
-            "    bus({name}) {{\n        bus_type : {ty};\n        direction : input;\n        capacitance : {cap};\n        max_transition : 0.04;\n        \
-             pin({name}[{}:0]) {{\n{}        }}\n    }}\n",
-            width - 1,
-            setup_hold("        ").replace("\"CLK\"", &format!("\"{clk}\""))
-        );
+    let input_bus = |o: &mut Out, name: &str, ty: &str, width: u32, clk: &str| {
+        o.open(&format!("bus ({name})"));
+        o.attr("bus_type", ty);
+        o.attr("direction", "input");
+        o.attr("capacitance", &cap);
+        o.open(&format!("pin ({name}[{}:0])", width - 1));
+        setup_hold(o, clk);
+        o.close();
+        o.close();
     };
-    let input_pin = |s: &mut String, name: &str, clk: &str| {
-        let _ = write!(
-            s,
-            "    pin({name}) {{\n        direction : input;\n        capacitance : {cap};\n{}    }}\n",
-            setup_hold("        ").replace("\"CLK\"", &format!("\"{clk}\""))
-        );
+    let input_pin = |o: &mut Out, name: &str, clk: &str| {
+        o.open(&format!("pin ({name})"));
+        o.attr("direction", "input");
+        o.attr("capacitance", &cap);
+        setup_hold(o, clk);
+        o.close();
     };
-    let output_bus = |s: &mut String, name: &str, clk: &str| {
-        let _ = write!(
-            s,
-            "    bus({name}) {{\n        bus_type : data;\n        direction : output;\n        max_capacitance : {};\n        \
-             min_capacitance : {};\n        pin({name}[{}:0]) {{\n            timing() {{\n                timing_sense : non_unate;\n                \
-             related_pin : \"{clk}\";\n                timing_type : falling_edge;\n                cell_rise(CELL_TABLE) {{\n                {}\n                }}\n                \
-             cell_fall(CELL_TABLE) {{\n                {}\n                }}\n                rise_transition(CELL_TABLE) {{\n                {}\n                }}\n                \
-             fall_transition(CELL_TABLE) {{\n                {}\n                }}\n            }}\n        }}\n    }}\n",
-            dec(p.tables.load_pf[2], 7),
-            dec(p.tables.load_pf[0], 7),
-            spec.bits - 1,
-            table(delay, 4),
-            table(delay, 4),
-            table(t.transition_ns, 4),
-            table(t.transition_ns, 4)
+    let output_bus = |o: &mut Out, name: &str, clk: &str| {
+        o.open(&format!("bus ({name})"));
+        o.attr("bus_type", "data");
+        o.attr("direction", "output");
+        o.attr("max_capacitance", &dec(p.tables.load_pf[2], 7));
+        o.open(&format!("pin ({name}[{}:0])", spec.bits - 1));
+        timing(
+            o,
+            clk,
+            "falling_edge",
+            Some("non_unate"),
+            &[
+                ("cell_rise", "by_load", delay.clone()),
+                ("cell_fall", "by_load", delay.clone()),
+                ("rise_transition", "by_load", transition.clone()),
+                ("fall_transition", "by_load", transition.clone()),
+            ],
         );
+        o.close();
+        o.close();
     };
-    let clock_pin = |s: &mut String, name: &str| {
-        let _ = write!(
-            s,
-            "    pin({name}) {{\n        clock : true;\n        direction : input;\n        capacitance : {cap};\n        \
-             timing() {{\n            timing_type : \"min_pulse_width\";\n            related_pin : {name};\n            \
-             rise_constraint(scalar) {{\n                values(\"{}\");\n            }}\n            fall_constraint(scalar) {{\n                values(\"{}\");\n            }}\n        }}\n        \
-             timing() {{\n            timing_type : \"minimum_period\";\n            related_pin : {name};\n            \
-             rise_constraint(scalar) {{\n                values(\"{}\");\n            }}\n            fall_constraint(scalar) {{\n                values(\"{}\");\n            }}\n        }}\n    }}\n",
-            dec(n.pulse, 4),
-            dec(n.pulse, 4),
-            dec(n.period, 4),
-            dec(n.period, 4)
-        );
+    let clock_pin = |o: &mut Out, name: &str| {
+        o.open(&format!("pin ({name})"));
+        o.attr("clock", "true");
+        o.attr("direction", "input");
+        o.attr("capacitance", &cap);
+        for (kind, v) in [("min_pulse_width", n.pulse), ("minimum_period", n.period)] {
+            let v = dec(v, 4);
+            timing(
+                o,
+                name,
+                kind,
+                None,
+                &[
+                    ("rise_constraint", "scalar", v.clone()),
+                    ("fall_constraint", "scalar", v),
+                ],
+            );
+        }
+        o.close();
     };
-    input_bus(&mut s, "din0", "data", spec.bits, "clk0");
-    output_bus(&mut s, "dout0", "clk0");
-    input_bus(&mut s, "addr0", "addr", abits, "clk0");
+    input_bus(&mut o, "din0", "data", spec.bits, "clk0");
+    output_bus(&mut o, "dout0", "clk0");
+    input_bus(&mut o, "addr0", "addr", abits, "clk0");
     if nmask > 0 {
-        input_bus(&mut s, "wmask0", "wmask", nmask, "clk0");
+        input_bus(&mut o, "wmask0", "wmask", nmask, "clk0");
     }
-    input_pin(&mut s, "csb0", "clk0");
-    input_pin(&mut s, "web0", "clk0");
-    clock_pin(&mut s, "clk0");
+    input_pin(&mut o, "csb0", "clk0");
+    input_pin(&mut o, "web0", "clk0");
+    clock_pin(&mut o, "clk0");
     if spec.ports == Ports::OneRwOneR {
-        output_bus(&mut s, "dout1", "clk1");
-        input_bus(&mut s, "addr1", "addr", abits, "clk1");
-        input_pin(&mut s, "csb1", "clk1");
-        clock_pin(&mut s, "clk1");
+        output_bus(&mut o, "dout1", "clk1");
+        input_bus(&mut o, "addr1", "addr", abits, "clk1");
+        input_pin(&mut o, "csb1", "clk1");
+        clock_pin(&mut o, "clk1");
     }
-    s.push_str("    }\n}\n");
-    s
+    o.close();
+    o.close();
+    o.text
 }
 
 #[cfg(test)]
@@ -850,17 +912,20 @@ mod tests {
     #[test]
     fn outside_the_envelope_warns_and_far_outside_refuses() {
         let p = Profile::builtin();
-        // 2048 words is outside 64..1024 but within a factor of two.
-        let (_, w) = resolve(&spec(2048, 16), &p, false).unwrap();
+        // The envelope is 64 to 4096 words: 8192 is outside but within a factor of two.
+        let (_, w) = resolve(&spec(8192, 16), &p, false).unwrap();
         assert!(
-            w.iter().any(|m| m.contains("extrapolated, words 2048")),
+            w.iter().any(|m| m.contains("extrapolated, words 8192")),
             "{w:?}"
         );
-        let e = resolve(&spec(8192, 16), &p, false).unwrap_err().to_string();
+        let e = resolve(&spec(16384, 16), &p, false)
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("more than a factor of two"), "{e}");
     }
 
     #[test]
+    #[allow(clippy::many_single_char_names, reason = "w and h are the size")]
     fn too_many_pins_for_an_edge_is_an_error() {
         let p = Profile::builtin();
         let s = spec(64, 128);

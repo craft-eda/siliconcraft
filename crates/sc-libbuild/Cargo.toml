@@ -18,6 +18,10 @@ blake3 = "1.8.7"
 libm = { workspace = true }
 serde_json = { workspace = true }
 
+[features]
+# The fuzz entry points of `fuzz.rs`, for `fuzz/` and the tests of other crates.
+testing = ["sc-io/testing"]
+
 [dev-dependencies]
 sc-io = { path = "../sc-io", features = ["testing"] }
 rayon = "1.12.0"

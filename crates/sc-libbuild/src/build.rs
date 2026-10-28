@@ -313,13 +313,15 @@ fn import(
     knobs: &FitKnobs,
     ctx: &mut Ctx,
 ) -> Option<(Library, FitSummary)> {
-    let liberty = &*crate::bus::expand(liberty, lib_path, ctx);
+    let (expanded, bus_orders) = crate::bus::expand(liberty, lib_path, ctx);
+    let liberty = &*expanded;
     let (dbu, grid, layers, sites) = physical::tech(tech_lef, tech_path, ctx)?;
     let mut masters = physical::masters(lefs, dbu, &layers, &sites, ctx);
     merge::check((lib_path, liberty), lefs, ctx);
     let u = units::from_liberty(liberty, lib_path, ctx)?;
     let thresholds = units::thresholds(liberty, lib_path, ctx)?;
     electrical::apply(liberty, lib_path, u, &thresholds, &mut masters, ctx);
+    crate::bus::attach(&bus_orders, &mut masters);
     let mut library = Library {
         name: liberty.name.clone(),
         dbu_per_micron: dbu.get(),

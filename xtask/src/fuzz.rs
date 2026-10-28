@@ -11,6 +11,8 @@ pub enum Target {
     Liberty,
     /// The LEF reader.
     Lef,
+    /// The bus and bundle expansion of the lib build, on Liberty input.
+    BusExpansion,
     /// The Liberty function expression parser.
     LibertyExpr,
     /// The structural Verilog reader.
@@ -34,8 +36,9 @@ pub enum Target {
 impl Target {
     /// Every target.
     #[cfg(test)]
-    const ALL: [Target; 11] = [
+    const ALL: [Target; 12] = [
         Target::Liberty,
+        Target::BusExpansion,
         Target::Lef,
         Target::LibertyExpr,
         Target::Verilog,
@@ -52,6 +55,7 @@ impl Target {
         match self {
             Target::Liberty => "liberty",
             Target::Lef => "lef",
+            Target::BusExpansion => "bus_expansion",
             Target::LibertyExpr => "liberty_expr",
             Target::Verilog => "verilog",
             Target::Sdc => "sdc",

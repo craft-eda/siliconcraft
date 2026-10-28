@@ -315,7 +315,7 @@ fn pin_attr(p: &mut Pin, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()>
 }
 
 /// The attributes of a `bus` or `bundle` group: `bus_type`, `members`, or any pin attribute
-/// (Reference Manual R-2020.09, p129 and p136).
+/// (Reference Manual R-2020.09, p129-130 and p136-138).
 fn bus_attr(b: &mut Bus, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
     match name {
         "bus_type" => b.bus_type = Some(spanned(simple(stmt)?)?),
@@ -1372,7 +1372,7 @@ library (tiny) {
             (
                 "library (l) { cell (c) { pin (p) { bus_type : b; } } }",
                 "bus_type",
-                "outside a bus group",
+                "attribute of a bus group",
             ),
             (
                 "library (l) { cell (c) { pin (p) { timing () { intrinsic_rise : 1.0; } } } }",

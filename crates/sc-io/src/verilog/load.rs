@@ -361,13 +361,19 @@ impl Ctx<'_> {
             .copied()
     }
 
-    /// The pins `name[n]` of a library cell as a bus port: the pin indices from the highest
-    /// number `n` to the lowest, so the first takes the most significant bit of a connection.
-    /// `None` unless the numbers are a whole range. A library cell has no declared port range;
-    /// like a Verilog port `[hi:lo]`, the highest number is the most significant bit.
+    /// The pins of a bus port of a library cell, most significant bit first, so the first
+    /// takes the first bit of a connection. A cell built from Liberty carries the order its
+    /// `type` group declares (`bit_from` is the most significant bit, Liberty Reference
+    /// Manual R-2020.09 p91). A cell without a declared bus (made from LEF alone) takes the
+    /// pins `name[n]` from the highest number `n` to the lowest, like a Verilog port `[hi:lo]`;
+    /// the numbers must be a whole range.
     fn lib_bus(&self, cell: LibCellId, name: &str) -> Option<Vec<usize>> {
+        let master = self.libs.master(cell);
+        if let Some(b) = master.buses.iter().find(|b| b.name == name) {
+            return Some(b.pins.iter().map(|&i| usize::from(i)).collect());
+        }
         let mut pins: Vec<(u32, usize)> = Vec::new();
-        for (i, p) in self.libs.master(cell).pins.iter().enumerate() {
+        for (i, p) in master.pins.iter().enumerate() {
             let n = p
                 .name
                 .strip_prefix(name)
@@ -980,9 +986,7 @@ impl<'a> ModPlan<'a> {
             match self.width(e) {
                 Err(d) => errs.push(d),
                 // One error for a bus connection, with its first pin.
-                Ok(w) if w != want && bit != 0 => {
-                    let _ = w;
-                }
+                Ok(w) if w != want && bit != 0 => {}
                 Ok(w) if w != want => errs.push(error(
                     VLG0104,
                     m,

@@ -11,7 +11,14 @@ use super::profile::{
     Area, DataRow, Envelope, FitError, Leakage, Meta, Profile, Tables, Tech, Timing,
 };
 
-/// The error bound of each class of quantity, in percent (owner decision, 2026-10-28).
+/// The factor by which the envelope of the generator is wider than the data, each way.
+const ENVELOPE_FACTOR: u32 = 4;
+
+fn widen_pair(range: (u32, u32), widen: impl Fn(u32, u32) -> (u32, u32)) -> (u32, u32) {
+    widen(range.0, range.1)
+}
+
+/// The error bound of each class of quantity, in percent (set by the project, proposed: no source gives them).
 pub const BOUND_TIMING: f64 = 10.0;
 /// See [`BOUND_TIMING`].
 pub const BOUND_AREA: f64 = 25.0;
@@ -26,6 +33,10 @@ pub struct Fit {
     pub report: String,
 }
 
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "a count of at most a few points"
+)]
 fn mean(v: &[f64]) -> f64 {
     v.iter().sum::<f64>() / v.len() as f64
 }
@@ -182,14 +193,17 @@ pub fn run(dir: &Path, extra: &[Point]) -> Result<Fit> {
         .collect();
     for m in &macros {
         let bits = |m: &Macro| -> Vec<u64> {
-            m.slew_ns
+            m.thresholds_pct
                 .iter()
                 .chain(&m.load_pf)
                 .map(|v| v.to_bits())
                 .collect()
         };
         if bits(m) != bits(&macros[0]) {
-            bail!("{}: table axes differ from the first macro", m.point.name);
+            bail!(
+                "{}: load axis or thresholds differ from the first macro",
+                m.point.name
+            );
         }
     }
     let _ = writeln!(report, "constants over {} efabless macros", macros.len());
@@ -249,22 +263,22 @@ pub fn run(dir: &Path, extra: &[Point]) -> Result<Fit> {
         &setup,
         "constant",
         timing_bound,
-        "identical in the three macros of one release; the four older files give 0.165 ns, \
-         60 percent more, so the constant holds for the current release only",
+        "identical in the three macros, which are one OpenRAM release; no other release is \
+         known to give the same value",
     ));
     rows.push(constant(
         "hold",
         &hold,
         "constant",
         timing_bound,
-        "identical in the three macros; the four older files give -0.052 ns",
+        "identical in the three macros of one OpenRAM release",
     ));
     rows.push(constant(
         "input_cap",
         &cap,
         "constant",
         timing_bound,
-        "identical in the three macros and in the four older files",
+        "identical in the three macros",
     ));
     rows.push(constant(
         "load_slope",
@@ -278,17 +292,33 @@ pub fn run(dir: &Path, extra: &[Point]) -> Result<Fit> {
         &period,
         "ratio to the clock-to-output time",
         timing_bound,
-        "three macros; the older files give unrelated values and are not used",
+        "three macros of one OpenRAM release",
     ));
 
     let m0 = &macros[0];
+    // The envelope is the range of the efabless rows widened by a factor of four each way. The
+    // factor is proposed, not measured: the fit error is known only inside the range of the data.
+    let widen = |lo: u32, hi: u32| (lo.div_ceil(ENVELOPE_FACTOR).max(1), hi * ENVELOPE_FACTOR);
+    let col_u32 = |f: &dyn Fn(&Point) -> u32| -> (u32, u32) {
+        let v: Vec<u32> = macros.iter().map(|m| f(&m.point)).collect();
+        (
+            v.iter().copied().min().unwrap_or(0),
+            v.iter().copied().max().unwrap_or(0),
+        )
+    };
+    let (words_min, words_max) = widen_pair(col_u32(&|p| p.words), widen);
+    let (bits_min, bits_max) = widen_pair(col_u32(&|p| p.bits), widen);
+    let (total_bits_min, total_bits_max) = widen_pair(col_u32(&|p| p.words * p.bits), widen);
     let envelope = Envelope {
-        words_min: points.iter().map(|p| p.words).min().unwrap_or(0),
-        words_max: points.iter().map(|p| p.words).max().unwrap_or(0),
-        bits_min: points.iter().map(|p| p.bits).min().unwrap_or(0),
-        bits_max: points.iter().map(|p| p.bits).max().unwrap_or(0),
-        total_bits_min: points.iter().map(|p| p.words * p.bits).min().unwrap_or(0),
-        total_bits_max: points.iter().map(|p| p.words * p.bits).max().unwrap_or(0),
+        rule: format!(
+            "the range of the efabless rows widened by a factor of {ENVELOPE_FACTOR} each way (proposed)"
+        ),
+        words_min,
+        words_max,
+        bits_min,
+        bits_max,
+        total_bits_min,
+        total_bits_max,
     };
     let data_rows = macros
         .iter()
@@ -350,7 +380,9 @@ pub fn run(dir: &Path, extra: &[Point]) -> Result<Fit> {
             per_bit_mw: leak.coef[0],
         },
         tables: Tables {
-            slew_ns: m0.slew_ns,
+            input_threshold_pct: m0.thresholds_pct[0],
+            slew_lower_pct: m0.thresholds_pct[1],
+            slew_upper_pct: m0.thresholds_pct[2],
             load_pf: m0.load_pf,
         },
         fit: rows,

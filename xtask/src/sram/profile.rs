@@ -47,10 +47,12 @@ pub struct Meta {
     pub data_source: String,
 }
 
-/// The sizes the fit data cover. Outside them the generator warns, and past a factor of two
-/// it refuses unless forced.
+/// The sizes the generator accepts without a warning. Outside them it warns, and past a factor
+/// of two it refuses unless forced.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Envelope {
+    /// How the range was made from the data rows.
+    pub rule: String,
     /// Fewest words.
     pub words_min: u32,
     /// Most words.
@@ -129,13 +131,18 @@ pub struct Leakage {
     pub per_bit_mw: f64,
 }
 
-/// The axes of the lookup tables.
+/// The load axis of the lookup tables and the thresholds the numbers were characterised with
+/// (Liberty Reference Manual R-2020.09: the threshold attributes of the library group).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tables {
-    /// Input slew axis.
-    pub slew_ns: [f64; 3],
     /// Output load axis.
     pub load_pf: [f64; 3],
+    /// Input and output threshold in percent of the supply.
+    pub input_threshold_pct: f64,
+    /// Lower slew threshold in percent.
+    pub slew_lower_pct: f64,
+    /// Upper slew threshold in percent.
+    pub slew_upper_pct: f64,
 }
 
 /// The fit error of one quantity.
@@ -151,7 +158,8 @@ pub struct FitError {
     pub in_sample_max_pct: f64,
     /// Largest relative error of the leave-one-out fit, in percent.
     pub loo_max_pct: f64,
-    /// The bound the quantity is held to, in percent.
+    /// The bound the quantity is held to, in percent. The bounds are set by the project
+    /// (proposed); no source gives them.
     pub bound_pct: f64,
     /// Whether the leave-one-out error is within the bound.
     pub met: bool,

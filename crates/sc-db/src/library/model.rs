@@ -281,6 +281,9 @@ pub struct Master {
     /// come from a fitted model, not from characterisation). Set from the LEF macro property
     /// `sc_abstract`; reports mark such cells.
     pub estimated: bool,
+    /// The bus ports of the cell, from the Liberty `bus` groups, so that a netlist can connect
+    /// a whole bus. Empty for a cell made from LEF alone.
+    pub buses: Vec<MasterBus>,
     /// Pins, sorted by name. A pin index is a `u16` position in this list.
     pub pins: Vec<MasterPin>,
     /// Obstruction shapes, with the cell origin applied.
@@ -293,6 +296,16 @@ pub struct Master {
     pub family: Option<FamilyId>,
     /// The footprint class of this cell.
     pub footprint: FootprintId,
+}
+
+/// A bus port of a cell: the order of its bits as the Liberty `type` group declares it.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct MasterBus {
+    /// The bus name, such as `din0`.
+    pub name: String,
+    /// The pin indices of the members from the most significant bit (`bit_from`, Liberty
+    /// Reference Manual R-2020.09 p91) to the least significant (`bit_to`).
+    pub pins: Vec<u16>,
 }
 
 /// The class of a cell master.

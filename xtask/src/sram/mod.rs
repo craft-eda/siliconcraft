@@ -4,23 +4,9 @@
 //!   profile `xtask/data/sram/sky130-openram-v1.toml`.
 //! - `gen` writes a LEF and a Liberty file for each macro of a TOML spec.
 //! - `golden` compares (or with `--bless` rewrites) the golden files of `xtask/data/sram/golden`.
-//! - `demo` runs the example design of `bench/sram-demo` (see `demo.rs`).
+//! - `demo` generates a small example design with one SRAM and runs it through `sc` (see `demo.rs`).
 //!
 //! Design page: `design/library-and-delay/sram-abstract-views`.
-
-#![allow(
-    clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    reason = "microns, database units and counts are far below 2^52"
-)]
-#![allow(
-    clippy::doc_markdown,
-    reason = "the docs name OpenRAM, OpenSTA and similar words"
-)]
-#![allow(
-    clippy::many_single_char_names,
-    reason = "x, y, w, h and similar in geometry code"
-)]
 
 mod calibrate;
 mod data;
@@ -77,12 +63,12 @@ pub enum Action {
         bless: bool,
     },
     /// Place and time the example design with one generated SRAM, and read the same files
-    /// with OpenSTA. Needs `nix develop .#ref` for the OpenSTA part.
+    /// with `OpenSTA`. Needs `nix develop .#ref` for the `OpenSTA` part.
     Demo {
         /// The folder for the run. Default: `out/sram-demo`.
         #[arg(long)]
         out_dir: Option<PathBuf>,
-        /// Skip the OpenSTA check.
+        /// Skip the `OpenSTA` check.
         #[arg(long)]
         no_opensta: bool,
     },

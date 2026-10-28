@@ -1535,3 +1535,9 @@ memory	cell	CCSN-1.4	CCSN p31, CCS Noise Liberty Extension (June 2016)
 ccsn_last_stage	bus	CCSN-1.4	CCSN p31, CCS Noise Liberty Extension (June 2016)	
 phys_library	top	UG2-2007.03	UG2 p28, phys_library Group	
 physical_library	top	UG2-2007.03	UG2 p325, .plib Format	the .plib example of the user guide names the top group so
+resistance_unit	library	extra	written by the OpenRAM memory compiler in its Liberty files (the efabless sky130 SRAM macros); not printed in the 2020.09 manuals, kept so that those files give no unknown construct	
+memory_write	bus	extra	written by the OpenRAM memory compiler in its Liberty files (the efabless sky130 SRAM macros); not printed in the 2020.09 manuals, kept so that those files give no unknown construct	
+memory_read	bus	extra	written by the OpenRAM memory compiler in its Liberty files (the efabless sky130 SRAM macros); not printed in the 2020.09 manuals, kept so that those files give no unknown construct	
+address	memory_write	extra	written by the OpenRAM memory compiler in its Liberty files (the efabless sky130 SRAM macros); not printed in the 2020.09 manuals, kept so that those files give no unknown construct	
+clocked_on	memory_write	extra	written by the OpenRAM memory compiler in its Liberty files (the efabless sky130 SRAM macros); not printed in the 2020.09 manuals, kept so that those files give no unknown construct	
+address	memory_read	extra	written by the OpenRAM memory compiler in its Liberty files (the efabless sky130 SRAM macros); not printed in the 2020.09 manuals, kept so that those files give no unknown construct	

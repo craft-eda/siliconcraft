@@ -388,6 +388,7 @@ pub(crate) mod testlib {
                 has_liberty: false,
                 liberty_footprint: None,
                 estimated: false,
+                buses: Vec::new(),
                 pins: vec![],
                 obstructions: vec![],
                 seq: None,

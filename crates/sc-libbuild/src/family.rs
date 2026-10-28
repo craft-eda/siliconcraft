@@ -329,6 +329,7 @@ mod tests {
             dont_use: false,
             liberty_footprint: None,
             estimated: false,
+            buses: Vec::new(),
             pins,
             obstructions: Vec::new(),
             seq: None,

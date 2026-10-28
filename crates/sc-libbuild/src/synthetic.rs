@@ -241,6 +241,7 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, shared: &Shared, ctx: &mut Ctx
         has_liberty: false,
         liberty_footprint: None,
         estimated: false,
+        buses: Vec::new(),
         pins,
         obstructions: Vec::new(),
         seq: None,

@@ -187,8 +187,8 @@ pub const LB0054: Code = Code::error("LB0054");
 /// A `bus_type` names no `type` group.
 pub const LB0055: Code = Code::error("LB0055");
 
-/// A `type` group or a `bundle` cannot give the members of a bus: the shape contradicts itself
-/// or has too many members.
+/// A `type` group cannot give the members of a bus: its attributes contradict themselves or leave
+/// the member numbers undefined.
 pub const LB0056: Code = Code::error("LB0056");
 
 /// A `bus_naming_style` is not valid.
@@ -202,6 +202,12 @@ pub const LB0059: Code = Code::error("LB0059");
 
 /// A macro is an abstract, estimated view (note).
 pub const LB0060: Code = Code::note("LB0060");
+
+/// A bus or bundle has more members than the limit.
+pub const LB0061: Code = Code::error("LB0061");
+
+/// A cell has more pins than the limit after its buses are expanded.
+pub const LB0062: Code = Code::error("LB0062");
 
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
@@ -633,7 +639,7 @@ pub const CODES: &[CodeInfo] = &[
         code: LB0054,
         summary: "bus without a bus_type",
         explanation: "A `bus` group has no `bus_type` attribute, so its members are not known \
-                      (Liberty RM R-2020.09 p136: the attribute is required). The message \
+                      (Liberty RM R-2020.09 p136-138: the attribute is required). The message \
                       names the cell and the bus. The bus is dropped. Severity: error.",
     },
     CodeInfo {
@@ -645,13 +651,13 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: LB0056,
-        summary: "bus shape invalid or too large",
-        explanation: "The `type` group of a bus contradicts itself (`bit_width` does not match \
-                      `bit_from` and `bit_to`, `downto` does not match their order, a value is \
-                      not a whole number), or a bus or bundle has more members than the limit \
-                      of 4096, or a cell has more than 65536 pins after the buses are \
-                      expanded. The message names the cell, the bus and the cause. The bus is \
-                      dropped. Severity: error.",
+        summary: "bus type group invalid",
+        explanation: "The `type` group of a bus contradicts itself or leaves the member numbers \
+                      undefined: `bit_width` does not match `bit_from` and `bit_to`, `downto` \
+                      does not match their order, a value is not a whole number, a member \
+                      number would be below 0, or `bit_width` is above 1 with neither \
+                      `bit_from` nor `bit_to` (Liberty RM R-2020.09 p91). The message names the \
+                      cell, the bus and the cause. The bus is dropped. Severity: error.",
     },
     CodeInfo {
         code: LB0057,
@@ -683,6 +689,20 @@ pub const CODES: &[CodeInfo] = &[
                       The master is marked `estimated`, and reports that print the macro say \
                       so. One note per macro. Severity: note.",
     },
+    CodeInfo {
+        code: LB0061,
+        summary: "bus or bundle has too many members",
+        explanation: "A `bus` (by its `type` group) or a `bundle` has more than 4096 members. \
+                      The message names the cell, the bus and the count. The bus is dropped. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: LB0062,
+        summary: "cell has too many pins after bus expansion",
+        explanation: "The pins of a cell plus the members of its buses are more than 65536. The \
+                      message names the cell. The buses from the one that passes the limit on \
+                      are dropped. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -698,9 +718,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0060 with no gap.
-        assert_eq!(CODES.len(), 60);
-        for n in 1..=60 {
+        // LB0001 to LB0062 with no gap.
+        assert_eq!(CODES.len(), 62);
+        for n in 1..=62 {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

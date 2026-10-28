@@ -1704,6 +1704,62 @@ pub(crate) mod tests {
         assert_eq!(m[0].pins[0].cap_ff.to_bits(), 1000.0_f64.to_bits());
     }
 
+    const RAM_LEF: &str = "MACRO ram\n CLASS BLOCK ;\n SIZE 1 BY 2 ;\n PIN d[0]\n DIRECTION INPUT ;\n USE SIGNAL ;\n END d[0]\n PIN d[1]\n DIRECTION INPUT ;\n USE SIGNAL ;\n END d[1]\nEND ram\n";
+
+    /// A two-bit `ram` cell with the bus `d` of a type with `type_attrs` and the `extra` pins,
+    /// through the bus expansion and the electrical import. The bus orders are attached.
+    fn run_ram(type_attrs: &str, extra: &str) -> (Vec<Master>, Vec<Diagnostic>) {
+        let src = format!(
+            "library (t) {{\n{NS_PF}\ntype (ty) {{ {type_attrs} }}\ncell (ram) {{ {extra} bus (d) {{ bus_type : ty; direction : input; capacitance : 1; }} }}\n}}\n"
+        );
+        let lib = sc_io::liberty::read(src.as_bytes(), "t.lib").unwrap().0;
+        let mut masters = masters_of(RAM_LEF);
+        let mut ctx = Ctx::new();
+        let (expanded, orders) = crate::bus::expand(&lib, "t.lib", &mut ctx);
+        if let Some(u) = units::from_liberty(&expanded, "t.lib", &mut ctx) {
+            let t = library_thresholds(&expanded, "t.lib", &mut ctx);
+            apply(&expanded, "t.lib", u, &t, &mut masters, &mut ctx);
+        }
+        crate::bus::attach(&orders, &mut masters);
+        // The fixtures leave out the cell area.
+        let mut d = ctx.finish();
+        d.retain(|d| d.code().as_str() != "LB0020");
+        (masters, d)
+    }
+
+    #[test]
+    fn the_bus_order_of_the_type_is_kept_in_the_master() {
+        use sc_db::library::MasterBus;
+        // Pins are sorted by name: d[0] is pin 0, d[1] is pin 1.
+        let (m, d) = run_ram("bit_width : 2; bit_from : 1; bit_to : 0;", "");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(
+            m[0].buses,
+            [MasterBus {
+                name: "d".to_owned(),
+                pins: vec![1, 0]
+            }]
+        );
+        // RM Example 11: an ascending type makes d[0] the most significant bit.
+        let (m, d) = run_ram("bit_width : 2; bit_from : 0; bit_to : 1;", "");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(m[0].buses[0].pins, [0, 1]);
+    }
+
+    #[test]
+    fn a_bus_member_and_a_scalar_pin_with_one_name_clash() {
+        let (_, d) = run_ram(
+            "bit_width : 2; bit_from : 1; bit_to : 0;",
+            "pin (\"d[1]\") { direction : input; capacitance : 2; }",
+        );
+        assert_eq!(codes(&d), ["LB0041"]);
+        assert!(
+            d[0].message.contains("duplicate pin `d[1]`"),
+            "{}",
+            d[0].message
+        );
+    }
+
     #[test]
     fn pin_values_come_from_liberty() {
         let lef_clk = "MACRO inv\n CLASS CORE ;\n SIZE 1 BY 2 ;\n PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n END A\n PIN Y\n DIRECTION INOUT ;\n USE SIGNAL ;\n END Y\nEND inv\n";

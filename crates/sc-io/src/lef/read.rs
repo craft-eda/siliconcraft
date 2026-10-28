@@ -859,10 +859,16 @@ impl<'a> Reader<'a> {
                 }
                 let mut pairs = Vec::with_capacity(args.len() / 2);
                 for pair in args.chunks(2) {
-                    pairs.push((
-                        self.text(pair[0])?.to_owned(),
-                        self.text(pair[1])?.to_owned(),
-                    ));
+                    let name = self.text(pair[0])?.to_owned();
+                    // A layout rule in a property (`LEF58_*`, `LEF_CDN_*`) is not modelled.
+                    if let Some(row) = constructs::find("PROPERTY", &name)
+                        .filter(|r| r.support == Support::Ignored)
+                    {
+                        self.tally
+                            .ignored(LEF0003, "PROPERTY", &name, span, row.note);
+                        continue;
+                    }
+                    pairs.push((name, self.text(pair[1])?.to_owned()));
                 }
                 if let Some(Frame::Macro(m)) = self.stack.last_mut() {
                     m.properties.extend(pairs);
@@ -1640,6 +1646,19 @@ END m
         );
         assert!(m.is_abstract());
         assert_eq!(m.property("b"), Some("two"));
+    }
+
+    #[test]
+    fn layout_rule_properties_of_a_macro_are_noted_and_not_kept() {
+        let src = "MACRO m\n PROPERTY LEF58_CLASS \"x\" ;\n PROPERTY LEF_CDN_Y 1 ;\n PROPERTY keep 2 ;\nEND m\n";
+        let (lef, d) = read(src.as_bytes(), "t.lef").unwrap();
+        assert_eq!(
+            lef.macros[0].properties,
+            [("keep".to_owned(), "2".to_owned())]
+        );
+        assert_eq!(codes(&d), vec!["LEF0003", "LEF0003"]);
+        assert!(d.iter().any(|d| d.message.contains("LEF58_CLASS")), "{d:?}");
+        assert!(d.iter().any(|d| d.message.contains("LEF_CDN_Y")), "{d:?}");
     }
 
     #[test]

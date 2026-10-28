@@ -33,13 +33,16 @@ fn pin(name: &str, dir: PinDirection) -> MasterPin {
     }
 }
 
-/// A library with `BUS2(D[0], D[1], Q)`, `INV(A, Y)`, `NAND2(A, B, Y)` and `TIEH(Y)`.
+/// A library with `BUS2(D[0], D[1], Q)`, `INV(A, Y)`, `NAND2(A, B, Y)`, `TIEH(Y)` and
+/// `XBUS(D[0], D[1], Q)`, whose bus `D` has an ascending Liberty type: `D[0]` is the most
+/// significant bit.
 pub(crate) fn libset() -> LibSet {
-    let cells: [(&str, &[&str]); 4] = [
+    let cells: [(&str, &[&str]); 5] = [
         ("BUS2", &["D[0]", "D[1]", "Q"]),
         ("INV", &["A", "Y"]),
         ("NAND2", &["A", "B", "Y"]),
         ("TIEH", &["Y"]),
+        ("XBUS", &["D[0]", "D[1]", "Q"]),
     ];
     let masters: Vec<Master> = cells
         .iter()
@@ -54,6 +57,14 @@ pub(crate) fn libset() -> LibSet {
             has_liberty: false,
             liberty_footprint: None,
             estimated: false,
+            buses: if *n == "XBUS" {
+                vec![sc_db::library::MasterBus {
+                    name: "D".to_owned(),
+                    pins: vec![0, 1],
+                }]
+            } else {
+                Vec::new()
+            },
             pins: pins
                 .iter()
                 .map(|p| pin(p, if *p == "Y" || *p == "Q" { PinDirection::Output } else { PinDirection::Input }))
@@ -84,7 +95,7 @@ pub(crate) fn libset() -> LibSet {
         masters,
         families: vec![],
         footprints: vec![Footprint {
-            members: (0..4).map(LibCellId::new).collect(),
+            members: (0..5).map(LibCellId::new).collect(),
         }],
     };
     LibSet::from_libraries(
@@ -707,4 +718,26 @@ fn a_bus_connection_of_the_wrong_width_is_vlg0104() {
 fn a_name_that_is_neither_a_pin_nor_a_bus_is_still_vlg0102() {
     let src = "module m (input [1:0] a, output y); BUS2 u (.E(a), .Q(y)); endmodule";
     assert_eq!(codes(&fail(&[src], None)), ["VLG0102"]);
+}
+
+#[test]
+fn a_bus_with_an_ascending_type_takes_its_most_significant_bit_first() {
+    // XBUS declares D[0] as the most significant bit (Liberty RM p91, Example 11: bit_from 0,
+    // bit_to 3), so the first bit of the connection, a[1], goes to D[0].
+    let src = "module m (input [1:0] a, output y); XBUS u (.D(a), .Q(y)); endmodule";
+    let (d, _, diags) = ok(&[src]);
+    assert!(diags.is_empty(), "{diags:?}");
+    let pins = inst_pins(&d, "u");
+    let net_of = |name: &str| pins.iter().find(|p| p.0 == name).unwrap().2;
+    let top = d.top.unwrap();
+    let port_net = |bit: i32| {
+        let p = (0..d.ports.len())
+            .find(|&i| {
+                *d.ports.module.get(i) == top && d.ports.bit_of(PortId::new(i)) == Some(bit)
+            })
+            .unwrap();
+        Some(NetId::new(*d.ports.net.get(p)))
+    };
+    assert_eq!(net_of("D[0]"), port_net(1));
+    assert_eq!(net_of("D[1]"), port_net(0));
 }

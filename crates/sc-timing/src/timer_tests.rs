@@ -378,6 +378,11 @@ fn shaped(mut p: MasterPin) -> MasterPin {
 /// data-to-output delay falls with the slew), `NU`, `OR2`, `RO` (rising output edge only),
 /// `TIEHI`.
 pub(crate) fn libs() -> LibSet {
+    libs_with_estimated(&[])
+}
+
+/// [`libs`] with the masters `names` marked as abstract estimated views.
+pub(crate) fn libs_with_estimated(names: &[&str]) -> LibSet {
     let inv = master(
         "INV",
         a_y(2.0),
@@ -423,6 +428,9 @@ pub(crate) fn libs() -> LibSet {
             tie_hi(),
         ],
     );
+    for m in &mut l.masters {
+        m.estimated = names.contains(&m.name.as_str());
+    }
     // The flops' pins need shapes for the placed test.
     for m in &mut l.masters {
         for p in &mut m.pins {
@@ -455,9 +463,17 @@ pub(crate) fn design(insts: Insts<'_>, ports: Ports<'_>) -> Snapshot {
     design_db(insts, ports).snapshot()
 }
 
+/// [`design`] with the masters `estimated` marked as abstract estimated views.
+pub(crate) fn design_estimated(insts: Insts<'_>, ports: Ports<'_>, estimated: &[&str]) -> Snapshot {
+    design_db_in(libs_with_estimated(estimated), insts, ports).snapshot()
+}
+
 /// [`design`] in its database, for the tests of incremental updates.
 pub(crate) fn design_db(insts: Insts<'_>, ports: Ports<'_>) -> Db {
-    let libs = libs();
+    design_db_in(libs(), insts, ports)
+}
+
+fn design_db_in(libs: LibSet, insts: Insts<'_>, ports: Ports<'_>) -> Db {
     let cells: Vec<(String, LibCellId)> = [
         "AND2", "DFF", "DFFN", "DFFR", "DFFS", "ICG", "INV", "LAT", "LATF", "NU", "OR2", "RO",
         "TIEHI",

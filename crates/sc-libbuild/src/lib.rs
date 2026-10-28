@@ -9,6 +9,8 @@ mod electrical;
 mod family;
 mod fit;
 mod function;
+#[cfg(any(test, feature = "testing"))]
+pub mod fuzz;
 mod knobs;
 mod merge;
 mod physical;

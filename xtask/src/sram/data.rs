@@ -1,6 +1,6 @@
 //! Reads the calibration data from the efabless sky130 SRAM macro files (`SC_SKY130_SRAM`,
 //! `nix/sky130-sram.nix`) with the repository's own readers, plus a small scan for what the
-//! Liberty reader does not keep (the cell leakage) and for the OpenRAM log (array shape).
+//! Liberty reader does not keep (the cell leakage) and for the `OpenRAM` log (array shape).
 
 use std::path::Path;
 
@@ -66,9 +66,9 @@ impl Point {
 pub struct Macro {
     /// The calibration point.
     pub point: Point,
-    /// Array rows from the OpenRAM log.
+    /// Array rows from the `OpenRAM` log.
     pub rows: u32,
-    /// Array columns from the OpenRAM log.
+    /// Array columns from the `OpenRAM` log.
     pub cols: u32,
     /// `cell_rise` at the smallest slew for the three loads.
     pub delay_ns: [f64; 3],
@@ -76,8 +76,8 @@ pub struct Macro {
     pub transition_ns: [f64; 3],
     /// The load axis.
     pub load_pf: [f64; 3],
-    /// The slew axis.
-    pub slew_ns: [f64; 3],
+    /// The input threshold, the lower and the upper slew threshold of the tables, in percent.
+    pub thresholds_pct: [f64; 3],
     /// Setup of a data input.
     pub setup_ns: f64,
     /// Hold of a data input.
@@ -131,7 +131,7 @@ fn cell_leakage(lib_text: &str) -> Result<f64> {
     bail!("no cell_leakage_power")
 }
 
-/// Rows and columns of the bit cell array, and the words per row, from the OpenRAM log.
+/// Rows and columns of the bit cell array, and the words per row, from the `OpenRAM` log.
 fn log_shape(log: &str) -> Result<(u32, u32, u32)> {
     let mut array = None;
     let mut mux = None;
@@ -168,7 +168,12 @@ fn pin<'a>(cell: &'a Cell, bus: &str) -> Result<&'a sc_io::liberty::Bus> {
 /// Reads one macro from the data directory.
 ///
 /// # Errors
-/// A file is missing or does not have the shape of an OpenRAM output.
+/// A file is missing or does not have the shape of an `OpenRAM` output.
+#[allow(
+    clippy::many_single_char_names,
+    clippy::too_many_lines,
+    reason = "one block per file read"
+)]
 pub fn read_macro(dir: &Path, name: &str) -> Result<Macro> {
     let rd = |ext: &str| {
         std::fs::read(dir.join(format!("{name}{ext}"))).with_context(|| format!("{name}{ext}"))
@@ -205,11 +210,47 @@ pub fn read_macro(dir: &Path, name: &str) -> Result<Macro> {
         .iter()
         .find(|t| t.name == template)
         .ok_or_else(|| anyhow!("no template {template}"))?;
-    let slew_ns = three(&tpl.index[0])?;
     let load_pf = three(&tpl.index[1])?;
-    // Row 0 of the 3 x 3 table: the smallest slew.
-    let delay_ns = three(&rise[..3])?;
-    let transition_ns = three(&tran[..3])?;
+    // The tables are flat in the input slew: the three rows are the same.
+    let row = |v: &[sc_io::num::Num]| -> Result<[f64; 3]> {
+        let rows: Vec<[f64; 3]> = v.chunks(3).map(three).collect::<Result<_>>()?;
+        let first = *rows.first().ok_or_else(|| anyhow!("empty table"))?;
+        if rows.len() != 3
+            || rows
+                .iter()
+                .any(|r| r.map(f64::to_bits) != first.map(f64::to_bits))
+        {
+            bail!("{name}: a table is not flat in the input slew");
+        }
+        Ok(first)
+    };
+    let delay_ns = row(&rise)?;
+    let transition_ns = row(&tran)?;
+    let pct = |rise: &Option<sc_io::Spanned<sc_io::num::Num>>,
+               fall: &Option<sc_io::Spanned<sc_io::num::Num>>,
+               what: &str|
+     -> Result<f64> {
+        match (rise, fall) {
+            (Some(r), Some(f)) if r.value.value.to_bits() == f.value.value.to_bits() => {
+                Ok(r.value.value)
+            }
+            _ => bail!("{name}: {what} is missing or differs between rise and fall"),
+        }
+    };
+    let th = &lib.thresholds;
+    let thresholds_pct = [
+        pct(&th.input_rise, &th.input_fall, "input_threshold_pct")?,
+        pct(
+            &th.slew_lower_rise,
+            &th.slew_lower_fall,
+            "slew_lower_threshold_pct",
+        )?,
+        pct(
+            &th.slew_upper_rise,
+            &th.slew_upper_fall,
+            "slew_upper_threshold_pct",
+        )?,
+    ];
     let din = pin(cell, "din0")?;
     let constraint = |kind: &str| -> Result<f64> {
         let t = din.pins[0]
@@ -249,7 +290,7 @@ pub fn read_macro(dir: &Path, name: &str) -> Result<Macro> {
         delay_ns,
         transition_ns,
         load_pf,
-        slew_ns,
+        thresholds_pct,
         setup_ns: constraint("setup_rising")?,
         hold_ns: constraint("hold_rising")?,
         input_cap_pf: din
@@ -331,10 +372,11 @@ mod tests {
     #[test]
     fn extra_points_parse() {
         let t = "name\twords\tbits\tmux\twidth_um\theight_um\tarea_um2\ttcq_ns\tleakage_mw\n\
-                 a\t64\t44\t1\t445.24\t237.415\t105706.6546\t0.317\t0.003998\n";
+                 a\t64\t40\t1\t100.5\t50.25\t5050.125\t0.25\t0.001\n";
         let p = read_extra(t).unwrap();
         assert_eq!(p.len(), 1);
-        assert_eq!((p[0].words, p[0].bits, p[0].mux), (64, 44, 1));
+        assert_eq!((p[0].words, p[0].bits, p[0].mux), (64, 40, 1));
+        assert_eq!(p[0].width_um.to_bits(), 100.5_f64.to_bits());
         assert!(read_extra("a\t1\n").is_err());
     }
 }
