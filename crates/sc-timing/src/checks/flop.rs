@@ -211,8 +211,8 @@ fn collect(
 pub fn required_at(env: &CheckEnv<'_>, ep: &Endpoint) -> Vec<(usize, Arr)> {
     let vertex = ep.vertex.0 as usize;
     let (lo, hi) = (
-        env.vals.tag_off[vertex] as usize,
-        env.vals.tag_off[vertex + 1] as usize,
+        env.vals.tag_lo[vertex] as usize,
+        env.vals.tag_hi[vertex] as usize,
     );
     let mut out = Vec::with_capacity(hi - lo);
     for slot in lo..hi {

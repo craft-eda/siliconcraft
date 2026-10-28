@@ -35,6 +35,72 @@ pub use layout::Values;
 /// No vertex, no net.
 pub const NONE: u32 = u32::MAX;
 
+/// The source pin of a spare slot: no pin.
+pub const NO_PIN: SrcPin = SrcPin(u32::MAX);
+
+/// Rows of items: a compressed table as built, with rows that an edit replaced kept apart.
+/// A row past the table is empty.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rows<T> {
+    base: Csr<T>,
+    /// For each row, the index of its replacement in `extra`, or [`NONE`]; empty while no
+    /// row was replaced.
+    over: Vec<u32>,
+    extra: Vec<Vec<T>>,
+}
+
+impl<T> Default for Rows<T> {
+    fn default() -> Self {
+        Rows {
+            base: Csr::default(),
+            over: Vec::new(),
+            extra: Vec::new(),
+        }
+    }
+}
+
+impl<T: Copy> Rows<T> {
+    /// The rows of a compressed table.
+    #[must_use]
+    pub fn new(base: Csr<T>) -> Self {
+        Rows {
+            base,
+            over: Vec::new(),
+            extra: Vec::new(),
+        }
+    }
+
+    /// The items of row `i`.
+    #[must_use]
+    pub fn row(&self, i: usize) -> &[T] {
+        match self.over.get(i) {
+            Some(&k) if k != NONE => &self.extra[k as usize],
+            _ if i < self.base.rows() => self.base.row(i),
+            _ => &[],
+        }
+    }
+
+    /// The number of rows: those of the table, or more when an edit set a row past them.
+    #[must_use]
+    pub fn rows(&self) -> usize {
+        self.base.rows().max(self.over.len())
+    }
+
+    /// Replaces row `i`.
+    pub fn set(&mut self, i: usize, items: Vec<T>) {
+        if self.over.len() <= i {
+            self.over.resize(i + 1, NONE);
+        }
+        match self.over[i] {
+            NONE => {
+                self.over[i] = u32::try_from(self.extra.len()).unwrap_or(NONE);
+                self.extra.push(items);
+            }
+            k => self.extra[k as usize] = items,
+        }
+    }
+}
+
 /// What an arc is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArcKind {
@@ -85,8 +151,9 @@ pub struct NetTable {
     pub name_id: Vec<u32>,
     /// The driver vertex of each net, or [`NONE`].
     pub driver: Vec<u32>,
-    /// The sink vertices of each net, in ascending vertex order.
-    pub sinks: Csr<u32>,
+    /// The sink vertices of each net, in the order of [`Graph::key`]: ascending vertex order
+    /// in a graph as built.
+    pub sinks: Rows<u32>,
     /// Whether each net is a constant: tied to 0 or 1, or driven by the output of a tie cell.
     /// Its net arcs are disabled, so it has no arrival.
     pub tie: Vec<bool>,
@@ -95,18 +162,30 @@ pub struct NetTable {
 /// The timing graph. See the module comment.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Graph {
-    /// The first vertex of each level, then the number of vertices: level `l` holds the vertices
-    /// `level_start[l]..level_start[l + 1]`.
+    /// The first vertex of each level range, then the end of the last range: the range of
+    /// level `l` is `level_start[l]..level_start[l + 1]`, its vertices first and its spare
+    /// slots after them. Vertices past the last range are in the overflow lists.
     pub level_start: Vec<u32>,
-    /// The arcs that end at each vertex, in arc ID order.
-    pub fanin: Csr<ArcId>,
-    /// The arcs that start at each vertex, in arc ID order.
-    pub fanout: Csr<ArcId>,
+    /// The level of each vertex, or [`NONE`] for a spare slot.
+    pub vlevel: Vec<u32>,
+    /// For each level, its vertices outside its range, ascending.
+    pub overflow: Vec<Vec<u32>>,
+    /// For each level range, its spare slots that no vertex holds, ascending.
+    pub free: Vec<Vec<u32>>,
+    /// Whether loop breaking disabled an arc.
+    pub loops: bool,
+    /// Whether a topology edit patched the graph: then the vertex order is no longer the
+    /// order of [`Graph::key`].
+    pub edited: bool,
+    /// The arcs that end at each vertex, in source order.
+    pub fanin: Rows<ArcId>,
+    /// The arcs that start at each vertex, in source order.
+    pub fanout: Rows<ArcId>,
     /// The arcs.
     pub arcs: ArcTable,
     /// The models of the cell and check arcs, indexed by the payload of [`ArcKind`].
     pub models: Vec<ArcModel>,
-    /// The source pin of each vertex.
+    /// The source pin of each vertex, [`NO_PIN`] for a spare slot.
     pub vertex_src: Vec<SrcPin>,
     /// The vertex of each source pin ID, or [`NONE`].
     pub src_vertex: Vec<u32>,
@@ -115,10 +194,78 @@ pub struct Graph {
 }
 
 impl Graph {
-    /// The number of vertices.
+    /// The number of vertices, spare slots included.
     #[must_use]
     pub fn vertices(&self) -> usize {
         self.vertex_src.len()
+    }
+
+    /// Whether vertex `v` holds a pin: not a spare slot.
+    #[must_use]
+    pub fn is_live(&self, v: u32) -> bool {
+        self.vlevel.get(v as usize).is_some_and(|&l| l != NONE)
+    }
+
+    /// The order of vertices that does not depend on the layout: the level, then the source
+    /// pin. In a graph as built it is the vertex order.
+    #[must_use]
+    pub fn key(&self, v: u32) -> (u32, SrcPin) {
+        (self.vlevel[v as usize], self.vertex_src[v as usize])
+    }
+
+    /// The vertices of level `level` in the order a pass runs them: those of its range in
+    /// vertex order, then its overflow list.
+    #[must_use]
+    pub fn level_verts(&self, level: usize) -> Vec<u32> {
+        let l = u32::try_from(level).unwrap_or(NONE);
+        let mut out: Vec<u32> = self
+            .level_range(level)
+            .filter(|&v| self.vlevel[v as usize] == l)
+            .collect();
+        if let Some(o) = self.overflow.get(level) {
+            out.extend_from_slice(o);
+        }
+        out
+    }
+
+    /// The live vertices in the order of [`Graph::key`]: the vertex order of a fresh build of
+    /// the same design. A graph as built is in that order already.
+    #[must_use]
+    pub fn canonical(&self) -> Vec<u32> {
+        let mut out: Vec<u32> = Vec::with_capacity(self.vertices());
+        for l in 0..self.levels() {
+            let mut verts = self.level_verts(l);
+            if self.edited {
+                verts.sort_unstable_by_key(|&v| self.vertex_src[v as usize]);
+            }
+            out.extend(verts);
+        }
+        out
+    }
+
+    /// The number of vertices in overflow lists.
+    #[must_use]
+    pub fn overflow_len(&self) -> usize {
+        self.overflow.iter().map(Vec::len).sum()
+    }
+
+    /// The number of live vertices.
+    #[must_use]
+    pub fn live(&self) -> usize {
+        self.vlevel.iter().filter(|&&l| l != NONE).count()
+    }
+
+    /// The level whose range holds vertex `v`, if one does.
+    #[must_use]
+    pub fn range_level(&self, v: u32) -> Option<usize> {
+        if self.level_start.last().is_none_or(|&end| v >= end) {
+            return None;
+        }
+        Some(
+            self.level_start
+                .partition_point(|&s| s <= v)
+                .saturating_sub(1),
+        )
     }
 
     /// The number of levels.

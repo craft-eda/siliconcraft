@@ -98,7 +98,14 @@ impl NetlistSource {
     /// instance (or an instance inside it): the message names the first such instance and the
     /// module and tells to run `design.uniquify`.
     pub fn new(snap: &Snapshot) -> Result<NetlistSource, Diagnostic> {
-        let d = snap.design.clone();
+        NetlistSource::from_design(snap.design.clone())
+    }
+
+    /// Flattens design `d`.
+    ///
+    /// # Errors
+    /// As [`NetlistSource::new`].
+    pub fn from_design(d: Design) -> Result<NetlistSource, Diagnostic> {
         let top = d
             .top
             .ok_or_else(|| Diagnostic::new(NO_TOP, "the design has no top module"))?;
@@ -200,6 +207,98 @@ impl NetlistSource {
         self.port_io = port_io(&self.d);
     }
 
+    /// Reads the design of `snap` after a topology edit that the caller has classified
+    /// (`incr::dirty::Topo`): the instances `added` (leaf cells of the top module, above every
+    /// instance before) and `removed`, and the nets `nets_added` (of the top module, above
+    /// every net before). A removed cell keeps its index, which no query finds any more, and
+    /// a new cell or net takes the next index, so the order of indices is the order of a
+    /// fresh source. The ports keep their order; their IDs move up with the number of pin
+    /// rows.
+    pub(crate) fn patch(
+        &mut self,
+        snap: &Snapshot,
+        added: &[InstId],
+        removed: &[InstId],
+        nets_added: &[NetId],
+    ) {
+        self.d = snap.design.clone();
+        self.inst_cell.resize(self.d.insts.len() as usize, NONE);
+        for &i in removed {
+            self.inst_cell[i.index()] = NONE;
+        }
+        for &i in added {
+            self.inst_cell[i.index()] = count(self.cell_inst.len());
+            self.cell_inst.push(i.raw());
+        }
+        self.flat_net.resize(self.d.nets.len() as usize, NONE);
+        for &n in nets_added {
+            self.flat_net[n.index()] = count(self.net_root.len());
+            self.net_root.push(n.raw());
+        }
+        self.pin_base = self.d.pins.len();
+        self.port_io = port_io(&self.d);
+        self.literal = Default::default();
+        self.members = OnceLock::new();
+    }
+
+    /// The ID of the first top port: the number of pin rows.
+    pub(crate) fn pin_base(&self) -> u32 {
+        self.pin_base
+    }
+
+    /// Whether cell `c` is an instance of the design: a topology edit may have removed it.
+    fn cell_alive(&self, c: u32) -> bool {
+        self.cell_inst
+            .get(c as usize)
+            .is_some_and(|&i| self.inst_cell[i as usize] == c)
+    }
+
+    /// The record of leaf pin row `p` as [`TimingSource::input`] makes it, or `None` when it
+    /// is not a pin of the source.
+    ///
+    /// # Errors
+    /// `TIM0106` for a pin that is not a pin of its cell, or an internal one.
+    pub(crate) fn pin_rec(&self, p: u32) -> Result<Option<SrcPinRec>, Diagnostic> {
+        let Some(cell) = self.leaf_pin(p) else {
+            return Ok(None);
+        };
+        let inst = self.cell_inst[cell as usize];
+        let Some((_, master)) = self.master_of(inst) else {
+            return Ok(None);
+        };
+        let d = &self.d;
+        let port = d.names.get(d.pins.port.get(p).raw());
+        let bad = |why: &str| {
+            Diagnostic::new(
+                PIN_NOT_IN_CELL,
+                format!(
+                    "pin `{}/{port}` {why} of cell `{}`",
+                    self.inst_name(inst),
+                    master.name
+                ),
+            )
+        };
+        let (lib_pin, dir) = master
+            .pins
+            .iter()
+            .enumerate()
+            .find(|(_, mp)| mp.name == **port)
+            .and_then(|(i, mp)| u16::try_from(i).ok().map(|i| (i, mp.direction)))
+            .ok_or_else(|| bad("is not a pin"))?;
+        let kind = match dir {
+            PinDirection::Input => PinKind::CellIn,
+            PinDirection::Output => PinKind::CellOut,
+            PinDirection::Inout => PinKind::CellInOut,
+            PinDirection::Internal => return Err(bad("is an internal pin")),
+        };
+        Ok(Some(SrcPinRec {
+            id: SrcPin(p),
+            kind,
+            cell: Some(cell),
+            lib_pin: Some(lib_pin),
+        }))
+    }
+
     fn libs(&self) -> Option<&Arc<sc_db::LibSet>> {
         self.d.libs.as_ref()
     }
@@ -267,11 +366,15 @@ impl NetlistSource {
                     .filter(|&p| self.leaf_pin(p).is_some())
                     .map(|p| ObjRef::Pin(SrcPin(p))),
             ),
-            QueryKind::Cell => Box::new((0..count(self.cell_inst.len())).map(ObjRef::Cell)),
+            QueryKind::Cell => Box::new(
+                (0..count(self.cell_inst.len()))
+                    .filter(|&c| self.cell_alive(c))
+                    .map(ObjRef::Cell),
+            ),
             QueryKind::Net => Box::new((0..count(self.net_root.len())).map(ObjRef::Net)),
             QueryKind::Register => Box::new(
                 (0..count(self.cell_inst.len()))
-                    .filter(|&c| self.is_register(c))
+                    .filter(|&c| self.cell_alive(c) && self.is_register(c))
                     .map(ObjRef::Cell),
             ),
         }

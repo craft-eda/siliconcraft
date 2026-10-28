@@ -1221,8 +1221,9 @@ fn a_scenario_other_than_zero_is_refused() {
 fn each_level_of_each_pass_charges_the_job() {
     let snap = reg_to_reg("DFF");
     let (mut t, _) = timer(&snap, &format!("{HEAD}{IO}"));
-    let n = u64::try_from(t.graph().vertices()).unwrap();
-    // The forward and the backward pass charge every vertex once.
+    let n = u64::try_from(t.graph().live()).unwrap();
+    assert!(t.graph().vertices() > t.graph().live(), "no spare slots");
+    // The forward and the backward pass charge every vertex once, and no spare slot.
     let ok = Job::new(Some(2 * n));
     t.update_full(&ok).unwrap();
     assert_eq!(ok.progress().done, 2 * n);

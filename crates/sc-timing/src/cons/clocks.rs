@@ -73,6 +73,16 @@ impl BitSet {
     pub fn count(&self) -> usize {
         self.words.iter().map(|w| w.count_ones() as usize).sum()
     }
+
+    /// Whether the two sets hold the same vertices, whatever number of vertices each was
+    /// made for.
+    #[must_use]
+    pub fn same(&self, other: &BitSet) -> bool {
+        let n = self.words.len().max(other.words.len());
+        (0..n).all(|i| {
+            self.words.get(i).copied().unwrap_or(0) == other.words.get(i).copied().unwrap_or(0)
+        })
+    }
 }
 
 /// The clock network of a design.
@@ -98,6 +108,17 @@ pub struct ClockNet {
 }
 
 impl ClockNet {
+    /// Whether the two networks are the same, whatever number of vertices each was traced
+    /// on.
+    #[must_use]
+    pub fn same(&self, other: &ClockNet) -> bool {
+        self.pins == other.pins
+            && self.starts == other.starts
+            && self.reach == other.reach
+            && self.members.same(&other.members)
+            && self.launches.same(&other.launches)
+    }
+
     /// The `(vertex, clock, polarity)` entries at clock pin `v`.
     #[must_use]
     pub fn pins_at(&self, v: VertexId) -> &[(VertexId, ClockId, Rf)] {

@@ -244,7 +244,7 @@ fn seed(env: &CheckEnv<'_>, ep: &Endpoint) -> Option<Seed> {
     let v = ep.vertex.0 as usize;
     let mut tags: Vec<Leave> = Vec::new();
     let mut slew = [[f64::NAN; 2]; 2];
-    for slot in env.vals.tag_off[v] as usize..env.vals.tag_off[v + 1] as usize {
+    for slot in env.vals.slots(v) {
         let Some(tag) = env.tags.get(env.vals.tag_slots[slot]) else {
             continue;
         };

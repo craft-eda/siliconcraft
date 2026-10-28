@@ -180,6 +180,8 @@ pub const INCR_MISMATCH: Code = Code::error("TIM0601");
 /// A cached arc delay, arc model, net load or net wire model differs from one computed from
 /// scratch.
 pub const CACHE_MISMATCH: Code = Code::error("TIM0602");
+/// A graph that topology edits patched differs from the graph a fresh build makes.
+pub const GRAPH_MISMATCH: Code = Code::error("TIM0603");
 
 /// A report directory or one of its files cannot be written.
 pub const REPORT_DIR: Code = Code::error("TIM0701");
@@ -953,6 +955,17 @@ pub const CODES: &[CodeInfo] = &[
                       Severity: error.",
     },
     CodeInfo {
+        code: GRAPH_MISMATCH,
+        summary: "patched graph differs from a fresh build",
+        explanation: "With `timing.check_full` on, each incremental update is followed by a \
+                      fresh build of the same design, and the graph that topology edits \
+                      patched in place must have the same vertices, levels, arcs in the \
+                      same order and nets with the same driver and sinks in the same order, \
+                      matched by their pins and names. The message names the first vertex \
+                      or net that differs. This is a bug in the timer; report it with the \
+                      message and the edits that led to it. Severity: error.",
+    },
+    CodeInfo {
         code: LUT_DATA,
         summary: "FLUTE lookup table data missing or malformed",
         explanation: "A FLUTE lookup table file (`POWV9.dat` or `POST9.dat`) ends early, lacks a \
@@ -999,8 +1012,8 @@ mod tests {
                 "TIM0305", "TIM0306", "TIM0401", "TIM0402", "TIM0403", "TIM0404", "TIM0405",
                 "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0501", "TIM0503",
                 "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510",
-                "TIM0511", "TIM0512", "TIM0513", "TIM0601", "TIM0602", "TIM0701", "TIM0702",
-                "TIM0703", "TIM0704", "TIM0705", "TIM0706"
+                "TIM0511", "TIM0512", "TIM0513", "TIM0601", "TIM0602", "TIM0603", "TIM0701",
+                "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706"
             ]
         );
     }

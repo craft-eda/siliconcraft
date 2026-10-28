@@ -101,6 +101,8 @@ enum Extra {
     Clocks,
     /// The latches and the exceptions of `EXC_SDC`.
     Exceptions,
+    /// All of the above: the latches, the clock constructs of `Clocks` and the exceptions.
+    All,
 }
 
 const INPUTS: usize = 200;
@@ -118,6 +120,10 @@ struct Design {
     nets: Vec<NetId>,
     /// The I/O pins of the ports.
     io: Vec<IoPinId>,
+    /// The buffers that topology edits inserted and did not remove.
+    buffers: Vec<InstId>,
+    /// The buffers inserted so far, for their names.
+    added: usize,
 }
 
 /// A random layered netlist of `cells` library cells, one in ten a flop, from `seed`, in the
@@ -131,7 +137,7 @@ fn design(cells: usize, seed: u64, libs: LibSet) -> Design {
 #[allow(clippy::too_many_lines, reason = "one netlist, built in order")]
 fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
     let latches = extra != Extra::None;
-    let clocks = extra == Extra::Clocks;
+    let clocks = matches!(extra, Extra::Clocks | Extra::All);
     let gate_ids: Vec<_> = GATES.iter().map(|g| libs.cell(g.0).unwrap()).collect();
     let flop = libs.cell("sky130_fd_sc_hd__dfxtp_1").unwrap();
     let latch = libs.cell("sky130_fd_sc_hd__dlxtp_1").unwrap();
@@ -305,7 +311,7 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
         t.add_constraints("c.sdc", common::sdc(CLOCKS_SDC, "c.sdc"))
             .unwrap();
     }
-    if extra == Extra::Exceptions {
+    if matches!(extra, Extra::Exceptions | Extra::All) {
         t.add_constraints("x.sdc", common::sdc(EXC_SDC, "x.sdc"))
             .unwrap();
     }
@@ -316,6 +322,8 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
         inputs,
         nets,
         io,
+        buffers: Vec::new(),
+        added: 0,
     }
 }
 
@@ -445,7 +453,8 @@ fn arr_bits(rows: &[(sc_timing::TagId, [[f64; 2]; 2])]) -> Vec<u64> {
 /// paths of each check and their text; the notes and the tags.
 fn everything(t: &mut Timer) -> (Vec<u64>, String) {
     let mut bits = Vec::new();
-    for v in (0..t.graph().vertices()).map(|v| VertexId(u32::try_from(v).unwrap())) {
+    // The vertices in the order of a fresh build, whatever the layout of the graph.
+    for v in t.graph().canonical().into_iter().map(VertexId) {
         bits.extend(arr_bits(&t.arrival(v, SC).unwrap()));
         bits.extend(arr_bits(&t.required(v, SC).unwrap()));
         bits.extend(t.slew(v, SC).unwrap().iter().flatten().map(|x| x.to_bits()));
@@ -460,16 +469,30 @@ fn everything(t: &mut Timer) -> (Vec<u64>, String) {
     (bits, text)
 }
 
-/// Every value as stored, as bits and text, once the timer has brought them up to date: the
-/// arrays (tag slots, arrivals, required times, slews), then what [`reports`] gives. The
-/// arrays hold what the readers of [`everything`] read, and cost far less to compare.
+/// Every value as stored, as bits and text, once the timer has brought them up to date: for
+/// each vertex in the order of a fresh build its level, tag slots, arrivals, required times
+/// and slews, then what [`reports`] gives. The arrays hold what the readers of [`everything`]
+/// read, and cost far less to compare.
 fn state(t: &mut Timer) -> (Vec<u64>, String) {
     t.update(&Job::new(None)).unwrap();
+    let order = t.graph().canonical();
+    let levels: Vec<u32> = order
+        .iter()
+        .map(|&x| t.graph().vlevel[x as usize])
+        .collect();
     let v = t.values().unwrap();
-    let mut bits: Vec<u64> = v.tag_off.iter().map(|&x| u64::from(x)).collect();
-    bits.extend(v.tag_slots.iter().map(|x| u64::from(x.0)));
-    for a in [&v.arrival, &v.required, &v.slew] {
-        bits.extend(a.iter().map(|x| x.to_bits()));
+    let mut bits: Vec<u64> = Vec::new();
+    for (&x, &l) in order.iter().zip(&levels) {
+        let x = x as usize;
+        let slots = v.slots(x);
+        bits.extend([u64::from(l), slots.len() as u64]);
+        for k in slots {
+            bits.push(u64::from(v.tag_slots[k].0));
+            for a in [&v.arrival, &v.required] {
+                bits.extend(a[k * 4..k * 4 + 4].iter().map(|y| y.to_bits()));
+            }
+        }
+        bits.extend(v.slew[x * 4..x * 4 + 4].iter().map(|y| y.to_bits()));
     }
     let text = reports(t, &mut bits);
     (bits, text)
@@ -538,14 +561,18 @@ fn assert_equal_full(t: &mut Timer, db: &Db, k: &TimingKnobs, what: &str) {
 }
 
 /// A lazy query of one vertex: the arrival (which propagates forward to its level only) or
-/// the slack (which also propagates backward down to its level), against a fresh timer.
+/// the slack (which also propagates backward down to its level), against a fresh timer. The
+/// vertex is the same pin in both.
 fn assert_query(t: &mut Timer, f: &mut Timer, x: u64) {
-    let n = u64::try_from(t.graph().vertices()).unwrap();
-    let v = VertexId(u32::try_from(x % n).unwrap());
+    let order = f.graph().canonical();
+    let n = u64::try_from(order.len()).unwrap();
+    let w = VertexId(order[usize::try_from(x % n).unwrap()]);
+    let pin = f.graph().vertex_src[w.0 as usize];
+    let v = VertexId(t.graph().vertex(pin).unwrap());
     if x & 1 == 0 {
-        let (a, b) = (t.arrival(v, SC).unwrap(), f.arrival(v, SC).unwrap());
+        let (a, b) = (t.arrival(v, SC).unwrap(), f.arrival(w, SC).unwrap());
         assert_eq!(arr_bits(&a), arr_bits(&b), "arrival of {}", t.name(v));
-        let (a, b) = (t.slew(v, SC).unwrap(), f.slew(v, SC).unwrap());
+        let (a, b) = (t.slew(v, SC).unwrap(), f.slew(w, SC).unwrap());
         assert_eq!(
             a.map(|r| r.map(f64::to_bits)),
             b.map(|r| r.map(f64::to_bits)),
@@ -554,7 +581,7 @@ fn assert_query(t: &mut Timer, f: &mut Timer, x: u64) {
         );
     } else {
         for el in El::ALL {
-            let (a, b) = (t.slack(v, SC, el).unwrap(), f.slack(v, SC, el).unwrap());
+            let (a, b) = (t.slack(v, SC, el).unwrap(), f.slack(w, SC, el).unwrap());
             assert_eq!(
                 a.map(|s| s.map(f64::to_bits)),
                 b.map(|s| s.map(f64::to_bits)),
@@ -990,7 +1017,7 @@ fn early_stop_limits_work() {
         MasterRef::LibCell(c) => c,
         MasterRef::Module(_) => unreachable!(),
     };
-    let off = t.values().unwrap().tag_off.clone();
+    let vals = t.values().unwrap().clone();
     let pins = |i: InstId| -> Vec<VertexId> {
         snap.design
             .pins_of(i)
@@ -999,7 +1026,7 @@ fn early_stop_limits_work() {
             .map(VertexId)
             .collect()
     };
-    let timed = |v: &VertexId| off[v.0 as usize + 1] > off[v.0 as usize];
+    let timed = |v: &VertexId| !vals.slots(v.0 as usize).is_empty();
     let cones = |i: InstId| -> usize {
         pins(i)
             .into_iter()
@@ -1367,4 +1394,125 @@ fn locations_changed_equals_a_fresh_timer() {
         job.progress().done,
         full.progress().done
     );
+}
+
+/// A topology edit, from two random numbers: `insert` puts a buffer in front of a gate input
+/// (its input on the net of the pin, its output on a new net that the pin moves to); else one
+/// of the buffers inserted before is removed (the pins on its output move to the net of its
+/// input). One commit.
+fn apply_topology(d: &mut Design, insert: bool, a: u64, b: u64) {
+    let snap = d.db.snapshot();
+    let mut t = d.db.begin();
+    let top = t.design().top.unwrap();
+    if insert {
+        let p = pick(&d.inputs, a);
+        if let Some(n) = *snap.design.pins.net.get(p.raw()) {
+            let buf = libs().cell("sky130_fd_sc_hd__buf_1").unwrap();
+            let k = d.added;
+            d.added += 1;
+            let inst = t
+                .add_inst(&format!("buf{k}"), top, MasterRef::LibCell(buf))
+                .unwrap();
+            let out = t.add_net(&format!("n_buf{k}"), top).unwrap();
+            let pa = t.add_pin(inst, "A").unwrap();
+            t.connect(pa, Some(n)).unwrap();
+            let px = t.add_pin(inst, "X").unwrap();
+            t.connect(px, Some(out)).unwrap();
+            t.connect(p, Some(out)).unwrap();
+            let at = Point {
+                x: i32::try_from(b % 2_000_000).unwrap(),
+                y: i32::try_from((b >> 32) % 2_000_000).unwrap(),
+            };
+            t.place(inst, at, Orient::N, PlaceStatus::Placed).unwrap();
+            d.buffers.push(inst);
+        }
+    } else if !d.buffers.is_empty() {
+        let i = usize::try_from(a % u64::try_from(d.buffers.len()).unwrap()).unwrap();
+        let inst = d.buffers.remove(i);
+        let pins = snap.design.pins_of(inst);
+        let (pa, px) = (pins[0], pins[1]);
+        let nin = *snap.design.pins.net.get(pa.raw());
+        if let Some(nout) = *snap.design.pins.net.get(px.raw()) {
+            for &p in snap.design.net_pins().row(nout.index()) {
+                if p != px {
+                    t.connect(p, nin).unwrap();
+                }
+            }
+        }
+        t.delete_inst(inst).unwrap();
+    }
+    let _ = t.commit("topology");
+}
+
+/// Edits with topology edits among them: kinds 10 to 12 insert a buffer, 13 removes one.
+fn arb_topology_edit() -> impl Strategy<Value = Edit> {
+    (0_u8..14, any::<u64>(), any::<u64>()).prop_map(|(kind, a, b)| Edit { kind, a, b })
+}
+
+/// Runs `edits` with topology edits on a design with every construct (`Extra::All`), as
+/// `run_edits` does: a lazy query after each sync, every value against a fresh timer after
+/// every fifth edit and at the end. Returns every value through the readers.
+fn run_topology(
+    edits: &[Edit],
+    seed: u64,
+    correlate: bool,
+    wires: bool,
+) -> (Vec<u64>, String, sc_timing::incr::IncrStats) {
+    let k = TimingKnobs {
+        wire: if wires { "steiner" } else { "none" }.to_owned(),
+        // The edits stay patched: the bound of the overflow is not reached.
+        overflow_rebuild: 1.0,
+        ..knobs(if correlate { "correlate" } else { "estimate" })
+    };
+    let mut d = design_with(2_000, seed, libs(), Extra::All);
+    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    t.update(&Job::new(None)).unwrap();
+    assert!(t.tags().unwrap().states().len() > 1);
+    for (i, &e) in edits.iter().enumerate() {
+        match e.kind {
+            10..=12 => apply_topology(&mut d, true, e.a, e.b),
+            13 => apply_topology(&mut d, false, e.a, e.b),
+            _ => apply(&mut d, e),
+        }
+        t.sync(&d.db, &Job::new(None)).unwrap();
+        if (i + 1) % 5 == 0 || i + 1 == edits.len() {
+            let mut f = fresh(&d.db, &k);
+            // The patched graph is the graph of a fresh build, in another layout.
+            assert_eq!(t.graph_difference(&f), None, "after edit {i} ({e:?})");
+            assert_query(&mut t, &mut f, e.a ^ e.b);
+            assert_same_state(&mut t, &mut f, &format!("after edit {i} ({e:?})"));
+        } else {
+            lazy_query(&mut t, e.a ^ e.b);
+        }
+    }
+    assert_equal_full(&mut t, &d.db, &k, "after the last edit");
+    let (bits, text) = everything(&mut t);
+    (bits, text, t.incr_stats())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 3, ..ProptestConfig::default() })]
+
+    /// Buffer insertions and removals among the edits of `incremental_equals_full`, on a
+    /// design with latches, generated clocks, clock groups, tie cells and exceptions: the
+    /// timer patches them into the graph and reads what a fresh timer reads, bit for bit, at
+    /// 1, 8 and 16 threads.
+    #[test]
+    fn topology_edits_equal_full(
+        edits in prop::collection::vec(arb_topology_edit(), 24),
+        seed in any::<u64>(),
+        correlate in any::<bool>(),
+        wires in any::<bool>(),
+    ) {
+        let one = run_at(1, || run_topology(&edits, seed, correlate, wires)).unwrap();
+        let topo = edits.iter().filter(|e| e.kind >= 10).count();
+        // Most topology edits are patched in place; a buffer on a clock or constant
+        // network, or one whose tags move, may build again or update fully.
+        prop_assert!(topo == 0 || one.2.topology > 0, "{:?}", one.2);
+        for threads in [8, 16] {
+            let other = run_at(threads, || run_topology(&edits, seed, correlate, wires)).unwrap();
+            prop_assert!(other.0 == one.0, "{threads} threads differ from 1 thread");
+            prop_assert_eq!(&other.1, &one.1);
+        }
+    }
 }

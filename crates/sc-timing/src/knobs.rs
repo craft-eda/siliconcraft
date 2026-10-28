@@ -47,6 +47,16 @@ sc_api::knobs! {
         /// (`TIM0601`), arc delay and net cache (`TIM0602`) must equal it bit for bit. Not
         /// measured: a debug switch.
         check_full: bool = false, any, proposed, experimental, non_semantic;
+        /// The spare slots of each level of the graph, as a fraction of its vertices: a level
+        /// of `n` vertices gets `ceil(n * level_spare)`. A vertex that a topology edit adds
+        /// (a buffer insertion) takes a spare slot of its level; without one it goes to the
+        /// overflow list of its level. Proposed; to be measured on an edit trace.
+        level_spare: f64 = 0.125, range(0.0, 1.0), proposed, experimental, non_semantic;
+        /// The overflow, as a fraction of the vertices of the graph, past which a sync builds
+        /// the timer again and so renumbers the graph: the vertices that topology edits added
+        /// without a spare slot or moved to another level. `update_full` renumbers a graph
+        /// with any overflow. Proposed; to be measured on an edit trace.
+        overflow_rebuild: f64 = 0.01, range(0.0, 1.0), proposed, experimental, non_semantic;
     }
 }
 

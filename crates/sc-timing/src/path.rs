@@ -49,7 +49,7 @@ use crate::checks::{EndKind, clock_arrival, first_edge, network_latency, source_
 use crate::codes::{FEWER_PATHS, NO_OWN_CHECK};
 use crate::delay::{ArcModel, DelayCalc, calc};
 use crate::graph::{ArcKind, NONE, Values};
-use crate::prop::bwd::find_slot;
+use crate::prop::bwd::{SlotIndex, find_slot};
 use crate::prop::fwd::port_start;
 use crate::prop::out_edges;
 use crate::prop::tags::{Origin, Tag};
@@ -571,7 +571,7 @@ impl Timer {
     fn pred_slots(&self, u: usize, v: usize, tag: TagId) -> Vec<usize> {
         let through = u32::try_from(v).is_ok_and(|x| self.res.exc_index.is_through(x));
         if !through {
-            return find_slot(&self.vals.tag_off, &self.vals.tag_slots, u, tag)
+            return find_slot(SlotIndex::of(&self.vals), u, tag)
                 .into_iter()
                 .collect();
         }
@@ -939,9 +939,7 @@ impl Timer {
                 let Some(tv) = step.at(tag_id, to.0 as usize) else {
                     continue;
                 };
-                let Some(sv) =
-                    find_slot(&self.vals.tag_off, &self.vals.tag_slots, to.0 as usize, tv)
-                else {
+                let Some(sv) = find_slot(SlotIndex::of(&self.vals), to.0 as usize, tv) else {
                     continue;
                 };
                 for &out_rf in outs {
@@ -1353,7 +1351,7 @@ impl Timer {
                 slots[k] = step
                     .at(tag, v)
                     .inspect(|&x| tag = x)
-                    .and_then(|x| find_slot(&self.vals.tag_off, &self.vals.tag_slots, v, x))
+                    .and_then(|x| find_slot(SlotIndex::of(&self.vals), v, x))
                     .ok_or_else(|| {
                         invariant(format!(
                             "pin `{}` on a path has no slot of its tag",

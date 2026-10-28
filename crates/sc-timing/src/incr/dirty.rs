@@ -1,10 +1,12 @@
 //! What a set of database changes means for a timer: a local update, or a rebuild.
 //!
 //! [`classify`] compares the design the timer was made from with the current one at the
-//! records the change log names (`Db::changes_since`). The flat netlist must be the same for a
-//! local update: the same instances, pins, nets and ports with the same connections, and a
-//! changed master only for one of the same shape ([`same_shape`]). Anything else changes the
-//! graph, which the timer then builds again.
+//! records the change log names (`Db::changes_since`). A local update keeps the ports, the
+//! modules and the hierarchy, and changes a master only for one of the same shape
+//! ([`same_shape`]). Within that it may change the flat netlist of the top module: add or
+//! remove instances of plain combinational cells ([`plain`]: a buffer insertion or removal),
+//! add nets and connect the pins of library cells otherwise ([`Topo`], patched into the graph
+//! by `incr::edit`). Anything else changes the graph in a way the timer builds again.
 
 use std::sync::Arc;
 
@@ -23,9 +25,31 @@ pub enum Rebuild {
     Library,
     /// The constraints changed.
     Constraints,
-    /// The flat netlist changed: an instance, pin, net or port was added, removed or
-    /// connected otherwise, or a master changed to one of another shape.
+    /// The flat netlist changed in a way a topology edit does not patch: a port, a module or
+    /// the hierarchy changed, a cell that is not [`plain`] was added or removed, a master
+    /// changed to one of another shape, or the patch found a loop, a net with two drivers or
+    /// other endpoints.
     Topology,
+    /// A topology edit changed the clock network.
+    ClockNetwork,
+    /// A topology edit changed what the constraints resolve to.
+    Resolution,
+    /// The overflow of the graph passed `timing.overflow_rebuild`.
+    Overflow,
+}
+
+/// A topology edit: what a local update patches into the graph.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Topo {
+    /// Instances added, ascending: [`plain`] cells of the top module.
+    pub added: Vec<InstId>,
+    /// Instances removed, ascending: [`plain`] cells of the top module.
+    pub removed: Vec<InstId>,
+    /// Instances of library cells, there before and after, whose pins are connected otherwise,
+    /// ascending.
+    pub reconnected: Vec<InstId>,
+    /// Nets added, ascending: nets of the top module that are no constant.
+    pub nets_added: Vec<NetId>,
 }
 
 /// The changes of a local update.
@@ -43,6 +67,8 @@ pub struct Local {
     /// The floorplan changed: the nets of the top ports are marked, since an I/O pin may
     /// have moved.
     pub floorplan: bool,
+    /// The topology edit, if the flat netlist changed.
+    pub topo: Option<Topo>,
 }
 
 /// What a sync does.
@@ -94,6 +120,31 @@ pub fn same_shape(libs: &LibSet, lib: &PackedLib, a: LibCellId, b: LibCellId) ->
             })
 }
 
+/// Whether library cell `c` is a plain combinational cell that a topology edit may add or
+/// remove: no register, latch or clock gate, no tie output, only input and output pins besides
+/// power and ground, and only combinational arcs. Such a cell adds no endpoint, no clock pin and no constant net.
+#[must_use]
+pub fn plain(libs: &LibSet, lib: &PackedLib, c: LibCellId) -> bool {
+    let rec = &lib.cells[c.raw() as usize];
+    let m = libs.master(c);
+    !rec.latch
+        && !rec.clock_gate
+        && m.seq.is_none()
+        && m.pins.iter().all(|p| {
+            matches!(
+                p.use_,
+                sc_db::library::PinUse::Power | sc_db::library::PinUse::Ground
+            ) || matches!(
+                p.direction,
+                sc_db::library::PinDirection::Input | sc_db::library::PinDirection::Output
+            )
+        })
+        && lib.pins_of(c).iter().all(|p| !p.tie)
+        && lib.arcs[rec.arcs.start as usize..rec.arcs.end as usize]
+            .iter()
+            .all(|a| a.kind == sc_db::library::ArcKind::Combinational)
+}
+
 /// Whether the ports of the two designs are the same: owner, direction, connection and life.
 fn same_ports(old: &Design, new: &Design) -> bool {
     let (o, n) = (&old.ports, &new.ports);
@@ -107,6 +158,10 @@ fn same_ports(old: &Design, new: &Design) -> bool {
 
 /// What the changes `d` from design `old` to design `new` mean for a timer on `lib`.
 #[must_use]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one check per kind of record the change log names"
+)]
 pub fn classify(old: &Design, new: &Design, d: &Dirty, lib: &PackedLib) -> Plan {
     let same_libs = match (&old.libs, &new.libs) {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -122,9 +177,9 @@ pub fn classify(old: &Design, new: &Design, d: &Dirty, lib: &PackedLib) -> Plan 
     if old.generation != new.generation
         || old.top != new.top
         || old.modules.len() != new.modules.len()
-        || old.insts.len() != new.insts.len()
-        || old.pins.len() != new.pins.len()
-        || old.nets.len() != new.nets.len()
+        || old.insts.len() > new.insts.len()
+        || old.pins.len() > new.pins.len()
+        || old.nets.len() > new.nets.len()
         || old.ports.len() != new.ports.len()
         || !same_ports(old, new)
     {
@@ -137,13 +192,33 @@ pub fn classify(old: &Design, new: &Design, d: &Dirty, lib: &PackedLib) -> Plan 
         floorplan: d.floorplan,
         ..Local::default()
     };
+    let mut topo = Topo::default();
+    let top = new.top;
+    // A plain library cell of the top module in `design`.
+    let plain_in = |design: &Design, i: InstId| {
+        Some(*design.insts.parent.get(i.raw())) == top
+            && match *design.insts.master.get(i.raw()) {
+                MasterRef::LibCell(c) => new.libs.as_ref().is_some_and(|l| plain(l, lib, c)),
+                MasterRef::Module(_) => false,
+            }
+    };
     for &i in &d.insts {
         let r = i.raw();
-        if r >= old.insts.len() {
-            return Plan::Rebuild(Rebuild::Topology);
+        let was = r < old.insts.len() && old.insts.is_alive(i);
+        match (was, new.insts.is_alive(i)) {
+            (false, false) => continue,
+            (false, true) if r >= old.insts.len() && plain_in(new, i) => {
+                topo.added.push(i);
+                continue;
+            }
+            (true, false) if plain_in(old, i) => {
+                topo.removed.push(i);
+                continue;
+            }
+            (true, true) => {}
+            _ => return Plan::Rebuild(Rebuild::Topology),
         }
-        if old.insts.is_alive(i) != new.insts.is_alive(i)
-            || old.insts.parent.get(r) != new.insts.parent.get(r)
+        if old.insts.parent.get(r) != new.insts.parent.get(r)
             || old.insts.name.get(r) != new.insts.name.get(r)
         {
             return Plan::Rebuild(Rebuild::Topology);
@@ -159,24 +234,52 @@ pub fn classify(old: &Design, new: &Design, d: &Dirty, lib: &PackedLib) -> Plan 
         }
         let (po, pn) = (old.pins_of(i), new.pins_of(i));
         if po != pn
-            || po.iter().any(|p| {
-                old.pins.net.get(p.raw()) != new.pins.net.get(p.raw())
-                    || old.pins.port.get(p.raw()) != new.pins.port.get(p.raw())
-            })
+            || po
+                .iter()
+                .any(|p| old.pins.port.get(p.raw()) != new.pins.port.get(p.raw()))
         {
             return Plan::Rebuild(Rebuild::Topology);
+        }
+        if po
+            .iter()
+            .any(|p| old.pins.net.get(p.raw()) != new.pins.net.get(p.raw()))
+        {
+            // Only the pins of a library cell connect otherwise: those of a module instance
+            // join nets across the hierarchy.
+            if !matches!(*new.insts.master.get(r), MasterRef::LibCell(_)) {
+                return Plan::Rebuild(Rebuild::Topology);
+            }
+            topo.reconnected.push(i);
         }
     }
     for &n in &d.nets {
         let r = n.raw();
-        if r >= old.nets.len()
-            || old.nets.is_alive(n) != new.nets.is_alive(n)
+        if r >= old.nets.len() {
+            if !new.nets.is_alive(n)
+                || Some(*new.nets.parent.get(r)) != top
+                || new.nets.constant_of(n).is_some()
+            {
+                return Plan::Rebuild(Rebuild::Topology);
+            }
+            topo.nets_added.push(n);
+            continue;
+        }
+        if old.nets.is_alive(n) != new.nets.is_alive(n)
             || old.nets.parent.get(r) != new.nets.parent.get(r)
             || old.nets.name.get(r) != new.nets.name.get(r)
             || old.nets.constant_of(n) != new.nets.constant_of(n)
         {
             return Plan::Rebuild(Rebuild::Topology);
         }
+    }
+    if topo != Topo::default() {
+        local.topo = Some(topo);
+    } else if old.insts.len() != new.insts.len()
+        || old.pins.len() != new.pins.len()
+        || old.nets.len() != new.nets.len()
+    {
+        // Rows that no change names: an instance added and deleted again.
+        local.topo = Some(topo);
     }
     Plan::Local(local)
 }

@@ -25,7 +25,7 @@ const SDC: &str = "set_units -time ps -capacitance fF\n\
 
 /// `in0 -> g1 (inv) -> n1`; `n1 -> g2 (buf) -> f1/D`, `n1 -> g3 (inv) -> out0`;
 /// `f1/Q -> out1`. Returns the database and the flop.
-fn chain() -> (Db, InstId) {
+pub(crate) fn chain() -> (Db, InstId) {
     chain_with(false).0
 }
 

@@ -83,6 +83,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Non-semantic knob | A knob that cannot change results (threads, budgets, UI, tracing). Stored in `config.local`, never hashed. | |
 | Object query | An unresolved selection of design objects in a constraint command, such as `get_ports` with its patterns and flags, or a bare name. The timing step resolves it. | `db::constraints::Query` |
 | Ordered commit | Proposals made in parallel and applied in (priority, ID) order; on conflict the lowest key wins and the losers retry in the next round. | `kernel::commit_round` |
+| Overflow list | The vertices of one level of the timing graph whose ID lies outside the range of that level: added by a topology edit without a spare slot, or moved to that level by one. A pass runs them after the range. | `sc_timing::Graph::overflow` |
 | Packed library | The timing data of a library set in flat arrays: all table axes and values in one `f64` array, and the cells, pins and arcs as plain records in `LibCellId` and `.sclib` arc order. | `sc_timing::delay::PackedLib` |
 | Placement model | The engine-private view of a snapshot that placement works on: objects with sizes, the net hypergraph with pin offsets from the lower-left corner of each object, and the row segments. Built per command. | `place::PlaceModel` |
 | Port | A connection point of a module, with a name, an optional bit index, a direction and the net inside the module. Ports of a module in ascending ID order are the positional connection order. | `db::PortTable` |
@@ -109,6 +110,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Slang worker | The pinned C++ binary `sc-slang-worker` that elaborates a request bundle with slang and writes a slang exchange. It is built by nix from slang v12.1 and run only as a worker process. | `workers/slang` |
 | Slew threshold | The fractions of the supply swing between which a Liberty slew is measured: lower (default 20 percent) and upper (default 80 percent), for rise and fall. The library stores them with the input and output delay thresholds and the slew derate (`db::library::Thresholds`). | `db::library::Thresholds` |
 | Snapshot | An immutable, consistent read view of the database at one epoch. | `db::Snapshot` |
+| Spare slot | A vertex ID at the end of a level range of the timing graph that holds no pin, for a vertex a topology edit adds (`timing.level_spare`). | `sc_timing::Graph::free` |
 | Source units | The time and capacitance units of the Liberty source, stored in ps and fF in the library. | `db::library::SourceUnits` |
 | Stability tier | Whether a knob or command is `stable` or `experimental`. | |
 | Step | A node in a flow: a command, knob overrides and an enable switch, with checkpoint inputs and outputs. | `app::Step` |
@@ -126,6 +128,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Timing source | What the timer reads a design through: flat pins, nets and cells in its own ID order, name lookup for constraints and pin locations. The netlist in the database is one; a test source is another. | `sc_timing::TimingSource` |
 | Tombstone | The marker left in a table row when an object is deleted. IDs are never reused. | |
 | Top module | The module a netlist is rooted at; at most one per design. | `db::Design::top` |
+| Topology edit | A change of the flat netlist that the timer patches into its graph in place: instances of plain combinational cells added or removed (a buffer insertion or removal), nets added and pins connected otherwise. | `sc_timing::incr::dirty::Topo` |
 | Track | A pattern of parallel routing lines on one layer: a direction, a start, a count and a step. | `db::TrackTable` |
 | Transaction (Txn) | The writer's pending set of changes. Committing it publishes a new epoch and one journal group. | `db::Txn` |
 | Tri-state port node | A Bit IR node that binds an output port driver, its enable and its data to a library tri-state or pad cell. Optimisation does not look inside it. | `sc_bit::TriId` |

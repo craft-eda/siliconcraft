@@ -294,9 +294,10 @@ pub struct ClockCx<'a> {
     pub kinds: &'a [PinKind],
 }
 
-/// The pin record of every vertex of `g`, which `input` was made into, in vertex order.
+/// The pin record of every vertex of `g`, which `input` was made into, in vertex order;
+/// `None` for a spare slot.
 #[must_use]
-pub fn pin_recs<'a>(input: &'a GraphInput, g: &Graph) -> Vec<&'a SrcPinRec> {
+pub fn pin_recs<'a>(input: &'a GraphInput, g: &Graph) -> Vec<Option<&'a SrcPinRec>> {
     let rec: std::collections::BTreeMap<u32, usize> = input
         .pins
         .iter()
@@ -305,14 +306,18 @@ pub fn pin_recs<'a>(input: &'a GraphInput, g: &Graph) -> Vec<&'a SrcPinRec> {
         .collect();
     g.vertex_src
         .iter()
-        .map(|p| &input.pins[rec[&p.0]])
+        .map(|p| rec.get(&p.0).map(|&i| &input.pins[i]))
         .collect()
 }
 
-/// The kind of the pin of every vertex of `g`, which `input` was made into.
+/// The kind of the pin of every vertex of `g`, which `input` was made into; that of
+/// [`SPARE_INFO`](crate::timer::SPARE_INFO) for a spare slot.
 #[must_use]
 pub fn pin_kinds(input: &GraphInput, g: &Graph) -> Vec<PinKind> {
-    pin_recs(input, g).into_iter().map(|r| r.kind).collect()
+    pin_recs(input, g)
+        .into_iter()
+        .map(|r| r.map_or(crate::timer::SPARE_INFO.kind, |r| r.kind))
+        .collect()
 }
 
 /// The edges a `-rise`/`-fall` selection stands for.

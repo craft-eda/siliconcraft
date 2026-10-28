@@ -774,7 +774,7 @@ need = "Fast incremental and sub-graph timing for optimisers"
 reference = "OpenSTA incremental, rsz estimates"
 status = "in-progress"
 issues = [7, 117]
-note = "Lazy incremental update from the journal dirty sets (sc-timing `incr/`); no cone what-if"
+note = "Lazy incremental update from the journal dirty sets (sc-timing `incr/`), with buffer insertion and removal and pin connections patched into the graph in place; no cone what-if"
 
 [[capability]]
 area = "Timing"

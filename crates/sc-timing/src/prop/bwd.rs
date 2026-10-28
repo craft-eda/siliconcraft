@@ -8,8 +8,9 @@
 //! ([`Stepper`]). The arc delays are those the forward pass found, so the two passes cannot
 //! disagree.
 //!
-//! A level reads only higher levels, whose slots lie after the slots of the level, so the slots
-//! of the level are a disjoint mutable slice and `for_chunks_mut` computes them in parallel.
+//! A level reads only higher levels, whose slots lie after the slots of the level (the forward
+//! pass lays them out level by level), so the slots of the level are a disjoint mutable slice
+//! and `for_chunks_mut` computes them in parallel.
 
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Job, for_chunks_mut};
@@ -25,21 +26,37 @@ use crate::types::{El, Rf};
 pub(crate) fn slot_vertex(vals: &Values, vertices: usize) -> Vec<u32> {
     let mut out = vec![0_u32; vals.tag_slots.len()];
     for v in 0..vertices {
-        let range = vals.tag_off[v] as usize..vals.tag_off[v + 1] as usize;
-        out[range].fill(u32::try_from(v).unwrap_or(u32::MAX));
+        out[vals.slots(v)].fill(u32::try_from(v).unwrap_or(u32::MAX));
     }
     out
 }
 
+/// Where the tag slots of each vertex are: `lo[v]..hi[v]`, with the tag of each slot.
+#[derive(Clone, Copy)]
+pub(crate) struct SlotIndex<'a> {
+    /// The first slot of each vertex.
+    pub lo: &'a [u32],
+    /// The end of the slots of each vertex.
+    pub hi: &'a [u32],
+    /// The tag of each slot.
+    pub tags: &'a [crate::types::TagId],
+}
+
+impl<'a> SlotIndex<'a> {
+    /// The slot index of `vals`.
+    pub(crate) fn of(vals: &'a Values) -> Self {
+        SlotIndex {
+            lo: &vals.tag_lo,
+            hi: &vals.tag_hi,
+            tags: &vals.tag_slots,
+        }
+    }
+}
+
 /// The slot of `tag` at vertex `v`, if it has one. The slots of a vertex are sorted by tag ID.
-pub(crate) fn find_slot(
-    tag_off: &[u32],
-    tag_slots: &[crate::types::TagId],
-    v: usize,
-    tag: crate::types::TagId,
-) -> Option<usize> {
-    let (lo, hi) = (tag_off[v] as usize, tag_off[v + 1] as usize);
-    tag_slots[lo..hi].binary_search(&tag).ok().map(|i| lo + i)
+pub(crate) fn find_slot(ix: SlotIndex<'_>, v: usize, tag: crate::types::TagId) -> Option<usize> {
+    let (lo, hi) = (ix.lo[v] as usize, ix.hi[v] as usize);
+    ix.tags[lo..hi].binary_search(&tag).ok().map(|i| lo + i)
 }
 
 /// The required times the checks give at each endpoint, per slot: one row per endpoint.
@@ -88,16 +105,26 @@ pub fn backward(
     }
     let owner = slot_vertex(vals, graph.vertices());
     for l in (0..graph.levels()).rev() {
-        let range = graph.level_range(l);
-        job.charge(range.len() as u64)?;
-        let lo = vals.tag_off[range.start as usize] as usize;
-        let hi = vals.tag_off[range.end as usize] as usize;
+        let verts = graph.level_verts(l);
+        job.charge(verts.len() as u64)?;
+        // The forward pass laid out the slots of a level in the order it ran them, after
+        // those of the levels below.
+        let (Some(&first), Some(&last)) = (verts.first(), verts.last()) else {
+            continue;
+        };
+        let lo = vals.tag_lo[first as usize] as usize;
+        let hi = vals.tag_hi[last as usize] as usize;
         if lo == hi {
             continue;
         }
         let (head, tail) = vals.required.split_at_mut(hi * 4);
         let level = &mut head[lo * 4..];
-        let (offs, slot_tags): (&[u32], &[crate::types::TagId]) = (&vals.tag_off, &vals.tag_slots);
+        let ix = SlotIndex {
+            lo: &vals.tag_lo,
+            hi: &vals.tag_hi,
+            tags: &vals.tag_slots,
+        };
+        let slot_tags = ix.tags;
         let tail: &[f64] = tail;
         for_chunks_mut(level, grain.saturating_mul(4), |start, chunk| {
             for (k, cell) in chunk.as_chunks_mut::<4>().0.iter_mut().enumerate() {
@@ -106,8 +133,7 @@ pub fn backward(
                 fanout_required(
                     graph,
                     step,
-                    offs,
-                    slot_tags,
+                    ix,
                     arc_delay,
                     u,
                     slot_tags[slot],
@@ -128,8 +154,7 @@ pub fn backward(
 pub(crate) fn fanout_required(
     graph: &Graph,
     step: Stepper<'_>,
-    offs: &[u32],
-    slot_tags: &[crate::types::TagId],
+    ix: SlotIndex<'_>,
     arc_delay: &[ArcDelay],
     u: usize,
     tag: crate::types::TagId,
@@ -145,10 +170,7 @@ pub(crate) fn fanout_required(
             continue;
         }
         let v = graph.arcs.to[ai] as usize;
-        let Some(sv) = step
-            .at(tag, v)
-            .and_then(|t| find_slot(offs, slot_tags, v, t))
-        else {
+        let Some(sv) = step.at(tag, v).and_then(|t| find_slot(ix, v, t)) else {
             continue;
         };
         let d = &arc_delay[ai];

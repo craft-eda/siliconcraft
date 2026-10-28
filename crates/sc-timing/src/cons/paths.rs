@@ -255,6 +255,13 @@ impl ExcIndex {
         x
     }
 
+    /// Sizes the index for a graph of `vertices` vertices, as [`ExcIndex::build`] would.
+    pub(crate) fn fit(&mut self, vertices: usize) {
+        if !self.thru.is_empty() {
+            self.thru.resize(vertices, false);
+        }
+    }
+
     /// Whether vertex `v` advances a `-through` list.
     #[must_use]
     pub fn is_through(&self, v: u32) -> bool {

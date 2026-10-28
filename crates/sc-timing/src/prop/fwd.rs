@@ -3,8 +3,9 @@
 //! One level at a time. The vertices of a level are computed in parallel by
 //! [`for_chunks_mut`], each into its own [`VOut`], reading only lower levels. At the barrier of
 //! the level the new tags are interned in sorted order, the per-vertex counts of tag slots are
-//! scanned into offsets (`exclusive_scan`) and the values are written in vertex order, so the
-//! arrays do not depend on the thread count.
+//! scanned into offsets (`exclusive_scan`) and the values are written in the order the level
+//! runs its vertices ([`Graph::level_verts`](crate::graph::Graph::level_verts)), so the arrays
+//! do not depend on the thread count.
 //!
 //! - Startpoints. The clock pin of a register has an ideal arrival (the edge time plus the
 //!   source and network latency) and slew 0; the clock-to-output arc starts the paths of its
@@ -62,7 +63,7 @@ pub struct FwdOut {
 /// The tag slots of vertex `v`.
 #[must_use]
 pub fn slots(vals: &Values, v: usize) -> std::ops::Range<usize> {
-    vals.tag_off[v] as usize..vals.tag_off[v + 1] as usize
+    vals.slots(v)
 }
 
 /// The total load of the net that vertex `v` drives, for analysis kind `el` and edge `rf` at
@@ -313,7 +314,7 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
             ArcKind::Check(_) => {}
             ArcKind::Net(n) => {
                 let sinks = g.nets.sinks.row(n.0 as usize);
-                let Ok(sink) = sinks.binary_search(&v) else {
+                let Ok(sink) = sinks.binary_search_by_key(&g.key(v), |&s| g.key(s)) else {
                     continue;
                 };
                 let mut ad = NAN_DELAY;
@@ -660,7 +661,8 @@ pub fn forward(
 ) -> Result<FwdOut, Diagnostic> {
     let g = env.graph;
     let nv = g.vertices();
-    vals.tag_off = vec![0; nv + 1];
+    vals.tag_lo = vec![0; nv];
+    vals.tag_hi = vec![0; nv];
     vals.tag_slots.clear();
     vals.arrival.clear();
     vals.required.clear();
@@ -684,10 +686,9 @@ pub fn forward(
         .collect();
     tags.intern_level(clock_tags);
     for l in 0..g.levels() {
-        let range = g.level_range(l);
-        job.charge(range.len() as u64)?;
-        let n = range.len();
-        let verts: Vec<u32> = range.clone().collect();
+        let verts = g.level_verts(l);
+        job.charge(verts.len() as u64)?;
+        let n = verts.len();
         let mut outs = eval(env, vals, tags, &verts, grain);
         // The barrier. New exception states first, then new tags, each in sorted order.
         exc::intern_states(tags, &mut outs, env.exc_states)?;
@@ -712,8 +713,9 @@ pub fn forward(
         let base = u32::try_from(vals.tag_slots.len())
             .map_err(|_| Diagnostic::new(INVARIANT, "tag slots do not fit 32 bits"))?;
         for (i, (row, o)) in placed.iter().zip(outs).enumerate() {
-            let v = range.start as usize + i;
-            vals.tag_off[v] = base + offs[i];
+            let v = verts[i] as usize;
+            vals.tag_lo[v] = base + offs[i];
+            vals.tag_hi[v] = base + offs[i + 1];
             for (id, arr) in row {
                 vals.tag_slots.push(*id);
                 for e in arr {
@@ -735,7 +737,6 @@ pub fn forward(
                     .insert(u32::try_from(v).unwrap_or(u32::MAX), o.fallbacks);
             }
         }
-        vals.tag_off[range.end as usize] = base + offs[n];
     }
     vals.required = vec![f64::NAN; vals.arrival.len()];
     Ok(res)
