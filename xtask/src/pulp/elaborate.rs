@@ -190,7 +190,15 @@ pub(crate) fn yosys_outcome(log: &str, exit_ok: bool) -> Outcome {
             o.reference_cells = Some(n);
         }
     }
-    o.status = Some(if exit_ok && o.error_codes.is_empty() {
+    // `make` reports a recipe killed by a signal as `Error 128+N`; SIGKILL from outside the
+    // harness (the system's out-of-memory handling) is 137.
+    let killed = log.lines().any(|l| l.contains("] Error 137"));
+    o.status = Some(if killed {
+        if o.first_error.is_none() {
+            o.first_error = Some("Yosys was killed by SIGKILL from outside the harness".to_owned());
+        }
+        Status::Crash
+    } else if exit_ok && o.error_codes.is_empty() {
         Status::Ok
     } else {
         Status::Error
@@ -666,6 +674,17 @@ mod tests {
         // A clean log with a failing exit is still an error.
         assert_eq!(yosys_outcome(ok, false).status, Some(Status::Error));
         assert_eq!(cells_of_stat_line("12 cells and more"), None);
+        let killed = "Marked 1 switch rules\n./common/elaborate.sh: line 89: 486990 Killed\nmake: *** [Makefile:63: elaborate-x.y] Error 137\n";
+        let o = yosys_outcome(killed, false);
+        assert_eq!(o.status, Some(Status::Crash));
+        assert_eq!(
+            o.first_error.as_deref(),
+            Some("Yosys was killed by SIGKILL from outside the harness")
+        );
+        assert_eq!(
+            yosys_outcome("make: *** [Makefile:63: elaborate-x.y] Error 2\n", false).status,
+            Some(Status::Error)
+        );
     }
 
     fn variant(id: &str, size: &str, cells: u64, targets: &[&str]) -> Variant {

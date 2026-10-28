@@ -160,13 +160,13 @@ enum Command {
         /// which only `nix develop .#bench` needs. CI does not use it.
         #[arg(long, requires = "gcroots")]
         bench: bool,
-        /// With `--gcroots`, also root the pinned workers (slang), which only
-        /// `nix develop .#synth` needs. CI does not use it.
+        /// With `--gcroots`, also root the pinned workers (slang) and the RTL corpus, which
+        /// only `nix develop .#synth` needs. CI does not use it.
         #[arg(long, requires = "gcroots")]
         synth: bool,
-        /// With `--gcroots`, also root `OpenSTA`, `OpenROAD`, Yosys, kepler-formal and the RTL of the pinned
-        /// gate-level designs (`.#ibex-src`, `.#common-cells-src`), which only
-        /// `nix develop .#ref` needs. CI does not use it.
+        /// With `--gcroots`, also root `OpenSTA`, `OpenROAD`, Yosys, kepler-formal, the RTL of the
+        /// pinned gate-level designs (`.#ibex-src`, `.#common-cells-src`) and the PULP suite
+        /// (`.#pulp-bench`), which only `nix develop .#ref` needs. CI does not use it.
         #[arg(long = "ref", requires = "gcroots")]
         reference: bool,
     },

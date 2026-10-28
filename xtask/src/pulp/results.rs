@@ -33,7 +33,8 @@ pub(crate) enum Status {
     Timeout,
     /// Killed at the memory cap.
     MemoryCap,
-    /// The harness process ended without a result (a crash or a signal).
+    /// The measured process ended without a result: a crash, or a signal from outside the
+    /// harness.
     Crash,
 }
 
