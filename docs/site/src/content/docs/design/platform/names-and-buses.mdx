@@ -2,6 +2,8 @@
 title: Names and buses
 ---
 
+import NameBits from "../../../../components/NameBits.tsx";
+
 ## Decision
 
 All readers and writers store names the same way.
@@ -13,6 +15,20 @@ All readers and writers store names the same way.
 - A constant net is named `<const0>` or `<const1>`. A writer never prints that name as an identifier.
 - The DEF writer never escapes `/`. A database name that contains `/` is a hierarchy path of a flattened design, and DEF with `DIVIDERCHAR "/"` reads it as the same flat name.
 - The DEF writer escapes `\`, `[`, `]` and `*`, a leading `#` or `"`, and the words `-`, `+`, `(` and `)`. In a group member list it also escapes `%`, the one-character wildcard. It escapes a word that is a keyword at its position: `PIN` as a component, `MUSTJOIN` as a net, a track keyword as a track layer, `RECT` or `POLYGON` as a blockage layer. A name with white space, `;` or a non-ASCII character cannot be written.
+
+The figure shows how some spellings are stored and written back. Pick a row to see the stored cells.
+
+<NameBits client:visible />
+
+A vector with bits but no `BusTable` row reaches a fixed point after one write and load:
+
+```mermaid
+flowchart LR
+  a["Nets a[3] and a[1], no bus row"] -->|"write"| b["Declares a [3:1]"]
+  b -->|"load"| c["Bits 3, 2, 1 and a bus row 3 to 1"]
+  c -->|"write"| d["Declares a [3:1]"]
+  d -->|"load"| c
+```
 
 ## Evidence
 

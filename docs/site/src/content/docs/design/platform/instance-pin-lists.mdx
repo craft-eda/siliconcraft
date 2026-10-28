@@ -2,11 +2,17 @@
 title: Instance pin lists
 ---
 
+import PinList from "../../../../components/PinList.tsx";
+
 ## Decision
 
 Each instance keeps a backward-linked list of the pins added to it. `InstTable.last_pin` holds the newest pin of the instance and `PinTable.prev_in_inst` holds the pin added to the same instance before it, both `u32::MAX` for none. `Design::pins_of` walks the list and returns the live pins in ascending ID order. `Txn::delete_inst` kills exactly the pins on that list, so its cost depends on the pins of the instance and not on the size of the pin table.
 
 The two columns are derived. They are not checkpoint sections and `content_eq` ignores them. `Txn::add_pin` extends the list. Checkpoint load and compaction rebuild both columns from `pins.inst` in pin-ID order, linking live pins only: a dead pin carries instance 0 as padding and does not enter the list of instance 0.
+
+The figure has eight pins added to three instances in turn. Pick an instance to walk its list, or delete instances to see which pins die.
+
+<PinList client:visible />
 
 ## Evidence
 

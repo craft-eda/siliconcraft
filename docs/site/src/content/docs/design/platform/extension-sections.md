@@ -6,6 +6,22 @@ title: Extension sections
 
 Crates above `sc-db` (the word level and the bit level) store their data in the design and in checkpoints through extensions. An extension is a value that implements `db::ext::Extension` and that a design holds under the name of its `ExtensionDef`. The definition lists the checkpoint sections the value owns, with their element types, and a loader that builds the value from them. A `SectionRegistry` lists the definitions a build reads. `Db::from_checkpoint`, `read`, `read_owned` and `migrate` take the registry; `write` takes none and writes every extension in the design.
 
+The reader decides which extensions a file holds in this order:
+
+```mermaid
+flowchart TD
+  start["Each section name in the file"] --> core{"Core section in SECTIONS?"}
+  core -- yes --> next["Accepted"]
+  core -- no --> owner{"A registered definition lists it?"}
+  owner -- no --> unknown["UnknownSection, DB0108"]
+  owner -- yes --> next
+  next --> ext{"Per registered extension: any of its sections in the file?"}
+  ext -- none --> absent["Extension absent"]
+  ext -- some --> all{"All its sections present, with the right element types?"}
+  all -- no --> bad["Malformed, DB0106, names the missing section"]
+  all -- yes --> present["Extension present: its loader builds the value"]
+```
+
 Ownership is by exact section name: a core section from `SECTIONS`, else the registered definition that lists it. A file section with no owner is `UnknownSection` (`DB0108`), so a file from a build with more extensions is refused and not read with data dropped. An extension is present when any of its sections is. Then all of its sections must be present with their element types, else the file is malformed (`DB0106`) and the message names the missing section. A registered extension with no section in the file is absent.
 
 `SectionRegistry::register` rejects a definition with `DB0301` when:

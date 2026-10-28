@@ -294,3 +294,36 @@
   outline: 2px solid var(--sl-color-text-accent);
   outline-offset: 2px;
 }
+
+/* Tables and cells inside interactive figures (names, pin lists, route segments). */
+.figure table {
+  width: 100%;
+  margin-block: 0.5rem;
+  border-collapse: collapse;
+  font-size: var(--sl-text-sm);
+}
+.figure th,
+.figure td {
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--sl-color-hairline);
+  text-align: left;
+}
+.figure tr.is-on td,
+.figure tr.is-on th {
+  background: var(--sl-color-accent-low);
+}
+.figure tr.is-dead td {
+  color: var(--sl-color-gray-3);
+  text-decoration: line-through;
+}
+.figure label {
+  cursor: pointer;
+}
+.figure table input:focus-visible,
+.figure .figure-controls input:focus-visible {
+  outline: 2px solid var(--sl-color-text-accent);
+  outline-offset: 2px;
+}
+.figure code {
+  white-space: pre;
+}

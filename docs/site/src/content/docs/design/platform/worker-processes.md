@@ -6,6 +6,28 @@ title: Worker processes
 
 Solvers and front ends run as separate processes (workers), started by `sc-worker`. A worker is a pinned binary, and a job is one process.
 
+One job goes through the runner like this:
+
+```mermaid
+sequenceDiagram
+  participant C as Command
+  participant R as Runner (sc-worker::run)
+  participant W as Worker process
+  C->>R: Exchange, input, budgets, task name
+  R->>R: Job check (KRN0003), verified pin (WRK0001, WRK0003, WRK0101)
+  R->>R: Exchange builds the request, names checked (WRK0106)
+  R->>R: Create job directory (WRK0105), write files and stdin
+  R->>W: Spawn in its own process group, cleared environment
+  loop Every 10 ms until the worker ends
+    R->>W: Poll. On cancel or hang guard: SIGKILL the group (KRN0003, WRK0103)
+  end
+  W-->>R: Exit status, stdout, stderr and output files in the job directory
+  R->>R: Signal exit is WRK0102, read outputs up to their caps (WRK0104)
+  R->>R: Exchange maps the response, a budget stop is Outcome::Exhausted
+  R->>R: Success removes the job directory, a failure keeps it
+  R-->>C: Outcome or diagnostic
+```
+
 - **Pins.** The worker manifest `workers.json` (named by `SC_WORKERS`) lists each worker with an absolute path, a version and a blake3 digest. Worker names use only `A-Za-z0-9._-` and are not `.` or `..`. Unknown fields, a relative path, a digest that is not 64 lower-case hex digits and a format other than 1 are `WRK0002`. A worker that is not listed is `WRK0001`. The digest of a binary is checked once per `Workers` set, before its first start; a mismatch is `WRK0003` and the worker does not start. An unreadable path is `WRK0101`. The identity lists `<version> blake3:<hex>` per worker, and the worker pins are part of the identity tuple.
 - **Exchange.** An `Exchange` builds the request (arguments, standard input, files, declared outputs and the most bytes it reads of one output) and reads the response (exit code, standard output and error, output files, and the outputs that were too large). The runner reads the last 1 MiB (`STREAM_LIMIT`) of standard output and of standard error, so a worker sends a large answer in an output file. It takes the size of each output from its metadata before it reads it: an output above `Request::max_output_bytes` is not read, and its name and size are in `Response::too_large` for the exchange to report; a read stops one byte past the cap, so a file that grows after the size check is caught too. A worker therefore never makes the runner allocate more than the caps of its exchange. The runner makes a job directory `<scratch>/<worker>-<task>` and writes the files there. Standard input comes from a file, and standard output and error go to files, so the runner needs no reader threads and cannot block on a full pipe. Names of tasks, files and outputs are limited to `A-Za-z0-9._-`, not `.` or `..`, files may not be called `stdin`, `stdout` or `stderr`, and a name may not appear twice or be both an input file and an output (`WRK0106`). An existing job directory is `WRK0105`.
 - **How a command gets its workers.** `Env.workers` holds the pinned set (an `Arc<Workers>` behind `dyn Any`, because `sc-kernel` cannot name the type) and `Env.scratch` holds the step's folder for job directories. `WorkerEnv::of(&env)` reads both, the job and the limits from the `worker.*` knobs. An empty slot or another type is `WRK0001` (with the `SC_WORKERS` hint), a missing scratch folder is `WRK0107`. A session sets both before each step. Its scratch root is a temporary folder that it owns; a run uses `<run>/work` instead. The step folder is `<root>/<step path>` (a step path has only dot segments, so it is a folder name). It is removed if it exists (a job directory left by an earlier run would be `WRK0105`) and created again, and a failure to do so fails the step with `IO0002`. A step that succeeds has its folder removed; a failed step keeps it. Nothing under `work/` reaches `events.jsonl`, the checkpoints or `report/`.

@@ -6,6 +6,26 @@ title: SAT solving
 
 Equivalence checks and sweeping call a SAT solver through the `SatSolver` trait in `sc-sat` (layer 3, above `sc-kernel`, below the app). The in-process engine is BatSat.
 
+One call of `solve` goes like this:
+
+```mermaid
+flowchart TD
+  call["solve(assumptions, budget, job)"] --> pre{"Job cancelled?"}
+  pre -- yes --> c1["KRN0003, no search"]
+  pre -- no --> lim["Limits: budget conflicts, units left in the job"]
+  lim --> search["Search, one callback per step"]
+  search --> stop{"What ended the search?"}
+  stop -- "answer" --> ans["Sat(model) or Unsat(core)"]
+  stop -- "conflicts reached the budget" --> ex["Exhausted"]
+  stop -- "conflicts reached the job's units, or the job was cancelled" --> chg
+  ans --> chg["Charge the job conflicts + 1 units"]
+  ex --> chg
+  chg --> over{"Job over its limit or cancelled?"}
+  over -- "limit" --> k2["KRN0002"]
+  over -- "cancelled" --> k3["KRN0003"]
+  over -- no --> ret["Return the result"]
+```
+
 Two deviations from the M2 spec, which names `sc-synth` as the home of `SatSolver` and `rustsat-batsat` as the BatSat binding:
 - **A separate crate.** `sc-sat` is its own crate at layer 3, because `sc-synth` does not exist yet and the solver has no dependency on the passes. `sc-synth` will depend on it and list it as a same-layer exception if it also sits at layer 3.
 - **BatSat directly.** The engine uses the `batsat` crate, not `rustsat-batsat`. The reason is in the crate survey below.
