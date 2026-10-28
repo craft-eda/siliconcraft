@@ -56,3 +56,15 @@ pub const SKY130_FLAT_V: &str = include_str!("../testdata/verilog/sky130_flat.v"
 /// The placement of [`SKY130_FLAT_V`]: four rows, 20 components, 10 I/O pins, 26 nets and
 /// tracks on `met1` and `met2`.
 pub const SKY130_FLAT_DEF: &str = include_str!("../testdata/def/sky130_flat.def");
+
+/// A small LEF 6.0 library of sky130-like layers and one cell that uses the 6.0 additions:
+/// the `PORTOBS` and `SITE` property types, a site property, a layer manufacturing grid, shape
+/// and via properties, the `REAL`, `ABSTRACT` and `NOROUTE` obstruction kinds, `OBSSPACING`
+/// and `LEF_CDN_` properties.
+pub const LEF60: &str = include_str!("../testdata/lef/lef60.lef");
+
+/// A small DEF 6.0 design of sky130 high-density cells that uses the 6.0 additions: the new
+/// property types and properties, absolute pin shapes, `PHYSICAL` and `PINPROPERTY`
+/// components, blockage names and `ONLYPGNET`, route `WIDTH` and `SHIELD`, track `WIDTH`,
+/// named ordered scan chains and a group with `POWERDOMAIN` and `COMPONENTS`.
+pub const SKY130_60_DEF: &str = include_str!("../testdata/def/sky130_60.def");

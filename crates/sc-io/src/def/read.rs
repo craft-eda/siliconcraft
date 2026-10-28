@@ -2778,6 +2778,110 @@ END NETS
         assert_eq!(with_code(&e, &DEF0005).len(), 1);
     }
 
+    /// The `(context, construct)` of every diagnostic with `code`, from the payload.
+    fn constructs_of(d: &[Diagnostic], code: &Code) -> Vec<(String, String)> {
+        d.iter()
+            .filter(|x| x.code() == *code)
+            .map(|x| {
+                (
+                    x.payload["context"].as_str().unwrap_or_default().to_owned(),
+                    x.payload["construct"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn hand_written_6_0_design_reads() {
+        let src = crate::testdata::SKY130_60_DEF;
+        let (d, diags) = ok(src);
+        assert_eq!(d.version.map(|v| v.value), Some(Version::V6_0));
+        assert!(
+            diags.iter().all(|x| x.severity() == Severity::Note),
+            "{diags:#?}"
+        );
+        assert_eq!(constructs_of(&diags, &DEF0008), vec![]);
+        // Absolute pin shapes: the pin sits at the low corner of its shape.
+        assert_eq!(
+            d.pins[0].place,
+            Placement::Fixed(Pt { x: 160, y: 0 }, DefOrient::N)
+        );
+        assert_eq!(
+            d.pins[1].place,
+            Placement::Placed(Pt { x: 1080, y: 0 }, DefOrient::N)
+        );
+        let (_, a, b) = d.pins[0].layer.clone().unwrap();
+        assert_eq!(((a.x, a.y), (b.x, b.y)), ((0, 0), (140, 140)));
+        assert_eq!(d.components.len(), 3);
+        assert_eq!(d.nets.as_ref().map(Vec::len), Some(3));
+        assert_eq!(d.blockages.len(), 2);
+        assert_eq!(d.blockages[1].max_density, 50.0);
+        let g = &d.groups[0];
+        assert_eq!(
+            g.members
+                .iter()
+                .map(|m| m.value.as_str())
+                .collect::<Vec<_>>(),
+            ["i1"]
+        );
+        assert_eq!(g.region.as_ref().map(|r| r.value.as_str()), Some("r0"));
+        let ignored = constructs_of(&diags, &DEF0003);
+        for want in [
+            ("top", "PROPERTYDEFINITIONS"),
+            ("TRACKS", "PROPERTY"),
+            ("TRACKS", "WIDTH"),
+            ("top", "VIAS"),
+            ("COMPONENTS", "PHYSICAL"),
+            ("COMPONENTS", "PINPROPERTY"),
+            ("PINS", "PROPERTY"),
+            ("PINS PORT", "PROPERTY"),
+            ("BLOCKAGES", "ONLYPGNET"),
+            ("BLOCKAGES", "NAME"),
+            ("BLOCKAGES", "PROPERTY"),
+            ("top", "FILLS"),
+            ("top", "SPECIALNETS"),
+            ("NETS", "ROUTED"),
+            ("top", "SCANCHAINS"),
+            ("GROUPS", "POWERDOMAIN"),
+        ] {
+            assert!(
+                ignored.contains(&(want.0.to_owned(), want.1.to_owned())),
+                "{want:?} not noted: {ignored:?}"
+            );
+        }
+        // Declared as 5.8, the 6.0 constructs of the sections the reader parses are warned.
+        let older = src.replacen("VERSION 6.0", "VERSION 5.8", 1);
+        let (_, diags) = read(older.as_bytes(), "t.def").unwrap_or_else(|d| panic!("{d:#?}"));
+        let mut warned = constructs_of(&diags, &DEF0008);
+        warned.sort();
+        let mut want: Vec<_> = [
+            ("TRACKS", "PROPERTY"),
+            ("TRACKS", "WIDTH"),
+            ("COMPONENTS", "PHYSICAL"),
+            ("COMPONENTS", "PINPROPERTY"),
+            ("PINS", "PROPERTY"),
+            ("PINS PORT", "PROPERTY"),
+            ("PINS PORT", "FIXED"),
+            ("PINS PORT", "PLACED"),
+            ("BLOCKAGES", "ONLYPGNET"),
+            ("BLOCKAGES", "NAME"),
+            ("BLOCKAGES", "PROPERTY"),
+            ("NETS wiring", "PROPERTY"),
+            ("NETS wiring", "WIDTH"),
+            ("NETS wiring", "SHIELD"),
+            ("GROUPS", "POWERDOMAIN"),
+            ("GROUPS", "COMPONENTS"),
+        ]
+        .iter()
+        .map(|(c, n)| ((*c).to_owned(), (*n).to_owned()))
+        .collect();
+        want.sort();
+        assert_eq!(warned, want);
+    }
+
     #[test]
     fn pin_shape_property_value_may_be_a_string() {
         let src = "VERSION 6.0 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nPINS 1 ;\n - p + NET n + LAYER m PROPERTY k \"a b ;\" ( 10 20 ) ( 30 40 ) + FIXED ;\nEND PINS\nEND DESIGN\n";

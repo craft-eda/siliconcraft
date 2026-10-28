@@ -2025,6 +2025,66 @@ END m
     }
 
     #[test]
+    fn hand_written_6_0_library_reads() {
+        let (lef, d) = read(crate::testdata::LEF60.as_bytes(), "lef60.lef").unwrap();
+        assert_eq!(lef.version.as_deref(), Some("6.0"));
+        assert!(
+            d.iter()
+                .all(|d| d.severity() == Severity::Note && d.code() == LEF0003),
+            "{d:#?}"
+        );
+        assert_eq!(lef.sites[0].size, (0.46, 2.72));
+        let names: Vec<_> = lef.layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["li1", "mcon", "met1"]);
+        let m = &lef.macros[0];
+        assert_eq!(m.name, "inv_1");
+        assert_eq!(m.pins.len(), 2);
+        assert_eq!(m.pins[0].shapes.len(), 1);
+        assert_eq!(m.pins[1].shapes.len(), 1);
+        assert_eq!(m.obs.len(), 3);
+        let ignored = constructs_of(&d, &LEF0003);
+        for want in [
+            ("top", "PROPERTYDEFINITIONS"),
+            ("SITE", "PROPERTY"),
+            ("LAYER", "MANUFACTURINGGRID"),
+            ("LAYER", "PROPERTY"),
+            ("PORT LAYER", "PROPERTY"),
+            ("PORT", "VIA"),
+            ("PIN", "PROPERTY"),
+            ("PORT LAYER", "REAL"),
+            ("OBS LAYER", "PROPERTY"),
+            ("OBS LAYER", "REAL"),
+            ("OBS LAYER", "ABSTRACT"),
+            ("OBS LAYER", "EXCEPTPGNET"),
+            ("OBS LAYER", "NOROUTE"),
+            ("MACRO", "OBSSPACING"),
+            ("MACRO", "PROPERTY"),
+        ] {
+            assert!(
+                ignored.contains(&(want.0.to_owned(), want.1.to_owned())),
+                "{want:?} not noted: {ignored:?}"
+            );
+        }
+        // The same file declared as 5.8: every 6.0 construct the reader meets is warned.
+        let older = crate::testdata::LEF60.replacen("VERSION 6.0", "VERSION 5.8", 1);
+        let (_, d) = read(older.as_bytes(), "lef58.lef").unwrap();
+        assert_eq!(
+            constructs_of(&d, &LEF0007),
+            pairs(&[
+                ("SITE", "PROPERTY"),
+                ("LAYER", "MANUFACTURINGGRID"),
+                ("PORT LAYER", "PROPERTY"),
+                ("PORT LAYER", "REAL"),
+                ("OBS LAYER", "PROPERTY"),
+                ("OBS LAYER", "REAL"),
+                ("OBS LAYER", "ABSTRACT"),
+                ("OBS LAYER", "NOROUTE"),
+                ("MACRO", "OBSSPACING"),
+            ])
+        );
+    }
+
+    #[test]
     fn end_library_stops_reading() {
         let (lef, _) = read(b"END LIBRARY\nGARBAGE \"", "t.lef").unwrap();
         assert_eq!(lef.macros.len(), 0);

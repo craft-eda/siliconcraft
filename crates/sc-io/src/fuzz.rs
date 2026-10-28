@@ -238,6 +238,7 @@ MACRO buf
 END buf
 END LIBRARY
 ",
+    include_str!("../testdata/lef/lef60.lef"),
     r#"
 VERSION 6.0 ;
 MACRO m
@@ -484,6 +485,7 @@ GROUPS 2 ;
 END GROUPS
 END DESIGN
 "#,
+    include_str!("../testdata/def/sky130_60.def"),
 ];
 
 /// Asserts that every location of every diagnostic is a span inside `0..=len`.
