@@ -25,6 +25,12 @@ pub trait NetWeigher {
         true
     }
 
+    /// Called when a phase of the solver starts, before its call `weights(0, ..)`, with the
+    /// prefix of the metric names of the phase: `place.global` (the only phase of a plain run,
+    /// and mGP of a mixed-size run) or `place.global.cgp`. Iterations count from 1 in each
+    /// phase. The filler-only phase of a mixed-size run has no weigher. The default does nothing.
+    fn phase(&mut self, _prefix: &str) {}
+
     /// One weight per net of `m` (dead nets included), each finite and at least 1, for the
     /// lower-left corners `x` and `y` of the objects (fillers follow the objects and have no
     /// nets). `iter` is the iteration of the solver (0 before the first gradient). `job` is the
@@ -141,12 +147,17 @@ impl MomentumWeights {
         }
     }
 
-    /// One timing iteration with the criticality momentum `c_mom` (see [`criticality`]).
+    /// One timing iteration with the worst slack `wns` and the criticality momentum `c_mom`
+    /// (see [`criticality`]). With `wns >= 0` nothing changes, neither weights nor velocity:
+    /// the weights stay as they are while timing is met (DP4-22 p. 941, DP4-23 p. 3378).
     ///
     /// # Panics
     ///
     /// When `c_mom` does not have one entry per net.
-    pub fn update(&mut self, c_mom: &[f64]) {
+    pub fn update(&mut self, wns: f64, c_mom: &[f64]) {
+        if wns >= 0.0 {
+            return;
+        }
         assert_eq!(c_mom.len(), self.log_w.len(), "one entry per net");
         let c: Vec<f64> = c_mom.iter().map(|&c| libm::log1p(c)).collect();
         self.velocity = if self.started {
@@ -160,10 +171,13 @@ impl MomentumWeights {
         }
     }
 
-    /// The number of nets at the bound.
+    /// The number of nets at the bound. With the bound 1 no weight can rise and none counts.
     #[must_use]
     pub fn capped(&self) -> usize {
-        self.log_w.iter().filter(|&&w| w >= self.log_max).count()
+        self.log_w
+            .iter()
+            .filter(|&&w| self.log_max > 0.0 && w >= self.log_max)
+            .count()
     }
 
     /// The weight of every net: `exp` of the log weight.
@@ -201,19 +215,47 @@ mod tests {
         let mut w = MomentumWeights::new(2, 0.5, 1.0e3);
         assert_eq!(w.weights(), [1.0, 1.0]);
         // First update: v = ln(1 + c); w = exp(v) = 1 + c.
-        w.update(&[1.0, 0.0]);
+        w.update(-1.0, &[1.0, 0.0]);
         assert!((w.weights()[0] - 2.0).abs() < 1e-12);
         assert_eq!(w.weights()[1], 1.0);
         // Second, critical again: v = 0.5 ln 2 + 0.5 ln 2 = ln 2, log w = 2 ln 2, w = 4.
-        w.update(&[1.0, 0.0]);
+        w.update(-1.0, &[1.0, 0.0]);
         let got = w.weights()[0];
         assert!((got - 4.0).abs() < 1e-12, "{got}");
         // The net that is no longer critical keeps its weight but its velocity halves:
         // v = 0.5 ln 2, log w = 2.5 ln 2.
-        w.update(&[0.0, 0.0]);
+        w.update(-1.0, &[0.0, 0.0]);
         let got = w.weights()[0];
         assert!((got - 2.0_f64.powf(2.5)).abs() < 1e-12, "{got}");
         assert_eq!(w.weights()[1], 1.0);
+    }
+
+    #[test]
+    fn weights_stay_while_timing_is_met() {
+        // Violate, then meet: a met update (every criticality 0, as `criticality` gives when
+        // WNS >= 0) leaves weights and velocity as they were (DP4-22 p. 941, DP4-23 p. 3378).
+        let mut w = MomentumWeights::new(2, 0.5, 1.0e3);
+        w.update(-1.0, &[1.0, 0.0]);
+        w.update(-1.0, &[1.0, 0.0]);
+        let (weights, state) = (w.weights(), w.clone());
+        assert!((weights[0] - 4.0).abs() < 1e-12, "{weights:?}");
+        w.update(2.0, &criticality(&[-1.0, 5.0], 2.0));
+        assert_eq!(w.weights(), weights);
+        assert_eq!(w, state, "the velocity is unchanged too");
+        // The next violation continues from the velocity of before: v = ln 2, log w = 3 ln 2.
+        w.update(-1.0, &[1.0, 0.0]);
+        let got = w.weights()[0];
+        assert!((got - 8.0).abs() < 1e-12, "{got}");
+    }
+
+    #[test]
+    fn a_bound_of_one_caps_nothing() {
+        // The weight 1 is the floor: with the bound 1 no net can rise, so none is at a bound
+        // it was held back by.
+        let mut w = MomentumWeights::new(2, 0.5, 1.0);
+        w.update(-1.0, &[1.0, 0.0]);
+        assert_eq!(w.weights(), [1.0, 1.0]);
+        assert_eq!(w.capped(), 0);
     }
 
     #[test]
@@ -222,7 +264,7 @@ mod tests {
         let mut w = MomentumWeights::new(2, 0.5, 10.0);
         let mut seen = Vec::new();
         for _ in 0..6 {
-            w.update(&[1.0, 0.0]);
+            w.update(-1.0, &[1.0, 0.0]);
             seen.push((w.weights()[0], w.capped()));
         }
         // 2, 4, 8 and then the bound 10 (log weight clamped), still 10 after.

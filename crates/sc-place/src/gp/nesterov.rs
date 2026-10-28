@@ -285,6 +285,9 @@ pub(crate) fn descend(
 
     // Iteration 0: the start, its gradient, lambda_0 and the first reference point z.
     let mut v = s.positions();
+    if let Some(w) = weigher.as_deref_mut() {
+        w.phase(phase.prefix);
+    }
     let mut weights = s.weights(weigher, 0, &v, &job)?;
     let mut tau = s.charge(&v)?;
     let mut gam = gamma(tau, w_b);
@@ -761,5 +764,117 @@ fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
         hi
     } else {
         v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::float_cmp,
+        reason = "tests; exact hand values"
+    )]
+
+    use super::*;
+    use crate::test_common::{Parts, design, model, nets, nodes, obj, pl, scl};
+
+    /// A weigher that returns the same weights every time.
+    struct Fixed(Vec<f64>);
+
+    impl NetWeigher for Fixed {
+        fn weights(
+            &mut self,
+            _iter: usize,
+            _x: &[f64],
+            _y: &[f64],
+            _m: &PlaceModel,
+            _job: &Job,
+        ) -> Result<Vec<f64>, Diagnostic> {
+            Ok(self.0.clone())
+        }
+    }
+
+    /// The four-object model of `incident_weight_hand_values` (tests/global.rs): the nets of
+    /// a are {0}, of b {0, 1, 4}, of c {0, 3}, of d {1, 3, 4}; net 2 has one pin.
+    fn four() -> PlaceModel {
+        let parts = Parts {
+            nodes: nodes(&[
+                ("a", 2, 2, false),
+                ("b", 2, 2, false),
+                ("c", 2, 2, false),
+                ("d", 2, 2, false),
+            ]),
+            nets: nets(&[
+                &[("a", 0.0, 0.0), ("b", 0.0, 0.0), ("c", 0.0, 0.0)],
+                &[("b", 0.0, 0.0), ("d", 0.0, 0.0)],
+                &[("a", 0.0, 0.0)],
+                &[("c", 0.0, 0.0), ("d", 0.0, 0.0)],
+                &[("b", 0.0, 0.0), ("b", 1.0, 0.0), ("d", 0.0, 0.0)],
+            ]),
+            pl: pl(&[
+                ("a", 0, 0, false),
+                ("b", 10, 4, false),
+                ("c", 3, 8, false),
+                ("d", 7, 2, false),
+            ]),
+            scl: scl(&[(0, 2, 1, 0, 40)]),
+        };
+        model(&design(&parts)).0
+    }
+
+    /// The preconditioned gradient of the four objects for the gradient `[8, 8]` of every
+    /// variable, no density term and `lambda` 0: `8 / max(sum, 1)` per object (DP4-22 Eq. 15).
+    fn precondition_of(s: &mut Solver<'_>, w: &mut Fixed) -> [[f64; 2]; 4] {
+        let v = s.positions();
+        let mut weigher: Option<&mut dyn NetWeigher> = Some(w);
+        s.weights(&mut weigher, 0, &v, &Job::new(None)).unwrap();
+        pick(s)
+    }
+
+    fn pick(s: &mut Solver<'_>) -> [[f64; 2]; 4] {
+        s.gw = vec![[8.0, 8.0]; s.live.len()];
+        s.gn = vec![[0.0, 0.0]; s.live.len()];
+        let g = s.precondition(0.0);
+        ["a", "b", "c", "d"].map(|n| {
+            let k = s.live.iter().position(|&i| i == obj(s.m, n)).unwrap();
+            g[k]
+        })
+    }
+
+    #[test]
+    fn the_preconditioner_divides_by_the_weight_sum() {
+        let m = four();
+        let env = Env::default();
+        let (mut s, _) = setup(&m, Init::Center, &GlobalKnobs::default(), &env).unwrap();
+        // No weigher: the number of nets, 1, 3, 2 and 3 (ePlace15 Eq. 31).
+        let got = pick(&mut s);
+        assert_eq!(
+            got,
+            [[8.0, 8.0], [8.0 / 3.0; 2], [4.0, 4.0], [8.0 / 3.0; 2]]
+        );
+        // Weights 1 to 5: sums a 1, b 1 + 2 + 5 = 8, c 1 + 4 = 5, d 2 + 4 + 5 = 11.
+        let got = precondition_of(&mut s, &mut Fixed(vec![1.0, 2.0, 3.0, 4.0, 5.0]));
+        assert_eq!(
+            got,
+            [[8.0, 8.0], [1.0, 1.0], [1.6, 1.6], [8.0 / 11.0, 8.0 / 11.0]]
+        );
+        // The fillers have no nets: their divisor is the floor 1.
+        let first = s.st.fillers.start;
+        let f = s.live.iter().position(|&i| i >= first).unwrap();
+        assert_eq!(s.precondition(0.0)[f], [8.0, 8.0]);
+        // After `relive` the sums are those of the next call, not the old ones: a 5,
+        // b 5 + 4 + 1 = 10, c 5 + 2 = 7, d 4 + 2 + 1 = 7.
+        let live = s.live.clone();
+        let mut s = s.relive(live);
+        let got = precondition_of(&mut s, &mut Fixed(vec![5.0, 4.0, 3.0, 2.0, 1.0]));
+        assert_eq!(
+            got,
+            [
+                [1.6, 1.6],
+                [0.8, 0.8],
+                [8.0 / 7.0, 8.0 / 7.0],
+                [8.0 / 7.0, 8.0 / 7.0]
+            ]
+        );
     }
 }

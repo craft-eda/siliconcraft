@@ -128,6 +128,23 @@ pages = "1717-1730"
 year = 2019
 doi = "10.1109/TCAD.2018.2859220"
 
+[dp4-22]
+authors = ["Peiyu Liao", "Siting Liu", "Zhitang Chen", "Wenlong Lv", "Yibo Lin", "Bei Yu"]
+title = "DREAMPlace 4.0: Timing-driven Global Placement with Momentum-based Net Weighting"
+venue = "Design, Automation and Test in Europe Conference (DATE)"
+pages = "939-944"
+year = 2022
+doi = "10.1145/3539845.3540064"
+
+[dp4-23]
+authors = ["Peiyu Liao", "Dawei Guo", "Zizheng Guo", "Siting Liu", "Yibo Lin", "Bei Yu"]
+title = "DREAMPlace 4.0: Timing-Driven Placement With Momentum-Based Net Weighting and Lagrangian-Based Refinement"
+venue = "IEEE TCAD"
+volume = "42(10)"
+pages = "3374-3387"
+year = 2023
+doi = "10.1109/TCAD.2023.3240132"
+
 [ntuplace3]
 authors = ["Tung-Chieh Chen", "Zhe-Wei Jiang", "Tien-Chang Hsu", "Hsin-Chen Chen", "Yao-Wen Chang"]
 title = "NTUplace3: An Analytical Placer for Large-Scale Mixed-Size Designs With Preplaced Blocks and Density Constraints"

@@ -206,9 +206,13 @@ fn sclib(reg: &Registry) -> &'static str {
     .1
 }
 
-/// A floorplanned session on the generated design with a clock of `period_ps`.
+/// A floorplanned session on the generated design with a clock of `period_ps`, or on the
+/// netlist and constraints of `SC_TD_NETLIST` and `SC_TD_SDC` (the pinned designs).
 fn session(reg: &Registry, dir: &std::path::Path, cells: usize, period_ps: u32) -> Ctx {
     let mut ctx = new_ctx();
+    if let Ok(mode) = std::env::var("SC_TD_DELAY_CALC") {
+        set(&mut ctx, "timing.delay_calc", KnobValue::Str(mode));
+    }
     run(
         reg,
         "lib.load",
@@ -216,9 +220,16 @@ fn session(reg: &Registry, dir: &std::path::Path, cells: usize, period_ps: u32) 
         json!({"corner": "tt", "sclib": [sclib(reg)]}),
     )
     .unwrap();
-    let (v, c) = (dir.join("d.v"), dir.join("d.sdc"));
-    std::fs::write(&v, verilog(cells, 20_261_027)).unwrap();
-    std::fs::write(&c, sdc(period_ps)).unwrap();
+    let (v, c) = match (std::env::var("SC_TD_NETLIST"), std::env::var("SC_TD_SDC")) {
+        (Ok(v), Ok(c)) => (v.into(), c.into()),
+        (Err(_), Err(_)) => {
+            let (v, c) = (dir.join("d.v"), dir.join("d.sdc"));
+            std::fs::write(&v, verilog(cells, 20_261_027)).unwrap();
+            std::fs::write(&c, sdc(period_ps)).unwrap();
+            (v, c)
+        }
+        _ => panic!("SC_TD_NETLIST and SC_TD_SDC are set together"),
+    };
     run(reg, "io.read_verilog", &mut ctx, json!({"files": [v]})).unwrap();
     run(reg, "io.read_sdc", &mut ctx, json!({"files": [c]})).unwrap();
     run(
@@ -303,7 +314,13 @@ fn timing_driven_bits_1_8_16() {
 
 /// What a flow gives: WNS and TNS of the setup check at the end, and the HPWL.
 fn flow_result(reg: &Registry, ctx: &mut Ctx) -> (f64, f64, f64, Vec<f64>, u64) {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the measurement prints the seconds of the solver; nothing reads them back"
+    )]
+    let t0 = std::time::Instant::now();
     let g = run(reg, "place.global", ctx, json!({"init": "center"})).unwrap();
+    println!("  place.global {:.1} s", t0.elapsed().as_secs_f64());
     let (_, m) = ctx.env.events.take_sorted();
     let wns_series: Vec<f64> = m
         .iter()
@@ -344,18 +361,25 @@ fn flow_result(reg: &Registry, ctx: &mut Ctx) -> (f64, f64, f64, Vec<f64>, u64) 
 /// The measurement of the design page: knob off and on, after global placement,
 /// legalisation and detailed placement, on the generated design. Prints a table.
 ///
+/// `SC_TD_DELAY_CALC` sets `timing.delay_calc` for the weights and the final slacks.
+/// With `SC_TD_NETLIST` and `SC_TD_SDC` set, the design is that netlist and constraint file
+/// (`SC_TD_CELLS` and `SC_TD_PERIOD` are then ignored); the seconds of `place.global` are printed.
+///
 /// `SC_TD_CELLS` (default 20000), `SC_TD_PERIOD` in ps (default 10000) and `SC_TD_CONFIGS`, a
-/// comma list of `start_iter:interval:weight_max:alpha` (default `100:15:10:0.5`).
+/// comma list of `start_iter:interval:weight_max:alpha` (default `100:15:5:0.5`).
 #[test]
 #[ignore = "measurement; needs SC_SKY130_HD (nix develop)"]
 fn measure_timing_driven() {
     let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_owned());
     let cells: usize = env("SC_TD_CELLS", "20000").parse().unwrap();
     let period: u32 = env("SC_TD_PERIOD", "10000").parse().unwrap();
-    let configs = env("SC_TD_CONFIGS", "100:15:10:0.5");
+    let configs = env("SC_TD_CONFIGS", "100:15:5:0.5");
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
-    println!("design: {cells} cells, clock {period} ps");
+    println!(
+        "design: {} (cells and period apply to the generated one: {cells}, {period} ps)",
+        std::env::var("SC_TD_NETLIST").unwrap_or_else(|_| "generated".into())
+    );
     let mut off = session(&reg, dir.path(), cells, period);
     let (w0, t0, h0, _, i0) = flow_result(&reg, &mut off);
     println!("off: WNS {w0:.2} ps  TNS {t0:.1} ps  HPWL {h0:.0}  iters {i0}");

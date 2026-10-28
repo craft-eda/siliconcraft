@@ -547,23 +547,24 @@ sc_api::knobs! {
         /// Whether `place.global` weights nets by timing criticality. Needs constraints
         /// (`PLC0801`). Off by default.
         enabled: bool = false, any, proposed, experimental, semantic;
-        /// The iteration of global placement after which timing is first evaluated: the cells
-        /// are "roughly even out by density forces" by then (DP4-22 section IV-B, p. 943). The
-        /// paper counts iterations of DREAMPlace, which stops at overflow 0.1 after about 1000;
-        /// a design that converges sooner never reaches it (`PLC0803`). Iterations count from 1
-        /// in each phase of a mixed-size run.
-        start_iter: i64 = 500, range(0, 1_000_000), literature("DP4-22 section IV-B, p. 943; DP4-23 section V-B, p. 3383"), experimental, semantic;
-        /// Timing is evaluated and the weights updated every this many iterations (DP4-22
-        /// section IV-B, p. 943).
+        /// The first iteration of global placement at which timing is evaluated, counted from 1:
+        /// the cells are "roughly even out by density forces" by then (DP4-22 section IV-B,
+        /// p. 943). The paper counts iterations of DREAMPlace, which stops at overflow 0.1 after
+        /// about 1000; a design that converges sooner never reaches it (`PLC0803`). A mixed-size
+        /// run counts from 1 in each phase.
+        start_iter: i64 = 500, range(1, 1_000_000), literature("DP4-22 section IV-B, p. 943; DP4-23 section V-B, p. 3383"), experimental, semantic;
+        /// Timing is evaluated and the weights updated every this many iterations after
+        /// `start_iter` (DP4-22 section IV-B, p. 943).
         interval: i64 = 15, range(1, 1_000_000), literature("DP4-22 section IV-B, p. 943; DP4-23 section V-B, p. 3383"), experimental, semantic;
         /// The decay `alpha` of the velocity of the log weights; the weight of the new
         /// criticality is `1 - alpha` (DP4-23 section III-C and section V-B, pp. 3379 and 3383).
         /// The paper notes the best value varies by design.
         alpha: f64 = 0.5, range(0.0, 1.0), literature("DP4-23 section V-B, p. 3383"), experimental, semantic;
         /// The largest net weight. The paper puts no bound on a weight, and a net that stays
-        /// critical doubles per update; the bound is ours, measured on a generated sky130
-        /// design (design page).
-        weight_max: f64 = 10.0, range(1.0, 1.0e30), proposed, experimental, semantic;
+        /// critical doubles per update; the bound is ours, measured on a generated design and
+        /// the pinned designs (design page): 5 costs about half the wirelength of 10, with slack
+        /// within the spread of the other settings for 3 to 30. 1 keeps every weight at 1.
+        weight_max: f64 = 5.0, range(1.0, 1.0e30), proposed, experimental, semantic;
     }
 }
 
@@ -606,6 +607,24 @@ mod tests {
         let k = PlaceMlgKnobs::from_values(&v).unwrap();
         assert_eq!(k.mlg_knobs(), MlgKnobs::default());
         assert_eq!(PlaceMlgKnobs::default().mlg_knobs(), MlgKnobs::default());
+    }
+
+    #[test]
+    fn start_iter_counts_from_one() {
+        // `due` never accepts iteration 0 (the call before the first gradient), so 0 would
+        // update first at `interval`, unlike 1: the range starts at 1.
+        let d = PlaceTimingKnobs::defs()
+            .into_iter()
+            .find(|d| d.name == "place.timing.start_iter")
+            .unwrap();
+        let e = d.check(&sc_api::knob::KnobValue::Int(0)).unwrap_err();
+        assert_eq!(e.code().as_str(), "API0004");
+        assert!(
+            e.message.contains("`place.timing.start_iter` expects"),
+            "{}",
+            e.message
+        );
+        assert!(d.check(&sc_api::knob::KnobValue::Int(1)).is_ok());
     }
 
     #[test]

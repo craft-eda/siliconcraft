@@ -560,3 +560,56 @@ fn mlg_bits_repeat_and_threads() {
     assert_eq!(a.stats, b.stats);
     assert!(a.x == b.x && a.y == b.y);
 }
+
+/// A weigher that records the phases and the iterations of its calls; every weight is 1.
+struct Phases {
+    nets: usize,
+    log: Vec<(String, usize)>,
+}
+
+impl sc_place::NetWeigher for Phases {
+    fn phase(&mut self, prefix: &str) {
+        self.log.push((prefix.to_owned(), 0));
+    }
+
+    fn weights(
+        &mut self,
+        iter: usize,
+        _x: &[f64],
+        _y: &[f64],
+        _m: &PlaceModel,
+        _job: &Job,
+    ) -> Result<Vec<f64>, Diagnostic> {
+        self.log.last_mut().unwrap().1 = iter;
+        Ok(vec![1.0; self.nets])
+    }
+}
+
+#[test]
+fn the_weigher_is_told_the_phase_in_mgp_and_cgp_only() {
+    // Each phase starts with `phase(prefix)`, then `weights(0)`, then every iteration (the
+    // default `due`): the log keeps the last iteration of each phase. The filler-only phase
+    // has no weigher.
+    let m = mixed_500();
+    let mut w = Phases {
+        nets: m.net_count(),
+        log: Vec::new(),
+    };
+    let mut e = env();
+    let r = global(
+        &m,
+        Init::Center,
+        &GlobalKnobs::default(),
+        Some(&mut w),
+        &mut e,
+    )
+    .unwrap();
+    let stats = r.mixed.unwrap();
+    assert_eq!(
+        w.log,
+        [
+            ("place.global".to_owned(), stats.mgp_iters),
+            ("place.global.cgp".to_owned(), stats.cgp_iters),
+        ]
+    );
+}

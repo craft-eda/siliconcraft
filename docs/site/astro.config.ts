@@ -108,6 +108,7 @@ export default defineConfig({
                 "design/floorplan-and-placement/legalisation",
                 "design/floorplan-and-placement/detailed-placement",
                 "design/floorplan-and-placement/placement-quality",
+                "design/floorplan-and-placement/timing-driven-placement",
               ],
             },
             {

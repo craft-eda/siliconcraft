@@ -9,13 +9,15 @@
 //! pp. 941-943). The buffer is written only between timer calls, so every read sees one set
 //! of positions. See the design page `timing-driven-placement`.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Point};
 use sc_db::Snapshot;
 use sc_kernel::{Job, round_dbu};
-use sc_place::codes::{TIMING_NEVER_RAN, TIMING_NO_CONSTRAINTS, TIMING_NO_ENDPOINT};
+use sc_place::codes::{
+    TIMING_NEVER_RAN, TIMING_NO_CONSTRAINTS, TIMING_NO_ENDPOINT, TIMING_WIRE_OVERRIDDEN,
+};
 use sc_place::knobs::PlaceTimingKnobs;
 use sc_place::{MomentumWeights, NetWeigher, PinOrigin, PlaceModel, criticality};
 use sc_timing::codes::NO_LIBRARY;
@@ -23,26 +25,27 @@ use sc_timing::source::netlist::NetlistSource;
 use sc_timing::source::{Names, ObjectIndex, SrcPin, TimingSource};
 use sc_timing::{El, Scenario, Timer, TimingKnobs, WireKnobs};
 
-/// The locations of the pins the timer reads, indexed by source pin number.
-#[derive(Debug, Default)]
+/// The locations of the pins the timer reads, indexed by source pin number. The array is
+/// replaced as a whole between timer calls, while the timer is idle, so a read sees one set.
+#[derive(Debug)]
 pub(crate) struct PositionBuf {
-    at: Mutex<Vec<Option<Point>>>,
+    at: RwLock<Vec<Option<Point>>>,
 }
 
 impl PositionBuf {
     fn with_len(n: usize) -> Self {
         Self {
-            at: Mutex::new(vec![None; n]),
+            at: RwLock::new(vec![None; n]),
         }
     }
 
     fn get(&self, pin: SrcPin) -> Option<Point> {
-        let at = self.at.lock().unwrap_or_else(PoisonError::into_inner);
+        let at = self.at.read().unwrap_or_else(PoisonError::into_inner);
         at.get(pin.0 as usize).copied().flatten()
     }
 
     fn replace(&self, new: Vec<Option<Point>>) {
-        *self.at.lock().unwrap_or_else(PoisonError::into_inner) = new;
+        *self.at.write().unwrap_or_else(PoisonError::into_inner) = new;
     }
 }
 
@@ -87,9 +90,12 @@ pub(crate) fn require_constraints(snap: &Snapshot) -> Result<(), Diagnostic> {
 }
 
 /// What one timing update saw.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct UpdateStat {
-    /// The solver iteration of the update.
+    /// The metric prefix of the solver phase of the update (`place.global`, or
+    /// `place.global.cgp` in mixed size).
+    pub phase: String,
+    /// The iteration of the update, counted from 1 in its phase.
     pub iter: usize,
     /// The worst setup slack in ps.
     pub wns: f64,
@@ -119,6 +125,10 @@ pub(crate) struct TimerWeigher {
     stats: Vec<UpdateStat>,
     notes: Vec<Diagnostic>,
     no_endpoint: bool,
+    /// The metric prefix of the phase the solver is in.
+    phase: String,
+    /// The work units the timer charged to the job: the build and every update.
+    work: u64,
 }
 
 impl TimerWeigher {
@@ -159,11 +169,13 @@ impl TimerWeigher {
             inner,
             buf: Arc::clone(&buf),
         };
+        let user_wire = timing.wire.clone();
         let timing = TimingKnobs {
             wire: "steiner".to_owned(),
             ..timing.clone()
         };
-        let (timer, notes) = Timer::with_source(
+        let before = job.progress().done;
+        let (timer, mut notes) = Timer::with_source(
             Box::new(src),
             &libs,
             &snap.design.constraints,
@@ -171,6 +183,15 @@ impl TimerWeigher {
             wire,
             job,
         )?;
+        let work = job.progress().done.saturating_sub(before);
+        if user_wire != "steiner" {
+            notes.push(Diagnostic::new(
+                TIMING_WIRE_OVERRIDDEN,
+                format!(
+                    "place.timing.enabled times the placement with the steiner wire model; timing.wire is {user_wire} and is not used here"
+                ),
+            ));
+        }
         let graph = timer.graph();
         let mut net_off = vec![0];
         let mut net_vertex = Vec::new();
@@ -195,6 +216,8 @@ impl TimerWeigher {
             stats: Vec::new(),
             notes,
             no_endpoint: false,
+            phase: "place.global".to_owned(),
+            work,
         })
     }
 
@@ -230,40 +253,59 @@ impl TimerWeigher {
         &self.stats
     }
 
-    /// Emits the notes of the timer, `PLC0803` when no update ran in a solver run of `iters`
-    /// iterations, and the metrics of every update.
-    pub(crate) fn report(&mut self, env: &mut sc_kernel::Env, iters: usize) {
+    /// Emits the notes of the timer, `PLC0803` when no phase reached the first update, and
+    /// the metrics: `place.timing.<name>` for the first phase and `place.timing.cgp.<name>`
+    /// for cGP (the suffix of the solver prefix after `place.global`), per update, and
+    /// `place.timing.work`. `phases` gives the metric prefix and the iterations of each solver
+    /// phase that has a weigher.
+    pub(crate) fn report(&mut self, env: &mut sc_kernel::Env, phases: &[(&str, usize)]) {
         for n in self.take_notes() {
             env.emit(n);
         }
-        if let Some(n) = self.never_ran(iters) {
+        if let Some(n) = self.never_ran(phases) {
             env.emit(n);
         }
         for u in &self.stats {
             let it = u32::try_from(u.iter).unwrap_or(u32::MAX);
-            env.events.metric(Some(it), "place.timing.wns", u.wns);
-            env.events.metric(Some(it), "place.timing.tns", u.tns);
+            let base = format!(
+                "place.timing{}",
+                u.phase.strip_prefix("place.global").unwrap_or(&u.phase)
+            );
+            env.events.metric(Some(it), &format!("{base}.wns"), u.wns);
+            env.events.metric(Some(it), &format!("{base}.tns"), u.tns);
             #[allow(clippy::cast_precision_loss, reason = "a count far below 2^53")]
             {
                 env.events
-                    .metric(Some(it), "place.timing.weighted", u.weighted as f64);
+                    .metric(Some(it), &format!("{base}.weighted"), u.weighted as f64);
                 env.events
-                    .metric(Some(it), "place.timing.capped", u.capped as f64);
+                    .metric(Some(it), &format!("{base}.capped"), u.capped as f64);
             }
         }
+        #[allow(clippy::cast_precision_loss, reason = "work units far below 2^53")]
+        env.events
+            .metric(None, "place.timing.work", self.work as f64);
     }
 
-    /// `PLC0803` when no timing update ran in a solver run of `iters` iterations.
-    fn never_ran(&self, iters: usize) -> Option<Diagnostic> {
-        (self.stats.is_empty() && !self.no_endpoint).then(|| {
-            Diagnostic::new(
-                TIMING_NEVER_RAN,
-                format!(
-                    "global placement ran {iters} iterations and place.timing.start_iter is {}, so no net was weighted",
-                    self.start
-                ),
-            )
-        })
+    /// `PLC0803` when no timing update ran in any phase of `phases`.
+    fn never_ran(&self, phases: &[(&str, usize)]) -> Option<Diagnostic> {
+        if !self.stats.is_empty() || self.no_endpoint {
+            return None;
+        }
+        let ran = match phases {
+            [(_, n)] => format!("{n} iterations"),
+            _ => phases
+                .iter()
+                .map(|(p, n)| format!("{n} iterations in {p}"))
+                .collect::<Vec<_>>()
+                .join(" and "),
+        };
+        Some(Diagnostic::new(
+            TIMING_NEVER_RAN,
+            format!(
+                "global placement ran {ran} and place.timing.start_iter is {}, so no net was weighted",
+                self.start
+            ),
+        ))
     }
 
     fn update(
@@ -291,8 +333,11 @@ impl TimerWeigher {
             .collect();
         self.buf
             .replace(Self::locations(m, &at, &self.slot_pin, self.pins));
+        let before = job.progress().done;
         self.timer.locations_changed()?;
-        self.timer.update(job)?;
+        let updated = self.timer.update(job);
+        self.work += job.progress().done.saturating_sub(before);
+        updated?;
         if self.stats.is_empty() && !self.no_endpoint {
             self.notes.extend(self.timer.notes()?.iter().cloned());
         }
@@ -318,9 +363,10 @@ impl TimerWeigher {
                     .fold(f64::INFINITY, |a, &v| a.min(pin_slack[v as usize]))
             })
             .collect();
-        self.state.update(&criticality(&net_slack, wns));
+        self.state.update(wns, &criticality(&net_slack, wns));
         self.weights = self.state.weights();
         self.stats.push(UpdateStat {
+            phase: self.phase.clone(),
             iter,
             wns,
             tns,
@@ -332,6 +378,10 @@ impl TimerWeigher {
 }
 
 impl NetWeigher for TimerWeigher {
+    fn phase(&mut self, prefix: &str) {
+        prefix.clone_into(&mut self.phase);
+    }
+
     fn due(&self, iter: usize) -> bool {
         iter >= 1 && iter >= self.start && (iter - self.start).is_multiple_of(self.interval)
     }

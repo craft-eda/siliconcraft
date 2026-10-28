@@ -62,40 +62,73 @@ fn testdata(name: &str) -> String {
         .to_string()
 }
 
+/// The sky130 `.sclib` built from the cell LEFs, where `edit` changes the text of each.
+fn build_sclib(edit: impl Fn(&str, String) -> String) -> (tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let hd = sc_io::testdata::sky130_hd();
+    let mut cells: Vec<std::path::PathBuf> = std::fs::read_dir(hd.join("cells"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+        .collect();
+    cells.sort();
+    let cells: Vec<String> = cells
+        .iter()
+        .map(|p| {
+            let name = p.file_stem().unwrap().to_str().unwrap();
+            let out = dir.path().join(format!("{name}.lef"));
+            std::fs::write(&out, edit(name, std::fs::read_to_string(p).unwrap())).unwrap();
+            out.display().to_string()
+        })
+        .collect();
+    let out = dir.path().join("hd.sclib").display().to_string();
+    let p = json!({
+        "liberty": hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
+        "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
+        "cell_lefs": cells,
+        "out": out,
+    });
+    run(&standard(), "lib.build", &mut new_ctx(), p).unwrap();
+    (dir, out)
+}
+
 /// The sky130 `.sclib`, built once.
 fn sclib() -> &'static str {
     static LIB: OnceLock<(tempfile::TempDir, String)> = OnceLock::new();
+    &LIB.get_or_init(|| build_sclib(|_, text| text)).1
+}
+
+/// The sky130 `.sclib` where `and2_1` is two rows high: a macro for the placer.
+fn sclib_with_macro() -> &'static str {
+    static LIB: OnceLock<(tempfile::TempDir, String)> = OnceLock::new();
     &LIB.get_or_init(|| {
-        let dir = tempfile::tempdir().unwrap();
-        let hd = sc_io::testdata::sky130_hd();
-        let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.extension().is_some_and(|e| e == "lef"))
-            .map(|p| p.display().to_string())
-            .collect();
-        cells.sort();
-        let out = dir.path().join("hd.sclib").display().to_string();
-        let p = json!({
-            "liberty": hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
-            "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
-            "cell_lefs": cells,
-            "out": out,
-        });
-        run(&standard(), "lib.build", &mut new_ctx(), p).unwrap();
-        (dir, out)
+        build_sclib(|name, text| {
+            if name == "sky130_fd_sc_hd__and2_1" {
+                let tall =
+                    text.replace("SIZE  2.300000 BY  2.720000", "SIZE  2.300000 BY  5.440000");
+                assert_ne!(tall, text);
+                tall
+            } else {
+                text
+            }
+        })
     })
     .1
 }
 
 /// A floorplanned session on `small.v`. `sdc` is the text of the constraints, if any.
 fn session(reg: &Registry, dir: &std::path::Path, sdc: Option<&str>) -> Ctx {
+    session_with(reg, dir, sdc, sclib())
+}
+
+/// [`session`] on the library `lib`.
+fn session_with(reg: &Registry, dir: &std::path::Path, sdc: Option<&str>, lib: &str) -> Ctx {
     let mut ctx = new_ctx();
     run(
         reg,
         "lib.load",
         &mut ctx,
-        json!({"corner": "tt", "sclib": [sclib()]}),
+        json!({"corner": "tt", "sclib": [lib]}),
     )
     .unwrap();
     run(
@@ -193,11 +226,11 @@ fn weigher_schedule_hand_values() {
     let d = PlaceTimingKnobs::default();
     assert_eq!(
         (d.start_iter, d.interval, d.alpha, d.enabled, d.weight_max),
-        (500, 15, 0.5, false, 10.0)
+        (500, 15, 0.5, false, 5.0)
     );
     assert_eq!(due(20, 15), [20, 35, 50]);
-    // Iteration 0 is the start, never a timing iteration.
-    assert_eq!(due(0, 20), [20, 40, 60]);
+    // Iteration 0 is the call before the first gradient, never a timing iteration.
+    assert_eq!(due(1, 20), [1, 21, 41]);
     assert_eq!(due(58, 1), [58, 59, 60]);
     assert_eq!(due(61, 5), Vec::<usize>::new());
 }
@@ -411,7 +444,10 @@ fn no_endpoint_is_plc0802() {
         "{}",
         w[0].message
     );
-    assert!(met.iter().all(|m| !m.name.starts_with("place.timing")));
+    assert!(
+        met.iter()
+            .all(|m| !m.name.starts_with("place.timing") || m.name == "place.timing.work")
+    );
     assert!(out["iters"].as_u64().unwrap() > 1);
     // The run equals one with the knob off.
     let mut off = session(
@@ -445,16 +481,15 @@ fn start_after_the_last_iteration_is_plc0803() {
             "global placement ran {iters} iterations and place.timing.start_iter is 500, so no net was weighted"
         )
     );
-    assert!(met.iter().all(|m| !m.name.starts_with("place.timing")));
+    assert!(
+        met.iter()
+            .all(|m| !m.name.starts_with("place.timing") || m.name == "place.timing.work")
+    );
 }
 
-#[test]
-fn pin_locations_equal_the_netlist_source() {
-    let reg = standard();
-    let dir = tempfile::tempdir().unwrap();
-    let text = std::fs::read_to_string(testdata("small.sdc")).unwrap();
-    let mut ctx = session(&reg, dir.path(), Some(&text));
-    run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+/// Every pin the weigher's buffer holds is where the netlist source puts it; the number of
+/// such pins.
+fn assert_pin_locations(ctx: &Ctx) -> usize {
     let snap = ctx.db.snapshot();
     let job = Job::new(None);
     let (m, _) = PlaceModel::build(&snap, &job).unwrap();
@@ -478,8 +513,29 @@ fn pin_locations_equal_the_netlist_source() {
             seen += 1;
         }
     }
+    seen
+}
+
+#[test]
+fn pin_locations_equal_the_netlist_source() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let text = std::fs::read_to_string(testdata("small.sdc")).unwrap();
+    let mut ctx = session(&reg, dir.path(), Some(&text));
+    run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
     // 12 cells with 2 to 3 pins each, a clock, 3 inputs and 2 outputs.
+    let seen = assert_pin_locations(&ctx);
     assert!(seen > 30, "{seen}");
+    // After legalisation the cells on flipped rows are flipped: the pin offsets follow the
+    // orientation, in the model and in the source.
+    run(&reg, "place.legalize", &mut ctx, json!({"scope": "all"})).unwrap();
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let flipped = (0..d.insts.len())
+        .filter(|&i| *d.insts.orient.get(i) != sc_core::geom::Orient::N)
+        .count();
+    assert!(flipped > 0, "no cell is on a flipped row");
+    assert_eq!(assert_pin_locations(&ctx), seen);
 }
 
 #[test]
@@ -555,4 +611,173 @@ fn an_update_after_a_move_equals_a_fresh_timer() {
     let mut fresh = make(&m10);
     assert_eq!(wns_after(&mut fresh, 10), far);
     assert_eq!(wns_after(&mut moved, 1), near);
+}
+
+/// The updates of a metric as `(iteration, value)`.
+fn series(met: &[sc_api::event::Metric], name: &str) -> Vec<(u32, f64)> {
+    met.iter()
+        .filter(|m| m.name == name)
+        .map(|m| (m.iter.unwrap(), m.value))
+        .collect()
+}
+
+/// A floorplanned `small.v` whose `and2_1` is two rows high, so `place.global` runs in mixed
+/// size: mGP, mLG, the fillers and cGP.
+fn macro_session(reg: &Registry, dir: &std::path::Path, start: i64, interval: i64) -> Ctx {
+    let text = std::fs::read_to_string(testdata("small.sdc")).unwrap();
+    let mut ctx = session_with(reg, dir, Some(&text), sclib_with_macro());
+    timing_on(&mut ctx, start, interval);
+    ctx
+}
+
+#[test]
+fn mixed_size_updates_per_phase() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = macro_session(&reg, dir.path(), 3, 2);
+    let out = run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+    assert_eq!(out["macros"], 1);
+    let (diags, met) = events(&mut ctx);
+    // Each phase counts its own iterations from 1: mGP ran 78, cGP 81 (the overflow metrics
+    // carry one entry per iteration), and each updates at 3, 5, 7, ... within its range.
+    let mgp = series(&met, "place.global.overflow").len();
+    let cgp = series(&met, "place.global.cgp.overflow").len();
+    assert_eq!((mgp, cgp), (78, 81));
+    let at = |n| -> Vec<u32> { series(&met, n).iter().map(|s| s.0).collect() };
+    let want =
+        |last: usize| -> Vec<u32> { (3..=u32::try_from(last).unwrap()).step_by(2).collect() };
+    assert_eq!(at("place.timing.wns"), want(mgp));
+    assert_eq!(at("place.timing.cgp.wns"), want(cgp));
+    // The two phases have their own names for every metric, and nothing else is named
+    // `place.timing.*` but the work.
+    let mut names: Vec<&str> = met
+        .iter()
+        .map(|m| m.name.as_str())
+        .filter(|n| n.starts_with("place.timing"))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(
+        names,
+        [
+            "place.timing.capped",
+            "place.timing.cgp.capped",
+            "place.timing.cgp.tns",
+            "place.timing.cgp.weighted",
+            "place.timing.cgp.wns",
+            "place.timing.tns",
+            "place.timing.weighted",
+            "place.timing.wns",
+            "place.timing.work",
+        ]
+    );
+    // The weights carry over from mGP into cGP: the three nets of the violating path are
+    // already at the bound of 5 at the first cGP update.
+    assert_eq!(series(&met, "place.timing.cgp.capped")[0], (3, 3.0));
+    assert!(
+        diags.iter().all(|d| d.code().as_str() != "PLC0803"),
+        "{diags:?}"
+    );
+}
+
+#[test]
+fn mixed_size_start_reached_in_mgp_only() {
+    // 100 is within the 102 iterations of mGP (106 without weights; the weights from iteration
+    // 100 end it earlier) and past the iterations of cGP: updates at 100 and 102 in mGP, none
+    // in cGP, and no PLC0803.
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = macro_session(&reg, dir.path(), 100, 2);
+    run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+    let (diags, met) = events(&mut ctx);
+    assert_eq!(series(&met, "place.global.overflow").len(), 102);
+    let cgp = series(&met, "place.global.cgp.overflow").len();
+    assert!(cgp < 100, "{cgp}");
+    let at: Vec<u32> = series(&met, "place.timing.wns")
+        .iter()
+        .map(|s| s.0)
+        .collect();
+    assert_eq!(at, [100, 102]);
+    assert_eq!(series(&met, "place.timing.cgp.wns"), []);
+    assert!(
+        diags.iter().all(|d| d.code().as_str() != "PLC0803"),
+        "{diags:?}"
+    );
+}
+
+#[test]
+fn mixed_size_start_never_reached_is_plc0803_per_phase() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = macro_session(&reg, dir.path(), 110, 15);
+    run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+    let (diags, met) = events(&mut ctx);
+    let w: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code().as_str() == "PLC0803")
+        .collect();
+    assert_eq!(w.len(), 1, "{diags:?}");
+    assert_eq!(
+        w[0].message,
+        "global placement ran 106 iterations in place.global and 12 iterations in place.global.cgp and place.timing.start_iter is 110, so no net was weighted"
+    );
+    assert_eq!(series(&met, "place.timing.cgp.wns"), []);
+}
+
+#[test]
+fn timing_wire_is_overridden_with_a_note() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let text = std::fs::read_to_string(testdata("small.sdc")).unwrap();
+    // `timing.wire` is `none` by default.
+    let mut ctx = session(&reg, dir.path(), Some(&text));
+    timing_on(&mut ctx, 20, 15);
+    run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+    let (diags, _) = events(&mut ctx);
+    let n: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code().as_str() == "PLC0804")
+        .collect();
+    assert_eq!(n.len(), 1, "{diags:?}");
+    assert_eq!(
+        n[0].message,
+        "place.timing.enabled times the placement with the steiner wire model; timing.wire is none and is not used here"
+    );
+    // The knob the user set is the one the timer uses: no note.
+    let mut ctx = session(&reg, dir.path(), Some(&text));
+    timing_on(&mut ctx, 20, 15);
+    knob(&mut ctx, "timing.wire", KnobValue::Str("steiner".into()));
+    run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+    let (diags, _) = events(&mut ctx);
+    assert!(
+        diags.iter().all(|d| d.code().as_str() != "PLC0804"),
+        "{diags:?}"
+    );
+}
+
+#[test]
+fn timer_work_is_reported_and_included() {
+    // No violation: the bits equal a run with the knob off, so the whole difference in
+    // `place.global.work` is the work of the timer: the build and one update per iteration.
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut off = session(&reg, dir.path(), Some(&loose_sdc()));
+    run(&reg, "place.global", &mut off, json!({"init": "center"})).unwrap();
+    let mut on = session(&reg, dir.path(), Some(&loose_sdc()));
+    timing_on(&mut on, 1, 1);
+    let out = run(&reg, "place.global", &mut on, json!({"init": "center"})).unwrap();
+    let (_, met_off) = events(&mut off);
+    let (_, met_on) = events(&mut on);
+    let one = |met: &[sc_api::event::Metric], n: &str| -> f64 {
+        let v: Vec<_> = met.iter().filter(|m| m.name == n).collect();
+        assert_eq!(v.len(), 1, "{n}");
+        assert!(v[0].iter.is_none());
+        v[0].value
+    };
+    let solver = one(&met_off, "place.global.work");
+    let timer = one(&met_on, "place.timing.work");
+    assert!(timer > 0.0);
+    assert_eq!(one(&met_on, "place.global.work"), solver + timer);
+    assert!(out["iters"].as_u64().unwrap() > 1);
+    assert!(met_off.iter().all(|m| m.name != "place.timing.work"));
 }

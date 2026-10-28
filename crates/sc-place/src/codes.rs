@@ -1,8 +1,8 @@
 //! The diagnostic codes of this crate. Ranges: `PLC00xx` model, `PLC01xx` legality checker,
 //! `PLC020x` wirelength model, `PLC030x` spectral transforms, `PLC031x` density model,
 //! `PLC040x` global placement solver, `PLC050x` mixed size, `PLC06xx` legalisation, `PLC070x`
-//! detailed placement (swap and re-ordering), `PLC080x` timing-driven weights. Later work adds its own ranges (more legalisation
-//! 06xx, matching 075x, timing weights 08xx). `PLC0404` is retired and never reused.
+//! detailed placement (swap and re-ordering), `PLC075x` matching, `PLC080x` timing-driven
+//! weights. `PLC0404` is retired and never reused.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -100,6 +100,8 @@ pub const TIMING_NO_CONSTRAINTS: Code = Code::error("PLC0801");
 pub const TIMING_NO_ENDPOINT: Code = Code::warning("PLC0802");
 /// Global placement ended before the first timing update.
 pub const TIMING_NEVER_RAN: Code = Code::warning("PLC0803");
+/// Timing-driven placement times with the Steiner wire model, not the model `timing.wire` names.
+pub const TIMING_WIRE_OVERRIDDEN: Code = Code::note("PLC0804");
 
 /// A kind of violation: its code and the name used in metrics (`place.violations.<name>`).
 pub struct Kind {
@@ -389,7 +391,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: TIMING_NEVER_RAN,
         summary: "global placement ended before the first timing update",
-        explanation: "`place.timing.enabled` is set, but global placement stopped before iteration `place.timing.start_iter`, so no net was weighted and the run equals one with the knob off. The message gives the iterations run and `start_iter`. Lower `place.timing.start_iter`. Severity: warning.",
+        explanation: "`place.timing.enabled` is set, but no phase of global placement reached iteration `place.timing.start_iter`, so no net was weighted and the run equals one with the knob off. The message gives the iterations each phase ran (one phase, or mGP and cGP in mixed size, each counted from 1) and `start_iter`. Lower `place.timing.start_iter`. Severity: warning.",
+    },
+    CodeInfo {
+        code: TIMING_WIRE_OVERRIDDEN,
+        summary: "timing-driven placement uses the Steiner wire model",
+        explanation: "`place.timing.enabled` is set and `timing.wire` is not `steiner`. A timer with no wire model gives slacks that do not depend on the positions, so the weights could not follow the placement; `place.global` times with the Steiner wire model instead and leaves the knob as it is. The message names the value of `timing.wire`. Set `timing.wire` to `steiner` to silence it. Severity: note.",
     },
 ];
 

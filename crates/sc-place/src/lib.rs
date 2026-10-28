@@ -27,6 +27,13 @@ pub mod mixed;
 pub mod model;
 pub mod weights;
 
+/// The fixtures of the integration tests, for tests of private items.
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod test_common;
+#[cfg(test)]
+extern crate self as sc_place;
+
 pub use check::{
     CheckReport, Violation, check, check_capped, violating_objects, violating_objects_capped,
 };

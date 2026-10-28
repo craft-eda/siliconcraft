@@ -9,7 +9,7 @@ use sc_core::geom::Point;
 use sc_db::PlaceStatus;
 use sc_kernel::{Backend, Ctx, round_dbu};
 use sc_place::knobs::{PlaceGlobalKnobs, PlaceMlgKnobs, PlaceTimingKnobs};
-use sc_place::{Init, NetWeigher, ObjSrc, PlaceModel, global, hpwl};
+use sc_place::{GpResult, Init, NetWeigher, ObjSrc, PlaceModel, global, hpwl};
 use sc_timing::{TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -64,7 +64,7 @@ impl Command<Ctx> for PlaceGlobalCmd {
     type Output = PlaceGlobalized;
 
     fn meta(&self) -> CommandMeta {
-        const DOC: &str = "Global placement of the movable standard cells: the weighted-average wirelength plus a penalty factor times the electrostatic density energy (ePlace, Lu et al., ACM TODAES 2015), minimised by Nesterov's method with a Lipschitz prediction of the steplength, backtracking (ePlace-MS, Lu et al., IEEE TCAD 2015) and a diagonal preconditioner. The required parameter `init` is `center` (every cell at the centre of the region with Gaussian noise of `place.global.init_noise` of the region size) or `current` (the committed positions). It stops when the density overflow is at most `place.global.overflow_stop`, or after `place.global.max_iters` iterations (`PLC0401`). A design with a movable object taller than a row (a macro) is placed in mixed size (ePlace-MS sections III, VII and VIII): global placement of every object to `place.global.overflow_stop`, macro legalisation by simulated annealing with the knobs `place.mlg.*` (`PLC0502` when macros still overlap, `PLC0503` for a macro that cannot sit on the rows), `place.global.filler_iters` iterations of the fillers alone, then global placement of the standard cells with the macros fixed to `place.global.cgp_overflow_stop` (`PLC0504` at the iteration limit); the macros are committed on rows and sites, and their metrics are `place.mlg.*`, `place.global.filler.*` and `place.global.cgp.*`. The metrics `place.global.hpwl`, `place.global.overflow`, `place.global.lambda` and `place.global.backtracks` carry the iteration number; `place.global.work` is the work units of the solver and `place.hpwl.dbu` the HPWL of the committed positions. Positions are rounded to database units and committed with status `Placed`; orientations do not change. The result is not legal: run `place.legalize` next. With `place.timing.enabled` the nets are weighted by timing criticality (DREAMPlace 4.0, Liao et al., DATE 2022 and IEEE TCAD 2023): from iteration `place.timing.start_iter` on, every `place.timing.interval` iterations, the placement is timed with the Steiner wire model (whatever `timing.wire` says; `timing.*` and `wire.*` knobs apply) and the log weight of each net moves by a velocity that mixes the old velocity (`place.timing.alpha`) and the net's slack ratio to the worst slack; a weight stops at `place.timing.weight_max` (the paper has no bound); metrics `place.timing.wns`, `place.timing.tns`, `place.timing.weighted` and `place.timing.capped` carry the iteration. It needs constraints (`PLC0801`); `PLC0802` and `PLC0803` warn when no weight can change. The run is bit-identical at any thread count. A failed or cancelled run changes nothing.";
+        const DOC: &str = "Global placement of the movable standard cells: the weighted-average wirelength plus a penalty factor times the electrostatic density energy (ePlace, Lu et al., ACM TODAES 2015), minimised by Nesterov's method with a Lipschitz prediction of the steplength, backtracking (ePlace-MS, Lu et al., IEEE TCAD 2015) and a diagonal preconditioner. The required parameter `init` is `center` (every cell at the centre of the region with Gaussian noise of `place.global.init_noise` of the region size) or `current` (the committed positions). It stops when the density overflow is at most `place.global.overflow_stop`, or after `place.global.max_iters` iterations (`PLC0401`). A design with a movable object taller than a row (a macro) is placed in mixed size (ePlace-MS sections III, VII and VIII): global placement of every object to `place.global.overflow_stop`, macro legalisation by simulated annealing with the knobs `place.mlg.*` (`PLC0502` when macros still overlap, `PLC0503` for a macro that cannot sit on the rows), `place.global.filler_iters` iterations of the fillers alone, then global placement of the standard cells with the macros fixed to `place.global.cgp_overflow_stop` (`PLC0504` at the iteration limit); the macros are committed on rows and sites, and their metrics are `place.mlg.*`, `place.global.filler.*` and `place.global.cgp.*`. The metrics `place.global.hpwl`, `place.global.overflow`, `place.global.lambda` and `place.global.backtracks` carry the iteration number; `place.global.work` is the work units charged by the command (the solver, and with `place.timing.enabled` the timer) and `place.hpwl.dbu` the HPWL of the committed positions. Positions are rounded to database units and committed with status `Placed`; orientations do not change. The result is not legal: run `place.legalize` next. With `place.timing.enabled` the nets are weighted by timing criticality (DREAMPlace 4.0, Liao et al., DATE 2022 and IEEE TCAD 2023): from iteration `place.timing.start_iter` on, every `place.timing.interval` iterations, the placement is timed with the Steiner wire model (whatever `timing.wire` says; `timing.*` and `wire.*` knobs apply) and the log weight of each net moves by a velocity that mixes the old velocity (`place.timing.alpha`) and the net's slack ratio to the worst slack; a weight stops at `place.timing.weight_max` (the paper has no bound); metrics `place.timing.wns`, `place.timing.tns`, `place.timing.weighted` and `place.timing.capped` carry the iteration (in mixed size the second phase has `place.timing.cgp.` in place of `place.timing.`, and the schedule restarts there), and `place.timing.work` is the work units of the timer, which `place.global.work` and the work budget include and the progress total of the solver does not. It needs constraints (`PLC0801`); `PLC0802` and `PLC0803` warn when no weight can change, and `PLC0804` notes that `timing.wire` is not used. The run is bit-identical at any thread count. A failed or cancelled run changes nothing.";
         CommandMeta::new(
             "place.global",
             DOC,
@@ -104,6 +104,7 @@ impl Command<Ctx> for PlaceGlobalCmd {
         for n in notes {
             ctx.env.emit(n);
         }
+        let work0 = ctx.env.job.progress().done;
         let mut weigher = if timing.enabled {
             let t = TimingKnobs::from_values(&ctx.env.knobs)?;
             let w = WireKnobs::from_values(&ctx.env.knobs)?;
@@ -122,7 +123,6 @@ impl Command<Ctx> for PlaceGlobalCmd {
             GlobalInit::Center => Init::Center,
             GlobalInit::Current => Init::Current,
         };
-        let work0 = ctx.env.job.progress().done;
         let r = global(
             &model,
             init,
@@ -131,7 +131,7 @@ impl Command<Ctx> for PlaceGlobalCmd {
             &mut ctx.env,
         )?;
         if let Some(w) = weigher.as_mut() {
-            w.report(&mut ctx.env, r.iters);
+            w.report(&mut ctx.env, &weighted_phases(&r));
         }
         let work = ctx.env.job.progress().done - work0;
         let mut pos = model.objs.at.clone();
@@ -189,6 +189,18 @@ impl Command<Ctx> for PlaceGlobalCmd {
             overflow: r.tau,
             hpwl_dbu: wire.dbu(),
         })
+    }
+}
+
+/// The solver phases that have a net weigher, with the metric prefix and the iterations of
+/// each: the only phase of a plain run, or mGP and cGP in mixed size.
+fn weighted_phases(r: &GpResult) -> Vec<(&'static str, usize)> {
+    match &r.mixed {
+        Some(m) => vec![
+            ("place.global", m.mgp_iters),
+            ("place.global.cgp", m.cgp_iters),
+        ],
+        None => vec![("place.global", r.iters)],
     }
 }
 
