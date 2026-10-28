@@ -22,7 +22,7 @@
     reason = "u and v are the ends of an arc, n is a net and a an arc, as in the graph code"
 )]
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
 use sc_db::library::ArcKind as LibArcKind;
@@ -35,21 +35,25 @@ use crate::codes::INVARIANT;
 use crate::delay::{ArcOut, ArcRec};
 use crate::graph::{ArcKind, NONE, Values};
 use crate::types::{ArcId, El, Rf, TagId, VertexId};
+use crate::wire::Fallback;
 use crate::wire::ceff::ceff;
 use crate::wire::sink::{SinkOut, sink_ceff, sink_lumped};
-use crate::wire::{Fallback, FallbackLog};
+
+/// The fallbacks of the wire model that one vertex found: the kind, the net and the residual
+/// of a solve.
+pub type VFallbacks = Vec<(Fallback, u32, Option<f64>)>;
 
 /// What the forward pass produces besides the arrays.
 #[derive(Clone, Debug, Default)]
 pub struct FwdOut {
     /// The delays of every arc by `[el][input edge][output edge]`, indexed by arc ID.
     pub arc_delay: Vec<ArcDelay>,
-    /// The number of estimate queries outside the fit range (`TIM0303`).
-    pub clamped: u64,
-    /// The input ports that have an input delay dropped, in vertex order.
-    pub dropped_inputs: Vec<u32>,
-    /// The fallbacks of the wire model, by reason and net.
-    pub log: FallbackLog,
+    /// The number of estimate queries outside the fit range (`TIM0303`), by vertex.
+    pub clamped: Vec<u32>,
+    /// Whether an input port has an input delay dropped, by vertex.
+    pub dropped: Vec<bool>,
+    /// The fallbacks of the wire model, by the vertex that found them, in vertex order.
+    pub fallbacks: BTreeMap<u32, VFallbacks>,
 }
 
 /// The tag slots of vertex `v`.
@@ -410,10 +414,39 @@ fn comb(
     out.arcs.push((a.0, ad));
 }
 
+/// Computes the vertices `verts` (all of one level) in parallel, each into its own [`VOut`],
+/// reading only lower levels. The result is in the order of `verts`.
+#[must_use]
+pub fn eval(
+    env: &Env<'_>,
+    vals: &Values,
+    tags: &TagTable,
+    verts: &[u32],
+    grain: usize,
+) -> Vec<VOut> {
+    let mut outs: Vec<VOut> = vec![VOut::new(); verts.len()];
+    for_chunks_mut(&mut outs, grain, |start, chunk| {
+        for (k, o) in chunk.iter_mut().enumerate() {
+            *o = compute_vertex(env, vals, tags, verts[start + k]);
+        }
+    });
+    outs
+}
+
+/// The tags of a vertex result with their IDs, sorted by ID; `None` when a tag has no ID.
+#[must_use]
+pub fn id_row(tags: &TagTable, o: &VOut) -> Option<Vec<(TagId, Arr)>> {
+    let mut row = Vec::with_capacity(o.tags.len());
+    for (t, a) in &o.tags {
+        row.push((tags.id_of(t)?, *a));
+    }
+    row.sort_by_key(|r| r.0);
+    Some(row)
+}
+
 /// Runs the forward pass over all levels.
 ///
-/// `log` holds the fallbacks found before the pass and takes the ones it finds. The arrays of
-/// `vals` are rebuilt: slots grow with the tags that reach each vertex. One
+/// The arrays of `vals` are rebuilt: slots grow with the tags that reach each vertex. One
 /// charge of `job` per level with the number of its vertices.
 ///
 /// # Errors
@@ -425,7 +458,6 @@ pub fn forward(
     tags: &mut TagTable,
     grain: usize,
     job: &Job,
-    log: FallbackLog,
 ) -> Result<FwdOut, Diagnostic> {
     let g = env.graph;
     let nv = g.vertices();
@@ -436,11 +468,10 @@ pub fn forward(
     vals.slew = vec![f64::NAN; nv * 4];
     let mut res = FwdOut {
         arc_delay: vec![NAN_DELAY; g.arcs.len()],
-        clamped: 0,
-        dropped_inputs: Vec::new(),
-        log,
+        clamped: vec![0; nv],
+        dropped: vec![false; nv],
+        fallbacks: BTreeMap::new(),
     };
-    let mut seen: BTreeSet<(usize, u32)> = BTreeSet::new();
     // The tags of all clocks, so that every pin of the clock network can report its arrival.
     let clock_tags: Vec<Tag> = (0..env.res.clocks.len())
         .flat_map(|c| {
@@ -457,16 +488,8 @@ pub fn forward(
         let range = g.level_range(l);
         job.charge(range.len() as u64)?;
         let n = range.len();
-        let mut outs: Vec<VOut> = vec![VOut::new(); n];
-        {
-            let (shared, table): (&Values, &TagTable) = (&*vals, &*tags);
-            for_chunks_mut(&mut outs, grain, |start, chunk| {
-                for (k, o) in chunk.iter_mut().enumerate() {
-                    let v = range.start + u32::try_from(start + k).unwrap_or(u32::MAX);
-                    *o = compute_vertex(env, shared, table, v);
-                }
-            });
-        }
+        let verts: Vec<u32> = range.clone().collect();
+        let outs = eval(env, vals, tags, &verts, grain);
         // The barrier. New tags first, in sorted order.
         tags.intern_level(
             outs.iter()
@@ -475,13 +498,10 @@ pub fn forward(
         );
         let mut placed: Vec<Vec<(TagId, Arr)>> = Vec::with_capacity(n);
         for o in &outs {
-            let mut row: Vec<(TagId, Arr)> = o
-                .tags
-                .iter()
-                .filter_map(|(t, a)| tags.id_of(t).map(|id| (id, *a)))
-                .collect();
-            row.sort_by_key(|r| r.0);
-            placed.push(row);
+            placed.push(
+                id_row(tags, o)
+                    .ok_or_else(|| Diagnostic::new(INVARIANT, "a tag of a level has no ID"))?,
+            );
         }
         let counts: Vec<u32> = placed
             .iter()
@@ -491,7 +511,7 @@ pub fn forward(
             .ok_or_else(|| Diagnostic::new(INVARIANT, "tag slots do not fit 32 bits"))?;
         let base = u32::try_from(vals.tag_slots.len())
             .map_err(|_| Diagnostic::new(INVARIANT, "tag slots do not fit 32 bits"))?;
-        for (i, (row, o)) in placed.iter().zip(&outs).enumerate() {
+        for (i, (row, o)) in placed.iter().zip(outs).enumerate() {
             let v = range.start as usize + i;
             vals.tag_off[v] = base + offs[i];
             for (id, arr) in row {
@@ -508,17 +528,11 @@ pub fn forward(
             for &(a, d) in &o.arcs {
                 res.arc_delay[a as usize] = d;
             }
-            res.clamped += u64::from(o.clamped);
-            if o.dropped_input {
-                res.dropped_inputs
-                    .push(u32::try_from(v).unwrap_or(u32::MAX));
-            }
-            for &(f, net, resid) in &o.fallbacks {
-                if seen.insert((f as usize, net)) {
-                    let name = env.names.net(g.nets.name_id[net as usize]);
-                    let detail = resid.map(|r| format!("residual {r} fF"));
-                    res.log.record_with(f, &name, detail.as_deref());
-                }
+            res.clamped[v] = o.clamped;
+            res.dropped[v] = o.dropped_input;
+            if !o.fallbacks.is_empty() {
+                res.fallbacks
+                    .insert(u32::try_from(v).unwrap_or(u32::MAX), o.fallbacks);
             }
         }
         vals.tag_off[range.end as usize] = base + offs[n];

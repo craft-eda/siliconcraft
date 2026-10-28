@@ -1,0 +1,1054 @@
+//! An incremental update gives every value of a full recompute, bit for bit (needs
+//! `SC_SKY130_HD`).
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    reason = "test code: t is a timer, f a fresh one, d a design, k the knobs"
+)]
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::sync::{Arc, Mutex};
+
+mod common;
+
+use proptest::prelude::*;
+use sc_core::geom::{Orient, Point, Rect};
+use sc_core::id::{InstId, IoPinId, LibCellId, NetId, PinId};
+use sc_db::{Db, LibSet, MasterRef, PlaceStatus, PortDir};
+use sc_kernel::{Job, run_at};
+use sc_timing::{El, PathFilter, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
+
+const SC: Scenario = Scenario(0);
+
+/// A splitmix64 stream, so the netlist and the edits are the same on every run.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        usize::try_from(self.next() % u64::try_from(n).unwrap()).unwrap()
+    }
+}
+
+/// Combinational cells: name, input pins, output pin.
+const GATES: [(&str, &[&str], &str); 7] = [
+    ("sky130_fd_sc_hd__inv_1", &["A"], "Y"),
+    ("sky130_fd_sc_hd__buf_1", &["A"], "X"),
+    ("sky130_fd_sc_hd__nand2_1", &["A", "B"], "Y"),
+    ("sky130_fd_sc_hd__nor2_1", &["A", "B"], "Y"),
+    ("sky130_fd_sc_hd__and2_1", &["A", "B"], "X"),
+    ("sky130_fd_sc_hd__xor2_1", &["A", "B"], "X"),
+    ("sky130_fd_sc_hd__a21oi_1", &["A1", "A2", "B1"], "Y"),
+];
+
+const SDC: &str = "set_units -time ps -capacitance fF\n\
+                   create_clock -name clk -period 2000 -waveform {0 1000} [get_ports clk]\n\
+                   set_input_delay 100 -clock clk [get_ports in*]\n\
+                   set_input_transition 30 [get_ports in*]\n\
+                   set_output_delay 150 -clock clk [get_ports out*]\n\
+                   set_load 10 [get_ports out*]\n";
+
+const INPUTS: usize = 200;
+const OUTPUTS: usize = 100;
+const SIDE: i32 = 2_000_000;
+
+/// A design in a database and the records the edits pick from.
+struct Design {
+    db: Db,
+    /// Every library cell instance.
+    insts: Vec<InstId>,
+    /// The input pins of the gates.
+    inputs: Vec<PinId>,
+    /// The nets a gate input may be connected to.
+    nets: Vec<NetId>,
+    /// The I/O pins of the ports.
+    io: Vec<IoPinId>,
+}
+
+/// A random layered netlist of `cells` library cells, one in ten a flop, from `seed`, in the
+/// library set `libs`. Every gate reads nets made before it. All cells and I/O pins are placed.
+#[allow(clippy::too_many_lines, reason = "one netlist, built in order")]
+fn design(cells: usize, seed: u64, libs: LibSet) -> Design {
+    let gate_ids: Vec<_> = GATES.iter().map(|g| libs.cell(g.0).unwrap()).collect();
+    let flop = libs.cell("sky130_fd_sc_hd__dfxtp_1").unwrap();
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libs).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let mut rng = Rng(seed);
+    let mut io = Vec::new();
+    let port = |t: &mut sc_db::Txn<'_>, name: &str, dir: PortDir, net: NetId, at: Point| {
+        let p = t.add_port(top, name, None, dir).unwrap();
+        t.connect_port(p, Some(net)).unwrap();
+        let pin = t.add_io_pin(p).unwrap();
+        t.set_io_pin_shape(
+            pin,
+            None,
+            Rect::new(Point { x: 0, y: 0 }, Point { x: 10, y: 10 }),
+        )
+        .unwrap();
+        t.place_io_pin(pin, at, Orient::N, PlaceStatus::Placed)
+            .unwrap();
+        pin
+    };
+    let clk_net = t.add_net("n_clk", top).unwrap();
+    io.push(port(
+        &mut t,
+        "clk",
+        PortDir::Input,
+        clk_net,
+        Point { x: 0, y: 0 },
+    ));
+    let mut nets = Vec::new();
+    for i in 0..INPUTS {
+        let n = t.add_net(&format!("n_in{i}"), top).unwrap();
+        let y = i32::try_from(i).unwrap() * (SIDE / 200);
+        io.push(port(
+            &mut t,
+            &format!("in{i}"),
+            PortDir::Input,
+            n,
+            Point { x: 0, y },
+        ));
+        nets.push(n);
+    }
+    let (mut insts, mut inputs) = (Vec::new(), Vec::new());
+    for i in 0..cells {
+        let out = t.add_net(&format!("n{i}"), top).unwrap();
+        let at = Point {
+            x: i32::try_from(rng.below(2_000_000)).unwrap(),
+            y: i32::try_from(rng.below(2_000_000)).unwrap(),
+        };
+        let inst = if i % 10 == 9 {
+            let inst = t
+                .add_inst(&format!("f{i}"), top, MasterRef::LibCell(flop))
+                .unwrap();
+            let d = nets[rng.below(nets.len())];
+            for (p, n) in [("CLK", clk_net), ("D", d), ("Q", out)] {
+                let pin = t.add_pin(inst, p).unwrap();
+                t.connect(pin, Some(n)).unwrap();
+            }
+            inst
+        } else {
+            let k = rng.below(GATES.len());
+            let inst = t
+                .add_inst(&format!("g{i}"), top, MasterRef::LibCell(gate_ids[k]))
+                .unwrap();
+            for p in GATES[k].1 {
+                let n = nets[rng.below(nets.len())];
+                let pin = t.add_pin(inst, p).unwrap();
+                t.connect(pin, Some(n)).unwrap();
+                inputs.push(pin);
+            }
+            let pin = t.add_pin(inst, GATES[k].2).unwrap();
+            t.connect(pin, Some(out)).unwrap();
+            inst
+        };
+        t.place(inst, at, Orient::N, PlaceStatus::Placed).unwrap();
+        insts.push(inst);
+        nets.push(out);
+    }
+    for i in 0..OUTPUTS {
+        let n = nets[nets.len() - 1 - rng.below(nets.len() / 2)];
+        let y = i32::try_from(i).unwrap() * (SIDE / 100);
+        io.push(port(
+            &mut t,
+            &format!("out{i}"),
+            PortDir::Output,
+            n,
+            Point { x: SIDE, y },
+        ));
+    }
+    t.add_constraints("t.sdc", common::sdc(SDC, "t.sdc"))
+        .unwrap();
+    let _ = t.commit("netlist");
+    Design {
+        db,
+        insts,
+        inputs,
+        nets,
+        io,
+    }
+}
+
+/// The cells of the family of `c` (same function and pin map), `c` left out: the cells a
+/// resize picks from. The footprint classes of the sky130 cells used here have one member
+/// each, so a resize within a footprint would never happen.
+fn same_family(libs: &LibSet, c: LibCellId) -> Vec<LibCellId> {
+    let m = libs.master(c);
+    if m.family.is_none() {
+        return Vec::new();
+    }
+    (0..libs.cell_count())
+        .map(LibCellId::new)
+        .filter(|&o| o != c && libs.lib_of(o).0 == libs.lib_of(c).0)
+        .filter(|&o| libs.master(o).family == m.family)
+        .collect()
+}
+
+/// The orientations a move picks from.
+const ORIENTS: [Orient; 8] = [
+    Orient::N,
+    Orient::S,
+    Orient::E,
+    Orient::W,
+    Orient::FN,
+    Orient::FS,
+    Orient::FE,
+    Orient::FW,
+];
+
+/// One edit, from three random numbers.
+#[derive(Clone, Copy, Debug)]
+struct Edit {
+    kind: u8,
+    a: u64,
+    b: u64,
+}
+
+fn arb_edit() -> impl Strategy<Value = Edit> {
+    (0_u8..10, any::<u64>(), any::<u64>()).prop_map(|(kind, a, b)| Edit { kind, a, b })
+}
+
+fn pick<T: Copy>(v: &[T], x: u64) -> T {
+    v[usize::try_from(x % u64::try_from(v.len()).unwrap()).unwrap()]
+}
+
+/// Applies `e` to the design in one commit: a resize within the family (most), a move, a
+/// connection or disconnection of a gate input, an I/O pin move or a constraint.
+fn apply(d: &mut Design, e: Edit) {
+    let snap = d.db.snapshot();
+    let libs = snap.design.libs.clone().unwrap();
+    let mut t = d.db.begin();
+    match e.kind {
+        0..=3 => {
+            let inst = pick(&d.insts, e.a);
+            let MasterRef::LibCell(c) = *snap.design.insts.master.get(inst.raw()) else {
+                unreachable!()
+            };
+            let alts = same_family(&libs, c);
+            if !alts.is_empty() {
+                t.set_master(inst, MasterRef::LibCell(pick(&alts, e.b)))
+                    .unwrap();
+            }
+        }
+        4..=6 => {
+            let inst = pick(&d.insts, e.a);
+            let at = Point {
+                x: i32::try_from(e.b % 2_000_000).unwrap(),
+                y: i32::try_from((e.b >> 32) % 2_000_000).unwrap(),
+            };
+            t.place(inst, at, pick(&ORIENTS, e.b >> 48), PlaceStatus::Placed)
+                .unwrap();
+        }
+        7 => {
+            let pin = pick(&d.inputs, e.a);
+            let net = (!e.b.is_multiple_of(4)).then(|| pick(&d.nets, e.b >> 2));
+            t.connect(pin, net).unwrap();
+        }
+        8 => {
+            let io = pick(&d.io, e.a);
+            let at = Point {
+                x: i32::try_from(e.b % 2_000_000).unwrap(),
+                y: 0,
+            };
+            t.place_io_pin(io, at, Orient::N, PlaceStatus::Placed)
+                .unwrap();
+        }
+        _ => {
+            let sdc = format!(
+                "set_units -time ps -capacitance fF\nset_input_delay {} -clock clk [get_ports in{}]\n",
+                50 + e.b % 200,
+                e.a % u64::try_from(INPUTS).unwrap()
+            );
+            t.add_constraints("e.sdc", common::sdc(&sdc, "e.sdc"))
+                .unwrap();
+        }
+    }
+    let _ = t.commit("edit");
+}
+
+fn knobs(mode: &str) -> TimingKnobs {
+    TimingKnobs {
+        delay_calc: mode.to_owned(),
+        wire: "steiner".to_owned(),
+        paths_per_endpoint: 2,
+        grain: 16,
+        ..TimingKnobs::default()
+    }
+}
+
+fn fresh(db: &Db, k: &TimingKnobs) -> Timer {
+    let (mut t, _) = Timer::new(&db.snapshot(), k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    t.update_full(&Job::new(None)).unwrap();
+    t
+}
+
+fn arr_bits(rows: &[(sc_timing::TagId, [[f64; 2]; 2])]) -> Vec<u64> {
+    rows.iter()
+        .flat_map(|(id, a)| {
+            std::iter::once(u64::from(id.0)).chain(a.iter().flatten().map(|x| x.to_bits()))
+        })
+        .collect()
+}
+
+/// Every value a reader sees, as bits and text: per vertex its arrivals, required times and
+/// slews by tag and the slacks; the worst and total negative slack; the summary; the worst
+/// paths of each check and their text; the notes and the tags.
+fn everything(t: &mut Timer) -> (Vec<u64>, String) {
+    let mut bits = Vec::new();
+    for v in (0..t.graph().vertices()).map(|v| VertexId(u32::try_from(v).unwrap())) {
+        bits.extend(arr_bits(&t.arrival(v, SC).unwrap()));
+        bits.extend(arr_bits(&t.required(v, SC).unwrap()));
+        bits.extend(t.slew(v, SC).unwrap().iter().flatten().map(|x| x.to_bits()));
+        for el in El::ALL {
+            match t.slack(v, SC, el).unwrap() {
+                Some(s) => bits.extend(s.iter().map(|x| x.to_bits())),
+                None => bits.push(u64::MAX),
+            }
+        }
+    }
+    let text = reports(t, &mut bits);
+    (bits, text)
+}
+
+/// Every value as stored, as bits and text, once the timer has brought them up to date: the
+/// arrays (tag slots, arrivals, required times, slews), then what [`reports`] gives. The
+/// arrays hold what the readers of [`everything`] read, and cost far less to compare.
+fn state(t: &mut Timer) -> (Vec<u64>, String) {
+    t.update(&Job::new(None)).unwrap();
+    let v = t.values().unwrap();
+    let mut bits: Vec<u64> = v.tag_off.iter().map(|&x| u64::from(x)).collect();
+    bits.extend(v.tag_slots.iter().map(|x| u64::from(x.0)));
+    for a in [&v.arrival, &v.required, &v.slew] {
+        bits.extend(a.iter().map(|x| x.to_bits()));
+    }
+    let text = reports(t, &mut bits);
+    (bits, text)
+}
+
+/// The worst and total negative slack, the summary, the worst paths of each check and their
+/// text, the notes and the tags.
+fn reports(t: &mut Timer, bits: &mut Vec<u64>) -> String {
+    let mut text = String::new();
+    for el in El::ALL {
+        let (w, tns) = t.wns_tns(SC, el).unwrap();
+        bits.push(w.map_or(u64::MAX, f64::to_bits));
+        bits.push(tns.to_bits());
+        let f = PathFilter {
+            clock: None,
+            endpoint: None,
+            through: None,
+            tag: None,
+            el,
+        };
+        let paths = t.critical_paths(20, &f).unwrap();
+        text += &sc_timing::report::text::paths_text(
+            &paths,
+            &sc_timing::report::ReportOpts {
+                digits: 6,
+                fanout: true,
+                cap: true,
+                nets: true,
+            },
+        );
+    }
+    for r in t.summary(SC).unwrap() {
+        bits.extend([r.wns.to_bits(), r.tns.to_bits(), u64::from(r.violators)]);
+    }
+    let notes = format!("{:?}", t.notes().unwrap());
+    let _ = writeln!(text, "{notes}\n{:?}", t.path_notes());
+    let tags = t.tags().unwrap();
+    for id in 0..tags.len() {
+        let _ = writeln!(
+            text,
+            "{:?}",
+            tags.get(sc_timing::TagId(u32::try_from(id).unwrap()))
+        );
+    }
+    text
+}
+
+/// Asserts that `t` and the fresh timer `f` read the same, bit for bit.
+fn assert_equal(t: &mut Timer, f: &mut Timer, what: &str) {
+    let (a, b) = (everything(t), everything(f));
+    assert!(a.0 == b.0, "{what}: values differ from a full recompute");
+    assert_eq!(a.1, b.1, "{what}: paths, notes or tags differ");
+}
+
+/// Asserts that `t` and the fresh timer `f` hold the same values, bit for bit.
+fn assert_same_state(t: &mut Timer, f: &mut Timer, what: &str) {
+    let (a, b) = (state(t), state(f));
+    assert!(a.0 == b.0, "{what}: values differ from a full recompute");
+    assert_eq!(a.1, b.1, "{what}: paths, notes or tags differ");
+}
+
+/// Asserts that `t` and a fresh timer of `db` read the same, bit for bit.
+fn assert_equal_full(t: &mut Timer, db: &Db, k: &TimingKnobs, what: &str) {
+    assert_equal(t, &mut fresh(db, k), what);
+}
+
+/// A lazy query of one vertex: the arrival (which propagates forward to its level only) or
+/// the slack (which also propagates backward down to its level), against a fresh timer.
+fn assert_query(t: &mut Timer, f: &mut Timer, x: u64) {
+    let n = u64::try_from(t.graph().vertices()).unwrap();
+    let v = VertexId(u32::try_from(x % n).unwrap());
+    if x & 1 == 0 {
+        let (a, b) = (t.arrival(v, SC).unwrap(), f.arrival(v, SC).unwrap());
+        assert_eq!(arr_bits(&a), arr_bits(&b), "arrival of {}", t.name(v));
+        let (a, b) = (t.slew(v, SC).unwrap(), f.slew(v, SC).unwrap());
+        assert_eq!(
+            a.map(|r| r.map(f64::to_bits)),
+            b.map(|r| r.map(f64::to_bits)),
+            "slew of {}",
+            t.name(v)
+        );
+    } else {
+        for el in El::ALL {
+            let (a, b) = (t.slack(v, SC, el).unwrap(), f.slack(v, SC, el).unwrap());
+            assert_eq!(
+                a.map(|s| s.map(f64::to_bits)),
+                b.map(|s| s.map(f64::to_bits)),
+                "slack of {}",
+                t.name(v)
+            );
+        }
+    }
+}
+
+/// The library set for a run: the sky130 cells.
+fn libs() -> LibSet {
+    common::sky130().clone()
+}
+
+/// Runs `edits` on a design of `cells` cells from `seed`. After each edit the timer syncs and
+/// answers one lazy query, which leaves the rest of the frontier pending for the next sync.
+/// After every `every`th edit, and after the last, the query is compared with a fresh timer
+/// and so is every stored value; at the end every value through the readers too.
+fn run_edits(cells: usize, edits: &[Edit], seed: u64, correlate: bool, wires: bool, every: usize) {
+    // Without wires the loads of the nets set the delays; with them the wire model does.
+    let k = TimingKnobs {
+        wire: if wires { "steiner" } else { "none" }.to_owned(),
+        ..knobs(if correlate { "correlate" } else { "estimate" })
+    };
+    let mut d = design(cells, seed, libs());
+    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    t.update(&Job::new(None)).unwrap();
+    for (i, &e) in edits.iter().enumerate() {
+        apply(&mut d, e);
+        t.sync(&d.db, &Job::new(None)).unwrap();
+        if (i + 1) % every == 0 || i + 1 == edits.len() {
+            let mut f = fresh(&d.db, &k);
+            assert_query(&mut t, &mut f, e.a ^ e.b);
+            assert_same_state(&mut t, &mut f, &format!("after edit {i} ({e:?})"));
+        } else {
+            lazy_query(&mut t, e.a ^ e.b);
+        }
+    }
+    // And through the readers, vertex by vertex.
+    assert_equal_full(&mut t, &d.db, &k, "after the last edit");
+    // Most edits were local: only topology and constraint edits built again.
+    let s = t.incr_stats();
+    let local = edits.iter().filter(|e| e.kind <= 6 || e.kind == 8).count();
+    assert!(
+        usize::try_from(s.rebuilds).unwrap() <= edits.len() - local,
+        "{s:?}"
+    );
+}
+
+/// A lazy query of one vertex with nothing to compare: an arrival or a slack.
+fn lazy_query(t: &mut Timer, x: u64) {
+    let n = u64::try_from(t.graph().vertices()).unwrap();
+    let v = VertexId(u32::try_from(x % n).unwrap());
+    if x & 1 == 0 {
+        let _ = t.arrival(v, SC).unwrap();
+    } else {
+        let _ = t.slack(v, SC, El::Late).unwrap();
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 8, ..ProptestConfig::default() })]
+
+    /// Random edits on 2000 cells: the timer reads what a fresh timer reads.
+    #[test]
+    fn incremental_equals_full(
+        edits in prop::collection::vec(arb_edit(), 30),
+        seed in any::<u64>(),
+        correlate in any::<bool>(),
+        wires in any::<bool>(),
+    ) {
+        run_edits(2_000, &edits, seed, correlate, wires, 5);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+    /// The long form: 64 cases of 50 edits on 5000 cells, compared after every edit.
+    #[test]
+    #[ignore = "long; run with --run-ignored"]
+    fn incremental_equals_full_long(
+        edits in prop::collection::vec(arb_edit(), 50),
+        seed in any::<u64>(),
+        correlate in any::<bool>(),
+        wires in any::<bool>(),
+    ) {
+        run_edits(5_000, &edits, seed, correlate, wires, 1);
+    }
+}
+
+/// The edits of a fixed seed, as the property test draws them.
+fn edits(seed: u64, n: usize) -> Vec<Edit> {
+    let mut rng = Rng(seed);
+    (0..n)
+        .map(|_| Edit {
+            kind: u8::try_from(rng.below(10)).unwrap(),
+            a: rng.next(),
+            b: rng.next(),
+        })
+        .collect()
+}
+
+/// Edits that keep the flat netlist and the constraints: resizes, moves and I/O pin moves.
+fn local_edits(seed: u64, n: usize) -> Vec<Edit> {
+    edits(seed, 4 * n)
+        .into_iter()
+        .filter(|e| e.kind <= 6 || e.kind == 8)
+        .take(n)
+        .collect()
+}
+
+/// Undo and redo publish epochs of their own; a timer synced after each reads what a fresh
+/// timer reads.
+#[test]
+fn undo_redo_equals_full() {
+    let k = knobs("estimate");
+    let mut d = design(2_000, 3, libs());
+    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    for e in local_edits(5, 12) {
+        apply(&mut d, e);
+    }
+    t.sync(&d.db, &Job::new(None)).unwrap();
+    assert_equal_full(&mut t, &d.db, &k, "after the edits");
+    let mut rng = Rng(9);
+    for step in 0..24 {
+        if rng.below(3) == 0 {
+            if d.db.redo().is_err() {
+                d.db.undo().unwrap();
+            }
+        } else if d.db.undo().is_err() {
+            d.db.redo().unwrap();
+        }
+        t.sync(&d.db, &Job::new(None)).unwrap();
+        assert_equal_full(&mut t, &d.db, &k, &format!("after undo or redo {step}"));
+    }
+    let s = t.incr_stats();
+    assert_eq!(s.rebuilds, 0, "{s:?}");
+    assert!(s.forward > 0 && s.backward > 0, "{s:?}");
+}
+
+/// Compaction renumbers the rows and starts the change log again, so the next sync builds the
+/// timer again; the result is that of a fresh timer.
+#[test]
+fn compaction_forces_rebuild() {
+    let k = knobs("estimate");
+    let mut d = design(2_000, 4, libs());
+    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    t.update(&Job::new(None)).unwrap();
+    // A dead instance, so that compaction renumbers.
+    let inv = libs().cell("sky130_fd_sc_hd__inv_1").unwrap();
+    let mut x = d.db.begin();
+    let top = x.design().top.unwrap();
+    let dead = x.add_inst("dead", top, MasterRef::LibCell(inv)).unwrap();
+    x.delete_inst(dead).unwrap();
+    let _ = x.commit("dead");
+    t.sync(&d.db, &Job::new(None)).unwrap();
+    let before = t.incr_stats().rebuilds;
+    d.db.compact().unwrap();
+    apply(
+        &mut d,
+        Edit {
+            kind: 4,
+            a: 7,
+            b: 99,
+        },
+    );
+    t.sync(&d.db, &Job::new(None)).unwrap();
+    assert_eq!(t.incr_stats().rebuilds, before + 1);
+    assert_eq!(t.incr_stats().rebuilds_no_log, 1);
+    assert_equal_full(&mut t, &d.db, &k, "after compaction");
+}
+
+/// A new constraint resolves again: the timer builds again and the new input delay shows in
+/// the arrival of its port.
+#[test]
+fn constraint_change_rebuilds_resolution() {
+    let k = knobs("estimate");
+    let mut d = design(2_000, 6, libs());
+    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    let late_rise = |t: &mut Timer| {
+        let v = t.vertex("in7").unwrap();
+        t.arrival(v, SC).unwrap()[0].1[El::Late.idx()][0]
+    };
+    let before = late_rise(&mut t);
+    let mut x = d.db.begin();
+    let sdc = "set_units -time ps -capacitance fF\n\
+               set_input_delay 400 -clock clk [get_ports in7]\n";
+    x.add_constraints("e.sdc", common::sdc(sdc, "e.sdc"))
+        .unwrap();
+    let _ = x.commit("delay");
+    t.sync(&d.db, &Job::new(None)).unwrap();
+    assert_eq!(t.incr_stats().rebuilds, 1);
+    assert_eq!(t.incr_stats().rebuilds_constraints, 1);
+    let after = late_rise(&mut t);
+    // The later command sets the delay of the port: 400 ps in place of 100 ps.
+    assert_eq!(after - before, 300.0, "{before} then {after}");
+    assert_equal_full(&mut t, &d.db, &k, "after the constraint");
+}
+
+/// A design whose library set is a file, so that a checkpoint of it can be read back.
+fn file_design(dir: &std::path::Path, seed: u64) -> Design {
+    let path = dir.join("sky130.sclib");
+    std::fs::write(&path, common::sky130_bytes()).unwrap();
+    let libs = LibSet::load("tt", &[path.display().to_string()]).unwrap();
+    design(2_000, seed, libs)
+}
+
+/// A timer that follows a database through a checkpoint and a reload reads what a timer that
+/// followed the same edits in one session reads.
+#[test]
+fn resume_equals_continuous() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = knobs("estimate");
+    let all = edits(21, 30);
+    let (a, b) = all.split_at(15);
+    // In one session.
+    let mut d = file_design(dir.path(), 8);
+    let (mut cont, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    for &e in &all {
+        apply(&mut d, e);
+        cont.sync(&d.db, &Job::new(None)).unwrap();
+    }
+    // Through a checkpoint.
+    let mut r = file_design(dir.path(), 8);
+    let (mut res, _) = Timer::from_db(&r.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    for &e in a {
+        apply(&mut r, e);
+        res.sync(&r.db, &Job::new(None)).unwrap();
+    }
+    let ck = dir.path().join("ck");
+    sc_db::checkpoint::write(
+        &r.db,
+        sc_db::checkpoint::CheckpointHash::root(b"resume"),
+        "t",
+        sc_api::fact::FactSet::new(),
+        &ck,
+    )
+    .unwrap();
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (db2, _) = sc_db::checkpoint::read(&ck, &scratch, &sc_db::SectionRegistry::core()).unwrap();
+    r.db = db2;
+    // Another database: the first sync builds again, the later ones are incremental.
+    let before = res.incr_stats().rebuilds;
+    res.sync(&r.db, &Job::new(None)).unwrap();
+    assert_eq!(res.incr_stats().rebuilds, before + 1);
+    for &e in b {
+        apply(&mut r, e);
+        res.sync(&r.db, &Job::new(None)).unwrap();
+    }
+    let (x, y) = (everything(&mut cont), everything(&mut res));
+    assert!(x.0 == y.0, "values differ after resume");
+    assert_eq!(x.1, y.1);
+    assert_equal_full(&mut res, &r.db, &k, "after resume");
+}
+
+/// With `timing.check_full` every sync compares every value, arc delay, net load and wire model
+/// with a full recompute: random edits of both kinds pass, local ones as local updates.
+#[test]
+fn check_full_agrees_over_random_edits() {
+    let k = TimingKnobs {
+        check_full: true,
+        ..knobs("correlate")
+    };
+    let mut d = design(2_000, 15, libs());
+    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    t.update(&Job::new(None)).unwrap();
+    let all = edits(16, 40);
+    for &e in &all {
+        apply(&mut d, e);
+        t.sync(&d.db, &Job::new(None)).unwrap();
+    }
+    let s = t.incr_stats();
+    let rebuilt = all.iter().filter(|e| e.kind == 7 || e.kind == 9).count();
+    assert!(
+        usize::try_from(s.rebuilds).unwrap() <= rebuilt && s.forward > 0 && s.backward > 0,
+        "{s:?}"
+    );
+}
+
+/// A resize of a gate with small cones computes a small part of the graph: the work units of
+/// the sync and the update are under 5 percent of those of a full update.
+#[test]
+fn early_stop_limits_work() {
+    let k = TimingKnobs {
+        wire: "none".to_owned(),
+        ..knobs("estimate")
+    };
+    let mut d = design(5_000, 12, libs());
+    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    let full = Job::new(None);
+    t.update_full(&full).unwrap();
+    // Of the gates with a family to resize within and an arrival at every pin, the one whose
+    // pins have the smallest cones.
+    let snap = d.db.snapshot();
+    let libs = snap.design.libs.clone().unwrap();
+    let cell = |i: InstId| match *snap.design.insts.master.get(i.raw()) {
+        MasterRef::LibCell(c) => c,
+        MasterRef::Module(_) => unreachable!(),
+    };
+    let off = t.values().unwrap().tag_off.clone();
+    let pins = |i: InstId| -> Vec<VertexId> {
+        snap.design
+            .pins_of(i)
+            .iter()
+            .filter_map(|p| t.graph().vertex(sc_timing::source::SrcPin(p.raw())))
+            .map(VertexId)
+            .collect()
+    };
+    let timed = |v: &VertexId| off[v.0 as usize + 1] > off[v.0 as usize];
+    let cones = |i: InstId| -> usize {
+        pins(i)
+            .into_iter()
+            .map(|v| t.fanin_cone(v).len() + t.fanout_cone(v).len())
+            .sum()
+    };
+    let inst = d
+        .insts
+        .iter()
+        .copied()
+        .filter(|&i| libs.master(cell(i)).seq.is_none() && !same_family(&libs, cell(i)).is_empty())
+        .filter(|&i| pins(i).iter().all(timed))
+        .filter(|&i| {
+            // The output reaches an endpoint, so the resize moves a slack.
+            pins(i).last().is_some_and(|&y| {
+                t.fanout_cone(y)
+                    .iter()
+                    .any(|v| t.endpoints().iter().any(|e| e.vertex == *v))
+            })
+        })
+        .min_by_key(|&i| cones(i))
+        .unwrap();
+    let mut x = d.db.begin();
+    x.set_master(inst, MasterRef::LibCell(same_family(&libs, cell(inst))[0]))
+        .unwrap();
+    let _ = x.commit("resize");
+    let job = Job::new(None);
+    t.sync(&d.db, &job).unwrap();
+    t.update(&job).unwrap();
+    let (inc, all) = (job.progress().done, full.progress().done);
+    let s = t.incr_stats();
+    assert_eq!(s.rebuilds, 0, "{s:?}");
+    // Values changed and moved backward, so the update did real work.
+    assert!(
+        inc > 0 && s.backward > 0 && s.stopped < s.forward + s.backward,
+        "{s:?}"
+    );
+    assert!(
+        inc * 20 < all,
+        "{inc} work units against {all} for a full update: {s:?}"
+    );
+    assert_equal_full(&mut t, &d.db, &k, "after the resize");
+}
+
+/// Without a wire model a move changes no value: the marked vertices compute the values they
+/// had, and the propagation stops there instead of running through the fan-out cone.
+#[test]
+fn a_change_that_changes_nothing_stops_at_once() {
+    let k = TimingKnobs {
+        wire: "none".to_owned(),
+        ..knobs("estimate")
+    };
+    let mut d = design(5_000, 13, libs());
+    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    t.update(&Job::new(None)).unwrap();
+    // The gate with the largest fan-out cone.
+    let snap = d.db.snapshot();
+    let (inst, cone) = d
+        .insts
+        .iter()
+        .map(|&i| {
+            let out = *snap.design.pins_of(i).last().unwrap();
+            let v = t
+                .graph()
+                .vertex(sc_timing::source::SrcPin(out.raw()))
+                .unwrap();
+            (i, t.fanout_cone(VertexId(v)).len())
+        })
+        .max_by_key(|x| x.1)
+        .unwrap();
+    assert!(cone > 500, "{cone}");
+    let mut x = d.db.begin();
+    x.place(inst, Point { x: 1, y: 1 }, Orient::N, PlaceStatus::Placed)
+        .unwrap();
+    let _ = x.commit("move");
+    t.sync(&d.db, &Job::new(None)).unwrap();
+    t.update(&Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert!(
+        s.forward > 0 && s.stopped == s.forward && s.backward == 0 && s.endpoints == 0,
+        "{s:?}"
+    );
+    assert!(
+        s.forward * 10 < u64::try_from(cone).unwrap(),
+        "{s:?} against a cone of {cone}"
+    );
+    assert_equal_full(&mut t, &d.db, &k, "after the move");
+}
+
+/// A query propagates only as far as it needs: the arrival at an input port (level 0) after a
+/// resize computes nothing, the slack of the resized gate's input computes the forward
+/// frontier and the backward one down to that pin, and the rest waits for a full read.
+#[test]
+fn queries_propagate_only_as_far_as_they_need() {
+    let k = knobs("estimate");
+    let mut d = design(5_000, 14, libs());
+    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    t.update(&Job::new(None)).unwrap();
+    let snap = d.db.snapshot();
+    let libs = snap.design.libs.clone().unwrap();
+    // A gate whose input is not at level 0, with a family to resize within.
+    let (inst, pin) = d
+        .insts
+        .iter()
+        .find_map(|&i| {
+            let MasterRef::LibCell(c) = *snap.design.insts.master.get(i.raw()) else {
+                return None;
+            };
+            let first = snap.design.pins_of(i)[0];
+            let v = t.graph().vertex(sc_timing::source::SrcPin(first.raw()))?;
+            (libs.master(c).seq.is_none()
+                && !same_family(&libs, c).is_empty()
+                && v >= t.graph().level_start[1])
+                .then_some((i, VertexId(v)))
+        })
+        .unwrap();
+    let MasterRef::LibCell(c) = *snap.design.insts.master.get(inst.raw()) else {
+        unreachable!()
+    };
+    let mut x = d.db.begin();
+    x.set_master(inst, MasterRef::LibCell(same_family(&libs, c)[0]))
+        .unwrap();
+    let _ = x.commit("resize");
+    t.sync(&d.db, &Job::new(None)).unwrap();
+    let port = t.vertex("in0").unwrap();
+    assert!(port.0 < t.graph().level_start[1]);
+    let _ = t.arrival(port, SC).unwrap();
+    // Level 0 only: the ports that drive the nets of the gate's inputs.
+    let first = t.incr_stats();
+    assert!(
+        first.backward == 0 && first.forward <= u64::from(t.graph().level_start[1]),
+        "{first:?}"
+    );
+    let mut f = fresh(&d.db, &k);
+    for el in El::ALL {
+        assert_eq!(
+            t.slack(pin, SC, el).unwrap().map(|s| s.map(f64::to_bits)),
+            f.slack(pin, SC, el).unwrap().map(|s| s.map(f64::to_bits))
+        );
+    }
+    let lazy = t.incr_stats();
+    assert!(
+        lazy.forward > first.forward && lazy.backward > 0,
+        "{lazy:?}"
+    );
+    assert_equal(&mut t, &mut f, "after a full read");
+    let all = t.incr_stats();
+    assert!(all.backward > lazy.backward, "{lazy:?} then {all:?}");
+}
+
+/// The edits of the property test on the 20 000-cell design of the determinism tests (with I/O
+/// pins and wires): what a timer reads after them does not depend on the thread count, and it
+/// is what a fresh timer reads.
+#[test]
+fn incremental_bit_identical_1_8_16_on_20k() {
+    let k = knobs("correlate");
+    let run = |threads: usize| {
+        run_at(threads, || {
+            let mut d = design(20_000, 20_261_027, libs());
+            let (mut t, _) =
+                Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+            t.update(&Job::new(None)).unwrap();
+            let mut f = fresh(&d.db, &k);
+            for (i, e) in local_edits(31, 30).into_iter().enumerate() {
+                apply(&mut d, e);
+                t.sync(&d.db, &Job::new(None)).unwrap();
+                if i % 10 == 9 {
+                    f = fresh(&d.db, &k);
+                    assert_query(&mut t, &mut f, e.a ^ e.b);
+                }
+            }
+            // The last edit is the thirtieth, so `f` is of the final design.
+            assert_equal(&mut t, &mut f, &format!("{threads} threads"));
+            let s = t.incr_stats();
+            assert!(s.forward > 0 && s.backward > 0, "{s:?}");
+            everything(&mut t)
+        })
+        .unwrap()
+    };
+    let one = run(1);
+    assert!(one.0.len() > 400_000, "{}", one.0.len());
+    for threads in [8, 16] {
+        assert!(
+            run(threads) == one,
+            "{threads} threads differ from 1 thread"
+        );
+    }
+}
+
+/// A budget spent in the middle of a propagation loses no pending work: the next update
+/// finishes it, and the values are those of a fresh timer.
+#[test]
+fn a_spent_budget_loses_no_pending_work() {
+    let k = knobs("estimate");
+    let mut d = design(2_000, 17, libs());
+    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    t.update(&Job::new(None)).unwrap();
+    for e in local_edits(18, 10) {
+        apply(&mut d, e);
+    }
+    t.sync(&d.db, &Job::new(None)).unwrap();
+    let e = t.update(&Job::new(Some(3))).unwrap_err();
+    assert_eq!(e.code().as_str(), "KRN0002");
+    // More small budgets, each spent at some level, then one without a bound.
+    for _ in 0..20 {
+        if t.update(&Job::new(Some(3))).is_ok() {
+            break;
+        }
+    }
+    t.update(&Job::new(None)).unwrap();
+    assert_equal_full(&mut t, &d.db, &k, "after spent budgets");
+}
+
+/// The stored values, read after a sync and a lazy query, are all of the new epoch.
+#[test]
+fn stored_values_after_a_lazy_read_are_of_the_new_epoch() {
+    let k = knobs("estimate");
+    let mut d = design(2_000, 19, libs());
+    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    t.update(&Job::new(None)).unwrap();
+    for e in local_edits(20, 3) {
+        apply(&mut d, e);
+    }
+    t.sync(&d.db, &Job::new(None)).unwrap();
+    // Level 0 only.
+    let _ = t.arrival(VertexId(0), SC).unwrap();
+    let mut f = fresh(&d.db, &k);
+    let bits = |t: &mut Timer| -> Vec<u64> {
+        let v = t.values().unwrap();
+        let mut b: Vec<u64> = v.tag_slots.iter().map(|x| u64::from(x.0)).collect();
+        for a in [&v.arrival, &v.required, &v.slew] {
+            b.extend(a.iter().map(|x| x.to_bits()));
+        }
+        b
+    };
+    assert!(bits(&mut t) == bits(&mut f), "values() mixes epochs");
+    let notes = |t: &mut Timer| format!("{:?}", t.notes().unwrap());
+    assert_eq!(notes(&mut t), notes(&mut f));
+}
+
+/// A source that gives some pins other locations than the design: placement moving cells
+/// before it commits them.
+struct Moved {
+    inner: sc_timing::source::netlist::NetlistSource,
+    at: Arc<Mutex<BTreeMap<u32, Point>>>,
+}
+
+impl sc_timing::TimingSource for Moved {
+    fn input(
+        &self,
+        lib: &sc_timing::delay::PackedLib,
+        job: &Job,
+    ) -> Result<sc_timing::source::GraphInput, sc_api::diag::Diagnostic> {
+        self.inner.input(lib, job)
+    }
+
+    fn objects(&self) -> &dyn sc_timing::source::ObjectIndex {
+        self.inner.objects()
+    }
+
+    fn names(&self) -> &dyn sc_timing::source::Names {
+        self.inner.names()
+    }
+
+    fn location(&self, pin: sc_timing::source::SrcPin) -> Option<Point> {
+        let moved = self.at.lock().unwrap().get(&pin.0).copied();
+        moved.or_else(|| self.inner.location(pin))
+    }
+}
+
+/// After cells move in a source that is not the netlist, `locations_changed` and an update
+/// give what a fresh timer of that source gives, for less work than a full update.
+#[test]
+fn locations_changed_equals_a_fresh_timer() {
+    use sc_timing::TimingSource as _;
+    use sc_timing::source::netlist::NetlistSource;
+    let k = knobs("correlate");
+    let d = design(2_000, 21, libs());
+    let snap = d.db.snapshot();
+    let libs = snap.design.libs.clone().unwrap();
+    let at: Arc<Mutex<BTreeMap<u32, Point>>> = Arc::default();
+    let make = |at: &Arc<Mutex<BTreeMap<u32, Point>>>| {
+        let src = Moved {
+            inner: NetlistSource::new(&snap).unwrap(),
+            at: Arc::clone(at),
+        };
+        Timer::with_source(
+            Box::new(src),
+            &libs,
+            &snap.design.constraints,
+            &k,
+            &WireKnobs::default(),
+            &Job::new(None),
+        )
+        .unwrap()
+        .0
+    };
+    let mut t = make(&at);
+    let before = state(&mut t);
+    // Ten cells move 50 um to the right.
+    let plain = NetlistSource::new(&snap).unwrap();
+    for &i in d.insts.iter().take(10) {
+        for p in snap.design.pins_of(i) {
+            let pin = sc_timing::source::SrcPin(p.raw());
+            let mut l = plain.location(pin).unwrap();
+            l.x += 50_000;
+            at.lock().unwrap().insert(pin.0, l);
+        }
+    }
+    t.locations_changed().unwrap();
+    let job = Job::new(None);
+    t.update(&job).unwrap();
+    let mut f = make(&at);
+    let full = Job::new(None);
+    f.update_full(&full).unwrap();
+    let after = state(&mut t);
+    assert!(after != before, "the move changed nothing");
+    assert!(after == state(&mut f), "differs from a fresh timer");
+    assert!(
+        job.progress().done < full.progress().done,
+        "{} work units against {}",
+        job.progress().done,
+        full.progress().done
+    );
+}

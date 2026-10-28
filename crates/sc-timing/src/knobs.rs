@@ -31,6 +31,10 @@ sc_api::knobs! {
         /// launch tag and one edge at the endpoint, so the number cannot exceed what the endpoint
         /// has. Fixed by convention, not measured.
         paths_per_endpoint: i64 = 1, range(1, i64::MAX), proposed, experimental, semantic;
+        /// A debug mode: after each incremental update, a full recompute runs and every value
+        /// (`TIM0601`), arc delay and net cache (`TIM0602`) must equal it bit for bit. Not
+        /// measured: a debug switch.
+        check_full: bool = false, any, proposed, experimental, non_semantic;
     }
 }
 

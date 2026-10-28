@@ -19,7 +19,7 @@ use crate::graph::{ArcKind, Graph, Values};
 use crate::types::{El, Rf};
 
 /// For each tag slot, the vertex that owns it.
-fn slot_vertex(vals: &Values, vertices: usize) -> Vec<u32> {
+pub(crate) fn slot_vertex(vals: &Values, vertices: usize) -> Vec<u32> {
     let mut out = vec![0_u32; vals.tag_slots.len()];
     for v in 0..vertices {
         let range = vals.tag_off[v] as usize..vals.tag_off[v + 1] as usize;
@@ -99,36 +99,70 @@ pub fn backward(
             for (k, cell) in chunk.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let slot = lo + start / 4 + k;
                 let u = owner[slot] as usize;
-                let tag = slot_tags[slot];
-                for &a in graph.fanout.row(u) {
-                    let ai = a.0 as usize;
-                    if graph.arcs.disabled[ai]
-                        || graph.arcs.cut[ai]
-                        || matches!(graph.arcs.kind[ai], ArcKind::Check(_))
-                    {
-                        continue;
-                    }
-                    let v = graph.arcs.to[ai] as usize;
-                    let Some(sv) = find_slot(offs, slot_tags, v, tag) else {
-                        continue;
-                    };
-                    let d = &arc_delay[ai];
-                    for el in El::ALL {
-                        for in_rf in Rf::ALL {
-                            for out_rf in Rf::ALL {
-                                let dl = d[el.idx()][in_rf.idx()][out_rf.idx()];
-                                let r = tail[(sv - hi) * 4 + el.idx() * 2 + out_rf.idx()];
-                                if dl.is_finite() && r.is_finite() {
-                                    merge_req(el, &mut cell[el.idx() * 2 + in_rf.idx()], r - dl);
-                                }
-                            }
-                        }
-                    }
-                }
+                fanout_required(
+                    graph,
+                    offs,
+                    slot_tags,
+                    arc_delay,
+                    u,
+                    slot_tags[slot],
+                    |i| tail[i - hi * 4],
+                    cell,
+                );
             }
         });
     }
     Ok(())
+}
+
+/// Merges into `cell` (`[el * 2 + rf]`) the required times that the fan-out of vertex `u` gives
+/// tag `tag`: the required time of the tag at the end of each fan-out arc minus the delay of
+/// the arc, in fan-out order. `req(i)` reads the required array at index `i`, which lies in a
+/// higher level than `u`.
+#[allow(clippy::too_many_arguments, reason = "the arrays of one scenario")]
+pub(crate) fn fanout_required(
+    graph: &Graph,
+    offs: &[u32],
+    slot_tags: &[crate::types::TagId],
+    arc_delay: &[ArcDelay],
+    u: usize,
+    tag: crate::types::TagId,
+    req: impl Fn(usize) -> f64,
+    cell: &mut [f64; 4],
+) {
+    for &a in graph.fanout.row(u) {
+        let ai = a.0 as usize;
+        if graph.arcs.disabled[ai]
+            || graph.arcs.cut[ai]
+            || matches!(graph.arcs.kind[ai], ArcKind::Check(_))
+        {
+            continue;
+        }
+        let v = graph.arcs.to[ai] as usize;
+        let Some(sv) = find_slot(offs, slot_tags, v, tag) else {
+            continue;
+        };
+        let d = &arc_delay[ai];
+        for el in El::ALL {
+            for in_rf in Rf::ALL {
+                for out_rf in Rf::ALL {
+                    let dl = d[el.idx()][in_rf.idx()][out_rf.idx()];
+                    let r = req(sv * 4 + el.idx() * 2 + out_rf.idx());
+                    if dl.is_finite() && r.is_finite() {
+                        merge_req(el, &mut cell[el.idx() * 2 + in_rf.idx()], r - dl);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether arc `a` carries required times back: it is enabled, not cut and not a check.
+#[must_use]
+pub(crate) fn carries_required(graph: &Graph, a: usize) -> bool {
+    !graph.arcs.disabled[a]
+        && !graph.arcs.cut[a]
+        && !matches!(graph.arcs.kind[a], ArcKind::Check(_))
 }
 
 /// A required time merged into `cur`: the minimum for late, the maximum for early.

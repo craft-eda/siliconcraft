@@ -1792,6 +1792,7 @@ dependencies = [
  "sc-io",
  "sc-kernel",
  "sc-libbuild",
+ "tempfile",
 ]
 
 [[package]]

@@ -72,6 +72,20 @@ pub struct NetlistSource {
     members: OnceLock<Vec<Vec<u32>>>,
 }
 
+/// The first placed I/O pin of each port, or `NONE`; indexed by port.
+fn port_io(d: &Design) -> Vec<u32> {
+    let mut port_io = vec![NONE; d.ports.len() as usize];
+    for p in 0..d.io_pins.len() {
+        if *d.io_pins.alive.get(p) && *d.io_pins.status.get(p) != PlaceStatus::Unplaced {
+            let slot = &mut port_io[d.io_pins.port.get(p).index()];
+            if *slot == NONE {
+                *slot = p;
+            }
+        }
+    }
+    port_io
+}
+
 fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(NONE)
 }
@@ -140,15 +154,7 @@ impl NetlistSource {
         let ports: Vec<u32> = (0..d.ports.len())
             .filter(|&p| *d.ports.module.get(p) == top && d.ports.is_alive(PortId::new(p)))
             .collect();
-        let mut port_io = vec![NONE; d.ports.len() as usize];
-        for p in 0..d.io_pins.len() {
-            if *d.io_pins.alive.get(p) && *d.io_pins.status.get(p) != PlaceStatus::Unplaced {
-                let slot = &mut port_io[d.io_pins.port.get(p).index()];
-                if *slot == NONE {
-                    *slot = p;
-                }
-            }
-        }
+        let port_io = port_io(&d);
         let pin_base = d.pins.len();
         Ok(NetlistSource {
             d,
@@ -163,6 +169,35 @@ impl NetlistSource {
             literal: Default::default(),
             members: OnceLock::new(),
         })
+    }
+
+    /// The design the source reads.
+    pub(crate) fn design(&self) -> &Design {
+        &self.d
+    }
+
+    /// The flat net of design net `n`, which is its index in [`GraphInput::nets`].
+    pub(crate) fn flat_net_of(&self, n: NetId) -> Option<u32> {
+        self.flat_net.get(n.index()).copied().filter(|&f| f != NONE)
+    }
+
+    /// The flat net source pin `pin` is on, from the design: a leaf pin's net or a top port's.
+    pub(crate) fn net_of(&self, pin: SrcPin) -> Option<u32> {
+        let n = if pin.0 >= self.pin_base {
+            self.d.ports.net_of(PortId::new(pin.0 - self.pin_base))?
+        } else {
+            (*self.d.pins.net.get(pin.0))?
+        };
+        self.flat_net_of(n)
+    }
+
+    /// Reads the design of `snap` in place of the one the source was made from. The caller
+    /// has checked that the two have the same flat netlist (`incr::dirty::classify`): only
+    /// positions, I/O pins, masters of one shape and route segments differ, so the flat
+    /// numbering and the name caches stay.
+    pub(crate) fn refresh(&mut self, snap: &Snapshot) {
+        self.d = snap.design.clone();
+        self.port_io = port_io(&self.d);
     }
 
     fn libs(&self) -> Option<&Arc<sc_db::LibSet>> {
@@ -566,6 +601,14 @@ impl TimingSource for NetlistSource {
 
     fn names(&self) -> &dyn Names {
         self
+    }
+
+    fn as_netlist_mut(&mut self) -> Option<&mut NetlistSource> {
+        Some(self)
+    }
+
+    fn as_netlist(&self) -> Option<&NetlistSource> {
+        Some(self)
     }
 
     fn location(&self, pin: SrcPin) -> Option<Point> {

@@ -3,8 +3,9 @@
 //! [`Timer::new`] builds everything that does not change between updates: the packed library,
 //! the graph, the resolved constraints, the clock network, the endpoints and, with
 //! `timing.wire = steiner`, the wire model. [`Timer::update_full`] runs the forward and the
-//! backward pass over the whole graph; the readers call it when the state is stale. There is
-//! no other update yet.
+//! backward pass over the whole graph; the readers call it when the state is stale.
+//! [`Timer::sync`] (in `incr`) brings a timer up to date with a later epoch of its database:
+//! it marks what changed, and the readers then propagate from there only as far as they need.
 //!
 //! Unconstrained endpoints (no capture clock, `TIM0501`; no launch reaches them, `TIM0505`)
 //! have no slack and never enter the worst or the total negative slack.
@@ -14,7 +15,7 @@ use std::ops::Range;
 
 use sc_api::diag::Diagnostic;
 use sc_db::constraints::IoDir;
-use sc_db::{LibSet, Snapshot};
+use sc_db::{Epoch, LibSet, Snapshot};
 use sc_kernel::Job;
 
 use crate::checks::clock_arrival;
@@ -28,12 +29,13 @@ use crate::cons::clocks::{ClockNet, check_waveforms, trace};
 use crate::cons::{Resolved, resolve};
 use crate::delay::{ArcModel, DelayCalc, DelayMode, PackedLib, calc, out_of_range_note};
 use crate::graph::{ArcKind, Graph, NONE, Values};
+use crate::incr::{IncrStats, Pending};
 use crate::knobs::{TimingKnobs, WireKnobs};
 use crate::path::{Acc, TNS_SCALE};
 use crate::prop::bwd::{backward, endpoint_requirements};
-use crate::prop::fwd::forward;
+use crate::prop::fwd::{VFallbacks, forward};
 use crate::prop::tags::{ExcState, Origin, Tag, TagTable};
-use crate::prop::wire::{WireIn, WireModel, any_placed, build};
+use crate::prop::wire::{WireCtx, WireIn, WireModel, any_placed, build};
 use crate::prop::{ArcDelay, Arr, Env, NetLoad, VInfo};
 use crate::source::netlist::NetlistSource;
 use crate::source::{CellModel, PinKind, TimingSource};
@@ -72,6 +74,32 @@ pub struct Timer {
     pub(crate) vals: Values,
     pub(crate) tags: TagTable,
     pub(crate) arc_delay: Vec<ArcDelay>,
+    /// The required times the checks give at each endpoint, as the backward pass started from.
+    pub(crate) init: Vec<Vec<(usize, Arr)>>,
+    /// The endpoint index of each vertex, or `NONE`.
+    pub(crate) ep_of: Vec<u32>,
+    /// The estimate queries outside the fit range, by vertex.
+    pub(crate) v_clamped: Vec<u32>,
+    /// Whether an input port dropped an input delay, by vertex.
+    pub(crate) v_dropped: Vec<bool>,
+    /// The fallbacks of the wire model that each vertex found.
+    pub(crate) v_fallbacks: BTreeMap<u32, VFallbacks>,
+    /// What the readers still have to propagate.
+    pub(crate) pending: Pending,
+    /// What the incremental updates did.
+    pub(crate) stats: IncrStats,
+    /// The knobs the timer was made with, for a rebuild.
+    pub(crate) knobs: TimingKnobs,
+    /// The wire knobs the timer was made with, for a rebuild.
+    pub(crate) wire_knobs: WireKnobs,
+    /// What the wire model needs to build a net again.
+    pub(crate) wire_ctx: Option<WireCtx>,
+    /// The database (`Db::id`) and the epoch the state is of.
+    pub(crate) bound: Option<(u64, Epoch)>,
+    /// The diagnostics of the last build.
+    pub(crate) build_notes: Vec<Diagnostic>,
+    /// The error of the last sync, when it failed; the readers return it until a sync works.
+    pub(crate) failed: Option<Diagnostic>,
     pub(crate) stale: bool,
     pub(crate) notes: Vec<Diagnostic>,
     pub(crate) path_notes: Vec<Diagnostic>,
@@ -197,25 +225,15 @@ impl Timer {
 
         // Loads and drivers of the nets.
         let nn = graph.nets.driver.len();
-        let mut loads = vec![NetLoad::default(); nn];
         let mut drives = vec![NONE; nv];
         for n in 0..nn {
             if graph.nets.driver[n] != NONE {
                 drives[graph.nets.driver[n] as usize] = u32::try_from(n).unwrap_or(NONE);
             }
-            for &s in graph.nets.sinks.row(n) {
-                let i = &info[s as usize];
-                if let Some(c) = i.cell {
-                    for rf in Rf::ALL {
-                        loads[n].pin[rf.idx()] += lib.pin_cap_ff(c, i.pin, rf);
-                    }
-                } else if let Ok(k) = res.out_load.binary_search_by_key(&VertexId(s), |l| l.0) {
-                    for el in El::ALL {
-                        loads[n].port[el.idx()] += res.out_load[k].1[el.idx()];
-                    }
-                }
-            }
         }
+        let loads: Vec<NetLoad> = (0..nn)
+            .map(|n| net_load(&graph, &lib, &res, &info, n))
+            .collect();
 
         // The I/O delays of each port.
         let mut in_delays: BTreeMap<VertexId, Range<usize>> = BTreeMap::new();
@@ -328,7 +346,13 @@ impl Timer {
             ));
         }
 
+        let mut ep_of = vec![NONE; nv];
+        for (i, e) in endpoints.iter().enumerate() {
+            ep_of[e.vertex.0 as usize] = u32::try_from(i).unwrap_or(NONE);
+        }
+
         // The wire model.
+        let mut wire_ctx = None;
         let wire_model = if knobs.wire == "steiner" {
             require_placed(any_placed(&graph, &*src))?;
             let first = libs
@@ -342,6 +366,12 @@ impl Timer {
                 u32::try_from(wire.layers).unwrap_or(u32::MAX),
             )?;
             let lut = Lut::load()?;
+            let ctx = WireCtx {
+                unit,
+                dbu_per_um: f64::from(first.dbu_per_micron),
+                knobs: SteinerKnobs::from_knobs(knobs),
+            };
+            wire_ctx = Some(ctx);
             Some(build(&WireIn {
                 graph: &graph,
                 lib: &lib,
@@ -350,9 +380,9 @@ impl Timer {
                 res: &res,
                 src: &*src,
                 names: src.names(),
-                unit: &unit,
-                dbu_per_um: f64::from(first.dbu_per_micron),
-                knobs: SteinerKnobs::from_knobs(knobs),
+                unit: &ctx.unit,
+                dbu_per_um: ctx.dbu_per_um,
+                knobs: ctx.knobs,
                 lut,
             })?)
         } else {
@@ -383,6 +413,19 @@ impl Timer {
             vals: values,
             tags: TagTable::new(),
             arc_delay: Vec::new(),
+            init: Vec::new(),
+            ep_of,
+            v_clamped: Vec::new(),
+            v_dropped: Vec::new(),
+            v_fallbacks: BTreeMap::new(),
+            pending: Pending::default(),
+            stats: IncrStats::default(),
+            knobs: knobs.clone(),
+            wire_knobs: wire.clone(),
+            wire_ctx,
+            bound: None,
+            build_notes: diags.clone(),
+            failed: None,
             stale: true,
             notes: Vec::new(),
             path_notes: Vec::new(),
@@ -403,35 +446,13 @@ impl Timer {
         reason = "the passes, then one note per finding"
     )]
     pub fn update_full(&mut self, job: &Job) -> Result<(), Diagnostic> {
-        let names = self.src.names();
-        let mut log = FallbackLog::default();
-        if let Some(w) = &self.wire {
-            let mut done = BTreeSet::new();
-            for &(n, f) in &w.fallbacks {
-                if done.insert((f as usize, n)) {
-                    log.record(f, &names.net(self.graph.nets.name_id[n as usize]));
-                }
-            }
-        }
-        let env = Env {
-            graph: &self.graph,
-            lib: &self.lib,
-            calc: calc(self.mode),
-            res: &self.res,
-            clk: &self.clk,
-            info: &self.info,
-            loads: &self.loads,
-            drives: &self.drives,
-            wire: self.wire.as_ref(),
-            ceff: self.ceff,
-            iters: self.iters,
-            names,
-            in_delays: &self.in_delays,
-        };
+        // Stale until the end: an error on the way leaves the arrays empty.
+        self.stale = true;
         let mut vals = std::mem::take(&mut self.vals);
         let mut tags = TagTable::new();
-        let fwd = forward(&env, &mut vals, &mut tags, self.grain, job, log)?;
-        let init = {
+        let (fwd, init) = {
+            let env = self.env();
+            let fwd = forward(&env, &mut vals, &mut tags, self.grain, job)?;
             let ce = CheckEnv {
                 graph: &self.graph,
                 lib: &self.lib,
@@ -443,7 +464,8 @@ impl Timer {
                 vals: &vals,
                 out_delays: &self.out_delays,
             };
-            endpoint_requirements(&ce, &self.endpoints, self.grain)
+            let init = endpoint_requirements(&ce, &self.endpoints, self.grain);
+            (fwd, init)
         };
         backward(
             &self.graph,
@@ -453,13 +475,67 @@ impl Timer {
             self.grain,
             job,
         )?;
-        let mut notes = Vec::new();
-        notes.extend(out_of_range_note(fwd.clamped));
-        notes.extend(fwd.log.notes());
         self.vals = vals;
         self.tags = tags;
         self.arc_delay = fwd.arc_delay;
+        self.v_clamped = fwd.clamped;
+        self.v_dropped = fwd.dropped;
+        self.v_fallbacks = fwd.fallbacks;
+        self.init = init;
         self.stale = false;
+        self.pending = Pending::default();
+        self.make_notes();
+        Ok(())
+    }
+
+    /// What both passes read.
+    pub(crate) fn env(&self) -> Env<'_> {
+        Env {
+            graph: &self.graph,
+            lib: &self.lib,
+            calc: calc(self.mode),
+            res: &self.res,
+            clk: &self.clk,
+            info: &self.info,
+            loads: &self.loads,
+            drives: &self.drives,
+            wire: self.wire.as_ref(),
+            ceff: self.ceff,
+            iters: self.iters,
+            names: self.src.names(),
+            in_delays: &self.in_delays,
+        }
+    }
+
+    /// The notes of the values as they are: `TIM0303`, the wire fallbacks, `TIM0503`,
+    /// `TIM0504` and `TIM0505`. Built from what each vertex found, in vertex order, so an
+    /// incremental update gives the notes of a full one.
+    #[allow(clippy::too_many_lines, reason = "one note per finding")]
+    pub(crate) fn make_notes(&mut self) {
+        let names = self.src.names();
+        let mut log = FallbackLog::default();
+        if let Some(w) = &self.wire {
+            let mut done = BTreeSet::new();
+            for &(n, f) in &w.fallbacks {
+                if done.insert((f as usize, n)) {
+                    log.record(f, &names.net(self.graph.nets.name_id[n as usize]));
+                }
+            }
+        }
+        let mut seen: BTreeSet<(usize, u32)> = BTreeSet::new();
+        for fbs in self.v_fallbacks.values() {
+            for &(f, net, resid) in fbs {
+                if seen.insert((f as usize, net)) {
+                    let name = names.net(self.graph.nets.name_id[net as usize]);
+                    let detail = resid.map(|r| format!("residual {r} fF"));
+                    log.record_with(f, &name, detail.as_deref());
+                }
+            }
+        }
+        let clamped: u64 = self.v_clamped.iter().map(|&c| u64::from(c)).sum();
+        let mut notes = Vec::new();
+        notes.extend(out_of_range_note(clamped));
+        notes.extend(log.notes());
         let unreached: Vec<String> = (0..self.endpoints.len())
             .filter(|&i| self.constrained[i])
             .filter(|&i| {
@@ -507,12 +583,11 @@ impl Timer {
                 ));
             }
         }
-        if !fwd.dropped_inputs.is_empty() {
-            let ports: Vec<String> = fwd
-                .dropped_inputs
-                .iter()
-                .map(|&v| format!("`{}`", names.pin(self.graph.vertex_src[v as usize])))
-                .collect();
+        let ports: Vec<String> = (0..self.v_dropped.len())
+            .filter(|&v| self.v_dropped[v])
+            .map(|v| format!("`{}`", names.pin(self.graph.vertex_src[v])))
+            .collect();
+        if !ports.is_empty() {
             notes.push(Diagnostic::new(
                 INPUT_DELAY_DROPPED,
                 format!(
@@ -544,20 +619,29 @@ impl Timer {
             ));
         }
         self.notes = notes;
-        Ok(())
     }
 
+    /// Brings every value up to date: a full update when the state is stale, otherwise the
+    /// propagation that a sync left pending.
     pub(crate) fn ensure(&mut self) -> Result<(), Diagnostic> {
-        if self.stale {
-            self.update_full(&Job::new(None))?;
-        }
-        Ok(())
+        self.update(&Job::new(None))
     }
 
-    /// The notes of the last update.
+    /// The diagnostics of the last build of the graph and the constraints: by
+    /// [`Timer::new`], or by a [`Timer::sync`] that had to build again.
     #[must_use]
-    pub fn notes(&self) -> &[Diagnostic] {
-        &self.notes
+    pub fn build_notes(&self) -> &[Diagnostic] {
+        &self.build_notes
+    }
+
+    /// The notes of the values, once every value is up to date: `TIM0303`, the wire
+    /// fallbacks, `TIM0503`, `TIM0504` and `TIM0505`.
+    ///
+    /// # Errors
+    /// The errors of [`Timer::update`].
+    pub fn notes(&mut self) -> Result<&[Diagnostic], Diagnostic> {
+        self.ensure()?;
+        Ok(&self.notes)
     }
 
     /// The endpoints, in vertex order.
@@ -590,16 +674,22 @@ impl Timer {
         &self.clk
     }
 
-    /// The tags of the last update.
-    #[must_use]
-    pub fn tags(&self) -> &TagTable {
-        &self.tags
+    /// The tags, once every value is up to date.
+    ///
+    /// # Errors
+    /// The errors of [`Timer::update`].
+    pub fn tags(&mut self) -> Result<&TagTable, Diagnostic> {
+        self.ensure()?;
+        Ok(&self.tags)
     }
 
-    /// The values of the last update.
-    #[must_use]
-    pub fn values(&self) -> &Values {
-        &self.vals
+    /// The arrays of values, once every value is up to date.
+    ///
+    /// # Errors
+    /// The errors of [`Timer::update`].
+    pub fn values(&mut self) -> Result<&Values, Diagnostic> {
+        self.ensure()?;
+        Ok(&self.vals)
     }
 
     /// The vertex of the pin or port with this flat name.
@@ -654,7 +744,7 @@ impl Timer {
         el: El,
     ) -> Result<Option<[f64; 2]>, Diagnostic> {
         check_scenario(sc)?;
-        self.ensure()?;
+        self.backward_to(v)?;
         Ok(self.slack_of(v, el))
     }
 
@@ -678,7 +768,7 @@ impl Timer {
     /// As [`Timer::slack`].
     pub fn arrival(&mut self, v: VertexId, sc: Scenario) -> Result<PerTag, Diagnostic> {
         check_scenario(sc)?;
-        self.ensure()?;
+        self.forward_to(v)?;
         if self.clk.is_member(v) {
             return Ok(self.clock_pin_arrival(v));
         }
@@ -715,7 +805,7 @@ impl Timer {
     /// As [`Timer::slack`].
     pub fn required(&mut self, v: VertexId, sc: Scenario) -> Result<PerTag, Diagnostic> {
         check_scenario(sc)?;
-        self.ensure()?;
+        self.backward_to(v)?;
         Ok(self.per_tag(v, &self.vals.required))
     }
 
@@ -725,7 +815,7 @@ impl Timer {
     /// As [`Timer::slack`].
     pub fn slew(&mut self, v: VertexId, sc: Scenario) -> Result<[[f64; 2]; 2], Diagnostic> {
         check_scenario(sc)?;
-        self.ensure()?;
+        self.forward_to(v)?;
         let mut s = [[f64::NAN; 2]; 2];
         for el in El::ALL {
             for rf in Rf::ALL {
@@ -756,6 +846,31 @@ impl Timer {
         }
         Ok(((acc.wns.is_finite()).then_some(acc.wns), acc.tns_ps()))
     }
+}
+
+/// The load the sinks of net `n` put on it: the input capacitances of the sink pins by edge,
+/// and the loads of the output ports by analysis kind, each summed in sink order.
+pub(crate) fn net_load(
+    graph: &Graph,
+    lib: &PackedLib,
+    res: &Resolved,
+    info: &[VInfo],
+    n: usize,
+) -> NetLoad {
+    let mut load = NetLoad::default();
+    for &s in graph.nets.sinks.row(n) {
+        let i = &info[s as usize];
+        if let Some(c) = i.cell {
+            for rf in Rf::ALL {
+                load.pin[rf.idx()] += lib.pin_cap_ff(c, i.pin, rf);
+            }
+        } else if let Ok(k) = res.out_load.binary_search_by_key(&VertexId(s), |l| l.0) {
+            for el in El::ALL {
+                load.port[el.idx()] += res.out_load[k].1[el.idx()];
+            }
+        }
+    }
+    load
 }
 
 fn first_error(ds: &[Diagnostic]) -> Diagnostic {

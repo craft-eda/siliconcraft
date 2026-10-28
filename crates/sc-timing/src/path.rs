@@ -49,7 +49,6 @@ use crate::checks::{EndKind, clock_arrival, first_edge, network_latency, source_
 use crate::codes::{FEWER_PATHS, NO_OWN_CHECK};
 use crate::delay::{ArcModel, DelayCalc, calc};
 use crate::graph::{ArcKind, NONE, Values};
-use crate::prop::Env;
 use crate::prop::bwd::find_slot;
 use crate::prop::fwd::port_start;
 use crate::prop::out_edges;
@@ -683,25 +682,6 @@ impl Timer {
             "the walk back from `{}` does not end",
             self.name(end)
         )))
-    }
-
-    /// The environment of the passes, for the start of a path at an input port.
-    fn env(&self) -> Env<'_> {
-        Env {
-            graph: &self.graph,
-            lib: &self.lib,
-            calc: calc(self.mode),
-            res: &self.res,
-            clk: &self.clk,
-            info: &self.info,
-            loads: &self.loads,
-            drives: &self.drives,
-            wire: self.wire.as_ref(),
-            ceff: self.ceff,
-            iters: self.iters,
-            names: self.src.names(),
-            in_delays: &self.in_delays,
-        }
     }
 
     /// The input delay of port `v` that gives it the arrival `x` for `tag`, `el` and `rf`, and

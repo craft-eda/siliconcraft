@@ -12,6 +12,7 @@
 //! - `prop`: tags and the forward and backward passes.
 //! - `checks`: the setup and hold relation of clock edges and the required times at endpoints.
 //! - `timer`: [`Timer`], which owns a graph with its constraints and values.
+//! - `incr`: [`Timer::sync`], the lazy incremental update from the change log of the database.
 //! - `path`: paths, endpoint summaries and cones of a [`Timer`].
 //! - `report`: text views of paths and summaries.
 //!
@@ -22,6 +23,7 @@ pub mod codes;
 pub mod cons;
 pub mod delay;
 pub mod graph;
+pub mod incr;
 pub mod knobs;
 pub mod path;
 pub mod prop;

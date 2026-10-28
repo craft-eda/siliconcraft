@@ -23,23 +23,13 @@ pub struct Values {
     pub tag_off: Vec<u32>,
     /// The tag of each slot.
     pub tag_slots: Vec<TagId>,
-    /// Whether the values of a vertex must be computed again.
-    pub dirty: Vec<u8>,
-    /// The epoch in which each vertex was last computed.
-    pub epoch: Vec<u32>,
-    /// Whether the cached wire model of a net must be computed again.
-    pub net_dirty: Vec<u8>,
-    /// The epoch in which each net was last computed.
-    pub net_epoch: Vec<u32>,
 }
 
 impl Values {
-    /// Arrays for `graph` with one tag slot per vertex, every value not computed and everything
-    /// dirty.
+    /// Arrays for `graph` with one tag slot per vertex and every value not computed.
     #[must_use]
     pub fn new(graph: &Graph) -> Self {
         let v = graph.vertices();
-        let n = graph.nets.driver.len();
         // A graph has at most `u32::MAX` vertices, so the offsets fit.
         let tag_off: Vec<u32> = (0..=v)
             .map(|i| u32::try_from(i).unwrap_or(u32::MAX))
@@ -50,10 +40,6 @@ impl Values {
             slew: vec![f64::NAN; v * 4],
             tag_off,
             tag_slots: vec![TagId(0); v],
-            dirty: vec![1; v],
-            epoch: vec![0; v],
-            net_dirty: vec![1; n],
-            net_epoch: vec![0; n],
         }
     }
 
@@ -74,10 +60,8 @@ impl Values {
     pub fn bytes(&self) -> usize {
         use std::mem::size_of;
         (self.arrival.len() + self.required.len() + self.slew.len()) * size_of::<f64>()
-            + (self.tag_off.len() + self.epoch.len() + self.net_epoch.len()) * size_of::<u32>()
+            + self.tag_off.len() * size_of::<u32>()
             + self.tag_slots.len() * size_of::<TagId>()
-            + self.dirty.len()
-            + self.net_dirty.len()
     }
 }
 

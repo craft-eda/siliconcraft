@@ -19,6 +19,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Building block | A kernel function whose result does not depend on the thread count. Engines use only these for parallel work. | `kernel::try_map`, `kernel::tree_reduce` |
 | Bus | A vector of nets or ports with a declared range such as `[3:0]`. Each bit is a separate net or port with a bit index. The range is a `BusTable` row, so a writer repeats `[3:0]` versus `[0:3]`. | `db::BusTable` |
 | Cell family | Library cells with the same logic function and pin map that differ in drive strength or threshold voltage. Sizing moves a cell within its family. Cells that can swap in place without moving also share a footprint class. | `db::library::Family` |
+| Change log | The dirty sets of the epochs a database published last (commits, undo and redo), so that a reader can ask what changed since its epoch. Compaction, a step boundary and loading a checkpoint start it again. | `db::Db::changes_since` |
 | Checkpoint | A canonical, hashed, versioned serialisation of the design database at one epoch. | `db::checkpoint` |
 | Checkpoint hash | The input hash of a checkpoint over its input checkpoint hash, the schema version, the step's command and step path, and the step key: the resolved semantic knobs in the namespaces the command declares, `run.seed`, `diag.*`, params, hooks and digests of declared input files. Not the tool version. | `db::checkpoint::CheckpointHash` |
 | Chunk | A fixed-size column block of 64 Ki rows, shared between snapshots behind `Arc`. Chunks are internal to columns. A checkpoint stores and hashes each chunk separately. | `db::Column` |
@@ -42,7 +43,9 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Deterministic sink | An output with no wall-clock time, progress or host data: `events.jsonl`, `metrics.parquet` and `report/`. | |
 | Diagnostic | A typed event with a stable code, severity, step path, epoch, locations and payload. | `api::diag` |
 | Die area | The rectangle that bounds the design, in DBU. Optional: a design may have none. | `db::Design::die` |
+| Dirty frontier | The vertices of the timing graph whose inputs changed since their values were computed. The readers of the timer propagate from it, level by level, only as far as they need. | `sc_timing::incr` |
 | Dirty set | The database records (IDs) and die regions changed by a journal group. Incremental engines and the renderer consume it. | `db::Dirty` |
+| Early stop | In an incremental update, a vertex whose new values equal the old ones bit for bit marks no neighbour, so the update ends where the change dies out. | `sc_timing::incr` |
 | Don't-care value | The result of `word.dontcare`: optimisation may pick any value, lowering picks the lowest-cost one, ties to 0. | `sc_word::OpKind::DontCare` |
 | Epoch | The version number published by each commit. Snapshots are identified by epoch. | `db::Epoch` |
 | Event | A record in `events.jsonl`: a step start, a diagnostic or a step end, ordered by step, task key and sequence number. | `api::event::Event` |
@@ -114,7 +117,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Tag | The launch clock, edge and exception state carried with an arrival in the timer. | `sc_timing::TagId` |
 | Task key | The stable key of a parallel work item, used for ordering and random streams. | `api::event::TaskKey` (re-exported as `kernel::TaskKey`) |
 | Tie cell | A library cell with no signal input and an output that is constant 0 or constant 1. `synth.insert_ties` moves each load of a constant net onto one; a cell with a constant 0 and a constant 1 output can serve both values of a module. | `app::synth::tie` |
-| Timer | The owner of a timing graph, its resolved constraints and the values of one scenario. A full update runs the forward pass (arrival and slew) and the backward pass (required time); reads give slack, arrival, required time and slew. | `sc_timing::Timer` |
+| Timer | The owner of a timing graph, its resolved constraints and the values of one scenario. A full update runs the forward pass (arrival and slew) and the backward pass (required time); a sync with the database marks a dirty frontier instead, and reads propagate from it; reads give slack, arrival, required time and slew. | `sc_timing::Timer` |
 | Timing graph | The graph the timer propagates over: pins are vertices, cell, net and check arcs are edges, and vertices are numbered by level. | `sc_timing::Graph` |
 | Timing source | What the timer reads a design through: flat pins, nets and cells in its own ID order, name lookup for constraints and pin locations. The netlist in the database is one; a test source is another. | `sc_timing::TimingSource` |
 | Tombstone | The marker left in a table row when an object is deleted. IDs are never reused. | |

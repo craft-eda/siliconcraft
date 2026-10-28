@@ -1,7 +1,7 @@
 //! The per-net results of the wire model.
 //!
 //! The only writer of a net's cache is the driver vertex of the net. The cache is dropped when
-//! the net is dirty (`net_dirty`): its pins moved, or its sinks or their capacitances changed.
+//! the net is dirty: its pins moved, or its sinks or their capacitances changed.
 
 use super::ceff::CeffOut;
 use super::elmore::RcTree;

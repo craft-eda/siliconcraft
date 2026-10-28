@@ -235,6 +235,18 @@ pub trait TimingSource: Send + Sync {
     /// The location of a pin in DBU, or `None` when the pin is not placed (the wire model then
     /// has no length to use).
     fn location(&self, pin: SrcPin) -> Option<Point>;
+
+    /// The source as a [`netlist::NetlistSource`], which the timer can bring up to date with
+    /// a later snapshot of its database (`Timer::sync`). Every other source has none, and a
+    /// timer on it rebuilds from the database on a sync.
+    fn as_netlist_mut(&mut self) -> Option<&mut netlist::NetlistSource> {
+        None
+    }
+
+    /// The source as a [`netlist::NetlistSource`], to read the design it holds.
+    fn as_netlist(&self) -> Option<&netlist::NetlistSource> {
+        None
+    }
 }
 
 #[cfg(test)]

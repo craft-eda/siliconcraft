@@ -125,6 +125,12 @@ pub const COMMON_PERIOD_LONG: Code = Code::note("TIM0506");
 /// Endpoints with a capture clock that no launch reaches have no slack.
 pub const NO_LAUNCH: Code = Code::note("TIM0505");
 
+/// An incremental update gave a value that a full recompute does not.
+pub const INCR_MISMATCH: Code = Code::error("TIM0601");
+/// A cached arc delay, arc model, net load or net wire model differs from one computed from
+/// scratch.
+pub const CACHE_MISMATCH: Code = Code::error("TIM0602");
+
 /// A report directory or one of its files cannot be written.
 pub const REPORT_DIR: Code = Code::error("TIM0701");
 /// A pin named in a query is not in the timing graph.
@@ -665,6 +671,27 @@ pub const CODES: &[CodeInfo] = &[
                       that name. The message gives the name. Severity: error.",
     },
     CodeInfo {
+        code: INCR_MISMATCH,
+        summary: "incremental update differs from a full recompute",
+        explanation: "With `timing.check_full` on, each incremental update is followed by a \
+                      full recompute of the same design, and the two must agree bit for bit. \
+                      The message names the first value that differs (a tag, or the arrival, \
+                      required time or slew of a vertex for a tag and an edge, or the notes) \
+                      and gives both values. This is a bug in the timer, not in the design; \
+                      report it with the message and the edits that led to it. Severity: error.",
+    },
+    CodeInfo {
+        code: CACHE_MISMATCH,
+        summary: "cache entry differs from one computed from scratch",
+        explanation: "With `timing.check_full` on, each incremental update is followed by a \
+                      full recompute, and every cached arc model and arc delay and every net \
+                      load and net wire model must equal the one computed from scratch. The \
+                      message names the first arc or net that differs and gives both entries. \
+                      The values all agree, so an entry was kept that an edit should have \
+                      dropped. This is a bug in the timer; report it with the message. \
+                      Severity: error.",
+    },
+    CodeInfo {
         code: LUT_DATA,
         summary: "FLUTE lookup table data missing or malformed",
         explanation: "A FLUTE lookup table file (`POWV9.dat` or `POST9.dat`) ends early, lacks a \
@@ -708,8 +735,8 @@ mod tests {
                 "TIM0277", "TIM0278", "TIM0302", "TIM0303", "TIM0304", "TIM0305", "TIM0306",
                 "TIM0401", "TIM0402", "TIM0403", "TIM0404", "TIM0405", "TIM0406", "TIM0407",
                 "TIM0408", "TIM0409", "TIM0410", "TIM0501", "TIM0502", "TIM0503", "TIM0504",
-                "TIM0505", "TIM0506", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705",
-                "TIM0706"
+                "TIM0505", "TIM0506", "TIM0601", "TIM0602", "TIM0701", "TIM0702", "TIM0703",
+                "TIM0704", "TIM0705", "TIM0706"
             ]
         );
     }

@@ -106,6 +106,45 @@ pub fn build(w: &WireIn<'_>) -> Result<WireModel, Diagnostic> {
     })
 }
 
+/// What the wire model of a timer keeps to build the model of a net again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WireCtx {
+    /// The unit RC.
+    pub unit: UnitRc,
+    /// Database units per micron.
+    pub dbu_per_um: f64,
+    /// The tree builder parameters.
+    pub knobs: SteinerKnobs,
+}
+
+/// Builds the wire model of `nets` (ascending, no repeats) again in place, with their
+/// fallbacks; every other net keeps its model. The result is what [`build`] gives for them.
+///
+/// # Errors
+/// `TIM0401` for the lowest of `nets` that has a pin without a location.
+pub fn rebuild_nets(w: &WireIn<'_>, model: &mut WireModel, nets: &[u32]) -> Result<(), Diagnostic> {
+    let built = try_map(nets, |_, &n| one_net(w, n))?;
+    let mut fallbacks: Vec<(u32, Fallback)> = model
+        .fallbacks
+        .iter()
+        .filter(|(n, _)| nets.binary_search(n).is_err())
+        .copied()
+        .collect();
+    for (&n, b) in nets.iter().zip(built) {
+        model.nets[n as usize] = match b {
+            Some((nw, fb)) => {
+                fallbacks.extend(fb.into_iter().map(|f| (n, f)));
+                Some(nw)
+            }
+            None => None,
+        };
+    }
+    // A stable sort keeps the order of the fallbacks of one net.
+    fallbacks.sort_by_key(|f| f.0);
+    model.fallbacks = fallbacks;
+    Ok(())
+}
+
 fn one_net(w: &WireIn<'_>, n: u32) -> Result<Option<(NetWire, Vec<Fallback>)>, Diagnostic> {
     let g = w.graph;
     let driver = g.nets.driver[n as usize];

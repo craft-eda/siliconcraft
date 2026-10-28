@@ -19,7 +19,16 @@ fn file(path: &std::path::Path) -> SourceFile {
 
 /// The `sky130_fd_sc_hd` library set at the `tt_025C_1v80` corner, built once.
 pub fn sky130() -> &'static LibSet {
-    static S: OnceLock<LibSet> = OnceLock::new();
+    &built().0
+}
+
+/// The `.sclib` bytes of [`sky130`].
+pub fn sky130_bytes() -> &'static [u8] {
+    &built().1
+}
+
+fn built() -> &'static (LibSet, Vec<u8>) {
+    static S: OnceLock<(LibSet, Vec<u8>)> = OnceLock::new();
     S.get_or_init(|| {
         let dir = sc_io::testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
@@ -34,12 +43,13 @@ pub fn sky130() -> &'static LibSet {
             cell_lefs: cells.iter().map(|p| file(p)).collect(),
         };
         let built = build(&inputs, "test").unwrap();
+        let bytes = built.bytes;
         let lib = LoadedLib {
             path: "sky130".to_owned(),
             digest: [0; 32],
             library: Arc::new(built.library),
         };
-        LibSet::from_libraries("tt", vec![lib]).unwrap()
+        (LibSet::from_libraries("tt", vec![lib]).unwrap(), bytes)
     })
 }
 

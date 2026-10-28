@@ -38,7 +38,7 @@ fn timer(ctx: &mut Ctx) -> Result<Timer, Diagnostic> {
         ctx.env.emit(n);
     }
     t.update_full(&ctx.env.job)?;
-    for n in t.notes() {
+    for n in t.notes()? {
         ctx.env.emit(n.clone());
     }
     Ok(t)
