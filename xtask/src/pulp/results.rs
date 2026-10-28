@@ -52,7 +52,7 @@ impl Status {
 }
 
 /// The size of the Word IR of an elaborated design.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WordSize {
     pub modules: u64,
@@ -61,6 +61,9 @@ pub(crate) struct WordSize {
     pub latches: u64,
     /// The bytes of the sections that a checkpoint of the Word IR would hold.
     pub bytes: u64,
+    /// The SHA-256 of those bytes: equal for two runs of one design and one set of knobs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
     /// The errors of the structural check of the Word IR.
     pub verify_errors: u64,
 }
@@ -227,10 +230,15 @@ impl Sweep {
             "variant\tstatus\twall_s\tmax_rss_mib\tload\tword_ops\tregs\tfirst_error"
         );
         for r in &self.rows {
-            let ops = r.outcome.word.map_or("-".to_owned(), |w| w.ops.to_string());
+            let ops = r
+                .outcome
+                .word
+                .as_ref()
+                .map_or("-".to_owned(), |w| w.ops.to_string());
             let regs = r
                 .outcome
                 .word
+                .as_ref()
                 .map_or("-".to_owned(), |w| w.registers.to_string());
             let _ = writeln!(
                 s,

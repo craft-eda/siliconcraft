@@ -55,6 +55,8 @@ pub(crate) struct Options {
     pub timeout_s: u64,
     pub mem_cap_mib: u64,
     pub dry: bool,
+    /// Whether our frontend reads with the Slang options (`false`: the baseline).
+    pub with_slang_args: bool,
 }
 
 /// The longest message kept as `first_error`.
@@ -99,6 +101,7 @@ fn outcome_of(run: &crate::corpus::Run) -> Outcome {
         registers: w.summary.registers,
         latches: w.summary.latches,
         bytes: w.bytes.len() as u64,
+        sha256: Some(sha256_hex(&w.bytes)),
         verify_errors: w.verify_errors.len() as u64,
     });
     o.status = Some(if worker {
@@ -112,7 +115,8 @@ fn outcome_of(run: &crate::corpus::Run) -> Outcome {
 }
 
 /// The child: elaborates `id` and writes the outcome to `out`.
-pub(crate) fn one(root: &Path, id: &str, out: &Path) -> Result<()> {
+/// With `with_slang_args` false the variant is read without any of the Slang options.
+pub(crate) fn one(root: &Path, id: &str, out: &Path, with_slang_args: bool) -> Result<()> {
     let pkg = super::package()?;
     let m = Manifest::parse(&read(&root.join(MANIFEST))?)?;
     let v = m
@@ -126,25 +130,24 @@ pub(crate) fn one(root: &Path, id: &str, out: &Path) -> Result<()> {
     let mut job = filelist::job(&pkg, &list, &v.top)?;
     slang_args::check_package_args(&read(&pkg.join("common/yosys.tcl"))?)?;
     let applied = slang_args::translate(&v.slang_args)?;
-    job.knobs.clone_from(&applied.knobs);
     eprintln!(
-        "{id}: {} sources, {} headers, {} include dirs, {} defines; Slang options of the package: {}",
+        "{id}: {} sources, {} headers, {} include dirs, {} defines",
         job.sources.len(),
         job.headers.len(),
         job.include_dirs.len(),
         job.defines.len(),
-        slang_args::PACKAGE_ARGS
-            .iter()
-            .map(|a| (*a).to_owned())
-            .chain(v.slang_args.iter().cloned())
-            .collect::<Vec<_>>()
-            .join(" ")
     );
-    for (name, value) in &applied.knobs {
-        eprintln!("  knob {name} = {value:?}");
-    }
-    for (arg, why) in &applied.inherent {
-        eprintln!("  {arg}: {why}");
+    if with_slang_args {
+        job.knobs.clone_from(&applied.knobs);
+        eprintln!("Slang options of the package and the variant, as knobs:");
+        for (name, value) in &applied.knobs {
+            eprintln!("  knob {name} = {value:?}");
+        }
+        for (arg, why) in &applied.inherent {
+            eprintln!("  {arg}: {why}");
+        }
+    } else {
+        eprintln!("Slang options: none (--no-slang-options)");
     }
     let runner = Runner::new()?;
     let run = runner.run(&job)?;
@@ -385,6 +388,42 @@ fn writable_copy(root: &Path, pkg: &Path, version: &str) -> Result<PathBuf> {
     Ok(dst)
 }
 
+/// The command that runs `v`: our `elaborate-one` writing `json`, or the package's `make`.
+fn variant_argv(
+    o: &Options,
+    v: &Variant,
+    exe: &Path,
+    json: &Path,
+    yosys_dir: Option<&(String, PathBuf)>,
+) -> Vec<String> {
+    match yosys_dir {
+        None => {
+            let mut argv = vec![
+                exe.to_string_lossy().into_owned(),
+                "bench".into(),
+                "corpus".into(),
+                "elaborate-one".into(),
+                "--variant".into(),
+                v.id.clone(),
+                "--out".into(),
+                json.to_string_lossy().into_owned(),
+            ];
+            if !o.with_slang_args {
+                argv.push("--no-slang-options".into());
+            }
+            argv
+        }
+        Some((bin, copy)) => vec![
+            "make".into(),
+            "-C".into(),
+            copy.to_string_lossy().into_owned(),
+            "elaborate".into(),
+            format!("DESIGN={}", v.id),
+            format!("YOSYS_COMMAND={bin}"),
+        ],
+    }
+}
+
 /// Runs one variant within the limits and makes its row. The command runs under the hidden
 /// `bench corpus measure` (a fresh process, see `proctree`), which writes the measurement.
 fn run_variant(
@@ -400,26 +439,7 @@ fn run_variant(
     let log = logs.join(format!("{}.log", v.id));
     let json = logs.join(format!("{}.json", v.id));
     let measured = logs.join(format!("{}.measure.json", v.id));
-    let argv: Vec<String> = match yosys_dir {
-        None => vec![
-            exe.to_string_lossy().into_owned(),
-            "bench".into(),
-            "corpus".into(),
-            "elaborate-one".into(),
-            "--variant".into(),
-            v.id.clone(),
-            "--out".into(),
-            json.to_string_lossy().into_owned(),
-        ],
-        Some((bin, copy)) => vec![
-            "make".into(),
-            "-C".into(),
-            copy.to_string_lossy().into_owned(),
-            "elaborate".into(),
-            format!("DESIGN={}", v.id),
-            format!("YOSYS_COMMAND={bin}"),
-        ],
-    };
+    let argv = variant_argv(o, v, exe, &json, yosys_dir);
     println!("run {} ({} cells)", v.id, v.size);
     let load_start = load_average();
     let st = Command::new(exe)
@@ -471,7 +491,7 @@ fn run_variant(
         cells_estimate: v.cells,
         status,
         slang_args: v.slang_args.clone(),
-        slang_args_applied: true,
+        slang_args_applied: o.tool == Tool::Yosys || o.with_slang_args,
         outcome,
         exit_code: got.exit_code,
         signal: got.signal,
@@ -644,6 +664,45 @@ mod tests {
             macros: vec![],
             targets: targets.iter().map(|t| (*t).to_owned()).collect(),
         }
+    }
+
+    fn options(with_slang_args: bool) -> Options {
+        Options {
+            tool: Tool::Sc,
+            variants: vec![],
+            max_cells: 0,
+            max_size: String::new(),
+            timeout_s: 1,
+            mem_cap_mib: 1,
+            dry: true,
+            with_slang_args,
+        }
+    }
+
+    #[test]
+    fn the_child_gets_no_slang_options_flag_only_for_the_baseline() {
+        let v = variant("a.x", "20k", 20_000, &["elaborate"]);
+        let (exe, json) = (Path::new("xtask"), Path::new("a.json"));
+        let with = variant_argv(&options(true), &v, exe, json, None);
+        assert_eq!(
+            with,
+            [
+                "xtask",
+                "bench",
+                "corpus",
+                "elaborate-one",
+                "--variant",
+                "a.x",
+                "--out",
+                "a.json"
+            ]
+        );
+        let without = variant_argv(&options(false), &v, exe, json, None);
+        assert_eq!(
+            without.last().map(String::as_str),
+            Some("--no-slang-options")
+        );
+        assert_eq!(without.len(), with.len() + 1);
     }
 
     #[test]

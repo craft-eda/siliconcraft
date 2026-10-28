@@ -54,6 +54,11 @@ pub enum Action {
         /// Print the summary but write no result file.
         #[arg(long)]
         dry: bool,
+        /// With `--tool sc`: read the variants without the Slang options (every knob of them
+        /// at its default). The rows then say `slang_args_applied = false`. It is the baseline
+        /// that shows what the options change.
+        #[arg(long)]
+        no_slang_options: bool,
     },
     /// Runs a command as a measured process tree, for `elaborate`: writes the measurement as
     /// JSON. Runs in its own process because the child rusage covers every child it reaped.
@@ -78,6 +83,9 @@ pub enum Action {
         variant: String,
         #[arg(long)]
         out: PathBuf,
+        /// Read the variant without the Slang options.
+        #[arg(long)]
+        no_slang_options: bool,
     },
 }
 
@@ -99,6 +107,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             timeout,
             mem_cap,
             dry,
+            no_slang_options,
         } => elaborate::run(
             root,
             &elaborate::Options {
@@ -109,9 +118,14 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 timeout_s: *timeout,
                 mem_cap_mib: mem_cap * 1024,
                 dry: *dry,
+                with_slang_args: !*no_slang_options,
             },
         ),
-        Action::ElaborateOne { variant, out } => elaborate::one(root, variant, out),
+        Action::ElaborateOne {
+            variant,
+            out,
+            no_slang_options,
+        } => elaborate::one(root, variant, out, !*no_slang_options),
         Action::Measure {
             timeout,
             cap_kib,
