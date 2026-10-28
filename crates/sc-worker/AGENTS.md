@@ -6,7 +6,7 @@ Layer 2, see `xtask/layers.toml`; may use `sc-kernel`, its same-layer exception.
 
 - Depends on `sc-api`, `sc-kernel`, `blake3`, `rustix`, `serde` and `serde_json`.
 - Codes use the prefix `WRK`, in `CODES`.
-- Design page: `worker-processes.md`.
+- Design page: `design/platform/worker-processes.md`.
 - Test: `nix develop -c cargo nextest run -p sc-worker`.
 
 ## Invariants

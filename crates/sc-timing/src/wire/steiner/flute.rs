@@ -30,7 +30,7 @@ pub const DEFAULT_ACCURACY: usize = 3;
 
 /// The reciprocal of `delta` in `delta n <= r <= n - delta n + 1`, the range of pins at which a
 /// net may be broken (FLUTE08 section VI-B, p7). The paper leaves `delta` open; the value is
-/// measured, see `docs/site/src/content/docs/design/steiner-trees.md`.
+/// measured, see `docs/site/src/content/docs/design/timing/steiner-trees.mdx`.
 pub const DEFAULT_DELTA_DEN: usize = 4;
 
 /// Weights of the breaking score: FLUTE08 section VI-B, p7 (`alpha = 0.3`,

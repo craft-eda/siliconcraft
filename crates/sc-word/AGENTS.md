@@ -6,7 +6,7 @@ Layer 1, see `xtask/layers.toml`; may use `sc-db`, its same-layer exception. Own
 
 - Depends on `sc-api`, `sc-core`, `sc-db` and `serde_json`. The `testing` feature exposes `fuzz` to other crates' tests.
 - Codes use the prefix `WRD`, in `CODES` (`src/codes.rs`).
-- Design page: `word-ir.md`; the extension mechanism is in `extension-sections.md`.
+- Design page: `design/frontend-and-synthesis/word-ir.md`; the extension mechanism is in `design/platform/extension-sections.md`.
 - Test: `nix develop -c cargo nextest run -p sc-word`.
 
 ## Invariants
@@ -20,6 +20,6 @@ Layer 1, see `xtask/layers.toml`; may use `sc-db`, its same-layer exception. Own
 
 ## Recurring mistakes
 
-- A new op or section needs a row in the `word-ir.md` tables and a case in the generated-IR round-trip test.
+- A new op or section needs a row in the `design/frontend-and-synthesis/word-ir.md` tables and a case in the generated-IR round-trip test.
 - A parse that fails creates no regions in the database.
 - Do not write a checkpoint value that the verifier rejects.

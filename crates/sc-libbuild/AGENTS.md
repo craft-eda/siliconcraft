@@ -5,7 +5,7 @@
 Layer 2, see `xtask/layers.toml`; may use `sc-io`, its same-layer exception. Owns the lib build: it turns Liberty and LEF files (or a synthetic source) into a compiled library. `synthetic.rs` builds the library of a Bookshelf design from its masters (`bookshelf.rs`): one routing layer, one core site and a unit delay, with one Bookshelf unit as one micron. It covers merge, units, electrical data, cell families, functions, physical data, the delay fit and the `.sclib` encoding through `sc-db`.
 
 - Codes use the prefix `LB`, in `codes::CODES` (`src/codes.rs`).
-- Design pages: `library-identity.md`, `delay-model.md`, `bookshelf-masters.md`.
+- Design pages: `design/library-and-delay/library-identity.md`, `design/library-and-delay/delay-model.md`, `design/formats-and-io/bookshelf-masters.md`.
 
 ## Invariants
 

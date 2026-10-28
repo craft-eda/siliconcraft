@@ -10,7 +10,7 @@ Layer 3, see `xtask/layers.toml`. Owns the core types of the timer (`types.rs`: 
 - `wire/steiner`: `steiner()` builds a FLUTE tree up to `timing.pd_degree` pins and a Prim-Dijkstra tree above; `bi1s.rs` is the test oracle. The measurements behind `timing.pd_degree` and `timing.pd_alpha` are the ignored tests of `wire/steiner/measure.rs` (`nix develop .#bench`).
 - `wire/`: no quiet fallback. Where the pi model, the Ceff solve or a sink waveform cannot be used and a simpler model stands in, record it in a `FallbackLog` (one note code per reason). The measurement behind `timing.ceff_iterations` is the ignored test `tests/ceff_measure.rs` (`nix develop`). Do not read OpenSTA beyond the case choice and the sink slew rule (GPL-3.0); the code is written from the papers.
 - `kernel.backend.sta` is registered in `sc-app`; the `timing.*` commands read it (`cpu` only).
-- Design pages: `timing-engine.md`, `timing-graph.md`, `constraint-resolution.md`, `delay-model.md`, `delay-calculation.md`, `steiner-trees.md`, `timing-correlation.md`, `incremental-timing.md`.
+- Design pages: `design/timing/timing-engine.md`, `design/timing/timing-graph.md`, `design/timing/constraint-resolution.md`, `design/library-and-delay/delay-model.md`, `design/library-and-delay/delay-calculation.md`, `design/timing/steiner-trees.mdx`, `design/timing/timing-correlation.md`, `design/timing/incremental-timing.md`.
 - Test: `nix develop -c cargo nextest run -p sc-timing`.
 
 ## Invariants

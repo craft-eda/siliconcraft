@@ -5,7 +5,7 @@
 Layer 0, see `xtask/layers.toml`; may use `sc-core`, its same-layer exception. Owns the typed interface shared by the registry and the CLI: `Command` and `CommandMeta` (`command.rs`), diagnostics and `Code` (`diag.rs`), events (`event.rs`), design facts (`fact.rs`), knob definitions and provenance (`knob.rs`, `knob_macro.rs`) and the JSON helpers (`json.rs`).
 
 - Holds no command implementations and no registry table. The table is in `sc-app`.
-- Design page: `step-contracts.md`.
+- Design page: `design/tools-and-ui/step-contracts.md`.
 
 ## Invariants
 

@@ -6,7 +6,7 @@ Layer 1, see `xtask/layers.toml`; may use `sc-db`, its same-layer exception. Own
 
 - Depends on `sc-api`, `sc-core`, `sc-db` and `serde_json`; `sc-alloc-probe` is a dev-dependency. The `testing` feature exposes `fuzz` to other crates' tests.
 - Codes use the prefix `BIT`, in `CODES` (`src/codes.rs`).
-- Design page: `bit-ir.md`. The AIGER inventory is `data/aiger-inventory.tsv`; `cargo xtask coverage` checks it against `aiger/constructs.rs`.
+- Design page: `design/frontend-and-synthesis/bit-ir.md`. The AIGER inventory is `data/aiger-inventory.tsv`; `cargo xtask coverage` checks it against `aiger/constructs.rs`.
 - Test: `nix develop -c cargo nextest run -p sc-bit`.
 
 ## Invariants
@@ -19,5 +19,5 @@ Layer 1, see `xtask/layers.toml`; may use `sc-db`, its same-layer exception. Own
 
 ## Recurring mistakes
 
-- A new node kind or section needs a row in the `bit-ir.md` tables, a verifier rule and a case in the round-trip tests.
+- A new node kind or section needs a row in the `design/frontend-and-synthesis/bit-ir.md` tables, a verifier rule and a case in the round-trip tests.
 - An AIGER construct that is not read gets a row in the construct table and the inventory, never a quiet drop.

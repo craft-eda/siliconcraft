@@ -1,4 +1,4 @@
-//! The measurement behind `timing.pd_degree` and `timing.pd_alpha` (see `docs/site/src/content/docs/design/steiner-trees.md`).
+//! The measurement behind `timing.pd_degree` and `timing.pd_alpha` (see `docs/site/src/content/docs/design/timing/steiner-trees.mdx`).
 //!
 //! `measure_pd_tradeoff` reads the ISPD 2005 benchmarks (`SC_ISPD2005`, set by `nix develop
 //! .#bench`), places them with a stand-in placer (below), builds a FLUTE tree and Prim-Dijkstra

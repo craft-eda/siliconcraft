@@ -5,7 +5,7 @@
 Layer 5, see `xtask/layers.toml`. Owns the `sc` command line: the clap command tree generated from the registry (`args.rs`), output and exit codes, `sc explain` and the flow entry point (`lib.rs`, `main.rs`).
 
 - It holds no engine or command logic. A command is added to the registry in `sc-app`, and the CLI picks it up.
-- Design pages: `flows-and-step-hashes.md`, `run-directory-and-resume.md`, `terminal-dashboard.md`, `interactive-shell.md`.
+- Design pages: `design/tools-and-ui/flows-and-step-hashes.md`, `design/tools-and-ui/run-directory-and-resume.md`, `design/tools-and-ui/terminal-dashboard.md`, `design/tools-and-ui/interactive-shell.md`.
 
 ## Invariants
 

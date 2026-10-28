@@ -266,7 +266,7 @@ proptest! {
 
 /// The bound of one net's FLUTE length on its BI1S length. `measure_flute_against_bi1s` found
 /// at most 1.081 over 600 random nets of each degree 10, 12, 15, 20, 25, 30 and 40 (accuracy
-/// 3, `delta` 1/4); see `docs/site/src/content/docs/design/steiner-trees.md`.
+/// 3, `delta` 1/4); see `docs/site/src/content/docs/design/timing/steiner-trees.mdx`.
 const BI1S_BOUND: f64 = 1.10;
 
 /// The bound of the mean of FLUTE over BI1S on the nets of

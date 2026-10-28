@@ -21,7 +21,7 @@ use crate::codes::{
 use crate::def::load::{Bail, DefSummary, Loader, Mode, NetKey, Plan, Step, count, key};
 use crate::def::model::{DefDir, NameBit, NetConn, NetUse, Placement};
 
-/// The divider of flat hierarchical names in the database (see `names-and-buses.md`).
+/// The divider of flat hierarchical names in the database (see `design/platform/names-and-buses.md`).
 const DIVIDER: char = '/';
 
 /// What the checks found out about the netlist and the file.

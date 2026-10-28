@@ -1768,6 +1768,62 @@ mod tests {
         assert!(text.contains("sc_bit::aiger::CONSTRUCTS"));
     }
 
+    /// A design page is named by its group path (`design/<group>/<page>`). A file outside the
+    /// docs that names `design/<page>` without the group points at nothing.
+    #[test]
+    fn no_file_names_a_design_page_without_its_group() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut slugs = Vec::new();
+        for g in std::fs::read_dir(root.join("docs/site/src/content/docs/design")).unwrap() {
+            let g = g.unwrap().path();
+            if !g.is_dir() {
+                continue;
+            }
+            for p in std::fs::read_dir(g).unwrap() {
+                let p = p.unwrap().path();
+                let stem = p.file_stem().unwrap().to_string_lossy().into_owned();
+                if stem != "index" {
+                    slugs.push(stem);
+                }
+            }
+        }
+        assert!(slugs.len() > 30);
+        let mut todo = vec![
+            root.join("crates"),
+            root.join("xtask"),
+            root.join("bench"),
+            root.join("AGENTS.md"),
+        ];
+        while let Some(p) = todo.pop() {
+            if p.is_dir() {
+                if p.file_name().is_some_and(|n| n == "target" || n == "testdata") {
+                    continue;
+                }
+                for e in std::fs::read_dir(&p).unwrap() {
+                    todo.push(e.unwrap().path());
+                }
+                continue;
+            }
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+            if !matches!(ext, "rs" | "md" | "toml") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&p) else {
+                continue;
+            };
+            for s in &slugs {
+                for tail in [".md", ".mdx", "/", "`", "\"", " "] {
+                    let bad = format!("design/{s}{tail}");
+                    assert!(
+                        !text.contains(&bad),
+                        "{} names `{bad}` without the group of the page",
+                        p.display()
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn duplicate_page_names_are_refused() {
         let page = |n| (n, String::new());

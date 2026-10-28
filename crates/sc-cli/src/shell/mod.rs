@@ -4,7 +4,7 @@
 //! runner as `sc flow run`. `save` writes the lines as a flow file. The shell is display
 //! only: it writes no run directory and no event log, and nothing it prints is a
 //! deterministic output. There is no attach to a running job. See the design page
-//! `interactive-shell.md`.
+//! `design/tools-and-ui/interactive-shell.md`.
 //!
 //! The line parser, the completer and the engine know nothing about the terminal; `term.rs`
 //! is the only file that uses reedline.

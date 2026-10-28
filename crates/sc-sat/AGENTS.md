@@ -6,7 +6,7 @@ Layer 3, see `xtask/layers.toml`. Owns SAT solving behind the `SatSolver` trait 
 
 - Depends on `sc-api`, `sc-kernel` and `batsat` (MIT). It does not depend on `sc-worker`.
 - Codes use the prefix `SAT`, in `CODES`.
-- Design page: `sat-solving.md`. Measure the default with `nix develop -c cargo xtask sat-budget`.
+- Design page: `design/platform/sat-solving.md`. Measure the default with `nix develop -c cargo xtask sat-budget`.
 - Test: `nix develop -c cargo nextest run -p sc-sat`.
 
 ## Invariants

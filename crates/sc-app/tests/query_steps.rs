@@ -727,7 +727,7 @@ fn measure_flow(command: &str) -> String {
     ])
 }
 
-/// The measurement of `docs/site/src/content/docs/design/run-directory-and-resume.md`:
+/// The measurement of `docs/site/src/content/docs/design/tools-and-ui/run-directory-and-resume.md`:
 /// `cargo nextest run -p sc-app --test query_steps --run-ignored only --no-capture`.
 /// Alias and full runs alternate, so both see the same load. It prints the best of N wall
 /// times (the machine is shared, so the minimum is the least disturbed run), the bytes of

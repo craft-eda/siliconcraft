@@ -5,7 +5,7 @@
 Layer 1, see `xtask/layers.toml`; may use `sc-mmap`, its same-layer exception. Owns the design database: chunked copy-on-write columns, tables, transactions (`Txn`), snapshots, the undo journal, compaction, the checkpoint format (`checkpoint/`) and the compiled library model and `.sclib` format (`library/`), the constraint model (`constraints.rs`) and the flat reading of a uniquified hierarchy (`hier.rs`: module path prefixes and joined nets, shared by placement and timing). Also owns `Csr`, the single CSR table type, which `sc-kernel` re-exports and builds in parallel with `csr_from_pairs`.
 
 - Codes use the prefixes `DB` and `SCL`, in `CODES` and `library::format::CODES`. `DB0014` is a constraint that breaks a rule (`DbError::BadConstraint`).
-- Design pages: `names-and-buses.md`, `instance-pin-lists.md`, `route-segments.md`, `library-sets.md`, `constraint-model.md`.
+- Design pages: `design/platform/names-and-buses.md`, `design/platform/instance-pin-lists.md`, `design/platform/route-segments.md`, `design/library-and-delay/library-sets.md`, `design/timing/constraint-model.md`.
 
 ## Invariants
 
