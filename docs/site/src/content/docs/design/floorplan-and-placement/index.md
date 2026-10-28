@@ -24,3 +24,5 @@ flowchart LR
 3. [Global placement](/design/floorplan-and-placement/global-placement/): the electrostatic engine.
 4. [Legalisation](/design/floorplan-and-placement/legalisation/): cells onto sites with no overlap.
 5. [Detailed placement](/design/floorplan-and-placement/detailed-placement/): swaps and re-ordering on a legal placement.
+6. [Placement quality](/design/floorplan-and-placement/placement-quality/): the ISPD 2005 gate and the sweeps behind the `place.dp` defaults.
+7. [Timing-driven placement](/design/floorplan-and-placement/timing-driven-placement/): net weights from timing criticality and how they are bounded.

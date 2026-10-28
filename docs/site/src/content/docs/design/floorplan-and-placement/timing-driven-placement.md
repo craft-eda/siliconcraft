@@ -115,4 +115,3 @@ What this shows: with few violating paths the scheme closes most of the violatio
 - The timer update costs less than a full propagation per due iteration.
 - A full flow has a better source for the iteration to start at than the paper's count (the overflow at which the cells are even enough).
 - The detailed placement of [@dp4-23] (Lagrangian refinement, section IV) is wanted.
-- The timer gets a cheaper update for a bulk move than `locations_changed` plus a full propagation.
