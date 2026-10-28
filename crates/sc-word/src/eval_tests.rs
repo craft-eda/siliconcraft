@@ -1701,3 +1701,82 @@ fn unary_ops_and_compares_match_big_reference_at_130_bits() {
         }
     }
 }
+
+#[test]
+fn reg_next_reads_only_what_the_formula_needs() {
+    let only = |s: &State, keep: &[ValueId]| -> Vec<(ValueId, Val)> {
+        s.vals(7, 1, 0, 1)
+            .into_iter()
+            .filter(|(v, _)| keep.contains(v))
+            .collect()
+    };
+    // Without an enable or a reset: `d` alone, no clock and no present value.
+    let s = state(false, None);
+    let got = reg_next(&s.ir, s.reg, &only(&s, &[s.ins[1]])).unwrap();
+    assert_known(&got, &bits(8, 7), "d alone");
+    // With an enable: the enable and the present value too.
+    let s = state(true, None);
+    let present = value(&s.ir, s.reg);
+    let got = reg_next(&s.ir, s.reg, &only(&s, &[s.ins[1], s.ins[2], present])).unwrap();
+    assert_known(&got, &bits(8, 7), "enable");
+    let d = reg_next(&s.ir, s.reg, &only(&s, &[s.ins[1], s.ins[2]])).unwrap_err();
+    assert_eq!(d.code().as_str(), "WRD0301");
+    assert!(
+        d.message.contains(&format!("reads {present}")),
+        "{}",
+        d.message
+    );
+    // With a reset and no enable: the reset and its value, no present value.
+    let s = state(false, Some(ResetKind::Async));
+    let rv = s.ir.op_args(s.reg)[3];
+    let got = reg_next(&s.ir, s.reg, &only(&s, &[s.ins[1], s.ins[3], rv])).unwrap();
+    assert_known(&got, &bits(8, 7), "reset 0");
+}
+
+#[test]
+fn unverified_ops_are_wrd0103_and_wrd0109() {
+    // The builder refuses both shapes, so the test makes them with the unchecked builder.
+    let mut ir = WordIr::new();
+    let other = ir.add_module("other").unwrap();
+    let x = ir
+        .add_op(
+            other,
+            OpSpec::Input {
+                name: "x",
+                width: 4,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let xv = value(&ir, x);
+    let m = ir.add_module("top").unwrap();
+    let foreign = ir.add_op_unchecked(m, OpKind::Not, &[xv], [0, 0], &[4], None, None);
+    let d = Evaluator::new(&ir, m).unwrap_err();
+    assert_eq!(d.code().as_str(), "WRD0103");
+    assert_eq!(
+        d.message,
+        format!("{foreign} reads {xv}, which is not a value of top")
+    );
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = ir
+        .add_op(
+            m,
+            OpSpec::Input {
+                name: "a",
+                width: 4,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let av = value(&ir, a);
+    let bad = ir.add_op_unchecked(m, OpKind::Icmp, &[av, av], [10, 0], &[1], None, None);
+    let d = Evaluator::new(&ir, m).unwrap_err();
+    assert_eq!(d.code().as_str(), "WRD0109");
+    assert_eq!(
+        d.message,
+        format!("{bad} has the unknown icmp predicate 10")
+    );
+}

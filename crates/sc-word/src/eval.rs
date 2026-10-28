@@ -824,6 +824,16 @@ impl<'a> Evaluator<'a> {
             .collect())
     }
 
+    /// The same evaluator with every op on the `BigUint` path, for the differential test of
+    /// the two paths.
+    #[cfg(test)]
+    pub(crate) fn without_u64(mut self) -> Evaluator<'a> {
+        for n in &mut self.nodes {
+            n.small = false;
+        }
+        self
+    }
+
     fn not_free(&self, op: OpId, v: ValueId) -> Diagnostic {
         let ir = self.ir;
         Diagnostic::new(
@@ -990,46 +1000,74 @@ pub fn eval_comb(
     Evaluator::new(ir, m)?.eval(free)
 }
 
-/// The values of the operands of `op` and of its result, from `vals` sorted by `ValueId` as
-/// [`Evaluator::eval`] returns them, after checking that `op` is a `want`.
-fn operands(
-    ir: &WordIr,
+/// Reads the values of one op from `vals`, sorted by `ValueId` as [`Evaluator::eval`]
+/// returns them, for a next-state helper. Only the values that the helper reads must be
+/// there.
+struct Reader<'v> {
     op: OpId,
-    want: OpKind,
-    helper: &str,
-    vals: &[(ValueId, Val)],
-) -> Result<(Vec<V<BigUint>>, V<BigUint>), Diagnostic> {
-    let kind = ir.op_kind(op);
-    if kind != want {
-        return Err(Diagnostic::new(
-            WRD0303,
-            format!(
-                "{helper} needs a {}, and {op} is a {}",
-                want.name(),
-                kind.name()
-            ),
-        ));
+    kind: OpKind,
+    helper: &'static str,
+    args: Vec<ValueId>,
+    out: ValueId,
+    vals: &'v [(ValueId, Val)],
+}
+
+impl<'v> Reader<'v> {
+    /// The reader of `op`, after checking that it is a `want`.
+    fn new(
+        ir: &WordIr,
+        op: OpId,
+        want: OpKind,
+        helper: &'static str,
+        vals: &'v [(ValueId, Val)],
+    ) -> Result<Reader<'v>, Diagnostic> {
+        let kind = ir.op_kind(op);
+        if kind != want {
+            return Err(Diagnostic::new(
+                WRD0303,
+                format!(
+                    "{helper} needs a {}, and {op} is a {}",
+                    want.name(),
+                    kind.name()
+                ),
+            ));
+        }
+        Ok(Reader {
+            op,
+            kind,
+            helper,
+            args: ir.op_args(op),
+            out: ValueId::new(ir.op_results(op).start),
+            vals,
+        })
     }
-    let get = |v: ValueId| {
-        vals.binary_search_by_key(&v, |(k, _)| *k)
-            .map(|i| V::of(&vals[i].1))
+
+    fn get(&self, v: ValueId) -> Result<V<BigUint>, Diagnostic> {
+        self.vals
+            .binary_search_by_key(&v, |(k, _)| *k)
+            .map(|i| V::of(&self.vals[i].1))
             .map_err(|_| {
                 Diagnostic::new(
                     WRD0301,
                     format!(
-                        "{helper} of {op} ({}) reads {v}, which the values do not give",
-                        kind.name()
+                        "{} of {} ({}) reads {v}, which the values do not give",
+                        self.helper,
+                        self.op,
+                        self.kind.name()
                     ),
                 )
             })
-    };
-    let args = ir
-        .op_args(op)
-        .into_iter()
-        .map(get)
-        .collect::<Result<Vec<_>, _>>()?;
-    let out = get(ValueId::new(ir.op_results(op).start))?;
-    Ok((args, out))
+    }
+
+    /// Operand `i`.
+    fn arg(&self, i: usize) -> Result<V<BigUint>, Diagnostic> {
+        self.get(self.args[i])
+    }
+
+    /// The present value of the result.
+    fn present(&self) -> Result<V<BigUint>, Diagnostic> {
+        self.get(self.out)
+    }
 }
 
 fn result_width(ir: &WordIr, op: OpId) -> u32 {
@@ -1038,38 +1076,41 @@ fn result_width(ir: &WordIr, op: OpId) -> u32 {
 
 /// The value a `reg` takes at the next rising clock edge.
 ///
-/// `vals` holds the evaluated operands and the present value of the register, sorted by
-/// `ValueId` as [`Evaluator::eval`] returns them. The register takes the reset value while the
-/// reset (sync or async) is 1, else keeps its value while the enable is 0, else takes `d`. A
-/// don't-care enable or reset keeps the bits on which both choices agree.
+/// `vals` holds the values that the formula reads, sorted by `ValueId` as
+/// [`Evaluator::eval`] returns them: `d`; the enable and the present value of the register
+/// when it has an enable; the reset and the reset value when it has a reset. The clock is not
+/// read. The register takes the reset value while the reset (sync or async) is 1, else keeps
+/// its value while the enable is 0, else takes `d`. A don't-care enable or reset keeps the
+/// bits on which both choices agree.
 ///
 /// # Errors
-/// `WRD0303` when `op` is not a `reg`, `WRD0301` when `vals` lacks one of the values.
+/// `WRD0303` when `op` is not a `reg`, `WRD0301` when `vals` lacks a value that the formula
+/// reads.
 pub fn reg_next(ir: &WordIr, op: OpId, vals: &[(ValueId, Val)]) -> Result<Val, Diagnostic> {
-    let (a, held) = operands(ir, op, OpKind::Reg, "reg_next", vals)?;
+    let r = Reader::new(ir, op, OpKind::Reg, "reg_next", vals)?;
     let flags = ir.op_attr(op)[0];
-    let mut next = a[1].clone();
+    let mut next = r.arg(1)?;
     let mut i = 2;
     if flags & 1 != 0 {
-        next = select(&a[i], &next, &held);
+        next = select(&r.arg(i)?, &next, &r.present()?);
         i += 1;
     }
     if flags & 2 != 0 {
-        next = select(&a[i], &a[i + 1], &next);
+        next = select(&r.arg(i)?, &r.arg(i + 1)?, &next);
     }
     Ok(next.val(result_width(ir, op)))
 }
 
 /// The value of a `latch`: `d` while the enable is 1, else its present value.
 ///
-/// `vals` holds the evaluated operands and the present value of the latch, sorted by
-/// `ValueId`. A don't-care enable keeps the bits on which both choices agree.
+/// `vals` holds the enable, `d` and the present value of the latch, sorted by `ValueId`. A
+/// don't-care enable keeps the bits on which both choices agree.
 ///
 /// # Errors
 /// `WRD0303` when `op` is not a `latch`, `WRD0301` when `vals` lacks one of the values.
 pub fn latch_next(ir: &WordIr, op: OpId, vals: &[(ValueId, Val)]) -> Result<Val, Diagnostic> {
-    let (a, held) = operands(ir, op, OpKind::Latch, "latch_next", vals)?;
-    Ok(select(&a[0], &a[1], &held).val(result_width(ir, op)))
+    let r = Reader::new(ir, op, OpKind::Latch, "latch_next", vals)?;
+    Ok(select(&r.arg(0)?, &r.arg(1)?, &r.present()?).val(result_width(ir, op)))
 }
 
 /// The state and output of a `clock_gate`, from [`clock_gate_next`].
@@ -1084,7 +1125,7 @@ pub struct GateNext {
 /// The enable latch and the output of a `clock_gate` (`clk & latch(en | te)`, the latch
 /// transparent while `clk` is 0).
 ///
-/// `vals` holds the evaluated operands, sorted by `ValueId`; `latched` is the value the
+/// `vals` holds `clk`, `en` and `te`, sorted by `ValueId`; `latched` is the value the
 /// enable latch holds. While `clk` is 0 the latch takes `en | te`; while it is 1 it keeps
 /// `latched`. The output is `clk & latch`; the caller gives it back as the free value of the
 /// `clock_gate` result.
@@ -1097,11 +1138,12 @@ pub fn clock_gate_next(
     vals: &[(ValueId, Val)],
     latched: &Val,
 ) -> Result<GateNext, Diagnostic> {
-    let (a, _) = operands(ir, op, OpKind::ClockGate, "clock_gate_next", vals)?;
+    let r = Reader::new(ir, op, OpKind::ClockGate, "clock_gate_next", vals)?;
+    let (clk, en, te) = (r.arg(0)?, r.arg(1)?, r.arg(2)?);
     let held = V::of(latched);
-    let enable = or_v(&[&a[1], &a[2]], 1);
-    let l = select(&a[0], &held, &enable);
-    let out = and_v(&[&a[0], &l], 1);
+    let enable = or_v(&[&en, &te], 1);
+    let l = select(&clk, &held, &enable);
+    let out = and_v(&[&clk, &l], 1);
     Ok(GateNext {
         latched: l.val(1),
         out: out.val(1),
