@@ -78,6 +78,12 @@ venue = "FMV Technical Report 11/2, JKU Linz"
 year = 2011
 doi = "10.35011/fmvtr.2011-2"
 
+[circt-comb]
+title = "Comb Dialect Rationale"
+venue = "LLVM CIRCT, docs/Dialects/Comb/RationaleComb.md"
+url = "https://github.com/llvm/circt/blob/59b984a55383732e1b15eb5924c66b306574b21c/docs/Dialects/Comb/RationaleComb.md"
+note = "Commit 59b984a55383732e1b15eb5924c66b306574b21c"
+
 # Placement
 
 [eplace15]

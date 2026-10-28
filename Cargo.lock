@@ -3957,6 +3957,7 @@ name = "sc-word"
 version = "0.0.0"
 dependencies = [
  "divan",
+ "num-bigint",
  "proptest",
  "sc-api",
  "sc-core",

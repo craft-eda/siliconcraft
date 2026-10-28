@@ -1,7 +1,8 @@
 //! The diagnostic codes of this crate.
 //!
 //! `WRD00xx` are builder codes, `WRD01xx` are verifier codes (`WRD0115` is also the
-//! constant overflow of the builder) and `WRD02xx` are codes of the text form.
+//! constant overflow of the builder), `WRD02xx` are codes of the text form and `WRD03xx` are
+//! codes of the evaluator.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -67,6 +68,10 @@ pub const WRD0205: Code = Code::error("WRD0205");
 pub const WRD0206: Code = Code::error("WRD0206");
 /// A region is declared in the text form and no op uses it.
 pub const WRD0207: Code = Code::error("WRD0207");
+/// The evaluator reads a source value that the free values do not give.
+pub const WRD0301: Code = Code::error("WRD0301");
+/// A free value of the evaluator does not fit the module.
+pub const WRD0302: Code = Code::error("WRD0302");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -263,6 +268,24 @@ pub const CODES: &[CodeInfo] = &[
                       The printer lists only the regions that live ops use, so the reader \
                       takes no others. The span marks the region. Severity: error.",
     },
+    CodeInfo {
+        code: WRD0301,
+        summary: "evaluator reads a value that is not free",
+        explanation: "`eval_comb` reached an op whose operand is a module input or the result \
+                      of a `reg`, `latch`, `clock_gate` or `inst`, and the free values do not \
+                      give it. The evaluator holds no state and does not cross instances, so \
+                      the caller gives these values. The message names the op and the \
+                      value. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0302,
+        summary: "free value does not fit the module",
+        explanation: "An entry of the free values of `eval_comb` names a value that does not \
+                      exist, that is not a module input or the result of a `reg`, `latch`, \
+                      `clock_gate` or `inst` of the module, whose width is not the width of \
+                      the value, or that an earlier entry names already. The message names \
+                      the value and the reason. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -283,6 +306,6 @@ mod tests {
                 c.code.as_str()
             );
         }
-        assert_eq!(seen.len(), 31);
+        assert_eq!(seen.len(), 33);
     }
 }

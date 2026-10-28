@@ -271,6 +271,41 @@ fn div_by_zero_by_type() {
     }
 }
 
+/// The harness reads values through `sc_word::eval_comb`: a don't-care bit is a care bit of 0
+/// that reaches the output through `not`, and the harness reads it as `Dc` only there. An
+/// interpreter that picked the value at the `divu` would give `!0` for `Dc::Zero`.
+#[test]
+fn frontend_harness_uses_sc_word_eval() {
+    let ty = (4, false, true);
+    let ex = one_out(&[("a", ty), ("b", ty)], ty, |m, v, t| {
+        let (ra, rb) = (m.refv(v[0]), m.refv(v[1]));
+        let q = bin(m, BinOp::Div, ra, rb, t);
+        un(m, UnaryOp::Not, q, t)
+    });
+    let b = lower_ok(&ex);
+    assert_eq!(b.count(OpKind::DivU), 1, "{}", b.text());
+    assert_eq!(run(&b, &[("a", 5), ("b", 0)], Dc::Zero), 0);
+    assert_eq!(run(&b, &[("a", 5), ("b", 0)], Dc::Ones), 15);
+    assert_eq!(run(&b, &[("a", 5), ("b", 2)], Dc::Ones), 13);
+    // The output of the oracle itself carries no care bit.
+    let ins: Vec<(sc_word::ValueId, sc_word::Bits)> =
+        b.ir.ops_of(b.m)
+            .into_iter()
+            .filter(|o| b.ir.op_kind(*o) == OpKind::Input)
+            .map(|o| {
+                let v = sc_word::ValueId::new(b.ir.op_results(o).start);
+                let name = b.ir.str(sc_word::StrId::new(b.ir.op_attr(o)[0]));
+                let x = if name == "a" { 5 } else { 0 };
+                (v, sc_word::Bits::from_u64(4, x).unwrap())
+            })
+            .collect();
+    let vals = sc_word::eval_comb(&b.ir, b.m, &ins).unwrap();
+    let not = b.ops(OpKind::Not)[0];
+    let y = sc_word::ValueId::new(b.ir.op_results(not).start);
+    let got = &vals.iter().find(|(v, _)| *v == y).unwrap().1;
+    assert_eq!(got.care, sc_word::Bits::zero(4));
+}
+
 #[test]
 fn time_type_is_64_bit() {
     // `time` is an unsigned 4-state integral type of 64 bits (IEEE 1800-2023 6.11, Table
