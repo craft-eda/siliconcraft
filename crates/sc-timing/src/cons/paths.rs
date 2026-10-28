@@ -69,8 +69,9 @@ pub struct PointSet {
     pub cell_pins: Vec<VertexId>,
     /// The clocks, sorted.
     pub clocks: Vec<ClockId>,
-    /// Each pin, net or cell of the list as written, for messages: its name with its kind
-    /// (``pin `u1/A` ``) and its pins in the set.
+    /// For a `-through` list, each pin, net or cell as written, for messages: its name with its
+    /// kind (``pin `u1/A` ``) and its pins in the set. Empty for `-from` and `-to`. The
+    /// incremental update never compares it: a change of the constraints builds again.
     pub objects: Vec<(String, Vec<VertexId>)>,
 }
 
@@ -321,8 +322,9 @@ impl ExcIndex {
     /// The exception that applies to check `check` of a path in state `state` that ends at
     /// endpoint `ep` with data edge `rf` and is captured by `capture`: of those whose
     /// `-through` lists are complete and whose `-to` and edge match, the one that beats the
-    /// others ([`Exception::beats`]).
+    /// others ([`Exception::beats`]). With `skip_false` the false paths are left out.
     #[must_use]
+    #[allow(clippy::too_many_arguments, reason = "the path, its end and the check")]
     pub fn winner<'a>(
         &self,
         list: &'a [Exception],
@@ -331,6 +333,7 @@ impl ExcIndex {
         capture: ClockId,
         rf: Rf,
         check: SetupHold,
+        skip_false: bool,
     ) -> Option<&'a Exception> {
         let tracked = state
             .iter()
@@ -352,7 +355,8 @@ impl ExcIndex {
                 RiseFall::Fall => rf == Rf::Fall,
             };
             let to = ex.to.is_empty() || ex.to.has_pin(ep) || ex.to.clocks.contains(&capture);
-            if ex.check == check && edge && to && best.is_none_or(|b| ex.beats(b)) {
+            let skip = skip_false && ex.kind == ExcKind::False;
+            if ex.check == check && edge && to && !skip && best.is_none_or(|b| ex.beats(b)) {
                 best = Some(ex);
             }
         }
@@ -528,7 +532,9 @@ impl Cx<'_> {
                         continue;
                     }
                     out.pins.push(v);
-                    out.objects.push((format!("pin `{name}`"), vec![v]));
+                    if role == Role::Through {
+                        out.objects.push((format!("pin `{name}`"), vec![v]));
+                    }
                 }
                 Obj::Src(ObjRef::Net(n)) => {
                     let n = n as usize;
@@ -542,7 +548,7 @@ impl Cx<'_> {
                     let name = self.src.name(ObjRef::Net(u32::try_from(n).unwrap_or(0)));
                     if out.pins.len() == before {
                         self.off_graph(k, c, role, &format!("net `{name}`"));
-                    } else {
+                    } else if role == Role::Through {
                         let pins = out.pins[before..].to_vec();
                         out.objects.push((format!("net `{name}`"), pins));
                     }
@@ -572,7 +578,9 @@ impl Cx<'_> {
                         continue;
                     }
                     out.cells.push(cell);
-                    out.objects.push((format!("cell `{name}`"), fit.clone()));
+                    if role == Role::Through {
+                        out.objects.push((format!("cell `{name}`"), fit.clone()));
+                    }
                     out.cell_pins.extend(fit);
                 }
             }

@@ -523,38 +523,44 @@ fn a_clock_name_with_a_dot_is_escaped_in_the_metric_names() {
     assert!(paths.contains("Path Group: core.fast"));
 }
 
-/// A maximum delay to `z` with no output delay is a check with no capture clock: its metrics
-/// are `timing.*_unclocked.<check>`, apart from those of a clock of the constraints named
-/// `(unclocked)`, which has no metric and whose path query finds none of those paths.
+/// A clock of the constraints named `(unclocked)` captures `y`; `z` has no output delay and a
+/// maximum delay, a check with no capture clock; `c` has no input delay and starts a path with
+/// no launch clock for a maximum delay. The clock and the checks with no capture clock have
+/// separate metrics (`timing.wns.setup.(unclocked)` and `timing.wns_unclocked.setup`), a path
+/// query for the clock finds only its paths, and the paths give no clock (`null`) where there
+/// is none.
 #[test]
 fn checks_with_no_capture_clock_have_metrics_of_their_own() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
-    let sdc = std::fs::read_to_string(testdata("small.sdc"))
-        .unwrap()
-        .replace("[get_ports {y z}]\nset_load", "[get_ports y]\nset_load")
-        + "create_clock -name {(unclocked)} -period 1000\nset_max_delay 900 -to [get_ports z]\n";
-    assert!(
-        sdc.contains("set_output_delay 200 -clock clk [get_ports y]\n"),
-        "{sdc}"
-    );
+    let base = std::fs::read_to_string(testdata("small.sdc")).unwrap();
+    let sdc =
+        base.replace(
+            "set_output_delay 200 -clock clk [get_ports {y z}]\n",
+            "create_clock -name {(unclocked)} -period 700\n\
+             set_output_delay 200 -clock {(unclocked)} [get_ports y]\n",
+        )
+        .replace(
+            "set_input_delay 300 -clock clk -clock_fall [get_ports c]\n",
+            "",
+        ) + "set_max_delay 900 -to [get_ports z]\nset_max_delay 800 -from [get_ports c]\n";
+    assert!(sdc.contains("-clock {(unclocked)} [get_ports y]"), "{sdc}");
+    assert!(!sdc.contains("-clock_fall [get_ports c]"), "{sdc}");
     let file = dir.path().join("unclocked.sdc");
     std::fs::write(&file, sdc).unwrap();
     let mut ctx = session_with(&reg, dir.path(), &file.display().to_string());
     run(&reg, "timing.report", &mut ctx, report_params(dir.path())).unwrap();
     let (_, m) = events(&mut ctx);
-    let wns = metric(&m, "timing.wns_unclocked.setup");
-    assert!(wns.is_finite());
-    assert_eq!(
-        metric(&m, "timing.violators_unclocked.setup"),
-        f64::from(u8::from(wns < 0.0))
-    );
-    assert!(m.iter().all(|(n, _)| !n.contains("(unclocked)")), "{m:?}");
+    let none = metric(&m, "timing.wns_unclocked.setup");
+    let user = metric(&m, "timing.wns.setup.(unclocked)");
+    assert!(none.is_finite() && user.is_finite());
+    assert_ne!(none.to_bits(), user.to_bits());
     let mut names: Vec<&str> = m.iter().map(|(n, _)| n.as_str()).collect();
     let all = names.len();
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), all, "{m:?}");
+    // The clock's paths only.
     let out = run(
         &reg,
         "timing.paths",
@@ -562,7 +568,31 @@ fn checks_with_no_capture_clock_have_metrics_of_their_own() {
         json!({"check": "setup", "count": 10, "clock": "(unclocked)"}),
     )
     .unwrap();
-    assert!(out["paths"].as_array().unwrap().is_empty(), "{out}");
+    let paths = out["paths"].as_array().unwrap();
+    assert!(!paths.is_empty(), "{out}");
+    for p in paths {
+        assert_eq!(p["capture"]["clock"], json!("(unclocked)"), "{p}");
+        assert_eq!(p["endpoint"], json!("y"), "{p}");
+    }
+    // No capture clock at `z`, no launch clock from `c`.
+    let out = run(
+        &reg,
+        "timing.paths",
+        &mut ctx,
+        json!({"check": "setup", "count": 10, "endpoint": "z"}),
+    )
+    .unwrap();
+    assert_eq!(out["paths"][0]["capture"]["clock"], Value::Null, "{out}");
+    assert_eq!(out["paths"][0]["launch"]["clock"], json!("clk"), "{out}");
+    let out = run(
+        &reg,
+        "timing.paths",
+        &mut ctx,
+        json!({"check": "setup", "count": 10, "through": "c"}),
+    )
+    .unwrap();
+    assert_eq!(out["paths"][0]["launch"]["clock"], Value::Null, "{out}");
+    assert_eq!(out["paths"][0]["capture"]["clock"], json!("clk"), "{out}");
 }
 
 /// Seven nets of sky130 buffers: `a` from a port, `n1` to three loads (a tree), `y`, `z` and

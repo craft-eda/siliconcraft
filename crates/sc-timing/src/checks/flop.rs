@@ -159,24 +159,26 @@ pub fn captures(
     tag: &Tag,
     slot: usize,
 ) -> Vec<(El, Rf, Capture)> {
-    collect(env, ep, tag, slot, true)
+    collect(env, ep, tag, slot, false)
 }
 
-/// Whether the tag in slot `slot` of endpoint `ep` has captures for analysis kind `el` and the
-/// timing exceptions drop all of them: only false paths reach the endpoint there.
+/// Whether the tag in slot `slot` of endpoint `ep` would have captures for analysis kind `el`
+/// without the false paths, and the false paths drop all of them: only false paths reach the
+/// endpoint there.
 #[must_use]
 pub fn false_only(env: &CheckEnv<'_>, ep: &Endpoint, tag: &Tag, slot: usize, el: El) -> bool {
-    collect(env, ep, tag, slot, false).iter().any(|c| c.0 == el)
-        && !collect(env, ep, tag, slot, true).iter().any(|c| c.0 == el)
+    collect(env, ep, tag, slot, true).iter().any(|c| c.0 == el)
+        && !collect(env, ep, tag, slot, false).iter().any(|c| c.0 == el)
 }
 
-/// The captures of [`captures`], with the exceptions applied when `apply` is set.
+/// The captures of [`captures`]; with `skip_false` every exception but the false paths
+/// applies.
 fn collect(
     env: &CheckEnv<'_>,
     ep: &Endpoint,
     tag: &Tag,
     slot: usize,
-    apply: bool,
+    skip_false: bool,
 ) -> Vec<(El, Rf, Capture)> {
     let unclocked = tag.clock == UNCLOCKED;
     let launch = Launch {
@@ -188,14 +190,11 @@ fn collect(
         } else {
             first_edge(&env.res.clocks[tag.clock.0 as usize], tag.edge)
         },
-        state: (apply && !env.res.exceptions.is_empty())
+        state: (!env.res.exceptions.is_empty())
             .then(|| env.tags.states().get(tag.exc).unwrap_or(&[])),
         unclocked,
+        skip_false,
     };
-    if launch.unclocked && !apply {
-        // A path of the unclocked clock has no check but that of a maximum delay.
-        return Vec::new();
-    }
     let mut out = Vec::new();
     if ep.kind == EndKind::Output {
         output_required(env, ep, &launch, &mut out);
@@ -300,14 +299,15 @@ fn output_required(
 }
 
 /// The launch a required time is for: the clock, its source edge, the nominal edge time, the
-/// exception state of the path (`None` when no exception applies) and whether the clock is
-/// the unclocked clock of maximum delays between ports (`Resolved::unclocked`).
+/// exception state of the path (`None` when the design has no exception), whether the path has
+/// no launch clock ([`UNCLOCKED`]) and whether the false paths are left out.
 struct Launch<'a> {
     clock: ClockId,
     edge: Rf,
     t0: f64,
     state: Option<&'a [Entry]>,
     unclocked: bool,
+    skip_false: bool,
 }
 
 /// The setup and hold relation of `launch` to edge `edge` of `capture`; NaN for a path with no
@@ -408,7 +408,10 @@ fn effect(
         return Effect::Shift(0.0);
     };
     let (x, list) = (&env.res.exc_index, &env.res.exceptions);
-    let kind = |c| x.winner(list, state, ep, capture, rf, c).map(|e| e.kind);
+    let kind = |c| {
+        x.winner(list, state, ep, capture, rf, c, launch.skip_false)
+            .map(|e| e.kind)
+    };
     if launch.unclocked || capture == UNCLOCKED {
         // No clock at one end: only a maximum delay (or a false path) acts; there are no
         // periods to count.
@@ -443,17 +446,19 @@ fn effect(
 /// of the window (`c.required`, the closing edge less setup and uncertainty). So the slack is
 /// the time to the opening edge when the data is early, 0 while it borrows, and the time past
 /// the end of the window when it is late: it passes and fails where the check at the end of
-/// the window does.
+/// the window does. A window that ends before the latch opens (a large setup time or
+/// uncertainty, or a maximum delay) has no time to borrow: the check stays the setup check `c`
+/// at the end of the window, so its slack keeps the setup time and the uncertainty.
 fn borrowed(env: &CheckEnv<'_>, c: Capture, open_time: f64, arrival: f64) -> Capture {
     let (open_edge, open_pin) = (c.edge.flip(), c.pin_edge.flip());
     let ck = c.ck;
     let latency = source_latency(env.res, c.clock, open_edge, El::Late)
         + network_latency(env.res, ck, c.clock, open_pin, El::Late);
     let opens = open_time + latency;
-    // The window never ends before the opening edge, so a borrow is never negative.
-    let borrow = (arrival - opens)
-        .max(0.0)
-        .min((c.required - opens).max(0.0));
+    if c.required < opens {
+        return c;
+    }
+    let borrow = (arrival - opens).max(0.0).min(c.required - opens);
     Capture {
         edge: open_edge,
         pin_edge: open_pin,

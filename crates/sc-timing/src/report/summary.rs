@@ -92,6 +92,14 @@ pub fn summary_text(v: &SummaryView<'_>, o: &ReportOpts) -> String {
          slack. A class row counts an endpoint with its worst slack among its paths of that \
          class; the row `all` counts each endpoint once. The group `(total)` counts each endpoint once across the capture clocks."
     );
+    if v.rows.iter().any(|r| r.group == PathGroup::Unclocked) {
+        let _ = writeln!(
+            out,
+            "The group `(unclocked)` holds the checks with no capture clock: maximum delays at \
+             output ports without an output delay. A clock of the constraints with that name is \
+             a group of its own."
+        );
+    }
     for check in [Check::Setup, Check::Hold] {
         let mut rows: Vec<&SummaryRow> = v.rows.iter().filter(|r| r.check == check).collect();
         // The row for all classes leads its group.

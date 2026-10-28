@@ -7,6 +7,7 @@ use sc_kernel::Ctx;
 use sc_timing::checks::EndKind;
 use sc_timing::checks::flop::CheckLabel;
 use sc_timing::codes::{QUERY_NO_CLOCK, QUERY_NO_PIN};
+use sc_timing::cons::UNCLOCKED;
 use sc_timing::path::{PointKind, StartKind};
 use sc_timing::{ClockId, El, Path, PathFilter, Rf, Scenario, Timer};
 use schemars::JsonSchema;
@@ -92,8 +93,9 @@ pub struct PointOut {
 /// The launch side of a path.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct LaunchOut {
-    /// The launch clock.
-    pub clock: String,
+    /// The launch clock; `null` for a path with no launch clock (from an input port without an
+    /// input delay that a maximum delay starts).
+    pub clock: Option<String>,
     /// The edge of the clock at its source, `rise` or `fall`.
     pub edge: String,
     /// `input_port`, `register`, `clock_data` or `latch_borrow` (the data pin of a latch that
@@ -118,8 +120,9 @@ pub struct LaunchOut {
 /// The capture side of a path.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct CaptureOut {
-    /// The capture clock.
-    pub clock: String,
+    /// The capture clock; `null` for a check with no capture clock (a maximum delay at an output
+    /// port without an output delay).
+    pub clock: Option<String>,
     /// The capture edge at the clock source, `rise` or `fall`.
     pub edge: String,
     /// `flop`, `output_port`, `latch` or `clock_gate`.
@@ -180,7 +183,7 @@ pub(super) fn path_out(t: &Timer, check: CheckParam, p: &Path) -> PathOut {
         arrival: z(p.arrival),
         required: z(p.required),
         launch: LaunchOut {
-            clock: l.clock_name.clone(),
+            clock: (l.clock != UNCLOCKED).then(|| l.clock_name.clone()),
             edge: edge(l.edge),
             kind: match l.kind {
                 StartKind::InputPort => "input_port",
@@ -200,7 +203,7 @@ pub(super) fn path_out(t: &Timer, check: CheckParam, p: &Path) -> PathOut {
         capture: p.capture.as_ref().map(|c| {
             let cap = &c.capture;
             CaptureOut {
-                clock: c.clock_name.clone(),
+                clock: (cap.clock != UNCLOCKED).then(|| c.clock_name.clone()),
                 edge: edge(cap.edge),
                 kind: match c.kind {
                     EndKind::FlopD => "flop",
@@ -446,7 +449,8 @@ params = { check = "setup", count = 1, endpoint = "f0/D" }
                     .clocks
                     .iter()
                     .position(|c| &c.name == name)
-                    .map(|i| ClockId(u32::try_from(i).unwrap_or(u32::MAX)))
+                    .and_then(|i| u32::try_from(i).ok())
+                    .map(ClockId)
                     .ok_or_else(|| {
                         Diagnostic::new(
                             QUERY_NO_CLOCK,

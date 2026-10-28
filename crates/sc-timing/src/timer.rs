@@ -713,14 +713,15 @@ impl Timer {
             }
             let name = format!("`{}`", names.pin(self.graph.vertex_src[v.0 as usize]));
             let ep = &self.endpoints[i];
-            if ep.kind == EndKind::Output && !self.out_delays.contains_key(&ep.vertex) {
-                // An output port without an output delay has only the checks of maximum
-                // delays; with none that applies it has no capture clock.
-                loose.push(name);
-            } else if self.groups_only(i) {
+            if self.groups_only(i) {
                 grouped.push(name);
             } else if El::ALL.iter().any(|&el| self.dropped(i, el)) {
                 falsed.push(name);
+            } else if ep.kind == EndKind::Output && !self.out_delays.contains_key(&ep.vertex) {
+                // An output port without an output delay has only the checks of maximum
+                // delays; with none that applies (and no false path that removed one) it has
+                // no capture clock.
+                loose.push(name);
             } else {
                 unreached.push(name);
             }
