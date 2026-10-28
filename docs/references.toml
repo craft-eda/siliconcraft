@@ -19,7 +19,6 @@
 title = "IEEE Standard for SystemVerilog: Unified Hardware Design, Specification, and Verification Language"
 venue = "IEEE Std 1800-2023"
 year = 2023
-uncited = true
 
 [liberty-rm]
 title = "Liberty Reference Manual"
@@ -36,13 +35,11 @@ title = "LEF/DEF 5.8 Language Reference"
 edition = "Product Version 5.8, March 2020"
 year = 2020
 url = "https://si2.org/lef-def-downloads/"
-uncited = true
 
 [sdc22]
 title = "SDC Format Application Note"
 edition = "Version 2.2, June 2024"
 year = 2024
-uncited = true
 
 [aiger07]
 authors = ["A. Biere"]
@@ -50,7 +47,6 @@ title = "The AIGER And-Inverter Graph (AIG) Format, Version 20071012"
 venue = "FMV Technical Report 07/1, JKU Linz"
 year = 2007
 url = "https://fmv.jku.at/aiger/FORMAT"
-uncited = true
 
 [aiger11]
 authors = ["A. Biere", "K. Heljanko", "S. Wieringa"]
@@ -58,7 +54,6 @@ title = "AIGER 1.9 and Beyond"
 venue = "FMV Technical Report 11/2, JKU Linz"
 year = 2011
 doi = "10.35011/fmvtr.2011-2"
-uncited = true
 
 # Placement
 
@@ -77,7 +72,6 @@ venue = "ACM TODAES"
 volume = "20(2)"
 year = 2015
 doi = "10.1145/2699873"
-uncited = true
 
 [eplacems15]
 authors = [
@@ -99,14 +93,13 @@ volume = "34(5)"
 pages = "685-698"
 year = 2015
 doi = "10.1109/TCAD.2015.2391263"
-uncited = true
 
 [dp19]
 authors = ["Yibo Lin", "Shounak Dhar", "Wuxi Li", "Haoxing Ren", "Brucek Khailany", "David Z. Pan"]
 title = "DREAMPlace: Deep Learning Toolkit-Enabled GPU Acceleration for Modern VLSI Placement"
 venue = "DAC"
 year = 2019
-uncited = true
+doi = "10.1145/3316781.3317803"
 
 [dp21]
 authors = [
@@ -125,7 +118,6 @@ volume = "40(4)"
 pages = "748-761"
 year = 2021
 doi = "10.1109/TCAD.2020.3003843"
-uncited = true
 
 [replace19]
 authors = ["Chung-Kuan Cheng", "Andrew B. Kahng", "Ilgweon Kang", "Lutong Wang"]
@@ -135,7 +127,6 @@ volume = "38(9)"
 pages = "1717-1730"
 year = 2019
 doi = "10.1109/TCAD.2018.2859220"
-uncited = true
 
 [ntuplace3]
 authors = ["Tung-Chieh Chen", "Zhe-Wei Jiang", "Tien-Chang Hsu", "Hsin-Chen Chen", "Yao-Wen Chang"]
@@ -145,7 +136,6 @@ volume = "27(7)"
 pages = "1228-1240"
 year = 2008
 doi = "10.1109/TCAD.2008.923063"
-uncited = true
 
 [abcdplace20]
 authors = ["Yibo Lin", "Wuxi Li", "Jiaqi Gu", "Haoxing Ren", "Brucek Khailany", "David Z. Pan"]
@@ -155,7 +145,6 @@ volume = "39(12)"
 pages = "5083-5096"
 year = 2020
 doi = "10.1109/TCAD.2020.2971531"
-uncited = true
 
 [fpdp05]
 authors = ["Min Pan", "Natarajan Viswanathan", "Chris Chu"]
@@ -163,7 +152,6 @@ title = "An Efficient and Effective Detailed Placement Algorithm"
 venue = "ICCAD"
 year = 2005
 doi = "10.1109/ICCAD.2005.1560039"
-uncited = true
 
 [abacus08]
 authors = ["Peter Spindler", "Ulf Schlichtmann", "Frank M. Johannes"]
@@ -179,7 +167,6 @@ title = "TSV-Aware Analytical Placement for 3D IC Designs"
 venue = "DAC"
 year = 2011
 doi = "10.1145/2024724.2024875"
-uncited = true
 
 [wa13]
 authors = ["Meng-Kai Hsu", "Valeriy Balabanov", "Yao-Wen Chang"]
@@ -189,7 +176,6 @@ volume = "32(4)"
 pages = "497-509"
 year = 2013
 doi = "10.1109/TCAD.2012.2226584"
-uncited = true
 
 [nes83]
 authors = ["Yu. E. Nesterov"]
@@ -198,7 +184,6 @@ venue = "Soviet Math. Dokl."
 volume = "27(2)"
 year = 1983
 note = "Translation of Dokl. Akad. Nauk SSSR 269(3):543-547"
-uncited = true
 
 [mak80]
 authors = ["John Makhoul"]
@@ -207,7 +192,6 @@ venue = "IEEE Trans. ASSP"
 volume = "28(1)"
 year = 1980
 doi = "10.1109/TASSP.1980.1163351"
-uncited = true
 
 [bm58]
 authors = ["G. E. P. Box", "M. E. Muller"]
@@ -217,7 +201,6 @@ volume = "29(2)"
 pages = "610-611"
 year = 1958
 doi = "10.1214/aoms/1177706645"
-uncited = true
 
 [ispd05]
 authors = ["G.-J. Nam", "C. J. Alpert", "P. Villarrubia", "B. Winter", "M. Yildiz"]
@@ -226,7 +209,6 @@ venue = "ISPD"
 pages = "216-220"
 year = 2005
 doi = "10.1145/1055137.1055182"
-uncited = true
 
 [bo79]
 authors = ["J. L. Bentley", "T. A. Ottmann"]
@@ -236,21 +218,18 @@ volume = "C-28(9)"
 pages = "643-647"
 year = 1979
 doi = "10.1109/TC.1979.1675432"
-uncited = true
 
 [kuhn55]
 authors = ["H. W. Kuhn"]
 title = "The Hungarian method for the assignment problem"
 venue = "Naval Research Logistics Quarterly"
 year = 1955
-uncited = true
 
 [munkres57]
 authors = ["J. Munkres"]
 title = "Algorithms for the assignment and transportation problems"
 venue = "J. SIAM"
 year = 1957
-uncited = true
 
 # Timing, delay and routing trees
 
@@ -290,15 +269,21 @@ doi = "10.1109/43.144853"
 
 [dw71]
 authors = ["Dreyfus", "Wagner"]
+title = "The Steiner problem in graphs"
 venue = "Networks"
 volume = "1(3)"
+pages = "195-207"
 year = 1971
+doi = "10.1002/net.3230010302"
 
 [hanan66]
-authors = ["Hanan"]
+authors = ["M. Hanan"]
+title = "On Steiner's problem with rectilinear distance"
 venue = "SIAM J. Appl. Math."
 volume = "14(2)"
+pages = "255-265"
 year = 1966
+doi = "10.1137/0114025"
 
 [ss92]
 authors = ["Thomas G. Szymanski", "Narendra Shenoy"]
@@ -307,7 +292,6 @@ venue = "ICCAD"
 pages = "124-131"
 year = 1992
 doi = "10.1109/ICCAD.1992.279387"
-uncited = true
 
 [vidhyadharan23]
 authors = ["Sanjay Vidhyadharan"]
@@ -315,7 +299,6 @@ title = "Advanced VLSI Design, Lecture 5: Static Timing Analysis"
 venue = "Course slides, 2023-24"
 year = 2023
 url = "https://sanjayvidhyadharan.in/wp-content/uploads/2023/08/Lec-05_STA-1.pdf"
-uncited = true
 
 [os89]
 authors = ["Peter R. O'Brien", "Thomas L. Savarino"]
@@ -342,6 +325,12 @@ volume = "2(3)"
 pages = "202-211"
 year = 1983
 
+[bc09]
+authors = ["J. Bhasker", "R. Chadha"]
+title = "Static Timing Analysis for Nanometer Designs: A Practical Approach"
+publisher = "Springer"
+year = 2009
+
 [sutherland99]
 authors = ["I. Sutherland", "B. Sproull", "D. Harris"]
 title = "Logical Effort: Designing Fast CMOS Circuits"
@@ -352,7 +341,6 @@ year = 1999
 authors = ["D. Harris", "R. Ho", "G.-Y. Wei", "M. Horowitz"]
 title = "The Fanout-of-4 Inverter Delay Metric"
 year = 1997
-uncited = true
 
 [kahn62]
 authors = ["A. B. Kahn"]
@@ -362,7 +350,6 @@ volume = "5(11)"
 pages = "558-562"
 year = 1962
 doi = "10.1145/368996.369025"
-uncited = true
 
 [tarjan72]
 authors = ["R. Tarjan"]
@@ -372,7 +359,6 @@ volume = "1(2)"
 pages = "146-160"
 year = 1972
 doi = "10.1137/0201010"
-uncited = true
 
 [tau15]
 authors = ["J. Hu", "G. Schaeffer", "V. Garg"]
@@ -380,13 +366,11 @@ title = "TAU 2015 contest on incremental timing analysis"
 venue = "ICCAD"
 year = 2015
 doi = "10.1109/iccad.2015.7372664"
-uncited = true
 
 [opentimer2]
 authors = ["T.-W. Huang", "et al."]
 venue = "IEEE TCAD"
 year = 2021
-uncited = true
 
 # Logic, SAT and compilers
 
@@ -395,26 +379,22 @@ authors = ["Testa", "Soeken", "Amarù", "De Micheli"]
 title = "Reducing the multiplicative complexity in logic networks for cryptography and security applications"
 venue = "DAC"
 year = 2019
-uncited = true
 
 [parhami]
 authors = ["Parhami"]
 title = "Computer Arithmetic: Algorithms and Hardware Designs"
-uncited = true
 
 [dragon06]
 authors = ["Aho", "Lam", "Sethi", "Ullman"]
 title = "Compilers"
 edition = "2nd ed."
 year = 2006
-uncited = true
 
 [minisat03]
 authors = ["Eén", "Sörensson"]
 title = "An Extensible SAT-solver"
 venue = "SAT 2003, LNCS 2919"
 year = 2003
-uncited = true
 
 [luby93]
 authors = ["Luby", "Sinclair", "Zuckerman"]
@@ -422,33 +402,33 @@ title = "Optimal speedup of Las Vegas algorithms"
 venue = "Information Processing Letters"
 volume = "47"
 year = 1993
-uncited = true
 
 [tseitin68]
 authors = ["Tseitin"]
 title = "On the complexity of derivation in propositional calculus"
 year = 1968
-uncited = true
 
 [sklansky60]
 authors = ["Sklansky"]
+title = "Conditional-sum addition logic"
+venue = "IRE Trans. Electronic Computers"
 year = 1960
-uncited = true
 
 [msl92]
 authors = ["Mitchell", "Selman", "Levesque"]
+title = "Hard and easy distributions of SAT problems"
 venue = "AAAI"
 year = 1992
-uncited = true
 
 [haken85]
 authors = ["Haken"]
+title = "The intractability of resolution"
+venue = "Theoretical Computer Science"
+volume = "39"
 year = 1985
-uncited = true
 
 [akpw83]
 authors = ["Allen", "Kennedy", "Porterfield", "Warren"]
 title = "Conversion of control dependence to data dependence"
 venue = "POPL"
 year = 1983
-uncited = true

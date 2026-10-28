@@ -57,7 +57,7 @@ A level's work is charged to the job before it leaves the frontier, so a spent b
 
 ## Evidence
 
-**Sources.** No held text describes this scheme, so none is cited for it. Related work, not held, not read for this code and not used as a source: the incremental update of OpenTimer v2 (T.-W. Huang et al., IEEE TCAD 2021) and the incremental timing contest TAU 2015 (J. Hu, G. Schaeffer, V. Garg, "TAU 2015 contest on incremental timing analysis", ICCAD 2015, doi 10.1109/iccad.2015.7372664).
+**Sources.** No held text describes this scheme, so none is cited for it. Related work, not held, not read for this code and not used as a source: the incremental update of OpenTimer v2 [@opentimer2] and the incremental timing contest TAU 2015 [@tau15].
 **Crates** (checked on 2026-10-28): `salsa` 0.28.5 (Apache-2.0 OR MIT) memoises queries by their inputs; a query per vertex would cost a map lookup and a dependency record per vertex and would not keep the level arrays and their single writers. `adapton` 0.3.31 is MPL-2.0. Neither is used.
 
 **Tests** (`tests/incremental.rs`, `src/incr/tests.rs`, `sc-db` `db::tests`; sky130 cells, fixed seeds):

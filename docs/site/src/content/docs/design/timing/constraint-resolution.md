@@ -10,11 +10,11 @@ A command or form that is not resolved yet is `TIM0203` and names the command an
 
 ### Units
 
-A `set_units` applies to the file it is in. A file that has values in time or capacitance and no `set_units` for them takes the unit of the Liberty source recorded in the libraries (`Library::source_units`), with the note `TIM0207` naming the file and the unit. SDC 2.2 (p9 and p15) names `set_units` and publishes no default. Libraries without a record are left out; if the rest disagree, or none has a record, the file cannot be read and it is `TIM0212`, naming the libraries and their units. A second `set_units` in a file that names another unit for the same quantity is `TIM0223` (the same unit again is fine), because values before it would change meaning. A unit name the timer does not know is `TIM0213`. Time units are s, ms, us, ns, ps and fs; capacitance units are F, mF, uF, nF, pF and fF.
+A `set_units` applies to the file it is in. A file that has values in time or capacitance and no `set_units` for them takes the unit of the Liberty source recorded in the libraries (`Library::source_units`), with the note `TIM0207` naming the file and the unit. The SDC application note [@sdc22, pp. 9 and 15] names `set_units` and publishes no default. Libraries without a record are left out; if the rest disagree, or none has a record, the file cannot be read and it is `TIM0212`, naming the libraries and their units. A second `set_units` in a file that names another unit for the same quantity is `TIM0223` (the same unit again is fine), because values before it would change meaning. A unit name the timer does not know is `TIM0213`. Time units are s, ms, us, ns, ps and fs; capacitance units are F, mF, uF, nF, pF and fF.
 
 ### Queries
 
-Wildcards are `*` and `?` (SDC 2.2 p12), matched by `sc_io::glob`. Without `-hierarchical` a pattern is matched as text against the full flat name, so `u1*` matches the pin `u1/g/A`. With `-hierarchical`, a pattern without `/` is matched against the last level of the name, at any level; a pattern with a `/` matches the end of the name. SDC 2.2 lists `-hierarchical` (Table 4, p16 and p17) and does not say how it searches, so this rule is the timer's own. A net is found by the flat name of every net that joined into it and is reported once. Hierarchical pins and cells are not objects. `-regexp` and `-nocase` are `TIM0202`.
+Wildcards are `*` and `?` ([@sdc22, p. 12]), matched by `sc_io::glob`. Without `-hierarchical` a pattern is matched as text against the full flat name, so `u1*` matches the pin `u1/g/A`. With `-hierarchical`, a pattern without `/` is matched against the last level of the name, at any level; a pattern with a `/` matches the end of the name. The note lists `-hierarchical` [@sdc22, Table 4, pp. 16 and 17] and does not say how it searches, so this rule is the timer's own. A net is found by the flat name of every net that joined into it and is reported once. Hierarchical pins and cells are not objects. `-regexp` and `-nocase` are `TIM0202`.
 
 A query with no pattern is the pattern `*` (SDC 2.2 p12). Every pattern must match: a pattern or a bare name that finds nothing is `TIM0201` with the span of the query or the name, not an empty set. A query that gives objects of a kind the command does not take is `TIM0216`. A source that names no objects of the kind is `TIM0217`. The steps of all matching in one run come out of one budget; when it is spent the run stops with `TIM0107` at the query.
 
@@ -32,7 +32,7 @@ A bare name is read by the kinds the command takes, in tiers. The kinds of one t
 
 ### Clocks
 
-`create_clock` makes a `Clock` with the period and the edges (rise, fall, and so on) in ps and the source vertices; a clock with no source is virtual and has none. A clock without `-waveform` rises at 0 and falls at half the period, with the note `TIM0215`. This default is an owner decision: SDC 2.2 gives only the syntax `[-waveform edge_list]` (p17) and no default. A name used twice, or a second clock on a source without `-add`, is `TIM0214`: the timer does not replace clocks.
+`create_clock` makes a `Clock` with the period and the edges (rise, fall, and so on) in ps and the source vertices; a clock with no source is virtual and has none. A clock without `-waveform` rises at 0 and falls at half the period, with the note `TIM0215`. This default is an owner decision: the SDC application note gives only the syntax `[-waveform edge_list]` [@sdc22, p. 17] and no default. A name used twice, or a second clock on a source without `-add`, is `TIM0214`: the timer does not replace clocks.
 
 ### I/O delays
 
@@ -46,7 +46,7 @@ Port drive is a driving cell, else an input transition, else slew 0. A driving c
 
 ## Evidence
 
-Sources: SDC 2.2 application note p9 and p15 (`set_units`), p12 (wildcards, hierarchy, default pattern), p16 and p17 (Table 4, the query flags), p21 and p23 (`-add_delay` in the I/O delay commands).
+Sources: the SDC application note [@sdc22, pp. 9 and 15] (`set_units`), [@sdc22, p. 12] (wildcards, hierarchy, default pattern), [@sdc22, Table 4, pp. 16 and 17] (the query flags), [@sdc22, pp. 21 and 23] (`-add_delay` in the I/O delay commands).
 
 Own tests (`cons/tests.rs`):
 

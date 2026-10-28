@@ -18,6 +18,6 @@ None: there is no writer. The same sources give the same exchange, Word IR and c
 
 ## Coverage
 
-The reference is IEEE Std 1800-2023. Every construct of the exchange is supported, ignored with a note, or an error.
+The reference is IEEE Std 1800-2023 [@ieee1800-2023]. Every construct of the exchange is supported, ignored with a note, or an error.
 
 See the [SystemVerilog coverage](/coverage/systemverilog/) and the codes with prefix `RTL` in the [code reference](/reference/codes/). Code: `crates/sc-frontend/`.

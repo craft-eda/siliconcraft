@@ -24,9 +24,9 @@ No crate applies: the step is arithmetic on the library sizes. No maintained Rus
 
 | Choice | Source |
 |---|---|
-| Row form (site, origin, count, step) | LEF/DEF 5.8 Language Reference (March 2020), DEF `Rows`, p. 604 |
-| Origin is the lower-left corner of the first site | Our inference. The text on p. 604 says `origX origY` is "the location of the first site in the row"; the `ROW` example of Figure 1-18 (p. 75) is consistent with it. |
-| `N` and `FS` as the row orientations | The text says "Applications typically create only N (or FS for flipped) row orientations for horizontal standard cell rows" (chapter 1, the lead-in before Example 1-6, p. 43) |
+| Row form (site, origin, count, step) | [@lefdef58, p. 604] (DEF `Rows`) |
+| Origin is the lower-left corner of the first site | Our inference. The text [@lefdef58, p. 604] says `origX origY` is "the location of the first site in the row"; the `ROW` example [@lefdef58, Figure 1-18, p. 75] is consistent with it. |
+| `N` and `FS` as the row orientations | The text says "Applications typically create only N (or FS for flipped) row orientations for horizontal standard cell rows" ([@lefdef58, chapter 1, the lead-in before Example 1-6, p. 43]) |
 | Alternation starting with `N` on the bottom row | Our convention. The text names the two orientations, not their order. |
 | Utilisation, aspect ratio, margin | No published default; required parameters |
 | Margin rounded up to whole sites and rows | Proposed, so the core origin is on the site grid |

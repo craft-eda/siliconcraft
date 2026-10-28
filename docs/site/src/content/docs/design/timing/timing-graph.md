@@ -43,11 +43,11 @@ Vertices are numbered by level, then by source pin ID, so a level is a contiguou
 
 ### Levels
 
-The level of a vertex is the length of the longest path of counting arcs that ends at it, found by counting in-degrees (Kahn62) one level at a time. An arc counts unless it is a check, is cut or is disabled. A cut arc is timed; it only starts a path. The latch rule follows spec section 6: latch data to output is outside the levels, so a latch never forms a loop.
+The level of a vertex is the length of the longest path of counting arcs that ends at it, found by counting in-degrees ([@kahn62]) one level at a time. An arc counts unless it is a check, is cut or is disabled. A cut arc is timed; it only starts a path. The latch rule follows spec section 6: latch data to output is outside the levels, so a latch never forms a loop.
 
 ### Loops
 
-Loops are the strongly connected components of the counting arcs with more than one vertex, or with an arc from a vertex to itself (Tarjan72, iterative with an explicit stack). Each is broken at its arc with the lowest `(source ID of the start pin, arc ID)`: the arc is disabled and `TIM0103` (warning) lists the pins of the loop in order, from the start pin through the shortest way back, and the disabled arc. Breaking one arc can leave a smaller loop in the same component, so the search repeats until none is left; each break has its own warning. Paths through a disabled arc are not timed.
+Loops are the strongly connected components of the counting arcs with more than one vertex, or with an arc from a vertex to itself ([@tarjan72], iterative with an explicit stack). Each is broken at its arc with the lowest `(source ID of the start pin, arc ID)`: the arc is disabled and `TIM0103` (warning) lists the pins of the loop in order, from the start pin through the shortest way back, and the disabled arc. Breaking one arc can leave a smaller loop in the same component, so the search repeats until none is left; each break has its own warning. Paths through a disabled arc are not timed.
 
 ### Values
 
@@ -96,7 +96,7 @@ Both passes charge the job once per level with the number of its vertices. The s
 
 ## Evidence
 
-Sources: A. B. Kahn, "Topological sorting of large networks", CACM 5(11):558-562, 1962, doi 10.1145/368996.369025 (levels); R. Tarjan, "Depth-First Search and Linear Graph Algorithms", SIAM J. Comput. 1(2):146-160, 1972, doi 10.1137/0201010 (loops); the SDC 2.2 application note p12 (the wildcards `*` and `?`, matched across levels as text).
+Sources: [@kahn62] (levels); [@tarjan72] (loops); the SDC application note [@sdc22, p. 12] (the wildcards `*` and `?`, matched across levels as text).
 
 Own tests:
 

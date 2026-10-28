@@ -5,6 +5,10 @@ description: Citations, diagrams, interactive figures and the capability matrix.
 
 Design pages live in `docs/site/src/content/docs/design/`. A page is Markdown (`.md`), or MDX (`.mdx`) when it uses a component. `cargo xtask docs` checks the citations and the capability matrix; `cargo xtask ci` runs it as part of the docs build.
 
+## Where a page goes
+
+The design pages are in seven groups, one directory each: `platform`, `formats-and-io`, `frontend-and-synthesis`, `library-and-delay`, `timing`, `floorplan-and-placement` and `tools-and-ui`. Each group has an `index.md` with a diagram of how its pieces fit and a list of its pages in reading order; the top `design/index.md` has the flow of the whole tool. A new page goes into the group whose data it describes, is added to the sidebar list of that group in `docs/site/astro.config.ts`, and to the reading order of the group page. Link to a page by its full path, such as `/design/timing/timing-graph/`. The site build fails on a broken internal link or anchor.
+
 ## Citations
 
 Every published source is an entry of `docs/references.toml`, one table per key:
@@ -64,7 +68,7 @@ The diagram is drawn in the browser, in the colours of the current theme. Withou
 Components are React files in `docs/site/src/components/`. A page that uses one is `.mdx`, imports it below the front matter and renders it with a client directive:
 
 ```mdx
-import PrimDijkstra from "../../../components/PrimDijkstra.tsx";
+import PrimDijkstra from "../../../../components/PrimDijkstra.tsx";
 
 <PrimDijkstra client:visible />
 ```

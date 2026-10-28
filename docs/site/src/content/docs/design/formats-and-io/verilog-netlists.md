@@ -6,11 +6,11 @@ title: Verilog netlists
 
 The Verilog reader, loader and writer handle structural gate-level netlists. These rules are fixed:
 
-- **Exact widths.** A connection or an `assign` whose two sides differ in width is an error (`VLG0104`). The padding and truncation of the language standard (IEEE 1800-2023 cl. 10.7) are not applied. Library cell pins are one bit wide.
+- **Exact widths.** A connection or an `assign` whose two sides differ in width is an error (`VLG0104`). The padding and truncation of the language standard ([@ieee1800-2023, clause 10.7]) are not applied. Library cell pins are one bit wide.
 - **Join name.** An `assign` of a net to a net joins the two before any row exists. The joined net keeps the name of the first port that is in the class, or else the name of the left side. A note (`VLG0113`) counts the bits that lost their name.
 - **Stub modules.** A module whose name is a library cell and that has only port and direction declarations is a stub. The loader drops it and uses the library cell, with a note (`VLG0116`). A module with that name and any instance, assign or wire is an error (`VLG0117`).
 - **Size limit.** `MAX_NET_BITS = 1 << 26` (67,108,864). A load that would make more net bits, port rows, pin rows and assign bits than that fails with `VLG0006` before it makes the rows.
-- **Net declaration assignment.** `wire w = b;` is supported and means the same as `wire w; assign w = b;` (IEEE 1800-2023 cl. 10.3.1). It follows the same width and join rules.
+- **Net declaration assignment.** `wire w = b;` is supported and means the same as `wire w; assign w = b;` ([@ieee1800-2023, clause 10.3.1]). It follows the same width and join rules.
 - **Uniquify.** `design.uniquify` visits instances in ascending ID order. The lowest instance of a shared module keeps the original; each later instance gets a copy named `<name>_<k>`, with the smallest `k >= 1` that no live module and no library cell uses.
 
 ## Evidence

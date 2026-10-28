@@ -16,6 +16,6 @@ Reading a design that was built from DEF, writing it as 5.8, and reading that fi
 
 ## Coverage
 
-The versions are 5.7, 5.8 and 6.0. Every construct is supported, ignored with a note, or an error; ignored and unknown constructs give one folded diagnostic with a count (`DEF0003`, `DEF0004`).
+The versions are 5.7, 5.8 [@lefdef58] and 6.0. Every construct is supported, ignored with a note, or an error; ignored and unknown constructs give one folded diagnostic with a count (`DEF0003`, `DEF0004`).
 
 See the [DEF coverage](/coverage/def/), which also lists what the writer emits, and the codes with prefix `DEF` in the [code reference](/reference/codes/). Code: `crates/sc-io/src/def/`.

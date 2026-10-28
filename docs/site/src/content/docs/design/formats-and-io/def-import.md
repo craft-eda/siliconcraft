@@ -23,7 +23,7 @@ Rulings that the loader applies:
 - **Untyped `REGION` is Inclusive.** A region with no `TYPE` is an inclusive region; `FENCE` and `GUIDE` map to their own kinds.
 - **`SOFT` and `PARTIAL`.** `PARTIAL n` stores the density `n`. `SOFT` is a soft placement blockage. DEF 6.0 gives `SOFT` a `maxDensity`; the database has no density for it, so a value below 100 is dropped with a note (`DEF0127`).
 - **`POWER` and `GROUND` nets are plain nets.** The loader does not make them constants and notes them (`DEF0124`). Only a net that a Verilog `1'b0` or `1'b1` made is a constant.
-- **`%` is a one-character wildcard** in a group member, and `*` matches any run (5.8 p536). A backslash makes either one literal. `?` is a plain character.
+- **`%` is a one-character wildcard** in a group member, and `*` matches any run ([@lefdef58, p. 536]). A backslash makes either one literal. `?` is a plain character.
 - **`DIVIDERCHAR`.** In annotate mode the divider of the file becomes `/`, the divider of the database, before names are compared. In build mode names are stored as written, and a note (`DEF0132`) counts the names that contain a divider other than `/`: the writer always declares `/`, so such a name does not round-trip.
 - **Rows.** `ROW DO a BY b` with both values above 1 is `DEF0005`. The database stores a row as a count and a step along the row, so a row of more than one site needs a STEP along it and none across it, else `DEF0002`. A row of one site is horizontal, whatever its STEP says.
 - **`UNPLACED` wins.** In annotate mode a component that the file marks `UNPLACED` unplaces an instance the netlist had placed, with a note (`DEF0130`).
@@ -49,14 +49,14 @@ Reading the written file with the same libraries gives an equal design for 5.8. 
 
 - [Step contracts](/design/tools-and-ui/step-contracts/) say a contract is static and per command, and the `Fact` vocabulary has `placed` as one fact. A file cannot change what a command provides, so the placed check is a second command.
 - Build mode and annotate mode follow the two flows in use: a placed DEF alone (benchmarks), and Verilog plus DEF (synthesis output with a floorplan). Choosing from the design avoids a parameter that could disagree with it.
-- The reference pages, checked against the local copy of LEF/DEF 5.8 and 6.0:
-  - the defaults of `DIVIDERCHAR` (`/`) and `BUSBITCHARS` (`[]`): 5.8 p535;
-  - `*` matches any run and `%` any single character in `GROUPS` and `SPECIALNETS` member names, and a backslash makes either one literal: 5.8 p536 and p537; `?` is a plain character: p535 allows it in names and p536 does not list it among the special characters;
-  - a region with no `TYPE` is placed inside, and other cells may be inside too: 5.8 p604;
-  - `ROW DO` needs one of its two values to be 1, and a row of one site is horizontal: 5.8 p605;
-  - two corners of a rectangle in any order (the reference says it for `DIEAREA`): 5.8 p552;
-  - the units rule: 5.8 p644;
-  - `SOFT` with a density: 6.0 p549.
+- The reference pages, checked against the local copy of LEF/DEF 5.8 [@lefdef58] and 6.0:
+  - the defaults of `DIVIDERCHAR` (`/`) and `BUSBITCHARS` (`[]`): [@lefdef58, p. 535];
+  - `*` matches any run and `%` any single character in `GROUPS` and `SPECIALNETS` member names, and a backslash makes either one literal: [@lefdef58, pp. 536 and 537]; `?` is a plain character: [@lefdef58, p. 535] allows it in names and [@lefdef58, p. 536] does not list it among the special characters;
+  - a region with no `TYPE` is placed inside, and other cells may be inside too: [@lefdef58, p. 604];
+  - `ROW DO` needs one of its two values to be 1, and a row of one site is horizontal: [@lefdef58, p. 605];
+  - two corners of a rectangle in any order (the reference says it for `DIEAREA`): [@lefdef58, p. 552];
+  - the units rule: [@lefdef58, p. 644];
+  - `SOFT` with a density: LEF/DEF 6.0, p. 549.
 - Tests run on a hand-written DEF of sky130 high-density cells (`crates/sc-io/testdata/def/sky130_small.def`: site `unithd`, tracks on `met1` and `met2`, 20 components, 7 pins, 20 nets, a blockage, a region and a group). They read it in build mode, annotate a flat Verilog netlist with a constant net, write 5.8 and read it back to an equal design, and check that a failed read leaves the epoch and the undo stack as they were.
 
 ## Revisit when

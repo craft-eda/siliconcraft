@@ -10,7 +10,7 @@ Layer 1. It may use `sc-db`, its same-layer exception.
 - the model,
 - the checkpoint extension (value `BIT`),
 - the verifier,
-- AIGER 1.9 reading, writing and conversion.
+- AIGER 1.9 [@aiger11] reading, writing and conversion.
 
 It depends on `sc-api`, `sc-core`, `sc-db` and `serde_json`. Codes use the prefix `BIT`.
 
