@@ -14,7 +14,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 /// The version of the row layout. A change of a field's meaning needs a new version.
-pub(crate) const SCHEMA_VERSION: u32 = 1;
+pub(crate) const SCHEMA_VERSION: u32 = 2;
 
 /// The directory of the result files, relative to the workspace root.
 pub(crate) const RESULTS_DIR: &str = "bench/results/corpus/pulp";
@@ -96,14 +96,23 @@ pub(crate) struct Row {
     /// The cell count estimate of the manifest.
     pub cells_estimate: u64,
     pub status: Status,
+    /// The Slang options of the package for this variant.
+    pub slang_args: Vec<String>,
+    /// Whether the tool read the variant with them (our frontend has no form of them).
+    pub slang_args_applied: bool,
     /// What the measured process reported.
     pub outcome: Outcome,
     /// The exit code of the measured process, when it exited.
     pub exit_code: Option<i32>,
+    /// The signal that ended the measured process, when one did.
+    pub signal: Option<i32>,
     pub wall_s: f64,
-    /// The largest sum of the resident sets of the measured process and its descendants, read
-    /// every 100 ms, or the largest high-water mark of one of them when that is larger.
-    pub peak_rss_mib: u64,
+    /// `ru_maxrss` of the process tree: the largest resident set of any single process of it.
+    pub max_rss_mib: u64,
+    /// The largest sum of the resident sets of the tree in one 100 ms sample.
+    pub sampled_peak_mib: u64,
+    /// Processes still running after the measured process ended, which the harness killed.
+    pub leftover_processes: u64,
     /// `/proc/loadavg` (1, 5, 15 minutes) before and after.
     pub loadavg_start: String,
     pub loadavg_end: String,
@@ -213,7 +222,7 @@ impl Sweep {
         let mut s = String::new();
         let _ = writeln!(
             s,
-            "variant\tstatus\twall_s\tpeak_mib\tload\tword_ops\tregs\tfirst_error"
+            "variant\tstatus\twall_s\tmax_rss_mib\tload\tword_ops\tregs\tfirst_error"
         );
         for r in &self.rows {
             let ops = r.outcome.word.map_or("-".to_owned(), |w| w.ops.to_string());
@@ -227,7 +236,7 @@ impl Sweep {
                 r.design_id,
                 r.status.as_str(),
                 r.wall_s,
-                r.peak_rss_mib,
+                r.max_rss_mib,
                 r.loadavg_start,
                 r.outcome.first_error.as_deref().unwrap_or("-")
             );
@@ -313,6 +322,8 @@ mod tests {
             design_id: format!("pulp/{id}"),
             cells_estimate: 20_000,
             status,
+            slang_args: vec!["--ignore-assertions".into()],
+            slang_args_applied: false,
             outcome: Outcome {
                 status: Some(status),
                 error_codes: codes.iter().map(|(c, n)| ((*c).to_owned(), *n)).collect(),
@@ -327,8 +338,11 @@ mod tests {
                 ..Outcome::default()
             },
             exit_code: Some(0),
+            signal: None,
             wall_s: 1.25,
-            peak_rss_mib: 300,
+            max_rss_mib: 300,
+            sampled_peak_mib: 310,
+            leftover_processes: 0,
             loadavg_start: "1.00 2.00 3.00".into(),
             loadavg_end: "1.10 2.00 3.00".into(),
             log: "out/corpus/x.log".into(),
@@ -386,19 +400,19 @@ mod tests {
     #[test]
     fn a_wrong_schema_version_or_field_is_rejected() {
         let mut s = sweep();
-        s.schema_version = 2;
+        s.schema_version = 3;
         assert_eq!(
             s.text().unwrap_err().to_string(),
-            "sweep schema version 2 is not 1"
+            "sweep schema version 3 is not 2"
         );
         let text =
             sweep()
                 .text()
                 .unwrap()
-                .replacen("\"schema_version\": 1", "\"schema_version\": 0", 1);
+                .replacen("\"schema_version\": 2", "\"schema_version\": 1", 1);
         assert_eq!(
             Sweep::parse(&text).unwrap_err().to_string(),
-            "sweep schema version 0 is not 1"
+            "sweep schema version 1 is not 2"
         );
         let text = sweep()
             .text()

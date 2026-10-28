@@ -7,11 +7,12 @@
 //! tree is killed. Our frontend runs as `xtask bench corpus elaborate-one`, which writes its
 //! outcome as JSON; Yosys runs as the package's `make elaborate`, whose log gives the outcome.
 
+#[cfg(test)]
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
@@ -20,6 +21,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::filelist;
 use super::manifest::{MANIFEST, Manifest, Variant, generate};
+use super::proctree::{Killed, Measured};
 use super::results::{
     Machine, Outcome, RESULTS_DIR, Row, SCHEMA_VERSION, Skipped, Status, Sweep, WordSize, utc_stamp,
 };
@@ -162,15 +164,33 @@ fn severity(s: Severity) -> &'static str {
 // ---------------------------------------------------------------------------------------
 // The Yosys log
 
-/// The outcome of a `make elaborate` log: the error lines of slang (`file:line:col: error:`)
-/// and Yosys (`ERROR:`), and the cell count of the last `stat`.
+/// Whether `line` is a slang diagnostic of severity error as the slang text client prints it:
+/// `<file>:<line>:<column>: error: <message>`, from the first column.
+pub(crate) fn is_slang_error(line: &str) -> bool {
+    let Some((loc, _)) = line.split_once(": error: ") else {
+        return false;
+    };
+    let mut parts = loc.rsplitn(3, ':');
+    let (Some(col), Some(row), Some(file)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    digits(col) && digits(row) && !file.is_empty() && !file.contains(char::is_whitespace)
+}
+
+/// Whether `line` is a Yosys error: `ERROR: ` from the first column, as `log_error` prints it.
+pub(crate) fn is_yosys_error(line: &str) -> bool {
+    line.starts_with("ERROR: ")
+}
+
+/// The outcome of a `make elaborate` log: the error lines of slang and Yosys in their own
+/// formats ([`is_slang_error`], [`is_yosys_error`]), and the cell count of the last `stat`.
 pub(crate) fn yosys_outcome(log: &str, exit_ok: bool) -> Outcome {
     let mut o = Outcome::default();
     for line in log.lines() {
-        let t = line.trim();
-        let kind = if t.starts_with("ERROR:") {
+        let kind = if is_yosys_error(line) {
             Some("yosys")
-        } else if t.contains(": error: ") {
+        } else if is_slang_error(line) {
             Some("slang")
         } else {
             None
@@ -178,21 +198,23 @@ pub(crate) fn yosys_outcome(log: &str, exit_ok: bool) -> Outcome {
         if let Some(k) = kind {
             *o.error_codes.entry(k.to_owned()).or_default() += 1;
             if k == "slang"
-                && let Some(name) = slang_option_name(t)
+                && let Some(name) = slang_option_name(line)
             {
                 *o.slang.entry(name).or_default() += 1;
             }
             if o.first_error.is_none() {
-                o.first_error = Some(short(t));
+                o.first_error = Some(short(line));
             }
         }
-        if let Some(n) = cells_of_stat_line(t) {
+        if let Some(n) = cells_of_stat_line(line.trim()) {
             o.reference_cells = Some(n);
         }
     }
     // `make` reports a recipe killed by a signal as `Error 128+N`; SIGKILL from outside the
     // harness (the system's out-of-memory handling) is 137.
-    let killed = log.lines().any(|l| l.contains("] Error 137"));
+    let killed = log
+        .lines()
+        .any(|l| l.starts_with("make: ") && l.ends_with("] Error 137"));
     o.status = Some(if killed {
         if o.first_error.is_none() {
             o.first_error = Some("Yosys was killed by SIGKILL from outside the harness".to_owned());
@@ -221,134 +243,6 @@ fn cells_of_stat_line(t: &str) -> Option<u64> {
     let mut w = t.split_whitespace();
     let n = w.next()?.parse().ok()?;
     (w.next()? == "cells" && w.next().is_none()).then_some(n)
-}
-
-// ---------------------------------------------------------------------------------------
-// Measuring a process tree
-
-/// `(pid, parent pid)` of every process.
-fn processes() -> Vec<(u32, u32)> {
-    let mut out = Vec::new();
-    let Ok(dir) = std::fs::read_dir("/proc") else {
-        return out;
-    };
-    for e in dir.flatten() {
-        let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else {
-            continue;
-        };
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            continue;
-        };
-        if let Some(ppid) = parent_of_stat(&stat) {
-            out.push((pid, ppid));
-        }
-    }
-    out
-}
-
-/// The parent pid of a `/proc/<pid>/stat` line (the field after the state, after the name in
-/// parentheses, which may hold spaces).
-pub(crate) fn parent_of_stat(stat: &str) -> Option<u32> {
-    let rest = &stat[stat.rfind(')')? + 1..];
-    rest.split_whitespace().nth(1)?.parse().ok()
-}
-
-/// `root` and its descendants.
-pub(crate) fn tree(root: u32, procs: &[(u32, u32)]) -> Vec<u32> {
-    let mut out = vec![root];
-    let mut i = 0;
-    while i < out.len() {
-        let p = out[i];
-        out.extend(procs.iter().filter(|(_, pp)| *pp == p).map(|(c, _)| *c));
-        i += 1;
-    }
-    out
-}
-
-/// The resident set and its high-water mark of `pid` in KiB.
-fn rss_kib(pid: u32) -> (u64, u64) {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
-    let field = |name: &str| -> u64 {
-        text.lines()
-            .find(|l| l.starts_with(name))
-            .and_then(|l| l.split_whitespace().nth(1)?.parse().ok())
-            .unwrap_or(0)
-    };
-    (field("VmRSS:"), field("VmHWM:"))
-}
-
-/// Kills every process of `pids`.
-fn kill_all(pids: &[u32]) {
-    let args: Vec<String> = pids.iter().map(u32::to_string).collect();
-    let _ = Command::new("kill")
-        .arg("-KILL")
-        .args(&args)
-        .stderr(Stdio::null())
-        .status();
-}
-
-/// What the harness saw of one process tree. `peak_kib` is the largest sum of the resident
-/// sets read, or the largest high-water mark of a single process when that is larger.
-struct Measured {
-    status: Option<Status>,
-    exit_code: Option<i32>,
-    exit_ok: bool,
-    wall: Duration,
-    peak_kib: u64,
-}
-
-/// Runs `cmd` with its output in `log`, within the limits.
-#[allow(
-    clippy::disallowed_methods,
-    reason = "wall time is a measured result here"
-)]
-fn measure(mut cmd: Command, log: &Path, timeout: Duration, cap_kib: u64) -> Result<Measured> {
-    let file =
-        std::fs::File::create(log).with_context(|| format!("cannot create {}", log.display()))?;
-    cmd.stdout(file.try_clone()?)
-        .stderr(file)
-        .stdin(Stdio::null());
-    let start = Instant::now();
-    let mut child = cmd.spawn().context("cannot start the measured process")?;
-    let pid = child.id();
-    let mut peak = 0;
-    let mut killed = None;
-    let mut last_tree = vec![pid];
-    loop {
-        if let Some(st) = child.try_wait()? {
-            // The worker can outlive a killed parent; make sure nothing is left.
-            if killed.is_some() {
-                kill_all(&last_tree);
-            }
-            return Ok(Measured {
-                status: killed,
-                exit_code: st.code(),
-                exit_ok: st.success(),
-                wall: start.elapsed(),
-                peak_kib: peak,
-            });
-        }
-        let t = tree(pid, &processes());
-        let mem: Vec<(u64, u64)> = t.iter().map(|p| rss_kib(*p)).collect();
-        let rss: u64 = mem.iter().map(|m| m.0).sum();
-        // The sum of the resident sets, or the high-water mark of one process when that is
-        // larger (a short peak between two reads).
-        peak = peak
-            .max(rss)
-            .max(mem.iter().map(|m| m.1).max().unwrap_or(0));
-        last_tree.clone_from(&t);
-        if killed.is_none() {
-            if start.elapsed() >= timeout {
-                killed = Some(Status::Timeout);
-            } else if rss > cap_kib {
-                killed = Some(Status::MemoryCap);
-            }
-            if killed.is_some() {
-                kill_all(&t);
-            }
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -480,7 +374,8 @@ fn writable_copy(root: &Path, pkg: &Path, version: &str) -> Result<PathBuf> {
     Ok(dst)
 }
 
-/// Runs one variant within the limits and makes its row.
+/// Runs one variant within the limits and makes its row. The command runs under the hidden
+/// `bench corpus measure` (a fresh process, see `proctree`), which writes the measurement.
 fn run_variant(
     root: &Path,
     o: &Options,
@@ -491,60 +386,86 @@ fn run_variant(
 ) -> Result<Row> {
     let log = logs.join(format!("{}.log", v.id));
     let json = logs.join(format!("{}.json", v.id));
-    let cmd = match &yosys_dir {
-        None => {
-            let mut c = Command::new(exe);
-            c.args([
-                "bench",
-                "corpus",
-                "elaborate-one",
-                "--variant",
-                &v.id,
-                "--out",
-            ])
-            .arg(&json)
-            .current_dir(root);
-            c
-        }
-        Some((bin, copy)) => {
-            let mut c = Command::new("make");
-            c.arg("-C")
-                .arg(copy)
-                .arg("elaborate")
-                .arg(format!("DESIGN={}", v.id))
-                .arg(format!("YOSYS_COMMAND={bin}"));
-            c
-        }
+    let measured = logs.join(format!("{}.measure.json", v.id));
+    let argv: Vec<String> = match yosys_dir {
+        None => vec![
+            exe.to_string_lossy().into_owned(),
+            "bench".into(),
+            "corpus".into(),
+            "elaborate-one".into(),
+            "--variant".into(),
+            v.id.clone(),
+            "--out".into(),
+            json.to_string_lossy().into_owned(),
+        ],
+        Some((bin, copy)) => vec![
+            "make".into(),
+            "-C".into(),
+            copy.to_string_lossy().into_owned(),
+            "elaborate".into(),
+            format!("DESIGN={}", v.id),
+            format!("YOSYS_COMMAND={bin}"),
+        ],
     };
     println!("run {} ({} cells)", v.id, v.size);
     let load_start = load_average();
-    let got = measure(
-        cmd,
-        &log,
-        Duration::from_secs(o.timeout_s),
-        o.mem_cap_mib * 1024,
-    )?;
+    let st = Command::new(exe)
+        .args(["bench", "corpus", "measure", "--timeout"])
+        .arg(o.timeout_s.to_string())
+        .arg("--cap-kib")
+        .arg((o.mem_cap_mib * 1024).to_string())
+        .arg("--log")
+        .arg(&log)
+        .arg("--out")
+        .arg(&measured)
+        .arg("--")
+        .args(&argv)
+        .current_dir(root)
+        .status()
+        .context("cannot start `bench corpus measure`")?;
     let load_end = load_average();
+    let got: Measured = read(&measured)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .with_context(|| format!("`bench corpus measure` gave no measurement ({st})"))?;
+    let exit_ok = got.exit_code == Some(0);
     let mut outcome = match o.tool {
         Tool::Sc => std::fs::read_to_string(&json)
             .ok()
             .and_then(|t| serde_json::from_str::<Outcome>(&t).ok())
             .unwrap_or_default(),
-        Tool::Yosys => yosys_outcome(&read(&log).unwrap_or_default(), got.exit_ok),
+        Tool::Yosys => yosys_outcome(&read(&log).unwrap_or_default(), exit_ok),
     };
-    let status = got.status.or(outcome.status).unwrap_or(Status::Crash);
+    let status = match (got.killed, got.signal) {
+        (Some(Killed::Timeout), _) => Status::Timeout,
+        (Some(Killed::MemoryCap), _) => Status::MemoryCap,
+        (None, Some(_)) => Status::Crash,
+        (None, None) => outcome.status.unwrap_or(Status::Crash),
+    };
     if status == Status::Crash && outcome.first_error.is_none() {
-        let text = read(&log).unwrap_or_default();
-        outcome.first_error = text.lines().rev().find(|l| !l.trim().is_empty()).map(short);
+        outcome.first_error = Some(match got.signal {
+            Some(sig) => format!("ended by signal {sig}"),
+            None => read(&log)
+                .unwrap_or_default()
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .map_or_else(|| "no outcome".to_owned(), short),
+        });
     }
     let row = Row {
         design_id: format!("pulp/{}", v.id),
         cells_estimate: v.cells,
         status,
+        slang_args: v.slang_args.clone(),
+        slang_args_applied: o.tool == Tool::Yosys,
         outcome,
         exit_code: got.exit_code,
-        wall_s: (got.wall.as_secs_f64() * 10.0).round() / 10.0,
-        peak_rss_mib: got.peak_kib / 1024,
+        signal: got.signal,
+        wall_s: (got.wall_s * 10.0).round() / 10.0,
+        max_rss_mib: got.max_rss_kib / 1024,
+        sampled_peak_mib: got.sampled_peak_kib / 1024,
+        leftover_processes: got.leftover,
         loadavg_start: load_start,
         loadavg_end: load_end,
         log: log
@@ -557,7 +478,7 @@ fn run_variant(
         "  {} {:.1} s {} MiB {}",
         row.status.as_str(),
         row.wall_s,
-        row.peak_rss_mib,
+        row.max_rss_mib,
         row.outcome.first_error.as_deref().unwrap_or("")
     );
     Ok(row)
@@ -642,17 +563,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_parent_pid_is_read_after_the_name() {
-        assert_eq!(parent_of_stat("12 (a b) S 7 12 12 0"), Some(7));
-        assert_eq!(parent_of_stat("12 (x) y) R 1 2"), Some(1));
-        assert_eq!(parent_of_stat("garbage"), None);
-    }
-
-    #[test]
-    fn the_tree_holds_all_descendants_only() {
-        let procs = [(1, 0), (10, 1), (11, 10), (12, 11), (20, 1), (13, 10)];
-        assert_eq!(tree(10, &procs), [10, 11, 13, 12]);
-        assert_eq!(tree(20, &procs), [20]);
+    fn errors_are_matched_in_the_tools_own_format_only() {
+        assert!(is_slang_error(
+            "../../main/a.sv:3:5: error: unknown module 'x'"
+        ));
+        assert!(is_slang_error("a.sv:12:1: error: x [-Wfoo]"));
+        // Printed by the design or the flow, not a slang diagnostic.
+        assert!(!is_slang_error("Design says: error: bad thing"));
+        assert!(!is_slang_error("  a.sv:3:5: error: indented"));
+        assert!(!is_slang_error("a.sv:3: error: no column"));
+        assert!(!is_slang_error("a.sv:x:5: error: not a line"));
+        assert!(!is_slang_error("a.sv:3:5: warning: only a warning"));
+        assert!(is_yosys_error("ERROR: Module `x' not found!"));
+        assert!(!is_yosys_error("  ERROR: printed by a $display"));
+        assert!(!is_yosys_error("Info: ERROR: in a message"));
+        let log = "Design says: error: bad thing\n  ERROR: printed\n      12 cells\n";
+        let o = yosys_outcome(log, true);
+        assert_eq!(o.status, Some(Status::Ok));
+        assert_eq!(o.error_codes, BTreeMap::new());
+        assert_eq!(o.reference_cells, Some(12));
     }
 
     #[test]

@@ -8,6 +8,7 @@
 mod elaborate;
 pub(crate) mod filelist;
 pub(crate) mod manifest;
+mod proctree;
 pub(crate) mod results;
 
 use std::path::{Path, PathBuf};
@@ -53,6 +54,22 @@ pub enum Action {
         #[arg(long)]
         dry: bool,
     },
+    /// Runs a command as a measured process tree, for `elaborate`: writes the measurement as
+    /// JSON. Runs in its own process because the child rusage covers every child it reaped.
+    #[command(hide = true)]
+    Measure {
+        #[arg(long)]
+        timeout: u64,
+        #[arg(long)]
+        cap_kib: u64,
+        #[arg(long)]
+        log: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// The command and its arguments.
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
     /// One variant through our frontend, for `elaborate`: writes its outcome as JSON.
     #[command(hide = true)]
     ElaborateOne {
@@ -94,10 +111,25 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             },
         ),
         Action::ElaborateOne { variant, out } => elaborate::one(root, variant, out),
+        Action::Measure {
+            timeout,
+            cap_kib,
+            log,
+            out,
+            argv,
+        } => proctree::run(
+            argv,
+            log,
+            out,
+            proctree::Limits {
+                timeout: std::time::Duration::from_secs(*timeout),
+                cap_kib: *cap_kib,
+            },
+        ),
     }
 }
 
-/// Whether `t` is a valid tool name (for `clap`).
+/// The name of the tool as `--tool` takes it.
 impl std::fmt::Display for Tool {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let v = self.to_possible_value();
