@@ -2,6 +2,8 @@
 title: Tie cells
 ---
 
+import TieCells from "../../../../components/TieCells.tsx";
+
 ## Decision
 
 `synth.insert_ties` moves every load off the constant nets of the design. DEF and Bookshelf cannot write such a net (`DEF0205`, `BKS0205`), so a Verilog netlist with `1'b0` or `1'b1` needs this step before `io.write_def` or `io.write_bookshelf`.
@@ -18,6 +20,24 @@ title: Tie cells
 - **Idempotent.** Once no pin is on a constant net there is nothing to do: the second run reports zero ties and does not commit, so the epoch does not change.
 - **Failures change nothing.** Every check runs on the snapshot, before the transaction is opened.
 - **After the step.** The emptied constant nets stay in the design. Each DEF write notes them as `DEF0211`, a constant net without connections.
+
+Every check runs on the snapshot before the transaction opens:
+
+```mermaid
+flowchart TD
+  loads["Find loads on constant nets"] --> knob["Check every tie.cell entry"]
+  knob --> gate{"Any error so far?"}
+  gate -->|"driver: APP0903, entry: APP0902"| stop["Report, change nothing"]
+  gate -->|"no"| choose["Cell per value: tie.cell, else by function"]
+  choose -->|"APP0901 or APP0902"| stop
+  choose --> cut["Cut the loads of each module and value at the output limit"]
+  cut --> pair["Pair groups when one cell serves both values"]
+  pair --> apply["Add instances and nets, move the loads"]
+```
+
+The figure shows the choice by function for a few cells and the cut for one module. Change `tie.cell`, the output limit or `tie.max_fanout`.
+
+<TieCells client:visible />
 
 No crate applies: the step is a loop over nets and a cell lookup in the compiled library.
 

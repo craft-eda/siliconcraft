@@ -2,9 +2,26 @@
 title: SDC reader
 ---
 
+import SdcScope from "../../../../components/SdcScope.tsx";
+
 ## Decision
 
 SDC is Tcl syntax [@sdc22, p. 7], not full Tcl. The SDC reader has no Tcl interpreter. A scanner finds the commands, words and brackets; an evaluator turns each command into a name and a list of evaluated words. The subset is: words in braces (literal), quotes and bare words (with `$name`, `${name}` and bracket substitution), `set name value`, and brackets that hold one object query (`get_ports`, `get_pins`, `get_cells`, `get_nets`, `get_clocks`, `all_inputs`, `all_outputs`, `all_registers`), one `list` or one numeric `expr`. Anything else is an error with a span, and evaluation goes on at the next command, so one run reports every problem. After a scanner error the reader resumes at the next newline or `;`.
+
+Each evaluated command is looked up in the construct table, which decides what happens to it:
+
+```mermaid
+flowchart TD
+  text["SDC text"] --> scan["Scanner: commands, words, brackets"]
+  scan --> eval["Evaluator: variables, queries, list, expr"]
+  eval --> look{"Construct table row of the command"}
+  look -->|"no row"| e4["Error SDC0004"]
+  look -->|"Error"| e2["Error SDC0002"]
+  look -->|"Ignored"| n3["Note SDC0003"]
+  look -->|"Warned"| w15["Warning SDC0015"]
+  look -->|"Supported"| parse["Command parser"]
+  parse --> model["Constraint model"]
+```
 
 `list a b ...` gives the same value as the braced list with those elements: an element with white space, a leading brace or quote, or no text is written in braces, and an element with an unbalanced brace or a backslash is `SDC0002`, because Tcl escapes it and the list splitter reads no escapes. Queries in a `list` stay queries in order; text and queries cannot be mixed. A `list` as a command is `SDC0002`, like `expr`.
 
@@ -18,6 +35,10 @@ Hierarchy. SDC makes the current instance the reference point of every object na
 - Below the top, a `get_cells`, `get_pins` or `get_nets` query without `-regexp`, `-nocase` and `-hierarchical` gets the instance path in front of each pattern. Everything else is `SDC0016`: `get_ports`, `get_clocks`, `all_inputs`, `all_outputs`, `all_registers`, `current_design`, the three flags, a pattern that begins with the separator, and a bare name, because a bare name has no kind until a command reads it (clock names count as bare names). A query that a variable holds keeps the instance it was made in; the text of a variable is a plain string and resolves where it is used.
 - `set_hierarchy_separator separator` takes one of `/ @ ^ # . |` [@sdc22, p. 12], anything else is `SDC0005`. `-hsc separator` on `get_pins`, `get_nets` and `all_registers` ([@sdc22, Table 4, pp. 16 and 17]) sets it for one query. The patterns of `get_cells`, `get_pins` and `get_nets` written with another separator are rewritten to `/`. Everything that could be misread is `SDC0017`, because the reader cannot tell a level boundary from part of a name: a pattern with a `/` or a backslash, a `-regexp` pattern, a port or clock name with `/`, a backslash or the separator, and any bare name with one of them (a bare name may be a port or a clock, so it is never rewritten).
 - The instance path counts against the copy budget at each change and each use, with a fixed cost per level, so a long path repeated in many queries stops with `SDC0009`; messages show at most 60 bytes of it. `-hsc` twice is `SDC0014`.
+
+The figure applies the checks of one query, in the order of the reader. Change the current instance, the separator, the query, its flags and its pattern.
+
+<SdcScope client:visible />
 
 Coverage. The construct table has a row for every command and argument of the SDC application note [@sdc22]: the commands of Tables 1 to 3 ([@sdc22, pp. 9 to 12 and 15]) and the arguments the SDC Syntax appendix lists ([@sdc22, Tables 4 to 7, pp. 16 to 28]). `data/sdc-inventory.tsv` lists them with their page and the test `keywords` and `cargo xtask coverage` check it against the table both ways. A few rows are not in the note and are `extra` entries with a reason: `-comment` on commands that do not list it, `-hierarchical` on `get_ports` and `get_clocks`, `-quiet` on queries, the design name of `current_design`, and the Tcl commands `foreach`, `proc` and `source`.
 

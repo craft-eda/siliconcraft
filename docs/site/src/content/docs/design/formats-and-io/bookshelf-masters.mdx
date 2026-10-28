@@ -2,6 +2,8 @@
 title: Bookshelf masters
 ---
 
+import BookshelfMasters from "../../../../components/BookshelfMasters.tsx";
+
 ## Decision
 
 A Bookshelf design has no cell library: each node has its own size and each net pin its own offset. `sc_io::bookshelf::masters` groups the nodes into masters, and `sc_libbuild::source` turns the masters into a synthetic library source for `build_synthetic`.
@@ -13,6 +15,22 @@ A Bookshelf design has no cell library: each node has its own size and each net 
 - One Bookshelf unit is one micron. Knobs `lib.synthetic.scale` (database units per Bookshelf unit, from 1, default 1) and `lib.synthetic.unit_delay_ps` (default 1.0 ps) are hashed into the `.sclib` input hash. `scale` has provenance `measured:ispd2005` and `unit_delay_ps` is `proposed`. A pin position or size that is not a whole number of database units at the chosen scale is `LB0002`, and a position or row value in the design is `BKS0109`; both messages name `lib.synthetic.scale`, its value and the smallest multiple of it that makes the value exact. When no scale up to 1000000 does, the message says so and gives no advice. A node name listed twice in `.nodes` is `BKS0111`, and more than `u32::MAX` masters is `BKS0112`.
 
 `sc_io::bookshelf::load` takes a library set built in memory (`LibSet::from_libraries`), which has no file, so a checkpoint of a design loaded that way cannot be reloaded (`DB0107`; see "Library sets"). The in-memory path needs no follow-up: a caller that needs resume uses the command `io.read_bookshelf`, which writes the library to its `sclib` parameter and records that path and the body digest in the set. A resume reopens the file and checks the digest, so a missing or changed file is `DB0107`, never a stale library. The path is stored as given; a resume from another working directory with a relative path fails the same way.
+
+`io.read_bookshelf` runs these stages in one command:
+
+```mermaid
+flowchart TD
+  files[".nodes .nets .pl .scl"] --> read["Read the files"]
+  read --> group["Group the nodes into masters"]
+  group --> src["Synthetic library source"]
+  src --> lib["Build the library and its digest"]
+  lib --> load["Load the design in one transaction"]
+  load --> commit["Write the sclib file, commit"]
+```
+
+The figure groups five nodes. Pick a change to see which nodes still share a master and how `pin_of` follows.
+
+<BookshelfMasters client:visible />
 
 ## Evidence
 

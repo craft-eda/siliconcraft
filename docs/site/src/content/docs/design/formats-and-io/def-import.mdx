@@ -2,6 +2,9 @@
 title: DEF import
 ---
 
+import DefNames from "../../../../components/DefNames.tsx";
+import DefRow from "../../../../components/DefRow.tsx";
+
 ## Decision
 
 Two commands read DEF and one writes it:
@@ -14,6 +17,21 @@ The mode of a read follows the design, not a parameter:
 
 - **Build mode.** The design has no netlist. The file makes the top module, the instances, nets and ports, and the die, rows, tracks, I/O pins, blockages, regions, groups and the placement.
 - **Annotate mode.** The design has a netlist, for example from Verilog. The netlist must be flat. The file is checked against it (components, pins, nets) and adds the same physical data. A net of the file that only ties pins to a netlist constant, a supply net, and an entry of `SPECIALNETS` that the netlist lacks are skipped with a note (`DEF0123`). Components that the netlist lacks and that have no signal pin (taps, fillers) are added.
+
+The loader checks the whole file before its first database call, then builds or annotates:
+
+```mermaid
+flowchart TD
+  def["DEF model"] --> pre["Library, no floorplan yet, units divide"]
+  pre -->|"fails"| fail["Errors, nothing committed"]
+  pre --> check["Check every section of the file"]
+  check -->|"any error"| fail
+  check --> mode{"Design has a netlist?"}
+  mode -->|"no"| build["Build mode: make the design"]
+  mode -->|"yes"| ann["Annotate mode: match the netlist"]
+  build --> done["Floorplan, placement, notes"]
+  ann --> done
+```
 
 A read that fails commits nothing. Wiring (`ROUTED`, `FIXED` and `SPECIALNETS` shapes, vias) is not read: it is classified in the construct table and reported as ignored. Reading it needs the route segment table and vias (see Route segments). Issue #149 reads and writes the wiring.
 
@@ -34,6 +52,12 @@ Rulings that the loader applies:
 - **`COVER`.** A `COVER` status is stored as fixed, with a note (`DEF0120`).
 - **6.0 pin shapes.** A DEF 6.0 pin shape is absolute, so the reader places the pin at the low corner of its shape with orientation `N`; an unplaced 6.0 pin keeps its absolute shape too.
 - **Units.** The DEF units per micron must divide the library units; the loader scales by the exact integer factor, else `DEF0006`.
+
+The first figure shows the divider rule for a few names, the second the row rule. Change the divider of the file, or the numbers of the row.
+
+<DefNames client:visible />
+
+<DefRow client:visible />
 
 The writer needs a flat design. A pin or port on a constant net is `DEF0205`; `synth.insert_ties` gives such a net tie cells first (see [tie cells](/design/formats-and-io/tie-cells/)). It never guesses: it fails on a name it cannot write, on a design that is not flat, and on content DEF cannot express. It drops what DEF has no place for and says so in folded notes that reach the step:
 

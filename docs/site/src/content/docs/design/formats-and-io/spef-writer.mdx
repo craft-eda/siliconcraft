@@ -2,6 +2,8 @@
 title: SPEF writer
 ---
 
+import SpefNet from "../../../../components/SpefNet.tsx";
+
 ## Decision
 
 `sc_io::spef::write_spef(header, nets, out)` writes net parasitics as SPEF. The syntax is that of OpenROAD's SPEF writers, because the text of IEEE Std 1481 cannot be obtained. Only constructs that those writers emit are written; the list is `WRITTEN` and a test compares it with the output of a sample that uses every construct.
@@ -13,6 +15,22 @@ title: SPEF writer
 - Input is checked before anything is written: `SPF0002` a value that is not finite, `SPF0003` two nets with one name, `SPF0004` a capacitor or resistor node that is neither a connection of its net nor an internal node, `SPF0005` (without the name map) a pin whose text `<instance>:<pin>` equals an internal node `<net>:<n>`, `SPF0006` a negative capacitance or resistance, or a nonzero value of any kind with a magnitude outside 1e-12 to 1e12 (the range a single-precision reader reads back).
 - Numbers are the shortest decimal text that reads back to the same `f64` (the C writers print six digits), and `-0.0` is written as `0`.
 - Coupling capacitors, `*N` node coordinates, several corners and `*I` lines without a cell are not written.
+
+The command `timing.write_spef` feeds the writer from the Steiner wire model of the timer:
+
+```mermaid
+flowchart TD
+  timer["Timer with the Steiner wire model"] --> par["Tree and RC tree of every net"]
+  par --> recs["One SpefNet per net: connections, capacitors, resistors"]
+  recs --> chk["Check names, values and nodes"]
+  chk -->|"SPF0001 to SPF0006"| none["Nothing is written"]
+  chk --> text["Header, optional name map, ports, one D_NET per net"]
+  text --> file["SPEF file"]
+```
+
+The figure writes one net from a small Steiner tree. Move the Steiner point, turn the name map on, or pick the bus bit net.
+
+<SpefNet client:visible />
 
 Provenance of the syntax: `src/rcx/src/extSpef.cpp` of OpenROAD (BSD-3-Clause, commit in `nix/openroad-rev.nix`), functions `SpefHeader::string`, `extSpef::writeNetMap`, `writeInstMap`, `writeBlockPorts`, `writeDnet`, `writeITerm`, `writePort`, `writeCapITerm`, `writeCapPort`, `writeNodeCap`, `writeRes`, `writeNode`, `writeITermNode` and `addEscChar`, for the layout, the name map, the node names, the coordinates and the escaping. `src/dbSta/src/SpefWriter.cc`, functions `SpefWriter::writeHeader`, `getIoDirectionText` and `writeNet`, for the direction letter `B` (the rcx writer prints the first letter of the database I/O type, which is `I` for an inout pin) and the upper-case unit words. No code is copied; see `THIRD_PARTY.md`.
 
