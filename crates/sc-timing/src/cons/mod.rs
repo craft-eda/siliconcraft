@@ -310,8 +310,8 @@ pub fn pin_recs<'a>(input: &'a GraphInput, g: &Graph) -> Vec<Option<&'a SrcPinRe
         .collect()
 }
 
-/// The kind of the pin of every vertex of `g`, which `input` was made into; that of
-/// [`SPARE_INFO`](crate::timer::SPARE_INFO) for a spare slot.
+/// The kind of the pin of every vertex of `g`, which `input` was made into; an input pin of
+/// no cell for a spare slot.
 #[must_use]
 pub fn pin_kinds(input: &GraphInput, g: &Graph) -> Vec<PinKind> {
     pin_recs(input, g)
