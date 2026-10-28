@@ -8,6 +8,7 @@ use sc_db::library::{Function, PinDirection};
 use sc_db::{Db, PlaceStatus};
 use sc_kernel::Ctx;
 use sc_libbuild::LibFitKnobs;
+use sc_synth::SynthKnobs;
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -20,7 +21,15 @@ fn standard() -> Registry {
 
 fn new_ctx() -> Ctx {
     let mut ctx = Ctx::new(Db::new());
-    for d in LibFitKnobs::defs().into_iter().chain(TieKnobs::defs()) {
+    // The command declares only `synth.dont_use` of the `synth` knobs, so a step has only that.
+    let synth = SynthKnobs::defs()
+        .into_iter()
+        .filter(|d| d.name == "synth.dont_use");
+    let defs = LibFitKnobs::defs()
+        .into_iter()
+        .chain(TieKnobs::defs())
+        .chain(synth);
+    for d in defs {
         ctx.env.knobs.insert(d.name, d.default);
     }
     ctx
@@ -254,6 +263,32 @@ fn library_without_tie_cells_is_app0901() {
 }
 
 #[test]
+fn sky130_tie_cell_in_the_knob_is_app0901() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let lib = sclib(&reg, dir.path(), "hd.sclib");
+    let mut ctx = netlist(&reg, dir.path(), &lib, LITERALS_V);
+    let before = ctx.db.snapshot();
+    // The only tie cell of the library is `conb_1`; a pattern removes it.
+    ctx.env.knobs.insert(
+        "synth.dont_use".into(),
+        KnobValue::List(vec!["sky130_fd_sc_hd__conb_?".to_owned()]),
+    );
+    let e = run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "APP0901", "{e:?}");
+    let _ = events(&mut ctx);
+    let after = ctx.db.snapshot();
+    assert_eq!(before.epoch, after.epoch);
+    // A pattern that matches no tie cell changes nothing.
+    ctx.env.knobs.insert(
+        "synth.dont_use".into(),
+        KnobValue::List(vec!["sky130_fd_sc_hd__lpflow_*".to_owned()]),
+    );
+    let out = run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap();
+    assert_eq!(out["cell_low"], "sky130_fd_sc_hd__conb_1");
+}
+
+#[test]
 fn second_run_changes_nothing() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
@@ -429,6 +464,6 @@ fn contract() {
     assert_eq!(m.requires, [Fact::Library, Fact::Netlist]);
     assert_eq!(m.provides, []);
     assert_eq!(m.invalidates, [Fact::Placed, Fact::Legal, Fact::Parasitics]);
-    assert_eq!(m.knobs, ["tie"]);
+    assert_eq!(m.knobs, ["tie", "synth.dont_use"]);
     assert!(m.undoable);
 }

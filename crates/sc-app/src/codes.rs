@@ -184,6 +184,8 @@ pub(crate) const TIE_CELL_CHOICE: Code = Code::error("APP0902");
 pub(crate) const TIE_CONSTANT_DRIVEN: Code = Code::error("APP0903");
 /// Tie cells were added to a placed design and are unplaced.
 pub(crate) const TIE_UNPLACED: Code = Code::note("APP0904");
+/// The tie cell named by the `cell` parameter is not usable.
+pub(crate) const TIE_CELL_UNUSABLE: Code = Code::error("APP0905");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -440,7 +442,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: KNOB_VALUE,
         summary: "knob value cannot be parsed",
-        explanation: "The value of a knob is a TOML date or time, an array, a non-finite float (nan, inf), or a table with values that are not strings. Knob values are booleans, integers, finite floats, strings, or a table of strings for a map knob. The message names the knob. Severity: error.",
+        explanation: "The value of a knob is a TOML date or time, an array with an entry that is not a string, a non-finite float (nan, inf), or a table with values that are not strings. Knob values are booleans, integers, finite floats, strings, a table of strings for a map knob, or an array of strings for a list knob. The message names the knob. Severity: error.",
     },
     CodeInfo {
         code: KNOB_TWICE,
@@ -616,6 +618,11 @@ pub const CODES: &[CodeInfo] = &[
         code: TIE_UNPLACED,
         summary: "tie cells are unplaced in a placed design",
         explanation: "`synth.insert_ties` added tie cells to a design that has placed instances. The new cells have no position, so the placement is no longer complete and the `placed` fact no longer holds. Place or legalise the design again. The message gives the number of cells. Severity: note.",
+    },
+    CodeInfo {
+        code: TIE_CELL_UNUSABLE,
+        summary: "the tie.cell choice is not a usable cell",
+        explanation: "The `tie.cell` knob of `synth.insert_ties` names a cell that the library marks `dont_use` or that a pattern of `synth.dont_use` matches. A cell that synthesis must not choose is not chosen by name either. Name another cell, change the pattern, or clear the knob to choose by function. The message names the cell and the reason. Severity: error.",
     },
 ];
 

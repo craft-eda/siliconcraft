@@ -1,6 +1,6 @@
 // How `synth.insert_ties` (crates/sc-app/src/synth/tie.rs) chooses the tie cells and cuts the
-// loads. `tie_pin` and `pick_from` choose by function: no signal input, no sequential part, a
-// non-three-state output whose function is constant, not `dont_use`, a core or tie class; the
+// loads. `tie_output` and `pick_from` choose by function: no signal input, no sequential part, a
+// non-three-state output whose function is constant, usable (`dont_use`), a core or tie class; the
 // smallest area wins and the lowest cell ID on a tie. `tie.cell` overrides the choice for a
 // value (`choose`, `named`). `split` cuts the loads of one value at the output limit and at
 // `tie.max_fanout`; `add_module` pairs the k-th groups of both values when one cell serves both.
