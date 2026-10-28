@@ -3,7 +3,9 @@
 
 mod bench;
 mod cache;
+mod capabilities;
 mod ci;
+mod cite;
 mod cmd;
 #[cfg(test)]
 mod codes;

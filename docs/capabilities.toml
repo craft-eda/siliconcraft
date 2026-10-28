@@ -1,0 +1,1458 @@
+# The capabilities of the tool, one table per capability. `cargo xtask docs` checks this file
+# and generates the page /overview/capabilities/ from it.
+#
+# - `area` groups the rows on the page, in the order of first appearance.
+# - `name` is the capability, `need` what a flow needs from it.
+# - `reference` names the open-source tool that covers it. It is data only; the page does not
+#   show it.
+# - `status` is `done`, `in-progress`, `planned` or `missing`. The change that implements a
+#   capability sets its status.
+# - `issues` holds the GitHub issue numbers of the work. The page never shows them. A row that is
+#   not `done` names at least one issue.
+# - `note` (optional) is shown on the page: the current state in a few words.
+
+[[capability]]
+area = "Data model and checkpoints"
+name = "Single design database with transactions and undo"
+need = "One database shared by every engine, with transactions and rollback"
+reference = "odb (OpenDB)"
+status = "done"
+issues = []
+note = "sc-db: chunked copy-on-write columns, `Txn`, journal with undo"
+
+[[capability]]
+area = "Data model and checkpoints"
+name = "Change tracking for incremental engines"
+need = "Change notification so derived views update incrementally"
+reference = "odb callbacks"
+status = "done"
+issues = [11]
+note = "sc-db `Dirty` sets of records; die regions are not in the dirty sets"
+
+[[capability]]
+area = "Data model and checkpoints"
+name = "Hashed, resumable checkpoints at every step"
+need = "Checkpoint and resume at any flow step"
+reference = "odb save/load of a database file"
+status = "done"
+issues = []
+note = "sc-db `checkpoint/`; Merkle manifest; resume equals continuous run is a property test"
+
+[[capability]]
+area = "Data model and checkpoints"
+name = "Checkpoint schema migration and format stability"
+need = "Stable, versioned on-disk design format"
+reference = "odb schema versions"
+status = "planned"
+issues = [25, 52, 87]
+note = "`db.migrate` exists as a stub command; migration chain not yet tested"
+
+[[capability]]
+area = "Data model and checkpoints"
+name = "Live export of a design to a viewer process"
+need = "Viewer attaches to a running session"
+reference = "none"
+status = "done"
+issues = [27]
+note = "Shared memfd export of a checkpoint"
+
+[[capability]]
+area = "Data model and checkpoints"
+name = "Compiled library (binary, hashed, with fitted delay models)"
+need = "Pre-digested technology and cell library with correlated delay estimates"
+reference = "odb tech/lib objects plus OpenSTA reading Liberty each run"
+status = "done"
+issues = []
+note = "sc-libbuild, `.sclib`, `lib.build`, `lib.load`"
+
+[[capability]]
+area = "Data model and checkpoints"
+name = "Library sets with several corners"
+need = "Several characterisation corners loaded together"
+reference = "OpenSTA corners"
+status = "planned"
+issues = [33, 41]
+note = "Today one library per set"
+
+[[capability]]
+area = "Data model and checkpoints"
+name = "Hierarchy: uniquify and flat view"
+need = "Hierarchical design with module-level views"
+reference = "odb dbModule (hierarchical netlist)"
+status = "done"
+issues = []
+note = "`design.uniquify`; `sc-db::hier` flat reading"
+
+[[capability]]
+area = "Data model and checkpoints"
+name = "Regions, groups, blockages, ports, buses"
+need = "Placement regions, groups, blockages and bus-aware names"
+reference = "odb"
+status = "done"
+issues = []
+
+[[capability]]
+area = "Data model and checkpoints"
+name = "Mixed-height rows and multi-row cells in the data model"
+need = "Cells that span several rows"
+reference = "odb sites with row patterns, dpl"
+status = "planned"
+issues = [212]
+
+[[capability]]
+area = "Data model and checkpoints"
+name = "Power domains and voltage areas in the data model"
+need = "Multi-voltage design data"
+reference = "odb power domains, upf"
+status = "planned"
+issues = [129]
+
+[[capability]]
+area = "Formats"
+name = "Liberty reader (NLDM, power, timing arcs)"
+need = "Read cell timing, power and function"
+reference = "OpenSTA liberty reader"
+status = "done"
+issues = [46]
+note = "sc-io `liberty/`; construct inventory and coverage page"
+
+[[capability]]
+area = "Formats"
+name = "Liberty buses, 3D tables, CCS and ECSM, OCV tables, include_file"
+need = "Current-source models and variation tables"
+reference = "OpenSTA (CCS, OCV tables)"
+status = "planned"
+issues = [36]
+
+[[capability]]
+area = "Formats"
+name = "LEF reader (layers, sites, macros, abstract geometry)"
+need = "Read technology and abstract cell geometry"
+reference = "odb lefin"
+status = "done"
+issues = [45]
+note = "sc-io `lef/`, versions 5.7 to 6.0"
+
+[[capability]]
+area = "Formats"
+name = "LEF polygons, vias, via rules, via resistance, masks"
+need = "Full via and shape detail for routing and extraction"
+reference = "odb lefin"
+status = "planned"
+issues = [35]
+
+[[capability]]
+area = "Formats"
+name = "DEF read and write (placed design)"
+need = "Placed design exchange"
+reference = "odb defin/defout"
+status = "done"
+issues = [50]
+note = "`io.read_def`, `io.read_placed_def`, `io.write_def`"
+
+[[capability]]
+area = "Formats"
+name = "DEF routing shapes in and out"
+need = "Routed shapes exchange"
+reference = "odb defin/defout"
+status = "planned"
+issues = [149]
+
+[[capability]]
+area = "Formats"
+name = "Gate-level Verilog read and write"
+need = "Netlist exchange"
+reference = "odb/OpenSTA verilog reader, write_verilog"
+status = "done"
+issues = []
+note = "`io.read_verilog`, `io.write_verilog`"
+
+[[capability]]
+area = "Formats"
+name = "SDC reader"
+need = "Constraint file input"
+reference = "OpenSTA sdc"
+status = "done"
+issues = [154, 141]
+note = "Subset parsed as data (SDC 2.2 general commands)"
+
+[[capability]]
+area = "Formats"
+name = "SDC writer"
+need = "Constraint file output at handoff"
+reference = "OpenSTA write_sdc"
+status = "planned"
+issues = [220]
+
+[[capability]]
+area = "Formats"
+name = "SPEF writer"
+need = "Parasitics output"
+reference = "rcx write_spef, est"
+status = "done"
+issues = [7, 85]
+note = "sc-io SPEF writer; OpenSTA reads it back (bench spef-roundtrip)"
+
+[[capability]]
+area = "Formats"
+name = "SPEF reader"
+need = "Parasitics input for correlation"
+reference = "OpenSTA read_spef"
+status = "planned"
+issues = [217]
+
+[[capability]]
+area = "Formats"
+name = "SDF writer"
+need = "Back-annotated delay output"
+reference = "OpenSTA write_sdf"
+status = "planned"
+issues = [220]
+
+[[capability]]
+area = "Formats"
+name = "Bookshelf reader and writer (placement benchmarks)"
+need = "Academic benchmark input"
+reference = "gpl reads via odb only"
+status = "done"
+issues = [43]
+note = "`io.read_bookshelf`, `io.write_bookshelf`; ISPD 2005 suite"
+
+[[capability]]
+area = "Formats"
+name = "AIGER reader and writer"
+need = "Logic network exchange with external optimisers"
+reference = "Yosys/ABC internal"
+status = "done"
+issues = []
+note = "sc-bit `aiger/`, AIGER 1.9"
+
+[[capability]]
+area = "Formats"
+name = "GDS and OASIS stream out"
+need = "Layout stream output"
+reference = "odb gdsin/gdsout"
+status = "planned"
+issues = [229]
+
+[[capability]]
+area = "Formats"
+name = "Power intent file (UPF) reader"
+need = "Power intent input"
+reference = "upf"
+status = "planned"
+issues = [230]
+
+[[capability]]
+area = "Formats"
+name = "Abstract models of finished blocks (Liberty and LEF write)"
+need = "Block abstracts for hierarchical flows"
+reference = "odb lefout, OpenSTA write_liberty"
+status = "planned"
+issues = [234]
+
+[[capability]]
+area = "RTL frontend and elaboration"
+name = "SystemVerilog parse and elaboration"
+need = "Elaborate RTL with parameters, generate, interfaces"
+reference = "Yosys read_verilog (yosys-slang optional)"
+status = "done"
+issues = [66]
+note = "`rtl.read`, `synth.elaborate`; pinned slang worker, sc-frontend lowering to the Word IR"
+
+[[capability]]
+area = "RTL frontend and elaboration"
+name = "Construct coverage of IEEE 1800-2023"
+need = "Wide language coverage"
+reference = "Yosys read_verilog subset"
+status = "done"
+issues = [136]
+note = "Construct inventory and coverage in CI"
+
+[[capability]]
+area = "RTL frontend and elaboration"
+name = "Tri-state buses and bidirectional ports"
+need = "Tri-state and inout handling"
+reference = "Yosys tribuf"
+status = "planned"
+issues = [158, 180, 198]
+note = "Merge of several drivers exists"
+
+[[capability]]
+area = "RTL frontend and elaboration"
+name = "VHDL frontend"
+need = "VHDL input"
+reference = "Yosys ghdl plugin (external)"
+status = "planned"
+issues = [232]
+
+[[capability]]
+area = "RTL frontend and elaboration"
+name = "Sandboxed, hermetic frontend worker"
+need = "Isolation of third-party parsers"
+reference = "none"
+status = "done"
+issues = []
+note = "sc-worker with Landlock; see exceed list"
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Word-level IR and lowering from RTL"
+need = "Word-level representation of operators"
+reference = "Yosys RTLIL"
+status = "done"
+issues = []
+note = "sc-word: model, verifier, text form"
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Word-level optimisation (constant folding, sharing, mux trees)"
+need = "Word-level restructuring"
+reference = "Yosys opt passes"
+status = "planned"
+issues = [67]
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Datapath extraction and generation (adders, multipliers, compressors)"
+need = "Arithmetic operator implementation selection"
+reference = "Yosys alumacc, booth, techmap"
+status = "planned"
+issues = [67, 97, 96, 103]
+note = "Region tags exist in the database"
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Timing-driven datapath reselection"
+need = "Pick operator implementation by slack and area"
+reference = "none"
+status = "planned"
+issues = [93, 94, 95]
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Bit-level IR (XAG) and verifier"
+need = "Bit-level logic network"
+reference = "Yosys/ABC AIG"
+status = "done"
+issues = []
+note = "sc-bit"
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Technology-independent logic optimisation"
+need = "Rewriting, balancing, resubstitution"
+reference = "Yosys abc (external ABC)"
+status = "planned"
+issues = [68, 101, 113]
+note = "ABC behind a trait, out of process"
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Constant and equivalent register detection, sequential sweeping"
+need = "Remove registers proven constant or equal"
+reference = "Yosys opt_dff, ABC scorr"
+status = "planned"
+issues = [208]
+note = "SAT infrastructure exists (sc-sat)"
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Cut-based technology mapping with timing and area cost"
+need = "Map to library cells under delay and area cost"
+reference = "Yosys abc -liberty"
+status = "planned"
+issues = [68, 102]
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Sequential mapping onto library flops"
+need = "Match register cones to flop variants"
+reference = "Yosys dfflibmap"
+status = "planned"
+issues = [99]
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Multi-output cell matching (adders, compressors)"
+need = "Use full and half adder cells"
+reference = "Yosys techmap"
+status = "planned"
+issues = [103]
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Re-optimisation of the mapped netlist"
+need = "Mapped-area recovery after mapping"
+reference = "Yosys abc"
+status = "planned"
+issues = [100]
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Boundary optimisation and ungrouping rules"
+need = "Hierarchy flattening and boundary optimisation"
+reference = "Yosys flatten, hierarchy"
+status = "planned"
+issues = [104]
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Clock gate inference"
+need = "Insert clock gates for power"
+reference = "none"
+status = "planned"
+issues = [209]
+note = "Clock-gate cell kind exists in the library"
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Retiming"
+need = "Register movement for timing"
+reference = "Yosys abc -dff (limited)"
+status = "planned"
+issues = [98]
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Multibit register banking"
+need = "Merge registers into multibit cells"
+reference = "gpl cluster_flops"
+status = "planned"
+issues = [105]
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Tie cell insertion for constants"
+need = "Constant pins tied through cells"
+reference = "rsz repair_tie_fanout"
+status = "done"
+issues = [151]
+note = "`synth.insert_ties`"
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Scan and test insertion"
+need = "Scan chain insertion"
+reference = "dft"
+status = "planned"
+issues = [231]
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Equivalence checking inside the tool (SAT sweeping)"
+need = "Prove each synthesis step"
+reference = "Yosys equiv_* (basic)"
+status = "planned"
+issues = [22, 112]
+note = "sc-sat has an in-process solver"
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "External equivalence oracle in CI"
+need = "Independent formal check"
+reference = "none"
+status = "done"
+issues = [194]
+note = "kepler-formal RTL against gate SEC via `cargo xtask bench`"
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Differential fuzzing of the synthesis flow"
+need = "Random-design regression"
+reference = "none"
+status = "planned"
+issues = [110, 111]
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Library subset tuning for mapping"
+need = "Restrict mapping to a good cell subset"
+reference = "none"
+status = "planned"
+issues = [108]
+note = "Experiment"
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Synthesis benchmarks and QoR tracking"
+need = "Area and delay frontier tracking"
+reference = "none"
+status = "planned"
+issues = [69, 119]
+note = "Pinned reference script exists"
+
+[[capability]]
+area = "Floorplanning"
+name = "Die and core sizing, rows from utilisation"
+need = "Auto-size from cell area and utilisation"
+reference = "ifp"
+status = "done"
+issues = [183]
+note = "`floorplan.init`, sc-floorplan"
+
+[[capability]]
+area = "Floorplanning"
+name = "I/O pin placement"
+need = "Connectivity-driven pin assignment"
+reference = "ppl"
+status = "done"
+issues = [183]
+note = "Even spacing around the boundary, snapped to tracks; no wirelength-driven assignment"
+
+[[capability]]
+area = "Floorplanning"
+name = "Track generation"
+need = "Routing tracks from the technology"
+reference = "ifp make_tracks"
+status = "done"
+issues = [183]
+note = "Track snapping in floorplan.init; track table in sc-db"
+
+[[capability]]
+area = "Floorplanning"
+name = "Macro placement"
+need = "Automatic macro placement with halos and channels"
+reference = "mpl (hierarchical macro placer)"
+status = "planned"
+issues = [75, 109]
+
+[[capability]]
+area = "Floorplanning"
+name = "Block shaping and hierarchical budgeting"
+need = "Shape blocks and budget timing across them"
+reference = "par partitioning, none for budgeting"
+status = "planned"
+issues = [216]
+
+[[capability]]
+area = "Floorplanning"
+name = "Power grid synthesis (rings, stripes, rails, via arrays)"
+need = "Generate the power grid"
+reference = "pdn"
+status = "planned"
+issues = [75]
+note = "Stub only is in scope"
+
+[[capability]]
+area = "Floorplanning"
+name = "Well tap and end cap insertion"
+need = "Latch-up protection cells"
+reference = "tap"
+status = "planned"
+issues = [215]
+
+[[capability]]
+area = "Floorplanning"
+name = "I/O pad ring"
+need = "Pad cells and bump planning"
+reference = "pad"
+status = "planned"
+issues = [233]
+note = "Lower priority for core-only flows"
+
+[[capability]]
+area = "Floorplanning"
+name = "Wirelength-driven I/O pin placement"
+need = "Pin assignment from net connectivity"
+reference = "ppl (HPWL driven)"
+status = "planned"
+issues = [213]
+
+[[capability]]
+area = "Placement"
+name = "Placement model, exact HPWL, legality checker"
+need = "Placement database and metrics"
+reference = "gpl, dpl check_placement"
+status = "done"
+issues = [182, 195]
+note = "sc-place; `place.check`"
+
+[[capability]]
+area = "Placement"
+name = "Spectral (DCT, sine) transforms for the density solver"
+need = "Density field solver"
+reference = "gpl FFT"
+status = "done"
+issues = [185]
+
+[[capability]]
+area = "Placement"
+name = "Weighted-average wirelength and gradient"
+need = "Smooth wirelength objective"
+reference = "gpl"
+status = "done"
+issues = [186]
+note = "Plan 2026-10-27-m1a-placement"
+
+[[capability]]
+area = "Placement"
+name = "Electrostatic density, fillers and overflow"
+need = "Density penalty with filler cells"
+reference = "gpl"
+status = "done"
+issues = [188]
+
+[[capability]]
+area = "Placement"
+name = "Nesterov global placement solver"
+need = "Analytic global placement"
+reference = "gpl (RePlAce family)"
+status = "done"
+issues = [190]
+note = "`place.global` not yet registered"
+
+[[capability]]
+area = "Placement"
+name = "Legalisation (Abacus)"
+need = "Row and site legalisation"
+reference = "dpl"
+status = "done"
+issues = [187]
+note = "`place.legalize` not yet registered"
+
+[[capability]]
+area = "Placement"
+name = "Detailed placement (swap, reorder, independent-set matching)"
+need = "Local wirelength and displacement improvement"
+reference = "dpl improve_placement"
+status = "done"
+issues = [189, 191]
+
+[[capability]]
+area = "Placement"
+name = "Mixed-size placement with macro legalisation"
+need = "Place macros and cells together"
+reference = "gpl mixed-size"
+status = "done"
+issues = [192]
+
+[[capability]]
+area = "Placement"
+name = "Timing-driven placement (net weights)"
+need = "Slack-aware net weighting"
+reference = "gpl -timing_driven"
+status = "in-progress"
+issues = [125]
+note = "Timing-driven net weights"
+
+[[capability]]
+area = "Placement"
+name = "Buffering-aware delay provider during placement"
+need = "Wire delay that anticipates repeaters"
+reference = "gpl virtual repair_design"
+status = "planned"
+issues = [32, 55, 60]
+
+[[capability]]
+area = "Placement"
+name = "Congestion-driven and routability-driven placement"
+need = "Padding and expansion from congestion maps"
+reference = "gpl -routability_driven"
+status = "planned"
+issues = [73]
+
+[[capability]]
+area = "Placement"
+name = "Region and fence constraints in placement"
+need = "Keep groups inside regions"
+reference = "gpl/dpl regions"
+status = "planned"
+issues = [211]
+note = "Region tables exist"
+
+[[capability]]
+area = "Placement"
+name = "Mixed-height legalisation"
+need = "Legalise multi-row cells"
+reference = "dpl"
+status = "planned"
+issues = [212]
+
+[[capability]]
+area = "Placement"
+name = "Placement padding and spacing rules"
+need = "Cell padding, spacing, orientation rules"
+reference = "dpl set_placement_padding"
+status = "planned"
+issues = [235]
+
+[[capability]]
+area = "Placement"
+name = "ISPD 2005 HPWL and legality gate"
+need = "Benchmark-driven QoR"
+reference = "none"
+status = "in-progress"
+issues = [193, 184]
+note = "Gate over all eight benchmarks"
+
+[[capability]]
+area = "Timing"
+name = "Levelised timing graph from a netlist source"
+need = "Timing graph with levels and loop handling"
+reference = "OpenSTA"
+status = "done"
+issues = []
+note = "sc-timing `graph/`, `source/`"
+
+[[capability]]
+area = "Timing"
+name = "Cell delay: tables and fitted estimate"
+need = "Table lookup and fast predictive delay"
+reference = "OpenSTA (tables only)"
+status = "done"
+issues = []
+note = "sc-timing `delay/`; modes `estimate` and `correlate`"
+
+[[capability]]
+area = "Timing"
+name = "Net wiring: Steiner trees"
+need = "Net topology for wire delay"
+reference = "stt (FLUTE)"
+status = "done"
+issues = []
+note = "FLUTE and Prim-Dijkstra with BI1S oracle"
+
+[[capability]]
+area = "Timing"
+name = "Elmore wire delay and effective-capacitance driver model"
+need = "Wire delay and driver load model"
+reference = "OpenSTA (Elmore, Arnoldi, CCS)"
+status = "done"
+issues = [7]
+note = "sc-timing wire/: unit RC, Elmore, OS89 pi model, DMP96 Ceff"
+
+[[capability]]
+area = "Timing"
+name = "Arrival, required, slack propagation; setup and hold checks"
+need = "Core static timing analysis"
+reference = "OpenSTA"
+status = "done"
+issues = [7]
+note = "sc-timing propagation, setup and hold checks, latch borrowing in review"
+
+[[capability]]
+area = "Timing"
+name = "SDC resolved against the design"
+need = "Apply constraints to timing objects"
+reference = "OpenSTA"
+status = "done"
+issues = [7]
+note = "sc-timing cons/: constraint resolution"
+
+[[capability]]
+area = "Timing"
+name = "Exact exceptions (false, multicycle, max delay)"
+need = "Exception handling through tags"
+reference = "OpenSTA"
+status = "in-progress"
+issues = [200]
+
+[[capability]]
+area = "Timing"
+name = "Generated clocks, clock groups, ideal clocks"
+need = "Clock network modelling"
+reference = "OpenSTA"
+status = "in-progress"
+issues = [201, 130]
+
+[[capability]]
+area = "Timing"
+name = "Incremental update and cone what-if timing"
+need = "Fast incremental and sub-graph timing for optimisers"
+reference = "OpenSTA incremental, rsz estimates"
+status = "in-progress"
+issues = [7, 117]
+note = "Incremental update exists (sc-timing `incr/`); cone what-if does not"
+
+[[capability]]
+area = "Timing"
+name = "Path reports and slack histograms"
+need = "Path and endpoint reporting"
+reference = "OpenSTA report_checks"
+status = "done"
+issues = [7, 181]
+note = "timing.report: path reports, summary, slack histogram"
+
+[[capability]]
+area = "Timing"
+name = "Propagated clocks and common-path pessimism removal"
+need = "Clock reconvergence handling"
+reference = "OpenSTA"
+status = "planned"
+issues = [121]
+
+[[capability]]
+area = "Timing"
+name = "Multi-corner multi-mode analysis"
+need = "Several scenarios analysed together"
+reference = "OpenSTA corners (modes limited)"
+status = "planned"
+issues = [79, 33]
+
+[[capability]]
+area = "Timing"
+name = "On-chip variation derating (OCV, AOCV, POCV)"
+need = "Variation-aware derates"
+reference = "OpenSTA derates, AOCV tables (limited)"
+status = "planned"
+issues = [122]
+
+[[capability]]
+area = "Timing"
+name = "Signal integrity: crosstalk delay and noise"
+need = "Coupling-aware delay"
+reference = "none in OpenSTA core"
+status = "planned"
+issues = [128]
+
+[[capability]]
+area = "Timing"
+name = "Recovery, removal, minimum pulse width, data-to-data checks"
+need = "Async and pulse checks"
+reference = "OpenSTA"
+status = "planned"
+issues = [123, 124]
+
+[[capability]]
+area = "Timing"
+name = "Path groups, case analysis, constant propagation"
+need = "Constraint semantics"
+reference = "OpenSTA"
+status = "planned"
+issues = [126, 127]
+
+[[capability]]
+area = "Timing"
+name = "set_clock_transition, path segmentation for internal pins"
+need = "Constraint semantics"
+reference = "OpenSTA"
+status = "planned"
+issues = [150, 134]
+
+[[capability]]
+area = "Timing"
+name = "Multi-voltage timing"
+need = "Domain-aware libraries and level shifters"
+reference = "OpenSTA (limited)"
+status = "planned"
+issues = [129]
+
+[[capability]]
+area = "Timing"
+name = "Tri-state bus timing"
+need = "Several three-state drivers on one net"
+reference = "OpenSTA"
+status = "planned"
+issues = [198]
+
+[[capability]]
+area = "Timing"
+name = "Path-based analysis"
+need = "Per-path re-analysis after graph-based analysis"
+reference = "OpenSTA path-based mode"
+status = "planned"
+issues = [218]
+
+[[capability]]
+area = "Timing"
+name = "Current-source delay calculation"
+need = "CCS/ECSM driver models"
+reference = "OpenSTA"
+status = "planned"
+issues = [219]
+
+[[capability]]
+area = "Timing"
+name = "Delay estimate calibration against placed and routed results"
+need = "Calibrated pre-placement estimates"
+reference = "none"
+status = "planned"
+issues = [61, 72, 55]
+
+[[capability]]
+area = "Timing"
+name = "Sizeless family delay models for mapping"
+need = "Delay before sizing is known"
+reference = "none"
+status = "planned"
+issues = [60, 71]
+
+[[capability]]
+area = "Timing"
+name = "Learned residual predictors"
+need = "Trained timing and congestion predictors"
+reference = "none"
+status = "planned"
+issues = [74]
+
+[[capability]]
+area = "Timing"
+name = "External timing reference harness"
+need = "Correlate against a reference timer"
+reference = "n/a"
+status = "planned"
+issues = [15, 59]
+note = "OpenSTA through nix"
+
+[[capability]]
+area = "Timing"
+name = "GPU timing propagation"
+need = "Accelerated propagation"
+reference = "none"
+status = "planned"
+issues = [120]
+
+[[capability]]
+area = "Optimisation"
+name = "Gate sizing and threshold-voltage assignment"
+need = "Move-based sizing with cost and rollback"
+reference = "rsz repair_timing (sizeup, vt swap)"
+status = "planned"
+issues = [77, 93]
+
+[[capability]]
+area = "Optimisation"
+name = "Buffering, high-fanout and design-rule repair"
+need = "Buffer trees, slew, cap, fanout repair"
+reference = "rsz repair_design"
+status = "planned"
+issues = [78]
+
+[[capability]]
+area = "Optimisation"
+name = "Load-aware sizing in the mapper and a light size and buffer pass"
+need = "Early sizing for estimation"
+reference = "rsz"
+status = "planned"
+issues = [102]
+
+[[capability]]
+area = "Optimisation"
+name = "Physical-aware mapping and timing-driven restructuring"
+need = "Restructure logic on a placed netlist"
+reference = "rmp"
+status = "planned"
+issues = [76]
+
+[[capability]]
+area = "Optimisation"
+name = "One move loop shared by synthesis and physical optimisation"
+need = "Select, evaluate, commit, roll back"
+reference = "rsz internal"
+status = "planned"
+issues = [93]
+
+[[capability]]
+area = "Optimisation"
+name = "Hold fixing"
+need = "Hold buffer insertion"
+reference = "rsz repair_timing -hold"
+status = "planned"
+issues = [81]
+
+[[capability]]
+area = "Optimisation"
+name = "Useful skew"
+need = "Skew scheduling for setup"
+reference = "none"
+status = "planned"
+issues = [81]
+
+[[capability]]
+area = "Optimisation"
+name = "Area and leakage recovery"
+need = "Downsize and swap to high Vt on slack"
+reference = "rsz repair_timing -recover_power"
+status = "planned"
+issues = [206]
+
+[[capability]]
+area = "Optimisation"
+name = "Pin swap, cloning, gate splitting, buffer removal"
+need = "Further timing moves"
+reference = "rsz (pin swap, clone, split, remove_buffers)"
+status = "planned"
+issues = [210]
+
+[[capability]]
+area = "Optimisation"
+name = "Dont-use and dont-touch constraints"
+need = "Exclude cells or objects from optimisation"
+reference = "rsz set_dont_use, set_dont_touch"
+status = "planned"
+issues = [205]
+note = "Needed by mapping and sizing"
+
+[[capability]]
+area = "Optimisation"
+name = "Net criticality weights"
+need = "Criticality input for placement"
+reference = "rsz/gpl"
+status = "in-progress"
+issues = [125]
+
+[[capability]]
+area = "Clock tree synthesis"
+name = "Light CTS for estimation (clustering, levels, balance)"
+need = "Fast clock tree for latency and power estimate"
+reference = "cts (TritonCTS)"
+status = "planned"
+issues = [80]
+
+[[capability]]
+area = "Clock tree synthesis"
+name = "Full CTS (DME or H-tree, multisource)"
+need = "Skew-bounded trees, multisource"
+reference = "cts"
+status = "planned"
+issues = [80]
+
+[[capability]]
+area = "Clock tree synthesis"
+name = "Clock gate cloning, merging, relocation"
+need = "Clock gate handling in CTS"
+reference = "cts -balance_levels (limited)"
+status = "planned"
+issues = [223]
+
+[[capability]]
+area = "Clock tree synthesis"
+name = "Concurrent clock and data optimisation"
+need = "LP over latency offsets with data optimisation"
+reference = "none"
+status = "planned"
+issues = [222]
+
+[[capability]]
+area = "Clock tree synthesis"
+name = "Clock non-default rules and shielding"
+need = "Wider or shielded clock routes"
+reference = "cts/drt NDR"
+status = "planned"
+issues = [223]
+
+[[capability]]
+area = "Clock tree synthesis"
+name = "Trial CTS during placement"
+need = "Clock-aware placement"
+reference = "none"
+status = "planned"
+issues = [223]
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Fast global route for congestion estimation"
+need = "Low-effort routing for maps"
+reference = "grt"
+status = "planned"
+issues = [73]
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Global routing (negotiated congestion, layer assignment)"
+need = "Guides within capacity"
+reference = "grt (FastRoute family)"
+status = "planned"
+issues = [83]
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Track assignment"
+need = "Assign wires to tracks"
+reference = "drt"
+status = "planned"
+issues = [84]
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Detailed routing with rip-up and reroute"
+need = "DRC-clean routed shapes"
+reference = "drt"
+status = "planned"
+issues = [84]
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Pin access analysis"
+need = "Per-pin access points"
+reference = "drt check_pin_access"
+status = "planned"
+issues = [224]
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Design-rule data and checker on routed shapes"
+need = "Spacing, width, via, cut rules"
+reference = "drt (internal DRC engine)"
+status = "planned"
+issues = [82, 35]
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Antenna check"
+need = "Rule check on routed nets"
+reference = "ant"
+status = "planned"
+issues = [82]
+note = "Rules in `.sclib` are in scope"
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Antenna repair (diodes, jumpers)"
+need = "Fix antenna violations"
+reference = "ant, grt repair_antennas"
+status = "planned"
+issues = [225]
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Timing-driven and crosstalk-aware routing"
+need = "Slack-aware layer promotion"
+reference = "grt (limited)"
+status = "planned"
+issues = [225]
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Filler and decap insertion"
+need = "Fill rows"
+reference = "dpl filler_placement, psm"
+status = "planned"
+issues = [225]
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Metal density fill"
+need = "Density fill for manufacturing"
+reference = "fin density fill"
+status = "planned"
+issues = [225]
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "ECO routing"
+need = "Reroute only changed nets"
+reference = "drt, grt incremental"
+status = "planned"
+issues = [225]
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "Non-default rules, multi-patterning"
+need = "Wide spacing/width, mask colouring"
+reference = "drt NDR"
+status = "planned"
+issues = [226]
+
+[[capability]]
+area = "Extraction"
+name = "RC estimation from placement (layer RC on Steiner trees)"
+need = "Placement-based parasitics"
+reference = "est"
+status = "done"
+issues = [7, 32]
+note = "Unit-RC on Steiner trees in sc-timing wire/"
+
+[[capability]]
+area = "Extraction"
+name = "Calibrated per-layer RC scaling to routed results"
+need = "RC tables fitted to global-route results"
+reference = "est set_layer_rc"
+status = "planned"
+issues = [61, 32]
+
+[[capability]]
+area = "Extraction"
+name = "Full extraction from routed shapes with coupling"
+need = "Signoff-grade extraction"
+reference = "rcx"
+status = "planned"
+issues = [85]
+
+[[capability]]
+area = "Extraction"
+name = "Parasitic reduction and read-back"
+need = "Reduced networks for delay"
+reference = "OpenSTA"
+status = "planned"
+issues = [221]
+
+[[capability]]
+area = "Power"
+name = "Leakage and internal power models in the library"
+need = "Power data in library"
+reference = "OpenSTA power"
+status = "planned"
+issues = [32]
+
+[[capability]]
+area = "Power"
+name = "Power estimation in the estimation flow"
+need = "Estimate power from RTL"
+reference = "OpenSTA report_power"
+status = "planned"
+issues = [70]
+
+[[capability]]
+area = "Power"
+name = "Activity propagation (user, vectors, defaults)"
+need = "Switching activity"
+reference = "OpenSTA (static propagation, SAIF)"
+status = "planned"
+issues = [207]
+
+[[capability]]
+area = "Power"
+name = "IR drop and power grid analysis"
+need = "Static IR drop"
+reference = "psm"
+status = "planned"
+issues = [228]
+
+[[capability]]
+area = "Power"
+name = "Power-aware optimisation"
+need = "Cost terms for power"
+reference = "rsz recover_power"
+status = "planned"
+issues = [95]
+note = "Datapath cost only"
+
+[[capability]]
+area = "Signoff interfaces"
+name = "Routed design outputs (DEF, Verilog, SPEF, reports)"
+need = "Handoff files"
+reference = "odb/OpenSTA writers"
+status = "planned"
+issues = [86]
+note = "Verilog and DEF writers exist"
+
+[[capability]]
+area = "Signoff interfaces"
+name = "Reference flows per technology"
+need = "Per-technology flow recipes"
+reference = "ORFS (flow scripts)"
+status = "planned"
+issues = [86]
+note = "sky130 and icsprout55"
+
+[[capability]]
+area = "Signoff interfaces"
+name = "Metrics export per step"
+need = "Per-step QoR snapshots"
+reference = "Metrics.tcl, ORFS metrics"
+status = "done"
+issues = []
+note = "`metrics.parquet`, `events.jsonl`, SARIF sinks"
+
+[[capability]]
+area = "Signoff interfaces"
+name = "Format and API stability"
+need = "Compatibility guarantees"
+reference = "none"
+status = "planned"
+issues = [87]
+
+[[capability]]
+area = "ECO"
+name = "Netlist ECO (functional and spare-cell)"
+need = "Apply a change list to a finished design"
+reference = "none (no eco tool at the pinned commit)"
+status = "planned"
+issues = [227]
+
+[[capability]]
+area = "ECO"
+name = "Incremental ECO placement"
+need = "Legalise changed cells only"
+reference = "dpl"
+status = "planned"
+issues = [227]
+
+[[capability]]
+area = "ECO"
+name = "Post-route timing optimisation"
+need = "Phased post-route sizing and hold"
+reference = "rsz in ORFS"
+status = "planned"
+issues = [227]
+
+[[capability]]
+area = "Physical verification hand-off"
+name = "GDS and OASIS with layer map"
+need = "Stream out for verification"
+reference = "odb gdsout (GDS only)"
+status = "planned"
+issues = [229]
+
+[[capability]]
+area = "Physical verification hand-off"
+name = "Power-aware netlist for layout-versus-schematic"
+need = "Netlist with power pins"
+reference = "write_verilog -include_pwr_gnd"
+status = "planned"
+issues = [229]
+
+[[capability]]
+area = "Physical verification hand-off"
+name = "Design-rule and LVS runner integration"
+need = "Hand off to external checkers"
+reference = "ORFS KLayout scripts"
+status = "planned"
+issues = [229]
+
+[[capability]]
+area = "GUI and visualisation"
+name = "Workstation GUI (layout view, path inspector, histograms)"
+need = "Interactive layout and timing views"
+reference = "gui (Qt)"
+status = "in-progress"
+issues = [63, 168]
+note = "No GUI crate"
+
+[[capability]]
+area = "GUI and visualisation"
+name = "View protocol serving the design to the GUI"
+need = "Thin viewer on snapshots"
+reference = "gui in process"
+status = "planned"
+issues = [168, 64]
+
+[[capability]]
+area = "GUI and visualisation"
+name = "Headless rendering and golden images"
+need = "Scripted layout images"
+reference = "gui save_image"
+status = "planned"
+issues = [65]
+
+[[capability]]
+area = "GUI and visualisation"
+name = "Terminal dashboard and interactive shell"
+need = "Text-mode monitoring"
+reference = "none"
+status = "planned"
+issues = [106, 107, 181]
+
+[[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Declarative flow as a tree of named steps with resume"
+need = "Step tree, addressable, from/to"
+reference = "ORFS Makefile flow"
+status = "done"
+issues = []
+note = "sc-app `flow.rs`, `run.rs`; step hashes and contracts"
+
+[[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Steps enabled or disabled by knob"
+need = "Switch steps at run time"
+reference = "ORFS variables"
+status = "done"
+issues = []
+note = "Disabled step passes its input through"
+
+[[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Typed command registry and generated CLI"
+need = "Uniform command surface"
+reference = "Tcl commands"
+status = "done"
+issues = []
+note = "sc-api, sc-app, sc-cli"
+
+[[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Knob namespaces with provenance, `config.lock`"
+need = "Layered options"
+reference = "Tcl variables"
+status = "done"
+issues = []
+
+[[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Effort profiles and technology presets as knob layers"
+need = "Effort bundles and node presets"
+reference = "ORFS platform config"
+status = "planned"
+issues = [214]
+note = "Step and run knobs exist; no preset layers found"
+
+[[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Python and MCP automation"
+need = "Scripting API"
+reference = "Tcl and Python (odb)"
+status = "planned"
+issues = [62]
+
+[[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Tcl compatibility layer"
+need = "Tcl scripting"
+reference = "Tcl"
+status = "planned"
+issues = [141]
+note = "Decision pending; no Tcl interpreter today"
+
+[[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Diagnostics with stable codes, fix-its, SARIF"
+need = "Actionable messages"
+reference = "utl logging"
+status = "done"
+issues = []
+note = "sc-api `diag`"
+
+[[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Deterministic parallel kernels"
+need = "Reproducible multithreaded results"
+reference = "none claimed"
+status = "done"
+issues = []
+note = "sc-kernel building blocks; see exceed list"
+
+[[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Benchmark gates (ISPD 2005, synthesis, macro)"
+need = "QoR regression"
+reference = "ORFS designs"
+status = "in-progress"
+issues = [193, 69, 109, 88]
+note = "`cargo xtask bench ispd2005` done"
+
+[[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Correlation and calibration framework"
+need = "Rank correlation across variants"
+reference = "none"
+status = "planned"
+issues = [72, 61]
+
+[[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Robustness, fuzzing, scale"
+need = "Hostile input and big designs"
+reference = "none"
+status = "in-progress"
+issues = [91, 89, 44]
+note = "Fuzzers exist for readers and checkpoint"
+
+[[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Remote job execution"
+need = "Farm submission"
+reference = "none"
+status = "planned"
+issues = [145]
+
+[[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Packaging, release and docs"
+need = "Release"
+reference = "n/a"
+status = "planned"
+issues = [90]
+note = "User docs exist"
