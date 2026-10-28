@@ -1,0 +1,524 @@
+//! The forward pass: arrival times and slews.
+//!
+//! One level at a time. The vertices of a level are computed in parallel by
+//! [`for_chunks_mut`], each into its own [`VOut`], reading only lower levels. At the barrier of
+//! the level the new tags are interned in sorted order, the per-vertex counts of tag slots are
+//! scanned into offsets (`exclusive_scan`) and the values are written in vertex order, so the
+//! arrays do not depend on the thread count.
+//!
+//! - Startpoints. The clock pin of a register has an ideal arrival (the edge time plus the
+//!   source and network latency) and slew 0; the clock-to-output arc starts the paths of its
+//!   output. An input port starts a path for each input delay, with the delay of its driving
+//!   cell (if any) added. A clock-network pin has no data arrival.
+//! - Merge. Arrivals with equal tags merge into one slot (late takes the larger, early the
+//!   smaller). The slew of a vertex is one value per analysis kind and edge: the largest over
+//!   its fan-in arcs for late, the smallest for early.
+//! - Wire. Without a wire model a net arc has delay 0 and passes the slew on. With one, the net
+//!   arc has the delay and slew of the sink (`sink_ceff` or `sink_lumped`) and a cell arc sees
+//!   the effective capacitance of the pi model of the net (or its total capacitance).
+
+#![allow(
+    clippy::many_single_char_names,
+    reason = "u and v are the ends of an arc, n is a net and a an arc, as in the graph code"
+)]
+
+use std::collections::BTreeSet;
+
+use sc_api::diag::Diagnostic;
+use sc_db::library::ArcKind as LibArcKind;
+use sc_kernel::{Job, exclusive_scan, for_chunks_mut};
+
+use super::tags::{ExcState, Tag, TagTable};
+use super::{ArcDelay, Arr, Env, NAN_ARR, NAN_DELAY, VOut, merge_into, out_edges};
+use crate::checks::{clock_arrival, first_edge, network_latency, source_latency};
+use crate::codes::INVARIANT;
+use crate::delay::{ArcOut, ArcRec};
+use crate::graph::{ArcKind, NONE, Values};
+use crate::types::{ArcId, El, Rf, TagId, VertexId};
+use crate::wire::ceff::ceff;
+use crate::wire::sink::{SinkOut, sink_ceff, sink_lumped};
+use crate::wire::{Fallback, FallbackLog};
+
+/// What the forward pass produces besides the arrays.
+#[derive(Clone, Debug, Default)]
+pub struct FwdOut {
+    /// The delays of every arc by `[el][input edge][output edge]`, indexed by arc ID.
+    pub arc_delay: Vec<ArcDelay>,
+    /// The number of estimate queries outside the fit range (`TIM0303`).
+    pub clamped: u64,
+    /// The input ports that have an input delay dropped, in vertex order.
+    pub dropped_inputs: Vec<u32>,
+    /// The fallbacks of the wire model, by reason and net.
+    pub log: FallbackLog,
+}
+
+/// The tag slots of vertex `v`.
+#[must_use]
+pub fn slots(vals: &Values, v: usize) -> std::ops::Range<usize> {
+    vals.tag_off[v] as usize..vals.tag_off[v + 1] as usize
+}
+
+/// The total load of the net that vertex `v` drives, for analysis kind `el` and edge `rf` at
+/// the sinks, in fF.
+fn total_load(env: &Env<'_>, v: usize, el: El, rf: Rf) -> f64 {
+    let n = env.drives[v];
+    if n == NONE {
+        return 0.0;
+    }
+    if let Some(w) = env.wire {
+        w.nets[n as usize]
+            .as_ref()
+            .map_or(0.0, |nw| nw.pi[rf.idx()].total())
+    } else {
+        let l = &env.loads[n as usize];
+        l.pin[rf.idx()] + l.port[el.idx()]
+    }
+}
+
+/// One evaluation of a cell arc into vertex `v`, for output edge `out_rf` and input slew
+/// `in_slew`. With a wire model and the Ceff driver model the driver sees the effective
+/// capacitance of the pi model of its net.
+fn eval_cell(
+    env: &Env<'_>,
+    rec: &ArcRec,
+    v: usize,
+    in_slew: f64,
+    el: El,
+    out_rf: Rf,
+    out: &mut VOut,
+) -> Option<ArcOut> {
+    let n = env.drives[v];
+    if n != NONE
+        && env.ceff
+        && let Some(w) = env.wire
+        && let Some(nw) = &w.nets[n as usize]
+        && let Some(thr) = env.thresholds(v)
+    {
+        let co = ceff(
+            env.lib,
+            rec,
+            thr,
+            out_rf,
+            in_slew,
+            nw.pi[out_rf.idx()],
+            env.calc,
+            env.iters,
+        )?;
+        if let Some(f) = co.fallback {
+            let resid = (f == Fallback::CeffNoConverge).then_some(co.residual);
+            out.fallbacks.push((f, n, resid));
+        }
+        return Some(ArcOut {
+            delay: co.drv_delay,
+            slew: co.drv_slew,
+            clamped: co.clamped,
+        });
+    }
+    env.calc.arc(
+        env.lib,
+        rec,
+        in_slew,
+        total_load(env, v, el, out_rf),
+        out_rf,
+    )
+}
+
+/// The delay and slew of the sink arc of net `n` into sink vertex `v` from driver vertex `u`
+/// for edge `rf`, when the driver slew is `drv_slew`.
+fn net_eval(
+    env: &Env<'_>,
+    n: u32,
+    sink: usize,
+    u: usize,
+    v: usize,
+    rf: Rf,
+    drv_slew: f64,
+) -> (f64, f64, Option<Fallback>) {
+    let Some(w) = env.wire else {
+        return (0.0, drv_slew, None);
+    };
+    let Some(nw) = &w.nets[n as usize] else {
+        return (0.0, drv_slew, None);
+    };
+    let t = nw.elmore[rf.idx()][sink];
+    let (dthr, sthr) = (env.thresholds(u), env.thresholds(v));
+    let (Some(a), Some(b)) = (sthr.or(dthr), dthr.or(sthr)) else {
+        // A net between two ports: no thresholds to take the waveform from.
+        return (t, drv_slew, Some(Fallback::Sink));
+    };
+    let r: SinkOut = if env.ceff {
+        sink_ceff(t, drv_slew, b, a, rf)
+    } else {
+        sink_lumped(t, drv_slew, a, rf)
+    };
+    (r.delay, r.slew, r.fallback)
+}
+
+/// The delay and slew an input port gets from its driving cell, or its slew when it has none.
+fn port_start(env: &Env<'_>, v: usize, el: El, rf: Rf) -> Option<(f64, f64)> {
+    let key = (VertexId(u32::try_from(v).unwrap_or(NONE)), rf, el);
+    if let Ok(i) = env
+        .res
+        .port_drive
+        .binary_search_by(|p| (p.port, p.rf, p.el).cmp(&key))
+    {
+        let pd = &env.res.port_drive[i];
+        let load = total_load(env, v, el, rf);
+        let (mut delay, mut slew) = (f64::NAN, f64::NAN);
+        for rec in env.lib.arcs_of(pd.cell) {
+            if rec.from_pin != pd.from_pin || rec.to_pin != pd.to_pin {
+                continue;
+            }
+            for in_rf in Rf::ALL {
+                if !out_edges(rec.sense, in_rf).contains(&rf) {
+                    continue;
+                }
+                if let Some(r) = env
+                    .calc
+                    .arc(env.lib, rec, pd.in_slew[in_rf.idx()], load, rf)
+                {
+                    merge_into(el, &mut delay, r.delay);
+                    merge_into(el, &mut slew, r.slew);
+                }
+            }
+        }
+        return (delay.is_finite() && slew.is_finite()).then_some((delay, slew));
+    }
+    let i = env
+        .res
+        .port_slew
+        .binary_search_by(|p| (p.port, p.rf, p.el).cmp(&key))
+        .ok()?;
+    Some((0.0, env.res.port_slew[i].value))
+}
+
+fn entry(out: &mut VOut, tag: Tag) -> &mut Arr {
+    let at = if let Some(at) = out.tags.iter().position(|(t, _)| *t == tag) {
+        at
+    } else {
+        out.tags.push((tag, NAN_ARR));
+        out.tags.len() - 1
+    };
+    &mut out.tags[at].1
+}
+
+/// Everything the arrival and slew of vertex `v` needs, read from lower levels.
+#[allow(clippy::too_many_lines, reason = "one arm per kind of fan-in arc")]
+fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut {
+    let vi = v as usize;
+    let mut out = VOut::new();
+    let vid = VertexId(v);
+    if env.clk.is_member(vid) {
+        // Ideal clock: slew 0 at a clock pin, no data arrival anywhere in the network.
+        if !env.clk.pins_at(vid).is_empty() {
+            out.slew = [[0.0; 2]; 2];
+        }
+        return out;
+    }
+    let g = env.graph;
+    // A clock that stops being a clock starts as data at its ideal arrival, slew 0.
+    for &(_, c, pol) in env.clk.starts_at(vid) {
+        for pin_edge in Rf::ALL {
+            for el in El::ALL {
+                let (edge, at) = clock_arrival(env.res, vid, c, pol, pin_edge, el);
+                let tag = Tag {
+                    clock: c,
+                    edge,
+                    exc: ExcState::NONE,
+                };
+                merge_into(el, &mut entry(&mut out, tag)[el.idx()][pin_edge.idx()], at);
+                merge_into(el, &mut out.slew[el.idx()][pin_edge.idx()], 0.0);
+            }
+        }
+    }
+    // Input ports start a path for each input delay.
+    if let Some(range) = env.in_delays.get(&vid) {
+        for d in &env.res.io_delays[range.clone()] {
+            let edge = if d.clock_fall { Rf::Fall } else { Rf::Rise };
+            let Some((drive, slew)) = port_start(env, vi, d.el, d.rf) else {
+                out.dropped_input = true;
+                continue;
+            };
+            let base = first_edge(&env.res.clocks[d.clock.0 as usize], edge)
+                + source_latency(env.res, d.clock, edge, d.el)
+                + network_latency(env.res, None, d.clock, edge, d.el);
+            let tag = Tag {
+                clock: d.clock,
+                edge,
+                exc: ExcState::NONE,
+            };
+            merge_into(
+                d.el,
+                &mut entry(&mut out, tag)[d.el.idx()][d.rf.idx()],
+                base + d.value + drive,
+            );
+            merge_into(d.el, &mut out.slew[d.el.idx()][d.rf.idx()], slew);
+        }
+    }
+    for &a in g.fanin.row(vi) {
+        let ai = a.0 as usize;
+        if g.arcs.disabled[ai] {
+            continue;
+        }
+        let u = g.arcs.from[ai] as usize;
+        match g.arcs.kind[ai] {
+            ArcKind::Check(_) => {}
+            ArcKind::Net(n) => {
+                let sinks = g.nets.sinks.row(n.0 as usize);
+                let Ok(sink) = sinks.binary_search(&v) else {
+                    continue;
+                };
+                let mut ad = NAN_DELAY;
+                for el in El::ALL {
+                    for rf in Rf::ALL {
+                        let s_in = vals.slew[Values::slew_ix(u, el, rf)];
+                        if !s_in.is_finite() {
+                            continue;
+                        }
+                        let (d, s, fb) = net_eval(env, n.0, sink, u, vi, rf, s_in);
+                        ad[el.idx()][rf.idx()][rf.idx()] = d;
+                        merge_into(el, &mut out.slew[el.idx()][rf.idx()], s);
+                        if let Some(f) = fb {
+                            out.fallbacks.push((f, n.0, None));
+                        }
+                    }
+                }
+                for slot in slots(vals, u) {
+                    let Some(tag) = tags.get(vals.tag_slots[slot]) else {
+                        continue;
+                    };
+                    let e = entry(&mut out, tag);
+                    for el in El::ALL {
+                        for rf in Rf::ALL {
+                            let x = vals.arrival[Values::time_ix(slot, el, rf)];
+                            let d = ad[el.idx()][rf.idx()][rf.idx()];
+                            if x.is_finite() && d.is_finite() {
+                                merge_into(el, &mut e[el.idx()][rf.idx()], x + d);
+                            }
+                        }
+                    }
+                }
+                out.arcs.push((a.0, ad));
+            }
+            ArcKind::Cell(m) => {
+                let Some(rec) = env.rec(m) else { continue };
+                if g.arcs.cut[ai] {
+                    launch(env, rec, u, vi, a, &mut out);
+                } else if !env
+                    .clk
+                    .is_member(VertexId(u32::try_from(u).unwrap_or(NONE)))
+                {
+                    comb(env, vals, tags, rec, u, vi, a, &mut out);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A clock-to-output arc: the paths of the output start at the ideal arrival of the clock.
+fn launch(env: &Env<'_>, rec: &ArcRec, u: usize, v: usize, a: ArcId, out: &mut VOut) {
+    let pin_edge = match rec.kind {
+        LibArcKind::RisingEdge => Rf::Rise,
+        LibArcKind::FallingEdge => Rf::Fall,
+        // The data-to-output arc of a latch carries no arrival (`TIM0502`).
+        _ => return,
+    };
+    let uid = VertexId(u32::try_from(u).unwrap_or(NONE));
+    let mut ad = NAN_DELAY;
+    for &(_, c, pol) in env.clk.pins_at(uid) {
+        for el in El::ALL {
+            let (edge, at) = clock_arrival(env.res, uid, c, pol, pin_edge, el);
+            let tag = Tag {
+                clock: c,
+                edge,
+                exc: ExcState::NONE,
+            };
+            for &out_rf in out_edges(rec.sense, pin_edge) {
+                let Some(r) = eval_cell(env, rec, v, 0.0, el, out_rf, out) else {
+                    continue;
+                };
+                out.clamped += u32::from(r.clamped);
+                ad[el.idx()][pin_edge.idx()][out_rf.idx()] = r.delay;
+                merge_into(
+                    el,
+                    &mut entry(out, tag)[el.idx()][out_rf.idx()],
+                    at + r.delay,
+                );
+                merge_into(el, &mut out.slew[el.idx()][out_rf.idx()], r.slew);
+            }
+        }
+    }
+    out.arcs.push((a.0, ad));
+}
+
+/// A combinational cell arc.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the shared state and the arc's ends"
+)]
+fn comb(
+    env: &Env<'_>,
+    vals: &Values,
+    tags: &TagTable,
+    rec: &ArcRec,
+    u: usize,
+    v: usize,
+    a: ArcId,
+    out: &mut VOut,
+) {
+    let mut ad = NAN_DELAY;
+    for el in El::ALL {
+        for in_rf in Rf::ALL {
+            let s_in = vals.slew[Values::slew_ix(u, el, in_rf)];
+            if !s_in.is_finite() {
+                continue;
+            }
+            for &out_rf in out_edges(rec.sense, in_rf) {
+                let Some(r) = eval_cell(env, rec, v, s_in, el, out_rf, out) else {
+                    continue;
+                };
+                out.clamped += u32::from(r.clamped);
+                ad[el.idx()][in_rf.idx()][out_rf.idx()] = r.delay;
+                merge_into(el, &mut out.slew[el.idx()][out_rf.idx()], r.slew);
+            }
+        }
+    }
+    for slot in slots(vals, u) {
+        let Some(tag) = tags.get(vals.tag_slots[slot]) else {
+            continue;
+        };
+        let e = entry(out, tag);
+        for el in El::ALL {
+            for in_rf in Rf::ALL {
+                let x = vals.arrival[Values::time_ix(slot, el, in_rf)];
+                if !x.is_finite() {
+                    continue;
+                }
+                for &out_rf in out_edges(rec.sense, in_rf) {
+                    let d = ad[el.idx()][in_rf.idx()][out_rf.idx()];
+                    if d.is_finite() {
+                        merge_into(el, &mut e[el.idx()][out_rf.idx()], x + d);
+                    }
+                }
+            }
+        }
+    }
+    out.arcs.push((a.0, ad));
+}
+
+/// Runs the forward pass over all levels.
+///
+/// `log` holds the fallbacks found before the pass and takes the ones it finds. The arrays of
+/// `vals` are rebuilt: slots grow with the tags that reach each vertex. One
+/// charge of `job` per level with the number of its vertices.
+///
+/// # Errors
+/// `TIM0001` when the number of tag slots does not fit 32 bits. `KRN0002` or `KRN0003` from
+/// the job.
+pub fn forward(
+    env: &Env<'_>,
+    vals: &mut Values,
+    tags: &mut TagTable,
+    grain: usize,
+    job: &Job,
+    log: FallbackLog,
+) -> Result<FwdOut, Diagnostic> {
+    let g = env.graph;
+    let nv = g.vertices();
+    vals.tag_off = vec![0; nv + 1];
+    vals.tag_slots.clear();
+    vals.arrival.clear();
+    vals.required.clear();
+    vals.slew = vec![f64::NAN; nv * 4];
+    let mut res = FwdOut {
+        arc_delay: vec![NAN_DELAY; g.arcs.len()],
+        clamped: 0,
+        dropped_inputs: Vec::new(),
+        log,
+    };
+    let mut seen: BTreeSet<(usize, u32)> = BTreeSet::new();
+    // The tags of all clocks, so that every pin of the clock network can report its arrival.
+    let clock_tags: Vec<Tag> = (0..env.res.clocks.len())
+        .flat_map(|c| {
+            Rf::ALL.map(|edge| Tag {
+                clock: crate::types::ClockId(u32::try_from(c).unwrap_or(u32::MAX)),
+                edge,
+                exc: ExcState::NONE,
+            })
+        })
+        .collect();
+    tags.intern_level(clock_tags);
+    for l in 0..g.levels() {
+        let range = g.level_range(l);
+        job.charge(range.len() as u64)?;
+        let n = range.len();
+        let mut outs: Vec<VOut> = vec![VOut::new(); n];
+        {
+            let (shared, table): (&Values, &TagTable) = (&*vals, &*tags);
+            for_chunks_mut(&mut outs, grain, |start, chunk| {
+                for (k, o) in chunk.iter_mut().enumerate() {
+                    let v = range.start + u32::try_from(start + k).unwrap_or(u32::MAX);
+                    *o = compute_vertex(env, shared, table, v);
+                }
+            });
+        }
+        // The barrier. New tags first, in sorted order.
+        tags.intern_level(
+            outs.iter()
+                .flat_map(|o| o.tags.iter().map(|t| t.0))
+                .collect(),
+        );
+        let mut placed: Vec<Vec<(TagId, Arr)>> = Vec::with_capacity(n);
+        for o in &outs {
+            let mut row: Vec<(TagId, Arr)> = o
+                .tags
+                .iter()
+                .filter_map(|(t, a)| tags.id_of(t).map(|id| (id, *a)))
+                .collect();
+            row.sort_by_key(|r| r.0);
+            placed.push(row);
+        }
+        let counts: Vec<u32> = placed
+            .iter()
+            .map(|r| u32::try_from(r.len()).unwrap_or(u32::MAX))
+            .collect();
+        let offs = exclusive_scan(&counts)
+            .ok_or_else(|| Diagnostic::new(INVARIANT, "tag slots do not fit 32 bits"))?;
+        let base = u32::try_from(vals.tag_slots.len())
+            .map_err(|_| Diagnostic::new(INVARIANT, "tag slots do not fit 32 bits"))?;
+        for (i, (row, o)) in placed.iter().zip(&outs).enumerate() {
+            let v = range.start as usize + i;
+            vals.tag_off[v] = base + offs[i];
+            for (id, arr) in row {
+                vals.tag_slots.push(*id);
+                for e in arr {
+                    vals.arrival.extend_from_slice(e);
+                }
+            }
+            for el in El::ALL {
+                for rf in Rf::ALL {
+                    vals.slew[Values::slew_ix(v, el, rf)] = o.slew[el.idx()][rf.idx()];
+                }
+            }
+            for &(a, d) in &o.arcs {
+                res.arc_delay[a as usize] = d;
+            }
+            res.clamped += u64::from(o.clamped);
+            if o.dropped_input {
+                res.dropped_inputs
+                    .push(u32::try_from(v).unwrap_or(u32::MAX));
+            }
+            for &(f, net, resid) in &o.fallbacks {
+                if seen.insert((f as usize, net)) {
+                    let name = env.names.net(g.nets.name_id[net as usize]);
+                    let detail = resid.map(|r| format!("residual {r} fF"));
+                    res.log.record_with(f, &name, detail.as_deref());
+                }
+            }
+        }
+        vals.tag_off[range.end as usize] = base + offs[n];
+    }
+    vals.required = vec![f64::NAN; vals.arrival.len()];
+    Ok(res)
+}

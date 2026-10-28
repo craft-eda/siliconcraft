@@ -8,18 +8,24 @@
 //! - `source`: the [`TimingSource`] contract and the netlist source.
 //! - `graph`: the levelised pin graph and the arrays of values.
 //! - `cons`: the stored constraints resolved against a source: clocks, I/O delays, loads and
-//!   drives.
+//!   drives, and the clock network (`cons::clocks`).
+//! - `prop`: tags and the forward and backward passes.
+//! - `checks`: the setup and hold relation of clock edges and the required times at endpoints.
+//! - `timer`: [`Timer`], which owns a graph with its constraints and values.
 //!
 //! Results are bit-identical at any thread count. Values are `f64` in ps, fF and kOhm.
 
+pub mod checks;
 pub mod codes;
 pub mod cons;
 pub mod delay;
 pub mod graph;
 pub mod knobs;
+pub mod prop;
 pub mod source;
 #[cfg(test)]
 mod testdb;
+pub mod timer;
 pub mod types;
 pub mod wire;
 
@@ -27,4 +33,5 @@ pub use codes::CODES;
 pub use graph::Graph;
 pub use knobs::{TimingKnobs, WireKnobs};
 pub use source::TimingSource;
+pub use timer::Timer;
 pub use types::{ArcId, ClockId, El, NetIdx, Rf, Scenario, TagId, VertexId};

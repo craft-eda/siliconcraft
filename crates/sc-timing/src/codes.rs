@@ -44,6 +44,8 @@ pub const PIN_NOT_IN_CELL: Code = Code::error("TIM0106");
 pub const LOOKUP_BUDGET: Code = Code::error("TIM0107");
 /// The design has library cell instances and no library set.
 pub const NO_LIBRARY: Code = Code::error("TIM0108");
+/// A cell arc has a model that gives no delay without a library.
+pub const ARC_MODEL_BAD: Code = Code::error("TIM0109");
 
 /// A constraint query or name resolves to nothing.
 pub const QUERY_EMPTY: Code = Code::error("TIM0201");
@@ -101,6 +103,27 @@ pub const ARC_KIND_NOT_TIMED: Code = Code::note("TIM0304");
 pub const TRANSITION_MISSING: Code = Code::error("TIM0305");
 /// A table uses a variable that its table kind does not allow.
 pub const TABLE_VAR_NOT_ALLOWED: Code = Code::error("TIM0306");
+
+/// A clock reaches a pin that is not a clock pin and not a buffer, inverter or clock gate input.
+pub const CLOCK_AT_DATA: Code = Code::warning("TIM0274");
+/// A clock goes through a non-unate arc, so its polarity at the pins behind it is both edges.
+pub const CLOCK_NON_UNATE: Code = Code::note("TIM0276");
+/// A clock has a period or a waveform the timer cannot use.
+pub const CLOCK_WAVEFORM_BAD: Code = Code::error("TIM0277");
+/// A clock has more than one pulse per period.
+pub const CLOCK_MULTI_PULSE: Code = Code::error("TIM0278");
+/// Endpoints with no capture clock, or registers whose clock pin has no clock, are not timed.
+pub const UNCONSTRAINED: Code = Code::note("TIM0501");
+/// Latches are timed without time borrowing, so their slacks are pessimistic.
+pub const LATCH_PESSIMISTIC: Code = Code::warning("TIM0502");
+/// Endpoints are checked for one of setup and hold only.
+pub const CHECK_KIND_MISSING: Code = Code::note("TIM0503");
+/// An input delay is dropped because its driving cell has no table for the edge.
+pub const INPUT_DELAY_DROPPED: Code = Code::warning("TIM0504");
+/// Two clocks have a very long common period, so their edges meet at a very small spacing.
+pub const COMMON_PERIOD_LONG: Code = Code::note("TIM0506");
+/// Endpoints with a capture clock that no launch reaches have no slack.
+pub const NO_LAUNCH: Code = Code::note("TIM0505");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -483,6 +506,105 @@ pub const CODES: &[CodeInfo] = &[
                       layers to the technology file. Severity: error.",
     },
     CodeInfo {
+        code: CLOCK_AT_DATA,
+        summary: "clock reaches a pin that is not a clock pin or a buffer",
+        explanation: "The clock network follows buffers, inverters and the clock to gated \
+                      clock arc of clock gates. This clock reaches another pin: a data pin or \
+                      an asynchronous pin of a register, or an input of a gate that is not a \
+                      buffer or an inverter. The clock stops being a clock there: from that \
+                      pin on it is data that launches at the ideal clock arrival (edge time \
+                      plus latency, slew 0) and is timed through the logic behind it. The \
+                      message names the clock and the pin. Severity: warning.",
+    },
+    CodeInfo {
+        code: CLOCK_NON_UNATE,
+        summary: "clock through a non-unate arc",
+        explanation: "The clock goes through a cell arc that is neither positive nor negative \
+                      unate, so a pin behind it sees both edges of the clock as rising and as \
+                      falling edges. The message gives the count and names the first output \
+                      pins. Severity: note.",
+    },
+    CodeInfo {
+        code: CLOCK_WAVEFORM_BAD,
+        summary: "clock period or waveform not usable",
+        explanation: "The period of the clock is not a positive finite number, or its waveform \
+                      does not hold two finite edge times in strictly increasing order that \
+                      fit one period (the second edge is before the first edge plus the \
+                      period, so both pulses have a width). The message names the clock and \
+                      the fault. Severity: error.",
+    },
+    CodeInfo {
+        code: CLOCK_MULTI_PULSE,
+        summary: "clock with more than one pulse per period",
+        explanation: "The waveform of the clock has more than two edges. The timer supports \
+                      one rising and one falling edge per period. The message names the \
+                      clock and the number of edges. Severity: error.",
+    },
+    CodeInfo {
+        code: UNCONSTRAINED,
+        summary: "endpoints not timed: no capture clock",
+        explanation: "These endpoints have no capture clock: a register whose clock pin no \
+                      clock reaches, or an output port without an output delay. They have no \
+                      slack and never enter the worst or total negative slack. The message \
+                      gives the count and names the first ten. Severity: note.",
+    },
+    CodeInfo {
+        code: LATCH_PESSIMISTIC,
+        summary: "latches timed without borrowing: slacks are pessimistic",
+        explanation: "The timer does not model time borrowing (#203). The setup check at the \
+                      data pin of a latch is made against the edge that opens the latch, so \
+                      the data must arrive before the latch opens, and the hold check against \
+                      the closing edge that follows the launch, so data that arrives while \
+                      the latch is open is too early. The output of the latch starts a new \
+                      path at its opening edge and the data-to-output arcs carry no arrival. \
+                      Setup and hold slacks of paths through latches are pessimistic. The \
+                      message gives the count and names the first latches. Severity: warning.",
+    },
+    CodeInfo {
+        code: COMMON_PERIOD_LONG,
+        summary: "clocks with a very long common period",
+        explanation: "The least common period of these two clocks is more than 1000 times the \
+                      larger of their periods (a factor that is ours and proposed), so the \
+                      closest launch and capture edges of the pair are very near and every \
+                      path between the clocks is checked against that small spacing. The \
+                      message names the clocks, the common period and the spacing. Check that \
+                      the periods are meant, or declare the clocks asynchronous. Severity: \
+                      note.",
+    },
+    CodeInfo {
+        code: CHECK_KIND_MISSING,
+        summary: "endpoints checked for setup only or hold only",
+        explanation: "These endpoints have a slack for one of setup and hold and none for the \
+                      other, for example an output port with a maximum output delay only, or \
+                      a register whose library cell has a setup arc and no hold arc. The \
+                      message names the kind that is missing, gives the count and names the \
+                      first ten. Severity: note.",
+    },
+    CodeInfo {
+        code: INPUT_DELAY_DROPPED,
+        summary: "input delay dropped: driving cell has no table for the edge",
+        explanation: "An input port has an input delay for an edge, but its driving cell has no \
+                      delay table for that edge, so the port has no arrival for it and paths \
+                      from it are not timed. The message gives the count and names the first \
+                      ports. Severity: warning.",
+    },
+    CodeInfo {
+        code: ARC_MODEL_BAD,
+        summary: "cell arc without a library cannot be timed",
+        explanation: "A source gave a cell arc as a line in gain. The gain needs the input \
+                      capacitance of a library pin, which the source does not give, so the \
+                      timer cannot evaluate the arc. Give the arc a library cell. The message \
+                      gives the number of arcs. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_LAUNCH,
+        summary: "endpoints not timed: no launch reaches them",
+        explanation: "These endpoints have a capture clock, but no startpoint with a clock \
+                      or an input delay reaches them, so they have no arrival and no slack. \
+                      They never enter the worst or total negative slack. The message gives \
+                      the count and names the first ten. Severity: note.",
+    },
+    CodeInfo {
         code: LUT_DATA,
         summary: "FLUTE lookup table data missing or malformed",
         explanation: "A FLUTE lookup table file (`POWV9.dat` or `POST9.dat`) ends early, lacks a \
@@ -519,12 +641,14 @@ mod tests {
             seen.into_iter().collect::<Vec<_>>(),
             [
                 "TIM0001", "TIM0002", "TIM0101", "TIM0102", "TIM0103", "TIM0104", "TIM0105",
-                "TIM0106", "TIM0107", "TIM0108", "TIM0201", "TIM0202", "TIM0203", "TIM0204",
-                "TIM0205", "TIM0207", "TIM0208", "TIM0209", "TIM0210", "TIM0211", "TIM0212",
-                "TIM0213", "TIM0214", "TIM0215", "TIM0216", "TIM0217", "TIM0218", "TIM0219",
-                "TIM0220", "TIM0221", "TIM0222", "TIM0223", "TIM0302", "TIM0303", "TIM0304",
-                "TIM0305", "TIM0306", "TIM0401", "TIM0402", "TIM0403", "TIM0404", "TIM0405",
-                "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410"
+                "TIM0106", "TIM0107", "TIM0108", "TIM0109", "TIM0201", "TIM0202", "TIM0203",
+                "TIM0204", "TIM0205", "TIM0207", "TIM0208", "TIM0209", "TIM0210", "TIM0211",
+                "TIM0212", "TIM0213", "TIM0214", "TIM0215", "TIM0216", "TIM0217", "TIM0218",
+                "TIM0219", "TIM0220", "TIM0221", "TIM0222", "TIM0223", "TIM0274", "TIM0276",
+                "TIM0277", "TIM0278", "TIM0302", "TIM0303", "TIM0304", "TIM0305", "TIM0306",
+                "TIM0401", "TIM0402", "TIM0403", "TIM0404", "TIM0405", "TIM0406", "TIM0407",
+                "TIM0408", "TIM0409", "TIM0410", "TIM0501", "TIM0502", "TIM0503", "TIM0504",
+                "TIM0505", "TIM0506"
             ]
         );
     }

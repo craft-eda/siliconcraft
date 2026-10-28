@@ -22,6 +22,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Checkpoint | A canonical, hashed, versioned serialisation of the design database at one epoch. | `db::checkpoint` |
 | Checkpoint hash | The input hash of a checkpoint over its input checkpoint hash, the schema version, the step's command and step path, and the step key: the resolved semantic knobs in the namespaces the command declares, `run.seed`, `diag.*`, params, hooks and digests of declared input files. Not the tool version. | `db::checkpoint::CheckpointHash` |
 | Chunk | A fixed-size column block of 64 Ki rows, shared between snapshots behind `Arc`. Chunks are internal to columns. A checkpoint stores and hashes each chunk separately. | `db::Column` |
+| Clock network | The pins a clock reaches from its sources through buffers, inverters, gates and the clock-to-gated-clock arc of a clock gate, up to the clock pins of registers, latches and clock gates. The trace stops at any other pin, where the clock is data. The timer treats the network as ideal: a clock pin has the edge time plus the constraint latency as its arrival and slew 0, and no pin of the network has a data arrival. | `sc_timing::cons::clocks::ClockNet` |
 | Command | A registered operation with typed parameters and output. It is either a query (read-only) or a mutation (one journal group). | `api::Command` |
 | Compiled library | The immutable binary library produced by `sc lib build` from Liberty and LEF. It has two hashes. The input hash is the build cache key: it covers the input files, the build knobs and the tool build id. The body digest is the identity of the library, used by designs and checkpoint hashes: it is the blake3 of the body, so identical output keeps its identity across tool builds. The format version is 1; the format is not yet stable. File extension `.sclib`. | `db::library` |
 | Constant net | A net tied to logic 0 or 1, either the shared net `<const0>` or `<const1>` of a module or a named net that an assignment ties. | `db::NetTable::constant` |
@@ -97,6 +98,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Section registry | The list of extension definitions a build reads. A checkpoint section that is neither a core section nor listed by a registered extension is an error. | `db::ext::SectionRegistry` |
 | Semantic knob | A knob that can change results. Recorded in `config.lock` and in the checkpoint hash. | |
 | Session | An open design with its single writer, its snapshots and its job system. | `app::Session` |
+| Setup edge, hold edge | The capture edge a launch edge is checked against. The setup edge is the nearest capture edge strictly after the launch edge, taking the tightest launch edge over the least common period of the two clocks; the hold edge is the setup edge minus one capture period. A falling-edge register captures on the falling edge. This is the timer's own rule (see `timing-engine`). | `sc_timing::checks::relation` |
 | Severity policy | The per-code setting `allow`, `warn` or `deny` that drops or changes warnings and notes; errors stay errors. | `app::Policy` |
 | Slang exchange | The versioned canonical JSON that the slang worker writes: the elaborated design in flat tables, with construct records for anything outside the schema. | `sc_frontend::exchange` |
 | Slang worker | The pinned C++ binary `sc-slang-worker` that elaborates a request bundle with slang and writes a slang exchange. It is built by nix from slang v12.1 and run only as a worker process. | `workers/slang` |
@@ -112,6 +114,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Tag | The launch clock, edge and exception state carried with an arrival in the timer. | `sc_timing::TagId` |
 | Task key | The stable key of a parallel work item, used for ordering and random streams. | `api::event::TaskKey` (re-exported as `kernel::TaskKey`) |
 | Tie cell | A library cell with no signal input and an output that is constant 0 or constant 1. `synth.insert_ties` moves each load of a constant net onto one; a cell with a constant 0 and a constant 1 output can serve both values of a module. | `app::synth::tie` |
+| Timer | The owner of a timing graph, its resolved constraints and the values of one scenario. A full update runs the forward pass (arrival and slew) and the backward pass (required time); reads give slack, arrival, required time and slew. | `sc_timing::Timer` |
 | Timing graph | The graph the timer propagates over: pins are vertices, cell, net and check arcs are edges, and vertices are numbered by level. | `sc_timing::Graph` |
 | Timing source | What the timer reads a design through: flat pins, nets and cells in its own ID order, name lookup for constraints and pin locations. The netlist in the database is one; a test source is another. | `sc_timing::TimingSource` |
 | Tombstone | The marker left in a table row when an object is deleted. IDs are never reused. | |
@@ -119,6 +122,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Track | A pattern of parallel routing lines on one layer: a direction, a start, a count and a step. | `db::TrackTable` |
 | Transaction (Txn) | The writer's pending set of changes. Committing it publishes a new epoch and one journal group. | `db::Txn` |
 | Tri-state port node | A Bit IR node that binds an output port driver, its enable and its data to a library tri-state or pad cell. Optimisation does not look inside it. | `sc_bit::TriId` |
+| Unconstrained endpoint | An endpoint with no capture clock (`TIM0501`) or that no launch reaches (`TIM0505`). It has no slack and never enters the worst or total negative slack. | `sc_timing::Timer::is_constrained` |
 | Uniquify | Copying shared modules so that every module reached from the top has exactly one instance. The instance with the lowest ID keeps the original. | `db::uniquify` |
 | Unroll limit | The most loop iterations, and the most inlined subroutine calls, that the lowering of one procedure makes (`frontend.unroll_limit`). A procedure above it is an error. | `sc_frontend::lower::LowerOptions` |
 | View | An immutable struct-of-arrays export of a snapshot, cut to what one kernel needs. | `kernel::View` |

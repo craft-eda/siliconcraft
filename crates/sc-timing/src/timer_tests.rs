@@ -1,0 +1,1924 @@
+//! Tests of the timer on small hand-computed designs.
+//!
+//! The library has linear tables, so a bilinear lookup (and a linear extrapolation) gives the
+//! formula exactly and every expected value is computed here from the formula, not from the
+//! timer. Delay mode is `correlate`, the net model `lumped` and the wire `none`, unless a test
+//! says otherwise.
+
+#![allow(
+    clippy::float_cmp,
+    clippy::many_single_char_names,
+    reason = "hand values and short names in numeric tests"
+)]
+
+use sc_api::diag::{Diagnostic, Severity};
+use sc_core::geom::{Orient, Point, Rect};
+use sc_core::id::{LayerId, LibCellId};
+use sc_db::constraints::Constraints;
+use sc_db::library::{
+    ArcKind, DelayKind, Direction, FnVar, Function, Layer, LayerKind, MasterPin, Nldm, Sense,
+    SeqKind, Sequential, Shape, Table, TableVar, Thresholds, TimingArc,
+};
+use sc_db::{Db, LibSet, MasterRef, PlaceStatus, PortDir, Snapshot};
+use sc_kernel::Job;
+
+use crate::codes::{
+    ARC_MODEL_BAD, CHECK_KIND_MISSING, CLOCK_AT_DATA, CLOCK_MULTI_PULSE, CLOCK_NON_UNATE,
+    CLOCK_WAVEFORM_BAD, INPUT_DELAY_DROPPED, LATCH_PESSIMISTIC, NO_LAUNCH, UNCONSTRAINED,
+    WIRE_NOT_PLACED,
+};
+use crate::delay::testlib::{a_y, library, master, pin, set};
+use crate::knobs::{TimingKnobs, WireKnobs};
+use crate::prop::tags::Tag;
+use crate::source::netlist::NetlistSource;
+use crate::timer::Timer;
+use crate::types::{El, Rf, Scenario};
+
+const SC: Scenario = Scenario(0);
+
+// The linear formulas of the library. `s` is the input slew, `c` the load.
+fn inv_d(rise: bool, s: f64, c: f64) -> f64 {
+    if rise {
+        4.0 + 0.10 * s + 2.0 * c
+    } else {
+        6.0 + 0.12 * s + 2.5 * c
+    }
+}
+fn inv_s(rise: bool, s: f64, c: f64) -> f64 {
+    if rise {
+        8.0 + 0.20 * s + 3.0 * c
+    } else {
+        9.0 + 0.25 * s + 3.5 * c
+    }
+}
+fn ckq_d(rise: bool, s: f64, c: f64) -> f64 {
+    if rise {
+        30.0 + 0.05 * s + 4.0 * c
+    } else {
+        33.0 + 0.05 * s + 4.5 * c
+    }
+}
+fn ckq_s(rise: bool, c: f64) -> f64 {
+    if rise { 12.0 + 5.0 * c } else { 14.0 + 6.0 * c }
+}
+/// Setup of a rising or falling data edge, at the data slew `ds` and the clock slew `cs`.
+fn setup(rise: bool, ds: f64, cs: f64) -> f64 {
+    if rise {
+        20.0 + 0.05 * ds + 0.1 * cs
+    } else {
+        25.0 + 0.06 * ds + 0.1 * cs
+    }
+}
+fn hold(rise: bool, ds: f64) -> f64 {
+    if rise {
+        5.0 + 0.02 * ds
+    } else {
+        7.0 + 0.03 * ds
+    }
+}
+
+const SLEW_AXIS: [f64; 3] = [0.0, 50.0, 200.0];
+const LOAD_AXIS: [f64; 3] = [0.0, 5.0, 50.0];
+const CON_AXIS_D: [f64; 3] = [10.0, 100.0, 400.0];
+const CON_AXIS_C: [f64; 3] = [0.0, 50.0, 200.0];
+
+fn grid(v1: TableVar, a1: &[f64], v2: TableVar, a2: &[f64], f: impl Fn(f64, f64) -> f64) -> Table {
+    let mut values = Vec::new();
+    for &x in a1 {
+        for &y in a2 {
+            values.push(f(x, y));
+        }
+    }
+    Table {
+        var_1: Some(v1),
+        index_1: a1.to_vec(),
+        var_2: Some(v2),
+        index_2: a2.to_vec(),
+        values,
+    }
+}
+
+fn delay_table(f: impl Fn(f64, f64) -> f64) -> Table {
+    grid(
+        TableVar::InputSlewPs,
+        &SLEW_AXIS,
+        TableVar::LoadFf,
+        &LOAD_AXIS,
+        f,
+    )
+}
+
+fn con_table(f: impl Fn(f64, f64) -> f64) -> Table {
+    grid(
+        TableVar::ConstrainedSlewPs,
+        &CON_AXIS_D,
+        TableVar::RelatedSlewPs,
+        &CON_AXIS_C,
+        f,
+    )
+}
+
+fn arc(from: u16, to: u16, kind: ArcKind, sense: Sense, tables: Nldm) -> TimingArc {
+    TimingArc {
+        from,
+        to,
+        kind,
+        sense,
+        when: None,
+        tables: std::sync::Arc::new(tables),
+        fit: None,
+    }
+}
+
+fn inv_tables() -> Nldm {
+    Nldm {
+        cell_rise: Some(delay_table(|s, c| inv_d(true, s, c))),
+        cell_fall: Some(delay_table(|s, c| inv_d(false, s, c))),
+        rise_transition: Some(delay_table(|s, c| inv_s(true, s, c))),
+        fall_transition: Some(delay_table(|s, c| inv_s(false, s, c))),
+        ..Nldm::default()
+    }
+}
+
+fn ckq_tables() -> Nldm {
+    Nldm {
+        cell_rise: Some(delay_table(|s, c| ckq_d(true, s, c))),
+        cell_fall: Some(delay_table(|s, c| ckq_d(false, s, c))),
+        rise_transition: Some(delay_table(|_, c| ckq_s(true, c))),
+        fall_transition: Some(delay_table(|_, c| ckq_s(false, c))),
+        ..Nldm::default()
+    }
+}
+
+fn setup_tables() -> Nldm {
+    Nldm {
+        rise_constraint: Some(con_table(|d, c| setup(true, d, c))),
+        fall_constraint: Some(con_table(|d, c| setup(false, d, c))),
+        ..Nldm::default()
+    }
+}
+
+fn hold_tables() -> Nldm {
+    Nldm {
+        rise_constraint: Some(con_table(|d, _| hold(true, d))),
+        fall_constraint: Some(con_table(|d, _| hold(false, d))),
+        ..Nldm::default()
+    }
+}
+
+/// A flop: `CK` (0), `D` (1), `Q` (2); the active edge of the clock is rising or falling.
+fn flop(name: &str, falling: bool) -> sc_db::library::Master {
+    flop_with(name, falling, true)
+}
+
+/// A flop with or without a hold check arc.
+fn flop_with(name: &str, falling: bool, with_hold: bool) -> sc_db::library::Master {
+    let (launch, s, h) = if falling {
+        (
+            ArcKind::FallingEdge,
+            ArcKind::SetupFalling,
+            ArcKind::HoldFalling,
+        )
+    } else {
+        (
+            ArcKind::RisingEdge,
+            ArcKind::SetupRising,
+            ArcKind::HoldRising,
+        )
+    };
+    let mut arcs = vec![
+        arc(0, 2, launch, Sense::Non, ckq_tables()),
+        arc(0, 1, s, Sense::Non, setup_tables()),
+    ];
+    if with_hold {
+        arcs.push(arc(0, 1, h, Sense::Non, hold_tables()));
+    }
+    master(
+        name,
+        vec![
+            pin("CK", sc_db::library::PinDirection::Input, 1.0, None, None),
+            pin("D", sc_db::library::PinDirection::Input, 1.5, None, None),
+            pin("Q", sc_db::library::PinDirection::Output, 0.0, None, None),
+        ],
+        arcs,
+    )
+}
+
+/// An integrated clock gate: `CLK` (0), `GATE` (1), `GCLK` (2).
+fn clock_gate() -> sc_db::library::Master {
+    use sc_db::library::PinDirection::{Input, Output};
+    let mut m = master(
+        "ICG",
+        vec![
+            pin("CLK", Input, 1.0, None, None),
+            pin("GATE", Input, 1.5, None, None),
+            pin("GCLK", Output, 0.0, None, None),
+        ],
+        vec![
+            arc(0, 2, ArcKind::Combinational, Sense::Positive, inv_tables()),
+            arc(0, 1, ArcKind::SetupRising, Sense::Non, setup_tables()),
+            arc(0, 1, ArcKind::HoldRising, Sense::Non, hold_tables()),
+        ],
+    );
+    m.seq = Some(Sequential {
+        kind: SeqKind::ClockGate,
+        clocked_on: None,
+        next_state: None,
+        clear: None,
+        preset: None,
+        clock_gate: Some(sc_db::library::ClockGate {
+            latch_based: true,
+            edge: sc_db::library::GateEdge::Rising,
+            test: sc_db::library::GateTest::Absent,
+            observability: false,
+            clock: 0,
+            enable: 1,
+            out: 2,
+            test_pin: None,
+            obs_pin: None,
+        }),
+    });
+    m
+}
+
+/// A two-input gate `A`, `B`, `Y` with positive-unate arcs from both inputs.
+fn gate2(name: &str) -> sc_db::library::Master {
+    use sc_db::library::PinDirection::{Input, Output};
+    master(
+        name,
+        vec![
+            pin("A", Input, 2.0, None, None),
+            pin("B", Input, 2.0, None, None),
+            pin("Y", Output, 0.0, None, None),
+        ],
+        vec![
+            arc(0, 2, ArcKind::Combinational, Sense::Positive, inv_tables()),
+            arc(1, 2, ArcKind::Combinational, Sense::Positive, inv_tables()),
+        ],
+    )
+}
+
+/// A buffer that has a delay table for the rising output edge only.
+fn rise_only() -> sc_db::library::Master {
+    let tables = Nldm {
+        cell_rise: Some(delay_table(|s, c| inv_d(true, s, c))),
+        rise_transition: Some(delay_table(|s, c| inv_s(true, s, c))),
+        ..Nldm::default()
+    };
+    master(
+        "RO",
+        a_y(2.0),
+        vec![arc(0, 1, ArcKind::Combinational, Sense::Positive, tables)],
+    )
+}
+
+/// A latch: `D` (0), `G` (1), `Q` (2).
+fn latch() -> sc_db::library::Master {
+    use sc_db::library::PinDirection::{Input, Output};
+    let var = |p| Function::TruthTable {
+        vars: vec![FnVar::Pin(p)],
+        bits: 0b10,
+    };
+    let mut m = master(
+        "LAT",
+        vec![
+            pin("D", Input, 1.5, None, None),
+            pin("G", Input, 1.0, None, None),
+            pin("Q", Output, 0.0, None, None),
+        ],
+        vec![
+            arc(1, 2, ArcKind::RisingEdge, Sense::Non, ckq_tables()),
+            arc(0, 2, ArcKind::Combinational, Sense::Positive, inv_tables()),
+            arc(1, 0, ArcKind::SetupFalling, Sense::Non, setup_tables()),
+            arc(1, 0, ArcKind::HoldFalling, Sense::Non, hold_tables()),
+        ],
+    );
+    m.seq = Some(Sequential {
+        kind: SeqKind::Latch,
+        clocked_on: Some(var(1)),
+        next_state: Some(var(0)),
+        clear: None,
+        preset: None,
+        clock_gate: None,
+    });
+    m
+}
+
+fn shaped(mut p: MasterPin) -> MasterPin {
+    p.shapes = vec![Shape {
+        layer: LayerId::new(0),
+        rect: Rect::new(Point { x: 0, y: 0 }, Point { x: 0, y: 0 }),
+    }];
+    p
+}
+
+/// The library, in name order: `AND2`, `DFF`, `DFFN`, `DFFS` (no hold arc), `ICG`, `INV`, `LAT`, `NU`,
+/// `OR2`, `RO` (rising output edge only).
+fn libs() -> LibSet {
+    let inv = master(
+        "INV",
+        a_y(2.0),
+        vec![arc(
+            0,
+            1,
+            ArcKind::Combinational,
+            Sense::Negative,
+            inv_tables(),
+        )],
+    );
+    let nu = master(
+        "NU",
+        a_y(2.0),
+        vec![arc(0, 1, ArcKind::Combinational, Sense::Non, inv_tables())],
+    );
+    let mut l = library(
+        "lib",
+        DelayKind::Liberty,
+        Thresholds::default(),
+        vec![
+            gate2("AND2"),
+            flop("DFF", false),
+            flop("DFFN", true),
+            flop_with("DFFS", false, false),
+            clock_gate(),
+            inv,
+            latch(),
+            nu,
+            gate2("OR2"),
+            rise_only(),
+        ],
+    );
+    // The flops' pins need shapes for the placed test.
+    for m in &mut l.masters {
+        for p in &mut m.pins {
+            *p = shaped(p.clone());
+        }
+    }
+    let routing = |name: &str, dir, r, c| Layer {
+        name: name.to_owned(),
+        kind: LayerKind::Routing,
+        direction: Some(dir),
+        pitch: Point { x: 340, y: 340 },
+        offset: Point { x: 0, y: 0 },
+        width: 140,
+        r_kohm_per_um: Some(r),
+        c_ff_per_um: Some(c),
+        via_r_kohm: None,
+    };
+    l.layers = vec![
+        routing("m1", Direction::Horizontal, 0.01, 0.1),
+        routing("m2", Direction::Vertical, 0.02, 0.2),
+    ];
+    set(vec![l])
+}
+
+/// A design: instances `(name, cell, [(pin, net)])` and top ports `(name, direction, net)`.
+type Insts<'a> = &'a [(&'a str, &'a str, &'a [(&'a str, &'a str)])];
+type Ports<'a> = &'a [(&'a str, PortDir, &'a str)];
+
+fn design(insts: Insts<'_>, ports: Ports<'_>) -> Snapshot {
+    let libs = libs();
+    let cells: Vec<(String, LibCellId)> = [
+        "AND2", "DFF", "DFFN", "DFFS", "ICG", "INV", "LAT", "NU", "OR2", "RO",
+    ]
+    .iter()
+    .map(|n| ((*n).to_owned(), libs.cell(n).unwrap()))
+    .collect();
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libs).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let mut nets = std::collections::BTreeMap::new();
+    let mut net = |t: &mut sc_db::Txn<'_>, n: &str| {
+        *nets
+            .entry(n.to_owned())
+            .or_insert_with(|| t.add_net(n, top).unwrap())
+    };
+    for &(name, dir, n) in ports {
+        let id = net(&mut t, n);
+        let p = t.add_port(top, name, None, dir).unwrap();
+        t.connect_port(p, Some(id)).unwrap();
+    }
+    for (i, &(name, cell, pins)) in insts.iter().enumerate() {
+        let id = cells.iter().find(|c| c.0 == cell).unwrap().1;
+        let inst = t.add_inst(name, top, MasterRef::LibCell(id)).unwrap();
+        for &(p, n) in pins {
+            let nid = net(&mut t, n);
+            let pin = t.add_pin(inst, p).unwrap();
+            t.connect(pin, Some(nid)).unwrap();
+        }
+        // A row of cells, 10 um apart, for the tests that need positions.
+        t.place(
+            inst,
+            Point {
+                x: i32::try_from(i).unwrap() * 10_000,
+                y: 0,
+            },
+            Orient::N,
+            PlaceStatus::Placed,
+        )
+        .unwrap();
+    }
+    let _ = t.commit("design");
+    db.snapshot()
+}
+
+fn parse(text: &str) -> Constraints {
+    let mut c = Constraints::default();
+    let (cmds, _) = sc_io::sdc::read(text.as_bytes(), "t.sdc")
+        .unwrap_or_else(|d| panic!("the SDC does not read: {d:?}"));
+    c.files.push("t.sdc".to_owned());
+    c.cmds = cmds;
+    c
+}
+
+fn knobs() -> TimingKnobs {
+    TimingKnobs {
+        delay_calc: "correlate".to_owned(),
+        net_model: "lumped".to_owned(),
+        ..TimingKnobs::default()
+    }
+}
+
+fn timer_with(
+    snap: &Snapshot,
+    sdc: &str,
+    k: &TimingKnobs,
+) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
+    let src = NetlistSource::new(snap).unwrap();
+    Timer::with_source(
+        Box::new(src),
+        snap.design.libs.as_deref().unwrap(),
+        &parse(sdc),
+        k,
+        &WireKnobs::default(),
+        &Job::new(None),
+    )
+}
+
+fn timer(snap: &Snapshot, sdc: &str) -> (Timer, Vec<Diagnostic>) {
+    timer_with(snap, sdc, &knobs()).unwrap_or_else(|d| panic!("{d:?}"))
+}
+
+fn close(a: f64, b: f64) {
+    assert!((a - b).abs() < 1e-9, "{a} != {b}");
+}
+
+fn close2(a: [f64; 2], b: [f64; 2]) {
+    close(a[0], b[0]);
+    close(a[1], b[1]);
+}
+
+fn only(d: &[Diagnostic], code: &str) -> Diagnostic {
+    let hits: Vec<_> = d.iter().filter(|d| d.code().as_str() == code).collect();
+    assert_eq!(hits.len(), 1, "{code} in {d:#?}");
+    hits[0].clone()
+}
+
+const HEAD: &str = "set_units -time ps -capacitance fF\n\
+                    create_clock -name clk -period 1000 -waveform {0 500} [get_ports clk]\n";
+
+/// `din -> ff1 -> inv -> ff2 -> dout`, one clock net.
+fn reg_to_reg(ff2: &str) -> Snapshot {
+    design(
+        &[
+            (
+                "u_ff1",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_d"), ("Q", "n_q1")],
+            ),
+            ("u_inv", "INV", &[("A", "n_q1"), ("Y", "n_q1b")]),
+            (
+                "u_ff2",
+                ff2,
+                &[("CK", "n_clk"), ("D", "n_q1b"), ("Q", "n_o")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_d"),
+            ("dout", PortDir::Output, "n_o"),
+        ],
+    )
+}
+
+const IO: &str = "set_input_delay 100 -clock clk [get_ports din]\n\
+                  set_input_transition 20 [get_ports din]\n\
+                  set_output_delay 50 -clock clk [get_ports dout]\n\
+                  set_load 4 [get_ports dout]\n";
+
+fn at(t: &mut Timer, name: &str) -> crate::types::VertexId {
+    t.vertex(name).unwrap_or_else(|| panic!("no pin {name}"))
+}
+
+fn late(t: &mut Timer, name: &str) -> [f64; 2] {
+    let v = at(t, name);
+    let a = t.arrival(v, SC).unwrap();
+    assert_eq!(a.len(), 1, "{name}: {a:?}");
+    a[0].1[El::Late.idx()]
+}
+
+#[test]
+fn inverter_chain_arrival_hand_value() {
+    let snap = design(
+        &[
+            ("g1", "INV", &[("A", "n0"), ("Y", "n1")]),
+            ("g2", "INV", &[("A", "n1"), ("Y", "n2")]),
+            ("g3", "INV", &[("A", "n2"), ("Y", "n3")]),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n0"),
+            ("dout", PortDir::Output, "n3"),
+        ],
+    );
+    let sdc = format!(
+        "{HEAD}set_input_delay 100 -clock clk [get_ports din]\n\
+         set_input_transition 20 [get_ports din]\n\
+         set_output_delay 50 -clock clk [get_ports dout]\n\
+         set_load 4 [get_ports dout]\n"
+    );
+    let (mut t, _) = timer(&snap, &sdc);
+    // Port: arrival 100 (edge time 0 plus the input delay), slew 20.
+    let (r0, f0) = (100.0, 100.0);
+    close2(late(&mut t, "din"), [r0, f0]);
+    close2(late(&mut t, "g1/A"), [r0, f0]);
+    // g1: an inverter, so a falling output comes from a rising input.
+    let (c1, c2, c3) = (2.0, 2.0, 4.0);
+    let s0 = 20.0;
+    let (g1_fall, g1_rise) = (inv_d(false, s0, c1), inv_d(true, s0, c1));
+    let (g1_fall_s, g1_rise_s) = (inv_s(false, s0, c1), inv_s(true, s0, c1));
+    close2(late(&mut t, "g1/Y"), [r0 + g1_rise, f0 + g1_fall]);
+    // g2: the falling input of g2 comes from the falling output of g1.
+    let g2_rise = inv_d(true, g1_fall_s, c2);
+    let g2_fall = inv_d(false, g1_rise_s, c2);
+    let (a2r, a2f) = (r0 + g1_fall + g2_rise, f0 + g1_rise + g2_fall);
+    close2(late(&mut t, "g2/Y"), [a2r, a2f]);
+    let (s2r, s2f) = (inv_s(true, g1_fall_s, c2), inv_s(false, g1_rise_s, c2));
+    let g3_rise = inv_d(true, s2f, c3);
+    let g3_fall = inv_d(false, s2r, c3);
+    close2(late(&mut t, "g3/Y"), [a2f + g3_rise, a2r + g3_fall]);
+    close2(late(&mut t, "dout"), [a2f + g3_rise, a2r + g3_fall]);
+    // The slews are per vertex.
+    let v = at(&mut t, "g2/Y");
+    let s = t.slew(v, SC).unwrap();
+    close2(s[El::Late.idx()], [s2r, s2f]);
+    close2(s[El::Early.idx()], [s2r, s2f]);
+    // The output port: required = 1000 - 50, so the slack of the rise is 950 - arrival.
+    let v = at(&mut t, "dout");
+    let sl = t.slack(v, SC, El::Late).unwrap().unwrap();
+    close2(sl, [950.0 - (a2f + g3_rise), 950.0 - (a2r + g3_fall)]);
+}
+
+/// The arrival times of `reg_to_reg` that the setup and hold tests share.
+struct Hand {
+    rise: f64,
+    fall: f64,
+    slew_rise: f64,
+    slew_fall: f64,
+}
+
+fn hand() -> Hand {
+    // ff1/Q: the clock-to-output arc has the inverter's input as its load.
+    let (arr_r, arr_f) = (ckq_d(true, 0.0, 2.0), ckq_d(false, 0.0, 2.0));
+    let (slw_r, slw_f) = (ckq_s(true, 2.0), ckq_s(false, 2.0));
+    // The inverter drives the D pin of ff2 (1.5 fF).
+    Hand {
+        rise: arr_f + inv_d(true, slw_f, 1.5),
+        fall: arr_r + inv_d(false, slw_r, 1.5),
+        slew_rise: inv_s(true, slw_f, 1.5),
+        slew_fall: inv_s(false, slw_r, 1.5),
+    }
+}
+
+#[test]
+fn reg_to_reg_setup_slack_hand_value() {
+    let snap = reg_to_reg("DFF");
+    let (mut t, _) = timer(&snap, &format!("{HEAD}{IO}"));
+    let h = hand();
+    let d2 = at(&mut t, "u_ff2/D");
+    // Arrival and required at ff2/D; one launch tag (clk, rise at the source).
+    let arr = t.arrival(d2, SC).unwrap();
+    assert_eq!(arr.len(), 1);
+    let tag = t.tags().get(arr[0].0).unwrap();
+    assert_eq!((tag.clock.0, tag.edge), (0, Rf::Rise));
+    close2(arr[0].1[El::Late.idx()], [h.rise, h.fall]);
+    let req = t.required(d2, SC).unwrap();
+    let want = [
+        1000.0 - setup(true, h.slew_rise, 0.0),
+        1000.0 - setup(false, h.slew_fall, 0.0),
+    ];
+    close2(req[0].1[El::Late.idx()], want);
+    let slack = t.slack(d2, SC, El::Late).unwrap().unwrap();
+    close2(slack, [want[0] - h.rise, want[1] - h.fall]);
+    // ff1/D, from the input port: arrival 100, slew 20.
+    let d1 = at(&mut t, "u_ff1/D");
+    let slack = t.slack(d1, SC, El::Late).unwrap().unwrap();
+    close2(
+        slack,
+        [
+            1000.0 - setup(true, 20.0, 0.0) - 100.0,
+            1000.0 - setup(false, 20.0, 0.0) - 100.0,
+        ],
+    );
+    // dout: ff2/Q drives the port load of 4 fF; required = 1000 - 50.
+    let dout = at(&mut t, "dout");
+    let slack = t.slack(dout, SC, El::Late).unwrap().unwrap();
+    close2(
+        slack,
+        [
+            950.0 - ckq_d(true, 0.0, 4.0),
+            950.0 - ckq_d(false, 0.0, 4.0),
+        ],
+    );
+    // The required time flows back: ff1/Q's required is that of ff2/D minus the inverter delay.
+    let q1 = at(&mut t, "u_ff1/Q");
+    let sl = t.slack(q1, SC, El::Late).unwrap().unwrap();
+    close2(sl, [want[1] - h.fall, want[0] - h.rise]);
+}
+
+#[test]
+fn hold_slack_hand_value() {
+    let snap = reg_to_reg("DFF");
+    let (mut t, _) = timer(&snap, &format!("{HEAD}{IO}"));
+    let h = hand();
+    let d2 = at(&mut t, "u_ff2/D");
+    // Same clock: the hold edge is the launch edge, so required = hold time.
+    let slack = t.slack(d2, SC, El::Early).unwrap().unwrap();
+    close2(
+        slack,
+        [
+            h.rise - hold(true, h.slew_rise),
+            h.fall - hold(false, h.slew_fall),
+        ],
+    );
+    let req = t.required(d2, SC).unwrap();
+    close2(
+        req[0].1[El::Early.idx()],
+        [hold(true, h.slew_rise), hold(false, h.slew_fall)],
+    );
+    // The output hold: required = capture edge - output delay = -50.
+    let dout = at(&mut t, "dout");
+    let slack = t.slack(dout, SC, El::Early).unwrap().unwrap();
+    close2(
+        slack,
+        [ckq_d(true, 0.0, 4.0) + 50.0, ckq_d(false, 0.0, 4.0) + 50.0],
+    );
+}
+
+#[test]
+fn falling_edge_flop_captures_on_fall() {
+    let snap = reg_to_reg("DFFN");
+    let (mut t, _) = timer(&snap, &format!("{HEAD}{IO}"));
+    let h = hand();
+    let d2 = at(&mut t, "u_ff2/D");
+    // Launched by the rising edge at 0, captured by the falling edge at 500.
+    let slack = t.slack(d2, SC, El::Late).unwrap().unwrap();
+    close2(
+        slack,
+        [
+            500.0 - setup(true, h.slew_rise, 0.0) - h.rise,
+            500.0 - setup(false, h.slew_fall, 0.0) - h.fall,
+        ],
+    );
+    // Hold edge = setup edge - one period = -500.
+    let slack = t.slack(d2, SC, El::Early).unwrap().unwrap();
+    close2(
+        slack,
+        [
+            h.rise + 500.0 - hold(true, h.slew_rise),
+            h.fall + 500.0 - hold(false, h.slew_fall),
+        ],
+    );
+    // ff2 launches on the falling edge: its Q arrival starts at 500, and the tag says so.
+    let q = at(&mut t, "u_ff2/Q");
+    let arr = t.arrival(q, SC).unwrap();
+    let tag = t.tags().get(arr[0].0).unwrap();
+    assert_eq!(tag.edge, Rf::Fall);
+    close2(
+        arr[0].1[El::Late.idx()],
+        [
+            500.0 + ckq_d(true, 0.0, 4.0),
+            500.0 + ckq_d(false, 0.0, 4.0),
+        ],
+    );
+}
+
+#[test]
+fn inter_clock_uncertainty_overrides_simple() {
+    let snap = reg_to_reg("DFF");
+    let base = {
+        let (mut t, _) = timer(&snap, &format!("{HEAD}{IO}"));
+        let d2 = at(&mut t, "u_ff2/D");
+        (
+            t.slack(d2, SC, El::Late).unwrap().unwrap(),
+            t.slack(d2, SC, El::Early).unwrap().unwrap(),
+        )
+    };
+    let slacks = |extra: &str| {
+        let (mut t, _) = timer(&snap, &format!("{HEAD}{IO}{extra}"));
+        let d2 = at(&mut t, "u_ff2/D");
+        (
+            t.slack(d2, SC, El::Late).unwrap().unwrap(),
+            t.slack(d2, SC, El::Early).unwrap().unwrap(),
+        )
+    };
+    // A simple uncertainty of 10: setup loses 10, hold loses 10.
+    let (s, h) = slacks("set_clock_uncertainty 10 [get_clocks clk]\n");
+    close2(s, [base.0[0] - 10.0, base.0[1] - 10.0]);
+    close2(h, [base.1[0] - 10.0, base.1[1] - 10.0]);
+    // An inter-clock setup uncertainty of 25 replaces the simple 10 for setup only.
+    let (s, h) = slacks(
+        "set_clock_uncertainty 10 [get_clocks clk]\n\
+         set_clock_uncertainty -setup -from [get_clocks clk] -to [get_clocks clk] 25\n",
+    );
+    close2(s, [base.0[0] - 25.0, base.0[1] - 25.0]);
+    close2(h, [base.1[0] - 10.0, base.1[1] - 10.0]);
+}
+
+#[test]
+fn clock_latency_moves_the_launch_and_the_capture() {
+    let snap = reg_to_reg("DFF");
+    let (mut t0, _) = timer(&snap, &format!("{HEAD}{IO}"));
+    let d2 = at(&mut t0, "u_ff2/D");
+    let base = (
+        t0.slack(d2, SC, El::Late).unwrap().unwrap(),
+        t0.slack(d2, SC, El::Early).unwrap().unwrap(),
+    );
+    // 20 ps of network latency on the launching clock pin only.
+    let (mut t, _) = timer(
+        &snap,
+        &format!("{HEAD}{IO}set_clock_latency 20 [get_pins u_ff1/CK]\n"),
+    );
+    let d2 = at(&mut t, "u_ff2/D");
+    let late_slack = t.slack(d2, SC, El::Late).unwrap().unwrap();
+    let early_slack = t.slack(d2, SC, El::Early).unwrap().unwrap();
+    close2(late_slack, [base.0[0] - 20.0, base.0[1] - 20.0]);
+    close2(early_slack, [base.1[0] + 20.0, base.1[1] + 20.0]);
+    // A late-only latency on the capture pin moves the hold requirement and not the setup.
+    let (mut t, _) = timer(
+        &snap,
+        &format!("{HEAD}{IO}set_clock_latency -late 30 [get_pins u_ff2/CK]\n"),
+    );
+    let d2 = at(&mut t, "u_ff2/D");
+    close2(t.slack(d2, SC, El::Late).unwrap().unwrap(), base.0);
+    let h = t.slack(d2, SC, El::Early).unwrap().unwrap();
+    close2(h, [base.1[0] - 30.0, base.1[1] - 30.0]);
+}
+
+/// Two flops on clocks of periods 10 and 4 ps. From the slow clock (launch at 0 and 10) to the
+/// fast one (capture edges at 0, 4, 8, 12, ...) the tightest pair is the launch at 10 and the
+/// capture at 12: 2 ps. From the fast clock (launches at 0, 4, 8, 12, 16) to the slow one
+/// (captures at 10 and 20) the tightest is the launch at 8 and the capture at 10: 2 ps.
+#[test]
+fn two_clocks_setup_edge_over_common_period() {
+    let snap = design(
+        &[
+            (
+                "u_ff1",
+                "DFF",
+                &[("CK", "n_a"), ("D", "n_q2"), ("Q", "n_q1")],
+            ),
+            ("u_inv", "INV", &[("A", "n_q1"), ("Y", "n_q1b")]),
+            (
+                "u_ff2",
+                "DFF",
+                &[("CK", "n_b"), ("D", "n_q1b"), ("Q", "n_q2")],
+            ),
+        ],
+        &[
+            ("clka", PortDir::Input, "n_a"),
+            ("clkb", PortDir::Input, "n_b"),
+        ],
+    );
+    let sdc = "set_units -time ps -capacitance fF\n\
+               create_clock -name a -period 10 -waveform {0 5} [get_ports clka]\n\
+               create_clock -name b -period 4 -waveform {0 2} [get_ports clkb]\n";
+    let (mut t, _) = timer(&snap, sdc);
+    let h = hand_two();
+    // ff1 (a) -> ff2 (b): required = 2 - setup.
+    let d2 = at(&mut t, "u_ff2/D");
+    let req = t.required(d2, SC).unwrap();
+    close2(
+        req[0].1[El::Late.idx()],
+        [2.0 - setup(true, h.0, 0.0), 2.0 - setup(false, h.1, 0.0)],
+    );
+    // The hold relation of the slow-to-fast pair: the widest gap is 4 (launch 0, capture 4),
+    // so the hold gap is 4 - 4 = 0.
+    close2(
+        req[0].1[El::Early.idx()],
+        [hold(true, h.0), hold(false, h.1)],
+    );
+    // ff2 (b) -> ff1 (a): the launch at 8 is captured at 10.
+    let d1 = at(&mut t, "u_ff1/D");
+    let req = t.required(d1, SC).unwrap();
+    // ff2/Q drives the D pin of ff1 (1.5 fF) only through the net `n_q2`: its slew is that of
+    // the clock-to-output arc at the load of ff1/D plus the inverter-less direct net.
+    let qs = (ckq_s(true, 1.5), ckq_s(false, 1.5));
+    close2(
+        req[0].1[El::Late.idx()],
+        [2.0 - setup(true, qs.0, 0.0), 2.0 - setup(false, qs.1, 0.0)],
+    );
+}
+
+/// The data slews at ff2/D of `two_clocks_setup_edge_over_common_period`.
+fn hand_two() -> (f64, f64) {
+    let h = hand();
+    (h.slew_rise, h.slew_fall)
+}
+
+#[test]
+fn unclocked_register_is_unconstrained_note() {
+    // ff2's clock comes from a port with no clock defined.
+    let snap = design(
+        &[
+            (
+                "u_ff1",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_d"), ("Q", "n_q1")],
+            ),
+            (
+                "u_ff2",
+                "DFF",
+                &[("CK", "n_stray"), ("D", "n_q1"), ("Q", "n_o")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("stray", PortDir::Input, "n_stray"),
+            ("din", PortDir::Input, "n_d"),
+            ("dout", PortDir::Output, "n_o"),
+        ],
+    );
+    let (mut t, diags) = timer(&snap, &format!("{HEAD}{IO}"));
+    let d = only(&diags, UNCONSTRAINED.as_str());
+    assert_eq!(d.severity(), Severity::Note);
+    assert_eq!(
+        d.message,
+        "1 endpoints have no capture clock and are not timed; first: `u_ff2/D`"
+    );
+    // The endpoint has no slack, and neither WNS nor TNS sees it.
+    let v = at(&mut t, "u_ff2/D");
+    assert_eq!(t.slack(v, SC, El::Late).unwrap(), None);
+    // dout has an output delay but no launch reaches it: its own note, after the update.
+    let n = only(t.notes(), NO_LAUNCH.as_str());
+    assert_eq!(
+        n.message,
+        "1 endpoints have a capture clock and no launch reaches them; first: `dout`"
+    );
+    let names: Vec<String> = t
+        .endpoints()
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| t.is_constrained(*i))
+        .map(|(_, e)| t.name(e.vertex))
+        .collect();
+    assert_eq!(names, ["u_ff1/D", "dout"]);
+    // ff1/D is the only endpoint with a slack: WNS and TNS come from it alone.
+    let (w, tns) = t.wns_tns(SC, El::Late).unwrap();
+    let v1 = at(&mut t, "u_ff1/D");
+    let s1 = t.slack(v1, SC, El::Late).unwrap().unwrap();
+    close(w.unwrap(), s1[0].min(s1[1]));
+    assert_eq!(tns, 0.0);
+}
+
+#[test]
+fn a_negative_slack_enters_wns_and_tns_once() {
+    let snap = reg_to_reg("DFF");
+    // A clock so fast that ff2/D and dout fail setup.
+    let sdc = "set_units -time ps -capacitance fF\n\
+               create_clock -name clk -period 60 -waveform {0 30} [get_ports clk]\n\
+               set_output_delay 20 -clock clk [get_ports dout]\n\
+               set_load 4 [get_ports dout]\n";
+    let (mut t, _) = timer(&snap, sdc);
+    let d2 = at(&mut t, "u_ff2/D");
+    let s2 = t.slack(d2, SC, El::Late).unwrap().unwrap();
+    let dout = at(&mut t, "dout");
+    let so = t.slack(dout, SC, El::Late).unwrap().unwrap();
+    assert!(
+        s2[0].min(s2[1]) < 0.0 && so[0].min(so[1]) < 0.0,
+        "{s2:?} {so:?}"
+    );
+    let (w, tns) = t.wns_tns(SC, El::Late).unwrap();
+    close(w.unwrap(), s2[0].min(s2[1]).min(so[0].min(so[1])));
+    // ff1/D has no input delay here, so no launch reaches it: it adds nothing.
+    close(tns, s2[0].min(s2[1]) + so[0].min(so[1]));
+}
+
+#[test]
+fn clock_through_inverter_flips_polarity() {
+    // The clock reaches ff1 through an inverter: a rising edge at the flop is a falling edge at
+    // the source.
+    let snap = design(
+        &[
+            ("u_cinv", "INV", &[("A", "n_clk"), ("Y", "n_ckb")]),
+            (
+                "u_ff1",
+                "DFF",
+                &[("CK", "n_ckb"), ("D", "n_d"), ("Q", "n_q1")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_d"),
+            ("dout", PortDir::Output, "n_q1"),
+        ],
+    );
+    let (mut t, diags) = timer(&snap, &format!("{HEAD}{IO}"));
+    assert!(
+        diags
+            .iter()
+            .all(|d| d.code().as_str() != CLOCK_NON_UNATE.as_str()),
+        "{diags:?}"
+    );
+    let ck = at(&mut t, "u_ff1/CK");
+    assert_eq!(
+        t.clock_net().pins_at(ck),
+        &[(ck, crate::types::ClockId(0), Rf::Fall)]
+    );
+    // The inverter is part of the clock network, so it carries no data arrival.
+    let y = at(&mut t, "u_cinv/Y");
+    assert!(t.clock_net().is_member(y));
+    // It reports the ideal clock arrival: a rising edge at the pin is a falling edge at the
+    // source, at 500, and the falling edge at the pin is the rising edge at 0.
+    let arr = t.arrival(y, SC).unwrap();
+    assert_eq!(arr.len(), 2);
+    let edge = |i: usize| t.tags().get(arr[i].0).unwrap().edge;
+    assert_eq!((edge(0), edge(1)), (Rf::Rise, Rf::Fall));
+    close(arr[0].1[El::Late.idx()][1], 0.0);
+    close(arr[1].1[El::Late.idx()][0], 500.0);
+    // The flop launches on the falling edge of the source, at 500.
+    let q = at(&mut t, "u_ff1/Q");
+    let arr = t.arrival(q, SC).unwrap();
+    assert_eq!(arr.len(), 1);
+    let tag = t.tags().get(arr[0].0).unwrap();
+    assert_eq!(tag.edge, Rf::Fall);
+    close2(
+        arr[0].1[El::Late.idx()],
+        [
+            500.0 + ckq_d(true, 0.0, 4.0),
+            500.0 + ckq_d(false, 0.0, 4.0),
+        ],
+    );
+    // And it captures on the falling source edge: the next one after the launch at 500 is
+    // 1500, so the setup relation is a full period; the input launched at the rising edge
+    // 0 is captured at 500.
+    let d = at(&mut t, "u_ff1/D");
+    let slack = t.slack(d, SC, El::Late).unwrap().unwrap();
+    close2(
+        slack,
+        [
+            500.0 - setup(true, 20.0, 0.0) - 100.0,
+            500.0 - setup(false, 20.0, 0.0) - 100.0,
+        ],
+    );
+}
+
+#[test]
+fn clock_reaching_data_pin_is_tim0274() {
+    // The clock net also feeds the D pin of ff2.
+    let snap = design(
+        &[
+            (
+                "u_ff1",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_d"), ("Q", "n_q1")],
+            ),
+            (
+                "u_ff2",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_clk"), ("Q", "n_q2")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_d"),
+            ("dout", PortDir::Output, "n_q2"),
+        ],
+    );
+    let (mut t, diags) = timer(&snap, &format!("{HEAD}{IO}"));
+    let d = only(&diags, CLOCK_AT_DATA.as_str());
+    assert_eq!(d.severity(), Severity::Warning);
+    assert_eq!(
+        d.message,
+        "clock `clk` reaches pin `u_ff2/D`, which is not a clock pin or an input of a buffer, \
+         inverter or clock gate; the clock is timed as data from there"
+    );
+    // From there the clock is data: it launches at its ideal arrival, 0 for the rising edge and
+    // 500 for the falling edge, and has slew 0.
+    let d = at(&mut t, "u_ff2/D");
+    let arr = t.arrival(d, SC).unwrap();
+    let edges: Vec<(Rf, f64)> = arr
+        .iter()
+        .map(|(id, a)| {
+            let tag = t.tags().get(*id).unwrap();
+            let rf = tag.edge;
+            (rf, a[El::Late.idx()][rf.idx()])
+        })
+        .collect();
+    assert_eq!(edges, [(Rf::Rise, 0.0), (Rf::Fall, 500.0)]);
+    // The pin stays a data pin, outside the network.
+    let v = at(&mut t, "u_ff2/D");
+    assert!(!t.clock_net().is_member(v));
+    // The clock pins are in the network.
+    let ck = at(&mut t, "u_ff2/CK");
+    assert!(t.clock_net().is_member(ck));
+    assert_eq!(t.clock_net().pins_at(ck).len(), 1);
+}
+
+#[test]
+fn clock_through_a_non_unate_arc_has_both_polarities() {
+    let snap = design(
+        &[
+            ("u_nu", "NU", &[("A", "n_clk"), ("Y", "n_ckx")]),
+            (
+                "u_ff1",
+                "DFF",
+                &[("CK", "n_ckx"), ("D", "n_d"), ("Q", "n_q1")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_d"),
+            ("dout", PortDir::Output, "n_q1"),
+        ],
+    );
+    let (mut t, diags) = timer(&snap, &format!("{HEAD}{IO}"));
+    let d = only(&diags, CLOCK_NON_UNATE.as_str());
+    assert_eq!(d.severity(), Severity::Note);
+    assert_eq!(
+        d.message,
+        "1 clock arcs are not unate, so their output pins see both edges of the clock as \
+         rising and falling edges; first: `u_nu/Y`"
+    );
+    let ck = at(&mut t, "u_ff1/CK");
+    let c = crate::types::ClockId(0);
+    assert_eq!(
+        t.clock_net().pins_at(ck),
+        &[(ck, c, Rf::Rise), (ck, c, Rf::Fall)]
+    );
+    // Launches from both source edges: two tags at Q.
+    let q = at(&mut t, "u_ff1/Q");
+    let arr = t.arrival(q, SC).unwrap();
+    let edges: Vec<Rf> = arr
+        .iter()
+        .map(|(id, _)| t.tags().get(*id).unwrap().edge)
+        .collect();
+    assert_eq!(edges, [Rf::Rise, Rf::Fall]);
+}
+
+/// The reader refuses a period of 0, but a constraint set built in memory can hold one; the
+/// timer refuses it too, and a waveform that is not in order.
+#[test]
+fn a_clock_with_a_bad_period_or_waveform_is_tim0277() {
+    use sc_db::constraints::Cmd;
+    let snap = reg_to_reg("DFF");
+    let run = |period: f64, waveform: Vec<f64>| {
+        let mut cons = parse(HEAD);
+        for k in &mut cons.cmds {
+            if let Cmd::CreateClock {
+                period: p,
+                waveform: w,
+                ..
+            } = &mut k.cmd
+            {
+                *p = period;
+                *w = Some(waveform.clone());
+            }
+        }
+        let src = NetlistSource::new(&snap).unwrap();
+        Timer::with_source(
+            Box::new(src),
+            snap.design.libs.as_deref().unwrap(),
+            &cons,
+            &knobs(),
+            &WireKnobs::default(),
+            &Job::new(None),
+        )
+        .err()
+        .unwrap()
+    };
+    let e = run(0.0, vec![0.0, 1.0]);
+    assert_eq!(*e.code(), CLOCK_WAVEFORM_BAD);
+    assert_eq!(
+        e.message,
+        "clock `clk`: its period is 0 ps, not a positive number"
+    );
+    let e = run(10.0, vec![5.0, 2.0]);
+    assert_eq!(*e.code(), CLOCK_WAVEFORM_BAD);
+    assert_eq!(
+        e.message,
+        "clock `clk`: its waveform edges are not in strictly increasing order"
+    );
+    let e = run(10.0, vec![1.0, 2.0, 3.0]);
+    assert_eq!(
+        e.message,
+        "clock `clk`: its waveform has 3 edges, not a positive even number"
+    );
+}
+
+/// A latch is checked at the edge that opens it: with the clock high from 0 to 500 and data at
+/// the latch input at 450, a latch that borrowed time would pass the data on at 450, and a path
+/// behind it of 900 ps would miss the capture at 1000. With no borrowing the data is late for the
+/// opening edge at 0, and the slack at the latch is negative.
+#[test]
+fn a_latch_is_checked_at_its_opening_edge_and_the_timer_warns() {
+    let snap = design(
+        &[("u_l", "LAT", &[("D", "n_d"), ("G", "n_clk"), ("Q", "n_q")])],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_d"),
+            ("dout", PortDir::Output, "n_q"),
+        ],
+    );
+    let sdc = format!(
+        "{HEAD}set_input_delay 450 -clock clk [get_ports din]\n\
+         set_input_transition 20 [get_ports din]\n\
+         set_output_delay 900 -clock clk [get_ports dout]\n\
+         set_load 4 [get_ports dout]\n"
+    );
+    let (mut t, diags) = timer(&snap, &sdc);
+    let w = only(&diags, LATCH_PESSIMISTIC.as_str());
+    assert_eq!(w.severity(), Severity::Warning);
+    assert_eq!(
+        w.message,
+        "1 latches are timed without time borrowing: the data must arrive before the latch \
+         opens, so slacks through them are pessimistic; first: `u_l`"
+    );
+    // Required = launch 0 + 500 (closing edge) - 500 (open for 500) - setup; arrival 450.
+    let d = at(&mut t, "u_l/D");
+    let slack = t.slack(d, SC, El::Late).unwrap().unwrap();
+    close2(
+        slack,
+        [
+            -setup(true, 20.0, 0.0) - 450.0,
+            -setup(false, 20.0, 0.0) - 450.0,
+        ],
+    );
+    assert!(slack[0] < 0.0 && slack[1] < 0.0);
+    // Hold is checked at the closing edge after the launch, 500, so data at 450 is too early.
+    let hold_slack = t.slack(d, SC, El::Early).unwrap().unwrap();
+    close2(
+        hold_slack,
+        [
+            450.0 - 500.0 - hold(true, 20.0),
+            450.0 - 500.0 - hold(false, 20.0),
+        ],
+    );
+    assert!(hold_slack[0] < 0.0 && hold_slack[1] < 0.0);
+    // Q only has the launch from the enable: one tag, the clock rise.
+    let q = at(&mut t, "u_l/Q");
+    let arr = t.arrival(q, SC).unwrap();
+    assert_eq!(arr.len(), 1);
+    close2(
+        arr[0].1[El::Late.idx()],
+        [ckq_d(true, 0.0, 4.0), ckq_d(false, 0.0, 4.0)],
+    );
+    // The data pin is an endpoint of its own kind.
+    let kinds: Vec<_> = t.endpoints().iter().map(|e| e.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            crate::checks::EndKind::LatchD,
+            crate::checks::EndKind::Output
+        ]
+    );
+}
+
+#[test]
+fn a_scenario_other_than_zero_is_refused() {
+    let snap = reg_to_reg("DFF");
+    let (mut t, _) = timer(&snap, &format!("{HEAD}{IO}"));
+    let v = at(&mut t, "u_ff1/Q");
+    let e = t.slack(v, Scenario(1), El::Late).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0001");
+    assert_eq!(
+        e.message,
+        "scenario 1 does not exist; the timer has scenario 0 only"
+    );
+}
+
+#[test]
+fn each_level_of_each_pass_charges_the_job() {
+    let snap = reg_to_reg("DFF");
+    let (mut t, _) = timer(&snap, &format!("{HEAD}{IO}"));
+    let n = u64::try_from(t.graph().vertices()).unwrap();
+    // The forward and the backward pass charge every vertex once.
+    let ok = Job::new(Some(2 * n));
+    t.update_full(&ok).unwrap();
+    assert_eq!(ok.progress().done, 2 * n);
+    let short = Job::new(Some(2 * n - 1));
+    let e = t.update_full(&short).unwrap_err();
+    assert_eq!(e.code().as_str(), "KRN0002");
+}
+
+#[test]
+fn tag_ids_of_two_clocks_independent_of_threads() {
+    // Two clocks and ports that launch from both: several tags per vertex.
+    let snap = design(
+        &[
+            (
+                "u_ff1",
+                "DFF",
+                &[("CK", "n_a"), ("D", "n_d"), ("Q", "n_q1")],
+            ),
+            ("u_inv", "INV", &[("A", "n_q1"), ("Y", "n_q1b")]),
+            (
+                "u_ff2",
+                "DFFN",
+                &[("CK", "n_b"), ("D", "n_q1b"), ("Q", "n_o")],
+            ),
+        ],
+        &[
+            ("clka", PortDir::Input, "n_a"),
+            ("clkb", PortDir::Input, "n_b"),
+            ("din", PortDir::Input, "n_d"),
+            ("dout", PortDir::Output, "n_o"),
+        ],
+    );
+    let sdc = "set_units -time ps -capacitance fF\n\
+               create_clock -name a -period 10 -waveform {0 5} [get_ports clka]\n\
+               create_clock -name b -period 4 -waveform {0 2} [get_ports clkb]\n\
+               set_input_delay 1 -clock a [get_ports din]\n\
+               set_input_delay 2 -clock b -add_delay [get_ports din]\n\
+               set_input_delay 3 -clock b -clock_fall -add_delay [get_ports din]\n\
+               set_input_transition 20 [get_ports din]\n\
+               set_output_delay 1 -clock a [get_ports dout]\n\
+               set_load 4 [get_ports dout]\n";
+    let run = |threads| {
+        sc_kernel::run_at(threads, || {
+            let (mut t, _) = timer(&snap, sdc);
+            t.update_full(&Job::new(None)).unwrap();
+            let tags: Vec<Tag> = (0..t.tags().len())
+                .map(|i| {
+                    t.tags()
+                        .get(crate::types::TagId(u32::try_from(i).unwrap()))
+                        .unwrap()
+                })
+                .collect();
+            let mut bits = Vec::new();
+            for v in 0..t.graph().vertices() {
+                let v = crate::types::VertexId(u32::try_from(v).unwrap());
+                for (id, a) in t.arrival(v, SC).unwrap() {
+                    bits.push(u64::from(id.0));
+                    bits.extend(a.iter().flatten().map(|x| x.to_bits()));
+                }
+                for (id, a) in t.required(v, SC).unwrap() {
+                    bits.push(u64::from(id.0));
+                    bits.extend(a.iter().flatten().map(|x| x.to_bits()));
+                }
+            }
+            (tags, bits)
+        })
+        .unwrap()
+    };
+    let one = run(1);
+    // Four tags: the rising and falling edge of each of the two clocks.
+    assert_eq!(one.0.len(), 4, "{:?}", one.0);
+    assert_eq!(run(8), one);
+    assert_eq!(run(16), one);
+}
+
+/// Two gates of the synthetic Bookshelf library, `din -> g1 -> g2 -> dout`, unit delay 7.5 ps.
+fn bookshelf_snapshot() -> Snapshot {
+    use sc_db::library::PinDirection;
+    use sc_libbuild::{
+        SyntheticKind, SyntheticKnobs, SyntheticMaster, SyntheticPin, SyntheticSource,
+        build_synthetic,
+    };
+    let src = SyntheticSource {
+        name: "bs".to_owned(),
+        site: (1.0, 1.0),
+        masters: vec![SyntheticMaster {
+            name: "G".to_owned(),
+            size: (2.0, 1.0),
+            kind: SyntheticKind::Movable,
+            pins: vec![
+                SyntheticPin {
+                    name: "A".to_owned(),
+                    offset: (0.0, 0.0),
+                    direction: PinDirection::Input,
+                },
+                SyntheticPin {
+                    name: "Y".to_owned(),
+                    offset: (0.5, 0.0),
+                    direction: PinDirection::Output,
+                },
+            ],
+        }],
+    };
+    let built = build_synthetic(
+        &src,
+        &[],
+        &SyntheticKnobs {
+            scale: 1000,
+            unit_delay_ps: 7.5,
+        },
+        "test",
+    )
+    .unwrap();
+    assert_eq!(built.library.delay, DelayKind::Unit { delay_ps: 7.5 });
+    let libs = LibSet::from_libraries(
+        "tt",
+        vec![sc_db::LoadedLib {
+            path: "bs".to_owned(),
+            digest: [0; 32],
+            library: std::sync::Arc::new(built.library),
+        }],
+    )
+    .unwrap();
+    let g = libs.cell("G").unwrap();
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libs).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let nets: Vec<_> = ["n0", "n1", "n2", "nclk"]
+        .iter()
+        .map(|n| t.add_net(n, top).unwrap())
+        .collect();
+    for (name, dir, net) in [
+        ("din", PortDir::Input, nets[0]),
+        ("dout", PortDir::Output, nets[2]),
+        ("clk", PortDir::Input, nets[3]),
+    ] {
+        let p = t.add_port(top, name, None, dir).unwrap();
+        t.connect_port(p, Some(net)).unwrap();
+    }
+    for (name, a, y) in [("g1", nets[0], nets[1]), ("g2", nets[1], nets[2])] {
+        let i = t.add_inst(name, top, MasterRef::LibCell(g)).unwrap();
+        for (p, n) in [("A", a), ("Y", y)] {
+            let pin = t.add_pin(i, p).unwrap();
+            t.connect(pin, Some(n)).unwrap();
+        }
+    }
+    let _ = t.commit("bs");
+    db.snapshot()
+}
+
+/// A chain through the synthetic Bookshelf library: unit delay, slew 0, estimate mode.
+#[test]
+fn estimate_mode_runs_on_synthetic_bookshelf_library() {
+    let snap = bookshelf_snapshot();
+    // The default delay mode is `estimate`.
+    let k = TimingKnobs::default();
+    assert_eq!(k.delay_calc, "estimate");
+    let sdc = "set_units -time ps -capacitance fF\n\
+               create_clock -name clk -period 100 -waveform {0 50} [get_ports clk]\n\
+               set_input_delay 10 -clock clk [get_ports din]\n\
+               set_input_transition 5 [get_ports din]\n\
+               set_output_delay 20 -clock clk [get_ports dout]\n\
+               set_load 1 [get_ports dout]\n";
+    let (mut tm, diags) = timer_with(&snap, sdc, &k).unwrap();
+    let v = at(&mut tm, "dout");
+    // Two gates of 7.5 ps after the input delay of 10; both edges, since the arcs are non-unate.
+    let arr = tm.arrival(v, SC).unwrap();
+    close2(arr[0].1[El::Late.idx()], [25.0, 25.0]);
+    close2(arr[0].1[El::Early.idx()], [25.0, 25.0]);
+    close2(
+        tm.slack(v, SC, El::Late).unwrap().unwrap(),
+        [100.0 - 20.0 - 25.0; 2],
+    );
+    // The slew of a unit-delay library is 0 behind the first gate.
+    let y1 = at(&mut tm, "g1/Y");
+    assert_eq!(tm.slew(y1, SC).unwrap(), [[0.0; 2]; 2]);
+    // The fit of a synthetic library has no sampled range, so nothing is clamped.
+    assert!(
+        tm.notes().iter().all(|d| d.code().as_str() != "TIM0303"),
+        "{:?}",
+        tm.notes()
+    );
+    assert!(
+        diags.iter().all(|d| d.severity() != Severity::Error),
+        "{diags:?}"
+    );
+}
+
+/// With `timing.wire = steiner` the wire adds delay and load; a design that is not placed is
+/// `TIM0404`.
+#[test]
+fn steiner_wire_adds_delay_and_an_unplaced_design_is_refused() {
+    // A loop of two flops through an inverter each, placed 10 um apart.
+    let snap = design(
+        &[
+            (
+                "u_ff1",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_b"), ("Q", "n_a")],
+            ),
+            ("u_inv1", "INV", &[("A", "n_a"), ("Y", "n_c")]),
+            (
+                "u_ff2",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_c"), ("Q", "n_d")],
+            ),
+            ("u_inv2", "INV", &[("A", "n_d"), ("Y", "n_b")]),
+        ],
+        &[("clk", PortDir::Input, "n_clk")],
+    );
+    let sdc = HEAD.to_owned();
+    let none = {
+        let (mut t, _) = timer(&snap, &sdc);
+        let v = at(&mut t, "u_ff2/D");
+        t.slack(v, SC, El::Late).unwrap().unwrap()
+    };
+    for model in ["lumped", "ceff"] {
+        let k = TimingKnobs {
+            wire: "steiner".to_owned(),
+            net_model: model.to_owned(),
+            ..knobs()
+        };
+        let (mut t, _) = timer_with(&snap, &sdc, &k).unwrap();
+        let v = at(&mut t, "u_ff2/D");
+        let s = t.slack(v, SC, El::Late).unwrap().unwrap();
+        assert!(
+            s[0] < none[0] && s[1] < none[1],
+            "{model}: wire made it faster: {s:?} against {none:?}"
+        );
+        if model == "lumped" {
+            // `n_a` joins ff1/Q and inv1/A, 10 um apart on the horizontal layer (0.01 kOhm and
+            // 0.1 fF per um): R = 0.1 kOhm, wire C = 1 fF split over the two ends, so the pin
+            // of the inverter (2 fF) sees 2.5 fF behind the resistor: Elmore delay 0.25 ps. The
+            // driver sees 3 fF in all. The sink waveform of a lumped net is a one-pole response
+            // (50 percent input threshold; 20 and 80 percent slew thresholds).
+            let elmore = 0.25;
+            let wire_delay = elmore * 2.0_f64.ln();
+            let wire_slew = elmore * 4.0_f64.ln();
+            let a = late(&mut t, "u_inv1/A");
+            close2(
+                a,
+                [
+                    ckq_d(true, 0.0, 3.0) + wire_delay,
+                    ckq_d(false, 0.0, 3.0) + wire_delay,
+                ],
+            );
+            let v = at(&mut t, "u_inv1/A");
+            let s = t.slew(v, SC).unwrap();
+            close2(
+                s[El::Late.idx()],
+                [ckq_s(true, 3.0) + wire_slew, ckq_s(false, 3.0) + wire_slew],
+            );
+        }
+    }
+    // The same slacks at 1, 8 and 16 threads.
+    let bits = |threads| {
+        sc_kernel::run_at(threads, || {
+            let k = TimingKnobs {
+                wire: "steiner".to_owned(),
+                ..knobs()
+            };
+            let (mut t, _) = timer_with(&snap, &sdc, &k).unwrap();
+            let v = at(&mut t, "u_ff2/D");
+            let s = t.slack(v, SC, El::Late).unwrap().unwrap();
+            [s[0].to_bits(), s[1].to_bits()]
+        })
+        .unwrap()
+    };
+    assert_eq!(bits(8), bits(1));
+    assert_eq!(bits(16), bits(1));
+    // The same design with no placement.
+    let unplaced = {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let libs = libs();
+        let ids: Vec<LibCellId> = ["DFF", "INV"]
+            .iter()
+            .map(|n| libs.cell(n).unwrap())
+            .collect();
+        t.set_libs(libs).unwrap();
+        let top = t.add_module("top");
+        t.set_top(Some(top)).unwrap();
+        let i = t.add_inst("u", top, MasterRef::LibCell(ids[1])).unwrap();
+        for (p, n) in [("A", "n1"), ("Y", "n2")] {
+            let net = t.add_net(n, top).unwrap();
+            let pin = t.add_pin(i, p).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+        let _ = t.commit("unplaced");
+        db.snapshot()
+    };
+    let k = TimingKnobs {
+        wire: "steiner".to_owned(),
+        ..knobs()
+    };
+    let e = timer_with(&unplaced, "", &k).err().unwrap();
+    assert_eq!(*e.code(), WIRE_NOT_PLACED);
+}
+
+/// A source whose cells are lines in gain.
+struct LineSource(NetlistSource);
+
+impl crate::source::TimingSource for LineSource {
+    fn input(
+        &self,
+        lib: &crate::delay::PackedLib,
+        job: &Job,
+    ) -> Result<crate::source::GraphInput, Diagnostic> {
+        let mut input = self.0.input(lib, job)?;
+        for c in &mut input.cells {
+            c.model = crate::source::CellModel::Arcs(vec![(
+                0,
+                1,
+                crate::delay::ArcModel::Line {
+                    p_ps: 1.0,
+                    g_ps: 1.0,
+                },
+            )]);
+        }
+        Ok(input)
+    }
+
+    fn objects(&self) -> &dyn crate::source::ObjectIndex {
+        self.0.objects()
+    }
+
+    fn names(&self) -> &dyn crate::source::Names {
+        self.0.names()
+    }
+
+    fn location(&self, pin: crate::source::SrcPin) -> Option<Point> {
+        self.0.location(pin)
+    }
+}
+
+#[test]
+fn a_cell_arc_given_as_a_line_in_gain_is_tim0109() {
+    let snap = design(
+        &[
+            ("g1", "INV", &[("A", "n0"), ("Y", "n1")]),
+            ("g2", "INV", &[("A", "n1"), ("Y", "n2")]),
+        ],
+        &[("clk", PortDir::Input, "n_clk")],
+    );
+    let src = LineSource(NetlistSource::new(&snap).unwrap());
+    let e = Timer::with_source(
+        Box::new(src),
+        snap.design.libs.as_deref().unwrap(),
+        &parse(HEAD),
+        &knobs(),
+        &WireKnobs::default(),
+        &Job::new(None),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(*e.code(), ARC_MODEL_BAD);
+    assert_eq!(
+        e.message,
+        "2 cell arcs are lines in gain, which have no input capacitance"
+    );
+}
+
+#[test]
+fn a_clock_with_more_than_two_edges_is_tim0278() {
+    let snap = reg_to_reg("DFF");
+    let e = timer_with(
+        &snap,
+        "set_units -time ps -capacitance fF\n\
+         create_clock -name clk -period 10 -waveform {0 2 5 7} [get_ports clk]\n",
+        &knobs(),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(*e.code(), CLOCK_MULTI_PULSE);
+    assert_eq!(
+        e.message,
+        "clock `clk`: its waveform has 4 edges; the timer supports one rising and one falling \
+         edge per period"
+    );
+}
+
+/// `AND2(clk, en) -> OR2(., d2) -> flop D`: the clock stops being a clock at the gate and goes
+/// on as data from its ideal arrival, and the paths from `en` and `d2` are timed.
+#[test]
+fn a_clock_through_a_gate_is_data_behind_it() {
+    let snap = design(
+        &[
+            (
+                "u_and",
+                "AND2",
+                &[("A", "n_clk"), ("B", "n_en"), ("Y", "n_g")],
+            ),
+            ("u_or", "OR2", &[("A", "n_g"), ("B", "n_d2"), ("Y", "n_dd")]),
+            (
+                "u_ff",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_dd"), ("Q", "n_q")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("en", PortDir::Input, "n_en"),
+            ("d2", PortDir::Input, "n_d2"),
+            ("dout", PortDir::Output, "n_q"),
+        ],
+    );
+    let sdc = format!(
+        "{HEAD}set_input_delay 100 -clock clk [get_ports {{en d2}}]\n\
+         set_input_transition 20 [get_ports {{en d2}}]\n\
+         set_output_delay 50 -clock clk [get_ports dout]\n\
+         set_load 4 [get_ports dout]\n"
+    );
+    let (mut t, diags) = timer(&snap, &sdc);
+    let d = only(&diags, CLOCK_AT_DATA.as_str());
+    assert_eq!(
+        d.message,
+        "clock `clk` reaches pin `u_and/A`, which is not a clock pin or an input of a buffer, \
+         inverter or clock gate; the clock is timed as data from there"
+    );
+    let a = at(&mut t, "u_and/A");
+    assert!(!t.clock_net().is_member(a));
+    // AND2/Y: the rising clock (arrival 0, slew 0) and the enable (100, slew 20) both reach it
+    // on the tag (clk, rise); the falling clock edge is the tag (clk, fall).
+    let y = at(&mut t, "u_and/Y");
+    let arr = t.arrival(y, SC).unwrap();
+    assert_eq!(arr.len(), 2);
+    let rise = arr
+        .iter()
+        .find(|(id, _)| t.tags().get(*id).unwrap().edge == Rf::Rise)
+        .unwrap()
+        .1;
+    let fall = arr
+        .iter()
+        .find(|(id, _)| t.tags().get(*id).unwrap().edge == Rf::Fall)
+        .unwrap()
+        .1;
+    close2(
+        rise[El::Late.idx()],
+        [
+            100.0 + inv_d(true, 20.0, 2.0),
+            100.0 + inv_d(false, 20.0, 2.0),
+        ],
+    );
+    close(fall[El::Late.idx()][1], 500.0 + inv_d(false, 0.0, 2.0));
+    assert!(fall[El::Late.idx()][0].is_nan());
+    // The data input of the OR gate is timed too.
+    close2(late(&mut t, "u_or/B"), [100.0, 100.0]);
+    let d = at(&mut t, "u_ff/D");
+    assert!(t.slack(d, SC, El::Late).unwrap().is_some());
+}
+
+/// A clock forwarded to an output port with an output delay is checked there: the clock is data
+/// from the port, launched at its ideal arrival.
+#[test]
+fn a_forwarded_clock_is_checked_at_the_output_port() {
+    let snap = design(
+        &[],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("clkout", PortDir::Output, "n_clk"),
+        ],
+    );
+    let sdc = format!(
+        "{HEAD}set_output_delay 50 -clock clk [get_ports clkout]\nset_load 1 [get_ports clkout]\n"
+    );
+    let (mut t, diags) = timer(&snap, &sdc);
+    // The port is a stop of the clock, not a warning.
+    assert!(
+        diags
+            .iter()
+            .all(|d| d.code().as_str() != CLOCK_AT_DATA.as_str()),
+        "{diags:?}"
+    );
+    let v = at(&mut t, "clkout");
+    // Setup: the rising edge (tag rise) at 0 against 1000 - 50; the falling edge (tag fall) at
+    // 500 against its next rising capture edge, 1000, less 50.
+    close2(t.slack(v, SC, El::Late).unwrap().unwrap(), [950.0, 450.0]);
+    // Hold: the rising edge against -50; the falling edge at 500 against the rising edge at 0
+    // (the hold edge of the setup edge at 1000 is 0) less 50.
+    close2(t.slack(v, SC, El::Early).unwrap().unwrap(), [50.0, 550.0]);
+    assert!(t.endpoints().iter().any(|e| e.vertex == v));
+}
+
+#[test]
+fn an_endpoint_with_a_maximum_output_delay_only_has_no_hold_check() {
+    let snap = reg_to_reg("DFF");
+    let sdc = "set_units -time ps -capacitance fF\n\
+               create_clock -name clk -period 1000 -waveform {0 500} [get_ports clk]\n\
+               set_input_delay 100 -clock clk [get_ports din]\n\
+               set_input_transition 20 [get_ports din]\n\
+               set_output_delay 50 -clock clk -max [get_ports dout]\n\
+               set_load 4 [get_ports dout]\n";
+    let (mut t, _) = timer(&snap, sdc);
+    let v = at(&mut t, "dout");
+    assert!(t.slack(v, SC, El::Late).unwrap().is_some());
+    assert_eq!(t.slack(v, SC, El::Early).unwrap(), None);
+    let n = only(t.notes(), CHECK_KIND_MISSING.as_str());
+    assert_eq!(n.severity(), Severity::Note);
+    assert_eq!(n.message, "1 endpoints have no hold check; first: `dout`");
+}
+
+#[test]
+fn a_register_with_a_setup_arc_and_no_hold_arc_has_no_hold_check() {
+    let snap = reg_to_reg("DFFS");
+    let (mut t, _) = timer(&snap, &format!("{HEAD}{IO}"));
+    let d2 = at(&mut t, "u_ff2/D");
+    assert!(t.slack(d2, SC, El::Late).unwrap().is_some());
+    assert_eq!(t.slack(d2, SC, El::Early).unwrap(), None);
+    let n = only(t.notes(), CHECK_KIND_MISSING.as_str());
+    assert_eq!(
+        n.message,
+        "1 endpoints have no hold check; first: `u_ff2/D`"
+    );
+}
+
+/// A grain near `i64::MAX` makes the backward pass cut by `grain * 4`, which must not overflow.
+#[test]
+fn a_huge_grain_does_not_overflow() {
+    let snap = reg_to_reg("DFF");
+    let sdc = format!("{HEAD}{IO}");
+    let (mut base, _) = timer(&snap, &sdc);
+    let d2 = at(&mut base, "u_ff2/D");
+    let want = base.slack(d2, SC, El::Late).unwrap().unwrap();
+    let k = TimingKnobs {
+        grain: i64::MAX,
+        ..knobs()
+    };
+    let (mut t, _) = timer_with(&snap, &sdc, &k).unwrap();
+    let got = t.slack(d2, SC, El::Late).unwrap().unwrap();
+    assert_eq!(
+        [got[0].to_bits(), got[1].to_bits()],
+        [want[0].to_bits(), want[1].to_bits()]
+    );
+}
+
+/// A register clock pin reports the ideal arrival of its clock: the edge time plus latency, at
+/// the pin edge that the source edge makes.
+#[test]
+fn a_clock_pin_has_its_ideal_arrival() {
+    let snap = reg_to_reg("DFF");
+    let (mut t, _) = timer(
+        &snap,
+        &format!("{HEAD}{IO}set_clock_latency 20 [get_pins u_ff1/CK]\n"),
+    );
+    let ck = at(&mut t, "u_ff1/CK");
+    let arr = t.arrival(ck, SC).unwrap();
+    assert_eq!(arr.len(), 2);
+    let (rise, fall) = (arr[0].1, arr[1].1);
+    assert_eq!(t.tags().get(arr[0].0).unwrap().edge, Rf::Rise);
+    assert_eq!(t.tags().get(arr[1].0).unwrap().edge, Rf::Fall);
+    for el in El::ALL {
+        close(rise[el.idx()][0], 20.0);
+        assert!(rise[el.idx()][1].is_nan());
+        close(fall[el.idx()][1], 520.0);
+        assert!(fall[el.idx()][0].is_nan());
+    }
+    // Without latency: the edge times.
+    let ck2 = at(&mut t, "u_ff2/CK");
+    let arr = t.arrival(ck2, SC).unwrap();
+    close(arr[0].1[El::Late.idx()][0], 0.0);
+    close(arr[1].1[El::Early.idx()][1], 500.0);
+}
+
+/// An input delay on an edge for which the driving cell has no delay table is dropped, and the
+/// timer says so.
+#[test]
+fn an_input_delay_without_a_driving_table_is_reported() {
+    let snap = reg_to_reg("DFF");
+    let sdc = format!(
+        "{HEAD}set_input_delay 100 -clock clk [get_ports din]\n\
+         set_driving_cell -lib_cell RO -input_transition_rise 20 -input_transition_fall 20 \
+         [get_ports din]\n\
+         set_output_delay 50 -clock clk [get_ports dout]\n\
+         set_load 4 [get_ports dout]\n"
+    );
+    let (mut t, _) = timer(&snap, &sdc);
+    let din = at(&mut t, "din");
+    let arr = t.arrival(din, SC).unwrap();
+    close(arr[0].1[El::Late.idx()][0], 100.0 + inv_d(true, 20.0, 1.5));
+    assert!(arr[0].1[El::Late.idx()][1].is_nan());
+    let n = only(t.notes(), INPUT_DELAY_DROPPED.as_str());
+    assert_eq!(n.severity(), Severity::Warning);
+    assert_eq!(
+        n.message,
+        "1 input ports have an input delay for an edge on which the driving cell has no delay \
+         table; the delay is dropped; first: `din`"
+    );
+}
+
+/// The reader refuses the flags that say a delay includes clock latency, so the timer never sees
+/// a delay that already holds it.
+#[test]
+fn input_delay_latency_flags_are_refused_by_the_reader() {
+    for flag in ["-network_latency_included", "-source_latency_included"] {
+        let text = format!("set_input_delay {flag} 1 -clock clk [get_ports din]\n");
+        let e = sc_io::sdc::read(text.as_bytes(), "t.sdc").unwrap_err();
+        assert!(
+            e.iter().any(|d| d
+                .message
+                .contains("latency inclusion flags are not supported")),
+            "{flag}: {e:?}"
+        );
+    }
+}
+
+/// A clock gate that is the only clocked cell: its clock pin and its gated clock output report
+/// the ideal arrival of the clock, though no register launches anything.
+#[test]
+fn a_clock_gate_pin_and_its_output_have_the_ideal_clock_arrival() {
+    let snap = design(
+        &[(
+            "u_g",
+            "ICG",
+            &[("CLK", "n_clk"), ("GATE", "n_en"), ("GCLK", "n_gclk")],
+        )],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("en", PortDir::Input, "n_en"),
+        ],
+    );
+    let (mut t, _) = timer(&snap, HEAD);
+    for pin in ["u_g/CLK", "u_g/GCLK", "clk"] {
+        let v = at(&mut t, pin);
+        let arr = t.arrival(v, SC).unwrap();
+        assert_eq!(arr.len(), 2, "{pin}");
+        assert_eq!(t.tags().get(arr[0].0).unwrap().edge, Rf::Rise, "{pin}");
+        close(arr[0].1[El::Late.idx()][0], 0.0);
+        close(arr[1].1[El::Early.idx()][1], 500.0);
+    }
+    // The enable pin is the endpoint of the clock gate.
+    assert_eq!(t.endpoints()[0].kind, crate::checks::EndKind::IcgEnable);
+}
+
+/// The output of a clock buffer reports the clock arrival with the latency of the pin.
+#[test]
+fn a_clock_buffer_output_has_the_ideal_clock_arrival() {
+    let snap = design(
+        &[
+            ("u_b1", "INV", &[("A", "n_clk"), ("Y", "n_c1")]),
+            ("u_b2", "INV", &[("A", "n_c1"), ("Y", "n_c2")]),
+            ("u_ff", "DFF", &[("CK", "n_c2"), ("D", "n_d"), ("Q", "n_q")]),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_d"),
+            ("dout", PortDir::Output, "n_q"),
+        ],
+    );
+    let (mut t, _) = timer(
+        &snap,
+        &format!("{HEAD}{IO}set_clock_latency 7 [get_pins u_b1/Y]\n"),
+    );
+    // Two inverters: the polarity at u_b1/Y is inverted and at u_b2/Y the same as the source.
+    let y1 = at(&mut t, "u_b1/Y");
+    let arr = t.arrival(y1, SC).unwrap();
+    assert_eq!(arr.len(), 2);
+    // Rising at the pin = falling at the source (500) plus the latency 7.
+    close(arr[1].1[El::Late.idx()][0], 507.0);
+    close(arr[0].1[El::Late.idx()][1], 7.0);
+    let y2 = at(&mut t, "u_b2/Y");
+    let arr = t.arrival(y2, SC).unwrap();
+    close(arr[0].1[El::Late.idx()][0], 0.0);
+}
+
+/// A waveform whose second edge is at the end of the period leaves no low pulse. The reader
+/// refuses these too; the timer refuses a constraint set built in memory.
+#[test]
+fn a_waveform_that_does_not_fit_the_period_is_tim0277() {
+    use sc_db::constraints::Cmd;
+    let snap = reg_to_reg("DFF");
+    for wave in [[0.0, 1000.0], [200.0, 1300.0]] {
+        let mut cons = parse(HEAD);
+        for k in &mut cons.cmds {
+            if let Cmd::CreateClock { waveform, .. } = &mut k.cmd {
+                *waveform = Some(wave.to_vec());
+            }
+        }
+        let src = NetlistSource::new(&snap).unwrap();
+        let e = Timer::with_source(
+            Box::new(src),
+            snap.design.libs.as_deref().unwrap(),
+            &cons,
+            &knobs(),
+            &WireKnobs::default(),
+            &Job::new(None),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(*e.code(), CLOCK_WAVEFORM_BAD, "{wave:?}");
+        assert_eq!(
+            e.message,
+            "clock `clk`: its waveform does not fit one period: the last edge is at or beyond \
+             the first edge plus the period, so one pulse has no width"
+        );
+    }
+}
+
+/// 3.333 ns and 10 ns meet 1 ps apart at the closest; the pair is reported by the timer.
+#[test]
+fn clocks_with_a_very_long_common_period_are_reported_by_the_timer() {
+    let snap = reg_to_reg("DFF");
+    let (_, diags) = timer(
+        &snap,
+        "set_units -time ps -capacitance fF\n\
+         create_clock -name clk -period 10000 -waveform {0 5000} [get_ports clk]\n\
+         create_clock -name slow -period 3333 -waveform {0 1666} [get_ports din]\n",
+    );
+    let n = only(&diags, crate::codes::COMMON_PERIOD_LONG.as_str());
+    assert_eq!(n.severity(), Severity::Note);
+    assert_eq!(
+        n.message,
+        "clocks `clk` and `slow` have a common period of 33330000 ps, more than 1000 times \
+         the larger period; their closest edges are 1 ps apart"
+    );
+}

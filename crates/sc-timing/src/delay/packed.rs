@@ -103,6 +103,9 @@ pub struct CellRec {
     /// Whether the cell is a latch (`SeqKind::Latch`). The graph cuts the data-to-output arcs of
     /// a latch from its levels.
     pub latch: bool,
+    /// Whether the cell is an integrated clock gate (`SeqKind::ClockGate`). Its enable pin is
+    /// an endpoint of its own kind.
+    pub clock_gate: bool,
 }
 
 /// A timing arc of a packed library.
@@ -222,6 +225,7 @@ impl PackedLib {
                     arcs: arc_start..to_u32(p.arcs.len())?,
                     pins: pin_start..to_u32(p.pins.len())?,
                     latch: m.seq.as_ref().is_some_and(|s| s.kind == SeqKind::Latch),
+                    clock_gate: m.seq.as_ref().is_some_and(|s| s.kind == SeqKind::ClockGate),
                 });
             }
         }
@@ -413,6 +417,15 @@ impl PackedLib {
     #[must_use]
     pub fn cell(&self, id: LibCellId) -> &CellRec {
         &self.cells[id.raw() as usize]
+    }
+
+    /// The cell that arc `arc` (a position in [`PackedLib::arcs`]) belongs to.
+    ///
+    /// # Panics
+    /// Panics when `arc` is not an arc of the library.
+    #[must_use]
+    pub fn cell_of_arc(&self, arc: u32) -> &CellRec {
+        &self.cells[self.cells.partition_point(|c| c.arcs.end <= arc)]
     }
 
     /// The arcs of cell `id` in `.sclib` order.

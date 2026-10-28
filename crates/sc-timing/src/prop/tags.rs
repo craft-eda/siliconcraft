@@ -1,0 +1,144 @@
+//! Tags: what an arrival carries with it.
+//!
+//! An arrival belongs to the launch clock, the clock edge that launched it and an exception
+//! state. Arrivals that agree in all three merge into one slot of a vertex (late takes the
+//! maximum, early the minimum; spec section 3). The exception state is [`ExcState::NONE`] until
+//! the exceptions arrive (#200).
+//!
+//! Tags get their IDs at the barrier of a level: the tags that are new in the level are
+//! collected from all of its vertices, sorted by `(clock, edge, exception)` and numbered in that
+//! order. Equal tags from different vertices are one tag, so the IDs depend on the design and
+//! never on the thread count or on which vertex finished first.
+
+use std::collections::BTreeMap;
+
+use crate::types::{ClockId, Rf, TagId};
+
+/// The state of the timing exceptions a path is in. Filled by #200.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ExcState(pub u32);
+
+impl ExcState {
+    /// No exception applies.
+    pub const NONE: ExcState = ExcState(0);
+}
+
+/// The launch clock, its launching edge at the clock source and the exception state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Tag {
+    /// The launch clock.
+    pub clock: ClockId,
+    /// The edge of the clock at its source that launched the data.
+    pub edge: Rf,
+    /// The exception state.
+    pub exc: ExcState,
+}
+
+/// The tags of one scenario, interned.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TagTable {
+    tags: Vec<Tag>,
+    index: BTreeMap<Tag, TagId>,
+}
+
+impl TagTable {
+    /// An empty table.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The number of tags.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.tags.len()
+    }
+
+    /// True when there is no tag.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.tags.is_empty()
+    }
+
+    /// The tag with this ID, if it exists.
+    #[must_use]
+    pub fn get(&self, id: TagId) -> Option<Tag> {
+        self.tags.get(id.0 as usize).copied()
+    }
+
+    /// The ID of `tag`, if it was interned.
+    #[must_use]
+    pub fn id_of(&self, tag: &Tag) -> Option<TagId> {
+        self.index.get(tag).copied()
+    }
+
+    /// Interns the tags that a level made. `new` holds them in any order and may hold
+    /// duplicates; the tags the table does not have yet get the next IDs in the order of
+    /// `(clock, edge, exception)`.
+    pub fn intern_level(&mut self, mut new: Vec<Tag>) {
+        new.sort_unstable();
+        new.dedup();
+        for t in new {
+            if !self.index.contains_key(&t) {
+                let id = TagId(u32::try_from(self.tags.len()).unwrap_or(u32::MAX));
+                self.tags.push(t);
+                self.index.insert(t, id);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tag(c: u32, edge: Rf) -> Tag {
+        Tag {
+            clock: ClockId(c),
+            edge,
+            exc: ExcState::NONE,
+        }
+    }
+
+    #[test]
+    fn a_level_numbers_its_new_tags_in_tag_order_whatever_the_input_order() {
+        let a = vec![
+            tag(1, Rf::Fall),
+            tag(0, Rf::Fall),
+            tag(0, Rf::Rise),
+            tag(1, Rf::Fall),
+        ];
+        let mut b = a.clone();
+        b.reverse();
+        let (mut ta, mut tb) = (TagTable::new(), TagTable::new());
+        ta.intern_level(a);
+        tb.intern_level(b);
+        assert_eq!(ta, tb);
+        assert_eq!(ta.len(), 3);
+        assert_eq!(ta.id_of(&tag(0, Rf::Rise)), Some(TagId(0)));
+        assert_eq!(ta.id_of(&tag(0, Rf::Fall)), Some(TagId(1)));
+        assert_eq!(ta.id_of(&tag(1, Rf::Fall)), Some(TagId(2)));
+        assert_eq!(ta.get(TagId(2)), Some(tag(1, Rf::Fall)));
+        assert_eq!(ta.get(TagId(3)), None);
+    }
+
+    #[test]
+    fn a_later_level_keeps_the_ids_it_has_and_numbers_only_new_tags() {
+        let mut t = TagTable::new();
+        t.intern_level(vec![tag(1, Rf::Rise)]);
+        t.intern_level(vec![tag(0, Rf::Rise), tag(1, Rf::Rise)]);
+        assert_eq!(t.id_of(&tag(1, Rf::Rise)), Some(TagId(0)));
+        assert_eq!(t.id_of(&tag(0, Rf::Rise)), Some(TagId(1)));
+        assert_eq!(t.id_of(&tag(0, Rf::Fall)), None);
+    }
+
+    #[test]
+    fn the_exception_state_is_part_of_the_tag() {
+        let mut t = TagTable::new();
+        let mut x = tag(0, Rf::Rise);
+        x.exc = ExcState(3);
+        t.intern_level(vec![x, tag(0, Rf::Rise)]);
+        assert_eq!(t.id_of(&tag(0, Rf::Rise)), Some(TagId(0)));
+        assert_eq!(t.id_of(&x), Some(TagId(1)));
+    }
+}

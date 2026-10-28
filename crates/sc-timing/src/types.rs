@@ -62,6 +62,15 @@ impl Rf {
     pub const fn idx(self) -> usize {
         self as usize
     }
+
+    /// The other edge.
+    #[must_use]
+    pub const fn flip(self) -> Rf {
+        match self {
+            Rf::Rise => Rf::Fall,
+            Rf::Fall => Rf::Rise,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -74,5 +83,7 @@ mod tests {
         assert_eq!(Rf::ALL.map(Rf::idx), [0, 1]);
         assert_eq!(El::ALL, [El::Early, El::Late]);
         assert_eq!(Rf::ALL, [Rf::Rise, Rf::Fall]);
+        assert_eq!(Rf::Rise.flip(), Rf::Fall);
+        assert_eq!(Rf::Fall.flip(), Rf::Rise);
     }
 }

@@ -1,0 +1,157 @@
+//! The wire model of `timing.wire = steiner`: a Steiner tree, an RC tree, the pi model and the
+//! Elmore delay of every sink, per net and per edge at the sinks.
+//!
+//! The trees do not depend on slews, so they are built once before the forward pass, one net per
+//! item of a fallible parallel map (`try_map`), and read by the level passes. The driver model
+//! (effective capacitance) depends on the driving arc and its input slew, so it is solved in
+//! the forward pass for each arc evaluation, from the pi model kept here. The RC tree takes
+//! the maximum load of an output port, so a port load is the same for early and late.
+
+#![allow(
+    clippy::many_single_char_names,
+    reason = "n is a net, w the inputs, g the graph, i a vertex record"
+)]
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::Point;
+use sc_kernel::try_map;
+
+use super::VInfo;
+use crate::cons::Resolved;
+use crate::cons::clocks::ClockNet;
+use crate::delay::PackedLib;
+use crate::graph::{Graph, NONE};
+use crate::source::{Names, SrcPin, TimingSource};
+use crate::types::{El, Rf, VertexId};
+use crate::wire::elmore::{RcTree, elmore};
+use crate::wire::pi::{Pi, pi_model};
+use crate::wire::steiner::{Lut, SteinerKnobs, steiner};
+use crate::wire::unit_rc::UnitRc;
+use crate::wire::{Fallback, NetPin, located_pins};
+
+/// The wire model of one net.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NetWire {
+    /// The pi model of the whole net by the edge at the sinks.
+    pub pi: [Pi; 2],
+    /// The Elmore delay in ps of each sink by the edge at the sinks, in sink order.
+    pub elmore: [Vec<f64>; 2],
+}
+
+/// The wire models of all nets. A net without a driver or without sinks has none.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WireModel {
+    /// By net.
+    pub nets: Vec<Option<NetWire>>,
+    /// The pi models that were not usable: the net and the reason, in net order.
+    pub fallbacks: Vec<(u32, Fallback)>,
+}
+
+/// What building the wire model reads.
+pub struct WireIn<'a> {
+    /// The graph.
+    pub graph: &'a Graph,
+    /// The packed library.
+    pub lib: &'a PackedLib,
+    /// The clock network: its nets are ideal and have no wire model.
+    pub clk: &'a ClockNet,
+    /// What each vertex is.
+    pub info: &'a [VInfo],
+    /// The resolved constraints.
+    pub res: &'a Resolved,
+    /// The source, for pin locations.
+    pub src: &'a dyn TimingSource,
+    /// Names for messages.
+    pub names: &'a dyn Names,
+    /// The unit RC.
+    pub unit: &'a UnitRc,
+    /// Database units per micron.
+    pub dbu_per_um: f64,
+    /// The tree builder parameters.
+    pub knobs: SteinerKnobs,
+    /// The FLUTE tables.
+    pub lut: &'a Lut,
+}
+
+/// Whether any pin of the design has a location.
+#[must_use]
+pub fn any_placed(graph: &Graph, src: &dyn TimingSource) -> bool {
+    graph.vertex_src.iter().any(|&p| src.location(p).is_some())
+}
+
+/// Builds the wire model of every net.
+///
+/// # Errors
+/// `TIM0401` for the lowest net that has a pin without a location.
+pub fn build(w: &WireIn<'_>) -> Result<WireModel, Diagnostic> {
+    let nets: Vec<u32> =
+        (0..u32::try_from(w.graph.nets.driver.len()).unwrap_or(u32::MAX)).collect();
+    let built = try_map(&nets, |_, &n| one_net(w, n))?;
+    let mut fallbacks = Vec::new();
+    let mut out = Vec::with_capacity(built.len());
+    for (n, b) in built.into_iter().enumerate() {
+        match b {
+            Some((nw, fb)) => {
+                for f in fb {
+                    fallbacks.push((u32::try_from(n).unwrap_or(NONE), f));
+                }
+                out.push(Some(nw));
+            }
+            None => out.push(None),
+        }
+    }
+    Ok(WireModel {
+        nets: out,
+        fallbacks,
+    })
+}
+
+fn one_net(w: &WireIn<'_>, n: u32) -> Result<Option<(NetWire, Vec<Fallback>)>, Diagnostic> {
+    let g = w.graph;
+    let driver = g.nets.driver[n as usize];
+    let sinks = g.nets.sinks.row(n as usize);
+    if driver == NONE || sinks.is_empty() || w.clk.is_member(VertexId(driver)) {
+        return Ok(None);
+    }
+    let pin_of = |v: u32| -> SrcPin { g.vertex_src[v as usize] };
+    let net_name = w.names.net(g.nets.name_id[n as usize]);
+    let pins: Vec<NetPin> = std::iter::once(driver)
+        .chain(sinks.iter().copied())
+        .map(|v| NetPin {
+            at: w.src.location(pin_of(v)),
+            id: pin_of(v).0,
+            name: w.names.pin(pin_of(v)),
+        })
+        .collect();
+    let located: Vec<(Point, u32)> = located_pins(&net_name, &pins)?;
+    let tree = steiner(&located, &w.knobs, w.lut);
+    let mut fallbacks = Vec::new();
+    let mut pi = [Pi::lumped(0.0); 2];
+    let mut el = [Vec::new(), Vec::new()];
+    for rf in Rf::ALL {
+        let mut caps = vec![0.0];
+        for &s in sinks {
+            let i = &w.info[s as usize];
+            caps.push(match i.cell {
+                Some(c) => w.lib.pin_cap_ff(c, i.pin, rf),
+                // A port: its load is the largest the constraints give.
+                None => w
+                    .res
+                    .out_load
+                    .binary_search_by_key(&VertexId(s), |l| l.0)
+                    .map_or(0.0, |k| w.res.out_load[k].1[El::Late.idx()]),
+            });
+        }
+        let rc = RcTree::build(&tree, w.unit, w.dbu_per_um, &caps);
+        let (p, fb) = pi_model(&rc);
+        if let Some(f) = fb {
+            fallbacks.push(f);
+        }
+        pi[rf.idx()] = p;
+        let delays = elmore(&rc);
+        el[rf.idx()] = (0..sinks.len())
+            .map(|s| delays[rc.node[s + 1] as usize])
+            .collect();
+    }
+    Ok(Some((NetWire { pi, elmore: el }, fallbacks)))
+}

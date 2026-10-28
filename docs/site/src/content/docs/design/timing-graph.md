@@ -51,7 +51,7 @@ Loops are the strongly connected components of the counting arcs with more than 
 
 ### Values
 
-`Values` holds the arrays of one scenario, allocated for a graph: arrival and required times `(slot * 2 + el) * 2 + rf`, slew `(vertex * 2 + el) * 2 + rf`, the tag offsets and slots, a dirty byte and an epoch per vertex, and a dirty byte and an epoch per net. A value that was not computed is NaN. Propagation writes them from Task 10 on; the incremental update adds no array.
+`Values` holds the arrays of one scenario: arrival and required times `(slot * 2 + el) * 2 + rf`, slew `(vertex * 2 + el) * 2 + rf`, the tag offsets and slots, a dirty byte and an epoch per vertex, and a dirty byte and an epoch per net. A value that was not computed is NaN. The slew array has four values per vertex from the start; the tag slots, and the arrival and required arrays that follow them, are rebuilt by every full update and have one slot per tag that reaches a vertex (none for a vertex that no launch reaches, and for the pins of the clock network).
 
 | Array | Element | Count per pin at one tag slot | Bytes |
 |---|---|---|---|
@@ -66,7 +66,34 @@ Loops are the strongly connected components of the counting arcs with more than 
 | models | 24 bytes | per cell arc | 24 |
 | vertex source, source vertex | `u32` | 1 each | 8 |
 
-The measured bytes per pin, with real arc counts, are left to the speed task (Task 19); the owner's budget is 320 bytes per pin at two tag slots.
+The bytes per pin with real arc counts are not measured yet; the budget is 320 bytes per pin at two tag slots.
+
+### Clock network
+
+`cons::clocks::trace` runs after constraint resolution. From each source of each clock it follows net connections, buffers, inverters (a cell with one combinational arc) and the clock to gated clock arc of a clock gate to the clock pins of registers, latches and clock gates. A clock pin is the related pin of a clock-to-output arc (`rising_edge`, `falling_edge`) or of a check arc. The result is a `ClockNet`: the clock pins with the clock and the polarity at the pin, and a bitset of members. A rising edge at the source is a rising edge at a pin of polarity `Rise` and a falling edge at a pin of polarity `Fall`; a negative-unate arc flips the polarity, and a non-unate arc gives both polarities (`TIM0276`). Members are the sources, the pins in between and the clock pins; they are left out of data paths. At any other pin the clock stops being a clock: a data pin of a register, an asynchronous pin, an input of a gate with more than one input, or an output port. The pin is not a member. From there the clock is data, launched at its ideal arrival (edge time plus latency, slew 0, both edges of the pin), and it is timed through the logic behind the pin like any other launch; a clock forwarded to an output port with an output delay is checked there. Each such pin except an output port is `TIM0274`. The network is ideal (see `timing-engine`).
+
+### Tags
+
+A tag is the launch clock, the edge of the clock at its source and an exception state (`ExcState::NONE` until exceptions are resolved, #200). Arrivals that agree in all three fields share a slot of a vertex and merge: late takes the larger value, early the smaller. Tags get their IDs at the barrier of a level: the tags that are new in the level are collected from all its vertices, sorted by `(clock, edge, exception)` and numbered in that order, so an ID depends on the design and never on the thread count. The slots of a vertex are sorted by tag ID, which lets the backward pass find the slot of a tag at the end of an arc by binary search.
+
+### Propagation
+
+Both passes are block-oriented, a level at a time (the timer's own formulation). A level reads only lower levels (forward) or higher levels (backward), so its vertices are independent.
+
+**Forward.** `for_chunks_mut` over the vertices of a level, in chunks of `timing.grain`, gives each vertex a result record (its tags with their arrivals, its slew, the delays of its fan-in arcs). The barrier of the level then interns the new tags, scans the per-vertex slot counts into offsets (`exclusive_scan`) and writes the arrays in vertex order. A vertex reads its fan-in arcs in arc order:
+
+- the clock-to-output arc of a register starts the paths of its output at the ideal arrival of the clock pin, for each clock that reaches the pin;
+- an input port starts a path for each input delay (`clock`, `-clock_fall`, early or late, rise or fall), with the delay of its driving cell added (the arc of `set_driving_cell` at the load of the port's net) and the slew of the driving cell or of `set_input_transition`;
+- a net arc has delay 0 and passes the slew on, or with a wire model the delay and slew of the sink;
+- a cell arc looks up delay and slew at the input slew of the causing edge and the load of the net it drives (`DelayCalc::arc`); an edge for which the arc has no table gets no arrival;
+- a pin where a clock starts as data has the ideal arrival of the clock;
+- the data-to-output arc of a latch carries nothing (`TIM0502`).
+
+The slew of a vertex is one value per analysis kind and edge: the largest over the arcs that reach it for late, the smallest for early. The load of a net is the sum of the sink pin capacitances for the edge at the sinks, in sink order, plus the load of the output ports on it (the largest for late, the smallest for early). With `timing.wire = steiner` the load is the total capacitance of the pi model of the net or, with the Ceff net model, the effective capacitance for each driving arc; the sink delay and slew come from the Elmore delay of the sink. The trees do not depend on slews and are built before the pass; the driver of a net in the clock network has no tree.
+
+**Backward.** The required times at endpoints come from the checks (see `timing-engine`). Then, from the last level, the required time of a slot is the required time of the same tag at the end of each fan-out arc minus the delay of the arc that the forward pass stored: the minimum over the fan-out for late, the maximum for early. A level's slots are a disjoint slice of the array, so `for_chunks_mut` computes them in parallel.
+
+Both passes charge the job once per level with the number of its vertices. The slack of a vertex is the required time minus the arrival (late) or the arrival minus the required time (early), the minimum over its tags.
 
 ## Evidence
 

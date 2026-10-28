@@ -10,7 +10,7 @@ use crate::types::{El, Rf, TagId};
 
 /// The value arrays of one scenario. Times are `f64` in ps. A value that was not computed is
 /// NaN; no reader may take it for a number.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Values {
     /// Arrival times, indexed by [`Values::time_ix`].
     pub arrival: Vec<f64>,

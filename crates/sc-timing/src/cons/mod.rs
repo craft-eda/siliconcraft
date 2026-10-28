@@ -8,6 +8,7 @@
 //! - `units`: the time and capacitance units of each file.
 //! - `query`: object queries and bare names.
 //! - `io`: I/O delays, loads, driving cells and input transitions.
+//! - `clocks`: the clock network, a pass after [`resolve`].
 //!
 //! A command that the timer does not resolve yet (generated clocks and clock groups, and the
 //! exceptions) is `TIM0203`, never ignored. See the design page `constraint-resolution`.
@@ -25,6 +26,7 @@ use crate::graph::Graph;
 use crate::source::{ObjRef, ObjectIndex};
 use crate::types::{ClockId, El, Rf, VertexId};
 
+pub mod clocks;
 mod io;
 mod query;
 #[cfg(test)]
