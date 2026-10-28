@@ -135,10 +135,34 @@ pub struct Macro {
     pub pins: Vec<Pin>,
     /// Obstruction rectangles.
     pub obs: Vec<Shape>,
+    /// The `PROPERTY` statements as (name, value) pairs, in file order. A string value is
+    /// stored without its quotes.
+    pub properties: Vec<(String, String)>,
     /// From the `MACRO` keyword to the end of `END <name>`.
     pub span: Span,
     /// The statements of the block, by keyword.
     pub stmts: Stmts,
+}
+
+/// The name of the macro property that marks an abstract, estimated view. The value is free
+/// text: the name of the model and its error bounds.
+pub const ABSTRACT_PROPERTY: &str = "sc_abstract";
+
+impl Macro {
+    /// The value of the first `PROPERTY` with this name.
+    #[must_use]
+    pub fn property(&self, name: &str) -> Option<&str> {
+        self.properties
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Whether the macro is an abstract, estimated view (the property [`ABSTRACT_PROPERTY`]).
+    #[must_use]
+    pub fn is_abstract(&self) -> bool {
+        self.property(ABSTRACT_PROPERTY).is_some()
+    }
 }
 
 /// A macro pin.

@@ -19,7 +19,7 @@ use sc_io::Span;
 use sc_io::lef::{Lef, Macro, Pin, Stmts};
 
 use crate::codes::{
-    LB0002, LB0005, LB0006, LB0007, LB0011, LB0013, LB0016, LB0018, LB0019, LB0020, LB0037, LB0041,
+    LB0002, LB0005, LB0006, LB0007, LB0011, LB0013, LB0016, LB0018, LB0019, LB0020, LB0037, LB0041, LB0060,
 };
 use crate::ctx::Ctx;
 
@@ -554,6 +554,13 @@ fn master(
         origin: m.origin,
     };
     let class = class(m, file, ctx);
+    if let Some(model) = m.property(sc_io::lef::ABSTRACT_PROPERTY) {
+        ctx.emit(
+            LB0060,
+            format!("macro {} is an abstract estimated view: {model}", m.name),
+            Some(m.span.loc(file)),
+        );
+    }
     let size = if let Some(s) = m.size {
         let span = m.stmts.get("SIZE").unwrap_or(m.span);
         pair(dbu, s, file, span, "SIZE", ctx)
@@ -616,6 +623,7 @@ fn master(
         dont_use: false,
         has_liberty: false,
         liberty_footprint: None,
+        estimated: m.is_abstract(),
         pins,
         obstructions,
         seq: None,

@@ -181,6 +181,28 @@ pub const LB0052: Code = Code::error("LB0052");
 /// A table template variable the Liberty RM does not allow in this kind of table.
 pub const LB0053: Code = Code::error("LB0053");
 
+/// A `bus` group has no `bus_type`.
+pub const LB0054: Code = Code::error("LB0054");
+
+/// A `bus_type` names no `type` group.
+pub const LB0055: Code = Code::error("LB0055");
+
+/// A `type` group or a `bundle` cannot give the members of a bus: the shape contradicts itself
+/// or has too many members.
+pub const LB0056: Code = Code::error("LB0056");
+
+/// A `bus_naming_style` is not valid.
+pub const LB0057: Code = Code::error("LB0057");
+
+/// A `pin` group inside a bus names a bit the bus does not have.
+pub const LB0058: Code = Code::error("LB0058");
+
+/// A `bundle` group lists no members.
+pub const LB0059: Code = Code::error("LB0059");
+
+/// A macro is an abstract, estimated view (note).
+pub const LB0060: Code = Code::note("LB0060");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -607,6 +629,60 @@ pub const CODES: &[CodeInfo] = &[
                       its arc is lost. A variable the build does not support at all is \
                       LB0040. Severity: error.",
     },
+    CodeInfo {
+        code: LB0054,
+        summary: "bus without a bus_type",
+        explanation: "A `bus` group has no `bus_type` attribute, so its members are not known \
+                      (Liberty RM R-2020.09 p136: the attribute is required). The message \
+                      names the cell and the bus. The bus is dropped. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0055,
+        summary: "bus_type names no type group",
+        explanation: "The `bus_type` of a `bus` group is not the name of a `type` group of the \
+                      cell or of the library. The message names the type. The bus is dropped. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: LB0056,
+        summary: "bus shape invalid or too large",
+        explanation: "The `type` group of a bus contradicts itself (`bit_width` does not match \
+                      `bit_from` and `bit_to`, `downto` does not match their order, a value is \
+                      not a whole number), or a bus or bundle has more members than the limit \
+                      of 4096, or a cell has more than 65536 pins after the buses are \
+                      expanded. The message names the cell, the bus and the cause. The bus is \
+                      dropped. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0057,
+        summary: "bus_naming_style not valid",
+        explanation: "A `bus_naming_style` must contain one `%s`, one `%d` and no colon \
+                      (Liberty RM R-2020.09 p21). The message names the cell and the style. \
+                      The buses of the cell are dropped. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0058,
+        summary: "pin group names a bit the bus does not have",
+        explanation: "A `pin` group inside a `bus` or `bundle` group names something that is \
+                      not a member or a range `name[hi:lo]` of members of the bus. The message \
+                      names the cell, the bus and the name. The group is ignored. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: LB0059,
+        summary: "bundle without members",
+        explanation: "A `bundle` group has no `members` attribute or an empty one (Liberty RM \
+                      R-2020.09 p130). The bundle is dropped. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0060,
+        summary: "macro is an abstract estimated view",
+        explanation: "The LEF macro has the property `sc_abstract`: it was generated from a \
+                      fitted model, not characterised. The message names the macro and gives \
+                      the text of the property, which names the model and its error bounds. \
+                      The master is marked `estimated`, and reports that print the macro say \
+                      so. One note per macro. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -622,9 +698,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0053 with no gap.
-        assert_eq!(CODES.len(), 53);
-        for n in 1..=53 {
+        // LB0001 to LB0060 with no gap.
+        assert_eq!(CODES.len(), 60);
+        for n in 1..=60 {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

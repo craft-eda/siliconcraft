@@ -424,6 +424,7 @@ impl<'a> Reader<'a> {
                     site: None,
                     pins: Vec::new(),
                     obs: Vec::new(),
+                    properties: Vec::new(),
                     span,
                     stmts: Stmts::default(),
                 })
@@ -849,6 +850,19 @@ impl<'a> Reader<'a> {
                 let v = self.words(args, span)?;
                 if let Some(Frame::Macro(m)) = self.stack.last_mut() {
                     m.symmetry = v;
+                }
+            }
+            "PROPERTY" => {
+                // `PROPERTY name value ;`, or several name and value pairs.
+                if args.is_empty() || args.len() % 2 != 0 {
+                    return Err(bad("expected `name value` pairs", span));
+                }
+                let mut pairs = Vec::with_capacity(args.len() / 2);
+                for pair in args.chunks(2) {
+                    pairs.push((self.text(pair[0])?.to_owned(), self.text(pair[1])?.to_owned()));
+                }
+                if let Some(Frame::Macro(m)) = self.stack.last_mut() {
+                    m.properties.extend(pairs);
                 }
             }
             _ => {
@@ -1604,6 +1618,37 @@ END m
         assert_eq!(lef.macros[0].site.as_deref(), Some("unit"));
         assert_eq!(codes(&d), vec!["LEF0003"]);
         assert!(d[0].message.contains("SITE pattern"));
+    }
+
+    #[test]
+    fn macro_properties_are_kept_in_file_order() {
+        let src = "MACRO m\n PROPERTY sc_abstract \"fit v1 area=25%\" ;\n PROPERTY a 1 b two ;\nEND m\n";
+        let (lef, d) = read(src.as_bytes(), "t.lef").unwrap();
+        assert!(d.is_empty(), "{d:?}");
+        let m = &lef.macros[0];
+        assert_eq!(
+            m.properties,
+            [
+                ("sc_abstract".to_owned(), "fit v1 area=25%".to_owned()),
+                ("a".to_owned(), "1".to_owned()),
+                ("b".to_owned(), "two".to_owned()),
+            ]
+        );
+        assert!(m.is_abstract());
+        assert_eq!(m.property("b"), Some("two"));
+    }
+
+    #[test]
+    fn a_macro_without_the_property_is_not_abstract() {
+        let (lef, _) = read(b"MACRO m\n PROPERTY other 1 ;\nEND m\n", "t.lef").unwrap();
+        assert!(!lef.macros[0].is_abstract());
+    }
+
+    #[test]
+    fn a_macro_property_needs_name_value_pairs() {
+        let d = read(b"MACRO m\n PROPERTY lonely ;\nEND m\n", "t.lef").err().unwrap();
+        assert_eq!(codes(&d), vec!["LEF0005"]);
+        assert!(d[0].message.contains("name value"), "{}", d[0].message);
     }
 
     #[test]

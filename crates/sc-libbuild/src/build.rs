@@ -313,6 +313,7 @@ fn import(
     knobs: &FitKnobs,
     ctx: &mut Ctx,
 ) -> Option<(Library, FitSummary)> {
+    let liberty = &*crate::bus::expand(liberty, lib_path, ctx);
     let (dbu, grid, layers, sites) = physical::tech(tech_lef, tech_path, ctx)?;
     let mut masters = physical::masters(lefs, dbu, &layers, &sites, ctx);
     merge::check((lib_path, liberty), lefs, ctx);

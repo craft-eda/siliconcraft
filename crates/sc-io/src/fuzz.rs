@@ -128,6 +128,45 @@ library (seq) {
   }
 }
 "#,
+    r#"
+library (buses) {
+  delay_model : table_lookup;
+  bus_naming_style : "%s[%d]";
+  type (data) {
+    base_type : array;
+    data_type : bit;
+    bit_width : 4;
+    bit_from : 3;
+    bit_to : 0;
+    downto : true;
+  }
+  cell (RAM) {
+    bus_naming_style : "%s_%d";
+    type (addr) { base_type : array; data_type : bit; bit_width : 2; bit_from : 1; bit_to : 0; }
+    bus (d) {
+      bus_type : data;
+      direction : input;
+      capacitance : 0.01;
+      clock : false;
+      function : "x";
+      pin (d[1:0]) { capacitance : 0.02; }
+      timing () {
+        related_pin : "clk";
+        timing_type : setup_rising;
+      }
+    }
+    bundle (b) {
+      members (b0, b1);
+      direction : output;
+      capacitance : 0.01;
+      function : "y";
+      pin (b0) { capacitance : 0.03; }
+      timing () { related_pin : "clk"; }
+    }
+    pin (clk) { direction : input; clock : true; }
+  }
+}
+"#,
 ];
 
 /// Small valid LEF snippets that cover every supported construct.
@@ -175,6 +214,7 @@ MACRO buf
   SIZE 1.38 BY 2.72 ;
   SYMMETRY X Y R90 ;
   SITE unit ;
+  PROPERTY sc_abstract modelx ;
   PIN A
     DIRECTION INPUT ;
     USE SIGNAL ;

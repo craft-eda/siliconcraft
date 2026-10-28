@@ -16,6 +16,7 @@
     {
       packages = forAllSystems (pkgs: {
         sky130-hd = pkgs.callPackage ./nix/sky130.nix { };
+        sky130-sram = pkgs.callPackage ./nix/sky130-sram.nix { };
         limbo-src = pkgs.callPackage ./nix/limbo-src.nix { };
         limbo-bookshelf-dump = pkgs.callPackage ./nix/limbo-bookshelf-dump {
           limbo-src = self.packages.${pkgs.stdenv.hostPlatform.system}.limbo-src;
@@ -77,6 +78,9 @@
           ] ++ nativeLibraries;
           # The sky130_fd_sc_hd Liberty file, tech LEF and per-cell LEF files.
           SC_SKY130_HD = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-hd;
+          # The efabless sky130 SRAM macros (LEF, Liberty, logs): the data behind the abstract
+          # SRAM views.
+          SC_SKY130_SRAM = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-sram;
           # Every build goes through sccache; the cache directory and size come
           # from the environment (CI sets them in the runner unit).
           RUSTC_WRAPPER = "sccache";

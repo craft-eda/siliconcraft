@@ -49,6 +49,7 @@ fn master(name: &str, area: f64, pins: Vec<MasterPin>) -> Master {
         dont_use: false,
         has_liberty: true,
         liberty_footprint: None,
+        estimated: false,
         pins,
         obstructions: Vec::new(),
         seq: None,

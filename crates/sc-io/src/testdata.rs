@@ -15,6 +15,25 @@ pub fn sky130_hd() -> PathBuf {
     }
 }
 
+/// The directory of the efabless sky130 SRAM macros (`nix/sky130-sram.nix`): `<macro>.lef`
+/// and `<macro>_TT_1p8V_25C.lib` for each of the three macros.
+///
+/// Panics when `SC_SKY130_SRAM` is not set.
+#[must_use]
+pub fn sky130_sram() -> PathBuf {
+    match std::env::var_os("SC_SKY130_SRAM") {
+        Some(p) => PathBuf::from(p),
+        None => panic!("SC_SKY130_SRAM is not set; run inside nix develop"),
+    }
+}
+
+/// The names of the three efabless SRAM macros of [`sky130_sram`].
+pub const SKY130_SRAM_MACROS: [&str; 3] = [
+    "sky130_sram_1kbyte_1rw1r_32x256_8",
+    "sky130_sram_1kbyte_1rw1r_8x1024_8",
+    "sky130_sram_2kbyte_1rw1r_32x512_8",
+];
+
 /// A small netlist of sky130 high-density cells: two modules, vector ports, constant ties and
 /// escaped names.
 pub const SKY130_SMALL_V: &str = include_str!("../testdata/verilog/sky130_small.v");

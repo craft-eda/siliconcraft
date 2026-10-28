@@ -1103,6 +1103,7 @@ mod tests {
             dont_use: false,
             has_liberty: true,
             liberty_footprint: Some("inv".into()),
+            estimated: false,
             pins: vec![
                 pin("A", PinDirection::Input, None),
                 pin(

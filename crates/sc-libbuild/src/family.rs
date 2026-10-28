@@ -328,6 +328,7 @@ mod tests {
             has_liberty: true,
             dont_use: false,
             liberty_footprint: None,
+            estimated: false,
             pins,
             obstructions: Vec::new(),
             seq: None,

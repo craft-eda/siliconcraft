@@ -53,6 +53,7 @@ pub(crate) fn libset() -> LibSet {
             dont_use: false,
             has_liberty: false,
             liberty_footprint: None,
+            estimated: false,
             pins: pins
                 .iter()
                 .map(|p| pin(p, if *p == "Y" || *p == "Q" { PinDirection::Output } else { PinDirection::Input }))

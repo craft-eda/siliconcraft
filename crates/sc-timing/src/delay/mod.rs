@@ -332,6 +332,7 @@ pub(crate) mod testlib {
             dont_use: false,
             has_liberty: true,
             liberty_footprint: None,
+            estimated: false,
             pins,
             obstructions: vec![],
             seq: None,

@@ -240,6 +240,7 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, shared: &Shared, ctx: &mut Ctx
         dont_use: false,
         has_liberty: false,
         liberty_footprint: None,
+        estimated: false,
         pins,
         obstructions: Vec::new(),
         seq: None,

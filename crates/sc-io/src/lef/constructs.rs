@@ -26,7 +26,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("SITE", ""; "CLASS", "SYMMETRY", "SIZE");
     Supported("LAYER", ""; "TYPE", "DIRECTION", "PITCH", "OFFSET", "WIDTH", "RESISTANCE",
         "CAPACITANCE", "EDGECAPACITANCE");
-    Supported("MACRO", ""; "CLASS", "ORIGIN", "SIZE", "SYMMETRY", "SITE", "PIN", "OBS");
+    Supported("MACRO", ""; "CLASS", "ORIGIN", "SIZE", "SYMMETRY", "SITE", "PIN", "OBS", "PROPERTY");
+    Supported("PROPERTY", "marks an abstract, estimated view"; "sc_abstract");
     Supported("PIN", ""; "DIRECTION", "USE", "PORT");
     Supported("PORT", ""; "LAYER", "RECT");
     Supported("OBS", ""; "LAYER", "RECT");
@@ -72,7 +73,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("MACRO", "macro data lost"; "SOURCE", "BUFFER", "INVERTER", "FUNCTION", "GENERATE",
         "GENERATOR", "CLOCKTYPE", "FIXEDMASK", "OBSSPACING");
     Ignored("MACRO", "equivalent macros are lost"; "EEQ", "LEQ");
-    Ignored("MACRO", "custom properties are lost"; "PROPERTY");
     Ignored("MACRO", "macro density is lost"; "DENSITY");
     Ignored("PIN", "the pin shape type is lost"; "SHAPE");
     Ignored("PIN", "antenna rule lost"; "ANTENNAGATEAREA", "ANTENNADIFFAREA",

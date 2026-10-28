@@ -386,4 +386,5 @@ LEF_CDN_CLASS	PROPERTY	6.0	LEF/DEF 6.0 p36, Macro	new in 6.0
 LEF_CDN_REQ	PROPERTY	6.0	LEF/DEF 6.0 p23, Macro	new in 6.0
 LEF58_SHORTEDPINGROUP	PROPERTY	6.0	LEF/DEF 6.0 p64, Macro Pin Statement	new in 6.0, keeps the LEF58 prefix
 LEF58_OBSSPACING	PROPERTY	6.0	LEF/DEF 6.0 What's New p13, LEF58_OBSSPACING Property Removed; replaced by MACRO OBSSPACING (LEF/DEF 6.0 p31, Macro)	removed in 6.0
+sc_abstract	PROPERTY	extra	the MACRO property that marks an abstract, estimated view (design page sram-abstract-views); custom property names are free text in the reference, this one the reader gives a meaning	
 LEF58_MANUFACTURINGGRID	PROPERTY	6.0	LEF/DEF 6.0 What's New p13, LEF58_MANUFACTURINGGRID Property Removed; replaced by LAYER MANUFACTURINGGRID (LEF/DEF 6.0 p108, Layer (Cut))	removed in 6.0

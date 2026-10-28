@@ -277,6 +277,10 @@ pub struct Master {
     pub has_liberty: bool,
     /// The Liberty `cell_footprint` string, if given.
     pub liberty_footprint: Option<String>,
+    /// Whether the cell is an abstract, estimated view (a generated macro whose area and timing
+    /// come from a fitted model, not from characterisation). Set from the LEF macro property
+    /// `sc_abstract`; reports mark such cells.
+    pub estimated: bool,
     /// Pins, sorted by name. A pin index is a `u16` position in this list.
     pub pins: Vec<MasterPin>,
     /// Obstruction shapes, with the cell origin applied.

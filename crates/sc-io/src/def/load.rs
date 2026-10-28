@@ -1146,6 +1146,7 @@ pub(in crate::def) mod tests {
             dont_use: false,
             has_liberty: false,
             liberty_footprint: None,
+            estimated: false,
             pins: vec![
                 pin("A", PinDirection::Input),
                 pin("Y", PinDirection::Output),

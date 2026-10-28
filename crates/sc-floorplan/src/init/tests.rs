@@ -54,6 +54,7 @@ fn master(name: &str, class: MasterClass, size: Point) -> Master {
         dont_use: false,
         has_liberty: false,
         liberty_footprint: None,
+        estimated: false,
         pins: Vec::new(),
         obstructions: Vec::new(),
         seq: None,

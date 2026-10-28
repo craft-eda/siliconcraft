@@ -2,6 +2,7 @@
 
 mod bookshelf;
 mod build;
+mod bus;
 pub mod codes;
 mod ctx;
 mod electrical;

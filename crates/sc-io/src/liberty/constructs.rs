@@ -9,7 +9,10 @@ use crate::coverage::{Construct, construct_table};
 /// Every construct the reader knows, by (context, name). A name ending in `*` matches any
 /// name with that prefix. Anything not listed is unknown (`LIB0006`).
 pub const CONSTRUCTS: &[Construct] = construct_table! {
-    Supported("library", ""; "time_unit", "capacitive_load_unit", "lu_table_template", "cell");
+    Supported("library", ""; "time_unit", "capacitive_load_unit", "lu_table_template", "cell",
+        "type", "bus_naming_style");
+    Supported("type", ""; "base_type", "bit_from", "bit_to", "bit_width", "data_type",
+        "downto");
     Supported("library", ""; "input_threshold_pct_rise", "input_threshold_pct_fall",
         "output_threshold_pct_rise", "output_threshold_pct_fall",
         "slew_lower_threshold_pct_rise", "slew_lower_threshold_pct_fall",
@@ -19,7 +22,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "delay_model");
     Supported("lu_table_template", ""; "variable_1", "variable_2", "index_1", "index_2");
     Supported("cell", ""; "area", "cell_footprint", "dont_use", "pin", "pg_pin", "ff", "latch",
-        "clock_gating_integrated_cell", "is_clock_gating_cell");
+        "clock_gating_integrated_cell", "is_clock_gating_cell", "bus", "bundle", "type", "bus_naming_style");
+    Supported("bus", ""; "pin", "bus_type", "capacitance", "direction", "function", "clock",
+        "timing");
+    Supported("bundle", ""; "members", "pin", "capacitance", "direction", "function", "timing");
     Supported("pg_pin", ""; "pg_type");
     Supported("ff", ""; "clocked_on", "next_state", "clear", "preset");
     Supported("latch", ""; "enable", "data_in", "clear", "preset");
@@ -37,15 +43,14 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("library", "include files are not supported"; "include_file");
     Error("library", "model groups hold cell data, which would be lost; write a cell group";
         "model");
-    Error("cell", "bus and bundle pins are not supported"; "bus", "bundle");
     Error("table", "three-dimensional tables are not supported"; "index_3");
     Ignored("library", "library setting lost"; "technology", "define", "pulling_resistance_unit",
         "driver_model", "min_pulse_width_mode", "revision", "normalized_driver_waveform",
-        "library_features", "in_place_swap_mode", "simulation", "bus_naming_style", "default_*",
+        "library_features", "in_place_swap_mode", "simulation", "default_*",
         "comment", "date", "distance_unit", "dist_conversion_factor", "critical_area_lut_template",
         "base_curves", "compact_lut_template", "fall_net_delay", "fall_transition_degradation",
         "fpga_isd", "maxcap_lut_template", "maxtrans_lut_template", "part", "rise_net_delay",
-        "rise_transition_degradation", "sensitization", "type", "user_parameters", "is_soi",
+        "rise_transition_degradation", "sensitization", "user_parameters", "is_soi",
         "k_temp_cell_rise", "k_temp_cell_fall", "k_temp_fall_propagation", "k_temp_fall_transition",
         "k_temp_pin_cap", "k_temp_rise_propagation", "k_temp_rise_transition", "k_volt_cell_fall",
         "k_volt_cell_rise", "k_volt_fall_propagation", "k_volt_fall_transition", "k_volt_pin_cap",
@@ -68,7 +73,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("cell", "cell attribute lost"; "statetable", "is_level_shifter", "level_shifter_type",
         "is_isolation_cell", "always_on", "switch_cell_type", "dont_touch",
         "driver_waveform_rise", "driver_waveform_fall",
-        "antenna_diode_type", "auxiliary_pad_cell", "base_name", "bus_naming_style",
+        "antenna_diode_type", "auxiliary_pad_cell", "base_name",
         "contention_condition", "dont_fault", "driver_type", "driver_waveform", "fpga_cell_type",
         "fpga_isd", "interface_timing", "io_type", "is_pad", "is_pll_cell",
         "is_clock_isolation_cell", "is_soi", "map_only", "pad_cell", "pad_type", "preferred",
@@ -76,8 +81,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "use_for_size_only", "physical_variant_cells", "pin_equal", "pin_name_map",
         "critical_area_table", "clear_condition", "clock_condition", "ff_bank", "latch_bank",
         "fpga_condition", "generated_clock",
-        "intrinsic_parasitic", "lut", "mode_definition", "preset_condition", "retention_condition",
-        "type");
+        "intrinsic_parasitic", "lut", "mode_definition", "preset_condition", "retention_condition");
     Ignored("cell", "test data lost"; "test_cell");
     Ignored("cell", "soft error rate data lost"; "soft_error_rate");
     Ignored("cell", "power data lost"; "leakage_power", "cell_leakage_power", "power_cell_type",
@@ -213,8 +217,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("rise_transition_degradation", "data of a dropped group lost"; "index_1", "index_2",
         "values");
     Ignored("sensitization", "data of a dropped group lost"; "pin_names", "vector");
-    Ignored("type", "data of a dropped group lost"; "base_type", "bit_from", "bit_to",
-        "bit_width", "data_type", "downto");
     Ignored("user_parameters", "data of a dropped group lost"; "parameteri");
     Ignored("voltage_state_range_list", "operating point data lost"; "voltage_state_range");
     Ignored("wire_load", "data of a dropped group lost"; "area", "capacitance", "resistance",
@@ -228,10 +230,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("critical_area_table", "data of a dropped group lost"; "defect_type", "index_1",
         "values");
     Ignored("critical_area_table", "physical data lost"; "related_layer");
-    Error("bundle", "bus and bundle pins are not supported"; "members", "capacitance",
-        "direction", "function");
-    Error("bus", "bus and bundle pins are not supported"; "pin", "bus_type", "scan_start_pin",
-        "scan_pin_inverted", "capacitance", "direction");
+    Ignored("bus", "multibit scan chain data lost"; "scan_start_pin", "scan_pin_inverted");
     Ignored("cell", "characterization setting lost"; "char_config");
     Ignored("clear_condition", "data of a dropped group lost"; "input", "required_condition");
     Ignored("clock_condition", "data of a dropped group lost"; "clocked_on", "clocked_on_also",
@@ -540,7 +539,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("pg_pin", "power pin attribute lost"; "std_cell_main_rail", "permit_power_down",
         "switch_function", "pg_function");
     Ignored("pin", "pin attribute lost"; "reference_input", "illegal_clamp_function");
-    Error("pin", "bus and bundle pins are not supported"; "bus_type");
+    Error("pin", "a pin outside a bus group has no bus type"; "bus_type");
     Ignored("pin", "operating point data lost"; "input_voltage_range", "output_voltage_range",
         "output_signal_voltage_low", "output_signal_voltage_high");
     Ignored("timing", "operating point data lost"; "output_signal_voltage_low",
@@ -628,13 +627,13 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("output_voltage_fall", "data of a dropped group lost"; "vector");
     Ignored("propagated_noise_low", "data of a dropped group lost"; "vector");
     Ignored("propagated_noise_high", "data of a dropped group lost"; "vector");
-    Error("bundle", "bus and bundle pins are not supported"; "internal_node", "internal_power",
-        "inverted_output", "is_isolated", "isolation_enable_condition", "nextstate_type", "pin",
-        "signal_type", "timing");
-    Error("bus", "bus and bundle pins are not supported"; "clock", "fanout_load", "function",
-        "internal_node", "inverted_output", "is_isolated", "isolation_enable_condition",
-        "reference_input", "related_ground_pin", "related_power_pin", "retention_condition",
-        "signal_type", "state_function", "timing", "ccsn_last_stage");
+    Ignored("bundle", "pin attribute lost"; "internal_node", "internal_power",
+        "inverted_output", "is_isolated", "isolation_enable_condition", "nextstate_type",
+        "signal_type");
+    Ignored("bus", "pin attribute lost"; "fanout_load", "internal_node", "inverted_output",
+        "is_isolated", "isolation_enable_condition", "reference_input", "related_ground_pin",
+        "related_power_pin", "retention_condition", "signal_type", "state_function",
+        "ccsn_last_stage");
     Ignored("receiver_capacitance", "data of a dropped group lost"; "when", "mode", "char_when",
         "active_input_ccb");
     Ignored("receiver_capacitance1_rise", "data of a dropped group lost"; "index_1", "index_2",
@@ -706,10 +705,16 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "physical_library");
 };
 
-/// Finds the row for `name` inside `context`, honouring `prefix*` rows.
+/// Finds the row for `name` inside `context`, honouring `prefix*` rows. A `bus` or `bundle`
+/// group takes every simple attribute and group of a `pin` group (Reference Manual R-2020.09,
+/// p129 and p138), so a name with no row of its own in those contexts takes the row of `pin`.
 #[must_use]
 pub fn find(context: &str, name: &str) -> Option<&'static Construct> {
-    crate::coverage::lookup(CONSTRUCTS, context, name)
+    crate::coverage::lookup(CONSTRUCTS, context, name).or_else(|| {
+        matches!(context, "bus" | "bundle")
+            .then(|| crate::coverage::lookup(CONSTRUCTS, "pin", name))
+            .flatten()
+    })
 }
 
 #[cfg(test)]

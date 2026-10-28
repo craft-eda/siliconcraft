@@ -966,6 +966,7 @@ fn icg_set() -> LibSet {
             dont_use: false,
             has_liberty: false,
             liberty_footprint: None,
+            estimated: false,
             pins,
             obstructions: vec![],
             seq: None,
