@@ -1,12 +1,12 @@
 //! The DEF construct table: what the reader uses, drops and rejects.
 //!
-//! The table covers DEF 5.8 (the Si2 LEF/DEF Language Reference 5.8, chapter "DEF Syntax"), the
-//! 6.0 additions and removals (the 6.0 Language Reference and its What's New) and the sections
-//! that only the Si2 5.8 parser grammar reads. A file that declares VERSION 5.7 is read with the
-//! 5.8 rules and checked against them without the additions that the 5.8 What's New lists. A
-//! context is the enclosing statement or section; a context such as `PINS PORT` names the
-//! clauses of a statement. Rows for sections the reader skips as a whole (`VIAS`, `SPECIALNETS`,
-//! ...) document what is inside them.
+//! The table covers DEF 6.0 (the LEF/DEF 6.0 Language Reference, chapter "DEF Syntax"), the
+//! constructs that 6.0 removes (from the 5.8 Language Reference and the 6.0 What's New) and the
+//! sections that only the Si2 5.8 parser grammar reads. A file that declares VERSION 5.7 is
+//! read with the 5.8 rules and checked against them without the additions that the 5.8 What's
+//! New lists. A context is the enclosing statement or section; a context such as `PINS PORT`
+//! names the clauses of a statement. Rows for sections the reader skips as a whole (`VIAS`,
+//! `SPECIALNETS`, ...) document what is inside them.
 //!
 //! The inventory in `data/def-inventory.tsv` lists the constructs of the references with their
 //! version and page; `tests/keywords.rs` checks it against this table both ways.

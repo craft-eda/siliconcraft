@@ -224,6 +224,15 @@ pub const LEF0004: Code = Code::warning("LEF0004");
 pub const LEF0005: Code = Code::error("LEF0005");
 /// A LEF `UNITS` factor other than 1.
 pub const LEF0006: Code = Code::error("LEF0006");
+/// A LEF construct that the declared `VERSION` does not define (warning, folded per construct).
+pub const LEF0007: Code = Code::warning("LEF0007");
+/// A LEF file without `VERSION` uses constructs that only some versions define (note, once).
+pub const LEF0008: Code = Code::note("LEF0008");
+/// A LEF file with an unchecked `VERSION` uses constructs that only some versions define (note,
+/// once).
+pub const LEF0009: Code = Code::note("LEF0009");
+/// A rule on a pin port layer that LEF 6.0 ignores (note, folded per construct).
+pub const LEF0010: Code = Code::note("LEF0010");
 
 /// Liberty syntax error.
 pub const LIB0001: Code = Code::error("LIB0001");
@@ -1061,6 +1070,40 @@ pub const CODES: &[CodeInfo] = &[
                       `DATABASE MICRONS`. Severity: error.",
     },
     CodeInfo {
+        code: LEF0007,
+        summary: "LEF construct not defined for the declared version",
+        explanation: "The LEF file declares a `VERSION` and uses a construct that this \
+                      version does not define: one that a later version adds, or one that \
+                      6.0 removes. The What's New documents of 5.8 and 6.0 list these \
+                      changes. The reader reads or skips the construct as usual. One warning \
+                      per construct and context, with a count. Severity: warning.",
+    },
+    CodeInfo {
+        code: LEF0008,
+        summary: "LEF file without VERSION",
+        explanation: "The LEF file has no `VERSION` statement and uses constructs that only \
+                      some versions define. The published reference gives no default \
+                      version, so the reader checks none of them against a version. One note \
+                      per file, with the count of such constructs. Severity: note.",
+    },
+    CodeInfo {
+        code: LEF0009,
+        summary: "LEF version not checked",
+        explanation: "The `VERSION` statement names a version other than 5.7, 5.8 and 6.0, and \
+                      the file uses constructs that only some versions define. The reader \
+                      checks none of them against a version. One note per file, with the \
+                      count of such constructs. Severity: note.",
+    },
+    CodeInfo {
+        code: LEF0010,
+        summary: "LEF 6.0 pin port rule ignored",
+        explanation: "A LEF 6.0 file gives `SPACING` or `DESIGNRULEWIDTH` on a `LAYER` of a pin \
+                      `PORT`. LEF 6.0 defines these rules for obstruction shapes only and \
+                      ignores them on pin shapes, so the reader skips them. In a file of an \
+                      earlier version, or without a version, the rule is an error \
+                      (`LEF0002`). One note per construct, with a count. Severity: note.",
+    },
+    CodeInfo {
         code: LIB0001,
         summary: "Liberty syntax error",
         explanation: "The Liberty text breaks the syntax: an unclosed string, comment or \
@@ -1630,6 +1673,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 178);
+        assert_eq!(CODES.len(), 182);
     }
 }

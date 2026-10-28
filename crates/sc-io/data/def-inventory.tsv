@@ -1,39 +1,39 @@
 # DEF inventory: the constructs of the published DEF references, one per line, tab separated.
 # name: the keyword of the statement, section or clause; a name ending in * is a prefix. `(* pin)` is the wildcard component of a net connection.
 # context: the enclosing statement or section in the names of the construct table (sc_io::def::CONSTRUCTS); `top` is the file level. A context such as `PINS PORT` names the clauses of a statement.
-# version: the first document that lists it (5.8 or 6.0), or `extra` for a row the table keeps on purpose. A construct that the 5.8 What's New does not list as new is also in 5.7. No entry cites a 5.7 document; the reader accepts `VERSION 5.7`. 5.8 and 6.0 are the LEF/DEF Language Reference 5.8 (Si2, March 2020) and 6.0 (Si2, April 2023).
-# reference: document, printed page and section. Changes of 5.8 and of 6.0 that the Language Reference does not mark cite the What's New documents of 5.8 and 6.0. A parser only entry cites the Si2 5.8 parser grammar (def.y, Apache-2.0) by rule name, because the Language References do not describe it.
-# note: `parser only` = in the Si2 5.8 parser grammar but not in the 5.8 or 6.0 reference text. `new in 5.8` and `new in 6.0` name the version that adds the construct; `removed in 6.0` marks a construct that 6.0 removes (6.0 What's New, DEF Syntax Changes, Obsolete DEF Syntax). The construct table uses these notes to warn about a construct that the declared VERSION does not define.
+# version: the Language Reference that has the construct: 6.0, or 5.8 for a construct that the 6.0 reference does not have; `extra` for a row the table keeps on purpose. The reader accepts VERSION 5.7, 5.8 and 6.0. The 5.8 What's New lists only additions since 5.7, so a 5.7 file is read with the 5.8 rules without them.
+# reference: documents, printed pages and section headings, separated by `; `. LEF/DEF 6.0 and LEF/DEF 5.8 are the LEF/DEF Language Reference 6.0 (April 2023) and 5.8 (March 2020); LEF/DEF 6.0 What's New and LEF/DEF 5.8 What's New are What's New in LEF/DEF 6.0 (January 2023) and 5.8 (March 2020). A parser only entry cites the Si2 5.8 parser grammar (def.y, Apache-2.0) by rule name, because the Language References do not describe it.
+# note: `new in 5.8` and `new in 6.0` name the version that adds the construct and `removed in 6.0` marks one that 6.0 removes (6.0 What's New, Obsolete DEF Syntax), each with its What's New page; sc_io::def::constructs::INTRODUCED holds the same ranges, and the reader warns (DEF0008) about a construct that the declared VERSION does not define. `parser only` = in the Si2 5.8 parser grammar but not in the 5.8 or 6.0 reference text.
 # END terminators and the reserved token SITE (no grammar rule) are not listed. Every other keyword of the Si2 5.8 keyword table (defrSettings.cpp) is an entry in at least one context.
 name	context	version	reference	note
-VERSION	top	5.8	LEF/DEF 5.8 p646, Version	
-DIVIDERCHAR	top	5.8	LEF/DEF 5.8 p553, Divider Character	
-BUSBITCHARS	top	5.8	LEF/DEF 5.8 p544, Bus Bit Characters	
-DESIGN	top	5.8	LEF/DEF 5.8 p552, Design	
-UNITS	top	5.8	LEF/DEF 5.8 p644, Units	
-DIEAREA	top	5.8	LEF/DEF 5.8 p552, Die Area	
-ROW	top	5.8	LEF/DEF 5.8 p604, Rows	
-TRACKS	top	5.8	LEF/DEF 5.8 p641, Tracks	
-COMPONENTS	top	5.8	LEF/DEF 5.8 p545, Components	
-PINS	top	5.8	LEF/DEF 5.8 p585, Pins	
-NETS	top	5.8	LEF/DEF 5.8 p561, Nets	
-BLOCKAGES	top	5.8	LEF/DEF 5.8 p541, Blockages	
-REGIONS	top	5.8	LEF/DEF 5.8 p603, Regions	
-GROUPS	top	5.8	LEF/DEF 5.8 p560, Groups	
-TECHNOLOGY	top	5.8	LEF/DEF 5.8 p641, Technology	
-HISTORY	top	5.8	LEF/DEF 5.8 p561, History	
-PROPERTYDEFINITIONS	top	5.8	LEF/DEF 5.8 p602, Property Definitions	
-GCELLGRID	top	5.8	LEF/DEF 5.8 p558, GCell Grid	
-VIAS	top	5.8	LEF/DEF 5.8 p646, Vias	
-STYLES	top	5.8	LEF/DEF 5.8 p628, Styles	removed in 6.0
-NONDEFAULTRULES	top	5.8	LEF/DEF 5.8 p582, Nondefault Rules	
-COMPONENTMASKSHIFT	top	5.8	LEF/DEF 5.8 p545, Component Mask Shift	new in 5.8
-PINPROPERTIES	top	5.8	LEF/DEF 5.8 p601, Pin Properties	removed in 6.0
-SLOTS	top	5.8	LEF/DEF 5.8 p611, Slots	removed in 6.0
-FILLS	top	5.8	LEF/DEF 5.8 p554, Fills	
-SPECIALNETS	top	5.8	LEF/DEF 5.8 p613, Special Nets	
-SCANCHAINS	top	5.8	LEF/DEF 5.8 p606, Scan Chains	
-BEGINEXT	top	5.8	LEF/DEF 5.8 p553, Extensions	removed in 6.0
+VERSION	top	6.0	LEF/DEF 6.0 p635, Version	
+DIVIDERCHAR	top	6.0	LEF/DEF 6.0 p558, Divider Character	
+BUSBITCHARS	top	6.0	LEF/DEF 6.0 p551, Bus Bit Characters	
+DESIGN	top	6.0	LEF/DEF 6.0 p558, Design	
+UNITS	top	6.0	LEF/DEF 6.0 p633, Units	
+DIEAREA	top	6.0	LEF/DEF 6.0 p558, Die Area	
+ROW	top	6.0	LEF/DEF 6.0 p600, Rows	
+TRACKS	top	6.0	LEF/DEF 6.0 p630, Tracks	
+COMPONENTS	top	6.0	LEF/DEF 6.0 p552, Components	
+PINS	top	6.0	LEF/DEF 6.0 p585, Pins	
+NETS	top	6.0	LEF/DEF 6.0 p568, Nets	
+BLOCKAGES	top	6.0	LEF/DEF 6.0 p544, Blockages	
+REGIONS	top	6.0	LEF/DEF 6.0 p599, Regions	
+GROUPS	top	6.0	LEF/DEF 6.0 p566, Groups	
+TECHNOLOGY	top	6.0	LEF/DEF 6.0 p630, Technology	
+HISTORY	top	6.0	LEF/DEF 6.0 p568, History	
+PROPERTYDEFINITIONS	top	6.0	LEF/DEF 6.0 p598, Property Definitions	
+GCELLGRID	top	6.0	LEF/DEF 6.0 p564, GCell Grid	
+VIAS	top	6.0	LEF/DEF 6.0 p635, Vias	
+STYLES	top	5.8	LEF/DEF 5.8 p628, Styles; LEF/DEF 6.0 What's New p31, STYLES Section Removed	removed in 6.0
+NONDEFAULTRULES	top	6.0	LEF/DEF 6.0 p582, Nondefault Rules	
+COMPONENTMASKSHIFT	top	6.0	LEF/DEF 6.0 p551, Component Mask Shift; LEF/DEF 5.8 What's New p12, Component Mask Shift Multi-Patterning Layers	new in 5.8
+PINPROPERTIES	top	5.8	LEF/DEF 5.8 p601, Pin Properties; LEF/DEF 6.0 What's New p30, PINPROPERTIES Section Removed	removed in 6.0
+SLOTS	top	5.8	LEF/DEF 5.8 p611, Slots; LEF/DEF 6.0 What's New p32, SLOTS Section Removed	removed in 6.0
+FILLS	top	6.0	LEF/DEF 6.0 p559, Fills	
+SPECIALNETS	top	6.0	LEF/DEF 6.0 p608, Special Nets	
+SCANCHAINS	top	6.0	LEF/DEF 6.0 p602, Scan Chains	
+BEGINEXT	top	5.8	LEF/DEF 5.8 p553, Extensions; LEF/DEF 6.0 What's New p33, EXTENSIONS Section Removed	removed in 6.0
 NAMESCASESENSITIVE	top	5.8	Si2 def.y 5.8, rule case_sens_stmt	parser only
 ARRAY	top	5.8	Si2 def.y 5.8, rule array_name	parser only
 FLOORPLAN	top	5.8	Si2 def.y 5.8, rule floorplan_name	parser only
@@ -46,253 +46,253 @@ IOTIMINGS	top	5.8	Si2 def.y 5.8, rule iotiming_end, iotiming_start	parser only
 FLOORPLANCONSTRAINTS	top	5.8	Si2 def.y 5.8, rule floorplan_contraints_section, fp_start	parser only
 TIMINGDISABLES	top	5.8	Si2 def.y 5.8, rule timingdisables_end, timingdisables_start	parser only
 PARTITIONS	top	5.8	Si2 def.y 5.8, rule partitions_end, partitions_start	parser only
-&ALIAS	top	5.8	LEF/DEF 5.8 p523, ALIAS Statements	removed in 6.0
-DISTANCE	UNITS	5.8	LEF/DEF 5.8 p644, Units	
-MICRONS	UNITS	5.8	LEF/DEF 5.8 p644, Units	
-DO	ROW	5.8	LEF/DEF 5.8 p604, Rows	
-BY	ROW	5.8	LEF/DEF 5.8 p604, Rows	
-STEP	ROW	5.8	LEF/DEF 5.8 p604, Rows	
-PROPERTY	ROW	5.8	LEF/DEF 5.8 p604, Rows	
-X	TRACKS	5.8	LEF/DEF 5.8 p641, Tracks	
-Y	TRACKS	5.8	LEF/DEF 5.8 p641, Tracks	
-DO	TRACKS	5.8	LEF/DEF 5.8 p641, Tracks	
-STEP	TRACKS	5.8	LEF/DEF 5.8 p641, Tracks	
-LAYER	TRACKS	5.8	LEF/DEF 5.8 p641, Tracks	
-MASK	TRACKS	5.8	LEF/DEF 5.8 p641, Tracks	new in 5.8
-SAMEMASK	TRACKS	5.8	LEF/DEF 5.8 p641, Tracks	new in 5.8
-PROPERTY	TRACKS	6.0	LEF/DEF 6.0 p630, Tracks	new in 6.0
-WIDTH	TRACKS	6.0	LEF/DEF 6.0 p630, Tracks	new in 6.0
-NDR	TRACKS	6.0	LEF/DEF 6.0 p630, Tracks	new in 6.0
-X	GCELLGRID	5.8	LEF/DEF 5.8 p558, GCell Grid	
-Y	GCELLGRID	5.8	LEF/DEF 5.8 p558, GCell Grid	
-DO	GCELLGRID	5.8	LEF/DEF 5.8 p558, GCell Grid	
-STEP	GCELLGRID	5.8	LEF/DEF 5.8 p558, GCell Grid	
-PLACED	COMPONENTS	5.8	LEF/DEF 5.8 p545, Components	
-FIXED	COMPONENTS	5.8	LEF/DEF 5.8 p545, Components	
-UNPLACED	COMPONENTS	5.8	LEF/DEF 5.8 p545, Components	
-COVER	COMPONENTS	5.8	LEF/DEF 5.8 p545, Components	
-EEQMASTER	COMPONENTS	5.8	LEF/DEF 5.8 p545, Components	
-SOURCE	COMPONENTS	5.8	LEF/DEF 5.8 p545, Components	removed in 6.0
-WEIGHT	COMPONENTS	5.8	LEF/DEF 5.8 p546, Components	removed in 6.0
-PHYSICAL	COMPONENTS	6.0	LEF/DEF 6.0 p552, Components	new in 6.0
-PINPROPERTY	COMPONENTS	6.0	LEF/DEF 6.0 p552, Components	new in 6.0
-PROPERTY	COMPONENTS	5.8	LEF/DEF 5.8 p546, Components	
-MASKSHIFT	COMPONENTS	5.8	LEF/DEF 5.8 p545, Components	new in 5.8
-ROUTEHALO	COMPONENTS	5.8	LEF/DEF 5.8 p546, Components	
-HALO	COMPONENTS	5.8	LEF/DEF 5.8 p545, Components	
-REGION	COMPONENTS	5.8	LEF/DEF 5.8 p546, Components	removed in 6.0
-SOFTFIXED	COMPONENTS	6.0	LEF/DEF 6.0 p552, Components	new in 6.0
-NET	PINS	5.8	LEF/DEF 5.8 p585, Pins	
-SPECIAL	PINS	5.8	LEF/DEF 5.8 p585, Pins	
-DIRECTION	PINS	5.8	LEF/DEF 5.8 p585, Pins	
-USE	PINS	5.8	LEF/DEF 5.8 p585, Pins	
-PORT	PINS	5.8	LEF/DEF 5.8 p585, Pins	
-NETEXPR	PINS	5.8	LEF/DEF 5.8 p585, Pins	removed in 6.0
-SUPPLYSENSITIVITY	PINS	5.8	LEF/DEF 5.8 p585, Pins	
-GROUNDSENSITIVITY	PINS	5.8	LEF/DEF 5.8 p585, Pins	
-PROPERTY	PINS	6.0	LEF/DEF 6.0 p585, Pins	new in 6.0
-ANTENNAPINPARTIALMETALAREA	PINS	5.8	LEF/DEF 5.8 p585, Pins	
-ANTENNAPINPARTIALMETALSIDEAREA	PINS	5.8	LEF/DEF 5.8 p585, Pins	
-ANTENNAPINPARTIALCUTAREA	PINS	5.8	LEF/DEF 5.8 p585, Pins	
-ANTENNAPINDIFFAREA	PINS	5.8	LEF/DEF 5.8 p585, Pins	
-ANTENNAMODEL	PINS	5.8	LEF/DEF 5.8 p585, Pins	
-ANTENNAPINGATEAREA	PINS	5.8	LEF/DEF 5.8 p585, Pins	
-ANTENNAPINMAXAREACAR	PINS	5.8	LEF/DEF 5.8 p585, Pins	
-ANTENNAPINMAXSIDEAREACAR	PINS	5.8	LEF/DEF 5.8 p585, Pins	
-ANTENNAPINMAXCUTCAR	PINS	5.8	LEF/DEF 5.8 p585, Pins	
-LAYER	PINS PORT	5.8	LEF/DEF 5.8 p585, Pins	
-PLACED	PINS PORT	5.8	LEF/DEF 5.8 p586, Pins	
-FIXED	PINS PORT	5.8	LEF/DEF 5.8 p586, Pins	
-COVER	PINS PORT	5.8	LEF/DEF 5.8 p586, Pins	
-PORT	PINS PORT	5.8	LEF/DEF 5.8 p585, Pins	
-POLYGON	PINS PORT	5.8	LEF/DEF 5.8 p585, Pins	
-VIA	PINS PORT	5.8	LEF/DEF 5.8 p586, Pins	
-MASK	PINS PORT	5.8	LEF/DEF 5.8 p585, Pins	new in 5.8
-SPACING	PINS PORT	5.8	LEF/DEF 5.8 p585, Pins	removed in 6.0
-DESIGNRULEWIDTH	PINS PORT	5.8	LEF/DEF 5.8 p585, Pins	removed in 6.0
-PROPERTY	PINS PORT	6.0	LEF/DEF 6.0 p585, Pins	new in 6.0
-PIN	PINPROPERTIES	5.8	LEF/DEF 5.8 p601, Pin Properties	removed in 6.0
-PROPERTY	PINPROPERTIES	5.8	LEF/DEF 5.8 p601, Pin Properties	removed in 6.0
-PIN	NETS	5.8	LEF/DEF 5.8 p561, Nets	
-USE	NETS	5.8	LEF/DEF 5.8 p561, Nets	
-SHIELDNET	NETS	5.8	LEF/DEF 5.8 p561, Nets	
-VPIN	NETS	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
-SUBNET	NETS	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
-XTALK	NETS	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
-NONDEFAULTRULE	NETS	5.8	LEF/DEF 5.8 p561, Nets	
-SOURCE	NETS	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
-FIXEDBUMP	NETS	5.8	LEF/DEF 5.8 p561, Nets	
-FREQUENCY	NETS	5.8	LEF/DEF 5.8 p561, Nets	
-ORIGINAL	NETS	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
-PATTERN	NETS	5.8	LEF/DEF 5.8 p561, Nets	
-ESTCAP	NETS	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
-WEIGHT	NETS	5.8	LEF/DEF 5.8 p561, Nets	
-PROPERTY	NETS	5.8	LEF/DEF 5.8 p561, Nets	
-SYNTHESIZED	NETS	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
-COVER	NETS	5.8	LEF/DEF 5.8 p561, Nets	
-FIXED	NETS	5.8	LEF/DEF 5.8 p561, Nets	
-ROUTED	NETS	5.8	LEF/DEF 5.8 p567, Nets	
-MUSTJOIN	NETS	5.8	LEF/DEF 5.8 p561, Nets	
-(* pin)	NETS	5.8	LEF/DEF 5.8 p567, Nets	
-BALANCED	NETS PATTERN	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
-STEINER	NETS PATTERN	5.8	LEF/DEF 5.8 p561, Nets	
-TRUNK	NETS PATTERN	5.8	LEF/DEF 5.8 p561, Nets	
-WIREDLOGIC	NETS PATTERN	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
-NEW	NETS wiring	5.8	LEF/DEF 5.8 p568, Regular Wiring Statement	
-NOSHIELD	NETS	5.8	LEF/DEF 5.8 p568, Regular Wiring Statement	removed in 6.0
-TAPER	NETS wiring	5.8	LEF/DEF 5.8 p568, Regular Wiring Statement	removed in 6.0
-TAPERRULE	NETS wiring	5.8	LEF/DEF 5.8 p568, Regular Wiring Statement	removed in 6.0
-STYLE	NETS wiring	5.8	LEF/DEF 5.8 p568, Regular Wiring Statement	removed in 6.0
-MASK	NETS wiring	5.8	LEF/DEF 5.8 p569, Regular Wiring Statement	new in 5.8
-RECT	NETS wiring	5.8	LEF/DEF 5.8 p569, Regular Wiring Statement	new in 5.8
-VIRTUAL	NETS wiring	5.8	LEF/DEF 5.8 p569, Regular Wiring Statement	new in 5.8
-WIDTH	NETS wiring	6.0	LEF/DEF 6.0 p573, Regular Wiring Statement	new in 6.0
-SHIELD	NETS wiring	6.0	LEF/DEF 6.0 p572, Regular Wiring Statement	new in 6.0
-PROPERTY	NETS wiring	6.0	LEF/DEF 6.0 p572, Regular Wiring Statement	new in 6.0
-VOLTAGE	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets	
-SOURCE	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets	removed in 6.0
-FIXEDBUMP	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets	
-ORIGINAL	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets	removed in 6.0
-USE	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets	
-PATTERN	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets	
-ESTCAP	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets	removed in 6.0
-WEIGHT	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets	
-PROPERTY	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets	
-SYNTHESIZED	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets	removed in 6.0
-COVER	SPECIALNETS	5.8	LEF/DEF 5.8 p614, Special Nets	
-FIXED	SPECIALNETS	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
-ROUTED	SPECIALNETS	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
-SHIELD	SPECIALNETS	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
-NEW	SPECIALNETS wiring	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
-SHAPE	SPECIALNETS wiring	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
-MASK	SPECIALNETS wiring	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	new in 5.8
-POLYGON	SPECIALNETS wiring	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
-RECT	SPECIALNETS wiring	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
-VIA	SPECIALNETS wiring	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	new in 5.8
-STYLE	SPECIALNETS wiring	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	removed in 6.0
-DO	SPECIALNETS wiring	5.8	LEF/DEF 5.8 p619, Special Wiring Statement	
-BY	SPECIALNETS wiring	5.8	LEF/DEF 5.8 p619, Special Wiring Statement	
-STEP	SPECIALNETS wiring	5.8	LEF/DEF 5.8 p619, Special Wiring Statement	
-PROPERTY	SPECIALNETS wiring	6.0	LEF/DEF 6.0 p611, Special Wiring Statement	new in 6.0
-RING	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
-PADRING	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
-BLOCKRING	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
-STRIPE	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
-FOLLOWPIN	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
-IOWIRE	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
-COREWIRE	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
-BLOCKWIRE	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
-BLOCKAGEWIRE	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	removed in 6.0
-FILLWIRE	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
-FILLWIREOPC	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
-DRCFILL	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement	
-LAYER	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	
-PLACEMENT	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	
-SOFT	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	
-PARTIAL	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	
-RECT	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	
-POLYGON	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	
-COMPONENT	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	
-ONLYPGNET	BLOCKAGES	6.0	LEF/DEF 6.0 p544, Blockages	new in 6.0
-ONLYBLOCKS	BLOCKAGES	6.0	LEF/DEF 6.0 p545, Blockages	new in 6.0
-NOFLOPS	BLOCKAGES	6.0	LEF/DEF 6.0 p545, Blockages	new in 6.0
-FILLS	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	
-SLOTS	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	removed in 6.0
-PUSHDOWN	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	
-EXCEPTPGNET	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	
-SPACING	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	
-DESIGNRULEWIDTH	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	removed in 6.0
-MASK	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages	new in 5.8
-NAME	BLOCKAGES	6.0	LEF/DEF 6.0 p544, Blockages	new in 6.0
-PROPERTY	BLOCKAGES	6.0	LEF/DEF 6.0 p544, Blockages	new in 6.0
-TYPE	REGIONS	5.8	LEF/DEF 5.8 p603, Regions	
-PROPERTY	REGIONS	5.8	LEF/DEF 5.8 p603, Regions	
-FENCE	REGIONS TYPE	5.8	LEF/DEF 5.8 p603, Regions	
-GUIDE	REGIONS TYPE	5.8	LEF/DEF 5.8 p603, Regions	
-REGION	GROUPS	5.8	LEF/DEF 5.8 p560, Groups	
+&ALIAS	top	5.8	LEF/DEF 5.8 p523, ALIAS Statements; LEF/DEF 6.0 What's New p35, ALIAS Statement Removed	removed in 6.0
+DISTANCE	UNITS	6.0	LEF/DEF 6.0 p633, Units	
+MICRONS	UNITS	6.0	LEF/DEF 6.0 p633, Units	
+DO	ROW	6.0	LEF/DEF 6.0 p600, Rows	
+BY	ROW	6.0	LEF/DEF 6.0 p600, Rows	
+STEP	ROW	6.0	LEF/DEF 6.0 p600, Rows	
+PROPERTY	ROW	6.0	LEF/DEF 6.0 p600, Rows	
+X	TRACKS	6.0	LEF/DEF 6.0 p630, Tracks	
+Y	TRACKS	6.0	LEF/DEF 6.0 p630, Tracks	
+DO	TRACKS	6.0	LEF/DEF 6.0 p630, Tracks	
+STEP	TRACKS	6.0	LEF/DEF 6.0 p630, Tracks	
+LAYER	TRACKS	6.0	LEF/DEF 6.0 p630, Tracks	
+MASK	TRACKS	6.0	LEF/DEF 6.0 p630, Tracks; LEF/DEF 5.8 What's New p16, Tracks Adds Mask	new in 5.8
+SAMEMASK	TRACKS	6.0	LEF/DEF 6.0 p630, Tracks; LEF/DEF 5.8 What's New p16, Tracks Adds Mask	new in 5.8
+PROPERTY	TRACKS	6.0	LEF/DEF 6.0 p630, Tracks; LEF/DEF 6.0 What's New p26, New PROPERTY, WIDTH, and NDR Keywords in TRACKS	new in 6.0
+WIDTH	TRACKS	6.0	LEF/DEF 6.0 p630, Tracks; LEF/DEF 6.0 What's New p26, New PROPERTY, WIDTH, and NDR Keywords in TRACKS	new in 6.0
+NDR	TRACKS	6.0	LEF/DEF 6.0 p630, Tracks; LEF/DEF 6.0 What's New p26, New PROPERTY, WIDTH, and NDR Keywords in TRACKS	new in 6.0
+X	GCELLGRID	6.0	LEF/DEF 6.0 p564, GCell Grid	
+Y	GCELLGRID	6.0	LEF/DEF 6.0 p564, GCell Grid	
+DO	GCELLGRID	6.0	LEF/DEF 6.0 p564, GCell Grid	
+STEP	GCELLGRID	6.0	LEF/DEF 6.0 p564, GCell Grid	
+PLACED	COMPONENTS	6.0	LEF/DEF 6.0 p552, Components	
+FIXED	COMPONENTS	6.0	LEF/DEF 6.0 p552, Components	
+UNPLACED	COMPONENTS	6.0	LEF/DEF 6.0 p552, Components	
+COVER	COMPONENTS	6.0	LEF/DEF 6.0 p552, Components	
+EEQMASTER	COMPONENTS	6.0	LEF/DEF 6.0 p552, Components	
+SOURCE	COMPONENTS	5.8	LEF/DEF 5.8 p545, Components; LEF/DEF 6.0 What's New p28, SOURCE, WEIGHT, and REGION Removed from COMPONENTS	removed in 6.0
+WEIGHT	COMPONENTS	5.8	LEF/DEF 5.8 p546, Components; LEF/DEF 6.0 What's New p28, SOURCE, WEIGHT, and REGION Removed from COMPONENTS	removed in 6.0
+PHYSICAL	COMPONENTS	6.0	LEF/DEF 6.0 p552, Components; LEF/DEF 6.0 What's New p19, SOFTFIXED, PHYSICAL, and PINPROPERTY Added to COMPONENTS	new in 6.0
+PINPROPERTY	COMPONENTS	6.0	LEF/DEF 6.0 p552, Components; LEF/DEF 6.0 What's New p19, SOFTFIXED, PHYSICAL, and PINPROPERTY Added to COMPONENTS	new in 6.0
+PROPERTY	COMPONENTS	6.0	LEF/DEF 6.0 p552, Components	
+MASKSHIFT	COMPONENTS	6.0	LEF/DEF 6.0 p552, Components; LEF/DEF 5.8 What's New p12, Components Adds Mask Shift Information	new in 5.8
+ROUTEHALO	COMPONENTS	6.0	LEF/DEF 6.0 p552, Components	
+HALO	COMPONENTS	6.0	LEF/DEF 6.0 p552, Components	
+REGION	COMPONENTS	5.8	LEF/DEF 5.8 p546, Components; LEF/DEF 6.0 What's New p28, SOURCE, WEIGHT, and REGION Removed from COMPONENTS	removed in 6.0
+SOFTFIXED	COMPONENTS	6.0	LEF/DEF 6.0 p552, Components; LEF/DEF 6.0 What's New p19, SOFTFIXED, PHYSICAL, and PINPROPERTY Added to COMPONENTS	new in 6.0
+NET	PINS	6.0	LEF/DEF 6.0 p585, Pins	
+SPECIAL	PINS	6.0	LEF/DEF 6.0 p585, Pins	
+DIRECTION	PINS	6.0	LEF/DEF 6.0 p585, Pins	
+USE	PINS	6.0	LEF/DEF 6.0 p585, Pins	
+PORT	PINS	6.0	LEF/DEF 6.0 p586, Pins	
+NETEXPR	PINS	5.8	LEF/DEF 5.8 p585, Pins; LEF/DEF 6.0 What's New p30, NETEXPR Statement Removed from PINS	removed in 6.0
+SUPPLYSENSITIVITY	PINS	6.0	LEF/DEF 6.0 p585, Pins	
+GROUNDSENSITIVITY	PINS	6.0	LEF/DEF 6.0 p585, Pins	
+PROPERTY	PINS	6.0	LEF/DEF 6.0 p585, Pins; LEF/DEF 6.0 What's New p20, New PROPERTY Statement in the PINS Section	new in 6.0
+ANTENNAPINPARTIALMETALAREA	PINS	6.0	LEF/DEF 6.0 p585, Pins	
+ANTENNAPINPARTIALMETALSIDEAREA	PINS	6.0	LEF/DEF 6.0 p585, Pins	
+ANTENNAPINPARTIALCUTAREA	PINS	6.0	LEF/DEF 6.0 p585, Pins	
+ANTENNAPINDIFFAREA	PINS	6.0	LEF/DEF 6.0 p586, Pins	
+ANTENNAMODEL	PINS	6.0	LEF/DEF 6.0 p586, Pins	
+ANTENNAPINGATEAREA	PINS	6.0	LEF/DEF 6.0 p586, Pins	
+ANTENNAPINMAXAREACAR	PINS	6.0	LEF/DEF 6.0 p586, Pins	
+ANTENNAPINMAXSIDEAREACAR	PINS	6.0	LEF/DEF 6.0 p586, Pins	
+ANTENNAPINMAXCUTCAR	PINS	6.0	LEF/DEF 6.0 p586, Pins	
+LAYER	PINS PORT	6.0	LEF/DEF 6.0 p585, Pins	
+PLACED	PINS PORT	6.0	LEF/DEF 6.0 p586, Pins	
+FIXED	PINS PORT	6.0	LEF/DEF 6.0 p586, Pins	
+COVER	PINS PORT	6.0	LEF/DEF 6.0 p586, Pins	
+PORT	PINS PORT	6.0	LEF/DEF 6.0 p586, Pins	
+POLYGON	PINS PORT	6.0	LEF/DEF 6.0 p586, Pins	
+VIA	PINS PORT	6.0	LEF/DEF 6.0 p585, Pins	
+MASK	PINS PORT	6.0	LEF/DEF 6.0 p586, Pins; LEF/DEF 5.8 What's New p16, Pins Adds Mask	new in 5.8
+SPACING	PINS PORT	5.8	LEF/DEF 5.8 p585, Pins; LEF/DEF 6.0 What's New p21, Other Enhancements in the PINS Section	removed in 6.0
+DESIGNRULEWIDTH	PINS PORT	5.8	LEF/DEF 5.8 p585, Pins; LEF/DEF 6.0 What's New p21, Other Enhancements in the PINS Section	removed in 6.0
+PROPERTY	PINS PORT	6.0	LEF/DEF 6.0 p585, Pins; LEF/DEF 6.0 What's New p21, Other Enhancements in the PINS Section	new in 6.0
+PIN	PINPROPERTIES	5.8	LEF/DEF 5.8 p601, Pin Properties; LEF/DEF 6.0 What's New p30, PINPROPERTIES Section Removed	removed in 6.0
+PROPERTY	PINPROPERTIES	5.8	LEF/DEF 5.8 p601, Pin Properties; LEF/DEF 6.0 What's New p30, PINPROPERTIES Section Removed	removed in 6.0
+PIN	NETS	6.0	LEF/DEF 6.0 p568, Nets	
+USE	NETS	6.0	LEF/DEF 6.0 p568, Nets	
+SHIELDNET	NETS	6.0	LEF/DEF 6.0 p568, Nets	
+VPIN	NETS	5.8	LEF/DEF 5.8 p561, Nets; LEF/DEF 6.0 What's New p29, Multiple Statements and Keywords Removed from the NETS Section	removed in 6.0
+SUBNET	NETS	5.8	LEF/DEF 5.8 p561, Nets; LEF/DEF 6.0 What's New p29, Multiple Statements and Keywords Removed from the NETS Section	removed in 6.0
+XTALK	NETS	5.8	LEF/DEF 5.8 p561, Nets; LEF/DEF 6.0 What's New p29, Multiple Statements and Keywords Removed from the NETS Section	removed in 6.0
+NONDEFAULTRULE	NETS	6.0	LEF/DEF 6.0 p568, Nets	
+SOURCE	NETS	5.8	LEF/DEF 5.8 p561, Nets; LEF/DEF 6.0 What's New p29, Multiple Statements and Keywords Removed from the NETS Section	removed in 6.0
+FIXEDBUMP	NETS	6.0	LEF/DEF 6.0 p568, Nets	
+FREQUENCY	NETS	6.0	LEF/DEF 6.0 p568, Nets	
+ORIGINAL	NETS	5.8	LEF/DEF 5.8 p561, Nets; LEF/DEF 6.0 What's New p29, Multiple Statements and Keywords Removed from the NETS Section	removed in 6.0
+PATTERN	NETS	6.0	LEF/DEF 6.0 p568, Nets	
+ESTCAP	NETS	5.8	LEF/DEF 5.8 p561, Nets; LEF/DEF 6.0 What's New p29, Multiple Statements and Keywords Removed from the NETS Section	removed in 6.0
+WEIGHT	NETS	6.0	LEF/DEF 6.0 p568, Nets	
+PROPERTY	NETS	6.0	LEF/DEF 6.0 p568, Nets	
+SYNTHESIZED	NETS	5.8	LEF/DEF 5.8 p561, Nets; LEF/DEF 6.0 What's New p29, Multiple Statements and Keywords Removed from the NETS Section	removed in 6.0
+COVER	NETS	6.0	LEF/DEF 6.0 p572, Nets	
+FIXED	NETS	6.0	LEF/DEF 6.0 p572, Nets	
+ROUTED	NETS	6.0	LEF/DEF 6.0 p572, Nets	
+MUSTJOIN	NETS	6.0	LEF/DEF 6.0 p568, Nets	
+(* pin)	NETS	6.0	LEF/DEF 6.0 p569, Nets	
+BALANCED	NETS PATTERN	5.8	LEF/DEF 5.8 p561, Nets; LEF/DEF 6.0 What's New p29, Multiple Statements and Keywords Removed from the NETS Section	removed in 6.0
+STEINER	NETS PATTERN	6.0	LEF/DEF 6.0 p568, Nets	
+TRUNK	NETS PATTERN	6.0	LEF/DEF 6.0 p568, Nets	
+WIREDLOGIC	NETS PATTERN	5.8	LEF/DEF 5.8 p561, Nets; LEF/DEF 6.0 What's New p29, Multiple Statements and Keywords Removed from the NETS Section	removed in 6.0
+NEW	NETS wiring	6.0	LEF/DEF 6.0 p572, Regular Wiring Statement	
+NOSHIELD	NETS	5.8	LEF/DEF 5.8 p568, Regular Wiring Statement; LEF/DEF 6.0 What's New p29, Multiple Routing Keywords Removed from NETS Regular Wiring	removed in 6.0
+TAPER	NETS wiring	5.8	LEF/DEF 5.8 p568, Regular Wiring Statement; LEF/DEF 6.0 What's New p29, Multiple Routing Keywords Removed from NETS Regular Wiring	removed in 6.0
+TAPERRULE	NETS wiring	5.8	LEF/DEF 5.8 p568, Regular Wiring Statement; LEF/DEF 6.0 What's New p29, Multiple Routing Keywords Removed from NETS Regular Wiring	removed in 6.0
+STYLE	NETS wiring	5.8	LEF/DEF 5.8 p568, Regular Wiring Statement; LEF/DEF 6.0 What's New p29, Multiple Routing Keywords Removed from NETS Regular Wiring	removed in 6.0
+MASK	NETS wiring	6.0	LEF/DEF 6.0 p573, Regular Wiring Statement; LEF/DEF 5.8 What's New p14, Nets Routing Points Enhancements	new in 5.8
+RECT	NETS wiring	6.0	LEF/DEF 6.0 p573, Regular Wiring Statement; LEF/DEF 5.8 What's New p14, Nets Routing Points Enhancements	new in 5.8
+VIRTUAL	NETS wiring	6.0	LEF/DEF 6.0 p573, Regular Wiring Statement; LEF/DEF 5.8 What's New p14, Nets Routing Points Enhancements	new in 5.8
+WIDTH	NETS wiring	6.0	LEF/DEF 6.0 p573, Regular Wiring Statement; LEF/DEF 6.0 What's New p23, New WIDTH Attribute in the NETS routingPoints Syntax	new in 6.0
+SHIELD	NETS wiring	6.0	LEF/DEF 6.0 p572, Regular Wiring Statement; LEF/DEF 6.0 What's New p23, Enhancements in the NETS Regular Wiring Statement	new in 6.0
+PROPERTY	NETS wiring	6.0	LEF/DEF 6.0 p572, Regular Wiring Statement; LEF/DEF 6.0 What's New p23, Enhancements in the NETS Regular Wiring Statement	new in 6.0
+VOLTAGE	SPECIALNETS	6.0	LEF/DEF 6.0 p608, Special Nets	
+SOURCE	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets; LEF/DEF 6.0 What's New p31, Multiple Statements and Keywords Removed from SPECIALNETS	removed in 6.0
+FIXEDBUMP	SPECIALNETS	6.0	LEF/DEF 6.0 p608, Special Nets	
+ORIGINAL	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets; LEF/DEF 6.0 What's New p31, Multiple Statements and Keywords Removed from SPECIALNETS	removed in 6.0
+USE	SPECIALNETS	6.0	LEF/DEF 6.0 p608, Special Nets	
+PATTERN	SPECIALNETS	6.0	LEF/DEF 6.0 p608, Special Nets	
+ESTCAP	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets; LEF/DEF 6.0 What's New p31, Multiple Statements and Keywords Removed from SPECIALNETS	removed in 6.0
+WEIGHT	SPECIALNETS	6.0	LEF/DEF 6.0 p608, Special Nets	
+PROPERTY	SPECIALNETS	6.0	LEF/DEF 6.0 p608, Special Nets	
+SYNTHESIZED	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets; LEF/DEF 6.0 What's New p31, Multiple Statements and Keywords Removed from SPECIALNETS	removed in 6.0
+COVER	SPECIALNETS	6.0	LEF/DEF 6.0 p610, Special Nets	
+FIXED	SPECIALNETS	6.0	LEF/DEF 6.0 p611, Special Wiring Statement	
+ROUTED	SPECIALNETS	6.0	LEF/DEF 6.0 p611, Special Wiring Statement	
+SHIELD	SPECIALNETS	6.0	LEF/DEF 6.0 p611, Special Wiring Statement	
+NEW	SPECIALNETS wiring	6.0	LEF/DEF 6.0 p611, Special Wiring Statement	
+SHAPE	SPECIALNETS wiring	6.0	LEF/DEF 6.0 p611, Special Wiring Statement	
+MASK	SPECIALNETS wiring	6.0	LEF/DEF 6.0 p611, Special Wiring Statement; LEF/DEF 5.8 What's New p14, Special Nets Special Wiring Enhancements	new in 5.8
+POLYGON	SPECIALNETS wiring	6.0	LEF/DEF 6.0 p611, Special Wiring Statement	
+RECT	SPECIALNETS wiring	6.0	LEF/DEF 6.0 p611, Special Wiring Statement	
+VIA	SPECIALNETS wiring	6.0	LEF/DEF 6.0 p611, Special Wiring Statement; LEF/DEF 5.8 What's New p14, Special Nets Special Wiring Enhancements	new in 5.8
+STYLE	SPECIALNETS wiring	5.8	LEF/DEF 5.8 p617, Special Wiring Statement; LEF/DEF 6.0 What's New p31, STYLE and BLOCKAGEWIRE Removed in SPECIALNETS Special Wiring	removed in 6.0
+DO	SPECIALNETS wiring	6.0	LEF/DEF 6.0 p613, Special Wiring Statement	
+BY	SPECIALNETS wiring	6.0	LEF/DEF 6.0 p613, Special Wiring Statement	
+STEP	SPECIALNETS wiring	6.0	LEF/DEF 6.0 p613, Special Wiring Statement	
+PROPERTY	SPECIALNETS wiring	6.0	LEF/DEF 6.0 p611, Special Wiring Statement; LEF/DEF 6.0 What's New p24, Enhancements in the SPECIALNETS Special Wiring Statement	new in 6.0
+RING	SPECIALNETS SHAPE	6.0	LEF/DEF 6.0 p611, Special Wiring Statement	
+PADRING	SPECIALNETS SHAPE	6.0	LEF/DEF 6.0 p611, Special Wiring Statement	
+BLOCKRING	SPECIALNETS SHAPE	6.0	LEF/DEF 6.0 p611, Special Wiring Statement	
+STRIPE	SPECIALNETS SHAPE	6.0	LEF/DEF 6.0 p611, Special Wiring Statement	
+FOLLOWPIN	SPECIALNETS SHAPE	6.0	LEF/DEF 6.0 p611, Special Wiring Statement	
+IOWIRE	SPECIALNETS SHAPE	6.0	LEF/DEF 6.0 p611, Special Wiring Statement	
+COREWIRE	SPECIALNETS SHAPE	6.0	LEF/DEF 6.0 p611, Special Wiring Statement	
+BLOCKWIRE	SPECIALNETS SHAPE	6.0	LEF/DEF 6.0 p611, Special Wiring Statement	
+BLOCKAGEWIRE	SPECIALNETS SHAPE	5.8	LEF/DEF 5.8 p617, Special Wiring Statement; LEF/DEF 6.0 What's New p31, STYLE and BLOCKAGEWIRE Removed in SPECIALNETS Special Wiring	removed in 6.0
+FILLWIRE	SPECIALNETS SHAPE	6.0	LEF/DEF 6.0 p611, Special Wiring Statement	
+FILLWIREOPC	SPECIALNETS SHAPE	6.0	LEF/DEF 6.0 p611, Special Wiring Statement	
+DRCFILL	SPECIALNETS SHAPE	6.0	LEF/DEF 6.0 p611, Special Wiring Statement	
+LAYER	BLOCKAGES	6.0	LEF/DEF 6.0 p544, Blockages	
+PLACEMENT	BLOCKAGES	6.0	LEF/DEF 6.0 p544, Blockages	
+SOFT	BLOCKAGES	6.0	LEF/DEF 6.0 p545, Blockages	
+PARTIAL	BLOCKAGES	6.0	LEF/DEF 6.0 p544, Blockages	
+RECT	BLOCKAGES	6.0	LEF/DEF 6.0 p544, Blockages	
+POLYGON	BLOCKAGES	6.0	LEF/DEF 6.0 p544, Blockages	
+COMPONENT	BLOCKAGES	6.0	LEF/DEF 6.0 p544, Blockages	
+ONLYPGNET	BLOCKAGES	6.0	LEF/DEF 6.0 p544, Blockages; LEF/DEF 6.0 What's New p18, New Attributes and PROPERTY for Routing Blockages	new in 6.0
+ONLYBLOCKS	BLOCKAGES	6.0	LEF/DEF 6.0 p545, Blockages; LEF/DEF 6.0 What's New p18, New Attributes and PROPERTY for Placement Blockages	new in 6.0
+NOFLOPS	BLOCKAGES	6.0	LEF/DEF 6.0 p545, Blockages; LEF/DEF 6.0 What's New p18, New Attributes and PROPERTY for Placement Blockages	new in 6.0
+FILLS	BLOCKAGES	6.0	LEF/DEF 6.0 p544, Blockages	
+SLOTS	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages; LEF/DEF 6.0 What's New p32, SLOTS Section Removed	removed in 6.0
+PUSHDOWN	BLOCKAGES	6.0	LEF/DEF 6.0 p544, Blockages	
+EXCEPTPGNET	BLOCKAGES	6.0	LEF/DEF 6.0 p544, Blockages	
+SPACING	BLOCKAGES	6.0	LEF/DEF 6.0 p544, Blockages	
+DESIGNRULEWIDTH	BLOCKAGES	5.8	LEF/DEF 5.8 p541, Blockages; LEF/DEF 6.0 What's New p33, DESIGNRULEWIDTH Removed from DEF BLOCKAGES	removed in 6.0
+MASK	BLOCKAGES	6.0	LEF/DEF 6.0 p544, Blockages; LEF/DEF 5.8 What's New p12, Routing Blockages Add Mask Information	new in 5.8
+NAME	BLOCKAGES	6.0	LEF/DEF 6.0 p544, Blockages; LEF/DEF 6.0 What's New p18, New Attributes and PROPERTY for Routing Blockages	new in 6.0
+PROPERTY	BLOCKAGES	6.0	LEF/DEF 6.0 p544, Blockages; LEF/DEF 6.0 What's New p18, New Attributes and PROPERTY for Routing Blockages	new in 6.0
+TYPE	REGIONS	6.0	LEF/DEF 6.0 p599, Regions	
+PROPERTY	REGIONS	6.0	LEF/DEF 6.0 p599, Regions	
+FENCE	REGIONS TYPE	6.0	LEF/DEF 6.0 p599, Regions	
+GUIDE	REGIONS TYPE	6.0	LEF/DEF 6.0 p599, Regions	
+REGION	GROUPS	6.0	LEF/DEF 6.0 p566, Groups	
 REGION rect	GROUPS	5.8	Si2 def.y 5.8, rule group_region	parser only
-compNamePattern	GROUPS	5.8	LEF/DEF 5.8 p560, Groups	removed in 6.0
-PARTIAL	BLOCKAGES LAYER	6.0	LEF/DEF 6.0 p544, Blockages	new in 6.0
-COMPONENTS	GROUPS	6.0	LEF/DEF 6.0 p566, Groups	new in 6.0
+compNamePattern	GROUPS	5.8	LEF/DEF 5.8 p560, Groups; LEF/DEF 6.0 What's New p19, New Attributes in the GROUPS Section	removed in 6.0
+PARTIAL	BLOCKAGES LAYER	6.0	LEF/DEF 6.0 p544, Blockages; LEF/DEF 6.0 What's New p18, New Attributes and PROPERTY for Routing Blockages	new in 6.0
+COMPONENTS	GROUPS	6.0	LEF/DEF 6.0 p566, Groups; LEF/DEF 6.0 What's New p19, New Attributes in the GROUPS Section	new in 6.0
 SOFT	GROUPS	5.8	Si2 def.y 5.8, rule group_option, halo_soft, placement_comp_rule	parser only
-PROPERTY	GROUPS	5.8	LEF/DEF 5.8 p560, Groups	
-POWERDOMAIN	GROUPS	6.0	LEF/DEF 6.0 p566, Groups	new in 6.0
-GROUPS	GROUPS	6.0	LEF/DEF 6.0 p566, Groups	new in 6.0
-HINSTS	GROUPS	6.0	LEF/DEF 6.0 p566, Groups	new in 6.0
+PROPERTY	GROUPS	6.0	LEF/DEF 6.0 p566, Groups	
+POWERDOMAIN	GROUPS	6.0	LEF/DEF 6.0 p566, Groups; LEF/DEF 6.0 What's New p19, New Attributes in the GROUPS Section	new in 6.0
+GROUPS	GROUPS	6.0	LEF/DEF 6.0 p566, Groups; LEF/DEF 6.0 What's New p19, New Attributes in the GROUPS Section	new in 6.0
+HINSTS	GROUPS	6.0	LEF/DEF 6.0 p566, Groups; LEF/DEF 6.0 What's New p19, New Attributes in the GROUPS Section	new in 6.0
 MAXHALFPERIMETER	GROUPS SOFT	5.8	Si2 def.y 5.8, rule group_soft_option	parser only
 MAXX	GROUPS SOFT	5.8	Si2 def.y 5.8, rule group_soft_option	parser only
 MAXY	GROUPS SOFT	5.8	Si2 def.y 5.8, rule group_soft_option	parser only
-PROPERTY	VIAS	6.0	LEF/DEF 6.0 p635, Vias	new in 6.0
-VIARULE	VIAS	5.8	LEF/DEF 5.8 p646, Vias	
-CUTSIZE	VIAS	5.8	LEF/DEF 5.8 p646, Vias	
-LAYERS	VIAS	5.8	LEF/DEF 5.8 p646, Vias	
-CUTSPACING	VIAS	5.8	LEF/DEF 5.8 p646, Vias	
-ENCLOSURE	VIAS	5.8	LEF/DEF 5.8 p646, Vias	
-ROWCOL	VIAS	5.8	LEF/DEF 5.8 p646, Vias	
-ORIGIN	VIAS	5.8	LEF/DEF 5.8 p646, Vias	
-OFFSET	VIAS	5.8	LEF/DEF 5.8 p646, Vias	
-PATTERN	VIAS	5.8	LEF/DEF 5.8 p646, Vias	
+PROPERTY	VIAS	6.0	LEF/DEF 6.0 p635, Vias; LEF/DEF 6.0 What's New p26, New PROPERTY Keyword in the VIAS Statement	new in 6.0
+VIARULE	VIAS	6.0	LEF/DEF 6.0 p635, Vias	
+CUTSIZE	VIAS	6.0	LEF/DEF 6.0 p635, Vias	
+LAYERS	VIAS	6.0	LEF/DEF 6.0 p635, Vias	
+CUTSPACING	VIAS	6.0	LEF/DEF 6.0 p635, Vias	
+ENCLOSURE	VIAS	6.0	LEF/DEF 6.0 p635, Vias	
+ROWCOL	VIAS	6.0	LEF/DEF 6.0 p635, Vias	
+ORIGIN	VIAS	6.0	LEF/DEF 6.0 p635, Vias	
+OFFSET	VIAS	6.0	LEF/DEF 6.0 p636, Vias	
+PATTERN	VIAS	6.0	LEF/DEF 6.0 p636, Vias	
 PATTERNNAME	VIAS	5.8	Si2 def.y 5.8, rule layer_stmt	parser only
-RECT	VIAS	5.8	LEF/DEF 5.8 p646, Vias	
-POLYGON	VIAS	5.8	LEF/DEF 5.8 p646, Vias	
-MASK	VIAS	5.8	LEF/DEF 5.8 p646, Vias	new in 5.8
-STYLE	STYLES	5.8	LEF/DEF 5.8 p628, Styles	removed in 6.0
-HARDSPACING	NONDEFAULTRULES	5.8	LEF/DEF 5.8 p582, Nondefault Rules	
-LAYER	NONDEFAULTRULES	5.8	LEF/DEF 5.8 p582, Nondefault Rules	
-VIA	NONDEFAULTRULES	5.8	LEF/DEF 5.8 p582, Nondefault Rules	
-VIARULE	NONDEFAULTRULES	5.8	LEF/DEF 5.8 p582, Nondefault Rules	
-MINCUTS	NONDEFAULTRULES	5.8	LEF/DEF 5.8 p582, Nondefault Rules	
-PROPERTY	NONDEFAULTRULES	5.8	LEF/DEF 5.8 p582, Nondefault Rules	
-WIDTH	NONDEFAULTRULES LAYER	5.8	LEF/DEF 5.8 p582, Nondefault Rules	
-DIAGWIDTH	NONDEFAULTRULES LAYER	5.8	LEF/DEF 5.8 p582, Nondefault Rules	
-SPACING	NONDEFAULTRULES LAYER	5.8	LEF/DEF 5.8 p582, Nondefault Rules	
-WIREEXT	NONDEFAULTRULES LAYER	5.8	LEF/DEF 5.8 p582, Nondefault Rules	
-LAYER	SLOTS	5.8	LEF/DEF 5.8 p611, Slots	removed in 6.0
-RECT	SLOTS	5.8	LEF/DEF 5.8 p611, Slots	removed in 6.0
-POLYGON	SLOTS	5.8	LEF/DEF 5.8 p611, Slots	removed in 6.0
-LAYER	FILLS	5.8	LEF/DEF 5.8 p554, Fills	
-VIA	FILLS	5.8	LEF/DEF 5.8 p554, Fills	
-MASK	FILLS	5.8	LEF/DEF 5.8 p554, Fills	new in 5.8
-OPC	FILLS	5.8	LEF/DEF 5.8 p554, Fills	
-RECT	FILLS	5.8	LEF/DEF 5.8 p554, Fills	
-POLYGON	FILLS	5.8	LEF/DEF 5.8 p554, Fills	
-PROPERTY	FILLS	6.0	LEF/DEF 6.0 p559, Fills	new in 6.0
-PARTITION	SCANCHAINS	5.8	LEF/DEF 5.8 p606, Scan Chains	
-MAXBITS	SCANCHAINS	5.8	LEF/DEF 5.8 p606, Scan Chains	
-COMMONSCANPINS	SCANCHAINS	5.8	LEF/DEF 5.8 p606, Scan Chains	
-START	SCANCHAINS	5.8	LEF/DEF 5.8 p606, Scan Chains	
-FLOATING	SCANCHAINS	5.8	LEF/DEF 5.8 p606, Scan Chains	
-ORDERED	SCANCHAINS	5.8	LEF/DEF 5.8 p606, Scan Chains	
-STOP	SCANCHAINS	5.8	LEF/DEF 5.8 p606, Scan Chains	
-IN	SCANCHAINS	5.8	LEF/DEF 5.8 p606, Scan Chains	
-OUT	SCANCHAINS	5.8	LEF/DEF 5.8 p606, Scan Chains	
-BITS	SCANCHAINS	5.8	LEF/DEF 5.8 p606, Scan Chains	
-PIN	SCANCHAINS	5.8	LEF/DEF 5.8 p606, Scan Chains	
-PROPERTY	SCANCHAINS	6.0	LEF/DEF 6.0 p602, Scan Chains	new in 6.0
-NAME	SCANCHAINS	6.0	LEF/DEF 6.0 p602, Scan Chains	new in 6.0
-DESIGN	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p603, Property Definitions	
-COMPONENT	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p602, Property Definitions	
-COMPONENTPIN	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p602, Property Definitions	
-GROUP	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p603, Property Definitions	
-NET	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p603, Property Definitions	
-SPECIALNET	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p603, Property Definitions	
-REGION	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p603, Property Definitions	
-ROW	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p603, Property Definitions	
-NONDEFAULTRULE	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p603, Property Definitions	
-BLOCKAGE	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	new in 6.0
-PIN	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	new in 6.0
-PINSHAPE	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	new in 6.0
-ROUTE	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	new in 6.0
-SCANCHAIN	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	new in 6.0
-SPECIALROUTE	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	new in 6.0
-VIA	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	new in 6.0
-TRACK	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	new in 6.0
-INTEGER	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p603, Property Definitions	
-REAL	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p603, Property Definitions	
-STRING	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p603, Property Definitions	
+RECT	VIAS	6.0	LEF/DEF 6.0 p636, Vias	
+POLYGON	VIAS	6.0	LEF/DEF 6.0 p636, Vias	
+MASK	VIAS	6.0	LEF/DEF 6.0 p636, Vias; LEF/DEF 5.8 What's New p15, DEF Via Adds Mask	new in 5.8
+STYLE	STYLES	5.8	LEF/DEF 5.8 p628, Styles; LEF/DEF 6.0 What's New p31, STYLES Section Removed	removed in 6.0
+HARDSPACING	NONDEFAULTRULES	6.0	LEF/DEF 6.0 p582, Nondefault Rules	
+LAYER	NONDEFAULTRULES	6.0	LEF/DEF 6.0 p582, Nondefault Rules	
+VIA	NONDEFAULTRULES	6.0	LEF/DEF 6.0 p582, Nondefault Rules	
+VIARULE	NONDEFAULTRULES	6.0	LEF/DEF 6.0 p582, Nondefault Rules	
+MINCUTS	NONDEFAULTRULES	6.0	LEF/DEF 6.0 p582, Nondefault Rules	
+PROPERTY	NONDEFAULTRULES	6.0	LEF/DEF 6.0 p582, Nondefault Rules	
+WIDTH	NONDEFAULTRULES LAYER	6.0	LEF/DEF 6.0 p582, Nondefault Rules	
+DIAGWIDTH	NONDEFAULTRULES LAYER	6.0	LEF/DEF 6.0 p582, Nondefault Rules	
+SPACING	NONDEFAULTRULES LAYER	6.0	LEF/DEF 6.0 p582, Nondefault Rules	
+WIREEXT	NONDEFAULTRULES LAYER	6.0	LEF/DEF 6.0 p582, Nondefault Rules	
+LAYER	SLOTS	5.8	LEF/DEF 5.8 p611, Slots; LEF/DEF 6.0 What's New p32, SLOTS Section Removed	removed in 6.0
+RECT	SLOTS	5.8	LEF/DEF 5.8 p611, Slots; LEF/DEF 6.0 What's New p33, SLOTS Section Removed	removed in 6.0
+POLYGON	SLOTS	5.8	LEF/DEF 5.8 p611, Slots; LEF/DEF 6.0 What's New p33, SLOTS Section Removed	removed in 6.0
+LAYER	FILLS	6.0	LEF/DEF 6.0 p559, Fills	
+VIA	FILLS	6.0	LEF/DEF 6.0 p559, Fills	
+MASK	FILLS	6.0	LEF/DEF 6.0 p559, Fills; LEF/DEF 5.8 What's New p13, Fills Adds Masks	new in 5.8
+OPC	FILLS	6.0	LEF/DEF 6.0 p559, Fills	
+RECT	FILLS	6.0	LEF/DEF 6.0 p559, Fills	
+POLYGON	FILLS	6.0	LEF/DEF 6.0 p559, Fills	
+PROPERTY	FILLS	6.0	LEF/DEF 6.0 p559, Fills; LEF/DEF 6.0 What's New p25, New PROPERTY and VIA orient Keywords in the FILLS Section	new in 6.0
+PARTITION	SCANCHAINS	6.0	LEF/DEF 6.0 p602, Scan Chains	
+MAXBITS	SCANCHAINS	6.0	LEF/DEF 6.0 p602, Scan Chains	
+COMMONSCANPINS	SCANCHAINS	6.0	LEF/DEF 6.0 p602, Scan Chains	
+START	SCANCHAINS	6.0	LEF/DEF 6.0 p602, Scan Chains	
+FLOATING	SCANCHAINS	6.0	LEF/DEF 6.0 p602, Scan Chains	
+ORDERED	SCANCHAINS	6.0	LEF/DEF 6.0 p602, Scan Chains	
+STOP	SCANCHAINS	6.0	LEF/DEF 6.0 p602, Scan Chains	
+IN	SCANCHAINS	6.0	LEF/DEF 6.0 p602, Scan Chains	
+OUT	SCANCHAINS	6.0	LEF/DEF 6.0 p602, Scan Chains	
+BITS	SCANCHAINS	6.0	LEF/DEF 6.0 p602, Scan Chains	
+PIN	SCANCHAINS	6.0	LEF/DEF 6.0 p602, Scan Chains	
+PROPERTY	SCANCHAINS	6.0	LEF/DEF 6.0 p602, Scan Chains; LEF/DEF 6.0 What's New p25, Enhancements in the SCANCHAINS Section	new in 6.0
+NAME	SCANCHAINS	6.0	LEF/DEF 6.0 p602, Scan Chains; LEF/DEF 6.0 What's New p26, Enhancements in the SCANCHAINS Section	new in 6.0
+DESIGN	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	
+COMPONENT	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	
+COMPONENTPIN	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	
+GROUP	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	
+NET	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	
+SPECIALNET	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	
+REGION	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	
+ROW	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	
+NONDEFAULTRULE	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	
+BLOCKAGE	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions; LEF/DEF 6.0 What's New p17, New objectTypes in the PROPERTYDEFINITIONS Section	new in 6.0
+PIN	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions; LEF/DEF 6.0 What's New p17, New objectTypes in the PROPERTYDEFINITIONS Section	new in 6.0
+PINSHAPE	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions; LEF/DEF 6.0 What's New p17, New objectTypes in the PROPERTYDEFINITIONS Section	new in 6.0
+ROUTE	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions; LEF/DEF 6.0 What's New p17, New objectTypes in the PROPERTYDEFINITIONS Section	new in 6.0
+SCANCHAIN	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions; LEF/DEF 6.0 What's New p17, New objectTypes in the PROPERTYDEFINITIONS Section	new in 6.0
+SPECIALROUTE	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions; LEF/DEF 6.0 What's New p17, New objectTypes in the PROPERTYDEFINITIONS Section	new in 6.0
+VIA	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions; LEF/DEF 6.0 What's New p17, New objectTypes in the PROPERTYDEFINITIONS Section	new in 6.0
+TRACK	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions; LEF/DEF 6.0 What's New p17, New objectTypes in the PROPERTYDEFINITIONS Section	new in 6.0
+INTEGER	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p599, Property Definitions	
+REAL	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p599, Property Definitions	
+STRING	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p599, Property Definitions	
 NAMEMAPSTRING	PROPERTYDEFINITIONS	5.8	Si2 def.y 5.8, rule property_type_and_val	parser only
-RANGE	PROPERTYDEFINITIONS	5.8	LEF/DEF 5.8 p602, Property Definitions	
-ENDEXT	BEGINEXT	5.8	LEF/DEF 5.8 p553, Extensions	removed in 6.0
+RANGE	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p598, Property Definitions	
+ENDEXT	BEGINEXT	5.8	LEF/DEF 5.8 p553, Extensions; LEF/DEF 6.0 What's New p33, EXTENSIONS Section Removed	removed in 6.0
 NET	CONSTRAINTS	5.8	Si2 def.y 5.8, rule operand, pin, property_def	parser only
 PATH	CONSTRAINTS	5.8	Si2 def.y 5.8, rule operand	parser only
 SUM	CONSTRAINTS	5.8	Si2 def.y 5.8, rule operand	parser only
@@ -351,49 +351,49 @@ FOREIGN	COMPONENTS	5.8	Si2 def.y 5.8, rule comp_foreign	parser only
 GENERATE	COMPONENTS	5.8	Si2 def.y 5.8, rule comp_generate	parser only
 MINPINS	DEFAULTCAP	5.8	Si2 def.y 5.8, rule pin_cap	parser only
 WIRECAP	DEFAULTCAP	5.8	Si2 def.y 5.8, rule pin_cap	parser only
-ANALOG	NETS USE	5.8	LEF/DEF 5.8 p561, Nets	
-CLOCK	NETS USE	5.8	LEF/DEF 5.8 p561, Nets	
-GROUND	NETS USE	5.8	LEF/DEF 5.8 p561, Nets	
-POWER	NETS USE	5.8	LEF/DEF 5.8 p561, Nets	
-RESET	NETS USE	5.8	LEF/DEF 5.8 p561, Nets	
-SCAN	NETS USE	5.8	LEF/DEF 5.8 p561, Nets	
-SIGNAL	NETS USE	5.8	LEF/DEF 5.8 p561, Nets	
-TIEOFF	NETS USE	5.8	LEF/DEF 5.8 p561, Nets	
-ANALOG	PINS USE	5.8	LEF/DEF 5.8 p585, Pins	
-CLOCK	PINS USE	5.8	LEF/DEF 5.8 p585, Pins	
-GROUND	PINS USE	5.8	LEF/DEF 5.8 p585, Pins	
-POWER	PINS USE	5.8	LEF/DEF 5.8 p585, Pins	
-RESET	PINS USE	5.8	LEF/DEF 5.8 p585, Pins	
-SCAN	PINS USE	5.8	LEF/DEF 5.8 p585, Pins	
-SIGNAL	PINS USE	5.8	LEF/DEF 5.8 p585, Pins	
-TIEOFF	PINS USE	5.8	LEF/DEF 5.8 p585, Pins	
-INPUT	PINS DIRECTION	5.8	LEF/DEF 5.8 p585, Pins	
-OUTPUT	PINS DIRECTION	5.8	LEF/DEF 5.8 p585, Pins	
-INOUT	PINS DIRECTION	5.8	LEF/DEF 5.8 p585, Pins	
-FEEDTHRU	PINS DIRECTION	5.8	LEF/DEF 5.8 p585, Pins	
-N	ORIENT	5.8	LEF/DEF 5.8 p551, Specifying Orientation	
-S	ORIENT	5.8	LEF/DEF 5.8 p551, Specifying Orientation	
-E	ORIENT	5.8	LEF/DEF 5.8 p551, Specifying Orientation	
-W	ORIENT	5.8	LEF/DEF 5.8 p551, Specifying Orientation	
-FN	ORIENT	5.8	LEF/DEF 5.8 p551, Specifying Orientation	
-FS	ORIENT	5.8	LEF/DEF 5.8 p551, Specifying Orientation	
-FE	ORIENT	5.8	LEF/DEF 5.8 p551, Specifying Orientation	
-FW	ORIENT	5.8	LEF/DEF 5.8 p551, Specifying Orientation	
-NETLIST	COMPONENTS SOURCE	5.8	LEF/DEF 5.8 p545, Components	removed in 6.0
-DIST	COMPONENTS SOURCE	5.8	LEF/DEF 5.8 p545, Components	removed in 6.0
-USER	COMPONENTS SOURCE	5.8	LEF/DEF 5.8 p545, Components	removed in 6.0
-TIMING	COMPONENTS SOURCE	5.8	LEF/DEF 5.8 p545, Components	removed in 6.0
-DIST	NETS SOURCE	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
-NETLIST	NETS SOURCE	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
-TEST	NETS SOURCE	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
-TIMING	NETS SOURCE	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
-USER	NETS SOURCE	5.8	LEF/DEF 5.8 p561, Nets	removed in 6.0
+ANALOG	NETS USE	6.0	LEF/DEF 6.0 p568, Nets	
+CLOCK	NETS USE	6.0	LEF/DEF 6.0 p568, Nets	
+GROUND	NETS USE	6.0	LEF/DEF 6.0 p568, Nets	
+POWER	NETS USE	6.0	LEF/DEF 6.0 p568, Nets	
+RESET	NETS USE	6.0	LEF/DEF 6.0 p568, Nets	
+SCAN	NETS USE	6.0	LEF/DEF 6.0 p568, Nets	
+SIGNAL	NETS USE	6.0	LEF/DEF 6.0 p568, Nets	
+TIEOFF	NETS USE	6.0	LEF/DEF 6.0 p568, Nets	
+ANALOG	PINS USE	6.0	LEF/DEF 6.0 p585, Pins	
+CLOCK	PINS USE	6.0	LEF/DEF 6.0 p585, Pins	
+GROUND	PINS USE	6.0	LEF/DEF 6.0 p585, Pins	
+POWER	PINS USE	6.0	LEF/DEF 6.0 p585, Pins	
+RESET	PINS USE	6.0	LEF/DEF 6.0 p585, Pins	
+SCAN	PINS USE	6.0	LEF/DEF 6.0 p585, Pins	
+SIGNAL	PINS USE	6.0	LEF/DEF 6.0 p585, Pins	
+TIEOFF	PINS USE	6.0	LEF/DEF 6.0 p585, Pins	
+INPUT	PINS DIRECTION	6.0	LEF/DEF 6.0 p585, Pins	
+OUTPUT	PINS DIRECTION	6.0	LEF/DEF 6.0 p585, Pins	
+INOUT	PINS DIRECTION	6.0	LEF/DEF 6.0 p585, Pins	
+FEEDTHRU	PINS DIRECTION	6.0	LEF/DEF 6.0 p585, Pins	
+N	ORIENT	6.0	LEF/DEF 6.0 p557, Specifying Orientation	
+S	ORIENT	6.0	LEF/DEF 6.0 p557, Specifying Orientation	
+E	ORIENT	6.0	LEF/DEF 6.0 p557, Specifying Orientation	
+W	ORIENT	6.0	LEF/DEF 6.0 p557, Specifying Orientation	
+FN	ORIENT	6.0	LEF/DEF 6.0 p557, Specifying Orientation	
+FS	ORIENT	6.0	LEF/DEF 6.0 p557, Specifying Orientation	
+FE	ORIENT	6.0	LEF/DEF 6.0 p557, Specifying Orientation	
+FW	ORIENT	6.0	LEF/DEF 6.0 p557, Specifying Orientation	
+NETLIST	COMPONENTS SOURCE	5.8	LEF/DEF 5.8 p545, Components; LEF/DEF 6.0 What's New p28, SOURCE, WEIGHT, and REGION Removed from COMPONENTS	removed in 6.0
+DIST	COMPONENTS SOURCE	5.8	LEF/DEF 5.8 p545, Components; LEF/DEF 6.0 What's New p28, SOURCE, WEIGHT, and REGION Removed from COMPONENTS	removed in 6.0
+USER	COMPONENTS SOURCE	5.8	LEF/DEF 5.8 p545, Components; LEF/DEF 6.0 What's New p28, SOURCE, WEIGHT, and REGION Removed from COMPONENTS	removed in 6.0
+TIMING	COMPONENTS SOURCE	5.8	LEF/DEF 5.8 p545, Components; LEF/DEF 6.0 What's New p28, SOURCE, WEIGHT, and REGION Removed from COMPONENTS	removed in 6.0
+DIST	NETS SOURCE	5.8	LEF/DEF 5.8 p561, Nets; LEF/DEF 6.0 What's New p29, Multiple Statements and Keywords Removed from the NETS Section	removed in 6.0
+NETLIST	NETS SOURCE	5.8	LEF/DEF 5.8 p561, Nets; LEF/DEF 6.0 What's New p29, Multiple Statements and Keywords Removed from the NETS Section	removed in 6.0
+TEST	NETS SOURCE	5.8	LEF/DEF 5.8 p561, Nets; LEF/DEF 6.0 What's New p29, Multiple Statements and Keywords Removed from the NETS Section	removed in 6.0
+TIMING	NETS SOURCE	5.8	LEF/DEF 5.8 p561, Nets; LEF/DEF 6.0 What's New p29, Multiple Statements and Keywords Removed from the NETS Section	removed in 6.0
+USER	NETS SOURCE	5.8	LEF/DEF 5.8 p561, Nets; LEF/DEF 6.0 What's New p29, Multiple Statements and Keywords Removed from the NETS Section	removed in 6.0
 ON	NAMESCASESENSITIVE	5.8	Si2 def.y 5.8, rule case_sens_stmt	parser only
 OFF	NAMESCASESENSITIVE	5.8	Si2 def.y 5.8, rule case_sens_stmt	parser only
-OXIDE1	PINS ANTENNAMODEL	5.8	LEF/DEF 5.8 p585, Pins	
-OXIDE2	PINS ANTENNAMODEL	5.8	LEF/DEF 5.8 p585, Pins	
-OXIDE3	PINS ANTENNAMODEL	5.8	LEF/DEF 5.8 p585, Pins	
-OXIDE4	PINS ANTENNAMODEL	5.8	LEF/DEF 5.8 p585, Pins	
+OXIDE1	PINS ANTENNAMODEL	6.0	LEF/DEF 6.0 p586, Pins	
+OXIDE2	PINS ANTENNAMODEL	6.0	LEF/DEF 6.0 p586, Pins	
+OXIDE3	PINS ANTENNAMODEL	6.0	LEF/DEF 6.0 p586, Pins	
+OXIDE4	PINS ANTENNAMODEL	6.0	LEF/DEF 6.0 p586, Pins	
 OXIDE5	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
 OXIDE6	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only
 OXIDE7	PINS ANTENNAMODEL	5.8	Si2 def.y 5.8, rule pin_oxide	parser only

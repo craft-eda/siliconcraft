@@ -238,6 +238,26 @@ MACRO buf
 END buf
 END LIBRARY
 ",
+    r#"
+VERSION 6.0 ;
+MACRO m
+  PIN a
+    PORT
+      LAYER met1 EXCEPTPGNET SPACING 0.2 ;
+        RECT 0 0 1 1 ;
+      LAYER met1 DESIGNRULEWIDTH 0.3 NOROUTE ;
+        RECT 0 0 1 1 ;
+      VIA PROPERTY k "v" MASK 1 0.5 0.5 via1 ;
+    END
+  END a
+  OBS
+    VIA PROPERTY k 2 0.5 0.5 via1 ;
+  END
+  OBSSPACING FULLDRC LAYER met1 ;
+  OBSSPACING 0.2 LAYER met2 ;
+END m
+END LIBRARY
+"#,
 ];
 
 /// Small valid structural Verilog snippets that cover every supported construct.
@@ -676,6 +696,24 @@ mod tests {
         "{", "}", "(", ")", ";", ":", "\"", "/*", "\\\n", "END", "\n",
     ];
 
+    const INSERTS_LEF: &[&str] = &[
+        "{",
+        "}",
+        "(",
+        ")",
+        ";",
+        ":",
+        "\"",
+        "/*",
+        "\\\n",
+        "END",
+        "\n",
+        "PROPERTY",
+        "SPACING",
+        "MASK",
+        "VERSION 5.8 ;\n",
+    ];
+
     const INSERTS_DEF: &[&str] = &[
         "{", "}", "(", ")", ";", ":", "\"", "/*", "\\\n", "END", "\n", "+", "-",
     ];
@@ -841,7 +879,7 @@ mod tests {
         }
 
         #[test]
-        fn lef_mutated_seeds(d in mutated(SEEDS_LEF, INSERTS)) {
+        fn lef_mutated_seeds(d in mutated(SEEDS_LEF, INSERTS_LEF)) {
             lef(&d);
         }
 
@@ -878,7 +916,9 @@ mod tests {
         for s in SEEDS_LEF {
             let (_, diags) = lef::read(s.as_bytes(), "s.lef").unwrap();
             assert!(
-                diags.iter().all(|d| d.code() != crate::codes::LEF0004),
+                diags.iter().all(|d| d.code() != crate::codes::LEF0004
+                    && d.code() != crate::codes::LEF0007
+                    && d.code() != crate::codes::LEF0008),
                 "{diags:?}"
             );
         }

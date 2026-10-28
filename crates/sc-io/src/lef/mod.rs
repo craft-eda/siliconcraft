@@ -5,7 +5,9 @@ pub mod model;
 pub mod read;
 pub mod scan;
 
-pub use crate::codes::{LEF0001, LEF0002, LEF0003, LEF0004, LEF0005, LEF0006};
+pub use crate::codes::{
+    LEF0001, LEF0002, LEF0003, LEF0004, LEF0005, LEF0006, LEF0007, LEF0008, LEF0009, LEF0010,
+};
 pub use constructs::CONSTRUCTS;
 pub use model::{
     ABSTRACT_PROPERTY, DEFAULT_BUSBITCHARS, DEFAULT_DIVIDERCHAR, Layer, Lef, Macro, Pin, Shape,
@@ -17,4 +19,4 @@ pub use read::read;
 pub const INVENTORY: &str = include_str!("../../data/lef-inventory.tsv");
 
 /// The versions of the published reference that inventory entries cite.
-pub const VERSIONS: &[&str] = &["5.7", "5.8", "6.0"];
+pub const VERSIONS: &[&str] = &["5.8", "6.0"];

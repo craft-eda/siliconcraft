@@ -6,11 +6,14 @@
 
 use sc_api::diag::{Code, Diagnostic};
 
-use crate::codes::{LEF0001, LEF0002, LEF0003, LEF0004, LEF0005, LEF0006};
-use crate::coverage::{Support, Tally};
+use crate::codes::{
+    LEF0001, LEF0002, LEF0003, LEF0004, LEF0005, LEF0006, LEF0007, LEF0008, LEF0009, LEF0010,
+};
+use crate::coverage::{Folds, Support, Tally};
 use crate::lef::constructs;
 use crate::lef::model::{Layer, Lef, Macro, Pin, Shape, Site, Stmts};
 use crate::lef::scan::{Kind, Scanner, Tok};
+use crate::lefdef::Version;
 use crate::{ReadResult, Span, Spanned, check_len, num};
 
 /// The longest construct name kept in a folded warning.
@@ -101,6 +104,16 @@ impl Frame {
     }
 }
 
+/// The `VERSION` a file declares, as far as the version checks are concerned.
+enum Declared {
+    /// No `VERSION` statement (yet).
+    Nothing,
+    /// A version the checks know.
+    Checked(Version),
+    /// Another version: the text and the span of the statement.
+    Other(String, Span),
+}
+
 /// The reader stopped at a syntax error (already reported).
 struct Halt;
 
@@ -136,6 +149,12 @@ struct Reader<'a> {
     /// Set by `skip_stmt` when the skipped statement has an `ITERATE` word.
     saw_iterate: bool,
     done: bool,
+    declared: Declared,
+    /// Version warnings (`LEF0007`) and pin rules that 6.0 ignores (`LEF0010`).
+    folds: Folds,
+    /// Constructs with a version range that no declared version could check: the count and the
+    /// first span.
+    unchecked: Option<(u64, Span)>,
 }
 
 impl<'a> Reader<'a> {
@@ -150,7 +169,57 @@ impl<'a> Reader<'a> {
             args: Vec::new(),
             saw_iterate: false,
             done: false,
+            declared: Declared::Nothing,
+            folds: Folds::default(),
+            unchecked: None,
         }
+    }
+
+    /// Warns about a construct that the declared version does not define. Without a checked
+    /// version, counts the construct for one note at the end.
+    fn version_check(&mut self, ctx: &str, name: &str, span: Span) {
+        let Some((first, removed)) = constructs::introduced(ctx, name) else {
+            return;
+        };
+        let Declared::Checked(declared) = self.declared else {
+            self.unchecked.get_or_insert((0, span)).0 += 1;
+            return;
+        };
+        if let Some((why, limit)) = crate::lefdef::outside(declared, first, removed) {
+            self.folds.add(LEF0007, ctx, name, span, || {
+                format!(
+                    "`{name}` in `{ctx}` is {why} LEF {} but the file declares VERSION {}",
+                    limit.as_str(),
+                    declared.as_str()
+                )
+            });
+        }
+    }
+
+    /// One note when constructs with a version range were not checked: the file declares no
+    /// version (`LEF0008`) or one the checks do not know (`LEF0009`).
+    fn unchecked_note(&self) -> Option<Diagnostic> {
+        let (count, first) = self.unchecked?;
+        let times = crate::coverage::times(count);
+        let d = match &self.declared {
+            Declared::Checked(_) => return None,
+            Declared::Nothing => Diagnostic::new(
+                LEF0008,
+                format!(
+                    "the file has no VERSION; constructs that only some versions define are not checked ({times})"
+                ),
+            )
+            .at(first.loc(self.file)),
+            Declared::Other(text, span) => Diagnostic::new(
+                LEF0009,
+                format!(
+                    "VERSION {} is not one of the checked versions (5.7, 5.8, 6.0); constructs that only some versions define are not checked ({times})",
+                    clip(text)
+                ),
+            )
+            .at(span.loc(self.file)),
+        };
+        Some(d.with_payload(serde_json::json!({ "count": count })))
     }
 
     fn ctx(&self) -> &'static str {
@@ -221,6 +290,14 @@ impl<'a> Reader<'a> {
         };
         if kw == "END" {
             return self.end(k);
+        }
+        self.version_check(ctx, kw, k.span());
+        if kw == "PROPERTY"
+            && let Some(t) = self.peek()?
+            && t.kind == Kind::Word
+            && let Ok(prop) = std::str::from_utf8(self.sc.bytes(t))
+        {
+            self.version_check("PROPERTY", prop, t.span());
         }
         if opens(ctx, kw) {
             return self.open(ctx, kw, k);
@@ -676,7 +753,12 @@ impl<'a> Reader<'a> {
         match (ctx, kw) {
             ("top", "VERSION") => {
                 let t = *Self::one(args, span)?;
-                self.lef.version = Some(self.text(t)?.to_owned());
+                let text = self.text(t)?.to_owned();
+                self.declared = match Version::parse(&text) {
+                    Some(v) => Declared::Checked(v),
+                    None => Declared::Other(text.clone(), span),
+                };
+                self.lef.version = Some(text);
             }
             ("top", "BUSBITCHARS" | "DIVIDERCHAR") => {
                 let t = *Self::one(args, span)?;
@@ -927,10 +1009,14 @@ impl<'a> Reader<'a> {
                 || (word == b"MASK"
                     && args.get(2).is_some_and(|t| self.sc.bytes(*t) == b"ITERATE"));
             if iterated {
+                if word == b"MASK" {
+                    self.version_check(ctx, "RECT MASK", span);
+                }
                 self.not_supported(ctx, "RECT ITERATE", span);
                 return Ok(());
             }
             if word == b"MASK" {
+                self.version_check(ctx, "RECT MASK", span);
                 self.not_supported(ctx, "RECT MASK", span);
                 return Ok(());
             }
@@ -989,6 +1075,22 @@ impl Reader<'_> {
                     t.span(),
                 ));
             };
+            self.version_check(clause_ctx, row.name, t.span());
+            if ctx == "PORT"
+                && matches!(row.name, "SPACING" | "DESIGNRULEWIDTH")
+                && matches!(self.declared, Declared::Checked(Version::V6_0))
+            {
+                // LEF 6.0 ignores these rules on pin shapes; the value follows.
+                let name = row.name;
+                let value = rest
+                    .next()
+                    .ok_or_else(|| bad(format!("`{name}` needs a value"), t.span()))?;
+                self.float(*value)?;
+                self.folds.add(LEF0010, clause_ctx, name, t.span(), || {
+                    format!("`{name}` on a pin port layer is ignored in LEF 6.0")
+                });
+                continue;
+            }
             if row.support == Support::Error {
                 self.not_supported(clause_ctx, row.name, span);
                 return Ok(());
@@ -1028,7 +1130,10 @@ pub fn read(src: &[u8], file: &str) -> ReadResult<Lef> {
     let mut r = Reader::new(src, file);
     // A syntax error is already in `r.diags`.
     let _ = r.run();
+    let note = r.unchecked_note();
     let mut diags = r.diags;
+    diags.extend(r.folds.finish(file));
+    diags.extend(note);
     diags.extend(r.tally.finish(file));
     if diags
         .iter()
@@ -1199,8 +1304,7 @@ END LIBRARY
         let err = read(src.as_bytes(), "t.lef").unwrap_err();
         assert_eq!(codes(&err), vec!["LEF0002"]);
         assert!(err[0].message.contains("POLYGON"), "{}", err[0].message);
-        let src =
-            "MACRO m\n PIN a\n PORT\n LAYER l ;\n RECT MASK 1 0 0 1 1 ;\n END\n END a\nEND m\n";
+        let src = "VERSION 5.8 ;\nMACRO m\n PIN a\n PORT\n LAYER l ;\n RECT MASK 1 0 0 1 1 ;\n END\n END a\nEND m\n";
         let err = read(src.as_bytes(), "t.lef").unwrap_err();
         assert_eq!(codes(&err), vec!["LEF0002"]);
         assert!(err[0].message.contains("RECT MASK"), "{}", err[0].message);
@@ -1208,7 +1312,7 @@ END LIBRARY
         let err = read(src.as_bytes(), "t.lef").unwrap_err();
         assert_eq!(codes(&err), vec!["LEF0002"]);
         assert!(err[0].message.contains("POLYGON"), "{}", err[0].message);
-        let src = "MACRO m\n OBS\n LAYER l ;\n RECT MASK 1 0 0 1 1 ;\n END\nEND m\n";
+        let src = "VERSION 5.8 ;\nMACRO m\n OBS\n LAYER l ;\n RECT MASK 1 0 0 1 1 ;\n END\nEND m\n";
         let err = read(src.as_bytes(), "t.lef").unwrap_err();
         assert_eq!(codes(&err), vec!["LEF0002"]);
         assert!(err[0].message.contains("RECT MASK"), "{}", err[0].message);
@@ -1467,8 +1571,10 @@ END m
 
     fn geometry(inner: &str) -> [String; 2] {
         [
-            format!("MACRO m\n PIN a\n  PORT\n   LAYER met1 ;\n   {inner}\n  END\n END a\nEND m\n"),
-            format!("MACRO m\n OBS\n   LAYER met1 ;\n   {inner}\n END\nEND m\n"),
+            format!(
+                "VERSION 5.8 ;\nMACRO m\n PIN a\n  PORT\n   LAYER met1 ;\n   {inner}\n  END\n END a\nEND m\n"
+            ),
+            format!("VERSION 5.8 ;\nMACRO m\n OBS\n   LAYER met1 ;\n   {inner}\n END\nEND m\n"),
         ]
     }
 
@@ -1523,7 +1629,9 @@ END m
     #[test]
     fn layer_clauses_change_geometry_or_are_ignored() {
         let layer = |clause: &str| {
-            format!("MACRO m\n OBS\n  LAYER met1 {clause} ;\n  RECT 0 0 1 1 ;\n END\nEND m\n")
+            format!(
+                "VERSION 6.0 ;\nMACRO m\n OBS\n  LAYER met1 {clause} ;\n  RECT 0 0 1 1 ;\n END\nEND m\n"
+            )
         };
         for clause in [
             "SPACING 0.2",
@@ -1678,7 +1786,10 @@ END m
 
     #[test]
     fn aliases_are_an_error() {
-        assert_eq!(codes(&one_error("&ALIAS &&x = 1 ;")), vec!["LEF0002"]);
+        assert_eq!(
+            codes(&one_error("VERSION 5.8 ;\n&ALIAS &&x = 1 ;")),
+            vec!["LEF0002"]
+        );
     }
 
     #[test]
@@ -1686,6 +1797,231 @@ END m
         let src = "LAYER l\n TYPE ROUTING ;\n PROPERTY LEF58_SPACING \"x\" ;\n PROPERTY LEF_CDN_X \"y\" ;\nEND l\n";
         let (_, d) = read(src.as_bytes(), "t.lef").unwrap();
         assert_eq!(codes(&d), vec!["LEF0003"]);
+    }
+
+    /// The `(context, construct)` of every diagnostic with `code`, from the payload.
+    fn constructs_of(d: &[Diagnostic], code: &Code) -> Vec<(String, String)> {
+        d.iter()
+            .filter(|d| d.code() == *code)
+            .map(|d| {
+                (
+                    d.payload["context"].as_str().unwrap_or_default().to_owned(),
+                    d.payload["construct"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    fn pairs(want: &[(&str, &str)]) -> Vec<(String, String)> {
+        want.iter()
+            .map(|(c, n)| ((*c).to_owned(), (*n).to_owned()))
+            .collect()
+    }
+
+    /// One construct of each kind that LEF 6.0 adds, in a file that declares `version`.
+    fn six_zero_constructs(version: &str) -> String {
+        format!(
+            "VERSION {version} ;
+SITE s
+  CLASS CORE ;
+  PROPERTY k \"v\" ;
+  SIZE 1 BY 2 ;
+END s
+LAYER m1
+  TYPE ROUTING ;
+  MANUFACTURINGGRID 0.005 ;
+END m1
+MACRO m
+  PIN a
+    PORT
+      LAYER m1 PROPERTY k \"v\" ;
+        RECT 0 0 1 1 ;
+    END
+  END a
+  OBS
+    LAYER m1 REAL ;
+      RECT 0 0 1 1 ;
+  END
+  OBSSPACING MIN ;
+END m
+"
+        )
+    }
+
+    #[test]
+    fn six_zero_additions_warn_in_an_older_file() {
+        let (_, d) = read(six_zero_constructs("6.0").as_bytes(), "t.lef").unwrap();
+        assert_eq!(constructs_of(&d, &LEF0007), vec![]);
+        for older in ["5.8", "5.7"] {
+            let (lef, d) = read(six_zero_constructs(older).as_bytes(), "t.lef").unwrap();
+            assert_eq!(lef.macros[0].obs.len(), 1);
+            assert_eq!(
+                constructs_of(&d, &LEF0007),
+                pairs(&[
+                    ("SITE", "PROPERTY"),
+                    ("LAYER", "MANUFACTURINGGRID"),
+                    ("PORT LAYER", "PROPERTY"),
+                    ("OBS LAYER", "REAL"),
+                    ("MACRO", "OBSSPACING"),
+                ]),
+                "{older}"
+            );
+            let w: Vec<_> = d.iter().filter(|d| d.code() == LEF0007).collect();
+            assert!(w.iter().all(|w| w.severity() == Severity::Warning));
+            assert!(
+                w.iter()
+                    .all(|w| w.message.contains("is defined from LEF 6.0")
+                        && w.message.contains(&format!("VERSION {older}"))),
+                "{w:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn five_eight_additions_warn_in_a_5_7_file() {
+        let src = |v: &str| {
+            format!(
+                "VERSION {v} ;\nFIXEDMASK ;\nLAYER m1\n TYPE ROUTING ;\n MASK 2 ;\nEND m1\nMACRO m\n FIXEDMASK ;\nEND m\n"
+            )
+        };
+        let (_, d) = read(src("5.7").as_bytes(), "t.lef").unwrap();
+        assert_eq!(
+            constructs_of(&d, &LEF0007),
+            pairs(&[
+                ("top", "FIXEDMASK"),
+                ("LAYER", "MASK"),
+                ("MACRO", "FIXEDMASK")
+            ])
+        );
+        assert!(d[0].message.contains("is defined from LEF 5.8"), "{d:?}");
+        for v in ["5.8", "6.0"] {
+            let (_, d) = read(src(v).as_bytes(), "t.lef").unwrap();
+            assert_eq!(constructs_of(&d, &LEF0007), vec![], "{v}");
+        }
+        // A masked shape is an error in every version, and a 5.7 file is also warned.
+        let shape =
+            "VERSION 5.7 ;\nMACRO m\n OBS\n  LAYER m1 ;\n  RECT MASK 1 0 0 1 1 ;\n END\nEND m\n";
+        let err = one_error(shape);
+        assert_eq!(
+            constructs_of(&err, &LEF0007),
+            pairs(&[("OBS", "RECT MASK")])
+        );
+        assert_eq!(err.iter().filter(|d| d.code() == LEF0002).count(), 1);
+    }
+
+    #[test]
+    fn removed_constructs_warn_in_a_6_0_file() {
+        let src = |v: &str| {
+            format!(
+                "VERSION {v} ;\nMACRO m\n PROPERTY LEF58_OBSSPACING \"OBSSPACING MIN ;\" ;\n PIN a\n  NETEXPR \"p VDD\" ;\n  NETEXPR \"q VDD\" ;\n END a\nEND m\nLAYER m1\n TYPE ROUTING ;\n PROPERTY LEF58_MANUFACTURINGGRID \"MANUFACTURINGGRID 0.005 ;\" ;\nEND m1\n"
+            )
+        };
+        let (_, d) = read(src("6.0").as_bytes(), "t.lef").unwrap();
+        assert_eq!(
+            constructs_of(&d, &LEF0007),
+            pairs(&[
+                ("PROPERTY", "LEF58_OBSSPACING"),
+                ("PIN", "NETEXPR"),
+                ("PROPERTY", "LEF58_MANUFACTURINGGRID"),
+            ])
+        );
+        let netexpr = d
+            .iter()
+            .find(|d| d.code() == LEF0007 && d.payload["construct"] == "NETEXPR")
+            .unwrap();
+        assert_eq!(netexpr.payload["count"], 2);
+        assert!(
+            netexpr.message.contains("is removed in LEF 6.0"),
+            "{}",
+            netexpr.message
+        );
+        for v in ["5.7", "5.8"] {
+            let (_, d) = read(src(v).as_bytes(), "t.lef").unwrap();
+            assert_eq!(constructs_of(&d, &LEF0007), vec![], "{v}");
+        }
+        // An alias is an error in every version; 6.0 removes it.
+        let err = one_error("VERSION 6.0 ;\n&ALIAS &&x = 1 ;\n");
+        assert_eq!(constructs_of(&err, &LEF0007), pairs(&[("top", "&ALIAS")]));
+        assert!(err.iter().any(|d| d.code() == LEF0002));
+    }
+
+    #[test]
+    fn unchecked_versions_give_one_note() {
+        let body = "LAYER m1\n TYPE ROUTING ;\n MASK 2 ;\n MANUFACTURINGGRID 0.005 ;\nEND m1\n";
+        let (_, d) = read(body.as_bytes(), "t.lef").unwrap();
+        let n: Vec<_> = d.iter().filter(|d| d.code() == LEF0008).collect();
+        assert_eq!(n.len(), 1, "{d:?}");
+        assert_eq!(n[0].severity(), Severity::Note);
+        assert_eq!(n[0].payload["count"], 2);
+        assert!(d.iter().all(|d| d.code() != LEF0007 && d.code() != LEF0009));
+        let (_, d) = read(format!("VERSION 5.5 ;\n{body}").as_bytes(), "t.lef").unwrap();
+        let n: Vec<_> = d.iter().filter(|d| d.code() == LEF0009).collect();
+        assert_eq!(n.len(), 1, "{d:?}");
+        assert!(n[0].message.contains("VERSION 5.5"), "{}", n[0].message);
+        assert_eq!(n[0].payload["count"], 2);
+        assert!(d.iter().all(|d| d.code() != LEF0007 && d.code() != LEF0008));
+        // Nothing to check, nothing to say.
+        let (_, d) = read(
+            b"VERSION 5.5 ;\nLAYER m1\n TYPE ROUTING ;\nEND m1\n",
+            "t.lef",
+        )
+        .unwrap();
+        assert_eq!(d, vec![]);
+        let (_, d) = read(b"LAYER m1\n TYPE ROUTING ;\nEND m1\n", "t.lef").unwrap();
+        assert_eq!(d, vec![]);
+    }
+
+    #[test]
+    fn pin_port_rules_are_ignored_in_6_0_only() {
+        let src = |v: &str, clause: &str| {
+            format!(
+                "VERSION {v} ;\nMACRO m\n PIN a\n  PORT\n   LAYER m1 {clause} ;\n   RECT 0 0 1 1 ;\n  END\n END a\nEND m\n"
+            )
+        };
+        for clause in [
+            "SPACING 0.2",
+            "DESIGNRULEWIDTH 0.3",
+            "EXCEPTPGNET SPACING 0.2",
+        ] {
+            let (lef, d) = read(src("6.0", clause).as_bytes(), "t.lef").unwrap();
+            assert_eq!(lef.macros[0].pins[0].shapes.len(), 1, "{clause}");
+            let name = if clause.contains("DESIGNRULEWIDTH") {
+                "DESIGNRULEWIDTH"
+            } else {
+                "SPACING"
+            };
+            assert_eq!(
+                constructs_of(&d, &LEF0010),
+                pairs(&[("PORT LAYER", name)]),
+                "{clause}"
+            );
+            for v in ["5.7", "5.8", "5.5"] {
+                let err = one_error(&src(v, clause));
+                let errors: Vec<_> = err
+                    .iter()
+                    .filter(|d| d.severity() == Severity::Error)
+                    .map(Diagnostic::code)
+                    .collect();
+                assert_eq!(errors, vec![LEF0002], "{v} {clause}");
+            }
+        }
+        // A missing or bad value is still an error.
+        for clause in ["SPACING", "SPACING x"] {
+            let err = one_error(&src("6.0", clause));
+            assert_eq!(codes(&err), vec!["LEF0005"], "{clause}: {err:?}");
+        }
+        // An obstruction keeps the rule as an error in 6.0 too.
+        let obs = "VERSION 6.0 ;\nMACRO m\n OBS\n  LAYER m1 SPACING 0.2 ;\n  RECT 0 0 1 1 ;\n END\nEND m\n";
+        assert_eq!(codes(&one_error(obs)), vec!["LEF0002"]);
+        // The obstruction kinds do not apply to a pin shape: noted, not an error.
+        let (_, d) = read(src("6.0", "REAL").as_bytes(), "t.lef").unwrap();
+        assert_eq!(
+            constructs_of(&d, &LEF0003),
+            pairs(&[("PORT LAYER", "REAL")])
+        );
     }
 
     #[test]

@@ -56,8 +56,8 @@ pub const FORMATS: &[Format] = &[
         source: "sc_io::lef::CONSTRUCTS",
         versions: sc_io::lef::VERSIONS,
         writes: &[],
-        reference: "",
-        edition: "",
+        reference: "LEF/DEF Language Reference 6.0 (Product Version 6.0, April 2023). A construct that 6.0 removes or leaves out cites the 5.8 reference (March 2020), and the What's New documents of 6.0 and 5.8 give the version that adds or removes a construct. Pages are the printed page numbers. The reader accepts VERSION 5.7, 5.8 and 6.0.",
+        edition: "6.0, reads 5.7 and 5.8",
     },
     Format {
         name: "Bookshelf",
@@ -80,8 +80,8 @@ pub const FORMATS: &[Format] = &[
         source: "sc_io::def::CONSTRUCTS",
         versions: sc_io::def::VERSIONS,
         writes: sc_io::def::WRITTEN,
-        reference: "",
-        edition: "",
+        reference: "LEF/DEF Language Reference 6.0 (Product Version 6.0, April 2023). A construct that 6.0 removes or leaves out cites the 5.8 reference (March 2020), and the What's New documents of 6.0 and 5.8 give the version that adds or removes a construct. Pages are the printed page numbers. The reader accepts VERSION 5.7, 5.8 and 6.0.",
+        edition: "6.0, reads 5.7 and 5.8",
     },
     Format {
         name: "Verilog netlist",

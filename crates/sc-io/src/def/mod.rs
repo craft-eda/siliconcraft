@@ -26,4 +26,4 @@ pub const INVENTORY: &str = include_str!("../../data/def-inventory.tsv");
 
 /// The versions that inventory entries may cite and that a file may declare. No entry cites
 /// 5.7 yet; the reader accepts `VERSION 5.7`.
-pub const VERSIONS: &[&str] = &["5.7", "5.8", "6.0"];
+pub const VERSIONS: &[&str] = &["5.8", "6.0"];
