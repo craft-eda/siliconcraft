@@ -1,10 +1,11 @@
-//! The knob namespaces of placement. Only `place.global` has knobs so far.
-//! [`PlaceGlobalKnobs`] declares them to the registry and [`PlaceGlobalKnobs::global_knobs`]
-//! converts them to [`GlobalKnobs`], which the engine reads and checks.
+//! The knob namespaces of placement: `place.global` and `place.dp`.
+//! [`PlaceGlobalKnobs`] declares the first to the registry and
+//! [`PlaceGlobalKnobs::global_knobs`] converts them to [`GlobalKnobs`], which the engine reads
+//! and checks. [`DpKnobs`] declares the second and checks its ranges.
 
 use sc_api::diag::Diagnostic;
 
-use crate::codes::{BAD_DENSITY_KNOB, BAD_SOLVER_KNOB};
+use crate::codes::{BAD_DENSITY_KNOB, BAD_DP_KNOB, BAD_SOLVER_KNOB};
 use crate::gp::spectral::BINS_MAX;
 
 /// Knobs of `place.global` (namespace `place.global`).
@@ -258,9 +259,67 @@ impl PlaceGlobalKnobs {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MlgKnobs;
 
-/// Knobs of `place.detailed` (namespace `place.dp`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DpKnobs;
+sc_api::knobs! {
+    /// Knobs of `place.detailed` (namespace `place.dp`). The paper (Pan, Viswanathan, Chu,
+    /// ICCAD 2005) prints the window size of local re-ordering and no other default: it
+    /// repeats the passes "until no significant improvement" (Fig. 1, p. 2). The other
+    /// defaults are `proposed` until measured on the benchmark designs.
+    pub struct DpKnobs in "place.dp" {
+        /// The most passes. A pass proposes moves in parallel against the placement at its
+        /// start and commits those that do not conflict; 0 changes nothing.
+        rounds: i64 = 10, range(0, 1000), proposed, experimental, semantic;
+        /// The run stops after a pass whose committed gain is below this fraction of the
+        /// wirelength at the start of the pass.
+        min_gain: f64 = 0.001, range(0.0, 1.0), proposed, experimental, semantic;
+        /// The most candidates (cells, spaces and the cell's own slot) that global swap
+        /// evaluates for one cell in one pass. The paper takes the first candidate with a
+        /// positive benefit (page 4); here the best of these wins.
+        candidates: i64 = 16, range(1, 4096), proposed, experimental, semantic;
+        /// Nets with more pins than this are left out of the optimal region, of the gain and
+        /// of the conflicts between moves, so one clock net does not serialise a pass. The
+        /// reported gain is exact for the other nets.
+        net_degree_max: i64 = 1000, range(2, 1_000_000_000), proposed, experimental, semantic;
+        /// Whether a pass runs global swap.
+        swap: bool = true, any, proposed, experimental, semantic;
+        /// Whether a pass runs local re-ordering.
+        reorder: bool = true, any, proposed, experimental, semantic;
+        /// The number of consecutive cells of a segment that local re-ordering permutes: the
+        /// paper sets 3 (page 4, section III-C) and finds 2 too constrained and 4 four times
+        /// slower with little more gain.
+        window: i64 = 3, range(2, 4), literature("Pan, Viswanathan, Chu, ICCAD 2005, section III-C, page 4"), experimental, semantic;
+    }
+}
+
+impl DpKnobs {
+    /// Checks the ranges, which the registry checks for a value set through it.
+    ///
+    /// # Errors
+    /// `PLC0703` naming the first knob out of range.
+    pub fn check(&self) -> Result<(), Diagnostic> {
+        let bad = |name: &str, v: String| {
+            Err(Diagnostic::new(
+                BAD_DP_KNOB,
+                format!("knob `place.dp.{name}` is {v}, which is out of range"),
+            ))
+        };
+        if !(0..=1000).contains(&self.rounds) {
+            return bad("rounds", self.rounds.to_string());
+        }
+        if !(0.0..=1.0).contains(&self.min_gain) {
+            return bad("min_gain", self.min_gain.to_string());
+        }
+        if !(1..=4096).contains(&self.candidates) {
+            return bad("candidates", self.candidates.to_string());
+        }
+        if !(2..=1_000_000_000).contains(&self.net_degree_max) {
+            return bad("net_degree_max", self.net_degree_max.to_string());
+        }
+        if !(2..=4).contains(&self.window) {
+            return bad("window", self.window.to_string());
+        }
+        Ok(())
+    }
+}
 
 /// Knobs of timing-driven net weights (namespace `place.timing`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

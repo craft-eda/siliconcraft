@@ -23,7 +23,7 @@ use std::ops::Bound::Included;
 use sc_api::diag::Code;
 use sc_core::geom::{Orient, Point};
 
-use crate::codes::{FIXED_MOVED, OFF_GRID, ORIENTATION, OUTSIDE_ROWS, OVERLAP};
+use crate::codes::{FIXED_MOVED, KINDS, OFF_GRID, ORIENTATION, OUTSIDE_ROWS, OVERLAP};
 use crate::model::PlaceModel;
 
 /// How many names a violation keeps.
@@ -69,6 +69,20 @@ impl CheckReport {
         self.violations
             .iter()
             .find(|v| v.code.as_str() == code.as_str())
+    }
+
+    /// The count of each kind of violation with the first one, as one line:
+    /// `overlap 2 (first: ...), orientation 1 (first: ...)`.
+    pub(crate) fn summary(&self) -> String {
+        let kinds: Vec<String> = KINDS
+            .iter()
+            .filter_map(|k| {
+                let v = self.get(&k.code)?;
+                let first = v.first.first().map_or("", String::as_str);
+                Some(format!("{} {} (first: {first})", k.name, v.count))
+            })
+            .collect();
+        kinds.join(", ")
     }
 }
 

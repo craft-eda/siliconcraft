@@ -1,8 +1,10 @@
-//! The placement commands: `place.check`, `place.global` and `place.legalize`.
+//! The placement commands: `place.check`, `place.global`, `place.legalize` and
+//! `place.detailed`.
 
 use crate::registry::Registry;
 
 mod check;
+mod detailed;
 mod global;
 mod legalize;
 
@@ -13,4 +15,5 @@ pub(crate) fn add_all(reg: &mut Registry) {
     check::add(reg);
     global::add(reg);
     legalize::add(reg);
+    detailed::add(reg);
 }

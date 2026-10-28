@@ -1,8 +1,8 @@
 //! The diagnostic codes of this crate. Ranges: `PLC00xx` model, `PLC01xx` legality checker,
-//! `PLC020x` wirelength model,
-//! `PLC030x` spectral transforms, `PLC031x` density model, `PLC040x` global placement solver,
-//! `PLC06xx` legalisation. Later work adds its own ranges (mixed size 05xx, more legalisation
-//! 06xx, detailed placement 07xx, timing weights 08xx).
+//! `PLC020x` wirelength model, `PLC030x` spectral transforms, `PLC031x` density model,
+//! `PLC040x` global placement solver, `PLC06xx` legalisation, `PLC070x` detailed placement
+//! (swap and re-ordering). Later work adds its own ranges (mixed size 05xx, more legalisation
+//! 06xx, matching 075x, timing weights 08xx).
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -119,6 +119,13 @@ pub static KINDS: [Kind; 5] = [
         name: "orientation",
     },
 ];
+
+/// The placement given to detailed placement is not legal.
+pub const DP_INPUT_NOT_LEGAL: Code = Code::error("PLC0701");
+/// The result of detailed placement is not legal.
+pub const DP_ILLEGAL_RESULT: Code = Code::error("PLC0702");
+/// A detailed placement knob is out of range.
+pub const BAD_DP_KNOB: Code = Code::error("PLC0703");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -311,6 +318,21 @@ pub const CODES: &[CodeInfo] = &[
         code: BAD_SOLVER_KNOB,
         summary: "global placement solver knob out of range",
         explanation: "A knob of the global placement solver is outside its range: `init_noise` from 0 to 1, `overflow_stop` from 0 to 1, `backtrack_eps` above 0 and at most 1, `mu_min` above 0 and at most 1, `mu_max` at least 1, `mu_decay` above 0 and at most 1, `mu_floor` above 0 and at most 1, `hpwl_ref_dbu` and `z_step` above 0, `max_iters` and `max_backtracks` not negative; none may be NaN. The message names the knob and its value. Severity: error.",
+    },
+    CodeInfo {
+        code: DP_INPUT_NOT_LEGAL,
+        summary: "detailed placement input is not legal",
+        explanation: "Detailed placement keeps a placement legal, so it needs a legal one to start from, and the placement it was given has violations: an object off the rows or the sites, an overlap, an object with the wrong orientation or a fixed object that moved. The message gives the count of each kind of violation and the first one. Run `place.legalize` first. Severity: error.",
+    },
+    CodeInfo {
+        code: DP_ILLEGAL_RESULT,
+        summary: "detailed placement result is not legal",
+        explanation: "The legality check of the result of detailed placement reports violations, which the moves should never leave. Nothing is committed. The message gives the count of each kind and the first one. Report it with the input design. Severity: error.",
+    },
+    CodeInfo {
+        code: BAD_DP_KNOB,
+        summary: "detailed placement knob out of range",
+        explanation: "A knob of `place.dp` is outside its range: `rounds` must be from 0 to 1000, `candidates` from 1 to 4096, `min_gain` from 0 to 1 (not NaN), `net_degree_max` from 2 to 1000000000 and `window` 2, 3 or 4. The message names the knob and its value. Severity: error.",
     },
 ];
 

@@ -33,7 +33,7 @@ use sc_core::geom::{Orient, Point};
 use sc_kernel::Job;
 
 use crate::check::{check, violating_objects};
-use crate::codes::{ILLEGAL_RESULT, KINDS, MULTI_ROW_NOT_LEGAL, NO_SEGMENT};
+use crate::codes::{ILLEGAL_RESULT, MULTI_ROW_NOT_LEGAL, NO_SEGMENT};
 use crate::model::PlaceModel;
 
 use abacus::Row;
@@ -452,16 +452,8 @@ pub fn verify(m: &PlaceModel, pos: &[Point], orient: &[Orient]) -> Result<(), Di
     if report.is_legal() {
         return Ok(());
     }
-    let kinds: Vec<String> = KINDS
-        .iter()
-        .filter_map(|k| {
-            let v = report.get(&k.code)?;
-            let first = v.first.first().map_or("", String::as_str);
-            Some(format!("{} {} (first: {first})", k.name, v.count))
-        })
-        .collect();
     Err(Diagnostic::new(
         ILLEGAL_RESULT,
-        format!("the legalised placement is not legal: {}", kinds.join(", ")),
+        format!("the legalised placement is not legal: {}", report.summary()),
     ))
 }

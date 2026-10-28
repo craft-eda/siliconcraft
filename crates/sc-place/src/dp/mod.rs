@@ -1,0 +1,953 @@
+//! Detailed placement: global swap and local re-ordering on a legal placement.
+//!
+//! M. Pan, N. Viswanathan, C. Chu, "An Efficient and Effective Detailed Placement Algorithm",
+//! ICCAD 2005 (FastPlace-DP). Page numbers are those of the 8-page author copy. See the design
+//! page `detailed-placement`.
+//!
+//! - `swap`: global swap (section III-A, pp. 2 to 4): the optimal region of a cell from the
+//!   median of the bounding boxes of its nets without it (p. 2), candidate cells and spaces
+//!   in it, and the benefit of Eq. 2 (p. 4).
+//! - `reorder`: local re-ordering (section III-C, p. 4): all orders of `window` consecutive
+//!   cells of a segment, the cells spread evenly over the span of the group.
+//!
+//! The flow is the main loop of Fig. 1 (p. 2) without vertical swap and without the clustering
+//! before and after it: a pass of global swap and local re-ordering, repeated until a pass
+//! gains little.
+//!
+//! Where this differs from the paper:
+//!
+//! - The paper lets a swap create overlap, charges a penalty for it (Eq. 1, p. 3) and
+//!   legalises the segments after the pass (p. 4). Here a move is made only when it is legal
+//!   as it stands, so the penalty is 0 or the move is not a candidate, and the placement is
+//!   legal after every pass. A swap puts each cell where the other one's neighbours leave room
+//!   for it (the "slot").
+//! - The paper picks the first candidate with a positive benefit (p. 4). Here the best of
+//!   `candidates` evaluated ones is taken.
+//! - The passes are parallel, after the batch scheme of Y. Lin, W. Li, J. Gu, H. Ren,
+//!   B. Khailany, D. Z. Pan, "`ABCDPlace`: Accelerated Batch-based Concurrent Detailed Placement
+//!   on Multi-threaded CPUs and GPUs", IEEE TCAD 2020 (page numbers of the author copy).
+//!   `ABCDPlace` takes a batch of cells, collects and costs their candidates in parallel, picks
+//!   the best candidate of each cell and applies them one by one, giving up a candidate whose
+//!   partner, or a cell connected to the two, has already moved in the batch (Algorithm 6 and
+//!   the text on `ApplyCand`, p. 6); for local re-ordering it runs the windows of a row in
+//!   parallel, taking the position of a window's neighbours as fixed even when they are
+//!   connected, and groups rows that share no net so that they run together (section III-C,
+//!   p. 7). Here the batch is every cell of a pass, proposed in parallel against the
+//!   placement at its start. The proposals are ordered by gain and committed with
+//!   `sc_kernel::commit_round` instead of one by one: a proposal claims the sites it leaves
+//!   and takes, the objects it moves and every net on them, so two committed moves never
+//!   share a net and, when no net is left out, every committed gain is exact for the run. A
+//!   proposal that loses is made again in the next pass, from the new placement. The paper
+//!   (FastPlace-DP) is sequential.
+//! - Nets above `net_degree_max` are not claimed. A proposal's gain on them is exact for the
+//!   proposal applied alone: the box of the net is taken once per pass with the number of
+//!   pins on each side, and a proposal reads only the pins of its own cells, visiting every
+//!   pin of the net only when all pins on a side move. The gains of two proposals on one such
+//!   net need not add up, so the real length is measured after every pass, and a pass that
+//!   made it longer is rolled back and ends the run.
+//! - A cell may also move inside its own slot (the space between its neighbours), which the
+//!   paper's clustering step does for all cells of a segment at once.
+
+#![allow(
+    clippy::many_single_char_names,
+    reason = "coordinates, segment ends and window cells"
+)]
+
+mod reorder;
+mod swap;
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::{Orient, Point};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use sc_kernel::{CommitKey, Job, commit_round, try_map};
+
+use crate::check::check;
+use crate::codes::{DP_ILLEGAL_RESULT, DP_INPUT_NOT_LEGAL};
+use crate::hpwl::hpwl;
+use crate::knobs::DpKnobs;
+use crate::model::PlaceModel;
+
+/// Cells per task of the parallel proposals. A data partition, not derived from the thread
+/// count.
+const GRAIN: usize = 256;
+
+/// Segments per task of the parallel proposals of local re-ordering.
+const SEG_GRAIN: usize = 16;
+
+/// The most site resources a pass numbers: a row too long for one resource per site is
+/// numbered in groups of sites. Larger groups only make more proposals conflict.
+const SITE_RESOURCES_MAX: u64 = 1 << 30;
+
+pub(crate) const NONE: u32 = u32::MAX;
+
+/// What a detailed placement did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DpStats {
+    /// The passes that ran.
+    pub rounds: u32,
+    /// The wirelength gain in DBU: the length before minus the length after, over all nets.
+    pub gain_dbu: f64,
+    /// The number of cell moves that were committed (a swap is two).
+    pub moves: u64,
+    /// The exact wirelength in DBU after each pass.
+    pub round_hpwl_dbu: Vec<f64>,
+    /// The sum of the gains of the committed proposals in DBU. It equals `gain_dbu` when no
+    /// net is left out by `net_degree_max`, because committed proposals share no net.
+    pub committed_gain_dbu: f64,
+    /// The pins of the nets left out by `net_degree_max` that were visited while proposing,
+    /// summed over the passes: the box of each such net once per pass, and every pin of one
+    /// when all the pins on a side of its box move. It measures the work that a large net
+    /// can add to a pass: it grows with the pins of such nets, not with the product of the
+    /// candidates and the pins.
+    pub pin_visits: u64,
+}
+
+/// A segment in 64-bit coordinates.
+#[derive(Copy, Clone)]
+pub(crate) struct Seg {
+    pub y: i64,
+    pub x_lo: i64,
+    pub x_hi: i64,
+    pub pitch: i64,
+    pub orient: Orient,
+}
+
+impl Seg {
+    /// The lowest site at or above `lo` and the highest site whose cell of width `w` ends at
+    /// or below `hi_end`, as `(first x, last x)`, if there is one.
+    pub(crate) fn range(&self, lo: i64, hi_end: i64, w: i64) -> Option<(i64, i64)> {
+        let a = self.x_lo + (lo - self.x_lo + self.pitch - 1).div_euclid(self.pitch) * self.pitch;
+        let b = self.x_lo + (hi_end - w - self.x_lo).div_euclid(self.pitch) * self.pitch;
+        (a <= b).then_some((a, b))
+    }
+
+    /// `want` limited to `[a, b]` (both sites) and rounded down to a site.
+    pub(crate) fn pick(&self, a: i64, b: i64, want: i64) -> i64 {
+        let x = want.clamp(a, b);
+        self.x_lo + (x - self.x_lo).div_euclid(self.pitch) * self.pitch
+    }
+
+    /// The width of a footprint: `w` in whole sites.
+    pub(crate) fn sites_of(&self, w: i64) -> i64 {
+        (w + self.pitch - 1).div_euclid(self.pitch) * self.pitch
+    }
+}
+
+/// One thing that sits in a segment: a cell, or a tall object that is an obstacle. The
+/// footprint of a cell is its width in whole sites.
+#[derive(Copy, Clone)]
+pub(crate) struct Entry {
+    pub x: i64,
+    pub w: i64,
+    pub obj: u32,
+    pub cell: bool,
+}
+
+impl Entry {
+    pub(crate) fn end(&self) -> i64 {
+        self.x + self.w
+    }
+}
+
+/// The rows of segments at one y: segments `lo..hi`.
+#[derive(Copy, Clone)]
+pub(crate) struct Level {
+    pub y: i64,
+    pub lo: usize,
+    pub hi: usize,
+}
+
+/// Who sits where, at the start of a pass.
+pub(crate) struct Occ {
+    pub segs: Vec<Seg>,
+    /// Entries ordered by (segment, x).
+    pub entries: Vec<Entry>,
+    /// Segment `s` has `entries[start[s]..start[s + 1]]`.
+    pub start: Vec<usize>,
+    /// The segment of each cell object, `NONE` for any other object.
+    pub seg_of: Vec<u32>,
+    /// The entry of each cell object, `NONE` for any other object.
+    pub idx_of: Vec<u32>,
+    /// The cell objects, in object order.
+    pub cells: Vec<u32>,
+    pub levels: Vec<Level>,
+}
+
+/// The segments of `segs` at row `y` that overlap `[x0, x1)`. The segments are ordered by
+/// `(y, x)` and disjoint within a row, so both ends are found by binary search.
+fn overlapping(segs: &[Seg], y: i64, x0: i64, x1: i64) -> std::ops::Range<usize> {
+    let a = segs.partition_point(|s| (s.y, s.x_hi) <= (y, x0));
+    let b = segs.partition_point(|s| (s.y, s.x_lo) < (y, x1));
+    a..b.max(a)
+}
+
+/// A movable object that is a cell of a row, by its master height in the north orientation.
+fn is_cell(m: &PlaceModel, i: usize) -> bool {
+    m.objs.movable[i]
+        && m.objs.w[i] > 0
+        && m.objs.h[i] > 0
+        && i64::from(m.objs.h[i]) <= i64::from(m.rows.height)
+}
+
+impl Occ {
+    fn build(m: &PlaceModel, pos: &[Point], orient: &[Orient]) -> Occ {
+        let segs: Vec<Seg> = m
+            .rows
+            .segments
+            .iter()
+            .map(|s| Seg {
+                y: i64::from(s.y),
+                x_lo: i64::from(s.x_lo),
+                x_hi: i64::from(s.x_hi),
+                pitch: i64::from(s.site_w),
+                orient: s.orient,
+            })
+            .collect();
+        let row_h = i64::from(m.rows.height);
+        // (segment, x, object, width, is a cell)
+        let mut items: Vec<(u32, i64, u32, i64, bool)> = Vec::new();
+        for i in 0..m.objs.len() {
+            if !m.objs.movable[i] {
+                continue;
+            }
+            let (w, h) = m.objs.size(i, orient[i]);
+            let (w, h) = (i64::from(w), i64::from(h));
+            let (x, y) = (i64::from(pos[i].x), i64::from(pos[i].y));
+            let obj = u32::try_from(i).unwrap_or(NONE);
+            if w <= 0 || h <= 0 || row_h <= 0 {
+                continue;
+            }
+            if is_cell(m, i) {
+                let rng = overlapping(&segs, y, x, x + w);
+                // A cell that lies wholly in one segment (in whole sites) can move. One that
+                // sticks out of it, or lies across two segments (rows that touch), is legal
+                // and stays: an obstacle in every segment it overlaps.
+                let whole = rng.len() == 1 && {
+                    let s = &segs[rng.start];
+                    x >= s.x_lo && x + s.sites_of(w) <= s.x_hi
+                };
+                if whole {
+                    let wq = segs[rng.start].sites_of(w);
+                    items.push((u32::try_from(rng.start).unwrap_or(NONE), x, obj, wq, true));
+                } else {
+                    for j in rng {
+                        items.push((u32::try_from(j).unwrap_or(NONE), x, obj, w, false));
+                    }
+                }
+            } else {
+                // A tall object: an obstacle in every segment of every row it covers.
+                for k in 0..(h + row_h - 1) / row_h {
+                    for j in overlapping(&segs, y + k * row_h, x, x + w) {
+                        items.push((u32::try_from(j).unwrap_or(NONE), x, obj, w, false));
+                    }
+                }
+            }
+        }
+        items.sort_unstable_by_key(|t| (t.0, t.1, t.2));
+        let mut start = vec![0_usize; segs.len() + 1];
+        for t in &items {
+            start[t.0 as usize + 1] += 1;
+        }
+        for s in 0..segs.len() {
+            start[s + 1] += start[s];
+        }
+        let mut seg_of = vec![NONE; m.objs.len()];
+        let mut idx_of = vec![NONE; m.objs.len()];
+        let mut cells = Vec::new();
+        let mut entries = Vec::with_capacity(items.len());
+        for (k, t) in items.iter().enumerate() {
+            entries.push(Entry {
+                x: t.1,
+                w: t.3,
+                obj: t.2,
+                cell: t.4,
+            });
+            if t.4 {
+                seg_of[t.2 as usize] = t.0;
+                idx_of[t.2 as usize] = u32::try_from(k).unwrap_or(NONE);
+                cells.push(t.2);
+            }
+        }
+        cells.sort_unstable();
+        let mut levels: Vec<Level> = Vec::new();
+        for (j, s) in segs.iter().enumerate() {
+            match levels.last_mut() {
+                Some(l) if l.y == s.y => l.hi = j + 1,
+                _ => levels.push(Level {
+                    y: s.y,
+                    lo: j,
+                    hi: j + 1,
+                }),
+            }
+        }
+        Occ {
+            segs,
+            entries,
+            start,
+            seg_of,
+            idx_of,
+            cells,
+            levels,
+        }
+    }
+
+    /// The entries of segment `s`.
+    pub(crate) fn of(&self, s: usize) -> &[Entry] {
+        &self.entries[self.start[s]..self.start[s + 1]]
+    }
+
+    /// The free interval around entry `k` of segment `s`: from the end of the entry before
+    /// it (or the segment start) to the start of the entry after it (or the segment end).
+    pub(crate) fn slot(&self, k: usize, s: usize) -> (i64, i64) {
+        let (a, b) = (self.start[s], self.start[s + 1]);
+        let lo = if k > a {
+            self.entries[k - 1].end()
+        } else {
+            self.segs[s].x_lo
+        };
+        let hi = if k + 1 < b {
+            self.entries[k + 1].x
+        } else {
+            self.segs[s].x_hi
+        };
+        (lo, hi)
+    }
+}
+
+/// Numbers the sites of every segment, so a move can claim the sites it leaves and takes.
+pub(crate) struct Sites {
+    off: Vec<u32>,
+    shift: u32,
+    total: u32,
+}
+
+impl Sites {
+    pub(crate) fn new(segs: &[Seg]) -> Sites {
+        let counts: Vec<u64> = segs
+            .iter()
+            .map(|s| u64::try_from((s.x_hi - s.x_lo) / s.pitch).unwrap_or(0))
+            .collect();
+        let sum = |g: u32| -> u64 { counts.iter().map(|&n| n.div_ceil(1 << g)).sum() };
+        let mut shift = 0;
+        while sum(shift) > SITE_RESOURCES_MAX && shift < 62 {
+            shift += 1;
+        }
+        let mut off = Vec::with_capacity(segs.len());
+        let mut acc = 0_u64;
+        for &n in &counts {
+            off.push(u32::try_from(acc).unwrap_or(u32::MAX));
+            acc += n.div_ceil(1 << shift);
+        }
+        Sites {
+            off,
+            shift,
+            total: u32::try_from(acc).unwrap_or(u32::MAX),
+        }
+    }
+
+    /// Pushes the resources of the sites of `[x, x + w)` in segment `seg`.
+    pub(crate) fn push(&self, segs: &[Seg], out: &mut Vec<u32>, seg: usize, x: i64, w: i64) {
+        let s = segs[seg];
+        let k0 = ((x - s.x_lo) / s.pitch).max(0);
+        let k1 = ((x + w - s.x_lo + s.pitch - 1) / s.pitch - 1).max(k0);
+        let (g0, g1) = (k0 >> self.shift, k1 >> self.shift);
+        for g in g0..=g1 {
+            out.push(self.off[seg].saturating_add(u32::try_from(g).unwrap_or(u32::MAX)));
+        }
+    }
+}
+
+/// One cell of a proposal, with where it goes.
+#[derive(Copy, Clone)]
+pub(crate) struct Move {
+    pub obj: u32,
+    pub to: Point,
+    pub orient: Orient,
+    pub to_seg: usize,
+    /// The footprint at the new place, in whole sites.
+    pub to_w: i64,
+}
+
+/// A proposal: some cells that move together, the exact gain (doubled) on the nets they sit
+/// on, and what it claims.
+pub(crate) struct Prop {
+    pub moves: Vec<Move>,
+    pub gain2: i64,
+    pub id: u64,
+    pub claims: Vec<u32>,
+}
+
+/// What the proposals of one pass read: the placement at the start of the pass.
+pub(crate) struct Sh<'a> {
+    pub m: &'a PlaceModel,
+    pub pos: &'a [Point],
+    pub orient: &'a [Orient],
+    pub occ: &'a Occ,
+    pub sites: &'a Sites,
+    /// The net of each pin slot.
+    pub slot_net: &'a [u32],
+    /// True for a net that counts: two pins or more, and not above `net_degree_max`. Only
+    /// these nets give the optimal region and are claimed.
+    pub net_ok: &'a [bool],
+    /// True for every net with two pins or more: the gain of a proposal counts all of them.
+    pub net_live: &'a [bool],
+    /// The bounding box of every net that is live but not `net_ok`, at the start of the pass.
+    pub boxes: &'a [Option<NetBox>],
+    /// The number of pin visits of the pass, for the work-count test.
+    pub visits: &'a AtomicU64,
+}
+
+/// The bounding box of a net at the start of a pass, and how many pins sit on each of its four
+/// sides, so a proposal can find the box after some pins move without visiting every pin.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct NetBox {
+    lo: [i64; 2],
+    hi: [i64; 2],
+    n_lo: [u32; 2],
+    n_hi: [u32; 2],
+}
+
+impl NetBox {
+    fn len2(&self) -> i64 {
+        (self.hi[0] - self.lo[0]) + (self.hi[1] - self.lo[1])
+    }
+}
+
+impl Sh<'_> {
+    fn visit(&self, n: usize) {
+        self.visits
+            .fetch_add(u64::try_from(n).unwrap_or(u64::MAX), Ordering::Relaxed);
+    }
+
+    /// The box of net `net` at the start of the pass: one visit of every pin.
+    pub(crate) fn net_box(&self, net: usize) -> NetBox {
+        let pins = self.m.nets.row(net);
+        self.visit(pins.len());
+        let mut b = NetBox {
+            lo: [i64::MAX; 2],
+            hi: [i64::MIN; 2],
+            n_lo: [0; 2],
+            n_hi: [0; 2],
+        };
+        for p in pins {
+            let obj = p.obj as usize;
+            let q = self.pin2(obj, p.slot as usize, self.pos[obj], self.orient[obj]);
+            #[allow(clippy::needless_range_loop, reason = "a is the axis of four arrays")]
+            for a in 0..2 {
+                match q[a].cmp(&b.lo[a]) {
+                    std::cmp::Ordering::Less => (b.lo[a], b.n_lo[a]) = (q[a], 1),
+                    std::cmp::Ordering::Equal => b.n_lo[a] += 1,
+                    std::cmp::Ordering::Greater => {}
+                }
+                match q[a].cmp(&b.hi[a]) {
+                    std::cmp::Ordering::Greater => (b.hi[a], b.n_hi[a]) = (q[a], 1),
+                    std::cmp::Ordering::Equal => b.n_hi[a] += 1,
+                    std::cmp::Ordering::Less => {}
+                }
+            }
+        }
+        b
+    }
+
+    /// The gain (doubled) of `moves` on net `net`, which is left out of the claims: its box at
+    /// the start of the pass is `b`. The new box takes the moved pins at their new places and
+    /// the other pins from `b`: a side of the box still holds a pin that did not move unless
+    /// every pin on it moved, and only then are all pins visited. The cost is the pins of the
+    /// moved cells, not the pins of the net. Exact for these moves applied alone.
+    fn boxed_gain(&self, net: usize, b: &NetBox, moves: &[Move]) -> i64 {
+        let (mut old, mut new): (Vec<[i64; 2]>, Vec<[i64; 2]>) = (Vec::new(), Vec::new());
+        for mv in moves {
+            let obj = mv.obj as usize;
+            for &slot in self.m.obj_pins.row(obj) {
+                if self.slot_net[slot as usize] as usize == net {
+                    let s = slot as usize;
+                    old.push(self.pin2(obj, s, self.pos[obj], self.orient[obj]));
+                    new.push(self.pin2(obj, s, mv.to, mv.orient));
+                }
+            }
+        }
+        // Does a pin that did not move remain on each side?
+        let left = |a: usize, side_lo: bool| {
+            let (v, cnt) = if side_lo {
+                (b.lo[a], b.n_lo[a])
+            } else {
+                (b.hi[a], b.n_hi[a])
+            };
+            let gone = old.iter().filter(|q| q[a] == v).count();
+            u32::try_from(gone).is_ok_and(|k| k < cnt)
+        };
+        let all = (0..2).all(|a| left(a, true) && left(a, false));
+        let (mut lo, mut hi) = if all {
+            (b.lo, b.hi)
+        } else {
+            // Some side lost every pin: the other pins give the box.
+            let pins = self.m.nets.row(net);
+            self.visit(pins.len());
+            let (mut lo, mut hi) = ([i64::MAX; 2], [i64::MIN; 2]);
+            for p in pins {
+                if moves.iter().any(|mv| mv.obj == p.obj) {
+                    continue;
+                }
+                let obj = p.obj as usize;
+                let q = self.pin2(obj, p.slot as usize, self.pos[obj], self.orient[obj]);
+                for a in 0..2 {
+                    lo[a] = lo[a].min(q[a]);
+                    hi[a] = hi[a].max(q[a]);
+                }
+            }
+            (lo, hi)
+        };
+        for q in &new {
+            for a in 0..2 {
+                lo[a] = lo[a].min(q[a]);
+                hi[a] = hi[a].max(q[a]);
+            }
+        }
+        b.len2() - ((hi[0] - lo[0]) + (hi[1] - lo[1]))
+    }
+}
+
+impl Sh<'_> {
+    /// Twice the position of pin `slot` of `obj` with the object at `at` in orientation `o`.
+    fn pin2(&self, obj: usize, slot: usize, at: Point, o: Orient) -> [i64; 2] {
+        let off = self.m.pin_off2(obj, slot, o);
+        [2 * i64::from(at.x) + off[0], 2 * i64::from(at.y) + off[1]]
+    }
+
+    /// Twice the half perimeter of net `net` with the cells of `moves` at their new places.
+    fn len2(&self, net: usize, moves: &[Move]) -> i64 {
+        let pins = self.m.nets.row(net);
+        if !self.net_ok[net] {
+            // Only the scans of the nets that are left out are counted: they are the ones
+            // that can be long, and a counter touched by every candidate would be a hot spot.
+            self.visit(pins.len());
+        }
+        let (mut x0, mut x1, mut y0, mut y1) = (i64::MAX, i64::MIN, i64::MAX, i64::MIN);
+        for p in pins {
+            let obj = p.obj as usize;
+            let [px, py] = match moves.iter().find(|mv| mv.obj == p.obj) {
+                Some(mv) => self.pin2(obj, p.slot as usize, mv.to, mv.orient),
+                None => self.pin2(obj, p.slot as usize, self.pos[obj], self.orient[obj]),
+            };
+            x0 = x0.min(px);
+            x1 = x1.max(px);
+            y0 = y0.min(py);
+            y1 = y1.max(py);
+        }
+        (x1 - x0) + (y1 - y0)
+    }
+
+    /// The nets that touch an object of `objs`, sorted, once each: those that count
+    /// (`net_ok`), or with `live` every net with two pins or more.
+    fn nets_of(&self, objs: impl Iterator<Item = u32>, live: bool) -> Vec<u32> {
+        let ok = if live { self.net_live } else { self.net_ok };
+        let mut nets: Vec<u32> = Vec::new();
+        for o in objs {
+            for &slot in self.m.obj_pins.row(o as usize) {
+                let n = self.slot_net[slot as usize];
+                if n != NONE && ok[n as usize] {
+                    nets.push(n);
+                }
+            }
+        }
+        nets.sort_unstable();
+        nets.dedup();
+        nets
+    }
+
+    /// The wirelength gain (doubled) of `moves`: the length of every net of the moved cells
+    /// before minus after, the nets left out of the claims included. It is the real change
+    /// when the proposal is applied alone; it adds up with others only on the claimed nets.
+    /// A claimed net is scanned (it is small); a net left out is answered from its box.
+    pub(crate) fn gain2(&self, moves: &[Move]) -> i64 {
+        self.nets_of(moves.iter().map(|mv| mv.obj), true)
+            .into_iter()
+            .map(|n| match &self.boxes[n as usize] {
+                Some(b) => {
+                    let g = self.boxed_gain(n as usize, b, moves);
+                    // The box answers what a scan of the net would (checked in debug builds
+                    // on nets small enough not to make the tests quadratic).
+                    debug_assert!(
+                        self.m.nets.row(n as usize).len() > 3000
+                            || g == self.len2(n as usize, &[]) - self.len2(n as usize, moves),
+                        "the box of net {n} gives another gain than a scan"
+                    );
+                    g
+                }
+                None => self.len2(n as usize, &[]) - self.len2(n as usize, moves),
+            })
+            .sum()
+    }
+
+    /// What a proposal claims: the sites it leaves and takes, the objects it moves and the
+    /// nets on them. Resources are numbered sites first, then nets, then objects.
+    pub(crate) fn claims(&self, moves: &[Move]) -> Vec<u32> {
+        let mut out = Vec::new();
+        for mv in moves {
+            let o = mv.obj as usize;
+            let old = self.occ.entries[self.occ.idx_of[o] as usize];
+            self.sites.push(
+                &self.occ.segs,
+                &mut out,
+                self.occ.seg_of[o] as usize,
+                old.x,
+                old.w,
+            );
+            self.sites.push(
+                &self.occ.segs,
+                &mut out,
+                mv.to_seg,
+                i64::from(mv.to.x),
+                mv.to_w,
+            );
+        }
+        let nets_at = self.sites.total;
+        let objs_at = nets_at.saturating_add(u32::try_from(self.m.net_count()).unwrap_or(NONE));
+        out.extend(
+            self.nets_of(moves.iter().map(|mv| mv.obj), false)
+                .into_iter()
+                .map(|n| nets_at.saturating_add(n)),
+        );
+        out.extend(moves.iter().map(|mv| objs_at.saturating_add(mv.obj)));
+        out
+    }
+
+    /// The optimal region of cell `i` (p. 2): the medians of the x series and of the y series
+    /// of the bounding boxes of its nets without it, as twice the pin coordinates
+    /// `[x_lo, x_hi, y_lo, y_hi]`. `None` when no net of it counts or none has another pin.
+    pub(crate) fn region(&self, i: usize) -> Option<[i64; 4]> {
+        let nets = self.nets_of(std::iter::once(u32::try_from(i).unwrap_or(NONE)), false);
+        let (mut xs, mut ys): (Vec<i64>, Vec<i64>) = (Vec::new(), Vec::new());
+        for n in nets {
+            let (mut x0, mut x1, mut y0, mut y1) = (i64::MAX, i64::MIN, i64::MAX, i64::MIN);
+            let mut any = false;
+            for p in self.m.nets.row(n as usize) {
+                let obj = p.obj as usize;
+                if obj == i {
+                    continue;
+                }
+                let [px, py] = self.pin2(obj, p.slot as usize, self.pos[obj], self.orient[obj]);
+                x0 = x0.min(px);
+                x1 = x1.max(px);
+                y0 = y0.min(py);
+                y1 = y1.max(py);
+                any = true;
+            }
+            if any {
+                xs.extend([x0, x1]);
+                ys.extend([y0, y1]);
+            }
+        }
+        if xs.is_empty() {
+            return None;
+        }
+        xs.sort_unstable();
+        ys.sort_unstable();
+        let k = xs.len() / 2;
+        Some([xs[k - 1], xs[k], ys[k - 1], ys[k]])
+    }
+
+    pub(crate) fn prop(&self, moves: Vec<Move>, gain2: i64, id: u64) -> Prop {
+        let claims = self.claims(&moves);
+        Prop {
+            moves,
+            gain2,
+            id,
+            claims,
+        }
+    }
+}
+
+fn ranges(n: usize, grain: usize) -> Vec<(usize, usize)> {
+    (0..n.div_ceil(grain))
+        .map(|c| (c * grain, ((c + 1) * grain).min(n)))
+        .collect()
+}
+
+/// Improves a legal placement by global swap and local re-ordering, and returns the positions
+/// and orientations of all objects and what was done.
+///
+/// `legal` has one lower-left corner per object; the orientations are those of the model. The
+/// input must pass `check`. Fixed objects, tall movable objects and every cell that no move
+/// improves keep their place. The result passes `check`.
+///
+/// A pass proposes moves in parallel and commits those that do not conflict (see the module
+/// docs). The run stops after `rounds` passes, or after a pass that gains less than `min_gain`
+/// of the wirelength at its start, or when no move has a gain. The result depends only on the
+/// input, not on the number of threads. `Job::charge` is called once per pass with the number
+/// of candidates that were evaluated.
+///
+/// # Errors
+/// `PLC0703` for a knob out of range, `PLC0701` when `legal` is not legal, `PLC0702` when the
+/// result is not (an error in the engine), `KRN0003` when `job` is cancelled and `KRN0002`
+/// when its budget is spent.
+///
+/// # Panics
+/// Panics when `legal` does not have one entry per object.
+#[allow(
+    clippy::too_many_lines,
+    clippy::cast_precision_loss,
+    reason = "one loop over the passes, kept in order; counts and lengths for reporting"
+)]
+pub fn detailed(
+    m: &PlaceModel,
+    legal: &[Point],
+    knobs: &DpKnobs,
+    job: &Job,
+) -> Result<(Vec<Point>, Vec<Orient>, DpStats), Diagnostic> {
+    let objs = &m.objs;
+    assert!(legal.len() == objs.len(), "one position per object");
+    knobs.check()?;
+    job.check()?;
+    let mut orient = objs.orient.clone();
+    let mut pos: Vec<Point> = (0..objs.len())
+        .map(|i| {
+            if objs.movable[i] {
+                legal[i]
+            } else {
+                objs.at[i]
+            }
+        })
+        .collect();
+    let report = check(m, &pos, &orient);
+    if !report.is_legal() {
+        return Err(Diagnostic::new(
+            DP_INPUT_NOT_LEGAL,
+            format!(
+                "the placement is not legal: {}; run place.legalize first",
+                report.summary()
+            ),
+        ));
+    }
+
+    // The net of each pin slot, and the nets that count.
+    let mut slot_net = vec![NONE; m.pin_c2.len()];
+    let mut net_ok = vec![false; m.net_count()];
+    let mut net_live = vec![false; m.net_count()];
+    let mut left_out = false;
+    #[allow(
+        clippy::needless_range_loop,
+        reason = "n also indexes the model's nets"
+    )]
+    for n in 0..m.net_count() {
+        let pins = m.nets.row(n);
+        let small = i64::try_from(pins.len()).is_ok_and(|d| d <= knobs.net_degree_max);
+        net_live[n] = pins.len() >= 2;
+        net_ok[n] = pins.len() >= 2 && small;
+        left_out |= !small;
+        for p in pins {
+            slot_net[p.slot as usize] = u32::try_from(n).unwrap_or(NONE);
+        }
+    }
+    let window = usize::try_from(knobs.window).unwrap_or(3);
+    let perms = reorder::permutations(window);
+    let cap = u64::try_from(knobs.candidates).unwrap_or(1);
+
+    let start_len = hpwl(m, &pos, &orient).twice_dbu;
+    let mut len = start_len;
+    let mut stats = DpStats::default();
+    for _ in 0..knobs.rounds {
+        job.check()?;
+        let occ = Occ::build(m, &pos, &orient);
+        if occ.cells.is_empty() {
+            break;
+        }
+        let sites = Sites::new(&occ.segs);
+        let visits = AtomicU64::new(0);
+        // The box of every net that is left out of the claims, once per pass.
+        let boxes: Vec<Option<NetBox>> = {
+            let tmp = Sh {
+                m,
+                pos: &pos,
+                orient: &orient,
+                occ: &occ,
+                sites: &sites,
+                slot_net: &slot_net,
+                net_ok: &net_ok,
+                net_live: &net_live,
+                boxes: &[],
+                visits: &visits,
+            };
+            (0..m.net_count())
+                .map(|n| (net_live[n] && !net_ok[n]).then(|| tmp.net_box(n)))
+                .collect()
+        };
+        let sh = Sh {
+            m,
+            pos: &pos,
+            orient: &orient,
+            occ: &occ,
+            sites: &sites,
+            slot_net: &slot_net,
+            net_ok: &net_ok,
+            net_live: &net_live,
+            boxes: &boxes,
+            visits: &visits,
+        };
+        let mut props: Vec<Prop> = Vec::new();
+        let mut evaluated = 0_u64;
+        if knobs.swap {
+            let parts = try_map(&ranges(occ.cells.len(), GRAIN), |_, &(a, b)| {
+                let mut out = Vec::new();
+                let mut evals = 0_u64;
+                for &i in &occ.cells[a..b] {
+                    if let Some(p) = swap::propose(&sh, i as usize, cap, &mut evals) {
+                        out.push(p);
+                    }
+                }
+                Ok((out, evals))
+            })?;
+            for (p, e) in parts {
+                props.extend(p);
+                evaluated += e;
+            }
+        }
+        if knobs.reorder {
+            let parts = try_map(&ranges(occ.segs.len(), SEG_GRAIN), |_, &(a, b)| {
+                let mut out = Vec::new();
+                let mut evals = 0_u64;
+                for s in a..b {
+                    reorder::propose(&sh, s, window, &perms, &mut evals, &mut out);
+                }
+                Ok((out, evals))
+            })?;
+            for (p, e) in parts {
+                props.extend(p);
+                evaluated += e;
+            }
+        }
+        job.charge(evaluated)?;
+        stats.pin_visits += visits.load(Ordering::Relaxed);
+        stats.rounds += 1;
+        let resources = (sites.total as usize)
+            .saturating_add(m.net_count())
+            .saturating_add(objs.len());
+        let keyed: Vec<(CommitKey, Prop)> = props
+            .into_iter()
+            .map(|p| {
+                (
+                    CommitKey {
+                        priority: -p.gain2,
+                        id: p.id,
+                    },
+                    p,
+                )
+            })
+            .collect();
+        let round = commit_round(keyed, resources, |p| &p.claims)?;
+        let mut gained = 0_i64;
+        let mut undo: Vec<(usize, Point, Orient)> = Vec::new();
+        for p in &round.won {
+            gained += p.gain2;
+            for mv in &p.moves {
+                let o = mv.obj as usize;
+                undo.push((o, pos[o], orient[o]));
+                pos[o] = mv.to;
+                orient[o] = mv.orient;
+            }
+        }
+        let before = len;
+        let after = hpwl(m, &pos, &orient).twice_dbu;
+        debug_assert!(
+            left_out || after == before - gained,
+            "every committed gain is exact"
+        );
+        // Nets left out of the claims can make the sum of the gains differ from the real
+        // change; a pass that made the wirelength longer is rolled back and ends the run.
+        if after > before {
+            for &(o, p, r) in undo.iter().rev() {
+                pos[o] = p;
+                orient[o] = r;
+            }
+            stats.round_hpwl_dbu.push(before as f64 / 2.0);
+            break;
+        }
+        len = after;
+        stats.moves += undo.len() as u64;
+        stats.committed_gain_dbu += gained as f64 / 2.0;
+        stats.round_hpwl_dbu.push(len as f64 / 2.0);
+        if ((before - len) as f64) < knobs.min_gain * before as f64 || round.won.is_empty() {
+            break;
+        }
+    }
+    stats.gain_dbu = (start_len - len) as f64 / 2.0;
+    verify(m, &pos, &orient)?;
+    Ok((pos, orient, stats))
+}
+
+/// Checks the result of detailed placement with [`check`].
+///
+/// # Errors
+/// `PLC0702` with the count of each kind of violation and the first one when `check` reports
+/// any. `detailed` calls this on its result; for a legal input it cannot fail, so it guards
+/// against an error in the engine.
+pub fn verify(m: &PlaceModel, pos: &[Point], orient: &[Orient]) -> Result<(), Diagnostic> {
+    let report = check(m, pos, orient);
+    if report.is_legal() {
+        return Ok(());
+    }
+    Err(Diagnostic::new(
+        DP_ILLEGAL_RESULT,
+        format!("the detailed placement is not legal: {}", report.summary()),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seg(x_lo: i64, x_hi: i64) -> Seg {
+        Seg {
+            y: 0,
+            x_lo,
+            x_hi,
+            pitch: 2,
+            orient: Orient::N,
+        }
+    }
+
+    #[test]
+    fn range_and_pick_stay_on_sites_inside_the_slot() {
+        // Sites at 1, 3, 5, ... A cell of width 3 in the slot [4, 12): the first site at or
+        // above 4 is 5; the last start with the end at or below 12 is 9 (9 + 3 = 12).
+        let s = seg(1, 31);
+        assert_eq!(s.range(4, 12, 3), Some((5, 9)));
+        // Too narrow: 5 + 3 > 7.
+        assert_eq!(s.range(4, 7, 3), None);
+        // A wish between sites rounds down; outside the range it is clamped.
+        assert_eq!(s.pick(5, 9, 8), 7);
+        assert_eq!(s.pick(5, 9, 0), 5);
+        assert_eq!(s.pick(5, 9, 100), 9);
+        assert_eq!(s.sites_of(3), 4);
+        assert_eq!(s.sites_of(4), 4);
+    }
+
+    #[test]
+    fn a_huge_row_is_numbered_in_groups_of_sites() {
+        // 1.6 billion sites do not fit 2^30 resources: groups of 2 sites. The claim of a
+        // footprint covers the group of every site in it.
+        let big = Seg {
+            y: 0,
+            x_lo: 0,
+            x_hi: 1_600_000_000,
+            pitch: 1,
+            orient: Orient::N,
+        };
+        let sites = Sites::new(&[big, seg(0, 10)]);
+        assert_eq!(sites.shift, 1);
+        assert_eq!(sites.total, 800_000_003);
+        assert!(u64::from(sites.total) <= SITE_RESOURCES_MAX);
+        let mut out = Vec::new();
+        sites.push(&[big, seg(0, 10)], &mut out, 0, 5, 4);
+        // Sites 5, 6, 7, 8 are in groups 2, 3 and 4.
+        assert_eq!(out, [2, 3, 4]);
+        // The second segment starts after the first one's groups.
+        let mut out = Vec::new();
+        sites.push(&[big, seg(0, 10)], &mut out, 1, 0, 2);
+        assert_eq!(out, [sites.off[1]]);
+        // A small design has one resource per site.
+        let small = Sites::new(&[seg(0, 10), seg(0, 20)]);
+        assert_eq!((small.shift, small.total), (0, 15));
+    }
+}
