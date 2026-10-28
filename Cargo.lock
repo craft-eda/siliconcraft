@@ -3983,6 +3983,7 @@ dependencies = [
  "divan",
  "num-bigint",
  "proptest",
+ "sc-alloc-probe",
  "sc-api",
  "sc-core",
  "sc-db",

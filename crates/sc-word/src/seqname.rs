@@ -8,9 +8,19 @@
 //! last one fastest, so `m[3:0][7:0]` lists `m[3][7]`, `m[3][6]` down to `m[0][0]`. A bit with
 //! no selector is the prefix itself, `q`.
 //!
+//! A backslash in a name quotes the next character, so an identifier that holds a comma, a
+//! bracket or a dot cannot be taken for the syntax of the name: `a\,b[3:0]` is one piece with
+//! the prefix `a\,b`, and `\[1\]` is a scalar called `[1]`. The prefix is copied to the name
+//! of each bit as it is, backslashes included, so two different identifiers never give the
+//! same bit name.
+//!
 //! Examples: `q[7:4]` names `q[7]`, `q[6]`, `q[5]` and `q[4]`; for `logic [0:7] q`, `q[0:3]`
 //! names `q[0]` to `q[3]`; `s.f[3:0],s.g` names five bits.
+//!
+//! [`bit_count`] checks a name and counts its bits without building them, [`bit_names`] lists
+//! them, and [`overlap`] finds two names of one module that share a bit.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// A selector of a piece.
@@ -28,14 +38,28 @@ impl Sel {
         }
     }
 
-    /// The `k`-th index of the selector, the most significant first.
+    /// The `k`-th index of the selector, the most significant first. `k` is below `len`.
     fn at(self, k: u64) -> i64 {
         match self {
             Sel::Index(i) => i,
             Sel::Range(a, b) => {
-                let k = i64::try_from(k).unwrap_or(0);
-                if a >= b { a - k } else { a + k }
+                // `k` is below the distance of the bounds, which fits `i64` when the bounds do
+                // and are at most `i64::MAX` apart; a wider range is refused by the counts.
+                let k = i64::try_from(k).unwrap_or(i64::MAX);
+                if a >= b {
+                    a.saturating_sub(k)
+                } else {
+                    a.saturating_add(k)
+                }
             }
+        }
+    }
+
+    /// The least and the greatest index.
+    fn span(self) -> (i64, i64) {
+        match self {
+            Sel::Index(i) => (i, i),
+            Sel::Range(a, b) => (a.min(b), a.max(b)),
         }
     }
 }
@@ -53,20 +77,72 @@ fn parse_sel(text: &str) -> Option<Sel> {
     }
 }
 
-/// Splits a piece into its prefix and its trailing selectors, left to right.
-fn split_piece(piece: &str) -> (&str, Vec<Sel>) {
-    let mut rest = piece;
+/// Whether the byte at `i` is quoted: an odd number of backslashes come right before it.
+fn quoted(s: &[u8], i: usize) -> bool {
+    s[..i].iter().rev().take_while(|b| **b == b'\\').count() % 2 == 1
+}
+
+/// A piece of a name: the prefix and the selectors, left to right.
+struct Piece<'a> {
+    prefix: &'a str,
+    sels: Vec<Sel>,
+}
+
+/// Splits a piece into its prefix and its trailing selectors.
+fn split_piece(piece: &str) -> Piece<'_> {
+    let bytes = piece.as_bytes();
+    let mut end = piece.len();
     let mut sels = Vec::new();
-    while rest.ends_with(']') {
-        let Some(open) = rest.rfind('[') else { break };
-        let Some(sel) = parse_sel(&rest[open + 1..rest.len() - 1]) else {
+    while end > 0 && bytes[end - 1] == b']' && !quoted(bytes, end - 1) {
+        let Some(open) = (0..end - 1)
+            .rev()
+            .find(|&i| bytes[i] == b'[' && !quoted(bytes, i))
+        else {
+            break;
+        };
+        let Some(sel) = parse_sel(&piece[open + 1..end - 1]) else {
             break;
         };
         sels.push(sel);
-        rest = &rest[..open];
+        end = open;
     }
     sels.reverse();
-    (rest, sels)
+    Piece {
+        prefix: &piece[..end],
+        sels,
+    }
+}
+
+/// The pieces of a name, or `None` for an empty name or an empty prefix.
+fn pieces(name: &str) -> Option<Vec<Piece<'_>>> {
+    let bytes = name.as_bytes();
+    let mut out = Vec::new();
+    let mut start = 0;
+    for i in 0..=bytes.len() {
+        if i == bytes.len() || (bytes[i] == b',' && !quoted(bytes, i)) {
+            let p = split_piece(&name[start..i]);
+            if p.prefix.is_empty() {
+                return None;
+            }
+            out.push(p);
+            start = i + 1;
+        }
+    }
+    Some(out)
+}
+
+/// The number of bits that `name` names, or `None` when it is not a name. Nothing is built.
+#[must_use]
+pub fn bit_count(name: &str) -> Option<u64> {
+    let mut total = 0u64;
+    for p in pieces(name)? {
+        let mut n = 1u64;
+        for s in &p.sels {
+            n = n.checked_mul(s.len())?;
+        }
+        total = total.checked_add(n)?;
+    }
+    Some(total)
 }
 
 /// The name of each bit of a sequential op of `width` bits, least significant bit first, or
@@ -76,43 +152,22 @@ fn split_piece(piece: &str) -> (&str, Vec<Sel>) {
 /// than `width` names.
 #[must_use]
 pub fn bit_names(name: &str, width: u32) -> Option<Vec<String>> {
-    if name.is_empty() || width == 0 {
-        return None;
-    }
-    let pieces: Vec<(&str, Vec<Sel>)> = name.split(',').map(split_piece).collect();
-    let mut total = 0u64;
-    for (prefix, sels) in &pieces {
-        if prefix.is_empty() {
-            return None;
-        }
-        let mut n = 1u64;
-        for s in sels {
-            n = n.checked_mul(s.len())?;
-            if n > u64::from(width) {
-                return None;
-            }
-        }
-        total += n;
-        if total > u64::from(width) {
-            return None;
-        }
-    }
-    if total != u64::from(width) {
+    if width == 0 || bit_count(name)? != u64::from(width) {
         return None;
     }
     let mut out = Vec::with_capacity(width as usize);
-    for (prefix, sels) in &pieces {
-        let n: u64 = sels.iter().map(|s| s.len()).product();
+    for p in pieces(name)? {
+        let n: u64 = p.sels.iter().map(|s| s.len()).product();
         for k in 0..n {
             // The last selector runs fastest.
             let mut rem = k;
-            let mut idx = vec![0u64; sels.len()];
-            for (i, s) in sels.iter().enumerate().rev() {
+            let mut idx = vec![0u64; p.sels.len()];
+            for (i, s) in p.sels.iter().enumerate().rev() {
                 idx[i] = rem % s.len();
                 rem /= s.len();
             }
-            let mut label = (*prefix).to_owned();
-            for (s, i) in sels.iter().zip(&idx) {
+            let mut label = p.prefix.to_owned();
+            for (s, i) in p.sels.iter().zip(&idx) {
                 let _ = write!(label, "[{}]", s.at(*i));
             }
             out.push(label);
@@ -120,6 +175,73 @@ pub fn bit_names(name: &str, width: u32) -> Option<Vec<String>> {
     }
     out.reverse();
     Some(out)
+}
+
+/// The boxes of the names with one prefix and one number of selectors.
+#[derive(Default)]
+struct Bucket {
+    /// Sorted by the first index range.
+    boxes: Vec<(Vec<(i64, i64)>, u32)>,
+    /// The longest first index range added.
+    widest: i64,
+}
+
+/// The names of the sequential ops of one module, to find two that share a bit.
+///
+/// A piece is a box of index ranges. The cost of an insert is the number of boxes with the same
+/// prefix and number of selectors whose first range starts within the longest first range,
+/// never the number of bits.
+#[derive(Default)]
+pub struct Overlaps<'a> {
+    buckets: BTreeMap<(&'a str, usize), Bucket>,
+}
+
+impl<'a> Overlaps<'a> {
+    /// An empty set.
+    #[must_use]
+    pub fn new() -> Self {
+        Overlaps::default()
+    }
+
+    /// Adds the name of `owner`. Returns the owner of an earlier name that shares a bit with
+    /// it, or `None`. A name that is not valid adds nothing and returns `None`.
+    pub fn add(&mut self, name: &'a str, owner: u32) -> Option<u32> {
+        let pieces = pieces(name)?;
+        let mut clash = None;
+        for p in &pieces {
+            let spans: Vec<(i64, i64)> = p.sels.iter().map(|s| s.span()).collect();
+            let bucket = self.buckets.entry((p.prefix, p.sels.len())).or_default();
+            let (lo, hi) = spans.first().copied().unwrap_or((0, 0));
+            // The boxes with `first.lo <= hi` come first; one that overlaps starts no earlier
+            // than `lo - widest`.
+            let end = bucket
+                .boxes
+                .partition_point(|(b, _)| b.first().map_or(0, |f| f.0) <= hi);
+            let floor = lo.saturating_sub(bucket.widest);
+            if clash.is_none() {
+                clash = bucket.boxes[..end]
+                    .iter()
+                    .rev()
+                    .take_while(|(b, _)| b.first().map_or(0, |f| f.0) >= floor)
+                    .find(|(b, _)| b.iter().zip(&spans).all(|(x, y)| x.0 <= y.1 && y.0 <= x.1))
+                    .map(|(_, o)| *o);
+            }
+            bucket.widest = bucket.widest.max(hi.saturating_sub(lo));
+            let at = bucket
+                .boxes
+                .partition_point(|(b, _)| b.first().map_or(0, |f| f.0) <= lo);
+            bucket.boxes.insert(at, (spans, owner));
+        }
+        clash
+    }
+}
+
+/// Whether two names of one module share a bit. For many names use [`Overlaps`].
+#[must_use]
+pub fn overlap(a: &str, b: &str) -> bool {
+    let mut set = Overlaps::new();
+    set.add(a, 0);
+    set.add(b, 1).is_some()
 }
 
 #[cfg(test)]
@@ -174,6 +296,29 @@ mod tests {
     }
 
     #[test]
+    fn escaped_characters_are_not_syntax() {
+        // An escaped comma does not split a piece, and the bit names keep the backslash.
+        assert_eq!(names("a\\,b[1:0]", 2), ["a\\,b[0]", "a\\,b[1]"]);
+        assert_eq!(bit_count("a\\,b,c"), Some(2));
+        assert_eq!(bit_count("a,b,c"), Some(3));
+        // Escaped brackets are part of the identifier, not a selector.
+        assert_eq!(names("foo\\[3\\]", 1), ["foo\\[3\\]"]);
+        assert_eq!(
+            names("foo\\[3\\][1:0]", 2),
+            ["foo\\[3\\][0]", "foo\\[3\\][1]"]
+        );
+        assert_eq!(bit_count("foo\\[3\\]"), Some(1));
+        // An escaped dot, and an escaped backslash before a real selector.
+        assert_eq!(names("a\\.b[1]", 1), ["a\\.b[1]"]);
+        assert_eq!(names("a\\\\[1:0]", 2), ["a\\\\[0]", "a\\\\[1]"]);
+        assert_eq!(names("a\\\\,b", 2), ["b", "a\\\\"]);
+        // The escape of the closing bracket decides: `\]` is not the end of a selector.
+        assert_eq!(names("a[1\\]", 1), ["a[1\\]"]);
+        // A trailing backslash that quotes nothing is part of the prefix.
+        assert_eq!(names("a\\", 1), ["a\\"]);
+    }
+
+    #[test]
     fn a_name_that_does_not_fit_the_width_is_refused() {
         assert_eq!(bit_names("q[7:4]", 5), None);
         assert_eq!(bit_names("q[7:4]", 3), None);
@@ -187,5 +332,50 @@ mod tests {
             bit_names("q[9223372036854775807:-9223372036854775807]", 8),
             None
         );
+        assert_eq!(
+            bit_count("q[9223372036854775807:-9223372036854775807][9:0]"),
+            None
+        );
+    }
+
+    #[test]
+    fn counting_agrees_with_listing() {
+        for (name, width) in [
+            ("q[7:4]", 4),
+            ("m[3:0][7:0]", 32),
+            ("s.f[1:0],s.g", 3),
+            ("q", 1),
+            ("a\\,b[2:0],c", 4),
+        ] {
+            assert_eq!(bit_count(name), Some(u64::from(width)), "{name}");
+            assert_eq!(names(name, width).len(), width as usize, "{name}");
+        }
+        // A 2^24-bit name is counted at once.
+        assert_eq!(bit_count("q[16777215:0]"), Some(1 << 24));
+    }
+
+    #[test]
+    fn names_that_share_a_bit_overlap() {
+        assert!(overlap("q[7:4]", "q[5:2]"));
+        assert!(overlap("q[3:0]", "q[3]"));
+        assert!(overlap("q", "q"));
+        assert!(overlap("m[3:0][7:0]", "m[2][0]"));
+        assert!(overlap("a,b", "b"));
+        assert!(overlap("q[0:3]", "q[2:7]"));
+        assert!(!overlap("q[7:4]", "q[3:0]"));
+        assert!(!overlap("q[3]", "q[2]"));
+        assert!(!overlap("m[3:2][7:0]", "m[1:0][7:0]"));
+        assert!(!overlap("m[3][7:4]", "m[3][3:0]"));
+        assert!(!overlap("q[3:0]", "r[3:0]"));
+        // Escaped characters make different identifiers.
+        assert!(!overlap("a\\[3\\]", "a[3]"));
+        assert!(!overlap("a\\,b", "a"));
+        // A set finds the earlier owner.
+        let mut set = Overlaps::new();
+        assert_eq!(set.add("q[7:4]", 10), None);
+        assert_eq!(set.add("q[3:0]", 11), None);
+        assert_eq!(set.add("r", 12), None);
+        assert_eq!(set.add("q[4:3]", 13), Some(10));
+        assert_eq!(set.add("not a name[", 14), None);
     }
 }

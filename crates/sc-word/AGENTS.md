@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 1, see `xtask/layers.toml`; may use `sc-db`, its same-layer exception. Owns the Word IR, the word-level circuit of synthesis: the model (`ir.rs`, `op.rs`, `ids.rs`, `bits.rs`), the checkpoint extension (`ext.rs`, values `WORD` and `WORD_GOLDEN`), the verifier (`verify/`), the text form (`text/`), the reference evaluator (`eval.rs`, the one Word IR interpreter) and the knobs (`knobs.rs`).
+Layer 1, see `xtask/layers.toml`; may use `sc-db`, its same-layer exception. Owns the Word IR, the word-level circuit of synthesis: the model (`ir.rs`, `op.rs`, `ids.rs`, `bits.rs`), the checkpoint extension (`ext.rs`, values `WORD` and `WORD_GOLDEN`), the verifier (`verify/`), the text form (`text/`), the names of sequential ops (`seqname.rs`: `bit_count`, `bit_names`, `Overlaps`), the reference evaluator (`eval.rs`, the one Word IR interpreter) and the knobs (`knobs.rs`).
 
 - Depends on `sc-api`, `sc-core`, `sc-db`, `serde_json` and `num-bigint` (the evaluator). The `testing` feature exposes `fuzz` to other crates' tests.
 - Codes use the prefix `WRD`, in `CODES` (`src/codes.rs`).
@@ -17,6 +17,7 @@ Layer 1, see `xtask/layers.toml`; may use `sc-db`, its same-layer exception. Own
 - The checkpoint sections are `word.<table>.<column>` and `word.golden.<table>.<column>`, and `word_sections_match_def` pins them. A change updates the extension doc and the golden bytes in the same commit.
 - The verifier returns diagnostics sorted by code, then by object. The text printer is canonical: only the canonical form parses back.
 - The text parser and the checkpoint loader take hostile input. Text size and constant width have limits (`WRD0205`).
+- The name of a register, latch or clock gate names exactly its bits and shares no bit with another in its module (`WRD0121`); the verifier and the loader count bits (`bit_count`) and never build a name per bit. A backslash quotes the next character of a name.
 
 ## Recurring mistakes
 

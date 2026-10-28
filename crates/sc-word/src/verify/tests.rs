@@ -1603,7 +1603,7 @@ fn sequential_names_are_wrd0121() {
         &ir,
         "WRD0121",
         twin,
-        &format!("the name \"q[7:0]\" of {twin} is already the name of {reg}"),
+        &format!("the name \"q[7:0]\" of {twin} names a bit that the name of {reg} names too"),
     );
 
     // An empty name.
@@ -1662,4 +1662,118 @@ fn sequential_names_are_wrd0121() {
         None,
     )
     .unwrap();
+}
+
+/// Registers, latches and clock gates named `names`, one op each, in one module; the width of
+/// each is the number of bits that its name names.
+fn module_with(names: &[(&str, u32)]) -> (WordIr, Vec<OpId>) {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let mut ops = Vec::new();
+    for (i, (name, width)) in names.iter().enumerate() {
+        let d = input(&mut ir, m, &format!("d{i}"), *width);
+        ops.push(
+            ir.add_op(
+                m,
+                OpSpec::Reg {
+                    name,
+                    clk,
+                    d,
+                    en: None,
+                    reset: None,
+                },
+                None,
+                None,
+            )
+            .unwrap(),
+        );
+    }
+    (ir, ops)
+}
+
+#[test]
+fn overlapping_sequential_names_are_wrd0121() {
+    // Bits 5 and 4 are in both.
+    let (ir, ops) = module_with(&[("q[7:4]", 4), ("q[5:2]", 4)]);
+    bad(
+        &ir,
+        "WRD0121",
+        ops[1],
+        &format!("names a bit that the name of {} names too", ops[0]),
+    );
+    // A latch of q[3:0] and a register of q[3].
+    let (mut ir, ops) = module_with(&[("q[7:4]", 4)]);
+    let m = ir.op_module(ops[0]);
+    let en = input(&mut ir, m, "en", 1);
+    let d = input(&mut ir, m, "dl", 4);
+    let latch = ir
+        .add_op(
+            m,
+            OpSpec::Latch {
+                name: "q[3:0]",
+                en,
+                d,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    ok(&ir);
+    let clk = input(&mut ir, m, "clk2", 1);
+    let d1 = input(&mut ir, m, "d1", 1);
+    let bit = ir
+        .add_op(
+            m,
+            OpSpec::Reg {
+                name: "q[3]",
+                clk,
+                d: d1,
+                en: None,
+                reset: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    bad(
+        &ir,
+        "WRD0121",
+        bit,
+        &format!("names a bit that the name of {latch} names too"),
+    );
+    // Two scalars of one name, and two pieces of one name that meet.
+    let (ir, ops) = module_with(&[("q", 1), ("q", 1)]);
+    bad(&ir, "WRD0121", ops[1], "names a bit that the name of");
+    let (ir, ops) = module_with(&[("m[1][7:0],m[0][7:0]", 16), ("m[1][0]", 1)]);
+    bad(&ir, "WRD0121", ops[1], "names a bit that the name of");
+    // Disjoint names and the rows of a matrix are fine.
+    let (ir, _) = module_with(&[
+        ("q[7:4]", 4),
+        ("q[3:0]", 4),
+        ("m[3:2][7:0]", 16),
+        ("m[1:0][7:0]", 16),
+        ("m[3][7:0]", 8),
+        ("mem[3][7:4]", 4),
+        ("mem[3][3:0]", 4),
+        ("a\\[3\\]", 1),
+        ("a[3]", 1),
+        ("x\\,y[1:0]", 2),
+        ("x", 1),
+    ]);
+    // `m[3:2]` and `m[3]` do overlap: the module above is not fine, so only look at the rest.
+    let r = run(&ir, &table(0));
+    assert_eq!(r.diags.len(), 1, "{:?}", r.diags);
+    assert!(r.diags[0].message.contains("m[3][7:0]"), "{:?}", r.diags);
+}
+
+#[test]
+fn escaped_characters_in_sequential_names_verify() {
+    let (ir, _) = module_with(&[
+        ("a\\,b[1:0]", 2),
+        ("foo\\[3\\]", 1),
+        ("g[1].a\\.b[3:0]", 4),
+        ("c,d", 2),
+    ]);
+    ok(&ir);
 }

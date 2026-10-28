@@ -359,10 +359,9 @@ pub enum OpSpec<'a> {
     },
     /// A rising-edge register.
     Reg {
-        /// The name of the register in its module: the name of the RTL variable, with its
-        /// bit range when the register is not the whole variable. Unique among the
-        /// registers, latches and clock gates of the module; lowering names bit `i` of the
-        /// register `<name>[<i>]`, or `<name>` for a one-bit register.
+        /// The name of the register: the declared name of each bit it holds, in the form of
+        /// [`bit_names`](crate::bit_names) (`q[7:4]` for the bits 7 to 4 of `q`). The bits of
+        /// two registers, latches or clock gates of a module never share a name.
         name: &'a str,
         /// The clock, one bit.
         clk: ValueId,

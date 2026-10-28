@@ -847,7 +847,7 @@ fn sample() -> WordIr {
         .unwrap();
     let y = val(&ir, u);
     let reg = OpSpec::Reg {
-        name: "r7",
+        name: "r7[7:0]",
         clk,
         d: y,
         en: Some(en),
@@ -1777,7 +1777,7 @@ fn word_load_rejects_a_sequential_name_outside_the_pool() {
         .add_op(
             m,
             OpSpec::Reg {
-                name: "q",
+                name: "q[7:0]",
                 clk,
                 d,
                 en: None,
@@ -1795,7 +1795,27 @@ fn word_load_rejects_a_sequential_name_outside_the_pool() {
     let snap = loaded.snapshot();
     let got = snap.design.ext::<WordIr>(&WORD).unwrap();
     assert!(got.content_eq(&ir));
-    assert_eq!(got.str(crate::StrId::new(got.op_attr(reg)[1])), "q");
+    assert_eq!(got.str(crate::StrId::new(got.op_attr(reg)[1])), "q[7:0]");
+    // A file of the layout before the names, which holds the string 0 where the name is, is
+    // refused and not read with the module name as the name of the register.
+    let mut old = ir.clone();
+    old.ops_attr.set(reg.raw(), [0, 0]);
+    let db = db_with(vec![Arc::new(old)], 1);
+    let w = write_db(&db, &dir.path().join("old"));
+    let d = Diagnostic::from(read_owned(&w.file, &registry()).unwrap_err());
+    assert_eq!(d.code().as_str(), "DB0106");
+    assert!(
+        d.message.contains("does not name the bits of the op"),
+        "{}",
+        d.message
+    );
+    // A name for another number of bits is refused too.
+    let mut narrow = ir.clone();
+    let name = narrow.intern("q[3:0]");
+    narrow.ops_attr.set(reg.raw(), [0, name]);
+    let db = db_with(vec![Arc::new(narrow)], 1);
+    let w = write_db(&db, &dir.path().join("narrow"));
+    assert!(read_owned(&w.file, &registry()).is_err());
     // A name that is not a string of the pool is malformed.
     ir.ops_attr.set(reg.raw(), [0, 9_999]);
     let db = db_with(vec![Arc::new(ir)], 1);

@@ -463,12 +463,12 @@ fn check_ports(ctx: &Ctx<'_>, sink: &mut Sink) {
     }
 }
 
-/// The registers, latches and clock gates of one module have non-empty names that are unique
-/// among them.
+/// The registers, latches and clock gates of one module have names that name exactly their
+/// bits, and no two of them name the same bit.
 fn check_seq_names(ctx: &Ctx<'_>, sink: &mut Sink) {
     let ir = ctx.ir;
     for m in 0..ctx.mods {
-        let mut seen: BTreeMap<&str, u32> = BTreeMap::new();
+        let mut seen = crate::seqname::Overlaps::new();
         for &o in &ctx.ops_by_module[m as usize] {
             if !matches!(
                 *ir.ops_kind.get(o),
@@ -495,22 +495,22 @@ fn check_seq_names(ctx: &Ctx<'_>, sink: &mut Sink) {
             };
             if name.is_empty() {
                 ctx.fault(sink, o, WRD0121, format!("wop#{o} has no name"));
-            } else if width != 0 && crate::seqname::bit_names(name, width).is_none() {
+            } else if width != 0 && crate::seqname::bit_count(name) != Some(u64::from(width)) {
                 ctx.fault(
                     sink,
                     o,
                     WRD0121,
                     format!("the name {name:?} of wop#{o} does not name its {width} bits"),
                 );
-            } else if let Some(first) = seen.get(name) {
+            } else if let Some(first) = seen.add(name, o) {
                 ctx.fault(
                     sink,
                     o,
                     WRD0121,
-                    format!("the name {name:?} of wop#{o} is already the name of wop#{first}"),
+                    format!(
+                        "the name {name:?} of wop#{o} names a bit that the name of wop#{first} names too"
+                    ),
                 );
-            } else {
-                seen.insert(name, o);
             }
         }
     }

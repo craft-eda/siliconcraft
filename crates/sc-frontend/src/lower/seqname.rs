@@ -81,7 +81,7 @@ impl Piece {
                 }
                 Step::Field(f) => {
                     out.push('.');
-                    out.push_str(f);
+                    quote(f, &mut out);
                 }
             }
         }
@@ -101,16 +101,27 @@ impl Piece {
 
 /// The declared dimensions of a packed leaf of `width` bits, outermost first, each as the left
 /// and right bound. The declared ones are used when their sizes multiply to the width; else a
-/// leaf of one bit has none and a wider one has `[width-1:0]`.
-fn dims(packed: &[[i32; 2]], width: u32) -> Vec<[i32; 2]> {
+/// leaf of one bit has none and a wider one has `[width-1:0]`. `None` when the width does not
+/// fit a bound, which a checked exchange never has (the widest type has 2^24 bits).
+fn dims(packed: &[[i32; 2]], width: u32) -> Option<Vec<[i32; 2]>> {
     let size = |d: &[i32; 2]| u64::from(d[0].abs_diff(d[1])) + 1;
     let product = packed.iter().try_fold(1u64, |p, d| p.checked_mul(size(d)));
-    if !packed.is_empty() && product == Some(u64::from(width)) {
+    Some(if !packed.is_empty() && product == Some(u64::from(width)) {
         packed.to_vec()
     } else if width > 1 {
-        vec![[i32::try_from(width - 1).unwrap_or(i32::MAX), 0]]
+        vec![[i32::try_from(width - 1).ok()?, 0]]
     } else {
         Vec::new()
+    })
+}
+
+/// A name with the characters that the syntax of a Word IR name uses quoted by a backslash.
+fn quote(name: &str, out: &mut String) {
+    for c in name.chars() {
+        if matches!(c, '\\' | ',' | '.' | '[' | ']') {
+            out.push('\\');
+        }
+        out.push(c);
     }
 }
 
@@ -156,7 +167,10 @@ impl Layouts {
                 pieces.push(whole);
             }
         }
-        let texts: Vec<String> = pieces.iter().map(|p| p.text(base)).collect();
+        // The worker quotes a backslash, a dot and a bracket in the base; a comma separates
+        // the pieces of a name, so it is quoted here.
+        let base = base.replace(',', "\\,");
+        let texts: Vec<String> = pieces.iter().map(|p| p.text(&base)).collect();
         Some(texts.join(","))
     }
 
@@ -166,7 +180,7 @@ impl Layouts {
         loop {
             match ex.types.get(usize::try_from(ty).ok()?)? {
                 Type::Bits { width, packed, .. } => {
-                    let ds = dims(packed, *width);
+                    let ds = dims(packed, *width)?;
                     let mut stride = u64::from(*width);
                     for d in &ds {
                         let size = u64::from(d[0].abs_diff(d[1])) + 1;
@@ -362,5 +376,29 @@ mod tests {
         let l = Layouts::new(&ex);
         assert_eq!(l.seq_name(&ex, "q", ty, 0, 13), None);
         assert_eq!(l.seq_name(&ex, "q", ty, 3, 3), None);
+    }
+
+    #[test]
+    fn identifiers_with_syntax_characters_are_quoted() {
+        let (ex, ty) = types(|b| {
+            let a = b.bits_declared(4, false, true, &[[3, 0]]);
+            b.struct_type(&[("f,g.h[1]", a), ("k", a)])
+        });
+        let l = Layouts::new(&ex);
+        // A comma in the variable name; the worker has quoted the dot and the brackets.
+        let name = l.seq_name(&ex, "a,b\\.c\\[2\\]", ty, 0, 4).unwrap();
+        assert_eq!(name, "a\\,b\\.c\\[2\\].f\\,g\\.h\\[1\\][3:0]");
+        let n = sc_word::bit_names(&name, 4).unwrap();
+        assert_eq!(n[0], "a\\,b\\.c\\[2\\].f\\,g\\.h\\[1\\][0]");
+        // A name of two pieces keeps its comma, the escaped comma does not split.
+        let name = l.seq_name(&ex, "x", ty, 2, 6).unwrap();
+        assert_eq!(name, "x.k[1:0],x.f\\,g\\.h\\[1\\][3:2]");
+        assert_eq!(sc_word::bit_count(&name), Some(4));
+        // A scalar with escaped brackets is not a vector.
+        let (ex, ty) = types(|b| b.bits(1, false, true));
+        let name = Layouts::new(&ex)
+            .seq_name(&ex, "foo\\[3\\]", ty, 0, 1)
+            .unwrap();
+        assert_eq!(sc_word::bit_names(&name, 1).unwrap(), ["foo\\[3\\]"]);
     }
 }

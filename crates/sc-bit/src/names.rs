@@ -1,8 +1,8 @@
 //! Pairing keys by name, for comparisons across circuits.
 //!
 //! Two circuits that come from different passes number their nodes and elements differently,
-//! but they agree on names: a port is named, a sequential element is named
-//! `<word value name>[<bit>]`, a fixed cell and an instance carry their instance names. A
+//! but they agree on names: a port is named, a sequential element is named after the declared
+//! name of its bit (`q[5]`), a fixed cell and an instance carry their instance names. A
 //! flattened circuit joins the instance path and the name with `/`.
 
 use std::collections::BTreeMap;
