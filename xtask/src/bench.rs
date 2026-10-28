@@ -101,6 +101,13 @@ pub enum Suite {
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
     },
+    /// The PULP benchmark suite as a corpus (`bench/corpus/pulp.toml`, `SC_PULP_BENCH`):
+    /// generate or check the manifest, and run the elaboration targets. Results are tracking
+    /// only and go to `bench/results/corpus/pulp/`.
+    Corpus {
+        #[command(subcommand)]
+        action: crate::pulp::Action,
+    },
 }
 
 /// Where the reference numbers come from.
@@ -496,6 +503,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             sec_timeout,
         } => return crate::ref_synth::run(root, designs, *sec_timeout),
         Suite::SpefRoundtrip => return crate::spef_roundtrip::run(),
+        Suite::Corpus { action } => return crate::pulp::run(root, action),
         Suite::TimingCorrelate { designs, set } => {
             return crate::timing::run(root, designs, set);
         }

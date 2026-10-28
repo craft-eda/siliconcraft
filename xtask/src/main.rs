@@ -23,6 +23,7 @@ mod lints;
 mod mdtext;
 mod oracle;
 mod place;
+mod pulp;
 mod ref_designs;
 mod ref_synth;
 mod reference;

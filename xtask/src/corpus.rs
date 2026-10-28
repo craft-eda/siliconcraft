@@ -189,17 +189,17 @@ impl Manifest {
 
 /// A job for the commands: host paths, roots and settings.
 #[derive(Debug, Clone)]
-struct Job {
-    sources: Vec<PathBuf>,
-    headers: Vec<PathBuf>,
-    include_dirs: Vec<PathBuf>,
-    defines: Vec<String>,
-    roots: Vec<String>,
-    unit: String,
-    top: Vec<String>,
-    parameters: Vec<String>,
+pub(crate) struct Job {
+    pub sources: Vec<PathBuf>,
+    pub headers: Vec<PathBuf>,
+    pub include_dirs: Vec<PathBuf>,
+    pub defines: Vec<String>,
+    pub roots: Vec<String>,
+    pub unit: String,
+    pub top: Vec<String>,
+    pub parameters: Vec<String>,
     /// The library to load before `rtl.read`.
-    library: Option<String>,
+    pub library: Option<String>,
 }
 
 /// The directory `bench/reference` that `REF/` names, beside the frontend corpus `bench`.
@@ -286,23 +286,23 @@ fn manifest_jobs(m: &Manifest, name: &str, root: &Path, bench: &Path) -> Vec<Pla
 // Running a job through the commands
 
 /// What a flow run left.
-struct Run {
+pub(crate) struct Run {
     /// The diagnostics of the events, in order.
-    diags: Vec<Diagnostic>,
+    pub diags: Vec<Diagnostic>,
     /// Whether every step ended well.
-    ok: bool,
+    pub ok: bool,
     /// The Word IR, when `synth.elaborate` ran to the end.
-    word: Option<Word>,
+    pub word: Option<Word>,
     /// The RTL of the design.
     rtl: Option<Rtl>,
 }
 
 /// The Word IR of a run: its text and the counts of its ops.
-struct Word {
+pub(crate) struct Word {
     /// The encoded sections of the `word` extension: name, rows and every chunk.
-    bytes: Vec<u8>,
-    summary: Summary,
-    verify_errors: Vec<String>,
+    pub bytes: Vec<u8>,
+    pub summary: Summary,
+    pub verify_errors: Vec<String>,
 }
 
 /// The counts of a Word IR.
@@ -373,7 +373,7 @@ fn step_text(path: &str, command: &str, params: &serde_json::Value) -> Result<St
 }
 
 /// What runs jobs: the registry and the pinned workers.
-struct Runner {
+pub(crate) struct Runner {
     reg: Arc<Registry>,
     workers: Workers,
     /// The compiled library, built on first use into `dir`.
@@ -382,7 +382,7 @@ struct Runner {
 }
 
 impl Runner {
-    fn new() -> Result<Runner> {
+    pub(crate) fn new() -> Result<Runner> {
         let reg = Registry::standard(&BuildId::from_parts(env!("CARGO_PKG_VERSION"), None, false))
             .map_err(|d| anyhow!("registry: {}", d.message))?;
         let workers = Workers::from_env().map_err(|d| anyhow!("workers: {}", d.message))?;
@@ -439,7 +439,7 @@ impl Runner {
     }
 
     /// Runs `rtl.read` and `synth.elaborate` for `job`.
-    fn run(&self, job: &Job) -> Result<Run> {
+    pub(crate) fn run(&self, job: &Job) -> Result<Run> {
         let paths = |v: &[PathBuf]| -> Vec<String> {
             v.iter().map(|p| p.to_string_lossy().into_owned()).collect()
         };
@@ -1233,7 +1233,7 @@ pub(crate) struct TestOutcome {
 }
 
 /// The constructs of the `RTL0302` errors of `diags`, sorted and without repeats.
-fn unsupported_constructs(diags: &[Diagnostic]) -> Vec<String> {
+pub(crate) fn unsupported_constructs(diags: &[Diagnostic]) -> Vec<String> {
     let set: BTreeSet<String> = diags
         .iter()
         .filter(|d| d.severity() == Severity::Error && d.code().as_str() == "RTL0302")
